@@ -1,6 +1,6 @@
 import { useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { Info, LoaderCircle, RefreshCw } from "lucide-react";
-import { quotaReadingExpired, type QuotaAuthMode, type QuotaConstraint, type QuotaEngine, type QuotaReason, type QuotaScope, type QuotaSnapshot, type QuotaWindow } from "../../src/client-protocol/engine-quota.js";
+import { quotaReadingExpired, type QuotaAuthMode, type QuotaConstraint, type QuotaEngine, type QuotaPool, type QuotaReason, type QuotaScope, type QuotaSnapshot, type QuotaWindow } from "../../src/client-protocol/engine-quota.js";
 import type { HubConnection } from "./connection.js";
 import { RuntimeHostContext } from "./RuntimeHost.js";
 import { SettingsGroupHeading } from "./SettingsParts.js";
@@ -133,19 +133,28 @@ function WindowQuota({
   </div>;
 }
 
-type OverviewRow = { key: string; names: string[]; engine: QuotaEngine; scopes: QuotaScope[]; source: QuotaScope; left: number; window: string; resetsAt?: string };
-/** Fable has its own quota (owner, 2026-11-29: 「fable单独计算额度」), so its Bots keep a row of their own. */
-const fableScope = (scope: QuotaScope, model?: string) => scope.engine === "claude"
-  && (/fable/i.test(model ?? "") || scope.pools.some(pool => /fable/i.test(pool.id) || /fable/i.test(pool.label)));
-/** One row per model (owner, 2026-11-29: 「我说是按照模型分的」): every Bot of an engine shares its row, whatever it
- *  read and when. The row shows the least left among them, with that reading's window and reset, so it never says
- *  more is left than any of its Bots has. Engines with the least left come first; Bots without a percent window are
- *  only named. */
+type OverviewRow = { key: string; names: string[]; engine: QuotaEngine; fable: boolean; scopes: QuotaScope[]; source: QuotaScope; left: number; window: string; resetsAt?: string };
+const FABLE = /fable/i, plainName = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
+const fablePool = (pool: QuotaPool) => FABLE.test(pool.label) || pool.models?.some(name => FABLE.test(name)) === true;
+/** The Claude pools that count for one Bot, by the in-chat rule: a pool that still names models (the Host leaves it
+ *  named when the running process did not state its model) counts only when the Bot's model contains one. Fable has
+ *  its own quota (owner, 2026-11-29: 「fable单独计算额度」): a Fable Bot's row reads its Fable pool, and falls back to the
+ *  shared windows only when no Fable reading came back; other Claude Bots never count a Fable pool. */
+function claudePools(scope: QuotaScope, model: string): { fable: boolean; pools: QuotaPool[] } {
+  const counted = scope.pools.filter(pool => !pool.models?.length || pool.models.some(name => plainName(name) !== "" && plainName(model).includes(plainName(name))));
+  const fable = FABLE.test(model) || counted.some(fablePool), own = counted.filter(fablePool);
+  return { fable, pools: fable ? own.length ? own : counted : counted.filter(pool => !fablePool(pool)) };
+}
+/** One row per model (owner, 2026-11-29: 「我说是按照模型分的」): every Bot of an engine shares its row (Fable Bots
+ *  have their own), whatever it read and when. The row shows the least left among them, with that reading's window,
+ *  reset and age, so it never says more is left than any of its Bots has. Rows with the least left come first; Bots
+ *  without a percent window are only named. */
 function overviewRows(scopes: readonly QuotaScope[], labels: ReadonlyMap<string, string>, models: ReadonlyMap<string, string>) {
   const rows = new Map<string, OverviewRow>(), unread: { scope: QuotaScope; names: string[] }[] = [], login: string[] = [], unsupported: string[] = [], nonPercent: string[] = [];
   for (const scope of scopes) {
     let best: { left: number; window: string; resetsAt?: string } | undefined;
-    for (const pool of scope.pools) for (const window of pool.windows) {
+    const claude = scope.engine === "claude" ? claudePools(scope, models.get(scope.id) ?? "") : undefined;
+    for (const pool of claude?.pools ?? scope.pools) for (const window of pool.windows) {
       if (window.metric !== "percent" || window.usedPercent === undefined) continue;
       const left = Math.max(0, Math.min(100, 100 - window.usedPercent));
       if (best && left >= best.left) continue;
@@ -161,8 +170,8 @@ function overviewRows(scopes: readonly QuotaScope[], labels: ReadonlyMap<string,
       else unread.push({ scope, names: [name] });
       continue;
     }
-    const key = fableScope(scope, models.get(scope.id)) ? `${scope.engine}:fable` : scope.engine, row = rows.get(key);
-    if (!row) { rows.set(key, { key, names: [], engine: scope.engine, scopes: [scope], source: scope, ...best }); continue; }
+    const fable = claude?.fable === true, key = fable ? `${scope.engine}:fable` : scope.engine, row = rows.get(key);
+    if (!row) { rows.set(key, { key, names: [], engine: scope.engine, fable, scopes: [scope], source: scope, ...best }); continue; }
     row.scopes.push(scope);
     if (best.left < row.left) Object.assign(row, { source: scope, left: best.left, window: best.window, resetsAt: best.resetsAt });
   }
@@ -247,10 +256,12 @@ export function EngineQuota({ connection, active }: { connection: HubConnection;
         <div className="quota-overview-cols" aria-hidden="true"><span>{t("模型")}</span><span>{t("最紧的窗口")}</span><span/><span>{t("剩余")}</span><span>{t("重置")}</span></div>
         {overview.rows.map(row => {
           const old = rowStale(row.source), tone = old ? undefined : usageTone(row.left), names = row.names.join("、");
-          const label = t("{0}：{1}，剩余 {2}%", t("{0}（{1}）", engines[row.engine], names), row.window, formatNumber(row.left));
-          return <button type="button" key={row.key} className="quota-overview-row" data-stale={old || undefined} onClick={() => jumpTo(row.scopes[0]!)}
+          const title = row.fable ? `${engines[row.engine]} · Fable` : engines[row.engine];
+          const label = t("{0}：{1}，剩余 {2}%", t("{0}（{1}）", title, names), row.window, formatNumber(row.left));
+          // Opens the account card of the Bot whose reading the row shows.
+          return <button type="button" key={row.key} className="quota-overview-row" data-stale={old || undefined} onClick={() => jumpTo(row.source)}
             aria-label={old ? t("上次读数：{0}", label) : label}>
-            <span className="quota-overview-bot"><strong>{engines[row.engine]}</strong><small title={names}>{names}</small></span>
+            <span className="quota-overview-bot"><strong>{title}</strong><small title={names}>{names}</small></span>
             <span className="quota-overview-window">{old && <>{rowAge([row.source]) ?? t("待更新")} · </>}{row.window}</span>
             <span className="quota-meter" aria-hidden="true"><span data-tone={tone} style={{ width: `${row.left}%` }}/></span>
             <span className="quota-overview-pct" data-tone={tone}>{formatNumber(row.left)}%</span>

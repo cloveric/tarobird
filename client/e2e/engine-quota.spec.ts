@@ -674,7 +674,7 @@ test("verified same-account Bots merge on a real Hub, preserve timeout/cooldown 
     // One row per model: both Codex Bots share it, showing the least left (Coding Bot, 62%).
     await expect(overview.getByRole("button", { name: /^Codex（Coding Bot、Review Bot）：.*剩余 62%$/ })).toHaveCount(1);
     // Fable has its own quota, so its Bot keeps a row of its own.
-    await expect(overview.getByRole("button", { name: /^Claude Code（Writing Bot）：/ })).toHaveCount(1);
+    await expect(overview.getByRole("button", { name: /^Claude Code · Fable（Writing Bot）：/ })).toHaveCount(1);
     // Selects fresher peer (Review Bot: 20% used -> 80% remaining)
     await expect(merged).toContainText("剩余 80%");
 
@@ -759,10 +759,14 @@ test("overview: every Bot on one table, least left first, numbers only, unreadab
     await expect(overview.getByRole("button", { name: /^Codex（Coding Bot、Review Bot）：.*剩余 0%$/ })).toBeVisible();
     // Bots without a percent reading are named together, not given empty rows.
     await expect(overview.locator(".quota-overview-row.is-other")).toContainText("Research Bot");
-    // A row jumps to that account's details; the detail shows the number, not a sentence, and no "已用".
-    const coder = panel.getByRole("region", { name: "Coding Bot · Codex", exact: true });
+    // The row opens the account card of the Bot whose reading it shows: Review Bot (0%), not Coding Bot, which sorts first.
+    await page.evaluate(() => { const w = window as unknown as { jumps: string[] }; w.jumps = []; const scroll = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = function (this: Element, ...args: Parameters<Element["scrollIntoView"]>) { w.jumps.push(this.getAttribute("aria-label") ?? ""); return scroll.apply(this, args); }; });
     await overview.getByRole("button", { name: /^Codex（Coding Bot、Review Bot）：/ }).click();
-    await expect(coder).toBeInViewport();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { jumps: string[] }).jumps)).toEqual(["Review Bot · Codex"]);
+    await expect(panel.getByRole("region", { name: "Review Bot · Codex", exact: true })).toBeInViewport();
+    // The detail shows the number, not a sentence, and no "已用".
+    const coder = panel.getByRole("region", { name: "Coding Bot · Codex", exact: true });
     await expect(coder.locator(".quota-window-primary [aria-hidden=true]").first()).toHaveText("62%");
     await expect(coder).not.toContainText("已用");
     await page.screenshot({ path: info.outputPath("quota-overview.png") });
@@ -780,12 +784,16 @@ test("overview keeps one row per model: every Bot of an engine shares it and sho
       snapshot.pools[0]!.windows[0]!.usedPercent = used;
       f.records[id]!.snapshot = snapshot;
     }
-    const claude = (pool: string, used: number): QuotaSnapshot => {
-      const snapshot = structuredClone(f.records.coder!.snapshot);
-      snapshot.pools[0]!.id = `claude-${pool.toLowerCase()}`; snapshot.pools[0]!.label = pool; snapshot.pools[0]!.windows[0]!.usedPercent = used;
-      return snapshot;
-    };
-    f.records.writer!.snapshot = claude("Fable", 30); f.records.opus!.snapshot = claude("Claude", 70);
+    // Claude's shared pool and Fable's own pool, as the Host passes them on. Fable's pool still names its model when
+    // the running process did not state one (claudeQuotaForModel leaves the choice to the Bot's configured model).
+    const base = f.records.coder!.snapshot.pools[0]!;
+    const pool = (id: string, label: string, used: number, models?: string[]) => ({ ...structuredClone(base), id, label, ...(models ? { models, sharing: "model" as const } : {}),
+      windows: [{ ...structuredClone(base.windows[0]!), usedPercent: used }] });
+    const claude = (...pools: ReturnType<typeof pool>[]): QuotaSnapshot => ({ ...structuredClone(f.records.coder!.snapshot), pools });
+    // Writing Bot ran Fable: its row reads its Fable pool (70% left), not the tighter shared window (10% left).
+    f.records.writer!.snapshot = claude(pool("claude", "Claude", 90), pool("claude-fable", "Fable", 30));
+    // Opus Bot carries an unattributed Fable pool (5% left): it does not count for Opus, and does not make it a Fable row.
+    f.records.opus!.snapshot = claude(pool("claude", "Claude", 70), pool("claude-fable", "Fable", 95, ["Fable"]));
     await f.open();
     const overview = page.locator(".engine-quota:visible").getByRole("region", { name: "全部 Bot 的额度", exact: true });
     const rows = overview.locator("button.quota-overview-row");
@@ -793,7 +801,7 @@ test("overview keeps one row per model: every Bot of an engine shares it and sho
     // Review Bot is over its limit, so the Codex row says 0%.
     await expect(overview.getByRole("button", { name: /^Codex（Coding Bot、Night Bot、Ops Bot、Review Bot）：.*剩余 0%$/ })).toBeVisible();
     await expect(overview.getByRole("button", { name: /^Claude Code（Opus Bot）：.*剩余 30%$/ })).toBeVisible();
-    await expect(overview.getByRole("button", { name: /^Claude Code（Writing Bot）：.*剩余 70%$/ })).toBeVisible();
+    await expect(overview.getByRole("button", { name: /^Claude Code · Fable（Writing Bot）：Fable · .*剩余 70%$/ })).toBeVisible();
     await expect(rows).toHaveCount(3);
     // The model is the row title; its Bots are listed under it.
     const codex = rows.filter({ hasText: "Ops Bot" });
