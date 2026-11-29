@@ -7,7 +7,13 @@
 .overview-host-head strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13.5px;font-weight:650}
 .overview-host-head span{flex:none;color:var(--muted);font-size:12px}
 .overview-expand{margin-left:auto;width:26px;height:26px;padding:0;color:var(--muted)}
-.overview-group-head{display:flex;align-items:center;gap:6px;margin:10px 4px 4px;color:var(--muted);font-size:12px;white-space:nowrap}
+.overview-group-head{display:flex;align-items:center;gap:6px;margin:10px 0 4px;padding:2px 4px;border:0;border-radius:6px;background:transparent;color:var(--muted);font:inherit;font-size:12px;white-space:nowrap;cursor:pointer}
+.overview-group-head:hover{background:var(--canvas-hover)}
+.overview-group-head:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.overview-grid[hidden]{display:none}
+.overview-fold{flex:none;transition:transform .15s ease}
+.overview-group-head[aria-expanded=false] .overview-fold{transform:rotate(-90deg)}
+@media (prefers-reduced-motion:reduce){.overview-fold{transition:none}}
 .overview-group-head b{color:var(--text);font-weight:600}
 .overview-group-head i{width:6px;height:6px;border-radius:50%;background:var(--muted)}
 .overview-group-head i[data-group=working]{background:#3478f6}

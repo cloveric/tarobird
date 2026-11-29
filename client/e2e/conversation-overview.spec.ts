@@ -77,16 +77,31 @@ test("全览 lists every conversation by Host and state, moves tiles live, and o
     const lineUp = await sidebar(page).locator(".overview-tile .avatar").evaluateAll(nodes => new Set(nodes.map(node => Math.round(node.getBoundingClientRect().width))).size);
     expect(lineUp).toBe(1);
 
-    // A finished turn moves its tile to 已完成 · 未读 without reopening the view, sliding there.
+    // A finished turn moves its tile to 已完成 · 未读 without reopening the view. Tiles do not fly between places
+    // (owner, 2026-11-29: 「动画飞来飞去」): no tile is animated across the view.
     await page.evaluate(() => { const w = window as unknown as { slides: string[] }; w.slides = []; const animate = Element.prototype.animate; Element.prototype.animate = function (this: Element, ...args: Parameters<Element["animate"]>) { if ((this as HTMLElement).dataset.tile) w.slides.push((this as HTMLElement).getAttribute("aria-label") ?? ""); return animate.apply(this, args); }; });
     await a.store.publishBotMessage("beta", { id: stream.id, conversationId: running.id, blocks: [{ type: "text", text: "盘点完成。" }] });
     await expect(tile(group("macmini", "已完成 · 未读"), "盘点开放事项")).toBeVisible();
-    await expect.poll(() => page.evaluate(() => (window as unknown as { slides: string[] }).slides.some(label => label.startsWith("盘点开放事项，")))).toBe(true);
+    await page.waitForTimeout(400);
+    expect(await page.evaluate(() => (window as unknown as { slides: string[] }).slides)).toEqual([]);
     await expect(group("macmini", "工作中").getByRole("button", { name: /^盘点开放事项，/ })).toHaveCount(0);
     // Opening a finished chat reads it: the tile returns to 待机中.
     await tile(group("macmini", "已完成 · 未读"), "日程和邮件").click();
     await expect(workspace(page).getByRole("heading", { name: "日程和邮件", exact: true })).toBeVisible();
     await expect(tile(group("macmini", "待机中"), "日程和邮件")).toHaveAttribute("aria-current", "page");
+    // Each group folds with one tap and unfolds with the next; the board shares the same folds.
+    const idleHead = group("macmini", "待机中").getByRole("button", { name: /^待机中/ });
+    await expect(idleHead).toHaveAttribute("aria-expanded", "true");
+    await idleHead.click();
+    await expect(idleHead).toHaveAttribute("aria-expanded", "false");
+    await expect(tile(group("macmini", "待机中"), "周报整理")).toBeHidden();
+    await sidebar(page).getByRole("button", { name: "展开对话全览", exact: true }).click();
+    const boardIdle = page.getByRole("main", { name: "对话全览", exact: true }).getByRole("group", { name: "macmini · 待机中", exact: true });
+    await expect(boardIdle.getByRole("button", { name: /^待机中/ })).toHaveAttribute("aria-expanded", "false");
+    await boardIdle.getByRole("button", { name: /^待机中/ }).click();
+    await expect(boardIdle.getByRole("button", { name: /^周报整理，/ })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(tile(group("macmini", "待机中"), "周报整理")).toBeVisible();
 
     // B: the board takes the main area; each Host is a card with the same three lanes.
     await sidebar(page).getByRole("button", { name: "展开对话全览", exact: true }).click();
