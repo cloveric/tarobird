@@ -117,6 +117,22 @@ test("全览 lists every conversation by Host and state, moves tiles live, and o
       await page.evaluate(value => document.documentElement.style.setProperty("--desktop-sidebar-width", `${value}px`), width);
       expect(await sidebar(page).getByRole("group", { name: "列表排列方式", exact: true }).evaluate(node => [...node.children].every(button => button.scrollWidth <= button.clientWidth + 1) && node.scrollWidth <= node.clientWidth + 1)).toBe(true);
     }
+    // ADHD offers 全览 too: its guarded exit opens 全览, and 按对话 there leaves 全览 (owner, 2026-11-29).
+    const adhdShell = page.locator(".adhd-shell"), boardViews = adhdShell.getByRole("group", { name: "列表排列方式", exact: true });
+    await views.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await expect(boardViews.getByRole("button")).toHaveText(["按 Bot", "按对话", "ADHD", "全览"]);
+    await expect(boardViews.getByRole("button", { name: "全览", exact: true })).toHaveAttribute("aria-pressed", "false");
+    await boardViews.getByRole("button", { name: "全览", exact: true }).click();
+    await expect(adhdShell).toHaveCount(0);
+    await expect(views.getByRole("button", { name: "全览", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(sidebar(page).locator(".conversation-overview")).toBeVisible();
+    await views.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await boardViews.getByRole("button", { name: "按对话", exact: true }).click();
+    await expect(adhdShell).toHaveCount(0);
+    await expect(views.getByRole("button", { name: "按对话", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(sidebar(page).locator(".conversation-overview")).toHaveCount(0);
+    await views.getByRole("button", { name: "全览", exact: true }).click();
+    await expect(sidebar(page).locator(".conversation-overview")).toBeVisible();
     // Another view leaves 全览 and brings the filters back.
     await sidebar(page).getByRole("group", { name: "列表排列方式", exact: true }).getByRole("button", { name: "按对话", exact: true }).click();
     await expect(sidebar(page).getByRole("group", { name: "筛选会话", exact: true })).toBeVisible();
