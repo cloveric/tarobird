@@ -20,4 +20,3 @@ export function overviewGroups(host: InboxHost, showDisconnectedBots: boolean): 
   for (const key of OVERVIEW_GROUPS) groups[key].sort((a, b) => since(b) - since(a) || a.key.localeCompare(b.key));
   return groups;
 }
-

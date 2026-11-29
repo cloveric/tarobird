@@ -38,6 +38,7 @@ export class RemoteScreenViewer {
   private frames = new Map<number, { generation: number; at: number; captureMs: number }>();
   private readonly metricsTracker = new ScreenMetricsTracker();
   private readonly rtcSignaling?: ScreenRtcSignaling;
+  private rtcAllowed: boolean;
   private rtc?: ScreenRtcReceiver;
   private rtcActive = false;
   private rtcStartedAt = 0;
@@ -59,7 +60,8 @@ export class RemoteScreenViewer {
   private readonly flight: number; private readonly reportHeld: boolean;
   constructor(readonly join: ScreenJoin, private canvas: HTMLCanvasElement, private change: (state: ViewerState) => void, options: RemoteScreenViewerOptions = {}) {
     this.rtcSignaling = options.rtcSignaling;
-    this.state.rtcProgress = join.rtc && options.rtcSignaling ? "waiting" : "not_negotiated";
+    this.rtcAllowed = join.rtc === true && !!options.rtcSignaling;
+    this.state.rtcProgress = this.rtcAllowed ? "waiting" : "not_negotiated";
     this.tcpRoute = options.routeHint ?? "tcp_default";
     this.udpRequested = options.udpRequested ?? join.rtc === true;
     this.channel = (options.transport ?? electronScreenViewerTransport)(join);
@@ -93,6 +95,12 @@ export class RemoteScreenViewer {
   setRoute(route: ScreenRouteKind, options: { udpRequested?: boolean; udpConnected?: boolean } = {}) {
     this.tcpRoute = route;
     if (options.udpRequested !== undefined) this.udpRequested = options.udpRequested;
+    if (options.udpRequested === false && this.rtcAllowed) {
+      // The Hub revokes RTC for this session when its UDP policy turns off.
+      this.rtcAllowed = false;
+      this.rtc?.stop(); this.rtc = undefined;
+      this.update({ rtcProgress: "not_negotiated", rtcHdDecoderUnavailable: false });
+    }
     if (this.rtcActive) return;
     this.metricsTracker.setRoute(route, options);
     if (!this.disposed && this.port && this.visible && this.state.state !== "closed") {
@@ -132,7 +140,7 @@ export class RemoteScreenViewer {
     if(Math.max(value.width,value.height)>limit.longEdge||value.width*value.height>limit.area||limit.h264Only&&value.codec!=="h264")throw new Error("screen_stream_invalid");
   }
   private startRtc() {
-    if (this.rtc || !this.join.rtc || !this.rtcSignaling || !this.visible || this.disposed || !this.stream) return;
+    if (this.rtc || !this.rtcAllowed || !this.rtcSignaling || !this.visible || this.disposed || !this.stream) return;
     const rtc = this.rtc = new ScreenRtcReceiver(this.join, this.rtcSignaling, picture => this.drawRtc(picture),
       stamp => this.ackRtc(stamp), stats => this.updateRtcStats(stats), () => this.fallbackRtc(),
       failure => { if (!this.disposed && this.visible) this.update({ rtcProgress: failure }); });
@@ -290,7 +298,7 @@ export class RemoteScreenViewer {
     this.stream = undefined; this.closeDecoder(); ++this.streamEpoch; this.picture = undefined; this.frames.clear();
     this.metricsTracker.resetStream(this.minimumGeneration);
     this.sendVisibility();
-    this.update({ fresh: false, rtcProgress: this.join.rtc && this.rtcSignaling ? "waiting" : "not_negotiated", rtcHdDecoderUnavailable: false });
+    this.update({ fresh: false, rtcProgress: this.rtcAllowed ? "waiting" : "not_negotiated", rtcHdDecoderUnavailable: false });
   }
   wheel(event: Extract<ScreenInputEvent, { kind: "wheel" }>) {
     if (!this.lease || !this.state.controlling || !this.state.fresh || !this.visible || !this.focused()) return;

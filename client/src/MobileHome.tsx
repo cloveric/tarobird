@@ -251,8 +251,9 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
   const activeHost = hosts.find((host) => host.id === activeHostId);
   const needle = query.trim().toLocaleLowerCase();
   const totalUnread = rows.reduce((sum, row) => sum + row.unread, 0);
-  const totalAttention = scopedRows.reduce((sum, row) => sum + row.attention.length, 0);
   const scoped = tab === 'messages' && !!botScope;
+  const filterUnread = scoped ? scopedRows.reduce((sum, row) => sum + row.unread, 0) : totalUnread;
+  const totalAttention = scopedRows.reduce((sum, row) => sum + row.attention.length, 0);
   const title = scoped ? scopeBot ? t('{0} 的对话', scopeBot.name) : t('Bot 已不可用')
     : tab === 'messages' ? t('消息') : tab === 'bots' ? t('Bot') : t('我的');
   const noticeHost = scopeHost ?? activeHost;
@@ -283,7 +284,7 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
           )}
         </div>
         {searching && <SearchField key={tab} inputRef={searchInput} value={query} onChange={setQuery} close={closeSearch} scoped={tab === 'messages' && !!botScope} />}
-        {tab === 'messages' && <div className="mh-filter-toolbar"><FilterBar value={filter} onChange={setFilter} unread={totalUnread} attention={totalAttention}/><MobileListOptions
+        {tab === 'messages' && <div className="mh-filter-toolbar"><FilterBar value={filter} onChange={setFilter} unread={filterUnread} attention={totalAttention}/><MobileListOptions
           hosts={hosts} registeredHostCount={totalHosts} activeHostId={activeHostId} scopedHostId={botScope?.hostId} visible={visible} disabled={!!bulk?.active}
           groupByHost={props.groupByHost ?? false} changeGroupByHost={props.changeGroupByHost}
           showDisconnectedBots={props.showDisconnectedBots ?? false} changeShowDisconnectedBots={props.changeShowDisconnectedBots}

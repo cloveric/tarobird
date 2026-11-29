@@ -25,7 +25,7 @@ import { helperEnvironment } from '../helper-rpc.mjs';
 
 const { values } = parseArgs({ options: { lab: { type: 'string' }, electron: { type: 'string' }, browser: { type: 'string' }, mode: { type: 'string' },
   'before-confirm': { type: 'string' }, quality: { type: 'string' }, 'legacy-peer': { type: 'string' }, 'no-hd-encoder': { type: 'boolean' }, 'udp-disabled': { type: 'boolean' }, 'deny-all-udp': { type: 'boolean' },
-  'sustain-seconds': { type: 'string' }, 'disable-while-playing': { type: 'boolean' }, 'stall-hd-decoder': { type: 'boolean' } } });
+  'sustain-seconds': { type: 'string' }, 'disable-while-playing': { type: 'boolean' }, 'stall-hd-decoder': { type: 'boolean' }, 'retry-hd-probes': { type: 'boolean' } } });
 if (!values.lab || !values.electron || !['chromium', 'webkit'].includes(values.browser ?? 'chromium') || !['relay', 'lan'].includes(values.mode ?? 'relay')) throw new Error('usage: --lab <private .noindex dir> --electron <executable> [--browser chromium|webkit] [--mode relay|lan]');
 const mode = values.mode ?? 'relay', engine = values.browser ?? 'chromium';
 const beforeConfirm = values['before-confirm'], quality = values.quality, legacy = values['legacy-peer'];
@@ -43,6 +43,23 @@ if (disableWhilePlaying && (!quality || mode !== 'relay' || legacy || noHdEncode
 const stallHdDecoder = values['stall-hd-decoder'] === true;
 if (stallHdDecoder && (!quality || legacy || noHdEncoder || denyAllUdp || disableWhilePlaying))
   throw new Error('--stall-hd-decoder requires an HD session without another injected UDP failure');
+const retryHdProbes = values['retry-hd-probes'] === true;
+if (retryHdProbes && (!quality || [legacy, noHdEncoder, udpDisabled, denyAllUdp, stallHdDecoder].some(Boolean)))
+  throw new Error('--retry-hd-probes requires HD UDP without another injected failure');
+const encoderProbeScript = noHdEncoder
+  ? "Object.defineProperty(navigator.mediaCapabilities, 'encodingInfo', { value: async () => ({ supported: false }) });"
+  : retryHdProbes ? `{
+    const capabilities = navigator.mediaCapabilities;
+    const encodingInfo = capabilities.encodingInfo.bind(capabilities);
+    let timedOut = false;
+    capabilities.encodingInfo = config => {
+      if (config.type === 'webrtc' && !timedOut) {
+        timedOut = true;
+        return new Promise(() => {});
+      }
+      return encodingInfo(config);
+    };
+  }` : '';
 const prepareModes = [];
 const [expectedWidth, expectedHeight] = quality === 'qhd' ? [2560, 1440] : quality === 'sharp' ? [3072, 1920] : [640, 360];
 if (beforeConfirm && (mode !== 'relay' || !['drop', 'timeout'].includes(beforeConfirm))) throw new Error('--before-confirm requires relay mode and drop or timeout');
@@ -52,7 +69,7 @@ const here = path.dirname(fileURLToPath(import.meta.url)), electronDir = path.di
 await mkdir(capture, { recursive: true });
 await Promise.all([
   build({ entryPoints: [path.join(electronDir, 'screen-capture-page.mjs')], outfile: path.join(capture, 'capture.js'), bundle: true, format: 'iife', platform: 'browser', target: 'chrome140',
-    ...(noHdEncoder ? { banner: { js: "Object.defineProperty(navigator.mediaCapabilities, 'encodingInfo', { value: async () => ({ supported: false }) });" } } : {}) }),
+    ...(encoderProbeScript ? { banner: { js: encoderProbeScript } } : {}) }),
   build({ entryPoints: [path.join(electronDir, 'screen-capture-preload.mjs')], outfile: path.join(app, 'capture-preload.cjs'), bundle: true, format: 'cjs', platform: 'node', external: ['electron'] }),
   build({ entryPoints: [path.join(here, 'screen-udp-smoke-main.mjs')], outfile: path.join(app, 'main.mjs'), bundle: true, format: 'esm', platform: 'node',
     external: ['electron'], banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' } }),
@@ -180,19 +197,19 @@ try {
   if (denied.status !== 403) throw new Error('ungranted device could reach signaling');
   browser = await (engine === 'webkit' ? webkit : chromium).launch();
   const page = await browser.newPage(engine === 'webkit' ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : { viewport: { width: 1280, height: 800 } });
-  if (quality) await page.addInitScript(({ width, height, stall }) => {
+  if (quality) await page.addInitScript(({ width, height, stall, retry }) => {
     const capabilities = navigator.mediaCapabilities, native = capabilities.decodingInfo.bind(capabilities);
     window.hdDecodeProbes = [];
     capabilities.decodingInfo = config => {
       if (config.type !== 'webrtc') return native(config);
       window.hdDecodeProbes.push({ width: config.video?.width, height: config.video?.height, paintedTcp: window.receipt?.tcpAcks > 0 });
-      if (stall) return new Promise(() => {});
+      if (stall || retry && window.hdDecodeProbes.length === 1) return new Promise(() => {});
       // The fixture supports this orientation only. Its real browser decoder
       // still has to accept and decode full-size frames in that orientation.
       if (config.video?.width !== width || config.video?.height !== height) return Promise.resolve({ supported: false });
       return native(config);
     };
-  }, { width: expectedWidth, height: expectedHeight, stall: stallHdDecoder });
+  }, { width: expectedWidth, height: expectedHeight, stall: stallHdDecoder, retry: retryHdProbes });
   if (beforeConfirm) await page.addInitScript(() => {
     // Exercise the viewer's older WebKit feature surface in Chromium.
     delete AbortSignal.any;
@@ -408,11 +425,12 @@ try {
   }
   if (quality) {
     const probes = await page.evaluate(() => window.hdDecodeProbes);
-    if (probes.length !== (legacy || udpDisabled ? 0 : 1)
+    if (probes.length !== (legacy || udpDisabled ? 0 : stallHdDecoder || retryHdProbes ? 2 : 1)
       || probes.some(probe => !probe.paintedTcp || probe.width !== expectedWidth || probe.height !== expectedHeight))
       throw new Error('HD decoder probed before TCP paint or at a different geometry');
     report.hdDecodeProbes = probes;
     if (stallHdDecoder) report.stallHdDecoder = true;
+    if (retryHdProbes) report.retryHdProbes = true;
   }
   if (pageErrors.length) throw new Error('fixture page errors: ' + pageErrors.join(', '));
   await writeFile(path.join(run, 'result.json'), JSON.stringify(report, null, 2) + '\n');

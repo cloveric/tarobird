@@ -278,7 +278,8 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   useLayoutEffect(()=>{const node=lastFocus.current;if(!mobile||!node||node.isConnected||document.activeElement&&document.activeElement!==document.body||!activeNow.current||!document.hasFocus())return;(state.state!=="closed"?canvas.current:keyboardButton.current)?.focus({preventScroll:true});},[landscape]);
   const hint = tcpHint.current;
   const activeRoute = resolveScreenRoute(connState.route?.name, hint?.connection === connection && hint.url === connState.route?.url ? hint.route : undefined);
-  const udpRequested = status?.udpStatus?.enabled ?? false;
+  const udpEnabled = status?.udpStatus?.enabled;
+  const udpRequested = udpEnabled ?? false;
   const udpConnected = state.metrics?.udpConnected === true;
   const hdNotNegotiated = screenQualityProfile(quality).h264Only && state.rtcProgress === "not_negotiated";
   const udpSessionStatus = !udpRequested ? t("未开启 · 当前使用 TCP")
@@ -288,8 +289,8 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     : udpConnected ? t("已连通")
     : udpProgressLabel(state.rtcProgress);
   useEffect(() => {
-    viewer.current?.setRoute(activeRoute, { udpRequested });
-  }, [activeRoute, udpRequested]);
+    viewer.current?.setRoute(activeRoute, { udpRequested: udpEnabled });
+  }, [activeRoute, udpEnabled]);
   const settingsShown=state.state==="closed"&&!!openSettings&&!!(blocked||statusError||error);
   const legacyConnect=()=>{setLegacyQuality(true);setQuality(SCREEN_DEFAULT_QUALITY);void connect(SCREEN_DEFAULT_QUALITY,true);};
   const rail=RAIL_LABELS[locale];

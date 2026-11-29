@@ -689,29 +689,51 @@ test(`watching at ${quality} distinguishes UDP negotiation in progress from a re
 });
 }
 
-test("the HD decoder probe can time out while the viewer keeps its TCP picture", async ({ page }) => {
+for (const changeQuality of [false, true]) {
+test(changeQuality ? "changing quality cancels a pending HD decoder retry" : "exhausting HD decoder probes keeps the viewer on TCP", async ({ page }) => {
   await page.getByRole("button", { name: "断开", exact: true }).click();
-  await page.evaluate(() => {
+  await page.evaluate((changeQuality) => {
     const fixture = (window as any).screenFixture, connection = (window as any).screenConnection;
     fixture.hostUdpStatus = { enabled: true, state: "fallback_tcp", route: "tcp_vps_relay" };
     fixture.rtcRequests = 0;
+    fixture.hdProbes = [];
     const open = connection.screenOpen;
     connection.screenOpen = async (input: unknown) => {
       const result = await open(input);
+      if ((input as { quality?: string }).quality !== "qhd") return result;
       return { ...result, join: { ...result.join, rtc: true }, rtcSignaling: {
         request: async () => { fixture.rtcRequests++; throw new Error("unexpected UDP request"); },
         signOffer: async () => "", verifyAnswer: () => false,
       } };
     };
-    Object.defineProperty(navigator.mediaCapabilities, "decodingInfo", { value: () => new Promise(() => {}) });
-  });
+    Object.defineProperty(navigator.mediaCapabilities, "decodingInfo", {
+      value: () => new Promise(resolve => { fixture.hdProbes.push(resolve); }),
+    });
+    if (changeQuality) fixture.delayStop = true;
+  }, changeQuality);
   await page.getByLabel("画面清晰度", { exact: true }).selectOption("qhd");
   await page.getByRole("button", { name: "连接屏幕", exact: true }).click();
   await expect(page.getByRole("button", { name: "开始控制", exact: true })).toBeEnabled();
-  await page.getByRole("button", { name: "显示性能数据", exact: true }).click();
-  const overlay = page.getByRole("region", { name: "屏幕性能数据", exact: true });
-  await expect(overlay).toContainText("此查看端未确认当前尺寸的高清 UDP 解码");
-  await expect(overlay).toContainText("TCP · VPS 中转");
-  await expect(page.getByRole("button", { name: "开始控制", exact: true })).toBeEnabled();
+  if (changeQuality) {
+    await expect.poll(() => page.evaluate(() => (window as any).screenFixture.hdProbes.length)).toBe(2);
+    await page.getByLabel("画面清晰度", { exact: true }).selectOption("smooth");
+    await expect.poll(() => page.evaluate(() => !!(window as any).screenFixture.resumeStop)).toBe(true);
+    await page.evaluate(() => {
+      const fixture = (window as any).screenFixture;
+      for (const settle of fixture.hdProbes) settle({ supported: true });
+      fixture.delayStop = false;
+      fixture.resumeStop();
+    });
+    await expect(page.getByRole("button", { name: "开始控制", exact: true })).toBeEnabled();
+    expect(await page.evaluate(() => (window as any).screenFixture.requests.at(-1).quality)).toBe("smooth");
+  } else {
+    await page.getByRole("button", { name: "显示性能数据", exact: true }).click();
+    const overlay = page.getByRole("region", { name: "屏幕性能数据", exact: true });
+    await expect(overlay).toContainText("此查看端未确认当前尺寸的高清 UDP 解码");
+    await expect(overlay).toContainText("TCP · VPS 中转");
+    await expect(page.getByRole("button", { name: "开始控制", exact: true })).toBeEnabled();
+  }
   expect(await page.evaluate(() => (window as any).screenFixture.rtcRequests)).toBe(0);
+  expect(await page.evaluate(() => (window as any).screenFixture.hdProbes.length)).toBe(2);
 });
+}
