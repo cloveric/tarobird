@@ -6,9 +6,10 @@ screen session opens. The existing **UDP boost (experimental)** checkbox is
 off by default and uses the saved Host preference. Off means TCP at every
 quality. On applies to 720p, 1080p, 2K and Up to 3K alike. A session upgrades
 only after both peers support its selected quality and UDP delivers a verified
-picture. Turning the checkbox off retires active UDP and retains the TCP
-session. The existing screen grant, device membership, capture permission and
-control lease apply on every route.
+picture. Turning the checkbox off retires UDP for the current viewing session
+and keeps it on TCP. To use UDP again, turn the checkbox on and reopen screen
+viewing to start a new session. The existing screen grant, device membership,
+capture permission and control lease apply on every route.
 
 The viewer starts with TCP while it attempts LAN, Tailscale, UDP hole punching
 through the configured VPS STUN endpoint, and paired VPS UDP forwarding in
@@ -38,13 +39,16 @@ opt-in applies to both paths. Old peers and runtimes without the required
 VP8 encoding or decoding capability keep the H.264 TCP stream. The initial
 visible picture is always TCP. Only an opted-in HD session probes the viewer's
 VP8 decoder, after that first picture and at its exact dimensions and orientation.
-The probe is limited to one second and stops waiting when the session retires.
+The capture App checks its VP8 encoder for each HD UDP offer. Each decoder or
+encoder check waits up to one second per query, with at most two queries. Only
+a timeout triggers a retry. An explicit unsupported result ends the check
+immediately. TCP carries the picture throughout both queries. Retiring the
+viewer or capture attempt cancels the wait and discards late results.
 The viewer switches to HD UDP only when a verified frame matches that session's
-TCP dimensions. The capture App
-requests a 30 fps ceiling for HD UDP (or the lower accepted capture rate)
-and prioritizes retaining resolution under load. If Chromium scales the
-picture below the agreed dimensions, the viewer uses the TCP stream at the
-same quality. A smaller source may have smaller dimensions at either
+TCP dimensions. The capture App requests a 30 fps ceiling for HD UDP (or the
+lower accepted capture rate) and prioritizes retaining resolution under load.
+If Chromium scales the picture below the agreed dimensions, the viewer uses
+the TCP stream at the same quality. A smaller source may have smaller dimensions at either
 quality, since capture uses the display's available physical pixels.
 VP8 preserves the input capture timestamp needed for the encoded RTP frame
 proof. The current Electron H.264 RTP path does not provide that same proof.
@@ -138,8 +142,12 @@ or `--legacy-peer target` to exercise the previous capability contract. Use
 Use `--udp-disabled` to verify TCP with the default-off Host policy,
 `--disable-while-playing` to test a live switch-off while the relay remains
 reachable, and `--deny-all-udp` to exercise all four rejected UDP routes while TCP continues.
-Use `--stall-hd-decoder` to keep the viewer's desktop on TCP when the HD
-probe stalls. With `--udp-disabled` the stalled decoder must never be queried.
+Add `--retry-hd-probes` to either HD Chromium command to stall the first
+decoder and encoder queries. The smoke run checks for TCP first, then a
+full-size moving VP8 picture on UDP after the retries and full-size H.264
+on the same session after relay interruption. Use `--stall-hd-decoder` to
+exhaust both decoder queries and keep the same TCP session with no UDP
+prepare requests. With `--udp-disabled` the decoder must never be queried.
 Add `--sustain-seconds 20` to either HD media run or the default-off control
 run to sample full-size, progressing pictures and isolated Electron CPU.
 CPU readings cover the synthetic capture renderer and target process group.
