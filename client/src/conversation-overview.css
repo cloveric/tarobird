@@ -37,10 +37,8 @@
 .overview-summary strong{display:block;color:var(--text);font-size:13px}
 /* B: the main area. */
 .overview-shell{display:flex;height:100dvh;min-width:0;overflow:hidden;background:var(--bg)}
-.conversation-overview.is-board{flex:1;min-width:0;overflow:auto;padding:22px 28px 32px}
-.overview-board-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:6px}
-.overview-board-head h1{margin:0 0 4px;font-size:18px}
-.overview-board-head p{margin:0;color:var(--muted);font-size:12.5px}
+.conversation-overview.is-board{flex:1;min-width:0;overflow:auto;padding:19px 28px 32px}
+.overview-board-head{display:flex;align-items:center;justify-content:flex-end;gap:16px;margin-bottom:6px}
 .overview-collapse{flex:none;display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border:1px solid var(--border);border-radius:999px;background:var(--bg);color:var(--text);font:inherit;font-size:12.5px;cursor:pointer}
 .overview-collapse:hover{background:var(--canvas-hover)}
 .is-board .overview-host{margin-top:14px;padding:4px 16px 14px;border:1px solid var(--border);border-radius:14px}

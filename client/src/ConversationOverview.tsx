@@ -90,7 +90,6 @@ export function OverviewBoard({ hosts, showDisconnectedBots, open, collapse }: {
   }, [collapse]);
   return <main className="conversation-overview is-board" aria-label={t("对话全览")}>
     <header className="overview-board-head">
-      <div><h1>{t("对话全览")}</h1><p>{t("按主机分组，工作中、已完成未读、待机中实时更新。点任意对话打开它，并收回侧栏。")}</p></div>
       <button ref={back} type="button" className="overview-collapse" onClick={collapse}><Minimize2 size={14}/>{t("收起到侧栏")}</button>
     </header>
     {hosts.map(host => <HostSection key={host.id} host={host} groups={groupsOf(host)} size={52} current={undefined} open={open} lanes/>)}

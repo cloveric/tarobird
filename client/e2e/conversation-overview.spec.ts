@@ -107,6 +107,11 @@ test("全览 lists every conversation by Host and state, moves tiles live, and o
     await sidebar(page).getByRole("button", { name: "展开对话全览", exact: true }).click();
     const board = page.getByRole("main", { name: "对话全览", exact: true });
     await expect(board).toBeVisible();
+    // No title or description above the cards (owner, 2026-11-29); the first Host card starts level with the view switch.
+    await expect(board.locator("h1")).toHaveCount(0);
+    await expect(board).not.toContainText("按主机分组");
+    const tops = await page.evaluate(() => [document.querySelector('.overview-shell [role=group][aria-label="列表排列方式"]')!, document.querySelector(".is-board .overview-host")!].map(node => Math.round(node.getBoundingClientRect().top)));
+    expect(tops[1]).toBe(tops[0]);
     await expect(workspace(page)).toHaveCount(0);
     await expect(page.locator(".overview-summary")).toContainText("studio-b");
     await expect(board.getByRole("group", { name: "macmini · 工作中", exact: true }).getByRole("button", { name: "合同条款核对，等你处理", exact: true })).toBeVisible();
