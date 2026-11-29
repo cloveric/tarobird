@@ -107,6 +107,8 @@ test("全览 lists every conversation by Host and state, moves tiles live, and o
     await sidebar(page).getByRole("button", { name: "展开对话全览", exact: true }).click();
     const board = page.getByRole("main", { name: "对话全览", exact: true });
     await expect(board).toBeVisible();
+    // Every group's fold mark lines up on the board, whatever the label's length (owner, 2026-11-29: 「对齐后好看」).
+    expect(await board.locator(".overview-fold").evaluateAll(nodes => new Set(nodes.map(node => Math.round(node.getBoundingClientRect().left))).size)).toBe(1);
     await expect(workspace(page)).toHaveCount(0);
     await expect(page.locator(".overview-summary")).toContainText("studio-b");
     await expect(board.getByRole("group", { name: "macmini · 工作中", exact: true }).getByRole("button", { name: "合同条款核对，等你处理", exact: true })).toBeVisible();
