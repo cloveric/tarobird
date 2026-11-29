@@ -133,19 +133,16 @@ function WindowQuota({
   </div>;
 }
 
-type OverviewRow = { key: string; names: string[]; engine: QuotaEngine; scopes: QuotaScope[]; left: number; displayLeft: string; window: string; resetsAt?: string };
-/** Readings this close in reset time count as the same quota window. */
-const SAME_RESET_MS = 2 * 60_000;
-const sameReading = (row: OverviewRow, reading: OverviewRow) =>
-  row.engine === reading.engine && row.displayLeft === reading.displayLeft && row.window === reading.window
-  && (row.resetsAt === undefined ? reading.resetsAt === undefined
-    : reading.resetsAt !== undefined && Math.abs(Date.parse(row.resetsAt) - Date.parse(reading.resetsAt)) <= SAME_RESET_MS);
-/** One row per model and reading: Bots of the same engine whose tightest percent window reads the same share a row,
- *  different readings of one engine sit next to each other. Engines with the least left come first; Bots without a
- *  percent window are only named. */
-function overviewRows(scopes: readonly QuotaScope[], labels: ReadonlyMap<string, string>, formatNumber: (value: number) => string) {
-  const readings: OverviewRow[] = [];
-  const rows: OverviewRow[] = [], unread: { scope: QuotaScope; names: string[] }[] = [], login: string[] = [], unsupported: string[] = [], nonPercent: string[] = [];
+type OverviewRow = { key: string; names: string[]; engine: QuotaEngine; scopes: QuotaScope[]; source: QuotaScope; left: number; window: string; resetsAt?: string };
+/** Fable has its own quota (owner, 2026-11-29: 「fable单独计算额度」), so its Bots keep a row of their own. */
+const fableScope = (scope: QuotaScope, model?: string) => scope.engine === "claude"
+  && (/fable/i.test(model ?? "") || scope.pools.some(pool => /fable/i.test(pool.id) || /fable/i.test(pool.label)));
+/** One row per model (owner, 2026-11-29: 「我说是按照模型分的」): every Bot of an engine shares its row, whatever it
+ *  read and when. The row shows the least left among them, with that reading's window and reset, so it never says
+ *  more is left than any of its Bots has. Engines with the least left come first; Bots without a percent window are
+ *  only named. */
+function overviewRows(scopes: readonly QuotaScope[], labels: ReadonlyMap<string, string>, models: ReadonlyMap<string, string>) {
+  const rows = new Map<string, OverviewRow>(), unread: { scope: QuotaScope; names: string[] }[] = [], login: string[] = [], unsupported: string[] = [], nonPercent: string[] = [];
   for (const scope of scopes) {
     let best: { left: number; window: string; resetsAt?: string } | undefined;
     for (const pool of scope.pools) for (const window of pool.windows) {
@@ -157,33 +154,26 @@ function overviewRows(scopes: readonly QuotaScope[], labels: ReadonlyMap<string,
     }
     // The Host sends one scope per Bot. botIds also contains every verified account peer.
     const name = labels.get(scope.id) ?? scope.label;
-    if (best) {
-      readings.push({ key: scope.id, names: [name], engine: scope.engine, scopes: [scope], displayLeft: formatNumber(best.left), ...best });
+    if (!best) {
+      if (scope.state === "login_required") login.push(name);
+      else if (scope.state === "unsupported" || scope.capability.mode === "unsupported") unsupported.push(name);
+      else if (scope.state === "ready" || scope.state === "stale") nonPercent.push(name);
+      else unread.push({ scope, names: [name] });
+      continue;
     }
-    else if (scope.state === "login_required") login.push(name);
-    else if (scope.state === "unsupported" || scope.capability.mode === "unsupported") unsupported.push(name);
-    else if (scope.state === "ready" || scope.state === "stale") nonPercent.push(name);
-    else unread.push({ scope, names: [name] });
+    const key = fableScope(scope, models.get(scope.id)) ? `${scope.engine}:fable` : scope.engine, row = rows.get(key);
+    if (!row) { rows.set(key, { key, names: [], engine: scope.engine, scopes: [scope], source: scope, ...best }); continue; }
+    row.scopes.push(scope);
+    if (best.left < row.left) Object.assign(row, { source: scope, left: best.left, window: best.window, resetsAt: best.resetsAt });
   }
-  // Start each cluster at its earliest reset so all members are within the tolerance of each other.
-  const resetTime = (reading: OverviewRow) => reading.resetsAt ? Date.parse(reading.resetsAt) : 0;
-  readings.sort((a, b) => resetTime(a) - resetTime(b) || a.key.localeCompare(b.key));
-  for (const reading of readings) {
-    const row = rows.find(item => sameReading(item, reading));
-    if (!row) { rows.push(reading); continue; }
-    row.scopes.push(...reading.scopes);
-    row.left = Math.min(row.left, reading.left);
-  }
-  for (const row of rows) {
+  const list = [...rows.values()];
+  for (const row of list) {
     const scopeName = (scope: QuotaScope) => labels.get(scope.id) ?? scope.label;
     row.scopes.sort((a, b) => scopeName(a).localeCompare(scopeName(b)) || a.id.localeCompare(b.id));
     row.names = row.scopes.map(scopeName);
   }
-  const tightest = new Map<QuotaEngine, number>();
-  for (const row of rows) tightest.set(row.engine, Math.min(tightest.get(row.engine) ?? 100, row.left));
-  rows.sort((a, b) => tightest.get(a.engine)! - tightest.get(b.engine)! || engines[a.engine].localeCompare(engines[b.engine])
-    || a.left - b.left || a.names[0]!.localeCompare(b.names[0]!));
-  return { rows, unread, login, unsupported, nonPercent };
+  list.sort((a, b) => a.left - b.left || engines[a.engine].localeCompare(engines[b.engine]) || a.names[0]!.localeCompare(b.names[0]!));
+  return { rows: list, unread, login, unsupported, nonPercent };
 }
 
 export function EngineQuota({ connection, active }: { connection: HubConnection; active: boolean }) {
@@ -207,7 +197,7 @@ export function EngineQuota({ connection, active }: { connection: HubConnection;
 
   const botLabels = new Map(state.bots.map(bot => [bot.id, bot.name]));
   const cards = quota.directory ? groupQuotaScopesByAccount(quota.directory.scopes, { now, botLabels }) : [];
-  const overview = quota.directory ? overviewRows(quota.directory.scopes, botLabels, formatNumber) : undefined;
+  const overview = quota.directory ? overviewRows(quota.directory.scopes, botLabels, new Map(state.bots.map(bot => [bot.id, bot.model]))) : undefined;
   const cardOf = new Map(cards.flatMap((card, index) => card.scopes.map(item => [item.id, index] as const)));
   const jumpTo = (scope: QuotaScope) => { const index = cardOf.get(scope.id); if (index !== undefined) document.getElementById(`quota-card-${index}`)?.scrollIntoView({ block: "start", behavior: "smooth" }); };
   const cardScopes = (scope: QuotaScope) => cards[cardOf.get(scope.id) ?? -1]?.scopes ?? [scope];
@@ -256,12 +246,12 @@ export function EngineQuota({ connection, active }: { connection: HubConnection;
       {overview && (overview.rows.length > 0 || overview.unread.length + overview.login.length + overview.unsupported.length + overview.nonPercent.length > 0) && <section className="quota-overview" aria-label={t("全部 Bot 的额度")}>
         <div className="quota-overview-cols" aria-hidden="true"><span>{t("模型")}</span><span>{t("最紧的窗口")}</span><span/><span>{t("剩余")}</span><span>{t("重置")}</span></div>
         {overview.rows.map(row => {
-          const old = row.scopes.some(rowStale), tone = old ? undefined : usageTone(row.left), names = row.names.join("、");
+          const old = rowStale(row.source), tone = old ? undefined : usageTone(row.left), names = row.names.join("、");
           const label = t("{0}：{1}，剩余 {2}%", t("{0}（{1}）", engines[row.engine], names), row.window, formatNumber(row.left));
           return <button type="button" key={row.key} className="quota-overview-row" data-stale={old || undefined} onClick={() => jumpTo(row.scopes[0]!)}
             aria-label={old ? t("上次读数：{0}", label) : label}>
             <span className="quota-overview-bot"><strong>{engines[row.engine]}</strong><small title={names}>{names}</small></span>
-            <span className="quota-overview-window">{old && <>{rowAge(row.scopes) ?? t("待更新")} · </>}{row.window}</span>
+            <span className="quota-overview-window">{old && <>{rowAge([row.source]) ?? t("待更新")} · </>}{row.window}</span>
             <span className="quota-meter" aria-hidden="true"><span data-tone={tone} style={{ width: `${row.left}%` }}/></span>
             <span className="quota-overview-pct" data-tone={tone}>{formatNumber(row.left)}%</span>
             <span className="quota-overview-reset">{row.resetsAt ? formatResetCountdown(row.resetsAt, now).text : ""}</span>
