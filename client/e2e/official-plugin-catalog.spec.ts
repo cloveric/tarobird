@@ -353,3 +353,136 @@ test.describe("Official Plugin Catalog Discovery & Updates (#385)", () => {
     }
   });
 });
+
+test("keeps Meeting Master out of discovery and search until a signed catalog entry arrives, then requires opt-in", async ({ page }) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "meeting-master-catalog-e2e-"));
+  const keypair = createTestMinisignKeypair();
+  const id = "tarobird.meeting-master";
+  const html = "<!doctype html><html><body><main id=\"plugin-root\">Meeting Master marketplace fixture</main></body></html>";
+  let catalogBytes = Buffer.alloc(0);
+  let signature = "";
+  let artifactRequests = 0;
+
+  // The asset can exist before publication. Only the signed directory controls discovery.
+  const fixtureServer = http.createServer((req, res) => {
+    switch (req.url) {
+      case "/official-catalog.v1.json": return res.end(catalogBytes);
+      case "/official-catalog.v1.json.sig": return res.end(signature);
+      case "/meeting-master-fixture.html":
+        artifactRequests++;
+        return res.end(html);
+      default:
+        res.writeHead(404);
+        return res.end();
+    }
+  });
+  await new Promise<void>((resolve) => fixtureServer.listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${(fixtureServer.address() as { port: number }).port}`;
+  const entry = buildPluginEntry({
+    id,
+    name: "Meeting Master",
+    nameZh: "上会大师",
+    version: "1.0.0",
+    html,
+    downloadUrl: `${origin}/meeting-master-fixture.html`,
+    capabilities: ["theme.read", "clipboard.write"],
+    compatibility: {
+      minClientVersion: "1.7.0",
+      minHostVersion: "1.7.0",
+      requiredHostCapabilities: [OFFICIAL_PLUGIN_CATALOG_CAPABILITY],
+      platforms: ["desktop"],
+      runtimes: ["web-chromium"],
+    },
+  });
+  entry.manifest.platforms = ["desktop"];
+  const publish = (catalogVersion: number, entries: OfficialPluginCatalogEntry[], valid = true) => {
+    const catalog: OfficialPluginCatalog = {
+      schemaVersion: 1,
+      catalogVersion,
+      publishedAt: "2026-12-02T12:00:00Z",
+      repository: "cloveric/tarobird-plugins",
+      entries,
+    };
+    catalogBytes = Buffer.from(JSON.stringify(catalog));
+    signature = signMinisign(valid ? catalogBytes : Buffer.from("invalid catalog payload"), keypair, catalogVersion);
+  };
+  publish(1, []);
+
+  let hub: Awaited<ReturnType<typeof HubServer.start>> | undefined;
+  try {
+    hub = await HubServer.start({
+      stateDir: path.join(root, "hub"),
+      clientDir: path.resolve("dist"),
+      pluginArtifactsDir: path.resolve("../dist/plugins"),
+      officialPluginCatalog: {
+        publicKey: keypair.encodedPublicKey,
+        catalogUrl: `${origin}/official-catalog.v1.json`,
+        signatureUrl: `${origin}/official-catalog.v1.json.sig`,
+        allowedOrigins: [origin],
+        hostVersion: "1.7.0",
+      },
+    });
+    await hub.profile.update({ name: "市场验收主机", revision: 0 });
+    await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,online) VALUES('alpha','Alpha Bot','fixture',1)");
+    await hub.store.createConversation("owner", ["alpha"], "上会大师市场验收", "meeting_catalog_chat");
+    await page.goto(hub.url);
+    await preparePairing(page, hub);
+    await page.getByRole("button", { name: "配对此设备", exact: true }).click();
+    await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
+    await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" });
+    await expect(page.getByRole("heading", { name: "上会大师市场验收", level: 1 })).toBeVisible();
+
+    const initialRefresh = page.waitForResponse(response => response.url().includes("/api/plugins/official-catalog?refresh=1"));
+    await openWorkspacePage(page, "插件市场");
+    await initialRefresh;
+    const modal = page.locator("dialog.plugins-modal-dialog[open]");
+    const card = modal.locator(`[data-plugin-id="${id}"]`);
+    const search = modal.getByRole("searchbox", { name: "搜索插件" });
+    const refresh = modal.getByRole("button", { name: "刷新目录", exact: true });
+    const installedCount = modal.getByRole("tab", { name: /已安装/ }).locator(".plugins-tab-count");
+    await expect(card).toHaveCount(0);
+    await expect(modal.getByText("上会大师", { exact: true })).toHaveCount(0);
+    await expect(installedCount).toHaveText("0");
+    await search.fill("上会大师");
+    await expect(card).toHaveCount(0);
+
+    publish(2, [entry], false);
+    await refresh.click();
+    await expect(modal.locator(".plugins-catalog-notice.is-error")).toContainText("官方插件目录签名校验未通过");
+    await expect(card).toHaveCount(0);
+    expect(artifactRequests).toBe(0);
+
+    publish(3, [entry]);
+    await refresh.click();
+    await expect(card).toBeVisible();
+    await expect(card.getByText("上会大师", { exact: true })).toBeVisible();
+    await expect(installedCount).toHaveText("0");
+    expect(artifactRequests).toBe(0);
+    const install = card.getByRole("button", { name: "下载并安装", exact: true });
+    await install.click();
+    const consent = modal.getByRole("alertdialog", { name: "安装前权限确认" });
+    await expect(consent).toContainText("写入剪贴板");
+    await consent.locator(".plugin-consent-actions").getByRole("button", { name: "取消", exact: true }).click();
+    await expect(installedCount).toHaveText("0");
+    expect(artifactRequests).toBe(0);
+
+    await install.click();
+    await consent.getByRole("button", { name: "确认并安装" }).click();
+    await expect(installedCount).toHaveText("1");
+    expect(artifactRequests).toBe(1);
+    await card.getByRole("button", { name: "打开", exact: true }).click();
+    await expect.poll(async () => {
+      const guest = page.frames().find(frame => frame.url() === "about:srcdoc");
+      return await guest?.evaluate(() => document.getElementById("plugin-root")?.textContent).catch(() => null);
+    }).toBe("Meeting Master marketplace fixture");
+    await test.info().attach("meeting-master-marketplace", {
+      contentType: "application/json",
+      body: JSON.stringify({ id, acceptedCatalogVersions: [1, 3], rejectedCatalogVersion: 2, artifactRequests }),
+    });
+  } finally {
+    await page.close();
+    await hub?.close();
+    await new Promise<void>((resolve) => fixtureServer.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
