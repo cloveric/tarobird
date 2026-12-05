@@ -103,13 +103,13 @@ it("distinguishes visible choices that share the same Bot ID, Bot name, and host
   expect(options.map(option => option.id)).toEqual(ids);
   expect(new Set(options.map(option => option.label)).size).toBe(3);
   // The App's aliases: names, Bot IDs and the picker labels.
-  const aliases = options.map(option => ({ id: option.id, names: [option.name, option.botId, option.label] }));
+  const aliases = options.map(option => ({ id: option.id, names: [option.name, option.botId, ...option.aliases] }));
   expect(groupMentions("@Example Bot @shared_bot", aliases)).toEqual({
     ids: [], unresolved: ["Example Bot", "shared_bot"], ambiguous: ["Example Bot", "shared_bot"],
   });
   // The picker writes the readable label, which still binds only that member.
   const draft = insertScopedGroupMention("Please ask @Example", options[2]!) + "review";
-  expect(draft).toBe("Please ask @Example Bot · Example Host · example_b/shared_bot review");
+  expect(draft.replace(/\u00a0/g, " ")).toBe("Please ask @Example Bot · Example Host · example_b/shared_bot review");
   expect(groupMentions(draft, aliases)).toEqual({ ids: [ids[2]], unresolved: [] });
   // A draft from an older picker still carries the exact key.
   expect(groupMentions(`Please ask @${ids[2]} review`, aliases)).toEqual({ ids: [ids[2]], unresolved: [] });

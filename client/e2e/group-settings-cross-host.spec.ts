@@ -325,13 +325,13 @@ test("the @ picker writes a remote member's label, not its member key, and still
     const composer = page.getByRole("textbox", { name: "消息", exact: true });
     await composer.fill("@远端");
     await page.getByRole("button", { name: "远端助手 · 示例远端", exact: true }).click();
-    await expect(composer).toHaveValue("@远端助手 · 示例远端 ");
+    await expect(composer).toHaveValue("@远端助手\u00a0·\u00a0示例远端 ");
     await composer.press("End");
     await composer.pressSequentially("请检查结尾");
     await page.getByRole("button", { name: "发送消息", exact: true }).click();
     await expect.poll(async () => (await hub.store.snapshot("owner", group.id)).messages
       .find(message => message.blocks.some(block => block.type === "text" && block.text.includes("请检查结尾"))))
-      .toMatchObject({ groupRecipientKeys: [member.memberKey], blocks: [{ type: "text", text: "@远端助手 · 示例远端 请检查结尾" }] });
+      .toMatchObject({ groupRecipientKeys: [member.memberKey], blocks: [{ type: "text", text: "@远端助手\u00a0·\u00a0示例远端 请检查结尾" }] });
     const sent = page.locator("article.message").filter({ hasText: "请检查结尾" });
     await expect(sent).toContainText("@远端助手 · 示例远端 请检查结尾");
     await expect(sent).not.toContainText("remote:");

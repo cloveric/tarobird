@@ -901,10 +901,11 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   // The picker writes each member's visible label; same-named members carry
   // their host in it, so the label is an exact alias of that one member.
   const pickerLabels = useMemo(() => new Map(groupMembers?.map(member => [member.id, member.label])), [groupMembers]);
+  const pickerAliases = useMemo(() => new Map(groupMembers?.map(member => [member.id, member.aliases])), [groupMembers]);
   const mentionMembers = useMemo(() => [
-    ...(current?.botIds ?? []).map(id => ({ id, names: [labels.get(id) ?? "", botDirectory.find(bot => bot.id === id)?.name ?? "", pickerLabels.get(id) ?? ""] })),
-    ...(groupRoster ? groupRoster.filter(member => !discussionComposer || replyMode?.botOrder?.includes(member.memberKey)).map(member => ({ id: member.memberKey, names: [member.name, member.memberKey.split(":")[2]!, pickerLabels.get(member.memberKey) ?? ""] })) : []),
-  ], [current?.botIds, labels, botDirectory, discussionComposer, groupRoster, replyMode?.botOrder, pickerLabels]);
+    ...(current?.botIds ?? []).map(id => ({ id, names: [labels.get(id) ?? "", botDirectory.find(bot => bot.id === id)?.name ?? "", ...pickerAliases.get(id) ?? []] })),
+    ...(groupRoster ? groupRoster.filter(member => !discussionComposer || replyMode?.botOrder?.includes(member.memberKey)).map(member => ({ id: member.memberKey, names: [member.name, member.memberKey.split(":")[2]!, ...pickerAliases.get(member.memberKey) ?? []] })) : []),
+  ], [current?.botIds, labels, botDirectory, discussionComposer, groupRoster, replyMode?.botOrder, pickerAliases]);
   // Older messages kept the picker's member key in their text; show its label.
   const groupMentionLabels = useMemo(() => new Map([...pickerLabels].map(([id, label]) => [id.startsWith("remote:") ? id : `local:${id}`, label])), [pickerLabels]);
   const draftMentions = useMemo(() => groupMentions(draft, mentionMembers), [draft, mentionMembers]);

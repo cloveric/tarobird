@@ -53,6 +53,29 @@ export function groupMentions(text: string, members: { id: string; names: string
       pattern.lastIndex = start + scoped[0].length;
       continue;
     }
+    // A picker-written label joins its words with no-break spaces and ends at
+    // an ordinary space: it names only the member whose label spans all of it.
+    // Words typed after it cannot extend it ("Studio" + "2…" never reads as
+    // "Studio 2"), and a label that names no member now is stale, never a
+    // shorter same-named member. A no-break space before punctuation (French
+    // typography) is not part of a label.
+    const picked = /^(?:[^\s,，。.!！?？:：;；、)）\]】」』》”’]|\u00a0(?=[^\s,，。.!！?？:：;；、)）\]】」』》”’])|[.](?=[^\s.]))+/u.exec(suffix)?.[0];
+    if (picked?.includes("\u00a0")) {
+      const joined = picked.replace(/\u00a0/g, " ").toLowerCase();
+      const span = picked.lastIndexOf("\u00a0");
+      const label = names.find(name => name.length > span + 1 && joined.startsWith(name) && boundary(name, prose[start + name.length]));
+      if (label) {
+        const targets = aliases.get(label)!;
+        if (targets.size === 1) ids.add([...targets][0]!);
+        else { const token = prose.slice(start, start + label.length).replace(/\u00a0/g, " "); unresolved.add(token); ambiguous.add(token); }
+        pattern.lastIndex = start + label.length;
+      } else {
+        const token = picked.replace(/\u00a0/g, " ");
+        unresolved.add(token); stale.add(token);
+        pattern.lastIndex = start + picked.length;
+      }
+      continue;
+    }
     const name = names.find(name => lower.startsWith(name, start) && boundary(name, prose[start + name.length]));
     // Full member aliases win, including model/version names with dots or
     // slashes. A literal that only shares a member prefix is ambiguous: never

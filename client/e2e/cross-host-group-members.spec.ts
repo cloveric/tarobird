@@ -53,12 +53,13 @@ for (const phone of [false, true]) {
         };
         // The picker writes the readable label; it still binds only the remote
         // member even though a local Bot has the same name.
-        await expect(composer).toHaveValue("@同名助手 · 示例远端 ");
+        // Its words are joined by no-break spaces, so typing after it cannot extend it.
+        await expect(composer).toHaveValue("@同名助手\u00a0·\u00a0示例远端 ");
         await composer.press("End");
         await page.keyboard.insertText("Example via mention");
         await send(1);
         const first = (await hub.store.snapshot("owner", group.id)).messages[0];
-        expect(first?.blocks).toEqual([{ type: "text", text: "@同名助手 · 示例远端 Example via mention" }]);
+        expect(first?.blocks).toEqual([{ type: "text", text: "@同名助手\u00a0·\u00a0示例远端 Example via mention" }]);
         expect(first?.groupRecipientKeys).toEqual([member.memberKey]);
 
         await page.getByRole("button", { name: /^让谁回复/ }).click();
