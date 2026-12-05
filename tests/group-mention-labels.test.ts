@@ -43,6 +43,30 @@ describe("group @ picker text", () => {
     expect(groupMentions(writer, members(roster([{ memberKey: remoteKey, name: "Reviewer", hostName: "Studio" }])))).toMatchObject({ ids: [], stale: ["Writer · Laptop"] });
   });
 
+  it("keeps the picked member when the text typed after a label could extend it into another label", () => {
+    // Same Bot name on hosts whose names extend each other, and two local
+    // Bots whose names do.
+    const writer = "remote:host_example2:client_writer";
+    const options = groupRecipientOptions(["client_local", "client_gpt", "client_gpt5"], [],
+      new Map([["client_local", "Reviewer"], ["client_gpt", "GPT"], ["client_gpt5", "GPT 5"]]), "Desk", [
+        { memberKey: remoteKey, name: "Reviewer", hostName: "Studio" },
+        { memberKey: writer, name: "Reviewer", hostName: "Studio 2" },
+      ]);
+    for (const option of options) {
+      // The picker writes label + space: no other member's name or label may begin with it.
+      const written = `${option.label} `.toLowerCase();
+      expect(options.filter(other => other.id !== option.id && [other.label, other.name].some(alias => alias.toLowerCase().startsWith(written)))).toEqual([]);
+    }
+    for (const [id, typed] of [[remoteKey, "2个版本对比一下"], [remoteKey, "2 个版本"], [writer, "看结尾"], ["client_gpt", "5 个问题"], ["client_gpt5", "看看"]] as const) {
+      expect(groupMentions(pick("@", options, id) + typed, members(options)), `${id} ${typed}`).toEqual({ ids: [id], unresolved: [] });
+    }
+    // Typing a name by hand keeps its meaning.
+    expect(groupMentions("@GPT 5 看看", members(options)).ids).toEqual(["client_gpt5"]);
+    expect(groupMentions("@Reviewer · Studio 2 看结尾", members(options)).ids).toEqual([writer]);
+    // Groups without a remote roster keep their plain labels.
+    expect(groupRecipientOptions(["client_gpt", "client_gpt5"], [], new Map([["client_gpt", "GPT"], ["client_gpt5", "GPT 5"]]), "Desk").map(option => option.label)).toEqual(["GPT", "GPT 5"]);
+  });
+
   it("keeps the exact binding of keys written by older pickers", () => {
     const options = roster();
     expect(groupMentions(`@${remoteKey} 看结尾`, members(options))).toEqual({ ids: [remoteKey], unresolved: [] });

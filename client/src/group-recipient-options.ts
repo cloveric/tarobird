@@ -19,13 +19,37 @@ export function groupRecipientOptions(botIds: readonly string[], bots: readonly 
     const [, hostId, botId] = memberKey.split(":");
     return { id: memberKey, botId: botId!, name, hostName: hostName || hostId!, hostId };
   }));
-  return candidates.map(candidate => {
+  // 0: name, 1: name · host, 2: name · host · ID.
+  const levels: number[] = candidates.map(candidate => {
     const duplicates = candidates.filter(other => other.name.toLowerCase() === candidate.name.toLowerCase());
     const needsHost = candidate.hostId || duplicates.length > 1;
     const needsId = needsHost && duplicates.filter(other => other.hostName.toLowerCase() === candidate.hostName.toLowerCase()).length > 1;
-    const source = needsHost ? [candidate.hostName, ...(needsId ? [candidate.hostId ? `${candidate.hostId}/${candidate.botId}` : candidate.botId] : [])].join(" · ") : undefined;
+    return needsId ? 2 : needsHost ? 1 : 0;
+  });
+  const sourceOf = (index: number) => {
+    const candidate = candidates[index]!;
+    return levels[index]! ? [candidate.hostName, ...(levels[index]! > 1 ? [candidate.hostId ? `${candidate.hostId}/${candidate.botId}` : candidate.botId] : [])].join(" · ") : undefined;
+  };
+  const labelOf = (index: number) => { const source = sourceOf(index); return source ? `${candidates[index]!.name} · ${source}` : candidates[index]!.name; };
+  // With a remote roster the picker writes the label, then a space, into the
+  // draft. If that text can run on into another member's name or label
+  // ("Reviewer · Studio" + "2…" reads as "Reviewer · Studio 2"), qualify it
+  // further so the words typed after a pick never change who is addressed.
+  // Levels only rise and stop at 2, so this settles.
+  for (let round = 0; remote.length && round <= candidates.length * 2; round++) {
+    const written = candidates.map((_, index) => labelOf(index).toLowerCase());
+    const next = levels.map((level, index) => {
+      const prefix = `${written[index]} `;
+      return level < 2 && candidates.some((other, at) => at !== index
+        && [written[at]!, other.name.toLowerCase(), other.bot?.name.toLowerCase() ?? ""].some(alias => alias.startsWith(prefix))) ? level + 1 : level;
+    });
+    if (next.every((level, index) => level === levels[index])) break;
+    next.forEach((level, index) => { levels[index] = level; });
+  }
+  return candidates.map((candidate, index) => {
+    const source = sourceOf(index);
     const { id, botId, name, bot } = candidate;
-    return { id, botId, name, bot, source, label: source ? `${name} · ${source}` : name };
+    return { id, botId, name, bot, source, label: labelOf(index) };
   });
 }
 
