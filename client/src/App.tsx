@@ -301,7 +301,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   if (forwarding) forwardOrigin.current = { conversationId: forwarding.conversationId, messageId: forwarding.id };
   const [copied, setCopied] = useState<string>(); const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(copiedTimer.current), []);
-  const { files, workbench: workbenchDraft, getWorkbenchDraft, addWorkbenchAnnotation, clearWorkbench, setFiles: setRichFiles, reply, setReply: setRichReply, previewChoice, setPreviewChoice, recipients: savedRecipients, setRecipients: saveRecipients, ready: richDraftReady, saving: richDraftSaving, pendingAny: richDraftPendingAny, failedAny: richDraftFailedAny, error: richDraftError, hasContent: richDraftContent, retry: retryRichDraft, clearSent: clearSentRichDraft, flush: flushRichDraft } = useConversationDrafts(selected, cache, connection.identity);
+  const { files, workbench: workbenchDraft, getWorkbenchDraft, addWorkbenchAnnotation, clearWorkbench, setFiles: setRichFiles, reply, setReply: setRichReply, previewChoice, setPreviewChoice, recipients: savedRecipients, setRecipients: saveRecipients, replyRecipient: savedReplyRecipient, setReplyRecipient: saveReplyRecipient, ready: richDraftReady, saving: richDraftSaving, pendingAny: richDraftPendingAny, failedAny: richDraftFailedAny, error: richDraftError, hasContent: richDraftContent, retry: retryRichDraft, clearSent: clearSentRichDraft, flush: flushRichDraft } = useConversationDrafts(selected, cache, connection.identity);
   const [voiceMode, setVoiceMode] = useState(false);
   const [draft, setDraft] = useState(""); const [draftScope, setDraftScope] = useState(""); const [uploadProgress, setUploadProgress] = useState<number>(); const [error, setError] = useState("");
   const [attachmentDropError, setAttachmentDropError] = useState("");
@@ -869,8 +869,10 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   // Only a confirmed live/cached legacy Host gets the historical first-member
   // default. Unknown offline capabilities must not invent that addressing rule.
   const recipientAvailable = (id: string) => current?.botIds.includes(id) || groupRoster?.some(member => member.memberKey === id);
-  const recipients = (savedRecipients ?? (current?.type === "group" && (state.groupDiscussionAvailable === false || replyMode?.delivery === "legacy") ? current.botIds.slice(0, 1) : [])).filter(recipientAvailable);
-  const unavailableRecipients = !discussionComposer && isGroup && !!savedRecipients?.some(id => !recipientAvailable(id));
+  // 「回复 {名}」 addresses one member for this draft; otherwise the explicit choice applies.
+  const chosenRecipients = savedReplyRecipient ? [savedReplyRecipient.id] : savedRecipients;
+  const recipients = (chosenRecipients ?? (current?.type === "group" && (state.groupDiscussionAvailable === false || replyMode?.delivery === "legacy") ? current.botIds.slice(0, 1) : [])).filter(recipientAvailable);
+  const unavailableRecipients = !discussionComposer && isGroup && !!chosenRecipients?.some(id => !recipientAvailable(id));
   const recipientUnavailable = t("所选 Bot 不再可用或提及不明确，请重新选择回复的 Bot。");
   const setRecipients = (value: string[] | ((previous: string[]) => string[])) => saveRecipients(typeof value === "function" ? value(recipients) : value);
   const wireRecipients = (ids: string[], scopedLocalIds?: string[]) => discussionComposer ? ids : ids.map(id =>
@@ -2285,7 +2287,9 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   const replyToGroupMember = (message: Message, fromSheet = false, dialog?: HTMLDialogElement | null) => {
     const target = groupMessageMember(message);
     if (!target?.member || target.disabledReason || currentSelection.current !== message.conversationId) return;
-    setRecipients([target.member.id]);
+    // Like Orca's per-message reply: the draft stays, and only this message goes to
+    // the member. Later messages return to the explicit choice or the group default.
+    saveReplyRecipient(target.member.id);
     if (fromSheet) {
       if (sheetOrigin.current && !composer.current?.disabled) sheetOrigin.current.next = composer.current;
       dialog?.close();

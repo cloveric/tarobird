@@ -344,6 +344,74 @@ test("the @ picker writes a remote member's label, not its member key, and still
   }
 });
 
+test("「回复 {名}」 on a message addresses that one message; the recipient menu choice stays", async ({ page }) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "group-reply-once-"));
+  const { hub, peer, group } = await fixture(root);
+  try {
+    await hub.store.db.run("UPDATE bots SET online=1 WHERE id IN ('alpha','beta')");
+    const { message: source } = await hub.store.sendMessage("owner", { conversationId: group.id, clientMsgId: "reply_once_source", text: "请看开场", mentions: [], attachments: [] });
+    const answer = await hub.store.publishBotMessage("alpha", { conversationId: group.id, replyTo: source.id, blocks: [{ type: "text", text: "研究助手：开场需要压缩" }] });
+    await pairAndOpenGroup(page, hub, group.title);
+    const composer = page.getByRole("textbox", { name: "消息", exact: true });
+    const chosen = page.getByRole("button", { name: /^让谁回复/ });
+    const row = page.locator(`[data-message-id="${answer.id}"]`);
+    const replyFromBubble = async () => { await row.hover(); await row.getByRole("button", { name: /^回复 研究助手/ }).click(); };
+    const send = async (text: string) => {
+      await page.getByRole("button", { name: "发送消息", exact: true }).click();
+      let keys: string[] | undefined;
+      await expect.poll(async () => {
+        const sent = (await hub.store.snapshot("owner", group.id)).messages.find(message => message.blocks.some(block => block.type === "text" && block.text === text));
+        keys = sent ? sent.groupRecipientKeys ?? [] : undefined;
+        return !!sent;
+      }).toBe(true);
+      await expect(composer).toHaveValue("");
+      return keys;
+    };
+
+    // The draft stays; only this message goes to the member.
+    await composer.fill("第一条：按你的意见改");
+    await replyFromBubble();
+    await expect(composer).toHaveValue("第一条：按你的意见改");
+    await expect(chosen).toHaveAccessibleName(/让谁回复：研究助手/);
+    expect(await send("第一条：按你的意见改")).toEqual(["local:alpha"]);
+    await expect(chosen).not.toHaveAccessibleName(/研究助手/);
+    await composer.fill("第二条：普通消息");
+    expect(await send("第二条：普通消息")).toEqual([]);
+
+    // A choice made in the recipient menu is kept for later messages, as before.
+    await chosen.click();
+    const menu = page.getByRole("group", { name: "回复的 Bot", exact: true });
+    await menu.getByRole("checkbox", { name: /写作助手/ }).click();
+    await page.keyboard.press("Escape");
+    await composer.fill("第三条");
+    expect(await send("第三条")).toEqual(["local:beta"]);
+    await composer.fill("第四条");
+    expect(await send("第四条")).toEqual(["local:beta"]);
+
+    // A message reply overrides it once, then the menu choice applies again.
+    await composer.fill("第五条");
+    await replyFromBubble();
+    await expect(chosen).toHaveAccessibleName(/让谁回复：研究助手/);
+    expect(await send("第五条")).toEqual(["local:alpha"]);
+    await expect(chosen).toHaveAccessibleName(/让谁回复：写作助手/);
+    await composer.fill("第六条");
+    expect(await send("第六条")).toEqual(["local:beta"]);
+
+    // The one-off target is part of the saved draft until it is sent.
+    await replyFromBubble();
+    await page.reload(); await waitForClientOnline(page); await selectConversation(page, group.title);
+    await expect(chosen).toHaveAccessibleName(/让谁回复：研究助手/);
+    await composer.fill("第七条");
+    expect(await send("第七条")).toEqual(["local:alpha"]);
+    await expect(chosen).toHaveAccessibleName(/让谁回复：写作助手/);
+  } finally {
+    await page.close();
+    await hub.close();
+    await peer.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("changes the room default from the conversation and preserves a concurrent choice", async ({ page }) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "room-default-replies-"));
   const { hub, peer, group, member } = await fixture(root);
