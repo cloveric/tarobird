@@ -6,6 +6,7 @@ import { HubServer } from "../../src/hub/server.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 import { selectConversation, showDisconnectedBots, waitForClientOnline } from "./fixtures/mobile.js";
 import { clickAppAction } from "./fixtures/desktop-actions.js";
+import { holdMessage } from "./fixtures/message-actions.js";
 
 // Synthetic two-Host fixture: a room Host with two local Bots and one Bot on a
 // paired peer Host that joined the group by session.
@@ -344,6 +345,19 @@ test("the @ picker writes a remote member's label, not its member key, and still
   }
 });
 
+/** Sends the composer and returns the recipients the Host stored for that text. */
+async function sendAndReadRecipients(page: Page, hub: HubServer, groupId: string, text: string) {
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  let keys: string[] | undefined;
+  await expect.poll(async () => {
+    const sent = (await hub.store.snapshot("owner", groupId)).messages.find(message => message.blocks.some(block => block.type === "text" && block.text === text));
+    keys = sent ? sent.groupRecipientKeys ?? [] : undefined;
+    return !!sent;
+  }).toBe(true);
+  await expect(page.getByRole("textbox", { name: "消息", exact: true })).toHaveValue("");
+  return keys;
+}
+
 test("「回复 {名}」 on a message addresses that one message; the recipient menu choice stays", async ({ page }) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "group-reply-once-"));
   const { hub, peer, group } = await fixture(root);
@@ -356,17 +370,7 @@ test("「回复 {名}」 on a message addresses that one message; the recipient 
     const chosen = page.getByRole("button", { name: /^让谁回复/ });
     const row = page.locator(`[data-message-id="${answer.id}"]`);
     const replyFromBubble = async () => { await row.hover(); await row.getByRole("button", { name: /^回复 研究助手/ }).click(); };
-    const send = async (text: string) => {
-      await page.getByRole("button", { name: "发送消息", exact: true }).click();
-      let keys: string[] | undefined;
-      await expect.poll(async () => {
-        const sent = (await hub.store.snapshot("owner", group.id)).messages.find(message => message.blocks.some(block => block.type === "text" && block.text === text));
-        keys = sent ? sent.groupRecipientKeys ?? [] : undefined;
-        return !!sent;
-      }).toBe(true);
-      await expect(composer).toHaveValue("");
-      return keys;
-    };
+    const send = (text: string) => sendAndReadRecipients(page, hub, group.id, text);
 
     // The draft stays; only this message goes to the member.
     await composer.fill("第一条：按你的意见改");
@@ -399,6 +403,17 @@ test("「回复 {名}」 on a message addresses that one message; the recipient 
 
     // The one-off target is part of the saved draft until it is sent.
     await replyFromBubble();
+    // Reload only after the draft write has landed.
+    await expect.poll(() => page.evaluate(async id => {
+      const request = <T>(r: IDBRequest<T>) => new Promise<T>((resolve, reject) => { r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+      for (const entry of await indexedDB.databases()) {
+        const db = await request(indexedDB.open(entry.name!));
+        if (!db.objectStoreNames.contains("conversationDrafts")) { db.close(); continue; }
+        const saved = await request(db.transaction("conversationDrafts").objectStore("conversationDrafts").get(id)) as { replyRecipient?: { id: string } } | undefined;
+        db.close(); return saved?.replyRecipient?.id ?? null;
+      }
+      return null;
+    }, group.id)).toBe("alpha");
     await page.reload(); await waitForClientOnline(page); await selectConversation(page, group.title);
     await expect(chosen).toHaveAccessibleName(/让谁回复：研究助手/);
     await composer.fill("第七条");
@@ -410,6 +425,36 @@ test("「回复 {名}」 on a message addresses that one message; the recipient 
     await peer.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test.describe("phone viewport", () => {
+  test.use({ serviceWorkers: "block", viewport: { width: 390, height: 740 }, isMobile: true, hasTouch: true });
+  test("「回复 {名}」 from the message sheet addresses that one message", async ({ page }) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "group-reply-once-phone-"));
+    const { hub, peer, group } = await fixture(root);
+    try {
+      await hub.store.db.run("UPDATE bots SET online=1 WHERE id IN ('alpha','beta')");
+      const { message: source } = await hub.store.sendMessage("owner", { conversationId: group.id, clientMsgId: "reply_once_phone_source", text: "请看开场", mentions: [], attachments: [] });
+      const answer = await hub.store.publishBotMessage("alpha", { conversationId: group.id, replyTo: source.id, blocks: [{ type: "text", text: "研究助手：开场需要压缩" }] });
+      await pairAndOpenGroup(page, hub, group.title);
+      const composer = page.getByRole("textbox", { name: "消息", exact: true });
+      const chosen = page.getByRole("button", { name: /^让谁回复/ });
+      await composer.fill("手机：按你的意见改");
+      await holdMessage(page, page.locator(`[data-message-id="${answer.id}"]`));
+      await page.getByRole("dialog", { name: "消息操作", exact: true }).getByRole("button", { name: /^回复 研究助手/ }).click();
+      await expect(composer).toHaveValue("手机：按你的意见改");
+      await expect(chosen).toHaveAccessibleName(/让谁回复：研究助手/);
+      expect(await sendAndReadRecipients(page, hub, group.id, "手机：按你的意见改")).toEqual(["local:alpha"]);
+      await expect(chosen).not.toHaveAccessibleName(/研究助手/);
+      await composer.fill("手机：普通消息");
+      expect(await sendAndReadRecipients(page, hub, group.id, "手机：普通消息")).toEqual([]);
+    } finally {
+      await page.close();
+      await hub.close();
+      await peer.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 test("changes the room default from the conversation and preserves a concurrent choice", async ({ page }) => {
