@@ -19,8 +19,9 @@ export function settleSentDraft(current: Draft, sent: Draft, clearPreview: boole
   const previewStyle = resetPreview ? "card" as const : current.previewStyle;
   const workbench = current.workbench === sent.workbench && current.files === sent.files ? undefined : current.workbench;
   const replyRecipient = current.replyRecipient?.nonce === sent.replyRecipient?.nonce ? undefined : current.replyRecipient;
-  if (files === current.files && reply === current.reply && previewChoice === current.previewChoice && previewStyle === current.previewStyle && workbench === current.workbench && replyRecipient === current.replyRecipient) return current;
-  return { ...current, files, reply, previewChoice, previewStyle, workbench, replyRecipient };
+  const mentionTargets = current.mentionTargets === sent.mentionTargets ? undefined : current.mentionTargets;
+  if (files === current.files && reply === current.reply && previewChoice === current.previewChoice && previewStyle === current.previewStyle && workbench === current.workbench && replyRecipient === current.replyRecipient && mentionTargets === current.mentionTargets) return current;
+  return { ...current, files, reply, previewChoice, previewStyle, workbench, replyRecipient, mentionTargets };
 }
 
 /** The cache belongs to one pairing. Delayed setters keep their conversation;
@@ -129,5 +130,8 @@ export function useConversationDrafts(conversationId: string, cache: ClientCache
     // and replaces a one-off reply target.
     setRecipients: (action: string[]) => updateDraft(draft => action === draft.recipients && !draft.replyRecipient ? draft : { ...draft, recipients: action, replyRecipient: undefined }),
     setReplyRecipient: (id: string) => update("replyRecipient", { id, nonce: crypto.randomUUID() }),
+    // The @ picker records the member each written label was picked for.
+    setMentionTarget: (label: string, id: string) => updateDraft(draft => draft.mentionTargets?.some(target => target.label === label && target.id === id) ? draft
+      : { ...draft, mentionTargets: [...(draft.mentionTargets ?? []).filter(target => target.label !== label), { label, id }].slice(-32) }),
   };
 }

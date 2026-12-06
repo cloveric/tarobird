@@ -52,13 +52,19 @@ export function groupRecipientOptions(botIds: readonly string[], bots: readonly 
   });
 }
 
+/** The label as the picker writes it: its words joined by no-break spaces. */
+export function pickedMentionLabel(member: GroupRecipientOption): string {
+  return member.label.replace(/ /g, PICKED_LABEL_SPACE);
+}
+
 /** The picker writes the member's visible label, its words joined by no-break
  * spaces and followed by an ordinary space. The written label is therefore one
- * token: groupMentions binds it to exactly the member it names, words typed
- * after it never extend it, and a label that no longer names a member is
- * reported instead of read as a shorter, same-named member. */
+ * token: words typed after it never extend it. The draft also records the
+ * member ID it was picked for, so groupMentions binds it to that member, and
+ * asks for a new choice once that member is gone, even if another member now
+ * has the same label. */
 export function insertScopedGroupMention(draft: string, member: GroupRecipientOption): string {
-  return draft.replace(/[@＠][^\s@＠]*$/, `@${member.label.replace(/ /g, PICKED_LABEL_SPACE)} `);
+  return draft.replace(/[@＠][^\s@＠]*$/, `@${pickedMentionLabel(member)} `);
 }
 
 export function groupMessageMemberId(message: Pick<Message, "authorType" | "authorId" | "botSource">): string | undefined {

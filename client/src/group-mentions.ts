@@ -1,7 +1,7 @@
 /** Resolve visible member names and IDs without interpreting code or emails as
  * recipients. Ambiguous/unknown mentions stay explicit so parallel mode cannot
  * silently turn a directed request into a broadcast. */
-export function groupMentions(text: string, members: { id: string; names: string[] }[]): { ids: string[]; unresolved: string[]; ambiguous?: string[]; scopedLocalIds?: string[]; stale?: string[] } {
+export function groupMentions(text: string, members: { id: string; names: string[] }[], bindings: readonly { label: string; id: string }[] = []): { ids: string[]; unresolved: string[]; ambiguous?: string[]; scopedLocalIds?: string[]; stale?: string[] } {
   // A pasted/open fence remains code through EOF. A shorter fence inside a
   // longer one is content, and a closing fence cannot carry an info string.
   // Keep this scan linear: recipient discovery runs while the user types.
@@ -59,20 +59,34 @@ export function groupMentions(text: string, members: { id: string; names: string
     // "Studio 2"), and a label that names no member now is stale, never a
     // shorter same-named member. A no-break space before punctuation (French
     // typography) is not part of a label.
-    const picked = /^(?:[^\s,，。.!！?？:：;；、)）\]】」』》”’]|\u00a0(?=[^\s,，。.!！?？:：;；、)）\]】」』》”’])|[.](?=[^\s.]))+/u.exec(suffix)?.[0];
-    if (picked?.includes("\u00a0")) {
-      const joined = picked.replace(/\u00a0/g, " ").toLowerCase();
-      const span = picked.lastIndexOf("\u00a0");
+    const token = /^(?:[^\s,，。.!！?？:：;；、)）\]】」』》”’]|\u00a0(?=[^\s,，。.!！?？:：;；、)）\]】」』》”’])|[.](?=[^\s.]))+/u.exec(suffix)?.[0];
+    if (token?.includes("\u00a0")) {
+      // The draft records which member each label was picked for. That member
+      // stays the recipient while it is in the group, whatever its label shows
+      // now; once it has left, the label is stale even if another member (say
+      // a same-named Bot that took its place) now has that label.
+      const bound = bindings.filter(target => token.startsWith(target.label) && boundary(target.label.toLowerCase(), prose[start + target.label.length]))
+        .sort((a, b) => b.label.length - a.label.length)[0];
+      if (bound) {
+        if (memberIds.has(bound.id)) ids.add(bound.id);
+        else { const label = bound.label.replace(/\u00a0/g, " "); unresolved.add(label); stale.add(label); }
+        pattern.lastIndex = start + bound.label.length;
+        continue;
+      }
+      // A label with no record (pasted from another message, say) names
+      // only the member whose label spans all of it.
+      const joined = token.replace(/\u00a0/g, " ").toLowerCase();
+      const span = token.lastIndexOf("\u00a0");
       const label = names.find(name => name.length > span + 1 && joined.startsWith(name) && boundary(name, prose[start + name.length]));
       if (label) {
         const targets = aliases.get(label)!;
         if (targets.size === 1) ids.add([...targets][0]!);
-        else { const token = prose.slice(start, start + label.length).replace(/\u00a0/g, " "); unresolved.add(token); ambiguous.add(token); }
+        else { const shown = prose.slice(start, start + label.length).replace(/\u00a0/g, " "); unresolved.add(shown); ambiguous.add(shown); }
         pattern.lastIndex = start + label.length;
       } else {
-        const token = picked.replace(/\u00a0/g, " ");
-        unresolved.add(token); stale.add(token);
-        pattern.lastIndex = start + picked.length;
+        const shown = token.replace(/\u00a0/g, " ");
+        unresolved.add(shown); stale.add(shown);
+        pattern.lastIndex = start + token.length;
       }
       continue;
     }

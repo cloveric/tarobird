@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { groupMentions } from "../client/src/group-mentions.js";
 import { displayGroupMentionKeys } from "../client/src/group-mention-labels.js";
-import { groupRecipientOptions, insertScopedGroupMention, type GroupRecipientOption } from "../client/src/group-recipient-options.js";
+import { groupRecipientOptions, insertScopedGroupMention, pickedMentionLabel, type GroupRecipientOption } from "../client/src/group-recipient-options.js";
 
 const remoteKey = "remote:host_example1:client_shared";
 const otherKey = "remote:host_example2:client_writer";
@@ -97,6 +97,24 @@ describe("group @ picker text", () => {
     // A label picked before the twin joined is now ambiguous: ask, never guess.
     const early = pick("@", alone, remoteKey) + "看结尾";
     expect(groupMentions(early, members(both))).toMatchObject({ ids: [], ambiguous: ["Reviewer · Studio"] });
+  });
+
+  it("sends a picked label to the member it was picked for, never to one that later has its label", () => {
+    // The only remote Reviewer on Studio is picked; it leaves and a same-named
+    // Bot on the same host joins, so the label now reads as the newcomer.
+    const original = "remote:host_studio:client_original", replacement = "remote:host_studio:client_replacement";
+    const room = (memberKey: string, hostName = "Studio") => groupRecipientOptions([], [], new Map(), "Desk", [{ memberKey, name: "Reviewer", hostName }]);
+    const chosen = room(original)[0]!;
+    const draft = insertScopedGroupMention("@Rev", chosen) + "看结尾";
+    // What the draft saves with its text when the label is picked.
+    const saved = [{ label: pickedMentionLabel(chosen), id: original }];
+    expect(groupMentions(draft, members(room(replacement))).ids).toEqual([replacement]);
+    expect(groupMentions(draft, members(room(replacement)), saved)).toEqual({ ids: [], unresolved: ["Reviewer · Studio"], stale: ["Reviewer · Studio"] });
+    // While the picked member is in the group the draft goes to it, also once its label changed.
+    expect(groupMentions(draft, members(room(original)), saved)).toEqual({ ids: [original], unresolved: [] });
+    expect(groupMentions(draft, members(room(original, "Lab")), saved)).toEqual({ ids: [original], unresolved: [] });
+    // A label typed by hand keeps its meaning.
+    expect(groupMentions("@Reviewer · Studio 看结尾", members(room(replacement)), saved).ids).toEqual([replacement]);
   });
 
   it("reads labels written by earlier builds and no-break spaces that are not labels", () => {
