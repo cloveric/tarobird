@@ -301,7 +301,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   if (forwarding) forwardOrigin.current = { conversationId: forwarding.conversationId, messageId: forwarding.id };
   const [copied, setCopied] = useState<string>(); const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(copiedTimer.current), []);
-  const { files, workbench: workbenchDraft, getWorkbenchDraft, addWorkbenchAnnotation, clearWorkbench, setFiles: setRichFiles, reply, setReply: setRichReply, previewChoice, setPreviewChoice, recipients: savedRecipients, setRecipients: saveRecipients, replyRecipient: savedReplyRecipient, setReplyRecipient: saveReplyRecipient, mentionTargets, setMentionTarget, ready: richDraftReady, saving: richDraftSaving, pendingAny: richDraftPendingAny, failedAny: richDraftFailedAny, error: richDraftError, hasContent: richDraftContent, retry: retryRichDraft, clearSent: clearSentRichDraft, flush: flushRichDraft } = useConversationDrafts(selected, cache, connection.identity);
+  const { files, workbench: workbenchDraft, getWorkbenchDraft, addWorkbenchAnnotation, clearWorkbench, setFiles: setRichFiles, reply, setReply: setRichReply, previewChoice, setPreviewChoice, recipients: savedRecipients, setRecipients: saveRecipients, replyRecipient: savedReplyRecipient, setReplyRecipient: saveReplyRecipient, mentionTargets, setMentionTarget, keepMentionTargets, ready: richDraftReady, saving: richDraftSaving, pendingAny: richDraftPendingAny, failedAny: richDraftFailedAny, error: richDraftError, hasContent: richDraftContent, retry: retryRichDraft, clearSent: clearSentRichDraft, flush: flushRichDraft } = useConversationDrafts(selected, cache, connection.identity);
   const [voiceMode, setVoiceMode] = useState(false);
   const [draft, setDraft] = useState(""); const [draftScope, setDraftScope] = useState(""); const [uploadProgress, setUploadProgress] = useState<number>(); const [error, setError] = useState("");
   const [attachmentDropError, setAttachmentDropError] = useState("");
@@ -1294,6 +1294,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     lastDraftEdits.current.set(selected, { version: draftVersions.current.get(selected)!, text });
     editGroupDraft(text, !!files.length || !!reply); groupDraft(selected).text = text;
     queueDraftText(selected, text);
+    if (mentionTargets?.length) keepMentionTargets(text);
     if (current?.type === "direct" && (activeBot?.engine === "codex" || activeBot?.engine === "pi" || activeBot?.engine === "omp")) void retireEditedSteeringDraft(connection, selected, current.botIds[0]!, text).catch(() => undefined);
     if (current?.type === "direct" && activeBot?.engine === "claude") void retireEditedNativeInputDraft(connection, selected, current.botIds[0]!, text).catch(() => undefined);
   };

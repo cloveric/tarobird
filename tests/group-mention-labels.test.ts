@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { groupMentions } from "../client/src/group-mentions.js";
 import { displayGroupMentionKeys } from "../client/src/group-mention-labels.js";
+import { keptMentionTargets } from "../client/src/conversation-drafts.js";
 import { groupRecipientOptions, insertScopedGroupMention, pickedMentionLabel, type GroupRecipientOption } from "../client/src/group-recipient-options.js";
 
 const remoteKey = "remote:host_example1:client_shared";
@@ -115,6 +116,39 @@ describe("group @ picker text", () => {
     expect(groupMentions(draft, members(room(original, "Lab")), saved)).toEqual({ ids: [original], unresolved: [] });
     // A label typed by hand keeps its meaning.
     expect(groupMentions("@Reviewer · Studio 看结尾", members(room(replacement)), saved).ids).toEqual([replacement]);
+  });
+
+  it("binds a picked label of any shape: a one-word local name, or a name with punctuation", () => {
+    // A mixed group: the local Reviewer is picked, an unrelated remote Observer
+    // is there too. Another local Bot named Reviewer then takes its place.
+    const observer = { memberKey: "remote:host_lab:client_observer", name: "Observer", hostName: "Lab" };
+    const local = (id: string) => groupRecipientOptions([id], [], new Map([[id, "Reviewer"]]), "Desk", [observer]);
+    const reviewer = local("original")[0]!;
+    expect(reviewer.label).toBe("Reviewer");
+    const draft = insertScopedGroupMention("@Rev", reviewer) + "hello";
+    const saved = [{ label: pickedMentionLabel(reviewer), id: "original" }];
+    expect(groupMentions(draft, members(local("original")), saved)).toEqual({ ids: ["original"], unresolved: [] });
+    expect(groupMentions(draft, members(local("replacement")), saved)).toEqual({ ids: [], unresolved: ["Reviewer"], stale: ["Reviewer"] });
+    // Remote names with punctuation inside, replaced the same way on the same host.
+    for (const name of ["Reviewer:QA", "Reviewer!", "Reviewer（QA）", "助手：验收", "Reviewer.dev"]) {
+      const remote = (memberKey: string) => groupRecipientOptions([], [], new Map(), "Desk", [{ memberKey, name, hostName: "Studio" }]);
+      const chosen = remote("remote:studio:original")[0]!;
+      const text = insertScopedGroupMention("@", chosen) + "hello";
+      const record = [{ label: pickedMentionLabel(chosen), id: chosen.id }];
+      expect(groupMentions(text, members(remote("remote:studio:original")), record), name).toEqual({ ids: ["remote:studio:original"], unresolved: [] });
+      expect(groupMentions(text, members(remote("remote:studio:replacement")), record), name).toEqual({ ids: [], unresolved: [`${name} · Studio`], stale: [`${name} · Studio`] });
+    }
+    // Typed by hand, with no record, a name is read as before.
+    expect(groupMentions("@Reviewer hello", members(local("replacement"))).ids).toEqual(["replacement"]);
+    // A longer member name typed where a shorter one was picked is that member.
+    const gpts = groupRecipientOptions(["client_gpt", "client_gpt5"], [], new Map([["client_gpt", "GPT"], ["client_gpt5", "GPT 5"]]), "Desk");
+    expect(groupMentions("@GPT 5 看看", members(gpts), [{ label: "GPT", id: "client_gpt" }]).ids).toEqual(["client_gpt5"]);
+    // Deleting the picked mention drops its record, so the same name typed by
+    // hand afterwards is read as typed; picking again records the new member.
+    expect(keptMentionTargets(saved, draft)).toBe(saved);
+    const afterDelete = keptMentionTargets(saved, "hello");
+    expect(afterDelete).toBeUndefined();
+    expect(groupMentions("@Reviewer hello", members(local("replacement")), afterDelete).ids).toEqual(["replacement"]);
   });
 
   it("reads labels written by earlier builds and no-break spaces that are not labels", () => {

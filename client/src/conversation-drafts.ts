@@ -24,6 +24,13 @@ export function settleSentDraft(current: Draft, sent: Draft, clearPreview: boole
   return { ...current, files, reply, previewChoice, previewStyle, workbench, replyRecipient, mentionTargets };
 }
 
+/** The @ picker's records for labels still written in the draft text. Once a
+ * picked mention is deleted, the same name typed by hand is read as typed. */
+export function keptMentionTargets(targets: Draft["mentionTargets"], text: string): Draft["mentionTargets"] {
+  const kept = targets?.filter(target => text.includes(`@${target.label}`) || text.includes(`＠${target.label}`));
+  return kept?.length === targets?.length ? targets : kept?.length ? kept : undefined;
+}
+
 /** The cache belongs to one pairing. Delayed setters keep their conversation;
  * IDB compares revisions, so another window's edits cannot be silently erased. */
 export function useConversationDrafts(conversationId: string, cache: ClientCache, identity: Identity) {
@@ -130,6 +137,7 @@ export function useConversationDrafts(conversationId: string, cache: ClientCache
     // and replaces a one-off reply target.
     setRecipients: (action: string[]) => updateDraft(draft => action === draft.recipients && !draft.replyRecipient ? draft : { ...draft, recipients: action, replyRecipient: undefined }),
     setReplyRecipient: (id: string) => update("replyRecipient", { id, nonce: crypto.randomUUID() }),
+    keepMentionTargets: (text: string) => update("mentionTargets", targets => keptMentionTargets(targets, text)),
     // The @ picker records the member each written label was picked for.
     setMentionTarget: (label: string, id: string) => updateDraft(draft => draft.mentionTargets?.some(target => target.label === label && target.id === id) ? draft
       : { ...draft, mentionTargets: [...(draft.mentionTargets ?? []).filter(target => target.label !== label), { label, id }].slice(-32) }),

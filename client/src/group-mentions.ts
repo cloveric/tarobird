@@ -53,6 +53,20 @@ export function groupMentions(text: string, members: { id: string; names: string
       pattern.lastIndex = start + scoped[0].length;
       continue;
     }
+    // The draft records which member each label was picked for, whatever the
+    // label's shape: one word, punctuation, words joined by no-break spaces.
+    // That member stays the recipient while it is in the group, whatever its
+    // label shows now; once it has left, the label is stale even if another
+    // member (say a same-named Bot that took its place) now has that label.
+    // A longer member name typed at the same place is a different mention.
+    const bound = bindings.filter(target => target.label && prose.startsWith(target.label, start) && boundary(target.label.toLowerCase(), prose[start + target.label.length]))
+      .sort((a, b) => b.label.length - a.label.length)[0];
+    if (bound && !names.some(name => name.length > bound.label.length && lower.startsWith(name, start) && boundary(name, prose[start + name.length]))) {
+      if (memberIds.has(bound.id)) ids.add(bound.id);
+      else { const label = bound.label.replace(/\u00a0/g, " "); unresolved.add(label); stale.add(label); }
+      pattern.lastIndex = start + bound.label.length;
+      continue;
+    }
     // A picker-written label joins its words with no-break spaces and ends at
     // an ordinary space: it names only the member whose label spans all of it.
     // Words typed after it cannot extend it ("Studio" + "2…" never reads as
@@ -61,18 +75,6 @@ export function groupMentions(text: string, members: { id: string; names: string
     // typography) is not part of a label.
     const token = /^(?:[^\s,，。.!！?？:：;；、)）\]】」』》”’]|\u00a0(?=[^\s,，。.!！?？:：;；、)）\]】」』》”’])|[.](?=[^\s.]))+/u.exec(suffix)?.[0];
     if (token?.includes("\u00a0")) {
-      // The draft records which member each label was picked for. That member
-      // stays the recipient while it is in the group, whatever its label shows
-      // now; once it has left, the label is stale even if another member (say
-      // a same-named Bot that took its place) now has that label.
-      const bound = bindings.filter(target => token.startsWith(target.label) && boundary(target.label.toLowerCase(), prose[start + target.label.length]))
-        .sort((a, b) => b.label.length - a.label.length)[0];
-      if (bound) {
-        if (memberIds.has(bound.id)) ids.add(bound.id);
-        else { const label = bound.label.replace(/\u00a0/g, " "); unresolved.add(label); stale.add(label); }
-        pattern.lastIndex = start + bound.label.length;
-        continue;
-      }
       // A label with no record (pasted from another message, say) names
       // only the member whose label spans all of it.
       const joined = token.replace(/\u00a0/g, " ").toLowerCase();
