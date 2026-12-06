@@ -355,6 +355,155 @@
   }
 }
 
+.conversation-header > .ime-notices-trigger { display: none; }
+
+/* A short Android landscape window can have less room than the two stacked
+   composer rows even after the history collapses. Keep the editable line
+   and the existing touch Send action in the same row, inside the IME band. */
+@media (min-width: 761px) and (max-height: 400px) and (pointer: coarse) {
+  :root[data-native-insets="android"][data-keyboard-open="true"]
+  .app-shell:not(.conversation-pane, .has-side-panel):not(:has(> .conversation-workspace-rail)):has(> .conversation-main > .composer-wrap:not([hidden]) .composer > textarea) {
+    --ime-composer-row: 46px; /* 44px touch target and two borders */
+    --ime-composer-gap: 4px;
+    --ime-header-height: clamp(26px, calc(var(--shell-height) - var(--ime-composer-row) - var(--ime-composer-gap)), 52px);
+    /* A focused field must not scroll the whole shell under the status bar. */
+    overflow: clip;
+
+    & > .conversation-main > .conversation-header {
+      height: var(--ime-header-height);
+      min-height: var(--ime-header-height);
+      padding-block: 0;
+      flex-wrap: nowrap;
+      gap: 4px;
+    }
+
+    & > .conversation-main > .conversation-header > .header-title { min-width: 0; }
+    & .conversation-header .icon-button {
+      height: min(44px, var(--ime-header-height));
+      min-height: 0;
+    }
+    & .conversation-header .header-actions { flex-wrap: nowrap; gap: 0; }
+
+    /* Notices must stay reachable without occupying the remaining editor band. */
+    & > .conversation-main > .conversation-notices { display: none; }
+    & > .conversation-main > .conversation-header > .ime-notices-trigger {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+      width: 32px;
+      min-width: 32px;
+      color: var(--accent);
+      background: var(--surface-alt);
+    }
+
+
+    /* The wide group header stays in one row here. Compact the controls
+       within the title so they cannot overflow into the topic switcher. */
+    & > .conversation-main > .conversation-header:has(> .header-topic) {
+      padding-inline: max(8px, var(--app-safe-left)) max(8px, var(--app-safe-right));
+
+      /* Let the title grow into spare width after fitting the topic and actions.
+         Its minimum covers two 32px activity buttons, gaps and three em of text. */
+      & > .header-title { min-width: calc(72px + max(48px, 3rem)); }
+      & .header-heading-row { gap: 4px; }
+      & .chat-identity { padding-inline-end: 0; }
+      & .chat-identity > :is(.profile-avatar, svg),
+      & .group-activity-trigger > span { display: none; }
+      & .group-activity-trigger {
+        justify-content: center;
+        min-width: 32px;
+        min-height: min(32px, calc(var(--ime-header-height) - 1px));
+      }
+      & > .header-topic {
+        --ime-topic-affordances: 16px; /* 12px chevron and 4px gap */
+        flex: none;
+        gap: 4px;
+        min-width: calc(3em + var(--ime-topic-affordances));
+        max-width: 10em;
+        min-height: min(32px, calc(var(--ime-header-height) - 1px));
+      }
+      & > .header-topic:has(.topic-unread-dot) {
+        --ime-topic-affordances: 26px; /* Add the 6px unread dot and its gap. */
+      }
+      & > .header-topic > svg:first-child { display: none; }
+      & .header-topic .topic-unread-dot { flex: none; }
+      /* Keep the first action visible at scroll start and overflow toward the
+         scrollable end. End alignment clips the first actions outside the range. */
+      & > .header-actions {
+        flex-shrink: 1;
+        min-width: 38px; /* One 32px action and the panel slider's padding. */
+        justify-content: flex-start;
+        overflow-x: auto;
+        overscroll-behavior-inline: contain;
+        scrollbar-width: none;
+      }
+      & .header-actions :is(.header-action-group, .header-panel-slider) {
+        flex: none;
+        max-width: none;
+        flex-wrap: nowrap;
+        gap: 0;
+      }
+      & .header-topic-count {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+      }
+      & :is(.sidebar-toggle, .header-group-back, .header-actions .icon-button) {
+        width: 32px;
+        min-width: 32px;
+        padding-inline: 6px;
+      }
+    }
+
+    /* Padding would reserve height even after the history flexes to zero. */
+    & > .conversation-main > .message-scroll { padding-block: 0; }
+
+    & > .conversation-main > .composer-wrap {
+      flex: 0 0 auto;
+      max-height: max(var(--ime-composer-row), calc(var(--shell-height) - var(--ime-header-height)));
+      padding-block: 0 var(--ime-composer-gap);
+      overflow-y: auto;
+    }
+
+    & .composer-wrap > .composer-input-row {
+      display: flex;
+      order: -1;
+      flex: none;
+      min-width: 0;
+    }
+
+    & .composer-input-row > .composer {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      flex: 1;
+      min-width: 0;
+      max-height: var(--ime-composer-row);
+      padding: 0;
+    }
+
+    & .composer-input-row > .composer > :not(textarea, .composer-toolbar) { grid-column: 1 / -1; }
+    & .composer-input-row > .composer > textarea {
+      grid-area: 1 / 1;
+      min-height: 44px;
+      max-height: 44px;
+      padding-block: 8px;
+    }
+    & .composer-input-row > .composer > .composer-toolbar {
+      grid-area: 1 / 2;
+      position: static;
+      flex-wrap: nowrap;
+      padding: 0 3px 0 0;
+    }
+    & .composer-input-row .composer-toolbar > :is(.composer-model-controls, .usage-indicators, .composer-hint.is-tip, .composer-hint.is-queue) {
+      display: none;
+    }
+  }
+}
+
 /* Landscape phone with the keyboard up (roughly 120-220px left): while the
    composer has focus the group topic bar steps aside; blur or a closed keyboard
    brings it back. The header keeps its divider while the bar is away. */

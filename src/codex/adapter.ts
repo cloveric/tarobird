@@ -475,6 +475,8 @@ type UnscopedEngineStreamEvent =
       type: "result";
       text: string;
       sessionId?: string;
+      /** Owned background tasks answered by this foreground result. Lifecycle notifications may still follow. */
+      foregroundTaskIds?: string[];
     }
   | {
       /** A Claude background task (run_in_background shell / subagent) was
@@ -484,6 +486,7 @@ type UnscopedEngineStreamEvent =
       type: "background_task_started";
       origin?: "bound" | "unattributed";
       taskId: string;
+      toolUseId?: string;
       sessionId?: string;
       description?: string;
     }
@@ -503,6 +506,8 @@ type UnscopedEngineStreamEvent =
       type: "task_notification";
       /** Host-created review scope, never a CLI session or another conversation. */
       scopeId?: string;
+      /** The owned discussion review answered after the adapter's natural wait deadline. */
+      lateDiscussionReply?: true;
       contentKind?: "command_output";
       text: string;
       /** Whether this callback belongs to the task's original request. */
@@ -519,6 +524,12 @@ type UnscopedEngineStreamEvent =
       outputFile?: string;
       /** True when this notification is being promoted into the active turn's final answer. */
       settlesCurrentTurn?: boolean;
+      /** A successful native review supplied actual answer text, with no fallback summary. */
+      reviewedAnswer?: boolean;
+      /** Validated file intents from this review, consumed only by its waiting Teamwork turn. */
+      teamworkArtifactDirectives?: string[];
+      /** The foreground model read the terminal task output before writing its answer. */
+      collectedByTurn?: boolean;
       /** Persist lifecycle state but do not render or deliver this internal transition to the user. */
       suppressUserDelivery?: boolean;
     };
@@ -554,6 +565,8 @@ export interface AppPlatformTools {
 export interface CodexUserMessageInput {
   /** Trusted Bridge conversation identity, never supplied by prompt text. */
   inputOwnerKey?: string;
+  /** Host-owned lifetime of the Teamwork turn that can receive deferred review files. */
+  teamworkBackgroundArtifactSignal?: AbortSignal;
   /** Authenticated ordinary App input only; absent means wait for the review. */
   reviewAdmission?: "native";
   nativeInput?: NativeInputObserver;
@@ -573,6 +586,8 @@ export interface CodexUserMessageInput {
   instructions?: string;
   /** Private guidance for this request only. Must never participate in worker settings. */
   turnInstructions?: string;
+  /** An authenticated discussion keeps its reply open for owned Claude background work. */
+  awaitBackgroundAnswer?: boolean;
   appPlatformTools?: AppPlatformTools;
   onProgress?: (partialText: string) => void;
   onApprovalRequest?: (request: EngineApprovalRequest) => Promise<EngineApprovalDecision>;

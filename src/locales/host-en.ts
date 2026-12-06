@@ -1,5 +1,6 @@
 /** English Host/Gateway/Core message catalog (Chinese source key -> English text). */
 export const HOST_EN = {
+  "未确认后台任务的最终结果。请在此对话查看任务进展或随后到达的结果，再决定是否重试此步骤。": "The background task's final result could not be confirmed. Check this conversation for progress or a later result before retrying this step.",
   "暂时无法确认 Antigravity 的模型预设。本轮未执行，请重新读取模型列表后重试。": "Antigravity presets could not be verified. Reload the model list and retry this turn.",
   "Antigravity 当前模型家族不提供所选强度。本轮未执行，请选择可用档位或恢复默认后重试。": "The current Antigravity model family does not offer the selected effort. Choose an available level or restore the default, then retry.",
   "请先在当前对话发送一条消息，再使用 OMP Fast Mode。": "Send a message in this conversation before using OMP Fast Mode.",
@@ -876,6 +877,7 @@ export const HOST_EN = {
   "- `/invite group` / `/remove group`：允许或移除当前群。": "- `/invite group` / `/remove group`: allow or remove the current group.",
   "- `/invite user @某人` / `/remove user @某人`：管理群内可操作用户。": "- `/invite user @person` / `/remove user @person`: manage who can operate the bot inside groups.",
   "🎯 **目标:** {0}": "🎯 **Goal:** {0}",
+  "本轮回复结束时，仍有 {0} 个后台任务未收到结束回执。": "When this reply ended, {0} background task(s) had no terminal receipt.",
   "本轮回复结束时，仍有 {0} 个后台任务未收到结束回执。后续回报将单独显示。": "When this reply ended, {0} background task(s) had no terminal receipt. Follow-up reports appear separately.",
   "_…实时预览仅显示最新输出（前 {0} 字已省略）…_": "_… live preview shows the latest output only ({0} earlier chars omitted) …_",
   "最近的过程摘要（{0}/{1} 项）；其余已保留记录请在原消息的“运行过程”中查看。": "Recent process excerpt ({0}/{1} items); more retained steps are in the original message’s run details.",

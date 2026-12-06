@@ -1,5 +1,6 @@
 import { botAvatarById } from "../../src/client-protocol/bot-avatar-catalog.js";
-import type { GroupMemberSession, RemoteGroupAvatarMember } from "../../src/client-protocol/group-members.js";
+import type { BotSource } from "../../src/client-protocol/bot-messages.js";
+import { makeGroupMemberKey, type GroupMemberSession, type RemoteGroupAvatarMember } from "../../src/client-protocol/group-members.js";
 import { botMessageHostId } from "./bot-message-hosts.js";
 
 /** A discussion speaker is a local Bot ID or a `remote:HOST:BOT` member key. */
@@ -19,6 +20,15 @@ export function remoteMemberPortrait(member: Pick<GroupMemberSession, "memberKey
   return { memberKey: member.memberKey, ...(preset ? { preset } : {}), ...(hostId ? { profile: { hostId, botId: member.botId } } : {}) };
 }
 
+/** Reuse the room portrait for the authenticated sender. Older room snapshots
+ * can name a peer by its saved alias and carry the canonical Host in `profile`. */
+export function groupReplyPortrait(source: BotSource, members: readonly RemoteGroupAvatarMember[] = []): RemoteGroupAvatarMember {
+  const memberKey = makeGroupMemberKey("remote", source.hostId, source.botId);
+  return members.find(member => member.memberKey === memberKey)
+    ?? members.find(member => member.profile?.hostId === source.hostId && member.profile.botId === source.botId)
+    ?? { memberKey };
+}
+
 /** The saved speaking order after local membership edits. Local Bots follow
  * the checked set; remote speakers are exactly the Host's current ones (they
  * join and leave only through the member endpoints, never through settings). */
@@ -28,19 +38,19 @@ export function groupSpeakerOrder(draft: readonly string[] | undefined, baseline
     .filter(id => isRemoteSpeaker(id) ? remote.has(id) : chosenLocal.includes(id));
 }
 
-export type GroupSpeaker = { id: string; memberKey: string; name: string; hostName?: string; remote: boolean; member?: GroupMemberSession };
+export type GroupSpeaker = { id: string; memberKey: string; name?: string; hostName?: string; remote: boolean; member?: GroupMemberSession };
 
 /** Display data for each speaker: the member roster first, then the room's
- * remote roster and local Bot labels; an unknown key still renders. */
+ * remote roster and local Bot labels. Keep the key even without a label. */
 export function groupSpeakers(order: readonly string[], members: readonly GroupMemberSession[] | undefined,
   localName: (botId: string) => string | undefined, remoteRoster: readonly { memberKey: string; name: string; hostName: string }[] = []): GroupSpeaker[] {
   return order.map(id => {
     const memberKey = speakerMemberKey(id), remote = isRemoteSpeaker(id);
     const member = members?.find(value => value.memberKey === memberKey);
     const roster = remote ? remoteRoster.find(value => value.memberKey === memberKey) : undefined;
-    const name = member?.nameSnapshot ?? roster?.name ?? (remote ? undefined : localName(id)) ?? (remote ? memberKey.split(":")[2] ?? memberKey : id);
-    const hostName = member?.hostName ?? roster?.hostName;
-    return { id, memberKey, name, remote, ...(hostName ? { hostName } : {}), ...(member ? { member } : {}) };
+    const name = member?.nameSnapshot || roster?.name.trim() || (remote ? undefined : localName(id)?.trim());
+    const hostName = member?.hostName || roster?.hostName.trim();
+    return { id, memberKey, remote, ...(name ? { name } : {}), ...(hostName ? { hostName } : {}), ...(member ? { member } : {}) };
   });
 }
 

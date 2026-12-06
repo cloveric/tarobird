@@ -145,11 +145,11 @@ import { NewConversation, type ConversationCreation } from "./NewConversation.js
 import { useShareInbox } from "./ShareInbox.js";
 import { maintainUnifiedPush } from "./unifiedpush.js";
 import { commandDescription, t, useLocale, setLocale } from "./i18n.js";
-import { lazy, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type SetStateAction } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type FormEvent, type SetStateAction } from "react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { createReadingScroll } from "./reading-scroll.js";
 import { useConnectionSelection } from "./connection-selection.js";
-import { CalendarClock, Activity, Archive, ArrowLeft, AtSign, Folder, FolderInput, FolderOpen, ArrowUp, CornerDownLeft, Compass, Bot as BotIcon, Check, ChevronDown, ChevronLeft, ChevronRight, CircleStop, Copy, Forward, Hash, LoaderCircle, MoreHorizontal, MessageSquare, MessageSquarePlus, Monitor, MonitorPlay, PanelLeftClose, PanelLeftOpen, PanelRight, Pencil, Pin, Plug, Plus, Puzzle, Store, RotateCcw, Search, Settings, ShieldCheck, Trash2, Users, Wifi, WifiOff, X, MonitorCog, Zap } from "lucide-react";
+import { CalendarClock, Activity, Archive, ArrowLeft, AtSign, Folder, FolderInput, FolderOpen, ArrowUp, CornerDownLeft, Compass, Bot as BotIcon, Check, ChevronDown, ChevronLeft, ChevronRight, CircleStop, Copy, Forward, Hash, Info, LoaderCircle, MoreHorizontal, MessageSquare, MessageSquarePlus, Monitor, MonitorPlay, PanelLeftClose, PanelLeftOpen, PanelRight, Pencil, Pin, Plug, Plus, Puzzle, Store, RotateCcw, Search, Settings, ShieldCheck, Trash2, Users, Wifi, WifiOff, X, MonitorCog, Zap } from "lucide-react";
 import { getPluginRegistry, resolvePluginScopeId, type PluginStoreState } from "./plugin-registry.js";
 import { PluginsModal, PluginGlyph } from "./PluginsPanel.js";
 import { PluginSandboxFrame, isPluginSandboxSupported } from "./PluginSandboxFrame.js";
@@ -213,6 +213,16 @@ const Workbench = lazy(() => import("./Workbench.js").then(module => ({default:m
 const EMPTY_PLUGIN_STORE: PluginStoreState = { allowThirdParty: false, developerMode: false, installed: {} };
 const noopPluginSubscribe = () => () => {};
 const emptyPluginSnapshot = () => EMPTY_PLUGIN_STORE;
+
+function revealHeaderAction({ currentTarget: strip, target }: FocusEvent<HTMLDivElement>) {
+  if (!(target instanceof HTMLButtonElement) || !strip.contains(target)
+    || strip.scrollWidth <= strip.clientWidth || getComputedStyle(strip).overflowX !== "auto") return;
+  const button = target.getBoundingClientRect();
+  const viewport = strip.getBoundingClientRect();
+  // Move only the strip to reveal a partially clipped keyboard focus target.
+  if (button.left < viewport.left) strip.scrollLeft -= Math.ceil(viewport.left - button.left);
+  else if (button.right > viewport.right) strip.scrollLeft += Math.ceil(button.right - viewport.right);
+}
 
 export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   const visible = pane?.visible ?? shell?.active ?? true;
@@ -303,6 +313,8 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   useEffect(() => () => clearTimeout(copiedTimer.current), []);
   const { files, workbench: workbenchDraft, getWorkbenchDraft, addWorkbenchAnnotation, clearWorkbench, setFiles: setRichFiles, reply, setReply: setRichReply, previewChoice, setPreviewChoice, recipients: savedRecipients, setRecipients: saveRecipients, replyRecipient: savedReplyRecipient, setReplyRecipient: saveReplyRecipient, mentionTargets, setMentionTarget, keepMentionTargets, ready: richDraftReady, saving: richDraftSaving, pendingAny: richDraftPendingAny, failedAny: richDraftFailedAny, error: richDraftError, hasContent: richDraftContent, retry: retryRichDraft, clearSent: clearSentRichDraft, flush: flushRichDraft } = useConversationDrafts(selected, cache, connection.identity);
   const [voiceMode, setVoiceMode] = useState(false);
+  const [conversationNoticesOpen, setConversationNoticesOpen] = useState(false);
+  const conversationNoticesTrigger = useRef<HTMLButtonElement>(null);
   const [draft, setDraft] = useState(""); const [draftScope, setDraftScope] = useState(""); const [uploadProgress, setUploadProgress] = useState<number>(); const [error, setError] = useState("");
   const [attachmentDropError, setAttachmentDropError] = useState("");
   useLayoutEffect(() => { setAttachmentDropError(""); }, [selected, visible]);
@@ -334,14 +346,14 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   const [manage, setManage] = useState(false); const [operations, setOperations] = useState(false); const [resourcesOpen, setResourcesOpen] = useState(false); const resourcesDialogId = useId(); const resourcesTriggerRef = useRef<HTMLButtonElement>(null); const resourcesReturnFocus = useRef<HTMLButtonElement | null>(null); const [pins, setPins] = useState<string[]>([]); const [globalPins, setGlobalPins] = useState<string[]>([]);
   const [settings, setSettings] = useState(false); const [settingsSection, setSettingsSection] = useState<"general" | "notifications" | "connection" | "screen" | "devices" | "pairing" | "workbench">("general"); const [sidebar, setSidebar] = useState(() => matchMedia("(max-width:760px)").matches);
   const [localSidebarCollapsed, setLocalSidebarCollapsed] = useState(false);
-  const [narrowDesktop, setNarrowDesktop] = useState(() => matchMedia("(min-width:761px) and (max-width:1100px)").matches);
-  useEffect(() => {
-    const query = matchMedia("(min-width:761px) and (max-width:1100px)");
-    const sync = () => setNarrowDesktop(query.matches);
-    sync();
-    query.addEventListener("change", sync);
-    return () => query.removeEventListener("change", sync);
-  }, []);
+  const narrowDesktop = useSyncExternalStore(
+    useCallback((notify: () => void) => subscribeMediaQuery("(min-width:761px) and (max-width:1100px)", notify), []),
+    () => matchMedia("(min-width:761px) and (max-width:1100px)").matches,
+  );
+  const shortViewport = useSyncExternalStore(
+    useCallback((notify: () => void) => subscribeMediaQuery("(max-height:480px)", notify), []),
+    () => matchMedia("(max-height:480px)").matches,
+  );
   const wideSidebarCollapsed = !pane && !phone && (shell?.sidebarCollapsed ?? localSidebarCollapsed);
   const toggleWideSidebar = shell?.toggleSidebar ?? (() => setLocalSidebarCollapsed(old => !old));
   const [localMobileTab, setLocalMobileTab] = useState<MobileTab>("messages");
@@ -676,7 +688,8 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   const historyVisible = chatVisible && !(workbenchVisible && workbenchExpanded);
   const openWorkbench = useCallback(async () => {
     pane?.expandForWorkbench();
-    setDetails(false); closeSearch(); setRightMode("workbench");
+    // A portrait launch can leave the mobile inbox selected behind the wide chat.
+    setSidebar(false); setDetails(false); closeSearch(); setRightMode("workbench");
     return workbench.ensure();
   }, [workbench.ensure, closeSearch, pane?.expandForWorkbench, setRightMode]);
   const reportWorkbenchOpenError = useCallback((cause: unknown) => {
@@ -700,6 +713,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
       await waitForDesignSurface(workbenchId, opened.target.tabId!, check, signal);
       return opened;
     });
+  const closeWorkbench = () => { designOpener.revoke(); setRightMode("side"); };
   useEffect(() => {
     if (rightMode === "workbench" && workbenchEligible) void workbench.ensure().catch(reportWorkbenchOpenError);
   }, [rightMode, workbenchEligible, workbench.ensure, reportWorkbenchOpenError]);
@@ -2355,7 +2369,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     visible && chatVisible && !searchResults && !!selected && !current?.archived && !group?.archived && !connection.isReadOnly && uploadProgress === undefined && !sending && !deletion.active,
     addFiles, reason => setAttachmentDropError(reason === "directory" ? t("暂不支持拖入文件夹，请选择其中的文件。") : dropDisabledMessage),
     { windowFallback: !pane, label: current?.title, disabledMessage: dropDisabledMessage });
-  const workbenchButton = !pane && workbenchEligible && <button ref={workbenchTrigger} className="icon-button workbench-trigger" aria-label={t("工作台")} title={t("工作台")} aria-expanded={workbenchVisible} aria-controls={workbenchId} onClick={() => { if (workbenchVisible) { designOpener.revoke(); setRightMode("side"); } else void openWorkbench().catch(reportWorkbenchOpenError); }}><Monitor size={18}/></button>;
+  const workbenchButton = !pane && workbenchEligible && <button ref={workbenchTrigger} className="icon-button workbench-trigger" aria-label={t("工作台")} title={t("工作台")} aria-expanded={workbenchVisible} aria-controls={workbenchId} onClick={() => { if (workbenchVisible) closeWorkbench(); else void openWorkbench().catch(reportWorkbenchOpenError); }}><Monitor size={18}/></button>;
   const openPluginContribution = (pluginId: string, contributionId: string, kind: "workbench-item" | "side-panel", title: string) => {
     if (!pluginRuntimeAvailable) {
       setError(t("此设备暂不支持插件运行。"));
@@ -2612,19 +2626,42 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   const detailsVisible = Boolean(details && current && chatVisible && !searching);
   const detailsHideSidebar = groupedActions && narrowDesktop && detailsVisible;
   const workspaceHidesSidebar = narrowDesktop && workspaceVisible;
-  const sidebarEffectivelyCollapsed = wideSidebarCollapsed || detailsHideSidebar || workspaceHidesSidebar;
+  // With three columns on a short Android window, wrapped chat controls crowd out the composer.
+  const shortAndroidLayout = narrowDesktop && shortViewport && nativePlatform() === "android";
+  const dockedPanelHidesSidebar = shortAndroidLayout && (workbenchVisible && !workbenchExpanded || filesVisible);
+  const panelHidesSidebar = workspaceHidesSidebar || dockedPanelHidesSidebar;
+  const sidebarEffectivelyCollapsed = wideSidebarCollapsed || detailsHideSidebar || panelHidesSidebar;
   const handleWideSidebarToggle = () => {
     if (workspaceHidesSidebar) {
+      const covered = workspaceCovers.current.get(rightModeScope);
       closeWorkspace();
-      // The rail's automatic collapse can coexist with the user's own collapse.
-      if (!wideSidebarCollapsed) return;
+      // Expanding the directory must not reveal a second panel that hides it again.
+      if (shortAndroidLayout && (covered === "workbench" || covered === "files")) setRightMode("side");
+    } else if (dockedPanelHidesSidebar) {
+      if (workspaceOpen) closeWorkspace();
+      if (workbenchVisible) closeWorkbench();
+      else { setFilesFocus(undefined); setRightMode("side"); }
     }
-    toggleWideSidebar();
+    // Automatic collapse and the user's own collapse are independent.
+    if (!panelHidesSidebar || wideSidebarCollapsed) toggleWideSidebar();
   };
   const sidebarToggleLabel = sidebarEffectivelyCollapsed ? t("展开侧栏") : t("收起侧栏");
   const sidebarToggleButton = groupedActions && !detailsHideSidebar ? <button type="button" className="icon-button sidebar-toggle" aria-expanded={!sidebarEffectivelyCollapsed} aria-label={sidebarToggleLabel} title={sidebarToggleLabel} onClick={handleWideSidebarToggle}>{sidebarEffectivelyCollapsed ? <PanelLeftOpen size={18}/> : <PanelLeftClose size={18}/>}</button> : null;
   const panelSlider = groupedActions && (workbenchButton || filesButton || workspaceButton) ? <span className="header-panel-slider" role="group" aria-label={t("右侧面板")}>{workbenchButton}{filesButton}{workspaceButton}</span> : null;
   const pluginGroup = groupedActions && ((pinnedPluginButtons && pinnedPluginButtons.length > 0) || pluginMenu) ? <span className="header-action-group header-plugin-group">{pinnedPluginButtons}{pluginMenu}</span> : null;
+  const showConnectionNotice = !connection.isReadOnly && state.status !== "online";
+  const showSyncNotice = state.status === "online" && !!state.syncProgress;
+  const showNoticeError = Boolean(error || !connection.isNetworkBlocked && !duplicatePaneRetry && connectionError);
+  const hasConversationNotices = showConnectionNotice || showSyncNotice || showNoticeError
+    || messageReadFailed && searchResults === undefined || !!attachmentDropError;
+  const noticeSummary = showConnectionNotice || showSyncNotice ? `${t("会话提示")} · ${connectionSummary}` : t("会话提示");
+  const conversationNotices = <>
+    {showConnectionNotice && (phone ? <ConnectionNotice key={connection.identity.hubPublicKey} host={hostName} pending={offlinePending} retrying={!connection.isNetworkBlocked && (state.status === "connecting" || duplicatePaneRetry)} reason={!connection.isNetworkBlocked ? routeDiagnosisText : undefined}/> : <div className="offline-banner"><WifiOff size={15}/>{t("与「{0}」的连接已断开，已缓存的消息仍可阅读。", hostName)}{offlinePending > 0 && t("{0} 条消息将在重连后发送。", offlinePending)}{!!pane && !connection.isNetworkBlocked && duplicatePaneRetry && routeDiagnosisText ? ` ${routeDiagnosisText}` : ""}</div>)}
+    {showSyncNotice && state.syncProgress && <div className="history-sync-status" role="status"><span>{syncLabel}</span><progress aria-label={syncLabel} value={state.syncProgress.indeterminate ? undefined : state.syncProgress.completed} max={state.syncProgress.total}/></div>}
+    {showNoticeError && <div role="alert" className="error-banner">{mentionProblem && error === mentionProblem ? <div className="mention-send-recovery"><span>{error}</span>{!ambiguousMentions && <button type="button" className="text-button" disabled={sending || connection.isReadOnly} onClick={() => report(send(false, true))}>{t("将未识别的 @ 作为正文发送")}</button>}</div> : error || connectionError}{!error && !connection.isReadOnly && state.status !== "online" && state.error && <button type="button" className="text-button" onClick={() => { setConversationNoticesOpen(false); setSettingsFromMenu(true); setSettingsSection("connection"); setSettings(true); }}>{t("检查连接状态与线路")}</button>}{!error && connection.isRevoked && shell?.manageConnections &&<button type="button" className="text-button" onClick={() => { setConversationNoticesOpen(false); shell.manageConnections(); }}>{t("此设备的连接")}</button>}<button className="icon-button" aria-label={t("关闭提示")} onClick={() => { setError(""); connection.clearError(); }}><X size={14}/></button></div>}
+    {messageReadFailed && searchResults === undefined && <div role="alert" className="error-banner">{messages.length ? t("消息暂时无法刷新，已显示的内容仍可阅读。请重试。") : t("暂时无法读取消息，请重试。")}<button onClick={retryMessageRead}>{t("重试")}</button></div>}
+    {attachmentDropError && <div role="alert" className="error-banner">{attachmentDropError}<button className="icon-button" aria-label={t("关闭提示")} onClick={() => setAttachmentDropError("")}><X size={14}/></button></div>}
+  </>;
   const groupActivity = visible && chatVisible && current && group && groupMembers ? <GroupMemberActivity
     key={`${connection.identity.hubPublicKey}:${state.user?.id}:${current.id}`} connection={connection} group={group} conversation={current}
     members={groupMembers} rosterLoaded={groupRoster !== undefined} projectKickoff={projectKickoff} sharedRoomActivity={sharedRoomActivity}
@@ -2676,9 +2713,10 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
       {phone && groupActivity}
       {current && <ReplyActivity group={!!group} names={streamingBots} backgroundWork={nativeWorkOnline} offline={live && !!directBotId && state.bots.some(bot => bot.id === directBotId && !bot.online)}/>}
     </div>
-  </div>{!phone && groupActivity && <div className="desktop-group-activity">{groupActivity}</div>}
-    {shell?.multiHost && phoneQuota ? <button type="button" className="header-host-source header-host-usage" aria-label={`${t("运行于 {0}", shell.host.name)}${t("，")}${quotaMarkLabel(phoneQuota.left, phoneQuota.stale, phoneQuota.observedAt, locale)}`} onClick={openQuotaDetails}><HostSourceBadge name={shell.host.name} header/><QuotaBattery left={phoneQuota.left} stale={phoneQuota.stale} height={11}/></button>
-    : shell?.multiHost ? <HostSourceBadge name={shell.host.name} header/> : phoneQuota ? <QuotaMark left={phoneQuota.left} stale={phoneQuota.stale} observedAt={phoneQuota.observedAt} onOpen={openQuotaDetails}/> : null}{!phone && visible && searchResults === undefined && group && current && <TopicSwitcher compact={!!pane} connection={connection} key={`topic:${current.id}`} group={group} current={current} conversations={conversations} activity={activity} select={selectChat} create={() => setNewChat({ kind: "topic", group })}/>}{groupedActions ? <div className="header-actions">{panelSlider}{panelSlider && <span className="header-divider" aria-hidden="true"/>}{pluginGroup}{pluginGroup && <span className="header-divider" aria-hidden="true"/>}<span className="header-action-group">{terminalButton}{screenButton}{sideButton}{searchButton}{connectionButton}{moreButton}</span></div> : <>{sideButton}{rightPanelSwitcher}{terminalButton}{pinnedPluginButtons}{pluginMenu}{screenButton}{workspaceButton}{searchButton}{connectionButton}{mobileSpeedControl}{moreButton}</>}
+  </div>{!phone && groupActivity && <div className="desktop-group-activity">{groupActivity}</div>}{hasConversationNotices && <button ref={conversationNoticesTrigger} type="button" className="icon-button ime-notices-trigger" aria-label={noticeSummary} title={noticeSummary} aria-haspopup="dialog" onClick={() => setConversationNoticesOpen(true)}>
+    {showConnectionNotice ? <WifiOff size={17}/> : showSyncNotice ? <Hourglass size={17}/> : <Info size={17}/>}
+  </button>}{shell?.multiHost && phoneQuota ? <button type="button" className="header-host-source header-host-usage" aria-label={`${t("运行于 {0}", shell.host.name)}${t("，")}${quotaMarkLabel(phoneQuota.left, phoneQuota.stale, phoneQuota.observedAt, locale)}`} onClick={openQuotaDetails}><HostSourceBadge name={shell.host.name} header/><QuotaBattery left={phoneQuota.left} stale={phoneQuota.stale} height={11}/></button>
+    : shell?.multiHost ? <HostSourceBadge name={shell.host.name} header/> : phoneQuota ? <QuotaMark left={phoneQuota.left} stale={phoneQuota.stale} observedAt={phoneQuota.observedAt} onOpen={openQuotaDetails}/> : null}{!phone && visible && searchResults === undefined && group && current && <TopicSwitcher compact={!!pane} connection={connection} key={`topic:${current.id}`} group={group} current={current} conversations={conversations} activity={activity} select={selectChat} create={() => setNewChat({ kind: "topic", group })}/>}{groupedActions ? <div className="header-actions" onFocus={revealHeaderAction}>{panelSlider}{panelSlider && <span className="header-divider" aria-hidden="true"/>}{pluginGroup}{pluginGroup && <span className="header-divider" aria-hidden="true"/>}<span className="header-action-group">{terminalButton}{screenButton}{sideButton}{searchButton}{connectionButton}{moreButton}</span></div> : <>{sideButton}{rightPanelSwitcher}{terminalButton}{pinnedPluginButtons}{pluginMenu}{screenButton}{workspaceButton}{searchButton}{connectionButton}{mobileSpeedControl}{moreButton}</>}
       {pane?.headerTrailing}{!phone && current && <DesktopMenu id={`${menuId}-chat`} label={t("聊天操作")} open={menu === "chat"} close={closeMenu} trigger={chatMoreTrigger} placement="down-end" className="chat-menu">
         {!pane&&isMobileScreenApp()&&<button className="screen-mobile-entry" onClick={()=>{closeMenu();openScreen();}}><MonitorPlay size={16}/><span className="desktop-menu-label">{t("查看屏幕")}</span></button>}
         {!pane&&isMobileScreenApp()&&<button className="screen-mobile-entry" onClick={()=>{closeMenu();setSettingsFromMenu(true);setSettingsSection("screen");setSettings(true);}}><MonitorCog size={16}/><span className="desktop-menu-label">{t("屏幕控制设置")}</span></button>}
@@ -2701,17 +2739,14 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
       </DesktopMenu>}</header>}
     {visible && (!phone || !sidebar) && shell?.networkNotice}
     {visible && (!phone || !sidebar) && share.entry}
-    {/* Phones keep the topic strip; desktop uses the header's TopicSwitcher. */}
-    {phone && visible && searchResults === undefined && group && current && <GroupTopics connection={connection} key={group.id} group={group} current={current} conversations={conversations} activity={activity} select={selectChat} create={() => setNewChat({ kind: "topic", group })}/>}
-    {searchResults === undefined && group && current && <GroupDiscussionBar key={`${connection.identity.hubPublicKey}:${current.id}`} connection={connection} conversation={current} group={group} active={visible && chatVisible} select={selectChat} modeChanged={setGroupReplyMode} activityChanged={setGroupActivityRun} participants={discussionParticipants} participantNames={labels} discussionBindings={sharedRoomActivity?.data?.discussionBindings}/>}
+    {/* Phones lead the group's mode row with a topic chip; desktop uses the header's TopicSwitcher. */}
+    {searchResults === undefined && group && current && <GroupDiscussionBar key={`${connection.identity.hubPublicKey}:${current.id}`} connection={connection} conversation={current} group={group} active={visible && chatVisible} select={selectChat} modeChanged={setGroupReplyMode} activityChanged={setGroupActivityRun} participants={discussionParticipants} participantNames={labels} discussionBindings={sharedRoomActivity?.data?.discussionBindings}
+      phoneTopics={phone && visible ? <GroupTopics connection={connection} key={group.id} group={group} current={current} conversations={conversations} activity={activity} select={selectChat} create={() => setNewChat({ kind: "topic", group })}/> : undefined}/>}
     {searchResults === undefined && group && current && visible && chatVisible && live && !archivedHere && !connection.isReadOnly && <GroupApprovalDock key={`${connection.identity.hubPublicKey}:${state.user?.id}:${current.id}`} connection={connection} groupId={group.id} conversationId={current.id} topicTitle={current.title} messages={messages} labels={labels} conversations={conversations} activity={activity} locate={locateMessage}/>}
-    <div className="conversation-notices"><div className="conversation-notices-content">
-    {!connection.isReadOnly && state.status !== "online" && (phone ? <ConnectionNotice key={connection.identity.hubPublicKey} host={hostName} pending={offlinePending} retrying={!connection.isNetworkBlocked && (state.status === "connecting" || duplicatePaneRetry)} reason={!connection.isNetworkBlocked ? routeDiagnosisText : undefined}/> : <div className="offline-banner"><WifiOff size={15}/>{t("与「{0}」的连接已断开，已缓存的消息仍可阅读。", hostName)}{offlinePending > 0 && t("{0} 条消息将在重连后发送。", offlinePending)}{!!pane && !connection.isNetworkBlocked && duplicatePaneRetry && routeDiagnosisText ? ` ${routeDiagnosisText}` : ""}</div>)}
-    {state.status === "online" && state.syncProgress && <div className="history-sync-status" role="status"><span>{syncLabel}</span><progress aria-label={syncLabel} value={state.syncProgress.indeterminate ? undefined : state.syncProgress.completed} max={state.syncProgress.total}/></div>}
-    {(error || !connection.isNetworkBlocked && !duplicatePaneRetry && connectionError) && <div role="alert" className="error-banner">{mentionProblem && error === mentionProblem ? <div className="mention-send-recovery"><span>{error}</span>{!ambiguousMentions && <button type="button" className="text-button" disabled={sending || connection.isReadOnly} onClick={() => report(send(false, true))}>{t("将未识别的 @ 作为正文发送")}</button>}</div> : error || connectionError}{!error && !connection.isReadOnly && state.status !== "online" && state.error && <button type="button" className="text-button" onClick={() => { setSettingsFromMenu(true); setSettingsSection("connection"); setSettings(true); }}>{t("检查连接状态与线路")}</button>}{!error && connection.isRevoked && shell?.manageConnections &&<button type="button" className="text-button" onClick={() => shell.manageConnections()}>{t("此设备的连接")}</button>}<button className="icon-button" aria-label={t("关闭提示")} onClick={() => { setError(""); connection.clearError(); }}><X size={14}/></button></div>}
-    {messageReadFailed && searchResults === undefined && <div role="alert" className="error-banner">{messages.length ? t("消息暂时无法刷新，已显示的内容仍可阅读。请重试。") : t("暂时无法读取消息，请重试。")}<button onClick={retryMessageRead}>{t("重试")}</button></div>}
-    {attachmentDropError && <div role="alert" className="error-banner">{attachmentDropError}<button className="icon-button" aria-label={t("关闭提示")} onClick={() => setAttachmentDropError("")}><X size={14}/></button></div>}
-    </div></div>
+    <div className="conversation-notices"><div className="conversation-notices-content">{!conversationNoticesOpen && conversationNotices}</div></div>
+    {conversationNoticesOpen && <CreationDialog title={t("会话提示")} showHost={false} closeLabel={t("关闭会话提示")} returnFocus={conversationNoticesTrigger} close={() => setConversationNoticesOpen(false)}>
+      {hasConversationNotices ? conversationNotices : <p>{t("暂无会话提示")}</p>}
+    </CreationDialog>}
     {searchResults ? <><section className="search-results" ref={searchPanel} aria-busy={searchBusy}><header><h2 aria-live="polite">{searchBusy ? t("正在搜索…") : historySearch.page || historySearch.hasNext ? t("搜索结果 · 本页 {0} 条", searchResults.length) : t("搜索结果 · {0}", searchResults.length)}</h2><button className="icon-button" aria-label={t("关闭搜索")} onClick={exitHistorySearch}><X size={18}/></button></header><form className="search-filters" onSubmit={search}><label className="search-keywords">{t("关键词")}<input ref={searchInput} aria-label={t("搜索关键词")} maxLength={256} value={query} onChange={(e) => setQuery(e.target.value)}/></label>{!searchConversation && <label>Bot<select aria-label={t("搜索 Bot")} value={searchBot} onChange={(e) => setSearchBot(e.target.value)}><option value="">{t("全部")}</option>{state.bots.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></label>}{pane ? <details className="pane-search-options"><summary>{t("筛选条件")}{(searchFrom || searchTo || searchFiles) && <small> · {[!!searchFrom, !!searchTo, searchFiles].filter(Boolean).length}</small>}</summary><div>{advancedSearchFilters}</div></details> : advancedSearchFilters}<button className="primary" type="submit">{pane ? t("搜索") : t("应用筛选")}</button></form>{historySearch.params !== searchParams && <p className="muted" role="status">{t("筛选条件已修改，点击“应用筛选”更新结果。")}</p>}{searchError ? <p className="error-text" role="alert">{searchError}</p> : !searchBusy && !searchResults.length ? <p className="muted">{t("没有找到匹配的消息。试试其他关键词或放宽筛选条件。")}</p> : null}{searchResults.map((m) => <button key={m.id} onClick={() => { setFocusTarget({ conversationId: m.conversationId, messageId: m.id, searchQuery: pane ? historySearch.appliedQuery : undefined }); closeSearch(); }}><strong>{conversations.find((c) => c.id === m.conversationId)?.title}</strong><p><SearchExcerpt excerpt={m.excerpt} query={historySearch.appliedQuery}/></p><small>{new Date(m.createdAt).toLocaleString()}</small></button>)}</section>{(historySearch.page > 0 || historySearch.hasNext) && <nav className="search-pagination" aria-label={t("搜索翻页")}><button type="button" disabled={searchBusy || historySearch.page === 0} onClick={() => historySearch.turnPage(-1)}>{t("上一页")}</button><span>{t("第 {0} 页", historySearch.page + 1)}</span><button type="button" disabled={searchBusy || !historySearch.hasNext} onClick={() => historySearch.turnPage(1)}>{t("下一页")}</button></nav>}</>
     : selected ? <div ref={scroll} tabIndex={-1} className="message-scroll" data-hold-root={visible && phone && chatVisible && searchResults === undefined || undefined} onWheel={(event) => { if (!event.currentTarget.contains(event.target as Node)) return; if (event.deltaY < 0) readHistory(); else if (event.deltaY > 0) readTowardLatest(); }}
       onTouchStart={(event) => { if (!event.currentTarget.contains(event.target as Node)) return; finishTouch(); touchY.current = event.touches[0]?.clientY; scrollingTowardLatest.current = false;
@@ -2770,6 +2805,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     compactTime={compactTime}
     live={live}
     isGroup={!!group}
+    remoteAvatarMembers={current?.remoteAvatarMembers ?? group?.remoteAvatarMembers}
     archived={!!current?.archived || !!group?.archived}
     groupSending={groupSending}
     retryBlocked={retryBlocked}
@@ -2847,7 +2883,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   </main>
   {terminalEligible && <TerminalPanel connection={connection} conversationId={selected} hostName={hostName} visible={terminalVisible && sideWindowLayout !== "pending"} close={() => setRightMode("side")} onUnauthorized={() => setTerminalAccess({ connection, allowed: false })}/>}
   {screenOpened && <RemoteScreenPanel connection={connection} hostName={hostName} visible={screenVisible && (!!pane || sideWindowLayout !== "pending")} close={closeScreen} openSettings={() => { setSettingsFromMenu(false); setSettingsSection("screen"); setSettings(true); }}/> }
-  {workbench.controller ? <Suspense fallback={workbenchLoading}><Workbench id={workbenchId} compact={!!pane && paneWorkbenchCompact} controller={workbench.controller} pluginRegistry={activePluginRegistry ?? undefined} visible={workbenchVisible && (phone || sideWindowLayout !== "pending")} phone={phone} onManageFiles={() => { setSettingsFromMenu(false); setSettingsSection("workbench"); setSettings(true); }} onOpenPlugins={() => setPluginsOpen(true)} onAnnotate={annotateWorkbench} onDesignCompose={composeDesign} onCompose={dispatchWidgetCompose} onRequestInstallPlugin={(pluginId) => { setPluginInstallId(pluginId); setPluginsOpen(true); }} onClose={() => { designOpener.revoke(); setRightMode("side"); workbenchTrigger.current?.focus({preventScroll:true}); }}/></Suspense> : !phone && !pane ? workbenchLoading : null}
+  {workbench.controller ? <Suspense fallback={workbenchLoading}><Workbench id={workbenchId} compact={!!pane && paneWorkbenchCompact} controller={workbench.controller} pluginRegistry={activePluginRegistry ?? undefined} visible={workbenchVisible && (phone || sideWindowLayout !== "pending")} phone={phone} onManageFiles={() => { setSettingsFromMenu(false); setSettingsSection("workbench"); setSettings(true); }} onOpenPlugins={() => setPluginsOpen(true)} onAnnotate={annotateWorkbench} onDesignCompose={composeDesign} onCompose={dispatchWidgetCompose} onRequestInstallPlugin={(pluginId) => { setPluginInstallId(pluginId); setPluginsOpen(true); }} onClose={() => { closeWorkbench(); workbenchTrigger.current?.focus({ preventScroll: true }); }}/></Suspense> : !phone && !pane ? workbenchLoading : null}
   {filesEligible && selected && filesBotId && <WorkspaceFilesPanel id={filesId} connection={connection} conversationId={selected} botId={filesBotId} visible={filesVisible && (phone || sideWindowLayout !== "pending")} phone={phone} turnVersion={messages.length + connection.conversationRevision(selected)} onMentionFile={mentionWorkspaceFile} changesMessage={filesChangesMessage} focusChanges={focusedRunChanges ? filesFocus?.token : undefined} onChangesSeen={onFilesChangesSeen} onClose={() => { setFilesFocus(undefined); setRightMode("side"); filesTrigger.current?.focus({ preventScroll: true }); }}/>}
   {activePluginRegistry && pluginSideVisible && activePluginRecord && activePluginPanel && <aside id={pluginSidePanelId} ref={pluginSidePanelRef} className="conversation-side-panel plugin-side-panel" hidden={sideWindowLayout === "pending"} aria-label={activePluginPanel.title}><SidePanelResize panel={pluginSidePanelRef} visible={pluginSideVisible && sideWindowLayout !== "pending"} controls={pluginSidePanelId} label={t("调整插件面板宽度")}/><header className="plugin-side-panel-header"><span className="plugin-side-panel-title"><Puzzle size={16}/><strong>{activePluginPanel.title}</strong></span><button type="button" className="icon-button" aria-label={t("关闭侧边面板")} onClick={() => { setRightMode("side"); setActivePluginPanel(undefined); }}><X size={16}/></button></header><div className="plugin-side-panel-body"><PluginSandboxFrame plugin={activePluginRecord} title={activePluginPanel.title} registry={activePluginRegistry} connection={connection} conversationId={selected}/></div></aside>}
   {pluginRuntimeAvailable && activePluginRegistry && phone && !pane && visible && mobilePluginPanel && mobilePluginRecord?.enabled && <MobilePluginSheet plugin={mobilePluginRecord} title={mobilePluginPanel.title} registry={activePluginRegistry} connection={connection} conversationId={selected} close={() => setMobilePluginPanel(undefined)}/>}

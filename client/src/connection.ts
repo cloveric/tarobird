@@ -75,6 +75,7 @@ import { RoutePerformance, ROUTE_OBSERVATION_MS, ROUTE_DWELL_MS, ROUTE_STABLE_PR
 import { rememberRouteTrust } from "./route-trust.js";
 import { connectionErrorMessage, connectionVerificationFailure, nativeLifecycleErrorCode } from "./connection-verification.js";
 import { classifyRouteTransportFailure, diagnoseRouteFailures, type RouteDiagnosis } from "./route-diagnostics.js";
+import { browserPeerRetryDelay, browserPeerRouteGuidance, isBrowserPeerRouteFailure, isCrossOriginBrowserRoute } from "./browser-peer-routes.js";
 import { runtimeHostId } from "./host-registry.js";
 import { isEdgeTlsRoute, isRelayRoute, orderedRoutes, localRoutesSchema, deploymentSchema, deploymentMatchesRoutes, type Deployment, type RouteHealth } from "../../src/client-protocol/routes.js";
 import { HOST_CLOUDFLARE_CAPABILITY, HOST_CLOUDFLARE_PATH, HOST_CLOUDFLARE_QUICK_PATH, cloudflareQuickActionProofText, cloudflareQuickActionSchema, cloudflareUpdateProofText, cloudflareUpdateSchema, cloudflareViewSchema, type CloudflareQuickAction, type CloudflareUpdate, type CloudflareView } from "../../src/client-protocol/cloudflare.js";
@@ -249,6 +250,7 @@ export class HubConnection {
   private userId?: string; private notificationRequest = 0;
   private token?: string; private renewal?: ReturnType<typeof setTimeout>; private reconnect?: ReturnType<typeof setTimeout>; private heartbeat?: ReturnType<typeof setInterval>; private lastPong = 0;
   private syncing = true; private inflight?: string; private inflightEntry?: OutboxEntry; private retry = 0;
+  private browserPeerFailures = 0;
   private independentSync = false;
   private pendingSync = new Set<string>();
   private syncProgressPublishedAt = -Infinity;
@@ -525,7 +527,7 @@ export class HubConnection {
     }
     // Route probing and authentication already have bounded timeouts. Repeated
     // wake-up signals must not tear down a slow handshake before it can finish.
-    if (!force && this.state.status === "connecting") return;
+    if (!force && (this.state.status === "connecting" || this.reconnect && this.state.routeDiagnosis?.code === "browser-peer-route-unavailable")) return;
     if (!force && this.state.status === "online" && this.ws?.readyState === WebSocket.OPEN) {
       // Foregrounding a healthy app must not cancel its requests. The heartbeat
       // retires a stale socket if this fresh liveness probe goes unanswered.
@@ -648,6 +650,10 @@ export class HubConnection {
         .sort((a, b) => (this.failedRoutes.get(a.url)?.until ?? 0) - (this.failedRoutes.get(b.url)?.until ?? 0))[0] : undefined);
     if (!candidate) {
       if (localFailure) throw new Error(localFailure);
+      if (this.networkPin && !usesPinnedTransport() && routes.every(isCrossOriginBrowserRoute)
+        && !probes.some(probe => probe.failure) && routes.some(route => isBrowserPeerRouteFailure(route, attemptErrors.get(route.url)))) {
+        throw new RouteDiagnosisError({ code: "browser-peer-route-unavailable", message: browserPeerRouteGuidance(), actionRequired: true });
+      }
       const name = this.hostName?.()?.trim() || this.state.hostProfile?.name || this.state.network?.host.name || undefined;
       const diagnosis = diagnoseRouteFailures(
         probes.map(probe => ({ route: routes.find(route => route.url === probe.url)!, error: attemptErrors.get(probe.url) ?? probe.failure ?? probe.reason ?? "unreachable" })),
@@ -698,13 +704,15 @@ export class HubConnection {
       } while (!chosen);
       const handshakeStarted = performance.now();
       this.update({ ...chosen, routeDiagnosis: undefined, ...(this.state.routeDiagnosis ? { error: undefined } : {}) }); const ws = hubSocket(chosen.route.url, this.identity.hubPublicKey); this.ws = ws;
+      const timing = connectionTiming(chosen.route, usesPinnedTransport());
       let preparation: "socket" | "cache" | "host" | "signature" = "socket";
-      this.handshake = setTimeout(() => {
+      const expireHandshake = () => {
         if (generation !== this.generation || this.closed) return;
         if (this.cache.isClosed) { this.cacheUnavailable(); return; }
         this.update({ error: connectionErrorMessage(preparation === "signature" ? "device_signature_pending" : preparation === "cache" ? "local_cache_preparation_timeout" : "connection_handshake_timeout"), routeDiagnosis: undefined });
         this.abandon(ws, generation, preparation !== "signature" && preparation !== "cache");
-      }, connectionTiming(chosen.route, usesPinnedTransport()).handshakeMs);
+      };
+      this.handshake = setTimeout(expireHandshake, timing.handshakeMs);
       const nonce = randomNonce(); let chain = Promise.resolve(), renewing = false, receiveFailed = false, localFailure = false, signingWait = 0, pendingFrames = 0;
       let handshakeState: "hello" | "auth-sent" | "ready" = "hello";
       // Socket-local tokens fence an old connection's queued cache writes after
@@ -757,7 +765,14 @@ export class HubConnection {
           try { signature = await signing; } finally { signingWait += performance.now() - signingStarted; if (this.signing === signing) this.signing = undefined; }
           preparation = "host";
           if (generation !== this.generation || this.closed || ws.readyState !== WebSocket.OPEN) return;
-          ws.send(JSON.stringify({ v: 1, type: "auth", signature })); handshakeState = "auth-sent"; return;
+          ws.send(JSON.stringify({ v: 1, type: "auth", signature }));
+          handshakeState = "auth-sent";
+          // A verified loopback Hub can need longer to prepare its first ready snapshot.
+          if (timing.readyMs !== undefined) {
+            clearTimeout(this.handshake);
+            this.handshake = setTimeout(expireHandshake, timing.readyMs);
+          }
+          return;
         }
         if (frame.type === "ready") {
           if (handshakeState !== "auth-sent") throw new Error(t("Hub 身份验证顺序异常，已断开连接。"));
@@ -790,7 +805,7 @@ export class HubConnection {
           // Close can race either cache write. Draining accepted frames must not
           // restore a dead socket's token, timers, route health or online state.
           if (generation !== this.generation || this.closed || ws.readyState !== WebSocket.OPEN) return;
-          this.token = ready.sessionToken; this.authenticatedSessionEpoch++; this.retry = 0; this.failedRoutes.delete(chosen.route.url);
+          this.token = ready.sessionToken; this.authenticatedSessionEpoch++; this.retry = 0; this.browserPeerFailures = 0; this.failedRoutes.delete(chosen.route.url);
           this.routePerformance.connected(chosen.route.url, performance.now() - handshakeStarted - signingWait);
           const reason = !this.lastConnectedUrl ? "initial" : this.lastConnectedUrl === chosen.route.url ? "reconnected" : handoff?.route.url === chosen.route.url ? "quality" : "failover";
           if (this.lastConnectedUrl !== chosen.route.url) this.lastRouteChange = Date.now();
@@ -799,7 +814,6 @@ export class HubConnection {
           this.teamworkAvailable = ready.serverCapabilities.includes(TEAMWORK_CAPABILITY);
           this.update({ codexPickerAvailable: ready.serverCapabilities.includes(CODEX_PICKER_CATALOG_CAPABILITY), requestLocalesAvailable: ready.serverCapabilities.includes(REQUEST_LOCALES_CAPABILITY), customAgentsAvailable: ready.serverCapabilities.includes(CUSTOM_ACP_AGENTS_CAPABILITY), hostResourcesAvailable: ready.serverCapabilities.includes(HOST_RESOURCES_CAPABILITY),hostTerminalAvailable: ready.serverCapabilities.includes(HOST_TERMINAL_CAPABILITY), audioRecordingMarkerAvailable: ready.serverCapabilities.includes(AUDIO_RECORDING_CAPABILITY), dispatchAvailable: ready.serverCapabilities.includes(DISPATCH_CAPABILITY), crossHostDispatchAvailable: ready.serverCapabilities.includes(DISPATCH_CROSS_HOST_CAPABILITY), screenAvailable: ready.serverCapabilities.includes("desktop.screen.v1"), pairingInvitesAvailable: ready.serverCapabilities.includes(PAIRING_INVITES_CAPABILITY), conversationBatchAvailable: ready.serverCapabilities.includes(CONVERSATION_BATCH_CAPABILITY), conversationEffortAvailable: ready.serverCapabilities.includes(CONVERSATION_EFFORT_CAPABILITY), conversationModelAvailable: ready.serverCapabilities.includes(CONVERSATION_MODEL_CAPABILITY), groupReplyGuardAvailable: ready.serverCapabilities.includes("groups.reply-guard.v1"), groupDiscussionAvailable: ready.serverCapabilities.includes("groups.discussion.v1"), groupDiscussionComposerAvailable: ready.serverCapabilities.includes("groups.discussion.composer.v1"), groupDiscussionRecoveryAvailable: ready.serverCapabilities.includes("groups.discussion.recovery.v1"), groupParallelAvailable: ready.serverCapabilities.includes("groups.parallel.v1"), crossHostGroupsAvailable: ready.serverCapabilities.includes(CROSS_HOST_GROUPS_CAPABILITY), groupRecipientKeysAvailable: ready.serverCapabilities.includes(GROUP_RECIPIENT_KEYS_CAPABILITY), groupRecipientRetryAvailable: ready.serverCapabilities.includes(GROUP_RECIPIENT_RETRY_CAPABILITY), voiceSettingsAvailable: ready.serverCapabilities.includes("integrations.voice.v2"), widgetSettingsAvailable: ready.serverCapabilities.includes("widgets.settings.v1"), engineSettingsAvailable: ready.serverCapabilities.includes("engines.settings.v1"), engineQuotaAvailable: ready.serverCapabilities.includes(ENGINE_QUOTA_CAPABILITY), engineQuotaCurrencyAvailable: ready.serverCapabilities.includes(ENGINE_QUOTA_CURRENCY_CAPABILITY), contextUsageAvailable: ready.serverCapabilities.includes(CONTEXT_USAGE_CAPABILITY), backupSettingsAvailable: ready.serverCapabilities.includes("backups.settings.v1"), hostRoutesAvailable: ready.serverCapabilities.includes("host-routes.v1"), hostBalanceResourcesAvailable: ready.serverCapabilities.includes(HOST_BALANCE_RESOURCES_CAPABILITY), hostLanSelectionAvailable: ready.serverCapabilities.includes("host-routes.select-lan.v1"), hostSharedDirectAvailable: ready.serverCapabilities.includes("host-routes.share-direct.v1"), cloudflareRoutesAvailable: ready.serverCapabilities.includes(HOST_CLOUDFLARE_CAPABILITY), attachmentAdminAvailable: ready.serverCapabilities.includes("attachments.admin.v1"), asrSetupAvailable: ready.serverCapabilities.includes("integrations.asr.v1"), workspaceDiffAvailable: ready.serverCapabilities.includes("workspace.diff.v1"), workspaceFilesAvailable: ready.serverCapabilities.includes(WORKSPACE_FILES_CAPABILITY), workspaceFilesDisplayPathAvailable: ready.serverCapabilities.includes(WORKSPACE_FILES_DISPLAY_PATH_CAPABILITY), workspaceFilesDownloadAvailable: ready.serverCapabilities.includes(WORKSPACE_FILES_DOWNLOAD_CAPABILITY), runChangesAvailable: ready.serverCapabilities.includes("runs.changes.v1"), runScopesAvailable: ready.serverCapabilities.includes(RUN_SCOPES_CAPABILITY), runGroupsAvailable: ready.serverCapabilities.includes(BACKGROUND_TASK_GROUP_CAPABILITY), runTailAvailable: ready.serverCapabilities.includes(RUN_TAIL_CAPABILITY), serverTimeOffset, networkAvailable: ready.serverCapabilities.includes(PRIVATE_NETWORK_CAPABILITY), networkRecoveryAvailable: ready.serverCapabilities.includes(PRIVATE_NETWORK_RECOVERY_CAPABILITY), folderReorderAvailable: ready.serverCapabilities.includes("conversation-folders.reorder.v1"), folderPinAvailable: ready.serverCapabilities.includes("conversation-folders.pin.v1"), conversationAvatarsAvailable: ready.serverCapabilities.includes("conversation-avatars.v1"), foldersAvailable: !!ready.conversationFolders, pinsAvailable: ready.serverCapabilities.includes(CONVERSATION_PINS_CAPABILITY) && !!ready.conversationPins, crossHostFolderOrderAvailable: ready.serverCapabilities.includes(CROSS_HOST_FOLDER_ORDER_CAPABILITY) && !!ready.crossHostFolderOrder, user: ready.user, avatars: ready.avatars, status: "online", bots: ready.bots.filter(bot => !bot.deletedAt && bot.role !== "worker"), deletedBots: ready.bots.filter(bot => !!bot.deletedAt && bot.role !== "worker"), dispatchWorkers: ready.bots.filter(bot => !bot.deletedAt && bot.role === "worker"), botDeletionAvailable: ready.serverCapabilities.includes("bots.delete.v1"), promptQueueAvailable: ready.serverCapabilities.includes("prompt-queue.v1"), messageDeletionAvailable: ready.serverCapabilities.includes(MESSAGE_DELETE_CAPABILITY), messageClearAvailable: ready.serverCapabilities.includes(MESSAGE_CLEAR_CAPABILITY), maxFileBytes: ready.uploadLimits?.maxFileBytes ?? MAX_FILE_BYTES, error: undefined, routeDiagnosis: undefined }, true); void rememberGroupReplyCapabilities(this).catch(() => undefined); void syncShareUploadLimit(this.state.maxFileBytes ?? MAX_FILE_BYTES).catch(() => console.warn("share_limit_cache_failed")); this.lastPong = performance.now(); this.presence(); void this.refreshNotificationPreferences().catch(() => undefined); if (canvasAgentAvailable && this.canvasAgentSessions.size > 0) void this.reattachCanvasAgentSessions();
           if (ready.conversationPins && ready.serverCapabilities.includes(CONVERSATION_PINS_CAPABILITY)) void this.syncPinsWithHost(generation);
-          const timing = connectionTiming(chosen.route, usesPinnedTransport());
           let heartbeatAt = performance.now();
           this.heartbeat = setInterval(() => {
             if (generation !== this.generation || this.closed || ws.readyState !== WebSocket.OPEN) return;
@@ -1047,7 +1061,12 @@ export class HubConnection {
     for (const session of this.canvasAgentSessions.values()) { clearTimeout(session.renewTimer); session.renewTimer = undefined; }
     for (const [cid, waiter] of this.canvasAgentHelloWaiters) { clearTimeout(waiter.timer); waiter.reject(new Error("canvas_agent_offline")); this.canvasAgentHelloWaiters.delete(cid); }
     this.update({ status: "offline", syncProgress: undefined });
-    if (!this.closed && scheduleReconnect && !this.cacheFull) this.reconnect = setTimeout(() => { void this.connect(); }, this.identity.pendingPairing ? 5500 : this.retry++ === 0 ? 0 : Math.min(10_000, 250 * 2 ** Math.min(this.retry - 2, 5)));
+    if (this.closed || !scheduleReconnect || this.cacheFull) return;
+    const browserPeerUnavailable = this.state.routeDiagnosis?.code === "browser-peer-route-unavailable";
+    if (!browserPeerUnavailable) this.browserPeerFailures = 0;
+    const delay = browserPeerUnavailable ? browserPeerRetryDelay(++this.browserPeerFailures)
+      : this.identity.pendingPairing ? 5500 : this.retry++ === 0 ? 0 : Math.min(10_000, 250 * 2 ** Math.min(this.retry - 2, 5));
+    this.reconnect = setTimeout(() => { void this.connect(); }, delay);
   }
   private async pollPreferredRoute(generation: number, wake = false): Promise<void> {
     if (document.hidden) { this.preferred = undefined; return; }
@@ -1499,9 +1518,12 @@ export class HubConnection {
     try { record = historyPendingSchema.parse(JSON.parse(raw)); } catch { throw new Error(t("操作记录无法读取，请先核对会话状态。")); }
     if (!record.result || record.result.state === "pending" || record.result.state === "unknown") throw new Error(t("操作结果尚未确认，请先核对。"));
   }
-  async createConversation(frame: Extract<ClientFrame, { type: "conversation.create" | "topic.create" }>): Promise<Conversation> {
+  async createConversation(frame: Extract<ClientFrame, { type: "conversation.create" | "topic.create" }>, options?: { observeArchiveReceipt?: boolean }): Promise<Conversation> {
     const conversation = conversationSchema.parse(await this.http("/api/conversations", { method: "POST", body: JSON.stringify(frame), signal: timeoutSignal(20_000) }));
-    return this.cacheCreatedConversation(conversation);
+    const current = await this.cacheCreatedConversation(conversation);
+    // Teamwork must also see an archived replay if its archive broadcast has
+    // not yet caught up. Keep the cached row and its other metadata intact.
+    return options?.observeArchiveReceipt && conversation.archived ? { ...current, archived: true } : current;
   }
   async cacheCreatedConversation(conversation: Conversation): Promise<Conversation> {
     const current = await this.cache.seedConversation(conversation); this.update({}, true); return current;
@@ -1667,6 +1689,7 @@ export class HubConnection {
         this.identity.pendingPairing = options.pairing.next;
       } else await this.cache.saveIdentityRoutes({ ...this.identity }, routes, deployment);
       this.identity.routes = routes; this.identity.deployment = deployment;
+      this.browserPeerFailures = 0;
       // A replaced route can be stalled until the probe deadline. Release
       // its transport slot so the new configuration is checked promptly.
       this.probeAbort?.abort();

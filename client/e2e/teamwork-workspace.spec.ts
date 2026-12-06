@@ -1,8 +1,27 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import path from "node:path";
 import { createServer } from "./fixtures/vite.js";
 
 test.use({ serviceWorkers: "block" });
+
+async function observeNodeChats(page: Page) {
+  await page.addInitScript(() => {
+    const attempts: unknown[] = [];
+    Object.assign(window, { nodeChatAttempts: attempts });
+    window.addEventListener("teamwork-node-chat", event => attempts.push((event as CustomEvent).detail));
+  });
+  return () => page.evaluate(() => (window as unknown as {
+    nodeChatAttempts: Array<{ host: string; id: string; title: string; action: string }>;
+  }).nodeChatAttempts);
+}
+
+async function addLocalAndRemoteBots(page: Page) {
+  await page.getByRole("tab", { name: "新建 Bot 会话" }).click();
+  for (const bot of ["Codex 架构师", "Claude 构建审阅"]) {
+    await page.locator(".teamwork-palette-item").filter({ hasText: bot }).getByRole("button").click();
+  }
+  await expect(page.locator(".teamwork-node")).toHaveCount(2);
+}
 
 test.describe("Team work visual multi-session workflow canvas", () => {
   let server: Awaited<ReturnType<typeof createServer>>;
@@ -166,6 +185,130 @@ test.describe("Team work visual multi-session workflow canvas", () => {
     await expect(page.getByRole("dialog", { name: "有未保存的工作流修改" })).toHaveCount(0);
   });
 
+  for (const nameFirst of [false, true]) {
+    test(`uses the saved workflow name for local and remote node chats (name ${nameFirst ? "before" : "after"} adding)`, async ({ page }) => {
+      const attempts = await observeNodeChats(page);
+      await page.goto(`${baseUrl}?blank=1&nodeChats=normal`);
+      const name = page.getByRole("textbox", { name: "工作流名称" });
+      const workflowName = "Release review";
+      if (nameFirst) await name.fill(workflowName);
+      await addLocalAndRemoteBots(page);
+      expect(await attempts()).toEqual([]);
+      if (!nameFirst) await name.fill(workflowName);
+
+      await page.locator(".teamwork-node").first().press("Enter");
+      const downstream = page.getByLabel("快速连线到另一个节点");
+      await downstream.selectOption({ index: 1 });
+      await page.getByRole("tab", { name: "已有会话" }).click();
+      await page.locator(".teamwork-palette-item").filter({ hasText: "发布说明汇总" }).getByRole("button").click();
+      await page.getByRole("button", { name: "保存", exact: true }).click();
+      await expect(page.getByText("Team work 工作流已保存", { exact: true })).toBeVisible();
+      expect(await attempts()).toEqual([]);
+      await page.getByTestId("remount").click();
+      await expect(name).toHaveValue(workflowName);
+      await page.getByLabel("Team work 总任务目标").fill("Review the release");
+      await page.getByRole("button", { name: "开始执行" }).click();
+      await expect(page.locator(".teamwork-node.is-completed")).toHaveCount(3);
+      expect((await attempts()).map(({ host, title }) => ({ host, title }))).toEqual([
+        { host: "mac", title: "Release review · Codex 架构师" },
+        { host: "win", title: "Release review · Claude 构建审阅" },
+      ]);
+      await page.getByTestId("remount").click();
+      await expect(page.locator(".teamwork-node").getByText("Release review · Claude 构建审阅", { exact: true })).toBeVisible();
+      await expect(page.locator(".teamwork-node").getByText("发布说明汇总", { exact: true })).toBeVisible();
+      if (!nameFirst) {
+        await name.fill("Renamed release review");
+        await page.getByLabel("Team work 总任务目标").fill("Review the follow-up");
+        await page.getByRole("button", { name: "开始执行" }).click();
+        await expect(page.getByText("Team work 工作流已保存", { exact: true })).toBeVisible();
+        await expect(page.locator(".teamwork-node.is-completed")).toHaveCount(3);
+        await expect(page.locator(".teamwork-node").getByText("Release review · Claude 构建审阅", { exact: true })).toBeVisible();
+        expect(await attempts()).toHaveLength(2);
+      }
+    });
+  }
+
+  test("discarding a draft with local and remote Bot nodes leaves no node conversations", async ({ page }) => {
+    const attempts = await observeNodeChats(page);
+    await page.goto(`${baseUrl}?blank=1&nodeChats=normal`);
+    await addLocalAndRemoteBots(page);
+    await page.getByRole("button", { name: "返回聊天" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "放弃修改" }).click();
+    await expect(page.getByTestId("closed-state")).toBeVisible();
+    expect(await attempts()).toEqual([]);
+  });
+
+  test("retries a remote node allocation after the Host stored its chat but the response was lost", async ({ page }) => {
+    const attempts = await observeNodeChats(page);
+    await page.goto(`${baseUrl}?blank=1&nodeChats=retry`);
+    await addLocalAndRemoteBots(page);
+    await page.getByRole("textbox", { name: "工作流名称" }).fill("Retry review");
+    await page.getByLabel("Team work 总任务目标").fill("Review the changes");
+    const run = page.getByRole("button", { name: "开始执行" });
+    await run.click();
+    const nodes = page.locator(".teamwork-node");
+    await expect(nodes.filter({ hasText: "Claude 构建审阅" })).toHaveClass(/is-failed/);
+    await expect(run).toBeEnabled();
+    await run.click();
+    await expect(page.locator(".teamwork-node.is-completed")).toHaveCount(2);
+    const all = await attempts();
+    expect(all.filter(attempt => attempt.host === "mac")).toHaveLength(1);
+    const remote = all.filter(attempt => attempt.host === "win");
+    expect(remote).toHaveLength(2);
+    expect(remote[1]).toEqual(remote[0]);
+    expect(remote[0]?.title).toBe("Retry review · Claude 构建审阅");
+  });
+
+  test("recovers an archived allocation and reuses its replacement after another lost reply", async ({ page }) => {
+    const attempts = await observeNodeChats(page);
+    const remote = async () => (await attempts()).filter(attempt => attempt.host === "win");
+    await page.goto(`${baseUrl}?blank=1&nodeChats=archive-retry`);
+    await addLocalAndRemoteBots(page);
+    await page.getByRole("textbox", { name: "工作流名称" }).fill("Archive review");
+    await page.getByLabel("Team work 总任务目标").fill("Review the changes");
+    const run = page.getByRole("button", { name: "开始执行" });
+    const remoteNode = page.locator(".teamwork-node").filter({ hasText: "Claude 构建审阅" });
+    await run.click();
+    await expect(remoteNode).toHaveClass(/is-failed/);
+    const [archived] = await remote();
+    await page.evaluate(id => window.dispatchEvent(new CustomEvent("teamwork-archive-node-chat", { detail: id })), archived!.id);
+    await run.click();
+    await expect.poll(async () => (await remote()).length).toBe(3);
+    await expect(remoteNode).toHaveClass(/is-failed/);
+    const [, replay, replacement] = await remote();
+    expect(replay).toEqual(archived);
+    expect(replacement?.id).not.toBe(archived!.id);
+    expect(replacement?.action).not.toBe(archived!.action);
+
+    await run.click();
+    await expect(page.locator(".teamwork-node.is-completed")).toHaveCount(2);
+    expect(await remote()).toEqual([archived, replay, replacement, replay, replacement]);
+    await page.getByTestId("remount").click();
+    await expect(remoteNode.getByText("Archive review · Claude 构建审阅", { exact: true })).toBeVisible();
+    await page.getByLabel("Team work 总任务目标").fill("Run once more");
+    await run.click();
+    await expect(page.locator(".teamwork-node.is-completed")).toHaveCount(2);
+    expect(await remote()).toHaveLength(5);
+  });
+
+  test("keeps a manually linked chat when its owner archives it", async ({ page }) => {
+    const attempts = await observeNodeChats(page);
+    await page.goto(`${baseUrl}?blank=1&nodeChats=manual-archive`);
+    await page.getByRole("tab", { name: "已有会话" }).click();
+    await page.locator(".teamwork-palette-item").filter({ hasText: "发布说明汇总" }).getByRole("button").click();
+    await page.getByRole("textbox", { name: "工作流名称" }).fill("Manual link");
+    await page.getByLabel("Team work 总任务目标").fill("Keep the link");
+    const run = page.getByRole("button", { name: "开始执行" });
+    await run.click();
+    const node = page.locator(".teamwork-node");
+    await expect(node).toHaveClass(/is-completed/);
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("teamwork-archive-node-chat", { detail: "conv_sum" })));
+    await run.click();
+    await expect(node).toHaveClass(/is-failed/);
+    await expect(node.getByText("发布说明汇总", { exact: true })).toBeVisible();
+    expect(await attempts()).toEqual([]);
+  });
+
   test("legacy Hub quota errors keep the unsaved draft and report unpersisted run history", async ({ page }) => {
     await page.goto(`${baseUrl}?watchRun=1&legacyStorage=1`);
     const name = page.getByRole("textbox", { name: "工作流名称" });
@@ -231,7 +374,7 @@ test.describe("Team work visual multi-session workflow canvas", () => {
     await page.getByRole("button", { name: "自由微整" }).click();
     await page.getByRole("button", { name: "横向流" }).click();
 
-    // 5. Add a Bot node from the left palette (auto-creates a new conversation!) and test Undo/Redo
+    // 5. Add a Bot node from the left palette and test Undo/Redo
     await page.getByRole("tab", { name: "新建 Bot 会话" }).click();
     await page.locator(".teamwork-palette-add").first().click();
     await expect(page.locator(".teamwork-node")).toHaveCount(5);
@@ -283,6 +426,30 @@ test.describe("Team work visual multi-session workflow canvas", () => {
     await expect(drawer.getByText("SQLite 持久化（推荐）").first()).toBeVisible();
     await expect(drawer.getByText(/Windows 构建与测试全部通过，LGTM/).first()).toBeVisible();
     expect(errors).toEqual([]);
+  });
+
+  test("stops a Claude node on an old Host whose run journal is missing and hands nothing downstream", async ({ page }) => {
+    await page.addInitScript(() => {
+      window.addEventListener("teamwork-fixture-send", event => {
+        const sends = JSON.parse(document.documentElement.dataset.fixtureSends ?? "[]") as string[];
+        sends.push((event as CustomEvent<string>).detail);
+        document.documentElement.dataset.fixtureSends = JSON.stringify(sends);
+      });
+    });
+    // The reviewer asks for changes: with a confirmed result the return edge would hand work back to the architect.
+    await page.goto(`${baseUrl}?liveRun=1&reviewVerdict=changes&runJournal=missing`);
+    await expect(page.locator(".teamwork-node")).toHaveCount(2);
+    await page.getByLabel("Team work 总任务目标").fill("Old Host without a run journal");
+    await page.getByRole("button", { name: "开始执行" }).click();
+    await expect(page.locator(".teamwork-node.is-failed")).toHaveCount(1, { timeout: 10_000 });
+    await expect(page.locator(".teamwork-node.is-failed")).toContainText("Claude 构建审阅");
+    await expect(page.getByRole("button", { name: "开始执行" })).toBeVisible();
+    await page.getByRole("button", { name: /运行与假设/ }).click();
+    const drawer = page.getByRole("complementary", { name: "运行状态与自动假设审阅" });
+    await expect(drawer.getByText(/未确认后台任务的最终结果/).first()).toBeVisible();
+    await expect(drawer.getByText(/Windows 构建有 2 项测试失败/)).toHaveCount(0);
+    // The return edge is the Claude node's only downstream: no second turn reaches the architect.
+    expect(JSON.parse(await page.locator("html").getAttribute("data-fixture-sends") ?? "[]")).toEqual(["conv_arch", "conv_build"]);
   });
 
   test("Watch forwards the group owner's final reply and delivers the next reply after the target is free", async ({ page }) => {
@@ -344,5 +511,66 @@ test.describe("Team work visual multi-session workflow canvas", () => {
     await page.getByRole("button", { name: /运行与假设/ }).click();
     await expect(page.getByRole("complementary", { name: "运行状态与自动假设审阅" })
       .getByText("teamwork_cross_host_grant_required").first()).toBeVisible();
+  });
+
+  test("uses current authorized conversation titles without allocating or renaming chats", async ({ page }) => {
+    await page.addInitScript(() => {
+      const dispatches: string[] = [];
+      const chatMutations: string[] = [];
+      Object.assign(window, { titleFixture: { dispatches, chatMutations } });
+      window.addEventListener("teamwork-title-dispatch", event => dispatches.push((event as CustomEvent<string>).detail));
+      window.addEventListener("teamwork-title-allocation", () => chatMutations.push("allocate"));
+      window.addEventListener("teamwork-title-rename", () => chatMutations.push("rename"));
+    });
+    await page.goto(`${baseUrl}?seeded=1&boundTitles=1`);
+    const local = page.locator('[data-node-id="node_mac_arch"]');
+    const remote = page.locator('[data-node-id="node_win_build"]');
+    const title = (node: typeof local) => node.locator(".teamwork-node-copy strong");
+    const run = async () => {
+      await page.getByLabel("Team work 总任务目标").fill("Check existing chats");
+      await page.getByRole("button", { name: "开始执行" }).click();
+      await expect(page.locator(".teamwork-node.is-completed")).toHaveCount(2);
+    };
+    const directoryUpdate = (hostId: string, conversationId: string, title: string, options = {}) =>
+      page.evaluate(detail => window.dispatchEvent(new CustomEvent("teamwork-bound-title-fixture", { detail })),
+        { hostId, conversationId, title, ...options });
+
+    await expect(title(local)).toHaveText("架构方案评审");
+    await expect(title(remote)).toHaveText("Windows 编译测试");
+    await run();
+    await local.getByRole("button", { name: "对话", exact: true }).click();
+    await expect(page.getByTestId("opened-conv")).toHaveText("host_mac:conv_arch");
+
+    await directoryUpdate("host_mac", "conv_arch", "Owner's renamed chat");
+    await page.getByTestId("return-to-teamwork").click();
+    await expect(title(local)).toHaveText("Owner's renamed chat");
+    await expect(local).toHaveAttribute("aria-label", "Owner's renamed chat");
+
+    await directoryUpdate("host_win", "conv_build", "Remote title outside scope", { blocked: true });
+    await expect(title(remote)).toHaveText("Windows 编译测试");
+    await directoryUpdate("host_win", "conv_build", "Hidden remote title", { hidden: true });
+    await expect(title(remote)).toHaveText("Windows 编译测试");
+    await directoryUpdate("host_win", "conv_build", "Shared remote title", { offline: true });
+    await expect(title(remote)).toHaveText("Shared remote title");
+    await directoryUpdate("host_win", "conv_build", "Shared remote title", { offline: true, missingDirectory: true });
+    await expect(title(remote)).toHaveText("Windows 编译测试");
+    await directoryUpdate("host_win", "conv_build", "Shared remote title");
+
+    await page.getByTestId("remount").click();
+    await expect(title(local)).toHaveText("Owner's renamed chat");
+    await expect(title(remote)).toHaveText("Shared remote title");
+    await page.getByRole("textbox", { name: "工作流名称" }).fill("Updated fixture workflow");
+    await run();
+    await expect(title(local)).toHaveText("Owner's renamed chat");
+
+    const readDispatches = () => page.evaluate(() => {
+      const { dispatches, chatMutations } = (window as unknown as {
+        titleFixture: { dispatches: string[]; chatMutations: string[] };
+      }).titleFixture;
+      return { dispatches: [...dispatches].sort(), chatMutations };
+    });
+    await expect.poll(readDispatches).toEqual({
+      dispatches: ["conv_arch", "conv_arch", "conv_build", "conv_build"], chatMutations: [],
+    });
   });
 });

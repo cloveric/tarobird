@@ -10,7 +10,7 @@ Team work is the next-generation evolution of TaroBird's **Agent Bus**. It upgra
 
 ### 2. Visual Canvas: Drag Conversations or Bots
 - **Drag an existing conversation** onto the canvas → binds directly to that conversation (`hostId`, `botId`, `conversationId`) and preserves its live context.
-- **Drag a Bot** onto the canvas → automatically creates a dedicated new conversation for that Bot on its owning Host (and auto-persists the bound `conversationId` back to the saved workflow so subsequent runs reuse that dedicated session).
+- **Drag a Bot** onto the canvas to add an unbound node. When the saved workflow first uses the node, its owning Host creates a dedicated conversation using the workflow name and Bot name. Team work saves the binding for subsequent runs.
 - **Collapsible palette & 4-way ports**: Left-side Hosts/Bots/Conversations drawer can collapse for maximum canvas workspace; every node exposes 4-way connector ports (top, right, bottom, left) for natural wiring in horizontal, vertical, ring, and freeform layouts.
 - **Network-wide scope**: Supports conversations and Bots from **all connected Hosts in the private network**, not just the local machine.
 
@@ -25,6 +25,8 @@ Team work is the next-generation evolution of TaroBird's **Agent Bus**. It upgra
     - `merge` (Fan-in B, C → D with `all` or `any` join policy)
     - `review_loop` (Bidirectional review cycle A ⇄ B with bounded `maxRounds`)
   - The runners schedule `handoff`, `broadcast` and `merge` alike, so the canvas names an ordinary edge from its connections: an edge into a card with several inputs is a merge, an edge out of a card with several outputs is a broadcast, and any other edge is a handoff. The edge menu offers that name or a review loop. A new edge is saved with the name its connections give it; existing saved values are not rewritten.
+  - In manual runs, an edge saved as `review_loop` still carries a forward dependency if it leads to the next step. For cycles with both directions marked for review, ordinary edges and incoming work determine the direction. A cycle with only review edges and no incoming work starts at its leftmost card.
+  - An all-input join waits for every forward input. Feedback can reuse the inputs already delivered, so a revision can run without rerunning the upstream writers. Approval stops the feedback path. A return edge's round limit counts rework requests; the initial result and each revision receive a review. A one-way review executes once and requires approval. When a review ends without approval, the run records the reason and retains the last deliverable and review.
   - **Payload mode**: Full reply or concise summary handoff.
 - **Execution modes**:
   - **On-demand run (`manual`)** *(default)*: Enter a goal → run along the graph topology → produce final outputs.
@@ -98,13 +100,23 @@ The Hub attaches the automatic-question policy to the exact input of a local hea
   a retained request ID returns a conflict.
 - `tarobot teamwork stop` stops scheduling future handoffs. It returns the
   existing outcome for a finished run. Work already accepted by a Bot can
-  continue in its conversation.
+  continue in its conversation. Stopped snapshots retain completed nodes,
+  outputs, and delivery receipts. Interrupted nodes and edges use the existing
+  idle wire status with the `teamwork_stopped` reason for older clients.
+  The canvas distinguishes them from nodes that never started, and history
+  shows the run outcome. Older stopped snapshots are normalized when read.
 - Start persistent Watch from the App. It keeps running when you leave the
   canvas while the App session stays active. Hub-side manual runs continue
   independently of the App process while the Hub stays up.
 
 ## Execution boundaries
 
+- In the App, retrying a failed node can resume a waiting downstream join.
+  The join reuses completed siblings' text and attachments, including replies
+  that contain only files. It reads the source Host's conversation history
+  if the App has yet to sync that reply. If the reply remains unavailable,
+  the downstream node reports the failure and can be retried once the reply
+  is accessible.
 - After a Hub restart, interrupted headless runs are recorded as failed. Operators can inspect the original Bot conversation before deciding whether to run work again. Automatic resumption requires a durable execution checkpoint.
 - A headless cross-host handoff needs a single local source Bot on the incoming edges. The receiving Host checks that Bot's grant. The App can coordinate handoffs across connected Hosts using signed approvals for each remote origin.
 - App-coordinated cross-host handoffs require the signing and receiving Hosts to support Team work. The receiving Host checks the grants again inside the transaction that queues the input.

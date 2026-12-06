@@ -50,6 +50,8 @@ import {
 import {
   TEAMWORK_MAX_EDGES,
   TEAMWORK_MAX_NODES,
+  TEAMWORK_REVIEW_ERRORS,
+  teamworkDependencies,
   teamworkWorkflowConfigSchema,
   type TeamworkCurveStyle,
   type TeamworkEdge,
@@ -65,6 +67,7 @@ import {
   type TeamworkTriggerMode,
   type TeamworkWorkflow,
   type TeamworkWorkflowConfig,
+  TEAMWORK_STOPPED,
 } from "../../../src/client-protocol/teamwork.js";
 import type { AdhdHost } from "../AdhdBoard.js";
 import { AgentBusPanel } from "../AgentBusPanel.js";
@@ -72,6 +75,8 @@ import { Avatar, AvatarProvider } from "../Avatar.js";
 import { CreationDialog } from "../CreationDialog.js";
 import { isDispatcher } from "../dispatcher.js";
 import { t, useLocale } from "../i18n.js";
+import { browserPeerRouteUnavailable } from "../host-connections.js";
+import { browserPeerRouteGuidance, browserPeerRouteLabel } from "../browser-peer-routes.js";
 import { topologyRelation } from "../../../src/client-protocol/teamwork-relations.js";
 import {
   computeEdgeDragPreview,
@@ -161,7 +166,11 @@ function relationLabel(relation: TeamworkEdgeRelation): string {
   return t("串联交接");
 }
 
-function edgePillText(edge: TeamworkEdge, edges: readonly TeamworkEdge[], status: TeamworkEdgeRuntimeStatus): string {
+type NodeDisplayStatus = TeamworkNodeRuntimeStatus | "stopped" | "not_started";
+type EdgeDisplayStatus = TeamworkEdgeRuntimeStatus | "stopped";
+
+function edgePillText(edge: TeamworkEdge, edges: readonly TeamworkEdge[], status: EdgeDisplayStatus): string {
+  if (status === "stopped") return t("已停止");
   if (status === "blocked_permission") return t("未开跨主机权限 · 点此开启");
   if (status === "disconnected") return t("连接已断开");
   return edge.taskPrompt.trim() || relationLabel(topologyRelation(edge, edges));
@@ -169,11 +178,24 @@ function edgePillText(edge: TeamworkEdge, edges: readonly TeamworkEdge[], status
 
 /** Approximate rendered width of an edge pill (11px text, 172px max) so
  * labels can be kept off cards and off each other. */
-function estimatePillWidth(text: string, status: TeamworkEdgeRuntimeStatus, hasDuration: boolean): number {
+function estimatePillWidth(text: string, status: EdgeDisplayStatus, hasDuration: boolean): number {
   let width = 0;
   for (const ch of text) width += /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u3000-\u30ff]/.test(ch) ? 11 : 6.3;
   const icon = status === "blocked_permission" || status === "disconnected" || status === "completed" || status === "running" ? 17 : 0;
   return Math.min(172, Math.ceil(width) + 20 + icon + (hasDuration ? 30 : 0));
+}
+
+function reviewErrorLabel(error: string | undefined): string {
+  switch (error) {
+    case TEAMWORK_REVIEW_ERRORS.noReturn:
+      return t("审查未通过。请从审阅节点连回作者，再重新运行。");
+    case TEAMWORK_REVIEW_ERRORS.exhausted:
+      return t("已用完返工次数，最后一版仍未通过审查。");
+    case TEAMWORK_REVIEW_ERRORS.unapproved:
+      return t("流程结束前未收到审查通过。请检查审查节点和返工回边。");
+    default:
+      return "";
+  }
 }
 
 function nodeStatusLabel(status: TeamworkNodeRuntimeStatus): string {
@@ -186,8 +208,23 @@ function nodeStatusLabel(status: TeamworkNodeRuntimeStatus): string {
   return t("待机");
 }
 
+function nodeSnapshotStatus(run: TeamworkRun | undefined, nodeId: string): NodeDisplayStatus | undefined {
+  const node = run?.nodeStates[nodeId];
+  if (run?.status === "stopped" && node?.status === "idle") {
+    return node.error === TEAMWORK_STOPPED ? "stopped" : "not_started";
+  }
+  return node?.status;
+}
+
+function nodeDisplayStatusLabel(status: NodeDisplayStatus): string {
+  if (status === "stopped") return t("已停止");
+  if (status === "not_started") return t("未开始");
+  return nodeStatusLabel(status);
+}
+
 export function TeamworkWorkspace({
   hosts,
+  browserUnavailablePeers,
   activeHostId,
   target,
   initialWorkflowId,
@@ -199,6 +236,7 @@ export function TeamworkWorkspace({
   openLegacyAgentBus,
 }: {
   hosts: AdhdHost[];
+  browserUnavailablePeers?: ReadonlySet<string>;
   activeHostId: string;
   target: TeamworkStorageTarget;
   initialWorkflowId?: string;
@@ -213,6 +251,9 @@ export function TeamworkWorkspace({
   openLegacyAgentBus?: () => void;
 }) {
   useLocale();
+  const unavailableInBrowser = useCallback((key: string) =>
+    browserPeerRouteUnavailable(key, hosts.find(host => host.host.publicKey === key), browserUnavailablePeers),
+  [hosts, browserUnavailablePeers]);
   const readyHosts = useMemo(
     () => hosts.filter(h => h.connection && !h.blocked && h.host.state === "ready"),
     [hosts],
@@ -249,7 +290,7 @@ export function TeamworkWorkspace({
   const [panning, setPanning] = useState(false);
   const panOrigin = useRef<{ x: number; y: number; vx: number; vy: number } | undefined>(undefined);
   const workflowEpochRef = useRef(0);
-  const startingRunRef = useRef(false);
+  const startingRunRef = useRef<symbol | undefined>(undefined);
   const lastUndoCoalesceRef = useRef<{ key: string; at: number } | undefined>(undefined);
 
   // Node drag & snap guides
@@ -323,6 +364,9 @@ export function TeamworkWorkspace({
       setRunStorageFailure(teamworkRuntime.hasRunStorageFailure(target, wfId));
       const liveRun = teamworkRuntime.getRun(target, wfId);
       if (liveRun === lastLive && !liveRun) return;
+      if (liveRun?.status === "stopped" && liveRun.id === lastLive?.id && runIsActive(lastLive)) {
+        startingRunRef.current = undefined;
+      }
       lastLive = liveRun;
       if (liveRun) {
         setActiveRun(prev => !prev || prev.id === liveRun.id || runIsActive(liveRun) ? liveRun : prev);
@@ -821,45 +865,14 @@ export function TeamworkWorkspace({
     }
   };
 
-  // Add node from drag or click (existing conversation OR Bot that spawns a dedicated new conversation)
+  // Store a Bot node without allocating its dedicated chat until the saved workflow runs.
   const addNodeToCanvas = useCallback(
-    async (payload: DragPayload, canvasPoint?: { x: number; y: number }) => {
+    (payload: DragPayload, canvasPoint?: { x: number; y: number }) => {
       if (configRef.current.nodes.length >= TEAMWORK_MAX_NODES) {
         setErrorBanner(t("画布最多支持 {0} 个节点。", TEAMWORK_MAX_NODES));
         return;
       }
-      const epoch = workflowEpochRef.current;
       const pos = canvasPoint ?? findOpenPositionForNewNode(configRef.current.nodes);
-      let conversationId = payload.conversationId;
-      let conversationTitle = payload.conversationTitle ?? "";
-
-      // Dragging a Bot creates a dedicated conversation for that Bot on its Host right away when online.
-      if (payload.kind === "bot" && !conversationId) {
-        const host = hostsRef.current.find(h => h.host.publicKey === payload.hostPublicKey)
-          ?? hostsRef.current.find(h => h.host.id === payload.hostId);
-        if (host?.connection && !host.blocked && host.connection.state.status === "online" && !host.connection.isReadOnly) {
-          try {
-            const title = `${configRef.current.name || "Team work"} · ${payload.botName}`.slice(0, 120);
-            const created = await host.connection.createConversation({
-              v: 1,
-              type: "conversation.create",
-              clientActionId: makeId("twconv"),
-              botIds: [payload.botId],
-              title,
-              conversationType: "direct",
-            });
-            if (workflowEpochRef.current !== epoch) return;
-            conversationId = created.id;
-            conversationTitle = created.title;
-          } catch {
-            conversationTitle = t("专用对话 · 运行时创建");
-          }
-        } else {
-          conversationTitle = t("专用对话 · 运行时创建");
-        }
-      }
-      if (workflowEpochRef.current !== epoch) return;
-
       const nodeId = makeId("twn");
       const newNode: TeamworkNode = {
         id: nodeId,
@@ -869,8 +882,8 @@ export function TeamworkWorkspace({
         hostName: payload.hostName,
         botId: payload.botId,
         botName: payload.botName,
-        ...(conversationId ? { conversationId } : {}),
-        conversationTitle: conversationTitle || payload.botName,
+        ...(payload.conversationId ? { conversationId: payload.conversationId } : {}),
+        conversationTitle: payload.conversationTitle ?? "",
         role: "",
         x: Math.round(pos.x),
         y: Math.round(pos.y),
@@ -885,7 +898,7 @@ export function TeamworkWorkspace({
       setSelectedEdgeId(undefined);
       setTimeout(() => setAnimatingLayout(false), 380);
     },
-    [config.name, config.nodes, updateConfig],
+    [updateConfig],
   );
 
   // Canvas drag-over & drop from left palette
@@ -917,7 +930,7 @@ export function TeamworkWorkspace({
     try {
       const payload = JSON.parse(raw) as DragPayload;
       const point = screenToCanvas(event.clientX, event.clientY);
-      void addNodeToCanvas(payload, point);
+      addNodeToCanvas(payload, point);
     } catch {
       /* Ignore malformed drops */
     }
@@ -1144,7 +1157,8 @@ export function TeamworkWorkspace({
       setErrorBanner(t("请先在底部输入本次 Team work 的总任务目标。"));
       return;
     }
-    startingRunRef.current = true;
+    const launch = Symbol();
+    startingRunRef.current = launch;
     const epoch = workflowEpochRef.current;
     try {
       const checks = await refreshPermissions();
@@ -1157,13 +1171,15 @@ export function TeamworkWorkspace({
       const saved = dirty || !currentWorkflow ? await handleSave() : currentWorkflow;
       if (!saved || workflowEpochRef.current !== epoch) return;
       const run = await teamworkRuntime.start(target, saved.id, workflowConfig(saved), goal.trim());
-      if (workflowEpochRef.current !== epoch) return;
+      if (workflowEpochRef.current !== epoch || startingRunRef.current !== launch) return;
       setActiveRun(run);
       setRunHistory(prev => [run, ...prev.filter(item => item.id !== run.id)].slice(0, 20));
     } catch (err) {
-      if (workflowEpochRef.current === epoch) setErrorBanner(err instanceof Error ? err.message : String(err));
+      if (workflowEpochRef.current === epoch && startingRunRef.current === launch) {
+        setErrorBanner(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      startingRunRef.current = false;
+      if (startingRunRef.current === launch) startingRunRef.current = undefined;
     }
   };
 
@@ -1171,12 +1187,15 @@ export function TeamworkWorkspace({
     const run = runningRun ?? activeRun;
     if (!run || !running) return;
     const epoch = workflowEpochRef.current;
+    const launch = startingRunRef.current;
     try {
       setErrorBanner("");
       const stopped = await teamworkRuntime.stop(target, run.workflowId, run);
       if (epoch !== workflowEpochRef.current) return;
-      setActiveRun(stopped);
-      setRunHistory(prev => [stopped, ...prev.filter(run => run.id !== stopped.id)].slice(0, 20));
+      if (startingRunRef.current === launch) startingRunRef.current = undefined;
+      setActiveRun(previous => !previous || previous.id === stopped.id ? stopped : previous);
+      setRunHistory(previous => [stopped, ...previous.filter(item => item.id !== stopped.id)]
+        .sort((left, right) => right.startedAt - left.startedAt).slice(0, 20));
     } catch (error) {
       if (epoch === workflowEpochRef.current) setErrorBanner(error instanceof Error ? error.message : String(error));
     }
@@ -1193,6 +1212,8 @@ export function TeamworkWorkspace({
       const reason = error instanceof Error ? error.message : String(error);
       if (reason === "teamwork_previous_turn_unconfirmed") {
         setErrorBanner(t("上一轮 Bot 回复尚未确认结束，暂不能重试。"));
+      } else if (reason === "teamwork_retry_source_reply_unavailable") {
+        setErrorBanner(t("无法读取上游回复。请检查发送主机及节点关联的会话后重试。"));
       } else if (reason === "teamwork_retry_conflict" || reason === "teamwork_active_run") {
         setErrorBanner(t("运行状态已变化，请查看最新运行记录后重试。"));
       } else if (reason === "teamwork_conflict") {
@@ -1205,6 +1226,16 @@ export function TeamworkWorkspace({
 
   // Compute live node & edge runtime statuses (incorporating real-time Host online state & cross-host permissions!)
   const nodeById = useMemo(() => new Map(config.nodes.map(n => [n.id, n])), [config.nodes]);
+  const displayNodes = useMemo(() => config.nodes.map(node => {
+    const host = readyHosts.find(entry => entry.host.publicKey === node.hostPublicKey);
+    const connection = host?.connection;
+    const conversation = node.conversationId && connection && !connection.isReadOnly && !connection.isClosed
+      ? host?.directory?.conversations.find(chat => chat.id === node.conversationId && !chat.hidden)
+      : undefined;
+    // Keep the saved label as the fallback when the authorized directory has no entry.
+    return conversation?.title ? { ...node, conversationTitle: conversation.title } : node;
+  }), [config.nodes, readyHosts]);
+
 
   // Rendered card boxes: edges join the port circles drawn on each card,
   // and a card grows when it shows a role, an output excerpt or an approval.
@@ -1215,11 +1246,12 @@ export function TeamworkWorkspace({
   }, [config.nodes, nodeSizes]);
 
   const effectiveNodeStatus = useCallback(
-    (node: TeamworkNode): TeamworkNodeRuntimeStatus => {
+    (node: TeamworkNode): NodeDisplayStatus => {
+      const runState = nodeSnapshotStatus(activeRun, node.id);
+      if (activeRun?.status === "stopped" && runState) return runState;
       const host = hosts.find(h => h.host.publicKey === node.hostPublicKey) ?? hosts.find(h => h.host.id === node.hostId);
       const online = !!host?.connection && !host.blocked && host.connection.state.status === "online";
       if (!online) return "disconnected";
-      const runState = activeRun?.nodeStates[node.id]?.status;
       if (runState) return runState;
       const blocked = config.edges.some(
         e => e.toNodeId === node.id && edgePermissionByEdgeId.get(e.id)?.status && edgePermissionByEdgeId.get(e.id)!.status !== "allowed",
@@ -1230,7 +1262,11 @@ export function TeamworkWorkspace({
   );
 
   const effectiveEdgeStatus = useCallback(
-    (edge: TeamworkEdge): TeamworkEdgeRuntimeStatus => {
+    (edge: TeamworkEdge): EdgeDisplayStatus => {
+      const state = activeRun?.edgeStates[edge.id];
+      if (activeRun?.status === "stopped" && state) {
+        return state.error === TEAMWORK_STOPPED ? "stopped" : state.status;
+      }
       const from = nodeById.get(edge.fromNodeId);
       const to = nodeById.get(edge.toNodeId);
       if (!from || !to) return "disconnected";
@@ -1239,10 +1275,16 @@ export function TeamworkWorkspace({
       }
       const perm = edgePermissionByEdgeId.get(edge.id);
       if (perm && perm.status !== "allowed") return "blocked_permission";
-      return activeRun?.edgeStates[edge.id]?.status ?? "idle";
+      return state?.status ?? "idle";
     },
     [nodeById, effectiveNodeStatus, edgePermissionByEdgeId, activeRun],
   );
+
+  const edgeLabel = useCallback((edge: TeamworkEdge, status: EdgeDisplayStatus) => {
+    const from = nodeById.get(edge.fromNodeId), to = nodeById.get(edge.toNodeId);
+    if (status === "disconnected" && [from, to].some(node => node && unavailableInBrowser(node.hostPublicKey))) return browserPeerRouteLabel();
+    return edgePillText(edge, config.edges, status);
+  }, [nodeById, unavailableInBrowser, config.edges]);
 
   const edgeGeometries = useMemo(() => {
     if (dragLayout) {
@@ -1268,10 +1310,10 @@ export function TeamworkWorkspace({
         const edge = config.edges.find(e => e.id === edgeId);
         if (!edge) return 76;
         const status = effectiveEdgeStatus(edge);
-        return estimatePillWidth(edgePillText(edge, config.edges, status), status, status === "completed" && activeRun?.edgeStates[edge.id]?.durationMs !== undefined);
+        return estimatePillWidth(edgeLabel(edge, status), status, status === "completed" && activeRun?.edgeStates[edge.id]?.durationMs !== undefined);
       },
     });
-  }, [nodeBoxes, config.edges, config.layoutPreset, effectiveEdgeStatus, activeRun, dragLayout]);
+  }, [nodeBoxes, config.edges, config.layoutPreset, effectiveEdgeStatus, edgeLabel, activeRun, dragLayout]);
 
   // Filter palette items across ALL hosts in the network
   const queryLower = paletteQuery.trim().toLocaleLowerCase();
@@ -1298,6 +1340,10 @@ export function TeamworkWorkspace({
   }, [hosts, queryLower]);
 
   const selectedEdge = selectedEdgeId ? config.edges.find(e => e.id === selectedEdgeId) : undefined;
+  const selectedReview = useMemo(() => selectedEdge?.relation === "review_loop"
+    ? teamworkDependencies(config.nodes, config.edges)
+    : undefined, [selectedEdge?.relation, config.nodes, config.edges]);
+  const visibleError = errorBanner || reviewErrorLabel(activeRun?.error);
   const selectedNode = selectedNodeId ? config.nodes.find(n => n.id === selectedNodeId) : undefined;
   const legacyHost = readyHosts.find(h => h.host.id === legacyBusHostId) ?? primaryHost;
   const resolvedQuestionCount = activeRun?.resolvedQuestions.length ?? 0;
@@ -1495,7 +1541,7 @@ export function TeamworkWorkspace({
             const label = `${check.direction.sourceHostName} · ${check.direction.sourceBotName} → ${check.direction.targetHostName} · ${check.direction.targetBotName}`;
             const statusReason =
               check.status === "host_offline"
-                ? t("接收主机离线")
+                ? unavailableInBrowser(check.direction.targetHostPublicKey) ? browserPeerRouteGuidance() : t("接收主机离线")
                 : check.status === "not_in_network"
                   ? t("两台主机尚未加入同一网络")
                   : check.status === "owner_required"
@@ -1534,16 +1580,16 @@ export function TeamworkWorkspace({
         </div>
       )}
 
-      {!pendingLeaveAction && (errorBanner || statusBanner) && (
+      {!pendingLeaveAction && (visibleError || statusBanner) && (
         <div
           className="teamwork-perm-bar"
           style={{
-            background: errorBanner ? "color-mix(in srgb, #ef4444 10%, var(--surface))" : "color-mix(in srgb, #10b981 10%, var(--surface))",
+            background: visibleError ? "color-mix(in srgb, #ef4444 10%, var(--surface))" : "color-mix(in srgb, #10b981 10%, var(--surface))",
             justifyContent: "space-between",
           }}
-          role={errorBanner ? "alert" : "status"}
+          role={visibleError ? "alert" : "status"}
         >
-          <span>{errorBanner || statusBanner}</span>
+          <span>{visibleError || statusBanner}</span>
           <button
             type="button"
             className="teamwork-node-mini-btn"
@@ -1593,7 +1639,7 @@ export function TeamworkWorkspace({
           <p className="teamwork-palette-hint">
             {paletteTab === "conversations"
               ? t("拖动已有会话到右侧画布直接使用原上下文；支持跨主机拖入。")
-              : t("拖动 Bot 到右侧画布，自动在该主机创建专属对话节点。")}
+              : t("拖动 Bot 到右侧画布，运行时在所属主机创建专属对话。")}
           </p>
 
           <div className="teamwork-palette-list">
@@ -1643,7 +1689,7 @@ export function TeamworkWorkspace({
                                 type="button"
                                 className="teamwork-palette-add"
                                 title={t("添加到画布")}
-                                onClick={() => { void addNodeToCanvas(payload); }}
+                                onClick={() => addNodeToCanvas(payload)}
                               >
                                 <Plus size={14} />
                               </button>
@@ -1672,13 +1718,13 @@ export function TeamworkWorkspace({
                               <Avatar kind="bot" id={bot.id} name={bot.name} size={28} />
                               <div className="teamwork-palette-item-copy">
                                 <strong>{bot.name}</strong>
-                                <small>{bot.engine || "Bot"} · {t("拖入新建对话")}</small>
+                                <small>{bot.engine || "Bot"} · {t("专用对话 · 运行时创建")}</small>
                               </div>
                               <button
                                 type="button"
                                 className="teamwork-palette-add"
-                                title={t("添加到画布并新建对话")}
-                                onClick={() => { void addNodeToCanvas(payload); }}
+                                title={t("添加到画布")}
+                                onClick={() => addNodeToCanvas(payload)}
                               >
                                 <Plus size={14} />
                               </button>
@@ -1736,6 +1782,7 @@ export function TeamworkWorkspace({
                 {(
                   [
                     ["idle", "#6b7280"],
+                    ["stopped", "#6b7280"],
                     ["running", "#2563eb"],
                     ["completed", "#10b981"],
                     ["blocked_permission", "#f59e0b"],
@@ -1823,7 +1870,7 @@ export function TeamworkWorkspace({
               const status = effectiveEdgeStatus(edge);
               const runEdge = activeRun?.edgeStates[edge.id];
               const isSelected = selectedEdgeId === edge.id;
-              const pillText = edgePillText(edge, config.edges, status);
+              const pillText = edgeLabel(edge, status);
 
               return (
                 <button
@@ -1850,7 +1897,7 @@ export function TeamworkWorkspace({
             })}
 
             {/* Interactive Nodes */}
-            {config.nodes.map(node => {
+            {displayNodes.map(node => {
               const status = effectiveNodeStatus(node);
               const host = hosts.find(h => h.host.publicKey === node.hostPublicKey) ?? hosts.find(h => h.host.id === node.hostId);
               const hostOnline = !!host?.connection && !host.blocked && host.connection.state.status === "online";
@@ -1922,7 +1969,7 @@ export function TeamworkWorkspace({
                       {status === "running" && <LoaderCircle size={11} className="spin" />}
                       {status === "completed" && <Check size={11} />}
                       {status === "disconnected" && <WifiOff size={11} />}
-                      {nodeStatusLabel(status)}
+                      {status === "disconnected" && unavailableInBrowser(node.hostPublicKey) ? browserPeerRouteLabel() : nodeDisplayStatusLabel(status)}
                     </span>
                   </div>
 
@@ -2213,9 +2260,9 @@ export function TeamworkWorkspace({
                   </label>
                 </div>
 
-                {selectedEdge.relation === "review_loop" && (
+                {selectedReview?.feedbackIds.has(selectedEdge.id) && (
                   <label className="teamwork-field">
-                    {t("最大审查往返轮次（防死循环）")}
+                    {t("最大返工次数")}
                     <input
                       type="number"
                       min={1}
@@ -2233,6 +2280,14 @@ export function TeamworkWorkspace({
                       }
                     />
                   </label>
+                )}
+
+                {selectedReview && !selectedReview.feedbackIds.has(selectedEdge.id) && (
+                  <div className="teamwork-field">
+                    {selectedReview.oneWayReviewIds.has(selectedEdge.id)
+                      ? t("单向审查只执行一次。需要返工时，请从审阅节点连回作者。")
+                      : t("正向审查边会交付每版结果，返工次数由回边控制。")}
+                  </div>
                 )}
 
                 <button
@@ -2260,7 +2315,7 @@ export function TeamworkWorkspace({
                 </button>
               </header>
               <div style={{ fontSize: 12, color: "var(--muted)" }}>
-                <strong>{selectedNode.conversationTitle || selectedNode.botName}</strong> · {selectedNode.hostName}
+                <strong>{displayNodes.find(node => node.id === selectedNode.id)?.conversationTitle || selectedNode.botName}</strong> · {selectedNode.hostName}
               </div>
               <label className="teamwork-field">
                 {t("本节点角色 / 专属指令（可选）")}
@@ -2285,7 +2340,7 @@ export function TeamworkWorkspace({
                     }}
                   >
                     <option value="">{t("选择下游节点…")}</option>
-                    {config.nodes
+                    {displayNodes
                       .filter(n => n.id !== selectedNode.id && !config.edges.some(edge => edge.fromNodeId === selectedNode.id && edge.toNodeId === n.id))
                       .map(n => (
                         <option key={n.id} value={n.id}>
@@ -2471,6 +2526,9 @@ export function TeamworkWorkspace({
               </button>
             </header>
             <div className="teamwork-drawer-body">
+              {activeRun?.status === "stopped" && (
+                <p className="teamwork-stop-note">{t("工作流已停止。已接收的任务仍可在原会话中继续。")}</p>
+              )}
               <strong style={{ fontSize: 12 }}>
                 {t("AskUserQuestion 自动代答与假设记录（{0}）", resolvedQuestionCount)}
               </strong>
@@ -2505,24 +2563,31 @@ export function TeamworkWorkspace({
                   {t("启动工作流后，每个节点的实时状态与输出会汇总显示在这里。")}
                 </p>
               ) : (
-                config.nodes.map(node => {
+                displayNodes.map(node => {
                   const st = activeRun.nodeStates[node.id];
+                  const status = nodeSnapshotStatus(activeRun, node.id) ?? "idle";
                   return (
                     <div key={node.id} className="teamwork-audit-card">
                       <header>
                         <strong>{node.conversationTitle || node.botName}</strong>
-                        <span className={`teamwork-node-status is-${st?.status ?? "idle"}`}>
-                          {nodeStatusLabel(st?.status ?? "idle")}
+                        <span className={`teamwork-node-status is-${status}`}>
+                          {nodeDisplayStatusLabel(status)}
                         </span>
                       </header>
-                      {st?.error && <div style={{ color: "#dc2626" }}>{st.error}</div>}
+                      {st?.error && st.error !== TEAMWORK_STOPPED && (
+                        <div style={{ color: "#dc2626" }}>
+                          {st.error === "teamwork_retry_source_reply_unavailable"
+                            ? t("无法读取上游回复。请检查发送主机及节点关联的会话后重试。")
+                            : st.error}
+                        </div>
+                      )}
                       {st?.fullOutput && <pre>{st.fullOutput}</pre>}
                     </div>
                   );
                 })
               )}
 
-              {runHistory.length > 1 && (
+              {runHistory.length > 0 && (
                 <>
                   <strong style={{ fontSize: 12, marginTop: 8 }}>{t("历史运行记录")}</strong>
                   {runHistory.map(r => (
@@ -2536,7 +2601,12 @@ export function TeamworkWorkspace({
                       <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
                         {r.goal || t("监听流")}
                       </span>
-                      <small>{new Date(r.startedAt).toLocaleTimeString()}</small>
+                      <span className="teamwork-run-history-meta">
+                        <span className={`teamwork-node-status is-${r.status}`}>
+                          {r.status === "watching" ? t("监听流") : nodeDisplayStatusLabel(r.status)}
+                        </span>
+                        <small>{new Date(r.startedAt).toLocaleTimeString()}</small>
+                      </span>
                     </button>
                   ))}
                 </>

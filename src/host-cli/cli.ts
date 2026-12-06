@@ -233,7 +233,7 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
   queue cancel CONVERSATION --bot BOT --message ID
     修改队列时必填 --revision REV；可用 --request-id ID 核对同一操作
     仅管理主机尚未下发的消息；不改变正在执行的任务或对话历史顺序
-  groups show GROUP                      查看群设置：模式、发言顺序、最多轮数与 revision
+  groups show GROUP                      查看模式、发言顺序、最多轮数和 revision（仅接受群 ID）
   groups update GROUP --from FILE         用完整设置 JSON 保存（title、botIds、expectedTitle、expectedBotIds，
     可选 policy {mode: designated|mentions|parallel|sequential|independent, botOrder, maxRounds} 与 expectedRevision）
     parallel 为并行回复：不 @ 时全员各自回复用户，@ 时仅点名 Bot；designated 为指定 Bot 回复
@@ -253,10 +253,11 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
     仅限 Bot 在群/话题的当前回合内执行：立即把一项被追踪的任务派给成员（成员键、Bot ID 或显示名），
     不用等本轮结束；可在同一回合先后派给不同成员。--context-message 用本轮指引给出的消息 ID；
     同一 --request-id 重试不会重复派活。跨主机成员在自己的主机上同样可用，由群所在主机核对后派出。
-  groups status CONVERSATION              查看群或话题当前/最近一次讨论（只读）
+  groups status CONVERSATION              查看群或话题当前/最近一次讨论及 settings.revision（只读）
   groups start CONVERSATION --text-file FILE --revision REV [--file FILE]... [--request-id ID]
     [--participants BOT,BOT] [--supersedes RUN_ID]
-    按已保存的轮流讨论 / 独立评议设置开始一次讨论；REV 来自 groups show，设置变化时拒绝
+    按已保存的轮流讨论 / 独立评议设置开始一次讨论，设置变化时拒绝
+    先用 groups status CONVERSATION --json 查询同一个群或话题，REV 取返回的 settings.revision
     --participants 只让所选 Bot（2–8 个）发言，顺序仍按群设置
     本机使用 Bot ID，跨主机使用 groups members 返回的 memberKey
     --supersedes 结束该已暂停讨论并改用新课题
@@ -399,7 +400,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
   if (command === "network" && !v.help && !["local", "select-lan", "status", "inspect", "recover", "create", "offer", "routes", "propose", "admit", "join", "reinstate", "leave", "remove"].includes(sub ?? "")) throw new Error("未知 network 命令。请执行 tarobot network --help。");
   if (v.help || !command || command === "help") { console.log(HOST_CLI_HELP); return; }
   if (extra.length) throw new Error("多余的位置参数。请执行 tarobot --help。");
-  const commands = ["managed-relay", "history", "attachments", "screens", "cloudflare", "workbench", "init", "run", "start", "stop", "restart", "status", "logs", "doctor", "enroll", "name", "drain", "drain-cancel", "service", "bots", "queue", "side", "tasks", "steer", "changes", "bus", "groups", "messages", "tickets", "widgets", "engines", "folders", "conversations", "devices", "pair", "network", "update", "backups", "backup", "restore", "directory", "integrations"];
+  const commands = ["managed-relay", "history", "attachments", "screens", "cloudflare", "workbench", "init", "run", "start", "stop", "restart", "status", "logs", "doctor", "enroll", "name", "drain", "drain-cancel", "service", "bots", "queue", "side", "tasks", "steer", "changes", "bus", "teamwork", "groups", "messages", "tickets", "widgets", "engines", "folders", "conversations", "devices", "pair", "network", "update", "backups", "backup", "restore", "directory", "integrations"];
   if (!commands.includes(command)) throw new Error(`未知命令：${command}。请执行 tarobot --help。`);
   const allowed: Record<string, string[]> = {
     "managed-relay": ["config", "apply", "verify-replacement", "watch", "stop-watch"],
@@ -424,6 +425,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
     side: ["bot", "text", "text-file", "file", "timeout", "request-id"],
     changes: ["bot", "path", "preview", "message", "operation"],
     bus: ["from", "revision", "text-file", "request-id", "run", "yes", "coordinator", "members", "abandon"],
+    teamwork: ["from", "revision", "text-file", "request-id", "run", "yes"],
     groups: ["from", "revision", "text-file", "file", "run", "request-id", "reply-to", "participants", "supersedes", "then", "if-running", "host", "bot", "session", "member", "history", "new-session", "title", "to", "text", "context-message", "needs-you"],
   };
   for (const key of Object.keys(v)) if (!["state-dir", "json", "help", ...(allowed[command] ?? [])].includes(key)) throw new Error(`此命令不支持 --${key}。请执行 tarobot --help。`);

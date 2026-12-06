@@ -1,16 +1,23 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { z } from "zod";
 import { CHUNK_BYTES, blocksText, idSchema, uploadSchema, type Block, type Conversation, type Message } from "../client-protocol/index.js";
 import { BOT_MESSAGE_ATTACHMENT_LIMIT } from "../client-protocol/bot-message-delivery.js";
-import { parseStoredDeliveryTurnOutcome } from "../client-protocol/bot-messages.js";
+import { parseStoredDeliveryTurnOutcome, type BotMessageTarget } from "../client-protocol/bot-messages.js";
 import { messageAttachmentIds } from "../client-protocol/forwarding.js";
 import { hasPendingCardAction } from "../client-protocol/message-clear.js";
 import { anyRun, isRunActive } from "../client-protocol/run.js";
 import {
+  allocateTeamworkConversation,
+  teamworkConversationRequest,
   composeTeamworkNodePrompt,
   isReviewLoopApproved,
-  teamworkEntryNodes,
+  finishTeamworkManualRun,
+  recordTeamworkFeedback,
+  recordTeamworkOneWayReview,
+  teamworkDependencies,
+  teamworkDependenciesReady,
   teamworkPendingApprovalSchema,
   type TeamworkPendingApproval,
   teamworkStopRunSchema,
@@ -29,8 +36,10 @@ import { HubError, newId, type HubStore, type TransactionGuard } from "./store.j
 import type { HubTeamworkWorkflows } from "./teamwork.js";
 
 const HUB_POLL_MS = 1000;
+const TURN_OUTCOME_GRACE_MS = 3000;
 const REMOTE_POLL_MAX_MS = 30_000;
 const LOCAL_HANDOFF_ATTACHMENT_LIMIT = 16;
+const remoteConversationList = z.object({ conversations: z.array(z.object({ id: idSchema })) });
 
 function hasActiveRunCard(blocks: readonly Block[], onlyScoped = false): boolean {
   return blocks.some(block => {
@@ -116,22 +125,20 @@ export class HubTeamworkRunner {
     return run;
   }
 
-  private async ensureLocalConversation(userId: string, workflow: TeamworkWorkflow, node: TeamworkNode): Promise<string> {
+  private async ensureLocalConversation(userId: string, workflow: TeamworkWorkflow, node: TeamworkNode, signal: AbortSignal): Promise<string> {
     if (node.conversationId) {
+      if (node.kind === "conversation") return node.conversationId;
       const existing = await this.store.db.get<{ id: string }>(
         "SELECT id FROM conversations WHERE id=? AND archived=0",
         [node.conversationId],
       );
       if (existing) return existing.id;
     }
-    const title = `${workflow.name} · ${node.botName}`.slice(0, 120);
-    const created = await this.store.createConversation(
-      userId,
-      [node.botId],
-      title,
-      newId("twconv"),
-      { type: "direct" },
-    );
+    const created = await allocateTeamworkConversation(async previous => {
+      const { requestId, title } = await teamworkConversationRequest(workflow, node, previous);
+      return this.store.createConversation(userId, [node.botId], title, requestId, { type: "direct" },
+        async () => signal.throwIfAborted());
+    }, node.conversationId);
     const binding = { conversationId: created.id, conversationTitle: created.title };
     await this.workflows.bindNodeConversation(userId, workflow.id, node, binding);
     Object.assign(node, binding);
@@ -197,7 +204,7 @@ export class HubTeamworkRunner {
     if (attachmentIds.length + remoteFiles.length > LOCAL_HANDOFF_ATTACHMENT_LIMIT) {
       throw new Error("teamwork_attachment_limit_exceeded");
     }
-    const conversationId = await this.ensureLocalConversation(userId, workflow, node);
+    const conversationId = await this.ensureLocalConversation(userId, workflow, node, signal);
     const attachments: string[] = [];
     for (const id of attachmentIds) {
       signal.throwIfAborted();
@@ -223,6 +230,7 @@ export class HubTeamworkRunner {
 
     const inactivity = new TeamworkReplyInactivity();
     const pollMs = Math.max(10, this.hooks.pollMs ?? HUB_POLL_MS);
+    let firstProvisionalFailureAt: number | undefined;
     while (!signal.aborted && inactivity.remainingMs) {
       await sleep(Math.min(pollMs, inactivity.remainingMs), undefined, { signal });
       const { delivery, rows } = await this.store.db.serial(async () => ({
@@ -248,7 +256,10 @@ export class HubTeamworkRunner {
       }
       const deliveryOutcome = parseStoredDeliveryTurnOutcome(delivery?.outcome_json);
       const activeScoped = parsedRows.some(({ blocks }) => hasActiveRunCard(blocks, true));
-      if (deliveryOutcome && !activeScoped && deliveryOutcome.outcome !== "completed") {
+      // An explicitly unfinished workflow reply has no handoff even if the
+      // original chat still has an active review that can report later.
+      if (deliveryOutcome && deliveryOutcome.outcome !== "completed"
+        && (!activeScoped || teamworkTurn && deliveryOutcome.outcome === "incomplete")) {
         throw new Error(`bot_turn_${deliveryOutcome.outcome}`);
       }
       if (!deliveryOutcome || activeScoped) {
@@ -274,6 +285,13 @@ export class HubTeamworkRunner {
       });
       if (!anyActive && parsedRows.some(({ row, blocks }) => row.status === "error" ||
         (!deliveryOutcome && teamworkReplyFailed({ status: row.status, blocks })))) {
+        if (teamworkTurn && delivery?.status === "pending") {
+          // The run card can finish before Gateway stores the more specific
+          // workflow outcome. Give that receipt a bounded opportunity to arrive.
+          const now = Date.now();
+          firstProvisionalFailureAt ??= now;
+          if (now - firstProvisionalFailureAt < TURN_OUTCOME_GRACE_MS) continue;
+        }
         throw new Error("bot_turn_failed");
       }
       if (!anyActive && completed.length > 0 && delivery?.status === "accepted") {
@@ -393,7 +411,8 @@ export class HubTeamworkRunner {
     signal: AbortSignal,
   ): Promise<NodeTurnOutcome> {
     signal.throwIfAborted();
-    if (!this.hooks.botMessages) {
+    const botMessages = this.hooks.botMessages;
+    if (!botMessages) {
       throw new Error("cross_host_bot_messages_unavailable");
     }
     if (localAttachmentIds.length > BOT_MESSAGE_ATTACHMENT_LIMIT) {
@@ -402,28 +421,36 @@ export class HubTeamworkRunner {
     const targetHostId = messageHostId(node.hostPublicKey);
     const guard = async () => signal.throwIfAborted();
 
-    // BotMessages requires an explicit conversation on upload/send/wait.
-    // When targeting a remote Bot without an existing conversationId, resolve/create it first.
-    let targetConversationId = node.conversationId;
-    if (!targetConversationId) {
-      const title = `${workflow.name} · ${node.botName}`.slice(0, 120);
-      const resolved = (await this.hooks.botMessages.local(
-        {
-          operation: "resolve",
-          requestId: newId("twxres"),
-          host: targetHostId,
-          bot: node.botId,
-          data: { newConversation: title },
-        },
-        sourceBot,
-        guard,
-        true,
-      )) as { conversationId?: string; conversationName?: string };
-      if (!resolved?.conversationId) {
+    const target = { host: targetHostId, bot: node.botId };
+    const resolve = async (requestId: string, lookup: { conversationId: string } | { title: string }) => {
+      const exact = "conversationId" in lookup ? lookup.conversationId : undefined;
+      const resolved = await botMessages.local({
+        ...target, operation: "resolve", requestId,
+        ...(exact ? { conversation: exact } : {}),
+        data: { includeArchiveState: true, ...("title" in lookup ? { newConversation: lookup.title } : {}) },
+      }, sourceBot, guard, true) as BotMessageTarget;
+      if (!resolved?.conversationId || exact && exact !== resolved.conversationId) {
         throw new Error("cross_host_conversation_resolve_failed");
       }
-      targetConversationId = resolved.conversationId;
-      const binding = { conversationId: targetConversationId, conversationTitle: resolved.conversationName || title };
+      // Older peers ignore the opt-in field. Their signed list contains only active chats.
+      const archived = resolved.archived ?? !remoteConversationList.parse(await botMessages.local({
+        ...target, operation: "list", requestId, data: {},
+      }, sourceBot, guard, true)).conversations.some(chat => chat.id === resolved.conversationId);
+      return { id: resolved.conversationId, title: resolved.conversationName, archived };
+    };
+
+    // A manually linked conversation must still be used by exact ID.
+    let targetConversationId = node.conversationId;
+    const bound = targetConversationId && node.kind === "bot"
+      ? await resolve(newId("twxres"), { conversationId: targetConversationId }) : undefined;
+    if (!targetConversationId || bound?.archived) {
+      const created = await allocateTeamworkConversation(async previous => {
+        const { requestId, title } = await teamworkConversationRequest(workflow, node, previous);
+        const resolved = await resolve(requestId, { title });
+        return { ...resolved, title: resolved.title || title };
+      }, targetConversationId);
+      targetConversationId = created.id;
+      const binding = { conversationId: created.id, conversationTitle: created.title };
       await this.workflows.bindNodeConversation(userId, workflow.id, node, binding);
       Object.assign(node, binding);
     }
@@ -440,7 +467,7 @@ export class HubTeamworkRunner {
 
     const requestId = newId("twxsend");
     await onInputUpdated({ lastInputClientMsgId: botMessageInputClientId(this.hooks.localPublicKey, sourceBot, requestId) });
-    const sendRes = (await this.hooks.botMessages.local(
+    const sendRes = (await botMessages.local(
       {
         operation: "send",
         requestId,
@@ -469,7 +496,7 @@ export class HubTeamworkRunner {
 
     while (!signal.aborted) {
       const remainingAtRequest = inactivity.remainingMs;
-      const waited = (await this.hooks.botMessages.local(
+      const waited = (await botMessages.local(
         {
           operation: "wait",
           requestId: newId("twxwait"),
@@ -557,8 +584,8 @@ export class HubTeamworkRunner {
     run: TeamworkRun,
     controller: AbortController,
   ): Promise<void> {
+    const { entries, forwardIncoming, feedbackIds, oneWayReviewIds } = teamworkDependencies(workflow.nodes, workflow.edges);
     const nodeById = new Map(workflow.nodes.map(n => [n.id, n]));
-    const edgeById = new Map(workflow.edges.map(e => [e.id, e]));
     const incoming = new Map<string, TeamworkEdge[]>();
     const outgoing = new Map<string, TeamworkEdge[]>();
     for (const node of workflow.nodes) {
@@ -579,7 +606,8 @@ export class HubTeamworkRunner {
 
     const persist = async () => {
       run.snapshotSequence = (run.snapshotSequence ?? 0) + 1;
-      await this.workflows.saveRun(userId, workflow.id, { run }, async () => controller.signal.throwIfAborted()).catch(() => undefined);
+      const saved = await this.workflows.saveRun(userId, workflow.id, { run }, async () => controller.signal.throwIfAborted()).catch(() => undefined);
+      if (saved?.status === "stopped") controller.abort();
     };
 
     const runNode = async (nodeId: string, triggerEdgeIds: string[]): Promise<void> => {
@@ -588,13 +616,15 @@ export class HubTeamworkRunner {
       if (!node || activeNodes.has(nodeId)) return;
       if ((executedCounts.get(nodeId) ?? 0) >= MAX_NODE_EXECUTIONS) return;
       activeNodes.add(nodeId);
-      const triggeredByReviewLoop = triggerEdgeIds.some(eid => edgeById.get(eid)?.relation === "review_loop");
+      // A revision can continue through more than one forward connection.
+      const revising = triggerEdgeIds.some(id => feedbackIds.has(id) || (edgeDeliveries.get(id)?.round ?? 0) > 1);
       const startedAt = Date.now();
       run.nodeStates[nodeId] = { ...run.nodeStates[nodeId]!, status: "running", startedAt, error: undefined, lastInputClientMsgId: undefined, lastInputMessageId: undefined };
       for (const eid of triggerEdgeIds) {
         run.edgeStates[eid] = { ...run.edgeStates[eid]!, status: "running" };
       }
       await persist();
+      if (controller.signal.aborted) return;
 
       const upstreamDeliveries = (incoming.get(nodeId) ?? [])
         .filter(e => edgeDeliveries.has(e.id))
@@ -610,6 +640,7 @@ export class HubTeamworkRunner {
         edge: u.edge,
         output: u.delivery.output,
         round: u.delivery.round,
+        feedback: feedbackIds.has(u.edge.id),
       }));
       const upstreamAttachmentIds = [...new Set(upstreamDeliveries.flatMap(u => u.delivery.attachmentIds))];
       const upstreamRemoteFiles = [...new Map(upstreamDeliveries.flatMap(u => u.delivery.remoteFiles ?? []).map(reply => [
@@ -681,24 +712,20 @@ export class HubTeamworkRunner {
             preview: res.output.slice(0, 140),
           };
         }
-        await persist();
-
         const approved = isReviewLoopApproved(res.output);
+        recordTeamworkOneWayReview(run, triggerEdgeIds, oneWayReviewIds, approved);
+        await persist();
+        controller.signal.throwIfAborted();
+
         const downstream = new Map<string, string[]>();
         for (const edge of outgoing.get(nodeId) ?? []) {
-          if (edge.relation === "review_loop" && approved) {
-            run.edgeStates[edge.id] = {
-              ...run.edgeStates[edge.id]!,
-              status: "completed",
-              lastTransferredAt: finishedAt,
-              preview: "Review approved (loop finished early)",
-            };
+          const used = edgeRounds.get(edge.id) ?? 0;
+          const feedback = feedbackIds.has(edge.id);
+          if (feedback) {
+            if (!recordTeamworkFeedback(run, edge, used, approved, finishedAt)) continue;
+          } else if (used > 0 && !revising) {
             continue;
           }
-          const used = edgeRounds.get(edge.id) ?? 0;
-          // When re-entered via a review_loop return edge, allow forward handoff edges to re-deliver the revised output!
-          const limit = edge.relation === "review_loop" ? edge.maxRounds : (triggeredByReviewLoop ? used + 1 : 1);
-          if (used >= limit) continue;
           edgeRounds.set(edge.id, used + 1);
           edgeDeliveries.set(edge.id, {
             output: res.output,
@@ -710,6 +737,7 @@ export class HubTeamworkRunner {
           run.edgeStates[edge.id] = {
             ...run.edgeStates[edge.id]!,
             status: "running",
+            error: feedback ? run.edgeStates[edge.id]?.error : undefined,
             preview: res.output.slice(0, 140),
           };
 
@@ -717,12 +745,7 @@ export class HubTeamworkRunner {
           targetPending.add(edge.id);
           pendingMergeEdges.set(edge.toNodeId, targetPending);
 
-          const targetIn = (incoming.get(edge.toNodeId) ?? []).filter(e => e.relation !== "review_loop");
-          const ready =
-            edge.relation === "review_loop" ||
-            edge.mergePolicy === "any" ||
-            targetIn.length <= 1 ||
-            targetIn.every(e => edgeDeliveries.has(e.id));
+          const ready = teamworkDependenciesReady(edge, forwardIncoming.get(edge.toNodeId) ?? [], input => edgeDeliveries.has(input.id));
           if (ready) {
             const drained = [...targetPending];
             targetPending.clear();
@@ -748,18 +771,9 @@ export class HubTeamworkRunner {
       }
     };
 
-    const entries = teamworkEntryNodes(workflow.nodes, workflow.edges);
     await Promise.all(entries.map(node => runNode(node.id, [])));
     if (!controller.signal.aborted) {
-      // Settle any edges still marked running whose downstream merge never fired (e.g. sibling branch failed).
-      for (const edge of workflow.edges) {
-        if (run.edgeStates[edge.id]?.status === "running") {
-          run.edgeStates[edge.id] = { ...run.edgeStates[edge.id]!, status: "idle" };
-        }
-      }
-      const anyFailed = Object.values(run.nodeStates).some(s => s.status === "failed" || s.status === "disconnected");
-      run.status = anyFailed ? "failed" : "completed";
-      run.finishedAt = Date.now();
+      finishTeamworkManualRun(run, Date.now());
       await persist();
     }
   }

@@ -1,5 +1,6 @@
-import type { TeamworkRun, TeamworkWorkflow, TeamworkWorkflowConfig } from "../../../src/client-protocol/teamwork.js";
+import { settleStoppedTeamworkRun, type TeamworkRun, type TeamworkWorkflow, type TeamworkWorkflowConfig } from "../../../src/client-protocol/teamwork.js";
 import type { AdhdHost } from "../AdhdBoard.js";
+import { HubHttpError } from "../http-error.js";
 import { TeamworkOrchestrator } from "./orchestrator.js";
 import {
   claimTeamworkRetry,
@@ -85,30 +86,35 @@ class TeamworkRuntimeManager {
   private async persistBoundConversation(
     target: TeamworkStorageTarget,
     workflowId: string,
-    nodeId: string,
+    original: TeamworkWorkflow["nodes"][number],
     conversationId: string,
     title: string,
-    originalConversationId: string | undefined,
+    isCurrent: () => boolean,
   ): Promise<void> {
-    try {
-      const detail = await readTeamworkDetail(workflowId, target);
-      if (!detail) return;
-      const wf = detail.workflow;
-      const node = wf.nodes.find(n => n.id === nodeId);
-      if (!node || node.conversationId === conversationId) return;
-      // A concurrent editor may have rebound the node since the round began.
-      if (node.conversationId !== originalConversationId) return;
-      const updated = await updateTeamworkWorkflow(wf.id, wf.revision, {
-        ...workflowConfig(wf),
-        nodes: wf.nodes.map(n => (n.id === nodeId ? { ...n, conversationId, conversationTitle: title } : n)),
-      }, target);
-      this.conversationBindHandlers.get(runKey(target, workflowId))?.(wf, updated);
-    } catch {
-      /* Best-effort background persistence */
+    // Re-read once if an editor saved after we read the workflow revision.
+    for (let attempt = 0; attempt < 2 && isCurrent(); attempt++) {
+      try {
+        const detail = await readTeamworkDetail(workflowId, target);
+        if (!detail || !isCurrent()) return;
+        const wf = detail.workflow;
+        const node = wf.nodes.find(n => n.id === original.id);
+        // A concurrent editor may have rebound or reassigned the node.
+        if (!node || node.conversationId === conversationId || node.kind !== original.kind ||
+          node.hostPublicKey !== original.hostPublicKey || node.botId !== original.botId ||
+          node.conversationId !== original.conversationId || node.conversationTitle !== original.conversationTitle) return;
+        const updated = await updateTeamworkWorkflow(wf.id, wf.revision, {
+          ...workflowConfig(wf),
+          nodes: wf.nodes.map(n => (n === node ? { ...n, conversationId, conversationTitle: title } : n)),
+        }, target);
+        if (isCurrent()) this.conversationBindHandlers.get(runKey(target, workflowId))?.(wf, updated);
+        return;
+      } catch (error) {
+        if (!(error instanceof HubHttpError) || error.status !== 409) return;
+      }
     }
   }
 
-  private publishRun(target: TeamworkStorageTarget, run: TeamworkRun, sendToHub = true, retryClaimId?: string): TeamworkRun {
+  private publishRun(target: TeamworkStorageTarget, run: TeamworkRun, sendToHub = true, retryClaimId?: string) {
     const key = runKey(target, run.workflowId);
     const prior = this.runs.get(key);
     const previousSequence = prior?.id === run.id ? prior.snapshotSequence : undefined;
@@ -116,14 +122,13 @@ class TeamworkRuntimeManager {
       ...structuredClone(run),
       snapshotSequence: Math.max(previousSequence ?? 0, run.snapshotSequence ?? 0) + 1,
     };
-    this.storeRun(target, snapshot, sendToHub, retryClaimId);
-    return snapshot;
+    return { snapshot, saved: this.storeRun(target, snapshot, sendToHub, retryClaimId) };
   }
 
-  private storeRun(target: TeamworkStorageTarget, run: TeamworkRun, sendToHub: boolean, retryClaimId?: string): void {
+  private storeRun(target: TeamworkStorageTarget, run: TeamworkRun, sendToHub: boolean, retryClaimId?: string): Promise<void> {
     const key = runKey(target, run.workflowId);
     this.runs.set(key, run);
-    void saveTeamworkRun(run.workflowId, run, target, sendToHub, retryClaimId).then(() => {
+    const saved = saveTeamworkRun(run.workflowId, run, target, sendToHub, retryClaimId).then(() => {
       if (this.runs.get(key) === run && this.runStorageFailures.delete(key)) this.emit();
     }, (error: unknown) => {
       if (this.runs.get(key) !== run || !(error instanceof TeamworkLocalStorageError) || this.runStorageFailures.has(key)) return;
@@ -131,6 +136,7 @@ class TeamworkRuntimeManager {
       this.emit();
     });
     this.emit();
+    return saved;
   }
 
   private beginSession(target: TeamworkStorageTarget, workflowId: string, workflow: TeamworkWorkflowConfig) {
@@ -141,21 +147,20 @@ class TeamworkRuntimeManager {
     if (this.sessions.has(key)) throw new Error("teamwork_active_run");
     const session: RunSession = { orchestrator: new TeamworkOrchestrator(), target };
     this.sessions.set(key, session);
+    const isCurrent = () => this.sessions.get(key) === session;
     let initialSnapshot: TeamworkRun | undefined;
     return {
       session,
-      isCurrent: () => this.sessions.get(key) === session,
+      isCurrent,
       acknowledgeStart: (snapshot: TeamworkRun) => { initialSnapshot = snapshot; },
       callbacks: {
         getHosts: () => this.hostsProvider(),
         onNodeConversationBound: (nodeId: string, conversationId: string, title: string) => {
-          if (this.sessions.get(key) !== session) return;
+          if (!isCurrent()) return;
           const original = workflow.nodes.find(node => node.id === nodeId);
           if (!original) return;
           const prior = this.pendingBindings.get(key) ?? Promise.resolve();
-          const next = prior.then(() => {
-            if (this.sessions.get(key) === session) return this.persistBoundConversation(target, workflowId, nodeId, conversationId, title, original.conversationId);
-          });
+          const next = prior.then(() => this.persistBoundConversation(target, workflowId, original, conversationId, title, isCurrent));
           this.pendingBindings.set(key, next);
           void next.finally(() => {
             if (this.pendingBindings.get(key) === next) this.pendingBindings.delete(key);
@@ -191,7 +196,7 @@ class TeamworkRuntimeManager {
         const current = this.runs.get(key);
         this.endSession(key);
         if (current?.id === run.id) {
-          this.publishRun(session.target, { ...current, status: "stopped", finishedAt: Date.now() }, false);
+          this.publishRun(session.target, settleStoppedTeamworkRun(current, Date.now()), false);
         }
         return;
       }
@@ -229,7 +234,11 @@ class TeamworkRuntimeManager {
         callbacks,
       });
       const current = this.getRun(target, workflowId);
-      if (isCurrent() && run.status !== "watching") this.endSession(key);
+      if (isCurrent() && run.status !== "watching") {
+        // Fast nodes can finish before all of their newly allocated chats are bound.
+        await this.pendingBindings.get(key);
+        if (isCurrent()) this.endSession(key);
+      }
       return current?.id === run.id ? current : run;
     } catch (error) {
       if (isCurrent()) this.endSession(key);
@@ -243,24 +252,40 @@ class TeamworkRuntimeManager {
     const current = this.runs.get(key);
     const ownsRun = session && current?.id === run.id;
     const origin = ownsRun ? session.target : target;
+    const remote = isRemoteTeamwork(origin);
     if (ownsRun) {
       this.endSession(key);
       if (current.status === "running" || current.status === "watching") {
-        this.publishRun(origin, { ...current, status: "stopped", finishedAt: Date.now() }, false);
+        // Publish the App's last observed completions before asking the Hub
+        // to stop. The normal terminal outbox covers an offline Host.
+        const { snapshot, saved } = this.publishRun(origin, settleStoppedTeamworkRun(current, Date.now()), remote, session.retryClaimId);
+        if (!remote) return snapshot;
+        await saved;
       } else {
         this.emit();
       }
     }
-    if (isRemoteTeamwork(origin)) {
+    if (remote) {
       const stopped = await stopRemoteTeamworkRun(workflowId, run.id, origin);
-      // A newer local run may have started while the stop was pending.
-      if (!this.sessions.has(key)) this.storeRun(origin, stopped, false);
+      const latest = this.runs.get(key);
+      // A delayed receipt describes only this run, including after a newer
+      // run has already settled and released its session.
+      if (!this.sessions.has(key) && (!latest || latest.id === run.id || latest.startedAt < stopped.startedAt)) {
+        this.storeRun(origin, stopped, false);
+      } else {
+        await saveTeamworkRun(workflowId, stopped, origin, false);
+      }
       return stopped;
     }
     const stopped = this.getRun(origin, workflowId);
     if (stopped?.id === run.id && stopped.status === "stopped") return stopped;
     if (run.status !== "running" && run.status !== "watching") return run;
-    return this.publishRun(origin, { ...run, status: "stopped", finishedAt: Date.now() }, false);
+    const settled = settleStoppedTeamworkRun(run, Date.now());
+    if (stopped && stopped.id !== run.id && stopped.startedAt >= run.startedAt) {
+      await saveTeamworkRun(workflowId, settled, origin, false);
+      return settled;
+    }
+    return this.publishRun(origin, settled, false).snapshot;
   }
 
   async retryNode(target: TeamworkStorageTarget, workflow: TeamworkWorkflow, run: TeamworkRun, nodeId: string): Promise<void> {
@@ -272,7 +297,8 @@ class TeamworkRuntimeManager {
     const baseline = current?.id === run.id && (current.snapshotSequence ?? 0) >= (run.snapshotSequence ?? 0) ? current : run;
     try {
       await session.orchestrator.retryNode({
-        workflow: config,
+        // Allocation mutates the run copy. Keep the original binding for the revision check.
+        workflow: structuredClone(config),
         run: structuredClone(baseline),
         nodeId,
         admit: async (prior, retryNodeId) => {
@@ -292,8 +318,12 @@ class TeamworkRuntimeManager {
       });
     } finally {
       if (isCurrent()) {
-        this.endSession(runKey(target, workflowId));
-        this.emit();
+        const key = runKey(target, workflowId);
+        await this.pendingBindings.get(key);
+        if (isCurrent()) {
+          this.endSession(key);
+          this.emit();
+        }
       }
     }
   }

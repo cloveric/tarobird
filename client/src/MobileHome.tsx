@@ -647,7 +647,7 @@ function ConversationRow({ row, connection, conversations, dispatcher, dispatche
       aria-haspopup={bulk?.active ? undefined : "dialog"}
       onContextMenu={event => { event.preventDefault(); onActions(event.currentTarget); }}
       onKeyDown={event => { if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey) { event.preventDefault(); onActions(event.currentTarget); } }}
-      onClick={() => bulk?.active ? bulk.toggle(connection, conversation) : onSelect(row.hostId, target?.conversationId ?? conversation.id, target?.messageId)}
+      onClick={() => bulk?.active ? bulk.toggle(connection, conversation) : onSelect(row.hostId, target?.conversationId ?? row.unreadTarget, target?.messageId)}
     >
       {content}
     </button>
@@ -1006,8 +1006,10 @@ function FilterBar({ value, onChange, unread, attention, working }: { value: Mob
         const showBadge = badge && badge.count > 0;
         return (
           <button key={id} type="button" className="mh-chip" aria-pressed={value === id} aria-describedby={showBadge ? `${descriptionId}-${id}` : undefined} onClick={() => onChange(id)}>
-            {labels[id]}
-            {showBadge && <span className={badge.className} aria-hidden="true">{badgeText(badge.count)}</span>}
+            <span className="mh-chip-label">
+              {labels[id]}
+              {showBadge && <span className={badge.className} aria-hidden="true">{badgeText(badge.count)}</span>}
+            </span>
           </button>
         );
       })}

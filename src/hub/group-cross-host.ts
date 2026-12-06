@@ -1,4 +1,4 @@
-import { GROUP_DISCUSSION_PEER_FILE_RESPONSE_LIMIT, GROUP_DISCUSSION_PEER_FILE_ROUTE, GROUP_DISCUSSION_PEER_ROUTE, groupDiscussionPeerFileResponseSchema, groupDiscussionPeerReceiptSchema, type GroupDiscussionPeerFileRequest, type GroupDiscussionPeerRequest } from "../client-protocol/group-discussion-peer.js";
+import { GROUP_DISCUSSION_PEER_FILE_RESPONSE_LIMIT, GROUP_DISCUSSION_PEER_FILE_ROUTE, GROUP_DISCUSSION_PEER_LATE_REPLY_ROUTE, GROUP_DISCUSSION_PEER_ROUTE, groupDiscussionPeerFileResponseSchema, groupDiscussionPeerReceiptSchema, type GroupDiscussionPeerFileRequest, type GroupDiscussionPeerLateReply, type GroupDiscussionPeerRequest } from "../client-protocol/group-discussion-peer.js";
 import { GROUP_ROOM_TURN_RULES, GROUP_PROJECT_TASK_RULES } from "../client-protocol/group-handoff.js";
 import { retainGroupSettlement } from "./group-handoff-recovery.js";
 import { GROUP_MAIL_ASSIGN_ROUTE, groupMailAssignResultSchema, type GroupMailAssign, type GroupMailAssignResult } from "../client-protocol/group-assign.js";
@@ -95,6 +95,11 @@ const SENDING_SWEEP_GRACE_MS = 1_000;
 export const MAX_GROUP_MAIL_REQUEST_BYTES = 2 * MAX_FRAME_BYTES;
 const MAX_GROUP_MAIL_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_NONCE_ROWS = 16_384;
+
+/** Local members without a separate binding use the room as their session. */
+function groupRoomSession(room: Pick<Conversation, "id" | "title">): Pick<GroupLocalSessionDispatch, "sessionId" | "sessionTitle"> {
+  return { sessionId: room.id, sessionTitle: room.title };
+}
 
 function groupRoomRosterHash(members: GroupMemberSession[]): string {
   return hashSecret(JSON.stringify(members.map(member =>
@@ -598,6 +603,15 @@ export class HubCrossHostGroups {
     if (response.status !== 200) throw new HubError("group_discussion_remote_attachment_failed", response.status);
     const { bytes } = groupDiscussionPeerFileResponseSchema.parse(response.json);
     return Buffer.from(bytes, "base64");
+  }
+
+  async sendDiscussionPeerLateReply(peerKey: string, input: GroupDiscussionPeerLateReply): Promise<void> {
+    const peer = await this.findPeerByPublicKey(peerKey);
+    if (!peer) throw new HubError("group_discussion_remote_unreachable", 503);
+    const result = await this.callPeer(peer, "POST", GROUP_DISCUSSION_PEER_LATE_REPLY_ROUTE, input, AbortSignal.timeout(DISCUSSION_PEER_TIMEOUT_MS));
+    // A denied or unsupported peer will not accept this callback on retry.
+    if (result.status === 200 || [400, 403, 404, 409].includes(result.status)) return;
+    throw new HubError("group_discussion_remote_unreachable", 503);
   }
 
   /** Call in the admission transaction after the signed request is verified. */
@@ -1278,7 +1292,8 @@ export class HubCrossHostGroups {
     const members = memberRows.map((r) => this.mapMemberRow(r));
     const presentLocalBots = new Set(members.filter((m) => m.kind === "local").map((m) => m.botId));
 
-    // Synthesize read-only views for legacy local Bots that have not yet bound an explicit direct session.
+    // Synthesize the same room context used for dispatch by unbound local Bots.
+    const session = groupRoomSession(group);
     for (const botId of group.botIds) {
       if (presentLocalBots.has(botId)) continue;
       const bot = await this.store.db.get<{ id: string; name: string; engine: string }>(
@@ -1286,8 +1301,6 @@ export class HubCrossHostGroups {
         [botId],
       );
       if (!bot) continue;
-      const existingSessions = await this.listLocalBotSessionsInTransaction(group.ownerId, botId);
-      const latest = existingSessions[0];
       const avatar = await this.resolveBotAvatarInTransaction(botId);
       members.push({
         memberKey: makeGroupMemberKey("local", "local", botId),
@@ -1296,8 +1309,8 @@ export class HubCrossHostGroups {
         hostName: localHostName,
         hostPublicKey: this.auth.publicKey,
         botId: bot.id,
-        sessionId: latest?.sessionId ?? group.id,
-        sessionTitle: latest?.title ?? groupAutoSessionTitle(group.title, bot.name),
+        ...session,
+        sessionTitle: session.sessionTitle.trim() || groupAutoSessionTitle(group.title, bot.name),
         nameSnapshot: bot.name,
         ...(avatar ? { avatarSnapshot: avatar } : {}),
         engineSnapshot: bot.engine || "codex",
@@ -1766,11 +1779,11 @@ export class HubCrossHostGroups {
 
       const now = Date.now();
       const seq = await this.currentGroupMaxSeqInTransaction(groupId);
-      await this.store.db.run(
+      const retired = await this.store.db.run(
         "UPDATE group_session_members SET active=0, removed_at=? WHERE conversation_id=? AND member_key=? AND active=1",
         [now, groupId, memberKey],
       );
-      if (current.sessionId !== nextSession.sessionId) {
+      if (retired.changes && current.sessionId !== nextSession.sessionId) {
         await this.store.db.run(
           "INSERT OR REPLACE INTO group_former_sessions(conversation_id, group_id, session_id, member_key, bot_id, host_id, revoked_at) VALUES(?,?,?,?,?,?,?)",
           [groupId, groupId, current.sessionId, memberKey, current.botId, current.hostId, now],
@@ -1856,17 +1869,10 @@ export class HubCrossHostGroups {
         "UPDATE group_session_members SET active=0, removed_at=? WHERE group_id=? AND member_key=? AND active=1",
         [now, groupId, memberKey],
       );
-      if (activeRows.length) {
-        for (const row of activeRows) {
-          await this.store.db.run(
-            "INSERT OR REPLACE INTO group_former_sessions(conversation_id, group_id, session_id, member_key, bot_id, host_id, revoked_at) VALUES(?,?,?,?,?,?,?)",
-            [row.conversation_id, groupId, row.session_id, memberKey, existing.botId, existing.hostId, now],
-          );
-        }
-      } else {
+      for (const row of activeRows) {
         await this.store.db.run(
           "INSERT OR REPLACE INTO group_former_sessions(conversation_id, group_id, session_id, member_key, bot_id, host_id, revoked_at) VALUES(?,?,?,?,?,?,?)",
-          [groupId, groupId, existing.sessionId, memberKey, existing.botId, existing.hostId, now],
+          [row.conversation_id, groupId, row.session_id, memberKey, existing.botId, existing.hostId, now],
         );
       }
       await this.store.retireGroupDefaultInTransaction(groupId, memberKey, userId);
@@ -1993,7 +1999,7 @@ export class HubCrossHostGroups {
         const contextMessages = includeRoomHistory && reader ? fitRoomContext(await unreadRoomContext(this.store.db, conversation.id, reader, message.id,
           { kind: "local", botId, memberKey, sessionId: conversation.id }, member.joined)) : [];
         return contextMessages.length || roomMembers || taskScope ? { blocked: false, groupSession: {
-          sessionId: conversation.id, sessionTitle: conversation.title, groupTitle: conversation.title,
+          ...groupRoomSession(conversation), groupTitle: conversation.title,
           ...taskScope, ...(roomMembers ? { roomMembers } : {}), ...(projectTasksCapable && roomMembers && !task ? { projectAssignments: true as const } : {}), ...(contextMessages.length ? { contextMessages } : {}),
           ...(roomMember ? { roomMember } : {}),
         } } : { blocked: false, ...(roomMember ? { groupSession: {

@@ -1,5 +1,6 @@
 import { handleCoreRestart } from "./restart-command.js";
 import { registerTeamworkAutonomousTurn } from "./teamwork-question.js";
+import { awaitTeamworkBackgroundAnswer, TeamworkBackgroundAnswerError } from "./teamwork-background-answer.js";
 import { isBotControl } from "../client-protocol/bot-messages.js";
 import { isGeneratedVoiceFilename } from "../client-protocol/voice-presentation.js";
 import { backgroundTaskBody, backgroundTaskContext, backgroundTaskReplyTo } from "./background-task-notice.js";
@@ -2317,6 +2318,7 @@ async function runNormalizedCoreMessage(
         chatId: normalized.chatId,
         conversationKey: normalized.conversationKey,
         bridgeChatType: normalized.bridgeChatType,
+        groupDiscussion: Boolean(normalized.groupDiscussion),
         replyTo: normalized.messageId,
         replyInThread: Boolean(normalized.threadId),
         locale,
@@ -2788,7 +2790,7 @@ async function runNormalizedCoreMessage(
             ? registerTeamworkAutonomousTurn(normalized.conversationKey, normalized.messageId, { ...autonomousDirective, startedAt: Date.now() })
             : undefined;
           try {
-            const response = await input.bridge.handleAuthorizedMessage({ ...turnInput,
+            const engineInput: Parameters<CoreBridgeLike["handleAuthorizedMessage"]>[0] = { ...turnInput,
               ...(cfg.engine === "claude" ? { onNativeGoal: (update: ClaudeNativeGoalUpdate) => {
                 // A native callback belongs to one engine attempt. Do not let a
                 // late callback from an earlier repair/turn revive its banner.
@@ -2805,7 +2807,10 @@ async function runNormalizedCoreMessage(
                   runCard?.setGoalObjective?.("");
                 }
               } } : {}),
-            });
+            };
+            const response = (autonomousDirective || normalized.teamworkBackground) && cfg.engine === "claude" && channelProfile() === "gateway"
+              ? await awaitTeamworkBackgroundAnswer(engineInput, args => input.bridge.handleAuthorizedMessage(args), () => runCard?.beginAnswerAttempt())
+              : await input.bridge.handleAuthorizedMessage(engineInput);
             if (cfg.engine === "claude") {
               nativeGoalObserved ||= response.nativeGoal !== undefined;
               // A repair is another native turn. An earlier active receipt is
@@ -2833,7 +2838,7 @@ async function runNormalizedCoreMessage(
                 ? { historyInputMessageId: normalized.messageId } : {}),
             });
         } catch (error) {
-          if (error instanceof EngineNativeInputUnsentError) throw error;
+          if (error instanceof EngineNativeInputUnsentError || error instanceof TeamworkBackgroundAnswerError) throw error;
           if (classifyCoreTurnTermination(error, runController.signal).kind !== "error") {
             throw error;
           }
@@ -3339,7 +3344,7 @@ async function runNormalizedCoreMessage(
         input.channel.recordTurnOutcome?.({ outcome: "inactivity_timeout", limitMinutes: terminal.minutes });
         await runCard?.idleTimeout(terminal.minutes);
       } else {
-        input.channel.recordTurnOutcome?.({ outcome: "failed" });
+        input.channel.recordTurnOutcome?.({ outcome: error instanceof TeamworkBackgroundAnswerError ? "incomplete" : "failed" });
         engineFailureOutcome = await runCard?.fail(renderCoreUserFacingError(error, "engine", locale)) ?? "error";
       }
       // The run card (or active transcription card) already surfaces the terminal state;
@@ -3452,6 +3457,7 @@ export async function createCoreRunCardController(input: {
   chatId: string;
   conversationKey: string;
   bridgeChatType: "private" | "group";
+  groupDiscussion?: boolean;
   /** Optional: a scheduled (cron) run card has no originating message to reply to → send fresh. */
   replyTo?: string;
   replyInThread?: boolean;
@@ -3472,7 +3478,7 @@ export async function createCoreRunCardController(input: {
     return undefined;
   }
   const nativeApp = input.channel.profile === "gateway";
-  let state: CoreRunState = initialCoreRunState(input.conversationKey, input.bridgeChatType);
+  let state: CoreRunState = initialCoreRunState(input.conversationKey, input.bridgeChatType, input.groupDiscussion);
   if (nativeApp) state.nativeRun = createRunRecord();
   let answerAttemptStartBlock = 0;
   if (input.goalObjective && input.goalObjective.trim()) {
@@ -4498,7 +4504,7 @@ export async function createCoreRunCardController(input: {
       settled: false,
     };
     allSegments.push(nextSegment);
-    const nextState = initialCoreRunState(input.conversationKey, input.bridgeChatType);
+    const nextState = initialCoreRunState(input.conversationKey, input.bridgeChatType, input.groupDiscussion);
     if (oldState.goalObjective) nextState.goalObjective = oldState.goalObjective;
     if (oldState.webSources) nextState.webSources = { ...oldState.webSources };
     nextState.nativeRun = createRunRecord(oldState.nativeRun?.model, oldState.nativeRun?.effort);

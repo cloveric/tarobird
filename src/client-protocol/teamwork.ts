@@ -3,6 +3,7 @@ import { z } from "zod";
 import { idSchema } from "./index.js";
 
 export const TEAMWORK_CAPABILITY = "teamwork.workflows.v1";
+export const TEAMWORK_STOPPED = "teamwork_stopped";
 export const TEAMWORK_AUTONOMOUS_MARKER = "[TAROBIRD_TEAMWORK_AUTONOMOUS]";
 export const TEAMWORK_NAME_MAX = 80;
 export const TEAMWORK_GOAL_MAX = 48_000;
@@ -49,6 +50,34 @@ export const teamworkNodeSchema = z.object({
   y: z.number().finite(),
 }).strict();
 export type TeamworkNode = z.infer<typeof teamworkNodeSchema>;
+
+export async function teamworkConversationRequest(
+  workflow: { id: string; name: string },
+  node: Pick<TeamworkNode, "id" | "hostPublicKey" | "botId" | "botName">,
+  previousConversationId?: string,
+) {
+  // Keep the request stable if a Host saved the chat but the reply or binding was lost.
+  const scope = JSON.stringify([workflow.id, node.id, node.hostPublicKey, node.botId, previousConversationId ?? null]);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(scope));
+  const key = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  return { requestId: `twconv_${key}`, title: `${workflow.name} · ${node.botName}`.slice(0, 120) };
+}
+
+/** Follow archived allocations without writing a binding until an active chat is found.
+ * The archived ID is the same predecessor on every retry, even after a lost reply. */
+export async function allocateTeamworkConversation<T extends { id: string; archived: boolean }>(
+  allocate: (previousConversationId?: string) => Promise<T>,
+  previousConversationId?: string,
+): Promise<T> {
+  const seen = new Set(previousConversationId ? [previousConversationId] : []);
+  for (;;) {
+    const chat = await allocate(previousConversationId);
+    if (!chat.archived) return chat;
+    if (seen.has(chat.id)) throw new Error("conversation_archived");
+    seen.add(chat.id);
+    previousConversationId = chat.id;
+  }
+}
 
 export const teamworkEdgeSchema = z.object({
   id: idSchema,
@@ -197,7 +226,7 @@ export type TeamworkEdgeRunState = z.infer<typeof teamworkEdgeRunStateSchema>;
 export const teamworkRunStatusSchema = z.enum(["idle", "running", "watching", "completed", "failed", "stopped"]);
 export type TeamworkRunStatus = z.infer<typeof teamworkRunStatusSchema>;
 
-export const teamworkRunSchema = z.object({
+const teamworkRunSnapshotSchema = z.object({
   id: idSchema,
   workflowId: idSchema,
   goal: z.string().max(TEAMWORK_GOAL_MAX),
@@ -212,7 +241,30 @@ export const teamworkRunSchema = z.object({
   edgeStates: z.record(z.string(), teamworkEdgeRunStateSchema),
   resolvedQuestions: z.array(teamworkResolvedQuestionSchema).max(200),
 }).strict();
-export type TeamworkRun = z.infer<typeof teamworkRunSchema>;
+export type TeamworkRun = z.infer<typeof teamworkRunSnapshotSchema>;
+
+/** Stop orchestration while retaining accepted input receipts and earlier outputs. */
+export function settleStoppedTeamworkRun(run: TeamworkRun, finishedAt = run.finishedAt ?? run.startedAt): TeamworkRun {
+  const nodeStates = { ...run.nodeStates };
+  for (const [id, node] of Object.entries(run.nodeStates)) {
+    if (node.status === "running" || node.status === "queued" || node.status === "blocked") {
+      // Keep Team work v1 readable by older clients. The reason distinguishes
+      // an interrupted handoff from idle nodes which were never started.
+      nodeStates[id] = { ...node, status: "idle", finishedAt, error: TEAMWORK_STOPPED, pendingApproval: undefined };
+    } else if (node.pendingApproval) {
+      nodeStates[id] = { ...node, pendingApproval: undefined };
+    }
+  }
+  const edgeStates = { ...run.edgeStates };
+  for (const [id, edge] of Object.entries(run.edgeStates)) {
+    if (edge.status === "running") edgeStates[id] = { ...edge, status: "idle", error: TEAMWORK_STOPPED };
+  }
+  return { ...run, status: "stopped", finishedAt, nodeStates, edgeStates };
+}
+
+export const teamworkRunSchema = teamworkRunSnapshotSchema.transform(
+  run => run.status === "stopped" ? settleStoppedTeamworkRun(run) : run,
+);
 
 export const teamworkWorkflowSchema = teamworkWorkflowConfigSchema.extend({
   id: idSchema,
@@ -276,6 +328,58 @@ export function isReviewLoopApproved(output: string): boolean {
   return REVIEW_APPROVE_PATTERN.test(text);
 }
 
+export const TEAMWORK_REVIEW_ERRORS = {
+  noReturn: "teamwork_review_no_return",
+  exhausted: "teamwork_review_rounds_exhausted",
+  unapproved: "teamwork_review_unapproved",
+} as const;
+
+/** Record the gate on a feedback edge and return whether another rework is allowed. */
+export function recordTeamworkFeedback(run: TeamworkRun, edge: TeamworkEdge, used: number, approved: boolean, at: number): boolean {
+  const state = run.edgeStates[edge.id] ?? { status: "idle" as const, transfers: 0 };
+  if (approved) {
+    run.edgeStates[edge.id] = {
+      ...state, status: "completed", lastTransferredAt: at,
+      preview: "Review approved (loop finished early)", error: undefined,
+    };
+    return false;
+  }
+  if (used >= edge.maxRounds) {
+    run.edgeStates[edge.id] = { ...state, status: "failed", error: TEAMWORK_REVIEW_ERRORS.exhausted };
+    return false;
+  }
+  run.edgeStates[edge.id] = { ...state, error: TEAMWORK_REVIEW_ERRORS.unapproved };
+  return true;
+}
+
+export function recordTeamworkOneWayReview(
+  run: TeamworkRun, triggerIds: readonly string[], oneWayReviewIds: ReadonlySet<string>, approved: boolean,
+): void {
+  if (approved) return;
+  for (const id of triggerIds) {
+    if (oneWayReviewIds.has(id)) {
+      run.edgeStates[id] = { ...run.edgeStates[id]!, status: "failed", error: TEAMWORK_REVIEW_ERRORS.noReturn };
+    }
+  }
+}
+
+export function finishTeamworkManualRun(run: TeamworkRun, finishedAt: number): void {
+  const reviewErrors = new Set<string>();
+  for (const [id, edge] of Object.entries(run.edgeStates)) {
+    if (edge.error) reviewErrors.add(edge.error);
+    if (edge.error === TEAMWORK_REVIEW_ERRORS.unapproved) {
+      run.edgeStates[id] = { ...edge, status: "failed" };
+    } else if (edge.status === "running") {
+      // An input can be waiting at a merge when another branch fails.
+      run.edgeStates[id] = { ...edge, status: "idle" };
+    }
+  }
+  run.error = Object.values(TEAMWORK_REVIEW_ERRORS).find(error => reviewErrors.has(error));
+  const nodeFailed = Object.values(run.nodeStates).some(node => node.status === "failed" || node.status === "disconnected");
+  run.status = run.error || nodeFailed ? "failed" : "completed";
+  run.finishedAt = finishedAt;
+}
+
 export type TeamworkCrossHostDirection = {
   key: string;
   edgeIds: string[];
@@ -327,31 +431,87 @@ export function teamworkCrossHostDirections(
   return [...grouped.values()];
 }
 
-export function teamworkEntryNodes(nodes: readonly TeamworkNode[], edges: readonly TeamworkEdge[]): TeamworkNode[] {
-  // Choose entry points per connected component. A review-only ring has one
-  // starting turn, while a forward flow ignores review return edges.
-  const neighbors = new Map(nodes.map(node => [node.id, new Set<string>()]));
+function reachableNodes(downstream: ReadonlyMap<string, readonly string[]>, start: string): Set<string> {
+  const reached = new Set([start]);
+  for (const id of reached) {
+    for (const target of downstream.get(id) ?? []) reached.add(target);
+  }
+  return reached;
+}
+
+/** Resolve saved connections into a forward DAG and bounded feedback edges. */
+export function teamworkDependencies(nodes: readonly TeamworkNode[], edges: readonly TeamworkEdge[]) {
+  const downstream = new Map(nodes.map(node => [node.id, [] as string[]]));
+  const forward = new Map(nodes.map(node => [node.id, [] as string[]]));
+  const forwardIncoming = new Map(nodes.map(node => [node.id, [] as TeamworkEdge[]]));
+  const feedbackIds = new Set<string>();
+  const oneWayReviewIds = new Set<string>();
+  const addForward = (edge: TeamworkEdge) => {
+    forward.get(edge.fromNodeId)?.push(edge.toNodeId);
+    forwardIncoming.get(edge.toNodeId)?.push(edge);
+  };
   for (const edge of edges) {
-    neighbors.get(edge.fromNodeId)?.add(edge.toNodeId);
-    neighbors.get(edge.toNodeId)?.add(edge.fromNodeId);
+    downstream.get(edge.fromNodeId)?.push(edge.toNodeId);
+    if (edge.relation !== "review_loop") addForward(edge);
   }
-  const nonLoopIncoming = new Set(edges.filter(edge => edge.relation !== "review_loop").map(edge => edge.toNodeId));
-  const allIncoming = new Set(edges.map(edge => edge.toNodeId));
-  const visited = new Set<string>();
-  const entries: TeamworkNode[] = [];
+
+  const reach = new Map(nodes.map(node => [node.id, reachableNodes(downstream, node.id)]));
+  const assigned = new Set<string>();
   for (const node of nodes) {
-    if (visited.has(node.id)) continue;
-    const component = new Set([node.id]);
-    for (const id of component) {
-      for (const adjacent of neighbors.get(id) ?? []) component.add(adjacent);
-      visited.add(id);
+    if (assigned.has(node.id)) continue;
+    // Nodes that can reach each other form a cycle component. Connections
+    // from outside it, including saved review edges, are forward dependencies.
+    const members = nodes.filter(candidate => reach.get(node.id)?.has(candidate.id) && reach.get(candidate.id)?.has(node.id));
+    const ids = new Set(members.map(member => member.id));
+    for (const id of ids) assigned.add(id);
+    const external = edges.filter(edge => ids.has(edge.toNodeId) && !ids.has(edge.fromNodeId));
+    for (const edge of external) {
+      if (edge.relation === "review_loop") {
+        addForward(edge);
+        oneWayReviewIds.add(edge.id);
+      }
     }
-    const members = nodes.filter(candidate => component.has(candidate.id));
-    const incoming = members.some(member => nonLoopIncoming.has(member.id)) ? nonLoopIncoming : allIncoming;
-    const roots = members.filter(member => !incoming.has(member.id));
-    entries.push(...(roots.length ? roots : members.sort((a, b) => a.x - b.x || a.y - b.y).slice(0, 1)));
+    const internalReviews = edges.filter(edge => edge.relation === "review_loop" && ids.has(edge.fromNodeId) && ids.has(edge.toNodeId));
+    if (!internalReviews.length) continue;
+
+    // Walk from the component's upstream inputs. A source cycle follows its
+    // ordinary flow when it has one, or starts at its leftmost card.
+    const ordinaryRoots = members.filter(member => !forwardIncoming.get(member.id)?.length && forward.get(member.id)?.some(id => ids.has(id)));
+    const seeds = external.length ? external.map(edge => edge.toNodeId)
+      : ordinaryRoots.length ? ordinaryRoots.map(root => root.id)
+        : [members.sort((a, b) => a.x - b.x || a.y - b.y)[0]!.id];
+    const distance = new Map(seeds.map(id => [id, 0]));
+    for (const [id, depth] of distance) {
+      for (const target of downstream.get(id) ?? []) {
+        if (ids.has(target) && !distance.has(target)) distance.set(target, depth + 1);
+      }
+    }
+    internalReviews.sort((a, b) => distance.get(a.fromNodeId)! - distance.get(b.fromNodeId)!
+      || a.fromNodeId.localeCompare(b.fromNodeId) || a.toNodeId.localeCompare(b.toNodeId));
+    for (const edge of internalReviews) {
+      if (reachableNodes(forward, edge.toNodeId).has(edge.fromNodeId)) feedbackIds.add(edge.id);
+      else addForward(edge);
+    }
   }
-  return entries;
+
+  return { entries: nodes.filter(node => !forwardIncoming.get(node.id)?.length), forwardIncoming, feedbackIds, oneWayReviewIds };
+}
+
+export function teamworkEntryNodes(nodes: readonly TeamworkNode[], edges: readonly TeamworkEdge[]): TeamworkNode[] {
+  return teamworkDependencies(nodes, edges).entries;
+}
+
+export function teamworkDependenciesReady(
+  edge: TeamworkEdge,
+  forwardInputs: readonly TeamworkEdge[],
+  isDelivered: (edge: TeamworkEdge) => boolean,
+): boolean {
+  if (forwardInputs.some(input => input.id === edge.id)) {
+    return edge.mergePolicy === "any" || forwardInputs.every(isDelivered);
+  }
+  // Feedback can reuse prior forward deliveries, but its own merge policy
+  // cannot waive inputs on the very first turn.
+  return forwardInputs.every(isDelivered) || forwardInputs.some(input => input.mergePolicy === "any" && isDelivered(input));
 }
 
 /** Build the structured prompt dispatched to a node during a Teamwork run,
@@ -368,6 +528,7 @@ export function composeTeamworkNodePrompt(input: {
     edge: TeamworkEdge;
     output: string;
     round: number;
+    feedback?: boolean;
   }>;
 }): string {
   const lines: string[] = [];
@@ -387,7 +548,7 @@ export function composeTeamworkNodePrompt(input: {
     lines.push("", "## 上游交接与线上任务安排 / Upstream Handoff");
     for (const item of input.upstreamInputs) {
       const relationLabel = item.edge.relation === "review_loop"
-        ? `review_loop (round ${item.round}/${item.edge.maxRounds})`
+        ? (item.feedback === false ? `review (delivery ${item.round})` : `review_loop (round ${item.round}/${item.edge.maxRounds})`)
         : topologyRelation(item.edge, input.edges);
       lines.push(
         `### 来自 ${item.fromNode.botName} (${item.fromNode.hostName}) · [${relationLabel}]`,

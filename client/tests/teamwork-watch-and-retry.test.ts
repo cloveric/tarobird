@@ -174,6 +174,67 @@ it.each(["text", "tool output"] as const)("keeps a node streaming %s alive past 
   });
 });
 
+it("seeds a Watch goal upstream of a saved forward review edge", async () => {
+  const { orchestrator, workflow, messages, start } = fixture();
+  workflow.nodes.push({ ...workflow.nodes[1]!, id: "review", botId: "bot_review", conversationId: "conv_review" });
+  messages.conv_review = [];
+  workflow.edges.push({ ...workflow.edges[0]!, id: "br", fromNodeId: "b", toNodeId: "review", relation: "review_loop" });
+  const execute = vi.spyOn(orchestrator as unknown as {
+    executeNodeTurn(input: { node: { id: string }; prompt: string }): Promise<{ output: string; artifacts: [] }>;
+  }, "executeNodeTurn").mockImplementation(async ({ node }) => ({ output: `Output from ${node.id}`, artifacts: [] }));
+  try {
+    await start("Watch goal");
+    expect(execute.mock.calls.map(([turn]) => turn.node.id)).toEqual(["a"]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(execute.mock.calls.map(([turn]) => turn.node.id)).toEqual(["a", "b", "review"]);
+    expect(execute.mock.calls[2]?.[0].prompt).toContain("Output from b");
+  } finally {
+    orchestrator.stop();
+  }
+});
+
+it("keeps Watch active after using the feedback budget and delivers the last version to its reviewer", async () => {
+  const { orchestrator, workflow, start } = fixture();
+  workflow.edges[0]!.relation = "review_loop";
+  workflow.edges.push({ ...workflow.edges[0]!, id: "ba", fromNodeId: "b", toNodeId: "a" });
+  const execute = vi.spyOn(orchestrator as unknown as {
+    executeNodeTurn(input: { node: { id: string } }): Promise<{ output: string; artifacts: [] }>;
+  }, "executeNodeTurn").mockImplementation(async ({ node }) => ({
+    output: node.id === "a" ? "Updated result" : "Needs changes", artifacts: [],
+  }));
+  try {
+    const run = await start("Watch goal");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(execute.mock.calls.map(([turn]) => turn.node.id)).toEqual(["a", "b", "a", "b", "a", "b"]);
+    expect(run.status).toBe("watching");
+    expect(run.edgeStates.ab?.transfers).toBe(3);
+    expect(run.edgeStates.ba).toMatchObject({ status: "failed", transfers: 2, error: "teamwork_review_rounds_exhausted" });
+  } finally {
+    orchestrator.stop();
+  }
+});
+
+it.each([["LGTM", "completed"], ["Needs changes", "failed"]] as const)(
+  "resumes a one-way reviewer after retry and preserves a %s assessment",
+  async (review, status) => {
+  const { orchestrator, workflow, callbacks, start } = fixture("manual");
+  workflow.edges[0]!.relation = "review_loop";
+  const execute = vi.spyOn(orchestrator as unknown as {
+    executeNodeTurn(input: { node: { id: string }; prompt: string }): Promise<{ output: string; artifacts: [] }>;
+  }, "executeNodeTurn").mockRejectedValueOnce(new Error("fixture_author_failure"))
+    .mockResolvedValueOnce({ output: "Recovered author output", artifacts: [] })
+    .mockResolvedValueOnce({ output: review, artifacts: [] });
+  const run = await start("Initial goal");
+  expect(run.nodeStates.b?.status).toBe("idle");
+  run.snapshotSequence = 1;
+  await orchestrator.retryNode({ workflow, run, nodeId: "a", callbacks });
+  expect(execute.mock.calls.map(([turn]) => turn.node.id)).toEqual(["a", "a", "b"]);
+  expect(execute.mock.calls[2]?.[0].prompt).toContain("Recovered author output");
+  expect(run.edgeStates.ab?.transfers).toBe(1);
+  expect(run.status).toBe(status);
+  expect(run.error).toBe(status === "failed" ? "teamwork_review_no_return" : undefined);
+});
+
 it("accepts a final status with unchanged text on the inactivity deadline", async () => {
   const { workflow, messages, start } = fixture("manual");
   workflow.nodes = workflow.nodes.slice(0, 1);
@@ -274,4 +335,44 @@ it("does not resend the timed-out turn while it is active and admits one retry a
   expect(send).toHaveBeenCalledTimes(2);
   orchestrator.stop();
   await Promise.all([first, second]);
+});
+
+
+it("settles parallel App nodes on stop and discards a late result after a new run starts", async () => {
+  const { orchestrator, workflow, callbacks, start } = fixture("manual");
+  const [a, b] = workflow.nodes;
+  workflow.nodes.push({ ...b!, id: "c", conversationId: "conv_c" }, { ...b!, id: "join", conversationId: "conv_join" });
+  for (const [fromNodeId, toNodeId] of [["a", "c"], ["b", "join"], ["c", "join"]]) {
+    workflow.edges.push({ ...workflow.edges[0]!, id: `${fromNodeId}${toNodeId}`, fromNodeId: fromNodeId!, toNodeId: toNodeId! });
+  }
+  const late = deferred<{ output: string; artifacts: [] }>();
+  const execute = vi.spyOn(orchestrator as unknown as {
+    executeNodeTurn(input: { node: { id: string }; run: TeamworkRun }): Promise<{ output: string; artifacts: [] }>;
+  }, "executeNodeTurn").mockImplementation(async ({ node, run }) => {
+    if (run.goal === "First" && node.id === "b") return late.promise;
+    return { output: `${run.goal}: Output from ${node.id}`, artifacts: [] };
+  });
+
+  const first = start("First");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(orchestrator.currentRun?.nodeStates.c?.status).toBe("completed");
+  expect(orchestrator.currentRun?.nodeStates.b?.status).toBe("running");
+  orchestrator.stop();
+  const stopped = structuredClone(orchestrator.currentRun);
+  const second = await start("Second");
+  expect(second.status).toBe("completed");
+  late.resolve({ output: "Obsolete result", artifacts: [] });
+  expect(await first).toEqual(stopped);
+  expect(stopped).toMatchObject({
+    status: "stopped",
+    nodeStates: {
+      a: { status: "completed" }, b: { status: "idle", error: "teamwork_stopped" },
+      c: { status: "completed", fullOutput: "First: Output from c" }, join: { status: "idle" },
+    },
+    edgeStates: { ab: { status: "idle", error: "teamwork_stopped" }, ac: { status: "completed" } },
+  });
+  expect(second.id).not.toBe(stopped?.id);
+  expect(orchestrator.currentRun).toEqual(second);
+  expect(execute.mock.calls.filter(([input]) => input.run.goal === "First").map(([input]) => input.node.id)).toEqual([a!.id, "b", "c"]);
+  expect(vi.mocked(callbacks.onRunUpdate).mock.calls.at(-1)?.[0].id).toBe(second.id);
 });

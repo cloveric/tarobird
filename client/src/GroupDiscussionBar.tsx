@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { addGlobalListener } from "./global-event-hub.js";
 import { Check, ChevronRight, ListOrdered, LoaderCircle, MessageSquare, MessagesSquare, Paperclip, Pause, Play, Settings2, Square, UserCheck } from "lucide-react";
 import { groupDiscussionActive, groupDiscussionViewSchema, groupDiscussionStepSchema, GROUP_DISCUSSION_TEXT_LIMIT, hasVisibleGroupText, type GroupDiscussionAction, type GroupDiscussionRun, type GroupDiscussionStep, type GroupDiscussionView } from "../../src/client-protocol/group-discussion.js";
@@ -54,8 +54,10 @@ function RemoteDiscussionAttention({ connection, binding, name }: {
   return open ? <button type="button" onClick={open}>{t("打开 {0} 的成员会话", name)}</button> : null;
 }
 
-export function GroupDiscussionBar({ connection, conversation, group, active, select, modeChanged, activityChanged, participants, participantNames, discussionBindings }: {
+export function GroupDiscussionBar({ connection, conversation, group, active, select, modeChanged, activityChanged, participants, participantNames, discussionBindings, phoneTopics }: {
   connection: HubConnection; conversation: Conversation; group: Conversation; active: boolean; select: (id: string) => void;
+  /** Phone: the topic chip leads this row instead of a separate topic strip. */
+  phoneTopics?: ReactNode;
   modeChanged?: (value: GroupReplyMode) => void;
   activityChanged?: (value: GroupDiscussionRun | undefined) => void;
   participants: { ids: string[]; ready: boolean; error: boolean; change: (ids: string[]) => void };
@@ -205,7 +207,9 @@ export function GroupDiscussionBar({ connection, conversation, group, active, se
     void draftWrites.current.then(() => { if (alive.current) setDraftError(false); }, () => { if (alive.current) setDraftError(true); });
   };
   const readStep = async (step: GroupDiscussionStep) => {
-    if (!run || !step.textTruncated || stepDetails[step.id]?.value || detailRequests.current.has(step.id)) return;
+    const cached = stepDetails[step.id]?.value;
+    const needsDetail = step.textTruncated && !cached?.text || step.lateReply?.truncated && !cached?.lateReply;
+    if (!run || !needsDetail || detailRequests.current.has(step.id)) return;
     detailRequests.current.add(step.id);
     setStepDetails(old => ({ ...old, [step.id]: { loading: true } }));
     try {
@@ -327,19 +331,22 @@ export function GroupDiscussionBar({ connection, conversation, group, active, se
     } catch { setError(t("课题或发送记录已在其他窗口变化，请重新打开后核对。")); }
     finally { mutation.current = false; setBusy(false); }
   };
-  if (!state.groupDiscussionAvailable) return null;
+  // Hosts without group discussion still need the phone topic chip.
+  if (!state.groupDiscussionAvailable) return phoneTopics ? <section className="group-discussion-strip has-topic-chip" aria-label={t("群内话题导航")}>{phoneTopics}</section> : null;
   const mode = view?.settings.policy.mode ?? "mentions";
   const allowed = (action: GroupDiscussionAction) => canControl && (run?.actions?.includes(action) ?? false);
   const otherConversation = run && run.conversationId !== conversation.id && running;
   const showSettings = () => setDialog("settings");
   return <>
-    <section className={`group-discussion-strip${running ? " is-active" : ""}`} aria-label={t("群聊方式与讨论状态")}>
+    <section className={`group-discussion-strip${running ? " is-active" : ""}${phoneTopics ? " has-topic-chip" : ""}`} aria-label={t("群聊方式与讨论状态")}>
+      {phoneTopics}
       <button ref={trigger} className="group-discussion-summary" aria-label={t("群聊方式与讨论状态")} disabled={!view} onClick={() => setDialog(run ? "details" : "settings")}>
         {running ? <span className={`group-discussion-dot${run.status === "paused" ? " is-paused" : ""}`}/> : mode === "designated" ? <UserCheck size={15}/> : mode === "mentions" ? <MessageSquare size={15}/> : mode === "parallel" ? <MessagesSquare size={15}/> : <ListOrdered size={15}/>}
         <span role="status" aria-live="polite">{!view ? t("正在读取讨论状态…") : run && mode !== "parallel" && mode !== "designated" ? runLabel(run) : modeLabel(mode)}</span>
         {running && <small>{t("第 {0}/{1} 轮", run.round, run.maxRounds)}</small>}<ChevronRight size={14}/>
       </button>
-      {view && !running && canStart && state.user?.id === group.ownerId && state.hostCapabilities?.includes(GROUP_REMOTE_SPEAKERS_CAPABILITY) &&
+      {/* The phone row has no room for this shortcut; 设置群聊方式 offers the same choices. */}
+      {!phoneTopics && view && !running && canStart && state.user?.id === group.ownerId && state.hostCapabilities?.includes(GROUP_REMOTE_SPEAKERS_CAPABILITY) &&
         <GroupDefaultReplies key={group.id} connection={connection} groupId={group.id} refresh={refresh}/>}
       {(!!startReceipt || receiptError || !running && (mode === "sequential" || mode === "independent")) && <button className="group-discussion-start" disabled={!canStart || !view} onClick={() => void openStart()}><Play size={13}/>{startReceipt || receiptError ? t("核对上次发送") : t("发起讨论")}</button>}
       {!running && view && mode === "mentions" && <small className="group-mention-hint">{t("不 @ 仅记录")}</small>}
@@ -364,7 +371,7 @@ export function GroupDiscussionBar({ connection, conversation, group, active, se
       {run.status === "paused" && run.actions?.includes("resume") && (run.next ? <span>{run.pauseReason?.startsWith("turn_") ? t("跳过后由 {0} 继续", run.participants.find(bot => bot.botId === run.next?.botId)?.name ?? run.next.botId) : t("继续后由 {0} 接着讨论原课题", run.participants.find(bot => bot.botId === run.next?.botId)?.name ?? run.next.botId)}</span> : <span>{t("继续后结束本次讨论")}</span>)}
     </div>}
     {visibleError && !dialog && <div className="group-discussion-error" role="alert"><span>{visibleError}</span><button onClick={() => { setError(""); void refresh().catch(() => setReadError(true)); }}>{t("刷新")}</button></div>}
-    {dialog === "settings" && <GroupSettings connection={connection} group={group} bots={state.bots} returnFocus={trigger} close={() => { setDialog(undefined); void refresh().catch(() => undefined); }}/>}
+    {dialog === "settings" && <GroupSettings connection={connection} group={group} rosterConversationId={conversation.id} bots={state.bots} returnFocus={trigger} close={() => { setDialog(undefined); void refresh().catch(() => undefined); }}/>}
     {dialog === "start" && view && <CreationDialog title={t("发起讨论")} closeLabel={t("关闭讨论课题")} className="group-discussion-dialog" busy={busy} returnFocus={trigger} initialFocus={input} close={() => setDialog(undefined)}>
       <div className="discussion-start-heading"><span>{startReceipt ? t("核对上次发送") : modeLabel(mode)}</span>{!startReceipt && <small>{t("最多 {0} 轮 · {1} 次发言", view.settings.policy.maxRounds, view.settings.policy.maxRounds * selectedOrder.length)}</small>}</div>
       {!startReceipt && <DiscussionParticipants members={view.settings.policy.botOrder.map(id => ({ id, name: memberName(id) }))} selected={selectedOrder} change={participants.change} locked={false} disabled={busy || !participants.ready || receiptError}/>}
@@ -422,15 +429,24 @@ export function GroupDiscussionBar({ connection, conversation, group, active, se
       <div className="discussion-turns">{run.steps.map((step, index) => {
         const who = run.participants.find(p => p.botId === step.botId)?.name ?? step.botId;
         const detail = stepDetails[step.id], shown = detail?.value ?? step;
+        const late = detail?.value?.lateReply ?? step.lateReply;
         const binding = step.attention && discussionBindings?.find(item => item.stepId === step.id && item.memberKey === step.botId);
         return <details key={step.id} className={`discussion-turn is-${step.status}`} onToggle={event => {
           const open = event.currentTarget.open;
           setExpanded(current => { const next = new Set(current); if (open) next.add(step.id); else next.delete(step.id); return next; });
           if (open) void readStep(step);
         }}>
-          <summary><span className="discussion-turn-number">{String(index + 1).padStart(2, "0")}</span><GroupMemberAvatar memberKey={step.botId} portrait={(conversation.remoteAvatarMembers ?? group.remoteAvatarMembers)?.find(p => p.memberKey === step.botId)} name={who} size={26}/><strong>{who}</strong><small>{t("第 {0} 轮", step.round)}</small><span className="discussion-turn-state">{step.status === "completed" ? <><Check size={15} aria-hidden="true"/><span>{stanceLabel(step)}</span></> : step.attention ? step.attention === "approval" ? t("等待审批") : t("等待回答") : step.status === "running" ? <><LoaderCircle size={15} className="spin" aria-hidden="true"/><span className="sr-only">{t("正在发言")}</span></> : step.status === "queued" ? t("等待发言") : t("未完成")}</span></summary>
+          <summary><span className="discussion-turn-number">{String(index + 1).padStart(2, "0")}</span><GroupMemberAvatar memberKey={step.botId} portrait={(conversation.remoteAvatarMembers ?? group.remoteAvatarMembers)?.find(p => p.memberKey === step.botId)} name={who} size={26}/><strong>{who}</strong><small>{t("第 {0} 轮", step.round)}</small><span className="discussion-turn-state">{step.status === "completed" ? <><Check size={15} aria-hidden="true"/><span>{stanceLabel(step)}</span></> : step.attention ? step.attention === "approval" ? t("等待审批") : t("等待回答") : step.status === "running" ? <><LoaderCircle size={15} className="spin" aria-hidden="true"/><span className="sr-only">{t("正在发言")}</span></> : step.status === "queued" ? t("等待发言") : late ? <span>{t("迟到回复")}</span> : t("未完成")}</span></summary>
           {binding && <RemoteDiscussionAttention connection={connection} binding={binding} name={who}/>}
           {expanded.has(step.id) && (shown.text ? <div className="discussion-turn-text">{shown.stance?.summary && <p className="discussion-position-summary">{shown.stance.summary}</p>}<MarkdownText text={shown.text}/>{shown.textTruncated && <p className="creation-help" role="status">{detail?.loading ? t("正在读取完整发言…") : t("当前只显示部分发言。")}{!detail?.loading && <button type="button" onClick={() => void readStep(step)}>{detail?.error ? t("重试") : t("读取完整发言")}</button>}</p>}</div> : <p className="creation-help">{step.status === "running" ? t("Bot 正在处理，请在群里查看运行过程或待回答的问题。") : step.status === "queued" ? run.status === "paused" || run.status === "pausing" ? step.dispatched ? t("这条发言已进入 Bot 队列，完成后暂停后续发言。") : t("继续讨论后再开始此发言。") : t("轮到后会自动开始。") : remoteDiscussionProblem(shown.error) ?? t("本次发言没有可展示的结果。")}</p>)}
+          {late && expanded.has(step.id) && <div className="discussion-turn-text">
+            <p className="discussion-position-summary">{t("原发言已超时")}</p>
+            <MarkdownText text={late.text}/>
+            {late.truncated && <p className="creation-help" role="status">
+              {detail?.loading ? t("正在读取完整发言…") : t("当前只显示部分发言。")}
+              {!detail?.loading && !detail?.value?.lateReply && <button type="button" onClick={() => void readStep(step)}>{detail?.error ? t("重试") : t("读取完整发言")}</button>}
+            </p>}
+          </div>}
         </details>;
       })}</div>
       {visibleError && <p role="alert" className="error-text">{visibleError}</p>}
