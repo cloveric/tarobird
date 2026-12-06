@@ -58,10 +58,14 @@ export function groupMentions(text: string, members: { id: string; names: string
     // That member stays the recipient while it is in the group, whatever its
     // label shows now; once it has left, the label is stale even if another
     // member (say a same-named Bot that took its place) now has that label.
-    // A longer member name typed at the same place is a different mention.
+    // Nor does a member that joins later with a longer name take it over:
+    // "@Reviewer 2 个版本" stays with the Reviewer that was picked even once a
+    // "Reviewer 2" is in the group. Picking another member records that one
+    // (the longest recorded label here wins); deleting the mention drops the
+    // record, so a name typed by hand is then read as typed.
     const bound = bindings.filter(target => target.label && prose.startsWith(target.label, start) && boundary(target.label.toLowerCase(), prose[start + target.label.length]))
       .sort((a, b) => b.label.length - a.label.length)[0];
-    if (bound && !names.some(name => name.length > bound.label.length && lower.startsWith(name, start) && boundary(name, prose[start + name.length]))) {
+    if (bound) {
       if (memberIds.has(bound.id)) ids.add(bound.id);
       else { const label = bound.label.replace(/\u00a0/g, " "); unresolved.add(label); stale.add(label); }
       pattern.lastIndex = start + bound.label.length;

@@ -140,15 +140,41 @@ describe("group @ picker text", () => {
     }
     // Typed by hand, with no record, a name is read as before.
     expect(groupMentions("@Reviewer hello", members(local("replacement"))).ids).toEqual(["replacement"]);
-    // A longer member name typed where a shorter one was picked is that member.
-    const gpts = groupRecipientOptions(["client_gpt", "client_gpt5"], [], new Map([["client_gpt", "GPT"], ["client_gpt5", "GPT 5"]]), "Desk");
-    expect(groupMentions("@GPT 5 看看", members(gpts), [{ label: "GPT", id: "client_gpt" }]).ids).toEqual(["client_gpt5"]);
     // Deleting the picked mention drops its record, so the same name typed by
     // hand afterwards is read as typed; picking again records the new member.
     expect(keptMentionTargets(saved, draft)).toBe(saved);
     const afterDelete = keptMentionTargets(saved, "hello");
     expect(afterDelete).toBeUndefined();
     expect(groupMentions("@Reviewer hello", members(local("replacement")), afterDelete).ids).toEqual(["replacement"]);
+  });
+
+  it("keeps a picked member when a member with a longer name joins later; typed and re-picked names still work", () => {
+    // The local Reviewer is picked and "2 个版本请看看" typed after it. Then a
+    // remote Bot named "Reviewer 2" joins; the draft is not edited.
+    const second = { memberKey: "remote:studio:second", name: "Reviewer 2", hostName: "Studio" };
+    const room = (remote: { memberKey: string; name: string; hostName: string }[] = []) => groupRecipientOptions(["original"], [], new Map([["original", "Reviewer"]]), "Desk", remote);
+    const reviewer = room()[0]!;
+    expect(reviewer.label).toBe("Reviewer");
+    const draft = insertScopedGroupMention("@Rev", reviewer) + "2 个版本请看看";
+    expect(visible(draft)).toBe("@Reviewer 2 个版本请看看");
+    const saved = [{ label: pickedMentionLabel(reviewer), id: "original" }];
+    expect(groupMentions(draft, members(room()), saved)).toEqual({ ids: ["original"], unresolved: [] });
+    expect(groupMentions(draft, members(room([second])), saved)).toEqual({ ids: ["original"], unresolved: [] });
+    // With no pick recorded, the longer name typed by hand is that member.
+    expect(groupMentions("@Reviewer 2 个版本请看看", members(room([second]))).ids).toEqual(["remote:studio:second"]);
+    // Deleting the picked mention drops its record; typing the longer name then reaches it.
+    const typed = "@Reviewer 2 个版本请看看";
+    expect(groupMentions(typed, members(room([second])), keptMentionTargets(saved, "@Revie"))).toMatchObject({ ids: ["remote:studio:second"] });
+    // Picking the other member: its record is the longer label at that place.
+    const other = room([second]).find(option => option.id === second.memberKey)!;
+    const repicked = insertScopedGroupMention("@Rev", other) + "个版本请看看";
+    const both = keptMentionTargets([...saved, { label: pickedMentionLabel(other), id: other.id }], repicked);
+    expect(visible(repicked)).toBe("@Reviewer 2 · Studio 个版本请看看");
+    expect(groupMentions(repicked, members(room([second])), both)).toEqual({ ids: ["remote:studio:second"], unresolved: [] });
+    // Picking Reviewer again records it again: still the original.
+    const again = insertScopedGroupMention("@Rev", room([second]).find(option => option.id === "original")!) + "2 个版本请看看";
+    const label = pickedMentionLabel(room([second]).find(option => option.id === "original")!);
+    expect(groupMentions(again, members(room([second])), [{ label, id: "original" }]).ids).toEqual(["original"]);
   });
 
   it("reads labels written by earlier builds and no-break spaces that are not labels", () => {
