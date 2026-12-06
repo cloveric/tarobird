@@ -177,6 +177,26 @@ describe("group @ picker text", () => {
     expect(groupMentions(again, members(room([second])), [{ label, id: "original" }]).ids).toEqual(["original"]);
   });
 
+  it("sends a picked label that reads like an older @local: key to the member it was picked for", () => {
+    // A remote member is named exactly "local:writer"; the group also has a local Bot "writer".
+    const source = { memberKey: "remote:studio:source", name: "local:writer", hostName: "Studio" };
+    const options = groupRecipientOptions(["writer"], [], new Map([["writer", "Writer"]]), "Desk", [source]);
+    const chosen = options.find(option => option.id === source.memberKey)!;
+    const draft = insertScopedGroupMention("@local", chosen) + "hello";
+    expect(visible(draft)).toBe("@local:writer · Studio hello");
+    const saved = [{ label: pickedMentionLabel(chosen), id: source.memberKey }];
+    expect(groupMentions(draft, members(options), saved)).toEqual({ ids: [source.memberKey], unresolved: [] });
+    // Once that member has left, the draft is held, not read as the local key.
+    const without = groupRecipientOptions(["writer"], [], new Map([["writer", "Writer"]]), "Desk");
+    expect(groupMentions(draft, members(without), saved)).toMatchObject({ ids: [], stale: ["local:writer · Studio"] });
+    // With no pick recorded, older keys keep their exact meaning.
+    expect(groupMentions("@local:writer hello", members(options))).toEqual({ ids: ["writer"], unresolved: [], scopedLocalIds: ["writer"] });
+    expect(groupMentions("@remote:studio:source hello", members(options))).toEqual({ ids: [source.memberKey], unresolved: [] });
+    // A picked label is not read into a longer key written after it.
+    const named = groupRecipientOptions(["client_local", "writer"], [], new Map([["client_local", "local"], ["writer", "Writer"]]), "Desk", [source]);
+    expect(groupMentions("@local:writer hello", members(named), [{ label: "local", id: "client_local" }])).toMatchObject({ ids: ["writer"], scopedLocalIds: ["writer"] });
+  });
+
   it("reads labels written by earlier builds and no-break spaces that are not labels", () => {
     const options = roster();
     // Readable labels with ordinary spaces, from an earlier picker.

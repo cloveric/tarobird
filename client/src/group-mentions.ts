@@ -39,6 +39,27 @@ export function groupMentions(text: string, members: { id: string; names: string
   while ((match = pattern.exec(prose))) {
     const start = match.index + match[0].length;
     const suffix = prose.slice(start);
+    // The draft records which member each label was picked for, whatever the
+    // label's shape: one word, punctuation, words joined by no-break spaces.
+    // That member stays the recipient while it is in the group, whatever its
+    // label shows now; once it has left, the label is stale even if another
+    // member (say a same-named Bot that took its place) now has that label.
+    // Nor does a member that joins later with a longer name take it over:
+    // "@Reviewer 2 个版本" stays with the Reviewer that was picked even once a
+    // "Reviewer 2" is in the group. Picking another member records that one
+    // (the longest recorded label here wins); deleting the mention drops the
+    // record, so a name typed by hand is then read as typed. A picked label
+    // also comes before an older @local:/@remote: key reading of the same text
+    // (a member may be named "local:writer"), unless the key runs past it.
+    const bound = bindings.filter(target => target.label && prose.startsWith(target.label, start) && boundary(target.label.toLowerCase(), prose[start + target.label.length]))
+      .sort((a, b) => b.label.length - a.label.length)[0];
+    const key = bound && /^(local|remote):[a-z0-9_:/.-]*/i.exec(suffix)?.[0];
+    if (bound && !(key && key.length > bound.label.length)) {
+      if (memberIds.has(bound.id)) ids.add(bound.id);
+      else { const label = bound.label.replace(/\u00a0/g, " "); unresolved.add(label); stale.add(label); }
+      pattern.lastIndex = start + bound.label.length;
+      continue;
+    }
     // A picker-inserted key names an exact member even if display names collide.
     // A stale key must not be read as a shorter alias such as @remote.
     const scoped = /^(local|remote):([a-z0-9_:/.-]*)/i.exec(suffix);
@@ -51,24 +72,6 @@ export function groupMentions(text: string, members: { id: string; names: string
         if (local) scopedLocalIds.add(id);
       } else unresolved.add(key);
       pattern.lastIndex = start + scoped[0].length;
-      continue;
-    }
-    // The draft records which member each label was picked for, whatever the
-    // label's shape: one word, punctuation, words joined by no-break spaces.
-    // That member stays the recipient while it is in the group, whatever its
-    // label shows now; once it has left, the label is stale even if another
-    // member (say a same-named Bot that took its place) now has that label.
-    // Nor does a member that joins later with a longer name take it over:
-    // "@Reviewer 2 个版本" stays with the Reviewer that was picked even once a
-    // "Reviewer 2" is in the group. Picking another member records that one
-    // (the longest recorded label here wins); deleting the mention drops the
-    // record, so a name typed by hand is then read as typed.
-    const bound = bindings.filter(target => target.label && prose.startsWith(target.label, start) && boundary(target.label.toLowerCase(), prose[start + target.label.length]))
-      .sort((a, b) => b.label.length - a.label.length)[0];
-    if (bound) {
-      if (memberIds.has(bound.id)) ids.add(bound.id);
-      else { const label = bound.label.replace(/\u00a0/g, " "); unresolved.add(label); stale.add(label); }
-      pattern.lastIndex = start + bound.label.length;
       continue;
     }
     // A picker-written label joins its words with no-break spaces and ends at
