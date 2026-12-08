@@ -5,7 +5,7 @@ import { gatewayConversationHistory } from "./conversation-history.js";
 import { CONVERSATION_HISTORY_CAPABILITY, historyAnchorEvidenceSchema } from "../client-protocol/conversation-history.js";
 import { gatewayEngineQuota } from "./engine-quota.js";
 import { quotaEngineSchema } from "../client-protocol/engine-quota.js";
-import { infiniteCanvasInstructions, workbenchInstructions } from "./agent-instructions.js";
+import { infiniteCanvasInstructions, pluginAgentInstructions, workbenchInstructions } from "./agent-instructions.js";
 import { chromeSettings } from "../runtime/chrome-settings.js";
 import { RUN_RECOVERY_CAPABILITY } from "../client-protocol/run.js";
 import { permissionSettings } from "../runtime/permissions-settings.js";
@@ -283,11 +283,15 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       const workbenchGuide = conversationId && channel.currentMessageId() && (workbenchOmitted || frozenWorkbench || /白板|画板|工作台|workbench|whiteboard|内置浏览器/iu.test(input.text)) ? workbenchInstructions(conversationId, channel.currentMessageId()!, frozenWorkbench, workbenchOmitted, instructionOptions) : undefined;
       const canvasAgentGuide = channel.hasCanvasForTurn()
         ? infiniteCanvasInstructions({ connected: true }, conversationId, channel.currentMessageId()) : undefined;
+      const connectedPlugins = channel.connectedPluginsForTurn();
+      const pluginAgentGuide = connectedPlugins.length > 0
+        ? pluginAgentInstructions(connectedPlugins, conversationId, channel.currentMessageId()) : undefined;
       const botContext = discussionTurn ? groupDiscussionInstructions(discussionTurn) : mergeTurnInstructions(
         config.role === "dispatcher" ? dispatcherInstructions(channel.currentMessageId(), dispatcherContext) : undefined,
         workerInstructions,
         workbenchGuide,
         canvasAgentGuide,
+        pluginAgentGuide,
         room?.projectAssignments && roomMembers && messageId
           ? `${GROUP_PROJECT_TASK_RULES}\n${groupProjectAssignInstructions(messageId)}`
           : undefined,

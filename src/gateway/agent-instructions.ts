@@ -1,5 +1,6 @@
 import { workbenchCanvasRemovedGuidance, workbenchDesignGuidance, workbenchPptRouting } from "./design-guidance.js";
 import { workbenchContextSchema, workbenchOpenerOnly } from "../client-protocol/workbench.js";
+import type { PluginAgentTurnSummary } from "../client-protocol/plugin-agent.js";
 import { widgetsEnabled } from "../runtime/widget-policy.js";
 import { widgetGuidance, reportCompatibilityGuidance, widgetFormatPolicy, widgetCompatibilityFence } from "./widget-guidance.js";
 import type { InstanceEngine } from "../state/instance-config.js";
@@ -265,6 +266,18 @@ export function infiniteCanvasInstructions(status?: { connected: boolean; projec
     "Invoke Infinite Canvas tools with `app_canvas_agent({ tool, arguments, projectId? })`. Available tools: canvas_get_state, canvas_get_nodes, canvas_list_models, canvas_apply_ops, canvas_list_references, canvas_insert_media, canvas_view_image, canvas_create_text_nodes, canvas_create_generation_flow, generation_get_status, prompts_search, assets_list, assets_add (plus canvas_list_tools for full schemas).",
     cliFallback,
     "Generation rule: when the user asks to generate images or media on Infinite Canvas, create and run the canvas's generation nodes by default (canvas_create_generation_flow / canvas_apply_ops run_generation); only use your own engine image generation when the user explicitly requests it, and write any external result back to the canvas via canvas_insert_media / assets_add.",
+  ].join(" ");
+}
+
+export function pluginAgentInstructions(connectedPlugins: readonly PluginAgentTurnSummary[], conversationId?: string, messageId?: string): string {
+  const summary = JSON.stringify(connectedPlugins);
+  const cliFallback = conversationId && messageId
+    ? `If app_plugin_agent is unavailable in your engine/session, write {"method":"tools/list"} or {"pluginId":"...","tool":"...","arguments":{}} to a JSON file and run: tarobot workbench plugin-agent ${conversationId} --from /absolute/request.json --context-message ${messageId} --json.`
+    : "If app_plugin_agent is unavailable in your engine/session, use `tarobot workbench plugin-agent <conversationId> --from /absolute/request.json --context-message <messageId> --json`.";
+  return [
+    `Live plugin tabs connected to THIS user turn via TaroBird Host plugin.agent: ${summary}.`,
+    "Use `app_plugin_agent({ action: 'list_tools' | 'call_tool' | 'list_sessions', pluginId?, tabId?, tool?, arguments? })` to inspect live state or hot-apply updates directly inside the user's running plugin tab (no local file path or manual JSON upload needed).",
+    cliFallback,
   ].join(" ");
 }
 

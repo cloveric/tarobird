@@ -139,6 +139,7 @@ function FeaturedArtBanner({ icon }: { icon: PluginIcon }) {
 const CARD_CAPABILITY_PRIORITY: readonly PluginCapability[] = [
   "workbench.canvas",
   "canvas.agent",
+  "plugin.agent",
   "bot.bridge",
   "clipboard.write",
   "files.export",
@@ -170,6 +171,7 @@ function capabilityLabel(cap: PluginCapability): string {
     case "workbench.canvas": return t("工作台画布扩展");
     case "chat.draft": return t("向输入框插入草稿");
     case "canvas.agent": return t("画布 Agent 与当前对话 Bot 桥接");
+    case "plugin.agent": return t("允许当前对话的 Bot 实时读取并操作此插件");
     case "bot.bridge": return t("向选定的对话 Bot 发送任务并接收本轮回复");
   }
 }

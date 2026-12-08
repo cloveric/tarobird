@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { pluginAgentStateSchema, pluginAgentToolsListSchema } from "./plugin-agent.js";
 
 export const PLUGIN_MANIFEST_VERSION = 1 as const;
 export const PLUGIN_HOST_PROTOCOL = "tarobird.plugin.v1" as const;
@@ -23,6 +24,7 @@ export const pluginCapabilitySchema = z.enum([
   ...catalogV1CapabilitySchema.options,
   "runtime.wasm",
   "bot.bridge",
+  "plugin.agent",
 ]);
 export type PluginCapability = z.infer<typeof pluginCapabilitySchema>;
 
@@ -147,6 +149,11 @@ export const pluginHostRequestSchema = z.discriminatedUnion("method", [
   z.object({ protocol: z.literal(PLUGIN_HOST_PROTOCOL), id: z.string().min(1).max(64), method: z.literal("bot.turn.send"), conversationId: z.string().trim().min(1).max(128), botId: z.string().trim().min(1).max(128).optional(), prompt: z.string().trim().min(1).max(64 * 1024), attachments: z.array(botBridgeAttachmentSchema).max(4).optional() }).strict(),
   z.object({ protocol: z.literal(PLUGIN_HOST_PROTOCOL), id: z.string().min(1).max(64), method: z.literal("bot.turn.poll"), turnId: z.string().trim().min(1).max(128) }).strict(),
   z.object({ protocol: z.literal(PLUGIN_HOST_PROTOCOL), id: z.string().min(1).max(64), method: z.literal("bot.turn.cancel"), turnId: z.string().trim().min(1).max(128) }).strict(),
+  z.object({ protocol: z.literal(PLUGIN_HOST_PROTOCOL), id: z.string().min(1).max(64), method: z.literal("plugin.agent.connect"), clientId: z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/), tools: pluginAgentToolsListSchema, state: pluginAgentStateSchema.nullable().optional() }).strict(),
+  z.object({ protocol: z.literal(PLUGIN_HOST_PROTOCOL), id: z.string().min(1).max(64), method: z.literal("plugin.agent.disconnect"), clientId: z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/) }).strict(),
+  z.object({ protocol: z.literal(PLUGIN_HOST_PROTOCOL), id: z.string().min(1).max(64), method: z.literal("plugin.agent.state"), clientId: z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/), state: pluginAgentStateSchema.nullable() }).strict(),
+  z.object({ protocol: z.literal(PLUGIN_HOST_PROTOCOL), id: z.string().min(1).max(64), method: z.literal("plugin.agent.activate"), clientId: z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/) }).strict(),
+  z.object({ protocol: z.literal(PLUGIN_HOST_PROTOCOL), id: z.string().min(1).max(64), method: z.literal("plugin.agent.result"), clientId: z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/), requestId: z.string().min(1).max(128), result: z.unknown().optional(), error: z.object({ code: z.string().max(128), message: z.string().max(512) }).strict().optional() }).strict(),
 ]);
 export type PluginHostRequest = z.infer<typeof pluginHostRequestSchema>;
 
@@ -205,6 +212,12 @@ export function requiredCapabilityForMethod(method: PluginHostRequest["method"])
     case "bot.turn.poll":
     case "bot.turn.cancel":
       return "bot.bridge";
+    case "plugin.agent.connect":
+    case "plugin.agent.disconnect":
+    case "plugin.agent.state":
+    case "plugin.agent.activate":
+    case "plugin.agent.result":
+      return "plugin.agent";
   }
 }
 

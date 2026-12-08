@@ -3,6 +3,7 @@ import { WORKBENCH_CAPABILITY, WORKBENCH_MARKDOWN_CAPABILITY, workbenchReceiptSc
 import { STEERING_WORKBENCH_CAPABILITY } from "../client-protocol/steering.js";
 import { widgetsEnabled } from "../runtime/widget-policy.js";
 import { CANVAS_AGENT_HOST_CAPABILITY } from "../client-protocol/infinite-canvas.js";
+import { PLUGIN_AGENT_HOST_CAPABILITY, pluginAgentTurnSummarySchema, type PluginAgentTurnSummary } from "../client-protocol/plugin-agent.js";
 import { backgroundTaskSchema } from "../client-protocol/background-task.js";
 import { BACKGROUND_TASK_GROUP_CAPABILITY, backgroundTaskGroupSourceSchema } from "../client-protocol/background-task-group.js";
 import { scopedTaskLabelSchema } from "../client-protocol/engine-tasks.js";
@@ -44,7 +45,7 @@ import { raceAbort } from "../runtime/abort-race.js";
 import { APP_USER_STOP_REASON } from "../runtime/turn-cancellation.js";
 import { buildCoreGroupTaskKey, type CoreGroupTaskTurn } from "../core/message-normalizer.js";
 
-const context = new AsyncLocalStorage<{ conversationId: string; messageId?: string; workbench?: WorkbenchContext; workbenchContextOmitted?: WorkbenchContextOmitted; queueSlot?: boolean; canvasConnected?: boolean; ticket?: Conversation["ticket"]; botSource?: Message["botSource"]; ticketNotice?: boolean; groupDiscussion?: GroupDiscussionDispatch; groupSession?: GroupLocalSessionDispatch; groupTaskBinding?: Conversation; admit?: () => void; turnConfigReady?: () => void; turnOutcome?: DeliveryTurnOutcome }>();
+const context = new AsyncLocalStorage<{ conversationId: string; messageId?: string; workbench?: WorkbenchContext; workbenchContextOmitted?: WorkbenchContextOmitted; queueSlot?: boolean; canvasConnected?: boolean; connectedPlugins?: PluginAgentTurnSummary[]; ticket?: Conversation["ticket"]; botSource?: Message["botSource"]; ticketNotice?: boolean; groupDiscussion?: GroupDiscussionDispatch; groupSession?: GroupLocalSessionDispatch; groupTaskBinding?: Conversation; admit?: () => void; turnConfigReady?: () => void; turnOutcome?: DeliveryTurnOutcome }>();
 const MAX_ACTIVE_GROUP_TASK_TURNS = 2;
 const inputSchema = z.object({ widget: z.unknown().optional(), text: z.string().optional(), markdown: z.string().optional(), card: z.unknown().optional(), post: z.unknown().optional(), image: z.unknown().optional(), file: z.unknown().optional(), audio: z.unknown().optional(), video: z.unknown().optional() });
 /** Upload failed before any publish request. Safe to repair with a new call ID. */
@@ -102,7 +103,7 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
   private readonly updates = new Map<string, Promise<void>>();
   private segmentCardSeq = 0;
   private readonly tasks = new Set<Promise<void>>();
-  private receiveMessage!: (message: GatewayDeliveryMessage, conversation: Conversation, agentBus?: AgentBusDispatch, groupDiscussion?: GroupDiscussionDispatch, queueSlot?: boolean, workbench?: WorkbenchContext, workbenchContextOmitted?: WorkbenchContextOmitted, ticketNotice?: boolean, groupSession?: GroupLocalSessionDispatch, canvasConnected?: boolean, groupTaskStopped?: boolean) => Promise<void>;
+  private receiveMessage!: (message: GatewayDeliveryMessage, conversation: Conversation, agentBus?: AgentBusDispatch, groupDiscussion?: GroupDiscussionDispatch, queueSlot?: boolean, workbench?: WorkbenchContext, workbenchContextOmitted?: WorkbenchContextOmitted, ticketNotice?: boolean, groupSession?: GroupLocalSessionDispatch, canvasConnected?: boolean, groupTaskStopped?: boolean, connectedPlugins?: PluginAgentTurnSummary[]) => Promise<void>;
   prepareConversation?: CoreRuntimeChannelLike["prepareConversation"];
   canSteerConversation?: (chatId: string) => Promise<boolean>;
   /** A replayed Agent Bus input can carry a stop issued while it was running. */
@@ -127,7 +128,7 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
     this.receipts = new GatewayReceipts(transport.options.stateDir);
     this.runWriter = new GatewayRunWriter(input => transport.request("run.write", input));
     this.scopedRunWriter = new GatewayRunWriter(input => transport.request("run.scope.write", input));
-    this.receiveMessage = async (deliveryMessage, conversation, agentBus, groupDiscussion, queueSlot = false, workbench, workbenchContextOmitted, ticketNotice, groupSession, canvasConnected, groupTaskStopped) => {
+    this.receiveMessage = async (deliveryMessage, conversation, agentBus, groupDiscussion, queueSlot = false, workbench, workbenchContextOmitted, ticketNotice, groupSession, canvasConnected, groupTaskStopped, connectedPlugins) => {
       const { teamworkTurn, teamworkBackground, teamworkScoped, groupSchedule, ...message } = deliveryMessage;
       if (this.shouldDeferNewInput?.()) return;
       if (this.processing.has(message.id)) { if (agentBus?.stopRequested) this.onAgentBusStopRequested?.(agentBus.runId); return; }
@@ -173,7 +174,7 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
       // ordinary room post, never a task, discussion, delegated or ticket turn.
       const scheduled = groupSchedule && conversation.type === "group" && !conversation.ticket && message.conversationId === conversation.id
         && message.authorType === "user" && !message.botSource && !agentBus && !groupDiscussion && !groupTask && !teamworkTurn ? groupSchedule : undefined;
-      const turnContext = { conversationId: conversation.id, messageId: message.id, workbench: workbenchContextOmitted ? undefined : workbench, workbenchContextOmitted, queueSlot: queueSlot && !groupTask, canvasConnected, ticket: conversation.ticket, botSource: message.botSource, ticketNotice: resolvedTicketNotice, ...(discussion ? { groupDiscussion: discussion } : {}), ...(groupSession ? { groupSession } : {}), groupTaskBinding: undefined as Conversation | undefined, admit: groupTask ? undefined : admit, turnConfigReady, turnOutcome: undefined as DeliveryTurnOutcome | undefined };
+      const turnContext = { conversationId: conversation.id, messageId: message.id, workbench: workbenchContextOmitted ? undefined : workbench, workbenchContextOmitted, queueSlot: queueSlot && !groupTask, canvasConnected, ...(connectedPlugins?.length ? { connectedPlugins } : {}), ticket: conversation.ticket, botSource: message.botSource, ticketNotice: resolvedTicketNotice, ...(discussion ? { groupDiscussion: discussion } : {}), ...(groupSession ? { groupSession } : {}), groupTaskBinding: undefined as Conversation | undefined, admit: groupTask ? undefined : admit, turnConfigReady, turnOutcome: undefined as DeliveryTurnOutcome | undefined };
       const task = withChannelProfile("gateway", () => context.run(turnContext, async () => {
         let releaseGroupTaskSlot: (() => void) | undefined;
         try {
@@ -317,7 +318,7 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
       void task.finally(() => this.tasks.delete(task)).catch(() => undefined);
       return task;
     };
-    transport.onMessage = async (message, conversation, agentBus, groupDiscussion, workbench, workbenchContextOmitted, ticketNotice, groupSession, canvasConnected, groupTaskStopped) => { void this.receiveMessage(message, conversation, agentBus, groupDiscussion, false, workbench, workbenchContextOmitted, ticketNotice, groupSession, canvasConnected, groupTaskStopped).catch(() => transport.reconnectAfterDeliveryFailure()); };
+    transport.onMessage = async (message, conversation, agentBus, groupDiscussion, workbench, workbenchContextOmitted, ticketNotice, groupSession, canvasConnected, groupTaskStopped, connectedPlugins) => { void this.receiveMessage(message, conversation, agentBus, groupDiscussion, false, workbench, workbenchContextOmitted, ticketNotice, groupSession, canvasConnected, groupTaskStopped, connectedPlugins).catch(() => transport.reconnectAfterDeliveryFailure()); };
     transport.onCall = async (method, params, meta) => withChannelProfile("gateway", async () => {
       const p = z.record(z.string(), z.json()).parse(params);
       if (method === "interaction") {
@@ -404,6 +405,40 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
       name,
       arguments: args,
       ...(projectId ? { projectId } : {}),
+    }, signal);
+  }
+  supportsPluginAgent(): boolean { return this.transport.capabilities.includes(PLUGIN_AGENT_HOST_CAPABILITY); }
+  connectedPluginsForTurn(): PluginAgentTurnSummary[] {
+    const turn = context.getStore();
+    if (!this.supportsPluginAgent() || !turn?.connectedPlugins?.length || !turn.messageId || turn.botSource || turn.groupDiscussion
+      || turn.workbenchContextOmitted || this.processingAgentBus.has(turn.messageId)) return [];
+    return turn.connectedPlugins;
+  }
+  async pluginAgentSessions(signal?: AbortSignal): Promise<unknown> {
+    const turn = context.getStore();
+    if (!turn?.conversationId || !turn.messageId || turn.botSource || turn.groupDiscussion || turn.workbenchContextOmitted || this.processingAgentBus.has(turn.messageId)) throw new Error("plugin_agent_user_turn_required");
+    return this.transport.requestLive("plugin.agent.sessions", { conversationId: turn.conversationId, contextMessageId: turn.messageId }, signal);
+  }
+  async pluginAgentTools(filter?: { pluginId?: string; tabId?: string }, signal?: AbortSignal): Promise<unknown> {
+    const turn = context.getStore();
+    if (!turn?.conversationId || !turn.messageId || turn.botSource || turn.groupDiscussion || turn.workbenchContextOmitted || this.processingAgentBus.has(turn.messageId)) throw new Error("plugin_agent_user_turn_required");
+    return this.transport.requestLive("plugin.agent.tools", {
+      conversationId: turn.conversationId,
+      contextMessageId: turn.messageId,
+      ...(filter?.pluginId ? { pluginId: filter.pluginId } : {}),
+      ...(filter?.tabId ? { tabId: filter.tabId } : {}),
+    }, signal);
+  }
+  async pluginAgentCall(input: { tool: string; arguments: Record<string, unknown>; pluginId?: string; tabId?: string }, signal?: AbortSignal): Promise<unknown> {
+    const turn = context.getStore();
+    if (!turn?.conversationId || !turn.messageId || turn.botSource || turn.groupDiscussion || turn.workbenchContextOmitted || this.processingAgentBus.has(turn.messageId)) throw new Error("plugin_agent_user_turn_required");
+    return this.transport.requestLive("plugin.agent.call", {
+      conversationId: turn.conversationId,
+      contextMessageId: turn.messageId,
+      tool: input.tool,
+      arguments: input.arguments,
+      ...(input.pluginId ? { pluginId: input.pluginId } : {}),
+      ...(input.tabId ? { tabId: input.tabId } : {}),
     }, signal);
   }
   async workbenchImage(image: { bytes: Buffer; mime: string; name: string }, signal?: AbortSignal): Promise<string> {
@@ -554,12 +589,12 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
     const designOpen = this.transport.capabilities.includes(WORKBENCH_DESIGN_OPEN_CAPABILITY), lease = { conversationId: conversation.id, messageId: message.id };
     const begin = async () => {
       if (!designOpen) return undefined;
-      try { return z.object({ workbench: workbenchContextSchema.optional(), workbenchContextOmitted: workbenchContextOmittedSchema.optional(), canvasConnected: z.literal(true).optional() }).parse(await this.transport.requestLive("workbench.turn.begin", lease, AbortSignal.timeout(5_000))); }
+      try { return z.object({ workbench: workbenchContextSchema.optional(), workbenchContextOmitted: workbenchContextOmittedSchema.optional(), canvasConnected: z.literal(true).optional(), connectedPlugins: z.array(pluginAgentTurnSummarySchema).max(8).optional() }).parse(await this.transport.requestLive("workbench.turn.begin", lease, AbortSignal.timeout(5_000))); }
       catch { return undefined; }
     };
     // Also after an uncertain begin; before the turn releases its slot.
     const end = async () => { if (designOpen) await this.transport.requestLive("workbench.turn.end", lease, AbortSignal.timeout(2_000)).catch(() => undefined); };
-    const task = begin().then(turn => withChannelProfile("gateway", () => context.run({ conversationId: conversation.id, messageId: message.id, admit, canvasConnected: turn?.canvasConnected, ...(turn?.workbenchContextOmitted ? { workbenchContextOmitted: turn.workbenchContextOmitted } : turn?.workbench ? { workbench: turn.workbench } : {}) }, async () => {
+    const task = begin().then(turn => withChannelProfile("gateway", () => context.run({ conversationId: conversation.id, messageId: message.id, admit, canvasConnected: turn?.canvasConnected, ...(turn?.connectedPlugins?.length ? { connectedPlugins: turn.connectedPlugins } : {}), ...(turn?.workbenchContextOmitted ? { workbenchContextOmitted: turn.workbenchContextOmitted } : turn?.workbench ? { workbench: turn.workbench } : {}) }, async () => {
       try {
         await previous;
         await this.receipts.run(`native-turn:${message.id}`, async () => {
@@ -578,7 +613,7 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
     let task: Promise<void> | undefined;
     const next = await this.transport.takeQueued(conversationId, (payload) => {
       if (payload.conversation.id !== conversationId || payload.message.conversationId !== conversationId) return;
-      task = this.receiveMessage(payload.message, payload.conversation, undefined, undefined, true, payload.workbench, payload.workbenchContextOmitted, payload.ticketNotice, payload.groupSession, payload.canvasConnected);
+      task = this.receiveMessage(payload.message, payload.conversation, undefined, undefined, true, payload.workbench, payload.workbenchContextOmitted, payload.ticketNotice, payload.groupSession, payload.canvasConnected, undefined, payload.connectedPlugins);
     });
     if (!next) return false;
     // An in-flight queue.take response that lands after restart/drain paused
