@@ -1,4 +1,5 @@
 import { Capacitor } from "@capacitor/core";
+import type { BotBridgeAdapter, BotBridgeSendResult } from "./plugin-bot-bridge.js";
 import type { PluginSensitiveAction } from "./plugin-sensitive-action.js";
 import {
   PLUGIN_HOST_PROTOCOL,
@@ -169,6 +170,7 @@ export async function handlePluginHostMessage(
     exportWorkspace?: (filename: string, content: string | Uint8Array, mime?: string) => Promise<boolean>;
     requestDomain?: (domain: string, reason?: string) => Promise<{ granted: boolean; domain?: string; grantedDomains?: string[] }>;
     canvasAgent?: CanvasAgentBridgeAdapter;
+    botBridge?: BotBridgeAdapter;
   },
 ): Promise<PluginHostResponse | null> {
   const parsed = pluginHostRequestSchema.safeParse(raw);
@@ -437,6 +439,69 @@ export async function handlePluginHostMessage(
         };
       } catch (error) {
         return { protocol: PLUGIN_HOST_PROTOCOL, id: req.id, ok: false, error: errorCode(error, "canvas_agent_result_failed") };
+      }
+    case "bot.targets.list":
+      if (!context.botBridge) return { protocol: PLUGIN_HOST_PROTOCOL, id: req.id, ok: false, error: "bot_bridge_unavailable" };
+      try {
+        return { protocol: PLUGIN_HOST_PROTOCOL, id: req.id, ok: true, result: await context.botBridge.listTargets() };
+      } catch (error) {
+        return { protocol: PLUGIN_HOST_PROTOCOL, id: req.id, ok: false, error: errorCode(error, "bot_targets_failed") };
+      }
+    case "bot.turn.send": {
+      if (!context.botBridge) return { protocol: PLUGIN_HOST_PROTOCOL, id: req.id, ok: false, error: "bot_bridge_unavailable" };
+      try {
+        const target = await context.botBridge.describeTarget(req.conversationId, req.botId);
+        if (!target) {
+          return { protocol: PLUGIN_HOST_PROTOCOL, id: req.id, ok: false, error: "bot_target_unavailable" };
+        }
+        let sent: BotBridgeSendResult | undefined;
+        const allowed = await context.runSensitiveAction?.(
+          {
+            id: req.id,
+            kind: "bot-turn",
+            conversationTitle: target.conversationTitle,
+            botNames: target.botNames,
+            promptPreview: req.prompt,
+            attachments: (req.attachments ?? []).map((att) => ({
+              filename: att.filename,
+              sizeBytes: att.content.byteLength,
+            })),
+          },
+          async () => {
+            sent = await context.botBridge!.sendTurn({
+              conversationId: target.conversationId,
+              ...(target.targetBotId ? { botId: target.targetBotId } : {}),
+              prompt: req.prompt,
+              ...(req.attachments ? { attachments: req.attachments } : {}),
+            });
+            return true;
+          },
+        );
+        if (!allowed || !sent) {
+          return { protocol: PLUGIN_HOST_PROTOCOL, id: req.id, ok: false, error: "user_consent_required" };
+        }
+        return { protocol: PLUGIN_HOST_PROTOCOL, id: req.id, ok: true, result: sent };
+      } catch (error) {
+        return { protocol: PLUGIN_HOST_PROTOCOL, id: req.id, ok: false, error: errorCode(error, "bot_turn_send_failed") };
+      }
+    }
+    case "bot.turn.poll":
+      if (!context.botBridge) return { protocol: PLUGIN_HOST_PROTOCOL, id: req.id, ok: false, error: "bot_bridge_unavailable" };
+      try {
+        const snapshot = await context.botBridge.pollTurn(req.turnId);
+        if (!snapshot) {
+          return { protocol: PLUGIN_HOST_PROTOCOL, id: req.id, ok: false, error: "bot_turn_not_found" };
+        }
+        return { protocol: PLUGIN_HOST_PROTOCOL, id: req.id, ok: true, result: snapshot };
+      } catch (error) {
+        return { protocol: PLUGIN_HOST_PROTOCOL, id: req.id, ok: false, error: errorCode(error, "bot_turn_poll_failed") };
+      }
+    case "bot.turn.cancel":
+      if (!context.botBridge) return { protocol: PLUGIN_HOST_PROTOCOL, id: req.id, ok: true, result: false };
+      try {
+        return { protocol: PLUGIN_HOST_PROTOCOL, id: req.id, ok: true, result: await context.botBridge.cancelTurn(req.turnId) };
+      } catch (error) {
+        return { protocol: PLUGIN_HOST_PROTOCOL, id: req.id, ok: false, error: errorCode(error, "bot_turn_cancel_failed") };
       }
   }
 }
