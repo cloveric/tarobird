@@ -259,6 +259,283 @@ test.describe("Team work visual multi-session workflow canvas", () => {
     expect(widthAfter).toBeGreaterThan(widthBefore);
   });
 
+  test("assistant preserves Turn 1 named conversations and non-empty canvas additions across clarifying turns", async ({ page }) => {
+    await page.addInitScript(() => {
+      const inputs: Array<{ text: string; conversationId: string }> = [];
+      Object.assign(window, { assistantInputsMulti: inputs });
+      window.addEventListener("teamwork-assistant-input", e => inputs.push((e as CustomEvent).detail));
+    });
+    await page.setViewportSize({ width: 1320, height: 820 });
+    await page.goto(baseUrl + "?blank=1&assistant=1");
+    const panel = page.getByRole("region", { name: "工作流编辑助手" });
+    await panel.getByRole("button", { name: "交给", exact: true }).click();
+    await page.getByRole("listbox", { name: "交给", exact: true }).getByRole("option").filter({ hasText: "Codex 架构师" }).first().click();
+
+    const inputs = () => page.evaluate(() => (window as unknown as { assistantInputsMulti: Array<{ text: string; conversationId: string }> }).assistantInputsMulti);
+    const parseRoster = (text: string) =>
+      JSON.parse(text.split("Available matching participants: ")[1]!.split("\n")[0]!) as Array<{ ref: string; bot: string; chat?: string }>;
+    const reply = (text: string) => page.evaluate(body => window.dispatchEvent(new CustomEvent("teamwork-assistant-answer", {
+      detail: { text: body, authorId: "bot_codex" },
+    })), text);
+
+    const requestBox = panel.getByRole("textbox");
+    const send = panel.getByRole("button", { name: "交给 Bot 修改" });
+
+    // Blank canvas Turn 1: name two specific existing conversations.
+    await requestBox.fill("请把「架构方案评审」和「Windows 编译测试」连成审查回路。");
+    await send.click();
+    await expect.poll(async () => (await inputs()).length).toBe(1);
+    const roster1 = parseRoster((await inputs())[0]!.text);
+    expect(roster1.map(item => [item.ref, item.chat])).toEqual([
+      ["p1", "架构方案评审"],
+      ["p2", "Windows 编译测试"],
+    ]);
+
+    await reply("审查回路最多允许几轮打回？");
+    await expect(panel.locator(".teamwork-assistant-msg.is-bot")).toContainText("审查回路最多允许几轮打回？");
+
+    // Turn 2: concise clarifying reply without repeating conversation names.
+    await requestBox.fill("最多 2 轮，直接生成。");
+    await send.click();
+    await expect.poll(async () => (await inputs()).length).toBe(2);
+    const roster2 = parseRoster((await inputs())[1]!.text);
+    expect(roster2.map(item => [item.ref, item.chat])).toEqual([
+      ["p1", "架构方案评审"],
+      ["p2", "Windows 编译测试"],
+    ]);
+
+    // Fenced JSON with leading blank line and indentation must still apply cleanly as a patch.
+    await reply("```json\n\n  " + JSON.stringify({
+      name: "跨主机评审回路",
+      nodes: [
+        { id: "arch", participant: "p1", role: "提出方案" },
+        { id: "build", participant: "p2", role: "编译审阅" },
+      ],
+      edges: [{ id: "loop", fromNodeId: "arch", toNodeId: "build", relation: "review_loop", maxRounds: 2 }],
+    }) + "\n```");
+    await expect(page.locator(".teamwork-node")).toHaveCount(2);
+    await expect(page.locator(".teamwork-node").nth(0)).toContainText("架构方案评审");
+    await expect(page.locator(".teamwork-node").nth(0)).toContainText("已有会话");
+    await expect(page.locator(".teamwork-node").nth(1)).toContainText("Windows 编译测试");
+    await expect(page.locator(".teamwork-node").nth(1)).toContainText("已有会话");
+
+    // Non-empty canvas Turn 3: add another conversation, then answer a follow-up question on Turn 4.
+    await requestBox.fill("在后面再接上「性能指标回归」做分析。");
+    await send.click();
+    await expect.poll(async () => (await inputs()).length).toBe(3);
+    const roster3 = parseRoster((await inputs())[2]!.text);
+    const perfRef = roster3.find(item => item.chat === "性能指标回归")?.ref;
+    expect(perfRef).toBe("p3");
+
+    await reply("性能指标回归节点接收完整回复还是精简摘要？");
+    await expect(panel.locator(".teamwork-assistant-msg.is-bot").last()).toContainText("精简摘要");
+
+    await requestBox.fill("传精简摘要就行。");
+    await send.click();
+    await expect.poll(async () => (await inputs()).length).toBe(4);
+    const roster4 = parseRoster((await inputs())[3]!.text);
+    expect(roster4.find(item => item.ref === perfRef)?.chat).toBe("性能指标回归");
+
+    await reply(JSON.stringify({
+      nodes: [{ id: "perf", participant: perfRef, role: "性能回归分析" }],
+      edges: [{ id: "e_perf", fromNodeId: "build", toNodeId: "perf", payloadMode: "summary" }],
+    }));
+    await expect(page.locator(".teamwork-node")).toHaveCount(3);
+    await expect(page.locator(".teamwork-node").filter({ hasText: "性能指标回归" })).toHaveCount(1);
+    await expect(panel.locator(".teamwork-assistant-msg.is-error")).toHaveCount(0);
+  });
+
+  test("清空重开 allocates a new editor conversation, editor switching resets thread state, and archived editor chats reallocate", async ({ page }) => {
+    await page.addInitScript(() => {
+      const inputs: Array<{ text: string; conversationId: string }> = [];
+      Object.assign(window, { assistantInputsReset: inputs });
+      window.addEventListener("teamwork-assistant-input", e => inputs.push((e as CustomEvent).detail));
+    });
+    await page.setViewportSize({ width: 1320, height: 820 });
+    await page.goto(baseUrl + "?blank=1&assistant=1&nodeChats=normal");
+    const panel = page.getByRole("region", { name: "工作流编辑助手" });
+    const pickerBtn = panel.getByRole("button", { name: "交给", exact: true });
+    const pickBot = async (name: string) => {
+      await pickerBtn.click();
+      await page.getByRole("listbox", { name: "交给", exact: true }).getByRole("option").filter({ hasText: name }).first().click();
+    };
+    const inputs = () => page.evaluate(() => (window as unknown as { assistantInputsReset: Array<{ text: string; conversationId: string }> }).assistantInputsReset);
+    const reply = (text: string, authorId = "bot_codex") => page.evaluate(detail => window.dispatchEvent(new CustomEvent("teamwork-assistant-answer", { detail })), { text, authorId });
+
+    await pickBot("Codex 架构师");
+    const requestBox = panel.getByRole("textbox");
+    const send = panel.getByRole("button", { name: "交给 Bot 修改" });
+
+    await requestBox.fill("先帮我梳理一个两步流程");
+    await send.click();
+    await expect.poll(async () => (await inputs()).length).toBe(1);
+    const conv1 = (await inputs())[0]!.conversationId;
+    await reply("第一步用哪位成员？");
+    await expect(panel.locator(".teamwork-assistant-msg")).toHaveCount(2);
+
+    // Clicking 清空重开 must rotate the editor thread scope and allocate a strictly new conversationId.
+    await panel.getByRole("button", { name: "清空重开" }).click();
+    await expect(panel.locator(".teamwork-assistant-msg")).toHaveCount(0);
+    await expect(panel.getByText("连续对话保留上下文")).toHaveCount(0);
+
+    await requestBox.fill("重新开始一个三步流程");
+    await send.click();
+    await expect.poll(async () => (await inputs()).length).toBe(2);
+    const conv2 = (await inputs())[1]!.conversationId;
+    expect(conv2).not.toBe(conv1);
+    await reply("三步流程是否包含审查回路？");
+    await expect(panel.locator(".teamwork-assistant-msg")).toHaveCount(2);
+    await expect(panel.getByText("连续对话保留上下文")).toBeVisible();
+
+    // Re-selecting the same editor is a no-op and preserves the active thread.
+    await pickBot("Codex 架构师");
+    await expect(panel.locator(".teamwork-assistant-msg")).toHaveCount(2);
+
+    // Switching to another editor clears the old transcript and context badge, and switching back allocates a fresh chat.
+    await pickBot("Kimi 总结员");
+    await expect(panel.locator(".teamwork-assistant-msg")).toHaveCount(0);
+    await expect(panel.getByText("连续对话保留上下文")).toHaveCount(0);
+
+    await pickBot("Codex 架构师");
+    await requestBox.fill("切回后开始全新会话");
+    await send.click();
+    await expect.poll(async () => (await inputs()).length).toBe(3);
+    const conv3 = (await inputs())[2]!.conversationId;
+    expect(conv3).not.toBe(conv2);
+    expect(conv3).not.toBe(conv1);
+    await reply("收到，继续说明。");
+    await expect(panel.locator(".teamwork-assistant-msg")).toHaveCount(2);
+
+    // Archiving the cached allocated conversation between turns invalidates the cache and allocates a fresh chat.
+    await page.evaluate(id => window.dispatchEvent(new CustomEvent("teamwork-archive-node-chat", { detail: id })), conv3);
+    await requestBox.fill("继续上一步");
+    await send.click();
+    await expect.poll(async () => (await inputs()).length).toBe(4);
+    const conv4 = (await inputs())[3]!.conversationId;
+    expect(conv4).not.toBe(conv3);
+    await reply("已在新会话中继续。");
+    await expect(panel.locator(".teamwork-assistant-msg.is-error")).toHaveCount(0);
+  });
+
+  test("open chat panel stays above the command bar and never clips the submit button on tight desktop and mobile viewports", async ({ page }) => {
+    const assertSendReachable = async (checkCommandBar: boolean) => {
+      await expect.poll(async () => page.evaluate(checkBar => {
+        const send = document.querySelector(".teamwork-assistant-send");
+        const stage = document.querySelector(".teamwork-stage-wrap");
+        const bar = document.querySelector(".teamwork-command-bar");
+        if (!send || !stage) return { ok: false, reason: "missing-elements" };
+        const sendRect = send.getBoundingClientRect();
+        const stageRect = stage.getBoundingClientRect();
+        const barRect = bar?.getBoundingClientRect();
+        const inStage = sendRect.width > 0 && sendRect.height > 0
+          && sendRect.top >= stageRect.top - 0.5
+          && sendRect.bottom <= stageRect.bottom + 0.5;
+        const aboveBar = !checkBar || !barRect || sendRect.bottom <= barRect.top + 0.5;
+        const hit = document.elementFromPoint(sendRect.left + sendRect.width / 2, sendRect.top + sendRect.height / 2);
+        const hitIsSend = Boolean(hit?.closest(".teamwork-assistant-send"));
+        return {
+          ok: inStage && aboveBar && hitIsSend,
+          inStage,
+          aboveBar,
+          hitIsSend,
+          hitClass: hit?.className ?? hit?.tagName ?? null,
+          sendBottom: Math.round(sendRect.bottom),
+          barTop: barRect ? Math.round(barRect.top) : null,
+          stageBottom: Math.round(stageRect.bottom),
+        };
+      }, checkCommandBar)).toMatchObject({ ok: true, inStage: true, aboveBar: true, hitIsSend: true });
+    };
+
+    const longDraft = Array.from({ length: 12 }, (_, idx) => `Paragraph ${idx + 1}: describe workflow constraints, handoff format, and review loop bounds.`).join("\n");
+
+    await page.addInitScript(() => {
+      let count = 0;
+      Object.assign(window, { assistantLayoutTurns: () => count });
+      window.addEventListener("teamwork-assistant-input", () => { count += 1; });
+    });
+
+    // 1. Narrow desktop 900x720 in English where command bar controls wrap taller.
+    await page.setViewportSize({ width: 900, height: 720 });
+    await page.goto(baseUrl + "?blank=1&assistant=1&lang=en");
+    const panelEn = page.locator(".teamwork-assistant");
+    await panelEn.locator(".teamwork-picker-trigger").click();
+    await page.locator(".teamwork-picker-row").first().click();
+    await panelEn.locator("textarea").fill("Build a review flow");
+    await panelEn.locator(".teamwork-assistant-send").click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { assistantLayoutTurns: () => number }).assistantLayoutTurns())).toBe(1);
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("teamwork-assistant-answer", {
+      detail: { text: "How many review rounds should we allow?", authorId: "bot_codex" },
+    })));
+    await expect(panelEn.locator(".teamwork-assistant-msg.is-bot")).toBeVisible();
+    await panelEn.locator("textarea").fill(longDraft);
+    await assertSendReachable(true);
+
+    // 2. Desktop 1280x720 with a 5-line run goal expanding the bottom command bar.
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.locator(".teamwork-goal-input").fill("Line 1\nLine 2\nLine 3\nLine 4\nLine 5");
+    await assertSendReachable(true);
+
+    // 3. Desktop 1280x680 with a 1-line goal and multi-paragraph draft + history.
+    await page.setViewportSize({ width: 1280, height: 680 });
+    await page.locator(".teamwork-goal-input").fill("One line goal");
+    await assertSendReachable(true);
+
+    // 4. Mobile 390x480 (virtual keyboard open, palette collapsed) with safe-bottom inset.
+    await page.setViewportSize({ width: 390, height: 480 });
+    await page.locator(".teamwork-topbar-left button").nth(1).click();
+    await page.evaluate(() => document.documentElement.style.setProperty("--app-safe-bottom", "20px"));
+    await assertSendReachable(false);
+  });
+
+  test("assistant panel isolates Backspace/Delete from canvas selection and recovers cleanly from pointer-capture errors", async ({ page }) => {
+    await page.addInitScript(() => {
+      let count = 0;
+      Object.assign(window, { assistantFocusTurns: () => count });
+      window.addEventListener("teamwork-assistant-input", () => { count += 1; });
+    });
+    await page.setViewportSize({ width: 1320, height: 820 });
+    await page.goto(baseUrl + "?liveRun=1&assistant=1");
+    await expect(page.locator(".teamwork-node")).toHaveCount(2);
+
+    const panel = page.getByRole("region", { name: "工作流编辑助手" });
+    await panel.locator(".teamwork-assistant-launcher").click();
+    await panel.getByRole("button", { name: "交给", exact: true }).click();
+    await page.getByRole("listbox", { name: "交给", exact: true }).getByRole("option").filter({ hasText: "Codex 架构师" }).first().click();
+    await panel.getByRole("textbox").fill("先确认现有节点");
+    await panel.getByRole("button", { name: "交给 Bot 修改" }).click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { assistantFocusTurns: () => number }).assistantFocusTurns())).toBe(1);
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("teamwork-assistant-answer", {
+      detail: { text: "已看到 2 个节点，请问需要怎么调整？", authorId: "bot_codex" },
+    })));
+    await expect(panel.locator(".teamwork-assistant-msg.is-bot")).toBeVisible();
+
+    // Select a visible canvas node (right side, unobstructed by the left-docked panel),
+    // then focus the resize separator and press Backspace/Delete/Space.
+    const targetNode = page.locator(".teamwork-node").last();
+    await targetNode.click();
+    await expect(targetNode).toHaveClass(/is-selected/);
+
+    const resizeHandle = panel.getByRole("separator", { name: "调整编辑助手面板宽度" });
+    await resizeHandle.focus();
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("Delete");
+    await page.keyboard.press("Space");
+    await expect(page.locator(".teamwork-node")).toHaveCount(2);
+    await expect(page.locator(".teamwork-stage-wrap")).not.toHaveClass(/is-panning/);
+
+    // Clicking inside the chat transcript and pressing Backspace/Delete must also leave canvas nodes intact.
+    await panel.locator(".teamwork-assistant-msg.is-bot .teamwork-assistant-msg-bubble").click();
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("Delete");
+    await expect(page.locator(".teamwork-node")).toHaveCount(2);
+
+    // An inactive pointerId causing setPointerCapture to throw NotFoundError must never stick is-resizing.
+    await resizeHandle.evaluate(el => {
+      el.dispatchEvent(new PointerEvent("pointerdown", { button: 0, isPrimary: true, pointerId: 999, bubbles: true }));
+    });
+    await expect(panel).not.toHaveClass(/is-resizing/);
+  });
+
   test("grant reads ignore drag and equivalent host rerenders, but react to authorization inputs and poll", async ({ page }) => {
     await page.clock.install();
     await page.addInitScript(() => {

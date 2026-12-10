@@ -91,22 +91,36 @@ export async function bindRepeatedParticipants(base: TeamworkWorkflowConfig, con
 }
 
 export type AssistantSessionOutcome =
-  | { kind: "patch"; config: TeamworkWorkflowConfig; summary: AssistantPatchSummary; conversationId: string }
-  | { kind: "message"; text: string; conversationId: string };
+  | { kind: "patch"; config: TeamworkWorkflowConfig; summary: AssistantPatchSummary; conversationId: string; participants: Map<string, AssistantTarget> }
+  | { kind: "message"; text: string; conversationId: string; participants: Map<string, AssistantTarget> };
 
 export async function askTeamworkAssistant(input: {
   hosts: () => readonly AdhdHost[]; editor: AssistantTarget; scope: string; config: TeamworkWorkflowConfig;
-  request: string; conversationId?: string; signal: AbortSignal;
+  request: string; conversationId?: string;
+  priorParticipants?: ReadonlyMap<string, AssistantTarget>;
+  priorRequests?: readonly string[];
+  onDispatched?: (info: { conversationId: string; participants: Map<string, AssistantTarget> }) => void;
+  signal: AbortSignal;
 }): Promise<AssistantSessionOutcome> {
   const { editor, signal, config } = input;
-  const directory = assistantTargets(input.hosts());
+  const hosts = input.hosts();
+  const directory = assistantTargets(hosts);
   if (!directory.some(p => p.key === editor.key)) throw new Error(t("所选助手已不可用，请重新选择。"));
-  const { text, participants } = buildAssistantRequest(config, directory, input.request);
-  const conversationId = input.conversationId ?? editor.conversationId ?? (await draftChat(input.hosts(), editor, input.scope, t("Teamwork 编辑助手"), "editor", signal)).id;
+  const { text, participants } = buildAssistantRequest(config, directory, input.request, {
+    priorParticipants: input.priorParticipants,
+    priorRequests: input.priorRequests,
+  });
+  const editorHost = hosts.find(h => h.host.publicKey === editor.hostPublicKey);
+  const cachedChat = input.conversationId
+    ? editorHost?.directory?.conversations.find(chat => chat.id === input.conversationId)
+    : undefined;
+  const reusableConversationId = input.conversationId && !cachedChat?.archived ? input.conversationId : undefined;
+  const conversationId = reusableConversationId ?? editor.conversationId ?? (await draftChat(input.hosts(), editor, input.scope, t("Teamwork 编辑助手"), "editor", signal)).id;
   const conn = connectionFor(input.hosts(), editor.hostPublicKey);
   const clientMsgId = "twedit_" + crypto.randomUUID();
   signal.throwIfAborted();
   await conn.send({ v: 1, type: "message.send", clientMsgId, conversationId, text, mentions: [editor.botId], attachments: [] });
+  input.onDispatched?.({ conversationId, participants });
   signal.throwIfAborted();
   const inactivity = new TeamworkReplyInactivity();
   const reply = await new Promise<string>((resolve, reject) => {
@@ -141,5 +155,5 @@ export async function askTeamworkAssistant(input: {
   });
   signal.throwIfAborted();
   const outcome = parseAssistantReply(config, participants, reply);
-  return { ...outcome, conversationId };
+  return { ...outcome, conversationId, participants };
 }

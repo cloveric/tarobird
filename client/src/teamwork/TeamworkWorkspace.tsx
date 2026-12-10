@@ -127,7 +127,7 @@ import {
 } from "./storage.js";
 import { TeamworkAssistantPanel, type TeamworkAssistantMessage } from "./TeamworkAssistantPanel.js";
 import { askTeamworkAssistant, assistantTargets, bindRepeatedParticipants } from "./assistant-session.js";
-import type { AssistantPatchSummary } from "./assistant-plan.js";
+import type { AssistantPatchSummary, AssistantTarget } from "./assistant-plan.js";
 import "./teamwork.css";
 
 const NO_PERMISSION_CHECKS: TeamworkCrossHostPermissionCheck[] = [];
@@ -310,15 +310,24 @@ export function TeamworkWorkspace({
   const workflowEpochRef = useRef(0);
   const assistantRequest = useRef<AbortController | undefined>(undefined);
   const [assistantScope, setAssistantScope] = useState(() => makeId("editor"));
+  const assistantThreadScopeRef = useRef(makeId("editor-thread"));
   const [assistantKey, setAssistantKey] = useState("");
+  const assistantKeyRef = useRef("");
+  assistantKeyRef.current = assistantKey;
   const [assistantBusy, setAssistantBusy] = useState(false);
   const [assistantError, setAssistantError] = useState("");
   const [assistantStatus, setAssistantStatus] = useState("");
   const [assistantMessages, setAssistantMessages] = useState<TeamworkAssistantMessage[]>([]);
   const assistantConversationRef = useRef<string | undefined>(undefined);
+  const assistantParticipantsRef = useRef<Map<string, AssistantTarget>>(new Map());
+  const assistantRequestsRef = useRef<string[]>([]);
   const [assistantCollapsed, setAssistantCollapsed] = useState(!startBlank);
   const clearAssistantThread = useCallback(() => {
+    if (assistantRequest.current) return;
+    assistantThreadScopeRef.current = makeId("editor-thread");
     assistantConversationRef.current = undefined;
+    assistantParticipantsRef.current = new Map();
+    assistantRequestsRef.current = [];
     setAssistantMessages([]);
     setAssistantError("");
     setAssistantStatus("");
@@ -326,7 +335,11 @@ export function TeamworkWorkspace({
   const resetAssistant = useCallback(() => {
     assistantRequest.current?.abort();
     assistantRequest.current = undefined;
+    assistantThreadScopeRef.current = makeId("editor-thread");
     assistantConversationRef.current = undefined;
+    assistantParticipantsRef.current = new Map();
+    assistantRequestsRef.current = [];
+    assistantKeyRef.current = "";
     setAssistantScope(makeId("editor"));
     setAssistantKey("");
     setAssistantBusy(false);
@@ -335,11 +348,11 @@ export function TeamworkWorkspace({
     setAssistantMessages([]);
   }, []);
   const selectAssistantEditor = useCallback((nextKey: string) => {
-    setAssistantKey(prev => {
-      if (prev !== nextKey) assistantConversationRef.current = undefined;
-      return nextKey;
-    });
-  }, []);
+    if (nextKey === assistantKeyRef.current || assistantRequest.current) return;
+    assistantKeyRef.current = nextKey;
+    setAssistantKey(nextKey);
+    clearAssistantThread();
+  }, [clearAssistantThread]);
   const startingRunRef = useRef<symbol | undefined>(undefined);
   const lastUndoCoalesceRef = useRef<{ key: string; at: number } | undefined>(undefined);
 
@@ -815,7 +828,7 @@ export function TeamworkWorkspace({
       setKeyboardConnectFrom(undefined);
       return;
     }
-    if ((event.target as Element).closest("input, textarea, select, [contenteditable], button, [role='button'], [role='tab'], a[href]")) return;
+    if ((event.target as Element).closest("input, textarea, select, [contenteditable], button, [role='button'], [role='tab'], [role='separator'], a[href], .teamwork-assistant")) return;
     if (event.key === " " && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault();
       setSpacePressed(true);
@@ -1512,8 +1525,9 @@ export function TeamworkWorkspace({
     const controller = new AbortController();
     assistantRequest.current = controller;
     const epoch = workflowEpochRef.current;
+    const threadScope = assistantThreadScopeRef.current;
     const base = configRef.current;
-    const live = () => !controller.signal.aborted && epoch === workflowEpochRef.current;
+    const live = () => !controller.signal.aborted && epoch === workflowEpochRef.current && threadScope === assistantThreadScopeRef.current;
     const guard = () => {
       if (!live() || configRef.current !== base || savingRef.current || runningRef.current || startingRunRef.current) {
         throw new Error(t("画布已发生变化，请根据最新画布重新提交要求。"));
@@ -1527,16 +1541,25 @@ export function TeamworkWorkspace({
     try {
       const input = {
         hosts: () => hostsRef.current,
-        scope: assistantScope,
+        scope: threadScope,
         editor,
         request: trimmed,
         config: base,
         conversationId: assistantConversationRef.current,
+        priorParticipants: assistantParticipantsRef.current,
+        priorRequests: assistantRequestsRef.current,
+        onDispatched: ({ conversationId, participants }: { conversationId: string; participants: Map<string, AssistantTarget> }) => {
+          if (!live()) return;
+          assistantConversationRef.current = conversationId;
+          for (const [ref, target] of participants) assistantParticipantsRef.current.set(ref, target);
+          assistantRequestsRef.current = [...assistantRequestsRef.current, trimmed];
+        },
         signal: controller.signal,
       };
       const outcome = await askTeamworkAssistant(input);
       if (!live()) return false;
       assistantConversationRef.current = outcome.conversationId;
+      for (const [ref, target] of outcome.participants) assistantParticipantsRef.current.set(ref, target);
       if (outcome.kind === "message") {
         setAssistantMessages(prev => [...prev, {
           id: makeId("amsg"),
@@ -1551,7 +1574,7 @@ export function TeamworkWorkspace({
         return true;
       }
       guard();
-      await bindRepeatedParticipants(base, outcome.config, input.hosts, input.scope, guard, input.signal);
+      await bindRepeatedParticipants(base, outcome.config, input.hosts, assistantScope, guard, input.signal);
       guard();
       const saved = await handleSave({ proposal: outcome.config, saveGoal: false });
       if (!live() || !saved) return false;

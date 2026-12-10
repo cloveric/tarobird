@@ -63,4 +63,88 @@ describe("Teamwork assistant edits", () => {
     expect(() => parseAssistantReply(blank, request.participants, "{not valid json")).toThrow();
     expect(() => parseAssistantReply(blank, request.participants, "   ")).toThrow();
   });
+  it("preserves Turn 1 named conversations on blank-canvas clarifying replies without rebinding refs", () => {
+    const richDirectory = [
+      target("codex", "Codex"),
+      target("kimi", "Kimi"),
+      target("arch", "Codex", "架构方案评审"),
+      target("build", "Claude", "Windows 编译测试"),
+    ];
+    const turn1 = buildAssistantRequest(blank, richDirectory, "把「架构方案评审」和「Windows 编译测试」连成审查回路");
+    expect([...turn1.participants.entries()].map(([ref, p]) => [ref, p.conversationTitle ?? p.botName])).toEqual([
+      ["p1", "架构方案评审"],
+      ["p2", "Windows 编译测试"],
+    ]);
+
+    const turn2 = buildAssistantRequest(blank, richDirectory, "最多 2 轮，直接生成。", {
+      priorParticipants: turn1.participants,
+      priorRequests: ["把「架构方案评审」和「Windows 编译测试」连成审查回路"],
+    });
+    expect([...turn2.participants.entries()].map(([ref, p]) => [ref, p.conversationTitle ?? p.botName])).toEqual([
+      ["p1", "架构方案评审"],
+      ["p2", "Windows 编译测试"],
+    ]);
+    expect(turn2.text).not.toContain("Kimi");
+
+    const applied = parseAssistantReply(blank, turn2.participants, JSON.stringify({
+      name: "评审回路",
+      nodes: [{ id: "a", participant: "p1" }, { id: "b", participant: "p2" }],
+      edges: [{ id: "e1", fromNodeId: "a", toNodeId: "b", relation: "review_loop", maxRounds: 2 }],
+    }));
+    expect(applied.kind).toBe("patch");
+    if (applied.kind === "patch") {
+      expect(applied.config.nodes.map(n => n.conversationId)).toEqual(["arch_chat", "build_chat"]);
+    }
+  });
+  it("keeps Turn 1 added participants on a non-empty canvas across clarifying replies and never reuses pruned refs", () => {
+    const seeded = applyAssistantReply(blank, request.participants, JSON.stringify({
+      nodes: [{ id: "assign", participant: "p1" }],
+      edges: [],
+    }));
+    const turn1 = buildAssistantRequest(seeded, directory, "Add Artist after Storyboards");
+    expect([...turn1.participants.entries()].map(([ref, p]) => [ref, p.key])).toEqual([
+      ["p1", "director"],
+      ["p2", "artist"],
+    ]);
+
+    const turn2 = buildAssistantRequest(seeded, directory, "Use summary mode.", {
+      priorParticipants: turn1.participants,
+      priorRequests: ["Add Artist after Storyboards"],
+    });
+    expect([...turn2.participants.entries()].map(([ref, p]) => [ref, p.key])).toEqual([
+      ["p1", "director"],
+      ["p2", "artist"],
+    ]);
+    const applied = parseAssistantReply(seeded, turn2.participants, JSON.stringify({
+      nodes: [{ id: "draw", participant: "p2", role: "Draw summary" }],
+      edges: [{ id: "e1", fromNodeId: "assign", toNodeId: "draw", payloadMode: "summary" }],
+    }));
+    expect(applied.kind).toBe("patch");
+
+    // If p2 goes offline before Turn 3 and a new chat is mentioned, p2 is pruned and never silently rebound.
+    const reducedDirectory = [directory[0]!, directory[2]!];
+    const turn3 = buildAssistantRequest(seeded, reducedDirectory, "Use Unrelated conversation instead", {
+      priorParticipants: turn2.participants,
+      priorRequests: ["Add Artist after Storyboards", "Use summary mode."],
+    });
+    expect([...turn3.participants.entries()].map(([ref, p]) => [ref, p.key])).toEqual([
+      ["p1", "director"],
+      ["p3", "extra"],
+    ]);
+    expect(turn3.participants.has("p2")).toBe(false);
+  });
+  it("parses fenced JSON patches with leading blank lines or indentation", () => {
+    const withBlankLine = "```json\n\n" + JSON.stringify({ name: "Indented Patch" }) + "\n```";
+    const withIndent = "```json\r\n  " + JSON.stringify({ name: "Spaced Patch" }) + "  \r\n  ```";
+    const parsedBlank = parseAssistantReply(blank, request.participants, withBlankLine);
+    expect(parsedBlank.kind).toBe("patch");
+    if (parsedBlank.kind === "patch") expect(parsedBlank.config.name).toBe("Indented Patch");
+
+    const parsedIndent = parseAssistantReply(blank, request.participants, withIndent);
+    expect(parsedIndent.kind).toBe("patch");
+    if (parsedIndent.kind === "patch") expect(parsedIndent.config.name).toBe("Spaced Patch");
+
+    const proseWithFence = "Need confirmation first:\n```json\n{\"name\":\"Example\"}\n```\nProceed?";
+    expect(parseAssistantReply(blank, request.participants, proseWithFence)).toEqual({ kind: "message", text: proseWithFence });
+  });
 });

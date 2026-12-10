@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -49,6 +50,8 @@ export interface TeamworkAssistantPanelProps {
 }
 
 const TEXTAREA_MAX_HEIGHT = 220;
+const TEXTAREA_HISTORY_MAX_HEIGHT = 160;
+const TEXTAREA_MIN_HEIGHT = 44;
 const PANEL_DEFAULT_WIDTH = 420;
 const PANEL_MIN_WIDTH = 340;
 const PANEL_MAX_WIDTH = 560;
@@ -86,26 +89,85 @@ export function TeamworkAssistantPanel({
   const [sending, setSending] = useState(false);
   const [picking, setPicking] = useState(false);
   const [panelWidth, setPanelWidth] = useState(PANEL_DEFAULT_WIDTH);
+  const [maxPanelWidth, setMaxPanelWidth] = useState(PANEL_MAX_WIDTH);
   const [resizing, setResizing] = useState(false);
   const sendingRef = useRef(false);
   const mountedRef = useRef(true);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const launcherRef = useRef<HTMLButtonElement>(null);
   const rootRef = useRef<HTMLElement>(null);
+  const cardRef = useRef<HTMLFormElement>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
+  const stopResizeRef = useRef<(() => void) | undefined>(undefined);
   const focusAfterToggle = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      stopResizeRef.current?.();
     };
   }, []);
+
+  useEffect(() => {
+    if (collapsed) stopResizeRef.current?.();
+  }, [collapsed]);
 
   const selected = options.find(option => option.key === selectedKey);
   const request = draft.trim();
   const working = sending || busy;
   const canSend = !disabled && !working && Boolean(selected) && request.length > 0;
+  const hasHistory = messages.length > 0;
+
+  const getMaxPanelWidth = useCallback(() => {
+    const stageWidth = rootRef.current?.parentElement?.getBoundingClientRect().width ?? 0;
+    return stageWidth > 0 ? Math.max(PANEL_MIN_WIDTH, Math.min(PANEL_MAX_WIDTH, Math.floor(stageWidth - 32))) : PANEL_MAX_WIDTH;
+  }, []);
+
+  const syncTextareaHeight = useCallback(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const hasTimeline = Boolean(timelineRef.current);
+    const viewportHeight = typeof window !== "undefined" ? (window.visualViewport?.height ?? window.innerHeight) : 0;
+    const viewportCap = viewportHeight > 0
+      ? Math.round(viewportHeight * (hasTimeline ? 0.24 : 0.28))
+      : TEXTAREA_MAX_HEIGHT;
+    let maxHeight = Math.min(hasTimeline ? TEXTAREA_HISTORY_MAX_HEIGHT : TEXTAREA_MAX_HEIGHT, viewportCap);
+    const panel = rootRef.current;
+    const card = cardRef.current;
+    if (panel && card) {
+      const panelMax = parseFloat(getComputedStyle(panel).maxHeight);
+      const availHeight = Number.isFinite(panelMax) && panelMax > 0
+        ? panelMax
+        : panel.clientHeight;
+      if (availHeight > 0) {
+        const cardStyle = getComputedStyle(card);
+        const padAndBorder =
+          (parseFloat(cardStyle.paddingTop) || 0) +
+          (parseFloat(cardStyle.paddingBottom) || 0) +
+          (parseFloat(cardStyle.borderTopWidth) || 0) +
+          (parseFloat(cardStyle.borderBottomWidth) || 0);
+        const gap = parseFloat(cardStyle.rowGap || cardStyle.gap) || 0;
+        let flowChildren = 0;
+        let chrome = padAndBorder;
+        for (const child of Array.from(card.children)) {
+          const node = child as HTMLElement;
+          if (getComputedStyle(node).position === "absolute") continue;
+          flowChildren += 1;
+          if (node === timelineRef.current) continue;
+          chrome += node.offsetHeight;
+        }
+        chrome += Math.max(0, flowChildren - 1) * gap - el.offsetHeight;
+        const minMessages = hasTimeline ? (availHeight < 450 ? 48 : 72) : 0;
+        const room = Math.floor(availHeight - chrome - minMessages);
+        maxHeight = Math.min(maxHeight, room);
+      }
+    }
+    maxHeight = Math.max(TEXTAREA_MIN_HEIGHT, maxHeight);
+    el.style.maxHeight = `${maxHeight}px`;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`;
+  }, []);
 
   // Scrolling or pinching over the panel scrolls the panel, never the canvas: the
   // stage zooms on Ctrl/⌘ + wheel through a native listener, so stop it natively.
@@ -121,11 +183,42 @@ export function TeamworkAssistantPanel({
   }, []);
 
   useLayoutEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, TEXTAREA_MAX_HEIGHT)}px`;
-  }, [draft, collapsed, panelWidth]);
+    if (collapsed) return;
+    const nextMax = getMaxPanelWidth();
+    setMaxPanelWidth(prev => (prev === nextMax ? prev : nextMax));
+    syncTextareaHeight();
+  }, [draft, collapsed, panelWidth, hasHistory, working, status, error, getMaxPanelWidth, syncTextareaHeight]);
+
+  useEffect(() => {
+    if (collapsed) return;
+    const root = rootRef.current;
+    if (!root) return;
+    const stage = root.parentElement;
+    const syncLayout = () => {
+      const nextMax = getMaxPanelWidth();
+      setMaxPanelWidth(prev => (prev === nextMax ? prev : nextMax));
+      syncTextareaHeight();
+    };
+    let resizeObserver: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(syncLayout);
+      resizeObserver.observe(root);
+      if (stage) resizeObserver.observe(stage);
+    }
+    let mutationObserver: MutationObserver | undefined;
+    if (stage && typeof MutationObserver !== "undefined") {
+      mutationObserver = new MutationObserver(syncLayout);
+      mutationObserver.observe(stage, { attributes: true, attributeFilter: ["style"] });
+    }
+    window.addEventListener("resize", syncLayout);
+    window.visualViewport?.addEventListener("resize", syncLayout);
+    return () => {
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+      window.removeEventListener("resize", syncLayout);
+      window.visualViewport?.removeEventListener("resize", syncLayout);
+    };
+  }, [collapsed, getMaxPanelWidth, syncTextareaHeight]);
 
   useEffect(() => {
     if (collapsed) return;
@@ -179,36 +272,63 @@ export function TeamworkAssistantPanel({
     if (event.button !== 0 || !event.isPrimary) return;
     event.preventDefault();
     event.stopPropagation();
+    stopResizeRef.current?.();
     const handle = event.currentTarget;
+    const pointerId = event.pointerId;
     const startX = event.clientX;
-    const startWidth = rootRef.current?.getBoundingClientRect().width ?? panelWidth;
-    const stageWidth = rootRef.current?.parentElement?.getBoundingClientRect().width ?? 0;
-    const maxWidth = stageWidth > 0 ? Math.max(PANEL_MIN_WIDTH, Math.min(PANEL_MAX_WIDTH, stageWidth - 32)) : PANEL_MAX_WIDTH;
+    const maxWidth = getMaxPanelWidth();
+    const startWidth = Math.min(maxWidth, rootRef.current?.getBoundingClientRect().width ?? panelWidth);
+    try {
+      handle.setPointerCapture?.(pointerId);
+    } catch {
+      return;
+    }
     setResizing(true);
-    handle.setPointerCapture?.(event.pointerId);
     const onMove = (moveEvent: PointerEvent) => {
-      if (moveEvent.pointerId !== event.pointerId) return;
+      if (moveEvent.pointerId !== pointerId) return;
       const next = Math.round(Math.max(PANEL_MIN_WIDTH, Math.min(maxWidth, startWidth + (moveEvent.clientX - startX))));
       setPanelWidth(next);
     };
-    const stop = (endEvent?: PointerEvent) => {
-      if (endEvent && endEvent.pointerId !== event.pointerId) return;
-      setResizing(false);
-      handle.releasePointerCapture?.(event.pointerId);
+    const cleanup = () => {
+      if (stopResizeRef.current === cleanup) stopResizeRef.current = undefined;
       window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", stop);
-      window.removeEventListener("pointercancel", stop);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+      window.removeEventListener("blur", cleanup);
+      handle.removeEventListener("lostpointercapture", onLostCapture);
+      try {
+        if (handle.hasPointerCapture?.(pointerId)) handle.releasePointerCapture?.(pointerId);
+      } catch {
+        // Pointer capture may already have been released on cancel or unmount.
+      }
+      if (mountedRef.current) setResizing(false);
     };
+    const onEnd = (endEvent: PointerEvent) => {
+      if (endEvent.pointerId !== pointerId) return;
+      cleanup();
+    };
+    const onLostCapture = (lostEvent: PointerEvent) => {
+      if (lostEvent.pointerId !== pointerId) return;
+      cleanup();
+    };
+    stopResizeRef.current = cleanup;
     window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", stop);
-    window.addEventListener("pointercancel", stop);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+    window.addEventListener("blur", cleanup);
+    handle.addEventListener("lostpointercapture", onLostCapture);
   };
 
   const handleResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
+    event.stopPropagation();
+    const maxWidth = getMaxPanelWidth();
     const delta = event.key === "ArrowRight" ? 24 : -24;
-    setPanelWidth(prev => Math.max(PANEL_MIN_WIDTH, Math.min(PANEL_MAX_WIDTH, prev + delta)));
+    setPanelWidth(prev => {
+      const current = Math.min(maxWidth, prev);
+      return Math.max(PANEL_MIN_WIDTH, Math.min(maxWidth, current + delta));
+    });
   };
 
   // The panel floats over the canvas: a press inside it must not pan the canvas
@@ -233,15 +353,16 @@ export function TeamworkAssistantPanel({
 
   const title = t("编辑助手");
   const lede = t("像普通对话一样沟通，帮你搭建或调整工作流");
-  const hasHistory = messages.length > 0;
   const errorShownInTimeline = hasHistory && Boolean(error) && messages.at(-1)?.role === "error" && messages.at(-1)?.text === error;
   const footerTone = errorShownInTimeline ? "idle" : tone;
   const footerMessage = errorShownInTimeline ? t("Ctrl/⌘ + Enter 发送") : message;
-  const panelStyle = !collapsed ? ({ "--assistant-width": `${panelWidth}px` } as CSSProperties) : undefined;
+  const effectivePanelWidth = Math.max(PANEL_MIN_WIDTH, Math.min(maxPanelWidth, panelWidth));
+  const panelStyle = !collapsed ? ({ "--assistant-width": `${effectivePanelWidth}px` } as CSSProperties) : undefined;
 
   return (
     <section
       ref={rootRef}
+      tabIndex={-1}
       style={panelStyle}
       className={`teamwork-assistant ${collapsed ? "is-collapsed" : "is-open"} ${picking && !collapsed ? "is-picking" : ""} ${resizing ? "is-resizing" : ""} ${hasHistory ? "has-history" : ""}`}
       aria-label={t("工作流编辑助手")}
@@ -278,7 +399,7 @@ export function TeamworkAssistantPanel({
           )}
         </button>
       ) : (
-        <form className="teamwork-assistant-card" onSubmit={handleSubmit} aria-busy={working}>
+        <form ref={cardRef} className="teamwork-assistant-card" onSubmit={handleSubmit} aria-busy={working}>
           {working && <div className="teamwork-assistant-progress" aria-hidden="true" />}
           <header className="teamwork-assistant-header">
             <span className="teamwork-assistant-mark" aria-hidden="true">
@@ -439,8 +560,8 @@ export function TeamworkAssistantPanel({
             aria-orientation="vertical"
             aria-label={t("调整编辑助手面板宽度")}
             aria-valuemin={PANEL_MIN_WIDTH}
-            aria-valuemax={PANEL_MAX_WIDTH}
-            aria-valuenow={panelWidth}
+            aria-valuemax={maxPanelWidth}
+            aria-valuenow={effectivePanelWidth}
             tabIndex={0}
             onPointerDown={startResize}
             onKeyDown={handleResizeKeyDown}

@@ -22,26 +22,65 @@ const patchSchema = z.object({
   removeEdges: z.array(idSchema).max(TEAMWORK_MAX_EDGES).default([]),
 }).strict();
 
-export function buildAssistantRequest(config: TeamworkWorkflowConfig, options: AssistantTarget[], request: string) {
-  const phrase = request.normalize("NFKC").toLocaleLowerCase();
-  const words = (phrase.match(/[a-z0-9_-]{2,}/g) ?? []).filter(word => !/^(the|and|use|for|to|in|of|on|or|at|as|it|is|an|by|be|me|my|a|bot)$/.test(word));
+export interface AssistantRequestContext {
+  priorParticipants?: ReadonlyMap<string, AssistantTarget>;
+  priorRequests?: readonly string[];
+}
+
+export function buildAssistantRequest(
+  config: TeamworkWorkflowConfig,
+  options: AssistantTarget[],
+  request: string,
+  context?: AssistantRequestContext,
+) {
+  const requests = [...(context?.priorRequests ?? []), request];
+  const parsedRequests = requests.map(raw => {
+    const phrase = raw.normalize("NFKC").toLocaleLowerCase();
+    const words = (phrase.match(/[a-z0-9_-]{2,}/g) ?? []).filter(word => !/^(the|and|use|for|to|in|of|on|or|at|as|it|is|an|by|be|me|my|a|bot)$/.test(word));
+    return { phrase, words };
+  });
   const botNames = new Set(options.filter(p => !p.conversationId).map(p => p.botName.normalize("NFKC").toLocaleLowerCase()));
   const mentioned = (label: string, isChat: boolean) => {
     const name = label.normalize("NFKC").toLocaleLowerCase().trim();
-    return !!name && (phrase.includes(name) || words.some(word => (!isChat || !botNames.has(word)) && name.includes(word)));
+    return !!name && parsedRequests.some(({ phrase, words }) =>
+      phrase.includes(name) || words.some(word => (!isChat || !botNames.has(word)) && name.includes(word)),
+    );
   };
+  const liveByKey = new Map(options.map(target => [target.key, target]));
   const participants = new Map<string, AssistantTarget>();
+  const assignedKeys = new Set<string>();
+  let nextRefNum = 1;
+  if (context?.priorParticipants) {
+    for (const [ref, prior] of context.priorParticipants) {
+      const num = /^p(\d+)$/.exec(ref);
+      if (num) nextRefNum = Math.max(nextRefNum, Number(num[1]) + 1);
+      const live = liveByKey.get(prior.key);
+      if (live && !assignedKeys.has(live.key)) {
+        participants.set(ref, live);
+        assignedKeys.add(live.key);
+      }
+    }
+  }
+  const addParticipant = (target: AssistantTarget) => {
+    if (assignedKeys.has(target.key)) return;
+    while (participants.has("p" + nextRefNum) || context?.priorParticipants?.has("p" + nextRefNum)) {
+      nextRefNum += 1;
+    }
+    participants.set("p" + nextRefNum, target);
+    assignedKeys.add(target.key);
+    nextRefNum += 1;
+  };
   for (const target of options) {
     const onCanvas = config.nodes.some(node => node.hostPublicKey === target.hostPublicKey && node.botId === target.botId
       && node.conversationId === target.conversationId);
     if (onCanvas || (target.conversationId ? mentioned(target.conversationTitle ?? "", true) : mentioned(target.botName, false))) {
-      participants.set("p" + (participants.size + 1), target);
+      addParticipant(target);
     }
   }
   // A blank, role-based request has no titles to match. Offer available Bots
   // without sharing the user's unrelated conversation titles.
   if (!config.nodes.length && !participants.size) {
-    for (const target of options) if (!target.conversationId) participants.set("p" + (participants.size + 1), target);
+    for (const target of options) if (!target.conversationId) addParticipant(target);
   }
   const roster = Array.from(participants, ([ref, p]) => ({ ref, host: p.hostName, bot: p.botName, chat: p.conversationTitle }));
   const canvas = {
@@ -83,7 +122,7 @@ export function parseAssistantReply(
 ): AssistantReplyOutcome {
   const raw = reply.trim();
   if (!raw) throw new Error(t("助手没有返回可用的画布修改。"));
-  const body = /^\x60\x60\x60(?:json)?\s*\n([\s\S]*?)\n\x60\x60\x60$/i.exec(raw)?.[1] ?? raw;
+  const body = (/^\x60\x60\x60(?:json)?\s*\n([\s\S]*?)\n\s*\x60\x60\x60$/i.exec(raw)?.[1] ?? raw).trim();
   if (!body.startsWith("{")) return { kind: "message", text: raw };
   const invalid = () => new Error(t("助手返回的画布修改无效，请补充要求后重试。"));
   let patch: z.infer<typeof patchSchema>;
