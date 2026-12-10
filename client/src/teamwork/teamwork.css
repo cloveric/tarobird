@@ -1099,7 +1099,7 @@
 .teamwork-zoom-pill {
   position: absolute;
   left: 14px;
-  bottom: 118px;
+  bottom: calc(var(--teamwork-command-height, 118px) + 22px);
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1197,7 +1197,7 @@
 .teamwork-minimap {
   position: absolute;
   right: 14px;
-  bottom: 118px;
+  bottom: calc(var(--teamwork-command-height, 118px) + 22px);
   width: 176px;
   height: 114px;
   border-radius: 12px;

@@ -127,6 +127,7 @@ export class HubDatabase {
         if (!messageColumns.some(c => c.name === "auto_sealed_version")) await result.exec("ALTER TABLE messages ADD COLUMN auto_sealed_version INTEGER");
         if (!messageColumns.some(c => c.name === "teamwork_context_json")) await result.exec("ALTER TABLE messages ADD COLUMN teamwork_context_json TEXT");
         if (!messageColumns.some(c => c.name === "teamwork_background")) await result.exec("ALTER TABLE messages ADD COLUMN teamwork_background INTEGER");
+        if (!messageColumns.some(c => c.name === "teamwork_handoff")) await result.exec("ALTER TABLE messages ADD COLUMN teamwork_handoff INTEGER");
         // Unreleased #619 builds stored the App background wait as this exact
         // context value. Move it to its own column once; other values stay.
         if (!await result.get("SELECT 1 FROM meta WHERE key='teamwork_background_v1'")) {

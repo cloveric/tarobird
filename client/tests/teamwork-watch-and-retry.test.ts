@@ -2,7 +2,7 @@ import type { TeamworkRun } from "../../src/client-protocol/teamwork.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { jsonSchema, type Message } from "../../src/client-protocol/index.js";
-import { teamworkWorkflowConfigSchema } from "../../src/client-protocol/teamwork.js";
+import { teamworkPendingApprovalSchema, teamworkRunSchema, teamworkWorkflowConfigSchema } from "../../src/client-protocol/teamwork.js";
 import { applyCoreEngineEvent, initialCoreRunState, renderCoreRunCard, renderCoreRunCardCompact } from "../../src/core/card-renderer.js";
 import { withChannelProfile } from "../../src/core/channel-profile.js";
 import { createRunRecord, recordRunEvent } from "../../src/core/run-record.js";
@@ -624,6 +624,83 @@ it("still auto-resolves routine choice cards in the App runner under auto_resolv
     expect(submitCall).toMatchObject({ messageId: "routine_q", values: { q0: "1" } });
     expect(orchestrator.currentRun?.resolvedQuestions).toHaveLength(1);
     expect(orchestrator.currentRun?.resolvedQuestions[0]!.chosenAnswer).toBe("SQLite (Recommended)");
+  } finally {
+    orchestrator.stop();
+    await running;
+  }
+});
+
+it("pauses Codex MCP consent cards under upstream_resolve without consulting upstream or submitting", async () => {
+  const { orchestrator, workflow, messages, send, start } = fixture("manual");
+  workflow.questionPolicy = "upstream_resolve";
+  const running = start("Send customer summary");
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    const inputA = messages.conv_a![0]!;
+    messages.conv_a!.push(message("reply_a", "conv_a", { authorId: "bot_a", replyTo: inputA.id }));
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    const inputB = messages.conv_b![0]!;
+    messages.conv_b!.push(questionCardMessage(
+      "mcp_consent",
+      "conv_b",
+      inputB.id,
+      "bot_b",
+      "Gmail · 确认",
+      [{
+        header: "Gmail · 确认",
+        question: "是否允许调用工具？\n\nMCP 服务: gmail\n\n工具: send_email",
+        options: [{ label: "允许本次" }, { label: "本会话允许" }, { label: "始终允许" }, { label: "拒绝" }],
+      }],
+    ));
+
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(orchestrator.currentRun?.nodeStates.b).toMatchObject({
+      status: "blocked",
+      pendingApproval: { messageId: "mcp_consent", title: "Gmail · 确认" },
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls.some(([frame]) => (frame as { type?: string }).type === "interaction.submit")).toBe(false);
+  } finally {
+    orchestrator.stop();
+    await running;
+  }
+});
+
+it.each([
+  ["header", "H".repeat(260), "Short title"],
+  ["title", "   ", "T".repeat(260)],
+] as const)("clamps pausedQuestionApproval.title to schema-valid <=200 chars for overlong %s", async (_source, header, title) => {
+  const { orchestrator, workflow, messages, send, start } = fixture("manual");
+  workflow.questionPolicy = "pause_branch";
+  const running = start("Review long header");
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    const inputA = messages.conv_a![0]!;
+    messages.conv_a!.push(questionCardMessage(
+      "long_q",
+      "conv_a",
+      inputA.id,
+      "bot_a",
+      title,
+      [{
+        header,
+        question: "Q".repeat(450),
+        options: [{ label: "Continue" }, { label: "Cancel" }],
+      }],
+    ));
+
+    await vi.advanceTimersByTimeAsync(2_500);
+    const approval = orchestrator.currentRun?.nodeStates.a?.pendingApproval;
+    expect(approval).toBeDefined();
+    expect(approval!.title!.length).toBeLessThanOrEqual(180);
+    expect(approval!.title!.length).toBeGreaterThan(0);
+    expect(approval!.detail!.length).toBeLessThanOrEqual(320);
+    expect(() => teamworkPendingApprovalSchema.parse(approval)).not.toThrow();
+    expect(() => teamworkRunSchema.parse(orchestrator.currentRun)).not.toThrow();
   } finally {
     orchestrator.stop();
     await running;

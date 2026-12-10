@@ -769,8 +769,8 @@ export class TeamworkOrchestrator {
           pendingQ && mustPauseQuestion
             ? {
                 messageId: pendingQ.messageId,
-                title: pendingQ.data.questions[0]?.header || pendingQ.title || "待回答提问",
-                detail: pendingQ.data.questions[0]?.question?.slice(0, 320),
+                title: (pendingQ.data.questions[0]?.header?.trim() || pendingQ.title?.trim() || "待回答提问").slice(0, 180),
+                detail: pendingQ.data.questions[0]?.question?.trim().slice(0, 320) || undefined,
               }
             : undefined;
 

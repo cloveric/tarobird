@@ -267,12 +267,15 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       // Preserve the dispatcher's owner-facing flow only for verified Host notices, while treating
       // genuine Bot-to-Bot messages (even with a caller-supplied `tk_*` requestId) as delegated Bot turns.
       const ticketNotice = config.role === "dispatcher" && !!source && channel.currentTicketNotice();
+      const teamworkHandoff = !!source && channel.currentTeamworkHandoff();
       const dispatcherContext = { scheduled: instructionOptions.context === "cron", delegated: !!source && !ticketNotice, ...(conversationId ? { conversationId } : {}) };
       const workerInstructions = channel.currentTicket() && conversationId && input.conversationKey === buildCoreConversationKey(conversationId) && !discussionTurn && instructionOptions.context !== "cron"
         ? workerExecutionInstructions(channel.currentMessageId()) : undefined;
       instructionOptions.ticketWorker = !!workerInstructions;
       // Turn-local provenance only: owner text/history must not disable questions.
-      instructionOptions.botMessageTask = !!source && !ticketNotice && !workerInstructions && !discussionTurn;
+      // Direct Team work cross-Host handoffs run inside the owner's workflow, where
+      // question cards pause the branch or follow the workflow's question policy.
+      instructionOptions.botMessageTask = !!source && !ticketNotice && !teamworkHandoff && !workerInstructions && !discussionTurn;
       const room = channel.currentGroupSession();
       const roomMembers = room?.roomMembers;
       const messageId = channel.currentMessageId();

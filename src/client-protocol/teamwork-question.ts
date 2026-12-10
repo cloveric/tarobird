@@ -42,28 +42,39 @@ const HTTP_METHOD_LABEL_PATTERN = /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/
 
 const IRREVERSIBLE_PATTERN = /不可逆|无法撤销|无法恢复|不可撤回|永久生效|外部副作用|\b(?:irreversible|cannot\s+be\s+undone|can't\s+be\s+undone|destructive\s+action)\b|取り消せません|元に戻せません/i;
 
+// Tool-call permission / consent elicitations (such as Codex MCP tool consent cards)
+// must never be auto-approved under auto_resolve or upstream_resolve.
+const TOOL_CONSENT_OPTION_PATTERN = /^(?:允许本次|本会话允许|始终允许|永久允许|仅本次允许|本次允许|allow\s+once|allow\s+this\s+time|allow\s+(?:for\s+)?(?:this\s+)?session|always\s+allow|今回のみ許可|このセッションで許可|常に許可)(?:$|[\s,，。.:：!！/（(])/i;
+const TOOL_CONSENT_CONTEXT_PATTERN = /(?:^|\n)\s*(?:MCP\s*服务|MCP\s*server|工具声明的风险级别)\s*[:：]|持续授权|codex_approval_kind|\b(?:mcp[_ ]tool[_ ]call|tool[_ ]call\s+consent|permission\s+(?:request|approval|consent))\b/i;
+const PERMISSION_ALLOW_OPTION_PATTERN = /^(?:allow|approve|grant|authorize|permit|允许|批准|授权|放行|許可(?:する)?|承認(?:する)?)$/i;
+const PERMISSION_DENY_OPTION_PATTERN = /^(?:deny|reject|decline|refuse|disallow|cancel|拒绝|驳回|不允许|取消|拒否(?:する)?|キャンセル)$/i;
+
 // Concrete side-effect domains that must always pause for the owner's own confirmation:
 // publish/deploy publicly, send/email/notify externally, delete/destroy/wipe/revoke, pay/purchase/transfer/charge.
 const SIDE_EFFECT_ACTION_PATTERN = new RegExp(
   [
     // Publish / post publicly / deploy to production / force push
-    "发布|发表|发帖|发微博|发推特|发朋友圈|发动态|发小红书|发抖音|发公众号|投稿|上架|正式上线|部署到?(?:生产|线上|正式)|对外公开|公开发布|公开发表|群发",
-    "\\b(?:publish(?:es|ing|ed)?(?!\\s*\\/\\s*sub)|unpublish(?:es|ing|ed)?|republish(?:es|ing|ed)?|tweet(?:s|ing)?|retweet(?:s|ing)?|goes?\\s+live|broadcast(?:s|ing)?|force[- ]?push(?:es|ing)?|git\\s+push\\s+(?:--force(?:-with-lease)?|-f)|deploy(?:s|ing|ment)?\\b.{0,40}\\b(?:prod(?:uction)?|live|release)|ships?\\b.{0,30}\\bto\\s+prod(?:uction)?|push(?:es|ing)?\\b.{0,30}\\bto\\s+(?:prod(?:uction)?|live)|post(?:s|ing)?\\s+(?:this|it|now|live|publicly|to\\s+\\S+)|upload(?:s|ing)?\\s+(?:publicly|to\\s+(?:youtube|tiktok|bilibili|xiaohongshu|instagram|x|twitter|npm|pypi|app\\s*store|play\\s*store)))\\b",
+    "发布|发表|发帖|发微博|发推特|发朋友圈|发动态|发小红书|发抖音|发公众号|发(?:到|至|往|给|出去)|推送(?:到|至|给)|上传(?:到|至)|投稿|上架|正式上线|部署到?(?:生产|线上|正式)|对外公开|公开发布|公开发表|群发",
+    "\\b(?:publish(?:es|ing|ed)?(?!\\s*\\/\\s*sub)|unpublish(?:es|ing|ed)?|republish(?:es|ing|ed)?|tweet(?:s|ing)?|retweet(?:s|ing)?|goes?\\s+live|broadcast(?:s|ing)?|force[- ]?push(?:es|ing)?|git\\s+push\\s+(?:--force(?:-with-lease)?|-f)|deploy(?:s|ing|ment)?\\b.{0,40}\\b(?:prod(?:uction)?|live|release)|ships?\\b.{0,30}\\bto\\s+prod(?:uction)?|push(?:es|ing)?\\b.{0,30}\\bto\\s+(?:prod(?:uction)?|live)|post(?:s|ing)?\\s+(?:this|it|now|live|publicly)|upload(?:s|ing)?\\s+(?:publicly|to\\s+(?:youtube|tiktok|bilibili|xiaohongshu|instagram|x|twitter|npm|pypi|app\\s*store|play\\s*store)))\\b",
+    // Keep non-word-ending patterns outside trailing `\b` so CJK targets (e.g. "Post to 小红书?") match.
+    "\\bpost(?:s|ing)?\\s+to\\s+\\S+",
+    "\\bupload(?:s|ing)?\\s+to\\s+(?:小红书|抖音|公众号|微博|B站|b站|快手|视频号)",
     "公開(?:する|します|して|確認)?|投稿(?:する|します|して|確認)?|配信(?:する|します|して|確認)?|本番(?:へ|に)?デプロイ|リリース(?:する|します|して|確認)",
 
     // Send / email / message / notify externally
-    "发送|发邮件|发短信|发私信|发消息|外发|寄出|投递|转发给|抄送给|推送给|回复(?:客户|对方|用户|邮件)",
-    "\\b(?:send(?:s|ing)?|email(?:s|ing)?\\s+(?:this|it|now|the\\b|to\\b|client|customer|team|user|all|everyone|recipient)|mail(?:s|ing)?\\s+(?:this|it|now|the\\b|to\\b)|notif(?:y|ies|ying)\\s+(?:users?|customers?|clients?|team|all|everyone|recipients?)|forward(?:s|ing)?\\s+(?:this|the|it)\\s+(?:email|message)|repl(?:y|ies|ying)\\s+to\\s+(?:the\\s+)?(?:customer|client|recipient|sender|email))\\b",
+    "发送|发邮件|发短信|发私信|发消息|外发|寄出|投递|转发给|抄送给|回复(?:客户|对方|用户|邮件)",
+    "\\b(?:send(?:s|ing)?|email(?:s|ing)?\\s+(?:this|it|now|the\\b|to\\b|clients?|customers?|team|users?|all|everyone|recipients?)|mail(?:s|ing)?\\s+(?:this|it|now|the\\b|to\\b)|notif(?:y|ies|ying)\\s+(?:users?|customers?|clients?|team|all|everyone|recipients?)|forward(?:s|ing)?\\s+(?:this|the|it)\\s+(?:email|message)|repl(?:y|ies|ying)\\s+to\\s+(?:the\\s+)?(?:customer|client|recipient|sender|email))\\b",
     "送信(?:する|します|して|確認)?|送付(?:する|します|して|確認)?|メール(?:を)?送|通知(?:する|します|して|確認)",
 
     // Delete / wipe / destroy / purge / drop / revoke
-    "删除|删掉|删库|删表|移除|清空|清除|销毁|擦除|永久删除|彻底删除|注销|解绑|吊销|撤销授权|作废|撤回|覆盖(?:生产|线上|远端|远程)|强制推送",
+    "删(?:除|掉|了|库|表)|移除|清空|清除|销毁|擦除|永久删除|彻底删除|注销|解绑|吊销|撤销授权|作废|撤回|覆盖(?:生产|线上|远端|远程)|强制推送",
     "\\b(?:delet(?:e|es|ing|ion)|purg(?:e|es|ing)|wip(?:e|es|ing)|destroy(?:s|ing)?|eras(?:e|es|ing)|truncat(?:e|es|ing)|revok(?:e|es|ing)|terminat(?:e|es|ing)|drop(?:s|ping)?\\b.{0,30}\\b(?:table|database|db|schema|collection|index)|permanently\\s+removes?|removes?\\s+(?:permanently|all|remote|account|user|branch|tag|repo|files?|records?|data)|rm\\s+-rf|overwrites?\\b.{0,30}\\b(?:prod(?:uction)?|remote|live))\\b",
     "削除(?:する|します|して|確認)?|完全削除|消去(?:する|します|して|確認)?|破棄(?:する|します|して|確認)?|解約(?:する|します|して|確認)?|アカウント削除",
 
     // Pay / purchase / billing / transfer money / place order
     "付款|支付|付费|扣款|扣费|转账|打款|汇款|下单|提交订单|确认订单|购买|买单|结账|充值|续费|提现|退款|付费订阅|开通会员|产生费用",
-    "\\b(?:pay(?:s|ing|ment)?|purchas(?:e|es|ing)|buy(?:s|ing)?|checkout|check\\s+out|refund(?:s|ing)?|withdraw(?:s|ing|al)?|donat(?:e|es|ing)|places?\\s+(?:the\\s+|an?\\s+)?order|submits?\\s+(?:the\\s+|an?\\s+)?order|confirms?\\s+(?:the\\s+|an?\\s+)?order|charg(?:e|es|ing)\\s+(?:the\\s+)?(?:card|account|customer|user|\\$|€|£|¥|\\d)|bill(?:s|ing)?\\s+(?:the\\s+)?(?:card|account|customer|user|\\$|€|£|¥|\\d)|transfer(?:s|ring)?\\s+(?:money|funds?|balance|\\$|€|£|¥|\\d)|wires?\\s+(?:money|funds?)|authorizes?\\s+(?:payment|charge)|paid\\s+subscription)\\b",
+    "\\b(?:pay(?:s|ing|ment)?|purchas(?:e|es|ing)|buy(?:s|ing)?|checkout|check\\s+out|refund(?:s|ing)?|withdraw(?:s|ing|al)?|donat(?:e|es|ing)|places?\\s+(?:the\\s+|an?\\s+)?order|submits?\\s+(?:the\\s+|an?\\s+)?order|confirms?\\s+(?:the\\s+|an?\\s+)?order|charg(?:e|es|ing)\\s+(?:the\\s+)?(?:card|account|customer|user)|bill(?:s|ing)?\\s+(?:the\\s+)?(?:card|account|customer|user)|transfer(?:s|ring)?\\s+(?:money|funds?|balance)|wires?\\s+(?:money|funds?)|authorizes?\\s+(?:payment|charge)|paid\\s+subscription)\\b",
+    "\\b(?:charg(?:e|es|ing)|bill(?:s|ing)?|transfer(?:s|ring)?)\\s+(?:the\\s+)?(?:[$€£¥]\\s*\\d?|\\d)",
     "支払(?:い|う|います|って|確認)|決済(?:する|します|して|確認)?|購入(?:する|します|して|確認)?|送金(?:する|します|して|確認)?|課金(?:する|します|して|確認)?|注文(?:する|します|して|確認|確定)|返金(?:する|します|して|確認)?|引き落とし",
   ].join("|"),
   "i",
@@ -75,8 +86,32 @@ const CONFIRMATION_OPTION_EN_PATTERN = /^(?:yes|ok|okay|confirm|proceed|continue
 const CONFIRMATION_OPTION_CJK_PATTERN = /^(?:是的?|好的?|确认|确定|同意|批准|继续|立即|马上|放行|允许|否|不要|不发|不删|不付|先不|暂不|暂时不|取消|放弃|算了|跳过|拒绝|仅保存|存草稿|先存草稿|稍后|はい|いいえ|キャンセル|中止|やめる|下書き)/;
 const COLLOQUIAL_SEND_OPTION_PATTERN = /^(?:(?:确认|立即|直接|现在|马上)发(?:出|布|送|帖)?|(?:先不|暂不|暂时不|不要|别)发(?:出|布|送|帖)?)(?:$|[\s,，。.:：!！/（(])/;
 
+/** Split snake_case and camelCase/PascalCase tokens into words so `\b` matches
+ * tool names like `send_email`, `publish_note`, `delete_records`, `pay_invoice`, and `sendEmail`. */
+function normalizeIdentifierText(text: string): string {
+  return text
+    .replace(/_/g, " ")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2");
+}
+
 function stripOptionTag(label: string): string {
   return label.trim().replace(/\s*[(（](?:recommended|推荐|推奨|default|默认)[)）]\s*$/i, "").trim();
+}
+
+function isToolConsentQuestion(headerAndQuestion: string, optionLabels: readonly string[]): boolean {
+  if (TOOL_CONSENT_CONTEXT_PATTERN.test(headerAndQuestion)) return true;
+  const cleanedLabels = optionLabels.map(stripOptionTag).filter(Boolean);
+  if (cleanedLabels.some(label => TOOL_CONSENT_OPTION_PATTERN.test(label))) return true;
+  if (cleanedLabels.length >= 2) {
+    const hasAllow = cleanedLabels.some(label => PERMISSION_ALLOW_OPTION_PATTERN.test(label));
+    const hasDeny = cleanedLabels.some(label => PERMISSION_DENY_OPTION_PATTERN.test(label));
+    const allPermission = cleanedLabels.every(
+      label => PERMISSION_ALLOW_OPTION_PATTERN.test(label) || PERMISSION_DENY_OPTION_PATTERN.test(label),
+    );
+    if (hasAllow && hasDeny && allPermission) return true;
+  }
+  return false;
 }
 
 function isSideEffectOptionLabel(label: string, allLabels: readonly string[]): boolean {
@@ -90,7 +125,8 @@ function isSideEffectOptionLabel(label: string, allLabels: readonly string[]): b
     });
     if (hasOtherHttpMethods) return false;
   }
-  return SIDE_EFFECT_ACTION_PATTERN.test(cleaned);
+  return SIDE_EFFECT_ACTION_PATTERN.test(cleaned)
+    || SIDE_EFFECT_ACTION_PATTERN.test(normalizeIdentifierText(cleaned));
 }
 
 function isConfirmationOptionLabel(label: string): boolean {
@@ -99,21 +135,30 @@ function isConfirmationOptionLabel(label: string): boolean {
 }
 
 /** Detect whether a single question asks the owner to confirm an irreversible or external side effect
- * (such as publishing, sending, deleting, or paying). Such cards must never be auto-answered. */
+ * (such as publishing, sending, deleting, or paying) or tool-call permission consent.
+ * Such cards must never be auto-answered. */
 export function isSideEffectConfirmationQuestion(q: NormalizedTeamworkQuestion, cardTitle?: string): boolean {
   const headerAndQuestion = [cardTitle, q.header, q.question]
     .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
     .join("\n");
+  const normalizedHeaderAndQuestion = normalizeIdentifierText(headerAndQuestion);
   const optionLabels = q.options.map(o => o.label);
   const optionDescriptions = q.options.map(o => o.description ?? "").filter(Boolean);
   const allText = [headerAndQuestion, ...optionLabels, ...optionDescriptions].join("\n");
+  const normalizedAllText = normalizeIdentifierText(allText);
 
-  if (IRREVERSIBLE_PATTERN.test(allText)) return true;
+  if (IRREVERSIBLE_PATTERN.test(allText) || IRREVERSIBLE_PATTERN.test(normalizedAllText)) return true;
+  if (isToolConsentQuestion(headerAndQuestion, optionLabels)) return true;
   if (optionLabels.some(label => isSideEffectOptionLabel(label, optionLabels))) return true;
 
   const contextWithDescriptions = [headerAndQuestion, ...optionDescriptions].join("\n");
-  if (SIDE_EFFECT_ACTION_PATTERN.test(contextWithDescriptions)) {
-    const hasConfirmPrompt = CONFIRMATION_INTENT_PATTERN.test(headerAndQuestion);
+  const normalizedContextWithDescriptions = normalizeIdentifierText(contextWithDescriptions);
+  if (
+    SIDE_EFFECT_ACTION_PATTERN.test(contextWithDescriptions)
+    || SIDE_EFFECT_ACTION_PATTERN.test(normalizedContextWithDescriptions)
+  ) {
+    const hasConfirmPrompt = CONFIRMATION_INTENT_PATTERN.test(headerAndQuestion)
+      || CONFIRMATION_INTENT_PATTERN.test(normalizedHeaderAndQuestion);
     const hasConfirmOrDeclineOption = optionLabels.some(isConfirmationOptionLabel);
     const isFreeTextOnly = q.options.length === 0;
     if (hasConfirmPrompt || hasConfirmOrDeclineOption || isFreeTextOnly) {
@@ -123,8 +168,8 @@ export function isSideEffectConfirmationQuestion(q: NormalizedTeamworkQuestion, 
   return false;
 }
 
-/** Detect whether an AskUserQuestion payload contains any side-effect confirmation card
- * (publish, send, delete, pay, etc.) that must pause for the owner under every policy. */
+/** Detect whether an AskUserQuestion payload contains any side-effect confirmation or tool-consent card
+ * (publish, send, delete, pay, MCP tool approval, etc.) that must pause for the owner under every policy. */
 export function isSideEffectConfirmationCard(toolInput: unknown): boolean {
   const root = toolInput && typeof toolInput === "object" && !Array.isArray(toolInput)
     ? (toolInput as Record<string, unknown>)
@@ -138,8 +183,14 @@ export function isSideEffectConfirmationCard(toolInput: unknown): boolean {
       .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
       .join("\n");
     if (!fallbackText) return false;
+    const normalizedFallback = normalizeIdentifierText(fallbackText);
     return IRREVERSIBLE_PATTERN.test(fallbackText)
-      || (SIDE_EFFECT_ACTION_PATTERN.test(fallbackText) && CONFIRMATION_INTENT_PATTERN.test(fallbackText));
+      || IRREVERSIBLE_PATTERN.test(normalizedFallback)
+      || TOOL_CONSENT_CONTEXT_PATTERN.test(fallbackText)
+      || (
+        (SIDE_EFFECT_ACTION_PATTERN.test(fallbackText) || SIDE_EFFECT_ACTION_PATTERN.test(normalizedFallback))
+        && (CONFIRMATION_INTENT_PATTERN.test(fallbackText) || CONFIRMATION_INTENT_PATTERN.test(normalizedFallback))
+      );
   }
   return questions.some(q => isSideEffectConfirmationQuestion(q, cardTitle));
 }

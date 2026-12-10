@@ -22,6 +22,7 @@ import {
   matchUpstreamAnswerToOptions,
   resolveAutonomousAskUserQuestion,
 } from "../src/core/teamwork-question.js";
+import { normalizeCodexMcpElicitation } from "../src/codex/codex-mcp-elicitation.js";
 import { runTeamworkCommand } from "../src/host-cli/teamwork.js";
 import { blocksText } from "../src/client-protocol/index.js";
 import { HubAttachments } from "../src/hub/attachments.js";
@@ -410,11 +411,171 @@ describe("Team work autonomous AskUserQuestion resolution", () => {
           options: [],
         }],
       },
+      // Codex MCP tool-call consent dialogs (both with metadata and empty-schema fallback) must never auto-approve.
+      normalizeCodexMcpElicitation({
+        threadId: "thr_1",
+        turnId: "turn_1",
+        serverName: "gmail",
+        mode: "form",
+        message: "是否允许调用 MCP 工具？",
+        requestedSchema: { type: "object", properties: {} },
+        _meta: {
+          codex_approval_kind: "mcp_tool_call",
+          tool_name: "send_email",
+          persist: ["session", "always"],
+          riskLevel: "high",
+        },
+      })!.toolInput,
+      normalizeCodexMcpElicitation({
+        threadId: "thr_2",
+        turnId: "turn_2",
+        serverName: "xhs-mcp",
+        mode: "form",
+        message: "xhs-mcp 请求确认",
+        requestedSchema: { type: "object", properties: {} },
+        _meta: {
+          codex_approval_kind: "mcp_tool_call",
+          tool_name: "create_post",
+          persist: ["session"],
+        },
+      })!.toolInput,
+      normalizeCodexMcpElicitation({
+        threadId: "thr_3",
+        turnId: "turn_3",
+        serverName: "notes-mcp",
+        mode: "form",
+        message: "Allow tool execution?",
+        requestedSchema: { type: "object", properties: {} },
+      })!.toolInput,
+      // snake_case & camelCase tool / action names must not bypass \b matching.
+      {
+        questions: [{
+          header: "Database",
+          question: "Run delete_records on prod?",
+          options: [{ label: "Yes (Recommended)" }, { label: "Cancel" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "Mailer",
+          question: "Call send_email now?",
+          options: [{ label: "Yes (Recommended)" }, { label: "Cancel" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "Publish",
+          question: "Execute publish_note to public feed?",
+          options: [{ label: "Yes (Recommended)" }, { label: "Cancel" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "Billing",
+          question: "Run pay_invoice for order #42?",
+          options: [{ label: "Yes (Recommended)" }, { label: "Cancel" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "Mailer",
+          question: "Call sendEmail now?",
+          options: [{ label: "Yes (Recommended)" }, { label: "Cancel" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "Tool",
+          question: "Choose next step",
+          options: [{ label: "send_email (Recommended)" }, { label: "Cancel" }],
+        }],
+      },
+      // Non-word-ending patterns: CJK targets after `Post to` / `Upload to`, and currency amounts with spaces.
+      {
+        questions: [{
+          header: "Publish",
+          question: "Post to 小红书?",
+          options: [{ label: "Yes (Recommended)" }, { label: "Cancel" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "Upload",
+          question: "Upload to 小红书?",
+          options: [{ label: "Yes (Recommended)" }, { label: "Cancel" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "Billing",
+          question: "Charge $ 50 to account?",
+          options: [{ label: "Yes (Recommended)" }, { label: "Cancel" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "Transfer",
+          question: "Transfer ¥ 200 now?",
+          options: [{ label: "Yes (Recommended)" }, { label: "Cancel" }],
+        }],
+      },
+      // Colloquial Chinese prepositional side-effect confirmation phrases.
+      {
+        questions: [{
+          header: "发布确认",
+          question: "确认发到小红书吗？",
+          options: [{ label: "确认（推荐）" }, { label: "取消" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "发送确认",
+          question: "确认发给客户吗？",
+          options: [{ label: "确认（推荐）" }, { label: "取消" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "数据清理",
+          question: "确认把生产表旧数据删了吗？",
+          options: [{ label: "确认（推荐）" }, { label: "取消" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "公众号",
+          question: "确认立即推送到公众号吗？",
+          options: [{ label: "确认（推荐）" }, { label: "取消" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "上传确认",
+          question: "确认上传到生产存储桶吗？",
+          options: [{ label: "确认（推荐）" }, { label: "取消" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "外发确认",
+          question: "确认把这条消息发出去吗？",
+          options: [{ label: "确认（推荐）" }, { label: "取消" }],
+        }],
+      },
     ];
 
     for (const card of sideEffectCards) {
       expect(isSideEffectConfirmationCard(card)).toBe(true);
       expect(resolveAutonomousAskUserQuestion(card, { nodeId: "node_b" })).toMatchObject({
+        answers: {},
+        formValues: {},
+        records: [],
+        summaryText: "",
+      });
+      expect(resolveAutonomousAskUserQuestion(card, {
+        nodeId: "node_b",
+        upstreamAnswerText: "允许本次",
+      })).toMatchObject({
         answers: {},
         formValues: {},
         records: [],
@@ -475,6 +636,12 @@ describe("Team work autonomous AskUserQuestion resolution", () => {
         question: "发布时用哪套标题风格？",
         options: [{ label: "悬念型标题 (推荐)" }, { label: "数据型标题" }],
         expected: "悬念型标题 (推荐)",
+      },
+      {
+        header: "封面比例",
+        question: "发到小红书时用什么封面比例？",
+        options: [{ label: "3:4 竖版（推荐）" }, { label: "1:1 方形" }],
+        expected: "3:4 竖版（推荐）",
       },
     ];
 
