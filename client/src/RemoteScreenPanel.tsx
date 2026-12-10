@@ -1,12 +1,26 @@
 import { screenControllerCode, screenModifierModeApplies, screenShortcuts, type ScreenModifierMode } from "../../src/client-protocol/screen-keys.js";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Capacitor } from "@capacitor/core";
-import { Activity, Maximize, Maximize2, Minimize, Minimize2, X, Monitor, MoreHorizontal, ChevronDown, Unplug, Keyboard, Plug, MousePointer2, CornerDownLeft } from "lucide-react";
+import { Activity, Check, Maximize, Maximize2, Minimize, Minimize2, X, Monitor, MoreHorizontal, ChevronDown, Unplug, Keyboard, Plug, MousePointer2, CornerDownLeft } from "lucide-react";
 import type { HubConnection } from "./connection.js";
 import type { ScreenStatus } from "../../src/client-protocol/remote-screen.js";
 import { estimateServerTimeOffset, tcpRouteFromConnectionRoute, type ScreenPerformanceSnapshot, type ScreenRouteKind } from "../../src/client-protocol/screen-metrics.js";
 import { screenInputEventSchema, screenKeyCodeSchema } from "../../src/client-protocol/remote-screen.js";
 import { RemoteScreenViewer, supportedScreenCodecs, type ViewerRtcProgress, type ViewerState } from "./remote-screen-viewer.js";
+import {
+  canRetryUdpIssue,
+  readScreenTransportPreference,
+  resolveEffectiveScreenTransport,
+  resolveHostUdpAvailability,
+  transportOptionDescriptors,
+  transportPreferenceLabel,
+  transportRouteDetailLabel,
+  transportStatusBadgeLabel,
+  transportUdpNoticeLabel,
+  transportUdpUnavailableReasonLabel,
+  writeScreenTransportPreference,
+  type ScreenTransportPreference,
+} from "./screen-transport-preference.js";
 import { screenError } from "./screen-errors.js";
 import { t, useLocale, type SupportedLocale } from "./i18n.js";
 import "./remote-screen.css";
@@ -33,21 +47,6 @@ const RAIL_LABELS: Record<SupportedLocale, { connect: string; disconnect: string
   ja: { connect: "接続", disconnect: "切断", control: "操作", stop: "停止", wait: "待機", send: "送信" },
 };
 const SCREEN_STATUS_LABEL_MS = 4000;
-
-function routeDisplayLabel(route: ScreenRouteKind): string {
-  switch (route) {
-    case "udp_lan_direct": return t("UDP · 局域网直连");
-    case "udp_tailscale_direct": return t("UDP · Tailscale 直连");
-    case "udp_p2p": return t("UDP · P2P 直连");
-    case "udp_vps_relay": return t("UDP · VPS 中转");
-    case "udp_direct": return t("UDP · 直连（路径未细分）");
-    case "udp_connected": return t("UDP · 已连通");
-    case "tcp_lan_direct": return t("TCP · 局域网直连");
-    case "tcp_tailscale": return t("TCP · Tailscale");
-    case "tcp_vps_relay": return t("TCP · VPS 中转");
-    default: return t("TCP（默认）");
-  }
-}
 
 function udpProgressLabel(progress?: ViewerRtcProgress): string {
   switch (progress) {
@@ -100,7 +99,7 @@ function ScreenMetricsOverlay({ metrics, activeRoute, inputTransport, udpStatus,
     <div className="screen-metrics-row"><span>{t("端到端延迟")}</span><strong>{latency !== null && latency !== undefined ? `${latency} ms${p95 !== null && p95 !== undefined ? ` (p95 ${p95})` : ""}` : "—"}</strong></div>
     <div className="screen-metrics-row"><span>{t("码率与分辨率")}</span><strong>{bitrate}{w && h ? ` · ${w}×${h}` : ""}{codecLabel ? ` · ${codecLabel}` : ""}</strong></div>
     <div className="screen-metrics-row"><span>{t("丢帧 / 跳帧")}</span><strong>{dropped} / {skipped}</strong></div>
-    <div className="screen-metrics-row"><span>{t("当前链路")}</span><strong>{routeDisplayLabel(route)}</strong></div>
+    <div className="screen-metrics-row"><span>{t("当前链路")}</span><strong>{transportRouteDetailLabel(route)}</strong></div>
     {inputLabel && <div className="screen-metrics-row"><span>{t("输入通道")}</span><strong>{inputLabel}</strong></div>}
     {udpStatus && <div className="screen-metrics-row"><span>UDP</span><strong>{udpStatus}</strong></div>}
   </div>;
@@ -190,8 +189,13 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   // Hand it to the shown picture while the session lives, else to this toggle.
   // Only focus moves: nothing reconnects, resumes control or renews by itself;
   // a real blur, background or a closed session keeps its own outcome.
+  const hostKey = connection.identity?.hubPublicKey ?? "";
+  const [transportPreference, setTransportPreference] = useState<ScreenTransportPreference>(() => readScreenTransportPreference(hostKey));
+  const transportPreferenceRef = useRef(transportPreference); transportPreferenceRef.current = transportPreference;
+  const [transportMenuOpen, setTransportMenuOpen] = useState(false);
+  const transportTriggerRef = useRef<HTMLButtonElement>(null), transportPopoverRef = useRef<HTMLDivElement>(null);
   const toggleKeyboard=()=>{
-    setTools(false);if(!showText){setShowText(true);return;}
+    setTools(false);setTransportMenuOpen(false);if(!showText){setShowText(true);return;}
     const owned=!!tray.current?.contains(document.activeElement);setShowText(false);
     if(owned&&activeNow.current&&document.hasFocus())(state.state!=="closed"?canvas.current:keyboardButton.current)?.focus({preventScroll:true});
   };
@@ -211,9 +215,24 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   useEffect(()=>{if(state.state==="closed")setLegacyQuality(false);},[state.state]);
   useEffect(()=>{if(fullscreen.active)canvas.current?.focus({preventScroll:true});},[fullscreen.active]);
   const reveal=()=>{clearTimeout(hideTimer.current);setChromeVisible(true);};
-  const hideLater=()=>{clearTimeout(hideTimer.current);if(fullscreen.active&&state.fresh&&!tools&&!chrome.current?.contains(document.activeElement))hideTimer.current=setTimeout(()=>setChromeVisible(false),2400);};
-  useEffect(()=>{reveal();hideLater();return()=>clearTimeout(hideTimer.current);},[fullscreen.active,state.fresh,tools]);
-  useEffect(()=>{if(mobile)clearPicture();setStatus(undefined);setDisplay("");setError("");setStatusError("");setNotice("");setQuality(mobile?"smooth":SCREEN_DEFAULT_QUALITY);setLegacyQuality(false);setText("");setShowText(false);setTools(false);lastClick.current=undefined;setState({state:"closed",controlling:false,pending:false,fresh:false});return()=>{++attempt.current;clearTouch();viewer.current?.dispose();viewer.current=undefined;void retire().catch(()=>undefined);};},[connection]);
+  const hideLater=()=>{clearTimeout(hideTimer.current);if(fullscreen.active&&state.fresh&&!tools&&!transportMenuOpen&&!chrome.current?.contains(document.activeElement))hideTimer.current=setTimeout(()=>setChromeVisible(false),2400);};
+  useEffect(()=>{reveal();hideLater();return()=>clearTimeout(hideTimer.current);},[fullscreen.active,state.fresh,tools,transportMenuOpen]);
+  useEffect(()=>{
+    if(!transportMenuOpen)return;
+    const onPointerDown=(event:PointerEvent)=>{
+      const target=event.target instanceof Node?event.target:null;
+      if(!target)return;
+      if(transportTriggerRef.current?.contains(target)||transportPopoverRef.current?.contains(target))return;
+      setTransportMenuOpen(false);
+    };
+    document.addEventListener("pointerdown",onPointerDown,true);
+    return()=>document.removeEventListener("pointerdown",onPointerDown,true);
+  },[transportMenuOpen]);
+  useEffect(()=>{
+    const nextPref=readScreenTransportPreference(connection.identity?.hubPublicKey);
+    setTransportPreference(nextPref);transportPreferenceRef.current=nextPref;setTransportMenuOpen(false);
+    if(mobile)clearPicture();setStatus(undefined);setDisplay("");setError("");setStatusError("");setNotice("");setQuality(mobile?"smooth":SCREEN_DEFAULT_QUALITY);setLegacyQuality(false);setText("");setShowText(false);setTools(false);lastClick.current=undefined;setState({state:"closed",controlling:false,pending:false,fresh:false});return()=>{++attempt.current;clearTouch();viewer.current?.dispose();viewer.current=undefined;void retire().catch(()=>undefined);};
+  },[connection]);
   // While disconnected, refresh permissions and displays after the target
   // recovers or the user returns from Settings. Never reuse another Host's data.
   useEffect(()=>{
@@ -271,7 +290,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       const route = connection.state.route;
       tcpHint.current = { connection, url: statusRoute, route: s.udpStatus?.tcpRoute ?? s.udpStatus?.route };
       const connectRoute = resolveScreenRoute(route?.name, route?.url === statusRoute ? tcpHint.current.route : undefined);
-      const metricsOpts = { routeHint: connectRoute, udpRequested: s.udpStatus?.enabled ?? false, serverTimeOffsetMs, rtcSignaling: result.rtcSignaling, videoElement: video.current ?? undefined };
+      const metricsOpts = { routeHint: connectRoute, udpRequested: s.udpStatus?.enabled ?? false, transportPreference: transportPreferenceRef.current, serverTimeOffsetMs, rtcSignaling: result.rtcSignaling, videoElement: video.current ?? undefined };
       const next=new RemoteScreenViewer(result.join,canvas.current,value=>{if(n===attempt.current){if(mobile&&value.state==="closed")clearPicture();setState(value);}},mobile?{...metricsOpts,transport:mobileScreenViewerTransport,flight,inputActive:()=>activeNow.current&&document.hasFocus()&&document.visibilityState==="visible"&&!!panel.current?.contains(document.activeElement)}:{...metricsOpts,flight});viewer.current=next;
       next.visibility(visibleNow.current&&document.visibilityState==="visible");await next.open(result.network);
       if(n!==attempt.current){next.dispose();cleanupOnError=false;await retire();return;}next.visibility(visibleNow.current&&document.visibilityState==="visible");
@@ -339,14 +358,122 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const udpEnabled = status?.udpStatus?.enabled;
   const udpRequested = udpEnabled ?? false;
   const udpConnected = state.metrics?.udpConnected === true;
-  const hdNotNegotiated = screenQualityProfile(quality).h264Only && state.rtcProgress === "not_negotiated";
+  const liveRoute = state.metrics?.route ?? activeRoute;
+  const hdQuality = screenQualityProfile(quality).h264Only;
+  const hdNotNegotiated = hdQuality && state.rtcProgress === "not_negotiated";
+  const hostUdpAvailability = resolveHostUdpAvailability({
+    hostUdpBoostAvailable: connState.screenUdpBoostAvailable,
+    status,
+  });
+  const transportBehavior = resolveEffectiveScreenTransport({
+    preference: transportPreference,
+    hostUdpAvailability,
+    sessionState: state.state,
+    udpConnected,
+    rtcProgress: state.rtcProgress,
+    rtcHdDecoderUnavailable: state.rtcHdDecoderUnavailable,
+    hdQuality,
+  });
+  const transportBadge = transportStatusBadgeLabel({
+    preference: transportPreference,
+    behavior: transportBehavior,
+    route: liveRoute,
+  });
+  const transportOptions = transportOptionDescriptors(hostUdpAvailability);
+  const livePathText = state.state === "closed"
+    ? (!hostUdpAvailability.available ? transportUdpUnavailableReasonLabel(hostUdpAvailability.reason) : t("尚未连接"))
+    : transportBehavior.liveState === "udp_connecting"
+      ? t("UDP 连接中…")
+      : transportRouteDetailLabel(liveRoute);
+  const transportChipTitle = `${transportPreferenceLabel(transportPreference)} · ${livePathText}`;
+  const selectTransportPreference = (next: ScreenTransportPreference) => {
+    if (next === "udp" && !hostUdpAvailability.available) return;
+    setTransportPreference(next);
+    transportPreferenceRef.current = next;
+    writeScreenTransportPreference(hostKey, next);
+    viewer.current?.setTransportPreference(next);
+    setTransportMenuOpen(false);
+    hideLater();
+  };
+  const retryUdpNow = () => {
+    viewer.current?.retryUdp();
+    setTransportMenuOpen(false);
+    hideLater();
+  };
   const udpSessionStatus = !udpRequested ? t("未开启 · 当前使用 TCP")
     : state.state === "closed" ? t("已开启 · 尚无查看会话")
+    : transportPreference === "tcp" ? t("查看端已设为仅 TCP")
     : state.rtcHdDecoderUnavailable ? t("此查看端未确认当前尺寸的高清 UDP 解码")
     : hdNotNegotiated ? t("本次会话未协商高清 UDP")
     : udpConnected ? t("已连通")
     : state.controlling && state.inputTransport === "tcp" && state.rtcProgress === "waiting" ? t("本轮控制使用 TCP")
     : udpProgressLabel(state.rtcProgress);
+  const renderTransportSelectorContent = (inline = false) => <>
+    <div className="screen-transport-header">
+      <strong>{t("传输方式")}</strong>
+      <span className="screen-transport-live-pill" data-transport-state={transportBehavior.liveState}>{livePathText}</span>
+    </div>
+    <div className="screen-transport-options" role="radiogroup" aria-label={t("选择传输方式")}>
+      {transportOptions.map(option => {
+        const selected = transportPreference === option.value;
+        return <button
+          key={option.value}
+          type="button"
+          role="radio"
+          aria-checked={selected}
+          className="screen-transport-option"
+          data-transport-option={option.value}
+          data-selected={selected ? "true" : undefined}
+          disabled={option.disabled}
+          onMouseDown={e => e.preventDefault()}
+          onClick={() => selectTransportPreference(option.value)}
+        >
+          <span className="screen-transport-check" aria-hidden="true">{selected ? <Check size={14}/> : null}</span>
+          <span className="screen-transport-option-body">
+            <span className="screen-transport-option-title">
+              <strong>{option.label}</strong>
+              {option.unavailableTag && <span className="screen-transport-tag">{option.unavailableTag}</span>}
+            </span>
+            <small>{option.description}</small>
+          </span>
+        </button>;
+      })}
+    </div>
+    {!hostUdpAvailability.available ? (
+      <div className="screen-transport-footer">
+        <p className="screen-transport-help">
+          {hostUdpAvailability.reason === "host_update_required"
+            ? t("更新主机后可在该主机的「屏幕控制设置」中开启 UDP 传输。")
+            : status?.canManage && openSettings
+              ? t("需在主机的「屏幕控制设置」中开启 UDP 加速后，才可使用 UDP。")
+              : t("请在被控电脑的「屏幕控制设置」中开启 UDP 加速。")}
+        </p>
+        {hostUdpAvailability.reason === "host_udp_disabled" && status?.canManage && openSettings && (
+          <button type="button" className="screen-transport-action" onClick={() => { setTransportMenuOpen(false); setTools(false); openSettings(); }}>{t("打开屏幕控制设置")}</button>
+        )}
+      </div>
+    ) : inline && transportBehavior.showUdpNotice ? (
+      <div className="screen-transport-footer">
+        <p className="screen-transport-help">{transportUdpNoticeLabel(transportBehavior.udpIssue)}</p>
+        <div className="screen-transport-notice-actions">
+          {state.state !== "closed" && canRetryUdpIssue(transportBehavior.udpIssue) && (
+            <button type="button" onMouseDown={e => e.preventDefault()} onClick={retryUdpNow}>{t("重试 UDP")}</button>
+          )}
+          <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => selectTransportPreference("auto")}>{t("切回自动")}</button>
+          <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => selectTransportPreference("tcp")}>{t("改用 TCP")}</button>
+        </div>
+      </div>
+    ) : state.state !== "closed" && transportBehavior.liveState === "udp_failed" ? (
+      <div className="screen-transport-footer">
+        <p className="screen-transport-help">{udpSessionStatus}</p>
+        {canRetryUdpIssue(transportBehavior.udpIssue) && (
+          <button type="button" className="screen-transport-action" onMouseDown={e => e.preventDefault()} onClick={retryUdpNow}>{t("重试 UDP")}</button>
+        )}
+      </div>
+    ) : (
+      <p className="screen-transport-help">{t("切换立即生效且不中断控制，按设备与主机记住选择。")}</p>
+    )}
+  </>;
   useEffect(() => {
     viewer.current?.setRoute(activeRoute, { udpRequested: udpEnabled });
   }, [activeRoute, udpEnabled]);
@@ -361,6 +488,24 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       <div className="screen-toolbar">
         {!mobile&&qualitySelect}
         {!mobile&&<select aria-label={t("画面缩放")} value={scale} onChange={e=>setScale(e.target.value)}><option value="fit">{t("适应窗口")}</option><option value="1">100%</option><option value="1.5">150%</option><option value="2">200%</option></select>}
+        <button
+          ref={transportTriggerRef}
+          type="button"
+          className="screen-transport-trigger"
+          data-screen-transport="trigger"
+          data-transport-mode={transportPreference}
+          data-transport-state={transportBehavior.liveState}
+          aria-label={t("传输方式：{0}", transportBadge)}
+          aria-expanded={transportMenuOpen}
+          title={transportChipTitle}
+          onMouseDown={e=>e.preventDefault()}
+          onClick={()=>{setTools(false);setTransportMenuOpen(v=>!v);}}
+          onKeyDown={e=>{if(e.key==="Escape"&&transportMenuOpen){e.stopPropagation();setTransportMenuOpen(false);}}}
+        >
+          <span className="screen-transport-dot" aria-hidden="true"/>
+          <span className="screen-transport-label">{transportBadge}</span>
+          <ChevronDown size={13} className="screen-transport-chevron" aria-hidden="true"/>
+        </button>
         {state.state==="closed"?<button onClick={()=>void connect()} disabled={isClosing||!display||!!blocked||mobile&&!mobileForeground}>{t("连接屏幕")}</button>:<button className="screen-disconnect" aria-label={t("断开")} title={t("断开")} onClick={disconnect}><Unplug size={15}/></button>}
         {(state.state==="closed"?status?.permission==="control":state.controlAllowed)&&(state.pending
           ?<button key="control-pending" disabled onMouseDown={e=>e.preventDefault()}>{t("等待新画面…")}</button>
@@ -373,7 +518,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         {!mobile&&!standalone&&!fullscreen.active&&<button className="icon-button" aria-label={wide?t("返回并排"):t("展开屏幕")} title={wide?t("返回并排"):t("展开屏幕")} onClick={()=>setWide(v=>!v)}>{wide?<Minimize2 size={17}/>:<Maximize2 size={17}/>}</button>}
         {!mobile&&<button className="icon-button" aria-label={fullscreen.active?t("退出全屏"):t("全屏")} title={fullscreen.active?t("退出全屏"):t("全屏")} disabled={isClosing||!fullscreen.supported} onClick={fullscreen.toggle}>{fullscreen.active?<Minimize size={17}/>:<Maximize size={17}/>}</button>}
         <button className="icon-button" aria-label={showMetrics?t("隐藏性能数据"):t("显示性能数据")} title={showMetrics?t("隐藏性能数据"):t("显示性能数据")} aria-pressed={showMetrics} onMouseDown={e=>e.preventDefault()} onClick={()=>setShowMetrics(v=>!v)}><Activity size={16}/></button>
-        <button className="icon-button" aria-label={t("屏幕更多操作")} title={t("屏幕更多操作")} aria-expanded={tools} onMouseDown={e=>e.preventDefault()} onClick={()=>setTools(v=>!v)}><MoreHorizontal size={17}/></button>
+        <button className="icon-button" aria-label={t("屏幕更多操作")} title={t("屏幕更多操作")} aria-expanded={tools} onMouseDown={e=>e.preventDefault()} onClick={()=>{setTransportMenuOpen(false);setTools(v=>!v);}}><MoreHorizontal size={17}/></button>
         <button className="icon-button" aria-label={t("断开并关闭屏幕")} title={t("断开并关闭屏幕")} disabled={isClosing} onClick={()=>void closeViewer()}><X size={18}/></button>
       </div>
     </header>}
@@ -395,9 +540,20 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       </div>
     </div>}
     <p className={landscape?"screen-state screen-status-label":"screen-state"} role="status" data-faded={landscape&&calm&&!labelAwake?"":undefined} data-alert={landscape&&attention?"":undefined}>{landscape?statusLabel:<>{fullscreen.error??stateText}{!mobile&&state.controlling&&state.inputTransport&&<span className="screen-resolution"> · {state.inputTransport==="udp_datachannel"?"UDP":"TCP"}</span>}{!error&&!statusError&&!state.reason&&state.fresh&&state.width&&<span className="screen-resolution"> · {state.width} × {state.height}</span>}{error==="screen_quality_unsupported"&&<button onClick={legacyConnect}>{t("以默认画质连接")}</button>}</>}</p>
+    {!landscape&&transportBehavior.showUdpNotice&&<div className="screen-transport-notice" data-transport-state={transportBehavior.liveState}>
+      <span>{transportUdpNoticeLabel(transportBehavior.udpIssue)}</span>
+      <div className="screen-transport-notice-actions">
+        {hostUdpAvailability.available&&state.state!=="closed"&&canRetryUdpIssue(transportBehavior.udpIssue)&&<button type="button" onMouseDown={e=>e.preventDefault()} onClick={retryUdpNow}>{t("重试 UDP")}</button>}
+        {!hostUdpAvailability.available&&status?.canManage&&openSettings&&<button type="button" onClick={openSettings}>{t("打开屏幕控制设置")}</button>}
+        <button type="button" onMouseDown={e=>e.preventDefault()} onClick={()=>selectTransportPreference("auto")}>{t("切回自动")}</button>
+        <button type="button" onMouseDown={e=>e.preventDefault()} onClick={()=>selectTransportPreference("tcp")}>{t("改用 TCP")}</button>
+      </div>
+    </div>}
     {!landscape&&settingsShown&&<p className="screen-state"><button onClick={openSettings}>{t("屏幕控制设置")}</button></p>}
     {landscape&&(error==="screen_quality_unsupported"||settingsShown)&&<div className="screen-status-actions">{error==="screen_quality_unsupported"&&<button onClick={legacyConnect}>{t("以默认画质连接")}</button>}{settingsShown&&<button onClick={openSettings}>{t("屏幕控制设置")}</button>}</div>}
+    {!landscape&&transportMenuOpen&&<div ref={transportPopoverRef} className="screen-transport-popover" role="region" aria-label={t("传输方式")} onKeyDown={e=>{if(e.key==="Escape"){e.stopPropagation();setTransportMenuOpen(false);transportTriggerRef.current?.focus();}}}>{renderTransportSelectorContent(false)}</div>}
     {tools&&<div className="screen-tools-popover" role="region" aria-label={t("屏幕更多操作")}>
+    {landscape&&<div className="screen-transport-inline" role="group" aria-label={t("传输方式")}>{renderTransportSelectorContent(true)}</div>}
     {mobile&&<><label className="screen-display"><span>{t("画面清晰度")}{actualResolution&&<small className="screen-quality-actual">{t("当前 {0}",actualResolution)}</small>}</span>{qualitySelect}</label><button onMouseDown={e=>e.preventDefault()} onClick={()=>{touch.current?.fit();setTools(false);}}>{t("适应窗口")}</button><p className="screen-touch-help">{t("查看时拖动画面、双指缩放。控制时点按左键、长按右键、单指拖动、双指滚动；捏合只缩放画面。")}</p></>}
     {landscape&&<p className="screen-touch-help">{t("仅在开始控制后，点击发送才会提交文本。")}</p>}
     {status && <div>
