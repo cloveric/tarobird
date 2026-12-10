@@ -40,6 +40,8 @@ import { SidePanelResize } from "./SidePanelResize.js";
 import { useRunChangeFiles } from "./use-run-change-files.js";
 import { MarkdownText } from "./MarkdownText.js";
 import { CodeBlock } from "./CodeBlock.js";
+import { HtmlReader } from "./HtmlReader.js";
+import { isHtmlFilename } from "./html-preview.js";
 import { t, useLocale } from "./i18n.js";
 import { formatFileLimit } from "./files.js";
 import { useBackAction } from "./back-navigation.js";
@@ -257,6 +259,8 @@ export function WorkspaceFilesPanel({
   const [previewError, setPreviewError] = useState("");
   const [previewErrorHint, setPreviewErrorHint] = useState("");
   const [rawMarkdown, setRawMarkdown] = useState(false);
+  const [rawHtml, setRawHtml] = useState(false);
+  const [htmlReload, setHtmlReload] = useState(0);
   const [revealedPath, setRevealedPath] = useState<string | undefined>(undefined);
   const [externalBusy, setExternalBusy] = useState(false);
   const [externalStage, setExternalStage] = useState("");
@@ -337,6 +341,8 @@ export function WorkspaceFilesPanel({
     setPreviewError("");
     setPreviewErrorHint("");
     setRawMarkdown(false);
+    setRawHtml(false);
+    setHtmlReload(0);
     setRevealedPath(undefined);
     setExternalBusy(false);
     setExternalStage("");
@@ -438,6 +444,8 @@ export function WorkspaceFilesPanel({
     setPreviewError("");
     setPreviewErrorHint("");
     setRawMarkdown(false);
+    setRawHtml(false);
+    setHtmlReload(0);
     setRevealedPath(reveal ? filePath : undefined);
     setExternalBusy(false);
     setExternalStage("");
@@ -596,6 +604,8 @@ export function WorkspaceFilesPanel({
     setFilter("");
     setChangedOnly(false);
     setRawMarkdown(false);
+    setRawHtml(false);
+    setHtmlReload(0);
     setRevealedPath(undefined);
     setExternalBusy(false);
     setExternalStage("");
@@ -1119,6 +1129,20 @@ export function WorkspaceFilesPanel({
                   <span>{rawMarkdown ? t("渲染") : t("源码")}</span>
                 </button>
               )}
+              {preview?.kind === "text" && (preview.language === "html" || isHtmlFilename(preview.name)) && (
+                <>
+                  <button type="button" className="wf-mini-btn" onClick={() => setRawHtml((value) => !value)}>
+                    {rawHtml ? <Eye size={13}/> : <Code2 size={13}/>}
+                    <span>{rawHtml ? t("渲染") : t("源码")}</span>
+                  </button>
+                  {!rawHtml && (
+                    <button type="button" className="wf-mini-btn" onClick={() => setHtmlReload((value) => value + 1)}>
+                      <RefreshCw size={13}/>
+                      <span>{t("刷新")}</span>
+                    </button>
+                  )}
+                </>
+              )}
               {canOpenAttachmentExternally() && preview && preview.kind !== "sensitive" && (
                 <button
                   type="button"
@@ -1176,19 +1200,32 @@ export function WorkspaceFilesPanel({
             </div>
           )}
 
-          {!previewLoading && !previewError && preview?.kind === "text" && (
-            <div className="wf-preview-content">
-              <div className="wf-preview-meta">
-                <span>{formatFileLimit(preview.size)}</span>
-                <span>·</span>
-                <span>{t("{0} 行", preview.lines)}</span>
-                {preview.truncated && <span className="wf-truncated-note">{t("文件较大，仅展示前 512 KB")}</span>}
+          {!previewLoading && !previewError && preview?.kind === "text" && (() => {
+            const isHtmlPreview = preview.language === "html" || isHtmlFilename(preview.name);
+            return (
+              <div className={`wf-preview-content${isHtmlPreview && !rawHtml ? " wf-preview-html" : ""}`}>
+                <div className="wf-preview-meta">
+                  <span>{formatFileLimit(preview.size)}</span>
+                  <span>·</span>
+                  <span>{t("{0} 行", preview.lines)}</span>
+                  {preview.truncated && <span className="wf-truncated-note">{t("文件较大，仅展示前 512 KB")}</span>}
+                </div>
+                {preview.markdown && !rawMarkdown
+                  ? <div className="wf-markdown-body"><MarkdownText text={preview.content}/></div>
+                  : isHtmlPreview
+                    ? <HtmlReader
+                        text={preview.content}
+                        truncated={false}
+                        name={preview.name}
+                        mode={rawHtml ? "source" : "preview"}
+                        hideToolbar
+                        reloadVersion={htmlReload}
+                        sourceRenderer={<CodeBlock text={preview.content} language={preview.language} className="wf-code-block" copyLabel={t("复制内容")}/>}
+                      />
+                    : <CodeBlock text={preview.content} language={preview.language} className="wf-code-block" copyLabel={t("复制内容")}/>}
               </div>
-              {preview.markdown && !rawMarkdown
-                ? <div className="wf-markdown-body"><MarkdownText text={preview.content}/></div>
-                : <CodeBlock text={preview.content} language={preview.language} className="wf-code-block" copyLabel={t("复制内容")}/>}
-            </div>
-          )}
+            );
+          })()}
 
           {!previewLoading && !previewError && preview?.kind === "image" && (
             <div className="wf-preview-content wf-preview-image">

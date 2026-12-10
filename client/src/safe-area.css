@@ -123,9 +123,9 @@
   :root .file-preview > pre { min-height: 0; margin: 0; overscroll-behavior: contain; }
   :root .file-preview .document-scroll { padding: 0; border-radius: 0; background: var(--bg); }
   :root .file-preview .document-page { padding: 12px; }
-  :root .file-preview > :is(.pdf-reader, .spreadsheet-reader) { padding: 0; gap: 6px; }
-  :root .file-preview :is(.pdf-reader-stage, .spreadsheet-scroll) { border-radius: 0; }
-  :root .file-preview :is(.pdf-reader-bar, .spreadsheet-tabs, .spreadsheet-footer) { padding: 6px 8px; }
+  :root .file-preview > :is(.pdf-reader, .spreadsheet-reader, .html-reader) { padding: 0; gap: 6px; }
+  :root .file-preview :is(.pdf-reader-stage, .spreadsheet-scroll, .html-preview-stage, .html-preview-source) { border-radius: 0; }
+  :root .file-preview :is(.pdf-reader-bar, .spreadsheet-tabs, .spreadsheet-footer, .html-reader-toolbar) { padding: 6px 8px; }
 
   /* Image previews consume the same insets in message-images.css; their
      save/share toolbar stays outside the independently scrolling image. */
