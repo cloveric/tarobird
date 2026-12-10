@@ -8224,5 +8224,14 @@
   "保存为常用工作区": "Save to saved workspaces",
   "留空时自动为这个 Bot 创建独立工作区，也可以选择主机上的项目目录或与其他 Bot 共享同一目录。": "Leave on the default to create a private workspace for this Bot, or pick a project folder on the Host (including one shared with another Bot).",
   "{0} 也在使用这个工作区；同时改同一批文件可能互相覆盖。": "{0} also uses this workspace; editing the same files at the same time may overwrite each other's changes.",
-  "当前目录已有 Bot 使用：{0}": "Also used by: {0}"
+  "当前目录已有 Bot 使用：{0}": "Also used by: {0}",
+  "移至「{0}」": "Move to “{0}”",
+  "移至「未分组」": "Move to Ungrouped",
+  "当前分组": "Current folder",
+  "仅可移至同主机分组": "Can only move to folders on the same host",
+  "拖动至目标分组，Esc 取消": "Drag to a target folder, Esc to cancel",
+  "已将「{0}」移至「{1}」": "Moved “{0}” to “{1}”",
+  "已将「{0}」移至「未分组」": "Moved “{0}” to Ungrouped",
+  "已取消移动对话": "Cancelled moving conversation",
+  "移动对话失败，请重试": "Failed to move conversation. Please try again."
 }
