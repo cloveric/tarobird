@@ -1308,7 +1308,6 @@ export const HOST_JA: Record<keyof typeof HOST_EN, string> = {
   "OpenCode 尚未确认当前模型支持这个思考档位。请重新读取模型列表，或使用 /effort default。": "OpenCode は現在のモデルがこの思考強度に対応していることを確認できていません。モデル一覧を再読み込みするか、/effort default を使用してください。",
   "用法: /engine [claude|codex|kimi|deepseek|antigravity|pi|omp|opencode]": "使い方: /engine [claude|codex|kimi|deepseek|antigravity|pi|omp|opencode]",
   "OpenCode 不提供带沙箱的 full-auto，权限未更改。工具审批请用 /yolo off；原生访问请用 /yolo unsafe，这不会提供 OS 沙箱。": "OpenCode はサンドボックス付きの full-auto を提供していないため、権限は変更されませんでした。ツール承認は /yolo off、自動許可は /yolo unsafe を使用してください（OS サンドボックスはありません）。",
-  "OpenCode 没有结构化 /goal 目标模式，本次没有启动任何任务，也没有改动目标。请直接发送任务；需要目标模式时请切换到 Codex、Claude、DeepSeek 或 omp。": "OpenCode には構造化 /goal モードがないため、タスクは開始されず目標も変更されていません。タスクを直接送信するか、目標モードを使う場合は Codex、Claude、DeepSeek、または omp に切り替えてください。",
   "OpenCode 不提供带沙箱的 full-auto，权限未更改；请选择普通审批或 unsafe bypass。": "OpenCode はサンドボックス付きの full-auto を提供していないため、権限は変更されませんでした。通常承認または unsafe bypass を選択してください。",
   "错误：OpenCode 尚未登录或提供商凭据已失效。请在运行此 Bot 的主机上执行 `opencode auth login`（或配置提供商凭据），完成后重试。聊天记录会保留。": "エラー：OpenCode にサインインしていないか、プロバイダー認証情報の有効期限が切れています。この Bot を実行しているホストで `opencode auth login` を実行（またはプロバイダー認証情報を設定）してから再試行してください。会話履歴は保持されます。",
   "所选模型在 OpenCode 中不可用。请检查模型名称和供应商登录状态，或选择可用模型后重试。": "選択したモデルは OpenCode で利用できません。モデル名とプロバイダーのサインイン状態を確認するか、利用可能なモデルを選択して再試行してください。",
@@ -1316,6 +1315,9 @@ export const HOST_JA: Record<keyof typeof HOST_EN, string> = {
   "OpenCode 自动允许；无 OS 沙箱": "OpenCode 自動許可（OS サンドボックスなし）",
   "/compact 仅支持 Claude、Kimi、DeepSeek 与 OpenCode 引擎。当前引擎不会执行本地上下文压缩；如需清空当前会话，请使用 /reset。": "/compact は Claude、Kimi、DeepSeek、OpenCode エンジンのみ対応しています。現在のエンジンではローカルコンテキスト圧縮を実行できません。セッションを初期化するには /reset を使用してください。",
   "已断开当前 OpenCode session，并恢复到 /resume 之前的对话。": "現在の OpenCode セッションを切断し、/resume 前の会話に復元しました。",
+  "已断开当前 OpenCode session。下一条消息会新建 session。": "現在の OpenCode セッションを切断しました。次のメッセージで新しいセッションが開始されます。",
+  "当前没有绑定的 OpenCode session。": "現在紐付いている OpenCode セッションはありません。",
+  "……共 {0} 个可用模型。": "……合計 {0} 個の利用可能なモデル。",
   "恢复 OpenCode 会话": "OpenCode セッションを再開",
   "没有找到 OpenCode 会话。": "OpenCode セッションが見つかりませんでした。",
 };

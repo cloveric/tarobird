@@ -1054,7 +1054,11 @@ function parseCoreGoalCommand(text: string, engine: InstanceEngine): CoreGoalCom
   if (!match) return null;
   const rest = match[1]?.trim() ?? "";
   if (!rest || /^status$/i.test(rest)) return { kind: "status" };
-  if (isGoalClearAction(rest, engine === "claude" || engine === "antigravity")) return { kind: "clear" };
+  if (isGoalClearAction(rest, engine === "claude" || engine === "antigravity" || engine === "opencode")) return { kind: "clear" };
+  if (engine === "opencode") {
+    if (/^(pause|resume)$/i.test(rest)) return { kind: rest.toLowerCase() as "pause" | "resume" };
+    if (/^(pause|resume)\s/i.test(rest)) return { kind: "invalid", reason: "invalid_control" };
+  }
   if (engine === "codex" || engine === "omp") {
     if (/^(pause|resume)$/i.test(rest)) return { kind: rest.toLowerCase() as "pause" | "resume" };
     if (/^(pause|resume)\s/i.test(rest)) return { kind: "invalid", reason: "invalid_control" };
@@ -1077,7 +1081,7 @@ function parseCoreGoalCommand(text: string, engine: InstanceEngine): CoreGoalCom
     }
   }
   const parsed = parseCoreSetGoal(rest);
-  if ((engine === "codex" || engine === "claude" || engine === "omp") && parsed.kind === "set" && parsed.objective.length > 4000) return { kind: "invalid", reason: "too_long" };
+  if ((engine === "codex" || engine === "claude" || engine === "omp" || engine === "opencode") && parsed.kind === "set" && parsed.objective.length > 4000) return { kind: "invalid", reason: "too_long" };
   return parsed;
 }
 
@@ -1746,6 +1750,17 @@ async function handleCoreModelCommand(
     return result.settings.model ? hostT(locale, "模型已设为 `{0}`。", result.settings.model) : hostT(locale, "模型已恢复默认。");
   }
   if (!model) {
+    if (cfg.engine === "opencode") {
+      const before = await modelSettings(stateDir, "opencode", 0).catch(() => undefined);
+      const discovered = before?.ok && before.settings.catalogStatus === "ready"
+        ? before.settings.choices.filter((choice) => choice.id)
+        : [];
+      if (discovered.length > 0) {
+        const shown = discovered.slice(0, 25).map((choice) => `/model ${choice.id}`);
+        if (discovered.length > 25) shown.push(hostT(locale, "……共 {0} 个可用模型。", discovered.length));
+        return [renderCoreModelSelectionMessage(cfg, locale), "", ...shown].join("\n");
+      }
+    }
     return renderCoreModelSelectionMessage(cfg, locale);
   }
   const normalizedModel = normalizeModelCommandInput(cfg.engine, model);
@@ -2294,15 +2309,16 @@ function renderInvalidCoreGoalCommand(reason: Extract<CoreGoalCommand, { kind: "
 function toNativeCoreGoalCommandText(
   action: CoreGoalCommand,
   commandText: string,
-  engine: "claude" | "antigravity",
+  engine: "claude" | "antigravity" | "opencode",
 ): string | null {
-  if ((engine === "claude" || engine === "antigravity") && action.kind === "status") return "/goal";
-  if ((engine === "claude" || engine === "antigravity") && action.kind === "clear") return "/goal clear";
+  if ((engine === "claude" || engine === "antigravity" || engine === "opencode") && action.kind === "status") return "/goal";
+  if ((engine === "claude" || engine === "antigravity" || engine === "opencode") && action.kind === "clear") return "/goal clear";
+  if (engine === "opencode" && (action.kind === "pause" || action.kind === "resume")) return `/goal ${action.kind}`;
   if (action.kind !== "set") return commandText.trim();
   if (action.tokenBudget === null) {
     return `/goal ${action.objective}`;
   }
-  const engineName = engine === "antigravity" ? "Antigravity" : "Claude";
+  const engineName = engine === "antigravity" ? "Antigravity" : engine === "opencode" ? "OpenCode" : "Claude";
   return `/goal ${action.objective}\n\n[Bridge note: 用户请求 token 预算：${action.tokenBudget} tokens。原生 ${engineName} goal 可能只会把它当作指导，而不是强制预算。]`;
 }
 
@@ -2367,16 +2383,15 @@ async function applyCoreGoalCommand(
     await sendCoreCommandMarkdown(input, normalized, "/goal", hostT(locale, "Claude 原生 /goal 不支持强制 token 预算，本次未启动目标。请去掉 --budget，使用 /goal <完成条件>；需要原生 token 限额时请使用 Codex。"));
     return true;
   }
-  if (cfg.engine === "claude" || cfg.engine === "antigravity") {
+  if (cfg.engine === "claude" || cfg.engine === "antigravity" || cfg.engine === "opencode") {
     const nativeText = toNativeCoreGoalCommandText(action, commandText, cfg.engine);
     if (nativeText) {
       normalized.text = nativeText;
     }
-    // Claude/Antigravity have a NATIVE /goal (autonomous multi-turn pursuit with an
-    // independent completion checker), so we just forward "/goal <objective>" as a
-    // normal engine turn — no thread-goal API needed. Tag the turn with the
-    // objective so its run card renders the 🎯 goal banner, matching the framing of
-    // the Codex goal card instead of looking like an ordinary reply.
+    // Claude/Antigravity/OpenCode have a NATIVE /goal (autonomous multi-turn pursuit),
+    // so we just forward "/goal <objective>" (or pause/resume/clear) as a normal engine
+    // turn — no thread-goal API needed. Tag the turn with the objective so its run card
+    // renders the 🎯 goal banner, matching the framing of the Codex goal card.
     if (action.kind === "set") {
       normalized.goalObjective = action.objective;
     }
@@ -2392,11 +2407,6 @@ async function applyCoreGoalCommand(
     // Pi has no goal mode and its adapter has no structured goal API. Without this the command either
     // threw or opened a run card that failed with a generic error.
     await sendCoreCommandMarkdown(input, normalized, "/goal", hostT(locale, "Pi 没有 /goal 目标模式，本次没有启动任何任务，也没有改动目标。请直接发送任务；需要目标模式时请切换到 Codex、Claude 或 DeepSeek。"));
-    return true;
-  }
-
-  if (cfg.engine === "opencode") {
-    await sendCoreCommandMarkdown(input, normalized, "/goal", hostT(locale, "OpenCode 没有结构化 /goal 目标模式，本次没有启动任何任务，也没有改动目标。请直接发送任务；需要目标模式时请切换到 Codex、Claude、DeepSeek 或 omp。"));
     return true;
   }
 

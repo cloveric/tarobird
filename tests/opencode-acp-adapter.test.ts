@@ -271,8 +271,149 @@ rl.on("line", async (line) => {
     if (method === "session/prompt") {
       const s = getSession(params.sessionId);
       const text = (params.prompt ?? []).filter((b) => b.type === "text").map((b) => b.text).join("\\n");
+      const firstBlockText = (params.prompt?.[0]?.type === "text" ? params.prompt[0].text : "") || "";
       const imageBlocks = (params.prompt ?? []).filter((b) => b.type === "image");
       const resourceBlocks = (params.prompt ?? []).filter((b) => b.type === "resource");
+
+      if (firstBlockText === "/compact") {
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "session_info_update", _meta: { "opencode/compaction": { status: "started", messageId: "cmp_1" } } },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "session_info_update", _meta: { "opencode/compaction": { status: "completed", messageId: "cmp_1" } } },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Compacted." } },
+          },
+        });
+        send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+        return;
+      }
+
+      if (firstBlockText.startsWith("/goal ")) {
+        const arg = firstBlockText.slice(6).trim();
+        if (arg === "clear") {
+          send({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: { sessionId: s.sessionId, update: { sessionUpdate: "session_info_update", _meta: { "opencode/goal": null } } },
+          });
+        } else if (arg === "pause") {
+          send({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: { sessionId: s.sessionId, update: { sessionUpdate: "session_info_update", _meta: { "opencode/goal": { id: "g1", objective: "Ship it", status: "paused", reason: "Paused by the user", rounds: 1, maxRounds: 50 } } } },
+          });
+        } else if (arg === "resume") {
+          send({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: { sessionId: s.sessionId, update: { sessionUpdate: "session_info_update", _meta: { "opencode/goal": { id: "g1", objective: "Ship it", status: "active", rounds: 2, maxRounds: 50 } } } },
+          });
+        } else {
+          send({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: { sessionId: s.sessionId, update: { sessionUpdate: "session_info_update", _meta: { "opencode/goal": { id: "g1", objective: arg, status: "active", rounds: 0, maxRounds: 50 } } } },
+          });
+        }
+        send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+        return;
+      }
+
+      if (text.includes("[PENDING_THEN_COMMAND]")) {
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "tool_call", toolCallId: "tc_shell", name: "shell", title: "shell", kind: "execute", status: "pending", rawInput: { cwd: s.cwd } },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "tool_call_update", toolCallId: "tc_shell", title: "echo hi", kind: "execute", status: "in_progress", rawInput: { command: "echo hi", cwd: s.cwd } },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "tool_call_update", toolCallId: "tc_shell", status: "completed", content: [{ type: "content", content: { type: "text", text: "hi\\n" } }], rawOutput: { metadata: { exit: 0 } } },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: s.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ran shell" } } },
+        });
+        send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+        return;
+      }
+
+      if (text.includes("[SUBAGENT_BG_WAKE]")) {
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "tool_call", toolCallId: "tc_sub", name: "subagent", title: "subagent", kind: "think", status: "in_progress", rawInput: { agent: "general", description: "Check status" } },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "tool_call_update", toolCallId: "tc_sub", status: "completed", content: [{ type: "content", content: { type: "text", text: "The subagent is working in the background (sessionID: ses_child_99)." } }] },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: "ses_child_99",
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "child-progress" } },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: s.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "launched" } } },
+        });
+        send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+        setTimeout(() => {
+          send({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: { sessionId: s.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Subagent finished with RESULT_42." } } },
+          });
+          send({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: { sessionId: s.sessionId, update: { sessionUpdate: "usage_update", used: 15000, size: 200000 } },
+          });
+        }, 40);
+        return;
+      }
 
       if (text.includes("[TOOL_AND_DIFF]")) {
         send({
@@ -773,6 +914,82 @@ describe("OpenCodeAcpAdapter", () => {
       const restart = await adapter.restartSession(first.sessionId);
       expect(restart.outcome).toBe("closed");
       expect(adapter.sessionRestartPending(first.sessionId)).toBeUndefined();
+    } finally {
+      await adapter.destroy();
+    }
+  });
+
+  it("unwraps native slash commands (/compact, /goal), strips /plan args, tracks goal state, defers pending tool_use, restores default model, and delivers post-turn wakes", async () => {
+    const dir = await makeTempDir("oc-adapter-6-");
+    const cli = await createMockOpenCodeCli(dir);
+    const adapter = new OpenCodeAcpAdapter(cli, { workspacePath: dir, mcpServers: [], wakeQuietMs: 60 });
+    expect(adapter.canInterruptHistorySnapshot).toBe(true);
+    try {
+      const s = await adapter.createSession();
+
+      // 1. Native /compact works on turn 1 even with instructions + turnInstructions (unwrapped in block 0).
+      const compactEvents: EngineStreamEvent[] = [];
+      const compactRes = await adapter.sendUserMessage(s.sessionId, {
+        text: "/compact",
+        instructions: "System instructions",
+        turnInstructions: "Per-turn instructions",
+        onEngineEvent: (e) => { compactEvents.push(e); },
+      });
+      expect(compactEvents.filter((e) => e.type === "context_compaction").map((e) => e.status)).toEqual(["started", "completed"]);
+      const nativeId = compactRes.sessionId!;
+
+      // 2. /plan <args> switches to plan mode and strips leading `/plan ` before sending to OpenCode.
+      const planArgs = await adapter.sendUserMessage(nativeId, { text: "/plan inspect architecture" });
+      expect(planArgs.text).toContain("mode=plan");
+      expect(planArgs.text).toContain("inspect architecture");
+      expect(planArgs.text).not.toContain("/plan inspect");
+
+      // Bare /build supports ja locale too.
+      const buildJa = await adapter.sendUserMessage(nativeId, { text: "/build", locale: "ja" });
+      expect(buildJa.text).toContain("Build");
+
+      // 3. Pending tool_call ({ cwd }) waits until in_progress so real command reaches tool_use.
+      const shellEvents: EngineStreamEvent[] = [];
+      await adapter.sendUserMessage(nativeId, {
+        text: "[PENDING_THEN_COMMAND]",
+        onEngineEvent: (e) => { shellEvents.push(e); },
+      });
+      const toolUses = shellEvents.filter((e) => e.type === "tool_use");
+      expect(toolUses).toHaveLength(1);
+      expect(toolUses[0]?.toolInput).toMatchObject({ command: "echo hi" });
+
+      // 4. Native /goal lifecycle: set, status, history blocked while active, pause, resume, clear.
+      const goalSet = await adapter.sendUserMessage(nativeId, { text: "/goal Ship it", locale: "zh" });
+      expect(goalSet.text).toContain("Ship it");
+      const goalStatus = await adapter.sendUserMessage(nativeId, { text: "/goal", locale: "zh" });
+      expect(goalStatus.text).toContain("Ship it");
+      expect(goalStatus.text).toContain("active");
+      expect(await adapter.getHistoryState(nativeId)).toMatchObject({ blocked: "goal_active" });
+      expect(await adapter.forkHistory(nativeId, {})).toMatchObject({ outcome: "rejected", reason: "goal_active" });
+      const goalPause = await adapter.sendUserMessage(nativeId, { text: "/goal pause", locale: "en" });
+      expect(goalPause.text).toContain("Paused");
+      const goalResume = await adapter.sendUserMessage(nativeId, { text: "/goal resume", locale: "en" });
+      expect(goalResume.text).toContain("Resumed");
+      const goalClear = await adapter.sendUserMessage(nativeId, { text: "/goal clear", locale: "zh" });
+      expect(goalClear.text).toContain("已清除");
+
+      // 5. Clearing model override restores the session's default model on a live worker.
+      const customModel = await adapter.sendUserMessage(nativeId, { text: "check1", committedConfig: { model: "anthropic/claude-sonnet-4" } });
+      expect(customModel.text).toContain("model=anthropic/claude-sonnet-4");
+      const defaultModel = await adapter.sendUserMessage(nativeId, { text: "check2", committedConfig: { model: "" } });
+      expect(defaultModel.text).toContain("model=openai/gpt-5.4");
+
+      // 6. Post-turn background subagent wakeups are delivered as task_notification & child updates route via sessionID.
+      const wakeEvents: EngineStreamEvent[] = [];
+      await adapter.sendUserMessage(nativeId, {
+        text: "[SUBAGENT_BG_WAKE]",
+        onEngineEvent: (e) => { wakeEvents.push(e); },
+      });
+      expect(wakeEvents.some((e) => e.type === "tool_progress" && e.toolUseId === "tc_sub" && e.text.includes("child-progress"))).toBe(true);
+      await new Promise((r) => setTimeout(r, 250));
+      const notif = wakeEvents.find((e) => e.type === "task_notification");
+      expect(notif).toMatchObject({ type: "task_notification", status: "completed", origin: "bound" });
+      expect(notif?.type === "task_notification" && notif.text).toContain("RESULT_42");
     } finally {
       await adapter.destroy();
     }

@@ -1325,7 +1325,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     editGroupDraft(text, !!files.length || !!reply); groupDraft(selected).text = text;
     queueDraftText(selected, text);
     if (mentionTargets?.length) keepMentionTargets(text);
-    if (current?.type === "direct" && (activeBot?.engine === "codex" || activeBot?.engine === "pi" || activeBot?.engine === "omp")) void retireEditedSteeringDraft(connection, selected, current.botIds[0]!, text).catch(() => undefined);
+    if (current?.type === "direct" && (activeBot?.engine === "codex" || activeBot?.engine === "pi" || activeBot?.engine === "omp" || activeBot?.engine === "opencode")) void retireEditedSteeringDraft(connection, selected, current.botIds[0]!, text).catch(() => undefined);
     if (current?.type === "direct" && activeBot?.engine === "claude") void retireEditedNativeInputDraft(connection, selected, current.botIds[0]!, text).catch(() => undefined);
   };
   const composeWidget = (message: Message, raw: string): boolean => {

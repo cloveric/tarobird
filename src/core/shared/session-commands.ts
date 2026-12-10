@@ -804,7 +804,7 @@ async function handleLocalSessionCommandUnlocked(input: LocalSessionCommandInput
 
       detachMessage = hostT(locale, "已断开恢复的 session，回到 bot 默认工作区。");
       await context.api.sendMessage(normalized.chatId, detachMessage);
-    } else if (cfg.engine === "codex" || cfg.engine === "antigravity" || cfg.engine === "kimi" || cfg.engine === "deepseek" || cfg.engine === "pi" || cfg.engine === "omp") {
+    } else if (cfg.engine === "codex" || cfg.engine === "antigravity" || cfg.engine === "kimi" || cfg.engine === "deepseek" || cfg.engine === "pi" || cfg.engine === "omp" || cfg.engine === "opencode") {
       const removed = await removeSessionForConversation(sessionStore, normalized);
       if (cfg.engine === "codex") {
         detachMessage = hostT(locale, removed ? "已断开当前 Codex thread。下一条消息会新建 thread。" : "当前没有绑定的 Codex thread。");
@@ -816,6 +816,8 @@ async function handleLocalSessionCommandUnlocked(input: LocalSessionCommandInput
         detachMessage = hostT(locale, removed ? "已断开当前 Pi 会话。下一条消息会新建会话。" : "当前没有绑定的 Pi 会话。");
       } else if (cfg.engine === "omp") {
         detachMessage = hostT(locale, removed ? "已断开当前 omp 会话。下一条消息会新建会话。" : "当前没有绑定的 omp 会话。");
+      } else if (cfg.engine === "opencode") {
+        detachMessage = hostT(locale, removed ? "已断开当前 OpenCode session。下一条消息会新建 session。" : "当前没有绑定的 OpenCode session。");
       } else {
         detachMessage = hostT(locale, removed ? "已断开当前 DeepSeek Harness session。下一条消息会新建 session。" : "当前没有绑定的 DeepSeek Harness session。");
       }

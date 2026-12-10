@@ -14,6 +14,7 @@ describe("Bot model brand", () => {
     ["anthropic/fable-5[1m]", "claude"], ["claude-fable-5", "claude"], ["us.anthropic.fable-5:0", "claude"],
     ["google/gemini-3.7-pro-high", "gemini"], ["DeepSeek-V4", "deepseek"], ["deepseek/deepseek-reasoner", "deepseek"],
     ["kimi-code/k3", "kimi"], ["moonshot-v1-128k", "kimi"], ["kimi-k2-thinking", "kimi"],
+    ["opencode/big-pickle", "opencode"], ["opencode/muse-ember-1.1-free", "opencode"],
   ])("recognizes %s regardless of the runtime engine", (model, brand) => {
     expect(resolveModelBrand({ engine: "antigravity", model })).toEqual({ brand, source: "model" });
   });

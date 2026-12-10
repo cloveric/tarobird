@@ -1308,7 +1308,6 @@ export const HOST_EN = {
   "OpenCode 尚未确认当前模型支持这个思考档位。请重新读取模型列表，或使用 /effort default。": "OpenCode has not confirmed this effort level for the current model. Reload the model catalog or use /effort default.",
   "用法: /engine [claude|codex|kimi|deepseek|antigravity|pi|omp|opencode]": "Usage: /engine [claude|codex|kimi|deepseek|antigravity|pi|omp|opencode]",
   "OpenCode 不提供带沙箱的 full-auto，权限未更改。工具审批请用 /yolo off；原生访问请用 /yolo unsafe，这不会提供 OS 沙箱。": "OpenCode does not offer sandboxed full-auto; permissions were not changed. Use /yolo off for tool approvals, or /yolo unsafe for auto-allow without an OS sandbox.",
-  "OpenCode 没有结构化 /goal 目标模式，本次没有启动任何任务，也没有改动目标。请直接发送任务；需要目标模式时请切换到 Codex、Claude、DeepSeek 或 omp。": "OpenCode does not provide a structured /goal mode; nothing was started or changed. Send your task directly, or switch to Codex, Claude, DeepSeek, or omp for goal mode.",
   "OpenCode 不提供带沙箱的 full-auto，权限未更改；请选择普通审批或 unsafe bypass。": "OpenCode does not offer sandboxed full-auto; permissions were not changed. Choose Normal approval or Unsafe bypass.",
   "错误：OpenCode 尚未登录或提供商凭据已失效。请在运行此 Bot 的主机上执行 `opencode auth login`（或配置提供商凭据），完成后重试。聊天记录会保留。": "Error: OpenCode is not signed in or provider credentials have expired. Run `opencode auth login` (or configure provider credentials) on the host running this Bot, then retry. Your conversation is preserved.",
   "所选模型在 OpenCode 中不可用。请检查模型名称和供应商登录状态，或选择可用模型后重试。": "The selected model is not available in OpenCode. Check the model ID and provider sign-in, or select an available model and retry.",
@@ -1316,6 +1315,9 @@ export const HOST_EN = {
   "OpenCode 自动允许；无 OS 沙箱": "OpenCode auto-allow; no OS sandbox",
   "/compact 仅支持 Claude、Kimi、DeepSeek 与 OpenCode 引擎。当前引擎不会执行本地上下文压缩；如需清空当前会话，请使用 /reset。": "/compact is only supported with the Claude, Kimi, DeepSeek, and OpenCode engines. The current engine does not run local context compaction; use /reset to clear this conversation.",
   "已断开当前 OpenCode session，并恢复到 /resume 之前的对话。": "Detached the current OpenCode session and restored the conversation from before /resume.",
+  "已断开当前 OpenCode session。下一条消息会新建 session。": "Detached the current OpenCode session. The next message will start a new session.",
+  "当前没有绑定的 OpenCode session。": "No OpenCode session is currently attached.",
+  "……共 {0} 个可用模型。": "... {0} available models in total.",
   "恢复 OpenCode 会话": "Resume OpenCode session",
   "没有找到 OpenCode 会话。": "No OpenCode sessions found.",
 } as const satisfies Record<string, string>;

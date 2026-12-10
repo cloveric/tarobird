@@ -49,10 +49,42 @@ function scanner(result: BotCapabilities) {
     } catch (error) { status = (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unreadable"; return null; }
     finally { await handle?.close(); if (report && result.sources.length < 200) result.sources.push({ source: clean(source), kind, status }); }
   }
-  async function document(file: string, source: string, format: "json" | "toml" = "json", maxBytes?: number): Promise<Record<string, unknown>> {
+function stripJsonc(text: string): string {
+  let out = "";
+  let inString = false;
+  let escape = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    const next = text[i + 1];
+    if (inString) {
+      out += ch;
+      if (escape) escape = false;
+      else if (ch === "\\") escape = true;
+      else if (ch === "\"") inString = false;
+      continue;
+    }
+    if (ch === "\"") {
+      inString = true;
+      out += ch;
+    } else if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < text.length && text[i] !== "\n") i++;
+      if (i < text.length) out += "\n";
+    } else if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
+      i++;
+    } else {
+      out += ch;
+    }
+  }
+  return out.replace(/,\s*([}\]])/g, "$1");
+}
+
+  async function document(file: string, source: string, format: "json" | "jsonc" | "toml" = "json", maxBytes?: number): Promise<Record<string, unknown>> {
     const text = await raw(file, source, "config", true, maxBytes); if (text === null) return {};
     try {
-      const parsed: unknown = format === "toml" ? parseToml(text) : JSON.parse(text);
+      const parsed: unknown = format === "toml" ? parseToml(text) : JSON.parse(format === "jsonc" ? stripJsonc(text) : text);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("config_requires_object");
       return parsed as Record<string, unknown>;
     }
@@ -255,7 +287,7 @@ async function scanEngine(scan: Scanner, engine: CapabilityEngine, env: NodeJS.P
   } else if (engine === "opencode") {
     const configDir = opencodeConfigDir(env, home, workspace ?? home);
     const scanOpenCodeConfig = async (file: string, label: string, scope: BotCapability["scope"]) => {
-      const data = await document(file, label);
+      const data = await document(file, label, file.endsWith(".jsonc") ? "jsonc" : "json");
       mcp(data.mcp ?? data.mcpServers, label, scope);
     };
     if (user) {
@@ -263,11 +295,13 @@ async function scanEngine(scan: Scanner, engine: CapabilityEngine, env: NodeJS.P
         await scanOpenCodeConfig(env.OPENCODE_CONFIG.trim(), "$OPENCODE_CONFIG", "user");
       }
       await scanOpenCodeConfig(path.join(configDir, "opencode.json"), "~/.config/opencode/opencode.json", "user");
+      await scanOpenCodeConfig(path.join(configDir, "opencode.jsonc"), "~/.config/opencode/opencode.jsonc", "user");
       await skills(path.join(configDir, "skills"), "~/.config/opencode/skills", "user");
       await skills(path.join(home, ".agents/skills"), "~/.agents/skills", "user");
     }
     if (workspace) {
       await scanOpenCodeConfig(path.join(workspace, "opencode.json"), "workspace/opencode.json", "workspace");
+      await scanOpenCodeConfig(path.join(workspace, "opencode.jsonc"), "workspace/opencode.jsonc", "workspace");
       await skills(path.join(workspace, ".opencode/skills"), "workspace/.opencode/skills", "workspace");
       await skills(path.join(workspace, ".agents/skills"), "workspace/.agents/skills", "workspace");
     }

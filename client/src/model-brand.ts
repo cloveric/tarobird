@@ -14,6 +14,7 @@ export function resolveModelBrand(bot?: ModelIdentity): { brand: ModelBrand; sou
   else if (/^gemini(?:[-_.\s\[]|$)/.test(leaf)) brand = "gemini";
   else if (/^deepseek(?:[-_.\s\[]|$)/.test(leaf)) brand = "deepseek";
   else if (/^(?:kimi|moonshot)(?:[-_.\s\[]|$)/.test(leaf) || /^kimi(?:-code)?\//.test(model)) brand = "kimi";
+  else if (/^opencode\//.test(model)) brand = "opencode";
   if (brand) return { brand, source: "model" };
   if (model && !["default", "auto"].includes(model)) return;
   const engine = (bot.engine ?? "").trim().toLowerCase();

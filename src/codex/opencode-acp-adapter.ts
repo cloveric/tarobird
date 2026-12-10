@@ -121,10 +121,28 @@ export type OpenCodeAcpAdapterOptions = {
   closeTimeoutMs?: number;
   cancelGraceMs?: number;
   steerTimeoutMs?: number;
+  wakeQuietMs?: number;
   idleWorkerTtlMs?: number;
   idleSweepIntervalMs?: number;
   turnTimeoutMs?: number | null;
   inactivityTimeoutMs?: number | null;
+};
+
+type OpenCodeGoalState = {
+  id?: string;
+  objective: string;
+  status: string;
+  reason?: string;
+  rounds?: number;
+  maxRounds?: number;
+  updatedAt?: number;
+};
+
+type OpenCodeWakeState = {
+  text: string;
+  openTools: Set<string>;
+  timer?: ReturnType<typeof setTimeout>;
+  owner?: CodexUserMessageInput["onEngineEvent"];
 };
 
 type SelectOption = { value: string; name?: string };
@@ -165,6 +183,8 @@ type Turn = {
   approvals: AbortController;
   eventChain: Promise<void>;
   stopRequested: boolean;
+  goalAction?: "set" | "pause" | "resume" | "clear";
+  goalObjective?: string;
   stopKillOptions?: { graceMs: number };
   stopTimer?: ReturnType<typeof setTimeout>;
   totalTimer?: ReturnType<typeof setTimeout>;
@@ -185,13 +205,18 @@ type Worker = {
   approvalMode: ApprovalMode;
   launchKey: string;
   configOptions: ConfigSelect[];
+  defaultModel?: string;
   currentModeId?: string;
+  goal?: OpenCodeGoalState | null;
   appliedInstructions?: string;
   announceSession: boolean;
   turn: Turn | null;
+  lastTurnHandler?: CodexUserMessageInput["onEngineEvent"];
+  wake: OpenCodeWakeState | null;
   reserved: boolean;
   tools: Map<string, ToolState>;
   finishedTools: Set<string>;
+  childToolBySessionId: Map<string, string>;
   pendingPermissions: number;
   contextUsage?: { used: number; size: number };
   sessionCostUsd?: number;
@@ -223,10 +248,12 @@ const DEFAULT_INITIALIZE_TIMEOUT_MS = 30_000;
 const DEFAULT_CLOSE_TIMEOUT_MS = 3_000;
 const DEFAULT_CANCEL_GRACE_MS = 10_000;
 const DEFAULT_STEER_TIMEOUT_MS = 8_000;
+const DEFAULT_WAKE_QUIET_MS = 2_000;
 const DEFAULT_IDLE_WORKER_TTL_MS = 2 * 60 * 60_000;
 const DEFAULT_IDLE_SWEEP_INTERVAL_MS = 60_000;
 const MAX_NATIVE_COMMANDS = 500;
 const MAX_FINISHED_TOOLS_PER_WORKER = 512;
+const MAX_CHILD_SESSION_LINKS = 128;
 const STOPPED_BY_USER = "Task was stopped by user";
 const NATIVE_COMMAND_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const IMAGE_MIME: Record<string, string> = {
@@ -508,6 +535,7 @@ function matchElicitationOption(options: readonly ElicitationOption[], input: st
 export class OpenCodeAcpAdapter implements CodexAdapter {
   readonly bridgeInstructionMode = "generic-file-blocks" as const;
   readonly supportsTurnScopedEnv = false;
+  readonly canInterruptHistorySnapshot = true as const;
   readonly inFlightSendBehavior = "steer" as const;
   readonly reportsSteerOutcome = true as const;
   readonly turnRuntimeLimitMs: number | null;
@@ -523,6 +551,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
   private readonly closeTimeoutMs: number;
   private readonly cancelGraceMs: number;
   private readonly steerTimeoutMs: number;
+  private readonly wakeQuietMs: number;
   private readonly idleWorkerTtlMs: number;
   private readonly inactivityTimeoutMs: number | null;
 
@@ -539,7 +568,9 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
 
   constructor(executable: string, options: OpenCodeAcpAdapterOptions) {
     this.executable = executable;
-    this.childEnv = { ...(options.childEnv ?? process.env) };
+    const env = { ...(options.childEnv ?? process.env) };
+    delete env.TELEGRAM_BOT_TOKEN;
+    this.childEnv = env;
     this.configPath = options.configPath;
     this.workspacePath = options.workspacePath;
     this.mcpServers = options.mcpServers;
@@ -549,6 +580,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     this.closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
     this.cancelGraceMs = options.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
     this.steerTimeoutMs = options.steerTimeoutMs ?? DEFAULT_STEER_TIMEOUT_MS;
+    this.wakeQuietMs = options.wakeQuietMs ?? DEFAULT_WAKE_QUIET_MS;
     this.idleWorkerTtlMs = options.idleWorkerTtlMs ?? DEFAULT_IDLE_WORKER_TTL_MS;
     this.turnRuntimeLimitMs = options.turnTimeoutMs === undefined ? ENGINE_DEFAULT_TURN_TIMEOUT_MS : options.turnTimeoutMs;
     this.inactivityTimeoutMs = options.inactivityTimeoutMs === undefined ? ENGINE_DEFAULT_INACTIVITY_TIMEOUT_MS : options.inactivityTimeoutMs;
@@ -582,7 +614,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
 
   hasPendingNativeWork(): boolean {
     for (const worker of new Set(this.workers.values())) {
-      if (!worker.removed && (worker.turn || worker.reserved || worker.pendingPermissions > 0)) return true;
+      if (!worker.removed && (worker.turn || worker.reserved || worker.pendingPermissions > 0 || worker.wake !== null)) return true;
     }
     return false;
   }
@@ -659,13 +691,17 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       throw new Error("OpenCode session already has an active turn");
     }
     worker.reserved = true;
+    worker.lastTurnHandler = input.onEngineEvent;
     try {
       await this.applyTurnConfig(worker, runtimeConfig, Boolean(input.engineOverride?.effort));
       const trimmedCommand = (input.authoredText ?? input.text).trim();
-      if (/^\/plan(?:\s|$)/i.test(trimmedCommand) || /^\/build(?:\s|$)/i.test(trimmedCommand)) {
-        const targetMode = /^\/plan/i.test(trimmedCommand) ? "plan" : "build";
+      const modeMatch = /^\/(plan|build)(?:\s+([\s\S]+))?$/i.exec(trimmedCommand);
+      let effectiveInput = input;
+      if (modeMatch) {
+        const targetMode = modeMatch[1]!.toLowerCase() as "plan" | "build";
+        const modeArgs = modeMatch[2]?.trim() ?? "";
         await this.applySessionMode(worker, targetMode);
-        if (trimmedCommand.toLowerCase() === `/${targetMode}`) {
+        if (!modeArgs) {
           worker.reserved = false;
           const nativeId = worker.sessionId ?? sessionId;
           if (worker.announceSession && worker.sessionId) {
@@ -673,21 +709,52 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
             await input.onEngineEvent?.({ type: "session", sessionId: worker.sessionId });
           }
           const confirmation = targetMode === "plan"
-            ? (input.locale === "zh" ? "已切换到 Plan（只读规划）模式。" : "Switched to Plan (read-only) mode.")
-            : (input.locale === "zh" ? "已切换到 Build 模式。" : "Switched to Build mode.");
+            ? (input.locale === "zh" ? "已切换到 Plan（只读规划）模式。" : input.locale === "ja" ? "Plan（読み取り専用プラン）モードに切り替えました。" : "Switched to Plan (read-only) mode.")
+            : (input.locale === "zh" ? "已切换到 Build 模式。" : input.locale === "ja" ? "Build モードに切り替えました。" : "Switched to Build mode.");
           await input.onEngineEvent?.({ type: "assistant_text", text: confirmation, sessionId: nativeId });
           await input.onEngineEvent?.({ type: "result", text: confirmation, sessionId: nativeId });
           return { text: confirmation, sessionId: worker.sessionId ?? undefined };
         }
+        effectiveInput = {
+          ...input,
+          text: input.text.trimStart().replace(/^\/(?:plan|build)\s+/i, ""),
+          ...(input.authoredText !== undefined ? { authoredText: modeArgs } : {}),
+        };
       }
 
-      const blocks = await this.buildPromptBlocks(worker, input);
+      const goalMatch = /^\/goal(?:\s+([\s\S]+))?$/i.exec(effectiveInput.text.trim());
+      let goalAction: Turn["goalAction"];
+      let goalObjective: string | undefined;
+      if (goalMatch) {
+        const rest = goalMatch[1]?.trim() ?? "";
+        if (!rest || /^status$/i.test(rest)) {
+          worker.reserved = false;
+          const nativeId = worker.sessionId ?? sessionId;
+          if (worker.announceSession && worker.sessionId) {
+            worker.announceSession = false;
+            await input.onEngineEvent?.({ type: "session", sessionId: worker.sessionId });
+          }
+          const statusText = this.formatGoalStatus(worker.goal, input.locale);
+          await input.onEngineEvent?.({ type: "assistant_text", text: statusText, sessionId: nativeId });
+          await input.onEngineEvent?.({ type: "result", text: statusText, sessionId: nativeId });
+          return { text: statusText, sessionId: worker.sessionId ?? undefined };
+        }
+        if (/^pause$/i.test(rest)) goalAction = "pause";
+        else if (/^resume$/i.test(rest)) goalAction = "resume";
+        else if (/^clear$/i.test(rest)) goalAction = "clear";
+        else {
+          goalAction = "set";
+          goalObjective = rest;
+        }
+      }
+
+      const blocks = await this.buildPromptBlocks(worker, effectiveInput);
       input.assertBeforeInputCommit?.();
       if (input.abortSignal?.aborted) {
         throw new EngineTurnCancelledError(STOPPED_BY_USER);
       }
 
-      return await this.runTurn(worker, sessionId, blocks, input);
+      return await this.runTurn(worker, sessionId, blocks, effectiveInput, goalAction, goalObjective);
     } finally {
       worker.reserved = false;
     }
@@ -790,9 +857,11 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       configOptions: [],
       announceSession: false,
       turn: null,
+      wake: null,
       reserved: false,
       tools: new Map(),
       finishedTools: new Set(),
+      childToolBySessionId: new Map(),
       pendingPermissions: 0,
       stderrTail: "",
       lastActivityAt: Date.now(),
@@ -891,6 +960,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
 
       const modeOpt = findConfigOption(worker.configOptions, "mode", "mode");
       worker.currentModeId = modeOpt?.currentValue;
+      worker.defaultModel = findConfigOption(worker.configOptions, "model", "model")?.currentValue;
       worker.rejectStart = undefined;
 
       this.workers.set(sessionKey, worker);
@@ -913,26 +983,27 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
   ): Promise<void> {
     if (!worker.sessionId) return;
     const modelOpt = findConfigOption(worker.configOptions, "model", "model");
-    if (config.model && modelOpt && modelOpt.currentValue !== config.model) {
+    const targetModel = config.model || worker.defaultModel;
+    if (targetModel && modelOpt && modelOpt.currentValue !== targetModel) {
       let res: unknown;
       try {
         res = await withTimeout(
           worker.connection.agent.request(acpMethods.agent.session.setConfigOption, {
             sessionId: worker.sessionId,
             configId: modelOpt.id,
-            value: config.model,
+            value: targetModel,
           }),
           this.initializeTimeoutMs,
           "OpenCode ACP model selection timed out",
         );
       } catch (error) {
         const detail = readAcpErrorMessage(error);
-        if (/invalid|unknown|not found|unavailable|unsupported/i.test(detail)) {
+        if (config.model && /invalid|unknown|not found|unavailable|unsupported/i.test(detail)) {
           throw new Error(`Invalid model selection: ${config.model} is not available in OpenCode. (${detail})`, { cause: error });
         }
-        throw error;
+        if (config.model) throw error;
       }
-      worker.configOptions = normalizeConfigOptions(asRecord(res)?.configOptions);
+      if (res) worker.configOptions = normalizeConfigOptions(asRecord(res)?.configOptions);
     }
 
     const effortOpt = findConfigOption(worker.configOptions, "effort", "thought_level");
@@ -1054,15 +1125,86 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     }
 
     let userBody = input.text;
-    if (referencedFiles.length > 0 && !referencedFiles.every((f) => userBody.includes(f))) {
-      const missing = referencedFiles.filter((f) => !userBody.includes(f));
-      if (missing.length > 0) {
-        userBody = `${userBody}\n\nAttached files:\n${missing.map((f) => `- ${f}`).join("\n")}`;
-      }
+    const trimmedUser = userBody.trimStart();
+    const isSlashCommand = /^\/[A-Za-z0-9][A-Za-z0-9._:-]*(?:\s|$)/.test(trimmedUser);
+    const missingFiles = referencedFiles.filter((f) => !userBody.includes(f));
+    const attachedFilesSection = missingFiles.length > 0
+      ? `Attached files:\n${missingFiles.map((f) => `- ${f}`).join("\n")}`
+      : "";
+
+    if (isSlashCommand) {
+      // OpenCode ACP only expands native slash commands (`/compact`, `/goal`, `/review`, `/init`, skills)
+      // when the command starts the very first prompt block without leading wrapper tags.
+      const blocks: ContentBlock[] = [{ type: "text", text: trimmedUser }];
+      const trailingContext = [...sections, ...(attachedFilesSection ? [attachedFilesSection] : [])].join("\n\n");
+      if (trailingContext) blocks.push({ type: "text", text: trailingContext });
+      blocks.push(...attachmentBlocks);
+      return blocks;
+    }
+
+    if (attachedFilesSection) {
+      userBody = `${userBody}\n\n${attachedFilesSection}`;
     }
     sections.push(userBody);
 
     return [{ type: "text", text: sections.join("\n\n") }, ...attachmentBlocks];
+  }
+
+  private formatGoalStatus(goal: OpenCodeGoalState | null | undefined, locale: CodexUserMessageInput["locale"]): string {
+    if (!goal || !goal.objective) {
+      if (locale === "zh") return "当前没有进行中的 OpenCode 目标。用法：`/goal <目标>`、`/goal pause`、`/goal resume`、`/goal clear`。";
+      if (locale === "ja") return "現在進行中の OpenCode 目標はありません。使い方：`/goal <目標>`、`/goal pause`、`/goal resume`、`/goal clear`。";
+      return "No active OpenCode goal. Usage: `/goal <objective>`, `/goal pause`, `/goal resume`, `/goal clear`.";
+    }
+    const rounds = goal.rounds !== undefined
+      ? (goal.maxRounds !== undefined ? `${goal.rounds}/${goal.maxRounds}` : String(goal.rounds))
+      : undefined;
+    if (locale === "zh") {
+      return [
+        `目标：${goal.objective}`,
+        `状态：${goal.status}${goal.reason ? `（${goal.reason}）` : ""}`,
+        ...(rounds ? [`轮次：${rounds}`] : []),
+      ].join("\n");
+    }
+    if (locale === "ja") {
+      return [
+        `目標：${goal.objective}`,
+        `状態：${goal.status}${goal.reason ? `（${goal.reason}）` : ""}`,
+        ...(rounds ? [`ラウンド：${rounds}`] : []),
+      ].join("\n");
+    }
+    return [
+      `Goal: ${goal.objective}`,
+      `Status: ${goal.status}${goal.reason ? ` (${goal.reason})` : ""}`,
+      ...(rounds ? [`Rounds: ${rounds}`] : []),
+    ].join("\n");
+  }
+
+  private formatGoalAck(
+    action: NonNullable<Turn["goalAction"]>,
+    goal: OpenCodeGoalState | null | undefined,
+    objective: string | undefined,
+    locale: CodexUserMessageInput["locale"],
+  ): string {
+    if (action === "clear") {
+      if (locale === "zh") return "已清除 OpenCode 目标。";
+      if (locale === "ja") return "OpenCode の目標をクリアしました。";
+      return "Cleared the OpenCode goal.";
+    }
+    if (action === "pause") {
+      if (locale === "zh") return goal ? `已暂停 OpenCode 目标：${goal.objective}` : "已暂停 OpenCode 目标。";
+      if (locale === "ja") return goal ? `OpenCode の目標を一時停止しました：${goal.objective}` : "OpenCode の目標を一時停止しました。";
+      return goal ? `Paused OpenCode goal: ${goal.objective}` : "Paused the OpenCode goal.";
+    }
+    if (action === "resume") {
+      if (locale === "zh") return goal ? `已恢复 OpenCode 目标：${goal.objective}` : "已恢复 OpenCode 目标。";
+      if (locale === "ja") return goal ? `OpenCode の目標を再開しました：${goal.objective}` : "OpenCode の目標を再開しました。";
+      return goal ? `Resumed OpenCode goal: ${goal.objective}` : "Resumed the OpenCode goal.";
+    }
+    const target = goal?.objective || objective || "";
+    if (locale === "zh") return target ? `已启动 OpenCode 目标：${target}` : "已启动 OpenCode 目标。";
+    if (locale === "ja") return target ? `OpenCode の目標を開始しました：${target}` : "OpenCode の目標を開始しました。";
+    return target ? `Started OpenCode goal: ${target}` : "Started the OpenCode goal.";
   }
 
   private runTurn(
@@ -1070,6 +1212,8 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     sessionKey: string,
     blocks: ContentBlock[],
     input: CodexUserMessageInput,
+    goalAction?: Turn["goalAction"],
+    goalObjective?: string,
   ): Promise<CodexAdapterResponse> {
     return new Promise<CodexAdapterResponse>((resolve, reject) => {
       const turn: Turn = {
@@ -1086,6 +1230,8 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
         approvals: new AbortController(),
         eventChain: Promise.resolve(),
         stopRequested: false,
+        ...(goalAction ? { goalAction } : {}),
+        ...(goalObjective ? { goalObjective } : {}),
         timeoutsDisabled: input.disableRuntimeTimeout === true,
         done: false,
         resolve,
@@ -1141,8 +1287,21 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
             this.settleTurn(turn, withFailedTurnUsage(new EngineTurnCancelledError(STOPPED_BY_USER), usage));
             return;
           }
-          const finalText = turn.text;
+          let finalText = turn.text;
           const nativeId = worker.sessionId ?? sessionKey;
+          if (turn.goalAction === "clear") {
+            worker.goal = null;
+          } else if (turn.goalAction === "set" && turn.goalObjective && !worker.goal) {
+            worker.goal = { objective: turn.goalObjective, status: "active" };
+          } else if (turn.goalAction === "pause" && worker.goal) {
+            worker.goal = { ...worker.goal, status: "paused" };
+          } else if (turn.goalAction === "resume" && worker.goal) {
+            worker.goal = { ...worker.goal, status: "active" };
+          }
+          if (!finalText.trim() && turn.goalAction) {
+            finalText = this.formatGoalAck(turn.goalAction, worker.goal, turn.goalObjective, turn.locale);
+            this.emit(turn, { type: "assistant_text", text: finalText, sessionId: nativeId });
+          }
           this.emit(turn, { type: "result", text: finalText, sessionId: nativeId });
           await turn.eventChain;
           this.settleTurn(turn, {
@@ -1345,32 +1504,74 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     // Child-session updates carry a distinct sessionId or child metadata; route to tool_progress
     // without polluting the parent turn's final assistant_text.
     const meta = asRecord(update._meta);
+    if (kind === "session_info_update" && meta && Object.prototype.hasOwnProperty.call(meta, "opencode/goal")) {
+      const rawGoal = meta["opencode/goal"];
+      if (rawGoal === null) {
+        worker.goal = null;
+      } else {
+        const goalRec = asRecord(rawGoal);
+        if (goalRec && typeof goalRec.objective === "string") {
+          worker.goal = {
+            ...(typeof goalRec.id === "string" ? { id: goalRec.id } : {}),
+            objective: goalRec.objective,
+            status: typeof goalRec.status === "string" ? goalRec.status : "active",
+            ...(typeof goalRec.reason === "string" && goalRec.reason ? { reason: goalRec.reason } : {}),
+            ...(typeof goalRec.rounds === "number" && Number.isFinite(goalRec.rounds) ? { rounds: goalRec.rounds } : {}),
+            ...(typeof goalRec.maxRounds === "number" && Number.isFinite(goalRec.maxRounds) ? { maxRounds: goalRec.maxRounds } : {}),
+            ...(typeof goalRec.updatedAt === "number" && Number.isFinite(goalRec.updatedAt) ? { updatedAt: goalRec.updatedAt } : {}),
+          };
+        }
+      }
+    }
+
     const isChildSession = Boolean(worker.sessionId && notification.sessionId && notification.sessionId !== worker.sessionId)
       || Boolean(meta?.["opencode/childSessionId"] || meta?.childSessionId);
 
     const turn = worker.turn;
     if (!turn || turn.done) {
       if (kind === "usage_update") this.recordUsageUpdate(worker, null, update);
+      if (!isChildSession) this.trackWake(worker, kind, update);
       return;
     }
     this.resetInactivityWatchdog(worker, turn);
 
     if (isChildSession) {
+      const childSessionId = typeof meta?.["opencode/childSessionId"] === "string"
+        ? meta["opencode/childSessionId"]
+        : typeof meta?.childSessionId === "string"
+          ? meta.childSessionId
+          : notification.sessionId;
       const parentToolId = typeof meta?.parentToolCallId === "string"
         ? meta.parentToolCallId
         : typeof meta?.["opencode/parentToolCallId"] === "string"
           ? meta["opencode/parentToolCallId"]
-          : undefined;
-      if (kind === "agent_message_chunk" && parentToolId) {
-        const content = asRecord(update.content);
-        if (content?.type === "text" && typeof content.text === "string" && content.text) {
-          this.emit(turn, {
-            type: "tool_progress",
-            toolUseId: parentToolId,
-            text: content.text,
-            delta: true,
-            sessionId: worker.sessionId ?? undefined,
-          });
+          : (childSessionId ? worker.childToolBySessionId.get(childSessionId) : undefined);
+      if (parentToolId) {
+        if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
+          const content = asRecord(update.content);
+          if (content?.type === "text" && typeof content.text === "string" && content.text) {
+            this.emit(turn, {
+              type: "tool_progress",
+              toolUseId: parentToolId,
+              text: content.text,
+              delta: true,
+              sessionId: worker.sessionId ?? undefined,
+            });
+          }
+        } else if (kind === "tool_call" || kind === "tool_call_update") {
+          const childToolName = (typeof update.title === "string" && update.title.trim())
+            || (typeof update.name === "string" && update.name.trim())
+            || "";
+          const childStatus = typeof update.status === "string" ? update.status : "";
+          if (childToolName && childStatus && childStatus !== "pending") {
+            this.emit(turn, {
+              type: "tool_progress",
+              toolUseId: parentToolId,
+              text: `[${childStatus}] ${childToolName}\n`,
+              delta: true,
+              sessionId: worker.sessionId ?? undefined,
+            });
+          }
         }
       }
       return;
@@ -1448,6 +1649,72 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     }
   }
 
+  private trackWake(worker: Worker, kind: string, update: Record<string, unknown>): void {
+    if (worker.removed || worker.closing) return;
+    if (kind !== "agent_message_chunk" && kind !== "agent_thought_chunk" && kind !== "tool_call" && kind !== "tool_call_update" && kind !== "usage_update") return;
+    if (kind === "usage_update" && !worker.wake) return;
+    const wake = worker.wake ??= { text: "", openTools: new Set(), owner: worker.lastTurnHandler };
+    if (wake.timer) clearTimeout(wake.timer);
+    wake.timer = undefined;
+    const id = typeof update.toolCallId === "string" ? update.toolCallId : undefined;
+    const finished = update.status === "completed" || update.status === "failed";
+    if (kind === "agent_message_chunk") {
+      const content = asRecord(update.content);
+      if (content?.type === "text" && typeof content.text === "string") wake.text += content.text;
+      if (!wake.openTools.size && wake.text.trim()) {
+        wake.timer = setTimeout(() => this.flushWake(worker), Math.max(this.wakeQuietMs, 100));
+        wake.timer.unref?.();
+      }
+      return;
+    }
+    if (kind === "tool_call" && id && !finished) {
+      wake.openTools.add(id);
+      return;
+    }
+    if (kind === "tool_call_update" && id && finished) {
+      wake.openTools.delete(id);
+      if (!wake.openTools.size && wake.text.trim()) {
+        wake.timer = setTimeout(() => this.flushWake(worker), Math.max(this.wakeQuietMs, 100));
+        wake.timer.unref?.();
+      }
+      return;
+    }
+    if (kind === "usage_update") {
+      wake.openTools.clear();
+      if (wake.text.trim()) {
+        wake.timer = setTimeout(() => this.flushWake(worker), Math.min(this.wakeQuietMs, 500));
+        wake.timer.unref?.();
+      } else {
+        worker.wake = null;
+      }
+    }
+  }
+
+  /** Deliver autonomous post-turn output (e.g. completed background subagents or /goal rounds)
+   * as a follow-up task_notification rather than dropping it silently. */
+  private flushWake(worker: Worker): void {
+    const wake = worker.wake;
+    if (!wake) return;
+    worker.wake = null;
+    if (wake.timer) clearTimeout(wake.timer);
+    if (worker.removed || worker.closing) return;
+    const text = wake.text.trim();
+    const handler = wake.owner ?? worker.lastTurnHandler;
+    if (!text || !handler || !worker.sessionId) return;
+    const event: EngineStreamEvent = {
+      type: "task_notification",
+      text,
+      sessionId: worker.sessionId,
+      status: "completed",
+      origin: "bound",
+    };
+    try {
+      void Promise.resolve(handler(event)).catch(() => undefined);
+    } catch {
+      // Delivery is best-effort here.
+    }
+  }
+
   private recordUsageUpdate(worker: Worker, turn: Turn | null, update: Record<string, unknown>): void {
     const used = typeof update.used === "number" && Number.isFinite(update.used) ? update.used : undefined;
     const size = typeof update.size === "number" && Number.isFinite(update.size) ? update.size : undefined;
@@ -1496,17 +1763,24 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     if (locPath) tool.locationPath = locPath;
 
     const textOutput = extractTextFromContent(update.content);
-    if (textOutput) tool.lastOutput = textOutput;
+    if (textOutput) {
+      tool.lastOutput = textOutput;
+      const childSessionMatch = /\bsessionID:\s*(ses_[A-Za-z0-9_-]+)/.exec(textOutput);
+      if (childSessionMatch?.[1]) {
+        worker.childToolBySessionId.set(childSessionMatch[1], id);
+        if (worker.childToolBySessionId.size > MAX_CHILD_SESSION_LINKS) {
+          const oldest = worker.childToolBySessionId.keys().next().value;
+          if (oldest !== undefined) worker.childToolBySessionId.delete(oldest);
+        }
+      }
+    }
     const diffs = extractDiffsFromContent(update.content, tool.locationPath);
     if (diffs.length > 0) tool.diffs = diffs;
 
-    const hasMeaningfulInput = tool.rawInput !== undefined && (
-      typeof tool.rawInput !== "object"
-      || tool.rawInput === null
-      || Object.keys(tool.rawInput as Record<string, unknown>).length > 0
-    );
-
-    if (!tool.emittedUse && (hasMeaningfulInput || tool.status === "in_progress" || tool.status === "completed" || tool.status === "failed")) {
+    // OpenCode emits an initial `pending` tool_call stub (often with only `{ cwd }` or `{}`),
+    // followed by `in_progress` carrying the real command/args/title. Wait until the call leaves
+    // `pending` before emitting `tool_use` so the run card shows real tool inputs.
+    if (!tool.emittedUse && (tool.status === "in_progress" || tool.status === "completed" || tool.status === "failed")) {
       tool.emittedUse = true;
       this.emit(turn, {
         type: "tool_use",
@@ -1584,6 +1858,19 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     const toolInput = toolCall.rawInput ?? (toolCall.title ? { title: toolCall.title } : {});
 
     if (toolCallId) {
+      const tracked = worker.tools.get(toolCallId);
+      if (tracked && !tracked.emittedUse) {
+        tracked.name = toolName;
+        tracked.rawInput = toolInput;
+        tracked.emittedUse = true;
+        this.emit(turn, {
+          type: "tool_use",
+          toolName,
+          toolInput,
+          toolUseId: toolCallId,
+          sessionId: worker.sessionId,
+        });
+      }
       this.emit(turn, {
         type: "permission_request",
         toolName,
@@ -1943,6 +2230,9 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     if (existing && (existing.turn || existing.reserved)) {
       return { fork: { whole: true, anchored: false }, rewind: false, head: null, blocked: "busy" };
     }
+    if (existing?.goal?.status === "active") {
+      return { fork: { whole: true, anchored: false }, rewind: false, head: null, blocked: "goal_active" };
+    }
     const workspace = input?.workspaceOverride?.trim() || existing?.workspacePath || this.workspacePath;
     try {
       const head = await this.withControlConnection(workspace, async (connection, initialized, setReplay) => {
@@ -1997,6 +2287,9 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     const existing = this.workers.get(sessionId);
     if (existing && (existing.turn || existing.reserved)) {
       return { outcome: "rejected", reason: "busy" };
+    }
+    if (existing?.goal?.status === "active") {
+      return { outcome: "rejected", reason: "goal_active" };
     }
     const workspace = input?.workspaceOverride?.trim() || existing?.workspacePath || this.workspacePath;
     let candidateSessionId: string | undefined;
@@ -2092,7 +2385,12 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     let disposed = false;
     let forkId: string | undefined;
     let promptCaps: InitializeResponse["agentCapabilities"] | undefined;
-    let activeSideTurn: { text: string; emit: (event: EngineStreamEvent) => void | Promise<void>; chain: Promise<void> } | null = null;
+    let activeSideTurn: {
+      text: string;
+      emit: (event: EngineStreamEvent) => void | Promise<void>;
+      chain: Promise<void>;
+      tools: Map<string, ToolState>;
+    } | null = null;
     let rejectFailure!: (error: Error) => void;
     const failurePromise = new Promise<never>((_resolve, reject) => { rejectFailure = reject; });
     void failurePromise.catch(() => undefined);
@@ -2113,6 +2411,51 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
           const content = asRecord(update.content);
           if (content?.type === "text" && typeof content.text === "string" && content.text) {
             current.chain = current.chain.then(() => current.emit({ type: "thinking", text: content.text as string, delta: true })).catch(() => undefined);
+          }
+        } else if (inheritedTools && (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")) {
+          const id = typeof update.toolCallId === "string" ? update.toolCallId : "";
+          if (!id) return;
+          let tool = current.tools.get(id);
+          if (!tool) {
+            const name = (typeof update.name === "string" && update.name.trim())
+              || (typeof update.title === "string" && update.title.trim())
+              || (typeof update.kind === "string" && update.kind.trim())
+              || "tool";
+            tool = {
+              id,
+              name,
+              kind: typeof update.kind === "string" ? update.kind : undefined,
+              title: typeof update.title === "string" ? update.title : undefined,
+              rawInput: update.rawInput,
+              status: typeof update.status === "string" ? update.status : "pending",
+              emittedUse: false,
+              emittedResult: false,
+              emittedPermission: false,
+            };
+            current.tools.set(id, tool);
+          }
+          if (typeof update.name === "string" && update.name.trim()) tool.name = update.name.trim();
+          if (typeof update.title === "string" && update.title.trim()) tool.title = update.title.trim();
+          if (update.rawInput !== undefined) tool.rawInput = update.rawInput;
+          if (typeof update.status === "string") tool.status = update.status;
+          const outputText = extractTextFromContent(update.content);
+          if (outputText) tool.lastOutput = outputText;
+          if (!tool.emittedUse && (tool.status === "in_progress" || tool.status === "completed" || tool.status === "failed")) {
+            tool.emittedUse = true;
+            const snap = { toolName: tool.name, toolInput: tool.rawInput ?? (tool.title ? { title: tool.title } : undefined), toolUseId: id, sessionId: forkId };
+            current.chain = current.chain.then(() => current.emit({ type: "tool_use", ...snap })).catch(() => undefined);
+          }
+          if ((tool.status === "completed" || tool.status === "failed") && !tool.emittedResult) {
+            tool.emittedResult = true;
+            const rawOut = asRecord(update.rawOutput);
+            const snap = {
+              toolUseId: id,
+              toolName: tool.name,
+              output: tool.lastOutput ?? (typeof rawOut?.output === "string" ? rawOut.output : undefined),
+              isError: tool.status === "failed",
+              sessionId: forkId,
+            };
+            current.chain = current.chain.then(() => current.emit({ type: "tool_result", ...snap })).catch(() => undefined);
           }
         }
       })
@@ -2201,6 +2544,22 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
           options = normalizeConfigOptions(asRecord(res)?.configOptions);
         }
       }
+      if (runtimeConfig.effort) {
+        const effortOpt = findConfigOption(options, "effort", "thought_level");
+        const targetEffort = toOpenCodeEffort(runtimeConfig.effort);
+        if (effortOpt && effortOpt.currentValue !== targetEffort && (!effortOpt.options.length || effortOpt.options.some((opt) => opt.value === targetEffort))) {
+          const res = await withTimeout(
+            connection.agent.request(acpMethods.agent.session.setConfigOption, {
+              sessionId: forkId,
+              configId: effortOpt.id,
+              value: targetEffort,
+            }),
+            this.initializeTimeoutMs,
+            "OpenCode side effort config timed out",
+          );
+          options = normalizeConfigOptions(asRecord(res)?.configOptions);
+        }
+      }
       if (!inheritedTools) {
         const modeOpt = findConfigOption(options, "mode", "mode");
         if (modeOpt && modeOpt.options.some((opt) => opt.value === "plan")) {
@@ -2258,7 +2617,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
           }
         }
 
-        const current = { text: "", emit: request.onEngineEvent, chain: Promise.resolve() };
+        const current = { text: "", emit: request.onEngineEvent, chain: Promise.resolve(), tools: new Map<string, ToolState>() };
         activeSideTurn = current;
         let rejectAbort!: (error: Error) => void;
         const aborted = new Promise<never>((_resolve, reject) => { rejectAbort = reject; });
@@ -2335,6 +2694,8 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
   private closeWorker(worker: Worker, error?: Error, killOptions?: { graceMs: number }): Promise<void> {
     if (worker.closing) return worker.closing;
     worker.closing = (async () => {
+      if (worker.wake?.timer) clearTimeout(worker.wake.timer);
+      worker.wake = null;
       const turn = worker.turn;
       if (error) worker.failure ??= error;
       this.removeWorker(worker);
