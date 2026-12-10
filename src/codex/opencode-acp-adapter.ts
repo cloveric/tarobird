@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -183,6 +184,7 @@ type Turn = {
   approvals: AbortController;
   eventChain: Promise<void>;
   stopRequested: boolean;
+  stopReason?: Error;
   goalAction?: "set" | "pause" | "resume" | "clear";
   goalObjective?: string;
   stopKillOptions?: { graceMs: number };
@@ -275,6 +277,19 @@ const NORMAL_MODE_PERMISSION_POLICY = Object.freeze({
   todoread: "allow",
 });
 
+const READ_ONLY_PERMISSION_POLICY = Object.freeze({
+  "*": "deny",
+  read: "allow",
+  glob: "allow",
+  grep: "allow",
+  list: "allow",
+});
+
+function formatTimeoutMinutes(timeoutMs: number): string {
+  const minutes = Math.max(1, Math.round(timeoutMs / 60_000));
+  return `${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
+}
+
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -340,7 +355,7 @@ export function resolveDefaultOpenCodeMcpServers(
 }
 
 export function buildOpenCodeConfigContent(
-  approvalMode: ApprovalMode,
+  approvalMode: ApprovalMode | "read-only",
   existingRaw?: string,
 ): string {
   let base: Record<string, unknown> = {};
@@ -354,7 +369,11 @@ export function buildOpenCodeConfigContent(
       // Malformed inherited OPENCODE_CONFIG_CONTENT: start from clean object so permissions stay enforced.
     }
   }
-  base.permission = approvalMode === "bypass" ? "allow" : { ...NORMAL_MODE_PERMISSION_POLICY };
+  base.permission = approvalMode === "bypass"
+    ? "allow"
+    : approvalMode === "read-only"
+      ? { ...READ_ONLY_PERMISSION_POLICY }
+      : { ...NORMAL_MODE_PERMISSION_POLICY };
   return JSON.stringify(base);
 }
 
@@ -635,12 +654,24 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     };
   }
 
-  sideCapability(_input?: { workspaceOverride?: string; tools?: "inherited" }): SideCapability {
+  private readConfiguredApprovalModeSync(): ApprovalMode {
+    if (!this.configPath) return resolveApprovalModeForEngine("opencode", undefined);
+    try {
+      const parsed = asRecord(JSON.parse(readFileSync(this.configPath, "utf8")));
+      return resolveApprovalModeForEngine("opencode", parsed?.approvalMode);
+    } catch {
+      // Fail closed to normal mode if config cannot be read synchronously.
+      return "normal";
+    }
+  }
+
+  sideCapability(input?: { workspaceOverride?: string; tools?: "inherited" }): SideCapability {
+    const canInheritTools = input?.tools === "inherited" && this.readConfiguredApprovalModeSync() === "bypass";
     return {
       context: "native",
       concurrent: true,
-      readOnly: "enforced",
-      toolAccess: "inherited",
+      readOnly: canInheritTools ? "advisory" : "enforced",
+      ...(canInheritTools ? { toolAccess: "inherited" as const } : {}),
       residue: "deleted-on-close",
       seesInProgressTurn: false,
       attachments: { images: true, files: "any", paths: true },
@@ -670,7 +701,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     return { approvalMode, model: resolved.model, effort: resolved.effort };
   }
 
-  private buildSpawnEnv(approvalMode: ApprovalMode, extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
+  private buildSpawnEnv(approvalMode: ApprovalMode | "read-only", extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = { ...this.childEnv, ...(extraEnv ?? {}) };
     env.OPENCODE_CONFIG_CONTENT = buildOpenCodeConfigContent(approvalMode, env.OPENCODE_CONFIG_CONTENT);
     return env;
@@ -685,13 +716,15 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     input.onTurnConfigCaptured?.();
 
     const workspace = input.workspaceOverride?.trim() || this.workspacePath;
-    const worker = await this.ensureWorker(sessionId, workspace, runtimeConfig.approvalMode, input);
+    const worker = await this.ensureWorkerWithAbort(sessionId, workspace, runtimeConfig.approvalMode, input);
 
+    if (worker.removed || worker.closing || worker.exited) {
+      throw worker.failure ?? new Error("OpenCode ACP worker is no longer available");
+    }
     if (worker.turn || worker.reserved) {
       throw new Error("OpenCode session already has an active turn");
     }
     worker.reserved = true;
-    worker.lastTurnHandler = input.onEngineEvent;
     try {
       await this.applyTurnConfig(worker, runtimeConfig, Boolean(input.engineOverride?.effort));
       const trimmedCommand = (input.authoredText ?? input.text).trim();
@@ -748,15 +781,52 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
         }
       }
 
-      const blocks = await this.buildPromptBlocks(worker, effectiveInput);
+      const { blocks, appliedInstructions } = await this.buildPromptBlocks(worker, effectiveInput);
       input.assertBeforeInputCommit?.();
       if (input.abortSignal?.aborted) {
         throw new EngineTurnCancelledError(STOPPED_BY_USER);
       }
 
-      return await this.runTurn(worker, sessionId, blocks, effectiveInput, goalAction, goalObjective);
+      return await this.runTurn(worker, sessionId, blocks, effectiveInput, goalAction, goalObjective, appliedInstructions);
     } finally {
       worker.reserved = false;
+    }
+  }
+
+  private async ensureWorkerWithAbort(
+    sessionKey: string,
+    workspace: string,
+    approvalMode: ApprovalMode,
+    input: CodexUserMessageInput,
+  ): Promise<Worker> {
+    const signal = input.abortSignal;
+    if (signal?.aborted) {
+      throw new EngineTurnCancelledError(STOPPED_BY_USER);
+    }
+    const ensurePromise = this.ensureWorker(sessionKey, workspace, approvalMode, input);
+    if (!signal) return await ensurePromise;
+
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = () => {
+        const cancelErr = new EngineTurnCancelledError(STOPPED_BY_USER);
+        const starting = this.workers.get(sessionKey);
+        if (starting?.rejectStart) {
+          void this.closeWorker(
+            starting,
+            cancelErr,
+            appStopKillOptions(signal) ?? { graceMs: APP_STOP_PROCESS_GRACE_MS },
+          );
+        }
+        reject(cancelErr);
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    void ensurePromise.catch(() => undefined);
+    try {
+      return await Promise.race([ensurePromise, aborted]);
+    } finally {
+      if (onAbort) signal.removeEventListener("abort", onAbort);
     }
   }
 
@@ -766,29 +836,46 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     approvalMode: ApprovalMode,
     input: CodexUserMessageInput,
   ): Promise<Worker> {
-    const existing = this.workers.get(sessionKey);
     const launchKey = `${workspace}\0${approvalMode}`;
-    if (existing && !existing.removed && !existing.closing && !existing.exited) {
-      if (existing.launchKey === launchKey) return existing;
-      if (existing.turn || existing.reserved) {
-        throw new Error("OpenCode session is busy while updating runtime settings");
+    while (true) {
+      const inflight = this.pendingWorkers.get(sessionKey);
+      if (inflight) {
+        const awaited = await inflight;
+        if (!awaited.removed && !awaited.closing && !awaited.exited) {
+          if (awaited.launchKey === launchKey) return awaited;
+          if (awaited.turn || awaited.reserved) {
+            throw new Error("OpenCode session is busy while updating runtime settings");
+          }
+          await this.closeWorker(awaited);
+        }
+        continue;
       }
-      await this.closeWorker(existing);
-    }
 
-    const inflight = this.pendingWorkers.get(sessionKey);
-    if (inflight) {
-      const awaited = await inflight;
-      if (!awaited.removed && awaited.launchKey === launchKey) return awaited;
-    }
+      const existing = this.workers.get(sessionKey);
+      if (existing && !existing.removed && !existing.closing && !existing.exited && !existing.rejectStart) {
+        if (existing.launchKey === launchKey) return existing;
+        if (existing.turn || existing.reserved) {
+          throw new Error("OpenCode session is busy while updating runtime settings");
+        }
+        await this.closeWorker(existing);
+        continue;
+      }
 
-    const startPromise = this.startWorker(sessionKey, workspace, approvalMode, input);
-    this.pendingWorkers.set(sessionKey, startPromise);
-    try {
-      return await startPromise;
-    } finally {
-      if (this.pendingWorkers.get(sessionKey) === startPromise) {
-        this.pendingWorkers.delete(sessionKey);
+      if (input.abortSignal?.aborted) {
+        throw new EngineTurnCancelledError(STOPPED_BY_USER);
+      }
+      if (this.destroyed) {
+        throw new Error("OpenCode ACP adapter has been destroyed");
+      }
+
+      const startPromise = this.startWorker(sessionKey, workspace, approvalMode, input);
+      this.pendingWorkers.set(sessionKey, startPromise);
+      try {
+        return await startPromise;
+      } finally {
+        if (this.pendingWorkers.get(sessionKey) === startPromise) {
+          this.pendingWorkers.delete(sessionKey);
+        }
       }
     }
   }
@@ -799,6 +886,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     approvalMode: ApprovalMode,
     input: CodexUserMessageInput,
   ): Promise<Worker> {
+    if (this.destroyed) throw new Error("OpenCode ACP adapter has been destroyed");
     input.assertBeforeChildSpawn?.();
     const env = this.buildSpawnEnv(approvalMode, input.extraEnv);
     const mcpServers = this.resolveMcpServers(env);
@@ -870,9 +958,17 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       exited: false,
     };
 
+    this.workers.set(sessionKey, worker);
+
     child.stderr?.on("data", (chunk) => {
       const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
       worker.stderrTail = (worker.stderrTail + text).slice(-MAX_STDERR_TAIL_CHARS);
+    });
+    child.stderr?.on("error", () => undefined);
+    child.stdin.on?.("error", (error) => {
+      if (!worker.removed && !worker.closing) {
+        this.failWorker(worker, this.withStderr(worker, error));
+      }
     });
     child.once("error", (error) => {
       worker.exited = true;
@@ -921,9 +1017,42 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
         worker.announceSession = true;
         worker.configOptions = normalizeConfigOptions((created as { configOptions?: unknown }).configOptions);
       } else {
-        let loaded: unknown;
-        try {
-          loaded = await withTimeout(
+        const supportsResume = Boolean(initialized.agentCapabilities?.sessionCapabilities?.resume);
+        const supportsLoad = initialized.agentCapabilities?.loadSession !== false;
+        const attachSession = async (): Promise<unknown> => {
+          if (supportsResume) {
+            try {
+              return await withTimeout(
+                Promise.race([
+                  connection.agent.request(acpMethods.agent.session.resume, {
+                    sessionId: sessionKey,
+                    cwd: workspace,
+                    mcpServers,
+                  }),
+                  startFailure,
+                ]),
+                this.initializeTimeoutMs,
+                "OpenCode ACP session/resume timed out",
+              );
+            } catch (resumeError) {
+              if (resumeError instanceof RequestError && resumeError.code === -32601 && supportsLoad) {
+                return await withTimeout(
+                  Promise.race([
+                    connection.agent.request(acpMethods.agent.session.load, {
+                      sessionId: sessionKey,
+                      cwd: workspace,
+                      mcpServers,
+                    }),
+                    startFailure,
+                  ]),
+                  this.initializeTimeoutMs,
+                  "OpenCode ACP session/load timed out",
+                );
+              }
+              throw resumeError;
+            }
+          }
+          return await withTimeout(
             Promise.race([
               connection.agent.request(acpMethods.agent.session.load, {
                 sessionId: sessionKey,
@@ -935,6 +1064,11 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
             this.initializeTimeoutMs,
             "OpenCode ACP session/load timed out",
           );
+        };
+
+        let loaded: unknown;
+        try {
+          loaded = await attachSession();
         } catch (loadError) {
           if (isMissingSessionError(loadError)) {
             const created = await withTimeout(
@@ -958,6 +1092,10 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
         }
       }
 
+      if (worker.removed || this.destroyed) {
+        throw worker.failure ?? new Error("OpenCode ACP worker is no longer available");
+      }
+
       const modeOpt = findConfigOption(worker.configOptions, "mode", "mode");
       worker.currentModeId = modeOpt?.currentValue;
       worker.defaultModel = findConfigOption(worker.configOptions, "model", "model")?.currentValue;
@@ -969,10 +1107,27 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       }
       return worker;
     } catch (error) {
-      const normalized = this.withStderr(worker, error instanceof Error ? error : new Error(readAcpErrorMessage(error)));
+      worker.rejectStart = undefined;
+      const base = error instanceof Error ? error : new Error(readAcpErrorMessage(error));
+      const normalized = base instanceof EngineTurnCancelledError ? base : this.withStderr(worker, base);
       await this.closeWorker(worker, normalized);
       input.onPreInputStartupFailure?.(normalized);
       throw normalized;
+    }
+  }
+
+  private applyConfigOptionsUpdate(
+    worker: Worker,
+    rawOptions: unknown,
+    fallbackUpdate?: { id: string; value: string },
+  ): void {
+    const next = normalizeConfigOptions(rawOptions);
+    if (next.length > 0) {
+      worker.configOptions = next;
+    } else if (fallbackUpdate) {
+      worker.configOptions = worker.configOptions.map((opt) =>
+        opt.id === fallbackUpdate.id ? { ...opt, currentValue: fallbackUpdate.value } : opt,
+      );
     }
   }
 
@@ -1003,7 +1158,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
         }
         if (config.model) throw error;
       }
-      if (res) worker.configOptions = normalizeConfigOptions(asRecord(res)?.configOptions);
+      if (res) this.applyConfigOptionsUpdate(worker, asRecord(res)?.configOptions, { id: modelOpt.id, value: targetModel });
     }
 
     const effortOpt = findConfigOption(worker.configOptions, "effort", "thought_level");
@@ -1029,7 +1184,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
             this.initializeTimeoutMs,
             "OpenCode ACP effort selection timed out",
           );
-          worker.configOptions = normalizeConfigOptions(asRecord(res)?.configOptions);
+          this.applyConfigOptionsUpdate(worker, asRecord(res)?.configOptions, { id: effortOpt.id, value: targetEffort });
         }
       }
     } else if (effortOpt && effortOpt.currentValue && effortOpt.currentValue !== "default") {
@@ -1043,7 +1198,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
           this.initializeTimeoutMs,
           "OpenCode ACP effort reset timed out",
         );
-        worker.configOptions = normalizeConfigOptions(asRecord(res)?.configOptions);
+        this.applyConfigOptionsUpdate(worker, asRecord(res)?.configOptions, { id: effortOpt.id, value: "default" });
       }
     }
   }
@@ -1062,16 +1217,20 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       this.initializeTimeoutMs,
       "OpenCode ACP mode switch timed out",
     );
-    worker.configOptions = normalizeConfigOptions(asRecord(res)?.configOptions);
+    this.applyConfigOptionsUpdate(worker, asRecord(res)?.configOptions, { id: modeOpt.id, value: mode });
     worker.currentModeId = findConfigOption(worker.configOptions, "mode", "mode")?.currentValue ?? mode;
   }
 
-  private async buildPromptBlocks(worker: Worker, input: CodexUserMessageInput): Promise<ContentBlock[]> {
+  private async buildPromptBlocks(
+    worker: Worker,
+    input: CodexUserMessageInput,
+  ): Promise<{ blocks: ContentBlock[]; appliedInstructions?: string }> {
     const sections: string[] = [];
     const stableInstructions = input.instructions?.trim();
+    let appliedInstructions: string | undefined;
     if (stableInstructions && stableInstructions !== worker.appliedInstructions) {
       sections.push(`<system_instructions>\n${stableInstructions.slice(0, MAX_INSTRUCTIONS_CHARS)}\n</system_instructions>`);
-      worker.appliedInstructions = stableInstructions;
+      appliedInstructions = stableInstructions;
     }
     const privateTurn = renderPrivateTurnInstructions(input.turnInstructions);
     if (privateTurn) sections.push(privateTurn);
@@ -1139,7 +1298,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       const trailingContext = [...sections, ...(attachedFilesSection ? [attachedFilesSection] : [])].join("\n\n");
       if (trailingContext) blocks.push({ type: "text", text: trailingContext });
       blocks.push(...attachmentBlocks);
-      return blocks;
+      return { blocks, appliedInstructions };
     }
 
     if (attachedFilesSection) {
@@ -1147,7 +1306,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     }
     sections.push(userBody);
 
-    return [{ type: "text", text: sections.join("\n\n") }, ...attachmentBlocks];
+    return { blocks: [{ type: "text", text: sections.join("\n\n") }, ...attachmentBlocks], appliedInstructions };
   }
 
   private formatGoalStatus(goal: OpenCodeGoalState | null | undefined, locale: CodexUserMessageInput["locale"]): string {
@@ -1214,6 +1373,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     input: CodexUserMessageInput,
     goalAction?: Turn["goalAction"],
     goalObjective?: string,
+    appliedInstructions?: string,
   ): Promise<CodexAdapterResponse> {
     return new Promise<CodexAdapterResponse>((resolve, reject) => {
       const turn: Turn = {
@@ -1237,7 +1397,9 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
         resolve,
         reject,
       };
+      this.flushWake(worker);
       worker.turn = turn;
+      worker.lastTurnHandler = input.onEngineEvent;
 
       if (worker.announceSession && worker.sessionId) {
         worker.announceSession = false;
@@ -1245,9 +1407,15 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       }
 
       if (!turn.timeoutsDisabled && this.turnRuntimeLimitMs !== null && this.turnRuntimeLimitMs > 0) {
+        const limitMs = this.turnRuntimeLimitMs;
         turn.totalTimer = setTimeout(() => {
-          void this.requestTurnStop(worker, turn, new Error(`OpenCode turn timed out after ${this.turnRuntimeLimitMs}ms`), { graceMs: 1_000 });
-        }, this.turnRuntimeLimitMs);
+          void this.requestTurnStop(
+            worker,
+            turn,
+            new Error(`OpenCode turn timed out after ${formatTimeoutMinutes(limitMs)}`),
+            { graceMs: 1_000 },
+          );
+        }, limitMs);
         turn.totalTimer.unref?.();
       }
       this.resetInactivityWatchdog(worker, turn);
@@ -1258,7 +1426,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
             worker,
             turn,
             new EngineTurnCancelledError(STOPPED_BY_USER),
-            appStopKillOptions(input.abortSignal?.reason) ?? { graceMs: APP_STOP_PROCESS_GRACE_MS },
+            appStopKillOptions(input.abortSignal) ?? { graceMs: APP_STOP_PROCESS_GRACE_MS },
           );
         };
         if (input.abortSignal.aborted) {
@@ -1270,6 +1438,9 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       }
 
       input.onEngineEvent && void turn.eventChain;
+      if (appliedInstructions !== undefined) {
+        worker.appliedInstructions = appliedInstructions;
+      }
       input.onEngineInputCommitted?.();
 
       const promptPromise = worker.connection.agent.request(acpMethods.agent.session.prompt, {
@@ -1283,8 +1454,19 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
           if (turn.done) return;
           const usage = this.mergeTurnUsage(turn, extractToolUsage((response as { usage?: unknown }).usage));
           turn.usage = usage;
-          if (response.stopReason === "cancelled" || turn.stopRequested) {
-            this.settleTurn(turn, withFailedTurnUsage(new EngineTurnCancelledError(STOPPED_BY_USER), usage));
+          if (turn.stopRequested) {
+            const reason = turn.stopReason ?? new EngineTurnCancelledError(STOPPED_BY_USER);
+            this.settleTurn(turn, withFailedTurnUsage(reason, usage));
+            return;
+          }
+          if (response.stopReason === "cancelled") {
+            this.settleTurn(
+              turn,
+              withFailedTurnUsage(
+                new EngineIncompleteResponseError("OpenCode ACP cancelled the turn unexpectedly", "interrupted"),
+                usage,
+              ),
+            );
             return;
           }
           let finalText = turn.text;
@@ -1315,7 +1497,8 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
           if (turn.done) return;
           const usage = this.mergeTurnUsage(turn, turn.usage);
           if (turn.stopRequested) {
-            this.settleTurn(turn, withFailedTurnUsage(new EngineTurnCancelledError(STOPPED_BY_USER), usage));
+            const reason = turn.stopReason ?? new EngineTurnCancelledError(STOPPED_BY_USER);
+            this.settleTurn(turn, withFailedTurnUsage(reason, usage));
             return;
           }
           const base = error instanceof Error ? error : new Error(readAcpErrorMessage(error));
@@ -1361,14 +1544,15 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     }
     if (turn.done || turn.timeoutsDisabled || worker.pendingPermissions > 0) return;
     if (this.inactivityTimeoutMs === null || this.inactivityTimeoutMs <= 0) return;
+    const inactivityMs = this.inactivityTimeoutMs;
     turn.inactivityTimer = setTimeout(() => {
       void this.requestTurnStop(
         worker,
         turn,
-        new Error(`OpenCode turn was inactive for ${this.inactivityTimeoutMs}ms`),
+        new Error(`OpenCode turn became inactive after ${formatTimeoutMinutes(inactivityMs)}`),
         { graceMs: 1_000 },
       );
-    }, this.inactivityTimeoutMs);
+    }, inactivityMs);
     turn.inactivityTimer.unref?.();
   }
 
@@ -1380,6 +1564,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
   ): Promise<void> {
     if (turn.done || turn.stopRequested) return;
     turn.stopRequested = true;
+    turn.stopReason = reason;
     turn.stopKillOptions = killOptions;
     turn.approvals.abort(reason);
     if (worker.sessionId && !worker.removed && !worker.exited) {
@@ -1491,20 +1676,26 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       return;
     }
 
+    // Ignore session notifications (such as session/load history replay) until the worker is bound to a session.
+    if (!worker.sessionId) return;
+
+    // Child-session updates carry a distinct sessionId or child metadata; route to tool_progress
+    // without polluting the parent turn's final assistant_text or parent goal/usage/config state.
+    const meta = asRecord(update._meta);
+    const isChildSession = Boolean(notification.sessionId && notification.sessionId !== worker.sessionId)
+      || Boolean(meta?.["opencode/childSessionId"] || meta?.childSessionId);
+
     if (kind === "config_option_update") {
-      worker.configOptions = normalizeConfigOptions(update.configOptions);
+      if (!isChildSession) this.applyConfigOptionsUpdate(worker, update.configOptions);
       return;
     }
 
     if (kind === "current_mode_update") {
-      if (typeof update.currentModeId === "string") worker.currentModeId = update.currentModeId;
+      if (!isChildSession && typeof update.currentModeId === "string") worker.currentModeId = update.currentModeId;
       return;
     }
 
-    // Child-session updates carry a distinct sessionId or child metadata; route to tool_progress
-    // without polluting the parent turn's final assistant_text.
-    const meta = asRecord(update._meta);
-    if (kind === "session_info_update" && meta && Object.prototype.hasOwnProperty.call(meta, "opencode/goal")) {
+    if (!isChildSession && kind === "session_info_update" && meta && Object.prototype.hasOwnProperty.call(meta, "opencode/goal")) {
       const rawGoal = meta["opencode/goal"];
       if (rawGoal === null) {
         worker.goal = null;
@@ -1524,13 +1715,12 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       }
     }
 
-    const isChildSession = Boolean(worker.sessionId && notification.sessionId && notification.sessionId !== worker.sessionId)
-      || Boolean(meta?.["opencode/childSessionId"] || meta?.childSessionId);
-
     const turn = worker.turn;
     if (!turn || turn.done) {
-      if (kind === "usage_update") this.recordUsageUpdate(worker, null, update);
-      if (!isChildSession) this.trackWake(worker, kind, update);
+      if (!isChildSession) {
+        if (kind === "usage_update") this.recordUsageUpdate(worker, null, update);
+        this.trackWake(worker, kind, update);
+      }
       return;
     }
     this.resetInactivityWatchdog(worker, turn);
@@ -1650,7 +1840,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
   }
 
   private trackWake(worker: Worker, kind: string, update: Record<string, unknown>): void {
-    if (worker.removed || worker.closing) return;
+    if (!worker.sessionId || worker.removed || worker.closing) return;
     if (kind !== "agent_message_chunk" && kind !== "agent_thought_chunk" && kind !== "tool_call" && kind !== "tool_call_update" && kind !== "usage_update") return;
     if (kind === "usage_update" && !worker.wake) return;
     const wake = worker.wake ??= { text: "", openTools: new Set(), owner: worker.lastTurnHandler };
@@ -2139,6 +2329,9 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       .onRequest(acpMethods.client.elicitation.create, async () => ({ action: "decline" }))
       .connect(stream);
 
+    child.stderr?.on("data", () => undefined);
+    child.stderr?.on("error", () => undefined);
+    child.stdin.on?.("error", (err) => rejectFail(err));
     child.once("error", (err) => rejectFail(err));
     child.once("exit", () => rejectFail(new Error("OpenCode ACP control process exited")));
 
@@ -2227,7 +2420,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       return { head: null, blocked: "not_ready" };
     }
     const existing = this.workers.get(sessionId);
-    if (existing && (existing.turn || existing.reserved)) {
+    if (existing && (existing.turn || existing.reserved || existing.rejectStart)) {
       return { fork: { whole: true, anchored: false }, rewind: false, head: null, blocked: "busy" };
     }
     if (existing?.goal?.status === "active") {
@@ -2285,7 +2478,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       return { outcome: "rejected", reason: "not_ready" };
     }
     const existing = this.workers.get(sessionId);
-    if (existing && (existing.turn || existing.reserved)) {
+    if (existing && (existing.turn || existing.reserved || existing.rejectStart)) {
       return { outcome: "rejected", reason: "busy" };
     }
     if (existing?.goal?.status === "active") {
@@ -2369,7 +2562,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     const runtimeConfig = await this.loadRuntimeConfig();
     const workspace = input.workspaceOverride?.trim() || this.workspacePath;
     const inheritedTools = input.tools === "inherited";
-    const env = this.buildSpawnEnv(inheritedTools ? runtimeConfig.approvalMode : "bypass");
+    const env = this.buildSpawnEnv(inheritedTools ? runtimeConfig.approvalMode : "read-only");
     const child = this.spawnFn(this.executable, ["acp"], {
       cwd: workspace,
       env,
@@ -2460,13 +2653,20 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
         }
       })
       .onRequest(acpMethods.client.session.requestPermission, async ({ params }) => {
-        if (!inheritedTools) return { outcome: { outcome: "cancelled" } };
-        const allow = params.options?.find((opt) => opt.kind === "allow_always" || opt.kind === "allow_once");
+        if (!inheritedTools || runtimeConfig.approvalMode !== "bypass") {
+          const reject = params.options?.find((opt) => opt.kind === "reject_once" || opt.kind === "reject_always");
+          return reject ? { outcome: { outcome: "selected", optionId: reject.optionId } } : { outcome: { outcome: "cancelled" } };
+        }
+        const allow = params.options?.find((opt) => opt.kind === "allow_always")
+          ?? params.options?.find((opt) => opt.kind === "allow_once");
         return allow ? { outcome: { outcome: "selected", optionId: allow.optionId } } : { outcome: { outcome: "cancelled" } };
       })
       .onRequest(acpMethods.client.elicitation.create, async () => ({ action: "decline" }))
       .connect(stream);
 
+    child.stderr?.on("data", () => undefined);
+    child.stderr?.on("error", () => undefined);
+    child.stdin.on?.("error", (err) => { rejectFailure(err); });
     child.once("error", (err) => { exited = true; rejectFailure(err); });
     child.once("exit", () => { exited = true; rejectFailure(new Error("OpenCode side process exited")); });
 
@@ -2541,7 +2741,9 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
             this.initializeTimeoutMs,
             "OpenCode side model config timed out",
           );
-          options = normalizeConfigOptions(asRecord(res)?.configOptions);
+          const nextOptions = normalizeConfigOptions(asRecord(res)?.configOptions);
+          if (nextOptions.length > 0) options = nextOptions;
+          else options = options.map((opt) => opt.id === modelOpt.id ? { ...opt, currentValue: runtimeConfig.model } : opt);
         }
       }
       if (runtimeConfig.effort) {
@@ -2557,21 +2759,25 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
             this.initializeTimeoutMs,
             "OpenCode side effort config timed out",
           );
-          options = normalizeConfigOptions(asRecord(res)?.configOptions);
+          const nextOptions = normalizeConfigOptions(asRecord(res)?.configOptions);
+          if (nextOptions.length > 0) options = nextOptions;
+          else options = options.map((opt) => opt.id === effortOpt.id ? { ...opt, currentValue: targetEffort } : opt);
         }
       }
       if (!inheritedTools) {
         const modeOpt = findConfigOption(options, "mode", "mode");
         if (modeOpt && modeOpt.options.some((opt) => opt.value === "plan")) {
-          await withTimeout(
-            connection.agent.request(acpMethods.agent.session.setConfigOption, {
-              sessionId: forkId,
-              configId: modeOpt.id,
-              value: "plan",
-            }),
-            this.initializeTimeoutMs,
-            "OpenCode side plan mode timed out",
-          );
+          if (modeOpt.currentValue !== "plan") {
+            await withTimeout(
+              connection.agent.request(acpMethods.agent.session.setConfigOption, {
+                sessionId: forkId,
+                configId: modeOpt.id,
+                value: "plan",
+              }),
+              this.initializeTimeoutMs,
+              "OpenCode side plan mode timed out",
+            );
+          }
         }
       }
       input.abortSignal?.throwIfAborted();
@@ -2672,7 +2878,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     if (turn && !turn.done) {
       const usage = this.mergeTurnUsage(turn, turn.usage);
       const failure = turn.stopRequested
-        ? new EngineTurnCancelledError(STOPPED_BY_USER)
+        ? (turn.stopReason ?? new EngineTurnCancelledError(STOPPED_BY_USER))
         : turn.toolSeen || turn.text.trim()
           ? new EngineIncompleteResponseError(error.message, "interrupted")
           : error;
@@ -2701,7 +2907,10 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       this.removeWorker(worker);
       if (turn && !turn.done) {
         const usage = this.mergeTurnUsage(turn, turn.usage);
-        this.settleTurn(turn, withFailedTurnUsage(error ?? new Error("OpenCode ACP worker was closed"), usage));
+        const failure = turn.stopRequested
+          ? (turn.stopReason ?? error ?? new EngineTurnCancelledError(STOPPED_BY_USER))
+          : (error ?? new Error("OpenCode ACP worker was closed"));
+        this.settleTurn(turn, withFailedTurnUsage(failure, usage));
       }
       const closeCap = worker.initialized?.agentCapabilities?.sessionCapabilities?.close;
       if (worker.sessionId && closeCap && !worker.exited) {
@@ -2723,7 +2932,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     try {
       const now = Date.now();
       for (const worker of new Set(this.workers.values())) {
-        if (worker.removed || worker.turn || worker.reserved || worker.pendingPermissions > 0) continue;
+        if (worker.removed || worker.rejectStart || worker.turn || worker.reserved || worker.pendingPermissions > 0 || worker.wake !== null) continue;
         if (now - worker.lastActivityAt < this.idleWorkerTtlMs) continue;
         void this.closeWorker(worker);
       }

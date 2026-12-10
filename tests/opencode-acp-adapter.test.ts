@@ -1,17 +1,21 @@
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { EventEmitter } from "node:events";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  EngineIncompleteResponseError,
   EngineSteeringRejectedError,
   EngineTurnCancelledError,
   failedTurnUsage,
   type EngineApprovalRequest,
   type EngineStreamEvent,
 } from "../src/codex/adapter.js";
+import { classifyCoreTurnTermination } from "../src/core/message-handler.js";
 import {
   buildOpenCodeConfigContent,
   OpenCodeAcpAdapter,
+  type OpenCodeAcpChildProcess,
 } from "../src/codex/opencode-acp-adapter.js";
 import type { SteeringApplication } from "../src/client-protocol/steering-outcome.js";
 
@@ -128,6 +132,18 @@ rl.on("line", async (line) => {
   const { id, method, params } = msg;
   try {
     if (method === "initialize") {
+      if (process.env.MOCK_NOISY_STDERR === "1") {
+        process.stderr.write("STDERR_NOISE_".repeat(12000) + "\\n");
+      }
+      if (process.env.MOCK_HANG_INITIALIZE === "1") {
+        return;
+      }
+      const delayMs = Number(process.env.MOCK_START_DELAY_MS || "0");
+      if (delayMs > 0) {
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+      const caps = { close: {}, delete: {}, fork: {}, list: {} };
+      if (process.env.MOCK_NO_RESUME !== "1") caps.resume = {};
       send({
         jsonrpc: "2.0",
         id,
@@ -138,7 +154,7 @@ rl.on("line", async (line) => {
             loadSession: true,
             promptCapabilities: { image: true, embeddedContext: true },
             mcpCapabilities: { http: true, sse: false },
-            sessionCapabilities: { close: {}, delete: {}, fork: {}, list: {}, resume: {} },
+            sessionCapabilities: caps,
           },
           _meta: { steering: { supported: true } },
         },
@@ -177,11 +193,67 @@ rl.on("line", async (line) => {
       return;
     }
 
+    if (method === "session/resume") {
+      const s = getSession(params.sessionId);
+      if (!s || s.deleted) {
+        send({ jsonrpc: "2.0", id, error: { code: -32002, message: "session not found" } });
+        return;
+      }
+      s.resumedCount = (s.resumedCount || 0) + 1;
+      saveSession(s);
+      send({ jsonrpc: "2.0", id, result: { configOptions: buildConfigOptions(s) } });
+      return;
+    }
+
     if (method === "session/load") {
       const s = getSession(params.sessionId);
       if (!s || s.deleted) {
         send({ jsonrpc: "2.0", id, error: { code: -32002, message: "session not found" } });
         return;
+      }
+      s.loadedCount = (s.loadedCount || 0) + 1;
+      saveSession(s);
+      if (process.env.MOCK_REPLAY_ON_LOAD === "1") {
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "tool_call", toolCallId: "hist_tc_1", name: "read", title: "read", status: "in_progress" },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "tool_call_update", toolCallId: "hist_tc_1", status: "completed" },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "REPLAYED_PRIOR_TRANSCRIPT_SECRET" } },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "session_info_update", _meta: { "opencode/goal": { objective: "Stale replayed goal", status: "active" } } },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "usage_update", used: 99999, size: 200000, cost: { amount: 9.99, currency: "USD" } },
+          },
+        });
       }
       send({ jsonrpc: "2.0", id, result: { configOptions: buildConfigOptions(s) } });
       return;
@@ -202,7 +274,15 @@ rl.on("line", async (line) => {
         s.mode = params.value;
       }
       saveSession(s);
-      send({ jsonrpc: "2.0", id, result: { configOptions: buildConfigOptions(s) } });
+      const replyOptions = process.env.MOCK_EMPTY_CONFIG_OPTIONS === "1" ? [] : buildConfigOptions(s);
+      send({ jsonrpc: "2.0", id, result: { configOptions: replyOptions } });
+      if (process.env.MOCK_EMPTY_CONFIG_OPTIONS === "1") {
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: s.sessionId, update: { sessionUpdate: "config_option_update", configOptions: [] } },
+        });
+      }
       return;
     }
 
@@ -225,7 +305,7 @@ rl.on("line", async (line) => {
         return;
       }
       const forkedId = "ses_fork_" + allocSessionNumber();
-      const forked = { ...src, sessionId: forkedId, cwd: params.cwd || src.cwd };
+      const forked = { ...src, sessionId: forkedId, cwd: params.cwd || src.cwd, configEnv: process.env.OPENCODE_CONFIG_CONTENT ?? "" };
       saveSession(forked);
       send({ jsonrpc: "2.0", id, result: { sessionId: forkedId, configOptions: buildConfigOptions(forked) } });
       return;
@@ -628,6 +708,74 @@ rl.on("line", async (line) => {
         return;
       }
 
+      if (text.includes("[CHILD_STATE_CLOBBER]")) {
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "usage_update", used: 5000, size: 200000, cost: { amount: 0.01, currency: "USD" } },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: "ses_child_clobber",
+            update: { sessionUpdate: "session_info_update", _meta: { "opencode/goal": { objective: "Child rogue goal", status: "active" } } },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "parent-ok" } },
+          },
+        });
+        send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+        setTimeout(() => {
+          send({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: "ses_child_clobber",
+              update: { sessionUpdate: "session_info_update", _meta: { "opencode/goal": null } },
+            },
+          });
+          send({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: "ses_child_clobber",
+              update: { sessionUpdate: "usage_update", used: 88888, size: 200000, cost: { amount: 7.77, currency: "USD" } },
+            },
+          });
+        }, 25);
+        return;
+      }
+
+      if (text.includes("[UNREQUESTED_CANCEL]")) {
+        send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });
+        return;
+      }
+
+      if (text.includes("[ECHO_META]")) {
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: \`resumed=\${s.resumedCount || 0} loaded=\${s.loadedCount || 0} mode=\${s.mode} model=\${s.model} effort=\${s.effort}\` },
+            },
+          },
+        });
+        send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+        return;
+      }
+
       send({
         jsonrpc: "2.0",
         method: "session/update",
@@ -665,7 +813,7 @@ afterEach(async () => {
 });
 
 describe("buildOpenCodeConfigContent", () => {
-  it("builds bypass allow-all and normal granular permission config while preserving user keys", () => {
+  it("builds bypass, normal, and read-only permission config while preserving user keys", () => {
     const bypass = JSON.parse(buildOpenCodeConfigContent("bypass", JSON.stringify({ theme: "dark" })));
     expect(bypass).toEqual({ theme: "dark", permission: "allow" });
 
@@ -679,6 +827,18 @@ describe("buildOpenCodeConfigContent", () => {
       question: "allow",
       todowrite: "allow",
       todoread: "allow",
+    });
+
+    const readOnly = JSON.parse(buildOpenCodeConfigContent("read-only", JSON.stringify({ theme: "light", permission: "allow" })));
+    expect(readOnly).toEqual({
+      theme: "light",
+      permission: {
+        "*": "deny",
+        read: "allow",
+        glob: "allow",
+        grep: "allow",
+        list: "allow",
+      },
     });
   });
 });
@@ -990,6 +1150,406 @@ describe("OpenCodeAcpAdapter", () => {
       const notif = wakeEvents.find((e) => e.type === "task_notification");
       expect(notif).toMatchObject({ type: "task_notification", status: "completed", origin: "bound" });
       expect(notif?.type === "task_notification" && notif.text).toContain("RESULT_42");
+    } finally {
+      await adapter.destroy();
+    }
+  });
+
+  it("prefers session/resume when advertised, ignores session/load history replay, and prevents child-session state clobber", async () => {
+    const dir = await makeTempDir("oc-adapter-replay-");
+    const cli = await createMockOpenCodeCli(dir);
+
+    // 1. Seed a session and restart it so a fresh worker must re-attach.
+    const seedAdapter = new OpenCodeAcpAdapter(cli, { workspacePath: dir, mcpServers: [], wakeQuietMs: 40 });
+    let nativeId: string;
+    try {
+      const s = await seedAdapter.createSession(1);
+      const seeded = await seedAdapter.sendUserMessage(s.sessionId, { text: "initial" });
+      nativeId = seeded.sessionId!;
+    } finally {
+      await seedAdapter.destroy();
+    }
+
+    // 2. When sessionCapabilities.resume is advertised, adapter uses session/resume (not session/load).
+    const resumeAdapter = new OpenCodeAcpAdapter(cli, { workspacePath: dir, mcpServers: [], wakeQuietMs: 40 });
+    try {
+      const resumed = await resumeAdapter.sendUserMessage(nativeId, { text: "[ECHO_META]" });
+      expect(resumed.text).toContain("resumed=1");
+      expect(resumed.text).toContain("loaded=0");
+    } finally {
+      await resumeAdapter.destroy();
+    }
+
+    // 3. When session/resume is unavailable and session/load replays historical updates, zero bogus task_notification
+    //    is emitted and parent goal / contextUsage are not corrupted.
+    const loadAdapter = new OpenCodeAcpAdapter(cli, {
+      workspacePath: dir,
+      mcpServers: [],
+      wakeQuietMs: 40,
+      childEnv: { ...process.env, MOCK_NO_RESUME: "1", MOCK_REPLAY_ON_LOAD: "1" },
+    });
+    const events: EngineStreamEvent[] = [];
+    try {
+      const loaded = await loadAdapter.sendUserMessage(nativeId, {
+        text: "[ECHO_META]",
+        onEngineEvent: (ev) => { events.push(ev); },
+      });
+      expect(loaded.text).toContain("loaded=1");
+      await new Promise((r) => setTimeout(r, 180));
+      expect(events.filter((e) => e.type === "task_notification")).toEqual([]);
+      expect(await loadAdapter.getContextUsage(nativeId)).toBeNull();
+      const goalStatus = await loadAdapter.sendUserMessage(nativeId, { text: "/goal", locale: "en" });
+      expect(goalStatus.text).toContain("No active OpenCode goal");
+
+      // 4. Child-session session_info_update (opencode/goal) and idle usage_update never clobber parent goal or /context.
+      await loadAdapter.sendUserMessage(nativeId, { text: "/goal Keep parent goal", locale: "en" });
+      await loadAdapter.sendUserMessage(nativeId, { text: "[CHILD_STATE_CLOBBER]" });
+      await new Promise((r) => setTimeout(r, 100));
+      expect(await loadAdapter.getContextUsage(nativeId)).toEqual({ pressureTokens: 5000, contextWindow: 200000 });
+      const parentGoal = await loadAdapter.sendUserMessage(nativeId, { text: "/goal", locale: "en" });
+      expect(parentGoal.text).toContain("Keep parent goal");
+      expect(parentGoal.text).not.toContain("Child rogue goal");
+    } finally {
+      await loadAdapter.destroy();
+    }
+  });
+
+  it("enforces read-only side permissions and blocks normal-mode inherited side permission escalation", async () => {
+    const dir = await makeTempDir("oc-adapter-side-sec-");
+    const cli = await createMockOpenCodeCli(dir);
+    const normalCfg = path.join(dir, "normal.json");
+    const bypassCfg = path.join(dir, "bypass.json");
+    await writeFile(normalCfg, JSON.stringify({ engine: "opencode", approvalMode: "normal" }));
+    await writeFile(bypassCfg, JSON.stringify({ engine: "opencode", approvalMode: "bypass" }));
+
+    const normalAdapter = new OpenCodeAcpAdapter(cli, { workspacePath: dir, configPath: normalCfg, mcpServers: [] });
+    const bypassAdapter = new OpenCodeAcpAdapter(cli, { workspacePath: dir, configPath: bypassCfg, mcpServers: [] });
+    try {
+      // sideCapability in normal mode never advertises toolAccess: "inherited"; bypass mode does when requested.
+      expect(normalAdapter.sideCapability({ tools: "inherited" })).toMatchObject({ readOnly: "enforced" });
+      expect(normalAdapter.sideCapability({ tools: "inherited" }).toolAccess).toBeUndefined();
+      expect(bypassAdapter.sideCapability()).toMatchObject({ readOnly: "enforced" });
+      expect(bypassAdapter.sideCapability().toolAccess).toBeUndefined();
+      expect(bypassAdapter.sideCapability({ tools: "inherited" })).toMatchObject({
+        readOnly: "advisory",
+        toolAccess: "inherited",
+      });
+
+      const s = await normalAdapter.createSession(2);
+      const main = await normalAdapter.sendUserMessage(s.sessionId, { text: "seed" });
+
+      // Read-only side session spawns with explicit read-only OPENCODE_CONFIG_CONTENT (not "allow") and refuses permissions.
+      const roSide = await normalAdapter.openSideSession({ sourceSessionId: main.sessionId!, workspaceOverride: dir });
+      const roReply = await roSide.send({
+        text: "[PERMISSION]",
+        onEngineEvent: () => undefined,
+        abortSignal: new AbortController().signal,
+      });
+      expect(roReply.text).toContain("perm=reject");
+      expect(roReply.text).toContain('"*":"deny"');
+      expect(roReply.text).not.toContain('"permission":"allow"');
+      await roSide.dispose();
+
+      // Inherited side session on a normal-mode Bot must NOT auto-approve permission requests.
+      const normalInherited = await normalAdapter.openSideSession({
+        sourceSessionId: main.sessionId!,
+        workspaceOverride: dir,
+        tools: "inherited",
+      });
+      const normalInheritedReply = await normalInherited.send({
+        text: "[PERMISSION]",
+        onEngineEvent: () => undefined,
+        abortSignal: new AbortController().signal,
+      });
+      expect(normalInheritedReply.text).toContain("perm=reject");
+      expect(normalInheritedReply.text).toContain('"*":"ask"');
+      await normalInherited.dispose();
+
+      // Inherited side session on a bypass-mode Bot allows permissions as configured.
+      const bypassInherited = await bypassAdapter.openSideSession({
+        sourceSessionId: main.sessionId!,
+        workspaceOverride: dir,
+        tools: "inherited",
+      });
+      const bypassInheritedReply = await bypassInherited.send({
+        text: "[PERMISSION]",
+        onEngineEvent: () => undefined,
+        abortSignal: new AbortController().signal,
+      });
+      expect(bypassInheritedReply.text).toContain("perm=always");
+      expect(bypassInheritedReply.text).toContain('"permission":"allow"');
+      await bypassInherited.dispose();
+    } finally {
+      await normalAdapter.destroy();
+      await bypassAdapter.destroy();
+    }
+  });
+
+  it("classifies total timeout, inactivity timeout, and unrequested cancellation accurately", async () => {
+    const dir = await makeTempDir("oc-adapter-timeouts-");
+    const cli = await createMockOpenCodeCli(dir);
+
+    const totalAdapter = new OpenCodeAcpAdapter(cli, {
+      workspacePath: dir,
+      mcpServers: [],
+      turnTimeoutMs: 120,
+      inactivityTimeoutMs: null,
+    });
+    try {
+      const s = await totalAdapter.createSession(3);
+      let caught: unknown;
+      try {
+        await totalAdapter.sendUserMessage(s.sessionId, { text: "[STEER_WAIT]" });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught).not.toBeInstanceOf(EngineTurnCancelledError);
+      expect((caught as Error).message).toMatch(/OpenCode turn timed out after 1 minute/i);
+      expect(classifyCoreTurnTermination(caught, undefined)).toEqual({ kind: "runtime_limit", minutes: 1 });
+    } finally {
+      await totalAdapter.destroy();
+    }
+
+    const idleAdapter = new OpenCodeAcpAdapter(cli, {
+      workspacePath: dir,
+      mcpServers: [],
+      turnTimeoutMs: null,
+      inactivityTimeoutMs: 120,
+    });
+    try {
+      const s = await idleAdapter.createSession(4);
+      let caught: unknown;
+      try {
+        await idleAdapter.sendUserMessage(s.sessionId, { text: "[STEER_WAIT]" });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught).not.toBeInstanceOf(EngineTurnCancelledError);
+      expect((caught as Error).message).toMatch(/OpenCode turn became inactive after 1 minute/i);
+      expect(classifyCoreTurnTermination(caught, undefined)).toEqual({ kind: "idle_timeout", minutes: 1 });
+
+      // Unrequested server-side cancellation must be treated as EngineIncompleteResponseError, not user cancel.
+      const unreq = await idleAdapter.createSession(5);
+      let unreqErr: unknown;
+      try {
+        await idleAdapter.sendUserMessage(unreq.sessionId, { text: "[UNREQUESTED_CANCEL]" });
+      } catch (err) {
+        unreqErr = err;
+      }
+      expect(unreqErr).toBeInstanceOf(EngineIncompleteResponseError);
+      expect(unreqErr).not.toBeInstanceOf(EngineTurnCancelledError);
+      expect(classifyCoreTurnTermination(unreqErr, undefined)).toEqual({ kind: "error" });
+    } finally {
+      await idleAdapter.destroy();
+    }
+  });
+
+  it("cancels hung startup on destroy() and abortSignal, closes leaked mismatched-launchKey workers, handles stdin EPIPE, and drains stderr", async () => {
+    const dir = await makeTempDir("oc-adapter-lifecycle-");
+    const ws2 = path.join(dir, "ws2");
+    await mkdir(ws2, { recursive: true });
+    const cli = await createMockOpenCodeCli(dir);
+
+    // 1. destroy() cancels hung initialize immediately instead of waiting for initializeTimeoutMs.
+    const killedOnDestroy: Array<number | undefined> = [];
+    const hangDestroy = new OpenCodeAcpAdapter(cli, {
+      workspacePath: dir,
+      mcpServers: [],
+      initializeTimeoutMs: 15_000,
+      childEnv: { ...process.env, MOCK_HANG_INITIALIZE: "1" },
+      killProcessTreeFn: (pid) => { killedOnDestroy.push(pid); },
+    });
+    const destroyStart = Date.now();
+    const pendingDestroy = hangDestroy.sendUserMessage("tarobot-1-hang1", { text: "hi" });
+    void pendingDestroy.catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 80));
+    await hangDestroy.destroy();
+    await expect(pendingDestroy).rejects.toThrow();
+    expect(Date.now() - destroyStart).toBeLessThan(3_000);
+    expect(killedOnDestroy.length).toBeGreaterThanOrEqual(1);
+
+    // 2. abortSignal cancels hung initialize immediately with EngineTurnCancelledError.
+    const killedOnAbort: Array<number | undefined> = [];
+    const hangAbort = new OpenCodeAcpAdapter(cli, {
+      workspacePath: dir,
+      mcpServers: [],
+      initializeTimeoutMs: 15_000,
+      childEnv: { ...process.env, MOCK_HANG_INITIALIZE: "1" },
+      killProcessTreeFn: (pid) => { killedOnAbort.push(pid); },
+    });
+    try {
+      const ac = new AbortController();
+      const abortStart = Date.now();
+      const pendingAbort = hangAbort.sendUserMessage("tarobot-1-hang2", { text: "hi", abortSignal: ac.signal });
+      await new Promise((r) => setTimeout(r, 80));
+      ac.abort();
+      await expect(pendingAbort).rejects.toThrow(EngineTurnCancelledError);
+      expect(Date.now() - abortStart).toBeLessThan(3_000);
+      expect(killedOnAbort.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      await hangAbort.destroy();
+    }
+
+    // 3. Mismatched launchKey while first startWorker is in flight closes the first worker instead of leaking it.
+    const closedPids: Array<number | undefined> = [];
+    const mismatchAdapter = new OpenCodeAcpAdapter(cli, {
+      workspacePath: dir,
+      mcpServers: [],
+      childEnv: { ...process.env, MOCK_START_DELAY_MS: "120" },
+      killProcessTreeFn: (pid) => { closedPids.push(pid); },
+    });
+    try {
+      const p1 = mismatchAdapter.sendUserMessage("tarobot-1-mismatch", {
+        text: "first",
+        workspaceOverride: dir,
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      const p2 = mismatchAdapter.sendUserMessage("tarobot-1-mismatch", {
+        text: "second",
+        workspaceOverride: ws2,
+      });
+      await expect(p1).rejects.toThrow(/no longer available|busy/);
+      const r2 = await p2;
+      expect(r2.text).toContain("echo:second");
+      // First worker was closed before replacing with ws2 worker.
+      expect(closedPids.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      await mismatchAdapter.destroy();
+    }
+
+    // 3b. reapIdleWorkers skips workers with an active pending post-turn wake.
+    const wakeReapAdapter = new OpenCodeAcpAdapter(cli, {
+      workspacePath: dir,
+      mcpServers: [],
+      wakeQuietMs: 160,
+      idleWorkerTtlMs: 30,
+      idleSweepIntervalMs: 25,
+    });
+    const wakeReapEvents: EngineStreamEvent[] = [];
+    try {
+      const s = await wakeReapAdapter.createSession(8);
+      await wakeReapAdapter.sendUserMessage(s.sessionId, {
+        text: "[SUBAGENT_BG_WAKE]",
+        onEngineEvent: (e) => { wakeReapEvents.push(e); },
+      });
+      await new Promise((r) => setTimeout(r, 320));
+      const notif = wakeReapEvents.find((e) => e.type === "task_notification");
+      expect(notif).toMatchObject({ type: "task_notification", status: "completed", origin: "bound" });
+      expect(notif?.type === "task_notification" && notif.text).toContain("RESULT_42");
+    } finally {
+      await wakeReapAdapter.destroy();
+    }
+
+    // 4. Control and side connections drain >128KB stderr without deadlocking.
+    const noisyAdapter = new OpenCodeAcpAdapter(cli, {
+      workspacePath: dir,
+      mcpServers: [],
+      childEnv: { ...process.env, MOCK_NOISY_STDERR: "1" },
+    });
+    try {
+      const s = await noisyAdapter.createSession(6);
+      const seeded = await noisyAdapter.sendUserMessage(s.sessionId, { text: "ok" });
+      const listed = await noisyAdapter.listExternalSessions({ cwd: dir });
+      expect(listed.some((item) => item.sessionId === seeded.sessionId)).toBe(true);
+      const side = await noisyAdapter.openSideSession({ sourceSessionId: seeded.sessionId!, workspaceOverride: dir });
+      const sideRes = await side.send({ text: "hi", onEngineEvent: () => undefined, abortSignal: new AbortController().signal });
+      expect(sideRes.text).toContain("echo:hi");
+      await side.dispose();
+    } finally {
+      await noisyAdapter.destroy();
+    }
+
+    // 5. Async EPIPE error emitted on child.stdin does not crash with unhandled stream error.
+    const epipeAdapter = new OpenCodeAcpAdapter("fake-opencode", {
+      workspacePath: dir,
+      mcpServers: [],
+      spawnFn: () => {
+        const proc = new EventEmitter();
+        const stdout = new EventEmitter();
+        const stderr = new EventEmitter();
+        const stdin = new EventEmitter();
+        const child: OpenCodeAcpChildProcess = {
+          pid: 999999,
+          stdout: {
+            on: (ev, fn) => { stdout.on(ev, fn as (...args: unknown[]) => void); return stdout; },
+          },
+          stderr: {
+            on: (ev, fn) => { stderr.on(ev, fn as (...args: unknown[]) => void); return stderr; },
+          },
+          stdin: {
+            write: (_chunk, cb) => {
+              queueMicrotask(() => {
+                stdin.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+                cb?.(null);
+              });
+              return true;
+            },
+            end: () => undefined,
+            on: (ev, fn) => { stdin.on(ev, fn as (...args: unknown[]) => void); return stdin; },
+          },
+          once: (ev, fn) => { proc.once(ev, fn as (...args: unknown[]) => void); },
+        };
+        return child;
+      },
+      killProcessTreeFn: () => undefined,
+    });
+    try {
+      await expect(epipeAdapter.sendUserMessage("tarobot-1-epipe", { text: "hi" })).rejects.toThrow(/EPIPE/);
+      await expect(epipeAdapter.listExternalSessions({ cwd: dir })).rejects.toThrow(/EPIPE/);
+    } finally {
+      await epipeAdapter.destroy();
+    }
+  });
+
+  it("preserves configOptions across empty responses and only commits appliedInstructions when prompt sends", async () => {
+    const dir = await makeTempDir("oc-adapter-config-");
+    const cli = await createMockOpenCodeCli(dir);
+    const adapter = new OpenCodeAcpAdapter(cli, {
+      workspacePath: dir,
+      mcpServers: [],
+      childEnv: { ...process.env, MOCK_EMPTY_CONFIG_OPTIONS: "1" },
+    });
+    try {
+      const s = await adapter.createSession(7);
+      // 1. Pre-commit failure must NOT mark instructions as applied.
+      await expect(adapter.sendUserMessage(s.sessionId, {
+        text: "blocked",
+        instructions: "KEEP_ME_SYSTEM_RULE",
+        assertBeforeInputCommit: () => { throw new Error("blocked-before-commit"); },
+      })).rejects.toThrow("blocked-before-commit");
+
+      // Next turn must still include <system_instructions>.
+      const r1 = await adapter.sendUserMessage(s.sessionId, {
+        text: "hello",
+        instructions: "KEEP_ME_SYSTEM_RULE",
+      });
+      expect(r1.text).toContain("KEEP_ME_SYSTEM_RULE");
+      const nativeId = r1.sessionId!;
+
+      // Following turn with same instructions omits them once committed.
+      const r2 = await adapter.sendUserMessage(nativeId, {
+        text: "hello2",
+        instructions: "KEEP_ME_SYSTEM_RULE",
+      });
+      expect(r2.text).not.toContain("KEEP_ME_SYSTEM_RULE");
+
+      // 2. Switching model/mode/effort when server returns empty configOptions[] must NOT wipe cached options.
+      const planRes = await adapter.sendUserMessage(nativeId, { text: "/plan check" });
+      expect(planRes.text).toContain("mode=plan");
+      const buildRes = await adapter.sendUserMessage(nativeId, { text: "/build apply" });
+      expect(buildRes.text).toContain("mode=build");
+      const effortRes = await adapter.sendUserMessage(nativeId, {
+        text: "think hard",
+        engineOverride: { model: "openai/gpt-5.4", effort: "high" },
+      });
+      expect(effortRes.text).toContain("effort=high");
+      const switchedModel = await adapter.sendUserMessage(nativeId, {
+        text: "switch",
+        engineOverride: { model: "local/plain" },
+      });
+      expect(switchedModel.text).toContain("model=local/plain");
     } finally {
       await adapter.destroy();
     }

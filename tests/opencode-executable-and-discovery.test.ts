@@ -207,6 +207,66 @@ process.exit(1);
     expect(mocked.status).toBe("no-models");
     expect(calls).toBe(1);
   });
+
+  it("handles noisy stderr (>128KB) and full stdout flush on close in both ACP probe and `opencode models` fallback", async () => {
+    const dir = await makeTempDir("oc-stderr-close-");
+    const noisyAcp = path.join(dir, "mock-opencode-noisy-acp.mjs");
+    await writeFile(noisyAcp, `#!${process.execPath}
+import readline from "node:readline";
+process.stderr.write("A".repeat(160 * 1024) + "\\n");
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  if (req.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { protocolVersion: 1 } }) + "\\n");
+  } else if (req.method === "session/new") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: req.id,
+      result: {
+        sessionId: "ses_noisy",
+        configOptions: [{ id: "model", currentValue: "openai/gpt-5.4", options: [{ value: "openai/gpt-5.4" }] }],
+      },
+    }) + "\\n");
+  } else if (req.method === "session/delete") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: {} }) + "\\n");
+  }
+});
+`);
+    await chmod(noisyAcp, 0o755);
+
+    const acpCatalog = await discoverOpenCodeModels(
+      { ...process.env, OPENCODE_EXECUTABLE: noisyAcp, TAROBOT_MODEL_DISCOVERY: "1" },
+      dir,
+      true,
+    );
+    expect(acpCatalog.status).toBe("ready");
+    expect(acpCatalog.models.map((m) => m.id)).toEqual(["openai/gpt-5.4"]);
+
+    const noisyModels = path.join(dir, "mock-opencode-noisy-models.mjs");
+    await writeFile(noisyModels, `#!${process.execPath}
+if (process.argv[2] === "acp") {
+  process.exit(1);
+} else if (process.argv[2] === "models") {
+  process.stderr.write("B".repeat(160 * 1024) + "\\n");
+  const lines = Array.from({ length: 400 }, (_, i) => "prov" + i + "/model-" + i).join("\\n") + "\\n";
+  process.stdout.write(lines, () => process.exit(0));
+} else {
+  process.exit(1);
+}
+`);
+    await chmod(noisyModels, 0o755);
+
+    const fallbackCatalog = await discoverOpenCodeModels(
+      { ...process.env, OPENCODE_EXECUTABLE: noisyModels, TAROBOT_MODEL_DISCOVERY: "1" },
+      dir,
+      true,
+    );
+    expect(fallbackCatalog.status).toBe("ready");
+    expect(fallbackCatalog.models).toHaveLength(400);
+    expect(fallbackCatalog.models[399]?.id).toBe("prov399/model-399");
+  });
 });
 
 describe("OpenCode capabilities, permissions & brand icon", () => {
@@ -245,6 +305,42 @@ describe("OpenCode capabilities, permissions & brand icon", () => {
     expect(searchMcp).toMatchObject({ transport: "stdio", status: "configured" });
     expect(remoteMcp).toMatchObject({ transport: "http", status: "configured" });
     expect(disabledMcp).toMatchObject({ status: "disabled" });
+  });
+
+  it("parses opencode.jsonc comments and trailing commas without corrupting ,} or ,] inside string literals", async () => {
+    const root = await makeTempDir("oc-jsonc-");
+    const home = path.join(root, "home");
+    const configDir = path.join(home, ".config", "opencode");
+    const workspace = path.join(root, "workspace");
+    await mkdir(configDir, { recursive: true });
+    await mkdir(workspace, { recursive: true });
+
+    await writeFile(path.join(configDir, "opencode.jsonc"), `{
+  // Line comment before mcp block
+  "mcp": {
+    "keep,}name": {
+      "type": "local",
+      /* Block comment */
+      "command": ["node", "-e", "console.log('{a,}', '[b, ]')"],
+      "enabled": true, // trailing comma after boolean
+    },
+    "keep,]name": {
+      "type": "remote",
+      "url": "https://example.test/path",
+    },
+  },
+}
+`);
+
+    const stateDir = path.join(root, "bot-state");
+    await mkdir(stateDir, { recursive: true });
+    await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "opencode", workspacePath: workspace }));
+
+    const caps = await readBotCapabilities(stateDir, {
+      env: { HOME: home, OPENCODE_CONFIG_DIR: configDir },
+    });
+    const mcpNames = caps.entries.filter((e) => e.kind === "mcp").map((e) => e.name);
+    expect(mcpNames).toEqual(["keep,]name", "keep,}name"]);
   });
 
   it("exposes bypass and normal permissions without OS sandbox full-auto", () => {

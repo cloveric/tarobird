@@ -108,6 +108,8 @@ export function discoverOpenCodeModels(
     env.HOME ?? "",
     env.USERPROFILE ?? "",
     env.XDG_CONFIG_HOME ?? "",
+    env.XDG_DATA_HOME ?? "",
+    env.LOCALAPPDATA ?? "",
     cwd ?? "",
   ])).digest("hex");
   return cache.get(key, reread, () => (customReader ?? readOpenCodeCatalog)(env, cwd).catch(unavailable));
@@ -131,7 +133,7 @@ async function readOpenCodeCatalogViaAcp(env: NodeJS.ProcessEnv, cwd?: string): 
         child = spawnEngine(executable, ["acp"], {
           cwd: workDir,
           env,
-          stdio: ["pipe", "pipe", "pipe"],
+          stdio: ["pipe", "pipe", "ignore"],
           windowsHide: true,
         });
       } catch {
@@ -215,8 +217,10 @@ async function readOpenCodeCatalogViaAcp(env: NodeJS.ProcessEnv, cwd?: string): 
         finalizeAndDelete();
       };
 
+      child.stdin?.on("error", () => finish(rawModels.length > 0 ? buildCatalog() : unavailable()));
+      child.stdout?.on("error", () => finish(rawModels.length > 0 ? buildCatalog() : unavailable()));
       child.on("error", () => finish(unavailable()));
-      child.on("exit", () => finish(rawModels.length > 0 ? buildCatalog() : unavailable()));
+      child.on("close", () => finish(rawModels.length > 0 ? buildCatalog() : unavailable()));
       child.stdout?.on("data", (chunk: Buffer | string) => {
         if (settled) return;
         buffer += chunk.toString();
@@ -294,7 +298,7 @@ async function readOpenCodeCatalogViaModelsCli(env: NodeJS.ProcessEnv, cwd?: str
       child = spawnEngine(executable, ["models"], {
         cwd,
         env,
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["ignore", "pipe", "ignore"],
         windowsHide: true,
       });
     } catch {
@@ -313,8 +317,9 @@ async function readOpenCodeCatalogViaModelsCli(env: NodeJS.ProcessEnv, cwd?: str
     child.stdout?.on("data", (chunk: Buffer | string) => {
       if (stdout.length < 512 * 1024) stdout += chunk.toString();
     });
+    child.stdout?.on("error", () => finish(unavailable()));
     child.on("error", () => finish(unavailable()));
-    child.on("exit", (code) => {
+    child.on("close", (code) => {
       if (code !== 0) { finish(unavailable()); return; }
       const seen = new Set<string>();
       const models: OpenCodeModelChoice[] = [];

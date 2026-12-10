@@ -7,7 +7,7 @@ import { DEEPSEEK_CATALOG_PASSIVE_DEADLINE_MS, DEEPSEEK_CATALOG_REFRESH_DEADLINE
 import { resolveDeepSeekConfigHome } from "../runtime/deepseek-config-source.js";
 import type { DeepSeekConfigSource } from "../state/deepseek-config-source.js";
 import { resolveDeepSeekHome } from "../config.js";
-import { piAgentDir } from "../codex/pi-session-store.js";
+import { expandPiPath, piAgentDir } from "../codex/pi-session-store.js";
 import { ompAgentDir } from "../runtime/omp-executable.js";
 import { opencodeConfigDir } from "../runtime/opencode-executable.js";
 import { executableSignature } from "../runtime/engine-process.js";
@@ -57,7 +57,7 @@ const fileSignature = (file: string): unknown => {
   try { const info = statSync(file); return [file, info.size, info.mtimeMs, info.ctimeMs, info.ino]; }
   catch { return [file, null]; }
 };
-const homeOf = (env: NodeJS.ProcessEnv) => (process.platform === "win32" ? env.USERPROFILE ?? env.HOME : env.HOME ?? env.USERPROFILE) || os.homedir();
+const homeOf = (env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform) => (platform === "win32" ? env.USERPROFILE ?? env.HOME : env.HOME ?? env.USERPROFILE) || os.homedir();
 const claudeManagedSettings = () => process.platform === "darwin" ? "/Library/Application Support/ClaudeCode/managed-settings.json"
   : process.platform === "win32" ? path.join(process.env.ProgramData || "C:\\ProgramData", "ClaudeCode", "managed-settings.json") : "/etc/claude-code/managed-settings.json";
 
@@ -67,8 +67,8 @@ const claudeManagedSettings = () => process.platform === "darwin" ? "/Library/Ap
  * Logins kept in a system keychain (Claude on macOS, a Codex keyring) have no
  * file; they are seen through the fresh window, the stale re-read and the
  * explicit reread. */
-export function engineStateFiles(engine: InstanceEngine, env: NodeJS.ProcessEnv, cwd?: string, source: DeepSeekConfigSource = "web", resolvedHome?: string): string[] {
-  const home = homeOf(env), within = (dir: string, names: string[]) => names.map(name => path.join(dir, name));
+export function engineStateFiles(engine: InstanceEngine, env: NodeJS.ProcessEnv, cwd?: string, source: DeepSeekConfigSource = "web", resolvedHome?: string, platform: NodeJS.Platform = process.platform): string[] {
+  const home = homeOf(env, platform), within = (dir: string, names: string[]) => names.map(name => path.join(dir, name));
   switch (engine) {
     case "codex": return within(env.CODEX_HOME?.trim() || path.join(home, ".codex"), ["auth.json", "config.toml"]);
     // ~/.claude.json is rewritten by every Claude run, so it cannot sign anything.
@@ -76,12 +76,25 @@ export function engineStateFiles(engine: InstanceEngine, env: NodeJS.ProcessEnv,
     case "antigravity": return [...within(path.join(home, ".gemini"), ["oauth_creds.json", "google_accounts.json"]), path.join(home, ".gemini", "antigravity-cli", "settings.json"), path.join(home, ".gemini", "config", "config.json")];
     case "pi": return [...within(piAgentDir(env, home, cwd), ["auth.json", "settings.json", "models.json"]), ...cwd ? within(path.join(cwd, ".pi"), ["settings.json", "models.json"]) : []];
     case "omp": return [...within(ompAgentDir(env, home, cwd), ["auth.json", "settings.json", "models.json", "models.yml", "config.yml"]), ...cwd ? within(path.join(cwd, ".omp"), ["settings.json", "models.yml", "config.yml"]) : []];
-    case "opencode": return [
-      ...(env.OPENCODE_CONFIG?.trim() ? [env.OPENCODE_CONFIG.trim()] : []),
-      ...within(opencodeConfigDir(env, home, cwd), ["opencode.json", "opencode.jsonc"]),
-      path.join(home, ".local", "share", "opencode", "auth.json"),
-      ...(cwd ? within(cwd, ["opencode.json", "opencode.jsonc"]) : []),
-    ];
+    case "opencode": {
+      const xdgData = env.XDG_DATA_HOME?.trim();
+      const xdgDataDir = xdgData
+        ? (cwd ? path.resolve(cwd, expandPiPath(xdgData, home)) : path.resolve(expandPiPath(xdgData, home)))
+        : undefined;
+      const localAppData = (
+        env.LOCALAPPDATA
+        ?? (platform === "win32" ? Object.entries(env).find(([key]) => key.toUpperCase() === "LOCALAPPDATA")?.[1] : undefined)
+      )?.trim();
+      const winAuthDir = localAppData || (platform === "win32" ? path.join(home, "AppData", "Local") : undefined);
+      return [...new Set([
+        ...(env.OPENCODE_CONFIG?.trim() ? [env.OPENCODE_CONFIG.trim()] : []),
+        ...within(opencodeConfigDir(env, home, cwd), ["opencode.json", "opencode.jsonc"]),
+        ...(xdgDataDir ? [path.join(xdgDataDir, "opencode", "auth.json")] : []),
+        path.join(home, ".local", "share", "opencode", "auth.json"),
+        ...(winAuthDir ? [path.join(winAuthDir, "opencode", "auth.json")] : []),
+        ...(cwd ? within(cwd, ["opencode.json", "opencode.jsonc"]) : []),
+      ])];
+    }
     case "deepseek": {
       let dsh: string; try { dsh = resolvedHome ?? resolveDeepSeekHome(env); } catch { return []; }
       return within(dsh, ["cordis.patch.yml", "settings.yaml", ".env", ".credentials.yaml", `profiles/${source}/cordis.patch.yml`, `profiles/${source}/package.json`]);
@@ -103,7 +116,7 @@ export class ModelCatalogCache {
   key(engine: InstanceEngine, env: NodeJS.ProcessEnv, executable: string, cwd?: string, source?: DeepSeekConfigSource, deepseekHome?: string): string {
     // Only Pi, omp, OpenCode, and DeepSeek read a workspace.
     const workspace = engine === "pi" || engine === "omp" || engine === "opencode" || engine === "deepseek" ? cwd : undefined;
-    return createHash("sha256").update(JSON.stringify([engine, workspace, source, sortedEnv(env), executableSignature(executable, env), engineStateFiles(engine, env, workspace, source, deepseekHome).map(fileSignature)])).digest("hex");
+    return createHash("sha256").update(JSON.stringify([engine, workspace, source, sortedEnv(env), executableSignature(executable, env), engineStateFiles(engine, env, workspace, source, deepseekHome, this.platform).map(fileSignature)])).digest("hex");
   }
 
   async get(engine: InstanceEngine, env: NodeJS.ProcessEnv, executable: string, cwd: string | undefined, request: ModelCatalogRequest = {}): Promise<CachedModelCatalog> {

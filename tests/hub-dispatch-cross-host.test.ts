@@ -1412,6 +1412,23 @@ it("keeps the quota warning visible on preferred nodes and uses them only as spl
   expect(fallback.batches.every(batch => batch.hostId === preferred.hostId && batch.reason === "quota_warning")).toBe(true);
 });
 
+it("marks an OpenCode-only Host eligible in Dispatcher Nodes overview", async () => {
+  a.dispatch.workers = {
+    ...a.dispatch.workers!,
+    catalog: async () => ({
+      engines: [
+        ...ENGINES.map(id => ({ id, available: false, models: [{ id: "", efforts: [""] }], defaultModel: "", defaultEffort: "" })),
+        { id: "opencode" as const, available: true, models: [{ id: "openai/gpt-5.4", efforts: [""] }], defaultModel: "openai/gpt-5.4", defaultEffort: "" },
+      ],
+    }),
+  };
+  const nodes = dispatchNodesResponseSchema.parse(await a.dispatch.nodes(owner, "d"));
+  const local = nodes.nodes.find(node => node.hostId === macId);
+  expect(local).toBeDefined();
+  expect(local?.eligible).toBe(true);
+  expect(local?.ineligibleReason).toBeUndefined();
+});
+
 it("preserves the unsafe remote worker 409 across signed Host transport and keeps recovery details local", async () => {
   await authorizeStudioFromMac();
   const warning = vi.fn();

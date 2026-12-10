@@ -636,7 +636,7 @@ export class HubDispatch {
         load, eligible: false,
       };
       // Evaluate against first installed+allowed engine for overview summary.
-      const sampleEngine = (enginesAllowed ?? (["codex", "claude", "deepseek", "kimi", "antigravity"] as const)).find(e => load.engines.find(item => item.engine === e && item.installed)) ?? (enginesAllowed?.[0] ?? "codex");
+      const sampleEngine = (enginesAllowed ?? DISPATCH_ENGINES).find(e => load.engines.find(item => item.engine === e && item.installed)) ?? (enginesAllowed?.[0] ?? "codex");
       const ev = evaluateNodeForEngine(candidate, sampleEngine, { checkCapacity: false });
       return {
         ...candidate,
