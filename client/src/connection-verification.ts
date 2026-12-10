@@ -29,6 +29,12 @@ export function connectionErrorMessage(error: unknown): string {
   if (error instanceof Error && error.name === "QuotaExceededError") return t("本机存储空间不足，已暂停同步。请释放空间后重新打开 TaroBird，配对和草稿仍保留。");
   const code = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   if (code === "device_pairing_required") return t("此安装不能使用旧的设备授权。请在「设备与网络」中移除此主机连接，再扫描主机上的二维码重新绑定。主机上的聊天记录不会删除。");
+  if (code === "host_cache_identity_mismatch") return t("此设备保存的主机连接与本地缓存不一致，自动重连已停止。请在「设备与网络 → 此设备的连接」中移除此主机连接后重新配对；无需清除应用数据，其他主机和主机上的聊天记录都会保留。");
+  if (["local_reset_in_progress", "host_removal_in_progress"].includes(code)) return t("此主机连接正在清理移除中，自动重连已停止。请在「设备与网络 → 此设备的连接」中完成清理，无需清除应用数据。");
+  if (code === "device_revoked") return t("此设备已被吊销，请重新配对");
+  if (["untrusted_device", "signature_invalid"].includes(code)) return t("此主机不再信任这台设备的旧授权（可能已在主机端撤销或重置）。请在「设备与网络 → 此设备的连接」中移除此主机连接，再扫描主机上的二维码重新配对；无需清除应用数据，主机上的聊天记录不会删除。");
+  if (code === "host_already_registered") return t("此主机已经添加。请在「设备与网络 → 此设备的连接」中管理或移除旧连接后再试。");
+  if (["host_not_ready", "host_setup_failed", "host_connection_failed", "migration_repair_invalid", "legacy_host_requires_import"].includes(code)) return t("此主机连接尚未就绪。请先重试；若仍无法打开，请在「设备与网络 → 此设备的连接」中移除此主机连接后重新配对，无需清除应用数据。");
   const storage = deviceStorageErrorMessage(error); if (storage) return storage;
   const verified = connectionVerificationMessage(connectionVerificationFailure(error), "paired");
   if (verified) return verified;

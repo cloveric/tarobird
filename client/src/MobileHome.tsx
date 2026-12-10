@@ -408,7 +408,7 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
  * One line (owner, 2026-11-29): the title, retry and close; tapping the line shows why. */
 function offlineEpisode(connection: HubConnection): string | undefined {
   if (connection.state.status === 'online') return undefined;
-  return `${connection.sessionEpoch}:${connection.isReadOnly || connection.isClosed ? 'blocked' : 'retrying'}`;
+  return `${connection.sessionEpoch}:${connection.isReadOnly || connection.isClosed || connection.isAuthRejected ? 'blocked' : 'retrying'}`;
 }
 
 // Each Host workspace renders its own phone home. A dismissal follows the
@@ -439,9 +439,11 @@ function HomeConnectionNotice({ host, manage, dismiss }: { host?: MobileHost; ma
   const [open, setOpen] = useState(false);
   const detailId = useId();
   if (!host || host.viewingHistory || host.connection.state.status === 'online') return null;
-  const connection = host.connection, blocked = connection.isReadOnly || connection.isClosed;
+  const connection = host.connection, blocked = connection.isReadOnly || connection.isClosed || connection.isAuthRejected;
   const diagnosisMessage = routeDiagnosisMessage(connection.state.routeDiagnosis, host.name);
-  const reason = !blocked ? diagnosisMessage ?? (connection.state.error && connection.state.error !== t('暂时无法连接「{0}」，正在自动重试。', host.name) ? connection.state.error : undefined) : undefined;
+  const reason = blocked
+    ? connection.state.error
+    : diagnosisMessage ?? (connection.state.error && connection.state.error !== t('暂时无法连接「{0}」，正在自动重试。', host.name) ? connection.state.error : undefined);
   return <section className={`mh-connection-notice${open ? ' is-open' : ''}`} role="status" aria-label={t('主机连接状态')}>
     <button type="button" className="mh-connection-summary" aria-expanded={open} aria-controls={detailId} title={open ? t('收起连接详情') : t('查看连接详情')} onClick={() => setOpen(value => !value)}>
       <WifiOff size={17} aria-hidden="true"/><strong>{blocked ? t('未连接到「{0}」', host.name) : t('正在连接「{0}」…', host.name)}</strong>
