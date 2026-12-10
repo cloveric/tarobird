@@ -165,11 +165,11 @@ export class WorkbenchBrowser {
         if (args.targetRequestId) return this.#cancelTarget(args, tab, key);
         return this.#receipt(args, tab, 'ok', { cancelled: this.#interrupt(tab, 'cancelled', 'cancelled', false) });
       case 'takeover':
-        tab.control = 'user'; this.#interrupt(tab, 'user_control', 'paused', true);
+        tab.control = 'user'; tab.botOpenedUntil = 0; tab.botOpener = undefined; this.#interrupt(tab, 'user_control', 'paused', true);
         this.#emit({ kind: 'control', tab: tab.id, control: 'user' }); return this.#receipt(args, tab, 'ok');
       case 'resume':
         if (tab.revoked) throw new BrowserError('scope_revoked');
-        tab.control = 'bot'; tab.epoch++;
+        tab.control = 'bot'; tab.botOpenedUntil = 0; tab.botOpener = undefined; tab.epoch++;
         this.#emit({ kind: 'control', tab: tab.id, control: 'bot' }); return this.#receipt(args, tab, 'ok', { observeRequired: true });
       case 'close': {
         const result = await this.#close(tab, { prompt: source === 'user', force: args.force === true && source === 'user', reason: source });
@@ -186,7 +186,7 @@ export class WorkbenchBrowser {
     if (args.action !== 'wake' && tab.state === 'sleeping') throw new BrowserError('tab_sleeping');
     const task = { args, source, active, tab, generation: this.#generation, dispatched: false, cancelled: null };
     if (source === 'user') {
-      if (MUTATING.has(args.action)) this.#interrupt(tab, 'user_input', 'paused', true);
+      if (MUTATING.has(args.action)) { tab.botOpenedUntil = 0; tab.botOpener = undefined; this.#interrupt(tab, 'user_input', 'paused', true); }
       return this.#execute(tab, task);
     }
     return new Promise(resolve => {
@@ -436,6 +436,9 @@ export class WorkbenchBrowser {
     if (this.#live(tab) && tab.navigation === before.navigation) mark = await this.#page(tab, 'settle', { token }).catch(() => null);
     const navigationStarted = tab.starts !== before.starts || tab.navigation !== before.navigation;
     const evidence = { delivered: !!mark?.delivered, navigationStarted, urlBefore: before.url, ...extra };
+    if (task.cancelled?.code === 'google_sign_in_requires_user') {
+      return this.#receipt(args, tab, 'needs_user', { error: 'google_sign_in_requires_user', evidence });
+    }
     return this.#receipt(args, tab, evidence.delivered || navigationStarted ? 'ok' : 'unknown', { evidence });
   }
   async #type(args, tab, task) {
@@ -505,13 +508,19 @@ export class WorkbenchBrowser {
     if (task.cancelled && !task.dispatched && !this.#live(tab)) { this.#forget(tab, 'cancelled'); result = { ...result, ...this.#state(tab) }; }
     return { ...result, action: 'open' };
   }
-  #newTab({ id, scope, key, url, title, opener }) {
-    const tab = { id, scope: { ...scope }, key, url, title, opener, state: 'sleeping', navigation: 0, epoch: 0, snapshot: 0, starts: 0, control: 'bot',
-      visible: false, edited: false, crashed: false, audible: false, tasks: [], queue: Promise.resolve(), downloads: new Set(), popups: new Set(), uploads: new Set(), shownAt: 0, wakeOnShow: true };
+  #newTab({ id, scope, key, url, title, opener, popup = false }) {
+    const tab = { id, scope: { ...scope }, key, url, title, opener, popup, state: 'sleeping', navigation: 0, epoch: 0, snapshot: 0, starts: 0, control: 'bot',
+      visible: false, edited: false, crashed: false, audible: false, tasks: [], queue: Promise.resolve(), downloads: new Set(), uploads: new Set(), shownAt: 0, wakeOnShow: true };
     this.#tabs.set(id, tab);
     return tab;
   }
   async #wake(args, tab, task) {
+    if (task.source === 'bot' && isGoogleSignInURL(tab.contents?.getURL() || tab.url)) {
+      if (!this.#live(tab)) tab.wakeOnShow = false;
+      const result = this.#pauseBotNavigateForGoogleSignIn(args, tab, task, tab.contents?.getURL() || tab.url);
+      this.#emitState(tab);
+      return result;
+    }
     if (!this.#live(tab)) {
       // One install per tab: a layout reveal, an open and a Bot wake can race
       // while capacity is being freed. Later wakers reuse the installed page.
@@ -536,11 +545,6 @@ export class WorkbenchBrowser {
       if (this.#live(tab)) return this.#receipt(args, tab, 'ok', { existing: true });
       this.#install(tab, new this.electron.WebContentsView({ webPreferences: this.#preferences(this.#session(tab.scope)) }));
       tab.wakeOnShow = false;
-      if (task.source === 'bot' && isGoogleSignInURL(tab.url)) {
-        const url = tab.url; tab.url = 'about:blank';
-        const result = this.#pauseBotNavigateForGoogleSignIn(args, tab, task, url);
-        this.#apply(); return result;
-      }
       const reloaded = tab.navigation > 0, result = await this.#navigate(args, tab, task, () => tab.contents.loadURL(tab.url));
       this.#apply();
       return { ...result, evidence: { ...result.evidence, reloaded } };
@@ -577,6 +581,9 @@ export class WorkbenchBrowser {
     }
     throw new BrowserError('live_limit', 'needs_user');
   }
+  #liveChildren(tab, popupOnly = false) {
+    return [...this.#tabs.values()].filter(other => other !== tab && other.opener === tab.id && (!popupOnly || other.popup) && this.#live(other));
+  }
   #sleepable(tab) {
     const reasons = [];
     if (tab.visible) reasons.push('visible');
@@ -584,7 +591,7 @@ export class WorkbenchBrowser {
     if ([...tab.downloads].some(id => this.#downloads.get(id)?.state === 'progressing')) reasons.push('download');
     if (this.#live(tab) && tab.contents.isCurrentlyAudible()) reasons.push('media');
     if (tab.edited) reasons.push('edited');
-    if (tab.popups.size) reasons.push('popup');
+    if (this.#liveChildren(tab).length) reasons.push('popup');
     if (tab.control === 'user') reasons.push('user_control');
     if (tab.tool) reasons.push('page_tool');
     return reasons;
@@ -605,12 +612,24 @@ export class WorkbenchBrowser {
     this.#applyZoom(tab);
   }
   #isBotDriven(tab) {
-    return tab.current?.source === 'bot' || this.now() < (tab.syntheticUntil ?? 0);
+    return tab.current?.source === 'bot' || this.now() < (tab.syntheticUntil ?? 0) || this.now() < (tab.botOpenedUntil ?? 0);
   }
   #pauseBotForGoogleSignIn(tab, url) {
     tab.control = 'user';
     this.#emit({ kind: 'control', tab: tab.id, control: 'user' });
     this.blocked(tab, 'navigation', 'google_sign_in_requires_user', url);
+  }
+  #pauseBotForGoogleSignInChain(tab, url) {
+    const visited = new Set();
+    for (let current = tab; current && !visited.has(current.id);) {
+      visited.add(current.id);
+      const nextId = current.botOpener;
+      current.botOpenedUntil = 0;
+      current.botOpener = undefined;
+      this.#pauseBotForGoogleSignIn(current, url);
+      this.#interrupt(current, 'google_sign_in_requires_user', 'needs_user', true);
+      current = nextId ? this.#tabs.get(nextId) : undefined;
+    }
   }
   #pauseBotNavigateForGoogleSignIn(args, tab, task, url) {
     this.#check(tab, task);
@@ -620,8 +639,7 @@ export class WorkbenchBrowser {
   #guard(tab, event, url, main) {
     if (isGoogleSignInURL(url) && this.#isBotDriven(tab)) {
       event.preventDefault();
-      this.#pauseBotForGoogleSignIn(tab, url);
-      this.#interrupt(tab, 'google_sign_in_requires_user', 'needs_user', true);
+      if (main) this.#pauseBotForGoogleSignInChain(tab, url);
       return;
     }
     const result = classifyURL(url);
@@ -633,7 +651,6 @@ export class WorkbenchBrowser {
   #wire(tab, contents) {
     const id = contents.id, state = () => this.#emitState(tab);
     contents.setWindowOpenHandler(details => this.#windowOpen(tab, details));
-    contents.on('did-create-window', child => this.#popup(tab, child));
     contents.on('will-frame-navigate', event => this.#guard(tab, event, event.url, event.isMainFrame));
     contents.on('will-redirect', event => this.#guard(tab, event, event.url, event.isMainFrame));
     contents.on('did-start-navigation', event => { if (event.isMainFrame && !event.isSameDocument) tab.starts++; });
@@ -672,6 +689,7 @@ export class WorkbenchBrowser {
   }
   #userInput(tab, input) {
     if (!USER_INPUT.has(input.type) || this.now() < (tab.syntheticUntil ?? 0)) return;
+    tab.botOpenedUntil = 0; tab.botOpener = undefined;
     if (KEYBOARD.has(input.type)) tab.edited = true;
     // Counted for a compatibility switch: any input while it asks cancels it.
     tab.inputs = (tab.inputs ?? 0) + 1;
@@ -696,15 +714,25 @@ export class WorkbenchBrowser {
   }
 
   #windowOpen(tab, details) {
-    if (isGoogleSignInURL(details.url) && this.#isBotDriven(tab)) {
-      this.#pauseBotForGoogleSignIn(tab, details.url);
-      this.#interrupt(tab, 'google_sign_in_requires_user', 'needs_user', true);
+    const botInitiated = this.#isBotDriven(tab);
+    if (isGoogleSignInURL(details.url) && botInitiated) {
+      this.#pauseBotForGoogleSignInChain(tab, details.url);
       return { action: 'deny' };
     }
     const target = classifyURL(details.url || 'about:blank');
     if (target.kind === 'external') { void this.openExternal(tab, details.url, true); return { action: 'deny' }; }
     if (target.kind !== 'web' || this.#quitting || tab.revoked || resetting.has(tab.scope.host) || compatGates.has(tab.contents?.session)) { this.blocked(tab, 'window', target.reason ?? 'unavailable', details.url); return { action: 'deny' }; }
-    if (this.#tabs.size >= this.limits.tabs || this.#occupiedPages() >= this.limits.liveTabs) {
+    const isPopup = details.disposition === 'new-window' || !!details.features;
+    const maxPopups = this.limits.popups ?? 4;
+    if (isPopup) {
+      if (this.#liveChildren(tab, true).length >= maxPopups) {
+        this.blocked(tab, 'window', 'popup_limit', details.url);
+        return { action: 'deny' };
+      }
+      if (this.#tabs.size >= this.limits.tabs || this.#occupiedPages() >= this.limits.liveTabs + maxPopups) {
+        this.blocked(tab, 'window', 'live_limit', details.url); this.#emit({ kind: 'tab-request', tab: tab.id, url: target.url }); return { action: 'deny' };
+      }
+    } else if (this.#tabs.size >= this.limits.tabs || this.#occupiedPages() >= this.limits.liveTabs) {
       this.blocked(tab, 'window', 'live_limit', details.url); this.#emit({ kind: 'tab-request', tab: tab.id, url: target.url }); return { action: 'deny' };
     }
     // Open links and OAuth popups (including `new-window` / `features`) as real
@@ -716,36 +744,15 @@ export class WorkbenchBrowser {
       outlivesOpener: true,
       overrideBrowserWindowOptions: { webPreferences: preferences },
       createWindow: options => {
-        const child = this.#newTab({ id: `w${randomUUID().replace(/-/g, '').slice(0, 24)}`, scope: tab.scope, key: tab.key, url: target.url, title: '', opener: tab.id });
+        const child = this.#newTab({ id: `w${randomUUID().replace(/-/g, '').slice(0, 24)}`, scope: tab.scope, key: tab.key, url: target.url, title: '', opener: tab.id, popup: isPopup });
         if (isGoogleSignInURL(target.url)) child.control = 'user';
+        else if (botInitiated) { child.botOpenedUntil = this.now() + 5000; child.botOpener = tab.id; }
         this.#install(child, new this.electron.WebContentsView({ webContents: options.webContents, webPreferences: options.webPreferences ?? preferences }));
         void this.#defaultZoom(child).then(() => { this.#applyZoom(child); this.#emitState(child); });
-        this.#emit({ kind: 'opened', tab: child.id, opener: tab.id, url: target.url });
+        this.#emit({ kind: 'opened', tab: child.id, opener: tab.id, url: target.url, control: child.control });
         return child.contents;
       },
     };
-  }
-  #popup(tab, child) {
-    const contents = child.webContents, id = contents.id;
-    tab.popups.add(child); routes.set(id, { manager: this, tab, popup: true });
-    contents.setWindowOpenHandler(details => {
-      if (isGoogleSignInURL(details.url) && this.#isBotDriven(tab)) {
-        this.#pauseBotForGoogleSignIn(tab, details.url);
-        this.#interrupt(tab, 'google_sign_in_requires_user', 'needs_user', true);
-        return { action: 'deny' };
-      }
-      const target = classifyURL(details.url || '');
-      if (target.kind === 'web' && target.url !== 'about:blank') void this.#spawn(tab, target.url);
-      else if (target.kind === 'external') void this.openExternal(tab, details.url, true);
-      return { action: 'deny' };
-    });
-    contents.on('will-frame-navigate', event => this.#guard(tab, event, event.url, event.isMainFrame));
-    contents.on('will-redirect', event => this.#guard(tab, event, event.url, event.isMainFrame));
-    contents.on('select-client-certificate', (event, _url, _list, callback) => { event.preventDefault(); callback(); });
-    child.once('closed', () => { tab.popups.delete(child); routes.delete(id); this.#emit({ kind: 'popup', tab: tab.id, state: 'closed' }); });
-    // A popup opened by a Bot step must not take keyboard focus from chat.
-    if (this.now() < (tab.syntheticUntil ?? 0) + 1000) child.showInactive(); else child.show();
-    this.#emit({ kind: 'popup', tab: tab.id, state: 'opened' });
   }
   async #spawn(opener, url) {
     if (this.#disposed || this.#quitting || !this.#live(opener) || opener.revoked || resetting.has(opener.scope.host) || compatGates.has(opener.contents?.session)) return;
@@ -757,7 +764,7 @@ export class WorkbenchBrowser {
     const result = await this.#open({ action: 'open', scope: opener.scope, tab: id, url, source: 'user' }, opener.key)
       .catch(error => this.#failure({ action: 'open', tab: id }, error)).finally(() => this.#spawning.delete(id));
     const tab = this.#tabs.get(id);
-    if (tab) { tab.opener = opener.id; this.#emit({ kind: 'opened', tab: id, opener: opener.id, url, status: result.status }); }
+    if (tab) { tab.opener = opener.id; this.#emit({ kind: 'opened', tab: id, opener: opener.id, url, control: tab.control, status: result.status }); }
     return tab;
   }
   #occupiedPages() { return [...this.#tabs.values()].filter(tab => this.#live(tab) || tab.installing || this.#spawning.has(tab.id)).length; }
@@ -804,7 +811,7 @@ export class WorkbenchBrowser {
     const livePages = () => owners.flatMap(owner => [...owner.#tabs.values()].filter(tab => owner.#live(tab) && tab.contents.session === session).map(tab => ({ owner, tab })));
     const inUse = ({ owner, tab }) => owner.#fullscreen === tab || owner.#sleepable(tab).some(reason => ['bot_task', 'download', 'media', 'user_control', 'page_tool'].includes(reason));
     // Document identity and input state, compared after every wait.
-    const snapshot = () => new Map(livePages().map(page => [page.tab, { page, contents: page.tab.contents, navigation: page.tab.navigation, edited: page.tab.edited, inputs: page.tab.inputs ?? 0, popups: page.tab.popups.size }]));
+    const snapshot = () => new Map(livePages().map(page => [page.tab, { page, contents: page.tab.contents, navigation: page.tab.navigation, edited: page.tab.edited, inputs: page.tab.inputs ?? 0, popups: page.owner.#liveChildren(page.tab).length }]));
     const same = (before, after) => before.size === after.size && [...after].every(([tab, now]) => {
       const was = before.get(tab);
       return !!was && was.contents === now.contents && was.navigation === now.navigation && was.edited === now.edited && was.inputs === now.inputs && was.popups === now.popups;
@@ -818,7 +825,7 @@ export class WorkbenchBrowser {
         if (!mine.length) continue;
         const probed = await owner.#unloadRisks(mine);
         for (const tab of mine) {
-          const result = probed.find(item => item.tab === tab)?.result ?? (tab.edited ? 'edited' : tab.popups.size ? 'popup' : undefined);
+          const result = probed.find(item => item.tab === tab)?.result ?? (tab.edited ? 'edited' : owner.#liveChildren(tab).length ? 'popup' : undefined);
           if (result) risky.push({ owner, tab, result });
         }
       }
@@ -839,10 +846,7 @@ export class WorkbenchBrowser {
       // navigation or new page can slip in between.
       const now = snapshot();
       if (!same(state.pages, now) || [...now.values()].some(({ page }) => inUse(page))) return stop('changed');
-      const closing = [...now.values()].map(({ page: { owner, tab } }) => {
-        for (const child of tab.popups) try { child.destroy(); } catch { /* already closed */ }
-        return owner.#close(tab, { prompt: false, force: true, reason: 'compatibility', sleep: true });
-      });
+      const closing = [...now.values()].map(({ page: { owner, tab } }) => owner.#close(tab, { prompt: false, force: true, reason: 'compatibility', sleep: true }));
       let timer;
       const results = await Promise.race([Promise.all(closing), new Promise(resolve => { timer = setTimeout(resolve, 10000, 'timeout'); })]).finally(() => clearTimeout(timer));
       if (results === 'timeout' || results.some(result => result !== 'closed')) return stop('pages_busy');
@@ -1037,9 +1041,8 @@ export class WorkbenchBrowser {
     try { this.window.contentView.removeChildView(tab.view); } catch { /* window destroyed */ }
     // The page closed itself while fullscreen: no leave event will follow.
     if (this.#fullscreen === tab) this.#releaseFullscreen(tab);
-    for (const child of tab.popups) try { child.close(); } catch { /* already closed */ }
     const late = !!tab.lateSleep && tab.lateSleep === tab.contents;
-    tab.popups.clear(); tab.view = undefined; tab.contents = undefined; tab.visible = false; tab.closing = undefined; tab.lateSleep = undefined;
+    tab.view = undefined; tab.contents = undefined; tab.visible = false; tab.closing = undefined; tab.lateSleep = undefined;
     tab.find?.settle?.('gone'); tab.find = undefined; tab.visited = undefined;
     tab.navigation++; this.#discardUploads(tab);
     this.#interrupt(tab, 'tab_closed', 'cancelled', true);
@@ -1699,7 +1702,7 @@ export class WorkbenchBrowser {
   stats() {
     const tabs = [...this.#tabs.values()];
     return { tabs: tabs.length, live: tabs.filter(tab => this.#live(tab)).length, visible: tabs.filter(tab => tab.visible).length, routes: [...routes.values()].filter(owner => owner.manager === this).length,
-      receipts: this.#receipts.size, downloads: this.#downloads.size, uploads: this.#uploads.size, popups: tabs.reduce((sum, tab) => sum + tab.popups.size, 0),
+      receipts: this.#receipts.size, downloads: this.#downloads.size, uploads: this.#uploads.size, popups: tabs.filter(tab => tab.popup && this.#live(tab)).length,
       tasks: tabs.reduce((sum, tab) => sum + tab.tasks.length, 0), fullscreen: this.#fullscreen?.id ?? null, fullscreenOwnsWindow: this.#fullscreenOwnsWindow };
   }
   dispose() {
@@ -1709,7 +1712,6 @@ export class WorkbenchBrowser {
     this.retire(); this.#disposed = true;
     this.window.removeListener?.('hide', this.onHidden); this.window.removeListener?.('minimize', this.onHidden); this.window.removeListener?.('resize', this.onResize);
     for (const tab of this.#tabs.values()) {
-      for (const child of tab.popups) try { child.destroy(); } catch { /* closed */ }
       if (this.#live(tab)) { const contents = tab.contents; routes.delete(contents.id); try { this.window.contentView?.removeChildView(tab.view); } catch { /* destroyed */ } contents.close(); }
     }
     this.#tabs.clear(); this.#receipts.clear();
