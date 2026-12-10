@@ -5,6 +5,7 @@ import { inspectWindowsMobileFirewall } from "./windows-network-check.js";
 import { readHubConfig, type HubConfig } from "./config.js";
 import { isTailscaleAddress } from "./network.js";
 import { desktopNetworkFile } from "./host-routes.js";
+import { hostRouteSelfCheckEntrySchema, type HostRouteSelfCheckEntry } from "../client-protocol/host-routes.js";
 import { chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { freeDesktopPort, verifyNetworkRoute } from "./desktop-network.js";
@@ -21,6 +22,12 @@ import { defaultHostName, HOST_PROFILE_KEY, HostProfile } from "./host-profile.j
 import { desktopControllerProofSchema } from "./local-controller.js";
 import { isCurrentHostRuntime } from "../host-cli/foreground.js";
 import type { DesktopStartIssue } from "../client-protocol/desktop-runtime.js";
+
+function extractRouteConflict(error: unknown): HostRouteSelfCheckEntry | undefined {
+  if (!error || typeof error !== "object" || !("check" in error)) return undefined;
+  const parsed = hostRouteSelfCheckEntrySchema.safeParse((error as { check?: unknown }).check);
+  return parsed.success && parsed.data.conflict ? parsed.data : undefined;
+}
 
 const actionSchema = z.enum(["status", "start", "resume", "stop", "pair", "pair-challenge", "network", "tailscale"]);
 const startSchema = z.object({ hostName: hostNameSchema.optional() }).strict();
@@ -278,8 +285,13 @@ export async function desktopHost(action: string, directory: string, entrypoint:
       // explicit CLI address is the only candidate here, so it cannot fall back.
       const checks = await Promise.allSettled(routes.map(route => verifyNetworkRoute(route.url, route.certificateAuthority, status.publicKey)));
       const failed = checks.filter((check): check is PromiseRejectedResult => check.status === "rejected");
+      const routeConflicts = failed.map(entry => extractRouteConflict(entry.reason)).filter((item): item is HostRouteSelfCheckEntry => !!item);
       const verified = routes.filter((_, index) => checks[index]!.status === "fulfilled");
-      if (!verified.length) throw new Error(command === "tailscale" ? "desktop_host_tailscale_not_listening" : "desktop_host_lan_not_listening", { cause: failed[0]?.reason });
+      if (!verified.length) {
+        const conflictFailure = failed.find(entry => !!extractRouteConflict(entry.reason));
+        if (conflictFailure) throw conflictFailure.reason;
+        throw new Error(command === "tailscale" ? "desktop_host_tailscale_not_listening" : "desktop_host_lan_not_listening", { cause: failed[0]?.reason });
+      }
       const ranked = await annotateAndRankRoutes(verified);
       const primaryAddress = ranked.candidates.find(candidate => !candidate.demoted)?.address ?? ranked.candidates[0]?.address;
       const windowsFirewall = command === "network"
@@ -292,6 +304,7 @@ export async function desktopHost(action: string, directory: string, entrypoint:
         candidates: ranked.candidates,
         ...(windowsFirewall?.supported ? { windowsFirewall } : {}),
         ...(failed.length ? { unavailableRouteCount: failed.length } : {}),
+        ...(routeConflicts.length ? { routeConflicts } : {}),
       };
     });
   }

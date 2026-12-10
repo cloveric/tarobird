@@ -23,13 +23,16 @@ import { lstat, open, unlink, writeFile } from "node:fs/promises";
 import { constants, type Stats } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { isIPv4 } from "node:net";
+import { isIP, isIPv4 } from "node:net";
 import { createInterface } from "node:readline/promises";
 import { z } from "zod";
 import { exists, resolveHostDirectory } from "./paths.js";
 import { initializeHost, requireInitialized, readHostProfile } from "./setup.js";
 import { inspectHost, inspectEngines } from "./doctor.js";
 import { desktopHost, type DesktopStartIssue } from "../hub/desktop.js";
+import { selfCheckNetworkRoute } from "../hub/desktop-network.js";
+import { hostRouteSelfCheckCautionMessage, hostRouteSelfCheckConflictMessage } from "../hub/route-self-check-messages.js";
+import { hostRouteSelfCheckEntrySchema, type HostRouteSelfCheckEntry } from "../client-protocol/host-routes.js";
 import { hubServiceCommand, inspectHubService } from "../hub/service.js";
 import { assertHostSupervisor, assertWindowsHostLauncher, enableManagedServiceOnLogin, installManagedService, managedServiceStatus, reassertManagedServiceIntent, refreshManagedServiceRuntime, uninstallManagedService } from "./service-manager.js";
 import { LocalHostClient, resetCliController } from "./client.js";
@@ -900,6 +903,8 @@ export async function runHostCli(argv: string[]): Promise<void> {
     let routes: Route[];
     let candidates: NetworkCandidateMeta[] | undefined;
     let windowsFirewall: WindowsFirewallStatus | undefined;
+    let routeConflicts: HostRouteSelfCheckEntry[] | undefined;
+    const cliLocale = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG;
     if (v.lan || v.tailscale) {
       await startCompatible();
       let drainId: string | undefined, lease: ReturnType<typeof keepHostDrainLease> | undefined;
@@ -928,6 +933,14 @@ export async function runHostCli(argv: string[]): Promise<void> {
             checkCancelled(); return guard;
           },
         });
+      } catch (error: unknown) {
+        if (error && typeof error === "object" && "check" in error) {
+          const parsed = hostRouteSelfCheckEntrySchema.safeParse((error as { check?: unknown }).check);
+          if (parsed.success && parsed.data.conflict) {
+            throw new Error(hostRouteSelfCheckConflictMessage(parsed.data, cliLocale), { cause: error });
+          }
+        }
+        throw error;
       } finally {
         lease?.stop();
         if (drainId) {
@@ -938,6 +951,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
       if (!("routes" in configured)) throw new Error("配对线路尚未准备好。");
       candidates = "candidates" in configured ? configured.candidates : undefined;
       windowsFirewall = "windowsFirewall" in configured ? configured.windowsFirewall : undefined;
+      routeConflicts = "routeConflicts" in configured && Array.isArray(configured.routeConflicts) && configured.routeConflicts.length ? configured.routeConflicts : undefined;
       if (requireSingleAddress) {
         routes = routesSchema.parse([configured.routes[0]]);
       } else {
@@ -963,6 +977,29 @@ export async function runHostCli(argv: string[]): Promise<void> {
     }
     if (!routes.length) throw new Error("尚无可分享线路。局域网用 pair --lan；已有 VPS / HTTPS 线路用 --routes FILE。");
     const service = await inspectHubService(directory); if (!service.running) throw new Error("请先启动主机。");
+    let routeSelfCheckCautions: HostRouteSelfCheckEntry[] = [];
+    if (!v.lan && !v.tailscale && !v.cloudflare) {
+      const checkTargets = routes.filter((route): route is Route & { name: "Direct" | "Tailscale" } => {
+        if (route.name !== "Direct" && route.name !== "Tailscale") return false;
+        try {
+          const parsed = new URL(route.url);
+          if (parsed.protocol !== "https:" || isLoopbackOrUnspecified(parsed.hostname)) return false;
+          const bare = parsed.hostname.replace(/^\[|\]$/g, "");
+          return isIP(bare) !== 0 || !!route.certificateAuthority;
+        } catch { return false; }
+      });
+      if (checkTargets.length) {
+        const results = await Promise.all(checkTargets.map(route => selfCheckNetworkRoute({
+          url: route.url,
+          name: route.name,
+          certificateAuthority: route.certificateAuthority,
+          publicKey: service.publicKey,
+        })));
+        const conflict = results.find(entry => entry.conflict);
+        if (conflict) throw new Error(hostRouteSelfCheckConflictMessage(conflict, cliLocale));
+        routeSelfCheckCautions = results.filter(entry => !entry.ok && !entry.conflict);
+      }
+    }
     const invitation = await withHostManagement(directory, async management => {
       if (v.lan && management.client.supports("host-routes.select-lan.v1")) {
         // Record an additional managed LAN choice, without editing any signed
@@ -983,8 +1020,10 @@ export async function runHostCli(argv: string[]): Promise<void> {
     });
     const link = hostPairingLink(service.publicKey, routes, invitation.invite, v.cloudflare ? { version: 1, cloudflare: true } : { version: v.v2 ? 2 : 1 });
     if (outputFile) { await outputFile.writeFile(link + "\n"); await outputFile.sync(); exported = true; }
-    if (v.json) await output({ host: await readHostProfile(directory), publicKey: service.publicKey, routes, ...(candidates ? { candidates } : {}), ...(windowsFirewall?.supported ? { windowsFirewall } : {}), link, inviteId: invitation.id, expiresAt: invitation.expiresAt, serverTime: invitation.serverTime });
+    if (v.json) await output({ host: await readHostProfile(directory), publicKey: service.publicKey, routes, ...(candidates ? { candidates } : {}), ...(windowsFirewall?.supported ? { windowsFirewall } : {}), ...(routeConflicts ? { routeConflicts } : {}), link, inviteId: invitation.id, expiresAt: invitation.expiresAt, serverTime: invitation.serverTime });
     else {
+      for (const conflict of routeConflicts ?? []) console.error(hostRouteSelfCheckConflictMessage(conflict, cliLocale));
+      for (const caution of routeSelfCheckCautions) console.error(hostRouteSelfCheckCautionMessage(caution, cliLocale));
       if (windowsFirewall?.supported && windowsFirewall.networkCategory !== "domain") {
         if (windowsFirewall.networkCategory === "public") {
           console.error("提示：Windows 当前将此网络标记为「公用网络」，可能阻止手机连接。请在 Windows「网络和 Internet」设置中将此网络改为「专用网络」。");
