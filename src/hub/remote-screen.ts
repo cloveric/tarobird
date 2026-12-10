@@ -38,7 +38,7 @@ export type ScreenViewerOptions = { windows?: boolean; localCursor?: boolean; hi
 export type ScreenMediaSink = { send(bytes: Uint8Array): boolean; configure(stream: ScreenStream): boolean; close(reason: string): void };
 type Lease = { id: string; expiresAt: number; ready: boolean; sequence: number; heldKeys: Set<string>; heldButtons: Set<number>; challenge: { nonce: string; validUntil: number; leaseUntil: number } };
 type Frame = { rtc?: Rtc; key: boolean; captureMs: number; confirmed: boolean; streamGeneration: number; pendingAck: boolean };
-type Live = { value: ScreenSession; auth: AuthSession; publicKey: string; control?: ScreenControlSink; media?: ScreenMediaSink; frames: Map<number, Frame>; lastFrame: number; lastConfirmedFrame: number; lastKeyRequest: number; visible: boolean; started: boolean; direct: boolean; route: ScreenTcpRouteKind; mediaBytesPerMs: number; codecs: ("h264" | "vp8")[]; quality?: ScreenQuality; flight?: number; localCursor: boolean; hideCursorCapable: boolean; initialHideCursor: boolean; adaptiveResolution: boolean; lastStreamChangeAt: number; streamGeneration: number; stream?: ScreenStream; awaitingKey: boolean; pendingControl?: number; lastCapture: number; rateAt: number; rateBudget: number; rtcAllowed: boolean; rtcH264: boolean; rtcInput: boolean; relayId?: string; relayFailure?: ScreenUdpRelayFailure; rtc?: Rtc; rtcProbe?: Rtc; lease?: Lease };
+type Live = { value: ScreenSession; auth: AuthSession; publicKey: string; control?: ScreenControlSink; media?: ScreenMediaSink; frames: Map<number, Frame>; lastFrame: number; lastConfirmedFrame: number; lastKeyRequest: number; visible: boolean; started: boolean; direct: boolean; route: ScreenTcpRouteKind; mediaBytesPerMs: number; codecs: ("h264" | "vp8")[]; quality?: ScreenQuality; flight?: number; localCursor: boolean; hideCursorCapable: boolean; initialHideCursor: boolean; hideCursor: boolean; pendingHideCursorSeq?: number; adaptiveResolution: boolean; lastStreamChangeAt: number; streamGeneration: number; stream?: ScreenStream; awaitingKey: boolean; pendingControl?: number; lastCapture: number; rateAt: number; rateBudget: number; rtcAllowed: boolean; rtcH264: boolean; rtcInput: boolean; relayId?: string; relayFailure?: ScreenUdpRelayFailure; rtc?: Rtc; rtcProbe?: Rtc; lease?: Lease };
 type Ticket = { kind: "service" | "target-media" | "control" | "media"; id: string; expiresAt: number; epoch?: string };
 
 /** Identity/policy stays in the Host. Frames and ephemeral input never enter
@@ -271,7 +271,7 @@ export class HubRemoteScreen {
       ...(rtcAllowed && viewer.rtcRelayFirst && viewer.relayId && this.rtcRelay?.preferRelay?.(viewer.relayId) ? { rtcRelayFirst: true } : {}),
       ...(rtcInput ? { rtcInput: true } : {}) };
     const adaptiveResolution = input.adaptiveResolution === true && this.serviceFeatures.has(SCREEN_SERVICE_ADAPTIVE_FEATURE);
-    this.sessions.set(value.id, { value, auth: session, publicKey: device.public_key, frames: new Map(), lastFrame: 0, lastConfirmedFrame: 0, lastKeyRequest: 0, visible: true, started: false, direct: false, route: viewer.route ?? "tcp_default", mediaBytesPerMs: SCREEN_MEDIA_BYTES_PER_MS, codecs: input.codecs, quality: input.quality, flight: input.flight, localCursor, hideCursorCapable, initialHideCursor, adaptiveResolution, lastStreamChangeAt: -Infinity, streamGeneration: 1, awaitingKey: true, lastCapture: 0, rateAt: this.now(), rateBudget: 180, rtcAllowed, rtcH264, rtcInput });
+    this.sessions.set(value.id, { value, auth: session, publicKey: device.public_key, frames: new Map(), lastFrame: 0, lastConfirmedFrame: 0, lastKeyRequest: 0, visible: true, started: false, direct: false, route: viewer.route ?? "tcp_default", mediaBytesPerMs: SCREEN_MEDIA_BYTES_PER_MS, codecs: input.codecs, quality: input.quality, flight: input.flight, localCursor, hideCursorCapable, initialHideCursor, hideCursor: initialHideCursor, adaptiveResolution, lastStreamChangeAt: -Infinity, streamGeneration: 1, awaitingKey: true, lastCapture: 0, rateAt: this.now(), rateBudget: 180, rtcAllowed, rtcH264, rtcInput });
     if (this.requests.size >= 128) this.requests.delete(this.requests.keys().next().value!);
     this.requests.set(requestKey, { body, join: structuredClone(join), platform: this.desktop.platform });
     void this.store.audit("screen.connected", session.deviceId, { sessionId: value.id, desktopId: value.desktopId, displayId: display.id, ...(input.quality !== undefined ? { quality: input.quality } : {}) });
@@ -467,7 +467,7 @@ export class HubRemoteScreen {
         // The viewer's capacity, when it named one and the target can use it.
         ...(this.wide(live) ? { flight: live.flight } : {}),
         ...(live.localCursor ? { localCursor: true } : {}),
-        ...(live.hideCursorCapable ? { hideCursor: live.initialHideCursor } : {}),
+        ...(live.hideCursorCapable ? { hideCursor: live.hideCursor } : {}),
         ...(live.adaptiveResolution ? { adaptiveResolution: true } : {}) })) { this.closeSession(live.value.id, "screen_service_offline"); throw new HubError("screen_service_offline", 503); }
     }
   }
@@ -605,7 +605,13 @@ export class HubRemoteScreen {
     }
     if (input.type === "hide-cursor") {
       if (live.hideCursorCapable) {
-        if (!this.toService({ type: "hide-cursor", sessionId, hide: input.hide })) this.closeSession(sessionId, "screen_service_offline");
+        live.hideCursor = input.hide;
+        if (live.started) {
+          live.pendingHideCursorSeq = undefined;
+          if (!this.toService({ type: "hide-cursor", sessionId, hide: input.hide, ...(input.seq !== undefined ? { seq: input.seq } : {}) })) this.closeSession(sessionId, "screen_service_offline");
+        } else {
+          live.pendingHideCursorSeq = input.seq;
+        }
       }
       return;
     }
@@ -763,9 +769,12 @@ export class HubRemoteScreen {
     if (epoch === this.serviceEpoch && live?.localCursor && live.visible && live.lease?.ready
       && live.lease.id === event.leaseId && live.lease.expiresAt > this.now()) live.control?.send(event);
   }
-  serviceCursorHide(epoch: string, event: { type: "cursor-hide"; sessionId: string; supported: boolean; hidden: boolean }): void {
+  serviceCursorHide(epoch: string, event: { type: "cursor-hide"; sessionId: string; supported: boolean; hidden: boolean; seq?: number }): void {
     const live = this.sessions.get(event.sessionId);
-    if (epoch === this.serviceEpoch && live?.hideCursorCapable) live.control?.send(event);
+    if (epoch !== this.serviceEpoch || !live?.hideCursorCapable) return;
+    const seq = event.seq ?? live.pendingHideCursorSeq;
+    if (event.seq === undefined) live.pendingHideCursorSeq = undefined;
+    live.control?.send(seq !== undefined ? { ...event, seq } : event);
   }
   serviceLeaseDenied(epoch: string, sessionId: string, leaseId: string, reason: string): void {
     const live = this.sessions.get(sessionId);

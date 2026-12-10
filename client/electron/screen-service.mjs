@@ -360,7 +360,8 @@ export class ScreenService {
       case 'hide-cursor':
         if (!record || !record.hideCursorCapable) return;
         record.hideCursor = c.hide;
-        this.#reconcileHideCursor(record);
+        record.viewerHideCursorSeq = c.seq;
+        this.#reconcileHideCursor(record, true);
         return;
       case 'reset':
         if (!record || c.streamGeneration <= record.streamGeneration) return;
@@ -399,7 +400,7 @@ export class ScreenService {
     // `sent*` = what the capture page has actually been told (generation/paused/hideCursor).
     const hideCursorCapable = typeof hideCursor === 'boolean';
     const record = { session, display, media, streamGeneration, ledger: new Map(), lastCaptureMs: 0, lastCaptureMono: 0, paused: false, localCursor,
-      hideCursorCapable, hideCursor: hideCursor === true, sentHideCursor: hideCursor === true, hideCursorSeq: 0, canHideCursor: false, cursorHidden: false,
+      hideCursorCapable, hideCursor: hideCursor === true, sentHideCursor: hideCursor === true, hideCursorSeq: 0, viewerHideCursorSeq: undefined, hideCursorPending: false, canHideCursor: false, cursorHidden: false,
       sentGeneration: 0, sentPaused: false, started: false };
     this.#sessions.set(session.id, record);
     this.#sharing();
@@ -453,12 +454,19 @@ export class ScreenService {
     const sent = record.sentPaused ? this.capture.pause(id, false, record.streamGeneration) : this.capture.reset(id, record.streamGeneration, record.display.revision);
     if (sent) { record.sentPaused = false; record.sentGeneration = record.streamGeneration; }
   }
-  #reconcileHideCursor(record) {
+  #reconcileHideCursor(record, fromCommand = false) {
     if (!record.started || !record.hideCursorCapable || this.#sessions.get(record.session.id) !== record) return;
-    if (record.sentHideCursor === record.hideCursor) return;
+    if (record.sentHideCursor === record.hideCursor) {
+      if (fromCommand && !record.hideCursorPending) {
+        this.#emit({ type: 'cursor-hide', sessionId: record.session.id, supported: record.canHideCursor, hidden: record.cursorHidden,
+          ...(record.viewerHideCursorSeq !== undefined ? { seq: record.viewerHideCursorSeq } : {}) });
+      }
+      return;
+    }
     const seq = ++record.hideCursorSeq;
     if (this.capture.hideCursor?.(record.session.id, record.hideCursor, seq)) {
       record.sentHideCursor = record.hideCursor;
+      record.hideCursorPending = true;
       if (record.hideCursor && record.pointer) record.pointer.mode = 'hidden';
     }
   }
@@ -536,20 +544,23 @@ export class ScreenService {
         record.cursorHidden = message.cursorHidden === true;
         if (record.hideCursor && !record.cursorHidden) record.canSeparateCursor = false;
         if (record.hideCursorCapable && record.sentHideCursor === record.hideCursor) {
-          this.#emit({ type: 'cursor-hide', sessionId: record.session.id, supported: record.canHideCursor, hidden: record.cursorHidden });
+          this.#emit({ type: 'cursor-hide', sessionId: record.session.id, supported: record.canHideCursor, hidden: record.cursorHidden,
+            ...(record.viewerHideCursorSeq !== undefined ? { seq: record.viewerHideCursorSeq } : {}) });
         }
         return;
       case 'hide-cursor':
         if (!record.hideCursorCapable) return;
         if (message.seq !== undefined && message.seq !== record.hideCursorSeq) return;
+        record.hideCursorPending = false;
         record.canHideCursor = message.supported === true;
         record.cursorHidden = message.hidden === true;
         if (record.hideCursor && !record.cursorHidden) record.canSeparateCursor = false;
-        this.#emit({ type: 'cursor-hide', sessionId: record.session.id, supported: record.canHideCursor, hidden: record.cursorHidden });
+        this.#emit({ type: 'cursor-hide', sessionId: record.session.id, supported: record.canHideCursor, hidden: record.cursorHidden,
+          ...(record.viewerHideCursorSeq !== undefined ? { seq: record.viewerHideCursorSeq } : {}) });
         if (this.#leaseReady && this.input.lease?.sessionId === record.session.id) {
           if (record.hideCursor && record.cursorHidden) {
             record.pointer = undefined;
-          } else if (!record.hideCursor && record.localCursor) {
+          } else if (!record.hideCursor && !record.cursorHidden && record.localCursor) {
             record.pointer = { leaseId: this.#leaseReady, mode: record.canSeparateCursor ? 'initial' : 'embedded' };
             this.#syncPointer(record);
           }

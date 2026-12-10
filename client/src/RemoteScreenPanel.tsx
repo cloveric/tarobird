@@ -206,6 +206,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const [tools,setTools]=useState(false),[chromeVisible,setChromeVisible]=useState(true),[showMetrics,setShowMetrics]=useState(false);
   const [hideTargetCursor,setHideTargetCursor]=useState<boolean>(()=>readHideTargetCursorPreference());
   const hideTargetCursorRef=useRef(hideTargetCursor);hideTargetCursorRef.current=hideTargetCursor;
+  const hideCursorAutoReconnect=useRef<boolean|undefined>(undefined);
   const closing=useRef<object>(undefined),[isClosing,setClosing]=useState(false);
   // Navigation hides this Host-owned viewer without unmounting it. A pending
   // close belongs to the visibility instance where the user requested it.
@@ -216,7 +217,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const reveal=()=>{clearTimeout(hideTimer.current);setChromeVisible(true);};
   const hideLater=()=>{clearTimeout(hideTimer.current);if(fullscreen.active&&state.fresh&&!tools&&!chrome.current?.contains(document.activeElement))hideTimer.current=setTimeout(()=>setChromeVisible(false),2400);};
   useEffect(()=>{reveal();hideLater();return()=>clearTimeout(hideTimer.current);},[fullscreen.active,state.fresh,tools]);
-  useEffect(()=>{if(mobile)clearPicture();setStatus(undefined);setDisplay("");setError("");setStatusError("");setNotice("");setQuality(mobile?"smooth":SCREEN_DEFAULT_QUALITY);setLegacyQuality(false);setText("");setShowText(false);setTools(false);lastClick.current=undefined;setState({state:"closed",controlling:false,pending:false,fresh:false});return()=>{++attempt.current;clearTouch();viewer.current?.dispose();viewer.current=undefined;void retire().catch(()=>undefined);};},[connection]);
+  useEffect(()=>{if(mobile)clearPicture();hideCursorAutoReconnect.current=undefined;setStatus(undefined);setDisplay("");setError("");setStatusError("");setNotice("");setQuality(mobile?"smooth":SCREEN_DEFAULT_QUALITY);setLegacyQuality(false);setText("");setShowText(false);setTools(false);lastClick.current=undefined;setState({state:"closed",controlling:false,pending:false,fresh:false});return()=>{++attempt.current;clearTouch();viewer.current?.dispose();viewer.current=undefined;void retire().catch(()=>undefined);};},[connection]);
   // While disconnected, refresh permissions and displays after the target
   // recovers or the user returns from Settings. Never reuse another Host's data.
   useEffect(()=>{
@@ -245,6 +246,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   useLayoutEffect(()=>{if(!wide||!visible){setBounds(undefined);return;}const shell=panel.current?.parentElement,main=shell?.querySelector<HTMLElement>(":scope > .conversation-main");if(!shell||!main)return;const measure=()=>{const a=shell.getBoundingClientRect(),b=main.getBoundingClientRect();setBounds({left:b.left-a.left,top:b.top-a.top,width:a.right-b.left,height:b.height});};const ro=new ResizeObserver(measure);ro.observe(shell);ro.observe(main);measure();return()=>ro.disconnect();},[wide,visible]);
   const connect=(requested:ScreenQuality=quality,legacy=legacyQuality,hideCursorOverride?:boolean)=>{
     if(mobile&&!activeNow.current)return;
+    if(hideCursorOverride===undefined)hideCursorAutoReconnect.current=undefined;
     const n=++attempt.current,previous=lifecycle.opening;
     viewer.current?.dispose();viewer.current=undefined;setError("");setNotice("");setState({state:"connecting",controlling:false,pending:false,fresh:false});
     const run=async()=>{let cleanupOnError=false;try{
@@ -277,12 +279,15 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       const connectRoute = resolveScreenRoute(route?.name, route?.url === statusRoute ? tcpHint.current.route : undefined);
       const metricsOpts = { routeHint: connectRoute, udpRequested: s.udpStatus?.enabled ?? false, serverTimeOffsetMs, rtcSignaling: result.rtcSignaling, videoElement: video.current ?? undefined };
       const next=new RemoteScreenViewer(result.join,canvas.current,value=>{if(n===attempt.current){if(mobile&&value.state==="closed")clearPicture();setState(value);}},mobile?{...metricsOpts,transport:mobileScreenViewerTransport,flight,inputActive:()=>activeNow.current&&document.hasFocus()&&document.visibilityState==="visible"&&!!panel.current?.contains(document.activeElement)}:{...metricsOpts,flight});viewer.current=next;
+      if(!mobile&&result.join.hideCursor&&hideTargetCursorRef.current!==hideCursor)next.setHideTargetCursor(hideTargetCursorRef.current);
       next.visibility(visibleNow.current&&document.visibilityState==="visible");await next.open(result.network);
-      if(n!==attempt.current){next.dispose();cleanupOnError=false;await retire();return;}next.visibility(visibleNow.current&&document.visibilityState==="visible");
+      if(n!==attempt.current){next.dispose();cleanupOnError=false;await retire();return;}
+      next.visibility(visibleNow.current&&document.visibilityState==="visible");
+      if(!mobile&&result.join.hideCursor&&(next.desiredHideTargetCursor??hideCursor)!==hideTargetCursorRef.current)next.setHideTargetCursor(hideTargetCursorRef.current);
     }catch(e){if(n===attempt.current){viewer.current?.dispose();viewer.current=undefined;setError(mobile&&e instanceof Error&&e.message==="screen_decoder_unavailable"?"screen_mobile_decoder_unavailable":e instanceof Error?e.message:String(e));setState({state:"closed",controlling:false,pending:false,fresh:false});}if(cleanupOnError)await retire().catch(()=>undefined);}};
     lifecycle.opening=run();return lifecycle.opening;
   };
-  const disconnect=()=>{setLegacyQuality(false);const n=++attempt.current;clearTouch();viewer.current?.dispose();viewer.current=undefined;if(mobile)clearPicture();setState({state:"closed",controlling:false,pending:false,fresh:false});void retire().catch(e=>{if(n===attempt.current)setError(e instanceof Error?e.message:String(e));});};
+  const disconnect=()=>{hideCursorAutoReconnect.current=undefined;setLegacyQuality(false);const n=++attempt.current;clearTouch();viewer.current?.dispose();viewer.current=undefined;if(mobile)clearPicture();setState({state:"closed",controlling:false,pending:false,fresh:false});void retire().catch(e=>{if(n===attempt.current)setError(e instanceof Error?e.message:String(e));});};
   const closeViewer=async()=>{
     if(closing.current)return;
     const token={};closing.current=token;setClosing(true);disconnect();
@@ -296,14 +301,17 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const changeHideTargetCursor=(next:boolean)=>{
     setHideTargetCursor(next);
     hideTargetCursorRef.current=next;
+    hideCursorAutoReconnect.current=undefined;
     writeHideTargetCursorPreference(next);
-    if(state.state!=="closed"&&state.hideCursorNegotiated)viewer.current?.setHideTargetCursor(next);
+    viewer.current?.setHideTargetCursor(next);
   };
   useEffect(()=>{
-    if(!mobile&&state.state!=="closed"&&state.hideCursorLiveSwitchFailed&&!hideTargetCursorRef.current){
-      void connect(quality,legacyQuality,false);
-    }
-  },[mobile,state.state,state.hideCursorLiveSwitchFailed]);
+    if(mobile||state.state==="closed"||!state.hideCursorLiveSwitchFailed)return;
+    const desired=hideTargetCursorRef.current;
+    if(state.targetCursorHidden===desired||hideCursorAutoReconnect.current===desired)return;
+    hideCursorAutoReconnect.current=desired;
+    void connect(quality,legacyQuality,desired);
+  },[mobile,state.state,state.hideCursorLiveSwitchFailed,state.targetCursorHidden]);
   const point=(e:{clientX:number;clientY:number})=>{const b=canvas.current!.getBoundingClientRect();return{x:Math.max(0,Math.min(1,(e.clientX-b.left)/b.width)),y:Math.max(0,Math.min(1,(e.clientY-b.top)/b.height))};};
   const touchPoint=(e:{clientX:number;clientY:number})=>{const b=viewport.current!.getBoundingClientRect();return{x:e.clientX-b.left,y:e.clientY-b.top};};
   const shortcut=(codes:readonly string[])=>{if(!state.controlling)return;canvas.current?.focus();for(const code of codes)viewer.current?.input({kind:"key",code,down:true});for(const code of [...codes].reverse())viewer.current?.input({kind:"key",code,down:false});};

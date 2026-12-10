@@ -78,6 +78,7 @@ export const SCREEN_MAX_FRAME_BYTES = 1024 * 1024;
 export const SCREEN_MAX_CONTROL_BYTES = 16384;
 const integer = z.number().int().nonnegative().safe();
 const token = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+const revision = z.number().int().positive().max(0xffffffff);
 const cursorEvent = z.object({
   type: z.literal("cursor"), sessionId: idSchema, leaseId: token,
   shape: z.union([screenPointerShapeSchema, z.literal("embedded")]),
@@ -85,9 +86,9 @@ const cursorEvent = z.object({
 const cursorHideEvent = z.object({
   type: z.literal("cursor-hide"), sessionId: idSchema,
   supported: z.boolean(), hidden: z.boolean(),
+  seq: revision.optional(),
 }).strict();
 const publicKey = z.string().regex(/^[A-Za-z0-9+/]{59}=$/);
-const revision = z.number().int().positive().max(0xffffffff);
 const displayId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 export const screenGrantSchema = z.object({ deviceId: idSchema, publicKey, permission: z.enum(["view", "control"]) }).strict();
 export const screenPolicySchema = z.object({ revision: integer, enabled: z.boolean(), grants: z.array(screenGrantSchema).max(64), udpBoost: z.boolean().optional() }).strict()
@@ -176,7 +177,7 @@ export const screenViewerCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("renew"), sessionId: idSchema, generation: idSchema, leaseId: token, frameSequence: revision, challenge: token }).strict(),
   z.object({ type: z.literal("release"), sessionId: idSchema, generation: idSchema }).strict(),
   z.object({ type: z.literal("visibility"), sessionId: idSchema, generation: idSchema, visible: z.boolean() }).strict(),
-  z.object({ type: z.literal("hide-cursor"), sessionId: idSchema, generation: idSchema, hide: z.boolean() }).strict(),
+  z.object({ type: z.literal("hide-cursor"), sessionId: idSchema, generation: idSchema, hide: z.boolean(), seq: revision.optional() }).strict(),
   z.object({ type: z.literal("keyframe"), sessionId: idSchema, generation: idSchema }).strict(),
   // `heldMs` only from a viewer that opened with `flight`.
   z.object({ type: z.literal("ack"), sessionId: idSchema, generation: idSchema, frameSequence: revision, heldMs: heldSchema.optional() }).strict(),
@@ -197,7 +198,7 @@ export const screenServiceCommandSchema = z.discriminatedUnion("type", [
     adaptiveResolution: z.literal(true).optional(), localCursor: z.literal(true).optional(), hideCursor: z.boolean().optional() }).strict(),
   z.object({ type: z.literal("stop"), sessionId: idSchema, reason: z.string().max(128) }).strict(),
   z.object({ type: z.literal("pause"), sessionId: idSchema, paused: z.boolean(), streamGeneration: revision }).strict(),
-  z.object({ type: z.literal("hide-cursor"), sessionId: idSchema, hide: z.boolean() }).strict(),
+  z.object({ type: z.literal("hide-cursor"), sessionId: idSchema, hide: z.boolean(), seq: revision.optional() }).strict(),
   z.object({ type: z.literal("reset"), sessionId: idSchema, streamGeneration: revision }).strict(),
   z.object({ type: z.literal("ack"), sessionId: idSchema, frameSequence: revision, streamGeneration: revision, heldMs: heldSchema.optional() }).strict(),
   z.object({ type: z.literal("lease"), sessionId: idSchema, generation: idSchema, leaseId: token, expiresAt: integer, frameSequence: revision, streamGeneration: revision }).strict(),

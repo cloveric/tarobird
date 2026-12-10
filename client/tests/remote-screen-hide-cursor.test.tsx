@@ -184,31 +184,89 @@ describe("remote screen target cursor hiding (issue #759 Part B)", () => {
     const viewer = new RemoteScreenViewer(join, surface, s => states.push(s), { transport: f.transport, inputActive: () => true });
     expect(viewer.state.hideCursorNegotiated).toBe(true);
 
-    // Queue toggle before attach -> flushed on attach
+    // Queue toggle before attach -> flushed on attach with monotonic seq
     expect(viewer.setHideTargetCursor(false)).toBe(true);
     await viewer.open({});
     f.attach();
-    expect(f.posted).toContainEqual({ type: "hide-cursor", hide: false, sessionId: baseSession.id, generation: baseSession.generation });
+    expect(f.posted).toContainEqual({ type: "hide-cursor", hide: false, seq: 1, sessionId: baseSession.id, generation: baseSession.generation });
 
-    // Mismatched sessionId is ignored
-    f.deliver({ type: "cursor-hide", sessionId: "other_session", supported: false, hidden: false });
-    expect(viewer.state.hideCursorSupported).toBeUndefined();
-
-    // If live unhide returned hidden: true after requesting false, flag liveSwitchFailed
+    // Mismatched sessionId and uncorrelated startup cursor-hide (no seq) are ignored
+    f.deliver({ type: "cursor-hide", sessionId: "other_session", supported: false, hidden: false, seq: 1 });
     f.deliver({ type: "cursor-hide", sessionId: baseSession.id, supported: true, hidden: true });
+    expect(viewer.state.hideCursorSupported).toBeUndefined();
+    expect(viewer.state.hideCursorLiveSwitchFailed).toBeUndefined();
+
+    // If matching live unhide reply returned hidden: true after requesting false, flag liveSwitchFailed
+    f.deliver({ type: "cursor-hide", sessionId: baseSession.id, supported: true, hidden: true, seq: 1 });
     expect(viewer.state.hideCursorSupported).toBe(true);
     expect(viewer.state.targetCursorHidden).toBe(true);
     expect(viewer.state.hideCursorLiveSwitchFailed).toBe(true);
 
-    // Live toggle ON clears liveSwitchFailed and sends hide-cursor command
+    // Live toggle ON clears liveSwitchFailed and sends hide-cursor command with seq: 2
     expect(viewer.setHideTargetCursor(true)).toBe(true);
     expect(viewer.state.hideCursorLiveSwitchFailed).toBe(false);
-    expect(f.posted.at(-1)).toEqual({ type: "hide-cursor", hide: true, sessionId: baseSession.id, generation: baseSession.generation });
+    expect(f.posted.at(-1)).toEqual({ type: "hide-cursor", hide: true, seq: 2, sessionId: baseSession.id, generation: baseSession.generation });
 
-    // Capturer reporting unsupported updates state cleanly
-    f.deliver({ type: "cursor-hide", sessionId: baseSession.id, supported: false, hidden: false });
+    // Stale seq: 1 reply is ignored
+    f.deliver({ type: "cursor-hide", sessionId: baseSession.id, supported: true, hidden: false, seq: 1 });
+    expect(viewer.state.hideCursorLiveSwitchFailed).toBe(false);
+
+    // Matching live OFF -> ON failure (supported: true, hidden: false) flags liveSwitchFailed for bounded reconnect
+    f.deliver({ type: "cursor-hide", sessionId: baseSession.id, supported: true, hidden: false, seq: 2 });
+    expect(viewer.state.hideCursorSupported).toBe(true);
+    expect(viewer.state.targetCursorHidden).toBe(false);
+    expect(viewer.state.hideCursorLiveSwitchFailed).toBe(true);
+
+    // Capturer reporting definitively unsupported (supported: false) updates state cleanly without liveSwitchFailed
+    expect(viewer.setHideTargetCursor(true)).toBe(true);
+    expect(f.posted.at(-1)).toEqual({ type: "hide-cursor", hide: true, seq: 3, sessionId: baseSession.id, generation: baseSession.generation });
+    f.deliver({ type: "cursor-hide", sessionId: baseSession.id, supported: false, hidden: false, seq: 3 });
     expect(viewer.state.hideCursorSupported).toBe(false);
     expect(viewer.state.targetCursorHidden).toBe(false);
+    expect(viewer.state.hideCursorLiveSwitchFailed).toBe(false);
+    viewer.dispose();
+  });
+
+  it("RemoteScreenViewer ignores stale startup and rapid ON -> OFF in-flight cursor-hide replies without false liveSwitchFailed", async () => {
+    vi.stubGlobal("VideoDecoder", FakeDecoder);
+    vi.stubGlobal("EncodedVideoChunk", FakeChunk);
+    const f = fakeViewerTransport();
+    const states: ViewerState[] = [];
+    const surface = { width: 1280, height: 720, focus: vi.fn(), getContext: () => ({ drawImage: vi.fn() }), getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }) } as unknown as HTMLCanvasElement;
+    const join: ScreenJoin = {
+      session: baseSession,
+      controlTicket: "c".repeat(43),
+      mediaTicket: "m".repeat(43),
+      expiresAt: Date.now() + 30_000,
+      serverTime: Date.now(),
+      hideCursor: true,
+    };
+    const viewer = new RemoteScreenViewer(join, surface, s => states.push(s), { transport: f.transport, inputActive: () => true });
+    await viewer.open({});
+    f.attach();
+
+    // User toggles OFF while startup cursor-hide { hidden: true } (no seq) is still in transit
+    expect(viewer.setHideTargetCursor(false)).toBe(true);
+    expect(f.posted.at(-1)).toMatchObject({ type: "hide-cursor", hide: false, seq: 1 });
+    f.deliver({ type: "cursor-hide", sessionId: baseSession.id, supported: true, hidden: true });
+    expect(viewer.state.hideCursorLiveSwitchFailed).toBeUndefined();
+    expect(viewer.state.targetCursorHidden).toBeUndefined();
+
+    // Rapid ON -> OFF while ON reply { hidden: true, seq: 2 } is still in transit
+    expect(viewer.setHideTargetCursor(true)).toBe(true);
+    expect(viewer.setHideTargetCursor(false)).toBe(true);
+    expect(f.posted.at(-2)).toMatchObject({ type: "hide-cursor", hide: true, seq: 2 });
+    expect(f.posted.at(-1)).toMatchObject({ type: "hide-cursor", hide: false, seq: 3 });
+
+    f.deliver({ type: "cursor-hide", sessionId: baseSession.id, supported: true, hidden: true, seq: 2 });
+    expect(viewer.state.hideCursorLiveSwitchFailed).toBeUndefined();
+    expect(viewer.state.targetCursorHidden).toBeUndefined();
+
+    // Final matching seq: 3 arrives -> applies cleanly with liveSwitchFailed: false
+    f.deliver({ type: "cursor-hide", sessionId: baseSession.id, supported: true, hidden: false, seq: 3 });
+    expect(viewer.state.hideCursorSupported).toBe(true);
+    expect(viewer.state.targetCursorHidden).toBe(false);
+    expect(viewer.state.hideCursorLiveSwitchFailed).toBe(false);
     viewer.dispose();
   });
 
@@ -537,10 +595,10 @@ describe("RemoteScreenPanel desktop cursor hiding UI & click accuracy", () => {
       checkbox.dispatchEvent(new Event("click", { bubbles: true }));
     });
     expect(storage.data.get(SCREEN_HIDE_TARGET_CURSOR_KEY)).toBe("0");
-    expect(harness.commands.at(-1)).toMatchObject({ type: "hide-cursor", hide: false });
+    expect(harness.commands.at(-1)).toMatchObject({ type: "hide-cursor", hide: false, seq: 1 });
 
     await act(async () => {
-      harness.deliver({ type: "cursor-hide", sessionId: baseSession.id, supported: true, hidden: false });
+      harness.deliver({ type: "cursor-hide", sessionId: baseSession.id, supported: true, hidden: false, seq: 1 });
       harness.deliver({ type: "cursor", sessionId: baseSession.id, leaseId: "l".repeat(43), shape: "text" });
     });
     expect(canvas.className).not.toContain("screen-pointer-aim");
@@ -635,5 +693,183 @@ describe("RemoteScreenPanel desktop cursor hiding UI & click accuracy", () => {
     expect(targetCheckbox.disabled).toBe(true);
     expect(targetCheckbox.checked).toBe(false);
     expect(container.querySelector(".screen-cursor-reason")?.textContent).toBe("此主机或目标电脑的 App 暂不支持隐藏远端鼠标指针，请更新后重试。");
+  });
+
+  it("supports symmetric bounded reconnect for start-only backends on both ON -> OFF and OFF -> ON, and reports capture_unsupported without looping when fresh start fails", async () => {
+    // Part A: Start-only backend (honors start-time hideCursor, ignores live applyConstraints)
+    const harness = setupPanelHarness({ joinLocalCursor: true, joinHideCursor: true });
+    await mountAndConnect(harness, { supported: true, hidden: true });
+    expect(harness.opens).toEqual([{ localCursor: true, hideTargetCursor: true }]);
+
+    await openMorePopover();
+    let checkbox = container.querySelector('.screen-cursor-setting input[type="checkbox"]') as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+    expect(checkbox.disabled).toBe(false);
+
+    // 1. Toggle OFF -> live switch fails ({ supported: true, hidden: true, seq: 1 }) -> reconnects once with false
+    await act(async () => {
+      checkbox.checked = false;
+      checkbox.dispatchEvent(new Event("click", { bubbles: true }));
+    });
+    expect(harness.commands.filter(c => c.type === "hide-cursor").at(-1)).toMatchObject({ type: "hide-cursor", hide: false, seq: 1 });
+    await act(async () => {
+      harness.deliver({ type: "cursor-hide", sessionId: baseSession.id, supported: true, hidden: true, seq: 1 });
+    });
+    await flush();
+    expect(harness.opens).toEqual([
+      { localCursor: true, hideTargetCursor: true },
+      { localCursor: true, hideTargetCursor: false },
+    ]);
+
+    // Fresh session starts with hideCursor: false -> reports { supported: true, hidden: false }
+    await act(async () => {
+      harness.deliver({ type: "state", session: baseSession, serverTime: Date.now(), streamGeneration: 1 });
+      harness.deliver({ type: "cursor-hide", sessionId: baseSession.id, supported: true, hidden: false });
+    });
+    await flush();
+    checkbox = container.querySelector('.screen-cursor-setting input[type="checkbox"]') as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+    expect(checkbox.disabled).toBe(false);
+    expect(container.querySelector(".screen-cursor-reason")).toBeNull();
+
+    // 2. Toggle back ON -> live switch fails ({ supported: true, hidden: false, seq: 1 }) -> reconnects once with true
+    await act(async () => {
+      checkbox.checked = true;
+      checkbox.dispatchEvent(new Event("click", { bubbles: true }));
+    });
+    expect(harness.commands.filter(c => c.type === "hide-cursor").at(-1)).toMatchObject({ type: "hide-cursor", hide: true, seq: 1 });
+    await act(async () => {
+      harness.deliver({ type: "cursor-hide", sessionId: baseSession.id, supported: true, hidden: false, seq: 1 });
+    });
+    await flush();
+    expect(harness.opens).toEqual([
+      { localCursor: true, hideTargetCursor: true },
+      { localCursor: true, hideTargetCursor: false },
+      { localCursor: true, hideTargetCursor: true },
+    ]);
+
+    // Fresh session starts with hideCursor: true -> succeeds ({ supported: true, hidden: true }), no extra reconnect
+    await act(async () => {
+      harness.deliver({ type: "state", session: baseSession, serverTime: Date.now(), streamGeneration: 1 });
+      harness.deliver({ type: "cursor-hide", sessionId: baseSession.id, supported: true, hidden: true });
+    });
+    await flush();
+    expect(harness.opens).toHaveLength(3);
+    checkbox = container.querySelector('.screen-cursor-setting input[type="checkbox"]') as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+    expect(checkbox.disabled).toBe(false);
+
+    // Part B: Completely unsupported backend starting from saved OFF (localStorage = "0"):
+    // reconnects once with hideCursor: true when toggled ON, then definitively reports capture_unsupported without looping.
+    await act(async () => { root?.unmount(); });
+    root = undefined;
+    storage.data.set(SCREEN_HIDE_TARGET_CURSOR_KEY, "0");
+    const unsupported = setupPanelHarness({ joinLocalCursor: true, joinHideCursor: true });
+    await mountAndConnect(unsupported, { supported: true, hidden: false });
+    expect(unsupported.opens).toEqual([{ localCursor: true, hideTargetCursor: false }]);
+
+    await openMorePopover();
+    let offCheckbox = container.querySelector('.screen-cursor-setting input[type="checkbox"]') as HTMLInputElement;
+    expect(offCheckbox.checked).toBe(false);
+    expect(offCheckbox.disabled).toBe(false);
+
+    await act(async () => {
+      offCheckbox.checked = true;
+      offCheckbox.dispatchEvent(new Event("click", { bubbles: true }));
+    });
+    await act(async () => {
+      unsupported.deliver({ type: "cursor-hide", sessionId: baseSession.id, supported: true, hidden: false, seq: 1 });
+    });
+    await flush();
+    expect(unsupported.opens).toEqual([
+      { localCursor: true, hideTargetCursor: false },
+      { localCursor: true, hideTargetCursor: true },
+    ]);
+
+    // Fresh start with hideCursor: true fails at getDisplayMedia -> reports supported: false, hidden: false -> disables UI, no loop
+    await act(async () => {
+      unsupported.deliver({ type: "state", session: baseSession, serverTime: Date.now(), streamGeneration: 1 });
+      unsupported.deliver({ type: "cursor-hide", sessionId: baseSession.id, supported: false, hidden: false });
+    });
+    await flush();
+    expect(unsupported.opens).toHaveLength(2);
+    offCheckbox = container.querySelector('.screen-cursor-setting input[type="checkbox"]') as HTMLInputElement;
+    expect(offCheckbox.disabled).toBe(true);
+    expect(offCheckbox.checked).toBe(false);
+    expect(container.querySelector(".screen-cursor-reason")?.textContent).toBe("当前目标电脑的屏幕采集不支持隐藏鼠标指针。");
+  });
+
+  it("reconciles hideTargetCursor toggled while screenOpen is awaiting and before initial state update", async () => {
+    const harness = setupPanelHarness({ joinLocalCursor: true, joinHideCursor: true });
+    let releaseOpen!: () => void;
+    const origOpen = harness.connection.screenOpen;
+    let firstCall = true;
+    harness.connection.screenOpen = vi.fn(async (input, localCursor, hideTargetCursor) => {
+      const resultPromise = origOpen(input, localCursor, hideTargetCursor);
+      if (firstCall) {
+        firstCall = false;
+        await new Promise<void>(resolve => { releaseOpen = resolve; });
+      }
+      return resultPromise;
+    }) as typeof harness.connection.screenOpen;
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(createElement(RemoteScreenPanel, {
+        connection: harness.connection,
+        hostName: "Mac mini",
+        visible: true,
+        close: () => {},
+      }));
+    });
+    await flush();
+
+    const canvas = container.querySelector("canvas") as HTMLCanvasElement;
+    (canvas as unknown as { getContext: () => unknown }).getContext = () => ({ drawImage: () => {} });
+    canvas.getBoundingClientRect = () => ({ left: 100, top: 50, width: 1000, height: 500, right: 1100, bottom: 550, x: 100, y: 50, toJSON() {} });
+    canvas.focus = () => { Object.defineProperty(document, "activeElement", { value: canvas, configurable: true }); };
+
+    // Open More popover before connecting so checkbox is visible during connect().
+    await openMorePopover();
+    const connectBtn = Array.from(container.querySelectorAll("button")).find(b => b.textContent === "连接屏幕")!;
+    await act(async () => { connectBtn.click(); });
+    await flush();
+    expect(harness.opens).toEqual([{ localCursor: true, hideTargetCursor: true }]);
+
+    // Toggle checkbox OFF while screenOpen is still awaiting!
+    const checkbox = container.querySelector('.screen-cursor-setting input[type="checkbox"]') as HTMLInputElement;
+    expect(checkbox.disabled).toBe(false);
+    await act(async () => {
+      checkbox.checked = false;
+      checkbox.dispatchEvent(new Event("click", { bubbles: true }));
+    });
+    expect(storage.data.get(SCREEN_HIDE_TARGET_CURSOR_KEY)).toBe("0");
+
+    // Resolve screenOpen -> connect() reconciles hideTargetCursorRef (false) vs initial hideCursor (true)
+    // and queues/flushes exactly one hide-cursor { hide: false, seq: 1 } on attach!
+    await act(async () => { releaseOpen(); });
+    await flush();
+
+    const hideCmds = harness.commands.filter(c => c.type === "hide-cursor");
+    expect(hideCmds).toEqual([
+      { type: "hide-cursor", hide: false, seq: 1, sessionId: baseSession.id, generation: baseSession.generation },
+    ]);
+
+    // Toggle back ON BEFORE any Hub `state` event updates React's state.hideCursorNegotiated -> still sends immediately!
+    await act(async () => {
+      checkbox.checked = true;
+      checkbox.dispatchEvent(new Event("click", { bubbles: true }));
+    });
+    expect(harness.commands.filter(c => c.type === "hide-cursor")).toEqual([
+      { type: "hide-cursor", hide: false, seq: 1, sessionId: baseSession.id, generation: baseSession.generation },
+      { type: "hide-cursor", hide: true, seq: 2, sessionId: baseSession.id, generation: baseSession.generation },
+    ]);
+
+    // Uncorrelated startup event (no seq) arriving now is ignored and does not cause a reconnect.
+    await act(async () => {
+      harness.deliver({ type: "cursor-hide", sessionId: baseSession.id, supported: true, hidden: false });
+    });
+    await flush();
+    expect(harness.opens).toHaveLength(1);
   });
 });

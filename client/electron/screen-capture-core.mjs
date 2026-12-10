@@ -189,7 +189,7 @@ export function createCaptureCore(env) {
       resIndex: 0, resChangedAt: -Infinity, resCalm: 0, resizing: false, resizeToken: 0, unsupportedResolutions: new Set(),
       baseFps: settings.fps, profile: settings, interval: 1000 / settings.fps, sequence: 0, nextRtcSequence: SCREEN_RTC_SEQUENCE_START, outstanding: new Map(), pendingOutput: [],
       geometryRevision, streamGeneration: 0, paused: false, needKey: true, qp: settings.qpBase, crowded: 0, encoded: 0, calm: 0, held: undefined, dueAt: -Infinity, epoch: 0,
-      hideCursorObserved: false,
+      hideCursorStartFailed: false,
       // The viewer's capacity, the shortest network round trip its receipts have shown and the pace they come back at
       // (session-wide: the path and the viewer do not change with a generation).
       flight: Math.round(bounded(flight, CAPTURE_CREDITS, SCREEN_FLIGHT_MAX, CAPTURE_CREDITS)), rtt: Infinity, deliveryMs: undefined, cadence: undefined, paced: 0, creditAt: undefined, owed: false,
@@ -209,15 +209,19 @@ export function createCaptureCore(env) {
     track.addEventListener?.('ended', () => fail(session, 'screen_capture_failed', new Error('track_ended')));
     let actual = track.getSettings?.() ?? {};
     const canSeparate = canSeparateCursor(track);
-    if (wantHidden && actual.cursor !== 'never' && canSeparate) {
-      try { await track.applyConstraints({ ...track.getConstraints(), cursor: 'never' }); }
+    if (wantHidden && actual.cursor !== 'never' && (canSeparate || typeof track.applyConstraints === 'function')) {
+      try { await track.applyConstraints({ ...(track.getConstraints?.() ?? {}), cursor: 'never' }); }
       catch { /* read back the actual mode */ }
       if (!live(session, epoch)) { for (const t of stream.getTracks()) t.stop(); return; }
       actual = track.getSettings?.() ?? {};
     }
     const cursorHidden = actual.cursor === 'never';
-    session.hideCursorObserved = cursorHidden;
-    const canHideCursor = wantHidden ? cursorHidden : canSeparate;
+    session.hideCursorStartFailed = wantHidden && !cursorHidden;
+    // Only report `canHideCursor: false` when `getDisplayMedia({ video: { cursor: 'never' } })`
+    // was actually attempted at start time and failed. When starting with `hideCursor: false`,
+    // `canSeparate` being false only means live `applyConstraints` is unavailable, not that
+    // starting capture with `cursor: 'never'` is unsupported.
+    const canHideCursor = !session.hideCursorStartFailed;
     session.canvas = new OffscreenCanvas(encode.width, encode.height);
     session.context = session.canvas.getContext('2d', { alpha: false, desynchronized: true });
     await restart(session, streamGeneration, geometryRevision);
@@ -258,14 +262,16 @@ export function createCaptureCore(env) {
     if (!track) return;
     const desired = hide ? 'never' : 'always';
     const current = track.getSettings?.().cursor;
-    if (current !== desired && (canSeparateCursor(track) || (!hide && current === 'never' && typeof track.applyConstraints === 'function'))) {
-      try { await track.applyConstraints({ ...track.getConstraints(), cursor: desired }); }
+    if (current !== desired && (canSeparateCursor(track) || typeof track.applyConstraints === 'function')) {
+      try { await track.applyConstraints({ ...(track.getConstraints?.() ?? {}), cursor: desired }); }
       catch { /* read back the actual mode */ }
     }
     if (sessions.get(session.sessionId) !== session) return;
     const hidden = track.getSettings?.().cursor === 'never';
-    if (hidden) session.hideCursorObserved = true;
-    const supported = hide ? hidden : (canSeparateCursor(track) || session.hideCursorObserved === true);
+    // Start-time `hideCursor: true` failure definitively proves the capturer cannot exclude the
+    // cursor. Otherwise keep `supported: true` when live `applyConstraints` was ignored in either
+    // direction so the viewer can perform a single bounded reconnect with the desired start mode.
+    const supported = !session.hideCursorStartFailed || hidden;
     send({ type: 'hide-cursor', sessionId: session.sessionId, ...(seq !== undefined ? { seq } : {}), supported, hidden });
   }
 

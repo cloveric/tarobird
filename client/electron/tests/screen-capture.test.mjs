@@ -1335,13 +1335,43 @@ test('hideCursor starts with cursor never when requested, falls back to applyCon
   assert.deepEqual(ignored.sent.at(-1), { type: 'hide-cursor', sessionId: 's3', seq: 3, supported: false, hidden: false });
   await ignored.core.handle({ type: 'stop', sessionId: 's3' });
 
-  // 4. Start with hideCursor false on an unsupported capturer (no 'never' capability)
-  const unsupportedOff = mkCore('always', { ignoreApply: true, capabilities: ['always'] });
-  await unsupportedOff.core.handle({ type: 'start', sessionId: 's4', streamGeneration: 1, geometryRevision: 1, codecs: ['h264'], encode: { width: 1280, height: 720 }, fps: 15, hideCursor: false });
-  assert.equal(unsupportedOff.seenConstraints[0].video.cursor, 'always');
-  assert.equal(unsupportedOff.sent.find(m => m.type === 'started').canHideCursor, false);
-  assert.equal(unsupportedOff.sent.find(m => m.type === 'started').cursorHidden, false);
-  await unsupportedOff.core.handle({ type: 'stop', sessionId: 's4' });
+  // 4. Start with hideCursor false without cursor:'never' advertised in live capabilities:
+  // do NOT prematurely mark canHideCursor false when getDisplayMedia({ cursor: 'never' }) has not failed.
+  const offNoCaps = mkCore('always', { ignoreApply: true, capabilities: ['always'] });
+  await offNoCaps.core.handle({ type: 'start', sessionId: 's4', streamGeneration: 1, geometryRevision: 1, codecs: ['h264'], encode: { width: 1280, height: 720 }, fps: 15, hideCursor: false });
+  assert.equal(offNoCaps.seenConstraints[0].video.cursor, 'always');
+  assert.equal(offNoCaps.sent.find(m => m.type === 'started').canSeparateCursor, false);
+  assert.equal(offNoCaps.sent.find(m => m.type === 'started').canHideCursor, true);
+  assert.equal(offNoCaps.sent.find(m => m.type === 'started').cursorHidden, false);
+  // Live OFF -> ON when applyConstraints is ignored signals restart-needed (supported: true, hidden: false)
+  // rather than permanently disabling cursor hiding before a fresh start with cursor:'never' is tried.
+  await offNoCaps.core.handle({ type: 'hide-cursor', sessionId: 's4', hide: true, seq: 4 });
+  assert.deepEqual(offNoCaps.sent.at(-1), { type: 'hide-cursor', sessionId: 's4', seq: 4, supported: true, hidden: false });
+  await offNoCaps.core.handle({ type: 'stop', sessionId: 's4' });
+
+  // 5. Start-only backend (honors getDisplayMedia({ cursor: 'never' }) at start, ignores live applyConstraints,
+  // and omits cursor capabilities): symmetric live-switch fallback works in BOTH ON->OFF and OFF->ON directions.
+  const startOnly = mkCore('follow', { ignoreApply: true, capabilities: [] });
+  await startOnly.core.handle({ type: 'start', sessionId: 's5a', streamGeneration: 1, geometryRevision: 1, codecs: ['h264'], encode: { width: 1280, height: 720 }, fps: 15, hideCursor: true });
+  assert.equal(startOnly.sent.find(m => m.type === 'started').canHideCursor, true);
+  assert.equal(startOnly.sent.find(m => m.type === 'started').cursorHidden, true);
+  await startOnly.core.handle({ type: 'hide-cursor', sessionId: 's5a', hide: false, seq: 1 });
+  assert.deepEqual(startOnly.sent.at(-1), { type: 'hide-cursor', sessionId: 's5a', seq: 1, supported: true, hidden: true });
+  await startOnly.core.handle({ type: 'stop', sessionId: 's5a' });
+
+  await startOnly.core.handle({ type: 'start', sessionId: 's5b', streamGeneration: 1, geometryRevision: 1, codecs: ['h264'], encode: { width: 1280, height: 720 }, fps: 15, hideCursor: false });
+  const started5b = startOnly.sent.filter(m => m.type === 'started').at(-1);
+  assert.equal(started5b.canHideCursor, true);
+  assert.equal(started5b.cursorHidden, false);
+  await startOnly.core.handle({ type: 'hide-cursor', sessionId: 's5b', hide: true, seq: 2 });
+  assert.deepEqual(startOnly.sent.at(-1), { type: 'hide-cursor', sessionId: 's5b', seq: 2, supported: true, hidden: false });
+  await startOnly.core.handle({ type: 'stop', sessionId: 's5b' });
+
+  await startOnly.core.handle({ type: 'start', sessionId: 's5c', streamGeneration: 1, geometryRevision: 1, codecs: ['h264'], encode: { width: 1280, height: 720 }, fps: 15, hideCursor: true });
+  const started5c = startOnly.sent.filter(m => m.type === 'started').at(-1);
+  assert.equal(started5c.canHideCursor, true);
+  assert.equal(started5c.cursorHidden, true);
+  await startOnly.core.handle({ type: 'stop', sessionId: 's5c' });
 });
 
 for (const [sourceName, sampleCount, arrivalMs] of [
