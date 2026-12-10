@@ -675,23 +675,54 @@ summary[data-disclosure-icon]::-webkit-details-marker{display:none}
 .link-preview-card:hover{background:var(--raised);box-shadow:var(--elev-2)}
 .link-preview-cover{border-radius:var(--radius)}
 .link-preview-card.link-preview-inline{border:0;border-radius:0;background:transparent;box-shadow:none;padding:4px 0}
-.native-question h3{font-size:13px;font-weight:600;color:var(--grey)}
+.rich-card.is-question-card>.card-header{padding:13px 16px 0;font-size:14.5px;font-weight:600;letter-spacing:-.01em}
+.rich-card.is-question-card>.card-body{padding:14px 16px}
+.rich-card.is-question-card>.card-header+.card-body{padding-top:8px}
+.native-question h3{font-size:12.5px;font-weight:600;color:var(--muted)}
 .question-progress{color:var(--muted);font-weight:500;font-variant-numeric:tabular-nums}
-.question-steps button{min-height:30px;border-color:var(--border);border-radius:var(--radius-sm);background:var(--raised)}
-.question-steps button[aria-current=step]{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
-.question-option{border-color:var(--border-strong);border-radius:var(--radius);background:var(--raised);transition:background-color var(--t-fast) var(--ease),border-color var(--t-fast) var(--ease),box-shadow var(--t-fast) var(--ease)}
-.question-option:hover{background:var(--surface)}
-.question-option.selected{border-color:var(--accent);background:var(--accent-soft);box-shadow:inset 0 0 0 1px var(--accent)}
+.question-progress-track{background:var(--surface-alt)}
+.question-progress-fill{background:var(--accent);transition:transform var(--t-med) var(--ease-out),background-color var(--t-med) var(--ease)}
+.question-progress-fill[data-complete=true]{background:var(--green)}
+.question-steps button.question-step{min-height:28px;border-color:var(--border);border-radius:999px;background:var(--surface);color:var(--grey)}
+.question-steps button.question-step:hover:not(:disabled){border-color:var(--border-strong);background:var(--hover);color:var(--text)}
+.question-steps button.question-step.is-answered{border-color:color-mix(in srgb,var(--green) 32%,var(--border));background:color-mix(in srgb,var(--green) 7%,var(--raised));color:var(--text)}
+.question-steps button.question-step.is-answered .question-step-index{background:var(--green-soft);color:var(--green)}
+.question-steps button.question-step[aria-current=step]{border-color:var(--accent);background:var(--accent-soft);color:var(--accent);box-shadow:inset 0 0 0 .5px var(--accent)}
+.question-steps button.question-step[aria-current=step]:hover:not(:disabled){border-color:var(--accent);background:var(--accent-soft-hover,var(--accent-soft));color:var(--accent)}
+.question-steps button.question-step[aria-current=step] .question-step-index{background:var(--accent);color:var(--on-primary)}
+.question-steps button.question-step[aria-current=step].is-answered .question-step-index{background:var(--green-soft);color:var(--green)}
+.question-options legend{color:var(--muted)}
+.question-option{border-color:var(--border);border-radius:var(--radius);background:var(--raised);transition:background-color var(--t-fast) var(--ease),border-color var(--t-fast) var(--ease),box-shadow var(--t-fast) var(--ease)}
+.question-option:hover{background:var(--surface);border-color:var(--border-strong)}
+.question-option.selected{border-color:var(--accent);background:var(--accent-soft);box-shadow:inset 0 0 0 .5px var(--accent)}
 .question-option:focus-within{outline-color:var(--focus)}
+.question-option input{margin:2px 0 0;width:16px;height:16px;accent-color:var(--accent)}
+.question-recommended-badge{background:var(--accent-soft);color:var(--accent);border-color:var(--accent-line)}
+.question-option.selected .question-recommended-badge{background:var(--raised)}
+.question-description{color:var(--muted)}
+.question-custom-label{color:var(--muted)}
+.question-custom.is-compact textarea{border-color:var(--border);border-radius:var(--radius);background:var(--surface);transition:background-color var(--t-fast) var(--ease),border-color var(--t-fast) var(--ease),box-shadow var(--t-fast) var(--ease)}
+.question-custom.is-compact:not(.is-expanded) textarea:hover{border-color:var(--border-strong);background:var(--raised)}
+.question-custom.is-compact.is-expanded textarea{background:var(--raised)}
+.question-custom.is-compact.is-filled textarea{border-color:var(--accent);background:var(--accent-soft);box-shadow:inset 0 0 0 .5px var(--accent)}
+.question-custom.is-compact.is-filled textarea:focus-visible{background:var(--raised);border-color:var(--focus);box-shadow:0 0 0 3px var(--ring)}
 /* A touch selection needs one quiet edge, not the selected inset stroke plus
    a full-row focus ring. Native input focus remains available to keyboards. */
 @media(hover:none) and (pointer:coarse){
   .native-question .question-option.selected{box-shadow:none}
   .native-question .question-option:focus-within{outline:none}
+  .native-question .question-custom.is-compact.is-filled textarea{box-shadow:none}
   :root[data-focus-intent=pointer] .question-option input:focus-visible{outline:none}
 }
 .question-preview pre{border-radius:var(--radius-sm)}
 .question-footer{border-top-color:var(--border)}
+.question-footer button{border-radius:var(--radius)}
+.question-footer button.question-secondary{border-color:var(--border);background:var(--raised);color:var(--grey)}
+.question-footer button.question-secondary:hover:not(:disabled){border-color:var(--border-strong);background:var(--hover);color:var(--text)}
+.question-footer button.question-secondary:disabled{border-color:transparent;background:transparent;color:var(--muted)}
+.question-footer button.primary:not(:disabled){background:var(--primary-bg);border-color:var(--primary-bg);color:var(--on-primary)}
+.question-footer button.primary:hover:not(:disabled){background:var(--primary-hover);border-color:var(--primary-hover);color:var(--on-primary)}
+.question-footnote{color:var(--muted)}
 
 /* ---------- Empty states: quiet text above the empty list, no boxes ---------- */
 .conversation-empty{max-width:440px;margin:40px auto 20px;padding:0 16px;border:0;background:none;box-shadow:none;color:var(--grey)}
@@ -1225,7 +1256,7 @@ dialog:focus{outline:none}
   .command-menu button{min-height:44px}
   .reply-preview{margin:0 16px}
   .search-results{padding:16px}
-  .question-steps button{min-height:36px}
+  .question-steps button.question-step{min-height:34px}
   .card-button{min-height:40px}
   .modal-scrim{padding:12px}
   .settings-panel,.new-chat-panel{padding:16px}

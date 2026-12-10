@@ -615,3 +615,296 @@ test("answering an AskUserQuestion card places follow-up output below the card l
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("Antigravity 4-question Chinese card uses compact steps, parsed options, expandable Other, and high-contrast CTA across light/dark and desktop/mobile (#803)", async ({ browser }, info) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "agy-803-e2e-")), stateDir = path.join(root, "instance"), workspace = path.join(root, "workspace");
+  await mkdir(stateDir); await mkdir(workspace);
+  await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "antigravity", antigravityRuntime: "acp", approvalMode: "normal", locale: "zh" }));
+
+  const q1Prompt = "这条视频你希望控制在多长?";
+  const q2Prompt = "主画风选哪一种？（上一条刚用过暖调书房）";
+  const q3Prompt = "插段画风想怎么搭配?";
+  const q4Prompt = "口播里关于 Neon 模型的表述口径怎么定?";
+  const q1Opt1 = "(Recommended) 3 分钟左右（约 1250 字，信息密度高、更利于完播）";
+  const q1Opt2 = "4 分钟左右（约 1650 字，把 5 大亮点和细节全部讲透）";
+  const q1Opt3 = "2 分钟左右（约 800 字，短平快强钩子种草）";
+  const q2Opt1 = "(Recommended) 现代极简白瓷科技感（干净利落、突出产品界面）";
+  const q2Opt2 = "深夜桌面暗调光影（氛围感强、适合技术向深度种草）";
+  const q3Opt1 = "高密度信息图表（重点拆解架构与流程）";
+  const q3Opt2 = "真实录屏加动效标注（直观展示实际操作）";
+  const q3Opt3 = "手绘白板概念图（轻松易懂、适合过渡）";
+  const q4Opt1 = "(Recommended) 强调多模型协作与顺手体验（不拉踩、偏客观实用）";
+  const q4Opt2 = "直接突出响应速度与代码质量优势（观点更鲜明）";
+
+  let elicitationResult: Record<string, unknown> | undefined;
+  let pendingPromptId: number | string | undefined;
+  let childStdout: EventEmitter | undefined;
+  const emit = (msg: Record<string, unknown>) => childStdout?.emit("data", `${JSON.stringify(msg)}\n`);
+  const spawnFn: SpawnAgyAcp = (() => {
+    const stdout = new EventEmitter();
+    const stderr = new EventEmitter();
+    childStdout = stdout;
+    let buf = "";
+    const stdin = {
+      write(chunk: string | Buffer, cb?: (err?: Error | null) => void) {
+        buf += chunk.toString();
+        const lines = buf.split("\n"); buf = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const msg = JSON.parse(line) as { id?: number | string; method?: string; params?: Record<string, unknown>; result?: Record<string, unknown> };
+          if (!msg.method && msg.id === "elicit-803") {
+            elicitationResult = msg.result;
+            emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-803-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "好的，已按你的 4 项选择开始构思视频脚本。" } } } });
+            if (pendingPromptId !== undefined) emit({ jsonrpc: "2.0", id: pendingPromptId, result: { stopReason: "end_turn" } });
+            continue;
+          }
+          if (msg.method === "initialize") {
+            emit({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentInfo: { name: "Antigravity ACP Server", version: "1.5.21" }, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } }, authMethods: [] } });
+          } else if (msg.method === "session/new") {
+            emit({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "agy-803-1", modes: { currentModeId: "default", availableModes: [] }, configOptions: [] } });
+          } else if (msg.method === "session/resume") {
+            emit({ jsonrpc: "2.0", id: msg.id, result: { modes: { currentModeId: "default", availableModes: [] }, configOptions: [] } });
+          } else if (msg.method === "session/prompt") {
+            pendingPromptId = msg.id;
+            const toolCallId = "call_e2e_803";
+            emit({
+              jsonrpc: "2.0", method: "session/update",
+              params: {
+                sessionId: "agy-803-1",
+                update: {
+                  sessionUpdate: "tool_call", toolCallId, name: "ask_question", status: "pending", kind: "other", title: "Run ask_question",
+                  rawInput: {
+                    questions: [
+                      { question: q1Prompt, options: [q1Opt1, q1Opt2, q1Opt3], is_multi_select: false },
+                      { question: q2Prompt, options: [q2Opt1, q2Opt2], is_multi_select: false },
+                      { question: q3Prompt, options: [q3Opt1, q3Opt2, q3Opt3], is_multi_select: true },
+                      { question: q4Prompt, options: [q4Opt1, q4Opt2], is_multi_select: false },
+                    ],
+                  },
+                },
+              },
+            });
+            emit({
+              jsonrpc: "2.0", id: "elicit-803", method: "elicitation/create",
+              params: {
+                sessionId: "agy-803-1", toolCallId, mode: "form", message: "The agent has 4 questions.",
+                requestedSchema: {
+                  type: "object",
+                  properties: {
+                    q1: { type: "string", title: q1Prompt, oneOf: [{ const: "1", title: q1Opt1 }, { const: "2", title: q1Opt2 }, { const: "3", title: q1Opt3 }] },
+                    q1_other: { type: "string", title: "Other", description: `Optional free-form answer to: ${q1Prompt}` },
+                    q2: { type: "string", title: q2Prompt, oneOf: [{ const: "1", title: q2Opt1 }, { const: "2", title: q2Opt2 }] },
+                    q2_other: { type: "string", title: "Other", description: `Optional free-form answer to: ${q2Prompt}` },
+                    q3: { type: "array", title: q3Prompt, items: { anyOf: [{ const: "1", title: q3Opt1 }, { const: "2", title: q3Opt2 }, { const: "3", title: q3Opt3 }] } },
+                    q3_other: { type: "string", title: "Other", description: `Optional free-form answer to: ${q3Prompt}` },
+                    q4: { type: "string", title: q4Prompt, oneOf: [{ const: "1", title: q4Opt1 }, { const: "2", title: q4Opt2 }] },
+                    q4_other: { type: "string", title: "Other", description: `Optional free-form answer to: ${q4Prompt}` },
+                  },
+                },
+              },
+            });
+          } else if (msg.method === "session/close") {
+            emit({ jsonrpc: "2.0", id: msg.id, result: {} });
+          }
+        }
+        cb?.(null); return true;
+      },
+      end(cb?: () => void) { cb?.(); },
+      destroy() {},
+    };
+    const child = new EventEmitter() as EventEmitter & AgyAcpChildProcess & { pid: number; killed: boolean; kill: () => boolean };
+    child.pid = 99803; child.stdout = stdout as unknown as AgyAcpChildProcess["stdout"]; child.stderr = stderr as unknown as AgyAcpChildProcess["stderr"];
+    child.stdin = stdin as unknown as AgyAcpChildProcess["stdin"]; child.killed = false;
+    child.kill = () => { child.killed = true; queueMicrotask(() => child.emit("close", null, "SIGTERM")); return true; };
+    return child;
+  }) as SpawnAgyAcp;
+
+  const adapter = new AntigravityAcpAdapter("agy", { configPath: path.join(stateDir, "config.json"), workspacePath: workspace, spawnFn, killProcessTreeFn: () => {}, supportsSwarmFn: async () => true });
+  const hub = await HubServer.start({ stateDir: path.join(root, "hub"), clientDir: path.resolve("dist") });
+  const secret = randomBytes(32).toString("base64url");
+  await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('agy-neon','MBP-Neon',?)", [hashSecret(secret)]);
+  const gateway = await attachGateway({
+    stateDir, url: hub.instanceUrl.replace("http", "ws") + "/instance", botId: "agy-neon", secret, engine: "antigravity", runtime: createCoreServiceRuntime(),
+    bridge: { handleAuthorizedMessage: async (input) => {
+      const { sessionId } = await adapter.createSession(1);
+      return adapter.sendUserMessage(sessionId, { text: input.text, files: [], locale: "zh", onApprovalRequest: input.onApprovalRequest });
+    } },
+  });
+  await hub.store.createConversation("owner", ["agy-neon"], "视频脚本构思", "agy-803");
+  const desktopContext = await browser.newContext({ viewport: { width: 1360, height: 900 } });
+  const phoneContext = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const desktop = await desktopContext.newPage(), phone = await phoneContext.newPage();
+
+  async function pair(page: Page) {
+    await page.goto(hub.url); await preparePairing(page, hub); await page.getByRole("button", { name: "配对此设备", exact: true }).click();
+    await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
+    await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" }); await waitForClientOnline(page);
+    await selectConversation(page, "视频脚本构思");
+  }
+
+  async function measureContrast(page: Page, selector: string) {
+    return page.evaluate((sel) => {
+      const parse = (color: string): [number, number, number] => {
+        const m = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+        if (!m) throw new Error(`unexpected color: ${color}`);
+        return [Number(m[1]), Number(m[2]), Number(m[3])];
+      };
+      const lum = ([r, g, b]: [number, number, number]) => {
+        const c = [r, g, b].map((v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); });
+        return 0.2126 * c[0]! + 0.7152 * c[1]! + 0.0722 * c[2]!;
+      };
+      const ratio = (a: [number, number, number], b: [number, number, number]) => {
+        const l1 = lum(a), l2 = lum(b);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      };
+      const button = document.querySelector(sel);
+      if (!button) throw new Error(`missing ${sel}`);
+      const card = button.closest(".rich-card") ?? document.body;
+      const btnStyle = getComputedStyle(button);
+      const cardStyle = getComputedStyle(card);
+      const bg = parse(btnStyle.backgroundColor);
+      const fg = parse(btnStyle.color);
+      const surface = parse(cardStyle.backgroundColor);
+      return { textContrast: ratio(fg, bg), surfaceContrast: ratio(bg, surface), bg: btnStyle.backgroundColor, fg: btnStyle.color };
+    }, selector);
+  }
+
+  async function assertSingleRowSteps(page: Page) {
+    const rows = await page.locator(".native-question .question-steps button").evaluateAll((buttons) =>
+      buttons.map((b) => {
+        const r = b.getBoundingClientRect();
+        return { top: Math.round(r.top), height: Math.round(r.height) };
+      }),
+    );
+    expect(rows).toHaveLength(4);
+    const minTop = Math.min(...rows.map((r) => r.top));
+    const maxTop = Math.max(...rows.map((r) => r.top));
+    expect(maxTop - minTop).toBeLessThanOrEqual(2);
+    const navHeight = (await page.locator(".native-question .question-steps").boundingBox())!.height;
+    expect(navHeight).toBeLessThanOrEqual(44);
+  }
+
+  try {
+    await pair(desktop); await pair(phone);
+    await desktop.getByRole("textbox", { name: "消息", exact: true }).fill("帮我构思下一条 TaroBird 介绍视频");
+    await desktop.getByRole("button", { name: "发送消息", exact: true }).click();
+
+    for (const page of [desktop, phone]) {
+      const form = page.getByRole("region", { name: "回答问题", exact: true });
+      await expect(form).toBeVisible();
+      await expect(form.locator(".question-progress")).toContainText("问题 1 / 4");
+      await expect(form.locator(".question-progress")).toContainText("已回答 0 项");
+      await expect(form.locator(".question-steps button")).toHaveText(["第 1 题", "第 2 题", "第 3 题", "第 4 题"]);
+      await expect(form.locator(".question-steps")).not.toContainText(q1Prompt);
+      await expect(form.getByRole("button", { name: `第 1 题：${q1Prompt}`, exact: true })).toHaveAttribute("aria-current", "step");
+      await assertSingleRowSteps(page);
+
+      // Parsed option presentation: sleek title + recommended badge + muted description.
+      const firstOption = form.locator(".question-option").first();
+      await expect(firstOption.locator(".question-option-title")).toHaveText("3 分钟左右");
+      await expect(firstOption.locator(".question-recommended-badge")).toHaveText("推荐");
+      await expect(firstOption.locator(".question-description")).toHaveText("约 1250 字，信息密度高、更利于完播");
+      await expect(firstOption).not.toContainText("(Recommended)");
+      await expect(form.getByRole("radio", { name: q1Opt1, exact: true })).toBeVisible();
+
+      // Compact Other textarea starts single-line (< 60px) and visible.
+      const other = form.locator('textarea[name="q0_other"]');
+      await expect(other).toBeVisible();
+      const collapsedBox = (await other.boundingBox())!;
+      expect(collapsedBox.height).toBeLessThan(60);
+
+      // High-contrast primary CTA in light mode (including default mono + warm-gray).
+      const lightCta = await measureContrast(page, ".question-footer button.primary");
+      expect(lightCta.textContrast).toBeGreaterThanOrEqual(4.5);
+      expect(lightCta.surfaceContrast).toBeGreaterThanOrEqual(4.5);
+
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    }
+
+    // Capture desktop & mobile screenshots in light mode, dark mode, and Porcelain light.
+    await desktop.locator(".rich-card.is-question-card").screenshot({ path: info.outputPath("agy-803-desktop-light.png"), animations: "disabled" });
+    await phone.screenshot({ path: info.outputPath("agy-803-mobile-light.png"), animations: "disabled" });
+
+    for (const [label, page] of [["desktop", desktop], ["mobile", phone]] as const) {
+      await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+      await expect.poll(async () => (await measureContrast(page, ".question-footer button.primary")).surfaceContrast).toBeGreaterThanOrEqual(4.5);
+      const darkCta = await measureContrast(page, ".question-footer button.primary");
+      expect(darkCta.textContrast).toBeGreaterThanOrEqual(4.5);
+      expect(darkCta.surfaceContrast).toBeGreaterThanOrEqual(4.5);
+      if (label === "desktop") await page.locator(".rich-card.is-question-card").screenshot({ path: info.outputPath("agy-803-desktop-dark.png"), animations: "disabled" });
+      else await page.screenshot({ path: info.outputPath("agy-803-mobile-dark.png"), animations: "disabled" });
+      await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
+      await expect.poll(async () => (await measureContrast(page, ".question-footer button.primary")).surfaceContrast).toBeGreaterThanOrEqual(4.5);
+    }
+
+    await desktop.evaluate(() => { document.documentElement.dataset.palette = "white-violet"; });
+    await expect.poll(async () => (await measureContrast(desktop, ".question-footer button.primary")).bg).not.toBe("rgb(17, 17, 17)");
+    await desktop.locator(".rich-card.is-question-card").screenshot({ path: info.outputPath("agy-803-desktop-porcelain-light.png"), animations: "disabled" });
+    await desktop.evaluate(() => { document.documentElement.dataset.palette = "mono"; });
+    await expect.poll(async () => (await measureContrast(desktop, ".question-footer button.primary")).bg).toBe("rgb(17, 17, 17)");
+
+    // Check narrow 320px mobile width has zero horizontal overflow.
+    await phone.setViewportSize({ width: 320, height: 844 });
+    expect(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await phone.setViewportSize({ width: 390, height: 844 });
+
+    // Answer all 4 questions on desktop, testing compact Other expansion, answered chip indicators, and exact payload delivery.
+    const dForm = desktop.getByRole("region", { name: "回答问题", exact: true });
+    await dForm.getByRole("radio", { name: q1Opt1, exact: true }).check();
+    await expect(dForm.locator(".question-progress")).toContainText("已回答 1 项");
+    await expect(dForm.getByRole("button", { name: `第 1 题：${q1Prompt}`, exact: true })).toHaveAttribute("data-answered", "true");
+    await dForm.getByRole("button", { name: "下一题", exact: true }).click();
+
+    // Step 2: expand compact Other textarea and enter custom answer.
+    const q2Other = dForm.locator('textarea[name="q1_other"]');
+    expect((await q2Other.boundingBox())!.height).toBeLessThan(60);
+    await q2Other.fill("极简白瓷主画面 + 轻暖光点缀");
+    expect((await q2Other.boundingBox())!.height).toBeGreaterThanOrEqual(70);
+    await expect(dForm.locator(".question-custom.is-compact")).toHaveClass(/is-filled/);
+    await desktop.locator(".rich-card.is-question-card").screenshot({ path: info.outputPath("agy-803-desktop-light-answered.png"), animations: "disabled" });
+    await dForm.getByRole("button", { name: "下一题", exact: true }).click();
+
+    // Step 3: multi-select options.
+    await dForm.getByRole("checkbox", { name: q3Opt1, exact: true }).check();
+    await dForm.getByRole("checkbox", { name: q3Opt2, exact: true }).check();
+    await dForm.getByRole("button", { name: "下一题", exact: true }).click();
+
+    // Step 4: answer final question and verify 4/4 answered state + single-row check chips on mobile too.
+    await dForm.getByRole("radio", { name: q4Opt1, exact: true }).check();
+    await expect(dForm.locator(".question-progress")).toContainText("已回答 4 项");
+    await expect(dForm.locator(".question-progress-fill")).toHaveAttribute("data-complete", "true");
+
+    // Verify all 4 answered chips still sit cleanly on one row at 390px phone width.
+    const pForm = phone.getByRole("region", { name: "回答问题", exact: true });
+    for (const [stepIndex, prompt, option] of [[0, q1Prompt, q1Opt1], [1, q2Prompt, q2Opt1], [2, q3Prompt, q3Opt1], [3, q4Prompt, q4Opt1]] as const) {
+      await pForm.getByRole("button", { name: `第 ${stepIndex + 1} 题：${prompt}`, exact: true }).click();
+      if (stepIndex === 2) await pForm.getByRole("checkbox", { name: option, exact: true }).check();
+      else await pForm.getByRole("radio", { name: option, exact: true }).check();
+    }
+    await assertSingleRowSteps(phone);
+    await phone.screenshot({ path: info.outputPath("agy-803-mobile-all-answered.png"), animations: "disabled" });
+
+    // Submit on desktop and verify exact AGY wire payload.
+    await dForm.getByRole("button", { name: "提交", exact: true }).click();
+    for (const page of [desktop, phone]) {
+      await expect(page.locator(".message-body").getByText("好的，已按你的 4 项选择开始构思视频脚本。", { exact: true })).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByRole("region", { name: "回答问题", exact: true })).toHaveCount(0);
+    }
+    expect(elicitationResult).toEqual({
+      action: "accept",
+      content: {
+        q1: "1",
+        q2_other: "极简白瓷主画面 + 轻暖光点缀",
+        q3: ["1", "2"],
+        q4: "1",
+      },
+    });
+  } finally {
+    await desktopContext.close().catch(() => {});
+    await phoneContext.close().catch(() => {});
+    await gateway.disconnect();
+    await adapter.destroy();
+    await hub.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
