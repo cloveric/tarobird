@@ -1336,6 +1336,7 @@
   z-index: 59;
   background: rgba(0, 0, 0, 0.36);
   backdrop-filter: blur(2px);
+  touch-action: none;
 }
 
 .teamwork-replace-popover {
@@ -1369,8 +1370,20 @@
   border-left: 0;
   border-right: 0;
   border-bottom: 0;
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-bottom: var(--app-safe-bottom, 0px);
   animation: teamwork-replace-sheet-in 160ms ease-out;
+}
+
+html[data-keyboard-open="true"] .teamwork-replace-popover.is-sheet {
+  bottom: calc(100% - var(--shell-top, var(--app-top, 0px)) - var(--shell-height, var(--app-height, 100dvh)));
+  max-height: calc(var(--shell-height, var(--app-height, 100dvh)) - max(20px, var(--app-safe-top, 0px)) - 12px);
+}
+
+html[data-keyboard-resize="overlay"][data-keyboard-motion] .teamwork-replace-popover.is-sheet {
+  transition:
+    bottom var(--keyboard-motion, 0.25s ease-out),
+    max-height var(--keyboard-motion, 0.25s ease-out),
+    padding-bottom var(--keyboard-motion, 0.25s ease-out);
 }
 
 .teamwork-replace-sheet-handle {
@@ -1519,6 +1532,8 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 0 6px 8px;
+  scroll-padding-top: 28px;
+  scroll-padding-bottom: 8px;
   scrollbar-width: thin;
 }
 .teamwork-replace-list:empty {

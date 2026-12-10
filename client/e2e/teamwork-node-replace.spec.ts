@@ -221,6 +221,359 @@ test.describe("Team work in-place node Agent replacement (Scheme A)", () => {
     await expect(page.locator(".teamwork-edge-pill")).toHaveCount(4);
   });
 
+  test("dispatches the next run to the replaced Bot and existing conversation, allocating a fresh chat for the new Bot", async ({ page }) => {
+    await page.addInitScript(() => {
+      const nodeChats: Array<{ host: string; id: string; title: string; action: string }> = [];
+      const sends: string[] = [];
+      Object.assign(window, { replaceRunNodeChats: nodeChats, replaceRunSends: sends, replaceRunSaved: undefined });
+      window.addEventListener("teamwork-node-chat", event => nodeChats.push((event as CustomEvent).detail));
+      window.addEventListener("teamwork-fixture-send", event => sends.push((event as CustomEvent<string>).detail));
+      window.addEventListener("teamwork-fixture-saved", event => {
+        Object.assign(window, { replaceRunSaved: (event as CustomEvent).detail });
+      });
+    });
+
+    await page.goto(`${baseUrl}?liveRun=1&nodeChats=normal`);
+    const archNode = page.locator('.teamwork-node[data-node-id="node_mac_arch"]');
+    const buildNode = page.locator('.teamwork-node[data-node-id="node_win_build"]');
+    await expect(archNode).toBeVisible();
+    await expect(buildNode).toBeVisible();
+
+    const dialog = page.getByRole("dialog", { name: "替换节点 Agent" });
+
+    // 1. Replace node_mac_arch (conv_arch / Codex) -> fresh Bot (Studio Mac / Kimi 总结员).
+    await archNode.locator(".teamwork-node-identity").click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("tab", { name: /新建 Bot 对话/ }).click();
+    await dialog.getByRole("option").filter({ hasText: "Kimi 总结员" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(archNode.locator(".teamwork-node-copy strong")).toHaveText("Kimi 总结员");
+
+    // 2. Replace node_win_build (conv_build / Build PC Claude) -> existing conversation (Studio Mac / 发布说明汇总).
+    await buildNode.locator(".teamwork-node-identity").click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("tab", { name: /已有会话/ }).click();
+    await dialog.getByRole("option").filter({ hasText: "发布说明汇总" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(buildNode.locator(".teamwork-node-copy strong")).toHaveText("发布说明汇总");
+
+    // Start run -> allocates fresh chat for Kimi Bot, dispatches to new chat & conv_sum, never to replaced conv_arch / conv_build.
+    await page.getByLabel("Team work 总任务目标").fill("验证替换节点后派发给新 Agent");
+    await page.getByRole("button", { name: "开始执行" }).click();
+    await expect(page.locator(".teamwork-node.is-completed")).toHaveCount(2);
+
+    const firstRun = await page.evaluate(() => ({
+      nodeChats: (window as unknown as { replaceRunNodeChats: Array<{ host: string; id: string; title: string }> }).replaceRunNodeChats,
+      sends: (window as unknown as { replaceRunSends: string[] }).replaceRunSends,
+      saved: (window as unknown as { replaceRunSaved?: { nodes: Array<{ id: string; kind: string; hostId: string; botId: string; conversationId?: string }> } }).replaceRunSaved,
+    }));
+
+    expect(firstRun.nodeChats).toHaveLength(1);
+    expect(firstRun.nodeChats[0]).toMatchObject({
+      host: "mac",
+      id: "conv_new_mac_1",
+      title: "动态全链路仿真流 · Kimi 总结员",
+    });
+    expect(firstRun.sends).toContain("conv_new_mac_1");
+    expect(firstRun.sends).toContain("conv_sum");
+    expect(firstRun.sends).not.toContain("conv_arch");
+    expect(firstRun.sends).not.toContain("conv_build");
+    expect(firstRun.saved?.nodes.find(n => n.id === "node_mac_arch")).toMatchObject({
+      kind: "bot",
+      hostId: "host_mac",
+      botId: "bot_kimi",
+      conversationId: "conv_new_mac_1",
+    });
+    expect(firstRun.saved?.nodes.find(n => n.id === "node_win_build")).toMatchObject({
+      kind: "conversation",
+      hostId: "host_mac",
+      botId: "bot_kimi",
+      conversationId: "conv_sum",
+    });
+
+    // 3. Cross-host replacement: swap node_mac_arch -> Codex Bot (Studio Mac) and node_win_build -> Claude Bot (Build PC).
+    await archNode.locator(".teamwork-node-identity").click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("option").filter({ hasText: "Codex 架构师" }).click();
+    await expect(dialog).toBeHidden();
+
+    await buildNode.locator(".teamwork-node-identity").click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("tab", { name: /新建 Bot 对话/ }).click();
+    await dialog.getByRole("option").filter({ hasText: "Claude 构建审阅" }).click();
+    await expect(dialog).toBeHidden();
+
+    await page.getByLabel("Team work 总任务目标").fill("验证跨主机替换 Bot 分配新会话");
+    await page.getByRole("button", { name: "开始执行" }).click();
+    await expect.poll(async () => {
+      const sends = await page.evaluate(() => (window as unknown as { replaceRunSends: string[] }).replaceRunSends);
+      return sends.includes("conv_new_win_1");
+    }).toBe(true);
+    await expect(page.locator(".teamwork-node.is-completed")).toHaveCount(2);
+
+    const secondRun = await page.evaluate(() => ({
+      nodeChats: (window as unknown as { replaceRunNodeChats: Array<{ host: string; id: string; title: string }> }).replaceRunNodeChats,
+      sends: (window as unknown as { replaceRunSends: string[] }).replaceRunSends,
+    }));
+    expect(secondRun.nodeChats).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ host: "mac", id: "conv_new_mac_2", title: "动态全链路仿真流 · Codex 架构师" }),
+        expect.objectContaining({ host: "win", id: "conv_new_win_1", title: "动态全链路仿真流 · Claude 构建审阅" }),
+      ]),
+    );
+    expect(secondRun.sends).toContain("conv_new_mac_2");
+    expect(secondRun.sends).toContain("conv_new_win_1");
+    expect(secondRun.sends).not.toContain("conv_arch");
+    expect(secondRun.sends).not.toContain("conv_build");
+  });
+
+  test("highlights and scrolls a >120-index current agent into view, preserves keyboard nav across tab and show-more clicks, clears sticky headers, and dismisses on desktop blur", async ({ page }) => {
+    await page.goto(`${baseUrl}?seeded=1&idle=1&srvOffline=1&crowdedPicker=1`);
+    const node = page.locator('.teamwork-node[data-node-id="node_mac_arch"]');
+    const identity = node.locator(".teamwork-node-identity");
+    const dialog = page.getByRole("dialog", { name: "替换节点 Agent" });
+    const search = dialog.getByRole("combobox", { name: "搜索全网 Bot、会话或主机…" });
+    const list = dialog.locator(".teamwork-replace-list");
+
+    // Swap node_mac_arch to an option far past PAGE_ROWS (120): Build PC / 夏季海报 (index 324).
+    await identity.click();
+    await expect(dialog).toBeVisible();
+    await search.fill("Build 海报");
+    const targetOption = dialog.getByRole("option").filter({ hasText: "夏季海报" });
+    await expect(targetOption).toHaveCount(1);
+    await targetOption.click();
+    await expect(dialog).toBeHidden();
+    await expect(identity.locator(".teamwork-node-copy strong")).toHaveText("夏季海报");
+    await expect(node.locator(".teamwork-node-host")).toContainText("Build PC");
+
+    // Re-open picker: expanded limit must NOT be clobbered by post-paint useEffect,
+    // current option (>120) must show 当前 badge, be active, and be scrolled into view.
+    await identity.click();
+    await expect(dialog).toBeVisible();
+    await page.waitForTimeout(100);
+    const currentOpt = dialog.locator('[role="option"][data-current="true"]');
+    await expect(currentOpt).toHaveCount(1);
+    await expect(currentOpt).toContainText("夏季海报");
+    await expect(currentOpt).toContainText("当前");
+    await expect(currentOpt).toHaveClass(/is-active/);
+
+    const visibility = await page.evaluate(() => {
+      const listEl = document.querySelector(".teamwork-replace-list")!;
+      const curEl = document.querySelector('[role="option"][data-current="true"]')!;
+      const lr = listEl.getBoundingClientRect();
+      const cr = curEl.getBoundingClientRect();
+      return {
+        scrollTop: listEl.scrollTop,
+        visibleTop: cr.top >= lr.top + 25,
+        visibleBottom: cr.bottom <= lr.bottom + 1,
+      };
+    });
+    expect(visibility.scrollTop).toBeGreaterThan(1000);
+    expect(visibility.visibleTop).toBe(true);
+    expect(visibility.visibleBottom).toBe(true);
+
+    // Pressing Enter while current (>120) is highlighted must NOT swap to clamped row 119.
+    await page.keyboard.press("Enter");
+    await expect(dialog).toBeHidden();
+    await expect(identity.locator(".teamwork-node-copy strong")).toHaveText("夏季海报");
+
+    // Re-open (scrolled down), click Bots tab with empty query -> scrollTop resets to 0
+    // and keyboard navigation (ArrowDown + Enter) works immediately without refocusing input.
+    await identity.click();
+    await expect(dialog).toBeVisible();
+    await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(1000);
+    await dialog.getByRole("tab", { name: /新建 Bot 对话/ }).click();
+    await expect.poll(() => list.evaluate(el => el.scrollTop)).toBe(0);
+    await expect(search).toBeFocused();
+
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(dialog).toBeHidden();
+    await expect(identity.locator(".teamwork-node-copy strong")).toHaveText("Kimi 总结员");
+
+    // Empty-state "查看「已有会话」中的 N 项结果" button must return focus so ArrowDown + Enter still work.
+    await identity.click();
+    await expect(dialog).toBeVisible();
+    await search.fill("夏季海报");
+    const switchBtn = dialog.getByRole("button", { name: /查看「已有会话」中的 2 项结果/ });
+    await expect(switchBtn).toBeVisible();
+    await switchBtn.click();
+    await expect(search).toBeFocused();
+    await expect(dialog.getByRole("option")).toHaveCount(2);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(dialog).toBeHidden();
+    await expect(identity.locator(".teamwork-node-copy strong")).toHaveText("夏季海报");
+    await expect(node.locator(".teamwork-node-host")).toContainText("Build PC");
+
+    // Clicking "显示更多" all the way until it unmounts must keep focus in search and keep ArrowUp clear of sticky Host header.
+    const sumNode = page.locator('.teamwork-node[data-node-id="node_mac_sum"]');
+    await sumNode.locator(".teamwork-node-identity").click();
+    await expect(dialog).toBeVisible();
+    const showMoreBtn = dialog.getByRole("button", { name: "显示更多" });
+    await expect(showMoreBtn).toBeVisible();
+    while (await showMoreBtn.count()) {
+      await showMoreBtn.click();
+      await expect(search).toBeFocused();
+    }
+    await expect(showMoreBtn).toHaveCount(0);
+    await expect(search).toBeFocused();
+
+    // Move down past the first viewport then ArrowUp back to ensure active row clears the sticky Host header.
+    for (let i = 0; i < 12; i++) await page.keyboard.press("ArrowDown");
+    for (let i = 0; i < 8; i++) await page.keyboard.press("ArrowUp");
+    const clearance = await page.evaluate(() => {
+      const listEl = document.querySelector(".teamwork-replace-list")!;
+      const activeEl = listEl.querySelector(".teamwork-replace-row.is-active")!;
+      const groupEl = activeEl.closest(".teamwork-replace-group")!;
+      const hostEl = groupEl.querySelector(".teamwork-replace-host")!;
+      const ar = activeEl.getBoundingClientRect();
+      const hr = hostEl.getBoundingClientRect();
+      return { activeTop: ar.top, hostBottom: hr.bottom };
+    });
+    expect(clearance.activeTop).toBeGreaterThanOrEqual(clearance.hostBottom - 1);
+
+    // Tablist ArrowLeft/ArrowRight switches tabs while focused on the tab button.
+    const chatTab = dialog.getByRole("tab", { name: /已有会话/ });
+    const botTab = dialog.getByRole("tab", { name: /新建 Bot 对话/ });
+    await chatTab.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(botTab).toHaveAttribute("aria-selected", "true");
+    await expect(botTab).toBeFocused();
+    await page.keyboard.press("ArrowLeft");
+    await expect(chatTab).toHaveAttribute("aria-selected", "true");
+    await expect(chatTab).toBeFocused();
+
+    // Desktop focus moving outside the popover dismisses it cleanly without leaking Tab onto canvas controls.
+    await page.getByRole("textbox", { name: "工作流名称" }).focus();
+    await expect(dialog).toBeHidden();
+  });
+
+  test("mobile bottom sheet blocks touch tap-through on backdrop, adapts to native keyboard overlay & Android safe area, and traps Tab focus", async ({ browser }) => {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const page = await context.newPage();
+    try {
+      await page.goto(`${baseUrl}?seeded=1&idle=1&srvOffline=1`);
+      await page.getByRole("button", { name: "收起左侧会话栏" }).click();
+
+      const node = page.locator('.teamwork-node[data-node-id="node_mac_arch"]');
+      const identity = node.locator(".teamwork-node-identity");
+      const grantCheckbox = page.getByRole("checkbox", { name: "Studio Mac · Codex 架构师 → Build PC · Claude 构建审阅" });
+      const backBtn = page.getByRole("button", { name: "返回聊天" });
+      const dialog = page.getByRole("dialog", { name: "替换节点 Agent" });
+
+      await expect(grantCheckbox).not.toBeChecked();
+
+      // Open sheet and tap directly over an underlying interactive checkbox on the dimmed backdrop.
+      const grantBox = (await grantCheckbox.boundingBox())!;
+      await identity.tap();
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toHaveClass(/is-sheet/);
+      const sheetBox = (await dialog.boundingBox())!;
+      expect(grantBox.y + grantBox.height).toBeLessThan(sheetBox.y);
+
+      await page.touchscreen.tap(grantBox.x + grantBox.width / 2, grantBox.y + grantBox.height / 2);
+      await expect(dialog).toBeHidden();
+      // Underlying checkbox must NOT have received a tap-through!
+      await expect(grantCheckbox).not.toBeChecked();
+
+      // Re-open and tap directly over the "返回聊天" button on the dimmed backdrop -> closes sheet without leaving workspace.
+      const backBox = (await backBtn.boundingBox())!;
+      await identity.tap();
+      await expect(dialog).toBeVisible();
+      expect(backBox.y + backBox.height).toBeLessThan(sheetBox.y);
+      await page.touchscreen.tap(backBox.x + backBox.width / 2, backBox.y + backBox.height / 2);
+      await expect(dialog).toBeHidden();
+      await expect(page.getByTestId("closed-state")).toHaveCount(0);
+      await expect(page.locator(".teamwork-node")).toHaveCount(4);
+
+      // Re-open sheet to verify Android safe-area token & native overlay soft keyboard geometry.
+      await identity.tap();
+      await expect(dialog).toBeVisible();
+
+      // iOS safe area uses --app-safe-bottom (34px), while Android native insets collapse it to 0px (no double padding).
+      const safeAreaPadding = await page.evaluate(() => {
+        const root = document.documentElement;
+        const sheet = document.querySelector(".teamwork-replace-popover.is-sheet") as HTMLElement;
+        root.style.setProperty("--safe-area-inset-bottom", "34px");
+        delete root.dataset.nativeInsets;
+        const iosPad = getComputedStyle(sheet).paddingBottom;
+        root.dataset.nativeInsets = "android";
+        const androidPad = getComputedStyle(sheet).paddingBottom;
+        delete root.dataset.nativeInsets;
+        return { iosPad, androidPad };
+      });
+      expect(safeAreaPadding.iosPad).toBe("34px");
+      expect(safeAreaPadding.androidPad).toBe("0px");
+
+      // Native keyboard overlay mode: sheet lifts directly above keyboard and clears top safe area.
+      await page.evaluate(() => {
+        const root = document.documentElement;
+        root.dataset.keyboardResize = "overlay";
+        root.dataset.keyboardOpen = "true";
+        root.style.setProperty("--app-height", "500px");
+        root.style.setProperty("--app-top", "0px");
+        root.style.setProperty("--shell-height", "500px");
+        root.style.setProperty("--shell-top", "0px");
+        root.style.setProperty("--app-safe-top", "44px");
+      });
+      const readKbMetrics = () =>
+        page.evaluate(() => {
+          const sheet = document.querySelector(".teamwork-replace-popover.is-sheet") as HTMLElement;
+          const input = sheet.querySelector('input[role="combobox"]') as HTMLElement;
+          const row = sheet.querySelector('[role="option"]') as HTMLElement;
+          const sr = sheet.getBoundingClientRect();
+          const ir = input.getBoundingClientRect();
+          const rr = row.getBoundingClientRect();
+          return {
+            paddingBottom: getComputedStyle(sheet).paddingBottom,
+            sheetTop: sr.top,
+            sheetBottom: sr.bottom,
+            inputBottom: ir.bottom,
+            rowBottom: rr.bottom,
+          };
+        });
+      // Wait for the 160ms sheet-in translateY animation to settle before checking exact bounding rects.
+      await expect.poll(async () => (await readKbMetrics()).sheetBottom).toBeLessThanOrEqual(501);
+      const kbMetrics = await readKbMetrics();
+      expect(kbMetrics.paddingBottom).toBe("0px");
+      expect(kbMetrics.sheetBottom).toBeLessThanOrEqual(501);
+      expect(kbMetrics.sheetTop).toBeGreaterThanOrEqual(44);
+      expect(kbMetrics.inputBottom).toBeLessThanOrEqual(500);
+      expect(kbMetrics.rowBottom).toBeLessThanOrEqual(500);
+
+      // Clean up keyboard state and verify aria-modal Tab / Shift+Tab focus trap stays inside the sheet.
+      await page.evaluate(() => {
+        const root = document.documentElement;
+        delete root.dataset.keyboardOpen;
+        delete root.dataset.keyboardResize;
+        root.style.removeProperty("--app-height");
+        root.style.removeProperty("--app-top");
+        root.style.removeProperty("--shell-height");
+        root.style.removeProperty("--shell-top");
+        root.style.removeProperty("--app-safe-top");
+        root.style.removeProperty("--safe-area-inset-bottom");
+      });
+      await expect(dialog).toHaveAttribute("aria-modal", "true");
+      for (let i = 0; i < 8; i++) {
+        await page.keyboard.press("Tab");
+        const inside = await page.evaluate(() => Boolean(document.activeElement?.closest(".teamwork-replace-popover")));
+        expect(inside).toBe(true);
+      }
+      for (let i = 0; i < 8; i++) {
+        await page.keyboard.press("Shift+Tab");
+        const inside = await page.evaluate(() => Boolean(document.activeElement?.closest(".teamwork-replace-popover")));
+        expect(inside).toBe(true);
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
   for (const locale of [
     {
       lang: "en",

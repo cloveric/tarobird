@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { Bot as BotIcon, Check, Search, X } from "lucide-react";
@@ -40,6 +41,22 @@ const coarsePointer = () =>
 
 const isMobileSheetViewport = () =>
   typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(MOBILE_SHEET_QUERY).matches;
+
+function defaultTabForNode(node: TeamworkNode, options: readonly AssistantTarget[]): PickerTab {
+  const hasConversations = options.some(item => Boolean(item.conversationId));
+  const hasBots = options.some(item => !item.conversationId);
+  if (node.kind === "conversation") return hasConversations || !hasBots ? "conversations" : "bots";
+  return hasBots || !hasConversations ? "bots" : "conversations";
+}
+
+const FOCUSABLE_SELECTOR = [
+  'button:not([disabled]):not([tabindex="-1"])',
+  'input:not([disabled]):not([tabindex="-1"])',
+  'a[href]:not([tabindex="-1"])',
+  'select:not([disabled]):not([tabindex="-1"])',
+  'textarea:not([disabled]):not([tabindex="-1"])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(", ");
 
 function buildHostLabeler(options: readonly AssistantTarget[]): (option: AssistantTarget) => string {
   const keysByName = new Map<string, Set<string>>();
@@ -79,12 +96,7 @@ export function TeamworkNodeAgentPicker({
   const listId = `${baseId}-list`;
   const optionDomId = (index: number) => `${baseId}-opt-${index}`;
 
-  const [tab, setTab] = useState<PickerTab>(() => {
-    const hasConversations = options.some(item => Boolean(item.conversationId));
-    const hasBots = options.some(item => !item.conversationId);
-    if (node.kind === "conversation") return hasConversations || !hasBots ? "conversations" : "bots";
-    return hasBots || !hasConversations ? "bots" : "conversations";
-  });
+  const [tab, setTab] = useState<PickerTab>(() => defaultTabForNode(node, options));
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [limit, setLimit] = useState(PAGE_ROWS);
@@ -92,17 +104,29 @@ export function TeamworkNodeAgentPicker({
   const [placement, setPlacement] = useState<PopoverPlacement>();
 
   const popoverRef = useRef<HTMLDivElement>(null);
+  const backdropRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const botTabRef = useRef<HTMLButtonElement>(null);
+  const chatTabRef = useRef<HTMLButtonElement>(null);
+  const prevNodeIdRef = useRef(node.id);
+  const pendingScrollRef = useRef<{ index: number; block: ScrollLogicalPosition } | null>(null);
 
-  // Sync tab when switching directly from one node to another while mounted.
-  useEffect(() => {
+  const focusKeyboardTarget = useCallback(() => {
+    if (!coarsePointer() && !isMobileSheetViewport()) {
+      inputRef.current?.focus({ preventScroll: true });
+    } else {
+      popoverRef.current?.focus({ preventScroll: true });
+    }
+  }, []);
+
+  // Sync tab and query only when switching directly from one node to another while mounted.
+  useLayoutEffect(() => {
+    if (prevNodeIdRef.current === node.id) return;
+    prevNodeIdRef.current = node.id;
     setQuery("");
-    setLimit(PAGE_ROWS);
-    const hasConversations = options.some(item => Boolean(item.conversationId));
-    const hasBots = options.some(item => !item.conversationId);
-    if (node.kind === "conversation") setTab(hasConversations || !hasBots ? "conversations" : "bots");
-    else setTab(hasBots || !hasConversations ? "bots" : "conversations");
+    setTab(defaultTabForNode(node, options));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [node.id, node.kind]);
 
   const hostMetaByKey = useMemo(() => {
@@ -181,16 +205,36 @@ export function TeamworkNodeAgentPicker({
   const hasMore = flat.length < total;
   const clampedActive = flat.length ? Math.min(Math.max(activeIndex, 0), flat.length - 1) : -1;
 
-  // Reset highlight and scroll when switching tabs or typing a search query.
+  // Single owner of pagination limit, active highlight, and scroll position.
   useLayoutEffect(() => {
     const currentIdx = query
       ? 0
       : Math.max(0, activeMatches.findIndex(item => isCurrentNodeAgent(node, item)));
     setLimit(Math.max(PAGE_ROWS, Math.ceil((currentIdx + 1) / PAGE_ROWS) * PAGE_ROWS));
     setActiveIndex(currentIdx);
-    if (listRef.current && query) listRef.current.scrollTop = 0;
+    if (query || currentIdx === 0) {
+      pendingScrollRef.current = null;
+      if (listRef.current) listRef.current.scrollTop = 0;
+    } else {
+      pendingScrollRef.current = { index: currentIdx, block: "center" };
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, query, node.id]);
+
+  // Apply pending scroll after pagination expansion and desktop placement commit.
+  useLayoutEffect(() => {
+    const pending = pendingScrollRef.current;
+    if (!pending) return;
+    if (!mobileSheet && !placement) return;
+    if (pending.index >= flat.length) return;
+    const el = document.getElementById(optionDomId(pending.index));
+    if (!el) return;
+    pendingScrollRef.current = null;
+    if (typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: pending.block });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, query, node.id, activeIndex, flat.length, mobileSheet, placement]);
 
   // Keep desktop popover anchored & strictly clamped inside the viewport, or bottom sheet on mobile.
   const measure = useCallback(() => {
@@ -247,12 +291,8 @@ export function TeamworkNodeAgentPicker({
 
   // Focus search box on desktop; focus dialog container on coarse/touch pointers.
   useEffect(() => {
-    if (!coarsePointer() && !isMobileSheetViewport()) {
-      inputRef.current?.focus({ preventScroll: true });
-    } else {
-      popoverRef.current?.focus({ preventScroll: true });
-    }
-  }, [node.id]);
+    focusKeyboardTarget();
+  }, [node.id, focusKeyboardTarget]);
 
   // Close on Escape (anywhere) and outside pointerdown without making any change.
   useEffect(() => {
@@ -260,6 +300,7 @@ export function TeamworkNodeAgentPicker({
       const target = event.target as Node | null;
       if (!target) return;
       if (popoverRef.current?.contains(target)) return;
+      if (backdropRef.current?.contains(target)) return;
       if (anchorEl?.contains(target)) return;
       onClose(false);
     };
@@ -288,14 +329,18 @@ export function TeamworkNodeAgentPicker({
       if (idx >= flat.length) {
         setLimit(Math.ceil((idx + 1) / PAGE_ROWS) * PAGE_ROWS);
       }
+      pendingScrollRef.current = { index: idx, block: "nearest" };
       setActiveIndex(idx);
-      requestAnimationFrame(() => {
+      if (idx === clampedActive && idx < flat.length) {
         const el = document.getElementById(optionDomId(idx));
-        el?.scrollIntoView({ block: "nearest" });
-      });
+        if (el && typeof el.scrollIntoView === "function") {
+          pendingScrollRef.current = null;
+          el.scrollIntoView({ block: "nearest" });
+        }
+      }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [total, flat.length, baseId],
+    [total, flat.length, clampedActive, baseId],
   );
 
   const choose = useCallback(
@@ -314,12 +359,55 @@ export function TeamworkNodeAgentPicker({
     }
   };
 
+  const handleTabListKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight" && event.key !== "Home" && event.key !== "End") return;
+    event.preventDefault();
+    event.stopPropagation();
+    const nextTab: PickerTab =
+      event.key === "Home"
+        ? "bots"
+        : event.key === "End"
+          ? "conversations"
+          : tab === "bots"
+            ? "conversations"
+            : "bots";
+    setTab(nextTab);
+    (nextTab === "bots" ? botTabRef : chatTabRef).current?.focus({ preventScroll: true });
+  };
+
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
       onClose(true);
+      return;
+    }
+    if (event.key === "Tab" && mobileSheet) {
+      const root = popoverRef.current;
+      if (!root) return;
+      const focusables = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(el => {
+        if (el.hidden || el.getAttribute("aria-hidden") === "true" || el.hasAttribute("inert")) return false;
+        const style = window.getComputedStyle(el);
+        return style.display !== "none" && style.visibility !== "hidden";
+      });
+      if (!focusables.length) {
+        event.preventDefault();
+        root.focus({ preventScroll: true });
+        return;
+      }
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      const active = document.activeElement as HTMLElement | null;
+      if (event.shiftKey) {
+        if (!active || active === first || active === root || !root.contains(active)) {
+          event.preventDefault();
+          last.focus({ preventScroll: true });
+        }
+      } else if (!active || active === last || !root.contains(active)) {
+        event.preventDefault();
+        first.focus({ preventScroll: true });
+      }
       return;
     }
     if ((event.target as Element).closest("button")) return;
@@ -351,6 +439,13 @@ export function TeamworkNodeAgentPicker({
     }
   };
 
+  const handleBlur = (event: ReactFocusEvent<HTMLDivElement>) => {
+    if (mobileSheet) return;
+    const next = event.relatedTarget as Node | null;
+    if (!next || popoverRef.current?.contains(next) || anchorEl?.contains(next)) return;
+    onClose(false);
+  };
+
   const desktopStyle =
     !mobileSheet && placement
       ? {
@@ -366,9 +461,16 @@ export function TeamworkNodeAgentPicker({
     <>
       {mobileSheet && (
         <div
+          ref={backdropRef}
           className="teamwork-replace-backdrop"
           aria-hidden="true"
+          onPointerDown={e => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onPointerUp={e => e.stopPropagation()}
           onClick={e => {
+            e.preventDefault();
             e.stopPropagation();
             onClose(false);
           }}
@@ -384,6 +486,7 @@ export function TeamworkNodeAgentPicker({
         className={`teamwork-replace-popover${mobileSheet ? " is-sheet" : ""}`}
         style={desktopStyle}
         onKeyDown={handleKeyDown}
+        onBlur={handleBlur}
         onPointerDown={e => e.stopPropagation()}
         onClick={e => e.stopPropagation()}
       >
@@ -405,23 +508,38 @@ export function TeamworkNodeAgentPicker({
           </button>
         </header>
 
-        <div className="teamwork-replace-tabs" role="tablist" aria-label={t("替换节点 Agent")}>
+        <div
+          className="teamwork-replace-tabs"
+          role="tablist"
+          aria-label={t("替换节点 Agent")}
+          onKeyDown={handleTabListKeyDown}
+        >
           <button
+            ref={botTabRef}
             type="button"
             role="tab"
             aria-selected={tab === "bots"}
+            tabIndex={tab === "bots" ? 0 : -1}
             className={tab === "bots" ? "is-active" : ""}
-            onClick={() => setTab("bots")}
+            onClick={() => {
+              setTab("bots");
+              focusKeyboardTarget();
+            }}
           >
             <span>{t("新建 Bot 对话")}</span>
             <span className="teamwork-replace-tab-count">{botMatches.length}</span>
           </button>
           <button
+            ref={chatTabRef}
             type="button"
             role="tab"
             aria-selected={tab === "conversations"}
+            tabIndex={tab === "conversations" ? 0 : -1}
             className={tab === "conversations" ? "is-active" : ""}
-            onClick={() => setTab("conversations")}
+            onClick={() => {
+              setTab("conversations");
+              focusKeyboardTarget();
+            }}
           >
             <span>{t("已有会话")}</span>
             <span className="teamwork-replace-tab-count">{chatMatches.length}</span>
@@ -580,7 +698,10 @@ export function TeamworkNodeAgentPicker({
                 <button
                   type="button"
                   className="teamwork-btn"
-                  onClick={() => setTab(otherTab)}
+                  onClick={() => {
+                    setTab(otherTab);
+                    focusKeyboardTarget();
+                  }}
                 >
                   {t("查看「{0}」中的 {1} 项结果", otherTabLabel, otherMatches.length)}
                 </button>
@@ -591,7 +712,7 @@ export function TeamworkNodeAgentPicker({
                   className="teamwork-btn"
                   onClick={() => {
                     setQuery("");
-                    inputRef.current?.focus();
+                    focusKeyboardTarget();
                   }}
                 >
                   {t("清除搜索")}
@@ -606,7 +727,14 @@ export function TeamworkNodeAgentPicker({
             {hasMore ? t("已显示 {0} / {1} 项", flat.length, total) : t("共 {0} 项", total)}
           </span>
           {hasMore ? (
-            <button type="button" className="teamwork-replace-more" onClick={showMore}>
+            <button
+              type="button"
+              className="teamwork-replace-more"
+              onClick={() => {
+                showMore();
+                focusKeyboardTarget();
+              }}
+            >
               {t("显示更多")}
             </button>
           ) : (
