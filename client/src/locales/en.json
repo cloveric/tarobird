@@ -5923,7 +5923,7 @@
   "目标电脑的 App 暂不支持画质选择，请更新后重试，或以默认画质连接。": "The target computer's app does not support quality selection yet. Update it or connect with default quality.",
   "目标电脑没有可用显示器。": "No display is available on the target computer.",
   "正在控制 · 可随时停止控制": "Controlling · Stop control at any time",
-  "正在控制 · 拖拽模式（单指按住左键）": "Controlling · Drag mode (one finger holds left button)",
+  "正在控制 · 拖拽模式": "Controlling · Drag mode",
   "拖拽": "Drag",
   "拖拽模式": "Drag mode",
   "开启拖拽模式": "Turn on drag mode",

@@ -429,3 +429,77 @@ for (const scenario of [
     }
   });
 }
+
+test("landscape system keyboard keeps an active Drag mode toggle visible and reachable to turn off", async ({ browser }) => {
+  const phone = phones[1]!, keyboard = 180, text = say(false);
+  const { page, errors, close } = await open(browser, phone, "&viewport=native");
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type: string, points: { x: number; y: number; id: number }[]) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points });
+  try {
+    await connect(page, text);
+    await page.getByRole("button", { name: text("开始控制"), exact: true }).click();
+    const stopBtn = page.getByRole("button", { name: text("停止控制"), exact: true });
+    const dragToggle = page.getByRole("button", { name: text("拖拽模式"), exact: true });
+    await expect(stopBtn).toBeVisible();
+    await expect(dragToggle).toHaveAttribute("aria-pressed", "false");
+
+    await page.getByRole("button", { name: text("键盘与快捷键"), exact: true }).click();
+    const editor = page.getByLabel(text("发送到远端的文本"));
+    await editor.tap();
+    await expect(editor).toBeFocused();
+
+    // Turn Drag mode on, then open the system keyboard.
+    await dragToggle.tap();
+    await expect(dragToggle).toHaveAttribute("aria-pressed", "true");
+    await page.evaluate(height => window.dispatchEvent(new CustomEvent("tarobot-keyboard", { detail: { height } })), keyboard);
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.keyboardOpen)).toBe("true");
+
+    // Active Drag mode toggle stays visible in the rail with a full 44px hit target.
+    await expect(dragToggle).toBeVisible();
+    await expect(dragToggle).toHaveAttribute("aria-pressed", "true");
+    const dragBox = await dragToggle.boundingBox();
+    expect(dragBox).not.toBeNull();
+    expect(dragBox!.width).toBeGreaterThanOrEqual(43.99);
+    expect(dragBox!.height).toBeGreaterThanOrEqual(43.99);
+
+    const railShown = () => page.locator(".screen-rail").evaluate(node => ({
+      shown: [...node.querySelectorAll("button")].filter(b => b.getBoundingClientRect().height > 0).map(b => b.getAttribute("aria-label")),
+      overflow: node.scrollHeight > node.clientHeight,
+    }));
+    expect((await railShown()).shown).toEqual([text("键盘与快捷键"), text("拖拽模式"), text("断开"), text("停止控制")]);
+
+    // Sliding on the visible canvas above the keyboard emits left-button drag while active.
+    const viewBox = await page.locator(".screen-viewport").boundingBox();
+    expect(viewBox).not.toBeNull();
+    const sx = Math.round(viewBox!.x + viewBox!.width / 2), sy = Math.round(viewBox!.y + viewBox!.height / 2);
+    await touch("touchStart", [{ x: sx, y: sy, id: 1 }]);
+    await touch("touchMove", [{ x: sx + 30, y: sy + 15, id: 1 }]);
+    await touch("touchEnd", []);
+    await expect.poll(async () => (await log(page)).commands.filter((v: any) => v.type === "input" && v.event.kind === "button").map((v: any) => [v.event.button, v.event.down])).toEqual([[0, true], [0, false]]);
+
+    // Tapping the visible Drag toggle while the keyboard stays open disables Drag mode and collapses back to the 3-button rail.
+    await dragToggle.tap();
+    await expect(dragToggle).toBeHidden();
+    await expect(stopBtn).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.dataset.keyboardOpen)).toBe("true");
+    expect(await railShown()).toEqual({ shown: [text("键盘与快捷键"), text("断开"), text("停止控制")], overflow: false });
+
+    // Sliding on the canvas now moves the pointer without holding left button.
+    const movesBefore = (await log(page)).commands.filter((v: any) => v.type === "input" && v.event.kind === "move").length;
+    await touch("touchStart", [{ x: sx, y: sy, id: 2 }]);
+    await touch("touchMove", [{ x: sx + 30, y: sy + 15, id: 2 }]);
+    await touch("touchEnd", []);
+    await expect.poll(async () => (await log(page)).commands.filter((v: any) => v.type === "input" && v.event.kind === "move").length).toBeGreaterThan(movesBefore);
+    expect((await log(page)).commands.filter((v: any) => v.type === "input" && v.event.kind === "button")).toHaveLength(2);
+
+    // Dismissing the keyboard brings back the inactive Drag toggle.
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("tarobot-keyboard", { detail: { height: 0 } })));
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.keyboardOpen)).toBe("false");
+    await expect(dragToggle).toBeVisible();
+    await expect(dragToggle).toHaveAttribute("aria-pressed", "false");
+    expect(errors).toEqual([]);
+  } finally {
+    await cdp.detach();
+    await close();
+  }
+});

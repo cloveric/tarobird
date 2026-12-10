@@ -169,9 +169,10 @@
 .screen-rail-control .screen-rail-label{color:var(--text)}.screen-rail-control[data-active] .screen-rail-label{font-weight:600}
 /* Above a system keyboard about 190 pt remain, too few for five 44 pt
    targets: keep what typing needs (keyboard, disconnect, control) without
-   captions. Close and More return with the keyboard's dismissal; an open
-   More sheet keeps its toggle. The rail still scrolls if even that is short. */
-html[data-keyboard-open="true"] .screen-mobile.screen-landscape :is(.screen-rail-close,.screen-rail-more[aria-expanded=false],.screen-rail-drag,.screen-rail-label){display:none}
+   captions. Close, More, and inactive Drag return with the keyboard's dismissal;
+   an open More sheet or active Drag mode keeps its toggle. The rail still
+   scrolls if even that is short. */
+html[data-keyboard-open="true"] .screen-mobile.screen-landscape :is(.screen-rail-close,.screen-rail-more[aria-expanded=false],.screen-rail-drag[aria-pressed=false],.screen-rail-label){display:none}
 html[data-keyboard-open="true"] .screen-mobile.screen-landscape .screen-rail{padding:4px 0}
 html[data-keyboard-open="true"] .screen-mobile.screen-landscape .screen-rail-group.screen-rail-session{padding-top:8px;gap:8px}
 /* Status label: one line, out of the way of touches on the picture. */

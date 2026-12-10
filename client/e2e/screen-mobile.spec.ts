@@ -197,3 +197,70 @@ test("portrait mobile performance overlay has 44px More-menu hit target and lets
   const geometry=await overlay.evaluate(node=>{const o=node.getBoundingClientRect(), v=document.querySelector(".screen-viewport")!.getBoundingClientRect();return{pe:getComputedStyle(node).pointerEvents,inside:o.left>=v.left&&o.top>=v.top&&o.right<=v.right&&o.bottom<=v.bottom};});
   expect(geometry).toEqual({pe:"none",inside:true});
 });
+
+test("toggling Drag mode while pinch-zoomed in portrait preserves transform and viewport height",async({browser})=>{
+  const context=await browser.newContext({viewport:{width:390,height:844},locale:"en-US",hasTouch:true,isMobile:true});
+  const page=await context.newPage();
+  const errors:string[]=[];
+  page.on("pageerror",error=>errors.push(error.message));
+  const cdp=await context.newCDPSession(page);
+  const touch=(type:string,points:{x:number;y:number;id:number}[])=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:points});
+  const waitFrames=()=>page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+  try {
+    await page.goto(url("ios")+"&theme=app");
+    await page.getByRole("button",{name:en["连接屏幕"],exact:true}).click();
+    await expect(page.getByRole("button",{name:en["开始控制"],exact:true})).toBeEnabled();
+    await page.getByRole("button",{name:en["开始控制"],exact:true}).click();
+    await expect(page.getByRole("button",{name:en["停止控制"],exact:true})).toBeVisible();
+
+    const viewport=page.locator(".screen-viewport"), surface=page.locator(".screen-surface"), stateLine=page.locator(".screen-state");
+    const dragToggle=page.getByRole("button",{name:en["拖拽模式"],exact:true});
+    const box=await page.locator("canvas").boundingBox();
+    expect(box).not.toBeNull();
+    const cx=box!.x+box!.width/2, cy=box!.y+box!.height/2;
+
+    // Pinch to >2x zoom with a horizontal pan offset.
+    await touch("touchStart",[{x:cx-30,y:cy,id:1},{x:cx+30,y:cy,id:2}]);
+    await touch("touchMove",[{x:cx-90+25,y:cy,id:1},{x:cx+90+25,y:cy,id:2}]);
+    await waitFrames();
+    await touch("touchEnd",[]);
+    await waitFrames();
+
+    const readScale=()=>surface.evaluate(node=>{
+      const m=new DOMMatrixReadOnly(getComputedStyle(node).transform);
+      return {a:Math.round(m.a*100)/100,e:Math.round(m.e),f:Math.round(m.f),raw:getComputedStyle(node).transform};
+    });
+    const zoomed=await readScale();
+    expect(zoomed.a).toBeGreaterThan(2);
+    const beforeViewport=await viewport.boundingBox();
+    const beforeStateHeight=await stateLine.evaluate(node=>Math.round(node.getBoundingClientRect().height));
+    expect(beforeViewport).not.toBeNull();
+
+    // Toggling Drag mode on must keep .screen-state single-line, viewport height unchanged, and zoom/pan intact.
+    await dragToggle.tap();
+    await expect(dragToggle).toHaveAttribute("aria-pressed","true");
+    await expect(stateLine).toContainText(en["正在控制 · 拖拽模式"]);
+    await waitFrames();
+    expect(await stateLine.evaluate(node=>Math.round(node.getBoundingClientRect().height))).toBe(beforeStateHeight);
+    expect((await viewport.boundingBox())!.height).toBeCloseTo(beforeViewport!.height,1);
+    expect(await readScale()).toEqual(zoomed);
+
+    // Dragging while zoomed and Drag mode is active sends left-button down/move/up.
+    await touch("touchStart",[{x:cx,y:cy,id:3}]);
+    await touch("touchMove",[{x:cx+30,y:cy+20,id:3}]);
+    await touch("touchEnd",[]);
+    await expect.poll(async()=>(await log(page)).commands.filter((v:any)=>v.type==="input"&&v.event.kind==="button").map((v:any)=>[v.event.button,v.event.down])).toEqual([[0,true],[0,false]]);
+
+    // Toggling Drag mode back off also keeps viewport height and zoom/pan intact.
+    await dragToggle.tap();
+    await expect(dragToggle).toHaveAttribute("aria-pressed","false");
+    await waitFrames();
+    expect(await stateLine.evaluate(node=>Math.round(node.getBoundingClientRect().height))).toBe(beforeStateHeight);
+    expect((await viewport.boundingBox())!.height).toBeCloseTo(beforeViewport!.height,1);
+    expect(await readScale()).toEqual(zoomed);
+    expect(errors).toEqual([]);
+  } finally {
+    await cdp.detach();
+    await context.close();
+  }
+});

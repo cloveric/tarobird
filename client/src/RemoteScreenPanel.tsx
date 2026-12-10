@@ -233,11 +233,11 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   useLayoutEffect(()=>{
     const element=viewport.current;if(!mobile||!element)return;
     const next=new ScreenTouch({width:1,height:1,imageWidth:state.width??640,imageHeight:state.height??360},event=>{if(event.kind==="wheel")viewer.current?.wheel(event);else viewer.current?.input(event);},setTransform);touch.current=next;next.setControl(state.controlling&&state.fresh);next.setDragMode(dragModeNow.current);
-    // Rotation and new streams refit. On a landscape phone the system keyboard
-    // only shortens the picture area: keep the picture's scale and place.
+    // Rotation and new streams refit. Height-only shifts (a landscape system
+    // keyboard, or chrome height changing while zoomed in) keep scale and place.
     let keyboardBefore=false;
     const measure=()=>{clearTouch();const size={width:element.clientWidth,height:element.clientHeight,imageWidth:state.width??640,imageHeight:state.height??360},keyboard=document.documentElement.dataset.keyboardOpen==="true";
-      if(landscapeNow.current&&(keyboard||keyboardBefore))next.reframe(size);else next.resize(size);keyboardBefore=keyboard;setFitSize(next.dimensions);};
+      if(landscapeNow.current&&(keyboard||keyboardBefore)||next.transform.zoom>1)next.reframe(size);else next.resize(size);keyboardBefore=keyboard;setFitSize(next.dimensions);};
     const observer=new ResizeObserver(measure);observer.observe(element);measure();return()=>{observer.disconnect();clearTouch();if(touch.current===next)touch.current=undefined;};
   },[mobile,state.width,state.height]);
   useEffect(()=>{clearTouch();const active=state.controlling&&state.fresh;touch.current?.setControl(active);if(!active)applyDragMode(false);},[state.controlling,state.fresh]);
@@ -319,7 +319,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         ? t("画面曾短暂中断，控制已暂停。新画面已恢复，点击开始控制即可继续。")
         : ""
     : "";
-  const stateText=error?screenError(error,errorTarget):statusShown?screenError(statusError,errorTarget):recoveredPauseText?recoveredPauseText:state.reason?screenError(state.reason,errorTarget):state.controlling?mobile?(dragMode?t("正在控制 · 拖拽模式（单指按住左键）"):t("正在控制 · 可随时停止控制")):t("正在控制 · Ctrl+Alt+Shift+Esc 退出控制"):state.state==="connecting"?t("正在连接屏幕…"):state.state==="closed"?(blocked?screenError(blocked,errorTarget):notice?screenError(notice,errorTarget):t("尚未连接")):!state.fresh?t("画面暂未更新，控制已停止，请等待新画面。"):state.controlAllowed?t("查看中 · 点击开始控制后操作"):t("查看中 · 仅查看");
+  const stateText=error?screenError(error,errorTarget):statusShown?screenError(statusError,errorTarget):recoveredPauseText?recoveredPauseText:state.reason?screenError(state.reason,errorTarget):state.controlling?mobile?(dragMode?t("正在控制 · 拖拽模式"):t("正在控制 · 可随时停止控制")):t("正在控制 · Ctrl+Alt+Shift+Esc 退出控制"):state.state==="connecting"?t("正在连接屏幕…"):state.state==="closed"?(blocked?screenError(blocked,errorTarget):notice?screenError(notice,errorTarget):t("尚未连接")):!state.fresh?t("画面暂未更新，控制已停止，请等待新画面。"):state.controlAllowed?t("查看中 · 点击开始控制后操作"):t("查看中 · 仅查看");
   const actualResolution=!error&&!statusError&&state.state!=="closed"&&state.fresh&&state.width&&state.height?`${state.width}×${state.height}`:"";
   const qualityHint=sharpSupported?t("720p 节省带宽，最高 3K 保留更多文字细节"):t("此设备不支持最高 3K 解码，请选择较低的可用清晰度。");
   const qualityTitle=!connection.state.screenQualityAvailable?t("更新主机后可选择清晰度"):legacyQuality?t("目标电脑的 App 暂不支持画质选择，请更新后重试，或以默认画质连接。"):actualResolution?t("当前 {0} · {1}",actualResolution,qualityHint):qualityHint;
