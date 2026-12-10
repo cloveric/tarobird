@@ -187,6 +187,43 @@ extension HubTLSChecks {
         try check(events.get(byteLimited, kind: "message").count == 2, "managerByteAcknowledgmentResumesOneMessage")
         _ = try await call(manager, "cancel", ["id": byteLimited])
 
+        // Native background presence flush must notify Hubs for foreground
+        // sockets only, stay silent on non-foreground / unauthenticated sockets,
+        // remain idempotent on repeat calls, and re-arm after returning foreground.
+        let fgSocket = try await socket(), bgSocket = try await socket(), unauthSocket = try await socket()
+        let fgFrame = "{\"v\":1,\"type\":\"presence\",\"foreground\":true}"
+        let bgFrame = "{\"v\":1,\"type\":\"presence\",\"foreground\":false}"
+        _ = try await call(manager, "socketSend", ["id": fgSocket, "text": fgFrame])
+        _ = try await events.wait(fgSocket, kind: "message", count: 1)
+        _ = try await call(manager, "socketSend", ["id": bgSocket, "text": fgFrame])
+        _ = try await call(manager, "socketSend", ["id": bgSocket, "text": bgFrame])
+        _ = try await events.wait(bgSocket, kind: "message", count: 2)
+        _ = try await call(manager, "socketSend", ["id": unauthSocket, "text": "{\"v\":1,\"type\":\"hello\",\"deviceId\":\"unauth\"}"])
+        _ = try await events.wait(unauthSocket, kind: "message", count: 1)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            manager.flushBackgroundPresence { continuation.resume() }
+        }
+        let flushed = try await events.wait(fgSocket, kind: "message", count: 2)
+        try check(flushed[1]["data"] as? String == bgFrame, "managerFlushBackgroundPresenceSendsOnForegroundSocket")
+        try await Task.sleep(nanoseconds: 150_000_000)
+        try check(events.get(bgSocket, kind: "message").count == 2, "managerFlushBackgroundPresenceSkipsBackgroundSocket")
+        try check(events.get(unauthSocket, kind: "message").count == 1, "managerFlushBackgroundPresenceSkipsUnauthenticatedSocket")
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            manager.flushBackgroundPresence { continuation.resume() }
+        }
+        try await Task.sleep(nanoseconds: 150_000_000)
+        try check(events.get(fgSocket, kind: "message").count == 2, "managerFlushBackgroundPresenceIdempotent")
+        _ = try await call(manager, "socketSend", ["id": fgSocket, "text": fgFrame])
+        _ = try await events.wait(fgSocket, kind: "message", count: 3)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            manager.flushBackgroundPresence { continuation.resume() }
+        }
+        let flushedAgain = try await events.wait(fgSocket, kind: "message", count: 4)
+        try check(flushedAgain[3]["data"] as? String == bgFrame, "managerFlushBackgroundPresenceRearmsOnForeground")
+        _ = try await call(manager, "cancel", ["id": fgSocket])
+        _ = try await call(manager, "cancel", ["id": bgSocket])
+        _ = try await call(manager, "cancel", ["id": unauthSocket])
+
         // Suspended WebKit JavaScript cannot acknowledge, and iOS then suspends
         // the App process with its dispatch timers. After foreground, the first
         // acknowledgement must resume the healthy socket rather than meet an

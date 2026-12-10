@@ -1,5 +1,93 @@
 import UIKit
 import Capacitor
+import UserNotifications
+
+/// Captures cold-launch notification responses before Capacitor installs its
+/// NotificationRouter during SceneDelegate.willConnectTo, then flushes them
+/// once PushNotificationsPlugin has loaded.
+final class NotificationLaunchBridge: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = NotificationLaunchBridge()
+
+    private let lock = NSLock()
+    private var pending: [UNNotificationResponse] = []
+    private var seenIdentifiers: Set<String> = []
+    private weak var bridge: CAPBridgeProtocol?
+
+    func installEarlyDelegate() {
+        let center = UNUserNotificationCenter.current()
+        if center.delegate == nil {
+            center.delegate = self
+        }
+    }
+
+    func capture(_ response: UNNotificationResponse) {
+        let forwardTo: CAPBridgeProtocol?
+        lock.lock()
+        let identifier = response.notification.request.identifier
+        guard seenIdentifiers.insert(identifier).inserted else {
+            lock.unlock()
+            return
+        }
+        if let bridge = self.bridge {
+            forwardTo = bridge
+        } else {
+            pending.append(response)
+            forwardTo = nil
+        }
+        lock.unlock()
+
+        if let forwardTo = forwardTo {
+            Self.dispatch(response, to: forwardTo)
+        }
+    }
+
+    func flush(to bridge: CAPBridgeProtocol?) {
+        guard let bridge = bridge else { return }
+        lock.lock()
+        self.bridge = bridge
+        let responses = pending
+        pending.removeAll()
+        lock.unlock()
+
+        for response in responses {
+            Self.dispatch(response, to: bridge)
+        }
+    }
+
+    private static func shouldForwardToPushHandler(_ response: UNNotificationResponse) -> Bool {
+        let request = response.notification.request
+        if request.trigger?.isKind(of: UNPushNotificationTrigger.self) == true {
+            return true
+        }
+        let userInfo = request.content.userInfo
+        return userInfo["conversationId"] is String || userInfo["aps"] != nil
+    }
+
+    private static func dispatch(_ response: UNNotificationResponse, to bridge: CAPBridgeProtocol) {
+        guard shouldForwardToPushHandler(response) else { return }
+        let forward = {
+            bridge.notificationRouter.pushNotificationHandler?.didReceive(response: response)
+        }
+        if Thread.isMainThread {
+            forward()
+        } else {
+            DispatchQueue.main.async(execute: forward)
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list, .sound, .badge])
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        capture(response)
+        completionHandler()
+    }
+}
 
 @UIApplicationMain
 class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -11,7 +99,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     static var pushFailed = false
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // Override point for customization after application launch.
+        NotificationLaunchBridge.shared.installEarlyDelegate()
         return true
     }
 

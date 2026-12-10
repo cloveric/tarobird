@@ -19,7 +19,7 @@ window.addEventListener("unhandledrejection", (event) => { errors.push(String(ev
 window.addEventListener("error", (event) => errors.push(event.message));
 const Empty = () => <div>empty fixture</div>;
 const fixture = {
-  configure(platform: string, behavior: typeof bridge.behavior = {}, launch?: string) { bridge.platform = platform; bridge.behavior = behavior; bridge.launch = launch; },
+  configure(platform: string, behavior: typeof bridge.behavior = {}, launch?: string, appState = true) { bridge.platform = platform; bridge.behavior = behavior; bridge.launch = launch; bridge.appState = appState; },
   enable() {
     enabling = "running";
     const connection = { http: async (path: string) => { bridge.calls.push(`http ${path}`); } } as unknown as HubConnection;

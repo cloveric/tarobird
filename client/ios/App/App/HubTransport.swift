@@ -47,6 +47,29 @@ final class HubTransport: @unchecked Sendable {
         if !active { queue.async { for slot in Array(self.slots.values) where slot.kind == "screen" { self.finish(slot, HubNetworkError("screen_background")) } } }
     }
 
+    /// Immediately sends background presence on any open Hub socket that last
+    /// reported `foreground: true`, before iOS suspends WebKit JavaScript.
+    func flushBackgroundPresence(completion: (() -> Void)? = nil) {
+        queue.async {
+            let frame = "{\"v\":1,\"type\":\"presence\",\"foreground\":false}"
+            let targets: [URLSessionWebSocketTask] = self.slots.values.compactMap { slot in
+                guard slot.kind == "socket", slot.open, !slot.closing, slot.foregroundPresence,
+                      let task = slot.task as? URLSessionWebSocketTask, task.state == .running else { return nil }
+                slot.foregroundPresence = false
+                return task
+            }
+            guard !targets.isEmpty else { completion?(); return }
+            let group = DispatchGroup()
+            for task in targets {
+                group.enter()
+                task.send(.string(frame)) { _ in group.leave() }
+            }
+            if let completion = completion {
+                group.notify(queue: self.queue, execute: completion)
+            }
+        }
+    }
+
     /// Only the plugin's main-queue delivery boundary calls this. Non-screen
     /// events retain their original behavior; retired screen callbacks vanish.
     func acceptScreenEvent(_ event: [String: Any]) -> Bool {
@@ -182,6 +205,9 @@ final class HubTransport: @unchecked Sendable {
             guard slot.open, !slot.closing, let task = slot.task as? URLSessionWebSocketTask else { throw HubNetworkError("native_socket_not_open") }
             guard bytes <= HubTLS.messageLimit, outgoingBytes + bytes <= 16 * HubTLS.messageLimit,
                   slot.sends.count < 64 else { throw HubNetworkError("native_socket_backpressure") }
+            if let foreground = Self.presenceForeground(text, bytes: bytes) {
+                slot.foregroundPresence = foreground
+            }
             let send = UUID().uuidString; slot.sends[send] = reply; slot.outgoingBytes += bytes; outgoingBytes += bytes
             task.send(.string(text)) { [weak self, weak slot] error in
                 guard let self = self, let slot = slot else { return }
@@ -230,6 +256,17 @@ final class HubTransport: @unchecked Sendable {
 
     private static func text(_ args: [String: Any], _ name: String) throws -> String {
         guard let value = args[name] as? String else { throw HubNetworkError("invalid_native_input") }; return value
+    }
+    private static func presenceForeground(_ text: String, bytes: Int) -> Bool? {
+        guard bytes <= 256, text.contains("\"presence\""),
+              let data = text.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let version = json["v"] as? NSNumber, CFGetTypeID(version) != CFBooleanGetTypeID(), version.intValue == 1,
+              json["type"] as? String == "presence",
+              let foreground = json["foreground"] as? NSNumber, CFGetTypeID(foreground) == CFBooleanGetTypeID() else {
+            return nil
+        }
+        return foreground.boolValue
     }
     private static func integer(_ args: [String: Any], _ name: String) throws -> Int {
         guard let value = args[name] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
@@ -403,7 +440,7 @@ private final class HubRouteFlight {
 // State is accessed only on the manager queue, including after async reads.
 fileprivate final class HubSlot: @unchecked Sendable {
     let id = UUID().uuidString, document: String, kind: String
-    var started = false, head = false, open = false, closing = false, paused = false, receiving = false
+    var started = false, head = false, open = false, closing = false, paused = false, receiving = false, foregroundPresence = false
     var route: String?, host: String?, task: URLSessionTask?, handler: HubTaskHandler?
     var screen: HubScreenSession?, screenToken: UInt64?
     var connection: HubTLSSession?
