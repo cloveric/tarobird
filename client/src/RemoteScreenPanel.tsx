@@ -107,9 +107,10 @@ function ScreenMetricsOverlay({ metrics, activeRoute, inputTransport, udpStatus,
 }
 
 export function ScreenLastAutoStopNotice({ record, target }: { record: ScreenAutoRelease; target: "macos" | "windows" | "unknown" }) {
-  return <p className="screen-last-auto-stop" data-screen-auto-stop={record.reason}>
+  const validCode = isScreenReasonCode(record.reason) ? record.reason.slice(0, 120) : undefined;
+  return <p className="screen-last-auto-stop" data-screen-auto-stop={validCode}>
     <span>{t("上次自动停止（{0}）：{1}", record.time, screenError(record.reason, target))}</span>
-    <code className="screen-last-auto-stop-code">{record.reason}</code>
+    {validCode && <code className="screen-last-auto-stop-code">{validCode}</code>}
   </p>;
 }
 

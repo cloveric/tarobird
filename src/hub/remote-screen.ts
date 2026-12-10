@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID, createHash, verify } from "node:crypto";
+import os from "node:os";
 import {
   SCREEN_FRAME_FRESH_MS, SCREEN_LEASE_MS, SCREEN_MAX_VIEWERS, SCREEN_MEDIA_BYTES_PER_MS, SCREEN_MEDIA_DIRECT_BYTES_PER_MS, SCREEN_TICKET_MS, SCREEN_SERVICE_ADAPTIVE_FEATURE, SCREEN_SERVICE_FLIGHT_FEATURE, SCREEN_SERVICE_PACE_FEATURE, SCREEN_SERVICE_QHD_FEATURE, SCREEN_SERVICE_QUALITY_FEATURE,
   screenConfigureSchema, screenConfigureText, screenDesktopSchema, screenOpenSchema, screenPolicySchema, screenViewerCommandSchema, screenStreamSchema,
@@ -30,6 +31,15 @@ type Rtc = {
 };
 
 const POLICY_KEY = "remote-screen:policy:v1", LAST_COMMAND_KEY = "remote-screen:command:v1";
+const SLEEP_GAP_MS = 6000, FALLBACK_SLEEP_WALL_GAP_MS = 30_000;
+const defaultBootClock = (): number | undefined => {
+  try {
+    const uptimeSec = os.uptime();
+    return Number.isFinite(uptimeSec) ? uptimeSec * 1000 : undefined;
+  } catch {
+    return undefined;
+  }
+};
 const secret = () => randomBytes(32).toString("base64url");
 const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll("-", "")}`;
 export type ScreenControlSink = { send(value: unknown): boolean; close(reason: string): void };
@@ -57,9 +67,18 @@ export class HubRemoteScreen {
   private requests = new Map<string, { body: string; join: ScreenJoin; platform?: ScreenDesktop["platform"] }>();
   private unlisten: () => void;
   private disposed = false;
-  private clockWall: number; private clockMono: number;
-  constructor(readonly store: HubStore, readonly auth: HubAuth, private now = Date.now, private monotonic = () => performance.now(), private rtcRelay?: RtcRelay, private log: (line: string) => void = () => {}) {
-    this.clockWall = now(); this.clockMono = monotonic();
+  private readonly now: () => number;
+  private readonly monotonic: () => number;
+  private readonly bootClock?: () => number | undefined;
+  private clockWall: number; private clockMono: number; private clockBoot?: number;
+  constructor(readonly store: HubStore, readonly auth: HubAuth, now?: () => number, monotonic?: () => number, private rtcRelay?: RtcRelay, private log: (line: string) => void = () => {}, bootClock?: () => number | undefined) {
+    this.now = now ?? Date.now;
+    this.monotonic = monotonic ?? (() => performance.now());
+    // Use the OS sleep-inclusive uptime clock (kern.boottime on macOS,
+    // CLOCK_BOOTTIME on Linux, GetTickCount64 on Windows) when running on the
+    // real monotonic clock; tests injecting custom clocks may inject bootClock.
+    this.bootClock = bootClock ?? (monotonic ? undefined : defaultBootClock);
+    this.clockWall = this.now(); this.clockMono = this.monotonic(); this.clockBoot = this.bootClock?.();
     this.unlisten = auth.onRevoke(device => { for (const live of [...this.sessions.values()]) if (live.auth.deviceId === device) this.closeSession(live.value.id, "device_revoked"); });
   }
   private async readPolicy(): Promise<ScreenPolicy> {
@@ -471,7 +490,22 @@ export class HubRemoteScreen {
   }
   private toService(command: ScreenServiceCommand): boolean { return this.service?.send(command) ?? false; }
   private notify(live: Live): void {
-    if (live.control && !live.control.send({ type: "state", session: live.value, serverTime: this.now(), controlPending: !!live.pendingControlMono, streamGeneration: live.streamGeneration, lease: live.lease?.ready ? { id: live.lease.id, expiresAt: live.lease.expiresAt, challenge: live.lease.challenge.nonce, challengeExpiresAt: live.lease.challenge.validUntil } : undefined })) this.closeSession(live.value.id, "screen_control_backpressure");
+    const now = this.now(), mono = this.monotonic();
+    if (live.control && !live.control.send({
+      type: "state",
+      session: live.value,
+      serverTime: now,
+      controlPending: !!live.pendingControlMono,
+      streamGeneration: live.streamGeneration,
+      lease: live.lease?.ready
+        ? {
+            id: live.lease.id,
+            expiresAt: now + Math.max(0, Math.round(live.lease.deadlineMono - mono)),
+            challenge: live.lease.challenge.nonce,
+            challengeExpiresAt: now + Math.max(0, Math.round(live.lease.challenge.validUntilMono - mono)),
+          }
+        : undefined,
+    })) this.closeSession(live.value.id, "screen_control_backpressure");
   }
   private fresh(live: Live, sequence: number): boolean { const frame = live.frames.get(sequence); return !!frame?.confirmed && (!frame.rtc || frame.rtc === live.rtc) && this.monotonic() - frame.captureMono <= SCREEN_FRAME_FRESH_MS && frame.streamGeneration === live.streamGeneration; }
   private latestFreshFrameSequence(live: Live): number | undefined {
@@ -526,8 +560,15 @@ export class HubRemoteScreen {
     const stream = live.stream;
     if (live.rtc?.activeAtMono !== undefined) return true;
     const now = this.now(), mono = this.monotonic();
-    if (live.lastCapture > now && (now - this.clockWall) - (mono - this.clockMono) < -50) {
-      live.lastCapture = Math.min(live.lastCapture, now);
+    const wallDelta = now - this.clockWall, monoDelta = mono - this.clockMono, wallShift = wallDelta - monoDelta;
+    if (monoDelta <= SLEEP_GAP_MS && wallShift < -50) {
+      this.clockWall = now; this.clockMono = mono;
+      if (Math.abs(wallShift) > 1000) this.log(`screen_clock_adjusted deltaMs=${Math.round(wallShift)}`);
+      for (const session of [...this.sessions.values()]) {
+        session.lastCapture = 0;
+        this.notify(session);
+      }
+      if (!this.sessions.has(sessionId)) return false;
     }
     if (!live.visible || !stream || header.sequence >= SCREEN_RTC_SEQUENCE_START || header.sequence <= live.lastFrame || header.geometryRevision !== live.value.display.revision || header.captureMs > now + 250
       || header.captureMs < live.lastCapture || now - header.captureMs > SCREEN_FRAME_FRESH_MS || header.streamGeneration !== live.streamGeneration
@@ -808,18 +849,26 @@ export class HubRemoteScreen {
   }
   tick(): void {
     const now = this.now(), mono = this.monotonic(); this.pruneTickets();
-    const wallDelta = now - this.clockWall, monoDelta = mono - this.clockMono;
-    const slept = monoDelta > 6000;
-    const wallJump = Math.abs(wallDelta - monoDelta) > 1000;
-    this.clockWall = now; this.clockMono = mono;
+    const boot = this.bootClock?.();
+    const wallDelta = now - this.clockWall, monoDelta = mono - this.clockMono, wallShift = wallDelta - monoDelta;
+    const bootDelta = boot !== undefined && this.clockBoot !== undefined ? boot - this.clockBoot : undefined;
+    // Node's performance.now() pauses during OS sleep on macOS and Linux
+    // (mach_absolute_time / CLOCK_MONOTONIC). Detect sleep via the sleep-inclusive
+    // uptime clock, falling back to extreme forward wall gaps when unavailable.
+    const slept = monoDelta > SLEEP_GAP_MS || (bootDelta !== undefined ? bootDelta > SLEEP_GAP_MS : wallDelta > FALLBACK_SLEEP_WALL_GAP_MS);
+    this.clockWall = now; this.clockMono = mono; this.clockBoot = boot;
     if (slept && this.service) { this.serviceLost(this.serviceEpoch, "screen_clock_or_sleep_changed"); return; }
-    if (wallJump) {
-      this.log(`screen_clock_adjusted deltaMs=${Math.round(wallDelta - monoDelta)}`);
-      if (wallDelta < monoDelta - 50) {
-        for (const live of [...this.sessions.values()]) {
-          live.lastCapture = Math.min(live.lastCapture, now);
-          this.notify(live);
-        }
+    if (Math.abs(wallShift) > 1000) {
+      this.log(`screen_clock_adjusted deltaMs=${Math.round(wallShift)}`);
+    }
+    if (wallShift < -50) {
+      for (const live of [...this.sessions.values()]) {
+        live.lastCapture = 0;
+        this.notify(live);
+      }
+    } else if (wallShift > 500) {
+      for (const live of [...this.sessions.values()]) {
+        this.notify(live);
       }
     }
     if (this.service && mono - this.serviceSeenMono > 5000) { this.serviceLost(this.serviceEpoch, "screen_service_timeout"); return; }

@@ -1685,3 +1685,99 @@ test('static screen keepalive feeds active UDP (rtcOnly) sender over >10s withou
   assert.equal(sent.some(m => m.type === 'rtc-failed'), false);
   await core.handle({ type: 'stop', sessionId: 's1' });
 });
+
+test('static screen keepalive preserves coherent monotonic timestamps across track-relative and large TimeTicks epochs', async () => {
+  const runScenario = async ({ initialPerf, firstFrameTs, postKeepaliveRealTs }) => {
+    const sent = [], encoders = [], pendingTimers = [];
+    let clock = 2_000_000_000_000, perf = initialPerf, pushFrame, timerSeq = 0;
+    const track = {
+      readyState: 'live', muted: false, stopped: false,
+      stop() { this.stopped = true; this.readyState = 'ended'; },
+      getSettings: () => ({ cursor: 'always', width: 1280, height: 720 }),
+      addEventListener() {},
+    };
+    class Encoder {
+      static async isConfigSupported(config) { return { supported: config.bitrateMode === 'variable' }; }
+      constructor({ output, error }) { this.output = output; this.error = error; this.state = 'unconfigured'; this.encodeQueueSize = 0; this.encodes = []; encoders.push(this); }
+      configure(config) { this.config = config; this.state = 'configured'; }
+      encode(frame, options) {
+        this.encodes.push({ timestamp: frame.timestamp, options });
+        this.output({ type: options?.keyFrame ? 'key' : 'delta', timestamp: frame.timestamp, byteLength: 4, copyTo: dst => dst.set([1, 2, 3, 4]) });
+      }
+      close() { this.state = 'closed'; }
+    }
+    class FakeVideoFrame {
+      constructor(src, opts) { this.src = src; this.timestamp = opts?.timestamp ?? src?.timestamp ?? 0; this.displayWidth = 1280; this.displayHeight = 720; this.closed = false; }
+      close() { this.closed = true; }
+    }
+    class FakeCanvas {
+      constructor(w, h) { this.width = w; this.height = h; }
+      getContext() { return { drawImage() {} }; }
+    }
+    class Processor {
+      constructor() {
+        this.readable = { getReader: () => ({ read: () => new Promise(resolve => { pushFrame = value => resolve(value === undefined ? { done: true } : { value, done: false }); }), cancel() {} }) };
+      }
+    }
+    const core = createCaptureCore({
+      send: m => {
+        sent.push(m);
+        if (m.type === 'frame') void core.handle({ type: 'credit', sessionId: 's1', frameSequence: m.sequence, streamGeneration: m.streamGeneration, heldMs: 0 });
+      },
+      getDisplayMedia: async () => ({ getVideoTracks: () => [track], getTracks: () => [track] }),
+      VideoEncoder: Encoder, VideoFrame: FakeVideoFrame, OffscreenCanvas: FakeCanvas,
+      MediaStreamTrackProcessor: Processor, writeScreenFrame, now: () => Math.round(clock), perf: () => perf,
+      timers: {
+        setTimeout: (fn, ms) => { const entry = { id: ++timerSeq, fn, at: perf + ms, cancelled: false }; pendingTimers.push(entry); return entry.id; },
+        clearTimeout: id => { const entry = pendingTimers.find(t => t.id === id); if (entry) entry.cancelled = true; },
+        setInterval: () => 0, clearInterval() {},
+      },
+    });
+    const advanceBy = async deltaMs => {
+      const targetPerf = perf + deltaMs;
+      for (;;) {
+        const next = pendingTimers.filter(t => !t.cancelled && t.at <= targetPerf).sort((a, b) => a.at - b.at)[0];
+        if (!next) break;
+        const step = Math.max(0, next.at - perf);
+        perf += step; clock += step;
+        next.cancelled = true;
+        next.fn();
+        await tick();
+      }
+      if (targetPerf > perf) { const rem = targetPerf - perf; perf += rem; clock += rem; }
+    };
+
+    await core.handle({ type: 'start', sessionId: 's1', streamGeneration: 1, geometryRevision: 1, codecs: ['h264'], encode: { width: 1280, height: 720 }, fps: 30 });
+    await tick();
+    pushFrame(new FakeVideoFrame(null, { timestamp: firstFrameTs }));
+    await tick();
+    // Two keepalive intervals (1500 ms total static screen).
+    await advanceBy(1600);
+    // Then a real frame arrives 100 ms later.
+    await advanceBy(100);
+    pushFrame(new FakeVideoFrame(null, { timestamp: postKeepaliveRealTs }));
+    await tick();
+    await core.handle({ type: 'stop', sessionId: 's1' });
+    return { timestamps: encoders[0].encodes.map(e => e.timestamp), framesSent: sent.filter(m => m.type === 'frame').length };
+  };
+
+  // 1. Track-relative timestamps starting at 1000 us while perfNow is already 50_000 ms (50_000_000 us),
+  //    followed by a real frame whose track-relative timestamp is slightly behind the last keepalive.
+  const trackRel = await runScenario({ initialPerf: 50_000, firstFrameTs: 1_000, postKeepaliveRealTs: 1_450_000 });
+  assert.equal(trackRel.timestamps.length, 4);
+  assert.equal(trackRel.framesSent, 4);
+  assert.equal(trackRel.timestamps[0], 1_000);
+  assert.equal(trackRel.timestamps[1], 751_000, 'keepalive stays on track-relative epoch (+750 ms, not perfNow*1000)');
+  assert.equal(trackRel.timestamps[2], 1_501_000, 'second keepalive advances by +750 ms');
+  assert.ok(trackRel.timestamps[3] > trackRel.timestamps[2], 'real frame after keepalive never jumps backwards in PTS');
+
+  // 2. Large OS-uptime TimeTicks timestamps (86_400_000_000 us >> perfNow * 1000):
+  //    keepalives advance by true elapsed 750_000 us (NOT +1000 us / 1000 fps rate-control distortion).
+  const ticksBase = 86_400_000_000;
+  const timeTicks = await runScenario({ initialPerf: 100, firstFrameTs: ticksBase, postKeepaliveRealTs: ticksBase + 1_700_000 });
+  assert.equal(timeTicks.timestamps.length, 4);
+  assert.equal(timeTicks.framesSent, 4);
+  assert.equal(timeTicks.timestamps[1] - timeTicks.timestamps[0], 750_000);
+  assert.equal(timeTicks.timestamps[2] - timeTicks.timestamps[1], 750_000);
+  assert.equal(timeTicks.timestamps[3], ticksBase + 1_700_000);
+});

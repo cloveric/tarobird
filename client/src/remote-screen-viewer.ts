@@ -6,7 +6,13 @@ import { electronScreenViewerTransport, type ScreenViewerChannel, type ScreenVie
 
 import { SCREEN_RTC_SEQUENCE_START, type ScreenRtcFrame } from "../../src/client-protocol/screen-rtc.js";
 import { ScreenRtcReceiver, type ScreenRtcSignaling, type RtcDraw, type RtcFailure, type RtcStats } from "./screen-rtc-receiver.js";
-import { screenError } from "./screen-errors.js";
+import { isScreenReasonCode, screenError } from "./screen-errors.js";
+
+const MAX_REASON_CODE_LENGTH = 120;
+function normalizeScreenReason(reason: unknown, fallback: string): string {
+  const raw = typeof reason === "string" ? reason : reason instanceof Error ? reason.message : "";
+  return isScreenReasonCode(raw) ? raw.slice(0, MAX_REASON_CODE_LENGTH) : fallback;
+}
 
 export type ScreenAutoRelease = {
   reason: string;
@@ -177,11 +183,12 @@ export class RemoteScreenViewer {
     this.lastRenewAt = now;
     this.send({ type: "renew", leaseId: this.lease.id, challenge: this.lease.challenge, frameSequence: this.picture.sequence });
   }
-  private recordAutoRelease(reason: string): ScreenAutoRelease {
+  private recordAutoRelease(reason: string, fallback = "screen_decode_failed"): ScreenAutoRelease {
+    const normalized = normalizeScreenReason(reason, fallback);
     const at = Date.now();
     const record: ScreenAutoRelease = {
-      reason,
-      message: screenError(reason, this.targetPlatform),
+      reason: normalized,
+      message: screenError(normalized, this.targetPlatform),
       at,
       time: formatScreenLocalTime(at),
     };
@@ -239,12 +246,12 @@ export class RemoteScreenViewer {
     if (this.send({ type: "visibility", visible: this.visible }) && !this.visible) this.minimumGeneration++;
   }
   async open(network: unknown) {
-    try { await this.channel.open(network, { attach: port => this.attach(port), fail: reason => this.fail(reason) }); }
-    catch (error) { this.fail(error instanceof Error ? error.message : "screen_open_failed"); throw error; }
+    try { await this.channel.open(network, { attach: port => this.attach(port), fail: reason => this.fail(reason, "screen_open_failed") }); }
+    catch (error) { this.fail(error instanceof Error ? error.message : "screen_open_failed", "screen_open_failed"); throw error; }
   }
   private attach(port: ScreenViewerPort) {
     if (this.disposed) { port.close(); return; }
-    this.port = port; this.lastMetricsAt = performance.now(); port.start(data => { void this.message(data).catch(error => this.fail(error instanceof Error ? error.message : "screen_decode_failed")); });
+    this.port = port; this.lastMetricsAt = performance.now(); port.start(data => { void this.message(data).catch(error => this.fail(error instanceof Error ? error.message : "screen_protocol_invalid", "screen_protocol_invalid")); });
     if (!this.visible) this.sendVisibility();
   }
   private checkQuality(value: {width:number;height:number;codec:string}) {
@@ -390,6 +397,13 @@ export class RemoteScreenViewer {
   private recoverDecoder(errorEpoch: number) {
     if (this.disposed || !this.visible || this.rtcActive || errorEpoch !== this.streamEpoch || this.recoveringKeyframe) return;
     if (++this.decodeErrors > MAX_DECODE_RECOVERY_ATTEMPTS) { this.fail("screen_decode_failed"); return; }
+    // A keyframe reset retires the current stream generation on the Host and
+    // releases any active control lease silently (`screen_stream_changed`).
+    // Pause control explicitly first so the automatic release is recorded and
+    // `controlRequested` is cleared cleanly.
+    if (this.state.controlling || this.lease || (this.controlRequested && !this.controlWait)) {
+      this.pauseControl("screen_decode_failed");
+    }
     this.recoveringKeyframe = true;
     this.closeDecoder();
     this.frames.clear();
@@ -441,7 +455,7 @@ export class RemoteScreenViewer {
       if (typeof (value as { visible: unknown }).visible !== "boolean") throw new Error("screen_protocol_invalid");
       this.nativeVisible = (value as { visible: boolean }).visible; this.applyVisibility(); return;
     }
-    if ((value as { type: string }).type === "closed") { this.fail(String((value as { reason: string }).reason)); return; }
+    if ((value as { type: string }).type === "closed") { this.fail(String((value as { reason?: unknown }).reason ?? ""), "screen_channel_closed"); return; }
     // The App refused this document's control request (its window had no focus) and
     // released instead; no lease will come, so return to "Start control".
     if ((value as { type: string }).type === "control-refused") {
@@ -495,9 +509,10 @@ export class RemoteScreenViewer {
               this.startRtc();
             }
           });
-        } catch (error) { this.fail(error instanceof Error ? error.message : "screen_decode_failed"); } finally { frame.close(); }
+        } catch (error) { this.fail(error instanceof Error ? error.message : "screen_decode_failed", "screen_decode_failed"); } finally { frame.close(); }
       } });
-      decoder.configure(config); this.decoder = decoder; return;
+      try { decoder.configure(config); } catch { throw new Error("screen_decode_failed"); }
+      this.decoder = decoder; return;
     }
     const event = screenViewerEventSchema.parse(value);
     if (event.type === "cursor") {
@@ -536,14 +551,18 @@ export class RemoteScreenViewer {
       if (remaining > 0 && rtc && this.controlWait) this.settleControlWait();
     } else if (event.type === "state") {
       if (event.session.generation !== this.join.session.generation || event.session.id !== this.join.session.id) throw new Error("screen_session_changed");
+      const monoNow = performance.now();
+      let reanchoredDelta = 0;
+      let oldEstAtReanchor = 0;
       if (event.serverTime !== this.lastServerTime) {
-        const monoNow = performance.now();
-        // Re-anchor on a Host backward wall-clock jump (e.g. NTP step-back) so fresh
-        // frame-ready deadlines aren't judged stale against a pre-step estimate. Forward
-        // jumps already clamp cleanly to SCREEN_FRAME_FRESH_MS.
-        if (event.serverTime < this.estServerNow(monoNow) - 500) {
+        oldEstAtReanchor = this.estServerNow(monoNow);
+        const delta = event.serverTime - oldEstAtReanchor;
+        // Re-anchor symmetrically on Host wall-clock jumps (forward or backward)
+        // so frame freshness, renewal lead checks, and RTC latency remain accurate.
+        if (Math.abs(delta) > 500) {
           this.serverClockEpochMs = event.serverTime;
           this.serverClockMonoMs = monoNow;
+          reanchoredDelta = delta;
         }
         this.lastServerTime = event.serverTime;
       }
@@ -552,7 +571,26 @@ export class RemoteScreenViewer {
       if (this.rtcActive && event.streamGeneration && event.streamGeneration > this.minimumGeneration) {
         this.minimumGeneration = event.streamGeneration; this.rtcStartedAt = performance.now(); this.picture = undefined; this.clearMove(); ++this.streamEpoch;
       }
-      if (!event.session.controlAllowed || event.session.reason && !event.lease && !event.controlPending) this.controlRequested = false;
+      let pictureFreshUpdate: boolean | undefined;
+      if (reanchoredDelta !== 0 && this.picture) {
+        // Recompute localExpiresAt when the existing picture was stamped on the
+        // post-jump Host clock (e.g. frame-ready arrived before state). Keep a
+        // pre-jump picture's monotonic deadline intact so a forward jump does
+        // not falsely expire a still-fresh pre-jump frame.
+        const ageSincePic = monoNow - this.picture.at;
+        const rawOld = this.picture.expiresAt - (oldEstAtReanchor - ageSincePic);
+        const rawNew = this.picture.expiresAt - (event.serverTime - ageSincePic);
+        const matchesNewClock = reanchoredDelta < 0
+          ? rawNew <= SCREEN_FRAME_FRESH_MS + 250
+          : rawOld > SCREEN_FRAME_FRESH_MS + 250;
+        if (matchesNewClock) {
+          const recomputed = Math.max(monoNow, Math.min(this.picture.at + SCREEN_FRAME_FRESH_MS, monoNow + (this.picture.expiresAt - this.estServerNow(monoNow))));
+          this.picture = { ...this.picture, localExpiresAt: recomputed };
+          pictureFreshUpdate = recomputed > monoNow;
+          if (!pictureFreshUpdate) { this.clearMove(); this.clearWheel(); }
+        }
+      }
+      if (!event.session.controlAllowed || !event.lease && !event.controlPending && (event.session.reason || this.state.controlling || !!this.lease)) this.controlRequested = false;
       // A held request has asked the Host for nothing, so an old `reason` says nothing about it; only a withdrawn grant ends it.
       if (!event.session.controlAllowed) this.clearControlWait();
       const permitted = this.controlRequested && this.visible && (event.streamGeneration ?? 0) >= this.controlGeneration;
@@ -574,8 +612,9 @@ export class RemoteScreenViewer {
         : undefined;
       const lastAutoRelease = autoStopReason ? this.recordAutoRelease(autoStopReason) : undefined;
       this.update({ state: event.session.state === "controlling" && !controlling ? "viewing" : event.session.state, reason, ...(lastAutoRelease ? { lastAutoRelease } : {}), controlAllowed: event.session.controlAllowed, controlling, inputTransport: controlling ? this.leaseInputTransport : undefined,
-        pending, ...(!this.picture ? { fresh: false } : {}) });
+        pending, ...(!this.picture ? { fresh: false } : pictureFreshUpdate !== undefined ? { fresh: pictureFreshUpdate } : {}) });
       if (event.session.state === "closed") { this.update({ fresh: false, controlling: false, pending: false }); this.dispose(); }
+      else if (reanchoredDelta !== 0 && this.pictureFresh(monoNow)) this.maybeRenew(monoNow);
     }
   }
   control() {
@@ -844,13 +883,14 @@ export class RemoteScreenViewer {
     const decoder = this.decoder; this.decoder = undefined;
     if (decoder && decoder.state !== "closed") { try { decoder.close(); } catch { /* The decoder may have failed before cleanup. */ } }
   }
-  private fail(reason: string) {
+  private fail(reason: string, fallback = "screen_decode_failed") {
     if (this.disposed) return;
+    const normalized = normalizeScreenReason(reason, fallback);
     const wasControlling = this.state.controlling || !!this.lease || (this.controlRequested && !this.controlWait);
-    const lastAutoRelease = wasControlling && reason && reason !== "screen_disconnected" && reason !== "screen_stopped"
-      ? this.recordAutoRelease(reason)
+    const lastAutoRelease = wasControlling && normalized !== "screen_disconnected" && normalized !== "screen_stopped"
+      ? this.recordAutoRelease(normalized, fallback)
       : undefined;
-    this.update({ state: "closed", reason, ...(lastAutoRelease ? { lastAutoRelease } : {}), controlling: false, pending: false, fresh: false, rtcVideoActive: false });
+    this.update({ state: "closed", reason: normalized, ...(lastAutoRelease ? { lastAutoRelease } : {}), controlling: false, pending: false, fresh: false, rtcVideoActive: false });
     this.dispose();
   }
   dispose() {

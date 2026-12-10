@@ -265,11 +265,15 @@ export function createCaptureCore(env) {
       scheduleKeepalive(session, CAPTURE_KEEPALIVE_MS, true);
       return;
     }
-    const timestamp = Math.max((session.lastFrameTimestamp ?? 0) + 1000, Math.round(perfNow * 1000));
-    session.lastFrameTimestamp = timestamp;
+    const baseTs = session.lastRealTimestamp ?? session.lastFrameTimestamp ?? 0;
+    const elapsedUs = session.lastRealPerf !== undefined
+      ? Math.round(Math.max(0, perfNow - session.lastRealPerf) * 1000)
+      : Math.round(CAPTURE_KEEPALIVE_MS * 1000);
+    const timestamp = Math.max((session.lastFrameTimestamp ?? -1000) + 1000, baseTs + elapsedUs);
     const captureMs = now();
     let frame;
     try { frame = new VideoFrame(session.keepaliveCanvas, { timestamp }); } catch { return; }
+    session.lastFrameTimestamp = timestamp;
     session.lastFeedPerf = perfNow;
     feedCapturedFrame(session, frame, captureMs, perfNow);
     scheduleKeepalive(session, CAPTURE_KEEPALIVE_MS, true);
@@ -290,7 +294,7 @@ export function createCaptureCore(env) {
       flight: Math.round(bounded(flight, CAPTURE_CREDITS, SCREEN_FLIGHT_MAX, CAPTURE_CREDITS)), rtt: Infinity, deliveryMs: undefined, cadence: undefined, paced: 0, creditAt: undefined, owed: false,
       // Session-wide, across generations: bytes sent count against the Hub budget whatever their chain.
       bucket: PACE_BURST_BYTES, bucketAt: perf(), lastKeyBytes: 0, lastDeltaBytes: 0, starved: 0, outbox: [], outputTimer: undefined,
-      lastFeedPerf: -Infinity, lastFrameTimestamp: 0, lastFrame: undefined, keepaliveCanvas: undefined, keepaliveContext: undefined, keepaliveDirty: false, keepaliveTimer: undefined, keepaliveToken: 0 };
+      lastFeedPerf: -Infinity, lastFrameTimestamp: undefined, lastRealTimestamp: undefined, lastRealPerf: undefined, lastFrame: undefined, keepaliveCanvas: undefined, keepaliveContext: undefined, keepaliveDirty: false, keepaliveTimer: undefined, keepaliveToken: 0 };
     sessions.set(sessionId, session);
     const epoch = session.epoch;
     // The capture itself is constrained to the encoded size and rate: a lower
@@ -502,15 +506,33 @@ export function createCaptureCore(env) {
       if (result.done) { if (sessions.get(session.sessionId) === session) fail(session, 'screen_capture_failed', new Error('capture_done')); return; }
       const frame = result.value, captureMs = now(), capturePerf = perf();
       if (sessions.get(session.sessionId) !== session || session.paused || !session.encoder && !session.rtc && !session.rtcProbe) { frame.close(); if (sessions.get(session.sessionId) !== session) return; continue; }
+      const prevFeedPerf = session.lastFeedPerf;
+      const rawTs = Number.isFinite(frame.timestamp) ? frame.timestamp : undefined;
+      let inputFrame = frame;
+      let effectiveTs = rawTs;
+      if (effectiveTs === undefined || (session.lastFrameTimestamp !== undefined && effectiveTs <= session.lastFrameTimestamp)) {
+        const baseTs = session.lastFrameTimestamp ?? 0;
+        const elapsedUs = Number.isFinite(prevFeedPerf) ? Math.round(Math.max(0, capturePerf - prevFeedPerf) * 1000) : 0;
+        effectiveTs = Math.max(baseTs + 1000, baseTs + elapsedUs);
+        try {
+          const wrapped = new VideoFrame(frame, { timestamp: effectiveTs });
+          frame.close();
+          inputFrame = wrapped;
+        } catch {
+          effectiveTs = rawTs ?? effectiveTs;
+        }
+      }
       session.lastFeedPerf = capturePerf;
-      session.lastFrameTimestamp = Math.max(session.lastFrameTimestamp ?? 0, Number.isFinite(frame.timestamp) ? frame.timestamp : 0);
+      session.lastFrameTimestamp = effectiveTs;
+      session.lastRealTimestamp = effectiveTs;
+      session.lastRealPerf = capturePerf;
       if (trackLive(track)) {
         session.lastFrame?.close?.();
-        session.lastFrame = cloneFrame(frame, frame.timestamp);
+        session.lastFrame = cloneFrame(inputFrame, effectiveTs);
         session.keepaliveDirty = !!session.lastFrame;
         scheduleKeepalive(session);
       }
-      feedCapturedFrame(session, frame, captureMs, capturePerf);
+      feedCapturedFrame(session, inputFrame, captureMs, capturePerf);
     }
   }
 

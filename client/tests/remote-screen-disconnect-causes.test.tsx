@@ -298,3 +298,164 @@ it("renders ScreenLastAutoStopNotice on RemoteScreenPanel with time, accurate lo
   const jaMarkup = renderToStaticMarkup(<ScreenLastAutoStopNotice record={record} target="macos" />);
   expect(jaMarkup).toContain("前回の自動停止（14:05:09）：対象コンピュータでマウスまたはキーボードが操作されたため、リモート操作を停止しました。");
 });
+
+it("re-anchors Viewer server-clock estimate symmetrically on forward Host jumps and recomputes picture expiry when frame-ready precedes state", async () => {
+  // 1. Forward Host jump (+8 s): re-anchors estServerNow so pre-jump picture stays fresh,
+  //    subsequent aged frames are not inflated to 2000 ms, and challengeSoon renewals still trigger.
+  const f1 = await createControllingViewer();
+  await vi.advanceTimersByTimeAsync(500);
+  const forwardHostWall = Date.now() + 8000;
+  f1.posted.length = 0;
+  // Host notifies viewer of the forward jump with projected lease/challenge deadlines.
+  f1.deliver({
+    type: "state",
+    session: { ...f1.join.session, state: "controlling" },
+    serverTime: forwardHostWall,
+    streamGeneration: 2,
+    lease: { id: "l".repeat(43), expiresAt: forwardHostWall + 5500, challenge: "f".repeat(43), challengeExpiresAt: forwardHostWall + 1100 },
+  });
+  // Existing pre-jump frame remains fresh (not falsely expired by the forward jump) and challengeSoon triggers renewal immediately.
+  expect(f1.viewer.state.fresh).toBe(true);
+  expect(f1.viewer.state.controlling).toBe(true);
+  expect(f1.posted.some(m => m.type === "renew" && m.challenge === "f".repeat(43))).toBe(true);
+  // A post-jump frame that already spent 1500 ms in transit must expire after ~500 ms (NOT inflated to 2000 ms).
+  f1.sendFrame(3, 2, forwardHostWall - 1500);
+  expect(f1.viewer.state.fresh).toBe(true);
+  await vi.advanceTimersByTimeAsync(750);
+  expect(f1.viewer.state.fresh).toBe(false);
+
+  // 2. Backward Host jump (-12 s) where post-jump frame-ready arrives BEFORE state:
+  //    re-anchoring recomputes picture.localExpiresAt and restores fresh=true so static screen does not drop 400 ms later.
+  const f2 = await createControllingViewer();
+  await vi.advanceTimersByTimeAsync(500);
+  const backwardHostWall = Date.now() - 12_000;
+  f2.sendFrame(3, 2, backwardHostWall - 25);
+  expect(f2.viewer.state.fresh).toBe(false);
+  f2.grantLease(backwardHostWall, "b".repeat(43));
+  expect(f2.viewer.state.fresh).toBe(true);
+  expect(f2.viewer.state.controlling).toBe(true);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(f2.viewer.state.controlling).toBe(true);
+  expect(f2.viewer.state.lastAutoRelease).toBeUndefined();
+});
+
+it("sanitizes non-code exception messages in fail() and omits code pill in ScreenLastAutoStopNotice for non-code strings", async () => {
+  // 1. Raw exception string via transport fail() normalizes to bounded code.
+  const f1 = await createControllingViewer();
+  f1.failTransport("DOMException: Failed to execute 'decode' on 'VideoDecoder': corrupted chunk\nstack...");
+  expect(f1.viewer.state.state).toBe("closed");
+  expect(f1.viewer.state.reason).toBe("screen_open_failed");
+  expect(f1.viewer.state.lastAutoRelease?.reason).toBe("screen_open_failed");
+
+  // 2. Malformed protocol event throwing ZodError normalizes to screen_protocol_invalid.
+  const f2 = await createControllingViewer();
+  f2.deliver({ type: "state", session: "not-an-object" });
+  await Promise.resolve();
+  expect(f2.viewer.state.state).toBe("closed");
+  expect(f2.viewer.state.reason).toBe("screen_protocol_invalid");
+  expect(f2.viewer.state.lastAutoRelease?.reason).toBe("screen_protocol_invalid");
+
+  // 3. ScreenLastAutoStopNotice omits data-screen-auto-stop and <code> pill for non-code strings.
+  const unsafeRecord = {
+    reason: "ZodError: [{\"code\":\"invalid_type\",\"message\":\"Expected object\"}]",
+    message: "屏幕连接已结束，请检查主机状态后重试。",
+    at: Date.now(),
+    time: "14:05:09",
+  };
+  const markup = renderToStaticMarkup(<ScreenLastAutoStopNotice record={unsafeRecord} target="macos" />);
+  expect(markup).not.toContain("ZodError");
+  expect(markup).not.toContain("screen-last-auto-stop-code");
+  expect(markup).not.toContain("data-screen-auto-stop");
+  expect(markup).toContain("屏幕连接已结束，请检查主机状态后重试。");
+});
+
+it("records screen_decode_failed and clears controlRequested on TCP decoder recovery during active control, and clears controlRequested when a lease ends without reason", async () => {
+  const startWall = Date.now();
+  const join: ScreenJoin = { ...makeJoin(startWall), rtc: true };
+  const stamp = { sessionId: join.session.id, generation: join.session.generation };
+  const canvas = { width: 1280, height: 720, focus: vi.fn(), getContext: () => ({ drawImage: vi.fn() }), getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }) };
+  vi.stubGlobal("document", { hasFocus: () => true, activeElement: canvas, visibilityState: "visible", documentElement: { lang: "zh-CN" } });
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { cb(0); return 1; });
+  vi.stubGlobal("EncodedVideoChunk", class { timestamp: number; constructor(v: { timestamp: number }) { this.timestamp = v.timestamp; } });
+  const decoders: Array<{ error: (e: Error) => void; output: (f: unknown) => void }> = [];
+  vi.stubGlobal("VideoDecoder", class {
+    state = "unconfigured";
+    constructor(private callbacks: { error: (e: Error) => void; output: (f: unknown) => void }) { decoders.push(callbacks); }
+    configure() { this.state = "configured"; }
+    close() { this.state = "closed"; }
+    decode(chunk: { timestamp: number }) { this.callbacks.output({ timestamp: chunk.timestamp, close() {} }); }
+  });
+  vi.stubGlobal("RTCPeerConnection", class { close() {} });
+  vi.stubGlobal("RTCRtpReceiver", { getCapabilities: () => ({ codecs: [{ mimeType: "video/VP8" }] }) });
+  let deliver!: (data: unknown) => void;
+  const posted: Record<string, unknown>[] = [];
+  const port: ScreenViewerPort = { start: fn => { deliver = fn; }, postMessage: msg => { posted.push(msg); }, close() {} };
+  const transport: ScreenViewerTransport = () => ({ async open(_n, events) { events.attach(port); }, close() {} });
+  const rtcRequests: unknown[] = [];
+  const viewer = new RemoteScreenViewer(join, canvas as unknown as HTMLCanvasElement, () => {}, {
+    transport,
+    inputActive: () => true,
+    targetPlatform: "macos",
+    rtcSignaling: {
+      request: async req => { rtcRequests.push(req); return new Promise(() => {}); },
+      signOffer: async () => "A".repeat(86) + "==",
+      verifyAnswer: () => true,
+    },
+  });
+  cleanups.push(() => viewer.dispose());
+  await viewer.open({});
+  const sendStream = (streamGeneration: number) => deliver({ type: "stream", streamGeneration, geometryRevision: 1, codec: "vp8", codecString: "vp8", width: 1280, height: 720, contentRect: { x: 0, y: 0, width: 1280, height: 720 } });
+  const sendFrame = (sequence: number, streamGeneration: number, captureMs = Date.now()) => {
+    deliver(writeScreenFrame({ key: true, codec: "vp8", sequence, geometryRevision: 1, streamGeneration, captureMs, width: 1280, height: 720 }, new Uint8Array([1, 2, 3])).buffer);
+    deliver({ type: "frame-ready", ...stamp, streamGeneration, frameSequence: sequence, expiresAt: captureMs + 2000 });
+  };
+  deliver({ type: "state", session: join.session, serverTime: startWall });
+  sendStream(1);
+  sendFrame(1, 1, startWall);
+  // Enter TCP control after UDP upgrade wait expires while keeping gen-1 picture fresh.
+  viewer.control();
+  await vi.advanceTimersByTimeAsync(1000);
+  sendFrame(2, 1, Date.now());
+  await vi.advanceTimersByTimeAsync(1100);
+  sendStream(2);
+  sendFrame(3, 2, Date.now());
+  deliver({ type: "state", session: { ...join.session, state: "controlling" }, serverTime: Date.now(), streamGeneration: 2, lease: { id: "l".repeat(43), expiresAt: Date.now() + 6000, challenge: "h".repeat(43), challengeExpiresAt: Date.now() + 3000 } });
+  expect(viewer.state.controlling).toBe(true);
+  const rtcCountBefore = rtcRequests.length;
+  posted.length = 0;
+
+  // Trigger a transient VideoDecoder error during active TCP control.
+  decoders.at(-1)!.error(new Error("transient_decode_error"));
+  expect(viewer.state.controlling).toBe(false);
+  expect(viewer.state.lastAutoRelease).toMatchObject({ reason: "screen_decode_failed" });
+  expect(posted.some(m => m.type === "release")).toBe(true);
+  expect(posted.some(m => m.type === "keyframe")).toBe(true);
+
+  // Host resets stream (reason: undefined, lease: undefined) and delivers generation 3.
+  deliver({ type: "state", session: { ...join.session, state: "connecting" }, serverTime: Date.now(), streamGeneration: 3 });
+  sendStream(3);
+  sendFrame(4, 3, Date.now());
+  await Promise.resolve();
+  // controlRequested was cleared, so RTC upgrade is NOT permanently blocked after recovery.
+  expect(viewer.state.rtcProgress).toBe("trying");
+  expect(rtcRequests.length).toBeGreaterThan(rtcCountBefore);
+
+  // Also verify: if Host ends a held lease with reason: undefined (e.g. screen_stream_changed),
+  // controlRequested is cleared cleanly so RTC can resume.
+  viewer.control();
+  await vi.advanceTimersByTimeAsync(1000);
+  sendFrame(5, 3, Date.now());
+  await vi.advanceTimersByTimeAsync(1100);
+  sendStream(4);
+  sendFrame(6, 4, Date.now());
+  deliver({ type: "state", session: { ...join.session, state: "controlling" }, serverTime: Date.now(), streamGeneration: 4, lease: { id: "m".repeat(43), expiresAt: Date.now() + 6000, challenge: "j".repeat(43), challengeExpiresAt: Date.now() + 3000 } });
+  expect(viewer.state.controlling).toBe(true);
+  const rtcCountBeforeSilentEnd = rtcRequests.length;
+  deliver({ type: "state", session: { ...join.session, state: "connecting" }, serverTime: Date.now(), streamGeneration: 5 });
+  sendStream(5);
+  sendFrame(7, 5, Date.now());
+  await Promise.resolve();
+  expect(viewer.state.controlling).toBe(false);
+  expect(viewer.state.rtcProgress).toBe("trying");
+  expect(rtcRequests.length).toBeGreaterThan(rtcCountBeforeSilentEnd);
+});

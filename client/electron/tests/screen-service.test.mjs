@@ -620,3 +620,16 @@ test('static screen keepalive heartbeats keep ScreenService lease alive over >10
   assert.ok(f.service.input.lease, 'control lease stays alive across >10s static screen with keepalive frames');
   assert.equal(f.control.sent.some(m => m.type === 'lease-denied'), false);
 });
+
+test('powerMonitor suspend and resume immediately release control and notify Host to stop active sessions', async t => {
+  for (const eventName of ['suspend', 'resume']) {
+    const f = await leased(t, () => ({ alive: true, failed: false, foreign: 0, interrupted: 0 }));
+    await settled(f.control);
+    assert.ok(f.service.input.lease);
+    f.service.electron.powerMonitor.emit(eventName);
+    assert.equal(f.service.input.lease, undefined, `${eventName} releases active control lease`);
+    assert.equal(f.service.status().sessions.length, 0, `${eventName} tears down active sessions`);
+    assert.ok(f.control.sent.some(m => m.type === 'stop' && m.sessionId === f.session.id && m.reason === 'screen_service_stopped'), `${eventName} notifies Host to stop session`);
+    assert.ok(f.logs.includes(`screen_lease_released:screen_lease_invalid:source=${eventName}`));
+  }
+});

@@ -600,11 +600,15 @@ it("survives forward and backward NTP wall-clock jumps without dropping control 
   screen.serviceLeaseReady(epoch, j.session.id, lease.leaseId);
   expect(out.messages.at(-1)).toMatchObject({ type: "state", session: { state: "controlling" } });
 
-  // Forward NTP jump (+8 s wall, +250 ms mono): target stays registered, lease stays active, clock adjustment logged.
+  // Forward NTP jump (+8 s wall, +250 ms mono): target stays registered, lease stays active, clock adjustment logged,
+  // and viewer is notified with updated serverTime + projected lease/challenge deadlines.
   wallClock += 8000; monoClock += 250;
   screen.tick();
   expect(sink.closed).toEqual([]);
-  expect(out.messages.at(-1).session.state).toBe("controlling");
+  const forwardState = out.messages.findLast(v => v.type === "state");
+  expect(forwardState).toMatchObject({ type: "state", serverTime: wallClock, session: { state: "controlling" } });
+  expect(forwardState.lease.expiresAt).toBe(wallClock + 5750);
+  expect(forwardState.lease.challengeExpiresAt).toBe(wallClock + 2750);
   expect(logs.some(line => line.startsWith("screen_clock_adjusted"))).toBe(true);
   sendLiveFrame(3, 2, false);
   const challenge = out.messages.findLast(v => v.type === "state" && v.lease).lease.challenge;
@@ -612,10 +616,13 @@ it("survives forward and backward NTP wall-clock jumps without dropping control 
   expect(out.messages.at(-1).session.state).toBe("controlling");
 
   // Backward NTP jump (-12 s wall, +250 ms mono): Host notifies viewer of the adjusted
-  // serverTime, accepts the next frame, and keeps the lease active across renewal.
+  // serverTime and projected lease deadlines, accepts the next frame, and keeps the lease active across renewal.
   wallClock -= 12_000; monoClock += 250;
   screen.tick();
-  expect(out.messages.findLast(v => v.type === "state")).toMatchObject({ type: "state", serverTime: wallClock, session: { state: "controlling" } });
+  const backwardState = out.messages.findLast(v => v.type === "state");
+  expect(backwardState).toMatchObject({ type: "state", serverTime: wallClock, session: { state: "controlling" } });
+  expect(backwardState.lease.expiresAt).toBe(wallClock + 5500);
+  expect(backwardState.lease.challengeExpiresAt).toBe(wallClock + 2750);
   sendLiveFrame(4, 2, false);
   expect(out.closed).toEqual([]);
   expect(out.messages.at(-1)).toMatchObject({ type: "frame-ready", frameSequence: 4 });
@@ -631,4 +638,92 @@ it("survives forward and backward NTP wall-clock jumps without dropping control 
   const auditRow = await hub.store.db.get<{ kind: string; detail_json: string }>("SELECT kind, detail_json FROM audit_log WHERE kind='screen.control.released' ORDER BY id DESC LIMIT 1");
   expect(auditRow?.kind).toBe("screen.control.released");
   expect(JSON.parse(auditRow!.detail_json)).toMatchObject({ sessionId: j.session.id, reason: "screen_takeover_unavailable", transport: "tcp" });
+});
+
+it("accepts real frames with non-zero capture latency across large and moderate backward wall-clock steps regardless of tick/frame order", async () => {
+  let wallClock = clock, monoClock = clock;
+  screen = new HubRemoteScreen(hub.store, hub.auth, () => wallClock, () => monoClock);
+  await configure();
+  const { epoch, sink } = service();
+  const { join: j, control: out } = await join();
+  const sendDelayedFrame = (seq: number, gen = 1, keyFrame = true, latencyMs = 25) => {
+    const captureMs = wallClock - latencyMs;
+    if (keyFrame) screen.stream(epoch, j.session.id, j.session.generation, stream(gen));
+    expect(screen.frame(epoch, j.session.id, j.session.generation, { key: keyFrame, codec: "vp8", sequence: seq, geometryRevision: 1, streamGeneration: gen, captureMs, width: 1920, height: 1080 }, new Uint8Array([1]))).toBe(true);
+    screen.viewerCommand(j.session.id, { type: "ack", sessionId: j.session.id, generation: j.session.generation, frameSequence: seq });
+    screen.serviceFrameConfirmed(epoch, j.session.id, seq, captureMs, gen);
+  };
+  sendDelayedFrame(1, 1, true, 25);
+  screen.viewerCommand(j.session.id, { type: "control", sessionId: j.session.id, generation: j.session.generation, frameSequence: 1 });
+  sendDelayedFrame(2, 2, true, 25);
+  const lease = sink.messages.findLast(v => v.type === "lease");
+  screen.serviceLeaseReady(epoch, j.session.id, lease.leaseId);
+
+  // 1. Large backward step (-4 s) with tick() before frame() and 25 ms capture latency.
+  wallClock -= 4000; monoClock += 250;
+  screen.tick();
+  sendDelayedFrame(3, 2, false, 25);
+  expect(out.closed).toEqual([]);
+  expect(out.messages.at(-1)).toMatchObject({ type: "frame-ready", frameSequence: 3 });
+
+  // 2. Large backward step (-5 s) where frame() arrives BEFORE tick() with 25 ms capture latency:
+  //    frame() must notify viewer of the updated serverTime BEFORE frame-ready is emitted.
+  const countBefore = out.messages.length;
+  wallClock -= 5000; monoClock += 100;
+  sendDelayedFrame(4, 2, false, 25);
+  expect(out.closed).toEqual([]);
+  const emitted = out.messages.slice(countBefore);
+  const stateIdx = emitted.findIndex(m => m.type === "state" && m.serverTime === wallClock);
+  const readyIdx = emitted.findIndex(m => m.type === "frame-ready" && m.frameSequence === 4);
+  expect(stateIdx).toBeGreaterThanOrEqual(0);
+  expect(readyIdx).toBeGreaterThan(stateIdx);
+  screen.tick();
+  expect(out.closed).toEqual([]);
+
+  // 3. Moderate backward step (-500 ms, below 1000 ms wallJump) with tick() BEFORE frame() and 25 ms latency.
+  wallClock -= 500; monoClock += 250;
+  screen.tick();
+  sendDelayedFrame(5, 2, false, 25);
+  expect(out.closed).toEqual([]);
+  expect(out.messages.at(-1)).toMatchObject({ type: "frame-ready", frameSequence: 5 });
+
+  // 4. Moderate backward step (-500 ms) with frame() BEFORE tick() and 25 ms latency.
+  wallClock -= 500; monoClock += 100;
+  sendDelayedFrame(6, 2, false, 25);
+  expect(out.closed).toEqual([]);
+  expect(out.messages.at(-1)).toMatchObject({ type: "frame-ready", frameSequence: 6 });
+});
+
+it("revokes the service and closes sessions after OS sleep when wall/boot clocks advance while monotonic performance.now() pauses", async () => {
+  // Case A: Sleep-inclusive boot clock (macOS kern.boottime / Linux CLOCK_BOOTTIME) detects 15 s sleep
+  // while performance.now() pauses (~250 ms), and ignores a +45 s NTP step where boot clock does not jump.
+  let wallClock = clock, monoClock = 10_000, bootClock = 500_000;
+  screen = new HubRemoteScreen(hub.store, hub.auth, () => wallClock, () => monoClock, undefined, () => {}, () => bootClock);
+  await configure();
+  const s1 = service();
+  const v1 = await join();
+  liveFrame(s1.epoch, v1.join, 1, 1);
+
+  wallClock += 45_000; monoClock += 250; bootClock += 250;
+  screen.tick();
+  expect(s1.sink.closed).toEqual([]);
+  expect(v1.control.closed).toEqual([]);
+
+  wallClock += 15_000; monoClock += 250; bootClock += 15_000;
+  screen.tick();
+  expect(s1.sink.closed).toEqual(["screen_clock_or_sleep_changed"]);
+  expect(v1.control.closed).toEqual(["screen_clock_or_sleep_changed"]);
+
+  // Case B: Fallback without a boot clock revokes on extreme forward wall gap (> 30 s) while mono pauses.
+  wallClock = clock; monoClock = 10_000;
+  screen = new HubRemoteScreen(hub.store, hub.auth, () => wallClock, () => monoClock);
+  const s2 = service();
+  const v2 = await join();
+  expect(screen.stream(s2.epoch, v2.join.session.id, v2.join.session.generation, stream(1))).toBe(true);
+  expect(screen.frame(s2.epoch, v2.join.session.id, v2.join.session.generation, { key: true, codec: "vp8", sequence: 1, geometryRevision: 1, streamGeneration: 1, captureMs: wallClock, width: 1920, height: 1080 }, new Uint8Array([1]))).toBe(true);
+
+  wallClock += 35_000; monoClock += 250;
+  screen.tick();
+  expect(s2.sink.closed).toEqual(["screen_clock_or_sleep_changed"]);
+  expect(v2.control.closed).toEqual(["screen_clock_or_sleep_changed"]);
 });

@@ -89,7 +89,13 @@ export class ScreenService {
       this.#watch(powerMonitor, 'unlock-screen', () => { this.#lockedEvent = false; this.#readyCache = undefined; });
       this.#watch(powerMonitor, 'user-did-resign-active', () => { this.#lockedEvent = true; this.#readyCache = undefined; this.#invalidate('screen_locked', false, 'resign_active'); });
       this.#watch(powerMonitor, 'user-did-become-active', () => { this.#lockedEvent = false; this.#readyCache = undefined; });
-      this.#watch(powerMonitor, 'suspend', () => { this.#readyCache = undefined; this.#invalidate('screen_lease_invalid', true, 'suspend'); });
+      const onPowerSleep = source => {
+        this.#readyCache = undefined;
+        this.#invalidate('screen_lease_invalid', true, source);
+        for (const id of [...this.#sessions.keys()]) this.#end(id, 'screen_service_stopped', true);
+      };
+      this.#watch(powerMonitor, 'suspend', () => onPowerSleep('suspend'));
+      this.#watch(powerMonitor, 'resume', () => onPowerSleep('resume'));
       for (const name of ['display-added', 'display-removed', 'display-metrics-changed']) this.#watch(screen, name, () => this.#geometryChanged());
       this.#clock = { wall: this.wall(), mono: this.monotonic() };
     } catch (error) {

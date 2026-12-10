@@ -14,7 +14,7 @@ import type { ScreenViewerPort, ScreenViewerTransport } from "../client/src/scre
 /** The longest a Start request may wait for the UDP attempt, counted from the attempt's start. */
 const BUDGET_MS = 2000;
 
-beforeEach(() => { vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "performance"] }); });
+beforeEach(() => { vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval", "setTimeout", "clearTimeout", "performance"] }); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 const display = { id: "display", nativeId: "1", name: "Display", revision: 1, x: 0, y: 0, width: 1280, height: 720, scale: 1, rotation: 0 as const };
