@@ -6,6 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
+import { hashSecret } from "../../src/hub/auth.js";
 import { openSettings, closeSettings } from "./fixtures/settings.js";
 
 test("accepted live settings replace an older pending read without reopening the panel", async ({ page, context }) => {
@@ -300,6 +301,49 @@ test("a first macOS permission prompt leaves Settings usable and can be retried 
     await expect(toggle).toHaveAttribute("aria-checked", "true");
     expect(writes).toEqual([{ enabled: true, quietStart: "21:00" }]);
     expect(await permission.evaluate(f => f.requests())).toBe(1);
+  } finally {
+    await page.close(); await other.close(); await hub.close(); await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("per-Bot notification filter persists to Hub and syncs live to another window of the same device", async ({ page, context }) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "notification-bots-live-"));
+  const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist") });
+  const other = await context.newPage();
+  try {
+    await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,engine,model,online) VALUES('alpha','Alpha',?,'claude','claude-sonnet-4-6',1)", [hashSecret("secret-alpha")]);
+    await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,engine,model,online) VALUES('beta','Beta',?,'codex','gpt-5.4',1)", [hashSecret("secret-beta")]);
+    await page.goto(hub.url);
+    await preparePairing(page, hub);
+    await page.getByRole("button", { name: "配对此设备", exact: true }).click();
+    await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
+    await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" });
+    await waitForClientOnline(page);
+    await other.goto(hub.url);
+    await waitForClientOnline(other);
+
+    await openSettings(page, "notifications");
+    await openSettings(other, "notifications");
+    const alphaSwitch = page.getByRole("switch", { name: "Alpha", exact: true });
+    const otherAlphaSwitch = other.getByRole("switch", { name: "Alpha", exact: true });
+    const betaSwitch = page.getByRole("switch", { name: "Beta", exact: true });
+    await expect(alphaSwitch).toHaveAttribute("aria-checked", "true");
+    await expect(betaSwitch).toHaveAttribute("aria-checked", "true");
+    await expect(page.locator(".notification-bots-summary")).toHaveText("全部 Bot（2 个）");
+
+    await alphaSwitch.click();
+    await expect(alphaSwitch).toHaveAttribute("aria-checked", "false");
+    await expect(page.locator(".notification-bots-summary")).toHaveText("已选 1 / 2 个 Bot");
+    await expect(otherAlphaSwitch).toHaveAttribute("aria-checked", "false");
+    await expect(other.locator(".notification-bots-summary")).toHaveText("已选 1 / 2 个 Bot");
+
+    const rows = await hub.store.db.all<{ bot_id: string }>("SELECT bot_id FROM device_muted_bots ORDER BY bot_id");
+    expect(rows).toEqual([{ bot_id: "alpha" }]);
+
+    await closeSettings(page);
+    await openSettings(page, "notifications");
+    await expect(page.getByRole("switch", { name: "Alpha", exact: true })).toHaveAttribute("aria-checked", "false");
+    await expect(page.getByRole("switch", { name: "Beta", exact: true })).toHaveAttribute("aria-checked", "true");
   } finally {
     await page.close(); await other.close(); await hub.close(); await rm(root, { recursive: true, force: true });
   }

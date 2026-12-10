@@ -579,6 +579,7 @@ export class HubAuth {
       const result = await this.store.db.run("UPDATE devices SET revoked=1,push_json=NULL WHERE id=?", [deviceId]);
       if (!result.changes) throw new HubError("device_not_found", 404);
       await this.store.db.run("DELETE FROM push_bindings WHERE device_id=?", [deviceId]);
+      await this.store.db.run("DELETE FROM device_muted_bots WHERE device_id=?", [deviceId]);
       await this.store.db.run("UPDATE push_outbox SET status='cancelled' WHERE device_id=? AND status='pending'", [deviceId]);
     });
     this.notifyRevokedDevices([deviceId]);

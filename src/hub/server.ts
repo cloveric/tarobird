@@ -180,7 +180,7 @@ import { HubAttachments } from "./attachments.js";
 import { HubAuth, hashSecret, parsePublicKey, type AuthSession } from "./auth.js";
 import { assertSafeBind, isLocalNetworkAddress, isLoopback, isTailscaleAddress, NATIVE_ORIGINS, type ListenerExposure } from "./network.js";
 import { HubError, HubStore, newId } from "./store.js";
-import { NOTIFICATION_OPTION_KEYS, notificationPreferencesSchema, pushSubscriptionSchema, pushRotationSchema } from "../client-protocol/push.js";
+import { NOTIFICATION_OPTION_KEYS, notificationBotMuteSchema, notificationPreferencesSchema, pushSubscriptionSchema, pushRotationSchema } from "../client-protocol/push.js";
 import { allowedApnsTopics, assertApnsTopicAllowed, createPushSender, validatePushDestination, type PushConfig } from "./push/providers.js";
 import { PushWorker } from "./push/worker.js";
 import { effectivePreferences, parseNotificationOptions, parsePreferences } from "./push/model.js";
@@ -4912,11 +4912,28 @@ export class HubServer {
         await this.store.audit("device.renamed", session.deviceId, { deviceId: input.deviceId }); await reply(200, { ok: true }); return;
       }
       if (route === "/api/notifications" && req.method === "GET") {
-        const preferences = await serial(() => this.store.db.get<{ preferences_json: string | null; options_json: string | null }>("SELECT p.preferences_json,o.options_json FROM devices d LEFT JOIN device_preferences p ON p.device_id=d.id LEFT JOIN device_notification_options o ON o.device_id=d.id WHERE d.id=?", [session.deviceId]));
-        // `customization` tells clients this Hub stores per-topic and preview options.
-        await reply(200, { customization: true, preferences: effectivePreferences(preferences?.preferences_json, preferences?.options_json), mutedConversations: (await serial(() => this.store.db.all<{ conversation_id: string }>("SELECT conversation_id FROM conversation_members WHERE member_type='user' AND member_id=? AND muted=1", [userId]))).map((m) => m.conversation_id), providers: { apns: !!this.options.push?.apns, fcm: !!this.options.push?.fcm, webpush: !!this.options.push?.webpush, unifiedpush: !!this.options.push?.unifiedpush }, vapidPublicKey: this.options.push?.webpush?.publicKey,
+        const { preferences, mutedConversations, mutedBots } = await serial(async () => ({
+          preferences: await this.store.db.get<{ preferences_json: string | null; options_json: string | null }>("SELECT p.preferences_json,o.options_json FROM devices d LEFT JOIN device_preferences p ON p.device_id=d.id LEFT JOIN device_notification_options o ON o.device_id=d.id WHERE d.id=?", [session.deviceId]),
+          mutedConversations: (await this.store.db.all<{ conversation_id: string }>("SELECT conversation_id FROM conversation_members WHERE member_type='user' AND member_id=? AND muted=1", [userId])).map((m) => m.conversation_id),
+          mutedBots: (await this.store.db.all<{ bot_id: string }>("SELECT bot_id FROM device_muted_bots WHERE device_id=? ORDER BY bot_id", [session.deviceId])).map((b) => b.bot_id),
+        }));
+        // `customization` tells clients this Hub stores per-topic and preview options;
+        // `botFilter` tells clients this Hub stores per-device muted Bots.
+        await reply(200, { customization: true, botFilter: true, preferences: effectivePreferences(preferences?.preferences_json, preferences?.options_json), mutedConversations, mutedBots, providers: { apns: !!this.options.push?.apns, fcm: !!this.options.push?.fcm, webpush: !!this.options.push?.webpush, unifiedpush: !!this.options.push?.unifiedpush }, vapidPublicKey: this.options.push?.webpush?.publicKey,
           // Capability: clients declare their own APNs topic only to Hubs listing it.
           ...(this.options.push?.apns ? { apnsTopics: allowedApnsTopics(this.options.push) } : {}) }); return;
+      }
+      if (route === "/api/notifications/bots" && req.method === "PUT") {
+        const input = notificationBotMuteSchema.parse(await this.jsonBody(req));
+        const unique = [...new Set(input.mutedBotIds)].sort();
+        await transaction(async () => {
+          await this.store.db.run("DELETE FROM device_muted_bots WHERE device_id=?", [session.deviceId]);
+          for (const botId of unique) {
+            await this.store.db.run("INSERT OR IGNORE INTO device_muted_bots(device_id,bot_id) VALUES(?,?)", [session.deviceId, botId]);
+          }
+        });
+        for (const client of this.clients) if (client.session?.deviceId === session.deviceId) this.publishClient(client, { v: 1, type: "notifications.changed" });
+        await reply(200, { ok: true, mutedBots: unique }); return;
       }
       if (route === "/api/notifications" && req.method === "PUT") {
         const preferences = notificationPreferencesSchema.parse(await this.jsonBody(req));

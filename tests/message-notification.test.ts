@@ -34,3 +34,15 @@ it.each([
   expect(shouldNotifyBotMessage(card)).toBe(false);
   expect(desktopNotice(card, prefs)).toBeUndefined();
 });
+
+it("suppresses desktop notices for muted Bots while keeping other Bots in the same conversation active", () => {
+  const prefs = notificationPreferencesSchema.parse({ enabled: true });
+  const alphaReply: Message = { ...base, id: "alpha_reply", authorId: "alpha", blocks: [{ type: "text", text: "Alpha done" }] };
+  const alphaAction: Message = { ...base, id: "alpha_action", authorId: "alpha", blocks: [{ type: "card", elements: [{ type: "button", text: "Approve", actionId: "ok" }] }] };
+  const betaReply: Message = { ...base, id: "beta_reply", authorId: "beta", blocks: [{ type: "text", text: "Beta done" }] };
+  expect(desktopNotice(alphaReply, prefs, ["alpha"])).toBeUndefined();
+  expect(desktopNotice(alphaAction, prefs, ["alpha"])).toBeUndefined();
+  expect(desktopNotice(betaReply, prefs, ["alpha"])?.kind).toBe("answer");
+  expect(desktopNotice(alphaReply, prefs, [])?.kind).toBe("answer");
+  expect(desktopNotice(alphaReply, prefs)?.kind).toBe("answer");
+});

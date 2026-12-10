@@ -67,6 +67,7 @@ export class PushWorker {
         if (!message || message.conversationId !== row.conversation_id) return undefined;
         const current = classifyNotification(message);
         if (!current || current.kind !== parsed.data.kind || !notificationAllowed(prefs, current.topics)) return undefined;
+        if (message.authorType === "bot" && await this.store.db.get("SELECT 1 FROM device_muted_bots WHERE device_id=? AND bot_id=?", [row.device_id, message.authorId])) return undefined;
         // The wire preview has two lines. Previously queued generic notices
         // stay generic even if previews have since been enabled.
         const showPreview = notificationShowsPreview(prefs) && parsed.data.body.includes("\n");

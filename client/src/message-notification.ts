@@ -1,5 +1,5 @@
 import type { Message } from "../../src/client-protocol/index.js";
-import { notificationAllowed, notificationShowsPreview, type NotificationPreferences, type PushPayload } from "../../src/client-protocol/push.js";
+import { botNotificationAllowed, notificationAllowed, notificationShowsPreview, type NotificationPreferences, type PushPayload } from "../../src/client-protocol/push.js";
 import { classifyNotification, genericNotificationBody, notificationPreview, type NotificationLocale } from "../../src/client-protocol/notification-content.js";
 import { normalizeLocale, type SupportedLocale } from "../../src/runtime/locale.js";
 
@@ -17,9 +17,10 @@ export function shouldNotifyBotMessage(message: Message): boolean {
 }
 
 /** The local desktop notice, or undefined when this device's topic preferences
- * exclude it. Hidden previews never include the conversation, Bot, file names
- * or excerpt, so callers need not read the conversation title for them. */
-export function desktopNotice(message: Message, preferences: NotificationPreferences): { kind: PushPayload["kind"]; preview: boolean; body: (context: { title?: string; botName?: string; locale: NotificationLocale }) => string } | undefined {
+ * or per-Bot filter exclude it. Hidden previews never include the conversation,
+ * Bot, file names or excerpt, so callers need not read the conversation title for them. */
+export function desktopNotice(message: Message, preferences: NotificationPreferences, mutedBots?: readonly string[]): { kind: PushPayload["kind"]; preview: boolean; body: (context: { title?: string; botName?: string; locale: NotificationLocale }) => string } | undefined {
+  if (!botNotificationAllowed(mutedBots, message.authorType, message.authorId)) return;
   const notice = classifyNotification(message);
   if (!notice || !notificationAllowed(preferences, notice.topics)) return;
   const preview = notificationShowsPreview(preferences);
