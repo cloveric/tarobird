@@ -312,7 +312,7 @@ it("paces DataChannel input at 8 ms / 10 ms while keeping TCP move + wheel withi
       send: (text: string) => void; close: () => void;
     } = {
       label: SCREEN_RTC_INPUT_CHANNEL, readyState: "connecting", bufferedAmount: 0,
-      send: text => { dcMessages.push(JSON.parse(text)); },
+      send: text => { const msg = JSON.parse(text); if (msg?.type !== "ping") dcMessages.push(msg); },
       close: () => { dc.readyState = "closed"; },
     };
     let rVfc!: VideoFrameRequestCallback;
@@ -414,7 +414,7 @@ it("pins a DataChannel control lease to one ordered transport so high bufferedAm
       send: (text: string) => void; close: () => void;
     } = {
       label: SCREEN_RTC_INPUT_CHANNEL, readyState: "connecting", bufferedAmount: 0,
-      send: text => { dcMessages.push(JSON.parse(text)); },
+      send: text => { const msg = JSON.parse(text); if (msg?.type !== "ping") dcMessages.push(msg); },
       close: () => { dc.readyState = "closed"; },
     };
     let rVfc!: VideoFrameRequestCallback;
@@ -456,7 +456,7 @@ it("pins a DataChannel control lease to one ordered transport so high bufferedAm
 
     const nonce = "n".repeat(43);
     const f = fakeTransport();
-    const rtcJoin: ScreenJoin = { ...join, rtc: true, rtcInput: true };
+    const rtcJoin: ScreenJoin = { ...join, rtc: true, rtcInput: true, rtcHandover: true };
     const surface = { width: 1280, height: 720, focus: vi.fn(), getContext: () => ({ drawImage: vi.fn() }) } as unknown as HTMLCanvasElement;
     const viewer = new RemoteScreenViewer(rtcJoin, surface, () => {}, {
       transport: f.transport,
@@ -558,7 +558,8 @@ it("retires a failed DataChannel on send() error or onerror even if readyState s
         label: SCREEN_RTC_INPUT_CHANNEL, readyState: "connecting", bufferedAmount: 0,
         send: text => {
           if (throwOnSend) throw new Error("OperationError");
-          dcMessages.push(JSON.parse(text));
+          const msg = JSON.parse(text);
+          if (msg?.type !== "ping") dcMessages.push(msg);
         },
         // Deliberately leave readyState === "open" to reproduce browsers where a broken SCTP channel
         // still reports readyState === "open" across the synchronous error boundary.
@@ -604,7 +605,7 @@ it("retires a failed DataChannel on send() error or onerror even if readyState s
       const nonce = (mode === "send-throw" ? "e" : "f").repeat(43);
       const f = fakeTransport();
       const surface = { width: 1280, height: 720, focus: vi.fn(), getContext: () => ({ drawImage: vi.fn() }) } as unknown as HTMLCanvasElement;
-      const viewer = new RemoteScreenViewer({ ...join, rtc: true, rtcInput: true }, surface, () => {}, {
+      const viewer = new RemoteScreenViewer({ ...join, rtc: true, rtcInput: true, rtcHandover: true }, surface, () => {}, {
         transport: f.transport, inputActive: () => true, videoElement: video,
         rtcSignaling: {
           request: async req => req.type === "prepare" ? { nonce, mode: req.mode } : req.type === "offer" ? { sdp: validSdp("sendonly"), signature: "A".repeat(86) + "==" } : { ok: true },

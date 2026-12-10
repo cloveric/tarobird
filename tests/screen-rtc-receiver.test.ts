@@ -319,7 +319,7 @@ it("uses direct <video> playback with playoutDelayHint=0, DataChannel input, sin
     label: SCREEN_RTC_INPUT_CHANNEL,
     readyState: "connecting",
     bufferedAmount: 0,
-    send: vi.fn((text: string) => dcSent.push(text)),
+    send: vi.fn((text: string) => { if (JSON.parse(text)?.type !== "ping") dcSent.push(text); }),
     close: vi.fn(),
   };
   let callback!: VideoFrameRequestCallback;

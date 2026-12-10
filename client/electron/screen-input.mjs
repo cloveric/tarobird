@@ -197,13 +197,14 @@ export class ScreenInput {
         for (const [button, clicks] of buttons) if (point) attempt(() => this.native.mouse('up', BUTTONS[button], point.x, point.y, clicks, 0));
       }
       attempt(() => this.native.releaseAll());
+      if (errors.length > 0) this.release('screen_input_denied');
     } else {
       try {
         this.native.releaseAll();
-        for (const [, keycode] of keys) attempt(() => this.settled('key', keycode));
+        for (const [, keycode] of keys) this.settled('key', keycode);
         for (const [button] of buttons) {
           const name = physical.get(button) ?? BUTTONS[button];
-          attempt(() => this.settled('button', name));
+          this.settled('button', name);
         }
       } catch (error) {
         errors.push(error);

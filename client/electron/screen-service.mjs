@@ -332,6 +332,9 @@ export class ScreenService {
         if (!record || record.paused || !this.capture.rtc?.(c)) this.#emit({ type: 'rtc-failed', sessionId: c.sessionId, nonce: c.nonce });
         else {
           record.rtcNonces = record.activeRtcNonce ? new Set([record.activeRtcNonce, c.nonce]) : new Set([c.nonce]);
+          if (record.rtcFramedNonces) {
+            for (const nonce of [...record.rtcFramedNonces]) if (!record.rtcNonces.has(nonce)) record.rtcFramedNonces.delete(nonce);
+          }
         }
         return;
       case 'rtc-activate':
@@ -341,17 +344,11 @@ export class ScreenService {
         if (c.type === 'rtc-activate') {
           record.activeRtcNonce = c.nonce;
           record.rtcNonces = new Set([c.nonce]);
+          record.rtcFramedNonces = record.rtcFramedNonces?.has(c.nonce) ? new Set([c.nonce]) : new Set();
           record.rtcFallbackUntil = undefined;
           if (this.input.lease?.sessionId === record.session.id) this.input.releaseHeld();
         } else {
-          const wasActive = record.activeRtcNonce === c.nonce;
-          record.rtcNonces.delete(c.nonce);
-          if (wasActive) record.activeRtcNonce = undefined;
-          if ((wasActive || this.#leaseInputChannel === 'dc') && this.input.lease?.sessionId === record.session.id) {
-            this.input.releaseHeld();
-            this.#leaseInputChannel = undefined;
-            record.rtcFallbackUntil = this.monotonic() + 2500;
-          }
+          this.#closeRtcNonce(record, c.nonce);
         }
         return;
       case 'stop': if (record) this.#end(record.session.id, c.reason, false); return;
@@ -361,7 +358,7 @@ export class ScreenService {
         // resumes with that same announced generation. Only a resume while
         // paused, to a newer generation, restarts the stream: a repeated
         // resume never restarts the same reference chain.
-        if (c.paused) { this.#releaseFor(record, 'screen_lease_invalid'); record.paused = true; record.pauseGeneration = c.streamGeneration; record.rtcNonces?.clear(); record.activeRtcNonce = undefined; record.rtcFallbackUntil = undefined; record.ledger.clear(); this.#reconcile(record); return; }
+        if (c.paused) { this.#releaseFor(record, 'screen_lease_invalid'); record.paused = true; record.pauseGeneration = c.streamGeneration; record.rtcNonces?.clear(); record.rtcFramedNonces?.clear(); record.activeRtcNonce = undefined; record.rtcFallbackUntil = undefined; record.ledger.clear(); this.#reconcile(record); return; }
         if (!record.paused || c.streamGeneration <= record.streamGeneration) return;
         record.paused = false; record.streamGeneration = c.streamGeneration; record.ledger.clear();
         this.#reconcile(record); return;
@@ -375,6 +372,7 @@ export class ScreenService {
         } else {
           this.#releaseFor(record, 'screen_lease_invalid');
         }
+        record.rtcFramedNonces?.clear();
         record.streamGeneration = c.streamGeneration; record.ledger.clear();
         this.#reconcile(record); return;
       }
@@ -390,7 +388,7 @@ export class ScreenService {
         if (this.#leaseInputChannel && this.#leaseInputChannel !== 'tcp') {
           if (c.sequence <= this.input.sequence) { this.log('screen_input_transport_mismatch'); return; }
           // Control-safe DC -> TCP handover: lift held inputs before switching channel.
-          this.input.releaseHeld();
+          if (!this.input.releaseHeld()) return;
         }
         this.#leaseInputChannel = 'tcp';
         if (this.#localTakeover()) return;
@@ -463,6 +461,19 @@ export class ScreenService {
     const sent = record.sentPaused ? this.capture.pause(id, false, record.streamGeneration) : this.capture.reset(id, record.streamGeneration, record.display.revision);
     if (sent) { record.sentPaused = false; record.sentGeneration = record.streamGeneration; }
   }
+  #closeRtcNonce(record, nonce) {
+    const isOtherProbe = Boolean(record.activeRtcNonce && record.activeRtcNonce !== nonce);
+    record.rtcNonces.delete(nonce);
+    const framed = record.rtcFramedNonces?.delete(nonce) === true;
+    if (isOtherProbe) return;
+    const wasActive = record.activeRtcNonce === nonce;
+    if (wasActive) record.activeRtcNonce = undefined;
+    if ((wasActive || framed || this.#leaseInputChannel === 'dc') && this.input.lease?.sessionId === record.session.id) {
+      const released = this.input.releaseHeld();
+      this.#leaseInputChannel = undefined;
+      if (released && (wasActive || framed)) record.rtcFallbackUntil = this.monotonic() + 2500;
+    }
+  }
   #capture(message) {
     const record = this.#sessions.get(message.sessionId);
     if (!record) return;
@@ -473,14 +484,7 @@ export class ScreenService {
           if (message.type === 'rtc-failed') {
             // Clear the failed sender in capture before a Hub reset can restart TCP.
             this.capture.rtc?.({ type: 'rtc-close', sessionId: message.sessionId, nonce: message.nonce });
-            const wasActive = record.activeRtcNonce === message.nonce;
-            record.rtcNonces.delete(message.nonce);
-            if (wasActive) record.activeRtcNonce = undefined;
-            if ((wasActive || this.#leaseInputChannel === 'dc') && this.input.lease?.sessionId === record.session.id) {
-              this.input.releaseHeld();
-              this.#leaseInputChannel = undefined;
-              record.rtcFallbackUntil = this.monotonic() + 2500;
-            }
+            this.#closeRtcNonce(record, message.nonce);
           }
           this.#emit(message);
         }
@@ -488,6 +492,7 @@ export class ScreenService {
       case 'rtc-frame': {
         const parsed = screenRtcFrameSchema.safeParse(message);
         if (!parsed.success || record.paused || !record.rtcNonces?.has(message.nonce) || message.streamGeneration !== record.streamGeneration) return;
+        (record.rtcFramedNonces ??= new Set()).add(message.nonce);
         const captureMono = this.monotonic() - Math.max(0, this.wall() - message.captureMs);
         record.ledger.set(message.frameSequence, { captureMs: message.captureMs, captureMono, streamGeneration: message.streamGeneration,
           geometryRevision: record.display.revision, displayId: record.display.id, confirmed: false });
@@ -514,7 +519,7 @@ export class ScreenService {
         if (this.#leaseInputChannel && this.#leaseInputChannel !== 'dc') {
           if (c.sequence <= this.input.sequence) { this.log('screen_input_transport_mismatch'); return; }
           // Control-safe TCP -> DC handover: lift held inputs before switching channel.
-          this.input.releaseHeld();
+          if (!this.input.releaseHeld()) return;
         }
         this.#leaseInputChannel = 'dc';
         const isRelease = (c.event.kind === 'key' || c.event.kind === 'button') && !c.event.down;
@@ -534,8 +539,7 @@ export class ScreenService {
         // When a DataChannel closes mid-lease, lift held keys and buttons cleanly
         // (input fence) and hand input back to TCP WITHOUT dropping the control lease.
         if ((record.activeRtcNonce ? record.activeRtcNonce === message.nonce : record.rtcNonces?.has(message.nonce)) && this.input.lease?.sessionId === record.session.id && this.#leaseInputChannel === 'dc') {
-          this.input.releaseHeld();
-          this.#leaseInputChannel = 'tcp';
+          if (this.input.releaseHeld()) this.#leaseInputChannel = 'tcp';
         }
         return;
       }

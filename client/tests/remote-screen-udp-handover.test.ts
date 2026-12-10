@@ -4,7 +4,7 @@
 // 3. UDP -> TCP fallback (and DataChannel close/error/send throw) keeps control and hands input back to TCP
 // 4. Timer-driven UDP start & retry works on a static screen without TCP frame paint (no manual refresh needed)
 // 5. Static screen (2+ min idle) never triggers false UDP stall/RTC_INACTIVE_MS fallback; dead DC heartbeat still retires
-// 6. Brief ICE disconnected blip recovers via restartIce + bounded grace; sustained disconnect retires cleanly
+// 6. Brief ICE disconnected blip recovers within bounded grace; sustained disconnect retires cleanly
 // 7. Route-aware jitter/playout targets avoid 0 ms judder and initial direct connect survives past 1800 ms
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ScreenJoin } from "../../src/client-protocol/remote-screen.js";
@@ -47,6 +47,7 @@ const baseJoin: ScreenJoin = {
   serverTime: 1,
   rtc: true,
   rtcInput: true,
+  rtcHandover: true,
 };
 const stampScope = { sessionId: session.id, generation: session.generation };
 const signature = "A".repeat(86) + "==";
@@ -337,6 +338,31 @@ async function createLab(opts: {
       for (const o of offers.splice(0)) o.resolve({ sdp: makeSdp("sendonly", o.mode), signature });
       await vi.advanceTimersByTimeAsync(250);
     },
+    udpStamp(gen: number, rtpTimestamp: number, nonce = peers.at(-1)!.nonce): number {
+      const frameSequence = SCREEN_RTC_SEQUENCE_START + ++udpSeq;
+      const frame: ScreenRtcFrame & { generation: string } = {
+        type: "rtc-frame",
+        ...stampScope,
+        nonce,
+        streamGeneration: gen,
+        frameSequence,
+        rtpTimestamp,
+        captureMs: Date.now(),
+      };
+      deliver(frame);
+      return frameSequence;
+    },
+    udpVideoFrame(rtpTimestamp: number) {
+      rVfc?.(performance.now(), {
+        rtpTimestamp,
+        presentationTime: 0,
+        expectedDisplayTime: 0,
+        mediaTime: 0,
+        presentedFrames: udpSeq,
+        width: 1280,
+        height: 720,
+      } as VideoFrameCallbackMetadata);
+    },
     udpFrame(gen: number, nonce = peers.at(-1)!.nonce): number {
       const frameSequence = SCREEN_RTC_SEQUENCE_START + ++udpSeq;
       const rtpTimestamp = udpSeq * 3000;
@@ -544,7 +570,7 @@ it("keeps UDP alive across a 2.5-minute static screen (zero new video frames) an
   lab.viewer.dispose();
 });
 
-it("recovers from a brief ICE disconnected blip via restartIce + bounded grace, and falls back only if disconnected past grace", async () => {
+it("tolerates a brief ICE disconnected blip within bounded grace for connectivity-check recovery, and falls back only if disconnected past grace", async () => {
   const lab = await createLab();
   lab.tcpStream(1);
   await vi.advanceTimersByTimeAsync(250);
@@ -553,11 +579,11 @@ it("recovers from a brief ICE disconnected blip via restartIce + bounded grace, 
   const peerRec = lab.peers[0]!;
   expect(lab.viewer.state.rtcVideoActive).toBe(true);
 
-  // Brief ICE disconnected blip (3 s < 5 s grace): calls restartIce, does NOT kill UDP.
+  // Brief ICE disconnected blip (3 s < 5 s grace): does NOT kill UDP or invoke dead restartIce().
   peerRec.peer.iceConnectionState = "disconnected";
   peerRec.peer.connectionState = "disconnected";
   peerRec.peer.oniceconnectionstatechange?.();
-  expect(peerRec.peer.restartIce).toHaveBeenCalledTimes(1);
+  expect(peerRec.peer.restartIce).not.toHaveBeenCalled();
 
   await vi.advanceTimersByTimeAsync(SCREEN_RTC_ICE_DISCONNECTED_GRACE_MS - 1000);
   expect(peerRec.closed).toBe(false);
@@ -575,7 +601,7 @@ it("recovers from a brief ICE disconnected blip via restartIce + bounded grace, 
   peerRec.peer.iceConnectionState = "disconnected";
   peerRec.peer.connectionState = "disconnected";
   peerRec.peer.oniceconnectionstatechange?.();
-  expect(peerRec.peer.restartIce).toHaveBeenCalledTimes(2);
+  expect(peerRec.peer.restartIce).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(SCREEN_RTC_ICE_DISCONNECTED_GRACE_MS + 50);
   expect(peerRec.closed).toBe(true);
   expect(lab.viewer.state.rtcVideoActive).toBe(false);
@@ -614,4 +640,217 @@ it("applies route-aware non-zero jitter/playout targets and gives initial direct
   expect(relayLab.peers.at(-1)?.receiver.jitterBufferTarget).toBe(30);
   expect(relayLab.peers.at(-1)?.receiver.playoutDelayHint).toBeCloseTo(0.03, 6);
   relayLab.viewer.dispose();
+});
+
+it("gates control-safe handover behind join.rtcHandover so legacy Hosts/Targets keep legacy single-transport & control-safe behavior", async () => {
+  // 1. Legacy Host/Target (no rtcHandover): starting TCP control stops in-flight UDP and never starts UDP mid-lease.
+  const tcpLab = await createLab({ holdOffer: true, join: { rtcHandover: undefined } });
+  tcpLab.tcpStream(1);
+  tcpLab.tcpPaint();
+  await vi.advanceTimersByTimeAsync(SCREEN_CONTROL_UPGRADE_WAIT_MS + 10);
+  tcpLab.tcpPaint();
+  tcpLab.viewer.control();
+  expect(tcpLab.requests.some(r => r.type === "close")).toBe(true);
+  expect(tcpLab.viewer.state.rtcProgress).toBe("waiting");
+  const lease1 = leaseOf("A");
+  tcpLab.deliver({ type: "state", session, serverTime: Date.now(), streamGeneration: 2, controlPending: true });
+  tcpLab.tcpStream(2);
+  tcpLab.tcpPaint();
+  tcpLab.deliver({ type: "state", session: { ...session, state: "controlling" }, serverTime: Date.now(), streamGeneration: 2, lease: lease1 });
+  const preparesDuringControl = tcpLab.requests.filter(r => r.type === "prepare").length;
+  for (let i = 0; i < 4; i++) {
+    await vi.advanceTimersByTimeAsync(1_000);
+    tcpLab.tcpPaint();
+  }
+  expect(tcpLab.requests.filter(r => r.type === "prepare").length).toBe(preparesDuringControl);
+  tcpLab.viewer.dispose();
+
+  // 2. Legacy Target with rtcInput v1 (no rtcHandover):
+  //    (a) DC opening mid-lease does NOT switch TCP-pinned lease to DC.
+  //    (b) DC close / send throw on a DC-pinned lease emits TCP release instead of switching silently to TCP.
+  //    (c) UDP fallback during active control drops control with screen_transport_fallback.
+  const dcLab = await createLab({ join: { rtcHandover: undefined } });
+  dcLab.tcpStream(1);
+  await vi.advanceTimersByTimeAsync(250);
+  const firstUdp = dcLab.udpFrame(1);
+  dcLab.udpReady(firstUdp, 1);
+
+  // Acquire control before DC opens -> pinned to TCP.
+  dcLab.viewer.control();
+  const leaseTcp = leaseOf("B");
+  dcLab.deliver({ type: "state", session, serverTime: Date.now(), streamGeneration: 2, controlPending: true });
+  const gen2Udp = dcLab.udpFrame(2);
+  dcLab.udpReady(gen2Udp, 2);
+  dcLab.deliver({ type: "state", session: { ...session, state: "controlling" }, serverTime: Date.now(), streamGeneration: 2, lease: leaseTcp });
+  expect(dcLab.viewer.state).toMatchObject({ controlling: true, inputTransport: "tcp" });
+  dcLab.openDc();
+  expect(dcLab.viewer.state).toMatchObject({ controlling: true, inputTransport: "tcp" });
+  expect(dcLab.viewer.input({ kind: "key", code: "KeyA", down: true })).toBe(true);
+  expect(dcLab.dcMessages).toHaveLength(0);
+  expect(dcLab.posts("input")).toHaveLength(1);
+
+  // Release and re-acquire while DC IS open -> pinned to DC.
+  dcLab.viewer.release();
+  dcLab.viewer.control();
+  const leaseDc = leaseOf("C");
+  dcLab.deliver({ type: "state", session, serverTime: Date.now(), streamGeneration: 3, controlPending: true });
+  const gen3Udp = dcLab.udpFrame(3);
+  dcLab.udpReady(gen3Udp, 3);
+  dcLab.deliver({ type: "state", session: { ...session, state: "controlling" }, serverTime: Date.now(), streamGeneration: 3, lease: leaseDc });
+  expect(dcLab.viewer.state).toMatchObject({ controlling: true, inputTransport: "udp_datachannel" });
+  const releasesBeforeClose = dcLab.posts("release").length;
+  dcLab.peers[0]!.dc!.readyState = "closed";
+  dcLab.peers[0]!.dc!.onclose?.();
+  expect(dcLab.posts("release").length).toBe(releasesBeforeClose + 1);
+  expect(dcLab.viewer.state.controlling).toBe(false);
+
+  // Re-acquire on TCP over UDP video, then fail DTLS -> legacy fallback drops control with screen_transport_fallback.
+  dcLab.viewer.control();
+  const lease3 = leaseOf("D");
+  dcLab.deliver({ type: "state", session, serverTime: Date.now(), streamGeneration: 4, controlPending: true });
+  const gen4Udp = dcLab.udpFrame(4);
+  dcLab.udpReady(gen4Udp, 4);
+  dcLab.deliver({ type: "state", session: { ...session, state: "controlling" }, serverTime: Date.now(), streamGeneration: 4, lease: lease3 });
+  expect(dcLab.viewer.state.controlling).toBe(true);
+  dcLab.peers[0]!.dtlsState = "failed";
+  await vi.advanceTimersByTimeAsync(250);
+  expect(dcLab.viewer.state).toMatchObject({ controlling: false, reason: "screen_transport_fallback", rtcVideoActive: false });
+  dcLab.viewer.dispose();
+});
+
+it("does not wedge UDP activation when a buffered gen-1 stamp paints after requestControl() and gen-2 RTP paints before its TCP stamp", async () => {
+  const lab = await createLab({ holdOffer: true });
+  lab.tcpStream(1);
+  lab.tcpPaint();
+  await vi.advanceTimersByTimeAsync(SCREEN_CONTROL_UPGRADE_WAIT_MS + 10);
+  lab.tcpPaint();
+
+  // Answer the UDP offer while still in gen 1 and buffer a gen-1 rtc-frame stamp BEFORE requestControl().
+  await lab.answerOffers();
+  lab.openDc();
+  lab.udpStamp(1, 3000);
+
+  // Click Start control -> bumps controlGeneration to 2 while rtcActive is still false.
+  lab.viewer.control();
+  expect(lab.posts("control")).toHaveLength(1);
+  expect(lab.viewer.state.rtcVideoActive).toBeFalsy();
+
+  // Now rVfc fires for the buffered gen-1 RTP frame -> drawRtc must reject it AND receiver must NOT mark attempt painted!
+  lab.udpVideoFrame(3000);
+  expect(lab.viewer.state.rtcVideoActive).toBeFalsy();
+  expect(lab.posts("ack").some(m => (m.frameSequence as number) >= SCREEN_RTC_SEQUENCE_START)).toBe(false);
+
+  // Host moves to generation 2 and grants TCP control.
+  const lease = leaseOf("R");
+  lab.deliver({ type: "state", session, serverTime: Date.now(), streamGeneration: 2, controlPending: true });
+  lab.tcpStream(2);
+  lab.tcpPaint();
+  lab.deliver({ type: "state", session: { ...session, state: "controlling" }, serverTime: Date.now(), streamGeneration: 2, lease });
+
+  // Now gen-2 RTP frame paints FIRST (rVfc), BEFORE its TCP rtc-frame stamp arrives (common case).
+  lab.udpVideoFrame(6000);
+  expect(lab.viewer.state.rtcVideoActive).toBeFalsy();
+
+  // Gen-2 TCP rtc-frame stamp arrives -> receiver draws it via receive(), activating UDP cleanly!
+  const gen2Seq = lab.udpStamp(2, 6000);
+  expect(lab.viewer.state).toMatchObject({ controlling: true, rtcVideoActive: true, inputTransport: "udp_datachannel" });
+  expect(lab.posts("ack").some(m => m.frameSequence === gen2Seq)).toBe(true);
+  lab.udpReady(gen2Seq, 2);
+  expect(lab.viewer.state.fresh).toBe(true);
+  lab.viewer.dispose();
+});
+
+it("detects a UDP blackhole even when continuous frames precede it with no prior 1.5 s static pause, without breaking older peers that ignore ping", async () => {
+  // 1. Modern peer: capability ping sent immediately on open+paint confirms heartbeat support during active motion.
+  const lab = await createLab({ autoPong: true });
+  lab.tcpStream(1);
+  await vi.advanceTimersByTimeAsync(250);
+  const seq1 = lab.udpFrame(1);
+  lab.openDc();
+  lab.udpReady(seq1, 1);
+
+  // Keep painting video frames every 200 ms for 3 seconds (ZERO 1.5 s static idle pauses!).
+  for (let i = 0; i < 15; i++) {
+    await vi.advanceTimersByTimeAsync(200);
+    const seq = lab.udpFrame(1);
+    lab.udpReady(seq, 1);
+  }
+  expect(lab.peers[0]!.closed).toBe(false);
+  expect(lab.viewer.state.rtcVideoActive).toBe(true);
+
+  // Sudden silent UDP blackhole (no frames and no pongs): retires cleanly within the 6 s heartbeat timeout!
+  lab.setAutoPong(false);
+  await vi.advanceTimersByTimeAsync(6_500);
+  expect(lab.peers[0]!.closed).toBe(true);
+  expect(lab.viewer.state.rtcVideoActive).toBe(false);
+  lab.viewer.dispose();
+
+  // 2. Older peer that ignores ping (autoPong: false from start): never falsely retired during static desktop.
+  const legacyLab = await createLab({ autoPong: false });
+  legacyLab.tcpStream(1);
+  await vi.advanceTimersByTimeAsync(250);
+  const lseq = legacyLab.udpFrame(1);
+  legacyLab.openDc();
+  legacyLab.udpReady(lseq, 1);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(legacyLab.peers[0]!.closed).toBe(false);
+  expect(legacyLab.viewer.state.rtcVideoActive).toBe(true);
+  legacyLab.viewer.dispose();
+});
+
+it("does not leak controlRequested = true when UDP falls back during pending control or Hub cancels pending control without a reason", async () => {
+  // 1. UDP falls back while a control request is pending (no lease granted yet).
+  const lab = await createLab({ allowModes: mode => mode === "relay", join: { rtcRelayFirst: true } });
+  lab.tcpStream(1);
+  await vi.advanceTimersByTimeAsync(250);
+  const seq1 = lab.udpFrame(1);
+  lab.udpReady(seq1, 1);
+
+  // User clicks Start control (requestControl -> controlRequested = true, pending = true, no lease yet).
+  lab.viewer.control();
+  expect(lab.viewer.state).toMatchObject({ pending: true, controlling: false });
+  lab.deliver({ type: "state", session, serverTime: Date.now(), streamGeneration: 2, controlPending: true });
+
+  // Before lease is granted, UDP fails -> must NOT preserve control and must clear controlRequested!
+  lab.peers[0]!.dtlsState = "failed";
+  await vi.advanceTimersByTimeAsync(250);
+  expect(lab.viewer.state).toMatchObject({ controlling: false, pending: false, reason: "screen_transport_fallback", rtcVideoActive: false });
+
+  // Hub sends resetStream -> release("screen_stream_changed") -> state with reason: undefined, controlPending: false, lease: undefined.
+  lab.deliver({ type: "state", session: { ...session, state: "connecting" }, serverTime: Date.now(), streamGeneration: 3, controlPending: false });
+  lab.tcpStream(3);
+  lab.tcpPaint();
+
+  // Recover onto relay UDP while viewing only, then verify a viewing-only fallback does NOT misclassify as controlling!
+  await vi.advanceTimersByTimeAsync(5_500);
+  const relayPeer = lab.peers.at(-1)!;
+  const seq3 = lab.udpFrame(3, relayPeer.nonce);
+  lab.udpReady(seq3, 3);
+  expect(lab.viewer.state).toMatchObject({ controlling: false, pending: false, rtcVideoActive: true });
+
+  // Relay -> direct probe must NOT be permanently disabled by a leaked controlRequested!
+  const preparesBeforeProbe = lab.requests.filter(r => r.type === "prepare" && r.mode !== "relay").length;
+  await vi.advanceTimersByTimeAsync(11_000);
+  expect(lab.requests.filter(r => r.type === "prepare" && r.mode !== "relay").length).toBeGreaterThan(preparesBeforeProbe);
+
+  // Clear the earlier pause banner via release(), then verify a viewing-only fallback does NOT misclassify as controlling!
+  lab.viewer.release();
+  expect(lab.viewer.state.reason).toBeUndefined();
+  relayPeer.dtlsState = "failed";
+  await vi.advanceTimersByTimeAsync(250);
+  expect(lab.viewer.state.reason).toBeUndefined();
+  expect(lab.viewer.state.controlling).toBe(false);
+  lab.viewer.dispose();
+
+  // 2. Direct state cancellation (controlPending: false, lease: undefined, reason: undefined) also clears controlRequested.
+  const lab2 = await createLab();
+  lab2.tcpStream(1);
+  lab2.tcpPaint();
+  await vi.advanceTimersByTimeAsync(SCREEN_CONTROL_UPGRADE_WAIT_MS + 10);
+  lab2.tcpPaint();
+  lab2.viewer.control();
+  expect(lab2.viewer.state.pending).toBe(true);
+  lab2.deliver({ type: "state", session, serverTime: Date.now(), streamGeneration: 2, controlPending: false });
+  expect(lab2.viewer.state).toMatchObject({ pending: false, controlling: false });
+  lab2.viewer.dispose();
 });

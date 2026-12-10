@@ -137,6 +137,7 @@ export const screenJoinSchema = z.object({ session: screenSessionSchema, control
   localCursor: z.literal(true).optional(),
   rtcRelayFirst: z.literal(true).optional(),
   rtcInput: z.literal(true).optional(),
+  rtcHandover: z.literal(true).optional(),
 }).strict();
 export type ScreenJoin = z.infer<typeof screenJoinSchema>;
 

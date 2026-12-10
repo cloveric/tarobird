@@ -1296,7 +1296,7 @@ for (const [sourceName, sampleCount, arrivalMs] of [
   assert.equal(frames, 61);
 });
 
-test('ScreenRtcSender survives 2-minute static-screen RTP gap, re-anchors NTP drift, answers DC heartbeat pings, calls restartIce on brief ICE disconnect, and uses maintain-framerate', async () => {
+test('ScreenRtcSender survives 2-minute static-screen RTP gap, re-anchors NTP drift, answers DC heartbeat pings, tolerates brief ICE disconnect without calling dead restartIce, and uses maintain-framerate', async t => {
   const sent = [];
   const setParamsCalls = [];
   let transformFn, peerRef, wallMs = 50_000, perfMs = 100, restartIceCalls = 0, seq = SCREEN_RTC_SEQUENCE_START;
@@ -1343,6 +1343,7 @@ test('ScreenRtcSender survives 2-minute static-screen RTP gap, re-anchors NTP dr
       TransformStream: class { constructor(spec) { this.transform = spec.transform; } },
     },
   });
+  t.after(() => sender.close());
   await sender.open();
   assert.equal(setParamsCalls[0].degradationPreference, 'maintain-framerate', 'lower presets must also use maintain-framerate instead of balanced FPS halving');
   assert.equal(setParamsCalls[0].encodings[0].maxFramerate, 60);
@@ -1385,11 +1386,15 @@ test('ScreenRtcSender survives 2-minute static-screen RTP gap, re-anchors NTP dr
   assert.deepEqual(dcReplies, [{ type: 'pong' }]);
   assert.equal(sent.some(m => m.type === 'rtc-input'), false);
 
-  // Brief ICE disconnected triggers restartIce() without failing UDP.
+  // Brief ICE disconnected waits for WebRTC connectivity checks without calling dead restartIce() or failing UDP.
   peerRef.iceConnectionState = 'disconnected';
   peerRef.oniceconnectionstatechange?.();
-  assert.equal(restartIceCalls, 1);
+  assert.equal(restartIceCalls, 0);
   assert.equal(sent.some(m => m.type === 'rtc-failed'), false);
+  // Terminal ICE failed tears down cleanly.
+  peerRef.iceConnectionState = 'failed';
+  peerRef.oniceconnectionstatechange?.();
+  assert.equal(sent.some(m => m.type === 'rtc-failed'), true);
   sender.close();
 });
 
@@ -1544,4 +1549,108 @@ test('ScreenService ignores rtc-input and rtc-input-closed from a non-active dir
   assert.equal(posted.length, 1, 'non-active probe cannot inject rtc-input');
   captureCb({ type: 'rtc-input-closed', sessionId: session.id, nonce: probeNonce });
   assert.ok(service.input.lease, 'non-active probe DC close must not release active relay lease');
+
+  // Non-active probe rtc-close / rtc-failed must NOT drop held inputs on the healthy relay DC lease or arm rtcFallbackUntil!
+  const postedBeforeProbeClose = posted.length;
+  controlWs.receive({ type: 'rtc-close', sessionId: session.id, nonce: probeNonce });
+  assert.equal(posted.length, postedBeforeProbeClose, 'probe rtc-close must not call releaseHeld() on healthy relay DC lease');
+  // Re-open another probe and fail it via rtc-failed: still must NOT lift held relay keys!
+  const probe2Nonce = 'q'.repeat(43);
+  controlWs.receive({ type: 'rtc-offer', sessionId: session.id, nonce: probe2Nonce, mode: 'lan', sdp: validOfferSdp });
+  captureCb({ type: 'rtc-failed', sessionId: session.id, nonce: probe2Nonce });
+  assert.equal(posted.length, postedBeforeProbeClose, 'probe rtc-failed must not call releaseHeld() on healthy relay DC lease');
+  // Held ShiftLeft is still tracked and lifts cleanly on DC key-up.
+  captureCb({ type: 'rtc-input', sessionId: session.id, nonce: relayNonce, input: mkInput(2, { kind: 'key', code: 'ShiftLeft', down: false }) });
+  assert.equal(posted.length, postedBeforeProbeClose + 1);
+  assert.equal(posted.at(-1)[2], false);
+  assert.ok(service.input.lease, 'relay lease remains intact after probe close/fail');
+});
+
+test('ScreenService preserves active TCP control lease across Hub reset when an unactivated background UDP attempt emitted an rtc-frame before failing/closing', async t => {
+  const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { ScreenService } = await import('../screen-service.mjs');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'screen-svc-tcp-handover-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(path.join(dir, 'screen-desktop.json'), JSON.stringify({ format: 1, desktopId: 'desktop-tcp-ho' }));
+  let controlWs, captureCb;
+  class FakeWS extends EventEmitter {
+    static OPEN = 1;
+    constructor(url) {
+      super(); this.url = url; this.readyState = 1; this.bufferedAmount = 0; this.sent = [];
+      if (url.endsWith('/target')) controlWs = this;
+      queueMicrotask(() => this.emit('open'));
+    }
+    send(data, cb) { this.sent.push(typeof data === 'string' ? JSON.parse(data) : data); if (typeof cb === 'function') cb(); }
+    close() { this.readyState = 3; this.emit('close', 1000, Buffer.from('')); }
+    terminate() { this.close(); }
+    receive(obj) { this.emit('message', Buffer.from(JSON.stringify(obj)), false); }
+  }
+  const display = { id: 1, bounds: { x: 0, y: 0, width: 1280, height: 720 }, scaleFactor: 1, rotation: 0, label: 'Display' };
+  const posted = [];
+  const service = new ScreenService({
+    platform: 'darwin', stateDir: dir, WebSocketClass: FakeWS,
+    electron: { screen: Object.assign(new EventEmitter(), { getAllDisplays: () => [display] }), powerMonitor: new EventEmitter(), shell: {},
+      systemPreferences: { getMediaAccessStatus: () => 'granted', isTrustedAccessibilityClient: () => true } },
+    addon: {
+      screenMouse: (...a) => posted.push(['mouse', ...a]), screenScroll() {}, screenKey: (...a) => posted.push(['key', ...a]), screenText() {},
+      screenSession: () => ({ available: true, onConsole: true, locked: false, unique: '00000000-0000-0000-0000-000000000001', audit: 1 }),
+      screenDisplayUuid: () => 'display-tcp-ho', screenCursor: () => ({ x: 0, y: 0 }), screenReleaseAll: () => 0,
+      screenMonitorStart() {}, screenMonitorPoll: () => ({ alive: true, failed: false, foreign: 0, interrupted: 0 }), screenMonitorStop() {},
+    },
+    hostControl: { ticket: async () => ({ ticket: 'T'.repeat(43), instancePort: 1, capabilities: ['screen-quality-v1', 'screen-rtc-v1', 'screen-rtc-input-v1', 'screen-rtc-handover-v1'] }) },
+    captureHost: ({ onMessage }) => { captureCb = onMessage; return { start: async () => {}, reset: () => true, pause: () => true, credit() {}, keyframe() {}, stop() {}, close() {}, rtc: () => true }; },
+  });
+  t.after(() => service.dispose());
+  await service.start();
+  await tick();
+  controlWs.receive({ type: 'registered', epoch: 'ep1', serverTime: Date.now() });
+
+  const session = { id: 's_tcpho', desktopId: 'desktop-tcp-ho', deviceId: 'v1', deviceName: 'V', generation: 'g1', controlAllowed: true, state: 'viewing', createdAt: 1,
+    display: { id: 'display-tcp-ho', nativeId: '1', name: 'Display', revision: 1, x: 0, y: 0, width: 1280, height: 720, scale: 1, rotation: 0 } };
+  controlWs.receive({ type: 'start', session, mediaTicket: 'M'.repeat(43), streamGeneration: 1, codecs: ['vp8'] });
+  await tick();
+
+  // Confirm a TCP frame in gen 1 and acquire a TCP control lease.
+  const now = Date.now();
+  captureCb({ type: 'frame', sessionId: session.id, sequence: 1, streamGeneration: 1, captureMs: now, geometryRevision: 1, bytes: new Uint8Array([1, 2, 3]) });
+  controlWs.receive({ type: 'ack', sessionId: session.id, frameSequence: 1, streamGeneration: 1 });
+  const leaseId = 'L'.repeat(43);
+  controlWs.receive({ type: 'lease', sessionId: session.id, generation: 'g1', leaseId, expiresAt: now + 6000, frameSequence: 1, streamGeneration: 1 });
+  for (let i = 0; i < 40 && !controlWs.sent.some(m => m.type === 'lease-ready'); i++) await new Promise(r => setTimeout(r, 15));
+  assert.ok(controlWs.sent.some(m => m.type === 'lease-ready'));
+
+  // Hold ShiftLeft over TCP (`#leaseInputChannel === 'tcp'`, `activeRtcNonce === undefined`).
+  const mkTcpInput = (seq, frameSequence, event) => ({
+    type: 'input', sessionId: session.id, desktopId: 'desktop-tcp-ho', generation: 'g1',
+    displayId: 'display-tcp-ho', displayRevision: 1, leaseId, sequence: seq,
+    frameSequence, expiresAt: now + 2000, event,
+  });
+  controlWs.receive(mkTcpInput(1, 1, { kind: 'key', code: 'ShiftLeft', down: true }));
+  assert.equal(posted.length, 1);
+
+  // Case 1: Background UDP attempt emits an rtc-frame (NOT yet rtc-activated) and Hub sends rtc-close + reset(gen 2).
+  const udpNonce1 = 'u'.repeat(43);
+  const validOfferSdp = 'v=0\nm=video 9 UDP/TLS/RTP/SAVPF 96\na=recvonly\na=fingerprint:sha-256 ' + Array(32).fill('aa').join(':') + '\na=candidate:1 1 udp 1 127.0.0.1 5555 typ host';
+  controlWs.receive({ type: 'rtc-offer', sessionId: session.id, nonce: udpNonce1, mode: 'lan', sdp: validOfferSdp });
+  captureCb({ type: 'rtc-frame', sessionId: session.id, nonce: udpNonce1, streamGeneration: 1, frameSequence: SCREEN_RTC_SEQUENCE_START, rtpTimestamp: 100, captureMs: now });
+  controlWs.receive({ type: 'rtc-close', sessionId: session.id, nonce: udpNonce1 });
+  controlWs.receive({ type: 'reset', sessionId: session.id, streamGeneration: 2 });
+  assert.ok(service.input.lease, 'TCP lease must survive Hub reset after unactivated framed UDP rtc-close');
+  assert.equal(controlWs.sent.some(m => m.type === 'lease-denied'), false);
+  assert.equal(posted.at(-1)[2], false, 'held ShiftLeft was lifted as input fence');
+
+  // Case 2: Same flow via target-side rtc-failed before rtc-activate -> Hub sends reset(gen 3).
+  captureCb({ type: 'frame', sessionId: session.id, sequence: 2, streamGeneration: 2, captureMs: now, geometryRevision: 1, bytes: new Uint8Array([1, 2, 3]) });
+  controlWs.receive({ type: 'ack', sessionId: session.id, frameSequence: 2, streamGeneration: 2 });
+  controlWs.receive(mkTcpInput(2, 2, { kind: 'key', code: 'KeyA', down: true }));
+  const udpNonce2 = 'v'.repeat(43);
+  controlWs.receive({ type: 'rtc-offer', sessionId: session.id, nonce: udpNonce2, mode: 'lan', sdp: validOfferSdp });
+  captureCb({ type: 'rtc-frame', sessionId: session.id, nonce: udpNonce2, streamGeneration: 2, frameSequence: SCREEN_RTC_SEQUENCE_START + 1, rtpTimestamp: 200, captureMs: now });
+  captureCb({ type: 'rtc-failed', sessionId: session.id, nonce: udpNonce2 });
+  controlWs.receive({ type: 'rtc-close', sessionId: session.id, nonce: udpNonce2 });
+  controlWs.receive({ type: 'reset', sessionId: session.id, streamGeneration: 3 });
+  assert.ok(service.input.lease, 'TCP lease must survive Hub reset after unactivated framed UDP rtc-failed');
+  assert.equal(controlWs.sent.some(m => m.type === 'lease-denied'), false);
 });

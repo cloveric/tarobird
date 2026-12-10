@@ -30,7 +30,7 @@ type Options = { join?: Partial<ScreenJoin>; signaling?: boolean };
 /** A viewer with one painted, confirmed TCP picture. With `rtc` in the join its
  * first UDP attempt has just started and is held at the offer until the test
  * answers or refuses it. */
-async function rig({ join: extra = { rtc: true, rtcInput: true }, signaling = true }: Options = {}) {
+async function rig({ join: extra = { rtc: true, rtcInput: true, rtcHandover: true }, signaling = true }: Options = {}) {
   const join: ScreenJoin = { ...baseJoin, ...extra };
   // An HD quality is an H.264 stream at the display's own size.
   const hd = join.quality === "qhd", codec = hd ? "h264" as const : "vp8" as const, codecString = hd ? "avc1.640033" : "vp8", width = hd ? 2560 : 1280, height = hd ? 1440 : 720;
@@ -41,7 +41,7 @@ async function rig({ join: extra = { rtc: true, rtcInput: true }, signaling = tr
   const transport: ScreenViewerTransport = () => ({ open: async (_network, handlers) => { attach = () => handlers.attach(port); }, close: () => {} });
 
   const dc: { label: string; readyState: string; bufferedAmount: number; onopen?: () => void; onclose?: () => void; onerror?: () => void; send: (text: string) => void; close: () => void } = {
-    label: SCREEN_RTC_INPUT_CHANNEL, readyState: "connecting", bufferedAmount: 0, send: text => { dcMessages.push(JSON.parse(text)); }, close: () => { dc.readyState = "closed"; } };
+    label: SCREEN_RTC_INPUT_CHANNEL, readyState: "connecting", bufferedAmount: 0, send: text => { const msg = JSON.parse(text); if (msg?.type !== "ping") dcMessages.push(msg); }, close: () => { dc.readyState = "closed"; } };
   let created = 0;
   let presented: VideoFrameRequestCallback | undefined;
   const video = { style: {}, srcObject: null, muted: false, playsInline: false, autoplay: false, play: async () => {}, remove: () => {},
@@ -543,8 +543,12 @@ it("a failed UDP attempt retries on its timer during an active TCP lease without
   r.grant(leaseOf("t"), 2, "tcp");
   const prepares = () => r.requests.filter(request => request.type === "prepare").length;
   const during = prepares();
-  // Even without releasing control or painting new TCP frames, the retry timer schedules the next UDP attempt.
-  await vi.advanceTimersByTimeAsync(5_500);
+  // Even without releasing control, keep TCP fresh while the retry timer schedules the next UDP attempt.
+  for (let i = 0; i < 6; i++) {
+    await vi.advanceTimersByTimeAsync(1_000);
+    r.tcp(2);
+  }
+  expect(r.viewer.state.controlling).toBe(true);
   expect(prepares()).toBeGreaterThan(during);
   expect(r.viewer.state.rtcProgress).toBe("trying");
   r.viewer.dispose();

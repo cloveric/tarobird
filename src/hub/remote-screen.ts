@@ -231,12 +231,13 @@ export class HubRemoteScreen {
       const join = structuredClone(previous.join);
       // A policy change can retire UDP on the live session after the receipt
       // was saved. An idempotent retry keeps its session, not that old opt-in.
-      if (!live.rtcAllowed) { delete join.rtc; delete join.rtcInput; }
+      if (!live.rtcAllowed) { delete join.rtc; delete join.rtcInput; delete join.rtcHandover; }
       if (join.rtc && (!viewer.rtc || (screenQualityProfile(join.quality).h264Only && !viewer.rtcHd))) throw new HubError("screen_request_conflict", 409);
       if (live.localCursor && !viewer.localCursor) throw new HubError("screen_request_conflict", 409);
       if (!this.readableBy(viewer, previous.platform ?? this.desktop?.platform)) throw new HubError("screen_client_update_required", 409);
       if (!join.rtc || !viewer.rtcRelayFirst) delete join.rtcRelayFirst;
       if (!join.rtc || !viewer.rtcInput || !live.rtcInput) delete join.rtcInput;
+      if (!join.rtc || !viewer.rtcHandover || !live.rtcHandover) delete join.rtcHandover;
       return join;
     }
     if (!this.service || !this.desktop || this.desktop.desktopId !== input.desktopId) throw new HubError("screen_service_offline", 503);
@@ -265,7 +266,8 @@ export class HubRemoteScreen {
     const join: ScreenJoin = { ...(localCursor ? { localCursor: true } : {}), session: value, controlTicket: this.issueTicket("control", value.id).ticket, mediaTicket: this.issueTicket("media", value.id).ticket, expiresAt: this.now() + SCREEN_TICKET_MS, serverTime: this.now(),
       ...(input.quality !== undefined ? { quality: input.quality } : {}), ...(rtcAllowed ? { rtc: true } : {}),
       ...(rtcAllowed && viewer.rtcRelayFirst && viewer.relayId && this.rtcRelay?.preferRelay?.(viewer.relayId) ? { rtcRelayFirst: true } : {}),
-      ...(rtcInput ? { rtcInput: true } : {}) };
+      ...(rtcInput ? { rtcInput: true } : {}),
+      ...(rtcHandover ? { rtcHandover: true } : {}) };
     const adaptiveResolution = input.adaptiveResolution === true && this.serviceFeatures.has(SCREEN_SERVICE_ADAPTIVE_FEATURE);
     this.sessions.set(value.id, { value, auth: session, publicKey: device.public_key, frames: new Map(), lastFrame: 0, lastConfirmedFrame: 0, lastKeyRequest: 0, visible: true, started: false, direct: false, route: viewer.route ?? "tcp_default", mediaBytesPerMs: SCREEN_MEDIA_BYTES_PER_MS, codecs: input.codecs, quality: input.quality, flight: input.flight, localCursor, adaptiveResolution, lastStreamChangeAt: -Infinity, streamGeneration: 1, awaitingKey: true, lastCapture: 0, rateAt: this.now(), rateBudget: 180, rtcAllowed, rtcH264, rtcInput, rtcHandover });
     if (this.requests.size >= 128) this.requests.delete(this.requests.keys().next().value!);
@@ -471,7 +473,7 @@ export class HubRemoteScreen {
   }
   private toService(command: ScreenServiceCommand): boolean { return this.service?.send(command) ?? false; }
   private notify(live: Live): void {
-    if (live.control && !live.control.send({ type: "state", session: live.value, serverTime: this.now(), controlPending: !!live.pendingControl, streamGeneration: live.streamGeneration, lease: live.lease?.ready ? { id: live.lease.id, expiresAt: live.lease.expiresAt, challenge: live.lease.challenge.nonce, challengeExpiresAt: live.lease.challenge.validUntil } : undefined })) this.closeSession(live.value.id, "screen_control_backpressure");
+    if (live.control && !live.control.send({ type: "state", session: live.value, serverTime: this.now(), controlPending: !!(live.pendingControl || (live.lease && !live.lease.ready)), streamGeneration: live.streamGeneration, lease: live.lease?.ready ? { id: live.lease.id, expiresAt: live.lease.expiresAt, challenge: live.lease.challenge.nonce, challengeExpiresAt: live.lease.challenge.validUntil } : undefined })) this.closeSession(live.value.id, "screen_control_backpressure");
   }
   private fresh(live: Live, sequence: number): boolean { const frame = live.frames.get(sequence); return !!frame?.confirmed && (!frame.rtc || frame.rtc === live.rtc) && this.now() - frame.captureMs <= SCREEN_FRAME_FRESH_MS && frame.streamGeneration === live.streamGeneration; }
   private latestFreshFrameSequence(live: Live): number | undefined {
@@ -654,6 +656,30 @@ export class HubRemoteScreen {
         && input.displayRevision === live.value.display.revision && input.sequence > lease.sequence
         && ((input.frameSequence <= live.lastConfirmedFrame && latestFresh !== undefined) || inIdleGrace)) {
         lease.sequence = input.sequence;
+        return;
+      }
+    }
+    // During a control-safe UDP -> TCP handover grace window, `live.frames` was
+    // intentionally cleared while the target resets TCP capture to generation+1.
+    // Silently drop in-flight TCP inputs referencing pre-handover frames (advancing
+    // sequence) and rotate the renewal challenge on in-flight renewals instead of
+    // tearing down the preserved lease with `screen_frame_stale`.
+    const inHandoverGrace = live.visible && live.rtcHandover && !!live.lease?.ready
+      && live.handoverUntil !== undefined && this.now() < live.handoverUntil
+      && live.lease.expiresAt > this.now()
+      && live.value.controlAllowed && !!this.desktop?.accessibility && !this.desktop.locked;
+    if (inHandoverGrace && !this.fresh(live, input.frameSequence)) {
+      const lease = live.lease!;
+      if (input.type === "input" && lease.id === input.leaseId
+        && input.desktopId === live.value.desktopId && input.displayId === live.value.display.id
+        && input.displayRevision === live.value.display.revision && input.sequence > lease.sequence) {
+        lease.sequence = input.sequence;
+        return;
+      }
+      if (input.type === "renew" && lease.id === input.leaseId
+        && lease.challenge.nonce === input.challenge && lease.challenge.validUntil > this.now()) {
+        lease.challenge = this.renewChallenge();
+        this.notify(live);
         return;
       }
     }

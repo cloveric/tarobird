@@ -226,6 +226,36 @@ test('ending a Windows lease leaves the lifting to the native layer: no ups from
   assert.equal(refused.input.release(), false);
 });
 
+test('Windows releaseHeld() lifts and settles held inputs cleanly, and ends the lease if releaseAll() or settled() throws', () => {
+  // 1. Happy path: lifts via native.releaseAll(), settles keys and physical button, keeps lease alive.
+  const ok = inputLab({ swapped: { now: true } });
+  ok.send({ kind: 'key', code: 'ShiftLeft', down: true });
+  ok.send({ kind: 'button', x: 0.5, y: 0.5, button: 0, down: true, clicks: 1 });
+  ok.calls.length = 0;
+  assert.equal(ok.input.releaseHeld(), true);
+  assert.deepEqual(ok.calls, [['releaseAll'], ['settled', 'key', 0x2a], ['settled', 'button', 'right']]);
+  assert.deepEqual(ok.released, []);
+  assert.equal(ok.input.lease?.leaseId, LEASE);
+
+  // 2. HeldJournal settled() failure (e.g. disk write or compaction EBUSY): MUST end the lease, never swallow!
+  const settleFail = inputLab({ settled: () => { throw new Error('screen_held_record_failed'); } });
+  settleFail.send({ kind: 'key', code: 'ShiftLeft', down: true });
+  settleFail.send({ kind: 'button', x: 0.5, y: 0.5, button: 0, down: true, clicks: 1 });
+  assert.equal(settleFail.input.releaseHeld(), false);
+  assert.deepEqual(settleFail.released, ['screen_input_denied']);
+  assert.equal(settleFail.input.lease, undefined);
+
+  // 3. native.releaseAll() failure: nothing is settled (remains a crash-recovery candidate) and lease ends!
+  const nativeFail = inputLab();
+  nativeFail.send({ kind: 'key', code: 'KeyA', down: true });
+  nativeFail.calls.length = 0;
+  nativeFail.native.releaseAll = () => { throw new Error('screen_release_pending'); };
+  assert.equal(nativeFail.input.releaseHeld(), false);
+  assert.deepEqual(nativeFail.calls.filter(c => c[0] === 'settled'), []);
+  assert.deepEqual(nativeFail.released, ['screen_input_denied']);
+  assert.equal(nativeFail.input.lease, undefined);
+});
+
 test('text is typed as text; its line breaks and tabs are real keys, on record while they are typed', () => {
   const plain = inputLab();
   assert.equal(plain.send({ kind: 'text', text: '中文 😀' }), null);

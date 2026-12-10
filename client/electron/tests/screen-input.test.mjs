@@ -194,3 +194,19 @@ test('releaseHeld() lifts held keys and buttons cleanly across a transport hando
   // Subsequent input continues monotonically on the preserved lease.
   assert.equal(t.send({ kind: 'key', code: 'KeyB', down: true }), null);
 });
+
+test('releaseHeld() ends the lease with screen_input_denied on macOS if native key release or releaseAll throws', () => {
+  const keyFail = lab(); keyFail.grant();
+  assert.equal(keyFail.send({ kind: 'key', code: 'ShiftLeft', down: true }), null);
+  keyFail.input.native.key = () => { throw new Error('event_post_failed'); };
+  assert.equal(keyFail.input.releaseHeld(), false);
+  assert.deepEqual(keyFail.released, ['screen_input_denied']);
+  assert.equal(keyFail.input.lease, undefined);
+
+  const allFail = lab(); allFail.grant();
+  assert.equal(allFail.send({ kind: 'key', code: 'KeyA', down: true }), null);
+  allFail.input.native.releaseAll = () => { throw new Error('release_all_failed'); };
+  assert.equal(allFail.input.releaseHeld(), false);
+  assert.deepEqual(allFail.released, ['screen_input_denied']);
+  assert.equal(allFail.input.lease, undefined);
+});

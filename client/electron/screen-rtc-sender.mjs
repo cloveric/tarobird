@@ -47,7 +47,6 @@ export class ScreenRtcSender {
     this.hd = profile.h264Only;
     this.quality = profile.quality ?? (this.hd ? (encode.width > 2560 || encode.height > 2560 ? 'sharp' : 'qhd') : (encode.width <= 1280 && encode.height <= 800 ? 'smooth' : 'balanced'));
     this.maxFps = Math.min(profile.fps, SCREEN_RTC_HD_H264_MAX_FPS);
-    this.iceRestarted = false;
     this.canvas = undefined;
     this.context = undefined;
     this.timestamps = new Map();
@@ -133,18 +132,15 @@ export class ScreenRtcSender {
     })).pipeTo(streams.writable, { signal: this.abort.signal }).catch(() => this.fail());
     peer.onconnectionstatechange = () => {
       if (peer.connectionState === 'connected') {
-        this.iceRestarted = false;
         void this.#pollStats();
       } else if (peer.connectionState === 'failed') this.fail();
     };
     peer.oniceconnectionstatechange = () => {
       if (peer.iceConnectionState === 'connected' || peer.iceConnectionState === 'completed') {
-        this.iceRestarted = false;
         void this.#pollStats();
-      } else if (peer.iceConnectionState === 'disconnected' && !this.iceRestarted && typeof peer.restartIce === 'function') {
-        this.iceRestarted = true;
-        try { peer.restartIce(); } catch { /* unsupported */ }
       } else if (peer.iceConnectionState === 'failed') {
+        // Transient `disconnected` waits for WebRTC ICE connectivity-check recovery
+        // (receiver owns the bounded grace fallback); only terminal `failed` tears down.
         this.fail();
       }
     };
