@@ -52,17 +52,38 @@ final class HubTransport: @unchecked Sendable {
     func flushBackgroundPresence(completion: (() -> Void)? = nil) {
         queue.async {
             let frame = "{\"v\":1,\"type\":\"presence\",\"foreground\":false}"
-            let targets: [URLSessionWebSocketTask] = self.slots.values.compactMap { slot in
+            let targets: [(HubSlot, URLSessionWebSocketTask, Bool)] = self.slots.values.compactMap { slot in
                 guard slot.kind == "socket", slot.open, !slot.closing, slot.foregroundPresence,
-                      let task = slot.task as? URLSessionWebSocketTask, task.state == .running else { return nil }
+                      let task = slot.task as? URLSessionWebSocketTask,
+                      task.state == .running || (slot.paused && task.state == .suspended) else { return nil }
                 slot.foregroundPresence = false
-                return task
+                return (slot, task, slot.paused)
             }
             guard !targets.isEmpty else { completion?(); return }
             let group = DispatchGroup()
-            for task in targets {
+            for (slot, task, wasPaused) in targets {
+                slot.presenceFlushes += 1
+                if wasPaused {
+                    slot.restorePauseAfterFlush = true
+                    self.resume(slot)
+                }
                 group.enter()
-                task.send(.string(frame)) { _ in group.leave() }
+                task.send(.string(frame)) { [weak self, weak slot] _ in
+                    guard let self = self else { group.leave(); return }
+                    self.queue.async {
+                        if let slot = slot {
+                            slot.presenceFlushes = max(0, slot.presenceFlushes - 1)
+                            if slot.presenceFlushes == 0 {
+                                let shouldRestorePause = slot.restorePauseAfterFlush
+                                slot.restorePauseAfterFlush = false
+                                if shouldRestorePause && self.owns(slot) && !slot.closing && !slot.receiving && self.needsCreditPause(slot) {
+                                    self.pause(slot)
+                                }
+                            }
+                        }
+                        group.leave()
+                    }
+                }
             }
             if let completion = completion {
                 group.notify(queue: self.queue, execute: completion)
@@ -404,7 +425,16 @@ final class HubTransport: @unchecked Sendable {
     // own socket buffering is outside that bound). Acknowledgement, local close,
     // cancellation, document retirement, destruction and the slot deadline
     // remain the exits.
-    private func waitForCredit(_ slot: HubSlot) { pause(slot) }
+    private func needsCreditPause(_ slot: HubSlot) -> Bool {
+        slot.sent - slot.acknowledged >= 8 || slot.unacknowledgedBytes >= HubTLS.messageLimit || slot.pendingText != nil
+    }
+    private func waitForCredit(_ slot: HubSlot) {
+        if slot.presenceFlushes > 0 {
+            slot.restorePauseAfterFlush = true
+        } else {
+            pause(slot)
+        }
+    }
     fileprivate func socketClosed(_ slot: HubSlot, code: Int, reason: Data?) {
         guard owns(slot) else { return }
         finish(slot, nil, close: ["kind": "close", "code": code, "reason": reason.flatMap { String(data: $0, encoding: .utf8) } ?? "", "clean": !slot.closing])
@@ -440,14 +470,14 @@ private final class HubRouteFlight {
 // State is accessed only on the manager queue, including after async reads.
 fileprivate final class HubSlot: @unchecked Sendable {
     let id = UUID().uuidString, document: String, kind: String
-    var started = false, head = false, open = false, closing = false, paused = false, receiving = false, foregroundPresence = false
+    var started = false, head = false, open = false, closing = false, paused = false, receiving = false, foregroundPresence = false, restorePauseAfterFlush = false
     var route: String?, host: String?, task: URLSessionTask?, handler: HubTaskHandler?
     var screen: HubScreenSession?, screenToken: UInt64?
     var connection: HubTLSSession?
     var deadline: DispatchWorkItem?, closeDeadline: DispatchWorkItem?
     var openReply: HubTransport.Reply?, readReply: HubTransport.Reply?
     var stream: HubHTTPStream?, openingTask: Task<Void, Never>?, readingTask: Task<Void, Never>?
-    var sent = 0, acknowledged = 0, outgoingBytes = 0, bodyBytes = 0, unacknowledgedBytes = 0
+    var sent = 0, acknowledged = 0, outgoingBytes = 0, bodyBytes = 0, unacknowledgedBytes = 0, presenceFlushes = 0
     var receipts: [(sequence: Int, bytes: Int)] = []
     var pendingText: String?
     var sends: [String: HubTransport.Reply] = [:]

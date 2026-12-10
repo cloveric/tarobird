@@ -7,7 +7,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         guard let windowScene = scene as? UIWindowScene else { return }
         if let notificationResponse = connectionOptions.notificationResponse {
-            NotificationLaunchBridge.shared.capture(notificationResponse)
+            NotificationLaunchBridge.shared.captureLaunch(notificationResponse)
         }
 
         window = UIWindow(windowScene: windowScene)

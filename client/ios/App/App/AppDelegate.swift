@@ -1,17 +1,126 @@
+import Foundation
+
+/// Pure state machine for NotificationLaunchBridge so cold-launch capture,
+/// bounded/time-windowed deduplication, stale-bridge clearing, and push/local
+/// classification can be verified directly on macOS without UIKit.
+final class NotificationLaunchCore<Response> {
+    enum Action {
+        case drop
+        case buffered
+        case forward(AnyObject, Response)
+    }
+
+    static var defaultDedupWindow: TimeInterval { 30 }
+    static var defaultMaxRecentIdentifiers: Int { 64 }
+
+    private let lock = NSLock()
+    private let dedupWindow: TimeInterval
+    private let maxRecentIdentifiers: Int
+    private let now: () -> TimeInterval
+    private var pending: [Response] = []
+    private var recentLaunchIdentifiers: [(identifier: String, capturedAt: TimeInterval)] = []
+    private weak var bridge: AnyObject?
+
+    init(dedupWindow: TimeInterval = NotificationLaunchCore.defaultDedupWindow,
+         maxRecentIdentifiers: Int = NotificationLaunchCore.defaultMaxRecentIdentifiers,
+         now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.dedupWindow = dedupWindow
+        self.maxRecentIdentifiers = max(1, maxRecentIdentifiers)
+        self.now = now
+    }
+
+    static func isPushNotification(isPushTrigger: Bool, userInfo: [AnyHashable: Any]) -> Bool {
+        if isPushTrigger {
+            return true
+        }
+        return userInfo["conversationId"] is String || userInfo["aps"] != nil
+    }
+
+    /// Captures a scene-launch notification response before the newly created
+    /// bridge finishes loading. Clears any stale bridge reference from a
+    /// previous scene so the response always flushes into the incoming bridge.
+    @discardableResult
+    func captureLaunch(_ response: Response, identifier: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        self.bridge = nil
+        let timestamp = now()
+        pruneLocked(now: timestamp)
+        guard !containsLocked(identifier) else {
+            return false
+        }
+        recordLocked(identifier, at: timestamp)
+        pending.append(response)
+        return true
+    }
+
+    /// Processes a UNUserNotificationCenterDelegate didReceive callback.
+    /// Deduplicates against recently captured launch identifiers; otherwise
+    /// forwards to the active bridge or buffers until flush(to:) runs.
+    func receive(_ response: Response, identifier: String) -> Action {
+        lock.lock()
+        defer { lock.unlock() }
+        let timestamp = now()
+        pruneLocked(now: timestamp)
+        if containsLocked(identifier) {
+            return .drop
+        }
+        if let currentBridge = self.bridge {
+            return .forward(currentBridge, response)
+        }
+        recordLocked(identifier, at: timestamp)
+        pending.append(response)
+        return .buffered
+    }
+
+    /// Attaches the newly loaded bridge and drains any buffered responses.
+    func flush(to bridge: AnyObject) -> [Response] {
+        lock.lock()
+        defer { lock.unlock() }
+        self.bridge = bridge
+        let responses = pending
+        pending.removeAll()
+        return responses
+    }
+
+    func activeBridge() -> AnyObject? {
+        lock.lock()
+        defer { lock.unlock() }
+        return bridge
+    }
+
+    private func pruneLocked(now timestamp: TimeInterval) {
+        recentLaunchIdentifiers.removeAll { entry in
+            timestamp < entry.capturedAt || timestamp - entry.capturedAt > dedupWindow
+        }
+    }
+
+    private func containsLocked(_ identifier: String) -> Bool {
+        recentLaunchIdentifiers.contains { $0.identifier == identifier }
+    }
+
+    private func recordLocked(_ identifier: String, at timestamp: TimeInterval) {
+        if recentLaunchIdentifiers.count >= maxRecentIdentifiers {
+            recentLaunchIdentifiers.removeFirst(recentLaunchIdentifiers.count - maxRecentIdentifiers + 1)
+        }
+        recentLaunchIdentifiers.append((identifier: identifier, capturedAt: timestamp))
+    }
+}
+
+#if canImport(UIKit)
 import UIKit
 import Capacitor
 import UserNotifications
 
 /// Captures cold-launch notification responses before Capacitor installs its
-/// NotificationRouter during SceneDelegate.willConnectTo, then flushes them
-/// once PushNotificationsPlugin has loaded.
+/// NotificationRouter during SceneDelegate.willConnectTo, keeps itself
+/// installed as UNUserNotificationCenter.delegate after CapacitorBridge.init(),
+/// deduplicates cold-start didReceive callbacks, and forwards runtime events
+/// to Capacitor's NotificationRouter.
 final class NotificationLaunchBridge: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationLaunchBridge()
 
-    private let lock = NSLock()
-    private var pending: [UNNotificationResponse] = []
-    private var seenIdentifiers: Set<String> = []
-    private weak var bridge: CAPBridgeProtocol?
+    private let core = NotificationLaunchCore<UNNotificationResponse>()
 
     func installEarlyDelegate() {
         let center = UNUserNotificationCenter.current()
@@ -20,35 +129,18 @@ final class NotificationLaunchBridge: NSObject, UNUserNotificationCenterDelegate
         }
     }
 
-    func capture(_ response: UNNotificationResponse) {
-        let forwardTo: CAPBridgeProtocol?
-        lock.lock()
-        let identifier = response.notification.request.identifier
-        guard seenIdentifiers.insert(identifier).inserted else {
-            lock.unlock()
-            return
-        }
-        if let bridge = self.bridge {
-            forwardTo = bridge
-        } else {
-            pending.append(response)
-            forwardTo = nil
-        }
-        lock.unlock()
-
-        if let forwardTo = forwardTo {
-            Self.dispatch(response, to: forwardTo)
-        }
+    func captureLaunch(_ response: UNNotificationResponse) {
+        core.captureLaunch(response, identifier: response.notification.request.identifier)
     }
 
     func flush(to bridge: CAPBridgeProtocol?) {
         guard let bridge = bridge else { return }
-        lock.lock()
-        self.bridge = bridge
-        let responses = pending
-        pending.removeAll()
-        lock.unlock()
-
+        let responses = core.flush(to: bridge)
+        // CapacitorBridge.init() sets UNUserNotificationCenter.current().delegate
+        // to its NotificationRouter when handleApplicationNotifications is true.
+        // Re-install ourselves so every subsequent didReceive and willPresent
+        // passes through deduplication and delegates cleanly to Capacitor.
+        UNUserNotificationCenter.current().delegate = self
         for response in responses {
             Self.dispatch(response, to: bridge)
         }
@@ -56,17 +148,22 @@ final class NotificationLaunchBridge: NSObject, UNUserNotificationCenterDelegate
 
     private static func shouldForwardToPushHandler(_ response: UNNotificationResponse) -> Bool {
         let request = response.notification.request
-        if request.trigger?.isKind(of: UNPushNotificationTrigger.self) == true {
-            return true
-        }
-        let userInfo = request.content.userInfo
-        return userInfo["conversationId"] is String || userInfo["aps"] != nil
+        return NotificationLaunchCore<UNNotificationResponse>.isPushNotification(
+            isPushTrigger: request.trigger?.isKind(of: UNPushNotificationTrigger.self) == true,
+            userInfo: request.content.userInfo
+        )
     }
 
-    private static func dispatch(_ response: UNNotificationResponse, to bridge: CAPBridgeProtocol) {
-        guard shouldForwardToPushHandler(response) else { return }
+    private static func dispatch(_ response: UNNotificationResponse,
+                                 to bridge: CAPBridgeProtocol,
+                                 completion: (() -> Void)? = nil) {
         let forward = {
-            bridge.notificationRouter.pushNotificationHandler?.didReceive(response: response)
+            if shouldForwardToPushHandler(response) {
+                bridge.notificationRouter.pushNotificationHandler?.didReceive(response: response)
+            } else {
+                bridge.notificationRouter.localNotificationHandler?.didReceive(response: response)
+            }
+            completion?()
         }
         if Thread.isMainThread {
             forward()
@@ -78,14 +175,28 @@ final class NotificationLaunchBridge: NSObject, UNUserNotificationCenterDelegate
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        if let bridge = core.activeBridge() as? CAPBridgeProtocol {
+            bridge.notificationRouter.userNotificationCenter(center,
+                                                             willPresent: notification,
+                                                             withCompletionHandler: completionHandler)
+            return
+        }
         completionHandler([.banner, .list, .sound, .badge])
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
-        capture(response)
-        completionHandler()
+        switch core.receive(response, identifier: response.notification.request.identifier) {
+        case .drop, .buffered:
+            completionHandler()
+        case .forward(let rawBridge, let received):
+            if let bridge = rawBridge as? CAPBridgeProtocol {
+                Self.dispatch(received, to: bridge, completion: completionHandler)
+            } else {
+                completionHandler()
+            }
+        }
     }
 }
 
@@ -147,3 +258,4 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
 }
+#endif
