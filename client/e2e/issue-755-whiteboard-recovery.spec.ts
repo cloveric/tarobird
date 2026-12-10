@@ -1,10 +1,12 @@
 import { test, expect, type Page } from "@playwright/test";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
 import type { WorkbenchBroker } from "../../src/hub/workbench.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
+import { singleHostCacheName } from "./fixtures/cache.js";
 import { selectConversation, showDisconnectedBots, waitForClientOnline } from "./fixtures/mobile.js";
 import { workbenchContentTargets } from "./fixtures/workbench-targets.js";
 import { imageViewerFixture } from "./fixtures/image-viewer.js";
@@ -46,13 +48,14 @@ async function startAnnotatedFixture(page: Page) {
       context.fillRect(24, 16, 48, 32);
       return canvas.toDataURL("image/png").split(",")[1]!;
     });
-    await panel(page).locator('input[accept^=".excalidraw"]').setInputFiles({
+    const activePane = panel(page).locator(".workbench-pane-active");
+    await activePane.locator('input[accept^=".excalidraw"]').setInputFiles({
       name: "original.png",
       mimeType: "image/png",
       buffer: Buffer.from(png, "base64"),
     });
-    await expect(panel(page).locator(".workbench-canvas")).toHaveAttribute("data-board-revision", /^[1-9]/);
-    await panel(page).getByRole("button", { name: "发给 Bot", exact: true }).click();
+    await expect(activePane.locator(".workbench-canvas")).toHaveAttribute("data-board-revision", /^[1-9]/);
+    await activePane.getByRole("button", { name: "发给 Bot", exact: true }).click();
     await page.getByRole("dialog", { name: "发送改图材料", exact: true }).getByRole("button", { name: "加入聊天草稿", exact: true }).click();
     await expect(page.locator(".workbench-draft-notice")).toBeVisible();
     await expect(page.getByLabel("草稿状态", { exact: true })).toHaveText("草稿已保存");
@@ -282,7 +285,12 @@ test("desktop single-image quote and quick whiteboard edit from thumbnail hover 
 });
 
 test("phone ImageViewer toolbar supports single-image quote and whiteboard edit without overflow", async ({ browser }, info) => {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+    userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+  });
   const page = await context.newPage();
   const env = await imageViewerFixture(page);
   try {
@@ -317,8 +325,271 @@ test("phone ImageViewer toolbar supports single-image quote and whiteboard edit 
     await expect(viewer).toHaveCount(0);
     await expect(panel(page)).toBeVisible();
     await expect(panel(page).locator(".workbench-canvas")).toHaveAttribute("data-board-revision", "1");
+
+    // Unsupported image (SVG) from phone viewer surfaces localized error inside the opened workbench panel.
+    await panel(page).getByRole("button", { name: "返回聊天", exact: true }).tap();
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="#254eb2"/></svg>');
+    const svgId = await env.hub.attachments.importForBot("photo", {
+      conversationId: env.chat.id,
+      name: "vector.svg",
+      mime: "image/svg+xml",
+      size: svg.length,
+      sha256: createHash("sha256").update(svg).digest("hex"),
+    }, svg);
+    const svgMsg = await env.hub.store.publishBotMessage("photo", {
+      conversationId: env.chat.id,
+      blocks: [{ type: "image", attachmentId: svgId, title: "矢量图" }],
+    });
+    const svgRow = page.locator(`[data-message-id="${svgMsg.id}"]`);
+    await expect(svgRow.getByRole("button", { name: "矢量图", exact: true })).toBeVisible();
+    await svgRow.getByRole("button", { name: "矢量图", exact: true }).tap();
+    await expect(viewer.locator("img")).toBeVisible();
+    await editBtn.tap();
+    await expect(viewer).toHaveCount(0);
+    await expect(panel(page)).toBeVisible();
+    const wbError = panel(page).locator(".workbench-error");
+    await expect(wbError).toBeVisible();
+    await expect(wbError).toContainText("支持 PNG、JPEG、WebP 和 GIF，单张图片不超过 16 MB。");
+    await expect(wbError).not.toContainText("whiteboard_image_limit");
+    await page.screenshot({ path: info.outputPath("workbench-image-error-phone.png") });
+    await panel(page).getByRole("button", { name: "返回聊天", exact: true }).tap();
+    await expect(svgRow.locator("small[role='alert']")).toContainText("支持 PNG、JPEG、WebP 和 GIF，单张图片不超过 16 MB。");
+    await expect(svgRow.locator("small[role='alert']")).not.toContainText("whiteboard_image_limit");
   } finally {
     await context.close();
     await env.close();
+  }
+});
+
+test("stale-layout second window preserves newer workbenchDraft on focus and recovers via conflict retry", async ({ context, page }) => {
+  await page.setViewportSize({ width: 1280, height: 820 });
+  const fixture = await startAnnotatedFixture(page);
+  const secondPage = await context.newPage();
+  await secondPage.setViewportSize({ width: 1280, height: 820 });
+  try {
+    // Open second window with the same device/IDB and initialize its workbench controller on board #1.
+    await secondPage.goto(fixture.hub.url);
+    await waitForClientOnline(secondPage);
+    await showDisconnectedBots(secondPage);
+    await selectConversation(secondPage, fixture.conversation.title);
+    await secondPage.getByRole("button", { name: "工作台", exact: true }).click();
+    await expect(panel(secondPage)).toBeVisible();
+    await expect(panel(secondPage).getByRole("tab", { name: "原图白板", exact: true })).toBeVisible();
+    // Keep secondPage's workbench controller loaded with board #1, while closing its panel.
+    await panel(secondPage).getByRole("button", { name: "返回聊天", exact: true }).click();
+
+    // Window A creates a brand new board #2 (not broadcast to secondPage's layout) and annotates it.
+    await page.bringToFront();
+    await panel(page).getByRole("button", { name: "新建内容", exact: true }).click();
+    await panel(page).getByRole("menu").getByRole("button", { name: "新建白板", exact: true }).click();
+    await expect(panel(page).locator(".workbench-pane-active .workbench-canvas")).not.toHaveAttribute("data-board-id", fixture.boardId);
+    const board2Id = (await panel(page).locator(".workbench-pane-active .workbench-canvas").getAttribute("data-board-id"))!;
+    expect(board2Id).toBeTruthy();
+    expect(board2Id).not.toBe(fixture.boardId);
+    await fixture.addAnnotationDraft();
+    // Wait until Window A has finished persisting the new board #2 workbenchDraft to IDB.
+    await expect(page.locator(".attachment-draft-file")).toHaveCount(4);
+    await expect.poll(async () => page.evaluate(async (convId) => {
+      for (const info of await indexedDB.databases()) {
+        if (!info.name) continue;
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {
+          const req = indexedDB.open(info.name!);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+        try {
+          if (!db.objectStoreNames.contains("conversationDrafts")) continue;
+          const stored = await new Promise<any>((resolve, reject) => {
+            const req = db.transaction("conversationDrafts").objectStore("conversationDrafts").get(convId);
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+          });
+          if (stored?.workbench?.context?.target?.tabId) return stored.workbench.context.target.tabId as string;
+        } finally {
+          db.close();
+        }
+      }
+      return undefined;
+    }, fixture.conversation.id)).toBe(board2Id);
+
+    // Bring Window B to front: useConversationDrafts reloads the draft for board #2 while Window B's
+    // in-memory workbench layout still only knows board #1. Window B MUST NOT wipe Window A's valid draft.
+    await secondPage.bringToFront();
+    await secondPage.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(secondPage.locator(".attachment-draft-file")).toHaveCount(4);
+    const noticeB = secondPage.locator(".workbench-draft-notice");
+    await expect(noticeB).toBeVisible();
+    const openOriginalB = noticeB.getByRole("button", { name: "打开原白板", exact: true });
+    await expect(openOriginalB).toBeVisible();
+
+    // Attempting to send from Window B must also verify IDB instead of clearing the valid draft.
+    await secondPage.getByRole("button", { name: "发送消息", exact: true }).click();
+    await expect(secondPage.locator(".error-banner")).toContainText("打开原白板");
+    await expect(noticeB).toBeVisible();
+
+    // Clicking 打开原白板 in Window B hits workbench_revision_conflict, adopts the newer layout, and retries cleanly.
+    await openOriginalB.click();
+    await expect(panel(secondPage)).toBeVisible();
+    await expect(panel(secondPage).locator(`.workbench-pane-active .workbench-canvas[data-board-id="${board2Id}"]`)).toBeVisible();
+    await expect(secondPage.locator(".error-banner")).toHaveCount(0);
+    await expect(noticeB).toBeVisible();
+    await expect(openOriginalB).toHaveCount(0);
+
+    // Sending from Window B succeeds and binds to board #2.
+    await secondPage.getByRole("button", { name: "发送消息", exact: true }).click();
+    await expect.poll(async () => (await fixture.hub.store.db.get<{ id: string }>("SELECT id FROM messages WHERE author_type='user' AND conversation_id=?", [fixture.conversation.id]))?.id).toBeTruthy();
+    const sent = (await fixture.hub.store.db.get<{ id: string }>("SELECT id FROM messages WHERE author_type='user' AND conversation_id=?", [fixture.conversation.id]))!;
+    expect(await fixture.broker.contextForMessage("owner", sent.id, fixture.conversation.id)).toMatchObject({
+      target: { tabId: board2Id },
+      imageEdit: { boardId: board2Id },
+    });
+  } finally {
+    await secondPage.close();
+    await fixture.close();
+  }
+});
+
+test("orphan IDB board item recovers via 打开原白板 without wiping workbenchDraft", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 820 });
+  const fixture = await startAnnotatedFixture(page);
+  try {
+    await panel(page).getByRole("button", { name: "返回聊天", exact: true }).click();
+    // Remove boardId from workbenchLayouts (tabs & closed) while keeping the board document in workbenchBoards.
+    await page.evaluate(async (orphanId) => {
+      for (const info of await indexedDB.databases()) {
+        if (!info.name) continue;
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {
+          const req = indexedDB.open(info.name!);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+        try {
+          if (!db.objectStoreNames.contains("workbenchLayouts")) continue;
+          const tx = db.transaction(["workbenchLayouts"], "readwrite");
+          const store = tx.objectStore("workbenchLayouts");
+          const keys = await new Promise<IDBValidKey[]>((resolve, reject) => {
+            const req = store.getAllKeys();
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+          });
+          for (const key of keys) {
+            const layout = await new Promise<any>((resolve, reject) => {
+              const req = store.get(key);
+              req.onsuccess = () => resolve(req.result);
+              req.onerror = () => reject(req.error);
+            });
+            if (!layout) continue;
+            layout.tabs = (layout.tabs ?? []).filter((tab: { id: string }) => tab.id !== orphanId);
+            layout.closed = (layout.closed ?? []).filter((tab: { id: string }) => tab.id !== orphanId);
+            layout.visible = (layout.visible ?? []).filter((id: string) => id !== orphanId);
+            if (layout.active === orphanId) layout.active = layout.visible[0] ?? null;
+            store.put(layout, key);
+          }
+          await new Promise<void>((resolve, reject) => {
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+          });
+        } finally {
+          db.close();
+        }
+      }
+    }, fixture.boardId);
+
+    await page.reload();
+    await waitForClientOnline(page);
+    await selectConversation(page, fixture.conversation.title);
+    const notice = page.locator(".workbench-draft-notice");
+    await expect(notice).toBeVisible();
+    const openOriginal = notice.getByRole("button", { name: "打开原白板", exact: true });
+    await expect(openOriginal).toBeVisible();
+
+    // Clicking 打开原白板 opens workbench (controller.ready=true with missing tab reference) and restores via openLibraryFile.
+    await openOriginal.click();
+    await expect(panel(page)).toBeVisible();
+    await expect(panel(page).locator(`.workbench-canvas[data-board-id="${fixture.boardId}"]`)).toBeVisible();
+    await expect(notice).toBeVisible();
+    await expect(openOriginal).toHaveCount(0);
+
+    // Sending succeeds and binds to the restored orphan board.
+    await page.getByRole("button", { name: "发送消息", exact: true }).click();
+    await expect.poll(async () => (await fixture.hub.store.db.get<{ id: string }>("SELECT id FROM messages WHERE author_type='user' AND conversation_id=?", [fixture.conversation.id]))?.id).toBeTruthy();
+    const sent = (await fixture.hub.store.db.get<{ id: string }>("SELECT id FROM messages WHERE author_type='user' AND conversation_id=?", [fixture.conversation.id]))!;
+    expect(await fixture.broker.contextForMessage("owner", sent.id, fixture.conversation.id)).toMatchObject({
+      target: { tabId: fixture.boardId },
+      imageEdit: { boardId: fixture.boardId },
+    });
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("revoked read-only device does not mutate stale workbenchDraft or enable notice actions", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 820 });
+  const fixture = await startAnnotatedFixture(page);
+  try {
+    await panel(page).getByRole("button", { name: "返回聊天", exact: true }).click();
+    // Delete the board document from IDB so the draft is stale once reloaded under a revoked identity.
+    await page.evaluate(async (deletedId) => {
+      for (const info of await indexedDB.databases()) {
+        if (!info.name) continue;
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {
+          const req = indexedDB.open(info.name!);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+        try {
+          if (!db.objectStoreNames.contains("workbenchBoards")) continue;
+          const tx = db.transaction(["workbenchBoards"], "readwrite");
+          const store = tx.objectStore("workbenchBoards");
+          const keys = await new Promise<IDBValidKey[]>((resolve, reject) => {
+            const req = store.getAllKeys();
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+          });
+          for (const key of keys) {
+            if (Array.isArray(key) && key[1] === deletedId) store.delete(key);
+          }
+          await new Promise<void>((resolve, reject) => {
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+          });
+        } finally {
+          db.close();
+        }
+      }
+    }, fixture.boardId);
+
+    const device = (await fixture.hub.store.devices("owner")).find(item => item.id !== "pairing_fixture_owner")!;
+    await fixture.hub.auth.revoke(device.id, "local-owner");
+    await expect(page.locator(".error-banner")).toContainText("此设备已被吊销，请重新配对", { timeout: 7000 });
+    await page.waitForFunction(async (databaseName) => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const req = indexedDB.open(databaseName);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      try {
+        return await new Promise<boolean>((resolve, reject) => {
+          const req = db.transaction("settings").objectStore("settings").get("revokedIdentity");
+          req.onsuccess = () => resolve(typeof req.result === "string");
+          req.onerror = () => reject(req.error);
+        });
+      } finally {
+        db.close();
+      }
+    }, await singleHostCacheName(page));
+
+    await page.reload();
+    await expect(page.locator(".error-banner")).toContainText("此设备已被吊销，请重新配对");
+    await selectConversation(page, fixture.conversation.title);
+    const notice = page.locator(".workbench-draft-notice");
+    await expect(notice).toBeVisible();
+    // Auto-clear must not run while connection.isReadOnly -> no draft_identity_revoked alert.
+    await expect(page.locator(".draft-save-error")).toHaveCount(0);
+    // Notice actions are disabled / omitted in read-only mode.
+    await expect(notice.getByRole("button", { name: "打开原白板", exact: true })).toHaveCount(0);
+    await expect(notice.getByRole("button", { name: "取消白板回填", exact: true })).toBeDisabled();
+  } finally {
+    await fixture.close();
   }
 });

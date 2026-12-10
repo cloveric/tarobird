@@ -337,4 +337,16 @@ describe("workbench App command fencing", () => {
     expect(await f.controller.context()).toBeUndefined(); expect(f.controller.getSnapshot().error).toBe("markdown_context_not_saved"); expect(note.text()).toBe("unsaved");
   });
 
+  it("rejects unsupported or oversized images in openImage before creating a blank board", async () => {
+    const f = await fixture(emptyWorkbench());
+    const svg = new File(["<svg xmlns='http://www.w3.org/2000/svg'/>"], "vector.svg", { type: "image/svg+xml" });
+    await expect(f.controller.openImage(svg)).rejects.toThrow("whiteboard_image_limit");
+    expect(f.controller.getSnapshot().layout.tabs).toHaveLength(0);
+    expect(f.stored().tabs).toHaveLength(0);
+
+    const emptyPng = new File([], "empty.png", { type: "image/png" });
+    await expect(f.controller.openImage(emptyPng)).rejects.toThrow("whiteboard_image_limit");
+    expect(f.controller.getSnapshot().layout.tabs).toHaveLength(0);
+  });
+
 });

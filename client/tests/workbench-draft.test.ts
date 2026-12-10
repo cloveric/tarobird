@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { settleSentDraft } from "../src/conversation-drafts.js";
 import type { ConversationDraft } from "../src/storage.js";
 import { workbenchDraftFilesMatch, workbenchDraftStatus, workbenchDraftTarget, type WorkbenchDraft } from "../src/workbench-draft.js";
+import { workbenchErrorText } from "../src/workbench-error.js";
 
 function file(bytes: number, type = "image/png", name = "image.png"): File {
   return new File([new Uint8Array(bytes)], name, { type });
@@ -193,5 +194,21 @@ describe("settleSentDraft workbench cleanup", () => {
     const settled = settleSentDraft(current, sent, true);
     expect(settled.workbench).toBeUndefined();
     expect(settled.files).toEqual([f1, f2, f3]);
+  });
+});
+
+describe("workbenchErrorText whiteboard image limits", () => {
+  it("translates whiteboard image error codes instead of exposing raw codes", () => {
+    for (const code of [
+      "whiteboard_image_limit",
+      "whiteboard_image_dimensions",
+      "whiteboard_storage_limit",
+      "whiteboard_unsupported_image",
+      "whiteboard_invalid_image",
+    ]) {
+      const text = workbenchErrorText(code);
+      expect(text).not.toContain(code);
+      expect(text.length).toBeGreaterThan(0);
+    }
   });
 });

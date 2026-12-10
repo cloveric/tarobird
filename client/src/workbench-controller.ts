@@ -5,7 +5,7 @@ import { DesignSession } from "./workbench-design-session.js";
 import { existingDesignShareManager } from "./workbench-design-collaboration.js";
 import { emptyDesignDocument, validateDesignDocument, type DesignDocument } from "./workbench-design.js";
 import { importPptxToSlides } from "./workbench-slides-pptx-import.js";
-import { currentWhiteboardCopy, workbenchHostCopyId, workbenchHostCopyListSchema, workbenchHostCopySchema, workbenchHostCopySummarySchema, type WorkbenchHostCopyLink, type WorkbenchHostCopyWrite } from "../../src/client-protocol/workbench-host-copy.js";
+import { boardRasterMime, currentWhiteboardCopy, workbenchHostCopyId, workbenchHostCopyListSchema, workbenchHostCopySchema, workbenchHostCopySummarySchema, type WorkbenchHostCopyLink, type WorkbenchHostCopyWrite } from "../../src/client-protocol/workbench-host-copy.js";
 import { designCreateSchema, designFormatSchema, designFormatTitle, DESIGN_DOCUMENT_BYTES, type DesignFormat } from "../../src/client-protocol/workbench-design.js";
 import { readBrowserDevicePreview } from "./workbench-browser-tools.js";
 import { noteRecoveryKey, readNoteRecovery, rememberNoteRecovery } from "./workbench-note-recovery.js";
@@ -828,6 +828,7 @@ export class WorkbenchController {
     if (boards.size !== this.snapshot.boards.size) this.publish({ boards });
   }
   async openImage(file: File, options: { attachmentId?: string; tabId?: string } = {}): Promise<BoardResult> {
+    if (!boardRasterMime.test(file.type) || !file.size || file.size > 16 * 1024 * 1024) throw new Error("whiteboard_image_limit");
     const id = options.tabId ?? (this.snapshot.layout.tabs.find(tab => tab.id === this.snapshot.layout.active)?.kind === "whiteboard" ? this.snapshot.layout.active! : await this.createBoard());
     this.tab(id, "whiteboard"); await this.change({ type: "select", id });
     const board = await this.waitBoard(id), current = await board.read();

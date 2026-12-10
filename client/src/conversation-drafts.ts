@@ -35,9 +35,10 @@ export function keptMentionTargets(targets: Draft["mentionTargets"], text: strin
 
 /** The cache belongs to one pairing. Delayed setters keep their conversation;
  * IDB compares revisions, so another window's edits cannot be silently erased. */
-export function useConversationDrafts(conversationId: string, cache: ClientCache, identity: Identity) {
+export function useConversationDrafts(conversationId: string, cache: ClientCache, identity: Identity, readOnly = false) {
   const entries = useRef(new Map<string, Entry>());
   const activeConversation = useRef(conversationId); activeConversation.current = conversationId;
+  const readOnlyRef = useRef(readOnly); readOnlyRef.current = readOnly;
   const [, render] = useState(0), mounted = useRef(true);
   const notify = useCallback(() => { if (mounted.current) render(value => value + 1); }, []);
   const entry = (id: string): Entry => {
@@ -76,7 +77,7 @@ export function useConversationDrafts(conversationId: string, cache: ClientCache
       value.draft = loaded;
       value.replayBase = undefined;
       value.ready = true; value.error = undefined;
-      if (value.edits.length || repaired) { value.edits = []; persist(id, value); }
+      if (value.edits.length || (repaired && !readOnlyRef.current)) { value.edits = []; persist(id, value); }
     }).catch(error => { value.error = error instanceof Error ? error.message : "draft_read_failed"; })
       .finally(() => { value.loading = undefined; notify(); });
   };

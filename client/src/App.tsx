@@ -317,7 +317,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   if (forwarding) forwardOrigin.current = { conversationId: forwarding.conversationId, messageId: forwarding.id };
   const [copied, setCopied] = useState<string>(); const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(copiedTimer.current), []);
-  const { files, workbench: workbenchDraft, getWorkbenchDraft, addWorkbenchAnnotation, clearWorkbench, setFiles: setRichFiles, reply, setReply: setRichReply, previewChoice, setPreviewChoice, recipients: savedRecipients, setRecipients: saveRecipients, replyRecipient: savedReplyRecipient, setReplyRecipient: saveReplyRecipient, mentionTargets, setMentionTarget, keepMentionTargets, ready: richDraftReady, saving: richDraftSaving, pendingAny: richDraftPendingAny, failedAny: richDraftFailedAny, error: richDraftError, hasContent: richDraftContent, retry: retryRichDraft, clearSent: clearSentRichDraft, flush: flushRichDraft } = useConversationDrafts(selected, cache, connection.identity);
+  const { files, workbench: workbenchDraft, getWorkbenchDraft, addWorkbenchAnnotation, clearWorkbench, setFiles: setRichFiles, reply, setReply: setRichReply, previewChoice, setPreviewChoice, recipients: savedRecipients, setRecipients: saveRecipients, replyRecipient: savedReplyRecipient, setReplyRecipient: saveReplyRecipient, mentionTargets, setMentionTarget, keepMentionTargets, ready: richDraftReady, saving: richDraftSaving, pendingAny: richDraftPendingAny, failedAny: richDraftFailedAny, error: richDraftError, hasContent: richDraftContent, retry: retryRichDraft, clearSent: clearSentRichDraft, flush: flushRichDraft } = useConversationDrafts(selected, cache, connection.identity, connection.isReadOnly);
   const [voiceMode, setVoiceMode] = useState(false);
   const [conversationNoticesOpen, setConversationNoticesOpen] = useState(false);
   const conversationNoticesTrigger = useRef<HTMLButtonElement>(null);
@@ -730,7 +730,16 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   const workbenchEntry = useMemo(() => workbenchEligible ? {
     openChart: async (source: WorkbenchSource) => { const controller = await openWorkbench(); await controller.openChart(source); },
     openBrowser: async (url: string) => { const controller = await openWorkbench(); await controller.openBrowser(url); },
-    openImage: async (file: File, attachmentId?: string) => { const controller = await openWorkbench(); await controller.openImage(file, {attachmentId}); },
+    openImage: async (file: File, attachmentId?: string) => {
+      const controller = await openWorkbench();
+      try {
+        await controller.openImage(file, { attachmentId });
+      } catch (cause) {
+        const code = cause instanceof Error ? cause.message : "workbench_unavailable";
+        controller.setError(code);
+        throw cause;
+      }
+    },
   } : undefined, [workbenchEligible, openWorkbench]);
   const sideTrigger = useRef<HTMLButtonElement>(null);
   const sideEligible = visible && !pane && desktopDevice && !!state.sideAvailable && !connection.isReadOnly && current?.type === "direct" && !current.parentId && current.botIds.length === 1 && !current.archived;
@@ -1533,19 +1542,19 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     if (!workbenchDraft) setError(prev => prev === staleBoardError || prev === staleDesignError ? "" : prev);
   }, [workbenchDraft, staleBoardError, staleDesignError]);
   useEffect(() => {
-    if (!workbenchDraft || !richDraftReady || !selected || !state.user?.id || !connection.identity.hubPublicKey) return;
-    if (draftWorkbenchStatus === "foreign-device" || draftWorkbenchStatus === "missing") {
+    if (!workbenchDraft || !richDraftReady || !selected || !state.user?.id || !connection.identity.hubPublicKey || connection.isReadOnly) return;
+    if (draftWorkbenchStatus === "foreign-device") {
       clearWorkbench();
       return;
     }
-    if (workbench.controller) return;
     const target = workbenchDraftTarget(workbenchDraft);
     if (!target) { clearWorkbench(); return; }
+    if (workbench.controller && draftWorkbenchStatus !== "missing") return;
     const scope = workbenchScope(connection.identity.hubPublicKey, state.user.id, selected);
     let cancelled = false;
     const verify = () => {
       void cache.hasWorkbenchItem(scope, target.kind, target.id).then(exists => {
-        if (cancelled || exists || currentSelection.current !== selected) return;
+        if (cancelled || exists || currentSelection.current !== selected || connection.isReadOnly) return;
         try { if (getWorkbenchDraft() !== workbenchDraft) return; } catch { return; }
         clearWorkbench();
       }).catch(() => undefined);
@@ -1555,31 +1564,54 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
       if (ids.includes(target.id)) verify();
     });
     return () => { cancelled = true; unsubscribe?.(); };
-  }, [workbenchDraft, richDraftReady, selected, state.user?.id, connection.identity.hubPublicKey, draftWorkbenchStatus, workbench.controller, cache]);
+  }, [workbenchDraft, richDraftReady, selected, state.user?.id, connection.identity.hubPublicKey, connection.isReadOnly, draftWorkbenchStatus, workbench.controller, cache]);
   const openDraftWorkbenchTarget = async () => {
     if (!workbenchDraft || !workbenchEligible) return;
     const originConversation = selected;
     const originDraft = workbenchDraft;
     const target = workbenchDraftTarget(originDraft);
-    if (!target || originDraft.context.target.deviceId !== connection.identity.deviceId) {
+    const clearIfUnchanged = (): boolean => {
+      if (connection.isReadOnly) return false;
+      try { if (getWorkbenchDraft() !== originDraft) return false; } catch { return false; }
       clearWorkbench();
+      return true;
+    };
+    if (!target || originDraft.context.target.deviceId !== connection.identity.deviceId) {
+      clearIfUnchanged();
       return;
     }
     try {
       const controller = await openWorkbench();
       if (currentSelection.current !== originConversation) return;
-      const layout = controller.getSnapshot().layout;
-      if (layout.tabs.some(tab => tab.id === target.id && tab.kind === target.kind)) {
-        await controller.change({ type: "select", id: target.id });
+      const openTarget = async (): Promise<boolean> => {
+        const layout = controller.getSnapshot().layout;
+        if (layout.tabs.some(tab => tab.id === target.id && tab.kind === target.kind)) {
+          await controller.change({ type: "select", id: target.id });
+          return true;
+        }
+        if (layout.closed.some(tab => tab.id === target.id && tab.kind === target.kind)) {
+          await controller.reopen(target.id);
+          return true;
+        }
+        if (await cache.hasWorkbenchItem(controller.scope, target.kind, target.id)) {
+          await controller.openLibraryFile({ scope: controller.scope, conversationId: originConversation, kind: target.kind, id: target.id });
+          return true;
+        }
+        return false;
+      };
+      let opened: boolean;
+      try {
+        opened = await openTarget();
+      } catch (cause) {
+        if (currentSelection.current !== originConversation) return;
+        const code = cause instanceof Error ? cause.message : "";
+        if (code !== "workbench_revision_conflict") throw cause;
+        opened = await openTarget();
+      }
+      if (currentSelection.current !== originConversation) return;
+      if (opened) {
         setError(prev => prev === staleBoardError || prev === staleDesignError ? "" : prev);
-      } else if (layout.closed.some(tab => tab.id === target.id && tab.kind === target.kind)) {
-        await controller.reopen(target.id);
-        setError(prev => prev === staleBoardError || prev === staleDesignError ? "" : prev);
-      } else if (await cache.hasWorkbenchItem(controller.scope, target.kind, target.id)) {
-        await controller.openLibraryFile({ scope: controller.scope, conversationId: originConversation, kind: target.kind, id: target.id });
-        setError(prev => prev === staleBoardError || prev === staleDesignError ? "" : prev);
-      } else {
-        clearWorkbench();
+      } else if (clearIfUnchanged()) {
         setError(target.kind === "design"
           ? t("原设计已不存在，已自动取消设计关联，现在可以直接发送消息。")
           : t("原白板已不存在，已自动取消白板回填关联，现在可以直接发送消息。"));
@@ -1588,10 +1620,11 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
       if (currentSelection.current !== originConversation) return;
       const code = cause instanceof Error ? cause.message : "";
       if (code === "whiteboard_not_found" || code === "design_not_found") {
-        clearWorkbench();
-        setError(target.kind === "design"
-          ? t("原设计已不存在，已自动取消设计关联，现在可以直接发送消息。")
-          : t("原白板已不存在，已自动取消白板回填关联，现在可以直接发送消息。"));
+        if (clearIfUnchanged()) {
+          setError(target.kind === "design"
+            ? t("原设计已不存在，已自动取消设计关联，现在可以直接发送消息。")
+            : t("原白板已不存在，已自动取消白板回填关联，现在可以直接发送消息。"));
+        }
       } else {
         setError(workbenchErrorText(code || "workbench_unavailable", locale));
       }
@@ -1842,13 +1875,13 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
         const target = workbenchDraftTarget(workbenchDraft);
         const isDesign = workbenchDraft.context.kind === "design";
         const foreign = workbenchDraft.context.target.deviceId !== connection.identity.deviceId;
-        const missing = !foreign && (!target || (workbench.controller?.getSnapshot().ready
-          ? draftWorkbenchStatus === "missing"
-          : !!(connection.identity.hubPublicKey && state.user?.id
-            && !await cache.hasWorkbenchItem(workbenchScope(connection.identity.hubPublicKey, state.user.id, selected), target.kind, target.id).catch(() => true))));
+        const missing = !foreign && (!target || !!(connection.identity.hubPublicKey && state.user?.id
+          && !await cache.hasWorkbenchItem(workbenchScope(connection.identity.hubPublicKey, state.user.id, selected), target.kind, target.id).catch(() => true)));
         if (sendBusy.current || currentSelection.current !== workbenchSendOrigin) { timing?.fail("aborted"); return; }
         if (foreign || missing) {
-          clearWorkbench();
+          if (!connection.isReadOnly) {
+            try { if (getWorkbenchDraft() === workbenchDraft) clearWorkbench(); } catch { /* ignore */ }
+          }
           throw new Error(isDesign
             ? t("原设计已不存在，已自动取消设计关联，请确认草稿后再次发送。")
             : t("原白板已不存在，已自动取消白板回填关联，请确认草稿后再次发送。"));
@@ -3053,14 +3086,15 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     {!searchResults && selected && (current?.archived || group?.archived) && <div className="archived-notice"><span>{!current?.botIds.length || current.botIds.some(id => state.deletedBots?.some(bot => bot.id === id)) ? t("Bot 已删除，此对话仅保留历史记录。") : t("已归档，历史记录仍可查看。恢复后可继续讨论。")}</span><button onClick={() => { if (group?.archived) setSelected(group.id); setManage(true); }}>{current?.parentId && !group?.archived ? t("管理话题") : t("管理对话")}</button></div>}
     {!searchResults && selected && !current?.archived && !group?.archived && <div className="composer-wrap" hidden={deletion.active}><ConversationHistoryStatus history={history}/>{workbenchDraft && (() => {
       const isDesign = workbenchDraft.context.kind === "design";
-      const needsOpen = draftWorkbenchStatus === "panel-closed" || draftWorkbenchStatus === "tab-closed";
+      const needsOpen = draftWorkbenchStatus !== "ready";
+      const actionDisabled = connection.isReadOnly || sending || uploadProgress !== undefined;
       return <div ref={designDraftNotice} className={`workbench-draft-notice${needsOpen ? " is-attention" : ""}`} role="status" tabIndex={-1}>
         <span>{needsOpen
           ? (isDesign ? t("原设计当前未打开；请先打开原设计，或取消设计关联后直接发送。") : t("原白板当前未打开；请先打开原白板，或取消白板回填后直接发送。"))
           : (isDesign ? t("设计请求已加入草稿；修改回到原设计项目。") : t("已附原图、标注预览与参考图；修改结果回到原白板。"))}</span>
         <div className="workbench-draft-actions">
-          {needsOpen && workbenchEligible && <button type="button" className="workbench-draft-action is-primary" onClick={() => { void openDraftWorkbenchTarget(); }}>{isDesign ? t("打开原设计") : t("打开原白板")}</button>}
-          <button type="button" className="workbench-draft-action" onClick={clearWorkbench}><X size={13} aria-hidden="true"/><span>{isDesign ? t("取消设计关联") : t("取消白板回填")}</span></button>
+          {needsOpen && workbenchEligible && <button type="button" className="workbench-draft-action is-primary" disabled={actionDisabled} onClick={() => { if (!actionDisabled) void openDraftWorkbenchTarget(); }}>{isDesign ? t("打开原设计") : t("打开原白板")}</button>}
+          <button type="button" className="workbench-draft-action" disabled={actionDisabled} onClick={() => { if (!actionDisabled) clearWorkbench(); }}><X size={13} aria-hidden="true"/><span>{isDesign ? t("取消设计关联") : t("取消白板回填")}</span></button>
         </div>
       </div>;
     })()}{current && state.dispatchAvailable && state.user?.role === "owner" && conversationDispatchers.map(dispatcher => <DispatchTickets key={`tickets:${connection.identity.hubPublicKey}:${current.id}:${dispatcher.id}`} connection={connection} botId={dispatcher.id} conversationId={current.id} botLabel={conversationDispatchers.length > 1 ? (labels.get(dispatcher.id) ?? dispatcher.name) : undefined} conversationTitles={conversationTitles} openRequest={ticketQueueRequest?.conversationId === current.id && ticketQueueRequest.botId === dispatcher.id ? ticketQueueRequest.id : undefined} consumeOpenRequest={consumeTicketQueueRequest} active={visible && chatVisible} online={state.status === "online" && !connection.isReadOnly} open={selectChat}/>)}<div className={`composer-accessories${compactComposerTools ? " is-compact" : ""}${phone ? " is-phone" : ""}${codexDirect ? " is-codex-direct" : ""}`}><BackgroundTaskDock groups={backgroundGroups.groups} connection={connection} viewport={scroll} active={visible && chatVisible && !deletion.active} locate={locateMessage}>{(dock, hasActiveGroups) => current?.botIds.length === 1 ? <EngineTasks dock={dock} hasActiveGroups={hasActiveGroups} compactLabel={compactComposerTools && !!showSendChoice} key={`tasks:${connection.identity.hubPublicKey}:${selected}:${current.botIds[0]}`} connection={connection} conversationId={selected} botId={current.botIds[0]!} available={!!state.engineTasksAvailable} active={visible && chatVisible && !archivedHere} online={state.status === "online" && !!state.bots.find(bot => bot.id === current.botIds[0])?.online && !connection.isReadOnly} activity={replying} openRequest={taskListRequest?.conversationId === selected ? taskListRequest.id : 0} openTab={taskListRequest?.conversationId === selected ? taskListRequest.tab : undefined} onOpenRequestConsumed={consumeTaskListRequest} onSwarmMembersChange={setSwarmMembers} onMentionWorker={current?.type === "direct" && activeBot?.engine === "antigravity" ? (name) => { changeDraft(`@${name} ${draft.replace(/^@[A-Za-z0-9._-]+\s*/, "")}`); composer.current?.focus({ preventScroll: true }); requestAnimationFrame(() => { const input = composer.current; if (!input) return; input.focus({ preventScroll: true }); input.setSelectionRange(input.value.length, input.value.length); }); } : undefined}/> : dock}</BackgroundTaskDock>{(phone || pane) && piSessionControls}{current?.type === "direct" && current.botIds.length === 1 && <PromptQueue key={`${connection.identity.hubPublicKey}:${current.id}:${current.botIds[0]}`} connection={connection} conversationId={current.id} botId={current.botIds[0]!} phone={phone} active={visible && chatVisible} available={!!state.promptQueueAvailable} online={state.status === "online" && !connection.isReadOnly} cacheRevision={connection.conversationRevision(current.id)} messageCount={messages.length} locate={locateMessage}/>} {showSendChoice && <ClaudeSendChoice explicitSteering={codexDirect} compact={compactComposerTools} key={sendChoiceScope} next={queueChosen || richNextTurn} lockedToNext={(codexDirect ? codexLockedToNext : richNextTurn) || !(claudeChoice || piChoice || agyChoice || codexChoice || codexSupplement)} disabled={connection.isReadOnly || !richDraftReady || sending || steeringBusy || uploadProgress !== undefined} change={codexDirect ? codexSendChoice.choose : sendChoice.choose}/>}</div>{showLatest && <button className="jump-latest" onClick={() => { setFocusTarget(undefined); finishTouch(); followLatest.current = true; setShowLatest(false); if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; }}>{t("回到最新消息")}</button>}{phone && current?.type === "group" && discussionComposer && <DiscussionParticipants phone key={`${connection.identity.hubPublicKey}:${selected}`} members={discussionMemberOptions} selected={discussionMentionIds} change={ids => { discussionParticipants.change(ids); changeDraft(draft); }} locked={!!replyMode?.activeRun && !discussionNewTopic} disabled={!discussionParticipants.ready || sending || uploadProgress !== undefined}/>}{phone && current?.type === "group" && !discussionComposer && <button ref={recipientTrigger} className={`phone-recipient-trigger${recipientNames.length || defaultAllReplies ? "" : " is-empty"}${mentionNeedsCorrection ? " has-invalid-mention" : ""}`} aria-label={t("让谁回复：{0}", recipientSummary)} aria-haspopup="dialog" onClick={() => toggleMenu("recipients")}><AtSign size={14}/><span>{recipientSummary}</span><ChevronDown size={14}/></button>}{current?.type === "group" && mentionQuery && mentionSuggestions.length > 0 && <ComposerSuggestions label={t("选择 Bot")}>{mentionSuggestions.map(member => <button type="button" key={member.id} aria-label={member.label} disabled={groupSending} onClick={() => { if (groupRoster?.length) { changeDraft(insertScopedGroupMention(draft, member)); setMentionTarget(pickedMentionLabel(member), member.id); } else if (discussionComposer) changeDraft(draft.replace(/[@＠][^\s@＠]*$/, `@${member.name} `)); else { setRecipients(old => [...new Set([...old, member.id])]); changeDraft(draft.replace(/[@＠][^\s@＠]*$/, "")); } composer.current?.focus(); }}><strong>{member.name}</strong><span>{member.source ?? (member.bot?.model || member.bot?.engine)}</span></button>)}</ComposerSuggestions>}{swarmMentionSuggestions.length > 0 && <ComposerSuggestions label={t("选择 Swarm 成员")}>{swarmMentionSuggestions.map((member) => <button type="button" key={member.name} onClick={() => { changeDraft(draft.replace(/[@＠][^\s@＠]*$/, `@${member.name} `)); composer.current?.focus(); }}><strong>@{member.name}</strong><span>{member.model || member.role || swarmMemberStateLabel(member.state)}</span></button>)}</ComposerSuggestions>}{visibleCommands.length > 0 && <ComposerSuggestions label={t("查看命令")} piCommands={activeBot?.engine === "pi"}>{visibleCommands.map((c) => <button key={c.command} title={activeBot?.engine === "pi" ? `/${c.command}` : undefined} disabled={groupSending} onClick={() => { if (c.command === "tasks") { changeDraft(""); setTaskListRequest({ conversationId: selected, id: Date.now() }); return; } if (c.command === "side") { changeDraft(""); setDetails(false); void side.open(); return; } if (richDraftReady && ["ask", "fan", "chain", "verify"].includes(c.command) && !files.length && !reply && !recording) { changeDraft(""); setDelegation(c.command as DelegationMode); } else { changeDraft(`/${c.command} `); composer.current?.focus(); } }}><strong>/{c.command}</strong><span>{commandDescription(c.description, locale)}</span></button>)}</ComposerSuggestions>}{reply && <div className="reply-preview"><div className="reply-preview-heading"><strong>{t("回复 {0}", messageAuthor(reply, botDirectory))}</strong><button type="button" className="icon-button" aria-label={t("取消引用")} disabled={groupSending} onClick={() => setReply(undefined)}><X size={14}/></button></div>{!messagesReady ? <p role="status">{t("正在加载…")}</p> : replySource ? <RichMessagePreview key={replySource.id} message={replySource} connection={connection}/> : <p role="alert">{t("原消息已删除或当前不可访问")}</p>}</div>}{discussionPaused && <div className="discussion-composer-choice" role="group" aria-label={t("暂停后如何发送")}><span>{t("原讨论已暂停")}</span><div role="radiogroup" aria-label={t("这条消息如何处理")}><button type="button" role="radio" disabled={groupSending || !composerDiscussionRun?.actions?.some(action => action === "resume" || action === "retry")} aria-checked={discussionMessageAction !== "new"} onClick={() => chooseDiscussionAction(replyMode?.activeRun?.actions?.includes("retry") ? "retry" : "resume")}>{replyMode?.activeRun?.actions?.includes("retry") ? t("补充并重试") : t("补充并继续")}</button><button type="button" role="radio" disabled={groupSending || !discussionControlAllowed} aria-checked={discussionMessageAction === "new"} onClick={() => chooseDiscussionAction("new")}>{t("作为新课题")}</button></div></div>}{discussionPaused && !discussionControlAllowed && <p className="discussion-composer-wait" role="status">{t("请讨论发起人或群主继续讨论后，再发送补充。")}</p>}{discussionTransitioning && <p className="discussion-composer-wait" role="status">{!composerDiscussionRun ? t("群内另一个话题正在停止或暂停，请稍候；草稿会保留。") : composerDiscussionRun.status === "ending" ? t("正在停止本次讨论，草稿会保留。") : t("等待当前发言结束后暂停，草稿会保留。")}</p>}<div className="composer-input-row">{phone && voiceMode ? <HoldToTalk voice={voice} disabled={connection.isReadOnly || history.sendBlocked || groupSending || !richDraftReady || steeringBusy} progress={uploadProgress} recovering={uploadRecovering} cancelUpload={() => uploadController.current?.abort()} hasDraft={!!draft || !!files.length || !!reply} close={() => { voice.cancel(); setVoiceMode(false); requestAnimationFrame(() => composer.current?.focus()); }} start={startHeldVoice} stop={canStopActive ? <button type="button" className="icon-button composer-stop is-live" title={composerStopLabel} aria-label={composerStopLabel} disabled={discussionStopping} onClick={() => report(requestComposerStop())}><CircleStop size={19}/></button> : undefined}/> : <div className={`composer${canStopActive ? " is-live" : ""}${expandedComposer ? " is-expanded" : ""}`} onPaste={pasteFiles} onDragOver={event => { if (event.dataTransfer.types.includes(WORKSPACE_FILE_DRAG_MIME)) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; } }} onDrop={event => { const filePath = event.dataTransfer.getData(WORKSPACE_FILE_DRAG_MIME); if (filePath) { event.preventDefault(); event.stopPropagation(); mentionWorkspaceFile(filePath); } }} onPointerDown={event => focusComposerBackground(event, composer)}>{files.length > 0 && <AttachmentDraft key={`${selected}:${visible}`} maxFileBytes={state.maxFileBytes} files={files} returnFocus={phone ? undefined : composer} busy={connection.isReadOnly || groupSending || uploadProgress !== undefined} add={attachments.show} remove={removeFile}/>}{recording && !phone && <ComposerVoiceRecording voice={voice} shortcutHint={t("按 {0} 完成 · Esc 取消", formatShortcut(shortcuts.voice_message, macKeyboard))}/>}<DraftLinkPreview text={draft} choice={previewChoice} choose={setPreviewChoice} style={previewStyle} conversationId={selected} connection={connection} busy={groupSending || uploadProgress !== undefined}/><textarea ref={composer} readOnly={connection.isReadOnly || groupSending} aria-busy={groupSending || undefined} disabled={uploadProgress !== undefined} aria-label={pane ? t("发给 {0} · {1} 的消息", pane.host.name, current?.title ?? selected) : t("消息")} placeholder={discussionPaused && discussionMessageAction === "new" ? t("输入新问题…") : discussionComposer ? discussionSingleRecipient ? t("发给 {0}…", discussionSingleRecipient) : (groupDrafts.current.get(selected)?.intent?.target?.activeRun || replyMode?.activeRun) ? t("补充本次讨论…") : t("输入问题，开始讨论…") : files.length ? t("添加说明…") : queueChosen ? phone ? t("排到下一轮…") : t("排到下一轮，当前任务结束后处理") : phone ? t("发消息…") : t("发消息，/ 查看命令{0}", current?.type === "group" ? t("，@bot 指定实例") : "")} value={draft} rows={1} onChange={(e) => { if (blocksModalHistory((e.nativeEvent as InputEvent).inputType, e.currentTarget)) { e.currentTarget.value = draft; return; } changeDraft(e.target.value); }} onKeyDown={(e) => {

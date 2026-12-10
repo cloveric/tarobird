@@ -15,9 +15,10 @@ import { imageDimensions, imageReservation, rememberImageDimensions, subscribeIm
 
 import { DesktopMenu } from "./DesktopMenu.js";
 import { nativePlatform } from "./native.js";
+import { workbenchErrorText } from "./workbench-error.js";
 
 export function AttachmentImage({ connection, id, title }: { connection: HubConnection; id: string; title?: string }) {
-  useLocale();
+  const locale = useLocale();
   const active = useContext(RuntimeHostActiveContext);
   const workbench = useContext(WorkbenchContext);
   const quoteImage = useContext(ImageQuoteContext);
@@ -44,7 +45,12 @@ export function AttachmentImage({ connection, id, title }: { connection: HubConn
     if (fromViewer) setLarge(false);
     const attempt = ++operation.current;
     try { await workbench.openImage(makeImageFile(image, sourceBlob), image.id); }
-    catch (cause) { if (attempt === operation.current) setFeedback({ id: fromViewer ? id : image.id, text: cause instanceof Error ? cause.message : t("工作台暂不可用"), error: true }); }
+    catch (cause) {
+      if (attempt === operation.current) {
+        const code = cause instanceof Error ? cause.message : "workbench_unavailable";
+        setFeedback({ id: fromViewer ? id : image.id, text: workbenchErrorText(code, locale), error: true });
+      }
+    }
     finally { if (attempt === operation.current) { running.current = false; setSaving(false); } }
   };
   const [selected, setSelected] = useState(id);

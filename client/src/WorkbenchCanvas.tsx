@@ -209,6 +209,7 @@ function BoardEditor(props: WorkbenchCanvasProps & { restart?(): void }) {
       whiteboard_image_limit: t("支持 PNG、JPEG、WebP 和 GIF，单张图片不超过 16 MB。"),
       whiteboard_storage_limit: t("白板已超过 32 MB，请减少图片或导出备份后另建白板。"),
       whiteboard_image_dimensions: t("图片分辨率过大，请使用不超过 6400 万像素的图片。"),
+      whiteboard_invalid_image: t("图片无法读取，请换一张图片"),
       whiteboard_invalid_import: t("无法读取此白板文件，请选择有效的 Excalidraw 文件或图片。"),
       whiteboard_import_requires_workspace: t("请在工作台中导入此文件，它将打开为一张新白板。"),
       whiteboard_unsupported_image: t("此图片格式暂不支持，请使用 PNG、JPEG、WebP 或 GIF。"),
