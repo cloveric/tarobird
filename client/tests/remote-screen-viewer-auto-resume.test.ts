@@ -183,6 +183,11 @@ async function createRig(options: { rtc?: boolean; useDefaultInputActive?: boole
     docState,
     canvas,
     otherElement,
+    dc,
+    openDc() {
+      dc.readyState = "open";
+      dc.onopen?.();
+    },
     deliver: (msg: unknown) => deliver(msg),
     controls: () => posted.filter(m => m.type === "control"),
     releases: () => posted.filter(m => m.type === "release"),
@@ -391,27 +396,40 @@ describe("RemoteScreenViewer bounded auto-resume on allowlisted transient drops"
     });
   });
 
-  it("auto-resumes after UDP-to-TCP fallback (screen_transport_fallback) during active UDP control", async () => {
+  it("auto-resumes after UDP-to-TCP fallback (screen_transport_fallback) during active UDP control with open DataChannel", async () => {
     const rig = await createRig({ rtc: true });
     await vi.advanceTimersByTimeAsync(250);
     rig.udpFrame(1);
+    rig.openDc();
     rig.viewer.control();
     expect(rig.controls()).toHaveLength(1);
     rig.grantUdpControl(2, "u");
-    expect(rig.viewer.state).toMatchObject({ controlling: true, rtcVideoActive: true });
+    expect(rig.viewer.state).toMatchObject({
+      controlling: true,
+      rtcVideoActive: true,
+      inputTransport: "udp_datachannel",
+    });
 
-    // Sustained UDP media stall (> 2500 ms) triggers fallbackRtc() -> screen_transport_fallback.
+    // Sustained UDP media stall (> 2500 ms) triggers retire() -> onInputChannel(false) -> fallbackRtc().
     // Note: keep frame-ready fresh past 2400 ms so RTC_INACTIVE_MS (2500 ms) triggers fallbackRtc directly.
+    const releasesBefore = rig.releases().length;
     rig.udpFrame(2, 5_000);
     await vi.advanceTimersByTimeAsync(2_750);
+    expect(rig.releases().length).toBe(releasesBefore + 1);
     expect(rig.viewer.state).toMatchObject({
       controlling: false,
+      fresh: false,
       rtcVideoActive: false,
+      inputTransport: undefined,
       reason: "screen_transport_fallback",
       autoResuming: true,
       autoResumeExhausted: false,
     });
     expect(rig.controls()).toHaveLength(1);
+
+    // Hub echoes viewing state from viewer's release without reason; auto-resume must remain armed.
+    rig.dropControl(undefined, {}, 2);
+    expect(rig.viewer.state.autoResuming).toBe(true);
 
     // Hub resets to TCP stream generation 3 and delivers a fresh TCP picture.
     rig.deliver({ type: "state", session: { ...baseSession, state: "connecting" }, serverTime: Date.now(), streamGeneration: 3 });
@@ -424,10 +442,219 @@ describe("RemoteScreenViewer bounded auto-resume on allowlisted transient drops"
     rig.grantTcpControl(4, "t");
     expect(rig.viewer.state).toMatchObject({
       controlling: true,
+      inputTransport: "tcp",
       autoResuming: false,
       autoResumeExhausted: false,
       reason: undefined,
     });
+  });
+
+  it("auto-resumes after standalone DataChannel close or closed-channel sendInput while UDP video stays live", async () => {
+    for (const mode of ["onclose", "onerror", "send-closed"] as const) {
+      const rig = await createRig({ rtc: true });
+      await vi.advanceTimersByTimeAsync(250);
+      rig.udpFrame(1);
+      rig.openDc();
+      rig.viewer.control();
+      expect(rig.controls()).toHaveLength(1);
+      rig.grantUdpControl(2, "u");
+      expect(rig.viewer.state).toMatchObject({
+        controlling: true,
+        fresh: true,
+        rtcVideoActive: true,
+        inputTransport: "udp_datachannel",
+      });
+
+      const releasesBefore = rig.releases().length;
+      if (mode === "onclose") {
+        rig.dc.readyState = "closed";
+        rig.dc.onclose?.();
+      } else if (mode === "onerror") {
+        rig.dc.readyState = "closed";
+        rig.dc.onerror?.();
+      } else {
+        // DataChannel transitions to closed before onclose fires; sendInput() hits the closed fallback.
+        rig.dc.readyState = "closed";
+        expect(rig.viewer.input({ kind: "key", code: "KeyA", down: true })).toBe(false);
+        // Subsequent onclose must not send a duplicate release.
+        rig.dc.onclose?.();
+      }
+
+      expect(rig.releases().length).toBe(releasesBefore + 1);
+      expect(rig.viewer.state).toMatchObject({
+        controlling: false,
+        fresh: true,
+        rtcVideoActive: true,
+        inputTransport: undefined,
+        reason: "screen_transport_fallback",
+        autoResuming: true,
+        autoResumeExhausted: false,
+      });
+
+      // Target's screen_lease_invalid release arrives while auto-resume is armed; stays armed.
+      rig.dropControl("screen_lease_invalid", {}, 2);
+      expect(rig.viewer.state.autoResuming).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(999);
+      expect(rig.controls()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rig.controls()).toHaveLength(2);
+      expect(rig.viewer.state).toMatchObject({ pending: true, autoResuming: true });
+
+      // Reclaimed lease runs over TCP input on the live UDP video stream.
+      rig.grantUdpControl(3, "v");
+      expect(rig.viewer.state).toMatchObject({
+        controlling: true,
+        rtcVideoActive: true,
+        inputTransport: "tcp",
+        autoResuming: false,
+        autoResumeExhausted: false,
+        reason: undefined,
+      });
+    }
+  });
+
+  it("preserves already-armed auto-resume when UDP screen_frame_stale precedes fallbackRtc() and TCP recovery", async () => {
+    const rig = await createRig({ rtc: true });
+    await vi.advanceTimersByTimeAsync(250);
+    rig.udpFrame(1);
+    rig.openDc();
+    rig.viewer.control();
+    rig.grantUdpControl(2, "u");
+    expect(rig.viewer.state).toMatchObject({
+      controlling: true,
+      rtcVideoActive: true,
+      inputTransport: "udp_datachannel",
+    });
+
+    // Realistic latency (500 ms capture/network delay -> 1500 ms remaining freshness):
+    // pauseControl("screen_frame_stale") fires at +1900..2000 ms BEFORE pollStats (> 2000 ms)
+    // and RTC_INACTIVE_MS (> 2500 ms) trigger fallbackRtc() on the following tick.
+    rig.udpFrame(2, 1_500);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(rig.viewer.state).toMatchObject({
+      controlling: false,
+      fresh: false,
+      rtcVideoActive: true,
+      reason: "screen_frame_stale",
+      autoResuming: true,
+      autoResumeExhausted: false,
+    });
+
+    // Next interval tick triggers pollStats (> 2000 ms since last paint) -> fallbackRtc().
+    await vi.advanceTimersByTimeAsync(250);
+    expect(rig.viewer.state).toMatchObject({
+      controlling: false,
+      fresh: false,
+      rtcVideoActive: false,
+      reason: "screen_transport_fallback",
+      autoResuming: true,
+      autoResumeExhausted: false,
+    });
+    expect(rig.controls()).toHaveLength(1);
+
+    // TCP stream recovers and delivers a fresh picture -> auto-resumes after 1 s backoff.
+    rig.deliver({ type: "state", session: { ...baseSession, state: "connecting" }, serverTime: Date.now(), streamGeneration: 3 });
+    rig.tcpStream(3);
+    rig.tcpFrame();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(rig.controls()).toHaveLength(2);
+    rig.grantTcpControl(4, "t");
+    expect(rig.viewer.state).toMatchObject({
+      controlling: true,
+      inputTransport: "tcp",
+      autoResuming: false,
+      autoResumeExhausted: false,
+      reason: undefined,
+    });
+  });
+
+  it("preserves already-armed auto-resume (without extending 60s window) when Hub screen_frame_or_lease_expired precedes TCP stream fallback", async () => {
+    const rig = await createRig({ rtc: true });
+    await vi.advanceTimersByTimeAsync(250);
+    rig.udpFrame(1);
+    rig.openDc();
+    rig.viewer.control();
+    rig.grantUdpControl(2, "u");
+    expect(rig.viewer.state).toMatchObject({ controlling: true, rtcVideoActive: true, inputTransport: "udp_datachannel" });
+
+    // Hub expires lease before UDP retires; viewer arms auto-resume (and schedules backoff on the current frame).
+    rig.dropControl("screen_frame_or_lease_expired", {}, 2);
+    expect(rig.viewer.state).toMatchObject({
+      controlling: false,
+      rtcVideoActive: true,
+      reason: "screen_frame_or_lease_expired",
+      autoResuming: true,
+      autoResumeExhausted: false,
+    });
+
+    // 300 ms later, replacement TCP stream arrives and calls rtc.fallback("media") -> fallbackRtc().
+    await vi.advanceTimersByTimeAsync(300);
+    rig.tcpStream(3);
+    expect(rig.viewer.state).toMatchObject({
+      controlling: false,
+      fresh: false,
+      rtcVideoActive: false,
+      reason: "screen_transport_fallback",
+      autoResuming: true,
+      autoResumeExhausted: false,
+    });
+
+    // Prior UDP backoff timer must have been cleared (no control request while TCP has no fresh frame).
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(rig.controls()).toHaveLength(1);
+
+    // Fresh TCP frame arrives -> auto-resumes cleanly.
+    rig.tcpFrame();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(rig.controls()).toHaveLength(2);
+    rig.grantTcpControl(4, "t");
+    expect(rig.viewer.state).toMatchObject({ controlling: true, autoResuming: false, autoResumeExhausted: false });
+
+    // Separate check: fallbackRtc() must NOT extend the original 60 s startedAt anchor.
+    const rigWindow = await createRig({ rtc: true });
+    await vi.advanceTimersByTimeAsync(250);
+    rigWindow.udpFrame(1);
+    rigWindow.openDc();
+    rigWindow.viewer.control();
+    rigWindow.grantUdpControl(2, "u");
+    rigWindow.dropControl("screen_frame_or_lease_expired", {}, 2);
+    // Keep UDP alive (no fresh frames) until 20 s after initial loss, then trigger TCP fallback.
+    rigWindow.deliver({ type: "state", session: { ...baseSession, state: "viewing" }, serverTime: Date.now(), streamGeneration: 3 });
+    await vi.advanceTimersByTimeAsync(20_000);
+    rigWindow.tcpStream(3);
+    expect(rigWindow.viewer.state.autoResuming).toBe(true);
+    // 39.75 s later (59.75 s from original loss): still within original 60 s window.
+    await vi.advanceTimersByTimeAsync(39_750);
+    expect(rigWindow.viewer.state).toMatchObject({ autoResuming: true, autoResumeExhausted: false });
+    // 250 ms later (60 s from original loss, NOT 80 s): exhausted!
+    await vi.advanceTimersByTimeAsync(250);
+    expect(rigWindow.viewer.state).toMatchObject({ autoResuming: false, autoResumeExhausted: true });
+  });
+
+  it("never arms auto-resume when fallbackRtc() interrupts an ungranted first Start click", async () => {
+    const rig = await createRig({ rtc: true });
+    await vi.advanceTimersByTimeAsync(250);
+    rig.udpFrame(1, 5_000);
+    rig.openDc();
+    rig.viewer.control();
+    expect(rig.controls()).toHaveLength(1);
+    expect(rig.viewer.state).toMatchObject({ controlling: false, pending: true });
+
+    // UDP stalls before the first lease is ever granted.
+    await vi.advanceTimersByTimeAsync(2_750);
+    expect(rig.viewer.state).toMatchObject({
+      controlling: false,
+      pending: false,
+      rtcVideoActive: false,
+      reason: "screen_transport_fallback",
+    });
+    expect(rig.viewer.state.autoResuming).toBeFalsy();
+
+    rig.tcpStream(2);
+    rig.tcpFrame();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(rig.controls()).toHaveLength(1);
   });
 
   it("retries with bounded backoff (1s -> 2s -> 4s -> 8s) up to 4 attempts, then stops with exhausted status until user clicks Start", async () => {
@@ -541,6 +768,63 @@ describe("RemoteScreenViewer bounded auto-resume on allowlisted transient drops"
     // A late controlling state after 60 s is ignored.
     rig.deliver({ type: "state", session: { ...baseSession, state: "controlling" }, serverTime: Date.now(), streamGeneration: 3, lease: makeLease("z") });
     expect(rig.viewer.state.controlling).toBe(false);
+  });
+
+  it("enforces the exact 60s deadline on non-250ms-aligned in-flight attempts and rejects past-deadline leases in message(\"state\")", async () => {
+    // Part A: exact deadline timer fires at 60 000 ms even when loss is offset from the 250 ms interval.
+    const rigA = await startTcpControlling();
+    await vi.advanceTimersByTimeAsync(100);
+    // Stream generation bump clears picture so auto-resume waits until a fresh frame arrives.
+    rigA.dropControl("screen_lease_expired", {}, 3);
+    expect(rigA.viewer.state).toMatchObject({ autoResuming: true, fresh: false });
+
+    await vi.advanceTimersByTimeAsync(58_500);
+    rigA.tcpStream(3);
+    rigA.tcpFrame();
+    // Fires Attempt #1 at 59.5 s (500 ms before the non-aligned 60 s deadline, 650 ms before next 250 ms tick).
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(rigA.controls()).toHaveLength(2);
+    expect(rigA.viewer.state).toMatchObject({ pending: true, autoResuming: true });
+
+    const releasesBeforeA = rigA.releases().length;
+    await vi.advanceTimersByTimeAsync(499);
+    expect(rigA.releases().length).toBe(releasesBeforeA);
+    expect(rigA.viewer.state).toMatchObject({ pending: true, autoResuming: true });
+
+    // Exact 60.000 s boundary (150 ms before the next 250 ms setInterval tick): aborts immediately.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(rigA.releases().length).toBe(releasesBeforeA + 1);
+    expect(rigA.viewer.state).toMatchObject({ controlling: false, pending: false, autoResuming: false, autoResumeExhausted: true });
+
+    // Late controlling state before the next 250 ms tick is ignored.
+    rigA.deliver({ type: "state", session: { ...baseSession, state: "controlling" }, serverTime: Date.now(), streamGeneration: 4, lease: makeLease("z") });
+    expect(rigA.viewer.state.controlling).toBe(false);
+
+    // Part B: direct message("state") guard rejects an in-flight lease that arrives at/past 60 s before timers fire.
+    const rigB = await startTcpControlling();
+    await vi.advanceTimersByTimeAsync(100);
+    rigB.dropControl("screen_lease_expired", {}, 3);
+    await vi.advanceTimersByTimeAsync(58_500);
+    rigB.tcpStream(3);
+    rigB.tcpFrame();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(rigB.controls()).toHaveLength(2);
+    expect(rigB.viewer.state).toMatchObject({ pending: true, autoResuming: true });
+
+    const releasesBeforeB = rigB.releases().length;
+    const nowAtPastDeadline = performance.now() + 500;
+    const perfSpy = vi.spyOn(performance, "now").mockReturnValue(nowAtPastDeadline);
+    try {
+      rigB.deliver({ type: "state", session: { ...baseSession, state: "controlling" }, serverTime: Date.now() + 500, streamGeneration: 4, lease: makeLease("y") });
+    } finally {
+      perfSpy.mockRestore();
+    }
+    expect(rigB.viewer.state).toMatchObject({ state: "viewing", controlling: false, pending: false, autoResuming: false, autoResumeExhausted: true });
+    expect(rigB.releases().length).toBe(releasesBeforeB + 1);
+
+    // Advancing past the original deadline must not send a duplicate release.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(rigB.releases().length).toBe(releasesBeforeB + 1);
   });
 });
 
@@ -718,6 +1002,65 @@ describe("RemoteScreenViewer blocked reasons and cancellation (NEVER auto-resume
     // Even if Host's lease arrives on the wire after blur, viewer rejects it.
     rig.deliver({ type: "state", session: { ...baseSession, state: "controlling" }, serverTime: Date.now(), streamGeneration: 3, lease: makeLease("z") });
     expect(rig.viewer.state.controlling).toBe(false);
+  });
+
+  it.each(["window_unfocused", "canvas_blurred", "hidden_document"] as const)(
+    "rejects an in-flight auto-resume controlling lease and sends release when %s happens immediately before delivery without advancing timers",
+    async mode => {
+      const rig = await startTcpControlling();
+      rig.dropControl("screen_lease_expired", {}, 2);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(rig.controls()).toHaveLength(2);
+      expect(rig.viewer.state).toMatchObject({ pending: true, autoResuming: true });
+
+      const releasesBefore = rig.releases().length;
+      if (mode === "window_unfocused") rig.docState.focused = false;
+      if (mode === "canvas_blurred") rig.docState.activeElement = rig.otherElement;
+      if (mode === "hidden_document") rig.docState.visibilityState = "hidden";
+
+      // Deliver Host's controlling state synchronously BEFORE any 250 ms timer tick runs.
+      rig.deliver({
+        type: "state",
+        session: { ...baseSession, state: "controlling" },
+        serverTime: Date.now(),
+        streamGeneration: 3,
+        lease: makeLease("z"),
+      });
+
+      expect(rig.viewer.state).toMatchObject({
+        state: "viewing",
+        controlling: false,
+        pending: false,
+        autoResuming: false,
+        autoResumeExhausted: false,
+      });
+      expect(rig.releases().length).toBe(releasesBefore + 1);
+
+      // Advancing timers must neither re-arm auto-resume nor emit duplicate releases.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(rig.controls()).toHaveLength(2);
+      expect(rig.releases().length).toBe(releasesBefore + 1);
+    },
+  );
+
+  it("never auto-resumes on standalone DataChannel close when unfocused", async () => {
+    const rig = await createRig({ rtc: true });
+    await vi.advanceTimersByTimeAsync(250);
+    rig.udpFrame(1);
+    rig.openDc();
+    rig.viewer.control();
+    rig.grantUdpControl(2, "u");
+    expect(rig.viewer.state).toMatchObject({ controlling: true, inputTransport: "udp_datachannel" });
+
+    const releasesBefore = rig.releases().length;
+    rig.docState.focused = false;
+    rig.dc.readyState = "closed";
+    rig.dc.onclose?.();
+
+    expect(rig.releases().length).toBe(releasesBefore + 1);
+    expect(rig.viewer.state).toMatchObject({ controlling: false, autoResuming: false, autoResumeExhausted: false });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(rig.controls()).toHaveLength(1);
   });
 
   it("never auto-resumes when the session closes (including screen_local_takeover or screen_locked close)", async () => {
