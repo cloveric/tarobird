@@ -71,7 +71,7 @@ export type PairingInviteList = z.infer<typeof pairingInviteListSchema>;
 export const pairRequestSchema = z.object({
   deviceId: z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/),
   name: z.string().min(1).max(100),
-  platform: z.enum(["web", "macos", "windows", "ios", "android"]),
+  platform: z.enum(["web", "macos", "windows", "linux", "ios", "android"]),
   publicKey: z.string().min(32).max(256),
   invite: pairingInviteTokenSchema.optional(),
   requestId: pairingRequestIdSchema.optional(),

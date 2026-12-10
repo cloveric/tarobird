@@ -10,15 +10,25 @@ export async function assertWindowsX64(file) {
   }
 }
 
+export async function assertLinuxX64(file) {
+  const data = await readFile(file);
+  // ELF magic (\x7fELF), 64-bit (EI_CLASS=2), little-endian (EI_DATA=1), x86-64 (e_machine=0x3e).
+  if (data.length < 20 || data.readUInt32BE(0) !== 0x7f454c46 || data[4] !== 2 || data[5] !== 1 || data.readUInt16LE(18) !== 0x003e) {
+    throw new Error(`Wrong Linux x64 ELF binary: ${file}`);
+  }
+}
+
 export async function prepareDesktopPty(output, platform, arch) {
   const target = `${platform}-${arch}`;
-  if (target !== 'darwin-arm64' && target !== 'win32-x64') throw new Error(`Unsupported desktop PTY target: ${target}`);
+  if (!['darwin-arm64', 'win32-x64', 'linux-x64'].includes(target)) throw new Error(`Unsupported desktop PTY target: ${target}`);
   const packageRoot = path.join(output, 'node_modules', 'node-pty');
   const prebuilds = path.join(packageRoot, 'prebuilds');
   const selected = path.join(prebuilds, target);
   const files = platform === 'win32'
     ? ['conpty.node', 'conpty_console_list.node', 'conpty/conpty.dll', 'conpty/OpenConsole.exe', 'pty.node', 'winpty-agent.exe', 'winpty.dll']
-    : ['pty.node', 'spawn-helper'];
+    : platform === 'linux'
+      ? ['pty.node']
+      : ['pty.node', 'spawn-helper'];
 
   await access(path.join(packageRoot, 'LICENSE'));
   if (platform === 'win32') {
@@ -29,6 +39,8 @@ export async function prepareDesktopPty(output, platform, arch) {
     const file = path.join(selected, name);
     if (platform === 'win32') {
       await assertWindowsX64(file);
+    } else if (platform === 'linux') {
+      await assertLinuxX64(file);
     } else {
       const data = await readFile(file);
       if (data.length < 8 || data.readUInt32LE(0) !== 0xfeedfacf || data.readUInt32LE(4) !== 0x0100000c) {

@@ -7,9 +7,12 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { deviceActionStatementSchema, type DeviceActionStatement } from "../../src/client-protocol/device-actions.js";
 import { nativeDevice } from "./native-device.js";
 
-export function nativePlatform(): "web" | "macos" | "windows" | "ios" | "android" {
-  if (isElectron()) return electronBridge().platform === "win32" ? "windows" : "macos";
-  if (isDesktop()) return navigator.userAgent.includes("Windows") ? "windows" : "macos";
+export function nativePlatform(): "web" | "macos" | "windows" | "linux" | "ios" | "android" {
+  if (isElectron()) {
+    const platform = electronBridge().platform;
+    return platform === "win32" ? "windows" : platform === "linux" ? "linux" : "macos";
+  }
+  if (isDesktop()) return navigator.userAgent.includes("Windows") ? "windows" : navigator.userAgent.includes("Linux") ? "linux" : "macos";
   const platform = Capacitor.getPlatform(); return platform === "ios" || platform === "android" ? platform : "web";
 }
 const decode = (value: string) => Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
@@ -48,7 +51,7 @@ let deferredDeepLink: { raw: string; revision: number } | undefined;
 export function navigateDeepLink(raw: string): boolean {
   try {
     const url = new URL(raw); const conversationId = url.pathname.slice(1);
-    if (url.protocol !== "tarocub:" || url.hostname !== "conversation" || !/^[A-Za-z0-9_-]{1,128}$/.test(conversationId)) return false;
+    if (!["tarocub:", "tarobird:"].includes(url.protocol) || url.hostname !== "conversation" || !/^[A-Za-z0-9_-]{1,128}$/.test(conversationId)) return false;
     const messageId = url.searchParams.get("message"), hostId = url.searchParams.get("host");
     if (messageId && !/^[A-Za-z0-9_-]{1,128}$/.test(messageId) || hostId && !/^hub_[0-9a-f]{64}$/.test(hostId)) return false;
     launchHandled = true;

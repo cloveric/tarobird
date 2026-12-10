@@ -8224,5 +8224,17 @@
   "保存为常用工作区": "Save to saved workspaces",
   "留空时自动为这个 Bot 创建独立工作区，也可以选择主机上的项目目录或与其他 Bot 共享同一目录。": "Leave on the default to create a private workspace for this Bot, or pick a project folder on the Host (including one shared with another Bot).",
   "{0} 也在使用这个工作区；同时改同一批文件可能互相覆盖。": "{0} also uses this workspace; editing the same files at the same time may overwrite each other's changes.",
-  "当前目录已有 Bot 使用：{0}": "Also used by: {0}"
+  "当前目录已有 Bot 使用：{0}": "Also used by: {0}",
+  "Linux 版暂不支持应用内自动替换安装，请前往发布页下载更新。": "In-app automatic replacement is not supported on Linux yet. Open the release page to download updates.",
+  "发现新版本 TaroBird {0}": "TaroBird {0} is available",
+  "打开发布页": "Open release page",
+  "已禁用应用内更新检查，请通过系统包管理器更新 TaroBird。": "In-app update checks are disabled. Update TaroBird through your distribution's package manager.",
+  "未检测到 Linux 密钥环服务（GNOME Keyring 或 KWallet）。为避免以明文保存云账号凭据，已禁止保存登录状态。请安装并解锁系统 Secret Service 后重试。": "No Linux Secret Service keyring (GNOME Keyring or KWallet) was detected. Saving Cloud account credentials is blocked to avoid storing secrets in plain text. Install and unlock a Secret Service keyring, then try again.",
+  "系统安全凭据存储不可用，无法读取或保存云账号登录状态。": "The system secure credential store is unavailable, so your Cloud account session cannot be read or saved.",
+  "Linux 暂不支持被远程查看或控制（第一阶段未包含 Wayland/PipeWire 与 X11 采集及输入实现）。从本机查看其他电脑不受影响。": "Remote screen viewing and control of this Linux computer are not yet supported (Phase 1 does not include Wayland/PipeWire or X11 capture and input). Viewing other computers from this computer is unaffected.",
+  "Linux 暂不支持远程屏幕控制（第一阶段未包含 Wayland/PipeWire 与 X11 采集和输入实现）。从这台电脑查看其他电脑不受影响。": "Remote screen hosting is not yet supported on Linux (Phase 1 does not include Wayland/PipeWire or X11 capture and input). Viewing other computers from this computer is unaffected.",
+  "Linux 暂不支持": "Not yet supported on Linux",
+  "Linux 电脑": "Linux computer",
+  "在桌面环境的系统设置中管理 TaroBird 的通知。": "Manage TaroBird notifications in your desktop environment's system settings.",
+  "请在桌面环境的系统通知设置中找到 TaroBird。": "Find TaroBird in your desktop environment's notification settings."
 }

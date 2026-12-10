@@ -11,6 +11,8 @@ export function releaseArtifactNames(version) {
     macos: `TaroBird_${version}_aarch64.dmg`,
     macosUpdate: 'TaroBird.app.tar.gz',
     windows: `TaroBird_${version}_x64-setup.exe`,
+    linuxTarball: `TaroBird_${version}_linux_x64.tar.gz`,
+    linuxAppImage: `TaroBird_${version}_x64.AppImage`,
     android: `TaroBird_${version}_android.apk`,
     ios: `TaroBird_${version}.ipa`,
     cli: `tarobird-${version}.tgz`,

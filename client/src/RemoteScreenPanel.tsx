@@ -107,12 +107,12 @@ function ScreenMetricsOverlay({ metrics, activeRoute, inputTransport, udpStatus,
 }
 
 export function RemoteScreenPanel({connection,hostName,visible,close,openSettings,standalone=false}:{connection:HubConnection;hostName:string;visible:boolean;close:()=>void;openSettings?:()=>void;standalone?:boolean}) {
-  const locale = useLocale(), windows = window.tarobotDesktop?.platform === "win32", mobile = isMobileScreenApp(), landscape = useLandscapePhone(mobile);
+  const locale = useLocale(), windows = window.tarobotDesktop?.platform === "win32", linux = window.tarobotDesktop?.platform === "linux", mobile = isMobileScreenApp(), landscape = useLandscapePhone(mobile);
   const connState = useSyncExternalStore(notify => typeof connection.subscribe === "function" ? connection.subscribe(notify) : () => {}, () => connection.state);
   const landscapeNow = useRef(landscape); landscapeNow.current = landscape;
-  // Android hardware keyboards use Ctrl-based shortcuts; iOS keeps Mac keys.
+  // Windows, Linux and Android hardware keyboards use Ctrl-based shortcuts; iOS keeps Mac keys.
   // Explicit on-screen shortcuts already contain the target's codes.
-  const controller = windows || mobile && Capacitor.getPlatform() === "android" ? "windows" : "mac";
+  const controller = windows || linux || mobile && Capacitor.getPlatform() === "android" ? "windows" : "mac";
   const [sharpSupported,setSharpSupported]=useState(false),[qhdSupported,setQhdSupported]=useState(false);
   useEffect(()=>{
     let live=true;

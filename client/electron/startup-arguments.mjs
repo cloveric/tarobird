@@ -10,12 +10,14 @@ export function validProductionLaunch(argv, packaged, platform = process.platfor
     }
   }
   return args.every(arg => {
-    if (typeof arg !== 'string' || arg.length > 2048 || arg.includes('\0')) return false;
+    if (typeof arg !== 'string' || arg.length > 8192 || arg.includes('\0')) return false;
     if (platform === 'darwin' && /^-psn_\d+_\d+$/.test(arg)) return true;
     try {
       const url = new URL(arg);
-      return url.protocol === 'tarocub:' && ['conversation', 'notification'].includes(url.hostname)
-        && !url.username && !url.password && !url.port;
+      if (!['tarocub:', 'tarobird:'].includes(url.protocol)) return false;
+      if (!['conversation', 'notification', 'pair'].includes(url.hostname)) return false;
+      if (url.hostname !== 'pair' && arg.length > 2048) return false;
+      return !url.username && !url.password && !url.port;
     } catch { return false; }
   });
 }

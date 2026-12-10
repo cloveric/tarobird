@@ -1,0 +1,103 @@
+# Linux Desktop App & Packager Guide (x64, Phase 1)
+
+TaroBird supports Linux in two ways:
+
+1. **Headless Host (`tarobot` CLI)** — runs on Linux servers and desktops without a GUI, serving the paired web client and mobile Apps. See [Host CLI](host-cli.md).
+2. **Linux x64 Desktop App (Phase 1)** — generic unsigned `tar.gz` directory and `AppImage` builds that run on mainstream glibc distributions and can be built from source in one command with no signing keys.
+
+Per-distro packages (`.deb`, `.rpm`, AUR, Flatpak) are not produced directly; distribution packagers can wrap the generic `tar.gz` output or build directly from source using the steps and files below.
+
+## Build from source (one command, no signing keys)
+
+### Prerequisites
+
+- **Linux x86_64** build machine
+- **Node.js 24** (`.nvmrc`) and **npm**
+- **Rust 1.90+** (`cargo` / `rustc`) and a standard C linker (`cc`) for the two Rust helper crates (`tarobot-desktop-core` and `tarobot-desktop-native`). Linux builds do **not** compile `src-tauri`, so GTK3 / WebKit2GTK development headers are **not** required to build.
+- **`appimagetool`** on `PATH` (or `APPIMAGETOOL=/path/to/appimagetool`) to emit the `.AppImage`. Pass `--no-appimage` if you only need the generic `tar.gz` directory.
+- **No signing keys** are required.
+
+### Commands
+
+```sh
+git clone https://github.com/cloveric/tarobird.git
+cd tarobird
+npm ci
+npm ci --prefix client
+
+# Generic tar.gz + AppImage (unsigned, notice-only update checks)
+npm run desktop:build -- --platform linux --arch x64
+```
+
+Useful flags for distribution packagers:
+
+| Flag / env var | Effect |
+| :--- | :--- |
+| `--disable-update-check` or `TAROBIRD_DISABLE_UPDATE_CHECK=1` | Disables in-App release checks so the distribution package manager owns updates. |
+| `--no-appimage` | Builds only the generic `tar.gz` directory (does not require `appimagetool`). |
+| `--package-only` | Stops after `@electron/packager` produces the unpacked Electron directory. |
+| `--out /abs/path.noindex/out` `--cache /abs/path.noindex/cache` `--targetDir /abs/path.noindex/target` | Override the default `.desktop-build.noindex/linux-x64/{out,cache,target}` locations (each path must include a `.noindex` ancestor). |
+| `npm run desktop:linux` | Shorthand equivalent to `npm run desktop:build -- --platform linux --arch x64`. |
+
+### Outputs
+
+Default build outputs land under `.desktop-build.noindex/linux-x64/out/artifacts.noindex/`:
+
+- `TaroBird_<version>_linux_x64.tar.gz` — generic relocatable directory (`TaroBird-<version>-linux-x64/`) containing:
+  - `tarocub-client` (main Electron executable) and `tarobird` (symlink to `tarocub-client`)
+  - `resources/app.asar`, `resources/native/tarobot-desktop-core`, `resources/native/tarobot-desktop-native.node`, `resources/native/update-config.json`
+  - `resources/host/` — bundled standalone Host with pinned Node.js `v24.22.3` (`linux-x64`), pinned `node-sqlite3` `6.0.1` (`napi-v6-linux-x64`), and `node-pty` (`linux-x64`)
+  - `share/applications/tarobird.desktop`
+  - `share/icons/hicolor/{32x32,64x64,128x128,256x256,512x512}/apps/tarobird.png`
+- `TaroBird_<version>_x64.AppImage` — portable Type 2 AppImage (when `appimagetool` is present and `--no-appimage` is not set)
+- `SHA256SUMS` and `linux-artifacts.json`
+
+### Packager desktop entry & icon templates in the repository
+
+- Desktop entry template: [`client/linux/tarobird.desktop`](../client/linux/tarobird.desktop)
+  - Declares `MimeType=x-scheme-handler/tarobird;x-scheme-handler/tarocub;` for pairing and notification deep links.
+- Application icons (PNG):
+  - `32x32`: `client/src-tauri/icons/32x32.png`
+  - `64x64`: `client/src-tauri/icons/64x64.png`
+  - `128x128`: `client/src-tauri/icons/128x128.png`
+  - `256x256`: `client/src-tauri/icons/128x128@2x.png`
+  - `512x512`: `client/src-tauri/icons/icon.png`
+
+## Runtime dependencies & minimum glibc
+
+- **Minimum glibc:**
+  - Bundled official Node.js 24 (`v24.22.3` linux-x64) requires **glibc >= 2.28** (Debian 10+ / Ubuntu 20.04+ / RHEL 8+).
+  - Bundled Electron 45 (Chromium) requires **glibc >= 2.31** (Ubuntu 22.04+ / Debian 12+ / Fedora 38+ recommended).
+  - When compiling from source on Linux, the Rust binaries (`tarobot-desktop-core` and `tarobot-desktop-native.node`) link against the build machine's glibc unless built in an older baseline sysroot/container.
+- **Display & Electron shared libraries:** standard desktop Electron/Chromium runtime libraries (X11 or Wayland compositor, GTK3, NSS, Mesa/GBM/libdrm, PulseAudio/PipeWire/ALSA, D-Bus).
+- **Secret Service keyring (required for secrets):**
+  - Cloud account sessions (`safeStorage`) and device identity keys (`com.tarobot.client.device` via `keyring`/D-Bus Secret Service) require a running and unlocked **GNOME Keyring** or **KWallet** Secret Service backend.
+  - If Electron's `safeStorage.getSelectedStorageBackend()` falls back to `basic_text` (no Secret Service available), TaroBird **refuses to silently save cloud credentials in plain text** and displays a clear warning explaining the Secret Service requirement.
+- **System tray (optional):**
+  - Uses StatusNotifier / AppIndicator when available (KDE Plasma, XFCE, GNOME with AppIndicator extension).
+  - When no tray is available (or `TAROBIRD_NO_TRAY=1` is set), closing the main window quits cleanly through the normal unsaved-work check instead of hiding an unreachable window.
+
+## Shared Host data directory & systemd user service
+
+The Linux desktop App and the `tarobot` CLI share the **exact same Host directory** and service ownership rules:
+
+- **Host directory:** `$XDG_DATA_HOME/com.tarobot.client/host` (default `~/.local/share/com.tarobot.client/host`)
+- **Desktop App profile & state:** `$XDG_DATA_HOME/com.tarobot.client/`
+- **Background service:** `~/.config/systemd/user/<label>.service` (managed by `tarobot service install`)
+- When the systemd user unit is configured, the desktop App delegates lifecycle checks and start/stop commands to it instead of spawning a competing detached Host process.
+- **Autostart (login item):** writes `$XDG_CONFIG_HOME/autostart/tarobird.desktop` (default `~/.config/autostart/tarobird.desktop`), preserving `$APPIMAGE` when launched from an AppImage.
+
+## Updates & disabling update checks for distro packages
+
+- In Phase 1, Linux builds **only notify** when a newer stable GitHub release exists and provide a button to open the release page in your browser. They **never** download binaries or self-replace in-App.
+- Distro packages can disable in-App update checks completely (zero network requests) in any of three ways:
+  1. **Build time:** pass `--disable-update-check` or set `TAROBIRD_DISABLE_UPDATE_CHECK=1` when building.
+  2. **Packaged config:** set `resources/native/update-config.json` to `{"linux-updates":{"mode":"disabled","disabled":true}}`.
+  3. **Runtime environment:** launch with `TAROBIRD_DISABLE_UPDATE_CHECK=1` (also accepts `TAROBOT_DISABLE_UPDATE_CHECK=1`).
+
+## Known Phase 1 limits
+
+- **Architecture:** `x64` (`x86_64`) only (`arm64` is planned for Phase 2).
+- **Remote screen hosting:** Being viewed/controlled on Linux is not yet supported in Phase 1 (Wayland/PipeWire screencast portal and X11 capture/input are planned for Phase 2). Viewing and controlling authorized macOS/Windows computers from a Linux desktop works.
+- **Updates:** Notice-only with release link; no in-App self-replace or AppImage delta self-update in Phase 1.
+- **Interactive region screenshot button:** macOS and Windows only in Phase 1.

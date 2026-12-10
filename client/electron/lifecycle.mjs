@@ -3,18 +3,21 @@ import { resolveElectronLocale, pickElectronCopy } from './locale.mjs';
 /** Application lifetime is independent of its visible window and the Host.
  * Closing hides the main window; quitting retires the desktop bridge while the
  * canonical detached Host follows its existing service lifecycle. */
-export function installDesktopLifecycle(electron, { createWindow, addon, icon, production = false, platform = process.platform, updating = () => false, prepareQuit, quitCancelled = () => {}, stopSharing = () => {} }) {
+export function installDesktopLifecycle(electron, { createWindow, addon, icon, production = false, platform = process.platform, env = process.env, updating = () => false, prepareQuit, quitCancelled = () => {}, stopSharing = () => {} }) {
   const { app, Menu, Tray, nativeImage, globalShortcut, dialog } = electron;
   // Register before ready: cold-start notification activation must not be lost.
   addon?.initializeNotifications();
   let window, creating, tray, quitting = false, registered = false, restarting = false, prepared = false, preparing, sharing = [], emergency = false;
   const STOP_SHORTCUT = 'Control+Alt+Command+Escape';
   let currentShowShortcut = 'CommandOrControl+Shift+T';
+  const trayAllowed = platform !== 'linux' || !/^(1|true|yes|on)$/i.test(String(env?.TAROBIRD_NO_TRAY ?? '').trim());
+  const canCloseToTray = () => platform !== 'linux' || Boolean(tray);
   const links = [];
   const remember = raw => {
-    if (typeof raw !== 'string' || raw.length > 2048) return;
+    if (typeof raw !== 'string' || raw.length > 8192) return;
     let url; try { url = new URL(raw); } catch { return; }
-    if (url.protocol !== 'tarocub:' || !['conversation', 'notification'].includes(url.hostname)) return;
+    if (!['tarocub:', 'tarobird:'].includes(url.protocol) || !['conversation', 'notification', 'pair'].includes(url.hostname)) return;
+    if (url.hostname !== 'pair' && raw.length > 2048) return;
     if (url.hostname === 'notification') { addon?.notificationActivationArgs([process.execPath, raw]); return; }
     links.push(raw); if (links.length > 16) links.shift();
     if (window && !window.isDestroyed()) window.webContents.send('tarobot:desktop-event:v1', { name: 'deep-link', payload: [raw] });
@@ -25,7 +28,14 @@ export function installDesktopLifecycle(electron, { createWindow, addon, icon, p
       if (!creating) creating = createWindow({ launchLinks: () => links.splice(0), badgeChanged: count => tray?.setToolTip(count ? `TaroBird · ${count} unread` : 'TaroBird'), reveal: () => show() })
         .then(value => {
           window = value;
-          window.on('close', event => { if (!quitting) { event.preventDefault(); window.hide(); } });
+          window.on('close', event => {
+            if (quitting) return;
+            if (canCloseToTray()) { event.preventDefault(); window.hide(); return; }
+            // On Linux without an available tray/AppIndicator, closing the main
+            // window must quit through before-quit rather than stranding a hidden window.
+            event.preventDefault();
+            app.quit();
+          });
           window.webContents.on('will-prevent-unload', event => {
             const loc = resolveElectronLocale({ app });
             const result = dialog.showMessageBoxSync(window, { type: 'question', title: 'TaroBird',
@@ -104,7 +114,9 @@ export function installDesktopLifecycle(electron, { createWindow, addon, icon, p
     }
     quitting = true;
   });
-  app.on('window-all-closed', () => {});
+  app.on('window-all-closed', () => {
+    if (platform === 'linux' && !canCloseToTray()) app.quit();
+  });
   app.on('will-quit', () => {
     if (restarting) app.relaunch();
     // A rejected second instance can quit before ready, when shortcut APIs throw.
@@ -113,22 +125,30 @@ export function installDesktopLifecycle(electron, { createWindow, addon, icon, p
   });
   handleArgs(process.argv);
   const start = async () => {
-    if (icon) {
-      const size = platform === 'darwin' ? 22 : 18;
-      const image = nativeImage.createFromPath(icon).resize({ width: size, height: size });
-      if (!image.isEmpty()) {
-        if (platform === 'darwin') image.setTemplateImage(true);
-        tray = new Tray(image); tray.setToolTip('TaroBird');
-        trayMenu();
-        tray.on('click', () => void show());
+    if (icon && Tray && nativeImage && trayAllowed) {
+      try {
+        const size = platform === 'darwin' ? 22 : 18;
+        const image = nativeImage.createFromPath(icon).resize({ width: size, height: size });
+        if (!image.isEmpty()) {
+          if (platform === 'darwin') image.setTemplateImage(true);
+          tray = new Tray(image); tray.setToolTip('TaroBird');
+          trayMenu();
+          tray.on('click', () => void show());
+        }
+      } catch {
+        try { tray?.destroy?.(); } catch { /* ignore */ }
+        tray = undefined;
       }
     }
     const loc = resolveElectronLocale({ app });
     const item = (role, labels) => ({ role, label: pickElectronCopy(loc, labels) });
-    // Windows' generated role menus use English labels even when our File and
-    // View menus are Chinese or Japanese. Explicit labels retain the native role shortcuts.
-    Menu.setApplicationMenu(Menu.buildFromTemplate(platform === 'win32' ? [
-      { label: pickElectronCopy(loc, { zh: '文件', en: 'File', ja: 'ファイル' }), submenu: [item('close', { zh: '关闭窗口', en: 'Close window', ja: 'ウィンドウを閉じる' })] },
+    // Windows and Linux generated role menus use English labels even when our
+    // File and View menus are Chinese or Japanese. Explicit labels retain native shortcuts.
+    Menu.setApplicationMenu(Menu.buildFromTemplate(platform === 'win32' || platform === 'linux' ? [
+      { label: pickElectronCopy(loc, { zh: '文件', en: 'File', ja: 'ファイル' }), submenu: [
+        item('close', { zh: '关闭窗口', en: 'Close window', ja: 'ウィンドウを閉じる' }),
+        ...(platform === 'linux' ? [{ type: 'separator' }, item('quit', { zh: '退出', en: 'Quit', ja: '終了' })] : []),
+      ] },
       { label: pickElectronCopy(loc, { zh: '编辑', en: 'Edit', ja: '編集' }), submenu: [
         item('undo', { zh: '撤销', en: 'Undo', ja: '元に戻す' }),
         item('redo', { zh: '重做', en: 'Redo', ja: 'やり直す' }),
@@ -154,11 +174,13 @@ export function installDesktopLifecycle(electron, { createWindow, addon, icon, p
       { role: 'windowMenu' },
     ]));
     if (production) {
-      app.setAsDefaultProtocolClient('tarocub');
-      registered = globalShortcut.register(currentShowShortcut, () => void show());
+      for (const scheme of ['tarocub', 'tarobird']) {
+        try { app.setAsDefaultProtocolClient(scheme); } catch { /* minimal Linux environments may lack xdg-settings */ }
+      }
+      try { registered = Boolean(globalShortcut.register(currentShowShortcut, () => void show())); } catch { registered = false; }
     }
     await show();
-    return { window, shortcutRegistered: registered };
+    return { window, shortcutRegistered: registered, trayAvailable: Boolean(tray) };
   };
   /** Rebind the global show-window shortcut without dropping the previous
    * binding when OS registration fails or the accelerator collides with

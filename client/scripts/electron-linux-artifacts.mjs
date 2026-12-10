@@ -1,0 +1,168 @@
+import { spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { chmod, cp, lstat, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { releaseArtifactNames } from '../../scripts/release-artifact-names.mjs';
+import { isolatedRoot } from '../electron/isolation.mjs';
+import { LINUX_DESKTOP_ENTRY_SOURCE, LINUX_ICON_SOURCES } from './linux-build-plan.mjs';
+
+const client = fileURLToPath(new URL('..', import.meta.url));
+const repository = path.dirname(client);
+
+function run(command, args, options = {}) {
+  const result = spawnSync(command, args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 300000, ...options });
+  if (result.error || result.status !== 0) {
+    throw new Error(`${path.basename(command)} failed (${result.status ?? 'spawn'}): ${(result.stderr ?? result.error?.message ?? '').slice(-1000)}`);
+  }
+  return result.stdout;
+}
+
+export function renderLinuxDesktopEntry(template, { exec = 'tarocub-client %U', tryExec = 'tarocub-client', icon = 'tarobird' } = {}) {
+  return template
+    .replace(/^Exec=.*$/m, `Exec=${exec}`)
+    .replace(/^TryExec=.*$/m, `TryExec=${tryExec}`)
+    .replace(/^Icon=.*$/m, `Icon=${icon}`);
+}
+
+export function renderAppRunScript() {
+  return [
+    '#!/bin/sh',
+    'set -eu',
+    'HERE="$(dirname "$(readlink -f "$0")")"',
+    'export APPIMAGE_TAROBIRD=1',
+    'exec "$HERE/usr/lib/tarobird/tarocub-client" "$@"',
+    '',
+  ].join('\n');
+}
+
+export function resolveAppImageTool(env = process.env, { probe = cmd => spawnSync(cmd, ['--version'], { stdio: 'ignore', timeout: 5000 }) } = {}) {
+  const explicit = env.APPIMAGETOOL?.trim();
+  if (explicit) return explicit;
+  for (const candidate of ['appimagetool', 'appimagetool-x86_64.AppImage']) {
+    const result = probe(candidate);
+    if (!result.error && result.status === 0) return candidate;
+  }
+  return undefined;
+}
+
+export function createLinuxTarball({ stage, rootName, archive, env = process.env, runCommand = run }) {
+  const isGnuTar = !spawnSync('tar', ['--version'], { encoding: 'utf8' }).stdout?.includes('bsdtar');
+  const ownershipArgs = isGnuTar
+    ? ['--owner=0', '--group=0', '--numeric-owner']
+    : ['--uid', '0', '--gid', '0', '--uname', 'root', '--gname', 'root', '--no-mac-metadata', '--no-xattrs'];
+  runCommand('tar', [...ownershipArgs, '-czf', archive, '-C', stage, rootName], {
+    env: { ...env, COPYFILE_DISABLE: '1' },
+  });
+}
+
+export async function stageLinuxDesktopIntegration({ targetShareDir, desktopEntryOptions, repoRoot = repository }) {
+  const appsDir = path.join(targetShareDir, 'applications');
+  await mkdir(appsDir, { recursive: true });
+  const template = await readFile(path.join(repoRoot, LINUX_DESKTOP_ENTRY_SOURCE), 'utf8');
+  const rendered = renderLinuxDesktopEntry(template, desktopEntryOptions);
+  const desktopFile = path.join(appsDir, 'tarobird.desktop');
+  await writeFile(desktopFile, rendered, { mode: 0o644 });
+  const icons = {};
+  for (const [size, relSource] of Object.entries(LINUX_ICON_SOURCES)) {
+    const iconDir = path.join(targetShareDir, 'icons', 'hicolor', size, 'apps');
+    await mkdir(iconDir, { recursive: true });
+    const destination = path.join(iconDir, 'tarobird.png');
+    await cp(path.join(repoRoot, relSource), destination);
+    icons[size] = destination;
+  }
+  return { desktopFile, icons, desktopEntryContent: rendered };
+}
+
+export async function stageLinuxAppDir({ appDir, stageDir, repoRoot = repository }) {
+  const appLibDir = path.join(stageDir, 'usr', 'lib', 'tarobird');
+  const appBinDir = path.join(stageDir, 'usr', 'bin');
+  const shareDir = path.join(stageDir, 'usr', 'share');
+  await mkdir(appLibDir, { recursive: true });
+  await mkdir(appBinDir, { recursive: true });
+  await cp(appDir, appLibDir, { recursive: true, dereference: false, verbatimSymlinks: true });
+  await symlink('../lib/tarobird/tarocub-client', path.join(appBinDir, 'tarocub-client'));
+  await symlink('../lib/tarobird/tarocub-client', path.join(appBinDir, 'tarobird'));
+  const integration = await stageLinuxDesktopIntegration({
+    targetShareDir: shareDir,
+    desktopEntryOptions: { exec: 'tarocub-client %U', tryExec: 'tarocub-client', icon: 'tarobird' },
+    repoRoot,
+  });
+  const appRun = path.join(stageDir, 'AppRun');
+  await writeFile(appRun, renderAppRunScript(), { mode: 0o755 });
+  await chmod(appRun, 0o755);
+  // AppImage Type 2 expects a .desktop file, matching icon, and .DirIcon at the AppDir root.
+  await writeFile(path.join(stageDir, 'tarobird.desktop'), integration.desktopEntryContent, { mode: 0o644 });
+  await cp(path.join(repoRoot, LINUX_ICON_SOURCES['256x256']), path.join(stageDir, 'tarobird.png'));
+  await symlink('tarobird.png', path.join(stageDir, '.DirIcon'));
+  return { appDirRoot: stageDir, appRun, desktopFile: path.join(stageDir, 'tarobird.desktop'), iconFile: path.join(stageDir, 'tarobird.png') };
+}
+
+/** Package a generic Linux x64 tar.gz directory and (unless skipped) an AppImage.
+ * Unsigned source builds require no signing keys. */
+export async function linuxArtifacts({
+  appDir,
+  out,
+  version,
+  skipAppImage = false,
+  env = process.env,
+  repoRoot = repository,
+  appImageTool,
+  runCommand = run,
+}) {
+  const root = await isolatedRoot(out);
+  if (!(await lstat(appDir)).isDirectory()) throw new Error('A packaged Linux application directory is required');
+  let tool;
+  if (!skipAppImage) {
+    tool = appImageTool === undefined ? resolveAppImageTool(env) : appImageTool;
+    if (!tool) {
+      throw new Error('appimagetool is required to build the Linux AppImage (install appimagetool, set APPIMAGETOOL, or pass --no-appimage to build only the generic tar.gz)');
+    }
+  }
+  const names = releaseArtifactNames(version);
+  const rootName = `TaroBird-${version}-linux-x64`;
+  const tarStage = path.join(root, `tar-stage-${randomUUID()}.noindex`);
+  const unpackedDir = path.join(tarStage, rootName);
+  await mkdir(unpackedDir, { recursive: true });
+  await cp(appDir, unpackedDir, { recursive: true, dereference: false, verbatimSymlinks: true });
+  await symlink('tarocub-client', path.join(unpackedDir, 'tarobird'));
+  const tarIntegration = await stageLinuxDesktopIntegration({
+    targetShareDir: path.join(unpackedDir, 'share'),
+    repoRoot,
+  });
+
+  const tarball = path.join(root, names.linuxTarball);
+  createLinuxTarball({ stage: tarStage, rootName, archive: tarball, env, runCommand });
+
+  const artifactFiles = [tarball];
+  let appImage;
+  if (!skipAppImage) {
+    const appDirStage = path.join(root, `TaroBird-${randomUUID()}.AppDir.noindex`);
+    await stageLinuxAppDir({ appDir, stageDir: appDirStage, repoRoot });
+    appImage = path.join(root, names.linuxAppImage);
+    runCommand(tool, ['--no-appstream', appDirStage, appImage], {
+      env: { ...env, ARCH: 'x86_64' },
+    });
+    await chmod(appImage, 0o755);
+    artifactFiles.push(appImage);
+  }
+
+  const artifacts = await Promise.all(artifactFiles.map(async file => ({
+    file,
+    name: path.basename(file),
+    sha256: createHash('sha256').update(await readFile(file)).digest('hex'),
+  })));
+  const result = {
+    version,
+    platform: 'linux',
+    arch: 'x64',
+    tarball,
+    ...(appImage ? { appImage } : { appImageSkipped: true }),
+    desktopEntry: path.relative(unpackedDir, tarIntegration.desktopFile),
+    icons: Object.fromEntries(Object.entries(tarIntegration.icons).map(([size, file]) => [size, path.relative(unpackedDir, file)])),
+    artifacts,
+  };
+  await writeFile(path.join(root, 'linux-artifacts.json'), JSON.stringify(result, null, 2) + '\n');
+  await writeFile(path.join(root, 'SHA256SUMS'), artifacts.map(item => `${item.sha256}  ${item.name}\n`).join(''));
+  return result;
+}

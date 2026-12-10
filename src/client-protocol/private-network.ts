@@ -44,7 +44,7 @@ export const networkHostSchema = networkHostDescriptorSchema.extend({ state: z.e
     if (host.reinstated !== undefined && (!host.revoked || host.reinstated !== (host.generation ?? 1) + 1)) ctx.addIssue({ code: "custom", message: "invalid_network_host_state" });
   });
 export type NetworkHost = z.infer<typeof networkHostSchema>;
-export const networkEnrollmentSchema = z.object({ id, publicKey: key, host: key, name: hostNameSchema, platform: z.enum(["web", "macos", "windows", "android", "ios"]) }).strict();
+export const networkEnrollmentSchema = z.object({ id, publicKey: key, host: key, name: hostNameSchema, platform: z.enum(["web", "macos", "windows", "linux", "android", "ios"]) }).strict();
 export type NetworkEnrollment = z.infer<typeof networkEnrollmentSchema>;
 export const networkPublishedEnrollmentSchema = networkEnrollmentSchema.extend({ scope: z.enum(["host", "network"]).optional() }).strict();
 export type NetworkPublishedEnrollment = z.infer<typeof networkPublishedEnrollmentSchema>;

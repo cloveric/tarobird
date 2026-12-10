@@ -26,7 +26,7 @@ export function RemoteScreenSettings({ connection, local, open, openBlocked, bus
   useLocale();
   const state = useSyncExternalStore(notify => connection.subscribe(notify), () => connection.state);
   const desktopApp = isElectron(), viewerApp = hasScreenViewer();
-  const localDesktop = local && desktopApp, localMac = localDesktop && window.tarobotDesktop?.platform === "darwin", localWindows = localDesktop && window.tarobotDesktop?.platform === "win32";
+  const localDesktop = local && desktopApp, localMac = localDesktop && window.tarobotDesktop?.platform === "darwin", localWindows = localDesktop && window.tarobotDesktop?.platform === "win32", localLinux = localDesktop && window.tarobotDesktop?.platform === "linux";
   const [snapshot, setSnapshot] = useState<{ connection: HubConnection; status?: ScreenStatus; native?: LocalScreenStatus; error?: string; nativeError?: string }>();
   const [busy, setBusy] = useState(false), [actionError, setActionError] = useState("");
   const [permissionRequest, setPermissionRequest] = useState<{ kind: "capture" | "accessibility" | "input-monitoring"; opened: boolean }>();
@@ -94,7 +94,10 @@ export function RemoteScreenSettings({ connection, local, open, openBlocked, bus
   const permissions = native?.permissions ?? (native?.desktop ? { capture: native.desktop.capture, accessibility: native.desktop.accessibility, inputMonitoring: !!native.inputMonitoring } : undefined);
   const requestedPermissionGranted = permissionRequest?.kind === "capture" ? permissions?.capture === "granted"
     : permissionRequest?.kind === "accessibility" ? permissions?.accessibility : permissionRequest?.kind === "input-monitoring" ? permissions?.inputMonitoring : false;
-  const blocked = targetUnsupported ? t("这台电脑的系统暂时不能被远程查看或控制。从这台电脑查看其他电脑不受影响。")
+  const blocked = targetUnsupported
+    ? (localLinux
+      ? t("Linux 暂不支持远程屏幕控制（第一阶段未包含 Wayland/PipeWire 与 X11 采集和输入实现）。从这台电脑查看其他电脑不受影响。")
+      : t("这台电脑的系统暂时不能被远程查看或控制。从这台电脑查看其他电脑不受影响。"))
     : openBlocked || (state.status !== "online" ? t("主机暂时离线，请恢复连接后重试。")
     : !state.screenAvailable ? t("此主机需要更新后才能使用远程屏幕。")
     : !status ? current?.error ? t("无法读取屏幕状态，请刷新重试。") : t("正在读取屏幕状态，请稍候或刷新。")
@@ -108,7 +111,7 @@ export function RemoteScreenSettings({ connection, local, open, openBlocked, bus
   const error = actionError || current?.error || current?.nativeError;
   const nativePhase = native?.phase === "starting" ? t("正在启动") : native?.phase === "connecting" ? t("正在连接主机")
     : native?.phase === "registered" ? t("已注册") : native?.phase === "retrying" ? t("等待重试") : native?.phase === "failed" ? t("启动失败") : undefined;
-  const serviceState = targetUnsupported ? t("暂不支持") : native && !native.supported ? t("不可用")
+  const serviceState = targetUnsupported ? (localLinux ? t("Linux 暂不支持") : t("暂不支持")) : native && !native.supported ? t("不可用")
     : nativePhase && native?.phase !== "registered" ? nativePhase
     : !status ? current?.error ? t("未知") : t("正在读取…")
     : status.desktop ? t("已注册") : native?.registered ? t("等待主机确认")

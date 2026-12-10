@@ -140,6 +140,8 @@ fn host_path(resources: &Path) -> Result<std::ffi::OsString, String> {
     }
     #[cfg(not(target_os = "windows"))]
     paths.extend([PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")]);
+    #[cfg(target_os = "linux")]
+    paths.extend([home.join(".cargo/bin"), PathBuf::from("/snap/bin")]);
     if let Some(current) = std::env::var_os("PATH") { paths.extend(std::env::split_paths(&current)); }
     std::env::join_paths(paths).map_err(|_| "host_path_unavailable".into())
 }
