@@ -926,13 +926,15 @@ function placeEdgeLabel(
   const primaryTries = deduplicateFractions([0, 0.08, -0.08, 0.16, -0.16, 0.24, -0.24, 0.3, -0.3].map(d => preferredT + d));
   const searchTries = deduplicateFractions([...primaryTries, 0.5, 0.44, 0.56, 0.38, 0.62, 0.32, 0.68, 0.26, 0.74, 0.2, 0.8]);
 
-  // Stage 1: Full-width pill (unchanged on long edges).
+  // Stage 1: Full-width pill (unchanged on long edges; checks all searchTries before shrinking).
   let fullBest: { p: Point; avail: number; crossings: number } | undefined;
   let bestFullAvail = 0;
-  for (const t of primaryTries) {
+  const candidates: Array<{ t: number; p: Point; avail: number }> = [];
+  for (const t of searchTries) {
     const p = along(route.samples, t);
     const avail = maxClearLabelWidth(p, LABEL_HEIGHT, boxes, placed, startStub, endStub, ports, 4, 4, 2);
     if (avail > bestFullAvail) bestFullAvail = avail;
+    candidates.push({ t, p, avail });
     if (avail + 1e-6 < desiredWidth) continue;
     const rect = { x: p.x - desiredWidth / 2, y: p.y - LABEL_HEIGHT / 2, w: desiredWidth, h: LABEL_HEIGHT };
     const crossings = countRouteCrossings(rect, otherRoutes);
@@ -952,10 +954,8 @@ function placeEdgeLabel(
 
   // Stage 2 (A): Shrink the pill to fit the clear span (>= EDGE_LABEL_COLLAPSE_WIDTH).
   let shrunkBest: { p: Point; width: number; avail: number; score: number } | undefined;
-  for (const t of searchTries) {
-    const p = along(route.samples, t);
-    const avail = maxClearLabelWidth(p, LABEL_HEIGHT, boxes, placed, startStub, endStub, ports, 4, 4, 2);
-    if (avail > bestFullAvail) bestFullAvail = avail;
+  for (const { t, p, avail } of candidates) {
+    if (avail + 1e-6 >= desiredWidth) continue;
     const width = Math.min(desiredWidth, Math.floor(avail + 1e-6));
     if (width < EDGE_LABEL_COLLAPSE_WIDTH) continue;
     const rect = { x: p.x - width / 2, y: p.y - LABEL_HEIGHT / 2, w: width, h: LABEL_HEIGHT };

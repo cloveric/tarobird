@@ -746,7 +746,9 @@
   position: absolute;
   z-index: 11;
   pointer-events: none;
-  max-width: 264px;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(264px, calc(100% - 16px));
   padding: 7px 10px;
   border-radius: 9px;
   border: 1px solid var(--border);

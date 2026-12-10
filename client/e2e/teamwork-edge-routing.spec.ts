@@ -330,4 +330,102 @@ test.describe("Team work edges", () => {
       await expect(tooltip).toContainText(expectedBlocked);
     });
   }
+
+  test("multi-line top-band tooltip flips inside stage, ellipsized full pills show tooltip, no native title, and Escape dismisses focus/hover tooltips", async ({ page }, info) => {
+    await page.goto(`${baseUrl}?layout=short_tooltips&lang=en`);
+    await expect(page.locator(".teamwork-edge-pill")).toHaveCount(5);
+    await page.waitForTimeout(300);
+
+    const stage = page.locator(".teamwork-stage-wrap");
+    const topChip = page.locator('.teamwork-edge-pill[data-edge-id="edge_top_a_top_b"]');
+    const capsPill = page.locator('.teamwork-edge-pill[data-edge-id="edge_caps_a_caps_b"]');
+    const durPill = page.locator('.teamwork-edge-pill[data-edge-id="edge_dur_a_dur_b"]');
+    const widePill = page.locator('.teamwork-edge-pill[data-edge-id="edge_wide_a_wide_b"]');
+    const plainPill = page.locator('.teamwork-edge-pill[data-edge-id="edge_plain_a_plain_b"]');
+    const tooltip = page.getByRole("tooltip");
+
+    // 1. No edge pill carries a duplicate native title attribute.
+    for (const pill of [topChip, capsPill, durPill, widePill, plainPill]) {
+      await expect(pill).not.toHaveAttribute("title");
+    }
+
+    // 2. Multi-line tooltip near the top 76px-145px band flips below and stays within stage bounds.
+    await topChip.hover();
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toContainText("Cross-host permission needed · Click to allow");
+    await expect(tooltip).toContainText("Validate every cross-host build artifact");
+    const [stageRect, chipRect, tipRect] = await Promise.all([
+      stage.evaluate(el => el.getBoundingClientRect().toJSON()),
+      topChip.evaluate(el => el.getBoundingClientRect().toJSON()),
+      tooltip.evaluate(el => el.getBoundingClientRect().toJSON()),
+    ]);
+    const chipRelTop = chipRect.top - stageRect.top;
+    expect(chipRelTop).toBeGreaterThanOrEqual(76);
+    expect(chipRelTop).toBeLessThanOrEqual(145);
+    expect(tipRect.top).toBeGreaterThanOrEqual(stageRect.top);
+    expect(tipRect.top).toBeGreaterThanOrEqual(chipRect.bottom);
+    expect(tipRect.bottom).toBeLessThanOrEqual(stageRect.bottom);
+    expect(tipRect.left).toBeGreaterThanOrEqual(stageRect.left);
+    expect(tipRect.right).toBeLessThanOrEqual(stageRect.right);
+    await page.screenshot({ path: info.outputPath("short-tooltips-top-band.png") });
+
+    // 3. Pressing Escape dismisses a hover-triggered tooltip without moving the pointer.
+    await page.keyboard.press("Escape");
+    await expect(tooltip).toHaveCount(0);
+
+    // 4. Focus-triggered tooltip exposes aria-describedby and dismisses on Escape while keeping focus.
+    await topChip.focus();
+    await expect(topChip).toBeFocused();
+    await expect(tooltip).toBeVisible();
+    const tipId = await tooltip.getAttribute("id");
+    expect(tipId).toBeTruthy();
+    await expect(topChip).toHaveAttribute("aria-describedby", tipId!);
+    await page.keyboard.press("Escape");
+    await expect(tooltip).toHaveCount(0);
+    await expect(topChip).toBeFocused();
+    await expect(topChip).not.toHaveAttribute("aria-describedby");
+
+    // 5. Uppercase English, multi-digit completed duration, and wide-glyph DOM-ellipsized full pills show tooltips.
+    await expect(capsPill).toHaveAttribute("data-label-mode", "full");
+    await capsPill.hover();
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toContainText("UPDATE PRODUCTION CONFIG");
+
+    await expect(durPill).toHaveAttribute("data-label-mode", "full");
+    await expect(durPill).toContainText("125.4s");
+    await durPill.hover();
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toContainText("125.4s");
+    await expect(tooltip).toContainText("Sync build artifacts");
+
+    // 16 uppercase W's fit under the 172px heuristic (152px) yet overflow in DOM; real scrollWidth detection catches it.
+    await expect(widePill).toHaveAttribute("data-label-mode", "full");
+    const wideOverflow = await widePill.locator("span").evaluate(el => el.scrollWidth > el.clientWidth);
+    expect(wideOverflow).toBe(true);
+    await widePill.hover();
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toContainText("WWWWWWWWWWWWWWWW");
+
+    // 6. Genuinely short non-truncated full pill does not pop up a redundant tooltip.
+    await expect(plainPill).toHaveAttribute("data-label-mode", "full");
+    await plainPill.hover();
+    await expect(tooltip).toHaveCount(0);
+
+    // 7. Narrow stage (< 280px wide with sidebar open) keeps tooltip clamped inside stage bounds.
+    await page.setViewportSize({ width: 500, height: 640 });
+    await page.goto(`${baseUrl}?layout=short_tooltips&lang=en`);
+    await expect(page.locator(".teamwork-edge-pill")).toHaveCount(5);
+    await page.waitForTimeout(300);
+    await topChip.focus();
+    await expect(tooltip).toBeVisible();
+    const [narrowStageRect, narrowTipRect] = await Promise.all([
+      stage.evaluate(el => el.getBoundingClientRect().toJSON()),
+      tooltip.evaluate(el => el.getBoundingClientRect().toJSON()),
+    ]);
+    expect(narrowStageRect.width).toBeLessThan(280);
+    expect(narrowTipRect.top).toBeGreaterThanOrEqual(narrowStageRect.top);
+    expect(narrowTipRect.left).toBeGreaterThanOrEqual(narrowStageRect.left);
+    expect(narrowTipRect.right).toBeLessThanOrEqual(narrowStageRect.right);
+    await page.screenshot({ path: info.outputPath("short-tooltips-narrow.png") });
+  });
 });

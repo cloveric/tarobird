@@ -240,6 +240,29 @@ describe("Team work short-edge label sizing, shrink & chip collapse (A + C)", ()
     for (const box of [from, to, blocker]) expect(rectsOverlap(rect, box)).toBe(false);
     expect(rectsOverlap(rect, siblingLabel)).toBe(false);
   });
+
+  it("keeps full mode and completed duration when an intermediate searchTries spot fits full width", () => {
+    const boxes = [
+      makeBox("a", 0, 100),
+      makeBox("b", 476, 100),
+      makeBox("c", 270, 170, 80, 80),
+    ];
+    const edge = makeEdge("ab", "a", "b", { taskPrompt: "审阅" });
+    const desiredWidth = estimatePillWidth("审阅", "completed", true, 1800);
+    expect(desiredWidth).toBeLessThan(EDGE_DURATION_MIN_WIDTH);
+    const geom = computeEdgeLayout(boxes, [edge], { labelWidth: () => desiredWidth }).get("ab")!;
+
+    expect(geom.labelMode).toBe("full");
+    expect(geom.labelMaxWidth).toBeGreaterThanOrEqual(desiredWidth);
+    expect(geom.labelAvailableWidth).toBeGreaterThanOrEqual(desiredWidth);
+    expect(shouldShowEdgeDuration(geom.labelMode, geom.labelMaxWidth, "completed", 1800)).toBe(true);
+
+    const rect = labelRectOf(geom, desiredWidth);
+    for (const box of boxes) expect(rectsOverlap(rect, box), `overlaps ${box.id}`).toBe(false);
+
+    const tip = buildEdgeTooltipData(edge, [edge], "completed", "审阅", geom, 1800);
+    expect(tip.showTooltip).toBe(false);
+  });
 });
 
 describe("Team work edge pill width, duration visibility, and tooltip data", () => {
@@ -259,9 +282,60 @@ describe("Team work edge pill width, duration visibility, and tooltip data", () 
     const completedNoDuration = estimateRawPillWidth("审阅", "completed", false);
     expect(completedWithDuration - completedNoDuration).toBe(30);
 
+    const shortDur = estimateRawPillWidth("审阅", "completed", true, 1800);
+    const longDur = estimateRawPillWidth("审阅", "completed", true, 125_400);
+    expect(shortDur - completedNoDuration).toBe(30);
+    expect(longDur).toBeGreaterThan(shortDur);
+
     const longPrompt = "根据上游发送的视频制作要求生成分镜脚本和配音文案并核对节奏";
     expect(estimateRawPillWidth(longPrompt, "idle", false)).toBeGreaterThan(EDGE_LABEL_MAX_WIDTH);
     expect(estimatePillWidth(longPrompt, "idle", false)).toBe(EDGE_LABEL_MAX_WIDTH);
+  });
+
+  it("accounts for uppercase Latin, emoji, Hangul, and multi-digit durations so tooltips appear on ellipsized full pills", () => {
+    for (const prompt of [
+      "UPDATE PRODUCTION CONFIG",
+      "DRAFT SUMMARY OF CHANGES",
+      "SYNC WORKSPACE METADATA",
+      "API GATEWAY HEALTH CHECK",
+      "🚀🔥✅🧪📦🛠️🚀🔥✅🧪📦🛠️",
+    ]) {
+      expect(estimateRawPillWidth(prompt, "idle", false), prompt).toBeGreaterThan(EDGE_LABEL_MAX_WIDTH);
+      const edge = makeEdge("e_wide", "a", "b", { taskPrompt: prompt });
+      const tip = buildEdgeTooltipData(edge, [edge], "idle", prompt, {
+        labelMode: "full",
+        labelMaxWidth: EDGE_LABEL_MAX_WIDTH,
+      });
+      expect(tip.showTooltip, prompt).toBe(true);
+      expect(tip.body, prompt).toBe(prompt);
+    }
+
+    // Hangul syllables weight like fullwidth CJK characters.
+    expect(estimateRawPillWidth("워크스페이스", "idle", false)).toBe(6 * 11 + 20);
+
+    // A multi-digit completed duration ("125.4s") pushes a borderline full pill past 172px.
+    const prompt = "Sync build files";
+    const edge = makeEdge("e_dur", "a", "b", { taskPrompt: prompt });
+    const shortTip = buildEdgeTooltipData(
+      edge,
+      [edge],
+      "completed",
+      prompt,
+      { labelMode: "full", labelMaxWidth: EDGE_LABEL_MAX_WIDTH },
+      1200,
+    );
+    const longTip = buildEdgeTooltipData(
+      edge,
+      [edge],
+      "completed",
+      prompt,
+      { labelMode: "full", labelMaxWidth: EDGE_LABEL_MAX_WIDTH },
+      125_400,
+    );
+    expect(estimateRawPillWidth(prompt, "completed", true, 125_400)).toBeGreaterThan(EDGE_LABEL_MAX_WIDTH);
+    expect(shortTip.showTooltip).toBe(false);
+    expect(longTip.showTooltip).toBe(true);
+    expect(longTip.statusLine).toContain("125.4s");
   });
 
   it("shows completed duration on full pills and spacious shrunk pills, hides it when tight or collapsed", () => {

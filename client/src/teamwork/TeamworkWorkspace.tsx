@@ -250,7 +250,7 @@ export function TeamworkWorkspace({
   openConversation: (hostId: string, conversationId: string) => void;
   openLegacyAgentBus?: () => void;
 }) {
-  useLocale();
+  const locale = useLocale();
   const unavailableInBrowser = useCallback((key: string) =>
     browserPeerRouteUnavailable(key, hosts.find(host => host.host.publicKey === key), browserUnavailablePeers),
   [hosts, browserUnavailablePeers]);
@@ -349,6 +349,10 @@ export function TeamworkWorkspace({
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | undefined>(undefined);
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | undefined>(undefined);
   const [focusedEdgeId, setFocusedEdgeId] = useState<string | undefined>(undefined);
+  const [domTruncatedEdgeIds, setDomTruncatedEdgeIds] = useState<ReadonlySet<string>>(() => new Set());
+  const pillSpanRefs = useRef(new Map<string, HTMLSpanElement>());
+  const edgeTooltipRef = useRef<HTMLDivElement>(null);
+  const [edgeTooltipSize, setEdgeTooltipSize] = useState<{ key: string; width: number; height: number } | undefined>(undefined);
   const edgeTooltipId = useId();
   const [rightDrawer, setRightDrawer] = useState<"none" | "audit" | "legacy_bus">("none");
   const [legacyBusHostId, setLegacyBusHostId] = useState<string>(primaryHost?.host.id ?? "");
@@ -793,7 +797,17 @@ export function TeamworkWorkspace({
       setKeyboardConnectFrom(undefined);
       return;
     }
-    if ((event.target as Element).closest("input, textarea, select, [contenteditable], button, [role='button'], [role='tab'], a[href]")) return;
+    const eventTarget = event.target as Element;
+    if (event.key === "Escape" && eventTarget.closest(".teamwork-edge-pill")) {
+      if (hoveredEdgeId || focusedEdgeId || selectedEdgeId) {
+        event.preventDefault();
+        setHoveredEdgeId(undefined);
+        setFocusedEdgeId(undefined);
+        setSelectedEdgeId(undefined);
+        return;
+      }
+    }
+    if (eventTarget.closest("input, textarea, select, [contenteditable], button, [role='button'], [role='tab'], a[href]")) return;
     if (event.key === " " && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault();
       setSpacePressed(true);
@@ -802,6 +816,8 @@ export function TeamworkWorkspace({
     if (event.key === "Escape") {
       if (connectingFrom) setConnectingFrom(undefined);
       else {
+        setHoveredEdgeId(undefined);
+        setFocusedEdgeId(undefined);
         setSelectedEdgeId(undefined);
         setSelectedNodeId(undefined);
       }
@@ -844,6 +860,17 @@ export function TeamworkWorkspace({
       window.removeEventListener("blur", onBlur);
     };
   }, []);
+
+  useEffect(() => {
+    if (!hoveredEdgeId && !focusedEdgeId) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      setHoveredEdgeId(undefined);
+      setFocusedEdgeId(undefined);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [hoveredEdgeId, focusedEdgeId]);
 
   const handleSave = useCallback(async (
     { saveGoal = true, proposal }: { saveGoal?: boolean; proposal?: TeamworkWorkflowConfig } = {},
@@ -1421,11 +1448,8 @@ export function TeamworkWorkspace({
     const edge = config.edges.find(e => e.id === edgeId);
     if (!edge) return 76;
     const status = effectiveEdgeStatus(edge);
-    return estimatePillWidth(
-      edgeLabel(edge, status),
-      status,
-      status === "completed" && activeRun?.edgeStates[edge.id]?.durationMs !== undefined,
-    );
+    const durationMs = status === "completed" ? activeRun?.edgeStates[edge.id]?.durationMs : undefined;
+    return estimatePillWidth(edgeLabel(edge, status), status, durationMs !== undefined, durationMs);
   }, [config.edges, effectiveEdgeStatus, edgeLabel, activeRun]);
 
   const edgeGeometries = useMemo(() => {
@@ -1482,6 +1506,23 @@ export function TeamworkWorkspace({
     });
   }, [nodeBoxes, config.edges, config.layoutPreset, edgeLabelWidth, dragLayout]);
 
+  useLayoutEffect(() => {
+    const candidates = [hoveredEdgeId, focusedEdgeId, selectedEdgeId].filter((id): id is string => Boolean(id));
+    if (candidates.length === 0) {
+      setDomTruncatedEdgeIds(prev => (prev.size === 0 ? prev : new Set()));
+      return;
+    }
+    const next = new Set<string>();
+    for (const id of candidates) {
+      const span = pillSpanRefs.current.get(id);
+      if (span && span.scrollWidth > span.clientWidth) next.add(id);
+    }
+    setDomTruncatedEdgeIds(prev => {
+      if (prev.size === next.size && [...prev].every(id => next.has(id))) return prev;
+      return next;
+    });
+  }, [hoveredEdgeId, focusedEdgeId, selectedEdgeId, config.edges, edgeGeometries, activeRun, stageSize, locale]);
+
   const activeTooltipEdge = useMemo(() => {
     if (draggingNodeId || panning) return undefined;
     for (const candidateId of [hoveredEdgeId, focusedEdgeId, selectedEdgeId]) {
@@ -1493,10 +1534,41 @@ export function TeamworkWorkspace({
       const pillText = edgeLabel(edge, status);
       const durationMs = activeRun?.edgeStates[edge.id]?.durationMs;
       const tooltip = buildEdgeTooltipData(edge, config.edges, status, pillText, geom, durationMs);
-      if (tooltip.showTooltip) return { edge, geom, status, tooltip };
+      if (tooltip.showTooltip || domTruncatedEdgeIds.has(edge.id)) {
+        return { edge, geom, status, tooltip: tooltip.showTooltip ? tooltip : { ...tooltip, showTooltip: true } };
+      }
     }
     return undefined;
-  }, [draggingNodeId, panning, hoveredEdgeId, focusedEdgeId, selectedEdgeId, config.edges, edgeGeometries, effectiveEdgeStatus, edgeLabel, activeRun]);
+  }, [draggingNodeId, panning, hoveredEdgeId, focusedEdgeId, selectedEdgeId, config.edges, edgeGeometries, effectiveEdgeStatus, edgeLabel, activeRun, domTruncatedEdgeIds]);
+
+  const activeTooltipInView = useMemo(() => {
+    if (!activeTooltipEdge) return false;
+    if (stageSize.width === 0 || stageSize.height === 0) return true;
+    const anchorX = viewport.x + activeTooltipEdge.geom.labelX * viewport.zoom;
+    const anchorY = viewport.y + activeTooltipEdge.geom.labelY * viewport.zoom;
+    return (
+      anchorX >= -16 && anchorX <= stageSize.width + 16 &&
+      anchorY >= -16 && anchorY <= stageSize.height + 16
+    );
+  }, [activeTooltipEdge, stageSize, viewport]);
+
+  const activeTooltipKey = activeTooltipEdge && activeTooltipInView
+    ? `${activeTooltipEdge.edge.id}|${activeTooltipEdge.tooltip.statusLine ?? ""}|${activeTooltipEdge.tooltip.body}|${stageSize.width}`
+    : undefined;
+
+  useLayoutEffect(() => {
+    const el = edgeTooltipRef.current;
+    if (!activeTooltipKey || !el) return;
+    const rect = el.getBoundingClientRect();
+    const width = Math.ceil(rect.width);
+    const height = Math.ceil(rect.height);
+    if (!width || !height) return;
+    setEdgeTooltipSize(prev =>
+      prev && prev.key === activeTooltipKey && prev.width === width && prev.height === height
+        ? prev
+        : { key: activeTooltipKey, width, height },
+    );
+  }, [activeTooltipKey]);
 
   // Filter palette items across ALL hosts in the network
   const queryLower = paletteQuery.trim().toLocaleLowerCase();
@@ -2203,7 +2275,6 @@ export function TeamworkWorkspace({
                   data-label-mode={geom.labelMode}
                   aria-label={tooltip.accessibleLabel}
                   aria-describedby={describedBy}
-                  title={tooltip.showTooltip ? tooltip.accessibleLabel : undefined}
                   className={`teamwork-edge-pill is-${status} ${isSelected ? "is-selected" : ""} ${isShrunk ? "is-shrunk" : ""} ${isChip ? "is-chip" : ""} ${cycleEdgeIds.has(edge.id) ? "is-unbounded-cycle" : ""}`}
                   style={pillStyle}
                   onMouseEnter={() => setHoveredEdgeId(edge.id)}
@@ -2237,7 +2308,16 @@ export function TeamworkWorkspace({
                         ? <Repeat size={iconSize} aria-hidden="true" />
                         : <ArrowRight size={iconSize} aria-hidden="true" />
                   )}
-                  {!isChip && <span>{pillText}</span>}
+                  {!isChip && (
+                    <span
+                      ref={el => {
+                        if (el) pillSpanRefs.current.set(edge.id, el);
+                        else pillSpanRefs.current.delete(edge.id);
+                      }}
+                    >
+                      {pillText}
+                    </span>
+                  )}
                   {showDuration && runEdge?.durationMs !== undefined && (
                     <small>{formatEdgeDuration(runEdge.durationMs)}</small>
                   )}
@@ -2466,24 +2546,41 @@ export function TeamworkWorkspace({
             })}
           </div>
 
-          {activeTooltipEdge && (() => {
+          {activeTooltipEdge && activeTooltipInView && (() => {
             const { geom, status, tooltip } = activeTooltipEdge;
             const anchorX = viewport.x + geom.labelX * viewport.zoom;
             const anchorY = viewport.y + geom.labelY * viewport.zoom;
-            const inView = stageSize.width === 0 || stageSize.height === 0 || (
-              anchorX >= -16 && anchorX <= stageSize.width + 16 &&
-              anchorY >= -16 && anchorY <= stageSize.height + 16
-            );
-            if (!inView) return null;
             const halfH = ((geom.labelMode === "chip" ? EDGE_CHIP_SIZE : 24) * viewport.zoom) / 2;
-            const placeBelow = anchorY - halfH < 76;
-            const margin = Math.min(140, stageSize.width / 2);
+            const measured = edgeTooltipSize?.key === activeTooltipKey ? edgeTooltipSize : undefined;
+            const maxTooltipWidth = stageSize.width > 0 ? Math.min(264, Math.max(0, stageSize.width - 16)) : 264;
+            const tooltipWidth = measured?.width ?? maxTooltipWidth;
+            const tooltipHeight = measured?.height ?? 148;
+            const gap = 8;
+            const edgePad = 8;
+            const spaceAbove = anchorY - halfH - gap - edgePad;
+            const spaceBelow = stageSize.height > 0
+              ? stageSize.height - (anchorY + halfH + gap + edgePad)
+              : Number.POSITIVE_INFINITY;
+            const placeBelow = spaceAbove < tooltipHeight && spaceBelow > spaceAbove;
+            const margin = Math.min(tooltipWidth / 2 + edgePad, stageSize.width / 2);
             const clampedX = stageSize.width > 0
               ? Math.min(Math.max(anchorX, margin), stageSize.width - margin)
               : anchorX;
-            const top = placeBelow ? anchorY + halfH + 8 : anchorY - halfH - 8;
+            let top: number;
+            if (placeBelow) {
+              const preferredTop = anchorY + halfH + gap;
+              top = stageSize.height > 0
+                ? Math.max(edgePad, Math.min(preferredTop, stageSize.height - tooltipHeight - edgePad))
+                : preferredTop;
+            } else {
+              const preferredTop = anchorY - halfH - gap;
+              const minTop = tooltipHeight + edgePad;
+              const maxTop = stageSize.height > 0 ? Math.max(minTop, stageSize.height - edgePad) : Number.POSITIVE_INFINITY;
+              top = Math.min(Math.max(preferredTop, minTop), maxTop);
+            }
             return (
               <div
+                ref={edgeTooltipRef}
                 id={edgeTooltipId}
                 role="tooltip"
                 className={`teamwork-edge-tooltip is-${status} ${placeBelow ? "is-below" : "is-above"}`}

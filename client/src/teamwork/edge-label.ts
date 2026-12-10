@@ -41,19 +41,49 @@ export function formatEdgeDuration(durationMs: number): string {
   return `${(durationMs / 1000).toFixed(1)}s`;
 }
 
+function estimateCharWidth(ch: string): number {
+  const code = ch.codePointAt(0) ?? 0;
+  // Zero-width joiners and variation selectors add no visible advance.
+  if (code === 0x200d || code === 0xfe0e || code === 0xfe0f) return 0;
+  // CJK ideographs, kana, Hangul, and fullwidth punctuation/forms.
+  if (/[\u1100-\u11ff\u2e80-\u9fff\u3000-\u30ff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/.test(ch)) return 11;
+  // Emoji, pictographs, and astral symbols (surrogate pairs).
+  if (code > 0xffff || /\p{Extended_Pictographic}/u.test(ch)) return 13;
+  // Uppercase letters render significantly wider than lowercase in 11px UI fonts.
+  if (/\p{Lu}/u.test(ch)) return 8.2;
+  return 6.3;
+}
+
+function estimateDurationWidth(durationMs?: number): number {
+  if (durationMs === undefined) return 30;
+  const len = formatEdgeDuration(durationMs).length;
+  // 5px flex gap + ~6px per 10px glyph (30px baseline covers 4-char durations like "1.8s").
+  return Math.max(30, 6 + len * 6);
+}
+
 /** Unclamped approximate rendered width of an edge pill (11px text) before the
  * 172px CSS cap. Used both for layout sizing and to detect long-line truncation. */
-export function estimateRawPillWidth(text: string, status: EdgeDisplayStatus, hasDuration: boolean): number {
+export function estimateRawPillWidth(
+  text: string,
+  status: EdgeDisplayStatus,
+  hasDuration: boolean,
+  durationMs?: number,
+): number {
   let width = 0;
-  for (const ch of text) width += /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u3000-\u30ff]/.test(ch) ? 11 : 6.3;
+  for (const ch of text) width += estimateCharWidth(ch);
   const icon = edgeHasStatusIcon(status) ? 17 : 0;
-  return Math.ceil(width) + 20 + icon + (hasDuration ? 30 : 0);
+  return Math.ceil(width) + 20 + icon + (hasDuration ? estimateDurationWidth(durationMs) : 0);
 }
 
 /** Approximate rendered width of an edge pill (11px text, 172px max) so
  * labels can be kept off cards and off each other. */
-export function estimatePillWidth(text: string, status: EdgeDisplayStatus, hasDuration: boolean): number {
-  return Math.min(EDGE_LABEL_MAX_WIDTH, estimateRawPillWidth(text, status, hasDuration));
+export function estimatePillWidth(
+  text: string,
+  status: EdgeDisplayStatus,
+  hasDuration: boolean,
+  durationMs?: number,
+): number {
+  return Math.min(EDGE_LABEL_MAX_WIDTH, estimateRawPillWidth(text, status, hasDuration, durationMs));
 }
 
 /** Whether a completed edge renders its duration badge inline inside the pill. */
@@ -76,7 +106,7 @@ export interface EdgeTooltipData {
   statusLine?: string;
   /** Main full text (task prompt, or status/relation fallback when no prompt is set). */
   body: string;
-  /** Single-line summary for `aria-label` and native `title`. */
+  /** Single-line summary for `aria-label`. */
   accessibleLabel: string;
 }
 
@@ -102,7 +132,7 @@ export function buildEdgeTooltipData(
   const hasDuration = status === "completed" && durationMs !== undefined;
   const inlineDuration = shouldShowEdgeDuration(geom.labelMode, geom.labelMaxWidth, status, durationMs);
   const durationHidden = hasDuration && !inlineDuration;
-  const rawWidth = estimateRawPillWidth(pillText, status, inlineDuration);
+  const rawWidth = estimateRawPillWidth(pillText, status, inlineDuration, durationMs);
   const truncated = geom.labelMode !== "full" || rawWidth > geom.labelMaxWidth;
 
   if (status === "blocked_permission" || status === "disconnected" || status === "stopped") {

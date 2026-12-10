@@ -436,6 +436,53 @@ if (layoutScenario) {
         resolvedQuestions: [],
       },
     },
+    // Regression fixture for tooltip clamping near the top band, uppercase/emoji/long-duration
+    // full-mode truncation detection, and non-truncated short labels.
+    short_tooltips: {
+      layoutPreset: "free",
+      nodes: [
+        {
+          ...node("top_a", "Top Source", 60, 12),
+          hostId: "host_mac", hostPublicKey: pkMac, hostName: "Studio Mac", botId: "bot_codex", botName: "Codex 架构师",
+        },
+        {
+          ...node("top_b", "Top Target", 60 + 256 + 92, 12),
+          hostId: "host_win", hostPublicKey: pkWin, hostName: "Build PC", botId: "bot_claude", botName: "Claude 构建审阅",
+        },
+        node("caps_a", "Config Prep", 60, 220),
+        node("caps_b", "Config Apply", 60 + 256 + 240, 220),
+        node("dur_a", "Build Stage", 60, 380),
+        node("dur_b", "Release Gate", 60 + 256 + 240, 380),
+        node("wide_a", "Wide Glyphs", 60, 540),
+        node("wide_b", "DOM Check", 60 + 256 + 240, 540),
+        node("plain_a", "Quick Step", 60, 700),
+        node("plain_b", "Final Check", 60 + 256 + 240, 700),
+      ],
+      edges: [
+        {
+          ...edge("top_a", "top_b"),
+          taskPrompt: "Validate every cross-host build artifact, verify release checksums, collect platform diagnostics, and publish the signed rollout report after smoke checks finish.",
+        },
+        { ...edge("caps_a", "caps_b"), taskPrompt: "UPDATE PRODUCTION CONFIG" },
+        { ...edge("dur_a", "dur_b"), taskPrompt: "Sync build artifacts" },
+        { ...edge("wide_a", "wide_b"), taskPrompt: "WWWWWWWWWWWWWWWW" },
+        { ...edge("plain_a", "plain_b"), taskPrompt: "Check" },
+      ],
+      latestRun: {
+        id: "twr_short_tips_1",
+        workflowId: "tw_layout",
+        goal: "Tooltip regression verification",
+        triggerMode: "manual",
+        questionPolicy: "auto_resolve",
+        status: "running",
+        startedAt: Date.now() - 130_000,
+        nodeStates: {},
+        edgeStates: {
+          edge_dur_a_dur_b: { status: "completed", transfers: 1, durationMs: 125_400 },
+        },
+        resolvedQuestions: [],
+      },
+    },
   };
   const scenario = scenarios[layoutScenario]!;
   seededWorkflows.splice(0, seededWorkflows.length, {
