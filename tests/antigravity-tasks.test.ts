@@ -1,0 +1,675 @@
+import { generateKeyPairSync, randomBytes, sign, verify } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { WebSocket } from "ws";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+
+import {
+  ENGINE_TASK_DETAILS_CAPABILITY,
+  SWARM_TASKS_CAPABILITY,
+  engineTaskDetailResponseSchema,
+  engineTaskSnapshotSchema,
+  stripSwarmTaskFields,
+  stripTaskDetailFields,
+} from "../src/client-protocol/engine-tasks.js";
+import { nodeFrameReader } from "../src/client-protocol/fragments-node.js";
+import type { Json } from "../src/client-protocol/index.js";
+import { AntigravityAcpAdapter } from "../src/codex/antigravity-acp-adapter.js";
+import {
+  antigravityShellTaskId,
+  antigravitySubagentTaskId,
+  antigravityWorkflowAgentTaskId,
+  antigravityWorkflowTaskId,
+  readAntigravityTaskDetail,
+  readAntigravityTasks,
+} from "../src/codex/antigravity-tasks.js";
+import type { GatewayChannel } from "../src/gateway/channel.js";
+import { gatewayEngineTasks } from "../src/gateway/engine-tasks.js";
+import { deviceProof, hashSecret, parsePublicKey, serverProof } from "../src/hub/auth.js";
+import { HubServer } from "../src/hub/server.js";
+import { bootstrapTrusted } from "./helpers/pairing-invite.js";
+
+async function writeJsonl(filePath: string, rows: unknown[]): Promise<void> {
+  await mkdir(path.dirname(filePath), { recursive: true });
+  await writeFile(filePath, `${rows.map((r) => JSON.stringify(r)).join("\n")}\n`, "utf8");
+}
+
+async function writeJson(filePath: string, value: unknown): Promise<void> {
+  await mkdir(path.dirname(filePath), { recursive: true });
+  await writeFile(filePath, JSON.stringify(value, null, 2), "utf8");
+}
+
+async function writeText(filePath: string, value: string): Promise<void> {
+  await mkdir(path.dirname(filePath), { recursive: true });
+  await writeFile(filePath, value, "utf8");
+}
+
+describe("Antigravity parallel subagents, workflows and background shell reader", () => {
+  let tmpDir: string;
+  let brainDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), "agy-tasks-"));
+    brainDir = path.join(tmpDir, "brain");
+    await mkdir(brainDir, { recursive: true });
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it("discovers 5 parallel invoke_subagent tasks grouped by planner batch with accurate live states and drill-down", async () => {
+    const sessionId = "parent-subagents-01";
+    const sysDir = path.join(brainDir, sessionId, ".system_generated");
+    const childIds = [
+      "sub-child-0001",
+      "sub-child-0002",
+      "sub-child-0003",
+      "sub-child-0004",
+      "sub-child-0005",
+    ];
+
+    // Parent transcript: single PLANNER_RESPONSE at step 1 spawning 5 parallel invoke_subagent calls (steps 2..6).
+    await writeJsonl(path.join(sysDir, "logs", "transcript.jsonl"), [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: "2026-12-10T10:00:00Z", content: "<USER_REQUEST>Run 5 scouts</USER_REQUEST>" },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-10T10:00:01Z",
+        tool_calls: childIds.map((_, idx) => ({
+          name: "invoke_subagent",
+          args: { TypeName: "research", Role: `Scout ${idx + 1}`, Prompt: `Inspect area ${idx + 1}` },
+        })),
+      },
+      ...childIds.map((cid, idx) => ({
+        step_index: 2 + idx,
+        type: "GENERIC",
+        status: "DONE",
+        created_at: "2026-12-10T10:00:02Z",
+        content: `Created the following subagent:\n{"conversationId":"${cid}"}`,
+      })),
+    ]);
+
+    // Subagent descriptors (note real agy keeps SUBAGENT_STATE_ALIVE even after completion).
+    const states = [
+      "SUBAGENT_STATE_ALIVE",
+      "SUBAGENT_STATE_ALIVE",
+      "SUBAGENT_STATE_ALIVE",
+      "SUBAGENT_STATE_ALIVE",
+      "SUBAGENT_STATE_KILLED",
+    ];
+    for (let i = 0; i < childIds.length; i++) {
+      await writeJson(path.join(sysDir, "subagents", `${childIds[i]}.json`), {
+        conversationId: childIds[i],
+        subagentDescriptor: { typeName: "research", role: `Scout ${i + 1}` },
+        state: states[i],
+        spawnStepIndex: 2 + i,
+      });
+    }
+
+    // Child 1: still running a tool call with thinking and a secret that must be redacted.
+    await writeJsonl(path.join(brainDir, childIds[0]!, ".system_generated", "logs", "transcript.jsonl"), [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: "2026-12-10T10:00:02Z", content: "<USER_REQUEST>Check auth module</USER_REQUEST>" },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-10T10:00:03Z",
+        model: "gemini-3.5-flash",
+        input_tokens: 1200,
+        output_tokens: 180,
+        cache_read_tokens: 400,
+        thinking: "Checking auth header Bearer synthetic-bearer-secret before reading files.",
+        tool_calls: [{ name: "read_file", args: { Path: "/home/example/repo/src/auth.ts" } }],
+      },
+      {
+        step_index: 2,
+        type: "GENERIC",
+        status: "RUNNING",
+        created_at: "2026-12-10T10:00:04Z",
+        content: "Created At: 2026-12-10T10:00:04Z\nReading file with api_key=synthetic-api-secret-value...",
+      },
+    ]);
+
+    // Child 2: completed and sent message back to parent, still SUBAGENT_STATE_ALIVE on disk.
+    await writeJsonl(path.join(brainDir, childIds[1]!, ".system_generated", "logs", "transcript.jsonl"), [
+      { step_index: 0, type: "SYSTEM_MESSAGE", status: "DONE", created_at: "2026-12-10T10:00:02Z", content: "<SYSTEM_MESSAGE>Task 2</SYSTEM_MESSAGE>" },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-10T10:00:04Z",
+        model: "gemini-3.5-flash-lite",
+        input_tokens: 900,
+        output_tokens: 80,
+        tool_calls: [{ name: "send_message", args: { Message: "Audit complete: 0 issues" } }],
+      },
+      { step_index: 2, type: "GENERIC", status: "DONE", created_at: "2026-12-10T10:00:05Z", content: "Created At: 2026-12-10T10:00:05Z\nCompleted At: 2026-12-10T10:00:05Z\nMessage sent" },
+      { step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-10T10:00:06Z", model: "gemini-3.5-flash-lite", content: "Finished and notified parent." },
+    ]);
+    await writeJson(path.join(sysDir, "messages", "m2.json"), {
+      id: "m2",
+      sender: childIds[1],
+      timestamp: "2026-12-10T10:00:05Z",
+      content: "Audit complete: 0 issues",
+    });
+
+    // Child 3: running (no final response yet).
+    await writeJsonl(path.join(brainDir, childIds[2]!, ".system_generated", "logs", "transcript.jsonl"), [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: "2026-12-10T10:00:02Z", content: "<USER_REQUEST>Inspect UI</USER_REQUEST>" },
+      { step_index: 1, type: "PLANNER_RESPONSE", status: "RUNNING", created_at: "2026-12-10T10:00:04Z", model: "gemini-3.5-pro", thinking: "Scanning layout rules" },
+    ]);
+
+    // Child 4: error step.
+    await writeJsonl(path.join(brainDir, childIds[3]!, ".system_generated", "logs", "transcript.jsonl"), [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: "2026-12-10T10:00:02Z", content: "<USER_REQUEST>Run check</USER_REQUEST>" },
+      { step_index: 1, type: "PLANNER_RESPONSE", status: "ERROR", created_at: "2026-12-10T10:00:05Z", content: "Tool execution failed" },
+    ]);
+
+    const liveResult = await readAntigravityTasks(brainDir, sessionId, { workerLive: true });
+    expect(liveResult.tasks).toHaveLength(5);
+    expect(liveResult.tasks.every((t) => t.groupKey === "batch_1")).toBe(true);
+    expect(liveResult.tasks.every((t) => t.taskKind === "subagent" && t.inspectable === true && t.canStop === false)).toBe(true);
+    expect(liveResult.tasks.map((t) => [t.label, t.status])).toEqual([
+      ["Scout 1", "running"],
+      ["Scout 2", "done"],
+      ["Scout 3", "running"],
+      ["Scout 4", "error"],
+      ["Scout 5", "stopped"],
+    ]);
+    expect(liveResult.tasks[0]?.model).toBe("gemini-3.5-flash");
+    expect(liveResult.tasks[0]?.progress).toContain("read_file");
+
+    // When parent worker is offline, running subagents must NOT remain zombie "running".
+    const offlineResult = await readAntigravityTasks(brainDir, sessionId, { workerLive: false });
+    expect(offlineResult.tasks.map((t) => [t.label, t.status])).toEqual([
+      ["Scout 1", "stopped"],
+      ["Scout 2", "done"],
+      ["Scout 3", "stopped"],
+      ["Scout 4", "error"],
+      ["Scout 5", "stopped"],
+    ]);
+
+    // On-demand drill-down for Scout 1: opaque ID, thinking + tool + tokens + redacted secrets.
+    const scout1Id = antigravitySubagentTaskId(sessionId, childIds[0]!);
+    const detail = await readAntigravityTaskDetail(brainDir, sessionId, scout1Id, { workerLive: true });
+    expect(detail).not.toBeNull();
+    expect(detail?.kind).toBe("subagent");
+    expect(detail?.role).toBe("Scout 1");
+    expect(detail?.typeName).toBe("research");
+    expect(detail?.model).toBe("gemini-3.5-flash");
+    expect(detail?.usage).toEqual({ inputTokens: 1200, outputTokens: 180, cachedTokens: 400 });
+    expect(detail?.entries?.map((e) => e.kind)).toEqual(["system", "thinking", "tool"]);
+    const serialized = JSON.stringify(detail);
+    expect(serialized).not.toContain("synthetic-bearer-secret");
+    expect(serialized).not.toContain("synthetic-api-secret-value");
+    expect(serialized).toContain("[redacted]");
+
+    // Security: raw conversationId, path traversal, and cross-session opaque ID must all return null.
+    expect(await readAntigravityTaskDetail(brainDir, sessionId, childIds[0]!, { workerLive: true })).toBeNull();
+    expect(await readAntigravityTaskDetail(brainDir, sessionId, "../secret", { workerLive: true })).toBeNull();
+    expect(await readAntigravityTaskDetail(brainDir, sessionId, antigravitySubagentTaskId("other-session", childIds[0]!), { workerLive: true })).toBeNull();
+  });
+
+  it("discovers run_workflow with phases and 5 parallel agents mid-flight and on completion with full drill-down", async () => {
+    const sessionId = "parent-workflow-01";
+    const sysDir = path.join(brainDir, sessionId, ".system_generated");
+    const laneIds = ["wf-a1", "wf-a2", "wf-a3", "wf-a4", "wf-a5"];
+
+    await writeJsonl(path.join(sysDir, "logs", "transcript.jsonl"), [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: "2026-12-10T11:00:00Z", content: "<USER_REQUEST>Audit 5 modules</USER_REQUEST>" },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-10T11:00:01Z",
+        tool_calls: [{
+          name: "run_workflow",
+          args: {
+            Description: "5-way module audit",
+            Script: 'phase("Gather")\nres = await parallel(["A","B","C","D","E"], audit)\nphase("Finalize")\nlog(res)',
+            WaitMsBeforeAsync: 0,
+          },
+        }],
+      },
+      {
+        step_index: 2,
+        type: "GENERIC",
+        status: "RUNNING",
+        created_at: "2026-12-10T11:00:02Z",
+        content: `Created At: 2026-12-10T11:00:02Z\nTool is running as a background task with task id: ${sessionId}/task-2\nTask Description: 5-way module audit\nTask logs are available at: file:///home/example/.gemini/antigravity-cli/brain/${sessionId}/.system_generated/tasks/task-2.log`,
+      },
+    ]);
+
+    // Mid-flight log: 3 agents running, 2 already done (including transition lines).
+    await writeText(
+      path.join(sysDir, "tasks", "task-2.log"),
+      [
+        "- [phase] Gather",
+        "- starting 5 parallel lanes",
+        `- [agent:research] Lane A: running (${laneIds[0]})`,
+        `- [agent:research] Lane B: running (${laneIds[1]})`,
+        `- [agent:research] Lane C: running (${laneIds[2]})`,
+        `- [agent:research] Lane D: running (${laneIds[3]})`,
+        `- [agent:research] Lane E: running (${laneIds[4]})`,
+        `- [agent:research] Lane A: done (${laneIds[0]}): "module A clean"`,
+        `- [agent:research] Lane B: done (${laneIds[1]}): "module B clean"`,
+      ].join("\n") + "\n",
+    );
+
+    // Write live child transcript for Lane C (still running) and Lane A (done).
+    await writeJsonl(path.join(brainDir, laneIds[2]!, ".system_generated", "logs", "transcript.jsonl"), [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: "2026-12-10T11:00:02Z", content: "<USER_REQUEST>Audit module C</USER_REQUEST>" },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-10T11:00:03Z",
+        model: "gemini-3.5-flash",
+        thinking: "Inspecting exports in module C",
+        tool_calls: [{ name: "run_command", args: { toolSummary: "Run unit tests", CommandLine: "npm test" } }],
+      },
+      { step_index: 2, type: "GENERIC", status: "RUNNING", created_at: "2026-12-10T11:00:04Z", content: "Created At: 2026-12-10T11:00:04Z\nRunning tests..." },
+    ]);
+
+    const mid = await readAntigravityTasks(brainDir, sessionId, { workerLive: true });
+    const wfTaskId = antigravityWorkflowTaskId(sessionId, "task-2");
+    const wfTask = mid.tasks.find((t) => t.id === wfTaskId);
+    const childTasks = mid.tasks.filter((t) => t.parentId === wfTaskId);
+    expect(wfTask).toMatchObject({
+      label: "5-way module audit",
+      kind: "subagent",
+      taskKind: "workflow",
+      status: "running",
+      phase: "Gather",
+      progress: "Gather · 3/5 agents running",
+      inspectable: true,
+    });
+    expect(childTasks).toHaveLength(5);
+    expect(childTasks.filter((t) => t.status === "running")).toHaveLength(3);
+    expect(childTasks.filter((t) => t.status === "done")).toHaveLength(2);
+    const laneC = childTasks.find((t) => t.role === "Lane C");
+    expect(laneC).toMatchObject({
+      typeName: "research",
+      model: "gemini-3.5-flash",
+      phase: "Gather",
+      progress: "run_command: Run unit tests",
+      inspectable: true,
+    });
+
+    // Workflow detail view shows phases, script, logs, and clickable child agents.
+    const wfDetail = await readAntigravityTaskDetail(brainDir, sessionId, wfTaskId, { workerLive: true });
+    expect(wfDetail?.kind).toBe("workflow");
+    expect(wfDetail?.script).toContain('phase("Gather")');
+    expect(wfDetail?.phases).toHaveLength(1);
+    expect(wfDetail?.phases?.[0]?.name).toBe("Gather");
+    expect(wfDetail?.phases?.[0]?.status).toBe("running");
+    expect(wfDetail?.phases?.[0]?.agents).toHaveLength(5);
+
+    // Drill down into child workflow agent Lane C.
+    const laneCId = antigravityWorkflowAgentTaskId(sessionId, "task-2", laneIds[2]!);
+    const laneCDetail = await readAntigravityTaskDetail(brainDir, sessionId, laneCId, { workerLive: true });
+    expect(laneCDetail).toMatchObject({
+      id: laneCId,
+      kind: "subagent",
+      parentId: wfTaskId,
+      role: "Lane C",
+      phase: "Gather",
+      model: "gemini-3.5-flash",
+      status: "running",
+    });
+    expect(laneCDetail?.entries?.some((e) => e.kind === "thinking" && e.text?.includes("module C"))).toBe(true);
+    expect(laneCDetail?.entries?.some((e) => e.kind === "tool" && e.toolName === "run_command")).toBe(true);
+
+    // Complete the workflow and verify phase progression + internal brain URI stripping.
+    await writeText(
+      path.join(sysDir, "tasks", "task-2.log"),
+      [
+        "- [phase] Gather",
+        `- [agent:research] Lane A: done (${laneIds[0]}): "module A clean"`,
+        `- [agent:research] Lane B: done (${laneIds[1]}): "module B clean"`,
+        `- [agent:research] Lane C: done (${laneIds[2]}): "module C clean"`,
+        `- [agent:research] Lane D: done (${laneIds[3]}): "module D clean"`,
+        `- [agent:research] Lane E: done (${laneIds[4]}): "module E clean"`,
+        "- [phase] Finalize",
+        "- all 5 done",
+        "Output:",
+        '["A","B","C","D","E"]',
+      ].join("\n") + "\n",
+    );
+    await writeJson(path.join(sysDir, "messages", "wf-done.json"), {
+      id: "wf-done",
+      sender: `${sessionId}/task-2`,
+      timestamp: "2026-12-10T11:00:15Z",
+      content: `Task id "${sessionId}/task-2" finished with result:\nWorkflow "5-way module audit" completed.\nLog: file:///home/example/.gemini/antigravity-cli/brain/${sessionId}/.system_generated/tasks/task-2.log`,
+      sourceMetadata: { tool: { toolCall: { name: "run_workflow", argumentsJson: '{"Description":"5-way module audit"}' } }, stepIndex: 2 },
+    });
+
+    const done = await readAntigravityTasks(brainDir, sessionId, { workerLive: true });
+    expect(done.tasks.find((t) => t.id === wfTaskId)).toMatchObject({
+      status: "done",
+      phase: "Finalize",
+      progress: "Finalize · 5/5 agents done",
+    });
+    const doneDetail = await readAntigravityTaskDetail(brainDir, sessionId, wfTaskId, { workerLive: true });
+    expect(doneDetail?.phases?.map((p) => [p.name, p.status])).toEqual([
+      ["Gather", "done"],
+      ["Finalize", "done"],
+    ]);
+    expect(doneDetail?.output).toBe('["A","B","C","D","E"]');
+    expect(JSON.stringify(doneDetail)).not.toContain("file:///home/example/");
+  });
+
+  it("discovers background run_command shell task with live merged stdout tail and excludes swarm workers", async () => {
+    const sessionId = "parent-shell-01";
+    const sysDir = path.join(brainDir, sessionId, ".system_generated");
+
+    await writeJsonl(path.join(sysDir, "logs", "transcript.jsonl"), [
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-10T12:00:00Z",
+        tool_calls: [{ name: "run_command", args: { CommandLine: "python3 parallel_jobs.py", toolSummary: "Run 5-worker batch script", WaitMsBeforeAsync: 500 } }],
+      },
+      {
+        step_index: 2,
+        type: "GENERIC",
+        status: "RUNNING",
+        created_at: "2026-12-10T12:00:01Z",
+        content: `Created At: 2026-12-10T12:00:01Z\nTool is running as a background task with task id: ${sessionId}/task-2`,
+      },
+    ]);
+    await writeText(path.join(sysDir, "tasks", "task-2.log"), "worker-1 started\nworker-2 started\nprogress 40% token=synthetic-shell-token-value\n");
+
+    // Also place a swarm subagent that should be excluded when excludeConversationIds contains it.
+    await writeJson(path.join(sysDir, "subagents", "swarm-worker-1.json"), {
+      conversationId: "swarm-worker-1",
+      subagentDescriptor: { typeName: "swarm", role: "worker" },
+      state: "SUBAGENT_STATE_ALIVE",
+      spawnStepIndex: 3,
+    });
+
+    const result = await readAntigravityTasks(brainDir, sessionId, {
+      workerLive: true,
+      excludeConversationIds: new Set(["swarm-worker-1"]),
+      excludeSwarm: true,
+    });
+    expect(result.tasks).toHaveLength(1);
+    const shellId = antigravityShellTaskId(sessionId, "task-2");
+    expect(result.tasks[0]).toMatchObject({
+      id: shellId,
+      label: "Run 5-worker batch script",
+      kind: "shell",
+      taskKind: "shell",
+      status: "running",
+      inspectable: true,
+    });
+    expect(result.tasks[0]?.progress).not.toContain("synthetic-shell-token-value");
+
+    const detail = await readAntigravityTaskDetail(brainDir, sessionId, shellId, { workerLive: true });
+    expect(detail).toMatchObject({
+      id: shellId,
+      kind: "shell",
+      status: "running",
+      commandLine: "python3 parallel_jobs.py",
+    });
+    expect(detail?.logs).toContain("worker-1 started");
+    expect(detail?.logs).not.toContain("synthetic-shell-token-value");
+  });
+
+  it("handles synchronous run_workflow from steps output and failed workflow/shell exit codes", async () => {
+    const sessionId = "parent-sync-fail-01";
+    const sysDir = path.join(brainDir, sessionId, ".system_generated");
+
+    await writeJsonl(path.join(sysDir, "logs", "transcript.jsonl"), [
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-10T12:10:00Z",
+        tool_calls: [
+          { name: "run_workflow", args: { Description: "Sync workflow", Script: 'phase("Check")', WaitMsBeforeAsync: 5000 } },
+          { name: "run_command", args: { CommandLine: "exit 2", toolSummary: "Failing job", WaitMsBeforeAsync: 500 } },
+        ],
+      },
+      {
+        step_index: 2,
+        type: "GENERIC",
+        status: "DONE",
+        created_at: "2026-12-10T12:10:01Z",
+        content: 'Created At: 2026-12-10T12:10:01Z\nWorkflow "Sync workflow" completed.',
+      },
+      {
+        step_index: 3,
+        type: "GENERIC",
+        status: "RUNNING",
+        created_at: "2026-12-10T12:10:02Z",
+        content: `Created At: 2026-12-10T12:10:02Z\nTool is running as a background task with task id: ${sessionId}/task-3`,
+      },
+    ]);
+    await writeText(
+      path.join(sysDir, "steps", "2", "output.txt"),
+      'Duration: 2s\nWorkflow "Sync workflow" completed.\nLogs:\n- [phase] Check\n- [agent:self] Verifier: done (sync-child-1): "ok"\n',
+    );
+    await writeText(
+      path.join(sysDir, "steps", "3", "output.txt"),
+      "Command exited with code 2\nboom\n",
+    );
+
+    const res = await readAntigravityTasks(brainDir, sessionId, { workerLive: true });
+    const syncWfId = antigravityWorkflowTaskId(sessionId, "task-2");
+    const failShellId = antigravityShellTaskId(sessionId, "task-3");
+    expect(res.tasks.find((t) => t.id === syncWfId)).toMatchObject({ status: "done", phase: "Check", taskKind: "workflow" });
+    expect(res.tasks.find((t) => t.parentId === syncWfId)).toMatchObject({ role: "Verifier", status: "done" });
+    expect(res.tasks.find((t) => t.id === failShellId)).toMatchObject({ status: "error", kind: "shell" });
+  });
+});
+
+// Hub & Gateway backwards-compatibility + task detail endpoint tests.
+const legacyId = z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/);
+const legacyTaskSchema = z.object({
+  id: legacyId,
+  label: z.string().min(1).max(500),
+  kind: z.enum(["subagent", "shell", "unknown"]),
+  mode: z.enum(["foreground", "background"]),
+  status: z.enum(["running", "done", "error", "stopped", "unknown"]),
+  canStop: z.boolean(),
+  startedAt: z.number().nonnegative().optional(),
+  updatedAt: z.number().nonnegative(),
+  progress: z.string().max(2000).optional(),
+  parentId: legacyId.optional(),
+  owner: z.enum(["bound", "unattributed"]).optional(),
+}).strict();
+const swarmV1TaskSchema = legacyTaskSchema.extend({
+  role: z.string().min(1).max(64).optional(),
+  swarmState: z.enum(["working", "waiting", "killed", "done", "paused", "unknown"]).optional(),
+  model: z.string().min(1).max(160).optional(),
+  helper: z.boolean().optional(),
+}).strict();
+const swarmV1SnapshotSchema = z.object({
+  supported: z.boolean(),
+  tasks: z.array(swarmV1TaskSchema).max(128),
+  foregroundStopScope: z.enum(["foreground", "subagents", "all"]).optional(),
+  recovery: z.object({ token: legacyId, reason: z.literal("stop_unconfirmed") }).strict().optional(),
+  swarm: z.any().optional(),
+}).strict();
+
+type Frame = Record<string, Json>;
+
+class Peer {
+  frames: Frame[] = [];
+  private reader = nodeFrameReader();
+
+  constructor(readonly ws: WebSocket) {
+    ws.on("message", (raw) => {
+      const frame = this.reader.read(raw.toString()) as Frame | undefined;
+      if (!frame) return;
+      this.frames.push(frame);
+      if (frame.type === "snapshot.message") {
+        this.send({ type: "snapshot.ack", id: frame.id, count: Number(frame.index) + 1 });
+      }
+    });
+  }
+
+  static async connect(url: string) {
+    const peer = new Peer(new WebSocket(url));
+    await new Promise<void>((resolve, reject) => {
+      peer.ws.once("open", resolve);
+      peer.ws.once("error", reject);
+    });
+    return peer;
+  }
+
+  send(frame: object) {
+    this.ws.send(JSON.stringify({ v: 1, ...frame }));
+  }
+
+  async next(type: string, predicate: (f: Frame) => boolean = () => true): Promise<Frame> {
+    const until = Date.now() + 5_000;
+    for (;;) {
+      const index = this.frames.findIndex((f) => f.type === type && predicate(f));
+      if (index >= 0) return this.frames.splice(index, 1)[0]!;
+      if (Date.now() > until) throw new Error(`Missing ${type}`);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  }
+}
+
+describe("Hub and Gateway /tasks detail compatibility and authorization", () => {
+  let directory: string;
+  let hub: HubServer;
+  const sockets: WebSocket[] = [];
+  const keypair = generateKeyPairSync("ed25519");
+  const publicKey = keypair.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+
+  beforeEach(async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), "hub-task-details-"));
+    hub = await HubServer.start({ stateDir: directory });
+  });
+
+  afterEach(async () => {
+    sockets.splice(0).forEach((s) => s.terminate());
+    await hub.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  async function connectClient() {
+    await bootstrapTrusted(hub.auth, { deviceId: "device", name: "Test browser", platform: "web", publicKey });
+    const peer = await Peer.connect(hub.url.replace("http", "ws") + "/ws");
+    sockets.push(peer.ws);
+    const clientNonce = randomBytes(32).toString("base64url");
+    peer.send({ type: "hello", deviceId: "device", nonce: clientNonce, protocolVersions: [1], capabilities: ["cards.v1"], cursors: {} });
+    const challenge = await peer.next("challenge");
+    expect(verify(null, serverProof("device", challenge.nonce as string, clientNonce), parsePublicKey(hub.auth.publicKey), Buffer.from(challenge.signature as string, "base64"))).toBe(true);
+    peer.send({ type: "auth", signature: sign(null, deviceProof("device", challenge.nonce as string, clientNonce), keypair.privateKey).toString("base64") });
+    const ready = await peer.next("ready");
+    await peer.next("sync.complete");
+    return { token: ready.sessionToken as string, serverCapabilities: ready.serverCapabilities as string[] };
+  }
+
+  it("gates extended task detail fields by ?taskDetails=1 and serves /tasks/:taskId", async () => {
+    const brainDir = path.join(directory, "brain");
+    const sessionId = "agy-sess-compat";
+    const sysDir = path.join(brainDir, sessionId, ".system_generated");
+    await writeJson(path.join(sysDir, "subagents", "child-99.json"), {
+      conversationId: "child-99",
+      subagentDescriptor: { typeName: "research", role: "Researcher" },
+      state: "SUBAGENT_STATE_ALIVE",
+      spawnStepIndex: 2,
+    });
+    await writeJsonl(path.join(brainDir, "child-99", ".system_generated", "logs", "transcript.jsonl"), [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: "2026-12-10T12:00:00Z", content: "<USER_REQUEST>Check docs</USER_REQUEST>" },
+      { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-10T12:00:01Z", model: "gemini-3.5-flash", content: "Done checking docs." },
+    ]);
+
+    const adapter = new AntigravityAcpAdapter("agy", { brainDir, workspacePath: directory });
+    try {
+      const bridge = {
+        handleAuthorizedMessage: async () => {},
+        listTasks: () => adapter.listTasks(sessionId),
+        getTaskDetail: ({ taskId }: { taskId: string }) => adapter.getTaskDetail(sessionId, taskId),
+      };
+      const callGateway = (capabilities: string[]) => gatewayEngineTasks(bridge, {
+        canSteerConversation: async () => true,
+        transport: { capabilities },
+      } as GatewayChannel, directory);
+
+      // Verify Gateway strips appropriately for pre-Swarm and Swarm-v1 Hubs.
+      const preSwarm = await callGateway(["runs.v1"])("tasks.list", { conversationId: "chat1" });
+      expect(legacyTaskSchema.parse((preSwarm as { tasks: unknown[] }).tasks[0])).toBeDefined();
+      const swarmV1Only = await callGateway([SWARM_TASKS_CAPABILITY])("tasks.list", { conversationId: "chat1" });
+      expect(swarmV1SnapshotSchema.parse(swarmV1Only)).toBeDefined();
+      const fullGateway = engineTaskSnapshotSchema.parse(await callGateway([SWARM_TASKS_CAPABILITY, ENGINE_TASK_DETAILS_CAPABILITY])("tasks.list", { conversationId: "chat1" }));
+      expect(fullGateway.tasks[0]).toMatchObject({ taskKind: "subagent", typeName: "research", inspectable: true });
+
+      // Connect Hub + Bot with ENGINE_TASK_DETAILS_CAPABILITY.
+      const secret = randomBytes(32).toString("base64url");
+      await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES(?,?,?)", ["agy", "agy", hashSecret(secret)]);
+      const chat = await hub.store.createConversation("owner", ["agy"], "Details Compat", "details_compat");
+      const bot = await Peer.connect(hub.instanceUrl.replace("http", "ws") + "/instance");
+      sockets.push(bot.ws);
+      bot.send({
+        type: "instance.hello",
+        botId: "agy",
+        secret,
+        engine: "antigravity",
+        model: "",
+        effort: "",
+        capabilities: ["conversations.tasks.v1", ENGINE_TASK_DETAILS_CAPABILITY],
+      });
+      const ready = await bot.next("instance.ready");
+      expect(ready.capabilities).toContain(ENGINE_TASK_DETAILS_CAPABILITY);
+
+      const { token, serverCapabilities } = await connectClient();
+      expect(serverCapabilities).toContain(ENGINE_TASK_DETAILS_CAPABILITY);
+      const headers = { Authorization: `Bearer ${token}` };
+      const baseUrl = `${hub.url}/api/conversations/${chat.id}/tasks`;
+
+      // Swarm-v1 client (swarmTasks=1, no taskDetails=1) must receive Swarm-v1 strict compatible payload.
+      const v1Req = fetch(`${baseUrl}?botId=agy&swarmTasks=1`, { headers });
+      const v1Call = await bot.next("instance.call");
+      bot.send({ type: "instance.result", id: v1Call.id, result: fullGateway as unknown as Json });
+      const v1Body = await (await v1Req).json();
+      expect(swarmV1SnapshotSchema.parse(v1Body)).toEqual(stripTaskDetailFields(fullGateway));
+      expect(stripSwarmTaskFields(fullGateway).tasks[0]).not.toHaveProperty("role");
+      expect(stripSwarmTaskFields(fullGateway).tasks[0]).not.toHaveProperty("taskKind");
+
+      // New client (swarmTasks=1&taskDetails=1) receives full fields.
+      const fullReq = fetch(`${baseUrl}?botId=agy&swarmTasks=1&taskDetails=1`, { headers });
+      const fullCall = await bot.next("instance.call");
+      bot.send({ type: "instance.result", id: fullCall.id, result: fullGateway as unknown as Json });
+      expect(engineTaskSnapshotSchema.parse(await (await fullReq).json())).toEqual(fullGateway);
+
+      // Detail endpoint returns task detail via Gateway tasks.detail RPC.
+      const taskId = fullGateway.tasks[0]!.id;
+      const detailGatewayResult = await callGateway([SWARM_TASKS_CAPABILITY, ENGINE_TASK_DETAILS_CAPABILITY])("tasks.detail", { conversationId: chat.id, taskId });
+      const detailReq = fetch(`${baseUrl}/${encodeURIComponent(taskId)}?botId=agy`, { headers });
+      const detailCall = await bot.next("instance.call");
+      expect(detailCall.method).toBe("tasks.detail");
+      expect(detailCall.params).toEqual({ conversationId: chat.id, taskId });
+      bot.send({ type: "instance.result", id: detailCall.id, result: detailGatewayResult as unknown as Json });
+      const detailRes = engineTaskDetailResponseSchema.parse(await (await detailReq).json());
+      expect(detailRes.supported).toBe(true);
+      expect(detailRes.detail?.role).toBe("Researcher");
+      expect(detailRes.detail?.entries?.some((e) => e.text?.includes("Done checking docs."))).toBe(true);
+
+      // Older worker without ENGINE_TASK_DETAILS_CAPABILITY gracefully returns supported: false without calling bot.
+      const oldSecret = randomBytes(32).toString("base64url");
+      await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES(?,?,?)", ["oldbot", "oldbot", hashSecret(oldSecret)]);
+      const oldChat = await hub.store.createConversation("owner", ["oldbot"], "Old Bot", "old_bot");
+      const oldBot = await Peer.connect(hub.instanceUrl.replace("http", "ws") + "/instance");
+      sockets.push(oldBot.ws);
+      oldBot.send({ type: "instance.hello", botId: "oldbot", secret: oldSecret, engine: "antigravity", model: "", effort: "", capabilities: ["conversations.tasks.v1"] });
+      await oldBot.next("instance.ready");
+      const oldDetailRes = await fetch(`${hub.url}/api/conversations/${oldChat.id}/tasks/${encodeURIComponent(taskId)}?botId=oldbot`, { headers });
+      expect(oldDetailRes.status).toBe(200);
+      expect(await oldDetailRes.json()).toEqual({ supported: false, detail: null });
+    } finally {
+      await adapter.destroy();
+    }
+  });
+});

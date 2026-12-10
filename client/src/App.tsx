@@ -1757,7 +1757,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     if (draftRevision.current !== workbenchSendRevision) throw new Error(t("发送时内容已修改，未发送。请确认后再次发送。"));
     if (discussionTransitioning) throw new Error(t("请等待本次讨论停止或暂停完成，内容已保留。"));
     if (discussionPaused && !discussionControlAllowed) throw new Error(t("只有讨论发起人或群主可以控制这次讨论。"));
-    if (draft.trim() === "/tasks" && !files.length && !reply && current?.botIds.length === 1 && state.engineTasksAvailable) { timing?.fail("local_command"); setTaskListRequest({ conversationId: selected, id: Date.now() }); changeDraft(""); return; }
+    if ((draft.trim() === "/tasks" || draft.trim() === "/agents") && !files.length && !reply && current?.botIds.length === 1 && state.engineTasksAvailable) { timing?.fail("local_command"); setTaskListRequest({ conversationId: selected, id: Date.now() }); changeDraft(""); return; }
     const sideCommand = /^\/side(?:\s+([\s\S]*))?$/.exec(draft.trim());
     if (sideCommand) {
       if (state.status !== "online" || !activeBot?.online) throw new Error(t("侧边对话需要 Bot 在线连接。"));
@@ -1998,7 +1998,13 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
-  const localCommands = state.engineTasksAvailable && current?.botIds.length === 1 ? [{ command: "tasks", description: { defaultValue: "View subagents and background tasks", i18n: { zh_cn: "查看子代理与后台任务", en_us: "View subagents and background tasks", ja_jp: "サブエージェントとバックグラウンドタスクを表示" } } }, ...sideCommands.filter(command => command.command !== "tasks")] : sideCommands;
+  const localCommands = state.engineTasksAvailable && current?.botIds.length === 1
+    ? [
+        { command: "tasks", description: { defaultValue: "View subagents and background tasks", i18n: { zh_cn: "查看子代理与后台任务", en_us: "View subagents and background tasks", ja_jp: "サブエージェントとバックグラウンドタスクを表示" } } },
+        { command: "agents", description: { defaultValue: "View subagents and parallel workflows", i18n: { zh_cn: "查看子代理与并行工作流", en_us: "View subagents and parallel workflows", ja_jp: "サブエージェントと並列ワークフローを表示" } } },
+        ...sideCommands.filter(command => command.command !== "tasks" && command.command !== "agents"),
+      ]
+    : sideCommands;
   const visibleCommands = draft.startsWith("/") && !/\s/.test(draft) ? localCommands.filter((command) => command.command.startsWith(draft.slice(1))) : [];
   const live = state.status === "online";
   const replying = !live ? "" : workingAuthors.length ? " is-working" : pendingReply ? " is-pending" : "";

@@ -559,7 +559,7 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
     if (method === "quota.accountProof") { if (!quotas) throw new Error("quota_engine_unavailable"); return z.json().parse(quotas.accountProof(raw)); }
     if (method === "teamwork.stopInput") return z.json().parse(await stopTeamwork(raw));
     if (method === "teamwork.inputStatus") return gatewayTeamworkInputStatus(bridge, channel, runtime, raw);
-    if (method === "tasks.list" || method === "tasks.stop" || method === "tasks.recover") return z.json().parse(await engineTasks(method, raw));
+    if (method === "tasks.list" || method === "tasks.detail" || method === "tasks.stop" || method === "tasks.recover") return z.json().parse(await engineTasks(method, raw));
     if (method === "context.usage") return z.json().parse(await contextUsage(raw));
     if (method === "pi.session.get" || method === "pi.session.set") return z.json().parse(await piSession(method, raw));
     if (["side.status", "side.open", "side.read", "side.ask", "side.stop", "side.close"].includes(method)) return z.json().parse(await sideSessions!.call(method, raw));

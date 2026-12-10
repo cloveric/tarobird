@@ -50,6 +50,7 @@ import {
   type ParsedSwarmFiles,
   type SwarmBoardFileCache,
 } from "./antigravity-swarm.js";
+import { readAntigravityTaskDetail, readAntigravityTasks } from "./antigravity-tasks.js";
 import { spawnEngine } from "../runtime/engine-process.js";
 import { APP_STOP_PROCESS_GRACE_MS, appStopKillOptions } from "../runtime/turn-cancellation.js";
 import { DEFAULT_APPROVAL_MODE, normalizeApprovalMode, renderAntigravityLegacyCommandUnavailable, type ApprovalMode } from "../state/approval-mode.js";
@@ -66,6 +67,7 @@ import type {
   EngineContextUsage,
   EngineStreamEvent,
   EngineTask,
+  EngineTaskDetail,
   EngineTaskSnapshot,
   EngineSessionRestartOptions,
   EngineSessionRestartResult,
@@ -1306,10 +1308,19 @@ export class AntigravityAcpAdapter implements CodexAdapter {
 
   private async loadSwarmBoard(sessionId: string, worker: Worker | undefined) {
     const effectiveSessionId = worker?.sessionId ?? (!isLogicalSessionId(sessionId) ? sessionId : undefined);
-    if (!effectiveSessionId) return { effectiveSessionId, swarm: undefined };
+    const swarmConversationIds = new Set<string>();
+    if (!effectiveSessionId) return { effectiveSessionId, swarm: undefined, swarmConversationIds };
 
     const rawFileSwarm = await readSwarmBoardFiles(this.brainDir, effectiveSessionId);
     const fileSwarm = worker ? this.syncSwarmFromFileResult(worker, rawFileSwarm) : rawFileSwarm;
+    for (const member of fileSwarm.members) {
+      if (member.conversationId) swarmConversationIds.add(member.conversationId);
+    }
+    if (worker?.swarm) {
+      for (const member of worker.swarm.members.values()) {
+        if (member.conversationId) swarmConversationIds.add(member.conversationId);
+      }
+    }
     const endedReason = this.endedSwarmSessions.get(effectiveSessionId) ?? this.endedSwarmSessions.get(sessionId);
     const endedFallback: AcpSwarmState | undefined = !worker?.swarm && endedReason
       ? {
@@ -1327,26 +1338,37 @@ export class AntigravityAcpAdapter implements CodexAdapter {
       worker.swarm.active = swarm.active;
       this.syncSwarmCeilingTimer(worker);
     }
-    return { effectiveSessionId, swarm };
+    return { effectiveSessionId, swarm, swarmConversationIds };
   }
 
   /**
-   * Background commands and swarm workers still running in this session. ACP has
-   * no per-task stop (only session/cancel and session/close), so each entry is
-   * read-only (`canStop: false`); stopping the conversation or swarm closes the session.
+   * Background commands, parallel subagents, dynamic workflows, and swarm workers
+   * in this session. ACP has no per-task stop (only session/cancel and session/close),
+   * so each entry is read-only (`canStop: false`); stopping the conversation or swarm
+   * closes the session.
    */
   async listTasks(sessionId: string): Promise<EngineTaskSnapshot> {
     const worker = this.liveWorker(sessionId);
-    const { effectiveSessionId, swarm } = await this.loadSwarmBoard(sessionId, worker);
+    const { effectiveSessionId, swarm, swarmConversationIds } = await this.loadSwarmBoard(sessionId, worker);
     if (!effectiveSessionId) return { supported: true, tasks: [] };
     const tasks: EngineTask[] = swarmMembersToEngineTasks(effectiveSessionId, swarm, worker?.swarm?.startedAt);
+    const workerLive = Boolean(worker && !worker.exited && !worker.closing);
+
+    const discovered = await readAntigravityTasks(this.brainDir, effectiveSessionId, {
+      workerLive,
+      excludeConversationIds: swarmConversationIds,
+      excludeSwarm: Boolean(swarm),
+    });
+    tasks.push(...discovered.tasks);
 
     if (worker) {
       for (const tool of worker.tools.values()) {
         if (!tool.background || (tool.status !== "pending" && tool.status !== "in_progress")) continue;
         if (tool.name === "run_command" || (tool.kind === "execute" && !tool.name)) {
           const commandLine = asRecord(tool.rawInput)?.CommandLine;
+          const cmdText = typeof commandLine === "string" ? commandLine.trim().toLowerCase() : "";
           const label = (tool.title || (typeof commandLine === "string" ? commandLine : "") || "run_command").slice(0, 500);
+          if ((cmdText && discovered.shellCommands.has(cmdText)) || discovered.shellCommands.has(label.trim().toLowerCase())) continue;
           tasks.push({
             id: tool.token, label, kind: "shell", mode: "background", status: "running", canStop: false,
             startedAt: tool.startedAt, updatedAt: tool.updatedAt, owner: tool.turn ? "bound" : "unattributed",
@@ -1355,20 +1377,39 @@ export class AntigravityAcpAdapter implements CodexAdapter {
           const input = asRecord(tool.rawInput);
           const desc = typeof input?.Description === "string" ? input.Description : typeof input?.Role === "string" ? input.Role : "";
           const label = (tool.title || desc || tool.name || "workflow").slice(0, 500);
+          const normDesc = desc.trim().toLowerCase();
+          const normLabel = label.trim().toLowerCase();
+          if (tool.name === "invoke_subagent" && ((normDesc && discovered.subagentRoles.has(normDesc)) || discovered.subagentRoles.has(normLabel))) continue;
+          if (tool.name === "run_workflow" && ((normDesc && discovered.workflowLabels.has(normDesc)) || discovered.workflowLabels.has(normLabel))) continue;
           tasks.push({
-            id: tool.token, label, kind: "subagent", mode: "background", status: "running", canStop: false,
+            id: tool.token, label, kind: "subagent",
+            ...(tool.name === "run_workflow" ? { taskKind: "workflow" as const } : tool.name === "invoke_subagent" ? { taskKind: "subagent" as const } : {}),
+            mode: "background", status: "running", canStop: false,
             startedAt: tool.startedAt, updatedAt: tool.updatedAt, owner: tool.turn ? "bound" : "unattributed",
           });
         }
       }
     }
 
+    const bounded = tasks.length <= 128 ? tasks : tasks.slice(-128);
     return {
       supported: true,
-      tasks: tasks.slice(-128),
+      tasks: bounded,
       ...(swarm?.active ? { foregroundStopScope: "all" as const } : {}),
       ...(swarm ? { swarm: toSwarmV1Snapshot(swarm) } : {}),
     };
+  }
+
+  async getTaskDetail(sessionId: string, taskId: string): Promise<EngineTaskDetail | null> {
+    const worker = this.liveWorker(sessionId);
+    const { effectiveSessionId, swarm, swarmConversationIds } = await this.loadSwarmBoard(sessionId, worker);
+    if (!effectiveSessionId) return null;
+    const workerLive = Boolean(worker && !worker.exited && !worker.closing);
+    return readAntigravityTaskDetail(this.brainDir, effectiveSessionId, taskId, {
+      workerLive,
+      excludeConversationIds: swarmConversationIds,
+      excludeSwarm: Boolean(swarm),
+    });
   }
 
   async stopBackgroundWork(sessionId: string, input?: EngineBackgroundStopOptions): Promise<{ stopped: boolean; summary?: string }> {
@@ -1382,7 +1423,12 @@ export class AntigravityAcpAdapter implements CodexAdapter {
       // Do not bypass session/cancel grace for an active non-swarm foreground turn.
       if (worker.turn && !worker.turn.done && !swarmActive) return { stopped: false };
       const hasTools = this.hasOpenBackgroundTools(worker);
-      if (!swarmActive && !hasTools && worker.pendingPermissions === 0) return { stopped: false };
+      let hasActiveBrainTasks = false;
+      if (!swarmActive && !hasTools && worker.pendingPermissions === 0 && worker.sessionId) {
+        const discovered = await readAntigravityTasks(this.brainDir, worker.sessionId, { workerLive: !worker.exited });
+        hasActiveBrainTasks = discovered.tasks.some((task) => task.status === "running");
+      }
+      if (!swarmActive && !hasTools && !hasActiveBrainTasks && worker.pendingPermissions === 0) return { stopped: false };
     }
 
     if (swarmActive) {

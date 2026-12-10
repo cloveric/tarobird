@@ -411,8 +411,8 @@ export function ConversationWorkspace({
     if (directBot) {
       if (connState.engineTasksAvailable && directBot.online) {
         setTasksRead("loading");
-        // `swarmTasks=1`: opt into post-1.6.0 Swarm task metadata and board snapshots; older Hosts ignore it.
-        void connection.http(`/api/conversations/${encodeURIComponent(convId)}/tasks?botId=${encodeURIComponent(directBot.id)}&swarmTasks=1`, { signal: abort.signal })
+        // `swarmTasks=1&taskDetails=1`: opt into Swarm and extended workflow/subagent metadata; older Hosts ignore unknown params.
+        void connection.http(`/api/conversations/${encodeURIComponent(convId)}/tasks?botId=${encodeURIComponent(directBot.id)}&swarmTasks=1&taskDetails=1`, { signal: abort.signal })
           .then(raw => {
             if (abort.signal.aborted) return;
             const snap = engineTaskSnapshotSchema.parse(raw);
@@ -566,8 +566,8 @@ export function ConversationWorkspace({
   }, [messages, conversation.id, connState.role, locale]);
 
   const activeTasks = useMemo(() => tasks.filter(task => task.status === "running"), [tasks]);
-  const subagentTasks = useMemo(() => activeTasks.filter(task => task.kind === "subagent"), [activeTasks]);
-  const otherActiveTasks = useMemo(() => activeTasks.filter(task => task.kind !== "subagent"), [activeTasks]);
+  const subagentTasks = useMemo(() => activeTasks.filter(task => task.kind === "subagent" && task.taskKind !== "workflow"), [activeTasks]);
+  const otherActiveTasks = useMemo(() => activeTasks.filter(task => task.kind !== "subagent" || task.taskKind === "workflow"), [activeTasks]);
 
   const localMessagesById = useMemo(() => {
     const map = new Map<string, Message>();
@@ -1392,7 +1392,7 @@ export function ConversationWorkspace({
                       <span className="workspace-item-icon"><WorkingMotionArt animated={animatedMotion} /></span>
                       <span className="workspace-item-main">
                         <span className="workspace-item-title">{task.label || task.id}</span>
-                        <span className="workspace-item-meta">{task.swarmState ? `${t("Swarm Worker")} · ${engineTaskStatus(task)}` : task.kind === "shell" ? t("正在运行命令") : t("后台小任务")}</span>
+                        <span className="workspace-item-meta">{task.swarmState ? `${t("Swarm Worker")} · ${engineTaskStatus(task)}` : task.taskKind === "workflow" ? (task.progress ? `${t("工作流")} · ${task.progress}` : t("工作流")) : task.kind === "shell" ? t("正在运行命令") : t("后台小任务")}</span>
                       </span>
                     </div>
                   ))}
