@@ -38,7 +38,7 @@ export type ScreenViewerOptions = { windows?: boolean; localCursor?: boolean; ud
 export type ScreenMediaSink = { send(bytes: Uint8Array): boolean; configure(stream: ScreenStream): boolean; close(reason: string): void };
 type Lease = { id: string; expiresAt: number; ready: boolean; sequence: number; heldKeys: Set<string>; heldButtons: Set<number>; challenge: { nonce: string; validUntil: number; leaseUntil: number } };
 type Frame = { rtc?: Rtc; key: boolean; captureMs: number; confirmed: boolean; streamGeneration: number; pendingAck: boolean };
-type Live = { value: ScreenSession; auth: AuthSession; publicKey: string; control?: ScreenControlSink; media?: ScreenMediaSink; frames: Map<number, Frame>; lastFrame: number; lastConfirmedFrame: number; lastKeyRequest: number; visible: boolean; started: boolean; direct: boolean; route: ScreenTcpRouteKind; mediaBytesPerMs: number; codecs: ("h264" | "vp8")[]; quality?: ScreenQuality; flight?: number; localCursor: boolean; adaptiveResolution: boolean; lastStreamChangeAt: number; streamGeneration: number; stream?: ScreenStream; awaitingKey: boolean; pendingControl?: number; lastCapture: number; rateAt: number; rateBudget: number; rtcAllowed: boolean; rtcH264: boolean; rtcInput: boolean; viewerRtcAudio: boolean; rtcAudio: boolean; audioEnabled: boolean; audioActive: boolean; audioMuteLocal: boolean; audioFinish?: (result: ScreenRtcAudioResult) => void; relayId?: string; relayFailure?: ScreenUdpRelayFailure; rtc?: Rtc; rtcProbe?: Rtc; lease?: Lease };
+type Live = { value: ScreenSession; auth: AuthSession; publicKey: string; control?: ScreenControlSink; media?: ScreenMediaSink; frames: Map<number, Frame>; lastFrame: number; lastConfirmedFrame: number; lastKeyRequest: number; visible: boolean; started: boolean; direct: boolean; route: ScreenTcpRouteKind; mediaBytesPerMs: number; codecs: ("h264" | "vp8")[]; quality?: ScreenQuality; flight?: number; localCursor: boolean; adaptiveResolution: boolean; lastStreamChangeAt: number; streamGeneration: number; stream?: ScreenStream; awaitingKey: boolean; pendingControl?: number; lastCapture: number; rateAt: number; rateBudget: number; rtcAllowed: boolean; rtcH264: boolean; rtcInput: boolean; viewerRtcAudio: boolean; rtcAudio: boolean; audioEnabled: boolean; audioActive: boolean; audioMuteLocal: boolean; audioSeq: number; lastAudioReason?: ScreenRtcAudioReason; audioFinish?: (result: ScreenRtcAudioResult) => void; relayId?: string; relayFailure?: ScreenUdpRelayFailure; rtc?: Rtc; rtcProbe?: Rtc; lease?: Lease };
 type Ticket = { kind: "service" | "target-media" | "control" | "media"; id: string; expiresAt: number; epoch?: string };
 
 /** Identity/policy stays in the Host. Frames and ephemeral input never enter
@@ -99,6 +99,14 @@ export class HubRemoteScreen {
     const activeAudioSessionIds = viewer.audio && canReadAudio
       ? [...this.sessions.values()].filter(s => (canManage || s.auth.deviceId === device.id) && s.audioActive).map(s => s.value.id)
       : [];
+    const sessionAudioReasons: Record<string, ScreenRtcAudioReason> = {};
+    if (viewer.audio && canReadAudio) {
+      for (const s of this.sessions.values()) {
+        if ((canManage || s.auth.deviceId === device.id) && s.lastAudioReason) {
+          sessionAudioReasons[s.value.id] = s.lastAudioReason;
+        }
+      }
+    }
     const visible = [...this.sessions.values()].filter(s => (canManage || s.auth.deviceId === device.id) && s.media);
     // The Hub can confirm media receipts but cannot inspect the selected pair.
     // Phase 1 clients opt into UDP settings only and parse the old route enum.
@@ -129,6 +137,7 @@ export class HubRemoteScreen {
               targetSupported: targetAudioSupported,
               ...(canManage ? { muteLocal: policy.muteLocalOnAudioShare === true, muteLocalSupported: targetAudioSupported } : {}),
               ...(activeAudioSessionIds.length ? { activeSessionIds: activeAudioSessionIds } : {}),
+              ...(Object.keys(sessionAudioReasons).length ? { sessionReasons: sessionAudioReasons } : {}),
             }
           : { allowed: false, targetSupported: false },
       } : {}) };
@@ -183,10 +192,11 @@ export class HubRemoteScreen {
         this.stopAudio(live, "screen_audio_not_allowed");
       } else {
         live.rtcAudio = true;
+        if (live.lastAudioReason === "screen_audio_not_allowed") live.lastAudioReason = undefined;
         const nextMuteLocal = this.policy.muteLocalOnAudioShare === true;
         if (live.audioEnabled && live.audioMuteLocal !== nextMuteLocal) {
           live.audioMuteLocal = nextMuteLocal;
-          this.toService({ type: "audio", sessionId: live.value.id, enabled: true, muteLocal: nextMuteLocal });
+          this.toService({ type: "audio", sessionId: live.value.id, enabled: true, muteLocal: nextMuteLocal, seq: ++live.audioSeq });
         }
       }
     }
@@ -308,7 +318,7 @@ export class HubRemoteScreen {
       ...(rtcInput ? { rtcInput: true } : {}),
       ...(rtcAudio ? { rtcAudio: true } : {}) };
     const adaptiveResolution = input.adaptiveResolution === true && this.serviceFeatures.has(SCREEN_SERVICE_ADAPTIVE_FEATURE);
-    this.sessions.set(value.id, { value, auth: session, publicKey: device.public_key, frames: new Map(), lastFrame: 0, lastConfirmedFrame: 0, lastKeyRequest: 0, visible: true, started: false, direct: false, route: viewer.route ?? "tcp_default", mediaBytesPerMs: SCREEN_MEDIA_BYTES_PER_MS, codecs: input.codecs, quality: input.quality, flight: input.flight, localCursor, adaptiveResolution, lastStreamChangeAt: -Infinity, streamGeneration: 1, awaitingKey: true, lastCapture: 0, rateAt: this.now(), rateBudget: 180, rtcAllowed, rtcH264, rtcInput, viewerRtcAudio, rtcAudio, audioEnabled: false, audioActive: false, audioMuteLocal: false });
+    this.sessions.set(value.id, { value, auth: session, publicKey: device.public_key, frames: new Map(), lastFrame: 0, lastConfirmedFrame: 0, lastKeyRequest: 0, visible: true, started: false, direct: false, route: viewer.route ?? "tcp_default", mediaBytesPerMs: SCREEN_MEDIA_BYTES_PER_MS, codecs: input.codecs, quality: input.quality, flight: input.flight, localCursor, adaptiveResolution, lastStreamChangeAt: -Infinity, streamGeneration: 1, awaitingKey: true, lastCapture: 0, rateAt: this.now(), rateBudget: 180, rtcAllowed, rtcH264, rtcInput, viewerRtcAudio, rtcAudio, audioEnabled: false, audioActive: false, audioMuteLocal: false, audioSeq: 0 });
     if (this.requests.size >= 128) this.requests.delete(this.requests.keys().next().value!);
     this.requests.set(requestKey, { body, join: structuredClone(join), platform: this.desktop.platform });
     void this.store.audit("screen.connected", session.deviceId, { sessionId: value.id, desktopId: value.desktopId, displayId: display.id, ...(input.quality !== undefined ? { quality: input.quality } : {}) });
@@ -340,6 +350,7 @@ export class HubRemoteScreen {
       const targetSupported = this.serviceFeatures.has(SCREEN_RTC_AUDIO_FEATURE);
       const allowed = this.policy?.allowAudio === true && targetSupported;
       if (!request.enabled) {
+        live.lastAudioReason = undefined;
         this.stopAudio(live);
         return { allowed, active: false };
       }
@@ -350,6 +361,8 @@ export class HubRemoteScreen {
       }
       live.audioEnabled = true;
       live.audioMuteLocal = this.policy.muteLocalOnAudioShare === true;
+      live.lastAudioReason = undefined;
+      const seq = ++live.audioSeq;
       return await new Promise<ScreenRtcAudioResult>(resolve => {
         const previous = live.audioFinish;
         if (previous) previous({ allowed, active: false });
@@ -361,14 +374,16 @@ export class HubRemoteScreen {
         const timer = setTimeout(() => {
           if (live.audioFinish === finish) {
             live.audioEnabled = false; live.audioActive = false; live.audioMuteLocal = false;
-            this.toService({ type: "audio", sessionId, enabled: false, muteLocal: false });
+            live.lastAudioReason = "screen_audio_capture_failed";
+            this.toService({ type: "audio", sessionId, enabled: false, muteLocal: false, seq: ++live.audioSeq });
             finish({ allowed: this.policy?.allowAudio === true && this.serviceFeatures.has(SCREEN_RTC_AUDIO_FEATURE), active: false, reason: "screen_audio_capture_failed" });
           }
         }, 5000);
         timer.unref();
         live.audioFinish = finish;
-        if (!this.toService({ type: "audio", sessionId, enabled: true, muteLocal: live.audioMuteLocal })) {
+        if (!this.toService({ type: "audio", sessionId, enabled: true, muteLocal: live.audioMuteLocal, seq })) {
           live.audioEnabled = false; live.audioActive = false; live.audioMuteLocal = false;
+          live.lastAudioReason = "screen_audio_capture_failed";
           finish({ allowed: false, active: false, reason: "screen_audio_capture_failed" });
         }
       });
@@ -475,9 +490,10 @@ export class HubRemoteScreen {
     }
   }
 
-  serviceAudioState(epoch: string, sessionId: string, active: boolean, reason?: ScreenRtcAudioReason): void {
+  serviceAudioState(epoch: string, sessionId: string, active: boolean, reason?: ScreenRtcAudioReason, seq?: number): void {
     const live = this.sessions.get(sessionId);
     if (epoch !== this.serviceEpoch || !live) return;
+    if (seq !== undefined && seq < live.audioSeq) return;
     const targetSupported = this.serviceFeatures.has(SCREEN_RTC_AUDIO_FEATURE);
     const allowed = this.policy?.allowAudio === true && targetSupported;
     if (active && (!live.audioEnabled || !live.rtcAudio || !allowed || !live.visible || !live.rtc || live.rtc.activeAt === undefined)) {
@@ -485,9 +501,12 @@ export class HubRemoteScreen {
       return;
     }
     live.audioActive = active;
-    if (!active) {
+    if (active) {
+      live.lastAudioReason = undefined;
+    } else {
       live.audioEnabled = false;
       live.audioMuteLocal = false;
+      if (reason) live.lastAudioReason = reason;
     }
     const finish = live.audioFinish;
     live.audioFinish = undefined;
@@ -496,14 +515,17 @@ export class HubRemoteScreen {
 
   private stopAudio(live: Live, reason?: ScreenRtcAudioReason, closing = false): void {
     const wasWanted = live.audioEnabled || live.audioActive;
+    const hadFinish = !!live.audioFinish;
+    const seq = ++live.audioSeq;
     live.audioEnabled = false;
     live.audioActive = false;
     live.audioMuteLocal = false;
+    if (reason && (wasWanted || hadFinish)) live.lastAudioReason = reason;
     const finish = live.audioFinish;
     live.audioFinish = undefined;
     finish?.({ allowed: this.policy?.allowAudio === true && this.serviceFeatures.has(SCREEN_RTC_AUDIO_FEATURE), active: false, ...(reason ? { reason } : {}) });
     if (!closing && wasWanted && this.serviceFeatures.has(SCREEN_RTC_AUDIO_FEATURE)) {
-      this.toService({ type: "audio", sessionId: live.value.id, enabled: false, muteLocal: false });
+      this.toService({ type: "audio", sessionId: live.value.id, enabled: false, muteLocal: false, seq });
     }
   }
 
@@ -849,6 +871,7 @@ export class HubRemoteScreen {
         }
       }
       frame.rtc.activeAt = this.now();
+      if (frame.rtc.hasAudio && live.lastAudioReason === "screen_audio_udp_required") live.lastAudioReason = undefined;
       if (live.value.state === "connecting") { live.value.state = "viewing"; this.notify(live); }
     }
     if (!this.sendFrameReady(live, sequence, frame)) return;

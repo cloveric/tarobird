@@ -137,7 +137,7 @@ test('ScreenCaptureHost refuses unsolicited audio requests and grants loopback /
       let second;
       fake.displayMediaHandler({ frame, audioRequested: true }, g => { second = g; });
       assert.deepEqual(second, {});
-      win.page.postMessage({ type: 'audio-state', sessionId: 's1', active: true });
+      win.page.postMessage({ type: 'audio-state', sessionId: 's1', active: true, muteLocal: data.muteLocal, audioSeq: data.audioSeq });
     }
   };
   const loopbackResult = await host.setAudio('s1', { enabled: true, muteLocal: false });
@@ -147,11 +147,208 @@ test('ScreenCaptureHost refuses unsolicited audio requests and grants loopback /
   const muteResult = await host.setAudio('s1', { enabled: true, muteLocal: true });
   assert.equal(muteResult.active, true);
 
-  // Disabling sends audio enabled: false and revokes audio permission check.
+  // Disabling sends audio enabled: false (with monotonic audioSeq) and revokes audio permission check.
   const offResult = await host.setAudio('s1', { enabled: false });
   assert.equal(offResult.active, false);
   assert.equal(fake.permissionCheck(win.webContents, 'display-capture', 'tarobot-screen://capture', { requestingOrigin: 'tarobot-screen://capture', mediaTypes: ['video', 'audio'] }), false);
-  assert.deepEqual(win.sentToPage.at(-1), { type: 'audio', sessionId: 's1', enabled: false, muteLocal: false });
+  const lastAudioMsg = win.sentToPage.at(-1);
+  assert.equal(lastAudioMsg.type, 'audio');
+  assert.equal(lastAudioMsg.sessionId, 's1');
+  assert.equal(lastAudioMsg.enabled, false);
+  assert.equal(lastAudioMsg.muteLocal, false);
+  assert.equal(typeof lastAudioMsg.audioSeq, 'number');
+
+  host.close();
+});
+
+test('createCaptureCore does not block pause/credit/audio-off behind pending getDisplayMedia and settles paused audio immediately', async () => {
+  const sent = [];
+  const rtcConfigs = [];
+  const videoTrack = { stopped: false, stop() { this.stopped = true; }, getSettings: () => ({ cursor: 'always', width: 640, height: 360 }), addEventListener() {} };
+  class Encoder {
+    static async isConfigSupported(config) { return { supported: config.bitrateMode === 'quantizer' }; }
+    constructor() { this.state = 'unconfigured'; this.encodeQueueSize = 0; }
+    configure() { this.state = 'configured'; }
+    encode() {}
+    close() { this.state = 'closed'; }
+  }
+  class Processor {
+    constructor() { this.readable = { getReader: () => ({ read: () => new Promise(() => {}), cancel() {} }) }; }
+  }
+  const rtcEnv = {
+    RTCPeerConnection: class {
+      constructor(cfg) {
+        rtcConfigs.push(cfg);
+        this.iceGatheringState = 'complete';
+        this.connectionState = 'connected';
+        this.videoTx = { sender: { createEncodedStreams: () => ({ readable: { pipeThrough: () => ({ pipeTo: () => Promise.resolve() }) }, writable: {} }), getParameters: () => ({ encodings: [{}] }), setParameters: async () => {} }, setCodecPreferences() {} };
+        this.audioTx = { receiver: { track: { kind: 'audio' } }, sender: { replaceTrack: async () => {}, setStreams() {}, getParameters: () => ({ encodings: [{}] }), setParameters: async () => {} }, direction: 'recvonly', setCodecPreferences() {} };
+      }
+      setRemoteDescription = async () => {};
+      addTrack = () => this.videoTx.sender;
+      getTransceivers = () => [this.videoTx, this.audioTx];
+      createAnswer = async () => ({
+        type: 'answer',
+        sdp: ['v=0', 'm=video 9 UDP/TLS/RTP/SAVPF 96', 'a=sendonly', `a=fingerprint:sha-256 ${Array(32).fill('00').join(':')}`, 'a=candidate:1 1 udp 123 127.0.0.1 5555 typ host', 'm=audio 9 UDP/TLS/RTP/SAVPF 111', `a=${this.audioTx.direction}`, `a=fingerprint:sha-256 ${Array(32).fill('00').join(':')}`].join('\n'),
+      });
+      setLocalDescription = async desc => { this.localDescription = desc; };
+      close() {}
+    },
+    RTCRtpSender: { getCapabilities: kind => ({ codecs: kind === 'audio' ? [{ mimeType: 'audio/opus' }] : [{ mimeType: 'video/VP8' }] }) },
+    MediaStreamTrackGenerator: class { constructor() { this.writable = { getWriter: () => ({ write: async () => {}, abort: async () => {} }) }; } stop() {} },
+    MediaStream: class { constructor(tracks) { this.tracks = tracks; } },
+    TransformStream: class { constructor() {} },
+  };
+
+  let resolvePendingAudio;
+  let audioCalls = 0;
+  const core = createCaptureCore({
+    send: m => sent.push(m),
+    getDisplayMedia: constraints => {
+      if (!constraints.audio) return Promise.resolve({ getVideoTracks: () => [videoTrack], getAudioTracks: () => [], getTracks: () => [videoTrack] });
+      audioCalls++;
+      return new Promise(resolve => { resolvePendingAudio = resolve; });
+    },
+    VideoEncoder: Encoder,
+    VideoFrame: class { constructor() { this.close = () => {}; } },
+    OffscreenCanvas: class { getContext() { return { drawImage() {} }; } },
+    MediaStreamTrackProcessor: Processor,
+    writeScreenFrame,
+    rtcEnv,
+    timers: { setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {} },
+  });
+
+  await core.handle({ type: 'start', sessionId: 's1', streamGeneration: 1, geometryRevision: 1, codecs: ['vp8'], encode: { width: 640, height: 360 }, fps: 15 });
+  const nonce = 'n'.repeat(43);
+  await core.handle({ type: 'rtc-offer', sessionId: 's1', nonce, mode: 'lan', sdp: 'v=0', audioAllowed: true });
+  await tick();
+  assert.equal(rtcConfigs[0]?.bundlePolicy, 'max-bundle');
+
+  // 1. Trigger audio enable whose getDisplayMedia hangs indefinitely.
+  await core.handle({ type: 'audio', sessionId: 's1', enabled: true, muteLocal: false, audioSeq: 1 });
+  assert.equal(audioCalls, 1);
+
+  // Subsequent commands (credit, audio:false, pause) MUST execute immediately without blocking behind getDisplayMedia!
+  let audioOffRan = false;
+  let pauseRan = false;
+  await core.handle({ type: 'credit', sessionId: 's1', frameSequence: 1, streamGeneration: 1 });
+  await core.handle({ type: 'audio', sessionId: 's1', enabled: false, muteLocal: false, audioSeq: 2 }).then(() => { audioOffRan = true; });
+  assert.equal(audioOffRan, true);
+
+  // Now resolve the hung getDisplayMedia -> its late tracks must be stopped immediately and NO stale active:true sent!
+  const lateAudioTrack = { stopped: false, readyState: 'live', stop() { this.stopped = true; } };
+  const lateVideoTrack = { stopped: false, stop() { this.stopped = true; } };
+  resolvePendingAudio({ getVideoTracks: () => [lateVideoTrack], getAudioTracks: () => [lateAudioTrack], getTracks: () => [lateVideoTrack, lateAudioTrack] });
+  await tick();
+  assert.equal(lateAudioTrack.stopped, true);
+  assert.equal(lateVideoTrack.stopped, true);
+  assert.equal(sent.some(m => m.type === 'audio-state' && m.active === true), false);
+
+  // 2. Enabling audio while paused (or missing session) emits audio-state immediately without hanging!
+  await core.handle({ type: 'pause', sessionId: 's1', paused: true, streamGeneration: 2 }).then(() => { pauseRan = true; });
+  assert.equal(pauseRan, true);
+  sent.length = 0;
+  await core.handle({ type: 'audio', sessionId: 's1', enabled: true, muteLocal: false, audioSeq: 3 });
+  assert.deepEqual(sent.at(-1), { type: 'audio-state', sessionId: 's1', active: false, reason: 'screen_audio_udp_required', audioSeq: 3, mediaRequested: false });
+
+  await core.handle({ type: 'audio', sessionId: 'missing', enabled: true, muteLocal: false, audioSeq: 4 });
+  assert.deepEqual(sent.at(-1), { type: 'audio-state', sessionId: 'missing', active: false, reason: 'screen_audio_udp_required', audioSeq: 4, mediaRequested: false });
+
+  await core.handle({ type: 'stop', sessionId: 's1' });
+});
+
+test('ScreenCaptureHost correlates audioSeq on rapid OFF->ON, handles paused/no-op fast paths, and protects second session after timeout', async () => {
+  const fake = electronCaptureFake();
+  const forwarded = [];
+  const host = new ScreenCaptureHost({
+    electron: fake.electron,
+    root: '/x',
+    preload: '/p.cjs',
+    resolveSource: async display => ({ id: `screen:${display.id}:0` }),
+    onMessage: m => forwarded.push(m),
+    onGone() {},
+    startTimeoutMs: 40,
+  });
+
+  // Start s1 and s2.
+  const s1Start = host.start({ sessionId: 's1', display: { id: '1', revision: 1 }, streamGeneration: 1, codecs: ['h264'], encode: { width: 640, height: 360 } });
+  await tick();
+  const win = fake.windows[0];
+  const frame = win.webContents.mainFrame;
+  fake.displayMediaHandler({ frame, audioRequested: false }, () => {});
+  win.page.postMessage({ type: 'started', sessionId: 's1' });
+  await s1Start;
+
+  const s2Start = host.start({ sessionId: 's2', display: { id: '2', revision: 1 }, streamGeneration: 1, codecs: ['h264'], encode: { width: 640, height: 360 } });
+  await tick();
+  fake.displayMediaHandler({ frame, audioRequested: false }, () => {});
+  win.page.postMessage({ type: 'started', sessionId: 's2' });
+  await s2Start;
+
+  // 1. Rapid OFF -> ON: delayed audio-state from earlier OFF must NOT kill the newer ON request!
+  let offSeq;
+  let onSeq;
+  win.onPage = data => {
+    if (data.type === 'audio' && data.sessionId === 's1' && !data.enabled) offSeq = data.audioSeq;
+    if (data.type === 'audio' && data.sessionId === 's1' && data.enabled) onSeq = data.audioSeq;
+  };
+  await host.setAudio('s1', { enabled: false });
+  assert.equal(typeof offSeq, 'number');
+
+  const onPromise = host.setAudio('s1', { enabled: true, muteLocal: false });
+  await tick();
+  assert.ok(onSeq > offSeq);
+
+  // Deliver delayed OFF audio-state AFTER ON has already armed #pendingAudio and #audioWaiters.
+  forwarded.length = 0;
+  win.page.postMessage({ type: 'audio-state', sessionId: 's1', active: false, audioSeq: offSeq });
+  await tick();
+  assert.equal(forwarded.length, 0, 'stale OFF audio-state must not be forwarded to ScreenService');
+
+  // Now renderer runs ON getDisplayMedia -> #pendingAudio MUST still be intact!
+  let onGrant;
+  fake.displayMediaHandler({ frame, audioRequested: true }, g => { onGrant = g; });
+  assert.deepEqual(onGrant, { video: { id: 'screen:1:0' }, audio: 'loopback' });
+  win.page.postMessage({ type: 'audio-state', sessionId: 's1', active: true, muteLocal: false, audioSeq: onSeq });
+  assert.equal((await onPromise).active, true);
+
+  // 2. Duplicate no-op setAudio with same muteLocal skips re-arming #pendingAudio and does not corrupt #discardAudio.
+  const sentBeforeNoop = win.sentToPage.length;
+  const noopRes = await host.setAudio('s1', { enabled: true, muteLocal: false });
+  assert.deepEqual(noopRes, { active: true, muteLocal: false });
+  assert.equal(win.sentToPage.length, sentBeforeNoop);
+
+  // 3. Paused session settles immediately without waiting startTimeoutMs.
+  host.pause('s1', true, 2);
+  const pausedRes = await host.setAudio('s1', { enabled: true, muteLocal: false });
+  assert.deepEqual(pausedRes, { active: false, reason: 'screen_audio_udp_required' });
+  host.pause('s1', false, 3);
+
+  // 4. Timeout on s1 increments #discardAudio so s1's late getDisplayMedia cannot steal s2's #pendingAudio!
+  win.onPage = () => {};
+  const timedOutS1 = await host.setAudio('s1', { enabled: true, muteLocal: true });
+  assert.deepEqual(timedOutS1, { active: false, reason: 'screen_audio_capture_failed' });
+
+  // Start valid setAudio on s2 (arms #pendingAudio for screen:2:0).
+  let s2Seq;
+  win.onPage = data => {
+    if (data.type === 'audio' && data.sessionId === 's2' && data.enabled) s2Seq = data.audioSeq;
+  };
+  const s2AudioPromise = host.setAudio('s2', { enabled: true, muteLocal: false });
+  await tick();
+  assert.equal(typeof s2Seq, 'number');
+
+  // Late getDisplayMedia from timed-out s1 arrives first -> MUST be discarded ({}), NOT granted s2's source!
+  let lateS1Grant;
+  fake.displayMediaHandler({ frame, audioRequested: true }, g => { lateS1Grant = g; });
+  assert.deepEqual(lateS1Grant, {});
+
+  // Real getDisplayMedia for s2 arrives next -> receives s2's proper loopback grant!
+  let s2Grant;
+  fake.displayMediaHandler({ frame, audioRequested: true }, g => { s2Grant = g; });
+  assert.deepEqual(s2Grant, { video: { id: 'screen:2:0' }, audio: 'loopback' });
+  win.page.postMessage({ type: 'audio-state', sessionId: 's2', active: true, muteLocal: false, audioSeq: s2Seq });
+  assert.equal((await s2AudioPromise).active, true);
 
   host.close();
 });

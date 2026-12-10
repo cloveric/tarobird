@@ -32,6 +32,8 @@ export type ScreenRtcReceiverOptions = {
   audioVolume?: number;
   /** Called when the authoritative audio playback state changes. */
   onAudioState?: (state: { allowed: boolean; active: boolean; reason?: ScreenRtcAudioReason }) => void;
+  /** Called when an active inbound audio track mutes so the viewer can refresh authoritative status. */
+  onAudioStall?: () => void;
   /** Called right before retiring direct <video> playback so the caller can snapshot the last frame to canvas. */
   onVideoRetire?: (video: HTMLVideoElement, width: number, height: number) => void;
   /** Called when the authenticated WebRTC DataChannel for ephemeral input opens or closes. */
@@ -50,7 +52,10 @@ type Attempt = {
   audioTrack?: MediaStreamTrack;
   lastPicture?: { timestamp: number; width: number; height: number }; callback?: number;
   statsTimer?: ReturnType<typeof setInterval>;
-  painted: boolean; route?: RtcRoute; lastPaintAt: number; activatedAt?: number; stamps: Map<number, ScreenRtcFrame>;
+  painted: boolean; frameConfirmed?: boolean; autoAudioStarted?: boolean;
+  audioConfirmWaiters?: Array<(result: ScreenRtcAudioResult) => void>;
+  audioConfirmTimer?: ReturnType<typeof setTimeout>;
+  route?: RtcRoute; lastPaintAt: number; activatedAt?: number; stamps: Map<number, ScreenRtcFrame>;
   inputChannel?: RTCDataChannel;
   onPainted?: () => void;
   pollStats?: () => void;
@@ -145,6 +150,8 @@ export class ScreenRtcReceiver {
   private audioVisible = true;
   private audioActive = false;
   private audioSeq = 0;
+  private audioPendingCount = 0;
+  private renegotiatingAudio = false;
   private audioEl?: HTMLAudioElement;
   private ownedAudio = false;
 
@@ -170,11 +177,111 @@ export class ScreenRtcReceiver {
     return !!this.attempt?.audioTrack;
   }
 
+  get isAudioPending(): boolean {
+    return this.audioPendingCount > 0 || this.renegotiatingAudio || !!this.attempt?.audioConfirmWaiters?.length;
+  }
+
+  get isAudioActive(): boolean {
+    return this.audioActive;
+  }
+
+  private flushAudioConfirmWaiters(a: Attempt | undefined, result: ScreenRtcAudioResult): void {
+    if (!a) return;
+    if (a.audioConfirmTimer !== undefined) {
+      clearTimeout(a.audioConfirmTimer);
+      a.audioConfirmTimer = undefined;
+    }
+    const waiters = a.audioConfirmWaiters?.splice(0);
+    if (!waiters?.length) return;
+    for (const resolve of waiters) resolve(result);
+  }
+
+  /** Called once Hub confirms an active (non-probe) RTC frame via `frame-ready`,
+   * strictly after Hub sets `live.rtc.activeAt` and sends `rtc-activate`. */
+  confirmActiveFrame(): void {
+    const a = this.attempt;
+    if (!a || !a.painted || a.frameConfirmed) return;
+    a.frameConfirmed = true;
+    if (a.audioConfirmTimer !== undefined) {
+      clearTimeout(a.audioConfirmTimer);
+      a.audioConfirmTimer = undefined;
+    }
+    const waiters = a.audioConfirmWaiters?.splice(0) ?? [];
+    if (waiters.length) {
+      if (this.audioEnabled && this.audioAllowed && this.audioVisible && !this.life.signal.aborted) {
+        if (a.audioTrack) {
+          a.autoAudioStarted = true;
+          void this.sendRemoteAudio(true).then(res => { for (const resolve of waiters) resolve(res); });
+          return;
+        }
+        void this.renegotiateWithAudio();
+        for (const resolve of waiters) resolve({ allowed: true, active: false });
+        return;
+      }
+      const res: ScreenRtcAudioResult = {
+        allowed: this.audioAllowed,
+        active: false,
+        ...(this.audioEnabled ? { reason: !this.audioAllowed ? "screen_audio_not_allowed" : "screen_audio_udp_required" } : {}),
+      };
+      for (const resolve of waiters) resolve(res);
+      return;
+    }
+    if (!a.autoAudioStarted && !this.audioActive && this.audioEnabled && this.audioAllowed && this.audioVisible && a.audioTrack && !this.life.signal.aborted) {
+      a.autoAudioStarted = true;
+      void this.sendRemoteAudio(true);
+    }
+  }
+
+  syncExternalAudioState(update: { allowed: boolean; active: boolean; reason?: ScreenRtcAudioReason }): void {
+    if (this.life.signal.aborted) return;
+    this.audioAllowed = update.allowed;
+    if (!update.allowed) {
+      const reason = update.reason ?? "screen_audio_not_allowed";
+      this.flushAudioConfirmWaiters(this.attempt, { allowed: false, active: false, reason });
+      if (this.audioActive || this.audioEl) {
+        this.audioSeq++;
+        this.audioActive = false;
+        this.detachAudioElement();
+      }
+      this.options.onAudioState?.({ allowed: false, active: false, reason });
+      return;
+    }
+    if (!update.active) {
+      if (!this.isAudioPending && (this.audioActive || update.reason)) {
+        this.audioActive = false;
+        this.detachAudioElement();
+        this.options.onAudioState?.({ allowed: true, active: false, ...(update.reason ? { reason: update.reason } : {}) });
+        return;
+      }
+      if (this.attempt?.painted && !this.attempt.audioTrack && this.audioEnabled && this.audioVisible
+        && (!this.options.canBackgroundUpgrade || this.options.canBackgroundUpgrade())) {
+        void this.renegotiateWithAudio();
+      }
+    }
+  }
+
+  private async renegotiateWithAudio(): Promise<void> {
+    if (this.renegotiatingAudio || this.life.signal.aborted || this.retriesDisabled || !this.audioAllowed) return;
+    const current = this.attempt;
+    if (!current || !current.painted || current.audioTrack) return;
+    this.renegotiatingAudio = true;
+    try {
+      await this.retire(current, undefined, true);
+    } finally {
+      this.renegotiatingAudio = false;
+    }
+    if (!this.life.signal.aborted && !this.retriesDisabled && !this.attempt && !this.running) {
+      this.options.onTrying?.();
+      void this.run();
+    }
+  }
+
   setAudioOutput(opts: { muted?: boolean; volume?: number; visible?: boolean }): void {
     if (opts.muted !== undefined) this.audioMuted = opts.muted === true;
     if (opts.volume !== undefined && Number.isFinite(opts.volume)) this.audioVolume = Math.max(0, Math.min(1, opts.volume));
     if (opts.visible !== undefined) this.audioVisible = opts.visible === true;
     if (!this.audioVisible) {
+      this.flushAudioConfirmWaiters(this.attempt, { allowed: this.audioAllowed, active: false });
       this.detachAudioElement();
       if (this.audioActive) {
         this.audioActive = false;
@@ -189,11 +296,12 @@ export class ScreenRtcReceiver {
   async setAudioEnabled(enabled: boolean): Promise<ScreenRtcAudioResult> {
     this.audioEnabled = enabled === true;
     if (!this.audioEnabled) {
+      this.flushAudioConfirmWaiters(this.attempt, { allowed: this.audioAllowed, active: false });
       this.detachAudioElement();
       const wasActive = this.audioActive;
       this.audioActive = false;
       this.options.onAudioState?.({ allowed: this.audioAllowed, active: false });
-      if (wasActive || this.attempt?.painted) {
+      if (wasActive || (this.attempt?.painted && this.attempt.frameConfirmed)) {
         return await this.sendRemoteAudio(false);
       }
       return { allowed: this.audioAllowed, active: false };
@@ -201,15 +309,37 @@ export class ScreenRtcReceiver {
     if (!this.audioVisible || this.life.signal.aborted) {
       return { allowed: this.audioAllowed, active: false };
     }
-    if (!this.attempt?.painted) {
+    const a = this.attempt;
+    if (!a?.painted) {
       return { allowed: this.audioAllowed, active: false, reason: "screen_audio_udp_required" };
     }
+    if (!a.audioTrack) {
+      if (this.audioAllowed) {
+        void this.renegotiateWithAudio();
+        return { allowed: true, active: false };
+      }
+      return { allowed: false, active: false, reason: "screen_audio_not_allowed" };
+    }
+    if (!a.frameConfirmed) {
+      return await new Promise<ScreenRtcAudioResult>(resolve => {
+        a.audioConfirmWaiters ??= [];
+        a.audioConfirmWaiters.push(resolve);
+        if (a.audioConfirmTimer === undefined) {
+          a.audioConfirmTimer = setTimeout(() => {
+            a.audioConfirmTimer = undefined;
+            this.flushAudioConfirmWaiters(a, { allowed: this.audioAllowed, active: false, reason: "screen_audio_udp_required" });
+          }, 3000);
+        }
+      });
+    }
+    a.autoAudioStarted = true;
     return await this.sendRemoteAudio(true);
   }
 
   private async sendRemoteAudio(enabled: boolean): Promise<ScreenRtcAudioResult> {
     const seq = ++this.audioSeq;
     const { id: sessionId, generation } = this.join.session;
+    this.audioPendingCount++;
     try {
       const raw = await this.signaler.request({ type: "audio", sessionId, generation, enabled }, anySignal([this.life.signal, timeoutSignal(6000)]));
       const result = screenRtcAudioResultSchema.parse(raw);
@@ -229,6 +359,8 @@ export class ScreenRtcReceiver {
         this.options.onAudioState?.({ allowed: this.audioAllowed, active: false, ...(enabled ? { reason: "screen_audio_capture_failed" as const } : {}) });
       }
       return { allowed: this.audioAllowed, active: false, ...(enabled ? { reason: "screen_audio_capture_failed" as const } : {}) };
+    } finally {
+      this.audioPendingCount = Math.max(0, this.audioPendingCount - 1);
     }
   }
 
@@ -782,7 +914,14 @@ export class ScreenRtcReceiver {
       if (this.attempt !== a) return;
       if (event.track.kind === "audio") {
         a.audioTrack = event.track;
+        event.track.onmute = () => {
+          if (this.attempt === a && this.audioActive && !this.isAudioPending) this.options.onAudioStall?.();
+        };
         this.syncAudioPlayback();
+        if (a.frameConfirmed && !a.autoAudioStarted && !this.audioActive && this.audioEnabled && this.audioAllowed && this.audioVisible && !this.life.signal.aborted) {
+          a.autoAudioStarted = true;
+          void this.sendRemoteAudio(true);
+        }
         return;
       }
       if (event.track.kind !== "video") return;
@@ -926,9 +1065,21 @@ export class ScreenRtcReceiver {
 
     // Paint the confirmed probe picture onto the canvas before rebinding the
     // visible video. Its first compositor callback restores the live overlay.
+    this.flushAudioConfirmWaiters(old, { allowed: this.audioAllowed, active: false });
+    if (old.audioTrack) old.audioTrack.onmute = null;
     this.attempt = p;
     p.activatedAt = performance.now();
     this.routeSwitchCooldownUntil = p.activatedAt + ROUTE_SWITCH_COOLDOWN_MS;
+    if (this.audioActive) {
+      if (p.audioTrack) {
+        p.frameConfirmed = true;
+        p.autoAudioStarted = true;
+      } else {
+        this.audioActive = false;
+        this.detachAudioElement();
+        this.options.onAudioState?.({ allowed: this.audioAllowed, active: false });
+      }
+    }
     this.draw(p, ready.picture, ready.width, ready.height);
 
     const tempVideo = p.video;
@@ -950,6 +1101,11 @@ export class ScreenRtcReceiver {
     old.pc.ontrack = null;
     old.pc.close();
 
+    if (p.audioTrack) {
+      p.audioTrack.onmute = () => {
+        if (this.attempt === p && this.audioActive && !this.isAudioPending) this.options.onAudioStall?.();
+      };
+    }
     this.attachActiveWatch(p);
     this.syncAudioPlayback();
     if (p.inputChannel?.readyState !== "open") this.options.onInputChannel?.(false);
@@ -979,9 +1135,6 @@ export class ScreenRtcReceiver {
     if (firstPaint) {
       if (a.inputChannel?.readyState === "open") this.options.onInputChannel?.(true);
       a.onPainted?.();
-      if (this.audioEnabled && this.audioAllowed && this.audioVisible && a.audioTrack) {
-        void this.sendRemoteAudio(true);
-      }
     }
   }
 
@@ -1000,9 +1153,11 @@ export class ScreenRtcReceiver {
     await this.release(p.nonce);
   }
 
-  private async retire(a: Attempt, failure?: RtcFailure) {
+  private async retire(a: Attempt, failure?: RtcFailure, suppressFlap = false) {
     if (this.attempt !== a) return;
     this.attempt = undefined;
+    this.flushAudioConfirmWaiters(a, { allowed: this.audioAllowed, active: false, reason: "screen_audio_udp_required" });
+    if (a.audioTrack) a.audioTrack.onmute = null;
     clearInterval(a.statsTimer); a.statsTimer = undefined;
     this.clearDirectProbeTimer();
     if (this.probe) {
@@ -1028,7 +1183,7 @@ export class ScreenRtcReceiver {
     a.pc.close();
     if (a.painted) {
       const stable = a.activatedAt !== undefined && performance.now() - a.activatedAt >= FLAP_STABLE_MS;
-      if (!stable && a.mode !== "relay") {
+      if (!suppressFlap && !stable && a.mode !== "relay") {
         this.directProbeAttempts++;
         this.preferRelayAfterFlap = true;
         this.routeSwitchCooldownUntil = performance.now() + ROUTE_SWITCH_COOLDOWN_MS;

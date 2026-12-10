@@ -99,6 +99,25 @@ export function writeScreenAudioPref(
   return next;
 }
 
+export function isScreenAudioEffectivelyMuted(pref: Pick<ScreenAudioPref, "muted" | "volume">): boolean {
+  return pref.muted || pref.volume <= 0;
+}
+
+export function toggleScreenAudioMutePatch(
+  pref: Pick<ScreenAudioPref, "muted" | "volume">,
+  lastNonZeroVolume?: number,
+): Partial<ScreenAudioPref> {
+  if (isScreenAudioEffectivelyMuted(pref)) {
+    const restored = pref.volume > 0
+      ? pref.volume
+      : (typeof lastNonZeroVolume === "number" && Number.isFinite(lastNonZeroVolume) && lastNonZeroVolume > 0
+        ? clampVolume(lastNonZeroVolume)
+        : DEFAULT_SCREEN_AUDIO_PREF.volume);
+    return { muted: false, volume: restored };
+  }
+  return { muted: true };
+}
+
 export type ScreenAudioReasonCode =
   | "host_outdated"
   | "target_unsupported"
@@ -113,6 +132,7 @@ export type ScreenAudioAvailabilityInput = {
   udpEnabled?: boolean;
   connected: boolean;
   udpConnected: boolean;
+  hasAudioChannel?: boolean;
   rtcProgress?: ViewerRtcProgress;
   audioReason?: ScreenRtcAudioReason;
 };
@@ -136,7 +156,8 @@ export function resolveScreenAudioAvailability(input: ScreenAudioAvailabilityInp
     return { available: false };
   }
   const udpSettledTcp = input.connected && !input.udpConnected && input.rtcProgress !== "waiting" && input.rtcProgress !== "trying";
-  if (input.udpEnabled === false || udpSettledTcp || input.audioReason === "screen_audio_udp_required") {
+  const staleUdpRequired = input.audioReason === "screen_audio_udp_required" && input.udpConnected && input.hasAudioChannel === true;
+  if (input.udpEnabled === false || udpSettledTcp || (input.audioReason === "screen_audio_udp_required" && !staleUdpRequired)) {
     return { available: false, reasonCode: "udp_required" };
   }
   if (input.audioReason === "screen_audio_capture_failed" || input.audioReason === "screen_audio_capture_ended") {

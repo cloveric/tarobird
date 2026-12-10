@@ -3,7 +3,7 @@ import { SCREEN_MAC_KEYCODES, SCREEN_TARGET_PLATFORMS } from "./screen-keys.js";
 import { idSchema } from "./index.js";
 import { deviceActionProofSchema } from "./device-actions.js";
 import { SCREEN_FLIGHT_MAX, SCREEN_FLIGHT_MIN, SCREEN_HELD_MAX_MS, SCREEN_QUALITIES, SCREEN_STREAM_MAX_AREA, SCREEN_STREAM_MAX_EDGE } from "./screen-quality.js";
-import { screenRtcServiceCommands, screenRtcServiceEvents, screenRtcViewerFrameSchema } from "./screen-rtc.js";
+import { screenRtcAudioReasonSchema, screenRtcServiceCommands, screenRtcServiceEvents, screenRtcViewerFrameSchema } from "./screen-rtc.js";
 import { screenUdpStatusSchema, type ScreenUdpStatus } from "./screen-metrics.js";
 export { screenUdpStatusSchema, type ScreenUdpStatus } from "./screen-metrics.js";
 
@@ -136,6 +136,7 @@ export const screenAudioStatusSchema = z.object({
   muteLocal: z.boolean().optional(),
   muteLocalSupported: z.boolean().optional(),
   activeSessionIds: z.array(idSchema).max(SCREEN_MAX_VIEWERS).optional(),
+  sessionReasons: z.record(idSchema, screenRtcAudioReasonSchema).refine(v => Object.keys(v).length <= SCREEN_MAX_VIEWERS).optional(),
 }).strict();
 export type ScreenAudioStatus = z.infer<typeof screenAudioStatusSchema>;
 export const screenStatusSchema = z.object({

@@ -171,9 +171,9 @@ export async function screenRtcHdSupported(direction: "encoding" | "decoding", w
 }
 
 export function screenRtcConfiguration(mode: ScreenRtcMode, ice?: ScreenRtcIce): RTCConfiguration {
-  if (!ice) return { iceServers: [] };
-  if (mode === "p2p") return { iceServers: [{ urls: `stun:${ice.address}:${ice.port}` }] };
-  return { iceTransportPolicy: "relay", iceServers: [{ urls: `turn:${ice.address}:${ice.port}?transport=udp`, username: ice.username, credential: ice.credential }] };
+  if (!ice) return { bundlePolicy: "max-bundle", iceServers: [] };
+  if (mode === "p2p") return { bundlePolicy: "max-bundle", iceServers: [{ urls: `stun:${ice.address}:${ice.port}` }] };
+  return { bundlePolicy: "max-bundle", iceTransportPolicy: "relay", iceServers: [{ urls: `turn:${ice.address}:${ice.port}?transport=udp`, username: ice.username, credential: ice.credential }] };
 }
 
 /** Gather ICE candidates for `mode` and stop early once a route-matching

@@ -16,7 +16,7 @@ import { isMobileScreenApp, mobileScreenViewerTransport, screenViewerFlight } fr
 import { isScreenReasonCode } from "./screen-errors.js";
 import { useScreenMobileLifecycle } from "./use-screen-mobile-lifecycle.js";
 import { ScreenTouch, SCREEN_TOUCH_HOLD_MS, type ScreenTransform } from "./screen-touch.js";
-import { readScreenAudioPref, resolveScreenAudioAvailability, screenAudioReasonLabel, writeScreenAudioPref, type ScreenAudioPref } from "./screen-audio-prefs.js";
+import { DEFAULT_SCREEN_AUDIO_PREF, isScreenAudioEffectivelyMuted, readScreenAudioPref, resolveScreenAudioAvailability, screenAudioReasonLabel, toggleScreenAudioMutePatch, writeScreenAudioPref, type ScreenAudioPref } from "./screen-audio-prefs.js";
 
 // A phone on its side keeps the picture at full height: the heading becomes a
 // right-hand rail and the status a small label over the picture. Tablets and
@@ -136,6 +136,10 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const hostAudioKey=connection.identity.hubPublicKey||hostName;
   const [audioPref,setAudioPref]=useState<ScreenAudioPref>(()=>readScreenAudioPref(hostAudioKey));
   const audioPrefRef=useRef(audioPref);audioPrefRef.current=audioPref;
+  const lastNonZeroVolume=useRef<number>(audioPref.volume>0?audioPref.volume:DEFAULT_SCREEN_AUDIO_PREF.volume);
+  const audioSyncEpoch=useRef(0);
+  const refreshConnectedAudioRef=useRef<()=>void>(()=>{});
+  const lastAudioStallRefreshAt=useRef(-Infinity);
   const [status,setStatus]=useState<ScreenStatus>(),[display,setDisplay]=useState(""),[error,setError]=useState(""),[statusError,setStatusError]=useState(""),[notice,setNotice]=useState(""),[state,setState]=useState<ViewerState>({state:"closed",controlling:false,pending:false,fresh:false});
   // Require pointer/touch clicks on "Start control" to originate on that same
   // mounted Start button: a touch/pointer press begun on "Stop control" before
@@ -218,7 +222,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const reveal=()=>{clearTimeout(hideTimer.current);setChromeVisible(true);};
   const hideLater=()=>{clearTimeout(hideTimer.current);if(fullscreen.active&&state.fresh&&!tools&&!chrome.current?.contains(document.activeElement))hideTimer.current=setTimeout(()=>setChromeVisible(false),2400);};
   useEffect(()=>{reveal();hideLater();return()=>clearTimeout(hideTimer.current);},[fullscreen.active,state.fresh,tools]);
-  useEffect(()=>{if(mobile)clearPicture();else silenceAudio();setAudioPref(readScreenAudioPref(hostAudioKey));setStatus(undefined);setDisplay("");setError("");setStatusError("");setNotice("");setQuality(mobile?"smooth":SCREEN_DEFAULT_QUALITY);setLegacyQuality(false);setText("");setShowText(false);setTools(false);lastClick.current=undefined;setState({state:"closed",controlling:false,pending:false,fresh:false});return()=>{++attempt.current;clearTouch();silenceAudio();viewer.current?.dispose();viewer.current=undefined;void retire().catch(()=>undefined);};},[connection]);
+  useEffect(()=>{if(mobile)clearPicture();else silenceAudio();const restoredAudio=readScreenAudioPref(hostAudioKey);setAudioPref(restoredAudio);lastNonZeroVolume.current=restoredAudio.volume>0?restoredAudio.volume:DEFAULT_SCREEN_AUDIO_PREF.volume;audioSyncEpoch.current++;setStatus(undefined);setDisplay("");setError("");setStatusError("");setNotice("");setQuality(mobile?"smooth":SCREEN_DEFAULT_QUALITY);setLegacyQuality(false);setText("");setShowText(false);setTools(false);lastClick.current=undefined;setState({state:"closed",controlling:false,pending:false,fresh:false});return()=>{++attempt.current;clearTouch();silenceAudio();viewer.current?.dispose();viewer.current=undefined;void retire().catch(()=>undefined);};},[connection]);
   // While disconnected, refresh permissions and displays after the target
   // recovers or the user returns from Settings. Never reuse another Host's data.
   useEffect(()=>{
@@ -231,6 +235,37 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     window.addEventListener("focus",focus);document.addEventListener("visibilitychange",focus);
     return()=>{live=false;clearInterval(timer);window.removeEventListener("focus",focus);document.removeEventListener("visibilitychange",focus);};
   },[connection,visible,state.state,mobile,mobileForeground]);
+  // While connected on an audio-capable Host, periodically synchronize
+  // authoritative audioStatus so mid-session Host allowAudio changes and
+  // target capture_ended events propagate promptly without touching /screen/v1/control.
+  useEffect(()=>{
+    if(!visible||mobile&&!mobileForeground||state.state==="closed"||!connState.screenAudioAvailable){
+      refreshConnectedAudioRef.current=()=>{};
+      return;
+    }
+    let live=true,reading=false;
+    const read=async()=>{
+      if(reading||!live||document.visibilityState!=="visible")return;
+      reading=true;
+      const n=attempt.current,syncEpoch=audioSyncEpoch.current;
+      try{
+        const s=await connection.screenStatus();
+        if(live&&n===attempt.current){
+          setStatus(s);
+          if(syncEpoch===audioSyncEpoch.current)viewer.current?.syncAudioStatus(s.audioStatus);
+        }
+      }catch{/* keep live video/status intact on transient poll errors */}finally{reading=false;}
+    };
+    refreshConnectedAudioRef.current=()=>{
+      const now=performance.now();
+      if(now-lastAudioStallRefreshAt.current<1000)return;
+      lastAudioStallRefreshAt.current=now;
+      void read();
+    };
+    const timer=setInterval(()=>void read(),3000),focus=()=>void read();
+    window.addEventListener("focus",focus);document.addEventListener("visibilitychange",focus);
+    return()=>{live=false;refreshConnectedAudioRef.current=()=>{};clearInterval(timer);window.removeEventListener("focus",focus);document.removeEventListener("visibilitychange",focus);};
+  },[connection,visible,state.state,mobile,mobileForeground,connState.screenAudioAvailable]);
   useEffect(()=>{const update=()=>{const nowVisible=visible&&(!mobile||mobileForeground)&&document.visibilityState==="visible";if(!nowVisible){silenceAudio();viewer.current?.setAudioOutput({visible:false});}else{viewer.current?.setAudioOutput({visible:true,muted:audioPrefRef.current.muted,volume:audioPrefRef.current.volume});}viewer.current?.visibility(visible&&document.visibilityState==="visible");};update();document.addEventListener("visibilitychange",update);window.addEventListener("focus",update);const blur=()=>viewer.current?.release();window.addEventListener("blur",blur);return()=>{document.removeEventListener("visibilitychange",update);window.removeEventListener("focus",update);window.removeEventListener("blur",blur);};},[visible,mobile,mobileForeground]);
   useLayoutEffect(()=>{
     const element=viewport.current;if(!mobile||!element)return;
@@ -276,7 +311,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       const route = connection.state.route;
       tcpHint.current = { connection, url: statusRoute, route: s.udpStatus?.tcpRoute ?? s.udpStatus?.route };
       const connectRoute = resolveScreenRoute(route?.name, route?.url === statusRoute ? tcpHint.current.route : undefined);
-      const metricsOpts = { routeHint: connectRoute, udpRequested: s.udpStatus?.enabled ?? false, serverTimeOffsetMs, rtcSignaling: result.rtcSignaling, videoElement: video.current ?? undefined, audioElement: audio.current ?? undefined, audioEnabled: audioPrefRef.current.enabled, audioMuted: audioPrefRef.current.muted, audioVolume: audioPrefRef.current.volume };
+      const metricsOpts = { routeHint: connectRoute, udpRequested: s.udpStatus?.enabled ?? false, serverTimeOffsetMs, rtcSignaling: result.rtcSignaling, videoElement: video.current ?? undefined, audioElement: audio.current ?? undefined, audioEnabled: audioPrefRef.current.enabled, audioMuted: audioPrefRef.current.muted, audioVolume: audioPrefRef.current.volume, onAudioStall: () => refreshConnectedAudioRef.current() };
       const next=new RemoteScreenViewer(result.join,canvas.current,value=>{if(n===attempt.current){if(mobile&&value.state==="closed")clearPicture();setState(value);}},mobile?{...metricsOpts,transport:mobileScreenViewerTransport,flight,inputActive:()=>activeNow.current&&document.hasFocus()&&document.visibilityState==="visible"&&!!panel.current?.contains(document.activeElement)}:{...metricsOpts,flight});viewer.current=next;
       next.visibility(visibleNow.current&&document.visibilityState==="visible");await next.open(result.network);
       if(n!==attempt.current){next.dispose();cleanupOnError=false;await retire();return;}next.visibility(visibleNow.current&&document.visibilityState==="visible");
@@ -354,12 +389,15 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     udpEnabled: status ? udpEnabled === true : undefined,
     connected: state.state !== "closed",
     udpConnected,
+    hasAudioChannel: state.rtcHasAudio,
     rtcProgress: state.rtcProgress,
     audioReason: state.audioReason,
   });
   const audioReasonText = screenAudioReasonLabel(audioAvailability.reasonCode);
-  const audioOn = audioAvailability.available && audioPref.enabled;
-  const audioIcon = !audioOn || audioPref.muted || audioPref.volume <= 0
+  const audioFailed = state.state !== "closed" && !state.audioActive && (state.audioReason === "screen_audio_capture_failed" || state.audioReason === "screen_audio_capture_ended");
+  const audioOn = audioAvailability.available && audioPref.enabled && !audioFailed;
+  const effectivelyMuted = isScreenAudioEffectivelyMuted(audioPref);
+  const audioIcon = !audioOn || effectivelyMuted
     ? <VolumeX size={15}/>
     : audioPref.volume < 0.5 ? <Volume1 size={15}/> : <Volume2 size={15}/>;
   const toggleAudio = () => {
@@ -367,18 +405,22 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       if (audioReasonText) setTools(true);
       return;
     }
-    const next = writeScreenAudioPref(hostAudioKey, { enabled: !audioPref.enabled });
+    audioSyncEpoch.current++;
+    const nextEnabled = !audioOn;
+    const next = writeScreenAudioPref(hostAudioKey, { enabled: nextEnabled });
     setAudioPref(next);
     if (!next.enabled) silenceAudio();
     void viewer.current?.setAudioEnabled(next.enabled);
   };
   const toggleAudioMute = () => {
-    const next = writeScreenAudioPref(hostAudioKey, { muted: !audioPref.muted });
+    const next = writeScreenAudioPref(hostAudioKey, toggleScreenAudioMutePatch(audioPref, lastNonZeroVolume.current));
+    if (next.volume > 0) lastNonZeroVolume.current = next.volume;
     setAudioPref(next);
     viewer.current?.setAudioOutput({ muted: next.muted, volume: next.volume });
   };
   const changeAudioVolume = (volume: number) => {
     const next = writeScreenAudioPref(hostAudioKey, { volume, muted: volume <= 0 });
+    if (next.volume > 0) lastNonZeroVolume.current = next.volume;
     setAudioPref(next);
     viewer.current?.setAudioOutput({ muted: next.muted, volume: next.volume });
   };
@@ -413,8 +455,8 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         {(mobile||audioOn)&&<div className="screen-audio-group">
           {mobile&&<button type="button" className={`screen-audio-toggle${audioOn?" screen-audio-on":""}${!audioAvailability.available?" screen-audio-unavailable":""}`} data-screen-audio="toggle" aria-pressed={audioOn} aria-disabled={!audioAvailability.available||undefined} aria-label={audioOn?t("关闭远程声音"):t("开启远程声音")} title={audioReasonText||(audioOn?t("声音 开"):t("声音 关"))} onMouseDown={e=>e.preventDefault()} onClick={toggleAudio}>{audioIcon}<span>{audioOn?t("声音 开"):t("声音 关")}</span></button>}
           {!mobile&&audioOn&&<>
-            <button type="button" className="icon-button screen-audio-mute" data-screen-audio="mute" aria-pressed={audioPref.muted} aria-label={audioPref.muted?t("取消静音"):t("静音")} title={audioPref.muted?t("取消静音"):t("静音")} onMouseDown={e=>e.preventDefault()} onClick={toggleAudioMute}>{audioPref.muted||audioPref.volume<=0?<VolumeX size={15}/>:<Volume2 size={15}/>}</button>
-            <input type="range" className="screen-audio-volume" data-screen-audio="volume" aria-label={t("远程音量")} min={0} max={100} value={audioPref.muted?0:Math.round(audioPref.volume*100)} onChange={e=>changeAudioVolume(Number(e.target.value)/100)}/>
+            <button type="button" className="icon-button screen-audio-mute" data-screen-audio="mute" aria-pressed={effectivelyMuted} aria-label={effectivelyMuted?t("取消静音"):t("静音")} title={effectivelyMuted?t("取消静音"):t("静音")} onMouseDown={e=>e.preventDefault()} onClick={toggleAudioMute}>{effectivelyMuted?<VolumeX size={15}/>:<Volume2 size={15}/>}</button>
+            <input type="range" className="screen-audio-volume" data-screen-audio="volume" aria-label={t("远程音量")} min={0} max={100} value={effectivelyMuted?0:Math.round(audioPref.volume*100)} onChange={e=>changeAudioVolume(Number(e.target.value)/100)}/>
           </>}
         </div>}
       </div>
@@ -433,7 +475,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         <button className="icon-button screen-rail-close" aria-label={t("断开并关闭屏幕")} title={t("断开并关闭屏幕")} disabled={isClosing} onClick={()=>void closeViewer()}><X size={20}/></button>
         <button className="icon-button screen-rail-more" aria-label={t("屏幕更多操作")} title={t("屏幕更多操作")} aria-expanded={tools} onMouseDown={e=>e.preventDefault()} onClick={()=>{wakeLabel();setTools(v=>!v);}}><MoreHorizontal size={20}/></button>
         <button ref={keyboardButton} className="icon-button" aria-label={t("键盘与快捷键")} aria-expanded={showText} onMouseDown={e=>e.preventDefault()} onClick={()=>{wakeLabel();toggleKeyboard();}}><Keyboard size={20}/></button>
-        <button type="button" className={`icon-button screen-rail-audio${!audioAvailability.available?" screen-audio-unavailable":""}`} data-screen-audio="toggle" aria-label={audioOn?t("关闭远程声音"):t("开启远程声音")} aria-pressed={audioOn} aria-disabled={!audioAvailability.available||undefined} title={audioReasonText||(audioOn?t("关闭远程声音"):t("开启远程声音"))} onMouseDown={e=>e.preventDefault()} onClick={()=>{wakeLabel();toggleAudio();}}>{!audioOn||audioPref.muted||audioPref.volume<=0?<VolumeX size={20}/>:<Volume2 size={20}/>}</button>
+        <button type="button" className={`icon-button screen-rail-audio${!audioAvailability.available?" screen-audio-unavailable":""}`} data-screen-audio="toggle" aria-label={audioOn?t("关闭远程声音"):t("开启远程声音")} aria-pressed={audioOn} aria-disabled={!audioAvailability.available||undefined} title={audioReasonText||(audioOn?t("关闭远程声音"):t("开启远程声音"))} onMouseDown={e=>e.preventDefault()} onClick={()=>{wakeLabel();toggleAudio();}}>{!audioOn||effectivelyMuted?<VolumeX size={20}/>:<Volume2 size={20}/>}</button>
       </div>
       <div className="screen-rail-group screen-rail-session">
         {state.state==="closed"
@@ -463,12 +505,12 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     <div className="screen-audio-popover-section">
       <label className="screen-display screen-audio-popover-toggle" onMouseDown={e=>e.preventDefault()}><span>{t("远程声音")}</span><input type="checkbox" checked={audioOn} disabled={!audioAvailability.available} onMouseDown={e=>e.preventDefault()} onChange={toggleAudio}/></label>
       {audioOn&&<div className="screen-audio-volume-row">
-        <button type="button" className="icon-button" aria-label={audioPref.muted?t("取消静音"):t("静音")} aria-pressed={audioPref.muted} onMouseDown={e=>e.preventDefault()} onClick={toggleAudioMute}>{audioPref.muted||audioPref.volume<=0?<VolumeX size={16}/>:<Volume2 size={16}/>}</button>
-        <input type="range" className="screen-audio-volume" aria-label={t("远程音量")} min={0} max={100} value={audioPref.muted?0:Math.round(audioPref.volume*100)} onChange={e=>changeAudioVolume(Number(e.target.value)/100)}/>
-        <span className="screen-audio-volume-pct">{audioPref.muted?"0%":`${Math.round(audioPref.volume*100)}%`}</span>
+        <button type="button" className="icon-button" aria-label={effectivelyMuted?t("取消静音"):t("静音")} title={effectivelyMuted?t("取消静音"):t("静音")} aria-pressed={effectivelyMuted} onMouseDown={e=>e.preventDefault()} onClick={toggleAudioMute}>{effectivelyMuted?<VolumeX size={16}/>:<Volume2 size={16}/>}</button>
+        <input type="range" className="screen-audio-volume" aria-label={t("远程音量")} min={0} max={100} value={effectivelyMuted?0:Math.round(audioPref.volume*100)} onChange={e=>changeAudioVolume(Number(e.target.value)/100)}/>
+        <span className="screen-audio-volume-pct">{effectivelyMuted?"0%":`${Math.round(audioPref.volume*100)}%`}</span>
       </div>}
       {audioReasonText&&<p className="screen-touch-help" data-screen-audio-reason={audioAvailability.reasonCode}>{audioReasonText}</p>}
-      {audioOn&&!audioReasonText&&state.state!=="closed"&&!state.audioActive&&!audioPref.muted&&<p className="screen-touch-help">{udpConnected?t("声音已开启"):t("等待 UDP 连通后开启声音")}</p>}
+      {audioOn&&!audioReasonText&&state.state!=="closed"&&!state.audioActive&&!effectivelyMuted&&<p className="screen-touch-help">{udpConnected?t("声音已开启"):t("等待 UDP 连通后开启声音")}</p>}
     </div>
     <label className="screen-display screen-metrics-toggle" onMouseDown={e=>e.preventDefault()}><span>{t("性能数据覆盖层")}</span><input type="checkbox" checked={showMetrics} onMouseDown={e=>e.preventDefault()} onChange={e=>setShowMetrics(e.target.checked)}/></label>
     {state.state !== "closed" && !udpConnected && <button onMouseDown={e=>e.preventDefault()} onClick={()=>{viewer.current?.requestKeyframe();setTools(false);}}>{t("刷新画面")}</button>}

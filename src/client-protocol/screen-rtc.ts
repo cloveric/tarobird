@@ -105,7 +105,7 @@ export const screenRtcServiceCommands = [
   z.object({ type: z.literal("rtc-offer"), sessionId: id, nonce, sdp: screenRtcSdpSchema, mode: screenRtcModeSchema, ice: screenRtcIceSchema.optional(), audioAllowed: z.literal(true).optional() }).strict(),
   z.object({ type: z.literal("rtc-close"), sessionId: id, nonce }).strict(),
   z.object({ type: z.literal("rtc-activate"), sessionId: id, nonce }).strict(),
-  z.object({ type: z.literal("audio"), sessionId: id, enabled: z.boolean(), muteLocal: z.boolean().optional() }).strict(),
+  z.object({ type: z.literal("audio"), sessionId: id, enabled: z.boolean(), muteLocal: z.boolean().optional(), seq: z.number().int().positive().safe().optional() }).strict(),
 ] as const;
 export const screenRtcServiceEvents = [
   z.object({ type: z.literal("rtc-answer"), sessionId: id, nonce, sdp: screenRtcSdpSchema }).strict(),
@@ -113,7 +113,7 @@ export const screenRtcServiceEvents = [
   z.object({ type: z.literal("rtc-frame"), sessionId: id, nonce, streamGeneration: revision, frameSequence: z.number().int().min(SCREEN_RTC_SEQUENCE_START).max(0xffffffff),
     rtpTimestamp: z.number().int().min(0).max(0xffffffff), captureMs: timestamp,
     encoder: implName.optional(), powerEfficient: z.boolean().optional() }).strict(),
-  z.object({ type: z.literal("audio-state"), sessionId: id, active: z.boolean(), reason: screenRtcAudioReasonSchema.optional() }).strict(),
+  z.object({ type: z.literal("audio-state"), sessionId: id, active: z.boolean(), reason: screenRtcAudioReasonSchema.optional(), seq: z.number().int().positive().safe().optional() }).strict(),
 ] as const;
 export const screenRtcFrameSchema = screenRtcServiceEvents[2];
 export const screenRtcViewerFrameSchema = screenRtcFrameSchema.extend({ generation: id }).strict();
