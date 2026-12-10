@@ -72,7 +72,7 @@ export function QuestionForm({ data, element, connection, messageId, values: ini
     setValues(next.values); save(next);
   };
   const [queued, setQueued] = useState(false);
-  const locked = useRef(false), failed = useRef(false), heading = useRef<HTMLElement | null>(null), prefix = useId();
+  const locked = useRef(false), failed = useRef(false), heading = useRef<HTMLElement | null>(null), otherTextarea = useRef<HTMLTextAreaElement | null>(null), prefix = useId();
   const [focusRevision, setFocusRevision] = useState(0);
   useLayoutEffect(() => {
     if (!focusRevision) return;
@@ -133,10 +133,13 @@ export function QuestionForm({ data, element, connection, messageId, values: ini
   const answered = data.questions.filter((question, i) => answerCount(question, i, values) > 0).length;
   const multiple = data.questions.length > 1;
   const title = !multiple && /^(?:问题|Question)\s*1$/i.test(q.header.trim()) ? t("请确认") : q.header;
-  const sameHeadingAndPrompt = title.trim() === q.question.trim();
+  const sameHeadingAndPrompt = !title.trim() || title.trim() === q.question.trim();
   const compactOther = q.options.length > 0 && q.input?.kind !== "multiline";
   const hasOther = other.trim().length > 0;
   const otherExpanded = hasOther || otherExpandedStep === step;
+  useLayoutEffect(() => {
+    if (compactOther && !otherExpanded && otherTextarea.current?.style.height) otherTextarea.current.style.height = "";
+  }, [compactOther, otherExpanded, step]);
   const completionRatio = data.questions.length > 0 ? answered / data.questions.length : 0;
   return <section className="native-question" aria-label={t("回答问题")} aria-busy={pending}>
     {multiple && <div className="question-header">
@@ -145,7 +148,8 @@ export function QuestionForm({ data, element, connection, messageId, values: ini
       <nav className="question-steps" aria-label={t("切换问题")}>{data.questions.map((question, i) => {
         const isAnswered = answerCount(question, i, values) > 0;
         const compactStep = isDuplicateStepHeader(question);
-        return <button type="button" key={i} className={`question-step${compactStep ? " is-compact" : ""}${isAnswered ? " is-answered" : ""}`} data-answered={isAnswered ? "true" : undefined} disabled={pending || !loaded} aria-current={step === i ? "step" : undefined} aria-label={t("第 {0} 题：{1}", i + 1, question.header)} title={question.header} onClick={() => move(i)}>
+        const stepSummary = question.header.trim() || question.question.trim();
+        return <button type="button" key={i} className={`question-step${compactStep ? " is-compact" : ""}${isAnswered ? " is-answered" : ""}`} data-answered={isAnswered ? "true" : undefined} disabled={pending || !loaded} aria-current={step === i ? "step" : undefined} aria-label={stepSummary ? t("第 {0} 题：{1}", i + 1, stepSummary) : t("第 {0} 题", i + 1)} title={stepSummary || undefined} onClick={() => move(i)}>
           {compactStep
             ? <>{isAnswered && <Check size={12} strokeWidth={2.4} className="question-step-check" aria-hidden="true"/>}<span className="question-step-label">{t("第 {0} 题", i + 1)}</span></>
             : <><span className="question-step-index" aria-hidden="true">{isAnswered ? <Check size={11} strokeWidth={2.5}/> : i + 1}</span><span className="question-step-label">{question.header}</span></>}
@@ -177,7 +181,7 @@ export function QuestionForm({ data, element, connection, messageId, values: ini
           </span>
         </label>{option.preview && <details className="question-preview"><summary>{t("查看选项预览")}</summary><pre>{option.preview}</pre></details>}</div>;
       })}
-      {q.allowFreeText && <label className={`question-custom${compactOther ? " is-compact" : ""}${otherExpanded ? " is-expanded" : ""}${hasOther ? " is-filled" : ""}`}><span className="question-custom-label">{q.options.length ? q.multiSelect ? t("补充其他选项") : t("其他答案") : t("填写你的回答")}</span><textarea name={otherName} rows={q.input?.kind === "multiline" ? 6 : compactOther || q.input?.kind === "text" ? 1 : 3} maxLength={16000} value={other} placeholder={q.input?.placeholder ?? (q.options.length ? t("选项不合适？写下你的答案") : t("填写你的回答"))} onFocus={() => { if (compactOther) setOtherExpandedStep(step); }} onChange={(event) => { change(otherName, event.target.value); if (!q.multiSelect && event.target.value.trim()) change(name, ""); setError(""); }}/></label>}
+      {q.allowFreeText && <label className={`question-custom${compactOther ? " is-compact" : ""}${otherExpanded ? " is-expanded" : ""}${hasOther ? " is-filled" : ""}`}><span className="question-custom-label">{q.options.length ? q.multiSelect ? t("补充其他选项") : t("其他答案") : t("填写你的回答")}</span><textarea key={step} ref={otherTextarea} name={otherName} rows={q.input?.kind === "multiline" ? 6 : compactOther || q.input?.kind === "text" ? 1 : 3} maxLength={16000} value={other} placeholder={q.input?.placeholder ?? (q.options.length ? t("选项不合适？写下你的答案") : t("填写你的回答"))} onFocus={() => { if (compactOther) setOtherExpandedStep(step); }} onChange={(event) => { change(otherName, event.target.value); if (!q.multiSelect && event.target.value.trim()) change(name, ""); setError(""); }}/></label>}
     </fieldset>
     {error && <p className="error-text" role="alert">{error}</p>}
     {!loaded && error && <button type="button" onClick={() => setLoadAttempt((n) => n + 1)}>{t("重新读取")}</button>}
