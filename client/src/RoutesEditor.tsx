@@ -1,5 +1,5 @@
 import { ExplanationList } from "./ExplanationList.js";
-import { connectionErrorMessage } from "./connection-verification.js";
+import { localActionErrorMessage } from "./connection-verification.js";
 import { deviceOperationError } from "./device-errors.js";
 import { isPrivateLanHost, isTailscaleIp, routeDiagnosisMessage, routeHealthStatusLabel } from "./route-diagnostics.js";
 import { isDirectRoute, isRelayRoute, orderedRoutes } from "../../src/client-protocol/routes.js";
@@ -98,9 +98,7 @@ export function RoutesEditor({ connection, dirtyChange, busyChange, localHost = 
       })().catch((e: unknown) => setError(
         e instanceof Error && e.message === "routes_changed"
           ? t("主机线路刚刚更新。请取消编辑，再重新打开核对后保存。")
-          : e instanceof Error && e.message
-            ? (/^[a-z_]+$/.test(e.message) ? connectionErrorMessage(e) : e.message)
-            : t("保存失败"),
+          : localActionErrorMessage(e, t("保存失败")),
       )).finally(() => setBusy(false)); }}>
         <p className="settings-note muted">{t("通常只在主机换了地址，或要增加备用中转时才需要修改。保存之前，当前连接不受影响。")}</p>
         <DirectRouteFields routes={direct} change={value => { setDirect(value); changed(); }} disabled={busy}/>

@@ -2088,7 +2088,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   const connectionError = state.routeDiagnosis ? routeDiagnosisText : state.error;
   // A pane or phone already shows the host connection notice. Suppress only
   // the duplicate generic retry error; retain auth, TLS, message and local errors.
-  const duplicatePaneRetry = (!!pane || phone) && !connection.isReadOnly && state.status !== "online"
+  const duplicatePaneRetry = (!!pane || phone) && !connection.isReadOnly && !connection.isAuthRejected && !connection.isClosed && state.status !== "online"
     && (state.error === t("暂时无法连接「{0}」，正在自动重试。", hostName) || !!state.routeDiagnosis && !state.routeDiagnosis.actionRequired && state.error === state.routeDiagnosis.message);
   const advancedSearchFilters = <><label>{t("开始日期")}<input type="date" aria-label={t("搜索开始日期")} value={searchFrom} onChange={(e) => setSearchFrom(e.target.value)}/></label><label>{t("结束日期")}<input type="date" aria-label={t("搜索结束日期")} value={searchTo} onChange={(e) => setSearchTo(e.target.value)}/></label><label><input type="checkbox" checked={searchFiles} onChange={(e) => setSearchFiles(e.target.checked)}/>{t("含附件")}</label></>;
   const searchScope = searchConversation ? t("搜索范围：{0} · {1}", hostName, conversations.find(c => c.id === searchConversation.id)?.title ?? searchConversation.title) : t("搜索范围：{0} · 全部对话", hostName);

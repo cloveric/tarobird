@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { connectionErrorMessage } from "../src/connection-verification.js";
+import { connectionErrorMessage, localActionErrorMessage } from "../src/connection-verification.js";
 import { setLocale } from "../src/i18n.js";
 import { repairRoutes } from "../src/RepairHostRoute.js";
 import {
@@ -80,6 +80,7 @@ function makeStubCache(identity: Identity, overrides: Partial<Record<string, unk
     selectedConversation: async () => "",
     saveConversations: vi.fn(async () => {}),
     saveProfiles: vi.fn(async () => {}),
+    saveIdentityRoutes: vi.fn(async () => {}),
     markIdentityRevoked: vi.fn(async () => {}),
     downloadCheckpoints: () => ({ sweep: async () => {} }),
     ...overrides,
@@ -127,6 +128,31 @@ describe("stale connection error mapping (issue #754)", () => {
     expect(message).not.toBe(code);
     expect(message).not.toMatch(/^[a-z_]+$/);
     expect(message).not.toMatch(/连接中断，正在自动重试/);
+  });
+
+  it("maps QuotaExceededError and unmapped local snake_case codes in localActionErrorMessage without leaking English or auto-retry copy", () => {
+    const quotaDom = new DOMException("The quota has been exceeded.", "QuotaExceededError");
+    const quotaMsg = localActionErrorMessage(quotaDom, "连接失败", "pairing");
+    expect(quotaMsg).toContain("本机存储空间不足");
+    expect(quotaMsg).not.toContain("The quota has been exceeded");
+    expect(localActionErrorMessage(quotaDom, "保存失败", "paired")).toContain("本机存储空间不足");
+
+    for (const code of ["invalid_host_name", "host_registry_lock_unavailable", "deployment_routes_mismatch"]) {
+      const pairingMsg = localActionErrorMessage(new Error(code), "连接失败", "pairing");
+      expect(pairingMsg).toBe("连接失败");
+      expect(pairingMsg).not.toContain("自动重试");
+
+      const saveMsg = localActionErrorMessage(new Error(code), "保存失败", "paired");
+      expect(saveMsg).toBe("保存失败");
+      expect(saveMsg).not.toContain("自动重试");
+    }
+
+    expect(localActionErrorMessage(new Error("host_already_registered"), "连接失败", "pairing"))
+      .toBe(connectionErrorMessage("host_already_registered"));
+    expect(localActionErrorMessage(new Error("tls_identity_mismatch"), "连接失败", "pairing"))
+      .toContain("主机身份校验未通过");
+    expect(localActionErrorMessage(new Error("请检查输入内容"), "保存失败", "paired"))
+      .toBe("请检查输入内容");
   });
 });
 
@@ -373,6 +399,288 @@ describe("HubConnection stale-state handling (issue #754)", () => {
     expect(connection.state.error).toBe(connectionErrorMessage("signature_invalid"));
     await vi.advanceTimersByTimeAsync(14_000);
     expect(sockets).toHaveLength(1);
+    connection.close();
+  });
+
+  it("uses 15s -> 30s -> 60s slow backoff when multipath sibling LAN route is unreachable and VPS rejects auth", async () => {
+    const identity = makeIdentity({
+      routes: [
+        { name: "Direct", url: "https://192.168.1.50:8788" },
+        { name: "VPS", url: "https://vps.example" },
+      ],
+    });
+    const sockets: { url: string; ws: ReturnType<typeof fakeSocket> }[] = [];
+    io.socket.mockImplementation((url: string) => {
+      const ws = fakeSocket();
+      ws.close.mockImplementation(() => {
+        if (ws.readyState === 3) return;
+        ws.readyState = 3;
+        ws.onclose?.({ code: 4001 });
+      });
+      sockets.push({ url, ws });
+      return ws;
+    });
+    io.fetch.mockImplementation(async (url: string) => {
+      if (url.includes("192.168.1.50")) throw new Error("native_host_unreachable");
+      return Response.json({ ok: true, publicKey: HUB_KEY_A });
+    });
+    const connection = new HubConnection(identity, makeStubCache(identity));
+
+    await connection.start();
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]!.url).toBe("https://vps.example");
+
+    sockets[0]!.ws.onopen!();
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[0]!.ws.onmessage!({ data: JSON.stringify({ v: 1, type: "error", code: "untrusted_device", retryable: false }) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connection.isAuthRejected).toBe(true);
+
+    // Must wait full 15s before attempt 2 (not fast-retrying because LAN is unreachable).
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1]!.url).toBe("https://vps.example");
+
+    sockets[1]!.ws.onopen!();
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[1]!.ws.onmessage!({ data: JSON.stringify({ v: 1, type: "error", code: "untrusted_device", retryable: false }) });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Must wait full 30s before attempt 3.
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(sockets).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sockets).toHaveLength(3);
+
+    sockets[2]!.ws.onopen!();
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[2]!.ws.onmessage!({ data: JSON.stringify({ v: 1, type: "error", code: "untrusted_device", retryable: false }) });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Must wait full 60s before attempt 4.
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(sockets).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sockets).toHaveLength(4);
+    connection.close();
+  });
+
+  it("stops fast-retrying an already auth-rejected VPS route even when a blackholed sibling LAN probe never settles before early release", async () => {
+    const identity = makeIdentity({
+      routes: [
+        { name: "Direct", url: "https://192.168.1.50:8788" },
+        { name: "VPS", url: "https://vps.example" },
+      ],
+    });
+    const sockets: { url: string; ws: ReturnType<typeof fakeSocket> }[] = [];
+    io.socket.mockImplementation((url: string) => {
+      const ws = fakeSocket();
+      ws.close.mockImplementation(() => {
+        if (ws.readyState === 3) return;
+        ws.readyState = 3;
+        ws.onclose?.({ code: 4001 });
+      });
+      sockets.push({ url, ws });
+      return ws;
+    });
+    io.fetch.mockImplementation((url: string, _path: string, _key: string, init?: { signal?: AbortSignal }) => {
+      if (url.includes("192.168.1.50")) {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+        });
+      }
+      return Promise.resolve(Response.json({ ok: true, publicKey: HUB_KEY_A }));
+    });
+    const connection = new HubConnection(identity, makeStubCache(identity));
+
+    const startPromise = connection.start();
+    await vi.advanceTimersByTimeAsync(200);
+    await startPromise;
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]!.url).toBe("https://vps.example");
+
+    // Attempt 1: VPS rejects auth; LAN has not settled yet so one failover pass is allowed.
+    sockets[0]!.ws.onopen!();
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[0]!.ws.onmessage!({ data: JSON.stringify({ v: 1, type: "error", code: "untrusted_device", retryable: false }) });
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1]!.url).toBe("https://vps.example");
+
+    // Attempt 2: VPS was ALREADY in authRejectedRoutes, so it must enter slow backoff instead of looping fast.
+    sockets[1]!.ws.onopen!();
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[1]!.ws.onmessage!({ data: JSON.stringify({ v: 1, type: "error", code: "untrusted_device", retryable: false }) });
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(sockets).toHaveLength(2);
+    connection.close();
+  });
+
+  it("preserves authRejected error across transient RouteDiagnosisError and ws.onerror while allowing identity-mismatch to supersede", async () => {
+    const identity = makeIdentity({
+      routes: [{ name: "Direct", url: "https://192.168.1.50:8788" }],
+    });
+    const sockets: ReturnType<typeof fakeSocket>[] = [];
+    io.socket.mockImplementation(() => {
+      const ws = fakeSocket();
+      ws.close.mockImplementation(() => {
+        if (ws.readyState === 3) return;
+        ws.readyState = 3;
+        ws.onclose?.({ code: 4001 });
+      });
+      sockets.push(ws);
+      return ws;
+    });
+    let fetchMode: "ok" | "unreachable" | "wrong-hub" = "ok";
+    io.fetch.mockImplementation(async () => {
+      if (fetchMode === "unreachable") throw new Error("native_host_unreachable");
+      if (fetchMode === "wrong-hub") return Response.json({ ok: true, publicKey: HUB_KEY_B });
+      return Response.json({ ok: true, publicKey: HUB_KEY_A });
+    });
+    const connection = new HubConnection(identity, makeStubCache(identity));
+
+    await connection.start();
+    sockets[0]!.onopen!();
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[0]!.onmessage!({ data: JSON.stringify({ v: 1, type: "error", code: "untrusted_device", retryable: false }) });
+    await vi.advanceTimersByTimeAsync(0);
+
+    const authMessage = connectionErrorMessage("untrusted_device");
+    expect(connection.isAuthRejected).toBe(true);
+    expect(connection.state.error).toBe(authMessage);
+    expect(connection.state.routeDiagnosis).toBeUndefined();
+
+    // Slow-backoff probe hits transient lan-unreachable (actionRequired: false): must preserve auth-rejected copy.
+    fetchMode = "unreachable";
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(connection.isAuthRejected).toBe(true);
+    expect(connection.state.error).toBe(authMessage);
+    expect(connection.state.error).not.toContain("正在自动重试");
+    expect(connection.state.routeDiagnosis).toBeUndefined();
+
+    // Next probe connects WS and fails with transient ws.onerror: must still preserve auth-rejected copy.
+    fetchMode = "ok";
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(sockets).toHaveLength(2);
+    sockets[1]!.onerror!(new Event("error"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connection.isAuthRejected).toBe(true);
+    expect(connection.state.error).toBe(authMessage);
+    expect(connection.state.routeDiagnosis).toBeUndefined();
+
+    // Actionable identity-mismatch supersedes error and routeDiagnosis.
+    fetchMode = "wrong-hub";
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(connection.state.routeDiagnosis?.code).toBe("identity-mismatch");
+    expect(connection.state.error).toContain("主机身份校验未通过");
+    connection.close();
+  });
+
+  it("clears stale authRejected state and restores normal retry timing when updateRoutes replaces routes", async () => {
+    const identity = makeIdentity({
+      routes: [{ name: "Direct", url: "https://rogue.example" }],
+    });
+    const sockets: { url: string; ws: ReturnType<typeof fakeSocket> }[] = [];
+    io.socket.mockImplementation((url: string) => {
+      const ws = fakeSocket();
+      ws.close.mockImplementation(() => {
+        if (ws.readyState === 3) return;
+        ws.readyState = 3;
+        ws.onclose?.({ code: 4001 });
+      });
+      sockets.push({ url, ws });
+      return ws;
+    });
+    let newRouteReachable = false;
+    io.fetch.mockImplementation(async (url: string) => {
+      if (url.includes("rogue.example")) return Response.json({ ok: true, publicKey: HUB_KEY_A });
+      if (!newRouteReachable) throw new Error("native_host_unreachable");
+      return Response.json({ ok: true, publicKey: HUB_KEY_A });
+    });
+    const connection = new HubConnection(identity, makeStubCache(identity));
+
+    await connection.start();
+    sockets[0]!.ws.onopen!();
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[0]!.ws.onmessage!({ data: JSON.stringify({ v: 1, type: "error", code: "untrusted_device", retryable: false }) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connection.isAuthRejected).toBe(true);
+    const hostEntry: ConnectedHost = {
+      host: {
+        id: "hub_fixture",
+        name: "Studio Mac",
+        publicKey: HUB_KEY_A,
+        deviceId: identity.deviceId,
+        databaseName: "tarocub-host-fixture",
+        registrationId: "reg1",
+        createdAt: 1,
+        state: "ready",
+      },
+      connection,
+    };
+    expect(savedHostIssue(hostEntry)?.kind).toBe("auth-rejected");
+
+    // Replace the rogue route while the new route is temporarily offline.
+    const fetchCallsBeforeUpdate = io.fetch.mock.calls.length;
+    await connection.updateRoutes(
+      [{ name: "Direct", url: "https://healthy.example" }],
+      { expected: connection.identity.routes, reason: "user" },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(connection.isAuthRejected).toBe(false);
+    expect(savedHostIssue(hostEntry)).toBeUndefined();
+    expect(connection.state.error).not.toBe(connectionErrorMessage("untrusted_device"));
+
+    // Normal fast backoff applies on the new route (well under 15s).
+    const fetchCallsAfterImmediate = io.fetch.mock.calls.length;
+    expect(fetchCallsAfterImmediate).toBeGreaterThan(fetchCallsBeforeUpdate);
+    newRouteReachable = true;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sockets.some((s) => s.url === "https://healthy.example")).toBe(true);
+    connection.close();
+  });
+
+  it("fails over away from a rogue route when untrusted_device and clean close (code 1000) arrive back-to-back before microtasks flush", async () => {
+    const identity = makeIdentity({
+      routes: [
+        { name: "Direct", url: "https://rogue.example" },
+        { name: "VPS", url: "https://healthy.example" },
+      ],
+    });
+    const sockets: { url: string; ws: ReturnType<typeof fakeSocket> }[] = [];
+    io.socket.mockImplementation((url: string) => {
+      const ws = fakeSocket();
+      ws.close.mockImplementation(() => {
+        if (ws.readyState === 3) return;
+        ws.readyState = 3;
+        ws.onclose?.({ code: 1000 });
+      });
+      sockets.push({ url, ws });
+      return ws;
+    });
+    io.fetch.mockImplementation(async () => Response.json({ ok: true, publicKey: HUB_KEY_A }));
+    io.sign.mockResolvedValue("device-proof");
+    const connection = new HubConnection(identity, makeStubCache(identity));
+
+    await connection.start();
+    expect(sockets).toHaveLength(1);
+    const firstUrl = sockets[0]!.url;
+    sockets[0]!.ws.onopen!();
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Deliver untrusted_device and clean code-1000 close synchronously back-to-back
+    // before the async receive chain drains (as NativeSocket can deliver them).
+    sockets[0]!.ws.onmessage!({ data: JSON.stringify({ v: 1, type: "error", code: "untrusted_device", retryable: false }) });
+    sockets[0]!.ws.readyState = 3;
+    sockets[0]!.ws.onclose!({ code: 1000 });
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1]!.url).not.toBe(firstUrl);
+    expect(sockets[1]!.url).toBe("https://healthy.example");
     connection.close();
   });
 

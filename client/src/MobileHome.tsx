@@ -442,7 +442,7 @@ function HomeConnectionNotice({ host, manage, dismiss }: { host?: MobileHost; ma
   const connection = host.connection, blocked = connection.isReadOnly || connection.isClosed || connection.isAuthRejected;
   const diagnosisMessage = routeDiagnosisMessage(connection.state.routeDiagnosis, host.name);
   const reason = blocked
-    ? connection.state.error
+    ? (connection.state.routeDiagnosis?.actionRequired ? diagnosisMessage : connection.state.error)
     : diagnosisMessage ?? (connection.state.error && connection.state.error !== t('暂时无法连接「{0}」，正在自动重试。', host.name) ? connection.state.error : undefined);
   return <section className={`mh-connection-notice${open ? ' is-open' : ''}`} role="status" aria-label={t('主机连接状态')}>
     <button type="button" className="mh-connection-summary" aria-expanded={open} aria-controls={detailId} title={open ? t('收起连接详情') : t('查看连接详情')} onClick={() => setOpen(value => !value)}>

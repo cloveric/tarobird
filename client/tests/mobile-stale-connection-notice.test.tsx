@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { HubConnection } from "../src/connection.js";
 import { connectionErrorMessage } from "../src/connection-verification.js";
+import type { RouteDiagnosis } from "../src/route-diagnostics.js";
 
 vi.mock("react", async () => {
   const actual = await vi.importActual<typeof import("react")>("react");
@@ -31,6 +32,7 @@ function makeConnection(flags: {
   isAuthRejected?: boolean;
   isClosed?: boolean;
   error?: string;
+  routeDiagnosis?: RouteDiagnosis;
 }): HubConnection {
   const isReadOnly = Boolean(flags.isRevoked || flags.isPairingRequired);
   return {
@@ -42,6 +44,7 @@ function makeConnection(flags: {
       outbox: 0,
       cacheRevision: 1,
       error: flags.error,
+      routeDiagnosis: flags.routeDiagnosis,
     },
     identity: { deviceId: "d1", name: "Phone", platform: "ios", publicKey: "pk", hubPublicKey: "hub-key", routes: [] },
     cache: { subscribeDrafts: () => () => {}, draftPreview: async () => "" },
@@ -72,6 +75,19 @@ describe("MobileHome HomeConnectionNotice stale-connection display (issue #754)"
       label: "retired installation (pairingRequired)",
       flags: { isPairingRequired: true, isClosed: true, error: connectionErrorMessage("device_pairing_required") },
       expectedReason: "此安装不能使用旧的设备授权",
+    },
+    {
+      label: "Host-forgotten device superseded by identity-mismatch",
+      flags: {
+        isAuthRejected: true,
+        error: connectionErrorMessage("tls_identity_mismatch"),
+        routeDiagnosis: {
+          code: "identity-mismatch" as const,
+          message: connectionErrorMessage("tls_identity_mismatch"),
+          actionRequired: true,
+        },
+      },
+      expectedReason: "主机身份校验未通过",
     },
     {
       label: "cache mismatch (closed)",

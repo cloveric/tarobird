@@ -15,7 +15,7 @@ import { cache, type Route, type Identity, type PendingPairing } from "./storage
 import { nativePlatform, deleteNativeIdentity } from "./native.js";
 import { t, useLocale } from "./i18n.js";
 import { hubFetch, usesPinnedTransport } from "./transport.js";
-import { connectionDiagnosticCode, connectionErrorMessage, connectionVerificationFailure, connectionVerificationMessage, nativeLifecycleErrorCode, preferredVerificationDiagnostic, validHubPublicKey } from "./connection-verification.js";
+import { connectionDiagnosticCode, connectionErrorMessage, connectionVerificationFailure, connectionVerificationMessage, localActionErrorMessage, nativeLifecycleErrorCode, preferredVerificationDiagnostic, validHubPublicKey } from "./connection-verification.js";
 import { classifyRouteKind, diagnoseRouteFailures, routeDiagnosisMessage, type RouteDiagnosis, type RouteFailureAttempt } from "./route-diagnostics.js";
 import { pairingInviteError } from "./pairing-invite-errors.js";
 import { inspectBrowserPairingHash, stripBrowserPairingHash, type ConnectPayload } from "./web-browser.js";
@@ -297,12 +297,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     } catch (e) {
       if (created && !persisted) { if (discard) await discard(created).catch(() => undefined); else if (created.keyRef) await deleteNativeIdentity(created.keyRef).catch(() => undefined); }
       if (e instanceof PairingDiagnosticError) showError(e.message, e.diagnostic);
-      else {
-        const raw = e instanceof Error ? e.message : typeof e === "string" ? e : "";
-        const message = connectionVerificationMessage(connectionVerificationFailure(e), "pairing")
-          ?? (raw ? (/^[a-z_]+$/.test(raw) ? connectionErrorMessage(e) : raw) : t("连接失败"));
-        showError(message, connectionDiagnosticCode(e));
-      }
+      else showError(localActionErrorMessage(e, t("连接失败"), "pairing"), connectionDiagnosticCode(e));
     } finally { admission.current = false; setBusy(false); }
   };
   const submitPending = async () => {
