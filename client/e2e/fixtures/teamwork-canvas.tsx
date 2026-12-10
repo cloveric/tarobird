@@ -26,11 +26,13 @@ const boundTitles = query.get("boundTitles") === "1";
 const draftFixture = query.get("draftFixture") === "1";
 const crowdedPicker = query.has("crowdedPicker");
 const watchRun = query.get("watchRun") === "1";
+const pastGoals = query.get("pastGoals") === "1";
 const stopReceipt = query.get("stopReceipt") === "1";
 const legacyStorage = query.get("legacyStorage") === "1";
 const draftSaveError = query.get("draftSaveError");
 const nodeChats = query.get("nodeChats");
 if (query.get("lang") === "en") setLocale("en");
+if (query.get("lang") === "ja") setLocale("ja");
 document.documentElement.dataset.theme = query.get("theme") ?? "light";
 document.documentElement.dataset.palette = query.get("palette") ?? "mono";
 document.documentElement.dataset.monoAccent = query.get("accent") ?? "warm-gray";
@@ -173,7 +175,7 @@ const seededWorkflows: TeamworkWorkflow[] = (watchRun || query.get("liveRun") ==
         ],
       },
     ]
-  : query.get("seeded") === "1"
+  : query.get("seeded") === "1" || pastGoals
   ? [
       {
         id: "tw_demo_flow",
@@ -730,6 +732,53 @@ function makeConnection(kind: "mac" | "win" | "srv", online: boolean): HubConnec
           return { ok: true };
         }
         const wf = workflowStore.find(w => w.id === id);
+        if (pastGoals && wf) {
+          const now = Date.now();
+          return {
+            workflow: wf,
+            runs: [
+              {
+                id: "run_past_1",
+                workflowId: wf.id,
+                goal: "整理本周所有发布说明，核对回归清单并生成中英文更新日志\n补充边界说明与回滚验证步骤",
+                triggerMode: "manual",
+                questionPolicy: "auto_resolve",
+                status: "completed",
+                startedAt: now - 300_000,
+                finishedAt: now - 120_000,
+                nodeStates: {},
+                edgeStates: {},
+                resolvedQuestions: [],
+              },
+              {
+                id: "run_past_2",
+                workflowId: wf.id,
+                goal: "梳理跨主机权限边界测试用例",
+                triggerMode: "manual",
+                questionPolicy: "auto_resolve",
+                status: "failed",
+                startedAt: now - 86_400_000,
+                finishedAt: now - 86_300_000,
+                nodeStates: {},
+                edgeStates: {},
+                resolvedQuestions: [],
+              },
+              {
+                id: "run_past_watch",
+                workflowId: wf.id,
+                goal: "",
+                triggerMode: "watch",
+                questionPolicy: "auto_resolve",
+                status: "stopped",
+                startedAt: now - 172_800_000,
+                finishedAt: now - 172_000_000,
+                nodeStates: {},
+                edgeStates: {},
+                resolvedQuestions: [],
+              },
+            ],
+          };
+        }
         return { workflow: wf, runs: wf?.latestRun ? [wf.latestRun] : [] };
       }
       if (route === "/api/bot-messages/cross-host-grants") {
@@ -979,7 +1028,7 @@ function AppFixture() {
           blankDraft ? selection.id :
           watchRun || query.get("liveRun") === "1"
             ? "tw_live_flow"
-            : query.get("seeded") === "1"
+            : query.get("seeded") === "1" || pastGoals
               ? "tw_demo_flow"
               : layoutScenario
                 ? "tw_layout"
