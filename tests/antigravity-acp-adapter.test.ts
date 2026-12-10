@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { failedTurnUsage } from "../src/codex/adapter.js";
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, truncate, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -94,6 +94,7 @@ class FakeAgyServer {
   readonly pendingPrompts = new Map<number | string, JsonRpcMessage>();
   answerClose = true;
   answerInitialize = true;
+  promptCapabilities: { image?: boolean; audio?: boolean; embeddedContext?: boolean } = { image: true, audio: false, embeddedContext: true };
   supportsFork = false;
   historyWorkspace = "/tmp/agy-workspace";
   answerFork = true;
@@ -191,7 +192,7 @@ class FakeAgyServer {
         agentInfo: { name: "Fake Antigravity ACP Server", version: "test" },
         agentCapabilities: {
           loadSession: true,
-          promptCapabilities: { image: true, audio: false, embeddedContext: true },
+          promptCapabilities: this.promptCapabilities,
           sessionCapabilities: { resume: {}, close: {}, load: {}, list: {}, additionalDirectories: {}, ...(this.supportsFork ? { fork: {} } : {}) },
         },
         authMethods: [],
@@ -847,6 +848,172 @@ describe("AntigravityAcpAdapter core", () => {
     harness.children[0]!.server.text("seen");
     harness.children[0]!.server.respondPrompt();
     await settleWithin(reply);
+  });
+
+  it("inlines audio, PDF, and video attachments when agy advertises audio and embeddedContext capabilities", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "agy-acp-media-"));
+    tempRoots.push(root);
+    const audio = path.join(root, "clip.mp3");
+    const pdf = path.join(root, "doc.pdf");
+    const video = path.join(root, "movie.mp4");
+    const mov = path.join(root, "clip.mov");
+    const zip = path.join(root, "archive.zip");
+    const audioBytes = Buffer.from([0x49, 0x44, 0x33, 0x03, 0x00, 1, 2, 3]);
+    const pdfBytes = Buffer.from("%PDF-1.4\n%test\n");
+    const mp4Bytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
+    const movBytes = Buffer.from([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x71, 0x74]);
+    await writeFile(audio, audioBytes);
+    await writeFile(pdf, pdfBytes);
+    await writeFile(video, mp4Bytes);
+    await writeFile(mov, movBytes);
+    await writeFile(zip, Buffer.from([0x50, 0x4b, 0x03, 0x04, 0, 1]));
+
+    const harness = createHarness((server) => {
+      server.promptCapabilities = { image: true, audio: true, embeddedContext: true };
+    });
+    const adapter = track(await adapterFor(harness));
+    const reply = adapter.sendUserMessage("tarobot-1", { text: "inspect", files: [audio, pdf, video, mov, zip] });
+    await waitFor(() => harness.children[0]?.server.prompts.length === 1);
+    const blocks = promptBlocks(harness.children[0]!.server);
+    expect(blocks).toContainEqual({ type: "audio", mimeType: "audio/mpeg", data: audioBytes.toString("base64") });
+    expect(blocks).toContainEqual({
+      type: "resource",
+      resource: { uri: expect.stringContaining("doc.pdf"), mimeType: "application/pdf", blob: pdfBytes.toString("base64") },
+    });
+    expect(blocks).toContainEqual({
+      type: "resource",
+      resource: { uri: expect.stringContaining("movie.mp4"), mimeType: "video/mp4", blob: mp4Bytes.toString("base64") },
+    });
+    expect(blocks).toContainEqual({
+      type: "resource",
+      resource: { uri: expect.stringContaining("clip.mov"), mimeType: "video/quicktime", blob: movBytes.toString("base64") },
+    });
+    expect(JSON.stringify(blocks)).toContain(`Attachment: ${audio}`);
+    expect(JSON.stringify(blocks)).toContain(`Attachment: ${pdf}`);
+    expect(JSON.stringify(blocks)).toContain(`Attachment: ${video}`);
+    expect(JSON.stringify(blocks)).toContain(`Attachment: ${zip}`);
+    expect(JSON.stringify(blocks)).not.toContain("application/zip");
+    harness.children[0]!.server.text("inspected");
+    harness.children[0]!.server.respondPrompt();
+    await expect(settleWithin(reply)).resolves.toMatchObject({ text: "inspected" });
+  });
+
+  it("keeps audio path-only when initialize reports audio: false and keeps PDF/video path-only when embeddedContext: false", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "agy-acp-caps-"));
+    tempRoots.push(root);
+    const audio = path.join(root, "voice.wav");
+    const pdf = path.join(root, "plain.pdf");
+    const video = path.join(root, "demo.mp4");
+    await writeFile(audio, Buffer.from("RIFFfakewav"));
+    await writeFile(pdf, Buffer.from("%PDF-1.4\nno-null-bytes\n"));
+    await writeFile(video, Buffer.from("fake-mp4-no-null"));
+
+    const harness = createHarness((server) => {
+      server.promptCapabilities = { image: true, audio: false, embeddedContext: false };
+    });
+    const adapter = track(await adapterFor(harness));
+    const reply = adapter.sendUserMessage("tarobot-1", { text: "check", files: [audio, pdf, video] });
+    await waitFor(() => harness.children[0]?.server.prompts.length === 1);
+    const blocks = promptBlocks(harness.children[0]!.server);
+    expect(blocks.some((block) => block.type === "audio")).toBe(false);
+    expect(blocks.some((block) => block.type === "resource")).toBe(false);
+    expect(JSON.stringify(blocks)).toContain(`Attachment: ${audio}`);
+    expect(JSON.stringify(blocks)).toContain(`Attachment: ${pdf}`);
+    expect(JSON.stringify(blocks)).toContain(`Attachment: ${video}`);
+    harness.children[0]!.server.text("ok");
+    harness.children[0]!.server.respondPrompt();
+    await settleWithin(reply);
+  });
+
+  it("falls back to path-only when audio or PDF/video exceeds the 10 MiB per-file limit", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "agy-acp-oversize-"));
+    tempRoots.push(root);
+    const bigAudio = path.join(root, "huge.mp3");
+    const bigPdf = path.join(root, "huge.pdf");
+    const smallWav = path.join(root, "tiny.wav");
+    await writeFile(bigAudio, Buffer.alloc(1));
+    await truncate(bigAudio, 10 * 1024 * 1024 + 1);
+    await writeFile(bigPdf, Buffer.alloc(1));
+    await truncate(bigPdf, 10 * 1024 * 1024 + 1);
+    await writeFile(smallWav, Buffer.from([0x52, 0x49, 0x46, 0x46]));
+
+    const harness = createHarness((server) => {
+      server.promptCapabilities = { image: true, audio: true, embeddedContext: true };
+    });
+    const adapter = track(await adapterFor(harness));
+    const reply = adapter.sendUserMessage("tarobot-1", { text: "listen", files: [bigAudio, bigPdf, smallWav] });
+    await waitFor(() => harness.children[0]?.server.prompts.length === 1);
+    const blocks = promptBlocks(harness.children[0]!.server);
+    const audioBlocks = blocks.filter((block) => block.type === "audio");
+    expect(audioBlocks).toHaveLength(1);
+    expect(audioBlocks[0]).toEqual({ type: "audio", mimeType: "audio/wav", data: Buffer.from([0x52, 0x49, 0x46, 0x46]).toString("base64") });
+    expect(blocks.some((block) => block.type === "resource")).toBe(false);
+    expect(JSON.stringify(blocks)).toContain(`Attachment: ${bigAudio}`);
+    expect(JSON.stringify(blocks)).toContain(`Attachment: ${bigPdf}`);
+    harness.children[0]!.server.text("done");
+    harness.children[0]!.server.respondPrompt();
+    await settleWithin(reply);
+  });
+
+  it("retries once with path-only fallback and adds a short note when agy rejects an inline media block", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "agy-acp-reject-media-"));
+    tempRoots.push(root);
+    const clip = path.join(root, "bad.mp3");
+    const notes = path.join(root, "notes.txt");
+    await writeFile(clip, Buffer.from([0x49, 0x44, 0x33, 1, 2, 3]));
+    await writeFile(notes, "keep-text-inline");
+
+    const harness = createHarness((server) => {
+      server.promptCapabilities = { image: true, audio: true, embeddedContext: true };
+    });
+    const adapter = track(await adapterFor(harness));
+    const events: EngineStreamEvent[] = [];
+    const reply = adapter.sendUserMessage("tarobot-1", {
+      text: "check attachment",
+      files: [clip, notes],
+      locale: "zh",
+      onEngineEvent: (event) => { events.push(event); },
+    });
+
+    await waitFor(() => harness.children[0]?.server.prompts.length === 1);
+    const firstBlocks = promptBlocks(harness.children[0]!.server, 0);
+    expect(firstBlocks.some((block) => block.type === "audio")).toBe(true);
+    harness.children[0]!.server.failPrompt({ code: -32602, message: "Unsupported audio content block" });
+
+    await waitFor(() => harness.children[0]?.server.prompts.length === 2);
+    const retryBlocks = promptBlocks(harness.children[0]!.server, 1);
+    expect(retryBlocks.some((block) => block.type === "audio")).toBe(false);
+    expect(retryBlocks).toContainEqual({
+      type: "resource",
+      resource: { uri: expect.stringContaining("notes.txt"), mimeType: "text/plain", text: "keep-text-inline" },
+    });
+    expect(JSON.stringify(retryBlocks)).toContain(`Attachment: ${clip}`);
+
+    harness.children[0]!.server.text("已按路径检查。");
+    harness.children[0]!.server.respondPrompt();
+    const settled = await settleWithin(reply);
+    expect(settled.text).toBe("已按路径检查。\n\n部分附件未能直接内联读取，已改为仅以文件路径提供。");
+    expect(events.find((event) => event.type === "result")).toMatchObject({
+      type: "result",
+      text: settled.text,
+    });
+  });
+
+  it("does not retry with path-only fallback on non-media RPC errors", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "agy-acp-nonmedia-err-"));
+    tempRoots.push(root);
+    const clip = path.join(root, "ok.mp3");
+    await writeFile(clip, Buffer.from([0x49, 0x44, 0x33, 1, 2, 3]));
+
+    const harness = createHarness((server) => {
+      server.promptCapabilities = { image: true, audio: true, embeddedContext: true };
+    });
+    const adapter = track(await adapterFor(harness));
+    const reply = adapter.sendUserMessage("tarobot-1", { text: "check", files: [clip], locale: "en" });
+    await waitFor(() => harness.children[0]?.server.prompts.length === 1);
+    harness.children[0]!.server.failPrompt({ code: -32000, message: "Rate limit exceeded" });
+    await expect(settleWithin(reply)).rejects.toThrow("Rate limit exceeded");
+    expect(harness.children[0]!.server.prompts).toHaveLength(1);
   });
 
   it("sends a native slash command as the first block, outside the user message wrapper", async () => {

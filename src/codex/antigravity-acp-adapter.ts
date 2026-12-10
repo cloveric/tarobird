@@ -219,6 +219,10 @@ type Turn = {
   text: string;
   usage: AdapterUsage | undefined;
   toolSeen: boolean;
+  /** Optional notice appended to the settled reply text (e.g. inline-media fallback). */
+  replySuffix?: string;
+  /** True when the prompt included inline media blocks that may fall back to path-only on rejection. */
+  allowInlineMediaFallback?: boolean;
   /** Last emitted TodoWrite payload JSON to deduplicate identical task.md updates. */
   lastPlanJson?: string;
   /** Tool calls that emitted permission_request in this turn, so their matching tool_result is never orphaned. */
@@ -347,6 +351,8 @@ const MAX_ACP_LINE_BYTES = 64 * 1024 * 1024;
 const MAX_STDERR_TAIL_CHARS = 8_000;
 const MAX_INSTRUCTIONS_CHARS = 16_000;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_MEDIA_BYTES = MAX_IMAGE_BYTES;
+const MAX_TOTAL_INLINE_MEDIA_BYTES = 36 * 1024 * 1024;
 const MAX_TEXT_ATTACHMENT_BYTES = 1024 * 1024;
 const DEFAULT_INITIALIZE_TIMEOUT_MS = 60_000;
 const DEFAULT_CLOSE_TIMEOUT_MS = 3_000;
@@ -392,6 +398,37 @@ const ANTIGRAVITY_EFFORTS: ReadonlySet<string> = new Set(ANTIGRAVITY_EFFORT_LEVE
 const IMAGE_MIME: Record<string, string> = {
   ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
 };
+const AUDIO_MIME: Record<string, string> = {
+  ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav", ".ogg": "audio/ogg", ".aac": "audio/aac", ".flac": "audio/flac",
+};
+const EMBEDDED_MEDIA_MIME: Record<string, string> = {
+  ".pdf": "application/pdf", ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+};
+
+type PromptMediaCapabilities = {
+  image?: boolean;
+  audio?: boolean;
+  embeddedContext?: boolean;
+};
+
+class InlineMediaRejectedError extends Error {
+  readonly causeError: Error;
+  constructor(causeError: Error) {
+    super(causeError.message);
+    this.name = "InlineMediaRejectedError";
+    this.causeError = causeError;
+  }
+}
+
+function isInlineMediaRejectionRpcError(rawError: unknown): boolean {
+  const rec = asRecord(rawError);
+  if (rec?.code === -32602) return true;
+  const message = rpcErrorMessage(rawError);
+  if (/\b(auth|unauthorized|unauthenticated|forbidden|quota|rate.?limit|billing|timeout|timed out|cancelled|canceled)\b/i.test(message)) {
+    return false;
+  }
+  return /\b(invalid.?param|unsupported|mime|media|audio|video|pdf|blob|content.?block|attachment|payload|too.?large|size.?limit|exceeds?)\b/i.test(message);
+}
 
 function permissionFlags(mode: ApprovalMode): string[] {
   if (mode === "bypass") return ["--dangerously-skip-permissions"];
@@ -859,19 +896,53 @@ function renderSwarmUnavailableMessage(reason: "version" | "not_advertised", loc
 function isPlanSlashCommand(text: string): boolean {
   return /^\/plan(?:\s|$)/i.test(text.trimStart());
 }
-async function attachmentBlocks(files: string[]): Promise<ContentBlock[]> {
+async function attachmentBlocks(
+  files: string[],
+  capabilities?: PromptMediaCapabilities,
+  options?: { inlineMedia?: boolean },
+): Promise<{ blocks: ContentBlock[]; hasInlineMedia: boolean }> {
   const blocks: ContentBlock[] = [];
+  const allowInlineMedia = options?.inlineMedia !== false;
+  const canInlineImage = allowInlineMedia && capabilities?.image !== false;
+  const canInlineAudio = allowInlineMedia && capabilities?.audio === true;
+  const canInlineEmbeddedMedia = allowInlineMedia && capabilities?.embeddedContext === true;
+  let inlineMediaBytes = 0;
+  let hasInlineMedia = false;
+
   for (const file of files) {
     const uri = pathToFileURL(file).href;
-    const mime = IMAGE_MIME[path.extname(file).toLowerCase()];
+    const ext = path.extname(file).toLowerCase();
+    const imageMime = IMAGE_MIME[ext];
+    const audioMime = AUDIO_MIME[ext];
+    const embeddedMediaMime = EMBEDDED_MEDIA_MIME[ext];
     try {
       const info = await stat(file);
       if (!info.isFile()) continue;
-      if (mime && info.size <= MAX_IMAGE_BYTES) {
-        blocks.push({ type: "image", mimeType: mime, data: (await readFile(file)).toString("base64"), uri });
+      if (imageMime) {
+        if (canInlineImage && info.size <= MAX_IMAGE_BYTES && inlineMediaBytes + info.size <= MAX_TOTAL_INLINE_MEDIA_BYTES) {
+          blocks.push({ type: "image", mimeType: imageMime, data: (await readFile(file)).toString("base64"), uri });
+          inlineMediaBytes += info.size;
+          hasInlineMedia = true;
+        }
         continue;
       }
-      if (!mime && info.size <= MAX_TEXT_ATTACHMENT_BYTES) {
+      if (audioMime) {
+        if (canInlineAudio && info.size <= MAX_MEDIA_BYTES && inlineMediaBytes + info.size <= MAX_TOTAL_INLINE_MEDIA_BYTES) {
+          blocks.push({ type: "audio", mimeType: audioMime, data: (await readFile(file)).toString("base64") });
+          inlineMediaBytes += info.size;
+          hasInlineMedia = true;
+        }
+        continue;
+      }
+      if (embeddedMediaMime) {
+        if (canInlineEmbeddedMedia && info.size <= MAX_MEDIA_BYTES && inlineMediaBytes + info.size <= MAX_TOTAL_INLINE_MEDIA_BYTES) {
+          blocks.push({ type: "resource", resource: { uri, mimeType: embeddedMediaMime, blob: (await readFile(file)).toString("base64") } });
+          inlineMediaBytes += info.size;
+          hasInlineMedia = true;
+        }
+        continue;
+      }
+      if (info.size <= MAX_TEXT_ATTACHMENT_BYTES) {
         const bytes = await readFile(file);
         if (!bytes.includes(0)) {
           try {
@@ -886,7 +957,7 @@ async function attachmentBlocks(files: string[]): Promise<ContentBlock[]> {
       // An unreadable attachment is still named by path below.
     }
   }
-  return blocks;
+  return { blocks, hasInlineMedia };
 }
 
 function formatExit(stderr: string, code: number | null, signal?: NodeJS.Signals | null): string {
@@ -1429,7 +1500,12 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     };
   }
 
-  private async buildPrompt(input: CodexUserMessageInput, unwrapWorkerMention = false): Promise<ContentBlock[]> {
+  private async buildPrompt(
+    input: CodexUserMessageInput,
+    unwrapWorkerMention = false,
+    capabilities?: PromptMediaCapabilities,
+    options?: { inlineMedia?: boolean },
+  ): Promise<{ blocks: ContentBlock[]; hasInlineMedia: boolean }> {
     // The Host passes the stable channel contract in input.instructions.
     const instructions = combineInstructions(null, input.instructions ?? null);
     const bounded = instructions && instructions.length > MAX_INSTRUCTIONS_CHARS
@@ -1444,11 +1520,14 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     const turnInstructions = renderPrivateTurnInstructions(input.turnInstructions);
     if (turnInstructions) blocks.push({ type: "text", text: turnInstructions });
     if (!unwrapped) blocks.push({ type: "text", text: ["<user_message>", input.text, "</user_message>"].join("\n") });
+    let hasInlineMedia = false;
     if (input.files.length) {
       blocks.push({ type: "text", text: input.files.map((file) => `Attachment: ${file}`).join("\n") });
-      blocks.push(...await attachmentBlocks(input.files));
+      const attached = await attachmentBlocks(input.files, capabilities, options);
+      blocks.push(...attached.blocks);
+      hasInlineMedia = attached.hasInlineMedia;
     }
-    return blocks;
+    return { blocks, hasInlineMedia };
   }
 
   /** session/close, then the `agy acp` process tree of this session only; the next turn loads the session again. */
@@ -1528,6 +1607,8 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     if (worker.turn || worker.reserved) throw new Error("Antigravity session already has an in-flight turn");
     worker.reserved = true;
     let prompt: ContentBlock[];
+    let hasInlineMedia = false;
+    let unwrapMention = false;
     const entersPlanMode = isPlanSlashCommand(input.text);
     try {
       if (swarmCmd) {
@@ -1539,8 +1620,10 @@ export class AntigravityAcpAdapter implements CodexAdapter {
           return { text: renderSwarmUnavailableMessage("not_advertised", input.locale), sessionId: worker.sessionId! };
         }
       }
-      const unwrapMention = await this.shouldUnwrapSwarmMention(worker, input.text);
-      prompt = await this.buildPrompt(input, unwrapMention);
+      unwrapMention = await this.shouldUnwrapSwarmMention(worker, input.text);
+      const built = await this.buildPrompt(input, unwrapMention, worker.initialized?.agentCapabilities?.promptCapabilities);
+      prompt = built.blocks;
+      hasInlineMedia = built.hasInlineMedia;
       try {
         await this.applySessionConfig(worker, config, entersPlanMode);
       } catch (error) {
@@ -1556,7 +1639,22 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     if (worker.removed) throw worker.failure ?? new Error("Antigravity ACP worker is no longer available");
     // Legacy Normal has already granted its one approval. Unexpected native
     // permission requests are declined instead of prompting a second time.
-    return await this.runTurn(worker, prompt, input, wholeTurnApproval);
+    try {
+      return await this.runTurn(worker, prompt, input, wholeTurnApproval, { allowInlineMediaFallback: hasInlineMedia });
+    } catch (error) {
+      if (
+        error instanceof InlineMediaRejectedError
+        && !input.abortSignal?.aborted
+        && !worker.removed
+        && !worker.closing
+        && !worker.exited
+      ) {
+        const fallback = await this.buildPrompt(input, unwrapMention, worker.initialized?.agentCapabilities?.promptCapabilities, { inlineMedia: false });
+        const note = hostT(input.locale ?? "en", "部分附件未能直接内联读取，已改为仅以文件路径提供。");
+        return await this.runTurn(worker, fallback.blocks, input, wholeTurnApproval, { replySuffix: note });
+      }
+      throw error instanceof InlineMediaRejectedError ? error.causeError : error;
+    }
   }
 
   /** The worker for a message. A stop while agy acp is still starting ends that process and the message. */
@@ -1764,11 +1862,19 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     else worker.configOptions = worker.configOptions.map((option) => option.id === configId ? { ...option, currentValue: value } : option);
   }
 
-  private runTurn(worker: Worker, prompt: ContentBlock[], input: CodexUserMessageInput, wholeTurnApproval = false): Promise<CodexAdapterResponse> {
+  private runTurn(
+    worker: Worker,
+    prompt: ContentBlock[],
+    input: CodexUserMessageInput,
+    wholeTurnApproval = false,
+    options?: { allowInlineMediaFallback?: boolean; replySuffix?: string },
+  ): Promise<CodexAdapterResponse> {
     return new Promise<CodexAdapterResponse>((resolve, reject) => {
       const turn: Turn = {
         worker, wholeTurnApproval, prompts: [], text: "", usage: undefined, toolSeen: false, permissionTools: new Map(), compact: input.text.trim() === "/compact",
         hasAsyncSubagent: false, awaitingReactiveWake: false, sawStepSinceUsage: false, locale: input.locale,
+        replySuffix: options?.replySuffix,
+        allowInlineMediaFallback: options?.allowInlineMediaFallback,
         onProgress: input.onProgress, onEngineEvent: input.onEngineEvent, onApprovalRequest: wholeTurnApproval ? undefined : input.onApprovalRequest,
         approvals: new AbortController(), eventChain: Promise.resolve(), stopRequested: false,
         timeoutsDisabled: input.disableRuntimeTimeout === true, done: false, resolve, reject,
@@ -1862,7 +1968,15 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     let error: Error | undefined;
     if (outcome.error !== undefined) {
       error = turn.stopRequested ? new Error(STOPPED_BY_USER) : this.withStderr(worker, new Error(rpcErrorMessage(outcome.error)));
-      if (!turn.stopRequested && (turn.toolSeen || turn.text.trim())) error = new EngineIncompleteResponseError(error.message, "interrupted");
+      if (!turn.stopRequested && (turn.toolSeen || turn.text.trim())) {
+        error = new EngineIncompleteResponseError(error.message, "interrupted");
+      } else if (
+        !turn.stopRequested
+        && turn.allowInlineMediaFallback
+        && isInlineMediaRejectionRpcError(outcome.error)
+      ) {
+        error = new InlineMediaRejectedError(error);
+      }
     } else if (stopReason === "cancelled") {
       error = turn.stopRequested ? new Error(STOPPED_BY_USER) : new EngineIncompleteResponseError("Antigravity turn was cancelled: the answer is incomplete", "interrupted");
     } else if (stopReason === "refusal") {
@@ -1907,7 +2021,8 @@ export class AntigravityAcpAdapter implements CodexAdapter {
       turn.reject(error);
       return;
     }
-    const text = reply ?? turn.text.trim();
+    const baseText = reply ?? turn.text.trim();
+    const text = !error && turn.replySuffix ? (baseText ? `${baseText}\n\n${turn.replySuffix}` : turn.replySuffix) : baseText;
     if (!error) this.emit(turn, { type: "result", text, sessionId: worker.sessionId! });
     void turn.eventChain.then(() => {
       if (error) turn.reject(error);
