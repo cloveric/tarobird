@@ -8,7 +8,8 @@ import gemini from "./assets/model-brands/gemini.svg";
 import deepseek from "./assets/model-brands/deepseek.svg";
 import kimi from "./assets/model-brands/kimi.svg";
 import omp from "./assets/model-brands/omp.svg";
-const icons = { openai, claude, gemini, deepseek, kimi, omp };
+import opencode from "./assets/model-brands/opencode.svg";
+const icons = { openai, claude, gemini, deepseek, kimi, omp, opencode };
 
 /** Current Bot configuration, not attribution of a past message to a model. */
 export function BotName({ id, name, bot, compact = false }: { id: string; name: string; bot?: ModelIdentity; compact?: boolean }) {

@@ -33,6 +33,7 @@ const ENGINES: ReadonlyArray<{ id: CreateBotInput["engine"]; label: string }> = 
   { id: "antigravity", label: "Antigravity" },
   { id: "kimi", label: "Kimi Code" },
   { id: "pi", label: "Pi" },
+  { id: "opencode", label: "OpenCode" },
   { id: "deepseek", label: "DeepSeek" },
 ];
 
@@ -137,7 +138,7 @@ export function AutoHostDialog({
       const currentHosts = hostsRef.current;
       const currentPrefs = prefsRef.current;
       const templateWorkspace = currentPrefs.botTemplate.workspace.trim();
-      const catalogPath = `/api/bots/catalog?includePi=1${templateWorkspace ? `&workspace=${encodeURIComponent(templateWorkspace)}` : ""}`;
+      const catalogPath = `/api/bots/catalog?includePi=1&includeOmp=1&includeOpenCode=1${templateWorkspace ? `&workspace=${encodeURIComponent(templateWorkspace)}` : ""}`;
 
       const probes: HostProbe[] = await Promise.all(currentHosts.map(async (entry) => {
         const conn = entry.connection;
@@ -290,7 +291,7 @@ export function AutoHostDialog({
   const chosenRanked = selection?.ranked.find((item) => item.candidate.hostId === pinnedHostId) ?? selection?.ranked[0];
   const chosenCandidate = chosenRanked?.candidate ?? selection?.selected ?? null;
   const chosenReason = chosenRanked?.selectionReason ?? selection?.selectionReason;
-  const maxModelLength = engine === "pi" || engine === "deepseek" ? 512 : 128;
+  const maxModelLength = engine === "pi" || engine === "omp" || engine === "opencode" || engine === "deepseek" ? 512 : 128;
 
   const submitAuto = async () => {
     if (busy || evaluating || !chosenCandidate) return;

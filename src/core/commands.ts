@@ -1,6 +1,7 @@
 import { isGoalClearAction } from "./shared/goal-clear-command.js";
 import { getEngineEffortValidationError } from "../state/instance-config.js";
 import { decodePiModel, PI_THINKING_LEVELS } from "../codex/pi-models.js";
+import { isValidOpenCodeModelId, OPENCODE_EFFORT_LEVELS } from "../runtime/opencode-model-discovery.js";
 import { modelSettings } from "../runtime/model-settings.js";
 import { effortValueSchema } from "../client-protocol/effort.js";
 import { normalizeCodexServiceTier } from "../client-protocol/speed.js";
@@ -96,7 +97,7 @@ const goalPursuitCompletions = new WeakMap<CoreServiceRuntime, Map<string, Promi
 const goalCommandLocks = new WeakMap<CoreServiceRuntime, Map<string, Promise<unknown>>>();
 
 const VALID_LARK_EFFORT_LEVELS: EffortLevel[] = ["low", "medium", "high", "xhigh", "max", "ultra"];
-const LARK_ENGINE_CHOICES: InstanceEngine[] = ["claude", "codex", "kimi", "deepseek", "antigravity", "pi", "omp"];
+const LARK_ENGINE_CHOICES: InstanceEngine[] = ["claude", "codex", "kimi", "deepseek", "antigravity", "pi", "omp", "opencode"];
 
 type RequestCoreApproval = (input: {
   channel: CoreChannelLike;
@@ -614,6 +615,18 @@ async function handleCoreSessionCommand(
           };
         })
       : undefined,
+    scanRecentOpenCodeSessions: input.bridge.listExternalSessions
+      ? async () => (await input.bridge.listExternalSessions!({ ...(effectiveWorkspace ? { cwd: effectiveWorkspace } : {}), limit: 20 })).map((session) => {
+          const modifiedAt = new Date(session.updatedAt ?? 0);
+          return {
+            sessionId: session.sessionId,
+            dirName: session.sessionId,
+            workspacePath: session.cwd,
+            modifiedAt: Number.isNaN(modifiedAt.getTime()) ? new Date(0) : modifiedAt,
+            displayName: session.title || session.sessionId,
+          };
+        })
+      : undefined,
     sendResumeScanResult: async ({ kind, visibleSessions }) => {
       await sendCoreCardWithFallback({
         channel: input.channel,
@@ -635,7 +648,7 @@ async function handleCoreSessionCommand(
 }
 
 function renderCoreResumeFallback(
-  kind: "claude" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp",
+  kind: "claude" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp" | "opencode",
   sessions: ScannedSession[],
   locale: Locale,
 ): string {
@@ -1539,6 +1552,7 @@ async function renderCoreStatusMessage(
     ...(cfg.engine === "deepseek" && currentSession ? [hostT(locale, "当前 DeepSeek Harness session：{0}", currentSession.codexSessionId)] : []),
     ...(cfg.engine === "pi" && currentSession ? [hostT(locale, "当前 Pi session：{0}", currentSession.codexSessionId)] : []),
     ...(cfg.engine === "omp" && currentSession ? [hostT(locale, "当前 omp session：{0}", currentSession.codexSessionId)] : []),
+    ...(cfg.engine === "opencode" && currentSession ? [hostT(locale, "当前 OpenCode session：{0}", currentSession.codexSessionId)] : []),
     ...workflowLines,
     hostT(locale, activeRun ? "当前运行：是" : "当前运行：否"),
     hostT(locale, "待处理审批：{0}", runtime.pendingApprovals.size),
@@ -1556,6 +1570,9 @@ function renderCoreEngineUsageNote(engine: InstanceConfig["engine"], locale: Loc
   }
   if (engine === "omp") {
     return hostT(locale, "omp 会记录提供商返回的用量和费用，费用可能为估算值；主机预算检查不等于原生单轮费用上限。");
+  }
+  if (engine === "opencode") {
+    return hostT(locale, "OpenCode 会记录提供商返回的用量和费用，不同供应商的上报口径可能不同；主机预算检查不等于原生单轮费用上限。");
   }
   if (engine === "kimi") {
     const budgetSuffix = budgetConfigured ? hostT(locale, "，已配置的预算上限也无法追踪它们") : "";
@@ -1687,6 +1704,13 @@ function renderCoreModelSelectionMessage(cfg: InstanceConfig, locale: Locale): s
       current,
     );
   }
+  if (cfg.engine === "opencode") {
+    return hostT(
+      locale,
+      "当前模型: {0}\n用 /model <provider/model> 选择 OpenCode 提供的模型。\n/model off\nOpenCode 会通过 ACP 会话模型 API 校验该选择。",
+      current,
+    );
+  }
   return hostT(
     locale,
     "当前模型: {0}\n用 /model <id> 设置 agy models 列出的模型；下一轮启动时由 agy 校验。\n/model off",
@@ -1756,6 +1780,9 @@ async function handleCoreModelCommand(
       ? "omp models require a provider prefix, such as /model provider/model (or /model off)."
       : "omp 模型必须包含提供商前缀，例如 /model provider/model（或 /model off）。";
   }
+  if (cfg.engine === "opencode" && !isValidOpenCodeModelId(normalizedModel)) {
+    return hostT(locale, "OpenCode 模型必须包含提供商前缀，例如 /model provider/model（或 /model off）。");
+  }
   await updateInstanceConfig(stateDir, (config) => {
     config.model = normalizedModel;
   });
@@ -1787,7 +1814,7 @@ async function handleCoreEffortCommand(
     if (!result.ok) return deepSeekSettingsError(result.error, locale);
     return effort ? hostT(locale, "Effort 已设为 {0}。", effort) : hostT(locale, "Effort 已恢复默认。");
   }
-  if (level === "default" || level === "off" && cfg.engine !== "pi" && cfg.engine !== "omp") {
+  if (level === "default" || level === "off" && cfg.engine !== "pi" && cfg.engine !== "omp" && cfg.engine !== "opencode") {
     await updateInstanceConfig(stateDir, (config) => {
       delete config.effort;
     });
@@ -1821,6 +1848,16 @@ async function handleCoreEffortCommand(
       }
     }
     return hostT(locale, "已将 Bot 默认思考强度设为 {0}。此设置作用于此 Bot 的所有对话，并从各对话的下一轮起应用。", level);
+  }
+  if (cfg.engine === "opencode") {
+    if (!OPENCODE_EFFORT_LEVELS.includes(level as (typeof OPENCODE_EFFORT_LEVELS)[number])) {
+      return hostT(locale, "OpenCode 思考强度仅支持 {0} 或 default。", OPENCODE_EFFORT_LEVELS.join(isChineseLocale(locale) ? "、" : ", "));
+    }
+    const before = await effortSettings(stateDir, "opencode", 0);
+    if (!before.ok || !(await effortSettings(stateDir, "opencode", 0, { revision: before.settings.revision, effort: level })).ok) {
+      return hostT(locale, "OpenCode 尚未确认当前模型支持这个思考档位。请重新读取模型列表，或使用 /effort default。");
+    }
+    return hostT(locale, "Effort 已设为 {0}。", level);
   }
   if (cfg.engine === "claude" && level === "ultra") {
     return hostT(locale, "Claude 不支持 ultra；最高可用 max。");
@@ -2135,7 +2172,7 @@ async function handleCoreEngineCommand(
     );
   }
   if (invalid || !LARK_ENGINE_CHOICES.includes(engine as InstanceEngine)) {
-    return hostT(locale, "用法: /engine [claude|codex|kimi|deepseek|antigravity|pi|omp]");
+    return hostT(locale, "用法: /engine [claude|codex|kimi|deepseek|antigravity|pi|omp|opencode]");
   }
 
   const selectedEngine = engine as InstanceEngine;
@@ -2204,6 +2241,9 @@ async function handleCoreYoloCommand(stateDir: string, action: string, locale: L
     }
     if (cfg.engine === "omp") {
       return hostT(locale, "omp 不提供带沙箱的 full-auto，权限未更改。工具审批请用 /yolo off；原生访问请用 /yolo unsafe，这不会提供 OS 沙箱。");
+    }
+    if (cfg.engine === "opencode") {
+      return hostT(locale, "OpenCode 不提供带沙箱的 full-auto，权限未更改。工具审批请用 /yolo off；原生访问请用 /yolo unsafe，这不会提供 OS 沙箱。");
     }
     const engine = await updateInstanceApprovalMode(stateDir, "full-auto");
     if (engine === "kimi") {
@@ -2352,6 +2392,11 @@ async function applyCoreGoalCommand(
     // Pi has no goal mode and its adapter has no structured goal API. Without this the command either
     // threw or opened a run card that failed with a generic error.
     await sendCoreCommandMarkdown(input, normalized, "/goal", hostT(locale, "Pi 没有 /goal 目标模式，本次没有启动任何任务，也没有改动目标。请直接发送任务；需要目标模式时请切换到 Codex、Claude 或 DeepSeek。"));
+    return true;
+  }
+
+  if (cfg.engine === "opencode") {
+    await sendCoreCommandMarkdown(input, normalized, "/goal", hostT(locale, "OpenCode 没有结构化 /goal 目标模式，本次没有启动任何任务，也没有改动目标。请直接发送任务；需要目标模式时请切换到 Codex、Claude、DeepSeek 或 omp。"));
     return true;
   }
 

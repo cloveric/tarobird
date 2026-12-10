@@ -160,7 +160,7 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
     首次立即查询，后续间隔 1.5、3、6 秒，最长 6 秒；完成状态可能有最多一个轮询间隔的延迟。
   messages allow|revoke --from SOURCE_HOST/SOURCE_BOT_ID --bot TARGET_BOT
   messages steering --bot BOT [--enabled on|off]
-    主人专用：查看或修改「允许已授权的 Bot 补充当前任务」（默认开启，支持 Codex、Claude Code、OMP 和 Antigravity）；关闭后已授权的 Bot 仍可发消息，消息排到下一轮
+    主人专用：查看或修改「允许已授权的 Bot 补充当前任务」（默认开启，支持 Codex、Claude Code、OMP、OpenCode 和 Antigravity）；关闭后已授权的 Bot 仍可发消息，消息排到下一轮
   attachments list [--conversation ID [--sort size|time] [--offset N]]
     主人专用：不带 --conversation 时按对话汇总附件占用；带上则列出该对话的附件，每页 100 项
   attachments delete (--ids ID,ID | --conversation ID) --yes
@@ -171,7 +171,7 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
   tickets create --title T (--text T | --text-file F) [--conversation CONVERSATION] [--context-message ID]
   tickets plan (--text T | --text-file F) [--engine ENGINE] [--host HOST[,HOST]] [--total N] [--per-node M] [--force] [--create] [--dispatch] [--conversation CONVERSATION] [--context-message ID]
     自动将多任务拆分到多台在线且已授权主机，支持按每台数量上限或负载/配额均衡分配；带 --create 创建整批工单，带 --dispatch 立即并发派工。
-  tickets dispatch TICKET --engine codex|claude|kimi|deepseek|antigravity [--host HOST_ID|auto] [--model M] [--effort E] [--assist 0..2] [--text T | --text-file F] [--force] [--context-message ID]
+  tickets dispatch TICKET --engine codex|claude|kimi|deepseek|antigravity|opencode [--host HOST_ID|auto] [--model M] [--effort E] [--assist 0..2] [--text T | --text-file F] [--force] [--context-message ID]
     --assist 为本次派工链的协助次数；auto 默认 1，ask 默认 0。ask 模式需在计划中取得主人同意；限定单一模型时请设 0。--host 可指定跨主机节点或 auto。
   tickets update TICKET [--status queued|needs_answer|needs_review|blocked|done|cancelled] [--note N] [--context-message ID]
   tickets assist --engine ENGINE [--model M] [--effort E] --text-file FILE --note REASON --request-id ID --context-message MESSAGE
@@ -337,7 +337,7 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
 Google 文档工具：tarobot gdocs --help（导入 OAuth 配置、授权、查看状态及创建/更新文档）
 通用选项：--state-dir PATH（显式选择独立主机） --json --help
 默认与桌面版共用数据目录；不会自动合并旧 ~/.cctb/hub。
-引擎：codex、claude、antigravity、kimi、deepseek、pi、omp；须在此主机同一用户下安装并登录。
+引擎：codex、claude、antigravity、kimi、deepseek、pi、omp、opencode；须在此主机同一用户下安装并登录。
 跨网络使用现有 VPS 中转或 Tailscale；pair --routes 只分享已配置线路，不部署中转。
 手机配对不等于主机加入组网；network 命令保留签名审批与独立手机归属。
 多网卡配对需用 --address 选择地址；Tailscale 双栈默认使用唯一 IPv4，可显式选择 IPv6。
@@ -1164,7 +1164,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
             if ((current.engine === "pi" || current.engine === "omp") && !(PI_THINKING_LEVELS as readonly string[]).includes(v.effort)) throw piLevelArgumentError("--effort", v.effort, current.engine === "omp" ? "omp" : "pi");
             if (!effortValueSchema.safeParse(v.effort).success) throw effortArgumentError(v.effort);
           }
-          const clearEffort = v.effort === "default" || v.effort === "off" && !["pi", "omp", "deepseek"].includes(current.engine);
+          const clearEffort = v.effort === "default" || v.effort === "off" && !["pi", "omp", "deepseek", "opencode"].includes(current.engine);
           const model = ["default", "off"].includes(v.model) ? "" : v.model;
           try {
             await output(await management.botModel(id, {

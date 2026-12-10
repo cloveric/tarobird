@@ -7,6 +7,7 @@ import { withFileMutex } from "../state/file-mutex.js";
 import { normalizeModelCommandInput, type InstanceEngine } from "../state/instance-config.js";
 import { readModelCatalog, modelEffortChoices } from "./model-catalog.js";
 import { decodePiModel } from "../codex/pi-models.js";
+import { isValidOpenCodeModelId } from "./opencode-model-discovery.js";
 import type { CodexPickerCatalogRead } from "./codex-picker-catalog.js";
 import { findDeepSeekModel } from "../codex/deepseek-models.js";
 
@@ -45,7 +46,7 @@ export async function modelSettings(
   try {
     assertNotCancelled();
     const file = path.join(stateDir, "config.json");
-    const initial = engine === "pi" || engine === "omp" || engine === "deepseek" ? await readConfig(file) : undefined;
+    const initial = engine === "pi" || engine === "omp" || engine === "opencode" || engine === "deepseek" ? await readConfig(file) : undefined;
     const workspace = initial?.workspacePath ?? initial?.resume?.workspacePath ?? path.join(stateDir, "workspace");
     const update = patch === undefined ? undefined : modelPatchSchema.parse(patch);
     // An unchanged DeepSeek save can use the passive catalog. Changed settings
@@ -76,11 +77,11 @@ export async function modelSettings(
       if (engine === "deepseek" && (config.deepseekConfigSource ?? "web") !== (initial?.deepseekConfigSource ?? "web")) throw new Error("model_conflict");
       const before = snapshot(config, engine, activeCount(), choices, verifiedCatalog?.revision);
       if (verifiedCatalog && !await verifiedCatalog.current()) throw new Error("model_conflict");
-      if ((engine === "pi" || engine === "omp" || engine === "deepseek") && (config.workspacePath ?? config.resume?.workspacePath ?? path.join(stateDir, "workspace")) !== workspace) throw new Error("model_conflict");
+      if ((engine === "pi" || engine === "omp" || engine === "opencode" || engine === "deepseek") && (config.workspacePath ?? config.resume?.workspacePath ?? path.join(stateDir, "workspace")) !== workspace) throw new Error("model_conflict");
       if (catalog.status) before.catalogStatus = catalog.status;
       if (verifiedCatalog?.needsRefresh) before.catalogNeedsRefresh = true;
       if (!update) return before;
-      if (engine !== "pi" && engine !== "omp" && engine !== "deepseek") modelValueSchema.max(128).parse(update.model);
+      if (engine !== "pi" && engine !== "omp" && engine !== "opencode" && engine !== "deepseek") modelValueSchema.max(128).parse(update.model);
       if (update.revision !== before.revision) throw new Error("model_conflict");
       let model = normalizeModelCommandInput(engine, update.model);
       const effort = update.effort ?? before.effort;
@@ -93,10 +94,11 @@ export async function modelSettings(
         if (model) model = selected.id;
       }
       if ((engine === "pi" || engine === "omp") && model && !decodePiModel(model)) throw new Error("model_id_invalid");
-      // A Pi/OMP/Codex model an answered complete catalog does not list is the problem, whatever effort it was asked with
+      if (engine === "opencode" && model && !isValidOpenCodeModelId(model)) throw new Error("model_id_invalid");
+      // A Pi/OMP/OpenCode/Codex model an answered complete catalog does not list is the problem, whatever effort it was asked with
       // (an unlisted model's only effort is the native default, so "" alone would let it through).
       // The saved model is shown even when no longer listed; keeping it is not choosing it.
-      if ((engine === "pi" || engine === "omp" || engine === "codex") && model && model !== before.model && catalog.status === "ready" && !choices.some(choice => choice.id === model)) throw new Error("model_unavailable");
+      if ((engine === "pi" || engine === "omp" || engine === "opencode" || engine === "codex") && model && model !== before.model && catalog.status === "ready" && !choices.some(choice => choice.id === model)) throw new Error("model_unavailable");
       const efforts = choices.find(choice => choice.id === model)?.efforts ?? modelEffortChoices(engine, model, choices);
       if (!efforts.includes(effort)) throw new Error("model_effort_incompatible");
       if (model === before.model && effort === before.effort) return before;

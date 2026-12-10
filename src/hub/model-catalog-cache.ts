@@ -9,6 +9,7 @@ import type { DeepSeekConfigSource } from "../state/deepseek-config-source.js";
 import { resolveDeepSeekHome } from "../config.js";
 import { piAgentDir } from "../codex/pi-session-store.js";
 import { ompAgentDir } from "../runtime/omp-executable.js";
+import { opencodeConfigDir } from "../runtime/opencode-executable.js";
 import { executableSignature } from "../runtime/engine-process.js";
 import { fallbackModelCatalog, readModelCatalogAnswer, type ModelCatalogOptions, type ModelCatalogRead } from "../runtime/model-catalog.js";
 import type { InstanceEngine } from "../state/instance-config.js";
@@ -75,6 +76,12 @@ export function engineStateFiles(engine: InstanceEngine, env: NodeJS.ProcessEnv,
     case "antigravity": return [...within(path.join(home, ".gemini"), ["oauth_creds.json", "google_accounts.json"]), path.join(home, ".gemini", "antigravity-cli", "settings.json"), path.join(home, ".gemini", "config", "config.json")];
     case "pi": return [...within(piAgentDir(env, home, cwd), ["auth.json", "settings.json", "models.json"]), ...cwd ? within(path.join(cwd, ".pi"), ["settings.json", "models.json"]) : []];
     case "omp": return [...within(ompAgentDir(env, home, cwd), ["auth.json", "settings.json", "models.json", "models.yml", "config.yml"]), ...cwd ? within(path.join(cwd, ".omp"), ["settings.json", "models.yml", "config.yml"]) : []];
+    case "opencode": return [
+      ...(env.OPENCODE_CONFIG?.trim() ? [env.OPENCODE_CONFIG.trim()] : []),
+      ...within(opencodeConfigDir(env, home, cwd), ["opencode.json", "opencode.jsonc"]),
+      path.join(home, ".local", "share", "opencode", "auth.json"),
+      ...(cwd ? within(cwd, ["opencode.json", "opencode.jsonc"]) : []),
+    ];
     case "deepseek": {
       let dsh: string; try { dsh = resolvedHome ?? resolveDeepSeekHome(env); } catch { return []; }
       return within(dsh, ["cordis.patch.yml", "settings.yaml", ".env", ".credentials.yaml", `profiles/${source}/cordis.patch.yml`, `profiles/${source}/package.json`]);
@@ -94,8 +101,8 @@ export class ModelCatalogCache {
   constructor(private readonly options: { deepseekCatalogHome?: string } = {}, private readonly read: Reader = readModelCatalogAnswer, private readonly now: () => number = Date.now, private readonly platform: NodeJS.Platform = process.platform) {}
 
   key(engine: InstanceEngine, env: NodeJS.ProcessEnv, executable: string, cwd?: string, source?: DeepSeekConfigSource, deepseekHome?: string): string {
-    // Only Pi, omp, and DeepSeek read a workspace.
-    const workspace = engine === "pi" || engine === "omp" || engine === "deepseek" ? cwd : undefined;
+    // Only Pi, omp, OpenCode, and DeepSeek read a workspace.
+    const workspace = engine === "pi" || engine === "omp" || engine === "opencode" || engine === "deepseek" ? cwd : undefined;
     return createHash("sha256").update(JSON.stringify([engine, workspace, source, sortedEnv(env), executableSignature(executable, env), engineStateFiles(engine, env, workspace, source, deepseekHome).map(fileSignature)])).digest("hex");
   }
 

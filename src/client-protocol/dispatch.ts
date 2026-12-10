@@ -7,7 +7,7 @@ const id = z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/);
 const effort = z.enum(["", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 // Becomes a native CLI argument; never an option-like or shell-like value.
 const modelValue = z.string().trim().max(512).regex(/^(?!-)[A-Za-z0-9.%_:/@+~!'()*[\]-]*$/);
-export const dispatchEngineSelectionValid = (value: { engine: string; model?: string; effort?: string }) => value.engine === "deepseek"
+export const dispatchEngineSelectionValid = (value: { engine: string; model?: string; effort?: string }) => value.engine === "deepseek" || value.engine === "opencode"
   || ((!value.model || value.model.length <= 128 && /^(?!-)[A-Za-z0-9._:/@+[\]-]*$/.test(value.model)) && value.effort !== "off" && value.effort !== "minimal");
 
 /** A dispatcher Bot, hidden ticket conversations and the ticket ledger. */
@@ -26,7 +26,7 @@ export const REMOTE_DISPATCH_TARGET_BOT = "__dispatch__" as const;
 export const botRoleSchema = z.enum(["dispatcher", "worker"]);
 export type BotRole = z.infer<typeof botRoleSchema>;
 
-export const DISPATCH_ENGINES = ["codex", "claude", "kimi", "deepseek", "antigravity"] as const;
+export const DISPATCH_ENGINES = ["codex", "claude", "kimi", "deepseek", "antigravity", "opencode"] as const;
 export const dispatchEngineSchema = z.enum(DISPATCH_ENGINES);
 export type DispatchEngine = z.infer<typeof dispatchEngineSchema>;
 

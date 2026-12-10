@@ -131,6 +131,9 @@ export function renderEngineSettingsError(error: unknown, locale: Locale): strin
   if (isOmpModelUnavailable(normalizeErrorText(error))) {
     return hostT(locale, "所选模型在 omp 中不可用。请检查模型名称和供应商登录状态，或选择可用模型后重试。");
   }
+  if (isOpenCodeModelUnavailable(normalizeErrorText(error))) {
+    return hostT(locale, "所选模型在 OpenCode 中不可用。请检查模型名称和供应商登录状态，或选择可用模型后重试。");
+  }
   if (isPiModelUnavailable(normalizeErrorText(error))) {
     return hostT(locale, "所选模型在 Pi 中不可用。请检查模型名称和供应商登录状态，或选择可用模型后重试。");
   }
@@ -215,7 +218,7 @@ export function extractQuotaResetHint(error: unknown): string | undefined {
   return match?.[0]?.trim();
 }
 
-const NAMED_ENGINE_RE = /(?:^|[^a-z0-9_./-])(?:codex|claude|kimi|deepseek|dsh|antigravity|agy)(?=$|[^a-z0-9_./-])/;
+const NAMED_ENGINE_RE = /(?:^|[^a-z0-9_./-])(?:codex|claude|kimi|deepseek|dsh|antigravity|agy|opencode)(?=$|[^a-z0-9_./-])/;
 // A bare "pi" also means a number or a Raspberry Pi. Require a runtime label
 // or one of our typed adapter error names before treating it as this engine.
 const PI_RUNTIME_LABEL_RE = /(?:^|[^a-z0-9_./-])pi (?:cli|rpc|adapter|bridge)(?=$|[^a-z0-9_./-])/;
@@ -236,6 +239,9 @@ function isPiModelUnavailable(text: string): boolean {
 }
 function isOmpModelUnavailable(text: string): boolean {
   return /invalid model selection: [^\r\n]{1,512} is not available in omp\./i.test(text);
+}
+function isOpenCodeModelUnavailable(text: string): boolean {
+  return /invalid model selection: [^\r\n]{1,512} is not available in opencode\./i.test(text);
 }
 const ENGINE_RUNTIME_RE =
   /\b(?:runtime|process|spawn|adapter|binary|cli|app-server|startup|start|starting|transport|stream|session|turn|exited|exit code)\b/;
@@ -323,7 +329,7 @@ export function classifyFailure(error: unknown): FailureCategory {
   // Native Pi labels can contain Unicode or spaces. Recognize that bounded
   // diagnostic as settings, while rendering only the safe identifier above.
   if (deepSeekSelectionFailure(error)) return "engine-settings";
-  if (extractModelEffortMismatch(text) || /invalid model selection: [^\r\n]{1,512} has no "(?:off|minimal|low|medium|high|xhigh|max|ultra)" effort \(available: [a-z, ]{1,80}\)/.test(text) || isPiModelUnavailable(text) || isOmpModelUnavailable(text) || /invalid model selection: \S{1,512} does not support effort/.test(text)) return "engine-settings";
+  if (extractModelEffortMismatch(text) || /invalid model selection: [^\r\n]{1,512} has no "(?:off|minimal|low|medium|high|xhigh|max|ultra)" effort \(available: [a-z, ]{1,80}\)/.test(text) || isPiModelUnavailable(text) || isOmpModelUnavailable(text) || isOpenCodeModelUnavailable(text) || /invalid model selection: \S{1,512} does not support effort/.test(text)) return "engine-settings";
 
   // A Codex thread whose writer lock is held elsewhere. The adapter appends an
   // actionable diagnosis naming the holder; keep it as its own category so the

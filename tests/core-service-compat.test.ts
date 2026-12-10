@@ -8342,7 +8342,7 @@ describe("core service compatibility profile", () => {
       expect(bridge.handleAuthorizedMessage).not.toHaveBeenCalled();
       expect(channel.send).toHaveBeenCalledWith(
         "oc_chat",
-        { markdown: expect.stringContaining("/compact 仅支持 Claude、Kimi 与 DeepSeek 引擎") },
+        { markdown: expect.stringContaining("/compact 仅支持 Claude、Kimi、DeepSeek 与 OpenCode 引擎") },
         { replyTo: "om_compact_wrong_engine", replyInThread: false },
       );
     } finally {

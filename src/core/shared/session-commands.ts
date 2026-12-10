@@ -79,7 +79,7 @@ const RESUME_SCAN_TTL_MS = 10 * 60 * 1000;
 const ANTIGRAVITY_CONVERSATION_ID_PATTERN =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
-type PendingResumeScanKind = "claude" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp";
+type PendingResumeScanKind = "claude" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp" | "opencode";
 
 const pendingResumeScans = new Map<string, {
   kind: PendingResumeScanKind;
@@ -231,10 +231,11 @@ interface LocalSessionCommandInput {
   scanRecentDeepSeekSessions?: () => Promise<ScannedSession[]>;
   scanRecentPiSessions?: () => Promise<ScannedSession[]>;
   scanRecentOmpSessions?: () => Promise<ScannedSession[]>;
+  scanRecentOpenCodeSessions?: () => Promise<ScannedSession[]>;
   formatSessionListMessage?: (sessions: ScannedSession[], locale: Locale) => string;
   formatAntigravityConversationListMessage?: (sessions: ScannedSession[], locale: Locale) => string;
   sendResumeScanResult?: (input: {
-    kind: "claude" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp";
+    kind: "claude" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp" | "opencode";
     sessions: ScannedSession[];
     visibleSessions: ScannedSession[];
     locale: Locale;
@@ -266,6 +267,7 @@ async function handleLocalSessionCommandUnlocked(input: LocalSessionCommandInput
     scanRecentDeepSeekSessions,
     scanRecentPiSessions,
     scanRecentOmpSessions,
+    scanRecentOpenCodeSessions,
     formatSessionListMessage = formatSessionList,
     formatAntigravityConversationListMessage = formatAntigravityConversationList,
     sendResumeScanResult,
@@ -312,11 +314,11 @@ async function handleLocalSessionCommandUnlocked(input: LocalSessionCommandInput
 
   const resumeCmd = parseResumeCommand(normalized.text);
   if (resumeCmd) {
-    if (cfg.engine === "kimi" || cfg.engine === "deepseek" || cfg.engine === "pi" || cfg.engine === "omp") {
+    if (cfg.engine === "kimi" || cfg.engine === "deepseek" || cfg.engine === "pi" || cfg.engine === "omp" || cfg.engine === "opencode") {
       const isDeepSeek = cfg.engine === "deepseek";
       const scanKind = cfg.engine;
-      const engineName = cfg.engine === "omp" ? "omp" : cfg.engine === "pi" ? "Pi" : isDeepSeek ? "DeepSeek Harness" : "Kimi";
-      const scanRecentHarnessSessions = cfg.engine === "omp" ? scanRecentOmpSessions : cfg.engine === "pi" ? scanRecentPiSessions : isDeepSeek ? scanRecentDeepSeekSessions : scanRecentKimiSessions;
+      const engineName = cfg.engine === "omp" ? "omp" : cfg.engine === "pi" ? "Pi" : cfg.engine === "opencode" ? "OpenCode" : isDeepSeek ? "DeepSeek Harness" : "Kimi";
+      const scanRecentHarnessSessions = cfg.engine === "omp" ? scanRecentOmpSessions : cfg.engine === "pi" ? scanRecentPiSessions : cfg.engine === "opencode" ? scanRecentOpenCodeSessions : isDeepSeek ? scanRecentDeepSeekSessions : scanRecentKimiSessions;
       if (resumeCmd.kind === "scan") {
         if (!scanRecentHarnessSessions) {
           const msg = hostT(locale, "当前 {0} runtime 未提供 session 列表。", engineName);
@@ -782,7 +784,9 @@ async function handleLocalSessionCommandUnlocked(input: LocalSessionCommandInput
                   ? "已断开当前 Pi session，并恢复到 /resume 之前的对话。"
                   : cfg.engine === "omp"
                     ? "已断开当前 omp session，并恢复到 /resume 之前的对话。"
-                    : "已断开恢复的 session，并恢复到 /resume 之前的对话。",
+                    : cfg.engine === "opencode"
+                      ? "已断开当前 OpenCode session，并恢复到 /resume 之前的对话。"
+                      : "已断开恢复的 session，并恢复到 /resume 之前的对话。",
       );
       await context.api.sendMessage(normalized.chatId, detachMessage);
     } else if (currentResume) {

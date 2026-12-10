@@ -24,7 +24,7 @@ const activeRunPhaseParams = activeRunPhases.map(() => "?").join(",");
 /** Engine failures that call for another tool rather than a failed ticket. */
 const SWITCH_CATEGORIES = new Set(["engine-quota", "auth", "engine-rate-limit", "engine-backend", "engine-cli"]);
 const COOLDOWN_MS: Record<string, number> = { "engine-quota": 60 * 60_000, "engine-rate-limit": 2 * 60_000, "engine-backend": 2 * 60_000, "engine-cli": 2 * 60_000 };
-const ENGINE_LABELS: Record<DispatchEngine, string> = { codex: "Codex", claude: "Claude", kimi: "Kimi", deepseek: "DeepSeek", antigravity: "Antigravity" };
+const ENGINE_LABELS: Record<DispatchEngine, string> = { codex: "Codex", claude: "Claude", kimi: "Kimi", deepseek: "DeepSeek", antigravity: "Antigravity", opencode: "OpenCode" };
 const STATUS_LABELS: Record<TicketStatus, string> = { queued: "排队", working: "进行中", needs_answer: "待你回答", needs_review: "待你验收", blocked: "卡住", done: "完成", cancelled: "已取消" };
 const SWEEP_MS = 2_000;
 const AUTO_ADVANCE_PROBE_BACKOFF_MS = 10_000;
@@ -601,7 +601,7 @@ export class HubDispatch {
         return hostLoadReportSchema.parse({
           hostId: own.hostId, hostName: own.hostName, online: true, authorized: true, activeTurns: 0,
           activeTickets: activeByHost.get("") ?? activeByHost.get(own.hostId) ?? 0,
-          engines: catalog.engines.filter(e => e.id !== "pi").map(e => ({
+          engines: catalog.engines.filter(e => DISPATCH_ENGINES.includes(e.id as DispatchEngine)).map(e => ({
             engine: e.id as DispatchEngine, installed: e.available, available: e.available && !health.some(h => h.engine === e.id && h.state !== "ok"),
             models: e.models, defaultModel: e.defaultModel, defaultEffort: e.defaultEffort,
           })),

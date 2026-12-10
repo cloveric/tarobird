@@ -1,0 +1,2399 @@
+import { randomUUID } from "node:crypto";
+import { readFile, stat } from "node:fs/promises";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+import {
+  client as acpClient,
+  CreateElicitationRequest as CreateElicitationRequestGuard,
+  methods as acpMethods,
+  PROTOCOL_VERSION,
+  RequestError,
+  type ClientConnection,
+  type ContentBlock,
+  type CreateElicitationRequest,
+  type CreateElicitationResponse,
+  type ElicitationContentValue,
+  type ElicitationPropertySchema,
+  type InitializeResponse,
+  type McpServer,
+  type PromptResponse,
+  type RequestPermissionRequest,
+  type RequestPermissionResponse,
+  type SessionNotification,
+  type Stream,
+} from "@agentclientprotocol/sdk/unstable";
+
+import { raceAbort } from "../runtime/abort-race.js";
+import { spawnEngine } from "../runtime/engine-process.js";
+import { isLogicalSessionId } from "../runtime/logical-session.js";
+import {
+  fromOpenCodeEffort,
+  toOpenCodeEffort,
+} from "../runtime/opencode-model-discovery.js";
+import { resolveSearchRoutingSync, SEARCH_CREDENTIAL_KEYS } from "../runtime/search-routing.js";
+import { APP_STOP_PROCESS_GRACE_MS, appStopKillOptions } from "../runtime/turn-cancellation.js";
+import { resolveApprovalModeForEngine, type ApprovalMode } from "../state/approval-mode.js";
+import {
+  readValidatedConfigFile,
+  resolveEngineOverride,
+  unsupportedEngineEffortError,
+} from "../state/instance-config.js";
+import { resolveSearchMcpServerInvocation } from "../../deepseek-harness-plugin/src/search-mcp-server.js";
+import { RECORDED_DIFF_MAX_CHARS, unifiedPatchFromTexts } from "../core/recorded-diff.js";
+import { AcpHistoryReplay } from "./acp-history-replay.js";
+import { createAcpReadable } from "./acp-jsonl-stream.js";
+import {
+  EngineIncompleteResponseError,
+  EngineSteeringRejectedError,
+  EngineTurnCancelledError,
+  withFailedTurnUsage,
+  type AdapterUsage,
+  type CodexAdapter,
+  type CodexAdapterResponse,
+  type CodexSessionHandle,
+  type CodexUserMessageInput,
+  type EngineApprovalDecision,
+  type EngineApprovalRequest,
+  type EngineContextUsage,
+  type EngineSessionRestartOptions,
+  type EngineSessionRestartResult,
+  type EngineSideSession,
+  type EngineStreamEvent,
+  type ExternalSessionInfo,
+  type NativeHistoryRejection,
+  type NativeHistoryResult,
+  type NativeHistoryState,
+  type SideCapability,
+} from "./adapter.js";
+import { EngineSessionRestarts, observeEngineProcessExit } from "./engine-session-restart.js";
+import type { SteeringApplication } from "../client-protocol/steering-outcome.js";
+import {
+  ENGINE_DEFAULT_INACTIVITY_TIMEOUT_MS,
+  ENGINE_DEFAULT_TURN_TIMEOUT_MS,
+} from "./engine-timeouts.js";
+import { killProcessTree } from "./process-tree.js";
+import { sideAttachmentPrompt } from "./side-attachments.js";
+import { renderPrivateTurnInstructions } from "./turn-instructions.js";
+
+type SpawnOptions = {
+  stdio: ["pipe", "pipe", "pipe"];
+  shell?: boolean;
+  env?: NodeJS.ProcessEnv;
+  cwd?: string;
+  windowsHide?: boolean;
+};
+
+type OpenCodeReadable = {
+  on(event: "data", listener: (chunk: Uint8Array | string) => void): unknown;
+  on(event: "end", listener: () => void): unknown;
+  on(event: "error", listener: (error: Error) => void): unknown;
+};
+
+type OpenCodeWritable = {
+  write(chunk: string, callback?: (error?: Error | null) => void): boolean;
+  end?(callback?: () => void): void;
+  destroy?(error?: Error): void;
+  on?(event: "error", listener: (error: Error) => void): unknown;
+};
+
+export type OpenCodeAcpChildProcess = {
+  pid?: number;
+  exitCode?: number | null;
+  signalCode?: NodeJS.Signals | null;
+  stdin?: OpenCodeWritable;
+  stdout?: OpenCodeReadable;
+  stderr?: OpenCodeReadable;
+  once(event: "error", listener: (error: Error) => void): void;
+  once(event: "exit" | "close", listener: (code: number | null, signal?: NodeJS.Signals | null) => void): void;
+};
+
+export type SpawnOpenCodeAcp = (command: string, args: string[], options: SpawnOptions) => OpenCodeAcpChildProcess;
+
+export type OpenCodeAcpAdapterOptions = {
+  childEnv?: NodeJS.ProcessEnv;
+  configPath?: string;
+  workspacePath: string;
+  mcpServers?: McpServer[];
+  spawnFn?: SpawnOpenCodeAcp;
+  killProcessTreeFn?: (pid: number | undefined, options?: { graceMs: number }) => void;
+  initializeTimeoutMs?: number;
+  closeTimeoutMs?: number;
+  cancelGraceMs?: number;
+  steerTimeoutMs?: number;
+  idleWorkerTtlMs?: number;
+  idleSweepIntervalMs?: number;
+  turnTimeoutMs?: number | null;
+  inactivityTimeoutMs?: number | null;
+};
+
+type SelectOption = { value: string; name?: string };
+type ConfigSelect = { id: string; category?: string | null; currentValue?: string; options: SelectOption[] };
+
+type CapturedAcpDiff = {
+  path: string;
+  oldText?: string | null;
+  newText: string;
+};
+
+type ToolState = {
+  id: string;
+  name: string;
+  kind?: string;
+  title?: string;
+  rawInput?: unknown;
+  status: string;
+  emittedUse: boolean;
+  emittedResult: boolean;
+  emittedPermission: boolean;
+  lastOutput?: string;
+  locationPath?: string;
+  diffs?: CapturedAcpDiff[];
+};
+
+type Turn = {
+  worker: Worker;
+  text: string;
+  usage: AdapterUsage | undefined;
+  costBaselineUsd: number | undefined;
+  latestCostUsd: number | undefined;
+  toolSeen: boolean;
+  locale?: CodexUserMessageInput["locale"];
+  onProgress?: CodexUserMessageInput["onProgress"];
+  onEngineEvent?: CodexUserMessageInput["onEngineEvent"];
+  onApprovalRequest?: CodexUserMessageInput["onApprovalRequest"];
+  approvals: AbortController;
+  eventChain: Promise<void>;
+  stopRequested: boolean;
+  stopKillOptions?: { graceMs: number };
+  stopTimer?: ReturnType<typeof setTimeout>;
+  totalTimer?: ReturnType<typeof setTimeout>;
+  inactivityTimer?: ReturnType<typeof setTimeout>;
+  abortCleanup?: () => void;
+  timeoutsDisabled: boolean;
+  done: boolean;
+  resolve: (response: CodexAdapterResponse) => void;
+  reject: (error: Error) => void;
+};
+
+type Worker = {
+  child: OpenCodeAcpChildProcess;
+  connection: ClientConnection;
+  initialized?: InitializeResponse;
+  sessionId: string | null;
+  workspacePath: string;
+  approvalMode: ApprovalMode;
+  launchKey: string;
+  configOptions: ConfigSelect[];
+  currentModeId?: string;
+  appliedInstructions?: string;
+  announceSession: boolean;
+  turn: Turn | null;
+  reserved: boolean;
+  tools: Map<string, ToolState>;
+  finishedTools: Set<string>;
+  pendingPermissions: number;
+  contextUsage?: { used: number; size: number };
+  sessionCostUsd?: number;
+  stderrTail: string;
+  lastActivityAt: number;
+  removed: boolean;
+  rejectStart?: (error: Error) => void;
+  closing?: Promise<void>;
+  exited: boolean;
+  failure?: Error;
+};
+
+type ElicitationOption = { label: string; value: string; description?: string };
+
+class AcpTimeoutError extends Error {}
+
+class OpenCodeHistoryError extends Error {
+  constructor(readonly reason: NativeHistoryRejection) {
+    super(`OpenCode history ${reason}`);
+  }
+}
+
+const MAX_ACP_LINE_BYTES = 64 * 1024 * 1024;
+const MAX_STDERR_TAIL_CHARS = 8_000;
+const MAX_INSTRUCTIONS_CHARS = 16_000;
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_TEXT_ATTACHMENT_BYTES = 1024 * 1024;
+const DEFAULT_INITIALIZE_TIMEOUT_MS = 30_000;
+const DEFAULT_CLOSE_TIMEOUT_MS = 3_000;
+const DEFAULT_CANCEL_GRACE_MS = 10_000;
+const DEFAULT_STEER_TIMEOUT_MS = 8_000;
+const DEFAULT_IDLE_WORKER_TTL_MS = 2 * 60 * 60_000;
+const DEFAULT_IDLE_SWEEP_INTERVAL_MS = 60_000;
+const MAX_NATIVE_COMMANDS = 500;
+const MAX_FINISHED_TOOLS_PER_WORKER = 512;
+const STOPPED_BY_USER = "Task was stopped by user";
+const NATIVE_COMMAND_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
+const IMAGE_MIME: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+};
+
+const NORMAL_MODE_PERMISSION_POLICY = Object.freeze({
+  "*": "ask",
+  read: "allow",
+  glob: "allow",
+  grep: "allow",
+  list: "allow",
+  question: "allow",
+  todowrite: "allow",
+  todoread: "allow",
+});
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new AcpTimeoutError(message)), ms);
+    timer.unref?.();
+    promise.then(
+      (value) => { clearTimeout(timer); resolve(value); },
+      (error: unknown) => { clearTimeout(timer); reject(error); },
+    );
+  });
+}
+
+function createAcpStream(
+  stdout: OpenCodeReadable,
+  stdin: OpenCodeWritable,
+  onActivity: () => void,
+  onFailure: (error: Error) => void,
+): Stream {
+  const readable = createAcpReadable(stdout, {
+    maxFrameBytes: MAX_ACP_LINE_BYTES,
+    overflowMessage: "OpenCode ACP output exceeded the maximum line size",
+    invalidJsonMessage: () => "OpenCode ACP emitted invalid JSON",
+    onActivity,
+    onFailure,
+  });
+  const writable = new WritableStream<unknown>({
+    write(message) {
+      onActivity();
+      return new Promise<void>((resolve, reject) => {
+        stdin.write(`${JSON.stringify(message)}\n`, (error) => (error ? reject(error) : resolve()));
+      });
+    },
+    close() { stdin.end?.(); },
+    abort(reason) { stdin.destroy?.(reason instanceof Error ? reason : new Error(String(reason))); },
+  });
+  return { readable, writable } as Stream;
+}
+
+export function resolveDefaultOpenCodeMcpServers(
+  env: NodeJS.ProcessEnv,
+  resolveInvocation = resolveSearchMcpServerInvocation,
+): McpServer[] {
+  const routing = resolveSearchRoutingSync(env);
+  if (!routing.enabled) return [];
+  try {
+    const invocation = resolveInvocation();
+    return [{
+      name: "cctb_search",
+      command: invocation.command,
+      args: invocation.args,
+      env: [...SEARCH_CREDENTIAL_KEYS, "TAROBOT_SEARCH_CREDENTIAL_FALLBACK", "HOME", "USERPROFILE", "CODEX_HOME"]
+        .flatMap((name) => (routing.env[name] === undefined ? [] : [{ name, value: routing.env[name]! }])),
+    }];
+  } catch {
+    console.error("[search] Managed Search MCP entrypoint unavailable; keeping native search.");
+    return [];
+  }
+}
+
+export function buildOpenCodeConfigContent(
+  approvalMode: ApprovalMode,
+  existingRaw?: string,
+): string {
+  let base: Record<string, unknown> = {};
+  if (existingRaw?.trim()) {
+    try {
+      const parsed = JSON.parse(existingRaw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        base = { ...(parsed as Record<string, unknown>) };
+      }
+    } catch {
+      // Malformed inherited OPENCODE_CONFIG_CONTENT: start from clean object so permissions stay enforced.
+    }
+  }
+  base.permission = approvalMode === "bypass" ? "allow" : { ...NORMAL_MODE_PERMISSION_POLICY };
+  return JSON.stringify(base);
+}
+
+function normalizeConfigOptions(raw: unknown): ConfigSelect[] {
+  if (!Array.isArray(raw)) return [];
+  const options: ConfigSelect[] = [];
+  for (const item of raw) {
+    const rec = asRecord(item);
+    if (!rec || typeof rec.id !== "string" || !rec.id) continue;
+    const rawChoices = Array.isArray(rec.options) ? rec.options : [];
+    const choices: SelectOption[] = [];
+    for (const choice of rawChoices) {
+      const c = asRecord(choice);
+      if (c && typeof c.value === "string") {
+        choices.push({ value: c.value, ...(typeof c.name === "string" ? { name: c.name } : {}) });
+      }
+    }
+    options.push({
+      id: rec.id,
+      category: typeof rec.category === "string" ? rec.category : null,
+      currentValue: typeof rec.currentValue === "string" ? rec.currentValue : undefined,
+      options: choices,
+    });
+  }
+  return options;
+}
+
+function findConfigOption(options: readonly ConfigSelect[], id: string, category?: string): ConfigSelect | undefined {
+  return options.find((opt) => opt.id === id) ?? (category ? options.find((opt) => opt.category === category) : undefined);
+}
+
+function readAcpErrorMessage(error: unknown): string {
+  if (error instanceof RequestError) {
+    const data = asRecord(error.data);
+    const details = typeof data?.details === "string" ? data.details.trim() : "";
+    return details && !error.message.includes(details) ? `${error.message}: ${details}` : error.message;
+  }
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
+
+function isMissingSessionError(error: unknown): boolean {
+  const msg = readAcpErrorMessage(error);
+  if (error instanceof RequestError && error.code === -32002) {
+    const data = asRecord(error.data);
+    if (data && (data.sessionId || data.resourceType === "session" || data.resource === "session")) return true;
+  }
+  return /\b(session\s+not\s+found|unknown\s+session|no\s+such\s+session|session\s+does\s+not\s+exist)\b/i.test(msg);
+}
+
+function historyRejection(error: unknown): NativeHistoryRejection {
+  if (error instanceof OpenCodeHistoryError) return error.reason;
+  if (asRecord(error)?.code === -32601) return "unsupported";
+  if (isMissingSessionError(error)) return "source_missing";
+  return "not_ready";
+}
+
+function extractTextFromContent(content: unknown): string {
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const item of content) {
+    const rec = asRecord(item);
+    if (!rec) continue;
+    if (rec.type === "content") {
+      const inner = asRecord(rec.content);
+      if (inner?.type === "text" && typeof inner.text === "string") parts.push(inner.text);
+    } else if (rec.type === "text" && typeof rec.text === "string") {
+      parts.push(rec.text);
+    }
+  }
+  return parts.join("\n").trim();
+}
+
+function extractDiffsFromContent(content: unknown, fallbackPath?: string): CapturedAcpDiff[] {
+  if (!Array.isArray(content)) return [];
+  const diffs: CapturedAcpDiff[] = [];
+  for (const item of content) {
+    const rec = asRecord(item);
+    if (!rec || rec.type !== "diff") continue;
+    const diffPath = typeof rec.path === "string" && rec.path.trim() ? rec.path.trim() : fallbackPath;
+    if (!diffPath || typeof rec.newText !== "string") continue;
+    diffs.push({
+      path: diffPath,
+      oldText: typeof rec.oldText === "string" ? rec.oldText : rec.oldText === null ? null : undefined,
+      newText: rec.newText,
+    });
+  }
+  return diffs;
+}
+
+function extractLocationPath(locations: unknown): string | undefined {
+  if (!Array.isArray(locations)) return undefined;
+  for (const loc of locations) {
+    const rec = asRecord(loc);
+    if (rec && typeof rec.path === "string" && rec.path.trim()) return rec.path.trim();
+  }
+  return undefined;
+}
+
+function extractToolUsage(raw: unknown): AdapterUsage | undefined {
+  const rec = asRecord(raw);
+  if (!rec) return undefined;
+  const inputTokens = typeof rec.inputTokens === "number" && Number.isFinite(rec.inputTokens) ? rec.inputTokens : 0;
+  const outputTokens = typeof rec.outputTokens === "number" && Number.isFinite(rec.outputTokens) ? rec.outputTokens : 0;
+  const cachedTokens = typeof rec.cachedReadTokens === "number" && Number.isFinite(rec.cachedReadTokens)
+    ? rec.cachedReadTokens
+    : typeof rec.cachedTokens === "number" && Number.isFinite(rec.cachedTokens)
+      ? rec.cachedTokens
+      : undefined;
+  if (inputTokens <= 0 && outputTokens <= 0 && (cachedTokens ?? 0) <= 0) return undefined;
+  return {
+    inputTokens,
+    outputTokens,
+    ...(cachedTokens !== undefined && cachedTokens > 0 ? { cachedTokens } : {}),
+  };
+}
+
+function isProbablyUtf8Text(buf: Buffer): boolean {
+  if (buf.length === 0) return true;
+  const sample = buf.subarray(0, Math.min(buf.length, 4096));
+  for (const byte of sample) {
+    if (byte === 0) return false;
+  }
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(sample);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function mapPlanStatus(status: unknown): "pending" | "in_progress" | "completed" {
+  const value = typeof status === "string" ? status.toLowerCase() : "";
+  if (value === "completed" || value === "done") return "completed";
+  if (value === "in_progress" || value === "in-progress" || value === "active") return "in_progress";
+  return "pending";
+}
+
+function resolveCompanionOtherFields(entries: Array<[string, ElicitationPropertySchema]>): {
+  companionByChoice: Map<string, string>;
+  consumedOtherKeys: Set<string>;
+} {
+  const companionByChoice = new Map<string, string>();
+  const consumedOtherKeys = new Set<string>();
+  const byKey = new Map(entries);
+  for (const [key, schema] of entries) {
+    const isConstrainedChoice =
+      (schema.type === "string" && (Array.isArray(schema.oneOf) || Array.isArray(schema.enum)))
+      || (schema.type === "array" && Boolean(schema.items && typeof schema.items === "object"));
+    if (!isConstrainedChoice) continue;
+    for (const suffix of ["_custom", "_other"]) {
+      const candidate = `${key}${suffix}`;
+      const other = byKey.get(candidate);
+      if (other && other.type === "string" && !Array.isArray(other.oneOf) && !Array.isArray(other.enum)) {
+        companionByChoice.set(key, candidate);
+        consumedOtherKeys.add(candidate);
+        break;
+      }
+    }
+  }
+  return { companionByChoice, consumedOtherKeys };
+}
+
+function matchElicitationOption(options: readonly ElicitationOption[], input: string): ElicitationOption | undefined {
+  const normalized = input.trim().toLowerCase();
+  if (!normalized) return undefined;
+  return options.find((opt) => opt.value.trim().toLowerCase() === normalized)
+    ?? options.find((opt) => opt.label.trim().toLowerCase() === normalized);
+}
+
+/**
+ * First-class OpenCode CLI adapter built on `opencode acp` (ACP JSON-RPC 2.0 over stdio).
+ * Supports streaming text/thinking/tools/diffs/plan/compaction, dynamic model & effort
+ * selection, interactive permissions and question cards (`elicitation/create`), native
+ * mid-turn steering (`_session/steering`), multimodal attachments, managed Search MCP,
+ * external session listing/resuming, whole-session fork, and native side conversations.
+ */
+export class OpenCodeAcpAdapter implements CodexAdapter {
+  readonly bridgeInstructionMode = "generic-file-blocks" as const;
+  readonly supportsTurnScopedEnv = false;
+  readonly inFlightSendBehavior = "steer" as const;
+  readonly reportsSteerOutcome = true as const;
+  readonly turnRuntimeLimitMs: number | null;
+
+  private readonly executable: string;
+  private readonly childEnv: NodeJS.ProcessEnv;
+  private readonly configPath?: string;
+  private readonly workspacePath: string;
+  private readonly mcpServers?: McpServer[];
+  private readonly spawnFn: SpawnOpenCodeAcp;
+  private readonly killProcessTreeFn: (pid: number | undefined, options?: { graceMs: number }) => void;
+  private readonly initializeTimeoutMs: number;
+  private readonly closeTimeoutMs: number;
+  private readonly cancelGraceMs: number;
+  private readonly steerTimeoutMs: number;
+  private readonly idleWorkerTtlMs: number;
+  private readonly inactivityTimeoutMs: number | null;
+
+  private readonly workers = new Map<string, Worker>();
+  private readonly pendingWorkers = new Map<string, Promise<Worker>>();
+  private readonly restarts = new EngineSessionRestarts();
+  private readonly sideDisposers = new Set<() => Promise<void>>();
+  private cachedCommands: Array<{ name: string; description: string }> = [];
+  private receivedCommands = false;
+  private sweepTimer?: ReturnType<typeof setInterval>;
+  private reaping = false;
+  private destroyed = false;
+  private destroyPromise?: Promise<void>;
+
+  constructor(executable: string, options: OpenCodeAcpAdapterOptions) {
+    this.executable = executable;
+    this.childEnv = { ...(options.childEnv ?? process.env) };
+    this.configPath = options.configPath;
+    this.workspacePath = options.workspacePath;
+    this.mcpServers = options.mcpServers;
+    this.spawnFn = options.spawnFn ?? ((cmd, args, opts) => spawnEngine(cmd, args, opts) as unknown as OpenCodeAcpChildProcess);
+    this.killProcessTreeFn = options.killProcessTreeFn ?? ((pid, opts) => killProcessTree(pid, opts));
+    this.initializeTimeoutMs = options.initializeTimeoutMs ?? DEFAULT_INITIALIZE_TIMEOUT_MS;
+    this.closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
+    this.cancelGraceMs = options.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
+    this.steerTimeoutMs = options.steerTimeoutMs ?? DEFAULT_STEER_TIMEOUT_MS;
+    this.idleWorkerTtlMs = options.idleWorkerTtlMs ?? DEFAULT_IDLE_WORKER_TTL_MS;
+    this.turnRuntimeLimitMs = options.turnTimeoutMs === undefined ? ENGINE_DEFAULT_TURN_TIMEOUT_MS : options.turnTimeoutMs;
+    this.inactivityTimeoutMs = options.inactivityTimeoutMs === undefined ? ENGINE_DEFAULT_INACTIVITY_TIMEOUT_MS : options.inactivityTimeoutMs;
+
+    const sweepInterval = options.idleSweepIntervalMs ?? DEFAULT_IDLE_SWEEP_INTERVAL_MS;
+    if (sweepInterval > 0) {
+      this.sweepTimer = setInterval(() => void this.reapIdleWorkers(), sweepInterval);
+      this.sweepTimer.unref?.();
+    }
+  }
+
+  async createSession(chatId: number): Promise<CodexSessionHandle> {
+    return { sessionId: `tarobot-${chatId}-${randomUUID().slice(0, 8)}` };
+  }
+
+  advertisedCommands(): Array<{ name: string; description: string }> {
+    return this.cachedCommands.map((cmd) => ({ ...cmd }));
+  }
+
+  hasReceivedAdvertisedCommands(): boolean {
+    return this.receivedCommands;
+  }
+
+  supportsSessionSteering(sessionId: string): boolean {
+    const worker = this.workers.get(sessionId);
+    if (!worker || worker.removed || worker.closing || !worker.sessionId) return false;
+    const meta = asRecord(worker.initialized?._meta);
+    const steering = asRecord(meta?.steering);
+    return steering?.supported !== false;
+  }
+
+  hasPendingNativeWork(): boolean {
+    for (const worker of new Set(this.workers.values())) {
+      if (!worker.removed && (worker.turn || worker.reserved || worker.pendingPermissions > 0)) return true;
+    }
+    return false;
+  }
+
+  sessionRestartPending(sessionId: string): Promise<void> | undefined {
+    return this.restarts.exiting(sessionId);
+  }
+
+  async getContextUsage(
+    sessionId: string,
+    _input?: { workspaceOverride?: string; passive?: boolean },
+  ): Promise<EngineContextUsage | null> {
+    const worker = this.workers.get(sessionId);
+    if (!worker || worker.removed || !worker.contextUsage) return null;
+    return {
+      pressureTokens: worker.contextUsage.used,
+      contextWindow: worker.contextUsage.size,
+    };
+  }
+
+  sideCapability(_input?: { workspaceOverride?: string; tools?: "inherited" }): SideCapability {
+    return {
+      context: "native",
+      concurrent: true,
+      readOnly: "enforced",
+      toolAccess: "inherited",
+      residue: "deleted-on-close",
+      seesInProgressTurn: false,
+      attachments: { images: true, files: "any", paths: true },
+    };
+  }
+
+  private resolveMcpServers(env: NodeJS.ProcessEnv): McpServer[] {
+    if (this.mcpServers !== undefined) return [...this.mcpServers];
+    return resolveDefaultOpenCodeMcpServers(env);
+  }
+
+  private async loadRuntimeConfig(input?: Pick<CodexUserMessageInput, "committedConfig" | "engineOverride">): Promise<{
+    approvalMode: ApprovalMode;
+    model?: string;
+    effort?: string;
+  }> {
+    let approvalMode: ApprovalMode = resolveApprovalModeForEngine("opencode", undefined);
+    let model = input?.committedConfig?.model;
+    let effort = input?.committedConfig?.effort;
+    if (this.configPath) {
+      const cfg = await readValidatedConfigFile(this.configPath, { forExecution: true });
+      approvalMode = resolveApprovalModeForEngine("opencode", cfg.approvalMode);
+      if (model === undefined && typeof cfg.model === "string" && cfg.model.trim()) model = cfg.model.trim();
+      if (effort === undefined && typeof cfg.effort === "string" && cfg.effort.trim()) effort = cfg.effort.trim();
+    }
+    const resolved = resolveEngineOverride("opencode", { model, effort }, input?.engineOverride);
+    return { approvalMode, model: resolved.model, effort: resolved.effort };
+  }
+
+  private buildSpawnEnv(approvalMode: ApprovalMode, extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = { ...this.childEnv, ...(extraEnv ?? {}) };
+    env.OPENCODE_CONFIG_CONTENT = buildOpenCodeConfigContent(approvalMode, env.OPENCODE_CONFIG_CONTENT);
+    return env;
+  }
+
+  async sendUserMessage(sessionId: string, input: CodexUserMessageInput): Promise<CodexAdapterResponse> {
+    if (this.destroyed) throw new Error("OpenCode ACP adapter has been destroyed");
+    const exiting = this.restarts.exiting(sessionId);
+    if (exiting) await exiting;
+
+    const runtimeConfig = await this.loadRuntimeConfig(input);
+    input.onTurnConfigCaptured?.();
+
+    const workspace = input.workspaceOverride?.trim() || this.workspacePath;
+    const worker = await this.ensureWorker(sessionId, workspace, runtimeConfig.approvalMode, input);
+
+    if (worker.turn || worker.reserved) {
+      throw new Error("OpenCode session already has an active turn");
+    }
+    worker.reserved = true;
+    try {
+      await this.applyTurnConfig(worker, runtimeConfig, Boolean(input.engineOverride?.effort));
+      const trimmedCommand = (input.authoredText ?? input.text).trim();
+      if (/^\/plan(?:\s|$)/i.test(trimmedCommand) || /^\/build(?:\s|$)/i.test(trimmedCommand)) {
+        const targetMode = /^\/plan/i.test(trimmedCommand) ? "plan" : "build";
+        await this.applySessionMode(worker, targetMode);
+        if (trimmedCommand.toLowerCase() === `/${targetMode}`) {
+          worker.reserved = false;
+          const nativeId = worker.sessionId ?? sessionId;
+          if (worker.announceSession && worker.sessionId) {
+            worker.announceSession = false;
+            await input.onEngineEvent?.({ type: "session", sessionId: worker.sessionId });
+          }
+          const confirmation = targetMode === "plan"
+            ? (input.locale === "zh" ? "已切换到 Plan（只读规划）模式。" : "Switched to Plan (read-only) mode.")
+            : (input.locale === "zh" ? "已切换到 Build 模式。" : "Switched to Build mode.");
+          await input.onEngineEvent?.({ type: "assistant_text", text: confirmation, sessionId: nativeId });
+          await input.onEngineEvent?.({ type: "result", text: confirmation, sessionId: nativeId });
+          return { text: confirmation, sessionId: worker.sessionId ?? undefined };
+        }
+      }
+
+      const blocks = await this.buildPromptBlocks(worker, input);
+      input.assertBeforeInputCommit?.();
+      if (input.abortSignal?.aborted) {
+        throw new EngineTurnCancelledError(STOPPED_BY_USER);
+      }
+
+      return await this.runTurn(worker, sessionId, blocks, input);
+    } finally {
+      worker.reserved = false;
+    }
+  }
+
+  private async ensureWorker(
+    sessionKey: string,
+    workspace: string,
+    approvalMode: ApprovalMode,
+    input: CodexUserMessageInput,
+  ): Promise<Worker> {
+    const existing = this.workers.get(sessionKey);
+    const launchKey = `${workspace}\0${approvalMode}`;
+    if (existing && !existing.removed && !existing.closing && !existing.exited) {
+      if (existing.launchKey === launchKey) return existing;
+      if (existing.turn || existing.reserved) {
+        throw new Error("OpenCode session is busy while updating runtime settings");
+      }
+      await this.closeWorker(existing);
+    }
+
+    const inflight = this.pendingWorkers.get(sessionKey);
+    if (inflight) {
+      const awaited = await inflight;
+      if (!awaited.removed && awaited.launchKey === launchKey) return awaited;
+    }
+
+    const startPromise = this.startWorker(sessionKey, workspace, approvalMode, input);
+    this.pendingWorkers.set(sessionKey, startPromise);
+    try {
+      return await startPromise;
+    } finally {
+      if (this.pendingWorkers.get(sessionKey) === startPromise) {
+        this.pendingWorkers.delete(sessionKey);
+      }
+    }
+  }
+
+  private async startWorker(
+    sessionKey: string,
+    workspace: string,
+    approvalMode: ApprovalMode,
+    input: CodexUserMessageInput,
+  ): Promise<Worker> {
+    input.assertBeforeChildSpawn?.();
+    const env = this.buildSpawnEnv(approvalMode, input.extraEnv);
+    const mcpServers = this.resolveMcpServers(env);
+    let child: OpenCodeAcpChildProcess;
+    try {
+      child = this.spawnFn(this.executable, ["acp"], {
+        cwd: workspace,
+        env,
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      });
+    } catch (error) {
+      const wrapped = error instanceof Error ? error : new Error(String(error));
+      input.onPreInputStartupFailure?.(wrapped);
+      throw wrapped;
+    }
+
+    if (!child.stdout || !child.stdin) {
+      const err = new Error("OpenCode ACP child process did not expose stdio pipes");
+      this.killProcessTreeFn(child.pid, { graceMs: 500 });
+      input.onPreInputStartupFailure?.(err);
+      throw err;
+    }
+
+    let worker!: Worker;
+    let rejectStart!: (error: Error) => void;
+    const startFailure = new Promise<never>((_resolve, reject) => { rejectStart = reject; });
+    void startFailure.catch(() => undefined);
+
+    const stream = createAcpStream(
+      child.stdout,
+      child.stdin,
+      () => { if (worker) worker.lastActivityAt = Date.now(); },
+      (error) => { if (worker) this.failWorker(worker, error); },
+    );
+
+    const connection = acpClient()
+      .onNotification(acpMethods.client.session.update, ({ params }) => {
+        if (worker) this.handleUpdate(worker, params);
+      })
+      .onRequest(acpMethods.client.session.requestPermission, ({ params }) =>
+        this.handlePermission(worker, params),
+      )
+      .onRequest(acpMethods.client.elicitation.create, ({ params }) =>
+        this.handleElicitation(worker, params),
+      )
+      .connect(stream);
+
+    worker = {
+      child,
+      connection,
+      sessionId: null,
+      workspacePath: workspace,
+      approvalMode,
+      launchKey: `${workspace}\0${approvalMode}`,
+      configOptions: [],
+      announceSession: false,
+      turn: null,
+      reserved: false,
+      tools: new Map(),
+      finishedTools: new Set(),
+      pendingPermissions: 0,
+      stderrTail: "",
+      lastActivityAt: Date.now(),
+      removed: false,
+      rejectStart,
+      exited: false,
+    };
+
+    child.stderr?.on("data", (chunk) => {
+      const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+      worker.stderrTail = (worker.stderrTail + text).slice(-MAX_STDERR_TAIL_CHARS);
+    });
+    child.once("error", (error) => {
+      worker.exited = true;
+      this.failWorker(worker, this.withStderr(worker, error));
+    });
+    child.once("exit", (code, signal) => {
+      worker.exited = true;
+      if (!worker.removed && !worker.closing) {
+        this.failWorker(
+          worker,
+          this.withStderr(worker, new Error(`OpenCode ACP exited unexpectedly (code=${code ?? "null"}, signal=${signal ?? "null"})`)),
+        );
+      }
+    });
+
+    try {
+      const initialized = await withTimeout(
+        Promise.race([
+          connection.agent.request(acpMethods.agent.initialize, {
+            protocolVersion: PROTOCOL_VERSION,
+            clientInfo: { name: "tarobot", version: "0.1.0" },
+            clientCapabilities: {
+              elicitation: { form: {} },
+              fs: { readTextFile: false, writeTextFile: false },
+              terminal: false,
+            },
+          }),
+          startFailure,
+        ]),
+        this.initializeTimeoutMs,
+        "OpenCode ACP initialize timed out",
+      );
+      worker.initialized = initialized;
+
+      const isLogical = isLogicalSessionId(sessionKey) || sessionKey.startsWith("tarobot-");
+      if (isLogical) {
+        const created = await withTimeout(
+          Promise.race([
+            connection.agent.request(acpMethods.agent.session.new, { cwd: workspace, mcpServers }),
+            startFailure,
+          ]),
+          this.initializeTimeoutMs,
+          "OpenCode ACP session/new timed out",
+        );
+        worker.sessionId = created.sessionId;
+        worker.announceSession = true;
+        worker.configOptions = normalizeConfigOptions((created as { configOptions?: unknown }).configOptions);
+      } else {
+        let loaded: unknown;
+        try {
+          loaded = await withTimeout(
+            Promise.race([
+              connection.agent.request(acpMethods.agent.session.load, {
+                sessionId: sessionKey,
+                cwd: workspace,
+                mcpServers,
+              }),
+              startFailure,
+            ]),
+            this.initializeTimeoutMs,
+            "OpenCode ACP session/load timed out",
+          );
+        } catch (loadError) {
+          if (isMissingSessionError(loadError)) {
+            const created = await withTimeout(
+              Promise.race([
+                connection.agent.request(acpMethods.agent.session.new, { cwd: workspace, mcpServers }),
+                startFailure,
+              ]),
+              this.initializeTimeoutMs,
+              "OpenCode ACP session/new timed out",
+            );
+            worker.sessionId = created.sessionId;
+            worker.announceSession = true;
+            worker.configOptions = normalizeConfigOptions((created as { configOptions?: unknown }).configOptions);
+          } else {
+            throw loadError;
+          }
+        }
+        if (!worker.sessionId) {
+          worker.sessionId = sessionKey;
+          worker.configOptions = normalizeConfigOptions(asRecord(loaded)?.configOptions);
+        }
+      }
+
+      const modeOpt = findConfigOption(worker.configOptions, "mode", "mode");
+      worker.currentModeId = modeOpt?.currentValue;
+      worker.rejectStart = undefined;
+
+      this.workers.set(sessionKey, worker);
+      if (worker.sessionId && worker.sessionId !== sessionKey) {
+        this.workers.set(worker.sessionId, worker);
+      }
+      return worker;
+    } catch (error) {
+      const normalized = this.withStderr(worker, error instanceof Error ? error : new Error(readAcpErrorMessage(error)));
+      await this.closeWorker(worker, normalized);
+      input.onPreInputStartupFailure?.(normalized);
+      throw normalized;
+    }
+  }
+
+  private async applyTurnConfig(
+    worker: Worker,
+    config: { model?: string; effort?: string },
+    strictEffort: boolean,
+  ): Promise<void> {
+    if (!worker.sessionId) return;
+    const modelOpt = findConfigOption(worker.configOptions, "model", "model");
+    if (config.model && modelOpt && modelOpt.currentValue !== config.model) {
+      let res: unknown;
+      try {
+        res = await withTimeout(
+          worker.connection.agent.request(acpMethods.agent.session.setConfigOption, {
+            sessionId: worker.sessionId,
+            configId: modelOpt.id,
+            value: config.model,
+          }),
+          this.initializeTimeoutMs,
+          "OpenCode ACP model selection timed out",
+        );
+      } catch (error) {
+        const detail = readAcpErrorMessage(error);
+        if (/invalid|unknown|not found|unavailable|unsupported/i.test(detail)) {
+          throw new Error(`Invalid model selection: ${config.model} is not available in OpenCode. (${detail})`, { cause: error });
+        }
+        throw error;
+      }
+      worker.configOptions = normalizeConfigOptions(asRecord(res)?.configOptions);
+    }
+
+    const effortOpt = findConfigOption(worker.configOptions, "effort", "thought_level");
+    if (config.effort !== undefined) {
+      const targetEffort = toOpenCodeEffort(config.effort);
+      if (!effortOpt) {
+        if (strictEffort && config.effort) {
+          throw unsupportedEngineEffortError("opencode", config.effort, config.model);
+        }
+      } else {
+        const supportedValues = new Set(effortOpt.options.map((opt) => opt.value));
+        if (config.effort && supportedValues.size > 0 && !supportedValues.has(targetEffort)) {
+          if (strictEffort) {
+            throw unsupportedEngineEffortError("opencode", config.effort, config.model);
+          }
+        } else if (effortOpt.currentValue !== targetEffort && (supportedValues.size === 0 || supportedValues.has(targetEffort))) {
+          const res = await withTimeout(
+            worker.connection.agent.request(acpMethods.agent.session.setConfigOption, {
+              sessionId: worker.sessionId,
+              configId: effortOpt.id,
+              value: targetEffort,
+            }),
+            this.initializeTimeoutMs,
+            "OpenCode ACP effort selection timed out",
+          );
+          worker.configOptions = normalizeConfigOptions(asRecord(res)?.configOptions);
+        }
+      }
+    } else if (effortOpt && effortOpt.currentValue && effortOpt.currentValue !== "default") {
+      if (effortOpt.options.some((opt) => opt.value === "default")) {
+        const res = await withTimeout(
+          worker.connection.agent.request(acpMethods.agent.session.setConfigOption, {
+            sessionId: worker.sessionId,
+            configId: effortOpt.id,
+            value: "default",
+          }),
+          this.initializeTimeoutMs,
+          "OpenCode ACP effort reset timed out",
+        );
+        worker.configOptions = normalizeConfigOptions(asRecord(res)?.configOptions);
+      }
+    }
+  }
+
+  private async applySessionMode(worker: Worker, mode: "build" | "plan"): Promise<void> {
+    if (!worker.sessionId) return;
+    const modeOpt = findConfigOption(worker.configOptions, "mode", "mode");
+    if (!modeOpt || modeOpt.currentValue === mode) return;
+    if (modeOpt.options.length > 0 && !modeOpt.options.some((opt) => opt.value === mode)) return;
+    const res = await withTimeout(
+      worker.connection.agent.request(acpMethods.agent.session.setConfigOption, {
+        sessionId: worker.sessionId,
+        configId: modeOpt.id,
+        value: mode,
+      }),
+      this.initializeTimeoutMs,
+      "OpenCode ACP mode switch timed out",
+    );
+    worker.configOptions = normalizeConfigOptions(asRecord(res)?.configOptions);
+    worker.currentModeId = findConfigOption(worker.configOptions, "mode", "mode")?.currentValue ?? mode;
+  }
+
+  private async buildPromptBlocks(worker: Worker, input: CodexUserMessageInput): Promise<ContentBlock[]> {
+    const sections: string[] = [];
+    const stableInstructions = input.instructions?.trim();
+    if (stableInstructions && stableInstructions !== worker.appliedInstructions) {
+      sections.push(`<system_instructions>\n${stableInstructions.slice(0, MAX_INSTRUCTIONS_CHARS)}\n</system_instructions>`);
+      worker.appliedInstructions = stableInstructions;
+    }
+    const privateTurn = renderPrivateTurnInstructions(input.turnInstructions);
+    if (privateTurn) sections.push(privateTurn);
+
+    const promptCaps = worker.initialized?.agentCapabilities?.promptCapabilities;
+    const imageSupported = promptCaps?.image === true;
+    const embeddedSupported = promptCaps?.embeddedContext === true;
+
+    const attachmentBlocks: ContentBlock[] = [];
+    const referencedFiles: string[] = [];
+
+    for (const filePath of input.files ?? []) {
+      const ext = path.extname(filePath).toLowerCase();
+      const imageMime = IMAGE_MIME[ext];
+      try {
+        const info = await stat(filePath);
+        if (!info.isFile()) {
+          referencedFiles.push(filePath);
+          continue;
+        }
+        if (imageMime && imageSupported && info.size <= MAX_IMAGE_BYTES) {
+          const data = (await readFile(filePath)).toString("base64");
+          attachmentBlocks.push({
+            type: "image",
+            mimeType: imageMime,
+            data,
+            uri: pathToFileURL(filePath).href,
+          });
+          referencedFiles.push(filePath);
+          continue;
+        }
+        if (embeddedSupported && info.size <= MAX_TEXT_ATTACHMENT_BYTES) {
+          const buf = await readFile(filePath);
+          if (isProbablyUtf8Text(buf)) {
+            attachmentBlocks.push({
+              type: "resource",
+              resource: {
+                uri: pathToFileURL(filePath).href,
+                mimeType: "text/plain",
+                text: buf.toString("utf8"),
+              },
+            });
+            referencedFiles.push(filePath);
+            continue;
+          }
+        }
+      } catch {
+        // Fall through to path reference.
+      }
+      referencedFiles.push(filePath);
+    }
+
+    let userBody = input.text;
+    if (referencedFiles.length > 0 && !referencedFiles.every((f) => userBody.includes(f))) {
+      const missing = referencedFiles.filter((f) => !userBody.includes(f));
+      if (missing.length > 0) {
+        userBody = `${userBody}\n\nAttached files:\n${missing.map((f) => `- ${f}`).join("\n")}`;
+      }
+    }
+    sections.push(userBody);
+
+    return [{ type: "text", text: sections.join("\n\n") }, ...attachmentBlocks];
+  }
+
+  private runTurn(
+    worker: Worker,
+    sessionKey: string,
+    blocks: ContentBlock[],
+    input: CodexUserMessageInput,
+  ): Promise<CodexAdapterResponse> {
+    return new Promise<CodexAdapterResponse>((resolve, reject) => {
+      const turn: Turn = {
+        worker,
+        text: "",
+        usage: undefined,
+        costBaselineUsd: worker.sessionCostUsd,
+        latestCostUsd: worker.sessionCostUsd,
+        toolSeen: false,
+        locale: input.locale,
+        onProgress: input.onProgress,
+        onEngineEvent: input.onEngineEvent,
+        onApprovalRequest: input.onApprovalRequest,
+        approvals: new AbortController(),
+        eventChain: Promise.resolve(),
+        stopRequested: false,
+        timeoutsDisabled: input.disableRuntimeTimeout === true,
+        done: false,
+        resolve,
+        reject,
+      };
+      worker.turn = turn;
+
+      if (worker.announceSession && worker.sessionId) {
+        worker.announceSession = false;
+        this.emit(turn, { type: "session", sessionId: worker.sessionId });
+      }
+
+      if (!turn.timeoutsDisabled && this.turnRuntimeLimitMs !== null && this.turnRuntimeLimitMs > 0) {
+        turn.totalTimer = setTimeout(() => {
+          void this.requestTurnStop(worker, turn, new Error(`OpenCode turn timed out after ${this.turnRuntimeLimitMs}ms`), { graceMs: 1_000 });
+        }, this.turnRuntimeLimitMs);
+        turn.totalTimer.unref?.();
+      }
+      this.resetInactivityWatchdog(worker, turn);
+
+      if (input.abortSignal) {
+        const onAbort = () => {
+          void this.requestTurnStop(
+            worker,
+            turn,
+            new EngineTurnCancelledError(STOPPED_BY_USER),
+            appStopKillOptions(input.abortSignal?.reason) ?? { graceMs: APP_STOP_PROCESS_GRACE_MS },
+          );
+        };
+        if (input.abortSignal.aborted) {
+          onAbort();
+          return;
+        }
+        input.abortSignal.addEventListener("abort", onAbort, { once: true });
+        turn.abortCleanup = () => input.abortSignal?.removeEventListener("abort", onAbort);
+      }
+
+      input.onEngineEvent && void turn.eventChain;
+      input.onEngineInputCommitted?.();
+
+      const promptPromise = worker.connection.agent.request(acpMethods.agent.session.prompt, {
+        sessionId: worker.sessionId!,
+        prompt: blocks,
+      });
+
+      void promptPromise.then(
+        async (response: PromptResponse) => {
+          await turn.eventChain;
+          if (turn.done) return;
+          const usage = this.mergeTurnUsage(turn, extractToolUsage((response as { usage?: unknown }).usage));
+          turn.usage = usage;
+          if (response.stopReason === "cancelled" || turn.stopRequested) {
+            this.settleTurn(turn, withFailedTurnUsage(new EngineTurnCancelledError(STOPPED_BY_USER), usage));
+            return;
+          }
+          const finalText = turn.text;
+          const nativeId = worker.sessionId ?? sessionKey;
+          this.emit(turn, { type: "result", text: finalText, sessionId: nativeId });
+          await turn.eventChain;
+          this.settleTurn(turn, {
+            text: finalText,
+            sessionId: worker.sessionId ?? undefined,
+            ...(usage ? { usage } : {}),
+          });
+        },
+        async (error: unknown) => {
+          await turn.eventChain;
+          if (turn.done) return;
+          const usage = this.mergeTurnUsage(turn, turn.usage);
+          if (turn.stopRequested) {
+            this.settleTurn(turn, withFailedTurnUsage(new EngineTurnCancelledError(STOPPED_BY_USER), usage));
+            return;
+          }
+          const base = error instanceof Error ? error : new Error(readAcpErrorMessage(error));
+          const wrapped = turn.toolSeen || turn.text.trim()
+            ? new EngineIncompleteResponseError(base.message, "interrupted")
+            : this.withStderr(worker, base);
+          this.settleTurn(turn, withFailedTurnUsage(wrapped, usage));
+        },
+      );
+    });
+  }
+
+  private mergeTurnUsage(turn: Turn, reported: AdapterUsage | undefined): AdapterUsage | undefined {
+    const costDelta = turn.latestCostUsd !== undefined
+      ? Math.max(0, turn.latestCostUsd - (turn.costBaselineUsd ?? 0))
+      : undefined;
+    const validCost = costDelta !== undefined && Number.isFinite(costDelta) && costDelta > 0 ? costDelta : undefined;
+    if (!reported && validCost === undefined) return undefined;
+    return {
+      inputTokens: reported?.inputTokens ?? 0,
+      outputTokens: reported?.outputTokens ?? 0,
+      ...(reported?.cachedTokens ? { cachedTokens: reported.cachedTokens } : {}),
+      ...(validCost !== undefined ? { costUsd: validCost } : {}),
+    };
+  }
+
+  private emit(turn: Turn, event: EngineStreamEvent): void {
+    const handler = turn.onEngineEvent;
+    if (!handler) return;
+    turn.eventChain = turn.eventChain.then(async () => {
+      try {
+        await handler(event);
+      } catch {
+        // Never break ACP stream processing due to observer error.
+      }
+    });
+  }
+
+  private resetInactivityWatchdog(worker: Worker, turn: Turn): void {
+    if (turn.inactivityTimer) {
+      clearTimeout(turn.inactivityTimer);
+      turn.inactivityTimer = undefined;
+    }
+    if (turn.done || turn.timeoutsDisabled || worker.pendingPermissions > 0) return;
+    if (this.inactivityTimeoutMs === null || this.inactivityTimeoutMs <= 0) return;
+    turn.inactivityTimer = setTimeout(() => {
+      void this.requestTurnStop(
+        worker,
+        turn,
+        new Error(`OpenCode turn was inactive for ${this.inactivityTimeoutMs}ms`),
+        { graceMs: 1_000 },
+      );
+    }, this.inactivityTimeoutMs);
+    turn.inactivityTimer.unref?.();
+  }
+
+  private async requestTurnStop(
+    worker: Worker,
+    turn: Turn,
+    reason: Error,
+    killOptions?: { graceMs: number },
+  ): Promise<void> {
+    if (turn.done || turn.stopRequested) return;
+    turn.stopRequested = true;
+    turn.stopKillOptions = killOptions;
+    turn.approvals.abort(reason);
+    if (worker.sessionId && !worker.removed && !worker.exited) {
+      void worker.connection.agent.notify(acpMethods.agent.session.cancel, { sessionId: worker.sessionId }).catch(() => undefined);
+    }
+    turn.stopTimer = setTimeout(() => {
+      if (turn.done) return;
+      const usage = this.mergeTurnUsage(turn, turn.usage);
+      this.settleTurn(turn, withFailedTurnUsage(reason, usage));
+      void this.closeWorker(worker, reason, killOptions);
+    }, this.cancelGraceMs);
+    turn.stopTimer.unref?.();
+  }
+
+  private settleTurn(turn: Turn, outcome: CodexAdapterResponse | Error): void {
+    if (turn.done) return;
+    turn.done = true;
+    if (turn.stopTimer) clearTimeout(turn.stopTimer);
+    if (turn.totalTimer) clearTimeout(turn.totalTimer);
+    if (turn.inactivityTimer) clearTimeout(turn.inactivityTimer);
+    turn.abortCleanup?.();
+    turn.approvals.abort();
+    if (turn.worker.turn === turn) turn.worker.turn = null;
+    turn.worker.lastActivityAt = Date.now();
+    if (outcome instanceof Error) turn.reject(outcome);
+    else turn.resolve(outcome);
+  }
+
+  async steerActiveTurn(
+    sessionId: string,
+    input: {
+      text: string;
+      throwOnError?: boolean;
+      onOutcome?: (outcome: SteeringApplication, meta?: { live?: boolean }) => void;
+    },
+  ): Promise<boolean> {
+    const trimmed = input.text.trim();
+    if (!trimmed) return false;
+    const worker = this.workers.get(sessionId);
+    if (!worker || worker.removed || worker.closing || !worker.sessionId) {
+      if (input.throwOnError) throw new EngineSteeringRejectedError("not_ready");
+      return false;
+    }
+    const turn = worker.turn;
+    if (!turn || turn.done || turn.stopRequested) {
+      if (input.throwOnError) throw new EngineSteeringRejectedError("stale");
+      return false;
+    }
+    if (!this.supportsSessionSteering(sessionId)) {
+      if (input.throwOnError) throw new EngineSteeringRejectedError("unsupported");
+      return false;
+    }
+
+    try {
+      const response = await withTimeout(
+        (worker.connection.agent as unknown as {
+          request(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
+        }).request("_session/steering", {
+          sessionId: worker.sessionId,
+          prompt: [{ type: "text", text: trimmed }],
+          _meta: { steering: { idleBehavior: "promptRequired" } },
+        }),
+        this.steerTimeoutMs,
+        "OpenCode steering request timed out",
+      );
+      const outcome = typeof response?.outcome === "string" ? response.outcome : "";
+      if (outcome === "injected") {
+        input.onOutcome?.({ status: "applied", via: "fold" }, { live: true });
+        return true;
+      }
+      if (outcome === "promptRequired") {
+        input.onOutcome?.({ status: "dropped", reason: "not_started" });
+        if (input.throwOnError) throw new EngineSteeringRejectedError("stale");
+        return false;
+      }
+      if (input.throwOnError) throw new Error(`Unexpected OpenCode steering outcome: ${outcome || "unknown"}`);
+      return false;
+    } catch (error) {
+      if (error instanceof EngineSteeringRejectedError) throw error;
+      if (error instanceof RequestError && error.code === -32601) {
+        if (input.throwOnError) throw new EngineSteeringRejectedError("unsupported");
+        return false;
+      }
+      if (input.throwOnError) throw error instanceof Error ? error : new Error(readAcpErrorMessage(error));
+      return false;
+    }
+  }
+
+  private handleUpdate(worker: Worker, notification: SessionNotification): void {
+    worker.lastActivityAt = Date.now();
+    const update = notification.update as Record<string, unknown>;
+    const kind = typeof update.sessionUpdate === "string" ? update.sessionUpdate : "";
+
+    if (kind === "available_commands_update") {
+      const raw = Array.isArray(update.availableCommands) ? update.availableCommands : [];
+      const parsed: Array<{ name: string; description: string }> = [];
+      for (const item of raw) {
+        const rec = asRecord(item);
+        const name = typeof rec?.name === "string" ? rec.name.trim() : "";
+        if (!name || !NATIVE_COMMAND_NAME.test(name)) continue;
+        parsed.push({
+          name,
+          description: typeof rec?.description === "string" ? rec.description.trim().slice(0, 240) : "",
+        });
+        if (parsed.length >= MAX_NATIVE_COMMANDS) break;
+      }
+      this.cachedCommands = parsed;
+      this.receivedCommands = true;
+      return;
+    }
+
+    if (kind === "config_option_update") {
+      worker.configOptions = normalizeConfigOptions(update.configOptions);
+      return;
+    }
+
+    if (kind === "current_mode_update") {
+      if (typeof update.currentModeId === "string") worker.currentModeId = update.currentModeId;
+      return;
+    }
+
+    // Child-session updates carry a distinct sessionId or child metadata; route to tool_progress
+    // without polluting the parent turn's final assistant_text.
+    const meta = asRecord(update._meta);
+    const isChildSession = Boolean(worker.sessionId && notification.sessionId && notification.sessionId !== worker.sessionId)
+      || Boolean(meta?.["opencode/childSessionId"] || meta?.childSessionId);
+
+    const turn = worker.turn;
+    if (!turn || turn.done) {
+      if (kind === "usage_update") this.recordUsageUpdate(worker, null, update);
+      return;
+    }
+    this.resetInactivityWatchdog(worker, turn);
+
+    if (isChildSession) {
+      const parentToolId = typeof meta?.parentToolCallId === "string"
+        ? meta.parentToolCallId
+        : typeof meta?.["opencode/parentToolCallId"] === "string"
+          ? meta["opencode/parentToolCallId"]
+          : undefined;
+      if (kind === "agent_message_chunk" && parentToolId) {
+        const content = asRecord(update.content);
+        if (content?.type === "text" && typeof content.text === "string" && content.text) {
+          this.emit(turn, {
+            type: "tool_progress",
+            toolUseId: parentToolId,
+            text: content.text,
+            delta: true,
+            sessionId: worker.sessionId ?? undefined,
+          });
+        }
+      }
+      return;
+    }
+
+    if (kind === "agent_message_chunk") {
+      const content = asRecord(update.content);
+      if (content?.type === "text" && typeof content.text === "string" && content.text.length > 0) {
+        turn.text += content.text;
+        turn.onProgress?.(turn.text);
+        this.emit(turn, {
+          type: "assistant_text",
+          text: content.text,
+          delta: true,
+          sessionId: worker.sessionId ?? undefined,
+        });
+      }
+      return;
+    }
+
+    if (kind === "agent_thought_chunk") {
+      const content = asRecord(update.content);
+      if (content?.type === "text" && typeof content.text === "string" && content.text.length > 0) {
+        this.emit(turn, {
+          type: "thinking",
+          text: content.text,
+          delta: true,
+          sessionId: worker.sessionId ?? undefined,
+        });
+      }
+      return;
+    }
+
+    if (kind === "usage_update") {
+      this.recordUsageUpdate(worker, turn, update);
+      return;
+    }
+
+    if (kind === "session_info_update") {
+      const compaction = asRecord(meta?.["opencode/compaction"]);
+      if (compaction && typeof compaction.status === "string") {
+        const status = compaction.status === "started" || compaction.status === "completed" || compaction.status === "failed"
+          ? compaction.status
+          : undefined;
+        if (status) {
+          const id = typeof compaction.messageId === "string" && compaction.messageId ? compaction.messageId : `compact-${randomUUID().slice(0, 8)}`;
+          this.emit(turn, {
+            type: "context_compaction",
+            id,
+            status,
+            sessionId: worker.sessionId ?? undefined,
+          });
+        }
+      }
+      return;
+    }
+
+    if (kind === "plan") {
+      const entries = Array.isArray(update.entries) ? update.entries : [];
+      const todos = entries
+        .map((entry) => asRecord(entry))
+        .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry.content === "string" && entry.content.trim()))
+        .map((entry) => ({
+          content: String(entry.content).trim(),
+          status: mapPlanStatus(entry.status),
+        }));
+      if (todos.length > 0) {
+        this.emit(turn, { type: "plan_update", todos, sessionId: worker.sessionId ?? undefined });
+      }
+      return;
+    }
+
+    if (kind === "tool_call" || kind === "tool_call_update") {
+      this.handleToolUpdate(worker, turn, update);
+    }
+  }
+
+  private recordUsageUpdate(worker: Worker, turn: Turn | null, update: Record<string, unknown>): void {
+    const used = typeof update.used === "number" && Number.isFinite(update.used) ? update.used : undefined;
+    const size = typeof update.size === "number" && Number.isFinite(update.size) ? update.size : undefined;
+    if (used !== undefined && size !== undefined && size > 0) {
+      worker.contextUsage = { used, size };
+    }
+    const cost = asRecord(update.cost);
+    const amount = typeof cost?.amount === "number" && Number.isFinite(cost.amount) ? cost.amount : undefined;
+    if (amount !== undefined && amount >= 0) {
+      worker.sessionCostUsd = amount;
+      if (turn) turn.latestCostUsd = amount;
+    }
+  }
+
+  private handleToolUpdate(worker: Worker, turn: Turn, update: Record<string, unknown>): void {
+    const id = typeof update.toolCallId === "string" ? update.toolCallId : "";
+    if (!id || worker.finishedTools.has(id)) return;
+    turn.toolSeen = true;
+
+    let tool = worker.tools.get(id);
+    if (!tool) {
+      const name = (typeof update.name === "string" && update.name.trim())
+        || (typeof update.title === "string" && update.title.trim())
+        || (typeof update.kind === "string" && update.kind.trim())
+        || "tool";
+      tool = {
+        id,
+        name,
+        kind: typeof update.kind === "string" ? update.kind : undefined,
+        title: typeof update.title === "string" ? update.title : undefined,
+        rawInput: update.rawInput,
+        status: typeof update.status === "string" ? update.status : "pending",
+        emittedUse: false,
+        emittedResult: false,
+        emittedPermission: false,
+      };
+      worker.tools.set(id, tool);
+    }
+
+    if (typeof update.name === "string" && update.name.trim()) tool.name = update.name.trim();
+    if (typeof update.kind === "string" && update.kind.trim()) tool.kind = update.kind.trim();
+    if (typeof update.title === "string" && update.title.trim()) tool.title = update.title.trim();
+    if (update.rawInput !== undefined) tool.rawInput = update.rawInput;
+    if (typeof update.status === "string") tool.status = update.status;
+    const locPath = extractLocationPath(update.locations);
+    if (locPath) tool.locationPath = locPath;
+
+    const textOutput = extractTextFromContent(update.content);
+    if (textOutput) tool.lastOutput = textOutput;
+    const diffs = extractDiffsFromContent(update.content, tool.locationPath);
+    if (diffs.length > 0) tool.diffs = diffs;
+
+    const hasMeaningfulInput = tool.rawInput !== undefined && (
+      typeof tool.rawInput !== "object"
+      || tool.rawInput === null
+      || Object.keys(tool.rawInput as Record<string, unknown>).length > 0
+    );
+
+    if (!tool.emittedUse && (hasMeaningfulInput || tool.status === "in_progress" || tool.status === "completed" || tool.status === "failed")) {
+      tool.emittedUse = true;
+      this.emit(turn, {
+        type: "tool_use",
+        toolName: tool.name,
+        toolInput: tool.rawInput ?? (tool.title ? { title: tool.title } : undefined),
+        toolUseId: id,
+        sessionId: worker.sessionId ?? undefined,
+      });
+    }
+
+    if ((tool.status === "completed" || tool.status === "failed") && !tool.emittedResult) {
+      tool.emittedResult = true;
+      const rawOutput = asRecord(update.rawOutput);
+      const metadata = asRecord(rawOutput?.metadata);
+      const exitCode = typeof metadata?.exit === "number"
+        ? metadata.exit
+        : typeof metadata?.exitCode === "number"
+          ? metadata.exitCode
+          : typeof rawOutput?.exitCode === "number"
+            ? rawOutput.exitCode
+            : undefined;
+      const truncated = metadata?.truncated === true || rawOutput?.truncated === true ? true : undefined;
+      const changes = tool.diffs?.map((d) => ({
+        path: d.path,
+        diff: unifiedPatchFromTexts(d.oldText, d.newText, RECORDED_DIFF_MAX_CHARS) ?? "",
+      })).filter((c) => c.diff.length > 0);
+
+      this.emit(turn, {
+        type: "tool_result",
+        toolUseId: id,
+        toolName: tool.name,
+        output: tool.lastOutput ?? (typeof rawOutput?.output === "string" ? rawOutput.output : undefined),
+        isError: tool.status === "failed" || (exitCode !== undefined && exitCode !== 0),
+        ...(exitCode !== undefined ? { exitCode } : {}),
+        ...(truncated ? { truncated: true } : {}),
+        ...(changes && changes.length > 0 ? { changes } : {}),
+        sessionId: worker.sessionId ?? undefined,
+      });
+
+      worker.tools.delete(id);
+      worker.finishedTools.add(id);
+      if (worker.finishedTools.size > MAX_FINISHED_TOOLS_PER_WORKER) {
+        const oldest = worker.finishedTools.values().next().value;
+        if (oldest !== undefined) worker.finishedTools.delete(oldest);
+      }
+    }
+  }
+
+  private async handlePermission(worker: Worker, request: RequestPermissionRequest): Promise<RequestPermissionResponse> {
+    if (!worker || worker.removed || !worker.sessionId || request.sessionId !== worker.sessionId) {
+      return { outcome: { outcome: "cancelled" } };
+    }
+    const options = Array.isArray(request.options) ? request.options : [];
+    const allowOnce = options.find((opt) => opt.kind === "allow_once")?.optionId;
+    const allowAlways = options.find((opt) => opt.kind === "allow_always")?.optionId;
+    const reject = options.find((opt) => opt.kind === "reject_once" || opt.kind === "reject_always")?.optionId;
+
+    if (worker.approvalMode === "bypass") {
+      const selected = allowAlways ?? allowOnce;
+      return selected ? { outcome: { outcome: "selected", optionId: selected } } : { outcome: { outcome: "cancelled" } };
+    }
+
+    const turn = worker.turn;
+    const ask = turn?.onApprovalRequest;
+    if (!turn || turn.done || turn.stopRequested || !ask) {
+      return reject ? { outcome: { outcome: "selected", optionId: reject } } : { outcome: { outcome: "cancelled" } };
+    }
+
+    const toolCall = asRecord(request.toolCall) ?? {};
+    const toolCallId = typeof toolCall.toolCallId === "string" ? toolCall.toolCallId : undefined;
+    const toolName = (typeof toolCall.name === "string" && toolCall.name.trim())
+      || (typeof toolCall.title === "string" && toolCall.title.trim())
+      || (typeof toolCall.kind === "string" && toolCall.kind.trim())
+      || "tool";
+    const toolInput = toolCall.rawInput ?? (toolCall.title ? { title: toolCall.title } : {});
+
+    if (toolCallId) {
+      this.emit(turn, {
+        type: "permission_request",
+        toolName,
+        toolInput,
+        toolUseId: toolCallId,
+        sessionId: worker.sessionId,
+      });
+    }
+
+    const approval: EngineApprovalRequest = {
+      engine: "opencode",
+      toolName,
+      toolInput,
+      cwd: worker.workspacePath,
+      sessionId: worker.sessionId,
+      abortSignal: turn.approvals.signal,
+      approvalScopes: {
+        ...(allowOnce ? { once: "once" } : {}),
+        ...(allowAlways ? { session: "always" } : {}),
+      },
+    };
+
+    worker.pendingPermissions += 1;
+    this.resetInactivityWatchdog(worker, turn);
+    let decision: EngineApprovalDecision;
+    try {
+      decision = await raceAbort<EngineApprovalDecision>(() => ask(approval), turn.approvals.signal, () => ({ behavior: "deny" }));
+    } catch {
+      decision = { behavior: "deny" };
+    } finally {
+      worker.pendingPermissions = Math.max(0, worker.pendingPermissions - 1);
+      if (worker.turn === turn && !turn.done) this.resetInactivityWatchdog(worker, turn);
+    }
+
+    if (turn.done || turn.stopRequested || worker.removed || worker.closing) {
+      return { outcome: { outcome: "cancelled" } };
+    }
+    if (decision.behavior === "allow") {
+      const selected = decision.scope === "session" ? (allowAlways ?? allowOnce) : (allowOnce ?? allowAlways);
+      if (selected) return { outcome: { outcome: "selected", optionId: selected } };
+    }
+    return reject ? { outcome: { outcome: "selected", optionId: reject } } : { outcome: { outcome: "cancelled" } };
+  }
+
+  private async handleElicitation(worker: Worker, request: CreateElicitationRequest): Promise<CreateElicitationResponse> {
+    if (!worker || worker.removed || !CreateElicitationRequestGuard.isForm(request) || !("sessionId" in request) || request.sessionId !== worker.sessionId) {
+      return { action: "cancel" };
+    }
+    const turn = worker.turn;
+    const ask = turn?.onApprovalRequest;
+    if (!turn || turn.done || turn.stopRequested || !ask) return { action: "decline" };
+
+    worker.lastActivityAt = Date.now();
+    const properties = request.requestedSchema.properties ?? {};
+    const entries = Object.entries(properties) as Array<[string, ElicitationPropertySchema]>;
+    if (!entries.length) return { action: "decline" };
+
+    const required = new Set(request.requestedSchema.required ?? []);
+    const { companionByChoice, consumedOtherKeys } = resolveCompanionOtherFields(entries);
+    const isZh = turn.locale === "zh";
+    const answerKeys = new Set<string>();
+    const fieldMap: Array<{
+      key: string;
+      otherKey?: string;
+      answerKey: string;
+      type: "string" | "number" | "integer" | "boolean" | "array";
+      required: boolean;
+      constrained: boolean;
+      options: ElicitationOption[];
+    }> = [];
+    const questions: Array<{
+      question: string;
+      header: string;
+      multi_select: boolean;
+      required: boolean;
+      allowFreeText: boolean;
+      options: Array<{ label: string; description?: string }>;
+    }> = [];
+
+    for (const [key, schema] of entries) {
+      if (consumedOtherKeys.has(key)) continue;
+      const schemaType = (schema as { type?: unknown }).type;
+      if (schemaType !== "string" && schemaType !== "number" && schemaType !== "integer" && schemaType !== "boolean" && schemaType !== "array") {
+        return { action: "decline" };
+      }
+      const otherKey = companionByChoice.get(key);
+      const qIdx = questions.length;
+      const header = (typeof schema.title === "string" && schema.title.trim())
+        || request.requestedSchema.title?.trim()
+        || `Question ${qIdx + 1}`;
+      const baseQuestion = (typeof schema.description === "string" && schema.description.trim())
+        || (!otherKey && entries.length === 1 ? request.message.trim() : "")
+        || header;
+      let answerKey = baseQuestion;
+      if (answerKeys.has(answerKey)) answerKey = `${baseQuestion} (${qIdx + 1})`;
+      while (answerKeys.has(answerKey)) answerKey = `${answerKey} (${key})`;
+      answerKeys.add(answerKey);
+
+      const options: ElicitationOption[] = [];
+      let constrained = false;
+      if (schema.type === "string") {
+        if (Array.isArray(schema.oneOf)) {
+          constrained = true;
+          for (const opt of schema.oneOf) {
+            options.push({
+              label: opt.title.trim() || opt.const,
+              value: opt.const,
+              ...(opt.description?.trim() ? { description: opt.description.trim() } : {}),
+            });
+          }
+        } else if (Array.isArray(schema.enum)) {
+          constrained = true;
+          for (const v of schema.enum) options.push({ label: v, value: v });
+        }
+      } else if (schema.type === "boolean") {
+        constrained = true;
+        options.push(
+          { label: isZh ? "是" : "Yes", value: "true" },
+          { label: isZh ? "否" : "No", value: "false" },
+        );
+      } else if (schema.type === "array") {
+        if (!schema.items || typeof schema.items !== "object") return { action: "decline" };
+        if ("anyOf" in schema.items && Array.isArray(schema.items.anyOf)) {
+          constrained = true;
+          for (const opt of schema.items.anyOf) {
+            options.push({
+              label: opt.title.trim() || opt.const,
+              value: opt.const,
+              ...(opt.description?.trim() ? { description: opt.description.trim() } : {}),
+            });
+          }
+        } else if ("enum" in schema.items && Array.isArray(schema.items.enum)) {
+          constrained = true;
+          for (const v of schema.items.enum) options.push({ label: v, value: v });
+        } else {
+          return { action: "decline" };
+        }
+      }
+
+      const renderedOptions = options.filter((opt) => opt.label.trim().length > 0);
+      fieldMap.push({
+        key,
+        ...(otherKey ? { otherKey } : {}),
+        answerKey,
+        type: schemaType,
+        required: required.has(key),
+        constrained,
+        options,
+      });
+      questions.push({
+        question: answerKey,
+        header,
+        multi_select: schemaType === "array",
+        required: required.has(key),
+        allowFreeText: !constrained || Boolean(otherKey),
+        options: renderedOptions.map(({ label, description }) => ({ label, ...(description ? { description } : {}) })),
+      });
+    }
+
+    const approval: EngineApprovalRequest = {
+      engine: "opencode",
+      toolName: "AskUserQuestion",
+      toolInput: { questions },
+      cwd: worker.workspacePath,
+      sessionId: worker.sessionId!,
+      abortSignal: turn.approvals.signal,
+    };
+
+    worker.pendingPermissions += 1;
+    this.resetInactivityWatchdog(worker, turn);
+    let decision: EngineApprovalDecision;
+    try {
+      decision = await raceAbort<EngineApprovalDecision>(() => ask(approval), turn.approvals.signal, () => ({ behavior: "deny" }));
+    } catch {
+      decision = { behavior: "deny" };
+    } finally {
+      worker.pendingPermissions = Math.max(0, worker.pendingPermissions - 1);
+      if (worker.turn === turn && !turn.done) this.resetInactivityWatchdog(worker, turn);
+    }
+
+    if (turn.done || turn.stopRequested || worker.removed || worker.closing) return { action: "cancel" };
+    if (decision.behavior !== "allow") return { action: "decline" };
+
+    const updatedInput = asRecord(decision.updatedInput);
+    const answers = asRecord(updatedInput?.answers) ?? {};
+    const content: Record<string, ElicitationContentValue> = {};
+
+    for (const field of fieldMap) {
+      const raw = Object.prototype.hasOwnProperty.call(answers, field.answerKey)
+        ? answers[field.answerKey]
+        : Object.prototype.hasOwnProperty.call(answers, field.key)
+          ? answers[field.key]
+          : undefined;
+      if (raw === undefined || raw === null || (typeof raw === "string" && !raw.trim())) {
+        if (field.required) return { action: "decline" };
+        continue;
+      }
+      if (field.type === "boolean") {
+        const text = String(raw).trim().toLowerCase();
+        if (["true", "yes", "1", "是"].includes(text)) content[field.key] = true;
+        else if (["false", "no", "0", "否"].includes(text)) content[field.key] = false;
+        else return { action: "decline" };
+      } else if (field.type === "number" || field.type === "integer") {
+        const num = Number(raw);
+        if (!Number.isFinite(num) || (field.type === "integer" && !Number.isInteger(num))) return { action: "decline" };
+        content[field.key] = num;
+      } else if (field.type === "array") {
+        const parts = Array.isArray(raw) ? raw.map(String) : String(raw).split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean);
+        const matched: string[] = [];
+        const customParts: string[] = [];
+        for (const item of parts) {
+          const hit = matchElicitationOption(field.options, item);
+          if (hit) matched.push(hit.value);
+          else if (field.otherKey) customParts.push(item);
+          else return { action: "decline" };
+        }
+        if (matched.length > 0) content[field.key] = matched;
+        if (customParts.length > 0 && field.otherKey) content[field.otherKey] = customParts.join(", ");
+      } else {
+        const text = String(raw).trim();
+        if (field.constrained) {
+          const hit = matchElicitationOption(field.options, text);
+          if (hit) content[field.key] = hit.value;
+          else if (field.otherKey) content[field.otherKey] = text;
+          else return { action: "decline" };
+        } else {
+          content[field.key] = text;
+        }
+      }
+    }
+
+    return { action: "accept", content };
+  }
+
+  private async withControlConnection<T>(
+    workspace: string,
+    operate: (connection: ClientConnection, initialized: InitializeResponse, setReplay: (replay?: AcpHistoryReplay) => void) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    signal?.throwIfAborted();
+    const env = this.buildSpawnEnv("normal");
+    const child = this.spawnFn(this.executable, ["acp"], {
+      cwd: workspace,
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    if (!child.stdout || !child.stdin) {
+      this.killProcessTreeFn(child.pid, { graceMs: 500 });
+      throw new Error("OpenCode ACP control process failed to expose stdio");
+    }
+
+    let rejectFail!: (error: Error) => void;
+    const failed = new Promise<never>((_resolve, reject) => { rejectFail = reject; });
+    void failed.catch(() => undefined);
+
+    let replay: AcpHistoryReplay | undefined;
+    const stream = createAcpStream(child.stdout, child.stdin, () => undefined, (err) => rejectFail(err));
+    const connection = acpClient()
+      .onNotification(acpMethods.client.session.update, ({ params }) => {
+        if (replay && params.sessionId === replay.sessionId) {
+          replay.add(params.update as { sessionUpdate: string });
+        }
+      })
+      .onRequest(acpMethods.client.session.requestPermission, async () => ({ outcome: { outcome: "cancelled" } }))
+      .onRequest(acpMethods.client.elicitation.create, async () => ({ action: "decline" }))
+      .connect(stream);
+
+    child.once("error", (err) => rejectFail(err));
+    child.once("exit", () => rejectFail(new Error("OpenCode ACP control process exited")));
+
+    const onAbort = () => {
+      rejectFail(new Error("cancelled"));
+      this.killProcessTreeFn(child.pid, { graceMs: 500 });
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    try {
+      const initialized = await withTimeout(
+        Promise.race([
+          connection.agent.request(acpMethods.agent.initialize, {
+            protocolVersion: PROTOCOL_VERSION,
+            clientInfo: { name: "tarobot-control", version: "0.1.0" },
+            clientCapabilities: {},
+          }),
+          failed,
+        ]),
+        this.initializeTimeoutMs,
+        "OpenCode ACP control initialize timed out",
+      );
+      return await Promise.race([
+        operate(connection, initialized, (next) => { replay = next; }),
+        failed,
+      ]);
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+      try { child.stdin?.end?.(); } catch { /* ignore */ }
+      this.killProcessTreeFn(child.pid, { graceMs: 500 });
+    }
+  }
+
+  async listExternalSessions(input?: { cwd?: string; limit?: number }): Promise<ExternalSessionInfo[]> {
+    const workspace = input?.cwd?.trim() || this.workspacePath;
+    const limit = Math.max(1, Math.min(input?.limit ?? 20, 100));
+    return this.withControlConnection(workspace, async (connection) => {
+      const sessions: ExternalSessionInfo[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < 5 && sessions.length < limit; page++) {
+        const res = await withTimeout(
+          connection.agent.request(acpMethods.agent.session.list, {
+            ...(input?.cwd ? { cwd: input.cwd } : {}),
+            ...(cursor ? { cursor } : {}),
+          }),
+          this.initializeTimeoutMs,
+          "OpenCode ACP session/list timed out",
+        );
+        const list = Array.isArray(res.sessions) ? res.sessions : [];
+        for (const item of list) {
+          if (!item.sessionId || sessions.some((s) => s.sessionId === item.sessionId)) continue;
+          sessions.push({
+            sessionId: item.sessionId,
+            cwd: item.cwd || workspace,
+            ...(item.title ? { title: item.title } : {}),
+            ...(item.updatedAt ? { updatedAt: item.updatedAt } : {}),
+          });
+          if (sessions.length >= limit) break;
+        }
+        cursor = typeof res.nextCursor === "string" && res.nextCursor ? res.nextCursor : undefined;
+        if (!cursor || list.length === 0) break;
+      }
+      return sessions;
+    });
+  }
+
+  async validateExternalSession(
+    sessionId: string,
+    input?: { workspaceOverride?: string },
+  ): Promise<ExternalSessionInfo> {
+    const workspace = input?.workspaceOverride?.trim() || this.workspacePath;
+    const sessions = await this.listExternalSessions({ cwd: workspace, limit: 100 });
+    const exact = sessions.find((s) => s.sessionId === sessionId);
+    if (exact) return exact;
+    const all = await this.listExternalSessions({ limit: 100 });
+    const match = all.find((s) => s.sessionId === sessionId);
+    if (match) return match;
+    throw new Error(`OpenCode session "${sessionId}" was not found`);
+  }
+
+  async getHistoryState(
+    sessionId: string,
+    input?: { workspaceOverride?: string; signal?: AbortSignal },
+  ): Promise<NativeHistoryState> {
+    if (isLogicalSessionId(sessionId) || sessionId.startsWith("tarobot-")) {
+      return { head: null, blocked: "not_ready" };
+    }
+    const existing = this.workers.get(sessionId);
+    if (existing && (existing.turn || existing.reserved)) {
+      return { fork: { whole: true, anchored: false }, rewind: false, head: null, blocked: "busy" };
+    }
+    const workspace = input?.workspaceOverride?.trim() || existing?.workspacePath || this.workspacePath;
+    try {
+      const head = await this.withControlConnection(workspace, async (connection, initialized, setReplay) => {
+        const caps = initialized.agentCapabilities?.sessionCapabilities;
+        if (!initialized.agentCapabilities?.loadSession || !caps?.fork) {
+          throw new OpenCodeHistoryError("unsupported");
+        }
+        const replay = new AcpHistoryReplay(sessionId, () => new OpenCodeHistoryError("not_ready"));
+        setReplay(replay);
+        try {
+          await withTimeout(
+            connection.agent.request(acpMethods.agent.session.load, { sessionId, cwd: workspace, mcpServers: [] }),
+            this.initializeTimeoutMs,
+            "OpenCode ACP history load timed out",
+          );
+          return replay.digest();
+        } finally {
+          setReplay(undefined);
+          if (caps.close) {
+            await withTimeout(
+              connection.agent.request(acpMethods.agent.session.close, { sessionId }),
+              this.closeTimeoutMs,
+              "OpenCode ACP history close timed out",
+            ).catch(() => undefined);
+          }
+        }
+      }, input?.signal);
+      return { fork: { whole: true, anchored: false }, rewind: false, head };
+    } catch (error) {
+      const reason = historyRejection(error);
+      return {
+        ...(reason !== "unsupported" ? { fork: { whole: true, anchored: false }, rewind: false } : {}),
+        head: null,
+        blocked: reason === "source_missing" ? "source_missing" : "not_ready",
+      };
+    }
+  }
+
+  async forkHistory(
+    sessionId: string,
+    input?: {
+      anchor?: import("./adapter.js").NativeHistoryAnchor;
+      expectedHead?: string | null;
+      workspaceOverride?: string;
+      signal?: AbortSignal;
+    },
+  ): Promise<NativeHistoryResult> {
+    if (input?.anchor) return { outcome: "rejected", reason: "unsupported", detail: "OpenCode ACP supports whole-session fork only" };
+    if (isLogicalSessionId(sessionId) || sessionId.startsWith("tarobot-")) {
+      return { outcome: "rejected", reason: "not_ready" };
+    }
+    const existing = this.workers.get(sessionId);
+    if (existing && (existing.turn || existing.reserved)) {
+      return { outcome: "rejected", reason: "busy" };
+    }
+    const workspace = input?.workspaceOverride?.trim() || existing?.workspacePath || this.workspacePath;
+    let candidateSessionId: string | undefined;
+    try {
+      return await this.withControlConnection(workspace, async (connection, initialized, setReplay) => {
+        const caps = initialized.agentCapabilities?.sessionCapabilities;
+        if (!initialized.agentCapabilities?.loadSession || !caps?.fork) {
+          throw new OpenCodeHistoryError("unsupported");
+        }
+        const replay = new AcpHistoryReplay(sessionId, () => new OpenCodeHistoryError("not_ready"));
+        setReplay(replay);
+        try {
+          await withTimeout(
+            connection.agent.request(acpMethods.agent.session.load, { sessionId, cwd: workspace, mcpServers: [] }),
+            this.initializeTimeoutMs,
+            "OpenCode ACP fork load timed out",
+          );
+          const head = replay.digest();
+          if (input?.expectedHead !== undefined && input.expectedHead !== null && input.expectedHead !== head) {
+            return { outcome: "rejected", reason: "source_changed" };
+          }
+          const forked = await withTimeout(
+            connection.agent.request(acpMethods.agent.session.fork, { sessionId, cwd: workspace, mcpServers: [] }),
+            this.initializeTimeoutMs,
+            "OpenCode ACP session/fork timed out",
+          );
+          if (!forked.sessionId || forked.sessionId === sessionId) {
+            return { outcome: "unknown", detail: "OpenCode ACP did not return a distinct forked session id" };
+          }
+          candidateSessionId = forked.sessionId;
+          if (caps.close) {
+            await withTimeout(
+              connection.agent.request(acpMethods.agent.session.close, { sessionId: forked.sessionId }),
+              this.closeTimeoutMs,
+              "OpenCode ACP close forked session timed out",
+            ).catch(() => undefined);
+          }
+          return {
+            outcome: "applied",
+            sessionId: forked.sessionId,
+            head,
+            boundary: "whole",
+          };
+        } finally {
+          setReplay(undefined);
+          if (caps.close) {
+            await withTimeout(
+              connection.agent.request(acpMethods.agent.session.close, { sessionId }),
+              this.closeTimeoutMs,
+              "OpenCode ACP close source session timed out",
+            ).catch(() => undefined);
+          }
+        }
+      }, input?.signal);
+    } catch (error) {
+      if (input?.signal?.aborted) return { outcome: "rejected", reason: "cancelled" };
+      if (candidateSessionId) {
+        return { outcome: "unknown", detail: readAcpErrorMessage(error), candidateSessionId };
+      }
+      return { outcome: "rejected", reason: historyRejection(error), detail: readAcpErrorMessage(error) };
+    }
+  }
+
+  async openSideSession(input: {
+    sourceSessionId: string;
+    tools?: "inherited";
+    workspaceOverride?: string;
+    locale?: import("../runtime/locale.js").Locale;
+    abortSignal?: AbortSignal;
+  }): Promise<EngineSideSession> {
+    if (this.destroyed) throw new Error("expired");
+    if (isLogicalSessionId(input.sourceSessionId) || input.sourceSessionId.startsWith("tarobot-")) {
+      throw new Error("no_main_session");
+    }
+    input.abortSignal?.throwIfAborted();
+
+    const runtimeConfig = await this.loadRuntimeConfig();
+    const workspace = input.workspaceOverride?.trim() || this.workspacePath;
+    const inheritedTools = input.tools === "inherited";
+    const env = this.buildSpawnEnv(inheritedTools ? runtimeConfig.approvalMode : "bypass");
+    const child = this.spawnFn(this.executable, ["acp"], {
+      cwd: workspace,
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    if (!child.stdout || !child.stdin) {
+      this.killProcessTreeFn(child.pid, { graceMs: 500 });
+      throw new Error("OpenCode ACP side process failed to expose stdio");
+    }
+
+    let exited = false;
+    let disposed = false;
+    let forkId: string | undefined;
+    let promptCaps: InitializeResponse["agentCapabilities"] | undefined;
+    let activeSideTurn: { text: string; emit: (event: EngineStreamEvent) => void | Promise<void>; chain: Promise<void> } | null = null;
+    let rejectFailure!: (error: Error) => void;
+    const failurePromise = new Promise<never>((_resolve, reject) => { rejectFailure = reject; });
+    void failurePromise.catch(() => undefined);
+
+    const stream = createAcpStream(child.stdout, child.stdin, () => undefined, (err) => rejectFailure(err));
+    const connection = acpClient()
+      .onNotification(acpMethods.client.session.update, ({ params }) => {
+        const current = activeSideTurn;
+        if (!current || params.sessionId !== forkId) return;
+        const update = params.update as Record<string, unknown>;
+        if (update.sessionUpdate === "agent_message_chunk") {
+          const content = asRecord(update.content);
+          if (content?.type === "text" && typeof content.text === "string" && content.text) {
+            current.text += content.text;
+            current.chain = current.chain.then(() => current.emit({ type: "assistant_text", text: content.text as string, delta: true })).catch(() => undefined);
+          }
+        } else if (update.sessionUpdate === "agent_thought_chunk") {
+          const content = asRecord(update.content);
+          if (content?.type === "text" && typeof content.text === "string" && content.text) {
+            current.chain = current.chain.then(() => current.emit({ type: "thinking", text: content.text as string, delta: true })).catch(() => undefined);
+          }
+        }
+      })
+      .onRequest(acpMethods.client.session.requestPermission, async ({ params }) => {
+        if (!inheritedTools) return { outcome: { outcome: "cancelled" } };
+        const allow = params.options?.find((opt) => opt.kind === "allow_always" || opt.kind === "allow_once");
+        return allow ? { outcome: { outcome: "selected", optionId: allow.optionId } } : { outcome: { outcome: "cancelled" } };
+      })
+      .onRequest(acpMethods.client.elicitation.create, async () => ({ action: "decline" }))
+      .connect(stream);
+
+    child.once("error", (err) => { exited = true; rejectFailure(err); });
+    child.once("exit", () => { exited = true; rejectFailure(new Error("OpenCode side process exited")); });
+
+    let disposal: Promise<void> | undefined;
+    const dispose = (): Promise<void> => disposal ??= (async () => {
+      disposed = true;
+      try {
+        if (forkId && !exited) {
+          await withTimeout(
+            connection.agent.request(acpMethods.agent.session.close, { sessionId: forkId }),
+            this.closeTimeoutMs,
+            "OpenCode side close timed out",
+          ).catch(() => undefined);
+          await withTimeout(
+            connection.agent.request(acpMethods.agent.session.delete, { sessionId: forkId }),
+            this.closeTimeoutMs,
+            "OpenCode side delete timed out",
+          ).catch(() => undefined);
+        }
+      } finally {
+        try { child.stdin?.end?.(); } catch { /* ignore */ }
+        this.killProcessTreeFn(child.pid, { graceMs: 500 });
+        this.sideDisposers.delete(dispose);
+      }
+    })();
+    this.sideDisposers.add(dispose);
+
+    try {
+      const initialized = await withTimeout(
+        Promise.race([
+          connection.agent.request(acpMethods.agent.initialize, {
+            protocolVersion: PROTOCOL_VERSION,
+            clientInfo: { name: "tarobot-side", version: "0.1.0" },
+            clientCapabilities: {},
+          }),
+          failurePromise,
+        ]),
+        this.initializeTimeoutMs,
+        "OpenCode side initialize timed out",
+      );
+      promptCaps = initialized.agentCapabilities ?? undefined;
+      const caps = initialized.agentCapabilities?.sessionCapabilities;
+      if (!caps?.fork || !caps.delete) throw new Error("unsupported");
+
+      const forked = await withTimeout(
+        Promise.race([
+          connection.agent.request(acpMethods.agent.session.fork, {
+            sessionId: input.sourceSessionId,
+            cwd: workspace,
+            mcpServers: inheritedTools ? this.resolveMcpServers(env) : [],
+          }),
+          failurePromise,
+        ]),
+        this.initializeTimeoutMs,
+        "OpenCode side fork timed out",
+      );
+      if (!forked.sessionId || forked.sessionId === input.sourceSessionId) {
+        throw new Error("OpenCode ACP did not return a distinct side session id");
+      }
+      forkId = forked.sessionId;
+      let options = normalizeConfigOptions((forked as { configOptions?: unknown }).configOptions);
+
+      if (runtimeConfig.model) {
+        const modelOpt = findConfigOption(options, "model", "model");
+        if (modelOpt && modelOpt.currentValue !== runtimeConfig.model) {
+          const res = await withTimeout(
+            connection.agent.request(acpMethods.agent.session.setConfigOption, {
+              sessionId: forkId,
+              configId: modelOpt.id,
+              value: runtimeConfig.model,
+            }),
+            this.initializeTimeoutMs,
+            "OpenCode side model config timed out",
+          );
+          options = normalizeConfigOptions(asRecord(res)?.configOptions);
+        }
+      }
+      if (!inheritedTools) {
+        const modeOpt = findConfigOption(options, "mode", "mode");
+        if (modeOpt && modeOpt.options.some((opt) => opt.value === "plan")) {
+          await withTimeout(
+            connection.agent.request(acpMethods.agent.session.setConfigOption, {
+              sessionId: forkId,
+              configId: modeOpt.id,
+              value: "plan",
+            }),
+            this.initializeTimeoutMs,
+            "OpenCode side plan mode timed out",
+          );
+        }
+      }
+      input.abortSignal?.throwIfAborted();
+    } catch (error) {
+      await dispose().catch(() => undefined);
+      if (isMissingSessionError(error)) throw new Error("no_main_session");
+      throw error;
+    }
+
+    const sideSessionId = forkId!;
+    return {
+      nativeId: sideSessionId,
+      send: async (request) => {
+        if (disposed || exited) throw new Error("expired");
+        if (activeSideTurn) throw new Error("busy");
+        request.abortSignal.throwIfAborted();
+
+        const files = request.attachments ?? [];
+        const embedded = promptCaps?.promptCapabilities?.embeddedContext === true;
+        const images = promptCaps?.promptCapabilities?.image === true;
+        if (files.some((f) => f.kind === "image") && !images) throw new Error("attachment_unsupported");
+
+        const body = sideAttachmentPrompt(request.text, files, { paths: true, native: embedded ? ["image", "text"] : ["image"] });
+        const privateTurn = renderPrivateTurnInstructions(request.turnInstructions);
+        const blocks: ContentBlock[] = [{ type: "text", text: privateTurn ? `${privateTurn}\n\n${body}` : body }];
+        for (const file of files) {
+          if (file.kind === "image") {
+            blocks.push({
+              type: "image",
+              mimeType: file.mime,
+              data: (await readFile(file.path)).toString("base64"),
+              uri: pathToFileURL(file.path).href,
+            });
+          } else if (file.kind === "text" && embedded) {
+            blocks.push({
+              type: "resource",
+              resource: {
+                uri: pathToFileURL(file.path).href,
+                mimeType: file.mime === "application/octet-stream" ? "text/plain" : file.mime,
+                text: file.text ?? "",
+              },
+            });
+          }
+        }
+
+        const current = { text: "", emit: request.onEngineEvent, chain: Promise.resolve() };
+        activeSideTurn = current;
+        let rejectAbort!: (error: Error) => void;
+        const aborted = new Promise<never>((_resolve, reject) => { rejectAbort = reject; });
+        void aborted.catch(() => undefined);
+        const onAbort = () => {
+          void connection.agent.notify(acpMethods.agent.session.cancel, { sessionId: sideSessionId }).catch(() => undefined);
+          rejectAbort(new Error("cancelled"));
+        };
+        request.abortSignal.addEventListener("abort", onAbort, { once: true });
+
+        try {
+          const response = await Promise.race([
+            connection.agent.request(acpMethods.agent.session.prompt, { sessionId: sideSessionId, prompt: blocks }),
+            failurePromise,
+            aborted,
+          ]);
+          await current.chain;
+          const usage = extractToolUsage((response as { usage?: unknown }).usage);
+          await request.onEngineEvent({ type: "result", text: current.text, sessionId: sideSessionId });
+          return { text: current.text, sessionId: sideSessionId, ...(usage ? { usage } : {}) };
+        } finally {
+          request.abortSignal.removeEventListener("abort", onAbort);
+          if (activeSideTurn === current) activeSideTurn = null;
+        }
+      },
+      dispose,
+    };
+  }
+
+  async restartSession(
+    sessionId: string,
+    options?: EngineSessionRestartOptions,
+  ): Promise<EngineSessionRestartResult> {
+    const worker = this.workers.get(sessionId);
+    const proc = worker && !worker.removed
+      ? {
+          exited: observeEngineProcessExit(worker.child),
+          stop: () => this.closeWorker(worker, new Error("Session restarted"), { graceMs: 1_000 }),
+        }
+      : undefined;
+    return this.restarts.close(sessionId, proc, options?.beforeStop);
+  }
+
+  private withStderr(worker: Worker, error: Error): Error {
+    const stderr = worker.stderrTail.trim();
+    return stderr && !error.message.includes(stderr) ? new Error(`${error.message}\n\nOpenCode stderr:\n${stderr}`) : error;
+  }
+
+  private failWorker(worker: Worker, error: Error): void {
+    worker.failure ??= error;
+    const turn = worker.turn;
+    if (turn && !turn.done) {
+      const usage = this.mergeTurnUsage(turn, turn.usage);
+      const failure = turn.stopRequested
+        ? new EngineTurnCancelledError(STOPPED_BY_USER)
+        : turn.toolSeen || turn.text.trim()
+          ? new EngineIncompleteResponseError(error.message, "interrupted")
+          : error;
+      this.settleTurn(turn, withFailedTurnUsage(failure, usage));
+    }
+    if (worker.removed) return;
+    this.removeWorker(worker);
+    this.killProcessTreeFn(worker.child.pid, { graceMs: 500 });
+  }
+
+  private removeWorker(worker: Worker): void {
+    worker.removed = true;
+    worker.rejectStart?.(worker.failure ?? new Error("OpenCode ACP worker is no longer available"));
+    for (const [key, candidate] of this.workers) {
+      if (candidate === worker) this.workers.delete(key);
+    }
+  }
+
+  private closeWorker(worker: Worker, error?: Error, killOptions?: { graceMs: number }): Promise<void> {
+    if (worker.closing) return worker.closing;
+    worker.closing = (async () => {
+      const turn = worker.turn;
+      if (error) worker.failure ??= error;
+      this.removeWorker(worker);
+      if (turn && !turn.done) {
+        const usage = this.mergeTurnUsage(turn, turn.usage);
+        this.settleTurn(turn, withFailedTurnUsage(error ?? new Error("OpenCode ACP worker was closed"), usage));
+      }
+      const closeCap = worker.initialized?.agentCapabilities?.sessionCapabilities?.close;
+      if (worker.sessionId && closeCap && !worker.exited) {
+        await withTimeout(
+          worker.connection.agent.request(acpMethods.agent.session.close, { sessionId: worker.sessionId }),
+          this.closeTimeoutMs,
+          "OpenCode ACP session/close timed out",
+        ).catch(() => undefined);
+      }
+      try { worker.child.stdin?.end?.(); } catch { /* ignore */ }
+      if (!worker.exited) this.killProcessTreeFn(worker.child.pid, killOptions);
+    })();
+    return worker.closing;
+  }
+
+  private async reapIdleWorkers(): Promise<void> {
+    if (this.reaping) return;
+    this.reaping = true;
+    try {
+      const now = Date.now();
+      for (const worker of new Set(this.workers.values())) {
+        if (worker.removed || worker.turn || worker.reserved || worker.pendingPermissions > 0) continue;
+        if (now - worker.lastActivityAt < this.idleWorkerTtlMs) continue;
+        void this.closeWorker(worker);
+      }
+    } finally {
+      this.reaping = false;
+    }
+  }
+
+  destroy(): Promise<void> {
+    if (!this.destroyPromise) {
+      this.destroyed = true;
+      this.destroyPromise = this.destroyInternal();
+    }
+    return this.destroyPromise;
+  }
+
+  private async destroyInternal(): Promise<void> {
+    if (this.sweepTimer) clearInterval(this.sweepTimer);
+    for (const worker of new Set(this.workers.values())) {
+      if (worker.rejectStart) void this.closeWorker(worker, new Error("Adapter destroyed"));
+    }
+    const created = await Promise.allSettled([...this.pendingWorkers.values()]);
+    const workers = new Set(this.workers.values());
+    for (const result of created) if (result.status === "fulfilled") workers.add(result.value);
+    await Promise.all([
+      ...[...workers].map((worker) => this.closeWorker(worker, new Error("Adapter destroyed"))),
+      ...[...this.sideDisposers].map((dispose) => dispose().catch(() => undefined)),
+    ]);
+    this.workers.clear();
+    this.pendingWorkers.clear();
+  }
+}
+
+export const OPENCODE_EFFORT_FROM_WIRE = fromOpenCodeEffort;

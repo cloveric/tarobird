@@ -264,6 +264,7 @@ export function discoverWindowsEngineDirectories(
       path.win32.join(validHome, ".claude", "local"),
       path.win32.join(validHome, ".kimi-code", "bin"),
       path.win32.join(validHome, ".kimi", "bin"),
+      path.win32.join(validHome, ".opencode", "bin"),
       path.win32.join(validHome, ".dsh", "bin"),
     ] : []),
     ...(piAgent ? [path.win32.join(piAgent, "bin")] : []),
@@ -293,6 +294,7 @@ export function discoverEngineDirectories(
   const data = root("XDG_DATA_HOME", path.join(home, ".local/share"));
   const fnm = root("FNM_DIR", fnmDirectory(home, data, platform));
   const candidates = [
+    path.join(home, ".opencode", "bin"),
     path.join(root("VOLTA_HOME", path.join(home, ".volta")), "bin"),
     path.join(root("BUN_INSTALL", path.join(home, ".bun")), "bin"),
     path.join(root("ASDF_DATA_DIR", path.join(home, ".asdf")), "shims"),

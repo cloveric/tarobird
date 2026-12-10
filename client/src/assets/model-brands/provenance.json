@@ -26,6 +26,13 @@
       "name": "kimi",
       "url": "https://raw.githubusercontent.com/lobehub/lobe-icons/bcdb7c82792a854c2967f7328e11a30205ea584d/packages/static-svg/icons/kimi.svg",
       "sha256": "ed08131b46acf70e6e2144eceb775e74098b58ea65fa21eaee04be7b05cfe63b"
+    },
+    {
+      "name": "opencode",
+      "source": "https://github.com/anomalyco/opencode",
+      "license": "MIT",
+      "notes": "Monochrome geometric OpenCode nested-square emblem adapted for 24x24 mask-image rendering.",
+      "sha256": "cef7fbeea1176c4a57356b7618c843ffbf5439a8def9f33d4e901639ab141580"
     }
   ]
 }
