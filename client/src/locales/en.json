@@ -8224,5 +8224,20 @@
   "保存为常用工作区": "Save to saved workspaces",
   "留空时自动为这个 Bot 创建独立工作区，也可以选择主机上的项目目录或与其他 Bot 共享同一目录。": "Leave on the default to create a private workspace for this Bot, or pick a project folder on the Host (including one shared with another Bot).",
   "{0} 也在使用这个工作区；同时改同一批文件可能互相覆盖。": "{0} also uses this workspace; editing the same files at the same time may overwrite each other's changes.",
-  "当前目录已有 Bot 使用：{0}": "Also used by: {0}"
+  "当前目录已有 Bot 使用：{0}": "Also used by: {0}",
+  "原白板当前未打开；请先打开原白板，或取消白板回填后直接发送。": "The original board is currently closed. Reopen it, or cancel whiteboard insertion to send directly.",
+  "原设计当前未打开；请先打开原设计，或取消设计关联后直接发送。": "The original design is currently closed. Reopen it, or remove the design target to send directly.",
+  "打开原白板": "Open original board",
+  "打开原设计": "Open original design",
+  "原白板已不存在，已自动取消白板回填关联，现在可以直接发送消息。": "The original board no longer exists. Whiteboard insertion has been cleared, so you can send messages directly.",
+  "原设计已不存在，已自动取消设计关联，现在可以直接发送消息。": "The original design no longer exists. The design target has been cleared, so you can send messages directly.",
+  "原白板已不存在，已自动取消白板回填关联，请确认草稿后再次发送。": "The original board no longer exists. Whiteboard insertion has been cleared; review your draft and send again.",
+  "原设计已不存在，已自动取消设计关联，请确认草稿后再次发送。": "The original design no longer exists. The design target has been cleared; review your draft and send again.",
+  "请先在工作台打开原白板，再发送改图材料；也可在下方点击“打开原白板”或“取消白板回填”。草稿已保留。": "Open the original board in the workbench before sending image-edit materials, or click \"Open original board\" or \"Cancel whiteboard insertion\" below. Your draft is kept.",
+  "请先在工作台打开原设计，再发送评论；也可在下方点击“打开原设计”或“取消设计关联”。草稿已保留。": "Open the original design in the workbench before sending comments, or click \"Open original design\" or \"Remove design target\" below. Your draft is kept.",
+  "原图或标注附件已变更，已自动取消白板回填关联。请确认附件后重新发送，或从白板重新发起标注。": "The original or annotated attachments changed, so whiteboard insertion was cleared. Review your attachments and send again, or start annotation again from the board.",
+  "引用图片": "Quote image",
+  "白板编辑": "Edit in whiteboard",
+  "图片快捷操作": "Image quick actions",
+  "当前对话不可引用图片。": "Images cannot be quoted in this conversation."
 }
