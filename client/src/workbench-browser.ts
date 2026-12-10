@@ -9,7 +9,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 
 export type BrowserScope = { host: string; user: string; conversation: string };
-export type BrowserTabState = { zoomFactor?: number; devicePreview?: BrowserDevicePreview; tab: string; url?: string; title?: string; loading?: boolean; canGoBack?: boolean; canGoForward?: boolean; navigation?: number; sleeping?: boolean; takeover?: boolean; activity?: string; fullscreen?: boolean; popup?: boolean; requestedUrl?: string; notice?: string; error?: string };
+export type BrowserTabState = { zoomFactor?: number; devicePreview?: BrowserDevicePreview; tab: string; opener?: string; url?: string; title?: string; loading?: boolean; canGoBack?: boolean; canGoForward?: boolean; navigation?: number; sleeping?: boolean; takeover?: boolean; activity?: string; fullscreen?: boolean; popup?: boolean; requestedUrl?: string; notice?: string; error?: string };
 export type BrowserReceipt = { status: "ok" | "failed" | "cancelled" | "unknown" | "paused" | "needs_user"; action?: string; window?: string; tab?: string; error?: string; url?: string; title?: string; navigation?: number; image?: { mime: string; data: string; width: number; height: number }; [key: string]: unknown };
 export type BrowserEvent = { kind: string; tab?: string; scope?: BrowserScope; [key: string]: unknown };
 export class BrowserDispatchRejected extends Error {}

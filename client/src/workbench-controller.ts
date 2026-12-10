@@ -895,12 +895,15 @@ export class WorkbenchController {
   private browserEvent(event: BrowserEvent): void {
     if (this.disposed || !event.tab || !this.snapshot.ready) return;
     if (event.kind === "opened" && !this.snapshot.layout.tabs.some(tab => tab.id === event.tab) && typeof event.opener === "string" && this.snapshot.layout.tabs.some(tab => tab.id === event.opener && tab.kind === "browser")) {
+      const browserTabs = new Map(this.snapshot.browserTabs);
+      browserTabs.set(event.tab, { ...browserTabs.get(event.tab), tab: event.tab, opener: event.opener, url: typeof event.url === "string" ? event.url : undefined });
+      this.publish({ browserTabs });
       void this.change({ type: "open", tab: { id: event.tab, kind: "browser", title: "网页", url: typeof event.url === "string" ? event.url : "about:blank" } }).catch(error => this.setError(errorCode(error))); return;
     }
     const tab = this.snapshot.layout.tabs.find(tab => tab.id === event.tab && tab.kind === "browser"); if (!tab) return;
     const previous = this.snapshot.browserTabs.get(tab.id), state: BrowserTabState = { ...previous, tab: tab.id };
     if (event.kind === "state") {
-      for (const name of ["url", "title"] as const) if (typeof event[name] === "string") state[name] = event[name];
+      for (const name of ["url", "title", "opener"] as const) if (typeof event[name] === "string") state[name] = event[name];
       for (const name of ["loading", "canGoBack", "canGoForward"] as const) if (typeof event[name] === "boolean") state[name] = event[name];
       if (typeof event.navigation === "number") state.navigation = event.navigation;
       if (typeof event.zoomFactor === "number" && Number.isFinite(event.zoomFactor)) state.zoomFactor = event.zoomFactor;
@@ -916,7 +919,18 @@ export class WorkbenchController {
     else if (event.kind === "activity") state.activity = event.bot ? String(event.current ?? "pending") : undefined;
     else if (event.kind === "gone") state.error = String(event.reason ?? "page_unavailable");
     else if (event.kind === "blocked" && event.what === "navigation") state.notice = String(event.reason ?? "unsupported_scheme");
-    else if (event.kind === "closed") { void this.serial(async () => { if (this.snapshot.layout.tabs.some(value => value.id === tab.id)) await this.changeNow({ type: "close", id: tab.id }); }).catch(error => this.setError(errorCode(error))); return; }
+    else if (event.kind === "closed") {
+      const opener = previous?.opener;
+      void this.serial(async () => {
+        if (this.snapshot.layout.tabs.some(value => value.id === tab.id)) {
+          const wasActive = this.snapshot.layout.active === tab.id;
+          await this.changeNow({ type: "close", id: tab.id });
+          if (wasActive && opener && this.snapshot.layout.tabs.some(value => value.id === opener)) {
+            await this.changeNow({ type: "select", id: opener });
+          }
+        }
+      }).catch(error => this.setError(errorCode(error))); return;
+    }
     const browserTabs = new Map(this.snapshot.browserTabs); browserTabs.set(tab.id, state); this.publish({ browserTabs });
   }
   cancel(frame: WorkbenchCancelFrame): void {

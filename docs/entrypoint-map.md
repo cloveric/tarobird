@@ -5281,10 +5281,15 @@ Electron `browser.test.mjs` (URL/header bounds, per-session versions and filter
 restoration) and `browser-extensions.test.mjs`. Source-level Mac playback and
 native browser checks do not certify Windows installed-App acceptance. This is
 desktop page-session behavior; the headless Host/CLI contract is unchanged.
-Google account URLs use a cancel-first system-browser handoff, including direct
-navigation, redirects and popups; no login cookies are imported. Receipts keep
-external handoff distinct from page navigation or successful authorization.
-See [Google sign-in handoff](client/google-browser-handoff-2026-11-14.md).
+User-driven Google account navigations, redirects, and OAuth popups load inside
+the desktop browser using the stripped Chromium User-Agent (`browserUserAgent`);
+`window.open` OAuth popups attach as managed tabs with `outlivesOpener: true`
+and preserved `window.opener`, while `signin/rejected` keeps its explicit
+system-browser fallback banner (`browser-google-signin.ts`). Bot-driven
+requests targeting `https://accounts.google.com` pause with `needs_user`
+(`google_sign_in_requires_user`) and hand control to the user; no login cookies
+are imported and `src/gdocs/` PKCE loopback OAuth is unchanged.
+See [Google sign-in in the desktop browser](client/google-browser-handoff-2026-11-14.md).
 User takeover can only be resumed by trusted UI. `workbench-browser.ts` merges
 native layout across panels and hides pages behind dialogs/menus.
 `BrowserPageTools.tsx` and `workbench-browser-tools.ts` add trusted-user page

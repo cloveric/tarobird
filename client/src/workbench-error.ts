@@ -61,6 +61,7 @@ export function workbenchErrorText(code: string, _locale?: Locale): string {
     navigation_not_committed: t("尚未确认网页已打开，请查看当前页面后重试。"),
     navigation_blocked: t("此地址无法在工作台中打开，请使用有效的网页地址。"),
     google_sign_in_external: t("Google 登录需要在系统浏览器中继续，网页登录状态不会同步回内置浏览器。"),
+    google_sign_in_requires_user: t("Google 登录需要你亲自在当前网页完成，Bot 不会代为输入账号密码。"),
     invalid_url: t("网址格式无效，请检查输入。"),
     unsupported_scheme: t("工作台只支持普通网页地址，请输入 HTTP 或 HTTPS 网址。"),
     timeout: t("网页操作等待超时，请先查看当前页面，避免重复执行。"),

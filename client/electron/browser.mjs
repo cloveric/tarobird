@@ -234,6 +234,10 @@ export class WorkbenchBrowser {
     if (!this.#live(tab)) throw new BrowserError(tab.state === 'sleeping' ? 'tab_sleeping' : 'tab_closed');
     if (task.source === 'bot' && tab.revoked) throw new BrowserError('scope_revoked');
     if (task.source === 'bot' && tab.control === 'user') throw new BrowserError('user_control', 'paused');
+    if (task.source === 'bot' && isGoogleSignInURL(tab.contents?.getURL() || tab.url)) {
+      this.#pauseBotForGoogleSignIn(tab, tab.contents?.getURL() || tab.url);
+      throw new BrowserError('google_sign_in_requires_user', 'needs_user');
+    }
     if (task.source === 'bot' && tab.tool) throw new BrowserError('page_tool_active', 'paused');
     if (tab.crashed && !['reload', 'navigate'].includes(task.args.action)) throw new BrowserError('page_unavailable');
     if (task.source === 'bot' && this.#hidden()) throw new BrowserError('window_hidden', 'paused');
@@ -303,7 +307,7 @@ export class WorkbenchBrowser {
       case 'wake': return this.#wake(args, tab, task);
       case 'navigate': {
         const url = navigationURL(args.url);
-        if (isGoogleSignInURL(url)) return this.#googleNavigate(args, tab, task, url);
+        if (task.source === 'bot' && isGoogleSignInURL(url)) return this.#pauseBotNavigateForGoogleSignIn(args, tab, task, url);
         return this.#navigate(args, tab, task, () => contents.loadURL(url));
       }
       case 'back': case 'forward': {
@@ -373,6 +377,7 @@ export class WorkbenchBrowser {
     });
     if (outcome.committed) return this.#receipt(args, tab, 'ok', { evidence: { committed: true, sameDocument: !!outcome.sameDocument } });
     if (outcome.error) return this.#receipt(args, tab, 'failed', { error: 'navigation_failed', detail: { code: outcome.error, description: String(outcome.description).slice(0, 200) } });
+    if (tab.blockedDuring === 'google_sign_in_requires_user') return this.#receipt(args, tab, 'needs_user', { error: 'google_sign_in_requires_user', evidence: { committed: false } });
     if (tab.blockedDuring) return this.#receipt(args, tab, 'failed', { error: 'navigation_blocked', detail: { reason: tab.blockedDuring } });
     if (outcome.thrown) return this.#receipt(args, tab, 'failed', { error: /^[a-z_]{3,64}$/.test(outcome.thrown) ? outcome.thrown : 'navigation_failed' });
     if (outcome.gone) return this.#receipt(args, tab, 'unknown', { error: 'tab_closed' });
@@ -531,9 +536,9 @@ export class WorkbenchBrowser {
       if (this.#live(tab)) return this.#receipt(args, tab, 'ok', { existing: true });
       this.#install(tab, new this.electron.WebContentsView({ webPreferences: this.#preferences(this.#session(tab.scope)) }));
       tab.wakeOnShow = false;
-      if (isGoogleSignInURL(tab.url)) {
+      if (task.source === 'bot' && isGoogleSignInURL(tab.url)) {
         const url = tab.url; tab.url = 'about:blank';
-        const result = await this.#googleNavigate(args, tab, task, url);
+        const result = this.#pauseBotNavigateForGoogleSignIn(args, tab, task, url);
         this.#apply(); return result;
       }
       const reloaded = tab.navigation > 0, result = await this.#navigate(args, tab, task, () => tab.contents.loadURL(tab.url));
@@ -599,11 +604,24 @@ export class WorkbenchBrowser {
     try { contents.setZoomMode('isolated'); } catch { /* not supported */ }
     this.#applyZoom(tab);
   }
+  #isBotDriven(tab) {
+    return tab.current?.source === 'bot' || this.now() < (tab.syntheticUntil ?? 0);
+  }
+  #pauseBotForGoogleSignIn(tab, url) {
+    tab.control = 'user';
+    this.#emit({ kind: 'control', tab: tab.id, control: 'user' });
+    this.blocked(tab, 'navigation', 'google_sign_in_requires_user', url);
+  }
+  #pauseBotNavigateForGoogleSignIn(args, tab, task, url) {
+    this.#check(tab, task);
+    this.#pauseBotForGoogleSignIn(tab, url);
+    return this.#receipt(args, tab, 'needs_user', { error: 'google_sign_in_requires_user', evidence: { committed: false } });
+  }
   #guard(tab, event, url, main) {
-    if (isGoogleSignInURL(url)) {
+    if (isGoogleSignInURL(url) && this.#isBotDriven(tab)) {
       event.preventDefault();
-      this.blocked(tab, 'navigation', 'google_sign_in_external', url);
-      if (main) void this.#openGoogleSignIn(tab, url);
+      this.#pauseBotForGoogleSignIn(tab, url);
+      this.#interrupt(tab, 'google_sign_in_requires_user', 'needs_user', true);
       return;
     }
     const result = classifyURL(url);
@@ -678,35 +696,44 @@ export class WorkbenchBrowser {
   }
 
   #windowOpen(tab, details) {
-    if (isGoogleSignInURL(details.url)) { void this.#openGoogleSignIn(tab, details.url); return { action: 'deny' }; }
+    if (isGoogleSignInURL(details.url) && this.#isBotDriven(tab)) {
+      this.#pauseBotForGoogleSignIn(tab, details.url);
+      this.#interrupt(tab, 'google_sign_in_requires_user', 'needs_user', true);
+      return { action: 'deny' };
+    }
     const target = classifyURL(details.url || 'about:blank');
     if (target.kind === 'external') { void this.openExternal(tab, details.url, true); return { action: 'deny' }; }
     if (target.kind !== 'web' || this.#quitting || tab.revoked || resetting.has(tab.scope.host) || compatGates.has(tab.contents?.session)) { this.blocked(tab, 'window', target.reason ?? 'unavailable', details.url); return { action: 'deny' }; }
-    if (details.disposition === 'new-window' || details.features) {
-      if (tab.popups.size >= 4) { this.blocked(tab, 'window', 'popup_limit', details.url); return { action: 'deny' }; }
-      const feature = name => { const match = new RegExp(`(?:^|,)\\s*${name}\\s*=\\s*(\\d+)`, 'i').exec(details.features ?? ''); return match ? Number(match[1]) : undefined; };
-      const size = (value, fallback) => Math.min(1400, Math.max(240, value ?? fallback));
-      // Login popups keep opener semantics in this tab's session. They are not
-      // App windows: no preload, no native IPC, closed with their tab.
-      return { action: 'allow', outlivesOpener: false, overrideBrowserWindowOptions: { parent: this.window, width: size(feature('width'), 520), height: size(feature('height'), 680),
-        show: false, autoHideMenuBar: true, fullscreenable: false, backgroundColor: '#ffffff', webPreferences: this.#preferences(tab.contents.session) } };
-    }
     if (this.#tabs.size >= this.limits.tabs || this.#occupiedPages() >= this.limits.liveTabs) {
       this.blocked(tab, 'window', 'live_limit', details.url); this.#emit({ kind: 'tab-request', tab: tab.id, url: target.url }); return { action: 'deny' };
     }
-    return { action: 'allow', outlivesOpener: true, createWindow: options => {
-      const child = this.#newTab({ id: `w${randomUUID().replace(/-/g, '').slice(0, 24)}`, scope: tab.scope, key: tab.key, url: target.url, title: '', opener: tab.id });
-      this.#install(child, new this.electron.WebContentsView({ webContents: options.webContents, webPreferences: options.webPreferences }));
-      void this.#defaultZoom(child).then(() => { this.#applyZoom(child); this.#emitState(child); });
-      this.#emit({ kind: 'opened', tab: child.id, opener: tab.id, url: target.url });
-      return child.contents;
-    } };
+    // Open links and OAuth popups (including `new-window` / `features`) as real
+    // managed tabs in the same session with `window.opener` preserved so
+    // third-party "Continue with Google" popups can post back to their opener.
+    const preferences = this.#preferences(tab.contents.session);
+    return {
+      action: 'allow',
+      outlivesOpener: true,
+      overrideBrowserWindowOptions: { webPreferences: preferences },
+      createWindow: options => {
+        const child = this.#newTab({ id: `w${randomUUID().replace(/-/g, '').slice(0, 24)}`, scope: tab.scope, key: tab.key, url: target.url, title: '', opener: tab.id });
+        if (isGoogleSignInURL(target.url)) child.control = 'user';
+        this.#install(child, new this.electron.WebContentsView({ webContents: options.webContents, webPreferences: options.webPreferences ?? preferences }));
+        void this.#defaultZoom(child).then(() => { this.#applyZoom(child); this.#emitState(child); });
+        this.#emit({ kind: 'opened', tab: child.id, opener: tab.id, url: target.url });
+        return child.contents;
+      },
+    };
   }
   #popup(tab, child) {
     const contents = child.webContents, id = contents.id;
     tab.popups.add(child); routes.set(id, { manager: this, tab, popup: true });
     contents.setWindowOpenHandler(details => {
-      if (isGoogleSignInURL(details.url)) { void this.#openGoogleSignIn(tab, details.url); return { action: 'deny' }; }
+      if (isGoogleSignInURL(details.url) && this.#isBotDriven(tab)) {
+        this.#pauseBotForGoogleSignIn(tab, details.url);
+        this.#interrupt(tab, 'google_sign_in_requires_user', 'needs_user', true);
+        return { action: 'deny' };
+      }
       const target = classifyURL(details.url || '');
       if (target.kind === 'web' && target.url !== 'about:blank') void this.#spawn(tab, target.url);
       else if (target.kind === 'external') void this.openExternal(tab, details.url, true);
@@ -1209,47 +1236,6 @@ export class WorkbenchBrowser {
     return true;
   }
   /** mailto/tel/sms only, after the person confirms in a native dialog. */
-  async #googleNavigate(args, tab, task, url) {
-    this.#check(tab, task);
-    const opened = await this.#openGoogleSignIn(tab, url, () => { this.#check(tab, task); }, () => { task.dispatched = true; });
-    this.#check(tab, task);
-    return this.#receipt(args, tab, 'needs_user', { error: 'google_sign_in_external', evidence: { externalOpened: opened, committed: false } });
-  }
-
-  async #openGoogleSignIn(tab, url, check = () => {}, dispatch = () => {}) {
-    this.blocked(tab, 'navigation', 'google_sign_in_external', url);
-    const contents = tab.contents, navigation = tab.navigation, generation = this.#generation;
-    const current = () => !this.#disposed && !this.#quitting && generation === this.#generation && this.#tabs.get(tab.id) === tab
-      && this.#live(tab) && tab.contents === contents && tab.navigation === navigation && !tab.revoked
-      && !resetting.has(tab.scope.host) && !compatGates.has(contents?.session) && !this.window.isDestroyed() && this.window.isVisible();
-    if (!isGoogleSignInURL(url) || !current() || this.now() - (tab.googleSignInAt ?? 0) < 3000) return false;
-    tab.googleSignInAt = this.now();
-    const loc = this.locale;
-    const ask = this.#prompts.then(async () => {
-      if (!current()) return false;
-      check();
-      const { response } = await this.electron.dialog.showMessageBox(this.window, { type: 'question', title: 'TaroBird',
-        message: pickElectronCopy(loc, {
-          zh: '在默认浏览器中继续 Google 登录？',
-          en: 'Continue Google sign-in in your default browser?',
-          ja: '既定のブラウザで Google ログインを続行しますか？',
-        }),
-        detail: pickElectronCopy(loc, {
-          zh: 'Google 要求在外部浏览器中完成此登录。请在那里继续使用网页；网页登录状态不会复制回 TaroBird。应用授权会通过对应的回调完成。',
-          en: 'Google requires an external browser for this sign-in. Continue using the website there; its sign-in session will not be copied into TaroBird. App authorization returns through its own callback.',
-          ja: 'Google のログインには外部ブラウザが必要です。そちらでログインを続行してください（ブラウザのログイン状態は TaroBird にはコピーされません。アプリ連携の認証は専用コールバックで完了します）。',
-        }),
-        buttons: pickElectronCopy(loc, { zh: ['取消', '打开浏览器'], en: ['Cancel', 'Open browser'], ja: ['キャンセル', 'ブラウザを開く'] }), defaultId: 0, cancelId: 0, noLink: true });
-      if (response !== 1 || !current()) return false;
-      check();
-      dispatch();
-      await this.electron.shell.openExternal(url);
-      return true;
-    });
-    this.#prompts = ask.catch(() => false);
-    return ask.catch(() => false);
-  }
-
   async openExternal(tab, raw, openHere = false) {
     const target = classifyURL(raw ?? '');
     if (target.kind !== 'external' || this.#quitting || !this.window.isVisible()) { this.blocked(tab, 'external', target.reason ?? 'unavailable', raw); return false; }
