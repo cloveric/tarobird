@@ -125,8 +125,9 @@ import {
   updateTeamworkDraft,
   workflowConfig,
 } from "./storage.js";
-import { TeamworkAssistantPanel } from "./TeamworkAssistantPanel.js";
+import { TeamworkAssistantPanel, type TeamworkAssistantMessage } from "./TeamworkAssistantPanel.js";
 import { askTeamworkAssistant, assistantTargets, bindRepeatedParticipants } from "./assistant-session.js";
+import type { AssistantPatchSummary } from "./assistant-plan.js";
 import "./teamwork.css";
 
 const NO_PERMISSION_CHECKS: TeamworkCrossHostPermissionCheck[] = [];
@@ -313,15 +314,31 @@ export function TeamworkWorkspace({
   const [assistantBusy, setAssistantBusy] = useState(false);
   const [assistantError, setAssistantError] = useState("");
   const [assistantStatus, setAssistantStatus] = useState("");
+  const [assistantMessages, setAssistantMessages] = useState<TeamworkAssistantMessage[]>([]);
+  const assistantConversationRef = useRef<string | undefined>(undefined);
   const [assistantCollapsed, setAssistantCollapsed] = useState(!startBlank);
+  const clearAssistantThread = useCallback(() => {
+    assistantConversationRef.current = undefined;
+    setAssistantMessages([]);
+    setAssistantError("");
+    setAssistantStatus("");
+  }, []);
   const resetAssistant = useCallback(() => {
     assistantRequest.current?.abort();
     assistantRequest.current = undefined;
+    assistantConversationRef.current = undefined;
     setAssistantScope(makeId("editor"));
     setAssistantKey("");
     setAssistantBusy(false);
     setAssistantError("");
     setAssistantStatus("");
+    setAssistantMessages([]);
+  }, []);
+  const selectAssistantEditor = useCallback((nextKey: string) => {
+    setAssistantKey(prev => {
+      if (prev !== nextKey) assistantConversationRef.current = undefined;
+      return nextKey;
+    });
   }, []);
   const startingRunRef = useRef<symbol | undefined>(undefined);
   const lastUndoCoalesceRef = useRef<{ key: string; at: number } | undefined>(undefined);
@@ -1477,9 +1494,21 @@ export function TeamworkWorkspace({
   }])), [hosts]);
   const runningRef = useRef(running);
   runningRef.current = running;
+  const formatAssistantPatchReceipt = (summary: AssistantPatchSummary): string => {
+    const parts: string[] = [];
+    if (summary.addedNodes > 0) parts.push(t("新增 {0} 个节点", summary.addedNodes));
+    if (summary.updatedNodes > 0) parts.push(t("更新 {0} 个节点", summary.updatedNodes));
+    if (summary.removedNodes > 0) parts.push(t("移除 {0} 个节点", summary.removedNodes));
+    if (summary.addedEdges > 0) parts.push(t("新增 {0} 条连线", summary.addedEdges));
+    if (summary.updatedEdges > 0) parts.push(t("更新 {0} 条连线", summary.updatedEdges));
+    if (summary.removedEdges > 0) parts.push(t("移除 {0} 条连线", summary.removedEdges));
+    return parts.length > 0 ? t("已应用画布修改：{0}", parts.join(t("、"))) : t("已应用画布修改");
+  };
+
   const editWithAssistant = async (request: string): Promise<boolean> => {
     const editor = editors.find(item => item.key === assistantKey);
-    if (!editor || !request.trim() || assistantRequest.current || savingRef.current || runningRef.current || startingRunRef.current) return false;
+    const trimmed = request.trim();
+    if (!editor || !trimmed || assistantRequest.current || savingRef.current || runningRef.current || startingRunRef.current) return false;
     const controller = new AbortController();
     assistantRequest.current = controller;
     const epoch = workflowEpochRef.current;
@@ -1490,22 +1519,61 @@ export function TeamworkWorkspace({
         throw new Error(t("画布已发生变化，请根据最新画布重新提交要求。"));
       }
     };
+    const userMessageId = makeId("amsg");
+    setAssistantMessages(prev => [...prev, { id: userMessageId, role: "user", text: trimmed, at: Date.now() }]);
     setAssistantBusy(true);
     setAssistantError("");
     setAssistantStatus("");
     try {
-      const input = { hosts: () => hostsRef.current, scope: assistantScope, editor, request: request.trim(), config: base, signal: controller.signal };
-      const next = await askTeamworkAssistant(input);
+      const input = {
+        hosts: () => hostsRef.current,
+        scope: assistantScope,
+        editor,
+        request: trimmed,
+        config: base,
+        conversationId: assistantConversationRef.current,
+        signal: controller.signal,
+      };
+      const outcome = await askTeamworkAssistant(input);
+      if (!live()) return false;
+      assistantConversationRef.current = outcome.conversationId;
+      if (outcome.kind === "message") {
+        setAssistantMessages(prev => [...prev, {
+          id: makeId("amsg"),
+          role: "assistant",
+          text: outcome.text,
+          at: Date.now(),
+          editorKey: editor.key,
+          editorName: editor.botName,
+        }]);
+        setAssistantError("");
+        setAssistantStatus("");
+        return true;
+      }
       guard();
-      await bindRepeatedParticipants(base, next, input.hosts, input.scope, guard, input.signal);
+      await bindRepeatedParticipants(base, outcome.config, input.hosts, input.scope, guard, input.signal);
       guard();
-      const saved = await handleSave({ proposal: next, saveGoal: false });
+      const saved = await handleSave({ proposal: outcome.config, saveGoal: false });
       if (!live() || !saved) return false;
+      const receipt = formatAssistantPatchReceipt(outcome.summary);
+      setAssistantMessages(prev => [...prev, {
+        id: makeId("amsg"),
+        role: "assistant",
+        text: receipt,
+        applied: true,
+        at: Date.now(),
+        editorKey: editor.key,
+        editorName: editor.botName,
+      }]);
       setAssistantStatus(t("画布修改已保存。"));
       requestAnimationFrame(() => { if (live()) fitNodesToView(configRef.current.nodes); });
       return true;
     } catch (err) {
-      if (live()) setAssistantError(workflowError(err, t("助手未能修改画布。")));
+      if (live()) {
+        const message = workflowError(err, t("助手未能修改画布。"));
+        setAssistantError(message);
+        setAssistantMessages(prev => [...prev, { id: makeId("amsg"), role: "error", text: message, at: Date.now() }]);
+      }
       return false;
     } finally {
       if (assistantRequest.current === controller) {
@@ -2016,7 +2084,8 @@ export function TeamworkWorkspace({
                   : <Avatar kind="bot" id={option.botId} name={option.botName} size={size} />}
               </AvatarProvider>;
             }}
-            onSelect={setAssistantKey} onSubmit={editWithAssistant} defaultCollapsed={assistantCollapsed} disabled={saving || running}
+            onSelect={selectAssistantEditor} onSubmit={editWithAssistant} messages={assistantMessages} onResetThread={clearAssistantThread}
+            defaultCollapsed={assistantCollapsed} disabled={saving || running}
             busy={assistantBusy} status={assistantStatus} error={assistantError} />
           {keyboardConnectFrom && (
             <div className="teamwork-keyboard-connect-hint" role="status">

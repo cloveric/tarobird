@@ -182,6 +182,83 @@ test.describe("Team work visual multi-session workflow canvas", () => {
     await expect(panel.getByRole("textbox")).toHaveValue("帮我起个名字");
   });
 
+  test("edit assistant renders Bot clarifying questions as normal chat messages, keeps history and editor thread, and resizes (#763)", async ({ page }) => {
+    await page.addInitScript(() => {
+      const inputs: Array<{ text: string; conversationId: string }> = [];
+      Object.assign(window, { assistantInputs763: inputs });
+      window.addEventListener("teamwork-assistant-input", e => inputs.push((e as CustomEvent).detail));
+    });
+    await page.setViewportSize({ width: 1320, height: 820 });
+    await page.goto(baseUrl + "?blank=1&assistant=1");
+    const panel = page.getByRole("region", { name: "工作流编辑助手" });
+    await panel.getByRole("button", { name: "交给", exact: true }).click();
+    // Pick the Bot (not an existing conversation) so the assistant allocates a dedicated editor conversation
+    // and must reuse the exact same conversationId across follow-up turns.
+    await page.getByRole("listbox", { name: "交给", exact: true }).getByRole("option").filter({ hasText: "Codex 架构师" }).first().click();
+
+    const longRequest = [
+      "请帮我搭建「方案梳理 → 代码审查 → 发布汇总」流程，参考链接：",
+      "https://github.com/example/sample-app/issues/42",
+      "另外如果代码审查不通过，请自动打回重改，不要无限循环。",
+    ].join("\n");
+    const requestBox = panel.getByRole("textbox");
+    await requestBox.fill(longRequest);
+    const send = panel.getByRole("button", { name: "交给 Bot 修改" });
+    await send.click();
+    const inputs = () => page.evaluate(() => (window as unknown as { assistantInputs763: Array<{ text: string; conversationId: string }> }).assistantInputs763);
+    await expect.poll(async () => (await inputs()).length).toBe(1);
+
+    // Bot replies with a two-part plain-text clarifying question.
+    const question = "在修改画布前，我先确认两件事：\n1. 代码审查节点是否需要限定最多 2 轮打回？\n2. 发布汇总是否交由同一位 Bot 输出更新说明？";
+    await page.evaluate(text => window.dispatchEvent(new CustomEvent("teamwork-assistant-answer", {
+      detail: { text, authorId: "bot_codex" },
+    })), question);
+
+    // Shown as a normal Bot chat message in full, NOT as an error!
+    await expect(panel.locator(".teamwork-assistant-msg.is-bot .teamwork-assistant-msg-bubble")).toContainText("2. 发布汇总是否交由同一位 Bot 输出更新说明？");
+    await expect(panel.locator(".teamwork-assistant-msg.is-error")).toHaveCount(0);
+    await expect(panel).toHaveAttribute("data-tone", "idle");
+    await expect(requestBox).toHaveValue("");
+
+    // Reply to the clarifying question in the same editor conversation.
+    const firstConvId = (await inputs())[0]!.conversationId;
+    await requestBox.fill("1. 是，最多 2 轮；2. 可以，请直接生成画布。");
+    await send.click();
+    await expect.poll(async () => (await inputs()).length).toBe(2);
+    expect((await inputs())[1]!.conversationId).toBe(firstConvId);
+
+    const roster = JSON.parse((await inputs())[1]!.text.split("Available matching participants: ")[1]!.split("\n")[0]!) as Array<{ ref: string; bot: string; chat?: string }>;
+    const codexRef = roster.find(p => p.bot === "Codex 架构师" && !p.chat)!.ref;
+    await page.evaluate(ref => window.dispatchEvent(new CustomEvent("teamwork-assistant-answer", {
+      detail: {
+        text: JSON.stringify({
+          name: "周报发布流水线",
+          nodes: [
+            { id: "plan", participant: ref, role: "方案梳理" },
+            { id: "review", participant: ref, role: "代码审查" },
+          ],
+          edges: [{ id: "e1", fromNodeId: "plan", toNodeId: "review", relation: "review_loop", maxRounds: 2 }],
+        }),
+        authorId: "bot_codex",
+      },
+    })), codexRef);
+
+    // Patch applied + green confirmation receipt + full earlier chat history still visible!
+    await expect(page.locator(".teamwork-node")).toHaveCount(2);
+    await expect(panel.locator(".teamwork-assistant-applied-badge")).toContainText("已应用画布修改");
+    await expect(panel.locator(".teamwork-assistant-msg.is-user")).toHaveCount(2);
+    await expect(panel.locator(".teamwork-assistant-msg.is-bot")).toHaveCount(2);
+
+    // Desktop right-edge resize handle widens the panel cleanly.
+    const widthBefore = (await panel.boundingBox())!.width;
+    const resizeHandle = panel.getByRole("separator", { name: "调整编辑助手面板宽度" });
+    await resizeHandle.focus();
+    await resizeHandle.press("ArrowRight");
+    await resizeHandle.press("ArrowRight");
+    const widthAfter = (await panel.boundingBox())!.width;
+    expect(widthAfter).toBeGreaterThan(widthBefore);
+  });
+
   test("grant reads ignore drag and equivalent host rerenders, but react to authorization inputs and poll", async ({ page }) => {
     await page.clock.install();
     await page.addInitScript(() => {

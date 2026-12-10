@@ -6,7 +6,7 @@ import { teamworkFinalReply, teamworkReplyFailed } from "../../../src/client-pro
 import { TeamworkReplyInactivity, teamworkReplyContent } from "../../../src/client-protocol/teamwork-progress.js";
 import { allocateTeamworkConversation, teamworkConversationRequest, type TeamworkWorkflowConfig } from "../../../src/client-protocol/teamwork.js";
 import { hasActiveRunCard, legacyForegroundReply, repliesToInput } from "./orchestrator.js";
-import { applyAssistantReply, buildAssistantRequest, type AssistantTarget } from "./assistant-plan.js";
+import { buildAssistantRequest, parseAssistantReply, type AssistantPatchSummary, type AssistantTarget } from "./assistant-plan.js";
 import { conversationSortAt } from "../conversation-inbox.js";
 import { isDispatcher } from "../dispatcher.js";
 
@@ -90,15 +90,19 @@ export async function bindRepeatedParticipants(base: TeamworkWorkflowConfig, con
   }
 }
 
+export type AssistantSessionOutcome =
+  | { kind: "patch"; config: TeamworkWorkflowConfig; summary: AssistantPatchSummary; conversationId: string }
+  | { kind: "message"; text: string; conversationId: string };
+
 export async function askTeamworkAssistant(input: {
   hosts: () => readonly AdhdHost[]; editor: AssistantTarget; scope: string; config: TeamworkWorkflowConfig;
-  request: string; signal: AbortSignal;
-}): Promise<TeamworkWorkflowConfig> {
+  request: string; conversationId?: string; signal: AbortSignal;
+}): Promise<AssistantSessionOutcome> {
   const { editor, signal, config } = input;
   const directory = assistantTargets(input.hosts());
   if (!directory.some(p => p.key === editor.key)) throw new Error(t("所选助手已不可用，请重新选择。"));
   const { text, participants } = buildAssistantRequest(config, directory, input.request);
-  const conversationId = editor.conversationId ?? (await draftChat(input.hosts(), editor, input.scope, t("Teamwork 编辑助手"), "editor", signal)).id;
+  const conversationId = input.conversationId ?? editor.conversationId ?? (await draftChat(input.hosts(), editor, input.scope, t("Teamwork 编辑助手"), "editor", signal)).id;
   const conn = connectionFor(input.hosts(), editor.hostPublicKey);
   const clientMsgId = "twedit_" + crypto.randomUUID();
   signal.throwIfAborted();
@@ -136,5 +140,6 @@ export async function askTeamworkAssistant(input: {
     void read();
   });
   signal.throwIfAborted();
-  return applyAssistantReply(config, participants, reply);
+  const outcome = parseAssistantReply(config, participants, reply);
+  return { ...outcome, conversationId };
 }

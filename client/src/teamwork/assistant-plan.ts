@@ -63,18 +63,43 @@ export function buildAssistantRequest(config: TeamworkWorkflowConfig, options: A
   return { text, participants };
 }
 
-export function applyAssistantReply(base: TeamworkWorkflowConfig, participants: Map<string, AssistantTarget>, reply: string): TeamworkWorkflowConfig {
+export interface AssistantPatchSummary {
+  addedNodes: number;
+  updatedNodes: number;
+  removedNodes: number;
+  addedEdges: number;
+  updatedEdges: number;
+  removedEdges: number;
+}
+
+export type AssistantReplyOutcome =
+  | { kind: "patch"; config: TeamworkWorkflowConfig; summary: AssistantPatchSummary }
+  | { kind: "message"; text: string };
+
+export function parseAssistantReply(
+  base: TeamworkWorkflowConfig,
+  participants: Map<string, AssistantTarget>,
+  reply: string,
+): AssistantReplyOutcome {
   const raw = reply.trim();
+  if (!raw) throw new Error(t("助手没有返回可用的画布修改。"));
   const body = /^\x60\x60\x60(?:json)?\s*\n([\s\S]*?)\n\x60\x60\x60$/i.exec(raw)?.[1] ?? raw;
-  if (!body.startsWith("{")) throw new Error(raw.slice(0, 1200) || t("助手没有返回可用的画布修改。"));
+  if (!body.startsWith("{")) return { kind: "message", text: raw };
   const invalid = () => new Error(t("助手返回的画布修改无效，请补充要求后重试。"));
   let patch: z.infer<typeof patchSchema>;
   try { patch = patchSchema.parse(JSON.parse(body)); } catch { throw invalid(); }
   const nodes = new Map(base.nodes.map(n => [n.id, n]));
   const edges = new Map(base.edges.map(e => [e.id, e]));
+  let addedNodes = 0;
+  let updatedNodes = 0;
+  let removedNodes = 0;
+  let addedEdges = 0;
+  let updatedEdges = 0;
+  const baseEdgeIds = new Set(base.edges.map(e => e.id));
   for (const id of patch.removeEdges) if (!edges.delete(id)) throw invalid();
   for (const id of patch.removeNodes) {
     if (!nodes.delete(id)) throw invalid();
+    removedNodes += 1;
     for (const e of edges.values()) if (e.fromNodeId === id || e.toNodeId === id) edges.delete(e.id);
   }
   for (const change of patch.nodes) {
@@ -86,14 +111,35 @@ export function applyAssistantReply(base: TeamworkWorkflowConfig, participants: 
       const pos = before ?? findOpenPositionForNewNode([...nodes.values()]);
       nodes.set(change.id, { ...binding, id: change.id, kind: target.conversationId ? "conversation" : "bot",
         conversationTitle: target.conversationTitle ?? "", role: change.role ?? before?.role ?? "", x: pos.x, y: pos.y });
-    } else if (before) nodes.set(change.id, { ...before, role: change.role ?? before.role });
+      if (before) updatedNodes += 1;
+      else addedNodes += 1;
+    } else if (before) {
+      nodes.set(change.id, { ...before, role: change.role ?? before.role });
+      updatedNodes += 1;
+    }
   }
   try {
-    for (const change of patch.edges) edges.set(change.id, teamworkEdgeSchema.parse({ ...edges.get(change.id), ...change }));
+    for (const change of patch.edges) {
+      const existed = edges.has(change.id);
+      edges.set(change.id, teamworkEdgeSchema.parse({ ...edges.get(change.id), ...change }));
+      if (existed) updatedEdges += 1;
+      else addedEdges += 1;
+    }
     const config = teamworkWorkflowConfigSchema.parse({ ...base, name: patch.name ?? base.name, description: patch.description ?? base.description,
       nodes: [...nodes.values()], edges: [...edges.values()] });
     if (!base.nodes.length && config.nodes.length) config.nodes = computeLayoutPreset("horizontal", config.nodes, config.edges);
     if (JSON.stringify(config) === JSON.stringify(base)) throw invalid();
-    return config;
+    const removedEdges = [...baseEdgeIds].filter(id => !edges.has(id)).length;
+    return {
+      kind: "patch",
+      config,
+      summary: { addedNodes, updatedNodes, removedNodes, addedEdges, updatedEdges, removedEdges },
+    };
   } catch { throw invalid(); }
+}
+
+export function applyAssistantReply(base: TeamworkWorkflowConfig, participants: Map<string, AssistantTarget>, reply: string): TeamworkWorkflowConfig {
+  const outcome = parseAssistantReply(base, participants, reply);
+  if (outcome.kind === "message") throw new Error(outcome.text.slice(0, 1200));
+  return outcome.config;
 }

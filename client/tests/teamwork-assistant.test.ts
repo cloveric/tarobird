@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyAssistantReply, buildAssistantRequest, type AssistantTarget } from "../src/teamwork/assistant-plan.js";
+import { applyAssistantReply, buildAssistantRequest, parseAssistantReply, type AssistantTarget } from "../src/teamwork/assistant-plan.js";
 import { teamworkWorkflowConfigSchema } from "../../src/client-protocol/teamwork.js";
 
 const blank = teamworkWorkflowConfigSchema.parse({ name: "Studio", nodes: [], edges: [] });
@@ -45,5 +45,22 @@ describe("Teamwork assistant edits", () => {
   });
   it("surfaces a clarification and leaves the canvas alone", () => {
     expect(() => applyAssistantReply(blank, request.participants, "Which studio should draw?")).toThrow("Which studio");
+  });
+  it("parses plain-text clarifying questions as normal chat messages without truncating or throwing (#763)", () => {
+    const longQuestion = "Before editing the canvas, I need two answers:\n1. Should review reuse the existing thread?\n2. What max rounds should the review loop allow? " + "detail ".repeat(220);
+    const outcome = parseAssistantReply(blank, request.participants, longQuestion);
+    expect(outcome).toEqual({ kind: "message", text: longQuestion.trim() });
+  });
+  it("returns structured patch change summary on valid patches and still rejects invalid JSON patches (#763)", () => {
+    const outcome = parseAssistantReply(blank, request.participants, JSON.stringify(graph));
+    expect(outcome.kind).toBe("patch");
+    if (outcome.kind === "patch") {
+      expect(outcome.summary).toEqual({
+        addedNodes: 3, updatedNodes: 0, removedNodes: 0,
+        addedEdges: 2, updatedEdges: 0, removedEdges: 0,
+      });
+    }
+    expect(() => parseAssistantReply(blank, request.participants, "{not valid json")).toThrow();
+    expect(() => parseAssistantReply(blank, request.participants, "   ")).toThrow();
   });
 });
