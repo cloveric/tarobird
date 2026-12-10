@@ -172,3 +172,23 @@ test('a native failure releases the lease instead of throwing into the service',
   assert.equal(t.send({ kind: 'button', x: 0.5, y: 0.5, button: 0, down: true, clicks: 2 }), 'screen_input_denied');
   assert.deepEqual(t.released, ['screen_input_denied']);
 });
+
+test('wall-clock jumps forward or backward do not invalidate an active lease or fresh frame; monotonic limits still enforce expiry', () => {
+  const t = lab();
+  assert.deepEqual(t.grant(), { ok: true });
+  // Forward NTP jump (+15 s) while monotonic only moved 200 ms: active lease and frame remain valid.
+  t.clock.wall += 15_000; t.clock.mono += 200;
+  assert.equal(t.send({ kind: 'move', x: 0.25, y: 0.5 }), null);
+  assert.deepEqual(t.released, []);
+  // Backward NTP jump (-30 s) while monotonic only moved 200 ms: still valid.
+  t.clock.wall -= 30_000; t.clock.mono += 200;
+  assert.equal(t.send({ kind: 'move', x: 0.75, y: 0.5 }), null);
+  assert.deepEqual(t.released, []);
+  // Monotonic frame freshness (2000 ms) still rejects stale frames.
+  t.clock.mono += 1700;
+  assert.equal(t.send({ kind: 'move', x: 0.5, y: 0.5 }), 'screen_frame_stale');
+  // Monotonic lease TTL (6000 ms) still expires the lease.
+  t.clock.mono += 4000;
+  assert.equal(t.send({ kind: 'move', x: 0.5, y: 0.5 }), 'screen_lease_invalid');
+  assert.deepEqual(t.released, ['screen_lease_invalid']);
+});

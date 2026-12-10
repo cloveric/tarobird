@@ -6,7 +6,7 @@ import type { HubConnection } from "./connection.js";
 import type { ScreenStatus } from "../../src/client-protocol/remote-screen.js";
 import { estimateServerTimeOffset, tcpRouteFromConnectionRoute, type ScreenPerformanceSnapshot, type ScreenRouteKind } from "../../src/client-protocol/screen-metrics.js";
 import { screenInputEventSchema, screenKeyCodeSchema } from "../../src/client-protocol/remote-screen.js";
-import { RemoteScreenViewer, supportedScreenCodecs, type ViewerRtcProgress, type ViewerState } from "./remote-screen-viewer.js";
+import { RemoteScreenViewer, supportedScreenCodecs, type ScreenAutoRelease, type ViewerRtcProgress, type ViewerState } from "./remote-screen-viewer.js";
 import { screenError } from "./screen-errors.js";
 import { t, useLocale, type SupportedLocale } from "./i18n.js";
 import "./remote-screen.css";
@@ -106,6 +106,13 @@ function ScreenMetricsOverlay({ metrics, activeRoute, inputTransport, udpStatus,
   </div>;
 }
 
+export function ScreenLastAutoStopNotice({ record, target }: { record: ScreenAutoRelease; target: "macos" | "windows" | "unknown" }) {
+  return <p className="screen-last-auto-stop" data-screen-auto-stop={record.reason}>
+    <span>{t("上次自动停止（{0}）：{1}", record.time, screenError(record.reason, target))}</span>
+    <code className="screen-last-auto-stop-code">{record.reason}</code>
+  </p>;
+}
+
 export function RemoteScreenPanel({connection,hostName,visible,close,openSettings,standalone=false}:{connection:HubConnection;hostName:string;visible:boolean;close:()=>void;openSettings?:()=>void;standalone?:boolean}) {
   const locale = useLocale(), windows = window.tarobotDesktop?.platform === "win32", mobile = isMobileScreenApp(), landscape = useLandscapePhone(mobile);
   const connState = useSyncExternalStore(notify => typeof connection.subscribe === "function" ? connection.subscribe(notify) : () => {}, () => connection.state);
@@ -132,7 +139,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const tcpHint = useRef<{connection: HubConnection; url?: string; route?: ScreenRouteKind}>(undefined);
   const visibleNow=useRef(visible);visibleNow.current=visible;
   const panel=useRef<HTMLElement>(null),canvas=useRef<HTMLCanvasElement>(null),video=useRef<HTMLVideoElement>(null),keyboardButton=useRef<HTMLButtonElement>(null),tray=useRef<HTMLDivElement>(null),viewer=useRef<RemoteScreenViewer>(undefined),attempt=useRef(0);
-  const [status,setStatus]=useState<ScreenStatus>(),[display,setDisplay]=useState(""),[error,setError]=useState(""),[statusError,setStatusError]=useState(""),[notice,setNotice]=useState(""),[state,setState]=useState<ViewerState>({state:"closed",controlling:false,pending:false,fresh:false});
+  const [status,setStatus]=useState<ScreenStatus>(),[display,setDisplay]=useState(""),[error,setError]=useState(""),[statusError,setStatusError]=useState(""),[notice,setNotice]=useState(""),[state,setState]=useState<ViewerState>({state:"closed",controlling:false,pending:false,fresh:false}),[lastAutoRelease,setLastAutoRelease]=useState<ScreenAutoRelease>();
   // Require pointer/touch clicks on "Start control" to originate on that same
   // mounted Start button: a touch/pointer press begun on "Stop control" before
   // a state swap (lease end + fresh frames) must not activate the newly mounted
@@ -213,7 +220,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const reveal=()=>{clearTimeout(hideTimer.current);setChromeVisible(true);};
   const hideLater=()=>{clearTimeout(hideTimer.current);if(fullscreen.active&&state.fresh&&!tools&&!chrome.current?.contains(document.activeElement))hideTimer.current=setTimeout(()=>setChromeVisible(false),2400);};
   useEffect(()=>{reveal();hideLater();return()=>clearTimeout(hideTimer.current);},[fullscreen.active,state.fresh,tools]);
-  useEffect(()=>{if(mobile)clearPicture();setStatus(undefined);setDisplay("");setError("");setStatusError("");setNotice("");setQuality(mobile?"smooth":SCREEN_DEFAULT_QUALITY);setLegacyQuality(false);setText("");setShowText(false);setTools(false);lastClick.current=undefined;setState({state:"closed",controlling:false,pending:false,fresh:false});return()=>{++attempt.current;clearTouch();viewer.current?.dispose();viewer.current=undefined;void retire().catch(()=>undefined);};},[connection]);
+  useEffect(()=>{if(mobile)clearPicture();setStatus(undefined);setDisplay("");setError("");setStatusError("");setNotice("");setLastAutoRelease(undefined);setQuality(mobile?"smooth":SCREEN_DEFAULT_QUALITY);setLegacyQuality(false);setText("");setShowText(false);setTools(false);lastClick.current=undefined;setState({state:"closed",controlling:false,pending:false,fresh:false});return()=>{++attempt.current;clearTouch();viewer.current?.dispose();viewer.current=undefined;void retire().catch(()=>undefined);};},[connection]);
   // While disconnected, refresh permissions and displays after the target
   // recovers or the user returns from Settings. Never reuse another Host's data.
   useEffect(()=>{
@@ -271,8 +278,9 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       const route = connection.state.route;
       tcpHint.current = { connection, url: statusRoute, route: s.udpStatus?.tcpRoute ?? s.udpStatus?.route };
       const connectRoute = resolveScreenRoute(route?.name, route?.url === statusRoute ? tcpHint.current.route : undefined);
-      const metricsOpts = { routeHint: connectRoute, udpRequested: s.udpStatus?.enabled ?? false, serverTimeOffsetMs, rtcSignaling: result.rtcSignaling, videoElement: video.current ?? undefined };
-      const next=new RemoteScreenViewer(result.join,canvas.current,value=>{if(n===attempt.current){if(mobile&&value.state==="closed")clearPicture();setState(value);}},mobile?{...metricsOpts,transport:mobileScreenViewerTransport,flight,inputActive:()=>activeNow.current&&document.hasFocus()&&document.visibilityState==="visible"&&!!panel.current?.contains(document.activeElement)}:{...metricsOpts,flight});viewer.current=next;
+      const connectTarget = s.desktop.platform ?? (knownTarget.current?.connection===connection?knownTarget.current.platform:undefined) ?? "unknown";
+      const metricsOpts = { routeHint: connectRoute, udpRequested: s.udpStatus?.enabled ?? false, serverTimeOffsetMs, rtcSignaling: result.rtcSignaling, videoElement: video.current ?? undefined, targetPlatform: connectTarget };
+      const next=new RemoteScreenViewer(result.join,canvas.current,value=>{if(n===attempt.current){if(mobile&&value.state==="closed")clearPicture();if(value.lastAutoRelease)setLastAutoRelease(value.lastAutoRelease);setState(value);}},mobile?{...metricsOpts,transport:mobileScreenViewerTransport,flight,inputActive:()=>activeNow.current&&document.hasFocus()&&document.visibilityState==="visible"&&!!panel.current?.contains(document.activeElement)}:{...metricsOpts,flight});viewer.current=next;
       next.visibility(visibleNow.current&&document.visibilityState==="visible");await next.open(result.network);
       if(n!==attempt.current){next.dispose();cleanupOnError=false;await retire();return;}next.visibility(visibleNow.current&&document.visibilityState==="visible");
     }catch(e){if(n===attempt.current){viewer.current?.dispose();viewer.current=undefined;setError(mobile&&e instanceof Error&&e.message==="screen_decoder_unavailable"?"screen_mobile_decoder_unavailable":e instanceof Error?e.message:String(e));setState({state:"closed",controlling:false,pending:false,fresh:false});}if(cleanupOnError)await retire().catch(()=>undefined);}};
@@ -395,9 +403,11 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       </div>
     </div>}
     <p className={landscape?"screen-state screen-status-label":"screen-state"} role="status" data-faded={landscape&&calm&&!labelAwake?"":undefined} data-alert={landscape&&attention?"":undefined}>{landscape?statusLabel:<>{fullscreen.error??stateText}{!mobile&&state.controlling&&state.inputTransport&&<span className="screen-resolution"> · {state.inputTransport==="udp_datachannel"?"UDP":"TCP"}</span>}{!error&&!statusError&&!state.reason&&state.fresh&&state.width&&<span className="screen-resolution"> · {state.width} × {state.height}</span>}{error==="screen_quality_unsupported"&&<button onClick={legacyConnect}>{t("以默认画质连接")}</button>}</>}</p>
+    {!landscape&&lastAutoRelease&&<ScreenLastAutoStopNotice record={lastAutoRelease} target={errorTarget}/>}
     {!landscape&&settingsShown&&<p className="screen-state"><button onClick={openSettings}>{t("屏幕控制设置")}</button></p>}
     {landscape&&(error==="screen_quality_unsupported"||settingsShown)&&<div className="screen-status-actions">{error==="screen_quality_unsupported"&&<button onClick={legacyConnect}>{t("以默认画质连接")}</button>}{settingsShown&&<button onClick={openSettings}>{t("屏幕控制设置")}</button>}</div>}
     {tools&&<div className="screen-tools-popover" role="region" aria-label={t("屏幕更多操作")}>
+    {landscape&&lastAutoRelease&&<ScreenLastAutoStopNotice record={lastAutoRelease} target={errorTarget}/>}
     {mobile&&<><label className="screen-display"><span>{t("画面清晰度")}{actualResolution&&<small className="screen-quality-actual">{t("当前 {0}",actualResolution)}</small>}</span>{qualitySelect}</label><button onMouseDown={e=>e.preventDefault()} onClick={()=>{touch.current?.fit();setTools(false);}}>{t("适应窗口")}</button><p className="screen-touch-help">{t("查看时拖动画面、双指缩放。控制时点按左键、长按右键、单指拖动、双指滚动；捏合只缩放画面。")}</p></>}
     {landscape&&<p className="screen-touch-help">{t("仅在开始控制后，点击发送才会提交文本。")}</p>}
     {status && <div>

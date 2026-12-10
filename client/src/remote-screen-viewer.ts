@@ -6,9 +6,21 @@ import { electronScreenViewerTransport, type ScreenViewerChannel, type ScreenVie
 
 import { SCREEN_RTC_SEQUENCE_START, type ScreenRtcFrame } from "../../src/client-protocol/screen-rtc.js";
 import { ScreenRtcReceiver, type ScreenRtcSignaling, type RtcDraw, type RtcFailure, type RtcStats } from "./screen-rtc-receiver.js";
+import { screenError } from "./screen-errors.js";
 
+export type ScreenAutoRelease = {
+  reason: string;
+  message: string;
+  at: number;
+  time: string;
+};
+export function formatScreenLocalTime(at: number): string {
+  const date = new Date(at);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
 export type ViewerRtcProgress = "not_negotiated" | "waiting" | "trying" | RtcFailure;
-export type ViewerState = { pointer?: ScreenPointer; inputTransport?: ScreenPerformanceSnapshot["inputTransport"]; state: string; reason?: string; controlAllowed?: boolean; controlling: boolean; pending: boolean; fresh: boolean; width?: number; height?: number; metrics?: ScreenPerformanceSnapshot; rtcProgress?: ViewerRtcProgress; rtcHdDecoderUnavailable?: boolean; rtcVideoActive?: boolean };
+export type ViewerState = { pointer?: ScreenPointer; inputTransport?: ScreenPerformanceSnapshot["inputTransport"]; state: string; reason?: string; lastAutoRelease?: ScreenAutoRelease; controlAllowed?: boolean; controlling: boolean; pending: boolean; fresh: boolean; width?: number; height?: number; metrics?: ScreenPerformanceSnapshot; rtcProgress?: ViewerRtcProgress; rtcHdDecoderUnavailable?: boolean; rtcVideoActive?: boolean };
 /** Desktop input validity: this window is focused and visible and the canvas
  * holds focus, so clicking the chat input stops remote control at once. */
 export function screenCanvasFocused(canvas: HTMLCanvasElement) { return document.hasFocus() && document.activeElement === canvas && document.visibilityState === "visible"; }
@@ -32,6 +44,8 @@ export type RemoteScreenViewerOptions = {
   rtcSignaling?: ScreenRtcSignaling;
   /** Optional visible <video> element overlaid on the canvas for zero-copy hardware-composited WebRTC display. */
   videoElement?: HTMLVideoElement;
+  /** Controlled computer platform used when formatting human-readable auto-release reasons. */
+  targetPlatform?: "macos" | "windows" | "unknown";
 };
 const MAX_DECODE_RECOVERY_ATTEMPTS = 3;
 const KEYFRAME_RECOVERY_COOLDOWN_MS = 600;
@@ -74,8 +88,11 @@ export class RemoteScreenViewer {
   private tcpRoute: ScreenRouteKind;
   private udpRequested: boolean;
   private readonly serverTimeOffsetMs: number;
-  private readonly serverClockEpochMs: number;
-  private readonly serverClockMonoMs: number;
+  private serverClockEpochMs: number;
+  private serverClockMonoMs: number;
+  private lastServerTime: number;
+  private readonly targetPlatform: "macos" | "windows" | "unknown";
+  private lastAutoRelease?: ScreenAutoRelease;
   private lastMetricsAt: number;
   private picture?: { sequence: number; expiresAt: number; at: number; localExpiresAt: number };
   private lease?: { id: string; challenge: string; challengeExpiresAt?: number }; private usedChallenge = ""; private lastRenewAt = -Infinity; private sequence = 0;
@@ -121,6 +138,8 @@ export class RemoteScreenViewer {
       : join.serverTime - Date.now();
     this.serverClockMonoMs = performance.now();
     this.serverClockEpochMs = Date.now() + this.serverTimeOffsetMs;
+    this.lastServerTime = join.serverTime;
+    this.targetPlatform = options.targetPlatform ?? "unknown";
     this.lastMetricsAt = this.serverClockMonoMs;
     this.metricsTracker.setRoute(options.routeHint ?? "tcp_default", {
       udpRequested: options.udpRequested ?? false,
@@ -158,12 +177,31 @@ export class RemoteScreenViewer {
     this.lastRenewAt = now;
     this.send({ type: "renew", leaseId: this.lease.id, challenge: this.lease.challenge, frameSequence: this.picture.sequence });
   }
+  private recordAutoRelease(reason: string): ScreenAutoRelease {
+    const at = Date.now();
+    const record: ScreenAutoRelease = {
+      reason,
+      message: screenError(reason, this.targetPlatform),
+      at,
+      time: formatScreenLocalTime(at),
+    };
+    this.lastAutoRelease = record;
+    return record;
+  }
   private pauseControl(reason: string) {
     this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear();
     const hadControl = this.state.controlling || this.state.pending || this.controlRequested || !!this.lease;
     this.controlRequested = false; this.lease = undefined; this.usedChallenge = ""; this.lastRenewAt = -Infinity;
-    if (hadControl) { this.pausedReason = reason; this.send({ type: "release" }); }
-    this.update({ ...(this.state.state === "controlling" ? { state: "viewing" } : {}), fresh: false, controlling: false, pending: false, ...(hadControl ? { reason } : {}) });
+    let lastAutoRelease: ScreenAutoRelease | undefined;
+    if (hadControl) { this.pausedReason = reason; lastAutoRelease = this.recordAutoRelease(reason); this.send({ type: "release" }); }
+    this.update({ ...(this.state.state === "controlling" ? { state: "viewing" } : {}), fresh: false, controlling: false, pending: false, ...(hadControl ? { reason, lastAutoRelease } : {}) });
+  }
+  private releaseOnInputChannelLoss() {
+    if (this.disposed || this.state.state === "closed") return;
+    const hadControl = this.state.controlling || !!this.lease;
+    const lastAutoRelease = hadControl ? this.recordAutoRelease("screen_lease_invalid") : undefined;
+    this.clearControlWait(); this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear(); this.pausedReason = undefined; this.controlRequested = false; this.send({ type: "release" }); this.lease = undefined; this.leaseInputTransport = "tcp"; if (this.rtcActive) this.metricsTracker.setInputTransport(this.rtc?.inputOpen ? "udp_datachannel" : "tcp"); this.usedChallenge = ""; this.lastRenewAt = -Infinity;
+    this.update({ ...(this.state.state === "controlling" ? { state: "viewing" } : {}), controlling: false, pending: false, reason: undefined, ...(lastAutoRelease ? { lastAutoRelease } : {}) });
   }
   setRoute(route: ScreenRouteKind, options: { udpRequested?: boolean; udpConnected?: boolean } = {}) {
     this.tcpRoute = route;
@@ -236,7 +274,7 @@ export class RemoteScreenViewer {
           if (!open && this.lease && this.leaseInputTransport === "udp_datachannel") {
             // Explicitly settle control when a DataChannel-pinned lease loses its
             // channel so held keys/buttons are lifted before any TCP lease begins.
-            this.release();
+            this.releaseOnInputChannelLoss();
           }
         },
       },
@@ -305,8 +343,9 @@ export class RemoteScreenViewer {
     if (stamp.encoder || stamp.powerEfficient !== undefined) {
       this.metricsTracker.setEncoderImplementation(stamp.encoder, stamp.powerEfficient);
     }
-    const latencyMs = Date.now() + this.serverTimeOffsetMs - stamp.captureMs;
-    this.metricsTracker.recordFrameLatency(performance.now(), latencyMs);
+    const now = performance.now();
+    const latencyMs = this.estServerNow(now) - stamp.captureMs;
+    this.metricsTracker.recordFrameLatency(now, latencyMs);
     this.send({ type: "ack", frameSequence: stamp.frameSequence });
   }
   private updateRtcStats(stats: RtcStats) {
@@ -330,10 +369,11 @@ export class RemoteScreenViewer {
     this.clearControlWait(); this.rtcAttemptOpen = false;
     this.rtcActive = false; this.rtcRoute = undefined; this.rtcStats = undefined; this.picture = undefined; this.clearMove(); this.clearWheel(); this.clearKeyframeTimer(); this.recoveringKeyframe = false; this.heldKeys.clear(); this.heldButtons.clear();
     this.lease = undefined; this.leaseInputTransport = "tcp"; this.usedChallenge = ""; this.lastRenewAt = -Infinity; this.controlRequested = false;
-    if (hadControl) this.pausedReason = "screen_transport_fallback";
+    let lastAutoRelease: ScreenAutoRelease | undefined;
+    if (hadControl) { this.pausedReason = "screen_transport_fallback"; lastAutoRelease = this.recordAutoRelease("screen_transport_fallback"); }
     this.metricsTracker.resetStream(this.minimumGeneration);
     this.metricsTracker.setRoute(this.tcpRoute, { udpRequested: this.udpRequested, udpConnected: false });
-    if (!this.disposed) this.update({ ...(this.state.state === "controlling" ? { state: "viewing" } : {}), fresh: false, controlling: false, pending: false, ...(hadControl ? { reason: "screen_transport_fallback" } : {}), rtcVideoActive: false, metrics: this.metricsTracker.snapshot(performance.now()) });
+    if (!this.disposed) this.update({ ...(this.state.state === "controlling" ? { state: "viewing" } : {}), fresh: false, controlling: false, pending: false, ...(hadControl ? { reason: "screen_transport_fallback", lastAutoRelease } : {}), rtcVideoActive: false, metrics: this.metricsTracker.snapshot(performance.now()) });
   }
   private clearKeyframeTimer() { clearTimeout(this.keyframeTimer); this.keyframeTimer = undefined; }
   /** Explicitly requests a fresh IDR keyframe on the TCP route (rate-limited to match Hub cooldown). */
@@ -446,7 +486,7 @@ export class RemoteScreenViewer {
             if (this.visible && !this.disposed && epoch === this.streamEpoch) {
               const paintAt = performance.now();
               const heldMs = Math.min(SCREEN_HELD_MAX_MS, Math.max(0, Math.round(paintAt - record.at)));
-              const estServerNow = Date.now() + this.serverTimeOffsetMs;
+              const estServerNow = this.estServerNow(paintAt);
               const rawLatency = estServerNow - record.captureMs;
               const latencyMs = rawLatency >= 0 && rawLatency <= 30_000 ? Math.max(heldMs, Math.round(rawLatency)) : heldMs;
               this.metricsTracker.recordFrameRendered({ nowMs: paintAt, latencyMs });
@@ -496,6 +536,18 @@ export class RemoteScreenViewer {
       if (remaining > 0 && rtc && this.controlWait) this.settleControlWait();
     } else if (event.type === "state") {
       if (event.session.generation !== this.join.session.generation || event.session.id !== this.join.session.id) throw new Error("screen_session_changed");
+      if (event.serverTime !== this.lastServerTime) {
+        const monoNow = performance.now();
+        // Re-anchor on a Host backward wall-clock jump (e.g. NTP step-back) so fresh
+        // frame-ready deadlines aren't judged stale against a pre-step estimate. Forward
+        // jumps already clamp cleanly to SCREEN_FRAME_FRESH_MS.
+        if (event.serverTime < this.estServerNow(monoNow) - 500) {
+          this.serverClockEpochMs = event.serverTime;
+          this.serverClockMonoMs = monoNow;
+        }
+        this.lastServerTime = event.serverTime;
+      }
+      const wasControlling = this.state.controlling || !!this.lease || (this.controlRequested && !this.controlWait);
       if (event.streamGeneration && this.stream && event.streamGeneration > this.stream.streamGeneration) { this.clearMove(); this.clearKeyframeTimer(); this.picture = undefined; this.frames.clear(); this.closeDecoder(); this.stream = undefined; ++this.streamEpoch; this.metricsTracker.resetStream(event.streamGeneration); }
       if (this.rtcActive && event.streamGeneration && event.streamGeneration > this.minimumGeneration) {
         this.minimumGeneration = event.streamGeneration; this.rtcStartedAt = performance.now(); this.picture = undefined; this.clearMove(); ++this.streamEpoch;
@@ -514,10 +566,15 @@ export class RemoteScreenViewer {
       }
       this.lease = lease;
       const controlling = !!lease && event.session.state === "controlling";
+      const pending = !!this.controlWait || this.controlRequested && (!!event.controlPending || !permitted);
       if (controlling || event.session.reason || event.session.state === "closed" || !event.session.controlAllowed) this.pausedReason = undefined;
       const reason = event.session.reason ?? (controlling ? undefined : this.pausedReason);
-      this.update({ state: event.session.state === "controlling" && !controlling ? "viewing" : event.session.state, reason, controlAllowed: event.session.controlAllowed, controlling, inputTransport: controlling ? this.leaseInputTransport : undefined,
-        pending: !!this.controlWait || this.controlRequested && (!!event.controlPending || !permitted), ...(!this.picture ? { fresh: false } : {}) });
+      const autoStopReason = wasControlling && !controlling && !pending && event.session.reason && event.session.reason !== "screen_control_stopped"
+        ? event.session.reason
+        : undefined;
+      const lastAutoRelease = autoStopReason ? this.recordAutoRelease(autoStopReason) : undefined;
+      this.update({ state: event.session.state === "controlling" && !controlling ? "viewing" : event.session.state, reason, ...(lastAutoRelease ? { lastAutoRelease } : {}), controlAllowed: event.session.controlAllowed, controlling, inputTransport: controlling ? this.leaseInputTransport : undefined,
+        pending, ...(!this.picture ? { fresh: false } : {}) });
       if (event.session.state === "closed") { this.update({ fresh: false, controlling: false, pending: false }); this.dispose(); }
     }
   }
@@ -766,7 +823,7 @@ export class RemoteScreenViewer {
         return true;
       }
       if (outcome === "dropped") return false;
-      if (this.lease) this.release();
+      if (this.lease) this.releaseOnInputChannelLoss();
       return false;
     }
     this.send({
@@ -787,7 +844,15 @@ export class RemoteScreenViewer {
     const decoder = this.decoder; this.decoder = undefined;
     if (decoder && decoder.state !== "closed") { try { decoder.close(); } catch { /* The decoder may have failed before cleanup. */ } }
   }
-  private fail(reason: string) { if (this.disposed) return; this.update({ state: "closed", reason, controlling: false, pending: false, fresh: false, rtcVideoActive: false }); this.dispose(); }
+  private fail(reason: string) {
+    if (this.disposed) return;
+    const wasControlling = this.state.controlling || !!this.lease || (this.controlRequested && !this.controlWait);
+    const lastAutoRelease = wasControlling && reason && reason !== "screen_disconnected" && reason !== "screen_stopped"
+      ? this.recordAutoRelease(reason)
+      : undefined;
+    this.update({ state: "closed", reason, ...(lastAutoRelease ? { lastAutoRelease } : {}), controlling: false, pending: false, fresh: false, rtcVideoActive: false });
+    this.dispose();
+  }
   dispose() {
     if (this.disposed) return; this.send({ type: "disconnect" }); this.disposed = true; this.rtc?.stop();
     this.clearControlWait(); this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear(); this.clearKeyframeTimer(); clearInterval(this.timer); this.closeDecoder(); this.frames.clear(); this.port?.close();

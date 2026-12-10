@@ -59,7 +59,9 @@ export class ScreenInput {
   apply(input) {
     const lease = this.#lease;
     if (!lease || input.sessionId !== lease.sessionId || input.generation !== lease.generation || input.leaseId !== lease.leaseId) return 'screen_lease_mismatch';
-    if (this.monotonic() > lease.deadline || this.wall() > lease.expiresAt) { this.release('screen_lease_invalid'); return 'screen_lease_invalid'; }
+    // Enforce active lease TTL strictly on the monotonic clock so NTP or system
+    // wall-clock adjustments never falsely drop an active lease.
+    if (this.monotonic() > lease.deadline) { this.release('screen_lease_invalid'); return 'screen_lease_invalid'; }
     if (input.sequence <= this.#sequence) return 'screen_input_replayed';
     this.#sequence = input.sequence;
     const { event } = input;
@@ -74,7 +76,7 @@ export class ScreenInput {
     return this.#post(() => this.#press(event, display)) ?? null;
   }
 
-  #fresh(frame) { return this.wall() <= frame.captureMs + SCREEN_FRAME_FRESH_MS && this.monotonic() <= frame.receivedMono + SCREEN_FRAME_FRESH_MS; }
+  #fresh(frame) { return this.monotonic() <= frame.receivedMono + SCREEN_FRAME_FRESH_MS; }
   #releasing(event) {
     return event.kind === 'key' && !event.down && this.#keys.has(event.code)
       || event.kind === 'button' && !event.down && this.#buttons.has(event.button);

@@ -68,7 +68,7 @@ export const SCREEN_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.fr
   screen_decode_failed: "画面解码失败，请重新连接。",
   screen_policy_changed: "授权已在其他窗口变更，请刷新后重试。",
   screen_focus_required: "请先点击屏幕区域，再开始控制。",
-  screen_local_takeover: "目标电脑已停止共享，请重新连接。",
+  screen_local_takeover: "目标电脑有人移动了鼠标或按下了键盘，控制已停止。",
   screen_connect_timeout: "屏幕连接超时，请检查目标 Mac 和当前线路。",
   session_expired: "本次屏幕连接的认证已到期，请重新连接；无需重新配对。",
   device_revoked_or_expired: "本次屏幕连接的认证已到期或设备授权已撤销，请检查授权后重新连接。",

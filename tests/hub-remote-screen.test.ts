@@ -579,3 +579,56 @@ it("preserves embedded capture for older targets and view-only grants", async ()
   service();
   expect((await join(true)).join).not.toHaveProperty("localCursor");
 });
+
+it("survives forward and backward NTP wall-clock jumps without dropping control and logs structured release diagnostics", async () => {
+  let wallClock = clock, monoClock = clock;
+  const logs: string[] = [];
+  screen = new HubRemoteScreen(hub.store, hub.auth, () => wallClock, () => monoClock, undefined, line => logs.push(line));
+  await configure();
+  const { epoch, sink } = service();
+  const { join: j, control: out } = await join();
+  const sendLiveFrame = (seq: number, gen = 1, keyFrame = true) => {
+    if (keyFrame) screen.stream(epoch, j.session.id, j.session.generation, stream(gen));
+    expect(screen.frame(epoch, j.session.id, j.session.generation, { key: keyFrame, codec: "vp8", sequence: seq, geometryRevision: 1, streamGeneration: gen, captureMs: wallClock, width: 1920, height: 1080 }, new Uint8Array([1]))).toBe(true);
+    screen.viewerCommand(j.session.id, { type: "ack", sessionId: j.session.id, generation: j.session.generation, frameSequence: seq });
+    screen.serviceFrameConfirmed(epoch, j.session.id, seq, wallClock, gen);
+  };
+  sendLiveFrame(1, 1, true);
+  screen.viewerCommand(j.session.id, { type: "control", sessionId: j.session.id, generation: j.session.generation, frameSequence: 1 });
+  sendLiveFrame(2, 2, true);
+  const lease = sink.messages.findLast(v => v.type === "lease");
+  screen.serviceLeaseReady(epoch, j.session.id, lease.leaseId);
+  expect(out.messages.at(-1)).toMatchObject({ type: "state", session: { state: "controlling" } });
+
+  // Forward NTP jump (+8 s wall, +250 ms mono): target stays registered, lease stays active, clock adjustment logged.
+  wallClock += 8000; monoClock += 250;
+  screen.tick();
+  expect(sink.closed).toEqual([]);
+  expect(out.messages.at(-1).session.state).toBe("controlling");
+  expect(logs.some(line => line.startsWith("screen_clock_adjusted"))).toBe(true);
+  sendLiveFrame(3, 2, false);
+  const challenge = out.messages.findLast(v => v.type === "state" && v.lease).lease.challenge;
+  screen.viewerCommand(j.session.id, { type: "renew", sessionId: j.session.id, generation: j.session.generation, leaseId: lease.leaseId, frameSequence: 3, challenge });
+  expect(out.messages.at(-1).session.state).toBe("controlling");
+
+  // Backward NTP jump (-12 s wall, +250 ms mono): Host notifies viewer of the adjusted
+  // serverTime, accepts the next frame, and keeps the lease active across renewal.
+  wallClock -= 12_000; monoClock += 250;
+  screen.tick();
+  expect(out.messages.findLast(v => v.type === "state")).toMatchObject({ type: "state", serverTime: wallClock, session: { state: "controlling" } });
+  sendLiveFrame(4, 2, false);
+  expect(out.closed).toEqual([]);
+  expect(out.messages.at(-1)).toMatchObject({ type: "frame-ready", frameSequence: 4 });
+  const challenge2 = out.messages.findLast(v => v.type === "state" && v.lease).lease.challenge;
+  screen.viewerCommand(j.session.id, { type: "renew", sessionId: j.session.id, generation: j.session.generation, leaseId: lease.leaseId, frameSequence: 4, challenge: challenge2 });
+  expect(out.messages.at(-1).session.state).toBe("controlling");
+
+  // Non-manual lease release logs structured diagnostics without sensitive data and writes an audit entry.
+  screen.serviceLeaseDenied(epoch, j.session.id, lease.leaseId, "screen_takeover_unavailable");
+  expect(out.messages.at(-1)).toMatchObject({ type: "state", session: { state: "viewing", reason: "screen_takeover_unavailable" } });
+  expect(logs.some(line => line.includes("screen_control_released") && line.includes("reason=screen_takeover_unavailable"))).toBe(true);
+  await hub.store.flushAudit();
+  const auditRow = await hub.store.db.get<{ kind: string; detail_json: string }>("SELECT kind, detail_json FROM audit_log WHERE kind='screen.control.released' ORDER BY id DESC LIMIT 1");
+  expect(auditRow?.kind).toBe("screen.control.released");
+  expect(JSON.parse(auditRow!.detail_json)).toMatchObject({ sessionId: j.session.id, reason: "screen_takeover_unavailable", transport: "tcp" });
+});

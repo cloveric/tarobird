@@ -21,7 +21,7 @@ const stopReason = reason => STOPS.has(reason) ? reason : reason === 'screen_fra
 const attachedSchema = z.object({ type: z.literal('attached'), sessionId: z.string().regex(ID) }).strict();
 const CONTROL_BACKLOG = 16 * 1024;
 // LEDGER: sent frames remembered for their receipts; 512 covers four seconds at 120 fps (frames are fresh for two).
-const MEDIA_BACKLOG = 2 * 1024 * 1024, LEDGER = 512, PACE_SHARE = 0.85, TAKEOVER_POINTS = 12, CLOCK_JUMP_MS = 1000;
+const MEDIA_BACKLOG = 2 * 1024 * 1024, LEDGER = 512, PACE_SHARE = 0.85, CLOCK_JUMP_MS = 1000;
 const captureState = status => status === 'granted' ? 'granted' : status === 'not-determined' ? 'not-determined' : ['denied', 'restricted'].includes(status) ? 'denied' : 'unavailable';
 /** Service readiness errors (`status().error`) are bounded `[a-z_]` codes; the
  * ticket step reports screen-host-control's codes, a Host refusal before
@@ -39,7 +39,7 @@ const PANES = { capture: 'Privacy_ScreenCapture', accessibility: 'Privacy_Access
 export class ScreenService {
   #ws; #registered = false; #epoch; #timer; #retry; #retryAt; #retryDelay; #disposed = false; #started = false; #startFailed = false;
   #connecting = false; #attempt = 0; #wsFailure; #hostRate = false; #hostRtcH264 = false;
-  #sessions = new Map(); #instancePort; #lastError; #clock; #takeover; #hostRelease = false; #lockedEvent = false; #readyCache; #leaseReady; #leaseInputChannel;
+  #sessions = new Map(); #instancePort; #lastError; #clock; #takeover; #hostRelease = false; #releaseSource; #lockedEvent = false; #readyCache; #leaseReady; #leaseInputChannel;
   // Windows only. `#journal`: the on-disk record of what remote control holds (screen-held-journal.mjs).
   // `#stale`: what a process that died during control left behind, until that is settled.
   #journal; #markerOnDisk = false; #stale; #retiring; #settling;
@@ -85,11 +85,11 @@ export class ScreenService {
       await this.#recoverStaleInput();
       if (this.#disposed) return;
       const { powerMonitor, screen } = this.electron;
-      this.#watch(powerMonitor, 'lock-screen', () => { this.#lockedEvent = true; this.#readyCache = undefined; this.#invalidate('screen_locked'); this.#lockedOut(); });
+      this.#watch(powerMonitor, 'lock-screen', () => { this.#lockedEvent = true; this.#readyCache = undefined; this.#invalidate('screen_locked', false, 'lock_screen'); this.#lockedOut(); });
       this.#watch(powerMonitor, 'unlock-screen', () => { this.#lockedEvent = false; this.#readyCache = undefined; });
-      this.#watch(powerMonitor, 'user-did-resign-active', () => { this.#lockedEvent = true; this.#readyCache = undefined; this.#invalidate('screen_locked'); });
+      this.#watch(powerMonitor, 'user-did-resign-active', () => { this.#lockedEvent = true; this.#readyCache = undefined; this.#invalidate('screen_locked', false, 'resign_active'); });
       this.#watch(powerMonitor, 'user-did-become-active', () => { this.#lockedEvent = false; this.#readyCache = undefined; });
-      this.#watch(powerMonitor, 'suspend', () => { this.#readyCache = undefined; this.#invalidate('screen_lease_invalid', true); });
+      this.#watch(powerMonitor, 'suspend', () => { this.#readyCache = undefined; this.#invalidate('screen_lease_invalid', true, 'suspend'); });
       for (const name of ['display-added', 'display-removed', 'display-metrics-changed']) this.#watch(screen, name, () => this.#geometryChanged());
       this.#clock = { wall: this.wall(), mono: this.monotonic() };
     } catch (error) {
@@ -191,7 +191,7 @@ export class ScreenService {
   }
   /** Local owner stop (tray, shortcut, settings): releases input first. */
   stop(sessionId, reason = 'screen_service_stopped') {
-    if (!sessionId || this.input.lease?.sessionId === sessionId) this.input.release(reason);
+    if (!sessionId || this.input.lease?.sessionId === sessionId) this.#releaseInput(reason, 'local_stop');
     const ids = sessionId ? [sessionId] : [...this.#sessions.keys()];
     for (const id of ids) this.#end(id, reason, !!sessionId);
     if (!sessionId && this.#registered) this.#emit({ type: 'stop', reason: stopReason(reason) });
@@ -288,7 +288,7 @@ export class ScreenService {
     this.#lastError = error;
     if (error) this.log(`screen_registration_failed:${error}`);
     // Without the Host there is no authority: release and end everything locally.
-    this.input.release('screen_lease_invalid');
+    this.#releaseInput('screen_lease_invalid', 'host_disconnected');
     for (const id of [...this.#sessions.keys()]) this.#end(id, 'screen_service_stopped', false);
     this.#scheduleRetry();
   }
@@ -352,20 +352,20 @@ export class ScreenService {
         // resumes with that same announced generation. Only a resume while
         // paused, to a newer generation, restarts the stream: a repeated
         // resume never restarts the same reference chain.
-        if (c.paused) { this.#releaseFor(record, 'screen_lease_invalid'); record.paused = true; record.pauseGeneration = c.streamGeneration; record.rtcNonces?.clear(); record.activeRtcNonce = undefined; record.ledger.clear(); this.#reconcile(record); return; }
+        if (c.paused) { this.#releaseFor(record, 'screen_lease_invalid', 'stream_pause'); record.paused = true; record.pauseGeneration = c.streamGeneration; record.rtcNonces?.clear(); record.activeRtcNonce = undefined; record.ledger.clear(); this.#reconcile(record); return; }
         if (!record.paused || c.streamGeneration <= record.streamGeneration) return;
         record.paused = false; record.streamGeneration = c.streamGeneration; record.ledger.clear();
         this.#reconcile(record); return;
       case 'reset':
         if (!record || c.streamGeneration <= record.streamGeneration) return;
-        this.#releaseFor(record, 'screen_lease_invalid');
+        this.#releaseFor(record, 'screen_lease_invalid', 'stream_reset');
         record.streamGeneration = c.streamGeneration; record.ledger.clear();
         this.#reconcile(record); return;
       case 'keyframe': if (record) this.capture.keyframe(record.session.id); return;
       case 'ack': if (record) this.#ack(record, c); return;
       case 'lease': return this.#lease(record, c);
       case 'release':
-        if (record && this.input.lease?.sessionId === record.session.id) { this.#hostRelease = true; try { this.input.release(c.reason); } finally { this.#hostRelease = false; } }
+        if (record && this.input.lease?.sessionId === record.session.id) { this.#hostRelease = true; try { this.#releaseInput(c.reason, 'host_release'); } finally { this.#hostRelease = false; } }
         return;
       case 'input': {
         // No input before this service has announced lease-ready (marker on disk).
@@ -461,7 +461,9 @@ export class ScreenService {
       case 'rtc-frame': {
         const parsed = screenRtcFrameSchema.safeParse(message);
         if (!parsed.success || record.paused || !record.rtcNonces?.has(message.nonce) || message.streamGeneration !== record.streamGeneration) return;
-        const captureMono = this.monotonic() - Math.max(0, this.wall() - message.captureMs);
+        const captureMono = this.#captureMono(message);
+        record.lastCaptureMs = message.captureMs;
+        record.lastCaptureMono = Math.max(record.lastCaptureMono, captureMono);
         record.ledger.set(message.frameSequence, { captureMs: message.captureMs, captureMono, streamGeneration: message.streamGeneration,
           geometryRevision: record.display.revision, displayId: record.display.id, confirmed: false });
         while (record.ledger.size > LEDGER) record.ledger.delete(record.ledger.keys().next().value);
@@ -503,7 +505,7 @@ export class ScreenService {
         // If a DataChannel-pinned control lease loses its DataChannel, immediately
         // settle/release the lease so held keys and buttons are lifted cleanly.
         if ((record.activeRtcNonce ? record.activeRtcNonce === message.nonce : record.rtcNonces?.has(message.nonce)) && this.input.lease?.sessionId === record.session.id && this.#leaseInputChannel === 'dc') {
-          this.input.release('screen_lease_invalid');
+          this.#releaseInput('screen_lease_invalid', 'dc_closed');
         }
         return;
       }
@@ -517,13 +519,20 @@ export class ScreenService {
           this.#syncPointer(record);
         }
         return;
-      case 'captured': record.lastCaptureMs = message.captureMs; record.lastCaptureMono = this.monotonic() - Math.max(0, this.wall() - message.captureMs); return;
+      case 'captured': {
+        const captureMono = this.#captureMono(message);
+        record.lastCaptureMs = message.captureMs;
+        record.lastCaptureMono = Math.max(record.lastCaptureMono, captureMono);
+        return;
+      }
       case 'frame': {
         if (message.streamGeneration !== record.streamGeneration || record.paused) return;
         if (record.media.readyState !== this.WebSocketClass.OPEN || record.media.bufferedAmount + message.bytes.byteLength > MEDIA_BACKLOG) {
           this.#end(record.session.id, 'screen_congested', true); return;
         }
-        const captureMono = this.monotonic() - Math.max(0, this.wall() - message.captureMs);
+        const captureMono = this.#captureMono(message);
+        record.lastCaptureMs = message.captureMs;
+        record.lastCaptureMono = Math.max(record.lastCaptureMono, captureMono);
         record.ledger.set(message.sequence, { captureMs: message.captureMs, captureMono, streamGeneration: message.streamGeneration,
           geometryRevision: message.geometryRevision, displayId: record.display.id, confirmed: false });
         while (record.ledger.size > LEDGER) record.ledger.delete(record.ledger.keys().next().value);
@@ -534,6 +543,11 @@ export class ScreenService {
       default: return;
     }
   }
+  #captureMono(message) {
+    const mono = this.monotonic();
+    if (Number.isFinite(message?.captureAgeMs) && message.captureAgeMs >= 0) return mono - message.captureAgeMs;
+    return mono - Math.max(0, this.wall() - (message?.captureMs ?? this.wall()));
+  }
   /** Confirms a viewer-decoded frame only if this service actually sent it in the
    * current generation, it is still fresh, and capture/geometry are healthy. */
   #ack(record, { frameSequence, streamGeneration, heldMs }) {
@@ -541,7 +555,7 @@ export class ScreenService {
     if (!entry || entry.confirmed || streamGeneration !== record.streamGeneration || entry.streamGeneration !== streamGeneration) return;
     if (frameSequence < SCREEN_RTC_SEQUENCE_START) this.capture.credit(record.session.id, frameSequence, streamGeneration, heldMs);
     const display = this.geometry.find(record.display.id);
-    const fresh = this.wall() <= entry.captureMs + SCREEN_FRAME_FRESH_MS && this.monotonic() <= entry.captureMono + SCREEN_FRAME_FRESH_MS;
+    const fresh = this.monotonic() <= entry.captureMono + SCREEN_FRAME_FRESH_MS;
     if (!fresh || !display || display.revision !== entry.geometryRevision) return;
     entry.confirmed = true;
     this.#emit({ type: 'frame-confirmed', sessionId: record.session.id, frameSequence, streamGeneration, captureMs: entry.captureMs });
@@ -562,15 +576,15 @@ export class ScreenService {
     if (renewal) { this.#emit({ type: 'lease-ready', sessionId: c.sessionId, leaseId: c.leaseId }); return; }
     // The local-takeover monitor must run before any remote input is posted;
     // without it the person at the Mac could not take over by keyboard.
-    try { this.addon.screenMonitorStart(); } catch { this.input.release(TAKEOVER_UNAVAILABLE); return; }
+    try { this.addon.screenMonitorStart(); } catch { this.#releaseInput(TAKEOVER_UNAVAILABLE, 'monitor_start_failed'); return; }
     // Then the crash-recovery marker must be on disk before any input is posted.
     const current = () => this.input.lease?.leaseId === c.leaseId && this.input.lease.sessionId === c.sessionId;
     void this.#monitorReady(current).then(state => {
       if (state === 'ready') return this.#marker();
-      if (current()) this.input.release(state === 'takeover' ? 'screen_local_takeover' : TAKEOVER_UNAVAILABLE);
+      if (current()) this.#releaseInput(state === 'takeover' ? 'screen_local_takeover' : TAKEOVER_UNAVAILABLE, state === 'takeover' ? 'monitor_foreign' : 'monitor_ready_failed');
       return false;
     }).then(written => {
-      if (!written || !current()) { if (current()) this.input.release('screen_input_denied'); return; }
+      if (!written || !current()) { if (current()) this.#releaseInput('screen_input_denied', 'marker_failed'); return; }
       // Monitor health again after the marker await, immediately before ready.
       if (this.#localTakeover()) return;
       this.#leaseReady = c.leaseId;
@@ -606,8 +620,14 @@ export class ScreenService {
       this.#emit({ type: 'cursor', sessionId: record.session.id, leaseId: pointer.leaseId, shape });
     }
   }
-  #releaseFor(record, reason) { if (this.input.lease?.sessionId === record.session.id) this.input.release(reason); }
+  #releaseInput(reason, source) {
+    this.#releaseSource = source;
+    try { this.input.release(reason); } finally { this.#releaseSource = undefined; }
+  }
+  #releaseFor(record, reason, source = 'session_release') { if (this.input.lease?.sessionId === record.session.id) this.#releaseInput(reason, source); }
   #released(lease, reason) {
+    const source = this.#releaseSource ?? (this.#hostRelease ? 'host_release' : 'input_lease');
+    this.log(`screen_lease_released:${reason}:source=${source}`);
     const record = this.#sessions.get(lease.sessionId);
     if (record?.pointer?.leaseId === lease.leaseId) {
       const restore = ['pending', 'separate'].includes(record.pointer.mode);
@@ -628,7 +648,7 @@ export class ScreenService {
   #end(sessionId, reason, notify) {
     const record = this.#sessions.get(sessionId);
     if (!record) return;
-    this.#releaseFor(record, LEASE_DENIED.has(reason) ? reason : 'screen_lease_invalid');
+    this.#releaseFor(record, LEASE_DENIED.has(reason) ? reason : 'screen_lease_invalid', 'session_ended');
     this.#sessions.delete(sessionId);
     this.capture?.stop(sessionId);
     if (record.media.readyState <= this.WebSocketClass.OPEN) record.media.close(1000, 'screen_session_ended');
@@ -639,21 +659,23 @@ export class ScreenService {
   // ---------------- health ----------------
   #tick() {
     const wall = this.wall(), mono = this.monotonic();
-    // A wall-clock jump (or sleep the suspend event missed) invalidates every
-    // freshness proof: the Host and target share this clock.
-    if (this.#clock && Math.abs((wall - this.#clock.wall) - (mono - this.#clock.mono)) > CLOCK_JUMP_MS) this.#invalidate('screen_lease_invalid', true);
+    // Lease TTL and frame freshness are tracked on the monotonic clock, so NTP
+    // or system wall-clock adjustments never falsely drop an active lease.
+    if (this.#clock && Math.abs((wall - this.#clock.wall) - (mono - this.#clock.mono)) > CLOCK_JUMP_MS) {
+      this.log('screen_clock_adjusted');
+    }
     this.#clock = { wall, mono };
     this.#readyCache = undefined;
     if (this.isUpdating() && this.#sessions.size) { this.stop(undefined, 'screen_service_stopped'); }
     const blocked = this.#ready();
-    if (blocked && this.input.lease) this.input.release(blocked);
+    if (blocked && this.input.lease) this.#releaseInput(blocked, 'target_not_ready');
     if (this.target === 'windows' && blocked === 'screen_locked') this.#lockedOut();
     const lease = this.input.lease, record = lease && this.#sessions.get(lease.sessionId);
-    if (record && mono - record.lastCaptureMono > SCREEN_FRAME_FRESH_MS + 500) this.input.release('screen_frame_stale');
+    if (record && mono - record.lastCaptureMono > SCREEN_FRAME_FRESH_MS + 500) this.#releaseInput('screen_frame_stale', 'capture_stale');
     if (this.#registered) { try { this.#send(this.#ws, { type: 'status', desktop: this.#desktop() }); } catch (error) { this.log(`screen_status_failed:${error?.message?.slice(0, 64)}`); } }
   }
-  #invalidate(reason, forgetFrames = false) {
-    this.input.release(reason);
+  #invalidate(reason, forgetFrames = false, source = 'invalidate') {
+    this.#releaseInput(reason, source);
     if (forgetFrames) for (const record of this.#sessions.values()) for (const entry of record.ledger.values()) entry.confirmed = false;
   }
   #geometryChanged() {
@@ -703,24 +725,32 @@ export class ScreenService {
     }
     return current() ? 'unavailable' : 'stale';
   }
-  /** True (and control released) if the person at the Mac used keyboard or
+  /** True (and control released) if the person at the target used keyboard or
    * mouse, or the monitor stopped seeing input. Counts only; no key content. */
   #localTakeover() {
     let monitor;
     try { monitor = this.addon.screenMonitorPoll(); } catch { monitor = { alive: false, failed: true, foreign: 0, interrupted: 0 }; }
-    if (!monitor.alive || monitor.failed || monitor.interrupted) { this.input.release(TAKEOVER_UNAVAILABLE); return true; }
-    if (monitor.foreign) { this.input.release('screen_local_takeover'); return true; }
+    if (!monitor.alive || monitor.failed || monitor.interrupted) {
+      const detail = !monitor.alive ? 'monitor_dead' : monitor.failed ? 'monitor_failed' : 'monitor_interrupted';
+      this.#releaseInput(TAKEOVER_UNAVAILABLE, detail);
+      return true;
+    }
+    if (monitor.foreign) {
+      this.#releaseInput('screen_local_takeover', 'monitor_foreign');
+      return true;
+    }
     return false;
   }
+  /** Polls the native HID input monitor (authoritative on macOS and Windows)
+   * and syncs separate cursor shapes. While the monitor is healthy and sees
+   * zero foreign HID events, cursor position offsets from injection lag, OS
+   * pointer acceleration, DPI rounding, or apps programmatically moving the
+   * cursor do not falsely fire `screen_local_takeover`. */
   #watchTakeover() {
     if (this.#takeover) return;
     this.#takeover = setInterval(() => {
       if (!this.input.lease || this.#localTakeover()) return;
       this.#syncPointer(this.#sessions.get(this.input.lease.sessionId));
-      const pointer = this.input.pointer;
-      if (!pointer || this.monotonic() - pointer.at < 300) return;
-      let cursor; try { cursor = this.addon.screenCursor(); } catch { return; }
-      if (Math.hypot(cursor.x - pointer.x, cursor.y - pointer.y) > TAKEOVER_POINTS * pointer.scale) this.input.release('screen_local_takeover');
     }, 250);
     this.#takeover.unref?.();
   }

@@ -24,7 +24,7 @@ type RtcRelay = {
   failure?: (routeId?: string) => ScreenUdpRelayFailure;
 };
 type Rtc = {
-  nonce: string; mode: ScreenRtcMode; readyAt: number; deadline: number; offer?: string; activeAt?: number; lastFrame: number;
+  nonce: string; mode: ScreenRtcMode; readyAtMono: number; deadlineMono: number; offer?: string; activeAtMono?: number; lastFrame: number;
   approvedFrame?: { sequence: number; generation: number };
   relay?: ScreenUdpLease; targetIce?: ScreenRtcIce; finish?: (sdp?: string) => void;
 };
@@ -36,9 +36,9 @@ export type ScreenControlSink = { send(value: unknown): boolean; close(reason: s
 /** What the asking client can read; from the request, never from the signed policy. */
 export type ScreenViewerOptions = { windows?: boolean; localCursor?: boolean; udpStatus?: boolean; udpRelaySelection?: boolean; rtc?: boolean; rtcH264?: boolean; rtcInput?: boolean; rtcRelayFirst?: boolean; route?: ScreenTcpRouteKind; relayId?: string };
 export type ScreenMediaSink = { send(bytes: Uint8Array): boolean; configure(stream: ScreenStream): boolean; close(reason: string): void };
-type Lease = { id: string; expiresAt: number; ready: boolean; sequence: number; heldKeys: Set<string>; heldButtons: Set<number>; challenge: { nonce: string; validUntil: number; leaseUntil: number } };
-type Frame = { rtc?: Rtc; key: boolean; captureMs: number; confirmed: boolean; streamGeneration: number; pendingAck: boolean };
-type Live = { value: ScreenSession; auth: AuthSession; publicKey: string; control?: ScreenControlSink; media?: ScreenMediaSink; frames: Map<number, Frame>; lastFrame: number; lastConfirmedFrame: number; lastKeyRequest: number; visible: boolean; started: boolean; direct: boolean; route: ScreenTcpRouteKind; mediaBytesPerMs: number; codecs: ("h264" | "vp8")[]; quality?: ScreenQuality; flight?: number; localCursor: boolean; adaptiveResolution: boolean; lastStreamChangeAt: number; streamGeneration: number; stream?: ScreenStream; awaitingKey: boolean; pendingControl?: number; lastCapture: number; rateAt: number; rateBudget: number; rtcAllowed: boolean; rtcH264: boolean; rtcInput: boolean; relayId?: string; relayFailure?: ScreenUdpRelayFailure; rtc?: Rtc; rtcProbe?: Rtc; lease?: Lease };
+type Lease = { id: string; expiresAt: number; deadlineMono: number; ready: boolean; sequence: number; heldKeys: Set<string>; heldButtons: Set<number>; challenge: { nonce: string; validUntil: number; validUntilMono: number; leaseUntilMono: number } };
+type Frame = { rtc?: Rtc; key: boolean; captureMs: number; captureMono: number; confirmed: boolean; streamGeneration: number; pendingAck: boolean };
+type Live = { value: ScreenSession; auth: AuthSession; publicKey: string; control?: ScreenControlSink; media?: ScreenMediaSink; frames: Map<number, Frame>; lastFrame: number; lastConfirmedFrame: number; lastKeyRequestMono: number; visible: boolean; started: boolean; direct: boolean; route: ScreenTcpRouteKind; mediaBytesPerMs: number; codecs: ("h264" | "vp8")[]; quality?: ScreenQuality; flight?: number; localCursor: boolean; adaptiveResolution: boolean; lastStreamChangeAtMono: number; streamGeneration: number; stream?: ScreenStream; awaitingKey: boolean; pendingControlMono?: number; lastCapture: number; createdAtMono: number; rateAtMono: number; rateBudget: number; rtcAllowed: boolean; rtcH264: boolean; rtcInput: boolean; relayId?: string; relayFailure?: ScreenUdpRelayFailure; rtc?: Rtc; rtcProbe?: Rtc; lease?: Lease };
 type Ticket = { kind: "service" | "target-media" | "control" | "media"; id: string; expiresAt: number; epoch?: string };
 
 /** Identity/policy stays in the Host. Frames and ephemeral input never enter
@@ -49,7 +49,7 @@ export class HubRemoteScreen {
   private desktop?: ScreenDesktop;
   private service?: ScreenControlSink;
   private serviceEpoch = "";
-  private serviceSeen = 0;
+  private serviceSeenMono = 0;
   /** Optional protocol features the registered target advertised in its hello. */
   private serviceFeatures = new Set<string>();
   private sessions = new Map<string, Live>();
@@ -58,7 +58,7 @@ export class HubRemoteScreen {
   private unlisten: () => void;
   private disposed = false;
   private clockWall: number; private clockMono: number;
-  constructor(readonly store: HubStore, readonly auth: HubAuth, private now = Date.now, private monotonic = () => performance.now(), private rtcRelay?: RtcRelay) {
+  constructor(readonly store: HubStore, readonly auth: HubAuth, private now = Date.now, private monotonic = () => performance.now(), private rtcRelay?: RtcRelay, private log: (line: string) => void = () => {}) {
     this.clockWall = now(); this.clockMono = monotonic();
     this.unlisten = auth.onRevoke(device => { for (const live of [...this.sessions.values()]) if (live.auth.deviceId === device) this.closeSession(live.value.id, "device_revoked"); });
   }
@@ -187,7 +187,7 @@ export class HubRemoteScreen {
   registerService(ticket: string, raw: unknown, sink: ScreenControlSink, features: readonly string[] = []): { epoch: string } {
     const desktop = screenDesktopSchema.parse(raw), claim = this.takeTicket(ticket, "service");
     if (claim.id !== desktop.desktopId || this.service) throw new HubError("screen_desktop_busy", 409);
-    this.service = sink; this.serviceEpoch = id("desktop"); this.desktop = desktop; this.serviceSeen = this.now();
+    this.service = sink; this.serviceEpoch = id("desktop"); this.desktop = desktop; this.serviceSeenMono = this.monotonic();
     this.serviceFeatures = new Set(features.slice(0, 16));
     return { epoch: this.serviceEpoch };
   }
@@ -202,7 +202,7 @@ export class HubRemoteScreen {
     if (next.desktopId !== this.desktop!.desktopId || next.instanceId !== this.desktop!.instanceId || next.loginSession !== this.desktop!.loginSession) {
       this.serviceLost(epoch, "screen_desktop_changed"); throw new HubError("screen_desktop_changed", 409);
     }
-    this.desktop = next; this.serviceSeen = this.now();
+    this.desktop = next; this.serviceSeenMono = this.monotonic();
     for (const live of [...this.sessions.values()]) {
       const display = next.displays.find(d => d.id === live.value.display.id);
       if (next.locked || next.capture !== "granted") this.closeSession(live.value.id, next.locked ? "screen_locked" : "screen_capture_denied");
@@ -266,7 +266,8 @@ export class HubRemoteScreen {
       ...(rtcAllowed && viewer.rtcRelayFirst && viewer.relayId && this.rtcRelay?.preferRelay?.(viewer.relayId) ? { rtcRelayFirst: true } : {}),
       ...(rtcInput ? { rtcInput: true } : {}) };
     const adaptiveResolution = input.adaptiveResolution === true && this.serviceFeatures.has(SCREEN_SERVICE_ADAPTIVE_FEATURE);
-    this.sessions.set(value.id, { value, auth: session, publicKey: device.public_key, frames: new Map(), lastFrame: 0, lastConfirmedFrame: 0, lastKeyRequest: 0, visible: true, started: false, direct: false, route: viewer.route ?? "tcp_default", mediaBytesPerMs: SCREEN_MEDIA_BYTES_PER_MS, codecs: input.codecs, quality: input.quality, flight: input.flight, localCursor, adaptiveResolution, lastStreamChangeAt: -Infinity, streamGeneration: 1, awaitingKey: true, lastCapture: 0, rateAt: this.now(), rateBudget: 180, rtcAllowed, rtcH264, rtcInput });
+    const mono = this.monotonic();
+    this.sessions.set(value.id, { value, auth: session, publicKey: device.public_key, frames: new Map(), lastFrame: 0, lastConfirmedFrame: 0, lastKeyRequestMono: -Infinity, visible: true, started: false, direct: false, route: viewer.route ?? "tcp_default", mediaBytesPerMs: SCREEN_MEDIA_BYTES_PER_MS, codecs: input.codecs, quality: input.quality, flight: input.flight, localCursor, adaptiveResolution, lastStreamChangeAtMono: -Infinity, streamGeneration: 1, awaitingKey: true, lastCapture: 0, createdAtMono: mono, rateAtMono: mono, rateBudget: 180, rtcAllowed, rtcH264, rtcInput });
     if (this.requests.size >= 128) this.requests.delete(this.requests.keys().next().value!);
     this.requests.set(requestKey, { body, join: structuredClone(join), platform: this.desktop.platform });
     void this.store.audit("screen.connected", session.deviceId, { sessionId: value.id, desktopId: value.desktopId, displayId: display.id, ...(input.quality !== undefined ? { quality: input.quality } : {}) });
@@ -298,15 +299,16 @@ export class HubRemoteScreen {
       // stream continues, only when the target supports concurrent probing and
       // no control lease is held or pending.
       const isDirectProbe = !!live.rtc
-        && live.rtc.activeAt !== undefined
+        && live.rtc.activeAtMono !== undefined
         && live.rtc.mode === "relay"
         && request.mode !== "relay"
         && this.serviceFeatures.has(SCREEN_RTC_PROBE_FEATURE)
-        && !live.lease && !live.pendingControl;
+        && !live.lease && !live.pendingControlMono;
       if (isDirectProbe) {
-        if (live.rtcProbe && this.now() - live.rtcProbe.readyAt < 500) throw new HubError("screen_rtc_busy", 409);
+        const mono = this.monotonic();
+        if (live.rtcProbe && mono - live.rtcProbe.readyAtMono < 500) throw new HubError("screen_rtc_busy", 409);
         this.closeRtcProbe(live);
-        const probe: Rtc = { mode: request.mode, nonce: secret(), readyAt: this.now(), deadline: this.now() + RTC_PREPARE_MS, lastFrame: 0 };
+        const probe: Rtc = { mode: request.mode, nonce: secret(), readyAtMono: mono, deadlineMono: mono + RTC_PREPARE_MS, lastFrame: 0 };
         live.rtcProbe = probe;
         let ice: ScreenRtcIce | undefined;
         if (request.mode === "p2p") {
@@ -315,9 +317,10 @@ export class HubRemoteScreen {
         }
         return { nonce: probe.nonce, mode: probe.mode, ice };
       }
-      if (live.rtc && (live.rtc.activeAt !== undefined || this.now() - live.rtc.readyAt < 500)) throw new HubError("screen_rtc_busy", 409);
+      const mono = this.monotonic();
+      if (live.rtc && (live.rtc.activeAtMono !== undefined || mono - live.rtc.readyAtMono < 500)) throw new HubError("screen_rtc_busy", 409);
       this.closeRtc(live);
-      const rtc: Rtc = { mode: request.mode, nonce: secret(), readyAt: this.now(), deadline: this.now() + RTC_PREPARE_MS, lastFrame: 0 };
+      const rtc: Rtc = { mode: request.mode, nonce: secret(), readyAtMono: mono, deadlineMono: mono + RTC_PREPARE_MS, lastFrame: 0 };
       live.rtc = rtc;
       let ice: ScreenRtcIce | undefined;
       if (request.mode === "relay") {
@@ -346,7 +349,7 @@ export class HubRemoteScreen {
       if (isProbe) this.closeRtcProbe(live); else this.closeRtc(live);
       return { ok: true };
     }
-    if (rtc.offer || rtc.deadline <= this.now() || !screenRtcDirection(request.sdp, "recvonly") || !screenRtcHasRoute(request.sdp, rtc.mode, rtc.targetIce)
+    if (rtc.offer || rtc.deadlineMono <= this.monotonic() || !screenRtcDirection(request.sdp, "recvonly") || !screenRtcHasRoute(request.sdp, rtc.mode, rtc.targetIce)
       || (!live.rtcInput && screenRtcHasDataChannel(request.sdp))) throw new HubError("screen_rtc_description_invalid", 409);
     const proof = screenRtcOfferText({ ...request, deviceId: live.auth.deviceId, mode: rtc.mode });
     const digest = createHash("sha256").update(proof).digest("base64url");
@@ -367,7 +370,7 @@ export class HubRemoteScreen {
     const answer: ScreenRtcAnswer = { sdp, signature: this.auth.signScreenRtcAnswer(screenRtcAnswerText({
       ...request, offer: request.sdp, sdp, desktopId: live.value.desktopId, deviceId: live.auth.deviceId, mode: rtc.mode,
     })) };
-    rtc.deadline = this.now() + 7000;
+    rtc.deadlineMono = this.monotonic() + 7000;
     return answer;
   }
 
@@ -389,12 +392,13 @@ export class HubRemoteScreen {
 
   rtcFrame(epoch: string, frame: ScreenRtcFrame): void {
     const live = this.sessions.get(frame.sessionId), rtc = live ? this.findRtc(live, frame.nonce) : undefined;
-    const now = this.now();
+    const now = this.now(), mono = this.monotonic();
     if (epoch !== this.serviceEpoch || !live?.visible || !rtc?.offer || frame.nonce !== rtc.nonce
       || frame.streamGeneration !== live.streamGeneration || frame.captureMs > now + 250 || now - frame.captureMs > SCREEN_FRAME_FRESH_MS
       || frame.frameSequence <= rtc.lastFrame) return;
     rtc.lastFrame = frame.frameSequence;
-    live.frames.set(frame.frameSequence, { rtc, key: false, captureMs: frame.captureMs, confirmed: false, pendingAck: false, streamGeneration: live.streamGeneration });
+    const captureMono = mono - Math.max(0, Math.min(SCREEN_FRAME_FRESH_MS, now - frame.captureMs));
+    live.frames.set(frame.frameSequence, { rtc, key: false, captureMs: frame.captureMs, captureMono, confirmed: false, pendingAck: false, streamGeneration: live.streamGeneration });
     this.pruneFrames(live);
     const forwarded = live.rtcH264
       ? { ...frame, generation: live.value.generation }
@@ -403,7 +407,7 @@ export class HubRemoteScreen {
   }
 
   private rtcPlaying(rtc: Rtc): boolean {
-    return rtc.activeAt !== undefined && this.now() - rtc.activeAt <= RTC_INACTIVE_MS;
+    return rtc.activeAtMono !== undefined && this.monotonic() - rtc.activeAtMono <= RTC_INACTIVE_MS;
   }
 
   private closeRtcProbe(live: Live, closing = false): void {
@@ -435,12 +439,12 @@ export class HubRemoteScreen {
   }
 
   private pruneFrames(live: Live): void {
-    const now = this.now();
+    const mono = this.monotonic();
     for (const [seq, frame] of live.frames) {
       // Retain confirmation across the idle lease grace while its successor is in flight.
       // Input admission and held-key expiry still enforce the strict freshness deadline.
       const retention = SCREEN_FRAME_FRESH_MS + (frame.confirmed ? SCREEN_IDLE_FRAME_GRACE_MS : 0);
-      if (now - frame.captureMs > retention || live.frames.size > 480) live.frames.delete(seq);
+      if (mono - frame.captureMono > retention || live.frames.size > 480) live.frames.delete(seq);
     }
   }
 
@@ -467,13 +471,14 @@ export class HubRemoteScreen {
   }
   private toService(command: ScreenServiceCommand): boolean { return this.service?.send(command) ?? false; }
   private notify(live: Live): void {
-    if (live.control && !live.control.send({ type: "state", session: live.value, serverTime: this.now(), controlPending: !!live.pendingControl, streamGeneration: live.streamGeneration, lease: live.lease?.ready ? { id: live.lease.id, expiresAt: live.lease.expiresAt, challenge: live.lease.challenge.nonce, challengeExpiresAt: live.lease.challenge.validUntil } : undefined })) this.closeSession(live.value.id, "screen_control_backpressure");
+    if (live.control && !live.control.send({ type: "state", session: live.value, serverTime: this.now(), controlPending: !!live.pendingControlMono, streamGeneration: live.streamGeneration, lease: live.lease?.ready ? { id: live.lease.id, expiresAt: live.lease.expiresAt, challenge: live.lease.challenge.nonce, challengeExpiresAt: live.lease.challenge.validUntil } : undefined })) this.closeSession(live.value.id, "screen_control_backpressure");
   }
-  private fresh(live: Live, sequence: number): boolean { const frame = live.frames.get(sequence); return !!frame?.confirmed && (!frame.rtc || frame.rtc === live.rtc) && this.now() - frame.captureMs <= SCREEN_FRAME_FRESH_MS && frame.streamGeneration === live.streamGeneration; }
+  private fresh(live: Live, sequence: number): boolean { const frame = live.frames.get(sequence); return !!frame?.confirmed && (!frame.rtc || frame.rtc === live.rtc) && this.monotonic() - frame.captureMono <= SCREEN_FRAME_FRESH_MS && frame.streamGeneration === live.streamGeneration; }
   private latestFreshFrameSequence(live: Live): number | undefined {
     let latest: number | undefined;
+    const mono = this.monotonic();
     for (const [seq, frame] of live.frames) {
-      if (frame.confirmed && (!frame.rtc || frame.rtc === live.rtc) && frame.streamGeneration === live.streamGeneration && this.now() - frame.captureMs <= SCREEN_FRAME_FRESH_MS) {
+      if (frame.confirmed && (!frame.rtc || frame.rtc === live.rtc) && frame.streamGeneration === live.streamGeneration && mono - frame.captureMono <= SCREEN_FRAME_FRESH_MS) {
         if (latest === undefined || seq > latest) latest = seq;
       }
     }
@@ -482,7 +487,7 @@ export class HubRemoteScreen {
   private resetStream(live: Live): void {
     this.release(live, "screen_stream_changed");
     if (live.streamGeneration >= 0xffffffff) { this.closeSession(live.value.id, "screen_generation_exhausted"); return; }
-    live.streamGeneration++; live.stream = undefined; live.awaitingKey = true; live.lastStreamChangeAt = -Infinity; live.frames.clear(); live.lastConfirmedFrame = 0;
+    live.streamGeneration++; live.stream = undefined; live.awaitingKey = true; live.lastStreamChangeAtMono = -Infinity; live.frames.clear(); live.lastConfirmedFrame = 0;
     live.value.state = live.visible ? "connecting" : "paused";
   }
   /** Config and frames share one ordered socket. Old generations are retired in
@@ -497,11 +502,11 @@ export class HubRemoteScreen {
     // The session's quality bounds what the target may send: a legacy or
     // balanced session never exceeds the pre-quality 1920 / 1920×1080 contract
     // (older viewers refuse more), and a target cannot exceed what was asked.
-    const d = live.value.display, cap = screenQualityProfile(live.quality);
+    const d = live.value.display, cap = screenQualityProfile(live.quality), mono = this.monotonic();
     const sameGenAdaptive = !!live.stream && live.adaptiveResolution
       && stream.codec === live.stream.codec
       && (stream.width !== live.stream.width || stream.height !== live.stream.height)
-      && this.now() - live.lastStreamChangeAt >= ADAPTIVE_STREAM_COOLDOWN_MS;
+      && mono - live.lastStreamChangeAtMono >= ADAPTIVE_STREAM_COOLDOWN_MS;
     if (!live.visible || stream.streamGeneration !== live.streamGeneration || stream.geometryRevision !== d.revision || (live.stream && !sameGenAdaptive) || !live.codecs.includes(stream.codec)
       || Math.abs(stream.width / stream.height - d.width / d.height) > .02
       || Math.max(stream.width, stream.height) > cap.longEdge || stream.width * stream.height > cap.area || cap.h264Only && stream.codec !== "h264") {
@@ -509,7 +514,7 @@ export class HubRemoteScreen {
     }
     live.stream = stream;
     live.awaitingKey = true;
-    live.lastStreamChangeAt = this.now();
+    live.lastStreamChangeAtMono = mono;
     if (!live.media?.configure(stream)) { this.closeSession(sessionId, "screen_congested"); return false; }
     return true;
   }
@@ -519,15 +524,20 @@ export class HubRemoteScreen {
     if (!this.service || epoch !== this.serviceEpoch || !live?.started || live.value.generation !== generation) return false;
     if (header.streamGeneration < live.streamGeneration) return true; // Entire retired generation, including its decoder, was discarded.
     const stream = live.stream;
-    if (live.rtc?.activeAt !== undefined) return true;
-    if (!live.visible || !stream || header.sequence >= SCREEN_RTC_SEQUENCE_START || header.sequence <= live.lastFrame || header.geometryRevision !== live.value.display.revision || header.captureMs > this.now() + 250
-      || header.captureMs < live.lastCapture || this.now() - header.captureMs > SCREEN_FRAME_FRESH_MS || header.streamGeneration !== live.streamGeneration
+    if (live.rtc?.activeAtMono !== undefined) return true;
+    const now = this.now(), mono = this.monotonic();
+    if (live.lastCapture > now && (now - this.clockWall) - (mono - this.clockMono) < -50) {
+      live.lastCapture = Math.min(live.lastCapture, now);
+    }
+    if (!live.visible || !stream || header.sequence >= SCREEN_RTC_SEQUENCE_START || header.sequence <= live.lastFrame || header.geometryRevision !== live.value.display.revision || header.captureMs > now + 250
+      || header.captureMs < live.lastCapture || now - header.captureMs > SCREEN_FRAME_FRESH_MS || header.streamGeneration !== live.streamGeneration
       || live.awaitingKey && !header.key || header.codec !== stream.codec || header.width !== stream.width || header.height !== stream.height) {
       this.closeSession(sessionId, "screen_frame_invalid_or_stale"); return false;
     }
     live.awaitingKey = false; live.lastFrame = header.sequence; live.lastCapture = header.captureMs;
     if (!live.media?.send(bytes)) { this.closeSession(sessionId, "screen_congested"); return false; }
-    live.frames.set(header.sequence, { key: header.key, captureMs: header.captureMs, streamGeneration: header.streamGeneration, confirmed: false, pendingAck: false });
+    const captureMono = mono - Math.max(0, Math.min(SCREEN_FRAME_FRESH_MS, now - header.captureMs));
+    live.frames.set(header.sequence, { key: header.key, captureMs: header.captureMs, captureMono, streamGeneration: header.streamGeneration, confirmed: false, pendingAck: false });
     this.pruneFrames(live);
     if (live.value.state === "connecting") { live.value.state = "viewing"; this.notify(live); }
     return true;
@@ -543,7 +553,7 @@ export class HubRemoteScreen {
       // draw on the input budget: a faster picture never eats into pointer and key allowance.
       // Unknown, repeated or hidden receipts fall through and are charged.
       const frame = live.frames.get(input.frameSequence);
-      if (live.visible && frame && (frame.rtc ? (frame.rtc === live.rtc || frame.rtc === live.rtcProbe) : live.rtc?.activeAt === undefined) && !frame.pendingAck && frame.streamGeneration === live.streamGeneration) {
+      if (live.visible && frame && (frame.rtc ? (frame.rtc === live.rtc || frame.rtc === live.rtcProbe) : live.rtc?.activeAtMono === undefined) && !frame.pendingAck && frame.streamGeneration === live.streamGeneration) {
         // Decoder receipt returns a bounded encoder credit even after a slow
         // round trip. Input freshness is still checked by the target and below
         // in serviceFrameConfirmed; a late ACK never makes old video controllable.
@@ -553,18 +563,19 @@ export class HubRemoteScreen {
         return;
       }
     }
-    live.rateBudget = Math.min(180, live.rateBudget + Math.max(0, this.now() - live.rateAt) * .135); live.rateAt = this.now();
+    const mono = this.monotonic();
+    live.rateBudget = Math.min(180, live.rateBudget + Math.max(0, mono - live.rateAtMono) * .135); live.rateAtMono = mono;
     if (live.rateBudget < 1) { this.closeSession(sessionId, "screen_input_rate_limited"); throw new HubError("screen_input_rate_limited", 429); } live.rateBudget--;
     if (input.type === "rtc-promote") {
       const next = live.rtcProbe, old = live.rtc, frame = live.frames.get(input.frameSequence);
       const result = { type: "rtc-promotion", sessionId, generation: live.value.generation, nonce: input.nonce,
         frameSequence: input.frameSequence, streamGeneration: live.streamGeneration };
-      const eligible = next?.nonce === input.nonce && old?.mode === "relay" && live.visible && !live.lease && !live.pendingControl;
+      const eligible = next?.nonce === input.nonce && old?.mode === "relay" && live.visible && !live.lease && !live.pendingControlMono;
       if (!input.activate) {
         if (eligible && frame?.confirmed && frame.rtc === next && frame.streamGeneration === live.streamGeneration
-          && this.now() - frame.captureMs <= SCREEN_FRAME_FRESH_MS) {
+          && mono - frame.captureMono <= SCREEN_FRAME_FRESH_MS) {
           next.approvedFrame = { sequence: input.frameSequence, generation: live.streamGeneration };
-          next.deadline = this.now() + RTC_PREPARE_MS;
+          next.deadlineMono = mono + RTC_PREPARE_MS;
           if (!live.control?.send({ ...result, expiresAt: frame.captureMs + SCREEN_FRAME_FRESH_MS })) this.closeSession(sessionId, "screen_control_backpressure");
         } else if (!live.control?.send(result)) this.closeSession(sessionId, "screen_control_backpressure");
         return;
@@ -577,7 +588,7 @@ export class HubRemoteScreen {
       // A cancelled or delayed probe never takes down the playing relay.
       live.rtc = next;
       live.rtcProbe = undefined;
-      next.activeAt = this.now();
+      next.activeAtMono = mono;
       live.lastConfirmedFrame = Math.max(live.lastConfirmedFrame, input.frameSequence);
       for (const [key, other] of live.frames) if (other.rtc === old) live.frames.delete(key);
       old.relay?.close(); old.finish?.();
@@ -598,8 +609,8 @@ export class HubRemoteScreen {
       this.notify(live); return;
     }
     if (input.type === "keyframe") {
-      if (live.visible && this.now() - live.lastKeyRequest >= 500) {
-        live.lastKeyRequest = this.now(); this.resetStream(live);
+      if (live.visible && mono - live.lastKeyRequestMono >= 500) {
+        live.lastKeyRequestMono = mono; this.resetStream(live);
         if (!this.toService({ type: "reset", sessionId, streamGeneration: live.streamGeneration })) this.closeSession(sessionId, "screen_service_offline");
         this.notify(live);
       } return;
@@ -611,7 +622,7 @@ export class HubRemoteScreen {
       // picture/geometry must not trap a held input, but cannot revive a lease.
       const lease = live.lease, held = input.event.kind === "key" ? lease?.heldKeys.has(input.event.code) : lease?.heldButtons.has(input.event.button);
       if (live.visible && live.value.controlAllowed && this.desktop?.accessibility && !this.desktop.locked
-        && lease?.ready && lease.id === input.leaseId && lease.expiresAt > this.now() && input.desktopId === live.value.desktopId
+        && lease?.ready && lease.id === input.leaseId && lease.deadlineMono > mono && input.desktopId === live.value.desktopId
         && input.sequence > lease.sequence && held) {
         lease.sequence = input.sequence;
         if (input.event.kind === "key") lease.heldKeys.delete(input.event.code); else lease.heldButtons.delete(input.event.button);
@@ -633,8 +644,8 @@ export class HubRemoteScreen {
       const validExpiry = !isStaleNoopRelease || (!!refFrame && input.expiresAt === refFrame.captureMs + SCREEN_FRAME_FRESH_MS);
       const inIdleGrace = !!lease && lease.heldKeys.size === 0 && lease.heldButtons.size === 0
         && !!refFrame?.confirmed && refFrame.streamGeneration === live.streamGeneration
-        && this.now() - refFrame.captureMs <= SCREEN_FRAME_FRESH_MS + SCREEN_IDLE_FRAME_GRACE_MS;
-      if (lease?.ready && lease.id === input.leaseId && lease.expiresAt > this.now() && validExpiry
+        && mono - refFrame.captureMono <= SCREEN_FRAME_FRESH_MS + SCREEN_IDLE_FRAME_GRACE_MS;
+      if (lease?.ready && lease.id === input.leaseId && lease.deadlineMono > mono && validExpiry
         && input.desktopId === live.value.desktopId && input.displayId === live.value.display.id
         && input.displayRevision === live.value.display.revision && input.sequence > lease.sequence
         && ((input.frameSequence <= live.lastConfirmedFrame && latestFresh !== undefined) || inIdleGrace)) {
@@ -668,18 +679,19 @@ export class HubRemoteScreen {
       throw new HubError(reason, 403);
     }
     if (input.type === "control") {
-      if ([...this.sessions.values()].some(s => s.lease || s.pendingControl)) { live.value.reason = "screen_control_busy"; this.notify(live); return; }
+      if ([...this.sessions.values()].some(s => s.lease || s.pendingControlMono)) { live.value.reason = "screen_control_busy"; this.notify(live); return; }
       this.closeRtcProbe(live);
-      this.resetStream(live); live.value.reason = undefined; live.pendingControl = this.now() + SCREEN_CONTROL_PENDING_MS;
+      this.resetStream(live); live.value.reason = undefined; live.pendingControlMono = mono + SCREEN_CONTROL_PENDING_MS;
       if (!this.toService({ type: "reset", sessionId, streamGeneration: live.streamGeneration })) this.closeSession(sessionId, "screen_service_offline");
       this.notify(live); return;
     }
-    if (!live.lease || live.lease.id !== input.leaseId || !live.lease.ready || live.lease.expiresAt <= this.now()) { this.release(live, "screen_lease_expired"); throw new HubError("screen_lease_expired", 409); }
+    if (!live.lease || live.lease.id !== input.leaseId || !live.lease.ready || live.lease.deadlineMono <= mono) { this.release(live, "screen_lease_expired"); throw new HubError("screen_lease_expired", 409); }
     if (input.type === "renew") {
       const challenge = live.lease.challenge;
-      if (challenge.nonce !== input.challenge || challenge.validUntil <= this.now()) { this.release(live, "screen_renew_expired"); throw new HubError("screen_renew_expired", 409); }
-      // Fixed at issue time, never arrival + TTL for an old queued renewal.
-      live.lease.expiresAt = challenge.leaseUntil;
+      if (challenge.nonce !== input.challenge || challenge.validUntilMono <= mono) { this.release(live, "screen_renew_expired"); throw new HubError("screen_renew_expired", 409); }
+      // Fixed at issue time on the monotonic clock, never arrival + TTL for an old queued renewal.
+      live.lease.deadlineMono = challenge.leaseUntilMono;
+      live.lease.expiresAt = this.now() + Math.max(0, Math.round(challenge.leaseUntilMono - mono));
       live.lease.challenge = this.renewChallenge();
       if (!this.toService({ type: "lease", sessionId, generation: live.value.generation, leaseId: live.lease.id, expiresAt: live.lease.expiresAt,
         frameSequence: renewFrame!, streamGeneration: live.streamGeneration })) this.closeSession(sessionId, "screen_service_offline");
@@ -687,7 +699,7 @@ export class HubRemoteScreen {
     }
     const v = live.value;
     if (input.desktopId !== v.desktopId || input.displayId !== v.display.id || input.displayRevision !== v.display.revision || input.sequence <= live.lease.sequence
-      || input.expiresAt !== live.frames.get(input.frameSequence)!.captureMs + SCREEN_FRAME_FRESH_MS || input.expiresAt <= this.now()) {
+      || input.expiresAt !== live.frames.get(input.frameSequence)!.captureMs + SCREEN_FRAME_FRESH_MS) {
       this.release(live, "screen_input_stale"); throw new HubError("screen_input_stale", 409);
     }
     live.lease.sequence = input.sequence;
@@ -705,7 +717,8 @@ export class HubRemoteScreen {
    * capture clock. No freshness decision uses a controlling device's clock. */
   serviceFrameConfirmed(epoch: string, sessionId: string, sequence: number, captureMs: number, streamGeneration: number): void {
     const live = this.sessions.get(sessionId), frame = live?.frames.get(sequence);
-    if (epoch !== this.serviceEpoch || !live?.visible || !frame?.pendingAck || frame.confirmed || streamGeneration !== live.streamGeneration || frame.captureMs !== captureMs || this.now() - captureMs > SCREEN_FRAME_FRESH_MS || frame.streamGeneration !== live.streamGeneration) return;
+    const mono = this.monotonic();
+    if (epoch !== this.serviceEpoch || !live?.visible || !frame?.pendingAck || frame.confirmed || streamGeneration !== live.streamGeneration || frame.captureMs !== captureMs || mono - frame.captureMono > SCREEN_FRAME_FRESH_MS || frame.streamGeneration !== live.streamGeneration) return;
     frame.confirmed = true;
     if (frame.rtc && frame.rtc === live.rtcProbe) {
       // Candidate delivery alone cannot retire a healthy relay. The viewer
@@ -716,7 +729,7 @@ export class HubRemoteScreen {
     live.lastConfirmedFrame = Math.max(live.lastConfirmedFrame, sequence);
     if (frame.rtc) {
       if (frame.rtc !== live.rtc) return;
-      if (frame.rtc.activeAt === undefined) {
+      if (frame.rtc.activeAtMono === undefined) {
         live.relayFailure = undefined;
         const selection = frame.rtc.relay?.selection;
         if (selection) void this.store.audit("screen.udp.relay_media", live.auth.deviceId, { sessionId: live.value.id, ...selection });
@@ -726,7 +739,7 @@ export class HubRemoteScreen {
           this.closeSession(sessionId, "screen_service_offline"); return;
         }
       }
-      frame.rtc.activeAt = this.now();
+      frame.rtc.activeAtMono = mono;
       if (live.value.state === "connecting") { live.value.state = "viewing"; this.notify(live); }
     }
     if (!this.sendFrameReady(live, sequence, frame)) return;
@@ -735,21 +748,21 @@ export class HubRemoteScreen {
     // initial keyframe ACK may miss SCREEN_FRAME_FRESH_MS while the immediately
     // following delta of the same generation confirms cleanly, proving the viewer
     // decoded the new chain and holds a fresh picture.
-    if (live.pendingControl && live.pendingControl > this.now() && live.value.controlAllowed && this.desktop?.accessibility && !this.desktop.locked) {
-      live.pendingControl = undefined;
-      live.lease = { id: secret(), expiresAt: this.now() + SCREEN_LEASE_MS, sequence: 0, heldKeys: new Set(), heldButtons: new Set(), ready: false, challenge: this.renewChallenge() };
+    if (live.pendingControlMono && live.pendingControlMono > mono && live.value.controlAllowed && this.desktop?.accessibility && !this.desktop.locked) {
+      live.pendingControlMono = undefined;
+      live.lease = { id: secret(), expiresAt: this.now() + SCREEN_LEASE_MS, deadlineMono: mono + SCREEN_LEASE_MS, sequence: 0, heldKeys: new Set(), heldButtons: new Set(), ready: false, challenge: this.renewChallenge() };
       if (!this.toService({ type: "lease", sessionId, generation: live.value.generation, leaseId: live.lease.id, expiresAt: live.lease.expiresAt, frameSequence: sequence, streamGeneration })) this.closeSession(sessionId, "screen_service_offline");
     }
   }
   serviceLeaseReady(epoch: string, sessionId: string, leaseId: string): void {
     const live = this.sessions.get(sessionId);
-    if (epoch !== this.serviceEpoch || !live?.lease || live.lease.id !== leaseId || live.lease.expiresAt <= this.now()) return;
+    if (epoch !== this.serviceEpoch || !live?.lease || live.lease.id !== leaseId || live.lease.deadlineMono <= this.monotonic()) return;
     live.lease.ready = true; live.value.reason = undefined; live.value.state = "controlling"; this.notify(live);
   }
   serviceCursor(epoch: string, event: { type: "cursor"; sessionId: string; leaseId: string; shape: ScreenPointer }): void {
     const live = this.sessions.get(event.sessionId);
     if (epoch === this.serviceEpoch && live?.localCursor && live.visible && live.lease?.ready
-      && live.lease.id === event.leaseId && live.lease.expiresAt > this.now()) live.control?.send(event);
+      && live.lease.id === event.leaseId && live.lease.deadlineMono > this.monotonic()) live.control?.send(event);
   }
   serviceLeaseDenied(epoch: string, sessionId: string, leaseId: string, reason: string): void {
     const live = this.sessions.get(sessionId);
@@ -760,12 +773,16 @@ export class HubRemoteScreen {
     if (epoch !== this.serviceEpoch) return;
     for (const live of [...this.sessions.values()]) if (!sessionId || live.value.id === sessionId) this.closeSession(live.value.id, reason);
   }
-  private renewChallenge() { const now = this.now(); return { nonce: secret(), validUntil: now + 3000, leaseUntil: now + SCREEN_LEASE_MS }; }
+  private renewChallenge() { const now = this.now(), mono = this.monotonic(); return { nonce: secret(), validUntil: now + 3000, validUntilMono: mono + 3000, leaseUntilMono: mono + SCREEN_LEASE_MS }; }
   private release(live: Live, reason: string): void {
-    const pending = live.pendingControl; live.pendingControl = undefined;
-    if (!live.lease && !pending) return;
+    const pending = live.pendingControlMono, hadLease = !!live.lease;
+    live.pendingControlMono = undefined;
+    if (!hadLease && !pending) return;
+    const transport = live.rtc && this.rtcPlaying(live.rtc) ? "udp" : "tcp";
+    void this.store.audit("screen.control.released", live.auth.deviceId, { sessionId: live.value.id, reason, transport, route: live.route, hadLease, hadPending: !!pending });
+    this.log(`screen_control_released session=${live.value.id} reason=${reason} transport=${transport} route=${live.route}`);
     live.value.reason = reason === "screen_control_stopped" || reason === "screen_stream_changed" ? undefined : reason;
-    if (!live.lease) { this.notify(live); return; }
+    if (!hadLease) { this.notify(live); return; }
     live.lease = undefined;
     this.toService({ type: "release", sessionId: live.value.id, reason });
     if (live.value.state === "controlling") live.value.state = live.visible ? "viewing" : "paused";
@@ -779,6 +796,7 @@ export class HubRemoteScreen {
     live.control?.send({ type: "state", session: live.value, serverTime: this.now() });
     live.control?.close(reason); live.media?.close(reason); live.frames.clear();
     for (const [key, ticket] of this.tickets) if (ticket.id === sessionId) this.tickets.delete(key);
+    this.log(`screen_session_closed session=${sessionId} reason=${reason} route=${live.route}`);
     void this.store.audit("screen.disconnected", live.auth.deviceId, { sessionId, reason });
   }
   async stop(session: AuthSession, sessionId?: string): Promise<void> {
@@ -790,24 +808,35 @@ export class HubRemoteScreen {
   }
   tick(): void {
     const now = this.now(), mono = this.monotonic(); this.pruneTickets();
-    const clockChanged = now - this.clockWall > 6000 || Math.abs((now - this.clockWall) - (mono - this.clockMono)) > 1000;
+    const wallDelta = now - this.clockWall, monoDelta = mono - this.clockMono;
+    const slept = monoDelta > 6000;
+    const wallJump = Math.abs(wallDelta - monoDelta) > 1000;
     this.clockWall = now; this.clockMono = mono;
-    if (clockChanged && this.service) { this.serviceLost(this.serviceEpoch, "screen_clock_or_sleep_changed"); return; }
-    if (this.service && now - this.serviceSeen > 5000) { this.serviceLost(this.serviceEpoch, "screen_service_timeout"); return; }
+    if (slept && this.service) { this.serviceLost(this.serviceEpoch, "screen_clock_or_sleep_changed"); return; }
+    if (wallJump) {
+      this.log(`screen_clock_adjusted deltaMs=${Math.round(wallDelta - monoDelta)}`);
+      if (wallDelta < monoDelta - 50) {
+        for (const live of [...this.sessions.values()]) {
+          live.lastCapture = Math.min(live.lastCapture, now);
+          this.notify(live);
+        }
+      }
+    }
+    if (this.service && mono - this.serviceSeenMono > 5000) { this.serviceLost(this.serviceEpoch, "screen_service_timeout"); return; }
     for (const live of [...this.sessions.values()]) {
-      if (live.rtcProbe && live.rtcProbe.deadline <= now) this.closeRtcProbe(live);
-      if (live.rtc && (live.rtc.activeAt !== undefined ? !this.rtcPlaying(live.rtc) : live.rtc.deadline <= now)) this.closeRtc(live);
+      if (live.rtcProbe && live.rtcProbe.deadlineMono <= mono) this.closeRtcProbe(live);
+      if (live.rtc && (live.rtc.activeAtMono !== undefined ? !this.rtcPlaying(live.rtc) : live.rtc.deadlineMono <= mono)) this.closeRtc(live);
       if (!this.sessions.has(live.value.id)) continue;
       if (live.auth.expiresAt <= now) this.closeSession(live.value.id, "session_expired");
-      else if ((!live.control || !live.media) && now - live.value.createdAt > SCREEN_TICKET_MS) this.closeSession(live.value.id, "screen_connect_timeout");
-      else if (live.pendingControl && live.pendingControl <= now) this.release(live, "screen_control_timeout");
+      else if ((!live.control || !live.media) && mono - live.createdAtMono > SCREEN_TICKET_MS) this.closeSession(live.value.id, "screen_connect_timeout");
+      else if (live.pendingControlMono && live.pendingControlMono <= mono) this.release(live, "screen_control_timeout");
       else if (live.lease) {
         // Any held key or button releases strictly at SCREEN_FRAME_FRESH_MS (2 s)
         // so inputs never stick. When nothing is held, a brief 400 ms inter-frame
         // grace absorbs post-keyframe/jitter gaps without accepting stale input.
         const held = live.lease.heldKeys.size > 0 || live.lease.heldButtons.size > 0;
         const maxAge = held ? SCREEN_FRAME_FRESH_MS : SCREEN_FRAME_FRESH_MS + SCREEN_IDLE_FRAME_GRACE_MS;
-        if (live.lease.expiresAt <= now || ![...live.frames.values()].some(f => f.confirmed && now - f.captureMs <= maxAge)) {
+        if (live.lease.deadlineMono <= mono || ![...live.frames.values()].some(f => f.confirmed && mono - f.captureMono <= maxAge)) {
           this.release(live, "screen_frame_or_lease_expired");
         }
       }
