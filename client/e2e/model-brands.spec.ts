@@ -123,3 +123,90 @@ test("model logos follow real Gateway configuration updates on desktop and phone
     await expect(mobileHome(phone).locator('[data-bot-name="agy"]')).toHaveAttribute("data-model-brand", "claude");
   } finally { await dc.close(); await pc.close(); await channel.disconnect(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });
+
+test("Pi and OMP Bots always show their harness badge across sidebar, Bot list, and group @-mention picker", async ({ browser }, info) => {
+  test.setTimeout(90_000);
+  const root = await mkdtemp(path.join(os.tmpdir(), "model-brands-pi-omp-"));
+  const hub = await HubServer.start({ stateDir: path.join(root, "hub"), clientDir: path.resolve("dist") });
+  const dc = await browser.newContext({ viewport: { width: 1280, height: 840 } });
+  const pc = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const desktop = await dc.newPage(), phone = await pc.newPage();
+  const secret = randomBytes(32).toString("base64url");
+  const cases: Array<[string, string, string, string, string, string]> = [
+    ["pi-unset", "Pi未指定", "pi", "", "pi", "引擎：Pi"],
+    ["pi-default", "Pi默认", "pi", "default", "pi", "引擎：Pi"],
+    ["pi-ds", "Pi深求", "pi", "deepseek/deepseek-v4-pro", "pi", "Pi · 模型 deepseek/deepseek-v4-pro"],
+    ["pi-glm", "Pi智谱", "pi", "zai/glm-5", "pi", "Pi · 模型 zai/glm-5"],
+    ["omp-unset", "Omp未指定", "omp", "", "omp", "引擎：oh-my-pi"],
+    ["omp-gpt", "OmpGPT", "omp", "openai-codex/gpt-6.2-sol", "omp", "oh-my-pi · 模型 openai-codex/gpt-6.2-sol"],
+    ["omp-glm", "Omp智谱", "omp", "zai/glm-5", "omp", "oh-my-pi · 模型 zai/glm-5"],
+    ["codex-gpt", "Codex主", "codex", "gpt-6-astra", "openai", "当前配置模型：gpt-6-astra"],
+    ["codex-unknown", "Codex别名", "codex", "zai/glm-5", "", ""],
+  ];
+  try {
+    for (const [id, name, engine, model] of cases) {
+      await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,engine,model) VALUES(?,?,?,?,?)", [id, name, hashSecret(secret), engine, model]);
+      await hub.store.createConversation("owner", [id], `${name} 对话`, `chat_${id}`);
+    }
+    await hub.store.createConversation("owner", ["pi-ds", "pi-glm", "omp-gpt", "omp-glm", "codex-gpt", "codex-unknown"], "Pi与OMP协作群", "group_pi_omp", { type: "group" });
+    for (const page of [desktop, phone]) {
+      await page.goto(hub.url); await preparePairing(page, hub); await page.getByRole("button", { name: "配对此设备", exact: true }).click();
+      await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
+      await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" }); await waitForClientOnline(page);
+      await showDisconnectedBots(page);
+    }
+
+    // Desktop sidebar + Phone inbox
+    for (const [id, nameText, , , brand, title] of cases) {
+      for (const page of [desktop, phone]) {
+        const botEl = page.locator(`[data-bot-name="${id}"]`).filter({ visible: true }).first();
+        if (brand) {
+          await expect(botEl).toHaveAttribute("data-model-brand", brand);
+          await expect(botEl).toHaveAttribute("title", title);
+          await expect(botEl).toHaveAttribute("aria-label", `${nameText}，${title}`);
+          await expect(botEl.locator(".bot-brand-icon")).toBeVisible();
+        } else {
+          await expect(botEl.locator(".bot-brand-icon")).toHaveCount(0);
+          await expect(botEl).not.toHaveAttribute("data-model-brand");
+        }
+      }
+    }
+    await desktop.screenshot({ path: info.outputPath("pi-omp-desktop-sidebar.png"), animations: "disabled" });
+    await phone.screenshot({ path: info.outputPath("pi-omp-phone-inbox.png"), animations: "disabled" });
+
+    // Phone Bot list tab
+    await mobileHome(phone).getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "Bot", exact: true }).click();
+    for (const [id, , , , brand, title] of cases) {
+      const rowBot = mobileHome(phone).locator(`.mh-bot-row [data-bot-name="${id}"]`);
+      if (brand) {
+        await expect(rowBot).toHaveAttribute("data-model-brand", brand);
+        await expect(rowBot).toHaveAttribute("title", title);
+        await expect(rowBot.locator(".bot-brand-icon")).toBeVisible();
+      } else {
+        await expect(rowBot.locator(".bot-brand-icon")).toHaveCount(0);
+      }
+    }
+    await phone.screenshot({ path: info.outputPath("pi-omp-phone-bot-list.png"), animations: "disabled" });
+
+    // Group chat @-mention / recipient list on desktop and phone
+    await mobileHome(phone).getByRole("navigation", { name: "主导航" }).getByRole("button", { name: /^消息/ }).click();
+    await selectConversation(desktop, "Pi与OMP协作群");
+    await desktop.getByRole("textbox", { name: "消息", exact: true }).fill("@");
+    await expect(desktop.getByRole("group", { name: "选择 Bot", exact: true })).toBeVisible();
+    await desktop.screenshot({ path: info.outputPath("pi-omp-desktop-mention.png"), animations: "disabled" });
+
+    await selectConversation(phone, "Pi与OMP协作群");
+    await phone.locator(".phone-recipient-trigger").click();
+    const picker = phone.getByRole("dialog", { name: "回复的 Bot" });
+    await expect(picker).toBeVisible();
+    await expect(picker.locator('[data-bot-name="pi-ds"]')).toHaveAttribute("data-model-brand", "pi");
+    await expect(picker.locator('[data-bot-name="pi-glm"]')).toHaveAttribute("data-model-brand", "pi");
+    await expect(picker.locator('[data-bot-name="omp-gpt"]')).toHaveAttribute("data-model-brand", "omp");
+    await expect(picker.locator('[data-bot-name="omp-glm"]')).toHaveAttribute("data-model-brand", "omp");
+    await expect(picker.locator('[data-bot-name="codex-gpt"]')).toHaveAttribute("data-model-brand", "openai");
+    await expect(picker.locator('[data-bot-name="codex-unknown"] .bot-brand-icon')).toHaveCount(0);
+    await phone.screenshot({ path: info.outputPath("pi-omp-phone-mention.png"), animations: "disabled" });
+  } finally {
+    await dc.close(); await pc.close(); await hub.close(); await rm(root, { recursive: true, force: true });
+  }
+});

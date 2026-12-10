@@ -26,6 +26,24 @@
       "name": "kimi",
       "url": "https://raw.githubusercontent.com/lobehub/lobe-icons/bcdb7c82792a854c2967f7328e11a30205ea584d/packages/static-svg/icons/kimi.svg",
       "sha256": "ed08131b46acf70e6e2144eceb775e74098b58ea65fa21eaee04be7b05cfe63b"
+    },
+    {
+      "name": "pi",
+      "repository": "https://github.com/earendil-works/pi",
+      "revision": "8502d13628df8a2899aa74d7bad55bb660e1403e",
+      "url": "https://pi.dev/favicon.svg",
+      "upstreamPath": "apps/p4-mac/App/AppIcon.icon/Assets/pi-logo-on-light.svg",
+      "license": "MIT (Copyright (c) 2026 Earendil Inc.); nominative trademark notice in third-party/licenses/pi-mark.txt",
+      "sha256": "f3d267fcef20d39070cd899a69a3644477fda23bd8ab1dfcdbb052d1578bc998",
+      "note": "Official 4x4 geometric Pi mark normalized to a 24x24 currentColor monochrome SVG mask matching sibling brand icons."
+    },
+    {
+      "name": "omp",
+      "repository": "https://github.com/cloveric/tarobird",
+      "revision": "ffb0b70ded29f0af65ae39ab51634374825c17b8",
+      "license": "AGPL-3.0-only",
+      "sha256": "15487d2733fa772a2c3a9f716dae8e83de560347d876277a9ce0b4dbf2423b28",
+      "note": "Original monochrome geometric SVG icon authored in this repository for the oh-my-pi (omp) engine."
     }
   ]
 }
