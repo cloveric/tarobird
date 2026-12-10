@@ -1,0 +1,827 @@
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { parseHTML } from "linkedom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CardElement, ClientFrame, Message } from "../../src/client-protocol/index.js";
+import type { TeamworkNode } from "../../src/client-protocol/teamwork.js";
+import type { AdhdHost } from "../src/AdhdBoard.js";
+import type { HubConnection } from "../src/connection.js";
+import type { OutboxEntry } from "../src/storage.js";
+import {
+  extractWaitingTeamworkNodes,
+  submissionGuardKey,
+  TeamworkInlineSubmissionGuard,
+  type TeamworkPendingCardState,
+  type TeamworkWaitingNode,
+} from "../src/teamwork/inline-questions.js";
+
+vi.mock("../src/Avatar.js", () => ({
+  Avatar: () => null,
+  AvatarProvider: ({ children }: { children: unknown }) => children,
+}));
+
+vi.mock("../src/Content.js", () => {
+  const collectButtons = (elements: readonly CardElement[]): CardElement[] => {
+    const out: CardElement[] = [];
+    for (const el of elements) {
+      if (el.type === "button") out.push(el);
+      if (el.children?.length) out.push(...collectButtons(el.children));
+    }
+    return out;
+  };
+  return {
+    MessageContent: ({
+      message,
+      connection,
+    }: {
+      message: Message;
+      connection: HubConnection;
+    }) => {
+      const buttons = message.blocks.flatMap(block =>
+        block.type === "card" ? collectButtons(block.elements) : [],
+      );
+      return createElement(
+        "div",
+        { "data-testid": "mock-card-surface" },
+        ...buttons.map((btn, idx) =>
+          createElement(
+            "button",
+            {
+              key: btn.actionId ?? idx,
+              type: "button",
+              disabled: !!btn.disabled,
+              onClick: () => {
+                void connection
+                  .send({
+                    v: 1,
+                    type: "interaction.submit",
+                    conversationId: message.conversationId,
+                    messageId: message.id,
+                    actionId: btn.actionId ?? "act_default",
+                    values: {},
+                    clientActionId: `action_${btn.actionId ?? idx}`,
+                  } as ClientFrame)
+                  .catch(() => undefined);
+              },
+            },
+            btn.text ?? "确认",
+          ),
+        ),
+      );
+    },
+  };
+});
+
+import {
+  TeamworkInlineQuestionsDrawer,
+  useTeamworkWaitingCards,
+} from "../src/teamwork/TeamworkInlineQuestionsDrawer.js";
+
+function makeApprovalMessage(overrides: Partial<Message> = {}): Message {
+  return {
+    id: "msg_appr_1",
+    conversationId: "conv_uncached",
+    authorId: "bot_claude",
+    authorType: "bot",
+    status: "complete",
+    version: 1,
+    createdAt: 1_700_000_000_000,
+    blocks: [
+      {
+        type: "card",
+        title: "确认发布操作",
+        elements: [
+          { type: "markdown", text: "是否立即发布？" },
+          {
+            type: "buttonGroup",
+            children: [
+              {
+                type: "button",
+                text: "允许此次",
+                style: "primary",
+                actionId: "act_allow_once",
+                value: { cctb_lark: "approval", requestId: "req_pub_1", decision: "allow_once" },
+              },
+              {
+                type: "button",
+                text: "拒绝",
+                style: "danger",
+                actionId: "act_deny",
+                value: { cctb_lark: "approval", requestId: "req_pub_1", decision: "deny" },
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function makeResolvedMessage(overrides: Partial<Message> = {}): Message {
+  return makeApprovalMessage({
+    version: 2,
+    blocks: [
+      {
+        type: "card",
+        title: "✅ 已提交",
+        summary: "已提交",
+        elements: [{ type: "markdown", text: "已完成确认" }],
+      },
+    ],
+    ...overrides,
+  });
+}
+
+function makeNode(overrides: Partial<TeamworkNode> = {}): TeamworkNode {
+  return {
+    id: "node_a",
+    kind: "conversation",
+    hostId: "host_win",
+    hostPublicKey: "pk_win",
+    hostName: "Build PC",
+    botId: "bot_claude",
+    botName: "Claude 构建审阅",
+    conversationId: "conv_uncached",
+    conversationTitle: "Windows 编译测试",
+    role: "执行构建并确认发布",
+    x: 100,
+    y: 120,
+    ...overrides,
+  };
+}
+
+interface MockConnectionController {
+  host: AdhdHost;
+  connection: HubConnection;
+  notify: () => void;
+  setOnline: (online: boolean) => void;
+  setReadOnly: (readOnly: boolean) => void;
+  outbox: OutboxEntry[];
+  bumpOutbox: () => void;
+  http: ReturnType<typeof vi.fn>;
+  send: ReturnType<typeof vi.fn>;
+  retryFailed: ReturnType<typeof vi.fn>;
+  discardFailed: ReturnType<typeof vi.fn>;
+}
+
+function createMockHost(options: {
+  id?: string;
+  publicKey?: string;
+  name?: string;
+  online?: boolean;
+  readOnly?: boolean;
+  cachedMessages?: Record<string, Message[]>;
+  httpImpl?: (route: string, init?: { signal?: AbortSignal }) => Promise<unknown>;
+  sendEnqueuesOutbox?: boolean;
+} = {}): MockConnectionController {
+  const id = options.id ?? "host_win";
+  const publicKey = options.publicKey ?? "pk_win";
+  const name = options.name ?? "Build PC";
+  const listeners = new Set<() => void>();
+  const outbox: OutboxEntry[] = [];
+  let order = 1;
+  let outboxRevision = 0;
+
+  const notify = () => {
+    for (const listener of [...listeners]) listener();
+  };
+
+  const bumpOutbox = () => {
+    outboxRevision += 1;
+    notify();
+  };
+
+  const http = vi.fn(
+    options.httpImpl ?? (async () => ({ messages: [] })),
+  );
+
+  const send = vi.fn(async (frame: ClientFrame) => {
+    if (options.sendEnqueuesOutbox && "clientActionId" in frame && frame.clientActionId) {
+      outbox.push({
+        id: frame.clientActionId,
+        order: order++,
+        frame,
+      });
+      bumpOutbox();
+    } else {
+      // Even without outbox population, real HubConnection.send() fires conn.subscribe().
+      notify();
+    }
+  });
+
+  const retryFailed = vi.fn(async (entryId: string) => {
+    const entry = outbox.find(item => item.id === entryId);
+    if (entry) {
+      entry.error = undefined;
+      bumpOutbox();
+    }
+  });
+
+  const discardFailed = vi.fn(async (entryId: string) => {
+    const idx = outbox.findIndex(item => item.id === entryId);
+    if (idx >= 0) {
+      outbox.splice(idx, 1);
+      bumpOutbox();
+    }
+  });
+
+  const state: { status: "online" | "offline" } = {
+    status: (options.online ?? true) ? "online" : "offline",
+  };
+
+  const connection = {
+    identity: { hubPublicKey: publicKey },
+    isReadOnly: options.readOnly ?? false,
+    isClosed: false,
+    state,
+    get outboxRevision() {
+      return outboxRevision;
+    },
+    cache: {
+      messages: vi.fn(async (convId: string) => [...(options.cachedMessages?.[convId] ?? [])]),
+      outbox: vi.fn(async () => outbox.map(entry => ({ ...entry }))),
+      questionDraft: vi.fn(async () => undefined),
+      saveQuestionDraft: vi.fn(async () => undefined),
+    },
+    http,
+    send,
+    retryFailed,
+    discardFailed,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  } as unknown as HubConnection;
+
+  const host = {
+    host: { id, registrationId: `reg_${id}`, name, publicKey, state: "ready" },
+    connection,
+    blocked: false,
+    local: false,
+  } as unknown as AdhdHost;
+
+  return {
+    host,
+    connection,
+    notify,
+    setOnline: online => {
+      state.status = online ? "online" : "offline";
+      notify();
+    },
+    setReadOnly: readOnly => {
+      (connection as unknown as { isReadOnly: boolean }).isReadOnly = readOnly;
+      notify();
+    },
+    outbox,
+    bumpOutbox,
+    http,
+    send,
+    retryFailed,
+    discardFailed,
+  };
+}
+
+async function flushMicrotasks(rounds = 6) {
+  for (let i = 0; i < rounds; i++) {
+    await Promise.resolve();
+  }
+}
+
+describe("useTeamworkWaitingCards & TeamworkInlineQuestionsDrawer regressions", () => {
+  let root: Root | undefined;
+  let container: HTMLElement | undefined;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    const dom = parseHTML("<!doctype html><html><body><div id='root'></div></body></html>");
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("window", dom.window);
+    vi.stubGlobal("document", dom.document);
+    vi.stubGlobal("HTMLElement", dom.HTMLElement);
+    vi.stubGlobal("Node", dom.Node);
+    container = dom.document.getElementById("root") as HTMLElement;
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root!.unmount();
+      });
+      root = undefined;
+    }
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps uncached HTTP-loaded cards ready across conn.subscribe() notifications and Submit (P0)", async () => {
+    const pendingMsg = makeApprovalMessage();
+    let currentServerMessage: Message = pendingMsg;
+    const mock = createMockHost({
+      cachedMessages: {}, // Completely uncached conversation!
+      sendEnqueuesOutbox: true,
+      httpImpl: async () => ({ messages: [currentServerMessage] }),
+    });
+
+    const node = makeNode();
+    const waitingNodes = extractWaitingTeamworkNodes(
+      [node],
+      {
+        id: "twr_1",
+        workflowId: "tw_1",
+        goal: "test",
+        triggerMode: "manual",
+        questionPolicy: "pause_branch",
+        status: "running",
+        startedAt: 1,
+        nodeStates: {
+          node_a: { status: "blocked", roundsCompleted: 0, pendingApproval: { messageId: pendingMsg.id } },
+        },
+        edgeStates: {},
+        resolvedQuestions: [],
+      },
+      [mock.host],
+    );
+    const key = waitingNodes[0]!.key;
+
+    let latestStates: Record<string, TeamworkPendingCardState> = {};
+
+    function Harness() {
+      const hook = useTeamworkWaitingCards(waitingNodes, true);
+      latestStates = hook.cardStates;
+      return createElement(TeamworkInlineQuestionsDrawer, {
+        waitingNodes,
+        cardStates: hook.cardStates,
+        submissionGuard: hook.submissionGuard,
+        submissionTick: hook.submissionTick,
+        focusedNodeId: node.id,
+        transitionNotice: "",
+        onSelectNode: () => undefined,
+        onOpenConversation: () => undefined,
+        onRetryLoad: hook.retryLoad,
+        onRefreshAfterSubmit: hook.refreshQuietly,
+        onMarkResolved: hook.markResolved,
+        onClose: () => undefined,
+      });
+    }
+
+    await act(async () => {
+      root!.render(createElement(Harness));
+      await flushMicrotasks();
+    });
+
+    expect(latestStates[key]?.status).toBe("ready");
+    expect(container!.textContent).toContain("允许此次");
+    expect(container!.textContent).not.toContain("暂时无法在此加载完整提问卡片");
+
+    // Multiple conn.subscribe() notifications (e.g. another bot streaming on the same Host)
+    // must NOT wipe the uncached HTTP-loaded card to unavailable: not_found!
+    for (let i = 0; i < 5; i++) {
+      await act(async () => {
+        mock.notify();
+        await vi.advanceTimersByTimeAsync(70);
+        await flushMicrotasks();
+      });
+      expect(latestStates[key]?.status).toBe("ready");
+      expect(container!.textContent).toContain("允许此次");
+      expect(container!.textContent).not.toContain("暂时无法在此加载完整提问卡片");
+    }
+
+    // Clicking Submit fires conn.subscribe() synchronously inside send() before HTTP polls the update.
+    // The card must stay mounted & submitted (NOT flicker to unavailable)!
+    const allowBtn = [...container!.querySelectorAll("button")].find(
+      b => b.textContent?.trim() === "允许此次",
+    )!;
+    expect(allowBtn).toBeTruthy();
+
+    await act(async () => {
+      allowBtn.click();
+      await flushMicrotasks();
+    });
+
+    expect(mock.send).toHaveBeenCalledTimes(1);
+    expect(latestStates[key]?.status).toBe("ready");
+    expect(container!.textContent).toContain("已提交，正在等待节点继续执行…");
+    expect(container!.textContent).not.toContain("暂时无法在此加载完整提问卡片");
+
+    // Once the Hub updates the card to resolved and the 2.5s HTTP poll fetches it,
+    // subsequent conn.subscribe() events must keep it resolved monotonically.
+    currentServerMessage = makeResolvedMessage();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_600);
+      await flushMicrotasks();
+    });
+    expect(latestStates[key]?.status).toBe("resolved");
+
+    await act(async () => {
+      mock.notify();
+      await vi.advanceTimersByTimeAsync(100);
+      await flushMicrotasks();
+    });
+    expect(latestStates[key]?.status).toBe("resolved");
+  });
+
+  it("never starves slower HTTP refreshes or launches duplicate HTTP storms during conn.subscribe() bursts (P1)", async () => {
+    const pendingMsg = makeApprovalMessage();
+    const resolvedMsg = makeResolvedMessage();
+    const resolvers: Array<(payload: { messages: Message[] }) => void> = [];
+
+    const mock = createMockHost({
+      cachedMessages: {},
+      httpImpl: () =>
+        new Promise(resolve => {
+          resolvers.push(resolve);
+        }),
+    });
+
+    const node = makeNode();
+    const waitingNodes: TeamworkWaitingNode[] = extractWaitingTeamworkNodes(
+      [node],
+      {
+        id: "twr_stream",
+        workflowId: "tw_1",
+        goal: "test",
+        triggerMode: "manual",
+        questionPolicy: "pause_branch",
+        status: "running",
+        startedAt: 1,
+        nodeStates: {
+          node_a: { status: "blocked", roundsCompleted: 0, pendingApproval: { messageId: pendingMsg.id } },
+        },
+        edgeStates: {},
+        resolvedQuestions: [],
+      },
+      [mock.host],
+    );
+    const key = waitingNodes[0]!.key;
+
+    let latestStates: Record<string, TeamworkPendingCardState> = {};
+
+    function Harness() {
+      const hook = useTeamworkWaitingCards(waitingNodes, true);
+      latestStates = hook.cardStates;
+      return null;
+    }
+
+    await act(async () => {
+      root!.render(createElement(Harness));
+      await flushMicrotasks();
+    });
+
+    // Initial HTTP request is in flight.
+    expect(mock.http).toHaveBeenCalledTimes(1);
+    expect(resolvers).toHaveLength(1);
+
+    // Fire a burst of 15 streaming conn.subscribe() ticks while initial HTTP is still in flight.
+    for (let i = 0; i < 15; i++) {
+      await act(async () => {
+        mock.notify();
+        await vi.advanceTimersByTimeAsync(20);
+        await flushMicrotasks();
+      });
+    }
+
+    // Must NOT have triggered a storm of duplicate concurrent HTTP requests!
+    expect(mock.http).toHaveBeenCalledTimes(1);
+
+    // Resolve the initial HTTP request -> result must NOT have been discarded by conn.subscribe()!
+    await act(async () => {
+      resolvers.shift()!({ messages: [pendingMsg] });
+      await flushMicrotasks();
+    });
+    expect(latestStates[key]?.status).toBe("ready");
+
+    // Advance to the 2.5s drawer poll -> launches a 2nd HTTP request.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_500);
+      await flushMicrotasks();
+    });
+    expect(mock.http).toHaveBeenCalledTimes(2);
+    expect(resolvers).toHaveLength(1);
+
+    // While the 2.5s HTTP poll is in flight, stream conn.subscribe() events every 50ms.
+    for (let i = 0; i < 6; i++) {
+      await act(async () => {
+        mock.notify();
+        await vi.advanceTimersByTimeAsync(50);
+        await flushMicrotasks();
+      });
+    }
+    expect(mock.http).toHaveBeenCalledTimes(2);
+
+    // Now the slower HTTP poll returns the externally-resolved card -> must commit "resolved"!
+    await act(async () => {
+      resolvers.shift()!({ messages: [resolvedMsg] });
+      await flushMicrotasks();
+    });
+    expect(latestStates[key]?.status).toBe("resolved");
+  });
+
+  it("surfaces async outbox failure with Retry/Discard, unlocks after discard, and restores lock on remount (P1)", async () => {
+    const pendingMsg = makeApprovalMessage();
+    const mock = createMockHost({
+      cachedMessages: { conv_uncached: [pendingMsg] },
+      sendEnqueuesOutbox: true,
+    });
+    const node = makeNode();
+    const waitingNodes = extractWaitingTeamworkNodes(
+      [node],
+      {
+        id: "twr_outbox",
+        workflowId: "tw_1",
+        goal: "test",
+        triggerMode: "manual",
+        questionPolicy: "pause_branch",
+        status: "running",
+        startedAt: 1,
+        nodeStates: {
+          node_a: { status: "blocked", roundsCompleted: 0, pendingApproval: { messageId: pendingMsg.id } },
+        },
+        edgeStates: {},
+        resolvedQuestions: [],
+      },
+      [mock.host],
+    );
+    const key = waitingNodes[0]!.key;
+    const readyState: Record<string, TeamworkPendingCardState> = {
+      [key]: {
+        status: "ready",
+        kind: "approval",
+        message: pendingMsg,
+        cardMessage: pendingMsg,
+        approvalActions: [],
+        fromCache: true,
+      },
+    };
+
+    const guard = new TeamworkInlineSubmissionGuard();
+    let tick = 0;
+    const renderDrawer = (activeGuard: TeamworkInlineSubmissionGuard) =>
+      createElement(TeamworkInlineQuestionsDrawer, {
+        waitingNodes,
+        cardStates: readyState,
+        submissionGuard: activeGuard,
+        submissionTick: tick,
+        focusedNodeId: node.id,
+        transitionNotice: "",
+        onSelectNode: () => undefined,
+        onOpenConversation: () => undefined,
+        onRetryLoad: () => undefined,
+        onRefreshAfterSubmit: () => undefined,
+        onMarkResolved: () => undefined,
+        onClose: () => undefined,
+      });
+
+    const unsub = guard.subscribe(() => {
+      tick++;
+      root!.render(renderDrawer(guard));
+    });
+
+    await act(async () => {
+      root!.render(renderDrawer(guard));
+      await flushMicrotasks();
+    });
+
+    const findBtn = (label: string) =>
+      [...container!.querySelectorAll("button")].find(b => b.textContent?.trim() === label);
+
+    // Click Approve -> enters "submitted" with disabled buttons.
+    await act(async () => {
+      findBtn("允许此次")!.click();
+      await flushMicrotasks();
+    });
+    expect(container!.textContent).toContain("已提交，正在等待节点继续执行…");
+    expect(findBtn("允许此次")!.disabled).toBe(true);
+    expect(mock.outbox).toHaveLength(1);
+
+    // Hub rejects the outbox entry asynchronously -> spinner clears, error & Retry/Discard appear!
+    await act(async () => {
+      mock.outbox[0]!.error = "hub_timeout";
+      mock.bumpOutbox();
+      await flushMicrotasks();
+    });
+    expect(container!.textContent).not.toContain("已提交，正在等待节点继续执行…");
+    expect(container!.textContent).toContain("发送失败：hub_timeout");
+    expect(findBtn("重试")).toBeTruthy();
+    expect(findBtn("移除待发送项")).toBeTruthy();
+
+    // Clicking Retry clears error and returns to submitted waiting state.
+    await act(async () => {
+      findBtn("重试")!.click();
+      await flushMicrotasks();
+    });
+    expect(mock.retryFailed).toHaveBeenCalledTimes(1);
+    expect(container!.textContent).toContain("已提交，正在等待节点继续执行…");
+
+    // Fail again, then click Discard -> card unlocks and Approve button re-enables!
+    await act(async () => {
+      mock.outbox[0]!.error = "hub_timeout_2";
+      mock.bumpOutbox();
+      await flushMicrotasks();
+    });
+    expect(container!.textContent).toContain("发送失败：hub_timeout_2");
+
+    await act(async () => {
+      findBtn("移除待发送项")!.click();
+      await flushMicrotasks();
+    });
+    expect(mock.discardFailed).toHaveBeenCalledTimes(1);
+    expect(guard.status(submissionGuardKey("pk_win", "conv_uncached", pendingMsg.id, 1))).toBe("idle");
+    expect(findBtn("允许此次")!.disabled).toBe(false);
+    expect(container!.textContent).not.toContain("已提交，正在等待节点继续执行…");
+
+    unsub();
+
+    // Remount with a fresh guard while an unfailed interaction.submit is queued in cache.outbox():
+    // must restore "submitted" lock immediately to prevent double-submitting approval cards.
+    mock.outbox.push({
+      id: "action_preexisting",
+      order: 99,
+      frame: {
+        v: 1,
+        type: "interaction.submit",
+        conversationId: "conv_uncached",
+        messageId: pendingMsg.id,
+        actionId: "act_allow_once",
+        values: {},
+        clientActionId: "action_preexisting",
+      },
+    });
+    const freshGuard = new TeamworkInlineSubmissionGuard();
+    const unsubFresh = freshGuard.subscribe(() => {
+      tick++;
+      root!.render(renderDrawer(freshGuard));
+    });
+
+    await act(async () => {
+      root!.render(renderDrawer(freshGuard));
+      await flushMicrotasks();
+    });
+    expect(
+      freshGuard.status(submissionGuardKey("pk_win", "conv_uncached", pendingMsg.id, 1)),
+    ).toBe("submitted");
+    expect(findBtn("允许此次")!.disabled).toBe(true);
+    expect(container!.textContent).toContain("已提交，正在等待节点继续执行…");
+
+    unsubFresh();
+  });
+
+  it("labels online read-only Hosts as Read-only mode (never Disconnected) and keeps notice during transitions (P2)", async () => {
+    const msgA = makeApprovalMessage({ id: "msg_a", conversationId: "conv_a" });
+    const msgB = makeApprovalMessage({ id: "msg_b", conversationId: "conv_b" });
+    const hostOnline = createMockHost({
+      id: "host_mac",
+      publicKey: "pk_mac",
+      name: "Studio Mac",
+      online: true,
+      readOnly: false,
+      cachedMessages: { conv_a: [msgA] },
+    });
+    const hostReadOnly = createMockHost({
+      id: "host_ro",
+      publicKey: "pk_ro",
+      name: "ReadOnly Node",
+      online: true,
+      readOnly: true,
+      cachedMessages: { conv_b: [msgB] },
+    });
+
+    const nodeA = makeNode({
+      id: "node_a",
+      hostId: "host_mac",
+      hostPublicKey: "pk_mac",
+      hostName: "Studio Mac",
+      conversationId: "conv_a",
+      conversationTitle: "可写节点",
+    });
+    const nodeB = makeNode({
+      id: "node_b",
+      hostId: "host_ro",
+      hostPublicKey: "pk_ro",
+      hostName: "ReadOnly Node",
+      conversationId: "conv_b",
+      conversationTitle: "只读节点",
+    });
+
+    const waitingNodes = extractWaitingTeamworkNodes(
+      [nodeA, nodeB],
+      {
+        id: "twr_ro",
+        workflowId: "tw_1",
+        goal: "test",
+        triggerMode: "manual",
+        questionPolicy: "pause_branch",
+        status: "running",
+        startedAt: 1,
+        nodeStates: {
+          node_a: { status: "blocked", roundsCompleted: 0, pendingApproval: { messageId: "msg_a" } },
+          node_b: { status: "blocked", roundsCompleted: 0, pendingApproval: { messageId: "msg_b" } },
+        },
+        edgeStates: {},
+        resolvedQuestions: [],
+      },
+      [hostOnline.host, hostReadOnly.host],
+    );
+
+    const guard = new TeamworkInlineSubmissionGuard();
+    // Simulate state transition where node_b cardState is still "ready" while live connection is read-only.
+    const transitionCardStates: Record<string, TeamworkPendingCardState> = {
+      [waitingNodes[0]!.key]: {
+        status: "ready",
+        kind: "approval",
+        message: msgA,
+        cardMessage: msgA,
+        approvalActions: [],
+        fromCache: true,
+      },
+      [waitingNodes[1]!.key]: {
+        status: "ready",
+        kind: "approval",
+        message: msgB,
+        cardMessage: msgB,
+        approvalActions: [],
+        fromCache: true,
+      },
+    };
+
+    await act(async () => {
+      root!.render(
+        createElement(TeamworkInlineQuestionsDrawer, {
+          waitingNodes,
+          cardStates: transitionCardStates,
+          submissionGuard: guard,
+          submissionTick: 0,
+          focusedNodeId: "node_b",
+          transitionNotice: "",
+          onSelectNode: () => undefined,
+          onOpenConversation: () => undefined,
+          onRetryLoad: () => undefined,
+          onRefreshAfterSubmit: () => undefined,
+          onMarkResolved: () => undefined,
+          onClose: () => undefined,
+        }),
+      );
+      await flushMicrotasks();
+    });
+
+    const tabs = [...container!.querySelectorAll('[role="tab"]')];
+    const roTab = tabs.find(tab => tab.textContent?.includes("只读节点"))!;
+    expect(roTab.textContent).toContain("只读模式");
+    expect(roTab.textContent).not.toContain("已断开");
+    expect(roTab.className).not.toContain("is-offline");
+
+    // Node header badge & body notice must BOTH show "只读模式" even when cardState is "ready".
+    const headerStatus = container!.querySelector(".teamwork-node-status")!;
+    expect(headerStatus.textContent).toContain("只读模式");
+    expect(headerStatus.textContent).not.toContain("已断开");
+    expect(container!.textContent).toContain("当前主机为只读模式，无法提交回答。");
+
+    const allowBtn = [...container!.querySelectorAll("button")].find(
+      b => b.textContent?.trim() === "允许此次",
+    )!;
+    expect(allowBtn.disabled).toBe(true);
+
+    // Also verify when cardState has settled to { status: "offline", reason: "read_only" }.
+    const settledCardStates: Record<string, TeamworkPendingCardState> = {
+      ...transitionCardStates,
+      [waitingNodes[1]!.key]: {
+        status: "offline",
+        reason: "read_only",
+        kind: "approval",
+        message: msgB,
+        cardMessage: msgB,
+      },
+    };
+
+    await act(async () => {
+      root!.render(
+        createElement(TeamworkInlineQuestionsDrawer, {
+          waitingNodes,
+          cardStates: settledCardStates,
+          submissionGuard: guard,
+          submissionTick: 0,
+          focusedNodeId: "node_b",
+          transitionNotice: "",
+          onSelectNode: () => undefined,
+          onOpenConversation: () => undefined,
+          onRetryLoad: () => undefined,
+          onRefreshAfterSubmit: () => undefined,
+          onMarkResolved: () => undefined,
+          onClose: () => undefined,
+        }),
+      );
+      await flushMicrotasks();
+    });
+
+    const roTabAfter = [...container!.querySelectorAll('[role="tab"]')].find(tab =>
+      tab.textContent?.includes("只读节点"),
+    )!;
+    expect(roTabAfter.textContent).toContain("只读模式");
+    expect(roTabAfter.textContent).not.toContain("已断开");
+    expect(container!.querySelector(".teamwork-node-status")!.textContent).toContain("只读模式");
+    expect(container!.textContent).toContain("当前主机为只读模式，无法提交回答。");
+  });
+});

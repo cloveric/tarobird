@@ -17,7 +17,9 @@ import type {
 import type { AdhdHost } from "../AdhdBoard.js";
 import type { HubConnection } from "../connection.js";
 import { t } from "../i18n.js";
+import { isUnavailableCardAction } from "../outbox-failure.js";
 import { nativeQuestionData, type QuestionData } from "../question-draft.js";
+import type { OutboxEntry } from "../storage.js";
 
 export interface TeamworkWaitingNode {
   key: string;
@@ -79,7 +81,148 @@ export type TeamworkPendingCardState =
       reason: "no_conversation" | "not_found" | "load_failed";
     };
 
-export type TeamworkSubmissionStatus = "idle" | "submitting" | "submitted";
+export type TeamworkSubmissionStatus = "idle" | "submitting" | "submitted" | "failed";
+
+export interface TeamworkSubmissionRecord {
+  status: TeamworkSubmissionStatus;
+  clientActionId?: string;
+  error?: string;
+  expired?: boolean;
+}
+
+export type TeamworkPendingCardCandidate =
+  | TeamworkPendingCardState
+  | { status: "cache_miss"; liveOnline: boolean; liveReadOnly: boolean };
+
+/**
+ * Merge a newly evaluated card candidate into the prior state for a waiting node.
+ * Preserves HTTP-loaded cards across cache-only refreshes, keeps `resolved` monotonic
+ * unless a newer pending message version arrives, and avoids version regressions.
+ */
+export function mergeTeamworkPendingCardState(
+  prior: TeamworkPendingCardState | undefined,
+  candidate: TeamworkPendingCardCandidate,
+): TeamworkPendingCardState | undefined {
+  if (candidate.status === "cache_miss") {
+    if (!prior) return undefined;
+    if (prior.status === "loading" || prior.status === "resolved") return prior;
+    if (prior.status === "ready") {
+      if (!candidate.liveOnline) {
+        return {
+          status: "offline",
+          reason: "offline",
+          kind: prior.kind,
+          message: prior.message,
+          cardMessage: prior.cardMessage,
+        };
+      }
+      if (candidate.liveReadOnly) {
+        return {
+          status: "offline",
+          reason: "read_only",
+          kind: prior.kind,
+          message: prior.message,
+          cardMessage: prior.cardMessage,
+        };
+      }
+      return prior;
+    }
+    if (prior.status === "offline") {
+      if (!candidate.liveOnline) {
+        return prior.reason === "offline" ? prior : { ...prior, reason: "offline" };
+      }
+      if (candidate.liveReadOnly) {
+        return prior.reason === "read_only" ? prior : { ...prior, reason: "read_only" };
+      }
+      return prior;
+    }
+    // prior.status === "unavailable"
+    if (!candidate.liveOnline) {
+      return { status: "offline", reason: "offline" };
+    }
+    return prior;
+  }
+
+  if (prior?.status === "resolved") {
+    if (candidate.status === "resolved") {
+      if (
+        candidate.message &&
+        (!prior.message || candidate.message.version > prior.message.version)
+      ) {
+        return candidate;
+      }
+      return prior;
+    }
+    if (
+      (candidate.status === "ready" || (candidate.status === "offline" && candidate.message)) &&
+      prior.message !== undefined &&
+      candidate.message !== undefined &&
+      candidate.message.version > prior.message.version
+    ) {
+      return candidate;
+    }
+    return prior;
+  }
+
+  // Keep an existing loaded card visible if a transient background refresh fails while online.
+  if (
+    candidate.status === "unavailable" &&
+    candidate.reason === "load_failed" &&
+    prior &&
+    prior.status === "ready"
+  ) {
+    return prior;
+  }
+
+  // Never let a slower HTTP/cache read overwrite a newer message version with an older one.
+  if (
+    prior &&
+    (prior.status === "ready" || (prior.status === "offline" && prior.message)) &&
+    (candidate.status === "ready" || (candidate.status === "offline" && candidate.message)) &&
+    candidate.message!.version < prior.message!.version
+  ) {
+    if (candidate.status === "offline") {
+      if (prior.status === "offline" && prior.reason === candidate.reason) return prior;
+      return {
+        status: "offline",
+        reason: candidate.reason,
+        kind: prior.kind,
+        message: prior.message,
+        cardMessage: prior.cardMessage,
+      };
+    }
+    return prior;
+  }
+
+  if (prior) {
+    if (prior.status === "loading" && candidate.status === "loading") return prior;
+    if (
+      prior.status === "unavailable" &&
+      candidate.status === "unavailable" &&
+      prior.reason === candidate.reason
+    ) {
+      return prior;
+    }
+    if (
+      prior.status === "offline" &&
+      candidate.status === "offline" &&
+      prior.reason === candidate.reason &&
+      prior.message === candidate.message
+    ) {
+      return prior;
+    }
+    if (
+      prior.status === "ready" &&
+      candidate.status === "ready" &&
+      prior.message === candidate.message &&
+      prior.fromCache === candidate.fromCache
+    ) {
+      return prior;
+    }
+  }
+
+  return candidate;
+}
 
 export function findTeamworkHost(
   hosts: readonly AdhdHost[],
@@ -315,7 +458,7 @@ export async function loadTeamworkPendingMessage(
 
 /** Per-card submission guard preventing duplicate or offline submissions across Team work inline cards. */
 export class TeamworkInlineSubmissionGuard {
-  private readonly states = new Map<string, TeamworkSubmissionStatus>();
+  private readonly records = new Map<string, TeamworkSubmissionRecord>();
   private readonly listeners = new Set<() => void>();
 
   subscribe(listener: () => void): () => void {
@@ -329,23 +472,91 @@ export class TeamworkInlineSubmissionGuard {
     this.listeners.forEach(listener => listener());
   }
 
+  private setRecord(key: string, next: TeamworkSubmissionRecord): void {
+    const prev = this.records.get(key);
+    if (
+      prev &&
+      prev.status === next.status &&
+      prev.clientActionId === next.clientActionId &&
+      prev.error === next.error &&
+      prev.expired === next.expired
+    ) {
+      return;
+    }
+    this.records.set(key, next);
+    this.emit();
+  }
+
   status(key: string): TeamworkSubmissionStatus {
-    return this.states.get(key) ?? "idle";
+    return this.records.get(key)?.status ?? "idle";
+  }
+
+  record(key: string): TeamworkSubmissionRecord {
+    return this.records.get(key) ?? { status: "idle" };
   }
 
   isLocked(key: string): boolean {
     const state = this.status(key);
-    return state === "submitting" || state === "submitted";
+    return state === "submitting" || state === "submitted" || state === "failed";
   }
 
   clear(key: string): void {
-    if (this.states.delete(key)) this.emit();
+    if (this.records.delete(key)) this.emit();
   }
 
   reset(): void {
-    if (this.states.size > 0) {
-      this.states.clear();
+    if (this.records.size > 0) {
+      this.records.clear();
       this.emit();
+    }
+  }
+
+  /**
+   * Reconcile a card's lock state against the durable outbox:
+   * - Restores `"submitted"` on mount when an unfailed `interaction.submit` is already queued.
+   * - Transitions to `"failed"` (surfacing the error & retry/discard) when an outbox item records `entry.error`.
+   * - Unlocks cleanly (`clear(key)`) once a previously failed outbox item is discarded while the card is still pending.
+   */
+  reconcileOutbox(
+    key: string,
+    input: {
+      conversationId: string;
+      messageId: string;
+      entries: readonly Pick<OutboxEntry, "id" | "frame" | "error">[];
+    },
+  ): void {
+    const current = this.records.get(key);
+    if (current?.status === "submitting") return;
+
+    const isMatchingFrame = (entry: Pick<OutboxEntry, "id" | "frame" | "error">) =>
+      entry.frame.type === "interaction.submit" &&
+      entry.frame.conversationId === input.conversationId &&
+      entry.frame.messageId === input.messageId;
+
+    const matched =
+      (current?.clientActionId
+        ? input.entries.find(entry => entry.id === current.clientActionId && isMatchingFrame(entry))
+        : undefined) ?? input.entries.find(isMatchingFrame);
+
+    if (matched) {
+      if (matched.error) {
+        this.setRecord(key, {
+          status: "failed",
+          clientActionId: matched.id,
+          error: matched.error,
+          expired: isUnavailableCardAction(matched),
+        });
+      } else {
+        this.setRecord(key, {
+          status: "submitted",
+          clientActionId: matched.id,
+        });
+      }
+      return;
+    }
+
+    if (current?.status === "failed") {
+      this.clear(key);
     }
   }
 
@@ -365,8 +576,7 @@ export class TeamworkInlineSubmissionGuard {
     if (connection.state.status !== "online" || connection.isClosed) {
       throw new Error(t("主机当前离线，恢复连接后再提交。"));
     }
-    this.states.set(key, "submitting");
-    this.emit();
+    this.setRecord(key, { status: "submitting", clientActionId: frame.clientActionId });
     try {
       // Re-check local cache immediately before sending to avoid double-submitting a card already answered elsewhere.
       const cached = await connection.cache.messages(frame.conversationId).catch(() => [] as Message[]);
@@ -376,11 +586,19 @@ export class TeamworkInlineSubmissionGuard {
         throw new Error(t("该提问已处理，无需重复提交。"));
       }
       await connection.send(frame);
-      this.states.set(key, "submitted");
-      this.emit();
+      this.setRecord(key, { status: "submitted", clientActionId: frame.clientActionId });
+      if (typeof connection.cache.outbox === "function") {
+        const entries = await connection.cache.outbox().catch(() => undefined);
+        if (entries) {
+          this.reconcileOutbox(key, {
+            conversationId: frame.conversationId,
+            messageId: frame.messageId,
+            entries,
+          });
+        }
+      }
     } catch (error) {
-      this.states.delete(key);
-      this.emit();
+      this.clear(key);
       throw error;
     }
   }

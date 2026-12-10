@@ -112,9 +112,9 @@
   color: var(--accent, #2563eb);
 }
 .teamwork-btn.is-primary {
-  background: var(--accent, #2563eb);
-  border-color: var(--accent, #2563eb);
-  color: #fff;
+  background: var(--primary-bg, var(--accent, #2563eb));
+  border-color: var(--primary-bg, var(--accent, #2563eb));
+  color: var(--on-primary, #fff);
 }
 .teamwork-btn.is-primary:hover:not(:disabled) {
   filter: brightness(1.06);
@@ -237,6 +237,11 @@
 :root[data-theme="dark"] .teamwork-perm-title {
   color: #fbbf24;
 }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .teamwork-perm-title {
+    color: #fbbf24;
+  }
+}
 .teamwork-perm-chip {
   display: inline-flex;
   align-items: center;
@@ -280,6 +285,14 @@
 }
 :root[data-theme="dark"] .teamwork-perm-bar.is-ready .teamwork-perm-chip.is-allowed {
   color: color-mix(in srgb, var(--green) 55%, #fff);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .teamwork-perm-bar.is-ready .teamwork-perm-title {
+    color: color-mix(in srgb, var(--green) 70%, #fff);
+  }
+  :root[data-theme="system"] .teamwork-perm-bar.is-ready .teamwork-perm-chip.is-allowed {
+    color: color-mix(in srgb, var(--green) 55%, #fff);
+  }
 }
 
 .teamwork-body {
@@ -1159,6 +1172,11 @@
 :root[data-theme="dark"] .teamwork-node-status.is-blocked {
   color: #fbbf24;
 }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .teamwork-node-status.is-blocked {
+    color: #fbbf24;
+  }
+}
 
 .teamwork-approval-callout {
   display: flex;
@@ -1174,6 +1192,11 @@
 }
 :root[data-theme="dark"] .teamwork-approval-callout {
   color: #fbbf24;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .teamwork-approval-callout {
+    color: #fbbf24;
+  }
 }
 .teamwork-approval-callout button {
   border: 0;
@@ -1252,6 +1275,11 @@
 :root[data-theme="dark"] .teamwork-badge-count.is-waiting {
   color: #fbbf24;
 }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .teamwork-badge-count.is-waiting {
+    color: #fbbf24;
+  }
+}
 
 .teamwork-node.is-waiting-owner {
   border-color: #f59e0b;
@@ -1320,6 +1348,18 @@
   background: #d97706;
   border-color: #f59e0b;
   color: #fff;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .teamwork-waiting-pill {
+    color: #fcd34d;
+    background: color-mix(in srgb, #f59e0b 18%, var(--surface, #242529));
+    border-color: color-mix(in srgb, #fbbf24 42%, var(--border));
+  }
+  :root[data-theme="system"] .teamwork-waiting-pill.is-active {
+    background: #d97706;
+    border-color: #f59e0b;
+    color: #fff;
+  }
 }
 
 .teamwork-waiting-bar-chips {
@@ -1563,6 +1603,11 @@
 :root[data-theme="dark"] .teamwork-waiting-notice.is-offline {
   color: #fcd34d;
 }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .teamwork-waiting-notice.is-offline {
+    color: #fcd34d;
+  }
+}
 .teamwork-waiting-notice.is-resolved {
   background: color-mix(in srgb, #10b981 11%, var(--bg));
   border-color: color-mix(in srgb, #10b981 35%, var(--border));
@@ -1571,10 +1616,41 @@
 :root[data-theme="dark"] .teamwork-waiting-notice.is-resolved {
   color: #6ee7b7;
 }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .teamwork-waiting-notice.is-resolved {
+    color: #6ee7b7;
+  }
+}
 .teamwork-waiting-notice.is-submitted {
   background: color-mix(in srgb, var(--accent, #2563eb) 10%, var(--bg));
   border-color: color-mix(in srgb, var(--accent, #2563eb) 32%, var(--border));
   color: var(--accent, #2563eb);
+}
+.teamwork-waiting-notice.is-failed {
+  background: color-mix(in srgb, #ef4444 10%, var(--bg));
+  border-color: color-mix(in srgb, #ef4444 35%, var(--border));
+  color: #b91c1c;
+}
+:root[data-theme="dark"] .teamwork-waiting-notice.is-failed {
+  color: #fca5a5;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .teamwork-waiting-notice.is-failed {
+    color: #fca5a5;
+  }
+}
+.teamwork-waiting-notice-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.teamwork-waiting-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
 }
 
 .teamwork-waiting-state {

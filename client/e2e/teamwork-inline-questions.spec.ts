@@ -328,4 +328,152 @@ test.describe("Team work inline question & confirmation answering (Scheme C)", (
     await expect(page.getByTestId("opened-conv")).toHaveCount(0);
     expect(errors).toEqual([]);
   });
+
+  test("keeps uncached HTTP-loaded inline cards alive across conn.subscribe() streaming bursts and Submit", async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on("pageerror", err => errors.push(err.message));
+    const readSubmits = await captureSubmits(page);
+
+    await page.setViewportSize({ width: 1280, height: 820 });
+    await page.goto(`${baseUrl}?inlineQuestions=1&uncached=1`);
+
+    const pill = page.getByRole("button", { name: "1 个节点在等你" });
+    await expect(pill).toBeVisible();
+    await pill.click();
+
+    const drawer = page.getByRole("complementary", { name: "待你处理的节点" });
+    await expect(drawer.getByText("主视频希望多长？")).toBeVisible();
+
+    // Emit bursts of conn.subscribe() notifications while cache.messages is empty -> card must stay mounted!
+    for (let i = 0; i < 4; i++) {
+      await page.evaluate(() => {
+        window.dispatchEvent(new CustomEvent("teamwork-inline-stream-noise", { detail: { host: "mac" } }));
+      });
+      await page.waitForTimeout(80);
+      await expect(drawer.getByText("主视频希望多长？")).toBeVisible();
+      await expect(drawer.getByText("暂时无法在此加载完整提问卡片")).toHaveCount(0);
+    }
+
+    await drawer.getByLabel("60 秒精剪版").check();
+    await drawer.getByRole("button", { name: "下一题" }).click();
+    await drawer.getByLabel("信息图动画").check();
+    await drawer.getByRole("button", { name: "提交" }).click();
+
+    // Even immediately after Submit triggers conn.subscribe(), the card must not flash the unavailable fallback.
+    await expect(drawer.getByText("暂时无法在此加载完整提问卡片")).toHaveCount(0);
+    await expect.poll(async () => (await readSubmits()).length).toBe(1);
+    await expect(drawer.getByText("已处理", { exact: true }).first()).toBeVisible({ timeout: 6_000 });
+    await expect(page.getByRole("button", { name: /个节点在等你/ })).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
+  test("merges Host-runner workflow bindings during remote polling so newly-bound bot nodes load inline cards and Open conversation", async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on("pageerror", err => errors.push(err.message));
+    const readSubmits = await captureSubmits(page);
+
+    await page.setViewportSize({ width: 1280, height: 820 });
+    await page.goto(`${baseUrl}?inlineQuestions=1&unboundHostRunner=1`);
+
+    // Initially no waiting nodes and node_mac_arch is unbound.
+    await expect(page.getByRole("button", { name: /个节点在等你/ })).toHaveCount(0);
+
+    // Simulate Host runner binding a fresh conversation to node_mac_arch and pausing on a question.
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("teamwork-host-runner-bind"));
+    });
+
+    // Remote 2.5s poll merges detail.workflow conversationId and detail.runs pendingApproval!
+    const pill = page.getByRole("button", { name: "1 个节点在等你" });
+    await expect(pill).toBeVisible({ timeout: 6_000 });
+    await pill.click();
+
+    const drawer = page.getByRole("complementary", { name: "待你处理的节点" });
+    await expect(drawer.getByText("主机运行时新建的对话希望采用哪种发布节奏？")).toBeVisible({
+      timeout: 5_000,
+    });
+    await expect(drawer.getByText("暂时无法在此加载完整提问卡片")).toHaveCount(0);
+
+    // Open conversation uses the newly bound conversationId!
+    await drawer.getByRole("button", { name: "打开对话" }).click();
+    await expect(page.getByTestId("opened-conv")).toHaveText("host_mac:conv_host_bound_1");
+
+    // Inline submission works directly on the newly bound conversation!
+    await drawer.getByLabel("立即灰度发布").check();
+    await drawer.getByRole("button", { name: "提交" }).click();
+    await expect.poll(async () => (await readSubmits()).length).toBe(1);
+    expect((await readSubmits())[0]!.frame.conversationId).toBe("conv_host_bound_1");
+    expect(errors).toEqual([]);
+  });
+
+  test("renders System Dark Mode waiting surfaces with high-contrast dark colors and distinguishes online read-only Hosts from disconnected", async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on("pageerror", err => errors.push(err.message));
+
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.setViewportSize({ width: 1280, height: 820 });
+    await page.goto(`${baseUrl}?inlineQuestions=1&multiWaiting=1&readOnlyWin=1&theme=system`);
+
+    await expect.poll(() =>
+      page.evaluate(() => ({
+        theme: document.documentElement.dataset.theme,
+        prefersDark: window.matchMedia("(prefers-color-scheme: dark)").matches,
+      })),
+    ).toEqual({ theme: "system", prefersDark: true });
+
+    const pill = page.getByRole("button", { name: "2 个节点在等你" });
+    await expect(pill).toBeVisible();
+
+    // Waiting pill must use dark-mode light amber foreground (#fcd34d = rgb(252, 211, 77)) under theme=system + dark OS!
+    const pillColor = await pill.evaluate(el => getComputedStyle(el).color);
+    expect(pillColor).toBe("rgb(252, 211, 77)");
+
+    await pill.click();
+    const drawer = page.getByRole("complementary", { name: "待你处理的节点" });
+    await expect(drawer).toBeVisible();
+
+    // Waiting badge count inside drawer header must use light amber (#fbbf24 = rgb(251, 191, 36)).
+    const badgeColor = await drawer
+      .locator(".teamwork-badge-count.is-waiting")
+      .evaluate(el => getComputedStyle(el).color);
+    expect(badgeColor).toBe("rgb(251, 191, 36)");
+
+    // Online read-only Build PC tab must say "只读模式", NEVER "已断开"!
+    const roTab = drawer.getByRole("tab", { name: /Windows 编译测试/ });
+    await expect(roTab).toContainText("只读模式");
+    await expect(roTab).not.toContainText("已断开");
+
+    await roTab.click();
+    await expect(drawer.locator(".teamwork-node-status")).toContainText("只读模式");
+    await expect(drawer.locator(".teamwork-node-status")).not.toContainText("已断开");
+
+    const notice = drawer.locator(".teamwork-waiting-notice.is-offline");
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText("当前主机为只读模式，无法提交回答。");
+    const offlineNoticeColor = await notice.evaluate(el => getComputedStyle(el).color);
+    expect(offlineNoticeColor).toBe("rgb(252, 211, 77)");
+
+    // Externally resolve node 1 to verify resolved notice dark color (#6ee7b7 = rgb(110, 231, 183)).
+    await drawer.getByRole("tab", { name: /架构方案评审/ }).click();
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("teamwork-inline-external-resolve", {
+          detail: { host: "mac", conversationId: "conv_arch", messageId: "msg_inline_q1" },
+        }),
+      );
+    });
+    await drawer.getByRole("tab", { name: /架构方案评审/ }).click();
+    const resolvedNotice = drawer.locator(".teamwork-waiting-notice.is-resolved").first();
+    await expect(resolvedNotice).toBeVisible();
+    const resolvedColor = await resolvedNotice.evaluate(el => getComputedStyle(el).color);
+    expect(resolvedColor).toBe("rgb(110, 231, 183)");
+
+    expect(errors).toEqual([]);
+  });
 });

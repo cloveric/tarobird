@@ -297,6 +297,8 @@ export function TeamworkWorkspace({
   const [workflowSwitcherTarget, setWorkflowSwitcherTarget] = useState<TeamworkStorageTarget>();
   const workflowSwitcherOpen = workflowSwitcherTarget === target;
   const [currentWorkflow, setCurrentWorkflow] = useState<TeamworkWorkflow | undefined>(undefined);
+  const currentWorkflowRef = useRef(currentWorkflow);
+  currentWorkflowRef.current = currentWorkflow;
   const [config, setConfig] = useState<TeamworkWorkflowConfig>(() => emptyWorkflowConfig());
   const [graphDirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -467,6 +469,23 @@ export function TeamworkWorkspace({
       pending = true;
       void readTeamworkDetail(workflowId, target).then(detail => {
         if (!alive || !detail || teamworkRuntime.isRunning(target, workflowId)) return;
+        const base = currentWorkflowRef.current;
+        const remote = detail.workflow;
+        if (
+          base &&
+          base.id === workflowId &&
+          remote.id === workflowId &&
+          remote.revision !== base.revision &&
+          mergeTeamworkBindings(base, configRef.current, remote)
+        ) {
+          setConfig(prev => mergeTeamworkBindings(base, prev, remote) ?? prev);
+          setCurrentWorkflow(prev =>
+            prev?.id === workflowId && prev.revision === base.revision ? remote : prev,
+          );
+          setWorkflows(prev =>
+            prev.map(wf => (wf.id === workflowId && wf.revision === base.revision ? remote : wf)),
+          );
+        }
         setRunHistory(detail.runs);
         setActiveRun(previous => detail.runs.find(run => run.id === previous?.id) ?? detail.runs[0]);
       }).finally(() => { pending = false; });
@@ -554,6 +573,19 @@ export function TeamworkWorkspace({
       const detail = await readTeamworkDetail(chosen.id, target);
       if (workflowEpochRef.current !== epoch) return;
       if (detail) {
+        if (
+          detail.workflow.id === chosen.id &&
+          detail.workflow.revision !== chosen.revision &&
+          mergeTeamworkBindings(chosen, configRef.current, detail.workflow)
+        ) {
+          setConfig(prev => mergeTeamworkBindings(chosen, prev, detail.workflow) ?? prev);
+          setCurrentWorkflow(prev =>
+            prev?.id === chosen.id && prev.revision === chosen.revision ? detail.workflow : prev,
+          );
+          setWorkflows(prev =>
+            prev.map(wf => (wf.id === chosen.id && wf.revision === chosen.revision ? detail.workflow : wf)),
+          );
+        }
         const liveIsActive = runIsActive(liveRun);
         const mergedRuns = liveIsActive && liveRun
           ? [liveRun, ...detail.runs.filter(r => r.id !== liveRun.id)]
@@ -1888,8 +1920,10 @@ export function TeamworkWorkspace({
                   <small>
                     {!item.hostOnline
                       ? t("已断开")
-                      : item.pendingApproval.title ||
-                        (kind === "question" ? t("等你回答") : t("待你确认"))}
+                      : item.readOnly
+                        ? t("只读模式")
+                        : item.pendingApproval.title ||
+                          (kind === "question" ? t("等你回答") : t("待你确认"))}
                   </small>
                 </button>
               );

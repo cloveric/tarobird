@@ -10,11 +10,13 @@ import {
   extractWaitingTeamworkNodes,
   inspectTeamworkPendingMessage,
   loadTeamworkPendingMessage,
+  mergeTeamworkPendingCardState,
   pickNextWaitingNodeId,
   submissionGuardKey,
   TeamworkInlineSubmissionGuard,
   type TeamworkPendingCardState,
 } from "../src/teamwork/inline-questions.js";
+import { UNAVAILABLE_CARD_ACTION } from "../src/outbox-failure.js";
 
 function makeNode(overrides: Partial<TeamworkNode> = {}): TeamworkNode {
   return {
@@ -518,5 +520,153 @@ describe("Team work inline interaction submission & safety guards", () => {
     ).rejects.toThrow();
     expect(onAlreadyResolved).toHaveBeenCalledTimes(1);
     expect(answeredSend).not.toHaveBeenCalled();
+  });
+
+  it("reconciles async outbox failure, retry, discard unlock, and remount restoration", async () => {
+    const apprMsg = makeApprovalMessage();
+    const outboxEntries: Array<{
+      id: string;
+      frame: ReturnType<typeof buildInlineInteractionFrame>;
+      error?: string;
+    }> = [];
+    const send = vi.fn(async (frame: ReturnType<typeof buildInlineInteractionFrame>) => {
+      outboxEntries.push({ id: frame.clientActionId, frame });
+    });
+    const host = makeHost("host_win", "pk_win", { messages: { conv_b: [apprMsg] }, send });
+    (host.connection!.cache as unknown as { outbox: () => Promise<typeof outboxEntries> }).outbox =
+      vi.fn(async () => outboxEntries.map(entry => ({ ...entry })));
+
+    const guard = new TeamworkInlineSubmissionGuard();
+    const key = submissionGuardKey("pk_win", "conv_b", apprMsg.id, apprMsg.version);
+    const frame = buildInlineInteractionFrame({
+      conversationId: "conv_b",
+      messageId: apprMsg.id,
+      actionId: "act_allow_once",
+      clientActionId: "action_outbox_1",
+    });
+
+    await guard.submit({ key, connection: host.connection!, frame });
+    expect(guard.record(key)).toEqual({ status: "submitted", clientActionId: "action_outbox_1" });
+
+    // Async Hub rejection records entry.error -> guard transitions to "failed" with error details.
+    outboxEntries[0]!.error = "hub_rejected_timeout";
+    guard.reconcileOutbox(key, {
+      conversationId: "conv_b",
+      messageId: apprMsg.id,
+      entries: outboxEntries,
+    });
+    expect(guard.record(key)).toEqual({
+      status: "failed",
+      clientActionId: "action_outbox_1",
+      error: "hub_rejected_timeout",
+      expired: false,
+    });
+    expect(guard.isLocked(key)).toBe(true);
+
+    // Retry clears entry.error -> guard returns to "submitted".
+    outboxEntries[0]!.error = undefined;
+    guard.reconcileOutbox(key, {
+      conversationId: "conv_b",
+      messageId: apprMsg.id,
+      entries: outboxEntries,
+    });
+    expect(guard.record(key)).toEqual({ status: "submitted", clientActionId: "action_outbox_1" });
+
+    // Terminal action_unavailable failure marks expired: true.
+    outboxEntries[0]!.error = UNAVAILABLE_CARD_ACTION;
+    guard.reconcileOutbox(key, {
+      conversationId: "conv_b",
+      messageId: apprMsg.id,
+      entries: outboxEntries,
+    });
+    expect(guard.record(key)).toEqual({
+      status: "failed",
+      clientActionId: "action_outbox_1",
+      error: UNAVAILABLE_CARD_ACTION,
+      expired: true,
+    });
+
+    // Discarding the failed entry removes it from outbox -> guard unlocks back to "idle"!
+    outboxEntries.length = 0;
+    guard.reconcileOutbox(key, {
+      conversationId: "conv_b",
+      messageId: apprMsg.id,
+      entries: outboxEntries,
+    });
+    expect(guard.status(key)).toBe("idle");
+    expect(guard.isLocked(key)).toBe(false);
+
+    // Remount restoration: a fresh guard locks immediately if an unfailed interaction.submit is already queued.
+    const remountedGuard = new TeamworkInlineSubmissionGuard();
+    remountedGuard.reconcileOutbox(key, {
+      conversationId: "conv_b",
+      messageId: apprMsg.id,
+      entries: [{ id: "action_queued_2", frame: { ...frame, clientActionId: "action_queued_2" } }],
+    });
+    expect(remountedGuard.record(key)).toEqual({
+      status: "submitted",
+      clientActionId: "action_queued_2",
+    });
+    expect(remountedGuard.isLocked(key)).toBe(true);
+  });
+
+  it("preserves HTTP-loaded ready/resolved cards on cache misses and enforces resolved monotonicity", () => {
+    const qMsgV1 = makeMultiQuestionMessage({ version: 1 });
+    const qMsgV2 = makeMultiQuestionMessage({ version: 2 });
+    const readyV1: TeamworkPendingCardState = {
+      status: "ready",
+      kind: "question",
+      message: qMsgV1,
+      cardMessage: qMsgV1,
+      approvalActions: [],
+      fromCache: false,
+    };
+
+    // Cache-only miss while online & writable must keep HTTP-loaded ready state intact.
+    expect(
+      mergeTeamworkPendingCardState(readyV1, {
+        status: "cache_miss",
+        liveOnline: true,
+        liveReadOnly: false,
+      }),
+    ).toBe(readyV1);
+
+    // Cache-only miss when host goes offline or read-only preserves the loaded message under offline state.
+    expect(
+      mergeTeamworkPendingCardState(readyV1, {
+        status: "cache_miss",
+        liveOnline: false,
+        liveReadOnly: false,
+      }),
+    ).toMatchObject({ status: "offline", reason: "offline", kind: "question", message: qMsgV1 });
+
+    expect(
+      mergeTeamworkPendingCardState(readyV1, {
+        status: "cache_miss",
+        liveOnline: true,
+        liveReadOnly: true,
+      }),
+    ).toMatchObject({ status: "offline", reason: "read_only", kind: "question", message: qMsgV1 });
+
+    // Resolved remains monotonic against cache misses, unavailable states, and same-version pending replays.
+    const resolvedV1: TeamworkPendingCardState = { status: "resolved", message: qMsgV1 };
+    expect(
+      mergeTeamworkPendingCardState(resolvedV1, {
+        status: "cache_miss",
+        liveOnline: true,
+        liveReadOnly: false,
+      }),
+    ).toBe(resolvedV1);
+    expect(
+      mergeTeamworkPendingCardState(resolvedV1, { status: "unavailable", reason: "not_found" }),
+    ).toBe(resolvedV1);
+    expect(mergeTeamworkPendingCardState(resolvedV1, readyV1)).toBe(resolvedV1);
+
+    // A genuinely newer pending message version (re-prompt) is allowed to transition out of resolved.
+    const readyV2: TeamworkPendingCardState = { ...readyV1, message: qMsgV2, cardMessage: qMsgV2 };
+    expect(mergeTeamworkPendingCardState(resolvedV1, readyV2)).toBe(readyV2);
+
+    // Older message versions never overwrite a newer ready message.
+    expect(mergeTeamworkPendingCardState(readyV2, readyV1)).toBe(readyV2);
   });
 });
