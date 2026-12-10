@@ -12,6 +12,21 @@
 .screen-toolbar{order:2;display:flex;align-items:center;flex-wrap:wrap;flex:1 0 100%;gap:4px;min-width:0}
 .screen-toolbar select{max-width:110px;min-width:0}.screen-toolbar select[aria-label]{text-overflow:ellipsis}
 .screen-toolbar button{white-space:nowrap}.screen-disconnect{display:grid;place-items:center;min-width:30px}
+.screen-audio-group{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%}
+.screen-audio-toggle{display:inline-flex;align-items:center;gap:4px}
+.screen-audio-toggle.screen-audio-on{border-color:color-mix(in srgb,var(--mono-mark,var(--accent)) 45%,var(--border));background:color-mix(in srgb,var(--mono-mark,var(--accent)) 14%,var(--surface))}
+.screen-audio-unavailable{opacity:.48}
+.screen-audio-mute{width:26px;height:26px;min-width:26px;min-height:26px;padding:3px}
+.screen-audio-volume{width:64px;accent-color:var(--mono-mark,var(--accent));cursor:pointer}
+.screen-audio-popover-section{padding:4px 0;border-bottom:1px solid var(--border);margin-bottom:4px}
+.screen-audio-popover-toggle{cursor:pointer}
+.screen-audio-popover-toggle input[type="checkbox"]{accent-color:var(--mono-mark,var(--accent));flex:none}
+.screen-audio-volume-row{display:flex;align-items:center;gap:8px;padding:4px 0}
+.screen-audio-volume-row .screen-audio-volume{flex:1;width:auto}
+.screen-audio-volume-pct{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums;min-width:3em;text-align:right}
+.screen-audio-suboption{margin-top:8px;padding-top:8px;border-top:1px solid var(--border)}
+.screen-audio-suboption .screen-enable{font-weight:500;font-size:12.5px}
+.screen-audio-suboption .screen-settings-intro{margin-top:4px}
 .screen-state{font-size:11px;color:var(--muted);padding:0 10px 5px;margin:0;line-height:1.4;overflow-wrap:anywhere}
 .screen-stage{position:relative;flex:1;min-height:80px;display:flex;flex-direction:column;overflow:hidden}
 .screen-viewport{flex:1;min-height:0;overflow:auto;background:#151515;position:relative;overscroll-behavior:contain}
@@ -95,15 +110,15 @@
 .screen-mobile .screen-metrics-overlay{top:8px;left:8px;font-size:10.5px;padding:6px 8px;min-width:185px}
 .screen-metrics-toggle{cursor:pointer}
 .screen-metrics-toggle input[type="checkbox"]{accent-color:var(--mono-mark,var(--accent));flex:none}
-.screen-udp-boost{margin-top:14px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
-.screen-udp-boost-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:6px}
-.screen-udp-boost .screen-enable{color:var(--text);font-weight:550;font-size:13px}
-.screen-udp-boost .screen-settings-intro{margin:0}
+.screen-udp-boost,.screen-audio-settings{margin-top:14px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+.screen-udp-boost-row,.screen-audio-settings-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:6px}
+.screen-udp-boost .screen-enable,.screen-audio-settings .screen-enable{color:var(--text);font-weight:550;font-size:13px}
+.screen-udp-boost .screen-settings-intro,.screen-audio-settings .screen-settings-intro{margin:0}
 .screen-udp-detail{font-size:11.5px;color:var(--muted);line-height:1.45;margin:6px 0 0;font-family:var(--font-mono,ui-monospace,monospace);overflow-wrap:anywhere}
-.screen-udp-status{font-size:11.5px;color:var(--muted);white-space:nowrap}
-.screen-udp-status[data-state="connected"]{color:var(--accent);font-weight:550}
-.screen-udp-status[data-state="fallback_tcp"]{color:var(--text)}
-.screen-udp-status[data-state="unsupported"]{color:var(--muted)}
+.screen-udp-status,.screen-audio-status{font-size:11.5px;color:var(--muted);white-space:nowrap}
+.screen-udp-status[data-state="connected"],.screen-audio-status[data-state="connected"]{color:var(--accent);font-weight:550}
+.screen-udp-status[data-state="fallback_tcp"],.screen-audio-status[data-state="fallback_tcp"]{color:var(--text)}
+.screen-udp-status[data-state="unsupported"],.screen-audio-status[data-state="unsupported"]{color:var(--muted)}
 
 /* Native mobile viewing owns the available window, independently of chat width.
    Safe insets use the shared tokens: env() on iOS (Capacitor injects no
@@ -123,12 +138,13 @@
 .screen-mobile .screen-viewport canvas{width:100%;height:100%;max-width:none;max-height:none}
 .screen-mobile .screen-tools-popover{max-height:calc(var(--shell-height,100dvh) - 170px - var(--app-safe-top) - var(--app-safe-bottom));overscroll-behavior:contain}
 .screen-mobile .screen-display{gap:8px;flex-wrap:wrap}.screen-mobile .screen-display select{max-width:100%}
-.screen-mobile .screen-metrics-toggle{min-height:44px;flex-wrap:nowrap}
-.screen-mobile .screen-metrics-toggle input[type="checkbox"]{appearance:none;-webkit-appearance:none;position:relative;display:grid;place-items:center;width:44px;height:44px;min-width:44px;min-height:44px;margin:0 -4px 0 0;padding:0;border:0;background:transparent;cursor:pointer;flex:none}
-.screen-mobile .screen-metrics-toggle input[type="checkbox"]::before{content:"";width:38px;height:22px;border-radius:999px;border:1px solid var(--border);background:var(--surface);box-sizing:border-box;transition:background .15s,border-color .15s}
-.screen-mobile .screen-metrics-toggle input[type="checkbox"]::after{content:"";position:absolute;width:16px;height:16px;border-radius:50%;background:var(--muted);transform:translateX(-8px);transition:transform .15s,background .15s}
-.screen-mobile .screen-metrics-toggle input[type="checkbox"]:checked::before{background:var(--mono-mark,var(--accent));border-color:var(--mono-mark,var(--accent))}
-.screen-mobile .screen-metrics-toggle input[type="checkbox"]:checked::after{background:var(--on-primary,#fff);transform:translateX(8px)}
+.screen-mobile :is(.screen-metrics-toggle,.screen-audio-popover-toggle){min-height:44px;flex-wrap:nowrap}
+.screen-mobile .screen-audio-volume{height:44px;min-width:100px}
+.screen-mobile :is(.screen-metrics-toggle,.screen-audio-popover-toggle) input[type="checkbox"]{appearance:none;-webkit-appearance:none;position:relative;display:grid;place-items:center;width:44px;height:44px;min-width:44px;min-height:44px;margin:0 -4px 0 0;padding:0;border:0;background:transparent;cursor:pointer;flex:none}
+.screen-mobile :is(.screen-metrics-toggle,.screen-audio-popover-toggle) input[type="checkbox"]::before{content:"";width:38px;height:22px;border-radius:999px;border:1px solid var(--border);background:var(--surface);box-sizing:border-box;transition:background .15s,border-color .15s}
+.screen-mobile :is(.screen-metrics-toggle,.screen-audio-popover-toggle) input[type="checkbox"]::after{content:"";position:absolute;width:16px;height:16px;border-radius:50%;background:var(--muted);transform:translateX(-8px);transition:transform .15s,background .15s}
+.screen-mobile :is(.screen-metrics-toggle,.screen-audio-popover-toggle) input[type="checkbox"]:checked::before{background:var(--mono-mark,var(--accent));border-color:var(--mono-mark,var(--accent))}
+.screen-mobile :is(.screen-metrics-toggle,.screen-audio-popover-toggle) input[type="checkbox"]:checked::after{background:var(--on-primary,#fff);transform:translateX(8px)}
 .screen-touch-help{font-size:12px;line-height:1.6;overflow-wrap:anywhere}
 .screen-mobile-keyboard{flex:none;max-height:45%;overflow:auto;overscroll-behavior:contain;padding:6px 8px;background:var(--bg);border-bottom:1px solid var(--border)}
 .screen-mobile-keys{display:flex;gap:5px;overflow:auto;padding-bottom:6px}.screen-mobile-keys>button{flex:none;white-space:nowrap}
@@ -168,7 +184,7 @@
    targets: keep what typing needs (keyboard, disconnect, control) without
    captions. Close and More return with the keyboard's dismissal; an open
    More sheet keeps its toggle. The rail still scrolls if even that is short. */
-html[data-keyboard-open="true"] .screen-mobile.screen-landscape :is(.screen-rail-close,.screen-rail-more[aria-expanded=false],.screen-rail-label){display:none}
+html[data-keyboard-open="true"] .screen-mobile.screen-landscape :is(.screen-rail-close,.screen-rail-more[aria-expanded=false],.screen-rail-audio,.screen-rail-label){display:none}
 html[data-keyboard-open="true"] .screen-mobile.screen-landscape .screen-rail{padding:4px 0}
 html[data-keyboard-open="true"] .screen-mobile.screen-landscape .screen-rail-group.screen-rail-session{padding-top:8px;gap:8px}
 /* Status label: one line, out of the way of touches on the picture. */

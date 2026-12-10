@@ -11,8 +11,8 @@ import type { ScreenFrameHeader } from "../client-protocol/screen-wire.js";
 import { screenQualityProfile, type ScreenQuality } from "../client-protocol/screen-quality.js";
 import type { ScreenTcpRouteKind, ScreenUdpRelayFailure } from "../client-protocol/screen-metrics.js";
 
-import { screenRtcAnswerText, screenRtcDirection, screenRtcHasDataChannel, screenRtcHasRoute, screenRtcOfferText, screenRtcRequestSchema, SCREEN_RTC_FEATURE, SCREEN_RTC_H264_FEATURE, SCREEN_RTC_HD_FEATURE, SCREEN_RTC_INPUT_FEATURE, SCREEN_RTC_PROBE_FEATURE, SCREEN_RTC_SEQUENCE_START,
-  type ScreenRtcAnswer, type ScreenRtcFrame, type ScreenRtcIce, type ScreenRtcMode } from "../client-protocol/screen-rtc.js";
+import { screenRtcAnswerText, screenRtcAudioDirection, screenRtcDirection, screenRtcHasAudio, screenRtcHasDataChannel, screenRtcHasRoute, screenRtcOfferText, screenRtcRequestSchema, SCREEN_RTC_AUDIO_FEATURE, SCREEN_RTC_FEATURE, SCREEN_RTC_H264_FEATURE, SCREEN_RTC_HD_FEATURE, SCREEN_RTC_INPUT_FEATURE, SCREEN_RTC_PROBE_FEATURE, SCREEN_RTC_SEQUENCE_START,
+  type ScreenRtcAnswer, type ScreenRtcAudioReason, type ScreenRtcAudioResult, type ScreenRtcFrame, type ScreenRtcIce, type ScreenRtcMode } from "../client-protocol/screen-rtc.js";
 import type { ScreenUdpLease } from "../relay/tunnel.js";
 
 const RTC_PREPARE_MS = 15_000, RTC_INACTIVE_MS = 2500, ADAPTIVE_STREAM_COOLDOWN_MS = 1500, SCREEN_CONTROL_PENDING_MS = 5000, SCREEN_IDLE_FRAME_GRACE_MS = 400;
@@ -24,7 +24,7 @@ type RtcRelay = {
   failure?: (routeId?: string) => ScreenUdpRelayFailure;
 };
 type Rtc = {
-  nonce: string; mode: ScreenRtcMode; readyAt: number; deadline: number; offer?: string; activeAt?: number; lastFrame: number;
+  nonce: string; mode: ScreenRtcMode; readyAt: number; deadline: number; offer?: string; hasAudio?: boolean; activeAt?: number; lastFrame: number;
   approvedFrame?: { sequence: number; generation: number };
   relay?: ScreenUdpLease; targetIce?: ScreenRtcIce; finish?: (sdp?: string) => void;
 };
@@ -34,11 +34,11 @@ const secret = () => randomBytes(32).toString("base64url");
 const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll("-", "")}`;
 export type ScreenControlSink = { send(value: unknown): boolean; close(reason: string): void };
 /** What the asking client can read; from the request, never from the signed policy. */
-export type ScreenViewerOptions = { windows?: boolean; localCursor?: boolean; udpStatus?: boolean; udpRelaySelection?: boolean; rtc?: boolean; rtcH264?: boolean; rtcInput?: boolean; rtcRelayFirst?: boolean; route?: ScreenTcpRouteKind; relayId?: string };
+export type ScreenViewerOptions = { windows?: boolean; localCursor?: boolean; udpStatus?: boolean; udpRelaySelection?: boolean; audio?: boolean; rtc?: boolean; rtcH264?: boolean; rtcInput?: boolean; rtcAudio?: boolean; rtcRelayFirst?: boolean; route?: ScreenTcpRouteKind; relayId?: string };
 export type ScreenMediaSink = { send(bytes: Uint8Array): boolean; configure(stream: ScreenStream): boolean; close(reason: string): void };
 type Lease = { id: string; expiresAt: number; ready: boolean; sequence: number; heldKeys: Set<string>; heldButtons: Set<number>; challenge: { nonce: string; validUntil: number; leaseUntil: number } };
 type Frame = { rtc?: Rtc; key: boolean; captureMs: number; confirmed: boolean; streamGeneration: number; pendingAck: boolean };
-type Live = { value: ScreenSession; auth: AuthSession; publicKey: string; control?: ScreenControlSink; media?: ScreenMediaSink; frames: Map<number, Frame>; lastFrame: number; lastConfirmedFrame: number; lastKeyRequest: number; visible: boolean; started: boolean; direct: boolean; route: ScreenTcpRouteKind; mediaBytesPerMs: number; codecs: ("h264" | "vp8")[]; quality?: ScreenQuality; flight?: number; localCursor: boolean; adaptiveResolution: boolean; lastStreamChangeAt: number; streamGeneration: number; stream?: ScreenStream; awaitingKey: boolean; pendingControl?: number; lastCapture: number; rateAt: number; rateBudget: number; rtcAllowed: boolean; rtcH264: boolean; rtcInput: boolean; relayId?: string; relayFailure?: ScreenUdpRelayFailure; rtc?: Rtc; rtcProbe?: Rtc; lease?: Lease };
+type Live = { value: ScreenSession; auth: AuthSession; publicKey: string; control?: ScreenControlSink; media?: ScreenMediaSink; frames: Map<number, Frame>; lastFrame: number; lastConfirmedFrame: number; lastKeyRequest: number; visible: boolean; started: boolean; direct: boolean; route: ScreenTcpRouteKind; mediaBytesPerMs: number; codecs: ("h264" | "vp8")[]; quality?: ScreenQuality; flight?: number; localCursor: boolean; adaptiveResolution: boolean; lastStreamChangeAt: number; streamGeneration: number; stream?: ScreenStream; awaitingKey: boolean; pendingControl?: number; lastCapture: number; rateAt: number; rateBudget: number; rtcAllowed: boolean; rtcH264: boolean; rtcInput: boolean; viewerRtcAudio: boolean; rtcAudio: boolean; audioEnabled: boolean; audioActive: boolean; audioMuteLocal: boolean; audioFinish?: (result: ScreenRtcAudioResult) => void; relayId?: string; relayFailure?: ScreenUdpRelayFailure; rtc?: Rtc; rtcProbe?: Rtc; lease?: Lease };
 type Ticket = { kind: "service" | "target-media" | "control" | "media"; id: string; expiresAt: number; epoch?: string };
 
 /** Identity/policy stays in the Host. Frames and ephemeral input never enter
@@ -92,7 +92,13 @@ export class HubRemoteScreen {
     const permission = policy.grants.find(g => g.deviceId === device.id && g.publicKey === device.public_key)?.permission ?? "none";
     const visiblePolicy = canManage ? structuredClone(policy) : undefined;
     if (visiblePolicy && !viewer.udpStatus) delete visiblePolicy.udpBoost;
+    if (visiblePolicy && !viewer.audio) { delete visiblePolicy.allowAudio; delete visiblePolicy.muteLocalOnAudioShare; }
     const udpEnabled = policy.udpBoost === true;
+    const targetAudioSupported = this.serviceFeatures.has(SCREEN_RTC_AUDIO_FEATURE);
+    const canReadAudio = canManage || policy.enabled && permission !== "none";
+    const activeAudioSessionIds = viewer.audio && canReadAudio
+      ? [...this.sessions.values()].filter(s => (canManage || s.auth.deviceId === device.id) && s.audioActive).map(s => s.value.id)
+      : [];
     const visible = [...this.sessions.values()].filter(s => (canManage || s.auth.deviceId === device.id) && s.media);
     // The Hub can confirm media receipts but cannot inspect the selected pair.
     // Phase 1 clients opt into UDP settings only and parse the old route enum.
@@ -115,6 +121,16 @@ export class HubRemoteScreen {
             : { enabled: true, state: "fallback_tcp" as const, route, reasonCode: !visible.length || this.serviceFeatures.has(SCREEN_RTC_FEATURE) && visible.some(s => s.rtcAllowed)
               ? "udp_transport_unavailable" as const : "peer_unsupported" as const, ...(relaySelection ? { relaySelection } : {}) }
           : { enabled: false, state: "disabled" as const, route, reasonCode: "disabled" as const },
+      } : {}),
+      ...(viewer.audio ? {
+        audioStatus: canReadAudio
+          ? {
+              allowed: policy.allowAudio === true,
+              targetSupported: targetAudioSupported,
+              ...(canManage ? { muteLocal: policy.muteLocalOnAudioShare === true, muteLocalSupported: targetAudioSupported } : {}),
+              ...(activeAudioSessionIds.length ? { activeSessionIds: activeAudioSessionIds } : {}),
+            }
+          : { allowed: false, targetSupported: false },
       } : {}) };
   }
   async configure(session: AuthSession, raw: unknown, proof: DeviceActionProof, viewer: ScreenViewerOptions = {}): Promise<ScreenPolicy> {
@@ -145,24 +161,46 @@ export class HubRemoteScreen {
         }
         grants.push(grant);
       }
-      // Omit `udpBoost` when false/default so downgraded Hosts can still parse the stored policy strictly.
+      // Omit optional booleans when false/default so downgraded Hosts can still parse the stored policy strictly.
       const udpBoost = command.udpBoost !== undefined ? command.udpBoost : current.udpBoost === true;
-      const next = screenPolicySchema.parse({ revision: command.expectedRevision + 1, enabled: command.enabled, grants, ...(udpBoost ? { udpBoost: true } : {}) });
+      const allowAudio = command.allowAudio !== undefined ? command.allowAudio : current.allowAudio === true;
+      const muteLocalOnAudioShare = command.muteLocalOnAudioShare !== undefined ? command.muteLocalOnAudioShare : current.muteLocalOnAudioShare === true;
+      const next = screenPolicySchema.parse({ revision: command.expectedRevision + 1, enabled: command.enabled, grants,
+        ...(udpBoost ? { udpBoost: true } : {}),
+        ...(allowAudio ? { allowAudio: true } : {}),
+        ...(muteLocalOnAudioShare ? { muteLocalOnAudioShare: true } : {}) });
       await this.store.db.run("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", [POLICY_KEY, JSON.stringify(next)]);
       await this.store.db.run("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", [LAST_COMMAND_KEY, JSON.stringify({ deviceId: session.deviceId, requestId: command.requestId, digest })]);
       return next;
     });
     if (!this.policy || policy.revision > this.policy.revision) this.policy = policy;
-    if (!this.policy.udpBoost) for (const live of this.sessions.values()) { live.rtcAllowed = false; this.closeRtc(live); }
+    if (!this.policy.udpBoost) for (const live of this.sessions.values()) { live.rtcAllowed = false; live.rtcAudio = false; this.closeRtc(live); }
+    const targetSupportsAudio = this.serviceFeatures.has(SCREEN_RTC_AUDIO_FEATURE);
+    for (const live of this.sessions.values()) {
+      const nextRtcAudio = live.rtcAllowed && live.viewerRtcAudio && this.policy.allowAudio === true && targetSupportsAudio;
+      if (!nextRtcAudio) {
+        live.rtcAudio = false;
+        this.stopAudio(live, "screen_audio_not_allowed");
+      } else {
+        live.rtcAudio = true;
+        const nextMuteLocal = this.policy.muteLocalOnAudioShare === true;
+        if (live.audioEnabled && live.audioMuteLocal !== nextMuteLocal) {
+          live.audioMuteLocal = nextMuteLocal;
+          this.toService({ type: "audio", sessionId: live.value.id, enabled: true, muteLocal: nextMuteLocal });
+        }
+      }
+    }
     const effective = this.policy;
     for (const live of [...this.sessions.values()]) {
       const grant = effective.grants.find(g => g.deviceId === live.auth.deviceId && g.publicKey === live.publicKey);
       if (!effective.enabled || !grant) this.closeSession(live.value.id, "screen_permission_revoked");
       else if (grant.permission !== "control" && live.value.controlAllowed) { live.value.controlAllowed = false; this.release(live, "screen_control_revoked"); this.notify(live); }
     }
-    void this.store.audit("screen.policy", session.deviceId, { revision: policy.revision, enabled: policy.enabled, grants: policy.grants.length });
+    void this.store.audit("screen.policy", session.deviceId, { revision: policy.revision, enabled: policy.enabled, grants: policy.grants.length, ...(policy.allowAudio ? { allowAudio: true } : {}), ...(policy.muteLocalOnAudioShare ? { muteLocalOnAudioShare: true } : {}) });
     const result = structuredClone(policy);
     if (!viewer.udpStatus && command.udpBoost === undefined) delete result.udpBoost;
+    if (!viewer.audio && command.allowAudio === undefined) delete result.allowAudio;
+    if (!viewer.audio && command.muteLocalOnAudioShare === undefined) delete result.muteLocalOnAudioShare;
     return result;
   }
   /** Called exclusively by the authenticated local control socket, never HTTP. */
@@ -229,14 +267,15 @@ export class HubRemoteScreen {
       const live = this.sessions.get(previous.join.session.id);
       if (!live) throw new HubError("screen_session_closed", 410);
       const join = structuredClone(previous.join);
-      // A policy change can retire UDP on the live session after the receipt
-      // was saved. An idempotent retry keeps its session, not that old opt-in.
-      if (!live.rtcAllowed) { delete join.rtc; delete join.rtcInput; }
+      // A policy change can retire UDP or audio on the live session after the
+      // receipt was saved. An idempotent retry keeps its session, not that old opt-in.
+      if (!live.rtcAllowed) { delete join.rtc; delete join.rtcInput; delete join.rtcAudio; }
       if (join.rtc && (!viewer.rtc || (screenQualityProfile(join.quality).h264Only && !viewer.rtcHd))) throw new HubError("screen_request_conflict", 409);
       if (live.localCursor && !viewer.localCursor) throw new HubError("screen_request_conflict", 409);
       if (!this.readableBy(viewer, previous.platform ?? this.desktop?.platform)) throw new HubError("screen_client_update_required", 409);
       if (!join.rtc || !viewer.rtcRelayFirst) delete join.rtcRelayFirst;
       if (!join.rtc || !viewer.rtcInput || !live.rtcInput) delete join.rtcInput;
+      if (!join.rtc || !viewer.rtcAudio || !live.rtcAudio) delete join.rtcAudio;
       return join;
     }
     if (!this.service || !this.desktop || this.desktop.desktopId !== input.desktopId) throw new HubError("screen_service_offline", 503);
@@ -260,13 +299,16 @@ export class HubRemoteScreen {
         : input.codecs.includes("vp8") || (targetSupportsRtcH264 && input.codecs.includes("h264")));
     const rtcH264 = rtcAllowed && viewer.rtcH264 === true && targetSupportsRtcH264;
     const rtcInput = rtcAllowed && viewer.rtcInput === true && this.serviceFeatures.has(SCREEN_RTC_INPUT_FEATURE);
+    const viewerRtcAudio = viewer.rtcAudio === true;
+    const rtcAudio = rtcAllowed && viewerRtcAudio && this.policy!.allowAudio === true && this.serviceFeatures.has(SCREEN_RTC_AUDIO_FEATURE);
     const localCursor = value.controlAllowed && viewer.localCursor === true && this.serviceFeatures.has(SCREEN_SERVICE_CURSOR_FEATURE);
     const join: ScreenJoin = { ...(localCursor ? { localCursor: true } : {}), session: value, controlTicket: this.issueTicket("control", value.id).ticket, mediaTicket: this.issueTicket("media", value.id).ticket, expiresAt: this.now() + SCREEN_TICKET_MS, serverTime: this.now(),
       ...(input.quality !== undefined ? { quality: input.quality } : {}), ...(rtcAllowed ? { rtc: true } : {}),
       ...(rtcAllowed && viewer.rtcRelayFirst && viewer.relayId && this.rtcRelay?.preferRelay?.(viewer.relayId) ? { rtcRelayFirst: true } : {}),
-      ...(rtcInput ? { rtcInput: true } : {}) };
+      ...(rtcInput ? { rtcInput: true } : {}),
+      ...(rtcAudio ? { rtcAudio: true } : {}) };
     const adaptiveResolution = input.adaptiveResolution === true && this.serviceFeatures.has(SCREEN_SERVICE_ADAPTIVE_FEATURE);
-    this.sessions.set(value.id, { value, auth: session, publicKey: device.public_key, frames: new Map(), lastFrame: 0, lastConfirmedFrame: 0, lastKeyRequest: 0, visible: true, started: false, direct: false, route: viewer.route ?? "tcp_default", mediaBytesPerMs: SCREEN_MEDIA_BYTES_PER_MS, codecs: input.codecs, quality: input.quality, flight: input.flight, localCursor, adaptiveResolution, lastStreamChangeAt: -Infinity, streamGeneration: 1, awaitingKey: true, lastCapture: 0, rateAt: this.now(), rateBudget: 180, rtcAllowed, rtcH264, rtcInput });
+    this.sessions.set(value.id, { value, auth: session, publicKey: device.public_key, frames: new Map(), lastFrame: 0, lastConfirmedFrame: 0, lastKeyRequest: 0, visible: true, started: false, direct: false, route: viewer.route ?? "tcp_default", mediaBytesPerMs: SCREEN_MEDIA_BYTES_PER_MS, codecs: input.codecs, quality: input.quality, flight: input.flight, localCursor, adaptiveResolution, lastStreamChangeAt: -Infinity, streamGeneration: 1, awaitingKey: true, lastCapture: 0, rateAt: this.now(), rateBudget: 180, rtcAllowed, rtcH264, rtcInput, viewerRtcAudio, rtcAudio, audioEnabled: false, audioActive: false, audioMuteLocal: false });
     if (this.requests.size >= 128) this.requests.delete(this.requests.keys().next().value!);
     this.requests.set(requestKey, { body, join: structuredClone(join), platform: this.desktop.platform });
     void this.store.audit("screen.connected", session.deviceId, { sessionId: value.id, desktopId: value.desktopId, displayId: display.id, ...(input.quality !== undefined ? { quality: input.quality } : {}) });
@@ -289,9 +331,49 @@ export class HubRemoteScreen {
     const request = screenRtcRequestSchema.parse(raw);
     const live = this.sessions.get(request.sessionId);
     const device = await this.auth.validateSession(session);
-    if (!live?.rtcAllowed || !this.policy?.udpBoost || live.auth.deviceId !== session.deviceId || live.publicKey !== device.public_key
-      || live.value.generation !== request.generation || !live.visible || !live.started) throw new HubError("screen_rtc_not_authorized", 403);
+    if (!live || live.auth.deviceId !== session.deviceId || live.publicKey !== device.public_key || live.value.generation !== request.generation) {
+      throw new HubError("screen_rtc_not_authorized", 403);
+    }
     const sessionId = live.value.id;
+    if (this.sessions.get(sessionId) !== live) throw new HubError("screen_session_closed", 410);
+    if (request.type === "audio") {
+      const targetSupported = this.serviceFeatures.has(SCREEN_RTC_AUDIO_FEATURE);
+      const allowed = this.policy?.allowAudio === true && targetSupported;
+      if (!request.enabled) {
+        this.stopAudio(live);
+        return { allowed, active: false };
+      }
+      if (!targetSupported) return { allowed: false, active: false, reason: "screen_audio_unsupported" as const };
+      if (!this.policy?.allowAudio) return { allowed: false, active: false, reason: "screen_audio_not_allowed" as const };
+      if (!live.visible || !live.started || !live.rtcAllowed || !this.policy?.udpBoost || !live.rtc || live.rtc.activeAt === undefined || !live.rtc.hasAudio) {
+        return { allowed: true, active: false, reason: "screen_audio_udp_required" as const };
+      }
+      live.audioEnabled = true;
+      live.audioMuteLocal = this.policy.muteLocalOnAudioShare === true;
+      return await new Promise<ScreenRtcAudioResult>(resolve => {
+        const previous = live.audioFinish;
+        if (previous) previous({ allowed, active: false });
+        const finish = (outcome: ScreenRtcAudioResult) => {
+          clearTimeout(timer);
+          if (live.audioFinish === finish) live.audioFinish = undefined;
+          resolve(outcome);
+        };
+        const timer = setTimeout(() => {
+          if (live.audioFinish === finish) {
+            live.audioEnabled = false; live.audioActive = false; live.audioMuteLocal = false;
+            this.toService({ type: "audio", sessionId, enabled: false, muteLocal: false });
+            finish({ allowed: this.policy?.allowAudio === true && this.serviceFeatures.has(SCREEN_RTC_AUDIO_FEATURE), active: false, reason: "screen_audio_capture_failed" });
+          }
+        }, 5000);
+        timer.unref();
+        live.audioFinish = finish;
+        if (!this.toService({ type: "audio", sessionId, enabled: true, muteLocal: live.audioMuteLocal })) {
+          live.audioEnabled = false; live.audioActive = false; live.audioMuteLocal = false;
+          finish({ allowed: false, active: false, reason: "screen_audio_capture_failed" });
+        }
+      });
+    }
+    if (!live.rtcAllowed || !this.policy?.udpBoost || !live.visible || !live.started) throw new HubError("screen_rtc_not_authorized", 403);
     if (this.sessions.get(sessionId) !== live || !live.visible || !this.policy?.udpBoost) throw new HubError("screen_session_closed", 410);
     if (request.type === "prepare") {
       // Allow one non-disruptive background direct probe while an active relay
@@ -346,18 +428,22 @@ export class HubRemoteScreen {
       if (isProbe) this.closeRtcProbe(live); else this.closeRtc(live);
       return { ok: true };
     }
+    const offerHasAudio = screenRtcHasAudio(request.sdp);
     if (rtc.offer || rtc.deadline <= this.now() || !screenRtcDirection(request.sdp, "recvonly") || !screenRtcHasRoute(request.sdp, rtc.mode, rtc.targetIce)
-      || (!live.rtcInput && screenRtcHasDataChannel(request.sdp))) throw new HubError("screen_rtc_description_invalid", 409);
+      || (!live.rtcInput && screenRtcHasDataChannel(request.sdp))
+      || (!live.rtcAudio && offerHasAudio)
+      || (offerHasAudio && !screenRtcAudioDirection(request.sdp, ["recvonly"]))) throw new HubError("screen_rtc_description_invalid", 409);
     const proof = screenRtcOfferText({ ...request, deviceId: live.auth.deviceId, mode: rtc.mode });
     const digest = createHash("sha256").update(proof).digest("base64url");
     if (!verify(null, deviceProof(live.auth.deviceId, rtc.nonce, digest), parsePublicKey(live.publicKey), Buffer.from(request.signature, "base64"))) throw new HubError("screen_rtc_proof_invalid", 403);
     rtc.offer = request.sdp;
+    rtc.hasAudio = offerHasAudio;
     const sdp = await new Promise<string | undefined>(resolve => {
       const finish = (answer?: string) => { clearTimeout(timer); rtc.finish = undefined; resolve(answer); };
       const timer = setTimeout(() => finish(), 7000);
       timer.unref();
       rtc.finish = finish;
-      if (!this.toService({ type: "rtc-offer", sessionId, nonce: rtc.nonce, sdp: request.sdp, mode: rtc.mode, ...(rtc.targetIce ? { ice: rtc.targetIce } : {}) })) finish();
+      if (!this.toService({ type: "rtc-offer", sessionId, nonce: rtc.nonce, sdp: request.sdp, mode: rtc.mode, ...(rtc.targetIce ? { ice: rtc.targetIce } : {}), ...(live.rtcAudio && offerHasAudio ? { audioAllowed: true } : {}) })) finish();
     });
     if (!sdp || (isProbe ? live.rtcProbe !== rtc : live.rtc !== rtc) || this.sessions.get(sessionId) !== live) {
       if (isProbe && live.rtcProbe === rtc) this.closeRtcProbe(live);
@@ -380,10 +466,44 @@ export class HubRemoteScreen {
   rtcAnswer(epoch: string, sessionId: string, nonce: string, sdp?: string): void {
     const live = this.sessions.get(sessionId), rtc = live ? this.findRtc(live, nonce) : undefined;
     if (epoch !== this.serviceEpoch || !live || !rtc) return;
-    if (rtc.finish) rtc.finish(sdp && screenRtcDirection(sdp, "sendonly") && screenRtcHasRoute(sdp, rtc.mode, rtc.targetIce) && (live.rtcInput || !screenRtcHasDataChannel(sdp)) ? sdp : undefined);
+    const answerHasAudio = sdp ? screenRtcHasAudio(sdp) : false;
+    const audioValid = !answerHasAudio || (live.rtcAudio && rtc.hasAudio === true && screenRtcAudioDirection(sdp!, ["sendonly", "inactive"]));
+    if (rtc.finish) rtc.finish(sdp && screenRtcDirection(sdp, "sendonly") && screenRtcHasRoute(sdp, rtc.mode, rtc.targetIce) && (live.rtcInput || !screenRtcHasDataChannel(sdp)) && audioValid ? sdp : undefined);
     else if (!sdp) {
       if (rtc === live.rtcProbe) this.closeRtcProbe(live);
       else this.closeRtc(live);
+    }
+  }
+
+  serviceAudioState(epoch: string, sessionId: string, active: boolean, reason?: ScreenRtcAudioReason): void {
+    const live = this.sessions.get(sessionId);
+    if (epoch !== this.serviceEpoch || !live) return;
+    const targetSupported = this.serviceFeatures.has(SCREEN_RTC_AUDIO_FEATURE);
+    const allowed = this.policy?.allowAudio === true && targetSupported;
+    if (active && (!live.audioEnabled || !live.rtcAudio || !allowed || !live.visible || !live.rtc || live.rtc.activeAt === undefined)) {
+      this.stopAudio(live, "screen_audio_not_allowed");
+      return;
+    }
+    live.audioActive = active;
+    if (!active) {
+      live.audioEnabled = false;
+      live.audioMuteLocal = false;
+    }
+    const finish = live.audioFinish;
+    live.audioFinish = undefined;
+    finish?.({ allowed, active, ...(reason && !active ? { reason } : {}) });
+  }
+
+  private stopAudio(live: Live, reason?: ScreenRtcAudioReason, closing = false): void {
+    const wasWanted = live.audioEnabled || live.audioActive;
+    live.audioEnabled = false;
+    live.audioActive = false;
+    live.audioMuteLocal = false;
+    const finish = live.audioFinish;
+    live.audioFinish = undefined;
+    finish?.({ allowed: this.policy?.allowAudio === true && this.serviceFeatures.has(SCREEN_RTC_AUDIO_FEATURE), active: false, ...(reason ? { reason } : {}) });
+    if (!closing && wasWanted && this.serviceFeatures.has(SCREEN_RTC_AUDIO_FEATURE)) {
+      this.toService({ type: "audio", sessionId: live.value.id, enabled: false, muteLocal: false });
     }
   }
 
@@ -418,6 +538,7 @@ export class HubRemoteScreen {
 
   private closeRtc(live: Live, closing = false): void {
     this.closeRtcProbe(live, closing);
+    this.stopAudio(live, closing ? undefined : "screen_audio_udp_required", closing);
     const rtc = live.rtc;
     if (!rtc) return;
     live.rtc = undefined;
@@ -584,6 +705,7 @@ export class HubRemoteScreen {
       if (!this.toService({ type: "rtc-activate", sessionId, nonce: next.nonce })) {
         this.closeSession(sessionId, "screen_service_offline"); return;
       }
+      if (live.audioEnabled && !next.hasAudio) this.stopAudio(live, "screen_audio_udp_required");
       this.toService({ type: "rtc-close", sessionId, nonce: old.nonce });
       return;
     }

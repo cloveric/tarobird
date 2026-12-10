@@ -1,4 +1,4 @@
-import { screenRtcApplyStartBitrate, screenRtcCodecs, screenRtcConfiguration, screenRtcGather, screenRtcHdSupported } from '../../src/client-protocol/screen-rtc-browser.ts';
+import { screenRtcApplyStartBitrate, screenRtcAudioCodecs, screenRtcCodecs, screenRtcConfiguration, screenRtcGather, screenRtcHdSupported } from '../../src/client-protocol/screen-rtc-browser.ts';
 import { SCREEN_MAX_CONTROL_BYTES } from '../../src/client-protocol/remote-screen.ts';
 import { SCREEN_RTC_HD_H264_MAX_FPS, SCREEN_RTC_HD_MAX_FPS, SCREEN_RTC_INPUT_CHANNEL, screenRtcEncoderName } from '../../src/client-protocol/screen-rtc.ts';
 import { screenRtcBitrateBudget } from '../../src/client-protocol/screen-quality.ts';
@@ -32,7 +32,7 @@ const DC_INPUT_KINDS = new Set(['move', 'wheel', 'button', 'key', 'text']);
  *   (strictly after any pre-reset write, with no keyframe bypass) and proven
  *   fresh (`<= 1800 ms`), reporting the conservative `captureMs` lower bound. */
 export class ScreenRtcSender {
-  constructor({ command, send, nextSequence, encode, profile, streamGeneration = 1, VideoFrame, OffscreenCanvas, now, perf, rtcEnv }) {
+  constructor({ command, send, nextSequence, encode, profile, streamGeneration = 1, audioTrack = null, VideoFrame, OffscreenCanvas, now, perf, rtcEnv }) {
     this.command = command;
     this.send = send;
     this.VideoFrame = VideoFrame;
@@ -65,6 +65,9 @@ export class ScreenRtcSender {
     this.powerEfficient = undefined;
     this.statsTimer = undefined;
     this.inputChannel = undefined;
+    this.pendingAudioTrack = audioTrack;
+    this.audioSender = undefined;
+    this.mediaStream = undefined;
     this.nextSequence = nextSequence;
     this.lastStamp = -Infinity;
     this.abort = new AbortController();
@@ -109,11 +112,29 @@ export class ScreenRtcSender {
     const remoteOfferSdp = screenRtcApplyStartBitrate(sdp, budget);
     await peer.setRemoteDescription({ type: 'offer', sdp: remoteOfferSdp });
     this.abort.signal.throwIfAborted();
-    const sender = peer.addTrack(this.track, new MediaStream([this.track]));
+    this.mediaStream = new MediaStream([this.track]);
+    const sender = peer.addTrack(this.track, this.mediaStream);
     const transceiver = peer.getTransceivers().find(value => value.sender === sender);
     const codecs = screenRtcCodecs(this.env.RTCRtpSender.getCapabilities('video')?.codecs);
     if (!codecs?.length || !transceiver) throw new Error('screen_rtc_codec_unavailable');
     transceiver.setCodecPreferences(codecs);
+    const audioTransceiver = peer.getTransceivers().find(value => value !== transceiver && (value.receiver?.track?.kind === 'audio' || value.sender?.track?.kind === 'audio'));
+    if (audioTransceiver) {
+      if (this.command.audioAllowed === true) {
+        audioTransceiver.direction = 'sendonly';
+        const audioCodecs = screenRtcAudioCodecs(this.env.RTCRtpSender?.getCapabilities?.('audio')?.codecs);
+        if (audioCodecs.length && typeof audioTransceiver.setCodecPreferences === 'function') {
+          audioTransceiver.setCodecPreferences(audioCodecs);
+        }
+        this.audioSender = audioTransceiver.sender;
+        try { this.audioSender?.setStreams?.(this.mediaStream); } catch { /* optional */ }
+        if (this.pendingAudioTrack && this.audioSender) {
+          await this.audioSender.replaceTrack(this.pendingAudioTrack);
+        }
+      } else {
+        audioTransceiver.direction = 'inactive';
+      }
+    }
     const streams = sender.createEncodedStreams();
     streams.readable.pipeThrough(new TransformStream({
       transform: (frame, controller) => {
@@ -139,6 +160,15 @@ export class ScreenRtcSender {
       params.encodings[0].maxFramerate = targetFps;
       params.degradationPreference = this.hd ? 'balanced' : 'maintain-framerate';
       await sender.setParameters(params);
+    }
+    if (this.audioSender && typeof this.audioSender.getParameters === 'function') {
+      try {
+        const audioParams = this.audioSender.getParameters();
+        if (audioParams?.encodings?.length) {
+          audioParams.encodings[0].maxBitrate = mode === 'relay' ? 96_000 : 128_000;
+          await this.audioSender.setParameters(audioParams);
+        }
+      } catch { /* optional audio bitrate tuning */ }
     }
     this.abort.signal.throwIfAborted();
     this.statsTimer = setInterval(() => { void this.#pollStats(); }, STATS_POLL_MS);
@@ -306,6 +336,12 @@ export class ScreenRtcSender {
     this.writer.write(picture).catch(() => this.fail()).finally(() => { picture.close?.(); this.writing = false; });
   }
 
+  setAudioTrack(track) {
+    this.pendingAudioTrack = track ?? null;
+    if (this.abort.signal.aborted || !this.audioSender) return;
+    void Promise.resolve(this.audioSender.replaceTrack(this.pendingAudioTrack)).catch(() => {});
+  }
+
   fail() {
     if (this.abort.signal.aborted) return;
     const { sessionId, nonce } = this.command;
@@ -320,6 +356,9 @@ export class ScreenRtcSender {
     this.statsTimer = undefined;
     try { this.inputChannel?.close(); } catch { /* already closed */ }
     this.inputChannel = undefined;
+    this.pendingAudioTrack = null;
+    this.audioSender = undefined;
+    this.mediaStream = undefined;
     this.peer?.close();
     this.track?.stop();
     void this.writer?.abort().catch(() => {});

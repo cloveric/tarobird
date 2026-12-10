@@ -120,17 +120,23 @@ export function createCaptureCore(env) {
       case 'reset': if (session) await restart(session, message.streamGeneration, message.geometryRevision); return;
       case 'pause':
         if (!session) return;
-        if (message.paused) { session.rtc?.close(); session.rtc = undefined; session.rtcProbe?.close(); session.rtcProbe = undefined; session.rtcOnly = false; retire(session); session.paused = true; return; }
+        if (message.paused) { stopAudio(session, true); session.rtc?.close(); session.rtc = undefined; session.rtcProbe?.close(); session.rtcProbe = undefined; session.rtcOnly = false; retire(session); session.paused = true; return; }
         session.paused = false; await restart(session, message.streamGeneration, session.geometryRevision); return;
+      case 'audio':
+        if (!session) return;
+        if (!message.enabled || session.paused) { stopAudio(session, true); return; }
+        await setAudio(session, message.muteLocal === true);
+        return;
       case 'cursor-capture':
         if (session) await setCursorCapture(session, message.leaseId, message.enable);
         return;
       case 'rtc-offer': {
         if (!session || session.paused || !rtcEnv) { send({ type: 'rtc-failed', sessionId: message.sessionId, nonce: message.nonce }); return; }
+        const isProbe = Boolean(session.rtc && session.rtcOnly);
         const rtc = new ScreenRtcSender({ command: message, send, nextSequence: () => session.nextRtcSequence++,
           encode: session.baseEncode ?? session.encode, profile: { ...session.profile, fps: session.baseFps ?? session.profile.fps },
-          streamGeneration: session.streamGeneration, VideoFrame, OffscreenCanvas, now, perf, rtcEnv });
-        if (session.rtc && session.rtcOnly) {
+          streamGeneration: session.streamGeneration, audioTrack: isProbe ? null : (session.audioTrack ?? null), VideoFrame, OffscreenCanvas, now, perf, rtcEnv });
+        if (isProbe) {
           // Keep the active UDP stream untouched while probing a candidate direct path.
           session.rtcProbe?.close();
           session.rtcProbe = rtc;
@@ -148,14 +154,17 @@ export function createCaptureCore(env) {
         if (session?.rtcProbe?.command.nonce === message.nonce && !session.rtcProbe.abort.signal.aborted) {
           const promoted = session.rtcProbe;
           session.rtcProbe = undefined;
+          session.rtc?.setAudioTrack?.(null);
           session.rtc?.close();
           session.rtc = promoted;
           session.rtcOnly = true;
+          promoted.setAudioTrack?.(session.audioTrack ?? null);
           retire(session);
         } else if (session?.rtc?.command.nonce === message.nonce && !session.rtc.abort.signal.aborted) {
           session.rtcProbe?.close();
           session.rtcProbe = undefined;
           session.rtcOnly = true;
+          session.rtc.setAudioTrack?.(session.audioTrack ?? null);
           retire(session);
         }
         return;
@@ -164,6 +173,7 @@ export function createCaptureCore(env) {
           session.rtcProbe.close();
           session.rtcProbe = undefined;
         } else if (session?.rtc?.command.nonce === message.nonce) {
+          stopAudio(session, true);
           session.rtc.close();
           session.rtc = undefined;
           session.rtcOnly = false;
@@ -190,7 +200,8 @@ export function createCaptureCore(env) {
       // (session-wide: the path and the viewer do not change with a generation).
       flight: Math.round(bounded(flight, CAPTURE_CREDITS, SCREEN_FLIGHT_MAX, CAPTURE_CREDITS)), rtt: Infinity, deliveryMs: undefined, cadence: undefined, paced: 0, creditAt: undefined, owed: false,
       // Session-wide, across generations: bytes sent count against the Hub budget whatever their chain.
-      bucket: PACE_BURST_BYTES, bucketAt: perf(), lastKeyBytes: 0, lastDeltaBytes: 0, starved: 0, outbox: [], outputTimer: undefined };
+      bucket: PACE_BURST_BYTES, bucketAt: perf(), lastKeyBytes: 0, lastDeltaBytes: 0, starved: 0, outbox: [], outputTimer: undefined,
+      audioTrack: undefined, audioEnabled: false, audioMuteLocal: false, audioEpoch: 0 };
     sessions.set(sessionId, session);
     const epoch = session.epoch;
     // The capture itself is constrained to the encoded size and rate: a lower
@@ -210,6 +221,67 @@ export function createCaptureCore(env) {
     send({ type: 'started', sessionId, canSeparateCursor: canSeparateCursor(track), cursor: actual.cursor ?? 'unknown', width: actual.width ?? 0, height: actual.height ?? 0 });
     session.adapt = timers.setInterval(() => adapt(session), 1000);
     void read(session, track);
+  }
+
+  function stopAudio(session, notify = false, reason = undefined) {
+    session.audioEpoch++;
+    const hadAudio = session.audioEnabled || !!session.audioTrack;
+    session.audioEnabled = false;
+    session.audioMuteLocal = false;
+    const track = session.audioTrack;
+    session.audioTrack = undefined;
+    try { session.rtc?.setAudioTrack?.(null); } catch { /* closing */ }
+    try { session.rtcProbe?.setAudioTrack?.(null); } catch { /* closing */ }
+    if (track) { try { track.stop(); } catch { /* already stopped */ } }
+    if (notify && (hadAudio || reason)) {
+      send({ type: 'audio-state', sessionId: session.sessionId, active: false, ...(reason ? { reason } : {}) });
+    }
+  }
+
+  async function setAudio(session, muteLocal) {
+    if (session.audioTrack && session.audioTrack.readyState !== 'ended' && session.audioEnabled && session.audioMuteLocal === muteLocal) {
+      session.rtc?.setAudioTrack?.(session.audioTrack);
+      send({ type: 'audio-state', sessionId: session.sessionId, active: true, muteLocal });
+      return;
+    }
+    stopAudio(session, false);
+    const audioEpoch = ++session.audioEpoch;
+    session.audioEnabled = true;
+    session.audioMuteLocal = muteLocal;
+    let stream;
+    try {
+      stream = await getDisplayMedia({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+        video: { width: { max: 32 }, height: { max: 32 }, frameRate: { max: 1 } },
+      });
+    } catch {
+      if (sessions.get(session.sessionId) === session && session.audioEpoch === audioEpoch) {
+        session.audioEnabled = false; session.audioMuteLocal = false;
+        send({ type: 'audio-state', sessionId: session.sessionId, active: false, reason: 'screen_audio_capture_failed' });
+      }
+      return;
+    }
+    for (const videoTrack of stream?.getVideoTracks?.() ?? []) {
+      try { videoTrack.stop(); } catch { /* already stopped */ }
+    }
+    const [audioTrack] = stream?.getAudioTracks?.() ?? [];
+    if (sessions.get(session.sessionId) !== session || session.paused || session.audioEpoch !== audioEpoch) {
+      for (const t of stream?.getAudioTracks?.() ?? []) { try { t.stop(); } catch { /* already stopped */ } }
+      return;
+    }
+    if (!audioTrack || audioTrack.readyState === 'ended') {
+      session.audioEnabled = false; session.audioMuteLocal = false;
+      send({ type: 'audio-state', sessionId: session.sessionId, active: false, reason: 'screen_audio_capture_failed' });
+      return;
+    }
+    session.audioTrack = audioTrack;
+    audioTrack.addEventListener?.('ended', () => {
+      if (sessions.get(session.sessionId) === session && session.audioTrack === audioTrack) {
+        stopAudio(session, true, 'screen_audio_capture_ended');
+      }
+    });
+    session.rtc?.setAudioTrack?.(audioTrack);
+    send({ type: 'audio-state', sessionId: session.sessionId, active: true, muteLocal });
   }
 
   function canSeparateCursor(track) {
@@ -628,6 +700,7 @@ export function createCaptureCore(env) {
     session.crowded = 0; session.starved = 0; session.encoded = 0;
   }
   function close(session) {
+    stopAudio(session, false);
     session.rtc?.close();
     session.rtcProbe?.close();
     sessions.delete(session.sessionId);

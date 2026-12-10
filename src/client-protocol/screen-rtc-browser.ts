@@ -55,6 +55,19 @@ export function screenRtcCodecs(codecs: RtcCodec[] | undefined): RtcCodec[] {
   return [...h264, ...vp8, ...repair];
 }
 
+/** Prefer Opus for remote system audio over WebRTC UDP and keep SDP compact. */
+export function screenRtcAudioCodecs(codecs: RtcCodec[] | undefined): RtcCodec[] {
+  if (!codecs?.length) return [];
+  const opus: RtcCodec[] = [];
+  const repair: RtcCodec[] = [];
+  for (const codec of codecs) {
+    const mime = codec.mimeType.toLowerCase();
+    if (mime === "audio/opus") opus.push(codec);
+    else if (mime === "audio/red") repair.push(codec);
+  }
+  return opus.length ? [...opus, ...repair] : [];
+}
+
 /** Locally augment an in-memory remote offer SDP on the sender (after Hub
  * Ed25519 signature verification of the wire SDP) with route-aware initial/min/max
  * bitrate hints so hardware H.264 encoders ramp to full FPS immediately instead

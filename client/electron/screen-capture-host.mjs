@@ -29,8 +29,8 @@ export function captureAsset(root) {
  * token, and can only obtain the display source that main bound for the
  * session it is starting. Created on the first session, destroyed after the last. */
 export class ScreenCaptureHost {
-  #window; #port; #ready; #pending; #starting = Promise.resolve(); #sessions = new Set(); #generation = 0; #waiters = new Map(); #requests = new Map(); #closes = 0;
-  #openAbort; #discard = 0; #detach; #opened = false;
+  #window; #port; #ready; #pending; #pendingAudio; #starting = Promise.resolve(); #sessions = new Set(); #sources = new Map(); #audioSessions = new Set(); #generation = 0; #waiters = new Map(); #audioWaiters = new Map(); #requests = new Map(); #audioRequests = new Map(); #closes = 0;
+  #openAbort; #discard = 0; #discardAudio = 0; #detach; #opened = false;
   constructor({ electron, root, preload, resolveSource, onMessage, onGone, partition = 'screen-capture-v1', startTimeoutMs = 15000 }) {
     Object.assign(this, { electron, root, preload, resolveSource, onMessage, onGone, partition, startTimeoutMs });
   }
@@ -55,7 +55,7 @@ export class ScreenCaptureHost {
       ses.protocol.handle('tarobot-screen', captureAsset(this.root));
       const mediaAllowed = (contents, permission, details) => owned(contents) && ['media', 'display-capture'].includes(permission)
         && (details?.requestingUrl ?? details?.requestingOrigin ?? '').startsWith(CAPTURE_ORIGIN)
-        && (!details?.mediaTypes || details.mediaTypes.every(type => type === 'video'));
+        && (!details?.mediaTypes || details.mediaTypes.every(type => type === 'video' || (type === 'audio' && (!!this.#pendingAudio || this.#audioSessions.size > 0))));
       ses.setPermissionCheckHandler((contents, permission, _origin, details) => mediaAllowed(contents, permission, details));
       ses.setPermissionRequestHandler((contents, permission, callback, details) => callback(mediaAllowed(contents, permission, details)));
       ses.setDevicePermissionHandler(() => false);
@@ -64,16 +64,25 @@ export class ScreenCaptureHost {
       const preventDownload = event => event.preventDefault();
       ses.on('will-download', preventDownload);
       this.#detach = () => ses.removeListener('will-download', preventDownload);
-      // The only way this renderer gets pixels: the source main bound for the
-      // session being started. No system picker; TCC still applies to screens.
+      // The only way this renderer gets pixels or system audio: the source and
+      // optional loopback audio grant main bound for the session. No system
+      // picker; TCC still applies to screens and system audio.
       ses.setDisplayMediaRequestHandler((request, callback) => {
         const main = this.#window && !this.#window.isDestroyed() ? this.#window.webContents.mainFrame : undefined;
         const ours = !!main && !!request.frame && request.frame.processId === main.processId && request.frame.routingId === main.routingId;
+        if (!ours) { callback({}); return; }
+        if (request.audioRequested) {
+          if (this.#discardAudio > 0) { this.#discardAudio--; callback({}); return; }
+          const pendingAudio = this.#pendingAudio; this.#pendingAudio = undefined;
+          if (!pendingAudio || !this.#sessions.has(pendingAudio.sessionId)) { callback({}); return; }
+          callback({ video: pendingAudio.source, audio: pendingAudio.audio });
+          return;
+        }
         // A cancelled start's request that was already on its way: it arrives
         // first (one renderer, in order) and must not take the next session's source.
-        if (ours && this.#discard > 0) { this.#discard--; callback({}); return; }
+        if (this.#discard > 0) { this.#discard--; callback({}); return; }
         const source = this.#pending; this.#pending = undefined;
-        if (!source || !ours || request.audioRequested) { callback({}); return; }
+        if (!source) { callback({}); return; }
         callback({ video: source });
       }, { useSystemPicker: false });
       const window = new BrowserWindow({ show: false, width: 64, height: 64, skipTaskbar: true, focusable: false, paintWhenInitiallyHidden: true,
@@ -102,7 +111,16 @@ export class ScreenCaptureHost {
           if (!data || typeof data.type !== 'string' || typeof data.sessionId !== 'string' || !this.#sessions.has(data.sessionId)) return;
           if (data.type === 'frame' && !(data.bytes instanceof Uint8Array && data.bytes.byteLength <= MAX_MESSAGE_BYTES)) return;
           if (data.type === 'started' || data.type === 'ended') this.#waiters.get(data.sessionId)?.(data.type);
-          if (data.type === 'ended') this.#sessions.delete(data.sessionId);
+          if (data.type === 'audio-state') {
+            if (!data.active) this.#audioSessions.delete(data.sessionId);
+            this.#audioWaiters.get(data.sessionId)?.(data);
+          }
+          if (data.type === 'ended') {
+            this.#sessions.delete(data.sessionId);
+            this.#sources.delete(data.sessionId);
+            this.#audioSessions.delete(data.sessionId);
+            this.#audioRequests.get(data.sessionId)?.cancel();
+          }
           this.onMessage(data);
           if (!this.#sessions.size) this.#closeSoon(generation);
         });
@@ -186,6 +204,7 @@ export class ScreenCaptureHost {
       const source = await this.resolveSource(display); live();
       if (!source) throw new Error('screen_display_unavailable');
       this.#sessions.add(sessionId);
+      this.#sources.set(sessionId, source);
       const settled = new Promise((resolve, reject) => {
         const timer = setTimeout(() => { this.#waiters.delete(sessionId); reject(new Error('screen_capture_timeout')); }, this.startTimeoutMs);
         this.#waiters.set(sessionId, outcome => { clearTimeout(timer); this.#waiters.delete(sessionId); outcome === 'started' ? resolve() : reject(new Error('screen_capture_failed')); });
@@ -224,9 +243,84 @@ export class ScreenCaptureHost {
     if (!this.#sessions.has(command.sessionId)) return false;
     this.#send(command); return true;
   }
+  /** Explicitly authorizes or revokes system-audio loopback capture for one
+   * active session. Serialized with `start()` so `getDisplayMedia` requests on
+   * the shared capture renderer never race or take another session's grant. */
+  setAudio(sessionId, { enabled, muteLocal = false } = {}) {
+    this.#audioRequests.get(sessionId)?.cancel();
+    if (!enabled) {
+      this.#audioSessions.delete(sessionId);
+      if (this.#sessions.has(sessionId)) {
+        try { this.#send({ type: 'audio', sessionId, enabled: false, muteLocal: false }); } catch { /* window already gone */ }
+      }
+      return Promise.resolve({ active: false });
+    }
+    if (!this.#sessions.has(sessionId) || !this.#sources.has(sessionId)) {
+      return Promise.resolve({ active: false, reason: 'screen_audio_capture_failed' });
+    }
+    let cancel, release;
+    const cancelled = new Promise(resolve => { cancel = () => resolve({ active: false }); });
+    const previous = this.#starting;
+    let active = false;
+    const released = new Promise(resolve => { release = () => { if (active) resolve(); else void previous.then(resolve); }; });
+    const request = { cancelled: false, closes: this.#closes, pendingAudio: undefined, deadline: undefined, cancel: () => {
+      if (request.cancelled) return;
+      request.cancelled = true; clearTimeout(request.deadline);
+      if (this.#audioRequests.get(sessionId) === request) this.#audioRequests.delete(sessionId);
+      if (request.pendingAudio && this.#pendingAudio === request.pendingAudio) { this.#pendingAudio = undefined; this.#discardAudio++; }
+      this.#audioWaiters.get(sessionId)?.({ active: false });
+      cancel(); release();
+    } };
+    this.#audioRequests.set(sessionId, request);
+    const live = () => !request.cancelled && request.closes === this.#closes && this.#sessions.has(sessionId) && this.#opened;
+    const run = previous.then(async () => {
+      active = true;
+      if (!live()) return { active: false };
+      const source = this.#sources.get(sessionId);
+      if (!source) return { active: false, reason: 'screen_audio_capture_failed' };
+      const pendingAudio = { sessionId, source, audio: muteLocal ? 'loopbackWithMute' : 'loopback' };
+      const settled = new Promise(resolve => {
+        request.deadline = setTimeout(() => {
+          this.#audioWaiters.delete(sessionId);
+          resolve({ active: false, reason: 'screen_audio_capture_failed' });
+        }, this.startTimeoutMs);
+        request.deadline.unref?.();
+        this.#audioWaiters.set(sessionId, outcome => {
+          clearTimeout(request.deadline);
+          this.#audioWaiters.delete(sessionId);
+          resolve(outcome ?? { active: false });
+        });
+      });
+      this.#audioSessions.add(sessionId);
+      this.#pendingAudio = pendingAudio;
+      request.pendingAudio = pendingAudio;
+      try {
+        this.#send({ type: 'audio', sessionId, enabled: true, muteLocal: !!muteLocal });
+        const outcome = await settled;
+        if (!live() || !outcome?.active) {
+          this.#audioSessions.delete(sessionId);
+          return outcome?.active ? { active: false } : (outcome ?? { active: false });
+        }
+        return outcome;
+      } catch {
+        this.#audioSessions.delete(sessionId);
+        return { active: false, reason: 'screen_audio_capture_failed' };
+      } finally {
+        if (this.#pendingAudio === pendingAudio) this.#pendingAudio = undefined;
+      }
+    }).finally(() => {
+      clearTimeout(request.deadline);
+      if (this.#audioRequests.get(sessionId) === request) this.#audioRequests.delete(sessionId);
+    });
+    this.#starting = Promise.race([run.catch(() => {}), released]);
+    return Promise.race([run, cancelled]);
+  }
   keyframe(sessionId) { if (this.#sessions.has(sessionId)) this.#send({ type: 'keyframe', sessionId }); }
   stop(sessionId) {
     this.#requests.get(sessionId)?.cancel();
+    this.#audioRequests.get(sessionId)?.cancel();
+    this.#sources.delete(sessionId);
+    this.#audioSessions.delete(sessionId);
     if (!this.#sessions.delete(sessionId)) {
       // Only cancelled work left: release the renderer now, not after it settles.
       if (!this.#sessions.size && [...this.#requests.values()].every(request => request.cancelled)) this.close();
@@ -239,14 +333,16 @@ export class ScreenCaptureHost {
   close() {
     ++this.#generation; ++this.#closes;
     for (const request of [...this.#requests.values()]) request.cancel();
-    this.#discard = 0;
+    for (const request of [...this.#audioRequests.values()]) request.cancel();
+    this.#discard = 0; this.#discardAudio = 0;
     this.#openAbort?.abort(); this.#openAbort = undefined;
     // Teardown must always complete.
     try { this.#detach?.(); } catch { /* listener already gone */ }
     this.#detach = undefined;
     const window = this.#window;
-    this.#window = undefined; this.#port?.close(); this.#port = undefined; this.#ready = undefined; this.#pending = undefined; this.#sessions.clear(); this.#opened = false;
+    this.#window = undefined; this.#port?.close(); this.#port = undefined; this.#ready = undefined; this.#pending = undefined; this.#pendingAudio = undefined; this.#sessions.clear(); this.#sources.clear(); this.#audioSessions.clear(); this.#opened = false;
     for (const waiter of [...this.#waiters.values()]) waiter('ended');
+    for (const waiter of [...this.#audioWaiters.values()]) waiter({ active: false });
     if (window && !window.isDestroyed()) window.destroy();
   }
 }

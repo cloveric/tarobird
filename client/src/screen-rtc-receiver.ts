@@ -1,7 +1,7 @@
 import { SCREEN_MAX_CONTROL_BYTES, type ScreenJoin } from "../../src/client-protocol/remote-screen.js";
-import { screenRtcAnswerText, screenRtcDirection, screenRtcHasRoute, screenRtcModeSchema, screenRtcPrepareSchema, screenRtcAnswerSchema,
-  SCREEN_RTC_HD_H264_MAX_FPS, SCREEN_RTC_INPUT_CHANNEL, type ScreenRtcMode, type ScreenRtcFrame } from "../../src/client-protocol/screen-rtc.js";
-import { screenRtcCodecs, screenRtcConfiguration, screenRtcGather, screenRtcHdSupported, screenRtcSelectedRoute } from "../../src/client-protocol/screen-rtc-browser.js";
+import { screenRtcAnswerText, screenRtcAudioDirection, screenRtcAudioResultSchema, screenRtcDirection, screenRtcHasAudio, screenRtcHasRoute, screenRtcModeSchema, screenRtcPrepareSchema, screenRtcAnswerSchema,
+  SCREEN_RTC_HD_H264_MAX_FPS, SCREEN_RTC_INPUT_CHANNEL, type ScreenRtcAudioReason, type ScreenRtcAudioResult, type ScreenRtcMode, type ScreenRtcFrame } from "../../src/client-protocol/screen-rtc.js";
+import { screenRtcAudioCodecs, screenRtcCodecs, screenRtcConfiguration, screenRtcGather, screenRtcHdSupported, screenRtcSelectedRoute } from "../../src/client-protocol/screen-rtc-browser.js";
 import { screenQualityProfile, screenRtcBitrateBudget } from "../../src/client-protocol/screen-quality.js";
 import { anySignal, timeoutSignal } from "./abort-signals.js";
 
@@ -24,6 +24,14 @@ export type RtcStats = {
 export type ScreenRtcReceiverOptions = {
   /** Visible hardware-composited <video> element for zero-copy WebRTC playback. */
   videoElement?: HTMLVideoElement;
+  /** Optional managed <audio> element for WebRTC Opus playback. */
+  audioElement?: HTMLAudioElement;
+  /** Initial viewer audio preferences (enabled defaults to false). */
+  audioEnabled?: boolean;
+  audioMuted?: boolean;
+  audioVolume?: number;
+  /** Called when the authoritative audio playback state changes. */
+  onAudioState?: (state: { allowed: boolean; active: boolean; reason?: ScreenRtcAudioReason }) => void;
   /** Called right before retiring direct <video> playback so the caller can snapshot the last frame to canvas. */
   onVideoRetire?: (video: HTMLVideoElement, width: number, height: number) => void;
   /** Called when the authenticated WebRTC DataChannel for ephemeral input opens or closes. */
@@ -39,6 +47,7 @@ type ReadyProbeFrame = { picture: CanvasImageSource; width: number; height: numb
 type Attempt = {
   mode: ScreenRtcMode; nonce: string; pc: RTCPeerConnection; video: HTMLVideoElement; ownedVideo: boolean; scratch?: HTMLCanvasElement;
   track?: MediaStreamTrack;
+  audioTrack?: MediaStreamTrack;
   lastPicture?: { timestamp: number; width: number; height: number }; callback?: number;
   statsTimer?: ReturnType<typeof setInterval>;
   painted: boolean; route?: RtcRoute; lastPaintAt: number; activatedAt?: number; stamps: Map<number, ScreenRtcFrame>;
@@ -129,16 +138,143 @@ export class ScreenRtcReceiver {
   private routeSwitchCooldownUntil = -Infinity;
   private started = false;
   private requiredSize?: { width: number; height: number };
+  private audioAllowed: boolean;
+  private audioEnabled: boolean;
+  private audioMuted: boolean;
+  private audioVolume: number;
+  private audioVisible = true;
+  private audioActive = false;
+  private audioSeq = 0;
+  private audioEl?: HTMLAudioElement;
+  private ownedAudio = false;
 
   constructor(private readonly join: ScreenJoin, private readonly signaler: ScreenRtcSignaling,
     private readonly onDraw: (value: RtcDraw) => void, private readonly onReceipt: (stamp: ScreenRtcFrame, probe?: boolean) => void,
     private readonly onStats: (value: RtcStats) => void, private readonly onFallback: () => void,
     private readonly onFailure: (stage: RtcFailure) => void = () => {},
-    private readonly options: ScreenRtcReceiverOptions = {}) {}
+    private readonly options: ScreenRtcReceiverOptions = {}) {
+    this.audioAllowed = join.rtcAudio === true;
+    this.audioEnabled = options.audioEnabled === true;
+    this.audioMuted = options.audioMuted === true;
+    this.audioVolume = typeof options.audioVolume === "number" && Number.isFinite(options.audioVolume)
+      ? Math.max(0, Math.min(1, options.audioVolume))
+      : 1;
+  }
 
   get inputOpen(): boolean {
     const a = this.attempt;
     return !!a && a.painted && a.inputChannel?.readyState === "open";
+  }
+
+  get hasAudioChannel(): boolean {
+    return !!this.attempt?.audioTrack;
+  }
+
+  setAudioOutput(opts: { muted?: boolean; volume?: number; visible?: boolean }): void {
+    if (opts.muted !== undefined) this.audioMuted = opts.muted === true;
+    if (opts.volume !== undefined && Number.isFinite(opts.volume)) this.audioVolume = Math.max(0, Math.min(1, opts.volume));
+    if (opts.visible !== undefined) this.audioVisible = opts.visible === true;
+    if (!this.audioVisible) {
+      this.detachAudioElement();
+      if (this.audioActive) {
+        this.audioActive = false;
+        this.options.onAudioState?.({ allowed: this.audioAllowed, active: false });
+        void this.sendRemoteAudio(false);
+      }
+      return;
+    }
+    this.syncAudioPlayback();
+  }
+
+  async setAudioEnabled(enabled: boolean): Promise<ScreenRtcAudioResult> {
+    this.audioEnabled = enabled === true;
+    if (!this.audioEnabled) {
+      this.detachAudioElement();
+      const wasActive = this.audioActive;
+      this.audioActive = false;
+      this.options.onAudioState?.({ allowed: this.audioAllowed, active: false });
+      if (wasActive || this.attempt?.painted) {
+        return await this.sendRemoteAudio(false);
+      }
+      return { allowed: this.audioAllowed, active: false };
+    }
+    if (!this.audioVisible || this.life.signal.aborted) {
+      return { allowed: this.audioAllowed, active: false };
+    }
+    if (!this.attempt?.painted) {
+      return { allowed: this.audioAllowed, active: false, reason: "screen_audio_udp_required" };
+    }
+    return await this.sendRemoteAudio(true);
+  }
+
+  private async sendRemoteAudio(enabled: boolean): Promise<ScreenRtcAudioResult> {
+    const seq = ++this.audioSeq;
+    const { id: sessionId, generation } = this.join.session;
+    try {
+      const raw = await this.signaler.request({ type: "audio", sessionId, generation, enabled }, anySignal([this.life.signal, timeoutSignal(6000)]));
+      const result = screenRtcAudioResultSchema.parse(raw);
+      if (seq !== this.audioSeq || this.life.signal.aborted) return result;
+      this.audioAllowed = result.allowed;
+      this.audioActive = enabled && result.active && this.audioEnabled && this.audioVisible && !!this.attempt?.painted;
+      if (enabled && result.active && !this.audioActive) {
+        void this.sendRemoteAudio(false);
+      }
+      this.syncAudioPlayback();
+      this.options.onAudioState?.({ allowed: result.allowed, active: this.audioActive, ...(result.reason && !this.audioActive ? { reason: result.reason } : {}) });
+      return result;
+    } catch {
+      if (seq === this.audioSeq) {
+        this.audioActive = false;
+        this.detachAudioElement();
+        this.options.onAudioState?.({ allowed: this.audioAllowed, active: false, ...(enabled ? { reason: "screen_audio_capture_failed" as const } : {}) });
+      }
+      return { allowed: this.audioAllowed, active: false, ...(enabled ? { reason: "screen_audio_capture_failed" as const } : {}) };
+    }
+  }
+
+  private syncAudioPlayback(): void {
+    const track = this.attempt?.painted ? this.attempt.audioTrack : undefined;
+    if (!track || !this.audioEnabled || !this.audioActive || !this.audioVisible || this.life.signal.aborted) {
+      this.detachAudioElement();
+      return;
+    }
+    let el = this.audioEl;
+    if (!el) {
+      if (this.options.audioElement) {
+        el = this.audioEl = this.options.audioElement;
+        this.ownedAudio = false;
+      } else if (typeof document !== "undefined" && typeof document.createElement === "function") {
+        el = this.audioEl = document.createElement("audio");
+        this.ownedAudio = true;
+        el.setAttribute("aria-hidden", "true");
+        document.body?.append(el);
+      }
+    }
+    if (!el) return;
+    el.autoplay = true;
+    el.muted = this.audioMuted;
+    el.volume = this.audioVolume;
+    const currentStream = el.srcObject as MediaStream | null;
+    const currentTrack = currentStream?.getAudioTracks?.()[0];
+    if (currentTrack !== track && typeof MediaStream === "function") {
+      el.srcObject = new MediaStream([track]);
+    }
+    void el.play?.().catch(() => undefined);
+  }
+
+  private detachAudioElement(): void {
+    const el = this.audioEl ?? this.options.audioElement;
+    if (!el) return;
+    try { el.pause?.(); } catch { /* ignore */ }
+    el.muted = true;
+    try { el.srcObject = null; } catch { /* ignore */ }
+    if (this.ownedAudio && this.audioEl === el) {
+      try { el.remove(); } catch { /* ignore */ }
+    }
+    if (this.audioEl === el) {
+      this.audioEl = undefined;
+      this.ownedAudio = false;
+    }
   }
 
   private retireInputChannel(attempt: Attempt, notify = true): void {
@@ -231,6 +367,9 @@ export class ScreenRtcReceiver {
 
   stop(failure?: RtcFailure): void {
     this.life.abort();
+    this.audioSeq++;
+    this.audioActive = false;
+    this.detachAudioElement();
     this.clearRetryTimer();
     this.clearDirectProbeTimer();
     if (this.probe) {
@@ -328,6 +467,11 @@ export class ScreenRtcReceiver {
           a = this.attempt = { mode, nonce, pc, video, ownedVideo, painted: false, lastPaintAt: 0, stamps: new Map() };
           this.watch(a);
           pc.addTransceiver("video", { direction: "recvonly" }).setCodecPreferences(screenRtcCodecs(RTCRtpReceiver.getCapabilities("video")?.codecs));
+          if (this.audioAllowed) {
+            const audioTx = pc.addTransceiver("audio", { direction: "recvonly" });
+            const audioCodecs = screenRtcAudioCodecs(RTCRtpReceiver.getCapabilities?.("audio")?.codecs);
+            if (audioCodecs.length && typeof audioTx.setCodecPreferences === "function") audioTx.setCodecPreferences(audioCodecs);
+          }
           if (this.join.rtcInput && typeof pc.createDataChannel === "function") {
             const attempt = a;
             const dc = pc.createDataChannel(SCREEN_RTC_INPUT_CHANNEL, { ordered: true });
@@ -344,7 +488,9 @@ export class ScreenRtcReceiver {
           if (attemptSignal.aborted) throw attemptSignal.reason;
           const signed = screenRtcAnswerText({ sessionId, generation, desktopId: this.join.session.desktopId, deviceId: this.join.session.deviceId,
             nonce, mode, offer: sdp, sdp: answer.sdp });
-          if (!screenRtcDirection(answer.sdp, "sendonly") || !screenRtcHasRoute(answer.sdp, mode, prepared.ice) || !this.signaler.verifyAnswer(signed, answer.signature)) throw new Error("screen_rtc_proof_invalid");
+          const answerHasAudio = screenRtcHasAudio(answer.sdp);
+          const audioValid = !answerHasAudio || (this.audioAllowed && screenRtcAudioDirection(answer.sdp, ["sendonly", "inactive"]));
+          if (!screenRtcDirection(answer.sdp, "sendonly") || !audioValid || !screenRtcHasRoute(answer.sdp, mode, prepared.ice) || !this.signaler.verifyAnswer(signed, answer.signature)) throw new Error("screen_rtc_proof_invalid");
           await pc.setRemoteDescription({ type: "answer", sdp: answer.sdp });
           a.pollStats?.();
           stage = "picture";
@@ -410,6 +556,11 @@ export class ScreenRtcReceiver {
           p = this.probe = { mode, nonce, pc, video, ownedVideo: true, painted: false, lastPaintAt: 0, stamps: new Map(), isProbe: true, abort: probeAbort };
           this.watchProbe(p);
           pc.addTransceiver("video", { direction: "recvonly" }).setCodecPreferences(screenRtcCodecs(RTCRtpReceiver.getCapabilities("video")?.codecs));
+          if (this.audioAllowed) {
+            const audioTx = pc.addTransceiver("audio", { direction: "recvonly" });
+            const audioCodecs = screenRtcAudioCodecs(RTCRtpReceiver.getCapabilities?.("audio")?.codecs);
+            if (audioCodecs.length && typeof audioTx.setCodecPreferences === "function") audioTx.setCodecPreferences(audioCodecs);
+          }
           if (this.join.rtcInput && typeof pc.createDataChannel === "function") {
             const attempt = p;
             const dc = pc.createDataChannel(SCREEN_RTC_INPUT_CHANNEL, { ordered: true });
@@ -424,7 +575,9 @@ export class ScreenRtcReceiver {
           if (probeSignal.aborted) throw probeSignal.reason;
           const signed = screenRtcAnswerText({ sessionId, generation, desktopId: this.join.session.desktopId, deviceId: this.join.session.deviceId,
             nonce, mode, offer: sdp, sdp: answer.sdp });
-          if (!screenRtcDirection(answer.sdp, "sendonly") || !screenRtcHasRoute(answer.sdp, mode, prepared.ice) || !this.signaler.verifyAnswer(signed, answer.signature)) throw new Error("screen_rtc_proof_invalid");
+          const answerHasAudio = screenRtcHasAudio(answer.sdp);
+          const audioValid = !answerHasAudio || (this.audioAllowed && screenRtcAudioDirection(answer.sdp, ["sendonly", "inactive"]));
+          if (!screenRtcDirection(answer.sdp, "sendonly") || !audioValid || !screenRtcHasRoute(answer.sdp, mode, prepared.ice) || !this.signaler.verifyAnswer(signed, answer.signature)) throw new Error("screen_rtc_proof_invalid");
           await pc.setRemoteDescription({ type: "answer", sdp: answer.sdp });
           p.pollStats?.();
           await this.waitForProbeReady(p, 1800, probeSignal);
@@ -626,7 +779,13 @@ export class ScreenRtcReceiver {
       if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") pollStats();
     };
     pc.ontrack = event => {
-      if (this.attempt !== a || event.track.kind !== "video") return;
+      if (this.attempt !== a) return;
+      if (event.track.kind === "audio") {
+        a.audioTrack = event.track;
+        this.syncAudioPlayback();
+        return;
+      }
+      if (event.track.kind !== "video") return;
       a.track = event.track;
       const receiver = event.receiver as (RTCRtpReceiver & { playoutDelayHint?: number; jitterBufferTarget?: number }) | undefined;
       if (receiver) {
@@ -696,7 +855,12 @@ export class ScreenRtcReceiver {
       if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") pollStats();
     };
     pc.ontrack = event => {
-      if (this.probe !== p || event.track.kind !== "video") return;
+      if (this.probe !== p) return;
+      if (event.track.kind === "audio") {
+        p.audioTrack = event.track;
+        return;
+      }
+      if (event.track.kind !== "video") return;
       p.track = event.track;
       const receiver = event.receiver as (RTCRtpReceiver & { playoutDelayHint?: number; jitterBufferTarget?: number }) | undefined;
       if (receiver) {
@@ -787,6 +951,7 @@ export class ScreenRtcReceiver {
     old.pc.close();
 
     this.attachActiveWatch(p);
+    this.syncAudioPlayback();
     if (p.inputChannel?.readyState !== "open") this.options.onInputChannel?.(false);
   }
 
@@ -814,6 +979,9 @@ export class ScreenRtcReceiver {
     if (firstPaint) {
       if (a.inputChannel?.readyState === "open") this.options.onInputChannel?.(true);
       a.onPainted?.();
+      if (this.audioEnabled && this.audioAllowed && this.audioVisible && a.audioTrack) {
+        void this.sendRemoteAudio(true);
+      }
     }
   }
 
@@ -847,6 +1015,11 @@ export class ScreenRtcReceiver {
     }
     this.options.onInputChannel?.(false);
     this.retireInputChannel(a, false);
+    this.detachAudioElement();
+    if (this.audioActive) {
+      this.audioActive = false;
+      this.options.onAudioState?.({ allowed: this.audioAllowed, active: false });
+    }
     a.video.srcObject = null;
     if (a.ownedVideo) a.video.remove();
     a.pc.onconnectionstatechange = null;

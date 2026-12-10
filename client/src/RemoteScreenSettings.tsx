@@ -79,7 +79,17 @@ export function RemoteScreenSettings({ connection, local, open, openBlocked, bus
     finally { if (lifetime.current === scope) { operation.current = false; setBusy(false); busyChange?.(false); refresh.current(); } }
   };
   const udpBoostAvailable = Boolean(state.screenUdpBoostAvailable);
-  const save = (policy: ScreenPolicy) => run(() => connection.screenConfigure({ operation: "screen.configure", expectedRevision: policy.revision, enabled: policy.enabled, grants: policy.grants, ...(udpBoostAvailable && policy.udpBoost !== undefined ? { udpBoost: policy.udpBoost } : {}), requestId: crypto.randomUUID() }));
+  const audioAvailable = Boolean(state.screenAudioAvailable);
+  const save = (policy: ScreenPolicy) => run(() => connection.screenConfigure({
+    operation: "screen.configure",
+    expectedRevision: policy.revision,
+    enabled: policy.enabled,
+    grants: policy.grants,
+    ...(udpBoostAvailable && policy.udpBoost !== undefined ? { udpBoost: policy.udpBoost } : {}),
+    ...(audioAvailable && policy.allowAudio !== undefined ? { allowAudio: policy.allowAudio } : {}),
+    ...(audioAvailable && policy.muteLocalOnAudioShare !== undefined ? { muteLocalOnAudioShare: policy.muteLocalOnAudioShare } : {}),
+    requestId: crypto.randomUUID(),
+  }));
   const permission = (kind: "capture" | "accessibility" | "input-monitoring") => run(async () => {
     if (!localMac || !status?.canManage) return;
     const scope = lifetime.current;
@@ -153,7 +163,10 @@ export function RemoteScreenSettings({ connection, local, open, openBlocked, bus
       {!native.supported && error !== "screen_native_unavailable" && native.error !== "screen_native_unavailable" && <p className="screen-notice" role="alert">{screenError("screen_native_unavailable")}</p>}
       {native.supported && !native.registered && <button disabled={busy || native.phase === "starting" || native.phase === "connecting" || native.error === "screen_service_updating"} onClick={() => void run(() => invoke("screen_service_retry", {}))}>{t("重试屏幕服务")}</button>}
     </div>}
-    {!!status?.sessions.length && <div className="screen-active-sessions"><h4>{t("当前共享")}</h4>{status.sessions.map(session => <div className="screen-setting-row" key={session.id}><span>{session.deviceName}<small>{session.display.name} · {session.state === "controlling" ? t("正在控制") : t("查看中")}</small></span><button disabled={busy} onClick={() => void run(() => connection.screenStop(session.id))}>{t("断开")}</button></div>)}</div>}
+    {!!status?.sessions.length && <div className="screen-active-sessions"><h4>{t("当前共享")}</h4>{status.sessions.map(session => {
+      const audioSharing = status.audioStatus?.activeSessionIds?.includes(session.id) === true;
+      return <div className="screen-setting-row" key={session.id}><span>{session.deviceName}<small>{session.display.name} · {session.state === "controlling" ? t("正在控制") : t("查看中")}{audioSharing ? ` · ${t("声音共享中")}` : ""}</small></span><button disabled={busy} onClick={() => void run(() => connection.screenStop(session.id))}>{t("断开")}</button></div>;
+    })}</div>}
     {!targetUnsupported && status?.canManage && status.policy && (() => {
       const udpBoostEnabled = udpBoostAvailable && Boolean(status.policy.udpBoost);
       const udpState = !udpBoostAvailable
@@ -210,6 +223,56 @@ export function RemoteScreenSettings({ connection, local, open, openBlocked, bus
         {udpBoostEnabled && status.udpStatus?.relaySelection === "auto" && <p className="screen-udp-detail">{t("已自动选择同一主机的备用 UDP 中继。")}</p>}
         {udpBoostEnabled && status.udpStatus?.relaySelection === "explicit" && <p className="screen-udp-detail">{t("正在使用管理员指定的备用 UDP 中继。")}</p>}
       </div>
+      {(() => {
+        const allowAudioEnabled = audioAvailable && Boolean(status.policy.allowAudio);
+        const muteLocalEnabled = audioAvailable && Boolean(status.policy.muteLocalOnAudioShare);
+        const targetAudioSupported = !status.desktop || !status.audioStatus || status.audioStatus.targetSupported;
+        const activeAudioCount = status.audioStatus?.activeSessionIds?.length ?? 0;
+        const audioState = !audioAvailable || !targetAudioSupported
+          ? "unsupported"
+          : activeAudioCount > 0
+            ? "connected"
+            : allowAudioEnabled
+              ? "idle"
+              : "disabled";
+        return <div className="screen-audio-settings">
+          <div className="screen-audio-settings-row">
+            <label className="screen-enable">
+              <input type="checkbox" checked={allowAudioEnabled} disabled={busy || !audioAvailable} onChange={event => { if (audioAvailable) void save({ ...status.policy!, allowAudio: event.target.checked }); }}/>
+              <span>{t("允许共享声音")}</span>
+            </label>
+            <span className="screen-audio-status" data-state={audioState}>
+              {!audioAvailable
+                ? t("需更新主机")
+                : !targetAudioSupported
+                  ? t("本机暂不支持")
+                  : activeAudioCount > 0
+                    ? t("声音共享中")
+                    : allowAudioEnabled
+                      ? t("已允许")
+                      : t("未开启")}
+            </span>
+          </div>
+          <p className="screen-settings-intro">
+            {!audioAvailable
+              ? t("此主机需要更新后才能共享声音。")
+              : !targetAudioSupported
+                ? t("当前系统或桌面端版本暂不支持系统声音采集。")
+                : allowAudioEnabled
+                  ? (!udpBoostEnabled
+                    ? t("已允许共享声音，但声音仅在 UDP 下可用；请同时开启上方的 UDP 加速。")
+                    : t("查看端可在屏幕工具栏自行开启或关闭声音；未开启时不会采集或发送任何声音。"))
+                  : t("默认关闭以保护隐私。开启后，已授权的查看端可在 UDP 连接下选择收听这台电脑的系统声音。")}
+          </p>
+          {audioAvailable && <div className="screen-audio-suboption">
+            <label className="screen-enable">
+              <input type="checkbox" checked={muteLocalEnabled} disabled={busy || !allowAudioEnabled} onChange={event => { if (audioAvailable) void save({ ...status.policy!, muteLocalOnAudioShare: event.target.checked }); }}/>
+              <span>{t("远程收听时本机静音")}</span>
+            </label>
+            <p className="screen-settings-intro">{t("在查看端收听声音期间尝试静音本机扬声器（视系统支持情况而定）。")}</p>
+          </div>}
+        </div>;
+      })()}
       {localMac && <div className="screen-system-permissions">
         <h4>{t("本机系统权限")}</h4>
         <div className="screen-permissions">
