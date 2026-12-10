@@ -2,16 +2,19 @@ import type { TeamworkRun } from "../../../src/client-protocol/teamwork.js";
 
 /**
  * Deduplicate and order runs newest-first (by startedAt descending, preserving
- * the Host's original order on equal timestamps).
+ * the Host's original order on equal timestamps). When workflowId is provided,
+ * runs belonging to other workflows are excluded.
  */
 export function orderTeamworkRuns(
   runs: readonly TeamworkRun[],
   activeRun?: TeamworkRun,
+  workflowId?: string,
 ): TeamworkRun[] {
   const seen = new Set<string>();
   const combined: Array<{ run: TeamworkRun; index: number }> = [];
   const push = (run: TeamworkRun | undefined) => {
     if (!run || seen.has(run.id)) return;
+    if (workflowId !== undefined && run.workflowId !== workflowId) return;
     seen.add(run.id);
     combined.push({ run, index: combined.length });
   };
@@ -27,15 +30,21 @@ export function orderTeamworkRuns(
 /**
  * Pick the run whose goal should be displayed on the main page above the goal box:
  * active running run first, else newest run in history, else activeRun.
+ * When workflowId is provided, runs from other workflows are ignored.
  */
 export function selectLatestGoalRun(
   runs: readonly TeamworkRun[],
   runningRun?: TeamworkRun,
   activeRun?: TeamworkRun,
+  workflowId?: string,
 ): TeamworkRun | undefined {
-  if (runningRun) return runningRun;
-  const ordered = orderTeamworkRuns(runs, activeRun);
-  return ordered[0] ?? activeRun;
+  const match = (run: TeamworkRun | undefined) =>
+    run && (workflowId === undefined || run.workflowId === workflowId) ? run : undefined;
+  const scopedRunning = match(runningRun);
+  if (scopedRunning) return scopedRunning;
+  const scopedActive = match(activeRun);
+  const ordered = orderTeamworkRuns(runs, scopedActive, workflowId);
+  return ordered[0] ?? scopedActive;
 }
 
 /**

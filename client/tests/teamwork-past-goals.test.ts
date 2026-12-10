@@ -53,6 +53,17 @@ describe("teamwork past goals helpers (#758)", () => {
     expect(selectLatestGoalRun([], undefined, undefined)).toBeUndefined();
   });
 
+  it("filters out runs belonging to other workflows when workflowId is provided", () => {
+    const wfARun = makeRun({ id: "ra1", workflowId: "wf-a", goal: "Workflow A goal", startedAt: 5000 });
+    const wfARunning = makeRun({ id: "ra2", workflowId: "wf-a", goal: "Workflow A live", status: "running", startedAt: 6000 });
+    const wfBRun = makeRun({ id: "rb1", workflowId: "wf-b", goal: "Workflow B goal", startedAt: 2000 });
+
+    expect(orderTeamworkRuns([wfARun, wfBRun], wfARunning, "wf-b").map(r => r.id)).toEqual(["rb1"]);
+    expect(orderTeamworkRuns([wfARun], wfARunning, "wf-b")).toEqual([]);
+    expect(selectLatestGoalRun([wfARun, wfBRun], wfARunning, wfARun, "wf-b")?.id).toBe("rb1");
+    expect(selectLatestGoalRun([wfARun], wfARunning, wfARun, "wf-b")).toBeUndefined();
+  });
+
   it("formats empty listen-mode runs as the watch label and blocks reuse when running or empty", () => {
     const watchRun = makeRun({ id: "w1", goal: "   ", status: "watching" });
     const normalRun = makeRun({ id: "n1", goal: "Release weekly changelog\nwith notes" });
