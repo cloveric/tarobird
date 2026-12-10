@@ -56,11 +56,24 @@ export function useScreenFullscreen(panel: RefObject<HTMLElement | null>, visibl
     };
     const current = createFullscreenController(target, render); controller.current = current; render();
     const escape = (event: KeyboardEvent) => {
+      const modified = event.ctrlKey || event.altKey || event.shiftKey || event.metaKey;
+      if (event.key !== "Escape") {
+        if (escapeHoldTimer.current !== undefined) clearEscapeHold();
+        return;
+      }
       // This chord belongs to remote-control release, even in fullscreen.
-      if (event.key !== "Escape" || event.ctrlKey && event.altKey && event.shiftKey) return;
-      // While fullscreen shortcut capture is active, short Escape goes to the
-      // controlled computer; holding Escape exits fullscreen locally.
+      if (event.ctrlKey && event.altKey && event.shiftKey) {
+        clearEscapeHold();
+        return;
+      }
+      // While fullscreen shortcut capture is active, short Escape (and modified
+      // Escape chords such as Cmd+Shift+Esc / Cmd+Option+Esc) goes to the
+      // controlled computer; only holding unmodified Escape exits fullscreen.
       if (captureEscapeNow.current && current.active) {
+        if (modified) {
+          clearEscapeHold();
+          return;
+        }
         if (!event.repeat && escapeHoldTimer.current === undefined) {
           escapeHoldTimer.current = setTimeout(() => {
             escapeHoldTimer.current = undefined;
@@ -73,7 +86,7 @@ export function useScreenFullscreen(panel: RefObject<HTMLElement | null>, visibl
       if (current.consumeEscape()) { event.preventDefault(); event.stopPropagation(); }
     };
     const escapeUp = (event: KeyboardEvent) => {
-      if (event.key === "Escape") clearEscapeHold();
+      if (escapeHoldTimer.current !== undefined || event.key === "Escape") clearEscapeHold();
     };
     // A dialog's native Escape can arrive after the browser already left
     // fullscreen. The controller's short exit guard prevents closing both.

@@ -169,7 +169,14 @@ export class ScreenViewers {
       while (this.shortcutActive && this.shortcutGeneration === generation && this.shortcutViewerId === sessionId) {
         const batch = await this.addon.screenShortcutCaptureNext(generation);
         if (!this.shortcutActive || this.shortcutGeneration !== generation || this.shortcutViewerId !== sessionId) break;
-        if (!Array.isArray(batch) || !batch.length) break;
+        if (!Array.isArray(batch) || !batch.length) {
+          let status;
+          try { status = this.addon?.screenShortcutCaptureStatus?.(); } catch {}
+          const reason = status?.failed ? 'screen_shortcut_failed' : 'screen_shortcut_unavailable';
+          this.#stopShortcutCapture(false);
+          this.viewers.get(sessionId)?.post?.({ type: 'shortcut-capture-state', active: false, reason });
+          break;
+        }
         const active = this.#activeShortcutViewer();
         if (!active || active.id !== sessionId) { this.#stopShortcutCapture(true); break; }
         for (const item of batch) {
@@ -190,7 +197,7 @@ export class ScreenViewers {
         }
       }
     } catch {
-      if (this.shortcutGeneration === generation) {
+      if (this.shortcutActive && this.shortcutGeneration === generation && this.shortcutViewerId === sessionId) {
         this.#stopShortcutCapture(false);
         this.viewers.get(sessionId)?.post?.({ type: 'shortcut-capture-state', active: false, reason: 'screen_shortcut_failed' });
       }

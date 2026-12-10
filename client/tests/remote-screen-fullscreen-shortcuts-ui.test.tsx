@@ -392,6 +392,130 @@ describe("Fullscreen shortcut preferences, Keyboard Lock, and UI", () => {
     expect(bridge.invoke).toHaveBeenCalledWith("screen_viewer_shortcut_permission", { kind: "accessibility" });
   });
 
+  it("fullscreen hint macOS permission buttons prevent mousedown canvas blur, invoke permission IPC, and keep error text visible after releaseControl", async () => {
+    const dom = setupDom({ platform: "darwin" });
+    const { connection, join } = makeConnection("windows");
+    const fakePort = {
+      onmessage: undefined as ((e: { data: unknown }) => void) | undefined,
+      postMessage: vi.fn(),
+      start() {},
+      close() {},
+    };
+    let shouldFailPermission = false;
+
+    bridge.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "desktop_window_read") {
+        return { fullscreen: true, fullscreenTransitioning: false };
+      }
+      if (command === "screen_viewer_shortcut_status") {
+        return { supported: true, platform: "darwin", permission: "missing", accessibility: false, inputMonitoring: false, active: false };
+      }
+      if (command === "screen_viewer_shortcut_permission") {
+        if (shouldFailPermission) throw new Error("screen_permission_settings_failed");
+        return { supported: true, platform: "darwin", permission: "missing", accessibility: false, inputMonitoring: false, active: false, requested: true, opened: true };
+      }
+      if (command === "screen_viewer_open") {
+        const channelId = String(args?.channelId ?? "");
+        queueMicrotask(() => {
+          const event = new dom.window.Event("message");
+          Object.defineProperties(event, {
+            source: { value: dom.window },
+            origin: { value: dom.window.location.origin },
+            data: { value: { type: "tarobot:screen-port:v1", channelId, sessionId: join.session.id } },
+            ports: { value: [fakePort] },
+          });
+          dom.window.dispatchEvent(event);
+        });
+        return { sessionId: join.session.id };
+      }
+      return null;
+    });
+
+    await act(async () => {
+      dom.root.render(createElement(RemoteScreenPanel, { connection, hostName: "Windows PC", visible: true, close: () => {} }));
+    });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    const connectBtn = [...dom.container.querySelectorAll("button")].find(b => b.textContent === "连接屏幕")!;
+    await act(async () => { connectBtn.click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    await act(async () => {
+      fakePort.onmessage?.({ data: { type: "stream", streamGeneration: 1, geometryRevision: 1, codec: "vp8", codecString: "vp8", width: 1280, height: 720, contentRect: { x: 0, y: 0, width: 1280, height: 720 } } });
+      fakePort.onmessage?.({ data: { type: "frame-ready", sessionId: join.session.id, generation: join.session.generation, streamGeneration: 1, frameSequence: 1, expiresAt: Date.now() + 2000 } });
+    });
+
+    const fullscreenBtn = dom.container.querySelector<HTMLButtonElement>('button[aria-label="全屏"]')!;
+    await act(async () => { fullscreenBtn.click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+
+    const startControl = async (streamGen: number) => {
+      const startBtn = dom.container.querySelector<HTMLButtonElement>('button[data-screen-control="start"]')!;
+      await act(async () => {
+        startBtn.dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true }));
+        startBtn.click();
+        await Promise.resolve();
+        fakePort.onmessage?.({ data: { type: "stream", streamGeneration: streamGen, geometryRevision: 1, codec: "vp8", codecString: "vp8", width: 1280, height: 720, contentRect: { x: 0, y: 0, width: 1280, height: 720 } } });
+        fakePort.onmessage?.({
+          data: {
+            type: "state",
+            session: { ...join.session, state: "controlling" },
+            streamGeneration: streamGen,
+            serverTime: 1000,
+            lease: { id: "l".repeat(43), challenge: "c".repeat(43), expiresAt: 7000, challengeExpiresAt: 4000 },
+          },
+        });
+        fakePort.onmessage?.({ data: { type: "frame-ready", sessionId: join.session.id, generation: join.session.generation, streamGeneration: streamGen, frameSequence: streamGen, expiresAt: 3000 } });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+
+    await startControl(2);
+    const canvas = dom.container.querySelector("canvas")!;
+    const hint = dom.container.querySelector(".screen-shortcut-hint")!;
+    expect(hint).toBeTruthy();
+
+    // Simulate real browser mousedown -> conditional canvas blur -> click on Accessibility button.
+    const axBtn = [...hint.querySelectorAll("button")].find(b => b.textContent === "打开辅助功能设置")!;
+    expect(axBtn).toBeTruthy();
+    await act(async () => {
+      const md = new dom.window.Event("mousedown", { bubbles: true, cancelable: true });
+      axBtn.dispatchEvent(md);
+      expect(md.defaultPrevented).toBe(true);
+      if (!md.defaultPrevented) canvas.dispatchEvent(new dom.window.Event("blur"));
+      expect(dom.container.contains(axBtn)).toBe(true);
+      axBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(bridge.invoke).toHaveBeenCalledWith("screen_viewer_shortcut_permission", { kind: "accessibility" });
+
+    // Re-enter control and simulate Input Monitoring click where System Settings fails to open.
+    await startControl(3);
+    shouldFailPermission = true;
+    const hint2 = dom.container.querySelector(".screen-shortcut-hint")!;
+    const imBtn = [...hint2.querySelectorAll("button")].find(b => b.textContent === "打开输入监控设置")!;
+    expect(imBtn).toBeTruthy();
+    await act(async () => {
+      const md = new dom.window.Event("mousedown", { bubbles: true, cancelable: true });
+      imBtn.dispatchEvent(md);
+      expect(md.defaultPrevented).toBe(true);
+      if (!md.defaultPrevented) canvas.dispatchEvent(new dom.window.Event("blur"));
+      imBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(bridge.invoke).toHaveBeenCalledWith("screen_viewer_shortcut_permission", { kind: "input-monitoring" });
+    // Control was released, yet the error message stays visible inside the fullscreen hint banner!
+    expect(dom.container.textContent).toContain("开始控制");
+    const errorHint = dom.container.querySelector(".screen-shortcut-hint")!;
+    expect(errorHint).toBeTruthy();
+    expect(errorHint.textContent).toContain("未能打开系统设置，请手动前往「隐私与安全性」授权。");
+
+    // Dismissing the banner clears the error and hides the hint cleanly.
+    const dismissBtn = [...errorHint.querySelectorAll("button")].find(b => b.textContent === "知道了")!;
+    await act(async () => { dismissBtn.click(); });
+    expect(dom.container.querySelector(".screen-shortcut-hint")).toBeNull();
+  });
+
   it("provides localized zh, en, and ja translations for the setting, hint, and macOS permission guidance", () => {
     const keys = [
       "全屏时把系统快捷键发给被控电脑",
@@ -424,7 +548,19 @@ describe("Fullscreen shortcut preferences, Keyboard Lock, and UI", () => {
     await act(async () => { api!.toggle(); await Promise.resolve(); });
     expect(api!.active).toBe(true);
 
-    const makeEsc = (type: "keydown" | "keyup") => Object.assign(new dom.window.Event(type), { key: "Escape", code: "Escape", repeat: false, ctrlKey: false, altKey: false, shiftKey: false });
+    const makeEsc = (
+      type: "keydown" | "keyup",
+      mods: Partial<{ ctrlKey: boolean; altKey: boolean; shiftKey: boolean; metaKey: boolean; repeat: boolean }> = {},
+    ) => Object.assign(new dom.window.Event(type), {
+      key: "Escape",
+      code: "Escape",
+      repeat: false,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      metaKey: false,
+      ...mods,
+    });
     // Short Escape does NOT exit fullscreen while captureEscape is true.
     await act(async () => {
       dom.document.dispatchEvent(makeEsc("keydown"));
@@ -435,10 +571,34 @@ describe("Fullscreen shortcut preferences, Keyboard Lock, and UI", () => {
     });
     expect(api!.active).toBe(true);
 
-    // Holding Escape for SCREEN_ESCAPE_HOLD_EXIT_MS exits fullscreen locally.
+    // Modified Escape chords (e.g. macOS Cmd+Shift+Esc / Cmd+Option+Esc, where AppKit/Chromium
+    // suppresses Escape keyup) MUST NOT arm the hold timer or exit fullscreen.
+    await act(async () => {
+      dom.document.dispatchEvent(makeEsc("keydown", { metaKey: true, shiftKey: true }));
+      vi.advanceTimersByTime(SCREEN_ESCAPE_HOLD_EXIT_MS + 100);
+      await Promise.resolve();
+      dom.document.dispatchEvent(makeEsc("keydown", { metaKey: true, altKey: true }));
+      vi.advanceTimersByTime(SCREEN_ESCAPE_HOLD_EXIT_MS + 100);
+      await Promise.resolve();
+    });
+    expect(api!.active).toBe(true);
+
+    // Pressing another key while Escape hold timer is armed cancels the hold timer.
     await act(async () => {
       dom.document.dispatchEvent(makeEsc("keydown"));
+      vi.advanceTimersByTime(200);
+      dom.document.dispatchEvent(Object.assign(new dom.window.Event("keydown"), { key: "Shift", code: "ShiftLeft", shiftKey: true }));
       vi.advanceTimersByTime(SCREEN_ESCAPE_HOLD_EXIT_MS);
+      await Promise.resolve();
+    });
+    expect(api!.active).toBe(true);
+
+    // Holding unmodified Escape (including auto-repeats) for SCREEN_ESCAPE_HOLD_EXIT_MS exits fullscreen locally.
+    await act(async () => {
+      dom.document.dispatchEvent(makeEsc("keydown"));
+      vi.advanceTimersByTime(200);
+      dom.document.dispatchEvent(makeEsc("keydown", { repeat: true }));
+      vi.advanceTimersByTime(SCREEN_ESCAPE_HOLD_EXIT_MS - 200);
       await Promise.resolve();
       await Promise.resolve();
     });

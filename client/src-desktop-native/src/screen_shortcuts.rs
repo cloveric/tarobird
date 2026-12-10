@@ -224,9 +224,9 @@ pub enum FilterVerdict {
     Pass,
     /// Swallow the key so the OS does not handle it, and forward to the viewer.
     Swallow(CapturedKey),
-    /// Swallow the key silently (e.g. matching key-up of escape hatch / Win+L).
+    /// Swallow the key silently (e.g. matching key-up of escape hatch).
     SwallowQuiet,
-    /// Pass the event to the OS/browser, AND emit a notification event (e.g. macOS modifier up).
+    /// Pass the event to the OS/browser, AND emit a notification event (e.g. macOS modifier up or OS-reserved escape hatch).
     PassAndEmit(CapturedKey),
 }
 
@@ -243,13 +243,28 @@ pub struct WindowsShortcutFilter {
     lwin: bool,
     rwin: bool,
     swallowed: BTreeSet<&'static str>,
+    passed: BTreeSet<&'static str>,
     pressed: BTreeSet<&'static str>,
     swallowed_escape_hatch: bool,
-    win_locked: bool,
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 impl WindowsShortcutFilter {
+    fn reset(&mut self) {
+        self.lctrl = false;
+        self.rctrl = false;
+        self.lalt = false;
+        self.ralt = false;
+        self.lshift = false;
+        self.rshift = false;
+        self.lwin = false;
+        self.rwin = false;
+        self.swallowed.clear();
+        self.passed.clear();
+        self.pressed.clear();
+        self.swallowed_escape_hatch = false;
+    }
+
     fn update_modifier(&mut self, vk: u32, down: bool) {
         match vk {
             win_vk::LCONTROL => self.lctrl = down,
@@ -292,13 +307,11 @@ impl WindowsShortcutFilter {
                 self.update_modifier(input.vk, false);
                 if let Some(code) = code {
                     self.swallowed.remove(code);
+                    self.passed.remove(code);
                     self.pressed.remove(code);
                 }
                 if input.vk == win_vk::ESCAPE {
                     self.swallowed_escape_hatch = false;
-                }
-                if !self.lwin && !self.rwin {
-                    self.win_locked = false;
                 }
             }
             return FilterVerdict::Pass;
@@ -329,13 +342,35 @@ impl WindowsShortcutFilter {
             }
         }
 
-        // OS-reserved keys: never captured or forwarded.
+        // OS-reserved keys: never forwarded to the remote computer. Pass the key
+        // through to Windows and immediately trigger the local escape hatch so the
+        // hook unhooks and remote control releases cleanly (no stuck modifiers across
+        // Secure Desktop / lock switches).
         if input.vk == win_vk::DELETE && ctrl && alt {
+            if input.down {
+                let modifiers = self.modifier_bits(&input);
+                self.reset();
+                return FilterVerdict::PassAndEmit(CapturedKey {
+                    code: "Delete".into(),
+                    down: true,
+                    repeat: false,
+                    modifiers,
+                    escape_hatch: true,
+                });
+            }
             return FilterVerdict::Pass;
         }
         if input.vk == win_vk::KEY_L && win {
             if input.down {
-                self.win_locked = true;
+                let modifiers = self.modifier_bits(&input);
+                self.reset();
+                return FilterVerdict::PassAndEmit(CapturedKey {
+                    code: "KeyL".into(),
+                    down: true,
+                    repeat: false,
+                    modifiers,
+                    escape_hatch: true,
+                });
             }
             return FilterVerdict::Pass;
         }
@@ -345,13 +380,8 @@ impl WindowsShortcutFilter {
             let modifiers = self.modifier_bits(&input);
             if let Some(code) = code {
                 self.pressed.remove(code);
+                self.passed.remove(code);
                 if self.swallowed.remove(code) {
-                    if matches!(input.vk, win_vk::LWIN | win_vk::RWIN) && self.win_locked {
-                        if !self.lwin && !self.rwin {
-                            self.win_locked = false;
-                        }
-                        return FilterVerdict::SwallowQuiet;
-                    }
                     return FilterVerdict::Swallow(CapturedKey {
                         code: code.into(),
                         down: false,
@@ -375,7 +405,19 @@ impl WindowsShortcutFilter {
         self.update_modifier(input.vk, true);
         let modifiers = self.modifier_bits(&input);
 
+        // If this key's initial key-down was passed through to Windows (e.g. Shift
+        // or Ctrl pressed before Alt/Win), keep passing auto-repeats through so its
+        // key-up is never swallowed and local modifiers cannot stick.
+        if let Some(code) = code {
+            if self.passed.contains(code) {
+                return FilterVerdict::Pass;
+            }
+        }
+
         if !should_swallow {
+            if let Some(code) = code {
+                self.passed.insert(code);
+            }
             return FilterVerdict::Pass;
         }
 
@@ -587,7 +629,9 @@ pub struct CaptureSession {
     pub alive: AtomicBool,
     pub failed: AtomicBool,
     pub exited: AtomicBool,
-    /// Platform thread wakeup handle: thread_id on Windows, CFRunLoopRef on macOS.
+    /// Platform thread wakeup handle: thread_id on Windows. (macOS exits its
+    /// 50 ms `CFRunLoopRunInMode` slice directly without cross-thread `CFRunLoopStop`.)
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub wake_handle: AtomicUsize,
     sender: Mutex<Option<mpsc::Sender<CapturedKey>>>,
     receiver: tokio::sync::Mutex<mpsc::Receiver<CapturedKey>>,
@@ -768,9 +812,7 @@ pub fn start(window_handle: Option<&str>) -> Result<u32, String> {
 fn wake_session(session: &CaptureSession) {
     #[cfg(target_os = "windows")]
     os_windows::wake(session);
-    #[cfg(target_os = "macos")]
-    os_macos::wake(session);
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(not(target_os = "windows"))]
     let _ = session;
 }
 
@@ -859,11 +901,18 @@ mod os_windows {
                             if escape {
                                 ctx.session.cancelled.store(true, Ordering::Release);
                                 ctx.session.alive.store(false, Ordering::Release);
+                                wake(&ctx.session);
                             }
                             true
                         }
                         FilterVerdict::PassAndEmit(captured) => {
+                            let escape = captured.escape_hatch;
                             ctx.session.emit(captured);
+                            if escape {
+                                ctx.session.cancelled.store(true, Ordering::Release);
+                                ctx.session.alive.store(false, Ordering::Release);
+                                wake(&ctx.session);
+                            }
                             false
                         }
                     }
@@ -979,7 +1028,6 @@ mod os_macos {
             seconds: f64,
             return_after_source_handled: bool,
         ) -> i32;
-        fn CFRunLoopStop(run_loop: CFTypeRef);
         fn CFMachPortCreateRunLoopSource(
             alloc: CFTypeRef,
             port: CFMachPortRef,
@@ -1059,13 +1107,6 @@ mod os_macos {
         }
     }
 
-    pub fn wake(session: &CaptureSession) {
-        let rl = session.wake_handle.load(Ordering::Acquire);
-        if rl != 0 {
-            unsafe { CFRunLoopStop(rl as CFTypeRef) };
-        }
-    }
-
     pub fn tap_runner(session: Arc<CaptureSession>) {
         let ctx = TapContext {
             session: session.clone(),
@@ -1102,7 +1143,6 @@ mod os_macos {
                 return;
             }
             let run_loop = CFRunLoopGetCurrent();
-            session.wake_handle.store(run_loop as usize, Ordering::Release);
             ctx.tap.store(tap as usize, Ordering::Release);
             CFRunLoopAddSource(run_loop, source, kCFRunLoopCommonModes);
             CGEventTapEnable(tap, true);
@@ -1111,7 +1151,6 @@ mod os_macos {
                 CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
             }
             session.alive.store(false, Ordering::Release);
-            session.wake_handle.store(0, Ordering::Release);
             ctx.tap.store(0, Ordering::Release);
             CGEventTapEnable(tap, false);
             CFMachPortInvalidate(tap);
@@ -1296,21 +1335,91 @@ mod tests {
             f.process(win_input(win_vk::ESCAPE, 0x01, false, false)),
             FilterVerdict::SwallowQuiet
         );
-        // Ctrl+Alt+Del passes through untouched
-        assert_eq!(f.process(win_input(win_vk::DELETE, 0x53, true, true)), FilterVerdict::Pass);
-        // Release modifiers
-        let _ = f.process(win_input(win_vk::LMENU, 0x38, false, false));
-        let _ = f.process(win_input(win_vk::LSHIFT, 0x2a, false, false));
-        let _ = f.process(win_input(win_vk::LCONTROL, 0x1d, false, false));
+        // Ctrl+Alt+Del passes through to Windows and immediately triggers escape hatch + resets filter state.
+        assert_eq!(
+            f.process(win_input(win_vk::DELETE, 0x53, true, true)),
+            FilterVerdict::PassAndEmit(CapturedKey {
+                code: "Delete".into(),
+                down: true,
+                repeat: false,
+                modifiers: mod_flag::CTRL | mod_flag::ALT | mod_flag::SHIFT,
+                escape_hatch: true,
+            })
+        );
+        assert_eq!(f.process(win_input(win_vk::DELETE, 0x53, true, false)), FilterVerdict::Pass);
+        // Even if AltLeft key-up was lost on the Winlogon Secure Desktop, returning and typing passes through cleanly.
+        assert_eq!(f.process(win_input(win_vk::TAB, 0x0f, false, true)), FilterVerdict::Pass);
+        assert_eq!(f.process(win_input(win_vk::TAB, 0x0f, false, false)), FilterVerdict::Pass);
+        assert_eq!(f.process(win_input(win_vk::F4, 0x3e, false, true)), FilterVerdict::Pass);
+        assert_eq!(f.process(win_input(win_vk::F4, 0x3e, false, false)), FilterVerdict::Pass);
 
-        // Win+L passes L through and suppresses Win-up so Spotlight does not fire
+        // Win+L passes L through to Windows, triggers escape hatch, and resets filter state cleanly.
         assert!(matches!(
             f.process(win_input(win_vk::LWIN, 0x5b, true, true)),
             FilterVerdict::Swallow(CapturedKey { ref code, down: true, .. }) if code == "MetaLeft"
         ));
-        assert_eq!(f.process(win_input(win_vk::KEY_L, 0x26, false, true)), FilterVerdict::Pass);
+        assert_eq!(
+            f.process(win_input(win_vk::KEY_L, 0x26, false, true)),
+            FilterVerdict::PassAndEmit(CapturedKey {
+                code: "KeyL".into(),
+                down: true,
+                repeat: false,
+                modifiers: mod_flag::META,
+                escape_hatch: true,
+            })
+        );
         assert_eq!(f.process(win_input(win_vk::KEY_L, 0x26, false, false)), FilterVerdict::Pass);
-        assert_eq!(f.process(win_input(win_vk::LWIN, 0x5b, true, false)), FilterVerdict::SwallowQuiet);
+        assert_eq!(f.process(win_input(win_vk::LWIN, 0x5b, true, false)), FilterVerdict::Pass);
+        // Normal typing afterward is never stuck with Win held.
+        assert_eq!(f.process(win_input(0x41, 0x1e, false, true)), FilterVerdict::Pass);
+        assert_eq!(f.process(win_input(0x41, 0x1e, false, false)), FilterVerdict::Pass);
+    }
+
+    #[test]
+    fn windows_filter_never_swallows_keyup_of_passed_shift_or_ctrl_after_repeat_under_alt_or_win() {
+        let mut f = WindowsShortcutFilter::default();
+
+        // ShiftLeft held before AltLeft (e.g. Shift+Alt+Tab held >500ms causing ShiftLeft auto-repeat).
+        assert_eq!(f.process(win_input(win_vk::LSHIFT, 0x2a, false, true)), FilterVerdict::Pass);
+        assert!(matches!(
+            f.process(win_input(win_vk::LMENU, 0x38, false, true)),
+            FilterVerdict::Swallow(CapturedKey { ref code, down: true, .. }) if code == "AltLeft"
+        ));
+        // Auto-repeat key-downs for ShiftLeft while AltLeft is held MUST keep passing through.
+        assert_eq!(f.process(win_input(win_vk::LSHIFT, 0x2a, false, true)), FilterVerdict::Pass);
+        assert_eq!(f.process(win_input(win_vk::LSHIFT, 0x2a, false, true)), FilterVerdict::Pass);
+        // ShiftLeft key-up MUST pass through to Windows so Shift never sticks locally.
+        assert_eq!(f.process(win_input(win_vk::LSHIFT, 0x2a, false, false)), FilterVerdict::Pass);
+        assert!(matches!(
+            f.process(win_input(win_vk::LMENU, 0x38, false, false)),
+            FilterVerdict::Swallow(CapturedKey { ref code, down: false, .. }) if code == "AltLeft"
+        ));
+
+        // ControlLeft held before AltLeft -> ControlLeft auto-repeat -> key-up MUST pass through.
+        assert_eq!(f.process(win_input(win_vk::LCONTROL, 0x1d, false, true)), FilterVerdict::Pass);
+        assert!(matches!(
+            f.process(win_input(win_vk::LMENU, 0x38, false, true)),
+            FilterVerdict::Swallow(CapturedKey { ref code, down: true, .. }) if code == "AltLeft"
+        ));
+        assert_eq!(f.process(win_input(win_vk::LCONTROL, 0x1d, false, true)), FilterVerdict::Pass);
+        assert_eq!(f.process(win_input(win_vk::LCONTROL, 0x1d, false, false)), FilterVerdict::Pass);
+        assert!(matches!(
+            f.process(win_input(win_vk::LMENU, 0x38, false, false)),
+            FilterVerdict::Swallow(CapturedKey { ref code, down: false, .. }) if code == "AltLeft"
+        ));
+
+        // ControlLeft held before Win -> ControlLeft auto-repeat -> key-up MUST pass through.
+        assert_eq!(f.process(win_input(win_vk::LCONTROL, 0x1d, false, true)), FilterVerdict::Pass);
+        assert!(matches!(
+            f.process(win_input(win_vk::LWIN, 0x5b, true, true)),
+            FilterVerdict::Swallow(CapturedKey { ref code, down: true, .. }) if code == "MetaLeft"
+        ));
+        assert_eq!(f.process(win_input(win_vk::LCONTROL, 0x1d, false, true)), FilterVerdict::Pass);
+        assert_eq!(f.process(win_input(win_vk::LCONTROL, 0x1d, false, false)), FilterVerdict::Pass);
+        assert!(matches!(
+            f.process(win_input(win_vk::LWIN, 0x5b, true, false)),
+            FilterVerdict::Swallow(CapturedKey { ref code, down: false, .. }) if code == "MetaLeft"
+        ));
     }
 
     #[test]
@@ -1466,6 +1575,19 @@ mod tests {
             stop();
             // After stop, next_events immediately returns empty without blocking
             assert!(next_events(generation).await.is_empty());
+
+            // Worker exiting immediately (e.g. startup failure or race with stop())
+            // must leave status failed/inactive and cancel() must be completely safe.
+            for _ in 0..20 {
+                let gen_fail = start_with(None, |session| {
+                    session.failed.store(true, Ordering::Release);
+                })
+                .unwrap();
+                assert!(next_events(gen_fail).await.is_empty());
+                assert!(status().failed);
+                assert!(!status().active);
+                stop();
+            }
         });
     }
 }

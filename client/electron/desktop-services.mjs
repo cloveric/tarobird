@@ -233,7 +233,11 @@ export class DesktopServices {
   }
   #viewerShortcutStatus() {
     const supported = Boolean(this.addon?.screenShortcutCaptureStart && this.addon?.screenShortcutCaptureNext);
-    const active = Boolean(this.screenViewers?.shortcutActive);
+    let nativeStatus;
+    try { nativeStatus = this.addon?.screenShortcutCaptureStatus?.(); } catch {}
+    const active = typeof nativeStatus?.active === 'boolean'
+      ? nativeStatus.active
+      : Boolean(this.screenViewers?.shortcutActive);
     if (this.platform === 'win32') {
       return { supported, platform: 'win32', permission: supported ? 'not-required' : 'unsupported', accessibility: true, inputMonitoring: true, active };
     }

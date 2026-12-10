@@ -98,6 +98,7 @@ function isProtocolCode(code: string): boolean {
 type AltCode = "AltLeft" | "AltRight";
 type MetaCode = "MetaLeft" | "MetaRight";
 type CtrlCode = "ControlLeft" | "ControlRight";
+type InferredFamily = "meta" | "ctrl";
 
 function isAlt(code: string): code is AltCode {
   return code === "AltLeft" || code === "AltRight";
@@ -115,6 +116,8 @@ export class ScreenFullscreenShortcutMapper {
   private physicalDown = new Set<string>();
   /** Exact set of remote W3C codes currently pressed on the target. */
   private remoteHeld = new Set<string>();
+  /** Modifiers inferred from a native event's OS bitmask before DOM delivered the modifier keydown. */
+  private inferredMods = new Map<InferredFamily, { physicalCode: MetaCode | CtrlCode; remoteCode: string | null; reconciled: boolean }>();
   /** Active held app-switcher remap (`Alt+Tab` → `⌘Tab`, or `⌘Tab` → `Alt+Tab`). */
   private switcher: { physicalMod: AltCode | MetaCode; remoteMod: "MetaLeft" | "AltLeft" } | null = null;
   /** Pending Windows key on Win→Mac: waits to distinguish tap (`⌘Space`) from chord (`Win+*`). */
@@ -157,11 +160,56 @@ export class ScreenFullscreenShortcutMapper {
     }
     this.remoteHeld.clear();
     this.physicalDown.clear();
+    this.inferredMods.clear();
     this.switcher = null;
     this.winPending = null;
     this.ctrlPass = null;
     this.remappedKeys.clear();
     return events;
+  }
+
+  private inferModifier(
+    family: InferredFamily,
+    physicalCode: MetaCode | CtrlCode,
+    remoteCode: string | null,
+  ): void {
+    this.physicalDown.add(physicalCode);
+    this.inferredMods.set(family, { physicalCode, remoteCode, reconciled: false });
+  }
+
+  /** Reconciles a real DOM modifier key-down against a previously inferred native modifier of the same family. */
+  private reconcileInferredDown(family: InferredFamily, code: MetaCode | CtrlCode): boolean {
+    const inferred = this.inferredMods.get(family);
+    if (!inferred || inferred.reconciled) return false;
+    this.physicalDown.delete(inferred.physicalCode);
+    this.physicalDown.add(code);
+    if (family === "meta" && this.switcher && isMeta(this.switcher.physicalMod)) {
+      this.switcher.physicalMod = code as MetaCode;
+    }
+    if (family === "ctrl" && this.ctrlPass && isCtrl(this.ctrlPass.physicalMod)) {
+      this.ctrlPass.physicalMod = code as CtrlCode;
+    }
+    inferred.physicalCode = code;
+    inferred.reconciled = true;
+    return true;
+  }
+
+  /** Clears an inferred modifier on release of its reconciled key or when the OS bitmask clears that modifier family. */
+  private releaseInferredUp(
+    family: InferredFamily,
+    code: MetaCode | CtrlCode,
+    modifiers?: number,
+  ): { matched: boolean; remoteCode: string | null } {
+    const inferred = this.inferredMods.get(family);
+    if (!inferred) return { matched: false, remoteCode: null };
+    const familyFlag = family === "meta" ? SCREEN_SHORTCUT_MOD.meta : SCREEN_SHORTCUT_MOD.ctrl;
+    const familyReleased = modifiers === undefined || (modifiers & familyFlag) === 0;
+    if (inferred.physicalCode === code || (!inferred.reconciled && familyReleased)) {
+      this.physicalDown.delete(inferred.physicalCode);
+      this.inferredMods.delete(family);
+      return { matched: true, remoteCode: inferred.remoteCode };
+    }
+    return { matched: false, remoteCode: null };
   }
 
   private emitDown(out: ScreenKeyOutput[], code: string, allowRepeat = true): boolean {
@@ -243,14 +291,15 @@ export class ScreenFullscreenShortcutMapper {
       return { events: this.reset(), releaseControl: true };
     }
 
-    // OS-reserved keys on Windows never reach the controlled computer.
+    // OS-reserved keys on Windows never reach the controlled computer; immediately
+    // lift all held remote keys and release control so Secure Desktop / lock
+    // switches cannot leave modifiers stuck on either side.
     if (this.config.controller === "windows") {
       if (code === "Delete" && ctrl && alt) {
-        return { events: [], releaseControl: false };
+        return down ? { events: this.reset(), releaseControl: true } : { events: [], releaseControl: false };
       }
       if (code === "KeyL" && meta) {
-        if (down && this.winPending) this.winPending.consumed = true;
-        return { events: [], releaseControl: false };
+        return down ? { events: this.reset(), releaseControl: true } : { events: [], releaseControl: false };
       }
     }
 
@@ -274,7 +323,7 @@ export class ScreenFullscreenShortcutMapper {
       return { events: out, releaseControl: false };
     }
     if (this.config.controller === "windows" && this.config.target === "windows") {
-      this.handleWindowsToWindows(input, out);
+      this.handleWindowsToWindows(input, ctrl, alt, native, out);
       return { events: out, releaseControl: false };
     }
     if (this.config.controller === "mac" && this.config.target === "windows") {
@@ -474,19 +523,51 @@ export class ScreenFullscreenShortcutMapper {
     }
   }
 
-  private handleWindowsToWindows(input: ScreenShortcutKeyInput, out: ScreenKeyOutput[]): void {
+  private handleWindowsToWindows(
+    input: ScreenShortcutKeyInput,
+    ctrl: boolean,
+    alt: boolean,
+    native: boolean,
+    out: ScreenKeyOutput[],
+  ): void {
     const { code, down, repeat = false } = input;
     if (code === "PrintScreen") {
       if (down) {
         const already = this.physicalDown.has(code);
         this.physicalDown.add(code);
         if (repeat || already) return;
+        if (alt) {
+          this.emitUp(out, "AltLeft");
+          this.emitUp(out, "AltRight");
+        }
         // Wire-compatible Windows screenshot shortcut (Snipping Tool).
         this.emitTapChord(out, ["MetaLeft", "ShiftLeft"], "KeyS");
       } else {
         this.physicalDown.delete(code);
       }
       return;
+    }
+    if (isCtrl(code)) {
+      if (down) {
+        if (this.reconcileInferredDown("ctrl", code)) return;
+        if (this.physicalDown.has(code)) return;
+        this.physicalDown.add(code);
+        this.emitDown(out, this.defaultMap(code), false);
+        return;
+      }
+      this.physicalDown.delete(code);
+      const released = this.releaseInferredUp("ctrl", code, input.modifiers);
+      if (released.matched) {
+        if (released.remoteCode) this.emitUp(out, released.remoteCode);
+        return;
+      }
+      this.emitUp(out, this.defaultMap(code));
+      return;
+    }
+    // Native Ctrl+Esc can arrive before Chromium delivers DOM ControlLeft/ControlRight down.
+    if (native && down && ctrl && !this.physicalDown.has("ControlLeft") && !this.physicalDown.has("ControlRight")) {
+      this.inferModifier("ctrl", "ControlLeft", "ControlLeft");
+      this.emitDown(out, "ControlLeft", false);
     }
     if (down) {
       this.physicalDown.add(code);
@@ -521,16 +602,22 @@ export class ScreenFullscreenShortcutMapper {
     // 2. Meta (Cmd) lifecycle — handles Cmd+Tab -> Alt+Tab switcher release
     if (isMeta(code)) {
       if (down) {
+        if (this.reconcileInferredDown("meta", code)) return;
         if (this.physicalDown.has(code)) return;
         this.physicalDown.add(code);
         this.emitDown(out, this.defaultMap(code), false);
         return;
       }
       this.physicalDown.delete(code);
+      const released = this.releaseInferredUp("meta", code, input.modifiers);
       if (this.switcher && isMeta(this.switcher.physicalMod) && !this.physicalDown.has("MetaLeft") && !this.physicalDown.has("MetaRight")) {
         const remoteMod = this.switcher.remoteMod;
         this.switcher = null;
         this.emitUp(out, remoteMod);
+        return;
+      }
+      if (released.matched) {
+        if (released.remoteCode) this.emitUp(out, released.remoteCode);
         return;
       }
       this.emitUp(out, this.defaultMap(code));
@@ -540,16 +627,22 @@ export class ScreenFullscreenShortcutMapper {
     // 3. Control lifecycle — handles Ctrl+Left/Right passthrough override release
     if (isCtrl(code)) {
       if (down) {
+        if (this.reconcileInferredDown("ctrl", code)) return;
         if (this.physicalDown.has(code)) return;
         this.physicalDown.add(code);
         this.emitDown(out, this.defaultMap(code), false);
         return;
       }
       this.physicalDown.delete(code);
+      const released = this.releaseInferredUp("ctrl", code, input.modifiers);
       if (this.ctrlPass && isCtrl(this.ctrlPass.physicalMod) && !this.physicalDown.has("ControlLeft") && !this.physicalDown.has("ControlRight")) {
         const remoteMod = this.ctrlPass.remoteMod;
         this.ctrlPass = null;
         this.emitUp(out, remoteMod);
+        return;
+      }
+      if (released.matched) {
+        if (released.remoteCode) this.emitUp(out, released.remoteCode);
         return;
       }
       this.emitUp(out, this.defaultMap(code));
@@ -561,8 +654,14 @@ export class ScreenFullscreenShortcutMapper {
       if (down) {
         this.physicalDown.add(code);
         if (!this.switcher) {
+          const hasPhysicalMeta = this.physicalDown.has("MetaLeft") || this.physicalDown.has("MetaRight");
           const metaMod = this.activeMeta();
-          this.physicalDown.add(metaMod);
+          if (!hasPhysicalMeta) {
+            this.inferModifier("meta", metaMod, null);
+          } else {
+            const inferred = this.inferredMods.get("meta");
+            if (inferred) inferred.remoteCode = null;
+          }
           // Lift whatever Cmd was previously mapped to (ControlLeft in command mode, MetaLeft in physical mode)
           this.emitUp(out, this.defaultMap("MetaLeft"));
           this.emitUp(out, this.defaultMap("MetaRight"));
@@ -583,8 +682,14 @@ export class ScreenFullscreenShortcutMapper {
         const already = this.physicalDown.has(code);
         this.physicalDown.add(code);
         if (repeat || already) return;
+        const hasPhysicalMeta = this.physicalDown.has("MetaLeft") || this.physicalDown.has("MetaRight");
         const metaMod = this.activeMeta();
-        this.physicalDown.add(metaMod);
+        if (!hasPhysicalMeta) {
+          this.inferModifier("meta", metaMod, null);
+        } else {
+          const inferred = this.inferredMods.get("meta");
+          if (inferred) inferred.remoteCode = null;
+        }
         this.emitUp(out, this.defaultMap("MetaLeft"));
         this.emitUp(out, this.defaultMap("MetaRight"));
         this.emitTapChord(out, [], "MetaLeft");
@@ -598,8 +703,19 @@ export class ScreenFullscreenShortcutMapper {
       if (down) {
         this.physicalDown.add(code);
         if (!this.ctrlPass) {
+          const hasPhysicalCtrl = this.physicalDown.has("ControlLeft") || this.physicalDown.has("ControlRight");
           const ctrlMod = this.activeCtrl();
-          this.physicalDown.add(ctrlMod);
+          if (!hasPhysicalCtrl) {
+            this.inferModifier("ctrl", ctrlMod, null);
+          } else {
+            const inferred = this.inferredMods.get("ctrl");
+            if (inferred) {
+              if (inferred.remoteCode && inferred.remoteCode !== ctrlMod) {
+                this.emitUp(out, inferred.remoteCode);
+              }
+              inferred.remoteCode = null;
+            }
+          }
           const mapped = this.defaultMap(ctrlMod);
           if (mapped !== ctrlMod) {
             this.emitUp(out, this.defaultMap("ControlLeft"));
@@ -618,8 +734,9 @@ export class ScreenFullscreenShortcutMapper {
 
     // 7. Native Ctrl+Space (or Ctrl+Up/Down) when native beat DOM modifier event
     if (native && down && ctrl && !this.physicalDown.has("ControlLeft") && !this.physicalDown.has("ControlRight")) {
-      this.physicalDown.add("ControlLeft");
-      this.emitDown(out, this.defaultMap("ControlLeft"), false);
+      const remoteCode = this.defaultMap("ControlLeft");
+      this.inferModifier("ctrl", "ControlLeft", remoteCode);
+      this.emitDown(out, remoteCode, false);
     }
 
     if (down) {
@@ -643,13 +760,47 @@ export class ScreenFullscreenShortcutMapper {
     // press the modifier on target first so the target Mac receives the complete chord.
     if (native && down) {
       if (meta && !this.physicalDown.has("MetaLeft") && !this.physicalDown.has("MetaRight")) {
-        this.physicalDown.add("MetaLeft");
+        this.inferModifier("meta", "MetaLeft", "MetaLeft");
         this.emitDown(out, "MetaLeft", false);
       }
       if (ctrl && !this.physicalDown.has("ControlLeft") && !this.physicalDown.has("ControlRight")) {
-        this.physicalDown.add("ControlLeft");
+        this.inferModifier("ctrl", "ControlLeft", "ControlLeft");
         this.emitDown(out, "ControlLeft", false);
       }
+    }
+    if (isMeta(code)) {
+      if (down) {
+        if (this.reconcileInferredDown("meta", code)) return;
+        if (this.physicalDown.has(code)) return;
+        this.physicalDown.add(code);
+        this.emitDown(out, this.defaultMap(code), false);
+        return;
+      }
+      this.physicalDown.delete(code);
+      const released = this.releaseInferredUp("meta", code, input.modifiers);
+      if (released.matched) {
+        if (released.remoteCode) this.emitUp(out, released.remoteCode);
+        return;
+      }
+      this.emitUp(out, this.defaultMap(code));
+      return;
+    }
+    if (isCtrl(code)) {
+      if (down) {
+        if (this.reconcileInferredDown("ctrl", code)) return;
+        if (this.physicalDown.has(code)) return;
+        this.physicalDown.add(code);
+        this.emitDown(out, this.defaultMap(code), false);
+        return;
+      }
+      this.physicalDown.delete(code);
+      const released = this.releaseInferredUp("ctrl", code, input.modifiers);
+      if (released.matched) {
+        if (released.remoteCode) this.emitUp(out, released.remoteCode);
+        return;
+      }
+      this.emitUp(out, this.defaultMap(code));
+      return;
     }
     if (down) {
       if (screenIsModifier(code) && this.physicalDown.has(code)) return;

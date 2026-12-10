@@ -357,6 +357,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     try {
       const next = await invoke<ViewerShortcutStatus>("screen_viewer_shortcut_status");
       setShortcutStatus(next);
+      if (next.permission !== "missing") setShortcutPermissionError("");
     } catch {
       // Non-Electron or older bridge.
     }
@@ -394,7 +395,10 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     if (!state.controlling) shortcutMapper.current?.reset();
   }, [state.controlling]);
   const toggleFullscreenShortcuts = (next: boolean) => {
-    if (!next) flushMapper();
+    if (!next) {
+      flushMapper();
+      setShortcutPermissionError("");
+    }
     setFullscreenShortcuts(next);
     writeFullscreenShortcutsEnabled(next);
   };
@@ -402,6 +406,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     writeFullscreenShortcutsHintDismissed(true);
     setShortcutHintDismissed(true);
     setPermissionNoticeDismissed(true);
+    setShortcutPermissionError("");
     canvas.current?.focus({ preventScroll: true });
     syncCanvasFocus();
   };
@@ -420,8 +425,10 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     }
   };
   const macPermissionMissing = desktopMac && shortcutStatus?.permission === "missing";
-  const showShortcutHint = !mobile && fullscreen.active && state.controlling && fullscreenShortcuts
-    && (!shortcutHintDismissed || (macPermissionMissing && !permissionNoticeDismissed));
+  const showShortcutHint = !mobile && fullscreen.active && fullscreenShortcuts && (
+    (state.controlling && (!shortcutHintDismissed || (macPermissionMissing && !permissionNoticeDismissed)))
+    || (macPermissionMissing && (shortcutPermissionBusy || !!shortcutPermissionError))
+  );
   // Legacy and touch sessions retain the captured pointer. On a negotiated
   // desktop, a small local aim point distinguishes feedback from the remote
   // arrow when the capturer cannot separate it or the app uses a custom shape.
@@ -550,10 +557,10 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       {desktopMac&&fullscreenShortcuts&&macPermissionMissing&&<div className="screen-shortcut-permission">
         <p className="screen-touch-help">{t("macOS 需要「辅助功能」和「输入监控」权限，才能在全屏控制时转发 ⌘Tab、⌘空格和 ⌃←/→。")}</p>
         <div className="screen-shortcut-permission-actions">
-          {!shortcutStatus?.accessibility&&<button type="button" disabled={shortcutPermissionBusy} onClick={()=>void openShortcutPermission("accessibility")}>{t("打开辅助功能设置")}</button>}
-          {!shortcutStatus?.inputMonitoring&&<button type="button" disabled={shortcutPermissionBusy} onClick={()=>void openShortcutPermission("input-monitoring")}>{t("打开输入监控设置")}</button>}
+          {!shortcutStatus?.accessibility&&<button type="button" disabled={shortcutPermissionBusy} onMouseDown={e=>e.preventDefault()} onClick={()=>void openShortcutPermission("accessibility")}>{t("打开辅助功能设置")}</button>}
+          {!shortcutStatus?.inputMonitoring&&<button type="button" disabled={shortcutPermissionBusy} onMouseDown={e=>e.preventDefault()} onClick={()=>void openShortcutPermission("input-monitoring")}>{t("打开输入监控设置")}</button>}
         </div>
-        {shortcutPermissionError&&<p className="screen-touch-help">{shortcutPermissionError}</p>}
+        {shortcutPermissionError&&<p className="screen-touch-help" role="alert">{shortcutPermissionError}</p>}
       </div>}
     </div>}
     {state.state !== "closed" && !udpConnected && <button onMouseDown={e=>e.preventDefault()} onClick={()=>{viewer.current?.requestKeyframe();setTools(false);}}>{t("刷新画面")}</button>}
@@ -587,10 +594,10 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         {macPermissionMissing&&<div className="screen-shortcut-hint-permission">
           <p>{t("本机 macOS 尚未授予「辅助功能」或「输入监控」权限，⌘Tab、⌘空格和 ⌃←/→ 仍会留在本地。")}</p>
           <div className="screen-shortcut-permission-actions">
-            {!shortcutStatus?.accessibility&&<button type="button" disabled={shortcutPermissionBusy} onClick={()=>void openShortcutPermission("accessibility")}>{t("打开辅助功能设置")}</button>}
-            {!shortcutStatus?.inputMonitoring&&<button type="button" disabled={shortcutPermissionBusy} onClick={()=>void openShortcutPermission("input-monitoring")}>{t("打开输入监控设置")}</button>}
+            {!shortcutStatus?.accessibility&&<button type="button" disabled={shortcutPermissionBusy} onMouseDown={e=>e.preventDefault()} onClick={()=>void openShortcutPermission("accessibility")}>{t("打开辅助功能设置")}</button>}
+            {!shortcutStatus?.inputMonitoring&&<button type="button" disabled={shortcutPermissionBusy} onMouseDown={e=>e.preventDefault()} onClick={()=>void openShortcutPermission("input-monitoring")}>{t("打开输入监控设置")}</button>}
           </div>
-          {shortcutPermissionError&&<p>{shortcutPermissionError}</p>}
+          {shortcutPermissionError&&<p role="alert">{shortcutPermissionError}</p>}
         </div>}
       </div>
       <div className="screen-shortcut-hint-actions">

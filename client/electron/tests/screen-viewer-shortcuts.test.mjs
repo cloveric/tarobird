@@ -18,6 +18,7 @@ class Channel { constructor() { this.port1 = new Port(); this.port2 = new Port()
 function createFakeAddon({ startError } = {}) {
   let generation = 0;
   let running = false;
+  let failed = false;
   let pendingResolve = null;
   const starts = [];
   let stops = 0;
@@ -29,7 +30,11 @@ function createFakeAddon({ startError } = {}) {
       if (startError) throw new Error(startError);
       generation += 1;
       running = true;
+      failed = false;
       return generation;
+    },
+    screenShortcutCaptureStatus() {
+      return { supported: true, active: running, failed, accessibility: true, inputMonitoring: true };
     },
     screenShortcutCaptureNext(gen) {
       if (!running || gen !== generation) return Promise.resolve([]);
@@ -49,6 +54,11 @@ function createFakeAddon({ startError } = {}) {
     push(batch) {
       if (pendingResolve) pendingResolve(batch);
       else queue.push(...batch);
+    },
+    failAsync({ markFailed = true } = {}) {
+      running = false;
+      failed = markFailed;
+      if (pendingResolve) pendingResolve([]);
     },
     get starts() { return starts; },
     get stops() { return stops; },
@@ -211,6 +221,42 @@ test('missing macOS permission is reported cleanly to the renderer without closi
   }
 });
 
+test('unexpected native EOF clears shortcutActive, notifies renderer of failure, and allows retry', async () => {
+  const h = await viewerHarness({ platform: 'win32', fullscreen: true });
+  try {
+    await h.grantLease();
+    h.fromPage({ type: 'input-focus', enabled: true, sessionId: 'screen_shortcuts', generation: 'gen_1' });
+    h.fromPage({ type: 'fullscreen-shortcuts', enabled: true, sessionId: 'screen_shortcuts', generation: 'gen_1' });
+    assert.equal(h.viewers.shortcutActive, true);
+    assert.equal(h.addon.starts.length, 1);
+
+    // Worker thread fails asynchronously (e.g. SetWindowsHookExW returns NULL) and closes channel -> [].
+    h.addon.failAsync({ markFailed: true });
+    assert.equal(
+      await h.until(() => h.main.posted.some(m => m?.type === 'shortcut-capture-state' && m.active === false && m.reason === 'screen_shortcut_failed')),
+      true,
+    );
+    assert.equal(h.viewers.shortcutActive, false);
+    assert.equal(h.viewers.shortcutGeneration, 0);
+    assert.equal(h.viewers.shortcutViewerId, null);
+
+    // Subsequent syncShortcutCapture() MUST retry instead of short-circuiting.
+    h.viewers.syncShortcutCapture();
+    assert.equal(h.addon.starts.length, 2);
+    assert.equal(h.viewers.shortcutActive, true);
+
+    // Unexpected EOF without failed=true reports screen_shortcut_unavailable and still clears shortcutActive.
+    h.addon.failAsync({ markFailed: false });
+    assert.equal(
+      await h.until(() => h.main.posted.some(m => m?.type === 'shortcut-capture-state' && m.active === false && m.reason === 'screen_shortcut_unavailable')),
+      true,
+    );
+    assert.equal(h.viewers.shortcutActive, false);
+  } finally {
+    h.close();
+  }
+});
+
 test('DesktopServices shortcut status preflights without prompting and permission opens macOS System Settings panes', async () => {
   assert.doesNotThrow(() => validateViewRequest({ command: 'screen_viewer_shortcut_status', args: {} }, { controller: true }));
   assert.throws(() => validateViewRequest({ command: 'screen_viewer_shortcut_status', args: {} }), /native_controller_required/);
@@ -219,13 +265,14 @@ test('DesktopServices shortcut status preflights without prompting and permissio
   const window = new EventEmitter();
   Object.assign(window, { isDestroyed: () => false, isVisible: () => true, isMinimized: () => false, webContents: { send() {}, on() {}, removeListener() {} } });
   const prompts = [], opened = [];
-  let ax = false, listen = false;
+  let ax = false, listen = false, nativeActive = false;
   const addon = {
     initializeNotifications() {},
     notificationActivity: () => false,
     retireNotifications() {},
     screenShortcutCaptureStart() { return 1; },
     screenShortcutCaptureNext() { return Promise.resolve([]); },
+    screenShortcutCaptureStatus() { return { supported: true, active: nativeActive, failed: false, accessibility: ax, inputMonitoring: listen }; },
     screenMonitorAccess(request) { if (request) prompts.push('input-monitoring'); return listen; },
   };
   const electron = {
@@ -250,9 +297,15 @@ test('DesktopServices shortcut status preflights without prompting and permissio
     assert.deepEqual(prompts, ['accessibility', 'input-monitoring']);
     assert.equal(opened[1], 'x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent');
 
-    ax = true; listen = true;
+    ax = true; listen = true; nativeActive = true;
     const granted = await service.request('screen_viewer_shortcut_status', {}, () => true);
     assert.equal(granted.permission, 'granted');
+    assert.equal(granted.active, true);
+
+    // Native status active=false overrides stale viewer flag.
+    nativeActive = false;
+    const failedStatus = await service.request('screen_viewer_shortcut_status', {}, () => true);
+    assert.equal(failedStatus.active, false);
 
     // Non-macOS rejects shortcut permission requests and reports not-required on Windows.
     service.platform = 'win32';
