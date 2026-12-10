@@ -1,7 +1,7 @@
 import { screenControllerCode, screenModifierModeApplies, screenShortcuts, type ScreenModifierMode } from "../../src/client-protocol/screen-keys.js";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Capacitor } from "@capacitor/core";
-import { Activity, Maximize, Maximize2, Minimize, Minimize2, X, Monitor, MoreHorizontal, ChevronDown, Unplug, Keyboard, Plug, MousePointer2, CornerDownLeft } from "lucide-react";
+import { Activity, Hand, Maximize, Maximize2, Minimize, Minimize2, X, Monitor, MoreHorizontal, ChevronDown, Unplug, Keyboard, Plug, MousePointer2, CornerDownLeft } from "lucide-react";
 import type { HubConnection } from "./connection.js";
 import type { ScreenStatus } from "../../src/client-protocol/remote-screen.js";
 import { estimateServerTimeOffset, tcpRouteFromConnectionRoute, type ScreenPerformanceSnapshot, type ScreenRouteKind } from "../../src/client-protocol/screen-metrics.js";
@@ -183,6 +183,9 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const viewport=useRef<HTMLDivElement>(null),touch=useRef<ScreenTouch>(undefined),touchFrame=useRef(0),holdTimer=useRef<ReturnType<typeof setTimeout>>(undefined),composing=useRef(false);
   const [imeComposing,setImeComposing]=useState(false);
   const [transform,setTransform]=useState<ScreenTransform>({zoom:1,x:0,y:0}),[fitSize,setFitSize]=useState({width:640,height:360});
+  const [dragMode,setDragMode]=useState(false);
+  const dragModeNow=useRef(false);dragModeNow.current=dragMode;
+  const applyDragMode=(next:boolean)=>{dragModeNow.current=next;setDragMode(next);touch.current?.setDragMode(next);};
   const clearTouch=()=>{clearTimeout(holdTimer.current);cancelAnimationFrame(touchFrame.current);touchFrame.current=0;touch.current?.cancel();};
   // Closing the tray removes its text field. If that field held focus (the
   // toggle never takes focus from it), focus would fall to <body> and the
@@ -213,7 +216,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const reveal=()=>{clearTimeout(hideTimer.current);setChromeVisible(true);};
   const hideLater=()=>{clearTimeout(hideTimer.current);if(fullscreen.active&&state.fresh&&!tools&&!chrome.current?.contains(document.activeElement))hideTimer.current=setTimeout(()=>setChromeVisible(false),2400);};
   useEffect(()=>{reveal();hideLater();return()=>clearTimeout(hideTimer.current);},[fullscreen.active,state.fresh,tools]);
-  useEffect(()=>{if(mobile)clearPicture();setStatus(undefined);setDisplay("");setError("");setStatusError("");setNotice("");setQuality(mobile?"smooth":SCREEN_DEFAULT_QUALITY);setLegacyQuality(false);setText("");setShowText(false);setTools(false);lastClick.current=undefined;setState({state:"closed",controlling:false,pending:false,fresh:false});return()=>{++attempt.current;clearTouch();viewer.current?.dispose();viewer.current=undefined;void retire().catch(()=>undefined);};},[connection]);
+  useEffect(()=>{if(mobile)clearPicture();applyDragMode(false);setStatus(undefined);setDisplay("");setError("");setStatusError("");setNotice("");setQuality(mobile?"smooth":SCREEN_DEFAULT_QUALITY);setLegacyQuality(false);setText("");setShowText(false);setTools(false);lastClick.current=undefined;setState({state:"closed",controlling:false,pending:false,fresh:false});return()=>{++attempt.current;clearTouch();viewer.current?.dispose();viewer.current=undefined;void retire().catch(()=>undefined);};},[connection]);
   // While disconnected, refresh permissions and displays after the target
   // recovers or the user returns from Settings. Never reuse another Host's data.
   useEffect(()=>{
@@ -229,7 +232,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   useEffect(()=>{const update=()=>viewer.current?.visibility(visible&&document.visibilityState==="visible");update();document.addEventListener("visibilitychange",update);window.addEventListener("focus",update);const blur=()=>viewer.current?.release();window.addEventListener("blur",blur);return()=>{document.removeEventListener("visibilitychange",update);window.removeEventListener("focus",update);window.removeEventListener("blur",blur);};},[visible]);
   useLayoutEffect(()=>{
     const element=viewport.current;if(!mobile||!element)return;
-    const next=new ScreenTouch({width:1,height:1,imageWidth:state.width??640,imageHeight:state.height??360},event=>{if(event.kind==="wheel")viewer.current?.wheel(event);else viewer.current?.input(event);},setTransform);touch.current=next;next.setControl(state.controlling&&state.fresh);
+    const next=new ScreenTouch({width:1,height:1,imageWidth:state.width??640,imageHeight:state.height??360},event=>{if(event.kind==="wheel")viewer.current?.wheel(event);else viewer.current?.input(event);},setTransform);touch.current=next;next.setControl(state.controlling&&state.fresh);next.setDragMode(dragModeNow.current);
     // Rotation and new streams refit. On a landscape phone the system keyboard
     // only shortens the picture area: keep the picture's scale and place.
     let keyboardBefore=false;
@@ -237,7 +240,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       if(landscapeNow.current&&(keyboard||keyboardBefore))next.reframe(size);else next.resize(size);keyboardBefore=keyboard;setFitSize(next.dimensions);};
     const observer=new ResizeObserver(measure);observer.observe(element);measure();return()=>{observer.disconnect();clearTouch();if(touch.current===next)touch.current=undefined;};
   },[mobile,state.width,state.height]);
-  useEffect(()=>{clearTouch();touch.current?.setControl(state.controlling&&state.fresh);},[state.controlling,state.fresh]);
+  useEffect(()=>{clearTouch();const active=state.controlling&&state.fresh;touch.current?.setControl(active);if(!active)applyDragMode(false);},[state.controlling,state.fresh]);
   useEffect(()=>{const target=canvas.current;if(!target)return;const wheel=(e:WheelEvent)=>{const current=viewer.current;if(!current?.state.controlling)return;e.preventDefault();const factor=e.deltaMode===1?16:e.deltaMode===2?target.clientHeight:1;current.wheel({kind:"wheel",...point(e),dx:Math.max(-2000,Math.min(2000,e.deltaX*factor)),dy:Math.max(-2000,Math.min(2000,e.deltaY*factor))});};target.addEventListener("wheel",wheel,{passive:false});return()=>target.removeEventListener("wheel",wheel);},[]);
   useLayoutEffect(()=>{if(!wide||!visible){setBounds(undefined);return;}const shell=panel.current?.parentElement,main=shell?.querySelector<HTMLElement>(":scope > .conversation-main");if(!shell||!main)return;const measure=()=>{const a=shell.getBoundingClientRect(),b=main.getBoundingClientRect();setBounds({left:b.left-a.left,top:b.top-a.top,width:a.right-b.left,height:b.height});};const ro=new ResizeObserver(measure);ro.observe(shell);ro.observe(main);measure();return()=>ro.disconnect();},[wide,visible]);
   const connect=(requested:ScreenQuality=quality,legacy=legacyQuality)=>{
@@ -278,7 +281,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     }catch(e){if(n===attempt.current){viewer.current?.dispose();viewer.current=undefined;setError(mobile&&e instanceof Error&&e.message==="screen_decoder_unavailable"?"screen_mobile_decoder_unavailable":e instanceof Error?e.message:String(e));setState({state:"closed",controlling:false,pending:false,fresh:false});}if(cleanupOnError)await retire().catch(()=>undefined);}};
     lifecycle.opening=run();return lifecycle.opening;
   };
-  const disconnect=()=>{setLegacyQuality(false);const n=++attempt.current;clearTouch();viewer.current?.dispose();viewer.current=undefined;if(mobile)clearPicture();setState({state:"closed",controlling:false,pending:false,fresh:false});void retire().catch(e=>{if(n===attempt.current)setError(e instanceof Error?e.message:String(e));});};
+  const disconnect=()=>{setLegacyQuality(false);applyDragMode(false);const n=++attempt.current;clearTouch();viewer.current?.dispose();viewer.current=undefined;if(mobile)clearPicture();setState({state:"closed",controlling:false,pending:false,fresh:false});void retire().catch(e=>{if(n===attempt.current)setError(e instanceof Error?e.message:String(e));});};
   const closeViewer=async()=>{
     if(closing.current)return;
     const token={};closing.current=token;setClosing(true);disconnect();
@@ -316,7 +319,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         ? t("画面曾短暂中断，控制已暂停。新画面已恢复，点击开始控制即可继续。")
         : ""
     : "";
-  const stateText=error?screenError(error,errorTarget):statusShown?screenError(statusError,errorTarget):recoveredPauseText?recoveredPauseText:state.reason?screenError(state.reason,errorTarget):state.controlling?mobile?t("正在控制 · 可随时停止控制"):t("正在控制 · Ctrl+Alt+Shift+Esc 退出控制"):state.state==="connecting"?t("正在连接屏幕…"):state.state==="closed"?(blocked?screenError(blocked,errorTarget):notice?screenError(notice,errorTarget):t("尚未连接")):!state.fresh?t("画面暂未更新，控制已停止，请等待新画面。"):state.controlAllowed?t("查看中 · 点击开始控制后操作"):t("查看中 · 仅查看");
+  const stateText=error?screenError(error,errorTarget):statusShown?screenError(statusError,errorTarget):recoveredPauseText?recoveredPauseText:state.reason?screenError(state.reason,errorTarget):state.controlling?mobile?(dragMode?t("正在控制 · 拖拽模式（单指按住左键）"):t("正在控制 · 可随时停止控制")):t("正在控制 · Ctrl+Alt+Shift+Esc 退出控制"):state.state==="connecting"?t("正在连接屏幕…"):state.state==="closed"?(blocked?screenError(blocked,errorTarget):notice?screenError(notice,errorTarget):t("尚未连接")):!state.fresh?t("画面暂未更新，控制已停止，请等待新画面。"):state.controlAllowed?t("查看中 · 点击开始控制后操作"):t("查看中 · 仅查看");
   const actualResolution=!error&&!statusError&&state.state!=="closed"&&state.fresh&&state.width&&state.height?`${state.width}×${state.height}`:"";
   const qualityHint=sharpSupported?t("720p 节省带宽，最高 3K 保留更多文字细节"):t("此设备不支持最高 3K 解码，请选择较低的可用清晰度。");
   const qualityTitle=!connection.state.screenQualityAvailable?t("更新主机后可选择清晰度"):legacyQuality?t("目标电脑的 App 暂不支持画质选择，请更新后重试，或以默认画质连接。"):actualResolution?t("当前 {0} · {1}",actualResolution,qualityHint):qualityHint;
@@ -365,8 +368,9 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         {(state.state==="closed"?status?.permission==="control":state.controlAllowed)&&(state.pending
           ?<button key="control-pending" disabled onMouseDown={e=>e.preventDefault()}>{t("等待新画面…")}</button>
           :state.controlling
-            ?<button key="control-stop" onMouseDown={e=>e.preventDefault()} onClick={()=>{if(viewer.current?.state.controlling)viewer.current.release();hideLater();}}>{t("停止控制")}</button>
+            ?<button key="control-stop" onMouseDown={e=>e.preventDefault()} onClick={()=>{clearTouch();if(viewer.current?.state.controlling)viewer.current.release();hideLater();}}>{t("停止控制")}</button>
             :<button key="control-start" data-screen-control="start" disabled={!state.fresh} onMouseDown={onControlStartMouseDown} onKeyDown={()=>{syntheticStartMouseDown.current=false;}} onClick={e=>activateControlStart(e,hideLater)}>{t("开始控制")}</button>)}
+        {mobile&&state.controlling&&<button key="drag-toggle" className="screen-drag-toggle" aria-label={t("拖拽模式")} aria-pressed={dragMode} data-active={dragMode?"":undefined} title={dragMode?t("关闭拖拽模式"):t("开启拖拽模式")} onMouseDown={e=>e.preventDefault()} onClick={()=>applyDragMode(!dragMode)}><Hand size={15} aria-hidden="true"/><span>{t("拖拽")}</span></button>}
       </div>
       <div className="screen-window-actions">
         {mobile&&<button ref={keyboardButton} className="icon-button" aria-label={t("键盘与快捷键")} aria-expanded={showText} onMouseDown={e=>e.preventDefault()} onClick={toggleKeyboard}><Keyboard size={19}/></button>}
@@ -382,6 +386,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         <button className="icon-button screen-rail-close" aria-label={t("断开并关闭屏幕")} title={t("断开并关闭屏幕")} disabled={isClosing} onClick={()=>void closeViewer()}><X size={20}/></button>
         <button className="icon-button screen-rail-more" aria-label={t("屏幕更多操作")} title={t("屏幕更多操作")} aria-expanded={tools} onMouseDown={e=>e.preventDefault()} onClick={()=>{wakeLabel();setTools(v=>!v);}}><MoreHorizontal size={20}/></button>
         <button ref={keyboardButton} className="icon-button" aria-label={t("键盘与快捷键")} aria-expanded={showText} onMouseDown={e=>e.preventDefault()} onClick={()=>{wakeLabel();toggleKeyboard();}}><Keyboard size={20}/></button>
+        {state.controlling&&<button key="drag-toggle" className="icon-button screen-rail-drag" aria-label={t("拖拽模式")} aria-pressed={dragMode} data-active={dragMode?"":undefined} title={dragMode?t("关闭拖拽模式"):t("开启拖拽模式")} onMouseDown={e=>e.preventDefault()} onClick={()=>{wakeLabel();applyDragMode(!dragMode);}}><Hand size={20}/></button>}
       </div>
       <div className="screen-rail-group screen-rail-session">
         {state.state==="closed"
@@ -390,7 +395,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         {(state.state==="closed"?status?.permission==="control":state.controlAllowed)&&(state.pending
           ?<button key="control-pending" className="screen-rail-labeled screen-rail-control" aria-label={t("等待新画面…")} disabled onMouseDown={e=>e.preventDefault()}><span className="screen-rail-icon"><MousePointer2 size={19}/></span><span className="screen-rail-label" aria-hidden="true">{rail.wait}</span></button>
           :state.controlling
-            ?<button key="control-stop" className="screen-rail-labeled screen-rail-control" data-active="" aria-label={t("停止控制")} onMouseDown={e=>e.preventDefault()} onClick={()=>{wakeLabel();if(viewer.current?.state.controlling)viewer.current.release();}}><span className="screen-rail-icon"><MousePointer2 size={19}/></span><span className="screen-rail-label" aria-hidden="true">{rail.stop}</span></button>
+            ?<button key="control-stop" className="screen-rail-labeled screen-rail-control" data-active="" aria-label={t("停止控制")} onMouseDown={e=>e.preventDefault()} onClick={()=>{wakeLabel();clearTouch();if(viewer.current?.state.controlling)viewer.current.release();}}><span className="screen-rail-icon"><MousePointer2 size={19}/></span><span className="screen-rail-label" aria-hidden="true">{rail.stop}</span></button>
             :<button key="control-start" data-screen-control="start" className="screen-rail-labeled screen-rail-control" aria-label={t("开始控制")} disabled={!state.fresh} onMouseDown={onControlStartMouseDown} onKeyDown={()=>{syntheticStartMouseDown.current=false;}} onClick={e=>activateControlStart(e,wakeLabel)}><span className="screen-rail-icon"><MousePointer2 size={19}/></span><span className="screen-rail-label" aria-hidden="true">{rail.control}</span></button>)}
       </div>
     </div>}
@@ -398,7 +403,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     {!landscape&&settingsShown&&<p className="screen-state"><button onClick={openSettings}>{t("屏幕控制设置")}</button></p>}
     {landscape&&(error==="screen_quality_unsupported"||settingsShown)&&<div className="screen-status-actions">{error==="screen_quality_unsupported"&&<button onClick={legacyConnect}>{t("以默认画质连接")}</button>}{settingsShown&&<button onClick={openSettings}>{t("屏幕控制设置")}</button>}</div>}
     {tools&&<div className="screen-tools-popover" role="region" aria-label={t("屏幕更多操作")}>
-    {mobile&&<><label className="screen-display"><span>{t("画面清晰度")}{actualResolution&&<small className="screen-quality-actual">{t("当前 {0}",actualResolution)}</small>}</span>{qualitySelect}</label><button onMouseDown={e=>e.preventDefault()} onClick={()=>{touch.current?.fit();setTools(false);}}>{t("适应窗口")}</button><p className="screen-touch-help">{t("查看时拖动画面、双指缩放。控制时点按左键、长按右键、单指拖动、双指滚动；捏合只缩放画面。")}</p></>}
+    {mobile&&<><label className="screen-display"><span>{t("画面清晰度")}{actualResolution&&<small className="screen-quality-actual">{t("当前 {0}",actualResolution)}</small>}</span>{qualitySelect}</label><button onMouseDown={e=>e.preventDefault()} onClick={()=>{touch.current?.fit();setTools(false);}}>{t("适应窗口")}</button><p className="screen-touch-help">{t("查看时拖动画面、双指缩放。控制时单指移动指针、点按左键、长按右键，双击按住拖动或开启「拖拽」按住左键拖动，双指滚动；捏合只缩放画面。")}</p></>}
     {landscape&&<p className="screen-touch-help">{t("仅在开始控制后，点击发送才会提交文本。")}</p>}
     {status && <div>
       <div className="screen-display"><strong>{t("UDP 加速（实验性）")}</strong>
@@ -418,7 +423,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     </div>
     {mobile&&showText&&<div ref={tray} className="screen-mobile-keyboard"><div className="screen-mobile-keys" aria-label={t("快捷键")}>{["Escape","Tab","Enter","Backspace","ArrowLeft","ArrowUp","ArrowDown","ArrowRight"].map(code=><button key={code} disabled={!state.controlling} onMouseDown={e=>e.preventDefault()} onClick={()=>shortcut([code])} aria-label={landscape&&code==="Enter"?"Enter":undefined}>{landscape&&code==="Enter"?<CornerDownLeft size={16} aria-hidden="true"/>:({Escape:"Esc",Backspace:"⌫",ArrowLeft:"←",ArrowUp:"↑",ArrowDown:"↓",ArrowRight:"→"} as Record<string,string>)[code]??code}</button>)}{screenShortcuts(target).map(item=><button key={item.id} disabled={!state.controlling} onMouseDown={e=>e.preventDefault()} onClick={()=>shortcut(item.codes)}>{item.label[locale] ?? item.label.en}</button>)}</div><div className="screen-text" onPointerDownCapture={e=>{if(e.target instanceof HTMLButtonElement&&e.target.disabled)e.preventDefault();}}><textarea aria-label={t("发送到远端的文本")} maxLength={2048} value={text} onCompositionStart={()=>{composing.current=true;setImeComposing(true);}} onCompositionEnd={()=>{composing.current=false;setImeComposing(false);}} onChange={e=>setText(e.target.value)} placeholder={t("在这里输入或粘贴中文文本，不会同步剪贴板。")}/><button disabled={imeComposing||!state.controlling||!screenInputEventSchema.safeParse({kind:"text",text}).success} onMouseDown={e=>e.preventDefault()} onClick={()=>{if(composing.current)return;if(viewer.current?.input({kind:"text",text}))setText("");}} aria-label={landscape?t("发送到远端"):undefined}>{landscape?rail.send:t("发送到远端")}</button><small>{imeComposing?t("请先在键盘上确认候选词，再发送。"):t("仅在开始控制后，点击发送才会提交文本。")}</small></div></div>}
     <div className="screen-stage">
-    <div ref={viewport} className={`screen-viewport${!mobile&&scale==="fit"?" screen-fit":""}`} onPointerDown={e=>{if(!mobile||e.pointerType==="mouse")return;e.preventDefault();canvas.current?.focus({preventScroll:true});e.currentTarget.setPointerCapture(e.pointerId);touch.current?.down(e.pointerId,touchPoint(e),performance.now());clearTimeout(holdTimer.current);holdTimer.current=setTimeout(()=>touch.current?.hold(performance.now()),SCREEN_TOUCH_HOLD_MS);}} onPointerMove={e=>{if(!mobile||e.pointerType==="mouse")return;e.preventDefault();touch.current?.move(e.pointerId,touchPoint(e));if(!touchFrame.current)touchFrame.current=requestAnimationFrame(()=>{touchFrame.current=0;touch.current?.flush();});}} onPointerUp={e=>{if(!mobile||e.pointerType==="mouse")return;e.preventDefault();clearTimeout(holdTimer.current);touch.current?.up(e.pointerId);if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);}} onPointerCancel={()=>{if(mobile)clearTouch();}} onLostPointerCapture={e=>{if(mobile&&touch.current?.hasPointer(e.pointerId))clearTouch();}}>
+    <div ref={viewport} className={`screen-viewport${!mobile&&scale==="fit"?" screen-fit":""}`} onPointerDown={e=>{if(!mobile||e.pointerType==="mouse")return;e.preventDefault();canvas.current?.focus({preventScroll:true});e.currentTarget.setPointerCapture(e.pointerId);touch.current?.down(e.pointerId,touchPoint(e),performance.now());clearTimeout(holdTimer.current);holdTimer.current=setTimeout(()=>touch.current?.hold(performance.now()),SCREEN_TOUCH_HOLD_MS);}} onPointerMove={e=>{if(!mobile||e.pointerType==="mouse")return;e.preventDefault();touch.current?.move(e.pointerId,touchPoint(e));if(!touchFrame.current)touchFrame.current=requestAnimationFrame(()=>{touchFrame.current=0;touch.current?.flush();});}} onPointerUp={e=>{if(!mobile||e.pointerType==="mouse")return;e.preventDefault();clearTimeout(holdTimer.current);touch.current?.up(e.pointerId,performance.now());if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);}} onPointerCancel={()=>{if(mobile)clearTouch();}} onLostPointerCapture={e=>{if(mobile&&touch.current?.hasPointer(e.pointerId))clearTouch();}}>
       <div className="screen-surface" style={mobile?{width:fitSize.width,height:fitSize.height,transform:`translate(-50%,-50%) translate(${transform.x}px,${transform.y}px) scale(${transform.zoom})`}:scale==="fit"?(state.width&&state.height?{aspectRatio:`${state.width}/${state.height}`,width:`min(100cqw, calc(100cqh * ${state.width/state.height}))`}:undefined):{width:(state.width??640)*Number(scale),height:(state.height??360)*Number(scale)}}>
       <canvas ref={canvas} tabIndex={0} style={{cursor:pointer==="embedded"?undefined:pointer}} aria-label={t("{0}的远程屏幕",hostName)} className={[state.fresh?"":"screen-stale",pointer==="embedded"?"screen-pointer-aim":""].filter(Boolean).join(" ")}
         onBlur={e=>{if(!mobile||!panel.current?.contains(e.relatedTarget as Node|null))viewer.current?.release();}} onContextMenu={e=>{if(state.controlling||mobile)e.preventDefault();}}

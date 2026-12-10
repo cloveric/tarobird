@@ -43,15 +43,30 @@ test("mobile touches arbitrate tap, long press, drag, scroll and pinch without m
   await page.getByRole("button",{name:"开始控制",exact:true}).click();await expect(page.getByRole("button",{name:"停止控制",exact:true})).toBeVisible();await page.touchscreen.tap(x,y);
   await expect.poll(async()=> (await log(page)).commands.filter((v:any)=>v.type==="input"&&v.event.kind==="button").map((v:any)=>[v.event.button,v.event.down])).toEqual([[0,true],[0,false]]);
   const cdp=await context.newCDPSession(page);const touch=(type:string,points:{x:number;y:number;id:number}[])=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:points});
-  await touch("touchStart",[{x,y,id:1}]);await page.waitForTimeout(600);await touch("touchEnd",[]);
+  await touch("touchStart",[{x:x+40,y,id:1}]);await page.waitForTimeout(600);await touch("touchEnd",[]);
   await expect.poll(async()=> (await log(page)).commands.filter((v:any)=>v.type==="input"&&v.event.kind==="button").slice(-2).map((v:any)=>[v.event.button,v.event.down])).toEqual([[2,true],[2,false]]);
+  // Default one-finger slide moves the pointer without holding left button.
+  await touch("touchStart",[{x,y,id:1}]);await touch("touchMove",[{x:x+30,y:y+20,id:1}]);await touch("touchEnd",[]);
+  await expect.poll(async()=> (await log(page)).commands.filter((v:any)=>v.type==="input"&&v.event.kind==="move").length).toBeGreaterThan(0);
+  expect((await log(page)).commands.filter((v:any)=>v.type==="input"&&v.event.kind==="button")).toHaveLength(4);
+  // Double-tap-and-hold then move presses left button and releases on lift.
+  await touch("touchStart",[{x,y,id:1}]);await touch("touchEnd",[]);
+  await touch("touchStart",[{x,y,id:1}]);await touch("touchMove",[{x:x+30,y:y+20,id:1}]);await touch("touchEnd",[]);
+  await expect.poll(async()=> (await log(page)).commands.filter((v:any)=>v.type==="input"&&v.event.kind==="button").slice(-4).map((v:any)=>[v.event.button,v.event.down])).toEqual([[0,true],[0,false],[0,true],[0,false]]);
+  // Toolbar drag-mode toggle enables explicit left-button dragging and highlights while active.
+  const dragToggle=page.getByRole("button",{name:"拖拽模式",exact:true});
+  await expect(dragToggle).toHaveAttribute("aria-pressed","false");
+  await dragToggle.tap();
+  await expect(dragToggle).toHaveAttribute("aria-pressed","true");
   await touch("touchStart",[{x,y,id:1}]);await touch("touchMove",[{x:x+30,y:y+20,id:1}]);await touch("touchEnd",[]);
   await expect.poll(async()=> (await log(page)).commands.filter((v:any)=>v.type==="input"&&v.event.kind==="button").slice(-2).map((v:any)=>[v.event.button,v.event.down])).toEqual([[0,true],[0,false]]);
+  await dragToggle.tap();
+  await expect(dragToggle).toHaveAttribute("aria-pressed","false");
   await touch("touchStart",[{x:x-50,y,id:1},{x:x+50,y,id:2}]);await touch("touchMove",[{x:x-50,y:y+30,id:1},{x:x+50,y:y+30,id:2}]);await page.waitForTimeout(40);await touch("touchEnd",[]);
   await expect.poll(async()=> (await log(page)).commands.filter((v:any)=>v.type==="input"&&v.event.kind==="wheel").length).toBeGreaterThan(0);
   await touch("touchStart",[{x:x-50,y,id:1},{x:x+50,y,id:2}]);await touch("touchMove",[{x:x-70,y,id:1},{x:x+70,y,id:2}]);await page.waitForTimeout(40);await touch("touchEnd",[]);
   expect(await canvas.evaluate(node=>getComputedStyle(node).transform)).not.toContain("matrix(1,");
-  expect((await log(page)).commands.filter((v:any)=>v.type==="input"&&v.event.kind==="button")).toHaveLength(6);
+  expect((await log(page)).commands.filter((v:any)=>v.type==="input"&&v.event.kind==="button")).toHaveLength(10);
   await cdp.detach();
 });
 
@@ -148,6 +163,7 @@ test("unexpected touch capture loss cancels its owned drag and resets the click 
   await page.getByRole("button",{name:"开始控制",exact:true}).tap();await expect(page.getByRole("button",{name:"停止控制",exact:true})).toBeVisible();
   const viewport=page.locator(".screen-viewport"),bounds=await page.locator("canvas").boundingBox();const x=bounds!.x+bounds!.width/2,y=bounds!.y+bounds!.height/2;
   await page.touchscreen.tap(x,y);
+  await page.getByRole("button",{name:"拖拽模式",exact:true}).tap();
   await viewport.evaluate(node=>{node.addEventListener("gotpointercapture",event=>{(window as any).screenCapturedPointer=(event as PointerEvent).pointerId;},{once:true});});
   const cdp=await context.newCDPSession(page);
   try {
