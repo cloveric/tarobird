@@ -11,6 +11,7 @@ export const DESKTOP_EVENT = 'tarobot:desktop-event:v1';
 export const DESKTOP_EVENTS = Object.freeze(['focus', 'window-state', 'deep-link', 'native-state', 'tarocub-notification-action', 'github-update-progress', 'workbench-browser']);
 export const DESKTOP_COMMANDS = Object.freeze([
   'screen_service_status', 'screen_service_retry', 'screen_service_permission', 'screen_service_stop', 'screen_viewer_open', 'screen_viewer_close', 'screen_viewer_visibility',
+  'screen_viewer_shortcut_status', 'screen_viewer_shortcut_permission',
   'github_update_info', 'github_update_login_start', 'github_update_login_poll', 'github_update_login_cancel',
   'github_update_logout', 'github_update_check', 'github_update_download', 'github_update_install', 'github_update_close', 'restart_client',
   'desktop_migration_inspect', 'desktop_migration_prepare', 'desktop_migration_read', 'desktop_migration_complete',

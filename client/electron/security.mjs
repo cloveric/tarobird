@@ -69,7 +69,7 @@ export function secureSession(session, { owns = () => false, systemPreferences, 
       return matches.length === 1 && matches[0].parent === main;
     } catch { return false; } // A frame may have detached before the callback.
   };
-  const allowed = new Set(['media', 'fullscreen', 'clipboard-sanitized-write']);
+  const allowed = new Set(['media', 'fullscreen', 'clipboard-sanitized-write', 'keyboardLock']);
   const permitted = (contents, permission, details) => allowed.has(permission)
     && (trusted(contents, details) || permission === 'fullscreen' && designFullscreen(contents, details));
   session.setPermissionCheckHandler((contents, permission, _origin, details) => permitted(contents, permission, details));

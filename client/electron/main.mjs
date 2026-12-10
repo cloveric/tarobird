@@ -123,7 +123,7 @@ else {
     if (!lifecycle.quitting) void failStartup(error);
   });
   // Quit can be cancelled by unsaved work. Retire only after windows close.
-  app.on('will-quit', () => { screenService?.dispose(); screenIndicator?.close(); for (const owner of owners.values()) owner.dispose(); updater?.shutdown(); reader?.shutdown(); });
+  app.on('will-quit', () => { try { addon?.screenShortcutCaptureStop?.(); } catch {} screenService?.dispose(); screenIndicator?.close(); for (const owner of owners.values()) owner.dispose(); updater?.shutdown(); reader?.shutdown(); });
 }
 
 }
