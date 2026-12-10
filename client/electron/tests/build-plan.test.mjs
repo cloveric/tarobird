@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DESKTOP_RUST_CRATES, DESKTOP_RUST_CRATES_LINUX, electronBuildPlan, resolveElectronBuildCLIOptions, rustBuildCommand } from '../../scripts/electron-build.mjs';
+import { assertLinuxPackagingTools, DESKTOP_RUST_CRATES, DESKTOP_RUST_CRATES_LINUX, electronBuildPlan, preparePackageOutputDir, resolveElectronBuildCLIOptions, rustBuildCommand } from '../../scripts/electron-build.mjs';
 const repoRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const base = { out: '/test.noindex/build', cache: '/cache.noindex', targetDir: '/target.noindex' };
 test('shipping migration supports macOS arm64, Windows x64 and Linux x64 and rejects unsupported architectures', () => {
@@ -74,6 +76,25 @@ test('Linux x64 build plan produces generic tar.gz + AppImage with no signing ke
     const command = rustBuildCommand(plan, crate, { targetDir: '/target.noindex', buildEnv: { PATH: '/usr/bin' }, version: '1.9.0', hostPlatform: 'linux' });
     assert.deepEqual(command.args, ['build', '--release', '--locked', '--target', 'x86_64-unknown-linux-gnu', ...crate[2]]);
   }
+});
+test('Linux build preflight fails fast when appimagetool is absent and cleans stale package.noindex before packaging', async t => {
+  const plan = electronBuildPlan({ ...base, platform: 'linux', arch: 'x64', production: true }, {});
+  assert.throws(
+    () => assertLinuxPackagingTools(plan, { skipAppImage: false, packageOnly: false }, {}, { resolveTool: () => undefined }),
+    /appimagetool is required.*--no-appimage/,
+  );
+  assert.doesNotThrow(() => assertLinuxPackagingTools(plan, { skipAppImage: true }, {}, { resolveTool: () => undefined }));
+  assert.doesNotThrow(() => assertLinuxPackagingTools(plan, { packageOnly: true }, {}, { resolveTool: () => undefined }));
+  assert.doesNotThrow(() => assertLinuxPackagingTools(plan, {}, { APPIMAGETOOL: '/usr/bin/appimagetool' }));
+
+  const out = await mkdtemp(path.join(tmpdir(), 'tarobird-build-out.noindex-'));
+  t.after(() => rm(out, { recursive: true, force: true }));
+  const stale = path.join(out, 'package.noindex', 'application');
+  await mkdir(stale, { recursive: true });
+  await writeFile(path.join(stale, 'old.txt'), 'stale');
+  const prepared = await preparePackageOutputDir(out);
+  assert.equal(prepared, path.join(out, 'package.noindex'));
+  assert.equal(existsSync(stale), false);
 });
 test('build setup fails before compilation for missing output or production credentials', () => {
   assert.throws(() => electronBuildPlan({ platform: 'darwin' }, {}), /absolute --out/);

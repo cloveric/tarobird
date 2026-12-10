@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, writeFile, cp } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile, cp } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { isolatedRoot } from '../electron/isolation.mjs';
 import { packageDesktop } from './electron-package.mjs';
 import { macosArtifacts } from './electron-macos-artifacts.mjs';
-import { linuxArtifacts } from './electron-linux-artifacts.mjs';
+import { linuxArtifacts, resolveAppImageTool } from './electron-linux-artifacts.mjs';
 import { buildWindowsInstaller, setupNsisPlugins } from './windows-electron-installer.mjs';
 import { macosBuildPlan } from './macos-build-plan.mjs';
 import { windowsBuildPlan } from './windows-build-plan.mjs';
@@ -93,10 +93,21 @@ export function rustBuildCommand(plan, [kind, directory, args], { targetDir, bui
     env: { ...buildEnv, CARGO_TARGET_DIR: target, ...plan.cargoEnv,
       ...(kind === 'exporter' ? { TAURI_CONFIG: JSON.stringify({ version, build: { windows: { staticVCRuntime: false } }, bundle: { resources: null } }) } : {}) } };
 }
+export function assertLinuxPackagingTools(plan, options = {}, env = process.env, { resolveTool = resolveAppImageTool } = {}) {
+  if (plan.platform === 'linux' && !options.packageOnly && !options.skipAppImage && !resolveTool(env)) {
+    throw new Error('appimagetool is required to build the Linux AppImage (install appimagetool, set APPIMAGETOOL, or pass --no-appimage to build only the generic tar.gz)');
+  }
+}
+export async function preparePackageOutputDir(out) {
+  const packageOut = path.join(out, 'package.noindex');
+  await rm(packageOut, { recursive: true, force: true });
+  return packageOut;
+}
 export async function buildElectronDesktop(options, env = process.env) {
   const plan = electronBuildPlan(options, env);
   if (plan.platform === 'darwin' && process.platform !== 'darwin') throw new Error('Mac packaging requires macOS');
   if (plan.platform === 'linux' && process.platform !== 'linux') throw new Error('Linux packaging requires Linux');
+  assertLinuxPackagingTools(plan, options, env);
   const out = await isolatedRoot(options.out), cache = await isolatedRoot(options.cache), targetDir = await isolatedRoot(options.targetDir);
   const buildEnv = preparationEnvironment(env);
   const npm = env.npm_execpath;
@@ -136,9 +147,10 @@ export async function buildElectronDesktop(options, env = process.env) {
   }
   if (plan.platform === 'darwin') normalizeMacAddonIdentity(addon);
   const updateConfig = path.join(out, 'update-config.json'); await writeFile(updateConfig, JSON.stringify(plan.updateConfig));
+  const packageOut = await preparePackageOutputDir(out);
   const packaged = await packageDesktop({ ...options, platform: plan.platform, arch: plan.arch, production: plan.production,
     disableUpdateCheck: plan.disableUpdateCheck === true,
-    out: path.join(out, 'package.noindex'), cache, identity: env.APPLE_SIGNING_IDENTITY, keychain: env.TAROBOT_SIGNING_KEYCHAIN,
+    out: packageOut, cache, identity: env.APPLE_SIGNING_IDENTITY, keychain: env.TAROBOT_SIGNING_KEYCHAIN,
     helper, addon, updater, exporter,
     host: path.join(client, 'src-tauri/host'), updateConfig });
   let artifacts;

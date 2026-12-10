@@ -4,7 +4,6 @@ Name=TaroBird
 GenericName=AI Agent Workspace
 Comment=Open-source self-hosted AI agent workspace
 Exec=tarocub-client %U
-TryExec=tarocub-client
 Icon=tarobird
 Terminal=false
 Categories=Development;Chat;Network;

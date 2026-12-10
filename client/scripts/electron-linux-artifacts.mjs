@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmod, cp, lstat, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, lstat, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { releaseArtifactNames } from '../../scripts/release-artifact-names.mjs';
@@ -18,11 +18,18 @@ function run(command, args, options = {}) {
   return result.stdout;
 }
 
-export function renderLinuxDesktopEntry(template, { exec = 'tarocub-client %U', tryExec = 'tarocub-client', icon = 'tarobird' } = {}) {
-  return template
+export function renderLinuxDesktopEntry(template, { exec = 'tarocub-client %U', tryExec, icon = 'tarobird' } = {}) {
+  let rendered = template
     .replace(/^Exec=.*$/m, `Exec=${exec}`)
-    .replace(/^TryExec=.*$/m, `TryExec=${tryExec}`)
     .replace(/^Icon=.*$/m, `Icon=${icon}`);
+  if (tryExec) {
+    rendered = /^TryExec=.*$/m.test(rendered)
+      ? rendered.replace(/^TryExec=.*$/m, `TryExec=${tryExec}`)
+      : rendered.replace(/^Exec=.*$/m, match => `${match}\nTryExec=${tryExec}`);
+  } else {
+    rendered = rendered.replace(/^TryExec=.*\r?\n?/gm, '');
+  }
+  return rendered;
 }
 
 export function renderAppRunScript() {
@@ -85,7 +92,7 @@ export async function stageLinuxAppDir({ appDir, stageDir, repoRoot = repository
   await symlink('../lib/tarobird/tarocub-client', path.join(appBinDir, 'tarobird'));
   const integration = await stageLinuxDesktopIntegration({
     targetShareDir: shareDir,
-    desktopEntryOptions: { exec: 'tarocub-client %U', tryExec: 'tarocub-client', icon: 'tarobird' },
+    desktopEntryOptions: { exec: 'tarocub-client %U', icon: 'tarobird' },
     repoRoot,
   });
   const appRun = path.join(stageDir, 'AppRun');
@@ -122,47 +129,55 @@ export async function linuxArtifacts({
   const names = releaseArtifactNames(version);
   const rootName = `TaroBird-${version}-linux-x64`;
   const tarStage = path.join(root, `tar-stage-${randomUUID()}.noindex`);
-  const unpackedDir = path.join(tarStage, rootName);
-  await mkdir(unpackedDir, { recursive: true });
-  await cp(appDir, unpackedDir, { recursive: true, dereference: false, verbatimSymlinks: true });
-  await symlink('tarocub-client', path.join(unpackedDir, 'tarobird'));
-  const tarIntegration = await stageLinuxDesktopIntegration({
-    targetShareDir: path.join(unpackedDir, 'share'),
-    repoRoot,
-  });
-
-  const tarball = path.join(root, names.linuxTarball);
-  createLinuxTarball({ stage: tarStage, rootName, archive: tarball, env, runCommand });
-
-  const artifactFiles = [tarball];
-  let appImage;
-  if (!skipAppImage) {
-    const appDirStage = path.join(root, `TaroBird-${randomUUID()}.AppDir.noindex`);
-    await stageLinuxAppDir({ appDir, stageDir: appDirStage, repoRoot });
-    appImage = path.join(root, names.linuxAppImage);
-    runCommand(tool, ['--no-appstream', appDirStage, appImage], {
-      env: { ...env, ARCH: 'x86_64' },
+  let appDirStage;
+  try {
+    const unpackedDir = path.join(tarStage, rootName);
+    await mkdir(unpackedDir, { recursive: true });
+    await cp(appDir, unpackedDir, { recursive: true, dereference: false, verbatimSymlinks: true });
+    await symlink('tarocub-client', path.join(unpackedDir, 'tarobird'));
+    const tarIntegration = await stageLinuxDesktopIntegration({
+      targetShareDir: path.join(unpackedDir, 'share'),
+      repoRoot,
     });
-    await chmod(appImage, 0o755);
-    artifactFiles.push(appImage);
-  }
 
-  const artifacts = await Promise.all(artifactFiles.map(async file => ({
-    file,
-    name: path.basename(file),
-    sha256: createHash('sha256').update(await readFile(file)).digest('hex'),
-  })));
-  const result = {
-    version,
-    platform: 'linux',
-    arch: 'x64',
-    tarball,
-    ...(appImage ? { appImage } : { appImageSkipped: true }),
-    desktopEntry: path.relative(unpackedDir, tarIntegration.desktopFile),
-    icons: Object.fromEntries(Object.entries(tarIntegration.icons).map(([size, file]) => [size, path.relative(unpackedDir, file)])),
-    artifacts,
-  };
-  await writeFile(path.join(root, 'linux-artifacts.json'), JSON.stringify(result, null, 2) + '\n');
-  await writeFile(path.join(root, 'SHA256SUMS'), artifacts.map(item => `${item.sha256}  ${item.name}\n`).join(''));
-  return result;
+    const tarball = path.join(root, names.linuxTarball);
+    await rm(tarball, { force: true });
+    createLinuxTarball({ stage: tarStage, rootName, archive: tarball, env, runCommand });
+
+    const artifactFiles = [tarball];
+    let appImage;
+    if (!skipAppImage) {
+      appDirStage = path.join(root, `TaroBird-${randomUUID()}.AppDir.noindex`);
+      await stageLinuxAppDir({ appDir, stageDir: appDirStage, repoRoot });
+      appImage = path.join(root, names.linuxAppImage);
+      await rm(appImage, { force: true });
+      runCommand(tool, ['--no-appstream', appDirStage, appImage], {
+        env: { ...env, ARCH: 'x86_64' },
+      });
+      await chmod(appImage, 0o755);
+      artifactFiles.push(appImage);
+    }
+
+    const artifacts = await Promise.all(artifactFiles.map(async file => ({
+      file,
+      name: path.basename(file),
+      sha256: createHash('sha256').update(await readFile(file)).digest('hex'),
+    })));
+    const result = {
+      version,
+      platform: 'linux',
+      arch: 'x64',
+      tarball,
+      ...(appImage ? { appImage } : { appImageSkipped: true }),
+      desktopEntry: path.relative(unpackedDir, tarIntegration.desktopFile),
+      icons: Object.fromEntries(Object.entries(tarIntegration.icons).map(([size, file]) => [size, path.relative(unpackedDir, file)])),
+      artifacts,
+    };
+    await writeFile(path.join(root, 'linux-artifacts.json'), JSON.stringify(result, null, 2) + '\n');
+    await writeFile(path.join(root, 'SHA256SUMS'), artifacts.map(item => `${item.sha256}  ${item.name}\n`).join(''));
+    return result;
+  } finally {
+    await rm(tarStage, { recursive: true, force: true });
+    if (appDirStage) await rm(appDirStage, { recursive: true, force: true });
+  }
 }

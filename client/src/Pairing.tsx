@@ -128,9 +128,15 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       .finally(() => { admission.current = false; setBusy(false); });
   };
   const applyBrowserImport = (item: BrowserPairingImport) => {
-    if (item.error) { showError(item.error); return; }
+    if (item.error) {
+      if (desktop) setRemote(true);
+      showError(item.error);
+      return;
+    }
     const payload = item.payload;
     if (!payload) return;
+    const fromBrowser = item.source !== "deep-link";
+    if (desktop) setRemote(true);
     const activePendingConnection = connection?.identity.pendingPairing ? connection : pendingConnection?.identity.pendingPairing ? pendingConnection : undefined;
     if (activePendingConnection?.identity.pendingPairing) {
       if (payload.hubPublicKey === activePendingConnection.identity.hubPublicKey) {
@@ -142,7 +148,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       setAnother(true); setIdentity(undefined); setRequestError(undefined);
     }
     imported.current = true;
-    setFromBrowserLink(true);
+    setFromBrowserLink(fromBrowser);
     setInvite(payload.invite);
     setDeployment(payload.deployment);
     // Same bookkeeping as a scanned code: the candidate list always belongs to
@@ -157,6 +163,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     setManual(false);
     setOptionsOpen(false);
     clearError();
+    setRouteFailure(undefined);
   };
   const applyBrowserImportRef = useRef(applyBrowserImport);
   applyBrowserImportRef.current = applyBrowserImport;

@@ -77,7 +77,7 @@ else {
     }
     const acceptance = await developmentMigration({ production, root: paths.root });
     if (acceptance) paths.legacyWebviewDirs = acceptance.legacyWebviewDirs;
-    const required = await legacyDesktopPresent(paths.stateDir, paths.legacyWebviewDirs);
+    const required = process.platform !== 'linux' && await legacyDesktopPresent(paths.stateDir, paths.legacyWebviewDirs, process.platform);
     await preparePaths(paths);
     app.setName(production ? 'TaroBird' : 'TaroBird Electron Acceptance');
     app.setPath('userData', paths.profile); app.setPath('sessionData', paths.cache);

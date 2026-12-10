@@ -10,11 +10,13 @@ import { desktopHostTargetPlan } from '../../../scripts/prepare-desktop-host.mjs
 import { assertLinuxX64, prepareDesktopPty } from '../../../scripts/prepare-desktop-pty.mjs';
 import { releaseArtifactNames } from '../../../scripts/release-artifact-names.mjs';
 import { desktopHostDirectory } from '../../../src/host-cli/paths.ts';
-import { linuxArtifacts, resolveAppImageTool } from '../../scripts/electron-linux-artifacts.mjs';
+import { linuxArtifacts, renderLinuxDesktopEntry, resolveAppImageTool } from '../../scripts/electron-linux-artifacts.mjs';
 import { DesktopAutostart } from '../autostart.mjs';
 import { DesktopCloudAccount, LINUX_SECRET_SERVICE_REQUIRED, secureVaultStatus } from '../cloud-account.mjs';
-import { installDesktopLifecycle } from '../lifecycle.mjs';
+import { installDesktopLifecycle, probeLinuxStatusNotifierHost } from '../lifecycle.mjs';
+import { DesktopMigration, legacyDesktopPresent } from '../migration-service.mjs';
 import { DesktopNotifications } from '../notifications.mjs';
+import { captureScreenshot } from '../screenshot.mjs';
 import { validProductionLaunch } from '../startup-arguments.mjs';
 import { productionPaths } from '../startup-paths.mjs';
 import { compareStableVersions, DesktopUpdates, isUpdateCheckDisabled, LinuxNoticeUpdater } from '../updater.mjs';
@@ -81,6 +83,7 @@ test('Linux artifacts produce generic tar.gz + AppImage with .desktop entry, hic
 
   const out = path.join(root, 'out.noindex');
   const appImageCalls = [];
+  let appImageDesktopContent = '';
   const stubRun = (command, args, options) => {
     if (command === 'fake-appimagetool') {
       appImageCalls.push({ args, arch: options.env.ARCH });
@@ -93,6 +96,7 @@ test('Linux artifacts produce generic tar.gz + AppImage with .desktop entry, hic
       assert.match(entries, /tarobird\.desktop/);
       assert.match(entries, /tarobird\.png/);
       assert.match(entries, /\.DirIcon/);
+      appImageDesktopContent = execFileSync('cat', [path.join(appDirStage, 'tarobird.desktop')], { encoding: 'utf8' });
       return execFileSync(process.execPath, ['-e', `require('node:fs').writeFileSync(process.argv[1], 'APPIMAGE-STUB')`, outFile]);
     }
     return execFileSync(command, args, { encoding: 'utf8', ...options });
@@ -121,6 +125,38 @@ test('Linux artifacts produce generic tar.gz + AppImage with .desktop entry, hic
   const desktopContent = execFileSync('tar', ['-xOzf', result.tarball, 'TaroBird-1.9.0-linux-x64/share/applications/tarobird.desktop'], { encoding: 'utf8' });
   assert.match(desktopContent, /MimeType=x-scheme-handler\/tarobird;x-scheme-handler\/tarocub;/);
   assert.match(desktopContent, /Exec=tarocub-client %U/);
+  assert.doesNotMatch(desktopContent, /^TryExec=/m, 'generic tarball .desktop must omit TryExec so desktop menus do not hide unpacked installs');
+  assert.doesNotMatch(appImageDesktopContent, /^TryExec=/m, 'AppImage root .desktop must omit TryExec so desktop menus do not hide AppImage installs');
+  assert.match(renderLinuxDesktopEntry(desktopContent, { tryExec: '/usr/bin/tarocub-client' }), /^TryExec=\/usr\/bin\/tarocub-client$/m);
+
+  // Back-to-back builds on the same output directory succeed and leave zero orphaned staging directories.
+  const secondResult = await linuxArtifacts({
+    appDir,
+    out,
+    version: '1.9.0',
+    appImageTool: 'fake-appimagetool',
+    runCommand: stubRun,
+  });
+  assert.equal(secondResult.appImage, result.appImage);
+  const outEntries = (await readdir(out)).sort();
+  assert.deepEqual(outEntries, [names.linuxAppImage, names.linuxTarball, 'SHA256SUMS', 'linux-artifacts.json'].sort());
+
+  // Failed appimagetool invocation also cleans up staging directories in finally.
+  const failOut = path.join(root, 'out-fail.noindex');
+  await assert.rejects(
+    linuxArtifacts({
+      appDir,
+      out: failOut,
+      version: '1.9.0',
+      appImageTool: 'failing-appimagetool',
+      runCommand: (command, args, options) => {
+        if (command === 'failing-appimagetool') throw new Error('appimagetool crashed');
+        return execFileSync(command, args, { encoding: 'utf8', ...options });
+      },
+    }),
+    /appimagetool crashed/,
+  );
+  assert.equal((await readdir(failOut)).some(name => name.startsWith('tar-stage-') || name.includes('.AppDir.noindex')), false);
 
   const sums = await readFile(path.join(out, 'SHA256SUMS'), 'utf8');
   assert.match(sums, new RegExp(names.linuxTarball));
@@ -131,6 +167,7 @@ test('Linux artifacts produce generic tar.gz + AppImage with .desktop entry, hic
   const tarOnly = await linuxArtifacts({ appDir, out: outTarOnly, version: '1.9.0', skipAppImage: true });
   assert.equal(tarOnly.appImageSkipped, true);
   assert.equal(tarOnly.artifacts.length, 1);
+  assert.deepEqual((await readdir(outTarOnly)).sort(), [names.linuxTarball, 'SHA256SUMS', 'linux-artifacts.json'].sort());
 
   assert.equal(resolveAppImageTool({}, { probe: () => ({ error: new Error('ENOENT'), status: null }) }), undefined);
   await assert.rejects(
@@ -362,6 +399,7 @@ test('Linux desktop integration: tarobird:// protocol, graceful tray degradation
     platform: 'linux',
     production: true,
     icon: '/opt/TaroBird/icon.png',
+    probeLinuxTrayHost: async () => true,
     createWindow: async opts => { window.options = opts; return window; },
   });
   app.emit('second-instance', {}, ['/opt/TaroBird/tarocub-client', 'tarobird://pair?data=abc']);
@@ -433,4 +471,164 @@ test('Linux desktop integration: tarobird:// protocol, graceful tray degradation
   await writeFile(path.join(xdgConfigHome, 'autostart/tarobird.desktop'), '[Desktop Entry]\nName=Other\n');
   await assert.rejects(autostart.get(), /autostart_configuration_conflict/);
   assert.equal(typeof readlink, 'function');
+});
+
+test('Linux StatusNotifier probe fails closed without an active host and prevents stranding non-throwing Tray windows', async () => {
+  // Missing DBUS_SESSION_BUS_ADDRESS fails closed without spawning a subprocess.
+  let spawned = 0;
+  assert.equal(await probeLinuxStatusNotifierHost({}, { exec: async () => { spawned++; return { stdout: '(true,)' }; } }), false);
+  assert.equal(spawned, 0);
+
+  const busEnv = { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus' };
+  // Owner absent -> false without querying Properties.Get.
+  const calls = [];
+  assert.equal(await probeLinuxStatusNotifierHost(busEnv, {
+    exec: async (cmd, args) => { calls.push([cmd, args]); return { stdout: '(false,)\n' }; },
+  }), false);
+  assert.equal(calls.length, 1);
+
+  // Owner present, IsStatusNotifierHostRegistered = false -> false.
+  assert.equal(await probeLinuxStatusNotifierHost(busEnv, {
+    exec: async (_cmd, args) => ({ stdout: args.includes('org.freedesktop.DBus.NameHasOwner') ? '(true,)\n' : '(<false>,)\n' }),
+  }), false);
+
+  // Owner present and host registered via gdbus -> true.
+  assert.equal(await probeLinuxStatusNotifierHost(busEnv, {
+    exec: async (_cmd, args) => ({ stdout: args.includes('org.freedesktop.DBus.NameHasOwner') ? '(true,)\n' : '(<true>,)\n' }),
+  }), true);
+
+  // Falls back to dbus-send when gdbus is missing (ENOENT).
+  assert.equal(await probeLinuxStatusNotifierHost(busEnv, {
+    exec: async (cmd, args) => {
+      if (cmd === 'gdbus') throw Object.assign(new Error('not found'), { code: 'ENOENT' });
+      return { stdout: args.includes('org.freedesktop.DBus.NameHasOwner') ? '   boolean true\n' : '   variant       boolean true\n' };
+    },
+  }), true);
+
+  // Non-throwing Tray (real Electron behavior on vanilla GNOME / WSLg) must NOT hide on close when probe reports unavailable.
+  let trayConstructed = 0;
+  class SilentTray extends EventEmitter {
+    constructor() { super(); trayConstructed++; }
+    setToolTip() {}
+    setContextMenu() {}
+    destroy() {}
+  }
+  const events = [];
+  const app = Object.assign(new EventEmitter(), {
+    isReady: () => true,
+    getLocale: () => 'en',
+    quit: () => events.push('quit'),
+    relaunch: (...args) => events.push(['relaunch', ...args]),
+    setAsDefaultProtocolClient() {},
+  });
+  const win = Object.assign(new EventEmitter(), {
+    webContents: Object.assign(new EventEmitter(), { send() {} }),
+    isDestroyed: () => false,
+    isMinimized: () => false,
+    show: () => events.push('show'),
+    focus: () => events.push('focus'),
+    hide: () => events.push('hide'),
+  });
+  const lifecycle = installDesktopLifecycle({
+    app,
+    Menu: { buildFromTemplate: v => v, setApplicationMenu() {} },
+    Tray: SilentTray,
+    nativeImage: { createFromPath: () => ({ resize: () => ({ isEmpty: () => false }) }) },
+    globalShortcut: { register: () => true, unregisterAll() {} },
+    dialog: { showMessageBoxSync: () => 0, showMessageBox: async () => {} },
+  }, {
+    platform: 'linux',
+    icon: '/opt/TaroBird/icon.png',
+    probeLinuxTrayHost: async () => false,
+    createWindow: async () => win,
+  });
+  const started = await lifecycle.start();
+  assert.equal(started.trayAvailable, false);
+  assert.equal(trayConstructed, 0);
+  let prevented = false;
+  win.emit('close', { preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(events.includes('hide'), false);
+  assert.equal(events.includes('quit'), true);
+});
+
+test('Linux AppImage restart relaunches $APPIMAGE instead of the ephemeral mount binary', async () => {
+  const runRestart = async env => {
+    const relaunches = [];
+    const app = Object.assign(new EventEmitter(), {
+      isReady: () => true,
+      getLocale: () => 'en',
+      quit() {},
+      relaunch: (...args) => relaunches.push(args),
+      setAsDefaultProtocolClient() {},
+    });
+    const win = Object.assign(new EventEmitter(), {
+      webContents: Object.assign(new EventEmitter(), { send() {} }),
+      isDestroyed: () => false,
+      isMinimized: () => false,
+      show() {},
+      focus() {},
+      hide() {},
+    });
+    const lifecycle = installDesktopLifecycle({
+      app,
+      Menu: { buildFromTemplate: v => v, setApplicationMenu() {} },
+      globalShortcut: { register: () => true, unregisterAll() {} },
+      dialog: { showMessageBoxSync: () => 0, showMessageBox: async () => {} },
+    }, { platform: 'linux', env, createWindow: async () => win });
+    await lifecycle.start();
+    lifecycle.restart();
+    app.emit('before-quit', { preventDefault() {} });
+    app.emit('will-quit');
+    return relaunches;
+  };
+
+  assert.deepEqual(
+    await runRestart({ APPIMAGE: '/home/alice/Apps/TaroBird_1.9.0_x64.AppImage' }),
+    [[{ execPath: '/home/alice/Apps/TaroBird_1.9.0_x64.AppImage', args: [] }]],
+  );
+  assert.deepEqual(await runRestart({}), [[]]);
+  assert.deepEqual(await runRestart({ APPIMAGE: 'relative/TaroBird.AppImage' }), [[]]);
+  assert.deepEqual(await runRestart({ APPIMAGE: '/home/alice/bad\nAppImage' }), [[]]);
+});
+
+test('Linux startup skips legacy Tauri migration even when tarobot-client-installation-v1 exists without electron-profile', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'tarobird-linux-migration-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stateDir = path.join(root, 'com.tarobot.client');
+  const profile = path.join(stateDir, 'electron-profile');
+  await mkdir(stateDir, { recursive: true });
+  await writeFile(path.join(stateDir, 'tarobot-client-installation-v1'), Buffer.alloc(32, 7));
+
+  assert.equal(await legacyDesktopPresent(stateDir, [], 'linux'), false);
+  const migration = new DesktopMigration({
+    stateDir,
+    profile,
+    legacyRequired: await legacyDesktopPresent(stateDir, [], 'linux'),
+    reader: undefined,
+  });
+  assert.deepEqual(await migration.request('desktop_migration_inspect', {}), { state: 'fresh' });
+  await migration.request('desktop_migration_complete', {});
+  assert.equal(migration.ready, true);
+});
+
+test('Linux captureScreenshot rejects immediately before screenCaptureAccess or hiding the window', async () => {
+  let accessChecked = 0, hidden = 0;
+  const win = {
+    isVisible: () => true,
+    isFocused: () => true,
+    isDestroyed: () => false,
+    hide: () => { hidden++; },
+    show() {},
+    focus() {},
+  };
+  const addon = {
+    screenCaptureAccess: () => { accessChecked++; return true; },
+  };
+  await assert.rejects(
+    captureScreenshot(win, addon, { english: true }, () => true, 'linux'),
+    /screenshot_unavailable/,
+  );
+  assert.equal(accessChecked, 0);
+  assert.equal(hidden, 0);
 });

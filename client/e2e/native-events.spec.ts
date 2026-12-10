@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from "node:crypto";
 import { test, expect, type Page } from "@playwright/test";
 import type { ViteDevServer } from "vite";
 import { fileURLToPath } from "node:url";
@@ -6,9 +7,9 @@ import { createServer } from "./fixtures/vite.js";
 type Fixture = {
   configure(platform: string, behavior?: Record<string, { fail?: number; hold?: boolean; replay?: unknown; remove?: "throw" | "reject"; removeEmit?: { name: string; value: unknown } }>, launch?: string): void;
   mountHost(): void; mountUpdates(): Promise<void>; unmountUpdates(): void; mountWorkspace(): Promise<void>; start(kind: "native" | "push"): void; stop(): void; emit(name: string, value: unknown): void; release(name: string): void;
-  setAcceptNavigate(value: boolean): void; navigationReady(): void;
+  setAcceptNavigate(value: boolean): void; navigationReady(): void; navigateDeepLink(raw: string): boolean;
   enable(): void;
-  snapshot(): { resumes: number; enabling: string; navigations: { conversationId: string; hostId?: string }[]; errors: string[]; active: boolean; activeChanges: boolean[]; calls: string[]; handles: { name: string; removeCalls: number }[] };
+  snapshot(): { resumes: number; enabling: string; navigations: { conversationId: string; hostId?: string }[]; pairingImports: { serial: number; source?: string; payload?: { hubPublicKey: string; invite?: string }; error?: string }[]; errors: string[]; active: boolean; activeChanges: boolean[]; calls: string[]; handles: { name: string; removeCalls: number }[] };
 };
 declare global { interface Window { nativeEventsFixture: Fixture } }
 let server: ViteDevServer;
@@ -441,4 +442,34 @@ test("Android appStateChange publishes inactive and active native presence trans
   expect(state.activeChanges).toEqual([false, true]);
   expect(state.active).toBe(true);
   expect(state.resumes).toBe(1);
+});
+
+test("HostApp delivers deferred tarobird://pair and live tarocub://pair deep links into Pairing", async ({ page }) => {
+  const hubKey = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+  const invite = "i".repeat(43);
+  const data = encodeURIComponent(JSON.stringify({ v: 1, kind: "connect", hubPublicKey: hubKey, routes: [{ name: "Direct", url: "https://100.64.0.1:8788" }] }));
+  const tarobirdLink = `tarobird://pair?data=${data}&invite=${invite}`;
+  const tarocubLink = `tarocub://pair?data=${data}&invite=${"j".repeat(43)}`;
+
+  const preMountHandled = await page.evaluate((link) => {
+    const f = window.nativeEventsFixture;
+    f.configure("web");
+    const handled = f.navigateDeepLink(link);
+    f.mountHost();
+    return handled;
+  }, tarobirdLink);
+  expect(preMountHandled).toBe(false);
+  await expect.poll(async () => (await snap(page)).pairingImports.length).toBe(1);
+  expect((await snap(page)).pairingImports[0]).toMatchObject({
+    source: "deep-link",
+    payload: { hubPublicKey: hubKey, invite },
+  });
+
+  const liveHandled = await page.evaluate((link) => window.nativeEventsFixture.navigateDeepLink(link), tarocubLink);
+  expect(liveHandled).toBe(true);
+  await expect.poll(async () => (await snap(page)).pairingImports.length).toBe(2);
+  expect((await snap(page)).pairingImports[1]).toMatchObject({
+    source: "deep-link",
+    payload: { hubPublicKey: hubKey, invite: "j".repeat(43) },
+  });
 });

@@ -2,6 +2,7 @@ import {
   isDirectRoute,
   isEdgeTlsRoute,
   isRelayRoute,
+  routeUrlSchema,
   routesSchema,
   localRoutesSchema,
   deploymentSchema,
@@ -12,8 +13,13 @@ import {
 } from "../../src/client-protocol/routes.js";
 import { z } from "zod";
 import { t } from "./i18n.js";
-import { validateRoute } from "./identity.js";
 import type { Route } from "./storage.js";
+
+function validateRoute(value: string): string {
+  const result = routeUrlSchema.safeParse(value);
+  if (!result.success) throw new Error(t("请输入有效 Hub HTTPS 地址"));
+  return result.data;
+}
 
 const certificateAuthoritySchema = z.string().min(100).max(4096).regex(/^[A-Za-z0-9+/]+={0,2}$/);
 const hubPublicKeySchema = z.string().min(40).max(100);

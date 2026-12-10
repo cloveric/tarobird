@@ -6,6 +6,7 @@ import { isDesktop, isElectron, electronBridge, invoke } from "./desktop-bridge.
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { deviceActionStatementSchema, type DeviceActionStatement } from "../../src/client-protocol/device-actions.js";
 import { nativeDevice } from "./native-device.js";
+import { parsePairingLink, type PairingPayload } from "./pairing-link.js";
 
 export function nativePlatform(): "web" | "macos" | "windows" | "linux" | "ios" | "android" {
   if (isElectron()) {
@@ -43,19 +44,43 @@ export function verifyEd25519(publicKey: string, signature: string, message: Uin
   return ed25519.verify(decode(signature), message, spki.subarray(12), { zip215: false });
 }
 export const NATIVE_ACTIVE_EVENT = "tarocub:native-active";
+export const PAIRING_LINK_EVENT = "tarocub-pair";
+export type PairingLinkDetail = { payload: PairingPayload; raw: string };
 let nativeAppActive = true;
 export function isNativeAppActive(): boolean { return nativeAppActive; }
 let deepLinkRevision = 0;
 let launchHandled = false;
 let deferredDeepLink: { raw: string; revision: number } | undefined;
+let deferredPairingLink: { raw: string; revision: number } | undefined;
+export function flushDeferredPairingLink(): boolean {
+  if (!deferredPairingLink || deferredPairingLink.revision !== deepLinkRevision) {
+    deferredPairingLink = undefined;
+    return false;
+  }
+  const pending = deferredPairingLink;
+  deferredPairingLink = undefined;
+  return navigateDeepLink(pending.raw);
+}
 export function navigateDeepLink(raw: string): boolean {
   try {
-    const url = new URL(raw); const conversationId = url.pathname.slice(1);
-    if (!["tarocub:", "tarobird:"].includes(url.protocol) || url.hostname !== "conversation" || !/^[A-Za-z0-9_-]{1,128}$/.test(conversationId)) return false;
+    const url = new URL(raw);
+    if (!["tarocub:", "tarobird:"].includes(url.protocol)) return false;
+    if (url.hostname === "pair") {
+      const payload = parsePairingLink(raw);
+      launchHandled = true;
+      const revision = ++deepLinkRevision;
+      deferredDeepLink = undefined;
+      const handled = !window.dispatchEvent(new CustomEvent<PairingLinkDetail>(PAIRING_LINK_EVENT, { cancelable: true, detail: { payload, raw } }));
+      deferredPairingLink = handled ? undefined : { raw, revision };
+      return handled;
+    }
+    const conversationId = url.pathname.slice(1);
+    if (url.hostname !== "conversation" || !/^[A-Za-z0-9_-]{1,128}$/.test(conversationId)) return false;
     const messageId = url.searchParams.get("message"), hostId = url.searchParams.get("host");
     if (messageId && !/^[A-Za-z0-9_-]{1,128}$/.test(messageId) || hostId && !/^hub_[0-9a-f]{64}$/.test(hostId)) return false;
     launchHandled = true;
     const revision = ++deepLinkRevision;
+    deferredPairingLink = undefined;
     const handled = !window.dispatchEvent(new CustomEvent("tarocub-navigate", { cancelable: true, detail: { conversationId, messageId, ...(hostId ? { hostId } : {}) } }));
     deferredDeepLink = handled ? undefined : { raw, revision };
     return handled;
@@ -80,6 +105,10 @@ function readLaunchLinks(scope: ListenerScope, read: (active: () => boolean) => 
 }
 export function installNativeEvents(resume: () => void, scope = new ListenerScope()): () => void {
   if (isElectron()) {
+    scope.listen<Event>((emit) => {
+      window.addEventListener("tarocub-navigation-ready", emit);
+      return () => { window.removeEventListener("tarocub-navigation-ready", emit); deferredPairingLink = undefined; };
+    }, () => { flushDeferredPairingLink(); });
     scope.listen<unknown>(emit => electronBridge().on("focus", emit), resume);
     readLaunchLinks(scope, async () => invoke<string[]>("desktop_launch_links"));
     scope.listen<unknown>(emit => electronBridge().on("deep-link", emit), value => {
@@ -88,6 +117,10 @@ export function installNativeEvents(resume: () => void, scope = new ListenerScop
     return scope.close;
   }
   if (isDesktop()) {
+    scope.listen<Event>((emit) => {
+      window.addEventListener("tarocub-navigation-ready", emit);
+      return () => { window.removeEventListener("tarocub-navigation-ready", emit); deferredPairingLink = undefined; };
+    }, () => { flushDeferredPairingLink(); });
     // Native window activation can precede WebView focus/visibility updates.
     // Resume all hosts immediately; a healthy connection only sends a ping.
     // One scoped registration also fences late events after unmount/retry.
@@ -103,7 +136,7 @@ export function installNativeEvents(resume: () => void, scope = new ListenerScop
   }
   if (Capacitor.isNativePlatform()) {
     scope.listen<Event>((emit) => {
-      const interact = (event: Event) => { if (event.isTrusted && deferredDeepLink) deferredDeepLink = undefined; };
+      const interact = (event: Event) => { if (event.isTrusted) { if (deferredDeepLink) deferredDeepLink = undefined; if (deferredPairingLink) deferredPairingLink = undefined; } };
       const events = ["pointerdown", "keydown", "click"];
       window.addEventListener("tarocub-navigation-ready", emit);
       events.forEach((name) => window.addEventListener(name, interact, true));
@@ -111,9 +144,11 @@ export function installNativeEvents(resume: () => void, scope = new ListenerScop
         window.removeEventListener("tarocub-navigation-ready", emit);
         events.forEach((name) => window.removeEventListener(name, interact, true));
         deferredDeepLink = undefined;
+        deferredPairingLink = undefined;
         nativeAppActive = true;
       };
     }, () => {
+      if (deferredPairingLink && deferredPairingLink.revision === deepLinkRevision) { flushDeferredPairingLink(); return; }
       if (!deferredDeepLink || deferredDeepLink.revision !== deepLinkRevision) return;
       const pending = deferredDeepLink; deferredDeepLink = undefined;
       navigateDeepLink(pending.raw);

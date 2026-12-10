@@ -1,17 +1,79 @@
+import { execFile } from 'node:child_process';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import { resolveElectronLocale, pickElectronCopy } from './locale.mjs';
+
+function validLinuxAppImagePath(value) {
+  return typeof value === 'string' && path.posix.isAbsolute(value) && !/[\x00-\x1f\x7f]/.test(value);
+}
+
+/** Probe session D-Bus for an active StatusNotifierWatcher host on Linux.
+ * Electron's `new Tray()` uses Chromium's async StatusNotifier bridge and does
+ * not throw when no tray host is running (vanilla GNOME, WSLg, Sway/Hyprland
+ * without a bar). Fail closed whenever DBUS_SESSION_BUS_ADDRESS is unset or
+ * the probe cannot confirm both a watcher owner and a registered host. */
+export async function probeLinuxStatusNotifierHost(env = process.env, { exec = promisify(execFile), timeoutMs = 1500 } = {}) {
+  if (typeof env?.DBUS_SESSION_BUS_ADDRESS !== 'string' || !env.DBUS_SESSION_BUS_ADDRESS.trim()) return false;
+  const opts = { env, timeout: timeoutMs, maxBuffer: 16384 };
+  const runProbe = async (cmd, args) => {
+    try {
+      const result = await exec(cmd, args, opts);
+      return { ok: true, stdout: String(result?.stdout ?? '') };
+    } catch (error) {
+      return { ok: false, missing: error?.code === 'ENOENT' };
+    }
+  };
+  const ownerGdbus = await runProbe('gdbus', [
+    'call', '--session',
+    '--dest', 'org.freedesktop.DBus',
+    '--object-path', '/org/freedesktop/DBus',
+    '--method', 'org.freedesktop.DBus.NameHasOwner',
+    'org.kde.StatusNotifierWatcher',
+  ]);
+  if (ownerGdbus.ok) {
+    if (!/^\(\s*true\s*,?\s*\)$/.test(ownerGdbus.stdout.trim())) return false;
+    const hostGdbus = await runProbe('gdbus', [
+      'call', '--session',
+      '--dest', 'org.kde.StatusNotifierWatcher',
+      '--object-path', '/StatusNotifierWatcher',
+      '--method', 'org.freedesktop.DBus.Properties.Get',
+      'org.kde.StatusNotifierWatcher',
+      'IsStatusNotifierHostRegistered',
+    ]);
+    return hostGdbus.ok && /^\(\s*<\s*true\s*>\s*,?\s*\)$/.test(hostGdbus.stdout.trim());
+  }
+  if (!ownerGdbus.missing) return false;
+  const ownerDbusSend = await runProbe('dbus-send', [
+    '--session', '--print-reply=literal',
+    '--dest=org.freedesktop.DBus',
+    '/org/freedesktop/DBus',
+    'org.freedesktop.DBus.NameHasOwner',
+    'string:org.kde.StatusNotifierWatcher',
+  ]);
+  if (!ownerDbusSend.ok || !/\bboolean\s+true\b/.test(ownerDbusSend.stdout)) return false;
+  const hostDbusSend = await runProbe('dbus-send', [
+    '--session', '--print-reply=literal',
+    '--dest=org.kde.StatusNotifierWatcher',
+    '/StatusNotifierWatcher',
+    'org.freedesktop.DBus.Properties.Get',
+    'string:org.kde.StatusNotifierWatcher',
+    'string:IsStatusNotifierHostRegistered',
+  ]);
+  return hostDbusSend.ok && /\bboolean\s+true\b/.test(hostDbusSend.stdout);
+}
 
 /** Application lifetime is independent of its visible window and the Host.
  * Closing hides the main window; quitting retires the desktop bridge while the
  * canonical detached Host follows its existing service lifecycle. */
-export function installDesktopLifecycle(electron, { createWindow, addon, icon, production = false, platform = process.platform, env = process.env, updating = () => false, prepareQuit, quitCancelled = () => {}, stopSharing = () => {} }) {
+export function installDesktopLifecycle(electron, { createWindow, addon, icon, production = false, platform = process.platform, env = process.env, probeLinuxTrayHost = probeLinuxStatusNotifierHost, updating = () => false, prepareQuit, quitCancelled = () => {}, stopSharing = () => {} }) {
   const { app, Menu, Tray, nativeImage, globalShortcut, dialog } = electron;
   // Register before ready: cold-start notification activation must not be lost.
   addon?.initializeNotifications();
-  let window, creating, tray, quitting = false, registered = false, restarting = false, prepared = false, preparing, sharing = [], emergency = false;
+  let window, creating, tray, linuxTrayHostAvailable = false, quitting = false, registered = false, restarting = false, prepared = false, preparing, sharing = [], emergency = false;
   const STOP_SHORTCUT = 'Control+Alt+Command+Escape';
   let currentShowShortcut = 'CommandOrControl+Shift+T';
   const trayAllowed = platform !== 'linux' || !/^(1|true|yes|on)$/i.test(String(env?.TAROBIRD_NO_TRAY ?? '').trim());
-  const canCloseToTray = () => platform !== 'linux' || Boolean(tray);
+  const canCloseToTray = () => platform !== 'linux' || (trayAllowed && linuxTrayHostAvailable && Boolean(tray));
   const links = [];
   const remember = raw => {
     if (typeof raw !== 'string' || raw.length > 8192) return;
@@ -118,26 +180,37 @@ export function installDesktopLifecycle(electron, { createWindow, addon, icon, p
     if (platform === 'linux' && !canCloseToTray()) app.quit();
   });
   app.on('will-quit', () => {
-    if (restarting) app.relaunch();
+    if (restarting) {
+      if (platform === 'linux' && validLinuxAppImagePath(env?.APPIMAGE)) {
+        app.relaunch({ execPath: env.APPIMAGE, args: [] });
+      } else {
+        app.relaunch();
+      }
+    }
     // A rejected second instance can quit before ready, when shortcut APIs throw.
     if (app.isReady()) globalShortcut.unregisterAll();
     tray?.destroy();
   });
   handleArgs(process.argv);
   const start = async () => {
+    linuxTrayHostAvailable = platform !== 'linux';
     if (icon && Tray && nativeImage && trayAllowed) {
-      try {
-        const size = platform === 'darwin' ? 22 : 18;
-        const image = nativeImage.createFromPath(icon).resize({ width: size, height: size });
-        if (!image.isEmpty()) {
-          if (platform === 'darwin') image.setTemplateImage(true);
-          tray = new Tray(image); tray.setToolTip('TaroBird');
-          trayMenu();
-          tray.on('click', () => void show());
+      const hostReady = platform !== 'linux' || await Promise.resolve().then(() => probeLinuxTrayHost(env)).catch(() => false);
+      linuxTrayHostAvailable = Boolean(hostReady);
+      if (hostReady) {
+        try {
+          const size = platform === 'darwin' ? 22 : 18;
+          const image = nativeImage.createFromPath(icon).resize({ width: size, height: size });
+          if (!image.isEmpty()) {
+            if (platform === 'darwin') image.setTemplateImage(true);
+            tray = new Tray(image); tray.setToolTip('TaroBird');
+            trayMenu();
+            tray.on('click', () => void show());
+          }
+        } catch {
+          try { tray?.destroy?.(); } catch { /* ignore */ }
+          tray = undefined;
         }
-      } catch {
-        try { tray?.destroy?.(); } catch { /* ignore */ }
-        tray = undefined;
       }
     }
     const loc = resolveElectronLocale({ app });
@@ -180,7 +253,7 @@ export function installDesktopLifecycle(electron, { createWindow, addon, icon, p
       try { registered = Boolean(globalShortcut.register(currentShowShortcut, () => void show())); } catch { registered = false; }
     }
     await show();
-    return { window, shortcutRegistered: registered, trayAvailable: Boolean(tray) };
+    return { window, shortcutRegistered: registered, trayAvailable: Boolean(tray) && (platform !== 'linux' || linuxTrayHostAvailable) };
   };
   /** Rebind the global show-window shortcut without dropping the previous
    * binding when OS registration fails or the accelerator collides with

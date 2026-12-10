@@ -5,15 +5,18 @@ import { installDesktopLifecycle } from '../lifecycle.mjs';
 
 function fixture(options = {}) {
   const app = new EventEmitter(), window = new EventEmitter(), events = [];
-  Object.assign(app, { isReady: () => true, getLocale: () => 'en', quit: () => events.push(['quit-request']), relaunch: () => events.push(['relaunch']), setAsDefaultProtocolClient: () => { throw new Error('development must not register schemes'); } });
+  Object.assign(app, { isReady: () => true, getLocale: () => 'en', quit: () => events.push(['quit-request']), relaunch: (...args) => events.push(['relaunch', ...args]), setAsDefaultProtocolClient: () => { throw new Error('development must not register schemes'); } });
   Object.assign(window, { webContents: Object.assign(new EventEmitter(), { send: (...value) => events.push(['send', ...value]) }),
     isDestroyed: () => false, isMinimized: () => false, show: () => events.push(['show']), focus: () => events.push(['focus']), hide: () => events.push(['hide']) });
   let created = 0, initialized = false;
-  const lifecycle = installDesktopLifecycle({ app, Menu: { buildFromTemplate: value => value, setApplicationMenu: value => events.push(['menu', value]) }, globalShortcut: { unregisterAll() {
-    if (!app.isReady()) throw new Error('globalShortcut cannot be used before the app is ready');
-    events.push(['shortcuts-cleared']);
-  } }, dialog: { showMessageBoxSync: () => 0, showMessageBox: async () => events.push(['update-blocked']) } },
-    { ...options, addon: { initializeNotifications: () => { initialized = true; }, notificationActivationArgs: () => assert.equal(initialized, true) },
+  const { Tray, nativeImage, ...lifecycleOptions } = options;
+  const lifecycle = installDesktopLifecycle({ app, Menu: { buildFromTemplate: value => value, setApplicationMenu: value => events.push(['menu', value]) },
+    ...(Tray ? { Tray } : {}), ...(nativeImage ? { nativeImage } : {}),
+    globalShortcut: { unregisterAll() {
+      if (!app.isReady()) throw new Error('globalShortcut cannot be used before the app is ready');
+      events.push(['shortcuts-cleared']);
+    } }, dialog: { showMessageBoxSync: () => 0, showMessageBox: async () => events.push(['update-blocked']) } },
+    { platform: 'darwin', ...lifecycleOptions, addon: { initializeNotifications: () => { initialized = true; }, notificationActivationArgs: () => assert.equal(initialized, true) },
       createWindow: async options => { created++; window.options = options; return window; } });
   return { app, window, events, lifecycle, created: () => created, initialized: () => initialized };
 }
@@ -169,4 +172,41 @@ test('setGlobalShortcut updates show_app live and preserves the previous binding
   // Emergency screen-sharing stop shortcut is strictly reserved (both canonical and legacy forms).
   assert.throws(() => lifecycle.setGlobalShortcut('show_app', 'Control+Alt+Command+Escape'), /shortcut_reserved/);
   assert.throws(() => lifecycle.setGlobalShortcut('show_app', 'CommandOrControl+Control+Alt+Escape'), /shortcut_reserved/);
+});
+
+test('Linux close hides to tray only when a StatusNotifier tray host is confirmed, otherwise quits cleanly', async () => {
+  class WorkingTray extends EventEmitter {
+    setToolTip() {}
+    setContextMenu() {}
+    destroy() {}
+  }
+  const nativeImage = { createFromPath: () => ({ resize: () => ({ isEmpty: () => false }) }) };
+
+  const withTray = fixture({
+    platform: 'linux',
+    icon: '/opt/TaroBird/icon.png',
+    Tray: WorkingTray,
+    nativeImage,
+    probeLinuxTrayHost: async () => true,
+  });
+  const startedWithTray = await withTray.lifecycle.start();
+  assert.equal(startedWithTray.trayAvailable, true);
+  let prevented = false;
+  withTray.window.emit('close', { preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.deepEqual(withTray.events.at(-1), ['hide']);
+
+  const withoutTrayHost = fixture({
+    platform: 'linux',
+    icon: '/opt/TaroBird/icon.png',
+    Tray: WorkingTray,
+    nativeImage,
+    probeLinuxTrayHost: async () => false,
+  });
+  const startedWithoutTrayHost = await withoutTrayHost.lifecycle.start();
+  assert.equal(startedWithoutTrayHost.trayAvailable, false);
+  prevented = false;
+  withoutTrayHost.window.emit('close', { preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.deepEqual(withoutTrayHost.events.at(-1), ['quit-request']);
 });
