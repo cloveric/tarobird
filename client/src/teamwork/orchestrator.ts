@@ -25,7 +25,7 @@ import {
 } from "../../../src/client-protocol/teamwork.js";
 import { transientUploadError } from "../http-error.js";
 import { TeamworkReplyInactivity, teamworkReplyContent } from "../../../src/client-protocol/teamwork-progress.js";
-import { resolveAutonomousAskUserQuestion } from "../../../src/client-protocol/teamwork-question.js";
+import { isSideEffectConfirmationCard, resolveAutonomousAskUserQuestion } from "../../../src/client-protocol/teamwork-question.js";
 import { teamworkFinalReply, teamworkReplyFailed, teamworkReplyText } from "../../../src/client-protocol/teamwork-reply.js";
 import type { AdhdHost } from "../AdhdBoard.js";
 import { anySignal, timeoutSignal } from "../abort-signals.js";
@@ -277,6 +277,7 @@ const CACHE_READ_TIMEOUT_MS = 15_000;
 interface PendingQuestionCard {
   messageId: string;
   actionId: string;
+  title?: string;
   data: QuestionData;
 }
 
@@ -284,17 +285,17 @@ function findPendingQuestionCard(messages: readonly Message[]): PendingQuestionC
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]!;
     if (msg.status === "deleted" || msg.authorType !== "bot") continue;
-    const visit = (elements: CardElement[]): PendingQuestionCard | undefined => {
+    const visit = (elements: CardElement[], cardTitle?: string): PendingQuestionCard | undefined => {
       for (const el of elements) {
         if (el.type === "form" && !el.disabled) {
           const data = nativeQuestionData(el);
           const submit = el.children?.find(child => child.name === "askq_submit" && !child.disabled && child.actionId);
           if (data && submit?.actionId) {
-            return { messageId: msg.id, actionId: submit.actionId, data };
+            return { messageId: msg.id, actionId: submit.actionId, ...(cardTitle ? { title: cardTitle } : {}), data };
           }
         }
         if (el.children?.length) {
-          const nested = visit(el.children);
+          const nested = visit(el.children, cardTitle);
           if (nested) return nested;
         }
       }
@@ -302,7 +303,7 @@ function findPendingQuestionCard(messages: readonly Message[]): PendingQuestionC
     };
     for (const block of msg.blocks) {
       if (block.type === "card") {
-        const found = visit(block.elements);
+        const found = visit(block.elements, block.title?.trim() || undefined);
         if (found) return found;
       }
     }
@@ -756,16 +757,24 @@ export class TeamworkOrchestrator {
         // A pending snapshot started before expiry can miss a reply saved while it was read.
         let expired = checkingDeadline && !inactivity.remainingMs;
         const pendingQ = findPendingQuestionCard(newBotMessages);
+        const pendingQInput = pendingQ
+          ? { ...(pendingQ.title ? { title: pendingQ.title } : {}), questions: pendingQ.data.questions }
+          : undefined;
+        const mustPauseQuestion = !!pendingQ && (
+          input.workflow.questionPolicy === "pause_branch"
+          || manualQuestions.has(pendingQ.messageId)
+          || isSideEffectConfirmationCard(pendingQInput)
+        );
         const pausedQuestionApproval: TeamworkPendingApproval | undefined =
-          pendingQ && (input.workflow.questionPolicy === "pause_branch" || manualQuestions.has(pendingQ.messageId))
+          pendingQ && mustPauseQuestion
             ? {
                 messageId: pendingQ.messageId,
-                title: pendingQ.data.questions[0]?.header || "待回答提问",
+                title: pendingQ.data.questions[0]?.header || pendingQ.title || "待回答提问",
                 detail: pendingQ.data.questions[0]?.question?.slice(0, 320),
               }
             : undefined;
 
-        // 1. Surface non-question approval cards (or paused AskUserQuestion in pause_branch mode) on the canvas.
+        // 1. Surface non-question approval cards (or paused AskUserQuestion in pause_branch / side-effect confirmation) on the canvas.
         const pendingApproval = findPendingApprovalCard(newBotMessages) ?? pausedQuestionApproval;
         if (expired && (pendingApproval || pendingQ || resolvingQuestion)) {
           if (executionChecked) {
@@ -799,7 +808,8 @@ export class TeamworkOrchestrator {
         }
 
         // 2. AskUserQuestion interception (auto_resolve OR real live upstream Bot consultation!).
-        if (input.workflow.questionPolicy !== "pause_branch" && pendingQ && !resolvingQuestion && !manualQuestions.has(pendingQ.messageId) && !answeredQuestionMessageIds.has(pendingQ.messageId)) {
+        // Side-effect confirmation cards never auto-resolve or consult upstream Bots; they always pause for the owner.
+        if (!mustPauseQuestion && pendingQ && !resolvingQuestion && !answeredQuestionMessageIds.has(pendingQ.messageId)) {
           resolvingQuestion = true;
           try {
             let liveUpstreamAnswer: string | undefined;
@@ -818,7 +828,7 @@ export class TeamworkOrchestrator {
 
             if (settled || input.signal.aborted) return;
             const resolved = resolveAutonomousAskUserQuestion(
-              { questions: pendingQ.data.questions },
+              pendingQInput,
               {
                 runId: input.run.id,
                 nodeId: input.node.id,

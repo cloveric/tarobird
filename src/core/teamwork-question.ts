@@ -2,6 +2,8 @@ import type { TeamworkAutonomousTurnContext } from "../client-protocol/teamwork-
 
 export {
   formatAutonomousQuestionAuditMarkdown,
+  isSideEffectConfirmationCard,
+  isSideEffectConfirmationQuestion,
   matchUpstreamAnswerToOptions,
   resolveAutonomousAskUserQuestion,
   type AutonomousQuestionResolution,

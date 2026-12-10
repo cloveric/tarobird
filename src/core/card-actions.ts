@@ -3,6 +3,7 @@ import { createSteerSplitCoordinator } from "./steer-split.js";
 import {
   formatAutonomousQuestionAuditMarkdown,
   getTeamworkAutonomousTurn,
+  isSideEffectConfirmationCard,
   resolveAutonomousAskUserQuestion,
 } from "./teamwork-question.js";
 import { deliverBackgroundTaskResponse } from "./background-task-delivery.js";
@@ -146,12 +147,17 @@ export async function requestCoreApproval(input: {
     return { behavior: "deny" };
   }
 
-  // Team work autonomous workflows (`auto_resolve`) never stall waiting for a human to answer
-  // an AskUserQuestion card: auto-resolve deterministically and post an audit note.
-  // (`upstream_resolve` lets the card surface so the client orchestrator can consult the live upstream Bot.)
+  // Team work autonomous workflows (`auto_resolve`) auto-resolve routine AskUserQuestion cards
+  // deterministically and post an audit note. Confirmation cards for side effects (publish, send,
+  // delete, pay) are NEVER auto-answered under any policy and always pause for the owner.
+  // (`upstream_resolve` lets non-side-effect cards surface so the client orchestrator can consult the live upstream Bot.)
   if (isAskUserQuestionRequest(input.request)) {
     const autonomousTurn = getTeamworkAutonomousTurn(input.conversationKey, input.replyTo);
-    if (autonomousTurn && autonomousTurn.policy === "auto_resolve") {
+    if (
+      autonomousTurn
+      && autonomousTurn.policy === "auto_resolve"
+      && !isSideEffectConfirmationCard(input.request.toolInput)
+    ) {
       const locale = input.locale ?? "zh";
       const resolution = resolveAutonomousAskUserQuestion(input.request.toolInput, autonomousTurn);
       if (resolution.records.length > 0) {

@@ -507,3 +507,125 @@ it("settles parallel App nodes on stop and discards a late result after a new ru
   expect(execute.mock.calls.filter(([input]) => input.run.goal === "First").map(([input]) => input.node.id)).toEqual([a!.id, "b", "c"]);
   expect(vi.mocked(callbacks.onRunUpdate).mock.calls.at(-1)?.[0].id).toBe(second.id);
 });
+
+function questionCardMessage(
+  id: string,
+  conversationId: string,
+  replyTo: string,
+  botId: string,
+  title: string,
+  questions: Array<{ header: string; question: string; options: Array<{ label: string; description?: string }> }>,
+): Message {
+  return message(id, conversationId, {
+    authorId: botId,
+    replyTo,
+    blocks: [{
+      type: "card",
+      title,
+      elements: [{
+        type: "form",
+        name: "askq_form",
+        extra: {
+          tarocub_questions: {
+            version: 1,
+            requestId: `req_${id}`,
+            questions: questions.map(q => ({
+              ...q,
+              multiSelect: false,
+              required: true,
+              allowFreeText: true,
+            })),
+          },
+        },
+        children: [{
+          type: "button",
+          name: "askq_submit",
+          text: "Submit",
+          actionId: `act_${id}`,
+          extra: { form_action_type: "submit" },
+        }],
+      }],
+    }],
+  });
+}
+
+it.each(["auto_resolve", "upstream_resolve"] as const)(
+  "pauses side-effect confirmation cards in the App runner under %s without submitting or consulting upstream",
+  async (questionPolicy) => {
+    const { orchestrator, workflow, messages, send, start } = fixture("manual");
+    workflow.questionPolicy = questionPolicy;
+    const running = start("Produce and publish");
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      const inputA = messages.conv_a![0]!;
+      messages.conv_a!.push(message("reply_a", "conv_a", { authorId: "bot_a", replyTo: inputA.id }));
+
+      await vi.advanceTimersByTimeAsync(1_500);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+      const inputB = messages.conv_b![0]!;
+      messages.conv_b!.push(questionCardMessage(
+        "confirm_pub",
+        "conv_b",
+        inputB.id,
+        "bot_b",
+        "发布确认",
+        [{
+          header: "发布确认",
+          question: "是否立即发布到小红书？",
+          options: [{ label: "确认发布（推荐）" }, { label: "先不发" }],
+        }],
+      ));
+
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(orchestrator.currentRun?.nodeStates.b).toMatchObject({
+        status: "blocked",
+        pendingApproval: { messageId: "confirm_pub", title: "发布确认" },
+      });
+      // Must neither auto-submit interaction.submit nor consult upstream node A.
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send.mock.calls.some(([frame]) => (frame as { type?: string }).type === "interaction.submit")).toBe(false);
+    } finally {
+      orchestrator.stop();
+      await running;
+    }
+  },
+);
+
+it("still auto-resolves routine choice cards in the App runner under auto_resolve", async () => {
+  const { orchestrator, workflow, messages, send, start } = fixture("manual");
+  workflow.questionPolicy = "auto_resolve";
+  const running = start("Choose backend");
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    const inputA = messages.conv_a![0]!;
+    messages.conv_a!.push(questionCardMessage(
+      "routine_q",
+      "conv_a",
+      inputA.id,
+      "bot_a",
+      "Storage",
+      [{
+        header: "Storage",
+        question: "Which persistence backend should we use?",
+        options: [{ label: "In-memory only" }, { label: "SQLite (Recommended)" }],
+      }],
+    ));
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    await vi.waitFor(() => expect(
+      send.mock.calls.some(([frame]) => (frame as { type?: string }).type === "interaction.submit"),
+    ).toBe(true));
+    const submitCall = send.mock.calls.find(([frame]) => (frame as { type?: string }).type === "interaction.submit")![0] as unknown as {
+      messageId: string;
+      values: Record<string, unknown>;
+    };
+    expect(submitCall).toMatchObject({ messageId: "routine_q", values: { q0: "1" } });
+    expect(orchestrator.currentRun?.resolvedQuestions).toHaveLength(1);
+    expect(orchestrator.currentRun?.resolvedQuestions[0]!.chosenAnswer).toBe("SQLite (Recommended)");
+  } finally {
+    orchestrator.stop();
+    await running;
+  }
+});

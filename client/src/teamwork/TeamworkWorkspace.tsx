@@ -281,6 +281,7 @@ export function TeamworkWorkspace({
   const [workflows, setWorkflows] = useState<TeamworkWorkflow[]>([]);
   const workflowChoicesRequest = useRef<{ epoch: number } | undefined>(undefined);
   const workflowSwitcherId = useId();
+  const questionPolicyHintId = useId();
   const workflowSwitcherTrigger = useRef<HTMLButtonElement>(null);
   const workflowTitleInput = useRef<HTMLInputElement>(null);
   const [workflowSwitcherTarget, setWorkflowSwitcherTarget] = useState<TeamworkStorageTarget>();
@@ -2810,22 +2811,30 @@ export function TeamworkWorkspace({
                 </label>
 
                 <label style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                  <span>{t("AskUserQuestion 策略")}</span>
+                  <span>{t("提问处理方式")}</span>
                   <select
                     className="teamwork-select"
+                    aria-describedby={questionPolicyHintId}
                     value={config.questionPolicy}
                     disabled={running}
                     onChange={e => updateConfig(prev => ({ ...prev, questionPolicy: e.target.value as TeamworkQuestionPolicy }))}
                   >
-                    <option value="auto_resolve">{t("自动代答 + 留痕假设（推荐）")}</option>
-                    <option value="upstream_resolve">{t("结合上游上下文代答 + 留痕假设")}</option>
-                    <option value="pause_branch">{t("遇到提问时挂起分支")}</option>
+                    <option value="auto_resolve">{t("Bot 自动替我决定（留痕）")}</option>
+                    <option value="upstream_resolve">{t("参考上游自动决定（留痕）")}</option>
+                    <option value="pause_branch">{t("Bot 提问时暂停，等我在 Team work 里回答")}</option>
                   </select>
                 </label>
               </div>
               <span>
                 {t("{0} 个节点 · {1} 条连线", config.nodes.length, config.edges.length)}
               </span>
+            </div>
+            <div id={questionPolicyHintId} className="teamwork-policy-hint">
+              {config.questionPolicy === "pause_branch"
+                ? t("Bot 需要你选择或确认时会弹出提问卡片并暂停当前分支，等你回答后再交给下游。")
+                : config.questionPolicy === "upstream_resolve"
+                  ? t("优先参考上游节点结论自动代答并留痕；涉及发布、发送、删除、付款的确认始终暂停等你决定。")
+                  : t("常规选择由 Bot 按推荐自动决定并记录假设；涉及发布、发送、删除、付款的确认始终暂停等你决定。")}
             </div>
           </div>
         </div>
@@ -2844,7 +2853,7 @@ export function TeamworkWorkspace({
             </header>
             <div className="teamwork-drawer-body">
               <strong style={{ fontSize: 12 }}>
-                {t("AskUserQuestion 自动代答与假设记录（{0}）", resolvedQuestionCount)}
+                {t("自动代答与假设记录（{0}）", resolvedQuestionCount)}
               </strong>
               {resolvedQuestionCount === 0 ? (
                 <p style={{ margin: 0, fontSize: 12, color: "var(--muted)" }}>

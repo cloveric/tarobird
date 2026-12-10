@@ -1000,6 +1000,13 @@
   max-width: 100%;
   min-width: 0;
 }
+.teamwork-policy-hint {
+  margin-top: -2px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted, #666);
+  overflow-wrap: anywhere;
+}
 
 /* Right Slide-Over Drawer (Audit / Legacy Agent Bus) */
 .teamwork-drawer {

@@ -18,6 +18,7 @@ import {
 } from "../src/client-protocol/teamwork.js";
 import {
   formatAutonomousQuestionAuditMarkdown,
+  isSideEffectConfirmationCard,
   matchUpstreamAnswerToOptions,
   resolveAutonomousAskUserQuestion,
 } from "../src/core/teamwork-question.js";
@@ -217,6 +218,23 @@ describe("Team work autonomous AskUserQuestion resolution", () => {
     });
     expect(prompt).toContain(TEAMWORK_AUTONOMOUS_MARKER);
     expect(prompt).toContain("Implement the backend tables");
+    expect(prompt).toContain("不可逆外部副作用");
+    expect(prompt).toContain("publish / send / delete / pay");
+
+    const upstreamPrompt = composeTeamworkNodePrompt({
+      workflowName: "Release Flow",
+      nodes: [nodeA!, nodeB!],
+      edges: [edge],
+      runId: "twr_demo_up",
+      goal: "Ship Teamwork v1",
+      node: nodeB!,
+      questionPolicy: "upstream_resolve",
+      upstreamInputs: [],
+    });
+    expect(upstreamPrompt).toContain(TEAMWORK_AUTONOMOUS_MARKER);
+    expect(upstreamPrompt).toContain("policy=upstream_resolve");
+    expect(upstreamPrompt).toContain("publish / send / delete / pay");
+
     const pausedPrompt = composeTeamworkNodePrompt({
       workflowName: "Release Flow",
       nodes: [nodeA!, nodeB!],
@@ -228,6 +246,245 @@ describe("Team work autonomous AskUserQuestion resolution", () => {
       upstreamInputs: [],
     });
     expect(pausedPrompt).not.toContain(TEAMWORK_AUTONOMOUS_MARKER);
+    expect(pausedPrompt).toContain("AskUserQuestion");
+    expect(pausedPrompt).toContain("request_user_input");
+    expect(pausedPrompt).toContain("ask_question");
+    expect(pausedPrompt).toContain("The branch pauses until the owner answers");
+    expect(pausedPrompt).toContain("Do not end your turn with a question in plain text");
+    expect(pausedPrompt).toContain("publishing, sending, deleting, or paying");
+    expect(pausedPrompt).toContain("「确认发布」 / 「先不发」");
+  });
+
+  it("never auto-answers side-effect confirmation cards under any policy or upstream answer", () => {
+    const sideEffectCards = [
+      {
+        questions: [{
+          header: "发布确认",
+          question: "是否将成片发布到小红书？",
+          options: [{ label: "确认发布（推荐）" }, { label: "先不发" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "小红书",
+          question: "内容已准备好，现在操作吗？",
+          options: [{ label: "立即发 (推荐)" }, { label: "先不发" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "Publish",
+          question: "Publish this post to X now?",
+          options: [{ label: "Publish now (Recommended)" }, { label: "Save as draft" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "Deploy",
+          question: "Deploy v2.1 to production?",
+          options: [{ label: "Yes (Recommended)" }, { label: "No" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "Git",
+          question: "git push --force origin main?",
+          options: [{ label: "Proceed (Recommended)" }, { label: "Cancel" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "发送确认",
+          question: "确认向 50 位客户发送这封邮件吗？",
+          options: [{ label: "确认发送 (推荐)" }, { label: "暂不发送" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "Send email",
+          question: "Send this invoice to the client now?",
+          options: [{ label: "Send now (Recommended)" }, { label: "Keep draft" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "删除确认",
+          question: "确定要永久删除这 12 个云端文件吗？",
+          options: [{ label: "确认删除（推荐）" }, { label: "取消" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "Delete files",
+          question: "Delete the old production records?",
+          options: [{ label: "Delete permanently (Recommended)" }, { label: "Keep" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "付款确认",
+          question: "确认支付 ¥199 开通年度会员吗？",
+          options: [{ label: "确认支付（推荐）" }, { label: "取消" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "Payment",
+          question: "Proceed with paying $49.00?",
+          options: [{ label: "Pay $49.00 (Recommended)" }, { label: "Cancel" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "公開確認",
+          question: "この記事を公開してもよろしいですか？",
+          options: [{ label: "公開する（推奨）" }, { label: "下書きのまま" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "送信確認",
+          question: "メールを送信しますか？",
+          options: [{ label: "送信する（推奨）" }, { label: "キャンセル" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "削除確認",
+          question: "データを削除しますか？",
+          options: [{ label: "削除する（推奨）" }, { label: "キャンセル" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "決済確認",
+          question: "1,500円を支払いますか？",
+          options: [{ label: "支払う（推奨）" }, { label: "キャンセル" }],
+        }],
+      },
+      {
+        title: "Publish confirmation",
+        questions: [{
+          header: "Action",
+          question: "Continue?",
+          options: [{ label: "Yes (Recommended)" }, { label: "No" }],
+        }],
+      },
+      {
+        questions: [{
+          header: "Action",
+          question: "Confirm next step",
+          options: [
+            { label: "Proceed (Recommended)", description: "Publishes the video to Xiaohongshu" },
+            { label: "Wait", description: "Keep as local draft" },
+          ],
+        }],
+      },
+      {
+        questions: [{
+          header: "Account",
+          question: "This action cannot be undone. Proceed?",
+          options: [{ label: "Proceed (Recommended)" }, { label: "Cancel" }],
+        }],
+      },
+      // Multi-question card mixing one routine question and one side-effect confirmation must pause as a whole.
+      {
+        questions: [
+          {
+            header: "Format",
+            question: "Which video container?",
+            options: [{ label: "MP4 (Recommended)" }, { label: "MOV" }],
+          },
+          {
+            header: "发布确认",
+            question: "导出后直接发布吗？",
+            options: [{ label: "确认发布 (推荐)" }, { label: "先不发" }],
+          },
+        ],
+      },
+      // Free-text side-effect confirmation must not be auto-answered even with an upstream reply.
+      {
+        questions: [{
+          header: "Confirm deletion",
+          question: "Reply CONFIRM to delete the production bucket",
+          options: [],
+        }],
+      },
+    ];
+
+    for (const card of sideEffectCards) {
+      expect(isSideEffectConfirmationCard(card)).toBe(true);
+      expect(resolveAutonomousAskUserQuestion(card, { nodeId: "node_b" })).toMatchObject({
+        answers: {},
+        formValues: {},
+        records: [],
+        summaryText: "",
+      });
+      expect(resolveAutonomousAskUserQuestion(card, {
+        nodeId: "node_b",
+        upstreamAnswerText: "选择选项 1，确认执行",
+      })).toMatchObject({
+        answers: {},
+        formValues: {},
+        records: [],
+        summaryText: "",
+      });
+    }
+  });
+
+  it("still auto-resolves ordinary non-side-effect choice cards", () => {
+    const routineCards = [
+      {
+        header: "视频风格",
+        question: "选择视频主风格",
+        options: [{ label: "手绘科普（推荐）" }, { label: "纯文字动态" }],
+        expected: "手绘科普（推荐）",
+      },
+      {
+        header: "Release notes",
+        question: "Which format should we use for the release notes?",
+        options: [{ label: "Bullet list (Recommended)" }, { label: "Markdown table" }],
+        expected: "Bullet list (Recommended)",
+      },
+      {
+        header: "Sort order",
+        question: "Which sort order should the report use?",
+        options: [{ label: "Newest first (Recommended)" }, { label: "Alphabetical" }],
+        expected: "Newest first (Recommended)",
+      },
+      {
+        header: "Messaging library",
+        question: "Which library should we use to send notifications?",
+        options: [{ label: "Nodemailer (Recommended)" }, { label: "Resend SDK" }],
+        expected: "Nodemailer (Recommended)",
+      },
+      {
+        header: "Payment provider",
+        question: "Which payment SDK should we prototype?",
+        options: [{ label: "Stripe (Recommended)" }, { label: "Paddle" }],
+        expected: "Stripe (Recommended)",
+      },
+      {
+        header: "Endpoint",
+        question: "Which HTTP method for the item cleanup API?",
+        options: [{ label: "DELETE (Recommended)" }, { label: "POST" }, { label: "GET" }],
+        expected: "DELETE (Recommended)",
+      },
+      {
+        header: "标题风格",
+        question: "发布时用哪套标题风格？",
+        options: [{ label: "悬念型标题 (推荐)" }, { label: "数据型标题" }],
+        expected: "悬念型标题 (推荐)",
+      },
+    ];
+
+    for (const item of routineCards) {
+      const payload = { questions: [{ header: item.header, question: item.question, options: item.options }] };
+      expect(isSideEffectConfirmationCard(payload)).toBe(false);
+      const resolved = resolveAutonomousAskUserQuestion(payload, { nodeId: "node_b" });
+      expect(resolved.records).toHaveLength(1);
+      expect(resolved.answers[item.question]).toBe(item.expected);
+    }
   });
 
   it("resolves explicitly recommended single and multi-select choices with an audit record", () => {

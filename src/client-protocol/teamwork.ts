@@ -566,7 +566,7 @@ function teamworkConversationNames(nodes: readonly TeamworkNode[]): string[] {
 }
 
 /** Build the structured prompt dispatched to a node during a Teamwork run,
- * embedding the autonomous policy directive so Bots never stall on AskUserQuestion. */
+ * embedding the question policy rules for autonomous or pause-on-question execution. */
 export function composeTeamworkNodePrompt(input: {
   workflowName: string;
   runId: string;
@@ -622,13 +622,22 @@ export function composeTeamworkNodePrompt(input: {
       lines.push(body || "(上游未返回正文)");
     }
   }
-  if (input.questionPolicy !== "pause_branch") {
+  if (input.questionPolicy === "pause_branch") {
+    lines.push(
+      "",
+      "## 提问与确认规则 / Question & Confirmation Rules",
+      "- When you need the owner to choose or confirm, ask with a question card (`AskUserQuestion` / `request_user_input` / `ask_question`). The branch pauses until the owner answers.",
+      "- Do not end your turn with a question in plain text — plain-text replies complete this node and hand off downstream.",
+      "- For a side-effectful step (such as publishing, sending, deleting, or paying), use a question card with explicit confirmation options (e.g., 「确认发布」 / 「先不发」) instead of asking in plain text.",
+    );
+  } else {
     lines.push(
       "",
       "## 工作流自主执行规则 / Autonomous Workflow Rules",
-      "- 当前处于 Team work 自动化工作流中，禁止调用 AskUserQuestion 或向终端用户弹出交互式提问卡片。",
+      "- 当前处于 Team work 自动化工作流中，常规选择与澄清请勿调用 AskUserQuestion 或向终端用户弹出交互式提问卡片。",
       "- 如遇次要歧义或可合理推断的细节，请直接采用最佳工程实践/默认假设继续完成，并在回复末尾用「假设说明」简要列出你的假设，供事后复盘。",
       "- 如遇无法绕过的缺失信息，请在纯文本回复中明确指出缺口和建议方案，不要阻塞等待人工点选。",
+      "- 例外（不可逆副作用确认）：涉及发布、发送、删除、付款等不可逆外部副作用（publish / send / delete / pay）需要主人确认时，必须使用提问卡片并给出明确确认选项（如「确认发布」 / 「先不发」），系统会始终暂停等待主人亲自确认，不会自动代答。",
     );
   }
   return lines.join("\n").trim();
