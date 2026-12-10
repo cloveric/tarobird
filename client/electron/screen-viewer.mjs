@@ -17,7 +17,7 @@ export class ScreenViewers {
       if(Math.max(value.width,value.height)>limit.longEdge||value.width*value.height>limit.area||limit.h264Only&&value.codec!=='h264')throw new Error('screen_stream_invalid');
     };
     if (this.viewers.size >= 2 || this.viewers.has(id)) throw new Error('screen_viewers_full');
-    const abort = new AbortController(), viewer = { args, abort, pending: new Map(), visible: true, controlReady: false, inputFocused: false, canControl: false, queued: [], queuedBytes: 0 };
+    const abort = new AbortController(), viewer = { args, abort, pending: new Map(), visible: true, controlReady: false, inputFocused: false, canControl: false, leaseId: undefined, heldKeys: new Set(), heldButtons: new Set(), queued: [], queuedBytes: 0 };
     this.viewers.set(id, viewer);
     const current = () => active() && this.epoch === epoch && this.viewers.get(id) === viewer && !abort.signal.aborted && !this.window.isDestroyed();
     const fail = reason => this.close(id, reason);
@@ -55,15 +55,48 @@ export class ScreenViewers {
           }
           const command = screenViewerCommandSchema.parse(data);
           if (command.sessionId !== id || command.generation !== base.generation) throw new Error('screen_session_changed');
-          if (['input', 'control', 'renew'].includes(command.type) && (!viewer.visible || !this.window.isFocused() || !this.window.isVisible() || this.window.isMinimized())) {
+          const windowVisible = viewer.visible && this.window.isVisible() && !this.window.isMinimized();
+          if (['input', 'control', 'renew'].includes(command.type) && !windowVisible) {
+            viewer.inputFocused = false; viewer.canControl = false; viewer.leaseId = undefined;
+            viewer.heldKeys.clear(); viewer.heldButtons.clear(); this.syncMenuShortcuts();
             send({ type: 'release', ...base });
             // The Hub answers nothing for a session it never leased, so a refused
             // `control` must be reported here or the document waits for a lease forever.
             if (command.type === 'control') post({ type: 'control-refused' });
             return;
           }
+          if (!this.window.isFocused()) {
+            if (command.type === 'control') {
+              send({ type: 'release', ...base });
+              post({ type: 'control-refused' });
+              return;
+            }
+            if (command.type === 'renew') {
+              if (!viewer.canControl || command.leaseId !== viewer.leaseId) return;
+            }
+            if (command.type === 'input') {
+              const releasingHeld = viewer.canControl && command.leaseId === viewer.leaseId
+                && ((command.event.kind === 'key' && !command.event.down && viewer.heldKeys.has(command.event.code))
+                  || (command.event.kind === 'button' && !command.event.down && viewer.heldButtons.has(command.event.button)));
+              if (!releasingHeld) return;
+            }
+            // While the window is visible but unfocused (e.g. clicking another monitor),
+            // allow `renew` on the active lease and allow lifting held keys/buttons.
+          }
+          if (command.type === 'input' && viewer.canControl && command.leaseId === viewer.leaseId) {
+            if (command.event.kind === 'key') {
+              if (command.event.down) viewer.heldKeys.add(command.event.code);
+              else viewer.heldKeys.delete(command.event.code);
+            } else if (command.event.kind === 'button') {
+              if (command.event.down) viewer.heldButtons.add(command.event.button);
+              else viewer.heldButtons.delete(command.event.button);
+            }
+          }
           if (command.type === 'visibility') viewer.visible = command.visible;
-          if (['release', 'disconnect'].includes(command.type) || command.type === 'visibility' && !command.visible) { viewer.inputFocused = false; viewer.canControl = false; this.syncMenuShortcuts(); }
+          if (['release', 'disconnect'].includes(command.type) || command.type === 'visibility' && !command.visible) {
+            viewer.inputFocused = false; viewer.canControl = false; viewer.leaseId = undefined;
+            viewer.heldKeys.clear(); viewer.heldButtons.clear(); this.syncMenuShortcuts();
+          }
           send(command);
         } catch { fail('screen_port_invalid'); }
       });
@@ -71,7 +104,16 @@ export class ScreenViewers {
       viewer.control = openScreenSocket(route, pin, 'control', args.join.controlTicket, { signal: abort.signal, close: fail, receive: value => {
         const event = screenViewerEventSchema.parse(value);
         if (event.type === 'state' ? event.session.id !== id || event.session.generation !== base.generation : event.sessionId !== id) throw new Error('screen_session_changed');
-        if (event.type === 'state') { viewer.canControl = event.session.state === 'controlling' && !!event.lease; if (!viewer.canControl) { viewer.inputFocused = false; this.syncMenuShortcuts(); } }
+        if (event.type === 'state') {
+          const leaseId = event.session.state === 'controlling' ? event.lease?.id : undefined;
+          viewer.canControl = !!leaseId;
+          if (viewer.leaseId !== leaseId) {
+            viewer.leaseId = leaseId;
+            viewer.heldKeys.clear();
+            viewer.heldButtons.clear();
+          }
+          if (!viewer.canControl) { viewer.inputFocused = false; this.syncMenuShortcuts(); }
+        }
         if (event.type === 'attached') {
           if (viewer.controlReady) throw new Error('screen_control_attached_twice');
           viewer.controlReady = true;
@@ -107,9 +149,18 @@ export class ScreenViewers {
     if (!this.window.isDestroyed()) this.window.webContents.setIgnoreMenuShortcuts?.(
       [...this.viewers.values()].some(viewer => viewer.inputFocused && viewer.canControl && viewer.visible));
   }
+  windowBlur() {
+    for (const viewer of this.viewers.values()) viewer.inputFocused = false;
+    this.syncMenuShortcuts();
+  }
   visibility(id, visible) {
     const viewer = this.viewers.get(id); if (!viewer) return;
-    viewer.visible = visible; if (!visible) { viewer.inputFocused = false; viewer.canControl = false; this.syncMenuShortcuts(); }
+    viewer.visible = visible;
+    if (!visible) {
+      viewer.inputFocused = false; viewer.canControl = false; viewer.leaseId = undefined;
+      viewer.heldKeys.clear(); viewer.heldButtons.clear();
+      this.syncMenuShortcuts();
+    }
     viewer.send?.({ type: 'visibility', sessionId: id, generation: viewer.args.join.session.generation, visible });
   }
   windowVisibility(visible) {
@@ -121,14 +172,18 @@ export class ScreenViewers {
     }
   }
   releaseAll() {
-    for (const [id, viewer] of this.viewers) { viewer.inputFocused = false; viewer.canControl = false; viewer.send?.({ type: 'release', sessionId: id, generation: viewer.args.join.session.generation }); }
+    for (const [id, viewer] of this.viewers) {
+      viewer.inputFocused = false; viewer.canControl = false; viewer.leaseId = undefined;
+      viewer.heldKeys.clear(); viewer.heldButtons.clear();
+      viewer.send?.({ type: 'release', sessionId: id, generation: viewer.args.join.session.generation });
+    }
     this.syncMenuShortcuts();
   }
   close(id, reason = 'screen_disconnected') {
     const viewer = this.viewers.get(id); if (!viewer) return;
     this.viewers.delete(id); this.syncMenuShortcuts(); clearInterval(viewer.timer);
     try { viewer.port?.postMessage({ type: 'closed', reason }); } catch {}
-    viewer.abort.abort(); viewer.port?.close(); viewer.pending.clear(); viewer.queued.length = 0; viewer.queuedBytes = 0;
+    viewer.abort.abort(); viewer.port?.close(); viewer.pending.clear(); viewer.heldKeys.clear(); viewer.heldButtons.clear(); viewer.queued.length = 0; viewer.queuedBytes = 0;
   }
   retire() { this.epoch++; for (const id of this.viewers.keys()) this.close(id, 'native_document_retired'); }
 }

@@ -68,7 +68,7 @@ export class DesktopServices {
     this.watch('leave-full-screen', () => { this.settledFullscreen = false; });
     for (const name of ['resize', 'move', 'enter-full-screen', 'leave-full-screen', 'maximize', 'unmaximize']) this.watch(name, () => this.emit('window-state', null));
     for (const name of ['show', 'hide', 'minimize', 'restore']) this.watch(name, () => this.emit('window-state', { visible: this.window.isVisible(), minimized: this.window.isMinimized() }));
-    this.watch('blur', () => this.screenViewers?.releaseAll());
+    this.watch('blur', () => this.screenViewers?.windowBlur());
     for (const name of ['hide', 'minimize']) this.watch(name, () => this.screenViewers?.windowVisibility(false));
     for (const name of ['show', 'restore']) this.watch(name, () => this.screenViewers?.windowVisibility(this.window.isVisible() && !this.window.isMinimized()));
     // Electron does not retain the Windows overlay when a taskbar button is

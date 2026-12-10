@@ -537,9 +537,14 @@ test("controlling a Mac hides the local pointer over the picture only and shows 
  await page.screenshot({path:info.outputPath("controlling-mac.png")});
  // Stop control: back at once.
  await page.getByRole("button",{name:"停止控制",exact:true}).click();await expect(page.getByRole("button",{name:"开始控制",exact:true})).toBeVisible();expect(await cursor()).not.toBe("none");
- // Window focus leaves: control is released and the pointer returns in the same step.
+ // Window focus leaves: input pauses on the same lease and the pointer returns; clicking the canvas resumes and delivers the click.
  await start();await page.evaluate(()=>window.dispatchEvent(new Event("blur")));
- await expect(page.getByRole("button",{name:"开始控制",exact:true})).toBeVisible();expect(await cursor()).not.toBe("none");
+ await expect(page.getByRole("button",{name:"停止控制",exact:true})).toBeVisible();
+ await expect(page.locator(".screen-state[role=status]")).toContainText("已暂停输入，点击画面继续");
+ expect(await cursor()).not.toBe("none");
+ await canvas.click();await expect.poll(cursor).toBe("none");
+ await expect(page.locator(".screen-state[role=status]")).toContainText("正在控制");
+ await page.getByRole("button",{name:"停止控制",exact:true}).click();await expect(page.getByRole("button",{name:"开始控制",exact:true})).toBeVisible();
  // The picture stops updating: the pointer returns as soon as it is stale.
  await start();await page.evaluate(()=>{(window as any).screenFixture.active=false;});
  await expect.poll(cursor,{timeout:4000}).not.toBe("none");await expect(page.getByRole("button",{name:"停止控制",exact:true})).toHaveCount(0);

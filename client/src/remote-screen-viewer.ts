@@ -1,3 +1,4 @@
+import { screenIsModifier } from "../../src/client-protocol/screen-keys.js";
 import { SCREEN_FLIGHT_MAX, SCREEN_FLIGHT_MIN, SCREEN_HELD_MAX_MS, screenH264Codec, screenQualityProfile, type ScreenQuality } from "../../src/client-protocol/screen-quality.js";
 import { SCREEN_FRAME_FRESH_MS, screenStreamSchema, screenViewerEventSchema, type ScreenInputEvent, type ScreenPointer, type ScreenJoin, type ScreenStream } from "../../src/client-protocol/remote-screen.js";
 import { readScreenFrame, SCREEN_HEADER_BYTES } from "../../src/client-protocol/screen-wire.js";
@@ -8,10 +9,14 @@ import { SCREEN_RTC_SEQUENCE_START, type ScreenRtcFrame } from "../../src/client
 import { ScreenRtcReceiver, type ScreenRtcSignaling, type RtcDraw, type RtcFailure, type RtcStats } from "./screen-rtc-receiver.js";
 
 export type ViewerRtcProgress = "not_negotiated" | "waiting" | "trying" | RtcFailure;
-export type ViewerState = { pointer?: ScreenPointer; inputTransport?: ScreenPerformanceSnapshot["inputTransport"]; state: string; reason?: string; controlAllowed?: boolean; controlling: boolean; pending: boolean; fresh: boolean; width?: number; height?: number; metrics?: ScreenPerformanceSnapshot; rtcProgress?: ViewerRtcProgress; rtcHdDecoderUnavailable?: boolean; rtcVideoActive?: boolean };
+export type ViewerState = { pointer?: ScreenPointer; inputTransport?: ScreenPerformanceSnapshot["inputTransport"]; state: string; reason?: string; controlAllowed?: boolean; controlling: boolean; inputPaused?: boolean; pending: boolean; fresh: boolean; width?: number; height?: number; metrics?: ScreenPerformanceSnapshot; rtcProgress?: ViewerRtcProgress; rtcHdDecoderUnavailable?: boolean; rtcVideoActive?: boolean };
 /** Desktop input validity: this window is focused and visible and the canvas
  * holds focus, so clicking the chat input stops remote control at once. */
 export function screenCanvasFocused(canvas: HTMLCanvasElement) { return document.hasFocus() && document.activeElement === canvas && document.visibilityState === "visible"; }
+/** Desktop lease-renewal validity: the document is visible and the canvas still
+ * owns this window's focus slot, even when the OS window itself is unfocused
+ * (e.g. working on another monitor). */
+export function screenCanvasRenewActive(canvas: HTMLCanvasElement) { return document.visibilityState === "visible" && document.activeElement === canvas; }
 export type RemoteScreenViewerOptions = {
   /** Carries this session's messages; the Electron main process by default. */
   transport?: ScreenViewerTransport;
@@ -19,10 +24,14 @@ export type RemoteScreenViewerOptions = {
    * accepted before their receipts, and every receipt then says how long this
    * viewer held the frame. Omitted: three, and receipts as they always were. */
   flight?: number;
-  /** Whether local input may drive the target right now. Gates every input,
-   * lease renewal and the `input-focus` report; `screenCanvasFocused` by default.
+  /** Whether local input may drive the target right now. Gates every input
+   * and the `input-focus` report; `screenCanvasFocused` by default.
    * A replacement must only add the viewer's own controls, never loosen the rest. */
   inputActive?: (canvas: HTMLCanvasElement) => boolean;
+  /** Whether an active control lease may keep renewing right now. Defaults to
+   * `screenCanvasRenewActive` on desktop, or to `inputActive` when a custom
+   * `inputActive` is supplied (mobile and tests). */
+  renewActive?: (canvas: HTMLCanvasElement) => boolean;
   /** Route label & UDP opt-in state reported by the Host for the performance overlay. */
   routeHint?: ScreenRouteKind;
   udpRequested?: boolean;
@@ -59,7 +68,7 @@ export const SCREEN_CONTROL_UPGRADE_WAIT_MS = 2000;
 const SCREEN_CONTROL_CONFIRM_GRACE_MS = 500;
 /** One controller object per explicit viewing session; never reconnects/replays. */
 export class RemoteScreenViewer {
-  state: ViewerState = { state: "connecting", controlling: false, pending: false, fresh: false };
+  state: ViewerState = { state: "connecting", controlling: false, inputPaused: false, pending: false, fresh: false };
   private port?: ScreenViewerPort; private decoder?: VideoDecoder; private stream?: ScreenStream;
   private frames = new Map<number, { generation: number; at: number; captureMs: number }>();
   private readonly metricsTracker = new ScreenMetricsTracker();
@@ -91,6 +100,7 @@ export class RemoteScreenViewer {
   private tcpEphemeralAt = -Infinity;
   private moveTimer?: ReturnType<typeof setTimeout>; private pendingMove?: { event: Extract<ScreenInputEvent, { kind: "move" }> | { clientX: number; clientY: number }; leaseId: string; epoch: number };
   private inputFocused = false;
+  private inputPaused = false;
   private controlRequested = false; private controlGeneration = 0;
   /** A Start request not yet sent to the Host: it is held while the UDP
    * attempt is in flight (see `control`). Nothing is requested, no lease exists
@@ -103,6 +113,7 @@ export class RemoteScreenViewer {
   private decodeErrors = 0; private lastKeyframeRequestAt = -Infinity; private recoveringKeyframe = false;
   private keyframeTimer?: ReturnType<typeof setTimeout>;
   private readonly channel: ScreenViewerChannel; private readonly inputActive: (canvas: HTMLCanvasElement) => boolean;
+  private readonly renewActive: (canvas: HTMLCanvasElement) => boolean;
   private readonly flight: number; private readonly reportHeld: boolean;
   constructor(readonly join: ScreenJoin, private canvas: HTMLCanvasElement, private change: (state: ViewerState) => void, options: RemoteScreenViewerOptions = {}) {
     this.rtcSignaling = options.rtcSignaling;
@@ -113,6 +124,7 @@ export class RemoteScreenViewer {
     this.udpRequested = options.udpRequested ?? join.rtc === true;
     this.channel = (options.transport ?? electronScreenViewerTransport)(join);
     this.inputActive = options.inputActive ?? screenCanvasFocused;
+    this.renewActive = options.renewActive ?? (options.inputActive ?? screenCanvasRenewActive);
     this.reportHeld = options.flight !== undefined;
     this.flight = Math.min(SCREEN_FLIGHT_MAX, Math.max(SCREEN_FLIGHT_MIN, Math.floor(options.flight ?? SCREEN_FLIGHT_MIN)));
     this.state.controlAllowed = join.session.controlAllowed;
@@ -137,6 +149,9 @@ export class RemoteScreenViewer {
         this.pauseControl("screen_frame_stale");
       }
       if (this.rtcActive && now - (this.picture?.at ?? this.rtcStartedAt) > RTC_INACTIVE_MS) this.rtc?.fallback("media");
+      if (this.state.controlling && this.lease && !this.inputPaused && !this.inputActive(this.canvas) && this.canRenew()) {
+        this.pauseInput();
+      }
       if (fresh) this.maybeRenew(now);
       // A held Start request follows input focus like control does: leaving the picture drops it.
       if (this.controlWait && !this.focused()) this.cancelControlWait();
@@ -149,7 +164,7 @@ export class RemoteScreenViewer {
   private estServerNow(monoNow: number) { return this.serverClockEpochMs + (monoNow - this.serverClockMonoMs); }
   private pictureFresh(now: number) { return !!this.picture && now < this.picture.localExpiresAt; }
   private maybeRenew(now: number) {
-    if (!this.lease || !this.picture || !this.visible || !this.focused() || this.usedChallenge === this.lease.challenge) return;
+    if (!this.lease || !this.picture || !this.visible || !this.canRenew() || this.usedChallenge === this.lease.challenge) return;
     const remaining = this.picture.localExpiresAt - now;
     if (remaining <= 0) return;
     const challengeSoon = this.lease.challengeExpiresAt !== undefined && this.estServerNow(now) >= this.lease.challengeExpiresAt - RENEW_CHALLENGE_LEAD_MS;
@@ -184,13 +199,19 @@ export class RemoteScreenViewer {
     }
   }
   private update(next: Partial<ViewerState>) {
+    const controlling = next.controlling ?? this.state.controlling;
+    if (!controlling && (this.inputPaused || this.state.inputPaused || next.inputPaused)) {
+      this.inputPaused = false;
+      next = { ...next, inputPaused: false };
+    }
     const changed = (Object.keys(next) as (keyof ViewerState)[]).some(key => this.state[key] !== next[key]);
     if (changed) this.state = { ...this.state, ...next };
     const focused = this.state.controlling && this.focused();
     if (focused !== this.inputFocused) { this.inputFocused = focused; this.send({ type: "input-focus", enabled: focused }); }
     if (changed) this.change(this.state);
   }
-  private focused() { return this.inputActive(this.canvas); }
+  private focused() { return !this.inputPaused && this.inputActive(this.canvas); }
+  private canRenew() { return this.renewActive(this.canvas); }
   private send(value: Record<string, unknown>) {
     if (this.disposed || !this.port) return false;
     this.port.postMessage({ ...value, sessionId: this.join.session.id, generation: this.join.session.generation }); return true;
@@ -506,7 +527,8 @@ export class RemoteScreenViewer {
       const permitted = this.controlRequested && this.visible && (event.streamGeneration ?? 0) >= this.controlGeneration;
       const lease = permitted ? event.lease : undefined;
       if (lease?.id !== this.lease?.id) {
-        this.update({ pointer: lease && this.join.localCursor ? "embedded" : undefined });
+        this.inputPaused = false;
+        this.update({ pointer: lease && this.join.localCursor ? "embedded" : undefined, inputPaused: false });
         this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear(); this.lastRenewAt = -Infinity;
         this.sequence = 0;
         this.leaseInputTransport = lease && this.rtcActive && this.rtc?.inputOpen ? "udp_datachannel" : "tcp";
@@ -570,6 +592,47 @@ export class RemoteScreenViewer {
   }
   private clearControlWait() { clearTimeout(this.controlWait?.timer); this.controlWait = undefined; }
   private cancelControlWait() { if (!this.controlWait) return; this.clearControlWait(); this.update({ pending: false }); }
+  /** Pauses forwarding local input when the window loses focus (e.g. clicking
+   * another monitor) while keeping and renewing the active control lease.
+   * Lifts every held key and mouse button immediately so nothing stays stuck. */
+  pauseInput() {
+    if (this.disposed || this.state.state === "closed") return;
+    if (!this.state.controlling || !this.lease) {
+      if (this.controlWait || this.controlRequested) this.release();
+      return;
+    }
+    this.clearMove(false); this.clearWheel();
+    if (!this.liftHeldInputs()) return;
+    this.clearMove();
+    if (!this.inputPaused || !this.state.inputPaused) {
+      this.inputPaused = true;
+      this.update({ inputPaused: true });
+    }
+  }
+  /** Resumes forwarding input on the existing lease once focus returns to the canvas. */
+  resumeInput() {
+    if (this.disposed || !this.inputPaused) return false;
+    if (!this.state.controlling || !this.lease || !this.visible || !this.inputActive(this.canvas)) return false;
+    this.inputPaused = false;
+    this.update({ inputPaused: false });
+    return true;
+  }
+  private liftHeldInputs() {
+    if (!this.heldKeys.size && !this.heldButtons.size) return true;
+    if (!this.picture) { this.release(); return false; }
+    const keys = [...this.heldKeys].reverse();
+    const orderedKeys = [...keys.filter(code => !screenIsModifier(code)), ...keys.filter(code => screenIsModifier(code))];
+    for (const code of orderedKeys) {
+      if (!this.lease) return false;
+      if (!this.sendInput({ kind: "key", code, down: false }, false, true)) { this.release(); return false; }
+    }
+    const pos = this.lastSentPoint ?? { x: 0, y: 0 };
+    for (const button of [...this.heldButtons].reverse()) {
+      if (!this.lease) return false;
+      if (!this.sendInput({ kind: "button", x: pos.x, y: pos.y, button: button as 0 | 1 | 2, down: false, clicks: 1 }, false, true)) { this.release(); return false; }
+    }
+    return !!this.lease;
+  }
   release() {
     if (this.disposed || this.state.state === "closed") return;
     this.clearControlWait(); this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear(); this.pausedReason = undefined; this.controlRequested = false; this.send({ type: "release" }); this.lease = undefined; this.leaseInputTransport = "tcp"; if (this.rtcActive) this.metricsTracker.setInputTransport(this.rtc?.inputOpen ? "udp_datachannel" : "tcp"); this.usedChallenge = ""; this.lastRenewAt = -Infinity; this.update({ ...(this.state.state === "controlling" ? { state: "viewing" } : {}), controlling: false, pending: false, reason: undefined }); }
@@ -692,10 +755,13 @@ export class RemoteScreenViewer {
     if (this.sendInput(event, critical)) this.lastMoveAt = now;
   }
   private canInput() { return !this.disposed && !!this.lease && this.pictureFresh(performance.now()) && this.visible && this.state.controlling && this.state.fresh && this.focused(); }
-  private canReleaseInput(event: ScreenInputEvent) {
+  private canLiftHeldInput(event: ScreenInputEvent) {
     if ((event.kind !== "key" && event.kind !== "button") || event.down) return false;
     const held = event.kind === "key" ? this.heldKeys.has(event.code) : this.heldButtons.has(event.button);
-    return held && !this.disposed && !!this.lease && !!this.picture && this.visible && this.state.controlling && this.focused();
+    return held && !this.disposed && !!this.lease && !!this.picture && this.visible && this.state.controlling;
+  }
+  private canReleaseInput(event: ScreenInputEvent) {
+    return this.canLiftHeldInput(event) && this.focused();
   }
   pointerMove(position: { clientX: number; clientY: number }) { return this.queueMove({ clientX: position.clientX, clientY: position.clientY }); }
   private queueMove(event: NonNullable<RemoteScreenViewer["pendingMove"]>["event"]) {
@@ -735,8 +801,9 @@ export class RemoteScreenViewer {
     this.flushMove(true);
     return this.sendInput(event);
   }
-  private sendInput(event: ScreenInputEvent, critical = false) {
-    if (!this.lease || !this.picture || (!this.canReleaseInput(event) && !this.canInput())) return false;
+  private sendInput(event: ScreenInputEvent, critical = false, allowUnfocusedRelease = false) {
+    const allowed = allowUnfocusedRelease ? this.canLiftHeldInput(event) : (this.canReleaseInput(event) || this.canInput());
+    if (!this.lease || !this.picture || !allowed) return false;
     if (event.kind === "key") { if (event.down) this.heldKeys.add(event.code); else this.heldKeys.delete(event.code); }
     else if (event.kind === "button") { if (event.down) this.heldButtons.add(event.button); else this.heldButtons.delete(event.button); }
     if (this.leaseInputTransport === "udp_datachannel") {
@@ -769,7 +836,7 @@ export class RemoteScreenViewer {
       if (this.lease) this.release();
       return false;
     }
-    this.send({
+    if (!this.send({
       type: "input",
       desktopId: this.join.session.desktopId,
       displayId: this.join.session.display.id,
@@ -779,7 +846,7 @@ export class RemoteScreenViewer {
       frameSequence: this.picture!.sequence,
       expiresAt: this.picture!.expiresAt,
       event,
-    });
+    })) return false;
     if (event.kind === "move" || event.kind === "button") this.lastSentPoint = { x: event.x, y: event.y };
     return true;
   }
@@ -789,7 +856,7 @@ export class RemoteScreenViewer {
   }
   private fail(reason: string) { if (this.disposed) return; this.update({ state: "closed", reason, controlling: false, pending: false, fresh: false, rtcVideoActive: false }); this.dispose(); }
   dispose() {
-    if (this.disposed) return; this.send({ type: "disconnect" }); this.disposed = true; this.rtc?.stop();
+    if (this.disposed) return; this.send({ type: "disconnect" }); this.disposed = true; this.inputPaused = false; this.rtc?.stop();
     this.clearControlWait(); this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear(); this.clearKeyframeTimer(); clearInterval(this.timer); this.closeDecoder(); this.frames.clear(); this.port?.close();
     this.channel.close();
   }
