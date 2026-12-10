@@ -378,8 +378,8 @@ it("uses direct <video> playback with playoutDelayHint=0, DataChannel input, sin
   try {
     await expect(rtc.start({ width: 2560, height: 1440 })).resolves.toBe(true);
     await vi.advanceTimersByTimeAsync(50);
-    expect(receiverObj.playoutDelayHint).toBe(0);
-    expect(receiverObj.jitterBufferTarget).toBe(0);
+    expect(receiverObj.playoutDelayHint).toBe(0.008);
+    expect(receiverObj.jitterBufferTarget).toBe(8);
 
     // First HD paint still requires exact 2560x1440; smaller initial frame is ignored.
     rtc.receive(stamp(1));
@@ -453,6 +453,6 @@ it("screenRtcGather settles early after a matching candidate instead of waiting 
   for (const fn of listeners.get("icecandidate") ?? []) {
     fn({ candidate: { type: "host", candidate: "candidate:1 1 udp 1 127.0.0.1 5555 typ host" } });
   }
-  await vi.advanceTimersByTimeAsync(120);
+  await vi.advanceTimersByTimeAsync(300);
   await expect(gathering).resolves.toContain("127.0.0.1");
 });

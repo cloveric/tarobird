@@ -22,11 +22,11 @@ export type ScreenQualityProfile = {
   longEdge: number; area: number; macroblocks: number;
   /** The most frames a second this profile captures and encodes. It is a
    * ceiling, not a target: the source delivers its display's own rate (60 on
-   * most screens, 120 on some), `smooth` and `balanced` take up to 120 and
-   * `sharp`, with several times the pixels, up to 60. The target steps down
-   * (`screenRateLadder`) when its encoder cannot take a rate at the encoded
-   * size; a slower viewer or a busy picture lowers the real rate through the
-   * credit window and the byte budget. */
+   * most screens), and all four presets cap at a sustainable 60 fps so lower
+   * presets stay at hardware H.264 cadence rather than thrashing a 120 fps
+   * ladder. The target steps down (`screenRateLadder`) when its encoder cannot
+   * take a rate at the encoded size; a slower viewer or a busy picture lowers
+   * the real rate through the credit window and the byte budget. */
   fps: number;
   /** Per-frame quantizer at rest, and the ceiling congestion may raise it to. */
   qpBase: number; qpMax: number;
@@ -36,8 +36,8 @@ export type ScreenQualityProfile = {
   h264Only: boolean;
 };
 export const SCREEN_QUALITY_PROFILES: Readonly<Record<ScreenQuality, Readonly<ScreenQualityProfile>>> = Object.freeze({
-  smooth: Object.freeze({ longEdge: 1280, area: 1280 * 800, macroblocks: SCREEN_H264_L40_MACROBLOCKS, fps: 120, qpBase: 32, qpMax: 42, bitrate: 1_200_000, h264Only: false }),
-  balanced: Object.freeze({ longEdge: 1920, area: 1920 * 1080, macroblocks: SCREEN_H264_L40_MACROBLOCKS, fps: 120, qpBase: 28, qpMax: 40, bitrate: 2_500_000, h264Only: false }),
+  smooth: Object.freeze({ longEdge: 1280, area: 1280 * 800, macroblocks: SCREEN_H264_L40_MACROBLOCKS, fps: 60, qpBase: 32, qpMax: 42, bitrate: 1_200_000, h264Only: false }),
+  balanced: Object.freeze({ longEdge: 1920, area: 1920 * 1080, macroblocks: SCREEN_H264_L40_MACROBLOCKS, fps: 60, qpBase: 28, qpMax: 40, bitrate: 2_500_000, h264Only: false }),
   qhd: Object.freeze({ longEdge: 2560, area: 2560 * 1440, macroblocks: SCREEN_H264_L51_MACROBLOCKS, fps: 60, qpBase: 28, qpMax: 40, bitrate: 3_000_000, h264Only: true }),
   sharp: Object.freeze({ longEdge: 3072, area: 3072 * 1920, macroblocks: SCREEN_H264_L51_MACROBLOCKS, fps: 60, qpBase: 28, qpMax: 40, bitrate: 3_200_000, h264Only: true }),
 });

@@ -172,3 +172,25 @@ test('a native failure releases the lease instead of throwing into the service',
   assert.equal(t.send({ kind: 'button', x: 0.5, y: 0.5, button: 0, down: true, clicks: 2 }), 'screen_input_denied');
   assert.deepEqual(t.released, ['screen_input_denied']);
 });
+
+test('releaseHeld() lifts held keys and buttons cleanly across a transport handover without dropping the lease or resetting sequence', () => {
+  const t = lab(); t.grant();
+  assert.equal(t.send({ kind: 'key', code: 'ShiftLeft', down: true }), null);
+  assert.equal(t.send({ kind: 'key', code: 'KeyA', down: true }), null);
+  assert.equal(t.send({ kind: 'button', x: 0.5, y: 0.5, button: 0, down: true, clicks: 1 }), null);
+  const seqBefore = t.input.sequence;
+  t.calls.length = 0;
+
+  assert.equal(t.input.releaseHeld(), true);
+  assert.deepEqual(t.calls.map(c => c.slice(0, 3)), [
+    ['key', 0x00, false],
+    ['key', 0x38, false],
+    ['mouse', 'up', 'left'],
+    ['releaseAll'],
+  ]);
+  assert.equal(t.released.length, 0, 'must not release or revoke the control lease');
+  assert.equal(t.input.lease?.leaseId, lease);
+  assert.equal(t.input.sequence, seqBefore);
+  // Subsequent input continues monotonically on the preserved lease.
+  assert.equal(t.send({ kind: 'key', code: 'KeyB', down: true }), null);
+});

@@ -55,15 +55,15 @@ const startMessage = (quality, extra = {}) => {
 
 test('core: each quality sets the real capture constraints, encoder size/rate and quantizer; omitted = legacy balanced', async () => {
   // 1440×900 points @2x: balanced/legacy = 1818×1136, sharp = native 2880×1800.
-  // Rate: smooth and balanced ask for 120, sharp for 60; the legacy start stays at 15.
+  // Rate: smooth, balanced, qhd and sharp all target sustainable 60 fps hardware cadence; legacy stays at 15.
   // The stream declares the size's own level (what viewers have always been sent: 4.0, or 5.1 above 1080p-class);
-  // the encoder is given the level the size needs AT THAT RATE (4.2, 5.1 and 5.2 here).
-  const expected = { smooth: [1280, 800, 32, 42, 'avc1.640028', 'avc1.64002A', 120], balanced: [1818, 1136, 28, 40, 'avc1.640028', 'avc1.640033', 120],
+  // the encoder is given the level the size needs AT THAT RATE (4.0, 4.2, 5.1 and 5.2 here).
+  const expected = { smooth: [1280, 800, 32, 42, 'avc1.640028', 'avc1.640028', 60], balanced: [1818, 1136, 28, 40, 'avc1.640028', 'avc1.64002A', 60],
     qhd: [2428, 1516, 28, 40, 'avc1.640033', 'avc1.640033', 60],
     sharp: [2880, 1800, 28, 40, 'avc1.640033', 'avc1.640034', 60], legacy: [1818, 1136, 28, 40, 'avc1.640028', 'avc1.640028', 15] };
   for (const [quality, [width, height, qpBase, qpMax, codecString, level, fps]] of Object.entries(expected)) {
     const b = browser(); await b.core.handle(startMessage(quality === 'legacy' ? undefined : quality)); await tick();
-    assert.deepEqual(b.requests[0].video, { cursor: 'always', frameRate: { max: fps }, width: { max: width }, height: { max: height } }, `${quality}: capture constraints`);
+    assert.deepEqual(b.requests[0].video, { cursor: 'always', frameRate: { ideal: Math.min(60, fps), max: fps }, width: { max: width }, height: { max: height } }, `${quality}: capture constraints`);
     assert.deepEqual([b.encoders[0].config.width, b.encoders[0].config.height, b.encoders[0].config.framerate, b.encoders[0].config.bitrateMode], [width, height, fps, 'quantizer']);
     const stream = b.sent.find(m => m.type === 'stream').stream;
     assert.deepEqual([stream.width, stream.height, stream.codecString, b.encoders[0].config.codec], [width, height, codecString, level]);
@@ -255,7 +255,7 @@ test('crowding, driven: a viewer that follows at 25 of 60 keeps its quantizer; o
 
 test('crowding, driven: an encoder held to 15 by the fallback ladder is not crowded by the frames its schedule skips', async () => {
   const b = browser({ maxRate: 15 }); await b.core.handle(startMessage('smooth')); await tick();
-  assert.deepEqual([b.encoders[0].config.framerate, b.requests[0].video.frameRate.max], [15, 120], 'the capture keeps the profile rate, the encoder runs at 15');
+  assert.deepEqual([b.encoders[0].config.framerate, b.requests[0].video.frameRate.max], [15, 60], 'the capture keeps the profile rate, the encoder runs at 15');
   const run = await drive(b, { seconds: 8, loop: 5 });
   assert.deepEqual([...new Set(run.qp)], [32]);
   assert.ok(run.frames >= 8 * 14 && run.frames <= 8 * 16, `15 a second were encoded (${run.frames})`);
@@ -281,20 +281,20 @@ test('codec: the declared string depends on size alone; the encoder level is the
 });
 
 test('core: an encoder that cannot take the profile rate gets H.264 at the next lower rate, before VP8 at any rate', async () => {
-  // No level 5.1: a 1080p-class picture cannot be encoded at 120, so it runs at 60 (level 4.2).
-  const b = browser({ codecs: ['avc1.640028', 'avc1.64002A', 'vp8'] }); await b.core.handle(startMessage('balanced')); await tick();
+  // No level 5.1: a 1080p-class picture requested at 120 cannot be encoded at 120, so it runs at 60 (level 4.2).
+  const b = browser({ codecs: ['avc1.640028', 'avc1.64002A', 'vp8'] }); await b.core.handle(startMessage('balanced', { fps: 120 })); await tick();
   const session = b.core.sessions.get('s1'), stream = b.sent.find(m => m.type === 'stream').stream;
   assert.deepEqual([b.encoders[0].config.codec, b.encoders[0].config.framerate, stream.codec, stream.codecString], ['avc1.64002A', 60, 'h264', 'avc1.640028']);
   assert.deepEqual([session.profile.fps, session.interval], [60, 1000 / 60], 'the whole session runs at the accepted rate');
   // A reset keeps the choice.
   await b.core.handle({ type: 'reset', sessionId: 's1', streamGeneration: 2, geometryRevision: 1 });
   assert.equal(b.encoders[1].config.framerate, 60);
-  // Level 4.0 only: two steps down, to 30.
+  // Level 4.0 only: steps down from 60 to 30.
   const d = browser({ codecs: ['avc1.640028', 'vp8'] }); await d.core.handle({ ...startMessage('balanced'), codecs: ['h264', 'vp8'] }); await tick();
   assert.deepEqual([d.encoders[0].config.codec, d.encoders[0].config.framerate], ['avc1.640028', 30]);
-  // VP8 only: the profile rate is still tried first.
+  // VP8 only: the profile rate (60) is tried first.
   const c = browser({ codecs: ['vp8'] }); await c.core.handle({ ...startMessage('balanced'), codecs: ['h264', 'vp8'] }); await tick();
-  assert.deepEqual([c.encoders[0].config.codec, c.encoders[0].config.framerate], ['vp8', 120]);
+  assert.deepEqual([c.encoders[0].config.codec, c.encoders[0].config.framerate], ['vp8', 60]);
 });
 
 test('core: a variable-bitrate-only encoder gets the profile bitrate (legacy 2.5 Mbps unchanged)', async () => {

@@ -196,11 +196,13 @@ export function createCaptureCore(env) {
     // The capture itself is constrained to the encoded size and rate: a lower
     // quality never captures full resolution only to discard it.
     const stream = await getDisplayMedia({ audio: false,
-      video: { cursor: 'always', frameRate: { max: settings.fps }, width: { max: encode.width }, height: { max: encode.height } } });
+      video: { cursor: 'always', frameRate: { ideal: Math.min(60, settings.fps), max: settings.fps }, width: { max: encode.width }, height: { max: encode.height } } });
     if (!live(session, epoch)) { for (const track of stream.getTracks()) track.stop(); return; }
     const [track] = stream.getVideoTracks();
     session.track = track;
-    track.contentHint = 'text';
+    // Leave contentHint unset/cleared so Chromium desktop capture does not
+    // throttle interactive scrolling/pointer motion down to 15-30 fps.
+    track.contentHint = '';
     track.addEventListener?.('ended', () => fail(session, 'screen_capture_failed', new Error('track_ended')));
     const actual = track.getSettings?.() ?? {};
     session.canvas = new OffscreenCanvas(encode.width, encode.height);

@@ -5,10 +5,13 @@ import { screenRtcBitrateBudget } from '../../src/client-protocol/screen-quality
 
 const SEND_META_EVERY_MS = 40;
 const STATS_POLL_MS = 1000;
-const HD_SAMPLE_EARLY_MS = 2;
+const SAMPLE_EARLY_MS = 2;
 const MAX_DC_INPUT_BYTES = SCREEN_MAX_CONTROL_BYTES;
 const MAX_CLOCK_UNCERTAINTY_MS = 500;
-const MAX_RTP_GAP_MS = 10_000;
+// Signed 32-bit 90 kHz RTP delta covers ~6.6 hours; allow long static-screen
+// idle gaps while validating against monotonic elapsed time.
+const MAX_RTP_GAP_MS = 20_000_000;
+const MAX_RTP_FUTURE_SLOP_MS = 250;
 const MAX_CLOCK_DRIFT_MS = 500;
 const DC_INPUT_KINDS = new Set(['move', 'wheel', 'button', 'key', 'text']);
 
@@ -43,7 +46,8 @@ export class ScreenRtcSender {
     this.profile = profile;
     this.hd = profile.h264Only;
     this.quality = profile.quality ?? (this.hd ? (encode.width > 2560 || encode.height > 2560 ? 'sharp' : 'qhd') : (encode.width <= 1280 && encode.height <= 800 ? 'smooth' : 'balanced'));
-    this.maxFps = this.hd ? Math.min(profile.fps, SCREEN_RTC_HD_H264_MAX_FPS) : profile.fps;
+    this.maxFps = Math.min(profile.fps, SCREEN_RTC_HD_H264_MAX_FPS);
+    this.iceRestarted = false;
     this.canvas = undefined;
     this.context = undefined;
     this.timestamps = new Map();
@@ -93,6 +97,10 @@ export class ScreenRtcSender {
         if (this.abort.signal.aborted || typeof data !== 'string' || data.length > MAX_DC_INPUT_BYTES) return;
         let parsed;
         try { parsed = JSON.parse(data); } catch { return; }
+        if (parsed?.type === 'ping') {
+          try { channel.send(JSON.stringify({ type: 'pong', ...(typeof parsed.t === 'number' ? { t: parsed.t } : {}) })); } catch { /* closing */ }
+          return;
+        }
         if (!parsed || parsed.type !== 'input' || !DC_INPUT_KINDS.has(parsed.event?.kind)) return;
         this.send({ type: 'rtc-input', sessionId, nonce, input: parsed });
       };
@@ -124,20 +132,33 @@ export class ScreenRtcSender {
       },
     })).pipeTo(streams.writable, { signal: this.abort.signal }).catch(() => this.fail());
     peer.onconnectionstatechange = () => {
-      if (peer.connectionState === 'connected') void this.#pollStats();
-      else if (peer.connectionState === 'failed') this.fail();
+      if (peer.connectionState === 'connected') {
+        this.iceRestarted = false;
+        void this.#pollStats();
+      } else if (peer.connectionState === 'failed') this.fail();
+    };
+    peer.oniceconnectionstatechange = () => {
+      if (peer.iceConnectionState === 'connected' || peer.iceConnectionState === 'completed') {
+        this.iceRestarted = false;
+        void this.#pollStats();
+      } else if (peer.iceConnectionState === 'disconnected' && !this.iceRestarted && typeof peer.restartIce === 'function') {
+        this.iceRestarted = true;
+        try { peer.restartIce(); } catch { /* unsupported */ }
+      } else if (peer.iceConnectionState === 'failed') {
+        this.fail();
+      }
     };
     const answer = await screenRtcGather(peer, await peer.createAnswer(), mode, this.abort.signal);
     const negotiatedH264 = /^a=rtpmap:\d+\s+H264\//im.test(answer);
     const targetFps = this.hd
       ? Math.min(this.profile.fps, negotiatedH264 ? SCREEN_RTC_HD_H264_MAX_FPS : SCREEN_RTC_HD_MAX_FPS)
-      : this.profile.fps;
+      : Math.min(this.profile.fps, SCREEN_RTC_HD_H264_MAX_FPS);
     this.maxFps = targetFps;
     const params = sender.getParameters();
     if (params.encodings.length) {
       params.encodings[0].maxBitrate = budget.maxBitrate;
       params.encodings[0].maxFramerate = targetFps;
-      params.degradationPreference = this.hd ? 'balanced' : 'maintain-framerate';
+      params.degradationPreference = 'maintain-framerate';
       await sender.setParameters(params);
     }
     this.abort.signal.throwIfAborted();
@@ -190,7 +211,8 @@ export class ScreenRtcSender {
       // Ignore duplicate RTP slices from the same frame and reject backward RTP.
       if (deltaTicks <= 0) return;
       const deltaMs = deltaTicks / 90;
-      if (deltaMs > MAX_RTP_GAP_MS) {
+      const monotonicElapsedMs = encPerf - this.firstWrittenPerf;
+      if (deltaMs > MAX_RTP_GAP_MS || this.rtpAccumMs + deltaMs > monotonicElapsedMs + MAX_RTP_FUTURE_SLOP_MS) {
         this.clockInvalid = true;
         this.fail();
         return;
@@ -200,17 +222,19 @@ export class ScreenRtcSender {
       this.cMax = Math.min(this.cMax, encPerf - this.rtpAccumMs);
     }
 
-    // Detect clock inversion / SSRC discontinuity or wall-vs-monotonic drift.
+    // Detect clock inversion / SSRC discontinuity.
     if (this.cMax < this.cMin - 20) {
       this.clockInvalid = true;
       this.fail();
       return;
     }
     const nowWall = this.now();
-    if (Math.abs((nowWall - this.firstWrittenWall) - (encPerf - this.firstWrittenPerf)) > MAX_CLOCK_DRIFT_MS) {
-      this.clockInvalid = true;
-      this.fail();
-      return;
+    const wallDrift = (nowWall - this.firstWrittenWall) - (encPerf - this.firstWrittenPerf);
+    if (Math.abs(wallDrift) > MAX_CLOCK_DRIFT_MS) {
+      // Re-anchor the wall-clock offset cleanly on NTP/system clock adjustments
+      // instead of permanently tearing down a healthy UDP connection.
+      this.firstWrittenWall += wallDrift;
+      if (Math.abs(wallDrift) > 1000) return;
     }
     // Refuse to attest while clock interval uncertainty is too wide (e.g. a
     // long-stalled first frame before subsequent frames tighten cMax).
@@ -269,13 +293,14 @@ export class ScreenRtcSender {
     if (!this.writer || this.writing || this.peer?.connectionState !== 'connected') return;
     const perfMs = this.perf();
     const rect = frame?.visibleRect;
-    if (this.hd && rect) {
-      if (rect.width < this.encode.width || rect.height < this.encode.height) { this.fail(); return; }
-      // Anchor the cadence to the encoder clock. Restarting the interval at
-      // each accepted frame silently halves a 75 Hz source targeting 60 fps.
+    if (rect) {
+      if (this.hd && (rect.width < this.encode.width || rect.height < this.encode.height)) { this.fail(); return; }
+      // Anchor the cadence to the encoder clock for all presets. Restarting the
+      // interval at each accepted frame silently halves a 75 Hz source targeting
+      // 60 fps, and unpaced 120/144 Hz input starves lower presets.
       const interval = 1000 / this.maxFps;
       const due = this.nextSampleAt ?? perfMs;
-      if (perfMs + HD_SAMPLE_EARLY_MS < due) return;
+      if (perfMs + SAMPLE_EARLY_MS < due) return;
       this.nextSampleAt = perfMs - due >= interval ? perfMs + interval : due + interval;
     }
     if (this.firstWrittenPerf === undefined) {

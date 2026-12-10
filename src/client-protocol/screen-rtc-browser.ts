@@ -164,14 +164,14 @@ export function screenRtcConfiguration(mode: ScreenRtcMode, ice?: ScreenRtcIce):
 }
 
 /** Gather ICE candidates for `mode` and stop early once a route-matching
- * candidate arrives (with a brief settle window for sibling interfaces) instead
- * of waiting up to 2.4 s for unrelated interfaces to time out. Preserves full
- * signed-SDP candidate filtering and Ed25519 binding. */
+ * candidate arrives (with a brief settle window for sibling interfaces on
+ * multi-NIC hosts) instead of waiting up to 5 s for unrelated interfaces to
+ * time out. Preserves full signed-SDP candidate filtering and Ed25519 binding. */
 export async function screenRtcGather(peer: RTCPeerConnection, description: RTCSessionDescriptionInit, mode: ScreenRtcMode, signal: AbortSignal) {
   await peer.setLocalDescription(description);
   if (peer.iceGatheringState !== "complete") await new Promise<void>((resolve, reject) => {
-    const maxWaitMs = mode === "lan" || mode === "tailscale" ? 900 : 1800;
-    const settleMs = mode === "relay" ? 80 : 120;
+    const maxWaitMs = mode === "lan" || mode === "tailscale" ? 1500 : 2500;
+    const settleMs = mode === "relay" ? 150 : 300;
     let settleTimer: ReturnType<typeof setTimeout> | undefined;
     const done = () => {
       clearTimeout(timer);
