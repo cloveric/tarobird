@@ -1,6 +1,7 @@
 import { preparePairing } from "./fixtures/pairing-invite.js";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { createHash, randomBytes } from "node:crypto";
+import { createSocket } from "node:dgram";
 import { createServer } from "node:http";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -202,17 +203,34 @@ for (const viewport of [
   });
 }
 
-test("sandboxed HTML blocks comment smuggling, host access, storage access, and external network requests", async ({ page }) => {
+test("sandboxed HTML blocks comment smuggling, WebRTC/UDP STUN, nested srcdoc recovery, DNS-prefetch/meta overrides, host access, storage access, and external network requests", async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   let trapHits = 0;
   const trap = createServer((_req, res) => { trapHits += 1; res.writeHead(200); res.end("trap"); });
   await new Promise<void>(resolve => trap.listen(0, "127.0.0.1", () => resolve()));
   const trapPort = (trap.address() as { port: number }).port;
 
-  const hostileHtml = `<!-- <head> --><html lang="zh" class="demo-theme"><head><title>Hostile</title></head><body>
+  let stunPackets = 0;
+  const stunTrap = createSocket("udp4");
+  stunTrap.on("message", () => { stunPackets += 1; });
+  await new Promise<void>(resolve => stunTrap.bind(0, "127.0.0.1", () => resolve()));
+  const stunPort = stunTrap.address().port;
+
+  const hostileHtml = `<!-- <head> --><html lang="zh" class="demo-theme"><head>
+    <title>Hostile</title>
+    <meta http-equiv="x-dns-prefetch-control" content="on">
+    <meta name="referrer" content="unsafe-url">
+    <meta http-equiv="refresh" content="0;url=http://127.0.0.1:${trapPort}/refresh">
+    <base href="http://127.0.0.1:${trapPort}/">
+    <link rel="dns-prefetch" href="//dns-leak.invalid">
+    <link rel="preconnect" href="https://preconnect-leak.invalid">
+  </head><body>
     <h1>安全隔离测试</h1>
     <img src="http://127.0.0.1:${trapPort}/track.png" alt="local-trap">
     <img src="https://example.invalid/track.png" alt="remote-trap">
+    <iframe srcdoc="<script>parent.__staticIframeRtc = typeof window.RTCPeerConnection;</script>"></iframe>
+    <template id="tpl"><iframe srcdoc="<script>1</script>"></iframe><link rel="dns-prefetch" href="//tpl.invalid"><p>tpl-ok</p></template>
+    <div id="sink"></div>
     <pre id="probe">running</pre>
     <script>
       (async () => {
@@ -224,6 +242,21 @@ test("sandboxed HTML blocks comment smuggling, host access, storage access, and 
           topBlocked: false,
           storageBlocked: false,
           fetchBlocked: false,
+          rtcType: typeof window.RTCPeerConnection,
+          webkitRtcType: typeof window.webkitRTCPeerConnection,
+          rtcDataChannelType: typeof window.RTCDataChannel,
+          rtcConfigurable: Object.getOwnPropertyDescriptor(window, "RTCPeerConnection")?.configurable ?? null,
+          rtcCtorBlocked: false,
+          workerBlocked: false,
+          dnsPrefetchMetaValues: [...document.querySelectorAll('meta[http-equiv="x-dns-prefetch-control" i]')].map(m => m.getAttribute("content")),
+          referrerMetaValues: [...document.querySelectorAll('meta[name="referrer" i]')].map(m => m.getAttribute("content")),
+          refreshMetaCount: document.querySelectorAll('meta[http-equiv="refresh" i]').length,
+          baseCount: document.querySelectorAll("base").length,
+          resourceHintLinkCount: document.querySelectorAll('link[rel*="dns-prefetch" i], link[rel*="preconnect" i]').length,
+          staticIframeCount: document.querySelectorAll("iframe").length,
+          templateBlockedCount: document.getElementById("tpl")?.content.querySelectorAll("iframe, link").length ?? -1,
+          nestedSrcdocBlocked: false,
+          dynamicDomBlocked: false,
         };
         try { void parent.document.cookie; } catch { result.parentBlocked = true; }
         try { window.top.pwned = true; result.topBlocked = window.top.pwned !== true; } catch { result.topBlocked = true; }
@@ -239,6 +272,66 @@ test("sandboxed HTML blocks comment smuggling, host access, storage access, and 
         } catch {
           // blocked by CSP connect-src 'none'
         }
+        try {
+          const pc = new window.RTCPeerConnection({ iceServers: [{ urls: "stun:127.0.0.1:${stunPort}" }] });
+          pc.createDataChannel("leak");
+          await pc.setLocalDescription(await pc.createOffer());
+        } catch {
+          result.rtcCtorBlocked = true;
+        }
+        result.workerBlocked = await new Promise((resolve) => {
+          try {
+            const blob = new Blob(["postMessage('worker-ran');"], { type: "text/javascript" });
+            const worker = new Worker(URL.createObjectURL(blob));
+            const timer = setTimeout(() => { worker.terminate(); resolve(true); }, 250);
+            worker.onmessage = () => { clearTimeout(timer); worker.terminate(); resolve(false); };
+            worker.onerror = () => { clearTimeout(timer); worker.terminate(); resolve(true); };
+          } catch {
+            resolve(true);
+          }
+        });
+
+        // Attempt dynamic nested iframe / srcdoc WebRTC recovery across DOM sinks.
+        const stunPayload = "<scr" + "ipt>try{parent.__recoveredRtc=typeof window.RTCPeerConnection;const p=new RTCPeerConnection({iceServers:[{urls:'stun:127.0.0.1:${stunPort}'}]});p.createDataChannel('x');p.createOffer().then(o=>p.setLocalDescription(o));}catch{}</scr" + "ipt>";
+        const f1 = document.createElement("iframe");
+        f1.srcdoc = stunPayload;
+        f1.setAttribute("srcdoc", stunPayload);
+        document.body.appendChild(f1);
+
+        const sink = document.getElementById("sink");
+        sink.innerHTML = '<iframe srcdoc="' + stunPayload.replace(/"/g, "&quot;") + '"></iframe><link rel="dns-prefetch" href="//dyn.invalid"><meta name="referrer" content="unsafe-url">';
+        sink.insertAdjacentHTML("beforeend", '<iframe srcdoc="' + stunPayload.replace(/"/g, "&quot;") + '"></iframe>');
+        const range = document.createRange();
+        range.selectNodeContents(sink);
+        sink.appendChild(range.createContextualFragment('<iframe srcdoc="' + stunPayload.replace(/"/g, "&quot;") + '"></iframe>'));
+        const f2 = document.createElement("iframe");
+        range.insertNode(f2);
+
+        const dynLink = document.createElement("link");
+        dynLink.rel = "dns-prefetch";
+        dynLink.href = "//dyn-prop.invalid";
+        document.head.appendChild(dynLink);
+        const dynMeta = document.createElement("meta");
+        dynMeta.setAttribute("http-equiv", "refresh");
+        dynMeta.setAttribute("content", "0;url=http://127.0.0.1:${trapPort}/dyn-refresh");
+        document.head.appendChild(dynMeta);
+
+        await new Promise(resolve => setTimeout(resolve, 120));
+        result.nestedSrcdocBlocked = (
+          f1.srcdoc === ""
+          && f1.contentWindow === null
+          && !f1.isConnected
+          && !f2.isConnected
+          && window.frames.length === 0
+          && document.querySelectorAll("iframe").length === 0
+          && window.__staticIframeRtc === undefined
+          && window.__recoveredRtc === undefined
+        );
+        result.dynamicDomBlocked = (
+          document.querySelectorAll('link[rel*="dns-prefetch" i]').length === 0
+          && document.querySelectorAll('meta[http-equiv="refresh" i]').length === 0
+          && document.querySelectorAll('meta[name="referrer" i]').length === 1
+        );
         document.getElementById("probe").textContent = JSON.stringify(result);
       })();
     </script>
@@ -307,16 +400,33 @@ test("sandboxed HTML blocks comment smuggling, host access, storage access, and 
       topBlocked: true,
       storageBlocked: true,
       fetchBlocked: true,
+      rtcType: "undefined",
+      webkitRtcType: "undefined",
+      rtcDataChannelType: "undefined",
+      rtcConfigurable: false,
+      rtcCtorBlocked: true,
+      workerBlocked: true,
+      dnsPrefetchMetaValues: ["off"],
+      referrerMetaValues: ["no-referrer"],
+      refreshMetaCount: 0,
+      baseCount: 0,
+      resourceHintLinkCount: 0,
+      staticIframeCount: 0,
+      templateBlockedCount: 0,
+      nestedSrcdocBlocked: true,
+      dynamicDomBlocked: true,
     });
 
     expect(await page.evaluate(() => (window as unknown as { pwned?: unknown }).pwned)).toBeUndefined();
     expect(trapHits).toBe(0);
+    expect(stunPackets).toBe(0);
     expect(nonCspExternalRequests).toEqual([]);
     expect(networkResponses.every(url => !/^https?:/.test(url) || new URL(url).hostname === "127.0.0.1")).toBe(true);
   } finally {
     await page.close();
     await hub.close();
     await new Promise<void>(resolve => trap.close(() => resolve()));
+    stunTrap.close();
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -415,6 +525,123 @@ test("Workspace Files panel renders HTML preview by default and toggles cleanly 
 
     await panel.locator(".wf-preview-bar").getByRole("button", { name: "渲染", exact: true }).click();
     await expect(guest.getByRole("heading", { name: "工作区 HTML 实时预览", exact: true })).toBeVisible();
+
+    // Closing the Workspace Files panel unmounts the sandboxed iframe immediately,
+    // and reopening restores the preview cleanly.
+    await guest.locator("#ws-toggle").click();
+    await expect(guest.locator("#ws-status")).toHaveText("已交互更新");
+    await panel.getByRole("button", { name: "关闭文件面板", exact: true }).click();
+    await expect(panel).toBeHidden();
+    await expect(panel.locator("iframe.html-preview-frame")).toHaveCount(0);
+
+    await page.locator(".host-workspace:not([hidden]) .conversation-header").getByRole("button", { name: "文件", exact: true }).click();
+    await expect(panel).toBeVisible();
+    await expect(panel.locator("iframe.html-preview-frame")).toHaveCount(1);
+    await expect(guest.getByRole("heading", { name: "工作区 HTML 实时预览", exact: true })).toBeVisible();
+    await expect(guest.locator("#ws-status")).toHaveText("初始状态");
+  } finally {
+    await page.close();
+    await hub.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("mobile HTML preview keeps WorkspaceFilesPanel stage borders intact and pads truncated preview notes in modals", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const root = await mkdtemp(path.join(os.tmpdir(), "html-preview-mobile-css-"));
+  const stateDir = path.join(root, "hub");
+  const ws = path.join(root, "workspace");
+  await mkdir(ws, { recursive: true });
+  await writeFile(path.join(ws, "preview-demo.html"), WORKSPACE_HTML);
+
+  const botState = path.join(stateDir, "bots", "bot_ws");
+  await mkdir(botState, { recursive: true });
+  await writeFile(path.join(botState, "config.json"), JSON.stringify({ workspacePath: ws }));
+
+  const hub = await HubServer.start({ stateDir, clientDir: path.resolve("dist") });
+  (hub as unknown as { botManager: unknown }).botManager = {
+    owns: async (id: string) => id === "bot_ws",
+    beginShutdown: () => {},
+    close: async () => {},
+    shutdownComplete: true,
+  };
+  await hub.store.db.run(
+    "INSERT INTO bots(id,name,secret_hash,engine,online) VALUES('bot_ws','Designer',?,'claude',1)",
+    [hashSecret(randomBytes(16).toString("hex"))],
+  );
+  const conv = await hub.store.createConversation("owner", ["bot_ws"], "移动端 HTML 样式测试", "mobile_html_css");
+
+  // Create a >1 MB HTML attachment so the chat preview modal renders the truncated note.
+  const largeHtml = `<!doctype html><html><head><title>Large</title></head><body><h1>大文件预览</h1><p>${"A".repeat(1024 * 1024 + 2048)}</p></body></html>`;
+  const largeBytes = Buffer.from(largeHtml, "utf8");
+  const attachmentId = await hub.attachments.importForBot(
+    "bot_ws",
+    { conversationId: conv.id, name: "large-report.html", size: largeBytes.length, mime: "text/html", sha256: createHash("sha256").update(largeBytes).digest("hex") },
+    largeBytes,
+  );
+  await hub.store.publishBotMessage("bot_ws", {
+    conversationId: conv.id,
+    blocks: [{ type: "file", attachmentId, name: "large-report.html", mime: "text/html", size: largeBytes.length }],
+    status: "complete",
+  });
+
+  try {
+    await pairClient(page, hub);
+    await enterMobileChat(page, conv.title);
+
+    // 1. Mobile modal preview of >1 MB HTML pads .html-preview-note horizontally and keeps full-bleed stage.
+    await page.getByRole("region", { name: "large-report.html", exact: true }).getByRole("button", { name: /^预览(?: |$)/ }).click();
+    const dialog = previewDialog(page);
+    await expect(dialog).toBeVisible();
+    const note = dialog.locator(".html-preview-note");
+    await expect(note).toBeVisible();
+    const notePadding = await note.evaluate(el => {
+      const style = getComputedStyle(el);
+      return { left: style.paddingLeft, right: style.paddingRight };
+    });
+    expect(notePadding).toEqual({ left: "12px", right: "12px" });
+    const modalStageBorders = await dialog.locator(".html-preview-stage").evaluate(el => {
+      const style = getComputedStyle(el);
+      return {
+        top: style.borderTopWidth,
+        right: style.borderRightWidth,
+        bottom: style.borderBottomWidth,
+        left: style.borderLeftWidth,
+        radius: style.borderTopLeftRadius,
+      };
+    });
+    expect(modalStageBorders).toEqual({ top: "1px", right: "0px", bottom: "0px", left: "0px", radius: "0px" });
+    await page.screenshot({ path: info.outputPath("mobile-truncated-html-modal.png"), animations: "disabled" });
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+
+    // 2. Mobile WorkspaceFilesPanel HTML stage retains its full 4-sided card border and rounded corners.
+    const header = page.locator(".conversation-header:visible");
+    await header.getByRole("button", { name: "更多聊天操作", exact: true }).click();
+    const actions = page.getByRole("dialog", { name: "聊天操作", exact: true });
+    await actions.getByRole("button", { name: "工作区文件", exact: true }).click();
+    const panel = page.locator("aside.workspace-files-panel.workspace-files-phone");
+    await expect(panel).toBeVisible();
+    await panel.locator(".wf-row", { hasText: "preview-demo.html" }).locator(".wf-row-main").click();
+    const guest = guestFrame(panel);
+    await expect(guest.getByRole("heading", { name: "工作区 HTML 实时预览", exact: true })).toBeVisible();
+
+    const wsStageBorders = await panel.locator(".html-preview-stage").evaluate(el => {
+      const style = getComputedStyle(el);
+      return {
+        top: style.borderTopWidth,
+        right: style.borderRightWidth,
+        bottom: style.borderBottomWidth,
+        left: style.borderLeftWidth,
+        radius: style.borderTopLeftRadius,
+      };
+    });
+    expect(wsStageBorders.top).toBe("1px");
+    expect(wsStageBorders.right).toBe("1px");
+    expect(wsStageBorders.bottom).toBe("1px");
+    expect(wsStageBorders.left).toBe("1px");
+    expect(wsStageBorders.radius).not.toBe("0px");
+    await page.screenshot({ path: info.outputPath("mobile-workspace-html-preview.png"), animations: "disabled" });
   } finally {
     await page.close();
     await hub.close();

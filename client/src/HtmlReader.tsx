@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Code2, Eye, RotateCw } from "lucide-react";
 import {
   canRunSandboxedHtmlScripts,
   prepareHtmlPreviewDocument,
   resolveHtmlPreviewSandboxSrc,
 } from "./html-preview.js";
+import { RuntimeHostActiveContext } from "./RuntimeHost.js";
 import { t, useLocale } from "./i18n.js";
 import "./html-reader.css";
 
@@ -21,6 +22,7 @@ export function HtmlReader({
   onModeChange,
   hideToolbar = false,
   reloadVersion = 0,
+  active = true,
   sourceRenderer,
 }: {
   text: string;
@@ -30,9 +32,12 @@ export function HtmlReader({
   onModeChange?: (mode: HtmlPreviewMode) => void;
   hideToolbar?: boolean;
   reloadVersion?: number;
+  active?: boolean;
   sourceRenderer?: ReactNode;
 }) {
   useLocale();
+  const hostActive = useContext(RuntimeHostActiveContext);
+  const frameActive = active && hostActive;
   const [internalMode, setInternalMode] = useState<HtmlPreviewMode>("preview");
   const [internalReload, setInternalReload] = useState(0);
   const activeMode = mode ?? internalMode;
@@ -74,17 +79,20 @@ export function HtmlReader({
   const deliveredFrameRef = useRef<HTMLIFrameElement | null>(null);
 
   const deliverDocument = useCallback(() => {
-    if (!allowScripts || activeMode !== "preview") return;
+    if (!allowScripts || activeMode !== "preview" || !frameActive) return;
     const frame = frameRef.current;
     if (!frame || deliveredFrameRef.current === frame) return;
     const target = frame.contentWindow;
     if (!target) return;
     deliveredFrameRef.current = frame;
     target.postMessage({ type: "tarobird-html-preview-init", document: srcDoc, title: frameTitle }, "*");
-  }, [activeMode, allowScripts, frameTitle, srcDoc]);
+  }, [activeMode, allowScripts, frameActive, frameTitle, srcDoc]);
 
-  useEffect(() => {
-    if (!allowScripts || activeMode !== "preview") return;
+  useLayoutEffect(() => {
+    if (!allowScripts || activeMode !== "preview" || !frameActive) {
+      deliveredFrameRef.current = null;
+      return;
+    }
     const onMessage = (event: MessageEvent) => {
       if (event.source !== frameRef.current?.contentWindow) return;
       if (
@@ -97,7 +105,7 @@ export function HtmlReader({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [activeMode, allowScripts, deliverDocument]);
+  }, [activeMode, allowScripts, frameActive, deliverDocument]);
 
   return (
     <div className="html-reader">
@@ -144,7 +152,7 @@ export function HtmlReader({
 
       {activeMode === "preview" ? (
         <div className="html-preview-stage">
-          {allowScripts ? (
+          {frameActive && (allowScripts ? (
             <iframe
               key={frameKey}
               ref={frameRef}
@@ -166,7 +174,7 @@ export function HtmlReader({
               referrerPolicy="no-referrer"
               allow={HTML_PREVIEW_ALLOW}
             />
-          )}
+          ))}
         </div>
       ) : sourceRenderer ? (
         <div className="html-preview-source-wrap">{sourceRenderer}</div>

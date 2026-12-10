@@ -1220,6 +1220,7 @@ export function WorkspaceFilesPanel({
                         mode={rawHtml ? "source" : "preview"}
                         hideToolbar
                         reloadVersion={htmlReload}
+                        active={visible}
                         sourceRenderer={<CodeBlock text={preview.content} language={preview.language} className="wf-code-block" copyLabel={t("复制内容")}/>}
                       />
                     : <CodeBlock text={preview.content} language={preview.language} className="wf-code-block" copyLabel={t("复制内容")}/>}

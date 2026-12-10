@@ -30,7 +30,6 @@
   .html-reader-segmented{padding:2px}
   .html-reader-segmented>button{min-height:40px;padding:0 12px;font-size:13px}
   .html-reader-reload{min-height:44px;padding:0 12px;font-size:13px}
-  .html-preview-stage,.html-preview-source{border-left:0;border-right:0;border-bottom:0}
 }
 @media(max-width:360px){
   .html-reader-toolbar{gap:4px 6px}
