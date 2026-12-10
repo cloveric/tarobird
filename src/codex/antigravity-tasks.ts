@@ -39,12 +39,12 @@ type BoundedRead = {
   size: number;
 };
 
-type TranscriptToolCall = {
+export type TranscriptToolCall = {
   name: string;
   args?: Record<string, unknown>;
 };
 
-type TranscriptStep = {
+export type TranscriptStep = {
   stepIndex: number;
   type: string;
   source?: string;
@@ -59,7 +59,7 @@ type TranscriptStep = {
   toolCalls: TranscriptToolCall[];
 };
 
-type ParentMessage = {
+export type ParentMessage = {
   sender: string;
   timestamp: number;
   content: string;
@@ -69,7 +69,7 @@ type ParentMessage = {
   stepIndex?: number;
 };
 
-type SubagentMeta = {
+export type SubagentMeta = {
   conversationId: string;
   typeName?: string;
   role?: string;
@@ -78,7 +78,7 @@ type SubagentMeta = {
   mtimeMs: number;
 };
 
-type ParsedWorkflowAgent = {
+export type ParsedWorkflowAgent = {
   key: string;
   conversationId?: string;
   typeName?: string;
@@ -88,12 +88,12 @@ type ParsedWorkflowAgent = {
   resultPreview?: string;
 };
 
-type ParsedWorkflowPhase = {
+export type ParsedWorkflowPhase = {
   name: string;
   agents: ParsedWorkflowAgent[];
 };
 
-type ParsedWorkflowLog = {
+export type ParsedWorkflowLog = {
   phases: ParsedWorkflowPhase[];
   agents: ParsedWorkflowAgent[];
   logs: string;
@@ -132,7 +132,7 @@ export type ReadAntigravityTasksOptions = {
   excludeSwarm?: boolean;
 };
 
-function isSafeSegment(value: string): boolean {
+export function isSafeSegment(value: string): boolean {
   return Boolean(value) && value !== "." && value !== ".." && SAFE_SEGMENT_RE.test(value);
 }
 
@@ -186,7 +186,7 @@ function parseTimestamp(value: unknown): number | undefined {
   return undefined;
 }
 
-function resolveSessionDir(brainDir: string, sessionId: string): string | null {
+export function resolveSessionDir(brainDir: string, sessionId: string): string | null {
   if (!isSafeSegment(sessionId)) return null;
   const root = path.resolve(brainDir);
   const target = path.resolve(root, sessionId);
@@ -195,7 +195,7 @@ function resolveSessionDir(brainDir: string, sessionId: string): string | null {
   return target;
 }
 
-function resolveSystemPath(sessionDir: string, ...segments: string[]): string | null {
+export function resolveSystemPath(sessionDir: string, ...segments: string[]): string | null {
   for (const seg of segments) {
     if (!isSafeSegment(seg)) return null;
   }
@@ -217,7 +217,7 @@ function resolveWithin(baseDir: string, ...segments: string[]): string | null {
   return target;
 }
 
-async function readBoundedText(filePath: string, maxBytes: number, fromTail = false): Promise<BoundedRead | null> {
+export async function readBoundedText(filePath: string, maxBytes: number, fromTail = false): Promise<BoundedRead | null> {
   let handle;
   try {
     handle = await open(filePath, "r");
@@ -314,7 +314,7 @@ function parseTranscriptJsonl(raw: string): TranscriptStep[] {
   return steps;
 }
 
-async function readSessionTranscript(brainDir: string, sessionId: string, maxBytes: number): Promise<{ steps: TranscriptStep[]; truncated: boolean; mtimeMs: number } | null> {
+export async function readSessionTranscript(brainDir: string, sessionId: string, maxBytes: number): Promise<{ steps: TranscriptStep[]; truncated: boolean; mtimeMs: number } | null> {
   const dir = resolveSessionDir(brainDir, sessionId);
   if (!dir) return null;
   const txPath = resolveSystemPath(dir, "logs", "transcript.jsonl");
@@ -324,7 +324,7 @@ async function readSessionTranscript(brainDir: string, sessionId: string, maxByt
   return { steps: parseTranscriptJsonl(read.text), truncated: read.truncated, mtimeMs: read.mtimeMs };
 }
 
-async function readParentMessages(sessionDir: string): Promise<ParentMessage[]> {
+export async function readParentMessages(sessionDir: string): Promise<ParentMessage[]> {
   const messagesDir = resolveSystemPath(sessionDir, "messages");
   if (!messagesDir) return [];
   let entries: string[];
@@ -387,7 +387,7 @@ async function readParentMessages(sessionDir: string): Promise<ParentMessage[]> 
   return messages;
 }
 
-async function readSubagentMetaFiles(sessionDir: string): Promise<SubagentMeta[]> {
+export async function readSubagentMetaFiles(sessionDir: string): Promise<SubagentMeta[]> {
   const subagentsDir = resolveSystemPath(sessionDir, "subagents");
   if (!subagentsDir) return [];
   let entries: string[];
@@ -445,7 +445,7 @@ function summarizeToolCall(tc: TranscriptToolCall): string {
   return candidate ? `${tc.name}: ${candidate}` : tc.name;
 }
 
-function stripStepTimestamps(content: string): string {
+export function stripStepTimestamps(content: string): string {
   const lines = content.replace(/\r\n?/g, "\n").split("\n");
   let idx = 0;
   while (idx < lines.length && /^(?:Created At|Completed At):\s*/i.test(lines[idx]!)) {
@@ -470,7 +470,7 @@ function normalizeStepStatus(raw: string | undefined): "running" | "done" | "err
   return "unknown";
 }
 
-function deriveChildSummary(steps: TranscriptStep[]): {
+export function deriveChildSummary(steps: TranscriptStep[]): {
   model?: string;
   currentStep?: string;
   startedAt?: number;
@@ -553,7 +553,7 @@ function deriveChildSummary(steps: TranscriptStep[]): {
   };
 }
 
-function resolveSubagentStatus(
+export function resolveSubagentStatus(
   meta: SubagentMeta,
   summary: ReturnType<typeof deriveChildSummary>,
   latestParentMessageAt: number | undefined,
@@ -725,7 +725,7 @@ function normalizeWorkflowAgentStatus(raw: string): TaskStatus {
   return "unknown";
 }
 
-function parseWorkflowLog(raw: string, truncated: boolean, mtimeMs: number): ParsedWorkflowLog {
+export function parseWorkflowLog(raw: string, truncated: boolean, mtimeMs: number): ParsedWorkflowLog {
   const normalized = raw.replace(/\r\n?/g, "\n");
   const lines = normalized.split("\n");
   let outputStart = -1;
@@ -845,7 +845,7 @@ function derivePhaseStatus(agents: ReadonlyArray<{ status: TaskStatus }>, workfl
   return workflowStatus;
 }
 
-function inferCompletionStatus(kind: "workflow" | "shell", text: string): TaskStatus {
+export function inferCompletionStatus(kind: "workflow" | "shell", text: string): TaskStatus {
   if (kind === "shell") {
     const exitMatch = text.match(/Command exited with code\s+(-?\d+)/i);
     if (exitMatch?.[1]) {

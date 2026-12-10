@@ -8259,5 +8259,7 @@
   "查看工作流脚本": "View workflow script",
   "并行子代理批次": "Parallel subagent batch",
   "并行子代理（{0} 运行中 / {1}）": "Parallel subagents ({0} running / {1})",
-  "并行子代理（共 {0} 路）": "Parallel subagents ({0} total)"
+  "并行子代理（共 {0} 路）": "Parallel subagents ({0} total)",
+  "运行中的并行子代理": "Running parallel subagents",
+  "还有 {0} 个运行中的子代理，点击查看全部": "{0} more running subagents — view all"
 }

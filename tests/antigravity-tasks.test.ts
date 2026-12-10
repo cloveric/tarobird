@@ -25,6 +25,10 @@ import {
   readAntigravityTaskDetail,
   readAntigravityTasks,
 } from "../src/codex/antigravity-tasks.js";
+import { AntigravityScopedMonitor } from "../src/codex/antigravity-scoped-events.js";
+import type { EngineStreamEvent } from "../src/codex/adapter.js";
+import { createScopedRunPresentation } from "../src/core/scoped-run-presentation.js";
+import type { CoreChannelLike } from "../src/core/types.js";
 import type { GatewayChannel } from "../src/gateway/channel.js";
 import { gatewayEngineTasks } from "../src/gateway/engine-tasks.js";
 import { deviceProof, hashSecret, parsePublicKey, serverProof } from "../src/hub/auth.js";
@@ -466,6 +470,123 @@ describe("Antigravity parallel subagents, workflows and background shell reader"
     expect(res.tasks.find((t) => t.id === syncWfId)).toMatchObject({ status: "done", phase: "Check", taskKind: "workflow" });
     expect(res.tasks.find((t) => t.parentId === syncWfId)).toMatchObject({ role: "Verifier", status: "done" });
     expect(res.tasks.find((t) => t.id === failShellId)).toMatchObject({ status: "error", kind: "shell" });
+  });
+
+  it("streams live parallel subagents and workflow child agents via Claude-compatible scoped run cards and seals cleanly on close", async () => {
+    const sessionId = "parent-scoped-stream-01";
+    const sysDir = path.join(brainDir, sessionId, ".system_generated");
+
+    // Pre-existing historical subagent before baseline must NOT be emitted.
+    await writeJson(path.join(sysDir, "subagents", "old-sub-0001.json"), {
+      conversationId: "old-sub-0001",
+      subagentDescriptor: { typeName: "research", role: "Historical Scout" },
+      state: "SUBAGENT_STATE_ALIVE",
+      spawnStepIndex: 1,
+    });
+
+    const sentCards: Array<{ messageId: string; card: Record<string, unknown> }> = [];
+    const updatedCards = new Map<string, Record<string, unknown>>();
+    let nextMsg = 1;
+    const fakeChannel: CoreChannelLike = {
+      profile: "gateway",
+      supportsScopedRunPresentation: () => true,
+      send: async (_chatId, content) => {
+        const messageId = `msg_${nextMsg++}`;
+        const card = (content as { card?: Record<string, unknown> }).card ?? {};
+        sentCards.push({ messageId, card });
+        updatedCards.set(messageId, card);
+        return { messageId };
+      },
+      updateCard: async (messageId, card) => {
+        updatedCards.set(messageId, card);
+      },
+    };
+    const scopedRuns = createScopedRunPresentation({
+      channel: fakeChannel,
+      chatId: "chat_1",
+      conversationKey: "conv_1",
+      replyTo: "msg_user_1",
+      locale: "zh",
+    });
+
+    const emitted: EngineStreamEvent[] = [];
+    const emit = async (event: EngineStreamEvent) => {
+      emitted.push(event);
+      if (event.type === "scoped") await scopedRuns.apply(event);
+    };
+
+    const monitor = new AntigravityScopedMonitor({
+      brainDir,
+      getSessionId: () => sessionId,
+      isWorkerLive: () => true,
+      pollIntervalMs: 50,
+    });
+    monitor.prepareBaseline();
+
+    // Launch 2 parallel subagents + 1 workflow with 1 parallel child agent.
+    await writeJson(path.join(sysDir, "subagents", "live-sub-a.json"), {
+      conversationId: "live-sub-a",
+      subagentDescriptor: { typeName: "research", role: "Product Lead" },
+      state: "SUBAGENT_STATE_ALIVE",
+      spawnStepIndex: 3,
+    });
+    await writeJson(path.join(sysDir, "subagents", "live-sub-b.json"), {
+      conversationId: "live-sub-b",
+      subagentDescriptor: { typeName: "research", role: "Visual Designer" },
+      state: "SUBAGENT_STATE_ALIVE",
+      spawnStepIndex: 4,
+    });
+    await writeJsonl(path.join(brainDir, "live-sub-a", ".system_generated", "logs", "transcript.jsonl"), [
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-10T14:00:01Z",
+        thinking: "Checking header Bearer synthetic-live-secret before reading.",
+        tool_calls: [{ name: "read_file", args: { Path: "/home/example/spec.md", token: "synthetic-tool-secret" } }],
+      },
+      { step_index: 2, type: "GENERIC", status: "DONE", created_at: "2026-12-10T14:00:02Z", content: "Created At: 2026-12-10T14:00:02Z\nRead 42 lines." },
+    ]);
+    await writeText(
+      path.join(sysDir, "tasks", "task-5.log"),
+      "- [phase] Audit\n- [agent:self] Lane X: running (wf-lane-x)\n",
+    );
+
+    monitor.trackSubagentLaunch({ conversationId: "live-sub-a", role: "Product Lead", typeName: "research", parentCallId: "call_a", emit });
+    monitor.trackSubagentLaunch({ conversationId: "live-sub-b", role: "Visual Designer", typeName: "research", parentCallId: "call_b", emit });
+    monitor.trackWorkflowLaunch({ taskKey: "task-5", parentCallId: "call_wf", emit });
+
+    await monitor.pollNow();
+    await new Promise((r) => setTimeout(r, 30));
+
+    // All 3 launched children (NOT historical old-sub-0001) published grouped scopedRun cards sharing one groupId.
+    expect(sentCards).toHaveLength(3);
+    const groupIds = new Set(sentCards.map((c) => (c.card.appScopedGroup as { groupId?: string } | undefined)?.groupId));
+    expect(groupIds.size).toBe(1);
+    expect([...groupIds][0]).toBeTruthy();
+    const labels = sentCards.map((c) => (c.card.appScopedTask as { label?: string } | undefined)?.label);
+    expect(labels).toEqual(["research: Product Lead", "research: Visual Designer", "self: Lane X · Audit"]);
+    // Secrets redacted across thinking and toolInput.
+    const emittedJson = JSON.stringify(emitted);
+    expect(emittedJson).not.toContain("synthetic-live-secret");
+    expect(emittedJson).not.toContain("synthetic-tool-secret");
+    expect(emittedJson).not.toContain("Historical Scout");
+
+    // Mark subagent A complete, leave subagent B & workflow Lane X running, then close monitor.
+    await writeJson(path.join(sysDir, "messages", "done-a.json"), {
+      id: "done-a",
+      sender: "live-sub-a",
+      timestamp: "2026-12-10T14:00:05Z",
+      content: "Spec ready",
+    });
+    await monitor.pollNow();
+    await monitor.close("stopped");
+
+    const finalPhases = sentCards.map((c) => {
+      const latest = updatedCards.get(c.messageId)!;
+      return (latest.appRun as { summary?: { phase?: string } } | undefined)?.summary?.phase;
+    });
+    expect(finalPhases).toEqual(["done", "stopped", "stopped"]);
   });
 });
 

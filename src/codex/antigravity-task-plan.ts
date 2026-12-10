@@ -110,19 +110,24 @@ export function parseAntigravityTaskMarkdown(markdown: string): AntigravityTodoI
   return parseAntigravityTaskMarkdownSummary(markdown).todos;
 }
 
-/** Parse native ACP `plan` sessionUpdate entries with exact total/completed counts. */
-export function parseAcpPlanSummary(entries: unknown): AntigravityTaskPlanSummary {
+function parseStructuredStepItems(entries: unknown): AntigravityTaskPlanSummary {
   if (!Array.isArray(entries)) return { todos: [], total: 0, completed: 0, truncated: false };
   const todos: AntigravityTodoItem[] = [];
   let total = 0;
   let completed = 0;
   for (const raw of entries) {
     const entry = asRecord(raw);
-    const text = typeof entry?.content === "string" ? entry.content.trim() : typeof entry?.text === "string" ? entry.text.trim() : "";
+    const text = typeof entry?.content === "string" && entry.content.trim()
+      ? entry.content.trim()
+      : typeof entry?.title === "string" && entry.title.trim()
+        ? entry.title.trim()
+        : typeof entry?.text === "string" && entry.text.trim()
+          ? entry.text.trim()
+          : "";
     if (!text) continue;
     const rawStatus = typeof entry?.status === "string" ? entry.status.toLowerCase() : "pending";
     const status: AntigravityTodoStatus =
-      rawStatus === "completed" || rawStatus === "done" ? "completed"
+      rawStatus === "completed" || rawStatus === "done" || rawStatus === "skipped" ? "completed"
         : rawStatus === "in_progress" || rawStatus === "inprogress" || rawStatus === "running" ? "in_progress"
           : "pending";
     total++;
@@ -130,6 +135,11 @@ export function parseAcpPlanSummary(entries: unknown): AntigravityTaskPlanSummar
     if (todos.length < MAX_TODOS) todos.push({ content: text.slice(0, MAX_TODO_CHARS), status });
   }
   return { todos, total, completed, truncated: total > todos.length };
+}
+
+/** Parse native ACP `plan` sessionUpdate entries with exact total/completed counts. */
+export function parseAcpPlanSummary(entries: unknown): AntigravityTaskPlanSummary {
+  return parseStructuredStepItems(entries);
 }
 
 /** Parse native ACP `plan` sessionUpdate entries if a future `agy` CLI emits them. */
@@ -149,6 +159,19 @@ export function extractAntigravityTaskPlan(
 ): AntigravityTaskPlanExtraction | undefined {
   const effectiveKind = typeof update.kind === "string" && update.kind.trim() ? update.kind : options?.toolKind;
   const effectiveName = typeof update.name === "string" && update.name.trim() ? update.name : options?.toolName;
+  const normalizedName = effectiveName?.trim().toLowerCase() ?? "";
+  const rawInput = asRecord(update.rawInput) ?? asRecord(update.args) ?? asRecord(options?.toolRawInput);
+
+  // Antigravity CLI native checklist tool (`update_steps({ steps: [{ title, status }] })`).
+  if (normalizedName === "update_steps" || (Array.isArray(rawInput?.steps) && /update_steps/i.test(String(update.title ?? options?.toolTitle ?? "")))) {
+    const parsed = parseStructuredStepItems(rawInput?.steps);
+    return {
+      isTaskArtifact: true,
+      todos: parsed.todos,
+      ...(parsed.truncated ? { total: parsed.total, completed: parsed.completed, truncated: true } : {}),
+    };
+  }
+
   if (options?.alreadyTaskArtifact) {
     const normalizedKind = effectiveKind?.trim().toLowerCase();
     if (normalizedKind && normalizedKind !== "edit") return undefined;
@@ -156,7 +179,6 @@ export function extractAntigravityTaskPlan(
     return undefined;
   }
 
-  const rawInput = asRecord(update.rawInput) ?? asRecord(options?.toolRawInput);
   const hasArtifactMetadata = Boolean(asRecord(rawInput?.ArtifactMetadata));
   const candidatePaths: string[] = [];
   let diffNewText: string | undefined;

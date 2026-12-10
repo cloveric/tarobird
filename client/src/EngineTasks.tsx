@@ -37,6 +37,7 @@ import { CreationDialog } from "./CreationDialog.js";
 import { randomNonce } from "./identity.js";
 import { queueRequest } from "./prompt-queue-request.js";
 import { affectedBackgroundTasks } from "./turn-stop.js";
+import { formatRunDuration } from "./run-presentation.js";
 import { t, useLocale } from "./i18n.js";
 import "./engine-tasks.css";
 
@@ -105,6 +106,7 @@ export function EngineTasks({ connection, conversationId, botId, active, online,
   const [detailRefresh, setDetailRefresh] = useState(0);
   const [collapsedWorkflows, setCollapsedWorkflows] = useState<Record<string, boolean>>({});
   const [collapsedBatches, setCollapsedBatches] = useState<Record<string, boolean>>({});
+  const [liveNow, setLiveNow] = useState(Date.now);
   const trigger = useRef<HTMLButtonElement>(null), alive = useRef(true), busy = useRef(new Set<string>()), pendingMention = useRef<string | undefined>(undefined);
   const route = `/api/conversations/${conversationId}/tasks`, stops = requestStore(connection), receiptKey = (id: string) => `${conversationId}:${botId}:${id}`;
   useEffect(() => { alive.current = true; return () => { alive.current = false; onSwarmMembersChange?.([]); }; }, [onSwarmMembersChange]);
@@ -253,6 +255,16 @@ export function EngineTasks({ connection, conversationId, botId, active, online,
 
   const tasks = snapshot?.tasks ?? [];
   const running = tasks.filter(task => task.status === "running");
+  const liveActiveAgents = useMemo(
+    () => tasks.filter(task => task.status === "running" && task.taskKind === "subagent" && !task.swarmState && task.inspectable),
+    [tasks],
+  );
+  useEffect(() => {
+    if (!active || !online || liveActiveAgents.length === 0) return;
+    setLiveNow(Date.now());
+    const timer = setInterval(() => setLiveNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [active, online, liveActiveAgents.length]);
   const topLevelRunning = running.filter(task => !task.parentId);
   const runningCount = topLevelRunning.length || running.length;
   const activeWorkflow = topLevelRunning.find(task => task.taskKind === "workflow");
@@ -703,6 +715,45 @@ export function EngineTasks({ connection, conversationId, botId, active, online,
   };
 
   return <div className="engine-tasks" data-revision={revision}>
+    {showNative && liveActiveAgents.length > 0 && !swarm?.active && (
+      <div className="engine-tasks-live-strip" role="region" aria-label={t("运行中的并行子代理")}>
+        {liveActiveAgents.slice(0, 4).map(agent => {
+          const displayName = agent.typeName && agent.role && agent.typeName.toLowerCase() !== agent.role.toLowerCase()
+            ? `${agent.typeName}: ${agent.role}`
+            : agent.label;
+          const elapsedMs = Math.max(0, liveNow - (agent.startedAt ?? agent.updatedAt));
+          return (
+            <button
+              type="button"
+              key={agent.id}
+              className="engine-tasks-live-row"
+              title={[displayName, agent.model, agent.progress].filter(Boolean).join(" · ")}
+              onClick={() => {
+                setTab("tasks");
+                openTaskDetail(agent.id, agent.parentId ?? null);
+                setOpened(true);
+              }}
+            >
+              <span className={`engine-tasks-live-dot${uncertain ? " is-uncertain" : ""}`} aria-hidden="true"/>
+              <span className="engine-tasks-live-name">{displayName}</span>
+              {agent.model && <span className="engine-tasks-live-model">{agent.model}</span>}
+              {agent.progress && <span className="engine-tasks-live-step">{agent.progress}</span>}
+              <time className="engine-tasks-live-time">{formatRunDuration(elapsedMs)}</time>
+              <ChevronRight size={12} className="engine-tasks-live-arrow" aria-hidden="true"/>
+            </button>
+          );
+        })}
+        {liveActiveAgents.length > 4 && (
+          <button
+            type="button"
+            className="engine-tasks-live-more"
+            onClick={() => { setTab("tasks"); setSelectedTaskId(null); setWorkflowReturnId(null); setOpened(true); }}
+          >
+            {t("还有 {0} 个运行中的子代理，点击查看全部", liveActiveAgents.length - 4)}
+          </button>
+        )}
+      </div>
+    )}
     <div className={`conversation-task-bar${dock ? " has-dock" : ""}${compact ? " is-compact" : ""}`}>
       {dock}
       {showNative && <button key="management" ref={trigger} type="button" className={`engine-tasks-trigger${compact ? " is-compact" : ""}`} aria-label={t("子代理与后台任务")} aria-description={managementDescription} title={managementDescription} aria-haspopup="dialog" onClick={() => { setTab("tasks"); setSelectedTaskId(null); setWorkflowReturnId(null); setOpened(true); }}>

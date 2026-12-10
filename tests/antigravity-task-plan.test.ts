@@ -259,4 +259,33 @@ describe("Antigravity task.md to-do list parsing (#95)", () => {
       items: [{ content: "v3 updated in place", status: "in_progress" }],
     });
   });
+
+  it("maps Antigravity update_steps tool calls into native RunPlan todos", () => {
+    const extracted = extractAntigravityTaskPlan({
+      sessionUpdate: "tool_call",
+      toolCallId: "call_steps_1",
+      name: "update_steps",
+      kind: "other",
+      title: "Run update_steps",
+      status: "in_progress",
+      rawInput: {
+        steps: [
+          { title: "Product positioning", status: "done" },
+          { title: "Visual theme", status: "in_progress" },
+          { title: "Tech architecture", status: "in_progress" },
+          { title: "Growth plan", status: "pending" },
+        ],
+      },
+    }, "sess-steps");
+
+    expect(extracted).toEqual({
+      isTaskArtifact: true,
+      todos: [
+        { content: "Product positioning", status: "completed" },
+        { content: "Visual theme", status: "in_progress" },
+        { content: "Tech architecture", status: "in_progress" },
+        { content: "Growth plan", status: "pending" },
+      ],
+    });
+  });
 });
