@@ -99,12 +99,23 @@ export type UsageOverviewSummary = {
   hasTokenOnlyBots: boolean;
   hasUnmeteredTurns: boolean;
   hasUnavailableSelectedBots: boolean;
+  hasUnavailableEmptyHost: boolean;
+  unavailableEmptyHostCount: number;
   hasFallbackBackup: boolean;
   isPartialCost: boolean;
   rows: UsageBotRowMetrics[];
   unavailableSelectedBots: UsageBotRowMetrics[];
   unavailableHosts: UsageUnavailableHostNotice[];
+  selectedUnavailableHosts: UsageUnavailableHostNotice[];
 };
+
+export type UsageTotalDisplayState =
+  | "invalid_date_range"
+  | "loading"
+  | "unavailable"
+  | "empty_selection"
+  | "unmetered_only"
+  | "normal";
 
 export type UsageProjectGroup = {
   id: string;
@@ -120,6 +131,26 @@ export const USAGE_PROJECT_GROUPS_STORAGE_KEY = "tarobird:usage-overview-groups:
 /** Stable composite identifier; distinct Hosts may share identical Bot IDs. */
 export function usageBotKey(hostId: string, botId: string): string {
   return JSON.stringify([hostId, botId]);
+}
+
+/** Parse a composite `[hostId, botId]` key created by `usageBotKey`. */
+export function parseUsageBotKey(key: string): [hostId: string, botId: string] | undefined {
+  try {
+    const parsed: unknown = JSON.parse(key);
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 2 &&
+      typeof parsed[0] === "string" &&
+      typeof parsed[1] === "string" &&
+      parsed[0].length > 0 &&
+      parsed[1].length > 0
+    ) {
+      return [parsed[0], parsed[1]];
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function addCostUsd(a: number, b: number): number {
@@ -418,10 +449,28 @@ export function aggregateUsageOverview(
     }
   }
 
+  const unavailableSelectedHostIds = new Set(unavailableSelectedBots.map((row) => row.hostId));
+  const referencedHostIds = new Set<string>();
+  if (selectionMode === "custom") {
+    for (const key of selectedBotKeys) {
+      const parsed = parseUsageBotKey(key);
+      if (parsed) referencedHostIds.add(parsed[0]);
+    }
+  }
+  const selectedUnavailableHosts = unavailableHosts.filter(
+    (host) =>
+      selectionMode === "all" ||
+      unavailableSelectedHostIds.has(host.hostId) ||
+      (host.botCount === 0 && referencedHostIds.has(host.hostId)),
+  );
+  const unavailableEmptyHostCount = selectedUnavailableHosts.filter((host) => host.botCount === 0).length;
+  const hasUnavailableEmptyHost = unavailableEmptyHostCount > 0;
+
   const hasRecordedCost = totalCostUsd > 0;
   const hasUnmeteredTurns = unmeteredRequestCount > 0;
   const hasUnavailableSelectedBots = unavailableSelectedCount > 0;
-  const isPartialCost = hasTokenOnlyBots || hasUnmeteredTurns || hasUnavailableSelectedBots;
+  const isPartialCost =
+    hasTokenOnlyBots || hasUnmeteredTurns || hasUnavailableSelectedBots || hasUnavailableEmptyHost;
 
   return {
     rangeLabel: formatRangePeriodLabel(range, now),
@@ -442,12 +491,36 @@ export function aggregateUsageOverview(
     hasTokenOnlyBots,
     hasUnmeteredTurns,
     hasUnavailableSelectedBots,
+    hasUnavailableEmptyHost,
+    unavailableEmptyHostCount,
     hasFallbackBackup,
     isPartialCost,
     rows,
     unavailableSelectedBots,
     unavailableHosts,
+    selectedUnavailableHosts,
   };
+}
+
+export function resolveUsageTotalDisplayState(summary: UsageOverviewSummary): UsageTotalDisplayState {
+  if (summary.invalidDateRange) return "invalid_date_range";
+  if (summary.availableSelectedCount === 0 && summary.loadingSelectedCount > 0) return "loading";
+  if (
+    summary.availableSelectedCount === 0 &&
+    (summary.unavailableSelectedCount > 0 || summary.hasUnavailableEmptyHost)
+  ) {
+    return "unavailable";
+  }
+  if (summary.selectedCount === 0) return "empty_selection";
+  if (
+    summary.availableSelectedCount > 0 &&
+    summary.requestCount === 0 &&
+    summary.totalTokens === 0 &&
+    summary.unmeteredRequestCount > 0
+  ) {
+    return "unmetered_only";
+  }
+  return "normal";
 }
 
 function defaultStorage(): StorageLike | undefined {

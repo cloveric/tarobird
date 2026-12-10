@@ -53,6 +53,12 @@ describe("Mac window chrome lifecycle", () => {
     document.body.append(teamwork); mutated([{ addedNodes: [teamwork] } as unknown as MutationRecord], {} as MutationObserver);
     expect(teamwork.querySelector(".teamwork-topbar")!.getAttribute("data-tauri-drag-region")).toBe("deep");
     for (const element of teamwork.querySelectorAll(".teamwork-perm-bar, .teamwork-node-header, button, input")) expect(element.hasAttribute("data-tauri-drag-region")).toBe(false);
+    // Usage overview covers the window: its top bar is the title bar, its buttons and body are not.
+    const usageOverview = document.createElement("div"); usageOverview.className = "usage-overview-shell";
+    usageOverview.innerHTML = '<header class="usage-overview-topbar"><button>返回</button><h1>用量汇总</h1><button>刷新</button></header><div class="usage-overview-body"><aside class="usage-overview-rail"></aside></div>';
+    document.body.append(usageOverview); mutated([{ addedNodes: [usageOverview] } as unknown as MutationRecord], {} as MutationObserver);
+    expect(usageOverview.querySelector(".usage-overview-topbar")!.getAttribute("data-tauri-drag-region")).toBe("deep");
+    for (const element of usageOverview.querySelectorAll(".usage-overview-body, .usage-overview-rail, button")) expect(element.hasAttribute("data-tauri-drag-region")).toBe(false);
     expect(scan).not.toHaveBeenCalled();
     cleanup(); cleanup(); cleanup = undefined;
     expect(disconnect).toHaveBeenCalledOnce(); expect(stop).toHaveBeenCalledOnce();

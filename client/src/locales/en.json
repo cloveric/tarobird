@@ -8302,6 +8302,8 @@
   "暂未获取（不计为 0）": "Unavailable (not counted as 0)",
   "合计": "Total",
   "已勾选 {0} 个可用 Bot · 另有 {1} 个暂未获取": "{0} available Bots selected · {1} unavailable",
+  "已勾选 {0} 个可用 Bot · 另有 {1} 台主机暂未获取": "{0} available Bots selected · {1} Hosts unavailable",
+  "已勾选 {0} 个可用 Bot · 另有 {1} 个 Bot 与 {2} 台主机暂未获取": "{0} available Bots selected · {1} Bots and {2} Hosts unavailable",
   "已勾选 {0} 个可用 Bot": "{0} available Bots selected",
   "用量按各 Bot 现有账本的 UTC 日/月分桶汇总，不改动主机记录方式。已记录金额仅加总引擎实际回报的美元费用，不按价格表估算。": "Totals sum each Bot’s existing UTC daily/monthly ledger buckets without changing Host recording. Recorded cost sums only engine-reported USD figures and is never estimated."
 }

@@ -45,11 +45,14 @@
 /* Full workspace shell. */
 .usage-overview-shell {
   position: fixed;
-  inset: 0;
+  top: var(--shell-top, 0px);
+  right: 0;
+  bottom: auto;
+  left: 0;
   z-index: 41;
   display: flex;
   flex-direction: column;
-  height: 100dvh;
+  height: var(--shell-height, 100dvh);
   min-width: 0;
   overflow: hidden;
   background: var(--canvas);
@@ -67,8 +70,10 @@
   background: var(--canvas);
   border-bottom: 1px solid var(--border);
 }
-:root[data-window-chrome="mac-overlay"]:not([data-window-fullscreen]) .usage-overview-topbar {
-  padding-left: calc(var(--window-controls-width, 76px) + 8px);
+@media (min-width: 761px) {
+  :root[data-window-chrome="mac-overlay"]:not([data-window-fullscreen]) .usage-overview-topbar {
+    padding-left: calc(var(--window-controls-width, 88px) + 8px);
+  }
 }
 
 .usage-overview-topbar-left,
@@ -970,7 +975,7 @@
   .usage-overview-rail {
     display: none;
     width: 100%;
-    max-height: 58dvh;
+    max-height: calc(var(--shell-height, 100dvh) * 0.58);
     border-right: 0;
     border-bottom: 1px solid var(--border);
     padding: 12px max(12px, var(--app-safe-right, 0px)) 16px max(12px, var(--app-safe-left, 0px));

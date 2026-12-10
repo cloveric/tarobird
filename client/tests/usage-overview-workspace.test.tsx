@@ -17,7 +17,7 @@ import { createRoot, type Root } from "react-dom/client";
 import type { BotDashboard, DashboardUsageBucket } from "../../src/client-protocol/dashboard.js";
 import type { Bot, HubConnection } from "../src/connection.js";
 import { setLocale } from "../src/i18n.js";
-import { USAGE_PROJECT_GROUPS_STORAGE_KEY } from "../src/usage-overview.js";
+import { USAGE_PROJECT_GROUPS_STORAGE_KEY, usageBotKey } from "../src/usage-overview.js";
 import { UsageOverviewWorkspace, type UsageOverviewHostSource } from "../src/UsageOverviewWorkspace.js";
 
 let root: Root;
@@ -403,5 +403,299 @@ describe("UsageOverviewWorkspace", () => {
     expect(container.textContent).toContain("使用量サマリー");
     expect(container.textContent).toContain("記録済み金額");
     expect(container.textContent).toContain("今月");
+  });
+
+  it("marks Partial cost when an offline Host has bots: [] and aligns KPIs with tfoot across edge states", async () => {
+    // (a) Online Host ($0.25) + offline Host with bots: [] in default "all" mode.
+    const alphaBot = makeBot({ id: "alpha", name: "在线助手", engine: "claude", model: "sonnet" });
+    const alphaDec = bucket({ totalInputTokens: 4000, totalOutputTokens: 1000, totalCachedTokens: 0, totalCostUsd: 0.25, requestCount: 2 });
+    const hostA = makeMockConnection({
+      status: "online",
+      bots: [alphaBot],
+      dashboards: { alpha: makeDashboard({ source: "current", total: alphaDec, daily: {}, monthly: { "2026-12": alphaDec } }) },
+    });
+    const hostB = makeMockConnection({ status: "offline", bots: [], dashboards: {} });
+
+    await act(async () => {
+      root.render(
+        createElement(UsageOverviewWorkspace, {
+          hosts: [
+            { id: "host-a", name: "macmini", connection: hostA.connection, bots: [alphaBot] },
+            { id: "host-b", name: "workstation", connection: hostB.connection, bots: [] },
+          ],
+          close: vi.fn(),
+          now: fixedNow,
+        }),
+      );
+    });
+    await flushMicrotasks();
+
+    const costCard = container.querySelector('[data-kpi="cost"]')!;
+    expect(costCard.textContent).toContain("$0.2500");
+    expect(costCard.textContent).toContain("部分金额");
+    expect(costCard.textContent).toContain("含暂未获取的 Bot");
+
+    const totalRow = container.querySelector('[data-testid="usage-overview-total-row"]')!;
+    expect(totalRow.textContent).toContain("$0.2500");
+    expect(totalRow.textContent).toContain("部分金额");
+    expect(totalRow.textContent).toContain("另有 1 台主机暂未获取");
+
+    const banner = container.querySelector('[data-testid="usage-unavailable-banner"]')!;
+    expect(banner.className).toContain("is-warning");
+    expect(banner.textContent).toContain("workstation");
+
+    // (b) Only an offline Host with bots: [] -> KPI cards and ALL tfoot cells consistently show 暂未获取.
+    await act(async () => {
+      root.render(
+        createElement(UsageOverviewWorkspace, {
+          hosts: [{ id: "host-b", name: "workstation", connection: hostB.connection, bots: [] }],
+          close: vi.fn(),
+          now: fixedNow,
+        }),
+      );
+    });
+    await flushMicrotasks();
+
+    for (const kpi of ["tokens", "requests", "cost"]) {
+      const card = container.querySelector(`[data-kpi="${kpi}"]`)!;
+      expect(card.querySelector(".usage-kpi-value")?.textContent).toBe("暂未获取");
+    }
+    expect(container.querySelector('[data-kpi="tokens"]')?.textContent).not.toContain("请在左侧勾选要汇总的 Bot");
+    const offlineOnlyCells = [...container.querySelectorAll('[data-testid="usage-overview-total-row"] td.is-num')];
+    expect(offlineOnlyCells).toHaveLength(6);
+    for (const cell of offlineOnlyCells) {
+      expect(cell.textContent).toBe("暂未获取");
+    }
+
+    // (c) One loading Bot + one offline Bot simultaneously -> KPIs and tfoot show loading/muted, never 暂未获取.
+    let resolveAlpha!: (value: BotDashboard) => void;
+    const alphaPending = new Promise<BotDashboard>((resolve) => {
+      resolveAlpha = resolve;
+    });
+    const loadingHostA = makeMockConnection({
+      status: "online",
+      bots: [alphaBot],
+      dashboards: { alpha: () => alphaPending },
+    });
+    const gammaBot = makeBot({ id: "gamma", name: "离线助手", engine: "claude", model: "opus" });
+    const offlineHostB = makeMockConnection({ status: "offline", bots: [gammaBot], dashboards: {} });
+
+    await act(async () => {
+      root.render(
+        createElement(UsageOverviewWorkspace, {
+          hosts: [
+            { id: "host-a", name: "macmini", connection: loadingHostA.connection, bots: [alphaBot] },
+            { id: "host-b", name: "workstation", connection: offlineHostB.connection, bots: [gammaBot] },
+          ],
+          close: vi.fn(),
+          now: fixedNow,
+        }),
+      );
+    });
+
+    for (const kpi of ["tokens", "requests", "cost"]) {
+      expect(container.querySelector(`[data-kpi="${kpi}"] .usage-kpi-value`)?.textContent).toBe("读取中…");
+    }
+    const loadingTotalCells = [...container.querySelectorAll('[data-testid="usage-overview-total-row"] td.is-num')].map(
+      (cell) => cell.textContent,
+    );
+    expect(loadingTotalCells).toEqual(["—", "—", "—", "读取中…", "读取中…", "读取中…"]);
+
+    // Resolve the loading Bot -> transitions cleanly to totals with Partial badge.
+    await act(async () => {
+      resolveAlpha(makeDashboard({ source: "current", total: alphaDec, daily: {}, monthly: { "2026-12": alphaDec } }));
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('[data-kpi="cost"]')?.textContent).toContain("$0.2500");
+    expect(container.querySelector('[data-kpi="cost"]')?.textContent).toContain("部分金额");
+
+    // (d) Invalid date range + only an offline Bot selected -> KPIs and ALL tfoot cells consistently show "—".
+    const alphaCheckbox = container.querySelector('input[aria-label="计入汇总：macmini · 在线助手"]') as HTMLInputElement;
+    await act(async () => alphaCheckbox.click());
+    const dateRangeBtn = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="时间范围"] button')].find(
+      (btn) => btn.textContent === "日期范围",
+    )!;
+    await act(async () => dateRangeBtn.click());
+    const startInput = container.querySelector('input[aria-label="开始日期"]') as HTMLInputElement;
+    const endInput = container.querySelector('input[aria-label="结束日期"]') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(startInput, "2026-12-15");
+      setInputValue(endInput, "2026-12-01");
+    });
+
+    for (const kpi of ["tokens", "requests", "cost"]) {
+      expect(container.querySelector(`[data-kpi="${kpi}"] .usage-kpi-value`)?.textContent).toBe("—");
+    }
+    const invalidCells = [...container.querySelectorAll('[data-testid="usage-overview-total-row"] td.is-num')].map(
+      (cell) => cell.textContent,
+    );
+    expect(invalidCells).toEqual(["—", "—", "—", "—", "—", "—"]);
+  });
+
+  it("flags offline-empty Hosts referenced by saved groups and prunes stale deleted-Bot keys on edit/save", async () => {
+    const alphaBot = makeBot({ id: "alpha", name: "前端助手", engine: "claude", model: "sonnet" });
+    const betaBot = makeBot({ id: "beta", name: "后端助手", engine: "claude", model: "opus" });
+    const gammaBot = makeBot({ id: "gamma", name: "远端助手", engine: "claude", model: "sonnet" });
+
+    const alphaDec = bucket({ totalInputTokens: 3000, totalOutputTokens: 1000, totalCachedTokens: 0, totalCostUsd: 0.2, requestCount: 2 });
+    const betaDec = bucket({ totalInputTokens: 2000, totalOutputTokens: 500, totalCachedTokens: 0, totalCostUsd: 0.1, requestCount: 1 });
+    const gammaDec = bucket({ totalInputTokens: 5000, totalOutputTokens: 1000, totalCachedTokens: 0, totalCostUsd: 0.3, requestCount: 3 });
+
+    storageMap.set(
+      USAGE_PROJECT_GROUPS_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: "g-offline",
+          name: "跨主机组",
+          botKeys: [usageBotKey("host-a", "alpha"), usageBotKey("host-b", "gamma")],
+          updatedAt: 1000,
+        },
+        {
+          id: "g-stale",
+          name: "含已删 Bot",
+          botKeys: [usageBotKey("host-a", "alpha"), usageBotKey("host-a", "deleted-bot")],
+          updatedAt: 2000,
+        },
+      ]),
+    );
+
+    const hostA = makeMockConnection({
+      status: "online",
+      bots: [alphaBot, betaBot],
+      dashboards: {
+        alpha: makeDashboard({ source: "current", total: alphaDec, daily: {}, monthly: { "2026-12": alphaDec } }),
+        beta: makeDashboard({ source: "current", total: betaDec, daily: {}, monthly: { "2026-12": betaDec } }),
+      },
+    });
+    const hostB = makeMockConnection({
+      status: "offline",
+      bots: [],
+      dashboards: {
+        gamma: makeDashboard({ source: "current", total: gammaDec, daily: {}, monthly: { "2026-12": gammaDec } }),
+      },
+    });
+
+    await act(async () => {
+      root.render(
+        createElement(UsageOverviewWorkspace, {
+          hosts: [
+            { id: "host-a", name: "macmini", connection: hostA.connection, bots: [alphaBot, betaBot] },
+            { id: "host-b", name: "workstation", connection: hostB.connection, bots: [] },
+          ],
+          close: vi.fn(),
+          now: fixedNow,
+        }),
+      );
+    });
+    await flushMicrotasks();
+
+    // (a) Click saved group referencing an offline Host with bots: [] -> warning banner + Partial badge.
+    const offlineGroupBtn = [...container.querySelectorAll<HTMLButtonElement>(".usage-preset-btn")].find((btn) =>
+      btn.textContent?.includes("跨主机组"),
+    )!;
+    await act(async () => offlineGroupBtn.click());
+
+    const banner = container.querySelector('[data-testid="usage-unavailable-banner"]')!;
+    expect(banner.className).toContain("is-warning");
+    expect(banner.textContent).toContain("workstation");
+    expect(container.querySelector('[data-kpi="cost"]')?.textContent).toContain("$0.2000");
+    expect(container.querySelector('[data-kpi="cost"]')?.textContent).toContain("部分金额");
+    expect(container.querySelector('[data-testid="usage-overview-total-row"]')?.textContent).toContain(
+      "另有 1 台主机暂未获取",
+    );
+
+    // (b) Click saved group with stale deleted-Bot key, uncheck alpha, check beta, and save new group.
+    const staleGroupBtn = [...container.querySelectorAll<HTMLButtonElement>(".usage-preset-btn")].find((btn) =>
+      btn.textContent?.includes("含已删 Bot"),
+    )!;
+    await act(async () => staleGroupBtn.click());
+
+    const alphaCheck = container.querySelector('input[aria-label="计入汇总：macmini · 前端助手"]') as HTMLInputElement;
+    const betaCheck = container.querySelector('input[aria-label="计入汇总：macmini · 后端助手"]') as HTMLInputElement;
+    await act(async () => {
+      alphaCheck.click();
+      betaCheck.click();
+    });
+
+    const saveTrigger = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("保存当前勾选为项目组"),
+    )!;
+    await act(async () => saveTrigger.click());
+    const nameInput = container.querySelector('input[aria-label="新项目组名称"]') as HTMLInputElement;
+    await act(async () => setInputValue(nameInput, "纯净新组"));
+    await act(async () => submitForm(nameInput.closest("form") as HTMLFormElement));
+
+    const saved = JSON.parse(storageMap.get(USAGE_PROJECT_GROUPS_STORAGE_KEY)!) as Array<{
+      name: string;
+      botKeys: string[];
+    }>;
+    const createdGroup = saved.find((g) => g.name === "纯净新组");
+    expect(createdGroup?.botKeys).toEqual([usageBotKey("host-a", "beta")]);
+    const createdBtn = [...container.querySelectorAll<HTMLButtonElement>(".usage-preset-btn")].find((btn) =>
+      btn.textContent?.includes("纯净新组"),
+    )!;
+    expect(createdBtn.querySelector(".usage-preset-count")?.textContent).toBe("1");
+
+    // Reconnecting Host B after re-applying 跨主机组 picks up gamma automatically.
+    await act(async () => offlineGroupBtn.click());
+    await act(async () => hostB.emit({ status: "online", bots: [gammaBot] }));
+    await flushMicrotasks();
+    expect(container.querySelector('[data-testid="usage-overview-total-row"]')?.textContent).toContain("$0.5000");
+    expect(container.querySelector('[data-kpi="cost"]')?.textContent).not.toContain("部分金额");
+  });
+
+  it("shows 全部 Bot in scope header and mobile summary when All Bots preset is active despite a matching saved group", async () => {
+    const botA = makeBot({ id: "alpha", name: "前端助手", engine: "claude", model: "sonnet" });
+    const botB = makeBot({ id: "beta", name: "后端助手", engine: "claude", model: "opus" });
+    const dec = bucket({ totalInputTokens: 1000, totalOutputTokens: 200, totalCachedTokens: 0, totalCostUsd: 0.05, requestCount: 1 });
+
+    const host = makeMockConnection({
+      status: "online",
+      bots: [botA, botB],
+      dashboards: {
+        alpha: makeDashboard({ source: "current", total: dec, daily: {}, monthly: { "2026-12": dec } }),
+        beta: makeDashboard({ source: "current", total: dec, daily: {}, monthly: { "2026-12": dec } }),
+      },
+    });
+
+    await act(async () => {
+      root.render(
+        createElement(UsageOverviewWorkspace, {
+          hosts: [{ id: "host-a", name: "macmini", connection: host.connection, bots: [botA, botB] }],
+          close: vi.fn(),
+          now: fixedNow,
+        }),
+      );
+    });
+    await flushMicrotasks();
+
+    // Save all Bots as a named project group.
+    const saveTrigger = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("保存当前勾选为项目组"),
+    )!;
+    await act(async () => saveTrigger.click());
+    const nameInput = container.querySelector('input[aria-label="新项目组名称"]') as HTMLInputElement;
+    await act(async () => setInputValue(nameInput, "全员项目组"));
+    await act(async () => submitForm(nameInput.closest("form") as HTMLFormElement));
+
+    const scopeChip = container.querySelector(".usage-overview-scope-chip")!;
+    const mobileSummaryTitle = container.querySelector(".usage-mobile-filter-summary strong")!;
+    expect(scopeChip.textContent).toContain("全员项目组");
+    expect(mobileSummaryTitle.textContent).toBe("全员项目组");
+
+    // Click 全部 Bot preset -> header and mobile summary must display 全部 Bot, not 全员项目组!
+    const allBotsBtn = [...container.querySelectorAll<HTMLButtonElement>(".usage-preset-btn")].find((btn) =>
+      btn.textContent?.includes("全部 Bot"),
+    )!;
+    const savedGroupBtn = [...container.querySelectorAll<HTMLButtonElement>(".usage-preset-btn")].find((btn) =>
+      btn.textContent?.includes("全员项目组"),
+    )!;
+    await act(async () => allBotsBtn.click());
+
+    expect(allBotsBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(savedGroupBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(scopeChip.textContent).toContain("全部 Bot");
+    expect(scopeChip.textContent).not.toContain("全员项目组");
+    expect(mobileSummaryTitle.textContent).toBe("全部 Bot");
   });
 });

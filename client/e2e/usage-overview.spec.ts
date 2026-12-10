@@ -181,6 +181,28 @@ test("cross-host usage overview sums existing per-Bot ledgers across desktop and
 
     // Zero horizontal overflow on desktop.
     expect(await overview.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+
+    // macOS overlay title bar reserves left room at wide desktop (>=761px) and only top inset at narrow (<=760px).
+    await desktop.evaluate(() => {
+      document.documentElement.dataset.windowChrome = "mac-overlay";
+    });
+    const widePadding = await overview.locator(".usage-overview-topbar").evaluate((node) => {
+      const style = getComputedStyle(node);
+      return { paddingLeft: style.paddingLeft, paddingTop: style.paddingTop };
+    });
+    expect(widePadding.paddingLeft).toBe("96px");
+    await desktop.setViewportSize({ width: 760, height: 820 });
+    const narrowPadding = await overview.locator(".usage-overview-topbar").evaluate((node) => {
+      const style = getComputedStyle(node);
+      return { paddingLeft: style.paddingLeft, paddingTop: style.paddingTop };
+    });
+    expect(narrowPadding.paddingTop).toBe("40px");
+    expect(narrowPadding.paddingLeft).toBe("10px");
+    await desktop.setViewportSize({ width: 1280, height: 820 });
+    await desktop.evaluate(() => {
+      delete document.documentElement.dataset.windowChrome;
+    });
+
     await desktop.screenshot({ path: info.outputPath("usage-overview-desktop-zh-light.png") });
 
     // 3. Ticking a subset updates totals immediately; saving & applying a named project group works.
@@ -234,6 +256,22 @@ test("cross-host usage overview sums existing per-Bot ledgers across desktop and
     await phoneOverview.getByRole("button", { name: "选择项目 / Bot", exact: true }).click();
     await expect(phoneOverview.getByRole("complementary", { name: "项目分组与 Bot 选择", exact: true })).toBeVisible();
     await phoneOverview.getByRole("button", { name: "选择项目 / Bot", exact: true }).click();
+
+    // Phone keyboard overlay resizes the workspace shell cleanly via --shell-top / --shell-height.
+    const keyboardBox = await phoneOverview.evaluate((node) => {
+      const root = document.documentElement;
+      root.dataset.keyboardOpen = "true";
+      root.style.setProperty("--app-height", "500px");
+      root.style.setProperty("--app-top", "12px");
+      const style = getComputedStyle(node);
+      const result = { top: style.top, height: style.height };
+      delete root.dataset.keyboardOpen;
+      root.style.removeProperty("--app-height");
+      root.style.removeProperty("--app-top");
+      return result;
+    });
+    expect(keyboardBox).toEqual({ top: "12px", height: "500px" });
+
     await phoneOverview.getByRole("button", { name: "返回", exact: true }).click();
 
     // 6. Dark theme + English & Japanese verification + screenshots on desktop and phone.

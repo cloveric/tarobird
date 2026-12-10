@@ -13,8 +13,10 @@ import {
   hasUsageLedgerWarning,
   isDateRangeValid,
   loadUsageProjectGroups,
+  parseUsageBotKey,
   previousUtcMonthKey,
   renameUsageProjectGroup,
+  resolveUsageTotalDisplayState,
   saveUsageProjectGroups,
   USAGE_PROJECT_GROUPS_STORAGE_KEY,
   usageBotKey,
@@ -471,5 +473,155 @@ describe("usage-overview pure aggregation", () => {
     // Corrupt localStorage fails softly to an empty list.
     storage.setItem(USAGE_PROJECT_GROUPS_STORAGE_KEY, "{not-valid-json");
     expect(loadUsageProjectGroups(storage)).toEqual([]);
+  });
+
+  it("parses composite host/bot keys safely and flags empty offline Hosts in all and custom modes", () => {
+    expect(parseUsageBotKey(usageBotKey("host-a", "alpha"))).toEqual(["host-a", "alpha"]);
+    expect(parseUsageBotKey("not-json")).toBeUndefined();
+    expect(parseUsageBotKey(JSON.stringify(["host-a"]))).toBeUndefined();
+    expect(parseUsageBotKey(JSON.stringify(["", "alpha"]))).toBeUndefined();
+    expect(parseUsageBotKey(JSON.stringify(["host-a", 123]))).toBeUndefined();
+
+    const onlineBucket = bucket({
+      totalInputTokens: 4000,
+      totalOutputTokens: 1000,
+      totalCachedTokens: 0,
+      totalCostUsd: 0.25,
+      requestCount: 2,
+    });
+    const hosts: UsageHostDescriptor[] = [
+      { id: "host-a", name: "macmini", online: true },
+      { id: "host-b", name: "workstation", online: false, unavailableReason: "host_offline" },
+    ];
+    const snapshots: UsageBotSnapshot[] = [
+      {
+        hostId: "host-a",
+        hostName: "macmini",
+        hostOnline: true,
+        botId: "alpha",
+        botName: "Alpha",
+        engine: "claude",
+        model: "sonnet",
+        status: "ready",
+        usage: ledger(onlineBucket, {}, { "2026-12": onlineBucket }),
+        warnings: [],
+      },
+    ];
+
+    // (a) Online Host + offline Host with bots: [] in "all" mode -> partial cost + selectedUnavailableHosts.
+    const allMode = aggregateUsageOverview(snapshots, hosts, new Set(), "all", { kind: "this_month" }, now);
+    expect(allMode.totalCostUsd).toBe(0.25);
+    expect(allMode.hasUnavailableSelectedBots).toBe(false);
+    expect(allMode.hasUnavailableEmptyHost).toBe(true);
+    expect(allMode.unavailableEmptyHostCount).toBe(1);
+    expect(allMode.selectedUnavailableHosts).toEqual([
+      { hostId: "host-b", hostName: "workstation", reason: "host_offline", botCount: 0 },
+    ]);
+    expect(allMode.isPartialCost).toBe(true);
+    expect(resolveUsageTotalDisplayState(allMode)).toBe("normal");
+
+    // Custom saved group referencing a Bot on the offline empty Host -> still flagged partial & selected.
+    const groupWithOfflineHost = aggregateUsageOverview(
+      snapshots,
+      hosts,
+      new Set([usageBotKey("host-a", "alpha"), usageBotKey("host-b", "gamma")]),
+      "custom",
+      { kind: "this_month" },
+      now,
+    );
+    expect(groupWithOfflineHost.hasUnavailableEmptyHost).toBe(true);
+    expect(groupWithOfflineHost.unavailableEmptyHostCount).toBe(1);
+    expect(groupWithOfflineHost.selectedUnavailableHosts.map((h) => h.hostId)).toEqual(["host-b"]);
+    expect(groupWithOfflineHost.isPartialCost).toBe(true);
+
+    // Custom selection referencing only Host A -> Host B is NOT selected and cost is NOT partial.
+    const hostAOnly = aggregateUsageOverview(
+      snapshots,
+      hosts,
+      new Set([usageBotKey("host-a", "alpha")]),
+      "custom",
+      { kind: "this_month" },
+      now,
+    );
+    expect(hostAOnly.hasUnavailableEmptyHost).toBe(false);
+    expect(hostAOnly.unavailableEmptyHostCount).toBe(0);
+    expect(hostAOnly.selectedUnavailableHosts).toEqual([]);
+    expect(hostAOnly.isPartialCost).toBe(false);
+
+    // (b) Only an offline Host with bots: [] -> unavailable display state (not empty_selection).
+    const onlyOfflineEmpty = aggregateUsageOverview(
+      [],
+      [{ id: "host-b", name: "workstation", online: false, unavailableReason: "host_offline" }],
+      new Set(),
+      "all",
+      { kind: "this_month" },
+      now,
+    );
+    expect(onlyOfflineEmpty.selectedCount).toBe(0);
+    expect(onlyOfflineEmpty.hasUnavailableEmptyHost).toBe(true);
+    expect(onlyOfflineEmpty.isPartialCost).toBe(true);
+    expect(resolveUsageTotalDisplayState(onlyOfflineEmpty)).toBe("unavailable");
+
+    // (c) One offline Bot + one loading Bot -> loading takes precedence over unavailable.
+    const loadingAndOffline = aggregateUsageOverview(
+      [
+        {
+          hostId: "host-a",
+          hostName: "macmini",
+          hostOnline: true,
+          botId: "alpha",
+          botName: "Alpha",
+          engine: "claude",
+          model: "sonnet",
+          status: "loading",
+          usage: null,
+          warnings: [],
+        },
+        {
+          hostId: "host-b",
+          hostName: "workstation",
+          hostOnline: false,
+          botId: "gamma",
+          botName: "Gamma",
+          engine: "claude",
+          model: "opus",
+          status: "unavailable",
+          unavailableReason: "host_offline",
+          usage: null,
+          warnings: [],
+        },
+      ],
+      hosts,
+      new Set(),
+      "all",
+      { kind: "this_month" },
+      now,
+    );
+    expect(resolveUsageTotalDisplayState(loadingAndOffline)).toBe("loading");
+
+    // (d) Invalid date range + offline Bot -> invalid_date_range takes precedence over unavailable.
+    const invalidRangeOffline = aggregateUsageOverview(
+      [
+        {
+          hostId: "host-b",
+          hostName: "workstation",
+          hostOnline: false,
+          botId: "gamma",
+          botName: "Gamma",
+          engine: "claude",
+          model: "opus",
+          status: "unavailable",
+          unavailableReason: "host_offline",
+          usage: null,
+          warnings: [],
+        },
+      ],
+      [{ id: "host-b", name: "workstation", online: false, unavailableReason: "host_offline" }],
+      new Set(),
+      "all",
+      { kind: "date_range", startDate: "2026-12-15", endDate: "2026-12-01" },
+      now,
+    );
+    expect(resolveUsageTotalDisplayState(invalidRangeOffline)).toBe("invalid_date_range");
   });
 });

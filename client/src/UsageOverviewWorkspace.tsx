@@ -32,6 +32,7 @@ import {
   hasUsageLedgerWarning,
   loadUsageProjectGroups,
   renameUsageProjectGroup,
+  resolveUsageTotalDisplayState,
   saveUsageProjectGroups,
   usageBotKey,
   type UsageBotRowMetrics,
@@ -418,13 +419,23 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
     [snapshots, hostDescriptors, selectedKeys, selectionMode, range, clockNow],
   );
 
+  const allBotKeySet = useMemo(() => new Set(allBotKeys), [allBotKeys]);
+
   const effectiveSelectedKeys = useMemo(
     () => (selectionMode === "all" ? new Set(allBotKeys) : selectedKeys),
     [selectionMode, allBotKeys, selectedKeys],
   );
 
+  const knownSelectedKeys = useCallback(
+    () => new Set([...effectiveSelectedKeys].filter((key) => allBotKeySet.has(key))),
+    [effectiveSelectedKeys, allBotKeySet],
+  );
+
   const activeGroup = useMemo(
-    () => findMatchingUsageProjectGroup(groups, selectedKeys, selectionMode, allBotKeys),
+    () =>
+      selectionMode === "all"
+        ? undefined
+        : findMatchingUsageProjectGroup(groups, selectedKeys, selectionMode, allBotKeys),
     [groups, selectedKeys, selectionMode, allBotKeys],
   );
 
@@ -449,7 +460,7 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
   };
 
   const toggleBot = (key: string) => {
-    const next = new Set(effectiveSelectedKeys);
+    const next = knownSelectedKeys();
     if (next.has(key)) next.delete(key);
     else next.add(key);
     setSelectionMode("custom");
@@ -461,7 +472,7 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
     if (!hostRows.length) return;
     const hostKeys = hostRows.map((row) => row.key);
     const allChecked = hostKeys.every((key) => effectiveSelectedKeys.has(key));
-    const next = new Set(effectiveSelectedKeys);
+    const next = knownSelectedKeys();
     for (const key of hostKeys) {
       if (allChecked) next.delete(key);
       else next.add(key);
@@ -476,7 +487,7 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
   };
 
   const submitCreateGroup = () => {
-    const keys = [...effectiveSelectedKeys];
+    const keys = [...knownSelectedKeys()];
     const { groups: next, created } = createUsageProjectGroup(groups, newGroupName, keys);
     if (!created) return;
     persistGroups(next);
@@ -552,13 +563,10 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
   const selectedUnavailableOnOnlineHosts = summary.unavailableSelectedBots.filter(
     (row) => !offlineHostIds.has(row.hostId),
   );
-  const selectedOfflineHosts = summary.unavailableHosts.filter(
-    (host) =>
-      selectionMode === "all" ||
-      summary.unavailableSelectedBots.some((row) => row.hostId === host.hostId),
-  );
+  const selectedOfflineHosts = summary.selectedUnavailableHosts;
+  const selectedOfflineHostIds = new Set(selectedOfflineHosts.map((item) => item.hostId));
   const unselectedOfflineHosts = summary.unavailableHosts.filter(
-    (host) => !selectedOfflineHosts.some((item) => item.hostId === host.hostId),
+    (host) => !selectedOfflineHostIds.has(host.hostId),
   );
   const unselectedUnavailableOnOnlineHosts = summary.rows.filter(
     (row) => !row.selected && row.status === "unavailable" && !offlineHostIds.has(row.hostId),
@@ -572,15 +580,16 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
   const partialReasons: string[] = [];
   if (summary.hasTokenOnlyBots) partialReasons.push(t("含仅统计 token 的 Bot"));
   if (summary.hasUnmeteredTurns) partialReasons.push(t("含未上报轮次"));
-  if (summary.hasUnavailableSelectedBots || selectedOfflineHosts.some((host) => host.botCount === 0)) {
+  if (summary.hasUnavailableSelectedBots || summary.hasUnavailableEmptyHost) {
     partialReasons.push(t("含暂未获取的 Bot"));
   }
 
-  const scopeTitle = activeGroup
-    ? activeGroup.name
-    : selectionMode === "all"
+  const scopeTitle =
+    selectionMode === "all"
       ? t("全部 Bot")
-      : t("自定义项目组");
+      : activeGroup
+        ? activeGroup.name
+        : t("自定义项目组");
 
   const rangeCaption =
     rangeKind === "this_month" || rangeKind === "last_month"
@@ -591,52 +600,55 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
           : t("UTC 日期：{0}", summary.rangeLabel)
         : t("UTC 累计全部");
 
-  const hasAnyUnavailableTotal =
-    summary.availableSelectedCount === 0 &&
-    (summary.unavailableSelectedCount > 0 || selectedOfflineHosts.length > 0);
-  const isInitialLoading = summary.availableSelectedCount === 0 && summary.loadingSelectedCount > 0;
-  const isUnmeteredOnlyTotal =
-    !summary.invalidDateRange &&
-    summary.availableSelectedCount > 0 &&
-    summary.requestCount === 0 &&
-    summary.totalTokens === 0 &&
-    summary.unmeteredRequestCount > 0;
+  const displayState = resolveUsageTotalDisplayState(summary);
+  const isReadyTotal = displayState === "normal" || displayState === "unmetered_only";
 
   const renderTotalCostCell = () => {
-    if (summary.invalidDateRange || summary.selectedCount === 0) {
-      return <span className="usage-cell-muted">—</span>;
+    switch (displayState) {
+      case "invalid_date_range":
+      case "empty_selection":
+        return <span className="usage-cell-muted">—</span>;
+      case "loading":
+        return <span className="usage-cell-muted">{t("读取中…")}</span>;
+      case "unavailable":
+        return <span className="usage-pill is-unavailable">{t("暂未获取")}</span>;
+      case "unmetered_only":
+      case "normal": {
+        if (summary.hasRecordedCost) {
+          return (
+            <span className="usage-cell-stack">
+              <span>{formatUsageUsd(summary.totalCostUsd)}</span>
+              {summary.isPartialCost && <span className="usage-pill is-partial">{t("部分金额")}</span>}
+            </span>
+          );
+        }
+        if (summary.hasTokenOnlyBots) {
+          return (
+            <span className="usage-cell-stack">
+              <span className="usage-pill is-neutral">{t("仅统计 token")}</span>
+              {summary.isPartialCost && <span className="usage-pill is-partial">{t("部分金额")}</span>}
+            </span>
+          );
+        }
+        if (summary.hasUnmeteredTurns) {
+          return (
+            <span className="usage-cell-stack">
+              <span className="usage-pill is-warn">{t("未上报费用")}</span>
+              <span className="usage-pill is-partial">{t("部分金额")}</span>
+            </span>
+          );
+        }
+        if (summary.isPartialCost) {
+          return (
+            <span className="usage-cell-stack">
+              <span className="usage-cell-muted">—</span>
+              <span className="usage-pill is-partial">{t("部分金额")}</span>
+            </span>
+          );
+        }
+        return <span className="usage-cell-muted">—</span>;
+      }
     }
-    if (isInitialLoading) {
-      return <span className="usage-cell-muted">{t("读取中…")}</span>;
-    }
-    if (hasAnyUnavailableTotal) {
-      return <span className="usage-pill is-unavailable">{t("暂未获取")}</span>;
-    }
-    if (summary.hasRecordedCost) {
-      return (
-        <span className="usage-cell-stack">
-          <span>{formatUsageUsd(summary.totalCostUsd)}</span>
-          {summary.isPartialCost && <span className="usage-pill is-partial">{t("部分金额")}</span>}
-        </span>
-      );
-    }
-    if (summary.hasTokenOnlyBots) {
-      return (
-        <span className="usage-cell-stack">
-          <span className="usage-pill is-neutral">{t("仅统计 token")}</span>
-          {summary.isPartialCost && <span className="usage-pill is-partial">{t("部分金额")}</span>}
-        </span>
-      );
-    }
-    if (summary.hasUnmeteredTurns) {
-      return (
-        <span className="usage-cell-stack">
-          <span className="usage-pill is-warn">{t("未上报费用")}</span>
-          <span className="usage-pill is-partial">{t("部分金额")}</span>
-        </span>
-      );
-    }
-    return <span className="usage-cell-muted">—</span>;
   };
 
   const renderRowCostCell = (row: UsageBotRowMetrics) => {
@@ -663,47 +675,125 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
     }
   };
 
-  const totalTokensDisplay =
-    summary.invalidDateRange || summary.selectedCount === 0
-      ? "—"
-      : isInitialLoading
-        ? t("读取中…")
-        : hasAnyUnavailableTotal
-          ? t("暂未获取")
-          : isUnmeteredOnlyTotal
-            ? t("未上报")
-            : summary.totalTokens.toLocaleString();
+  const totalTokensDisplay = (() => {
+    switch (displayState) {
+      case "invalid_date_range":
+      case "empty_selection":
+        return "—";
+      case "loading":
+        return t("读取中…");
+      case "unavailable":
+        return t("暂未获取");
+      case "unmetered_only":
+        return t("未上报");
+      case "normal":
+        return summary.totalTokens.toLocaleString();
+    }
+  })();
 
-  const totalRequestsDisplay =
-    summary.invalidDateRange || summary.selectedCount === 0
-      ? "—"
-      : isInitialLoading
-        ? t("读取中…")
-        : hasAnyUnavailableTotal
-          ? t("暂未获取")
-          : summary.requestCount.toLocaleString();
+  const totalRequestsDisplay = (() => {
+    switch (displayState) {
+      case "invalid_date_range":
+      case "empty_selection":
+        return "—";
+      case "loading":
+        return t("读取中…");
+      case "unavailable":
+        return t("暂未获取");
+      case "unmetered_only":
+      case "normal":
+        return summary.requestCount.toLocaleString();
+    }
+  })();
 
-  const totalCostKpiText =
-    summary.invalidDateRange || summary.selectedCount === 0
-      ? "—"
-      : isInitialLoading
-        ? t("读取中…")
-        : hasAnyUnavailableTotal
-          ? t("暂未获取")
-          : summary.hasRecordedCost
-            ? formatUsageUsd(summary.totalCostUsd)
-            : summary.hasTokenOnlyBots
-              ? t("仅统计 token")
-              : summary.hasUnmeteredTurns
-                ? t("未上报费用")
-                : "—";
+  const totalCostKpiText = (() => {
+    switch (displayState) {
+      case "invalid_date_range":
+      case "empty_selection":
+        return "—";
+      case "loading":
+        return t("读取中…");
+      case "unavailable":
+        return t("暂未获取");
+      case "unmetered_only":
+      case "normal":
+        return summary.hasRecordedCost
+          ? formatUsageUsd(summary.totalCostUsd)
+          : summary.hasTokenOnlyBots
+            ? t("仅统计 token")
+            : summary.hasUnmeteredTurns
+              ? t("未上报费用")
+              : "—";
+    }
+  })();
 
-  const showPartialKpiBadge =
-    !summary.invalidDateRange &&
-    summary.selectedCount > 0 &&
-    !isInitialLoading &&
-    !hasAnyUnavailableTotal &&
-    summary.isPartialCost;
+  const showPartialKpiBadge = isReadyTotal && summary.isPartialCost;
+
+  const renderTotalTokenBreakdownCell = (value: number) => {
+    if (displayState === "unavailable") {
+      return <span className="usage-cell-muted">{t("暂未获取")}</span>;
+    }
+    if (displayState !== "normal") {
+      return <span className="usage-cell-muted">—</span>;
+    }
+    return value.toLocaleString();
+  };
+
+  const renderTotalTokensCell = () => {
+    if (displayState === "unavailable") {
+      return <span className="usage-pill is-unavailable">{t("暂未获取")}</span>;
+    }
+    if (displayState !== "normal") {
+      return <span className="usage-cell-muted">{totalTokensDisplay}</span>;
+    }
+    return totalTokensDisplay;
+  };
+
+  const renderTotalRequestsCell = () => {
+    switch (displayState) {
+      case "invalid_date_range":
+      case "empty_selection":
+        return <span className="usage-cell-muted">—</span>;
+      case "loading":
+        return <span className="usage-cell-muted">{t("读取中…")}</span>;
+      case "unavailable":
+        return <span className="usage-cell-muted">{t("暂未获取")}</span>;
+      case "unmetered_only":
+      case "normal":
+        return (
+          <span className="usage-cell-stack">
+            <span>{summary.requestCount.toLocaleString()}</span>
+            {summary.unmeteredRequestCount > 0 && (
+              <span className="usage-pill is-warn">
+                {t("+{0} 未上报", summary.unmeteredRequestCount.toLocaleString())}
+              </span>
+            )}
+          </span>
+        );
+    }
+  };
+
+  const totalRowSubtitle =
+    summary.unavailableSelectedCount > 0 && summary.unavailableEmptyHostCount > 0
+      ? t(
+          "已勾选 {0} 个可用 Bot · 另有 {1} 个 Bot 与 {2} 台主机暂未获取",
+          summary.availableSelectedCount,
+          summary.unavailableSelectedCount,
+          summary.unavailableEmptyHostCount,
+        )
+      : summary.unavailableSelectedCount > 0
+        ? t(
+            "已勾选 {0} 个可用 Bot · 另有 {1} 个暂未获取",
+            summary.availableSelectedCount,
+            summary.unavailableSelectedCount,
+          )
+        : summary.unavailableEmptyHostCount > 0
+          ? t(
+              "已勾选 {0} 个可用 Bot · 另有 {1} 台主机暂未获取",
+              summary.availableSelectedCount,
+              summary.unavailableEmptyHostCount,
+            )
+          : t("已勾选 {0} 个可用 Bot", summary.availableSelectedCount);
 
   const emptyOfflineHosts = resolvedHosts.filter(
     (host) => (!host.online || !host.owner) && (rowsByHost.get(host.id)?.length ?? 0) === 0,
@@ -936,7 +1026,7 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
                 <button
                   type="button"
                   className="usage-rail-link"
-                  disabled={summary.selectedCount === 0}
+                  disabled={summary.selectedCount === 0 && !summary.hasUnavailableEmptyHost}
                   onClick={clearSelection}
                 >
                   {t("清空")}
@@ -1143,23 +1233,27 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
                   <span className="usage-kpi-label">{t("总 tokens")}</span>
                 </div>
                 <strong
-                  className={`usage-kpi-value${summary.selectedCount === 0 || summary.invalidDateRange || hasAnyUnavailableTotal || isInitialLoading || isUnmeteredOnlyTotal ? " is-muted" : ""}`}
+                  className={`usage-kpi-value${displayState !== "normal" ? " is-muted" : ""}`}
                 >
                   {totalTokensDisplay}
                 </strong>
                 <div className="usage-kpi-sub">
-                  {summary.selectedCount === 0 ? (
+                  {displayState === "invalid_date_range" ? (
+                    <span>{t("请选择有效的起止日期（UTC）")}</span>
+                  ) : displayState === "loading" ? (
+                    <span>{t("读取中…")}</span>
+                  ) : displayState === "unavailable" ? (
+                    <span>{t("暂未获取的 Bot 不计为 0")}</span>
+                  ) : displayState === "empty_selection" ? (
                     <span>{t("请在左侧勾选要汇总的 Bot")}</span>
-                  ) : isUnmeteredOnlyTotal ? (
+                  ) : displayState === "unmetered_only" ? (
                     <span>{t("所选 Bot 仅有未上报 token 的轮次")}</span>
-                  ) : !summary.invalidDateRange && !isInitialLoading && !hasAnyUnavailableTotal ? (
+                  ) : (
                     <>
                       <span>{t("输入 {0}", summary.inputTokens.toLocaleString())}</span>
                       <span>{t("输出 {0}", summary.outputTokens.toLocaleString())}</span>
                       <span>{t("缓存 {0}", summary.cachedTokens.toLocaleString())}</span>
                     </>
-                  ) : (
-                    <span>{t("暂未获取的 Bot 不计为 0")}</span>
                   )}
                 </div>
               </article>
@@ -1169,17 +1263,25 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
                   <span className="usage-kpi-label">{t("统计轮次")}</span>
                 </div>
                 <strong
-                  className={`usage-kpi-value${summary.selectedCount === 0 || summary.invalidDateRange || hasAnyUnavailableTotal || isInitialLoading ? " is-muted" : ""}`}
+                  className={`usage-kpi-value${!isReadyTotal ? " is-muted" : ""}`}
                 >
                   {totalRequestsDisplay}
                 </strong>
                 <div className="usage-kpi-sub">
-                  {!summary.invalidDateRange && summary.unmeteredRequestCount > 0 && (
-                    <span className="usage-pill is-warn">
-                      {t("含 {0} 次未上报轮次", summary.unmeteredRequestCount.toLocaleString())}
-                    </span>
+                  {displayState === "invalid_date_range" ? (
+                    <span>{t("请选择有效的起止日期（UTC）")}</span>
+                  ) : displayState === "unavailable" ? (
+                    <span>{t("暂未获取的 Bot 不计为 0")}</span>
+                  ) : (
+                    <>
+                      {isReadyTotal && summary.unmeteredRequestCount > 0 && (
+                        <span className="usage-pill is-warn">
+                          {t("含 {0} 次未上报轮次", summary.unmeteredRequestCount.toLocaleString())}
+                        </span>
+                      )}
+                      <span>{t("已统计 {0} 个可用 Bot", summary.availableSelectedCount)}</span>
+                    </>
                   )}
-                  <span>{t("已统计 {0} 个可用 Bot", summary.availableSelectedCount)}</span>
                 </div>
               </article>
 
@@ -1191,12 +1293,16 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
                   )}
                 </div>
                 <strong
-                  className={`usage-kpi-value${!summary.hasRecordedCost || summary.invalidDateRange || summary.selectedCount === 0 || hasAnyUnavailableTotal || isInitialLoading ? " is-muted" : ""}`}
+                  className={`usage-kpi-value${!isReadyTotal || !summary.hasRecordedCost ? " is-muted" : ""}`}
                 >
                   {totalCostKpiText}
                 </strong>
                 <div className="usage-kpi-sub">
-                  {partialReasons.length > 0 && !summary.invalidDateRange && summary.selectedCount > 0 ? (
+                  {displayState === "invalid_date_range" ? (
+                    <span>{t("请选择有效的起止日期（UTC）")}</span>
+                  ) : displayState === "unavailable" ? (
+                    <span>{t("暂未获取的 Bot 不计为 0")}</span>
+                  ) : isReadyTotal && partialReasons.length > 0 ? (
                     <span>{partialReasons.join(" · ")}</span>
                   ) : (
                     <span>{t("仅汇总引擎上报金额，不做价格估算")}</span>
@@ -1351,66 +1457,23 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
                         <td className="is-bot">
                           <div className="usage-total-label">
                             <strong>{t("合计")}</strong>
-                            <small>
-                              {summary.unavailableSelectedCount > 0
-                                ? t(
-                                    "已勾选 {0} 个可用 Bot · 另有 {1} 个暂未获取",
-                                    summary.availableSelectedCount,
-                                    summary.unavailableSelectedCount,
-                                  )
-                                : t("已勾选 {0} 个可用 Bot", summary.availableSelectedCount)}
-                            </small>
+                            <small>{totalRowSubtitle}</small>
                           </div>
                         </td>
                         <td className="is-num" data-label={t("输入")}>
-                          {summary.invalidDateRange || summary.selectedCount === 0 || isInitialLoading || hasAnyUnavailableTotal || isUnmeteredOnlyTotal ? (
-                            <span className="usage-cell-muted">
-                              {hasAnyUnavailableTotal ? t("暂未获取") : "—"}
-                            </span>
-                          ) : (
-                            summary.inputTokens.toLocaleString()
-                          )}
+                          {renderTotalTokenBreakdownCell(summary.inputTokens)}
                         </td>
                         <td className="is-num" data-label={t("输出")}>
-                          {summary.invalidDateRange || summary.selectedCount === 0 || isInitialLoading || hasAnyUnavailableTotal || isUnmeteredOnlyTotal ? (
-                            <span className="usage-cell-muted">
-                              {hasAnyUnavailableTotal ? t("暂未获取") : "—"}
-                            </span>
-                          ) : (
-                            summary.outputTokens.toLocaleString()
-                          )}
+                          {renderTotalTokenBreakdownCell(summary.outputTokens)}
                         </td>
                         <td className="is-num" data-label={t("缓存")}>
-                          {summary.invalidDateRange || summary.selectedCount === 0 || isInitialLoading || hasAnyUnavailableTotal || isUnmeteredOnlyTotal ? (
-                            <span className="usage-cell-muted">
-                              {hasAnyUnavailableTotal ? t("暂未获取") : "—"}
-                            </span>
-                          ) : (
-                            summary.cachedTokens.toLocaleString()
-                          )}
+                          {renderTotalTokenBreakdownCell(summary.cachedTokens)}
                         </td>
                         <td className="is-num usage-cell-total" data-label={t("合计 tokens")}>
-                          {hasAnyUnavailableTotal ? (
-                            <span className="usage-pill is-unavailable">{t("暂未获取")}</span>
-                          ) : (
-                            totalTokensDisplay
-                          )}
+                          {renderTotalTokensCell()}
                         </td>
                         <td className="is-num" data-label={t("轮次")}>
-                          {summary.invalidDateRange || summary.selectedCount === 0 || isInitialLoading || hasAnyUnavailableTotal ? (
-                            <span className="usage-cell-muted">
-                              {hasAnyUnavailableTotal ? t("暂未获取") : "—"}
-                            </span>
-                          ) : (
-                            <span className="usage-cell-stack">
-                              <span>{summary.requestCount.toLocaleString()}</span>
-                              {summary.unmeteredRequestCount > 0 && (
-                                <span className="usage-pill is-warn">
-                                  {t("+{0} 未上报", summary.unmeteredRequestCount.toLocaleString())}
-                                </span>
-                              )}
-                            </span>
-                          )}
+                          {renderTotalRequestsCell()}
                         </td>
                         <td className="is-num" data-label={t("已记录金额")}>
                           {renderTotalCostCell()}
