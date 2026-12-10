@@ -6,7 +6,7 @@ import { readHubConfig, type HubConfig } from "./config.js";
 import { isTailscaleAddress } from "./network.js";
 import { desktopNetworkFile } from "./host-routes.js";
 import { hostRouteSelfCheckEntrySchema, type HostRouteSelfCheckEntry } from "../client-protocol/host-routes.js";
-import { chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { freeDesktopPort, verifyNetworkRoute } from "./desktop-network.js";
 import { fileURLToPath } from "node:url";
@@ -56,10 +56,20 @@ function networkAddresses(modes: Networks) { return [...new Set([...(modes.lan ?
 function listeners(addresses: string[], port: number, tls: { cert: string; key: string }): HubConfig["tlsListeners"] {
   return addresses.map(host => ({ host, exposure: isTailscaleAddress(host) ? "private" : "public", port, tls: { cert: tls.cert, key: tls.key } }));
 }
-async function networkPort(directory: string, addresses: string[], existing?: number): Promise<number> {
+async function networkPort(directory: string, addresses: string[], existing?: number, options?: { reallocate?: boolean }): Promise<number> {
   const file = path.join(directory, "desktop-network-port.json");
   const saved: unknown = await readFile(file, "utf8").then((text) => JSON.parse(text), () => undefined);
-  const port = existing ?? (Number.isInteger(saved) && Number(saved) > 0 && Number(saved) < 65536 ? Number(saved) : await freeDesktopPort(addresses));
+  const validSaved = Number.isInteger(saved) && Number(saved) > 0 && Number(saved) < 65536 ? Number(saved) : undefined;
+  let port: number;
+  if (options?.reallocate) {
+    const exclude = new Set<number>([
+      ...(existing !== undefined ? [existing] : []),
+      ...(validSaved !== undefined ? [validSaved] : []),
+    ]);
+    port = exclude.size ? await freeDesktopPort(addresses, exclude) : await freeDesktopPort(addresses);
+  } else {
+    port = existing ?? (validSaved !== undefined ? validSaved : await freeDesktopPort(addresses));
+  }
   if (saved !== port) await writeFile(file, JSON.stringify(port), { mode: 0o600 });
   return port;
 }
@@ -124,8 +134,12 @@ export async function desktopHost(action: string, directory: string, entrypoint:
   }
   const directoryState = await hostDirectoryState(directory);
   const setup = command === "start" ? startSchema.parse(input ?? {}) : undefined;
-  const stopOptions = ["stop", "network", "tailscale"].includes(command) ? z.object({ drainedStop: drainedStopGuardSchema.optional(), requireDrained: z.boolean().optional(), force: z.boolean().optional() }).strict().parse(input ?? {}) : {};
-  if (stopOptions.force && command !== "stop") throw new Error("host_force_only_explicit_stop");
+  const rawStopOptions = ["stop", "network", "tailscale"].includes(command)
+    ? z.object({ drainedStop: drainedStopGuardSchema.optional(), requireDrained: z.boolean().optional(), force: z.boolean().optional(), reallocatePort: z.boolean().optional() }).strict().parse(input ?? {})
+    : {};
+  if (rawStopOptions.force && command !== "stop") throw new Error("host_force_only_explicit_stop");
+  if (rawStopOptions.reallocatePort && command === "stop") throw new Error("host_reallocate_port_only_network");
+  const { reallocatePort, ...stopOptions } = rawStopOptions;
   const enabledFile = path.join(directory, "desktop-enabled.json");
   if (command === "status") return { available: true, ...(directoryState === "missing" ? { directoryState } : {}), ...await inspectHubService(directory), hostName: await existingHostName(directory) };
   // Resume of a host without the enabled flag never starts anything; it reports
@@ -246,11 +260,13 @@ export async function desktopHost(action: string, directory: string, entrypoint:
       }
       const previousConfig = await readFile(path.join(directory, "config.json"));
       const previousListeners = JSON.stringify(config.tlsListeners);
+      const portFile = path.join(directory, "desktop-network-port.json");
+      const previousPortFile = await readFile(portFile).catch(() => undefined);
       const previousCertificate = await readFile(path.join(directory, "desktop-tls/server.pem")).catch(() => undefined);
       const previousKey = await readFile(path.join(directory, "desktop-tls/server-key.pem")).catch(() => undefined);
       const tls = await desktopTls(directory, addresses);
       const owned = config.tlsListeners.find((listener) => listener.tls.cert === tls.cert);
-      const port = await networkPort(directory, addresses, owned?.port);
+      const port = await networkPort(directory, addresses, owned?.port, reallocatePort ? { reallocate: true } : undefined);
       config.tlsListeners = [...config.tlsListeners.filter((listener) => listener.tls.cert !== tls.cert), ...listeners(addresses, port, tls)];
       if (tls.renewed || JSON.stringify(config.tlsListeners) !== previousListeners) {
         let restartAttempted = false;
@@ -265,6 +281,8 @@ export async function desktopHost(action: string, directory: string, entrypoint:
         catch (error) {
           // A failed network change must not strand the user's local workbench.
           await writeFile(path.join(directory, "config.json"), previousConfig, { mode: 0o600 });
+          if (previousPortFile !== undefined) await writeFile(portFile, previousPortFile, { mode: 0o600 });
+          else await unlink(portFile).catch(() => undefined);
           if (previousCertificate && previousKey) {
             await writeFile(tls.cert, previousCertificate, { mode: 0o600 });
             await writeFile(tls.key, previousKey, { mode: 0o600 });

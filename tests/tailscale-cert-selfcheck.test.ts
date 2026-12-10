@@ -6,6 +6,8 @@ import https from "node:https";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import tls from "node:tls";
+import { EventEmitter } from "node:events";
 import { BasicConstraintsExtension, ExtendedKeyUsageExtension, KeyUsageFlags, KeyUsagesExtension, SubjectAlternativeNameExtension, X509CertificateGenerator } from "@peculiar/x509";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { desktopTls } from "../src/hub/desktop-tls.js";
@@ -373,6 +375,145 @@ describe("pre-QR Host route TLS self-check (#756)", () => {
     }
   });
 
+  it("classifies oversized /health responses (>16 KiB) as unexpected_service conflict while preserving leaf fingerprint check", async () => {
+    const hostTls = await desktopTls(path.join(root, "oversized-health-tls"), ["127.0.0.1"]);
+    const cert = await readFile(hostTls.cert);
+    const key = await readFile(hostTls.key);
+    const expectedKey = `MCowBQYDK2VwAyEA${"o".repeat(44)}`;
+    const oversizedServer = https.createServer({ cert, key }, (_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, publicKey: expectedKey, padding: "x".repeat(24_000) }));
+    });
+    await new Promise<void>((resolve) => oversizedServer.listen(0, "127.0.0.1", resolve));
+    const port = (oversizedServer.address() as net.AddressInfo).port;
+    const url = `https://127.0.0.1:${port}`;
+    try {
+      const check = await selfCheckNetworkRoute({
+        url,
+        name: "Tailscale",
+        certificateAuthority: hostTls.certificateAuthority,
+        publicKey: expectedKey,
+      });
+      expect(check).toEqual({
+        url,
+        name: "Tailscale",
+        port,
+        ok: false,
+        reason: "unexpected_service",
+        conflict: true,
+      });
+
+      const leafMismatch = await selfCheckNetworkRoute({
+        url,
+        name: "Tailscale",
+        certificateAuthority: hostTls.certificateAuthority,
+        publicKey: expectedKey,
+        expectedLeafSha256: "0".repeat(64),
+      });
+      expect(leafMismatch).toEqual({
+        url,
+        name: "Tailscale",
+        port,
+        ok: false,
+        reason: "host_ca_mismatch",
+        conflict: true,
+      });
+
+      const err = await verifyNetworkRoute(url, hostTls.certificateAuthority, expectedKey).then(() => undefined, (e: unknown) => e);
+      expect(err).toBeInstanceOf(RouteSelfCheckError);
+      expect((err as RouteSelfCheckError).code).toBe("desktop_host_tls_unexpected_service");
+    } finally {
+      await new Promise<void>((resolve) => oversizedServer.close(() => resolve()));
+    }
+  });
+
+  it("classifies OpenSSL 3 fatal TLS alerts (42 bad_certificate, 116 certificate_required) as foreign_certificate conflict", async () => {
+    const hostTls = await desktopTls(path.join(root, "openssl3-alerts-tls"), ["127.0.0.1"]);
+    const expectedKey = `MCowBQYDK2VwAyEA${"m".repeat(44)}`;
+
+    for (const alertCode of [42, 116] as const) {
+      const alertServer = net.createServer((socket) => {
+        socket.once("data", () => {
+          // TLS 1.2 fatal alert record: type=21(alert), version=0x0303, len=2, level=2(fatal), desc=alertCode
+          socket.write(Buffer.from([0x15, 0x03, 0x03, 0x00, 0x02, 0x02, alertCode]));
+          socket.end();
+        });
+      });
+      await new Promise<void>((resolve) => alertServer.listen(0, "127.0.0.1", resolve));
+      const port = (alertServer.address() as net.AddressInfo).port;
+      const url = `https://127.0.0.1:${port}`;
+      try {
+        const result = await selfCheckNetworkRoute({
+          url,
+          name: "Tailscale",
+          certificateAuthority: hostTls.certificateAuthority,
+          publicKey: expectedKey,
+        });
+        expect(result).toEqual({
+          url,
+          name: "Tailscale",
+          port,
+          ok: false,
+          reason: "foreign_certificate",
+          conflict: true,
+        });
+      } finally {
+        await new Promise<void>((resolve) => alertServer.close(() => resolve()));
+      }
+    }
+  });
+
+  it("does not emit uncaught error events when peer inspection TLSSocket emits multiple errors during teardown", async () => {
+    const hostTls = await desktopTls(path.join(root, "multi-error-tls"), ["127.0.0.1"]);
+    const foreign = await generateForeignCert({
+      caCn: "Foreign Unrelated CA",
+      leafCn: "foreign.example.test",
+      sanEntries: [{ type: "ip", value: "127.0.0.1" }],
+    });
+    const server = https.createServer({ cert: foreign.certPem, key: foreign.keyPem }, (_req, res) => {
+      res.writeHead(200); res.end("foreign");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as net.AddressInfo).port;
+    const url = `https://127.0.0.1:${port}`;
+    const expectedKey = `MCowBQYDK2VwAyEA${"e".repeat(44)}`;
+    try {
+      const originalConnect = tls.connect;
+      vi.spyOn(tls, "connect").mockImplementation(((...args: unknown[]) => {
+        const opts = args[0] as tls.ConnectionOptions | undefined;
+        // Intercept only inspectPeerCertificate's rejectUnauthorized: false probe.
+        if (opts && opts.rejectUnauthorized === false) {
+          const fakeSocket = Object.assign(new EventEmitter(), {
+            destroy() { return this; },
+          });
+          queueMicrotask(() => {
+            fakeSocket.emit("error", Object.assign(new Error("ssl handshake error"), { code: "EPROTO" }));
+            fakeSocket.emit("error", Object.assign(new Error("connection reset"), { code: "ECONNRESET" }));
+          });
+          return fakeSocket as unknown as tls.TLSSocket;
+        }
+        return (originalConnect as (...a: unknown[]) => tls.TLSSocket)(...args);
+      }) as typeof tls.connect);
+
+      const result = await selfCheckNetworkRoute({
+        url,
+        name: "Tailscale",
+        certificateAuthority: hostTls.certificateAuthority,
+        publicKey: expectedKey,
+      });
+      expect(result).toEqual({
+        url,
+        name: "Tailscale",
+        port,
+        ok: false,
+        reason: "foreign_certificate",
+        conflict: true,
+      });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it("fails safely and within budget on connection refused or blackholed/timed-out endpoints", async () => {
     const hostTls = await desktopTls(path.join(root, "host-timeout"), ["127.0.0.1"]);
     const key = `MCowBQYDK2VwAyEA${"t".repeat(44)}`;
@@ -550,7 +691,22 @@ describe("Hub self-check endpoint, desktopHost conflict propagation, and CLI pre
     vi.spyOn(setup, "readHostProfile").mockResolvedValue({ name: "CLI Fixture", revision: 0 });
     vi.spyOn(runtime, "resolveHostRuntime").mockResolvedValue({ entrypoint: "/fixture/dist/src/index.js", executable: process.execPath } as never);
     vi.spyOn(guard, "assertHostRuntimeCompatible").mockResolvedValue({ schema: 29, minHubSchema: 1, maxHubSchema: 29, writeHubSchema: 29 });
-    vi.spyOn(service, "inspectHubService").mockResolvedValue({ running: true, pid: process.pid, publicKey: key, url: "http://127.0.0.1:8788" } as never);
+    let activeDrainId: string | undefined;
+    vi.spyOn(service, "inspectHubService").mockImplementation(async (_directory, action, payload) => {
+      if (action === "drain") activeDrainId = (payload as { drainId?: string } | undefined)?.drainId;
+      if (action === "drain-cancel") activeDrainId = undefined;
+      return {
+        running: true,
+        pid: process.pid,
+        publicKey: key,
+        url: "http://127.0.0.1:8788",
+        version: "1.9.0",
+        drained: true,
+        draining: !!activeDrainId,
+        ...(activeDrainId ? { drainId: activeDrainId } : {}),
+        controlCapabilities: ["drain-renew", "drained-stop"],
+      } as never;
+    });
     vi.spyOn(HostNetwork.prototype, "view").mockResolvedValue({ host: { routes: [route] } } as never);
     const inviteRequest = vi.fn(async () => ({ id: "i".repeat(22), invite: "t".repeat(43), expiresAt: Date.now() + 300_000, serverTime: Date.now() }));
     vi.spyOn(LocalHostClient, "connect").mockResolvedValue({
@@ -614,11 +770,113 @@ describe("Hub self-check endpoint, desktopHost conflict propagation, and CLI pre
       const msg = await runHostCli(["pair", "--tailscale", "--state-dir", tsDir, "--json"]).then(() => "", (e: Error) => e.message);
       expect(msg).toContain("24567");
       expect(msg).toContain("Tailscale Serve");
+      expect(msg).toContain("--new-port");
+      expect(msg).not.toContain("desktop-network-port.json");
       expect(msg).not.toContain("desktop_host_tailscale_serve_conflict");
     } finally {
       if (prevLang === undefined) delete process.env.LANG;
       else process.env.LANG = prevLang;
     }
+  });
+
+  it("re-allocates a genuinely different free port via documented `tarobot pair --tailscale --new-port` without silently rotating saved ports", async () => {
+    // 1. Real socket exclusion test for freeDesktopPort
+    const firstLoopbackPort = await desktopNetwork.freeDesktopPort(["127.0.0.1"]);
+    const secondLoopbackPort = await desktopNetwork.freeDesktopPort(["127.0.0.1"], new Set([firstLoopbackPort]));
+    expect(secondLoopbackPort).not.toBe(firstLoopbackPort);
+
+    // 2. End-to-end CLI recovery path: config.json + desktop-network-port.json pinned to conflicting port 24567
+    const dir = await mkdtemp(path.join(root, "cli-pair-new-port-"));
+    const key = "B".repeat(59) + "=";
+    await initializeHost(dir, "Port Recovery Host");
+    const tsTls = await desktopTls(dir, [TS_IPV4]);
+    await writeFile(path.join(dir, "desktop-network-port.json"), JSON.stringify(24567));
+    await writeFile(path.join(dir, "config.json"), JSON.stringify({
+      host: "127.0.0.1",
+      port: 8788,
+      instancePort: 8789,
+      tlsListeners: [{ host: TS_IPV4, exposure: "private", port: 24567, tls: { cert: tsTls.cert, key: tsTls.key } }],
+    }));
+
+    vi.spyOn(setup, "requireInitialized").mockResolvedValue(undefined as never);
+    vi.spyOn(setup, "readHostProfile").mockResolvedValue({ name: "Port Recovery Host", revision: 0 });
+    vi.spyOn(runtime, "resolveHostRuntime").mockResolvedValue({ entrypoint: "/fixture/dist/src/index.js", executable: process.execPath } as never);
+    vi.spyOn(guard, "assertHostRuntimeCompatible").mockResolvedValue({ schema: 29, minHubSchema: 1, maxHubSchema: 29, writeHubSchema: 29 });
+    let activeDrainId: string | undefined;
+    vi.spyOn(service, "inspectHubService").mockImplementation(async (_directory, action, payload) => {
+      if (action === "drain") activeDrainId = (payload as { drainId?: string } | undefined)?.drainId;
+      if (action === "drain-cancel") activeDrainId = undefined;
+      return {
+        running: true,
+        pid: process.pid,
+        publicKey: key,
+        url: "http://127.0.0.1:8788",
+        version: "1.9.0",
+        drained: true,
+        draining: !!activeDrainId,
+        ...(activeDrainId ? { drainId: activeDrainId } : {}),
+        controlCapabilities: ["drain-renew", "drained-stop"],
+      } as never;
+    });
+    const serviceCmdSpy = vi.spyOn(service, "hubServiceCommand").mockResolvedValue(undefined as never);
+    vi.spyOn(desktopTlsModule, "desktopLanAddresses").mockReturnValue([]);
+    vi.spyOn(desktopTlsModule, "desktopTailscaleAddresses").mockReturnValue([TS_IPV4]);
+    const freePortSpy = vi.spyOn(desktopNetwork, "freeDesktopPort").mockImplementation(async (_addresses, excluded) => {
+      expect(excluded?.has(24567)).toBe(true);
+      return 29876;
+    });
+    vi.spyOn(desktopNetwork, "verifyNetworkRoute").mockImplementation(async (url) => {
+      if (url === `https://${TS_IPV4}:24567`) {
+        throw new RouteSelfCheckError({
+          url,
+          name: "Tailscale",
+          port: 24567,
+          ok: false,
+          reason: "tailscale_serve_conflict",
+          conflict: true,
+        });
+      }
+    });
+    vi.spyOn(LocalHostClient, "connect").mockResolvedValue({
+      request: vi.fn(async () => ({ id: "n".repeat(22), invite: "p".repeat(43), expiresAt: Date.now() + 300_000, serverTime: Date.now() })),
+      supports: (cap: string) => cap === "pairing-invites.v1",
+      close: vi.fn(),
+    } as never);
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((line: unknown) => { logs.push(String(line)); });
+
+    // Without --new-port, conflict blocks and does NOT silently rotate the saved port.
+    await expect(runHostCli(["pair", "--tailscale", "--state-dir", dir, "--json"])).rejects.toThrow(/--new-port/);
+    expect(freePortSpy).not.toHaveBeenCalled();
+    expect(JSON.parse(await readFile(path.join(dir, "desktop-network-port.json"), "utf8"))).toBe(24567);
+
+    // Following the error message with --new-port allocates 29876, restarts Hub cleanly, updates config + port file, and outputs the working route.
+    await runHostCli(["pair", "--tailscale", "--new-port", "--state-dir", dir, "--json"]);
+    expect(freePortSpy).toHaveBeenCalledTimes(1);
+    const restartCall = serviceCmdSpy.mock.calls.find(call => call[0] === "restart");
+    expect(restartCall).toBeDefined();
+    expect(restartCall?.[3]).not.toHaveProperty("reallocatePort");
+    expect(JSON.parse(await readFile(path.join(dir, "desktop-network-port.json"), "utf8"))).toBe(29876);
+    const updatedConfig = JSON.parse(await readFile(path.join(dir, "config.json"), "utf8"));
+    expect(updatedConfig.tlsListeners).toEqual([
+      expect.objectContaining({ host: TS_IPV4, port: 29876 }),
+    ]);
+    const payload = JSON.parse(logs[logs.length - 1]!);
+    expect(payload.routes).toEqual([
+      expect.objectContaining({ name: "Tailscale", url: `https://${TS_IPV4}:29876` }),
+    ]);
+
+    // Rollback on restart failure restores both config.json and desktop-network-port.json.
+    freePortSpy.mockResolvedValueOnce(31111);
+    serviceCmdSpy.mockRejectedValueOnce(new Error("restart_failed"));
+    await expect(desktopHost("tailscale", dir, "unused", { reallocatePort: true })).rejects.toThrow("restart_failed");
+    expect(JSON.parse(await readFile(path.join(dir, "desktop-network-port.json"), "utf8"))).toBe(29876);
+    expect(JSON.parse(await readFile(path.join(dir, "config.json"), "utf8")).tlsListeners[0].port).toBe(29876);
+
+    // Validation guards
+    await expect(runHostCli(["pair", "--new-port", "--state-dir", dir])).rejects.toThrow(/--new-port/);
+    await expect(runHostCli(["pair", "--browser", "--new-port", "--state-dir", dir])).rejects.toThrow(/--new-port/);
+    await expect(desktopHost("stop", dir, "unused", { reallocatePort: true })).rejects.toThrow("host_reallocate_port_only_network");
   });
 });
 
@@ -640,6 +898,10 @@ describe("localized self-check and phone Tailscale TLS diagnostics (zh / en / ja
         const hostMsg = hostRouteSelfCheckConflictMessage({ reason, port: 24567 }, locale);
         expect(hostMsg).toContain("24567");
         expect(hostMsg).not.toContain("{0}");
+        expect(hostMsg).not.toContain("desktop-network-port.json");
+        if (reason === "tailscale_serve_conflict" || reason === "unexpected_service" || reason === "foreign_certificate") {
+          expect(hostMsg).toContain("--new-port");
+        }
         expect(hostMsg.length).toBeGreaterThan(20);
 
         const clientWithPort = routeSelfCheckConflictMessage({ reason, port: 24567 });

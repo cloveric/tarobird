@@ -13,7 +13,7 @@ import { isLoopback, isTailscaleAddress } from "./network.js";
  * tolerates the same failures on an optional listener and retries it later;
  * `EADDRINUSE` is different and selects another candidate port below. */
 const ADDRESS_UNAVAILABLE = new Set(["EADDRNOTAVAIL", "ENODEV", "ENETUNREACH", "EAFNOSUPPORT"]);
-export async function freeDesktopPort(addresses = ["127.0.0.1"]): Promise<number> {
+export async function freeDesktopPort(addresses = ["127.0.0.1"], excludePorts?: ReadonlySet<number>): Promise<number> {
   const randomCandidate = addresses.some(address => !isLoopback(address));
   // A port free on loopback may be occupied on Wi-Fi or a VPN. Hold every
   // probe until the same candidate has been checked on all intended addresses.
@@ -25,6 +25,10 @@ export async function freeDesktopPort(addresses = ["127.0.0.1"]): Promise<number
       // binds it. Choose a candidate below the usual ephemeral ranges, then
       // still check every intended interface. Saved ports are never changed.
       let port = randomCandidate ? randomInt(20_000, 32_768) : 0;
+      if (randomCandidate && excludePorts?.has(port)) {
+        if (attempt === 15) throw new Error("desktop_host_no_free_network_port");
+        continue;
+      }
       // An interface can disappear between discovery and this probe. Skip only
       // that address: its listener stays optional and is reported ready only by
       // its own health check. The port must still be held on a real address.
@@ -39,6 +43,10 @@ export async function freeDesktopPort(addresses = ["127.0.0.1"]): Promise<number
         port = (socket.address() as net.AddressInfo).port;
       }
       if (unavailable && !sockets.some(socket => socket.listening)) throw unavailable;
+      if (excludePorts?.has(port)) {
+        if (attempt === 15) throw new Error("desktop_host_no_free_network_port");
+        continue;
+      }
       return port;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
@@ -128,9 +136,9 @@ function isPlaintextOrWrongProtocolError(error: unknown): boolean {
 
 function isTlsAlertError(error: unknown): boolean {
   const code = errorCodeOf(error);
-  if (/^ERR_SSL_(?:TLSV1|SSLV3)_ALERT_|^ERR_SSL_ALERT_/i.test(code)) return true;
+  if (/^ERR_SSL_.*ALERT/i.test(code)) return true;
   const message = error instanceof Error ? error.message : "";
-  return /tlsv1 alert|sslv3 alert|unrecognized name|handshake failure/i.test(message);
+  return /tlsv1(?:\.?3)? alert|sslv3 alert|ssl\/tls alert|ssl alert number|unrecognized name|handshake failure/i.test(message);
 }
 
 function isTimeoutError(error: unknown): boolean {
@@ -220,7 +228,7 @@ function inspectPeerCertificate(host: string, port: number, timeoutMs: number): 
       socket.destroy();
       done(cert);
     });
-    socket.once("error", () => { socket.destroy(); done(undefined); });
+    socket.on("error", () => { socket.destroy(); done(undefined); });
     socket.once("close", () => done(undefined));
   });
 }
@@ -283,11 +291,12 @@ export async function selfCheckNetworkRoute(options: RouteSelfCheckOptions): Pro
         let body = "";
         response.on("error", error => finish(error));
         response.on("data", chunk => {
+          if (settled) return;
           body += chunk;
           if (body.length > 16_384) {
-            const tooLarge = new Error("desktop_host_invalid_health");
-            request.destroy(tooLarge);
-            finish(tooLarge);
+            finish(undefined, { statusCode: 0, body: "", leafSha256 });
+            response.destroy();
+            request.destroy();
           }
         });
         response.on("end", () => finish(undefined, { statusCode: response.statusCode ?? 0, body, leafSha256 }));

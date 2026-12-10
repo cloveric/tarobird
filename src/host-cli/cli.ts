@@ -302,7 +302,7 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
   devices rename ID --name N           修改此主机上的设备名称
                                       本机桌面端共用主机名称，请用 name <名称>
                                       撤销已入网设备会同步全网，不会让主机退出组网
-  pair [--lan | --tailscale | --cloudflare | --routes FILE] [--address IP] [--v2] [--out FILE] [--wait SECONDS]
+  pair [--lan | --tailscale | --cloudflare | --routes FILE] [--address IP] [--v2] [--new-port] [--out FILE] [--wait SECONDS]
   pair --browser [--url ORIGIN | --cloudflare | --routes FILE] [--out FILE] [--json]
     需运行新版主机并登记 CLI 控制器（tarobot enroll）；生成 5 分钟有效、仅限一台新设备的邀请。
     --browser 输出一次性浏览器配对链接（#pair=...&invite=...）：省略 --url 时使用本机回环地址（仅限当前主机上的浏览器）；
@@ -382,7 +382,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
     days: { type: "string" }, mode: { type: "string" }, adapter: { type: "string" }, "threshold-seconds": { type: "string" }, enabled: { type: "string" }, engine: { type: "string" }, model: { type: "string" }, effort: { type: "string" }, workspace: { type: "string" }, permission: { type: "string" },
     action: { type: "string" }, anchor: { type: "string" }, cursor: { type: "string" }, "request-id": { type: "string" }, "expected-name": { type: "string" }, yes: { type: "boolean" }, force: { type: "boolean" }, abandon: { type: "boolean" },
     wait: { type: "string" }, from: { type: "string" }, out: { type: "string" }, routes: { type: "string" },
-    lan: { type: "boolean" }, tailscale: { type: "boolean" }, cloudflare: { type: "boolean" }, browser: { type: "boolean" }, url: { type: "string" }, address: { type: "string" }, v2: { type: "boolean" }, reset: { type: "boolean" },
+    lan: { type: "boolean" }, tailscale: { type: "boolean" }, cloudflare: { type: "boolean" }, browser: { type: "boolean" }, url: { type: "string" }, address: { type: "string" }, v2: { type: "boolean" }, "new-port": { type: "boolean" }, reset: { type: "boolean" },
     protocol: { type: "string" }, origins: { type: "string" }, "clear-origins": { type: "boolean" },
     role: { type: "string" }, "dispatch-mode": { type: "string" }, "max-concurrent": { type: "string" }, allow: { type: "string" }, assist: { type: "string" }, status: { type: "string" }, note: { type: "string" }, open: { type: "boolean" }, match: { type: "string" }, offset: { type: "string" },
     total: { type: "string" }, "per-node": { type: "string" }, create: { type: "boolean" }, dispatch: { type: "boolean" }, batch: { type: "string" }, allowed: { type: "string" },
@@ -419,7 +419,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
     integrations: ["yes", "request-id", "mode", "enabled", "adapter", "threshold-seconds", "revision"], directory: ["from"], init: ["name"], stop: ["wait", "force"], restart: ["wait", "force"], enroll: ["reset", "yes"], name: ["name"], drain: ["wait"],
     service: ["yes"], bots: ["name", "engine", "model", "effort", "deepseek-source", "workspace", "permission", "request-id", "expected-name", "yes", "revision", "enabled", "role", "dispatch-mode", "max-concurrent", "allow", "from"],
     tickets: ["bot", "conversation", "match", "offset", "assist", "engine", "title", "text", "text-file", "model", "effort", "force", "status", "note", "open", "request-id", "context-message", "dispatch-mode", "max-concurrent", "allow", "revision", "host", "total", "per-node", "create", "dispatch", "action", "batch", "from", "allowed"],
-    devices: ["yes", "name"], pair: ["lan", "tailscale", "cloudflare", "browser", "url", "address", "v2", "routes", "out", "wait"], network: ["name", "from", "out", "yes", "tailscale", "recover"], update: ["from", "yes", "wait", "dry-run", "revision", "receipt"],
+    devices: ["yes", "name"], pair: ["lan", "tailscale", "cloudflare", "browser", "url", "address", "v2", "new-port", "routes", "out", "wait"], network: ["name", "from", "out", "yes", "tailscale", "recover"], update: ["from", "yes", "wait", "dry-run", "revision", "receipt"],
     folders: ["enabled", "revision", "unfiled"],
     conversations: ["host", "bot", "source-bot", "ids", "yes", "folder", "new-folder", "unfiled", "revision", "request-id", "model", "thinking", "session", "enabled", "global", "engine", "title", "workspace"],
     widgets: ["html-file", "report-file", "title", "summary", "request-id", "enabled", "revision"],
@@ -809,11 +809,12 @@ export async function runHostCli(argv: string[]): Promise<void> {
   }
   if (command === "pair") {
     if (v.url && !v.browser) throw new Error("--url 仅支持与 --browser 一起使用。");
-    if (v.browser && (v.lan || v.tailscale || v.address || v.v2)) {
-      throw new Error("浏览器配对不支持 --lan、--tailscale、--address 或 --v2（私有局域网或 Tailscale IP 自签名证书会被浏览器拒绝）。主机本机浏览器请运行 tarobot pair --browser；其他设备浏览器请使用受信任 HTTPS 域名并运行 tarobot pair --browser --url https://<host>[:port] 或 --cloudflare。");
+    if (v.browser && (v.lan || v.tailscale || v.address || v.v2 || v["new-port"])) {
+      throw new Error("浏览器配对不支持 --lan、--tailscale、--address、--v2 或 --new-port（私有局域网或 Tailscale IP 自签名证书会被浏览器拒绝）。主机本机浏览器请运行 tarobot pair --browser；其他设备浏览器请使用受信任 HTTPS 域名并运行 tarobot pair --browser --url https://<host>[:port] 或 --cloudflare。");
     }
     if (Number(!!v.lan) + Number(!!v.tailscale) + Number(!!v.cloudflare) + Number(!!v.routes) + Number(!!v.url) > 1) throw new Error("请选择一种配对线路来源。");
     if (v.address && !v.lan && !v.tailscale) throw new Error("--address 需与 --lan 或 --tailscale 一起使用。");
+    if (v["new-port"] && !v.lan && !v.tailscale) throw new Error("--new-port 需与 --lan 或 --tailscale 一起使用。");
     const outputFile = v.out ? await open(path.resolve(v.out), "wx", 0o600) : undefined;
     let reserved: Stats | undefined, exported = false;
     try {
@@ -914,7 +915,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
       const requireSingleAddress = !!v.address || !!v.tailscale || !v.v2;
       try {
         checkCancelled();
-        configured = await desktopHost(v.tailscale ? "tailscale" : "network", directory, entrypoint, undefined, {
+        configured = await desktopHost(v.tailscale ? "tailscale" : "network", directory, entrypoint, v["new-port"] ? { reallocatePort: true } : undefined, {
           ...(requireSingleAddress ? {
             selectAddress: (addresses: readonly string[]) => {
               if (v.address && !addresses.includes(v.address)) throw new Error(`指定地址不在可用线路中：${addresses.join("、")}。请用 --address IP 选择。`);

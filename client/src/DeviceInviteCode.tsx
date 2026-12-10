@@ -29,7 +29,7 @@ export function DeviceInviteCode({ connection, localHost, busyChange }: { connec
   const [selfCheck, setSelfCheck] = useState<{ key: string; token: number; results?: HostRouteSelfCheckEntry[]; failed?: boolean }>();
   const [preparing, setPreparing] = useState(false);
   useEffect(() => { busyChange?.(preparing); return () => busyChange?.(false); }, [preparing, busyChange]);
-  const [prepared, setPrepared] = useState<{ key: string; route: Route; allRoutes: Route[]; candidates: NetworkCandidateMeta[]; windowsFirewall?: WindowsFirewallStatus; unavailableRouteCount?: number }>();
+  const [prepared, setPrepared] = useState<{ key: string; route: Route; allRoutes: Route[]; candidates: NetworkCandidateMeta[]; windowsFirewall?: WindowsFirewallStatus; unavailableRouteCount?: number; routeConflicts?: HostRouteSelfCheckEntry[] }>();
   const [retry, setRetry] = useState(0), [configure, setConfigure] = useState(false), [selected, setSelected] = useState("");
   // Apps up to 1.6.0 read only a v1 code (one direct address) and call any
   // other code damaged, so several candidates are the owner's explicit choice.
@@ -79,7 +79,10 @@ export function DeviceInviteCode({ connection, localHost, busyChange }: { connec
     return () => abort.abort();
   }, [connection, key, selfCheckAvailable, read?.key, read?.failed, hasCheckableDirect, retry]);
   const selfCheckResults = selfCheck?.key === key && selfCheck.token === retry ? selfCheck.results : undefined;
-  const conflictedUrls = new Set(selfCheckResults?.filter(item => item.conflict).map(item => item.url) ?? []);
+  const conflictedUrls = new Set([
+    ...(selfCheckResults?.filter(item => item.conflict).map(item => item.url) ?? []),
+    ...(prepared?.key === key ? (prepared.routeConflicts ?? []).map(item => item.url) : []),
+  ]);
   // Keep QR v1's bounded relay list, preserving the connection in use first.
   // Keep LAN/Tailscale/VPS invites free of Cloudflare routes so v1.6.0 Apps can
   // still decode them: a Cloudflare route gets its own v1 code, never a v2 code
@@ -150,8 +153,8 @@ export function DeviceInviteCode({ connection, localHost, busyChange }: { connec
     candidates: prepared?.key === key ? prepared.candidates : undefined,
     version: 2,
   }).filter(isDirectRoute).length > 1;
-  const handleReady = (route: Route, unavailableRouteCount?: number, allRoutes?: Route[], candidates?: NetworkCandidateMeta[], windowsFirewall?: WindowsFirewallStatus) => {
-    setPrepared({ key, route, allRoutes: allRoutes?.length ? allRoutes : [route], candidates: candidates ?? [], windowsFirewall, unavailableRouteCount });
+  const handleReady = (route: Route, unavailableRouteCount?: number, allRoutes?: Route[], candidates?: NetworkCandidateMeta[], windowsFirewall?: WindowsFirewallStatus, routeConflicts?: HostRouteSelfCheckEntry[]) => {
+    setPrepared({ key, route, allRoutes: allRoutes?.length ? allRoutes : [route], candidates: candidates ?? [], windowsFirewall, unavailableRouteCount, routeConflicts: routeConflicts?.length ? routeConflicts : undefined });
     setSelected(route.url);
     setConfigure(false);
     setRetry(value => value + 1);
@@ -190,6 +193,7 @@ export function DeviceInviteCode({ connection, localHost, busyChange }: { connec
       <p className="settings-note">{localHost ? t("首次设置：选择连接方式并生成二维码。") : t("此主机尚未提供可分享的连接地址。请在主机电脑打开「添加设备」，生成连接二维码。")}</p>
       {localHost && <DesktopHostInvite compact connection={connection} hubKey={key} busyChange={setPreparing} onReady={handleReady}/>}
     </>}
+    {prepared?.key === key && chosen && (chosen.url === prepared.route.url || preparedRoutes.some(item => item.url === chosen.url)) && prepared.routeConflicts?.filter(conflict => !(chosenBlockedByTlsConflict && chosenSelfCheck?.url === conflict.url)).map(conflict => <p key={conflict.url} role="alert" className="settings-warning">{routeSelfCheckConflictMessage(conflict)}</p>)}
     {prepared?.key === key && chosen?.url === prepared.route.url && (prepared.unavailableRouteCount ?? 0) > 0 && <p role="status" className="settings-note">{t("{0} 个地址暂未就绪，已显示可用地址。", prepared.unavailableRouteCount)}</p>}
     {localHost && chosen && !loading && !failed && <details className="device-invite-options"><summary>{t("其他连接方式")}</summary><p>{t("已有线路不适用时，可在这里配置局域网或 Tailscale。")}</p><button type="button" onClick={() => setConfigure(true)}>{t("设置其他连接方式")}</button></details>}
   </section>;

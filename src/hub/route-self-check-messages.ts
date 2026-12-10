@@ -12,7 +12,7 @@ export function hostRouteSelfCheckConflictMessage(
     case "tailscale_serve_conflict":
       return hostT(
         locale,
-        "检测到 Tailscale 端口 {0} 当前返回的是 *.ts.net 证书（通常是 Tailscale Serve 或 Tailscale HTTPS 占用了该端口），与 TaroBird 主机私有证书不匹配，已阻止生成无效二维码。请先停用或调整 Tailscale Serve 的端口，或删除主机目录中的 desktop-network-port.json 后重新运行配对命令以改用其他空闲端口。",
+        "检测到 Tailscale 端口 {0} 当前返回的是 *.ts.net 证书（通常是 Tailscale Serve 或 Tailscale HTTPS 占用了该端口），与 TaroBird 主机私有证书不匹配，已阻止生成无效二维码。请先停用或调整 Tailscale Serve 的端口，或运行 tarobot pair --tailscale --new-port 改用其他空闲端口。",
         entry.port,
       );
     case "host_ca_mismatch":
@@ -37,13 +37,13 @@ export function hostRouteSelfCheckConflictMessage(
     case "unexpected_service":
       return hostT(
         locale,
-        "检测到主机端口 {0} 当前由其他非 TaroBird 服务响应，已阻止生成无效二维码。请停止或调整占用端口 {0} 的服务，或删除主机目录中的 desktop-network-port.json 后重新运行配对命令以改用其他空闲端口。",
+        "检测到主机端口 {0} 当前由其他非 TaroBird 服务响应，已阻止生成无效二维码。请停止或调整占用端口 {0} 的服务，或运行 tarobot pair --tailscale --new-port（或 --lan --new-port）改用其他空闲端口。",
         entry.port,
       );
     default:
       return hostT(
         locale,
-        "检测到主机端口 {0} 当前由其他服务返回了不同的 TLS 证书（例如 Tailscale Serve、反向代理或其他 HTTPS 服务占用了该端口），与本机私有证书不匹配，已阻止生成无效二维码。请停止或调整冲突服务的端口，或删除主机目录中的 desktop-network-port.json 后重新运行配对命令以改用其他空闲端口。",
+        "检测到主机端口 {0} 当前由其他服务返回了不同的 TLS 证书（例如 Tailscale Serve、反向代理或其他 HTTPS 服务占用了该端口），与本机私有证书不匹配，已阻止生成无效二维码。请停止或调整冲突服务的端口，或运行 tarobot pair --tailscale --new-port（或 --lan --new-port）改用其他空闲端口。",
         entry.port,
       );
   }

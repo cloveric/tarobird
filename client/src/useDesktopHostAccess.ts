@@ -32,6 +32,7 @@ export type DesktopHostAccessReady = (
   allRoutes?: Route[],
   candidates?: NetworkCandidateMeta[],
   windowsFirewall?: WindowsFirewallStatus,
+  routeConflicts?: HostRouteSelfCheckEntry[],
 ) => void;
 
 /** Shared explicit listener preparation for invitations and connection settings. */
@@ -117,9 +118,9 @@ export function useDesktopHostAccess({
     const route = routes[selected];
     if (purpose === "pairing" && route && publishedRoute === route.url && announced.current !== route.url) {
       announced.current = route.url;
-      onReady?.(route, unavailableRouteCount, routes, candidates, windowsFirewall);
+      onReady?.(route, unavailableRouteCount, routes, candidates, windowsFirewall, routeConflicts);
     }
-  }, [purpose, routes, candidates, windowsFirewall, selected, publishedRoute, unavailableRouteCount, onReady]);
+  }, [purpose, routes, candidates, windowsFirewall, routeConflicts, selected, publishedRoute, unavailableRouteCount, onReady]);
 
   const operationBusy = busy || publishingRoute || !!routes[selected] && publishedRoute !== routes[selected]!.url && !error && !!connection;
   useEffect(() => { busyChange?.(operationBusy); return () => busyChange?.(false); }, [operationBusy, busyChange]);
