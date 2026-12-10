@@ -466,3 +466,20 @@ test("empty and many-Bot lists remain clean without horizontal overflow on narro
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: info.outputPath("android-390-dark-many-bots.png"), fullPage: true });
 });
+
+test("Select all and Deselect all keep 44px touch targets on wide touch screens (iPad / tablets)", async ({ browser }) => {
+  const tablet = await browser.newContext({ viewport: { width: 1024, height: 900 }, isMobile: true, hasTouch: true });
+  const page = await tablet.newPage();
+  try {
+    await open(page, "platform=ios&theme=light");
+    expect(await page.evaluate(() => matchMedia("(min-width: 761px) and (pointer: coarse)").matches)).toBe(true);
+    for (const label of ["全选", "全不选"]) {
+      const box = await page.getByRole("button", { name: label, exact: true }).boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.height).toBeGreaterThanOrEqual(44);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  } finally {
+    await tablet.close();
+  }
+});

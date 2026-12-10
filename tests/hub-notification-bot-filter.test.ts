@@ -226,10 +226,108 @@ test("PushWorker.deliver re-checks device_muted_bots and cancels queued rows mut
   expect(sender).toHaveBeenCalledTimes(3);
 });
 
-test("botNotificationAllowed permits non-bot messages and unmuted Bots while blocking muted Bots", () => {
+test("enqueueEventPush and PushWorker.deliver mute a Dispatcher Bot's hidden engine workers without muting remote dispatch workers", async () => {
+  const { store, now, muteBot, outbox } = await multiBotPushStore();
+  await store.db.run("INSERT INTO bots(id,name,secret_hash,role) VALUES('disp_1','Dispatcher 1',?,'dispatcher')", [hashSecret("secret-d1")]);
+  await store.db.run("INSERT INTO bots(id,name,secret_hash,role) VALUES('worker_1','Dispatcher 1 · Codex',?,'worker')", [hashSecret("secret-w1")]);
+  await store.db.run("INSERT INTO bots(id,name,secret_hash,role) VALUES('disp_2','Dispatcher 2',?,'dispatcher')", [hashSecret("secret-d2")]);
+  await store.db.run("INSERT INTO bots(id,name,secret_hash,role) VALUES('worker_2','Dispatcher 2 · Codex',?,'worker')", [hashSecret("secret-w2")]);
+  await store.db.run("INSERT INTO bots(id,name,secret_hash,role) VALUES('rworker_1','Remote Worker',?,'worker')", [hashSecret("secret-rw1")]);
+  await store.db.run("INSERT INTO dispatch_workers(dispatcher_bot_id,engine,bot_id) VALUES('disp_1','codex','worker_1')");
+  await store.db.run("INSERT INTO dispatch_workers(dispatcher_bot_id,engine,bot_id) VALUES('disp_2','codex','worker_2')");
+
+  const conv1 = (await store.createConversation("owner", ["worker_1"], "Ticket 1", "create-t1", { dispatchWorker: true })).id;
+  await store.db.run("UPDATE conversations SET hidden=1,ticket_json=? WHERE id=?", [JSON.stringify({ id: "tk_1", dispatcherBotId: "disp_1" }), conv1]);
+  const conv2 = (await store.createConversation("owner", ["worker_2"], "Ticket 2", "create-t2", { dispatchWorker: true })).id;
+  await store.db.run("UPDATE conversations SET hidden=1,ticket_json=? WHERE id=?", [JSON.stringify({ id: "tk_2", dispatcherBotId: "disp_2" }), conv2]);
+  const convRemote = (await store.createConversation("owner", ["rworker_1"], "Remote Ticket", "create-rt1", { dispatchWorker: true })).id;
+  await store.db.run("UPDATE conversations SET hidden=1,ticket_json=? WHERE id=?", [JSON.stringify({ id: "rtk_1", dispatcherBotId: "disp_1" }), convRemote]);
+
+  const approvalCard = (requestId: string) => [{
+    type: "card" as const,
+    elements: [{ type: "button" as const, text: "Approve", actionId: "allow", value: { requestId, cctb_lark: "approval", decision: "allow_once" } }],
+  }];
+
+  // Mute disp_1 on device_1 before enqueue: worker_1's approval card is skipped on device_1,
+  // while worker_2 (unmuted dispatcher) and rworker_1 (receiving Host's remote worker, not in dispatch_workers) still notify.
+  await muteBot("device_1", "disp_1");
+
+  const worker1Msg = await store.publishBotMessage("worker_1", { conversationId: conv1, blocks: approvalCard("req_w1") });
+  const worker2Msg = await store.publishBotMessage("worker_2", { conversationId: conv2, blocks: approvalCard("req_w2") });
+  const remoteWorkerMsg = await store.publishBotMessage("rworker_1", { conversationId: convRemote, blocks: approvalCard("req_rw1") });
+
+  const queued = await outbox();
+  const byDevice = (deviceId: string) => queued.filter((r) => r.deviceId === deviceId).map((r) => r.payload.messageId);
+  expect(byDevice("device_1")).toEqual([worker2Msg.id, remoteWorkerMsg.id]);
+  expect(byDevice("device_2")).toEqual([worker1Msg.id, worker2Msg.id, remoteWorkerMsg.id]);
+
+  // Now mute disp_1 on device_2 AFTER enqueue and before PushWorker delivers:
+  // device_2's already-queued row for worker_1 must be cancelled, while worker_2 and rworker_1 deliver.
+  await muteBot("device_2", "disp_1");
+  const sender = vi.fn().mockResolvedValue("sent");
+  const worker = new PushWorker(store, sender, () => false, () => now + 5000);
+  await worker.tick();
+  await worker.stop();
+
+  const delivered = await outbox();
+  expect(delivered.find((r) => r.deviceId === "device_2" && r.payload.messageId === worker1Msg.id)?.status).toBe("cancelled");
+  expect(delivered.find((r) => r.deviceId === "device_2" && r.payload.messageId === worker2Msg.id)?.status).toBe("sent");
+  expect(delivered.find((r) => r.deviceId === "device_2" && r.payload.messageId === remoteWorkerMsg.id)?.status).toBe("sent");
+  expect(delivered.find((r) => r.deviceId === "device_1" && r.payload.messageId === worker2Msg.id)?.status).toBe("sent");
+  expect(delivered.find((r) => r.deviceId === "device_1" && r.payload.messageId === remoteWorkerMsg.id)?.status).toBe("sent");
+  expect(sender).toHaveBeenCalledTimes(4);
+});
+
+test("enqueueEventPush and PushWorker.deliver do not mute cross-host remote peer Bot replies sharing a muted local Bot ID", async () => {
+  const { store, group, now, muteBot, outbox } = await multiBotPushStore();
+  // Mute local Bot alpha on device_1 before enqueue.
+  await muteBot("device_1", "alpha");
+
+  const localAlpha = await store.publishBotMessage("alpha", { conversationId: group, blocks: [{ type: "text", text: "Local alpha reply" }] });
+  const remoteAlpha = await store.db.transaction(() => store.publishRemoteBotMessageInTransaction({
+    conversationId: group,
+    botId: "alpha",
+    clientMsgId: "remote_alpha_1",
+    blocks: [{ type: "text", text: "Remote alpha reply" }],
+    botSource: {
+      hostId: `hub_${"b".repeat(64)}`,
+      hostName: "Remote Host",
+      botId: "alpha",
+      botName: "Remote Alpha",
+      hops: 1,
+      requestId: "req_remote_1",
+    },
+  }));
+  if (remoteAlpha.event) store.emitCommitted([remoteAlpha.event]);
+
+  const queued = await outbox();
+  const byDevice = (deviceId: string) => queued.filter((r) => r.deviceId === deviceId).map((r) => r.payload.messageId);
+  // device_1 suppresses local alpha but still enqueues remote peer alpha.
+  expect(byDevice("device_1")).toEqual([remoteAlpha.message.id]);
+  // device_2 enqueues both.
+  expect(byDevice("device_2")).toEqual([localAlpha.id, remoteAlpha.message.id]);
+
+  // Mute local alpha on device_2 AFTER enqueue and before delivery:
+  // local alpha is cancelled on device_2, while remote peer alpha is still delivered to both devices.
+  await muteBot("device_2", "alpha");
+  const sender = vi.fn().mockResolvedValue("sent");
+  const worker = new PushWorker(store, sender, () => false, () => now + 5000);
+  await worker.tick();
+  await worker.stop();
+
+  const delivered = await outbox();
+  expect(delivered.find((r) => r.deviceId === "device_2" && r.payload.messageId === localAlpha.id)?.status).toBe("cancelled");
+  expect(delivered.find((r) => r.deviceId === "device_2" && r.payload.messageId === remoteAlpha.message.id)?.status).toBe("sent");
+  expect(delivered.find((r) => r.deviceId === "device_1" && r.payload.messageId === remoteAlpha.message.id)?.status).toBe("sent");
+  expect(sender).toHaveBeenCalledTimes(2);
+});
+
+test("botNotificationAllowed permits non-bot messages, remote peer Bots, and unmuted local Bots while blocking muted local Bots", () => {
   expect(botNotificationAllowed(undefined, "bot", "alpha")).toBe(true);
   expect(botNotificationAllowed([], "bot", "alpha")).toBe(true);
   expect(botNotificationAllowed(["alpha"], "bot", "alpha")).toBe(false);
+  expect(botNotificationAllowed(["alpha"], "bot", "alpha", false)).toBe(false);
+  expect(botNotificationAllowed(["alpha"], "bot", "alpha", true)).toBe(true);
   expect(botNotificationAllowed(["alpha"], "bot", "beta")).toBe(true);
   expect(botNotificationAllowed(["alpha"], "user", "alpha")).toBe(true);
   expect(botNotificationAllowed(["alpha"], "system", "alpha")).toBe(true);

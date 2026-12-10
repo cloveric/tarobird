@@ -37,9 +37,11 @@ export function notificationShowsPreview(preferences: NotificationPreferences): 
  * and store muted Bot IDs outside legacy preference JSON blobs. */
 export const notificationBotMuteSchema = z.object({ mutedBotIds: z.array(idSchema).max(500) }).strict();
 export type NotificationBotMute = z.infer<typeof notificationBotMuteSchema>;
-/** A message is allowed by the per-Bot filter unless it is authored by a muted Bot. */
-export function botNotificationAllowed(mutedBotIds: readonly string[] | undefined, authorType: string, authorId: string): boolean {
-  return authorType !== "bot" || !mutedBotIds?.includes(authorId);
+/** A message is allowed by the per-Bot filter unless it is authored by a muted local Bot.
+ * Remote peer Bot messages (`isRemote = true`, i.e. carrying `botSource`) are never filtered
+ * by this Host's local muted Bot IDs. */
+export function botNotificationAllowed(mutedBotIds: readonly string[] | undefined, authorType: string, authorId: string, isRemote = false): boolean {
+  return authorType !== "bot" || isRemote || !mutedBotIds?.includes(authorId);
 }
 export const pushPayloadSchema = z.object({ id: idSchema, hostId: z.string().regex(/^hub_[0-9a-f]{64}$/).optional(), title: z.literal("TaroCub"), body: z.string().max(200), conversationId: idSchema, messageId: idSchema, kind: z.enum(["answer", "action", "error"]), at: z.number().int() }).strict();
 export type PushPayload = z.infer<typeof pushPayloadSchema>;

@@ -44,8 +44,10 @@
 @media (max-width: 760px) {
   .notification-settings .notification-option { min-height: 76px; }
   .notification-settings .notification-bots-list > .notification-bot-option { min-height: 60px; }
-  .settings-content .notification-bots-actions > button { min-height: 44px; padding: 0 12px; font-size: 13px; }
   .notification-system-value { display: none; }
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .settings-content .notification-bots-actions > button { min-height: 44px; padding: 0 12px; font-size: 13px; }
 }
 @media (max-width: 360px) {
   .notification-settings .notification-bots-actions { width: 100%; margin-inline-start: 0; }
