@@ -225,7 +225,7 @@ describe("RemoteScreenPanel desktop fullscreen floating island toolbar (Part C)"
 
     let activeEl: Element | null = dom.document.body;
     Object.defineProperty(dom.document, "activeElement", {
-      get: () => activeEl,
+      get: () => (activeEl && activeEl.isConnected ? activeEl : dom.document.body),
       configurable: true,
     });
     const proto = dom.HTMLElement.prototype as HTMLElement & {
@@ -568,6 +568,157 @@ describe("RemoteScreenPanel desktop fullscreen floating island toolbar (Part C)"
       dispatchPointer(viewport, "pointerdown", { clientX: 100, clientY: 200, pointerType: "mouse" });
     });
     expect(chrome.classList.contains("screen-chrome-hidden")).toBe(true);
+  });
+
+  it("keeps the hovered fullscreen island open across Start control and state.fresh blips until pointer leaves", async () => {
+    const { chrome, canvas, viewport } = await mountConnectedFullscreen();
+    const handle = testState.viewerHandles.at(-1)!;
+    // Simulate real Host streamGeneration bump on control: fresh transitions true -> false -> true.
+    handle.control.mockImplementation(() => {
+      canvas.focus();
+      handle.emit({ state: "viewing", controlling: false, pending: true, fresh: false });
+      handle.emit({ state: "controlling", controlling: true, pending: false, fresh: true });
+    });
+
+    await act(async () => {
+      movePointer(viewport, chrome);
+    });
+    const startBtn = container.querySelector<HTMLButtonElement>('button[data-screen-control="start"]')!;
+    expect(startBtn).toBeTruthy();
+
+    await act(async () => {
+      dispatchPointer(startBtn, "pointerdown", { clientX: 640, clientY: 20, pointerType: "mouse" });
+      const mousedown = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+      startBtn.dispatchEvent(mousedown);
+      startBtn.click();
+      vi.advanceTimersByTime(FULLSCREEN_CHROME_AUTOHIDE_MS * 2);
+    });
+
+    expect(handle.control).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(canvas);
+    expect(chrome.classList.contains("screen-chrome-hidden")).toBe(false);
+
+    // Another transient frame stall / recovery while hovering must also not collapse under the pointer.
+    await act(async () => {
+      handle.emit({ fresh: false });
+      handle.emit({ fresh: true });
+      vi.advanceTimersByTime(FULLSCREEN_CHROME_AUTOHIDE_MS * 2);
+    });
+    expect(chrome.classList.contains("screen-chrome-hidden")).toBe(false);
+
+    // Once the pointer leaves .screen-chrome, auto-hide resumes and collapses cleanly.
+    await act(async () => {
+      movePointer(chrome, viewport);
+      vi.advanceTimersByTime(FULLSCREEN_CHROME_AUTOHIDE_MS + 50);
+    });
+    expect(chrome.classList.contains("screen-chrome-hidden")).toBe(true);
+
+    // Guard against stale hover state: even if :hover matches without pointerenter, hideLater does not evict.
+    let hovered = true;
+    const origMatches = chrome.matches?.bind(chrome);
+    chrome.matches = ((selector: string) => (selector === ":hover" ? hovered : origMatches ? origMatches(selector) : false)) as typeof chrome.matches;
+    const revealHandle = container.querySelector<HTMLButtonElement>('button[aria-label="显示屏幕工具栏"]')!;
+    await act(async () => {
+      revealHandle.click();
+      vi.advanceTimersByTime(FULLSCREEN_CHROME_AUTOHIDE_MS * 2);
+    });
+    expect(chrome.classList.contains("screen-chrome-hidden")).toBe(false);
+    hovered = false;
+    await act(async () => {
+      movePointer(chrome, viewport);
+      vi.advanceTimersByTime(FULLSCREEN_CHROME_AUTOHIDE_MS + 50);
+    });
+    expect(chrome.classList.contains("screen-chrome-hidden")).toBe(true);
+  });
+
+  it("auto-hides after pull-tab click or Ctrl+Alt+Shift+T when neither hovered nor focused", async () => {
+    const { chrome, canvas } = await mountConnectedFullscreen();
+    await collapseByInitialTimeout();
+    expect(chrome.classList.contains("screen-chrome-hidden")).toBe(true);
+
+    // Click pull-tab handle with mouse (focus stays on canvas) and move away before entering chrome.
+    canvas.focus();
+    const revealHandle = container.querySelector<HTMLButtonElement>('button[aria-label="显示屏幕工具栏"]')!;
+    await act(async () => {
+      const mousedown = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+      revealHandle.dispatchEvent(mousedown);
+      expect(mousedown.defaultPrevented).toBe(true);
+      revealHandle.click();
+    });
+    expect(chrome.classList.contains("screen-chrome-hidden")).toBe(false);
+    expect(document.activeElement).toBe(canvas);
+
+    await act(async () => {
+      vi.advanceTimersByTime(FULLSCREEN_CHROME_AUTOHIDE_MS - 100);
+    });
+    expect(chrome.classList.contains("screen-chrome-hidden")).toBe(false);
+    await act(async () => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(chrome.classList.contains("screen-chrome-hidden")).toBe(true);
+
+    // Open via Ctrl+Alt+Shift+T while pointer and focus stay on canvas -> auto-hides after timeout.
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", {
+        code: "KeyT",
+        key: "t",
+        ctrlKey: true,
+        altKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }));
+      document.dispatchEvent(new KeyboardEvent("keyup", {
+        code: "KeyT",
+        key: "t",
+        ctrlKey: true,
+        altKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }));
+    });
+    expect(chrome.classList.contains("screen-chrome-hidden")).toBe(false);
+    expect(document.activeElement).toBe(canvas);
+
+    await act(async () => {
+      vi.advanceTimersByTime(FULLSCREEN_CHROME_AUTOHIDE_MS + 50);
+    });
+    expect(chrome.classList.contains("screen-chrome-hidden")).toBe(true);
+  });
+
+  it("moves focus into .screen-chrome on keyboard activation of the collapsed pull-tab handle and pauses auto-hide", async () => {
+    const { chrome, canvas } = await mountConnectedFullscreen();
+    await collapseByInitialTimeout();
+    expect(chrome.classList.contains("screen-chrome-hidden")).toBe(true);
+
+    // Keyboard user tabs onto the pull-tab handle and activates it (Enter/Space -> click while focused).
+    const revealHandle = container.querySelector<HTMLButtonElement>('button[aria-label="显示屏幕工具栏"]')!;
+    await act(async () => {
+      revealHandle.focus();
+      expect(document.activeElement).toBe(revealHandle);
+      revealHandle.click();
+    });
+
+    expect(chrome.classList.contains("screen-chrome-hidden")).toBe(false);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(chrome.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("画面清晰度");
+
+    // Because focus landed inside .screen-chrome, the toolbar must not auto-hide under the keyboard user.
+    await act(async () => {
+      vi.advanceTimersByTime(FULLSCREEN_CHROME_AUTOHIDE_MS * 2);
+    });
+    expect(chrome.classList.contains("screen-chrome-hidden")).toBe(false);
+
+    // Collapsing via keyboard transfers focus back to the canvas cleanly.
+    const collapseHandle = container.querySelector<HTMLButtonElement>('button[aria-label="隐藏屏幕工具栏"]')!;
+    await act(async () => {
+      collapseHandle.focus();
+      collapseHandle.click();
+    });
+    expect(chrome.classList.contains("screen-chrome-hidden")).toBe(true);
+    expect(document.activeElement).toBe(canvas);
   });
 
   it("leaves mobile portrait and landscape layouts completely unaffected", async () => {

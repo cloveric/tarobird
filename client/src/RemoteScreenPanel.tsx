@@ -212,7 +212,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   // events while away keep it; hiding the viewer starts fresh.
   const mobileForeground=useScreenMobileLifecycle(mobile,visible,reason=>{if(!reason)setNotice("");else if(viewer.current||state.state!=="closed")setNotice(reason);disconnect();clearPicture();});
   const activeNow=useRef(true);activeNow.current=!mobile||mobileForeground&&visible&&document.documentElement.dataset.mobileLocked!=="true";
-  const chrome=useRef<HTMLDivElement>(null), hideTimer=useRef<ReturnType<typeof setTimeout>>(undefined), hoverTimer=useRef<ReturnType<typeof setTimeout>>(undefined), pointerInChrome=useRef(false), swallowedToolbarKey=useRef(false);
+  const chrome=useRef<HTMLDivElement>(null), hideTimer=useRef<ReturnType<typeof setTimeout>>(undefined), hoverTimer=useRef<ReturnType<typeof setTimeout>>(undefined), pointerInChrome=useRef(false), focusChromeOnReveal=useRef(false), swallowedToolbarKey=useRef(false);
   const [tools,setTools]=useState(false),[chromeVisible,setChromeVisible]=useState(true),[showMetrics,setShowMetrics]=useState(false);
   const chromeVisibleRef=useRef(true); chromeVisibleRef.current=chromeVisible;
   const closing=useRef<object>(undefined),[isClosing,setClosing]=useState(false);
@@ -225,19 +225,30 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   fullscreenUi.current={desktopFullscreen,fresh:state.fresh,tools,closed:state.state==="closed"};
   useEffect(()=>{if(state.state==="closed")setLegacyQuality(false);},[state.state]);
   useEffect(()=>{if(desktopFullscreen)canvas.current?.focus({preventScroll:true});},[desktopFullscreen]);
+  const isChromeHovered=()=>{
+    try{return !!chrome.current?.matches?.(":hover");}catch{return false;}
+  };
+  const canAutoHideChrome=(ignoreHover=false)=>{
+    const ui=fullscreenUi.current;
+    return ui.desktopFullscreen&&ui.fresh&&!ui.tools&&!pointerInChrome.current&&(ignoreHover||!isChromeHovered())&&!focusChromeOnReveal.current&&!chrome.current?.contains(document.activeElement);
+  };
   const cancelHoverReveal=()=>{clearTimeout(hoverTimer.current);hoverTimer.current=undefined;};
   const reveal=()=>{clearTimeout(hideTimer.current);hideTimer.current=undefined;chromeVisibleRef.current=true;setChromeVisible(true);};
-  const hideLater=()=>{
+  const hideLater=(ignoreHover=false)=>{
     clearTimeout(hideTimer.current);hideTimer.current=undefined;
-    const ui=fullscreenUi.current;
-    if(ui.desktopFullscreen&&ui.fresh&&!ui.tools&&!pointerInChrome.current&&!chrome.current?.contains(document.activeElement)){
-      hideTimer.current=setTimeout(()=>{hideTimer.current=undefined;chromeVisibleRef.current=false;setChromeVisible(false);},FULLSCREEN_CHROME_AUTOHIDE_MS);
+    if(canAutoHideChrome(ignoreHover)){
+      hideTimer.current=setTimeout(()=>{
+        hideTimer.current=undefined;
+        if(!canAutoHideChrome())return;
+        chromeVisibleRef.current=false;setChromeVisible(false);
+      },FULLSCREEN_CHROME_AUTOHIDE_MS);
     }
   };
-  const openChromeImmediate=()=>{cancelHoverReveal();reveal();};
+  const openChromeImmediate=()=>{cancelHoverReveal();reveal();hideLater();};
   const collapseChrome=(restoreCanvasFocus=true)=>{
     cancelHoverReveal();clearTimeout(hideTimer.current);hideTimer.current=undefined;
     pointerInChrome.current=false;
+    focusChromeOnReveal.current=false;
     const chromeFocused=!!chrome.current?.contains(document.activeElement);
     chromeVisibleRef.current=false;setTools(false);setChromeVisible(false);
     if(restoreCanvasFocus&&chromeFocused){
@@ -253,7 +264,24 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       reveal();hideLater();
     },FULLSCREEN_HOVER_DWELL_MS);
   };
-  useEffect(()=>{cancelHoverReveal();pointerInChrome.current=false;reveal();hideLater();return()=>{cancelHoverReveal();clearTimeout(hideTimer.current);hideTimer.current=undefined;};},[desktopFullscreen,state.fresh]);
+  useEffect(()=>{pointerInChrome.current=false;focusChromeOnReveal.current=false;},[desktopFullscreen]);
+  useEffect(()=>{cancelHoverReveal();reveal();hideLater();return()=>{cancelHoverReveal();clearTimeout(hideTimer.current);hideTimer.current=undefined;};},[desktopFullscreen,state.fresh]);
+  useLayoutEffect(()=>{
+    if(!focusChromeOnReveal.current)return;
+    focusChromeOnReveal.current=false;
+    if(!desktopFullscreen||!chromeVisible)return;
+    const firstFocusable=Array.from(
+      chrome.current?.querySelectorAll<HTMLElement>("button, select, input, textarea, summary, a[href], [tabindex]")??[],
+    ).find(el=>{
+      if(("disabled" in el&&(el as HTMLButtonElement).disabled)||el.hasAttribute("disabled"))return false;
+      if(el.hidden||el.getAttribute("aria-hidden")==="true"||el.closest("[hidden], [inert]"))return false;
+      const tabIndex=el.getAttribute("tabindex");
+      return tabIndex===null||Number(tabIndex)>=0;
+    });
+    firstFocusable?.focus({preventScroll:true});
+    if(chrome.current?.contains(document.activeElement)){clearTimeout(hideTimer.current);hideTimer.current=undefined;}
+    else hideLater();
+  },[desktopFullscreen,chromeVisible]);
   useEffect(()=>{if(!desktopFullscreen)return;if(tools)reveal();else if(chromeVisibleRef.current)hideLater();},[desktopFullscreen,tools]);
   useEffect(()=>{
     if(!desktopFullscreen||!visible){swallowedToolbarKey.current=false;return;}
@@ -416,8 +444,8 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const legacyConnect=()=>{setLegacyQuality(true);setQuality(SCREEN_DEFAULT_QUALITY);void connect(SCREEN_DEFAULT_QUALITY,true);};
   const rail=RAIL_LABELS[locale];
   return <aside ref={panel} hidden={!visible||mobile&&!mobileForeground} style={!mobile&&bounds?{position:"absolute",...bounds}:undefined} className={`conversation-side-panel remote-screen-panel${mobile?" screen-mobile":""}${landscape?" screen-landscape":""}${wide?" screen-wide":""}${fullscreen.active?" screen-fullscreen":""}`} aria-label={t("远程屏幕")} onFocusCapture={e=>{lastFocus.current=e.target;}} onBlurCapture={e=>{if(!mobile)return;if(e.relatedTarget instanceof Node&&panel.current?.contains(e.relatedTarget))return;queueMicrotask(()=>{if(!panel.current?.contains(document.activeElement))viewer.current?.release();});}}>
-    {desktopFullscreen&&!chromeVisible&&<div className="screen-fullscreen-hover-zone" onPointerEnter={startHoverReveal} onPointerMove={startHoverReveal} onPointerLeave={cancelHoverReveal} onPointerCancel={cancelHoverReveal}><button type="button" className="screen-reveal" aria-label={t("显示屏幕工具栏")} aria-expanded={false} aria-keyshortcuts="Control+Alt+Shift+T" title={t("显示屏幕工具栏（{0}）",FULLSCREEN_TOOLBAR_SHORTCUT_LABEL)} onMouseDown={e=>e.preventDefault()} onClick={openChromeImmediate}><ChevronDown size={14} aria-hidden="true"/></button></div>}
-    <div ref={chrome} className={`screen-chrome${desktopFullscreen?" screen-fullscreen-island":""}${desktopFullscreen&&!chromeVisible?" screen-chrome-hidden":""}`} onPointerEnter={()=>{if(!fullscreenUi.current.desktopFullscreen)return;pointerInChrome.current=true;reveal();}} onPointerLeave={()=>{if(!fullscreenUi.current.desktopFullscreen)return;pointerInChrome.current=false;hideLater();}} onFocusCapture={()=>{if(fullscreenUi.current.desktopFullscreen)reveal();}} onBlurCapture={()=>{if(fullscreenUi.current.desktopFullscreen)queueMicrotask(hideLater);}} inert={desktopFullscreen&&!chromeVisible?true:undefined}>
+    {desktopFullscreen&&!chromeVisible&&<div className="screen-fullscreen-hover-zone" onPointerEnter={startHoverReveal} onPointerMove={startHoverReveal} onPointerLeave={cancelHoverReveal} onPointerCancel={cancelHoverReveal}><button type="button" className="screen-reveal" aria-label={t("显示屏幕工具栏")} aria-expanded={false} aria-keyshortcuts="Control+Alt+Shift+T" title={t("显示屏幕工具栏（{0}）",FULLSCREEN_TOOLBAR_SHORTCUT_LABEL)} onMouseDown={e=>e.preventDefault()} onClick={e=>{focusChromeOnReveal.current=document.activeElement===e.currentTarget;openChromeImmediate();}}><ChevronDown size={14} aria-hidden="true"/></button></div>}
+    <div ref={chrome} className={`screen-chrome${desktopFullscreen?" screen-fullscreen-island":""}${desktopFullscreen&&!chromeVisible?" screen-chrome-hidden":""}`} onPointerEnter={()=>{if(!fullscreenUi.current.desktopFullscreen)return;pointerInChrome.current=true;reveal();}} onPointerLeave={()=>{if(!fullscreenUi.current.desktopFullscreen)return;pointerInChrome.current=false;hideLater(true);}} onFocusCapture={()=>{if(fullscreenUi.current.desktopFullscreen)reveal();}} onBlurCapture={()=>{if(fullscreenUi.current.desktopFullscreen)queueMicrotask(()=>hideLater());}} inert={desktopFullscreen&&!chromeVisible?true:undefined}>
     {!landscape&&<header className="screen-heading">
       <div className="screen-title">{desktopFullscreen?<><Monitor size={14} aria-hidden="true"/><small className="screen-island-host" title={hostName}>{hostName}</small>{state.state!=="closed"&&<span className="screen-island-badge" data-controlling={state.controlling?"":undefined}>{state.controlling&&state.inputTransport?(state.inputTransport==="udp_datachannel"?"UDP":"TCP"):(udpConnected?"UDP":"TCP")}</span>}</>:<><strong><Monitor size={15}/>{t("远程屏幕")}</strong><small title={hostName}>{hostName}</small></>}</div>
       <div className="screen-toolbar">
@@ -428,7 +456,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
           ?<button key="control-pending" disabled onMouseDown={e=>e.preventDefault()}>{t("等待新画面…")}</button>
           :state.controlling
             ?<button key="control-stop" onMouseDown={e=>e.preventDefault()} onClick={()=>{if(viewer.current?.state.controlling)viewer.current.release();hideLater();}}>{t("停止控制")}</button>
-            :<button key="control-start" data-screen-control="start" disabled={!state.fresh} onMouseDown={onControlStartMouseDown} onKeyDown={()=>{syntheticStartMouseDown.current=false;}} onClick={e=>activateControlStart(e,hideLater)}>{t("开始控制")}</button>)}
+            :<button key="control-start" data-screen-control="start" disabled={!state.fresh} onMouseDown={onControlStartMouseDown} onKeyDown={()=>{syntheticStartMouseDown.current=false;}} onClick={e=>activateControlStart(e,()=>hideLater())}>{t("开始控制")}</button>)}
       </div>
       <div className="screen-window-actions">
         {mobile&&<button ref={keyboardButton} className="icon-button" aria-label={t("键盘与快捷键")} aria-expanded={showText} onMouseDown={e=>e.preventDefault()} onClick={toggleKeyboard}><Keyboard size={19}/></button>}

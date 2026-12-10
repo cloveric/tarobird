@@ -170,3 +170,89 @@ test("desktop fullscreen toolbar toggles immediately via pull-tab handle and Ctr
   await page.keyboard.press("Control+Alt+Shift+KeyT");
   await expect(page.getByRole("button", { name: "开始控制", exact: true })).toBeEnabled();
 });
+
+test("hovering over the fullscreen island stays open after clicking Start control until pointer leaves", async ({ page }) => {
+  await page.getByRole("button", { name: "全屏", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(true);
+
+  const startBtn = page.getByRole("button", { name: "开始控制", exact: true });
+  await startBtn.hover();
+  await startBtn.click();
+  await expect(page.getByRole("button", { name: "停止控制", exact: true })).toBeVisible();
+
+  // Keep pointer parked on .screen-chrome beyond the 2.4s auto-hide delay.
+  await page.waitForTimeout(2800);
+  await expect(page.locator(".screen-chrome")).not.toHaveClass(/screen-chrome-hidden/);
+  await expect(page.getByRole("button", { name: "停止控制", exact: true })).toBeVisible();
+
+  // Moving the pointer off .screen-chrome onto the canvas allows auto-hide to complete.
+  await page.mouse.move(200, 400);
+  await expect(page.locator(".screen-chrome")).toHaveClass(/screen-chrome-hidden/, { timeout: 5000 });
+});
+
+test("openChromeImmediate auto-hides after pull-tab click with immediate move-away, reduced-motion top-edge click, and Ctrl+Alt+Shift+T", async ({ page }) => {
+  await page.getByRole("button", { name: "全屏", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(true);
+
+  // 1. Collapse, click pull-tab handle and move onto canvas before the 160ms slide-in completes.
+  await page.getByRole("button", { name: "隐藏屏幕工具栏", exact: true }).click();
+  await expect(page.locator(".screen-chrome")).toHaveClass(/screen-chrome-hidden/);
+  const revealBtn = page.getByRole("button", { name: "显示屏幕工具栏", exact: true });
+  const box = (await revealBtn.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.move(200, 400);
+  await expect(page.locator(".screen-chrome")).not.toHaveClass(/screen-chrome-hidden/);
+  await expect(page.locator(".screen-chrome")).toHaveClass(/screen-chrome-hidden/, { timeout: 5000 });
+
+  // 2. Under prefers-reduced-motion: reduce, clicking the top 0-7px of .screen-reveal and moving away auto-hides.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const reducedBox = (await revealBtn.boundingBox())!;
+  await page.mouse.click(reducedBox.x + reducedBox.width / 2, reducedBox.y + 3);
+  await page.mouse.move(200, 3);
+  await expect(page.locator(".screen-chrome")).not.toHaveClass(/screen-chrome-hidden/);
+  await expect(page.locator(".screen-chrome")).toHaveClass(/screen-chrome-hidden/, { timeout: 5000 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+
+  // 3. Pressing Ctrl+Alt+Shift+T while pointer and focus stay on canvas auto-hides cleanly.
+  await page.locator("canvas").focus();
+  await page.mouse.move(200, 400);
+  await page.keyboard.press("Control+Alt+Shift+KeyT");
+  await expect(page.locator(".screen-chrome")).not.toHaveClass(/screen-chrome-hidden/);
+  await expect(page.locator(".screen-chrome")).toHaveClass(/screen-chrome-hidden/, { timeout: 5000 });
+});
+
+test("keyboard activation of the collapsed pull-tab handle moves focus into .screen-chrome and pauses auto-hide", async ({ page }) => {
+  await page.getByRole("button", { name: "全屏", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(true);
+
+  await page.getByRole("button", { name: "隐藏屏幕工具栏", exact: true }).click();
+  await expect(page.locator(".screen-chrome")).toHaveClass(/screen-chrome-hidden/);
+  await page.mouse.move(200, 400);
+
+  const revealBtn = page.getByRole("button", { name: "显示屏幕工具栏", exact: true });
+  await revealBtn.focus();
+  await page.keyboard.press("Enter");
+
+  await expect(page.locator(".screen-chrome")).not.toHaveClass(/screen-chrome-hidden/);
+  const focusInfo = await page.evaluate(() => {
+    const active = document.activeElement;
+    const chrome = document.querySelector(".screen-chrome");
+    return {
+      tag: active?.tagName ?? null,
+      inChrome: !!(active && chrome?.contains(active)),
+      isBody: active === document.body,
+    };
+  });
+  expect(focusInfo.isBody).toBe(false);
+  expect(focusInfo.inChrome).toBe(true);
+
+  // Auto-hide stays paused while keyboard focus remains inside .screen-chrome.
+  await page.waitForTimeout(2800);
+  await expect(page.locator(".screen-chrome")).not.toHaveClass(/screen-chrome-hidden/);
+
+  // Collapsing via shortcut restores focus cleanly to the canvas.
+  await page.keyboard.press("Control+Alt+Shift+KeyT");
+  await expect(page.locator(".screen-chrome")).toHaveClass(/screen-chrome-hidden/);
+  const activeTagAfterCollapse = await page.evaluate(() => document.activeElement?.tagName ?? null);
+  expect(activeTagAfterCollapse).toBe("CANVAS");
+});
