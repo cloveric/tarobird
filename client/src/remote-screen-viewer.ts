@@ -9,7 +9,7 @@ import { ScreenRtcReceiver, type ScreenRtcSignaling, type RtcDraw, type RtcFailu
 import { DEFAULT_SCREEN_TRANSPORT_PREFERENCE, normalizeScreenTransportPreference, type ScreenTransportPreference } from "./screen-transport-preference.js";
 
 export type ViewerRtcProgress = "not_negotiated" | "waiting" | "trying" | RtcFailure;
-export type ViewerState = { pointer?: ScreenPointer; inputTransport?: ScreenPerformanceSnapshot["inputTransport"]; transportPreference?: ScreenTransportPreference; state: string; reason?: string; controlAllowed?: boolean; controlling: boolean; pending: boolean; fresh: boolean; width?: number; height?: number; metrics?: ScreenPerformanceSnapshot; rtcProgress?: ViewerRtcProgress; rtcHdDecoderUnavailable?: boolean; rtcVideoActive?: boolean };
+export type ViewerState = { pointer?: ScreenPointer; inputTransport?: ScreenPerformanceSnapshot["inputTransport"]; transportPreference?: ScreenTransportPreference; state: string; reason?: string; controlAllowed?: boolean; controlling: boolean; pending: boolean; fresh: boolean; width?: number; height?: number; metrics?: ScreenPerformanceSnapshot; rtcProgress?: ViewerRtcProgress; rtcAttemptActive?: boolean; rtcHdDecoderUnavailable?: boolean; rtcVideoActive?: boolean };
 /** Desktop input validity: this window is focused and visible and the canvas
  * holds focus, so clicking the chat input stops remote control at once. */
 export function screenCanvasFocused(canvas: HTMLCanvasElement) { return document.hasFocus() && document.activeElement === canvas && document.visibilityState === "visible"; }
@@ -69,7 +69,9 @@ export class RemoteScreenViewer {
   private readonly rtcSignaling?: ScreenRtcSignaling;
   private readonly videoElement?: HTMLVideoElement;
   private rtcAllowed: boolean;
+  private readonly rtcHandover: boolean;
   private rtc?: ScreenRtcReceiver;
+  private rtcClosePending?: Promise<void>;
   private rtcActive = false;
   private rtcRoute?: ScreenRouteKind;
   private rtcStartedAt = 0;
@@ -80,6 +82,7 @@ export class RemoteScreenViewer {
   private rtcUpgradeDuringControl = false;
   private awaitingTcpSwitchStream = false;
   private pictureTransportTransition = false;
+  private handoverStartedAt?: number;
   private lastStreamSize?: { width: number; height: number };
   private readonly serverTimeOffsetMs: number;
   private readonly serverClockEpochMs: number;
@@ -116,9 +119,11 @@ export class RemoteScreenViewer {
     this.rtcSignaling = options.rtcSignaling;
     this.videoElement = options.videoElement;
     this.rtcAllowed = join.rtc === true && !!options.rtcSignaling;
+    this.rtcHandover = (join as ScreenJoin & { rtcHandover?: boolean }).rtcHandover === true;
     this.transportPreference = normalizeScreenTransportPreference(options.transportPreference);
     this.state.transportPreference = this.transportPreference;
     this.state.rtcProgress = this.rtcAllowed ? "waiting" : "not_negotiated";
+    this.state.rtcAttemptActive = false;
     this.tcpRoute = options.routeHint ?? "tcp_default";
     this.udpRequested = options.udpRequested ?? join.rtc === true;
     this.channel = (options.transport ?? electronScreenViewerTransport)(join);
@@ -146,6 +151,9 @@ export class RemoteScreenViewer {
       if (!fresh && this.picture && (this.state.controlling || this.lease) && now >= this.picture.localExpiresAt + STALE_CONTROL_RELEASE_GRACE_MS) {
         this.pauseControl("screen_frame_stale");
       }
+      if (!this.picture && this.handoverStartedAt !== undefined && (this.state.controlling || this.lease) && now >= this.handoverStartedAt + SCREEN_FRAME_FRESH_MS + STALE_CONTROL_RELEASE_GRACE_MS) {
+        this.pauseControl("screen_frame_stale");
+      }
       if (this.rtcActive && now - (this.picture?.at ?? this.rtcStartedAt) > RTC_INACTIVE_MS) this.rtc?.fallback("media");
       if (fresh) this.maybeRenew(now);
       // A held Start request follows input focus like control does: leaving the picture drops it.
@@ -168,10 +176,75 @@ export class RemoteScreenViewer {
     this.lastRenewAt = now;
     this.send({ type: "renew", leaseId: this.lease.id, challenge: this.lease.challenge, frameSequence: this.picture.sequence });
   }
+  private stopRtc(rtc?: ScreenRtcReceiver) {
+    if (!rtc) return;
+    const closing = rtc.stop().catch(() => undefined);
+    const prev = this.rtcClosePending;
+    const next: Promise<void> = (prev ? Promise.allSettled([prev, closing]).then(() => undefined) : closing)
+      .finally(() => { if (this.rtcClosePending === next) this.rtcClosePending = undefined; });
+    this.rtcClosePending = next;
+  }
+  /** Cleanly releases held keys/buttons on the active input transport (input fence)
+   * before tearing down the DataChannel or rebinding an active lease. */
+  private releaseHeldInputsOnCurrentTransport() {
+    this.clearMove(false);
+    this.clearWheel(false);
+    const keys = [...this.heldKeys].reverse();
+    const buttons = [...this.heldButtons];
+    this.heldKeys.clear();
+    this.heldButtons.clear();
+    if ((!keys.length && !buttons.length) || !this.lease || !this.picture || !this.visible || !this.state.controlling) return;
+    const point = this.lastSentPoint ?? { x: 0.5, y: 0.5 };
+    const sendFence = (event: ScreenInputEvent): boolean => {
+      if (!this.lease || !this.picture) return false;
+      if (this.leaseInputTransport === "udp_datachannel") {
+        if (!this.rtcActive || !this.rtc?.inputOpen) return false;
+        const sequence = this.sequence + 1;
+        const outcome = this.rtc.sendInput({
+          type: "input",
+          sessionId: this.join.session.id,
+          generation: this.join.session.generation,
+          desktopId: this.join.session.desktopId,
+          displayId: this.join.session.display.id,
+          displayRevision: this.join.session.display.revision,
+          leaseId: this.lease.id,
+          sequence,
+          frameSequence: this.picture.sequence,
+          expiresAt: this.picture.expiresAt,
+          event,
+        }, false);
+        if (outcome === "sent") {
+          this.sequence = sequence;
+          return true;
+        }
+        return false;
+      }
+      this.send({
+        type: "input",
+        desktopId: this.join.session.desktopId,
+        displayId: this.join.session.display.id,
+        displayRevision: this.join.session.display.revision,
+        leaseId: this.lease.id,
+        sequence: ++this.sequence,
+        frameSequence: this.picture.sequence,
+        expiresAt: this.picture.expiresAt,
+        event,
+      });
+      return true;
+    };
+    for (const code of keys) {
+      if (!sendFence({ kind: "key", code, down: false })) break;
+    }
+    for (const button of buttons) {
+      if (!sendFence({ kind: "button", x: point.x, y: point.y, button: button as 0 | 1 | 2, down: false, clicks: 1 })) break;
+    }
+  }
   private pauseControl(reason: string) {
     this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear();
     const hadControl = this.state.controlling || this.state.pending || this.controlRequested || !!this.lease;
-    this.controlRequested = false; this.lease = undefined; this.usedChallenge = ""; this.lastRenewAt = -Infinity;
+    this.controlRequested = false; this.lease = undefined; this.leaseInputTransport = "tcp";
+    this.rtcUpgradeDuringControl = false; this.awaitingTcpSwitchStream = false; this.handoverStartedAt = undefined;
+    this.usedChallenge = ""; this.lastRenewAt = -Infinity;
     if (hadControl) { this.pausedReason = reason; this.send({ type: "release" }); }
     this.update({ ...(this.state.state === "controlling" ? { state: "viewing" } : {}), fresh: false, controlling: false, pending: false, ...(hadControl ? { reason } : {}) });
   }
@@ -185,8 +258,8 @@ export class RemoteScreenViewer {
       // The Hub revokes RTC for this session when its UDP policy turns off.
       this.rtcAllowed = false;
       this.rtcUpgradeDuringControl = false;
-      this.rtc?.stop(); this.rtc = undefined;
-      this.update({ rtcProgress: "not_negotiated", rtcHdDecoderUnavailable: false });
+      const prevRtc = this.rtc; this.rtc = undefined; this.stopRtc(prevRtc);
+      this.update({ rtcProgress: "not_negotiated", rtcAttemptActive: false, rtcHdDecoderUnavailable: false });
       this.rtcAttemptEnded();
     }
     if (this.rtcActive) return;
@@ -198,7 +271,8 @@ export class RemoteScreenViewer {
     }
   }
   /** Immediately switches viewer transport preference ("auto" | "udp" | "tcp") on the
-   * active session without closing the WebSocket or releasing an active control lease. */
+   * active session without closing the WebSocket. Preserves active control when the
+   * Host/Hub negotiated `rtcHandover`, and cleanly fences/settles control on legacy Hosts. */
   setTransportPreference(preference: ScreenTransportPreference) {
     const next = normalizeScreenTransportPreference(preference);
     const prev = this.transportPreference;
@@ -211,10 +285,23 @@ export class RemoteScreenViewer {
       this.rtcUpgradeDuringControl = false;
       const wasRtcActive = this.rtcActive;
       const hadRtc = !!this.rtc;
+      const hadControl = this.state.controlling || this.state.pending || this.controlRequested || !!this.lease;
+      const preserveControl = wasRtcActive && this.rtcHandover && (this.state.controlling || !!this.lease) && !this.controlWait;
       if (wasRtcActive || hadRtc) {
-        this.clearMove();
-        this.clearWheel();
-        if (this.lease) this.leaseInputTransport = "tcp";
+        if (wasRtcActive && (this.state.controlling || !!this.lease)) {
+          // Fence held keys/buttons on the active transport before closing RTC/DC.
+          this.releaseHeldInputsOnCurrentTransport();
+        } else {
+          this.clearMove();
+          this.clearWheel();
+        }
+        if (wasRtcActive && hadControl && !preserveControl) {
+          // Legacy Host (without rtcHandover) revokes control on RTC teardown and
+          // drops TCP inputs on a DC-pinned lease. Settle control cleanly instead
+          // of emitting stale TCP inputs or leaving a desynchronized lease.
+          this.release();
+        }
+        if (preserveControl && this.lease) this.leaseInputTransport = "tcp";
         this.metricsTracker.setInputTransport("tcp");
         const prevRtc = this.rtc;
         this.rtc = undefined;
@@ -223,10 +310,19 @@ export class RemoteScreenViewer {
         this.rtcStats = undefined;
         this.rtcAttemptOpen = false;
         if (wasRtcActive) {
+          // Drop the retired RTC picture so no TCP input or renewal references a
+          // deleted RTC frameSequence before the resumed TCP stream confirms fresh.
+          this.picture = undefined;
           this.pictureTransportTransition = true;
-          if (this.state.controlling || this.lease) this.awaitingTcpSwitchStream = true;
+          if (preserveControl) {
+            this.awaitingTcpSwitchStream = true;
+            this.handoverStartedAt = performance.now();
+          } else {
+            this.awaitingTcpSwitchStream = false;
+            this.handoverStartedAt = undefined;
+          }
         }
-        prevRtc?.stop();
+        this.stopRtc(prevRtc);
         this.rtcAttemptEnded();
       }
       this.metricsTracker.setRoute(this.tcpRoute, { udpRequested: false, udpConnected: false });
@@ -235,8 +331,10 @@ export class RemoteScreenViewer {
       this.update({
         transportPreference: next,
         rtcVideoActive: false,
+        rtcAttemptActive: false,
         rtcProgress: this.rtcAllowed ? "waiting" : "not_negotiated",
         rtcHdDecoderUnavailable: false,
+        ...(wasRtcActive ? { fresh: false } : {}),
         ...(this.state.controlling ? { inputTransport: "tcp" } : {}),
         metrics: this.metricsTracker.snapshot(now),
       });
@@ -256,17 +354,19 @@ export class RemoteScreenViewer {
     });
 
     if (this.rtcActive || !this.rtcAllowed || !this.rtcSignaling || !this.visible) return;
+    const controllingNow = this.controlRequested || this.state.controlling || this.state.pending;
     if (!this.rtc) {
+      if (next === "auto" && controllingNow && !this.rtcHandover) return;
       this.startRtc(true);
     } else if (next === "udp" && prev !== "udp" && this.state.rtcProgress !== "trying" && this.state.rtcProgress !== "waiting") {
       const prevRtc = this.rtc;
       this.rtc = undefined;
       this.rtcAttemptOpen = false;
-      prevRtc.stop();
+      this.stopRtc(prevRtc);
       this.startRtc(true);
     }
   }
-  /** Explicitly retries UDP negotiation on the existing session without dropping control. */
+  /** Explicitly retries UDP negotiation on the existing session. */
   retryUdp(): boolean {
     if (this.disposed || this.state.state === "closed" || !this.visible || this.transportPreference === "tcp" || !this.rtcAllowed || !this.rtcSignaling || this.rtcActive) {
       return false;
@@ -274,7 +374,7 @@ export class RemoteScreenViewer {
     const prevRtc = this.rtc;
     this.rtc = undefined;
     this.rtcAttemptOpen = false;
-    prevRtc?.stop();
+    this.stopRtc(prevRtc);
     this.startRtc(true);
     return !!this.rtc;
   }
@@ -323,35 +423,51 @@ export class RemoteScreenViewer {
       failure => {
         if (this.rtc !== rtc) return;
         this.rtcUpgradeDuringControl = false;
-        if (!this.disposed && this.visible) this.update({ rtcProgress: failure });
+        if (!this.disposed && this.visible) this.update({ rtcProgress: failure, rtcAttemptActive: false });
         this.rtcAttemptEnded();
       },
       {
         videoElement: this.videoElement,
+        beforePrepare: this.rtcClosePending,
         onVideoRetire: (video, width, height) => this.snapshotRtcToCanvas(video, width, height),
         canBackgroundUpgrade: () => !this.controlRequested && !this.state.controlling && !this.state.pending && this.visible && !this.disposed && this.transportPreference !== "tcp",
         commitProbe: (nonce, frameSequence, activate) => this.rtc === rtc && this.send({ type: "rtc-promote", nonce, frameSequence, ...(activate ? { activate } : {}) }),
-        onTrying: () => { if (this.rtc === rtc && !this.disposed && this.visible && !this.rtcActive) this.update({ rtcProgress: "trying" }); },
+        onTrying: () => { if (this.rtc === rtc && !this.disposed && this.visible && !this.rtcActive) this.update({ rtcProgress: "trying", rtcAttemptActive: true }); },
         onInputChannel: open => {
           if (this.rtc !== rtc) return;
+          if (this.rtcHandover && open && this.lease && this.rtcActive && this.leaseInputTransport !== "udp_datachannel") {
+            this.releaseHeldInputsOnCurrentTransport();
+            this.leaseInputTransport = "udp_datachannel";
+            this.lastMoveAt = -Infinity;
+            this.lastWheelAt = -Infinity;
+            this.metricsTracker.setInputTransport("udp_datachannel");
+            if (!this.disposed && this.state.controlling) this.update({ inputTransport: "udp_datachannel" });
+            return;
+          }
           if (!open || !this.lease || this.leaseInputTransport === "udp_datachannel") {
             this.metricsTracker.setInputTransport(open ? "udp_datachannel" : "tcp");
           }
           if (!open && this.lease && this.leaseInputTransport === "udp_datachannel") {
-            // Explicitly settle control when a DataChannel-pinned lease loses its
-            // channel so held keys/buttons are lifted before any TCP lease begins.
-            this.release();
+            if (this.rtcHandover) {
+              this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear();
+              this.leaseInputTransport = "tcp";
+              if (!this.disposed && this.state.controlling) this.update({ inputTransport: "tcp" });
+            } else {
+              // Explicitly settle control when a DataChannel-pinned lease loses its
+              // channel so held keys/buttons are lifted before any TCP lease begins.
+              this.release();
+            }
           }
         },
       },
     );
     this.rtcAttemptAt = performance.now(); this.rtcAttemptOpen = true;
-    this.update({ rtcProgress: "trying", rtcHdDecoderUnavailable: false });
+    this.update({ rtcProgress: "trying", rtcAttemptActive: true, rtcHdDecoderUnavailable: false });
     void rtc.start(size).then(started => {
       if (this.rtc !== rtc) return;
       if (!started) {
         this.rtcUpgradeDuringControl = false;
-        if (this.visible && !this.disposed) this.update({ rtcHdDecoderUnavailable: true });
+        if (this.visible && !this.disposed) this.update({ rtcHdDecoderUnavailable: true, rtcAttemptActive: false });
         this.rtcAttemptEnded();
       }
     });
@@ -375,11 +491,27 @@ export class RemoteScreenViewer {
       // A request already made to the Host over TCP keeps its route, unless the
       // viewer explicitly requested a transport switch to UDP while controlling.
       // A held request (`controlWait`) has asked for nothing yet and waits here.
-      if ((this.controlRequested || this.state.controlling || this.state.pending && !this.controlWait) && !this.rtcUpgradeDuringControl) {
-        this.rtc?.stop(); this.rtc = undefined; this.rtcAttemptOpen = false; return;
+      const hadControl = this.controlRequested || this.state.controlling || (this.state.pending && !this.controlWait);
+      if (hadControl && !this.rtcUpgradeDuringControl) {
+        const prevRtc = this.rtc; this.rtc = undefined; this.rtcAttemptOpen = false;
+        this.stopRtc(prevRtc);
+        this.update({ rtcAttemptActive: false });
+        return;
       }
-      if (!stamp || stamp.streamGeneration !== this.minimumGeneration) return;
-      const preservingControl = this.rtcUpgradeDuringControl && this.state.controlling && !!this.lease;
+      const expectedGen = this.rtcHandover && this.controlRequested && !this.controlWait
+        ? Math.max(this.minimumGeneration, this.controlGeneration)
+        : this.minimumGeneration;
+      if (!stamp || stamp.streamGeneration !== expectedGen) return;
+      const preservingControl = this.rtcHandover && this.rtcUpgradeDuringControl && (this.state.controlling || !!this.lease) && !this.controlWait;
+      if (hadControl && !this.rtcHandover) {
+        // Legacy Host releases control when UDP activates; fence held TCP inputs
+        // and settle control cleanly before switching media to UDP.
+        this.releaseHeldInputsOnCurrentTransport();
+        this.release();
+      } else if (preservingControl) {
+        this.releaseHeldInputsOnCurrentTransport();
+        this.handoverStartedAt = performance.now();
+      }
       this.rtcUpgradeDuringControl = false;
       this.rtcActive = true; this.rtcStartedAt = performance.now(); this.rtcAttemptOpen = false;
       // A picture painted just before the negotiation deadline still needs a
@@ -389,22 +521,19 @@ export class RemoteScreenViewer {
         this.armControlWait(Math.max(remaining, SCREEN_CONTROL_CONFIRM_GRACE_MS));
       }
       this.clearKeyframeTimer(); this.recoveringKeyframe = false; this.decodeErrors = 0;
-      this.clearMove();
-      if (preservingControl) {
-        this.pictureTransportTransition = true;
-      } else {
-        this.picture = undefined;
-      }
+      this.clearMove(); this.clearWheel();
+      if (preservingControl) this.pictureTransportTransition = true;
+      this.picture = undefined;
       this.frames.clear(); this.closeDecoder(); this.stream = undefined; ++this.streamEpoch;
       this.metricsTracker.resetStream(this.minimumGeneration);
-      this.update({ ...(preservingControl ? {} : { fresh: false }), rtcVideoActive: directVideo === true });
+      this.update({ fresh: false, rtcAttemptActive: false, rtcVideoActive: directVideo === true });
     }
     this.lastStreamSize = { width, height };
     if (!directVideo) {
       if (this.canvas.width !== width) this.canvas.width = width;
       if (this.canvas.height !== height) this.canvas.height = height;
       const context = this.canvas.getContext("2d", { alpha: false });
-      if (!context) { this.rtc?.stop(); return; }
+      if (!context) { const prevRtc = this.rtc; this.rtc = undefined; this.stopRtc(prevRtc); return; }
       context.drawImage(picture, 0, 0, width, height);
     }
     const routeChanged = this.rtcRoute !== route;
@@ -453,13 +582,13 @@ export class RemoteScreenViewer {
     // it ends with the same reason instead of being sent against a later one.
     const hadControl = this.state.controlling || this.state.pending || this.controlRequested || !!this.lease;
     this.clearControlWait(); this.rtcAttemptOpen = false;
-    this.rtcUpgradeDuringControl = false; this.awaitingTcpSwitchStream = false; this.pictureTransportTransition = false;
+    this.rtcUpgradeDuringControl = false; this.awaitingTcpSwitchStream = false; this.pictureTransportTransition = false; this.handoverStartedAt = undefined;
     this.rtcActive = false; this.rtcRoute = undefined; this.rtcStats = undefined; this.picture = undefined; this.clearMove(); this.clearWheel(); this.clearKeyframeTimer(); this.recoveringKeyframe = false; this.heldKeys.clear(); this.heldButtons.clear();
     this.lease = undefined; this.leaseInputTransport = "tcp"; this.usedChallenge = ""; this.lastRenewAt = -Infinity; this.controlRequested = false;
     if (hadControl) this.pausedReason = "screen_transport_fallback";
     this.metricsTracker.resetStream(this.minimumGeneration);
     this.metricsTracker.setRoute(this.tcpRoute, { udpRequested: this.effectiveUdpRequested(), udpConnected: false });
-    if (!this.disposed) this.update({ ...(this.state.state === "controlling" ? { state: "viewing" } : {}), fresh: false, controlling: false, pending: false, ...(hadControl ? { reason: "screen_transport_fallback" } : {}), rtcVideoActive: false, metrics: this.metricsTracker.snapshot(performance.now()) });
+    if (!this.disposed) this.update({ ...(this.state.state === "controlling" ? { state: "viewing" } : {}), fresh: false, controlling: false, pending: false, ...(hadControl ? { reason: "screen_transport_fallback" } : {}), rtcAttemptActive: false, rtcVideoActive: false, metrics: this.metricsTracker.snapshot(performance.now()) });
   }
   private clearKeyframeTimer() { clearTimeout(this.keyframeTimer); this.keyframeTimer = undefined; }
   /** Explicitly requests a fresh IDR keyframe on the TCP route (rate-limited to match Hub cooldown). */
@@ -543,8 +672,8 @@ export class RemoteScreenViewer {
         && (stream.width !== this.stream.width || stream.height !== this.stream.height)
         && !this.rtcActive && !this.recoveringKeyframe;
       const preserveTcpSwitchControl = this.awaitingTcpSwitchStream
-        && stream.streamGeneration === this.minimumGeneration
-        && this.state.controlling && !!this.lease;
+        && stream.streamGeneration >= this.minimumGeneration
+        && (this.state.controlling || !!this.lease);
       this.awaitingTcpSwitchStream = false;
       this.clearKeyframeTimer(); this.recoveringKeyframe = false;
       this.minimumGeneration = stream.streamGeneration; const epoch = ++this.streamEpoch;
@@ -555,10 +684,10 @@ export class RemoteScreenViewer {
         this.metricsTracker.setResolution(stream.width, stream.height, stream.codec);
         this.update({ width: stream.width, height: stream.height, metrics: this.metricsTracker.snapshot(performance.now()) });
       } else if (preserveTcpSwitchControl) {
-        this.clearMove(false);
+        this.clearMove(); this.picture = undefined;
         this.metricsTracker.resetStream(stream.streamGeneration);
         this.metricsTracker.setResolution(stream.width, stream.height, stream.codec);
-        this.update({ width: stream.width, height: stream.height, metrics: this.metricsTracker.snapshot(performance.now()) });
+        this.update({ fresh: false, width: stream.width, height: stream.height, metrics: this.metricsTracker.snapshot(performance.now()) });
       } else {
         this.clearMove(); this.picture = undefined;
         this.metricsTracker.resetStream(stream.streamGeneration);
@@ -599,7 +728,10 @@ export class RemoteScreenViewer {
     if (event.type === "cursor") {
       if (this.join.localCursor && this.state.controlling && event.sessionId === this.join.session.id && event.leaseId === this.lease?.id) this.update({ pointer: event.shape });
     } else if (event.type === "rtc-frame") {
-      if (event.sessionId === this.join.session.id && event.generation === this.join.session.generation && event.streamGeneration === this.minimumGeneration) this.rtc?.receive(event);
+      const expectedGen = this.rtcHandover && this.controlRequested && !this.controlWait
+        ? Math.max(this.minimumGeneration, this.controlGeneration)
+        : this.minimumGeneration;
+      if (event.sessionId === this.join.session.id && event.generation === this.join.session.generation && event.streamGeneration === expectedGen) this.rtc?.receive(event);
     } else if (event.type === "rtc-promotion") {
       if (!this.visible || event.sessionId !== this.join.session.id || event.generation !== this.join.session.generation) return;
       const selected = event.expiresAt !== undefined && event.streamGeneration === this.minimumGeneration;
@@ -628,6 +760,7 @@ export class RemoteScreenViewer {
       if (this.picture && !this.pictureTransportTransition && sameTransport && event.frameSequence < this.picture.sequence) return;
       this.pictureTransportTransition = false;
       this.picture = { sequence: event.frameSequence, expiresAt: event.expiresAt, at: now, localExpiresAt: now + remaining };
+      if (remaining > 0) this.handoverStartedAt = undefined;
       this.update({ fresh: remaining > 0 });
       if (remaining > 0) this.maybeRenew(now);
       // The first confirmed UDP picture carries a Start request that waited for it.
@@ -635,14 +768,17 @@ export class RemoteScreenViewer {
     } else if (event.type === "state") {
       if (event.session.generation !== this.join.session.generation || event.session.id !== this.join.session.id) throw new Error("screen_session_changed");
       if (event.streamGeneration && this.stream && event.streamGeneration > this.stream.streamGeneration) { this.clearMove(); this.clearKeyframeTimer(); this.picture = undefined; this.frames.clear(); this.closeDecoder(); this.stream = undefined; ++this.streamEpoch; this.metricsTracker.resetStream(event.streamGeneration); }
-      if (this.rtcActive && event.streamGeneration && event.streamGeneration > this.minimumGeneration) {
-        this.minimumGeneration = event.streamGeneration; this.rtcStartedAt = performance.now(); this.picture = undefined; this.clearMove(); ++this.streamEpoch;
+      if (event.streamGeneration && event.streamGeneration > this.minimumGeneration) {
+        this.minimumGeneration = event.streamGeneration;
+        if (this.rtcActive) { this.rtcStartedAt = performance.now(); this.picture = undefined; this.clearMove(); ++this.streamEpoch; }
       }
       if (!event.session.controlAllowed || event.session.reason && !event.lease && !event.controlPending) this.controlRequested = false;
       // A held request has asked the Host for nothing, so an old `reason` says nothing about it; only a withdrawn grant ends it.
       if (!event.session.controlAllowed) this.clearControlWait();
       const permitted = this.controlRequested && this.visible && (event.streamGeneration ?? 0) >= this.controlGeneration;
-      const lease = permitted ? event.lease : undefined;
+      if (this.lease && !event.lease && !event.controlPending) this.controlRequested = false;
+      const lease = permitted && this.controlRequested ? event.lease : undefined;
+      if (!lease) { this.awaitingTcpSwitchStream = false; this.handoverStartedAt = undefined; this.pictureTransportTransition = false; }
       if (lease?.id !== this.lease?.id) {
         this.update({ pointer: lease && this.join.localCursor ? "embedded" : undefined });
         this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear(); this.lastRenewAt = -Infinity;
@@ -679,8 +815,10 @@ export class RemoteScreenViewer {
     this.clearControlWait();
     if (!this.rtcActive && this.rtc) {
       // Never let a background speculative UDP probe finish mid-control and drop the TCP lease.
-      this.rtc.stop(); this.rtc = undefined; this.rtcAttemptOpen = false;
-      this.update({ rtcProgress: "waiting" });
+      const prevRtc = this.rtc;
+      this.rtc = undefined; this.rtcAttemptOpen = false;
+      this.stopRtc(prevRtc);
+      this.update({ rtcProgress: "waiting", rtcAttemptActive: false });
     } else if (this.rtcActive && this.rtc) {
       // Never let a background relay->direct probe switch peer connections mid-lease.
       this.rtc.cancelProbe();
@@ -710,19 +848,24 @@ export class RemoteScreenViewer {
   private cancelControlWait() { if (!this.controlWait) return; this.clearControlWait(); this.update({ pending: false }); }
   release() {
     if (this.disposed || this.state.state === "closed") return;
-    this.rtcUpgradeDuringControl = false; this.awaitingTcpSwitchStream = false;
-    this.clearControlWait(); this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear(); this.pausedReason = undefined; this.controlRequested = false; this.send({ type: "release" }); this.lease = undefined; this.leaseInputTransport = "tcp"; if (this.rtcActive) this.metricsTracker.setInputTransport(this.rtc?.inputOpen ? "udp_datachannel" : "tcp"); this.usedChallenge = ""; this.lastRenewAt = -Infinity; this.update({ ...(this.state.state === "controlling" ? { state: "viewing" } : {}), controlling: false, pending: false, reason: undefined }); }
+    const wasControlling = this.state.controlling || this.state.pending || this.controlRequested || !!this.lease;
+    this.rtcUpgradeDuringControl = false; this.awaitingTcpSwitchStream = false; this.handoverStartedAt = undefined;
+    this.clearControlWait(); this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear(); this.pausedReason = undefined; this.controlRequested = false; this.send({ type: "release" }); this.lease = undefined; this.leaseInputTransport = "tcp"; if (this.rtcActive) this.metricsTracker.setInputTransport(this.rtc?.inputOpen ? "udp_datachannel" : "tcp"); this.usedChallenge = ""; this.lastRenewAt = -Infinity; this.update({ ...(this.state.state === "controlling" ? { state: "viewing" } : {}), controlling: false, pending: false, reason: undefined });
+    if (wasControlling && !this.rtc && !this.rtcActive && this.rtcAllowed && this.transportPreference !== "tcp" && this.visible && !this.disposed && this.stream && !this.state.rtcHdDecoderUnavailable) {
+      this.startRtc();
+    }
+  }
   visibility(visible: boolean) { this.requestedVisible = visible; this.applyVisibility(); }
   private applyVisibility() {
     const visible = this.requestedVisible && this.nativeVisible;
     if (this.visible === visible) return;
     this.visible = visible; this.release();
-    if (!visible) { this.rtc?.stop(); this.rtc = undefined; }
-    this.rtcUpgradeDuringControl = false; this.awaitingTcpSwitchStream = false; this.pictureTransportTransition = false;
+    if (!visible) { const prevRtc = this.rtc; this.rtc = undefined; this.stopRtc(prevRtc); }
+    this.rtcUpgradeDuringControl = false; this.awaitingTcpSwitchStream = false; this.pictureTransportTransition = false; this.handoverStartedAt = undefined;
     this.stream = undefined; this.closeDecoder(); this.clearKeyframeTimer(); this.recoveringKeyframe = false; ++this.streamEpoch; this.picture = undefined; this.frames.clear();
     this.metricsTracker.resetStream(this.minimumGeneration);
     this.sendVisibility();
-    this.update({ fresh: false, rtcVideoActive: false, rtcProgress: this.rtcAllowed ? "waiting" : "not_negotiated", rtcHdDecoderUnavailable: false });
+    this.update({ fresh: false, rtcVideoActive: false, rtcAttemptActive: false, rtcProgress: this.rtcAllowed ? "waiting" : "not_negotiated", rtcHdDecoderUnavailable: false });
   }
   private moveIntervalMs() {
     return this.leaseInputTransport === "udp_datachannel" ? DC_POINTER_MOVE_INTERVAL_MS : TCP_POINTER_MOVE_INTERVAL_MS;
@@ -927,10 +1070,10 @@ export class RemoteScreenViewer {
     const decoder = this.decoder; this.decoder = undefined;
     if (decoder && decoder.state !== "closed") { try { decoder.close(); } catch { /* The decoder may have failed before cleanup. */ } }
   }
-  private fail(reason: string) { if (this.disposed) return; this.update({ state: "closed", reason, controlling: false, pending: false, fresh: false, rtcVideoActive: false }); this.dispose(); }
+  private fail(reason: string) { if (this.disposed) return; this.update({ state: "closed", reason, controlling: false, pending: false, fresh: false, rtcAttemptActive: false, rtcVideoActive: false }); this.dispose(); }
   dispose() {
-    if (this.disposed) return; this.send({ type: "disconnect" }); this.disposed = true; this.rtc?.stop();
-    this.rtcUpgradeDuringControl = false; this.awaitingTcpSwitchStream = false; this.pictureTransportTransition = false;
+    if (this.disposed) return; this.send({ type: "disconnect" }); this.disposed = true; const prevRtc = this.rtc; this.rtc = undefined; this.stopRtc(prevRtc);
+    this.rtcUpgradeDuringControl = false; this.awaitingTcpSwitchStream = false; this.pictureTransportTransition = false; this.handoverStartedAt = undefined;
     this.clearControlWait(); this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear(); this.clearKeyframeTimer(); clearInterval(this.timer); this.closeDecoder(); this.frames.clear(); this.port?.close();
     this.channel.close();
   }

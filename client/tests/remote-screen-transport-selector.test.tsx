@@ -110,10 +110,47 @@ describe("screen transport preference persistence & pure resolvers", () => {
       hostUdpBoostAvailable: false,
       status: {},
     });
+    const loading = resolveHostUdpAvailability({});
 
     expect(enabled).toEqual({ available: true });
     expect(disabled).toEqual({ available: false, reason: "host_udp_disabled" });
     expect(outdated).toEqual({ available: false, reason: "host_update_required" });
+    expect(loading).toEqual({ available: true, pending: true });
+
+    // Disconnected UDP-only view on a Host with UDP disabled never claims active TCP streaming.
+    const udpOffClosed = resolveEffectiveScreenTransport({
+      preference: "udp",
+      hostUdpAvailability: disabled,
+      sessionState: "closed",
+      udpConnected: false,
+    });
+    expect(udpOffClosed).toMatchObject({
+      allowRtc: false,
+      liveState: "udp_unavailable",
+      showUdpNotice: false,
+      udpIssue: "host_udp_disabled",
+    });
+
+    // UDP-only mode pinned to TCP during control (no active RTC attempt) must not spin "UDP 连接中…".
+    const udpPausedForControl = resolveEffectiveScreenTransport({
+      preference: "udp",
+      hostUdpAvailability: enabled,
+      sessionState: "controlling",
+      udpConnected: false,
+      rtcProgress: "waiting",
+      rtcAttemptActive: false,
+      controllingOnTcp: true,
+    });
+    expect(udpPausedForControl).toMatchObject({
+      allowRtc: true,
+      effectiveMode: "udp",
+      liveState: "tcp_active",
+      showUdpNotice: true,
+      udpIssue: "paused_for_control",
+    });
+    expect(canRetryUdpIssue(udpPausedForControl.udpIssue)).toBe(true);
+    expect(transportStatusBadgeLabel({ preference: "udp", behavior: udpPausedForControl, route: "tcp_lan_direct" })).toBe("TCP");
+    expect(transportUdpNoticeLabel(udpPausedForControl.udpIssue)).toContain("本轮控制当前使用 TCP");
 
     // Badge variations in Chinese
     setLocale("zh");
@@ -171,11 +208,16 @@ const sdp = (direction: "recvonly" | "sendonly") => [
 ].join("\n");
 const leaseOf = (letter: string) => ({ id: letter.repeat(43), expiresAt: Date.now() + 6000, challenge: "h".repeat(43), challengeExpiresAt: Date.now() + 3000 });
 
-async function viewerRig(initialPreference: "auto" | "udp" | "tcp" = "auto") {
+async function viewerRig(
+  initialPreference: "auto" | "udp" | "tcp" = "auto",
+  opts: { rtcHandover?: boolean; deferClose?: boolean; busyFailures?: number } = {},
+) {
   const posted: Record<string, unknown>[] = [];
   const states: ViewerState[] = [];
   const requests: Record<string, unknown>[] = [];
   const dcMessages: Record<string, unknown>[] = [];
+  const pendingCloses: Array<() => void> = [];
+  let remainingBusy = opts.busyFailures ?? 0;
   let portClosed = false;
   let deliver!: (message: unknown) => void;
   const port: ScreenViewerPort = {
@@ -247,10 +289,19 @@ async function viewerRig(initialPreference: "auto" | "udp" | "tcp" = "auto") {
   const rtcSignaling = {
     request: async (request: Record<string, unknown>) => {
       requests.push(request);
-      if (request.type === "close") return { ok: true };
+      if (request.type === "close") {
+        if (opts.deferClose) {
+          await new Promise<void>(resolve => { pendingCloses.push(resolve); });
+        }
+        return { ok: true };
+      }
       if (refusing) throw new Error("screen_rtc_answer_unavailable");
       if (request.type === "prepare") {
-        activeNonce = String.fromCharCode(97 + (++nonceIndex)).repeat(43);
+        if (remainingBusy > 0) {
+          remainingBusy--;
+          throw new Error("screen_rtc_busy");
+        }
+        activeNonce = String.fromCharCode(97 + ((++nonceIndex) % 26)).repeat(43);
         return { nonce: activeNonce, mode: request.mode };
       }
       return new Promise((resolve, reject) => { offers.push({ resolve, reject }); });
@@ -265,7 +316,8 @@ async function viewerRig(initialPreference: "auto" | "udp" | "tcp" = "auto") {
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
   } as unknown as HTMLCanvasElement & { focus: ReturnType<typeof vi.fn> };
 
-  const viewer = new RemoteScreenViewer(baseJoin, surface, state => states.push(state), {
+  const join: ScreenJoin = opts.rtcHandover ? ({ ...baseJoin, rtcHandover: true } as ScreenJoin) : baseJoin;
+  const viewer = new RemoteScreenViewer(join, surface, state => states.push(state), {
     transport,
     inputActive: () => true,
     videoElement: video,
@@ -280,6 +332,9 @@ async function viewerRig(initialPreference: "auto" | "udp" | "tcp" = "auto") {
   let tcpSequence = 0, tcpGeneration = 1, udpIndex = 0;
   const api = {
     viewer, posted, states, requests, dcMessages,
+    deliver: (message: unknown) => deliver(message),
+    flushCloses() { for (const resolve of pendingCloses.splice(0)) resolve(); },
+    pendingCloseCount: () => pendingCloses.length,
     isPortClosed: () => portClosed,
     posts: (type: string) => posted.filter(m => m.type === type),
     rtcCloseCount: () => requests.filter(r => r.type === "close").length,
@@ -334,7 +389,7 @@ async function viewerRig(initialPreference: "auto" | "udp" | "tcp" = "auto") {
   return api;
 }
 
-describe("RemoteScreenViewer.setTransportPreference without dropping active control", () => {
+describe("RemoteScreenViewer.setTransportPreference handover, legacy-Host gating & RTC lifecycle", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "performance"] });
   });
@@ -343,28 +398,35 @@ describe("RemoteScreenViewer.setTransportPreference without dropping active cont
     vi.unstubAllGlobals();
   });
 
-  it.each(["auto", "udp"] as const)("switching %s -> tcp while controlling shuts down RTC, routes input to TCP, keeps controlling=true, and never calls release()", async initialMode => {
-    const r = await viewerRig(initialMode);
+  it.each(["auto", "udp"] as const)("switching %s -> tcp on a handover Host fences held DC inputs, pauses stale RTC TCP inputs, and preserves control across generation 2 -> 3", async initialMode => {
+    const r = await viewerRig(initialMode, { rtcHandover: true });
     await r.answer();
     const first = r.udp(1);
     r.openChannel();
     r.udpReady(first, 1);
 
+    const lease = leaseOf("u");
     r.viewer.control();
-    r.grant(leaseOf("u"), 2, "udp");
+    r.grant(lease, 2, "udp");
     expect(r.viewer.state).toMatchObject({ controlling: true, rtcVideoActive: true, inputTransport: "udp_datachannel" });
     expect(r.viewer.state.metrics?.udpConnected).toBe(true);
 
-    // Confirm input is currently on DataChannel before switching.
+    // Hold a key and mouse button on DataChannel before switching.
     expect(r.viewer.input({ kind: "key", code: "KeyA", down: true })).toBe(true);
-    expect(r.viewer.input({ kind: "key", code: "KeyA", down: false })).toBe(true);
+    expect(r.viewer.input({ kind: "button", x: 0.3, y: 0.4, button: 0, down: true, clicks: 1 })).toBe(true);
     expect(r.dcMessages).toHaveLength(2);
     expect(r.posts("input")).toHaveLength(0);
 
     // Switch immediately to TCP while controlling.
     r.viewer.setTransportPreference("tcp");
 
+    // Held key & button were fenced on DataChannel BEFORE RTC closed.
+    expect(r.dcMessages.slice(2).map(m => [
+      (m.event as { kind: string }).kind,
+      (m.event as { down: boolean }).down,
+    ])).toEqual([["key", false], ["button", false]]);
     expect(r.viewer.state.controlling).toBe(true);
+    expect(r.viewer.state.fresh).toBe(false);
     expect(r.viewer.state.transportPreference).toBe("tcp");
     expect(r.viewer.state.rtcVideoActive).toBe(false);
     expect(r.viewer.state.inputTransport).toBe("tcp");
@@ -375,23 +437,97 @@ describe("RemoteScreenViewer.setTransportPreference without dropping active cont
     expect(r.isPortClosed()).toBe(false);
     expect(r.rtcCloseCount()).toBeGreaterThanOrEqual(1);
 
-    // TCP stream resuming on the same generation preserves control and accepts TCP frame-ready.
-    r.tcpStream(2);
-    r.tcp();
-    expect(r.viewer.state.controlling).toBe(true);
+    // Inputs & renewals MUST NOT fire over TCP with the retired RTC frameSequence while awaiting TCP stream(3).
+    expect(r.viewer.input({ kind: "key", code: "KeyX", down: true })).toBe(false);
+    expect(r.viewer.input({ kind: "key", code: "KeyA", down: false })).toBe(false);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(r.posts("input")).toHaveLength(0);
+    expect(r.posts("renew")).toHaveLength(0);
 
-    // Subsequent input flows over TCP, not DataChannel.
+    // Real Hub closeRtc() -> resetStreamForHandover() increments streamGeneration (2 -> 3)
+    // and sends state(3, lease) followed by stream(3) and fresh TCP frames.
+    r.deliver({ type: "state", session: { ...session, state: "controlling" }, serverTime: Date.now(), streamGeneration: 3, lease });
+    r.tcpStream(3);
+    const tcpSeq = r.tcp();
+    expect(r.viewer.state.controlling).toBe(true);
+    expect(r.viewer.state.fresh).toBe(true);
+
+    // Subsequent input flows over TCP using the new TCP frameSequence (< SCREEN_RTC_SEQUENCE_START).
     expect(r.viewer.input({ kind: "key", code: "KeyB", down: true })).toBe(true);
     expect(r.viewer.input({ kind: "key", code: "KeyB", down: false })).toBe(true);
-    expect(r.dcMessages).toHaveLength(2);
+    expect(r.dcMessages).toHaveLength(4);
     expect(r.posts("input").map(m => (m.event as { code: string }).code)).toEqual(["KeyB", "KeyB"]);
+    expect(r.posts("input").every(m => (m.frameSequence as number) === tcpSeq && (m.frameSequence as number) < SCREEN_RTC_SEQUENCE_START)).toBe(true);
     expect(r.posts("release")).toEqual([]);
 
     r.viewer.dispose();
   });
 
-  it.each(["auto", "udp"] as const)("switching tcp -> %s while controlling starts RTC on existing session without calling release()", async targetMode => {
-    const r = await viewerRig("tcp");
+  it("UDP -> TCP handover also preserves control when media stream(3) arrives before control state(3)", async () => {
+    const r = await viewerRig("udp", { rtcHandover: true });
+    await r.answer();
+    const first = r.udp(1);
+    r.openChannel();
+    r.udpReady(first, 1);
+
+    const lease = leaseOf("m");
+    r.viewer.control();
+    r.grant(lease, 2, "udp");
+
+    r.viewer.setTransportPreference("tcp");
+    // Media WebSocket delivers stream(3) BEFORE control WebSocket delivers state(3).
+    r.tcpStream(3);
+    const tcpSeq = r.tcp();
+    r.deliver({ type: "state", session: { ...session, state: "controlling" }, serverTime: Date.now(), streamGeneration: 3, lease });
+
+    expect(r.viewer.state.controlling).toBe(true);
+    expect(r.viewer.state.fresh).toBe(true);
+    expect(r.viewer.input({ kind: "key", code: "KeyZ", down: true })).toBe(true);
+    expect(r.posts("input").at(-1)?.frameSequence).toBe(tcpSeq);
+    expect(r.posts("release")).toEqual([]);
+
+    r.viewer.dispose();
+  });
+
+  it("switching UDP -> TCP on a legacy Host (without rtcHandover) fences held DC inputs, releases cleanly, and decodes generation-3 TCP without stale RTC inputs", async () => {
+    const r = await viewerRig("udp", { rtcHandover: false });
+    await r.answer();
+    const first = r.udp(1);
+    r.openChannel();
+    r.udpReady(first, 1);
+
+    r.viewer.control();
+    r.grant(leaseOf("l"), 2, "udp");
+    expect(r.viewer.input({ kind: "key", code: "ShiftLeft", down: true })).toBe(true);
+
+    r.viewer.setTransportPreference("tcp");
+
+    // Held key fenced on DC before close, lease cleanly released, no stale TCP input emitted.
+    expect(r.dcMessages.map(m => [(m.event as { code: string }).code, (m.event as { down: boolean }).down])).toEqual([
+      ["ShiftLeft", true],
+      ["ShiftLeft", false],
+    ]);
+    expect(r.posts("release")).toHaveLength(1);
+    expect(r.posts("input")).toEqual([]);
+    expect(r.viewer.state.controlling).toBe(false);
+    expect(r.viewer.state.fresh).toBe(false);
+
+    // Hub closeRtc() -> resetStream() emits state(3, viewing) + stream(3) + fresh TCP frame.
+    r.deliver({ type: "state", session: { ...session, state: "viewing" }, serverTime: Date.now(), streamGeneration: 3 });
+    r.tcpStream(3);
+    const tcpSeq = r.tcp();
+    expect(r.viewer.state.fresh).toBe(true);
+    expect(r.viewer.state.controlling).toBe(false);
+
+    // User can cleanly start control again on TCP.
+    r.viewer.control();
+    expect(r.posts("control").at(-1)).toMatchObject({ type: "control", frameSequence: tcpSeq });
+
+    r.viewer.dispose();
+  });
+
+  it.each(["auto", "udp"] as const)("switching tcp -> %s on a handover Host fences held TCP inputs and upgrades without calling release()", async targetMode => {
+    const r = await viewerRig("tcp", { rtcHandover: true });
     // Starting in TCP mode never starts RTC negotiation.
     expect(r.rtcPrepareCount()).toBe(0);
     expect(r.viewer.state.transportPreference).toBe("tcp");
@@ -402,6 +538,9 @@ describe("RemoteScreenViewer.setTransportPreference without dropping active cont
     expect(r.viewer.state.rtcVideoActive).toBeFalsy();
     expect(r.rtcPrepareCount()).toBe(0);
 
+    // Hold a key over TCP before upgrading to UDP.
+    expect(r.viewer.input({ kind: "key", code: "KeyH", down: true })).toBe(true);
+
     // Switch from TCP to auto/udp while actively controlling.
     r.viewer.setTransportPreference(targetMode);
     await vi.advanceTimersByTimeAsync(1);
@@ -409,28 +548,119 @@ describe("RemoteScreenViewer.setTransportPreference without dropping active cont
     expect(r.viewer.state.controlling).toBe(true);
     expect(r.viewer.state.transportPreference).toBe(targetMode);
     expect(r.viewer.state.rtcProgress).toBe("trying");
+    expect(r.viewer.state.rtcAttemptActive).toBe(true);
     expect(r.rtcPrepareCount()).toBe(1);
     expect(r.posts("release")).toEqual([]);
     expect(r.isPortClosed()).toBe(false);
 
-    // When the Host answers and UDP video arrives, video upgrades seamlessly without dropping control.
+    // When the Host answers and UDP video arrives, held TCP key is fenced and video pauses freshness until UDP frame-ready confirms.
     await r.answer();
     const udpSeq = r.udp(2);
-    r.udpReady(udpSeq, 2);
+    expect(r.posts("input").map(m => [(m.event as { code: string }).code, (m.event as { down: boolean }).down])).toEqual([
+      ["KeyH", true],
+      ["KeyH", false],
+    ]);
+    expect(r.viewer.state.fresh).toBe(false);
+    expect(r.viewer.input({ kind: "key", code: "KeyD", down: true })).toBe(false);
 
+    r.udpReady(udpSeq, 2);
     expect(r.viewer.state.controlling).toBe(true);
+    expect(r.viewer.state.fresh).toBe(true);
     expect(r.viewer.state.rtcVideoActive).toBe(true);
     expect(r.viewer.state.metrics?.udpConnected).toBe(true);
     expect(r.viewer.state.metrics?.route).toBe("udp_lan_direct");
     expect(r.posts("release")).toEqual([]);
 
-    // Input continues working on the active control lease.
+    // Input continues working on the active control lease using the confirmed UDP frameSequence.
     expect(r.viewer.input({ kind: "key", code: "KeyC", down: true })).toBe(true);
     expect(r.viewer.input({ kind: "key", code: "KeyC", down: false })).toBe(true);
-    expect(r.posts("input").map(m => (m.event as { code: string }).code)).toEqual(["KeyC", "KeyC"]);
+    expect(r.posts("input").slice(-2).map(m => [(m.event as { code: string }).code, m.frameSequence])).toEqual([
+      ["KeyC", udpSeq],
+      ["KeyC", udpSeq],
+    ]);
     expect(r.posts("release")).toEqual([]);
 
     r.viewer.dispose();
+  });
+
+  it("UDP-only mode after starting control on TCP clears rtcAttemptActive (no stuck 'UDP 连接中…') and restarts UDP on retryUdp() or static-screen release()", async () => {
+    const r = await viewerRig("udp", { rtcHandover: true });
+    await r.refuse();
+    expect(r.viewer.state.rtcProgress).toBe("signaling");
+    expect(r.viewer.state.rtcAttemptActive).toBe(false);
+
+    r.viewer.control();
+    r.grant(leaseOf("p"), 2, "tcp");
+    expect(r.viewer.state.controlling).toBe(true);
+    expect(r.viewer.state.rtcProgress).toBe("waiting");
+    expect(r.viewer.state.rtcAttemptActive).toBe(false);
+
+    const behavior = resolveEffectiveScreenTransport({
+      preference: "udp",
+      hostUdpAvailability: { available: true },
+      sessionState: r.viewer.state.state,
+      udpConnected: r.viewer.state.metrics?.udpConnected === true,
+      rtcProgress: r.viewer.state.rtcProgress,
+      rtcAttemptActive: r.viewer.state.rtcAttemptActive,
+      controllingOnTcp: (r.viewer.state.controlling || r.viewer.state.pending) && !r.viewer.state.rtcAttemptActive && r.viewer.state.rtcProgress !== "trying",
+    });
+    expect(behavior.liveState).toBe("tcp_active");
+    expect(behavior.showUdpNotice).toBe(true);
+    expect(behavior.udpIssue).toBe("paused_for_control");
+    expect(canRetryUdpIssue(behavior.udpIssue)).toBe(true);
+
+    // Stopping control on a completely static screen (no new TCP frame) immediately resumes UDP negotiation.
+    r.setRefusing(false);
+    const preparesBefore = r.rtcPrepareCount();
+    r.viewer.release();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(r.viewer.state.rtcAttemptActive).toBe(true);
+    expect(r.viewer.state.rtcProgress).toBe("trying");
+    expect(r.rtcPrepareCount()).toBe(preparesBefore + 1);
+
+    r.viewer.dispose();
+  });
+
+  it("rapid UDP -> TCP -> UDP toggle waits for pending RTC close before issuing prepare, and retries transient 409 screen_rtc_busy", async () => {
+    const r = await viewerRig("udp", { rtcHandover: true, deferClose: true });
+    await r.answer();
+    const first = r.udp(1);
+    r.udpReady(first, 1);
+    const preparesBefore = r.rtcPrepareCount();
+
+    // Switch UDP -> TCP -> UDP immediately while close is still in flight.
+    r.viewer.setTransportPreference("tcp");
+    expect(r.pendingCloseCount()).toBe(1);
+    r.viewer.setTransportPreference("udp");
+    await vi.advanceTimersByTimeAsync(10);
+
+    // Replacement prepare MUST NOT race ahead of the uncompleted close request.
+    expect(r.rtcPrepareCount()).toBe(preparesBefore);
+
+    // Once close completes, prepare fires cleanly.
+    r.flushCloses();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(r.rtcPrepareCount()).toBe(preparesBefore + 1);
+    r.viewer.dispose();
+    vi.unstubAllGlobals();
+
+    // Transient 409 screen_rtc_busy on prepare backs off and retries the same mode instead of failing signaling.
+    const busy = await viewerRig("udp", { busyFailures: 2 });
+    const lanPrepares = () => busy.requests.filter(req => req.type === "prepare" && req.mode === "lan").length;
+    expect(lanPrepares()).toBe(1);
+    expect(busy.viewer.state.rtcProgress).toBe("trying");
+    await vi.advanceTimersByTimeAsync(600);
+    expect(lanPrepares()).toBe(2);
+    expect(busy.viewer.state.rtcProgress).toBe("trying");
+    await vi.advanceTimersByTimeAsync(600);
+    expect(lanPrepares()).toBe(3);
+    // Third attempt succeeded on LAN without falling through to tailscale/p2p/relay or emitting signaling failure!
+    expect(busy.requests.some(req => req.type === "prepare" && req.mode !== "lan")).toBe(false);
+    await busy.answer();
+    const seq = busy.udp(1);
+    busy.udpReady(seq, 1);
+    expect(busy.viewer.state.rtcVideoActive).toBe(true);
+    busy.viewer.dispose();
   });
 
   it("switching auto <-> udp while UDP is already connected does not tear down the active session", async () => {
@@ -493,6 +723,16 @@ describe("RemoteScreenPanel transport selector UI (desktop & phone, zh / en / ja
     landscapeMatches = false;
     storage = memoryStorage();
     const dom = parseHTML("<html><body><div id='root'></div></body></html>");
+    let activeEl: Element | null = dom.document.body;
+    Object.defineProperty(dom.document, "activeElement", {
+      get: () => (activeEl && activeEl.isConnected ? activeEl : dom.document.body),
+      configurable: true,
+    });
+    const protoFocus = dom.HTMLElement.prototype.focus;
+    dom.HTMLElement.prototype.focus = function focus(this: HTMLElement, ...args: unknown[]) {
+      activeEl = this;
+      return protoFocus?.apply(this, args as []);
+    };
     Object.defineProperty(dom.document, "visibilityState", { value: "visible", configurable: true });
     Object.defineProperty(dom.document, "hasFocus", { value: () => true, configurable: true });
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -677,5 +917,75 @@ describe("RemoteScreenPanel transport selector UI (desktop & phone, zh / en / ja
     const tcpOption = inlineGroup!.querySelector<HTMLButtonElement>('button[data-transport-option="tcp"]')!;
     await act(async () => { tcpOption.click(); });
     expect(readScreenTransportPreference("host-mobile", storage)).toBe("tcp");
+  });
+
+  it("restores focus inside RemoteScreenPanel when closing the transport popover via keyboard selection on desktop and mobile", async () => {
+    for (const platform of ["web", "ios"] as const) {
+      mockPlatform.platform = platform;
+      landscapeMatches = false;
+      const host = mockConnection({ hostKey: `host-focus-${platform}`, udpEnabled: true });
+
+      await act(async () => {
+        root.render(createElement(RemoteScreenPanel, { connection: host, hostName: "Focus Host", visible: true, close: () => {} }));
+      });
+      await act(async () => { await Promise.resolve(); });
+
+      const panel = container.querySelector<HTMLElement>(".remote-screen-panel")!;
+      const trigger = container.querySelector<HTMLButtonElement>('button[data-screen-transport="trigger"]')!;
+      await act(async () => { trigger.click(); });
+
+      const tcpOption = container.querySelector<HTMLButtonElement>('.screen-transport-popover button[data-transport-option="tcp"]')!;
+      tcpOption.focus();
+      expect(document.activeElement).toBe(tcpOption);
+
+      await act(async () => { tcpOption.click(); });
+      expect(container.querySelector(".screen-transport-popover")).toBeNull();
+      expect(panel.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement).toBe(trigger);
+    }
+  });
+
+  it("does not show TCP-streaming notice while disconnected or settings CTA for outdated Hosts, and does not misclassify unloaded status as UDP disabled", async () => {
+    writeScreenTransportPreference("host-outdated", "udp", storage);
+    const openSettings = vi.fn();
+    const outdated = mockConnection({ hostKey: "host-outdated", udpBoostAvailable: false, canManage: true });
+
+    await act(async () => {
+      root.render(createElement(RemoteScreenPanel, { connection: outdated, hostName: "Old Host", visible: true, close: () => {}, openSettings }));
+    });
+    await act(async () => { await Promise.resolve(); });
+
+    // While disconnected, no "Showing the screen over TCP for now" notice bar is rendered.
+    expect(container.querySelector(".screen-transport-notice")).toBeNull();
+
+    // Popover shows update-required reason without settings CTA.
+    const trigger = container.querySelector<HTMLButtonElement>('button[data-screen-transport="trigger"]')!;
+    await act(async () => { trigger.click(); });
+    const popover = container.querySelector(".screen-transport-popover")!;
+    expect(popover.textContent).toContain("此主机需要更新后才能开启 UDP 传输");
+    expect(popover.querySelector("button.screen-transport-action")).toBeNull();
+
+    // While status has not loaded yet and hostUdpBoostAvailable is undefined, do not claim UDP is disabled.
+    const pendingHost = {
+      state: {
+        status: "connecting",
+        screenAvailable: true,
+        route: { name: "Direct", url: "http://127.0.0.1:8788" },
+      },
+      subscribe: () => () => {},
+      identity: { hubPublicKey: "host-loading", deviceId: "dev_1" },
+      screenStatus: vi.fn(() => new Promise(() => {})),
+      screenOpen: vi.fn(),
+      screenStop: vi.fn(async () => {}),
+    } as unknown as HubConnection;
+    writeScreenTransportPreference("host-loading", "udp", storage);
+
+    await act(async () => {
+      root.render(createElement(RemoteScreenPanel, { connection: pendingHost, hostName: "Loading Host", visible: true, close: () => {} }));
+    });
+    const loadingTrigger = container.querySelector<HTMLButtonElement>('button[data-screen-transport="trigger"]')!;
+    expect(loadingTrigger.dataset.transportState).toBe("idle");
+    expect(loadingTrigger.textContent).not.toContain("UDP 不可用");
+    expect(container.querySelector(".screen-transport-notice")).toBeNull();
   });
 });

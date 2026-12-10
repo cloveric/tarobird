@@ -8255,6 +8255,7 @@
   "改用 TCP": "Use TCP",
   "已选择仅 UDP，但此主机需要更新后才能开启 UDP 传输，当前暂由 TCP 保持画面。": "UDP only is selected, but this Host needs an update to support UDP. Showing the screen over TCP for now.",
   "已选择仅 UDP，但此主机未开启 UDP 传输，当前暂由 TCP 保持画面。": "UDP only is selected, but UDP transport is off on this Host. Showing the screen over TCP for now.",
+  "已选择仅 UDP，但本轮控制当前使用 TCP，可随时重试 UDP。": "UDP only is selected, but the current control session is on TCP. You can retry UDP anytime.",
   "已选择仅 UDP，但 VPS 未提供本次会话的 UDP 中继，当前暂由 TCP 保持画面。": "UDP only is selected, but the VPS did not provide a UDP relay for this session. Showing the screen over TCP for now.",
   "已选择仅 UDP，但此查看端未确认当前尺寸的高清 UDP 解码，当前暂由 TCP 保持画面。": "UDP only is selected, but this viewer could not verify HD UDP decoding at the current size. Showing the screen over TCP for now.",
   "已选择仅 UDP，但本次会话未协商高清 UDP，当前暂由 TCP 保持画面。": "UDP only is selected, but HD UDP was not negotiated for this session. Showing the screen over TCP for now.",

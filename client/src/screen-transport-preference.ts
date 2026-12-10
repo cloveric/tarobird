@@ -23,7 +23,7 @@ export type ScreenRtcProgressKind =
 export type HostUdpUnavailableReason = "host_update_required" | "host_udp_disabled";
 
 export type ScreenUdpAvailability =
-  | { available: true }
+  | { available: true; pending?: boolean }
   | { available: false; reason: HostUdpUnavailableReason };
 
 export type ScreenTransportLiveState =
@@ -37,6 +37,7 @@ export type ScreenTransportLiveState =
 
 export type ScreenTransportUdpIssue =
   | HostUdpUnavailableReason
+  | "paused_for_control"
   | "not_negotiated"
   | "hd_not_negotiated"
   | "hd_decoder_unavailable"
@@ -146,7 +147,7 @@ export function resolveHostUdpAvailability(input: {
   if (input.hostUdpBoostAvailable === true) {
     return { available: true };
   }
-  return { available: false, reason: "host_udp_disabled" };
+  return { available: true, pending: true };
 }
 
 function resolveRtcIssue(input: {
@@ -176,6 +177,8 @@ export function resolveEffectiveScreenTransport(input: {
   sessionState: string;
   udpConnected: boolean;
   rtcProgress?: ScreenRtcProgressKind;
+  rtcAttemptActive?: boolean;
+  controllingOnTcp?: boolean;
   rtcHdDecoderUnavailable?: boolean;
   hdQuality?: boolean;
 }): EffectiveScreenTransport {
@@ -197,7 +200,7 @@ export function resolveEffectiveScreenTransport(input: {
         allowRtc: false,
         effectiveMode: "tcp",
         liveState: "udp_unavailable",
-        showUdpNotice: true,
+        showUdpNotice: !closed,
         udpIssue: hostUdpAvailability.reason,
       };
     }
@@ -229,6 +232,11 @@ export function resolveEffectiveScreenTransport(input: {
   }
 
   const issue = resolveRtcIssue(input);
+  const rtcConnecting = rtcProgress === "trying" || input.rtcAttemptActive === true;
+  const controllingOnTcp = !rtcConnecting && (
+    input.controllingOnTcp === true
+    || (input.controllingOnTcp === undefined && sessionState === "controlling")
+  );
 
   if (preference === "udp") {
     if (issue) {
@@ -240,15 +248,32 @@ export function resolveEffectiveScreenTransport(input: {
         udpIssue: issue,
       };
     }
+    if (controllingOnTcp) {
+      return {
+        allowRtc: true,
+        effectiveMode: "udp",
+        liveState: "tcp_active",
+        showUdpNotice: true,
+        udpIssue: "paused_for_control",
+      };
+    }
+    if (rtcConnecting || sessionState === "connecting" || (rtcProgress === "waiting" && input.rtcAttemptActive !== false)) {
+      return {
+        allowRtc: true,
+        effectiveMode: "udp",
+        liveState: "udp_connecting",
+        showUdpNotice: false,
+      };
+    }
     return {
       allowRtc: true,
       effectiveMode: "udp",
-      liveState: "udp_connecting",
+      liveState: "tcp_active",
       showUdpNotice: false,
     };
   }
 
-  if (rtcProgress === "trying" && !issue) {
+  if (rtcConnecting && !issue) {
     return {
       allowRtc: true,
       effectiveMode: "auto",
@@ -333,6 +358,8 @@ export function transportUdpNoticeLabel(issue?: ScreenTransportUdpIssue): string
       return t("已选择仅 UDP，但此主机需要更新后才能开启 UDP 传输，当前暂由 TCP 保持画面。");
     case "host_udp_disabled":
       return t("已选择仅 UDP，但此主机未开启 UDP 传输，当前暂由 TCP 保持画面。");
+    case "paused_for_control":
+      return t("已选择仅 UDP，但本轮控制当前使用 TCP，可随时重试 UDP。");
     case "relay_unavailable":
       return t("已选择仅 UDP，但 VPS 未提供本次会话的 UDP 中继，当前暂由 TCP 保持画面。");
     case "hd_decoder_unavailable":
@@ -354,7 +381,8 @@ export function transportUdpNoticeLabel(issue?: ScreenTransportUdpIssue): string
 }
 
 export function canRetryUdpIssue(issue?: ScreenTransportUdpIssue): boolean {
-  return issue === "relay_unavailable"
+  return issue === "paused_for_control"
+    || issue === "relay_unavailable"
     || issue === "signaling"
     || issue === "ice"
     || issue === "dtls"

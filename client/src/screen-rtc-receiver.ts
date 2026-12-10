@@ -33,6 +33,8 @@ export type ScreenRtcReceiverOptions = {
   /** Called when an automatic UDP recovery retry starts. */
   onTrying?: () => void;
   commitProbe?: (nonce: string, frameSequence: number, activate?: true) => boolean;
+  /** Optional barrier (e.g. a previous receiver's signaling close) to await before issuing `prepare`. */
+  beforePrepare?: Promise<void>;
 };
 
 type ReadyProbeFrame = { picture: CanvasImageSource; width: number; height: number };
@@ -65,7 +67,23 @@ const DIRECT_PROBE_INITIAL_MS = 10_000;
 const DIRECT_PROBE_MAX_MS = 60_000;
 const FLAP_STABLE_MS = 10_000;
 const ROUTE_SWITCH_COOLDOWN_MS = 15_000;
+const RTC_BUSY_RETRY_MS = 550;
+const MAX_RTC_BUSY_RETRIES = 2;
 const DIRECT_MODES: readonly ScreenRtcMode[] = ["lan", "tailscale", "p2p"];
+
+function waitAbortable(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const done = (ok: boolean) => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      resolve(ok);
+    };
+    const onAbort = () => done(false);
+    const timer = setTimeout(() => done(true), ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 type RouteStatsCheck =
   | { status: "ok"; route: RtcRoute }
@@ -129,12 +147,22 @@ export class ScreenRtcReceiver {
   private routeSwitchCooldownUntil = -Infinity;
   private started = false;
   private requiredSize?: { width: number; height: number };
+  private pendingBeforePrepare?: Promise<void>;
+  private readonly retirePromises = new Set<Promise<void>>();
 
   constructor(private readonly join: ScreenJoin, private readonly signaler: ScreenRtcSignaling,
     private readonly onDraw: (value: RtcDraw) => void, private readonly onReceipt: (stamp: ScreenRtcFrame, probe?: boolean) => void,
     private readonly onStats: (value: RtcStats) => void, private readonly onFallback: () => void,
     private readonly onFailure: (stage: RtcFailure) => void = () => {},
-    private readonly options: ScreenRtcReceiverOptions = {}) {}
+    private readonly options: ScreenRtcReceiverOptions = {}) {
+    this.pendingBeforePrepare = options.beforePrepare;
+  }
+
+  private trackRetire(promise: Promise<void>): Promise<void> {
+    this.retirePromises.add(promise);
+    void promise.finally(() => { this.retirePromises.delete(promise); });
+    return promise;
+  }
 
   get inputOpen(): boolean {
     const a = this.attempt;
@@ -211,9 +239,9 @@ export class ScreenRtcReceiver {
     this.clearDirectProbeTimer();
     if (this.probe) {
       this.probe.abort?.abort();
-      void this.retireProbe(this.probe);
+      void this.trackRetire(this.retireProbe(this.probe));
     }
-    if (this.attempt) void this.retire(this.attempt, failure);
+    if (this.attempt) void this.trackRetire(this.retire(this.attempt, failure));
   }
 
   /** Cancel any in-flight background direct probe without disturbing an active relay stream. */
@@ -222,22 +250,26 @@ export class ScreenRtcReceiver {
     this.clearDirectProbeTimer();
     if (this.probe) {
       this.probe.abort?.abort();
-      void this.retireProbe(this.probe);
+      void this.trackRetire(this.retireProbe(this.probe));
     }
     if (!this.life.signal.aborted && !this.retriesDisabled && this.attempt?.painted && this.attempt.mode === "relay") {
       this.scheduleDirectProbeWait();
     }
   }
 
-  stop(failure?: RtcFailure): void {
+  stop(failure?: RtcFailure): Promise<void> {
     this.life.abort();
     this.clearRetryTimer();
     this.clearDirectProbeTimer();
+    const pending: Promise<unknown>[] = [...this.retirePromises];
     if (this.probe) {
       this.probe.abort?.abort();
-      void this.retireProbe(this.probe);
+      pending.push(this.trackRetire(this.retireProbe(this.probe)));
     }
-    if (this.attempt) void this.retire(this.attempt, failure);
+    if (this.attempt) {
+      pending.push(this.trackRetire(this.retire(this.attempt, failure)));
+    }
+    return pending.length ? Promise.allSettled(pending).then(() => undefined) : Promise.resolve();
   }
 
   private clearRetryTimer(): void {
@@ -305,13 +337,26 @@ export class ScreenRtcReceiver {
     let lastFailure: RtcFailure = "signaling";
     let connected = false;
     try {
+      const beforePrepare = this.pendingBeforePrepare;
+      this.pendingBeforePrepare = undefined;
+      if (beforePrepare) {
+        await new Promise<void>(resolve => {
+          if (this.life.signal.aborted) { resolve(); return; }
+          const done = () => { this.life.signal.removeEventListener("abort", done); resolve(); };
+          this.life.signal.addEventListener("abort", done, { once: true });
+          void beforePrepare.then(done, done);
+        });
+        if (this.life.signal.aborted || this.retriesDisabled) return;
+      }
       const { id: sessionId, generation } = this.join.session;
       const order = screenRtcModeSchema.options;
       // Only a Host that confirmed the viewer's declared media alternate (or
       // anti-flapping after a quick direct failure) puts relay first.
       const relayFirst = this.join.rtcRelayFirst || this.preferRelayAfterFlap;
       const modes: ScreenRtcMode[] = relayFirst ? ["relay", ...order.filter(mode => mode !== "relay")] : order;
-      for (const mode of modes) {
+      let busyRetries = 0;
+      for (let i = 0; i < modes.length; i++) {
+        const mode = modes[i]!;
         if (this.life.signal.aborted || this.retriesDisabled) break;
         let nonce: string | undefined;
         let a: Attempt | undefined;
@@ -352,17 +397,26 @@ export class ScreenRtcReceiver {
           connected = true;
           return;
         } catch (error) {
+          const msg = error instanceof Error ? error.message : "";
           if (isTerminalAuthError(error)) this.retriesDisabled = true;
+          if (!nonce && !a && msg === "screen_rtc_busy" && !this.life.signal.aborted && !this.retriesDisabled && busyRetries < MAX_RTC_BUSY_RETRIES) {
+            busyRetries++;
+            if (await waitAbortable(RTC_BUSY_RETRY_MS, this.life.signal)) {
+              i--;
+              continue;
+            }
+            break;
+          }
           if (stage === "picture" && a) {
             lastFailure = a.pc.connectionState === "connected" ? "media"
               : a.pc.iceConnectionState === "connected" || a.pc.iceConnectionState === "completed" ? "dtls" : "ice";
-          } else if (mode === "relay" && error instanceof Error && error.message === "screen_rtc_relay_unavailable") {
+          } else if (mode === "relay" && msg === "screen_rtc_relay_unavailable") {
             lastFailure = "relay_unavailable";
           } else {
             lastFailure = stage === "gathering" ? "ice" : "signaling";
           }
-          if (a) await this.retire(a);
-          else if (nonce) await this.release(nonce);
+          if (a) await this.trackRetire(this.retire(a));
+          else if (nonce) await this.trackRetire(this.release(nonce));
           if (this.retriesDisabled) break;
         }
       }
@@ -871,15 +925,18 @@ export class ScreenRtcReceiver {
 
   private async release(nonce: string) {
     const { id: sessionId, generation } = this.join.session;
-    try {
-      await this.signaler.request({ type: "close", sessionId, generation, nonce }, timeoutSignal(2000));
-    } catch (error) {
-      if (isTerminalAuthError(error)) {
-        this.retriesDisabled = true;
-        this.clearRetryTimer();
-        this.clearDirectProbeTimer();
+    const task = (async () => {
+      try {
+        await this.signaler.request({ type: "close", sessionId, generation, nonce }, timeoutSignal(2000));
+      } catch (error) {
+        if (isTerminalAuthError(error)) {
+          this.retriesDisabled = true;
+          this.clearRetryTimer();
+          this.clearDirectProbeTimer();
+        }
+        /* The Hub also expires attempts if signaling is gone. */
       }
-      /* The Hub also expires attempts if signaling is gone. */
-    }
+    })();
+    await this.trackRetire(task);
   }
 }

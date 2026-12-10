@@ -4,9 +4,10 @@
 .remote-screen-panel:fullscreen{display:flex;position:fixed!important;inset:0!important;width:100%!important;height:100%!important;max-width:none!important;min-width:0!important;margin:0!important;background:var(--bg);border:0;animation:none!important;transform:none!important}
 .screen-chrome{position:relative;z-index:3;flex:none;background:var(--bg);border-bottom:1px solid var(--border)}
 .screen-heading{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-height:44px;padding:5px 8px;box-sizing:border-box}
-.screen-title{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
-.screen-title strong{display:flex;align-items:center;gap:5px;flex:none;font-size:13px;font-weight:550;white-space:nowrap}
-.screen-title small{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:140px}
+.screen-title{display:flex;align-items:center;gap:8px;min-width:0;flex:1;overflow:hidden}
+.screen-title strong{display:flex;align-items:center;gap:5px;flex:0 1 auto;min-width:0;overflow:hidden;font-size:13px;font-weight:550;white-space:nowrap}
+.screen-title strong svg{flex:none}
+.screen-title small{flex:0 1 auto;min-width:0;font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:140px}
 .screen-window-actions{display:flex;align-items:center;flex:none;gap:2px}
 .screen-window-actions .icon-button{width:28px;height:28px;min-width:28px;min-height:28px;padding:4px}
 .screen-toolbar{order:2;display:flex;align-items:center;flex-wrap:wrap;flex:1 0 100%;gap:4px;min-width:0}
@@ -82,11 +83,13 @@
 .screen-text{padding-top:6px;border-top:1px solid var(--border)}
 .screen-text textarea{box-sizing:border-box;width:100%;min-height:70px}.screen-text p{font-size:11px;color:var(--muted)}
 @container (min-width:680px){
+ .screen-toolbar select,.remote-screen-panel:not(.screen-mobile) .screen-toolbar select,.remote-screen-panel:not(.screen-mobile) .screen-toolbar select:first-of-type{max-width:110px;padding:5px 30px 5px 8px}
+ .remote-screen-panel button.screen-transport-trigger{max-width:185px;gap:5px;padding:5px 8px}
+}
+@container (min-width:920px){
  .screen-heading{flex-wrap:nowrap;min-height:42px}
  .screen-toolbar{order:0;flex:0 1 auto;flex-wrap:nowrap}
- .screen-toolbar select,.remote-screen-panel:not(.screen-mobile) .screen-toolbar select,.remote-screen-panel:not(.screen-mobile) .screen-toolbar select:first-of-type{max-width:110px;padding:5px 30px 5px 8px}
- .screen-title{max-width:230px}.screen-window-actions{margin-left:auto}
- .remote-screen-panel button.screen-transport-trigger{max-width:185px;gap:5px;padding:5px 8px}
+ .screen-title{flex:1 1 120px;max-width:230px}.screen-window-actions{margin-left:auto}
 }
 /* Fullscreen keeps the canvas edge-to-edge; hidden controls cannot take input. */
 .screen-fullscreen .screen-chrome{position:absolute;top:8px;left:8px;right:8px;border:1px solid var(--border);border-radius:8px;box-shadow:0 3px 16px #0003;transition:opacity .15s,transform .15s}
