@@ -162,7 +162,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       window.removeEventListener("touchcancel",onCancel,true);
     };
   },[]);
-  useLayoutEffect(()=>{clearControlPointerOrigin();},[connection,state.state,state.controlling,state.pending,state.fresh,landscape]);
+  useLayoutEffect(()=>{clearControlPointerOrigin();},[connection,state.state,state.controlling,state.pending,state.autoResuming,state.fresh,landscape]);
   const onControlStartMouseDown=(e:React.MouseEvent<HTMLButtonElement>)=>{
     e.preventDefault();
     if(controlPointerOrigin.current?.target!=="start"||controlPointerOrigin.current.button!==e.currentTarget){
@@ -309,23 +309,23 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   // A status read that failed in transport (no reason code) must not hide the
   // localized reason that ended the session.
   const endedBy=state.reason||(state.state==="closed"&&!blocked?notice:""),statusShown=statusError&&!(endedBy&&!isScreenReasonCode(statusError));
-  const recoveredPauseText = !error && !statusShown && state.fresh && !state.controlling && !state.pending
+  const recoveredPauseText = !error && !statusShown && state.fresh && !state.controlling && !state.pending && !state.autoResuming && !state.autoResumeExhausted
     ? state.reason === "screen_transport_fallback"
       ? t("UDP 画面中断，已切回 TCP 查看，控制已暂停。新画面已恢复，点击开始控制即可继续。")
       : (state.reason === "screen_frame_stale" || state.reason === "screen_frame_or_lease_expired")
         ? t("画面曾短暂中断，控制已暂停。新画面已恢复，点击开始控制即可继续。")
         : ""
     : "";
-  const stateText=error?screenError(error,errorTarget):statusShown?screenError(statusError,errorTarget):recoveredPauseText?recoveredPauseText:state.reason?screenError(state.reason,errorTarget):state.controlling?mobile?t("正在控制 · 可随时停止控制"):t("正在控制 · Ctrl+Alt+Shift+Esc 退出控制"):state.state==="connecting"?t("正在连接屏幕…"):state.state==="closed"?(blocked?screenError(blocked,errorTarget):notice?screenError(notice,errorTarget):t("尚未连接")):!state.fresh?t("画面暂未更新，控制已停止，请等待新画面。"):state.controlAllowed?t("查看中 · 点击开始控制后操作"):t("查看中 · 仅查看");
+  const stateText=error?screenError(error,errorTarget):statusShown?screenError(statusError,errorTarget):state.autoResuming?t("正在自动恢复控制…"):state.autoResumeExhausted?t("自动恢复控制已停止，请点击开始控制重试。"):recoveredPauseText?recoveredPauseText:state.reason?screenError(state.reason,errorTarget):state.controlling?mobile?t("正在控制 · 可随时停止控制"):t("正在控制 · Ctrl+Alt+Shift+Esc 退出控制"):state.state==="connecting"?t("正在连接屏幕…"):state.state==="closed"?(blocked?screenError(blocked,errorTarget):notice?screenError(notice,errorTarget):t("尚未连接")):!state.fresh?t("画面暂未更新，控制已停止，请等待新画面。"):state.controlAllowed?t("查看中 · 点击开始控制后操作"):t("查看中 · 仅查看");
   const actualResolution=!error&&!statusError&&state.state!=="closed"&&state.fresh&&state.width&&state.height?`${state.width}×${state.height}`:"";
   const qualityHint=sharpSupported?t("720p 节省带宽，最高 3K 保留更多文字细节"):t("此设备不支持最高 3K 解码，请选择较低的可用清晰度。");
   const qualityTitle=!connection.state.screenQualityAvailable?t("更新主机后可选择清晰度"):legacyQuality?t("目标电脑的 App 暂不支持画质选择，请更新后重试，或以默认画质连接。"):actualResolution?t("当前 {0} · {1}",actualResolution,qualityHint):qualityHint;
   const qualitySelect=<select aria-label={t("画面清晰度")} title={qualityTitle} value={quality} disabled={!connection.state.screenQualityAvailable||legacyQuality||state.state==="connecting"} onChange={e=>changeQuality(e.target.value as ScreenQuality)}><option value="smooth">720p</option><option value="balanced">1080p</option><option value="qhd" disabled={!connState.screenQhdAvailable||!qhdSupported}>{t("2K（1440p）")}</option><option value="sharp" disabled={!sharpSupported}>{t("最高 3K")}</option></select>;
   // Landscape status label: a calm view fades after a few seconds, anything
   // that needs attention stays. Only opacity changes; the live region remains.
-  const calm=state.state!=="closed"&&state.state!=="connecting"&&state.fresh&&!state.pending&&!error&&!statusShown&&!state.reason&&!imeComposing;
-  const attention=!!(error||statusShown||state.reason||state.state==="closed"&&(blocked||notice));
-  const resolution=!error&&!statusError&&!state.reason&&state.fresh&&state.width?` · ${state.width} × ${state.height}`:"";
+  const calm=state.state!=="closed"&&state.state!=="connecting"&&state.fresh&&!state.pending&&!state.autoResuming&&!state.autoResumeExhausted&&!error&&!statusShown&&!state.reason&&!imeComposing;
+  const attention=!!(error||statusShown||(!state.autoResuming&&state.reason)||state.autoResumeExhausted||state.state==="closed"&&(blocked||notice));
+  const resolution=!error&&!statusError&&!state.reason&&!state.autoResuming&&!state.autoResumeExhausted&&state.fresh&&state.width?` · ${state.width} × ${state.height}`:"";
   const statusLabel=`${hostName} · ${imeComposing?t("请先在键盘上确认候选词，再发送。"):stateText}${resolution}`;
   const [labelAwake,setLabelAwake]=useState(true),labelTimer=useRef<ReturnType<typeof setTimeout>>(undefined);
   const wakeLabel=()=>{clearTimeout(labelTimer.current);setLabelAwake(true);labelTimer.current=setTimeout(()=>setLabelAwake(false),SCREEN_STATUS_LABEL_MS);};
@@ -362,10 +362,10 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         {!mobile&&qualitySelect}
         {!mobile&&<select aria-label={t("画面缩放")} value={scale} onChange={e=>setScale(e.target.value)}><option value="fit">{t("适应窗口")}</option><option value="1">100%</option><option value="1.5">150%</option><option value="2">200%</option></select>}
         {state.state==="closed"?<button onClick={()=>void connect()} disabled={isClosing||!display||!!blocked||mobile&&!mobileForeground}>{t("连接屏幕")}</button>:<button className="screen-disconnect" aria-label={t("断开")} title={t("断开")} onClick={disconnect}><Unplug size={15}/></button>}
-        {(state.state==="closed"?status?.permission==="control":state.controlAllowed)&&(state.pending
-          ?<button key="control-pending" disabled onMouseDown={e=>e.preventDefault()}>{t("等待新画面…")}</button>
-          :state.controlling
-            ?<button key="control-stop" onMouseDown={e=>e.preventDefault()} onClick={()=>{if(viewer.current?.state.controlling)viewer.current.release();hideLater();}}>{t("停止控制")}</button>
+        {(state.state==="closed"?status?.permission==="control":state.controlAllowed)&&(state.controlling||state.autoResuming
+          ?<button key="control-stop" onMouseDown={e=>e.preventDefault()} onClick={()=>{if(viewer.current?.state.controlling||viewer.current?.state.autoResuming)viewer.current.release();hideLater();}}>{t("停止控制")}</button>
+          :state.pending
+            ?<button key="control-pending" disabled onMouseDown={e=>e.preventDefault()}>{t("等待新画面…")}</button>
             :<button key="control-start" data-screen-control="start" disabled={!state.fresh} onMouseDown={onControlStartMouseDown} onKeyDown={()=>{syntheticStartMouseDown.current=false;}} onClick={e=>activateControlStart(e,hideLater)}>{t("开始控制")}</button>)}
       </div>
       <div className="screen-window-actions">
@@ -387,14 +387,14 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         {state.state==="closed"
           ?<button className="screen-rail-labeled" aria-label={t("连接屏幕")} onClick={()=>{wakeLabel();void connect();}} disabled={isClosing||!display||!!blocked||mobile&&!mobileForeground}><span className="screen-rail-icon"><Plug size={19}/></span><span className="screen-rail-label" aria-hidden="true">{rail.connect}</span></button>
           :<button className="screen-rail-labeled" aria-label={t("断开")} title={t("断开")} onClick={()=>{wakeLabel();disconnect();}}><span className="screen-rail-icon"><Unplug size={19}/></span><span className="screen-rail-label" aria-hidden="true">{rail.disconnect}</span></button>}
-        {(state.state==="closed"?status?.permission==="control":state.controlAllowed)&&(state.pending
-          ?<button key="control-pending" className="screen-rail-labeled screen-rail-control" aria-label={t("等待新画面…")} disabled onMouseDown={e=>e.preventDefault()}><span className="screen-rail-icon"><MousePointer2 size={19}/></span><span className="screen-rail-label" aria-hidden="true">{rail.wait}</span></button>
-          :state.controlling
-            ?<button key="control-stop" className="screen-rail-labeled screen-rail-control" data-active="" aria-label={t("停止控制")} onMouseDown={e=>e.preventDefault()} onClick={()=>{wakeLabel();if(viewer.current?.state.controlling)viewer.current.release();}}><span className="screen-rail-icon"><MousePointer2 size={19}/></span><span className="screen-rail-label" aria-hidden="true">{rail.stop}</span></button>
+        {(state.state==="closed"?status?.permission==="control":state.controlAllowed)&&(state.controlling||state.autoResuming
+          ?<button key="control-stop" className="screen-rail-labeled screen-rail-control" data-active="" aria-label={t("停止控制")} onMouseDown={e=>e.preventDefault()} onClick={()=>{wakeLabel();if(viewer.current?.state.controlling||viewer.current?.state.autoResuming)viewer.current.release();}}><span className="screen-rail-icon"><MousePointer2 size={19}/></span><span className="screen-rail-label" aria-hidden="true">{rail.stop}</span></button>
+          :state.pending
+            ?<button key="control-pending" className="screen-rail-labeled screen-rail-control" aria-label={t("等待新画面…")} disabled onMouseDown={e=>e.preventDefault()}><span className="screen-rail-icon"><MousePointer2 size={19}/></span><span className="screen-rail-label" aria-hidden="true">{rail.wait}</span></button>
             :<button key="control-start" data-screen-control="start" className="screen-rail-labeled screen-rail-control" aria-label={t("开始控制")} disabled={!state.fresh} onMouseDown={onControlStartMouseDown} onKeyDown={()=>{syntheticStartMouseDown.current=false;}} onClick={e=>activateControlStart(e,wakeLabel)}><span className="screen-rail-icon"><MousePointer2 size={19}/></span><span className="screen-rail-label" aria-hidden="true">{rail.control}</span></button>)}
       </div>
     </div>}
-    <p className={landscape?"screen-state screen-status-label":"screen-state"} role="status" data-faded={landscape&&calm&&!labelAwake?"":undefined} data-alert={landscape&&attention?"":undefined}>{landscape?statusLabel:<>{fullscreen.error??stateText}{!mobile&&state.controlling&&state.inputTransport&&<span className="screen-resolution"> · {state.inputTransport==="udp_datachannel"?"UDP":"TCP"}</span>}{!error&&!statusError&&!state.reason&&state.fresh&&state.width&&<span className="screen-resolution"> · {state.width} × {state.height}</span>}{error==="screen_quality_unsupported"&&<button onClick={legacyConnect}>{t("以默认画质连接")}</button>}</>}</p>
+    <p className={landscape?"screen-state screen-status-label":"screen-state"} role="status" data-faded={landscape&&calm&&!labelAwake?"":undefined} data-alert={landscape&&attention?"":undefined}>{landscape?statusLabel:<>{fullscreen.error??stateText}{!mobile&&state.controlling&&state.inputTransport&&<span className="screen-resolution"> · {state.inputTransport==="udp_datachannel"?"UDP":"TCP"}</span>}{!error&&!statusError&&!state.reason&&!state.autoResuming&&!state.autoResumeExhausted&&state.fresh&&state.width&&<span className="screen-resolution"> · {state.width} × {state.height}</span>}{error==="screen_quality_unsupported"&&<button onClick={legacyConnect}>{t("以默认画质连接")}</button>}</>}</p>
     {!landscape&&settingsShown&&<p className="screen-state"><button onClick={openSettings}>{t("屏幕控制设置")}</button></p>}
     {landscape&&(error==="screen_quality_unsupported"||settingsShown)&&<div className="screen-status-actions">{error==="screen_quality_unsupported"&&<button onClick={legacyConnect}>{t("以默认画质连接")}</button>}{settingsShown&&<button onClick={openSettings}>{t("屏幕控制设置")}</button>}</div>}
     {tools&&<div className="screen-tools-popover" role="region" aria-label={t("屏幕更多操作")}>
@@ -425,7 +425,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         onPointerDown={e=>{if(mobile&&e.pointerType!=="mouse"||!state.controlling)return;e.preventDefault();e.currentTarget.focus();e.currentTarget.setPointerCapture(e.pointerId);if(e.button>=0&&e.button<=2){const at=performance.now(),last=lastClick.current;const count=last&&last.button===e.button&&at-last.at<=450&&Math.hypot(e.clientX-last.x,e.clientY-last.y)<=4&&last.count<3?(last.count+1) as 2|3:1;lastClick.current={button:e.button,x:e.clientX,y:e.clientY,at,count};viewer.current?.input({kind:"button",...point(e),button:e.button as 0|1|2,down:true,clicks:count});}}}
         onPointerUp={e=>{if(mobile&&e.pointerType!=="mouse"||!state.controlling)return;e.preventDefault();if(e.button>=0&&e.button<=2)viewer.current?.input({kind:"button",...point(e),button:e.button as 0|1|2,down:false,clicks:lastClick.current?.button===e.button?lastClick.current.count:1});if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);}}
         onPointerMove={e=>{if((!mobile||e.pointerType==="mouse")&&state.controlling)viewer.current?.pointerMove(e);}} onPointerCancel={()=>viewer.current?.release()}
-        onKeyDown={e=>{if(!state.controlling)return;if(e.code==="Escape"&&e.ctrlKey&&e.altKey&&e.shiftKey){e.preventDefault();viewer.current?.release();return;}if(e.nativeEvent.isComposing||!screenKeyCodeSchema.safeParse(e.code).success)return;e.preventDefault();viewer.current?.input({kind:"key",code:screenControllerCode(e.code,controller,modifierMode,target),down:true});}}
+        onKeyDown={e=>{if(e.code==="Escape"&&e.ctrlKey&&e.altKey&&e.shiftKey&&(state.controlling||state.autoResuming)){e.preventDefault();viewer.current?.release();return;}if(!state.controlling)return;if(e.nativeEvent.isComposing||!screenKeyCodeSchema.safeParse(e.code).success)return;e.preventDefault();viewer.current?.input({kind:"key",code:screenControllerCode(e.code,controller,modifierMode,target),down:true});}}
         onKeyUp={e=>{if(!state.controlling||e.nativeEvent.isComposing||!screenKeyCodeSchema.safeParse(e.code).success)return;e.preventDefault();viewer.current?.input({kind:"key",code:screenControllerCode(e.code,controller,modifierMode,target),down:false});}}
       />
       <video ref={video} muted playsInline autoPlay aria-hidden="true" tabIndex={-1} className={["screen-rtc-video",state.rtcVideoActive?"screen-rtc-video-active":"",state.fresh?"":"screen-stale"].filter(Boolean).join(" ")}/>

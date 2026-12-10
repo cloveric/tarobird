@@ -167,12 +167,13 @@ test("status label fades only in a calm view and returns for changes and rail ta
     const editor = page.getByLabel(text("发送到远端的文本")); await editor.fill("候选"); await editor.dispatchEvent("compositionstart");
     await expect(label).toContainText(text("请先在键盘上确认候选词，再发送。")); await persists();
     await editor.dispatchEvent("compositionend"); await page.getByRole("button", { name: text("键盘与快捷键"), exact: true }).click();
-    // A stalled picture stays announced.
+    // A stalled picture while controlling stays announced in auto-resume state until frames return.
     await page.evaluate(() => { (window as any).screenMobileFixture.pauseFrames = true; });
-    await expect(label).toContainText(text("画面暂未更新，控制已停止，请等待新画面。"), { timeout: 5000 }); await persists();
-    // While waiting for a fresh frame after asking for control, the control caption says so.
+    await expect(label).toContainText(text("正在自动恢复控制…"), { timeout: 5000 }); await persists();
+    // Resuming frames while focused automatically reclaims control.
     await page.evaluate(() => { (window as any).screenMobileFixture.pauseFrames = false; });
-    await expect(page.getByRole("button", { name: text("开始控制"), exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: text("停止控制"), exact: true })).toBeVisible({ timeout: 5000 });
+    await expect(label).toContainText(text("正在控制 · 可随时停止控制"), { timeout: 5000 });
     // Closed with a reason: stays, and so does connecting.
     await page.evaluate(() => (window as any).screenMobileHostClose("screen_host_stopped"));
     await expect(page.getByRole("button", { name: text("连接屏幕"), exact: true })).toBeVisible(); await persists();
@@ -386,7 +387,7 @@ for (const scenario of [
       });
       await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, id: 1 }] });
 
-      await page.evaluate(() => (window as any).screenMobileWithdrawLease("screen_lease_expired"));
+      await page.evaluate(() => (window as any).screenMobileWithdrawLease("screen_input_denied"));
       await expect(startBtn).toBeEnabled();
       expect(await page.evaluate(() => !(window as any).__stopNodeRef?.isConnected)).toBe(true);
       expect(await controlCount()).toBe(1);
@@ -409,14 +410,14 @@ for (const scenario of [
       expect(await controlCount()).toBe(2);
 
       // Withdraw again and verify keyboard Enter and Space activation still work cleanly.
-      await page.evaluate(() => (window as any).screenMobileWithdrawLease("screen_lease_expired"));
+      await page.evaluate(() => (window as any).screenMobileWithdrawLease("screen_input_denied"));
       await expect(startBtn).toBeEnabled();
       await startBtn.focus();
       await page.keyboard.press("Enter");
       await expect(stopBtn).toBeVisible();
       expect(await controlCount()).toBe(3);
 
-      await page.evaluate(() => (window as any).screenMobileWithdrawLease("screen_lease_expired"));
+      await page.evaluate(() => (window as any).screenMobileWithdrawLease("screen_input_denied"));
       await expect(startBtn).toBeEnabled();
       await startBtn.focus();
       await page.keyboard.press("Space");
