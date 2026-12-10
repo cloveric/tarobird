@@ -75,7 +75,7 @@
 .folder-drag-status{display:inline-flex;align-items:center;align-self:flex-start;max-width:100%;padding:2px 8px;border-radius:999px;background:var(--surface-alt,var(--surface));color:var(--muted);font-size:11px;font-weight:500;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .folder-drag-status[data-status="valid"]{background:var(--selected);color:var(--accent,var(--blue))}
 .folder-drag-status[data-status="cross-host"]{background:var(--red-soft,color-mix(in srgb,var(--red) 14%,var(--raised,var(--bg))));color:var(--red)}
-.folder-drag-error{flex:none;display:flex;align-items:center;gap:6px;margin-top:6px;padding:7px 8px;border:1px solid color-mix(in srgb,var(--red) 35%,var(--border));border-radius:var(--radius-sm);background:var(--red-soft,var(--surface-alt,var(--surface)));color:var(--red);font-size:12px;line-height:1.4}
+.folder-drag-error{flex:none;position:sticky;bottom:0;z-index:3;display:flex;align-items:center;gap:6px;margin-top:6px;padding:7px 8px;border:1px solid color-mix(in srgb,var(--red) 35%,var(--border));border-radius:var(--radius-sm);background:var(--red-soft,var(--surface-alt,var(--surface)));color:var(--red);font-size:12px;line-height:1.4;box-shadow:var(--elev-1)}
 .folder-drag-error>span{flex:1;min-width:0;overflow-wrap:anywhere}
 .folder-drag-error>.icon-button{width:24px;height:24px;min-height:24px;padding:2px;color:inherit}
 @media(forced-colors:active){
@@ -84,6 +84,7 @@
   .conversation-folder[data-folder-drop-over="true"],.folder-unfiled-dropzone[data-folder-drop-over="true"]{outline:2px solid Highlight;border-color:Highlight;background:Canvas;color:CanvasText;box-shadow:none;forced-color-adjust:none}
   .conversation-folder[data-folder-drop-invalid="true"],.host-directory-section[data-folder-drop-invalid="true"]{outline:2px dashed CanvasText;opacity:1}
   .folder-unfiled-dropzone,.folder-drag-preview{background:Canvas;color:CanvasText;border:1px solid Highlight;box-shadow:none;forced-color-adjust:none}
+  .folder-drag-error{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none;forced-color-adjust:none}
   .folder-drag-status[data-status="valid"]{background:Highlight;color:HighlightText;forced-color-adjust:none}
   .folder-drag-status[data-status="cross-host"]{border:1px solid CanvasText;background:Canvas;color:CanvasText;forced-color-adjust:none}
 }

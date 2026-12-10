@@ -221,10 +221,14 @@ type ActiveSession = {
   conversationId: string;
   title: string;
   currentFolderId: string | null;
+  initialX: number;
+  initialY: number;
   x: number;
   y: number;
+  hasMoved: boolean;
   buttonsReliable: boolean;
   showTempUnfiled: boolean;
+  folders: HubConnection["state"]["conversationFolders"];
   target: FolderDropTarget | undefined;
   unsubscribeHost?: () => void;
 };
@@ -257,10 +261,10 @@ export function useConversationFolderDrag({
   const aliveRef = useRef(true);
   const savingRef = useRef(false);
   const [activeDrag, setActiveDrag] = useState<ActiveFolderDrag>();
+  const [syncTick, setSyncTick] = useState(0);
   const [error, setError] = useState("");
   const [announcement, setAnnouncement] = useState("");
-  const syncHighlightsRef = useRef<(() => void) | undefined>(undefined);
-  const positionPreviewRef = useRef<(() => void) | undefined>(undefined);
+  const reconcileLayoutRef = useRef<(() => void) | undefined>(undefined);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -273,13 +277,12 @@ export function useConversationFolderDrag({
 
   const clearError = useCallback(() => setError(""), []);
 
-  // Re-apply DOM drop highlights and preview coordinates after React commits
-  // the temporary Unfiled drop zone and floating preview portal.
+  // Re-apply DOM drop highlights, target reconciliation, and preview coordinates
+  // after React commits layout or remote folder updates.
   useLayoutEffect(() => {
     if (!activeDrag) return;
-    syncHighlightsRef.current?.();
-    positionPreviewRef.current?.();
-  }, [activeDrag, hosts]);
+    reconcileLayoutRef.current?.();
+  }, [activeDrag, hosts, syncTick]);
 
   useEffect(() => {
     const container = root.current;
@@ -313,7 +316,6 @@ export function useConversationFolderDrag({
       const pos = clampDragPreviewPosition(active.x, active.y, node.offsetWidth, node.offsetHeight);
       node.style.transform = `translate3d(${pos.left}px, ${pos.top}px, 0)`;
     };
-    positionPreviewRef.current = positionPreview;
 
     const syncHighlights = () => {
       if (!active) return;
@@ -343,7 +345,6 @@ export function useConversationFolderDrag({
       }
       document.documentElement.dataset.folderDragStatus = target?.status ?? "none";
     };
-    syncHighlightsRef.current = syncHighlights;
 
     const computeClipRect = (session: ActiveSession): DOMRect | null => {
       const scroller = session.scroller && session.scroller.isConnected ? session.scroller : null;
@@ -372,7 +373,7 @@ export function useConversationFolderDrag({
       setActiveDrag(old => old ? { ...old, target: snapshot.target } : old);
     };
 
-    const stopActive = (mode: "commit" | "cancel" | "escape" | "teardown") => {
+    const stopActive = (mode: "commit" | "cancel" | "cancel-held" | "escape" | "teardown") => {
       const previous = active;
       if (!previous) return;
       active = undefined;
@@ -390,17 +391,14 @@ export function useConversationFolderDrag({
           container.releasePointerCapture?.(previous.pointerId);
         }
       } catch { /* Pointer may already be released. */ }
-      if (mode === "commit") {
+      if (mode === "commit" || mode === "cancel") {
         suppressClickPointer = undefined;
         suppressClickUntil = Date.now() + 800;
-      } else if (mode === "escape") {
-        // The pointer button may still be held when Escape cancels the drag;
-        // suppress the click generated when the user eventually lifts it.
+      } else if (mode === "escape" || mode === "cancel-held") {
+        // The pointer button may still be held when the drag is cancelled
+        // mid-hold; suppress the click generated when the user eventually lifts it.
         suppressClickPointer = previous.pointerId;
         suppressClickUntil = Infinity;
-      } else if (mode === "cancel") {
-        suppressClickPointer = undefined;
-        suppressClickUntil = Date.now() + 800;
       } else {
         suppressClickPointer = undefined;
         suppressClickUntil = 0;
@@ -410,28 +408,75 @@ export function useConversationFolderDrag({
 
     const validateActiveHost = (session: ActiveSession): FolderDragHost | undefined => {
       if (!latest.current.enabled || !isDesktopFolderDragViewport() || document.hidden || hasOpenModalDialog()) return undefined;
+      if (!container.isConnected || container.closest("[hidden],[inert]")) return undefined;
+      if (!session.row.isConnected || !container.contains(session.row) || session.row.closest("[hidden],[inert]")) return undefined;
       const host = latest.current.hosts.find(item => item.id === session.hostId);
       if (!host || host.connection.state.status !== "online" || !host.connection.state.foldersAvailable) return undefined;
       const conversation = host.conversations.find(item => item.id === session.conversationId);
       if (!conversation || conversation.parentId || conversation.archived) return undefined;
+      if (conversationFolderLookup(host.connection.state.conversationFolders)(conversation) !== session.currentFolderId) return undefined;
       return host;
     };
+
+    const reconcileLayout = () => {
+      if (!active) return;
+      if (!validateActiveHost(active)) {
+        stopActive("cancel-held");
+        return;
+      }
+      const nextShowTempUnfiled = active.currentFolderId !== null
+        && !hasVisibleUnfiledSection(container, active.hostId, latest.current.hosts);
+      let stateChanged = false;
+      if (nextShowTempUnfiled !== active.showTempUnfiled) {
+        active.showTempUnfiled = nextShowTempUnfiled;
+        stateChanged = true;
+      }
+      if (active.hasMoved) {
+        const nextTarget = resolveFolderDropTarget(
+          container,
+          active.x,
+          active.y,
+          active.hostId,
+          active.currentFolderId,
+          latest.current.hosts,
+          computeClipRect(active),
+        );
+        if (!sameTarget(active.target, nextTarget)) {
+          active.target = nextTarget;
+          stateChanged = true;
+        }
+      }
+      syncHighlights();
+      positionPreview();
+      if (stateChanged && aliveRef.current) {
+        const snapshot = active;
+        setActiveDrag(old => old ? {
+          ...old,
+          showTempUnfiled: snapshot.showTempUnfiled,
+          target: snapshot.target,
+        } : old);
+      }
+    };
+    reconcileLayoutRef.current = reconcileLayout;
 
     const tick = (now: number) => {
       frame = 0;
       if (!active) return;
       if (!validateActiveHost(active)) {
-        stopActive("cancel");
+        stopActive("cancel-held");
         return;
       }
       const elapsed = lastTick ? Math.min(32, Math.max(0, now - lastTick)) : 16;
       lastTick = now;
       const scroller = active.scroller;
-      if (scroller && scroller.isConnected && scroller.scrollHeight > scroller.clientHeight + 1) {
+      if (active.hasMoved && scroller && scroller.isConnected && scroller.scrollHeight > scroller.clientHeight + 1) {
         const box = scroller.getBoundingClientRect();
         if (active.x >= box.left && active.x <= box.right && active.y >= box.top && active.y <= box.bottom) {
           const edge = Math.min(AUTO_SCROLL_EDGE_PX, (box.bottom - box.top) / 4);
-          const direction = active.y < box.top + edge ? -1 : active.y > box.bottom - edge ? 1 : 0;
+          let direction = active.y < box.top + edge ? -1 : active.y > box.bottom - edge ? 1 : 0;
+          if (direction > 0 && active.target?.element.dataset.folderTempUnfiled === "true") {
+            direction = 0;
+          }
           if (direction !== 0) {
             const before = scroller.scrollTop;
             scroller.scrollTop += direction * elapsed * AUTO_SCROLL_SPEED_PX_PER_MS;
@@ -469,10 +514,14 @@ export function useConversationFolderDrag({
         conversationId: conversation.id,
         title: conversation.title,
         currentFolderId,
+        initialX: held.x,
+        initialY: held.y,
         x: held.x,
         y: held.y,
+        hasMoved: false,
         buttonsReliable: held.buttonsReliable,
         showTempUnfiled,
+        folders: host.connection.state.conversationFolders,
         target: undefined,
       };
       session.target = resolveFolderDropTarget(
@@ -486,8 +535,13 @@ export function useConversationFolderDrag({
       );
       session.unsubscribeHost = host.connection.subscribe(() => {
         if (active !== session) return;
-        if (host.connection.state.status !== "online" || !host.connection.state.foldersAvailable) {
-          stopActive("cancel");
+        if (!validateActiveHost(session)) {
+          stopActive("cancel-held");
+          return;
+        }
+        if (host.connection.state.conversationFolders !== session.folders) {
+          session.folders = host.connection.state.conversationFolders;
+          if (aliveRef.current) setSyncTick(n => n + 1);
         }
       });
 
@@ -617,13 +671,16 @@ export function useConversationFolderDrag({
       }
       active.buttonsReliable ||= !!(event.buttons & 1);
       if (!validateActiveHost(active)) {
-        stopActive("cancel");
+        stopActive("cancel-held");
         return;
       }
       active.x = event.clientX;
       active.y = event.clientY;
+      if (!active.hasMoved && Math.hypot(active.x - active.initialX, active.y - active.initialY) > FOLDER_DRAG_MOVE_CANCEL_PX) {
+        active.hasMoved = true;
+      }
       positionPreview();
-      updateTarget();
+      if (active.hasMoved) updateTarget();
     };
 
     const onPointerUp = (event: PointerEvent) => {
@@ -640,7 +697,8 @@ export function useConversationFolderDrag({
       const session = active;
       session.x = event.clientX;
       session.y = event.clientY;
-      const finalTarget = event.type === "pointerup"
+      const shouldCommit = event.type === "pointerup" && session.hasMoved && !!validateActiveHost(session);
+      const finalTarget = shouldCommit
         ? resolveFolderDropTarget(
           container,
           session.x,
@@ -652,7 +710,7 @@ export function useConversationFolderDrag({
         )
         : undefined;
       stopActive(event.type === "pointerup" ? "commit" : "cancel");
-      if (event.type === "pointerup") commitDrop(session, finalTarget);
+      if (shouldCommit) commitDrop(session, finalTarget);
     };
 
     const onScroll = (event: Event) => {
@@ -662,7 +720,7 @@ export function useConversationFolderDrag({
           cancelPending();
         }
       }
-      if (active) updateTarget();
+      if (active && active.hasMoved) updateTarget();
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
@@ -681,7 +739,14 @@ export function useConversationFolderDrag({
 
     const onCancel = () => {
       cancelPending();
-      if (active) stopActive("cancel");
+      if (active) stopActive("cancel-held");
+    };
+
+    const onLostPointerCapture = (event: Event) => {
+      if (!active) return;
+      const pointerId = (event as Partial<PointerEvent>).pointerId;
+      if (typeof pointerId === "number" && pointerId !== active.pointerId) return;
+      stopActive("cancel-held");
     };
 
     const onClick = (event: MouseEvent) => {
@@ -699,7 +764,9 @@ export function useConversationFolderDrag({
       }
     };
 
+    container.addEventListener("lostpointercapture", onLostPointerCapture);
     const cleanups: (() => void)[] = [
+      () => container.removeEventListener("lostpointercapture", onLostPointerCapture),
       addGlobalListener(document, "pointerdown", onPointerDown, { capture: true }),
       addGlobalListener(document, "pointermove", onPointerMove, { capture: true }),
       addGlobalListener(document, "pointerup", onPointerUp, { capture: true }),
@@ -720,8 +787,7 @@ export function useConversationFolderDrag({
     return () => {
       cancelPending();
       stopActive("teardown");
-      syncHighlightsRef.current = undefined;
-      positionPreviewRef.current = undefined;
+      reconcileLayoutRef.current = undefined;
       for (const cleanup of cleanups) cleanup();
     };
   }, [root, enabled, scope]);

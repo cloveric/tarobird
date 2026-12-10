@@ -889,4 +889,373 @@ describe("desktop long-press avatar drag to folders", () => {
       folderId: "life",
     });
   });
+
+  it("does not commit a move on stationary hold-and-release when temporary Unfiled mounts under a bottom-edge row", async () => {
+    const chat = makeConversation("c1", "底部对话");
+    const conn = makeConnection("hub_a", {
+      revision: 1,
+      folders: [{ id: "work", name: "工作" }],
+      assignments: [{ conversationId: "c1", folderId: "work" }],
+    });
+    const onSelect = vi.fn();
+    await renderSidebar({
+      hosts: [{ id: "host_a", name: "主机 A", connection: conn, conversations: [chat], rows: [makeInboxRow("host_a", "主机 A", chat)] }],
+      onSelect,
+    });
+
+    const workSection = container.querySelector<HTMLElement>('.conversation-folder[data-folder-id="work"]')!;
+    const row = container.querySelector<HTMLElement>('[data-conversation-id="c1"]')!;
+    const avatar = row.querySelector<HTMLElement>("[data-folder-drag-avatar]")!;
+    setRect(workSection, 0, 20, 260, 260);
+    setRect(row, 8, 224, 244, 52);
+
+    // Ensure the temporary Unfiled drop zone overlaps the pointer immediately upon mount.
+    const originalGetRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this.dataset?.folderTempUnfiled === "true") return makeRect(0, 236, 260, 44);
+      return originalGetRect.call(this);
+    };
+
+    try {
+      await act(async () => {
+        dispatchPointer(avatar, "pointerdown", { pointerId: 5, clientX: 24, clientY: 248 });
+        vi.advanceTimersByTime(FOLDER_DRAG_HOLD_MS);
+      });
+
+      const tempUnfiled = container.querySelector<HTMLElement>('[data-folder-temp-unfiled="true"]')!;
+      expect(tempUnfiled).toBeTruthy();
+      expect(tempUnfiled.dataset.folderDropEligible).toBe("true");
+      expect(tempUnfiled.dataset.folderDropOver).toBeUndefined();
+      expect(document.querySelector(".folder-drag-preview")?.textContent).toContain("当前分组");
+
+      // Minor hand jitter within the movement threshold must not promote to a move.
+      await act(async () => {
+        dispatchPointer(document, "pointermove", { pointerId: 5, clientX: 26, clientY: 250 });
+      });
+      expect(tempUnfiled.dataset.folderDropOver).toBeUndefined();
+      expect(document.querySelector(".folder-drag-preview")?.textContent).toContain("当前分组");
+
+      // Releasing without moving must not commit a move or click-select the row.
+      await act(async () => {
+        dispatchPointer(document, "pointerup", { pointerId: 5, clientX: 26, clientY: 250 });
+        dispatchClick(row, 1);
+        await Promise.resolve();
+      });
+      expect(conn.changeMock).not.toHaveBeenCalled();
+      expect(onSelect).not.toHaveBeenCalled();
+
+      // Deliberately moving past the threshold over the Unfiled drop zone highlights and commits.
+      await act(async () => {
+        dispatchPointer(avatar, "pointerdown", { pointerId: 6, clientX: 24, clientY: 248 });
+        vi.advanceTimersByTime(FOLDER_DRAG_HOLD_MS);
+        dispatchPointer(document, "pointermove", { pointerId: 6, clientX: 40, clientY: 252 });
+      });
+      const activeTempUnfiled = container.querySelector<HTMLElement>('[data-folder-temp-unfiled="true"]')!;
+      expect(activeTempUnfiled.dataset.folderDropOver).toBe("true");
+      expect(document.querySelector(".folder-drag-preview")?.textContent).toContain("移至「未分组」");
+
+      await act(async () => {
+        dispatchPointer(document, "pointerup", { pointerId: 6, clientX: 40, clientY: 252 });
+        await Promise.resolve();
+      });
+      expect(conn.changeMock).toHaveBeenCalledExactlyOnceWith({
+        type: "move",
+        conversationId: "c1",
+        folderId: null,
+      });
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalGetRect;
+    }
+  });
+
+  it("gates edge auto-scroll until pointer moves and suppresses downward auto-scroll over temporary Unfiled", async () => {
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      const id = ++rafId;
+      rafCallbacks.set(id, cb);
+      return id;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => {
+      rafCallbacks.delete(id);
+    });
+    const flushRaf = (now: number) => {
+      const pending = [...rafCallbacks.entries()];
+      rafCallbacks.clear();
+      for (const [, cb] of pending) cb(now);
+    };
+
+    const chat = makeConversation("c1", "边缘对话");
+    const conn = makeConnection("hub_a", {
+      revision: 1,
+      folders: [{ id: "work", name: "工作" }, { id: "life", name: "生活" }],
+      assignments: [{ conversationId: "c1", folderId: "work" }],
+    });
+    await renderSidebar({
+      hosts: [{ id: "host_a", name: "主机 A", connection: conn, conversations: [chat], rows: [makeInboxRow("host_a", "主机 A", chat)] }],
+    });
+
+    const scroller = container.querySelector<HTMLElement>(".sidebar-list-context")!;
+    vi.stubGlobal("getComputedStyle", (el: Element) => ({ overflowY: el === scroller ? "auto" : "visible" }));
+    setRect(scroller, 0, 0, 260, 200);
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 800 });
+    scroller.scrollTop = 100;
+
+    const workSection = container.querySelector<HTMLElement>('.conversation-folder[data-folder-id="work"]')!;
+    const lifeSection = container.querySelector<HTMLElement>('.conversation-folder[data-folder-id="life"]')!;
+    const row = container.querySelector<HTMLElement>('[data-conversation-id="c1"]')!;
+    const avatar = row.querySelector<HTMLElement>("[data-folder-drag-avatar]")!;
+    setRect(workSection, 0, 0, 260, 120);
+    setRect(lifeSection, 0, 120, 260, 80);
+    setRect(row, 8, 152, 244, 44);
+
+    // Long-press right inside the bottom 36px auto-scroll zone without moving.
+    await act(async () => {
+      dispatchPointer(avatar, "pointerdown", { pointerId: 10, clientX: 24, clientY: 186 });
+      vi.advanceTimersByTime(FOLDER_DRAG_HOLD_MS);
+    });
+    const tempUnfiled = container.querySelector<HTMLElement>('[data-folder-temp-unfiled="true"]')!;
+    setRect(tempUnfiled, 0, 160, 260, 40);
+
+    await act(async () => {
+      flushRaf(performance.now() + 16);
+      flushRaf(performance.now() + 32);
+    });
+    expect(scroller.scrollTop).toBe(100);
+
+    // Moving > 6px inside the sticky temporary Unfiled drop zone highlights it without scrolling down.
+    await act(async () => {
+      dispatchPointer(document, "pointermove", { pointerId: 10, clientX: 48, clientY: 186 });
+      flushRaf(performance.now() + 48);
+      flushRaf(performance.now() + 64);
+    });
+    expect(tempUnfiled.dataset.folderDropOver).toBe("true");
+    expect(scroller.scrollTop).toBe(100);
+
+    // Moving into the top edge auto-scroll zone scrolls upward once hasMoved is true.
+    await act(async () => {
+      dispatchPointer(document, "pointermove", { pointerId: 10, clientX: 48, clientY: 12 });
+      flushRaf(performance.now() + 80);
+    });
+    expect(scroller.scrollTop).toBeLessThan(100);
+
+    // Moving into the bottom edge over a regular folder (outside temporary Unfiled) scrolls downward.
+    const afterUp = scroller.scrollTop;
+    setRect(tempUnfiled, 0, 0, 0, 0);
+    await act(async () => {
+      dispatchPointer(document, "pointermove", { pointerId: 10, clientX: 48, clientY: 188 });
+      flushRaf(performance.now() + 96);
+    });
+    expect(scroller.scrollTop).toBeGreaterThan(afterUp);
+
+    await act(async () => {
+      dispatchKey(document, "Escape");
+      dispatchPointer(document, "pointerup", { pointerId: 10, clientX: 48, clientY: 188 });
+    });
+  });
+
+  it("reconciles mid-drag remote folder additions, renames, and Unfiled appearance, and cancels when dragged chat moves remotely", async () => {
+    const chat1 = makeConversation("c1", "主对话");
+    const chat2 = makeConversation("c2", "其他对话");
+    const conn = makeConnection("hub_a", {
+      revision: 1,
+      folders: [{ id: "work", name: "工作" }, { id: "life", name: "生活" }],
+      assignments: [
+        { conversationId: "c1", folderId: "work" },
+        { conversationId: "c2", folderId: "work" },
+      ],
+    });
+    const onSelect = vi.fn();
+    await renderSidebar({
+      hosts: [{
+        id: "host_a",
+        name: "主机 A",
+        connection: conn,
+        conversations: [chat1, chat2],
+        rows: [makeInboxRow("host_a", "主机 A", chat1), makeInboxRow("host_a", "主机 A", chat2)],
+      }],
+      onSelect,
+    });
+
+    const workSection = container.querySelector<HTMLElement>('.conversation-folder[data-folder-id="work"]')!;
+    const lifeSection = container.querySelector<HTMLElement>('.conversation-folder[data-folder-id="life"]')!;
+    const row1 = container.querySelector<HTMLElement>('[data-conversation-id="c1"]')!;
+    const avatar1 = row1.querySelector<HTMLElement>("[data-folder-drag-avatar]")!;
+    setRect(workSection, 0, 20, 260, 120);
+    setRect(row1, 8, 56, 244, 52);
+    setRect(lifeSection, 0, 150, 260, 80);
+
+    await act(async () => {
+      dispatchPointer(avatar1, "pointerdown", { pointerId: 12, clientX: 24, clientY: 76 });
+      vi.advanceTimersByTime(FOLDER_DRAG_HOLD_MS);
+      dispatchPointer(document, "pointermove", { pointerId: 12, clientX: 60, clientY: 180 });
+    });
+    expect(container.querySelector('[data-folder-temp-unfiled="true"]')).toBeTruthy();
+    expect(document.querySelector(".folder-drag-preview")?.textContent).toContain("移至「生活」");
+
+    // Remote device renames hovered folder, adds a new folder, and moves chat2 into Unfiled.
+    await act(async () => {
+      (conn as { state: unknown }).state = {
+        ...conn.state,
+        conversationFolders: {
+          revision: 2,
+          folders: [
+            { id: "work", name: "工作" },
+            { id: "life", name: "个人生活" },
+            { id: "urgent", name: "紧急" },
+          ],
+          assignments: [{ conversationId: "c1", folderId: "work" }],
+        },
+      };
+      conn.emit();
+    });
+
+    // Real Unfiled appeared, so temporary Unfiled drop zone is removed (no duplicate).
+    const realUnfiled = container.querySelector<HTMLElement>('.conversation-folder[data-folder-id=""]')!;
+    const urgentSection = container.querySelector<HTMLElement>('.conversation-folder[data-folder-id="urgent"]')!;
+    expect(realUnfiled).toBeTruthy();
+    expect(container.querySelector('[data-folder-temp-unfiled="true"]')).toBeNull();
+    expect(realUnfiled.dataset.folderDropEligible).toBe("true");
+    expect(urgentSection.dataset.folderDropEligible).toBe("true");
+    // Preview label reconciled with the renamed hovered folder without needing another pointermove.
+    expect(document.querySelector(".folder-drag-preview")?.textContent).toContain("移至「个人生活」");
+
+    // Remote device moves the dragged conversation itself to another folder -> drag cancels cleanly.
+    await act(async () => {
+      (conn as { state: unknown }).state = {
+        ...conn.state,
+        conversationFolders: {
+          revision: 3,
+          folders: [
+            { id: "work", name: "工作" },
+            { id: "life", name: "个人生活" },
+            { id: "urgent", name: "紧急" },
+          ],
+          assignments: [{ conversationId: "c1", folderId: "urgent" }],
+        },
+      };
+      conn.emit();
+    });
+
+    expect(document.querySelector(".folder-drag-preview")).toBeNull();
+    expect(document.documentElement.dataset.dragLockFolder).toBeUndefined();
+    expect(container.querySelector("[data-folder-drop-eligible]")).toBeNull();
+
+    // Holding for >800ms after mid-hold cancel and then releasing still suppresses the trailing click.
+    await act(async () => {
+      vi.advanceTimersByTime(1500);
+      dispatchPointer(document, "pointerup", { pointerId: 12, clientX: 60, clientY: 180 });
+      dispatchClick(row1, 1);
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(conn.changeMock).not.toHaveBeenCalled();
+  });
+
+  it("suppresses late-release clicks (>800ms) after mid-hold cancels and aborts on lostpointercapture", async () => {
+    const chat = makeConversation("c1", "周报整理");
+    const conn = makeConnection("hub_a", {
+      revision: 1,
+      folders: [{ id: "work", name: "工作" }, { id: "life", name: "生活" }],
+      assignments: [{ conversationId: "c1", folderId: "work" }],
+    });
+    const onSelect = vi.fn();
+    await renderSidebar({
+      hosts: [{ id: "host_a", name: "主机 A", connection: conn, conversations: [chat], rows: [makeInboxRow("host_a", "主机 A", chat)] }],
+      onSelect,
+    });
+
+    const listContext = container.querySelector<HTMLElement>(".sidebar-list-context")!;
+    const workSection = container.querySelector<HTMLElement>('.conversation-folder[data-folder-id="work"]')!;
+    const lifeSection = container.querySelector<HTMLElement>('.conversation-folder[data-folder-id="life"]')!;
+    const row = container.querySelector<HTMLElement>('[data-conversation-id="c1"]')!;
+    const avatar = row.querySelector<HTMLElement>("[data-folder-drag-avatar]")!;
+    setRect(workSection, 0, 20, 260, 100);
+    setRect(row, 8, 56, 244, 56);
+    setRect(lifeSection, 0, 140, 260, 100);
+
+    // 1. Mid-hold resize cancels and suppresses a click released >800ms later.
+    await act(async () => {
+      dispatchPointer(avatar, "pointerdown", { pointerId: 21, clientX: 24, clientY: 76 });
+      vi.advanceTimersByTime(FOLDER_DRAG_HOLD_MS);
+      dispatchPointer(document, "pointermove", { pointerId: 21, clientX: 50, clientY: 160 });
+    });
+    expect(document.querySelector(".folder-drag-preview")).toBeTruthy();
+
+    await act(async () => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(document.querySelector(".folder-drag-preview")).toBeNull();
+
+    await act(async () => {
+      vi.advanceTimersByTime(1500);
+      dispatchPointer(document, "pointerup", { pointerId: 21, clientX: 50, clientY: 160 });
+      dispatchClick(row, 1);
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+
+    // 2. lostpointercapture for a different pointerId is ignored; matching pointerId cancels cleanly.
+    await act(async () => {
+      dispatchPointer(avatar, "pointerdown", { pointerId: 22, clientX: 24, clientY: 76 });
+      vi.advanceTimersByTime(FOLDER_DRAG_HOLD_MS);
+      dispatchPointer(document, "pointermove", { pointerId: 22, clientX: 50, clientY: 160 });
+    });
+    expect(lifeSection.dataset.folderDropOver).toBe("true");
+
+    const unrelatedCaptureLoss = new Event("lostpointercapture", { bubbles: true });
+    Object.defineProperty(unrelatedCaptureLoss, "pointerId", { value: 99 });
+    await act(async () => {
+      listContext.dispatchEvent(unrelatedCaptureLoss);
+    });
+    expect(document.querySelector(".folder-drag-preview")).toBeTruthy();
+
+    const matchingCaptureLoss = new Event("lostpointercapture", { bubbles: true });
+    Object.defineProperty(matchingCaptureLoss, "pointerId", { value: 22 });
+    await act(async () => {
+      listContext.dispatchEvent(matchingCaptureLoss);
+    });
+    expect(document.querySelector(".folder-drag-preview")).toBeNull();
+    expect(lifeSection.dataset.folderDropOver).toBeUndefined();
+    expect(document.documentElement.dataset.dragLockFolder).toBeUndefined();
+
+    // Late release after lostpointercapture still suppresses trailing click.
+    await act(async () => {
+      vi.advanceTimersByTime(1500);
+      dispatchPointer(document, "pointerup", { pointerId: 22, clientX: 50, clientY: 160 });
+      dispatchClick(row, 1);
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+
+    // 3. Container becoming inert/hidden mid-drag cancels cleanly and suppresses late-release click.
+    await act(async () => {
+      dispatchPointer(avatar, "pointerdown", { pointerId: 23, clientX: 24, clientY: 76 });
+      vi.advanceTimersByTime(FOLDER_DRAG_HOLD_MS);
+      dispatchPointer(document, "pointermove", { pointerId: 23, clientX: 50, clientY: 160 });
+    });
+    expect(document.querySelector(".folder-drag-preview")).toBeTruthy();
+
+    listContext.setAttribute("inert", "");
+    await act(async () => {
+      dispatchPointer(document, "pointermove", { pointerId: 23, clientX: 52, clientY: 162 });
+    });
+    expect(document.querySelector(".folder-drag-preview")).toBeNull();
+    expect(document.documentElement.dataset.dragLockFolder).toBeUndefined();
+    listContext.removeAttribute("inert");
+
+    await act(async () => {
+      vi.advanceTimersByTime(1500);
+      dispatchPointer(document, "pointerup", { pointerId: 23, clientX: 52, clientY: 162 });
+      dispatchClick(row, 1);
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+
+    // Subsequent fresh click selects normally.
+    await act(async () => {
+      dispatchPointer(avatar, "pointerdown", { pointerId: 24, clientX: 24, clientY: 76 });
+      vi.advanceTimersByTime(40);
+      dispatchPointer(document, "pointerup", { pointerId: 24, clientX: 24, clientY: 76 });
+      dispatchClick(avatar, 1);
+    });
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("c1");
+    expect(conn.changeMock).not.toHaveBeenCalled();
+  });
 });

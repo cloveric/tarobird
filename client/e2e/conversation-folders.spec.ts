@@ -1193,3 +1193,114 @@ test('desktop avatar drag enforces host boundaries in combined and host-grouped 
     expect((await foldersB.read('owner')).assignments).toEqual([{ conversationId: 'same', folderId: 'work' }]);
   } finally { await page.close(); await a.close(); await b.close(); await rm(root, { recursive: true, force: true }); }
 });
+
+test('scrollable desktop sidebar keeps move-failure alert visible in viewport and ignores stationary bottom-edge hold', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1360, height: 720 });
+  const root = await mkdtemp(path.join(os.tmpdir(), 'folder-avatar-drag-scroll-error-'));
+  const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve('dist') });
+  const folders = new ConversationFolders(hub.store.db);
+  try {
+    await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('bot','助手','fixture')");
+    const chats: { id: string; title: string }[] = [];
+    for (let i = 0; i < 16; i++) {
+      const created = await hub.store.createConversation('owner', ['bot'], `项目对话 ${i + 1}`, `chat_${i}`);
+      chats.push({ id: created.id, title: created.title });
+    }
+    await folders.change('owner', { type: 'create', id: 'work', name: '工作', conversationId: chats[0]!.id, revision: 0 });
+    let revision = 1;
+    for (let i = 1; i < chats.length; i++) {
+      await folders.change('owner', { type: 'move', conversationId: chats[i]!.id, folderId: 'work', revision: revision++ });
+    }
+    await folders.change('owner', { type: 'create', id: 'life', name: '生活', revision: revision++ });
+    await folders.change('owner', { type: 'pin', id: 'life', pinned: true, revision: revision++ });
+
+    await pair(page, hub);
+    await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
+
+    const directory = sidebar(page).locator('.host-directory');
+    await expect(directory).toBeVisible();
+    const scrollMetrics = await directory.evaluate(el => ({
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    }));
+    expect(scrollMetrics.scrollHeight).toBeGreaterThan(scrollMetrics.clientHeight + 120);
+
+    // 1. Find a conversation row whose avatar sits inside the bottom 44px of .host-directory
+    // where the sticky .folder-unfiled-dropzone mounts on activation.
+    const dirBox = (await directory.boundingBox())!;
+    let bottomEdgeId = '';
+    for (const chat of chats) {
+      const box = await sidebar(page).locator(`[data-conversation-id="${chat.id}"] [data-folder-drag-avatar]`).boundingBox();
+      if (!box) continue;
+      const centerY = box.y + box.height / 2;
+      if (centerY >= dirBox.y + dirBox.height - 44 && centerY <= dirBox.y + dirBox.height - 4) {
+        bottomEdgeId = chat.id;
+        break;
+      }
+    }
+    if (!bottomEdgeId) {
+      const lastVisible = sidebar(page).locator(`[data-conversation-id="${chats[5]!.id}"]`);
+      await lastVisible.evaluate(el => el.scrollIntoView({ block: 'end' }));
+      bottomEdgeId = chats[5]!.id;
+    }
+
+    const scrollBeforeHold = await directory.evaluate(el => el.scrollTop);
+    const edgeAvatar = sidebar(page).locator(`[data-conversation-id="${bottomEdgeId}"] [data-folder-drag-avatar]`);
+    const edgePoint = await startAvatarFolderDrag(page, edgeAvatar);
+    const tempUnfiled = sidebar(page).locator('[data-folder-temp-unfiled="true"]');
+    await expect(tempUnfiled).toBeVisible();
+    const tempUnfiledBox = (await tempUnfiled.boundingBox())!;
+    expect(edgePoint.y).toBeGreaterThanOrEqual(tempUnfiledBox.y);
+    expect(edgePoint.y).toBeLessThanOrEqual(tempUnfiledBox.y + tempUnfiledBox.height);
+    await expect(page.locator('.folder-drag-preview')).toContainText('当前分组');
+    await expect(tempUnfiled).not.toHaveAttribute('data-folder-drop-over', 'true');
+    // Hold briefly to verify no edge auto-scroll fires before pointer movement.
+    await page.waitForTimeout(160);
+    expect(await directory.evaluate(el => el.scrollTop)).toBe(scrollBeforeHold);
+    await page.mouse.up();
+    await expect(page.locator('.folder-drag-preview')).toHaveCount(0);
+    expect((await folders.read('owner')).assignments.find(a => a.conversationId === bottomEdgeId)?.folderId).toBe('work');
+
+    // 2. Scroll back to the top and fail the folder move PATCH request; the sticky error alert
+    // must remain inside the visible .host-directory viewport without scrolling to the bottom.
+    await directory.evaluate(el => { el.scrollTop = 0; });
+    await page.route('**/api/conversation-folders', async route => {
+      if (route.request().method() === 'PATCH') {
+        await route.fulfill({
+          status: 409,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'folders_changed' }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    const lifeSection = sidebar(page).locator('.conversation-folder[data-folder-id="life"]');
+    await expect(lifeSection).toBeVisible();
+
+    const topRowAvatar = sidebar(page).locator('.conversation-folder[data-folder-id="work"] .conversation-row').first().locator('[data-folder-drag-avatar]');
+    await startAvatarFolderDrag(page, topRowAvatar);
+    const lifeBox = (await lifeSection.locator('.folder-heading').boundingBox())!;
+    await page.mouse.move(lifeBox.x + lifeBox.width / 2, lifeBox.y + lifeBox.height / 2, { steps: 6 });
+    await expect(lifeSection).toHaveAttribute('data-folder-drop-over', 'true');
+    await page.mouse.up();
+
+    const alert = sidebar(page).locator('.folder-drag-error[role="alert"]');
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText('分组已在其他设备更新，请重试');
+    expect(await directory.evaluate(el => el.scrollTop)).toBe(0);
+
+    const alertBox = (await alert.boundingBox())!;
+    const currentDirBox = (await directory.boundingBox())!;
+    expect(alertBox.height).toBeGreaterThan(0);
+    expect(alertBox.y).toBeGreaterThanOrEqual(currentDirBox.y - 1);
+    expect(alertBox.y + alertBox.height).toBeLessThanOrEqual(currentDirBox.y + currentDirBox.height + 1);
+    expect(alertBox.y + alertBox.height).toBeLessThanOrEqual(720);
+
+    await page.screenshot({ path: info.outputPath('desktop-avatar-drag-error-sticky.png'), animations: 'disabled' });
+
+    await alert.getByRole('button', { name: '关闭提示', exact: true }).click();
+    await expect(alert).toHaveCount(0);
+  } finally { await page.close(); await hub.close(); await rm(root, { recursive: true, force: true }); }
+});
