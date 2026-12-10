@@ -396,12 +396,23 @@ export async function readSubagentMetaFiles(sessionDir: string): Promise<Subagen
   } catch {
     return [];
   }
-  const files = entries.filter((name) => name.endsWith(".json") && isSafeSegment(name));
-  const metas: SubagentMeta[] = [];
-  for (const name of files.slice(0, MAX_SUBAGENT_FILES)) {
+  const candidates = entries.filter((name) => name.endsWith(".json") && isSafeSegment(name));
+  const withStats: Array<{ name: string; fullPath: string; mtimeMs: number }> = [];
+  for (const name of candidates) {
     const fullPath = resolveWithin(subagentsDir, name);
     if (!fullPath) continue;
-    const read = await readBoundedText(fullPath, MAX_SUBAGENT_FILE_BYTES, false);
+    try {
+      const info = await stat(fullPath);
+      if (info.isFile()) withStats.push({ name, fullPath, mtimeMs: info.mtimeMs });
+    } catch {
+      continue;
+    }
+  }
+  withStats.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const selected = withStats.slice(0, MAX_SUBAGENT_FILES);
+  const metas: SubagentMeta[] = [];
+  for (const item of selected) {
+    const read = await readBoundedText(item.fullPath, MAX_SUBAGENT_FILE_BYTES, false);
     if (!read) continue;
     let parsed: unknown;
     try {
@@ -572,7 +583,9 @@ export function resolveSubagentStatus(
 
   const last = summary.lastStep;
   if (last) {
-    if (last.status === "ERROR" || last.status === "FAILED") return "error";
+    if ((last.status === "ERROR" || last.status === "FAILED") && (last.type === "PLANNER_RESPONSE" || !workerLive)) {
+      return "error";
+    }
     if (last.type === "PLANNER_RESPONSE" && last.status === "DONE" && last.toolCalls.length === 0) {
       return "done";
     }
@@ -581,11 +594,18 @@ export function resolveSubagentStatus(
       const cleaned = stripStepTimestamps(last.content ?? "");
       if (/^Task is complete\./i.test(cleaned)) return "done";
     }
+    const hasPendingToolCalls = last.type === "PLANNER_RESPONSE" && last.toolCalls.length > 0;
+    const noNewerTranscriptSteps = latestParentMessageAt !== undefined
+      && (summary.updatedAt === undefined || latestParentMessageAt >= summary.updatedAt - 1000);
     if (
       latestParentMessageAt !== undefined
       && (summary.latestInputAt === undefined || latestParentMessageAt >= summary.latestInputAt)
+      && !hasPendingToolCalls
+      && noNewerTranscriptSteps
       && last.status !== "RUNNING"
       && last.status !== "PENDING"
+      && last.status !== "ERROR"
+      && last.status !== "FAILED"
     ) {
       return "done";
     }
@@ -656,7 +676,7 @@ function buildTranscriptEntries(steps: TranscriptStep[]): EngineTaskDetailEntry[
         if (pairedIsGeneric) consumedGeneric.add(paired.stepIndex);
         let output: string | undefined;
         if (pairedIsGeneric && paired.content) {
-          const stripped = stripStepTimestamps(paired.content);
+          const stripped = stripInternalLogUriLines(stripStepTimestamps(paired.content));
           const cleaned = cleanMultiline(stripped, MAX_DETAIL_ENTRY_OUTPUT_CHARS);
           if (cleaned) output = cleaned;
         }
@@ -697,7 +717,7 @@ function buildTranscriptEntries(steps: TranscriptStep[]): EngineTaskDetailEntry[
     }
 
     if (step.type === "GENERIC" && !consumedGeneric.has(step.stepIndex)) {
-      const stripped = stripStepTimestamps(step.content ?? "");
+      const stripped = stripInternalLogUriLines(stripStepTimestamps(step.content ?? ""));
       const text = cleanMultiline(stripped, MAX_DETAIL_ENTRY_TEXT_CHARS);
       if (text) {
         const isErr = step.status === "ERROR" || step.status === "FAILED";
@@ -760,7 +780,15 @@ export function parseWorkflowLog(raw: string, truncated: boolean, mtimeMs: numbe
   //   - [agent:self] Lane A: running (77337552-cc76-4620-a7ed-e2714359d1b0)
   //   - [agent:self] Lane A: done (77337552-cc76-4620-a7ed-e2714359d1b0): "A"
   const phaseRe = /^-\s*\[phase\]\s+(.+)$/i;
-  const agentRe = /^-\s*\[agent(?::([^\]]+))?\]\s+(.+?):\s*([A-Za-z_]+)(?:\s*\(([^)]+)\))?(?::\s*(.*))?$/i;
+  const workflowAgentStatusPattern = "running|in_progress|pending|active|working|started|done|completed|finished|complete|succeeded|success|error|failed|exception|timeout|timed_out|stopped|killed|cancelled|canceled|aborted";
+  const agentWithIdRe = new RegExp(
+    `^-\\s*\\[agent(?::([^\\]]+))?\\]\\s+(.+?):\\s*(${workflowAgentStatusPattern})\\s*\\(([^)]+)\\)(?::\\s*(.*))?$`,
+    "i",
+  );
+  const agentNoIdRe = new RegExp(
+    `^-\\s*\\[agent(?::([^\\]]+))?\\]\\s+(.+?):\\s*(${workflowAgentStatusPattern})(?::\\s*(.*))?$`,
+    "i",
+  );
 
   for (const rawLine of logLines) {
     const line = rawLine.trim();
@@ -771,14 +799,16 @@ export function parseWorkflowLog(raw: string, truncated: boolean, mtimeMs: numbe
       if (currentPhaseName) ensurePhase(currentPhaseName);
       continue;
     }
-    const agentMatch = line.match(agentRe);
-    if (agentMatch) {
-      const typeName = nonEmptyLine(agentMatch[1], 128);
-      const role = cleanSingleLine(agentMatch[2] ?? "Agent", 64) || "Agent";
-      const status = normalizeWorkflowAgentStatus(agentMatch[3] ?? "");
-      const rawChildId = agentMatch[4]?.trim();
+    const idMatch = line.match(agentWithIdRe);
+    const noIdMatch = idMatch ? null : line.match(agentNoIdRe);
+    if (idMatch || noIdMatch) {
+      const typeName = nonEmptyLine((idMatch ?? noIdMatch)![1], 128);
+      const role = cleanSingleLine((idMatch ?? noIdMatch)![2] ?? "Agent", 64) || "Agent";
+      const status = normalizeWorkflowAgentStatus((idMatch ?? noIdMatch)![3] ?? "");
+      const rawChildId = idMatch?.[4]?.trim();
       const conversationId = rawChildId && isSafeSegment(rawChildId) ? rawChildId : undefined;
-      const resultPreview = agentMatch[5]?.trim() ? cleanSingleLine(agentMatch[5], 2000) : undefined;
+      const rawPreview = idMatch ? idMatch[5] : noIdMatch?.[4];
+      const resultPreview = rawPreview?.trim() ? cleanSingleLine(rawPreview, 2000) : undefined;
       const phaseObj = ensurePhase(currentPhaseName || "Workflow");
       const key = conversationId ?? `${phaseObj.name}::${typeName ?? ""}::${role}`;
       const existing = agentByKey.get(key);
@@ -814,13 +844,21 @@ export function parseWorkflowLog(raw: string, truncated: boolean, mtimeMs: numbe
   };
 }
 
-function stripInternalLogUriLines(text: string): string {
+export function stripInternalLogUriLines(text: string): string {
   return text
     .replace(/\r\n?/g, "\n")
     .split("\n")
-    .filter((line) => !/^(?:Log|Task logs are available at):\s*file:\/\/.*\/\.system_generated\//i.test(line.trim()))
+    .filter((line) => !/^(?:Log|Task logs are available at):\s*file:\/\/.*[\\/]\.system_generated[\\/]/i.test(line.trim()))
     .join("\n")
     .trim();
+}
+
+export function isBackgroundTaskStartNotice(text: string): boolean {
+  const head = text.slice(0, 500);
+  if (!/running as a background task/i.test(head)) return false;
+  if (/Command exited with code\s+-?\d+/i.test(head)) return false;
+  if (/Workflow\s+"[^"]*"\s+(?:completed|failed|cancelled|canceled|stopped|killed)\b/i.test(head)) return false;
+  return true;
 }
 
 function extractEmbeddedWorkflowLogs(text: string): string | undefined {
@@ -1068,13 +1106,13 @@ function resolveBackgroundStepStatus(
   if (rec.completionMessage) {
     return inferCompletionStatus(rec.kind, rec.completionMessage.content);
   }
-  if (stepOutput && stepOutput.text.trim()) {
+  if (stepOutput && stepOutput.text.trim() && !isBackgroundTaskStartNotice(stepOutput.text)) {
     return inferCompletionStatus(rec.kind, stepOutput.text);
   }
   if (rec.transcriptStatus === "ERROR" || rec.transcriptStatus === "FAILED") {
     return "error";
   }
-  if (rec.transcriptStatus === "DONE" && !/running as a background task/i.test(rec.transcriptContent ?? "")) {
+  if (rec.transcriptStatus === "DONE" && !isBackgroundTaskStartNotice(rec.transcriptContent ?? "")) {
     return rec.transcriptContent ? inferCompletionStatus(rec.kind, rec.transcriptContent) : "done";
   }
   if (parsedWorkflow?.output) {
@@ -1189,8 +1227,9 @@ export async function readAntigravityTasks(
 
       const wfSummary = summarizeWorkflowProgress(parsedLog, wfStatus);
       // Adjust progress if live child status was updated when parent workflow stopped.
+      const fallbackOutput = outputRead?.text ? stripInternalLogUriLines(outputRead.text) : "";
       const progress = wfSummary.progress
-        ?? (outputRead?.text ? cleanSingleLine(outputRead.text, 2000) : undefined);
+        ?? (fallbackOutput ? nonEmptyLine(fallbackOutput, 2000) : undefined);
 
       tasks.push({
         id: wfTaskId,
@@ -1217,7 +1256,9 @@ export async function readAntigravityTasks(
     const updatedAt = Math.max(rec.updatedAt, logRead?.mtimeMs ?? 0, outputRead?.mtimeMs ?? 0);
     if (rec.commandLine) shellCommands.add(rec.commandLine.toLowerCase());
     shellCommands.add(rec.label.toLowerCase());
-    const lastLine = (logRead?.text || outputRead?.text || "")
+    const sanitizedProgressText = stripInternalLogUriLines(logRead?.text || "")
+      || stripInternalLogUriLines(outputRead?.text || "");
+    const lastLine = sanitizedProgressText
       .replace(/\r\n?/g, "\n")
       .split("\n")
       .map((line) => line.trim())
@@ -1277,6 +1318,91 @@ export async function readAntigravityTasks(
   }
 
   return { tasks, subagentRoles, workflowLabels, shellCommands };
+}
+
+/**
+ * Bound combined Antigravity tasks to `limit` (128) while prioritizing active
+ * Swarm members, live in-flight tools, running tasks, and keeping workflow
+ * parents together with their child agents instead of slicing off the front.
+ */
+export function boundAntigravityTasks(
+  swarmTasks: readonly EngineTask[],
+  discoveredTasks: readonly EngineTask[],
+  liveToolTasks: readonly EngineTask[],
+  limit = 128,
+): EngineTask[] {
+  const total = swarmTasks.length + discoveredTasks.length + liveToolTasks.length;
+  if (total <= limit) return [...swarmTasks, ...discoveredTasks, ...liveToolTasks];
+
+  const keptFront = [...swarmTasks, ...liveToolTasks].slice(0, limit);
+  const remaining = Math.max(0, limit - keptFront.length);
+  if (remaining === 0 || discoveredTasks.length === 0) return keptFront;
+
+  const workflowIds = new Set(
+    discoveredTasks.filter((task) => task.taskKind === "workflow").map((task) => task.id),
+  );
+  const childrenByWorkflow = new Map<string, Array<{ idx: number; task: EngineTask }>>();
+  for (let i = 0; i < discoveredTasks.length; i++) {
+    const task = discoveredTasks[i]!;
+    if (task.parentId && workflowIds.has(task.parentId)) {
+      let list = childrenByWorkflow.get(task.parentId);
+      if (!list) {
+        list = [];
+        childrenByWorkflow.set(task.parentId, list);
+      }
+      list.push({ idx: i, task });
+    }
+  }
+
+  type Unit = {
+    parentIdx: number;
+    parent: EngineTask;
+    children: Array<{ idx: number; task: EngineTask }>;
+    running: boolean;
+    sortTs: number;
+  };
+  const units: Unit[] = [];
+  for (let i = 0; i < discoveredTasks.length; i++) {
+    const task = discoveredTasks[i]!;
+    if (task.parentId && workflowIds.has(task.parentId)) continue;
+    const children = task.taskKind === "workflow" ? (childrenByWorkflow.get(task.id) ?? []) : [];
+    const running = task.status === "running" || children.some((c) => c.task.status === "running");
+    let sortTs = task.updatedAt;
+    for (const c of children) if (c.task.updatedAt > sortTs) sortTs = c.task.updatedAt;
+    units.push({ parentIdx: i, parent: task, children, running, sortTs });
+  }
+
+  // Running units first (most recently updated first), then historical units by recency.
+  units.sort((a, b) => Number(b.running) - Number(a.running) || b.sortTs - a.sortTs || b.parentIdx - a.parentIdx);
+
+  const selectedIndices = new Set<number>();
+  let budget = remaining;
+  for (const unit of units) {
+    if (budget <= 0) break;
+    const unitSize = 1 + unit.children.length;
+    if (unitSize <= budget) {
+      selectedIndices.add(unit.parentIdx);
+      for (const c of unit.children) selectedIndices.add(c.idx);
+      budget -= unitSize;
+    } else if (unit.children.length > 0 && budget >= 1) {
+      // Keep the workflow parent and prioritize its running / most recent children.
+      selectedIndices.add(unit.parentIdx);
+      budget -= 1;
+      const prioritizedChildren = [...unit.children].sort(
+        (a, b) => Number(b.task.status === "running") - Number(a.task.status === "running")
+          || b.task.updatedAt - a.task.updatedAt
+          || b.idx - a.idx,
+      );
+      for (const c of prioritizedChildren) {
+        if (budget <= 0) break;
+        selectedIndices.add(c.idx);
+        budget -= 1;
+      }
+    }
+  }
+
+  const selectedDiscovered = discoveredTasks.filter((_, idx) => selectedIndices.has(idx));
+  return [...swarmTasks.slice(0, limit), ...selectedDiscovered, ...liveToolTasks].slice(0, limit);
 }
 
 export async function readAntigravityTaskDetail(
@@ -1486,7 +1612,10 @@ export async function readAntigravityTaskDetail(
     rec.logPath ? readBoundedText(rec.logPath, MAX_SHELL_LOG_BYTES, true) : Promise.resolve(null),
     rec.outputPath ? readBoundedText(rec.outputPath, MAX_STEP_OUTPUT_BYTES, true) : Promise.resolve(null),
   ]);
-  const shellStatus = resolveBackgroundStepStatus(rec, outputRead, undefined, options.workerLive);
+  const outputHeadRead = outputRead?.truncated && rec.outputPath
+    ? await readBoundedText(rec.outputPath, 4096, false)
+    : null;
+  const shellStatus = resolveBackgroundStepStatus(rec, outputHeadRead ?? outputRead, undefined, options.workerLive);
   const logsTail = logRead?.text ? cleanMultilineTail(stripInternalLogUriLines(logRead.text), MAX_DETAIL_LOGS_CHARS) : undefined;
   const outputRaw = stripInternalLogUriLines(outputRead?.text || rec.completionMessage?.content || "");
   const outputTail = outputRaw ? cleanMultilineTail(outputRaw, MAX_DETAIL_OUTPUT_CHARS) : undefined;

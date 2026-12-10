@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { extractAntigravityTaskPlan, parseAntigravityTaskMarkdown } from "../src/codex/antigravity-task-plan.js";
-import { publicPlanPreview, runPlanPreview, serializeRunPlanInput } from "../src/client-protocol/run-plan.js";
+import { extractAntigravityTaskPlan, parseAntigravityTaskMarkdown, parseStructuredStepItems } from "../src/codex/antigravity-task-plan.js";
+import { publicPlanPreview, runPlanItemSchema, runPlanPreview, serializeRunPlanInput } from "../src/client-protocol/run-plan.js";
 import { createRunRecord, recordRunEvent, summarizeRun } from "../src/core/run-record.js";
 import type { RunEntry, RunSummary } from "../src/client-protocol/run.js";
 
@@ -287,5 +287,74 @@ describe("Antigravity task.md to-do list parsing (#95)", () => {
         { content: "Growth plan", status: "pending" },
       ],
     });
+  });
+
+  it("handles space/hyphen update_steps titles, rawInput.steps fallback, and failed/skipped statuses without breaking runPlanItemSchema", () => {
+    const parsed = parseStructuredStepItems([
+      { title: "Gather requirements", status: "done" },
+      { title: "Build API", status: "in-progress" },
+      { title: "Optional docs", status: "skipped" },
+      { title: "Run flaky check", status: "failed" },
+      { title: "Deploy", status: "pending" },
+    ]);
+    expect(parsed).toEqual({
+      todos: [
+        { content: "Gather requirements", status: "completed" },
+        { content: "Build API", status: "in_progress" },
+        { content: "[skipped] Optional docs", status: "completed" },
+        { content: "[failed] Run flaky check", status: "pending" },
+        { content: "Deploy", status: "pending" },
+      ],
+      total: 5,
+      completed: 2,
+      truncated: false,
+    });
+    for (const item of parsed.todos) {
+      expect(() => runPlanItemSchema.parse(item)).not.toThrow();
+    }
+
+    // Space-separated and hyphenated titles without explicit name="update_steps".
+    for (const title of ["Update steps", "update-steps", "Update checklist"]) {
+      const res = extractAntigravityTaskPlan({
+        sessionUpdate: "tool_call",
+        toolCallId: `call_${title}`,
+        kind: "other",
+        title,
+        status: "in_progress",
+        rawInput: {
+          steps: [
+            { title: "Step A", status: "done" },
+            { title: "Step B", status: "failed" },
+          ],
+        },
+      }, "sess-steps-2");
+      expect(res).toEqual({
+        isTaskArtifact: true,
+        todos: [
+          { content: "Step A", status: "completed" },
+          { content: "[failed] Step B", status: "pending" },
+        ],
+      });
+    }
+
+    // Failed update_steps tool call itself must NOT overwrite the checklist.
+    expect(extractAntigravityTaskPlan({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "call_bad_steps",
+      name: "update_steps",
+      status: "failed",
+      rawInput: { steps: [{ title: "Corrupt", status: "done" }] },
+    }, "sess-steps-2")).toEqual({ isTaskArtifact: true, todos: [] });
+
+    // Edit/execute tools must NOT be hijacked even if rawInput happens to have a steps array.
+    expect(extractAntigravityTaskPlan({
+      sessionUpdate: "tool_call",
+      toolCallId: "call_not_plan",
+      kind: "execute",
+      name: "run_command",
+      title: "Run pipeline",
+      status: "completed",
+      rawInput: { steps: [{ title: "Lint", status: "pending" }] },
+    }, "sess-steps-2")).toBeUndefined();
   });
 });

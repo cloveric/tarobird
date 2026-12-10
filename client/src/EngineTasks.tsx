@@ -108,6 +108,10 @@ export function EngineTasks({ connection, conversationId, botId, active, online,
   const [collapsedBatches, setCollapsedBatches] = useState<Record<string, boolean>>({});
   const [liveNow, setLiveNow] = useState(Date.now);
   const trigger = useRef<HTMLButtonElement>(null), alive = useRef(true), busy = useRef(new Set<string>()), pendingMention = useRef<string | undefined>(undefined);
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
+  const detailStateRef = useRef(detailState);
+  detailStateRef.current = detailState;
   const route = `/api/conversations/${conversationId}/tasks`, stops = requestStore(connection), receiptKey = (id: string) => `${conversationId}:${botId}:${id}`;
   useEffect(() => { alive.current = true; return () => { alive.current = false; onSwarmMembersChange?.([]); }; }, [onSwarmMembersChange]);
   useEffect(() => { if (!active) { setOpened(false); setSelectedTaskId(null); setWorkflowReturnId(null); } }, [active]);
@@ -166,7 +170,7 @@ export function EngineTasks({ connection, conversationId, botId, active, online,
     void load(); return () => { controller.abort(); clearTimeout(timer); };
   }, [connection, conversationId, botId, active, online, available, activity, opened, refresh, onSwarmMembersChange]);
 
-  // On-demand read-only task detail loader with 2s live auto-refresh while running.
+  // On-demand read-only task detail loader with 2s live auto-refresh while running (4s retry on transient errors).
   useEffect(() => {
     if (!opened || !active || !online || !selectedTaskId) {
       if (!selectedTaskId) setDetailState(null);
@@ -175,20 +179,28 @@ export function EngineTasks({ connection, conversationId, botId, active, online,
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const taskId = selectedTaskId;
+    let lastKnownRunning = (detailStateRef.current?.taskId === taskId ? detailStateRef.current.detail?.status === "running" : undefined)
+      ?? (snapshotRef.current?.tasks.find((item) => item.id === taskId)?.status === "running");
     setDetailState(prev => prev && prev.taskId === taskId ? { ...prev, error: false } : { taskId, loading: true, supported: true, detail: null, error: false });
     const loadDetail = async () => {
       const request = queueRequest([controller.signal], 10_000);
       let stillRunning = false;
+      let nextDelayMs = 2000;
       try {
         const res = engineTaskDetailResponseSchema.parse(await request.wait(
           connection.http(`${route}/${encodeURIComponent(taskId)}?botId=${encodeURIComponent(botId)}`, { signal: request.signal }),
         ));
         if (!controller.signal.aborted) {
           stillRunning = res.detail?.status === "running";
+          lastKnownRunning = stillRunning;
           setDetailState({ taskId, loading: false, supported: res.supported, detail: res.detail, error: false });
         }
       } catch {
         if (!controller.signal.aborted) {
+          const currentDetail = detailStateRef.current?.taskId === taskId ? detailStateRef.current.detail : null;
+          const snapTask = snapshotRef.current?.tasks.find((item) => item.id === taskId);
+          stillRunning = currentDetail ? currentDetail.status === "running" : snapTask ? snapTask.status === "running" : lastKnownRunning;
+          nextDelayMs = 4000;
           setDetailState(prev => ({
             taskId,
             loading: false,
@@ -200,7 +212,7 @@ export function EngineTasks({ connection, conversationId, botId, active, online,
       } finally {
         request.dispose();
         if (!controller.signal.aborted && stillRunning) {
-          timer = setTimeout(() => void loadDetail(), 2000);
+          timer = setTimeout(() => void loadDetail(), nextDelayMs);
         }
       }
     };
@@ -265,13 +277,12 @@ export function EngineTasks({ connection, conversationId, botId, active, online,
     const timer = setInterval(() => setLiveNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [active, online, liveActiveAgents.length]);
-  const topLevelRunning = running.filter(task => !task.parentId);
+  // Separate workflow trees, grouped parallel subagent batches, regular tasks, and Swarm helper tasks.
+  const workflowIds = useMemo(() => new Set(tasks.filter(task => task.taskKind === "workflow").map(task => task.id)), [tasks]);
+  const topLevelRunning = running.filter(task => !(task.parentId && workflowIds.has(task.parentId)));
   const runningCount = topLevelRunning.length || running.length;
   const activeWorkflow = topLevelRunning.find(task => task.taskKind === "workflow");
   const background = running.filter(task => task.mode === "background" && !task.parentId && task.canStop);
-
-  // Separate workflow trees, grouped parallel subagent batches, regular tasks, and Swarm helper tasks.
-  const workflowIds = useMemo(() => new Set(tasks.filter(task => task.taskKind === "workflow").map(task => task.id)), [tasks]);
   const workflowChildrenMap = useMemo(() => {
     const map = new Map<string, EngineTask[]>();
     for (const task of tasks) {
@@ -555,7 +566,8 @@ export function EngineTasks({ connection, conversationId, botId, active, online,
   };
 
   const renderDetailView = () => {
-    const detail = detailState?.detail ?? null;
+    const activeDetailState = detailState?.taskId === selectedTaskId ? detailState : null;
+    const detail = activeDetailState?.detail ?? null;
     const backTarget = workflowReturnId;
     return (
       <div className="task-detail-view">
@@ -587,16 +599,27 @@ export function EngineTasks({ connection, conversationId, botId, active, online,
           </button>
         </div>
 
-        {detailState?.loading && !detail ? (
+        {!online && !detail ? (
+          <p role="status" className="engine-tasks-notice">{t("连接中断，无法加载任务详情，恢复连接后自动刷新。")}</p>
+        ) : activeDetailState?.loading && !detail ? (
           <p className="engine-tasks-empty">{t("正在加载任务详情…")}</p>
-        ) : detailState?.error && !detail ? (
+        ) : activeDetailState?.error && !detail ? (
           <p role="alert" className="engine-tasks-notice">{t("加载任务详情失败，请稍后重试。")}</p>
-        ) : detailState && !detailState.supported ? (
+        ) : activeDetailState && !activeDetailState.supported ? (
           <p className="engine-tasks-empty">{t("当前 Host 或 Bot 暂不支持查看任务详情，请升级后重试。")}</p>
         ) : !detail ? (
           <p className="engine-tasks-empty">{t("未找到该任务的详情记录，可能已清理或会话已切换。")}</p>
         ) : (
           <div className="task-detail-content">
+            {!online ? (
+              <p role="status" className="engine-tasks-notice">{t("连接中断，任务详情暂停实时刷新。")}</p>
+            ) : activeDetailState?.error ? (
+              <p role="alert" className="engine-tasks-notice">
+                {detail.status === "running"
+                  ? t("刷新任务详情失败，正在重试…")
+                  : t("刷新任务详情失败，当前展示最近一次记录。")}
+              </p>
+            ) : null}
             <header className={`task-detail-header ${swarmStateTone(undefined, detail.status)}`}>
               <div className="engine-task-title">
                 {detail.kind === "shell" ? <Terminal size={16}/> : detail.kind === "workflow" ? <Layers size={16}/> : <GitBranch size={16}/>}

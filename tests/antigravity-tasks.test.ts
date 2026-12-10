@@ -1,5 +1,5 @@
 import { generateKeyPairSync, randomBytes, sign, verify } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { WebSocket } from "ws";
@@ -13,6 +13,7 @@ import {
   engineTaskSnapshotSchema,
   stripSwarmTaskFields,
   stripTaskDetailFields,
+  type EngineTask,
 } from "../src/client-protocol/engine-tasks.js";
 import { nodeFrameReader } from "../src/client-protocol/fragments-node.js";
 import type { Json } from "../src/client-protocol/index.js";
@@ -22,8 +23,12 @@ import {
   antigravitySubagentTaskId,
   antigravityWorkflowAgentTaskId,
   antigravityWorkflowTaskId,
+  boundAntigravityTasks,
+  parseWorkflowLog,
   readAntigravityTaskDetail,
   readAntigravityTasks,
+  readSubagentMetaFiles,
+  stripInternalLogUriLines,
 } from "../src/codex/antigravity-tasks.js";
 import { AntigravityScopedMonitor } from "../src/codex/antigravity-scoped-events.js";
 import type { EngineStreamEvent } from "../src/codex/adapter.js";
@@ -587,6 +592,310 @@ describe("Antigravity parallel subagents, workflows and background shell reader"
       return (latest.appRun as { summary?: { phase?: string } } | undefined)?.summary?.phase;
     });
     expect(finalPhases).toEqual(["done", "stopped", "stopped"]);
+  });
+
+  it("keeps live subagent streaming alive across recoverable GENERIC tool ERRORs and interim send_message", async () => {
+    const sessionId = "parent-recover-01";
+    const sysDir = path.join(brainDir, sessionId, ".system_generated");
+    const childId = "sub-recover-01";
+
+    await writeJson(path.join(sysDir, "subagents", `${childId}.json`), {
+      conversationId: childId,
+      subagentDescriptor: { typeName: "research", role: "Debugger" },
+      state: "SUBAGENT_STATE_ALIVE",
+      spawnStepIndex: 2,
+    });
+
+    // Step 1: subagent calls read_file -> GENERIC ERROR (ENOENT) while worker is live.
+    await writeJsonl(path.join(brainDir, childId, ".system_generated", "logs", "transcript.jsonl"), [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: "2026-12-10T15:00:00Z", content: "<USER_REQUEST>Debug config</USER_REQUEST>" },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-10T15:00:01Z",
+        tool_calls: [{ name: "read_file", args: { Path: "/missing.json" } }],
+      },
+      {
+        step_index: 2,
+        type: "GENERIC",
+        status: "ERROR",
+        created_at: "2026-12-10T15:00:02Z",
+        content: "Created At: 2026-12-10T15:00:02Z\nENOENT: no such file\nTask logs are available at: file:///home/example/.gemini/antigravity-cli/brain/parent-recover-01/.system_generated/tasks/task-2.log",
+      },
+    ]);
+
+    // While worker is live, GENERIC tool error must stay "running", not "error".
+    const liveDuringError = await readAntigravityTasks(brainDir, sessionId, { workerLive: true });
+    expect(liveDuringError.tasks[0]?.status).toBe("running");
+    // When worker is offline, ending on a GENERIC ERROR reports "error".
+    const offlineDuringError = await readAntigravityTasks(brainDir, sessionId, { workerLive: false });
+    expect(offlineDuringError.tasks[0]?.status).toBe("error");
+
+    const events: EngineStreamEvent[] = [];
+    const monitor = new AntigravityScopedMonitor({
+      brainDir,
+      getSessionId: () => sessionId,
+      isWorkerLive: () => true,
+      pollIntervalMs: 50,
+    });
+    await monitor.prepareBaseline();
+    monitor.trackSubagentLaunch({ conversationId: childId, role: "Debugger", typeName: "research", parentCallId: "call_1", emit: (e) => { events.push(e); } });
+
+    await monitor.pollNow();
+    expect(monitor.hasActiveScopes()).toBe(true);
+    // Must emit tool_result with isError: true and stripped internal URI, WITHOUT closing as scope_status: "error".
+    const toolResult1 = events.find((e) => e.type === "scoped" && e.event.type === "tool_result");
+    expect(toolResult1).toBeDefined();
+    expect(JSON.stringify(toolResult1)).not.toContain(".system_generated");
+    expect(events.some((e) => e.type === "scoped" && e.event.type === "scope_status" && e.event.status === "error")).toBe(false);
+
+    // Step 2: subagent sends an interim send_message and immediately queues another tool call.
+    await writeJson(path.join(sysDir, "messages", "interim.json"), {
+      id: "interim",
+      sender: childId,
+      timestamp: "2026-12-10T15:00:03Z",
+      content: "Found missing file, checking fallback path...",
+    });
+    await writeJsonl(path.join(brainDir, childId, ".system_generated", "logs", "transcript.jsonl"), [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: "2026-12-10T15:00:00Z", content: "<USER_REQUEST>Debug config</USER_REQUEST>" },
+      { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-10T15:00:01Z", tool_calls: [{ name: "read_file", args: { Path: "/missing.json" } }] },
+      { step_index: 2, type: "GENERIC", status: "ERROR", created_at: "2026-12-10T15:00:02Z", content: "ENOENT" },
+      { step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-10T15:00:03Z", tool_calls: [{ name: "send_message", args: { Message: "interim" } }] },
+      { step_index: 4, type: "GENERIC", status: "DONE", created_at: "2026-12-10T15:00:03Z", content: "Message sent" },
+      { step_index: 5, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-10T15:00:05Z", thinking: "Trying fallback", tool_calls: [{ name: "read_file", args: { Path: "/fallback.json" } }] },
+    ]);
+    await monitor.pollNow();
+    expect(monitor.hasActiveScopes()).toBe(true);
+    expect(events.some((e) => e.type === "scoped" && e.event.type === "scope_status" && e.event.status === "done")).toBe(false);
+
+    // Step 3: subagent finishes recovery and completes cleanly.
+    await writeJsonl(path.join(brainDir, childId, ".system_generated", "logs", "transcript.jsonl"), [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: "2026-12-10T15:00:00Z", content: "<USER_REQUEST>Debug config</USER_REQUEST>" },
+      { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-10T15:00:01Z", tool_calls: [{ name: "read_file", args: { Path: "/missing.json" } }] },
+      { step_index: 2, type: "GENERIC", status: "ERROR", created_at: "2026-12-10T15:00:02Z", content: "ENOENT" },
+      { step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-10T15:00:03Z", tool_calls: [{ name: "send_message", args: { Message: "interim" } }] },
+      { step_index: 4, type: "GENERIC", status: "DONE", created_at: "2026-12-10T15:00:03Z", content: "Message sent" },
+      { step_index: 5, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-10T15:00:05Z", thinking: "Trying fallback", tool_calls: [{ name: "read_file", args: { Path: "/fallback.json" } }] },
+      { step_index: 6, type: "GENERIC", status: "DONE", created_at: "2026-12-10T15:00:06Z", content: '{"ok":true}' },
+      { step_index: 7, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-10T15:00:07Z", content: "Recovered and verified fallback config." },
+    ]);
+    await monitor.pollNow();
+    expect(monitor.hasActiveScopes()).toBe(false);
+    expect(events.some((e) => e.type === "scoped" && e.event.type === "assistant_text" && e.event.text.includes("Recovered and verified"))).toBe(true);
+    expect(events.some((e) => e.type === "scoped" && e.event.type === "scope_status" && e.event.status === "done")).toBe(true);
+    await monitor.close();
+  });
+
+  it("prunes closed scopes so >32 sequential subagents in one monitor still stream the 33rd+", async () => {
+    const sessionId = "parent-prune-35";
+    const sysDir = path.join(brainDir, sessionId, ".system_generated");
+    const monitor = new AntigravityScopedMonitor({
+      brainDir,
+      getSessionId: () => sessionId,
+      isWorkerLive: () => true,
+      pollIntervalMs: 50,
+    });
+    await monitor.prepareBaseline();
+
+    const completedScopes: string[] = [];
+    for (let i = 1; i <= 35; i++) {
+      const cid = `seq-child-${String(i).padStart(2, "0")}`;
+      await writeJson(path.join(sysDir, "subagents", `${cid}.json`), {
+        conversationId: cid,
+        subagentDescriptor: { typeName: "research", role: `Scout ${i}` },
+        state: "SUBAGENT_STATE_ALIVE",
+        spawnStepIndex: i,
+      });
+      await writeJsonl(path.join(brainDir, cid, ".system_generated", "logs", "transcript.jsonl"), [
+        { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: `2026-12-10T16:00:${String(i).padStart(2, "0")}Z`, content: `Done ${i}` },
+      ]);
+      monitor.trackSubagentLaunch({
+        conversationId: cid,
+        role: `Scout ${i}`,
+        typeName: "research",
+        parentCallId: `call_${i}`,
+        emit: (ev) => {
+          if (ev.type === "scoped" && ev.event.type === "scope_status" && ev.event.status === "done") {
+            completedScopes.push(ev.scope.label ?? "");
+          }
+        },
+      });
+      await monitor.pollNow();
+    }
+
+    expect(completedScopes).toHaveLength(35);
+    expect(completedScopes[32]).toBe("research: Scout 33");
+    expect(completedScopes[34]).toBe("research: Scout 35");
+    expect(monitor.hasActiveScopes()).toBe(false);
+    await monitor.close();
+  });
+
+  it("parses workflow agent roles containing colons and keeps status, conversationId and live streaming intact", async () => {
+    const log = [
+      "- [phase] Security",
+      "- [agent:research] Auth: audit: running (cid-colon-1)",
+      '- [agent:research] API: v2: error: done (cid-colon-2): "Status: ok"',
+    ].join("\n");
+    const parsed = parseWorkflowLog(log, false, Date.now());
+    expect(parsed.agents).toEqual([
+      {
+        key: "cid-colon-1",
+        conversationId: "cid-colon-1",
+        typeName: "research",
+        role: "Auth: audit",
+        phase: "Security",
+        status: "running",
+      },
+      {
+        key: "cid-colon-2",
+        conversationId: "cid-colon-2",
+        typeName: "research",
+        role: "API: v2: error",
+        phase: "Security",
+        status: "done",
+        resultPreview: '"Status: ok"',
+      },
+    ]);
+  });
+
+  it("keeps shell list/detail exit status consistent past 64KB, ignores background-start notice in output.txt, and strips internal URIs everywhere", async () => {
+    const sessionId = "parent-status-privacy-01";
+    const sysDir = path.join(brainDir, sessionId, ".system_generated");
+
+    await writeJsonl(path.join(sysDir, "logs", "transcript.jsonl"), [
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-10T17:00:00Z",
+        tool_calls: [
+          { name: "run_command", args: { CommandLine: "node big_fail.js", toolSummary: "Big failing command", WaitMsBeforeAsync: 500 } },
+          { name: "run_workflow", args: { Description: "Live workflow", Script: 'phase("P")', WaitMsBeforeAsync: 0 } },
+          { name: "run_command", args: { CommandLine: "echo uri", toolSummary: "URI leak check", WaitMsBeforeAsync: 500 } },
+        ],
+      },
+      { step_index: 2, type: "GENERIC", status: "RUNNING", created_at: "2026-12-10T17:00:01Z", content: `Tool is running as a background task with task id: ${sessionId}/task-2` },
+      { step_index: 3, type: "GENERIC", status: "RUNNING", created_at: "2026-12-10T17:00:01Z", content: `Tool is running as a background task with task id: ${sessionId}/task-3` },
+      { step_index: 4, type: "GENERIC", status: "RUNNING", created_at: "2026-12-10T17:00:01Z", content: `Tool is running as a background task with task id: ${sessionId}/task-4` },
+    ]);
+
+    // >64KB shell output.txt with non-zero exit code on line 1.
+    await writeText(
+      path.join(sysDir, "steps", "2", "output.txt"),
+      `Command exited with code 2\n${"x".repeat(70 * 1024)}\nall done tail line\n`,
+    );
+    // Workflow steps/3/output.txt containing background-start notice must remain "running".
+    await writeText(
+      path.join(sysDir, "steps", "3", "output.txt"),
+      `Created At: 2026-12-10T17:00:01Z\nTool is running as a background task with task id: ${sessionId}/task-3\nTask logs are available at: file:///C:\\Users\\example\\.gemini\\antigravity-cli\\brain\\${sessionId}\\.system_generated\\tasks\\task-3.log\n`,
+    );
+    await writeText(
+      path.join(sysDir, "tasks", "task-3.log"),
+      "- [phase] P\n- [agent:self] Worker A: running (wf-notice-child)\n",
+    );
+    // Shell task whose output contains internal Unix & Windows log URIs.
+    await writeText(
+      path.join(sysDir, "tasks", "task-4.log"),
+      `Task logs are available at: file:///home/example/.gemini/antigravity-cli/brain/${sessionId}/.system_generated/tasks/task-4.log\n`,
+    );
+    await writeText(
+      path.join(sysDir, "steps", "4", "output.txt"),
+      `Log: file:///C:\\Users\\example\\.gemini\\antigravity-cli\\brain\\${sessionId}\\.system_generated\\tasks\\task-4.log\n`,
+    );
+
+    // Child subagent whose GENERIC tool result contains an internal log URI.
+    await writeJson(path.join(sysDir, "subagents", "uri-child.json"), {
+      conversationId: "uri-child",
+      subagentDescriptor: { typeName: "research", role: "URI Scout" },
+      state: "SUBAGENT_STATE_ALIVE",
+      spawnStepIndex: 5,
+    });
+    await writeJsonl(path.join(brainDir, "uri-child", ".system_generated", "logs", "transcript.jsonl"), [
+      { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-10T17:00:02Z", tool_calls: [{ name: "run_command", args: { CommandLine: "echo hi" } }] },
+      { step_index: 2, type: "GENERIC", status: "DONE", created_at: "2026-12-10T17:00:03Z", content: `Created At: 2026-12-10T17:00:03Z\nStarted background command\nTask logs are available at: file:///C:\\Users\\example\\.gemini\\antigravity-cli\\brain\\uri-child\\.system_generated\\tasks\\task-2.log` },
+    ]);
+
+    const list = await readAntigravityTasks(brainDir, sessionId, { workerLive: true });
+    const bigFailId = antigravityShellTaskId(sessionId, "task-2");
+    const liveWfId = antigravityWorkflowTaskId(sessionId, "task-3");
+    const uriShellId = antigravityShellTaskId(sessionId, "task-4");
+    const uriChildId = antigravitySubagentTaskId(sessionId, "uri-child");
+
+    expect(list.tasks.find((t) => t.id === bigFailId)?.status).toBe("error");
+    const bigFailDetail = await readAntigravityTaskDetail(brainDir, sessionId, bigFailId, { workerLive: true });
+    expect(bigFailDetail?.status).toBe("error");
+
+    expect(list.tasks.find((t) => t.id === liveWfId)?.status).toBe("running");
+    expect(list.tasks.find((t) => t.id === uriShellId)?.progress).toBeUndefined();
+    expect(JSON.stringify(list)).not.toContain(".system_generated");
+
+    const uriChildDetail = await readAntigravityTaskDetail(brainDir, sessionId, uriChildId, { workerLive: true });
+    expect(JSON.stringify(uriChildDetail)).not.toContain(".system_generated");
+    expect(stripInternalLogUriLines("ok\nLog: file:///C:\\Users\\example\\.system_generated\\tasks\\task-1.log")).toBe("ok");
+
+    // AntigravityScopedMonitor must also keep task-3 running despite background-start notice in steps/3/output.txt.
+    const monitor = new AntigravityScopedMonitor({
+      brainDir,
+      getSessionId: () => sessionId,
+      isWorkerLive: () => true,
+      pollIntervalMs: 50,
+    });
+    const wfEvents: EngineStreamEvent[] = [];
+    monitor.trackWorkflowLaunch({ taskKey: "task-3", parentCallId: "wf_call", emit: (e) => { wfEvents.push(e); } });
+    await monitor.pollNow();
+    expect(monitor.hasActiveScopes()).toBe(true);
+    expect(wfEvents.some((e) => e.type === "scoped" && e.event.type === "scope_status" && e.event.status === "done")).toBe(false);
+    await monitor.close();
+  });
+
+  it("sorts subagent files by mtime before slicing to 64 and bounds listTasks without evicting Swarm workers or workflow parents", async () => {
+    const sessionId = "parent-long-session-01";
+    const sysDir = path.join(brainDir, sessionId, ".system_generated");
+    const baseSec = Math.floor(Date.now() / 1000) - 10_000;
+
+    // Create 66 older subagents with lexicographically early names ("000-old-..."), then 4 newest with late names ("zzz-new-...").
+    for (let i = 0; i < 66; i++) {
+      const cid = `000-old-${String(i).padStart(3, "0")}`;
+      const file = path.join(sysDir, "subagents", `${cid}.json`);
+      await writeJson(file, { conversationId: cid, subagentDescriptor: { typeName: "research", role: `Old ${i}` }, state: "SUBAGENT_STATE_ALIVE", spawnStepIndex: i + 1 });
+      await utimes(file, baseSec + i, baseSec + i);
+    }
+    for (let i = 0; i < 4; i++) {
+      const cid = `zzz-new-${String(i).padStart(2, "0")}`;
+      const file = path.join(sysDir, "subagents", `${cid}.json`);
+      await writeJson(file, { conversationId: cid, subagentDescriptor: { typeName: "research", role: `New ${i}` }, state: "SUBAGENT_STATE_ALIVE", spawnStepIndex: 100 + i });
+      await utimes(file, baseSec + 5000 + i, baseSec + 5000 + i);
+    }
+
+    const metas = await readSubagentMetaFiles(path.join(brainDir, sessionId));
+    expect(metas).toHaveLength(64);
+    for (let i = 0; i < 4; i++) {
+      expect(metas.some((m) => m.conversationId === `zzz-new-${String(i).padStart(2, "0")}`)).toBe(true);
+    }
+
+    // boundAntigravityTasks must preserve Swarm members, running workflow + children, and never orphan children.
+    const swarmTasks: EngineTask[] = [1, 2, 3].map((n) => ({
+      id: `sw_${n}`, label: `worker-${n}`, kind: "subagent", mode: "background", status: "running",
+      canStop: false, updatedAt: 1000 + n, swarmState: "working",
+    }));
+    const runningWf: EngineTask = {
+      id: "wf_live", label: "Live WF", kind: "subagent", taskKind: "workflow", mode: "background",
+      status: "running", canStop: false, updatedAt: 500, inspectable: true,
+    };
+    const wfChildren: EngineTask[] = [1, 2, 3, 4].map((n) => ({
+      id: `wf_c_${n}`, parentId: "wf_live", label: `Lane ${n}`, kind: "subagent", taskKind: "subagent",
+      mode: "background", status: "running", canStop: false, updatedAt: 500 + n,
+    }));
+    const historical: EngineTask[] = Array.from({ length: 130 }, (_, i) => ({
+      id: `hist_${i}`, label: `Hist ${i}`, kind: "subagent", taskKind: "subagent", mode: "background",
+      status: "done", canStop: false, updatedAt: 2000 + i,
+    }));
+    const bounded = boundAntigravityTasks(swarmTasks, [runningWf, ...wfChildren, ...historical], [], 128);
+    expect(bounded).toHaveLength(128);
+    expect(bounded.filter((t) => t.id.startsWith("sw_"))).toHaveLength(3);
+    expect(bounded.some((t) => t.id === "wf_live")).toBe(true);
+    expect(bounded.filter((t) => t.parentId === "wf_live")).toHaveLength(4);
   });
 });
 

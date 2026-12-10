@@ -8,6 +8,7 @@ import {
   antigravityWorkflowAgentTaskId,
   deriveChildSummary,
   inferCompletionStatus,
+  isBackgroundTaskStartNotice,
   isSafeSegment,
   parseWorkflowLog,
   readBoundedText,
@@ -17,6 +18,7 @@ import {
   resolveSessionDir,
   resolveSubagentStatus,
   resolveSystemPath,
+  stripInternalLogUriLines,
   stripStepTimestamps,
   type ParsedWorkflowAgent,
   type SubagentMeta,
@@ -26,6 +28,9 @@ import {
 type Emit = (event: EngineStreamEvent) => void | Promise<void>;
 
 const MAX_TRACKED_SCOPES = 32;
+const MAX_RETIRED_IDS = 512;
+const WORKFLOW_MTIME_SKEW_MS = 2_000;
+const WORKFLOW_LOG_HEADER_RE = /^-\s*\[(?:phase|agent(?::[^\]]+)?)\]/im;
 const MAX_TRANSCRIPT_TAIL_BYTES = 256 * 1024;
 const MAX_WORKFLOW_LOG_BYTES = 256 * 1024;
 const MAX_STEP_OUTPUT_BYTES = 64 * 1024;
@@ -133,6 +138,8 @@ export function extractBackgroundTaskKeyFromOutput(output: string | undefined): 
 export class AntigravityScopedMonitor {
   private readonly children = new Map<string, TrackedChild>();
   private readonly workflows = new Map<string, TrackedWorkflow>();
+  private readonly retiredChildren = new Set<string>();
+  private readonly retiredWorkflows = new Map<string, TrackedWorkflow["status"]>();
   private readonly pending: PendingDiscovery[] = [];
   private readonly baselineSubagentIds = new Set<string>();
   private readonly baselineTaskKeys = new Set<string>();
@@ -154,12 +161,13 @@ export class AntigravityScopedMonitor {
   }
 
   /** Capture pre-existing subagents/workflows once so resumed sessions never retroactively emit old tasks. */
-  prepareBaseline(): void {
-    if (this.closed || this.baselineReady || this.baselinePromise) return;
+  prepareBaseline(): Promise<void> {
+    if (this.closed || this.baselineReady) return Promise.resolve();
+    if (this.baselinePromise) return this.baselinePromise;
     const sessionId = this.options.getSessionId();
-    if (!sessionId) return;
+    if (!sessionId) return Promise.resolve();
     const sessionDir = resolveSessionDir(this.options.brainDir, sessionId);
-    if (!sessionDir) return;
+    if (!sessionDir) return Promise.resolve();
     this.baselinePromise = (async () => {
       try {
         const subDir = resolveSystemPath(sessionDir, "subagents");
@@ -181,6 +189,7 @@ export class AntigravityScopedMonitor {
         this.baselineReady = true;
       }
     })();
+    return this.baselinePromise;
   }
 
   trackSubagentLaunch(input: {
@@ -196,6 +205,7 @@ export class AntigravityScopedMonitor {
     if (!sessionId) return;
 
     if (input.conversationId && isSafeSegment(input.conversationId)) {
+      this.removePending("subagent", input.parentCallId);
       this.openChildScope({
         sessionId,
         conversationId: input.conversationId,
@@ -209,7 +219,11 @@ export class AntigravityScopedMonitor {
       return;
     }
 
-    this.prepareBaseline();
+    void this.prepareBaseline();
+    if (input.parentCallId && this.pending.some((p) => p.kind === "subagent" && p.parentCallId === input.parentCallId)) {
+      this.schedulePoll(200);
+      return;
+    }
     this.pending.push({
       kind: "subagent",
       emit: input.emit,
@@ -232,7 +246,8 @@ export class AntigravityScopedMonitor {
     if (!sessionId) return;
 
     if (input.taskKey && /^task-\d+$/.test(input.taskKey)) {
-      if (!this.workflows.has(input.taskKey)) {
+      this.cancelPendingWorkflow(input.parentCallId);
+      if (!this.workflows.has(input.taskKey) && !this.retiredWorkflows.has(input.taskKey)) {
         const stepNum = Number(input.taskKey.slice("task-".length));
         this.workflows.set(input.taskKey, {
           taskKey: input.taskKey,
@@ -248,7 +263,11 @@ export class AntigravityScopedMonitor {
       return;
     }
 
-    this.prepareBaseline();
+    void this.prepareBaseline();
+    if (input.parentCallId && this.pending.some((p) => p.kind === "workflow" && p.parentCallId === input.parentCallId)) {
+      this.schedulePoll(250);
+      return;
+    }
     this.pending.push({
       kind: "workflow",
       emit: input.emit,
@@ -257,6 +276,42 @@ export class AntigravityScopedMonitor {
     });
     while (this.pending.length > MAX_TRACKED_SCOPES) this.pending.shift();
     this.schedulePoll(250);
+  }
+
+  /** Remove any pending workflow discovery for a run_workflow call that failed or finished synchronously. */
+  cancelPendingWorkflow(parentCallId: string | undefined): void {
+    this.removePending("workflow", parentCallId);
+  }
+
+  private removePending(kind: "subagent" | "workflow", parentCallId: string | undefined): void {
+    if (!parentCallId) return;
+    for (let i = this.pending.length - 1; i >= 0; i--) {
+      if (this.pending[i]!.kind === kind && this.pending[i]!.parentCallId === parentCallId) {
+        this.pending.splice(i, 1);
+      }
+    }
+  }
+
+  private retireChild(conversationId: string): void {
+    this.children.delete(conversationId);
+    this.retiredChildren.delete(conversationId);
+    this.retiredChildren.add(conversationId);
+    while (this.retiredChildren.size > MAX_RETIRED_IDS) {
+      const oldest = this.retiredChildren.values().next().value;
+      if (oldest === undefined) break;
+      this.retiredChildren.delete(oldest);
+    }
+  }
+
+  private retireWorkflow(taskKey: string, finalStatus: TrackedWorkflow["status"]): void {
+    this.workflows.delete(taskKey);
+    this.retiredWorkflows.delete(taskKey);
+    this.retiredWorkflows.set(taskKey, finalStatus);
+    while (this.retiredWorkflows.size > MAX_RETIRED_IDS) {
+      const oldest = this.retiredWorkflows.keys().next().value;
+      if (oldest === undefined) break;
+      this.retiredWorkflows.delete(oldest);
+    }
   }
 
   hasActiveScopes(): boolean {
@@ -289,11 +344,13 @@ export class AntigravityScopedMonitor {
     this.pending.length = 0;
 
     for (const wf of this.workflows.values()) wf.closed = true;
-    for (const child of this.children.values()) {
+    this.workflows.clear();
+    for (const child of [...this.children.values()]) {
       if (child.closed) continue;
       child.closed = true;
       this.emitScoped(child, { type: "scope_status", status: finalStatus });
     }
+    this.children.clear();
     await Promise.allSettled([...this.inFlight]);
   }
 
@@ -309,6 +366,7 @@ export class AntigravityScopedMonitor {
   }): TrackedChild | undefined {
     const existing = this.children.get(input.conversationId);
     if (existing) return existing;
+    if (this.retiredChildren.has(input.conversationId)) return undefined;
     if (this.children.size >= MAX_TRACKED_SCOPES) return undefined;
 
     const scope: RunScope = {
@@ -422,7 +480,7 @@ export class AntigravityScopedMonitor {
     // 1. Resolve any pending subagent/workflow launches discovered via newly created files.
     if (this.pending.some((p) => p.kind === "subagent")) {
       for (const meta of subagentMetas) {
-        if (this.children.has(meta.conversationId) || this.baselineSubagentIds.has(meta.conversationId)) continue;
+        if (this.children.has(meta.conversationId) || this.retiredChildren.has(meta.conversationId) || this.baselineSubagentIds.has(meta.conversationId)) continue;
         if (meta.typeName?.toLowerCase() === "swarm") continue;
         const idx = this.pending.findIndex(
           (p) => p.kind === "subagent" && (!p.role || !meta.role || p.role.toLowerCase() === meta.role.toLowerCase()),
@@ -448,9 +506,15 @@ export class AntigravityScopedMonitor {
         for (const name of files) {
           const match = name.match(/^(task-\d+)\.log$/);
           const taskKey = match?.[1];
-          if (!taskKey || this.workflows.has(taskKey) || this.baselineTaskKeys.has(taskKey)) continue;
-          const idx = this.pending.findIndex((p) => p.kind === "workflow");
-          if (idx < 0) break;
+          if (!taskKey || this.workflows.has(taskKey) || this.retiredWorkflows.has(taskKey) || this.baselineTaskKeys.has(taskKey)) continue;
+          const logPath = resolveSystemPath(sessionDir, "tasks", name);
+          if (!logPath) continue;
+          const preview = await readBoundedText(logPath, 4096, false);
+          if (!preview || !WORKFLOW_LOG_HEADER_RE.test(preview.text)) continue;
+          const idx = this.pending.findIndex(
+            (p) => p.kind === "workflow" && preview.mtimeMs >= p.createdAt - WORKFLOW_MTIME_SKEW_MS,
+          );
+          if (idx < 0) continue;
           const pendingWf = this.pending.splice(idx, 1)[0]!;
           const stepNum = Number(taskKey.slice("task-".length));
           this.workflows.set(taskKey, {
@@ -468,8 +532,11 @@ export class AntigravityScopedMonitor {
 
     // 2. Poll tracked workflows to discover parallel child agents and workflow completion.
     const latestWorkflowAgentByChildId = new Map<string, { agent: ParsedWorkflowAgent; wfStatus: TrackedWorkflow["status"] }>();
-    for (const wf of this.workflows.values()) {
-      if (wf.closed) continue;
+    for (const wf of [...this.workflows.values()]) {
+      if (wf.closed) {
+        this.retireWorkflow(wf.taskKey, wf.status);
+        continue;
+      }
       const logPath = resolveSystemPath(sessionDir, "tasks", `${wf.taskKey}.log`);
       const outPath = wf.stepIndex !== undefined ? resolveSystemPath(sessionDir, "steps", String(wf.stepIndex), "output.txt") : null;
       const [logRead, outRead] = await Promise.all([
@@ -481,7 +548,7 @@ export class AntigravityScopedMonitor {
 
       let wfStatus: TrackedWorkflow["status"] = "running";
       if (completionMsg) wfStatus = inferCompletionStatus("workflow", completionMsg.content);
-      else if (outRead?.text.trim()) wfStatus = inferCompletionStatus("workflow", outRead.text);
+      else if (outRead?.text.trim() && !isBackgroundTaskStartNotice(outRead.text)) wfStatus = inferCompletionStatus("workflow", outRead.text);
       else if (parsedLog?.output) wfStatus = "done";
       else if (!workerLive) wfStatus = "stopped";
       wf.status = wfStatus;
@@ -514,12 +581,16 @@ export class AntigravityScopedMonitor {
 
       if (wfStatus !== "running" || now - wf.lastChangeAt > MAX_MONITOR_IDLE_MS) {
         wf.closed = true;
+        this.retireWorkflow(wf.taskKey, wfStatus);
       }
     }
 
     // 3. Stream new transcript steps and check terminal states for every open tracked child.
-    for (const child of this.children.values()) {
-      if (child.closed) continue;
+    for (const child of [...this.children.values()]) {
+      if (child.closed) {
+        this.retireChild(child.conversationId);
+        continue;
+      }
       const tx = await readSessionTranscript(this.options.brainDir, child.conversationId, MAX_TRANSCRIPT_TAIL_BYTES);
       const steps = tx?.steps ?? [];
       if (steps.length > 0) {
@@ -539,8 +610,9 @@ export class AntigravityScopedMonitor {
       } else {
         const wfInfo = latestWorkflowAgentByChildId.get(child.conversationId);
         const parentWf = child.workflowTaskKey ? this.workflows.get(child.workflowTaskKey) : undefined;
+        const retiredWfStatus = child.workflowTaskKey ? this.retiredWorkflows.get(child.workflowTaskKey) : undefined;
         status = wfInfo?.agent.status ?? child.lastKnownStatus ?? "running";
-        const parentStatus = wfInfo?.wfStatus ?? parentWf?.status ?? "running";
+        const parentStatus = wfInfo?.wfStatus ?? parentWf?.status ?? retiredWfStatus ?? "running";
         if (status === "running" && parentStatus !== "running") {
           status = parentStatus === "error" ? "error" : parentStatus === "done" ? "done" : "stopped";
         } else if (status === "running" && !workerLive) {
@@ -557,9 +629,11 @@ export class AntigravityScopedMonitor {
         }
         child.closed = true;
         this.emitScoped(child, { type: "scope_status", status: status === "unknown" ? "unknown" : status });
+        this.retireChild(child.conversationId);
       } else if (now - child.lastChangeAt > MAX_MONITOR_IDLE_MS) {
         child.closed = true;
         this.emitScoped(child, { type: "scope_status", status: "unknown" });
+        this.retireChild(child.conversationId);
       }
     }
   }
@@ -603,7 +677,7 @@ export class AntigravityScopedMonitor {
         const paired = stepByIndex.get(step.stepIndex + 1 + i);
         if (paired && paired.type === "GENERIC" && paired.status !== "RUNNING" && paired.status !== "PENDING") {
           if (mark(`s${step.stepIndex}:r${i}`)) {
-            const stripped = stripStepTimestamps(paired.content ?? "");
+            const stripped = stripInternalLogUriLines(stripStepTimestamps(paired.content ?? ""));
             const output = stripped ? cleanMultiline(stripped, 6000) : undefined;
             this.emitScoped(child, {
               type: "tool_result",
