@@ -30,7 +30,8 @@ const stopReceipt = query.get("stopReceipt") === "1";
 const legacyStorage = query.get("legacyStorage") === "1";
 const draftSaveError = query.get("draftSaveError");
 const nodeChats = query.get("nodeChats");
-if (query.get("lang") === "en") setLocale("en");
+const lang = query.get("lang");
+if (lang === "en" || lang === "ja") setLocale(lang);
 document.documentElement.dataset.theme = query.get("theme") ?? "light";
 document.documentElement.dataset.palette = query.get("palette") ?? "mono";
 document.documentElement.dataset.monoAccent = query.get("accent") ?? "warm-gray";
@@ -339,7 +340,7 @@ if (layoutScenario) {
     id: `edge_${fromNodeId}_${toNodeId}`, fromNodeId, toNodeId, relation: "handoff" as const, taskPrompt: "",
     mergePolicy: "all" as const, maxRounds: 2, payloadMode: "full_reply" as const, curveStyle: "auto" as const,
   });
-  const scenarios: Record<string, Pick<TeamworkWorkflow, "layoutPreset" | "nodes" | "edges">> = {
+  const scenarios: Record<string, Pick<TeamworkWorkflow, "layoutPreset" | "nodes" | "edges" | "latestRun">> = {
     cycles: {
       layoutPreset: "ring",
       nodes: [node("a", "拟定方案", 480, 60), node("b", "审查方案", 160, 420), node("c", "整理结果", 800, 420)],
@@ -375,6 +376,65 @@ if (layoutScenario) {
       layoutPreset: "ring",
       nodes: [node("a", "需求拆解", 480, 60), node("b", "代码评审", 160, 420), node("c", "发布纪要", 800, 420)],
       edges: [edge("a", "b"), edge("b", "c"), edge("a", "c")],
+    },
+    // Long edge (full), medium-short edge (shrunk), and very short edges (status chips)
+    // across running, completed, blocked_permission, disconnected, and stopped states.
+    short: {
+      layoutPreset: "free",
+      nodes: [
+        node("long_a", "脚本策划", 60, 40),
+        node("long_b", "成片审核", 60 + 256 + 240, 40),
+        node("shrunk_a", "分镜草稿", 60, 200),
+        node("shrunk_b", "配音合成", 60 + 256 + 160, 200),
+        node("chip_run_a", "素材整理", 60, 360),
+        node("chip_run_b", "剪辑渲染", 60 + 256 + 92, 360),
+        node("chip_done_a", "字幕校对", 60, 520),
+        node("chip_done_b", "终审发布", 60 + 256 + 92, 520),
+        node("chip_off_a", "云端采集", 860, 200),
+        {
+          ...node("chip_off_b", "离线分析", 860 + 256 + 92, 200),
+          hostId: "host_srv", hostPublicKey: pkSrv, hostName: "Cloud Server", botId: "bot_ds", botName: "DeepSeek 数据分析",
+        },
+        node("chip_stop_a", "风险抽检", 860, 360),
+        node("chip_stop_b", "归档备份", 860 + 256 + 92, 360),
+        {
+          ...node("chip_blk_a", "本地设计", 860, 520),
+          hostId: "host_mac", hostPublicKey: pkMac, hostName: "Studio Mac", botId: "bot_codex", botName: "Codex 架构师",
+        },
+        {
+          ...node("chip_blk_b", "远端构建", 860 + 256 + 92, 520),
+          hostId: "host_win", hostPublicKey: pkWin, hostName: "Build PC", botId: "bot_claude", botName: "Claude 构建审阅",
+        },
+      ],
+      edges: [
+        { ...edge("long_a", "long_b"), taskPrompt: "根据上游发送的视频制作要求生成分镜脚本与配音文案" },
+        { ...edge("shrunk_a", "shrunk_b"), taskPrompt: "根据上游发送的视频制作要求生成分镜脚本与配音文案" },
+        { ...edge("chip_run_a", "chip_run_b"), taskPrompt: "根据上游发送的视频制作要求生成分镜脚本与配音文案" },
+        { ...edge("chip_done_a", "chip_done_b"), taskPrompt: "核对成片字幕时间轴并导出最终成片" },
+        { ...edge("chip_stop_a", "chip_stop_b"), taskPrompt: "已停止的归档校验任务" },
+        { ...edge("chip_blk_a", "chip_blk_b"), taskPrompt: "跨主机发送构建产物并执行验收测试" },
+        { ...edge("chip_off_a", "chip_off_b"), taskPrompt: "同步云端离线节点的回归指标" },
+      ],
+      latestRun: {
+        id: "twr_short_1",
+        workflowId: "tw_layout",
+        goal: "短视频制作流水线",
+        triggerMode: "manual",
+        questionPolicy: "auto_resolve",
+        status: query.get("runStatus") === "stopped" ? "stopped" : "running",
+        startedAt: Date.now() - 10_000,
+        ...(query.get("runStatus") === "stopped" ? { finishedAt: Date.now() - 2_000 } : {}),
+        nodeStates: {},
+        edgeStates: {
+          edge_shrunk_a_shrunk_b: { status: "completed", transfers: 1, durationMs: 1800 },
+          edge_chip_run_a_chip_run_b: { status: "running", transfers: 1 },
+          edge_chip_done_a_chip_done_b: { status: "completed", transfers: 1, durationMs: 2400 },
+          edge_chip_stop_a_chip_stop_b: query.get("runStatus") === "stopped"
+            ? { status: "idle", transfers: 0, error: "teamwork_stopped" }
+            : { status: "failed", transfers: 1, error: "check_failed" },
+        },
+        resolvedQuestions: [],
+      },
     },
   };
   const scenario = scenarios[layoutScenario]!;

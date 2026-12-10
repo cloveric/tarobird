@@ -8,6 +8,50 @@
   color: var(--text, #1a1a1a);
   font-family: inherit;
   overflow: hidden;
+  --tw-edge-running: var(--badge-working-fg, #2563eb);
+  --tw-edge-running-bg: var(--badge-working-bg, color-mix(in srgb, #2563eb 12%, var(--surface, #fff)));
+  --tw-edge-running-border: color-mix(in srgb, var(--tw-edge-running) 58%, var(--border));
+  --tw-edge-completed: #059669;
+  --tw-edge-completed-bg: var(--green-soft, color-mix(in srgb, #10b981 14%, var(--surface, #fff)));
+  --tw-edge-completed-border: color-mix(in srgb, #10b981 58%, var(--border));
+  --tw-edge-blocked: #b45309;
+  --tw-edge-blocked-bg: var(--orange-soft, color-mix(in srgb, #fef3c7 85%, var(--surface, #fff)));
+  --tw-edge-blocked-border: #f59e0b;
+  --tw-edge-failed: #dc2626;
+  --tw-edge-failed-bg: var(--red-soft, color-mix(in srgb, #ef4444 12%, var(--surface, #fff)));
+  --tw-edge-failed-border: #ef4444;
+  --tw-edge-stopped: var(--grey, #475569);
+  --tw-edge-stopped-bg: color-mix(in srgb, var(--grey, #64748b) 13%, var(--surface, #fff));
+  --tw-edge-stopped-border: color-mix(in srgb, var(--grey, #64748b) 62%, var(--border));
+  --tw-edge-disconnected: var(--muted, #777);
+  --tw-edge-disconnected-bg: color-mix(in srgb, var(--surface, #fff) 94%, transparent);
+  --tw-edge-disconnected-border: color-mix(in srgb, var(--muted, #9ca3af) 68%, var(--border));
+}
+:root[data-theme="dark"] .teamwork-shell {
+  --tw-edge-running: var(--badge-working-fg, #8cb9ff);
+  --tw-edge-running-bg: var(--badge-working-bg, #1b2c46);
+  --tw-edge-completed: var(--green, #5fc285);
+  --tw-edge-completed-bg: var(--green-soft, #1c3226);
+  --tw-edge-blocked: #fbbf24;
+  --tw-edge-blocked-bg: var(--orange-soft, #372b18);
+  --tw-edge-failed: var(--red, #f87171);
+  --tw-edge-failed-bg: var(--red-soft, #3d2326);
+  --tw-edge-stopped: var(--grey, #cbd5e1);
+  --tw-edge-stopped-bg: color-mix(in srgb, var(--grey, #94a3b8) 18%, var(--surface, #242529));
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .teamwork-shell {
+    --tw-edge-running: var(--badge-working-fg, #8cb9ff);
+    --tw-edge-running-bg: var(--badge-working-bg, #1b2c46);
+    --tw-edge-completed: var(--green, #5fc285);
+    --tw-edge-completed-bg: var(--green-soft, #1c3226);
+    --tw-edge-blocked: #fbbf24;
+    --tw-edge-blocked-bg: var(--orange-soft, #372b18);
+    --tw-edge-failed: var(--red, #f87171);
+    --tw-edge-failed-bg: var(--red-soft, #3d2326);
+    --tw-edge-stopped: var(--grey, #cbd5e1);
+    --tw-edge-stopped-bg: color-mix(in srgb, var(--grey, #94a3b8) 18%, var(--surface, #242529));
+  }
 }
 
 .teamwork-topbar {
@@ -568,14 +612,17 @@
   stroke-dasharray: 4 4;
 }
 
-/* Edge Midpoint Pill */
+/* Edge Midpoint Pill & Short-Edge Status Chip */
 .teamwork-edge-pill {
   position: absolute;
   transform: translate(-50%, -50%);
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
   max-width: 172px;
+  height: 24px;
+  box-sizing: border-box;
   padding: 3px 9px;
   border-radius: 999px;
   border: 1px solid var(--border);
@@ -584,48 +631,169 @@
   color: var(--text);
   font-size: 11px;
   font-weight: 500;
+  line-height: 1;
   cursor: pointer;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
   transition: transform 140ms ease, border-color 160ms ease, box-shadow 160ms ease;
   z-index: 6;
 }
+.teamwork-edge-pill.is-shrunk {
+  gap: 4px;
+  padding: 3px 7px;
+}
+.teamwork-edge-pill.is-chip {
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  max-width: 22px;
+  padding: 0;
+  gap: 0;
+  border-radius: 999px;
+  border-width: 1.5px;
+}
 .teamwork-edge-pill:hover,
 .teamwork-edge-pill.is-selected {
   transform: translate(-50%, -50%) scale(1.04);
+  background: color-mix(in srgb, var(--surface, #fff) 98%, transparent);
   border-color: var(--accent, #2563eb);
-  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.16);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #2563eb) 22%, transparent), 0 4px 14px rgba(0, 0, 0, 0.14);
   z-index: 8;
 }
+.teamwork-edge-pill.is-chip:hover,
+.teamwork-edge-pill.is-chip.is-selected {
+  transform: translate(-50%, -50%) scale(1.08);
+}
+.teamwork-edge-pill svg,
+.teamwork-edge-pill small {
+  flex-shrink: 0;
+}
+.teamwork-edge-pill small {
+  white-space: nowrap;
+  font-size: 10px;
+  opacity: 0.85;
+}
 .teamwork-edge-pill span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.teamwork-edge-pill.is-chip.is-idle {
+  color: var(--muted, #666);
+}
 .teamwork-edge-pill.is-running {
-  border-color: color-mix(in srgb, var(--accent, #2563eb) 55%, var(--border));
-  color: var(--accent, #2563eb);
+  border-color: var(--tw-edge-running-border);
+  color: var(--tw-edge-running);
+}
+.teamwork-edge-pill.is-chip.is-running,
+.teamwork-edge-pill.is-chip.is-running:hover {
+  background: var(--tw-edge-running-bg);
+  border-color: var(--tw-edge-running);
 }
 .teamwork-edge-pill.is-completed {
-  border-color: color-mix(in srgb, #10b981 55%, var(--border));
-  color: #059669;
+  border-color: var(--tw-edge-completed-border);
+  color: var(--tw-edge-completed);
 }
-.teamwork-edge-pill.is-blocked_permission {
-  border-color: #f59e0b;
-  background: color-mix(in srgb, #fef3c7 85%, var(--surface));
-  color: #b45309;
+.teamwork-edge-pill.is-chip.is-completed,
+.teamwork-edge-pill.is-chip.is-completed:hover {
+  background: var(--tw-edge-completed-bg);
+  border-color: var(--tw-edge-completed);
+}
+.teamwork-edge-pill.is-blocked_permission,
+.teamwork-edge-pill.is-blocked_permission:hover {
+  border-color: var(--tw-edge-blocked-border);
+  background: var(--tw-edge-blocked-bg);
+  color: var(--tw-edge-blocked);
 }
 .teamwork-edge-pill.is-failed {
-  border-color: #ef4444;
-  color: #dc2626;
+  border-color: var(--tw-edge-failed-border);
+  color: var(--tw-edge-failed);
+}
+.teamwork-edge-pill.is-chip.is-failed,
+.teamwork-edge-pill.is-chip.is-failed:hover {
+  background: var(--tw-edge-failed-bg);
+  border-color: var(--tw-edge-failed);
+}
+.teamwork-edge-pill.is-stopped {
+  border-style: dashed;
+  border-color: var(--tw-edge-stopped-border);
+  color: var(--tw-edge-stopped);
+}
+.teamwork-edge-pill.is-chip.is-stopped,
+.teamwork-edge-pill.is-chip.is-stopped:hover {
+  border-style: solid;
+  background: var(--tw-edge-stopped-bg);
+  border-color: var(--tw-edge-stopped-border);
+}
+.teamwork-edge-pill.is-disconnected {
+  border-style: dashed;
+  border-color: var(--tw-edge-disconnected-border);
+  color: var(--tw-edge-disconnected);
+}
+.teamwork-edge-pill.is-chip.is-disconnected,
+.teamwork-edge-pill.is-chip.is-disconnected:hover {
+  background: var(--tw-edge-disconnected-bg);
+  border-style: dashed;
+  border-color: var(--tw-edge-disconnected-border);
 }
 .teamwork-edge-pill.is-unbounded-cycle {
   border-color: #e09220;
   border-style: dashed;
 }
-.teamwork-edge-pill.is-stopped,
-.teamwork-edge-pill.is-disconnected {
-  border-style: dashed;
-  color: var(--muted, #777);
+
+/* Edge Full-Prompt Tooltip (Hover, Focus, or Selected on Shortened/Collapsed Labels) */
+.teamwork-edge-tooltip {
+  position: absolute;
+  z-index: 11;
+  pointer-events: none;
+  max-width: 264px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--raised, var(--surface, #fff)) 98%, transparent);
+  backdrop-filter: blur(10px);
+  color: var(--text);
+  box-shadow: var(--elev-2, 0 8px 24px rgba(0, 0, 0, 0.14));
+  font-size: 12px;
+  line-height: 1.45;
+}
+.teamwork-edge-tooltip.is-above {
+  transform: translate(-50%, -100%);
+}
+.teamwork-edge-tooltip.is-below {
+  transform: translate(-50%, 0);
+}
+.teamwork-edge-tooltip-status {
+  font-size: 11px;
+  font-weight: 600;
+  margin-bottom: 2px;
+  color: var(--muted);
+}
+.teamwork-edge-tooltip.is-running .teamwork-edge-tooltip-status {
+  color: var(--tw-edge-running);
+}
+.teamwork-edge-tooltip.is-completed .teamwork-edge-tooltip-status {
+  color: var(--tw-edge-completed);
+}
+.teamwork-edge-tooltip.is-blocked_permission .teamwork-edge-tooltip-status {
+  color: var(--tw-edge-blocked);
+}
+.teamwork-edge-tooltip.is-failed .teamwork-edge-tooltip-status {
+  color: var(--tw-edge-failed);
+}
+.teamwork-edge-tooltip.is-stopped .teamwork-edge-tooltip-status {
+  color: var(--tw-edge-stopped);
+}
+.teamwork-edge-tooltip.is-disconnected .teamwork-edge-tooltip-status {
+  color: var(--tw-edge-disconnected);
+}
+.teamwork-edge-tooltip-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 5;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 /* Canvas Nodes */

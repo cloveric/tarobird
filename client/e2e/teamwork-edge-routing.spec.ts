@@ -201,4 +201,133 @@ test.describe("Team work edges", () => {
       await page.screenshot({ path: info.outputPath(`${layout}.png`) });
     });
   }
+
+  for (const theme of ["light", "dark"] as const) {
+    test(`short edges shrink to fit, collapse to status chips, show full prompt tooltip, and stay consistent during drag (${theme})`, async ({ page }, info) => {
+      await page.goto(`${baseUrl}?layout=short&srvOffline=1&theme=${theme}`);
+      await expect(page.locator(".teamwork-node")).toHaveCount(14);
+      await expect(page.locator(".teamwork-edge-pill")).toHaveCount(7);
+      await page.waitForTimeout(300);
+
+      const longPill = page.locator('.teamwork-edge-pill[data-edge-id="edge_long_a_long_b"]');
+      const shrunkPill = page.locator('.teamwork-edge-pill[data-edge-id="edge_shrunk_a_shrunk_b"]');
+      const runChip = page.locator('.teamwork-edge-pill[data-edge-id="edge_chip_run_a_chip_run_b"]');
+      const doneChip = page.locator('.teamwork-edge-pill[data-edge-id="edge_chip_done_a_chip_done_b"]');
+      const stopChip = page.locator('.teamwork-edge-pill[data-edge-id="edge_chip_stop_a_chip_stop_b"]');
+      const blkChip = page.locator('.teamwork-edge-pill[data-edge-id="edge_chip_blk_a_chip_blk_b"]');
+      const offChip = page.locator('.teamwork-edge-pill[data-edge-id="edge_chip_off_a_chip_off_b"]');
+
+      await expect(longPill).toHaveAttribute("data-label-mode", "full");
+      await expect(shrunkPill).toHaveAttribute("data-label-mode", "shrunk");
+      await expect(shrunkPill).toContainText("1.8s");
+      for (const chip of [runChip, doneChip, stopChip, blkChip, offChip]) {
+        await expect(chip).toHaveAttribute("data-label-mode", "chip");
+      }
+      await expect(runChip).toHaveClass(/is-running/);
+      await expect(doneChip).toHaveClass(/is-completed/);
+      await expect(stopChip).toHaveClass(/is-failed/);
+      await expect(blkChip).toHaveClass(/is-blocked_permission/);
+      await expect(offChip).toHaveClass(/is-disconnected/);
+
+      // Verify in real rendered pixels: no pill overlaps any card, and each edge
+      // keeps at least 16px of visible line (scaled by zoom) next to both ports.
+      const geometryCheck = await page.evaluate(() => {
+        const world = document.querySelector<HTMLElement>(".teamwork-canvas-world")!;
+        const zoomMatch = world.style.transform.match(/scale\(([^)]+)\)/);
+        const zoom = zoomMatch ? Number(zoomMatch[1]) : 1;
+        const rect = (el: Element) => {
+          const r = el.getBoundingClientRect();
+          return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+        };
+        const nodes = [...document.querySelectorAll<HTMLElement>(".teamwork-node[data-node-id]")].map(el => ({
+          id: el.dataset.nodeId!,
+          box: rect(el),
+        }));
+        const edges = [...document.querySelectorAll<SVGGElement>(".teamwork-edge-group")].map(group => {
+          const path = group.querySelector<SVGPathElement>(".teamwork-edge-path")!;
+          const m = path.getScreenCTM()!;
+          const s = path.getPointAtLength(0);
+          const e = path.getPointAtLength(path.getTotalLength());
+          return {
+            id: `edge_${group.dataset.from}_${group.dataset.to}`,
+            startX: m.a * s.x + m.c * s.y + m.e,
+            endX: m.a * e.x + m.c * e.y + m.e,
+          };
+        });
+        const pills = [...document.querySelectorAll<HTMLElement>(".teamwork-edge-pill[data-edge-id]")].map(el => ({
+          id: el.dataset.edgeId!,
+          mode: el.dataset.labelMode!,
+          box: rect(el),
+        }));
+        return { zoom, nodes, edges, pills };
+      });
+
+      const overlap = (a: Rect, b: Rect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+      const edgeById = new Map(geometryCheck.edges.map(e => [e.id, e]));
+      for (const pill of geometryCheck.pills) {
+        for (const node of geometryCheck.nodes) {
+          expect(overlap(pill.box, node.box), `${pill.id} covers ${node.id}`).toBe(false);
+        }
+        const edge = edgeById.get(pill.id)!;
+        const leftGapWorld = (pill.box.left - edge.startX) / geometryCheck.zoom;
+        const rightGapWorld = (edge.endX - pill.box.right) / geometryCheck.zoom;
+        expect(leftGapWorld, `${pill.id} left port clearance`).toBeGreaterThanOrEqual(15);
+        expect(rightGapWorld, `${pill.id} right port clearance`).toBeGreaterThanOrEqual(15);
+      }
+
+      // Hovering a collapsed chip shows the full prompt tooltip; clicking selects it and opens the inspector.
+      await blkChip.hover();
+      const tooltip = page.getByRole("tooltip");
+      await expect(tooltip).toBeVisible();
+      await expect(tooltip).toContainText("未开跨主机权限 · 点此开启");
+      await expect(tooltip).toContainText("跨主机发送构建产物并执行验收测试");
+
+      await doneChip.click();
+      await expect(page.getByRole("region", { name: "连线任务安排" }).locator("textarea")).toHaveValue("核对成片字幕时间轴并导出最终成片");
+      // Moving mouse away keeps the selected chip's tooltip visible.
+      await page.mouse.move(4, 4);
+      await expect(tooltip).toBeVisible();
+      await expect(tooltip).toContainText("核对成片字幕时间轴并导出最终成片");
+      await expect(tooltip).toContainText("2.4s");
+      await page.screenshot({ path: info.outputPath(`short-${theme}.png`) });
+
+      // Drag long_b left toward long_a and verify live shrink -> chip during drag matches after release.
+      const card = page.locator('.teamwork-node[data-node-id="long_b"]');
+      const header = (await card.locator(".teamwork-node-head").boundingBox())!;
+      const startX = header.x + 30;
+      const startY = header.y + 8;
+      await page.mouse.move(startX, startY);
+      await page.mouse.down();
+      // Pull ~100px closer (in screen px scaled by zoom): should shrink cleanly during drag.
+      await page.mouse.move(startX - Math.round(100 * geometryCheck.zoom), startY, { steps: 6 });
+      await expect(longPill).toHaveAttribute("data-label-mode", "shrunk");
+      // Pull ~160px closer total: should collapse to chip during drag.
+      await page.mouse.move(startX - Math.round(160 * geometryCheck.zoom), startY, { steps: 6 });
+      await expect(longPill).toHaveAttribute("data-label-mode", "chip");
+      await page.mouse.up();
+      // After release, it stays collapsed to chip.
+      await expect(longPill).toHaveAttribute("data-label-mode", "chip");
+    });
+  }
+
+  for (const [lang, expectedStopped, expectedBlocked] of [
+    ["en", "Stopped", "Cross-host permission needed · Click to allow"],
+    ["ja", "停止済み", "クロスホスト権限が必要・クリックして許可"],
+  ] as const) {
+    test(`stopped and blocked short-edge chips localize tooltips cleanly (${lang})`, async ({ page }) => {
+      await page.goto(`${baseUrl}?layout=short&runStatus=stopped&srvOffline=1&lang=${lang}`);
+      const stopChip = page.locator('.teamwork-edge-pill[data-edge-id="edge_chip_stop_a_chip_stop_b"]');
+      const blkChip = page.locator('.teamwork-edge-pill[data-edge-id="edge_chip_blk_a_chip_blk_b"]');
+      await expect(stopChip).toHaveAttribute("data-label-mode", "chip");
+      await expect(stopChip).toHaveClass(/is-stopped/);
+      await stopChip.hover();
+      const tooltip = page.getByRole("tooltip");
+      await expect(tooltip).toBeVisible();
+      await expect(tooltip).toContainText(expectedStopped);
+      await expect(tooltip).toContainText("已停止的归档校验任务");
+
+      await blkChip.hover();
+      await expect(tooltip).toContainText(expectedBlocked);
+    });
+  }
 });
