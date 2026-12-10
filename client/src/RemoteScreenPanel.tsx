@@ -16,6 +16,7 @@ import { isMobileScreenApp, mobileScreenViewerTransport, screenViewerFlight } fr
 import { isScreenReasonCode } from "./screen-errors.js";
 import { useScreenMobileLifecycle } from "./use-screen-mobile-lifecycle.js";
 import { ScreenTouch, SCREEN_TOUCH_HOLD_MS, type ScreenTransform } from "./screen-touch.js";
+import { readHideTargetCursorPreference, resolveDesktopCanvasPointer, resolveHideCursorUnavailable, writeHideTargetCursorPreference } from "./screen-cursor-preference.js";
 
 // A phone on its side keeps the picture at full height: the heading becomes a
 // right-hand rail and the status a small label over the picture. Tablets and
@@ -203,6 +204,8 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const activeNow=useRef(true);activeNow.current=!mobile||mobileForeground&&visible&&document.documentElement.dataset.mobileLocked!=="true";
   const chrome=useRef<HTMLDivElement>(null), hideTimer=useRef<ReturnType<typeof setTimeout>>(undefined);
   const [tools,setTools]=useState(false),[chromeVisible,setChromeVisible]=useState(true),[showMetrics,setShowMetrics]=useState(false);
+  const [hideTargetCursor,setHideTargetCursor]=useState<boolean>(()=>readHideTargetCursorPreference());
+  const hideTargetCursorRef=useRef(hideTargetCursor);hideTargetCursorRef.current=hideTargetCursor;
   const closing=useRef<object>(undefined),[isClosing,setClosing]=useState(false);
   // Navigation hides this Host-owned viewer without unmounting it. A pending
   // close belongs to the visibility instance where the user requested it.
@@ -240,7 +243,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   useEffect(()=>{clearTouch();touch.current?.setControl(state.controlling&&state.fresh);},[state.controlling,state.fresh]);
   useEffect(()=>{const target=canvas.current;if(!target)return;const wheel=(e:WheelEvent)=>{const current=viewer.current;if(!current?.state.controlling)return;e.preventDefault();const factor=e.deltaMode===1?16:e.deltaMode===2?target.clientHeight:1;current.wheel({kind:"wheel",...point(e),dx:Math.max(-2000,Math.min(2000,e.deltaX*factor)),dy:Math.max(-2000,Math.min(2000,e.deltaY*factor))});};target.addEventListener("wheel",wheel,{passive:false});return()=>target.removeEventListener("wheel",wheel);},[]);
   useLayoutEffect(()=>{if(!wide||!visible){setBounds(undefined);return;}const shell=panel.current?.parentElement,main=shell?.querySelector<HTMLElement>(":scope > .conversation-main");if(!shell||!main)return;const measure=()=>{const a=shell.getBoundingClientRect(),b=main.getBoundingClientRect();setBounds({left:b.left-a.left,top:b.top-a.top,width:a.right-b.left,height:b.height});};const ro=new ResizeObserver(measure);ro.observe(shell);ro.observe(main);measure();return()=>ro.disconnect();},[wide,visible]);
-  const connect=(requested:ScreenQuality=quality,legacy=legacyQuality)=>{
+  const connect=(requested:ScreenQuality=quality,legacy=legacyQuality,hideCursorOverride?:boolean)=>{
     if(mobile&&!activeNow.current)return;
     const n=++attempt.current,previous=lifecycle.opening;
     viewer.current?.dispose();viewer.current=undefined;setError("");setNotice("");setState({state:"connecting",controlling:false,pending:false,fresh:false});
@@ -259,7 +262,8 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       const flight=connection.state.screenFlightAvailable?await screenViewerFlight():undefined;if(n!==attempt.current)return;
       const openStartMs = Date.now(), openMonoStart = performance.now();
       const adaptiveResolution = connection.state.screenAdaptiveAvailable && !mobile ? true : undefined;
-      const result=await connection.screenOpen({desktopId:s.desktop.desktopId,displayId:d.id,displayRevision:d.revision,requestId:crypto.randomUUID(),codecs,...(explicit?{quality:requested}:{}),...(flight?{flight}:{}),...(adaptiveResolution?{adaptiveResolution}:{})}, !mobile);
+      const hideCursor = !mobile ? (hideCursorOverride ?? hideTargetCursorRef.current) : undefined;
+      const result=await connection.screenOpen({desktopId:s.desktop.desktopId,displayId:d.id,displayRevision:d.revision,requestId:crypto.randomUUID(),codecs,...(explicit?{quality:requested}:{}),...(flight?{flight}:{}),...(adaptiveResolution?{adaptiveResolution}:{})}, !mobile, hideCursor);
       const openEndMs = Date.now(), openMonoRtt = Math.max(0, performance.now() - openMonoStart);
       const serverTimeOffsetMs = typeof (result as { serverTimeOffsetMs?: number }).serverTimeOffsetMs === "number"
         ? (result as { serverTimeOffsetMs: number }).serverTimeOffsetMs
@@ -289,16 +293,48 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     finally{if(closing.current===token){closing.current=undefined;setClosing(false);}}
   };
   const changeQuality=(value:ScreenQuality)=>{setQuality(value);setError("");if(state.state!=="closed")void connect(value);};
+  const changeHideTargetCursor=(next:boolean)=>{
+    setHideTargetCursor(next);
+    hideTargetCursorRef.current=next;
+    writeHideTargetCursorPreference(next);
+    if(state.state!=="closed"&&state.hideCursorNegotiated)viewer.current?.setHideTargetCursor(next);
+  };
+  useEffect(()=>{
+    if(!mobile&&state.state!=="closed"&&state.hideCursorLiveSwitchFailed&&!hideTargetCursorRef.current){
+      void connect(quality,legacyQuality,false);
+    }
+  },[mobile,state.state,state.hideCursorLiveSwitchFailed]);
   const point=(e:{clientX:number;clientY:number})=>{const b=canvas.current!.getBoundingClientRect();return{x:Math.max(0,Math.min(1,(e.clientX-b.left)/b.width)),y:Math.max(0,Math.min(1,(e.clientY-b.top)/b.height))};};
   const touchPoint=(e:{clientX:number;clientY:number})=>{const b=viewport.current!.getBoundingClientRect();return{x:e.clientX-b.left,y:e.clientY-b.top};};
   const shortcut=(codes:readonly string[])=>{if(!state.controlling)return;canvas.current?.focus();for(const code of codes)viewer.current?.input({kind:"key",code,down:true});for(const code of [...codes].reverse())viewer.current?.input({kind:"key",code,down:false});};
   // Keys and shortcuts follow the controlled computer; mobile hardware keys
   // use the controller platform instead of the browser user-agent brand.
   const target = status?.desktop?.platform ?? "macos", remap = screenModifierModeApplies(controller, target);
-  // Legacy and touch sessions retain the captured pointer. On a negotiated
-  // desktop, a small local aim point distinguishes feedback from the remote
-  // arrow when the capturer cannot separate it or the app uses a custom shape.
-  const pointer = !mobile && state.controlling && state.fresh ? state.pointer ?? "none" : undefined;
+  const hideCursorUnavailable = resolveHideCursorUnavailable({
+    mobile,
+    hostSupportsHideCursor: connState.screenHideCursorAvailable === true,
+    statusHideCursorAvailable: status?.hideCursorAvailable,
+    connected: state.state !== "closed",
+    hideCursorNegotiated: state.hideCursorNegotiated,
+    hideCursorSupported: state.hideCursorSupported,
+  });
+  const hideCursorUnavailableReason = hideCursorUnavailable === "capture_unsupported"
+    ? t("当前目标电脑的屏幕采集不支持隐藏鼠标指针。")
+    : hideCursorUnavailable === "host_unsupported"
+      ? t("此主机或目标电脑的 App 暂不支持隐藏远端鼠标指针，请更新后重试。")
+      : "";
+  // When target cursor exclusion is active, show only our small aim dot.
+  // When the setting is off, keep existing separate-pointer / embedded behavior.
+  const pointer = resolveDesktopCanvasPointer({
+    mobile,
+    controlling: state.controlling,
+    fresh: state.fresh,
+    hideTargetCursor,
+    pointer: state.pointer,
+    hideCursorSupported: state.hideCursorSupported,
+    targetCursorHidden: state.targetCursorHidden,
+  });
+  const aimPointer = pointer === "embedded" || pointer === "aim";
   // Reasons name the computer last read for this Host: once a session ends its
   // desktop service may be gone (sleep, App quit), leaving no platform to read.
   if(status?.desktop?.platform)knownTarget.current={connection,platform:status.desktop.platform};
@@ -409,6 +445,13 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         : <p className="screen-touch-help">{t("在被控电脑的「屏幕控制设置」中更改 UDP 加速。")}</p>}
     </div>}
     <label className="screen-display screen-metrics-toggle" onMouseDown={e=>e.preventDefault()}><span>{t("性能数据覆盖层")}</span><input type="checkbox" checked={showMetrics} onMouseDown={e=>e.preventDefault()} onChange={e=>setShowMetrics(e.target.checked)}/></label>
+    {!mobile && <div className="screen-cursor-setting">
+      <label className={`screen-display screen-metrics-toggle${hideCursorUnavailableReason ? " screen-setting-unavailable" : ""}`} onMouseDown={e=>e.preventDefault()}>
+        <span>{t("隐藏被控电脑的鼠标指针")}{hideCursorUnavailableReason && <small className="screen-setting-unavailable-badge">{t("不可用")}</small>}</span>
+        <input type="checkbox" checked={!hideCursorUnavailableReason && hideTargetCursor} disabled={!!hideCursorUnavailableReason} onMouseDown={e=>e.preventDefault()} onChange={e=>changeHideTargetCursor(e.target.checked)}/>
+      </label>
+      {hideCursorUnavailableReason && <p className="screen-touch-help screen-cursor-reason">{hideCursorUnavailableReason}</p>}
+    </div>}
     {state.state !== "closed" && !udpConnected && <button onMouseDown={e=>e.preventDefault()} onClick={()=>{viewer.current?.requestKeyframe();setTools(false);}}>{t("刷新画面")}</button>}
     <label className="screen-display">{t("显示器")}<select aria-label={t("显示器")} value={display} onChange={e=>{disconnect();setDisplay(e.target.value);}}>{status?.desktop?.displays.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
     <div className="screen-shortcuts"><details><summary onMouseDown={e=>e.preventDefault()}>{t("发送组合键")}</summary><div>{screenShortcuts(target).map(shortcut=><button key={shortcut.id} disabled={!state.controlling} onMouseDown={e=>e.preventDefault()} onClick={e=>{canvas.current?.focus();for(const code of shortcut.codes)viewer.current?.input({kind:"key",code,down:true});for(const code of [...shortcut.codes].reverse())viewer.current?.input({kind:"key",code,down:false});e.currentTarget.closest("details")?.removeAttribute("open");}}>{shortcut.label[locale] ?? shortcut.label.en}</button>)}</div></details>{remap&&<select aria-label={controller==="windows"?t("Windows 修饰键"):t("Mac 修饰键")} value={modifierMode} onChange={e=>{viewer.current?.release();setModifierMode(e.target.value as ScreenModifierMode);}}>{controller==="windows"?<><option value="command">Ctrl → ⌘ · Win → ⌃</option><option value="physical">Ctrl → ⌃ · Win → ⌘</option></>:<><option value="command">⌘ → Ctrl · ⌃ → Win</option><option value="physical">⌃ → Ctrl · ⌘ → Win</option></>}</select>}</div>
@@ -420,7 +463,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     <div className="screen-stage">
     <div ref={viewport} className={`screen-viewport${!mobile&&scale==="fit"?" screen-fit":""}`} onPointerDown={e=>{if(!mobile||e.pointerType==="mouse")return;e.preventDefault();canvas.current?.focus({preventScroll:true});e.currentTarget.setPointerCapture(e.pointerId);touch.current?.down(e.pointerId,touchPoint(e),performance.now());clearTimeout(holdTimer.current);holdTimer.current=setTimeout(()=>touch.current?.hold(performance.now()),SCREEN_TOUCH_HOLD_MS);}} onPointerMove={e=>{if(!mobile||e.pointerType==="mouse")return;e.preventDefault();touch.current?.move(e.pointerId,touchPoint(e));if(!touchFrame.current)touchFrame.current=requestAnimationFrame(()=>{touchFrame.current=0;touch.current?.flush();});}} onPointerUp={e=>{if(!mobile||e.pointerType==="mouse")return;e.preventDefault();clearTimeout(holdTimer.current);touch.current?.up(e.pointerId);if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);}} onPointerCancel={()=>{if(mobile)clearTouch();}} onLostPointerCapture={e=>{if(mobile&&touch.current?.hasPointer(e.pointerId))clearTouch();}}>
       <div className="screen-surface" style={mobile?{width:fitSize.width,height:fitSize.height,transform:`translate(-50%,-50%) translate(${transform.x}px,${transform.y}px) scale(${transform.zoom})`}:scale==="fit"?(state.width&&state.height?{aspectRatio:`${state.width}/${state.height}`,width:`min(100cqw, calc(100cqh * ${state.width/state.height}))`}:undefined):{width:(state.width??640)*Number(scale),height:(state.height??360)*Number(scale)}}>
-      <canvas ref={canvas} tabIndex={0} style={{cursor:pointer==="embedded"?undefined:pointer}} aria-label={t("{0}的远程屏幕",hostName)} className={[state.fresh?"":"screen-stale",pointer==="embedded"?"screen-pointer-aim":""].filter(Boolean).join(" ")}
+      <canvas ref={canvas} tabIndex={0} style={{cursor:aimPointer?undefined:pointer}} aria-label={t("{0}的远程屏幕",hostName)} className={[state.fresh?"":"screen-stale",aimPointer?"screen-pointer-aim":""].filter(Boolean).join(" ")}
         onBlur={e=>{if(!mobile||!panel.current?.contains(e.relatedTarget as Node|null))viewer.current?.release();}} onContextMenu={e=>{if(state.controlling||mobile)e.preventDefault();}}
         onPointerDown={e=>{if(mobile&&e.pointerType!=="mouse"||!state.controlling)return;e.preventDefault();e.currentTarget.focus();e.currentTarget.setPointerCapture(e.pointerId);if(e.button>=0&&e.button<=2){const at=performance.now(),last=lastClick.current;const count=last&&last.button===e.button&&at-last.at<=450&&Math.hypot(e.clientX-last.x,e.clientY-last.y)<=4&&last.count<3?(last.count+1) as 2|3:1;lastClick.current={button:e.button,x:e.clientX,y:e.clientY,at,count};viewer.current?.input({kind:"button",...point(e),button:e.button as 0|1|2,down:true,clicks:count});}}}
         onPointerUp={e=>{if(mobile&&e.pointerType!=="mouse"||!state.controlling)return;e.preventDefault();if(e.button>=0&&e.button<=2)viewer.current?.input({kind:"button",...point(e),button:e.button as 0|1|2,down:false,clicks:lastClick.current?.button===e.button?lastClick.current.count:1});if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);}}

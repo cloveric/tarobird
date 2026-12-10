@@ -1258,6 +1258,92 @@ test('desktop cursor switches only on confirmed capture settings and restores th
   assert.equal(b.track.stopped, false);
 });
 
+test('hideCursor starts with cursor never when requested, falls back to applyConstraints, and reports unsupported when ignored', async () => {
+  const mkCore = (mode, { ignoreApply = false, capabilities = ['always', 'never'] } = {}) => {
+    const sent = [], seenConstraints = [];
+    let currentCursor = mode;
+    let applied = {};
+    const track = {
+      stopped: false,
+      stop() { this.stopped = true; },
+      getSettings: () => ({ cursor: currentCursor, width: 1280, height: 720 }),
+      getCapabilities: () => (capabilities ? { cursor: capabilities } : {}),
+      getConstraints: () => ({ width: { max: 1280 }, frameRate: { max: 15 }, cursor: currentCursor }),
+      applyConstraints: async constraints => {
+        applied = constraints;
+        if (!ignoreApply && constraints.cursor) currentCursor = constraints.cursor;
+      },
+      addEventListener() {},
+    };
+    class Encoder {
+      static async isConfigSupported(config) { return { supported: config.bitrateMode === 'quantizer' }; }
+      configure() { this.state = 'configured'; }
+      encode() {}
+      close() { this.state = 'closed'; }
+    }
+    class Processor {
+      constructor() { this.readable = { getReader: () => ({ read: () => new Promise(() => {}), cancel() {} }) }; }
+    }
+    const core = createCaptureCore({
+      send: m => sent.push(m),
+      getDisplayMedia: async constraints => {
+        seenConstraints.push(constraints);
+        if (mode === 'follow') currentCursor = constraints.video.cursor;
+        return { getVideoTracks: () => [track], getTracks: () => [track] };
+      },
+      VideoEncoder: Encoder,
+      VideoFrame: class { close() {} },
+      OffscreenCanvas: class { getContext() { return { drawImage() {} }; } },
+      MediaStreamTrackProcessor: Processor,
+      writeScreenFrame,
+      timers: { setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {} },
+    });
+    return { core, sent, seenConstraints, getCursor: () => currentCursor, getApplied: () => applied };
+  };
+
+  // 1. Direct getDisplayMedia({ video: { cursor: 'never' } }) honored
+  const direct = mkCore('follow');
+  await direct.core.handle({ type: 'start', sessionId: 's1', streamGeneration: 1, geometryRevision: 1, codecs: ['h264'], encode: { width: 1280, height: 720 }, fps: 15, hideCursor: true });
+  assert.equal(direct.seenConstraints[0].video.cursor, 'never');
+  assert.equal(direct.sent.find(m => m.type === 'started').canHideCursor, true);
+  assert.equal(direct.sent.find(m => m.type === 'started').cursorHidden, true);
+
+  // Live toggle OFF then ON preserves other constraints and echoes seq
+  await direct.core.handle({ type: 'hide-cursor', sessionId: 's1', hide: false, seq: 1 });
+  assert.equal(direct.getCursor(), 'always');
+  assert.deepEqual(direct.getApplied().width, { max: 1280 });
+  assert.deepEqual(direct.sent.at(-1), { type: 'hide-cursor', sessionId: 's1', seq: 1, supported: true, hidden: false });
+  await direct.core.handle({ type: 'hide-cursor', sessionId: 's1', hide: true, seq: 2 });
+  assert.equal(direct.getCursor(), 'never');
+  assert.deepEqual(direct.sent.at(-1), { type: 'hide-cursor', sessionId: 's1', seq: 2, supported: true, hidden: true });
+  await direct.core.handle({ type: 'stop', sessionId: 's1' });
+
+  // 2. getDisplayMedia ignores cursor:'never' initially, applyConstraints succeeds
+  const fallbackApply = mkCore('always');
+  await fallbackApply.core.handle({ type: 'start', sessionId: 's2', streamGeneration: 1, geometryRevision: 1, codecs: ['h264'], encode: { width: 1280, height: 720 }, fps: 15, hideCursor: true });
+  assert.equal(fallbackApply.getCursor(), 'never');
+  assert.equal(fallbackApply.sent.find(m => m.type === 'started').canHideCursor, true);
+  assert.equal(fallbackApply.sent.find(m => m.type === 'started').cursorHidden, true);
+  await fallbackApply.core.handle({ type: 'stop', sessionId: 's2' });
+
+  // 3. Backend ignores cursor:'never' completely -> reports unsupported cleanly
+  const ignored = mkCore('always', { ignoreApply: true });
+  await ignored.core.handle({ type: 'start', sessionId: 's3', streamGeneration: 1, geometryRevision: 1, codecs: ['h264'], encode: { width: 1280, height: 720 }, fps: 15, hideCursor: true });
+  assert.equal(ignored.sent.find(m => m.type === 'started').canHideCursor, false);
+  assert.equal(ignored.sent.find(m => m.type === 'started').cursorHidden, false);
+  await ignored.core.handle({ type: 'hide-cursor', sessionId: 's3', hide: true, seq: 3 });
+  assert.deepEqual(ignored.sent.at(-1), { type: 'hide-cursor', sessionId: 's3', seq: 3, supported: false, hidden: false });
+  await ignored.core.handle({ type: 'stop', sessionId: 's3' });
+
+  // 4. Start with hideCursor false on an unsupported capturer (no 'never' capability)
+  const unsupportedOff = mkCore('always', { ignoreApply: true, capabilities: ['always'] });
+  await unsupportedOff.core.handle({ type: 'start', sessionId: 's4', streamGeneration: 1, geometryRevision: 1, codecs: ['h264'], encode: { width: 1280, height: 720 }, fps: 15, hideCursor: false });
+  assert.equal(unsupportedOff.seenConstraints[0].video.cursor, 'always');
+  assert.equal(unsupportedOff.sent.find(m => m.type === 'started').canHideCursor, false);
+  assert.equal(unsupportedOff.sent.find(m => m.type === 'started').cursorHidden, false);
+  await unsupportedOff.core.handle({ type: 'stop', sessionId: 's4' });
+});
+
 for (const [sourceName, sampleCount, arrivalMs] of [
   ['75 Hz', 75, i => i * 1000 / 75],
   ['59.94 Hz with alternating 0.85 ms jitter', 60, i => i * 1001 / 60 + (i % 2 ? -0.85 : 0.85)],
