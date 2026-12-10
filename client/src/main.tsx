@@ -5,6 +5,7 @@ import { lockIosAppPageZoom } from "./ios-page-zoom.js";
 import { installDesktopWindowChrome } from "./desktop-window-chrome.js";
 import { installNativeContextMenu } from "./native-context-menu.js";
 import { installFocusIntent } from "./focus-intent.js";
+import { installMacFirstMouseGuard } from "./macos-first-mouse-guard.js";
 import { installMessageActionHover } from "./message-action-hover.js";
 import { installMessageSelectionCopy } from "./message-selection-clipboard.js";
 import { AttachmentDropFeedback } from "./AttachmentDropFeedback.js";
@@ -50,13 +51,14 @@ const stopWindowChrome = installDesktopWindowChrome();
 // Android's native container owns system bars/cutouts; viewport.ts handles the
 // keyboard overlay. Zero safe tokens apply before React and survive navigation.
 if (Capacitor.getPlatform() === "android") document.documentElement.dataset.nativeInsets = "android";
+const stopMacFirstMouseGuard = installMacFirstMouseGuard();
 const stopContextMenu = installNativeContextMenu();
 const stopFocusIntent = installFocusIntent();
 const stopMessageActionHover = installMessageActionHover();
 const stopMessageSelectionCopy = installMessageSelectionCopy();
 const stopFileNavigation = installAttachmentDropGuard();
 const stopModalHistory = installModalHistoryGuard();
-if (import.meta.hot) import.meta.hot.dispose(() => { stopMotion(); stopWindowChrome(); stopContextMenu(); stopFocusIntent(); stopMessageActionHover(); stopMessageSelectionCopy(); stopFileNavigation(); stopModalHistory(); });
+if (import.meta.hot) import.meta.hot.dispose(() => { stopMotion(); stopWindowChrome(); stopMacFirstMouseGuard(); stopContextMenu(); stopFocusIntent(); stopMessageActionHover(); stopMessageSelectionCopy(); stopFileNavigation(); stopModalHistory(); });
 // Scratch from a crashed window must also clear before pairing/reset recovery.
 // Web Locks keep other windows' active transfers and previews safe.
 void sweepTemporaryDownloads().catch(() => undefined);

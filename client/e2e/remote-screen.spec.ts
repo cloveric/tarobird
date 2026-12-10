@@ -896,3 +896,73 @@ for (const target of ["macos", "windows"]) {
     await expect(canvas).not.toHaveCSS("cursor", "text");
   });
 }
+
+test("macOS first-mouse activating clicks deliver first click on canvas, release on Stop/chat, and block accidental Start when not paused", async ({ page }) => {
+  const startBtn = page.getByRole("button", { name: "开始控制", exact: true });
+  const stopBtn = page.getByRole("button", { name: "停止控制", exact: true });
+  const canvas = page.locator("canvas");
+  const chat = page.getByLabel("本地聊天草稿");
+  const status = page.locator(".screen-state[role=status]");
+
+  const activatingClick = async (locator: ReturnType<typeof page.locator>, fx = 0.5, fy = 0.5) => {
+    const box = (await locator.boundingBox())!;
+    await page.mouse.move(box.x + box.width * fx, box.y + box.height * fy);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await page.mouse.down();
+    await page.mouse.up();
+  };
+
+  // 1. When NOT paused-controlling, clicking an unfocused macOS window on Start control is suppressed;
+  //    the follow-up click on the active window starts control normally.
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await activatingClick(startBtn);
+  await expect(stopBtn).toHaveCount(0);
+  await expect(startBtn).toBeEnabled();
+  await startBtn.click();
+  await expect(stopBtn).toBeVisible();
+
+  // 2. Blur while controlling, then simulate macOS activating click on <canvas>:
+  //    window focus arrives first, then click lands on canvas on the same lease.
+  const inputsBeforeCanvas = await page.evaluate(() => (window as any).screenFixture.commands.filter((c: any) => c.type === "input").length);
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await expect(status).toContainText("已暂停输入，点击画面继续");
+  await activatingClick(canvas, 0.3, 0.4);
+  await expect(status).toContainText("正在控制");
+  await expect.poll(async () => page.evaluate((since: number) =>
+    (window as any).screenFixture.commands.filter((c: any) => c.type === "input").slice(since).map((c: any) => [c.event.kind, c.event.down]),
+    inputsBeforeCanvas,
+  )).toEqual([["button", true], ["button", false]]);
+  expect(await page.evaluate(() => (window as any).screenFixture.commands.filter((c: any) => c.type === "control").length)).toBe(1);
+
+  // 3. Blur while controlling, then activating click on local chat <textarea>:
+  //    releases control cleanly without resuming and focuses local chat so typing stays local.
+  const inputsBeforeChat = await page.evaluate(() => (window as any).screenFixture.commands.filter((c: any) => c.type === "input").length);
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await expect(status).toContainText("已暂停输入，点击画面继续");
+  const focusBeforeChat = await page.evaluate(() => (window as any).screenFixture.commands.filter((c: any) => c.type === "input-focus").length);
+  await activatingClick(chat);
+  await expect(startBtn).toBeEnabled();
+  await expect(stopBtn).toHaveCount(0);
+  expect(await page.evaluate((since: number) =>
+    (window as any).screenFixture.commands.filter((c: any) => c.type === "input-focus").slice(since),
+    focusBeforeChat,
+  )).toEqual([]);
+  await page.keyboard.type("本地回复");
+  expect(await chat.inputValue()).toContain("本地回复");
+  expect(await page.evaluate(() => (window as any).screenFixture.commands.filter((c: any) => c.type === "input").length)).toBe(inputsBeforeChat);
+
+  // 4. Re-acquire control, blur, then activating click on "停止控制":
+  //    releases control cleanly without silently resuming.
+  await startBtn.click();
+  await expect(stopBtn).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await expect(status).toContainText("已暂停输入，点击画面继续");
+  const focusBeforeStop = await page.evaluate(() => (window as any).screenFixture.commands.filter((c: any) => c.type === "input-focus").length);
+  await activatingClick(stopBtn);
+  await expect(startBtn).toBeEnabled();
+  await expect(stopBtn).toHaveCount(0);
+  expect(await page.evaluate((since: number) =>
+    (window as any).screenFixture.commands.filter((c: any) => c.type === "input-focus").slice(since),
+    focusBeforeStop,
+  )).toEqual([]);
+});

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { RemoteScreenPanel } from "../../src/RemoteScreenPanel.js";
+import { installMacFirstMouseGuard } from "../../src/macos-first-mouse-guard.js";
 import type { HubConnection } from "../../src/connection.js";
 import type { ScreenUdpStatus } from "../../../src/client-protocol/screen-metrics.js";
 import { writeScreenFrame } from "../../../src/client-protocol/screen-wire.js";
@@ -30,6 +31,7 @@ function status(controlling=false,reason?:string){state.port!.postMessage({type:
  }
  if(command==="screen_viewer_close"){state.active=false;clearInterval(state.timer);state.stops.push(args.sessionId);state.port?.close();return null;}return null;
 }};
+installMacFirstMouseGuard();
 const listeners=new Set<()=>void>();
 const rtcFixture = state as typeof state & {
  holdRelayLease?: boolean;

@@ -526,9 +526,9 @@ export class RemoteScreenViewer {
       if (!event.session.controlAllowed) this.clearControlWait();
       const permitted = this.controlRequested && this.visible && (event.streamGeneration ?? 0) >= this.controlGeneration;
       const lease = permitted ? event.lease : undefined;
-      if (lease?.id !== this.lease?.id) {
+      const leaseChanged = lease?.id !== this.lease?.id;
+      if (leaseChanged) {
         this.inputPaused = false;
-        this.update({ pointer: lease && this.join.localCursor ? "embedded" : undefined, inputPaused: false });
         this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear(); this.lastRenewAt = -Infinity;
         this.sequence = 0;
         this.leaseInputTransport = lease && this.rtcActive && this.rtc?.inputOpen ? "udp_datachannel" : "tcp";
@@ -538,7 +538,8 @@ export class RemoteScreenViewer {
       const controlling = !!lease && event.session.state === "controlling";
       if (controlling || event.session.reason || event.session.state === "closed" || !event.session.controlAllowed) this.pausedReason = undefined;
       const reason = event.session.reason ?? (controlling ? undefined : this.pausedReason);
-      this.update({ state: event.session.state === "controlling" && !controlling ? "viewing" : event.session.state, reason, controlAllowed: event.session.controlAllowed, controlling, inputTransport: controlling ? this.leaseInputTransport : undefined,
+      this.update({ ...(leaseChanged ? { pointer: lease && this.join.localCursor ? "embedded" : undefined, inputPaused: false } : {}),
+        state: event.session.state === "controlling" && !controlling ? "viewing" : event.session.state, reason, controlAllowed: event.session.controlAllowed, controlling, inputTransport: controlling ? this.leaseInputTransport : undefined,
         pending: !!this.controlWait || this.controlRequested && (!!event.controlPending || !permitted), ...(!this.picture ? { fresh: false } : {}) });
       if (event.session.state === "closed") { this.update({ fresh: false, controlling: false, pending: false }); this.dispose(); }
     }
