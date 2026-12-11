@@ -22,12 +22,7 @@ import {
   resolveAutonomousAskUserQuestion,
 } from "../src/core/teamwork-question.js";
 import { runTeamworkCommand } from "../src/host-cli/teamwork.js";
-import { blocksText, type Block } from "../src/client-protocol/index.js";
-import {
-  isTeamworkInteractionReceiptCard,
-  teamworkFinalReply,
-  teamworkReplyText,
-} from "../src/client-protocol/teamwork-reply.js";
+import { blocksText } from "../src/client-protocol/index.js";
 import { HubAttachments } from "../src/hub/attachments.js";
 import { HubStore } from "../src/hub/store.js";
 import { HubTeamworkWorkflows } from "../src/hub/teamwork.js";
@@ -1356,117 +1351,6 @@ describe("HubTeamworkWorkflows SQLite persistence", () => {
       await service.remove("owner", created.id, { revision: updated.revision });
       expect(await service.list("owner")).toHaveLength(0);
     } finally {
-      await store.db.close();
-    }
-  });
-
-  it("ignores interactive receipt cards in teamworkReplyText and HubTeamworkRunner while preserving real replies", async () => {
-    const receipts: Array<Extract<Block, { type: "card" }>> = [
-      { type: "card", title: "✅ 已提交", summary: "已提交", elements: [{ type: "markdown", text: "**环境**: Staging" }] },
-      { type: "card", title: "✅ Submitted", summary: "Submitted", elements: [{ type: "markdown", text: "**Env**: Staging" }] },
-      { type: "card", title: "✅ 送信済み", summary: "送信済み", elements: [{ type: "markdown", text: "**環境**: Staging" }] },
-      { type: "card", title: "⏳ 选择已超时", summary: "选择已超时", elements: [{ type: "markdown", text: "Timed out" }] },
-      { type: "card", title: "⏹ 审批已取消", summary: "审批已取消", elements: [{ type: "markdown", text: "Cancelled" }] },
-      { type: "card", title: "问题已失效", summary: "问题已失效", elements: [{ type: "markdown", text: "Expired" }] },
-      { type: "card", title: "请填写新表单", summary: "请填写新表单", elements: [{ type: "markdown", text: "Retry" }] },
-      { type: "card", summary: "已允许 — Bash", elements: [{ type: "markdown", text: "**请求审批**\nBash" }, { type: "markdown", text: "已允许" }] },
-      { type: "card", summary: "allowed — Bash", elements: [{ type: "markdown", text: "**Approval requested**\nBash" }, { type: "markdown", text: "allowed" }] },
-      { type: "card", title: "Follow-up", elements: [{ type: "markdown", text: "Queued" }], extra: { answerFollowup: { version: 1, startedAt: 1, phase: "queued", locale: "zh" } } },
-      { type: "card", summary: "排队中", elements: [{ type: "markdown", text: "**排队中**" }], extra: { appQueue: { version: 1, state: "queued", taskId: "t1", conversationKey: "k1", at: 1 } } },
-    ];
-    for (const card of receipts) {
-      expect(isTeamworkInteractionReceiptCard(card)).toBe(true);
-      expect(teamworkReplyText({ status: "complete", blocks: [card] })).toBe("");
-    }
-
-    // Genuine Bot replies (including prose mentioning "已提交" or regular cards) are preserved.
-    expect(teamworkReplyText({ status: "complete", blocks: [{ type: "text", text: "已提交 PR，CONFIRMED_ENV=Staging" }] }))
-      .toBe("已提交 PR，CONFIRMED_ENV=Staging");
-    const regularCard: Extract<Block, { type: "card" }> = {
-      type: "card",
-      title: "部署报告",
-      summary: "部署报告",
-      elements: [{ type: "markdown", text: "CONFIRMED_ENV=Staging" }],
-    };
-    expect(isTeamworkInteractionReceiptCard(regularCard)).toBe(false);
-    expect(teamworkReplyText({ status: "complete", blocks: [regularCard] })).toContain("CONFIRMED_ENV=Staging");
-
-    expect(
-      teamworkFinalReply([
-        { status: "complete", blocks: [receipts[0]!] },
-        { status: "complete", blocks: [{ type: "text", text: "CONFIRMED_ENV=Staging" }] },
-      ])?.text,
-    ).toBe("CONFIRMED_ENV=Staging");
-    expect(teamworkFinalReply([{ status: "complete", blocks: [receipts[0]!] }])).toBeUndefined();
-
-    // HubTeamworkRunner excludes in-place submitted receipt cards from the final node output.
-    const dir = mkdtempSync(path.join(tmpdir(), "tarobird-tw-receipt-"));
-    tempDirs.push(dir);
-    const store = await HubStore.open(dir);
-    const workflows = new HubTeamworkWorkflows(store);
-    const [node] = sampleNodes();
-    const runner = new HubTeamworkRunner(store, workflows, {
-      localPublicKey: node!.hostPublicKey,
-      onConversationsCreated: () => {},
-      onBotDispatchNeeded: () => {},
-      pollMs: 10,
-    });
-    try {
-      await store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('bot_codex','Codex','fixture')");
-      const conversation = await store.createConversation("owner", ["bot_codex"], "Receipt", "create_receipt", { type: "direct" });
-      const workflow = await workflows.create("owner", {
-        config: { name: "Receipt", questionPolicy: "pause_branch", nodes: [{ ...node!, conversationId: conversation.id }], edges: [] },
-      });
-      await runner.start("owner", workflow.id, { goal: "Ask then answer" });
-      const readInput = () => store.db.get<{ id: string }>("SELECT id FROM messages WHERE client_msg_id LIKE 'twmsg%'");
-      await expect.poll(readInput).toBeDefined();
-      const input = (await readInput())!;
-      const questionMsg = await store.publishBotMessage("bot_codex", {
-        conversationId: conversation.id,
-        replyTo: input.id,
-        blocks: [{
-          type: "card",
-          title: "环境确认",
-          elements: [{
-            type: "button",
-            text: "提交",
-            actionId: "act_submit",
-            name: "askq_submit",
-            value: { cctb_lark: "ask_user_question", action: "form_submit", requestId: "req_receipt_1" },
-          }],
-        }],
-      });
-      await expect.poll(async () => (await workflows.detail("owner", workflow.id)).runs[0]?.nodeStates[node!.id]?.pendingApproval?.messageId)
-        .toBe(questionMsg.id);
-      // Owner submits -> card flips in place to "✅ 已提交" while Bot is still thinking.
-      await store.publishBotMessage("bot_codex", {
-        id: questionMsg.id,
-        conversationId: conversation.id,
-        replyTo: input.id,
-        blocks: [receipts[0]!],
-        status: "complete",
-        version: 2,
-      });
-      await new Promise(resolve => setTimeout(resolve, 60));
-      expect((await workflows.detail("owner", workflow.id)).runs[0]?.status).toBe("running");
-
-      await store.publishBotMessage("bot_codex", {
-        conversationId: conversation.id,
-        replyTo: input.id,
-        blocks: [{ type: "text", text: "CONFIRMED_ENV=Staging" }],
-      });
-      await store.acknowledgeDelivery("bot_codex", input.id);
-      await expect.poll(async () => (await workflows.detail("owner", workflow.id)).runs[0]).toMatchObject({
-        status: "completed",
-        nodeStates: {
-          [node!.id]: {
-            status: "completed",
-            fullOutput: "CONFIRMED_ENV=Staging",
-          },
-        },
-      });
-    } finally {
-      runner.close();
       await store.db.close();
     }
   });

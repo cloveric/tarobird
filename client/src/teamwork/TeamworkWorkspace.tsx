@@ -129,14 +129,21 @@ import {
 import { TeamworkAssistantPanel } from "./TeamworkAssistantPanel.js";
 import { askTeamworkAssistant, assistantTargets, bindRepeatedParticipants } from "./assistant-session.js";
 import {
+  classifyTeamworkFocusTermination,
+  downstreamNodeLabels,
   extractWaitingTeamworkNodes,
+  hasNonEmptyDraftValues,
   pickNextWaitingNodeId,
   unresolvedWaitingNodes,
   waitingNodeKind,
+  type TeamworkPendingCardState,
+  type TeamworkWaitingNode,
 } from "./inline-questions.js";
+import type { QuestionDraft } from "../question-draft.js";
 import {
-  TeamworkInlineQuestionsDrawer,
+  TeamworkInlineFocusCard,
   useTeamworkWaitingCards,
+  type TeamworkFrozenFocusSession,
 } from "./TeamworkInlineQuestionsDrawer.js";
 import "./teamwork.css";
 
@@ -306,8 +313,10 @@ export function TeamworkWorkspace({
   const [statusBanner, setStatusBanner] = useState("");
   const [errorBanner, setErrorBanner] = useState("");
 
-  // Left palette state (collapsible for wider canvas view)
-  const [paletteOpen, setPaletteOpen] = useState(true);
+  // Left palette state (collapsible for wider canvas view; collapsed by default on phone viewports)
+  const [paletteOpen, setPaletteOpen] = useState(() =>
+    typeof window === "undefined" ? true : window.innerWidth > 760,
+  );
   const [paletteTab, setPaletteTab] = useState<"conversations" | "bots">("conversations");
   const [paletteQuery, setPaletteQuery] = useState("");
   const [dropActive, setDropActive] = useState(false);
@@ -370,9 +379,19 @@ export function TeamworkWorkspace({
   // Selection & side drawers
   const [selectedNodeId, setSelectedNodeId] = useState<string | undefined>(undefined);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | undefined>(undefined);
-  const [rightDrawer, setRightDrawer] = useState<"none" | "audit" | "legacy_bus" | "waiting">("none");
+  const [rightDrawer, setRightDrawer] = useState<"none" | "audit" | "legacy_bus">("none");
+  const [waitingPanelOpen, setWaitingPanelOpen] = useState(false);
+  const [waitingCollapsedByUser, setWaitingCollapsedByUser] = useState(false);
   const [focusedWaitingNodeId, setFocusedWaitingNodeId] = useState<string | undefined>(undefined);
   const [waitingTransitionNotice, setWaitingTransitionNotice] = useState("");
+  const [waitingDrafts, setWaitingDrafts] = useState<Record<string, QuestionDraft["values"]>>({});
+  const [frozenFocusSession, setFrozenFocusSession] = useState<TeamworkFrozenFocusSession | undefined>(
+    undefined,
+  );
+  const lastOpenFocusRef = useRef<
+    { runId: string; item: TeamworkWaitingNode; cardState: TeamworkPendingCardState | undefined } | undefined
+  >(undefined);
+  const focusCardWrapRef = useRef<HTMLDivElement>(null);
   const resetWaitingRef = useRef<() => void>(() => {});
   const [legacyBusHostId, setLegacyBusHostId] = useState<string>(primaryHost?.host.id ?? "");
 
@@ -558,7 +577,11 @@ export function TeamworkWorkspace({
       setSelectedEdgeId(undefined);
       setFocusedWaitingNodeId(undefined);
       setWaitingTransitionNotice("");
-      setRightDrawer(drawer => (drawer === "waiting" ? "none" : drawer));
+      setWaitingPanelOpen(false);
+      setWaitingCollapsedByUser(false);
+      setWaitingDrafts({});
+      setFrozenFocusSession(undefined);
+      lastOpenFocusRef.current = undefined;
       resetWaitingRef.current();
       setGuides([]);
       setConnectingFrom(undefined);
@@ -848,7 +871,7 @@ export function TeamworkWorkspace({
       setKeyboardConnectFrom(undefined);
       return;
     }
-    if ((event.target as Element).closest("input, textarea, select, [contenteditable], button, [role='button'], [role='tab'], a[href]")) return;
+    if ((event.target as Element).closest("input, textarea, select, [contenteditable], button, [role='button'], [role='tab'], a[href], .teamwork-focus-card, .teamwork-focus-collapsed-bar")) return;
     if (event.key === " " && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault();
       setSpacePressed(true);
@@ -986,7 +1009,11 @@ export function TeamworkWorkspace({
     setSelectedNodeId(undefined);
     setFocusedWaitingNodeId(undefined);
     setWaitingTransitionNotice("");
-    setRightDrawer(drawer => (drawer === "waiting" ? "none" : drawer));
+    setWaitingPanelOpen(false);
+    setWaitingCollapsedByUser(false);
+    setWaitingDrafts({});
+    setFrozenFocusSession(undefined);
+    lastOpenFocusRef.current = undefined;
     resetWaitingRef.current();
     setGuides([]);
     setConnectingFrom(undefined);
@@ -1160,7 +1187,7 @@ export function TeamworkWorkspace({
   // Stage pointer handlers (pan canvas, move dragged node, draw draft connection line)
   const handleStagePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 && event.button !== 1) return;
-    if (!spacePressed && (event.target as HTMLElement).closest(".teamwork-node, .teamwork-edge-pill, .teamwork-inspector, .teamwork-command-bar, .teamwork-zoom-pill, .teamwork-minimap")) {
+    if (!spacePressed && (event.target as HTMLElement).closest(".teamwork-node, .teamwork-edge-pill, .teamwork-inspector, .teamwork-command-bar, .teamwork-zoom-pill, .teamwork-minimap, .teamwork-focus-card, .teamwork-focus-collapsed-bar")) {
       return;
     }
     setSelectedEdgeId(undefined);
@@ -1354,6 +1381,14 @@ export function TeamworkWorkspace({
       if (workflowEpochRef.current !== epoch || startingRunRef.current !== launch) return;
       setActiveRun(run);
       setRunHistory(prev => [run, ...prev.filter(item => item.id !== run.id)].slice(0, 20));
+      setWaitingPanelOpen(false);
+      setWaitingCollapsedByUser(false);
+      setWaitingTransitionNotice("");
+      setFocusedWaitingNodeId(undefined);
+      setWaitingDrafts({});
+      setFrozenFocusSession(undefined);
+      lastOpenFocusRef.current = undefined;
+      resetWaitingRef.current();
     } catch (err) {
       if (workflowEpochRef.current === epoch && startingRunRef.current === launch) {
         if (err instanceof HubHttpError && err.code === "teamwork_unbounded_cycle") {
@@ -1428,7 +1463,7 @@ export function TeamworkWorkspace({
     refreshQuietly: refreshWaitingCards,
     markResolved: markWaitingCardResolved,
     resetSubmissions: resetWaitingSubmissions,
-  } = useTeamworkWaitingCards(waitingNodes, rightDrawer === "waiting");
+  } = useTeamworkWaitingCards(waitingNodes, waitingPanelOpen);
   resetWaitingRef.current = resetWaitingSubmissions;
 
   const activeWaitingNodes = useMemo(
@@ -1441,16 +1476,68 @@ export function TeamworkWorkspace({
     [waitingNodes],
   );
 
+  const liveFocusedWaiting =
+    waitingNodes.find(item => item.node.id === focusedWaitingNodeId) ??
+    activeWaitingNodes[0] ??
+    waitingNodes[0];
+
+  const liveFocusTermination = activeRun
+    ? classifyTeamworkFocusTermination(
+        activeRun,
+        liveFocusedWaiting?.node.id ?? focusedWaitingNodeId ?? lastOpenFocusRef.current?.item.node.id,
+      )
+    : undefined;
+
+  // Synchronously capture the latest open waiting item & card state so a sudden stop/fail never loses it.
+  if (waitingPanelOpen && activeRun && liveFocusedWaiting && !liveFocusTermination) {
+    lastOpenFocusRef.current = {
+      runId: activeRun.id,
+      item: liveFocusedWaiting,
+      cardState: waitingCardStates[liveFocusedWaiting.key],
+    };
+  }
+
   const focusWaitingCanvasNode = useCallback((nodeId: string) => {
-    const node = configRef.current.nodes.find(item => item.id === nodeId);
+    const allNodes = configRef.current.nodes;
+    const node = allNodes.find(item => item.id === nodeId);
     const stageRect = stageRef.current?.getBoundingClientRect();
-    if (!node || !stageRect || stageRect.width < 320 || stageRect.height < 200) return;
-    setViewport(v => ({
-      ...v,
-      x: Math.round(stageRect.width / 2 - (node.x + NODE_WIDTH / 2) * v.zoom),
-      y: Math.round(stageRect.height / 2 - (node.y + NODE_HEIGHT / 2) * v.zoom),
-    }));
-  }, []);
+    if (!node || !stageRect || stageRect.width < 200 || stageRect.height < 180) return;
+    const isNarrow = stageRect.width <= 760;
+    const cardHeight = focusCardWrapRef.current?.offsetHeight ?? (isNarrow ? Math.min(stageRect.height * 0.58, 460) : 284);
+    const cmdHeight = isNarrow ? 0 : (commandBarRef.current?.offsetHeight ?? 88) + 38;
+    const bottomOcclusion = isNarrow
+      ? Math.min(stageRect.height * 0.62, Math.max(cardHeight, 340))
+      : cardHeight + cmdHeight;
+    const topSafe = isNarrow ? 54 : 52;
+    const visibleTopHeight = Math.max(150, stageRect.height - bottomOcclusion);
+    const usableBandHeight = Math.max(110, visibleTopHeight - topSafe);
+
+    if (!isNarrow && allNodes.length > 0 && allNodes.length <= 6) {
+      const minX = Math.min(...allNodes.map(n => n.x)) - 44;
+      const minY = Math.min(...allNodes.map(n => n.y)) - 14;
+      const maxX = Math.max(...allNodes.map(n => n.x + NODE_WIDTH)) + 44;
+      const maxY = Math.max(...allNodes.map(n => n.y + NODE_HEIGHT + 56)) + 14;
+      const bw = Math.max(260, maxX - minX);
+      const bh = Math.max(160, maxY - minY);
+      const fitZoom = Math.min(0.96, Math.min(stageRect.width / bw, usableBandHeight / bh));
+      if (fitZoom >= 0.62) {
+        const zoom = Number(fitZoom.toFixed(2));
+        const x = Math.round((stageRect.width - bw * zoom) / 2 - minX * zoom);
+        const y = Math.round(topSafe + (usableBandHeight - bh * zoom) / 2 - minY * zoom);
+        setViewport({ x, y, zoom });
+        return;
+      }
+    }
+
+    const zoom = isNarrow
+      ? Number(Math.min(0.84, Math.max(0.68, stageRect.width / (NODE_WIDTH * 1.44))).toFixed(2))
+      : viewport.zoom;
+    setViewport({
+      zoom,
+      x: Math.round(stageRect.width / 2 - (node.x + NODE_WIDTH / 2) * zoom),
+      y: Math.round(topSafe + usableBandHeight / 2 - (node.y + NODE_HEIGHT / 2) * zoom),
+    });
+  }, [viewport.zoom]);
 
   const openWaitingNode = useCallback(
     (nodeId?: string) => {
@@ -1461,39 +1548,138 @@ export function TeamworkWorkspace({
       setSelectedEdgeId(undefined);
       setSelectedNodeId(undefined);
       setWaitingTransitionNotice("");
-      setRightDrawer("waiting");
+      setFrozenFocusSession(undefined);
+      setWaitingCollapsedByUser(false);
+      setWaitingPanelOpen(true);
+      if (typeof window !== "undefined" && window.innerWidth <= 760) {
+        setPaletteOpen(false);
+      }
       if (targetId) {
         setFocusedWaitingNodeId(targetId);
-        // Wait one animation frame so stageRef reflects the post-drawer width before centering.
-        window.requestAnimationFrame(() => focusWaitingCanvasNode(targetId));
+        // Reframe after the focus card mounts so the upper canvas band stays completely unobstructed.
+        window.requestAnimationFrame(() => {
+          focusWaitingCanvasNode(targetId);
+          window.requestAnimationFrame(() => focusWaitingCanvasNode(targetId));
+        });
       }
     },
     [waitingNodes, waitingCardStates, focusedWaitingNodeId, focusWaitingCanvasNode],
   );
 
+  const collapseWaitingPanel = useCallback(() => {
+    setWaitingTransitionNotice("");
+    setWaitingPanelOpen(false);
+    if (frozenFocusSession) {
+      setFrozenFocusSession(undefined);
+      lastOpenFocusRef.current = undefined;
+    } else if (waitingCount > 0) {
+      setWaitingCollapsedByUser(true);
+    }
+    window.requestAnimationFrame(() => fitNodesToView(configRef.current.nodes));
+  }, [fitNodesToView, frozenFocusSession, waitingCount]);
+
+  const handleWaitingDraftChange = useCallback((itemKey: string, values: QuestionDraft["values"]) => {
+    setWaitingDrafts(prev => ({ ...prev, [itemKey]: values }));
+  }, []);
+
   const previousFocusedWaitingRef = useRef<{ nodeId: string; key: string } | undefined>(undefined);
   useEffect(() => {
+    // Clear any frozen terminated state once a brand-new run takes over.
+    if (activeRun && frozenFocusSession && activeRun.id !== frozenFocusSession.runId) {
+      setFrozenFocusSession(undefined);
+      lastOpenFocusRef.current = undefined;
+      setWaitingDrafts({});
+    }
+
+    const trackedNodeId =
+      focusedWaitingNodeId ??
+      lastOpenFocusRef.current?.item.node.id ??
+      frozenFocusSession?.item.node.id;
+    const termination = activeRun
+      ? classifyTeamworkFocusTermination(activeRun, trackedNodeId)
+      : undefined;
+
+    if (waitingPanelOpen && termination) {
+      const snap = lastOpenFocusRef.current;
+      if (snap && (!frozenFocusSession || frozenFocusSession.runId !== activeRun!.id || frozenFocusSession.termination !== termination)) {
+        setFrozenFocusSession({
+          runId: activeRun!.id,
+          item: snap.item,
+          cardState: snap.cardState,
+          termination,
+        });
+      }
+      return;
+    }
+
+    if (frozenFocusSession && !termination) {
+      setFrozenFocusSession(undefined);
+    }
+
     const nextId = pickNextWaitingNodeId(waitingNodes, waitingCardStates, focusedWaitingNodeId);
     const previous = previousFocusedWaitingRef.current;
-    if (rightDrawer === "waiting" && previous && nextId && nextId !== previous.nodeId) {
-      const prevItem = waitingNodes.find(item => item.node.id === previous.nodeId);
-      const prevResolved = !prevItem || waitingCardStates[prevItem.key]?.status === "resolved";
-      if (prevResolved) {
-        setFocusedWaitingNodeId(nextId);
-        setWaitingTransitionNotice(t("已处理上一项，已自动切换到下一个节点。"));
+
+    if (waitingPanelOpen) {
+      if (activeWaitingNodes.length === 0) {
+        // All waiting nodes resolved cleanly -> auto-collapse the centered focus card!
+        setWaitingPanelOpen(false);
+        setWaitingCollapsedByUser(false);
+        setWaitingTransitionNotice("");
+        setWaitingDrafts({});
+        lastOpenFocusRef.current = undefined;
+        previousFocusedWaitingRef.current = undefined;
+        window.requestAnimationFrame(() => fitNodesToView(configRef.current.nodes));
+        return;
       }
-    } else if (
-      nextId !== focusedWaitingNodeId &&
-      (!focusedWaitingNodeId || !waitingNodes.some(item => item.node.id === focusedWaitingNodeId))
-    ) {
-      setFocusedWaitingNodeId(nextId);
+      if (previous && nextId && nextId !== previous.nodeId) {
+        const prevItem = waitingNodes.find(item => item.node.id === previous.nodeId);
+        const prevResolved = !prevItem || waitingCardStates[prevItem.key]?.status === "resolved";
+        if (prevResolved) {
+          setFocusedWaitingNodeId(nextId);
+          setWaitingTransitionNotice(t("已处理上一项，已自动切换到下一个节点。"));
+          setWaitingDrafts(prev => {
+            if (!(previous.key in prev)) return prev;
+            const next = { ...prev };
+            delete next[previous.key];
+            return next;
+          });
+          window.requestAnimationFrame(() => focusWaitingCanvasNode(nextId));
+        }
+      } else if (
+        nextId !== focusedWaitingNodeId &&
+        (!focusedWaitingNodeId || !waitingNodes.some(item => item.node.id === focusedWaitingNodeId))
+      ) {
+        setFocusedWaitingNodeId(nextId);
+      }
+    } else {
+      if (activeWaitingNodes.length === 0 && waitingCollapsedByUser) {
+        setWaitingCollapsedByUser(false);
+      }
+      if (
+        nextId !== focusedWaitingNodeId &&
+        (!focusedWaitingNodeId || !waitingNodes.some(item => item.node.id === focusedWaitingNodeId))
+      ) {
+        setFocusedWaitingNodeId(nextId);
+      }
     }
+
     const resolvedFocusId = nextId ?? focusedWaitingNodeId;
     const activeFocused = waitingNodes.find(item => item.node.id === resolvedFocusId);
     previousFocusedWaitingRef.current = activeFocused
       ? { nodeId: activeFocused.node.id, key: activeFocused.key }
       : undefined;
-  }, [waitingNodes, waitingCardStates, focusedWaitingNodeId, rightDrawer]);
+  }, [
+    activeRun,
+    activeWaitingNodes.length,
+    fitNodesToView,
+    focusWaitingCanvasNode,
+    focusedWaitingNodeId,
+    frozenFocusSession,
+    waitingCardStates,
+    waitingCollapsedByUser,
+    waitingNodes,
+    waitingPanelOpen,
+  ]);
 
 
   const canvasNodeLabel = (id: string) => {
@@ -1895,7 +2081,7 @@ export function TeamworkWorkspace({
         >
           <button
             type="button"
-            className={`teamwork-waiting-pill${rightDrawer === "waiting" ? " is-active" : ""}`}
+            className={`teamwork-waiting-pill${waitingPanelOpen ? " is-active" : ""}`}
             onClick={() => openWaitingNode()}
           >
             <Bell size={14} aria-hidden="true" />
@@ -1908,8 +2094,7 @@ export function TeamworkWorkspace({
           <div className="teamwork-waiting-bar-chips">
             {activeWaitingNodes.map(item => {
               const kind = waitingNodeKind(item, waitingCardStates[item.key]);
-              const activeChip =
-                rightDrawer === "waiting" && focusedWaitingNodeId === item.node.id;
+              const activeChip = waitingPanelOpen && focusedWaitingNodeId === item.node.id;
               return (
                 <button
                   key={item.key}
@@ -1930,6 +2115,12 @@ export function TeamworkWorkspace({
               );
             })}
           </div>
+          {liveFocusedWaiting &&
+            downstreamNodeLabels(liveFocusedWaiting.node.id, displayNodes, config.edges).length > 0 && (
+              <span className="teamwork-waiting-bar-downstream-pill">
+                {t("下游已暂停")}
+              </span>
+            )}
         </div>
       )}
 
@@ -2177,7 +2368,7 @@ export function TeamworkWorkspace({
           onBlur={event => {
             if (!event.currentTarget.contains(event.relatedTarget)) setSpacePressed(false);
           }}
-          className={`teamwork-stage-wrap ${panning ? "is-panning" : ""} ${dropActive ? "is-drop-target" : ""}`}
+          className={`teamwork-stage-wrap ${panning ? "is-panning" : ""} ${dropActive ? "is-drop-target" : ""} ${waitingPanelOpen ? "is-focus-open" : ""}`}
           onDragOver={handleStageDragOver}
           onDragLeave={() => setDropActive(false)}
           onDrop={handleStageDrop}
@@ -2349,7 +2540,11 @@ export function TeamworkWorkspace({
               const waitingState = waitingEntry ? waitingCardStates[waitingEntry.key] : undefined;
               const isWaitingOnOwner = !!waitingEntry && waitingState?.status !== "resolved";
               const waitingKind = waitingEntry ? waitingNodeKind(waitingEntry, waitingState) : undefined;
-              const isWaitingFocused = rightDrawer === "waiting" && focusedWaitingNodeId === node.id && isWaitingOnOwner;
+              const waitingQuestionCount =
+                waitingState && (waitingState.status === "ready" || waitingState.status === "offline")
+                  ? waitingState.questionData?.questions.length
+                  : undefined;
+              const isWaitingFocused = waitingPanelOpen && focusedWaitingNodeId === node.id && isWaitingOnOwner;
 
               return (
                 <article
@@ -2448,8 +2643,12 @@ export function TeamworkWorkspace({
                   {isWaitingOnOwner && nodeRun?.pendingApproval && (
                     <div className="teamwork-approval-callout">
                       <span>
-                        {nodeRun.pendingApproval.title ||
-                          (waitingKind === "question" ? t("等你回答") : t("待你确认"))}
+                        {waitingQuestionCount
+                          ? waitingQuestionCount === 1
+                            ? t("1 个问题等你确认")
+                            : t("{0} 个问题等你确认", waitingQuestionCount)
+                          : nodeRun.pendingApproval.title ||
+                            (waitingKind === "question" ? t("等你回答") : t("待你确认"))}
                       </span>
                       <button
                         type="button"
@@ -2458,7 +2657,7 @@ export function TeamworkWorkspace({
                           openWaitingNode(node.id);
                         }}
                       >
-                        {waitingKind === "question" ? t("立即回答") : t("立即确认")}
+                        {waitingKind === "question" ? t("去回答") : t("去确认")}
                       </button>
                     </div>
                   )}
@@ -2923,8 +3122,67 @@ export function TeamworkWorkspace({
             </button>
           </div>
 
+          {/* Scheme C: Centered Floating Focus Answer Card (Desktop) / Bottom Sheet (Mobile) */}
+          {waitingPanelOpen && (
+            <div ref={focusCardWrapRef} className="teamwork-focus-anchor">
+              <TeamworkInlineFocusCard
+                waitingNodes={waitingNodes}
+                cardStates={waitingCardStates}
+                submissionGuard={waitingSubmissionGuard}
+                submissionTick={waitingSubmissionTick}
+                focusedNodeId={focusedWaitingNodeId}
+                transitionNotice={waitingTransitionNotice}
+                nodes={displayNodes}
+                edges={config.edges}
+                activeRun={activeRun}
+                frozenSession={frozenFocusSession}
+                drafts={waitingDrafts}
+                onDraftChange={handleWaitingDraftChange}
+                onSelectNode={nodeId => {
+                  setWaitingTransitionNotice("");
+                  setFocusedWaitingNodeId(nodeId);
+                  window.requestAnimationFrame(() => focusWaitingCanvasNode(nodeId));
+                }}
+                onOpenConversation={(hostId, conversationId) =>
+                  guardUnsaved(() => openConversation(hostId, conversationId))
+                }
+                onRetryLoad={retryWaitingCard}
+                onRefreshAfterSubmit={refreshWaitingCards}
+                onMarkResolved={markWaitingCardResolved}
+                onClose={collapseWaitingPanel}
+              />
+            </div>
+          )}
+
+          {/* Compact 1-Line Collapsed Resume Bar when user clicked "先收起" */}
+          {!waitingPanelOpen && waitingCollapsedByUser && waitingCount > 0 && liveFocusedWaiting && (
+            <div
+              className="teamwork-focus-collapsed-bar"
+              role="region"
+              aria-label={t("已收起待回答卡片")}
+            >
+              <span className="teamwork-focus-collapsed-copy">
+                <span className="teamwork-waiting-dot" aria-hidden="true" />
+                <strong>
+                  {liveFocusedWaiting.node.conversationTitle || liveFocusedWaiting.node.botName}
+                </strong>
+                <small>({liveFocusedWaiting.node.hostName})</small>
+                {hasNonEmptyDraftValues(waitingDrafts[liveFocusedWaiting.key]) && (
+                  <span className="teamwork-focus-draft-pill">{t("已保留草稿")}</span>
+                )}
+              </span>
+              <button
+                type="button"
+                className="teamwork-btn teamwork-focus-resume-btn"
+                onClick={() => openWaitingNode(liveFocusedWaiting.node.id)}
+              >
+                {t("继续作答")}
+              </button>
+            </div>
+          )}
+
           {/* Floating Bottom Command Bar */}
-          <div className="teamwork-command-bar" ref={commandBarRef}>
+          <div className={`teamwork-command-bar${waitingPanelOpen ? " is-focus-open" : ""}`} ref={commandBarRef}>
             <div className="teamwork-command-row">
               <MessageSquare size={16} style={{ color: "var(--muted)", flexShrink: 0 }} />
               <div className="teamwork-goal-editor" data-goal={goal} style={{ maxHeight: Math.max(36, Math.min(220, stageSize.height * 0.36)) }}>
@@ -3021,33 +3279,6 @@ export function TeamworkWorkspace({
             </div>
           </div>
         </div>
-
-        {/* Right Drawer: Inline Waiting Questions & Confirmations */}
-        {rightDrawer === "waiting" && (
-          <TeamworkInlineQuestionsDrawer
-            waitingNodes={waitingNodes}
-            cardStates={waitingCardStates}
-            submissionGuard={waitingSubmissionGuard}
-            submissionTick={waitingSubmissionTick}
-            focusedNodeId={focusedWaitingNodeId}
-            transitionNotice={waitingTransitionNotice}
-            onSelectNode={nodeId => {
-              setWaitingTransitionNotice("");
-              setFocusedWaitingNodeId(nodeId);
-              focusWaitingCanvasNode(nodeId);
-            }}
-            onOpenConversation={(hostId, conversationId) =>
-              guardUnsaved(() => openConversation(hostId, conversationId))
-            }
-            onRetryLoad={retryWaitingCard}
-            onRefreshAfterSubmit={refreshWaitingCards}
-            onMarkResolved={markWaitingCardResolved}
-            onClose={() => {
-              setWaitingTransitionNotice("");
-              setRightDrawer("none");
-            }}
-          />
-        )}
 
         {/* Right Drawer: Run Output & Auto-Assumptions Audit */}
         {rightDrawer === "audit" && (

@@ -6,16 +6,23 @@ import type { HubConnection } from "../src/connection.js";
 import {
   buildInlineCardMessage,
   buildInlineInteractionFrame,
+  buildInlineQuestionSubmitValues,
+  classifyTeamworkFocusTermination,
   countUnresolvedWaitingNodes,
+  downstreamNodeLabels,
   extractWaitingTeamworkNodes,
   inspectTeamworkPendingMessage,
+  isOwnerConfirmationQuestion,
   loadTeamworkPendingMessage,
   mergeTeamworkPendingCardState,
   pickNextWaitingNodeId,
+  selectSupplementaryNoteQuestionIndex,
   submissionGuardKey,
   TeamworkInlineSubmissionGuard,
+  validateInlineQuestionValues,
   type TeamworkPendingCardState,
 } from "../src/teamwork/inline-questions.js";
+import { TEAMWORK_STOPPED, type TeamworkEdge } from "../../src/client-protocol/teamwork.js";
 import { UNAVAILABLE_CARD_ACTION } from "../src/outbox-failure.js";
 
 function makeNode(overrides: Partial<TeamworkNode> = {}): TeamworkNode {
@@ -668,5 +675,145 @@ describe("Team work inline interaction submission & safety guards", () => {
 
     // Older message versions never overwrite a newer ready message.
     expect(mergeTeamworkPendingCardState(readyV2, readyV1)).toBe(readyV2);
+  });
+});
+
+describe("Scheme C helpers: downstream paused nodes, owner confirmation badges, multi-question submit, and m1 termination", () => {
+  it("computes reachable downstream node labels via BFS without duplicates or self-loops", () => {
+    const nodes = [
+      makeNode({ id: "n1", conversationTitle: "需求整理" }),
+      makeNode({ id: "n2", conversationTitle: "视频制作" }),
+      makeNode({ id: "n3", conversationTitle: "封面设计" }),
+      makeNode({ id: "n4", conversationTitle: "发布准备" }),
+    ];
+    const edge = (id: string, fromNodeId: string, toNodeId: string): TeamworkEdge => ({
+      id,
+      fromNodeId,
+      toNodeId,
+      relation: "handoff",
+      taskPrompt: "",
+      mergePolicy: "all",
+      maxRounds: 2,
+      payloadMode: "full_reply",
+      curveStyle: "auto",
+    });
+    const edges = [
+      edge("e1", "n1", "n2"),
+      edge("e2", "n2", "n3"),
+      edge("e3", "n3", "n4"),
+      edge("e4", "n4", "n2"), // bounded review back-edge should not loop or include n2
+    ];
+
+    expect(downstreamNodeLabels("n2", nodes, edges)).toEqual(["封面设计", "发布准备"]);
+    expect(downstreamNodeLabels("n4", nodes, [edge("e2", "n2", "n3"), edge("e3", "n3", "n4")])).toEqual([]);
+  });
+
+  it("identifies owner-confirmation questions accurately while keeping routine questions unmarked", () => {
+    expect(
+      isOwnerConfirmationQuestion({
+        header: "[本人确认] 发布方式",
+        question: "成片完成后是否自动进入发布？",
+        options: [{ label: "先看成片再手动确认" }, { label: "确认直接发布" }],
+      }),
+    ).toBe(true);
+
+    expect(
+      isOwnerConfirmationQuestion({
+        header: "Publish",
+        question: "Proceed with public release?",
+        options: [{ label: "Review first" }, { label: "Confirm publish now" }],
+      }),
+    ).toBe(true);
+
+    expect(
+      isOwnerConfirmationQuestion({
+        header: "公開確認",
+        question: "完成後に自動で公開しますか？",
+        options: [{ label: "確認してから判断" }, { label: "今すぐ公開する" }],
+      }),
+    ).toBe(true);
+
+    expect(
+      isOwnerConfirmationQuestion({
+        header: "MCP Tool",
+        question: "Allow tool execution?",
+        options: [{ label: "允许本次" }, { label: "拒绝" }],
+      }),
+    ).toBe(true);
+
+    expect(
+      isOwnerConfirmationQuestion({
+        header: "成片时长",
+        question: "成片时长与节奏选哪一档？",
+        options: [{ label: "60 秒快节奏" }, { label: "3 分钟深度拆解" }],
+      }),
+    ).toBe(false);
+  });
+
+  it("picks supplementary note target, validates all questions together, and builds exact submit values", () => {
+    const qData = inspectTeamworkPendingMessage(makeMultiQuestionMessage());
+    expect(qData.status).toBe("pending");
+    if (qData.status !== "pending" || !qData.questionData) return;
+
+    const questions = qData.questionData.questions;
+    // Prefers multiSelect option-bearing allowFreeText question (index 1).
+    expect(selectSupplementaryNoteQuestionIndex(questions)).toBe(1);
+
+    // Missing Q1 fails validation cleanly.
+    expect(validateInlineQuestionValues(questions, { q1: ["0"] })).toMatchObject({ index: 0 });
+    // Missing Q2 fails validation cleanly.
+    expect(validateInlineQuestionValues(questions, { q0: "0" })).toMatchObject({ index: 1 });
+    // Valid Q1 + Q2 + optional Q3 note passes validation and builds exact payload.
+    const valid = {
+      q0: "0",
+      q1: ["0", "2"],
+      q1_other: "霓虹字幕",
+      q2_other: "片尾 3 秒定版",
+    };
+    expect(validateInlineQuestionValues(questions, valid)).toBeUndefined();
+    expect(buildInlineQuestionSubmitValues(questions, valid)).toEqual({
+      q0: "0",
+      q0_other: "",
+      q1: ["0", "2"],
+      q1_other: "霓虹字幕",
+      q2_other: "片尾 3 秒定版",
+    });
+  });
+
+  it("classifies stopped/failed runs and stopped/failed nodes for m1 draft preservation", () => {
+    const runningRun = makeRun(
+      { node_a: { status: "blocked", roundsCompleted: 0, pendingApproval: { messageId: "m1" } } },
+      "running",
+    );
+    expect(classifyTeamworkFocusTermination(runningRun, "node_a")).toBeUndefined();
+
+    const stoppedRun = makeRun(
+      { node_a: { status: "failed", error: TEAMWORK_STOPPED, roundsCompleted: 0 } },
+      "stopped",
+    );
+    expect(classifyTeamworkFocusTermination(stoppedRun, "node_a")).toBe("stopped");
+
+    const failedRun = makeRun(
+      { node_a: { status: "failed", error: "bot_turn_failed", roundsCompleted: 0 } },
+      "failed",
+    );
+    expect(classifyTeamworkFocusTermination(failedRun, "node_a")).toBe("failed");
+
+    // Node-level failure inside an otherwise still-running multi-branch workflow.
+    const branchFailedRun = makeRun(
+      {
+        node_a: { status: "failed", error: "timeout", roundsCompleted: 0 },
+        node_b: { status: "running", roundsCompleted: 0 },
+      },
+      "running",
+    );
+    expect(classifyTeamworkFocusTermination(branchFailedRun, "node_a")).toBe("failed");
+
+    // Node-level stopped error inside an otherwise active run.
+    const branchStoppedRun = makeRun(
+      { node_a: { status: "failed", error: TEAMWORK_STOPPED, roundsCompleted: 0 } },
+      "running",
+    );
+    expect(classifyTeamworkFocusTermination(branchStoppedRun, "node_a")).toBe("stopped");
   });
 });

@@ -1,32 +1,63 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   AlertCircle,
-  Bell,
-  Bot as BotIcon,
+  Check,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   ExternalLink,
   LoaderCircle,
   Lock,
   RotateCcw,
+  Send,
+  ShieldCheck,
   WifiOff,
-  X,
 } from "lucide-react";
-import type { ClientFrame, Message } from "../../../src/client-protocol/index.js";
+import type { ClientFrame, Json, Message } from "../../../src/client-protocol/index.js";
+import type {
+  TeamworkEdge,
+  TeamworkNode,
+  TeamworkRun,
+} from "../../../src/client-protocol/teamwork.js";
 import { Avatar, AvatarProvider } from "../Avatar.js";
 import type { HubConnection } from "../connection.js";
 import { MessageContent } from "../Content.js";
-import { t, useLocale } from "../i18n.js";
+import { t, useLocale, type SupportedLocale } from "../i18n.js";
+import {
+  questionDraftKey,
+  questionDraftSchema,
+  type QuestionData,
+  type QuestionDraft,
+} from "../question-draft.js";
 import {
   buildInlineCardMessage,
+  buildInlineInteractionFrame,
+  buildInlineQuestionSubmitValues,
+  classifyTeamworkFocusTermination,
+  downstreamNodeLabels,
+  extractCardPromptTexts,
   inspectTeamworkPendingMessage,
+  isOwnerConfirmationQuestion,
   isTeamworkHostOnline,
   loadTeamworkPendingMessage,
   mergeTeamworkPendingCardState,
+  selectSupplementaryNoteQuestionIndex,
   submissionGuardKey,
   TeamworkInlineSubmissionGuard,
   unresolvedWaitingNodes,
+  validateInlineQuestionValues,
   waitingNodeKind,
+  type TeamworkApprovalAction,
+  type TeamworkFocusTerminationKind,
   type TeamworkPendingCardCandidate,
   type TeamworkPendingCardState,
   type TeamworkWaitingNode,
@@ -34,6 +65,27 @@ import {
 
 function waitingCueLabel(kind: "question" | "approval" | undefined): string {
   return kind === "question" ? t("等你回答") : t("待你确认");
+}
+
+function formatDownstreamNames(labels: readonly string[], locale: SupportedLocale): string {
+  const shown = labels.slice(0, 3);
+  const rest = labels.length - shown.length;
+  if (locale === "en") {
+    const joined = shown.map(name => `"${name}"`).join(", ");
+    return rest > 0 ? `${joined} ${t("等 {0} 个节点", labels.length)}` : joined;
+  }
+  const joined = shown.map(name => `「${name}」`).join("");
+  return rest > 0 ? `${joined}${t("等 {0} 个节点", labels.length)}` : joined;
+}
+
+function renderInlineEmphasis(text: string): ReactNode[] {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return <strong key={idx}>{part.slice(2, -2)}</strong>;
+    }
+    return <Fragment key={idx}>{part}</Fragment>;
+  });
 }
 
 function createSafeCacheFacade(cache: HubConnection["cache"]): HubConnection["cache"] {
@@ -132,7 +184,7 @@ function connectionToken(connection: HubConnection | undefined): number {
 
 export function useTeamworkWaitingCards(
   waitingNodes: readonly TeamworkWaitingNode[],
-  drawerOpen: boolean,
+  panelOpen: boolean,
 ) {
   const [cardStates, setCardStates] = useState<Record<string, TeamworkPendingCardState>>({});
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -277,6 +329,9 @@ export function useTeamworkWaitingCards(
                 kind: inspected.kind,
                 message: inspected.message,
                 cardMessage: inspected.cardMessage,
+                questionData: inspected.questionData,
+                questionActionId: inspected.questionActionId,
+                approvalActions: inspected.approvalActions,
               },
               fetchedViaHttp: allowHttpFallback && !loaded.fromCache,
             };
@@ -289,6 +344,9 @@ export function useTeamworkWaitingCards(
                 kind: inspected.kind,
                 message: inspected.message,
                 cardMessage: inspected.cardMessage,
+                questionData: inspected.questionData,
+                questionActionId: inspected.questionActionId,
+                approvalActions: inspected.approvalActions,
               },
               fetchedViaHttp: allowHttpFallback && !loaded.fromCache,
             };
@@ -482,7 +540,7 @@ export function useTeamworkWaitingCards(
       });
     });
 
-    const timer = drawerOpen
+    const timer = panelOpen
       ? window.setInterval(() => {
           if (!controller.signal.aborted) refreshAllHttp();
         }, 2_500)
@@ -494,7 +552,7 @@ export function useTeamworkWaitingCards(
       if (timer !== undefined) window.clearInterval(timer);
       if (cacheCooldownTimer !== undefined) window.clearTimeout(cacheCooldownTimer);
     };
-  }, [waitingSignature, reloadNonce, softRefreshNonce, drawerOpen]);
+  }, [waitingSignature, reloadNonce, softRefreshNonce, panelOpen]);
 
   return {
     cardStates,
@@ -507,11 +565,27 @@ export function useTeamworkWaitingCards(
   };
 }
 
-function WaitingCardSurface({
+function defaultQuestionValues(data: QuestionData): QuestionDraft["values"] {
+  return Object.fromEntries(
+    data.questions.flatMap((q, i) =>
+      q.allowFreeText && q.input?.prefill !== undefined
+        ? [[`q${i}_other`, q.input.prefill]]
+        : [],
+    ),
+  );
+}
+
+function FocusCardContent({
   item,
   cardState,
   submissionGuard,
   submissionTick,
+  termination,
+  transitionNotice,
+  nextActiveItem,
+  externalDraft,
+  onDraftChange,
+  onSelectNode,
   onOpenConversation,
   onRetryLoad,
   onMarkResolved,
@@ -521,17 +595,95 @@ function WaitingCardSurface({
   cardState: TeamworkPendingCardState | undefined;
   submissionGuard: TeamworkInlineSubmissionGuard;
   submissionTick: number;
+  termination: TeamworkFocusTerminationKind | undefined;
+  transitionNotice: string;
+  nextActiveItem: TeamworkWaitingNode | undefined;
+  externalDraft: QuestionDraft["values"] | undefined;
+  onDraftChange?: (itemKey: string, values: QuestionDraft["values"]) => void;
+  onSelectNode: (nodeId: string) => void;
   onOpenConversation: (hostId: string, conversationId: string) => void;
   onRetryLoad: (itemKey: string) => void;
   onMarkResolved: (itemKey: string) => void;
   onAfterSubmit: () => void;
 }) {
   useLocale();
+  const fieldPrefix = useId();
   const [submitError, setSubmitError] = useState("");
   const [outboxBusy, setOutboxBusy] = useState(false);
+  const [pendingConfirmAction, setPendingConfirmAction] = useState<TeamworkApprovalAction | undefined>(
+    undefined,
+  );
   const message: Message | undefined =
     cardState && "message" in cardState ? cardState.message : undefined;
   const messageVersion = message?.version ?? 1;
+
+  const questionData: QuestionData | undefined =
+    cardState && (cardState.status === "ready" || cardState.status === "offline")
+      ? cardState.questionData
+      : undefined;
+  const questionActionId: string | undefined =
+    cardState && (cardState.status === "ready" || cardState.status === "offline")
+      ? cardState.questionActionId
+      : undefined;
+  const approvalActions: TeamworkApprovalAction[] =
+    cardState && (cardState.status === "ready" || cardState.status === "offline")
+      ? (cardState.approvalActions ?? [])
+      : [];
+
+  const [localValues, setLocalValues] = useState<QuestionDraft["values"]>(() => {
+    const base = questionData ? defaultQuestionValues(questionData) : {};
+    return { ...base, ...(externalDraft ?? {}) };
+  });
+
+  // Keep localValues synced when questionData arrives after loading or externalDraft updates.
+  const draftStorageKey =
+    questionData && message ? questionDraftKey(message.id, questionData) : undefined;
+  const initializedDraftKeyRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (!questionData) return;
+    const base = defaultQuestionValues(questionData);
+    setLocalValues(prev => {
+      let changed = false;
+      const merged: QuestionDraft["values"] = { ...prev };
+      for (const [k, v] of Object.entries({ ...base, ...(externalDraft ?? {}) })) {
+        if (!(k in merged)) {
+          merged[k] = v;
+          changed = true;
+        }
+      }
+      return changed ? merged : prev;
+    });
+  }, [questionData, externalDraft]);
+
+  useEffect(() => {
+    const conn = item.host?.connection;
+    if (!conn || !draftStorageKey || !message || !questionData) return;
+    if (initializedDraftKeyRef.current === draftStorageKey) return;
+    initializedDraftKeyRef.current = draftStorageKey;
+    if (typeof conn.cache?.questionDraft !== "function") return;
+    let active = true;
+    void conn.cache
+      .questionDraft(message.id, draftStorageKey, conn.identity)
+      .then(saved => {
+        if (!active || !saved) return;
+        setLocalValues(prev => {
+          const hasLocalEdits = Object.keys(prev).some(k => {
+            const v = prev[k];
+            return typeof v === "string" ? v.length > 0 : Array.isArray(v) && v.length > 0;
+          });
+          if (hasLocalEdits) return prev;
+          const next = { ...defaultQuestionValues(questionData), ...saved.values };
+          onDraftChange?.(item.key, next);
+          return next;
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [item.host?.connection, item.key, draftStorageKey, message, questionData, onDraftChange]);
+
   const guardKey = item.conversationId
     ? submissionGuardKey(
         item.node.hostPublicKey,
@@ -550,6 +702,7 @@ function WaitingCardSurface({
 
   useEffect(() => {
     setSubmitError("");
+    setPendingConfirmAction(undefined);
   }, [item.key, messageVersion]);
 
   useEffect(() => {
@@ -637,124 +790,323 @@ function WaitingCardSurface({
   const isSubmitting = submissionStatus === "submitting";
   const isSubmitted = submissionStatus === "submitted";
   const isFailed = submissionStatus === "failed";
+  const isTerminated = !!termination;
+  const controlsLocked =
+    isTerminated || isOfflineHost || isReadOnlyHost || isSubmitting || isSubmitted || isFailed;
 
-  if (!cardState || cardState.status === "loading") {
-    return (
-      <div className="teamwork-waiting-state" role="status">
-        <LoaderCircle size={16} className="spin" aria-hidden="true" />
-        <span>{t("正在加载提问卡片…")}</span>
+  const updateFieldValue = useCallback(
+    (fieldName: string, nextValue: string | string[]) => {
+      if (controlsLocked) return;
+      setSubmitError("");
+      setLocalValues(prev => {
+        const parsed = questionDraftSchema.shape.values.safeParse({
+          ...prev,
+          [fieldName]: nextValue,
+        });
+        const next = parsed.success ? parsed.data : prev;
+        onDraftChange?.(item.key, next);
+        const conn = item.host?.connection;
+        if (
+          conn &&
+          draftStorageKey &&
+          message &&
+          typeof conn.cache?.saveQuestionDraft === "function"
+        ) {
+          void conn.cache
+            .saveQuestionDraft(message.id, draftStorageKey, { values: next, step: 0 }, conn.identity)
+            .catch(() => undefined);
+        }
+        return next;
+      });
+    },
+    [controlsLocked, draftStorageKey, item.host?.connection, item.key, message, onDraftChange],
+  );
+
+  const submitInteraction = useCallback(
+    async (actionId: string, values: Record<string, Json>) => {
+      if (isTerminated) return;
+      const connection = item.host?.connection;
+      if (!connection || !item.conversationId || !guardKey) return;
+      setSubmitError("");
+      const frame = buildInlineInteractionFrame({
+        conversationId: item.conversationId,
+        messageId: item.pendingApproval.messageId,
+        actionId,
+        values,
+      });
+      try {
+        await submissionGuard.submit({
+          key: guardKey,
+          connection,
+          frame,
+          onAlreadyResolved: () => {
+            setSubmitError("");
+            onMarkResolved(item.key);
+          },
+        });
+        setSubmitError("");
+        onAfterSubmit();
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : t("提交失败");
+        setSubmitError(msg);
+      }
+    },
+    [
+      guardKey,
+      isTerminated,
+      item.conversationId,
+      item.host?.connection,
+      item.key,
+      item.pendingApproval.messageId,
+      onAfterSubmit,
+      onMarkResolved,
+      submissionGuard,
+    ],
+  );
+
+  const handleSubmitQuestions = useCallback(async () => {
+    if (!questionData || !questionActionId || controlsLocked) return;
+    const problem = validateInlineQuestionValues(questionData.questions, localValues);
+    if (problem) {
+      setSubmitError(problem.message);
+      return;
+    }
+    const payload = buildInlineQuestionSubmitValues(questionData.questions, localValues);
+    await submitInteraction(questionActionId, payload);
+  }, [controlsLocked, localValues, questionActionId, questionData, submitInteraction]);
+
+  const handleApprovalClick = useCallback(
+    (action: TeamworkApprovalAction) => {
+      if (controlsLocked || action.disabled) return;
+      if (action.confirm && pendingConfirmAction?.actionId !== action.actionId) {
+        setPendingConfirmAction(action);
+        return;
+      }
+      setPendingConfirmAction(undefined);
+      void submitInteraction(action.actionId, {});
+    },
+    [controlsLocked, pendingConfirmAction?.actionId, submitInteraction],
+  );
+
+  const terminationBanner = isTerminated ? (
+    <div
+      className={`teamwork-waiting-notice ${
+        termination === "stopped" ? "is-terminated-stopped" : "is-terminated-failed"
+      }`}
+      role="alert"
+    >
+      <AlertCircle size={15} aria-hidden="true" />
+      <div>
+        <strong>{termination === "stopped" ? t("运行已停止") : t("运行失败")}</strong>
+        <p>
+          {termination === "stopped"
+            ? t("本次运行已停止，答案未提交，你填写的内容已保留")
+            : t("本次运行失败，答案未提交，你填写的内容已保留")}
+        </p>
       </div>
-    );
-  }
+    </div>
+  ) : null;
 
-  if (cardState.status === "resolved") {
+  if (!isTerminated && (!cardState || cardState.status === "loading")) {
     return (
-      <div className="teamwork-waiting-notice is-resolved" role="status">
-        <CheckCircle2 size={16} aria-hidden="true" />
-        <div>
-          <strong>{t("已处理")}</strong>
-          <p>{t("该节点的提问已处理，工作流将继续执行。")}</p>
+      <div className="teamwork-focus-body">
+        {transitionNotice && (
+          <div className="teamwork-waiting-notice is-resolved" role="status">
+            <CheckCircle2 size={15} aria-hidden="true" />
+            <span>{transitionNotice}</span>
+          </div>
+        )}
+        <div className="teamwork-waiting-state" role="status">
+          <LoaderCircle size={16} className="spin" aria-hidden="true" />
+          <span>{t("正在加载提问卡片…")}</span>
         </div>
       </div>
     );
   }
 
-  if (cardState.status === "unavailable") {
+  if (!isTerminated && cardState?.status === "resolved") {
     return (
-      <div className="teamwork-waiting-fallback">
-        {(item.pendingApproval.title || item.pendingApproval.detail) && (
-          <div className="teamwork-waiting-preview">
-            {item.pendingApproval.title && <strong>{item.pendingApproval.title}</strong>}
-            {item.pendingApproval.detail && <p>{item.pendingApproval.detail}</p>}
+      <div className="teamwork-focus-body">
+        <div className="teamwork-waiting-notice is-resolved" role="status">
+          <CheckCircle2 size={16} aria-hidden="true" />
+          <div>
+            <strong>{t("已处理")}</strong>
+            <p>{t("该节点的提问已处理，工作流将继续执行。")}</p>
           </div>
-        )}
-        <p className="teamwork-waiting-fallback-note" role="status">
-          {t("暂时无法在此加载完整提问卡片，可重试或打开原对话处理。")}
-        </p>
-        <div className="teamwork-waiting-fallback-actions">
+        </div>
+        {nextActiveItem && (
           <button
             type="button"
-            className="teamwork-btn"
-            onClick={() => onRetryLoad(item.key)}
+            className="teamwork-btn is-primary teamwork-waiting-next-btn"
+            onClick={() => onSelectNode(nextActiveItem.node.id)}
           >
-            <RotateCcw size={13} aria-hidden="true" />
-            {t("重试")}
+            <span>
+              {t(
+                "处理下一个节点：{0}",
+                nextActiveItem.node.conversationTitle || nextActiveItem.node.botName,
+              )}
+            </span>
+            <ChevronRight size={14} aria-hidden="true" />
           </button>
-          {item.conversationId && (
+        )}
+      </div>
+    );
+  }
+
+  if (!isTerminated && cardState?.status === "unavailable") {
+    return (
+      <div className="teamwork-focus-body">
+        <div className="teamwork-waiting-fallback">
+          {(item.pendingApproval.title || item.pendingApproval.detail) && (
+            <div className="teamwork-waiting-preview">
+              {item.pendingApproval.title && <strong>{item.pendingApproval.title}</strong>}
+              {item.pendingApproval.detail && <p>{item.pendingApproval.detail}</p>}
+            </div>
+          )}
+          <p className="teamwork-waiting-fallback-note" role="status">
+            {t("暂时无法在此加载完整提问卡片，可重试或打开原对话处理。")}
+          </p>
+          <div className="teamwork-waiting-fallback-actions">
             <button
               type="button"
               className="teamwork-btn"
-              onClick={() => onOpenConversation(item.node.hostId, item.conversationId!)}
+              onClick={() => onRetryLoad(item.key)}
             >
-              <ExternalLink size={13} aria-hidden="true" />
-              {t("打开对话")}
+              <RotateCcw size={13} aria-hidden="true" />
+              {t("重试")}
             </button>
-          )}
+            {item.conversationId && (
+              <button
+                type="button"
+                className="teamwork-btn"
+                onClick={() => onOpenConversation(item.node.hostId, item.conversationId!)}
+              >
+                <ExternalLink size={13} aria-hidden="true" />
+                {t("打开原对话")}
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );
   }
 
-  const disabledCard = isOfflineHost || isReadOnlyHost || isSubmitting || isSubmitted || isFailed;
-  const renderedMessage =
-    message && guardedConnection
-      ? buildInlineCardMessage(message, { disabled: disabledCard })
+  const promptInfo = extractCardPromptTexts(message);
+  const cardTitle = promptInfo.title || item.pendingApproval.title;
+  const noteTargetIndex = questionData
+    ? selectSupplementaryNoteQuestionIndex(questionData.questions, cardTitle)
+    : undefined;
+  const noteTargetQuestion =
+    noteTargetIndex !== undefined && questionData
+      ? questionData.questions[noteTargetIndex]
+      : undefined;
+  const noteFieldName = noteTargetIndex !== undefined ? `q${noteTargetIndex}_other` : undefined;
+  const noteValue =
+    noteFieldName && typeof localValues[noteFieldName] === "string"
+      ? String(localValues[noteFieldName])
+      : "";
+
+  const isQuestionForm = !!questionData && !!questionActionId;
+  const isApprovalCard = !isQuestionForm && approvalActions.length > 0;
+  const fallbackMessage =
+    !isQuestionForm && !isApprovalCard && message && guardedConnection
+      ? buildInlineCardMessage(message, { disabled: controlsLocked })
       : undefined;
 
   return (
-    <div className="teamwork-waiting-card-body">
-      {(isOfflineHost || isReadOnlyHost) && (
-        <div className="teamwork-waiting-notice is-offline" role="status">
-          {isReadOnlyHost ? (
-            <Lock size={15} aria-hidden="true" />
-          ) : (
-            <WifiOff size={15} aria-hidden="true" />
-          )}
-          <div>
-            <strong>{isReadOnlyHost ? t("只读模式") : t("主机离线")}</strong>
-            <p>
-              {isReadOnlyHost
-                ? t("当前主机为只读模式，无法提交回答。")
-                : t("主机「{0}」当前离线，恢复连接后即可提交回答。", item.node.hostName)}
-            </p>
+    <>
+      <div className="teamwork-focus-body">
+        {terminationBanner}
+
+        {!isTerminated && transitionNotice && (
+          <div className="teamwork-waiting-notice is-resolved" role="status">
+            <CheckCircle2 size={15} aria-hidden="true" />
+            <span>{transitionNotice}</span>
           </div>
-        </div>
-      )}
+        )}
 
-      {(isSubmitting || isSubmitted) && !isOfflineHost && !isReadOnlyHost && (
-        <div className="teamwork-waiting-notice is-submitted" role="status">
-          <LoaderCircle size={15} className="spin" aria-hidden="true" />
-          <span>{t("已提交，正在等待节点继续执行…")}</span>
-        </div>
-      )}
+        {!isTerminated && (isOfflineHost || isReadOnlyHost) && (
+          <div className="teamwork-waiting-notice is-offline" role="status">
+            {isReadOnlyHost ? (
+              <Lock size={15} aria-hidden="true" />
+            ) : (
+              <WifiOff size={15} aria-hidden="true" />
+            )}
+            <div>
+              <strong>{isReadOnlyHost ? t("只读模式") : t("主机离线")}</strong>
+              <p>
+                {isReadOnlyHost
+                  ? t("当前主机为只读模式，无法提交回答。")
+                  : t("主机「{0}」当前离线，恢复连接后即可提交回答。", item.node.hostName)}
+              </p>
+            </div>
+          </div>
+        )}
 
-      {isFailed && (
-        <div className="teamwork-waiting-notice is-failed" role="alert">
-          <AlertCircle size={15} aria-hidden="true" />
-          <div className="teamwork-waiting-notice-body">
-            <span>
-              {submissionRecord.expired
-                ? t("此卡片操作已失效，请查看最新卡片。")
-                : t("发送失败：{0}", submissionRecord.error || t("提交失败"))}
-            </span>
-            {submissionRecord.clientActionId &&
-              (typeof item.host?.connection?.retryFailed === "function" ||
-                typeof item.host?.connection?.discardFailed === "function") && (
-                <div className="teamwork-waiting-notice-actions">
-                  {!submissionRecord.expired &&
-                    typeof item.host?.connection?.retryFailed === "function" && (
+        {!isTerminated && (isSubmitting || isSubmitted) && !isOfflineHost && !isReadOnlyHost && (
+          <div className="teamwork-waiting-notice is-submitted" role="status">
+            <LoaderCircle size={15} className="spin" aria-hidden="true" />
+            <span>{t("已提交，正在等待节点继续执行…")}</span>
+          </div>
+        )}
+
+        {!isTerminated && isFailed && (
+          <div className="teamwork-waiting-notice is-failed" role="alert">
+            <AlertCircle size={15} aria-hidden="true" />
+            <div className="teamwork-waiting-notice-body">
+              <span>
+                {submissionRecord.expired
+                  ? t("此卡片操作已失效，请查看最新卡片。")
+                  : t("发送失败：{0}", submissionRecord.error || t("提交失败"))}
+              </span>
+              {submissionRecord.clientActionId &&
+                (typeof item.host?.connection?.retryFailed === "function" ||
+                  typeof item.host?.connection?.discardFailed === "function") && (
+                  <div className="teamwork-waiting-notice-actions">
+                    {!submissionRecord.expired &&
+                      typeof item.host?.connection?.retryFailed === "function" && (
+                        <button
+                          type="button"
+                          className="teamwork-btn"
+                          disabled={outboxBusy || isOfflineHost || isReadOnlyHost}
+                          onClick={() => {
+                            const conn = item.host?.connection;
+                            const actionId = submissionRecord.clientActionId;
+                            if (!conn || !actionId) return;
+                            setOutboxBusy(true);
+                            setSubmitError("");
+                            void conn
+                              .retryFailed(actionId)
+                              .catch(error => {
+                                setSubmitError(
+                                  error instanceof Error ? error.message : t("提交失败"),
+                                );
+                              })
+                              .finally(() => setOutboxBusy(false));
+                          }}
+                        >
+                          <RotateCcw size={13} aria-hidden="true" />
+                          {t("重试")}
+                        </button>
+                      )}
+                    {typeof item.host?.connection?.discardFailed === "function" && (
                       <button
                         type="button"
                         className="teamwork-btn"
-                        disabled={outboxBusy || isOfflineHost || isReadOnlyHost}
+                        disabled={outboxBusy}
                         onClick={() => {
                           const conn = item.host?.connection;
                           const actionId = submissionRecord.clientActionId;
                           if (!conn || !actionId) return;
+                          const wasExpired = !!submissionRecord.expired;
                           setOutboxBusy(true);
                           setSubmitError("");
                           void conn
-                            .retryFailed(actionId)
+                            .discardFailed(actionId)
+                            .then(() => {
+                              submissionGuard.clear(guardKey);
+                              if (wasExpired) onAfterSubmit();
+                            })
                             .catch(error => {
                               setSubmitError(
                                 error instanceof Error ? error.message : t("提交失败"),
@@ -763,67 +1115,293 @@ function WaitingCardSurface({
                             .finally(() => setOutboxBusy(false));
                         }}
                       >
-                        <RotateCcw size={13} aria-hidden="true" />
-                        {t("重试")}
+                        {t("移除待发送项")}
                       </button>
                     )}
-                  {typeof item.host?.connection?.discardFailed === "function" && (
+                  </div>
+                )}
+            </div>
+          </div>
+        )}
+
+        {submitError && (
+          <p className="teamwork-focus-error" role="alert">
+            {submitError}
+          </p>
+        )}
+
+        {isQuestionForm && questionData && (
+          <div className="teamwork-focus-form">
+            {questionData.notice && (
+              <p className="teamwork-focus-error" role="alert">
+                {questionData.notice}
+              </p>
+            )}
+            <div
+              className={`teamwork-focus-questions${
+                questionData.questions.length >= 2 ? " is-two-col" : ""
+              }`}
+            >
+              {questionData.questions.map((q, qIdx) => {
+                const fieldName = `q${qIdx}`;
+                const otherName = `${fieldName}_other`;
+                const current = localValues[fieldName];
+                const freeTextValue =
+                  typeof localValues[otherName] === "string" ? String(localValues[otherName]) : "";
+                const isConfirm = isOwnerConfirmationQuestion(q, cardTitle);
+                const headingId = `${fieldPrefix}-q-${qIdx}`;
+
+                return (
+                  <fieldset
+                    key={qIdx}
+                    className={`teamwork-focus-q${isConfirm ? " is-owner-confirm" : ""}`}
+                    aria-labelledby={headingId}
+                  >
+                    <div className="teamwork-focus-q-head" id={headingId}>
+                      <span className="teamwork-focus-q-title">
+                        {`${qIdx + 1}. ${q.question}`}
+                      </span>
+                      {isConfirm ? (
+                        <span className="teamwork-focus-q-badge is-owner-confirm">
+                          {t("本人确认 · 永不代答")}
+                        </span>
+                      ) : q.options.length > 0 ? (
+                        <span className="teamwork-focus-q-badge">
+                          {q.multiSelect ? t("多选") : t("单选")}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    {q.options.length > 0 && (
+                      <div className="teamwork-focus-options">
+                        {q.options.map((option, optIdx) => {
+                          const optValue = String(optIdx);
+                          const selected = q.multiSelect
+                            ? Array.isArray(current) && current.includes(optValue)
+                            : current === optValue;
+                          return (
+                            <div key={optIdx} className="teamwork-focus-option-wrap">
+                              <label
+                                className={`teamwork-focus-option${selected ? " is-selected" : ""}${
+                                  controlsLocked ? " is-disabled" : ""
+                                }`}
+                                title={option.description}
+                              >
+                                <input
+                                  type={q.multiSelect ? "checkbox" : "radio"}
+                                  name={`${fieldPrefix}-${fieldName}`}
+                                  checked={selected}
+                                  disabled={controlsLocked}
+                                  onChange={() => {
+                                    if (q.multiSelect) {
+                                      const arr = Array.isArray(current) ? current : [];
+                                      updateFieldValue(
+                                        fieldName,
+                                        selected
+                                          ? arr.filter(v => v !== optValue)
+                                          : [...arr, optValue],
+                                      );
+                                    } else {
+                                      updateFieldValue(fieldName, optValue);
+                                    }
+                                  }}
+                                />
+                                <span
+                                  className={`teamwork-focus-option-indicator${
+                                    q.multiSelect ? " is-checkbox" : " is-radio"
+                                  }`}
+                                  aria-hidden="true"
+                                >
+                                  {selected && q.multiSelect ? <Check size={10} strokeWidth={3} /> : null}
+                                </span>
+                                <span className="teamwork-focus-option-label">{option.label}</span>
+                              </label>
+                              {option.preview && (
+                                <details className="teamwork-focus-option-preview">
+                                  <summary>{t("查看选项预览")}</summary>
+                                  <pre>{option.preview}</pre>
+                                </details>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {q.options.length === 0 && q.allowFreeText && (
+                      <textarea
+                        className="teamwork-focus-note-input"
+                        name={otherName}
+                        rows={q.input?.kind === "multiline" ? 3 : 2}
+                        maxLength={16000}
+                        value={freeTextValue}
+                        readOnly={isTerminated}
+                        disabled={controlsLocked && !isTerminated}
+                        placeholder={q.input?.placeholder ?? t("填写你的回答")}
+                        onChange={event => updateFieldValue(otherName, event.target.value)}
+                      />
+                    )}
+                  </fieldset>
+                );
+              })}
+            </div>
+
+            {noteFieldName && noteTargetQuestion && (
+              <textarea
+                className="teamwork-focus-note-input"
+                name={noteFieldName}
+                rows={1}
+                maxLength={16000}
+                aria-label={t("补充说明")}
+                value={noteValue}
+                readOnly={isTerminated}
+                disabled={controlsLocked && !isTerminated}
+                placeholder={
+                  noteTargetQuestion.input?.placeholder ??
+                  t("补充说明（可选，例如补充偏好、限制条件或自定义答案…）")
+                }
+                onChange={event => updateFieldValue(noteFieldName, event.target.value)}
+              />
+            )}
+          </div>
+        )}
+
+        {isApprovalCard && (
+          <div className="teamwork-focus-approval-box">
+            <div className="teamwork-focus-q-head">
+              <strong className="teamwork-focus-approval-title">
+                {cardTitle || t("待你确认")}
+              </strong>
+              <span className="teamwork-focus-q-badge is-owner-confirm">
+                {t("本人确认 · 永不代答")}
+              </span>
+            </div>
+            {promptInfo.paragraphs.length > 0 ? (
+              <div className="teamwork-focus-approval-copy">
+                {promptInfo.paragraphs.map((paragraph, idx) => (
+                  <p key={idx}>{renderInlineEmphasis(paragraph)}</p>
+                ))}
+              </div>
+            ) : (
+              item.pendingApproval.detail && (
+                <p className="teamwork-focus-approval-copy">{item.pendingApproval.detail}</p>
+              )
+            )}
+            {pendingConfirmAction?.confirm && (
+              <div className="teamwork-waiting-notice is-offline" role="alert">
+                <AlertCircle size={15} aria-hidden="true" />
+                <div className="teamwork-waiting-notice-body">
+                  {pendingConfirmAction.confirm.title && (
+                    <strong>{pendingConfirmAction.confirm.title}</strong>
+                  )}
+                  {pendingConfirmAction.confirm.text && (
+                    <p>{pendingConfirmAction.confirm.text}</p>
+                  )}
+                  <div className="teamwork-waiting-notice-actions">
+                    <button
+                      type="button"
+                      className="teamwork-btn is-primary"
+                      disabled={controlsLocked}
+                      onClick={() => handleApprovalClick(pendingConfirmAction)}
+                    >
+                      {t("确认")}
+                    </button>
                     <button
                       type="button"
                       className="teamwork-btn"
-                      disabled={outboxBusy}
-                      onClick={() => {
-                        const conn = item.host?.connection;
-                        const actionId = submissionRecord.clientActionId;
-                        if (!conn || !actionId) return;
-                        const wasExpired = !!submissionRecord.expired;
-                        setOutboxBusy(true);
-                        setSubmitError("");
-                        void conn
-                          .discardFailed(actionId)
-                          .then(() => {
-                            submissionGuard.clear(guardKey);
-                            if (wasExpired) onAfterSubmit();
-                          })
-                          .catch(error => {
-                            setSubmitError(error instanceof Error ? error.message : t("提交失败"));
-                          })
-                          .finally(() => setOutboxBusy(false));
-                      }}
+                      onClick={() => setPendingConfirmAction(undefined)}
                     >
-                      {t("移除待发送项")}
+                      {t("取消")}
                     </button>
-                  )}
+                  </div>
                 </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {!isQuestionForm && !isApprovalCard && fallbackMessage && guardedConnection && (
+          <div className={`teamwork-waiting-card-surface${controlsLocked ? " is-disabled" : ""}`}>
+            <MessageContent
+              key={item.key}
+              message={fallbackMessage}
+              connection={guardedConnection}
+            />
+          </div>
+        )}
+
+        {!isQuestionForm && !isApprovalCard && !fallbackMessage && (
+          (item.pendingApproval.title || item.pendingApproval.detail) && (
+            <div className="teamwork-waiting-preview">
+              {item.pendingApproval.title && <strong>{item.pendingApproval.title}</strong>}
+              {item.pendingApproval.detail && <p>{item.pendingApproval.detail}</p>}
+            </div>
+          )
+        )}
+      </div>
+
+      {(isQuestionForm || isApprovalCard) && (
+        <footer className="teamwork-focus-footer">
+          <div className="teamwork-focus-trust">
+            <ShieldCheck size={14} aria-hidden="true" />
+            <span className="teamwork-focus-trust-desktop">
+              {t("以你的本人身份记入原对话，提交后继续下游节点")}
+            </span>
+            <span className="teamwork-focus-trust-mobile">
+              {t("以你本人身份提交并继续")}
+            </span>
+          </div>
+
+          {isQuestionForm ? (
+            <button
+              type="button"
+              className="teamwork-focus-submit-btn"
+              disabled={controlsLocked}
+              onClick={() => {
+                void handleSubmitQuestions();
+              }}
+            >
+              {isSubmitting ? (
+                <LoaderCircle size={14} className="spin" aria-hidden="true" />
+              ) : (
+                <Send size={13} aria-hidden="true" />
               )}
-          </div>
-        </div>
+              <span>{t("提交并继续")}</span>
+            </button>
+          ) : (
+            <div className="teamwork-focus-approval-actions">
+              {approvalActions.map(action => {
+                const styleClass =
+                  action.style === "danger"
+                    ? "is-danger"
+                    : action.style === "primary"
+                      ? "is-primary"
+                      : "";
+                return (
+                  <button
+                    key={action.actionId}
+                    type="button"
+                    className={`teamwork-focus-action-btn ${styleClass}`}
+                    disabled={controlsLocked || !!action.disabled}
+                    onClick={() => handleApprovalClick(action)}
+                  >
+                    {action.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </footer>
       )}
-
-      {submitError && (
-        <p className="error-text" role="alert">
-          {submitError}
-        </p>
-      )}
-
-      {renderedMessage && guardedConnection ? (
-        <div className={`teamwork-waiting-card-surface${disabledCard ? " is-disabled" : ""}`}>
-          <MessageContent
-            key={item.key}
-            message={renderedMessage}
-            connection={guardedConnection}
-          />
-        </div>
-      ) : (
-        (item.pendingApproval.title || item.pendingApproval.detail) && (
-          <div className="teamwork-waiting-preview">
-            {item.pendingApproval.title && <strong>{item.pendingApproval.title}</strong>}
-            {item.pendingApproval.detail && <p>{item.pendingApproval.detail}</p>}
-          </div>
-        )
-      )}
-    </div>
+    </>
   );
+}
+
+export interface TeamworkFrozenFocusSession {
+  runId: string;
+  item: TeamworkWaitingNode;
+  cardState: TeamworkPendingCardState | undefined;
+  termination: TeamworkFocusTerminationKind;
 }
 
 export function TeamworkInlineQuestionsDrawer({
@@ -833,6 +1411,12 @@ export function TeamworkInlineQuestionsDrawer({
   submissionTick,
   focusedNodeId,
   transitionNotice,
+  nodes = [],
+  edges = [],
+  activeRun,
+  frozenSession,
+  drafts,
+  onDraftChange,
   onSelectNode,
   onOpenConversation,
   onRetryLoad,
@@ -846,6 +1430,12 @@ export function TeamworkInlineQuestionsDrawer({
   submissionTick: number;
   focusedNodeId: string | undefined;
   transitionNotice: string;
+  nodes?: readonly TeamworkNode[];
+  edges?: readonly TeamworkEdge[];
+  activeRun?: TeamworkRun;
+  frozenSession?: TeamworkFrozenFocusSession;
+  drafts?: Readonly<Record<string, QuestionDraft["values"]>>;
+  onDraftChange?: (itemKey: string, values: QuestionDraft["values"]) => void;
   onSelectNode: (nodeId: string) => void;
   onOpenConversation: (hostId: string, conversationId: string) => void;
   onRetryLoad: (itemKey: string) => void;
@@ -853,18 +1443,26 @@ export function TeamworkInlineQuestionsDrawer({
   onMarkResolved: (itemKey: string) => void;
   onClose: () => void;
 }) {
-  useLocale();
+  const locale = useLocale();
   const activeItems = useMemo(
     () => unresolvedWaitingNodes(waitingNodes, cardStates),
     [waitingNodes, cardStates],
   );
-  const focused =
+
+  const liveFocused =
     waitingNodes.find(item => item.node.id === focusedNodeId) ??
     activeItems[0] ??
     waitingNodes[0];
 
-  const focusedState = focused ? cardStates[focused.key] : undefined;
-  const focusedKind = focused ? waitingNodeKind(focused, focusedState) : undefined;
+  const liveTermination = activeRun
+    ? classifyTeamworkFocusTermination(activeRun, liveFocused?.node.id ?? focusedNodeId)
+    : undefined;
+  const termination = frozenSession?.termination ?? liveTermination;
+
+  const focused = liveFocused ?? frozenSession?.item;
+  const focusedState = liveFocused
+    ? cardStates[liveFocused.key]
+    : frozenSession?.cardState;
   const focusedOfflineHost =
     !!focused &&
     (!isTeamworkHostOnline(focused.host) ||
@@ -875,195 +1473,231 @@ export function TeamworkInlineQuestionsDrawer({
     (focused.readOnly ||
       !!focused.host?.connection?.isReadOnly ||
       (focusedState?.status === "offline" && focusedState.reason === "read_only"));
-  const nextActiveItem = focused
-    ? activeItems.find(item => item.node.id !== focused.node.id)
-    : undefined;
+  const questionCount =
+    focusedState && (focusedState.status === "ready" || focusedState.status === "offline")
+      ? focusedState.questionData?.questions.length
+      : undefined;
+
+  const nextActiveItem =
+    focused && !termination
+      ? activeItems.find(item => item.node.id !== focused.node.id)
+      : undefined;
+
+  const downstreamNames = useMemo(
+    () => (focused ? downstreamNodeLabels(focused.node.id, nodes, edges) : []),
+    [focused, nodes, edges],
+  );
+
+  const nodeLabel = focused
+    ? focused.node.conversationTitle || focused.node.botName
+    : "";
+  const hostName = focused?.node.hostName ?? "";
+
+  const desktopTitle =
+    focused && questionCount && questionCount > 0
+      ? t("{0} ({1}) 正在等你回答 · 共 {2} 题", nodeLabel, hostName, questionCount)
+      : focused
+        ? t("{0} ({1}) 等待你确认", nodeLabel, hostName)
+        : t("待你处理");
+
+  const mobileTitle =
+    focused && questionCount && questionCount > 0
+      ? t("{0} · 等你回答（{1} 题）", nodeLabel, questionCount)
+      : focused
+        ? t("{0} · 待你确认", nodeLabel)
+        : t("待你处理");
+
+  const desktopSubtitle =
+    downstreamNames.length > 0
+      ? t("下游{0}已暂停，等待你提交后自动继续", formatDownstreamNames(downstreamNames, locale))
+      : t("当前节点已暂停，等待你提交后自动继续");
+
+  const mobileSubtitle =
+    downstreamNames.length > 0
+      ? t("提交后自动交接给{0}", formatDownstreamNames(downstreamNames.slice(0, 1), locale))
+      : t("当前节点已暂停，等待你提交后自动继续");
 
   return (
-    <aside
-      className="teamwork-drawer teamwork-waiting-drawer"
+    <section
+      className={`teamwork-focus-card${termination ? ` is-${termination}` : ""}`}
+      role="region"
       aria-label={t("待你处理的节点")}
+      data-testid="teamwork-focus-card"
     >
-      <header className="teamwork-drawer-header">
-        <h3>
-          <Bell size={15} aria-hidden="true" />
-          <span>{t("待你处理")}</span>
-          {activeItems.length > 0 && (
-            <span className="teamwork-badge-count is-waiting">{activeItems.length}</span>
-          )}
-        </h3>
-        <button
-          type="button"
-          className="teamwork-node-mini-btn"
-          aria-label={t("关闭")}
-          onClick={onClose}
+      <div className="teamwork-focus-sheet-handle" aria-hidden="true" />
+
+      {waitingNodes.length > 1 && (
+        <div
+          className="teamwork-focus-tabs"
+          role="tablist"
+          aria-label={t("等待中的节点")}
         >
-          <X size={15} aria-hidden="true" />
-        </button>
-      </header>
+          {waitingNodes.map(item => {
+            const state = cardStates[item.key];
+            const kind = waitingNodeKind(item, state);
+            const resolved = state?.status === "resolved";
+            const isOfflineHost =
+              !isTeamworkHostOnline(item.host) ||
+              (state?.status === "offline" && state.reason === "offline");
+            const isReadOnlyHost =
+              !isOfflineHost &&
+              (item.readOnly ||
+                !!item.host?.connection?.isReadOnly ||
+                (state?.status === "offline" && state.reason === "read_only"));
+            const selected = focused?.node.id === item.node.id;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                className={`teamwork-focus-tab${selected ? " is-active" : ""}${
+                  resolved ? " is-resolved" : ""
+                }${isOfflineHost ? " is-offline" : ""}`}
+                onClick={() => onSelectNode(item.node.id)}
+              >
+                <span className="teamwork-waiting-dot" aria-hidden="true" />
+                <strong>{item.node.conversationTitle || item.node.botName}</strong>
+                <small>
+                  {item.node.hostName} ·{" "}
+                  {resolved
+                    ? t("已处理")
+                    : isOfflineHost
+                      ? t("已断开")
+                      : isReadOnlyHost
+                        ? t("只读模式")
+                        : waitingCueLabel(kind)}
+                </small>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
-      <div className="teamwork-drawer-body teamwork-waiting-drawer-body">
-        {transitionNotice && (
-          <div className="teamwork-waiting-notice is-resolved" role="status">
-            <CheckCircle2 size={15} aria-hidden="true" />
-            <span>{transitionNotice}</span>
+      {focused ? (
+        <>
+          <header className="teamwork-focus-header">
+            <div className="teamwork-focus-identity">
+              <div className="teamwork-focus-avatar" aria-hidden="true">
+                {focused.host?.connection ? (
+                  <AvatarProvider
+                    connection={focused.host.connection}
+                    conversations={focused.host.directory?.conversations ?? []}
+                    directory={focused.host.directory?.bots ?? []}
+                  >
+                    <Avatar
+                      kind="bot"
+                      id={focused.node.botId}
+                      name={focused.node.botName}
+                      size={34}
+                    />
+                  </AvatarProvider>
+                ) : (
+                  <span className="teamwork-focus-avatar-fallback">
+                    {(nodeLabel || focused.node.botName || "?").slice(0, 1)}
+                  </span>
+                )}
+              </div>
+              <div className="teamwork-focus-heading-copy">
+                <h3 className="teamwork-focus-title-desktop">{desktopTitle}</h3>
+                <h3 className="teamwork-focus-title-mobile">{mobileTitle}</h3>
+                <p className="teamwork-focus-sub-desktop">{desktopSubtitle}</p>
+                <p className="teamwork-focus-sub-mobile">{mobileSubtitle}</p>
+              </div>
+            </div>
+
+            <div className="teamwork-focus-header-actions">
+              {(focusedOfflineHost || focusedReadOnlyHost) && (
+                <span
+                  className={`teamwork-node-status ${
+                    focusedOfflineHost ? "is-disconnected" : "is-blocked"
+                  }`}
+                >
+                  {focusedOfflineHost ? t("已断开") : t("只读模式")}
+                </span>
+              )}
+              {focused.conversationId && (
+                <button
+                  type="button"
+                  className="teamwork-btn teamwork-focus-open-chat"
+                  aria-label={t("打开原对话")}
+                  onClick={() =>
+                    onOpenConversation(focused.node.hostId, focused.conversationId!)
+                  }
+                >
+                  <ExternalLink size={13} aria-hidden="true" />
+                  <span className="teamwork-focus-open-label-desktop">{t("打开原对话")}</span>
+                  <span className="teamwork-focus-open-label-mobile">{t("原对话")}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="teamwork-btn teamwork-focus-collapse-btn"
+                aria-label={t("先收起")}
+                onClick={onClose}
+              >
+                <span className="teamwork-focus-collapse-label">{t("先收起")}</span>
+                <ChevronDown size={14} aria-hidden="true" />
+              </button>
+            </div>
+          </header>
+
+          <FocusCardContent
+            key={focused.key}
+            item={focused}
+            cardState={focusedState}
+            submissionGuard={submissionGuard}
+            submissionTick={submissionTick}
+            termination={termination}
+            transitionNotice={transitionNotice}
+            nextActiveItem={nextActiveItem}
+            externalDraft={drafts?.[focused.key]}
+            onDraftChange={onDraftChange}
+            onSelectNode={onSelectNode}
+            onOpenConversation={onOpenConversation}
+            onRetryLoad={onRetryLoad}
+            onMarkResolved={onMarkResolved}
+            onAfterSubmit={onRefreshAfterSubmit}
+          />
+        </>
+      ) : termination ? (
+        <div className="teamwork-focus-body">
+          <div
+            className={`teamwork-waiting-notice ${
+              termination === "stopped" ? "is-terminated-stopped" : "is-terminated-failed"
+            }`}
+            role="alert"
+          >
+            <AlertCircle size={15} aria-hidden="true" />
+            <div>
+              <strong>{termination === "stopped" ? t("运行已停止") : t("运行失败")}</strong>
+              <p>
+                {termination === "stopped"
+                  ? t("本次运行已停止，答案未提交，你填写的内容已保留")
+                  : t("本次运行失败，答案未提交，你填写的内容已保留")}
+              </p>
+            </div>
           </div>
-        )}
-
-        {waitingNodes.length === 0 ? (
+          <div className="teamwork-waiting-fallback-actions">
+            <button type="button" className="teamwork-btn" onClick={onClose}>
+              {t("先收起")}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="teamwork-focus-body">
           <div className="teamwork-waiting-empty" role="status">
-            <CheckCircle2 size={24} aria-hidden="true" />
+            <CheckCircle2 size={22} aria-hidden="true" />
             <strong>{t("已处理")}</strong>
             <p>{t("当前没有等待你处理的节点，工作流正在继续执行。")}</p>
             <button type="button" className="teamwork-btn" onClick={onClose}>
               {t("返回画布")}
             </button>
           </div>
-        ) : (
-          <>
-            {waitingNodes.length > 1 && (
-              <div
-                className="teamwork-waiting-queue"
-                role="tablist"
-                aria-label={t("等待中的节点")}
-              >
-                {waitingNodes.map(item => {
-                  const state = cardStates[item.key];
-                  const kind = waitingNodeKind(item, state);
-                  const resolved = state?.status === "resolved";
-                  const isOfflineHost =
-                    !isTeamworkHostOnline(item.host) ||
-                    (state?.status === "offline" && state.reason === "offline");
-                  const isReadOnlyHost =
-                    !isOfflineHost &&
-                    (item.readOnly ||
-                      !!item.host?.connection?.isReadOnly ||
-                      (state?.status === "offline" && state.reason === "read_only"));
-                  const selected = focused?.node.id === item.node.id;
-                  return (
-                    <button
-                      key={item.key}
-                      type="button"
-                      role="tab"
-                      aria-selected={selected}
-                      className={`teamwork-waiting-queue-item${selected ? " is-active" : ""}${resolved ? " is-resolved" : ""}${isOfflineHost ? " is-offline" : ""}`}
-                      onClick={() => onSelectNode(item.node.id)}
-                    >
-                      <span className="teamwork-waiting-queue-title">
-                        <span className="teamwork-waiting-dot" aria-hidden="true" />
-                        <strong>{item.node.conversationTitle || item.node.botName}</strong>
-                      </span>
-                      <small>
-                        {item.node.hostName} ·{" "}
-                        {resolved
-                          ? t("已处理")
-                          : isOfflineHost
-                            ? t("已断开")
-                            : isReadOnlyHost
-                              ? t("只读模式")
-                              : waitingCueLabel(kind)}
-                      </small>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {focused && (
-              <>
-                <div className="teamwork-waiting-node-card">
-                  <div className="teamwork-waiting-node-head">
-                    <div className="teamwork-waiting-node-identity">
-                      {focused.host?.connection ? (
-                        <AvatarProvider
-                          connection={focused.host.connection}
-                          conversations={focused.host.directory?.conversations ?? []}
-                          directory={focused.host.directory?.bots ?? []}
-                        >
-                          <Avatar
-                            kind="bot"
-                            id={focused.node.botId}
-                            name={focused.node.botName}
-                            size={32}
-                          />
-                        </AvatarProvider>
-                      ) : (
-                        <BotIcon size={24} aria-hidden="true" />
-                      )}
-                      <div className="teamwork-waiting-node-copy">
-                        <strong>{focused.node.conversationTitle || focused.node.botName}</strong>
-                        <small>
-                          {focused.node.hostName} · {focused.node.botName}
-                        </small>
-                      </div>
-                    </div>
-
-                    <div className="teamwork-waiting-node-actions">
-                      <span
-                        className={`teamwork-node-status ${
-                          focusedState?.status === "resolved"
-                            ? "is-completed"
-                            : focusedOfflineHost
-                              ? "is-disconnected"
-                              : "is-blocked"
-                        }`}
-                      >
-                        {focusedState?.status === "resolved"
-                          ? t("已处理")
-                          : focusedOfflineHost
-                            ? t("已断开")
-                            : focusedReadOnlyHost
-                              ? t("只读模式")
-                              : waitingCueLabel(focusedKind)}
-                      </span>
-                      {focused.conversationId && (
-                        <button
-                          type="button"
-                          className="teamwork-btn teamwork-waiting-open-chat"
-                          onClick={() =>
-                            onOpenConversation(focused.node.hostId, focused.conversationId!)
-                          }
-                        >
-                          <ExternalLink size={13} aria-hidden="true" />
-                          {t("打开对话")}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  {focused.node.role && (
-                    <p className="teamwork-waiting-node-role">{focused.node.role}</p>
-                  )}
-                </div>
-
-                <WaitingCardSurface
-                  key={focused.key}
-                  item={focused}
-                  cardState={focusedState}
-                  submissionGuard={submissionGuard}
-                  submissionTick={submissionTick}
-                  onOpenConversation={onOpenConversation}
-                  onRetryLoad={onRetryLoad}
-                  onMarkResolved={onMarkResolved}
-                  onAfterSubmit={onRefreshAfterSubmit}
-                />
-
-                {focusedState?.status === "resolved" && nextActiveItem && (
-                  <button
-                    type="button"
-                    className="teamwork-btn is-primary teamwork-waiting-next-btn"
-                    onClick={() => onSelectNode(nextActiveItem.node.id)}
-                  >
-                    <span>
-                      {t("处理下一个节点：{0}", nextActiveItem.node.conversationTitle || nextActiveItem.node.botName)}
-                    </span>
-                    <ChevronRight size={14} aria-hidden="true" />
-                  </button>
-                )}
-              </>
-            )}
-          </>
-        )}
-      </div>
-    </aside>
+        </div>
+      )}
+    </section>
   );
 }
+
+export const TeamworkInlineFocusCard = TeamworkInlineQuestionsDrawer;

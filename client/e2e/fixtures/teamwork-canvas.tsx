@@ -29,6 +29,7 @@ const watchRun = query.get("watchRun") === "1";
 const stopReceipt = query.get("stopReceipt") === "1";
 const legacyStorage = query.get("legacyStorage") === "1";
 const inlineQuestions = query.get("inlineQuestions") === "1";
+const showcaseInline = query.get("showcase") === "1";
 const multiWaiting = query.get("multiWaiting") === "1";
 const uncachedInline = query.get("uncached") === "1";
 const unboundHostRunner = query.get("unboundHostRunner") === "1";
@@ -36,6 +37,7 @@ const readOnlyWin = query.get("readOnlyWin") === "1";
 const draftSaveError = query.get("draftSaveError");
 const nodeChats = query.get("nodeChats");
 const langParam = query.get("lang");
+const resolvedLang = langParam === "en" || langParam === "ja" ? langParam : "zh";
 if (langParam === "en" || langParam === "ja") setLocale(langParam);
 document.documentElement.dataset.theme = query.get("theme") ?? "light";
 document.documentElement.dataset.palette = query.get("palette") ?? "mono";
@@ -111,7 +113,204 @@ function legacyClaudeRunReply(message: FixtureMessage, claudeBots: ReadonlySet<s
  * its `/run` read fails the way the Host's `run_not_found` 404 does. */
 const runJournalMissing = query.get("runJournal") === "missing";
 
-const seededWorkflows: TeamworkWorkflow[] = inlineQuestions
+const SHOWCASE_COPY = {
+  zh: {
+    workflowName: "内容制作流水线",
+    goal: "制作本周新品介绍短片，生成封面并准备发布文案",
+    n1: "需求整理",
+    n2: "视频制作",
+    n3: "封面设计",
+    n4: "发布准备",
+    edge1: "已交接",
+    edge2: "制作封面",
+    edge3: "准备发布",
+    cardTitle: "视频方案与发布确认",
+    q1Header: "成片时长",
+    q1: "成片时长与节奏选哪一档？",
+    q1Opts: ["60 秒快节奏", "3 分钟深度拆解", "先出 15 秒样片"],
+    q2Header: "[本人确认] 发布方式",
+    q2: "成片完成后是否自动进入发布？",
+    q2Opts: ["先看成片再手动确认", "确认直接发布"],
+    placeholder: "补充说明（可选，例如：开场 5 秒保留原声，字幕用白底黑字…）",
+  },
+  en: {
+    workflowName: "Content Production Pipeline",
+    goal: "Produce this week's product launch clip, design cover art, and prepare release copy",
+    n1: "Brief & Outline",
+    n2: "Video Production",
+    n3: "Cover Design",
+    n4: "Publish Prep",
+    edge1: "Handed off",
+    edge2: "Design cover",
+    edge3: "Prepare release",
+    cardTitle: "Video Format & Publish Check",
+    q1Header: "Video Length",
+    q1: "Which video length and pacing do you prefer?",
+    q1Opts: ["60s fast cut", "3-min deep dive", "15s preview first"],
+    q2Header: "[本人确认] Publish Mode",
+    q2: "Publish automatically after rendering finishes?",
+    q2Opts: ["Review final cut first", "Confirm publish now"],
+    placeholder: "Additional notes (optional, e.g. keep 5s ambient audio, white subtitle bar…)",
+  },
+  ja: {
+    workflowName: "コンテンツ制作パイプライン",
+    goal: "今週の新機能紹介ショート動画を作成し、サムネイルと公開文を準備する",
+    n1: "企画整理",
+    n2: "動画制作",
+    n3: "サムネ制作",
+    n4: "公開準備",
+    edge1: "引き継ぎ済み",
+    edge2: "サムネ作成",
+    edge3: "公開準備",
+    cardTitle: "動画構成と公開確認",
+    q1Header: "動画の長さ",
+    q1: "動画の長さとテンポはどれにしますか？",
+    q1Opts: ["60秒ショート", "3分解説版", "まず15秒サンプル"],
+    q2Header: "[本人確認] 公開方式",
+    q2: "完成後に自動で公開へ進みますか？",
+    q2Opts: ["完成品を確認してから判断", "今すぐ公開する"],
+    placeholder: "補足メモ（任意：冒頭5秒は原音を残し、白背景・黒文字の字幕にする…）",
+  },
+} as const;
+const showcaseCopy = SHOWCASE_COPY[resolvedLang];
+
+const seededWorkflows: TeamworkWorkflow[] = inlineQuestions && showcaseInline
+  ? [
+      {
+        id: "tw_inline_q",
+        revision: "rev_showcase_1",
+        name: showcaseCopy.workflowName,
+        description: showcaseCopy.goal,
+        draftGoal: showcaseCopy.goal,
+        triggerMode: "manual",
+        questionPolicy: "pause_branch",
+        layoutPreset: "horizontal",
+        createdAt: Date.now() - 20_000,
+        updatedAt: Date.now() - 5_000,
+        nodes: [
+          {
+            id: "node_brief",
+            kind: "conversation",
+            hostId: "host_mac",
+            hostPublicKey: pkMac,
+            hostName: "macmini",
+            botId: "bot_codex",
+            botName: "Codex",
+            conversationId: "conv_sum",
+            conversationTitle: showcaseCopy.n1,
+            role: "",
+            x: 40,
+            y: 90,
+          },
+          {
+            id: "node_mac_arch",
+            kind: "conversation",
+            hostId: "host_mac",
+            hostPublicKey: pkMac,
+            hostName: "macmini",
+            botId: "bot_claude",
+            botName: "Claude",
+            conversationId: "conv_arch",
+            conversationTitle: showcaseCopy.n2,
+            role: "",
+            x: 360,
+            y: 90,
+          },
+          {
+            id: "node_cover",
+            kind: "conversation",
+            hostId: "host_mac",
+            hostPublicKey: pkMac,
+            hostName: "macmini",
+            botId: "bot_kimi",
+            botName: "Kimi",
+            conversationId: "conv_cover",
+            conversationTitle: showcaseCopy.n3,
+            role: "",
+            x: 680,
+            y: 90,
+          },
+          {
+            id: "node_publish",
+            kind: "conversation",
+            hostId: "host_mac",
+            hostPublicKey: pkMac,
+            hostName: "macmini",
+            botId: "bot_codex",
+            botName: "Codex",
+            conversationId: "conv_publish",
+            conversationTitle: showcaseCopy.n4,
+            role: "",
+            x: 1000,
+            y: 90,
+          },
+        ],
+        edges: [
+          {
+            id: "edge_s1",
+            fromNodeId: "node_brief",
+            toNodeId: "node_mac_arch",
+            relation: "handoff",
+            taskPrompt: showcaseCopy.edge1,
+            mergePolicy: "all",
+            maxRounds: 2,
+            payloadMode: "full_reply",
+            curveStyle: "auto",
+          },
+          {
+            id: "edge_s2",
+            fromNodeId: "node_mac_arch",
+            toNodeId: "node_cover",
+            relation: "handoff",
+            taskPrompt: showcaseCopy.edge2,
+            mergePolicy: "all",
+            maxRounds: 2,
+            payloadMode: "full_reply",
+            curveStyle: "auto",
+          },
+          {
+            id: "edge_s3",
+            fromNodeId: "node_cover",
+            toNodeId: "node_publish",
+            relation: "handoff",
+            taskPrompt: showcaseCopy.edge3,
+            mergePolicy: "all",
+            maxRounds: 2,
+            payloadMode: "full_reply",
+            curveStyle: "auto",
+          },
+        ],
+        latestRun: {
+          id: "twr_showcase_1",
+          workflowId: "tw_inline_q",
+          goal: showcaseCopy.goal,
+          triggerMode: "manual",
+          questionPolicy: "pause_branch",
+          status: "running",
+          startedAt: Date.now() - 8_000,
+          nodeStates: {
+            node_brief: { status: "completed", roundsCompleted: 1 },
+            node_mac_arch: {
+              status: "blocked",
+              roundsCompleted: 0,
+              pendingApproval: {
+                messageId: "msg_inline_q1",
+                title: showcaseCopy.cardTitle,
+              },
+            },
+            node_cover: { status: "idle", roundsCompleted: 0 },
+            node_publish: { status: "idle", roundsCompleted: 0 },
+          },
+          edgeStates: {
+            edge_s1: { status: "completed", transfers: 1 },
+            edge_s2: { status: "idle", transfers: 0 },
+            edge_s3: { status: "idle", transfers: 0 },
+          },
+          resolvedQuestions: [],
+        },
+      },
+    ]
+  : inlineQuestions
   ? [
       {
         id: "tw_inline_q",
@@ -526,7 +725,7 @@ function makeConnection(kind: "mac" | "win" | "srv", online: boolean): HubConnec
       {
         id: "msg_inline_q1",
         conversationId: "conv_arch",
-        authorId: "bot_codex",
+        authorId: showcaseInline ? "bot_claude" : "bot_codex",
         authorType: "bot",
         status: "complete",
         version: 1,
@@ -534,40 +733,64 @@ function makeConnection(kind: "mac" | "win" | "srv", online: boolean): HubConnec
         blocks: [
           {
             type: "card",
-            title: "视频方案选择",
+            title: showcaseInline ? showcaseCopy.cardTitle : "视频方案选择",
             elements: [
               {
                 type: "form",
                 extra: {
-                  tarocub_questions: {
-                    version: 1,
-                    requestId: "req_inline_q1",
-                    questions: [
-                      {
-                        header: "视频时长",
-                        question: "主视频希望多长？",
-                        multiSelect: false,
-                        required: true,
-                        allowFreeText: true,
-                        options: [
-                          { label: "60 秒精剪版", description: "紧凑节奏" },
-                          { label: "3 分钟深度版", description: "完整展开" },
+                  tarocub_questions: showcaseInline
+                    ? {
+                        version: 1,
+                        requestId: "req_showcase_q1",
+                        questions: [
+                          {
+                            header: showcaseCopy.q1Header,
+                            question: showcaseCopy.q1,
+                            multiSelect: false,
+                            required: true,
+                            allowFreeText: true,
+                            input: { kind: "text", placeholder: showcaseCopy.placeholder },
+                            options: showcaseCopy.q1Opts.map(label => ({ label })),
+                          },
+                          {
+                            header: showcaseCopy.q2Header,
+                            question: showcaseCopy.q2,
+                            multiSelect: false,
+                            required: true,
+                            allowFreeText: false,
+                            options: showcaseCopy.q2Opts.map(label => ({ label })),
+                          },
+                        ],
+                      }
+                    : {
+                        version: 1,
+                        requestId: "req_inline_q1",
+                        questions: [
+                          {
+                            header: "视频时长",
+                            question: "主视频希望多长？",
+                            multiSelect: false,
+                            required: true,
+                            allowFreeText: true,
+                            options: [
+                              { label: "60 秒精剪版", description: "紧凑节奏" },
+                              { label: "3 分钟深度版", description: "完整展开" },
+                            ],
+                          },
+                          {
+                            header: "画面风格",
+                            question: "需要包含哪些画面风格？",
+                            multiSelect: true,
+                            required: true,
+                            allowFreeText: true,
+                            options: [
+                              { label: "信息图动画" },
+                              { label: "实拍穿插" },
+                              { label: "手绘分镜" },
+                            ],
+                          },
                         ],
                       },
-                      {
-                        header: "画面风格",
-                        question: "需要包含哪些画面风格？",
-                        multiSelect: true,
-                        required: true,
-                        allowFreeText: true,
-                        options: [
-                          { label: "信息图动画" },
-                          { label: "实拍穿插" },
-                          { label: "手绘分镜" },
-                        ],
-                      },
-                    ],
-                  },
                 },
                 children: [
                   {
@@ -644,6 +867,45 @@ function makeConnection(kind: "mac" | "win" | "srv", online: boolean): HubConnec
       if (detail?.host && detail.host !== kind) return;
       notify();
     });
+    if (kind === "mac") {
+      window.addEventListener("teamwork-inline-terminate-run", event => {
+        const detail = (event as CustomEvent<{ status: "stopped" | "failed"; nodeId?: string }>).detail;
+        workflowStore = workflowStore.map(wf => {
+          if (wf.id !== "tw_inline_q" || !wf.latestRun) return wf;
+          const prevRun = wf.latestRun;
+          if (detail.nodeId) {
+            const nodeState = prevRun.nodeStates[detail.nodeId];
+            return {
+              ...wf,
+              latestRun: {
+                ...prevRun,
+                status: detail.status,
+                finishedAt: Date.now(),
+                nodeStates: {
+                  ...prevRun.nodeStates,
+                  [detail.nodeId]: {
+                    ...(nodeState ?? { roundsCompleted: 0 }),
+                    status: "failed",
+                    error: detail.status === "stopped" ? "teamwork_stopped" : "bot_turn_failed",
+                    pendingApproval: undefined,
+                  },
+                },
+              },
+            };
+          }
+          return {
+            ...wf,
+            latestRun: {
+              ...prevRun,
+              status: detail.status,
+              finishedAt: Date.now(),
+              error: detail.status === "failed" ? "bot_turn_failed" : undefined,
+            },
+          };
+        });
+        notify();
+      });
+    }
     if (unboundHostRunner && kind === "mac") {
       window.addEventListener("teamwork-host-runner-bind", () => {
         const boundConvId = "conv_host_bound_1";
@@ -1079,6 +1341,14 @@ function makeConnection(kind: "mac" | "win" | "srv", online: boolean): HubConnec
           }
           return { ...run, status: "stopped", cancellation: { cancelled: 2, pending: 1, unsupported: 1, unattributed: 1, settled: 0 } };
         }
+        if (inlineQuestions && route.endsWith("/stop")) {
+          const wf = workflowStore.find(w => w.id === id);
+          if (wf?.latestRun) {
+            const stopped = { ...wf.latestRun, status: "stopped" as const, finishedAt: Date.now() };
+            workflowStore = workflowStore.map(w => w.id === id ? { ...w, latestRun: stopped } : w);
+            return stopped;
+          }
+        }
         if (route.endsWith("/runs")) {
           const body = JSON.parse(init?.body ?? "{}");
           workflowStore = workflowStore.map(w => w.id === id ? { ...w, latestRun: body.run } : w);
@@ -1186,14 +1456,33 @@ function makeConnection(kind: "mac" | "win" | "srv", online: boolean): HubConnec
 
 const hosts: AdhdHost[] = [
   {
-    host: { id: "host_mac", registrationId: "reg_mac", name: "Studio Mac", publicKey: pkMac, state: "ready" },
+    host: {
+      id: "host_mac",
+      registrationId: "reg_mac",
+      name: showcaseInline ? "macmini" : "Studio Mac",
+      publicKey: pkMac,
+      state: "ready",
+    },
     connection: makeConnection("mac", true),
     directory: {
-      bots: macBots,
-      conversations: [
-        { id: "conv_arch", type: watchRun ? "group" : "direct", title: "架构方案评审", botIds: watchRun ? ["bot_codex", "bot_kimi"] : ["bot_codex"], archived: false, createdAt: 1 },
-        { id: "conv_sum", type: "direct", title: "发布说明汇总", botIds: ["bot_kimi"], archived: false, createdAt: 2 },
-      ],
+      bots: showcaseInline
+        ? [
+            makeBot("bot_codex", "Codex", "codex"),
+            makeBot("bot_claude", "Claude", "claude"),
+            makeBot("bot_kimi", "Kimi", "kimi"),
+          ]
+        : macBots,
+      conversations: showcaseInline
+        ? [
+            { id: "conv_sum", type: "direct", title: showcaseCopy.n1, botIds: ["bot_codex"], archived: false, createdAt: 1 },
+            { id: "conv_arch", type: "direct", title: showcaseCopy.n2, botIds: ["bot_claude"], archived: false, createdAt: 2 },
+            { id: "conv_cover", type: "direct", title: showcaseCopy.n3, botIds: ["bot_kimi"], archived: false, createdAt: 3 },
+            { id: "conv_publish", type: "direct", title: showcaseCopy.n4, botIds: ["bot_codex"], archived: false, createdAt: 4 },
+          ]
+        : [
+            { id: "conv_arch", type: watchRun ? "group" : "direct", title: "架构方案评审", botIds: watchRun ? ["bot_codex", "bot_kimi"] : ["bot_codex"], archived: false, createdAt: 1 },
+            { id: "conv_sum", type: "direct", title: "发布说明汇总", botIds: ["bot_kimi"], archived: false, createdAt: 2 },
+          ],
       pins: [],
       globalPins: [],
       activity: {},

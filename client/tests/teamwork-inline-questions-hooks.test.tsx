@@ -9,6 +9,7 @@ import type { HubConnection } from "../src/connection.js";
 import type { OutboxEntry } from "../src/storage.js";
 import {
   extractWaitingTeamworkNodes,
+  inspectTeamworkPendingMessage,
   submissionGuardKey,
   TeamworkInlineSubmissionGuard,
   type TeamworkPendingCardState,
@@ -823,5 +824,282 @@ describe("useTeamworkWaitingCards & TeamworkInlineQuestionsDrawer regressions", 
     expect(roTabAfter.textContent).not.toContain("已断开");
     expect(container!.querySelector(".teamwork-node-status")!.textContent).toContain("只读模式");
     expect(container!.textContent).toContain("当前主机为只读模式，无法提交回答。");
+  });
+
+  it("renders Scheme C 2-column side-by-side questions, owner-confirm badge, downstream subtitle, and preserves drafts on stopped/failed run (m1)", async () => {
+    const qMsg: Message = {
+      id: "msg_scheme_c",
+      conversationId: "conv_video",
+      authorId: "bot_claude",
+      authorType: "bot",
+      status: "complete",
+      version: 1,
+      createdAt: 1_700_000_000_000,
+      blocks: [
+        {
+          type: "card",
+          title: "视频方案与发布确认",
+          elements: [
+            {
+              type: "form",
+              extra: {
+                tarocub_questions: {
+                  version: 1,
+                  requestId: "req_scheme_c",
+                  questions: [
+                    {
+                      header: "成片时长",
+                      question: "成片时长与节奏选哪一档？",
+                      multiSelect: false,
+                      required: true,
+                      allowFreeText: true,
+                      options: [
+                        { label: "60 秒快节奏" },
+                        { label: "3 分钟深度拆解" },
+                      ],
+                    },
+                    {
+                      header: "[本人确认] 发布方式",
+                      question: "成片完成后是否自动进入发布？",
+                      multiSelect: false,
+                      required: true,
+                      allowFreeText: false,
+                      options: [
+                        { label: "先看成片再手动确认" },
+                        { label: "确认直接发布" },
+                      ],
+                    },
+                  ],
+                },
+              },
+              children: [
+                {
+                  type: "button",
+                  name: "askq_submit",
+                  text: "提交",
+                  actionId: "act_scheme_c_submit",
+                  extra: { form_action_type: "submit" },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const mock = createMockHost({
+      id: "host_mac",
+      publicKey: "pk_mac",
+      name: "macmini",
+      cachedMessages: { conv_video: [qMsg] },
+    });
+    const videoNode = makeNode({
+      id: "node_video",
+      hostId: "host_mac",
+      hostPublicKey: "pk_mac",
+      hostName: "macmini",
+      conversationId: "conv_video",
+      conversationTitle: "视频制作",
+    });
+    const coverNode = makeNode({
+      id: "node_cover",
+      conversationId: "conv_cover",
+      conversationTitle: "封面设计",
+    });
+    const publishNode = makeNode({
+      id: "node_publish",
+      conversationId: "conv_publish",
+      conversationTitle: "发布准备",
+    });
+    const edges = [
+      {
+        id: "e1",
+        fromNodeId: "node_video",
+        toNodeId: "node_cover",
+        relation: "handoff" as const,
+        taskPrompt: "",
+        mergePolicy: "all" as const,
+        maxRounds: 2,
+        payloadMode: "full_reply" as const,
+        curveStyle: "auto" as const,
+      },
+      {
+        id: "e2",
+        fromNodeId: "node_cover",
+        toNodeId: "node_publish",
+        relation: "handoff" as const,
+        taskPrompt: "",
+        mergePolicy: "all" as const,
+        maxRounds: 2,
+        payloadMode: "full_reply" as const,
+        curveStyle: "auto" as const,
+      },
+    ];
+
+    const waitingNodes = extractWaitingTeamworkNodes(
+      [videoNode, coverNode, publishNode],
+      {
+        id: "twr_sc",
+        workflowId: "tw_sc",
+        goal: "test",
+        triggerMode: "manual",
+        questionPolicy: "pause_branch",
+        status: "running",
+        startedAt: 1,
+        nodeStates: {
+          node_video: { status: "blocked", roundsCompleted: 0, pendingApproval: { messageId: qMsg.id } },
+        },
+        edgeStates: {},
+        resolvedQuestions: [],
+      },
+      [mock.host],
+    );
+    const inspected = inspectTeamworkPendingMessage(qMsg);
+    expect(inspected.status).toBe("pending");
+    if (inspected.status !== "pending") return;
+
+    const item = waitingNodes[0]!;
+    const cardState: TeamworkPendingCardState = {
+      status: "ready",
+      kind: inspected.kind,
+      message: inspected.message,
+      cardMessage: inspected.cardMessage,
+      questionData: inspected.questionData,
+      questionActionId: inspected.questionActionId,
+      approvalActions: inspected.approvalActions,
+      fromCache: true,
+    };
+    const guard = new TeamworkInlineSubmissionGuard();
+    const onOpenConversation = vi.fn();
+    const onClose = vi.fn();
+    const drafts: Record<string, Record<string, string | string[]>> = {
+      [item.key]: { q0: "1", q0_other: "保留开场 5 秒原声" },
+    };
+
+    await act(async () => {
+      root!.render(
+        createElement(TeamworkInlineQuestionsDrawer, {
+          waitingNodes,
+          cardStates: { [item.key]: cardState },
+          submissionGuard: guard,
+          submissionTick: 0,
+          focusedNodeId: videoNode.id,
+          transitionNotice: "",
+          nodes: [videoNode, coverNode, publishNode],
+          edges,
+          drafts,
+          onSelectNode: () => undefined,
+          onOpenConversation,
+          onRetryLoad: () => undefined,
+          onRefreshAfterSubmit: () => undefined,
+          onMarkResolved: () => undefined,
+          onClose,
+        }),
+      );
+      await flushMicrotasks();
+    });
+
+    // Both questions are rendered side-by-side in 2-col grid with no "下一题" stepper.
+    expect(container!.querySelector(".teamwork-focus-questions.is-two-col")).toBeTruthy();
+    expect(container!.textContent).toContain("视频制作 (macmini) 正在等你回答 · 共 2 题");
+    expect(container!.textContent).toContain("下游「封面设计」「发布准备」已暂停，等待你提交后自动继续");
+    expect(container!.textContent).toContain("1. 成片时长与节奏选哪一档？");
+    expect(container!.textContent).toContain("2. 成片完成后是否自动进入发布？");
+    expect(container!.textContent).toContain("单选");
+    expect(container!.textContent).toContain("本人确认 · 永不代答");
+    expect(container!.textContent).toContain("以你的本人身份记入原对话，提交后继续下游节点");
+    expect(container!.textContent).toContain("提交并继续");
+    expect(container!.textContent).not.toContain("下一题");
+
+    // Simulate run stopped while card is open (waitingNodes becomes empty, frozenSession preserves state!).
+    await act(async () => {
+      root!.render(
+        createElement(TeamworkInlineQuestionsDrawer, {
+          waitingNodes: [],
+          cardStates: {},
+          submissionGuard: guard,
+          submissionTick: 0,
+          focusedNodeId: videoNode.id,
+          transitionNotice: "",
+          nodes: [videoNode, coverNode, publishNode],
+          edges,
+          frozenSession: {
+            runId: "twr_sc",
+            item,
+            cardState,
+            termination: "stopped",
+          },
+          drafts,
+          onSelectNode: () => undefined,
+          onOpenConversation,
+          onRetryLoad: () => undefined,
+          onRefreshAfterSubmit: () => undefined,
+          onMarkResolved: () => undefined,
+          onClose,
+        }),
+      );
+      await flushMicrotasks();
+    });
+
+    // Must show stopped banner, NEVER "已处理" / "工作流正在继续", and keep drafts visible!
+    expect(container!.textContent).toContain("本次运行已停止，答案未提交，你填写的内容已保留");
+    expect(container!.textContent).not.toContain("已处理");
+    expect(container!.textContent).not.toContain("工作流正在继续");
+    const noteEl = container!.querySelector('textarea[name="q0_other"]') as HTMLTextAreaElement;
+    expect(noteEl.value).toBe("保留开场 5 秒原声");
+    const submitBtn = [...container!.querySelectorAll("button")].find(b =>
+      b.textContent?.includes("提交并继续"),
+    )!;
+    expect(submitBtn.disabled).toBe(true);
+
+    // Open original conversation and Collapse buttons remain usable.
+    const openConvBtn = [...container!.querySelectorAll("button")].find(b =>
+      b.getAttribute("aria-label") === "打开原对话",
+    )!;
+    const collapseBtn = [...container!.querySelectorAll("button")].find(b =>
+      b.getAttribute("aria-label") === "先收起",
+    )!;
+    expect(openConvBtn.disabled).toBe(false);
+    expect(collapseBtn.disabled).toBe(false);
+    openConvBtn.click();
+    collapseBtn.click();
+    expect(onOpenConversation).toHaveBeenCalledWith("host_mac", "conv_video");
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(mock.send).not.toHaveBeenCalled();
+
+    // Also verify failed run banner preserves drafts without marking handled.
+    await act(async () => {
+      root!.render(
+        createElement(TeamworkInlineQuestionsDrawer, {
+          waitingNodes: [],
+          cardStates: {},
+          submissionGuard: guard,
+          submissionTick: 0,
+          focusedNodeId: videoNode.id,
+          transitionNotice: "",
+          nodes: [videoNode, coverNode, publishNode],
+          edges,
+          frozenSession: {
+            runId: "twr_sc",
+            item,
+            cardState,
+            termination: "failed",
+          },
+          drafts,
+          onSelectNode: () => undefined,
+          onOpenConversation,
+          onRetryLoad: () => undefined,
+          onRefreshAfterSubmit: () => undefined,
+          onMarkResolved: () => undefined,
+          onClose,
+        }),
+      );
+      await flushMicrotasks();
+    });
+    expect(container!.textContent).toContain("本次运行失败，答案未提交，你填写的内容已保留");
+    expect(container!.textContent).not.toContain("已处理");
+    expect((container!.querySelector('textarea[name="q0_other"]') as HTMLTextAreaElement).value).toBe(
+      "保留开场 5 秒原声",
+    );
   });
 });

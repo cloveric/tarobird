@@ -9,16 +9,18 @@ import {
   pendingCardActionKind,
   type PendingCardActionKind,
 } from "../../../src/client-protocol/message-clear.js";
-import type {
-  TeamworkNode,
-  TeamworkPendingApproval,
-  TeamworkRun,
+import {
+  TEAMWORK_STOPPED,
+  type TeamworkEdge,
+  type TeamworkNode,
+  type TeamworkPendingApproval,
+  type TeamworkRun,
 } from "../../../src/client-protocol/teamwork.js";
 import type { AdhdHost } from "../AdhdBoard.js";
 import type { HubConnection } from "../connection.js";
 import { t } from "../i18n.js";
 import { isUnavailableCardAction } from "../outbox-failure.js";
-import { nativeQuestionData, type QuestionData } from "../question-draft.js";
+import { nativeQuestionData, type Question, type QuestionData } from "../question-draft.js";
 import type { OutboxEntry } from "../storage.js";
 
 export interface TeamworkWaitingNode {
@@ -71,6 +73,9 @@ export type TeamworkPendingCardState =
       kind?: PendingCardActionKind;
       message?: Message;
       cardMessage?: Message;
+      questionData?: QuestionData;
+      questionActionId?: string;
+      approvalActions?: TeamworkApprovalAction[];
     }
   | {
       status: "resolved";
@@ -114,6 +119,9 @@ export function mergeTeamworkPendingCardState(
           kind: prior.kind,
           message: prior.message,
           cardMessage: prior.cardMessage,
+          questionData: prior.questionData,
+          questionActionId: prior.questionActionId,
+          approvalActions: prior.approvalActions,
         };
       }
       if (candidate.liveReadOnly) {
@@ -123,6 +131,9 @@ export function mergeTeamworkPendingCardState(
           kind: prior.kind,
           message: prior.message,
           cardMessage: prior.cardMessage,
+          questionData: prior.questionData,
+          questionActionId: prior.questionActionId,
+          approvalActions: prior.approvalActions,
         };
       }
       return prior;
@@ -189,6 +200,9 @@ export function mergeTeamworkPendingCardState(
         kind: prior.kind,
         message: prior.message,
         cardMessage: prior.cardMessage,
+        questionData: prior.questionData,
+        questionActionId: prior.questionActionId,
+        approvalActions: prior.approvalActions,
       };
     }
     return prior;
@@ -666,4 +680,239 @@ export function waitingNodeKind(
   if (cardState.status === "ready") return cardState.kind;
   if (cardState.status === "offline") return cardState.kind;
   return undefined;
+}
+
+export type TeamworkFocusTerminationKind = "stopped" | "failed";
+
+/** Detect whether an active run or a specific waiting node has terminated (stopped/failed)
+ * rather than resolving normally, so the open focus card preserves drafts and warns the user. */
+export function classifyTeamworkFocusTermination(
+  run: Pick<TeamworkRun, "status" | "nodeStates"> | undefined,
+  nodeId: string | undefined,
+): TeamworkFocusTerminationKind | undefined {
+  if (!run) return undefined;
+  const runStatus = run.status as string;
+  if (runStatus === "stopped" || runStatus === "cancelled") return "stopped";
+  if (runStatus === "failed" || runStatus === "error") return "failed";
+  if (nodeId) {
+    const nodeState = run.nodeStates[nodeId];
+    if (nodeState) {
+      const nodeStatus = nodeState.status as string;
+      if (
+        nodeStatus === "stopped" ||
+        nodeStatus === "cancelled" ||
+        nodeState.error === TEAMWORK_STOPPED
+      ) {
+        return "stopped";
+      }
+      if (nodeStatus === "failed" || nodeStatus === "error") {
+        return "failed";
+      }
+    }
+  }
+  return undefined;
+}
+
+/** Collect downstream node labels reachable via outgoing edges from a waiting node (BFS order). */
+export function downstreamNodeLabels(
+  nodeId: string,
+  nodes: readonly Pick<TeamworkNode, "id" | "conversationTitle" | "botName">[],
+  edges: readonly Pick<TeamworkEdge, "fromNodeId" | "toNodeId">[],
+): string[] {
+  const nodeById = new Map(nodes.map(node => [node.id, node]));
+  const outgoing = new Map<string, string[]>();
+  for (const edge of edges) {
+    if (!nodeById.has(edge.fromNodeId) || !nodeById.has(edge.toNodeId)) continue;
+    const list = outgoing.get(edge.fromNodeId) ?? [];
+    list.push(edge.toNodeId);
+    outgoing.set(edge.fromNodeId, list);
+  }
+  const visited = new Set<string>([nodeId]);
+  const queue = [...(outgoing.get(nodeId) ?? [])];
+  const labels: string[] = [];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (visited.has(current)) continue;
+    visited.add(current);
+    const node = nodeById.get(current);
+    if (node) {
+      const label = (node.conversationTitle || node.botName || "").trim();
+      if (label) labels.push(label);
+    }
+    for (const next of outgoing.get(current) ?? []) {
+      if (!visited.has(next)) queue.push(next);
+    }
+  }
+  return labels;
+}
+
+const OWNER_CONFIRMATION_MARKER_RE = /[\[［【]\s*本人确认\s*[\]］】]/;
+const IRREVERSIBLE_RE =
+  /不可逆|无法撤销|无法恢复|不可撤回|永久生效|外部副作用|\b(?:irreversible|cannot\s+be\s+undone|can't\s+be\s+undone|destructive\s+action)\b|取り消せません|元に戻せません/i;
+const TOOL_CONSENT_OPTION_RE =
+  /^(?:允许本次|允许此次|本会话允许|始终允许|永久允许|仅本次允许|本次允许|allow\s+once|allow\s+this\s+time|allow\s+(?:for\s+)?(?:this\s+)?session|always\s+allow|今回のみ許可|このセッションで許可|常に許可)(?:$|[\s,，。.:：!！/（(])/i;
+const TOOL_CONSENT_CONTEXT_RE =
+  /(?:^|\n)\s*(?:MCP\s*服务|MCP\s*server|工具声明的风险级别)\s*[:：]|持续授权|codex_approval_kind|\b(?:mcp[_ ]tool[_ ]call|tool[_ ]call\s+consent|permission\s+(?:request|approval|consent))\b/i;
+const PERMISSION_ALLOW_RE =
+  /^(?:allow|approve|grant|authorize|permit|允许|批准|授权|放行|許可(?:する)?|承認(?:する)?)$/i;
+const PERMISSION_DENY_RE =
+  /^(?:deny|reject|decline|refuse|disallow|cancel|拒绝|驳回|不允许|取消|拒否(?:する)?|キャンセル)$/i;
+const EXPLICIT_SIDE_EFFECT_OPTION_RE = new RegExp(
+  [
+    "^(?:确认|确定|立即|马上|现在)(?:直接|立即|马上|现在)?(?:发布|发表|发帖|发送|发出|发|推送|上传|上线|部署|公开|删除|删|清空|销毁|支付|付款|转账|购买|下单|合并|提交)",
+    "^(?:yes|confirm|ok|okay|go\\s+ahead)\\b[\\s,:;-]*(?:and\\s+)?(?:publish|post|send|e-?mail|delete|remove|wipe|destroy|pay|purchase|buy|transfer|charge|push|force[- ]?push|merge|deploy|release|ship|submit|go\\s+live|make\\s+(?:it|this|the\\s+\\S+)\\s+public)\\b",
+    "^(?:publish|post|send|delete|pay|push|deploy|merge|release|ship)\\s+(?:it\\s+)?(?:now|permanently)\\b",
+    "^(?:pay|charge|transfer)\\s+(?:[$€£¥]\\s*)?\\d",
+    "^(?:はい[、,\\s]*|今すぐ)(?:公開|投稿|送信|削除|支払|購入|デプロイ|リリース)",
+  ].join("|"),
+  "i",
+);
+
+function stripOptionRecommendationTag(label: string): string {
+  return label
+    .trim()
+    .replace(/\s*[(（](?:recommended|推荐|推奨|default|默认)[)）]\s*$/i, "")
+    .trim();
+}
+
+/** Detect whether a question requires explicit owner confirmation (never auto-answered). */
+export function isOwnerConfirmationQuestion(
+  q: Pick<Question, "header" | "question" | "options">,
+  cardTitle?: string,
+): boolean {
+  const headerAndQuestion = [cardTitle, q.header, q.question]
+    .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+    .join("\n");
+  if (OWNER_CONFIRMATION_MARKER_RE.test(headerAndQuestion)) return true;
+  const optionLabels = q.options.map(option => option.label);
+  const optionDescriptions = q.options.map(option => option.description ?? "").filter(Boolean);
+  if (IRREVERSIBLE_RE.test([headerAndQuestion, ...optionLabels, ...optionDescriptions].join("\n"))) {
+    return true;
+  }
+  if (TOOL_CONSENT_CONTEXT_RE.test(headerAndQuestion)) return true;
+  const cleaned = optionLabels.map(stripOptionRecommendationTag).filter(Boolean);
+  if (cleaned.some(label => TOOL_CONSENT_OPTION_RE.test(label))) return true;
+  if (cleaned.length >= 2) {
+    const hasAllow = cleaned.some(label => PERMISSION_ALLOW_RE.test(label));
+    const hasDeny = cleaned.some(label => PERMISSION_DENY_RE.test(label));
+    const allPerm = cleaned.every(label => PERMISSION_ALLOW_RE.test(label) || PERMISSION_DENY_RE.test(label));
+    if (hasAllow && hasDeny && allPerm) return true;
+  }
+  return cleaned.some(label => EXPLICIT_SIDE_EFFECT_OPTION_RE.test(label));
+}
+
+/** Pick which option-bearing question's `_other` field receives the Scheme C shared supplementary note. */
+export function selectSupplementaryNoteQuestionIndex(
+  questions: readonly Question[],
+  cardTitle?: string,
+): number | undefined {
+  const candidates = questions
+    .map((question, index) => ({ question, index }))
+    .filter(({ question }) => question.options.length > 0 && question.allowFreeText);
+  if (candidates.length === 0) return undefined;
+  const multi = candidates.find(({ question }) => question.multiSelect);
+  if (multi) return multi.index;
+  const nonConfirm = candidates.find(
+    ({ question }) => !isOwnerConfirmationQuestion(question, cardTitle),
+  );
+  return (nonConfirm ?? candidates[0]!).index;
+}
+
+export function inlineQuestionAnswerCount(
+  question: Question,
+  index: number,
+  values: Readonly<Record<string, Json>>,
+): number {
+  const selected = values[`q${index}`];
+  const other = values[`q${index}_other`];
+  const picked = question.multiSelect
+    ? Array.isArray(selected)
+      ? selected.length
+      : 0
+    : typeof selected === "string" && selected !== ""
+      ? 1
+      : 0;
+  const custom = question.allowFreeText && typeof other === "string" && other.trim() ? 1 : 0;
+  return question.multiSelect ? picked + custom : picked || custom;
+}
+
+export function validateInlineQuestionValues(
+  questions: readonly Question[],
+  values: Readonly<Record<string, Json>>,
+): { index: number; message: string } | undefined {
+  for (let i = 0; i < questions.length; i++) {
+    const q = questions[i]!;
+    const count = inlineQuestionAnswerCount(q, i, values);
+    if (q.required && count === 0) {
+      return { index: i, message: t("请先回答第 {0} 题", i + 1) };
+    }
+    if (
+      q.multiSelect &&
+      ((q.minSelections !== undefined && count > 0 && count < q.minSelections) ||
+        (q.maxSelections !== undefined && count > q.maxSelections))
+    ) {
+      return { index: i, message: t("第 {0} 题所选数量不符合要求", i + 1) };
+    }
+  }
+  return undefined;
+}
+
+export function buildInlineQuestionSubmitValues(
+  questions: readonly Question[],
+  values: Readonly<Record<string, Json>>,
+): Record<string, Json> {
+  const out: Record<string, Json> = {};
+  for (let i = 0; i < questions.length; i++) {
+    const q = questions[i]!;
+    const key = `q${i}`;
+    const otherKey = `${key}_other`;
+    const selected = values[key];
+    const other = values[otherKey];
+    if (q.options.length > 0) {
+      if (q.multiSelect) {
+        out[key] = Array.isArray(selected)
+          ? selected.filter((entry): entry is string => typeof entry === "string")
+          : [];
+      } else {
+        out[key] = typeof selected === "string" ? selected : "";
+      }
+    }
+    if (q.allowFreeText) {
+      out[otherKey] = typeof other === "string" ? other : "";
+    }
+  }
+  return out;
+}
+
+/** Extract markdown/text summary blocks from a pending approval/confirmation card message. */
+export function extractCardPromptTexts(message: Message | undefined): {
+  title?: string;
+  paragraphs: string[];
+} {
+  if (!message) return { paragraphs: [] };
+  const cards = extractPendingCardBlocks(message);
+  let title: string | undefined;
+  const paragraphs: string[] = [];
+  const visit = (elements: readonly CardElement[]) => {
+    for (const el of elements) {
+      if (el.type === "markdown" && el.text?.trim()) {
+        paragraphs.push(el.text.trim());
+      }
+      if (el.children?.length) visit(el.children);
+    }
+  };
+  for (const card of cards) {
+    if (!title && card.title?.trim()) title = card.title.trim();
+    visit(card.elements);
+  }
+  return { ...(title ? { title } : {}), paragraphs };
+}
+
+export function hasNonEmptyDraftValues(
+  values: Readonly<Record<string, Json>> | undefined,
+): boolean {
+  if (!values) return false;
+  return Object.values(values).some(v =>
+    typeof v === "string" ? v.trim().length > 0 : Array.isArray(v) ? v.length > 0 : false,
+  );
 }
