@@ -14,6 +14,13 @@ const older = (left, right) => {
   return false;
 };
 
+/** One quoted Exec= argument per the Desktop Entry spec: inside quotes escape
+ * `"`, `` ` ``, `$` and `\`; write `%` as `%%`; then apply the string-value
+ * escape, which doubles every backslash (`$` becomes `\\$`, `\` becomes four). */
+export function desktopExecArgument(value) {
+  return `"${value.replace(/(["`$\\])/g, '\\$1').replaceAll('%', '%%').replaceAll('\\', '\\\\')}"`;
+}
+
 /** Keep the login items the Tauri autostart plugin (auto-launch 0.6.0) made:
  * Mac `~/Library/LaunchAgents/TaroBot.plist` (Label `TaroBot`, canonical
  * executable path), Windows `HKCU\...\Run\TaroBot` through the native addon's
@@ -74,8 +81,7 @@ export class DesktopAutostart {
       const content = await this.#linuxEntry();
       if (!content) return false;
       const execLine = /^Exec=(.+)$/m.exec(content)?.[1]?.trim();
-      const expected = `"${(await this.#program()).replace(/(["\\$`])/g, '\\$1')}"`;
-      return execLine === expected && !/^Hidden=true$/m.test(content) && !/^X-GNOME-Autostart-enabled=false$/m.test(content);
+      return execLine === desktopExecArgument(await this.#program()) && !/^Hidden=true$/m.test(content) && !/^X-GNOME-Autostart-enabled=false$/m.test(content);
     }
     if (this.platform !== 'darwin') return false;
     await this.mutations;
@@ -93,8 +99,7 @@ export class DesktopAutostart {
       const program = await this.#program();
       if (/[\r\n\0]/.test(program)) throw new Error('autostart_unavailable');
       await mkdir(path.posix.dirname(this.linuxFile), { recursive: true, mode: 0o700 });
-      const escaped = program.replace(/(["\\$`])/g, '\\$1');
-      const content = `[Desktop Entry]\nType=Application\nName=TaroBird\nExec="${escaped}"\nIcon=tarobird\nTerminal=false\nX-GNOME-Autostart-enabled=true\nX-TaroBird-Managed=true\n`;
+      const content = `[Desktop Entry]\nType=Application\nName=TaroBird\nExec=${desktopExecArgument(program)}\nIcon=tarobird\nTerminal=false\nX-GNOME-Autostart-enabled=true\nX-TaroBird-Managed=true\n`;
       const temp = `${this.linuxFile}.${randomUUID()}.tmp`, handle = await open(temp, 'wx', 0o600);
       try { await handle.writeFile(content); await handle.sync(); } finally { await handle.close(); }
       await rename(temp, this.linuxFile);

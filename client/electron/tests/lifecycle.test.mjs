@@ -80,6 +80,17 @@ test('close hides one persistent window; cold links survive until renderer asks 
   let prevented = false; f.window.emit('close', { preventDefault() { prevented = true; } });
   assert.equal(prevented, true); assert.deepEqual(f.events.at(-1), ['hide']);
 });
+test('outside Linux only tarocub:// is registered and pair or tarobird:// links are ignored', async () => {
+  for (const platform of ['darwin', 'win32']) {
+    const f = fixture({ platform, production: true }), schemes = [];
+    f.app.setAsDefaultProtocolClient = scheme => schemes.push(scheme);
+    f.app.emit('open-url', { preventDefault() {} }, 'tarobird://conversation/c1');
+    f.app.emit('second-instance', {}, ['/app', 'tarocub://pair?data=%7B%7D', 'tarobird://pair?data=%7B%7D', 'tarocub://conversation/c2']);
+    await f.lifecycle.start();
+    assert.deepEqual(schemes, ['tarocub'], platform);
+    assert.deepEqual(f.window.options.launchLinks(), ['tarocub://conversation/c2'], platform);
+  }
+});
 test('cancelled restart never schedules a later surprise relaunch', async () => {
   const f = fixture(); await f.lifecycle.start(); f.lifecycle.restart(); f.app.emit('before-quit');
   assert.equal(f.events.some(e => e[0] === 'relaunch'), false);

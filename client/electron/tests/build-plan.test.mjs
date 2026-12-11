@@ -18,7 +18,7 @@ test('shipping migration supports macOS arm64, Windows x64 and Linux x64 and rej
   }
 });
 test('Linux x64 build plan produces generic tar.gz + AppImage with no signing keys and optional update-check disable switch', () => {
-  const plan = electronBuildPlan({ ...base, platform: 'linux', arch: 'x64', production: true }, {});
+  const plan = electronBuildPlan({ ...base, platform: 'linux', arch: 'x64', production: true }, { TAROBOT_GITHUB_REPOSITORY: 'example-org/tarobird' });
   assert.equal(plan.target, 'x86_64-unknown-linux-gnu');
   assert.equal(plan.production, true);
   assert.equal(plan.strip, null);
@@ -31,10 +31,16 @@ test('Linux x64 build plan produces generic tar.gz + AppImage with no signing ke
     'linux-updates': {
       mode: 'notice-only',
       disabled: false,
-      repository: 'cloveric/tarobird',
-      releasesUrl: 'https://github.com/cloveric/tarobird/releases/latest',
+      repository: 'example-org/tarobird',
+      releasesUrl: 'https://github.com/example-org/tarobird/releases/latest',
     },
   });
+  // No built-in release repository: without an explicit one, checks stay off.
+  const unset = electronBuildPlan({ ...base, platform: 'linux', arch: 'x64', production: true }, {});
+  assert.equal(unset.updateProvider, 'none');
+  assert.equal(unset.disableUpdateCheck, false);
+  assert.deepEqual(unset.updateConfig, { 'linux-updates': { mode: 'unconfigured' } });
+  assert.throws(() => electronBuildPlan({ ...base, platform: 'linux', arch: 'x64' }, { TAROBOT_GITHUB_REPOSITORY: 'not a repo' }), /owner\/repo/);
   assert.equal(existsSync(path.join(repoRoot, plan.desktopEntry)), true, `missing ${plan.desktopEntry}`);
   for (const iconPath of Object.values(plan.icons)) {
     assert.equal(existsSync(path.join(repoRoot, iconPath)), true, `missing ${iconPath}`);

@@ -10,12 +10,13 @@ import type { HubConnection } from "./connection.js";
 import { BrandMark, PairingIntro } from "./BrandScenes.js";
 import { connectionConfiguration, multipathConfiguration } from "./connection-routes.js";
 import { orderedRoutes, type Deployment } from "../../src/client-protocol/routes.js";
+import { wireDevicePlatform } from "../../src/client-protocol/device-platform.js";
 import { createIdentity, randomNonce } from "./identity.js";
 import { cache, type Route, type Identity, type PendingPairing } from "./storage.js";
 import { nativePlatform, deleteNativeIdentity } from "./native.js";
 import { t, useLocale } from "./i18n.js";
 import { hubFetch, usesPinnedTransport } from "./transport.js";
-import { connectionDiagnosticCode, connectionErrorMessage, connectionVerificationFailure, connectionVerificationMessage, nativeLifecycleErrorCode, preferredVerificationDiagnostic, validHubPublicKey } from "./connection-verification.js";
+import { connectionDiagnosticCode, connectionErrorMessage, connectionVerificationFailure, connectionVerificationMessage, linuxSecretServiceMessage, nativeLifecycleErrorCode, preferredVerificationDiagnostic, validHubPublicKey } from "./connection-verification.js";
 import { classifyRouteKind, diagnoseRouteFailures, routeDiagnosisMessage, type RouteDiagnosis, type RouteFailureAttempt } from "./route-diagnostics.js";
 import { pairingInviteError } from "./pairing-invite-errors.js";
 import { inspectBrowserPairingHash, stripBrowserPairingHash, type ConnectPayload } from "./web-browser.js";
@@ -200,7 +201,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   }, [identity, pending, status.status, connected, desktop, remote]);
 
   const requestPair = async (device: Identity, route: Route, key: string, request: NonNullable<PendingPairing["request"]>): Promise<PendingPairing> => {
-    const response = await hubFetch(route.url, "/api/pair", key, { method: "POST", signal: timeoutSignal(usesPinnedTransport() ? 15_000 : 10_000), body: JSON.stringify({ deviceId: device.deviceId, name: device.name, platform: device.platform ?? "web", publicKey: device.publicKey, ...request }) });
+    const response = await hubFetch(route.url, "/api/pair", key, { method: "POST", signal: timeoutSignal(usesPinnedTransport() ? 15_000 : 10_000), body: JSON.stringify({ deviceId: device.deviceId, name: device.name, platform: wireDevicePlatform(device.platform), publicKey: device.publicKey, ...request }) });
     const result = await response.json() as { code: string; expiresAt: number; hubPublicKey: string; serverTime?: number; error?: string };
     if (!response.ok) {
       const invitationError = pairingInviteError(result.error); if (invitationError) throw new PairingRequestError(result.error!, invitationError);
@@ -289,7 +290,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     } catch (e) {
       if (created && !persisted) { if (discard) await discard(created).catch(() => undefined); else if (created.keyRef) await deleteNativeIdentity(created.keyRef).catch(() => undefined); }
       if (e instanceof PairingDiagnosticError) showError(e.message, e.diagnostic);
-      else showError(connectionVerificationMessage(connectionVerificationFailure(e)) ?? (e instanceof Error ? e.message : t("连接失败")), connectionDiagnosticCode(e));
+      else showError(linuxSecretServiceMessage(e, platform) ?? connectionVerificationMessage(connectionVerificationFailure(e)) ?? (e instanceof Error ? e.message : t("连接失败")), connectionDiagnosticCode(e));
     } finally { admission.current = false; setBusy(false); }
   };
   const submitPending = async () => {

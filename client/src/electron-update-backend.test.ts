@@ -255,4 +255,21 @@ describe("Electron update backend", () => {
     });
     expect(calls).toEqual(["github_update_info"]);
   });
+
+  it("reports a Linux build without a release repository as disabled and never checks", async () => {
+    const calls: string[] = [];
+    const bridge = {
+      invoke: async <T,>(command: string) => {
+        calls.push(command);
+        if (command === "github_update_info") return { configured: false, version: "1.9.0", provider: "linux-notice", authenticated: false, noticeOnly: true, releaseRepositoryMissing: true } as T;
+        throw new Error(`must not call ${command}`);
+      },
+      on: () => () => {},
+    };
+    const controller = new UpdateController(createElectronUpdateBackend(() => bridge as never));
+    await controller.check();
+    expect(controller.state).toMatchObject({ phase: "disabled", provider: "linux-notice", releaseRepositoryMissing: true });
+    expect(controller.state.disabledByPolicy).toBeUndefined();
+    expect(calls).toEqual(["github_update_info"]);
+  });
 });

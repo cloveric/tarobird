@@ -444,7 +444,7 @@ test("Android appStateChange publishes inactive and active native presence trans
   expect(state.resumes).toBe(1);
 });
 
-test("HostApp delivers deferred tarobird://pair and live tarocub://pair deep links into Pairing", async ({ page }) => {
+test("Linux HostApp delivers deferred tarobird://pair and live tarocub://pair deep links into Pairing", async ({ page }) => {
   const hubKey = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
   const invite = "i".repeat(43);
   const data = encodeURIComponent(JSON.stringify({ v: 1, kind: "connect", hubPublicKey: hubKey, routes: [{ name: "Direct", url: "https://100.64.0.1:8788" }] }));
@@ -454,6 +454,9 @@ test("HostApp delivers deferred tarobird://pair and live tarocub://pair deep lin
   const preMountHandled = await page.evaluate((link) => {
     const f = window.nativeEventsFixture;
     f.configure("web");
+    // Phase 1 registers pairing deep links in the Linux desktop App only.
+    Object.assign(window, { tarobotDesktop: { version: 1, engine: "electron", platform: "linux", on: () => () => {}, openSocket: async () => {},
+      invoke: async (command: string) => command === "desktop_launch_links" ? [] : command === "desktop_host" ? { running: false } : undefined } });
     const handled = f.navigateDeepLink(link);
     f.mountHost();
     return handled;

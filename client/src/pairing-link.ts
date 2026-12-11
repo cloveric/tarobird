@@ -157,7 +157,7 @@ export function parsePairingLink(value: string): PairingPayload {
   let url: URL;
   try { url = new URL(value.trim()); }
   catch { throw new Error(t("这不是 TaroBird 配对码")); }
-  if (!["tarocub:", "tarobird:"].includes(url.protocol) || url.hostname !== "pair" || url.pathname || url.hash || url.username || url.password || url.port) throw new Error(t("这不是 TaroBird 配对码"));
+  if (url.protocol !== "tarocub:" || url.hostname !== "pair" || url.pathname || url.hash || url.username || url.password || url.port) throw new Error(t("这不是 TaroBird 配对码"));
   try {
     if ([...url.searchParams.keys()].some(key => key !== "data" && key !== "invite") || url.searchParams.getAll("data").length !== 1 || url.searchParams.getAll("invite").length > 1) throw new Error("invalid_pairing_query");
     const parsedJson: unknown = JSON.parse(url.searchParams.get("data") ?? "{}");

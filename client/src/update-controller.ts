@@ -24,6 +24,8 @@ export interface UpdateInfo {
   noticeOnly?: boolean;
   /** True when update checks are disabled by build/config/environment policy (e.g. distro package). */
   disabledByPolicy?: boolean;
+  /** Linux build made without a release repository: update checks stay off. */
+  releaseRepositoryMissing?: boolean;
   releaseUrl?: string;
   /** Verified staged update ready on disk, if any. */
   stagedOffer?: UpdateOffer;
@@ -38,6 +40,7 @@ export interface UpdateState {
   public?: boolean;
   noticeOnly?: boolean;
   disabledByPolicy?: boolean;
+  releaseRepositoryMissing?: boolean;
   releaseUrl?: string;
   nextVersion?: string;
   notes?: string;
@@ -99,6 +102,7 @@ export class UpdateController {
         public: info.public,
         noticeOnly: info.noticeOnly,
         disabledByPolicy: info.disabledByPolicy,
+        releaseRepositoryMissing: info.releaseRepositoryMissing,
         releaseUrl: info.releaseUrl,
       });
       if (!info.configured) { this.offer = null; this.set({ ...this.state, phase: "disabled", noticePromptVisible: false }); return; }

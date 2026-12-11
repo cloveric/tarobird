@@ -75,10 +75,13 @@ export function installDesktopLifecycle(electron, { createWindow, addon, icon, p
   const trayAllowed = platform !== 'linux' || !/^(1|true|yes|on)$/i.test(String(env?.TAROBIRD_NO_TRAY ?? '').trim());
   const canCloseToTray = () => platform !== 'linux' || (trayAllowed && linuxTrayHostAvailable && Boolean(tray));
   const links = [];
+  // Phase 1: tarobird:// and pairing links are registered on Linux only.
+  const linkSchemes = platform === 'linux' ? ['tarocub:', 'tarobird:'] : ['tarocub:'];
+  const linkHosts = platform === 'linux' ? ['conversation', 'notification', 'pair'] : ['conversation', 'notification'];
   const remember = raw => {
     if (typeof raw !== 'string' || raw.length > 8192) return;
     let url; try { url = new URL(raw); } catch { return; }
-    if (!['tarocub:', 'tarobird:'].includes(url.protocol) || !['conversation', 'notification', 'pair'].includes(url.hostname)) return;
+    if (!linkSchemes.includes(url.protocol) || !linkHosts.includes(url.hostname)) return;
     if (url.hostname !== 'pair' && raw.length > 2048) return;
     if (url.hostname === 'notification') { addon?.notificationActivationArgs([process.execPath, raw]); return; }
     links.push(raw); if (links.length > 16) links.shift();
@@ -247,9 +250,11 @@ export function installDesktopLifecycle(electron, { createWindow, addon, icon, p
       { role: 'windowMenu' },
     ]));
     if (production) {
-      for (const scheme of ['tarocub', 'tarobird']) {
-        try { app.setAsDefaultProtocolClient(scheme); } catch { /* minimal Linux environments may lack xdg-settings */ }
-      }
+      if (platform === 'linux') {
+        for (const scheme of ['tarocub', 'tarobird']) {
+          try { app.setAsDefaultProtocolClient(scheme); } catch { /* minimal Linux environments may lack xdg-settings */ }
+        }
+      } else app.setAsDefaultProtocolClient('tarocub');
       try { registered = Boolean(globalShortcut.register(currentShowShortcut, () => void show())); } catch { registered = false; }
     }
     await show();

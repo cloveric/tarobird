@@ -1,6 +1,5 @@
 import { validateGithubRepository } from './desktop-update-manifest.mjs';
 
-export const DEFAULT_LINUX_GITHUB_REPOSITORY = 'cloveric/tarobird';
 export const LINUX_DESKTOP_ENTRY_SOURCE = 'client/linux/tarobird.desktop';
 export const LINUX_ICON_SOURCES = Object.freeze({
   '32x32': 'client/src-tauri/icons/32x32.png',
@@ -19,13 +18,16 @@ export function isUpdateCheckDisabledEnv(env = process.env) {
 }
 
 /** Phase 1 Linux x64 build plan: unsigned generic tar.gz + AppImage with
- * notice-only release checks (or disabled for distro packages). */
+ * notice-only release checks (or disabled for distro packages). Release checks
+ * need an explicit TAROBOT_GITHUB_REPOSITORY; without one the App reports that
+ * no release repository was set and never sends a request. */
 export function linuxBuildPlan({ arch = 'x64', disableUpdateCheck = false, skipAppImage = false } = {}, env = process.env) {
   if (arch !== 'x64') throw new Error('Supported desktop builds are macOS arm64, Windows x64 and Linux x64');
   const updatesDisabled = disableUpdateCheck === true || isUpdateCheckDisabledEnv(env);
-  const repository = validateGithubRepository(env?.TAROBOT_GITHUB_REPOSITORY || DEFAULT_LINUX_GITHUB_REPOSITORY);
+  const repository = updatesDisabled || !env?.TAROBOT_GITHUB_REPOSITORY ? undefined : validateGithubRepository(env.TAROBOT_GITHUB_REPOSITORY);
   const updateConfig = updatesDisabled
     ? { 'linux-updates': { mode: 'disabled', disabled: true } }
+    : !repository ? { 'linux-updates': { mode: 'unconfigured' } }
     : {
       'linux-updates': {
         mode: 'notice-only',
@@ -40,7 +42,7 @@ export function linuxBuildPlan({ arch = 'x64', disableUpdateCheck = false, skipA
     target: 'x86_64-unknown-linux-gnu',
     signingRequired: false,
     updatesDisabled,
-    updateProvider: updatesDisabled ? 'disabled' : 'linux-notice',
+    updateProvider: updatesDisabled ? 'disabled' : repository ? 'linux-notice' : 'none',
     updateConfig,
     artifacts: ['tar.gz', ...(skipAppImage ? [] : ['AppImage'])],
     desktopEntry: LINUX_DESKTOP_ENTRY_SOURCE,

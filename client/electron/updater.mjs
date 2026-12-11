@@ -35,7 +35,6 @@ const MAX_RELEASE_RESPONSE_BYTES = 512 * 1024;
 const MAX_RELEASE_NOTES_CHARS = 16 * 1024;
 const STABLE_VERSION = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 const GITHUB_REPOSITORY = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
-export const DEFAULT_LINUX_RELEASE_REPOSITORY = 'cloveric/tarobird';
 
 export function isUpdateCheckDisabled({ env = process.env, config, metadata } = {}) {
   for (const key of ['TAROBIRD_DISABLE_UPDATE_CHECK', 'TAROBOT_DISABLE_UPDATE_CHECK']) {
@@ -127,13 +126,15 @@ export class LinuxNoticeUpdater {
     }
     this.disabled = isUpdateCheckDisabled({ env, config: parsedConfig, metadata: config?.metadata });
     const linux = isObject(parsedConfig?.['linux-updates']) ? parsedConfig['linux-updates'] : undefined;
+    // No built-in default: the release repository must be set at build time.
     const rawRepo = typeof linux?.repository === 'string' && GITHUB_REPOSITORY.test(linux.repository)
       ? linux.repository
-      : DEFAULT_LINUX_RELEASE_REPOSITORY;
+      : undefined;
     this.repository = rawRepo;
-    this.releasesUrl = validGithubReleaseUrl(linux?.releasesUrl, rawRepo);
-    this.configured = !this.disabled && linux?.mode === 'notice-only';
-    this.available = this.configured || this.disabled;
+    this.releasesUrl = rawRepo ? validGithubReleaseUrl(linux?.releasesUrl, rawRepo) : undefined;
+    this.configured = !this.disabled && linux?.mode === 'notice-only' && Boolean(rawRepo);
+    this.repositoryMissing = !this.disabled && (linux?.mode === 'unconfigured' || linux?.mode === 'notice-only' && !rawRepo);
+    this.available = this.configured || this.disabled || this.repositoryMissing;
   }
 
   guardRuntime() {}
@@ -150,6 +151,16 @@ export class LinuxNoticeUpdater {
           public: true,
           noticeOnly: true,
           disabledByPolicy: true,
+        };
+      }
+      if (this.repositoryMissing) {
+        return {
+          configured: false,
+          version: this.appVersion,
+          provider: 'linux-notice',
+          authenticated: false,
+          noticeOnly: true,
+          releaseRepositoryMissing: true,
         };
       }
       if (!this.configured) {

@@ -623,8 +623,8 @@ an immediate rebuild, dependency upgrade or new publication.
   - Verify Host update check/apply (`tarobot update status` / `update apply --dry-run`)
     including Linux ELF runtime validation.
 - **Linux x64 Desktop App (Phase 1 — generic `tar.gz` + `AppImage`):**
-  - Build unsigned from source with `npm run desktop:build -- --platform linux --arch x64`
-    (no signing keys required) and verify `TaroBird_<version>_linux_x64.tar.gz`,
+  - Build unsigned from source with `TAROBOT_GITHUB_REPOSITORY=<owner>/<repo> npm run desktop:build -- --platform linux --arch x64`
+    (no signing keys required; without the repository the build has update checks off) and verify `TaroBird_<version>_linux_x64.tar.gz`,
     `TaroBird_<version>_x64.AppImage`, `SHA256SUMS`, `share/applications/tarobird.desktop`,
     and hicolor PNG icons.
   - GUI smoke test on a current mainstream glibc Linux x64 environment (e.g. WSL2/WSLg

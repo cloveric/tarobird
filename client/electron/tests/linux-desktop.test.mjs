@@ -10,8 +10,8 @@ import { desktopHostTargetPlan } from '../../../scripts/prepare-desktop-host.mjs
 import { assertLinuxX64, prepareDesktopPty } from '../../../scripts/prepare-desktop-pty.mjs';
 import { releaseArtifactNames } from '../../../scripts/release-artifact-names.mjs';
 import { desktopHostDirectory } from '../../../src/host-cli/paths.ts';
-import { linuxArtifacts, renderLinuxDesktopEntry, resolveAppImageTool } from '../../scripts/electron-linux-artifacts.mjs';
-import { DesktopAutostart } from '../autostart.mjs';
+import { linuxArtifacts, renderAppRunScript, renderLinuxDesktopEntry, resolveAppImageTool } from '../../scripts/electron-linux-artifacts.mjs';
+import { DesktopAutostart, desktopExecArgument } from '../autostart.mjs';
 import { DesktopCloudAccount, LINUX_SECRET_SERVICE_REQUIRED, secureVaultStatus } from '../cloud-account.mjs';
 import { installDesktopLifecycle, probeLinuxStatusNotifierHost } from '../lifecycle.mjs';
 import { DesktopMigration, legacyDesktopPresent } from '../migration-service.mjs';
@@ -176,6 +176,36 @@ test('Linux artifacts produce generic tar.gz + AppImage with .desktop entry, hic
   );
 });
 
+test('AppImage AppRun explains a missing user-namespace sandbox instead of letting Electron abort, and never adds --no-sandbox', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'tarobird-apprun-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const bin = path.join(root, 'bin'), appDir = path.join(root, 'AppDir'), dialog = path.join(root, 'dialog.txt');
+  await mkdir(bin, { recursive: true }); await mkdir(path.join(appDir, 'usr/lib/tarobird'), { recursive: true });
+  await writeFile(path.join(appDir, 'AppRun'), renderAppRunScript(), { mode: 0o755 });
+  await writeFile(path.join(appDir, 'usr/lib/tarobird/tarocub-client'), '#!/bin/sh\necho "client:$*"\n', { mode: 0o755 });
+  await writeFile(path.join(bin, 'unshare'), '#!/bin/sh\n[ "$*" = "-Ur true" ] || exit 2\nexit "${FAKE_UNSHARE_STATUS:-0}"\n', { mode: 0o755 });
+  await writeFile(path.join(bin, 'zenity'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${dialog}'\n`, { mode: 0o755 });
+  assert.doesNotMatch(renderAppRunScript(), /exec .*--no-sandbox/);
+  const run = (args, status, lang = 'en_US.UTF-8') => {
+    try {
+      return { code: 0, stdout: execFileSync('sh', [path.join(appDir, 'AppRun'), ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+        env: { PATH: `${bin}:/usr/bin:/bin`, LANG: lang, DISPLAY: ':0', FAKE_UNSHARE_STATUS: String(status) } }) };
+    } catch (error) { return { code: error.status, stdout: error.stdout, stderr: error.stderr }; }
+  };
+  const blocked = run(['tarobird://pair?data=x'], 1);
+  assert.equal(blocked.code, 1);
+  assert.match(blocked.stderr, /user namespaces[\s\S]*chmod 4755 chrome-sandbox/);
+  assert.doesNotMatch(blocked.stdout, /client:/, 'Electron is not started without a sandbox');
+  assert.match(await readFile(dialog, 'utf8'), /--error[\s\S]*AppImage/);
+  assert.match(run([], 1, 'zh_CN.UTF-8').stderr, /非特权用户命名空间/);
+  assert.match(run([], 1, 'ja_JP.UTF-8').stderr, /非特権ユーザー名前空間/);
+  // The person's own explicit choice is respected; nothing else adds the flag.
+  assert.equal(run(['--no-sandbox'], 1).stdout.trim(), 'client:--no-sandbox');
+  const procBlocks = ['/proc/sys/kernel/unprivileged_userns_clone', '/proc/sys/user/max_user_namespaces']
+    .some(file => { try { return execFileSync('cat', [file], { encoding: 'utf8' }).trim() === '0'; } catch { return false; } });
+  if (!procBlocks) assert.equal(run(['--flag'], 0).stdout.trim(), 'client:--flag');
+});
+
 test('Linux productionPaths shares the exact XDG Host directory with tarobot CLI', () => {
   const defaultPaths = productionPaths({
     platform: 'linux',
@@ -314,6 +344,18 @@ test('LinuxNoticeUpdater notifies with release link, never self-replaces, and re
   await writeFile(disabledConfigFile, JSON.stringify({ 'linux-updates': { mode: 'disabled', disabled: true } }));
   const configDisabled = new LinuxNoticeUpdater({ configFile: disabledConfigFile, appVersion: '1.9.0' }, { env: {}, fetchImpl: async () => { disabledFetches++; throw new Error('must not fetch'); } });
   assert.equal((await configDisabled.call('info')).disabledByPolicy, true);
+
+  // Without a release repository set at build time, checks stay off with a clear state.
+  for (const linuxUpdates of [{ mode: 'unconfigured' }, { mode: 'notice-only', disabled: false }]) {
+    const missingFile = path.join(root, 'missing-repository-config.json');
+    await writeFile(missingFile, JSON.stringify({ 'linux-updates': linuxUpdates }));
+    const missing = new LinuxNoticeUpdater({ configFile: missingFile, appVersion: '1.9.0' }, { env: {}, fetchImpl: async () => { disabledFetches++; throw new Error('must not fetch'); } });
+    const missingService = new DesktopUpdates({ isDestroyed: () => false, webContents: { send() {} } }, missing, { version: '1.9.0' });
+    assert.deepEqual(await missingService.request('github_update_info', {}), {
+      configured: false, version: '1.9.0', provider: 'linux-notice', authenticated: false, noticeOnly: true, releaseRepositoryMissing: true,
+    });
+    await assert.rejects(missingService.request('github_update_check', {}), /github_update_configuration/);
+  }
   assert.equal(disabledFetches, 0);
   assert.equal(isUpdateCheckDisabled({ env: { TAROBIRD_DISABLE_UPDATE_CHECK: '1' } }), true);
 });
@@ -368,6 +410,12 @@ test('Linux desktop integration: tarobird:// protocol, graceful tray degradation
   assert.equal(validProductionLaunch(['/opt/TaroBird/tarocub-client', 'tarobird://conversation/c1'], true, 'linux'), true);
   assert.equal(validProductionLaunch(['/opt/TaroBird/tarocub-client', 'tarobird://pair?data=%7B%7D'], true, 'linux'), true);
   assert.equal(validProductionLaunch(['/opt/TaroBird/tarocub-client', '--remote-debugging-port=9222'], true, 'linux'), false);
+  // Other platforms keep accepting only tarocub:// conversation/notification links.
+  for (const platform of ['darwin', 'win32']) {
+    assert.equal(validProductionLaunch(['/app', 'tarocub://conversation/c1'], true, platform), true, platform);
+    assert.equal(validProductionLaunch(['/app', 'tarobird://conversation/c1'], true, platform), false, platform);
+    assert.equal(validProductionLaunch(['/app', 'tarocub://pair?data=%7B%7D'], true, platform), false, platform);
+  }
 
   // 2. Lifecycle: protocol registration + graceful degradation when Tray fails on Linux.
   const schemes = [], events = [];
@@ -466,6 +514,19 @@ test('Linux desktop integration: tarobird:// protocol, graceful tray degradation
   await autostart.set(false);
   assert.equal(await autostart.get(), false);
   await assert.rejects(lstat(path.join(xdgConfigHome, 'autostart/tarobird.desktop')), { code: 'ENOENT' });
+  // Exec= follows the Desktop Entry spec: quoted-argument escapes, %% and string-value backslashes.
+  const unusual = '/opt/Tool Box/Apps/Ta$ro\\Bird "100%" `x`.AppImage';
+  const special = new DesktopAutostart({ getPath: () => homeRoot }, { production: true, platform: 'linux', home: homeRoot, xdgConfigHome, executable: '/tmp/.mount_x/tarocub-client', appImage: unusual });
+  await special.set(true);
+  const specialEntry = await readFile(path.join(xdgConfigHome, 'autostart/tarobird.desktop'), 'utf8');
+  const execValue = /^Exec=(.*)$/m.exec(specialEntry)[1];
+  assert.equal(execValue, '"/opt/Tool Box/Apps/Ta\\\\$ro\\\\\\\\Bird \\\\"100%%\\\\" \\\\`x\\\\`.AppImage"');
+  // Reader order: string unescape, then %% → %, then the quoted-argument unescape.
+  const decoded = execValue.replace(/\\(.)/g, (_, c) => ({ s: ' ', n: '\n', t: '\t', r: '\r' })[c] ?? c).replaceAll('%%', '%').slice(1, -1).replace(/\\(["`$\\])/g, '$1');
+  assert.equal(decoded, unusual);
+  assert.equal(desktopExecArgument('/opt/TaroBird/tarocub-client'), '"/opt/TaroBird/tarocub-client"');
+  assert.equal(await special.get(), true);
+  await special.set(false);
   // Ensure readlink import is exercised cleanly via symlink check on foreign entry
   await mkdir(path.join(xdgConfigHome, 'autostart'), { recursive: true });
   await writeFile(path.join(xdgConfigHome, 'autostart/tarobird.desktop'), '[Desktop Entry]\nName=Other\n');

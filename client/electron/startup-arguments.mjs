@@ -14,8 +14,9 @@ export function validProductionLaunch(argv, packaged, platform = process.platfor
     if (platform === 'darwin' && /^-psn_\d+_\d+$/.test(arg)) return true;
     try {
       const url = new URL(arg);
-      if (!['tarocub:', 'tarobird:'].includes(url.protocol)) return false;
-      if (!['conversation', 'notification', 'pair'].includes(url.hostname)) return false;
+      // Phase 1: tarobird:// and pairing links are registered on Linux only.
+      if (!(platform === 'linux' ? ['tarocub:', 'tarobird:'] : ['tarocub:']).includes(url.protocol)) return false;
+      if (!(platform === 'linux' ? ['conversation', 'notification', 'pair'] : ['conversation', 'notification']).includes(url.hostname)) return false;
       if (url.hostname !== 'pair' && arg.length > 2048) return false;
       return !url.username && !url.password && !url.port;
     } catch { return false; }

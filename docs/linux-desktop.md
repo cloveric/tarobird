@@ -25,14 +25,16 @@ cd tarobird
 npm ci
 npm ci --prefix client
 
-# Generic tar.gz + AppImage (unsigned, notice-only update checks)
-npm run desktop:build -- --platform linux --arch x64
+# Generic tar.gz + AppImage (unsigned). Set TAROBOT_GITHUB_REPOSITORY to the
+# GitHub repository that publishes releases to turn on notice-only update checks.
+TAROBOT_GITHUB_REPOSITORY=<owner>/<repo> npm run desktop:build -- --platform linux --arch x64
 ```
 
 Useful flags for distribution packagers:
 
 | Flag / env var | Effect |
 | :--- | :--- |
+| `TAROBOT_GITHUB_REPOSITORY=<owner>/<repo>` | The GitHub repository whose releases the App checks. There is no built-in default; without it, the build keeps update checks off and Settings says no release repository was set. |
 | `--disable-update-check` or `TAROBIRD_DISABLE_UPDATE_CHECK=1` | Disables in-App release checks so the distribution package manager owns updates. |
 | `--no-appimage` | Builds only the generic `tar.gz` directory (does not require `appimagetool`). |
 | `--package-only` | Stops after `@electron/packager` produces the unpacked Electron directory. |
@@ -77,6 +79,22 @@ Default build outputs land under `.desktop-build.noindex/linux-x64/out/artifacts
   - Uses StatusNotifier / AppIndicator when available (KDE Plasma, XFCE, GNOME with AppIndicator extension).
   - When no tray is available (or `TAROBIRD_NO_TRAY=1` is set), closing the main window quits cleanly through the normal unsaved-work check instead of hiding an unreachable window.
 
+## Chromium sandbox
+
+TaroBird keeps Chromium's sandbox on and never adds `--no-sandbox` by itself.
+
+- Chromium first uses unprivileged user namespaces. Some systems block them: Ubuntu 23.10+ restricts them with AppArmor, and some distributions turn them off (`kernel.unprivileged_userns_clone=0`).
+- **tar.gz:** when user namespaces are blocked, Chromium falls back to the setuid helper `chrome-sandbox` in the unpacked directory. Unpacking as a normal user cannot keep the owner and mode it needs, so set them once after unpacking (and again after replacing the directory with a new version):
+
+  ```sh
+  cd TaroBird-<version>-linux-x64
+  sudo chown root:root chrome-sandbox
+  sudo chmod 4755 chrome-sandbox
+  ```
+
+  Without this, Electron stops at startup with "The SUID sandbox helper binary was found, but is not configured correctly". Distribution packages should install `chrome-sandbox` as `root:root` with mode `4755`, or ship an AppArmor profile that allows `userns`.
+- **AppImage:** an AppImage is mounted without setuid support, so it can only use user namespaces. When they are blocked, the AppImage explains this at startup (terminal, and a dialog via `zenity`/`kdialog`/`notify-send` when available) and exits instead of crashing. Allow user namespaces for TaroBird (for example an AppArmor profile for the AppImage path with `userns,`), or use the tar.gz build with the helper set up as above.
+
 ## Shared Host data directory & systemd user service
 
 The Linux desktop App and the `tarobot` CLI share the **exact same Host directory** and service ownership rules:
@@ -90,6 +108,7 @@ The Linux desktop App and the `tarobot` CLI share the **exact same Host director
 ## Updates & disabling update checks for distro packages
 
 - In Phase 1, Linux builds **only notify** when a newer stable GitHub release exists and provide a button to open the release page in your browser. They **never** download binaries or self-replace in-App.
+- Release checks are on only when the build sets `TAROBOT_GITHUB_REPOSITORY=<owner>/<repo>`. A build without it sends no update request, and Settings → App updates says the build has no release repository.
 - Distro packages can disable in-App update checks completely (zero network requests) in any of three ways:
   1. **Build time:** pass `--disable-update-check` or set `TAROBIRD_DISABLE_UPDATE_CHECK=1` when building.
   2. **Packaged config:** set `resources/native/update-config.json` to `{"linux-updates":{"mode":"disabled","disabled":true}}`.
