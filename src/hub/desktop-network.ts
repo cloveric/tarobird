@@ -8,6 +8,11 @@ import {
   type HostRouteSelfCheckReason,
 } from "../client-protocol/host-routes.js";
 import { isLoopback, isTailscaleAddress } from "./network.js";
+import {
+  DEFAULT_TAILSCALE_SERVE_TIMEOUT_MS,
+  inspectTailscaleServePorts,
+  type TailscaleServeStatusResult,
+} from "./tailscale-serve.js";
 
 /** Bind failures meaning that one address is not usable right now. The Host
  * tolerates the same failures on an optional listener and retries it later;
@@ -96,6 +101,8 @@ export interface RouteSelfCheckOptions {
   expectedLeafSha256?: string;
   /** Bounded timeout in milliseconds (default 2500 ms, capped at 5000 ms). */
   timeoutMs?: number;
+  /** Optional Tailscale Serve port inspector override (for tests). */
+  inspectTailscaleServe?: (options?: { timeoutMs?: number; signal?: AbortSignal }) => Promise<TailscaleServeStatusResult>;
 }
 
 const TLS_CERT_ERROR_CODES = new Set([
@@ -194,16 +201,27 @@ function isTaroHostPrivateCertificate(peer: tls.DetailedPeerCertificate): boolea
 
 /** Read-only TLS handshake inspection after strict verification fails. Sends no
  * HTTP request or credentials and destroys the socket as soon as the peer cert arrives. */
-function inspectPeerCertificate(host: string, port: number, timeoutMs: number): Promise<tls.DetailedPeerCertificate | undefined> {
+function inspectPeerCertificate(
+  host: string,
+  port: number,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<tls.DetailedPeerCertificate | undefined> {
+  if (signal?.aborted) return Promise.resolve(undefined);
   return new Promise((resolve) => {
     let settled = false;
+    let socket: tls.TLSSocket | undefined;
+    const onAbort = () => {
+      socket?.destroy();
+      done(undefined);
+    };
     const done = (value?: tls.DetailedPeerCertificate) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       resolve(value);
     };
-    let socket: tls.TLSSocket;
     try {
       socket = tls.connect({
         host,
@@ -215,20 +233,21 @@ function inspectPeerCertificate(host: string, port: number, timeoutMs: number): 
       resolve(undefined);
       return;
     }
-    const timer = setTimeout(() => { socket.destroy(); done(undefined); }, Math.max(100, timeoutMs));
+    const timer = setTimeout(() => { socket?.destroy(); done(undefined); }, Math.max(100, timeoutMs));
     timer.unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
     socket.once("secureConnect", () => {
       let cert: tls.DetailedPeerCertificate | undefined;
       try {
-        const peer = socket.getPeerCertificate(true);
+        const peer = socket!.getPeerCertificate(true);
         if (peer && Object.keys(peer).length > 0) cert = peer;
       } catch {
         cert = undefined;
       }
-      socket.destroy();
+      socket!.destroy();
       done(cert);
     });
-    socket.on("error", () => { socket.destroy(); done(undefined); });
+    socket.on("error", () => { socket?.destroy(); done(undefined); });
     socket.once("close", () => done(undefined));
   });
 }
@@ -250,7 +269,10 @@ function makeSelfCheckResult(
 }
 
 /** Perform a bounded, non-destructive TLS + /health self-check against a Host
- * direct HTTPS route before generating or advertising a pairing QR. */
+ * direct HTTPS route before generating or advertising a pairing QR. For
+ * Tailscale routes, also checks `tailscale serve status --json` in parallel so
+ * Serve port conflicts are caught even when Host-to-self traffic bypasses
+ * `tailscaled` via local loopback. */
 export async function selfCheckNetworkRoute(options: RouteSelfCheckOptions): Promise<HostRouteSelfCheckEntry> {
   const parsed = new URL(options.url);
   if (parsed.protocol !== "https:") throw new Error("route_self_check_https_required");
@@ -270,93 +292,145 @@ export async function selfCheckNetworkRoute(options: RouteSelfCheckOptions): Pro
     }
   }
 
-  try {
-    const outcome = await new Promise<{ statusCode: number; body: string; leafSha256?: string }>((resolve, reject) => {
-      let settled = false;
-      const finish = (error: unknown, value?: { statusCode: number; body: string; leafSha256?: string }) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        if (error) reject(error);
-        else resolve(value!);
-      };
-      const remaining = Math.max(100, deadline - Date.now());
-      const request = https.get(origin + "/health", {
-        ...(expectedCa ? { ca: expectedCa.toString() } : {}),
-        rejectUnauthorized: true,
-        agent: false,
-      }, response => {
-        const peer = (response.socket as tls.TLSSocket | undefined)?.getPeerCertificate?.();
-        const leafSha256 = peer?.raw?.length ? createHash("sha256").update(peer.raw).digest("hex") : undefined;
-        let body = "";
-        response.on("error", error => finish(error));
-        response.on("data", chunk => {
-          if (settled) return;
-          body += chunk;
-          if (body.length > 16_384) {
-            finish(undefined, { statusCode: 0, body: "", leafSha256 });
-            response.destroy();
-            request.destroy();
-          }
-        });
-        response.on("end", () => finish(undefined, { statusCode: response.statusCode ?? 0, body, leafSha256 }));
-      });
-      const timer = setTimeout(() => {
-        const timeout = Object.assign(new Error("route_self_check_timeout"), { code: "ETIMEDOUT" });
-        request.destroy(timeout);
-        finish(timeout);
-      }, remaining);
-      timer.unref?.();
-      request.on("error", error => finish(error));
-    });
+  const shouldCheckTailscaleServe =
+    name === "Tailscale"
+    || isTailscaleAddress(bareHost)
+    || /\.ts\.net\.?$/i.test(bareHost);
+  const tlsAbort = new AbortController();
+  const serveAbort = new AbortController();
+  const serveTimeoutMs = Math.min(DEFAULT_TAILSCALE_SERVE_TIMEOUT_MS, totalTimeoutMs);
+  const inspectServe = options.inspectTailscaleServe ?? inspectTailscaleServePorts;
 
-    if (options.expectedLeafSha256 && outcome.leafSha256?.toLowerCase() !== options.expectedLeafSha256.toLowerCase()) {
-      return makeSelfCheckResult(origin, name, port, "host_ca_mismatch");
-    }
+  const serveConflictPromise: Promise<boolean> = shouldCheckTailscaleServe
+    ? Promise.resolve()
+        .then(() => inspectServe({ timeoutMs: serveTimeoutMs, signal: serveAbort.signal }))
+        .then((status) => {
+          const conflict = status.available && status.ports.has(port);
+          if (conflict) tlsAbort.abort();
+          return conflict;
+        })
+        .catch(() => false)
+    : Promise.resolve(false);
+
+  const probeTls = async (): Promise<HostRouteSelfCheckEntry> => {
     try {
-      const health = JSON.parse(outcome.body) as { ok?: unknown; publicKey?: unknown };
-      if (outcome.statusCode === 200 && health.ok === true && health.publicKey === options.publicKey) {
-        return makeSelfCheckResult(origin, name, port, "ok");
+      const outcome = await new Promise<{ statusCode: number; body: string; leafSha256?: string }>((resolve, reject) => {
+        if (tlsAbort.signal.aborted) {
+          reject(Object.assign(new Error("route_self_check_aborted"), { name: "AbortError" }));
+          return;
+        }
+        let settled = false;
+        const onAbort = () => {
+          const aborted = Object.assign(new Error("route_self_check_aborted"), { name: "AbortError" });
+          request.destroy(aborted);
+          finish(aborted);
+        };
+        const finish = (error: unknown, value?: { statusCode: number; body: string; leafSha256?: string }) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          tlsAbort.signal.removeEventListener("abort", onAbort);
+          if (error) reject(error);
+          else resolve(value!);
+        };
+        const remaining = Math.max(100, deadline - Date.now());
+        const request = https.get(origin + "/health", {
+          ...(expectedCa ? { ca: expectedCa.toString() } : {}),
+          rejectUnauthorized: true,
+          agent: false,
+        }, response => {
+          const peer = (response.socket as tls.TLSSocket | undefined)?.getPeerCertificate?.();
+          const leafSha256 = peer?.raw?.length ? createHash("sha256").update(peer.raw).digest("hex") : undefined;
+          let body = "";
+          response.on("error", error => finish(error));
+          response.on("data", chunk => {
+            if (settled) return;
+            body += chunk;
+            if (body.length > 16_384) {
+              finish(undefined, { statusCode: 0, body: "", leafSha256 });
+              response.destroy();
+              request.destroy();
+            }
+          });
+          response.on("end", () => finish(undefined, { statusCode: response.statusCode ?? 0, body, leafSha256 }));
+        });
+        const timer = setTimeout(() => {
+          const timeout = Object.assign(new Error("route_self_check_timeout"), { code: "ETIMEDOUT" });
+          request.destroy(timeout);
+          finish(timeout);
+        }, remaining);
+        timer.unref?.();
+        tlsAbort.signal.addEventListener("abort", onAbort, { once: true });
+        request.on("error", error => finish(error));
+      });
+
+      if (options.expectedLeafSha256 && outcome.leafSha256?.toLowerCase() !== options.expectedLeafSha256.toLowerCase()) {
+        return makeSelfCheckResult(origin, name, port, "host_ca_mismatch");
       }
-      if (typeof health?.publicKey === "string" && health.publicKey !== options.publicKey) {
-        return makeSelfCheckResult(origin, name, port, "wrong_host_identity");
-      }
-    } catch { /* non-JSON body indicates a different service */ }
-    return makeSelfCheckResult(origin, name, port, "unexpected_service");
-  } catch (error) {
-    const code = errorCodeOf(error);
-    if (code === "ECONNREFUSED") return makeSelfCheckResult(origin, name, port, "connection_refused");
-    if (isTimeoutError(error)) return makeSelfCheckResult(origin, name, port, "timeout");
-    if (isPlaintextOrWrongProtocolError(error)) return makeSelfCheckResult(origin, name, port, "unexpected_service");
-    if (isTlsCertificateError(error)) {
-      const inspectTimeoutMs = Math.min(Math.max(deadline - Date.now(), 500), 1_500);
-      const peer = await inspectPeerCertificate(bareHost, port, inspectTimeoutMs);
-      if (peer) {
-        const chainsToHostCa = expectedCa ? chainsToExpectedCa(peer, expectedCa) : false;
-        if (isTailscaleServeCertificate(peer) && !chainsToHostCa) {
-          return makeSelfCheckResult(origin, name, port, "tailscale_serve_conflict");
+      try {
+        const health = JSON.parse(outcome.body) as { ok?: unknown; publicKey?: unknown };
+        if (outcome.statusCode === 200 && health.ok === true && health.publicKey === options.publicKey) {
+          return makeSelfCheckResult(origin, name, port, "ok");
         }
-        if (chainsToHostCa) {
-          if (code === "ERR_TLS_CERT_ALTNAME_INVALID") return makeSelfCheckResult(origin, name, port, "certificate_san_mismatch");
-          if (code === "CERT_HAS_EXPIRED" || code === "CERT_NOT_YET_VALID") return makeSelfCheckResult(origin, name, port, "certificate_expired");
-          return makeSelfCheckResult(origin, name, port, "host_ca_mismatch");
+        if (typeof health?.publicKey === "string" && health.publicKey !== options.publicKey) {
+          return makeSelfCheckResult(origin, name, port, "wrong_host_identity");
         }
-        if (isTaroHostPrivateCertificate(peer)) {
-          return makeSelfCheckResult(origin, name, port, "host_ca_mismatch");
+      } catch { /* non-JSON body indicates a different service */ }
+      return makeSelfCheckResult(origin, name, port, "unexpected_service");
+    } catch (error) {
+      const code = errorCodeOf(error);
+      if (code === "ECONNREFUSED") return makeSelfCheckResult(origin, name, port, "connection_refused");
+      if (isTimeoutError(error)) return makeSelfCheckResult(origin, name, port, "timeout");
+      if (isPlaintextOrWrongProtocolError(error)) return makeSelfCheckResult(origin, name, port, "unexpected_service");
+      if (isTlsCertificateError(error)) {
+        const inspectTimeoutMs = Math.min(Math.max(deadline - Date.now(), 500), 1_500);
+        const peer = await inspectPeerCertificate(bareHost, port, inspectTimeoutMs, tlsAbort.signal);
+        if (peer) {
+          const chainsToHostCa = expectedCa ? chainsToExpectedCa(peer, expectedCa) : false;
+          if (isTailscaleServeCertificate(peer) && !chainsToHostCa) {
+            serveAbort.abort();
+            return makeSelfCheckResult(origin, name, port, "tailscale_serve_conflict");
+          }
+          if (chainsToHostCa) {
+            if (code === "ERR_TLS_CERT_ALTNAME_INVALID") return makeSelfCheckResult(origin, name, port, "certificate_san_mismatch");
+            if (code === "CERT_HAS_EXPIRED" || code === "CERT_NOT_YET_VALID") return makeSelfCheckResult(origin, name, port, "certificate_expired");
+            return makeSelfCheckResult(origin, name, port, "host_ca_mismatch");
+          }
+          if (isTaroHostPrivateCertificate(peer)) {
+            return makeSelfCheckResult(origin, name, port, "host_ca_mismatch");
+          }
+          return makeSelfCheckResult(origin, name, port, "foreign_certificate");
         }
+        if (code === "ERR_TLS_CERT_ALTNAME_INVALID") return makeSelfCheckResult(origin, name, port, "certificate_san_mismatch");
+        if (code === "CERT_HAS_EXPIRED" || code === "CERT_NOT_YET_VALID") return makeSelfCheckResult(origin, name, port, "certificate_expired");
         return makeSelfCheckResult(origin, name, port, "foreign_certificate");
       }
-      if (code === "ERR_TLS_CERT_ALTNAME_INVALID") return makeSelfCheckResult(origin, name, port, "certificate_san_mismatch");
-      if (code === "CERT_HAS_EXPIRED" || code === "CERT_NOT_YET_VALID") return makeSelfCheckResult(origin, name, port, "certificate_expired");
-      return makeSelfCheckResult(origin, name, port, "foreign_certificate");
+      if (isTlsAlertError(error)) return makeSelfCheckResult(origin, name, port, "foreign_certificate");
+      return makeSelfCheckResult(origin, name, port, "unreachable");
     }
-    if (isTlsAlertError(error)) return makeSelfCheckResult(origin, name, port, "foreign_certificate");
-    return makeSelfCheckResult(origin, name, port, "unreachable");
+  };
+
+  const [tlsResult, serveConflict] = await Promise.all([probeTls(), serveConflictPromise]);
+  if (serveConflict) {
+    return makeSelfCheckResult(origin, name, port, "tailscale_serve_conflict");
   }
+  return tlsResult;
 }
 
-export async function verifyNetworkRoute(url: string, certificateAuthority: string, publicKey: string): Promise<void> {
-  const result = await selfCheckNetworkRoute({ url, certificateAuthority, publicKey, timeoutMs: 3_000 });
+export async function verifyNetworkRoute(
+  url: string,
+  certificateAuthority: string,
+  publicKey: string,
+  options?: Pick<RouteSelfCheckOptions, "name" | "timeoutMs" | "inspectTailscaleServe">,
+): Promise<void> {
+  const result = await selfCheckNetworkRoute({
+    url,
+    certificateAuthority,
+    publicKey,
+    timeoutMs: options?.timeoutMs ?? 3_000,
+    ...(options?.name ? { name: options.name } : {}),
+    ...(options?.inspectTailscaleServe ? { inspectTailscaleServe: options.inspectTailscaleServe } : {}),
+  });
   if (result.ok) return;
   if (result.conflict) throw new RouteSelfCheckError(result);
   const code = result.reason === "connection_refused" ? "ECONNREFUSED" : result.reason === "timeout" ? "ETIMEDOUT" : "EHOSTUNREACH";

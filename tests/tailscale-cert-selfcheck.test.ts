@@ -1,6 +1,6 @@
 import "reflect-metadata";
 import { createHash, generateKeyPairSync, randomBytes, sign, webcrypto, X509Certificate } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
@@ -18,6 +18,13 @@ import {
   verifyNetworkRoute,
 } from "../src/hub/desktop-network.js";
 import * as desktopNetwork from "../src/hub/desktop-network.js";
+import * as tailscaleServe from "../src/hub/tailscale-serve.js";
+import {
+  TAILSCALE_SERVE_STATUS_ARGS,
+  extractServeHostPort,
+  inspectTailscaleServePorts,
+  parseTailscaleServePorts,
+} from "../src/hub/tailscale-serve.js";
 import { desktopHost } from "../src/hub/desktop.js";
 import { HubServer } from "../src/hub/server.js";
 import { deviceProof } from "../src/hub/auth.js";
@@ -976,5 +983,369 @@ describe("localized self-check and phone Tailscale TLS diagnostics (zh / en / ja
       expect(legacy).not.toContain("{0}");
     }
     setLocale("zh");
+  });
+});
+
+describe("Tailscale Serve status port-conflict detection (#785 M1)", () => {
+  it("parses TCP, Web (hostname, IPv4, IPv6 bracketed), AllowFunnel, and Foreground entries while ignoring empty/inactive configs and Services", () => {
+    expect(extractServeHostPort(`${TS_NET_DOMAIN}:28443`)).toBe(28443);
+    expect(extractServeHostPort(`${TS_NET_DOMAIN}.:443`)).toBe(443);
+    expect(extractServeHostPort(`${TS_IPV4}:8443`)).toBe(8443);
+    expect(extractServeHostPort(`[${TS_IPV6}]:28443`)).toBe(28443);
+    expect(extractServeHostPort(":9443")).toBe(9443);
+    expect(extractServeHostPort(TS_IPV6)).toBeUndefined();
+    expect(extractServeHostPort(`[${TS_IPV6}]`)).toBeUndefined();
+    expect(extractServeHostPort(`${TS_NET_DOMAIN}:0`)).toBeUndefined();
+    expect(extractServeHostPort(`${TS_NET_DOMAIN}:65536`)).toBeUndefined();
+    expect(extractServeHostPort(`${TS_NET_DOMAIN}:08443`)).toBeUndefined();
+    expect(extractServeHostPort(`${TS_NET_DOMAIN}:abc`)).toBeUndefined();
+
+    expect(parseTailscaleServePorts({})).toEqual(new Set());
+    expect(parseTailscaleServePorts(null)).toBeUndefined();
+    expect(parseTailscaleServePorts([])).toBeUndefined();
+    expect(parseTailscaleServePorts("bad")).toBeUndefined();
+
+    const parsed = parseTailscaleServePorts({
+      TCP: {
+        "443": { HTTPS: true },
+        "28443": { TCPForward: "127.0.0.1:28443" },
+        "28444": {},
+        "28445": { HTTPS: false, HTTP: false, TCPForward: "" },
+        "28446": null,
+      },
+      Web: {
+        [`${TS_NET_DOMAIN}:29443`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:3000" } } },
+        [`[${TS_IPV6}]:29444`]: { Handlers: { "/api": { Text: "" } } },
+        [`${TS_NET_DOMAIN}:29445`]: { Handlers: {} },
+        [`${TS_NET_DOMAIN}:29446`]: {},
+        [TS_IPV6]: { Handlers: { "/": { Proxy: "http://127.0.0.1:3000" } } },
+      },
+      AllowFunnel: {
+        [`${TS_NET_DOMAIN}:29447`]: true,
+        [`${TS_NET_DOMAIN}:29448`]: false,
+      },
+      Foreground: {
+        "session-1": {
+          TCP: { "29449": { HTTPS: true } },
+          Web: { [`[${TS_IPV6}]:29450`]: { Handlers: { "/": { Path: "/tmp" } } } },
+        },
+      },
+      // Services bind a separate virtual IP, not the node's own Tailscale IP.
+      Services: {
+        "svc:other": {
+          TCP: { "29451": { HTTPS: true } },
+        },
+      },
+    });
+    expect(parsed).toEqual(new Set([443, 28443, 29443, 29444, 29447, 29449, 29450]));
+  });
+
+  it("spawns `tailscale serve status --json`, falls through missing binaries, strips hostnames, and bounds failure modes", async () => {
+    const dir = await mkdtemp(path.join(root, "ts-serve-cli-"));
+    const makeFake = async (name: string, body: string): Promise<string> => {
+      const file = path.join(dir, name);
+      await writeFile(file, `#!/bin/sh\n${body}\n`);
+      await chmod(file, 0o755);
+      return file;
+    };
+
+    const argvFile = path.join(dir, "argv.txt");
+    const serveJson = JSON.stringify({
+      TCP: { "28443": { HTTPS: true } },
+      Web: {
+        [`${TS_NET_DOMAIN}:28443`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:3000" } } },
+        [`[${TS_IPV6}]:29443`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:3001" } } },
+      },
+    });
+    const okCmd = await makeFake("tailscale", `printf '%s ' "$@" > '${argvFile}'\ncat <<'JSON'\n${serveJson}\nJSON`);
+
+    // Missing first candidate falls through to second candidate; output never leaks hostnames.
+    const ok = await inspectTailscaleServePorts({ commands: [path.join(dir, "absent"), okCmd] });
+    expect(ok).toEqual({ available: true, ports: new Set([28443, 29443]) });
+    expect((await readFile(argvFile, "utf8")).trim()).toBe(TAILSCALE_SERVE_STATUS_ARGS.join(" "));
+    expect(JSON.stringify(ok.available ? [...ok.ports] : ok)).not.toContain(TS_NET_DOMAIN);
+
+    // Empty {} response
+    const emptyCmd = await makeFake("empty", `echo '{}'`);
+    expect(await inspectTailscaleServePorts({ commands: [emptyCmd] })).toEqual({ available: true, ports: new Set() });
+
+    // Missing binary (ENOENT)
+    expect(await inspectTailscaleServePorts({ commands: [path.join(dir, "missing-bin")] })).toEqual({
+      available: false,
+      reason: "missing",
+    });
+
+    // Non-zero exit
+    const failCmd = await makeFake("fail", "exit 1");
+    expect(await inspectTailscaleServePorts({ commands: [failCmd] })).toEqual({
+      available: false,
+      reason: "failed",
+    });
+
+    // Invalid JSON
+    const badJsonCmd = await makeFake("bad-json", "echo not-json");
+    expect(await inspectTailscaleServePorts({ commands: [badJsonCmd] })).toEqual({
+      available: false,
+      reason: "invalid",
+    });
+
+    // Oversized output (>256 KiB)
+    const hugeCmd = await makeFake("huge", `printf '{"Pad":"'; head -c 300000 /dev/zero | tr '\\0' a; printf '"}'`);
+    expect(await inspectTailscaleServePorts({ commands: [hugeCmd] })).toEqual({
+      available: false,
+      reason: "invalid",
+    });
+
+    // Timeout
+    const slowCmd = await makeFake("slow", "sleep 5");
+    const started = performance.now();
+    expect(await inspectTailscaleServePorts({ commands: [slowCmd], timeoutMs: 200 })).toEqual({
+      available: false,
+      reason: "timeout",
+    });
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  it("catches Tailscale Serve port conflict via status JSON even when local loopback TLS probe succeeds", async () => {
+    const tlsFiles = await desktopTls(path.join(root, "serve-bypass-tls"), ["127.0.0.1", TS_IPV4]);
+    const cert = await readFile(tlsFiles.cert);
+    const key = await readFile(tlsFiles.key);
+    const hub = await HubServer.start({ stateDir: path.join(root, "serve-bypass-hub"), tls: { cert, key } });
+    try {
+      const port = (hub.http.address() as net.AddressInfo).port;
+      const url = `https://127.0.0.1:${port}`;
+
+      // 1. Web entry on Hub's port -> catches tailscale_serve_conflict despite passing loopback TLS!
+      const webConflict = await selfCheckNetworkRoute({
+        url,
+        name: "Tailscale",
+        certificateAuthority: tlsFiles.certificateAuthority,
+        publicKey: hub.auth.publicKey,
+        inspectTailscaleServe: async () => ({
+          available: true,
+          ports: parseTailscaleServePorts({
+            Web: { [`${TS_NET_DOMAIN}:${port}`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:9999" } } } },
+          })!,
+        }),
+      });
+      expect(webConflict).toEqual({
+        url,
+        name: "Tailscale",
+        port,
+        ok: false,
+        reason: "tailscale_serve_conflict",
+        conflict: true,
+      });
+
+      // 2. TCP entry + IPv6 bracketed Web entry on Hub's port -> also caught by verifyNetworkRoute!
+      const tcpErr = await verifyNetworkRoute(url, tlsFiles.certificateAuthority, hub.auth.publicKey, {
+        name: "Tailscale",
+        inspectTailscaleServe: async () => ({
+          available: true,
+          ports: parseTailscaleServePorts({
+            TCP: { [String(port)]: { TCPForward: `127.0.0.1:${port}` } },
+          })!,
+        }),
+      }).then(() => undefined, (e: unknown) => e);
+      expect(tcpErr).toBeInstanceOf(RouteSelfCheckError);
+      expect((tcpErr as RouteSelfCheckError).code).toBe("desktop_host_tailscale_serve_conflict");
+      expect((tcpErr as RouteSelfCheckError).check).toMatchObject({ reason: "tailscale_serve_conflict", conflict: true, port });
+
+      const ipv6WebConflict = await selfCheckNetworkRoute({
+        url,
+        name: "Tailscale",
+        certificateAuthority: tlsFiles.certificateAuthority,
+        publicKey: hub.auth.publicKey,
+        inspectTailscaleServe: async () => ({
+          available: true,
+          ports: parseTailscaleServePorts({
+            Web: { [`[${TS_IPV6}]:${port}`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:9999" } } } },
+          })!,
+        }),
+      });
+      expect(ipv6WebConflict).toMatchObject({ ok: false, reason: "tailscale_serve_conflict", conflict: true, port });
+
+      // 3. Tailscale Serve occupying a DIFFERENT port (e.g. 443) -> Hub self-check still passes!
+      const otherPort = port === 443 ? 8443 : 443;
+      const differentPortOk = await selfCheckNetworkRoute({
+        url,
+        name: "Tailscale",
+        certificateAuthority: tlsFiles.certificateAuthority,
+        publicKey: hub.auth.publicKey,
+        inspectTailscaleServe: async () => ({
+          available: true,
+          ports: parseTailscaleServePorts({
+            TCP: { [String(otherPort)]: { HTTPS: true } },
+            Web: { [`${TS_NET_DOMAIN}:${otherPort}`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:3000" } } } },
+          })!,
+        }),
+      });
+      expect(differentPortOk).toEqual({ url, name: "Tailscale", port, ok: true, reason: "ok", conflict: false });
+
+      // 4. Empty `{}` Serve config -> passes cleanly!
+      const emptyOk = await selfCheckNetworkRoute({
+        url,
+        name: "Tailscale",
+        certificateAuthority: tlsFiles.certificateAuthority,
+        publicKey: hub.auth.publicKey,
+        inspectTailscaleServe: async () => ({ available: true, ports: new Set() }),
+      });
+      expect(emptyOk).toEqual({ url, name: "Tailscale", port, ok: true, reason: "ok", conflict: false });
+
+      // 5. CLI missing / failed / invalid / timeout / throwing -> fails open cleanly to TLS self-check!
+      for (const reason of ["missing", "failed", "invalid", "timeout"] as const) {
+        const fallbackOk = await selfCheckNetworkRoute({
+          url,
+          name: "Tailscale",
+          certificateAuthority: tlsFiles.certificateAuthority,
+          publicKey: hub.auth.publicKey,
+          inspectTailscaleServe: async () => ({ available: false, reason }),
+        });
+        expect(fallbackOk).toEqual({ url, name: "Tailscale", port, ok: true, reason: "ok", conflict: false });
+      }
+      const throwingFallbackOk = await selfCheckNetworkRoute({
+        url,
+        name: "Tailscale",
+        certificateAuthority: tlsFiles.certificateAuthority,
+        publicKey: hub.auth.publicKey,
+        inspectTailscaleServe: async () => { throw new Error("unexpected_inspector_error"); },
+      });
+      expect(throwingFallbackOk).toEqual({ url, name: "Tailscale", port, ok: true, reason: "ok", conflict: false });
+
+      // 6. Direct (non-Tailscale) routes never call the Tailscale Serve inspector.
+      const serveSpy = vi.fn(async () => ({ available: true as const, ports: new Set([port]) }));
+      const directOk = await selfCheckNetworkRoute({
+        url,
+        name: "Direct",
+        certificateAuthority: tlsFiles.certificateAuthority,
+        publicKey: hub.auth.publicKey,
+        inspectTailscaleServe: serveSpy,
+      });
+      expect(directOk).toEqual({ url, name: "Direct", port, ok: true, reason: "ok", conflict: false });
+      expect(serveSpy).not.toHaveBeenCalled();
+    } finally {
+      await hub.close();
+    }
+  });
+
+  it("short-circuits a stalled TLS probe immediately when Tailscale Serve status reports a port conflict", async () => {
+    const hostTls = await desktopTls(path.join(root, "serve-shortcircuit-tls"), ["127.0.0.1"]);
+    const key = `MCowBQYDK2VwAyEA${"s".repeat(44)}`;
+    const sockets = new Set<net.Socket>();
+    const blackhole = net.createServer((socket) => {
+      sockets.add(socket);
+      socket.on("close", () => sockets.delete(socket));
+    });
+    await new Promise<void>((resolve) => blackhole.listen(0, "127.0.0.1", resolve));
+    const port = (blackhole.address() as net.AddressInfo).port;
+    try {
+      const started = performance.now();
+      const result = await selfCheckNetworkRoute({
+        url: `https://127.0.0.1:${port}`,
+        name: "Tailscale",
+        certificateAuthority: hostTls.certificateAuthority,
+        publicKey: key,
+        timeoutMs: 2_500,
+        inspectTailscaleServe: async () => ({ available: true, ports: new Set([port]) }),
+      });
+      const elapsed = performance.now() - started;
+      expect(result).toEqual({
+        url: `https://127.0.0.1:${port}`,
+        name: "Tailscale",
+        port,
+        ok: false,
+        reason: "tailscale_serve_conflict",
+        conflict: true,
+      });
+      expect(elapsed).toBeLessThan(1_000);
+    } finally {
+      for (const s of sockets) s.destroy();
+      await new Promise<void>((resolve) => blackhole.close(() => resolve()));
+    }
+  });
+
+  it("wires Tailscale Serve status conflict detection into Hub /self-check, desktopHost, and CLI pair", async () => {
+    const hostTls = await desktopTls(path.join(root, "serve-e2e-tls"), ["127.0.0.1", TS_IPV4]);
+    const cert = await readFile(hostTls.cert);
+    const key = await readFile(hostTls.key);
+    const liveHub = await HubServer.start({ stateDir: path.join(root, "serve-e2e-live"), tls: { cert, key } });
+    const livePort = (liveHub.http.address() as net.AddressInfo).port;
+
+    // 1. Hub /api/network/host-routes/self-check with loopback-passing TLS + Serve conflict on the route's port
+    const apiHub = await HubServer.start({
+      stateDir: path.join(root, "serve-e2e-api"),
+      selfCheckRoute: async (options) => {
+        // Redirect synthetic Tailscale IP to our healthy local Hub so TLS loopback passes!
+        const redirected = await selfCheckNetworkRoute({
+          ...options,
+          url: `https://127.0.0.1:${livePort}`,
+          publicKey: liveHub.auth.publicKey,
+        });
+        return { ...redirected, url: options.url, port: Number(new URL(options.url).port) };
+      },
+    });
+    try {
+      const tsUrl = `https://${TS_IPV4}:${livePort}`;
+      await apiHub.network.replaceManagedRoutes([], [{ name: "Tailscale", url: tsUrl, certificateAuthority: hostTls.certificateAuthority }]);
+      const owner = await enrollOwner(apiHub);
+
+      vi.spyOn(tailscaleServe, "inspectTailscaleServePorts").mockResolvedValue({
+        available: true,
+        ports: new Set([livePort]),
+      });
+
+      const res = await fetch(apiHub.url + HOST_ROUTE_SELF_CHECK_PATH, { headers: owner });
+      expect(res.status).toBe(200);
+      const view = hostRouteSelfCheckViewSchema.parse(await res.json());
+      expect(view.results).toEqual([{
+        url: tsUrl,
+        name: "Tailscale",
+        port: livePort,
+        ok: false,
+        reason: "tailscale_serve_conflict",
+        conflict: true,
+      }]);
+
+      // 2. desktopHost("tailscale") path: runs REAL verifyNetworkRoute -> selfCheckNetworkRoute -> inspectTailscaleServePorts
+      const desktopDir = await mkdtemp(path.join(root, "serve-e2e-desktop-"));
+      vi.spyOn(service, "inspectHubService").mockResolvedValue({ running: false } as never);
+      await initializeHost(desktopDir, "Serve Desktop Fixture");
+      await writeFile(path.join(desktopDir, "config.json"), JSON.stringify({ host: "127.0.0.1", port: 8788, instancePort: 8789 }));
+      vi.spyOn(service, "inspectHubService").mockResolvedValue({
+        running: true,
+        pid: process.pid,
+        publicKey: liveHub.auth.publicKey,
+        url: "http://127.0.0.1:8788",
+        version: "1.9.0",
+      } as never);
+      vi.spyOn(service, "hubServiceCommand").mockResolvedValue(undefined as never);
+      vi.spyOn(desktopNetwork, "freeDesktopPort").mockResolvedValue(livePort);
+      vi.spyOn(desktopTlsModule, "desktopLanAddresses").mockReturnValue([]);
+      vi.spyOn(desktopTlsModule, "desktopTailscaleAddresses").mockReturnValue([TS_IPV4]);
+
+      const desktopErr = await desktopHost("tailscale", desktopDir, "unused").then(() => undefined, (e: unknown) => e);
+      expect(desktopErr).toBeInstanceOf(RouteSelfCheckError);
+      expect((desktopErr as RouteSelfCheckError).code).toBe("desktop_host_tailscale_serve_conflict");
+      expect((desktopErr as RouteSelfCheckError).check).toMatchObject({ reason: "tailscale_serve_conflict", conflict: true, port: livePort });
+
+      // 3. CLI `tarobot pair` path (without --tailscale): real selfCheckNetworkRoute catches Serve conflict before minting invite!
+      const cliDir = await mkdtemp(path.join(root, "serve-e2e-cli-"));
+      vi.spyOn(setup, "requireInitialized").mockResolvedValue(undefined as never);
+      vi.spyOn(setup, "readHostProfile").mockResolvedValue({ name: "Serve CLI Fixture", revision: 0 });
+      vi.spyOn(HostNetwork.prototype, "view").mockResolvedValue({
+        host: { routes: [{ name: "Tailscale", url: tsUrl, certificateAuthority: hostTls.certificateAuthority }] },
+      } as never);
+      const inviteRequest = vi.fn(async () => ({ id: "i".repeat(22), invite: "t".repeat(43), expiresAt: Date.now() + 300_000, serverTime: Date.now() }));
+      vi.spyOn(LocalHostClient, "connect").mockResolvedValue({
+        request: inviteRequest,
+        supports: (cap: string) => cap === "pairing-invites.v1",
+        close: vi.fn(),
+      } as never);
+      await expect(runHostCli(["pair", "--state-dir", cliDir, "--json"])).rejects.toThrow(new RegExp(String(livePort)));
+      expect(inviteRequest).not.toHaveBeenCalled();
+    } finally {
+      await apiHub.close();
+      await liveHub.close();
+    }
   });
 });
