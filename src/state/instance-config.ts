@@ -72,11 +72,13 @@ export function getEngineEffortValidationError(
   if (engine === "claude" && effort === "ultra") {
     return "Claude effort supports only low, medium, high, xhigh, or max";
   }
-  // Official Claude model capability matrix: older/Haiku models do not all
-  // support the CLI's five accepted level names. Aliases follow the CLI model.
+  // Official Claude model capability matrix: legacy models (3.x, Haiku 4.x,
+  // Sonnet 4.0/4.5, Opus 4.0) do not support the CLI's effort levels. Aliases
+  // (`opus`, `sonnet`, `haiku`) follow the installed CLI model (e.g. Haiku 5.5
+  // in Claude Code 2.1.341+ supports low/medium/high/xhigh/max).
   if (engine === "claude" && model) {
     const name = model.toLowerCase().replace(/\[1m\]$/, "").replaceAll(".", "-");
-    if (/haiku|sonnet-4-[05]|opus-4(?:-0)?(?:-20|$)|sonnet-3|opus-3/.test(name)) return "This Claude model does not support effort";
+    if (/haiku-[34](?:$|[^0-9])|(?:^|[-/])3(?:-\d+)?-haiku|sonnet-4-[05]|opus-4(?:-0)?(?:-20|$)|sonnet-3|opus-3/.test(name)) return "This Claude model does not support effort";
     if (effort === "xhigh" && /(?:opus|sonnet)-4-6/.test(name)) return "This Claude model does not support xhigh";
     if (["xhigh", "max"].includes(effort) && /opus-4-5/.test(name)) return "This Claude model supports only low, medium, or high";
   }
