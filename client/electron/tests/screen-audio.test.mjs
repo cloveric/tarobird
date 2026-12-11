@@ -582,6 +582,24 @@ test('ScreenService advertises audio feature by OS, routes audio commands, and u
     assert.equal(service.status().sessions[0].audio, undefined);
     assert.deepEqual(controlWs.sent.at(-1), { type: 'audio-state', sessionId: 's_audio', active: false });
 
+    // Sound only travels over UDP: closing a direct probe keeps it, but the Hub
+    // closing the active peer (TCP fallback or handover, #789) stops it.
+    controlWs.emit('message', Buffer.from(JSON.stringify({ type: 'audio', sessionId: 's_audio', enabled: true })), false);
+    await tick();
+    assert.equal(service.status().sessions[0].audio, true);
+    const probeNonce = 'p'.repeat(43);
+    controlWs.emit('message', Buffer.from(JSON.stringify({ type: 'rtc-offer', sessionId: 's_audio', nonce: probeNonce, sdp: offerSdp, mode: 'lan', audioAllowed: true })), false);
+    const callsBeforeProbeClose = setAudioCalls.length;
+    controlWs.emit('message', Buffer.from(JSON.stringify({ type: 'rtc-close', sessionId: 's_audio', nonce: probeNonce })), false);
+    await tick();
+    assert.equal(setAudioCalls.length, callsBeforeProbeClose);
+    assert.equal(service.status().sessions[0].audio, true);
+    controlWs.emit('message', Buffer.from(JSON.stringify({ type: 'rtc-close', sessionId: 's_audio', nonce })), false);
+    await tick();
+    assert.deepEqual(setAudioCalls.at(-1), { sessionId: 's_audio', enabled: false });
+    assert.equal(service.status().sessions[0].audio, undefined);
+    assert.equal(sharingUpdates.at(-1)[0].audio, false);
+
     service.dispose();
   } finally {
     await rm(stateDir, { recursive: true, force: true });

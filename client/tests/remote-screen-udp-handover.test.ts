@@ -546,6 +546,45 @@ it("a window-blur input pause that finds the DataChannel closed mid-lift hands i
   lab.viewer.dispose();
 });
 
+async function controllingOverUdp(lab: Awaited<ReturnType<typeof createLab>>, letter: string) {
+  lab.tcpStream(1);
+  await vi.advanceTimersByTimeAsync(250);
+  const firstUdp = lab.udpFrame(1);
+  lab.openDc();
+  lab.udpReady(firstUdp, 1);
+  lab.viewer.control();
+  const lease = leaseOf(letter);
+  lab.deliver({ type: "state", session, serverTime: Date.now(), streamGeneration: 2, controlPending: true });
+  const gen2Udp = lab.udpFrame(2);
+  lab.udpReady(gen2Udp, 2);
+  lab.deliver({ type: "state", session: { ...session, state: "controlling" }, serverTime: Date.now(), streamGeneration: 2, lease });
+  return lease;
+}
+
+it("turning sound on over a UDP peer without an audio line warns only without handover; with it the lease stays on TCP (#761)", async () => {
+  // Legacy Host/Target: reconnecting UDP for sound ends control, so the panel warns first.
+  const legacy = await createLab({ join: { rtcHandover: undefined, rtcAudio: true } });
+  await controllingOverUdp(legacy, "W");
+  expect(legacy.viewer.state).toMatchObject({ controlling: true, rtcVideoActive: true, audioAllowed: true, rtcHasAudio: false });
+  expect(legacy.viewer.audioEnableEndsControl).toBe(true);
+  legacy.viewer.dispose();
+
+  // Control-safe handover (#789): the held lease rides TCP while the peer is replaced.
+  const lab = await createLab({ join: { rtcAudio: true } });
+  await controllingOverUdp(lab, "S");
+  expect(lab.viewer.state).toMatchObject({ controlling: true, rtcVideoActive: true, audioAllowed: true, rtcHasAudio: false });
+  expect(lab.viewer.audioEnableEndsControl).toBe(false);
+  const preparesBefore = lab.requests.filter(r => r.type === "prepare").length;
+  await lab.viewer.setAudioEnabled(true);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(lab.peers[0]!.closed).toBe(true);
+  expect(lab.posts("release")).toHaveLength(0);
+  expect(lab.viewer.state).toMatchObject({ controlling: true, rtcVideoActive: false, inputTransport: "tcp", audioActive: false, rtcHasAudio: false });
+  expect(lab.viewer.state.reason).toBeUndefined();
+  expect(lab.requests.filter(r => r.type === "prepare").length).toBeGreaterThan(preparesBefore);
+  lab.viewer.dispose();
+});
+
 it("keeps TCP control when the Hub restarts TCP after closing a background UDP attempt that never activated", async () => {
   const lab = await createLab({ holdOffer: true });
   lab.tcpStream(1);

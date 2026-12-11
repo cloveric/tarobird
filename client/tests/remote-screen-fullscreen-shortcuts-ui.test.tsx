@@ -189,6 +189,8 @@ function makeConnection(targetPlatform: "macos" | "windows"): {
     serverTime: 1000,
   };
   const connection = {
+    // The panel keys the per-Host sound preference (#761) by the Hub identity.
+    identity: { hubPublicKey: "synthetic-host" },
     state: { status: "online", screenAvailable: true, screenQualityAvailable: false, screenFlightAvailable: false, screenAdaptiveAvailable: false },
     subscribe: () => () => {},
     screenStatus: vi.fn(async () => status),

@@ -58,6 +58,11 @@ vi.mock("../src/remote-screen-viewer.js", () => {
     open = vi.fn(async () => {});
     dispose = vi.fn();
     release = vi.fn();
+    // Viewer API the panel gained from #780 (hide cursor), #777 (focus pause) and #760 (fullscreen shortcuts).
+    setHideTargetCursor = vi.fn(() => true);
+    pauseInput = vi.fn();
+    resumeInput = vi.fn(() => false);
+    setFullscreenShortcuts = vi.fn();
     constructor(readonly join: ScreenJoin, _canvas: HTMLCanvasElement, readonly change: (s: Record<string, unknown>) => void, options: Record<string, unknown> = {}) {
       const rtcAllowed = join.rtc === true && !!options.rtcSignaling;
       this.state = {
@@ -129,6 +134,8 @@ describe("RemoteScreenPanel audio UI regression tests", () => {
     storageMap = new Map();
     const dom = parseHTML("<!doctype html><html><body><div id='root'></div></body></html>");
     Object.defineProperty(dom.document, "visibilityState", { value: "visible", configurable: true });
+    // The merged panel reads window focus for #777 / #760 canvas focus tracking.
+    Object.defineProperty(dom.document, "hasFocus", { value: () => true, configurable: true });
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal("window", dom.window);
     vi.stubGlobal("document", dom.document);
@@ -322,7 +329,10 @@ describe("RemoteScreenPanel audio UI regression tests", () => {
     expect(container.querySelector('[role="region"][aria-label="屏幕更多操作"]')).not.toBeNull();
     expect(soundControls()).toHaveLength(1);
     expect(container.querySelectorAll('input[type="range"]')).toHaveLength(0);
-    expect([...container.querySelectorAll('input[type="checkbox"]')].map(input => input.closest("label")?.textContent)).toEqual(["性能数据覆盖层"]);
+    // No second sound checkbox (e.g. the removed local-mute option); other viewer settings may sit alongside.
+    const checkboxLabels = [...container.querySelectorAll('input[type="checkbox"]')].map(input => input.closest("label")?.textContent ?? "");
+    expect(checkboxLabels).toContain("性能数据覆盖层");
+    expect(checkboxLabels.filter(text => /声音|静音/.test(text))).toEqual([]);
   }
 
   async function connectWithSoundOn(hostKey: string) {
