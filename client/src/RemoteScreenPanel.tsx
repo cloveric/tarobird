@@ -17,7 +17,6 @@ import { isMobileScreenApp, mobileScreenViewerTransport, screenViewerFlight } fr
 import { isScreenReasonCode } from "./screen-errors.js";
 import { useScreenMobileLifecycle } from "./use-screen-mobile-lifecycle.js";
 import { ScreenTouch, SCREEN_TOUCH_HOLD_MS, type ScreenTransform } from "./screen-touch.js";
-import { readHideTargetCursorPreference, resolveDesktopCanvasPointer, resolveHideCursorUnavailable, writeHideTargetCursorPreference } from "./screen-cursor-preference.js";
 import { invoke, isElectron } from "./desktop-bridge.js";
 import {
   lockFullscreenKeyboard,
@@ -255,8 +254,6 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const chrome=useRef<HTMLDivElement>(null), hideTimer=useRef<ReturnType<typeof setTimeout>>(undefined), hoverTimer=useRef<ReturnType<typeof setTimeout>>(undefined), pointerInChrome=useRef(false), focusChromeOnReveal=useRef(false), swallowedToolbarKey=useRef(false);
   const [tools,setTools]=useState(false),[chromeVisible,setChromeVisible]=useState(true),[showMetrics,setShowMetrics]=useState(false);
   const chromeVisibleRef=useRef(true); chromeVisibleRef.current=chromeVisible;
-  const [hideTargetCursor,setHideTargetCursor]=useState<boolean>(()=>readHideTargetCursorPreference());
-  const hideCursorAutoReconnect=useRef<boolean|undefined>(undefined);
   const [audioControlWarning,setAudioControlWarning]=useState(false);
   useEffect(()=>{if(!tools||!state.controlling&&!state.pending)setAudioControlWarning(false);},[tools,state.controlling,state.pending]);
   const closing=useRef<object>(undefined),[isClosing,setClosing]=useState(false);
@@ -370,7 +367,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     document.addEventListener("keyup",onKeyUp,true);
     return()=>{document.removeEventListener("keydown",onKeyDown,true);document.removeEventListener("keyup",onKeyUp,true);swallowedToolbarKey.current=false;};
   },[desktopFullscreen,visible]);
-  useEffect(()=>{if(mobile)clearPicture();else silenceAudio();setAudioPref(readScreenAudioPref(hostAudioKey));audioSyncEpoch.current++;hideCursorAutoReconnect.current=undefined;applyDragMode(false);setStatus(undefined);setDisplay("");setError("");setStatusError("");setNotice("");setLastAutoRelease(undefined);setQuality(mobile?"smooth":SCREEN_DEFAULT_QUALITY);setLegacyQuality(false);setText("");setShowText(false);setTools(false);lastClick.current=undefined;setState({state:"closed",controlling:false,pending:false,fresh:false});return()=>{++attempt.current;clearTouch();silenceAudio();viewer.current?.dispose();viewer.current=undefined;void retire().catch(()=>undefined);};},[connection]);
+  useEffect(()=>{if(mobile)clearPicture();else silenceAudio();setAudioPref(readScreenAudioPref(hostAudioKey));audioSyncEpoch.current++;applyDragMode(false);setStatus(undefined);setDisplay("");setError("");setStatusError("");setNotice("");setLastAutoRelease(undefined);setQuality(mobile?"smooth":SCREEN_DEFAULT_QUALITY);setLegacyQuality(false);setText("");setShowText(false);setTools(false);lastClick.current=undefined;setState({state:"closed",controlling:false,pending:false,fresh:false});return()=>{++attempt.current;clearTouch();silenceAudio();viewer.current?.dispose();viewer.current=undefined;void retire().catch(()=>undefined);};},[connection]);
   // While disconnected, refresh permissions and displays after the target
   // recovers or the user returns from Settings. Never reuse another Host's data.
   useEffect(()=>{
@@ -445,9 +442,8 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   useEffect(()=>{clearTouch();const active=state.controlling&&state.fresh;touch.current?.setControl(active);if(!active)applyDragMode(false);},[state.controlling,state.fresh]);
   useEffect(()=>{const target=canvas.current;if(!target)return;const wheel=(e:WheelEvent)=>{const current=viewer.current;if(!current?.state.controlling||current.state.inputPaused)return;e.preventDefault();const factor=e.deltaMode===1?16:e.deltaMode===2?target.clientHeight:1;current.wheel({kind:"wheel",...point(e),dx:Math.max(-2000,Math.min(2000,e.deltaX*factor)),dy:Math.max(-2000,Math.min(2000,e.deltaY*factor))});};target.addEventListener("wheel",wheel,{passive:false});return()=>target.removeEventListener("wheel",wheel);},[]);
   useLayoutEffect(()=>{if(!wide||!visible){setBounds(undefined);return;}const shell=panel.current?.parentElement,main=shell?.querySelector<HTMLElement>(":scope > .conversation-main");if(!shell||!main)return;const measure=()=>{const a=shell.getBoundingClientRect(),b=main.getBoundingClientRect();setBounds({left:b.left-a.left,top:b.top-a.top,width:a.right-b.left,height:b.height});};const ro=new ResizeObserver(measure);ro.observe(shell);ro.observe(main);measure();return()=>ro.disconnect();},[wide,visible]);
-  const connect=(requested:ScreenQuality=quality,legacy=legacyQuality,hideCursorRestore=false)=>{
+  const connect=(requested:ScreenQuality=quality,legacy=legacyQuality)=>{
     if(mobile&&!activeNow.current)return;
-    if(!hideCursorRestore)hideCursorAutoReconnect.current=undefined;
     const n=++attempt.current,previous=lifecycle.opening;
     viewer.current?.dispose();viewer.current=undefined;setError("");setNotice("");setState({state:"connecting",controlling:false,pending:false,fresh:false});
     const run=async()=>{let cleanupOnError=false;try{
@@ -465,10 +461,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       const flight=connection.state.screenFlightAvailable?await screenViewerFlight():undefined;if(n!==attempt.current)return;
       const openStartMs = Date.now(), openMonoStart = performance.now();
       const adaptiveResolution = connection.state.screenAdaptiveAvailable && !mobile ? true : undefined;
-      // Every desktop session starts with the target cursor visible; it is hidden
-      // live only while this viewer holds control (see the effect below).
-      const hideCursor = !mobile ? false : undefined;
-      const result=await connection.screenOpen({desktopId:s.desktop.desktopId,displayId:d.id,displayRevision:d.revision,requestId:crypto.randomUUID(),codecs,...(explicit?{quality:requested}:{}),...(flight?{flight}:{}),...(adaptiveResolution?{adaptiveResolution}:{})}, !mobile, hideCursor);
+      const result=await connection.screenOpen({desktopId:s.desktop.desktopId,displayId:d.id,displayRevision:d.revision,requestId:crypto.randomUUID(),codecs,...(explicit?{quality:requested}:{}),...(flight?{flight}:{}),...(adaptiveResolution?{adaptiveResolution}:{})}, !mobile);
       const openEndMs = Date.now(), openMonoRtt = Math.max(0, performance.now() - openMonoStart);
       const serverTimeOffsetMs = typeof (result as { serverTimeOffsetMs?: number }).serverTimeOffsetMs === "number"
         ? (result as { serverTimeOffsetMs: number }).serverTimeOffsetMs
@@ -507,7 +500,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     }catch(e){if(n===attempt.current){viewer.current?.dispose();viewer.current=undefined;setError(mobile&&e instanceof Error&&e.message==="screen_decoder_unavailable"?"screen_mobile_decoder_unavailable":e instanceof Error?e.message:String(e));setState({state:"closed",controlling:false,pending:false,fresh:false});}if(cleanupOnError)await retire().catch(()=>undefined);}};
     lifecycle.opening=run();return lifecycle.opening;
   };
-  const disconnect=()=>{flushMapper();unlockFullscreenKeyboard();hideCursorAutoReconnect.current=undefined;setLegacyQuality(false);applyDragMode(false);const n=++attempt.current;clearTouch();silenceAudio();viewer.current?.dispose();viewer.current=undefined;if(mobile)clearPicture();setState({state:"closed",controlling:false,pending:false,fresh:false});void retire().catch(e=>{if(n===attempt.current)setError(e instanceof Error?e.message:String(e));});};
+  const disconnect=()=>{flushMapper();unlockFullscreenKeyboard();setLegacyQuality(false);applyDragMode(false);const n=++attempt.current;clearTouch();silenceAudio();viewer.current?.dispose();viewer.current=undefined;if(mobile)clearPicture();setState({state:"closed",controlling:false,pending:false,fresh:false});void retire().catch(e=>{if(n===attempt.current)setError(e instanceof Error?e.message:String(e));});};
   const closeViewer=async()=>{
     if(closing.current)return;
     const token={};closing.current=token;setClosing(true);disconnect();
@@ -518,60 +511,17 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     finally{if(closing.current===token){closing.current=undefined;setClosing(false);}}
   };
   const changeQuality=(value:ScreenQuality)=>{setQuality(value);setError("");if(state.state!=="closed")void connect(value);};
-  const changeHideTargetCursor=(next:boolean)=>{
-    setHideTargetCursor(next);
-    hideCursorAutoReconnect.current=undefined;
-    writeHideTargetCursorPreference(next);
-  };
-  // Hide the target cursor only while this viewer holds the control lease;
-  // view-only shows the real cursor again.
-  useEffect(()=>{
-    const current=viewer.current;
-    if(mobile||!current||state.state==="closed")return;
-    const want=hideTargetCursor&&state.controlling;
-    if((current.desiredHideTargetCursor??false)!==want)current.setHideTargetCursor(want);
-  },[mobile,state.state,state.controlling,hideTargetCursor]);
-  // A capturer that cannot switch live never costs the lease: nothing changes
-  // while controlling. Only a cursor still hidden after release is restored by
-  // one reconnect, which starts visible.
-  useEffect(()=>{
-    if(mobile||state.state==="closed"||!state.hideCursorLiveSwitchFailed||state.controlling||state.pending)return;
-    if(state.targetCursorHidden!==true||hideCursorAutoReconnect.current)return;
-    hideCursorAutoReconnect.current=true;
-    void connect(quality,legacyQuality,true);
-  },[mobile,state.state,state.hideCursorLiveSwitchFailed,state.targetCursorHidden,state.controlling,state.pending]);
   const point=(e:{clientX:number;clientY:number})=>{const b=canvas.current!.getBoundingClientRect();return{x:Math.max(0,Math.min(1,(e.clientX-b.left)/b.width)),y:Math.max(0,Math.min(1,(e.clientY-b.top)/b.height))};};
   const touchPoint=(e:{clientX:number;clientY:number})=>{const b=viewport.current!.getBoundingClientRect();return{x:e.clientX-b.left,y:e.clientY-b.top};};
   const shortcut=(codes:readonly string[])=>{if(!state.controlling)return;canvas.current?.focus();for(const code of codes)viewer.current?.input({kind:"key",code,down:true});for(const code of [...codes].reverse())viewer.current?.input({kind:"key",code,down:false});};
   // Keys and shortcuts follow the controlled computer; mobile hardware keys
   // use the controller platform instead of the browser user-agent brand.
   const target = status?.desktop?.platform ?? "macos", remap = screenModifierModeApplies(controller, target);
-  const hideCursorUnavailable = resolveHideCursorUnavailable({
-    mobile,
-    hostSupportsHideCursor: connState.screenHideCursorAvailable === true,
-    statusHideCursorAvailable: status?.hideCursorAvailable,
-    connected: state.state !== "closed",
-    hideCursorNegotiated: state.hideCursorNegotiated,
-    hideCursorSupported: state.hideCursorSupported,
-  });
-  const hideCursorUnavailableReason = hideCursorUnavailable === "capture_unsupported"
-    ? t("当前目标电脑的屏幕采集不支持隐藏鼠标指针。")
-    : hideCursorUnavailable === "host_unsupported"
-      ? t("此主机或目标电脑的 App 暂不支持隐藏远端鼠标指针，请更新后重试。")
-      : "";
-  const hideCursorDeferred = !mobile && !hideCursorUnavailableReason && state.controlling && !!state.hideCursorLiveSwitchFailed;
-  // When target cursor exclusion is active, show only our small aim dot.
-  // When the setting is off, keep existing separate-pointer / embedded behavior.
-  const pointer = resolveDesktopCanvasPointer({
-    mobile,
-    controlling: state.controlling && !state.inputPaused,
-    fresh: state.fresh,
-    hideTargetCursor,
-    pointer: state.pointer,
-    hideCursorSupported: state.hideCursorSupported,
-    targetCursorHidden: state.targetCursorHidden,
-  });
-  const aimPointer = pointer === "embedded" || pointer === "aim";
+  // Legacy and touch sessions retain the captured pointer. On a negotiated
+  // desktop, a small local aim point distinguishes feedback from the remote
+  // arrow when the capturer cannot separate it or the app uses a custom shape.
+  const pointer = !mobile && state.controlling && !state.inputPaused && state.fresh ? state.pointer ?? "none" : undefined;
+  const aimPointer = pointer === "embedded";
   // A focus pause (#777) keeps control but never keeps the OS-level shortcut capture.
   const shortcutCaptureActive = !mobile && fullscreenShortcuts && fullscreen.active && state.controlling && !state.inputPaused && canvasFocused;
   const shortcutSummary = screenFullscreenShortcutSummary(controller, target);
@@ -812,13 +762,6 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       {audioHint&&<p className="screen-touch-help">{audioHint}</p>}
     </div>}
     <label className="screen-display screen-metrics-toggle" onMouseDown={e=>e.preventDefault()}><span>{t("性能数据覆盖层")}</span><input type="checkbox" checked={showMetrics} onMouseDown={e=>e.preventDefault()} onChange={e=>setShowMetrics(e.target.checked)}/></label>
-    {!mobile && <div className="screen-cursor-setting">
-      <label className={`screen-display screen-metrics-toggle${hideCursorUnavailableReason ? " screen-setting-unavailable" : ""}`} onMouseDown={e=>e.preventDefault()}>
-        <span>{t("隐藏被控电脑的鼠标指针")}{hideCursorUnavailableReason && <small className="screen-setting-unavailable-badge">{t("不可用")}</small>}</span>
-        <input type="checkbox" checked={!hideCursorUnavailableReason && hideTargetCursor} disabled={!!hideCursorUnavailableReason} onMouseDown={e=>e.preventDefault()} onChange={e=>changeHideTargetCursor(e.target.checked)}/>
-      </label>
-      {(hideCursorUnavailableReason || hideCursorDeferred) && <p className="screen-touch-help screen-cursor-reason">{hideCursorUnavailableReason || t("目标电脑不能在控制中途切换鼠标指针。为免断开控制，这次先保持不变，松开控制后或下次连接时再应用。")}</p>}
-    </div>}
     {!mobile&&<div className="screen-shortcut-setting">
       <label className="screen-display screen-metrics-toggle" onMouseDown={e=>e.preventDefault()}>
         <span>{t("全屏时把系统快捷键发给被控电脑")}</span>
