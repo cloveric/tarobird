@@ -1,18 +1,13 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
-  AlertTriangle,
   ArrowLeft,
-  Bookmark,
+  BarChart3,
+  Calendar,
   Check,
-  ChevronDown,
-  ChevronUp,
   Info,
-  Layers,
-  Monitor,
   Pencil,
   Plus,
   RefreshCw,
-  SlidersHorizontal,
   Trash2,
   X,
 } from "lucide-react";
@@ -20,6 +15,7 @@ import { botDashboardSchema, type BotDashboard } from "../../src/client-protocol
 import { anySignal, timeoutSignal } from "./abort-signals.js";
 import { useBackAction } from "./back-navigation.js";
 import type { Bot, HubConnection } from "./connection.js";
+import { subscribeMediaQuery } from "./global-event-hub.js";
 import { HubHttpError } from "./http-error.js";
 import { localeIntlTag, t, useLocale } from "./i18n.js";
 import {
@@ -55,6 +51,8 @@ export type UsageOverviewHostSource = {
 export type UsageOverviewWorkspaceProps = {
   hosts: readonly UsageOverviewHostSource[];
   close: () => void;
+  /** Optional desktop sidebar expand button when the main sidebar is collapsed. */
+  sidebarToggle?: ReactNode;
   /** Optional clock override for deterministic tests. */
   now?: Date;
 };
@@ -81,6 +79,25 @@ type ResolvedHost = {
 
 const FETCH_CONCURRENCY = 6;
 const FETCH_TIMEOUT_MS = 20_000;
+
+const ENGINE_DISPLAY_NAMES: Record<string, string> = {
+  claude: "Claude",
+  codex: "Codex",
+  antigravity: "Antigravity",
+  gemini: "Gemini",
+  kimi: "Kimi",
+  deepseek: "DeepSeek",
+  pi: "Pi",
+  omp: "OMP",
+};
+
+function formatEngineBadge(engine: string): string {
+  const clean = engine.trim();
+  if (!clean) return "";
+  const known = ENGINE_DISPLAY_NAMES[clean.toLowerCase()];
+  if (known) return known;
+  return clean.charAt(0).toUpperCase() + clean.slice(1);
+}
 
 function unavailableReasonLabel(reason: UsageUnavailableReason | undefined): string {
   switch (reason) {
@@ -129,8 +146,20 @@ function classifyFetchError(error: unknown, connection: HubConnection): UsageUna
 }
 
 function engineModelText(engine: string, model: string): string {
-  if (engine && model) return `${engine} · ${model}`;
-  return engine || model || "—";
+  const displayEngine = formatEngineBadge(engine);
+  if (displayEngine && model) return `${displayEngine} · ${model}`;
+  return displayEngine || model || "—";
+}
+
+function useIsMobileViewport(): boolean {
+  return useSyncExternalStore(
+    useCallback((notify: () => void) => {
+      if (typeof matchMedia !== "function") return () => {};
+      return subscribeMediaQuery("(max-width:760px)", notify);
+    }, []),
+    () => (typeof matchMedia === "function" ? matchMedia("(max-width:760px)").matches : false),
+    () => false,
+  );
 }
 
 function HostCheckbox({
@@ -162,11 +191,10 @@ function HostCheckbox({
   );
 }
 
-export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorkspaceProps) {
+export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: UsageOverviewWorkspaceProps) {
   const locale = useLocale();
+  const isMobile = useIsMobileViewport();
   const rootRef = useRef<HTMLDivElement>(null);
-  const backRef = useRef<HTMLButtonElement>(null);
-  const railId = useId();
   const initialNow = useMemo(() => now ?? new Date(), [now]);
   const [clockNow, setClockNow] = useState<Date>(() => initialNow);
   useEffect(() => {
@@ -358,7 +386,6 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
   const [newGroupName, setNewGroupName] = useState("");
   const [renamingGroupId, setRenamingGroupId] = useState<string | null>(null);
   const [renameGroupName, setRenameGroupName] = useState("");
-  const [mobileRailOpen, setMobileRailOpen] = useState(false);
 
   const persistGroups = useCallback((next: UsageProjectGroup[]) => {
     setGroups(next);
@@ -514,7 +541,7 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
 
   // Focus & Escape / Android back navigation.
   useEffect(() => {
-    backRef.current?.focus({ preventScroll: true });
+    rootRef.current?.focus({ preventScroll: true });
   }, []);
 
   const handleBack = useCallback(() => {
@@ -528,12 +555,8 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
       setRenameGroupName("");
       return;
     }
-    if (mobileRailOpen) {
-      setMobileRailOpen(false);
-      return;
-    }
     close();
-  }, [creatingGroup, renamingGroupId, mobileRailOpen, close]);
+  }, [creatingGroup, renamingGroupId, close]);
 
   useBackAction(rootRef, handleBack);
 
@@ -558,122 +581,38 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
     [locale],
   );
 
-  // Build unavailable notices cleanly: offline/unreadable Hosts + individual unavailable Bots on online Hosts.
-  const offlineHostIds = new Set(summary.unavailableHosts.map((item) => item.hostId));
-  const selectedUnavailableOnOnlineHosts = summary.unavailableSelectedBots.filter(
-    (row) => !offlineHostIds.has(row.hostId),
+  // Offline / unavailable metrics aligned to the current selection.
+  const offlineHostIds = useMemo(
+    () => new Set(summary.unavailableHosts.map((item) => item.hostId)),
+    [summary.unavailableHosts],
   );
-  const selectedOfflineHosts = summary.selectedUnavailableHosts;
-  const selectedOfflineHostIds = new Set(selectedOfflineHosts.map((item) => item.hostId));
-  const unselectedOfflineHosts = summary.unavailableHosts.filter(
-    (host) => !selectedOfflineHostIds.has(host.hostId),
+  const selectedUnavailableOnOnlineHosts = useMemo(
+    () => summary.unavailableSelectedBots.filter((row) => !offlineHostIds.has(row.hostId)),
+    [summary.unavailableSelectedBots, offlineHostIds],
   );
-  const unselectedUnavailableOnOnlineHosts = summary.rows.filter(
-    (row) => !row.selected && row.status === "unavailable" && !offlineHostIds.has(row.hostId),
-  );
-
-  const hasSelectedUnavailableWarning =
-    selectedOfflineHosts.length > 0 || selectedUnavailableOnOnlineHosts.length > 0;
-  const hasBackgroundUnavailableInfo =
-    unselectedOfflineHosts.length > 0 || unselectedUnavailableOnOnlineHosts.length > 0;
-
-  const partialReasons: string[] = [];
-  if (summary.hasTokenOnlyBots) partialReasons.push(t("含仅统计 token 的 Bot"));
-  if (summary.hasUnmeteredTurns) partialReasons.push(t("含未上报轮次"));
-  if (summary.hasUnavailableSelectedBots || summary.hasUnavailableEmptyHost) {
-    partialReasons.push(t("含暂未获取的 Bot"));
-  }
+  const missingOfflineCount = summary.selectedUnavailableHosts.length + selectedUnavailableOnOnlineHosts.length;
 
   const scopeTitle =
     selectionMode === "all"
       ? t("全部 Bot")
       : activeGroup
         ? activeGroup.name
-        : t("自定义项目组");
+        : t("已选");
 
-  const rangeCaption =
-    rangeKind === "this_month" || rangeKind === "last_month"
-      ? t("UTC 月份：{0}", summary.rangeLabel)
-      : rangeKind === "date_range"
-        ? summary.invalidDateRange
-          ? t("请选择有效的起止日期（UTC）")
-          : t("UTC 日期：{0}", summary.rangeLabel)
-        : t("UTC 累计全部");
+  const periodBadgeText =
+    rangeKind === "all_time"
+      ? t("全部")
+      : rangeKind === "date_range" && summary.invalidDateRange
+        ? "—"
+        : summary.rangeLabel || t("全部");
 
   const displayState = resolveUsageTotalDisplayState(summary);
   const isReadyTotal = displayState === "normal" || displayState === "unmetered_only";
-
-  const renderTotalCostCell = () => {
-    switch (displayState) {
-      case "invalid_date_range":
-      case "empty_selection":
-        return <span className="usage-cell-muted">—</span>;
-      case "loading":
-        return <span className="usage-cell-muted">{t("读取中…")}</span>;
-      case "unavailable":
-        return <span className="usage-pill is-unavailable">{t("暂未获取")}</span>;
-      case "unmetered_only":
-      case "normal": {
-        if (summary.hasRecordedCost) {
-          return (
-            <span className="usage-cell-stack">
-              <span>{formatUsageUsd(summary.totalCostUsd)}</span>
-              {summary.isPartialCost && <span className="usage-pill is-partial">{t("部分金额")}</span>}
-            </span>
-          );
-        }
-        if (summary.hasTokenOnlyBots) {
-          return (
-            <span className="usage-cell-stack">
-              <span className="usage-pill is-neutral">{t("仅统计 token")}</span>
-              {summary.isPartialCost && <span className="usage-pill is-partial">{t("部分金额")}</span>}
-            </span>
-          );
-        }
-        if (summary.hasUnmeteredTurns) {
-          return (
-            <span className="usage-cell-stack">
-              <span className="usage-pill is-warn">{t("未上报费用")}</span>
-              <span className="usage-pill is-partial">{t("部分金额")}</span>
-            </span>
-          );
-        }
-        if (summary.isPartialCost) {
-          return (
-            <span className="usage-cell-stack">
-              <span className="usage-cell-muted">—</span>
-              <span className="usage-pill is-partial">{t("部分金额")}</span>
-            </span>
-          );
-        }
-        return <span className="usage-cell-muted">—</span>;
-      }
-    }
-  };
-
-  const renderRowCostCell = (row: UsageBotRowMetrics) => {
-    if (summary.invalidDateRange) return <span className="usage-cell-muted">—</span>;
-    switch (row.costStatus) {
-      case "loading":
-        return <span className="usage-cell-muted">{t("读取中…")}</span>;
-      case "unavailable":
-        return <span className="usage-pill is-unavailable">{t("暂未获取")}</span>;
-      case "recorded":
-        return (
-          <span className="usage-cell-stack">
-            <span>{formatUsageUsd(row.costUsd)}</span>
-            {row.hasPartialCost && <span className="usage-pill is-partial">{t("部分金额")}</span>}
-          </span>
-        );
-      case "token_only":
-        return <span className="usage-pill is-neutral">{t("仅统计 token")}</span>;
-      case "unmetered_only":
-        return <span className="usage-pill is-warn">{t("未上报费用")}</span>;
-      case "no_usage":
-      default:
-        return <span className="usage-cell-muted">—</span>;
-    }
-  };
+  const unmeteredCount = summary.invalidDateRange ? 0 : summary.unmeteredRequestCount;
+  const hasAlertState =
+    displayState !== "invalid_date_range" &&
+    displayState !== "loading" &&
+    (missingOfflineCount > 0 || unmeteredCount > 0);
 
   const totalTokensDisplay = (() => {
     switch (displayState) {
@@ -691,21 +630,6 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
     }
   })();
 
-  const totalRequestsDisplay = (() => {
-    switch (displayState) {
-      case "invalid_date_range":
-      case "empty_selection":
-        return "—";
-      case "loading":
-        return t("读取中…");
-      case "unavailable":
-        return t("暂未获取");
-      case "unmetered_only":
-      case "normal":
-        return summary.requestCount.toLocaleString();
-    }
-  })();
-
   const totalCostKpiText = (() => {
     switch (displayState) {
       case "invalid_date_range":
@@ -717,17 +641,15 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
         return t("暂未获取");
       case "unmetered_only":
       case "normal":
-        return summary.hasRecordedCost
-          ? formatUsageUsd(summary.totalCostUsd)
-          : summary.hasTokenOnlyBots
-            ? t("仅统计 token")
-            : summary.hasUnmeteredTurns
-              ? t("未上报费用")
-              : "—";
+        return summary.hasRecordedCost ? formatUsageUsd(summary.totalCostUsd) : "—";
     }
   })();
 
-  const showPartialKpiBadge = isReadyTotal && summary.isPartialCost;
+  const alertKpiText = (() => {
+    if (displayState === "invalid_date_range") return "—";
+    if (displayState === "loading") return t("读取中…");
+    return t("{0} 离线 · {1} 次未计量", missingOfflineCount, unmeteredCount.toLocaleString());
+  })();
 
   const renderTotalTokenBreakdownCell = (value: number) => {
     if (displayState === "unavailable") {
@@ -746,10 +668,33 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
     if (displayState !== "normal") {
       return <span className="usage-cell-muted">{totalTokensDisplay}</span>;
     }
-    return totalTokensDisplay;
+    return <span className="usage-total-tokens">{totalTokensDisplay}</span>;
   };
 
-  const renderTotalRequestsCell = () => {
+  const renderTotalCostCell = () => {
+    switch (displayState) {
+      case "invalid_date_range":
+      case "empty_selection":
+        return <span className="usage-cell-muted">—</span>;
+      case "loading":
+        return <span className="usage-cell-muted">{t("读取中…")}</span>;
+      case "unavailable":
+        return <span className="usage-pill is-unavailable">{t("暂未获取")}</span>;
+      case "unmetered_only":
+      case "normal":
+        if (summary.hasRecordedCost) {
+          return (
+            <span className="usage-cost-inline">
+              <span>{formatUsageUsd(summary.totalCostUsd)}</span>
+              <span className="usage-pill is-recorded">{t("已记录")}</span>
+            </span>
+          );
+        }
+        return <span className="usage-cell-muted">—</span>;
+    }
+  };
+
+  const renderTotalUnmeteredCell = () => {
     switch (displayState) {
       case "invalid_date_range":
       case "empty_selection":
@@ -760,93 +705,497 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
         return <span className="usage-cell-muted">{t("暂未获取")}</span>;
       case "unmetered_only":
       case "normal":
-        return (
-          <span className="usage-cell-stack">
-            <span>{summary.requestCount.toLocaleString()}</span>
-            {summary.unmeteredRequestCount > 0 && (
-              <span className="usage-pill is-warn">
-                {t("+{0} 未上报", summary.unmeteredRequestCount.toLocaleString())}
-              </span>
-            )}
+        return summary.unmeteredRequestCount > 0 ? (
+          <span className="usage-unmetered-val">
+            {t("{0} 次", summary.unmeteredRequestCount.toLocaleString())}
           </span>
+        ) : (
+          <span className="usage-cell-muted">0</span>
         );
     }
   };
 
-  const totalRowSubtitle =
-    summary.unavailableSelectedCount > 0 && summary.unavailableEmptyHostCount > 0
-      ? t(
-          "已勾选 {0} 个可用 Bot · 另有 {1} 个 Bot 与 {2} 台主机暂未获取",
-          summary.availableSelectedCount,
-          summary.unavailableSelectedCount,
-          summary.unavailableEmptyHostCount,
-        )
-      : summary.unavailableSelectedCount > 0
-        ? t(
-            "已勾选 {0} 个可用 Bot · 另有 {1} 个暂未获取",
-            summary.availableSelectedCount,
-            summary.unavailableSelectedCount,
-          )
-        : summary.unavailableEmptyHostCount > 0
-          ? t(
-              "已勾选 {0} 个可用 Bot · 另有 {1} 台主机暂未获取",
-              summary.availableSelectedCount,
-              summary.unavailableEmptyHostCount,
-            )
-          : t("已勾选 {0} 个可用 Bot", summary.availableSelectedCount);
+  const totalRowLabel = (() => {
+    if (summary.unavailableSelectedCount > 0 && summary.unavailableEmptyHostCount > 0) {
+      return t(
+        "合计（已选 {0} 个 Bot，{1} 个在线 + {2} 个离线 · {3} 台主机暂未获取）",
+        summary.selectedCount,
+        summary.availableSelectedCount,
+        summary.unavailableSelectedCount,
+        summary.unavailableEmptyHostCount,
+      );
+    }
+    if (summary.unavailableSelectedCount > 0) {
+      return t(
+        "合计（已选 {0} 个 Bot，{1} 个在线 + {2} 个离线暂未获取）",
+        summary.selectedCount,
+        summary.availableSelectedCount,
+        summary.unavailableSelectedCount,
+      );
+    }
+    if (summary.unavailableEmptyHostCount > 0) {
+      return t(
+        "合计（已选 {0} 个 Bot，另有 {1} 台主机暂未获取）",
+        summary.selectedCount,
+        summary.unavailableEmptyHostCount,
+      );
+    }
+    return t("合计（已选 {0} 个 Bot）", summary.selectedCount);
+  })();
 
   const emptyOfflineHosts = resolvedHosts.filter(
     (host) => (!host.online || !host.owner) && (rowsByHost.get(host.id)?.length ?? 0) === 0,
   );
 
+  const renderRowCostCell = (row: UsageBotRowMetrics) => {
+    if (summary.invalidDateRange) return <span className="usage-cell-muted">—</span>;
+    switch (row.costStatus) {
+      case "loading":
+        return <span className="usage-cell-muted">{t("读取中…")}</span>;
+      case "recorded":
+        return (
+          <span className="usage-cost-inline">
+            <span>{formatUsageUsd(row.costUsd)}</span>
+            <span className="usage-pill is-recorded">{t("已记录")}</span>
+          </span>
+        );
+      case "token_only":
+      case "unmetered_only":
+        return <span className="usage-cell-muted">{t("— 未上报")}</span>;
+      case "no_usage":
+      default:
+        return <span className="usage-cell-muted">—</span>;
+    }
+  };
+
+  const renderCreateGroupForm = () => (
+    <form
+      className="usage-group-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        submitCreateGroup();
+      }}
+    >
+      <input
+        type="text"
+        autoFocus
+        value={newGroupName}
+        maxLength={60}
+        aria-label={t("新项目组名称")}
+        placeholder={t("输入项目组名称，例如：发版小组")}
+        onChange={(event) => setNewGroupName(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) {
+            event.preventDefault();
+          }
+        }}
+      />
+      <div className="usage-group-form-actions">
+        <button
+          type="button"
+          className="usage-overview-btn quiet"
+          onClick={() => {
+            setCreatingGroup(false);
+            setNewGroupName("");
+          }}
+        >
+          {t("取消")}
+        </button>
+        <button
+          type="submit"
+          className="usage-overview-btn primary"
+          disabled={!newGroupName.trim() || summary.selectedCount === 0}
+        >
+          {t("保存项目组")}
+        </button>
+      </div>
+    </form>
+  );
+
+  const renderDateRangeInputs = () =>
+    rangeKind === "date_range" ? (
+      <div className="usage-date-inputs">
+        <label>
+          <span>{t("开始日期")}</span>
+          <input
+            type="date"
+            aria-label={t("开始日期")}
+            value={customStart}
+            onChange={(event) => setCustomStart(event.target.value)}
+          />
+        </label>
+        <label>
+          <span>{t("结束日期")}</span>
+          <input
+            type="date"
+            aria-label={t("结束日期")}
+            value={customEnd}
+            onChange={(event) => setCustomEnd(event.target.value)}
+          />
+        </label>
+        {summary.invalidDateRange && (
+          <p className="usage-date-error" role="alert">
+            {t("开始日期不能晚于结束日期，请重新选择。")}
+          </p>
+        )}
+      </div>
+    ) : null;
+
+  if (isMobile) {
+    const mobileGroupSelectValue =
+      selectionMode === "all" ? "__all__" : activeGroup ? activeGroup.id : "__custom__";
+    const mobileSummaryHeading =
+      summary.unavailableSelectedCount > 0 || summary.unavailableEmptyHostCount > 0
+        ? t(
+            "已选合计（{0} 在线 + {1} 离线）",
+            summary.availableSelectedCount,
+            summary.unavailableSelectedCount + summary.unavailableEmptyHostCount,
+          )
+        : t("已选合计（{0} 在线）", summary.availableSelectedCount);
+    const mobileSubParts: string[] = [t("仅含已上报金额（不估算）")];
+    if (unmeteredCount > 0) {
+      mobileSubParts.push(t("{0} 次未计量", unmeteredCount.toLocaleString()));
+    }
+    if (summary.selectedUnavailableHosts.length > 0) {
+      mobileSubParts.push(t("{0} 台主机离线暂未获取", summary.selectedUnavailableHosts.length));
+    } else if (selectedUnavailableOnOnlineHosts.length > 0) {
+      mobileSubParts.push(t("{0} 个 Bot 暂未获取", selectedUnavailableOnOnlineHosts.length));
+    }
+
+    return (
+      <div
+        ref={rootRef}
+        tabIndex={-1}
+        className="usage-overview-shell is-mobile"
+        data-testid="usage-overview-workspace"
+      >
+        <header className="usage-overview-topbar usage-mobile-topbar">
+          <div className="usage-mobile-topbar-left">
+            <button
+              type="button"
+              className="usage-mobile-back"
+              aria-label={t("返回")}
+              onClick={close}
+            >
+              <ArrowLeft size={18} aria-hidden="true" />
+            </button>
+            <h1 className="usage-mobile-title">
+              {t("用量汇总")} · {scopeTitle}
+            </h1>
+          </div>
+          <div className="usage-mobile-topbar-right">
+            <button
+              type="button"
+              className="usage-mobile-save-btn"
+              disabled={summary.selectedCount === 0}
+              onClick={() => {
+                setRenamingGroupId(null);
+                setCreatingGroup((open) => !open);
+                setNewGroupName("");
+              }}
+            >
+              <Plus size={13} aria-hidden="true" />
+              <span>{t("存为项目")}</span>
+            </button>
+            <button
+              type="button"
+              className="usage-overview-icon-action"
+              aria-label={t("刷新")}
+              disabled={refreshing}
+              onClick={() => {
+                void fetchAll();
+              }}
+            >
+              <RefreshCw size={14} className={refreshing ? "spin" : undefined} aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+
+        <div className="usage-mobile-body">
+          {creatingGroup && renderCreateGroupForm()}
+
+          <div className="usage-mobile-controls">
+            <div className="usage-range-segmented is-mobile" role="group" aria-label={t("时间范围")}>
+              {(
+                [
+                  ["this_month", t("本月")],
+                  ["last_month", t("上月")],
+                  ["date_range", t("日期")],
+                  ["all_time", t("全部")],
+                ] as const
+              ).map(([kind, label]) => (
+                <button
+                  key={kind}
+                  type="button"
+                  aria-pressed={rangeKind === kind}
+                  onClick={() => setRangeKind(kind)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <select
+              className="usage-mobile-group-select"
+              aria-label={t("项目分组")}
+              value={mobileGroupSelectValue}
+              onChange={(event) => {
+                const value = event.target.value;
+                if (value === "__all__") {
+                  selectAllBots();
+                  return;
+                }
+                const target = groups.find((group) => group.id === value);
+                if (target) applyProjectGroup(target);
+              }}
+            >
+              <option value="__all__">{t("全部 Bot")}</option>
+              {groups.map((group) => (
+                <option key={group.id} value={group.id}>
+                  {group.name}
+                </option>
+              ))}
+              {mobileGroupSelectValue === "__custom__" && (
+                <option value="__custom__" disabled>
+                  {t("已选")}
+                </option>
+              )}
+            </select>
+          </div>
+
+          {renderDateRangeInputs()}
+
+          {summary.hasFallbackBackup && (
+            <div className="usage-banner is-info" role="status">
+              <Info size={15} aria-hidden="true" />
+              <div className="usage-banner-body">
+                <span>{t("部分已勾选 Bot 的当前账本不可读，正在使用最近有效备份，数据可能较旧。")}</span>
+              </div>
+            </div>
+          )}
+
+          <section
+            className="usage-mobile-summary-card"
+            aria-label={t("汇总指标")}
+            data-testid="usage-overview-total-row"
+          >
+            <div className="usage-mobile-summary-head">
+              <span>{mobileSummaryHeading}</span>
+              {isReadyTotal && summary.hasRecordedCost ? (
+                <span className="usage-pill is-recorded">{t("已记录")}</span>
+              ) : displayState === "unavailable" ? (
+                <span className="usage-pill is-unavailable">{t("暂未获取")}</span>
+              ) : null}
+            </div>
+            <div className="usage-mobile-summary-metrics">
+              <strong className="usage-mobile-summary-tokens">
+                {displayState === "normal" ? `${summary.totalTokens.toLocaleString()} tok` : totalTokensDisplay}
+              </strong>
+              <strong
+                className={`usage-mobile-summary-cost${isReadyTotal && summary.hasRecordedCost ? " is-recorded" : ""}`}
+              >
+                {totalCostKpiText}
+              </strong>
+            </div>
+            <p className="usage-mobile-summary-sub">{mobileSubParts.join(" · ")}</p>
+          </section>
+
+          <section className="usage-mobile-bot-list" aria-label={t("各 Bot 用量明细")}>
+            {summary.rows.length === 0 && emptyOfflineHosts.length === 0 ? (
+              <p className="usage-table-empty">{t("当前没有可展示的 Bot。")}</p>
+            ) : (
+              <>
+                {summary.rows.map((row) => {
+                  const isUnavailable = row.status === "unavailable";
+                  const isLoading = row.status === "loading";
+                  const showTokens =
+                    !summary.invalidDateRange &&
+                    !isUnavailable &&
+                    !isLoading &&
+                    (row.requestCount > 0 || row.totalTokens > 0);
+                  return (
+                    <label
+                      key={row.key}
+                      data-usage-row={row.key}
+                      className={`usage-mobile-bot-card${!row.selected ? " is-unchecked" : ""}${isUnavailable ? " is-unavailable" : ""}`}
+                    >
+                      <div className="usage-mobile-bot-top">
+                        <input
+                          type="checkbox"
+                          checked={row.selected}
+                          aria-label={t("计入汇总：{0} · {1}", row.hostName, row.botName)}
+                          onChange={() => toggleBot(row.key)}
+                        />
+                        <span
+                          className={`usage-row-dot ${isUnavailable ? "is-offline" : row.selected ? "is-online" : "is-muted"}`}
+                          aria-hidden="true"
+                        />
+                        <span className="usage-mobile-bot-title">
+                          {row.hostName} · {row.botName}
+                        </span>
+                        {isUnavailable ? (
+                          <span className="usage-pill is-unavailable">{t("暂未获取")}</span>
+                        ) : isLoading ? (
+                          <span className="usage-cell-muted">{t("读取中…")}</span>
+                        ) : (
+                          <strong className="usage-mobile-bot-tokens">
+                            {showTokens ? row.totalTokens.toLocaleString() : "—"}
+                          </strong>
+                        )}
+                      </div>
+                      <div className="usage-mobile-bot-bottom">
+                        {isUnavailable ? (
+                          <span className="usage-mobile-bot-unavail-note">
+                            {t("{0}，不计为 0", unavailableReasonLabel(row.unavailableReason))}
+                          </span>
+                        ) : (
+                          <>
+                            <span className="usage-mobile-bot-io">
+                              {showTokens
+                                ? t("入 {0} / 出 {1}", row.inputTokens.toLocaleString(), row.outputTokens.toLocaleString())
+                                : engineModelText(row.engine, row.model)}
+                            </span>
+                            <span className="usage-mobile-bot-cost">
+                              {row.costStatus === "recorded" ? (
+                                <>
+                                  <span>{formatUsageUsd(row.costUsd)}</span>
+                                  <span className="usage-mobile-recorded-tag">{t("已记录")}</span>
+                                </>
+                              ) : row.costStatus === "token_only" || row.costStatus === "unmetered_only" ? (
+                                row.unmeteredRequestCount > 0 ? (
+                                  t("— 未上报 · {0} 次未计量", row.unmeteredRequestCount.toLocaleString())
+                                ) : (
+                                  t("— 未上报")
+                                )
+                              ) : (
+                                "—"
+                              )}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </label>
+                  );
+                })}
+                {emptyOfflineHosts.map((host) => (
+                  <div
+                    key={`offline-host:${host.id}`}
+                    className="usage-mobile-bot-card is-unavailable is-host-placeholder"
+                  >
+                    <div className="usage-mobile-bot-top">
+                      <span className="usage-row-dot is-offline" aria-hidden="true" />
+                      <span className="usage-mobile-bot-title">{host.name}</span>
+                      <span className="usage-pill is-unavailable">{t("暂未获取")}</span>
+                    </div>
+                    <div className="usage-mobile-bot-bottom">
+                      <span className="usage-mobile-bot-unavail-note">
+                        {t("{0}，不计为 0", host.online ? t("需要管理员权限") : t("主机离线"))}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </>
+            )}
+          </section>
+
+          <p className="usage-mobile-footnote">
+            {t("实时读取各主机现有用量账本，不改动记账与预算机制")}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div ref={rootRef} className="usage-overview-shell" data-testid="usage-overview-workspace">
+    <div
+      ref={rootRef}
+      tabIndex={-1}
+      className="usage-overview-shell"
+      data-testid="usage-overview-workspace"
+    >
       <header className="usage-overview-topbar">
         <div className="usage-overview-topbar-left">
-          <button
-            ref={backRef}
-            type="button"
-            className="usage-overview-btn quiet"
-            onClick={close}
-          >
-            <ArrowLeft size={16} aria-hidden="true" />
-            <span>{t("返回")}</span>
-          </button>
-          <h1>{t("用量汇总")}</h1>
-          <span className="usage-overview-scope-chip" title={scopeTitle}>
-            {scopeTitle} · {t("{0}/{1}", summary.selectedCount, summary.totalBotCount)}
-          </span>
+          {sidebarToggle}
+          <div className="usage-overview-title-block">
+            <div className="usage-overview-title-row">
+              <BarChart3 size={17} className="usage-overview-title-icon" aria-hidden="true" />
+              <h1>{t("跨 Bot 用量汇总")}</h1>
+            </div>
+            <p className="usage-overview-subtitle">
+              {t("汇总所有已连接主机的现有 Bot 账本 · 勾选左侧一组 Bot 即为项目合计")}
+            </p>
+          </div>
         </div>
         <div className="usage-overview-topbar-right">
-          {lastRefreshedAt !== undefined && (
-            <span className="usage-overview-updated">
-              {t("更新于 {0}", timeFormatter.format(new Date(lastRefreshedAt)))}
-            </span>
-          )}
+          <div className="usage-range-segmented" role="group" aria-label={t("时间范围")}>
+            {(
+              [
+                ["this_month", t("本月")],
+                ["last_month", t("上月")],
+                ["date_range", t("自定义日期")],
+                ["all_time", t("全部")],
+              ] as const
+            ).map(([kind, label]) => (
+              <button
+                key={kind}
+                type="button"
+                aria-pressed={rangeKind === kind}
+                onClick={() => setRangeKind(kind)}
+              >
+                {kind === "date_range" && <Calendar size={12} aria-hidden="true" />}
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
           <button
             type="button"
-            className="usage-overview-btn"
+            className="usage-overview-icon-action"
+            aria-label={t("刷新")}
+            title={
+              lastRefreshedAt !== undefined
+                ? t("更新于 {0}", timeFormatter.format(new Date(lastRefreshedAt)))
+                : t("刷新")
+            }
             disabled={refreshing}
             onClick={() => {
               void fetchAll();
             }}
           >
             <RefreshCw size={14} className={refreshing ? "spin" : undefined} aria-hidden="true" />
-            <span>{t("刷新")}</span>
+          </button>
+          <button
+            type="button"
+            className="usage-overview-icon-action quiet"
+            aria-label={t("返回")}
+            title={t("返回")}
+            onClick={close}
+          >
+            <X size={15} aria-hidden="true" />
           </button>
         </div>
       </header>
 
       <div className="usage-overview-body">
-        <aside
-          id={railId}
-          className={`usage-overview-rail${mobileRailOpen ? " is-mobile-open" : ""}`}
-          aria-label={t("项目分组与 Bot 选择")}
-        >
-          <section className="usage-rail-section" aria-label={t("项目组")}>
+        <aside className="usage-overview-rail" aria-label={t("项目分组与 Bot 选择")}>
+          <section className="usage-rail-section" aria-label={t("项目分组（已选 Bot）")}>
             <div className="usage-rail-section-head">
-              <h2>{t("项目组")}</h2>
+              <h2>{t("项目分组（已选 Bot）")}</h2>
+              <button
+                type="button"
+                className="usage-rail-create-btn"
+                disabled={summary.selectedCount === 0}
+                onClick={() => {
+                  setRenamingGroupId(null);
+                  setCreatingGroup((open) => !open);
+                  setNewGroupName("");
+                }}
+              >
+                <Plus size={12} aria-hidden="true" />
+                <span>{t("新建")}</span>
+              </button>
             </div>
+
+            {creatingGroup && renderCreateGroupForm()}
+
             <div className="usage-preset-list">
               <div className="usage-preset-row">
                 <button
@@ -855,8 +1204,7 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
                   aria-pressed={selectionMode === "all"}
                   onClick={selectAllBots}
                 >
-                  <Layers size={15} aria-hidden="true" />
-                  <span>{t("全部 Bot")}</span>
+                  <span className="usage-preset-name">{t("全部 Bot")}</span>
                   <span className="usage-preset-count">{summary.totalBotCount}</span>
                 </button>
               </div>
@@ -919,8 +1267,7 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
                       aria-pressed={isActive}
                       onClick={() => applyProjectGroup(group)}
                     >
-                      <Bookmark size={14} aria-hidden="true" />
-                      <span>{group.name}</span>
+                      <span className="usage-preset-name">{group.name}</span>
                       <span className="usage-preset-count">{group.botKeys.length}</span>
                     </button>
                     <span className="usage-preset-actions">
@@ -935,7 +1282,7 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
                           setRenameGroupName(group.name);
                         }}
                       >
-                        <Pencil size={13} aria-hidden="true" />
+                        <Pencil size={12} aria-hidden="true" />
                       </button>
                       <button
                         type="button"
@@ -944,76 +1291,20 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
                         title={t("删除")}
                         onClick={() => removeGroup(group.id)}
                       >
-                        <Trash2 size={13} aria-hidden="true" />
+                        <Trash2 size={12} aria-hidden="true" />
                       </button>
                     </span>
                   </div>
                 );
               })}
             </div>
-
-            {creatingGroup ? (
-              <form
-                className="usage-group-form"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  submitCreateGroup();
-                }}
-              >
-                <input
-                  type="text"
-                  autoFocus
-                  value={newGroupName}
-                  maxLength={60}
-                  aria-label={t("新项目组名称")}
-                  placeholder={t("输入项目组名称，例如：官网重构")}
-                  onChange={(event) => setNewGroupName(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) {
-                      event.preventDefault();
-                    }
-                  }}
-                />
-                <div className="usage-group-form-actions">
-                  <button
-                    type="button"
-                    className="usage-overview-btn quiet"
-                    onClick={() => {
-                      setCreatingGroup(false);
-                      setNewGroupName("");
-                    }}
-                  >
-                    {t("取消")}
-                  </button>
-                  <button
-                    type="submit"
-                    className="usage-overview-btn primary"
-                    disabled={!newGroupName.trim() || summary.selectedCount === 0}
-                  >
-                    {t("保存项目组")}
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <button
-                type="button"
-                className="usage-save-group-trigger"
-                disabled={summary.selectedCount === 0}
-                onClick={() => {
-                  setRenamingGroupId(null);
-                  setCreatingGroup(true);
-                  setNewGroupName("");
-                }}
-              >
-                <Plus size={14} aria-hidden="true" />
-                <span>{t("保存当前勾选为项目组")}</span>
-              </button>
-            )}
           </section>
 
-          <section className="usage-rail-section" aria-label={t("按主机勾选 Bot")}>
+          <hr className="usage-rail-divider" />
+
+          <section className="usage-rail-section" aria-label={t("勾选纳入合计的 Bot")}>
             <div className="usage-rail-section-head">
-              <h2>{t("按主机勾选 Bot")}</h2>
+              <h2>{t("勾选纳入合计的 Bot")}</h2>
               <span className="usage-rail-quick-actions">
                 <button
                   type="button"
@@ -1034,15 +1325,15 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
               </span>
             </div>
 
-            {resolvedHosts.map((host) => {
-              const hostRows = rowsByHost.get(host.id) ?? [];
-              const selectedInHost = hostRows.filter((row) => row.selected).length;
-              const allInHostChecked = hostRows.length > 0 && selectedInHost === hostRows.length;
-              const someInHostChecked = selectedInHost > 0 && selectedInHost < hostRows.length;
-              return (
-                <div key={host.id} className="usage-rail-host" data-usage-host={host.id}>
-                  <div className="usage-rail-host-head">
-                    <label className="usage-rail-host-toggle">
+            <div className="usage-rail-hosts">
+              {resolvedHosts.map((host) => {
+                const hostRows = rowsByHost.get(host.id) ?? [];
+                const selectedInHost = hostRows.filter((row) => row.selected).length;
+                const allInHostChecked = hostRows.length > 0 && selectedInHost === hostRows.length;
+                const someInHostChecked = selectedInHost > 0 && selectedInHost < hostRows.length;
+                return (
+                  <div key={host.id} className="usage-rail-host" data-usage-host={host.id}>
+                    <label className={`usage-rail-host-head${!host.online ? " is-offline" : ""}`}>
                       <HostCheckbox
                         checked={allInHostChecked}
                         indeterminate={someInHostChecked}
@@ -1050,445 +1341,317 @@ export function UsageOverviewWorkspace({ hosts, close, now }: UsageOverviewWorks
                         label={t("全选 {0} 的 Bot", host.name)}
                         onChange={() => toggleHostBots(host.id)}
                       />
-                      <Monitor size={13} aria-hidden="true" />
+                      <span
+                        className={`usage-row-dot ${host.online ? "is-online" : "is-offline"}`}
+                        aria-hidden="true"
+                      />
                       <span className="usage-rail-host-name" title={host.name}>
                         {host.name}
                       </span>
-                    </label>
-                    <span className={`usage-host-badge ${host.online ? "is-online" : "is-offline"}`}>
-                      {host.online ? t("在线") : t("离线")}
-                    </span>
-                  </div>
-                  {hostRows.length > 0 ? (
-                    <div className="usage-rail-bot-list">
-                      {hostRows.map((row) => (
-                        <label
-                          key={row.key}
-                          className={`usage-rail-bot${row.status === "unavailable" ? " is-unavailable" : ""}`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={row.selected}
-                            onChange={() => toggleBot(row.key)}
-                          />
-                          <span className="usage-rail-bot-info">
-                            <span className="usage-rail-bot-name">
-                              <span title={row.botName}>{row.botName}</span>
-                              {row.status === "unavailable" && (
-                                <span
-                                  className="usage-pill is-unavailable"
-                                  title={unavailableReasonLabel(row.unavailableReason)}
-                                >
-                                  {t("暂未获取")}
-                                </span>
-                              )}
-                              {row.usageSource === "last-good" && (
-                                <span className="usage-pill is-neutral">{t("备份")}</span>
-                              )}
-                            </span>
-                            <span className="usage-rail-bot-meta">
-                              {engineModelText(row.engine, row.model)}
-                            </span>
-                          </span>
-                        </label>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="usage-rail-host-empty">
-                      {host.online ? t("此主机暂无 Bot") : t("主机离线，暂未获取 Bot 列表")}
-                    </p>
-                  )}
-                </div>
-              );
-            })}
-          </section>
-        </aside>
-
-        <main className="usage-overview-main" aria-label={t("用量汇总明细")}>
-          <div className="usage-overview-main-inner">
-            <div className="usage-mobile-filter-bar">
-              <div className="usage-mobile-filter-summary">
-                <strong>{scopeTitle}</strong>
-                <span>{t("已勾选 {0} / {1} 个 Bot", summary.selectedCount, summary.totalBotCount)}</span>
-              </div>
-              <button
-                type="button"
-                className="usage-overview-btn"
-                aria-expanded={mobileRailOpen}
-                aria-controls={railId}
-                onClick={() => setMobileRailOpen((open) => !open)}
-              >
-                <SlidersHorizontal size={14} aria-hidden="true" />
-                <span>{t("选择项目 / Bot")}</span>
-                {mobileRailOpen ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
-              </button>
-            </div>
-
-            <div className="usage-range-bar">
-              <div className="usage-range-segmented" role="group" aria-label={t("时间范围")}>
-                {(
-                  [
-                    ["this_month", t("本月")],
-                    ["last_month", t("上月")],
-                    ["date_range", t("日期范围")],
-                    ["all_time", t("全部")],
-                  ] as const
-                ).map(([kind, label]) => (
-                  <button
-                    key={kind}
-                    type="button"
-                    aria-pressed={rangeKind === kind}
-                    onClick={() => setRangeKind(kind)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <span className="usage-range-caption">{rangeCaption}</span>
-            </div>
-
-            {rangeKind === "date_range" && (
-              <div className="usage-date-inputs">
-                <label>
-                  <span>{t("开始日期")}</span>
-                  <input
-                    type="date"
-                    aria-label={t("开始日期")}
-                    value={customStart}
-                    onChange={(event) => setCustomStart(event.target.value)}
-                  />
-                </label>
-                <label>
-                  <span>{t("结束日期")}</span>
-                  <input
-                    type="date"
-                    aria-label={t("结束日期")}
-                    value={customEnd}
-                    onChange={(event) => setCustomEnd(event.target.value)}
-                  />
-                </label>
-                {summary.invalidDateRange && (
-                  <p className="usage-date-error" role="alert">
-                    {t("开始日期不能晚于结束日期，请重新选择。")}
-                  </p>
-                )}
-              </div>
-            )}
-
-            {hasSelectedUnavailableWarning && (
-              <div className="usage-banner is-warning" role="status" data-testid="usage-unavailable-banner">
-                <AlertTriangle size={16} aria-hidden="true" />
-                <div className="usage-banner-body">
-                  <strong>{t("部分主机或 Bot 暂未获取（不计为 0）")}</strong>
-                  <div className="usage-banner-chips">
-                    {selectedOfflineHosts.map((host) => (
-                      <span key={`host:${host.hostId}`} className="usage-banner-chip">
-                        {host.hostName} · {unavailableReasonLabel(host.reason)}
-                      </span>
-                    ))}
-                    {selectedUnavailableOnOnlineHosts.map((row) => (
-                      <span key={`bot:${row.key}`} className="usage-banner-chip">
-                        {row.hostName} · {row.botName} · {unavailableReasonLabel(row.unavailableReason)}
-                      </span>
-                    ))}
-                  </div>
-                  <span>{t("暂未获取的记录不会按 0 计入合计，恢复连接或刷新后会自动补齐。")}</span>
-                </div>
-              </div>
-            )}
-
-            {!hasSelectedUnavailableWarning && hasBackgroundUnavailableInfo && (
-              <div className="usage-banner is-info" role="status" data-testid="usage-unavailable-banner">
-                <Info size={16} aria-hidden="true" />
-                <div className="usage-banner-body">
-                  <span>{t("以下未勾选的主机或 Bot 当前暂未获取（不计为 0）：")}</span>
-                  <div className="usage-banner-chips">
-                    {unselectedOfflineHosts.map((host) => (
-                      <span key={`host:${host.hostId}`} className="usage-banner-chip">
-                        {host.hostName} · {unavailableReasonLabel(host.reason)}
-                      </span>
-                    ))}
-                    {unselectedUnavailableOnOnlineHosts.map((row) => (
-                      <span key={`bot:${row.key}`} className="usage-banner-chip">
-                        {row.hostName} · {row.botName} · {unavailableReasonLabel(row.unavailableReason)}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {summary.hasFallbackBackup && (
-              <div className="usage-banner is-info" role="status">
-                <Info size={16} aria-hidden="true" />
-                <div className="usage-banner-body">
-                  <span>{t("部分已勾选 Bot 的当前账本不可读，正在使用最近有效备份，数据可能较旧。")}</span>
-                </div>
-              </div>
-            )}
-
-            <section className="usage-kpi-grid" aria-label={t("汇总指标")}>
-              <article className="usage-kpi-card" data-kpi="tokens">
-                <div className="usage-kpi-head">
-                  <span className="usage-kpi-label">{t("总 tokens")}</span>
-                </div>
-                <strong
-                  className={`usage-kpi-value${displayState !== "normal" ? " is-muted" : ""}`}
-                >
-                  {totalTokensDisplay}
-                </strong>
-                <div className="usage-kpi-sub">
-                  {displayState === "invalid_date_range" ? (
-                    <span>{t("请选择有效的起止日期（UTC）")}</span>
-                  ) : displayState === "loading" ? (
-                    <span>{t("读取中…")}</span>
-                  ) : displayState === "unavailable" ? (
-                    <span>{t("暂未获取的 Bot 不计为 0")}</span>
-                  ) : displayState === "empty_selection" ? (
-                    <span>{t("请在左侧勾选要汇总的 Bot")}</span>
-                  ) : displayState === "unmetered_only" ? (
-                    <span>{t("所选 Bot 仅有未上报 token 的轮次")}</span>
-                  ) : (
-                    <>
-                      <span>{t("输入 {0}", summary.inputTokens.toLocaleString())}</span>
-                      <span>{t("输出 {0}", summary.outputTokens.toLocaleString())}</span>
-                      <span>{t("缓存 {0}", summary.cachedTokens.toLocaleString())}</span>
-                    </>
-                  )}
-                </div>
-              </article>
-
-              <article className="usage-kpi-card" data-kpi="requests">
-                <div className="usage-kpi-head">
-                  <span className="usage-kpi-label">{t("统计轮次")}</span>
-                </div>
-                <strong
-                  className={`usage-kpi-value${!isReadyTotal ? " is-muted" : ""}`}
-                >
-                  {totalRequestsDisplay}
-                </strong>
-                <div className="usage-kpi-sub">
-                  {displayState === "invalid_date_range" ? (
-                    <span>{t("请选择有效的起止日期（UTC）")}</span>
-                  ) : displayState === "unavailable" ? (
-                    <span>{t("暂未获取的 Bot 不计为 0")}</span>
-                  ) : (
-                    <>
-                      {isReadyTotal && summary.unmeteredRequestCount > 0 && (
-                        <span className="usage-pill is-warn">
-                          {t("含 {0} 次未上报轮次", summary.unmeteredRequestCount.toLocaleString())}
-                        </span>
+                      {!host.online && (
+                        <span className="usage-rail-host-offline">· {t("离线")}</span>
                       )}
-                      <span>{t("已统计 {0} 个可用 Bot", summary.availableSelectedCount)}</span>
-                    </>
-                  )}
-                </div>
-              </article>
-
-              <article className="usage-kpi-card" data-kpi="cost">
-                <div className="usage-kpi-head">
-                  <span className="usage-kpi-label">{t("已记录金额")}</span>
-                  {showPartialKpiBadge && (
-                    <span className="usage-pill is-partial">{t("部分金额")}</span>
-                  )}
-                </div>
-                <strong
-                  className={`usage-kpi-value${!isReadyTotal || !summary.hasRecordedCost ? " is-muted" : ""}`}
-                >
-                  {totalCostKpiText}
-                </strong>
-                <div className="usage-kpi-sub">
-                  {displayState === "invalid_date_range" ? (
-                    <span>{t("请选择有效的起止日期（UTC）")}</span>
-                  ) : displayState === "unavailable" ? (
-                    <span>{t("暂未获取的 Bot 不计为 0")}</span>
-                  ) : isReadyTotal && partialReasons.length > 0 ? (
-                    <span>{partialReasons.join(" · ")}</span>
-                  ) : (
-                    <span>{t("仅汇总引擎上报金额，不做价格估算")}</span>
-                  )}
-                </div>
-              </article>
-            </section>
-
-            <section className="usage-table-section" aria-label={t("Bot 用量明细")}>
-              <div className="usage-table-head">
-                <h2>{t("Bot 用量明细")}</h2>
-                <span>{t("共 {0} 个 Bot · 已勾选 {1} 个", summary.totalBotCount, summary.selectedCount)}</span>
-              </div>
-
-              <div className="usage-table-wrap">
-                {summary.rows.length === 0 && emptyOfflineHosts.length === 0 ? (
-                  <p className="usage-table-empty">{t("当前没有可展示的 Bot。")}</p>
-                ) : (
-                  <table className="usage-table" aria-label={t("各 Bot 用量明细")}>
-                    <thead>
-                      <tr>
-                        <th className="is-check" aria-label={t("勾选")} />
-                        <th>{t("主机 · Bot · 引擎")}</th>
-                        <th className="is-num">{t("输入")}</th>
-                        <th className="is-num">{t("输出")}</th>
-                        <th className="is-num">{t("缓存")}</th>
-                        <th className="is-num">{t("合计 tokens")}</th>
-                        <th className="is-num">{t("轮次")}</th>
-                        <th className="is-num">{t("已记录金额")}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {summary.rows.map((row) => {
-                        const isUnavailable = row.status === "unavailable";
-                        const isLoading = row.status === "loading";
-                        const showTokens =
-                          !summary.invalidDateRange &&
-                          !isUnavailable &&
-                          !isLoading &&
-                          (row.requestCount > 0 || row.totalTokens > 0);
-                        return (
-                          <tr
-                            key={row.key}
-                            data-usage-row={row.key}
-                            className={`${row.selected ? "" : "is-unchecked"}${isUnavailable ? " is-unavailable" : ""}`.trim()}
-                          >
-                            <td className="is-check">
+                    </label>
+                    {hostRows.length > 0 ? (
+                      <div className="usage-rail-bot-list">
+                        {hostRows.map((row) => {
+                          const isUnavailable = row.status === "unavailable";
+                          return (
+                            <label
+                              key={row.key}
+                              className={`usage-rail-bot${isUnavailable ? " is-unavailable" : ""}${!row.selected ? " is-unchecked" : ""}`}
+                            >
                               <input
                                 type="checkbox"
                                 checked={row.selected}
                                 aria-label={t("计入汇总：{0} · {1}", row.hostName, row.botName)}
                                 onChange={() => toggleBot(row.key)}
                               />
-                            </td>
-                            <td className="is-bot">
-                              <div className="usage-bot-cell">
-                                <div className="usage-bot-cell-title">
-                                  <span className="usage-bot-cell-host">{row.hostName}</span>
-                                  <span aria-hidden="true">·</span>
-                                  <strong>{row.botName}</strong>
-                                  {isUnavailable && (
-                                    <span className="usage-pill is-unavailable">
-                                      {unavailableReasonLabel(row.unavailableReason)}
-                                    </span>
-                                  )}
+                              <span className="usage-rail-bot-text" title={engineModelText(row.engine, row.model)}>
+                                <span className="usage-rail-bot-name">{row.botName}</span>
+                                {isUnavailable && (
+                                  <span className="usage-rail-bot-unavail">
+                                    {t("（{0}）", t("暂未获取"))}
+                                  </span>
+                                )}
+                                {row.usageSource === "last-good" && (
+                                  <span className="usage-pill is-neutral">{t("备份")}</span>
+                                )}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="usage-rail-host-empty">
+                        {host.online ? t("此主机暂无 Bot") : t("主机离线，暂未获取 Bot 列表")}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </aside>
+
+        <main className="usage-overview-main" aria-label={t("用量汇总明细")}>
+          <div className="usage-overview-main-scroll">
+            <div className="usage-overview-main-inner">
+              {renderDateRangeInputs()}
+
+              {summary.hasFallbackBackup && (
+                <div className="usage-banner is-info" role="status">
+                  <Info size={15} aria-hidden="true" />
+                  <div className="usage-banner-body">
+                    <span>{t("部分已勾选 Bot 的当前账本不可读，正在使用最近有效备份，数据可能较旧。")}</span>
+                  </div>
+                </div>
+              )}
+
+              <section className="usage-kpi-grid" aria-label={t("汇总指标")}>
+                <article className="usage-kpi-card is-tokens" data-kpi="tokens">
+                  <div className="usage-kpi-head">
+                    <span className="usage-kpi-label">{t("{0} · 合计 Tokens", scopeTitle)}</span>
+                    <span className="usage-kpi-period">{periodBadgeText}</span>
+                  </div>
+                  <strong
+                    className={`usage-kpi-value${displayState !== "normal" ? " is-muted" : ""}`}
+                  >
+                    {totalTokensDisplay}
+                  </strong>
+                  <div className="usage-kpi-sub">
+                    {displayState === "invalid_date_range" ? (
+                      <span>{t("请选择有效的起止日期（UTC）")}</span>
+                    ) : displayState === "loading" ? (
+                      <span>{t("读取中…")}</span>
+                    ) : displayState === "unavailable" ? (
+                      <span>{t("暂未获取的 Bot 不计为 0")}</span>
+                    ) : displayState === "empty_selection" ? (
+                      <span>{t("请在左侧勾选要汇总的 Bot")}</span>
+                    ) : displayState === "unmetered_only" ? (
+                      <span>{t("所选 Bot 仅有未上报 token 的轮次")}</span>
+                    ) : (
+                      <span>
+                        {t(
+                          "输入 {0} · 输出 {1} · 缓存 {2}",
+                          summary.inputTokens.toLocaleString(),
+                          summary.outputTokens.toLocaleString(),
+                          summary.cachedTokens.toLocaleString(),
+                        )}
+                      </span>
+                    )}
+                  </div>
+                </article>
+
+                <article className="usage-kpi-card is-cost" data-kpi="cost">
+                  <div className="usage-kpi-head">
+                    <span className="usage-kpi-label">{t("已记录金额（不估算）")}</span>
+                    {isReadyTotal && summary.hasRecordedCost && (
+                      <span className="usage-pill is-recorded">{t("已记录")}</span>
+                    )}
+                  </div>
+                  <strong
+                    className={`usage-kpi-value${isReadyTotal && summary.hasRecordedCost ? " is-cost-value" : " is-muted"}`}
+                  >
+                    {totalCostKpiText}
+                  </strong>
+                  <div className="usage-kpi-sub">
+                    {displayState === "invalid_date_range" ? (
+                      <span>{t("请选择有效的起止日期（UTC）")}</span>
+                    ) : displayState === "loading" ? (
+                      <span>{t("读取中…")}</span>
+                    ) : displayState === "unavailable" ? (
+                      <span>{t("离线主机不计为 0")}</span>
+                    ) : isReadyTotal && summary.recordedCostBotCount > 0 ? (
+                      <span>{t("仅含 {0} 个已上报费用 Bot", summary.recordedCostBotCount)}</span>
+                    ) : (
+                      <span>{t("暂无已上报费用")}</span>
+                    )}
+                  </div>
+                </article>
+
+                <article
+                  className={`usage-kpi-card is-alerts${hasAlertState ? " is-alert" : ""}`}
+                  data-kpi="alerts"
+                  data-alert-active={hasAlertState ? "true" : "false"}
+                >
+                  <div className="usage-kpi-head">
+                    <span className="usage-kpi-label">{t("缺失/离线提示")}</span>
+                  </div>
+                  <strong
+                    className={`usage-kpi-value${hasAlertState ? " is-alert-value" : " is-neutral-value"}${displayState === "invalid_date_range" || displayState === "loading" ? " is-muted" : ""}`}
+                  >
+                    {alertKpiText}
+                  </strong>
+                  <div className="usage-kpi-sub">
+                    {displayState === "invalid_date_range" ? (
+                      <span>{t("请选择有效的起止日期（UTC）")}</span>
+                    ) : (
+                      <span>{t("离线主机不计为 0")}</span>
+                    )}
+                  </div>
+                </article>
+              </section>
+
+              <section className="usage-table-section" aria-label={t("各 Bot 用量明细")}>
+                <div className="usage-table-wrap">
+                  {summary.rows.length === 0 && emptyOfflineHosts.length === 0 ? (
+                    <p className="usage-table-empty">{t("当前没有可展示的 Bot。")}</p>
+                  ) : (
+                    <table className="usage-table" aria-label={t("各 Bot 用量明细")}>
+                      <thead>
+                        <tr>
+                          <th>{t("主机 · Bot · 引擎")}</th>
+                          <th className="is-num">{t("输入")}</th>
+                          <th className="is-num">{t("输出")}</th>
+                          <th className="is-num">{t("缓存")}</th>
+                          <th className="is-num">{t("总计 Tokens")}</th>
+                          <th className="is-num">{t("已记录金额")}</th>
+                          <th className="is-num">{t("未计量")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {summary.rows.map((row) => {
+                          const isUnavailable = row.status === "unavailable";
+                          const isLoading = row.status === "loading";
+                          const showTokens =
+                            !summary.invalidDateRange &&
+                            !isUnavailable &&
+                            !isLoading &&
+                            (row.requestCount > 0 || row.totalTokens > 0);
+                          const engineLabel = formatEngineBadge(row.engine);
+
+                          if (isUnavailable) {
+                            return (
+                              <tr
+                                key={row.key}
+                                data-usage-row={row.key}
+                                className={`is-unavailable${row.selected ? "" : " is-unchecked"}`}
+                              >
+                                <td className="is-bot">
+                                  <div className="usage-bot-inline" title={engineModelText(row.engine, row.model)}>
+                                    <span className="usage-row-dot is-offline" aria-hidden="true" />
+                                    <span className="usage-bot-host">{row.hostName}</span>
+                                    <span className="usage-bot-sep" aria-hidden="true">·</span>
+                                    <strong className="usage-bot-name">{row.botName}</strong>
+                                    {engineLabel && <span className="usage-engine-tag">{engineLabel}</span>}
+                                  </div>
+                                </td>
+                                <td colSpan={6} className="usage-cell-unavailable-span">
+                                  <span className="usage-unavailable-chip">
+                                    {t("暂未获取（{0}，未计为 0）", unavailableReasonLabel(row.unavailableReason))}
+                                  </span>
+                                </td>
+                              </tr>
+                            );
+                          }
+
+                          return (
+                            <tr
+                              key={row.key}
+                              data-usage-row={row.key}
+                              className={row.selected ? undefined : "is-unchecked"}
+                            >
+                              <td className="is-bot">
+                                <div className="usage-bot-inline" title={engineModelText(row.engine, row.model)}>
+                                  <span
+                                    className={`usage-row-dot ${row.selected ? "is-online" : "is-muted"}`}
+                                    aria-hidden="true"
+                                  />
+                                  <span className="usage-bot-host">{row.hostName}</span>
+                                  <span className="usage-bot-sep" aria-hidden="true">·</span>
+                                  <strong className="usage-bot-name">{row.botName}</strong>
+                                  {engineLabel && <span className="usage-engine-tag">{engineLabel}</span>}
                                   {row.usageSource === "last-good" && (
                                     <span className="usage-pill is-neutral">{t("备份")}</span>
                                   )}
                                 </div>
-                                <span className="usage-bot-cell-sub">
-                                  {engineModelText(row.engine, row.model)}
-                                </span>
+                              </td>
+                              <td className="is-num">
+                                {showTokens ? (
+                                  row.inputTokens.toLocaleString()
+                                ) : (
+                                  <span className="usage-cell-muted">—</span>
+                                )}
+                              </td>
+                              <td className="is-num">
+                                {showTokens ? (
+                                  row.outputTokens.toLocaleString()
+                                ) : (
+                                  <span className="usage-cell-muted">—</span>
+                                )}
+                              </td>
+                              <td className="is-num">
+                                {showTokens ? (
+                                  row.cachedTokens.toLocaleString()
+                                ) : (
+                                  <span className="usage-cell-muted">—</span>
+                                )}
+                              </td>
+                              <td className="is-num usage-cell-total">
+                                {isLoading ? (
+                                  <span className="usage-cell-muted">{t("读取中…")}</span>
+                                ) : showTokens ? (
+                                  row.totalTokens.toLocaleString()
+                                ) : (
+                                  <span className="usage-cell-muted">—</span>
+                                )}
+                              </td>
+                              <td className="is-num">{renderRowCostCell(row)}</td>
+                              <td className="is-num">
+                                {isLoading || summary.invalidDateRange ? (
+                                  <span className="usage-cell-muted">—</span>
+                                ) : row.unmeteredRequestCount > 0 ? (
+                                  <span className="usage-unmetered-val">
+                                    {t("{0} 次", row.unmeteredRequestCount.toLocaleString())}
+                                  </span>
+                                ) : (
+                                  <span className="usage-cell-muted">0</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {emptyOfflineHosts.map((host) => (
+                          <tr key={`offline-host:${host.id}`} className="is-unavailable is-host-placeholder">
+                            <td className="is-bot">
+                              <div className="usage-bot-inline">
+                                <span className="usage-row-dot is-offline" aria-hidden="true" />
+                                <strong className="usage-bot-name">{host.name}</strong>
                               </div>
                             </td>
-                            <td className="is-num" data-label={t("输入")}>
-                              {showTokens ? (
-                                row.inputTokens.toLocaleString()
-                              ) : (
-                                <span className="usage-cell-muted">{isUnavailable ? t("暂未获取") : "—"}</span>
-                              )}
-                            </td>
-                            <td className="is-num" data-label={t("输出")}>
-                              {showTokens ? (
-                                row.outputTokens.toLocaleString()
-                              ) : (
-                                <span className="usage-cell-muted">{isUnavailable ? t("暂未获取") : "—"}</span>
-                              )}
-                            </td>
-                            <td className="is-num" data-label={t("缓存")}>
-                              {showTokens ? (
-                                row.cachedTokens.toLocaleString()
-                              ) : (
-                                <span className="usage-cell-muted">{isUnavailable ? t("暂未获取") : "—"}</span>
-                              )}
-                            </td>
-                            <td className="is-num usage-cell-total" data-label={t("合计 tokens")}>
-                              {isLoading ? (
-                                <span className="usage-cell-muted">{t("读取中…")}</span>
-                              ) : isUnavailable ? (
-                                <span className="usage-pill is-unavailable">{t("暂未获取")}</span>
-                              ) : showTokens ? (
-                                row.totalTokens.toLocaleString()
-                              ) : (
-                                <span className="usage-cell-muted">—</span>
-                              )}
-                            </td>
-                            <td className="is-num" data-label={t("轮次")}>
-                              {isLoading ? (
-                                <span className="usage-cell-muted">{t("读取中…")}</span>
-                              ) : isUnavailable ? (
-                                <span className="usage-cell-muted">{t("暂未获取")}</span>
-                              ) : summary.invalidDateRange || !row.hasActivity ? (
-                                <span className="usage-cell-muted">—</span>
-                              ) : (
-                                <span className="usage-cell-stack">
-                                  <span>{row.requestCount.toLocaleString()}</span>
-                                  {row.unmeteredRequestCount > 0 && (
-                                    <span className="usage-pill is-warn">
-                                      {t("+{0} 未上报", row.unmeteredRequestCount.toLocaleString())}
-                                    </span>
-                                  )}
-                                </span>
-                              )}
-                            </td>
-                            <td className="is-num" data-label={t("已记录金额")}>
-                              {renderRowCostCell(row)}
+                            <td colSpan={6} className="usage-cell-unavailable-span">
+                              <span className="usage-unavailable-chip">
+                                {t("暂未获取（{0}，未计为 0）", host.online ? t("需要管理员权限") : t("主机离线"))}
+                              </span>
                             </td>
                           </tr>
-                        );
-                      })}
-                      {emptyOfflineHosts.map((host) => (
-                        <tr key={`offline-host:${host.id}`} className="is-unavailable is-host-placeholder">
-                          <td colSpan={8}>
-                            <div className="usage-bot-cell">
-                              <div className="usage-bot-cell-title">
-                                <strong>{host.name}</strong>
-                                <span className="usage-pill is-unavailable">
-                                  {host.online ? t("需要管理员权限") : t("主机离线")}
-                                </span>
-                              </div>
-                              <span className="usage-bot-cell-sub">
-                                {t("暂未获取（不计为 0）")}
-                              </span>
-                            </div>
+                        ))}
+                      </tbody>
+                      <tfoot>
+                        <tr data-testid="usage-overview-total-row">
+                          <td className="is-bot">
+                            <strong className="usage-total-summary-label">{totalRowLabel}</strong>
                           </td>
+                          <td className="is-num">{renderTotalTokenBreakdownCell(summary.inputTokens)}</td>
+                          <td className="is-num">{renderTotalTokenBreakdownCell(summary.outputTokens)}</td>
+                          <td className="is-num">{renderTotalTokenBreakdownCell(summary.cachedTokens)}</td>
+                          <td className="is-num usage-cell-total">{renderTotalTokensCell()}</td>
+                          <td className="is-num">{renderTotalCostCell()}</td>
+                          <td className="is-num">{renderTotalUnmeteredCell()}</td>
                         </tr>
-                      ))}
-                    </tbody>
-                    <tfoot>
-                      <tr data-testid="usage-overview-total-row">
-                        <td className="is-check" />
-                        <td className="is-bot">
-                          <div className="usage-total-label">
-                            <strong>{t("合计")}</strong>
-                            <small>{totalRowSubtitle}</small>
-                          </div>
-                        </td>
-                        <td className="is-num" data-label={t("输入")}>
-                          {renderTotalTokenBreakdownCell(summary.inputTokens)}
-                        </td>
-                        <td className="is-num" data-label={t("输出")}>
-                          {renderTotalTokenBreakdownCell(summary.outputTokens)}
-                        </td>
-                        <td className="is-num" data-label={t("缓存")}>
-                          {renderTotalTokenBreakdownCell(summary.cachedTokens)}
-                        </td>
-                        <td className="is-num usage-cell-total" data-label={t("合计 tokens")}>
-                          {renderTotalTokensCell()}
-                        </td>
-                        <td className="is-num" data-label={t("轮次")}>
-                          {renderTotalRequestsCell()}
-                        </td>
-                        <td className="is-num" data-label={t("已记录金额")}>
-                          {renderTotalCostCell()}
-                        </td>
-                      </tr>
-                    </tfoot>
-                  </table>
-                )}
-              </div>
-            </section>
-
-            <p className="usage-footnote">
-              {t("用量按各 Bot 现有账本的 UTC 日/月分桶汇总，不改动主机记录方式。已记录金额仅加总引擎实际回报的美元费用，不按价格表估算。")}
-            </p>
+                      </tfoot>
+                    </table>
+                  )}
+                </div>
+              </section>
+            </div>
           </div>
+
+          <footer className="usage-overview-footer">
+            <span>{t("实时读取各主机现有用量账本，不改动记账与预算机制")}</span>
+            <span>{t("已选：{0}（{1} 个 Bot）", scopeTitle, summary.selectedCount)}</span>
+          </footer>
         </main>
       </div>
     </div>

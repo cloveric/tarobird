@@ -215,27 +215,40 @@ describe("UsageOverviewWorkspace", () => {
 
     // Default: this_month across all 3 Bots:
     // Input: 10000+5000+8000 = 23,000; Output: 2000+1500+2000 = 5,500; Cached: 3000+500+1000 = 4,500; Total: 33,000
-    // Requests: 4+3+5 = 12 (+1 unmetered); Recorded $: $0.4500 with 部分金额 badge!
+    // Unmetered: 1; Recorded $: $0.4500 across 2 reported-cost Bots.
     const totalRow = container.querySelector('[data-testid="usage-overview-total-row"]')!;
     expect(totalRow.textContent).toContain("23,000");
     expect(totalRow.textContent).toContain("5,500");
     expect(totalRow.textContent).toContain("4,500");
     expect(totalRow.textContent).toContain("33,000");
     expect(totalRow.textContent).toContain("$0.4500");
-    expect(totalRow.textContent).toContain("部分金额");
-    expect(totalRow.textContent).toContain("+1 未上报");
+    expect(totalRow.textContent).toContain("已记录");
+    expect(totalRow.textContent).toContain("1 次");
+
+    const tokensCard = container.querySelector('[data-kpi="tokens"]')!;
+    expect(tokensCard.textContent).toContain("全部 Bot · 合计 Tokens");
+    expect(tokensCard.textContent).toContain("2026-12");
+    expect(tokensCard.textContent).toContain("33,000");
+    expect(tokensCard.textContent).toContain("输入 23,000 · 输出 5,500 · 缓存 4,500");
 
     const costCard = container.querySelector('[data-kpi="cost"]')!;
-    expect(costCard.textContent).toContain("已记录金额");
-    expect(costCard.textContent).toContain("部分金额");
+    expect(costCard.textContent).toContain("已记录金额（不估算）");
+    expect(costCard.textContent).toContain("已记录");
     expect(costCard.textContent).toContain("$0.4500");
+    expect(costCard.textContent).toContain("仅含 2 个已上报费用 Bot");
 
-    // Token-only row shows 仅统计 token (never $0).
+    const alertsCard = container.querySelector('[data-kpi="alerts"]')!;
+    expect(alertsCard.getAttribute("data-alert-active")).toBe("true");
+    expect(alertsCard.textContent).toContain("缺失/离线提示");
+    expect(alertsCard.textContent).toContain("0 离线 · 1 次未计量");
+    expect(alertsCard.textContent).toContain("离线主机不计为 0");
+
+    // Token-only row shows — 未上报 (never $0).
     const betaRow = container.querySelector('[data-usage-row=\'["host-a","beta"]\']')!;
-    expect(betaRow.textContent).toContain("仅统计 token");
+    expect(betaRow.textContent).toContain("— 未上报");
     expect(betaRow.textContent).not.toContain("$0");
 
-    // Uncheck Codex Bot (beta) and Claude Bot (alpha) -> only workstation/gamma remains ($0.2000, NOT partial!).
+    // Uncheck Codex Bot (beta) and Claude Bot (alpha) -> only workstation/gamma remains ($0.2000, 0 offline & 0 unmetered -> calm neutral!).
     const alphaCheck = container.querySelector('input[aria-label="计入汇总：macmini · 前端助手"]') as HTMLInputElement;
     const betaCheck = container.querySelector('input[aria-label="计入汇总：macmini · 代码助手"]') as HTMLInputElement;
     await act(async () => {
@@ -244,12 +257,12 @@ describe("UsageOverviewWorkspace", () => {
     });
     expect(totalRow.textContent).toContain("11,000");
     expect(totalRow.textContent).toContain("$0.2000");
-    expect(costCard.textContent).not.toContain("部分金额");
+    expect(costCard.textContent).toContain("仅含 1 个已上报费用 Bot");
+    expect(alertsCard.getAttribute("data-alert-active")).toBe("false");
+    expect(alertsCard.textContent).toContain("0 离线 · 0 次未计量");
 
-    // Save current subset ([workstation/gamma]) as a named project group!
-    const saveTrigger = [...container.querySelectorAll("button")].find((btn) =>
-      btn.textContent?.includes("保存当前勾选为项目组"),
-    )!;
+    // Save current subset ([workstation/gamma]) as a named project group via "+ 新建"!
+    const saveTrigger = container.querySelector(".usage-rail-create-btn") as HTMLButtonElement;
     await act(async () => saveTrigger.click());
     const nameInput = container.querySelector('input[aria-label="新项目组名称"]') as HTMLInputElement;
     await act(async () => {
@@ -258,6 +271,7 @@ describe("UsageOverviewWorkspace", () => {
     const createForm = nameInput.closest("form") as HTMLFormElement;
     await act(async () => submitForm(createForm));
     expect(storageMap.get(USAGE_PROJECT_GROUPS_STORAGE_KEY)).toContain("后端专项");
+    expect(tokensCard.textContent).toContain("后端专项 · 合计 Tokens");
 
     // Click 全部 Bot -> returns to 33,000 tokens.
     const allBotsBtn = [...container.querySelectorAll<HTMLButtonElement>(".usage-preset-btn")].find((btn) =>
@@ -286,17 +300,17 @@ describe("UsageOverviewWorkspace", () => {
     await act(async () => deleteBtn.click());
     expect(storageMap.get(USAGE_PROJECT_GROUPS_STORAGE_KEY)).toBe("[]");
 
-    // Switch back to 全部 Bot and verify 上月 / 日期范围 / 全部.
+    // Switch back to 全部 Bot and verify 上月 / 自定义日期 / 全部.
     await act(async () => allBotsBtn.click());
 
     const rangeButtons = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="时间范围"] button')];
-    const lastMonthBtn = rangeButtons.find((btn) => btn.textContent === "上月")!;
+    const lastMonthBtn = rangeButtons.find((btn) => btn.textContent?.includes("上月"))!;
     await act(async () => lastMonthBtn.click());
     // Last month (2026-11): alpha (5500, $0.10) + gamma (2500, $0.05) = 8,000 tokens, $0.1500
     expect(totalRow.textContent).toContain("8,000");
     expect(totalRow.textContent).toContain("$0.1500");
 
-    const dateRangeBtn = rangeButtons.find((btn) => btn.textContent === "日期范围")!;
+    const dateRangeBtn = rangeButtons.find((btn) => btn.textContent?.includes("自定义日期"))!;
     await act(async () => dateRangeBtn.click());
     const startInput = container.querySelector('input[aria-label="开始日期"]') as HTMLInputElement;
     const endInput = container.querySelector('input[aria-label="结束日期"]') as HTMLInputElement;
@@ -308,7 +322,7 @@ describe("UsageOverviewWorkspace", () => {
     expect(totalRow.textContent).toContain("20,000");
     expect(totalRow.textContent).toContain("$0.3500");
 
-    const allTimeBtn = rangeButtons.find((btn) => btn.textContent === "全部")!;
+    const allTimeBtn = rangeButtons.find((btn) => btn.textContent?.includes("全部"))!;
     await act(async () => allTimeBtn.click());
     // All-time: aAll (20500, $0.35) + bAll (7000, $0) + cAll (13500, $0.25) = 41,000 tokens, $0.6000
     expect(totalRow.textContent).toContain("41,000");
@@ -349,23 +363,21 @@ describe("UsageOverviewWorkspace", () => {
     });
     await flushMicrotasks();
 
-    const banner = container.querySelector('[data-testid="usage-unavailable-banner"]')!;
-    expect(banner.textContent).toContain("暂未获取（不计为 0）");
-    expect(banner.textContent).toContain("workstation");
-    expect(banner.textContent).toContain("损坏账本助手");
+    const alertsCard = container.querySelector('[data-kpi="alerts"]')!;
+    expect(alertsCard.getAttribute("data-alert-active")).toBe("true");
+    expect(alertsCard.textContent).toContain("2 离线 · 0 次未计量");
+    expect(alertsCard.textContent).toContain("离线主机不计为 0");
 
     const brokenRow = container.querySelector('[data-usage-row=\'["host-a","broken"]\']')!;
-    expect(brokenRow.textContent).toContain("账本不可读");
-    expect(brokenRow.textContent).toContain("暂未获取");
+    expect(brokenRow.textContent).toContain("暂未获取（账本不可读，未计为 0）");
 
     const remoteRow = container.querySelector('[data-usage-row=\'["host-b","gamma"]\']')!;
-    expect(remoteRow.textContent).toContain("主机离线");
-    expect(remoteRow.textContent).toContain("暂未获取");
+    expect(remoteRow.textContent).toContain("暂未获取（主机离线，未计为 0）");
 
     const totalRow = container.querySelector('[data-testid="usage-overview-total-row"]')!;
     expect(totalRow.textContent).toContain("3,000");
     expect(totalRow.textContent).toContain("$0.0800");
-    expect(totalRow.textContent).toContain("另有 2 个暂未获取");
+    expect(totalRow.textContent).toContain("1 个在线 + 2 个离线暂未获取");
 
     // Reconnect workstation -> remoteBot fills in automatically!
     await act(async () => {
@@ -375,7 +387,8 @@ describe("UsageOverviewWorkspace", () => {
 
     expect(totalRow.textContent).toContain("8,000");
     expect(totalRow.textContent).toContain("$0.2000");
-    expect(totalRow.textContent).toContain("另有 1 个暂未获取");
+    expect(totalRow.textContent).toContain("2 个在线 + 1 个离线暂未获取");
+    expect(alertsCard.textContent).toContain("1 离线 · 0 次未计量");
   });
 
   it("renders cleanly in English and Japanese locales", async () => {
@@ -393,15 +406,19 @@ describe("UsageOverviewWorkspace", () => {
       root.render(createElement(UsageOverviewWorkspace, { hosts, close: vi.fn(), now: fixedNow }));
     });
     await flushMicrotasks();
-    expect(container.textContent).toContain("Usage overview");
-    expect(container.textContent).toContain("Recorded cost");
+    expect(container.textContent).toContain("Cross-Bot usage");
+    expect(container.textContent).toContain("Recorded (no estimate)");
+    expect(container.textContent).toContain("Missing / offline");
+    expect(container.textContent).toContain("Offline Hosts are not counted as 0");
     expect(container.textContent).toContain("This month");
 
     await act(async () => {
       setLocale("ja");
     });
-    expect(container.textContent).toContain("使用量サマリー");
-    expect(container.textContent).toContain("記録済み金額");
+    expect(container.textContent).toContain("クロス Bot 使用量");
+    expect(container.textContent).toContain("記録済み金額（推定なし）");
+    expect(container.textContent).toContain("未取得 / オフライン");
+    expect(container.textContent).toContain("オフラインホストは 0 計上しません");
     expect(container.textContent).toContain("今月");
   });
 
@@ -432,19 +449,23 @@ describe("UsageOverviewWorkspace", () => {
 
     const costCard = container.querySelector('[data-kpi="cost"]')!;
     expect(costCard.textContent).toContain("$0.2500");
-    expect(costCard.textContent).toContain("部分金额");
-    expect(costCard.textContent).toContain("含暂未获取的 Bot");
+    expect(costCard.textContent).toContain("已记录");
+    expect(costCard.textContent).toContain("仅含 1 个已上报费用 Bot");
+
+    const alertsCard = container.querySelector('[data-kpi="alerts"]')!;
+    expect(alertsCard.getAttribute("data-alert-active")).toBe("true");
+    expect(alertsCard.textContent).toContain("1 离线 · 0 次未计量");
+    expect(alertsCard.textContent).toContain("离线主机不计为 0");
 
     const totalRow = container.querySelector('[data-testid="usage-overview-total-row"]')!;
     expect(totalRow.textContent).toContain("$0.2500");
-    expect(totalRow.textContent).toContain("部分金额");
     expect(totalRow.textContent).toContain("另有 1 台主机暂未获取");
 
-    const banner = container.querySelector('[data-testid="usage-unavailable-banner"]')!;
-    expect(banner.className).toContain("is-warning");
-    expect(banner.textContent).toContain("workstation");
+    const placeholderRow = container.querySelector("tbody tr.is-host-placeholder")!;
+    expect(placeholderRow.textContent).toContain("workstation");
+    expect(placeholderRow.textContent).toContain("暂未获取（主机离线，未计为 0）");
 
-    // (b) Only an offline Host with bots: [] -> KPI cards and ALL tfoot cells consistently show 暂未获取.
+    // (b) Only an offline Host with bots: [] -> KPI cards and ALL tfoot cells consistently show 暂未获取 / 1 离线.
     await act(async () => {
       root.render(
         createElement(UsageOverviewWorkspace, {
@@ -456,10 +477,11 @@ describe("UsageOverviewWorkspace", () => {
     });
     await flushMicrotasks();
 
-    for (const kpi of ["tokens", "requests", "cost"]) {
+    for (const kpi of ["tokens", "cost"]) {
       const card = container.querySelector(`[data-kpi="${kpi}"]`)!;
       expect(card.querySelector(".usage-kpi-value")?.textContent).toBe("暂未获取");
     }
+    expect(container.querySelector('[data-kpi="alerts"] .usage-kpi-value')?.textContent).toBe("1 离线 · 0 次未计量");
     expect(container.querySelector('[data-kpi="tokens"]')?.textContent).not.toContain("请在左侧勾选要汇总的 Bot");
     const offlineOnlyCells = [...container.querySelectorAll('[data-testid="usage-overview-total-row"] td.is-num')];
     expect(offlineOnlyCells).toHaveLength(6);
@@ -493,7 +515,7 @@ describe("UsageOverviewWorkspace", () => {
       );
     });
 
-    for (const kpi of ["tokens", "requests", "cost"]) {
+    for (const kpi of ["tokens", "cost", "alerts"]) {
       expect(container.querySelector(`[data-kpi="${kpi}"] .usage-kpi-value`)?.textContent).toBe("读取中…");
     }
     const loadingTotalCells = [...container.querySelectorAll('[data-testid="usage-overview-total-row"] td.is-num')].map(
@@ -501,19 +523,19 @@ describe("UsageOverviewWorkspace", () => {
     );
     expect(loadingTotalCells).toEqual(["—", "—", "—", "读取中…", "读取中…", "读取中…"]);
 
-    // Resolve the loading Bot -> transitions cleanly to totals with Partial badge.
+    // Resolve the loading Bot -> transitions cleanly to totals with 1 offline alert.
     await act(async () => {
       resolveAlpha(makeDashboard({ source: "current", total: alphaDec, daily: {}, monthly: { "2026-12": alphaDec } }));
     });
     await flushMicrotasks();
     expect(container.querySelector('[data-kpi="cost"]')?.textContent).toContain("$0.2500");
-    expect(container.querySelector('[data-kpi="cost"]')?.textContent).toContain("部分金额");
+    expect(container.querySelector('[data-kpi="alerts"] .usage-kpi-value')?.textContent).toBe("1 离线 · 0 次未计量");
 
     // (d) Invalid date range + only an offline Bot selected -> KPIs and ALL tfoot cells consistently show "—".
     const alphaCheckbox = container.querySelector('input[aria-label="计入汇总：macmini · 在线助手"]') as HTMLInputElement;
     await act(async () => alphaCheckbox.click());
     const dateRangeBtn = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="时间范围"] button')].find(
-      (btn) => btn.textContent === "日期范围",
+      (btn) => btn.textContent?.includes("自定义日期"),
     )!;
     await act(async () => dateRangeBtn.click());
     const startInput = container.querySelector('input[aria-label="开始日期"]') as HTMLInputElement;
@@ -523,7 +545,7 @@ describe("UsageOverviewWorkspace", () => {
       setInputValue(endInput, "2026-12-01");
     });
 
-    for (const kpi of ["tokens", "requests", "cost"]) {
+    for (const kpi of ["tokens", "cost", "alerts"]) {
       expect(container.querySelector(`[data-kpi="${kpi}"] .usage-kpi-value`)?.textContent).toBe("—");
     }
     const invalidCells = [...container.querySelectorAll('[data-testid="usage-overview-total-row"] td.is-num')].map(
@@ -589,17 +611,16 @@ describe("UsageOverviewWorkspace", () => {
     });
     await flushMicrotasks();
 
-    // (a) Click saved group referencing an offline Host with bots: [] -> warning banner + Partial badge.
+    // (a) Click saved group referencing an offline Host with bots: [] -> alerts KPI + totals row flag offline Host.
     const offlineGroupBtn = [...container.querySelectorAll<HTMLButtonElement>(".usage-preset-btn")].find((btn) =>
       btn.textContent?.includes("跨主机组"),
     )!;
     await act(async () => offlineGroupBtn.click());
 
-    const banner = container.querySelector('[data-testid="usage-unavailable-banner"]')!;
-    expect(banner.className).toContain("is-warning");
-    expect(banner.textContent).toContain("workstation");
+    const alertsCard = container.querySelector('[data-kpi="alerts"]')!;
+    expect(alertsCard.getAttribute("data-alert-active")).toBe("true");
+    expect(alertsCard.textContent).toContain("1 离线 · 0 次未计量");
     expect(container.querySelector('[data-kpi="cost"]')?.textContent).toContain("$0.2000");
-    expect(container.querySelector('[data-kpi="cost"]')?.textContent).toContain("部分金额");
     expect(container.querySelector('[data-testid="usage-overview-total-row"]')?.textContent).toContain(
       "另有 1 台主机暂未获取",
     );
@@ -617,9 +638,7 @@ describe("UsageOverviewWorkspace", () => {
       betaCheck.click();
     });
 
-    const saveTrigger = [...container.querySelectorAll("button")].find((btn) =>
-      btn.textContent?.includes("保存当前勾选为项目组"),
-    )!;
+    const saveTrigger = container.querySelector(".usage-rail-create-btn") as HTMLButtonElement;
     await act(async () => saveTrigger.click());
     const nameInput = container.querySelector('input[aria-label="新项目组名称"]') as HTMLInputElement;
     await act(async () => setInputValue(nameInput, "纯净新组"));
@@ -641,7 +660,8 @@ describe("UsageOverviewWorkspace", () => {
     await act(async () => hostB.emit({ status: "online", bots: [gammaBot] }));
     await flushMicrotasks();
     expect(container.querySelector('[data-testid="usage-overview-total-row"]')?.textContent).toContain("$0.5000");
-    expect(container.querySelector('[data-kpi="cost"]')?.textContent).not.toContain("部分金额");
+    expect(container.querySelector('[data-kpi="alerts"]')?.getAttribute("data-alert-active")).toBe("false");
+    expect(container.querySelector('[data-kpi="alerts"] .usage-kpi-value')?.textContent).toBe("0 离线 · 0 次未计量");
   });
 
   it("shows 全部 Bot in scope header and mobile summary when All Bots preset is active despite a matching saved group", async () => {
@@ -670,20 +690,18 @@ describe("UsageOverviewWorkspace", () => {
     await flushMicrotasks();
 
     // Save all Bots as a named project group.
-    const saveTrigger = [...container.querySelectorAll("button")].find((btn) =>
-      btn.textContent?.includes("保存当前勾选为项目组"),
-    )!;
+    const saveTrigger = container.querySelector(".usage-rail-create-btn") as HTMLButtonElement;
     await act(async () => saveTrigger.click());
     const nameInput = container.querySelector('input[aria-label="新项目组名称"]') as HTMLInputElement;
     await act(async () => setInputValue(nameInput, "全员项目组"));
     await act(async () => submitForm(nameInput.closest("form") as HTMLFormElement));
 
-    const scopeChip = container.querySelector(".usage-overview-scope-chip")!;
-    const mobileSummaryTitle = container.querySelector(".usage-mobile-filter-summary strong")!;
-    expect(scopeChip.textContent).toContain("全员项目组");
-    expect(mobileSummaryTitle.textContent).toBe("全员项目组");
+    const tokensLabel = container.querySelector('[data-kpi="tokens"] .usage-kpi-label')!;
+    const footer = container.querySelector(".usage-overview-footer")!;
+    expect(tokensLabel.textContent).toContain("全员项目组");
+    expect(footer.textContent).toContain("全员项目组");
 
-    // Click 全部 Bot preset -> header and mobile summary must display 全部 Bot, not 全员项目组!
+    // Click 全部 Bot preset -> tokens KPI card and footer must display 全部 Bot, not 全员项目组!
     const allBotsBtn = [...container.querySelectorAll<HTMLButtonElement>(".usage-preset-btn")].find((btn) =>
       btn.textContent?.includes("全部 Bot"),
     )!;
@@ -694,8 +712,9 @@ describe("UsageOverviewWorkspace", () => {
 
     expect(allBotsBtn.getAttribute("aria-pressed")).toBe("true");
     expect(savedGroupBtn.getAttribute("aria-pressed")).toBe("false");
-    expect(scopeChip.textContent).toContain("全部 Bot");
-    expect(scopeChip.textContent).not.toContain("全员项目组");
-    expect(mobileSummaryTitle.textContent).toBe("全部 Bot");
+    expect(tokensLabel.textContent).toContain("全部 Bot");
+    expect(tokensLabel.textContent).not.toContain("全员项目组");
+    expect(footer.textContent).toContain("全部 Bot");
+    expect(footer.textContent).not.toContain("全员项目组");
   });
 });

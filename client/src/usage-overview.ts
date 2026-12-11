@@ -95,6 +95,7 @@ export type UsageOverviewSummary = {
   requestCount: number;
   unmeteredRequestCount: number;
   totalCostUsd: number;
+  recordedCostBotCount: number;
   hasRecordedCost: boolean;
   hasTokenOnlyBots: boolean;
   hasUnmeteredTurns: boolean;
@@ -407,6 +408,7 @@ export function aggregateUsageOverview(
   let requestCount = 0;
   let unmeteredRequestCount = 0;
   let totalCostUsd = 0;
+  let recordedCostBotCount = 0;
   let hasTokenOnlyBots = false;
   let hasFallbackBackup = false;
   const unavailableSelectedBots: UsageBotRowMetrics[] = [];
@@ -433,6 +435,7 @@ export function aggregateUsageOverview(
     requestCount += row.requestCount;
     unmeteredRequestCount += row.unmeteredRequestCount;
     totalCostUsd = addCostUsd(totalCostUsd, row.costUsd);
+    if (row.costStatus === "recorded") recordedCostBotCount += 1;
     if (row.costStatus === "token_only") hasTokenOnlyBots = true;
   }
 
@@ -487,6 +490,7 @@ export function aggregateUsageOverview(
     requestCount,
     unmeteredRequestCount,
     totalCostUsd,
+    recordedCostBotCount,
     hasRecordedCost,
     hasTokenOnlyBots,
     hasUnmeteredTurns,

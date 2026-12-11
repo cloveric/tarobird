@@ -190,6 +190,7 @@ describe("usage-overview pure aggregation", () => {
     expect(thisMonth.totalTokens).toBe(31500);
     expect(thisMonth.requestCount).toBe(9);
     expect(thisMonth.totalCostUsd).toBe(0.4);
+    expect(thisMonth.recordedCostBotCount).toBe(2);
     expect(formatUsageUsd(thisMonth.totalCostUsd)).toBe("$0.4000");
     expect(thisMonth.isPartialCost).toBe(false);
 
@@ -253,6 +254,7 @@ describe("usage-overview pure aggregation", () => {
     expect(subset.cachedTokens).toBe(1000);
     expect(subset.totalTokens).toBe(12500);
     expect(subset.totalCostUsd).toBe(0.15);
+    expect(subset.recordedCostBotCount).toBe(1);
   });
 
   it("flags token-only engines and unmetered turns as partial cost without ever estimating prices", () => {
