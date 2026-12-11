@@ -2,7 +2,6 @@ package com.tarobot.client;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
-import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 import okhttp3.CookieJar;
@@ -237,7 +236,7 @@ final class HostWakeStore {
             if (code >= 300 && code < 400) return WakeResult.redirect();
             if (code >= 200 && code < 300) return WakeResult.success(code);
             return WakeResult.httpError(code);
-        } catch (SocketTimeoutException | InterruptedIOException timedOut) {
+        } catch (InterruptedIOException timedOut) {
             return WakeResult.timeout();
         } catch (IOException networkError) {
             return WakeResult.network();
