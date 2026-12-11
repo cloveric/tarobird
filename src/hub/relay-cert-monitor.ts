@@ -38,6 +38,8 @@ const storedEntrySchema = z.object({
   expiresAt: z.string().datetime().optional(),
   fingerprint256: z.string().max(128).optional(),
   checkedAt: z.number().int().nonnegative(),
+  /** Last successful trusted check (any expiry) on this route. */
+  lastVerifiedAt: z.number().int().nonnegative().optional(),
   incidentId: z.string().min(1).max(128).optional(),
   firstSeenAt: z.number().int().nonnegative().optional(),
   notifiedLevel: z.enum(["expiring", "imminent", "expired", "identity_mismatch"]).optional(),
@@ -317,7 +319,10 @@ export class RelayCertMonitor {
     const alerts: RelayCertAlert[] = [];
     for (const entry of Object.values(state)) {
       if (entry.status === "healthy") continue;
-      if (entry.status === "unreachable" && (entry.consecutiveUnreachable ?? 0) < threshold) continue;
+      // A route that never verified under public trust may be one that native
+      // clients reach through certificate pinning, or a misconfigured route.
+      // Only a route that verified before and then stopped answering is news.
+      if (entry.status === "unreachable" && ((entry.consecutiveUnreachable ?? 0) < threshold || entry.lastVerifiedAt === undefined)) continue;
       const incidentId = entry.incidentId ?? stableIncidentId(entry.url, String(entry.firstSeenAt ?? entry.checkedAt));
       const parsed = relayCertAlertSchema.safeParse({
         id: stableAlertId(entry.url, incidentId, entry.status),
@@ -381,6 +386,7 @@ export class RelayCertMonitor {
             expiresAt: result.expiresAt,
             fingerprint256: result.fingerprint256,
             checkedAt: now,
+            lastVerifiedAt: now,
           };
           if (hadAlert) {
             await this.options.onAudit?.("relay_cert.cleared", {
@@ -412,6 +418,7 @@ export class RelayCertMonitor {
           expiresAt: result.expiresAt,
           fingerprint256: result.fingerprint256,
           checkedAt: now,
+          lastVerifiedAt: now,
           incidentId,
           firstSeenAt: sameIncident ? (previous.firstSeenAt ?? now) : now,
           notifiedLevel: shouldNotify ? nextStatus : priorNotified,
@@ -463,6 +470,7 @@ export class RelayCertMonitor {
           ...(expiresAt ? { expiresAt } : {}),
           ...(fingerprint256 ? { fingerprint256 } : {}),
           checkedAt: now,
+          ...(previous?.lastVerifiedAt !== undefined ? { lastVerifiedAt: previous.lastVerifiedAt } : {}),
           incidentId,
           firstSeenAt: sameIncident ? (previous.firstSeenAt ?? now) : now,
           notifiedLevel: shouldNotify ? "expired" : priorNotified,
@@ -505,6 +513,7 @@ export class RelayCertMonitor {
           ...(target.label ? { label: target.label } : {}),
           status: "identity_mismatch",
           checkedAt: now,
+          ...(previous?.lastVerifiedAt !== undefined ? { lastVerifiedAt: previous.lastVerifiedAt } : {}),
           incidentId,
           firstSeenAt: sameIncident ? (previous.firstSeenAt ?? now) : now,
           notifiedLevel: "identity_mismatch",
@@ -548,6 +557,7 @@ export class RelayCertMonitor {
           ...(target.label ? { label: target.label } : {}),
           status: "unreachable",
           checkedAt: now,
+          ...(previous?.lastVerifiedAt !== undefined ? { lastVerifiedAt: previous.lastVerifiedAt } : {}),
           incidentId,
           firstSeenAt: previous?.status === "unreachable" ? (previous.firstSeenAt ?? now) : now,
           consecutiveUnreachable: consecutive,

@@ -246,7 +246,9 @@ describe("public relay certificate expiry monitor (#721)", () => {
     servedPublicKey = hub.auth.publicKey;
     await registerSubscribedOwnerDevice(hub, "ios_phone_2", "ios", { provider: "apns", token: "c".repeat(64) });
 
-    // Close the relay so probes hit ECONNREFUSED.
+    // The route verifies once (healthy renewed certificate, quiet)...
+    expect(await hub.relayCertMonitor.tick()).toEqual([]);
+    // ...then the relay goes away and probes hit ECONNREFUSED.
     await relay.close();
 
     // First unreachable blip stays quiet (below threshold 2).
@@ -257,6 +259,28 @@ describe("public relay certificate expiry monitor (#721)", () => {
     expect(unreachableAlerts[0]!.status).toBe("unreachable");
     expect(unreachableAlerts[0]!.expiresAt).toBeUndefined();
     expect(sentPushes).toHaveLength(0);
+  }, 30_000);
+
+  test("never raises an unreachable alert for a route that has not verified once (e.g. a pinned self-signed relay)", async () => {
+    const fixture = await createCertFixture();
+    const stateDir = await mkdtemp(path.join(tmpdir(), "hub-relay-unverified-"));
+    cleanups.push(() => rm(stateDir, { recursive: true, force: true }));
+    let servedPublicKey = "";
+    const relay = await startLocalTestRelay(fixture.key, fixture.renewedCert, () => servedPublicKey);
+    cleanups.push(() => relay.close());
+    await writeFile(path.join(stateDir, "config.json"), JSON.stringify({
+      routeMonitor: { routes: [{ name: "VPS", label: "Pinned", url: relay.origin }], botId: "alpha", conversationId: "conv-1" },
+    }));
+    // No trusted CA: the system trust store rejects the fixture certificate,
+    // as it would for a relay route that native clients reach through pinning.
+    const hub = await HubServer.start({
+      stateDir,
+      pushSender: async () => "sent",
+      relayCertMonitor: { allowLoopback: true, initialDelayMs: 600_000, intervalMs: 600_000, unreachableThreshold: 2 },
+    });
+    cleanups.push(() => hub.close());
+    servedPublicKey = hub.auth.publicKey;
+    for (let i = 0; i < 3; i++) expect(await hub.relayCertMonitor.tick()).toEqual([]);
   }, 30_000);
 
   test("preserves an active expiring alert if the route temporarily becomes unreachable, and exposes GET owner API", async () => {
