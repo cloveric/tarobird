@@ -512,7 +512,7 @@ test.describe("Team work inline question & confirmation answering (Scheme C)", (
     await page.setViewportSize({ width: 1320, height: 800 });
     await page.goto(`${baseUrl}?liveRun=1`);
 
-    await page.getByLabel("AskUserQuestion 策略").selectOption("pause_branch");
+    await page.getByLabel("提问处理方式").selectOption("pause_branch");
     await page.getByLabel("Team work 总任务目标").fill("验证暂停分支并在画布内直接回答后继续执行");
     await page.getByRole("button", { name: "开始执行" }).click();
 
