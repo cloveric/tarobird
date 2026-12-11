@@ -601,6 +601,10 @@ CREATE TABLE IF NOT EXISTS device_preferences (device_id TEXT PRIMARY KEY REFERE
 -- Optional notification customization. Kept apart from device_preferences:
 -- same-schema older Hubs strictly parse that JSON and ignore this table.
 CREATE TABLE IF NOT EXISTS device_notification_options (device_id TEXT PRIMARY KEY REFERENCES devices(id), options_json TEXT NOT NULL);
+-- Per-device Bot notification filter. Kept apart from device_preferences and
+-- device_notification_options so older Hubs strictly parsing those JSON blobs keep working.
+CREATE TABLE IF NOT EXISTS device_muted_bots (device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, bot_id TEXT NOT NULL, PRIMARY KEY(device_id, bot_id));
+CREATE INDEX IF NOT EXISTS device_muted_bots_bot ON device_muted_bots(bot_id);
 CREATE TABLE IF NOT EXISTS push_bindings (device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE, provider TEXT NOT NULL, revision TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS pairing_requests (code_hash TEXT PRIMARY KEY, device_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, platform TEXT NOT NULL, public_key TEXT NOT NULL, expires_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending');
 CREATE TABLE IF NOT EXISTS bots (id TEXT PRIMARY KEY, name TEXT NOT NULL, secret_hash TEXT NOT NULL, engine TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', effort TEXT NOT NULL DEFAULT '', online INTEGER NOT NULL DEFAULT 0);

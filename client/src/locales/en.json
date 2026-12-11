@@ -2527,7 +2527,7 @@
   "提醒时机": "When",
   "Bot 回复完成、出错，或等待你确认。": "When a Bot finishes, encounters an error, or needs your confirmation.",
   "不提醒时": "Muted when",
-  "TaroBird 在前台，或对话已开启免打扰。": "TaroBird is in the foreground or the conversation is muted.",
+  "TaroBird 在前台、对应 Bot 未勾选提醒，或对话已开启免打扰。": "TaroBird is in the foreground, notifications are turned off for that Bot, or the conversation is muted.",
   "通知内容": "Content",
   "只显示通用提示，打开对话后查看正文。": "Only a generic notice is shown. Open the conversation to read the message.",
   "设置范围": "Scope",
@@ -8315,5 +8315,13 @@
   "已将「{0}」移至「{1}」": "Moved “{0}” to “{1}”",
   "已将「{0}」移至「未分组」": "Moved “{0}” to Ungrouped",
   "已取消移动对话": "Cancelled moving conversation",
-  "移动对话失败，请重试": "Failed to move conversation. Please try again."
+  "移动对话失败，请重试": "Failed to move conversation. Please try again.",
+  "接收通知的 Bot": "Bots allowed to notify",
+  "更新主机后，可按 Bot 分别选择是否提醒。": "Update the host to choose which Bots can send notifications.",
+  "当前主机暂无 Bot。": "No Bots on this host yet.",
+  "全部 Bot（{0} 个）": "All Bots ({0})",
+  "已关闭全部 Bot（0 / {0}）": "All Bots muted (0 / {0})",
+  "已选 {0} / {1} 个 Bot": "{0} / {1} Bots selected",
+  "全不选": "Deselect all",
+  "新创建的 Bot 默认开启提醒；单聊和群聊中都会按这里的设置过滤。": "Newly created Bots have alerts on by default; this filter applies to both direct and group conversations."
 }

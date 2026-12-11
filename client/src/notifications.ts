@@ -38,10 +38,18 @@ export class SystemNotificationPermissionError extends Error {
 }
 
 /** `apnsTopics`: present only on Hubs that route APNs per declared App topic. */
-export type NotificationState = { customization?: boolean; preferences: NotificationPreferences; mutedConversations?: string[]; providers: Record<"apns" | "fcm" | "webpush" | "unifiedpush", boolean>; vapidPublicKey?: string; apnsTopics?: string[] };
+export type NotificationState = { customization?: boolean; botFilter?: boolean; preferences: NotificationPreferences; mutedConversations?: string[]; mutedBots?: string[]; providers: Record<"apns" | "fcm" | "webpush" | "unifiedpush", boolean>; vapidPublicKey?: string; apnsTopics?: string[] };
 export async function updateNotificationPreferences(connection: HubConnection, preferences: NotificationPreferences): Promise<void> {
   const write = () => connection.http("/api/notifications", { method: "PUT", body: JSON.stringify(preferences) }).then(() => undefined);
   if (hasUnifiedPush()) await withUnifiedChange(pushScopeFor(connection), write); else await write();
+}
+export async function updateNotificationMutedBots(connection: HubConnection, mutedBotIds: string[]): Promise<string[]> {
+  const normalized = [...new Set(mutedBotIds)].sort();
+  const write = async () => {
+    const result = await connection.http<{ ok?: boolean; mutedBots?: string[] }>("/api/notifications/bots", { method: "PUT", body: JSON.stringify({ mutedBotIds: normalized }) });
+    return Array.isArray(result?.mutedBots) ? result.mutedBots : normalized;
+  };
+  return hasUnifiedPush() ? withUnifiedChange(pushScopeFor(connection), write) : write();
 }
 export async function authorizeDesktopNotifications(active = () => true): Promise<void> {
   const supported = await desktopNotificationsSupported();

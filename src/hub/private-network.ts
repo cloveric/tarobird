@@ -451,6 +451,7 @@ export class PrivateNetwork {
   private async revokeRow(id: string, revoked: string[]): Promise<void> {
     const result = await this.store.db.run("UPDATE devices SET revoked=1,push_json=NULL WHERE id=? AND revoked=0", [id]);
     await this.store.db.run("DELETE FROM push_bindings WHERE device_id=?", [id]);
+    await this.store.db.run("DELETE FROM device_muted_bots WHERE device_id=?", [id]);
     await this.store.db.run("UPDATE push_outbox SET status='cancelled' WHERE device_id=? AND status='pending'", [id]);
     if (result.changes) revoked.push(id);
   }

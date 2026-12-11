@@ -90,10 +90,10 @@ import { syncShareUploadLimit } from "./share-inbox.js";
 import { getLocale, t } from "./i18n.js";
 import type { DiffReviewScope } from "./diff-review-draft.js";
 import { assertMessageTextSize } from "./message-validation.js";
-import { quietNow } from "../../src/client-protocol/push.js";
+import { botNotificationAllowed, quietNow } from "../../src/client-protocol/push.js";
 import { BACKGROUND_TASK_GROUP_CAPABILITY } from "../../src/client-protocol/background-task-group.js";
 import { RUN_SCOPES_CAPABILITY, RUN_TAIL_CAPABILITY } from "../../src/client-protocol/run.js";
-import { desktopNotice, desktopNotificationLocale } from "./message-notification.js";
+import { desktopNotice, desktopNotificationLocale, localDispatcherOwnerForWorker } from "./message-notification.js";
 import { desktopNotification, type NotificationState } from "./notifications.js";
 import { isNativeAppActive, NATIVE_ACTIVE_EVENT, nativePlatform, verifyEd25519 } from "./native.js";
 import { PRIVATE_NETWORK_CAPABILITY, PRIVATE_NETWORK_RECOVERY_CAPABILITY, networkCanonical, networkCommandSchema, networkCommandResultSchema, networkViewSchema, networkViewWithHostProfileSchema, type NetworkCommandInput, type NetworkView, type SignedNetworkManifest, type SignedNetworkProposal } from "../../src/client-protocol/private-network.js";
@@ -909,23 +909,30 @@ export class HubConnection {
           const event = eventSchema.parse(frame); const message = await this.cache.apply(event, this.userId, { lineage: receivedLineages[event.conversationId] }); this.lastTraffic = Date.now();
           if (message) { if (message.status === "streaming" || message.status === "pending") this.activeMessages.add(message.id); else this.activeMessages.delete(message.id);
             const preferences = this.state.notifications?.preferences;
-            // Topic and preview choices are the same device preferences the Hub applies to phone pushes.
-            const notice = preferences?.enabled ? desktopNotice(message, preferences) : undefined;
-            if ((!this.syncing || this.independentSync && !this.pendingSync.has(message.conversationId)) && preferences && notice && !quietNow(preferences, Date.now()) && !this.state.notifications?.mutedConversations?.includes(message.conversationId) && (document.visibilityState !== "visible" || !document.hasFocus()) && ["macos", "windows"].includes(nativePlatform()) && (notifiesWhileHidden(message) || !(await this.cache.conversation(message.conversationId).catch(() => undefined))?.hidden) && await this.cache.claimNotification(message.id)) {
-              const title = notice.preview ? (await this.cache.conversation(message.conversationId).catch(() => undefined))?.title : undefined;
-              const resolve = () => {
-                const current = this.state.notifications;
-                if (this.closed || generation !== this.generation || !current?.preferences.enabled || quietNow(current.preferences, Date.now()) || current.mutedConversations?.includes(message.conversationId) || document.visibilityState === "visible" && document.hasFocus()) return;
-                // Re-check after cache reads and again after native queue waits.
-                // A notice admitted without detail stays private if previews are
-                // enabled while it waits, matching already-redacted phone pushes.
-                const latest = desktopNotice(message, { ...current.preferences, showPreview: notice.preview && current.preferences.showPreview !== false });
-                if (!latest) return;
-                const body = latest.body({ title, botName: this.state.bots.find(bot => bot.id === message.authorId)?.name, locale: desktopNotificationLocale(document.documentElement?.lang, getLocale()) });
-                return { hostId: runtimeHostId(this.identity.hubPublicKey!), id: message.id, title: "TaroCub" as const, body, conversationId: message.conversationId, messageId: message.id, kind: latest.kind, at: Date.now() };
-              };
-              const payload = resolve();
-              if (payload) void desktopNotification(payload, resolve).catch(() => undefined);
+            const mutedBots = this.state.notifications?.mutedBots;
+            const isRemoteBot = !!message.botSource;
+            // Topic, preview and per-Bot choices are the same device settings the Hub applies to phone pushes.
+            const notice = preferences?.enabled ? desktopNotice(message, preferences, mutedBots) : undefined;
+            if ((!this.syncing || this.independentSync && !this.pendingSync.has(message.conversationId)) && preferences && notice && !quietNow(preferences, Date.now()) && !this.state.notifications?.mutedConversations?.includes(message.conversationId) && botNotificationAllowed(mutedBots, message.authorType, message.authorId, isRemoteBot) && (document.visibilityState !== "visible" || !document.hasFocus()) && ["macos", "windows"].includes(nativePlatform())) {
+              const conversation = await this.cache.conversation(message.conversationId).catch(() => undefined);
+              const ownerDispatcherId = localDispatcherOwnerForWorker(message, this.state.dispatchWorkers, conversation);
+              const currentMuted = this.state.notifications?.mutedBots;
+              if ((notifiesWhileHidden(message) || !conversation?.hidden) && botNotificationAllowed(currentMuted, message.authorType, message.authorId, isRemoteBot) && (!ownerDispatcherId || botNotificationAllowed(currentMuted, message.authorType, ownerDispatcherId, isRemoteBot)) && await this.cache.claimNotification(message.id)) {
+                const title = notice.preview ? conversation?.title : undefined;
+                const resolve = () => {
+                  const current = this.state.notifications;
+                  if (this.closed || generation !== this.generation || !current?.preferences.enabled || quietNow(current.preferences, Date.now()) || current.mutedConversations?.includes(message.conversationId) || !botNotificationAllowed(current.mutedBots, message.authorType, message.authorId, isRemoteBot) || (ownerDispatcherId && !botNotificationAllowed(current.mutedBots, message.authorType, ownerDispatcherId, isRemoteBot)) || document.visibilityState === "visible" && document.hasFocus()) return;
+                  // Re-check after cache reads and again after native queue waits.
+                  // A notice admitted without detail stays private if previews are
+                  // enabled while it waits, matching already-redacted phone pushes.
+                  const latest = desktopNotice(message, { ...current.preferences, showPreview: notice.preview && current.preferences.showPreview !== false }, current.mutedBots, ownerDispatcherId);
+                  if (!latest) return;
+                  const body = latest.body({ title, botName: this.state.bots.find(bot => bot.id === message.authorId)?.name, locale: desktopNotificationLocale(document.documentElement?.lang, getLocale()) });
+                  return { hostId: runtimeHostId(this.identity.hubPublicKey!), id: message.id, title: "TaroCub" as const, body, conversationId: message.conversationId, messageId: message.id, kind: latest.kind, at: Date.now() };
+                };
+                const payload = resolve();
+                if (payload) void desktopNotification(payload, resolve).catch(() => undefined);
+              }
             }
           }
           if (event.kind === "turn.state" && typeof event.payload === "object" && event.payload && !Array.isArray(event.payload) && "result" in event.payload) { const result = z.object({ ok: z.boolean() }).safeParse(event.payload.result); if (result.success && !result.data.ok) this.update({ error: t("卡片操作未完成，请检查结果后重试") }); }
@@ -1803,6 +1810,12 @@ export class HubConnection {
     if (this.closed || !this.state.notifications) return;
     ++this.notificationRequest;
     this.update({ notifications: { ...this.state.notifications, preferences } });
+  }
+  /** Acknowledged per-Bot filter writes supersede earlier HTTP reads and WS refresh hints. */
+  acceptNotificationMutedBots(mutedBots: string[]): void {
+    if (this.closed || !this.state.notifications) return;
+    ++this.notificationRequest;
+    this.update({ notifications: { ...this.state.notifications, mutedBots: [...new Set(mutedBots)].sort() } });
   }
   /** Acknowledged mute writes supersede earlier HTTP reads and WS refresh hints. */
   acceptConversationMute(conversationId: string, muted: boolean): void {
