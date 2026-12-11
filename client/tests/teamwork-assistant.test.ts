@@ -4,7 +4,7 @@ import { RUN_FINAL_ANSWER_ELEMENT, runSummarySchema, type RunSummary } from "../
 import { teamworkWorkflowConfigSchema } from "../../src/client-protocol/teamwork.js";
 import type { AdhdHost } from "../src/AdhdBoard.js";
 import { t } from "../src/i18n.js";
-import { applyAssistantReply, buildAssistantRequest, type AssistantTarget } from "../src/teamwork/assistant-plan.js";
+import { applyAssistantReply, buildAssistantRequest, parseAssistantReply, type AssistantTarget } from "../src/teamwork/assistant-plan.js";
 import { askTeamworkAssistant, assistantTargets } from "../src/teamwork/assistant-session.js";
 
 const blank = teamworkWorkflowConfigSchema.parse({ name: "Studio", nodes: [], edges: [] });
@@ -307,7 +307,10 @@ describe("Teamwork assistant edits", () => {
       }, [{ type: "markdown", name: RUN_FINAL_ANSWER_ELEMENT, text: JSON.stringify(patch) }])];
       notify();
 
-      const updated = await pending;
+      const outcome = await pending;
+      expect(outcome.kind).toBe("patch");
+      if (outcome.kind !== "patch") throw new Error("expected a canvas patch");
+      const updated = outcome.config;
       expect(updated.name).toBe("Skill Steps");
       expect(updated.nodes.map(n => ({ id: n.id, botId: n.botId, role: n.role, kind: n.kind }))).toEqual([
         { id: "research", botId: "claude", role: "Research the skill steps", kind: "bot" },
@@ -368,5 +371,120 @@ describe("Teamwork assistant edits", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+  it("sanitizes earlier turns of the assistant conversation like the current request", () => {
+    const targets = [
+      target("claude", "Claude"),
+      target("codex", "Codex"),
+      target("readme", "Codex", "README.md review"),
+      target("org", "Claude", "Org planning"),
+    ];
+    const built = buildAssistantRequest(blank, targets, "再加一个评审节点", {
+      priorRequests: ["把 https://github.com/owner/repo/blob/main/README.md 和 docs/org/plan.md 拆成节点", "a.".repeat(20_000)],
+    });
+    expect([...built.participants.values()].map(p => p.conversationTitle)).toEqual([undefined, undefined]);
+    expect(built.text).not.toContain("README.md review");
+    expect(built.text).not.toContain("Org planning");
+  });
+  it("parses plain-text clarifying questions as normal chat messages without truncating or throwing (#763)", () => {
+    const longQuestion = "Before editing the canvas, I need two answers:\n1. Should review reuse the existing thread?\n2. What max rounds should the review loop allow? " + "detail ".repeat(220);
+    const outcome = parseAssistantReply(blank, request.participants, longQuestion);
+    expect(outcome).toEqual({ kind: "message", text: longQuestion.trim() });
+  });
+  it("returns structured patch change summary on valid patches and still rejects invalid JSON patches (#763)", () => {
+    const outcome = parseAssistantReply(blank, request.participants, JSON.stringify(graph));
+    expect(outcome.kind).toBe("patch");
+    if (outcome.kind === "patch") {
+      expect(outcome.summary).toEqual({
+        addedNodes: 3, updatedNodes: 0, removedNodes: 0,
+        addedEdges: 2, updatedEdges: 0, removedEdges: 0,
+      });
+    }
+    expect(() => parseAssistantReply(blank, request.participants, "{not valid json")).toThrow();
+    expect(() => parseAssistantReply(blank, request.participants, "   ")).toThrow();
+  });
+  it("preserves Turn 1 named conversations on blank-canvas clarifying replies without rebinding refs", () => {
+    const richDirectory = [
+      target("codex", "Codex"),
+      target("kimi", "Kimi"),
+      target("arch", "Codex", "架构方案评审"),
+      target("build", "Claude", "Windows 编译测试"),
+    ];
+    const turn1 = buildAssistantRequest(blank, richDirectory, "把「架构方案评审」和「Windows 编译测试」连成审查回路");
+    expect([...turn1.participants.entries()].map(([ref, p]) => [ref, p.conversationTitle ?? p.botName])).toEqual([
+      ["p1", "架构方案评审"],
+      ["p2", "Windows 编译测试"],
+    ]);
+
+    const turn2 = buildAssistantRequest(blank, richDirectory, "最多 2 轮，直接生成。", {
+      priorParticipants: turn1.participants,
+      priorRequests: ["把「架构方案评审」和「Windows 编译测试」连成审查回路"],
+    });
+    expect([...turn2.participants.entries()].map(([ref, p]) => [ref, p.conversationTitle ?? p.botName])).toEqual([
+      ["p1", "架构方案评审"],
+      ["p2", "Windows 编译测试"],
+    ]);
+    expect(turn2.text).not.toContain("Kimi");
+
+    const applied = parseAssistantReply(blank, turn2.participants, JSON.stringify({
+      name: "评审回路",
+      nodes: [{ id: "a", participant: "p1" }, { id: "b", participant: "p2" }],
+      edges: [{ id: "e1", fromNodeId: "a", toNodeId: "b", relation: "review_loop", maxRounds: 2 }],
+    }));
+    expect(applied.kind).toBe("patch");
+    if (applied.kind === "patch") {
+      expect(applied.config.nodes.map(n => n.conversationId)).toEqual(["arch_chat", "build_chat"]);
+    }
+  });
+  it("keeps Turn 1 added participants on a non-empty canvas across clarifying replies and never reuses pruned refs", () => {
+    const seeded = applyAssistantReply(blank, request.participants, JSON.stringify({
+      nodes: [{ id: "assign", participant: "p1" }],
+      edges: [],
+    }));
+    const turn1 = buildAssistantRequest(seeded, directory, "Add Artist after Storyboards");
+    expect([...turn1.participants.entries()].map(([ref, p]) => [ref, p.key])).toEqual([
+      ["p1", "director"],
+      ["p2", "artist"],
+    ]);
+
+    const turn2 = buildAssistantRequest(seeded, directory, "Use summary mode.", {
+      priorParticipants: turn1.participants,
+      priorRequests: ["Add Artist after Storyboards"],
+    });
+    expect([...turn2.participants.entries()].map(([ref, p]) => [ref, p.key])).toEqual([
+      ["p1", "director"],
+      ["p2", "artist"],
+    ]);
+    const applied = parseAssistantReply(seeded, turn2.participants, JSON.stringify({
+      nodes: [{ id: "draw", participant: "p2", role: "Draw summary" }],
+      edges: [{ id: "e1", fromNodeId: "assign", toNodeId: "draw", payloadMode: "summary" }],
+    }));
+    expect(applied.kind).toBe("patch");
+
+    // If p2 goes offline before Turn 3 and a new chat is mentioned, p2 is pruned and never silently rebound.
+    const reducedDirectory = [directory[0]!, directory[2]!];
+    const turn3 = buildAssistantRequest(seeded, reducedDirectory, "Use Unrelated conversation instead", {
+      priorParticipants: turn2.participants,
+      priorRequests: ["Add Artist after Storyboards", "Use summary mode."],
+    });
+    expect([...turn3.participants.entries()].map(([ref, p]) => [ref, p.key])).toEqual([
+      ["p1", "director"],
+      ["p3", "extra"],
+    ]);
+    expect(turn3.participants.has("p2")).toBe(false);
+  });
+  it("parses fenced JSON patches with leading blank lines or indentation", () => {
+    const withBlankLine = "```json\n\n" + JSON.stringify({ name: "Indented Patch" }) + "\n```";
+    const withIndent = "```json\r\n  " + JSON.stringify({ name: "Spaced Patch" }) + "  \r\n  ```";
+    const parsedBlank = parseAssistantReply(blank, request.participants, withBlankLine);
+    expect(parsedBlank.kind).toBe("patch");
+    if (parsedBlank.kind === "patch") expect(parsedBlank.config.name).toBe("Indented Patch");
+
+    const parsedIndent = parseAssistantReply(blank, request.participants, withIndent);
+    expect(parsedIndent.kind).toBe("patch");
+    if (parsedIndent.kind === "patch") expect(parsedIndent.config.name).toBe("Spaced Patch");
+
+    const proseWithFence = "Need confirmation first:\n```json\n{\"name\":\"Example\"}\n```\nProceed?";
+    expect(parseAssistantReply(blank, request.participants, proseWithFence)).toEqual({ kind: "message", text: proseWithFence });
   });
 });

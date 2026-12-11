@@ -68,26 +68,66 @@ function sanitizeRequestForMatching(request: string, botNames: ReadonlySet<strin
     .replace(BARE_SUFFIX_RE, "");
 }
 
-export function buildAssistantRequest(config: TeamworkWorkflowConfig, options: AssistantTarget[], request: string) {
+export interface AssistantRequestContext {
+  priorParticipants?: ReadonlyMap<string, AssistantTarget>;
+  priorRequests?: readonly string[];
+}
+
+export function buildAssistantRequest(
+  config: TeamworkWorkflowConfig,
+  options: AssistantTarget[],
+  request: string,
+  context?: AssistantRequestContext,
+) {
   const botNames = new Set(options.filter(p => !p.conversationId).map(p => p.botName.normalize("NFKC").toLocaleLowerCase()));
-  const phrase = sanitizeRequestForMatching(request, botNames).normalize("NFKC").toLocaleLowerCase();
-  const words = (phrase.match(/[a-z0-9_-]{2,}/g) ?? []).filter(word => !/^(the|and|use|for|to|in|of|on|or|at|as|it|is|an|by|be|me|my|a|bot)$/.test(word));
+  // Earlier turns of the conversation are matched too, so each one goes through the same sanitizer.
+  const requests = [...(context?.priorRequests ?? []), request];
+  const parsedRequests = requests.map(raw => {
+    const phrase = sanitizeRequestForMatching(raw, botNames).normalize("NFKC").toLocaleLowerCase();
+    const words = (phrase.match(/[a-z0-9_-]{2,}/g) ?? []).filter(word => !/^(the|and|use|for|to|in|of|on|or|at|as|it|is|an|by|be|me|my|a|bot)$/.test(word));
+    return { phrase, words };
+  });
   const mentioned = (label: string, isChat: boolean) => {
     const name = label.normalize("NFKC").toLocaleLowerCase().trim();
-    return !!name && (phrase.includes(name) || words.some(word => (!isChat || !botNames.has(word)) && name.includes(word)));
+    return !!name && parsedRequests.some(({ phrase, words }) =>
+      phrase.includes(name) || words.some(word => (!isChat || !botNames.has(word)) && name.includes(word)),
+    );
   };
+  const liveByKey = new Map(options.map(target => [target.key, target]));
   const participants = new Map<string, AssistantTarget>();
+  const assignedKeys = new Set<string>();
+  let nextRefNum = 1;
+  if (context?.priorParticipants) {
+    for (const [ref, prior] of context.priorParticipants) {
+      const num = /^p(\d+)$/.exec(ref);
+      if (num) nextRefNum = Math.max(nextRefNum, Number(num[1]) + 1);
+      const live = liveByKey.get(prior.key);
+      if (live && !assignedKeys.has(live.key)) {
+        participants.set(ref, live);
+        assignedKeys.add(live.key);
+      }
+    }
+  }
+  const addParticipant = (target: AssistantTarget) => {
+    if (assignedKeys.has(target.key)) return;
+    while (participants.has("p" + nextRefNum) || context?.priorParticipants?.has("p" + nextRefNum)) {
+      nextRefNum += 1;
+    }
+    participants.set("p" + nextRefNum, target);
+    assignedKeys.add(target.key);
+    nextRefNum += 1;
+  };
   for (const target of options) {
     const onCanvas = config.nodes.some(node => node.hostPublicKey === target.hostPublicKey && node.botId === target.botId
       && node.conversationId === target.conversationId);
     if (onCanvas || (target.conversationId ? mentioned(target.conversationTitle ?? "", true) : mentioned(target.botName, false))) {
-      participants.set("p" + (participants.size + 1), target);
+      addParticipant(target);
     }
   }
   // A blank, role-based request has no titles to match. Offer available Bots
   // without sharing the user's unrelated conversation titles.
   if (!config.nodes.length && !participants.size) {
-    for (const target of options) if (!target.conversationId) participants.set("p" + (participants.size + 1), target);
+    for (const target of options) if (!target.conversationId) addParticipant(target);
   }
   const roster = Array.from(participants, ([ref, p]) => ({ ref, host: p.hostName, bot: p.botName, chat: p.conversationTitle }));
   const canvas = {
@@ -109,18 +149,43 @@ export function buildAssistantRequest(config: TeamworkWorkflowConfig, options: A
   return { text, participants };
 }
 
-export function applyAssistantReply(base: TeamworkWorkflowConfig, participants: Map<string, AssistantTarget>, reply: string): TeamworkWorkflowConfig {
+export interface AssistantPatchSummary {
+  addedNodes: number;
+  updatedNodes: number;
+  removedNodes: number;
+  addedEdges: number;
+  updatedEdges: number;
+  removedEdges: number;
+}
+
+export type AssistantReplyOutcome =
+  | { kind: "patch"; config: TeamworkWorkflowConfig; summary: AssistantPatchSummary }
+  | { kind: "message"; text: string };
+
+export function parseAssistantReply(
+  base: TeamworkWorkflowConfig,
+  participants: Map<string, AssistantTarget>,
+  reply: string,
+): AssistantReplyOutcome {
   const raw = reply.trim();
-  const body = /^\x60\x60\x60(?:json)?\s*\n([\s\S]*?)\n\x60\x60\x60$/i.exec(raw)?.[1] ?? raw;
-  if (!body.startsWith("{")) throw new Error(raw.slice(0, 1200) || t("助手没有返回可用的画布修改。"));
+  if (!raw) throw new Error(t("助手没有返回可用的画布修改。"));
+  const body = (/^\x60\x60\x60(?:json)?\s*\n([\s\S]*?)\n\s*\x60\x60\x60$/i.exec(raw)?.[1] ?? raw).trim();
+  if (!body.startsWith("{")) return { kind: "message", text: raw };
   const invalid = () => new Error(t("助手返回的画布修改无效，请补充要求后重试。"));
   let patch: z.infer<typeof patchSchema>;
   try { patch = patchSchema.parse(JSON.parse(body)); } catch { throw invalid(); }
   const nodes = new Map(base.nodes.map(n => [n.id, n]));
   const edges = new Map(base.edges.map(e => [e.id, e]));
+  let addedNodes = 0;
+  let updatedNodes = 0;
+  let removedNodes = 0;
+  let addedEdges = 0;
+  let updatedEdges = 0;
+  const baseEdgeIds = new Set(base.edges.map(e => e.id));
   for (const id of patch.removeEdges) if (!edges.delete(id)) throw invalid();
   for (const id of patch.removeNodes) {
     if (!nodes.delete(id)) throw invalid();
+    removedNodes += 1;
     for (const e of edges.values()) if (e.fromNodeId === id || e.toNodeId === id) edges.delete(e.id);
   }
   for (const change of patch.nodes) {
@@ -132,14 +197,35 @@ export function applyAssistantReply(base: TeamworkWorkflowConfig, participants: 
       const pos = before ?? findOpenPositionForNewNode([...nodes.values()]);
       nodes.set(change.id, { ...binding, id: change.id, kind: target.conversationId ? "conversation" : "bot",
         conversationTitle: target.conversationTitle ?? "", role: change.role ?? before?.role ?? "", x: pos.x, y: pos.y });
-    } else if (before) nodes.set(change.id, { ...before, role: change.role ?? before.role });
+      if (before) updatedNodes += 1;
+      else addedNodes += 1;
+    } else if (before) {
+      nodes.set(change.id, { ...before, role: change.role ?? before.role });
+      updatedNodes += 1;
+    }
   }
   try {
-    for (const change of patch.edges) edges.set(change.id, teamworkEdgeSchema.parse({ ...edges.get(change.id), ...change }));
+    for (const change of patch.edges) {
+      const existed = edges.has(change.id);
+      edges.set(change.id, teamworkEdgeSchema.parse({ ...edges.get(change.id), ...change }));
+      if (existed) updatedEdges += 1;
+      else addedEdges += 1;
+    }
     const config = teamworkWorkflowConfigSchema.parse({ ...base, name: patch.name ?? base.name, description: patch.description ?? base.description,
       nodes: [...nodes.values()], edges: [...edges.values()] });
     if (!base.nodes.length && config.nodes.length) config.nodes = computeLayoutPreset("horizontal", config.nodes, config.edges);
     if (JSON.stringify(config) === JSON.stringify(base)) throw invalid();
-    return config;
+    const removedEdges = [...baseEdgeIds].filter(id => !edges.has(id)).length;
+    return {
+      kind: "patch",
+      config,
+      summary: { addedNodes, updatedNodes, removedNodes, addedEdges, updatedEdges, removedEdges },
+    };
   } catch { throw invalid(); }
+}
+
+export function applyAssistantReply(base: TeamworkWorkflowConfig, participants: Map<string, AssistantTarget>, reply: string): TeamworkWorkflowConfig {
+  const outcome = parseAssistantReply(base, participants, reply);
+  if (outcome.kind === "message") throw new Error(outcome.text.slice(0, 1200));
+  return outcome.config;
 }
