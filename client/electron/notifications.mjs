@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import { z } from 'zod';
@@ -26,10 +27,17 @@ const schemas = {
 export const NOTIFICATION_COMMANDS = Object.freeze(Object.keys(schemas));
 export class DesktopNotifications {
   #macAuthorization;
-  constructor(window, addon, emit, { platform = process.platform, shell, execPath = process.execPath, release = os.release, exists = existsSync } = {}) {
-    this.window = window; this.addon = addon;
+  #linuxDocumentId = randomUUID();
+  #linuxPendingAction = null;
+  #linuxActive = new Set();
+  constructor(window, addon, emit, { platform = process.platform, shell, execPath = process.execPath, release = os.release, exists = existsSync, Notification, icon } = {}) {
+    this.window = window; this.addon = addon; this.emit = emit;
     this.platform = platform; this.shell = shell; this.execPath = execPath; this.release = release; this.exists = exists;
-    if (!addon) return;
+    // Only use Electron.Notification on Linux (Freedesktop D-Bus); macOS and
+    // Windows keep their native Rust notification backends untouched.
+    this.Notification = platform === 'linux' ? Notification : undefined;
+    this.icon = icon;
+    if (this.platform === 'linux' || !addon) return;
     addon.initializeNotifications();
     this.timer = setInterval(() => {
       if (window.isDestroyed() || !addon.notificationActivity()) return;
@@ -39,10 +47,83 @@ export class DesktopNotifications {
     }, 250);
     this.timer.unref();
   }
+  #linuxSupported() {
+    try { return Boolean(this.Notification?.isSupported?.()); } catch { return false; }
+  }
+  #linuxRequest(command, args) {
+    switch (command) {
+      case 'desktop_notifications_supported': return this.#linuxSupported();
+      case 'desktop_notification_context': return this.#linuxDocumentId;
+      case 'desktop_notification_permission': return this.#linuxSupported() ? 'granted' : 'denied';
+      case 'desktop_notification_peek': {
+        if (!this.#linuxPendingAction) return null;
+        return {
+          id: this.#linuxPendingAction.id,
+          ageMs: Math.max(0, Date.now() - this.#linuxPendingAction.at),
+          target: this.#linuxPendingAction.target,
+        };
+      }
+      case 'desktop_notification_ack': {
+        if (this.#linuxPendingAction?.id === args.id) this.#linuxPendingAction = null;
+        return null;
+      }
+      case 'desktop_notification_clear': {
+        if (args.documentId !== this.#linuxDocumentId) return null;
+        for (const entry of [...this.#linuxActive]) {
+          if (!args.hostId || entry.hostId === args.hostId) {
+            try { entry.instance.close?.(); } catch { /* ignore */ }
+            this.#linuxActive.delete(entry);
+          }
+        }
+        if (this.#linuxPendingAction && (!args.hostId || this.#linuxPendingAction.target.hostId === args.hostId)) {
+          this.#linuxPendingAction = null;
+        }
+        return null;
+      }
+      case 'desktop_notification_show': {
+        if (!this.#linuxSupported()) throw new Error('native_notification_unavailable');
+        if (args.documentId !== this.#linuxDocumentId) return null;
+        const notice = args.notice;
+        const instance = new this.Notification({
+          title: 'TaroBird',
+          body: notice.body,
+          ...(this.icon ? { icon: this.icon } : {}),
+        });
+        const entry = { hostId: notice.hostId, instance };
+        this.#linuxActive.add(entry);
+        const cleanup = () => { this.#linuxActive.delete(entry); };
+        instance.on?.('close', cleanup);
+        instance.on?.('failed', cleanup);
+        instance.on?.('click', () => {
+          cleanup();
+          this.#linuxPendingAction = {
+            id: randomUUID(),
+            at: Date.now(),
+            target: { hostId: notice.hostId, conversationId: notice.conversationId, messageId: notice.messageId },
+          };
+          if (!this.window.isDestroyed()) {
+            if (this.window.isMinimized()) this.window.restore();
+            this.window.show();
+            this.window.focus();
+            this.emit('tarocub-notification-action', null);
+          }
+        });
+        instance.show();
+        return null;
+      }
+      case 'desktop_notification_diagnostics':
+      case 'desktop_notification_shortcut':
+        throw new Error('native_notification_unavailable');
+      default:
+        throw new Error('unknown_notification_command');
+    }
+  }
   async request(command, input) {
     const parsed = schemas[command]?.safeParse(input);
     if (!parsed?.success) throw new Error('invalid_notification');
-    const args = parsed.data, addon = this.addon;
+    const args = parsed.data;
+    if (this.platform === 'linux') return this.#linuxRequest(command, args);
+    const addon = this.addon;
     if (!addon) throw new Error('native_notification_unavailable');
     switch (command) {
       case 'desktop_notifications_supported': return true;
@@ -77,6 +158,21 @@ export class DesktopNotifications {
       default: throw new Error('unknown_notification_command');
     }
   }
-  retire() { this.addon?.retireNotifications(); }
-  dispose() { clearInterval(this.timer); this.retire(); }
+  retire() {
+    if (this.platform === 'linux') {
+      this.#linuxDocumentId = randomUUID();
+      return;
+    }
+    this.addon?.retireNotifications();
+  }
+  dispose() {
+    clearInterval(this.timer);
+    if (this.platform === 'linux') {
+      for (const entry of [...this.#linuxActive]) {
+        try { entry.instance.close?.(); } catch { /* ignore */ }
+      }
+      this.#linuxActive.clear();
+    }
+    this.retire();
+  }
 }

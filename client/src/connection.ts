@@ -916,7 +916,7 @@ export class HubConnection {
             const isRemoteBot = !!message.botSource;
             // Topic, preview and per-Bot choices are the same device settings the Hub applies to phone pushes.
             const notice = preferences?.enabled ? desktopNotice(message, preferences, mutedBots) : undefined;
-            if ((!this.syncing || this.independentSync && !this.pendingSync.has(message.conversationId)) && preferences && notice && !quietNow(preferences, Date.now()) && !this.state.notifications?.mutedConversations?.includes(message.conversationId) && botNotificationAllowed(mutedBots, message.authorType, message.authorId, isRemoteBot) && (document.visibilityState !== "visible" || !document.hasFocus()) && ["macos", "windows"].includes(nativePlatform())) {
+            if ((!this.syncing || this.independentSync && !this.pendingSync.has(message.conversationId)) && preferences && notice && !quietNow(preferences, Date.now()) && !this.state.notifications?.mutedConversations?.includes(message.conversationId) && botNotificationAllowed(mutedBots, message.authorType, message.authorId, isRemoteBot) && (document.visibilityState !== "visible" || !document.hasFocus()) && ["macos", "windows", "linux"].includes(nativePlatform())) {
               const conversation = await this.cache.conversation(message.conversationId).catch(() => undefined);
               const ownerDispatcherId = localDispatcherOwnerForWorker(message, this.state.dispatchWorkers, conversation);
               const currentMuted = this.state.notifications?.mutedBots;

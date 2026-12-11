@@ -6,10 +6,14 @@ import { isDesktop, isElectron, electronBridge, invoke } from "./desktop-bridge.
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { deviceActionStatementSchema, type DeviceActionStatement } from "../../src/client-protocol/device-actions.js";
 import { nativeDevice } from "./native-device.js";
+import { parsePairingLink, type PairingPayload } from "./pairing-link.js";
 
-export function nativePlatform(): "web" | "macos" | "windows" | "ios" | "android" {
-  if (isElectron()) return electronBridge().platform === "win32" ? "windows" : "macos";
-  if (isDesktop()) return navigator.userAgent.includes("Windows") ? "windows" : "macos";
+export function nativePlatform(): "web" | "macos" | "windows" | "linux" | "ios" | "android" {
+  if (isElectron()) {
+    const platform = electronBridge().platform;
+    return platform === "win32" ? "windows" : platform === "linux" ? "linux" : "macos";
+  }
+  if (isDesktop()) return navigator.userAgent.includes("Windows") ? "windows" : navigator.userAgent.includes("Linux") ? "linux" : "macos";
   const platform = Capacitor.getPlatform(); return platform === "ios" || platform === "android" ? platform : "web";
 }
 const decode = (value: string) => Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
@@ -40,19 +44,48 @@ export function verifyEd25519(publicKey: string, signature: string, message: Uin
   return ed25519.verify(decode(signature), message, spki.subarray(12), { zip215: false });
 }
 export const NATIVE_ACTIVE_EVENT = "tarocub:native-active";
+export const PAIRING_LINK_EVENT = "tarocub-pair";
+export type PairingLinkDetail = { payload: PairingPayload; raw: string };
 let nativeAppActive = true;
 export function isNativeAppActive(): boolean { return nativeAppActive; }
 let deepLinkRevision = 0;
 let launchHandled = false;
 let deferredDeepLink: { raw: string; revision: number } | undefined;
+let deferredPairingLink: { raw: string; revision: number } | undefined;
+export function flushDeferredPairingLink(): boolean {
+  if (!deferredPairingLink || deferredPairingLink.revision !== deepLinkRevision) {
+    deferredPairingLink = undefined;
+    return false;
+  }
+  const pending = deferredPairingLink;
+  deferredPairingLink = undefined;
+  return navigateDeepLink(pending.raw);
+}
 export function navigateDeepLink(raw: string): boolean {
   try {
-    const url = new URL(raw); const conversationId = url.pathname.slice(1);
-    if (url.protocol !== "tarocub:" || url.hostname !== "conversation" || !/^[A-Za-z0-9_-]{1,128}$/.test(conversationId)) return false;
+    const url = new URL(raw);
+    // Phase 1 registers tarobird:// and pairing links on Linux only; other
+    // platforms keep handling tarocub://conversation alone.
+    const linux = nativePlatform() === "linux";
+    if (url.protocol !== "tarocub:" && !(linux && url.protocol === "tarobird:")) return false;
+    if (url.hostname === "pair") {
+      if (!linux) return false;
+      const link = raw.trim();
+      const payload = parsePairingLink(url.protocol === "tarobird:" ? `tarocub:${link.slice("tarobird:".length)}` : link);
+      launchHandled = true;
+      const revision = ++deepLinkRevision;
+      deferredDeepLink = undefined;
+      const handled = !window.dispatchEvent(new CustomEvent<PairingLinkDetail>(PAIRING_LINK_EVENT, { cancelable: true, detail: { payload, raw } }));
+      deferredPairingLink = handled ? undefined : { raw, revision };
+      return handled;
+    }
+    const conversationId = url.pathname.slice(1);
+    if (url.hostname !== "conversation" || !/^[A-Za-z0-9_-]{1,128}$/.test(conversationId)) return false;
     const messageId = url.searchParams.get("message"), hostId = url.searchParams.get("host");
     if (messageId && !/^[A-Za-z0-9_-]{1,128}$/.test(messageId) || hostId && !/^hub_[0-9a-f]{64}$/.test(hostId)) return false;
     launchHandled = true;
     const revision = ++deepLinkRevision;
+    deferredPairingLink = undefined;
     const handled = !window.dispatchEvent(new CustomEvent("tarocub-navigate", { cancelable: true, detail: { conversationId, messageId, ...(hostId ? { hostId } : {}) } }));
     deferredDeepLink = handled ? undefined : { raw, revision };
     return handled;
@@ -77,6 +110,10 @@ function readLaunchLinks(scope: ListenerScope, read: (active: () => boolean) => 
 }
 export function installNativeEvents(resume: () => void, scope = new ListenerScope()): () => void {
   if (isElectron()) {
+    scope.listen<Event>((emit) => {
+      window.addEventListener("tarocub-navigation-ready", emit);
+      return () => { window.removeEventListener("tarocub-navigation-ready", emit); deferredPairingLink = undefined; };
+    }, () => { flushDeferredPairingLink(); });
     scope.listen<unknown>(emit => electronBridge().on("focus", emit), resume);
     readLaunchLinks(scope, async () => invoke<string[]>("desktop_launch_links"));
     scope.listen<unknown>(emit => electronBridge().on("deep-link", emit), value => {

@@ -35,7 +35,7 @@ function apnsTopicIssue(state: NotificationState, topic?: string): ApnsTopicIssu
 /** Mirrors enableNotifications' preconditions, so the next step is explained
  * before Enable is pressed instead of arriving only as its error. */
 export function enableBlocker(platform: Platform, state: NotificationState, unifiedActive?: boolean, iosTopic?: string): Blocker | undefined {
-  if (platform === "macos" || platform === "windows") return undefined;
+  if (platform === "macos" || platform === "windows" || platform === "linux") return undefined;
   if (platform === "ios") {
     if (!state.providers.apns) return { title: t("此主机尚未配置 iPhone / iPad 推送"), detail: t("需要主机管理员在 Hub 配置中启用 APNs，此设备才能在后台收到提醒。配置完成后点「重新检查」。"), recheck: true };
     const issue = apnsTopicIssue(state, iosTopic);
@@ -166,7 +166,7 @@ export function NotificationSettings({ connection, dirtyChange, busyChange }: { 
   const activeBotIds = new Set(activeBots.map(bot => bot.id));
   const mutedBots = new Set((state.mutedBots ?? []).filter(id => activeBotIds.has(id)));
   const selectedBotCount = activeBots.length - mutedBots.size;
-  const desktop = platform === "macos" || platform === "windows";
+  const desktop = platform === "macos" || platform === "windows" || platform === "linux";
   const toggleAlerts = () => {
     if (platform === "macos" && !enabled) {
       void act("toggle", async () => {
@@ -212,8 +212,8 @@ export function NotificationSettings({ connection, dirtyChange, busyChange }: { 
   ] as const;
   const systemLabel = platform === "android" ? t("声音与振动设置") : desktop ? t("声音与横幅设置") : t("声音与锁屏设置");
   // Windows lists an unpackaged App only after its first notification.
-  const systemHelp = platform === "macos" ? t("打开系统设置后，选择「通知 → TaroBird」管理声音与横幅。") : platform === "android" ? t("在系统设置中管理通知声音、振动与横幅。") : platform === "windows" ? t("打开 Windows 通知设置后，在列表中选择 TaroBird。TaroBird 发出第一条通知后才会出现在该列表中。") : t("在系统设置中管理声音、横幅与锁屏预览。");
-  const systemFallback = platform === "macos" ? t("请打开系统设置 → 通知 → TaroBird。") : platform === "windows" ? t("请打开 Windows 设置 → 系统 → 通知（Windows 10 为「通知和操作」），在列表中找到 TaroBird。") : platform === "ios" ? t("请打开 iPhone / iPad 设置 → 通知 → TaroBird。") : t("无法打开系统设置，请在手机设置中进入 TaroBird 的通知设置。");
+  const systemHelp = platform === "macos" ? t("打开系统设置后，选择「通知 → TaroBird」管理声音与横幅。") : platform === "android" ? t("在系统设置中管理通知声音、振动与横幅。") : platform === "windows" ? t("打开 Windows 通知设置后，在列表中选择 TaroBird。TaroBird 发出第一条通知后才会出现在该列表中。") : platform === "linux" ? t("在桌面环境的系统设置中管理 TaroBird 的通知。") : t("在系统设置中管理声音、横幅与锁屏预览。");
+  const systemFallback = platform === "macos" ? t("请打开系统设置 → 通知 → TaroBird。") : platform === "windows" ? t("请打开 Windows 设置 → 系统 → 通知（Windows 10 为「通知和操作」），在列表中找到 TaroBird。") : platform === "linux" ? t("请在桌面环境的系统通知设置中找到 TaroBird。") : platform === "ios" ? t("请打开 iPhone / iPad 设置 → 通知 → TaroBird。") : t("无法打开系统设置，请在手机设置中进入 TaroBird 的通知设置。");
   const systemSettings = async () => {
     if (openingSystem) return;
     const id = ++systemRequest.current;
@@ -341,7 +341,7 @@ export function NotificationSettings({ connection, dirtyChange, busyChange }: { 
 import { formatShortcut, useGlobalShortcutRuntimeState, useKeyboardShortcuts } from "./keyboard-shortcuts.js";
 
 export function DesktopPreferences() {
-  const platform = nativePlatform(), desktop = platform === "macos" || platform === "windows";
+  const platform = nativePlatform(), desktop = platform === "macos" || platform === "windows" || platform === "linux";
   const shortcuts = useKeyboardShortcuts();
   const globalRuntime = useGlobalShortcutRuntimeState();
   const [autostart, setAuto] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState("");

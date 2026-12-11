@@ -10,12 +10,13 @@ import type { HubConnection } from "./connection.js";
 import { BrandMark, PairingIntro } from "./BrandScenes.js";
 import { connectionConfiguration, multipathConfiguration } from "./connection-routes.js";
 import { orderedRoutes, type Deployment } from "../../src/client-protocol/routes.js";
+import { wireDevicePlatform } from "../../src/client-protocol/device-platform.js";
 import { createIdentity, randomNonce } from "./identity.js";
 import { cache, type Route, type Identity, type PendingPairing } from "./storage.js";
 import { nativePlatform, deleteNativeIdentity } from "./native.js";
 import { t, useLocale } from "./i18n.js";
 import { hubFetch, usesPinnedTransport } from "./transport.js";
-import { connectionDiagnosticCode, connectionErrorMessage, connectionVerificationFailure, connectionVerificationMessage, localActionErrorMessage, nativeLifecycleErrorCode, preferredVerificationDiagnostic, validHubPublicKey } from "./connection-verification.js";
+import { connectionDiagnosticCode, connectionErrorMessage, connectionVerificationFailure, connectionVerificationMessage, linuxSecretServiceMessage, localActionErrorMessage, nativeLifecycleErrorCode, preferredVerificationDiagnostic, validHubPublicKey } from "./connection-verification.js";
 import { classifyRouteKind, diagnoseRouteFailures, routeDiagnosisMessage, type RouteDiagnosis, type RouteFailureAttempt } from "./route-diagnostics.js";
 import { pairingInviteError } from "./pairing-invite-errors.js";
 import { inspectBrowserPairingHash, stripBrowserPairingHash, type ConnectPayload } from "./web-browser.js";
@@ -36,7 +37,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   useLocale();
   const [preparedLocal, setPreparedLocal] = useState<Identity>();
   const saveLocal = async (identity: Identity, name: string) => { if (save) await save(identity, name); else await cache.saveIdentity(identity); setPreparedLocal(identity); setName(name); };
-  const platform = nativePlatform(), desktop = platform === "macos" || platform === "windows", phone = platform === "ios" || platform === "android";
+  const platform = nativePlatform(), desktop = platform === "macos" || platform === "windows" || platform === "linux", phone = platform === "ios" || platform === "android";
   const [remote, setRemote] = useState(!!pendingConnection?.identity.pendingPairing), [manual, setManual] = useState(platform === "web");
   const [hostName, setHostName] = useState(t("我的主机"));
   const [scan, setScan] = useState(false), [inputMode, setInputMode] = useState<"scan" | "text" | "image">("scan"), [optionsOpen, setOptionsOpen] = useState(false), [expectedKey, setExpectedKey] = useState<string>();
@@ -143,9 +144,15 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       .finally(() => { admission.current = false; setBusy(false); });
   };
   const applyBrowserImport = (item: BrowserPairingImport) => {
-    if (item.error) { showError(item.error); return; }
+    if (item.error) {
+      if (desktop) setRemote(true);
+      showError(item.error);
+      return;
+    }
     const payload = item.payload;
     if (!payload) return;
+    const fromBrowser = item.source !== "deep-link";
+    if (desktop) setRemote(true);
     const activePendingConnection = connection?.identity.pendingPairing ? connection : pendingConnection?.identity.pendingPairing ? pendingConnection : undefined;
     if (activePendingConnection?.identity.pendingPairing) {
       if (payload.hubPublicKey === activePendingConnection.identity.hubPublicKey) {
@@ -157,7 +164,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       setAnother(true); setIdentity(undefined); setRequestError(undefined);
     }
     imported.current = true;
-    setFromBrowserLink(true);
+    setFromBrowserLink(fromBrowser);
     setInvite(payload.invite);
     setDeployment(payload.deployment);
     // Same bookkeeping as a scanned code: the candidate list always belongs to
@@ -172,6 +179,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     setManual(false);
     setOptionsOpen(false);
     clearError();
+    setRouteFailure(undefined);
   };
   const applyBrowserImportRef = useRef(applyBrowserImport);
   applyBrowserImportRef.current = applyBrowserImport;
@@ -208,7 +216,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   }, [identity, pending, status.status, connected, desktop, remote]);
 
   const requestPair = async (device: Identity, route: Route, key: string, request: NonNullable<PendingPairing["request"]>): Promise<PendingPairing> => {
-    const response = await hubFetch(route.url, "/api/pair", key, { method: "POST", signal: timeoutSignal(usesPinnedTransport() ? 15_000 : 10_000), body: JSON.stringify({ deviceId: device.deviceId, name: device.name, platform: device.platform ?? "web", publicKey: device.publicKey, ...request }) });
+    const response = await hubFetch(route.url, "/api/pair", key, { method: "POST", signal: timeoutSignal(usesPinnedTransport() ? 15_000 : 10_000), body: JSON.stringify({ deviceId: device.deviceId, name: device.name, platform: wireDevicePlatform(device.platform), publicKey: device.publicKey, ...request }) });
     const result = await response.json() as { code: string; expiresAt: number; hubPublicKey: string; serverTime?: number; error?: string };
     if (!response.ok) {
       const invitationError = pairingInviteError(result.error); if (invitationError) throw new PairingRequestError(result.error!, invitationError);
@@ -297,7 +305,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     } catch (e) {
       if (created && !persisted) { if (discard) await discard(created).catch(() => undefined); else if (created.keyRef) await deleteNativeIdentity(created.keyRef).catch(() => undefined); }
       if (e instanceof PairingDiagnosticError) showError(e.message, e.diagnostic);
-      else showError(localActionErrorMessage(e, t("连接失败"), "pairing"), connectionDiagnosticCode(e));
+      else showError(linuxSecretServiceMessage(e, platform) ?? localActionErrorMessage(e, t("连接失败"), "pairing"), connectionDiagnosticCode(e));
     } finally { admission.current = false; setBusy(false); }
   };
   const submitPending = async () => {

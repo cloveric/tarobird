@@ -35,6 +35,7 @@ import { CONVERSATION_MODEL_CAPABILITY, modelValueSchema } from "./model.js";
 import { CUSTOM_ACP_AGENTS_CAPABILITY } from "./custom-agents.js";
 export * from "./custom-agents.js";
 import { SPEED_SETTINGS_CAPABILITY } from "./speed.js";
+import { devicePlatformSchema } from "./device-platform.js";
 import { LOCAL_PLUGIN_PROOF_CAPABILITY } from "./local-plugin-package.js";
 import { OFFICIAL_PLUGIN_CATALOG_CAPABILITY } from "./plugin-catalog.js";
 import { CROSS_HOST_FORWARD_CAPABILITY } from "./forwarding.js";
@@ -189,7 +190,7 @@ export function parseClientFrame(raw: string): { frame: ClientFrame } | { ignore
   if (!knownTypes.has(head.type as ClientFrame["type"])) return { ignored: head.type };
   return { frame: clientFrameSchema.parse(value) };
 }
-export const pairingSchema = z.object({ deviceId: idSchema, name: z.string().min(1).max(100), platform: z.enum(["web", "macos", "windows", "ios", "android"]), publicKey: z.string().min(32).max(256) }).strict();
+export const pairingSchema = z.object({ deviceId: idSchema, name: z.string().min(1).max(100), platform: devicePlatformSchema, publicKey: z.string().min(32).max(256) }).strict();
 export const uploadFieldsSchema = z.object({ conversationId: idSchema, name: z.string().min(1).max(255).refine((s) => !/[\\/\x00-\x1f]/.test(s) && s !== "." && s !== "..", "Invalid filename"), size: fileSizeSchema, mime: z.string().max(128).regex(/^[a-zA-Z0-9!#$&^_.+-]+\/[a-zA-Z0-9!#$&^_.+-]+$/), sha256: z.string().regex(/^[a-f0-9]{64}$/), recording: z.boolean().optional() }).strict();
 export const uploadSchema = uploadFieldsSchema.refine((u) => !u.recording || /^audio\//i.test(u.mime), "recording_requires_audio_mime");
 export type Upload = z.infer<typeof uploadSchema>;

@@ -70,7 +70,7 @@ function Audio({ connection, id }: { connection: HubConnection; id: string }) {
   useLocale(); const active = useContext(RuntimeHostActiveContext);
   const { url, blob, error, deleted, retry } = useAttachment(connection, id);
   const phone = useSyncExternalStore(subscribePhone, snapshotPhone), platform = nativePlatform();
-  const customControls = platform === "macos" || platform === "windows" || platform === "web" && !phone;
+  const customControls = platform === "macos" || platform === "windows" || platform === "linux" || platform === "web" && !phone;
   const media = useRef<HTMLAudioElement>(null), epoch = useRef(0), savingRef = useRef(false);
   const [playing, setPlaying] = useState(false), [failedUrl, setFailedUrl] = useState<string>();
   const [saving, setSaving] = useState(false), [feedback, setFeedback] = useState<string>();

@@ -32,7 +32,7 @@ TaroBird は、チャットアプリ（IM）のようなオープンソース・
 <table>
   <tr>
     <td width="33%" valign="top"><b>ネイティブエンジン</b><br>公式 CLI をそのまま実行し、各エンジン本来のエージェント機能を活かします。</td>
-    <td width="33%" valign="top"><b>デスクトップとスマートフォン</b><br>macOS、Windows、モバイルで同じ Bot と会話を共有するので、どこでも作業を続けられます。</td>
+    <td width="33%" valign="top"><b>デスクトップとスマートフォン</b><br>macOS、Windows、Linux、モバイルで同じ Bot と会話を共有するので、どこでも作業を続けられます。</td>
     <td width="33%" valign="top"><b>マルチホストネットワーク</b><br>各コンピュータが自分の Bot を連れて、あなたのプライベートネットワークに参加します。</td>
   </tr>
   <tr>
@@ -43,7 +43,7 @@ TaroBird は、チャットアプリ（IM）のようなオープンソース・
 </table>
 
 <h3 align="center">デスクトップ</h3>
-<p align="center">macOS · Windows<br>Bot ごと、会話ごとに作業を整理し、各実行の詳細を確認して、返信やファイルをレビューできます。</p>
+<p align="center">macOS · Windows · Linux（x64、フェーズ 1）<br>Bot ごと、会話ごとに作業を整理し、各実行の詳細を確認して、返信やファイルをレビューできます。</p>
 
 <p align="center">
   <a href="assets/product/desktop-ja.png"><img src="assets/product/workspace-ja.png" width="100%" alt="デスクトップ：モノクロとウォームグレーの TaroBird ウィンドウ。7 つの Bot、添付ファイル、表形式の返信"></a>
@@ -476,7 +476,7 @@ TaroBird は、AI エージェントのためのオープンソース・セル�
 <details>
 <summary><b>どのプラットフォームに対応していますか？</b></summary>
 
-デスクトップ App は macOS（Apple シリコン）と Windows（x64）に対応しています。iOS は App Store（現在、中国本土では未配信）と TestFlight のパブリックベータで提供しています。Android は [Google Play](https://play.google.com/store/apps/details?id=com.tarobot.client) で配信しています。[Releases](https://github.com/cloveric/tarobird/releases/latest) から APK として入手できます。ヘッドレスの TaroBird CLI は Linux を含むコンピュータやサーバーでホストを実行でき、ペアリング済みのブラウザからはホストの [Web クライアント](docs/client/web-client.md)を使えます。
+デスクトップ App は macOS（Apple シリコン）、Windows（x64）、Linux（x64、フェーズ 1：汎用 `tar.gz`、`AppImage`、署名キー不要のソースビルドに対応。GNOME Keyring または KWallet の Secret Service が必要で、アップデートは通知のみ＋ディストリビューション向け無効化スイッチ付き、Linux 側のリモート画面ホストは未対応。詳細は [Linux デスクトップガイド](docs/linux-desktop.md)）に対応しています。iOS は App Store（現在、中国本土では未配信）と TestFlight のパブリックベータで提供しています。Android は [Google Play](https://play.google.com/store/apps/details?id=com.tarobot.client) で配信しています。[Releases](https://github.com/cloveric/tarobird/releases/latest) から APK として入手できます。ヘッドレスの TaroBird CLI は Linux（systemd ユーザーサービス対応）を含むコンピュータやサーバーでホストを実行でき、ペアリング済みのブラウザからはホストの [Web クライアント](docs/client/web-client.md)を使えます。
 
 </details>
 

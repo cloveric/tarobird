@@ -11,7 +11,7 @@ import { DesktopAutostart } from './autostart.mjs';
 import { installDesktopLifecycle } from './lifecycle.mjs';
 import { installNativeIPC } from './native-owner.mjs';
 import { createDesktopWindow } from './window.mjs';
-import { UpdaterProcess } from './updater.mjs';
+import { LinuxNoticeUpdater, UpdaterProcess } from './updater.mjs';
 import { LegacyReader } from './legacy-reader.mjs';
 import { developmentMigration } from './migration-acceptance.mjs';
 import { helperEnvironment } from './helper-rpc.mjs';
@@ -60,7 +60,7 @@ else {
       assets: path.join(application, 'dist'), preload: path.join(application, 'preload.cjs'),
       nativeConfig: { ...paths, executable: helper,
         keyringService: production ? 'com.tarobot.client.device' : `com.tarobot.client.device.dev-${createHash('sha256').update(paths.profile).digest('hex').slice(0, 20)}` },
-      partition: 'persist:desktop-v1', owners, addon, screenService, migration, updater, production, cloudAccountOrigin: metadata.cloudAccountOrigin, quitting: () => lifecycle.quitting,
+      partition: 'persist:desktop-v1', owners, addon, screenService, migration, updater, production, cloudAccountOrigin: metadata.cloudAccountOrigin, icon: path.join(application, 'icon.png'), quitting: () => lifecycle.quitting,
       restart: () => lifecycle.restart(), autostart: (autostart ??= new DesktopAutostart(app, { production, addon })),
       setGlobalShortcut: (action, accelerator) => lifecycle.setGlobalShortcut(action, accelerator),
     }),
@@ -68,7 +68,7 @@ else {
   const prepare = async () => {
     if (production) {
       if (!app.isPackaged || process.argv.some(arg => arg.startsWith('--tarobot-development') || arg.startsWith('--tarobot-migration-acceptance'))) throw new Error('invalid_production_launch');
-      paths = productionPaths({ platform: process.platform, appData: app.getPath('appData'), localAppData: process.env.LOCALAPPDATA, resources: process.resourcesPath });
+      paths = productionPaths({ platform: process.platform, appData: app.getPath('appData'), localAppData: process.env.LOCALAPPDATA, home: app.getPath('home'), xdgDataHome: process.env.XDG_DATA_HOME, resources: process.resourcesPath });
     } else {
       const flags = process.argv.filter(arg => arg.startsWith('--tarobot-development='));
       if (flags.length !== 1) throw new Error('isolated_development_profile_required');
@@ -77,23 +77,29 @@ else {
     }
     const acceptance = await developmentMigration({ production, root: paths.root });
     if (acceptance) paths.legacyWebviewDirs = acceptance.legacyWebviewDirs;
-    const required = await legacyDesktopPresent(paths.stateDir, paths.legacyWebviewDirs);
+    const required = process.platform !== 'linux' && await legacyDesktopPresent(paths.stateDir, paths.legacyWebviewDirs, process.platform);
     await preparePaths(paths);
     app.setName(production ? 'TaroBird' : 'TaroBird Electron Acceptance');
     app.setPath('userData', paths.profile); app.setPath('sessionData', paths.cache);
-    app.setAppUserModelId(production ? 'com.tarobot.client' : 'com.tarobot.electron.acceptance');
+    if (process.platform === 'win32') app.setAppUserModelId(production ? 'com.tarobot.client' : 'com.tarobot.electron.acceptance');
     if (!app.requestSingleInstanceLock()) { app.quit(); return false; }
-    reader = production || acceptance ? new LegacyReader(process.platform === 'darwin'
+    reader = process.platform !== 'linux' && (production || acceptance) ? new LegacyReader(process.platform === 'darwin'
       ? path.join(path.dirname(process.execPath), 'tarobot-migration-exporter')
       : path.join(process.resourcesPath, 'native', 'tarobot-migration-exporter.exe'), acceptance
         ? { environment: () => ({ ...helperEnvironment(), TAROBOT_MIGRATION_AUDIT_ROOT: acceptance.auditRoot }) } : {}) : undefined;
     migration = new DesktopMigration({ ...paths, legacyRequired: required, reader });
-    updater = new UpdaterProcess(production ? {
-      executable: path.join(process.resourcesPath, 'native', process.platform === 'win32' ? 'tarobot-desktop-updater.exe' : 'tarobot-desktop-updater'),
-      configFile: path.join(process.resourcesPath, 'native', 'update-config.json'), appVersion: app.getVersion(),
-      appBundle: process.platform === 'darwin' ? path.resolve(process.resourcesPath, '../..') : path.dirname(process.execPath),
-      resourcesDir: paths.resourcesDir, hostStateDir: paths.hostStateDir, workDir: path.join(paths.stateDir, 'updates.noindex'),
-    } : undefined);
+    updater = process.platform === 'linux'
+      ? new LinuxNoticeUpdater(production ? {
+        configFile: path.join(process.resourcesPath, 'native', 'update-config.json'),
+        appVersion: app.getVersion(),
+        metadata,
+      } : undefined)
+      : new UpdaterProcess(production ? {
+        executable: path.join(process.resourcesPath, 'native', process.platform === 'win32' ? 'tarobot-desktop-updater.exe' : 'tarobot-desktop-updater'),
+        configFile: path.join(process.resourcesPath, 'native', 'update-config.json'), appVersion: app.getVersion(),
+        appBundle: process.platform === 'darwin' ? path.resolve(process.resourcesPath, '../..') : path.dirname(process.execPath),
+        resourcesDir: paths.resourcesDir, hostStateDir: paths.hostStateDir, workDir: path.join(paths.stateDir, 'updates.noindex'),
+      } : undefined);
     // App-level remote screen target (#99): independent of the chat window and
     // its document; it captures nothing until the Host starts a session.
     // The ticket resolves the canonical Host directory below hostStateDir the

@@ -129,6 +129,14 @@ it("when the target's platform is unknown, no sentence assumes a Mac or a Window
   setLocale("zh");
   expect(screenError("screen_locked", "macos")).toBe(SCREEN_ERROR_MESSAGES.screen_locked);
   expect(screenError("screen_input_denied", "windows")).toBe(SCREEN_ERROR_MESSAGES_WINDOWS.screen_input_denied);
+  expect(screenError("screen_platform_unsupported", "unknown")).toContain("Linux 暂不支持");
+  setLocale("en");
+  expect(screenError("screen_platform_unsupported", "unknown")).toContain("Linux");
+  expect(screenError("screen_platform_unsupported", "unknown")).toContain("Wayland/PipeWire");
+  setLocale("ja");
+  expect(screenError("screen_platform_unsupported", "unknown")).toContain("Linux");
+  expect(screenError("screen_platform_unsupported", "unknown")).toContain("Wayland/PipeWire");
+  setLocale("zh");
 });
 
 it("screen_local_takeover accurately describes local mouse/keyboard takeover in zh, en, and ja", () => {
