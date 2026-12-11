@@ -20,6 +20,7 @@
     "desktop:windows": "node scripts/windows-build.mjs",
     "desktop:macos": "node scripts/macos-build.mjs",
     "desktop:linux": "node scripts/linux-build.mjs",
+    "desktop:linux:arm64": "node scripts/linux-build.mjs --arch arm64",
     "mobile:sync": "node scripts/widget-native-guard.mjs && cap sync",
     "capacitor:sync:before": "node scripts/widget-native-guard.mjs",
     "capacitor:copy:before": "node scripts/widget-native-guard.mjs",

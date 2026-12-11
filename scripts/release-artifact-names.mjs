@@ -5,14 +5,19 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
-export function releaseArtifactNames(version) {
+export function releaseArtifactNames(version, { linuxArch = 'x64' } = {}) {
   if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version ?? '')) throw new Error('A stable product version is required');
+  if (!['x64', 'arm64'].includes(linuxArch)) throw new Error(`Unsupported Linux architecture: ${linuxArch}`);
+  const linuxTarballArm64 = `TaroBird_${version}_linux_arm64.tar.gz`;
+  const linuxAppImageArm64 = `TaroBird_${version}_arm64.AppImage`;
   return {
     macos: `TaroBird_${version}_aarch64.dmg`,
     macosUpdate: 'TaroBird.app.tar.gz',
     windows: `TaroBird_${version}_x64-setup.exe`,
-    linuxTarball: `TaroBird_${version}_linux_x64.tar.gz`,
-    linuxAppImage: `TaroBird_${version}_x64.AppImage`,
+    linuxTarball: linuxArch === 'arm64' ? linuxTarballArm64 : `TaroBird_${version}_linux_x64.tar.gz`,
+    linuxAppImage: linuxArch === 'arm64' ? linuxAppImageArm64 : `TaroBird_${version}_x64.AppImage`,
+    linuxTarballArm64,
+    linuxAppImageArm64,
     android: `TaroBird_${version}_android.apk`,
     ios: `TaroBird_${version}.ipa`,
     cli: `tarobird-${version}.tgz`,

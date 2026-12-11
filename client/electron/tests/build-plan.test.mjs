@@ -8,12 +8,13 @@ import { fileURLToPath } from 'node:url';
 import { assertLinuxPackagingTools, DESKTOP_RUST_CRATES, DESKTOP_RUST_CRATES_LINUX, electronBuildPlan, preparePackageOutputDir, resolveElectronBuildCLIOptions, rustBuildCommand } from '../../scripts/electron-build.mjs';
 const repoRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const base = { out: '/test.noindex/build', cache: '/cache.noindex', targetDir: '/target.noindex' };
-test('shipping migration supports macOS arm64, Windows x64 and Linux x64 and rejects unsupported architectures', () => {
+test('shipping migration supports macOS arm64, Windows x64 and Linux x64/arm64 and rejects unsupported architectures', () => {
   assert.equal(electronBuildPlan({ ...base, platform: 'darwin' }, {}).target, 'aarch64-apple-darwin');
   assert.equal(electronBuildPlan({ ...base, platform: 'win32' }, {}).target, 'x86_64-pc-windows-msvc');
   assert.equal(electronBuildPlan({ ...base, platform: 'linux', arch: 'x64' }, {}).target, 'x86_64-unknown-linux-gnu');
+  assert.equal(electronBuildPlan({ ...base, platform: 'linux', arch: 'arm64' }, {}).target, 'aarch64-unknown-linux-gnu');
   assert.equal(electronBuildPlan({ ...base, platform: 'linux' }, {}).arch, 'x64');
-  for (const [platform, arch] of [['linux', 'arm64'], ['darwin', 'x64'], ['win32', 'arm64'], ['freebsd', 'x64']]) {
+  for (const [platform, arch] of [['linux', 'ia32'], ['linux', 'riscv64'], ['darwin', 'x64'], ['win32', 'arm64'], ['freebsd', 'x64']]) {
     assert.throws(() => electronBuildPlan({ ...base, platform, arch }, {}), /Supported desktop/);
   }
 });
@@ -82,6 +83,38 @@ test('Linux x64 build plan produces generic tar.gz + AppImage with no signing ke
     const command = rustBuildCommand(plan, crate, { targetDir: '/target.noindex', buildEnv: { PATH: '/usr/bin' }, version: '1.9.0', hostPlatform: 'linux' });
     assert.deepEqual(command.args, ['build', '--release', '--locked', '--target', 'x86_64-unknown-linux-gnu', ...crate[2]]);
   }
+});
+test('Linux arm64 build plan targets aarch64-unknown-linux-gnu and isolates default .noindex paths', () => {
+  const plan = electronBuildPlan({ ...base, platform: 'linux', arch: 'arm64', production: true }, { TAROBOT_GITHUB_REPOSITORY: 'example-org/tarobird' });
+  assert.equal(plan.platform, 'linux');
+  assert.equal(plan.arch, 'arm64');
+  assert.equal(plan.target, 'aarch64-unknown-linux-gnu');
+  assert.equal(plan.production, true);
+  assert.deepEqual(plan.artifacts, ['tar.gz', 'AppImage']);
+  assert.deepEqual(plan.crates, DESKTOP_RUST_CRATES_LINUX);
+  assert.equal(plan.updateProvider, 'linux-notice');
+
+  for (const crate of plan.crates) {
+    const command = rustBuildCommand(plan, crate, { targetDir: '/target.noindex', buildEnv: { PATH: '/usr/bin' }, version: '1.9.0', hostPlatform: 'linux' });
+    assert.deepEqual(command.args, ['build', '--release', '--locked', '--target', 'aarch64-unknown-linux-gnu', ...crate[2]]);
+  }
+
+  const cliExplicit = resolveElectronBuildCLIOptions(['--platform', 'linux', '--arch', 'arm64'], {}, {});
+  assert.equal(cliExplicit.platform, 'linux');
+  assert.equal(cliExplicit.arch, 'arm64');
+  assert.equal(cliExplicit.production, true);
+  assert.match(cliExplicit.out, /linux-arm64[/\\]out$/);
+  assert.match(cliExplicit.targetDir, /linux-arm64[/\\]target$/);
+
+  const cliNativeArm64 = resolveElectronBuildCLIOptions([], {}, {}, { hostPlatform: 'linux', hostArch: 'arm64' });
+  assert.equal(cliNativeArm64.platform, 'linux');
+  assert.equal(cliNativeArm64.arch, 'arm64');
+
+  const seenToolOptions = [];
+  assertLinuxPackagingTools(plan, {}, {}, {
+    resolveTool: (_env, opts) => { seenToolOptions.push(opts); return 'appimagetool-aarch64.AppImage'; },
+  });
+  assert.deepEqual(seenToolOptions, [{ arch: 'arm64' }]);
 });
 test('Linux build preflight fails fast when appimagetool is absent and cleans stale package.noindex before packaging', async t => {
   const plan = electronBuildPlan({ ...base, platform: 'linux', arch: 'x64', production: true }, {});
