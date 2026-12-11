@@ -2,6 +2,7 @@ import type { ScreenStatus } from "../../src/client-protocol/remote-screen.js";
 import type { ScreenRtcAudioReason } from "../../src/client-protocol/screen-rtc.js";
 import { t } from "./i18n.js";
 import type { ViewerRtcProgress } from "./remote-screen-viewer.js";
+import type { ScreenTransportPreference } from "./screen-transport-preference.js";
 
 export const SCREEN_AUDIO_PREFS_KEY = "tarobird.screenAudioPrefs.v1";
 
@@ -86,6 +87,7 @@ export type ScreenAudioReasonCode =
   | "host_outdated"
   | "target_unsupported"
   | "host_disabled"
+  | "tcp_selected"
   | "udp_required"
   | "capture_failed";
 
@@ -94,6 +96,7 @@ export type ScreenAudioAvailabilityInput = {
   audioStatus?: ScreenStatus["audioStatus"];
   desktopOnline?: boolean;
   udpEnabled?: boolean;
+  transportPreference?: ScreenTransportPreference;
   connected: boolean;
   udpConnected: boolean;
   hasAudioChannel?: boolean;
@@ -116,6 +119,9 @@ export function resolveScreenAudioAvailability(input: ScreenAudioAvailabilityInp
   if (input.audioReason === "screen_audio_not_allowed" || (input.audioStatus && !input.audioStatus.allowed)) {
     return { available: false, reasonCode: "host_disabled" };
   }
+  if (input.transportPreference === "tcp") {
+    return { available: false, reasonCode: "tcp_selected" };
+  }
   if (!input.connected && input.udpEnabled === undefined && !input.audioStatus) {
     return { available: false };
   }
@@ -135,6 +141,7 @@ export function screenAudioReasonLabel(code?: ScreenAudioReasonCode): string {
     case "host_outdated": return t("主机版本过旧，更新主机后可共享声音");
     case "target_unsupported": return t("被控电脑的系统或 App 版本暂不支持共享声音");
     case "host_disabled": return t("被控电脑未允许共享声音");
+    case "tcp_selected": return t("当前已选 TCP，声音仅在 UDP 下可用");
     case "udp_required": return t("声音仅在 UDP 下可用");
     case "capture_failed": return t("被控电脑未能采集系统声音，请检查系统音频权限后重试");
     default: return "";
