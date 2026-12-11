@@ -37,8 +37,8 @@ export const DESKTOP_RUST_CRATES_LINUX = Object.freeze(
 export function electronBuildPlan(options, env = process.env) {
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? (platform === 'darwin' ? 'arm64' : 'x64');
-  if (!['darwin-arm64', 'win32-x64', 'linux-x64'].includes(`${platform}-${arch}`)) {
-    throw new Error('Supported desktop builds are macOS arm64, Windows x64 and Linux x64');
+  if (!['darwin-arm64', 'darwin-x64', 'win32-x64', 'linux-x64'].includes(`${platform}-${arch}`)) {
+    throw new Error('Supported desktop builds are macOS arm64/x64, Windows x64 and Linux x64');
   }
   const production = options.production === true;
   if (platform === 'linux') {
@@ -69,7 +69,9 @@ export function electronBuildPlan(options, env = process.env) {
       strip: null,
     };
   }
-  const target = platform === 'darwin' ? 'aarch64-apple-darwin' : 'x86_64-pc-windows-msvc';
+  const target = platform === 'darwin'
+    ? (arch === 'x64' ? 'x86_64-apple-darwin' : 'aarch64-apple-darwin')
+    : 'x86_64-pc-windows-msvc';
   const signedUpdates = options.signedUpdates === true || production && platform === 'darwin';
   const publicEndpoint = env.TAROBOT_UPDATE_URL ?? env.TAROCUB_UPDATE_URL;
   if (production && platform === 'darwin' && publicEndpoint) throw new Error('Production Mac releases require the pinned GitHub update channel; unset TAROBOT_UPDATE_URL and TAROCUB_UPDATE_URL');
@@ -155,7 +157,7 @@ export async function buildElectronDesktop(options, env = process.env) {
     host: path.join(client, 'src-tauri/host'), updateConfig });
   let artifacts;
   if (options.packageOnly) artifacts = { packageOnly: true };
-  else if (plan.platform === 'darwin') artifacts = await macosArtifacts({ app: path.join(packaged.paths[0], 'TaroBird.app'), out: path.join(out, 'artifacts.noindex'), version: pkg.version,
+  else if (plan.platform === 'darwin') artifacts = await macosArtifacts({ app: path.join(packaged.paths[0], 'TaroBird.app'), out: path.join(out, 'artifacts.noindex'), version: pkg.version, arch: plan.arch,
     production: plan.production, team: env.TAROBOT_APPLE_TEAM_ID, notaryProfile: env.TAROBOT_NOTARY_PROFILE, publicKey: env.TAROBOT_UPDATE_PUBLIC_KEY ?? env.TAROCUB_UPDATE_PUBLIC_KEY, env });
   else if (plan.platform === 'linux') artifacts = await linuxArtifacts({
     appDir: packaged.paths[0],

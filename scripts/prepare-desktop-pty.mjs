@@ -18,9 +18,29 @@ export async function assertLinuxX64(file) {
   }
 }
 
+export async function assertDarwinArch(file, arch) {
+  const expectedCpu = arch === 'arm64' ? 0x0100000c : arch === 'x64' ? 0x01000007 : 0;
+  if (!expectedCpu) throw new Error(`Unsupported macOS architecture: ${arch}`);
+  const data = await readFile(file);
+  if (data.length >= 8 && data.readUInt32LE(0) === 0xfeedfacf && data.readUInt32LE(4) === expectedCpu) return;
+  if (data.length >= 8) {
+    const magic = data.readUInt32BE(0);
+    if (magic === 0xcafebabe || magic === 0xcafebabf) {
+      const count = data.readUInt32BE(4);
+      const entrySize = magic === 0xcafebabf ? 32 : 20;
+      if (count > 0 && count <= 32 && 8 + count * entrySize <= data.length) {
+        for (let i = 0; i < count; i++) {
+          if (data.readUInt32BE(8 + i * entrySize) === expectedCpu) return;
+        }
+      }
+    }
+  }
+  throw new Error(`Wrong macOS ${arch} Mach-O binary: ${file}`);
+}
+
 export async function prepareDesktopPty(output, platform, arch) {
   const target = `${platform}-${arch}`;
-  if (!['darwin-arm64', 'win32-x64', 'linux-x64'].includes(target)) throw new Error(`Unsupported desktop PTY target: ${target}`);
+  if (!['darwin-arm64', 'darwin-x64', 'win32-x64', 'linux-x64'].includes(target)) throw new Error(`Unsupported desktop PTY target: ${target}`);
   const packageRoot = path.join(output, 'node_modules', 'node-pty');
   const prebuilds = path.join(packageRoot, 'prebuilds');
   const selected = path.join(prebuilds, target);
@@ -42,10 +62,7 @@ export async function prepareDesktopPty(output, platform, arch) {
     } else if (platform === 'linux') {
       await assertLinuxX64(file);
     } else {
-      const data = await readFile(file);
-      if (data.length < 8 || data.readUInt32LE(0) !== 0xfeedfacf || data.readUInt32LE(4) !== 0x0100000c) {
-        throw new Error(`Wrong macOS arm64 binary: ${file}`);
-      }
+      await assertDarwinArch(file, arch);
     }
   }
   // The standalone npm installation uses this same upstream prebuild as-is.

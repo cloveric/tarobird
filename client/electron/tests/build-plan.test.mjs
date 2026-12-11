@@ -8,12 +8,14 @@ import { fileURLToPath } from 'node:url';
 import { assertLinuxPackagingTools, DESKTOP_RUST_CRATES, DESKTOP_RUST_CRATES_LINUX, electronBuildPlan, preparePackageOutputDir, resolveElectronBuildCLIOptions, rustBuildCommand } from '../../scripts/electron-build.mjs';
 const repoRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const base = { out: '/test.noindex/build', cache: '/cache.noindex', targetDir: '/target.noindex' };
-test('shipping migration supports macOS arm64, Windows x64 and Linux x64 and rejects unsupported architectures', () => {
+test('shipping migration supports macOS arm64/x64, Windows x64 and Linux x64 and rejects unsupported architectures', () => {
   assert.equal(electronBuildPlan({ ...base, platform: 'darwin' }, {}).target, 'aarch64-apple-darwin');
+  assert.equal(electronBuildPlan({ ...base, platform: 'darwin', arch: 'x64' }, {}).target, 'x86_64-apple-darwin');
+  assert.equal(electronBuildPlan({ ...base, platform: 'darwin', arch: 'x64' }, {}).arch, 'x64');
   assert.equal(electronBuildPlan({ ...base, platform: 'win32' }, {}).target, 'x86_64-pc-windows-msvc');
   assert.equal(electronBuildPlan({ ...base, platform: 'linux', arch: 'x64' }, {}).target, 'x86_64-unknown-linux-gnu');
   assert.equal(electronBuildPlan({ ...base, platform: 'linux' }, {}).arch, 'x64');
-  for (const [platform, arch] of [['linux', 'arm64'], ['darwin', 'x64'], ['win32', 'arm64'], ['freebsd', 'x64']]) {
+  for (const [platform, arch] of [['linux', 'arm64'], ['darwin', 'ia32'], ['win32', 'arm64'], ['freebsd', 'x64']]) {
     assert.throws(() => electronBuildPlan({ ...base, platform, arch }, {}), /Supported desktop/);
   }
 });
@@ -113,17 +115,19 @@ test('production Mac cannot inherit a different updater provider from the shell'
   assert.equal(electronBuildPlan({ ...base, platform: 'darwin' }, {}).updateProvider, 'none');
 });
 test('Mac Rust crates link unstripped and are stripped by Apple strip -x (#15)', () => {
-  const plan = electronBuildPlan({ ...base, platform: 'darwin' }, {});
-  assert.deepEqual(plan.strip, { command: '/usr/bin/strip', args: ['-x'] });
-  assert.deepEqual(DESKTOP_RUST_CRATES.map(([kind]) => kind), ['core', 'native', 'updater', 'exporter']);
-  // An inherited strip setting cannot re-enable rustc's stripping on Mac.
-  for (const buildEnv of [{ PATH: '/usr/bin' }, { PATH: '/usr/bin', CARGO_PROFILE_RELEASE_STRIP: 'true' }]) {
-    for (const crate of DESKTOP_RUST_CRATES) {
-      const command = rustBuildCommand(plan, crate, { targetDir: '/target.noindex', buildEnv, version: '9.9.9', hostPlatform: 'darwin' });
-      assert.deepEqual(command.args, ['build', '--release', '--locked', '--target', 'aarch64-apple-darwin', ...crate[2]]);
-      assert.equal(command.env.CARGO_PROFILE_RELEASE_STRIP, 'false');
-      assert.equal(command.env.CARGO_TARGET_DIR, `/target.noindex/${crate[0]}.noindex`);
-      assert.equal(command.env.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS, undefined);
+  for (const [arch, expectedTarget] of [['arm64', 'aarch64-apple-darwin'], ['x64', 'x86_64-apple-darwin']]) {
+    const plan = electronBuildPlan({ ...base, platform: 'darwin', arch }, {});
+    assert.deepEqual(plan.strip, { command: '/usr/bin/strip', args: ['-x'] });
+    assert.deepEqual(DESKTOP_RUST_CRATES.map(([kind]) => kind), ['core', 'native', 'updater', 'exporter']);
+    // An inherited strip setting cannot re-enable rustc's stripping on Mac.
+    for (const buildEnv of [{ PATH: '/usr/bin' }, { PATH: '/usr/bin', CARGO_PROFILE_RELEASE_STRIP: 'true' }]) {
+      for (const crate of DESKTOP_RUST_CRATES) {
+        const command = rustBuildCommand(plan, crate, { targetDir: '/target.noindex', buildEnv, version: '9.9.9', hostPlatform: 'darwin' });
+        assert.deepEqual(command.args, ['build', '--release', '--locked', '--target', expectedTarget, ...crate[2]]);
+        assert.equal(command.env.CARGO_PROFILE_RELEASE_STRIP, 'false');
+        assert.equal(command.env.CARGO_TARGET_DIR, `/target.noindex/${crate[0]}.noindex`);
+        assert.equal(command.env.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS, undefined);
+      }
     }
   }
 });
