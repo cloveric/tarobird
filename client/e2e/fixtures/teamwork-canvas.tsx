@@ -10,6 +10,7 @@ import type { Bot, HubConnection } from "../../src/connection.js";
 import { HubHttpError } from "../../src/http-error.js";
 import { setLocale } from "../../src/i18n.js";
 import { KeyboardShortcutsSettings } from "../../src/KeyboardShortcutsSettings.js";
+import { teamworkInputClientMsgId } from "../../src/teamwork/orchestrator.js";
 import { teamworkRuntime } from "../../src/teamwork/runtime-manager.js";
 import { teamworkStorageTarget } from "../../src/teamwork/storage.js";
 import { TeamworkErrorBoundary } from "../../src/teamwork/TeamworkErrorBoundary.js";
@@ -28,6 +29,8 @@ const crowdedPicker = query.has("crowdedPicker");
 const watchRun = query.get("watchRun") === "1";
 const pastGoalsMode = query.get("pastGoals");
 const pastGoals = Boolean(pastGoalsMode && pastGoalsMode !== "0");
+const failedRun = query.get("failedRun") === "1";
+const groupChat = query.get("groupChat") === "1";
 const stopReceipt = query.get("stopReceipt") === "1";
 const legacyStorage = query.get("legacyStorage") === "1";
 const draftSaveError = query.get("draftSaveError");
@@ -55,7 +58,7 @@ const hostIdSrv = botMessageHostId(pkSrv);
 let grantRev = 1;
 const revHex = (n: number) => n.toString(16).padStart(64, "0");
 const winGrants: Array<{ sourceHost: string; sourceBot: string; targetBot: string }> =
-  query.get("liveRun") === "1" || nodeChats || draftFixture
+  query.get("liveRun") === "1" || failedRun || nodeChats || draftFixture
     ? [{ sourceHost: hostIdMac, sourceBot: "bot_codex", targetBot: "bot_claude" }]
     : [];
 
@@ -108,7 +111,7 @@ function legacyClaudeRunReply(message: FixtureMessage, claudeBots: ReadonlySet<s
  * its `/run` read fails the way the Host's `run_not_found` 404 does. */
 const runJournalMissing = query.get("runJournal") === "missing";
 
-const seededWorkflows: TeamworkWorkflow[] = (watchRun || query.get("liveRun") === "1")
+const seededWorkflows: TeamworkWorkflow[] = (watchRun || failedRun || query.get("liveRun") === "1")
   ? [
       {
         id: "tw_live_flow",
@@ -502,6 +505,46 @@ if (watchRun) {
     botId: "bot_kimi", botName: "Kimi 总结员", conversationId: "conv_sum", conversationTitle: "发布说明汇总",
   };
 }
+if (failedRun) {
+  const workflow = seededWorkflows[0]!;
+  workflow.revision = "rev_failed_1";
+  workflow.edges = [{ ...workflow.edges[0]!, relation: "handoff" }];
+  workflow.latestRun = {
+    id: "twr_failed_1",
+    workflowId: workflow.id,
+    goal: "替换失败节点后重试",
+    triggerMode: "manual",
+    questionPolicy: "auto_resolve",
+    status: "failed",
+    snapshotSequence: 2,
+    startedAt: Date.now() - 20_000,
+    finishedAt: Date.now() - 5_000,
+    error: "node_reply_timeout",
+    nodeStates: {
+      node_mac_arch: {
+        status: "completed",
+        startedAt: Date.now() - 20_000,
+        finishedAt: Date.now() - 12_000,
+        outputExcerpt: "架构方案已定稿",
+        fullOutput: "架构方案已定稿，请继续构建验证。",
+        roundsCompleted: 1,
+      },
+      node_win_build: {
+        status: "failed",
+        startedAt: Date.now() - 12_000,
+        finishedAt: Date.now() - 5_000,
+        // Sent to the original chat before the owner replaces this node's Agent.
+        lastInputClientMsgId: teamworkInputClientMsgId(workflow.nodes.find(node => node.id === "node_win_build")!, "conv_build"),
+        error: "node_reply_timeout",
+        roundsCompleted: 0,
+      },
+    },
+    edgeStates: {
+      edge_live_1: { status: "failed", transfers: 0, error: "node_reply_timeout" },
+    },
+    resolvedQuestions: [],
+  };
+}
 if (boundTitles) {
   // A saved automatic binding and a manually linked chat, ready for a fresh run.
   const workflow = seededWorkflows[0]!;
@@ -512,6 +555,7 @@ if (boundTitles) {
   seededWorkflows[0].latestRun = undefined;
 }
 let workflowStore = [...seededWorkflows];
+let fixtureRevSeq = 1;
 let holdWinGrant: Promise<void> | undefined;
 window.addEventListener("teamwork-hold-grant", () => {
   holdWinGrant = new Promise(resolve => window.addEventListener("teamwork-release-grant", () => resolve(), { once: true }));
@@ -639,7 +683,7 @@ function makeConnection(kind: "mac" | "win" | "srv", online: boolean): HubConnec
           return;
         }
         notify();
-        if (nodeChats && (convId === "conv_sum" || convId.startsWith("conv_new_"))) {
+        if ((nodeChats || failedRun) && (convId === "conv_sum" || convId.startsWith("conv_new_"))) {
           const botId = [...createdChats.values()].find(chat => chat.id === convId)?.botIds[0] ?? "bot_kimi";
           list.push({
             id: `reply_${userMsgId}`, conversationId: convId, authorId: botId, authorType: "bot",
@@ -816,6 +860,49 @@ function makeConnection(kind: "mac" | "win" | "srv", online: boolean): HubConnec
           }
           return { ...run, status: "stopped", cancellation: { cancelled: 2, pending: 1, unsupported: 1, unattributed: 1, settled: 0 } };
         }
+        if (route.endsWith("/retry") && init?.method === "POST") {
+          const runId = route.split("/")[5]!;
+          const body = JSON.parse(init.body ?? "{}") as {
+            revision?: string;
+            nodeId?: string;
+            claimId?: string;
+            expectedSequence?: number;
+          };
+          const wf = workflowStore.find(w => w.id === id);
+          if (!wf || wf.revision !== body.revision) throw new HubHttpError(409, "teamwork_conflict");
+          const run = wf.latestRun;
+          if (
+            !run ||
+            run.id !== runId ||
+            run.status !== "failed" ||
+            run.snapshotSequence !== body.expectedSequence ||
+            !body.nodeId ||
+            run.nodeStates[body.nodeId]?.status !== "failed" ||
+            !wf.nodes.some(node => node.id === body.nodeId)
+          ) {
+            throw new HubHttpError(409, "teamwork_retry_conflict");
+          }
+          const claimed = {
+            ...run,
+            status: "running" as const,
+            cancellationAttempt: body.claimId,
+            finishedAt: undefined,
+            error: undefined,
+            snapshotSequence: (run.snapshotSequence ?? 0) + 1,
+          };
+          workflowStore = workflowStore.map(w => (w.id === id ? { ...w, latestRun: claimed } : w));
+          window.dispatchEvent(
+            new CustomEvent("teamwork-fixture-retry-claimed", {
+              detail: {
+                revision: body.revision,
+                nodeId: body.nodeId,
+                claimId: body.claimId,
+                savedNode: wf.nodes.find(node => node.id === body.nodeId),
+              },
+            }),
+          );
+          return claimed;
+        }
         if (route.endsWith("/runs")) {
           const body = JSON.parse(init?.body ?? "{}");
           workflowStore = workflowStore.map(w => w.id === id ? { ...w, latestRun: body.run } : w);
@@ -828,9 +915,10 @@ function makeConnection(kind: "mac" | "win" | "srv", online: boolean): HubConnec
           const updated: TeamworkWorkflow = {
             ...body.config,
             id,
-            revision: `rev_${Date.now().toString(36)}`,
+            revision: `rev_${Date.now().toString(36)}_${++fixtureRevSeq}`,
             createdAt: existing?.createdAt ?? Date.now(),
             updatedAt: Date.now(),
+            ...(existing?.latestRun ? { latestRun: existing.latestRun } : {}),
           };
           workflowStore = [updated, ...workflowStore.filter(w => w.id !== id)];
           window.dispatchEvent(new CustomEvent("teamwork-fixture-saved", { detail: updated }));
@@ -994,6 +1082,9 @@ const hosts: AdhdHost[] = [
       conversations: [
         { id: "conv_arch", type: watchRun ? "group" : "direct", title: "架构方案评审", botIds: watchRun ? ["bot_codex", "bot_kimi"] : ["bot_codex"], archived: false, createdAt: 1 },
         { id: "conv_sum", type: "direct", title: "发布说明汇总", botIds: ["bot_kimi"], archived: false, createdAt: 2 },
+        ...(groupChat
+          ? [{ id: "conv_group", type: "group", title: "架构联调群", botIds: ["bot_codex", "bot_kimi"], archived: false, createdAt: 5 }]
+          : []),
       ],
       pins: [],
       globalPins: [],
@@ -1046,6 +1137,46 @@ if (crowdedPicker) {
   }
 }
 
+if (failedRun) {
+  const workflow = seededWorkflows[0]!;
+  workflow.revision = "rev_failed_1";
+  workflow.edges = [{ ...workflow.edges[0]!, relation: "handoff" }];
+  workflow.latestRun = {
+    id: "twr_failed_1",
+    workflowId: workflow.id,
+    goal: "替换失败节点后重试",
+    triggerMode: "manual",
+    questionPolicy: "auto_resolve",
+    status: "failed",
+    snapshotSequence: 2,
+    startedAt: Date.now() - 20_000,
+    finishedAt: Date.now() - 5_000,
+    error: "node_reply_timeout",
+    nodeStates: {
+      node_mac_arch: {
+        status: "completed",
+        startedAt: Date.now() - 20_000,
+        finishedAt: Date.now() - 12_000,
+        outputExcerpt: "架构方案已定稿",
+        fullOutput: "架构方案已定稿，请继续构建验证。",
+        roundsCompleted: 1,
+      },
+      node_win_build: {
+        status: "failed",
+        startedAt: Date.now() - 12_000,
+        finishedAt: Date.now() - 5_000,
+        // Sent to the original chat before the owner replaces this node's Agent.
+        lastInputClientMsgId: teamworkInputClientMsgId(workflow.nodes.find(node => node.id === "node_win_build")!, "conv_build"),
+        error: "node_reply_timeout",
+        roundsCompleted: 0,
+      },
+    },
+    edgeStates: {
+      edge_live_1: { status: "failed", transfers: 0, error: "node_reply_timeout" },
+    },
+    resolvedQuestions: [],
+  };
+}
 if (boundTitles) {
   for (const { connection } of hosts) {
     if (!connection) continue;
@@ -1061,6 +1192,10 @@ const fixtureTarget = teamworkStorageTarget(hosts[query.get("fixtureHost") === "
 if (legacyStorage && fixtureTarget.key) {
   const key = `tarobird:teamwork:workflows:v1:${fixtureTarget.key}`;
   if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify(seededWorkflows));
+  const runsKey = `tarobird:teamwork:runs:v1:${fixtureTarget.key}`;
+  if (failedRun && localStorage.getItem(runsKey) === null && seededWorkflows[0]?.latestRun) {
+    localStorage.setItem(runsKey, JSON.stringify({ [seededWorkflows[0].id]: [seededWorkflows[0].latestRun] }));
+  }
 }
 
 /** Set by "teamwork-crash-fixture-always": every render fails, retries too. */
@@ -1156,7 +1291,7 @@ function AppFixture() {
         activeHostId="host_mac"
         initialWorkflowId={
           blankDraft ? selection.id :
-          watchRun || query.get("liveRun") === "1"
+          watchRun || failedRun || query.get("liveRun") === "1"
             ? "tw_live_flow"
             : query.get("seeded") === "1" || pastGoals
               ? "tw_demo_flow"

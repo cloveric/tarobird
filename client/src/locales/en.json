@@ -8286,7 +8286,6 @@
   "新建 Bot 对话": "New Bot chat",
   "搜索全网 Bot、会话或主机…": "Search Bots, conversations, or hosts…",
   "保留职责与连线，仅替换此节点绑定的 Bot 或会话": "Keeps this node's role and edges; replaces only its Bot or conversation",
-  "当前没有可用的在线主机或 Bot": "No online hosts or Bots are currently available",
   "查看「{0}」中的 {1} 项结果": "View {1} match(es) in “{0}”",
   "OpenCode 不提供统一账号原生额度接口，仅统计本会话 token 与费用。": "OpenCode does not expose a unified account quota API; only per-session tokens and cost are tracked.",
   "OpenCode 模型必须包含提供商，例如 provider/model。请从列表选择，或填写完整 ID。": "OpenCode models require a provider prefix, such as provider/model. Choose one from the list or enter the full ID.",
@@ -8435,5 +8434,6 @@
   "连接中断，无法加载任务详情，恢复连接后自动刷新。": "Connection lost. Task details will load automatically once reconnected.",
   "连接中断，任务详情暂停实时刷新。": "Connection lost. Live detail updates are paused.",
   "刷新任务详情失败，正在重试…": "Failed to refresh task detail. Retrying…",
-  "刷新任务详情失败，当前展示最近一次记录。": "Failed to refresh task detail. Showing the last loaded snapshot."
+  "刷新任务详情失败，当前展示最近一次记录。": "Failed to refresh task detail. Showing the last loaded snapshot.",
+  "当前没有可用的主机或 Bot": "No hosts or Bots are currently available"
 }

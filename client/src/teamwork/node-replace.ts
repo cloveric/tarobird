@@ -1,4 +1,7 @@
 import type { TeamworkNode, TeamworkWorkflowConfig } from "../../../src/client-protocol/teamwork.js";
+import type { AdhdHost } from "../AdhdBoard.js";
+import { conversationSortAt } from "../conversation-inbox.js";
+import { isDispatcher } from "../dispatcher.js";
 import type { AssistantTarget } from "./assistant-plan.js";
 
 export type TeamworkAgentTarget = Pick<
@@ -9,6 +12,79 @@ export type TeamworkAgentTarget = Pick<
   conversationId?: string;
   conversationTitle?: string;
 };
+
+export interface NodeReplaceTarget extends AssistantTarget {
+  hostOnline: boolean;
+  memberBotIds?: readonly string[];
+  memberBotNames?: readonly string[];
+}
+
+/**
+ * Build candidate targets for the in-place node Agent picker, aligned strictly with
+ * the Team work left palette:
+ * - Includes all ready, non-blocked Hosts (both online and offline, carrying `hostOnline`).
+ * - Lists each managed, non-deleted, non-dispatcher Bot once under its Host.
+ * - Lists each non-archived, non-hidden conversation with >= 1 Bot ONCE per Host
+ *   (deduplicating multi-Bot group chats instead of emitting one row per member Bot),
+ *   ordered by recency.
+ */
+export function buildNodeReplaceTargets(hosts: readonly AdhdHost[]): NodeReplaceTarget[] {
+  const result: NodeReplaceTarget[] = [];
+  for (const { host, connection, directory, blocked } of hosts) {
+    if (blocked || host.state !== "ready") continue;
+    const hostOnline = connection?.state.status === "online";
+    const rawBots = directory?.bots ?? connection?.state.bots ?? [];
+    const bots = rawBots.filter(bot => bot.managed && !bot.deletedAt && !isDispatcher(bot));
+    const botsById = new Map(bots.map(bot => [bot.id, bot]));
+    const rawBotsById = new Map(rawBots.map(bot => [bot.id, bot]));
+
+    for (const bot of bots) {
+      result.push({
+        key: JSON.stringify([host.publicKey, bot.id]),
+        hostId: host.id,
+        hostPublicKey: host.publicKey,
+        hostName: host.name,
+        hostOnline,
+        botId: bot.id,
+        botName: bot.name,
+      });
+    }
+
+    const chatsByRecency = (directory?.conversations ?? [])
+      .filter(chat => !chat.archived && !chat.hidden && chat.botIds.length > 0)
+      .sort(
+        (a, b) =>
+          conversationSortAt(directory?.activity[b.id], b.createdAt) -
+          conversationSortAt(directory?.activity[a.id], a.createdAt),
+      );
+
+    const seenConversationIds = new Set<string>();
+    for (const chat of chatsByRecency) {
+      if (seenConversationIds.has(chat.id)) continue;
+      seenConversationIds.add(chat.id);
+      const memberBotIds = [...new Set(chat.botIds)];
+      const primaryBotId = memberBotIds.find(id => botsById.has(id)) ?? memberBotIds[0]!;
+      const primaryBot = botsById.get(primaryBotId) ?? rawBotsById.get(primaryBotId);
+      const memberBotNames = memberBotIds.map(
+        id => botsById.get(id)?.name ?? rawBotsById.get(id)?.name ?? id,
+      );
+      result.push({
+        key: JSON.stringify([host.publicKey, "conversation", chat.id]),
+        hostId: host.id,
+        hostPublicKey: host.publicKey,
+        hostName: host.name,
+        hostOnline,
+        botId: primaryBotId,
+        botName: primaryBot?.name ?? primaryBotId,
+        memberBotIds,
+        memberBotNames,
+        conversationId: chat.id,
+        conversationTitle: chat.title,
+      });
+    }
+  }
+  return result;
+}
 
 /**
  * Returns true when `target` represents the exact same agent binding already on `node`.
@@ -76,19 +152,24 @@ export function replaceTeamworkNodeAgent(
 
 const fold = (value: string) => value.normalize("NFKC").toLocaleLowerCase();
 
-/** Every space-separated word must match the conversation title, Bot name, engine, host name or key tail. */
-export function matchAgentTargets(
-  targets: readonly AssistantTarget[],
+/** Every space-separated word must match the conversation title, Bot name(s), engine(s), host name or key tail. */
+export function matchAgentTargets<
+  T extends AssistantTarget & { memberBotIds?: readonly string[]; memberBotNames?: readonly string[] },
+>(
+  targets: readonly T[],
   query: string,
   botEngine?: (hostPublicKey: string, botId: string) => string | undefined,
-): AssistantTarget[] {
+): T[] {
   const words = fold(query).split(/\s+/u).filter(Boolean);
   if (!words.length) return [...targets];
   return targets.filter(option => {
+    const botIds = option.memberBotIds?.length ? option.memberBotIds : [option.botId];
+    const botNames = option.memberBotNames?.length ? option.memberBotNames : [option.botName];
+    const engines = botIds.map(id => botEngine?.(option.hostPublicKey, id) ?? "").filter(Boolean);
     const text = fold([
       option.conversationId ? (option.conversationTitle ?? "") : "",
-      option.botName,
-      botEngine?.(option.hostPublicKey, option.botId) ?? "",
+      ...botNames,
+      ...engines,
       option.hostName,
       option.hostPublicKey.slice(-8),
     ].join("\n"));
