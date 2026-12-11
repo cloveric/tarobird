@@ -11,6 +11,8 @@ const MAX_URL_BYTES = 2048;
 const MAX_TOKEN_BYTES = 2048;
 const MAX_VAULT_BYTES = 16 * 1024;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+// Sent in an HTTP header: visible ASCII only, no spaces.
+const TOKEN_RE = /^[\x21-\x7e]+$/;
 const EPHEMERAL_PARTITION = 'tarobot-host-wake-ephemeral';
 
 const emptySchema = z.strictObject({});
@@ -63,7 +65,7 @@ export function validateHostWakeUrl(raw) {
 export function validateHostWakeToken(raw) {
   if (typeof raw !== 'string' || CONTROL_CHAR_RE.test(raw)) throw new Error('host_wake_invalid_token');
   const trimmed = raw.trim();
-  if (!trimmed || utf8Bytes(trimmed) > MAX_TOKEN_BYTES) {
+  if (!trimmed || !TOKEN_RE.test(trimmed) || utf8Bytes(trimmed) > MAX_TOKEN_BYTES) {
     throw new Error('host_wake_invalid_token');
   }
   return trimmed;

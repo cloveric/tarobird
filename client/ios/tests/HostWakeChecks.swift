@@ -145,7 +145,8 @@ for badUrl in [
     expect((try? HostWakeValidation.url(badUrl)) == nil, "invalid URL rejected: \(badUrl)")
 }
 expect((try? HostWakeValidation.token("  tok-123  ")) == "tok-123", "valid token accepted")
-for badTok in ["", "   ", "bad\nline", String(repeating: "x", count: 2049)] {
+expect((try? HostWakeValidation.token("abc!~XYZ_-.=/+")) == "abc!~XYZ_-.=/+", "visible ASCII token accepted")
+for badTok in ["", "   ", "bad\nline", String(repeating: "x", count: 2049), "two words", "tök", "令牌", "tok\u{00A0}en"] {
     expect((try? HostWakeValidation.token(badTok)) == nil, "invalid token rejected")
 }
 

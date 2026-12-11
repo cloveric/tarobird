@@ -9,6 +9,8 @@ const HOST_WAKE_ID_RE = /^hub_[0-9a-f]{64}$/;
 const MAX_URL_BYTES = 2048;
 const MAX_TOKEN_BYTES = 2048;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+// Sent in an HTTP header: visible ASCII only, no spaces.
+const TOKEN_RE = /^[\x21-\x7e]+$/;
 
 const metadataSchema = z.object({
   configured: z.boolean(),
@@ -109,11 +111,11 @@ export function validateHostWakeUrlInput(raw: string): { ok: true; url: string }
 
 export function validateHostWakeTokenInput(raw: string): { ok: true; token: string } | { ok: false; error: string } {
   if (CONTROL_CHAR_RE.test(raw)) {
-    return { ok: false, error: t("访问令牌包含无效字符或过长。") };
+    return { ok: false, error: t("访问令牌只能包含可见的 ASCII 字符（不能有空格），最长 2048 个字符。") };
   }
   const trimmed = raw.trim();
-  if (!trimmed || utf8Length(trimmed) > MAX_TOKEN_BYTES) {
-    return { ok: false, error: t("访问令牌包含无效字符或过长。") };
+  if (!trimmed || !TOKEN_RE.test(trimmed) || utf8Length(trimmed) > MAX_TOKEN_BYTES) {
+    return { ok: false, error: t("访问令牌只能包含可见的 ASCII 字符（不能有空格），最长 2048 个字符。") };
   }
   return { ok: true, token: trimmed };
 }
@@ -327,7 +329,7 @@ export function hostWakeErrorMessage(error: unknown): string {
   const code = error instanceof Error ? error.message : "";
   switch (code) {
     case "host_wake_invalid_url": return t("唤醒地址仅支持 https://，请检查格式后重试。");
-    case "host_wake_invalid_token": return t("访问令牌包含无效字符或过长。");
+    case "host_wake_invalid_token": return t("访问令牌只能包含可见的 ASCII 字符（不能有空格），最长 2048 个字符。");
     case "host_wake_vault_unavailable": return t("系统凭据存储暂不可用，无法读写唤醒配置。");
     default: return t("保存唤醒设置失败，请重试。");
   }

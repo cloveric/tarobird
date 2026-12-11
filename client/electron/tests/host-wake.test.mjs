@@ -45,7 +45,8 @@ test('URL, hostId, and token validators enforce HTTPS-only strict rules', () => 
     assert.throws(() => validateHostWakeUrl(badUrl), /host_wake_invalid_url/);
   }
   assert.equal(validateHostWakeToken('  secret-token-123  '), 'secret-token-123');
-  for (const badToken of ['', '   ', 'bad\nheader', 'bad\rheader', 'a'.repeat(2049)]) {
+  assert.equal(validateHostWakeToken('abc!~XYZ_-.=/+'), 'abc!~XYZ_-.=/+');
+  for (const badToken of ['', '   ', 'bad\nheader', 'bad\rheader', 'a'.repeat(2049), 'two words', 'tök', '令牌', 'tok\u00a0en']) {
     assert.throws(() => validateHostWakeToken(badToken), /host_wake_invalid_token/);
   }
 });

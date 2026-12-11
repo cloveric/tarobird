@@ -108,6 +108,15 @@ final class HostWakeStore {
         return false;
     }
 
+    /** Tokens go into an HTTP header: visible ASCII only, no spaces. */
+    private static boolean isVisibleAscii(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < 0x21 || c > 0x7E) return false;
+        }
+        return true;
+    }
+
     private static boolean hasWhitespace(String value) {
         for (int i = 0; i < value.length(); i++) {
             if (Character.isWhitespace(value.charAt(i))) return true;
@@ -143,6 +152,7 @@ final class HostWakeStore {
         if (raw == null || hasControlChars(raw)) throw new WakeException("host_wake_invalid_token");
         String trimmed = raw.trim();
         if (trimmed.isEmpty()
+            || !isVisibleAscii(trimmed)
             || trimmed.getBytes(StandardCharsets.UTF_8).length > MAX_TOKEN_BYTES) {
             throw new WakeException("host_wake_invalid_token");
         }

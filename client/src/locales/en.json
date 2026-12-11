@@ -8244,7 +8244,7 @@
   "唤醒地址格式无效，请检查后重试。": "Invalid wake URL format. Check the address and try again.",
   "唤醒地址仅支持 https://。": "Wake URL must use https://.",
   "唤醒地址仅支持 https://，请检查格式后重试。": "Wake URL must use https://. Check the address and try again.",
-  "访问令牌包含无效字符或过长。": "Access token contains invalid characters or is too long.",
+  "访问令牌只能包含可见的 ASCII 字符（不能有空格），最长 2048 个字符。": "Access token can contain only visible ASCII characters (no spaces), up to 2048 characters.",
   "系统凭据存储暂不可用，无法读写唤醒配置。": "System secure storage is unavailable; could not access wake settings.",
   "保存唤醒设置失败，请重试。": "Could not save wake settings. Try again.",
   "已保存唤醒设置。": "Wake settings saved.",

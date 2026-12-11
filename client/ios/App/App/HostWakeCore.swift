@@ -100,8 +100,10 @@ enum HostWakeValidation {
     static func token(_ raw: String?) throws -> String {
         guard let raw, !hasControlChars(raw) else { throw HostWakeError.invalidToken }
         let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        // Sent in an HTTP header: visible ASCII only, no spaces.
         guard !trimmed.isEmpty,
-              trimmed.utf8.count <= maxTokenBytes
+              trimmed.utf8.count <= maxTokenBytes,
+              trimmed.unicodeScalars.allSatisfy({ (0x21...0x7E).contains($0.value) })
         else { throw HostWakeError.invalidToken }
         return trimmed
     }

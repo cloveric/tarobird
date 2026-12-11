@@ -54,7 +54,8 @@ public final class HostWakeTest {
         }
 
         assertEquals("tok-123", HostWakeStore.validateToken("  tok-123  "));
-        for (String badTok : new String[] { null, "", "   ", "bad\nline", "x".repeat(2049) }) {
+        assertEquals("abc!~XYZ_-.=/+", HostWakeStore.validateToken("abc!~XYZ_-.=/+"));
+        for (String badTok : new String[] { null, "", "   ", "bad\nline", "x".repeat(2049), "two words", "t\u00f6k", "\u4ee4\u724c", "tok\u00a0en" }) {
             assertThrows(HostWakeStore.WakeException.class, () -> HostWakeStore.validateToken(badTok));
         }
     }

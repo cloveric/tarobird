@@ -81,6 +81,10 @@ describe("host-wake client contract", () => {
     expect(validateHostWakeUrlInput("https://wake.example.test/v1#frag").ok).toBe(false);
     expect(validateHostWakeTokenInput("  token-123 ").ok).toBe(true);
     expect(validateHostWakeTokenInput("bad\ntoken").ok).toBe(false);
+    expect(validateHostWakeTokenInput("abc!~XYZ_-.=/+").ok).toBe(true);
+    for (const badToken of ["two words", "tök", "令牌", "tok\u00a0en", "a".repeat(2049)]) {
+      expect(validateHostWakeTokenInput(badToken).ok, badToken).toBe(false);
+    }
   });
 
   it("enforces 60s per-host cooldown on send-triggered wakes while letting manual retries and tests bypass it", async () => {
