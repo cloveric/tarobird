@@ -5,7 +5,7 @@
 // 4. Timer-driven UDP start & retry works on a static screen without TCP frame paint (no manual refresh needed)
 // 5. Static screen (2+ min idle) never triggers false UDP stall/RTC_INACTIVE_MS fallback; dead DC heartbeat still retires
 // 6. Brief ICE disconnected blip recovers within bounded grace; sustained disconnect retires cleanly
-// 7. Route-aware jitter/playout targets avoid 0 ms judder and initial direct connect survives past 1800 ms
+// 7. Initial direct connect survives past 1800 ms
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SCREEN_FRAME_FRESH_MS, type ScreenJoin } from "../../src/client-protocol/remote-screen.js";
 import { SCREEN_RTC_INPUT_CHANNEL, SCREEN_RTC_SEQUENCE_START, type ScreenRtcFrame, type ScreenRtcMode } from "../../src/client-protocol/screen-rtc.js";
@@ -15,7 +15,6 @@ import {
   SCREEN_RTC_DIRECT_PICTURE_WAIT_MS,
   SCREEN_RTC_ICE_DISCONNECTED_GRACE_MS,
   SCREEN_RTC_RELAY_PICTURE_WAIT_MS,
-  screenRtcPlayoutTargetMs,
 } from "../src/screen-rtc-receiver.js";
 import type { ScreenViewerPort, ScreenViewerTransport } from "../src/screen-viewer-transport.js";
 
@@ -649,11 +648,7 @@ it("tolerates a brief ICE disconnected blip within bounded grace for connectivit
   lab.viewer.dispose();
 });
 
-it("applies route-aware non-zero jitter/playout targets and gives initial direct UDP connect a realistic budget past 1800 ms", async () => {
-  expect(screenRtcPlayoutTargetMs("lan")).toBe(8);
-  expect(screenRtcPlayoutTargetMs("tailscale")).toBe(16);
-  expect(screenRtcPlayoutTargetMs("p2p")).toBe(20);
-  expect(screenRtcPlayoutTargetMs("relay")).toBe(30);
+it("keeps zero jitter/playout targets and gives initial direct UDP connect a realistic budget past 1800 ms", async () => {
   expect(SCREEN_RTC_DIRECT_PICTURE_WAIT_MS).toBeGreaterThanOrEqual(4000);
   expect(SCREEN_RTC_RELAY_PICTURE_WAIT_MS).toBeGreaterThanOrEqual(5000);
 
@@ -661,8 +656,8 @@ it("applies route-aware non-zero jitter/playout targets and gives initial direct
   lab.tcpStream(1);
   await vi.advanceTimersByTimeAsync(250);
   const peerRec = lab.peers[0]!;
-  expect(peerRec.receiver.jitterBufferTarget).toBe(16);
-  expect(peerRec.receiver.playoutDelayHint).toBeCloseTo(0.016, 6);
+  expect(peerRec.receiver.jitterBufferTarget).toBe(0);
+  expect(peerRec.receiver.playoutDelayHint).toBe(0);
 
   // First picture arrives at 3000 ms (past the old premature 1800 ms cutoff): succeeds cleanly!
   await vi.advanceTimersByTimeAsync(2_750);
@@ -672,13 +667,13 @@ it("applies route-aware non-zero jitter/playout targets and gives initial direct
   expect(lab.viewer.state.rtcVideoActive).toBe(true);
   lab.viewer.dispose();
 
-  // Relay mode applies 30 ms playout/jitter target (no 0 ms judder).
+  // Relay mode keeps the same zero playout/jitter target.
   const relayLab = await createLab({ allowModes: mode => mode === "relay", join: { rtcRelayFirst: true } });
   relayLab.tcpStream(1);
   await vi.advanceTimersByTimeAsync(250);
   expect(relayLab.peers.at(-1)?.mode).toBe("relay");
-  expect(relayLab.peers.at(-1)?.receiver.jitterBufferTarget).toBe(30);
-  expect(relayLab.peers.at(-1)?.receiver.playoutDelayHint).toBeCloseTo(0.03, 6);
+  expect(relayLab.peers.at(-1)?.receiver.jitterBufferTarget).toBe(0);
+  expect(relayLab.peers.at(-1)?.receiver.playoutDelayHint).toBe(0);
   relayLab.viewer.dispose();
 });
 

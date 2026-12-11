@@ -88,24 +88,6 @@ export const SCREEN_RTC_RELAY_PICTURE_WAIT_MS = 6_000;
 /** Bounded grace window before retiring a painted UDP peer on ICE disconnected. */
 export const SCREEN_RTC_ICE_DISCONNECTED_GRACE_MS = 5_000;
 
-/** Route-aware jitter buffer / playout target (ms) so minor Wi-Fi/WAN/relay
- * packet jitter is absorbed cleanly instead of causing zero-buffer frame-drop judder. */
-export function screenRtcPlayoutTargetMs(mode: ScreenRtcMode): number {
-  switch (mode) {
-    case "lan": return 8;
-    case "tailscale": return 16;
-    case "p2p": return 20;
-    case "relay": return 30;
-  }
-}
-
-function applyPlayoutTarget(receiver: (RTCRtpReceiver & { playoutDelayHint?: number; jitterBufferTarget?: number }) | undefined, mode: ScreenRtcMode): void {
-  if (!receiver) return;
-  const targetMs = screenRtcPlayoutTargetMs(mode);
-  try { if ("playoutDelayHint" in receiver) receiver.playoutDelayHint = targetMs / 1000; } catch { /* unsupported */ }
-  try { if ("jitterBufferTarget" in receiver) receiver.jitterBufferTarget = targetMs; } catch { /* unsupported */ }
-}
-
 type RouteStatsCheck =
   | { status: "ok"; route: RtcRoute }
   | { status: "invalid" }
@@ -785,7 +767,10 @@ export class ScreenRtcReceiver {
       if (this.attempt !== a || event.track.kind !== "video") return;
       a.track = event.track;
       const receiver = event.receiver as (RTCRtpReceiver & { playoutDelayHint?: number; jitterBufferTarget?: number }) | undefined;
-      applyPlayoutTarget(receiver, a.mode);
+      if (receiver) {
+        try { if ("playoutDelayHint" in receiver) receiver.playoutDelayHint = 0; } catch { /* unsupported */ }
+        try { if ("jitterBufferTarget" in receiver) receiver.jitterBufferTarget = 0; } catch { /* unsupported */ }
+      }
       video.srcObject = new MediaStream([event.track]);
       void video.play().catch(() => undefined);
       pollStats();
@@ -852,7 +837,10 @@ export class ScreenRtcReceiver {
       if (this.probe !== p || event.track.kind !== "video") return;
       p.track = event.track;
       const receiver = event.receiver as (RTCRtpReceiver & { playoutDelayHint?: number; jitterBufferTarget?: number }) | undefined;
-      applyPlayoutTarget(receiver, p.mode);
+      if (receiver) {
+        try { if ("playoutDelayHint" in receiver) receiver.playoutDelayHint = 0; } catch { /* unsupported */ }
+        try { if ("jitterBufferTarget" in receiver) receiver.jitterBufferTarget = 0; } catch { /* unsupported */ }
+      }
       video.srcObject = new MediaStream([event.track]);
       void video.play().catch(() => undefined);
       pollStats();

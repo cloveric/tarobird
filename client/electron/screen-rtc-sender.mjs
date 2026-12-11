@@ -5,7 +5,7 @@ import { screenRtcBitrateBudget } from '../../src/client-protocol/screen-quality
 
 const SEND_META_EVERY_MS = 40;
 const STATS_POLL_MS = 1000;
-const SAMPLE_EARLY_MS = 2;
+const HD_SAMPLE_EARLY_MS = 2;
 const MAX_DC_INPUT_BYTES = SCREEN_MAX_CONTROL_BYTES;
 const MAX_CLOCK_UNCERTAINTY_MS = 500;
 // Signed 32-bit 90 kHz RTP delta covers ~6.6 hours; allow long static-screen
@@ -46,7 +46,7 @@ export class ScreenRtcSender {
     this.profile = profile;
     this.hd = profile.h264Only;
     this.quality = profile.quality ?? (this.hd ? (encode.width > 2560 || encode.height > 2560 ? 'sharp' : 'qhd') : (encode.width <= 1280 && encode.height <= 800 ? 'smooth' : 'balanced'));
-    this.maxFps = Math.min(profile.fps, SCREEN_RTC_HD_H264_MAX_FPS);
+    this.maxFps = this.hd ? Math.min(profile.fps, SCREEN_RTC_HD_H264_MAX_FPS) : profile.fps;
     this.canvas = undefined;
     this.context = undefined;
     this.timestamps = new Map();
@@ -148,13 +148,13 @@ export class ScreenRtcSender {
     const negotiatedH264 = /^a=rtpmap:\d+\s+H264\//im.test(answer);
     const targetFps = this.hd
       ? Math.min(this.profile.fps, negotiatedH264 ? SCREEN_RTC_HD_H264_MAX_FPS : SCREEN_RTC_HD_MAX_FPS)
-      : Math.min(this.profile.fps, SCREEN_RTC_HD_H264_MAX_FPS);
+      : this.profile.fps;
     this.maxFps = targetFps;
     const params = sender.getParameters();
     if (params.encodings.length) {
       params.encodings[0].maxBitrate = budget.maxBitrate;
       params.encodings[0].maxFramerate = targetFps;
-      params.degradationPreference = 'maintain-framerate';
+      params.degradationPreference = this.hd ? 'balanced' : 'maintain-framerate';
       await sender.setParameters(params);
     }
     this.abort.signal.throwIfAborted();
@@ -296,14 +296,13 @@ export class ScreenRtcSender {
     if (!this.writer || this.writing || this.peer?.connectionState !== 'connected') return;
     const perfMs = this.perf();
     const rect = frame?.visibleRect;
-    if (rect) {
-      if (this.hd && (rect.width < this.encode.width || rect.height < this.encode.height)) { this.fail(); return; }
-      // Anchor the cadence to the encoder clock for all presets. Restarting the
-      // interval at each accepted frame silently halves a 75 Hz source targeting
-      // 60 fps, and unpaced 120/144 Hz input starves lower presets.
+    if (this.hd && rect) {
+      if (rect.width < this.encode.width || rect.height < this.encode.height) { this.fail(); return; }
+      // Anchor the cadence to the encoder clock. Restarting the interval at
+      // each accepted frame silently halves a 75 Hz source targeting 60 fps.
       const interval = 1000 / this.maxFps;
       const due = this.nextSampleAt ?? perfMs;
-      if (perfMs + SAMPLE_EARLY_MS < due) return;
+      if (perfMs + HD_SAMPLE_EARLY_MS < due) return;
       this.nextSampleAt = perfMs - due >= interval ? perfMs + interval : due + interval;
     }
     if (this.firstWrittenPerf === undefined) {

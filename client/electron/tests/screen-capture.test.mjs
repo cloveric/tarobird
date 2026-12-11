@@ -1345,7 +1345,7 @@ test('ScreenRtcSender survives 2-minute static-screen RTP gap, re-anchors NTP dr
   });
   t.after(() => sender.close());
   await sender.open();
-  assert.equal(setParamsCalls[0].degradationPreference, 'maintain-framerate', 'lower presets must also use maintain-framerate instead of balanced FPS halving');
+  assert.equal(setParamsCalls[0].degradationPreference, 'maintain-framerate', 'lower presets keep maintain-framerate');
   assert.equal(setParamsCalls[0].encodings[0].maxFramerate, 60);
   peerRef.onconnectionstatechange?.();
   await tick();

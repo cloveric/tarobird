@@ -378,8 +378,8 @@ it("uses direct <video> playback with playoutDelayHint=0, DataChannel input, sin
   try {
     await expect(rtc.start({ width: 2560, height: 1440 })).resolves.toBe(true);
     await vi.advanceTimersByTimeAsync(50);
-    expect(receiverObj.playoutDelayHint).toBe(0.008);
-    expect(receiverObj.jitterBufferTarget).toBe(8);
+    expect(receiverObj.playoutDelayHint).toBe(0);
+    expect(receiverObj.jitterBufferTarget).toBe(0);
 
     // First HD paint still requires exact 2560x1440; smaller initial frame is ignored.
     rtc.receive(stamp(1));
