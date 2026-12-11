@@ -3,7 +3,10 @@ import { invoke } from "./desktop-bridge.js";
 import { nativePlatform } from "./native.js";
 import { UnifiedPush } from "./unifiedpush.js";
 
-const iosSettings = registerPlugin<{ open(): Promise<void> }>("TaroBotNotificationSettings");
+const iosSettings = registerPlugin<{
+  open(): Promise<void>;
+  clearDelivered(options?: { hostId?: string }): Promise<void>;
+}>("TaroBotNotificationSettings");
 
 /** Platforms with a fixed system destination. Android and iOS open TaroBird's
  * settings; Windows opens Notifications. macOS has no documented per-app URL,
@@ -22,4 +25,23 @@ export async function openSystemNotificationSettings(): Promise<void> {
   if (platform === "ios") return iosSettings.open();
   if (platform === "windows" || platform === "macos") return invoke<void>("desktop_notification_settings");
   throw new Error("notification_settings_unavailable");
+}
+
+/** Clears delivered iOS notifications directly through UNUserNotificationCenter
+ * so cleanup works even before APNs registration has occurred during this launch. */
+export async function clearIOSDeliveredNotifications(hostId?: string): Promise<void> {
+  if (nativePlatform() !== "ios") return;
+  try {
+    await iosSettings.clearDelivered(hostId ? { hostId } : {});
+  } catch (error: unknown) {
+    const code = error && typeof error === "object" && "code" in error ? error.code : "";
+    if (code === "UNIMPLEMENTED" || code === "UNAVAILABLE" || error instanceof TypeError) {
+      if (!hostId) {
+        const { PushNotifications } = await import("@capacitor/push-notifications");
+        await PushNotifications.removeAllDeliveredNotifications().catch(() => undefined);
+      }
+      return;
+    }
+    throw error;
+  }
 }

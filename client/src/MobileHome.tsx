@@ -49,6 +49,7 @@ import { MOBILE_INBOX_FILTERS, type MobileInboxFilter } from './mobile-filter-sw
 import { MobileConversationActions } from './MobileConversationActions.js';
 import { mobileListAvatarSizes, type LayoutDensity } from './layout-density.js';
 import { getPluginRegistry, resolvePluginScopeId, type PluginStoreState } from './plugin-registry.js';
+import { nativePlatform } from './native.js';
 import './sidebar-layout.css';
 
 const ListAvatarSize = createContext(48);
@@ -832,11 +833,21 @@ function BotsPane({ hosts, activeHostId, needle, browseBot, botCounts, newChat, 
   );
 }
 
-function notificationSummary(host: MobileHost | undefined): string {
+function platformPushConfigured(notifications: NonNullable<HubConnection['state']['notifications']>, platform = nativePlatform()): boolean {
+  switch (platform) {
+    case 'ios': return notifications.providers.apns;
+    case 'android': return notifications.providers.fcm || notifications.providers.unifiedpush;
+    case 'macos':
+    case 'windows': return true;
+    case 'web': return notifications.providers.webpush && !!notifications.vapidPublicKey;
+  }
+}
+
+export function notificationSummary(host: MobileHost | undefined, platform = nativePlatform()): string {
   const state = host?.connection.state;
   if (!state || state.status !== 'online') return t('连接主机后可设置');
   if (!state.notifications) return t('查看通知权限与接收状态');
-  if (!Object.values(state.notifications.providers).some(Boolean)) return t('后台推送尚未配置');
+  if (!platformPushConfigured(state.notifications, platform)) return t('后台推送尚未配置');
   return state.notifications.preferences.enabled ? t('已请求提醒 · 点此检查接收状态') : t('未开启 · 点此设置');
 }
 

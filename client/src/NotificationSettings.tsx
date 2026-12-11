@@ -8,6 +8,7 @@ import { Info, MessageCircle, FileText, CircleAlert, Bell, Eye, Volume2, Chevron
 import { openSystemNotificationSettings, supportsSystemNotificationSettings } from "./notification-system-settings.js";
 import { createDesktopNotificationShortcut, DesktopNotificationPermissionError, DesktopNotificationShortcutError, type DesktopNotificationDiagnostics } from "./desktop-notifications.js";
 import { nativePlatform, autostartEnabled, setAutostart } from "./native.js";
+import { apnsTopicFor, ApnsTopicError, nativeApnsTopic, type ApnsTopicIssue } from "./apns-topic.js";
 import { authorizeDesktopNotifications, enableNotifications, SystemNotificationPermissionError, updateNotificationMutedBots, updateNotificationPreferences, type NotificationState } from "./notifications.js";
 import { Avatar } from "./Avatar.js";
 import { RuntimeHostContext } from "./RuntimeHost.js";
@@ -25,11 +26,28 @@ type NotificationAccepted =
 type Blocker = { title: string; detail: string; recheck: boolean };
 const browserBlocked = () => "Notification" in window && Notification.permission === "denied";
 const blockedBrowser = (): Blocker => ({ title: t("浏览器已阻止通知"), detail: t("请在浏览器的网站设置中允许此网站发送通知，然后点「重新检查」。"), recheck: true });
+function apnsTopicIssue(state: NotificationState, topic?: string): ApnsTopicIssue | undefined {
+  if (!Array.isArray(state.apnsTopics)) return "apns_topic_unsupported";
+  if (!topic) return undefined;
+  try { apnsTopicFor(state, topic); return undefined; }
+  catch (error) { return error instanceof ApnsTopicError ? error.code : undefined; }
+}
 /** Mirrors enableNotifications' preconditions, so the next step is explained
  * before Enable is pressed instead of arriving only as its error. */
-function enableBlocker(platform: Platform, state: NotificationState, unifiedActive?: boolean): Blocker | undefined {
+export function enableBlocker(platform: Platform, state: NotificationState, unifiedActive?: boolean, iosTopic?: string): Blocker | undefined {
   if (platform === "macos" || platform === "windows") return undefined;
-  if (platform === "ios") return state.providers.apns ? undefined : { title: t("此主机尚未配置 iPhone / iPad 推送"), detail: t("需要主机管理员在 Hub 配置中启用 APNs，此设备才能在后台收到提醒。配置完成后点「重新检查」。"), recheck: true };
+  if (platform === "ios") {
+    if (!state.providers.apns) return { title: t("此主机尚未配置 iPhone / iPad 推送"), detail: t("需要主机管理员在 Hub 配置中启用 APNs，此设备才能在后台收到提醒。配置完成后点「重新检查」。"), recheck: true };
+    const issue = apnsTopicIssue(state, iosTopic);
+    if (issue) return {
+      title: t("主机无法向此 App 推送"),
+      detail: issue === "apns_topic_unsupported"
+        ? t("请先更新主机，再重新检查。消息仍会正常同步。")
+        : t("请让主机管理员在 APNs 配置中允许此 App 的标识，再重新检查。消息仍会正常同步。"),
+      recheck: true,
+    };
+    return undefined;
+  }
   if (platform === "android") {
     // Unknown UnifiedPush state keeps the original button; an active
     // registration is re-enabled through the same queued UnifiedPush path.
@@ -77,8 +95,15 @@ export function NotificationSettings({ connection, dirtyChange, busyChange }: { 
   const [receipt, setReceipt] = useState<NotificationState>();
   const preferences = state?.preferences;
   const [unifiedActive, setUnifiedActive] = useState<boolean>();
+  const [iosTopic, setIosTopic] = useState<string>();
   const request = useRef(0), lifetime = useRef(0);
   const platform = nativePlatform();
+  useEffect(() => {
+    if (platform !== "ios") return;
+    let active = true;
+    void nativeApnsTopic().then((topic) => { if (active) setIosTopic(topic); }, () => undefined);
+    return () => { active = false; };
+  }, [platform]);
   const load = useCallback(async () => {
     const id = ++request.current; setLoading(true);
     try { await connection.refreshNotificationPreferences(); if (id === request.current) setLoadFailed(false); return true; }
@@ -131,7 +156,7 @@ export function NotificationSettings({ connection, dirtyChange, busyChange }: { 
   const loadNotice = loadFailed && <div className="settings-callout" role="alert"><Info size={16} aria-hidden="true"/><div><strong>{t("通知设置暂时无法刷新")}</strong><p>{state ? receipt === state ? t("已保存的修改仍然有效。重新检查可获取主机上的最新设置。") : t("当前显示的是上次读取的设置，可能不是最新。") : t("未能读取主机上的通知设置，请重试。")}</p>{retry}</div></div>;
   if (!state || !preferences) return <><h3>{t("通知")}</h3>{lede}{!online ? <p role="status" className="settings-offline">{t("连接主机后即可设置通知。")}</p> : loadNotice || <p role="status" className="muted">{t("正在读取通知设置…")}</p>}</>;
   const currentState = { ...state, preferences }, enabled = preferences.enabled;
-  const blocker = enabled ? platform === "web" && browserBlocked() ? blockedBrowser() : undefined : enableBlocker(platform, currentState, unifiedActive);
+  const blocker = enabled ? platform === "web" && browserBlocked() ? blockedBrowser() : undefined : enableBlocker(platform, currentState, unifiedActive, iosTopic);
   const deviceZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const activeQuiet = !!quietStart && !!quietEnd && quietStart !== quietEnd;
   const zoneDirty = activeQuiet && deviceZone !== preferences.timeZone;

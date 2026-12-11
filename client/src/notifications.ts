@@ -12,6 +12,7 @@ import { stopSystemPushMaintenance } from "./system-push.js";
 import { apnsTopicFor, ApnsTopicError, nativeApnsTopic } from "./apns-topic.js";
 import { runtimeHostId, type RuntimeHost } from "./host-registry.js";
 import { clearDesktopNotifications, desktopNotificationDenied, desktopNotificationPermission, desktopNotificationsSupported, listenDesktopNotifications, observeDesktopNotificationIntent, showDesktopNotification, type DesktopNotificationIntent } from "./desktop-notifications.js";
+import { clearIOSDeliveredNotifications } from "./notification-system-settings.js";
 
 const pushScope = (id: string) => `/push-host/${id}/`;
 // Retain only in-flight work, not a permanent map of removed host identities.
@@ -163,6 +164,9 @@ export function installPushActions(scope = new ListenerScope()): () => void {
   else if (Capacitor.isNativePlatform()) scope.listen<unknown>(async (emit, active) => {
     const { PushNotifications } = await import("@capacitor/push-notifications"); if (!active()) return;
     const listener = await PushNotifications.addListener("pushNotificationActionPerformed", (action) => {
+      // iOS delivers dismissals ("dismiss") through the same listener. Only
+      // navigate on an actual tap (or legacy/test envelopes omitting actionId).
+      if (action.actionId && action.actionId !== "tap") return;
       // Native provider envelopes include APNs' aps and may add SDK metadata.
       // Project only the wire fields here; their values still pass the strict
       // shared schema, including host identity and the legacy wire title.
@@ -219,8 +223,13 @@ export async function clearLocalPush(): Promise<void> {
   if (isDesktop()) { if (await desktopNotificationsSupported()) await clearDesktopNotifications(); }
   else if (Capacitor.isNativePlatform()) {
     const { PushNotifications } = await import("@capacitor/push-notifications");
-    await PushNotifications.unregister();
-    await PushNotifications.removeAllDeliveredNotifications();
+    if (Capacitor.getPlatform() === "ios") {
+      await PushNotifications.unregister().catch(() => undefined);
+      await clearIOSDeliveredNotifications();
+    } else {
+      await PushNotifications.unregister();
+      await PushNotifications.removeAllDeliveredNotifications();
+    }
   } else if (!isDesktop() && "serviceWorker" in navigator) {
     const worker = await navigator.serviceWorker.getRegistration();
     // WebKit exposes partial notification APIs in unsupported contexts. Only
@@ -244,6 +253,8 @@ export async function clearHostPush(host: RuntimeHost): Promise<void> {
     if (Capacitor.getPlatform() === "android") {
       await clearUnifiedPush(pushScopeForHost(host));
       await UnifiedPush.clearHostNotifications?.({ hostId: host.id }).catch(() => undefined);
+    } else if (Capacitor.getPlatform() === "ios") {
+      await clearIOSDeliveredNotifications(host.id).catch(() => undefined);
     }
     return;
   }

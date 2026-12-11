@@ -99,6 +99,13 @@ export function installNativeEvents(resume: () => void, scope = new ListenerScop
     return scope.close;
   }
   if (Capacitor.isNativePlatform()) {
+    let activeEvents = 0;
+    const setNativeActive = (isActive: boolean, emitResume = false) => {
+      activeEvents++;
+      nativeAppActive = isActive;
+      window.dispatchEvent(new Event(NATIVE_ACTIVE_EVENT));
+      if (emitResume && isActive) { resume(); window.dispatchEvent(new Event(PUSH_FOREGROUND_EVENT)); }
+    };
     scope.listen<Event>((emit) => {
       const interact = (event: Event) => { if (event.isTrusted && deferredDeepLink) deferredDeepLink = undefined; };
       const events = ["pointerdown", "keydown", "click"];
@@ -123,11 +130,21 @@ export function installNativeEvents(resume: () => void, scope = new ListenerScop
     scope.listen<{ isActive: boolean }>(async (emit, active) => {
       const { App } = await import("@capacitor/app"); if (!active()) return;
       const listener = await App.addListener("appStateChange", emit); return () => listener.remove();
-    }, (event) => {
-      nativeAppActive = event.isActive;
+    }, (event) => setNativeActive(event.isActive, true));
+    scope.listen<void>(async (emit, active) => {
+      const { App } = await import("@capacitor/app"); if (!active() || typeof App.addListener !== "function") return;
+      const listener = await App.addListener("pause", () => emit(undefined)); return () => listener.remove();
+    }, () => setNativeActive(false));
+    scope.listen<{ isActive: boolean } | undefined>(async (emit, active) => {
+      const { App } = await import("@capacitor/app"); if (!active() || typeof App.getState !== "function") return;
+      const before = activeEvents;
+      const state = await App.getState();
+      if (active() && before === activeEvents && typeof state?.isActive === "boolean") emit(state);
+    }, (state) => {
+      if (!state || state.isActive === nativeAppActive) return;
+      nativeAppActive = state.isActive;
       window.dispatchEvent(new Event(NATIVE_ACTIVE_EVENT));
-      if (event.isActive) { resume(); window.dispatchEvent(new Event(PUSH_FOREGROUND_EVENT)); }
-    });
+    }, { retry: false });
     return scope.close;
   }
   const navigate = () => { const params = new URLSearchParams(location.hash.slice(1)); const conversation = params.get("conversation"); const message = params.get("message"), host = params.get("host"); if (conversation) { const query = new URLSearchParams(); if (message) query.set("message", message); if (host) query.set("host", host); navigateDeepLink(`tarocub://conversation/${conversation}?${query}`); } };
