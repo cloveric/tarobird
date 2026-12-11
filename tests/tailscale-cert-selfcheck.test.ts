@@ -908,6 +908,11 @@ describe("localized self-check and phone Tailscale TLS diagnostics (zh / en / ja
         expect(clientWithPort).toContain("24567");
         expect(clientWithPort).not.toContain("{0}");
         expect(clientWithPort.length).toBeGreaterThan(20);
+        if (reason === "tailscale_serve_conflict") {
+          // Re-preparing the desktop route keeps the same port: never offer it here.
+          expect(clientWithPort).toContain("Tailscale Serve");
+          expect(clientWithPort).not.toMatch(/重新准备线路|re-prepare|再準備/);
+        }
 
         const clientWithoutPort = routeSelfCheckConflictMessage({ reason });
         expect(clientWithoutPort).not.toContain("{0}");

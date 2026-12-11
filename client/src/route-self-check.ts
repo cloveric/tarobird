@@ -24,7 +24,7 @@ export function routeSelfCheckConflictMessage(
   switch (entry.reason) {
     case "tailscale_serve_conflict":
       return port !== undefined
-        ? t("检测到 Tailscale 端口 {0} 当前由 Tailscale Serve（或 Tailscale HTTPS）返回了 *.ts.net 证书，与主机私有 TLS 证书不匹配，暂不显示该二维码。请先停用或调整 Tailscale Serve 占用的端口 {0}，或在「设置其他连接方式」中重新准备线路 / 改用局域网或 VPS 中转。", port)
+        ? t("检测到 Tailscale 端口 {0} 当前由 Tailscale Serve（或 Tailscale HTTPS）返回了 *.ts.net 证书，与主机私有 TLS 证书不匹配，暂不显示该二维码。请先停用端口 {0} 上的 Tailscale Serve，或把它改到其他端口，然后重试；也可以在「设置其他连接方式」中改用局域网或 VPS 中转。", port)
         : t("检测到该 Tailscale 端口当前由 Tailscale Serve（或 Tailscale HTTPS）返回了 *.ts.net 证书，与主机私有 TLS 证书不匹配。请先停用或调整 Tailscale Serve 的端口（避免与 TaroBird 主机端口冲突），然后重试。");
     case "host_ca_mismatch":
       return port !== undefined
