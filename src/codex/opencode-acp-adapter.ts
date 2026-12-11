@@ -1592,7 +1592,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
   private async buildPromptBlocks(
     worker: Worker,
     input: CodexUserMessageInput,
-  ): Promise<{ blocks: ContentBlock[]; appliedInstructions?: string }> {
+  ): Promise<{ blocks: ContentBlock[]; appliedInstructions?: string | null }> {
     const sections: string[] = [];
     const stableInstructions = input.instructions?.trim();
     let appliedInstructions: string | undefined;
@@ -1666,7 +1666,9 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       const trailingContext = [...sections, ...(attachedFilesSection ? [attachedFilesSection] : [])].join("\n\n");
       if (trailingContext) blocks.push({ type: "text", text: trailingContext });
       blocks.push(...attachmentBlocks);
-      return { blocks, appliedInstructions };
+      // A native command may drop this trailing block (and `/compact` compacts it away);
+      // null makes the next prompt send the instructions again.
+      return { blocks, appliedInstructions: null };
     }
 
     if (attachedFilesSection) {
@@ -1741,7 +1743,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     input: CodexUserMessageInput,
     goalAction?: Turn["goalAction"],
     goalObjective?: string,
-    appliedInstructions?: string,
+    appliedInstructions?: string | null,
   ): Promise<CodexAdapterResponse> {
     return new Promise<CodexAdapterResponse>((resolve, reject) => {
       const turn: Turn = {
@@ -1807,7 +1809,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
 
       input.onEngineEvent && void turn.eventChain;
       if (appliedInstructions !== undefined) {
-        worker.appliedInstructions = appliedInstructions;
+        worker.appliedInstructions = appliedInstructions ?? undefined;
       }
       input.onEngineInputCommitted?.();
 
@@ -2115,6 +2117,11 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
           };
         }
       }
+    }
+
+    // Compaction summarizes away the prompt that carried <system_instructions>; send them again next prompt.
+    if (kind === "session_info_update" && asRecord(meta?.["opencode/compaction"])?.status === "completed") {
+      worker.appliedInstructions = undefined;
     }
 
     const turn = worker.turn;
@@ -2790,9 +2797,11 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       if (candidates.length === 1) {
         void this.finishSubagent(worker, candidates[0]!, "done");
       } else if (candidates.length > 1) {
-        const mentioned = candidates.filter((sub) => text.includes(sub.childSessionId));
-        for (const sub of mentioned) {
-          void this.finishSubagent(worker, sub, "done");
+        // Seal the ones the wake names and every one with no open child tool. OpenCode sends no
+        // idle frame for them, so leaving them "running" would hold hasPendingNativeWork() true
+        // forever (blocking drain and idle reaping). One still inside a child tool stays open.
+        for (const sub of candidates) {
+          if (text.includes(sub.childSessionId) || sub.tools.size === 0) void this.finishSubagent(worker, sub, "done");
         }
       }
     }

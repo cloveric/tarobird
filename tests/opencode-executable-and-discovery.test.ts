@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -174,6 +174,35 @@ rl.on("line", (line) => {
       { id: "local/no-thinking", label: "No Thinking", provider: "local", modelId: "no-thinking", efforts: [""] },
     ]);
   });
+
+  it("deletes the probe session when ACP discovery times out after session/new", async () => {
+    const dir = await makeTempDir("oc-disc-timeout-");
+    const mockCli = path.join(dir, "mock-opencode.mjs");
+    const deletedFile = path.join(dir, "deleted.txt");
+    await writeFile(mockCli, `#!${process.execPath}
+import fs from "node:fs";
+import readline from "node:readline";
+if (process.argv[2] !== "acp") process.exit(1);
+const rl = readline.createInterface({ input: process.stdin });
+const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  if (req.method === "initialize") reply(req.id, { protocolVersion: 1 });
+  else if (req.method === "session/new") {
+    reply(req.id, { sessionId: "ses_probe_hang", configOptions: [{ id: "model", currentValue: "openai/a", options: [{ value: "openai/a" }, { value: "openai/b" }] }] });
+  } else if (req.method === "session/delete") {
+    fs.writeFileSync(${JSON.stringify(deletedFile)}, req.params.sessionId);
+    reply(req.id, {});
+  }
+  // session/set_config_option never answers, so discovery hits its timeout.
+});
+`);
+    await chmod(mockCli, 0o755);
+
+    await discoverOpenCodeModels({ ...process.env, OPENCODE_EXECUTABLE: mockCli, TAROBOT_MODEL_DISCOVERY: "1" }, dir, true);
+    expect(await readFile(deletedFile, "utf8")).toBe("ses_probe_hang");
+  }, 30_000);
 
   it("falls back to `opencode models` when ACP probe fails and respects test hooks", async () => {
     const dir = await makeTempDir("oc-fallback-");

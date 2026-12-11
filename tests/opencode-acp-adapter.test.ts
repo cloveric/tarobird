@@ -506,6 +506,26 @@ rl.on("line", async (line) => {
         return;
       }
 
+      if (text.includes("[SUBAGENT_BG_PAIR_WAKE]")) {
+        const update = (u) => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: s.sessionId, update: u } });
+        for (const [tc, child, title] of [["tc_pa", "ses_pair_a", "Audit A"], ["tc_pb", "ses_pair_b", "Audit B"], ["tc_pc", "ses_pair_c", "Long build"]]) {
+          const childMeta = { "opencode/child-session": { id: child, parentID: s.sessionId, depth: 1, title } };
+          update({ sessionUpdate: "tool_call", toolCallId: tc, name: "subagent", title: "subagent", status: "in_progress", rawInput: { description: title } });
+          update({ sessionUpdate: "tool_call_update", toolCallId: tc, status: "completed", content: [{ type: "content", content: { type: "text", text: "The subagent is working in the background (sessionID: " + child + ")." } }] });
+          update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: title + " progress" }, _meta: childMeta });
+          if (child === "ses_pair_c") {
+            update({ sessionUpdate: "tool_call", toolCallId: "c_build", name: "bash", title: "bash", kind: "execute", status: "in_progress", rawInput: { command: "make" }, _meta: childMeta });
+          }
+        }
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "launched three" } });
+        send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+        setTimeout(() => {
+          update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Both audits finished: all clear." } });
+          update({ sessionUpdate: "usage_update", used: 1000, size: 200000 });
+        }, 40);
+        return;
+      }
+
       if (text.includes("[TOOL_AND_DIFF]")) {
         send({
           jsonrpc: "2.0",
@@ -1099,6 +1119,16 @@ rl.on("line", async (line) => {
         });
         send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
         return;
+      }
+
+      if (text.includes("[AUTO_COMPACT]")) {
+        for (const status of ["started", "completed"]) {
+          send({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: { sessionId: s.sessionId, update: { sessionUpdate: "session_info_update", _meta: { "opencode/compaction": { status, messageId: "cmp_auto" } } } },
+          });
+        }
       }
 
       send({
@@ -1895,6 +1925,32 @@ describe("OpenCodeAcpAdapter", () => {
     }
   });
 
+  it("re-sends system instructions after a compaction or a native command turn", async () => {
+    const dir = await makeTempDir("oc-adapter-instructions-");
+    const cli = await createMockOpenCodeCli(dir);
+    const adapter = new OpenCodeAcpAdapter(cli, { workspacePath: dir, mcpServers: [] });
+    const rule = "KEEP_ME_AFTER_COMPACTION";
+    try {
+      const s = await adapter.createSession(17);
+      const send = (sessionId: string, text: string) => adapter.sendUserMessage(sessionId, { text, instructions: rule });
+      const first = await send(s.sessionId, "hello");
+      const nativeId = first.sessionId!;
+      expect(first.text).toContain(rule);
+      expect((await send(nativeId, "hello again")).text).not.toContain(rule);
+
+      // Automatic compaction during a turn: the next prompt carries the instructions again, once.
+      await send(nativeId, "[AUTO_COMPACT] long work");
+      expect((await send(nativeId, "after compaction")).text).toContain(rule);
+      expect((await send(nativeId, "steady")).text).not.toContain(rule);
+
+      // A native command turn resets as well.
+      await send(nativeId, "/review");
+      expect((await send(nativeId, "after review")).text).toContain(rule);
+    } finally {
+      await adapter.destroy();
+    }
+  });
+
   it("streams first-class scoped subagent events (foreground + post-turn background + recoverable tool failure + nested grandchild)", async () => {
     const dir = await makeTempDir("oc-adapter-subagents-");
     const cli = await createMockOpenCodeCli(dir);
@@ -1998,6 +2054,33 @@ describe("OpenCodeAcpAdapter", () => {
       expect(
         turn1Events.filter((e) => e.type === "scoped" && e.scope.id === bgEvents[0]!.scope.id && e.event.type === "scope_status" && e.event.status === "stopped"),
       ).toHaveLength(1);
+    } finally {
+      await adapter.destroy();
+    }
+  });
+
+  it("seals quiet background subagents when the parent wake names none of them, but keeps one mid-tool running", async () => {
+    const dir = await makeTempDir("oc-adapter-bg-pair-");
+    const cli = await createMockOpenCodeCli(dir);
+    const adapter = new OpenCodeAcpAdapter(cli, { workspacePath: dir, mcpServers: [], wakeQuietMs: 50 });
+    const events: EngineStreamEvent[] = [];
+    try {
+      const s = await adapter.createSession(16);
+      const res = await adapter.sendUserMessage(s.sessionId, {
+        text: "[SUBAGENT_BG_PAIR_WAKE]",
+        onEngineEvent: (e) => { events.push(e); },
+      });
+      const nativeId = res.sessionId!;
+      await vi.waitFor(() => expect(events.some((e) => e.type === "task_notification")).toBe(true), { timeout: 10_000 });
+
+      // Both audits finished before the parent woke and sent no idle frame; the wake text names neither.
+      const tasks = engineTaskSnapshotSchema.parse(await adapter.listTasks(nativeId)).tasks;
+      expect(Object.fromEntries(tasks.map((t) => [t.label, t.status]))).toEqual({ "Audit A": "done", "Audit B": "done", "Long build": "running" });
+      // Only the subagent still inside a tool keeps native work pending; once it ends, the worker can drain.
+      expect(adapter.hasPendingNativeWork()).toBe(true);
+      const longBuild = tasks.find((t) => t.label === "Long build")!;
+      expect(await adapter.stopTask(nativeId, { taskId: longBuild.id })).toEqual({ outcome: "accepted" });
+      expect(adapter.hasPendingNativeWork()).toBe(false);
     } finally {
       await adapter.destroy();
     }

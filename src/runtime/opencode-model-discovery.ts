@@ -141,10 +141,13 @@ async function readOpenCodeCatalogViaAcp(env: NodeJS.ProcessEnv, cwd?: string): 
         return;
       }
 
-      const finish = (catalog: OpenCodeModelCatalog) => {
+      let closing: OpenCodeModelCatalog | undefined;
+      let deleteTimer: ReturnType<typeof setTimeout> | undefined;
+      const stop = (catalog: OpenCodeModelCatalog) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        clearTimeout(deleteTimer);
         try { child.stdin?.end(); } catch { /* ignore */ }
         if (child.exitCode === null && child.signalCode === null) {
           killProcessTree(child.pid, { graceMs: 500 });
@@ -152,12 +155,31 @@ async function readOpenCodeCatalogViaAcp(env: NodeJS.ProcessEnv, cwd?: string): 
         resolve(catalog);
       };
 
+      // Every exit path (done, timeout, close, error) ends here. Once a probe session exists,
+      // ask OpenCode to delete it first, best effort, so it never stays in the user's session list.
+      const finish = (catalog: OpenCodeModelCatalog) => {
+        if (settled) return;
+        if (closing || !sessionId || child.exitCode !== null || child.signalCode !== null || !child.stdin?.writable) {
+          stop(closing ?? catalog);
+          return;
+        }
+        closing = catalog;
+        try {
+          child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 9999, method: "session/delete", params: { sessionId } })}\n`);
+        } catch {
+          stop(catalog);
+          return;
+        }
+        deleteTimer = setTimeout(() => stop(catalog), 350);
+        deleteTimer.unref?.();
+      };
+
       const deadline = Date.now() + ACP_DISCOVERY_TIMEOUT_MS;
       const timer = setTimeout(() => finish(unavailable()), ACP_DISCOVERY_TIMEOUT_MS);
       timer.unref?.();
 
       const send = (payload: Record<string, unknown>) => {
-        if (settled || !child.stdin || child.killed) return;
+        if (settled || closing || !child.stdin || child.killed) return;
         try { child.stdin.write(`${JSON.stringify(payload)}\n`); } catch { finish(unavailable()); }
       };
 
@@ -186,14 +208,7 @@ async function readOpenCodeCatalogViaAcp(env: NodeJS.ProcessEnv, cwd?: string): 
         };
       };
 
-      const finalizeAndDelete = () => {
-        if (sessionId) {
-          send({ jsonrpc: "2.0", id: 9999, method: "session/delete", params: { sessionId } });
-          setTimeout(() => finish(buildCatalog()), 350).unref?.();
-        } else {
-          finish(buildCatalog());
-        }
-      };
+      const finalizeAndDelete = () => finish(buildCatalog());
 
       const probeNextModel = () => {
         while (probeIndex < rawModels.length) {
@@ -232,6 +247,7 @@ async function readOpenCodeCatalogViaAcp(env: NodeJS.ProcessEnv, cwd?: string): 
           if (!line) continue;
           let msg: { id?: number; result?: Record<string, unknown>; error?: unknown };
           try { msg = JSON.parse(line); } catch { continue; }
+          if (closing && msg.id !== 9999) continue;
           if (msg.id === 1) {
             if (msg.error) { finish(unavailable()); return; }
             send({ jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd: workDir, mcpServers: [] } });

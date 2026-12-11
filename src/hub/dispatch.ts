@@ -651,7 +651,7 @@ export class HubDispatch {
       const peerId = `hub_${createHash("sha256").update(Buffer.from(peer.publicKey, "base64")).digest("hex")}`;
       const started = Date.now();
       try {
-        const raw = await this.remote!.callPeer(peer, { id: dispatcher.id, name: dispatcher.name }, "/api/bot-messages/dispatch/probe", {}, `probe_${newId("pr")}`);
+        const raw = await this.remote!.callPeer(peer, { id: dispatcher.id, name: dispatcher.name }, "/api/bot-messages/dispatch/probe", { acceptEngines: [...DISPATCH_ENGINES] }, `probe_${newId("pr")}`);
         const load = hostLoadReportSchema.parse(raw);
         return buildNode(peerId, peer.name, false, load, Math.max(0, Date.now() - started));
       } catch (error) {
