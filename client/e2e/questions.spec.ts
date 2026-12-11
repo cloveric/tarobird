@@ -883,10 +883,9 @@ test("Antigravity 4-question Chinese card uses compact steps, parsed options, ex
       const collapsedBox = (await other.boundingBox())!;
       expect(collapsedBox.height).toBeLessThan(60);
 
-      // High-contrast primary CTA in light mode (including default mono + warm-gray).
+      // Readable primary CTA in light mode. Default Mono + warm-gray uses the accent's pale fill like every other primary button.
       const lightCta = await measureContrast(page, ".question-footer button.primary");
       expect(lightCta.textContrast).toBeGreaterThanOrEqual(4.5);
-      expect(lightCta.surfaceContrast).toBeGreaterThanOrEqual(4.5);
 
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     }
@@ -904,14 +903,34 @@ test("Antigravity 4-question Chinese card uses compact steps, parsed options, ex
       if (label === "desktop") await page.locator(".rich-card.is-question-card").screenshot({ path: info.outputPath("agy-803-desktop-dark.png"), animations: "disabled" });
       else await page.screenshot({ path: info.outputPath("agy-803-mobile-dark.png"), animations: "disabled" });
       await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
-      await expect.poll(async () => (await measureContrast(page, ".question-footer button.primary")).surfaceContrast).toBeGreaterThanOrEqual(4.5);
+      await expect.poll(async () => (await measureContrast(page, ".question-footer button.primary")).textContrast).toBeGreaterThanOrEqual(4.5);
     }
 
     await desktop.evaluate(() => { document.documentElement.dataset.palette = "white-violet"; });
     await expect.poll(async () => (await measureContrast(desktop, ".question-footer button.primary")).bg).not.toBe("rgb(17, 17, 17)");
     await desktop.locator(".rich-card.is-question-card").screenshot({ path: info.outputPath("agy-803-desktop-porcelain-light.png"), animations: "disabled" });
     await desktop.evaluate(() => { document.documentElement.dataset.palette = "mono"; });
-    await expect.poll(async () => (await measureContrast(desktop, ".question-footer button.primary")).bg).toBe("rgb(17, 17, 17)");
+    // Under Mono the question CTA follows the chosen accent exactly like the other primary buttons.
+    // Compare the CTA with a plain primary button in the same footer (colours may be oklab()).
+    const ctaVsPrimary = () => desktop.evaluate(() => {
+      const footer = document.querySelector(".question-footer")!;
+      const cta = getComputedStyle(footer.querySelector("button.question-primary")!);
+      const probe = document.createElement("button");
+      probe.type = "button"; probe.className = "primary"; probe.textContent = "probe";
+      footer.appendChild(probe);
+      const plain = getComputedStyle(probe);
+      const result = { cta: `${cta.backgroundColor} / ${cta.color}`, primary: `${plain.backgroundColor} / ${plain.color}` };
+      probe.remove();
+      return result;
+    });
+    for (const accent of ["none", "warm-gray", "mist"] as const) {
+      await desktop.evaluate((a) => { document.documentElement.dataset.monoAccent = a; }, accent);
+      await expect.poll(async () => { const r = await ctaVsPrimary(); return r.cta === r.primary; }).toBe(true);
+      const { cta } = await ctaVsPrimary();
+      if (accent === "none") expect(cta.startsWith("rgb(17, 17, 17)")).toBe(true);
+      else expect(cta.startsWith("rgb(17, 17, 17)")).toBe(false);
+    }
+    await desktop.evaluate(() => { document.documentElement.dataset.monoAccent = "warm-gray"; });
 
     // Check narrow 320px mobile width has zero horizontal overflow.
     await phone.setViewportSize({ width: 320, height: 844 });

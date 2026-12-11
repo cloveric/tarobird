@@ -486,7 +486,7 @@
 @media(prefers-color-scheme:light){
   :root[data-palette=mono][data-theme=system][data-mono-accent]:not([data-mono-accent=none],[data-mono-accent=warm-gray],[data-mono-accent=sage]){--mono-control-bg:color-mix(in srgb,var(--mono-mark) 70%,#171717);--mono-control-hover:color-mix(in srgb,var(--mono-mark) 60%,#171717)}
 }
-:root[data-palette=mono][data-mono-accent]:not([data-mono-accent=none]) :is(button.primary:not(.danger,.text-danger,.question-primary),.send-button,.model-brand-toggle[aria-checked=true],input[type=range],.conversation-empty button,.creation-empty button,.mh-empty-action,.hold-voice.is-recording .hold-voice-button,.spreadsheet-tabs button[aria-pressed=true]):not(:disabled,[aria-disabled=true]){--primary-bg:var(--mono-control-bg);--primary-hover:var(--mono-control-hover);--on-primary:var(--mono-control-ink)}
+:root[data-palette=mono][data-mono-accent]:not([data-mono-accent=none]) :is(button.primary:not(.danger,.text-danger),.send-button,.model-brand-toggle[aria-checked=true],input[type=range],.conversation-empty button,.creation-empty button,.mh-empty-action,.hold-voice.is-recording .hold-voice-button,.spreadsheet-tabs button[aria-pressed=true]):not(:disabled,[aria-disabled=true]){--primary-bg:var(--mono-control-bg);--primary-hover:var(--mono-control-hover);--on-primary:var(--mono-control-ink)}
 /* Light warm grey matches the first-run setup surface in every theme. Keep
    the existing deeper --mono-mark for readable text/status/chart accents;
    never darken the chosen fill merely to retain white button labels. */
