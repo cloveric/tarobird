@@ -24,7 +24,7 @@ type RtcRelay = {
   failure?: (routeId?: string) => ScreenUdpRelayFailure;
 };
 type Rtc = {
-  nonce: string; mode: ScreenRtcMode; readyAt: number; deadline: number; offer?: string; activeAt?: number; lastFrame: number;
+  nonce: string; mode: ScreenRtcMode; readyAt: number; deadline: number; offer?: string; activeAt?: number; lastFrame: number; lastFrameGeneration?: number;
   approvedFrame?: { sequence: number; generation: number };
   relay?: ScreenUdpLease; targetIce?: ScreenRtcIce; finish?: (sdp?: string) => void;
 };
@@ -397,6 +397,7 @@ export class HubRemoteScreen {
       || frame.streamGeneration !== live.streamGeneration || frame.captureMs > now + 250 || now - frame.captureMs > SCREEN_FRAME_FRESH_MS
       || frame.frameSequence <= rtc.lastFrame) return;
     rtc.lastFrame = frame.frameSequence;
+    rtc.lastFrameGeneration = live.streamGeneration;
     live.frames.set(frame.frameSequence, { rtc, key: false, captureMs: frame.captureMs, confirmed: false, pendingAck: false, streamGeneration: live.streamGeneration });
     this.pruneFrames(live);
     const forwarded = live.rtcH264
@@ -429,9 +430,12 @@ export class HubRemoteScreen {
     for (const [sequence, frame] of live.frames) if (frame.rtc === rtc) live.frames.delete(sequence);
     if (closing) return;
     this.toService({ type: "rtc-close", sessionId: live.value.id, nonce: rtc.nonce });
-    // A forwarded RTP stamp can already have switched the viewer's decoder,
-    // even if its ACK or the target's confirmation never made it back here.
-    if (rtc.lastFrame > 0) {
+    // A forwarded RTP stamp in the current generation (or any already-activated
+    // UDP attempt whose TCP capture was retired) can require a fresh TCP stream
+    // generation. Closing a stale unactivated attempt whose last frame belonged
+    // to an already-superseded generation must NOT reset the new generation or
+    // wipe out a pending control request.
+    if (rtc.lastFrame > 0 && (rtc.activeAt !== undefined || rtc.lastFrameGeneration === live.streamGeneration)) {
       if (live.rtcHandover && live.lease?.ready && live.visible) this.resetStreamForHandover(live);
       else this.resetStream(live);
       if (!this.sessions.has(live.value.id)) return;
@@ -711,6 +715,16 @@ export class HubRemoteScreen {
     if (input.type === "control") {
       if ([...this.sessions.values()].some(s => s.lease || s.pendingControl)) { live.value.reason = "screen_control_busy"; this.notify(live); return; }
       this.closeRtcProbe(live);
+      if (!live.rtcHandover && live.rtc && live.rtc.activeAt === undefined) {
+        // Legacy (non-handover) viewer stops an unactivated UDP attempt as it
+        // commits to TCP control; retire it before setting pendingControl so a
+        // concurrent HTTP `close` cannot trigger a second resetStream().
+        const staleRtc = live.rtc;
+        live.rtc = undefined;
+        staleRtc.relay?.close(); staleRtc.finish?.();
+        for (const [sequence, frame] of live.frames) if (frame.rtc === staleRtc) live.frames.delete(sequence);
+        this.toService({ type: "rtc-close", sessionId: live.value.id, nonce: staleRtc.nonce });
+      }
       this.resetStream(live); live.value.reason = undefined; live.pendingControl = this.now() + SCREEN_CONTROL_PENDING_MS;
       if (!this.toService({ type: "reset", sessionId, streamGeneration: live.streamGeneration })) this.closeSession(sessionId, "screen_service_offline");
       this.notify(live); return;

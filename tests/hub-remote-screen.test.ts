@@ -882,3 +882,72 @@ it("preserves control lease during UDP->TCP handover grace when in-flight renew 
     hubWithRelay.dispose();
   }
 });
+
+it("preserves pendingControl when an unactivated UDP attempt closes concurrently with a TCP control request", async () => {
+  for (const rtcHandover of [false, true]) {
+    const relay = {
+      endpoint: () => ({ address: "127.0.0.1", port: 4444 }),
+      lease: async () => ({ address: "127.0.0.1", port: 4444, viewer: { username: "v", credential: "c" }, sender: { username: "s", credential: "c" }, close() {}, isAlive: () => true }),
+    };
+    const hub = new HubRemoteScreen(store, auth, () => clock, () => clock, relay);
+    const offerSdp = ["v=0", "o=- 1 1 IN IP4 127.0.0.1", "s=-", "t=0 0", "m=video 9 UDP/TLS/RTP/SAVPF 96", "a=recvonly",
+      `a=fingerprint:sha-256 ${Array(32).fill("aa").join(":")}`, "a=candidate:1 1 udp 1 127.0.0.1 4444 typ relay"].join("\n");
+    const answerSdp = ["v=0", "o=- 1 1 IN IP4 127.0.0.1", "s=-", "t=0 0", "m=video 9 UDP/TLS/RTP/SAVPF 96", "a=sendonly",
+      `a=fingerprint:sha-256 ${Array(32).fill("bb").join(":")}`, "a=candidate:1 1 udp 1 127.0.0.1 4444 typ relay"].join("\n");
+    try {
+      const sink = channel(), { ticket } = hub.serviceTicket(desktop.desktopId);
+      const serviceEpoch = hub.registerService(ticket, desktop, sink, [
+        SCREEN_RTC_FEATURE, SCREEN_RTC_H264_FEATURE, SCREEN_RTC_INPUT_FEATURE, SCREEN_RTC_HANDOVER_FEATURE,
+      ]).epoch;
+      sink.send = (v: any) => {
+        sink.messages.push(v);
+        if (v?.type === "rtc-offer") queueMicrotask(() => hub.rtcAnswer(serviceEpoch, v.sessionId, v.nonce, answerSdp));
+        return true;
+      };
+      const policyCmd = {
+        operation: "screen.configure" as const, expectedRevision: 0, enabled: true, udpBoost: true, requestId: randomUUID(),
+        grants: [{ deviceId: viewer.deviceId, publicKey: viewer.publicKey, permission: "control" as const }],
+      };
+      const stmt = await auth.prepareDeviceAction({ operation: "screen-grant", target: hashSecret(screenConfigureText(policyCmd)) }, local.token, local.session);
+      await hub.configure(local.session, policyCmd, { nonce: stmt.nonce, signature: sign(null, Buffer.from(deviceActionProofText(stmt)), owner.privateKey).toString("base64") });
+
+      const j = await hub.open(remote.session, { desktopId: desktop.desktopId, displayId: "1", displayRevision: 1, requestId: randomUUID(), codecs: ["h264"] }, {
+        rtc: true, rtcH264: true, rtcInput: true, rtcHandover,
+      });
+      const out = channel(), media = channel();
+      await hub.attachViewer(j.controlTicket, "control", out);
+      await hub.attachViewer(j.mediaTicket, "media", media);
+
+      // TCP gen 1 confirms, and an unactivated UDP attempt forwards a gen-1 rtc-frame.
+      expect(hub.stream(serviceEpoch, j.session.id, j.session.generation, stream(1))).toBe(true);
+      expect(hub.frame(serviceEpoch, j.session.id, j.session.generation, header(1, 1), new Uint8Array([1]))).toBe(true);
+      hub.viewerCommand(j.session.id, { type: "ack", sessionId: j.session.id, generation: j.session.generation, frameSequence: 1 });
+      hub.serviceFrameConfirmed(serviceEpoch, j.session.id, 1, clock, 1);
+
+      const prep = await hub.rtcRequest(remote.session, { type: "prepare", sessionId: j.session.id, generation: j.session.generation, mode: "relay" }) as { nonce: string };
+      await hub.rtcRequest(remote.session, {
+        type: "offer", sessionId: j.session.id, generation: j.session.generation, nonce: prep.nonce, sdp: offerSdp,
+        signature: sign(null, deviceProof(viewer.deviceId, prep.nonce, createHash("sha256").update(screenRtcOfferText({ sessionId: j.session.id, generation: j.session.generation, desktopId: desktop.desktopId, deviceId: viewer.deviceId, nonce: prep.nonce, mode: "relay", sdp: offerSdp })).digest("base64url")), viewer.privateKey).toString("base64"),
+      });
+      hub.rtcFrame(serviceEpoch, { type: "rtc-frame", sessionId: j.session.id, nonce: prep.nonce, streamGeneration: 1, frameSequence: SCREEN_RTC_SEQUENCE_START, rtpTimestamp: 9000, captureMs: clock });
+
+      // Viewer requests TCP control (bumps gen 1 -> 2, sets pendingControl) while the unactivated gen-1 RTC attempt closes concurrently.
+      hub.viewerCommand(j.session.id, { type: "control", sessionId: j.session.id, generation: j.session.generation, frameSequence: 1 });
+      if (rtcHandover) {
+        await hub.rtcRequest(remote.session, { type: "close", sessionId: j.session.id, generation: j.session.generation, nonce: prep.nonce });
+      } else {
+        await expect(hub.rtcRequest(remote.session, { type: "close", sessionId: j.session.id, generation: j.session.generation, nonce: prep.nonce })).rejects.toThrow("screen_rtc_attempt_changed");
+      }
+
+      // Confirm gen-2 TCP frame -> pendingControl MUST still be intact and issue a lease (not wiped by a second resetStream)!
+      expect(hub.stream(serviceEpoch, j.session.id, j.session.generation, stream(2))).toBe(true);
+      expect(hub.frame(serviceEpoch, j.session.id, j.session.generation, header(2, 2), new Uint8Array([1]))).toBe(true);
+      hub.viewerCommand(j.session.id, { type: "ack", sessionId: j.session.id, generation: j.session.generation, frameSequence: 2 });
+      hub.serviceFrameConfirmed(serviceEpoch, j.session.id, 2, clock, 2);
+      const leaseMsg = sink.messages.findLast(m => m.type === "lease");
+      expect(leaseMsg?.streamGeneration).toBe(2);
+    } finally {
+      hub.dispose();
+    }
+  }
+});
