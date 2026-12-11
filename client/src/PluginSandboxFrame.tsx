@@ -132,7 +132,7 @@ export function PluginSandboxFrame({
   const frameTitle = title ?? (locale === "zh" ? plugin.manifest.nameZh ?? plugin.manifest.name : plugin.manifest.name);
   const grantedDomainsKey = plugin.grantedDomains.join(",");
   const bundleReady = plugin.bundleHtml.length > 0;
-  const frameKey = `${activeRegistry.getScopeId()}:${plugin.grantedCapabilities.join(",")}:${plugin.manifest.id}:${plugin.manifest.version}:${plugin.manifest.artifact.sha256}:${plugin.installedAt}:${grantedDomainsKey}:${bundleReady ? "1" : "0"}:${admitted ? "1" : "0"}`;
+  const frameKey = `${activeRegistry.dataScopeFor(plugin)}:${plugin.grantedCapabilities.join(",")}:${plugin.manifest.id}:${plugin.manifest.version}:${plugin.manifest.artifact.sha256}:${plugin.installedAt}:${grantedDomainsKey}:${bundleReady ? "1" : "0"}:${admitted ? "1" : "0"}`;
   const nodeConsent = useCanvasNodeConsent(frameKey);
   const sensitiveActions = useMemo(() => createPluginSensitiveActionGate(), [frameKey]);
   useLayoutEffect(() => () => sensitiveActions.cancel(), [sensitiveActions]);
@@ -288,7 +288,7 @@ export function PluginSandboxFrame({
       }
       const ctx = latestContextRef.current;
       if (!ctx.registry.isActive(plugin)) return;
-      const scopeId = ctx.registry.getScopeId();
+      const scopeId = ctx.registry.dataScopeFor(plugin);
       const isActive = () => iframeRef.current?.contentWindow === frameWindow && ctx.registry.isActive(plugin);
       const dispatch = () => handlePluginHostMessage(event.data, {
         pluginId: ctx.pluginId,

@@ -48,7 +48,7 @@ import { MobileFilterSwipeViewport } from './MobileFilterSwipeViewport.js';
 import { MOBILE_INBOX_FILTERS, type MobileInboxFilter } from './mobile-filter-swipe.js';
 import { MobileConversationActions } from './MobileConversationActions.js';
 import { mobileListAvatarSizes, type LayoutDensity } from './layout-density.js';
-import { getPluginRegistry, resolvePluginScopeId, type PluginStoreState } from './plugin-registry.js';
+import { DEVICE_PLUGIN_SCOPE, getPluginRegistry } from './plugin-registry.js';
 import { nativePlatform } from './native.js';
 import './sidebar-layout.css';
 
@@ -853,22 +853,13 @@ export function notificationSummary(host: MobileHost | undefined, platform = nat
   return state.notifications.preferences.enabled ? t('已请求提醒 · 点此检查接收状态') : t('未开启 · 点此设置');
 }
 
-const EMPTY_MOBILE_PLUGIN_STORE: PluginStoreState = { allowThirdParty: false, developerMode: false, installed: {} };
-const noopMobilePluginSubscribe = () => () => {};
-const emptyMobilePluginSnapshot = () => EMPTY_MOBILE_PLUGIN_STORE;
-
 function MePane({ hosts, activeHost, selectHost, open, usageOverviewAvailable = true, openPluginContribution, locale }: PaneProps) {
   const resourcesAvailable = useAnyHostResourcesAvailable(hosts);
   const userId = activeHost?.connection.state.user?.id;
-  const pluginScope = activeHost
-    ? resolvePluginScopeId(activeHost.connection.identity.hubPublicKey, userId, activeHost.connection.identity.deviceId)
-    : null;
-  const activePluginRegistry = useMemo(() => (pluginScope ? getPluginRegistry(pluginScope) : null), [pluginScope]);
-  useSyncExternalStore(
-    activePluginRegistry ? activePluginRegistry.subscribe : noopMobilePluginSubscribe,
-    activePluginRegistry ? activePluginRegistry.getSnapshot : emptyMobilePluginSnapshot,
-  );
-  const phoneSidePlugins = activePluginRegistry ? activePluginRegistry.enabledContributions('phone', 'side-panel') : [];
+  // Plugins follow this device; they open in the selected Host's workspace.
+  const pluginRegistry = getPluginRegistry(DEVICE_PLUGIN_SCOPE);
+  useSyncExternalStore(pluginRegistry.subscribe, pluginRegistry.getSnapshot);
+  const phoneSidePlugins = activeHost ? pluginRegistry.enabledContributions('phone', 'side-panel') : [];
   const computerNames = hosts.map((host) => {
     const state = host.connection.state;
     // Shared names identify the computer; older pairings may only have the

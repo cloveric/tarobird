@@ -1,8 +1,8 @@
 import type { DesignBotDraft } from "./workbench-design-comments.js";
 import { workbenchErrorText } from "./workbench-error.js";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import { ArrowLeft, ChevronDown, Columns2, Download, FileText, FolderOpen, Globe, LayoutGrid, Presentation, List, Maximize2, Minimize2, MoreHorizontal, Plus, Puzzle, RotateCw, Square, SquarePen, Trash2, Users, X } from "lucide-react";
-import { getPluginRegistry, resolvePluginScopeId, unavailablePluginRegistry, type PluginRegistry } from "./plugin-registry.js";
+import { DEVICE_PLUGIN_SCOPE, getPluginRegistry, type PluginRegistry } from "./plugin-registry.js";
 import { PluginSandboxFrame } from "./PluginSandboxFrame.js";
 import { isPluginSandboxSupported } from "./plugin-sandbox-runtime.js";
 import { InstalledPluginGlyph, PluginGlyph } from "./PluginsPanel.js";
@@ -37,13 +37,8 @@ export function Workbench({ id = "conversation-workbench", compact = false, cont
   useEffect(()=>controller.setDesignComposer(onDesignCompose),[controller,onDesignCompose]);
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot), locale = useLocale();
   const connection = controller.connection, subscribeConnection = useCallback((listener: () => void) => connection.subscribe(listener), [connection]);
-  const connectionUserId = useSyncExternalStore(subscribeConnection, () => connection.state.user?.id);
-  const resolvedPluginScope = resolvePluginScopeId(connection.identity.hubPublicKey, connectionUserId, connection.identity.deviceId);
-  const activePluginRegistry = useMemo(
-    () => resolvedPluginScope === null ? unavailablePluginRegistry
-      : pluginRegistryProp?.getScopeId() === resolvedPluginScope ? pluginRegistryProp : getPluginRegistry(resolvedPluginScope),
-    [pluginRegistryProp, resolvedPluginScope],
-  );
+  // Plugins follow this device, whichever Host the conversation is on.
+  const activePluginRegistry = pluginRegistryProp?.getScopeId() === DEVICE_PLUGIN_SCOPE ? pluginRegistryProp : getPluginRegistry(DEVICE_PLUGIN_SCOPE);
   const pluginState = useSyncExternalStore(activePluginRegistry.subscribe, activePluginRegistry.getSnapshot);
   const pluginRuntimeAvailable = isPluginSandboxSupported();
   const pluginUnavailableMessage = pluginRuntimeAvailable ? undefined : t("当前版本缺少插件隔离运行支持，请更新 App 或系统后重试。");
