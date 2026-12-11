@@ -205,7 +205,6 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const chrome=useRef<HTMLDivElement>(null), hideTimer=useRef<ReturnType<typeof setTimeout>>(undefined);
   const [tools,setTools]=useState(false),[chromeVisible,setChromeVisible]=useState(true),[showMetrics,setShowMetrics]=useState(false);
   const [hideTargetCursor,setHideTargetCursor]=useState<boolean>(()=>readHideTargetCursorPreference());
-  const hideTargetCursorRef=useRef(hideTargetCursor);hideTargetCursorRef.current=hideTargetCursor;
   const hideCursorAutoReconnect=useRef<boolean|undefined>(undefined);
   const closing=useRef<object>(undefined),[isClosing,setClosing]=useState(false);
   // Navigation hides this Host-owned viewer without unmounting it. A pending
@@ -244,9 +243,9 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   useEffect(()=>{clearTouch();touch.current?.setControl(state.controlling&&state.fresh);},[state.controlling,state.fresh]);
   useEffect(()=>{const target=canvas.current;if(!target)return;const wheel=(e:WheelEvent)=>{const current=viewer.current;if(!current?.state.controlling)return;e.preventDefault();const factor=e.deltaMode===1?16:e.deltaMode===2?target.clientHeight:1;current.wheel({kind:"wheel",...point(e),dx:Math.max(-2000,Math.min(2000,e.deltaX*factor)),dy:Math.max(-2000,Math.min(2000,e.deltaY*factor))});};target.addEventListener("wheel",wheel,{passive:false});return()=>target.removeEventListener("wheel",wheel);},[]);
   useLayoutEffect(()=>{if(!wide||!visible){setBounds(undefined);return;}const shell=panel.current?.parentElement,main=shell?.querySelector<HTMLElement>(":scope > .conversation-main");if(!shell||!main)return;const measure=()=>{const a=shell.getBoundingClientRect(),b=main.getBoundingClientRect();setBounds({left:b.left-a.left,top:b.top-a.top,width:a.right-b.left,height:b.height});};const ro=new ResizeObserver(measure);ro.observe(shell);ro.observe(main);measure();return()=>ro.disconnect();},[wide,visible]);
-  const connect=(requested:ScreenQuality=quality,legacy=legacyQuality,hideCursorOverride?:boolean)=>{
+  const connect=(requested:ScreenQuality=quality,legacy=legacyQuality,hideCursorRestore=false)=>{
     if(mobile&&!activeNow.current)return;
-    if(hideCursorOverride===undefined)hideCursorAutoReconnect.current=undefined;
+    if(!hideCursorRestore)hideCursorAutoReconnect.current=undefined;
     const n=++attempt.current,previous=lifecycle.opening;
     viewer.current?.dispose();viewer.current=undefined;setError("");setNotice("");setState({state:"connecting",controlling:false,pending:false,fresh:false});
     const run=async()=>{let cleanupOnError=false;try{
@@ -264,7 +263,9 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       const flight=connection.state.screenFlightAvailable?await screenViewerFlight():undefined;if(n!==attempt.current)return;
       const openStartMs = Date.now(), openMonoStart = performance.now();
       const adaptiveResolution = connection.state.screenAdaptiveAvailable && !mobile ? true : undefined;
-      const hideCursor = !mobile ? (hideCursorOverride ?? hideTargetCursorRef.current) : undefined;
+      // Every desktop session starts with the target cursor visible; it is hidden
+      // live only while this viewer holds control (see the effect below).
+      const hideCursor = !mobile ? false : undefined;
       const result=await connection.screenOpen({desktopId:s.desktop.desktopId,displayId:d.id,displayRevision:d.revision,requestId:crypto.randomUUID(),codecs,...(explicit?{quality:requested}:{}),...(flight?{flight}:{}),...(adaptiveResolution?{adaptiveResolution}:{})}, !mobile, hideCursor);
       const openEndMs = Date.now(), openMonoRtt = Math.max(0, performance.now() - openMonoStart);
       const serverTimeOffsetMs = typeof (result as { serverTimeOffsetMs?: number }).serverTimeOffsetMs === "number"
@@ -279,11 +280,9 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       const connectRoute = resolveScreenRoute(route?.name, route?.url === statusRoute ? tcpHint.current.route : undefined);
       const metricsOpts = { routeHint: connectRoute, udpRequested: s.udpStatus?.enabled ?? false, serverTimeOffsetMs, rtcSignaling: result.rtcSignaling, videoElement: video.current ?? undefined };
       const next=new RemoteScreenViewer(result.join,canvas.current,value=>{if(n===attempt.current){if(mobile&&value.state==="closed")clearPicture();setState(value);}},mobile?{...metricsOpts,transport:mobileScreenViewerTransport,flight,inputActive:()=>activeNow.current&&document.hasFocus()&&document.visibilityState==="visible"&&!!panel.current?.contains(document.activeElement)}:{...metricsOpts,flight});viewer.current=next;
-      if(!mobile&&result.join.hideCursor&&hideTargetCursorRef.current!==hideCursor)next.setHideTargetCursor(hideTargetCursorRef.current);
       next.visibility(visibleNow.current&&document.visibilityState==="visible");await next.open(result.network);
       if(n!==attempt.current){next.dispose();cleanupOnError=false;await retire();return;}
       next.visibility(visibleNow.current&&document.visibilityState==="visible");
-      if(!mobile&&result.join.hideCursor&&(next.desiredHideTargetCursor??hideCursor)!==hideTargetCursorRef.current)next.setHideTargetCursor(hideTargetCursorRef.current);
     }catch(e){if(n===attempt.current){viewer.current?.dispose();viewer.current=undefined;setError(mobile&&e instanceof Error&&e.message==="screen_decoder_unavailable"?"screen_mobile_decoder_unavailable":e instanceof Error?e.message:String(e));setState({state:"closed",controlling:false,pending:false,fresh:false});}if(cleanupOnError)await retire().catch(()=>undefined);}};
     lifecycle.opening=run();return lifecycle.opening;
   };
@@ -300,18 +299,26 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const changeQuality=(value:ScreenQuality)=>{setQuality(value);setError("");if(state.state!=="closed")void connect(value);};
   const changeHideTargetCursor=(next:boolean)=>{
     setHideTargetCursor(next);
-    hideTargetCursorRef.current=next;
     hideCursorAutoReconnect.current=undefined;
     writeHideTargetCursorPreference(next);
-    viewer.current?.setHideTargetCursor(next);
   };
+  // Hide the target cursor only while this viewer holds the control lease;
+  // view-only shows the real cursor again.
   useEffect(()=>{
-    if(mobile||state.state==="closed"||!state.hideCursorLiveSwitchFailed)return;
-    const desired=hideTargetCursorRef.current;
-    if(state.targetCursorHidden===desired||hideCursorAutoReconnect.current===desired)return;
-    hideCursorAutoReconnect.current=desired;
-    void connect(quality,legacyQuality,desired);
-  },[mobile,state.state,state.hideCursorLiveSwitchFailed,state.targetCursorHidden]);
+    const current=viewer.current;
+    if(mobile||!current||state.state==="closed")return;
+    const want=hideTargetCursor&&state.controlling;
+    if((current.desiredHideTargetCursor??false)!==want)current.setHideTargetCursor(want);
+  },[mobile,state.state,state.controlling,hideTargetCursor]);
+  // A capturer that cannot switch live never costs the lease: nothing changes
+  // while controlling. Only a cursor still hidden after release is restored by
+  // one reconnect, which starts visible.
+  useEffect(()=>{
+    if(mobile||state.state==="closed"||!state.hideCursorLiveSwitchFailed||state.controlling||state.pending)return;
+    if(state.targetCursorHidden!==true||hideCursorAutoReconnect.current)return;
+    hideCursorAutoReconnect.current=true;
+    void connect(quality,legacyQuality,true);
+  },[mobile,state.state,state.hideCursorLiveSwitchFailed,state.targetCursorHidden,state.controlling,state.pending]);
   const point=(e:{clientX:number;clientY:number})=>{const b=canvas.current!.getBoundingClientRect();return{x:Math.max(0,Math.min(1,(e.clientX-b.left)/b.width)),y:Math.max(0,Math.min(1,(e.clientY-b.top)/b.height))};};
   const touchPoint=(e:{clientX:number;clientY:number})=>{const b=viewport.current!.getBoundingClientRect();return{x:e.clientX-b.left,y:e.clientY-b.top};};
   const shortcut=(codes:readonly string[])=>{if(!state.controlling)return;canvas.current?.focus();for(const code of codes)viewer.current?.input({kind:"key",code,down:true});for(const code of [...codes].reverse())viewer.current?.input({kind:"key",code,down:false});};
@@ -331,6 +338,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     : hideCursorUnavailable === "host_unsupported"
       ? t("此主机或目标电脑的 App 暂不支持隐藏远端鼠标指针，请更新后重试。")
       : "";
+  const hideCursorDeferred = !mobile && !hideCursorUnavailableReason && state.controlling && !!state.hideCursorLiveSwitchFailed;
   // When target cursor exclusion is active, show only our small aim dot.
   // When the setting is off, keep existing separate-pointer / embedded behavior.
   const pointer = resolveDesktopCanvasPointer({
@@ -458,7 +466,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         <span>{t("隐藏被控电脑的鼠标指针")}{hideCursorUnavailableReason && <small className="screen-setting-unavailable-badge">{t("不可用")}</small>}</span>
         <input type="checkbox" checked={!hideCursorUnavailableReason && hideTargetCursor} disabled={!!hideCursorUnavailableReason} onMouseDown={e=>e.preventDefault()} onChange={e=>changeHideTargetCursor(e.target.checked)}/>
       </label>
-      {hideCursorUnavailableReason && <p className="screen-touch-help screen-cursor-reason">{hideCursorUnavailableReason}</p>}
+      {(hideCursorUnavailableReason || hideCursorDeferred) && <p className="screen-touch-help screen-cursor-reason">{hideCursorUnavailableReason || t("目标电脑不能在控制中途切换鼠标指针。为免断开控制，这次先保持不变，松开控制后或下次连接时再应用。")}</p>}
     </div>}
     {state.state !== "closed" && !udpConnected && <button onMouseDown={e=>e.preventDefault()} onClick={()=>{viewer.current?.requestKeyframe();setTools(false);}}>{t("刷新画面")}</button>}
     <label className="screen-display">{t("显示器")}<select aria-label={t("显示器")} value={display} onChange={e=>{disconnect();setDisplay(e.target.value);}}>{status?.desktop?.displays.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
