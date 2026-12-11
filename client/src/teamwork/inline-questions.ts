@@ -880,6 +880,18 @@ export function buildInlineQuestionSubmitValues(
     if (q.allowFreeText) {
       out[otherKey] = typeof other === "string" ? other : "";
     }
+    // Core keeps one answer for a single-select question: the picked option, or the free
+    // text when nothing is picked. A note typed next to a pick would be dropped, so send
+    // the picked label and the note together as the free-text answer.
+    const note = typeof other === "string" ? other.trim() : "";
+    const pickedLabel =
+      !q.multiSelect && q.allowFreeText && note && typeof selected === "string" && /^\d+$/.test(selected)
+        ? q.options[Number(selected)]?.label
+        : undefined;
+    if (pickedLabel) {
+      out[key] = "";
+      out[otherKey] = `${pickedLabel}, ${note}`;
+    }
   }
   return out;
 }

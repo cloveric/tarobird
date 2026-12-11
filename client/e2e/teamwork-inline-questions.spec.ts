@@ -259,8 +259,9 @@ test.describe("Team work inline question & confirmation answering (Scheme C)", (
         messageId: "msg_inline_q1",
         actionId: "act_inline_submit_q1",
         values: {
-          q0: "1",
-          q0_other: labels.noteText,
+          // Core keeps one answer per single-select question, so the note travels with the pick.
+          q0: "",
+          q0_other: `${labels.q1Choice}, ${labels.noteText}`,
           q1: "0",
         },
       });

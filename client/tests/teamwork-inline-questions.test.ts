@@ -778,6 +778,15 @@ describe("Scheme C helpers: downstream paused nodes, owner confirmation badges, 
       q1_other: "霓虹字幕",
       q2_other: "片尾 3 秒定版",
     });
+    // Core drops a single-select question's free text next to a pick, so a note typed
+    // there is sent together with the picked label as the free-text answer.
+    expect(buildInlineQuestionSubmitValues(questions, { ...valid, q0: "1", q0_other: " 开场保留原声 " })).toEqual({
+      q0: "",
+      q0_other: "3 分钟深度版, 开场保留原声",
+      q1: ["0", "2"],
+      q1_other: "霓虹字幕",
+      q2_other: "片尾 3 秒定版",
+    });
   });
 
   it("classifies stopped/failed runs and stopped/failed nodes for m1 draft preservation", () => {
