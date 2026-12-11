@@ -123,6 +123,11 @@ final class HostWakeVault {
         let raw: String?
         do {
             raw = try store.read(key, legacy: false)
+        } catch let error as DeviceIdentityError where error.code == "device_pairing_required" {
+            // Sealed by an earlier installation (the Keychain outlives app deletion):
+            // never revive its URL or token; drop the stale item and treat it as unset.
+            try? store.remove(key, legacy: false)
+            return nil
         } catch {
             throw HostWakeError.vaultUnavailable
         }

@@ -179,6 +179,27 @@ store.failReads = false
 try vault.clear(hostId: validHostId)
 expect((try vault.loadMetadata(hostId: validHostId)).configured == false, "clear removes record")
 
+// Reinstall: Keychain items outlive app deletion, the installation marker does not.
+// A wake record sealed by an earlier installation must never revive its URL or token.
+func installationKey() -> String { Data((0..<32).map { _ in UInt8.random(in: 0...255) }).base64EncodedString() }
+let keychain = MemoryKeyStore()
+let firstInstall = installationKey(), secondInstall = installationKey()
+let wakeSlot = "host-wake-v1-" + validHostId
+let firstVault = HostWakeVault(store: InstallationDeviceStore(backing: keychain, installation: { firstInstall }))
+_ = try firstVault.save(hostId: validHostId, url: validUrl, token: "old-install-token", clearToken: false)
+expect((try firstVault.readRecord(hostId: validHostId))?.token == "old-install-token", "same installation reads its wake record")
+expect(keychain.items[wakeSlot].map { !$0.contains("old-install-token") && !$0.contains("wake.example.test") } == true, "wake record is sealed to the installation")
+let reinstalled = InstallationDeviceStore(backing: keychain, installation: { secondInstall })
+expect((try? HostWakeVault(store: reinstalled).loadMetadata(hostId: validHostId)) == HostWakeMetadata(configured: false, url: nil, hasToken: false), "reinstall reads a stale wake record as not configured")
+expect(keychain.items[wakeSlot] == nil, "stale wake record is deleted after reinstall")
+_ = try firstVault.save(hostId: validHostId, url: validUrl, token: "old-install-token", clearToken: false)
+let reinstallSem = DispatchSemaphore(value: 0)
+var reinstallRes: HostWakeResult?
+HostWakeService(store: reinstalled).wake(hostId: validHostId) { res in reinstallRes = res; reinstallSem.signal() }
+reinstallSem.wait()
+expect(reinstallRes == .notConfigured, "reinstall wake is not configured, never vaultUnavailable or a send")
+expect(keychain.items[wakeSlot] == nil, "stale wake record is deleted by wake after reinstall")
+
 // 3. Real URLSession + HeaderOnlyNoRedirectDelegate tests against loopback server
 let server = LoopbackHTTPServer()
 defer { server.stop() }
