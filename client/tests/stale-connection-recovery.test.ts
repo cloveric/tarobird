@@ -684,15 +684,43 @@ describe("HubConnection stale-state handling (issue #754)", () => {
     connection.close();
   });
 
-  it("detects reinstalled Host key substitution as identity-mismatch instead of trusting the new key", async () => {
+  it("detects reinstalled Host key substitution as identity-mismatch, backs off polling, and recovers fast after route update", async () => {
     const identity = makeIdentity();
-    io.fetch.mockImplementation(async () => Response.json({ ok: true, publicKey: HUB_KEY_B }));
+    let activeKey = HUB_KEY_B;
+    io.fetch.mockImplementation(async (url: string) => {
+      if (url.startsWith("https://healthy.example")) return Response.json({ ok: true, publicKey: HUB_KEY_A });
+      return Response.json({ ok: true, publicKey: activeKey });
+    });
+    const sockets: { url: string; ws: ReturnType<typeof fakeSocket> }[] = [];
+    io.socket.mockImplementation((url: string) => {
+      const ws = fakeSocket();
+      sockets.push({ url, ws });
+      return ws;
+    });
     const connection = new HubConnection(identity, makeStubCache(identity));
 
     await connection.start();
     expect(io.socket).not.toHaveBeenCalled();
     expect(connection.state.routeDiagnosis?.code).toBe("identity-mismatch");
     expect(connection.state.error).toContain("主机身份校验未通过");
+
+    // Slow backoff applies (15s -> 30s -> 60s) instead of tight sub-second polling.
+    const callsAfterInitial = io.fetch.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(io.fetch.mock.calls.length).toBe(callsAfterInitial);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(io.fetch.mock.calls.length).toBeGreaterThan(callsAfterInitial);
+    expect(connection.state.routeDiagnosis?.code).toBe("identity-mismatch");
+
+    // Updating routes clears identity-mismatch and connects immediately.
+    await connection.updateRoutes(
+      [{ name: "Direct", url: "https://healthy.example" }],
+      { expected: connection.identity.routes, reason: "user" },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connection.state.routeDiagnosis).toBeUndefined();
+    expect(sockets.some((s) => s.url === "https://healthy.example")).toBe(true);
+    activeKey = HUB_KEY_A;
     connection.close();
   });
 });
@@ -751,6 +779,48 @@ describe("saved-host status & beforePair refusal guidance (issue #754)", () => {
         entry: { host: baseHost({ state: "removing" }) },
         expectedPairing: "removing",
         expectedIssueKind: "removing",
+        expectRouteUpdateMsg: false,
+      },
+      {
+        name: "replaced/re-keyed Host (standalone identity-mismatch)",
+        entry: {
+          host: baseHost(),
+          connection: {
+            isRevoked: false,
+            isNetworkBlocked: false,
+            isPairingRequired: false,
+            isAuthRejected: false,
+            isClosed: false,
+            identity: {},
+            state: {
+              error: connectionErrorMessage("tls_identity_mismatch"),
+              routeDiagnosis: { code: "identity-mismatch", message: connectionErrorMessage("tls_identity_mismatch"), actionRequired: true },
+            },
+          } as unknown as HubConnection,
+        },
+        expectedPairing: "paired",
+        expectedIssueKind: "identity-mismatch",
+        expectRouteUpdateMsg: true,
+      },
+      {
+        name: "auth-rejected host superseded by identity-mismatch",
+        entry: {
+          host: baseHost(),
+          connection: {
+            isRevoked: false,
+            isNetworkBlocked: false,
+            isPairingRequired: false,
+            isAuthRejected: true,
+            isClosed: false,
+            identity: {},
+            state: {
+              error: connectionErrorMessage("tls_identity_mismatch"),
+              routeDiagnosis: { code: "identity-mismatch", message: connectionErrorMessage("tls_identity_mismatch"), actionRequired: true },
+            },
+          } as unknown as HubConnection,
+        },
+        expectedPairing: "revoked",
+        expectedIssueKind: "identity-mismatch",
         expectRouteUpdateMsg: false,
       },
       {

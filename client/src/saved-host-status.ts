@@ -9,6 +9,7 @@ export type SavedHostIssue =
   | { kind: "network-blocked"; label: string; detail: string; disableSettings: true }
   | { kind: "revoked"; label: string; detail: string; disableSettings: true }
   | { kind: "pairing-required"; label: string; detail: string; disableSettings: true }
+  | { kind: "identity-mismatch"; label: string; detail: string; disableSettings: false }
   | { kind: "auth-rejected"; label: string; detail: string; disableSettings: false }
   | { kind: "removing"; label: string; detail: string; disableSettings: true }
   | { kind: "cache-mismatch"; label: string; detail: string; disableSettings: true }
@@ -47,6 +48,14 @@ export function savedHostIssue(entry: ConnectedHost, localHostKey = ""): SavedHo
       label: t("需要重新配对"),
       detail: entry.connection.state.error ?? connectionErrorMessage("device_pairing_required"),
       disableSettings: true,
+    };
+  }
+  if (entry.connection?.state.routeDiagnosis?.code === "identity-mismatch") {
+    return {
+      kind: "identity-mismatch",
+      label: t("主机身份不匹配"),
+      detail: entry.connection.state.routeDiagnosis.message,
+      disableSettings: false,
     };
   }
   if (entry.connection?.isAuthRejected) {
@@ -91,6 +100,7 @@ export function existingHostPairingStatus(entry: ConnectedHost | undefined, loca
   if (!entry || entry.connection?.identity.pendingPairing) return undefined;
   const issue = savedHostIssue(entry, localHostKey);
   if (!issue) return "paired";
+  if (issue.kind === "identity-mismatch") return entry.connection?.isAuthRejected ? "revoked" : "paired";
   if (issue.kind === "removing") return "removing";
   if (issue.kind === "pairing-required") return "pairing-required";
   if (issue.kind === "cache-mismatch" || issue.kind === "unavailable") return "mismatch";
@@ -105,7 +115,12 @@ export function beforePairRefusalMessage(existing: RuntimeHost, entry: Connected
     return t("这台主机的旧连接尚未清理完成。请先在「此设备的连接」中完成清理，再重新配对。");
   }
   const issue = entry ? savedHostIssue(entry, localHostKey) : undefined;
-  if (existing.networkBlocked || existing.state === "preparing" || issue) {
+  const requiresRemoval = Boolean(
+    existing.networkBlocked
+    || existing.state === "preparing"
+    || (issue && (issue.kind !== "identity-mismatch" || entry?.connection?.isAuthRejected)),
+  );
+  if (requiresRemoval) {
     return t("请先在「此设备的连接」移除此旧连接，再重新配对。历史和草稿会在移除前提示。");
   }
   return t("此主机已经添加。请在「设置 → 网络与连接 → 此设备的连接」中选择对应主机，打开连接设置并更新线路。");

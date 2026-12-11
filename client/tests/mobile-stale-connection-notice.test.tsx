@@ -77,6 +77,18 @@ describe("MobileHome HomeConnectionNotice stale-connection display (issue #754)"
       expectedReason: "此安装不能使用旧的设备授权",
     },
     {
+      label: "replaced/re-keyed Host (standalone identity-mismatch)",
+      flags: {
+        error: connectionErrorMessage("tls_identity_mismatch"),
+        routeDiagnosis: {
+          code: "identity-mismatch" as const,
+          message: connectionErrorMessage("tls_identity_mismatch"),
+          actionRequired: true,
+        },
+      },
+      expectedReason: "主机身份校验未通过",
+    },
+    {
       label: "Host-forgotten device superseded by identity-mismatch",
       flags: {
         isAuthRejected: true,
@@ -113,6 +125,7 @@ describe("MobileHome HomeConnectionNotice stale-connection display (issue #754)"
     );
 
     expect(html).toContain("未连接到「Studio Mac」");
+    expect(html).not.toContain("正在连接「Studio Mac」");
     expect(html).toContain("主机管理");
     expect(html).toContain(expectedReason);
     expect(html).not.toContain("host_cache_identity_mismatch");

@@ -406,9 +406,16 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
 /** The desktop connection pill is hidden on phones. Keep recovery visible even
  * when filtering disconnected Bots leaves a nonempty list of groups.
  * One line (owner, 2026-11-29): the title, retry and close; tapping the line shows why. */
+function isStaleBlockedConnection(connection: HubConnection): boolean {
+  return connection.isReadOnly
+    || connection.isClosed
+    || connection.isAuthRejected
+    || connection.state.routeDiagnosis?.code === 'identity-mismatch';
+}
+
 function offlineEpisode(connection: HubConnection): string | undefined {
   if (connection.state.status === 'online') return undefined;
-  return `${connection.sessionEpoch}:${connection.isReadOnly || connection.isClosed || connection.isAuthRejected ? 'blocked' : 'retrying'}`;
+  return `${connection.sessionEpoch}:${isStaleBlockedConnection(connection) ? 'blocked' : 'retrying'}`;
 }
 
 // Each Host workspace renders its own phone home. A dismissal follows the
@@ -439,7 +446,7 @@ function HomeConnectionNotice({ host, manage, dismiss }: { host?: MobileHost; ma
   const [open, setOpen] = useState(false);
   const detailId = useId();
   if (!host || host.viewingHistory || host.connection.state.status === 'online') return null;
-  const connection = host.connection, blocked = connection.isReadOnly || connection.isClosed || connection.isAuthRejected;
+  const connection = host.connection, blocked = isStaleBlockedConnection(connection);
   const diagnosisMessage = routeDiagnosisMessage(connection.state.routeDiagnosis, host.name);
   const reason = blocked
     ? (connection.state.routeDiagnosis?.actionRequired ? diagnosisMessage : connection.state.error)

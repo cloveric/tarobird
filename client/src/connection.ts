@@ -1135,9 +1135,10 @@ export class HubConnection {
       const health = this.state.routeHealth?.find(probe => probe.url === route.url);
       return !health || health.status === "reachable";
     });
+    const identityMismatch = this.state.routeDiagnosis?.code === "identity-mismatch";
     const delay = browserPeerUnavailable ? browserPeerRetryDelay(++this.browserPeerFailures)
       : this.identity.pendingPairing ? 5500
-      : this.authRejected && !hasUntriedRoute ? Math.min(60_000, 15_000 * 2 ** Math.min(this.retry++, 2))
+      : (this.authRejected && !hasUntriedRoute) || identityMismatch ? Math.min(60_000, 15_000 * 2 ** Math.min(this.retry++, 2))
       : this.retry++ === 0 ? 0 : Math.min(10_000, 250 * 2 ** Math.min(this.retry - 2, 5));
     this.reconnect = setTimeout(() => { void this.connect(); }, delay);
   }
