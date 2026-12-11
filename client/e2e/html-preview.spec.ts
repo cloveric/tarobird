@@ -80,6 +80,9 @@ const WORKSPACE_HTML = `<!doctype html>
 `;
 
 const previewDialog = (page: Page) => page.getByRole("dialog", { name: "文件预览", exact: true });
+// Scripts stay off until 运行脚本: the static preview is the sandbox="" frame itself;
+// after opting in, the guest is the srcdoc frame inside the relay shell.
+const staticFrame = (scope: Locator) => scope.frameLocator("iframe.html-preview-frame");
 const guestFrame = (scope: Locator) => scope.frameLocator("iframe.html-preview-frame").frameLocator("iframe");
 
 async function pairClient(page: Page, hub: HubServer) {
@@ -137,7 +140,20 @@ for (const viewport of [
       await expect(dialog).toBeVisible();
 
       const outerFrame = dialog.locator("iframe.html-preview-frame");
+      const runScripts = dialog.getByRole("button", { name: "运行脚本", exact: true });
+      // Opens static: no relay, no script, and the page's own button does nothing.
+      await expect(outerFrame).toHaveAttribute("sandbox", "");
+      await expect(outerFrame).not.toHaveAttribute("src");
+      await expect(outerFrame).toHaveAttribute("referrerpolicy", "no-referrer");
+      await expect(runScripts).toHaveAttribute("aria-pressed", "false");
+      await expect(staticFrame(dialog).getByRole("heading", { name: "季度运营总览", exact: true })).toBeVisible();
+      await staticFrame(dialog).locator("#inc").click();
+      await expect(staticFrame(dialog).locator("#count")).toHaveText("计数：0");
+
+      await runScripts.click();
+      await expect(runScripts).toHaveAttribute("aria-pressed", "true");
       await expect(outerFrame).toHaveAttribute("sandbox", "allow-scripts");
+      await expect(outerFrame).toHaveAttribute("src", /\/html-preview-sandbox\.html$/);
       await expect(outerFrame).toHaveAttribute("referrerpolicy", "no-referrer");
 
       const guest = guestFrame(dialog);
@@ -179,6 +195,7 @@ for (const viewport of [
         await page.screenshot({ path: info.outputPath("chat-source-desktop.png"), animations: "disabled" });
       }
       await dialog.getByRole("button", { name: "预览", exact: true }).click();
+      await expect(runScripts).toHaveAttribute("aria-pressed", "true");
       await expect(guest.getByRole("heading", { name: "季度运营总览", exact: true })).toBeVisible();
 
       // 另存为 preserves byte-for-byte original HTML.
@@ -186,6 +203,13 @@ for (const viewport of [
       await dialog.getByRole("button", { name: "另存为", exact: true }).click();
       expect(await readFile((await (await download).path())!)).toEqual(bytes);
 
+      await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+      await expect(dialog).toHaveCount(0);
+
+      // Reopening the preview starts static again.
+      await page.getByRole("region", { name: "report.html", exact: true }).getByRole("button", { name: /^预览(?: |$)/ }).click();
+      await expect(dialog.locator("iframe.html-preview-frame")).toHaveAttribute("sandbox", "");
+      await expect(runScripts).toHaveAttribute("aria-pressed", "false");
       await dialog.getByRole("button", { name: "关闭", exact: true }).click();
       await expect(dialog).toHaveCount(0);
 
@@ -379,6 +403,16 @@ test("sandboxed HTML blocks comment smuggling, WebRTC/UDP STUN, nested srcdoc re
     await expect(dialog).toBeVisible();
 
     const outer = dialog.locator("iframe.html-preview-frame");
+    // Static by default: none of the hostile markup's script runs, so the probe never starts and nothing leaves.
+    await expect(outer).toHaveAttribute("sandbox", "");
+    await expect(staticFrame(dialog).getByRole("heading", { name: "安全隔离测试", exact: true })).toBeVisible();
+    await page.waitForTimeout(500);
+    await expect(staticFrame(dialog).locator("#probe")).toHaveText("running");
+    expect(trapHits).toBe(0);
+    expect(stunPackets).toBe(0);
+
+    // Opting in runs it inside the hardened relay; every check below holds there.
+    await dialog.getByRole("button", { name: "运行脚本", exact: true }).click();
     await expect(outer).toHaveAttribute("sandbox", "allow-scripts");
     const outerSandbox = await outer.getAttribute("sandbox");
     expect(outerSandbox).not.toContain("allow-same-origin");
@@ -506,6 +540,10 @@ test("composer draft HTML attachment previews before sending with Preview/Source
 
     const draft = page.getByRole("dialog", { name: "附件预览", exact: true });
     await expect(draft).toBeVisible();
+    await expect(draft.locator("iframe.html-preview-frame")).toHaveAttribute("sandbox", "");
+    await expect(staticFrame(draft).getByRole("heading", { name: "季度运营总览", exact: true })).toBeVisible();
+    await draft.getByRole("button", { name: "运行脚本", exact: true }).click();
+    await expect(draft.locator("iframe.html-preview-frame")).toHaveAttribute("sandbox", "allow-scripts");
     const guest = guestFrame(draft);
     await expect(guest.getByRole("heading", { name: "季度运营总览", exact: true })).toBeVisible();
 
@@ -560,6 +598,9 @@ test("Workspace Files panel renders HTML preview by default and toggles cleanly 
 
     // Rendered preview is active by default, with no duplicate HtmlReader toolbar inside wf-preview.
     await expect(panel.locator(".html-reader-toolbar")).toHaveCount(0);
+    await expect(panel.locator("iframe.html-preview-frame")).toHaveAttribute("sandbox", "");
+    await expect(staticFrame(panel).getByRole("heading", { name: "工作区 HTML 实时预览", exact: true })).toBeVisible();
+    await panel.locator(".wf-preview-bar").getByRole("button", { name: "运行脚本", exact: true }).click();
     await expect(panel.locator("iframe.html-preview-frame")).toHaveAttribute("sandbox", "allow-scripts");
     const guest = guestFrame(panel);
     await expect(guest.getByRole("heading", { name: "工作区 HTML 实时预览", exact: true })).toBeVisible();
@@ -582,7 +623,7 @@ test("Workspace Files panel renders HTML preview by default and toggles cleanly 
     await expect(guest.getByRole("heading", { name: "工作区 HTML 实时预览", exact: true })).toBeVisible();
 
     // Closing the Workspace Files panel unmounts the sandboxed iframe immediately,
-    // and reopening restores the preview cleanly.
+    // and reopening restores the preview cleanly, static again.
     await guest.locator("#ws-toggle").click();
     await expect(guest.locator("#ws-status")).toHaveText("已交互更新");
     await panel.getByRole("button", { name: "关闭文件面板", exact: true }).click();
@@ -592,11 +633,130 @@ test("Workspace Files panel renders HTML preview by default and toggles cleanly 
     await page.locator(".host-workspace:not([hidden]) .conversation-header").getByRole("button", { name: "文件", exact: true }).click();
     await expect(panel).toBeVisible();
     await expect(panel.locator("iframe.html-preview-frame")).toHaveCount(1);
-    await expect(guest.getByRole("heading", { name: "工作区 HTML 实时预览", exact: true })).toBeVisible();
-    await expect(guest.locator("#ws-status")).toHaveText("初始状态");
+    await expect(panel.locator("iframe.html-preview-frame")).toHaveAttribute("sandbox", "");
+    await expect(panel.locator(".wf-preview-bar").getByRole("button", { name: "运行脚本", exact: true })).toHaveAttribute("aria-pressed", "false");
+    await expect(staticFrame(panel).getByRole("heading", { name: "工作区 HTML 实时预览", exact: true })).toBeVisible();
+    await expect(staticFrame(panel).locator("#ws-status")).toHaveText("初始状态");
   } finally {
     await page.close();
     await hub.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("HTML preview runs no guest script until 运行脚本, then only in the hardened relay, and starts static again for another file", async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 900 });
+  let trapHits = 0;
+  const trap = createServer((_req, res) => { trapHits += 1; res.writeHead(200); res.end("trap"); });
+  await new Promise<void>(resolve => trap.listen(0, "127.0.0.1", () => resolve()));
+  const trapPort = (trap.address() as { port: number }).port;
+  let stunPackets = 0;
+  const stunTrap = createSocket("udp4");
+  stunTrap.on("message", () => { stunPackets += 1; });
+  await new Promise<void>(resolve => stunTrap.bind(0, "127.0.0.1", () => resolve()));
+  const stunPort = stunTrap.address().port;
+
+  // Each way a page can run code reports to the App window; the script also tries a request and STUN.
+  const report = (via: string) => `top.postMessage({tag:'probe',via:'${via}'},'*')`;
+  const probeHtml = `<!doctype html><html><head><title>probe</title></head><body onload="${report("body-onload")}">
+    <p id="marker">static</p>
+    <img alt="" src="data:," onerror="${report("img-onerror")}">
+    <svg onload="${report("svg-onload")}"></svg>
+    <a id="js-link" href="javascript:${report("javascript-url")}">run</a>
+    <script>
+      document.getElementById("marker").textContent = "ran:" + typeof RTCPeerConnection;
+      ${report("script")};
+      fetch("http://127.0.0.1:${trapPort}/script-fetch").catch(() => {});
+      try { const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:127.0.0.1:${stunPort}" }] }); pc.createDataChannel("x"); pc.createOffer().then(offer => pc.setLocalDescription(offer)); } catch {}
+    </script>
+  </body></html>`;
+
+  const root = await mkdtemp(path.join(os.tmpdir(), "html-preview-scripts-"));
+  const stateDir = path.join(root, "hub");
+  const ws = path.join(root, "workspace");
+  await mkdir(ws, { recursive: true });
+  await writeFile(path.join(ws, "probe.html"), probeHtml);
+  await writeFile(path.join(ws, "preview-demo.html"), WORKSPACE_HTML);
+
+  const botState = path.join(stateDir, "bots", "bot_ws");
+  await mkdir(botState, { recursive: true });
+  await writeFile(path.join(botState, "config.json"), JSON.stringify({ workspacePath: ws }));
+
+  const hub = await HubServer.start({ stateDir, clientDir: path.resolve("dist") });
+  (hub as unknown as { botManager: unknown }).botManager = {
+    owns: async (id: string) => id === "bot_ws",
+    beginShutdown: () => {},
+    close: async () => {},
+    shutdownComplete: true,
+  };
+  await hub.store.db.run(
+    "INSERT INTO bots(id,name,secret_hash,engine,online) VALUES('bot_ws','Designer',?,'claude',1)",
+    [hashSecret(randomBytes(16).toString("hex"))],
+  );
+  const conv = await hub.store.createConversation("owner", ["bot_ws"], "HTML 脚本开关", "ws_html_scripts");
+
+  try {
+    await pairClient(page, hub);
+    await selectConversation(page, conv.title);
+    await page.evaluate(() => {
+      const reports: string[] = [];
+      (window as unknown as { probeReports: string[] }).probeReports = reports;
+      addEventListener("message", event => { if (event.data?.tag === "probe") reports.push(String(event.data.via)); });
+    });
+    const reports = () => page.evaluate(() => (window as unknown as { probeReports: string[] }).probeReports.slice());
+
+    await page.locator(".host-workspace:not([hidden]) .conversation-header").getByRole("button", { name: "文件", exact: true }).click();
+    const panel = page.locator("aside.workspace-files-panel");
+    await expect(panel).toBeVisible();
+    const bar = panel.locator(".wf-preview-bar");
+    const frame = panel.locator("iframe.html-preview-frame");
+    const runScripts = bar.getByRole("button", { name: "运行脚本", exact: true });
+    const openFile = async (name: string) => {
+      if (await bar.isVisible()) await bar.getByRole("button", { name: "返回目录", exact: true }).click();
+      await panel.locator(".wf-row", { hasText: name }).locator(".wf-row-main").click();
+    };
+
+    // Static: no <script>, inline handler or javascript: URL runs, and nothing leaves.
+    await openFile("probe.html");
+    await expect(frame).toHaveAttribute("sandbox", "");
+    await expect(frame).not.toHaveAttribute("src");
+    await expect(runScripts).toHaveAttribute("aria-pressed", "false");
+    await expect(staticFrame(panel).locator("#marker")).toHaveText("static");
+    await staticFrame(panel).locator("#js-link").click();
+    await page.waitForTimeout(800);
+    await expect(staticFrame(panel).locator("#marker")).toHaveText("static");
+    expect(await reports()).toEqual([]);
+    expect(trapHits).toBe(0);
+    expect(stunPackets).toBe(0);
+
+    // 运行脚本 runs them through the relay, after the lockdown bootstrap removed WebRTC.
+    await runScripts.click();
+    await expect(runScripts).toHaveAttribute("aria-pressed", "true");
+    await expect(frame).toHaveAttribute("sandbox", "allow-scripts");
+    await expect(frame).toHaveAttribute("src", /\/html-preview-sandbox\.html$/);
+    await expect(guestFrame(panel).locator("#marker")).toHaveText("ran:undefined");
+    await expect.poll(reports).toEqual(expect.arrayContaining(["script", "body-onload", "img-onerror"]));
+    await page.waitForTimeout(1000);
+    expect(trapHits).toBe(0);
+    expect(stunPackets).toBe(0);
+
+    // Another file starts static, and so does coming back to this one.
+    await openFile("preview-demo.html");
+    await expect(frame).toHaveAttribute("sandbox", "");
+    await expect(runScripts).toHaveAttribute("aria-pressed", "false");
+    await expect(staticFrame(panel).getByRole("heading", { name: "工作区 HTML 实时预览", exact: true })).toBeVisible();
+    const reportCount = (await reports()).length;
+    await openFile("probe.html");
+    await expect(frame).toHaveAttribute("sandbox", "");
+    await expect(runScripts).toHaveAttribute("aria-pressed", "false");
+    await expect(staticFrame(panel).locator("#marker")).toHaveText("static");
+    await page.waitForTimeout(500);
+    expect(await reports()).toHaveLength(reportCount);
+  } finally {
+    await page.close();
+    await hub.close();
+    await new Promise<void>(resolve => trap.close(() => resolve()));
+    stunTrap.close();
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -678,8 +838,7 @@ test("mobile HTML preview keeps WorkspaceFilesPanel stage borders intact and pad
     const panel = page.locator("aside.workspace-files-panel.workspace-files-phone");
     await expect(panel).toBeVisible();
     await panel.locator(".wf-row", { hasText: "preview-demo.html" }).locator(".wf-row-main").click();
-    const guest = guestFrame(panel);
-    await expect(guest.getByRole("heading", { name: "工作区 HTML 实时预览", exact: true })).toBeVisible();
+    await expect(staticFrame(panel).getByRole("heading", { name: "工作区 HTML 实时预览", exact: true })).toBeVisible();
 
     const wsStageBorders = await panel.locator(".html-preview-stage").evaluate(el => {
       const style = getComputedStyle(el);

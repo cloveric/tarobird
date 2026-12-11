@@ -8226,5 +8226,6 @@
   "{0} 也在使用这个工作区；同时改同一批文件可能互相覆盖。": "{0} also uses this workspace; editing the same files at the same time may overwrite each other's changes.",
   "当前目录已有 Bot 使用：{0}": "Also used by: {0}",
   "HTML 预览：{0}": "HTML preview: {0}",
-  "HTML 预览视图": "HTML preview mode"
+  "HTML 预览视图": "HTML preview mode",
+  "运行脚本": "Run scripts"
 }

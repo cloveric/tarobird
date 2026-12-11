@@ -1,5 +1,5 @@
 import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Code2, Eye, RotateCw } from "lucide-react";
+import { Code2, Eye, Play, RotateCw } from "lucide-react";
 import {
   canRunSandboxedHtmlScripts,
   prepareHtmlPreviewDocument,
@@ -24,6 +24,7 @@ export function HtmlReader({
   reloadVersion = 0,
   active = true,
   sourceRenderer,
+  runScripts,
 }: {
   text: string;
   truncated: boolean;
@@ -34,6 +35,8 @@ export function HtmlReader({
   reloadVersion?: number;
   active?: boolean;
   sourceRenderer?: ReactNode;
+  /** Controlled 「运行脚本」 state for callers that hide this toolbar and own the button. */
+  runScripts?: boolean;
 }) {
   useLocale();
   const hostActive = useContext(RuntimeHostActiveContext);
@@ -46,7 +49,11 @@ export function HtmlReader({
     onModeChange?.(next);
   };
 
-  const allowScripts = canRunSandboxedHtmlScripts();
+  // The file's scripts run only after the user asks, and only for this preview:
+  // another file or a remount starts static (sandbox="", script-src 'none') again.
+  const [scriptsFor, setScriptsFor] = useState<{ text: string; name: string } | null>(null);
+  const scriptsAvailable = canRunSandboxedHtmlScripts();
+  const allowScripts = scriptsAvailable && (runScripts ?? (scriptsFor?.text === text && scriptsFor.name === name));
   const srcDoc = useMemo(() => prepareHtmlPreviewDocument(text, { allowScripts }), [text, allowScripts]);
   const relaySrc = useMemo(() => (allowScripts ? resolveHtmlPreviewSandboxSrc() : ""), [allowScripts]);
   const frameTitle = t("HTML 预览：{0}", name);
@@ -131,6 +138,17 @@ export function HtmlReader({
               <span>{t("源码")}</span>
             </button>
           </div>
+          {activeMode === "preview" && scriptsAvailable && (
+            <button
+              type="button"
+              className="html-reader-reload html-reader-scripts"
+              aria-pressed={allowScripts}
+              onClick={() => setScriptsFor(allowScripts ? null : { text, name })}
+            >
+              <Play size={14} aria-hidden="true"/>
+              <span>{t("运行脚本")}</span>
+            </button>
+          )}
           {activeMode === "preview" && (
             <button
               type="button"

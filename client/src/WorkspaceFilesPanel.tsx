@@ -17,6 +17,7 @@ import {
   GripVertical,
   LoaderCircle,
   Lock,
+  Play,
   RefreshCw,
   Search,
   X,
@@ -41,7 +42,7 @@ import { useRunChangeFiles } from "./use-run-change-files.js";
 import { MarkdownText } from "./MarkdownText.js";
 import { CodeBlock } from "./CodeBlock.js";
 import { HtmlReader } from "./HtmlReader.js";
-import { isHtmlFilename } from "./html-preview.js";
+import { canRunSandboxedHtmlScripts, isHtmlFilename } from "./html-preview.js";
 import { t, useLocale } from "./i18n.js";
 import { formatFileLimit } from "./files.js";
 import { useBackAction } from "./back-navigation.js";
@@ -261,6 +262,7 @@ export function WorkspaceFilesPanel({
   const [rawMarkdown, setRawMarkdown] = useState(false);
   const [rawHtml, setRawHtml] = useState(false);
   const [htmlReload, setHtmlReload] = useState(0);
+  const [htmlScripts, setHtmlScripts] = useState(false);
   const [revealedPath, setRevealedPath] = useState<string | undefined>(undefined);
   const [externalBusy, setExternalBusy] = useState(false);
   const [externalStage, setExternalStage] = useState("");
@@ -343,6 +345,7 @@ export function WorkspaceFilesPanel({
     setRawMarkdown(false);
     setRawHtml(false);
     setHtmlReload(0);
+    setHtmlScripts(false);
     setRevealedPath(undefined);
     setExternalBusy(false);
     setExternalStage("");
@@ -446,6 +449,7 @@ export function WorkspaceFilesPanel({
     setRawMarkdown(false);
     setRawHtml(false);
     setHtmlReload(0);
+    setHtmlScripts(false);
     setRevealedPath(reveal ? filePath : undefined);
     setExternalBusy(false);
     setExternalStage("");
@@ -606,6 +610,7 @@ export function WorkspaceFilesPanel({
     setRawMarkdown(false);
     setRawHtml(false);
     setHtmlReload(0);
+    setHtmlScripts(false);
     setRevealedPath(undefined);
     setExternalBusy(false);
     setExternalStage("");
@@ -629,6 +634,7 @@ export function WorkspaceFilesPanel({
   // Cancel any in-flight external-app handoff when hiding the panel or leaving the selected file.
   useEffect(() => {
     if (!visible) {
+      setHtmlScripts(false);
       externalAbortRef.current?.abort();
       externalAbortRef.current = null;
       externalSeqRef.current += 1;
@@ -1135,6 +1141,12 @@ export function WorkspaceFilesPanel({
                     {rawHtml ? <Eye size={13}/> : <Code2 size={13}/>}
                     <span>{rawHtml ? t("渲染") : t("源码")}</span>
                   </button>
+                  {!rawHtml && canRunSandboxedHtmlScripts() && (
+                    <button type="button" className={`wf-mini-btn${htmlScripts ? " is-primary" : ""}`} aria-pressed={htmlScripts} onClick={() => setHtmlScripts((value) => !value)}>
+                      <Play size={13}/>
+                      <span>{t("运行脚本")}</span>
+                    </button>
+                  )}
                   {!rawHtml && (
                     <button type="button" className="wf-mini-btn" onClick={() => setHtmlReload((value) => value + 1)}>
                       <RefreshCw size={13}/>
@@ -1220,6 +1232,7 @@ export function WorkspaceFilesPanel({
                         mode={rawHtml ? "source" : "preview"}
                         hideToolbar
                         reloadVersion={htmlReload}
+                        runScripts={htmlScripts}
                         active={visible}
                         sourceRenderer={<CodeBlock text={preview.content} language={preview.language} className="wf-code-block" copyLabel={t("复制内容")}/>}
                       />
