@@ -73,7 +73,7 @@ import { CROSS_HOST_FOLDER_ORDER_CAPABILITY, crossHostFolderOrderSchema, type Cr
 import { connectionTiming } from "./connection-timing.js";
 import { RoutePerformance, ROUTE_OBSERVATION_MS, ROUTE_DWELL_MS, ROUTE_STABLE_PROBE_MS, ROUTE_CANDIDATE_PROBE_MS } from "./route-performance.js";
 import { rememberRouteTrust } from "./route-trust.js";
-import { connectionErrorMessage, connectionVerificationFailure, nativeLifecycleErrorCode } from "./connection-verification.js";
+import { connectionErrorMessage, connectionVerificationFailure, deviceStorageErrorMessage, isQuotaExceededError, nativeLifecycleErrorCode } from "./connection-verification.js";
 import { classifyRouteTransportFailure, diagnoseRouteFailures, type RouteDiagnosis } from "./route-diagnostics.js";
 import { browserPeerRetryDelay, browserPeerRouteGuidance, isBrowserPeerRouteFailure, isCrossOriginBrowserRoute } from "./browser-peer-routes.js";
 import { runtimeHostId } from "./host-registry.js";
@@ -303,11 +303,16 @@ export class HubConnection {
   private networkBlocked = false;
   private deviceRevoked = false;
   private pairingRequired = false;
+  private authRejected = false;
+  private authRejectedCode?: "untrusted_device" | "signature_invalid";
+  private readonly authRejectedRoutes = new Set<string>();
   private networkRevision = 0;
   pinNetwork(id:string, authorityKey:string): void { this.networkPin = {id, authorityKey}; }
   suspendNetwork(): void { this.networkBlocked = true; this.close(true); this.update({error:t("网络授权已失效"), routeDiagnosis: undefined}); }
   get isNetworkBlocked(): boolean { return this.networkBlocked; }
   get isRevoked(): boolean { return this.deviceRevoked; }
+  get isPairingRequired(): boolean { return this.pairingRequired; }
+  get isAuthRejected(): boolean { return this.authRejected; }
   get isReadOnly(): boolean { return this.networkBlocked || this.deviceRevoked || this.pairingRequired; }
   get isClosed(): boolean { return this.closed; }
   beginFileTransfer(): () => void { this.fileTransfers++; let released = false; return () => { if (!released) { released = true; this.fileTransfers--; this.lastTraffic = Date.now(); } }; }
@@ -501,7 +506,7 @@ export class HubConnection {
     this.starting = work.catch((error: unknown) => {
       if (lifecycle === this.lifecycle) {
         if (this.cache.isClosed) { this.cacheUnavailable(); throw new Error(connectionErrorMessage("local_cache_unavailable")); }
-        else { this.close(); this.update({ error: error instanceof Error ? error.message : t("连接失败"), routeDiagnosis: undefined }); }
+        else { this.close(); this.update({ error: connectionErrorMessage(error), routeDiagnosis: undefined }); }
       }
       throw error;
     }).finally(() => { if (lifecycle === this.lifecycle) this.starting = undefined; });
@@ -613,7 +618,7 @@ export class HubConnection {
       } catch (error) {
         attemptErrors.set(route.url, error);
         const localCode = nativeLifecycleErrorCode(error);
-        if (localCode) localFailure = connectionErrorMessage(localCode);
+        if (localCode) localFailure = localCode;
         const failure = connectionVerificationFailure(error);
         const reason = failure ? undefined : classifyRouteTransportFailure(error, route);
         return { url: route.url, status: failure === "identity-mismatch" ? "wrong-hub" : "unreachable", ...(failure ? { failure } : {}), ...(reason ? { reason } : {}) };
@@ -702,17 +707,28 @@ export class HubConnection {
         if (routes !== this.identity.routes) chosen = undefined;
       } while (!chosen);
       const handshakeStarted = performance.now();
-      this.update({ ...chosen, routeDiagnosis: undefined, ...(this.state.routeDiagnosis ? { error: undefined } : {}) }); const ws = hubSocket(chosen.route.url, this.identity.hubPublicKey); this.ws = ws;
+      this.update({
+        ...chosen,
+        routeDiagnosis: undefined,
+        ...(this.state.routeDiagnosis
+          ? { error: this.authRejected ? connectionErrorMessage(this.authRejectedCode ?? "untrusted_device") : undefined }
+          : {}),
+      }); const ws = hubSocket(chosen.route.url, this.identity.hubPublicKey); this.ws = ws;
       const timing = connectionTiming(chosen.route, usesPinnedTransport());
       let preparation: "socket" | "cache" | "host" | "signature" = "socket";
       const expireHandshake = () => {
         if (generation !== this.generation || this.closed) return;
         if (this.cache.isClosed) { this.cacheUnavailable(); return; }
-        this.update({ error: connectionErrorMessage(preparation === "signature" ? "device_signature_pending" : preparation === "cache" ? "local_cache_preparation_timeout" : "connection_handshake_timeout"), routeDiagnosis: undefined });
-        this.abandon(ws, generation, preparation !== "signature" && preparation !== "cache");
+        const transientTimeout = preparation !== "signature" && preparation !== "cache";
+        if (!this.authRejected || !transientTimeout) {
+          this.update({ error: connectionErrorMessage(preparation === "signature" ? "device_signature_pending" : preparation === "cache" ? "local_cache_preparation_timeout" : "connection_handshake_timeout"), routeDiagnosis: undefined });
+        } else if (!this.state.error || (this.state.routeDiagnosis && !this.state.routeDiagnosis.actionRequired)) {
+          this.update({ error: connectionErrorMessage(this.authRejectedCode ?? "untrusted_device"), routeDiagnosis: undefined });
+        }
+        this.abandon(ws, generation, transientTimeout);
       };
       this.handshake = setTimeout(expireHandshake, timing.handshakeMs);
-      const nonce = randomNonce(); let chain = Promise.resolve(), renewing = false, receiveFailed = false, localFailure = false, signingWait = 0, pendingFrames = 0;
+      const nonce = randomNonce(); let chain = Promise.resolve(), renewing = false, receiveFailed = false, localFailure = false, newlyAuthRejectedRoute = false, signingWait = 0, pendingFrames = 0;
       let handshakeState: "hello" | "auth-sent" | "ready" = "hello";
       // Socket-local tokens fence an old connection's queued cache writes after
       // another window has committed a restored timeline. Reconnects own new maps.
@@ -728,7 +744,7 @@ export class HubConnection {
         if (this.cache.isClosed) { this.cacheUnavailable(); return; }
         // Cache preparation can fail before hello is sent. Surface that failure
         // instead of presenting an endless, unexplained network reconnect.
-        this.cacheFull = error instanceof Error && error.name === "QuotaExceededError";
+        this.cacheFull = isQuotaExceededError(error);
         this.update({ error: connectionErrorMessage(error), routeDiagnosis: undefined });
         this.abandon(ws, generation, preparation !== "cache");
       }); };
@@ -804,7 +820,7 @@ export class HubConnection {
           // Close can race either cache write. Draining accepted frames must not
           // restore a dead socket's token, timers, route health or online state.
           if (generation !== this.generation || this.closed || ws.readyState !== WebSocket.OPEN) return;
-          this.token = ready.sessionToken; this.authenticatedSessionEpoch++; this.retry = 0; this.browserPeerFailures = 0; this.failedRoutes.delete(chosen.route.url);
+          this.token = ready.sessionToken; this.authenticatedSessionEpoch++; this.retry = 0; this.authRejected = false; this.authRejectedCode = undefined; this.authRejectedRoutes.clear(); this.browserPeerFailures = 0; this.failedRoutes.delete(chosen.route.url);
           this.routePerformance.connected(chosen.route.url, performance.now() - handshakeStarted - signingWait);
           const reason = !this.lastConnectedUrl ? "initial" : this.lastConnectedUrl === chosen.route.url ? "reconnected" : handoff?.route.url === chosen.route.url ? "quality" : "failover";
           if (this.lastConnectedUrl !== chosen.route.url) this.lastRouteChange = Date.now();
@@ -834,7 +850,23 @@ export class HubConnection {
         // above can persist a pre-ready revocation. Unknown frames stay ignorable.
         if (handshakeState !== "ready") {
           if (frame.type === "error" && frame.code === "untrusted_device" && this.identity.pendingPairing) { this.update({ awaitingApproval: true }); ws.close(); return; }
-          if (frame.type === "error") throw new Error(frame.code === "rate_limited" ? t("连接尝试过于频繁，稍后会自动重连。配对信息仍保留。") : t("Hub 未能确认设备身份，请检查配对授权。"));
+          if (frame.type === "error") {
+            if (!this.identity.pendingPairing && (frame.code === "untrusted_device" || frame.code === "signature_invalid")) {
+              // Unsigned error frames never persist permanent revocation in IndexedDB
+              // (an untrusted route could forge them), but in-memory tracking surfaces
+              // re-pair guidance and prevents tight retry loops into rate_limited.
+              newlyAuthRejectedRoute = !this.authRejectedRoutes.has(chosen.route.url);
+              this.authRejectedRoutes.add(chosen.route.url);
+              this.authRejected = true;
+              this.authRejectedCode = frame.code;
+              throw new Error(frame.code);
+            }
+            if (frame.code === "rate_limited") {
+              if (this.authRejected) throw new Error(this.authRejectedCode ?? "untrusted_device");
+              throw new Error(t("连接尝试过于频繁，稍后会自动重连。配对信息仍保留。"));
+            }
+            throw new Error(t("Hub 未能确认设备身份，请检查配对授权。"));
+          }
           return;
         }
         if (frame.type === "design.share.result") { this.emitDesignShareFrame(designShareResultFrameSchema.parse(frame)); return; }
@@ -1006,19 +1038,22 @@ export class HubConnection {
             // This is a local installation boundary, not a signed Host revocation
             // or network outage. Keep cached drafts/history, stop automatic retry
             // and never drain this identity's outbox into a fresh pairing.
-            this.pairingRequired = true; this.close(); this.update({ error: connectionErrorMessage(error), routeDiagnosis: undefined }); return;
+            this.pairingRequired = true; this.authRejected = false; this.authRejectedCode = undefined; this.authRejectedRoutes.clear(); this.close(); this.update({ error: connectionErrorMessage(error), routeDiagnosis: undefined }); return;
           }
           if (this.cache.isClosed) { this.cacheUnavailable(); return; }
-          this.cacheFull = error instanceof Error && error.name === "QuotaExceededError";
+          this.cacheFull = isQuotaExceededError(error);
           localFailure = this.cacheFull || error instanceof Error && ["local_reset_in_progress", "sync_lineage_mismatch", "snapshot_lineage_mismatch"].includes(error.message)
             || preparation === "signature";
           this.update({ error: connectionErrorMessage(error), routeDiagnosis: undefined });
         }
         ws.close();
       }).finally(() => { pendingFrames--; }); };
+      let socketClosed = false;
       ws.onclose = (event) => {
-        if (generation !== this.generation) { reader.clear(); return; }
-        if (!this.closed && event.code !== 1000 && !localFailure) this.failRoute();
+        if (socketClosed || generation !== this.generation) { reader.clear(); return; }
+        socketClosed = true;
+        const routeFailed = !this.closed && event.code !== 1000 && !localFailure;
+        if (routeFailed) this.failRoute();
         // Stop sending immediately, but finish frames already received before
         // reconnecting. A queued, authenticated revocation must not be discarded
         // merely because its socket closed before IndexedDB finished a write.
@@ -1028,18 +1063,47 @@ export class HubConnection {
         const drained = () => {
           reader.clear(); if (this.closingReceive === closing) this.closingReceive = undefined;
           if (generation !== this.generation || this.closed) return;
+          if (!routeFailed && receiveFailed && this.authRejected && !localFailure) this.failRoute();
           // A wake that waited for the receive queue must not inherit an old
           // reconnect backoff once those frames have committed.
           if (closing.resume) this.retry = 0;
-          this.offline(true, preserveHttp);
+          this.offline(true, preserveHttp, newlyAuthRejectedRoute);
         };
         void chain.then(drained, drained);
       };
-      ws.onerror = (event) => { if (generation === this.generation && !this.closed) this.update({ error: connectionErrorMessage(event instanceof ErrorEvent ? event.message : undefined), routeDiagnosis: undefined }); this.abandon(ws, generation); };
+      ws.onerror = (event) => {
+        if (generation === this.generation && !this.closed) {
+          const detail = typeof ErrorEvent !== "undefined" && event instanceof ErrorEvent ? event.message : undefined;
+          const actionable = Boolean(connectionVerificationFailure(detail) || nativeLifecycleErrorCode(detail));
+          if (!this.authRejected || actionable) {
+            this.update({ error: connectionErrorMessage(detail), routeDiagnosis: undefined });
+          } else if (!this.state.error || (this.state.routeDiagnosis && !this.state.routeDiagnosis.actionRequired)) {
+            this.update({ error: connectionErrorMessage(this.authRejectedCode ?? "untrusted_device"), routeDiagnosis: undefined });
+          }
+        }
+        this.abandon(ws, generation);
+      };
     } catch (error) {
       if (generation !== this.generation || this.closed) return;
-      if (error instanceof RouteDiagnosisError) this.update({ error: error.diagnosis.message, routeDiagnosis: error.diagnosis });
-      else this.update({ error: connectionErrorMessage(error), routeDiagnosis: undefined });
+      if (error instanceof RouteDiagnosisError) {
+        if (!this.authRejected || error.diagnosis.actionRequired) {
+          this.update({ error: error.diagnosis.message, routeDiagnosis: error.diagnosis });
+        } else if (!this.state.error || (this.state.routeDiagnosis && !this.state.routeDiagnosis.actionRequired)) {
+          this.update({ error: connectionErrorMessage(this.authRejectedCode ?? "untrusted_device"), routeDiagnosis: undefined });
+        }
+      } else {
+        const actionable = Boolean(
+          connectionVerificationFailure(error)
+          || nativeLifecycleErrorCode(error)
+          || deviceStorageErrorMessage(error)
+          || isQuotaExceededError(error),
+        );
+        if (!this.authRejected || actionable) {
+          this.update({ error: connectionErrorMessage(error), routeDiagnosis: undefined });
+        } else if (!this.state.error || (this.state.routeDiagnosis && !this.state.routeDiagnosis.actionRequired)) {
+          this.update({ error: connectionErrorMessage(this.authRejectedCode ?? "untrusted_device"), routeDiagnosis: undefined });
+        }
+      }
       this.offline();
     }
   }
@@ -1049,7 +1113,7 @@ export class HubConnection {
     // Retire it immediately and ignore every late callback from that socket.
     if (failed) this.failRoute(); ++this.generation; this.probeAbort?.abort(); ws.close(); this.offline();
   }
-  private offline(scheduleReconnect = true, preserveHttp = false): void {
+  private offline(scheduleReconnect = true, preserveHttp = false, newlyAuthRejectedRoute = false): void {
     this.awaitingForegroundProbe = false;
     this.clearForegroundProbe();
     this.livePinChanges.clear();
@@ -1063,8 +1127,19 @@ export class HubConnection {
     if (this.closed || !scheduleReconnect || this.cacheFull) return;
     const browserPeerUnavailable = this.state.routeDiagnosis?.code === "browser-peer-route-unavailable";
     if (!browserPeerUnavailable) this.browserPeerFailures = 0;
+    const now = Date.now();
+    const hasUntriedRoute = this.authRejected && newlyAuthRejectedRoute && this.identity.routes.some(route => {
+      if (route.url === this.state.route?.url) return false;
+      if (this.authRejectedRoutes.has(route.url)) return false;
+      if ((this.failedRoutes.get(route.url)?.until ?? 0) > now) return false;
+      const health = this.state.routeHealth?.find(probe => probe.url === route.url);
+      return !health || health.status === "reachable";
+    });
+    const identityMismatch = this.state.routeDiagnosis?.code === "identity-mismatch";
     const delay = browserPeerUnavailable ? browserPeerRetryDelay(++this.browserPeerFailures)
-      : this.identity.pendingPairing ? 5500 : this.retry++ === 0 ? 0 : Math.min(10_000, 250 * 2 ** Math.min(this.retry - 2, 5));
+      : this.identity.pendingPairing ? 5500
+      : (this.authRejected && !hasUntriedRoute) || identityMismatch ? Math.min(60_000, 15_000 * 2 ** Math.min(this.retry++, 2))
+      : this.retry++ === 0 ? 0 : Math.min(10_000, 250 * 2 ** Math.min(this.retry - 2, 5));
     this.reconnect = setTimeout(() => { void this.connect(); }, delay);
   }
   private async pollPreferredRoute(generation: number, wake = false): Promise<void> {
@@ -1689,6 +1764,10 @@ export class HubConnection {
         this.identity.pendingPairing = options.pairing.next;
       } else await this.cache.saveIdentityRoutes({ ...this.identity }, routes, deployment);
       this.identity.routes = routes; this.identity.deployment = deployment;
+      const wasAuthRejected = this.authRejected;
+      this.authRejected = false;
+      this.authRejectedCode = undefined;
+      this.authRejectedRoutes.clear();
       this.browserPeerFailures = 0;
       // A replaced route can be stalled until the probe deadline. Release
       // its transport slot so the new configuration is checked promptly.
@@ -1702,7 +1781,7 @@ export class HubConnection {
       const previous = this.state.route;
       const current = routes.find(route => route.url === previous?.url);
       const trustChanged = !!previous && !!current && (isEdgeTlsRoute(current) !== isEdgeTlsRoute(previous) || current.certificateAuthority !== previous.certificateAuthority);
-      this.update({ routeSync: undefined, route: current ?? this.state.route, routeHealth: this.state.routeHealth?.filter(health => routes.some(route => route.url === health.url)), routeDiagnosis: undefined, ...(this.state.routeDiagnosis ? { error: undefined } : {}) });
+      this.update({ routeSync: undefined, route: current ?? this.state.route, routeHealth: this.state.routeHealth?.filter(health => routes.some(route => route.url === health.url)), routeDiagnosis: undefined, ...(this.state.routeDiagnosis || wasAuthRejected ? { error: undefined } : {}) });
       if (this.state.status !== "online" || !current || trustChanged) this.resume(true);
       else void this.pollPreferredRoute(this.generation, true);
     });
@@ -2492,6 +2571,9 @@ export class HubConnection {
   }
   private async acceptRevocation(): Promise<void> {
     this.deviceRevoked = true;
+    this.authRejected = false;
+    this.authRejectedCode = undefined;
+    this.authRejectedRoutes.clear();
     if (this.networkPin) this.networkBlocked = true;
     this.close(true); this.update({ error: t("此设备已被吊销，请重新配对"), routeDiagnosis: undefined });
     await this.cache.markIdentityRevoked(this.identity).catch(() => console.warn("device_revocation_cache_failed"));

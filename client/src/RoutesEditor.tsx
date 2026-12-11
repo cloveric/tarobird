@@ -1,4 +1,5 @@
 import { ExplanationList } from "./ExplanationList.js";
+import { localActionErrorMessage } from "./connection-verification.js";
 import { deviceOperationError } from "./device-errors.js";
 import { isPrivateLanHost, isTailscaleIp, routeDiagnosisMessage, routeHealthStatusLabel } from "./route-diagnostics.js";
 import { isDirectRoute, isRelayRoute, orderedRoutes } from "../../src/client-protocol/routes.js";
@@ -94,7 +95,11 @@ export function RoutesEditor({ connection, dirtyChange, busyChange, localHost = 
         if (savedRoutes.current !== JSON.stringify(connection.identity.routes)) throw new Error(t("主机线路刚刚更新。请取消编辑，再重新打开核对后保存。"));
         const { routes, deployment } = multipathConfiguration(direct, relays, connection.identity.routes, connection.identity.deployment);
         await connection.updateRoutes(routes, { deployment, expected: connection.identity.routes, reason: "user" }); reset(); setStatus(t("线路已保存。将自动检测可用性，并在合适时机选择更稳定的线路。"));
-      })().catch((e: unknown) => setError(e instanceof Error && e.message === "routes_changed" ? t("主机线路刚刚更新。请取消编辑，再重新打开核对后保存。") : e instanceof Error ? e.message : t("保存失败"))).finally(() => setBusy(false)); }}>
+      })().catch((e: unknown) => setError(
+        e instanceof Error && e.message === "routes_changed"
+          ? t("主机线路刚刚更新。请取消编辑，再重新打开核对后保存。")
+          : localActionErrorMessage(e, t("保存失败")),
+      )).finally(() => setBusy(false)); }}>
         <p className="settings-note muted">{t("通常只在主机换了地址，或要增加备用中转时才需要修改。保存之前，当前连接不受影响。")}</p>
         <DirectRouteFields routes={direct} change={value => { setDirect(value); changed(); }} disabled={busy}/>
         <VpsRouteFields routes={relays} change={(value) => { setRelays(value); changed(); }} current={state.status === "online" ? state.route?.url : undefined} health={state.routeHealth} disabled={busy}/>

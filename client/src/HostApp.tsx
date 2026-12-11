@@ -37,6 +37,8 @@ import { addGlobalListener } from "./global-event-hub.js";
 import { LoaderCircle, Monitor, Plus } from "lucide-react";
 import { HostRegistry, type RuntimeHost } from "./host-registry.js";
 import { browserPeerRouteUnavailable, HostConnections, networkHostBlocked, type ConnectedHost } from "./host-connections.js";
+import { connectionErrorMessage } from "./connection-verification.js";
+import { beforePairRefusalMessage, existingHostPairingStatus, savedHostIssue, type ExistingHostStatus } from "./saved-host-status.js";
 import { browserPeerRouteLabel } from "./browser-peer-routes.js";
 import { useCrossHostFolderOrderSync } from "./use-cross-host-folder-order.js";
 import { prepareLocalController, recoverLocalController, startLocalHost, watchLocalHostRecovery, type LocalControllerIssue } from "./local-controller.js";
@@ -161,7 +163,7 @@ export type PairingProps = {
   localHostReady?: boolean;
   manage?: () => void;
   manageConnections?: () => void;
-  existingHostStatus?: (publicKey: string) => "revoked" | "paired" | undefined;
+  existingHostStatus?: (publicKey: string) => ExistingHostStatus | undefined;
   browserImport?: BrowserPairingImport;
   consumeBrowserImport?: (serial: number) => void;
   save?: (identity: Identity, hostName: string) => Promise<void>;
@@ -975,20 +977,13 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   const beforePair = async (publicKey: string) => {
     const existing = (await registry.list()).find(host => host.publicKey === publicKey);
     if (existing) {
-      const entry = state.hosts.find(item => item.host.id === existing.id);
-      throw new Error(
-        entry?.connection?.identity.pendingPairing
-          ? t("这台主机已有未完成的配对申请。请返回该申请，扫描或粘贴新的连接码。")
-          : existing.networkBlocked || entry?.connection?.isRevoked
-            ? t("请先在「此设备的连接」移除此旧连接，再重新配对。历史和草稿会在移除前提示。")
-            : t("此主机已经添加。请在「设置 → 网络与连接 → 此设备的连接」中选择对应主机，打开连接设置并更新线路。"),
-      );
+      const entry = entriesRef.current.find(item => item.host.id === existing.id);
+      throw new Error(beforePairRefusalMessage(existing, entry, pool.localHostKey));
     }
   };
-  const existingHostStatus = (publicKey: string): "revoked" | "paired" | undefined => {
+  const existingHostStatus = (publicKey: string): ExistingHostStatus | undefined => {
     const entry = state.hosts.find((item) => item.host.publicKey === publicKey && !item.connection?.identity.pendingPairing);
-    if (!entry) return undefined;
-    return entry.host.networkBlocked || entry.connection?.isRevoked ? "revoked" : "paired";
+    return existingHostPairingStatus(entry, localHostKey);
   };
   const joinSource = state.hosts.find(entry => entry.host.publicKey === joinIntent?.sourceKey && entry.host.publicKey === localHostKey);
   const joinTarget = state.hosts.find(entry => entry.host.publicKey === joinIntent?.targetKey && !entry.host.networkBlocked);
@@ -1061,7 +1056,10 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
         return [{ id: other.host.id, name: other.host.name, connection: other.connection, conversations: listedConversations(data?.conversations ?? []), bots: data?.bots ?? other.connection.state.bots, currentHost: other.host.id === entry.host.id }];
       }), openForwardedConversation: (hostId, conversationId, messageId) => { setFilter(current => current === hostId ? current : ""); command(hostId, { kind: "select", conversationId, ...(messageId ? { messageId } : {}) }); } }}/></section>)}
     {(pairingVisible || !state.hosts.length) && <Pairing localHostReady={!!localHostKey && state.hosts.some(entry => entry.host.publicKey === localHostKey && !entry.connection?.identity.pendingPairing)} key={pairingEpoch} manage={() => setManaging(true)} manageConnections={() => setConnections(true)} existingHostStatus={existingHostStatus} browserImport={deliveredBrowserImport} consumeBrowserImport={consumeBrowserImport} pendingConnection={pendingConnection} save={savePairing} beforePair={beforePair} discard={discardPairing} connected={onConnected} cancel={state.hosts.some((entry) => entry.connection && !entry.connection.identity.pendingPairing) ? () => { const ready = state.hosts.find((entry) => entry.connection && !entry.connection.identity.pendingPairing); if (ready) selectHost(ready.host.id); setPairing(false); } : undefined}/>}
-    {!pairingVisible && !!state.hosts.length && !hosts.some((entry) => entry.connection) && !historyHostId && <main className="pairing-page"><BrandMark/><p>{t("主机连接尚未就绪。其他主机的配对和数据会保留。")}</p><button onClick={() => { void registry.recoverPreparations().then(() => pool.refresh()); }}>{t("重试")}</button><button onClick={() => setManaging(true)}>{t("设备与网络")}</button><button onClick={() => setPairing(true)}>{t("连接另一台主机")}</button></main>}
+    {!pairingVisible && !!state.hosts.length && !hosts.some((entry) => entry.connection) && !historyHostId && (() => {
+      const failedEntry = hosts.find((entry) => entry.error);
+      return <main className="pairing-page"><BrandMark/><p>{failedEntry?.error ? connectionErrorMessage(failedEntry.error) : t("主机连接尚未就绪。其他主机的配对和数据会保留。")}</p><button onClick={() => { void registry.recoverPreparations().then(() => pool.refresh()); }}>{t("重试")}</button><button onClick={() => setConnections(true)}>{t("此设备的连接")}</button><button onClick={() => setManaging(true)}>{t("设备与网络")}</button><button onClick={() => setPairing(true)}>{t("连接另一台主机")}</button></main>;
+    })()}
     {boardEntryPending && <div className="adhd-entry-notice" role="status"><span>{t("正在保存草稿…")}</span><button onClick={() => setBoardEntryPending(false)}>{t("取消")}</button></div>}
     {boardEntryConfirm && <CreationDialog title={t("有草稿尚未保存")} close={cancelBoardEntry} showHost={false} className="adhd-leave-dialog"><p>{state.hosts.filter(entry => workspaceLocks[entry.host.registrationId]?.dirty).map(entry => entry.host.name).join(" · ")}</p><p>{t("关闭后，未保存的文字或附件修改将丢失。已保存的内容和正在运行的任务会保留。")}</p><footer><button className="primary" onClick={cancelBoardEntry}>{t("继续编辑")}</button><button className="text-danger" disabled={workspaceLocked || state.hosts.some(entry => workspaceLocks[entry.host.registrationId]?.saving)} onClick={() => { setBoardEntryConfirm(false); continueBoardEntry(true); }}>{t("放弃未保存的修改")}</button></footer></CreationDialog>}
     {chooseCreation === "direct" && hosts.length >= 2 ? (
@@ -1125,10 +1123,11 @@ function HostManager({ registry, entries, pool, close, add, settings, history }:
     try {
       const current = (await registry.list()).find((host) => host.id === entry.host.id); if (!current) { setRemoval(undefined); return; }
       if (current.state !== "removing") {
-        const revoked = entry.connection && await entry.connection.cache.identityRevoked(entry.connection.identity);
+        const openCache = entry.connection && !entry.connection.cache.isClosed ? entry.connection.cache : undefined;
+        const revoked = entry.connection?.isRevoked || !!(openCache && await openCache.identityRevoked(entry.connection!.identity));
         // Remote push removal must be acknowledged before credentials are fenced.
         // An already revoked identity cannot receive server push deliveries.
-        const authenticated = entry.connection && (entry.connection.state.user || (await entry.connection.cache.profiles()).user);
+        const authenticated = entry.connection && (entry.connection.state.user || (openCache ? (await openCache.profiles()).user : undefined));
         if (!revoked && authenticated && !localOnly) { if (entry.connection?.state.status !== "online") throw new Error(t("请先连接此主机，以注销它的推送。其他主机仍可正常使用。")); await unregisterHostNotifications(entry.connection); }
         await registry.beginRemoval(entry.host.id); setRemoval(undefined);
       }
@@ -1142,14 +1141,14 @@ function HostManager({ registry, entries, pool, close, add, settings, history }:
     {!entries.length && <p className="settings-note">{t("还没有保存的主机连接。")}</p>}
     {entries.map(entry => {
       const blocked = networkHostBlocked(entry, pool.localHostKey);
-      const revoked = !blocked && !!entry.connection?.isRevoked;
+      const issue = savedHostIssue(entry, pool.localHostKey);
       return <section className="host-manager-row" aria-label={entry.host.name} key={entry.host.registrationId}>
-      <div className="saved-host-heading"><Monitor size={20} aria-hidden="true"/><div><strong>{entry.host.name}</strong><small>{t("公钥尾号 {0}", entry.host.publicKey.slice(-8))}</small></div><span className="saved-host-state">{blocked ? t("网络授权已失效") : revoked ? t("设备授权已撤销") : pairingState(entry.connection?.identity) ? pairingStateLabel(pairingState(entry.connection?.identity)!) : hostConnectionLabel(entry)}</span></div>
-      {(blocked || revoked) && <p className="muted">{t("历史和草稿仍保留。再次连接需先移除此旧连接，再扫描新的配对二维码。")}</p>}
+      <div className="saved-host-heading"><Monitor size={20} aria-hidden="true"/><div><strong>{entry.host.name}</strong><small>{t("公钥尾号 {0}", entry.host.publicKey.slice(-8))}</small></div><span className="saved-host-state">{issue ? issue.label : pairingState(entry.connection?.identity) ? pairingStateLabel(pairingState(entry.connection?.identity)!) : hostConnectionLabel(entry)}</span></div>
+      {issue && <p className="muted">{issue.detail}</p>}
       <div className="quick-actions">
         {blocked && <button disabled={busy || !entry.connection} onClick={() => history(entry.host.id)}>{t("查看历史记录")}</button>}
         <button disabled={busy || !canRename(entry)} onClick={() => { setSavedName(""); setError(""); setEditingName(entry.host.registrationId); }}>{t("修改名称")}</button>
-        <button disabled={!entry.connection || busy || blocked || revoked} onClick={event => { event.currentTarget.focus({ preventScroll: true }); settings(entry.host.id); }}>{t("设置连接")}</button>
+        <button disabled={!entry.connection || busy || !!issue?.disableSettings} onClick={event => { event.currentTarget.focus({ preventScroll: true }); settings(entry.host.id); }}>{t("设置连接")}</button>
         <button className="text-danger" disabled={busy} onClick={event => { event.currentTarget.focus({ preventScroll: true }); if (entry.host.state === "removing") void remove(entry); else void inspect(entry); }}>{entry.host.state === "removing" ? t("重试清理") : t("从此设备移除")}</button>
       </div>
     </section>;
