@@ -30,7 +30,7 @@ import {
 import { isLogicalSessionId } from "../runtime/logical-session.js";
 import { AdapterQuotaCache, type EngineQuotaReadOptions, type EngineQuotaReadResult } from "./adapter-account-quota.js";
 import { cancelOwnedAntigravityQuotaReads, readOwnedAntigravityQuota, type AntigravityQuotaSpawn } from "./antigravity-account-quota.js";
-import { antigravitySupportsSwarm } from "./antigravity-acp-support.js";
+import { antigravitySupportsSwarm, applyAntigravityChildEnv } from "./antigravity-acp-support.js";
 import { AcpHistoryReplay } from "./acp-history-replay.js";
 import {
   applySwarmAcpUpdate,
@@ -1031,9 +1031,7 @@ export class AntigravityAcpAdapter implements CodexAdapter {
   private readonly quotaCache: AdapterQuotaCache;
 
   constructor(private readonly executable: string, private readonly options: AntigravityAcpAdapterOptions) {
-    const env = { ...(options.childEnv ?? process.env) };
-    delete env.TELEGRAM_BOT_TOKEN;
-    env.AGY_CLI_HIDE_ACCOUNT_INFO ??= "1";
+    const env = applyAntigravityChildEnv(options.childEnv ?? process.env);
     this.childEnv = env;
     this.brainDir = resolveAntigravityBrainDir(env, options.brainDir);
     this.spawnFn = options.spawnFn ?? (spawnEngine as unknown as SpawnAgyAcp);

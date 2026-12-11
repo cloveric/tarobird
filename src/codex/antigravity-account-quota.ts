@@ -14,6 +14,7 @@ import {
   type EngineQuotaReadResult,
 } from "./adapter-account-quota.js";
 import { probeAntigravityLocalServerQuota, type AntigravityLocalProbeDeps } from "./antigravity-local-server.js";
+import { applyAntigravityChildEnv } from "./antigravity-acp-support.js";
 import { killProcessTree } from "./process-tree.js";
 
 export type AntigravityQuotaSpawnOptions = {
@@ -118,7 +119,7 @@ async function runBoundedQuotaCommand(input: {
     child = input.spawn(invocation.command, invocation.args, {
       stdio: ["pipe", "pipe", "pipe"],
       shell: invocation.shell,
-      env: input.env,
+      env: applyAntigravityChildEnv(input.env),
       cwd: input.cwd,
       windowsHide: true,
     });

@@ -185,6 +185,14 @@ export async function desktopHost(action: string, directory: string, entrypoint:
           ? "runtime_waiting" as const : "runtime_recovery_failed" as const }));
       if ("runtimeIssue" in recovery) return { available: true, ...await inspectHubService(directory), hostName: await existingHostName(directory), runtimeIssue: recovery.runtimeIssue };
     }
+    if (command === "resume") {
+      // Fast path: when the Hub is already running, resume has nothing to start
+      // or mutate. Return immediately without taking the desktop-start file
+      // mutex (which spawns two PowerShell process-epoch checks on Windows on
+      // every 60 s recovery interval).
+      const live = await inspectHubService(directory).catch(() => ({ running: false as const }));
+      if (live.running) return { available: true, ...live, hostName: await existingHostName(directory) };
+    }
     await mkdir(directory, { recursive: true, mode: 0o700 }); await chmod(directory, 0o700);
     return withFileMutex(path.join(directory, "desktop-start"), async () => {
       const manager = await (await import("../host-cli/service-manager.js")).managedServiceStatus(directory);

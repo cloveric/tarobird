@@ -578,4 +578,22 @@ describe("Windows quota visibility (#205)", () => {
     expect(poolCoversModel(enriched.pools[0]!.models!, "gemini-4-neon")).toBe(false);
     expect(withAntigravityModelIds(snapshot, [])).toBe(snapshot);
   });
+
+  it("defaults AGY_CLI_DISABLE_AUTO_UPDATE=1 on Windows without overriding explicit settings or non-Windows platforms", async () => {
+    const { applyAntigravityChildEnv } = await import("../src/codex/antigravity-acp-support.js");
+    const winDefault = applyAntigravityChildEnv({ PATH: "C:\\Windows", TELEGRAM_BOT_TOKEN: "secret" }, "win32");
+    expect(winDefault.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("1");
+    expect(winDefault.AGY_CLI_HIDE_ACCOUNT_INFO).toBe("1");
+    expect(winDefault.TELEGRAM_BOT_TOKEN).toBeUndefined();
+
+    const winExplicit = applyAntigravityChildEnv({ AGY_CLI_DISABLE_AUTO_UPDATE: "0" }, "win32");
+    expect(winExplicit.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("0");
+
+    const macDefault = applyAntigravityChildEnv({ PATH: "/usr/bin" }, "darwin");
+    expect(macDefault.AGY_CLI_DISABLE_AUTO_UPDATE).toBeUndefined();
+    expect(macDefault.AGY_CLI_HIDE_ACCOUNT_INFO).toBe("1");
+
+    const linuxDefault = applyAntigravityChildEnv({ PATH: "/usr/bin" }, "linux");
+    expect(linuxDefault.AGY_CLI_DISABLE_AUTO_UPDATE).toBeUndefined();
+  });
 });
