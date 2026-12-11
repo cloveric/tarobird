@@ -579,10 +579,10 @@ describe("Windows quota visibility (#205)", () => {
     expect(withAntigravityModelIds(snapshot, [])).toBe(snapshot);
   });
 
-  it("defaults AGY_CLI_DISABLE_AUTO_UPDATE=1 on Windows without overriding explicit settings or non-Windows platforms", async () => {
+  it("defaults AGY_CLI_DISABLE_AUTO_UPDATE=true on Windows without overriding explicit settings or non-Windows platforms", async () => {
     const { applyAntigravityChildEnv } = await import("../src/codex/antigravity-acp-support.js");
     const winDefault = applyAntigravityChildEnv({ PATH: "C:\\Windows", TELEGRAM_BOT_TOKEN: "secret" }, "win32");
-    expect(winDefault.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("1");
+    expect(winDefault.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
     expect(winDefault.AGY_CLI_HIDE_ACCOUNT_INFO).toBe("1");
     expect(winDefault.TELEGRAM_BOT_TOKEN).toBeUndefined();
 

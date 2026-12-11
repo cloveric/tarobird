@@ -56,7 +56,9 @@ type VersionProbeStatus = "supported" | "timed_out" | "unavailable" | "unsupport
  * explicit user settings. On Windows, agy's internal background auto-updater
  * (`agy --bg-updater` -> `agy --version`) launches console children without
  * CREATE_NO_WINDOW and flashes a console window even when TaroBird spawns
- * `agy` with `windowsHide: true`. */
+ * `agy` with `windowsHide: true`. agy only honours the exact value "true"
+ * (checked on agy 1.5.29: "1", "TRUE", "yes" and "on" still start
+ * `--bg-updater`). */
 export function applyAntigravityChildEnv(
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
@@ -65,7 +67,7 @@ export function applyAntigravityChildEnv(
   delete next.TELEGRAM_BOT_TOKEN;
   next.AGY_CLI_HIDE_ACCOUNT_INFO ??= "1";
   if (platform === "win32") {
-    next.AGY_CLI_DISABLE_AUTO_UPDATE ??= "1";
+    next.AGY_CLI_DISABLE_AUTO_UPDATE ??= "true";
   }
   return next;
 }
