@@ -8,6 +8,7 @@ import {
   type Ref,
   useRef,
   useState,
+  useSyncExternalStore,
   type DragEvent as ReactDragEvent,
   type PointerEvent as ReactPointerEvent,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -22,6 +23,7 @@ import {
   ChevronUp,
   CircleDot,
   ExternalLink,
+  Eye,
   GitBranch,
   History,
   LayoutGrid,
@@ -138,6 +140,18 @@ import { askTeamworkAssistant, assistantTargets, bindRepeatedParticipants } from
 import "./teamwork.css";
 
 const NO_PERMISSION_CHECKS: TeamworkCrossHostPermissionCheck[] = [];
+
+const MOBILE_SHEET_MEDIA = "(max-width: 760px)";
+function subscribeMobileSheet(notify: () => void): () => void {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
+  const query = window.matchMedia(MOBILE_SHEET_MEDIA);
+  query.addEventListener("change", notify);
+  return () => query.removeEventListener("change", notify);
+}
+function getMobileSheetSnapshot(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  return window.matchMedia(MOBILE_SHEET_MEDIA).matches;
+}
 
 function workflowError(error: unknown, fallback: string): string {
   if (error instanceof TeamworkLocalStorageError) return t("无法写入 Team work 本地存储。请检查此设备的存储空间后重试。");
@@ -399,6 +413,7 @@ export function TeamworkWorkspace({
   const [pastGoalsOpen, setPastGoalsOpen] = useState(false);
   const [latestGoalExpanded, setLatestGoalExpanded] = useState(false);
   const [expandedDrawerRunId, setExpandedDrawerRunId] = useState<string | undefined>(undefined);
+  const isMobileViewport = useSyncExternalStore(subscribeMobileSheet, getMobileSheetSnapshot, () => false);
   const pastGoalsPopoverId = useId();
   const latestGoalBodyId = useId();
   const [runStorageFailure, setRunStorageFailure] = useState(false);
@@ -417,6 +432,11 @@ export function TeamworkWorkspace({
   );
   const workflowIsExecuting = currentWorkflow && teamworkRuntime.isRunning(target, currentWorkflow.id);
   const running = !!runningRun || !!workflowIsExecuting;
+
+  const closePastGoals = useCallback((restoreFocus = true) => {
+    setPastGoalsOpen(false);
+    if (restoreFocus) pastGoalsButtonRef.current?.focus();
+  }, []);
 
   const reuseRunGoal = useCallback((run: TeamworkRun) => {
     if (!canReuseTeamworkRunGoal(run, running)) return;
@@ -447,6 +467,7 @@ export function TeamworkWorkspace({
   useEffect(() => {
     if (!pastGoalsOpen) return;
     const onPointerDown = (event: PointerEvent) => {
+      if (isMobileViewport) return;
       const node = event.target as Node | null;
       if (node && (pastGoalsPopoverRef.current?.contains(node) || pastGoalsButtonRef.current?.contains(node))) return;
       setPastGoalsOpen(false);
@@ -454,8 +475,8 @@ export function TeamworkWorkspace({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
-      setPastGoalsOpen(false);
-      pastGoalsButtonRef.current?.focus();
+      event.stopPropagation();
+      closePastGoals(true);
     };
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("keydown", onKeyDown, true);
@@ -463,7 +484,13 @@ export function TeamworkWorkspace({
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [pastGoalsOpen]);
+  }, [pastGoalsOpen, isMobileViewport, closePastGoals]);
+
+  useEffect(() => {
+    if (pastGoalsOpen && isMobileViewport) {
+      pastGoalsPopoverRef.current?.focus({ preventScroll: true });
+    }
+  }, [pastGoalsOpen, isMobileViewport]);
 
   useLayoutEffect(() => () => { workflowEpochRef.current += 1; assistantRequest.current?.abort(); }, []);
   useLayoutEffect(() => () => { workflowChoicesRequest.current = undefined; }, [target]);
@@ -1676,6 +1703,114 @@ export function TeamworkWorkspace({
     return { minX, minY, width: Math.max(400, maxX - minX), height: Math.max(260, maxY - minY) };
   }, [config.nodes]);
 
+  const renderPastGoalsPanel = (isSheet: boolean) => (
+    <div
+      id={pastGoalsPopoverId}
+      ref={pastGoalsPopoverRef}
+      tabIndex={isSheet ? -1 : undefined}
+      className={`teamwork-past-goals-popover${isSheet ? " is-bottom-sheet" : ""}`}
+      role={isSheet ? "dialog" : "region"}
+      aria-modal={isSheet || undefined}
+      aria-label={t("历史目标")}
+    >
+      {isSheet && (
+        <div className="teamwork-sheet-handle-wrap" aria-hidden="true">
+          <span className="teamwork-sheet-handle" />
+        </div>
+      )}
+      <div className="teamwork-past-goals-header">
+        <strong>
+          <History size={isSheet ? 14 : 13} aria-hidden="true" />
+          <span>
+            {t("历史目标")}
+            {orderedRunHistory.length > 0 ? ` (${orderedRunHistory.length})` : ""}
+          </span>
+        </strong>
+        <div className="teamwork-past-goals-header-right">
+          {isSheet && orderedRunHistory.length > 0 && (
+            <span className="teamwork-past-goals-hint">{t("点一条填入目标框")}</span>
+          )}
+          <button
+            type="button"
+            className="teamwork-node-mini-btn"
+            aria-label={t("关闭")}
+            onClick={() => closePastGoals(true)}
+          >
+            <X size={isSheet ? 15 : 13} />
+          </button>
+        </div>
+      </div>
+      <div className="teamwork-past-goals-list">
+        {orderedRunHistory.length === 0 ? (
+          <p className="teamwork-past-goals-empty">{t("暂无历史运行目标")}</p>
+        ) : (
+          orderedRunHistory.map(r => {
+            const hasGoalText = Boolean(r.goal?.trim());
+            const displayGoal = teamworkRunGoalText(r, t("监听流"));
+            const reusable = canReuseTeamworkRunGoal(r, running);
+            const statusLabel = r.status === "watching" ? t("监听流") : nodeDisplayStatusLabel(r.status);
+            const timeText = formatTeamworkRunTime(r.startedAt, locale);
+            return (
+              <div
+                key={r.id}
+                className={`teamwork-past-goal-item ${scopedActiveRun?.id === r.id ? "is-current" : ""}`}
+              >
+                <button
+                  type="button"
+                  className="teamwork-past-goal-pick"
+                  disabled={!reusable}
+                  title={!hasGoalText ? t("监听流无独立目标文本") : undefined}
+                  onClick={() => reuseRunGoal(r)}
+                >
+                  {isSheet ? (
+                    <>
+                      <span className={`teamwork-past-goal-text${!hasGoalText ? " is-watch-only" : ""}`}>
+                        {!hasGoalText && <Radio size={12} aria-hidden="true" className="teamwork-past-goal-watch-icon" />}
+                        {displayGoal}
+                      </span>
+                      <span className="teamwork-past-goal-meta">
+                        <span className={`teamwork-node-status is-${r.status}`}>{statusLabel}</span>
+                        {timeText && <small>{timeText}</small>}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="teamwork-past-goal-meta">
+                        <span className={`teamwork-node-status is-${r.status}`}>{statusLabel}</span>
+                        {timeText && <small>{timeText}</small>}
+                      </span>
+                      <span className="teamwork-past-goal-text">{displayGoal}</span>
+                    </>
+                  )}
+                </button>
+                <div className="teamwork-past-goal-actions">
+                  {reusable && (
+                    <button
+                      type="button"
+                      className="teamwork-past-goal-action is-primary"
+                      onClick={() => reuseRunGoal(r)}
+                    >
+                      {isSheet && <RotateCcw size={11} aria-hidden="true" />}
+                      <span>{isSheet ? t("填入") : t("填入目标")}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="teamwork-past-goal-action"
+                    onClick={() => inspectPastRun(r)}
+                  >
+                    {isSheet && <Eye size={11} aria-hidden="true" />}
+                    <span>{isSheet ? t("记录") : t("查看运行")}</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+
   return (
     <div className="teamwork-shell" role="region" aria-label="Team work">
       {/* Top Bar */}
@@ -2845,84 +2980,8 @@ export function TeamworkWorkspace({
           </div>
 
           {/* Floating Bottom Command Bar */}
-          <div className={`teamwork-command-bar${pastGoalsOpen ? " is-popover-open" : ""}`} ref={commandBarRef}>
-            {pastGoalsOpen && (
-              <div
-                id={pastGoalsPopoverId}
-                ref={pastGoalsPopoverRef}
-                className="teamwork-past-goals-popover"
-                role="region"
-                aria-label={t("历史目标")}
-              >
-                <div className="teamwork-past-goals-header">
-                  <strong>
-                    <History size={13} aria-hidden="true" />
-                    {t("历史目标")}
-                  </strong>
-                  <button
-                    type="button"
-                    className="teamwork-node-mini-btn"
-                    aria-label={t("关闭")}
-                    onClick={() => {
-                      setPastGoalsOpen(false);
-                      pastGoalsButtonRef.current?.focus();
-                    }}
-                  >
-                    <X size={13} />
-                  </button>
-                </div>
-                <div className="teamwork-past-goals-list">
-                  {orderedRunHistory.length === 0 ? (
-                    <p className="teamwork-past-goals-empty">{t("暂无历史运行目标")}</p>
-                  ) : (
-                    orderedRunHistory.map(r => {
-                      const displayGoal = teamworkRunGoalText(r, t("监听流"));
-                      const reusable = canReuseTeamworkRunGoal(r, running);
-                      const statusLabel = r.status === "watching" ? t("监听流") : nodeDisplayStatusLabel(r.status);
-                      const timeText = formatTeamworkRunTime(r.startedAt, locale);
-                      return (
-                        <div
-                          key={r.id}
-                          className={`teamwork-past-goal-item ${scopedActiveRun?.id === r.id ? "is-current" : ""}`}
-                        >
-                          <button
-                            type="button"
-                            className="teamwork-past-goal-pick"
-                            disabled={!reusable}
-                            title={!r.goal?.trim() ? t("监听流无独立目标文本") : undefined}
-                            onClick={() => reuseRunGoal(r)}
-                          >
-                            <span className="teamwork-past-goal-meta">
-                              <span className={`teamwork-node-status is-${r.status}`}>{statusLabel}</span>
-                              {timeText && <small>{timeText}</small>}
-                            </span>
-                            <span className="teamwork-past-goal-text">{displayGoal}</span>
-                          </button>
-                          <div className="teamwork-past-goal-actions">
-                            {reusable && (
-                              <button
-                                type="button"
-                                className="teamwork-past-goal-action is-primary"
-                                onClick={() => reuseRunGoal(r)}
-                              >
-                                {t("填入目标")}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="teamwork-past-goal-action"
-                              onClick={() => inspectPastRun(r)}
-                            >
-                              {t("查看运行")}
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-            )}
+          <div className={`teamwork-command-bar${pastGoalsOpen && !isMobileViewport ? " is-popover-open" : ""}`} ref={commandBarRef}>
+            {pastGoalsOpen && !isMobileViewport && renderPastGoalsPanel(false)}
 
             {latestGoalRun && (
               <div className={`teamwork-latest-goal-bar ${latestGoalExpanded ? "is-expanded" : ""}`}>
@@ -3009,6 +3068,7 @@ export function TeamworkWorkspace({
                   type="button"
                   className={`teamwork-btn teamwork-past-goals-btn ${pastGoalsOpen ? "is-active" : ""}`}
                   aria-expanded={pastGoalsOpen}
+                  aria-haspopup={isMobileViewport ? "dialog" : undefined}
                   aria-controls={pastGoalsOpen ? pastGoalsPopoverId : undefined}
                   aria-label={t("查看历史目标")}
                   onClick={() => setPastGoalsOpen(v => {
@@ -3019,7 +3079,7 @@ export function TeamworkWorkspace({
                 >
                   <History size={13} aria-hidden="true" />
                   <span>{t("历史目标")}</span>
-                  <ChevronDown size={12} aria-hidden="true" />
+                  {pastGoalsOpen ? <ChevronUp size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
                 </button>
               )}
               {running ? (
@@ -3254,6 +3314,22 @@ export function TeamworkWorkspace({
           </aside>
         )}
       </div>
+      {pastGoalsOpen && isMobileViewport && (
+        <>
+          <div
+            className="teamwork-past-goals-backdrop"
+            aria-hidden="true"
+            onPointerDown={e => {
+              e.stopPropagation();
+            }}
+            onClick={e => {
+              e.stopPropagation();
+              closePastGoals(true);
+            }}
+          />
+          {renderPastGoalsPanel(true)}
+        </>
+      )}
       {pendingLeaveAction && (
         <CreationDialog
           title={t("有未保存的工作流修改")}

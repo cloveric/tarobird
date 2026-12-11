@@ -60,14 +60,14 @@ test.describe("Team work command bar", () => {
     ja: "左セッションパネルを折りたたむ",
   } as const;
 
-  for (const [lang, width, height, pastLabel, watchLabel, reuseLabel] of [
-    ["zh", 1280, 820, "历史目标", "监听流", "填入目标"],
-    ["en", 1280, 820, "Past goals", "Watch run", "Use goal"],
-    ["ja", 1280, 820, "過去の目標", "監視フロー", "目標を入力"],
-    ["zh", 390, 844, "历史目标", "监听流", "填入目标"],
-    ["en", 390, 844, "Past goals", "Watch run", "Use goal"],
-    ["ja", 390, 844, "過去の目標", "監視フロー", "目標を入力"],
-    ["zh", 320, 667, "历史目标", "监听流", "填入目标"],
+  for (const [lang, width, height, pastLabel, watchLabel, reuseLabel, sheetFillLabel, sheetRunLabel, sheetHint] of [
+    ["zh", 1280, 820, "历史目标", "监听流", "填入目标", "填入", "记录", "点一条填入目标框"],
+    ["en", 1280, 820, "Past goals", "Watch run", "Use goal", "Fill", "Run", "Tap to fill goal"],
+    ["ja", 1280, 820, "過去の目標", "監視フロー", "目標を入力", "入力", "記録", "タップで目標を入力"],
+    ["zh", 390, 780, "历史目标", "监听流", "填入目标", "填入", "记录", "点一条填入目标框"],
+    ["en", 390, 780, "Past goals", "Watch run", "Use goal", "Fill", "Run", "Tap to fill goal"],
+    ["ja", 390, 780, "過去の目標", "監視フロー", "目標を入力", "入力", "記録", "タップで目標を入力"],
+    ["zh", 320, 667, "历史目标", "监听流", "填入目标", "填入", "记录", "点一条填入目标框"],
   ] as const) {
     test(`shows latest run goal, reuses a past goal, stays inside stage, and keeps drawer history readable (${lang}, ${width}x${height})`, async ({ page }) => {
       await page.setViewportSize({ width, height });
@@ -114,12 +114,16 @@ test.describe("Team work command bar", () => {
       expect(chevronBox.y).toBeGreaterThanOrEqual(headerBox.y - 1);
       expect(chevronBox.y + chevronBox.height).toBeLessThanOrEqual(headerBox.y + headerBox.height + 1);
 
-      // Opening "Past goals" dropdown shows all 3 runs, stays strictly inside the stage, and is not clipped/intercepted.
+      // Opening "Past goals" shows all 3 runs: upward popover above bar on desktop, half-screen bottom sheet on mobile.
       const historyBtn = bar.locator(".teamwork-past-goals-btn");
       await expect(historyBtn).toContainText(pastLabel);
       await historyBtn.click();
-      const popover = bar.locator(".teamwork-past-goals-popover");
+      const isMobile = width <= 760;
+      const popover = isMobile
+        ? page.locator(".teamwork-past-goals-popover")
+        : bar.locator(".teamwork-past-goals-popover");
       await expect(popover).toBeVisible();
+      await expect(popover.locator(".teamwork-past-goals-header")).toContainText(`${pastLabel} (3)`);
       await expect(popover.locator(".teamwork-past-goal-item")).toHaveCount(3);
       await expect(popover).toContainText(watchLabel);
 
@@ -127,6 +131,48 @@ test.describe("Team work command bar", () => {
       const popoverBox = (await popover.boundingBox())!;
       expect(popoverBox.y, "popover top inside stage").toBeGreaterThanOrEqual(stageBox.y - 0.5);
       expect(popoverBox.y + popoverBox.height, "popover bottom inside stage").toBeLessThanOrEqual(stageBox.y + stageBox.height + 0.5);
+
+      if (isMobile) {
+        await expect(popover).toHaveClass(/is-bottom-sheet/);
+        await expect(popover).toHaveAttribute("role", "dialog");
+        await expect(popover).toHaveAttribute("aria-modal", "true");
+        await expect(popover.locator(".teamwork-sheet-handle")).toBeVisible();
+        await expect(popover.locator(".teamwork-past-goals-hint")).toHaveText(sheetHint);
+        await expect(popover.locator(".teamwork-past-goal-action.is-primary").first()).toContainText(sheetFillLabel);
+        await expect(popover.locator(".teamwork-past-goal-action").nth(1)).toContainText(sheetRunLabel);
+
+        const backdrop = page.locator(".teamwork-past-goals-backdrop");
+        await expect(backdrop).toBeVisible();
+
+        // Anchored to the viewport bottom at full width with ~half-screen height so upper canvas stays visible.
+        expect(popoverBox.x, "sheet flush to left edge").toBeLessThanOrEqual(0.5);
+        expect(popoverBox.width, "sheet spans viewport width").toBeGreaterThanOrEqual(width - 0.5);
+        expect(Math.abs((popoverBox.y + popoverBox.height) - height), "sheet flush to bottom edge").toBeLessThanOrEqual(1);
+        expect(popoverBox.height, "sheet capped around half screen").toBeLessThanOrEqual(height * 0.58 + 1);
+        expect(popoverBox.height, "sheet has substantial drawer height").toBeGreaterThanOrEqual(height * 0.35);
+        const visibleUpperCanvas = popoverBox.y - stageBox.y;
+        expect(visibleUpperCanvas / stageBox.height, "upper canvas remains visible above bottom sheet").toBeGreaterThanOrEqual(0.38);
+
+        // Tapping the upper canvas scrim closes the bottom sheet cleanly and restores focus.
+        await page.mouse.click(width / 2, stageBox.y + visibleUpperCanvas / 2);
+        await expect(popover).toBeHidden();
+        await expect(backdrop).toHaveCount(0);
+        await expect(historyBtn).toBeFocused();
+
+        // Re-open and verify Escape also closes the sheet and restores focus.
+        await historyBtn.click();
+        await expect(popover).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(popover).toBeHidden();
+        await expect(historyBtn).toBeFocused();
+
+        // Re-open for the remaining selection / drawer checks.
+        await historyBtn.click();
+        await expect(popover).toBeVisible();
+      } else {
+        await expect(page.locator(".teamwork-past-goals-backdrop")).toHaveCount(0);
+        await expect(popover).not.toHaveClass(/is-bottom-sheet/);
+      }
 
       const hitChecks = await popover.evaluate(pop => {
         const closeBtn = pop.querySelector(".teamwork-past-goals-header button");
@@ -242,7 +288,7 @@ test.describe("Team work command bar", () => {
     expect(tallPopoverBox.y).toBeGreaterThanOrEqual(stageBox.y - 0.5);
   });
 
-  for (const [width, height] of [[1280, 820], [768, 820], [390, 844]] as const) {
+  for (const [width, height] of [[1280, 820], [768, 820], [390, 780]] as const) {
     test(`stacks past-goals popover above open node inspector and delivers clicks (${width}x${height})`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       await page.goto(`${baseUrl}?pastGoals=1`);
@@ -256,7 +302,7 @@ test.describe("Team work command bar", () => {
 
       const bar = page.locator(".teamwork-command-bar");
       await bar.locator(".teamwork-past-goals-btn").click();
-      const popover = bar.locator(".teamwork-past-goals-popover");
+      const popover = page.locator(".teamwork-past-goals-popover");
       await expect(popover).toBeVisible();
 
       const topmost = await popover.evaluate(pop => {
