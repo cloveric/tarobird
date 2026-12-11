@@ -129,7 +129,13 @@ import {
 import { TeamworkAssistantPanel } from "./TeamworkAssistantPanel.js";
 import { askTeamworkAssistant, assistantTargets, bindRepeatedParticipants } from "./assistant-session.js";
 import type { AssistantTarget } from "./assistant-plan.js";
-import { replaceTeamworkNodeAgent } from "./node-replace.js";
+import {
+  buildNodeReplaceTargets,
+  diffReplacedNodeIds,
+  nodeAgentBinding,
+  replaceTeamworkNodeAgent,
+  type NodeAgentBinding,
+} from "./node-replace.js";
 import { TeamworkNodeAgentPicker } from "./TeamworkNodeAgentPicker.js";
 import "./teamwork.css";
 
@@ -409,6 +415,9 @@ export function TeamworkWorkspace({
   const cycleEdgeIds = useMemo(() => new Set(cycles.map(({ edge }) => edge.id)), [cycles]);
   const cycle = cycles.find(({ edge }) => edge.id === selectedEdgeId) ?? cycles.at(-1);
   const [activeRun, setActiveRun] = useState<TeamworkRun | undefined>(undefined);
+  const activeRunRef = useRef<TeamworkRun | undefined>(undefined);
+  activeRunRef.current = activeRun;
+  const baselineNodesByRunRef = useRef(new Map<string, Map<string, NodeAgentBinding>>());
   const [runHistory, setRunHistory] = useState<TeamworkRun[]>([]);
   const [runStorageFailure, setRunStorageFailure] = useState(false);
   const [pendingRunSync, setPendingRunSync] = useState<{ target: TeamworkStorageTarget; workflowId: string }>();
@@ -416,6 +425,16 @@ export function TeamworkWorkspace({
   const runningRun = runHistory.find(runIsActive) ?? (runIsActive(activeRun) ? activeRun : undefined);
   const workflowIsExecuting = currentWorkflow && teamworkRuntime.isRunning(target, currentWorkflow.id);
   const running = !!runningRun || !!workflowIsExecuting;
+
+  useEffect(() => {
+    if (!activeRun || !currentWorkflow || activeRun.workflowId !== currentWorkflow.id) return;
+    if (!baselineNodesByRunRef.current.has(activeRun.id)) {
+      baselineNodesByRunRef.current.set(
+        activeRun.id,
+        new Map(currentWorkflow.nodes.map(node => [node.id, nodeAgentBinding(node)])),
+      );
+    }
+  }, [activeRun, currentWorkflow]);
 
   useEffect(() => {
     if (running) setReplacingNodeId(undefined);
@@ -450,6 +469,16 @@ export function TeamworkWorkspace({
       setConfig(prev => mergeTeamworkBindings(before, prev, after) ?? prev);
       setCurrentWorkflow(prev => prev?.id === wfId && prev.revision === before.revision ? after : prev);
       setWorkflows(prev => prev.map(wf => wf.id === wfId && wf.revision === before.revision ? after : wf));
+      const run = activeRunRef.current;
+      const baseline = run && run.workflowId === wfId ? baselineNodesByRunRef.current.get(run.id) : undefined;
+      if (baseline) {
+        for (const afterNode of after.nodes) {
+          const beforeNode = before.nodes.find(node => node.id === afterNode.id);
+          if (beforeNode && beforeNode.conversationId !== afterNode.conversationId) {
+            baseline.set(afterNode.id, nodeAgentBinding(afterNode));
+          }
+        }
+      }
     });
     return () => {
       unsubRuntime();
@@ -1355,6 +1384,10 @@ export function TeamworkWorkspace({
       });
       if (workflowEpochRef.current !== epoch || startingRunRef.current !== launch) return;
       setActiveRun(run);
+      baselineNodesByRunRef.current.set(
+        run.id,
+        new Map(saved.nodes.map(node => [node.id, nodeAgentBinding(node)])),
+      );
       setRunHistory(prev => [run, ...prev.filter(item => item.id !== run.id)].slice(0, 20));
     } catch (err) {
       if (workflowEpochRef.current === epoch && startingRunRef.current === launch) {
@@ -1388,15 +1421,62 @@ export function TeamworkWorkspace({
   };
 
   const handleRetryNode = async (nodeId: string) => {
-    if (!currentWorkflow || activeRun?.status !== "failed" || running) return;
-    const epoch = workflowEpochRef.current;
-    if (cycles.length) {
+    if (!currentWorkflow || activeRun?.status !== "failed" || running || startingRunRef.current || savingRef.current) return;
+    const snapshot = configRef.current;
+    if (!snapshot.nodes.some(node => node.id === nodeId)) return;
+    if (cycle) {
       setBlockedByCycle(true);
+      setSelectedNodeId(undefined);
+      setSelectedEdgeId(cycle.edge.id);
+      setErrorBanner("");
       return;
     }
+    setBlockedByCycle(false);
+    const launch = Symbol();
+    startingRunRef.current = launch;
+    const epoch = workflowEpochRef.current;
+    const runToRetry = activeRun;
     setErrorBanner("");
     try {
-      await teamworkRuntime.retryNode(target, currentWorkflow, activeRun, nodeId);
+      const checks = await refreshPermissions();
+      if (!checks || workflowEpochRef.current !== epoch || configRef.current !== snapshot || startingRunRef.current !== launch) return;
+      const { feedbackIds } = teamworkDependencies(snapshot.nodes, snapshot.edges);
+      const incomingEdgeIds = new Set(
+        snapshot.edges
+          .filter(edge => edge.toNodeId === nodeId && !feedbackIds.has(edge.id))
+          .map(edge => edge.id),
+      );
+      if (checks.some(check => check.status !== "allowed" && check.direction.edgeIds.some(id => incomingEdgeIds.has(id)))) {
+        setErrorBanner(t("存在未授权的跨主机连线，请先在上方勾选开启对应 Bot/Host 方向的跨主机通信。"));
+        return;
+      }
+      // Persist any unsaved workflow edits (e.g. replacing a failed node's Agent) before
+      // claiming and executing retry, so both Hub-backed and local retries use the updated graph.
+      const saved = graphDirty ? await handleSave({ saveGoal: false }) : currentWorkflow;
+      if (!saved || workflowEpochRef.current !== epoch || startingRunRef.current !== launch) return;
+      if (!saved.nodes.some(node => node.id === nodeId)) return;
+      if (activeRunRef.current && (activeRunRef.current.id !== runToRetry.id || activeRunRef.current.status !== "failed")) {
+        setErrorBanner(t("运行状态已变化，请查看最新运行记录后重试。"));
+        return;
+      }
+      const baseline = baselineNodesByRunRef.current.get(runToRetry.id);
+      const replacedNodeIds = diffReplacedNodeIds(baseline, saved.nodes);
+      try {
+        await teamworkRuntime.retryNode(target, saved, runToRetry, nodeId, { replacedNodeIds });
+      } finally {
+        const latestRun = teamworkRuntime.getRun(target, saved.id);
+        if (latestRun?.id === runToRetry.id) {
+          const nextBaseline = baseline ?? new Map<string, NodeAgentBinding>();
+          let changed = false;
+          for (const node of saved.nodes) {
+            if (latestRun.nodeStates[node.id]?.startedAt !== runToRetry.nodeStates[node.id]?.startedAt) {
+              nextBaseline.set(node.id, nodeAgentBinding(node));
+              changed = true;
+            }
+          }
+          if (changed) baselineNodesByRunRef.current.set(runToRetry.id, nextBaseline);
+        }
+      }
     } catch (error) {
       if (epoch !== workflowEpochRef.current) return;
       const reason = error instanceof Error ? error.message : String(error);
@@ -1408,9 +1488,13 @@ export function TeamworkWorkspace({
         setErrorBanner(t("运行状态已变化，请查看最新运行记录后重试。"));
       } else if (reason === "teamwork_conflict") {
         setErrorBanner(t("工作流已更新，请重新打开后重试。"));
+      } else if (reason === "teamwork_cross_host_grant_required") {
+        setErrorBanner(t("存在未授权的跨主机连线，请先在上方勾选开启对应 Bot/Host 方向的跨主机通信。"));
       } else {
         setErrorBanner(t("节点重试失败（{0}）", reason));
       }
+    } finally {
+      if (startingRunRef.current === launch) startingRunRef.current = undefined;
     }
   };
 
@@ -1528,6 +1612,7 @@ export function TeamworkWorkspace({
   }, [hosts, queryLower]);
 
   const editors = useMemo(() => assistantTargets(hosts), [hosts]);
+  const replaceTargets = useMemo(() => buildNodeReplaceTargets(hosts), [hosts]);
   const avatarHosts = useMemo(() => new Map(hosts.map(host => [host.host.publicKey, {
     host, chats: new Map(host.directory?.conversations.map(chat => [chat.id, chat])),
   }])), [hosts]);
@@ -2421,7 +2506,7 @@ export function TeamworkWorkspace({
                         <button
                           type="button"
                           className="teamwork-node-mini-btn"
-                          disabled={running}
+                          disabled={running || saving}
                           onClick={e => {
                             e.stopPropagation();
                             void handleRetryNode(node.id);
@@ -3093,7 +3178,7 @@ export function TeamworkWorkspace({
           id={replacePickerId}
           node={replacingNode}
           anchorEl={nodeIdentityRefs.current.get(replacingNode.id) ?? null}
-          options={editors}
+          options={replaceTargets}
           hosts={hosts}
           viewportKey={`${viewport.x},${viewport.y},${viewport.zoom},${replacingNode.x},${replacingNode.y},${stageSize.width},${stageSize.height}`}
           onSelect={agent => handleReplaceNodeAgent(replacingNode.id, agent)}

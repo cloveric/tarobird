@@ -1421,6 +1421,7 @@ export class TeamworkOrchestrator {
     workflow: TeamworkWorkflowConfig;
     run: TeamworkRun;
     nodeId: string;
+    replacedNodeIds?: ReadonlySet<string>;
     admit?: (prior: TeamworkRun, nodeId: string) => Promise<TeamworkRun | undefined>;
     callbacks: TeamworkOrchestratorCallbacks;
   }): Promise<void> {
@@ -1478,7 +1479,7 @@ export class TeamworkOrchestrator {
       if (!targetNode) return;
       visitedInRetry.add(targetNodeId);
       const previous = input.run.nodeStates[targetNodeId];
-      const priorTurnMayStillRun = previous && previous.status !== "completed" &&
+      const priorTurnMayStillRun = !input.replacedNodeIds?.has(targetNodeId) && previous && previous.status !== "completed" &&
         (previous.lastInputClientMsgId || previous.lastInputMessageId || previous.error === "node_reply_timeout" ||
           (input.run.snapshotSequence === undefined && previous.startedAt !== undefined));
       if (priorTurnMayStillRun) {
@@ -1570,6 +1571,8 @@ export class TeamworkOrchestrator {
         startedAt,
         error: undefined,
         pendingApproval: undefined,
+        lastInputClientMsgId: undefined,
+        lastInputMessageId: undefined,
       };
       for (const edge of incoming) {
         if (!feedbackIds.has(edge.id)) {

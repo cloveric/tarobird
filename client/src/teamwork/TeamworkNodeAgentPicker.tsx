@@ -15,11 +15,11 @@ import type { TeamworkNode } from "../../../src/client-protocol/teamwork.js";
 import type { AdhdHost } from "../AdhdBoard.js";
 import { Avatar, AvatarProvider, ConversationAvatar } from "../Avatar.js";
 import { t } from "../i18n.js";
-import type { AssistantTarget } from "./assistant-plan.js";
 import {
   computeReplacePopoverPosition,
   isCurrentNodeAgent,
   matchAgentTargets,
+  type NodeReplaceTarget,
   type PopoverPlacement,
 } from "./node-replace.js";
 
@@ -32,8 +32,9 @@ type PickerTab = "bots" | "conversations";
 interface HostGroup {
   hostPublicKey: string;
   hostLabel: string;
+  online: boolean;
   total: number;
-  rows: Array<{ option: AssistantTarget; index: number }>;
+  rows: Array<{ option: NodeReplaceTarget; index: number }>;
 }
 
 const coarsePointer = () =>
@@ -42,7 +43,7 @@ const coarsePointer = () =>
 const isMobileSheetViewport = () =>
   typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(MOBILE_SHEET_QUERY).matches;
 
-function defaultTabForNode(node: TeamworkNode, options: readonly AssistantTarget[]): PickerTab {
+function defaultTabForNode(node: TeamworkNode, options: readonly NodeReplaceTarget[]): PickerTab {
   const hasConversations = options.some(item => Boolean(item.conversationId));
   const hasBots = options.some(item => !item.conversationId);
   if (node.kind === "conversation") return hasConversations || !hasBots ? "conversations" : "bots";
@@ -58,7 +59,7 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(", ");
 
-function buildHostLabeler(options: readonly AssistantTarget[]): (option: AssistantTarget) => string {
+function buildHostLabeler(options: readonly NodeReplaceTarget[]): (option: NodeReplaceTarget) => string {
   const keysByName = new Map<string, Set<string>>();
   for (const option of options) {
     const keys = keysByName.get(option.hostName) ?? new Set<string>();
@@ -75,10 +76,10 @@ export interface TeamworkNodeAgentPickerProps {
   id: string;
   node: TeamworkNode;
   anchorEl: HTMLElement | null;
-  options: readonly AssistantTarget[];
+  options: readonly NodeReplaceTarget[];
   hosts: readonly AdhdHost[];
   viewportKey: string;
-  onSelect: (target: AssistantTarget) => void;
+  onSelect: (target: NodeReplaceTarget) => void;
   onClose: (restoreFocus: boolean) => void;
 }
 
@@ -159,8 +160,8 @@ export function TeamworkNodeAgentPicker({
 
   const { botMatches, chatMatches } = useMemo(() => {
     const matched = matchAgentTargets(options, query, botEngine);
-    const bots: AssistantTarget[] = [];
-    const chats: AssistantTarget[] = [];
+    const bots: NodeReplaceTarget[] = [];
+    const chats: NodeReplaceTarget[] = [];
     for (const item of matched) {
       if (item.conversationId) chats.push(item);
       else bots.push(item);
@@ -181,13 +182,14 @@ export function TeamworkNodeAgentPicker({
     const visible = activeMatches.slice(0, limit);
     const groupList: HostGroup[] = [];
     const byHost = new Map<string, HostGroup>();
-    const flatRows: Array<{ option: AssistantTarget; index: number }> = [];
+    const flatRows: Array<{ option: NodeReplaceTarget; index: number }> = [];
     for (const option of visible) {
       let group = byHost.get(option.hostPublicKey);
       if (!group) {
         group = {
           hostPublicKey: option.hostPublicKey,
           hostLabel: hostLabel(option),
+          online: option.hostOnline,
           total: totals.get(option.hostPublicKey) ?? 0,
           rows: [],
         };
@@ -344,7 +346,7 @@ export function TeamworkNodeAgentPicker({
   );
 
   const choose = useCallback(
-    (option: AssistantTarget) => {
+    (option: NodeReplaceTarget) => {
       onSelect(option);
       onClose(true);
     },
@@ -604,8 +606,12 @@ export function TeamworkNodeAgentPicker({
                   ? option.conversationTitle?.trim() || t("未命名会话")
                   : option.botName;
                 const engine = botEngine(option.hostPublicKey, option.botId);
+                const chatBotSummary =
+                  option.memberBotNames && option.memberBotNames.length > 1
+                    ? option.memberBotNames.join(", ")
+                    : option.botName;
                 const subtitle = isChat
-                  ? t("会话 · {0}", option.botName)
+                  ? t("会话 · {0}", chatBotSummary)
                   : `${engine || "Bot"} · ${t("专用对话 · 运行时创建")}`;
                 const chat = option.conversationId ? meta?.chats.get(option.conversationId) : undefined;
 
@@ -660,14 +666,15 @@ export function TeamworkNodeAgentPicker({
               <div
                 key={group.hostPublicKey}
                 role="group"
-                aria-label={group.hostLabel}
-                className="teamwork-replace-group"
+                aria-label={group.online ? group.hostLabel : `${group.hostLabel} (${t("离线")})`}
+                data-host-online={group.online ? "true" : "false"}
+                className={`teamwork-replace-group${group.online ? "" : " is-offline"}`}
               >
                 <div className="teamwork-replace-host" aria-hidden="true">
-                  <span className="teamwork-host-dot is-online" />
+                  <span className={`teamwork-host-dot${group.online ? " is-online" : ""}`} />
                   <span className="teamwork-replace-host-name">{group.hostLabel}</span>
                   <span className="teamwork-replace-host-meta">
-                    {t("在线")} · {group.total}
+                    {group.online ? t("在线") : t("离线")} · {group.total}
                   </span>
                 </div>
                 {connection ? (
@@ -690,7 +697,7 @@ export function TeamworkNodeAgentPicker({
           <div className="teamwork-replace-empty">
             <strong>
               {options.length === 0
-                ? t("当前没有可用的在线主机或 Bot")
+                ? t("当前没有可用的主机或 Bot")
                 : t("没有匹配的 Bot 或会话")}
             </strong>
             <div className="teamwork-replace-empty-actions">

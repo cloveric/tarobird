@@ -8233,6 +8233,6 @@
   "新建 Bot 对话": "New Bot chat",
   "搜索全网 Bot、会话或主机…": "Search Bots, conversations, or hosts…",
   "保留职责与连线，仅替换此节点绑定的 Bot 或会话": "Keeps this node's role and edges; replaces only its Bot or conversation",
-  "当前没有可用的在线主机或 Bot": "No online hosts or Bots are currently available",
+  "当前没有可用的主机或 Bot": "No hosts or Bots are currently available",
   "查看「{0}」中的 {1} 项结果": "View {1} match(es) in “{0}”"
 }

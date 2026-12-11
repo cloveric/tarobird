@@ -1576,6 +1576,9 @@ html[data-keyboard-resize="overlay"][data-keyboard-motion] .teamwork-replace-pop
   font-weight: 500;
   font-size: 10.5px;
 }
+.teamwork-replace-group.is-offline .teamwork-replace-row:not(.is-current):not(.is-active):not(:hover) {
+  opacity: 0.78;
+}
 
 .teamwork-replace-row {
   display: flex;

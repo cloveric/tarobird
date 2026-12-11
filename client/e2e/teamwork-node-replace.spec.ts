@@ -54,8 +54,15 @@ test.describe("Team work in-place node Agent replacement (Scheme A)", () => {
     expect(box.x + box.width).toBeLessThanOrEqual(vp.width);
     expect(box.y + box.height).toBeLessThanOrEqual(vp.height);
 
-    // Offline Host (Cloud Server) is excluded; current conversation is marked 当前.
-    await expect(dialog.getByText("Cloud Server")).toHaveCount(0);
+    // Offline Host (Cloud Server) is shown consistently with the left palette (marked 离线 with grey dot);
+    // current conversation is marked 当前.
+    const offlineGroup = dialog.locator('[role="group"][data-host-online="false"]');
+    await expect(offlineGroup).toHaveCount(1);
+    await expect(offlineGroup).toContainText("Cloud Server");
+    await expect(offlineGroup).toContainText("离线");
+    await expect(offlineGroup.locator(".teamwork-host-dot.is-online")).toHaveCount(0);
+    await expect(offlineGroup.getByRole("option")).toContainText("性能指标回归");
+
     const currentOpt = dialog.locator('[role="option"][data-current="true"]');
     await expect(currentOpt).toHaveCount(1);
     await expect(currentOpt).toContainText("架构方案评审");
@@ -325,6 +332,177 @@ test.describe("Team work in-place node Agent replacement (Scheme A)", () => {
     expect(secondRun.sends).toContain("conv_new_win_1");
     expect(secondRun.sends).not.toContain("conv_arch");
     expect(secondRun.sends).not.toContain("conv_build");
+  });
+
+  test("aligns candidate list strictly with the left palette: shows offline hosts as offline and lists multi-Bot group chats once", async ({ page }) => {
+    await page.goto(`${baseUrl}?seeded=1&idle=1&srvOffline=1&groupChat=1`);
+
+    const palette = page.locator(".teamwork-palette");
+    await expect(palette).toBeVisible();
+    // Palette shows Cloud Server (offline) and lists the 2-Bot group chat "架构联调群" exactly once.
+    await expect(palette.getByText("Cloud Server")).toHaveCount(1);
+    await expect(palette.locator(".teamwork-palette-item").filter({ hasText: "架构联调群" })).toHaveCount(1);
+    const paletteConvCount = await palette.locator(".teamwork-palette-item").count();
+
+    const node = page.locator('.teamwork-node[data-node-id="node_mac_arch"]');
+    await node.locator(".teamwork-node-identity").click();
+    const dialog = page.getByRole("dialog", { name: "替换节点 Agent" });
+    await expect(dialog).toBeVisible();
+
+    // Conversations tab matches palette count, shows offline Cloud Server clearly marked 离线,
+    // and deduplicates multi-Bot group chat "架构联调群" so it appears ONCE (not once per member Bot).
+    await expect(dialog.getByRole("option")).toHaveCount(paletteConvCount);
+    const groupRow = dialog.getByRole("option").filter({ hasText: "架构联调群" });
+    await expect(groupRow).toHaveCount(1);
+    await expect(groupRow).toContainText("Codex 架构师");
+    await expect(groupRow).toContainText("Kimi 总结员");
+
+    const offlineGroup = dialog.locator('[role="group"][data-host-online="false"]');
+    await expect(offlineGroup).toHaveCount(1);
+    await expect(offlineGroup).toContainText("Cloud Server");
+    await expect(offlineGroup).toContainText("离线");
+    await expect(offlineGroup.locator(".teamwork-host-dot.is-online")).toHaveCount(0);
+
+    // Bots tab also includes offline Cloud Server's Bot clearly marked 离线.
+    await dialog.getByRole("tab", { name: /新建 Bot 对话/ }).click();
+    const offlineBotGroup = dialog.locator('[role="group"][data-host-online="false"]');
+    await expect(offlineBotGroup).toHaveCount(1);
+    await expect(offlineBotGroup).toContainText("Cloud Server");
+    await expect(offlineBotGroup).toContainText("离线");
+    await expect(offlineBotGroup.getByRole("option")).toContainText("DeepSeek 数据分析");
+
+    // Searching by the 2nd member Bot ("Kimi") still finds the single deduplicated group chat.
+    await dialog.getByRole("tab", { name: /已有会话/ }).click();
+    await dialog.getByRole("combobox", { name: "搜索全网 Bot、会话或主机…" }).fill("Kimi 联调");
+    await expect(dialog.getByRole("option")).toHaveCount(1);
+    await dialog.getByRole("option").first().click();
+    await expect(dialog).toBeHidden();
+    await expect(node.locator(".teamwork-node-copy strong")).toHaveText("架构联调群");
+  });
+
+  test("replace-then-retry saves the updated workflow first and retries on the new Agent (Hub-backed, save-failure abort, and local orchestrator)", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", err => errors.push(err.message));
+
+    await page.addInitScript(() => {
+      const events: Array<{ type: string; detail: unknown }> = [];
+      const sends: string[] = [];
+      const retryClaims: Array<{ revision: string; nodeId: string; savedNode?: { botId: string; kind: string; conversationId?: string } }> = [];
+      const savedList: Array<{ revision: string; nodes: Array<{ id: string; botId: string; kind: string; conversationId?: string }> }> = [];
+      Object.assign(window, {
+        retryTestEvents: events,
+        retryTestSends: sends,
+        retryTestClaims: retryClaims,
+        retryTestSaved: savedList,
+      });
+      window.addEventListener("teamwork-fixture-saved", event => {
+        const detail = (event as CustomEvent).detail;
+        savedList.push(detail);
+        events.push({ type: "save", detail: detail.revision });
+      });
+      window.addEventListener("teamwork-fixture-retry-claimed", event => {
+        const detail = (event as CustomEvent).detail;
+        retryClaims.push(detail);
+        events.push({ type: "claim", detail: detail.revision });
+      });
+      window.addEventListener("teamwork-fixture-send", event => {
+        const detail = (event as CustomEvent<string>).detail;
+        sends.push(detail);
+        events.push({ type: "send", detail });
+      });
+    });
+
+    // 1. Hub-backed replace-then-retry: replace failed node_win_build -> fresh Bot Kimi, click 重试 WITHOUT clicking Save first.
+    await page.goto(`${baseUrl}?failedRun=1`);
+    const failedNode = page.locator('.teamwork-node[data-node-id="node_win_build"]');
+    await expect(failedNode).toHaveClass(/is-failed/);
+    await expect(failedNode.getByRole("button", { name: "重试" })).toBeVisible();
+
+    await failedNode.locator(".teamwork-node-identity").click();
+    const dialog = page.getByRole("dialog", { name: "替换节点 Agent" });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("tab", { name: /新建 Bot 对话/ }).click();
+    await dialog.getByRole("option").filter({ hasText: "Kimi 总结员" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(failedNode.locator(".teamwork-node-copy strong")).toHaveText("Kimi 总结员");
+
+    // Draft is unsaved (Save button enabled); clicking 重试 must save FIRST, claim retry on the new revision,
+    // and dispatch to the newly allocated chat for Kimi (never stale conv_build).
+    await expect(page.getByRole("button", { name: "保存", exact: true })).toBeEnabled();
+    await failedNode.getByRole("button", { name: "重试" }).click();
+    await expect(page.locator(".teamwork-node.is-completed")).toHaveCount(2);
+    await expect(page.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
+
+    const hubResult = await page.evaluate(() => ({
+      events: (window as unknown as { retryTestEvents: Array<{ type: string; detail: string }> }).retryTestEvents,
+      sends: (window as unknown as { retryTestSends: string[] }).retryTestSends,
+      claims: (window as unknown as { retryTestClaims: Array<{ revision: string; nodeId: string; savedNode?: { botId: string; kind: string } }> }).retryTestClaims,
+      saved: (window as unknown as { retryTestSaved: Array<{ revision: string; nodes: Array<{ id: string; botId: string; kind: string; conversationId?: string }> }> }).retryTestSaved,
+    }));
+
+    expect(hubResult.claims).toHaveLength(1);
+    expect(hubResult.claims[0]!.revision).not.toBe("rev_failed_1");
+    expect(hubResult.claims[0]!.savedNode).toMatchObject({ botId: "bot_kimi", kind: "bot" });
+    // First PUT save must happen strictly BEFORE POST retry claim, which happens BEFORE message send.
+    const firstSaveIdx = hubResult.events.findIndex(e => e.type === "save");
+    const claimIdx = hubResult.events.findIndex(e => e.type === "claim");
+    const sendIdx = hubResult.events.findIndex(e => e.type === "send");
+    expect(firstSaveIdx).toBeGreaterThanOrEqual(0);
+    expect(claimIdx).toBeGreaterThan(firstSaveIdx);
+    expect(sendIdx).toBeGreaterThan(claimIdx);
+    expect(hubResult.sends).toEqual(["conv_new_mac_1"]);
+    expect(hubResult.sends).not.toContain("conv_build");
+    expect(hubResult.saved[0]!.revision).toBe(hubResult.claims[0]!.revision);
+
+    // 2. Save failure aborts replace-then-retry with a clear error banner (no claim, no dispatch).
+    await page.goto(`${baseUrl}?failedRun=1&draftSaveError=limit`);
+    const abortNode = page.locator('.teamwork-node[data-node-id="node_win_build"]');
+    await abortNode.locator(".teamwork-node-identity").click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("tab", { name: /新建 Bot 对话/ }).click();
+    await dialog.getByRole("option").filter({ hasText: "Kimi 总结员" }).click();
+    await expect(dialog).toBeHidden();
+
+    await abortNode.getByRole("button", { name: "重试" }).click();
+    await expect(page.getByRole("alert")).toContainText("teamwork_limit");
+    const abortResult = await page.evaluate(() => ({
+      claims: (window as unknown as { retryTestClaims: unknown[] }).retryTestClaims,
+      sends: (window as unknown as { retryTestSends: string[] }).retryTestSends,
+    }));
+    expect(abortResult.claims).toEqual([]);
+    expect(abortResult.sends).toEqual([]);
+    await expect(abortNode).toHaveClass(/is-failed/);
+
+    // 3. Local-orchestrator (legacyStorage=1) replace-then-retry persists locally and dispatches to the new conversation.
+    await page.evaluate(() => localStorage.clear());
+    await page.goto(`${baseUrl}?failedRun=1&legacyStorage=1`);
+    const localNode = page.locator('.teamwork-node[data-node-id="node_win_build"]');
+    await expect(localNode).toHaveClass(/is-failed/);
+    await localNode.locator(".teamwork-node-identity").click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("tab", { name: /已有会话/ }).click();
+    await dialog.getByRole("option").filter({ hasText: "发布说明汇总" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(localNode.locator(".teamwork-node-copy strong")).toHaveText("发布说明汇总");
+
+    await localNode.getByRole("button", { name: "重试" }).click();
+    await expect(page.locator(".teamwork-node.is-completed")).toHaveCount(2);
+
+    const localResult = await page.evaluate(() => {
+      const sends = (window as unknown as { retryTestSends: string[] }).retryTestSends;
+      const wfKey = Object.keys(localStorage).find(k => k.startsWith("tarobird:teamwork:workflows:v1:"));
+      const savedWorkflows = wfKey ? JSON.parse(localStorage.getItem(wfKey) ?? "[]") : [];
+      return { sends, savedWorkflows };
+    });
+    expect(localResult.sends).toEqual(["conv_sum"]);
+    expect(localResult.sends).not.toContain("conv_build");
+    expect(localResult.savedWorkflows[0]?.nodes?.find((n: { id: string }) => n.id === "node_win_build")).toMatchObject({
+      kind: "conversation",
+      botId: "bot_kimi",
+      conversationId: "conv_sum",
+    });
+
+    expect(errors).toEqual([]);
   });
 
   test("highlights and scrolls a >120-index current agent into view, preserves keyboard nav across tab and show-more clicks, clears sticky headers, and dismisses on desktop blur", async ({ page }) => {
@@ -620,25 +798,43 @@ test.describe("Team work in-place node Agent replacement (Scheme A)", () => {
     const outDir = process.env.TEAMWORK_QA_DIR;
     test.skip(!outDir, "Requires TEAMWORK_QA_DIR");
 
+    const waitPopoverSettled = async () => {
+      const popover = page.locator(".teamwork-replace-popover");
+      await expect(popover).toBeVisible();
+      await expect.poll(() => popover.evaluate(el => getComputedStyle(el).opacity)).toBe("1");
+      await page.waitForTimeout(120);
+    };
+
     for (const [name, query] of [
-      ["replace-zh-light.png", "?seeded=1&idle=1&srvOffline=1&theme=light&lang=zh"],
-      ["replace-zh-dark.png", "?seeded=1&idle=1&srvOffline=1&theme=dark&lang=zh"],
-      ["replace-en-light.png", "?seeded=1&idle=1&srvOffline=1&theme=light&lang=en"],
-      ["replace-ja-light.png", "?seeded=1&idle=1&srvOffline=1&theme=light&lang=ja"],
+      ["replace-zh-light.png", "?seeded=1&idle=1&srvOffline=1&groupChat=1&theme=light&lang=zh"],
+      ["replace-zh-dark.png", "?seeded=1&idle=1&srvOffline=1&groupChat=1&theme=dark&lang=zh"],
+      ["replace-en-light.png", "?seeded=1&idle=1&srvOffline=1&groupChat=1&theme=light&lang=en"],
+      ["replace-ja-light.png", "?seeded=1&idle=1&srvOffline=1&groupChat=1&theme=light&lang=ja"],
     ] as const) {
       await page.setViewportSize({ width: 1280, height: 800 });
       await page.goto(`${baseUrl}${query}`);
-      const identity = page.locator('.teamwork-node[data-node-id="node_mac_arch"] .teamwork-node-identity');
-      await identity.click();
-      await page.waitForTimeout(200);
+      // Open on top-row node_win_build and switch to Existing session tab so all 3 hosts
+      // (including deduplicated group chat & offline Cloud Server) are visible together.
+      await page.locator('.teamwork-node[data-node-id="node_win_build"] .teamwork-node-identity').click();
+      await waitPopoverSettled();
+      await page.locator(".teamwork-replace-tabs button").nth(1).click();
+      await page.waitForTimeout(120);
       await page.screenshot({ path: path.join(outDir!, name) });
     }
 
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(`${baseUrl}?seeded=1&idle=1&srvOffline=1&theme=light&lang=zh`);
-    await page.getByRole("button", { name: "收起左侧会话栏" }).click();
-    await page.locator('.teamwork-node[data-node-id="node_mac_arch"] .teamwork-node-identity').click();
-    await page.waitForTimeout(200);
-    await page.screenshot({ path: path.join(outDir!, "replace-mobile-390.png") });
+    for (const [name, lang] of [
+      ["replace-mobile-zh-390.png", "zh"],
+      ["replace-mobile-en-390.png", "en"],
+      ["replace-mobile-ja-390.png", "ja"],
+    ] as const) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(`${baseUrl}?seeded=1&idle=1&srvOffline=1&groupChat=1&theme=light&lang=${lang}`);
+      const collapseBtn = page.locator(".teamwork-topbar-left > button").nth(1);
+      await collapseBtn.click();
+      await page.locator('.teamwork-node[data-node-id="node_mac_arch"] .teamwork-node-identity').click();
+      await waitPopoverSettled();
+      await page.mouse.move(0, 0);
+      await page.screenshot({ path: path.join(outDir!, name) });
+    }
   });
 });
