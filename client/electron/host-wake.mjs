@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
+import { secureVaultStatus } from './cloud-account.mjs';
 
 export const HOST_WAKE_COMMAND = 'desktop_host_wake';
 export const HOST_WAKE_ID_RE = /^hub_[0-9a-f]{64}$/;
@@ -90,14 +91,21 @@ function isRedirectError(error) {
  * Renderer code can only trigger a wake by hostId; URLs and tokens stay inside
  * the OS-protected vault and raw tokens are never returned to JavaScript. */
 export class DesktopHostWake {
-  constructor({ profile, safeStorage, session, fetchImpl, timeoutMs = HOST_WAKE_TIMEOUT_MS } = {}) {
+  constructor({ profile, safeStorage, session, fetchImpl, timeoutMs = HOST_WAKE_TIMEOUT_MS, platform = process.platform } = {}) {
     this.store = safeStorage;
+    this.platform = platform;
     this.session = session;
     this.fetchImpl = fetchImpl;
     this.timeoutMs = timeoutMs;
     this.dir = profile ? path.join(profile, 'host-wake') : undefined;
     this.locks = new Map();
     this.ephemeralSession = undefined;
+  }
+
+  /** Same rule as the cloud account vault: on Linux, safeStorage's `basic_text`
+   * fallback is effectively plain text, so wake URLs/tokens need a Secret Service. */
+  vaultSecure() {
+    return secureVaultStatus(this.store, this.platform).secure;
   }
 
   fileFor(hostId) {
@@ -185,7 +193,7 @@ export class DesktopHostWake {
       if (error?.code === 'ENOENT') return null;
       throw error;
     }
-    if (bytes.length > MAX_VAULT_BYTES || !this.store?.isEncryptionAvailable?.()) {
+    if (bytes.length > MAX_VAULT_BYTES || !this.vaultSecure()) {
       throw new Error('host_wake_vault_unavailable');
     }
     let decoded;
@@ -219,7 +227,7 @@ export class DesktopHostWake {
   }
 
   async save(hostId, { url, token, clearToken }, active) {
-    if (!this.store?.isEncryptionAvailable?.()) throw new Error('host_wake_vault_unavailable');
+    if (!this.vaultSecure()) throw new Error('host_wake_vault_unavailable');
     let nextToken = token;
     if (nextToken === undefined && !clearToken) {
       const existing = await this.readRecord(hostId).catch(error => {

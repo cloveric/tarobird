@@ -62,7 +62,7 @@ export class DesktopServices {
     // Chromium's Partitions directory to confirm a partition exists before clearing.
     const appPath = name => { try { return electron.app.getPath(name); } catch { return undefined; } }, userData = appPath('userData'), sessionData = appPath('sessionData');
     this.cloudAccount = new DesktopCloudAccount({ origin: cloudAccountOrigin, profile: userData, safeStorage: electron.safeStorage, shell: electron.shell, platform });
-    this.hostWake = new DesktopHostWake({ profile: userData, safeStorage: electron.safeStorage, session: electron.session });
+    this.hostWake = new DesktopHostWake({ profile: userData, safeStorage: electron.safeStorage, session: electron.session, platform });
     this.browser = new WorkbenchBrowser(window, electron, { emit: payload => this.emit(BROWSER_EVENT, payload), reveal, addon, platform, devTools,
       ...(userData ? { registry: path.join(userData, 'workbench-browser-partitions.json') } : {}), ...(sessionData ? { partitionRoot: path.join(sessionData, 'Partitions') } : {}) });
     this.cleanups = []; this.menu = undefined;

@@ -10,9 +10,10 @@ const hostId = `hub_${'a'.repeat(64)}`;
 const otherHostId = `hub_${'b'.repeat(64)}`;
 const wakeUrl = 'https://wake.example.test/v1/start?vm=dev';
 
-function fakeSafeStorage(available = true) {
+function fakeSafeStorage(available = true, backend = 'gnome_libsecret') {
   return {
     isEncryptionAvailable: () => available,
+    getSelectedStorageBackend: () => backend,
     encryptString: raw => Buffer.from(Buffer.from(raw, 'utf8').toString('base64'), 'utf8'),
     decryptString: bytes => Buffer.from(bytes.toString('utf8'), 'base64').toString('utf8'),
   };
@@ -166,6 +167,24 @@ test('DesktopHostWake fails closed when safeStorage is unavailable, while still 
   assert.deepEqual(await locked.perform({ action: 'wake', hostId }, () => true), { ok: false, kind: 'vault_unavailable' });
   assert.equal(await locked.perform({ action: 'clear', hostId }, () => true), null);
   assert.deepEqual(await writer.perform({ action: 'load', hostId }, () => true), { configured: false, hasToken: false });
+});
+
+test('DesktopHostWake on Linux refuses the plain-text basic_text safeStorage fallback', async t => {
+  const profile = await mkdtemp(path.join(tmpdir(), 'host-wake-linux-'));
+  t.after(() => rm(profile, { recursive: true, force: true }));
+
+  const plain = new DesktopHostWake({ profile, safeStorage: fakeSafeStorage(true, 'basic_text'), platform: 'linux' });
+  await assert.rejects(plain.perform({ action: 'save', hostId, url: wakeUrl, token: 'tok' }, () => true), /host_wake_vault_unavailable/);
+  assert.deepEqual(await readdir(profile), []);
+
+  const keyring = new DesktopHostWake({ profile, safeStorage: fakeSafeStorage(true, 'gnome_libsecret'), platform: 'linux' });
+  await keyring.perform({ action: 'save', hostId, url: wakeUrl, token: 'tok' }, () => true);
+  assert.deepEqual(await keyring.perform({ action: 'load', hostId }, () => true), { configured: true, url: wakeUrl, hasToken: true });
+
+  await assert.rejects(plain.perform({ action: 'load', hostId }, () => true), /host_wake_vault_unavailable/);
+  assert.deepEqual(await plain.perform({ action: 'wake', hostId }, () => true), { ok: false, kind: 'vault_unavailable' });
+  const macPlain = new DesktopHostWake({ profile, safeStorage: fakeSafeStorage(true, 'basic_text'), platform: 'darwin' });
+  assert.deepEqual(await macPlain.perform({ action: 'load', hostId }, () => true), { configured: true, url: wakeUrl, hasToken: true });
 });
 
 test('DesktopHostWake uses an ephemeral memory-only Electron session when session is provided', async t => {
