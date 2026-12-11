@@ -67,6 +67,11 @@ vi.mock("../src/remote-screen-viewer.js", () => ({
     setRoute = vi.fn();
     requestKeyframe = vi.fn();
     dispose = vi.fn();
+    // Viewer APIs added by the hide-cursor (#780) and keep-control (#777) PRs.
+    desiredHideTargetCursor: boolean | undefined = undefined;
+    setHideTargetCursor = vi.fn((next: boolean) => { this.desiredHideTargetCursor = next; return true; });
+    pauseInput = vi.fn();
+    resumeInput = vi.fn();
 
     constructor(_join: unknown, _canvas: HTMLCanvasElement, onState: (value: ViewerState) => void) {
       this.onState = onState;
