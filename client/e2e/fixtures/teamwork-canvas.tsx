@@ -10,6 +10,7 @@ import type { Bot, HubConnection } from "../../src/connection.js";
 import { HubHttpError } from "../../src/http-error.js";
 import { setLocale } from "../../src/i18n.js";
 import { KeyboardShortcutsSettings } from "../../src/KeyboardShortcutsSettings.js";
+import { teamworkInputClientMsgId } from "../../src/teamwork/orchestrator.js";
 import { teamworkRuntime } from "../../src/teamwork/runtime-manager.js";
 import { teamworkStorageTarget } from "../../src/teamwork/storage.js";
 import { TeamworkErrorBoundary } from "../../src/teamwork/TeamworkErrorBoundary.js";
@@ -424,7 +425,8 @@ if (failedRun) {
         status: "failed",
         startedAt: Date.now() - 12_000,
         finishedAt: Date.now() - 5_000,
-        lastInputClientMsgId: "twmsg_stale_failed_1",
+        // Sent to the original chat before the owner replaces this node's Agent.
+        lastInputClientMsgId: teamworkInputClientMsgId(workflow.nodes.find(node => node.id === "node_win_build")!, "conv_build"),
         error: "node_reply_timeout",
         roundsCompleted: 0,
       },
@@ -987,7 +989,8 @@ if (failedRun) {
         status: "failed",
         startedAt: Date.now() - 12_000,
         finishedAt: Date.now() - 5_000,
-        lastInputClientMsgId: "twmsg_stale_failed_1",
+        // Sent to the original chat before the owner replaces this node's Agent.
+        lastInputClientMsgId: teamworkInputClientMsgId(workflow.nodes.find(node => node.id === "node_win_build")!, "conv_build"),
         error: "node_reply_timeout",
         roundsCompleted: 0,
       },

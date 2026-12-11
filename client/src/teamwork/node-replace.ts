@@ -19,48 +19,6 @@ export interface NodeReplaceTarget extends AssistantTarget {
   memberBotNames?: readonly string[];
 }
 
-export type NodeAgentBinding = Pick<
-  TeamworkNode,
-  "kind" | "hostPublicKey" | "botId" | "conversationId"
->;
-
-export function nodeAgentBinding(node: NodeAgentBinding): NodeAgentBinding {
-  return {
-    kind: node.kind,
-    hostPublicKey: node.hostPublicKey,
-    botId: node.botId,
-    ...(node.conversationId ? { conversationId: node.conversationId } : {}),
-  };
-}
-
-export function sameNodeAgentBinding(a: NodeAgentBinding, b: NodeAgentBinding): boolean {
-  return (
-    a.kind === b.kind &&
-    a.hostPublicKey === b.hostPublicKey &&
-    a.botId === b.botId &&
-    (a.conversationId ?? "") === (b.conversationId ?? "")
-  );
-}
-
-/**
- * Returns node IDs whose persisted Agent binding differs from the baseline binding
- * that ran a previous attempt (e.g. after replacing a failed node's Agent in place).
- */
-export function diffReplacedNodeIds(
-  baseline: ReadonlyMap<string, NodeAgentBinding> | undefined,
-  nodes: readonly TeamworkNode[],
-): Set<string> {
-  const replaced = new Set<string>();
-  if (!baseline) return replaced;
-  for (const node of nodes) {
-    const previous = baseline.get(node.id);
-    if (previous && !sameNodeAgentBinding(previous, node)) {
-      replaced.add(node.id);
-    }
-  }
-  return replaced;
-}
-
 /**
  * Build candidate targets for the in-place node Agent picker, aligned strictly with
  * the Team work left palette:

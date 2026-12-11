@@ -309,13 +309,7 @@ class TeamworkRuntimeManager {
     return this.publishRun(origin, settled, false).snapshot;
   }
 
-  async retryNode(
-    target: TeamworkStorageTarget,
-    workflow: TeamworkWorkflow,
-    run: TeamworkRun,
-    nodeId: string,
-    options?: { replacedNodeIds?: ReadonlySet<string> },
-  ): Promise<void> {
+  async retryNode(target: TeamworkStorageTarget, workflow: TeamworkWorkflow, run: TeamworkRun, nodeId: string): Promise<void> {
     if (run.workflowId !== workflow.id || run.status !== "failed") return;
     const workflowId = workflow.id;
     const current = this.getRun(target, workflowId);
@@ -328,7 +322,6 @@ class TeamworkRuntimeManager {
         workflow: structuredClone(config),
         run: structuredClone(baseline),
         nodeId,
-        replacedNodeIds: options?.replacedNodeIds,
         admit: async (prior, retryNodeId) => {
           if (!isRemoteTeamwork(target)) return;
           const claimId = `twretry_${crypto.randomUUID().replaceAll("-", "")}`;

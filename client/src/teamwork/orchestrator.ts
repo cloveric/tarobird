@@ -378,6 +378,35 @@ function makeClientId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID().replaceAll("-", "").slice(0, 20)}`;
 }
 
+// A node input id also records where it went: the node kind, then digests of the
+// Host + Bot and of the chat. It is persisted with the run on every device, so a
+// retry can tell an Agent replaced in place from a turn that may still be running.
+// Ids from older Apps or the Hub runner have no target; their turn is still checked.
+const TARGETED_INPUT_ID = /^twmsg_[0-9a-f]{20}_([bc])([0-9a-f]{8})([0-9a-f]{8})$/;
+
+function inputTargetDigest(...parts: string[]): string {
+  // FNV-1a. A collision only keeps the previous-turn check.
+  const text = JSON.stringify(parts);
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+export function teamworkInputClientMsgId(node: Pick<TeamworkNode, "kind" | "hostPublicKey" | "botId">, conversationId: string): string {
+  return `${makeClientId("twmsg")}_${node.kind === "conversation" ? "c" : "b"}`
+    + inputTargetDigest(node.hostPublicKey, node.botId) + inputTargetDigest(conversationId);
+}
+
+/** True only when the last input provably went to another Host, Bot or chat than `node` uses now. */
+function inputSentElsewhere(clientMsgId: string | undefined, node: TeamworkNode): boolean {
+  const sent = clientMsgId ? TARGETED_INPUT_ID.exec(clientMsgId) : null;
+  if (!sent) return false;
+  if (sent[2] !== inputTargetDigest(node.hostPublicKey, node.botId)) return true;
+  // A Bot node without a chat allocates one, which can return its own earlier chat
+  // but never a chat the node had been linked to.
+  return node.conversationId ? sent[3] !== inputTargetDigest(node.conversationId) : sent[1] === "c";
+}
+
 export interface TeamworkOrchestratorCallbacks {
   getHosts: () => AdhdHost[];
   onNodeConversationBound: (nodeId: string, conversationId: string, title: string) => void;
@@ -672,7 +701,7 @@ export class TeamworkOrchestrator {
       input.signal,
     );
     const conn = host.connection!;
-    const clientMsgId = makeClientId("twmsg");
+    const clientMsgId = teamworkInputClientMsgId(input.node, conversationId);
     const needsSignedHandoff = input.upstreamInputs?.some(item => item.fromNode.hostPublicKey !== input.node.hostPublicKey);
     const attachments = await this.prepareTargetAttachments(
       input.upstreamArtifacts ?? [],
@@ -1421,7 +1450,6 @@ export class TeamworkOrchestrator {
     workflow: TeamworkWorkflowConfig;
     run: TeamworkRun;
     nodeId: string;
-    replacedNodeIds?: ReadonlySet<string>;
     admit?: (prior: TeamworkRun, nodeId: string) => Promise<TeamworkRun | undefined>;
     callbacks: TeamworkOrchestratorCallbacks;
   }): Promise<void> {
@@ -1479,7 +1507,9 @@ export class TeamworkOrchestrator {
       if (!targetNode) return;
       visitedInRetry.add(targetNodeId);
       const previous = input.run.nodeStates[targetNodeId];
-      const priorTurnMayStillRun = !input.replacedNodeIds?.has(targetNodeId) && previous && previous.status !== "completed" &&
+      // An Agent replaced in place gets the retry in its own chat; the old turn cannot block it.
+      const priorTurnMayStillRun = previous && previous.status !== "completed" &&
+        !inputSentElsewhere(previous.lastInputClientMsgId, targetNode) &&
         (previous.lastInputClientMsgId || previous.lastInputMessageId || previous.error === "node_reply_timeout" ||
           (input.run.snapshotSequence === undefined && previous.startedAt !== undefined));
       if (priorTurnMayStillRun) {

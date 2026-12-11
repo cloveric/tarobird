@@ -12,16 +12,17 @@ import type { Bot, HubConnection } from "../src/connection.js";
 import {
   buildNodeReplaceTargets,
   computeReplacePopoverPosition,
-  diffReplacedNodeIds,
   isCurrentNodeAgent,
   matchAgentTargets,
-  nodeAgentBinding,
   replaceTeamworkNodeAgent,
-  sameNodeAgentBinding,
   type TeamworkAgentTarget,
 } from "../src/teamwork/node-replace.js";
 import type { AssistantTarget } from "../src/teamwork/assistant-plan.js";
-import { TeamworkOrchestrator, type TeamworkOrchestratorCallbacks } from "../src/teamwork/orchestrator.js";
+import {
+  TeamworkOrchestrator,
+  teamworkInputClientMsgId,
+  type TeamworkOrchestratorCallbacks,
+} from "../src/teamwork/orchestrator.js";
 import { teamworkRuntime } from "../src/teamwork/runtime-manager.js";
 import {
   createTeamworkWorkflow,
@@ -552,21 +553,6 @@ describe("replace-then-retry workflow persistence and execution", () => {
     vi.stubGlobal("window", new EventTarget());
   }
 
-  it("diffs replaced node bindings accurately and ignores reverted or unchanged bindings", () => {
-    const base = buildBaseConfig();
-    const baseline = new Map(base.nodes.map(node => [node.id, nodeAgentBinding(node)]));
-    expect(diffReplacedNodeIds(baseline, base.nodes)).toEqual(new Set());
-
-    const swapped = replaceTeamworkNodeAgent(base, "node_worker", {
-      ...HOST_MAC,
-      botId: "bot_kimi",
-      botName: "Kimi Writer",
-    });
-    expect(diffReplacedNodeIds(baseline, swapped.nodes)).toEqual(new Set(["node_worker"]));
-    expect(sameNodeAgentBinding(baseline.get("node_entry")!, swapped.nodes[0]!)).toBe(true);
-    expect(sameNodeAgentBinding(baseline.get("node_worker")!, swapped.nodes[1]!)).toBe(false);
-  });
-
   it("local-orchestrator retry saves the replaced Agent first, bypasses stale prior-turn check, dispatches to the new fresh Bot chat, and binds it", async () => {
     stubBrowserStorage();
     const listeners = new Set<() => void>();
@@ -655,7 +641,6 @@ describe("replace-then-retry workflow persistence and execution", () => {
       edges: [],
     });
     const created = await createTeamworkWorkflow(initialConfig, target);
-    const baseline = new Map(created.nodes.map(node => [node.id, nodeAgentBinding(node)]));
     const failedRun: TeamworkRun = {
       id: "run_local_fail_1",
       workflowId: created.id,
@@ -672,7 +657,7 @@ describe("replace-then-retry workflow persistence and execution", () => {
           status: "failed",
           startedAt: 100,
           finishedAt: 200,
-          lastInputClientMsgId: "twmsg_old_timed_out",
+          lastInputClientMsgId: teamworkInputClientMsgId(initialConfig.nodes[0]!, "conv_stale_old"),
           error: "node_reply_timeout",
           roundsCompleted: 0,
         },
@@ -688,11 +673,11 @@ describe("replace-then-retry workflow persistence and execution", () => {
       botId: "bot_kimi",
       botName: "Kimi Writer",
     });
-    const saved = await updateTeamworkDraft(created, replacedConfig, target);
-    const replacedNodeIds = diffReplacedNodeIds(baseline, saved.nodes);
-    expect(replacedNodeIds).toEqual(new Set(["node_worker"]));
+    await updateTeamworkDraft(created, replacedConfig, target);
 
-    await teamworkRuntime.retryNode(target, saved, failedRun, "node_worker", { replacedNodeIds });
+    // Reopened: the workflow and failed run come back from storage, with no in-memory state.
+    const reopened = await readTeamworkDetail(created.id, target);
+    await teamworkRuntime.retryNode(target, reopened!.workflow, reopened!.runs[0]!, "node_worker");
 
     expect(createdChats).toHaveLength(1);
     expect(createdChats[0]!.botIds).toEqual(["bot_kimi"]);
@@ -762,7 +747,10 @@ describe("replace-then-retry workflow persistence and execution", () => {
           status: "failed",
           startedAt: 100,
           finishedAt: 200,
-          lastInputClientMsgId: "twmsg_hub_old",
+          lastInputClientMsgId: teamworkInputClientMsgId(
+            { kind: "conversation", hostPublicKey: HOST_MAC.hostPublicKey, botId: "bot_codex" },
+            "conv_stale_old",
+          ),
           error: "node_reply_timeout",
           roundsCompleted: 0,
         },
@@ -857,7 +845,6 @@ describe("replace-then-retry workflow persistence and execution", () => {
     teamworkRuntime.setHostsProvider(() => [host]);
 
     const target = teamworkStorageTarget(connection);
-    const baseline = new Map(hubWorkflow.nodes.map(node => [node.id, nodeAgentBinding(node)]));
     const replacedConfig = replaceTeamworkNodeAgent(
       teamworkWorkflowConfigSchema.parse({
         name: hubWorkflow.name,
@@ -879,8 +866,7 @@ describe("replace-then-retry workflow persistence and execution", () => {
     );
 
     const saved = await updateTeamworkDraft(hubWorkflow, replacedConfig, target);
-    const replacedNodeIds = diffReplacedNodeIds(baseline, saved.nodes);
-    await teamworkRuntime.retryNode(target, saved, hubRun, "node_worker", { replacedNodeIds });
+    await teamworkRuntime.retryNode(target, saved, hubRun, "node_worker");
 
     expect(callOrder).toEqual(["PUT_WORKFLOW", "POST_RETRY_CLAIM", "SEND:conv_new_target"]);
     expect(claimedRevisions).toEqual(["rev_2"]);
@@ -958,9 +944,148 @@ describe("replace-then-retry workflow persistence and execution", () => {
         workflow,
         run: failedRun,
         nodeId: "node_worker",
-        replacedNodeIds: new Set(),
         callbacks,
       }),
     ).rejects.toThrow("teamwork_previous_turn_unconfirmed");
+  });
+});
+
+describe("retry after the previous turn timed out", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const WORKER = { id: "node_worker", botName: "Worker", role: "Implement", x: 0, y: 0 };
+
+  function chatMessage(conversationId: string, id: string, overrides: Partial<Message> = {}): Message {
+    return {
+      id, conversationId, authorId: "owner", authorType: "user", status: "complete", version: 1,
+      createdAt: Date.now(), blocks: [{ type: "text", text: id }], ...overrides,
+    };
+  }
+
+  /** Hosts sharing one connection. A sent input is answered at once, except in `silentChat`. */
+  function harness(chats: Record<string, Message[]>, silentChat?: string) {
+    const listeners = new Set<() => void>();
+    const send = vi.fn(async (frame: { conversationId: string; clientMsgId: string; mentions?: string[] }) => {
+      const list = (chats[frame.conversationId] ??= []);
+      const input = chatMessage(frame.conversationId, `user_${frame.clientMsgId}`, { clientMsgId: frame.clientMsgId });
+      list.push(input);
+      if (frame.conversationId !== silentChat) {
+        list.push(chatMessage(frame.conversationId, `reply_${frame.clientMsgId}`, {
+          authorType: "bot", authorId: frame.mentions?.[0] ?? "", replyTo: input.id, blocks: [{ type: "text", text: "Done" }],
+        }));
+      }
+      listeners.forEach(fn => fn());
+    });
+    const createConversation = vi.fn(async (frame: { title: string; botIds: string[] }) => {
+      const chat = { id: `conv_alloc_${createConversation.mock.calls.length}`, title: frame.title, botIds: frame.botIds, archived: false };
+      chats[chat.id] = [];
+      return chat;
+    });
+    const connection = {
+      state: { status: "online" },
+      cache: {
+        messages: async (id: string) => [...(chats[id] ?? [])],
+        conversation: async (id: string) => (chats[id] ? { id, archived: false } : undefined),
+      },
+      http: vi.fn(async () => ({ state: "inactive" })),
+      send,
+      createConversation,
+      subscribe: (fn: () => void) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+    };
+    const hosts = [HOST_MAC, HOST_WIN].map(item => ({
+      host: { id: item.hostId, name: item.hostName, publicKey: item.hostPublicKey, state: "ready" },
+      connection,
+      blocked: false,
+    })) as unknown as AdhdHost[];
+    const callbacks: TeamworkOrchestratorCallbacks = {
+      getHosts: () => hosts,
+      onNodeConversationBound: vi.fn(),
+      onRunUpdate: vi.fn(),
+    };
+    return { send, createConversation, callbacks };
+  }
+
+  function workflowWith(node: Record<string, unknown>): TeamworkWorkflowConfig {
+    return teamworkWorkflowConfigSchema.parse({ name: "Retry", triggerMode: "manual", nodes: [{ ...WORKER, ...node }], edges: [] });
+  }
+
+  /** A run whose node timed out in `conv_old` while its reply is still streaming. */
+  function timedOutRun(chats: Record<string, Message[]>, lastInputClientMsgId: string): TeamworkRun {
+    const input = chatMessage("conv_old", "old_input", { clientMsgId: lastInputClientMsgId });
+    chats.conv_old = [input, chatMessage("conv_old", "old_reply", {
+      authorType: "bot", authorId: "bot_codex", replyTo: input.id, status: "streaming",
+    })];
+    return {
+      id: "run_timed_out", workflowId: "tw_retry", goal: "Build", triggerMode: "manual", questionPolicy: "auto_resolve",
+      status: "failed", snapshotSequence: 2, startedAt: 100, finishedAt: 200, error: "node_reply_timeout",
+      nodeStates: {
+        node_worker: { status: "failed", startedAt: 100, finishedAt: 200, lastInputClientMsgId, error: "node_reply_timeout", roundsCompleted: 0 },
+      },
+      edgeStates: {},
+      resolvedQuestions: [],
+    };
+  }
+
+  it.each([
+    ["kept on the node", true],
+    ["not saved on the node", false],
+  ])("keeps the check for an unchanged Bot node whose chat was allocated during the run (binding %s)", async (_label, bound) => {
+    vi.useFakeTimers();
+    const chats: Record<string, Message[]> = {};
+    const { send, createConversation, callbacks } = harness(chats, "conv_alloc_1");
+    const workflow = workflowWith({ kind: "bot", ...HOST_MAC, botId: "bot_codex" });
+    const orchestrator = new TeamworkOrchestrator();
+    const started = orchestrator.start({ workflowId: "tw_retry", workflow: structuredClone(workflow), goal: "Build", callbacks });
+    // Allocation digests the request id off the fake clock.
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(createConversation).toHaveBeenCalledTimes(1);
+    const input = chats.conv_alloc_1![0]!;
+    chats.conv_alloc_1!.push(chatMessage("conv_alloc_1", "still_streaming", {
+      authorType: "bot", authorId: "bot_codex", replyTo: input.id, status: "streaming",
+    }));
+    await vi.advanceTimersByTimeAsync(16 * 60_000);
+    const run = await started;
+    expect(run.nodeStates.node_worker).toMatchObject({ status: "failed", error: "node_reply_timeout" });
+
+    // The owner changed nothing; the App normally saves the allocated chat on the node.
+    const retryWorkflow = bound ? workflowWith({ kind: "bot", ...HOST_MAC, botId: "bot_codex", conversationId: "conv_alloc_1" }) : workflow;
+    await expect(orchestrator.retryNode({ workflow: retryWorkflow, run, nodeId: "node_worker", callbacks }))
+      .rejects.toThrow("teamwork_previous_turn_unconfirmed");
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["another Bot", { kind: "bot", ...HOST_MAC, botId: "bot_kimi" }, "conv_alloc_1"],
+    ["the same Bot on another Host", { kind: "bot", ...HOST_WIN, botId: "bot_codex" }, "conv_alloc_1"],
+    ["another chat of the same Bot", { kind: "conversation", ...HOST_MAC, botId: "bot_codex", conversationId: "conv_other" }, "conv_other"],
+    ["the same Bot in a new chat", { kind: "bot", ...HOST_MAC, botId: "bot_codex" }, "conv_alloc_1"],
+  ])("skips the check after the node is replaced with %s", async (_label, replacement, expectedChat) => {
+    const chats: Record<string, Message[]> = {};
+    const { send, callbacks } = harness(chats);
+    const sentFrom = { kind: "conversation", hostPublicKey: HOST_MAC.hostPublicKey, botId: "bot_codex" } as const;
+    const run = timedOutRun(chats, teamworkInputClientMsgId(sentFrom, "conv_old"));
+
+    // Replaced and saved, possibly reopened later: only the persisted run and workflow remain.
+    await new TeamworkOrchestrator().retryNode({ workflow: workflowWith(replacement), run, nodeId: "node_worker", callbacks });
+    expect(send.mock.calls.map(([frame]) => frame.conversationId)).toEqual([expectedChat]);
+  });
+
+  it.each([
+    ["an older App", "twmsg_0123456789abcdef0123"],
+    ["the Hub runner", "twmsg_0123456789abcdef0123456789abcdef"],
+  ])("keeps the check when the previous input id from %s records no target", async (_label, legacyId) => {
+    const chats: Record<string, Message[]> = {};
+    const { send, callbacks } = harness(chats);
+    const run = timedOutRun(chats, legacyId);
+
+    await expect(new TeamworkOrchestrator().retryNode({
+      workflow: workflowWith({ kind: "bot", ...HOST_MAC, botId: "bot_kimi" }), run, nodeId: "node_worker", callbacks,
+    })).rejects.toThrow("teamwork_previous_turn_unconfirmed");
+    expect(send).not.toHaveBeenCalled();
   });
 });

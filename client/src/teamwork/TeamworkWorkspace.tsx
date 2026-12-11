@@ -129,13 +129,7 @@ import {
 import { TeamworkAssistantPanel } from "./TeamworkAssistantPanel.js";
 import { askTeamworkAssistant, assistantTargets, bindRepeatedParticipants } from "./assistant-session.js";
 import type { AssistantTarget } from "./assistant-plan.js";
-import {
-  buildNodeReplaceTargets,
-  diffReplacedNodeIds,
-  nodeAgentBinding,
-  replaceTeamworkNodeAgent,
-  type NodeAgentBinding,
-} from "./node-replace.js";
+import { buildNodeReplaceTargets, replaceTeamworkNodeAgent } from "./node-replace.js";
 import { TeamworkNodeAgentPicker } from "./TeamworkNodeAgentPicker.js";
 import "./teamwork.css";
 
@@ -417,7 +411,6 @@ export function TeamworkWorkspace({
   const [activeRun, setActiveRun] = useState<TeamworkRun | undefined>(undefined);
   const activeRunRef = useRef<TeamworkRun | undefined>(undefined);
   activeRunRef.current = activeRun;
-  const baselineNodesByRunRef = useRef(new Map<string, Map<string, NodeAgentBinding>>());
   const [runHistory, setRunHistory] = useState<TeamworkRun[]>([]);
   const [runStorageFailure, setRunStorageFailure] = useState(false);
   const [pendingRunSync, setPendingRunSync] = useState<{ target: TeamworkStorageTarget; workflowId: string }>();
@@ -425,16 +418,6 @@ export function TeamworkWorkspace({
   const runningRun = runHistory.find(runIsActive) ?? (runIsActive(activeRun) ? activeRun : undefined);
   const workflowIsExecuting = currentWorkflow && teamworkRuntime.isRunning(target, currentWorkflow.id);
   const running = !!runningRun || !!workflowIsExecuting;
-
-  useEffect(() => {
-    if (!activeRun || !currentWorkflow || activeRun.workflowId !== currentWorkflow.id) return;
-    if (!baselineNodesByRunRef.current.has(activeRun.id)) {
-      baselineNodesByRunRef.current.set(
-        activeRun.id,
-        new Map(currentWorkflow.nodes.map(node => [node.id, nodeAgentBinding(node)])),
-      );
-    }
-  }, [activeRun, currentWorkflow]);
 
   useEffect(() => {
     if (running) setReplacingNodeId(undefined);
@@ -469,16 +452,6 @@ export function TeamworkWorkspace({
       setConfig(prev => mergeTeamworkBindings(before, prev, after) ?? prev);
       setCurrentWorkflow(prev => prev?.id === wfId && prev.revision === before.revision ? after : prev);
       setWorkflows(prev => prev.map(wf => wf.id === wfId && wf.revision === before.revision ? after : wf));
-      const run = activeRunRef.current;
-      const baseline = run && run.workflowId === wfId ? baselineNodesByRunRef.current.get(run.id) : undefined;
-      if (baseline) {
-        for (const afterNode of after.nodes) {
-          const beforeNode = before.nodes.find(node => node.id === afterNode.id);
-          if (beforeNode && beforeNode.conversationId !== afterNode.conversationId) {
-            baseline.set(afterNode.id, nodeAgentBinding(afterNode));
-          }
-        }
-      }
     });
     return () => {
       unsubRuntime();
@@ -1384,10 +1357,6 @@ export function TeamworkWorkspace({
       });
       if (workflowEpochRef.current !== epoch || startingRunRef.current !== launch) return;
       setActiveRun(run);
-      baselineNodesByRunRef.current.set(
-        run.id,
-        new Map(saved.nodes.map(node => [node.id, nodeAgentBinding(node)])),
-      );
       setRunHistory(prev => [run, ...prev.filter(item => item.id !== run.id)].slice(0, 20));
     } catch (err) {
       if (workflowEpochRef.current === epoch && startingRunRef.current === launch) {
@@ -1459,24 +1428,7 @@ export function TeamworkWorkspace({
         setErrorBanner(t("运行状态已变化，请查看最新运行记录后重试。"));
         return;
       }
-      const baseline = baselineNodesByRunRef.current.get(runToRetry.id);
-      const replacedNodeIds = diffReplacedNodeIds(baseline, saved.nodes);
-      try {
-        await teamworkRuntime.retryNode(target, saved, runToRetry, nodeId, { replacedNodeIds });
-      } finally {
-        const latestRun = teamworkRuntime.getRun(target, saved.id);
-        if (latestRun?.id === runToRetry.id) {
-          const nextBaseline = baseline ?? new Map<string, NodeAgentBinding>();
-          let changed = false;
-          for (const node of saved.nodes) {
-            if (latestRun.nodeStates[node.id]?.startedAt !== runToRetry.nodeStates[node.id]?.startedAt) {
-              nextBaseline.set(node.id, nodeAgentBinding(node));
-              changed = true;
-            }
-          }
-          if (changed) baselineNodesByRunRef.current.set(runToRetry.id, nextBaseline);
-        }
-      }
+      await teamworkRuntime.retryNode(target, saved, runToRetry, nodeId);
     } catch (error) {
       if (epoch !== workflowEpochRef.current) return;
       const reason = error instanceof Error ? error.message : String(error);
