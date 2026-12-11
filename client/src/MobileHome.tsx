@@ -32,7 +32,7 @@ import {
   type RefObject,
   useId,
 } from 'react';
-import { CalendarClock, Archive as ArchiveIcon, ArrowLeft, ChevronDown, Cpu, Globe, LayoutGrid, Settings, Bell, ShieldCheck, Wifi, WifiOff, RefreshCw, MonitorCog, Puzzle } from 'lucide-react';
+import { BarChart3, CalendarClock, Archive as ArchiveIcon, ArrowLeft, ChevronDown, Cpu, Globe, LayoutGrid, Settings, Bell, ShieldCheck, Wifi, WifiOff, RefreshCw, MonitorCog, Puzzle } from 'lucide-react';
 import type { Conversation } from '../../src/client-protocol/index.js';
 import { Avatar, AvatarProvider, ConversationAvatar } from './Avatar.js';
 import { BotReferences, ReferencePreview } from './BotReferences.js';
@@ -64,7 +64,7 @@ type BotScope = { hostId: string; botId: string };
 export type MobileInboxState = { query: string; filter: MobileFilter; botScope?: BotScope; botQuery?: string; overview?: boolean };
 export type MobileScrollPositions = Record<MobileTab | 'overview', number>;
 export type MobileCreateKind = 'bot' | 'group' | 'direct' | 'schedule';
-export type MobileOpenTarget = 'settings' | 'connection' | 'screen' | 'devices' | 'notifications' | 'files' | 'capabilities' | 'operations' | 'resources' | 'schedules' | 'hosts' | 'archives' | 'plugins';
+export type MobileOpenTarget = 'settings' | 'connection' | 'screen' | 'devices' | 'notifications' | 'files' | 'capabilities' | 'operations' | 'usage' | 'resources' | 'schedules' | 'hosts' | 'archives' | 'plugins';
 type Locale = ReturnType<typeof useLocale>;
 
 export type MobileHomeProps = {
@@ -94,6 +94,7 @@ export type MobileHomeProps = {
   create: (kind: MobileCreateKind, options?: { ignoreFilter?: boolean }) => void;
   selectHost: (hostId: string) => void;
   open: (kind: MobileOpenTarget) => void;
+  usageOverviewAvailable?: boolean;
   openPluginContribution?: (pluginId: string, contributionId: string, kind: "workbench-item" | "side-panel", title: string) => void;
   searchHistory: (query: string, hostId?: string) => void;
   inbox?: MobileInboxState;
@@ -855,7 +856,7 @@ const EMPTY_MOBILE_PLUGIN_STORE: PluginStoreState = { allowThirdParty: false, de
 const noopMobilePluginSubscribe = () => () => {};
 const emptyMobilePluginSnapshot = () => EMPTY_MOBILE_PLUGIN_STORE;
 
-function MePane({ hosts, activeHost, selectHost, open, openPluginContribution, locale }: PaneProps) {
+function MePane({ hosts, activeHost, selectHost, open, usageOverviewAvailable = true, openPluginContribution, locale }: PaneProps) {
   const resourcesAvailable = useAnyHostResourcesAvailable(hosts);
   const userId = activeHost?.connection.state.user?.id;
   const pluginScope = activeHost
@@ -934,6 +935,7 @@ function MePane({ hosts, activeHost, selectHost, open, openPluginContribution, l
       )}
 
       <section><ul className="mh-group">
+          {usageOverviewAvailable && <Cell icon={<BarChart3 size={20}/>} labelOnly label={t('用量汇总')} description={t('按已选 Bot 汇总各主机 token 用量')} disabled={hosts.length === 0} onClick={() => open('usage')} />}
           <Cell icon={<MonitorIcon />} labelOnly label={t('设备与网络')} description={t('添加手机或电脑 · 显示二维码')} onClick={() => open('hosts')} />
           <Cell settingsEntry="connection" icon={<Wifi size={20}/>} label={t('连接状态与线路')} description={computerLabels[hosts.findIndex(host => host.id === activeHost?.id)]} disabled={!activeHost} onClick={() => open('connection')} />
           {hasScreenViewer() && <Cell settingsEntry="screen" icon={<MonitorCog size={20}/>} label={t('屏幕控制设置')} description={computerLabels[hosts.findIndex(host => host.id === activeHost?.id)]} disabled={!activeHost} onClick={() => open('screen')} />}

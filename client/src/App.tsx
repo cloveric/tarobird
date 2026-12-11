@@ -192,7 +192,8 @@ import { UserReplyStatus } from "./UserReplyStatus.js";
 import { userReplyStatuses } from "./user-reply-status.js";
 import { FileCenter } from "./FileCenter.js";
 import { OperationsPanel } from "./OperationsPanel.js";
-import { Terminal as TerminalIcon } from "lucide-react";
+import { BarChart3, Terminal as TerminalIcon } from "lucide-react";
+import "./usage-overview.css";
 import { TerminalPanel } from "./TerminalPanel.js";
 import { MobileResourcesDialog, ResourcesManagerDialog, ResourcesTriggerButton, useAnyHostResourcesAvailable } from "./ResourcesPanel.js";
 import { DesktopUpdateNotice, startDesktopUpdateChecks } from "./DesktopUpdates.js";
@@ -201,6 +202,7 @@ import { runtimeHostId } from "./host-registry.js";
 import { ListenerScope } from "./listener-scope.js";
 
 const MobileHome = lazy(() => import("./MobileHome.js").then(({ MobileHome }) => ({ default: MobileHome })));
+const UsageOverviewWorkspace = lazy(() => import("./UsageOverviewWorkspace.js").then(({ UsageOverviewWorkspace }) => ({ default: UsageOverviewWorkspace })));
 /** While typing continues, a draft is written to IndexedDB at most this often. */
 const DRAFT_SAVE_DELAY_MS = 250;
 import { installNativeEvents, nativePlatform, nativeHaptic, nativeHoldHaptic, updateBadge } from "./native.js";
@@ -231,8 +233,10 @@ function revealHeaderAction({ currentTarget: strip, target }: FocusEvent<HTMLDiv
 }
 
 export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
+  const [localUsageOverview, setLocalUsageOverview] = useState(false);
+  const usageOverviewOpen = !pane && (shell ? !!shell.usageOverviewOpen : localUsageOverview);
   const visible = pane?.visible ?? shell?.active ?? true;
-  const keyboardActive = visible && (!pane || pane.focused);
+  const keyboardActive = visible && (!pane || pane.focused) && !usageOverviewOpen;
   const locale = useLocale();
   const macKeyboard = isMacKeyboard();
   const shortcuts = useKeyboardShortcuts();
@@ -383,7 +387,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   const [menu, setMenu] = useState<"create" | "workspace" | "chat" | "recipients" | "plugins">();
   const closeMenu = () => setMenu(undefined), toggleMenu = (kind: NonNullable<typeof menu>) => setMenu((open) => open === kind ? undefined : kind);
   const menuId = useId(), createTrigger = useRef<HTMLButtonElement>(null), workspaceTrigger = useRef<HTMLButtonElement>(null), recipientTrigger = useRef<HTMLButtonElement>(null);
-  const chatVisible = visible && (!phone || !sidebar); const [scheduledTasks, setScheduledTasks] = useState<"create" | "list">(); const [newBot, setNewBot] = useState(false); const [newChat, setNewChat] = useState<ConversationCreation>();
+  const chatVisible = visible && (!phone || !sidebar) && !usageOverviewOpen; const [scheduledTasks, setScheduledTasks] = useState<"create" | "list">(); const [newBot, setNewBot] = useState(false); const [newChat, setNewChat] = useState<ConversationCreation>();
   const { messages, deletedClientMsgIds, readRevision: historyRevision, ready: messagesReady, failed: messageReadFailed, retry: retryMessageRead } = useConversationMessages(connection, selected, chatVisible, true);
   const [individualMessageRecords, setIndividualMessageRecords] = useState(false);
   const backgroundGroups = useMemo(() => groupBackgroundTasks(messages, state.runGroupsAvailable !== false && !individualMessageRecords), [messages, state.runGroupsAvailable, individualMessageRecords]);
@@ -594,7 +598,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   const sidePanelPlugins = pluginRuntimeAvailable && activePluginRegistry ? activePluginRegistry.enabledContributions(phone ? "phone" : "desktop", "side-panel") : [];
   const activePluginRecord = activePluginPanel ? pluginStore.installed[activePluginPanel.pluginId] : undefined;
   const mobilePluginRecord = mobilePluginPanel ? pluginStore.installed[mobilePluginPanel.pluginId] : undefined;
-  const pluginSideVisible = pluginRuntimeAvailable && !pane && !phone && rightMode === "plugin" && !!activePluginRecord?.enabled && visible && !details && searchResults === undefined;
+  const pluginSideVisible = !usageOverviewOpen && pluginRuntimeAvailable && !pane && !phone && rightMode === "plugin" && !!activePluginRecord?.enabled && visible && !details && searchResults === undefined;
   const desktopDevice = !["ios", "android"].includes(nativePlatform())
     && !/Android|iPhone|iPad|iPod/.test(navigator.userAgent)
     && !(navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -629,7 +633,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   }, [connection, desktopDevice, phone, pane, state.status, state.hostTerminalAvailable, settings, visible]);
   const terminalAllowed = desktopDevice && !phone && !pane && state.status === "online" && !!state.hostTerminalAvailable && terminalAccess.connection === connection && terminalAccess.allowed;
   const terminalEligible = terminalAllowed && !!selected && !connection.isReadOnly && !current?.archived && !(current?.parentId && conversations.find((c) => c.id === current.parentId)?.archived);
-  const terminalVisible = terminalEligible && rightMode === "terminal" && visible && !details && searchResults === undefined && !settings;
+  const terminalVisible = !usageOverviewOpen && terminalEligible && rightMode === "terminal" && visible && !details && searchResults === undefined && !settings;
   const [screenOpened, setScreenOpened] = useState(false);
   const closeScreen = () => {
     // The remote viewer is shared within this Host workspace. Closing that
@@ -644,7 +648,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   const filesId = `conversation-files-panel-${useId()}`;
   const [paneWorkbenchCompact, setPaneWorkbenchCompact] = useState(true);
   const workbenchEligible = !!selected && !!state.user && !connection.isReadOnly && !current?.archived;
-  const workbenchVisible = !!workbenchEligible && rightMode === "workbench" && visible && (!pane || pane.expanded) && !details && searchResults === undefined && (!sidebar || !!pane);
+  const workbenchVisible = !usageOverviewOpen && !!workbenchEligible && rightMode === "workbench" && visible && (!pane || pane.expanded) && !details && searchResults === undefined && (!sidebar || !!pane);
   // 「这轮改动」 in the Files panel: the newest reply with recorded run changes, or the one whose 「本轮改动」 opened it.
   const [filesFocus, setFilesFocus] = useState<{ conversationId: string; messageId: string; token: number }>();
   const latestRunChanges = useMemo(() => {
@@ -663,7 +667,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   // The changes and the tree use the same local roster member in a group.
   const filesBotId = filesChangesMessage?.authorId ?? current?.botIds[0];
   const filesEligible = !pane && !!selected && !!filesBotId && !!state.user && state.user.role === "owner" && !connection.isReadOnly && !current?.archived && !!state.workspaceFilesAvailable;
-  const filesVisible = filesEligible && rightMode === "files" && visible && !details && searchResults === undefined && !sidebar;
+  const filesVisible = !usageOverviewOpen && filesEligible && rightMode === "files" && visible && !details && searchResults === undefined && !sidebar;
   const latestFilesSummary = latestRunChanges && recordedRunChanges(latestRunChanges).summary;
   const latestChangedFiles = latestFilesSummary?.files ?? 0;
   const latestFilesRunId = latestFilesSummary?.runId;
@@ -772,12 +776,12 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     previousSideSelection.current = selected;
   }, [selected, side.shown]);
   const sideCanOpen = !!sideEligible && !phone && !!side.capability?.supported;
-  const sideVisible = rightMode === "side" && side.shown && !!sideEligible && !phone && !details && searchResults === undefined;
+  const sideVisible = !usageOverviewOpen && rightMode === "side" && side.shown && !!sideEligible && !phone && !details && searchResults === undefined;
   // Desktop (owner, 2026-11-29): an open remote screen belongs to this Host, not to one conversation. It is the
   // right column of every conversation here until it is closed. A panel chosen in a conversation (a side
   // conversation included) shows instead, and closing that panel shows the screen again.
   const screenFollowsHost = screenOpened && !pane && !phone && !isMobileScreenApp() && !!current && rightMode === "side" && !sideVisible;
-  const screenVisible = screenOpened && (rightMode === "screen" || screenFollowsHost) && visible && (!phone || isMobileScreenApp()) && (!pane || !isMobileScreenApp() && pane.expanded) && !details && searchResults === undefined && !settings;
+  const screenVisible = !usageOverviewOpen && screenOpened && (rightMode === "screen" || screenFollowsHost) && visible && (!phone || isMobileScreenApp()) && (!pane || !isMobileScreenApp() && pane.expanded) && !details && searchResults === undefined && !settings;
   const workspaceRailTrigger = useRef<HTMLButtonElement>(null);
   const workspaceTakesFocus = useRef(false);
   const workspaceId = `conversation-workspace-${useId()}`;
@@ -789,7 +793,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     try { localStorage.setItem("tarobird.workspaceRailOpen", next ? "1" : "0"); } catch { /* ignore */ }
   }, []);
   const workspaceEligible = !pane && !phone && !!current && visible && searchResults === undefined;
-  const workspaceVisible = workspaceEligible && workspaceOpen && !details && !sideVisible && !workbenchVisible && !filesVisible && !screenVisible && !terminalVisible && !pluginSideVisible;
+  const workspaceVisible = !usageOverviewOpen && workspaceEligible && workspaceOpen && !details && !sideVisible && !workbenchVisible && !filesVisible && !screenVisible && !terminalVisible && !pluginSideVisible;
   const workspaceComms = useConversationBotComms(connection, selected, workspaceEligible, workspaceVisible, messagesReady ? lastBotReply : "");
   const workspaceNeedsApproval = workspaceComms.data?.summary.needsApproval ?? 0;
   const workspaceActiveComms = workspaceComms.data?.summary.active ?? 0;
@@ -1804,7 +1808,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     const observer = new ResizeObserver(measure); observer.observe(root); measure();
     return () => observer.disconnect();
   }, [!!pane, pane?.expanded, visible]);
-  useSceneMotion(backRoot, sidebar, phone && visible, sidebar ? -1 : 1, sidebar ? ":scope > .mobile-home" : ":scope > .conversation-main");
+  useSceneMotion(backRoot, sidebar, phone && visible && !usageOverviewOpen, sidebar ? -1 : 1, sidebar ? ":scope > .mobile-home" : ":scope > .conversation-main");
   const openMobileHome = () => {
     if (voice.phase === "requesting") voice.cancel();
     else if (voice.phase === "recording") voice.finish();
@@ -2107,6 +2111,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   }, [query, searchBot, searchConversation, searchFrom, searchTo, searchFiles]);
   const search = (event: FormEvent, allConversations = false, keywords?: string) => {
     event.preventDefault(); setSidebar(false); setFocusTarget(undefined);
+    if (shell?.closeUsageOverview) shell.closeUsageOverview(); else setLocalUsageOverview(false);
     const params = new URLSearchParams(searchParams);
     if (keywords !== undefined) { setQuery(keywords); params.set("q", keywords); }
     if (allConversations) { setSearchConversation(undefined); params.delete("conversationId"); }
@@ -2278,6 +2283,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   const selectCreatedConversation = (conversation: Conversation) => {
     if (pane) pane.navigate(conversation.id, undefined, conversation.title);
     else {
+      if (shell?.closeUsageOverview) shell.closeUsageOverview(); else setLocalUsageOverview(false);
       setSelected(conversation.id);
       shell?.conversationOpened();
     }
@@ -2824,14 +2830,16 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   const renderDeletionCheck = useCallback((id: string) => rowActionsRef.current.deletion.check(id), []);
   const selectStandaloneChat = useCallback((id: string) => {
     const actions = rowActionsRef.current;
+    setLocalUsageOverview(false);
     actions.setFocusTarget(undefined);
     actions.setSelected(id);
     actions.setSidebar(false);
     actions.closeSearch();
   }, []);
-  const newStandaloneDirectChat = useCallback((botId: string) => rowActionsRef.current.setNewChat({ kind: "direct", botId }), []);
+  const newStandaloneDirectChat = useCallback((botId: string) => { setLocalUsageOverview(false); rowActionsRef.current.setNewChat({ kind: "direct", botId }); }, []);
   const openStandaloneBot = useCallback((botId: string, destination: "capabilities" | "operations") => {
     const actions = rowActionsRef.current;
+    setLocalUsageOverview(false);
     if (destination === "capabilities") { actions.setDetailBot(botId); actions.setCapabilities(true); return; }
     const bot = actions.bots.find(item => item.id === botId);
     if (bot) { actions.setOperationBot({ botId, name: actions.labels.get(botId) ?? bot.name, view: "dashboard" }); actions.setOperations(true); }
@@ -2845,6 +2853,12 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     actions.setPreferences({ ...actions.preferences, showDisconnectedBots });
   }, []);
   const standaloneSidebarHosts = useMemo(() => [{ id: "local", name: hostName ?? "", connection, conversations }], [hostName, connection, conversations]);
+  const standaloneUsageHosts = useMemo(() => [{ id: "local", name: hostName || t("我的主机"), connection, bots: state.bots }], [hostName, connection, state.bots]);
+  const openUsageOverview = shell ? shell.openUsageOverview : () => setLocalUsageOverview(true);
+  const closeUsageOverview = useCallback(() => {
+    if (shell?.closeUsageOverview) shell.closeUsageOverview();
+    else setLocalUsageOverview(false);
+  }, [shell?.closeUsageOverview]);
   const standaloneSidebarOptions = useMemo(() => <DisconnectedBotsSwitch menu checked={preferences.showDisconnectedBots} change={setStandaloneDisconnectedBots}/>, [preferences.showDisconnectedBots, locale, setStandaloneDisconnectedBots]);
   const phoneTurnActions = chatActions && (
     <div className="mobile-chat-action-list">
@@ -2935,7 +2949,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     ["group", Users, t("新建群组"), t("多个 Bot 同群，按话题分开讨论"), () => shell ? shell.create("group") : setNewChat({ kind: "group", ...(activeBot ? { botId: activeBot.id } : {}) })],
     ...(shell?.createTeamwork ? [["teamwork", Workflow, t("新建 Team work"), t("多个 Bot 按流程接力完成任务"), shell.createTeamwork] as const] : []),
     ["schedule", CalendarClock, t("新建定时任务"), t("让 Bot 按计划自动完成工作"), () => shell ? shell.create("schedule") : setScheduledTasks("create")],
-  ] as const).map(([kind, Icon, label, detail, run]) => <button key={kind} aria-labelledby={`${menuId}-create-${kind}`} aria-describedby={`${menuId}-create-${kind}-detail`} disabled={kind === "teamwork" && (paneBusy || shell?.adhdBlocked)} onClick={run}><Icon size={16}/><span className="desktop-menu-text"><span id={`${menuId}-create-${kind}`}>{label}</span><small id={`${menuId}-create-${kind}-detail`}>{detail}</small></span></button>)}</DesktopMenu></div>{shell?.controls}<form className="search-box sidebar-find" onSubmit={(event) => search(event, true, findText)}><Search size={16}/><input ref={findInput} aria-label={t("查找会话或搜索消息")} placeholder={t("查找会话或搜索消息…")} maxLength={256} value={findText} onChange={(e) => { setFindText(e.target.value); if (!(e.nativeEvent as InputEvent).isComposing) setFindQuery(e.target.value); }} onCompositionEnd={(e) => setFindQuery(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === "Escape" && findText && !e.nativeEvent.isComposing) { e.preventDefault(); e.stopPropagation(); setFindText(""); setFindQuery(""); } }}/>{findText ? <button type="button" className="icon-button" aria-label={t("清除查找")} title={t("清除查找")} onClick={() => { setFindText(""); setFindQuery(""); findInput.current?.focus(); }}><X size={14}/></button> : <kbd>↵</kbd>}</form>{findText.trim() && <button type="button" className="sidebar-message-search" aria-label={t("搜索历史消息")} onClick={(event) => search(event, true, findText)}><Search size={16} aria-hidden="true"/><span><b>{t("搜索历史消息")}</b>{shell && <small>{t("仅当前主机：{0}", shell.host.name)}</small>}</span><kbd aria-hidden="true">↵</kbd></button>}<SidebarLayoutSwitch value={preferences.sidebarLayout} change={sidebarLayout => setPreferences({ ...preferences, sidebarLayout })} adhd={shell?.openAdhd ? { open: shell.openAdhd, disabled: paneBusy || shell.adhdBlocked, reason: paneBusy || shell.adhdBlocked ? t("请先完成各对话的发送、上传或录音。") : undefined } : undefined}/><SidebarUnreadFilter filter={shell ? shell.inboxFilter : localInboxFilter} unreadCount={shell ? shell.unreadCount : localUnreadCount} pendingCount={shell ? shell.pendingCount : localPendingCount} workingCount={shell ? shell.workingCount : localWorkingCount} change={shell ? shell.changeInboxFilter : changeLocalInboxFilter}/>{shell ? shell.navigation({ conversations, bots: navigationBots, selected, pins, globalPins, activity }, findQuery) : <FolderListOptions hosts={standaloneSidebarHosts} defaultConnection={connection} visible={visible} scope={preferences.sidebarLayout} conversationDrag={preferences.sidebarLayout === "conversations"} options={standaloneSidebarOptions}><ConversationList showDisconnectedBots={preferences.showDisconnectedBots} layout={preferences.sidebarLayout} inboxFilter={localInboxFilter} retainedConversationId={localInboxFilter ? localRetainedOpen : undefined} openBot={openStandaloneBot} connection={connection} hostId="local" newChat={newStandaloneDirectChat} filtered={!!findQuery.trim()} conversations={findQuery.trim() ? conversationsMatching(conversations, navigationBots, findQuery, hostName) : conversations} bots={navigationBots} selected={selected} pins={pins} globalPins={globalPins} activity={activity} select={selectStandaloneChat}/></FolderListOptions>}<WorkspaceFooter hostName={hostName} status={state.status} userId={state.user?.id} archivedCount={archivedChats.length} menuId={`${menuId}-workspace`} menuOpen={menu === "workspace"} trigger={workspaceTrigger} toggleMenu={() => toggleMenu("workspace")} closeMenu={closeMenu} openAdhd={shell?.openAdhd} adhdBlocked={paneBusy || shell?.adhdBlocked} manageHosts={shell?.manageHosts} addHost={shell?.addHost} hosts={shell?.hostSwitch?.hosts.map(host => ({ id: host.id, name: host.name, status: host.connection?.state.status ?? "offline", current: host.id === shell.host.id }))} selectHost={shell?.hostSwitch ? id => { closeMenu(); if (id !== shell.host.id) shell.hostSwitch!.select(id); } : undefined} resourcesAvailable={desktopResourcesAvailable} open={tool => {
+  ] as const).map(([kind, Icon, label, detail, run]) => <button key={kind} aria-labelledby={`${menuId}-create-${kind}`} aria-describedby={`${menuId}-create-${kind}-detail`} disabled={kind === "teamwork" && (paneBusy || shell?.adhdBlocked)} onClick={run}><Icon size={16}/><span className="desktop-menu-text"><span id={`${menuId}-create-${kind}`}>{label}</span><small id={`${menuId}-create-${kind}-detail`}>{detail}</small></span></button>)}</DesktopMenu></div>{shell?.controls}<form className="search-box sidebar-find" onSubmit={(event) => search(event, true, findText)}><Search size={16}/><input ref={findInput} aria-label={t("查找会话或搜索消息")} placeholder={t("查找会话或搜索消息…")} maxLength={256} value={findText} onChange={(e) => { setFindText(e.target.value); if (!(e.nativeEvent as InputEvent).isComposing) setFindQuery(e.target.value); }} onCompositionEnd={(e) => setFindQuery(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === "Escape" && findText && !e.nativeEvent.isComposing) { e.preventDefault(); e.stopPropagation(); setFindText(""); setFindQuery(""); } }}/>{findText ? <button type="button" className="icon-button" aria-label={t("清除查找")} title={t("清除查找")} onClick={() => { setFindText(""); setFindQuery(""); findInput.current?.focus(); }}><X size={14}/></button> : <kbd>↵</kbd>}</form>{findText.trim() && <button type="button" className="sidebar-message-search" aria-label={t("搜索历史消息")} onClick={(event) => search(event, true, findText)}><Search size={16} aria-hidden="true"/><span><b>{t("搜索历史消息")}</b>{shell && <small>{t("仅当前主机：{0}", shell.host.name)}</small>}</span><kbd aria-hidden="true">↵</kbd></button>}<SidebarLayoutSwitch value={preferences.sidebarLayout} change={sidebarLayout => setPreferences({ ...preferences, sidebarLayout })} adhd={shell?.openAdhd ? { open: shell.openAdhd, disabled: paneBusy || shell.adhdBlocked, reason: paneBusy || shell.adhdBlocked ? t("请先完成各对话的发送、上传或录音。") : undefined } : undefined}/><SidebarUnreadFilter filter={shell ? shell.inboxFilter : localInboxFilter} unreadCount={shell ? shell.unreadCount : localUnreadCount} pendingCount={shell ? shell.pendingCount : localPendingCount} workingCount={shell ? shell.workingCount : localWorkingCount} change={shell ? shell.changeInboxFilter : changeLocalInboxFilter}/>{shell ? shell.navigation({ conversations, bots: navigationBots, selected, pins, globalPins, activity }, findQuery) : <FolderListOptions hosts={standaloneSidebarHosts} defaultConnection={connection} visible={visible} scope={preferences.sidebarLayout} conversationDrag={preferences.sidebarLayout === "conversations"} options={standaloneSidebarOptions}><ConversationList showDisconnectedBots={preferences.showDisconnectedBots} layout={preferences.sidebarLayout} inboxFilter={localInboxFilter} retainedConversationId={localInboxFilter ? localRetainedOpen : undefined} openBot={openStandaloneBot} connection={connection} hostId="local" newChat={newStandaloneDirectChat} filtered={!!findQuery.trim()} conversations={findQuery.trim() ? conversationsMatching(conversations, navigationBots, findQuery, hostName) : conversations} bots={navigationBots} selected={usageOverviewOpen ? "" : selected} pins={pins} globalPins={globalPins} activity={activity} select={selectStandaloneChat}/></FolderListOptions>}{openUsageOverview && <section className="sidebar-tools-section" aria-label={t("工具")}><div className="sidebar-tools-label">{t("工具")}</div><button type="button" className={`sidebar-usage-entry${usageOverviewOpen ? " is-active" : ""}`} aria-current={usageOverviewOpen ? "page" : undefined} onClick={openUsageOverview}><BarChart3 size={15} aria-hidden="true"/><span className="sidebar-usage-entry-label">{t("跨 Bot 用量汇总")}</span></button></section>}<WorkspaceFooter hostName={hostName} status={state.status} userId={state.user?.id} archivedCount={archivedChats.length} menuId={`${menuId}-workspace`} menuOpen={menu === "workspace"} trigger={workspaceTrigger} toggleMenu={() => toggleMenu("workspace")} closeMenu={closeMenu} openAdhd={shell?.openAdhd} adhdBlocked={paneBusy || shell?.adhdBlocked} manageHosts={shell?.manageHosts} addHost={shell?.addHost} hosts={shell?.hostSwitch?.hosts.map(host => ({ id: host.id, name: host.name, status: host.connection?.state.status ?? "offline", current: host.id === shell.host.id }))} selectHost={shell?.hostSwitch ? id => { closeMenu(); if (id !== shell.host.id) shell.hostSwitch!.select(id); } : undefined} resourcesAvailable={desktopResourcesAvailable} open={tool => {
       if (tool === "profile" || tool === "settings" || tool === "connection" || tool === "screen") { setSettingsFromMenu(false); setSettingsSection(tool === "connection" || tool === "screen" ? tool : "general"); setSettings(true); }
       else if (tool === "files") setFileCenter(true);
       else if (tool === "capabilities") { setDetailBot(undefined); setCapabilities(true); }
@@ -2952,10 +2966,12 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     settingsBot={(hostId, botId) => { if (shell && hostId !== shell.host.id) shell.mobileSelect(hostId, { kind: "bot-settings", botId }); else showBotSettings([botId], document.activeElement as HTMLElement | null); }}
     create={(kind, options) => { if (shell) shell.create(kind, options); else if (kind === "bot") setNewBot(true); else if (kind === "schedule") setScheduledTasks("create"); else setNewChat({ kind }); }}
     selectHost={(hostId) => shell?.mobileSelect(hostId, { kind: "home" })}
-    open={(kind) => { if (kind === "plugins") setPluginsOpen(true); else if (kind === "settings" || kind === "notifications" || kind === "devices" || kind === "connection" || kind === "screen") { setSettingsFromMenu(false); setSettingsSection(kind === "notifications" ? "notifications" : kind === "devices" ? "devices" : kind === "connection" ? "connection" : kind === "screen" ? "screen" : "general"); setSettings(true); } else if (kind === "files") setFileCenter(true); else if (kind === "capabilities") { setDetailBot(undefined); setCapabilities(true); } else if (kind === "schedules") setScheduledTasks("list"); else if (kind === "operations") setOperations(true); else if (kind === "resources") setResourcesOpen(true); else if (kind === "archives") setArchives(true); else if (kind === "hosts") shell?.manageHosts(); }}
+    open={(kind) => { if (kind === "plugins") setPluginsOpen(true); else if (kind === "usage") openUsageOverview?.(); else if (kind === "settings" || kind === "notifications" || kind === "devices" || kind === "connection" || kind === "screen") { setSettingsFromMenu(false); setSettingsSection(kind === "notifications" ? "notifications" : kind === "devices" ? "devices" : kind === "connection" ? "connection" : kind === "screen" ? "screen" : "general"); setSettings(true); } else if (kind === "files") setFileCenter(true); else if (kind === "capabilities") { setDetailBot(undefined); setCapabilities(true); } else if (kind === "schedules") setScheduledTasks("list"); else if (kind === "operations") setOperations(true); else if (kind === "resources") setResourcesOpen(true); else if (kind === "archives") setArchives(true); else if (kind === "hosts") shell?.manageHosts(); }}
+    usageOverviewAvailable={!!openUsageOverview}
     openPluginContribution={pluginRuntimeAvailable ? openPluginContribution : undefined}
     searchHistory={(text, hostId) => { if (shell && hostId && hostId !== shell.host.id) { shell.mobileSelect(hostId, { kind: "search-history", query: text }); return; } setSearchConversation(undefined); setQuery(text); setSearchBot(""); setSearchFrom(""); setSearchTo(""); setSearchFiles(false); setSidebar(false); setFocusTarget(undefined); historySearch.start(new URLSearchParams({ q: text }).toString(), ""); }}/></Suspense>}
-  <main ref={attachmentDrop.ref} className={`conversation-main${attachmentDrop.hover ? " is-file-drop-target" : ""}`} {...attachmentDrop.events}>{searching ? <header className="conversation-header history-search-header">
+  {usageOverviewOpen && !pane && (!phone || visible) && <Suspense fallback={<div className="usage-overview-loading loading-screen">{t("正在读取用量汇总…")}</div>}><UsageOverviewWorkspace hosts={shell?.usageOverviewHosts ?? standaloneUsageHosts} close={closeUsageOverview} sidebarToggle={!phone && sidebarEffectivelyCollapsed ? sidebarToggleButton : undefined}/></Suspense>}
+  <main ref={attachmentDrop.ref} hidden={usageOverviewOpen && !phone} className={`conversation-main${attachmentDrop.hover ? " is-file-drop-target" : ""}`} {...attachmentDrop.events}>{searching ? <header className="conversation-header history-search-header">
     {phone ? <button className="icon-button" aria-label={t("打开会话列表")} onClick={exitHistorySearch}><ChevronLeft size={24}/></button> : <>{sidebarToggleButton}<Search className="history-search-symbol" size={20} aria-hidden="true"/></>}
     {pane?.headerLeading}<div className="header-title"><h1>{searchConversation ? t("搜索当前对话") : t("搜索历史消息")}</h1><span title={searchScope}>{searchScope}</span></div>{side.shown && sideButton}{pane?.headerTrailing}
   </header> : <header className="conversation-header"><button className="icon-button mobile-menu" aria-label={t("打开会话列表")} onClick={openMobileHome}><ChevronLeft size={24}/></button>{sidebarToggleButton}{!phone && group && current?.parentId && <button className="icon-button header-group-back" aria-label={t("返回群组「{0}」", group.title)} title={t("返回群组「{0}」", group.title)} onClick={() => selectChat(group.id)}><ArrowLeft size={18}/></button>}{pane?.headerLeading}<div className="header-title">
