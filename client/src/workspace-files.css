@@ -97,10 +97,10 @@
 .wf-preview-html>.wf-preview-meta{flex:none}
 .wf-preview-html>.html-reader{flex:1 1 auto;min-height:0}
 /* Right side panel switcher pill (Workbench | Files) */
-/* Phone header: no second panel icon. It took 52px from the conversation title (36px left on a 320px split screen);
-   the Workbench entry stays as it was before the Files panel. */
+/* Phone header: no Files panel icon. It took 52px from the conversation title (36px left on a 320px split screen);
+   workspace files stay in the phone More menu regardless of which panel shortcut sits in the header. */
 @media (max-width:760px){
-  .conversation-header>.workbench-trigger+.files-trigger{display:none}
+  .conversation-header>.files-trigger{display:none}
 }
 @media(hover:none) and (pointer:coarse){
  .wf-mention-btn{opacity:1}
