@@ -4,6 +4,7 @@ import {
   chmod,
   lstat,
   mkdir,
+  readdir,
   readFile,
   readlink,
   realpath,
@@ -870,6 +871,15 @@ async function writeLastMcpHomeName(stateDir: string, homeName: string): Promise
   await writeFileAtomically(file, `${JSON.stringify({ homeName })}\n`, 0o600);
 }
 
+async function legacyPrivateHomeNames(stateDir: string, currentHomeName: string): Promise<string[]> {
+  const entries = await readdir(stateDir, { withFileTypes: true }).catch(() => []);
+  return entries
+    .filter((entry) => entry.isDirectory() && entry.name !== currentHomeName
+      && (entry.name === "dsh-home" || /^dsh-desktop-home-[0-9a-f]{16}$/.test(entry.name)))
+    .map((entry) => entry.name)
+    .sort();
+}
+
 async function syncSharedMcpConnectorConnections(input: {
   sharedHome: string;
   home: string;
@@ -889,18 +899,23 @@ async function syncSharedMcpConnectorConnections(input: {
 
   // When switching between web and desktop private homes, carry over any
   // Bot-owned connections (keys not sourced from the previous shared home).
+  // Without a marker this is the first start since connector sync existed:
+  // the Bot may already have switched source on an older release, and every
+  // connection in its other private homes was then created by the Bot itself.
   const currentHomeName = path.basename(input.home);
   const lastHomeName = await readLastMcpHomeName(input.stateDir);
+  const previousHomeNames = lastHomeName
+    ? (lastHomeName !== currentHomeName ? [lastHomeName] : [])
+    : await legacyPrivateHomeNames(input.stateDir, currentHomeName);
   const carriedBotConnections: Record<string, unknown> = {};
-  if (lastHomeName && lastHomeName !== currentHomeName) {
-    const previousHome = path.join(input.stateDir, lastHomeName);
+  for (const previousHomeName of previousHomeNames) {
+    const previousHome = path.join(input.stateDir, previousHomeName);
     const previousDoc = await readMcpConnectorDocument(path.join(previousHome, MCP_CONNECTOR_REL));
-    if (previousDoc.kind === "valid") {
-      const previousHomeShared = new Set(await readTrackedSharedMcpKeys(previousHome));
-      for (const [key, value] of Object.entries(previousDoc.connections)) {
-        if (!previousHomeShared.has(key)) {
-          carriedBotConnections[key] = value;
-        }
+    if (previousDoc.kind !== "valid") continue;
+    const previousHomeShared = new Set(await readTrackedSharedMcpKeys(previousHome));
+    for (const [key, value] of Object.entries(previousDoc.connections)) {
+      if (!previousHomeShared.has(key) && !Object.hasOwn(carriedBotConnections, key)) {
+        carriedBotConnections[key] = value;
       }
     }
   }

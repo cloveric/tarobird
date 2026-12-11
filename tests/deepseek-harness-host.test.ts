@@ -1397,6 +1397,30 @@ describe("MCP connector storage sync & startup timeout (#727)", () => {
     expect(Object.keys(backToWeb.tables.connections).sort()).toEqual(["bot-custom", "bot-desktop-added", "web-shared"]);
   });
 
+  it("carries Bot-owned web connections into Desktop when the source switch happened before connector sync existed", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "dsh-mcp-legacy-switch-")); roots.push(root);
+    const stateDir = path.join(root, "bot");
+    const desktopShared = await createSourceHome(root, "desktop", {
+      tables: { connections: { "desktop-shared": { transport: "stdio", command: "npx", args: ["desktop-mcp"], enabled: true } } },
+    });
+    // An older release: the Bot made a connection while on web, then switched to
+    // desktop. No marker or tracked-key files exist yet.
+    await mkdir(path.join(stateDir, "dsh-home", "storages"), { recursive: true });
+    await writeFile(path.join(stateDir, "dsh-home", "storages", "mcp_connector.json"),
+      `${JSON.stringify({ tables: { connections: { "bot-custom": { transport: "stdio", command: "node", args: ["custom.js"], enabled: true } } } })}\n`, "utf8");
+
+    const prepared = await prepareDeepSeekHarnessHome({ sharedHome: desktopShared, stateDir, source: "desktop" });
+    const doc = JSON.parse(await readFile(path.join(prepared.home, "storages", "mcp_connector.json"), "utf8"));
+    expect(Object.keys(doc.tables.connections).sort()).toEqual(["bot-custom", "desktop-shared"]);
+
+    // The marker now exists, so a connection the Bot deletes is not carried back.
+    delete doc.tables.connections["bot-custom"];
+    await writeFile(path.join(prepared.home, "storages", "mcp_connector.json"), `${JSON.stringify(doc)}\n`, "utf8");
+    await prepareDeepSeekHarnessHome({ sharedHome: desktopShared, stateDir, source: "desktop" });
+    const again = JSON.parse(await readFile(path.join(prepared.home, "storages", "mcp_connector.json"), "utf8"));
+    expect(Object.keys(again.tables.connections)).toEqual(["desktop-shared"]);
+  });
+
   it("fails quietly without leaking secrets when shared mcp_connector.json is malformed JSON", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "dsh-mcp-corrupt-")); roots.push(root);
     const stateDir = path.join(root, "bot");
