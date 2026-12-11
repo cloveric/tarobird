@@ -6,18 +6,20 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EngineTurnCancelledError } from "../src/codex/adapter.js";
 import { blocksText, type CardElement, type Message } from "../src/client-protocol/index.js";
 import { nativeRun } from "../src/client-protocol/run.js";
-import { renderCoreConversationStop, stopCoreConversation } from "../src/core/card-actions.js";
+import { handleCoreCardAction, renderCoreConversationStop, stopCoreConversation } from "../src/core/card-actions.js";
 import { sendTrackedCoreChoiceCard } from "../src/core/delivery.js";
 import { renderCoreArchiveSummaryCard } from "../src/core/files.js";
+import { createCoreRunCardController } from "../src/core/message-handler.js";
 import { stableCoreNumericId } from "../src/core/message-normalizer.js";
 import { createCoreServiceRuntime } from "../src/core/runtime.js";
-import type { CoreBridgeLike } from "../src/core/types.js";
+import type { CoreBridgeLike, CoreChannelLike } from "../src/core/types.js";
 import type { GatewayChannel } from "../src/gateway/channel.js";
 import { attachGateway } from "../src/gateway/service.js";
 import { hashSecret } from "../src/hub/auth.js";
 import { RunJournal } from "../src/hub/run-journal.js";
 import { HubServer } from "../src/hub/server.js";
 import { FileWorkflowStore } from "../src/state/file-workflow-store.js";
+import { UsageStore } from "../src/state/usage-store.js";
 
 let root: string;
 let stateDir: string;
@@ -456,4 +458,254 @@ it("does not create a run card when the archive is no longer awaiting continuati
   const snap = await hub.store.snapshot("owner", c.id);
   expect(engine).not.toHaveBeenCalled();
   expect(findRunCards(snap.messages)).toHaveLength(0);
+});
+
+it("settles the archive run card to an error card when the engine fails", async () => {
+  const engine = vi.fn<CoreBridgeLike["handleAuthorizedMessage"]>(async (input) => {
+    await input.onEngineEvent?.({ type: "tool_use", toolName: "Read", toolInput: { file_path: "summary.txt" } });
+    throw new Error("synthetic archive engine failure");
+  });
+  const runtime = createCoreServiceRuntime();
+  gateway = await attachGateway({ ...options(), runtime, bridge: { handleAuthorizedMessage: engine } });
+  const c = await hub.store.createConversation("owner", ["alpha"], "Archive error", "archive_error");
+  const { conversationKey, card, store } = await createAwaitingArchiveCard(runtime, c.id, "upload_engine_err");
+
+  await tap(card, buttons(card)[0]!, "tap_engine_err");
+  await until(async () => !runtime.chatQueue.isBusy(conversationKey));
+
+  const snap = await hub.store.snapshot("owner", c.id);
+  const runCards = findRunCards(snap.messages);
+  expect(runCards).toHaveLength(1);
+  expect(getRunMeta(runCards[0]!)?.phase).toBe("error");
+  // Error is displayed on the run card with no extra plain-text error message.
+  expect(snap.messages.map((m) => m.id).sort()).toEqual([card.id, runCards[0]!.id].sort());
+  expect((await store.find("upload_engine_err"))?.status).toBe("failed");
+});
+
+it("settles the archive run card to idle-timeout and runtime-limit cards on adapter timeout errors", async () => {
+  for (const [label, message, expectedFragment] of [
+    ["idle_timeout", "Turn inactive after 15 minutes", "15"],
+    ["runtime_limit", "Turn timed out after 30 minutes", "30"],
+  ] as const) {
+    const engine = vi.fn<CoreBridgeLike["handleAuthorizedMessage"]>(async (input) => {
+      await input.onEngineEvent?.({ type: "tool_use", toolName: "Bash", toolInput: { command: "scan" } });
+      throw new Error(message);
+    });
+    const runtime = createCoreServiceRuntime();
+    gateway = await attachGateway({ ...options(), runtime, bridge: { handleAuthorizedMessage: engine } });
+    const c = await hub.store.createConversation("owner", ["alpha"], `Archive ${label}`, `archive_${label}`);
+    const uploadId = `upload_${label}`;
+    const { conversationKey, card, store } = await createAwaitingArchiveCard(runtime, c.id, uploadId);
+
+    await tap(card, buttons(card)[0]!, `tap_${label}`);
+    await until(async () => !runtime.chatQueue.isBusy(conversationKey));
+
+    const snap = await hub.store.snapshot("owner", c.id);
+    const runCards = findRunCards(snap.messages);
+    expect(runCards).toHaveLength(1);
+    expect(getRunMeta(runCards[0]!)?.phase).toBe("interrupted");
+    expect(blocksText(runCards[0]!.blocks)).toContain(expectedFragment);
+    expect(snap.messages.map((m) => m.id).sort()).toEqual([card.id, runCards[0]!.id].sort());
+    expect((await store.find(uploadId))?.status).toBe("failed");
+
+    await gateway.disconnect();
+    gateway = undefined;
+  }
+});
+
+it("records usage and marks post-engine delivery failure instead of engine failure when delivery or settlePendingSplits fails", async () => {
+  // 1. Missing attachment marker after engine completion: delivery fails post-engine, prose + usage are preserved.
+  const missingFile = path.join(stateDir, "workspace", "missing-report.pdf");
+  const engineMissing = vi.fn<CoreBridgeLike["handleAuthorizedMessage"]>(async (input) => {
+    await input.onEngineEvent?.({ type: "tool_use", toolName: "Read", toolInput: { file_path: "summary.txt" } });
+    return {
+      text: `Summary produced before delivery.\n[send-file:${missingFile}]`,
+      usage: { inputTokens: 120, outputTokens: 45, cachedTokens: 10, costUsd: 0.012 },
+    };
+  });
+  const runtime1 = createCoreServiceRuntime();
+  gateway = await attachGateway({ ...options(), runtime: runtime1, bridge: { handleAuthorizedMessage: engineMissing } });
+  const c = await hub.store.createConversation("owner", ["alpha"], "Archive delivery fail", "archive_delivery_fail");
+  const { conversationKey, card, store } = await createAwaitingArchiveCard(runtime1, c.id, "upload_delivery_fail");
+
+  await tap(card, buttons(card)[0]!, "tap_delivery_fail");
+  await until(async () => !runtime1.chatQueue.isBusy(conversationKey));
+
+  const snap = await hub.store.snapshot("owner", c.id);
+  const runCards = findRunCards(snap.messages);
+  expect(runCards).toHaveLength(1);
+  expect(getRunMeta(runCards[0]!)?.phase).toBe("error");
+  expect(blocksText(runCards[0]!.blocks)).toContain("Summary produced before delivery.");
+  expect((await store.find("upload_delivery_fail"))?.status).toBe("failed");
+  const totals1 = await new UsageStore(stateDir).load();
+  expect(totals1.totalInputTokens).toBe(120);
+  expect(totals1.totalOutputTokens).toBe(45);
+
+  // 2. If settlePendingSplits() throws after engine returns, usage is STILL recorded and failDelivery (not fail) runs.
+  const uploadId2 = "upload_settle_throw";
+  const extractedPath = path.join(stateDir, "workspace", `archive-${uploadId2}`);
+  await mkdir(extractedPath, { recursive: true });
+  await writeFile(path.join(extractedPath, "summary.txt"), "Fixture\n");
+  const convKey2 = "lark:chat_settle_throw";
+  const now = new Date().toISOString();
+  await store.append({
+    uploadId: uploadId2,
+    chatId: stableCoreNumericId(convKey2),
+    userId: stableCoreNumericId("user:u_owner"),
+    kind: "archive",
+    status: "awaiting_continue",
+    sourceFiles: [],
+    derivedFiles: [],
+    summary: "Settle throw fixture",
+    extractedPath,
+    createdAt: now,
+    updatedAt: now,
+  });
+  const failCalls: string[] = [];
+  const failDeliveryCalls: Array<{ answer: string; detail: string }> = [];
+  const runtime2 = createCoreServiceRuntime();
+  const fakeChannel: CoreChannelLike = {
+    send: vi.fn(async () => ({ messageId: "msg_sent" })),
+    stream: vi.fn(async () => ({ messageId: "msg_stream" })),
+    updateCard: vi.fn(async () => undefined),
+  };
+  await handleCoreCardAction({
+    channel: fakeChannel,
+    runtime: runtime2,
+    stateDir,
+    bridge: {
+      handleAuthorizedMessage: async () => ({
+        text: "Final prose before settle crash.",
+        usage: { inputTokens: 80, outputTokens: 20, cachedTokens: 0, costUsd: 0.008 },
+      }),
+    },
+    createRunCard: () => ({
+      setPhase: () => undefined,
+      beginAnswerAttempt: () => undefined,
+      onEvent: async () => undefined,
+      settlePendingSplits: async () => { throw new Error("split_flush_failed"); },
+      resolveFinalText: (text: string) => text,
+      beginDelivery: async () => ({ shown: true }),
+      finish: async () => ({ shown: true }),
+      failDelivery: async (answer: string, detail: string) => { failDeliveryCalls.push({ answer, detail }); },
+      fail: async (err: string) => { failCalls.push(err); return "error" as const; },
+      interrupt: async () => undefined,
+      idleTimeout: async () => undefined,
+      runtimeLimit: async () => undefined,
+      cancel: async () => undefined,
+    }) as unknown as ReturnType<typeof createCoreRunCardController>,
+    event: {
+      messageId: "card_settle_throw",
+      chatId: "chat_settle_throw",
+      operator: { openId: "u_owner" },
+      action: {
+        value: {
+          cctb_lark: "continue_archive",
+          conversationKey: convKey2,
+          bridgeChatType: "private",
+          uploadId: uploadId2,
+        },
+      },
+    },
+  });
+  await until(async () => !runtime2.chatQueue.isBusy(convKey2));
+  expect(failCalls).toEqual([]);
+  expect(failDeliveryCalls).toHaveLength(1);
+  expect(failDeliveryCalls[0]!.answer).toContain("Final prose before settle crash.");
+  const totals2 = await new UsageStore(stateDir).load();
+  expect(totals2.totalInputTokens).toBe(200);
+  expect(totals2.totalOutputTokens).toBe(65);
+});
+
+it("splits long archive continuation answers into continuation cards when card chunking applies", async () => {
+  const uploadId = "upload_long_overflow";
+  const convKey = "lark:chat_long_overflow";
+  const extractedPath = path.join(stateDir, "workspace", `archive-${uploadId}`);
+  await mkdir(extractedPath, { recursive: true });
+  await writeFile(path.join(extractedPath, "summary.txt"), "Fixture\n");
+  const now = new Date().toISOString();
+  const store = new FileWorkflowStore(stateDir);
+  await store.append({
+    uploadId,
+    chatId: stableCoreNumericId(convKey),
+    userId: stableCoreNumericId("user:u_owner"),
+    kind: "archive",
+    status: "awaiting_continue",
+    sourceFiles: [],
+    derivedFiles: [],
+    summary: "Long answer fixture",
+    extractedPath,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const sentPayloads: Array<Record<string, unknown>> = [];
+  const streamedCards: Array<{ messageId: string; card: object }> = [];
+  let nextId = 1;
+  const fakeChannel: CoreChannelLike = {
+    send: vi.fn(async (_chatId, payload) => {
+      sentPayloads.push(payload as Record<string, unknown>);
+      return { messageId: `msg_${nextId++}` };
+    }),
+    stream: vi.fn(async (_chatId, streamInput) => {
+      const messageId = `msg_${nextId++}`;
+      let current = streamInput.card.initial;
+      streamedCards.push({ messageId, card: current });
+      void streamInput.card.producer({
+        messageId,
+        get current() { return current; },
+        update: async (next) => {
+          current = typeof next === "function" ? next(current) : next;
+          streamedCards.push({ messageId, card: current });
+        },
+      });
+      return { messageId };
+    }),
+    updateCard: vi.fn(async (messageId, card) => {
+      streamedCards.push({ messageId, card });
+    }),
+  };
+
+  // Two distinct ~3200-char sections exceed the ~4920-char single-card budget -> 2 chunks (run card + 1 continuation card).
+  const partOne = Array.from({ length: 40 }, (_, i) => `SECTION_ONE_LINE_${i}: ${"a".repeat(70)}`).join("\n");
+  const partTwo = Array.from({ length: 40 }, (_, i) => `SECTION_TWO_LINE_${i}: ${"b".repeat(70)}`).join("\n");
+  const longAnswer = `${partOne}\n\n${partTwo}`;
+
+  const runtime = createCoreServiceRuntime();
+  await handleCoreCardAction({
+    channel: fakeChannel,
+    runtime,
+    stateDir,
+    createRunCard: createCoreRunCardController,
+    bridge: {
+      handleAuthorizedMessage: async (input) => {
+        await input.onEngineEvent?.({ type: "tool_use", toolName: "Read", toolInput: { file_path: "summary.txt" } });
+        return { text: longAnswer };
+      },
+    },
+    event: {
+      messageId: "card_long_overflow",
+      chatId: "chat_long_overflow",
+      operator: { openId: "u_owner" },
+      action: {
+        value: {
+          cctb_lark: "continue_archive",
+          conversationKey: convKey,
+          bridgeChatType: "private",
+          uploadId,
+        },
+      },
+    },
+  });
+  await until(async () => !runtime.chatQueue.isBusy(convKey));
+
+  // Run card shows chunk 1 via stream/updateCard, and chunk 2+ spills to continuation cards via channel.send({ card }).
+  const finalRunCardJson = JSON.stringify(streamedCards.at(-1));
+  expect(finalRunCardJson).toContain("SECTION_ONE_LINE_0");
+  expect(finalRunCardJson).not.toContain("SECTION_TWO_LINE_39");
+  const continuationCards = sentPayloads.filter((p) => Boolean(p.card));
+  expect(continuationCards.length).toBeGreaterThanOrEqual(1);
+  expect(JSON.stringify(continuationCards)).toContain("SECTION_TWO_LINE_39");
+  expect(sentPayloads.filter((p) => typeof p.text === "string" && p.text.includes("SECTION_ONE_LINE_0"))).toHaveLength(0);
+  expect((await store.find(uploadId))?.status).toBe("completed");
 });

@@ -3205,9 +3205,10 @@ async function runCoreArchiveContinueCardAction(input: {
       turnInstructions: larkMediaTaskInstruction(workflowResult.text),
       onEngineEvent: handleEngineEvent,
     });
+    generatedText = result.text;
+    await recordBridgeTurnUsage(input.stateDir, result.usage, cfg.budgetUsd);
     await runCard?.settlePendingSplits?.();
     generatedText = runCard?.resolveFinalText(result.text, result.finalTextScope) ?? result.text;
-    await recordBridgeTurnUsage(input.stateDir, result.usage, cfg.budgetUsd);
     const cardDisplayText = runCard !== undefined ? cleanCardText(generatedText, locale) : generatedText;
     const answerChunks = runCard !== undefined ? splitCoreAnswerIntoCardChunks(cardDisplayText) : [cardDisplayText];
     const spillToContinuationCards = runCard !== undefined
