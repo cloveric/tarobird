@@ -15,6 +15,7 @@ import {
 } from "react";
 import {
   ArrowLeft,
+  ArrowLeftRight,
   ArrowRight,
   Bot as BotIcon,
   Check,
@@ -152,7 +153,11 @@ import {
 import { TeamworkAssistantPanel, type TeamworkAssistantMessage } from "./TeamworkAssistantPanel.js";
 import { askTeamworkAssistant, assistantTargets, bindRepeatedParticipants } from "./assistant-session.js";
 import type { AssistantPatchSummary, AssistantTarget } from "./assistant-plan.js";
+import { replaceTeamworkNodeAgent } from "./node-replace.js";
+import { TeamworkNodeAgentPicker } from "./TeamworkNodeAgentPicker.js";
 import "./teamwork.css";
+
+const NODE_DRAG_THRESHOLD_PX = 4;
 
 const NO_PERMISSION_CHECKS: TeamworkCrossHostPermissionCheck[] = [];
 
@@ -378,9 +383,28 @@ export function TeamworkWorkspace({
     edges: ReadonlyMap<string, AdaptiveEdgeGeometry>;
   }>();
   const draggingNodeId = dragLayout?.startBox.id;
-  const dragOrigin = useRef<{ nodeId: string; startX: number; startY: number; nodeX: number; nodeY: number; preDragConfig: TeamworkWorkflowConfig; moved: boolean } | undefined>(undefined);
+  const dragOrigin = useRef<{
+    nodeId: string;
+    startX: number;
+    startY: number;
+    nodeX: number;
+    nodeY: number;
+    preDragConfig: TeamworkWorkflowConfig;
+    startBox: NodeBox;
+    startEdges: ReadonlyMap<string, AdaptiveEdgeGeometry>;
+    moved: boolean;
+    dragged: boolean;
+  } | undefined>(undefined);
+  const suppressIdentityClickRef = useRef<string | undefined>(undefined);
   const [guides, setGuides] = useState<AlignmentGuide[]>([]);
   const [animatingLayout, setAnimatingLayout] = useState(false);
+
+  // In-place node Agent replacement popover
+  const replacePickerId = useId();
+  const [replacingNodeId, setReplacingNodeId] = useState<string | undefined>(undefined);
+  const replacingNodeIdRef = useRef<string | undefined>(undefined);
+  replacingNodeIdRef.current = replacingNodeId;
+  const nodeIdentityRefs = useRef(new Map<string, HTMLButtonElement>());
 
   // Edge drawing state (drag from any of the 4 side ports)
   const [connectingFrom, setConnectingFrom] = useState<{ nodeId: string; port: "top" | "right" | "bottom" | "left"; x: number; y: number } | undefined>(undefined);
@@ -520,6 +544,10 @@ export function TeamworkWorkspace({
     }
   }, [pastGoalsOpen, isMobileViewport]);
 
+  useEffect(() => {
+    if (running) setReplacingNodeId(undefined);
+  }, [running]);
+
   useLayoutEffect(() => () => { workflowEpochRef.current += 1; assistantRequest.current?.abort(); }, []);
   useLayoutEffect(() => () => { workflowChoicesRequest.current = undefined; }, [target]);
 
@@ -658,6 +686,7 @@ export function TeamworkWorkspace({
       setSelectedEdgeId(undefined);
       setHoveredEdgeId(undefined);
       setFocusedEdgeId(undefined);
+      setReplacingNodeId(undefined);
       setGuides([]);
       setConnectingFrom(undefined);
       setKeyboardConnectFrom(undefined);
@@ -984,6 +1013,7 @@ export function TeamworkWorkspace({
     setConfig(previous);
     setUndoStack(nextUndo);
     setRedoStack(nextRedo);
+    setReplacingNodeId(undefined);
     setDirty(true);
   }, []);
 
@@ -1000,6 +1030,7 @@ export function TeamworkWorkspace({
     setConfig(next);
     setRedoStack(nextRedo);
     setUndoStack(nextUndo);
+    setReplacingNodeId(undefined);
     setDirty(true);
   }, []);
 
@@ -1029,7 +1060,16 @@ export function TeamworkWorkspace({
         return;
       }
     }
-    if (eventTarget.closest("input, textarea, select, [contenteditable], button, [role='button'], [role='tab'], [role='separator'], a[href], .teamwork-assistant")) return;
+    if (eventTarget.closest("input, textarea, select, [contenteditable], .teamwork-assistant")) return;
+    if (event.metaKey || event.ctrlKey) {
+      const key = event.key.toLowerCase();
+      if (key !== "z" && key !== "y") return;
+      event.preventDefault();
+      if (key === "y" || event.shiftKey) handleRedo();
+      else handleUndo();
+      return;
+    }
+    if (eventTarget.closest("button, [role='button'], [role='tab'], [role='separator'], a[href]")) return;
     if (event.key === " " && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault();
       setSpacePressed(true);
@@ -1045,14 +1085,6 @@ export function TeamworkWorkspace({
       }
       return;
     }
-    if (event.metaKey || event.ctrlKey) {
-      const key = event.key.toLowerCase();
-      if (key !== "z" && key !== "y") return;
-      event.preventDefault();
-      if (key === "y" || event.shiftKey) handleRedo();
-      else handleUndo();
-      return;
-    }
     if (event.key !== "Delete" && event.key !== "Backspace") return;
     if (selectedEdgeId) {
       event.preventDefault();
@@ -1066,6 +1098,7 @@ export function TeamworkWorkspace({
         edges: prev.edges.filter(edge => edge.fromNodeId !== selectedNodeId && edge.toNodeId !== selectedNodeId),
       }));
       setSelectedNodeId(undefined);
+      if (replacingNodeIdRef.current === selectedNodeId) setReplacingNodeId(undefined);
       stageRef.current?.focus({ preventScroll: true });
     }
   };
@@ -1180,6 +1213,7 @@ export function TeamworkWorkspace({
     setSelectedNodeId(undefined);
     setHoveredEdgeId(undefined);
     setFocusedEdgeId(undefined);
+    setReplacingNodeId(undefined);
     setGuides([]);
     setConnectingFrom(undefined);
     setKeyboardConnectFrom(undefined);
@@ -1357,6 +1391,7 @@ export function TeamworkWorkspace({
     }
     setSelectedEdgeId(undefined);
     setSelectedNodeId(undefined);
+    setReplacingNodeId(undefined);
     setConnectingFrom(undefined);
     setKeyboardConnectFrom(undefined);
     if (event.button === 0) event.currentTarget.focus({ preventScroll: true });
@@ -1375,6 +1410,13 @@ export function TeamworkWorkspace({
     }
     if (dragOrigin.current) {
       const origin = dragOrigin.current;
+      const dist = Math.hypot(event.clientX - origin.startX, event.clientY - origin.startY);
+      if (!origin.dragged) {
+        if (dist <= NODE_DRAG_THRESHOLD_PX) return;
+        origin.dragged = true;
+        setReplacingNodeId(undefined);
+        setDragLayout({ startBox: origin.startBox, edges: origin.startEdges });
+      }
       const rawX = origin.nodeX + (event.clientX - origin.startX) / viewport.zoom;
       const rawY = origin.nodeY + (event.clientY - origin.startY) / viewport.zoom;
       const snapped = snapNodePosition(origin.nodeId, rawX, rawY, config.nodes, 10);
@@ -1414,10 +1456,16 @@ export function TeamworkWorkspace({
       panOrigin.current = undefined;
     }
     if (dragOrigin.current) {
-      const { nodeId: draggedId, preDragConfig, moved } = dragOrigin.current;
+      const { nodeId: draggedId, preDragConfig, moved, dragged } = dragOrigin.current;
       dragOrigin.current = undefined;
       setDragLayout(undefined);
       setGuides([]);
+      if (dragged) {
+        suppressIdentityClickRef.current = draggedId;
+        window.setTimeout(() => {
+          if (suppressIdentityClickRef.current === draggedId) suppressIdentityClickRef.current = undefined;
+        }, 0);
+      }
       if (moved) {
         const nextUndo = [...undoStackRef.current.slice(-39), preDragConfig];
         undoStackRef.current = nextUndo;
@@ -1442,16 +1490,22 @@ export function TeamworkWorkspace({
     }
   }, [connectingFrom, connectNodes, hoverTargetNodeId, panning]);
 
+  const handleStagePointerUpRef = useRef(handleStagePointerUp);
+  handleStagePointerUpRef.current = handleStagePointerUp;
+
   // Release stuck pan/drag/connect cleanly even if pointerup happens outside the stage.
   useEffect(() => {
-    if (!panning && !draggingNodeId && !connectingFrom) return;
-    window.addEventListener("pointerup", handleStagePointerUp);
-    window.addEventListener("pointercancel", handleStagePointerUp);
-    return () => {
-      window.removeEventListener("pointerup", handleStagePointerUp);
-      window.removeEventListener("pointercancel", handleStagePointerUp);
+    const onWindowPointerEnd = () => {
+      if (!dragOrigin.current && !panOrigin.current && !connectingFrom && !panning && !draggingNodeId) return;
+      handleStagePointerUpRef.current();
     };
-  }, [connectingFrom, draggingNodeId, handleStagePointerUp, panning]);
+    window.addEventListener("pointerup", onWindowPointerEnd);
+    window.addEventListener("pointercancel", onWindowPointerEnd);
+    return () => {
+      window.removeEventListener("pointerup", onWindowPointerEnd);
+      window.removeEventListener("pointercancel", onWindowPointerEnd);
+    };
+  }, [connectingFrom, draggingNodeId, panning]);
 
   // Non-passive wheel listener for smooth cursor-anchored Ctrl/Cmd + wheel zoom without console warnings.
   useEffect(() => {
@@ -1833,6 +1887,22 @@ export function TeamworkWorkspace({
     return parts.length > 0 ? t("已应用画布修改：{0}", parts.join(t("、"))) : t("已应用画布修改");
   };
 
+  const replacingNode = !running && replacingNodeId ? displayNodes.find(node => node.id === replacingNodeId) : undefined;
+
+  const handleCloseReplacePicker = useCallback((restoreFocus: boolean) => {
+    const closedId = replacingNodeIdRef.current;
+    setReplacingNodeId(undefined);
+    if (restoreFocus && closedId) {
+      requestAnimationFrame(() => {
+        nodeIdentityRefs.current.get(closedId)?.focus({ preventScroll: true });
+      });
+    }
+  }, []);
+
+  const handleReplaceNodeAgent = useCallback((nodeId: string, agent: AssistantTarget) => {
+    if (runningRef.current) return;
+    updateConfig(prev => replaceTeamworkNodeAgent(prev, nodeId, agent));
+  }, [updateConfig]);
   const editWithAssistant = async (request: string): Promise<boolean> => {
     const editor = editors.find(item => item.key === assistantKey);
     const trimmed = request.trim();
@@ -1939,6 +2009,7 @@ export function TeamworkWorkspace({
   const startConnecting = (nodeId: string, port: PortSide) => {
     const box = nodeBoxes.get(nodeId);
     if (!box) return;
+    setReplacingNodeId(undefined);
     const center = portCenter(box, port);
     const out = port === "top" ? { x: 0, y: -20 } : port === "bottom" ? { x: 0, y: 20 } : port === "left" ? { x: -20, y: 0 } : { x: 20, y: 0 };
     setConnectingFrom({ nodeId, port, x: center.x + out.x, y: center.y + out.y });
@@ -2724,7 +2795,11 @@ export function TeamworkWorkspace({
               const hostOnline = !!host?.connection && !host.blocked && host.connection.state.status === "online";
               const nodeRun = activeRun?.nodeStates[node.id];
               const isSelected = selectedNodeId === node.id;
+              const isReplacing = !running && replacingNodeId === node.id;
               const isConnectTarget = !!connectingFrom && hoverTargetNodeId === node.id && connectingFrom.nodeId !== node.id;
+              const nodeChat = node.conversationId
+                ? host?.directory?.conversations.find(c => c.id === node.conversationId)
+                : undefined;
 
               return (
                 <article
@@ -2755,13 +2830,16 @@ export function TeamworkWorkspace({
                   style={{ left: node.x, top: node.y }}
                   onPointerDown={e => {
                     if (e.button !== 0) return;
-                    if ((e.target as HTMLElement).closest("button, .teamwork-port")) return;
+                    const targetEl = e.target as HTMLElement;
+                    if (targetEl.closest(".teamwork-port")) return;
+                    const insideIdentity = !!targetEl.closest(".teamwork-node-identity");
+                    if (!insideIdentity && targetEl.closest("button")) return;
                     e.stopPropagation();
-                    e.currentTarget.focus({ preventScroll: true });
+                    if (!insideIdentity) e.currentTarget.focus({ preventScroll: true });
                     setKeyboardConnectFrom(undefined);
                     setSelectedNodeId(node.id);
                     setSelectedEdgeId(undefined);
-                    setDragLayout({ startBox: nodeBoxes.get(node.id)!, edges: edgeGeometries });
+                    if (replacingNodeId && replacingNodeId !== node.id) setReplacingNodeId(undefined);
                     dragOrigin.current = {
                       nodeId: node.id,
                       startX: e.clientX,
@@ -2769,7 +2847,10 @@ export function TeamworkWorkspace({
                       nodeX: node.x,
                       nodeY: node.y,
                       preDragConfig: configRef.current,
+                      startBox: nodeBoxes.get(node.id)!,
+                      startEdges: edgeGeometries,
                       moved: false,
+                      dragged: false,
                     };
                   }}
                   onPointerEnter={() => {
@@ -2794,27 +2875,65 @@ export function TeamworkWorkspace({
                     </span>
                   </div>
 
-                  <div className="teamwork-node-main">
-                    {host?.connection ? (
-                      <AvatarProvider
-                        connection={host.connection}
-                        conversations={host.directory?.conversations ?? []}
-                        directory={host.directory?.bots ?? []}
-                      >
-                        <Avatar kind="bot" id={node.botId} name={node.botName} size={32} />
-                      </AvatarProvider>
-                    ) : (
-                      <BotIcon size={24} />
-                    )}
-                    <div className="teamwork-node-copy">
+                  <button
+                    type="button"
+                    ref={el => {
+                      if (el) nodeIdentityRefs.current.set(node.id, el);
+                      else nodeIdentityRefs.current.delete(node.id);
+                    }}
+                    className={`teamwork-node-main teamwork-node-identity${isReplacing ? " is-replacing" : ""}`}
+                    disabled={running}
+                    aria-haspopup="dialog"
+                    aria-expanded={isReplacing}
+                    aria-controls={isReplacing ? replacePickerId : undefined}
+                    aria-label={running
+                      ? (node.conversationTitle || node.botName)
+                      : t("替换节点 Agent：{0}", node.conversationTitle || node.botName)}
+                    title={running ? t("运行中不可替换 Agent") : t("点击替换此节点的 Bot 或会话")}
+                    onClick={e => {
+                      e.stopPropagation();
+                      if (running || connectingFrom || panning) return;
+                      if (suppressIdentityClickRef.current === node.id) {
+                        suppressIdentityClickRef.current = undefined;
+                        return;
+                      }
+                      setSelectedNodeId(node.id);
+                      setSelectedEdgeId(undefined);
+                      setReplacingNodeId(current => (current === node.id ? undefined : node.id));
+                    }}
+                  >
+                    <span className="teamwork-node-avatar" aria-hidden="true">
+                      {host?.connection ? (
+                        <AvatarProvider
+                          connection={host.connection}
+                          conversations={host.directory?.conversations ?? []}
+                          directory={host.directory?.bots ?? []}
+                        >
+                          {nodeChat ? (
+                            <ConversationAvatar conversation={nodeChat} size={32} />
+                          ) : (
+                            <Avatar kind="bot" id={node.botId} name={node.botName} size={32} />
+                          )}
+                        </AvatarProvider>
+                      ) : (
+                        <BotIcon size={24} />
+                      )}
+                    </span>
+                    <span className="teamwork-node-copy">
                       <strong title={node.conversationTitle || node.botName}>
                         {node.conversationTitle || node.botName}
                       </strong>
                       <small>
                         {node.botName} · {node.kind === "conversation" ? t("已有会话") : t("新建对话")}
                       </small>
-                    </div>
-                  </div>
+                    </span>
+                    {!running && (
+                      <span className="teamwork-node-replace-cue" aria-hidden="true">
+                        <ArrowLeftRight size={11} />
+                        <span>{t("替换")}</span>
+                      </span>
+                    )}
+                  </button>
 
                   {nodeRun?.pendingApproval && (
                     <div className="teamwork-approval-callout">
@@ -2883,6 +3002,7 @@ export function TeamworkWorkspace({
                           edges: prev.edges.filter(edge => edge.fromNodeId !== node.id && edge.toNodeId !== node.id),
                         }));
                         if (selectedNodeId === node.id) setSelectedNodeId(undefined);
+                        if (replacingNodeId === node.id) setReplacingNodeId(undefined);
                       }}
                     >
                       <X size={12} />
@@ -3697,6 +3817,18 @@ export function TeamworkWorkspace({
           />
           {renderPastGoalsPanel(true)}
         </>
+      )}
+      {replacingNode && (
+        <TeamworkNodeAgentPicker
+          id={replacePickerId}
+          node={replacingNode}
+          anchorEl={nodeIdentityRefs.current.get(replacingNode.id) ?? null}
+          options={editors}
+          hosts={hosts}
+          viewportKey={`${viewport.x},${viewport.y},${viewport.zoom},${replacingNode.x},${replacingNode.y},${stageSize.width},${stageSize.height}`}
+          onSelect={agent => handleReplaceNodeAgent(replacingNode.id, agent)}
+          onClose={handleCloseReplacePicker}
+        />
       )}
       {pendingLeaveAction && (
         <CreationDialog

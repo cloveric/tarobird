@@ -33,7 +33,7 @@ const legacyStorage = query.get("legacyStorage") === "1";
 const draftSaveError = query.get("draftSaveError");
 const nodeChats = query.get("nodeChats");
 const lang = query.get("lang");
-if (lang === "en" || lang === "ja") setLocale(lang);
+if (lang === "en" || lang === "ja" || lang === "zh") setLocale(lang);
 document.documentElement.dataset.theme = query.get("theme") ?? "light";
 document.documentElement.dataset.palette = query.get("palette") ?? "mono";
 document.documentElement.dataset.monoAccent = query.get("accent") ?? "warm-gray";
@@ -508,6 +508,8 @@ if (boundTitles) {
   workflow.nodes = [{ ...workflow.nodes[0]!, kind: "bot" }, { ...workflow.nodes[1]!, kind: "conversation" }];
   workflow.edges = [];
   workflow.latestRun = undefined;
+} else if (query.get("idle") === "1" && seededWorkflows[0]) {
+  seededWorkflows[0].latestRun = undefined;
 }
 let workflowStore = [...seededWorkflows];
 let holdWinGrant: Promise<void> | undefined;
