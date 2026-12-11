@@ -8306,5 +8306,14 @@
   "连接不可用": "Connection unavailable",
   "连接未完成": "Setup incomplete",
   "此主机连接尚未完成准备。可先重试，或在移除此旧连接后重新配对；无需清除应用数据。": "This Host connection did not finish setting up. Try again, or remove this old connection and pair again without clearing app data.",
-  "这台主机的旧连接尚未清理完成。请先在「此设备的连接」中完成清理，再重新配对。": "Cleanup of this Host’s previous connection has not finished. Finish removing it in “Connections on this device” before pairing again."
+  "这台主机的旧连接尚未清理完成。请先在「此设备的连接」中完成清理，再重新配对。": "Cleanup of this Host’s previous connection has not finished. Finish removing it in “Connections on this device” before pairing again.",
+  "移至「{0}」": "Move to “{0}”",
+  "移至「未分组」": "Move to Ungrouped",
+  "当前分组": "Current folder",
+  "仅可移至同主机分组": "Can only move to folders on the same host",
+  "拖动至目标分组，Esc 取消": "Drag to a target folder, Esc to cancel",
+  "已将「{0}」移至「{1}」": "Moved “{0}” to “{1}”",
+  "已将「{0}」移至「未分组」": "Moved “{0}” to Ungrouped",
+  "已取消移动对话": "Cancelled moving conversation",
+  "移动对话失败，请重试": "Failed to move conversation. Please try again."
 }
