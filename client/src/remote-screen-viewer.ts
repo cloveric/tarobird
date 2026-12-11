@@ -27,7 +27,45 @@ export function formatScreenLocalTime(at: number): string {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 export type ViewerRtcProgress = "not_negotiated" | "waiting" | "trying" | RtcFailure;
-export type ViewerState = { pointer?: ScreenPointer; hideCursorNegotiated?: boolean; hideCursorSupported?: boolean; targetCursorHidden?: boolean; hideCursorLiveSwitchFailed?: boolean; inputTransport?: ScreenPerformanceSnapshot["inputTransport"]; state: string; reason?: string; lastAutoRelease?: ScreenAutoRelease; controlAllowed?: boolean; controlling: boolean; inputPaused?: boolean; pending: boolean; fresh: boolean; width?: number; height?: number; metrics?: ScreenPerformanceSnapshot; rtcProgress?: ViewerRtcProgress; rtcHdDecoderUnavailable?: boolean; rtcVideoActive?: boolean };
+export type ViewerState = { pointer?: ScreenPointer; hideCursorNegotiated?: boolean; hideCursorSupported?: boolean; targetCursorHidden?: boolean; hideCursorLiveSwitchFailed?: boolean; inputTransport?: ScreenPerformanceSnapshot["inputTransport"]; state: string; reason?: string; lastAutoRelease?: ScreenAutoRelease; controlAllowed?: boolean; controlling: boolean; inputPaused?: boolean; pending: boolean; fresh: boolean; autoResuming?: boolean; autoResumeExhausted?: boolean; width?: number; height?: number; metrics?: ScreenPerformanceSnapshot; rtcProgress?: ViewerRtcProgress; rtcHdDecoderUnavailable?: boolean; rtcVideoActive?: boolean };
+/** Maximum elapsed time after an involuntary control loss during which the
+ * viewer may automatically reclaim control without another Start click. */
+export const SCREEN_AUTO_RESUME_WINDOW_MS = 60_000;
+/** Bounded backoff delays (ms) for automatic control reclaim once a fresh
+ * picture is available: 1 s -> 2 s -> 4 s -> 8 s (4 attempts maximum). */
+export const SCREEN_AUTO_RESUME_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000] as const;
+export const SCREEN_AUTO_RESUME_MAX_ATTEMPTS = SCREEN_AUTO_RESUME_BACKOFF_MS.length;
+/** A reclaimed lease must be held this long before the next loss starts a new
+ * episode; until then the attempts and the 60 s window carry over, so
+ * reclaim -> drop -> reclaim cannot loop. */
+export const SCREEN_AUTO_RESUME_STABLE_MS = 60_000;
+/** Session-wide cap on automatic control requests: at most this many per
+ * rolling window, then auto-resume gives up visibly until the user clicks Start. */
+export const SCREEN_AUTO_RESUME_GLOBAL_MAX = 5;
+export const SCREEN_AUTO_RESUME_GLOBAL_WINDOW_MS = 10 * 60_000;
+/** Default-closed allowlist of involuntary, transient control-loss reasons
+ * eligible for bounded automatic control reclaim while the viewing session
+ * stays open, visible and focused. Every other reason — manual stop, local
+ * takeover, denied permissions, locked screen, another viewer / revoked grant,
+ * unknown codes, or undefined — is denied by default. */
+export const SCREEN_AUTO_RESUME_ALLOWLIST: ReadonlySet<string> = new Set([
+  "screen_frame_stale",
+  "screen_frame_or_lease_expired",
+  "screen_transport_fallback",
+  "screen_lease_invalid",
+  "screen_lease_expired",
+  "screen_renew_expired",
+  "screen_input_stale",
+  // The Host resetting the stream under a held lease (it sends no reason; the
+  // viewer names it) and a recoverable decoder error are not human drops.
+  "screen_stream_changed",
+  "screen_decode_failed",
+]);
+/** Pure default-closed security check: returns true ONLY when `reason` is an
+ * explicitly allowlisted transient, non-user control-loss code. */
+export function isAutoResumeEligibleReason(reason: string | undefined | null): boolean {
+  return typeof reason === "string" && SCREEN_AUTO_RESUME_ALLOWLIST.has(reason);
+}
 /** Desktop input validity: this window is focused and visible and the canvas
  * holds focus, so clicking the chat input stops remote control at once. */
 export function screenCanvasFocused(canvas: HTMLCanvasElement) { return document.hasFocus() && document.activeElement === canvas && document.visibilityState === "visible"; }
@@ -133,6 +171,17 @@ export class RemoteScreenViewer {
    * and no input is accepted while it is set. `timer` is the TCP deadline; it is
    * gone once a UDP picture has been presented. */
   private controlWait?: { timer: ReturnType<typeof setTimeout> };
+  /** Bounded automatic control reclaim after an allowlisted involuntary loss.
+   * Armed only when an active control lease drops for a transient reason while
+   * the panel is open, visible and focused (or in a #777 focus pause); strictly
+   * capped at 60 s and 4 backoff attempts, and cancelled immediately on manual
+   * stop, on leaving the picture or on visibility loss. A focus pause only
+   * defers the next request until focus returns (see autoResumeSendReady). */
+  private autoResume?: { reason: string; startedAt: number; attempts: number; inFlight: boolean; timer?: ReturnType<typeof setTimeout>; awaitingFocus?: boolean };
+  /** The last reclaimed episode, kept while its lease is not yet held for SCREEN_AUTO_RESUME_STABLE_MS. */
+  private autoResumeEpisode?: { startedAt: number; attempts: number; heldSince: number };
+  /** When each automatic control request was sent (SCREEN_AUTO_RESUME_GLOBAL_WINDOW_MS rolling cap). */
+  private autoResumeRequests: number[] = [];
   /** When the current UDP attempt began, and whether it is still undecided. */
   private rtcAttemptAt = -Infinity; private rtcAttemptOpen = false;
   private minimumGeneration = 1; private streamEpoch = 0;
@@ -184,6 +233,19 @@ export class RemoteScreenViewer {
       if (fresh) this.maybeRenew(now);
       // A held Start request follows input focus like control does: leaving the picture drops it.
       if (this.controlWait && !this.focused()) this.cancelControlWait();
+      if (this.autoResume) {
+        if (!this.autoResumeHoldReady()) {
+          this.cancelAutoResume(true);
+        } else if (now - this.autoResume.startedAt >= SCREEN_AUTO_RESUME_WINDOW_MS) {
+          this.exhaustAutoResume();
+        } else if (!fresh && !this.autoResume.inFlight && this.autoResume.timer) {
+          this.clearAutoResumeTimer();
+        } else if (this.autoResume.awaitingFocus && !this.autoResume.inFlight && this.autoResumeSendReady()) {
+          // Focus is back after a focus pause: send the attempt that came due meanwhile.
+          this.autoResume.awaitingFocus = false;
+          this.attemptAutoResume();
+        }
+      }
       if (!this.disposed && this.port && this.visible && this.state.state !== "closed" && now - this.lastMetricsAt >= 500) {
         this.lastMetricsAt = now;
         this.update({ metrics: this.metricsTracker.snapshot(now) });
@@ -216,18 +278,48 @@ export class RemoteScreenViewer {
   }
   private pauseControl(reason: string) {
     this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear();
-    const hadControl = this.state.controlling || this.state.pending || this.controlRequested || !!this.lease;
+    const hadActiveControl = this.state.controlling || !!this.lease;
+    const hadAutoResume = !!this.autoResume;
+    const hadControl = hadActiveControl || this.state.pending || this.controlRequested;
     this.controlRequested = false; this.lease = undefined; this.usedChallenge = ""; this.lastRenewAt = -Infinity;
     let lastAutoRelease: ScreenAutoRelease | undefined;
     if (hadControl) { this.pausedReason = reason; lastAutoRelease = this.recordAutoRelease(reason); this.send({ type: "release" }); }
-    this.update({ ...(this.state.state === "controlling" ? { state: "viewing" } : {}), fresh: false, controlling: false, pending: false, ...(hadControl ? { reason, lastAutoRelease } : {}) });
+    else if (hadAutoResume) { this.pausedReason = reason; }
+    const now = performance.now();
+    const nextState = this.state.state === "controlling" ? "viewing" : this.state.state;
+    const autoResumePatch = hadActiveControl || hadAutoResume
+      ? this.transitionAutoResumeOnLoss(reason, now, { state: nextState })
+      : this.clearAutoResumeState();
+    this.update({ ...(this.state.state === "controlling" ? { state: "viewing" } : {}), fresh: false, controlling: false, pending: false, inputTransport: undefined, ...(hadControl || hadAutoResume ? { reason } : {}), ...(lastAutoRelease ? { lastAutoRelease } : {}), ...autoResumePatch });
   }
-  private releaseOnInputChannelLoss() {
-    if (this.disposed || this.state.state === "closed") return;
-    const hadControl = this.state.controlling || !!this.lease;
-    const lastAutoRelease = hadControl ? this.recordAutoRelease("screen_lease_invalid") : undefined;
-    this.clearControlWait(); this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear(); this.pausedReason = undefined; this.controlRequested = false; this.send({ type: "release" }); this.lease = undefined; this.leaseInputTransport = "tcp"; if (this.rtcActive) this.metricsTracker.setInputTransport(this.rtc?.inputOpen ? "udp_datachannel" : "tcp"); this.usedChallenge = ""; this.lastRenewAt = -Infinity;
-    this.update({ ...(this.state.state === "controlling" ? { state: "viewing" } : {}), controlling: false, pending: false, reason: undefined, ...(lastAutoRelease ? { lastAutoRelease } : {}) });
+  /** Settles a DataChannel-pinned control lease after involuntary channel loss.
+   * One rule for both sides of #782/#786: the cause is recorded as the last
+   * automatic stop AND the loss goes through bounded auto-resume (it is never
+   * treated like a manual Stop), without discarding a still-live UDP picture. */
+  private pauseDataChannelControl(reason: string) {
+    if (this.disposed || this.state.state === "closed" || !this.lease) return;
+    const lastAutoRelease = this.recordAutoRelease(reason);
+    this.clearControlWait(); this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear();
+    this.controlRequested = false; this.lease = undefined; this.leaseInputTransport = "tcp"; this.usedChallenge = ""; this.lastRenewAt = -Infinity;
+    this.pausedReason = reason;
+    this.metricsTracker.setInputTransport("tcp");
+    this.send({ type: "release" });
+    const now = performance.now();
+    const nextState = this.state.state === "controlling" ? "viewing" : this.state.state;
+    const autoResumePatch = this.transitionAutoResumeOnLoss(reason, now, { state: nextState });
+    this.update({
+      ...(this.state.state === "controlling" ? { state: "viewing" } : {}),
+      controlling: false,
+      pending: false,
+      inputTransport: undefined,
+      pointer: undefined,
+      reason,
+      lastAutoRelease,
+      ...autoResumePatch,
+    });
+    if (this.autoResume && !this.autoResume.inFlight && this.state.fresh && this.pictureFresh(now)) {
+      this.scheduleAutoResume(now);
+    }
   }
   setRoute(route: ScreenRouteKind, options: { udpRequested?: boolean; udpConnected?: boolean } = {}) {
     this.tcpRoute = route;
@@ -289,7 +381,7 @@ export class RemoteScreenViewer {
     if(Math.max(value.width,value.height)>limit.longEdge||value.width*value.height>limit.area||limit.h264Only&&value.codec!=="h264")throw new Error("screen_stream_invalid");
   }
   private startRtc() {
-    if (this.rtc || !this.rtcAllowed || !this.rtcSignaling || !this.visible || this.disposed || !this.stream || this.controlRequested || this.state.controlling || this.state.pending) return;
+    if (this.rtc || !this.rtcAllowed || !this.rtcSignaling || !this.visible || this.disposed || !this.stream || this.controlRequested || this.state.controlling || this.state.pending || this.autoResume) return;
     const rtc = this.rtc = new ScreenRtcReceiver(
       this.join,
       this.rtcSignaling,
@@ -301,7 +393,7 @@ export class RemoteScreenViewer {
       {
         videoElement: this.videoElement,
         onVideoRetire: (video, width, height) => this.snapshotRtcToCanvas(video, width, height),
-        canBackgroundUpgrade: () => !this.controlRequested && !this.state.controlling && !this.state.pending && this.visible && !this.disposed,
+        canBackgroundUpgrade: () => !this.controlRequested && !this.state.controlling && !this.state.pending && !this.autoResume && this.visible && !this.disposed,
         commitProbe: (nonce, frameSequence, activate) => this.send({ type: "rtc-promote", nonce, frameSequence, ...(activate ? { activate } : {}) }),
         onTrying: () => { if (!this.disposed && this.visible && !this.rtcActive) this.update({ rtcProgress: "trying" }); },
         onInputChannel: open => {
@@ -309,9 +401,10 @@ export class RemoteScreenViewer {
             this.metricsTracker.setInputTransport(open ? "udp_datachannel" : "tcp");
           }
           if (!open && this.lease && this.leaseInputTransport === "udp_datachannel") {
-            // Explicitly settle control when a DataChannel-pinned lease loses its
-            // channel so held keys/buttons are lifted before any TCP lease begins.
-            this.releaseOnInputChannelLoss();
+            // Settle a DataChannel-pinned lease on involuntary channel loss so
+            // held keys/buttons lift cleanly; the cause is recorded and bounded
+            // auto-resume still applies (see pauseDataChannelControl).
+            this.pauseDataChannelControl("screen_transport_fallback");
           }
         },
       },
@@ -402,15 +495,28 @@ export class RemoteScreenViewer {
   private fallbackRtc() {
     // A held Start request counts as control here: its UDP picture is gone, so
     // it ends with the same reason instead of being sent against a later one.
-    const hadControl = this.state.controlling || this.state.pending || this.controlRequested || !!this.lease;
+    // Auto-resume only arms or continues if an active lease existed or bounded
+    // auto-resume was already armed from an earlier allowlisted loss, never for
+    // an ungranted first Start click.
+    const hadActiveControl = this.state.controlling || !!this.lease;
+    const hadAutoResume = !!this.autoResume;
+    const hadControl = hadActiveControl || this.state.pending || this.controlRequested;
     this.clearControlWait(); this.rtcAttemptOpen = false;
     this.rtcActive = false; this.rtcRoute = undefined; this.rtcStats = undefined; this.picture = undefined; this.clearMove(); this.clearWheel(); this.clearKeyframeTimer(); this.recoveringKeyframe = false; this.heldKeys.clear(); this.heldButtons.clear();
     this.lease = undefined; this.leaseInputTransport = "tcp"; this.usedChallenge = ""; this.lastRenewAt = -Infinity; this.controlRequested = false;
     let lastAutoRelease: ScreenAutoRelease | undefined;
-    if (hadControl) { this.pausedReason = "screen_transport_fallback"; lastAutoRelease = this.recordAutoRelease("screen_transport_fallback"); }
+    if (hadControl) lastAutoRelease = this.recordAutoRelease("screen_transport_fallback");
+    if (hadControl || hadAutoResume) this.pausedReason = "screen_transport_fallback";
     this.metricsTracker.resetStream(this.minimumGeneration);
     this.metricsTracker.setRoute(this.tcpRoute, { udpRequested: this.udpRequested, udpConnected: false });
-    if (!this.disposed) this.update({ ...(this.state.state === "controlling" ? { state: "viewing" } : {}), fresh: false, controlling: false, pending: false, ...(hadControl ? { reason: "screen_transport_fallback", lastAutoRelease } : {}), rtcVideoActive: false, metrics: this.metricsTracker.snapshot(performance.now()) });
+    if (!this.disposed) {
+      const now = performance.now();
+      const nextState = this.state.state === "controlling" ? "viewing" : this.state.state;
+      const autoResumePatch = hadActiveControl || hadAutoResume
+        ? this.transitionAutoResumeOnLoss("screen_transport_fallback", now, { state: nextState })
+        : this.clearAutoResumeState();
+      this.update({ ...(this.state.state === "controlling" ? { state: "viewing" } : {}), fresh: false, controlling: false, pending: false, inputTransport: undefined, ...(hadControl || hadAutoResume ? { reason: "screen_transport_fallback" } : {}), ...(lastAutoRelease ? { lastAutoRelease } : {}), ...autoResumePatch, rtcVideoActive: false, metrics: this.metricsTracker.snapshot(now) });
+    }
   }
   private clearKeyframeTimer() { clearTimeout(this.keyframeTimer); this.keyframeTimer = undefined; }
   /** Explicitly requests a fresh IDR keyframe on the TCP route (rate-limited to match Hub cooldown). */
@@ -489,7 +595,12 @@ export class RemoteScreenViewer {
     // The App refused this document's control request (its window had no focus) and
     // released instead; no lease will come, so return to "Start control".
     if ((value as { type: string }).type === "control-refused") {
-      if (this.state.pending) { this.controlRequested = false; this.lease = undefined; this.update({ controlling: false, pending: false }); }
+      const hadAutoResume = !!this.autoResume;
+      this.clearAutoResume();
+      if (this.state.pending || hadAutoResume) {
+        this.controlRequested = false; this.lease = undefined;
+        this.update({ controlling: false, pending: false, autoResuming: false, autoResumeExhausted: false });
+      }
       return;
     }
     if ((value as { type: string }).type === "stream") {
@@ -509,6 +620,7 @@ export class RemoteScreenViewer {
         this.update({ width: stream.width, height: stream.height, metrics: this.metricsTracker.snapshot(performance.now()) });
       } else {
         this.clearMove(); this.picture = undefined;
+        if (this.autoResume && !this.autoResume.inFlight) this.clearAutoResumeTimer();
         this.metricsTracker.resetStream(stream.streamGeneration);
         this.metricsTracker.setResolution(stream.width, stream.height, stream.codec);
         this.update({ fresh: false, controlling: false, width: stream.width, height: stream.height });
@@ -569,6 +681,7 @@ export class RemoteScreenViewer {
         const remaining = Math.max(0, Math.min(SCREEN_FRAME_FRESH_MS, event.expiresAt - this.estServerNow(now)));
         this.picture = { sequence: event.frameSequence, expiresAt: event.expiresAt, at: now, localExpiresAt: now + remaining };
         this.update({ fresh: remaining > 0 });
+        if (remaining > 0 && this.autoResume && !this.autoResume.inFlight) this.scheduleAutoResume(now);
         if (remaining === 0 && this.controlWait) {
           this.armControlWait(SCREEN_CONTROL_CONFIRM_GRACE_MS);
           return;
@@ -585,7 +698,10 @@ export class RemoteScreenViewer {
       if (this.picture && event.frameSequence < this.picture.sequence) return;
       this.picture = { sequence: event.frameSequence, expiresAt: event.expiresAt, at: now, localExpiresAt: now + remaining };
       this.update({ fresh: remaining > 0 });
-      if (remaining > 0) this.maybeRenew(now);
+      if (remaining > 0) {
+        this.maybeRenew(now);
+        if (this.autoResume && !this.autoResume.inFlight) this.scheduleAutoResume(now);
+      }
       // The first confirmed UDP picture carries a Start request that waited for it.
       if (remaining > 0 && rtc && this.controlWait) this.settleControlWait();
     } else if (event.type === "state") {
@@ -607,6 +723,7 @@ export class RemoteScreenViewer {
       }
       const wasControlling = this.state.controlling || !!this.lease || (this.controlRequested && !this.controlWait);
       const heldLease = this.state.controlling || !!this.lease;
+      const wasAutoResumeInFlight = !!this.autoResume?.inFlight;
       if (event.streamGeneration && this.stream && event.streamGeneration > this.stream.streamGeneration) { this.clearMove(); this.clearKeyframeTimer(); this.picture = undefined; this.frames.clear(); this.closeDecoder(); this.stream = undefined; ++this.streamEpoch; this.metricsTracker.resetStream(event.streamGeneration); }
       if (this.rtcActive && event.streamGeneration && event.streamGeneration > this.minimumGeneration) {
         this.minimumGeneration = event.streamGeneration; this.rtcStartedAt = performance.now(); this.picture = undefined; this.clearMove(); ++this.streamEpoch;
@@ -633,8 +750,25 @@ export class RemoteScreenViewer {
       if (!event.session.controlAllowed || !event.lease && !event.controlPending && (event.session.reason || this.state.controlling || !!this.lease)) this.controlRequested = false;
       // A held request has asked the Host for nothing, so an old `reason` says nothing about it; only a withdrawn grant ends it.
       if (!event.session.controlAllowed) this.clearControlWait();
+      const now = performance.now();
       const permitted = this.controlRequested && this.visible && (event.streamGeneration ?? 0) >= this.controlGeneration;
-      const lease = permitted ? event.lease : undefined;
+      let rejectedAutoResume: "cancelled" | "exhausted" | undefined;
+      if (wasAutoResumeInFlight && this.autoResume && event.session.state !== "closed" && event.session.controlAllowed) {
+        // A focus pause (#777) is not a reason to drop an in-flight reclaim:
+        // only leaving the picture, hiding it or the 60 s window rejects it.
+        const holdReady = this.autoResumeHoldReady({ state: "viewing", controlAllowed: event.session.controlAllowed });
+        const windowExpired = now - this.autoResume.startedAt >= SCREEN_AUTO_RESUME_WINDOW_MS;
+        const incomingLease = permitted && !!event.lease;
+        const stillPending = this.controlRequested && (!!event.controlPending || !permitted);
+        if ((incomingLease || stillPending) && (!holdReady || windowExpired)) {
+          rejectedAutoResume = !holdReady ? "cancelled" : "exhausted";
+          this.controlRequested = false;
+          this.clearControlWait();
+          this.clearAutoResume();
+          this.send({ type: "release" });
+        }
+      }
+      const lease = !rejectedAutoResume && permitted ? event.lease : undefined;
       const leaseChanged = lease?.id !== this.lease?.id;
       if (leaseChanged) {
         this.inputPaused = false;
@@ -657,24 +791,54 @@ export class RemoteScreenViewer {
           ? "screen_stream_changed"
           : undefined;
       const lastAutoRelease = autoStopReason ? this.recordAutoRelease(autoStopReason) : undefined;
+      const nextState = event.session.state === "controlling" && !controlling ? "viewing" : event.session.state;
+      let autoResumePatch: Partial<Pick<ViewerState, "autoResuming" | "autoResumeExhausted">> = {};
+      if (rejectedAutoResume) {
+        autoResumePatch = { autoResuming: false, autoResumeExhausted: rejectedAutoResume === "exhausted" };
+      } else if (event.session.state === "closed" || !event.session.controlAllowed || controlling) {
+        const reclaimed = controlling ? this.autoResume : undefined;
+        autoResumePatch = this.clearAutoResumeState();
+        if (reclaimed) this.autoResumeEpisode = { startedAt: reclaimed.startedAt, attempts: reclaimed.attempts, heldSince: now };
+      } else if (!pending) {
+        if (heldLease || wasAutoResumeInFlight) {
+          // The Host ends a held lease without a reason only when it resets the
+          // stream (`screen_stream_changed`); our own Stop drops the lease first.
+          const lossReason = event.session.reason ?? (heldLease && !event.lease ? "screen_stream_changed" : undefined);
+          autoResumePatch = this.transitionAutoResumeOnLoss(lossReason, now, {
+            state: nextState,
+            controlAllowed: event.session.controlAllowed,
+          });
+        } else if (this.autoResume && event.session.reason && !isAutoResumeEligibleReason(event.session.reason)) {
+          autoResumePatch = this.clearAutoResumeState();
+        } else if (this.state.autoResumeExhausted && event.session.reason && !isAutoResumeEligibleReason(event.session.reason)) {
+          autoResumePatch = { autoResumeExhausted: false };
+        }
+      }
       this.update({ ...(leaseChanged ? { pointer: lease && this.join.localCursor ? "embedded" : undefined, inputPaused: false } : {}),
-        state: event.session.state === "controlling" && !controlling ? "viewing" : event.session.state, reason, ...(lastAutoRelease ? { lastAutoRelease } : {}), controlAllowed: event.session.controlAllowed, controlling, inputTransport: controlling ? this.leaseInputTransport : undefined,
-        pending, ...(!this.picture ? { fresh: false } : pictureFreshUpdate !== undefined ? { fresh: pictureFreshUpdate } : {}) });
-      if (event.session.state === "closed") { this.update({ fresh: false, controlling: false, pending: false }); this.dispose(); }
+        state: nextState, reason, ...(lastAutoRelease ? { lastAutoRelease } : {}), controlAllowed: event.session.controlAllowed, controlling, inputTransport: controlling ? this.leaseInputTransport : undefined,
+        pending, ...(!this.picture ? { fresh: false } : pictureFreshUpdate !== undefined ? { fresh: pictureFreshUpdate } : {}), ...autoResumePatch });
+      if (this.autoResume && !this.autoResume.inFlight) {
+        if (!this.picture) this.clearAutoResumeTimer();
+        else if (this.state.fresh && this.pictureFresh(now)) this.scheduleAutoResume(now);
+      }
+      if (event.session.state === "closed") { this.update({ fresh: false, controlling: false, pending: false, autoResuming: false, autoResumeExhausted: false }); this.dispose(); }
       else if (reanchoredDelta !== 0 && this.pictureFresh(monoNow)) this.maybeRenew(monoNow);
     }
   }
   control() {
     if (!this.state.controlAllowed || !this.picture || !this.state.fresh || !this.pictureFresh(performance.now()) || !this.visible || this.state.pending) return;
+    this.clearAutoResume(); this.autoResumeEpisode = undefined;
     this.canvas.focus(); this.pausedReason = undefined;
     // A UDP attempt still in flight gets the rest of its budget before this
     // click commits the lease to a route. One click is one request: it is
     // sent once, on UDP if that picture arrives and is confirmed in time, on
-    // TCP otherwise, and never again after a lease existed.
+    // TCP otherwise; automatic reclaim only runs after a granted lease drops
+    // for an explicitly allowlisted transient reason while focused (or while
+    // input is paused for window blur), and sends only with input focus.
     const wait = this.rtc && !this.rtcActive && this.rtcAttemptOpen ? this.rtcAttemptAt + SCREEN_CONTROL_UPGRADE_WAIT_MS - performance.now() : 0;
     if (this.rtc?.committingProbe || wait > 0) {
       this.armControlWait(this.rtc?.committingProbe ? SCREEN_CONTROL_UPGRADE_WAIT_MS : wait);
-      this.update({ controlling: false, pending: true, reason: undefined });
+      this.update({ controlling: false, pending: true, autoResuming: false, autoResumeExhausted: false, reason: undefined });
       return;
     }
     this.requestControl();
@@ -691,7 +855,179 @@ export class RemoteScreenViewer {
       this.rtc.cancelProbe();
     }
     this.controlRequested = true; this.controlGeneration = this.minimumGeneration + 1; this.lease = undefined; this.heldKeys.clear(); this.heldButtons.clear(); this.lastRenewAt = -Infinity;
-    this.update({ controlling: false, pending: true, reason: undefined }); this.send({ type: "control", frameSequence: this.picture!.sequence });
+    this.update({ controlling: false, pending: true, autoResuming: !!this.autoResume, autoResumeExhausted: false, reason: undefined }); this.send({ type: "control", frameSequence: this.picture!.sequence });
+  }
+  /** Whether an auto-resume episode, and a reclaim already in flight, may go
+   * on: the session is open, visible and may control, and the canvas has input
+   * focus or is in a focus pause (#777: the window lost OS focus, e.g. to
+   * another monitor, while the canvas keeps its focus slot; the same condition
+   * under which a held lease keeps renewing). A focus pause is not a Stop.
+   * Leaving the picture or hiding it still ends the episode. */
+  private autoResumeHoldReady(overrides?: { state?: string; controlAllowed?: boolean }): boolean {
+    const state = overrides?.state ?? this.state.state;
+    const controlAllowed = overrides?.controlAllowed ?? this.state.controlAllowed;
+    if (this.disposed || !this.port || !this.visible || state === "closed" || !controlAllowed) return false;
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") return false;
+    return this.focused() || this.canRenew();
+  }
+  /** Whether a new automatic control request may be sent now: it needs real
+   * input focus, because the App refuses `control` from an unfocused window.
+   * During a focus pause a due attempt waits (`awaitingFocus`) instead of
+   * being spent or ending the episode; the 60 s window keeps running. */
+  private autoResumeSendReady(): boolean {
+    if (!this.autoResumeHoldReady()) return false;
+    if (typeof document !== "undefined" && typeof document.hasFocus === "function" && !document.hasFocus()) return false;
+    return this.focused();
+  }
+  private clearAutoResumeTimer() {
+    if (this.autoResume?.timer) {
+      clearTimeout(this.autoResume.timer);
+      this.autoResume.timer = undefined;
+    }
+  }
+  private clearAutoResume() {
+    this.clearAutoResumeTimer();
+    this.autoResume = undefined;
+  }
+  private clearAutoResumeState(): Partial<Pick<ViewerState, "autoResuming" | "autoResumeExhausted">> {
+    const had = !!this.autoResume || !!this.state.autoResuming || !!this.state.autoResumeExhausted;
+    this.clearAutoResume();
+    return had ? { autoResuming: false, autoResumeExhausted: false } : {};
+  }
+  private transitionAutoResumeOnLoss(
+    reason: string | undefined,
+    now: number,
+    overrides?: { state?: string; controlAllowed?: boolean },
+  ): Partial<Pick<ViewerState, "autoResuming" | "autoResumeExhausted">> {
+    if (!isAutoResumeEligibleReason(reason) || !this.autoResumeHoldReady(overrides)) {
+      return this.clearAutoResumeState();
+    }
+    let current = this.autoResume;
+    if (current) {
+      this.clearAutoResumeTimer();
+      current.inFlight = false;
+      current.reason = reason!;
+    } else {
+      // A loss before the reclaimed lease was held SCREEN_AUTO_RESUME_STABLE_MS
+      // continues that episode: same attempts, same 60 s window.
+      const episode = this.autoResumeEpisode;
+      const carry = episode && now - episode.heldSince < SCREEN_AUTO_RESUME_STABLE_MS ? episode : undefined;
+      current = this.autoResume = { reason: reason!, startedAt: carry?.startedAt ?? now, attempts: carry?.attempts ?? 0, inFlight: false };
+    }
+    this.autoResumeEpisode = undefined;
+    if (now - current.startedAt >= SCREEN_AUTO_RESUME_WINDOW_MS || current.attempts >= SCREEN_AUTO_RESUME_MAX_ATTEMPTS || !this.autoResumeBudgetLeft(now)) {
+      this.clearAutoResume();
+      return { autoResuming: false, autoResumeExhausted: true };
+    }
+    return { autoResuming: true, autoResumeExhausted: false };
+  }
+  private autoResumeBudgetLeft(now: number) {
+    this.autoResumeRequests = this.autoResumeRequests.filter(at => now - at < SCREEN_AUTO_RESUME_GLOBAL_WINDOW_MS);
+    return this.autoResumeRequests.length < SCREEN_AUTO_RESUME_GLOBAL_MAX;
+  }
+  private scheduleAutoResume(now = performance.now()) {
+    const pending = this.autoResume;
+    // While an attempt waits for focus, the 250 ms tick sends it once focus returns.
+    if (!pending || pending.inFlight || pending.timer || pending.awaitingFocus) return;
+    if (!this.autoResumeHoldReady()) {
+      this.cancelAutoResume(true);
+      return;
+    }
+    const elapsed = now - pending.startedAt;
+    if (elapsed >= SCREEN_AUTO_RESUME_WINDOW_MS || pending.attempts >= SCREEN_AUTO_RESUME_MAX_ATTEMPTS) {
+      this.exhaustAutoResume();
+      return;
+    }
+    if (!this.picture || !this.state.fresh || !this.pictureFresh(now)) return;
+    const delay = SCREEN_AUTO_RESUME_BACKOFF_MS[pending.attempts];
+    if (delay === undefined) {
+      this.exhaustAutoResume();
+      return;
+    }
+    const remainingWindow = SCREEN_AUTO_RESUME_WINDOW_MS - elapsed;
+    if (delay >= remainingWindow) {
+      pending.timer = setTimeout(() => {
+        if (this.autoResume !== pending) return;
+        pending.timer = undefined;
+        this.exhaustAutoResume();
+      }, Math.max(0, remainingWindow));
+      return;
+    }
+    pending.timer = setTimeout(() => {
+      if (this.autoResume !== pending) return;
+      pending.timer = undefined;
+      this.attemptAutoResume();
+    }, delay);
+  }
+  private attemptAutoResume() {
+    const pending = this.autoResume;
+    if (!pending || pending.inFlight) return;
+    const now = performance.now();
+    if (!this.autoResumeHoldReady()) {
+      this.cancelAutoResume(true);
+      return;
+    }
+    if (now - pending.startedAt >= SCREEN_AUTO_RESUME_WINDOW_MS || pending.attempts >= SCREEN_AUTO_RESUME_MAX_ATTEMPTS) {
+      this.exhaustAutoResume();
+      return;
+    }
+    if (!this.autoResumeSendReady()) {
+      pending.awaitingFocus = true;
+      return;
+    }
+    pending.awaitingFocus = false;
+    if (!this.picture || !this.state.fresh || !this.pictureFresh(now) || this.state.controlling || this.state.pending) return;
+    if (!this.autoResumeBudgetLeft(now)) {
+      this.exhaustAutoResume();
+      return;
+    }
+    pending.attempts += 1;
+    this.autoResumeRequests.push(now);
+    pending.inFlight = true;
+    this.pausedReason = undefined;
+    this.requestControl();
+    if (this.autoResume === pending && pending.inFlight) {
+      const remainingWindow = Math.max(0, SCREEN_AUTO_RESUME_WINDOW_MS - (now - pending.startedAt));
+      pending.timer = setTimeout(() => {
+        if (this.autoResume !== pending) return;
+        pending.timer = undefined;
+        this.exhaustAutoResume();
+      }, remainingWindow);
+    }
+  }
+  private cancelAutoResume(notify = true) {
+    const pending = this.autoResume;
+    this.clearAutoResume();
+    const abortInFlight = !!pending?.inFlight;
+    if (abortInFlight) {
+      this.clearControlWait();
+      this.controlRequested = false;
+      this.lease = undefined;
+      this.send({ type: "release" });
+    }
+    if (notify && (pending || this.state.autoResuming || this.state.autoResumeExhausted || abortInFlight)) {
+      this.update({
+        ...(abortInFlight ? { controlling: false, pending: false } : {}),
+        autoResuming: false,
+        autoResumeExhausted: false,
+      });
+    }
+  }
+  private exhaustAutoResume() {
+    const pending = this.autoResume;
+    this.clearAutoResume();
+    const abortInFlight = !!pending?.inFlight;
+    if (abortInFlight) {
+      this.clearControlWait();
+      this.controlRequested = false;
+      this.lease = undefined;
+      this.send({ type: "release" });
+    }
+    this.update({
+      ...(abortInFlight ? { controlling: false, pending: false } : {}),
+      autoResuming: false,
+      autoResumeExhausted: true,
+    });
   }
   private armControlWait(waitMs: number) {
     this.clearControlWait();
@@ -719,6 +1055,10 @@ export class RemoteScreenViewer {
   pauseInput() {
     if (this.disposed || this.state.state === "closed") return;
     if (!this.state.controlling || !this.lease) {
+      // An automatic reclaim already sent is not a manual Start: a focus pause
+      // keeps it, and a lease it brings pauses input like any held lease.
+      // Only an explicit Stop (release), dispose or close cancels auto-resume.
+      if (this.autoResume?.inFlight) return;
       if (this.controlWait || this.controlRequested) this.release();
       return;
     }
@@ -756,7 +1096,8 @@ export class RemoteScreenViewer {
   }
   release() {
     if (this.disposed || this.state.state === "closed") return;
-    this.clearControlWait(); this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear(); this.pausedReason = undefined; this.controlRequested = false; this.send({ type: "release" }); this.lease = undefined; this.leaseInputTransport = "tcp"; if (this.rtcActive) this.metricsTracker.setInputTransport(this.rtc?.inputOpen ? "udp_datachannel" : "tcp"); this.usedChallenge = ""; this.lastRenewAt = -Infinity; this.update({ ...(this.state.state === "controlling" ? { state: "viewing" } : {}), controlling: false, pending: false, reason: undefined }); }
+    this.clearAutoResume(); this.autoResumeEpisode = undefined;
+    this.clearControlWait(); this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear(); this.pausedReason = undefined; this.controlRequested = false; this.send({ type: "release" }); this.lease = undefined; this.leaseInputTransport = "tcp"; if (this.rtcActive) this.metricsTracker.setInputTransport(this.rtc?.inputOpen ? "udp_datachannel" : "tcp"); this.usedChallenge = ""; this.lastRenewAt = -Infinity; this.update({ ...(this.state.state === "controlling" ? { state: "viewing" } : {}), controlling: false, pending: false, inputTransport: undefined, autoResuming: false, autoResumeExhausted: false, reason: undefined }); }
   visibility(visible: boolean) { this.requestedVisible = visible; this.applyVisibility(); }
   get desiredHideTargetCursor(): boolean | undefined { return this.requestedHideCursor; }
   setHideTargetCursor(hide: boolean) {
@@ -965,7 +1306,7 @@ export class RemoteScreenViewer {
         return true;
       }
       if (outcome === "dropped") return false;
-      if (this.lease) this.releaseOnInputChannelLoss();
+      if (this.lease) this.pauseDataChannelControl("screen_transport_fallback");
       return false;
     }
     if (!this.send({
@@ -993,12 +1334,13 @@ export class RemoteScreenViewer {
     const lastAutoRelease = wasControlling && normalized !== "screen_disconnected" && normalized !== "screen_stopped"
       ? this.recordAutoRelease(normalized, fallback)
       : undefined;
-    this.update({ state: "closed", reason: normalized, ...(lastAutoRelease ? { lastAutoRelease } : {}), controlling: false, pending: false, fresh: false, rtcVideoActive: false });
+    this.clearAutoResume();
+    this.update({ state: "closed", reason: normalized, ...(lastAutoRelease ? { lastAutoRelease } : {}), controlling: false, pending: false, fresh: false, autoResuming: false, autoResumeExhausted: false, rtcVideoActive: false });
     this.dispose();
   }
   dispose() {
     if (this.disposed) return; this.send({ type: "disconnect" }); this.disposed = true; this.inputPaused = false; this.rtc?.stop();
-    this.clearControlWait(); this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear(); this.clearKeyframeTimer(); clearInterval(this.timer); this.closeDecoder(); this.frames.clear(); this.port?.close();
+    this.clearAutoResume(); this.clearControlWait(); this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear(); this.clearKeyframeTimer(); clearInterval(this.timer); this.closeDecoder(); this.frames.clear(); this.port?.close();
     this.channel.close();
   }
 }

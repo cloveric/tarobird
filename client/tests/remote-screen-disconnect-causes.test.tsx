@@ -408,9 +408,14 @@ it("records screen_decode_failed and clears controlRequested on TCP decoder reco
   const port: ScreenViewerPort = { start: fn => { deliver = fn; }, postMessage: msg => { posted.push(msg); }, close() {} };
   const transport: ScreenViewerTransport = () => ({ async open(_n, events) { events.attach(port); }, close() {} });
   const rtcRequests: unknown[] = [];
+  // Input focus is taken away before each loss so bounded auto-resume (#786)
+  // does not arm: this test checks only that controlRequested is cleared. With
+  // focus, auto-resume arms and holds the UDP upgrade until the episode ends
+  // (remote-screen-viewer-auto-resume.test.ts).
+  let inputActive = true;
   const viewer = new RemoteScreenViewer(join, canvas as unknown as HTMLCanvasElement, () => {}, {
     transport,
-    inputActive: () => true,
+    inputActive: () => inputActive,
     targetPlatform: "macos",
     rtcSignaling: {
       request: async req => { rtcRequests.push(req); return new Promise(() => {}); },
@@ -441,8 +446,10 @@ it("records screen_decode_failed and clears controlRequested on TCP decoder reco
   posted.length = 0;
 
   // Trigger a transient VideoDecoder error during active TCP control.
+  inputActive = false;
   decoders.at(-1)!.error(new Error("transient_decode_error"));
   expect(viewer.state.controlling).toBe(false);
+  expect(viewer.state.autoResuming).toBeFalsy();
   expect(viewer.state.lastAutoRelease).toMatchObject({ reason: "screen_decode_failed" });
   expect(posted.some(m => m.type === "release")).toBe(true);
   expect(posted.some(m => m.type === "keyframe")).toBe(true);
@@ -458,6 +465,7 @@ it("records screen_decode_failed and clears controlRequested on TCP decoder reco
 
   // Also verify: if Host ends a held lease with reason: undefined (e.g. screen_stream_changed),
   // controlRequested is cleared cleanly so RTC can resume.
+  inputActive = true;
   viewer.control();
   await vi.advanceTimersByTimeAsync(1000);
   sendFrame(5, 3, Date.now());
@@ -467,11 +475,13 @@ it("records screen_decode_failed and clears controlRequested on TCP decoder reco
   deliver({ type: "state", session: { ...join.session, state: "controlling" }, serverTime: Date.now(), streamGeneration: 4, lease: { id: "m".repeat(43), expiresAt: Date.now() + 6000, challenge: "j".repeat(43), challengeExpiresAt: Date.now() + 3000 } });
   expect(viewer.state.controlling).toBe(true);
   const rtcCountBeforeSilentEnd = rtcRequests.length;
+  inputActive = false;
   deliver({ type: "state", session: { ...join.session, state: "connecting" }, serverTime: Date.now(), streamGeneration: 5 });
   sendStream(5);
   sendFrame(7, 5, Date.now());
   await Promise.resolve();
   expect(viewer.state.controlling).toBe(false);
+  expect(viewer.state.autoResuming).toBeFalsy();
   expect(viewer.state.rtcProgress).toBe("trying");
   expect(rtcRequests.length).toBeGreaterThan(rtcCountBeforeSilentEnd);
 });

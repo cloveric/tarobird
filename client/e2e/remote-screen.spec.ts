@@ -546,12 +546,12 @@ test("controlling a Mac hides the local pointer over the picture only and shows 
  await canvas.click();await expect.poll(cursor).toBe("none");
  await expect(page.locator(".screen-state[role=status]")).toContainText("正在控制");
  await page.getByRole("button",{name:"停止控制",exact:true}).click();await expect(page.getByRole("button",{name:"开始控制",exact:true})).toBeVisible();
- // The picture stops updating: the pointer returns as soon as it is stale.
+ // The picture stops updating: the pointer returns as soon as it is stale while auto-resume waits.
  await start();await page.evaluate(()=>{(window as any).screenFixture.active=false;});
- await expect.poll(cursor,{timeout:4000}).not.toBe("none");await expect(page.getByRole("button",{name:"停止控制",exact:true})).toHaveCount(0);
- // The session ends while controlling: the pointer is not left hidden.
- await page.evaluate(()=>{(window as any).screenFixture.active=true;});await expect(page.getByRole("button",{name:"开始控制",exact:true})).toBeEnabled({timeout:4000});
- await start();await page.getByRole("button",{name:"断开",exact:true}).click();await expect(page.getByRole("button",{name:"连接屏幕",exact:true})).toBeVisible();expect(await cursor()).not.toBe("none");
+ await expect.poll(cursor,{timeout:4000}).not.toBe("none");await expect(page.getByRole("status")).toContainText("正在自动恢复控制…");
+ // Frames return: control auto-resumes and hides the pointer again; disconnecting restores it.
+ await page.evaluate(()=>{(window as any).screenFixture.active=true;});await expect.poll(cursor,{timeout:4000}).toBe("none");
+ await page.getByRole("button",{name:"断开",exact:true}).click();await expect(page.getByRole("button",{name:"连接屏幕",exact:true})).toBeVisible();expect(await cursor()).not.toBe("none");
 });
 test("controlling a Windows target hides the local pointer over the picture too, and only while controlling",async({page})=>{
  await page.goto(server.resolvedUrls!.local[0]+"e2e/fixtures/remote-screen.html?target=windows");await page.getByRole("button",{name:"连接屏幕",exact:true}).click();
@@ -785,25 +785,29 @@ test("Phase 3: adaptive TCP resolution update preserves control, updates HUD, an
   await expect(page.getByRole("button", { name: "开始控制", exact: true })).toBeEnabled();
 });
 
-test("pausing control on a brief frame stall explains why, preserves viewing, never auto-resumes, and resumes in one click", async ({ page }) => {
+test("pausing control on a brief frame stall auto-resumes when focused, and clicking Stop cancels auto-resume", async ({ page }) => {
   await page.getByRole("button", { name: "开始控制", exact: true }).click();
   await expect(page.getByRole("button", { name: "停止控制", exact: true })).toBeVisible();
 
-  // Pause incoming frames past freshness + grace -> control pauses with an explicit reason, viewing stays open.
+  // Pause incoming frames past freshness + grace -> enters quiet auto-resume with Stop available to cancel.
   await page.evaluate(() => { (window as any).screenFixture.active = false; });
-  await expect(page.getByRole("button", { name: "开始控制", exact: true })).toBeDisabled({ timeout: 4500 });
-  await expect(page.getByRole("status")).toContainText("画面暂未更新，控制已停止，请等待新画面。");
+  await expect(page.getByRole("status")).toContainText("正在自动恢复控制…", { timeout: 4500 });
+  await expect(page.getByRole("button", { name: "停止控制", exact: true })).toBeEnabled();
 
-  // Resume frames -> viewing stays connected, status explains recovery without auto-resuming control, Start control re-enables.
+  // Resume frames while focused -> control automatically comes back without another click.
+  await page.evaluate(() => { (window as any).screenFixture.active = true; });
+  await expect(page.getByRole("status")).toContainText("正在控制", { timeout: 4500 });
+  await expect(page.getByRole("button", { name: "停止控制", exact: true })).toBeVisible();
+
+  // Clicking Stop while auto-resuming cancels it immediately and returns to manual viewing.
+  await page.evaluate(() => { (window as any).screenFixture.active = false; });
+  await expect(page.getByRole("status")).toContainText("正在自动恢复控制…", { timeout: 4500 });
+  await page.getByRole("button", { name: "停止控制", exact: true }).click();
+  await expect(page.getByRole("button", { name: "开始控制", exact: true })).toBeDisabled();
   await page.evaluate(() => { (window as any).screenFixture.active = true; });
   await expect(page.getByRole("button", { name: "开始控制", exact: true })).toBeEnabled({ timeout: 4500 });
-  await expect(page.getByRole("status")).toContainText("画面曾短暂中断，控制已暂停。新画面已恢复，点击开始控制即可继续。");
+  await page.waitForTimeout(1300);
   await expect(page.getByRole("button", { name: "停止控制", exact: true })).toHaveCount(0);
-
-  // One click resumes control cleanly without closing or reopening the panel.
-  await page.getByRole("button", { name: "开始控制", exact: true }).click();
-  await expect(page.getByRole("button", { name: "停止控制", exact: true })).toBeVisible({ timeout: 4500 });
-  await expect(page.getByRole("status")).toContainText("正在控制");
 });
 
 test("Stop control stays enabled during the stale grace window, releases once, keeps viewing open, and never auto-resumes", async ({ page }) => {
@@ -848,15 +852,13 @@ test("pressing Stop control cannot turn into Start control if the lease ends and
   await expect(stopBtn).toBeVisible();
   const controlsBefore = await page.evaluate(() => (window as any).screenFixture.commands.filter((c: any) => c.type === "control").length);
 
-  // Press down on Stop control, then expire the lease while frames recover before releasing the pointer.
+  // Press down on Stop control, then revoke control with a non-auto-resumed denial before releasing the pointer.
   const box = await stopBtn.boundingBox();
   expect(box).not.toBeNull();
   await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
   await page.mouse.down();
 
-  await page.evaluate(() => { (window as any).screenFixture.active = false; });
-  await expect(page.getByRole("button", { name: "开始控制", exact: true })).toBeDisabled({ timeout: 4500 });
-  await page.evaluate(() => { (window as any).screenFixture.active = true; });
+  await page.evaluate(() => { (window as any).screenDenyControl("screen_input_denied"); });
   const startBtn = page.getByRole("button", { name: "开始控制", exact: true });
   await expect(startBtn).toBeEnabled({ timeout: 4500 });
 
