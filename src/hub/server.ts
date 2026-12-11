@@ -3154,6 +3154,7 @@ export class HubServer {
         rtcAudio: url.searchParams.get("screenRtcAudio") === "1",
         audio: url.searchParams.get("includeAudio") === "1",
         windows: url.searchParams.get("includeWindows") === "1",
+        linux: url.searchParams.get("includeLinux") === "1",
         udpStatus: url.searchParams.get("includeUdpStatus") === "1",
         udpRelaySelection: url.searchParams.get("includeScreenUdpRoute") === "1",
         rtc: url.searchParams.get("screenRtc") === "1",

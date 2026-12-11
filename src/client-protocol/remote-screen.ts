@@ -33,6 +33,10 @@ export const SCREEN_CONTROL_QHD_CAPABILITY = "screen-qhd-v1";
  * registers with a Host that does not say so: an older Host parses the hello
  * strictly, would refuse it, and the target would reconnect for ever. */
 export const SCREEN_CONTROL_WINDOWS_CAPABILITY = "screen-windows-v1";
+/** Host control socket → target (`controlCapabilities`): this Host accepts a
+ * Linux desktop in the hello and in `status`. A Linux target never registers
+ * with an older Host that would reject `platform: "linux"`. */
+export const SCREEN_CONTROL_LINUX_CAPABILITY = "screen-linux-v1";
 /** Host control socket → target (`controlCapabilities`): this Host does not
  * charge a viewer's frame receipts against its input budget, and knows
  * SCREEN_SERVICE_PACE_FEATURE. A target runs above the legacy 15 frames a

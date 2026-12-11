@@ -2047,6 +2047,7 @@ export class HubConnection {
   async screenStatus() {
     const query = [
       "includeWindows=1",
+      "includeLinux=1",
       ...(this.state.screenUdpBoostAvailable ? ["includeUdpStatus=1", "screenRtc=1", "includeScreenUdpRoute=1"] : []),
       ...(this.state.screenHideCursorAvailable ? ["includeHideCursor=1"] : []),
       ...(this.state.screenAudioAvailable ? ["includeAudio=1"] : []),
@@ -2081,7 +2082,7 @@ export class HubConnection {
     // the actual dimensions after the first TCP picture, and only if the
     // Host enabled UDP for this session. Old Hosts ignore the query flag.
     const join = screenJoinSchema.parse(await this.screenRequest(
-      `/api/screens/sessions?includeWindows=1${localCursor ? "&screenCursor=1" : ""}${hideCursorQuery}${rtcHd ? "&screenRtcHd=1" : ""}${rtc ? "&screenRtc=1&screenRtcRelayFirst=1&screenRtcH264=1&screenRtcInput=1&screenRtcHandover=1" : ""}${rtc && this.state.screenAudioAvailable ? "&screenRtcAudio=1" : ""}`,
+      `/api/screens/sessions?includeWindows=1&includeLinux=1${localCursor ? "&screenCursor=1" : ""}${hideCursorQuery}${rtcHd ? "&screenRtcHd=1" : ""}${rtc ? "&screenRtc=1&screenRtcRelayFirst=1&screenRtcH264=1&screenRtcInput=1&screenRtcHandover=1" : ""}${rtc && this.state.screenAudioAvailable ? "&screenRtcAudio=1" : ""}`,
       { method: "POST", body: JSON.stringify(input) }));
     const openEndMs = Date.now(), openMonoRtt = Math.max(0, performance.now() - openMonoStart);
     const serverTimeOffsetMs = estimateServerTimeOffset(join.serverTime, openStartMs, openEndMs, openMonoRtt);

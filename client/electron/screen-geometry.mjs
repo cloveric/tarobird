@@ -19,23 +19,24 @@ export class ScreenGeometry {
   /** `uuidOf(nativeId)` returns the CoreGraphics display UUID (stable across
    * reconnects) or null; the native id is only a fallback identity. */
   #physical = new Map();
-  /** `platform`: the target platform (`macos` | `windows`). `monitors()`:
-   * Windows only, the physical rectangles of every monitor from the native addon. */
+  /** `platform`: the target platform (`macos` | `windows` | `linux`). `monitors()`:
+   * Windows and Linux X11, the physical rectangles of every monitor from the native addon. */
   constructor({ screen, uuidOf = () => null, platform = 'macos', monitors = () => [] }) { Object.assign(this, { screen, uuidOf, platform, monitors }); }
 
   displays() {
-    const result = [], windows = this.platform === 'windows', seen = new Set();
+    const result = [], physicalMonitors = this.platform === 'windows' || this.platform === 'linux', seen = new Set();
     let monitors = [];
-    if (windows) { try { monitors = this.monitors(); } catch { monitors = []; } }
+    if (physicalMonitors) { try { monitors = this.monitors(); } catch { monitors = []; } }
     for (const [index, display] of this.screen.getAllDisplays().entries()) {
       if (!Number.isSafeInteger(display.id) || display.id < 0) continue;
       const nativeId = String(display.id);
       const uuid = this.uuidOf(display.id);
-      const id = typeof uuid === 'string' && KEY.test(uuid) ? uuid : `${windows ? 'win' : 'cg'}-${nativeId}`;
+      const prefix = this.platform === 'windows' ? 'win' : this.platform === 'linux' ? 'x11' : 'cg';
+      const id = typeof uuid === 'string' && KEY.test(uuid) ? uuid : `${prefix}-${nativeId}`;
       const { x, y, width, height } = display.bounds;
       if (![x, y, width, height].every(Number.isFinite) || width < 1 || height < 1) continue;
-      const physical = windows ? this.#monitorOf(display, monitors) : undefined;
-      if (windows && !physical) continue;
+      const physical = physicalMonitors ? this.#monitorOf(display, monitors) : undefined;
+      if (physicalMonitors && !physical) continue;
       seen.add(id);
       if (physical) this.#physical.set(id, physical);
       const shape = [Math.round(x), Math.round(y), Math.round(width), Math.round(height), display.scaleFactor, display.rotation, nativeId,
@@ -59,7 +60,13 @@ export class ScreenGeometry {
    * size is the display's size at its scale (to the pixel rounding lost). */
   #monitorOf(display, monitors) {
     let origin;
-    try { origin = this.screen.dipToScreenPoint({ x: display.bounds.x, y: display.bounds.y }); } catch { return undefined; }
+    try {
+      origin = typeof this.screen.dipToScreenPoint === 'function'
+        ? this.screen.dipToScreenPoint({ x: display.bounds.x, y: display.bounds.y })
+        : this.platform === 'linux'
+          ? { x: Math.round(display.bounds.x * display.scaleFactor), y: Math.round(display.bounds.y * display.scaleFactor) }
+          : undefined;
+    } catch { return undefined; }
     if (!Number.isInteger(origin?.x) || !Number.isInteger(origin?.y) || !(display.scaleFactor > 0)) return undefined;
     const integers = monitor => [monitor?.x, monitor?.y, monitor?.width, monitor?.height].every(Number.isInteger) && monitor.width > 0 && monitor.height > 0;
     const matches = (Array.isArray(monitors) ? monitors : []).filter(monitor => integers(monitor) && monitor.x === origin.x && monitor.y === origin.y);

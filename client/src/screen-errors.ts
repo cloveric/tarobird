@@ -1,3 +1,4 @@
+import type { ScreenTargetPlatform } from "../../src/client-protocol/screen-keys.js";
 import { t } from "./i18n.js";
 
 /** Chinese source text for each remote screen reason code. Every screen
@@ -41,7 +42,8 @@ export const SCREEN_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.fr
   screen_service_start_failed: "屏幕服务启动失败，请重试；若仍失败，请保存工作后重新打开 TaroBird。",
   screen_desktop_invalid: "无法读取本机显示器信息，请确认当前用户已登录桌面后重试。",
   screen_native_unavailable: "屏幕原生模块不可用，请重新安装完整的 TaroBird 桌面版。",
-  screen_platform_unsupported: "Linux 暂不支持被远程查看或控制（第一阶段未包含 Wayland/PipeWire 与 X11 采集及输入实现）。从本机查看其他电脑不受影响。",
+  screen_platform_unsupported: "此系统或当前桌面会话暂不支持被远程查看或控制（Linux 当前仅支持 X11，暂不支持 Wayland/PipeWire）。从本机查看其他电脑不受影响。",
+  screen_linux_wayland_unsupported: "Linux Wayland 暂不支持被远程查看或控制（当前仅支持 X11；Wayland/PipeWire 采集与输入方案尚待支持）。从本机查看其他电脑不受影响。",
   screen_permission_settings_failed: "系统设置未能打开，请在系统设置 → 隐私与安全性中打开对应权限页面后重试。",
   screen_permission_request_failed: "系统权限请求未完成，请重试或在系统设置 → 隐私与安全性中添加 TaroBird。",
   host_directory_conflict: "检测到多份主机数据，请先解决主机目录冲突，再重试屏幕服务。",
@@ -161,11 +163,19 @@ export const SCREEN_ERROR_MESSAGES_UNKNOWN_TARGET: Readonly<Record<string, strin
   screen_accessibility_denied: "目标电脑暂时不接受远程输入，请在那台电脑上检查后再开始控制。",
   screen_input_denied: "目标电脑没有接受远程输入，控制已停止。请在那台电脑上检查后重试。",
 });
+/** Overrides for a Linux X11 target where the Windows sentence refers to
+ * elevated windows or Windows security prompts. */
+export const SCREEN_ERROR_MESSAGES_LINUX: Readonly<Record<string, string>> = Object.freeze({
+  screen_capture_denied: "目标电脑已锁定或当前 X11 会话暂时无法采集屏幕，请在那台电脑上检查后重新连接。",
+  screen_locked: "目标电脑已锁定或切换到了其他会话，请在那台电脑上解锁后重新连接。",
+  screen_input_denied: "目标电脑没有接受远程输入，控制已停止。请在那台电脑上检查 X11 会话状态后重试。",
+});
 /** Host/native reasons are snake_case codes. Anything else is client or
  * platform text (e.g. "The request was aborted.") and is never displayed. */
 export const isScreenReasonCode = (reason: string) => /^[a-z][a-z0-9_]*$/.test(reason);
-export function screenError(reason: string, target: "macos" | "windows" | "unknown" = "macos") {
+export function screenError(reason: string, target: ScreenTargetPlatform | "unknown" = "macos") {
   const specific = target === "windows" ? SCREEN_ERROR_MESSAGES_WINDOWS[reason]
+    : target === "linux" ? SCREEN_ERROR_MESSAGES_LINUX[reason] ?? SCREEN_ERROR_MESSAGES_WINDOWS[reason]
     : target === "unknown" ? SCREEN_ERROR_MESSAGES_UNKNOWN_TARGET[reason] ?? SCREEN_ERROR_MESSAGES_WINDOWS[reason] : undefined;
   const message = specific || SCREEN_ERROR_MESSAGES[reason];
   if (message) return t(message);

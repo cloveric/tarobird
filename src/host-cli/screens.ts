@@ -12,7 +12,7 @@ export async function screenCommand(client: LocalHostClient, sub: string, device
   // This CLI reads a Windows desktop as well as a Mac's; see `HubRemoteScreen.status`.
   const includeUdpStatus = client.supports(REMOTE_SCREEN_UDP_BOOST_CAPABILITY);
   const includeAudio = client.supports(REMOTE_SCREEN_AUDIO_CAPABILITY);
-  const query = `includeWindows=1${includeUdpStatus ? "&includeUdpStatus=1" : ""}${includeAudio ? "&includeAudio=1" : ""}`;
+  const query = `includeWindows=1&includeLinux=1${includeUdpStatus ? "&includeUdpStatus=1" : ""}${includeAudio ? "&includeAudio=1" : ""}`;
   const status = screenStatusSchema.parse(await client.request(`/api/screens/status?${query}`));
   if (sub === "status") return status;
   if (!["configure", "enable", "disable", "allow", "revoke"].includes(sub)) throw new Error("未知 screens 命令。");

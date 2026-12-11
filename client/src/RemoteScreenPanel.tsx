@@ -1,4 +1,4 @@
-import { screenModifierModeApplies, screenShortcuts, type ScreenModifierMode } from "../../src/client-protocol/screen-keys.js";
+import { screenModifierModeApplies, screenShortcuts, type ScreenModifierMode, type ScreenTargetPlatform } from "../../src/client-protocol/screen-keys.js";
 import { SCREEN_SHORTCUT_MOD, ScreenFullscreenShortcutMapper, screenFullscreenShortcutSummary, type ScreenShortcutKeyInput } from "../../src/client-protocol/screen-fullscreen-shortcuts.js";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Capacitor } from "@capacitor/core";
@@ -132,7 +132,7 @@ function ScreenMetricsOverlay({ metrics, activeRoute, inputTransport, udpStatus,
   </div>;
 }
 
-export function ScreenLastAutoStopNotice({ record, target }: { record: ScreenAutoRelease; target: "macos" | "windows" | "unknown" }) {
+export function ScreenLastAutoStopNotice({ record, target }: { record: ScreenAutoRelease; target: ScreenTargetPlatform | "unknown" }) {
   const validCode = isScreenReasonCode(record.reason) ? record.reason.slice(0, 120) : undefined;
   return <p className="screen-last-auto-stop" data-screen-auto-stop={validCode}>
     <span>{t("上次自动停止（{0}）：{1}", record.time, screenError(record.reason, target))}</span>
@@ -169,7 +169,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   lifecycles.current.set(connection,lifecycle);
   const retire=()=>{const task=lifecycle.retiring.catch(()=>undefined).then(async()=>{for(const id of lifecycle.sessions){await connection.screenStop(id);lifecycle.sessions.delete(id);}});lifecycle.retiring=task;return task;};
   const [modifierMode, setModifierMode] = useState<ScreenModifierMode>("command"), lastClick = useRef<{button:number;x:number;y:number;at:number;count:1|2|3}|undefined>(undefined);
-  const knownTarget = useRef<{connection:HubConnection;platform:"macos"|"windows"}|undefined>(undefined);
+  const knownTarget = useRef<{connection:HubConnection;platform:ScreenTargetPlatform}|undefined>(undefined);
   const tcpHint = useRef<{connection: HubConnection; url?: string; route?: ScreenRouteKind}>(undefined);
   const visibleNow=useRef(visible);visibleNow.current=visible;
   const panel=useRef<HTMLElement>(null),canvas=useRef<HTMLCanvasElement>(null),video=useRef<HTMLVideoElement>(null),audio=useRef<HTMLAudioElement>(null),keyboardButton=useRef<HTMLButtonElement>(null),tray=useRef<HTMLDivElement>(null),viewer=useRef<RemoteScreenViewer>(undefined),attempt=useRef(0);
@@ -842,7 +842,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     {state.state !== "closed" && !udpConnected && <button onMouseDown={e=>e.preventDefault()} onClick={()=>{viewer.current?.requestKeyframe();setTools(false);}}>{t("刷新画面")}</button>}
     <label className="screen-display">{t("显示器")}<select aria-label={t("显示器")} value={display} onChange={e=>{disconnect();setDisplay(e.target.value);}}>{status?.desktop?.displays.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
     <div className="screen-shortcuts"><details><summary onMouseDown={e=>e.preventDefault()}>{t("发送组合键")}</summary><div>{screenShortcuts(target).map(shortcut=><button key={shortcut.id} disabled={!state.controlling} onMouseDown={e=>e.preventDefault()} onClick={e=>{canvas.current?.focus();if(!mobile)viewer.current?.resumeInput();for(const code of shortcut.codes)viewer.current?.input({kind:"key",code,down:true});for(const code of [...shortcut.codes].reverse())viewer.current?.input({kind:"key",code,down:false});e.currentTarget.closest("details")?.removeAttribute("open");}}>{shortcut.label[locale] ?? shortcut.label.en}</button>)}</div></details>{remap&&<select aria-label={controller==="windows"?t("Windows 修饰键"):t("Mac 修饰键")} value={modifierMode} onChange={e=>{releaseControl();setModifierMode(e.target.value as ScreenModifierMode);}}>{controller==="windows"?<><option value="command">Ctrl → ⌘ · Win → ⌃</option><option value="physical">Ctrl → ⌃ · Win → ⌘</option></>:<><option value="command">⌘ → Ctrl · ⌃ → Win</option><option value="physical">⌃ → Ctrl · ⌘ → Win</option></>}</select>}</div>
-    {!mobile&&<div className="screen-bottom"><button onClick={()=>{releaseControl();setShowText(v=>!v);}}>{t("发送文本")}</button><span>{target==="windows"?<>{remap&&<>{modifierMode==="command"?t("Command 对应 Ctrl，Control 对应 Win，Option 对应 Alt"):t("Control 对应 Ctrl，Command 对应 Win，Option 对应 Alt")}{" · "}</>}{t("按键按键位发送，字符由目标电脑的键盘布局决定。")}</>:windows?(modifierMode==="command"?t("Ctrl 对应 Command，Win 对应 Control，Alt 对应 Option"):t("Windows：Ctrl 对应 Control，Win 对应 Command，Alt 对应 Option")):t("点击聊天输入框会立即停止远端控制。")}</span></div>}
+    {!mobile&&<div className="screen-bottom"><button onClick={()=>{releaseControl();setShowText(v=>!v);}}>{t("发送文本")}</button><span>{target!=="macos"?<>{remap&&<>{modifierMode==="command"?t("Command 对应 Ctrl，Control 对应 Win，Option 对应 Alt"):t("Control 对应 Ctrl，Command 对应 Win，Option 对应 Alt")}{" · "}</>}{t("按键按键位发送，字符由目标电脑的键盘布局决定。")}</>:windows?(modifierMode==="command"?t("Ctrl 对应 Command，Win 对应 Control，Alt 对应 Option"):t("Windows：Ctrl 对应 Control，Win 对应 Command，Alt 对应 Option")):t("点击聊天输入框会立即停止远端控制。")}</span></div>}
     {!mobile&&showText&&<div className="screen-text"><textarea aria-label={t("发送到远端的文本")} maxLength={2048} value={text} onChange={e=>setText(e.target.value)} placeholder={t("在这里输入或粘贴中文文本，不会同步剪贴板。")}/><button disabled={!text||!state.controlling} onMouseDown={e=>e.preventDefault()} onClick={()=>{canvas.current?.focus();if(!mobile)viewer.current?.resumeInput();if(viewer.current?.input({kind:"text",text}))setText("");}}>{t("发送到远端")}</button><p>{t("编辑完成后点击开始控制，再发送文本。")}</p></div>}
     </div>}
     {desktopFullscreen&&<button type="button" className="screen-reveal screen-reveal-collapse" aria-label={t("隐藏屏幕工具栏")} aria-expanded={chromeVisible} aria-keyshortcuts="Control+Alt+Shift+T" title={t("隐藏屏幕工具栏（{0}）",FULLSCREEN_TOOLBAR_SHORTCUT_LABEL)} onMouseDown={e=>e.preventDefault()} onClick={()=>collapseChrome()}><ChevronUp size={13} aria-hidden="true"/></button>}

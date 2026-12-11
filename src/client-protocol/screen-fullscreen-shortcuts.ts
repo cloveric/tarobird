@@ -77,10 +77,24 @@ export function screenFullscreenShortcutSummary(
       { id: "screenshot", from: "PrintScreen", to: "Win+Shift+S" },
     ];
   }
+  if (controller === "windows" && target === "linux") {
+    return [
+      { id: "app-switcher", from: "Alt+Tab", to: "Alt+Tab" },
+      { id: "activities", from: "Win", to: "Super" },
+      { id: "close-window", from: "Alt+F4", to: "Alt+F4" },
+    ];
+  }
   if (controller === "mac" && target === "windows") {
     return [
       { id: "app-switcher", from: "⌘Tab", to: "Alt+Tab" },
       { id: "start-search", from: "⌘Space", to: "Win" },
+      { id: "ctrl-arrows", from: "⌃← / ⌃→", to: "Ctrl+← / Ctrl+→" },
+    ];
+  }
+  if (controller === "mac" && target === "linux") {
+    return [
+      { id: "app-switcher", from: "⌘Tab", to: "Alt+Tab" },
+      { id: "activities", from: "⌘Space", to: "Super" },
       { id: "ctrl-arrows", from: "⌃← / ⌃→", to: "Ctrl+← / Ctrl+→" },
     ];
   }
@@ -218,7 +232,7 @@ export class ScreenFullscreenShortcutMapper {
   }
 
   private defersWin(): boolean {
-    return this.config.fullscreenShortcutsEnabled && this.config.controller === "mac" && this.config.target === "windows";
+    return this.config.fullscreenShortcutsEnabled && this.config.controller === "mac" && (this.config.target === "windows" || this.config.target === "linux");
   }
 
   /** `mayDefer: false` sends a Win key at once (only the deliberate ⌘Space → Win tap). */
@@ -348,11 +362,11 @@ export class ScreenFullscreenShortcutMapper {
       this.handleWindowsToMac(input, ctrl, alt, shift, out);
       return { events: out, releaseControl: false };
     }
-    if (this.config.controller === "windows" && this.config.target === "windows") {
+    if (this.config.controller === "windows" && (this.config.target === "windows" || this.config.target === "linux")) {
       this.handleWindowsToWindows(input, ctrl, alt, native, out);
       return { events: out, releaseControl: false };
     }
-    if (this.config.controller === "mac" && this.config.target === "windows") {
+    if (this.config.controller === "mac" && (this.config.target === "windows" || this.config.target === "linux")) {
       this.handleMacToWindows(input, ctrl, alt, shift, meta, native, out);
       return { events: out, releaseControl: false };
     }

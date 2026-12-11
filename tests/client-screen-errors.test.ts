@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import english from "../client/src/locales/en.json" with { type: "json" };
 import japanese from "../client/src/locales/ja.json" with { type: "json" };
 import { setLocale } from "../client/src/i18n.js";
-import { SCREEN_ERROR_MESSAGES, SCREEN_ERROR_MESSAGES_UNKNOWN_TARGET, SCREEN_ERROR_MESSAGES_WINDOWS, isScreenReasonCode, screenError } from "../client/src/screen-errors.js";
+import { SCREEN_ERROR_MESSAGES, SCREEN_ERROR_MESSAGES_LINUX, SCREEN_ERROR_MESSAGES_UNKNOWN_TARGET, SCREEN_ERROR_MESSAGES_WINDOWS, isScreenReasonCode, screenError } from "../client/src/screen-errors.js";
 
 afterEach(() => { setLocale("zh"); vi.unstubAllGlobals(); });
 const placeholders = (value: string) => [...value.matchAll(/\{\d+\}/g)].map(match => match[0]).sort().join();
@@ -129,13 +129,31 @@ it("when the target's platform is unknown, no sentence assumes a Mac or a Window
   setLocale("zh");
   expect(screenError("screen_locked", "macos")).toBe(SCREEN_ERROR_MESSAGES.screen_locked);
   expect(screenError("screen_input_denied", "windows")).toBe(SCREEN_ERROR_MESSAGES_WINDOWS.screen_input_denied);
-  expect(screenError("screen_platform_unsupported", "unknown")).toContain("Linux 暂不支持");
+  expect(screenError("screen_input_denied", "linux")).toBe(SCREEN_ERROR_MESSAGES_LINUX.screen_input_denied);
+  expect(screenError("screen_platform_unsupported", "unknown")).toContain("X11");
+  expect(screenError("screen_linux_wayland_unsupported", "unknown")).toContain("Wayland/PipeWire");
+  for (const [reason, message] of Object.entries(SCREEN_ERROR_MESSAGES_LINUX)) {
+    expect(SCREEN_ERROR_MESSAGES[reason], reason).toBeTruthy();
+    expect(mac.test(message) || windowsOnly.test(message), reason).toBe(false);
+    expect(dictionary[message]?.trim(), reason).toBeTruthy();
+    expect((japanese as Record<string, string>)[message]?.trim(), reason).toBeTruthy();
+  }
+  for (const reason of Object.keys(SCREEN_ERROR_MESSAGES)) {
+    const text = screenError(reason, "linux");
+    expect(mac.test(text) || windowsOnly.test(text), `linux:${reason}: ${text}`).toBe(false);
+  }
   setLocale("en");
   expect(screenError("screen_platform_unsupported", "unknown")).toContain("Linux");
   expect(screenError("screen_platform_unsupported", "unknown")).toContain("Wayland/PipeWire");
+  expect(screenError("screen_linux_wayland_unsupported", "unknown")).toContain("Wayland/PipeWire");
+  for (const reason of Object.keys(SCREEN_ERROR_MESSAGES)) {
+    const text = screenError(reason, "linux");
+    expect(macEnglish.test(text) || windowsEnglish.test(text), `linux-en:${reason}: ${text}`).toBe(false);
+  }
   setLocale("ja");
   expect(screenError("screen_platform_unsupported", "unknown")).toContain("Linux");
   expect(screenError("screen_platform_unsupported", "unknown")).toContain("Wayland/PipeWire");
+  expect(screenError("screen_linux_wayland_unsupported", "unknown")).toContain("Wayland/PipeWire");
   setLocale("zh");
 });
 

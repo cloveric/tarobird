@@ -36,12 +36,13 @@ export function RemoteScreenSettings({ connection, local, open, openBlocked, bus
   const devicePermissions = useRef<HTMLDetailsElement>(null);
   const current = snapshot?.connection === connection ? snapshot : undefined;
   const status = current?.status, native = localDesktop ? current?.native : undefined;
-  // This computer's system cannot be a target at all. Reinstalling does not
-  // help, and the switch and grants would suggest that it does.
-  const targetUnsupported = native?.supported === false && native.reason === "screen_platform_unsupported";
-  // What the sentences call the controlled computer: a Windows one has no Mac
-  // permissions to point at. A remote Host without a desktop does not say.
-  const target = status?.desktop?.platform ?? (localWindows ? "windows" : localMac ? "macos" : "unknown");
+  // This computer's system or display session cannot be a target at all.
+  // Reinstalling does not help, and the switch and grants would suggest that it does.
+  const waylandUnsupported = native?.supported === false && native.reason === "screen_linux_wayland_unsupported";
+  const targetUnsupported = native?.supported === false && (native.reason === "screen_platform_unsupported" || waylandUnsupported);
+  // What the sentences call the controlled computer: Windows and Linux have no
+  // Mac permissions to point at. A remote Host without a desktop does not say.
+  const target = status?.desktop?.platform ?? (localWindows ? "windows" : localLinux ? "linux" : localMac ? "macos" : "unknown");
   useEffect(() => {
     if (!viewerApp) return;
     const scope = {}; lifetime.current = scope;
@@ -104,23 +105,25 @@ export function RemoteScreenSettings({ connection, local, open, openBlocked, bus
   const requestedPermissionGranted = permissionRequest?.kind === "capture" ? permissions?.capture === "granted"
     : permissionRequest?.kind === "accessibility" ? permissions?.accessibility : permissionRequest?.kind === "input-monitoring" ? permissions?.inputMonitoring : false;
   const blocked = targetUnsupported
-    ? (localLinux
-      ? t("Linux 暂不支持远程屏幕控制（第一阶段未包含 Wayland/PipeWire 与 X11 采集和输入实现）。从这台电脑查看其他电脑不受影响。")
-      : t("这台电脑的系统暂时不能被远程查看或控制。从这台电脑查看其他电脑不受影响。"))
+    ? (waylandUnsupported
+      ? t("Linux Wayland 暂不支持远程屏幕控制（当前仅支持 X11；Wayland/PipeWire 采集与输入方案尚待支持）。从这台电脑查看其他电脑不受影响。")
+      : localLinux
+        ? t("当前 Linux 会话暂不支持远程屏幕控制（当前仅支持 X11，暂不支持 Wayland/PipeWire）。从这台电脑查看其他电脑不受影响。")
+        : t("这台电脑的系统暂时不能被远程查看或控制。从这台电脑查看其他电脑不受影响。"))
     : openBlocked || (state.status !== "online" ? t("主机暂时离线，请恢复连接后重试。")
     : !state.screenAvailable ? t("此主机需要更新后才能使用远程屏幕。")
     : !status ? current?.error ? t("无法读取屏幕状态，请刷新重试。") : t("正在读取屏幕状态，请稍候或刷新。")
     : !status.enabled ? screenError("screen_disabled", target)
     : status.permission === "none" ? t("此设备尚未获得查看授权。")
     // A remote Host without a registered desktop does not say which system it runs.
-    : !status.desktop ? !local ? t("屏幕服务尚未注册。请在目标电脑上打开 TaroBird 并检查。") : localWindows ? t("屏幕服务尚未注册，请在这台电脑检查或重试屏幕服务。") : t("屏幕服务尚未注册，请在目标 Mac 检查或重试屏幕服务。")
+    : !status.desktop ? !local ? t("屏幕服务尚未注册。请在目标电脑上打开 TaroBird 并检查。") : (localWindows || localLinux) ? t("屏幕服务尚未注册，请在这台电脑检查或重试屏幕服务。") : t("屏幕服务尚未注册，请在目标 Mac 检查或重试屏幕服务。")
     : status.desktop.locked ? screenError("screen_locked", target)
     : status.desktop.capture !== "granted" ? screenError("screen_capture_denied", target)
     : !status.desktop.displays.length ? screenError("screen_display_unavailable", target) : !open ? t("此入口暂时无法打开屏幕，请重新打开连接设置。") : "");
   const error = actionError || current?.error || current?.nativeError;
   const nativePhase = native?.phase === "starting" ? t("正在启动") : native?.phase === "connecting" ? t("正在连接主机")
     : native?.phase === "registered" ? t("已注册") : native?.phase === "retrying" ? t("等待重试") : native?.phase === "failed" ? t("启动失败") : undefined;
-  const serviceState = targetUnsupported ? (localLinux ? t("Linux 暂不支持") : t("暂不支持")) : native && !native.supported ? t("不可用")
+  const serviceState = targetUnsupported ? (waylandUnsupported ? t("Wayland 暂不支持") : localLinux ? t("Linux 暂不支持") : t("暂不支持")) : native && !native.supported ? t("不可用")
     : nativePhase && native?.phase !== "registered" ? nativePhase
     : !status ? current?.error ? t("未知") : t("正在读取…")
     : status.desktop ? t("已注册") : native?.registered ? t("等待主机确认")
@@ -294,6 +297,12 @@ export function RemoteScreenSettings({ connection, local, open, openBlocked, bus
           : !permissions.accessibility ? native.error === "screen_stale_record_invalid" ? screenError("screen_stale_record_invalid", "windows") : t("上一次远程控制按下的按键还没有全部松开，暂时不能被控制；回到桌面后会自动完成。")
           : t("这台电脑可以被查看和控制。Windows 不需要另外授予系统权限。")}</p>
       </div>}
+      {localLinux && native?.supported && permissions && <div className="screen-local-state">
+        <h4>{t("本机状态")}</h4>
+        <p className="screen-settings-intro" role="status">{permissions.capture !== "granted" ? t("当前 X11 会话已锁定或切换到了其他会话，暂时不能被查看或控制。")
+          : !permissions.accessibility ? native.error === "screen_stale_record_invalid" ? screenError("screen_stale_record_invalid", "linux") : t("上一次远程控制按下的按键还没有全部松开，暂时不能被控制；回到桌面后会自动完成。")
+          : t("这台电脑（Linux X11）可以被查看和控制，不需要另外授予系统权限。")}</p>
+      </div>}
       <details className="screen-device-permissions" ref={devicePermissions}>
         <summary>{t("设备授权")}</summary>
         <p>{t("配对和总开关不会自动授权设备。")}</p>
@@ -302,7 +311,9 @@ export function RemoteScreenSettings({ connection, local, open, openBlocked, bus
     </>; })()}
     {!targetUnsupported && <details className="screen-permission-explanation"><summary>{t("权限说明")}</summary><p>{localWindows
       ? t("Windows 不需要另外授予系统权限。锁屏和安全提示出现时共享会停止；以管理员身份运行的窗口能看到，但不能被远程控制。配对和总开关不会自动授权设备。")
-      : t("查看只需屏幕录制权限；远程控制还需辅助功能与输入监控。配对和总开关不会自动授权设备。")}</p></details>}
+      : localLinux
+        ? t("Linux X11 不需要另外授予系统权限；锁屏或切换会话时共享会停止，本机移动鼠标或按键会立即接管。当前仅支持 X11，暂不支持 Wayland。配对和总开关不会自动授权设备。")
+        : t("查看只需屏幕录制权限；远程控制还需辅助功能与输入监控。配对和总开关不会自动授权设备。")}</p></details>}
 
   </section>;
 }

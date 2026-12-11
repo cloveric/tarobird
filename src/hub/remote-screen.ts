@@ -44,7 +44,7 @@ const secret = () => randomBytes(32).toString("base64url");
 const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll("-", "")}`;
 export type ScreenControlSink = { send(value: unknown): boolean; close(reason: string): void };
 /** What the asking client can read; from the request, never from the signed policy. */
-export type ScreenViewerOptions = { windows?: boolean; localCursor?: boolean; hideCursorStatus?: boolean; hideCursorCapable?: boolean; hideCursor?: boolean; udpStatus?: boolean; udpRelaySelection?: boolean; audio?: boolean; rtc?: boolean; rtcH264?: boolean; rtcInput?: boolean; rtcHandover?: boolean; rtcAudio?: boolean; rtcRelayFirst?: boolean; route?: ScreenTcpRouteKind; relayId?: string };
+export type ScreenViewerOptions = { windows?: boolean; linux?: boolean; localCursor?: boolean; hideCursorStatus?: boolean; hideCursorCapable?: boolean; hideCursor?: boolean; udpStatus?: boolean; udpRelaySelection?: boolean; audio?: boolean; rtc?: boolean; rtcH264?: boolean; rtcInput?: boolean; rtcHandover?: boolean; rtcAudio?: boolean; rtcRelayFirst?: boolean; route?: ScreenTcpRouteKind; relayId?: string };
 export type ScreenMediaSink = { send(bytes: Uint8Array): boolean; configure(stream: ScreenStream): boolean; close(reason: string): void };
 type Lease = { id: string; expiresAt: number; deadlineMono: number; ready: boolean; sequence: number; heldKeys: Set<string>; heldButtons: Set<number>; challenge: { nonce: string; validUntil: number; validUntilMono: number; leaseUntilMono: number } };
 type Frame = { rtc?: Rtc; key: boolean; captureMs: number; captureMono: number; confirmed: boolean; streamGeneration: number; pendingAck: boolean };
@@ -276,7 +276,9 @@ export class HubRemoteScreen {
     const sink = this.service; this.service = undefined; this.desktop = undefined; this.serviceEpoch = ""; this.serviceFeatures = new Set();
     sink?.close(reason);
   }
-  private readableBy(viewer: ScreenViewerOptions, platform = this.desktop?.platform): boolean { return platform === "macos" || platform === "windows" && viewer.windows === true; }
+  private readableBy(viewer: ScreenViewerOptions, platform = this.desktop?.platform): boolean {
+    return platform === "macos" || platform === "windows" && viewer.windows === true || platform === "linux" && viewer.linux === true;
+  }
   /** `viewer` as for `status`: a client that cannot read a Windows desktop
    * would drive it with Mac keys and shortcuts, so it is refused, not served. */
   async open(session: AuthSession, raw: unknown, viewer: ScreenViewerOptions & { rtcHd?: boolean } = {}): Promise<ScreenJoin> {

@@ -110,7 +110,7 @@ else {
     screenService = new ScreenService({ electron, addon, stateDir: paths.stateDir, log: code => console.warn('TaroBird screen:', code),
       hostControl: { ticket: desktopId => desktopScreenTicket(paths.hostStateDir, desktopId) },
       captureHost: hooks => new ScreenCaptureHost({ electron, root: path.join(application, 'screen-capture'), preload: path.join(application, 'screen-capture-preload.cjs'),
-        resolveSource: display => desktopSource(electron.desktopCapturer, display), ...hooks }),
+        resolveSource: display => desktopSource(electron.desktopCapturer, display, { displayCount: electron.screen.getAllDisplays().length }), ...hooks }),
       onSharing: items => { lifecycle.setSharing(items); (screenIndicator ??= new ScreenIndicator({ electron, root: path.join(application, 'screen-capture') })).update(items); },
       isUpdating: () => updater?.installing === true });
     // Main-initiated local Host control goes through the main window's own
