@@ -6,6 +6,7 @@ export {
   isSideEffectConfirmationQuestion,
   matchUpstreamAnswerToOptions,
   resolveAutonomousAskUserQuestion,
+  TEAMWORK_AUTO_RESOLVE_ANSWER_NOTE,
   type AutonomousQuestionResolution,
   type NormalizedTeamworkQuestion,
   type NormalizedTeamworkQuestionOption,
