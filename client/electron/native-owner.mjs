@@ -172,6 +172,18 @@ export class NativeOwner {
     }
   }
 
+  /** Main-initiated local Host status/stop (the Quit prompt, #814). Same
+   * helper, migration gate and bundle fence as the App's own `desktop_host`;
+   * never reachable from a renderer or Bot. */
+  async hostCommand(action) {
+    if (!['status', 'stop'].includes(action)) throw new Error('invalid_desktop_host_action');
+    if (this.#destroyed) throw new Error('native_document_retired');
+    if (this.services?.migration && !this.services.migration.ready) throw new Error('migration_not_complete');
+    this.beforeNativeStart('host-command');
+    const helper = await this.#native(this.#generation);
+    return helper.call('desktop_host', { action });
+  }
+
   retire(retireServices = true) {
     this.services?.retireScreen?.();
     ++this.#generation;

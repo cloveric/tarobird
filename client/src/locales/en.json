@@ -8638,5 +8638,20 @@
   "Linux 暂不支持": "Not yet supported on Linux",
   "Linux 电脑": "Linux computer",
   "在桌面环境的系统设置中管理 TaroBird 的通知。": "Manage TaroBird notifications in your desktop environment's system settings.",
-  "请在桌面环境的系统通知设置中找到 TaroBird。": "Find TaroBird in your desktop environment's notification settings."
+  "请在桌面环境的系统通知设置中找到 TaroBird。": "Find TaroBird in your desktop environment's notification settings.",
+  "本机主机": "Local host",
+  "运行中 · {0} 个 Bot 正在工作": "Running · Bots working: {0}",
+  "停止本机主机": "Stop local host",
+  "正在停止本机主机…": "Stopping local host…",
+  "停止后这台电脑上的 Bot 不再工作，手机也连不上它；随时可以在这里重新启动。": "After stopping, Bots on this computer stop working and phones can't connect to it. You can start it again here at any time.",
+  "停止本机主机？": "Stop the local host?",
+  "{0} 个 Bot 正在工作，停止会中断这些任务。": "Bots working: {0}. Stopping interrupts their tasks.",
+  "正在进行的任务会被中断。": "Any running tasks will be interrupted.",
+  "这台电脑上的 Bot 不再工作，手机也连不上它。": "Bots on this computer stop working, and phones can't connect to it.",
+  "本机主机会保持停止，App 不会自动重新启用；需要时在「设备与网络」点「启动本机主机」。": "The local host stays stopped and the App won't turn it back on by itself. When needed, choose \"Start local host\" in Devices & network.",
+  "未能停止本机主机，它可能仍在运行。请稍后再试；仍失败时在终端运行 tarobot stop 查看原因。": "Couldn't stop the local host; it may still be running. Try again later. If it keeps failing, run tarobot stop in a terminal to see why.",
+  "退出 TaroBird 时": "When quitting TaroBird",
+  "每次询问": "Ask every time",
+  "只退出 App": "Quit App only",
+  "同时停止本机主机": "Also stop local host"
 }

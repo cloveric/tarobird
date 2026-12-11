@@ -647,6 +647,26 @@ before any Hub starts. Hosts run by an OS service manager keep requiring
 `host-cli-start-migration`, `local-host-start`, browser `local-host-start`,
 `local-host-start-network`.
 
+## Stopping the local Host from the App and at Quit (#814)
+
+Devices & network ▸ this computer's Host ▸ "运行" offers "Stop local host" only
+for a running, App-managed Host (`desktop_host` status without `supervisor`);
+after an in-App confirmation it runs the same `desktop_host` `stop` as
+`tarobot stop`, so the Host stays stopped and the #63 start entry takes over
+(`local-host-run.ts`, `NetworkManager.tsx`; `recoverLocalController` reports
+`stopped` for an explicit stop while connected). At Quit, `electron/lifecycle.mjs`
+asks `electron/quit-host.mjs` once per attempt, before `prepareQuit`, with a
+native dialog (remembered choice in the profile's `quit-host.json`, also set in
+Settings ▸ General). "Quit and stop Host" stops through `NativeOwner.hostCommand`
+after pages agreed; a failed stop keeps the App open. Only that path writes a
+one-shot marker that makes the next launch run the explicit `start`. Restart,
+update handoff, OS shutdown/logoff (`powerMonitor` `shutdown`; Windows
+`query-session-end`/`session-end`) and closing the window never ask. The
+working-Bot count is the Hub's `/api/ops` `activeTurns`, read by the App
+document within a bound; unknown means no count claim. Regressions:
+`electron/tests/quit-host`, `lifecycle`, `native-owner`, `local-host-run`,
+browser `local-host-stop`.
+
 ## Windows physical Host directory admission
 
 `host-cli/windows-state-admission.ts` owns the shared physical-view and package-context gate for desktop, CLI, initialization and service/runtime handoff. `host-launcher/src/storage_probe.rs` is the read-only native probe, also reused by native desktop/reset entry points. `hub/cli.ts` holds the path admission lease, and `hub/server.ts` holds the identity lease for the lifetime of the Hub. `host-cli/directory-recovery.ts` owns read-only recovery plan/hash verification; it does not migrate or merge state. `local-controller.ts` reuses native proof at boot and recovery, while `HostApp.tsx` publishes verified pool state and scoped diagnostics.
