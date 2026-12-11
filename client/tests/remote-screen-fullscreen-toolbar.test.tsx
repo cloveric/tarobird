@@ -72,6 +72,8 @@ vi.mock("../src/remote-screen-viewer.js", () => ({
     setHideTargetCursor = vi.fn((next: boolean) => { this.desiredHideTargetCursor = next; return true; });
     pauseInput = vi.fn();
     resumeInput = vi.fn();
+    // Viewer API added by the fullscreen system shortcuts PR (#760).
+    setFullscreenShortcuts = vi.fn();
 
     constructor(_join: unknown, _canvas: HTMLCanvasElement, onState: (value: ViewerState) => void) {
       this.onState = onState;

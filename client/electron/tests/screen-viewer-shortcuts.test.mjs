@@ -208,6 +208,33 @@ test('native escape hatch (Ctrl+Alt+Shift+Esc) notifies renderer, releases Hub l
   }
 });
 
+test('window blur keeps the control lease (#777) but stops the native shortcut hook until input focus returns', async () => {
+  const h = await viewerHarness({ platform: 'win32', fullscreen: true });
+  try {
+    await h.grantLease();
+    h.fromPage({ type: 'input-focus', enabled: true, sessionId: 'screen_shortcuts', generation: 'gen_1' });
+    h.fromPage({ type: 'fullscreen-shortcuts', enabled: true, sessionId: 'screen_shortcuts', generation: 'gen_1' });
+    assert.equal(h.addon.running, true);
+
+    h.state.focused = false;
+    h.viewers.windowBlur();
+    assert.equal(h.addon.running, false);
+    assert.equal(h.addon.stops, 1);
+    assert.ok(h.main.posted.some(m => m?.type === 'shortcut-capture-state' && m.active === false));
+    await new Promise(r => setTimeout(r, 50));
+    assert.equal(h.viewers.viewers.get('screen_shortcuts')?.canControl, true);
+    assert.equal(h.received.some(m => m.type === 'release'), false);
+
+    // Focus back + renderer re-reports input focus -> hook restarts on the same lease.
+    h.state.focused = true;
+    h.fromPage({ type: 'input-focus', enabled: true, sessionId: 'screen_shortcuts', generation: 'gen_1' });
+    assert.equal(h.addon.running, true);
+    assert.equal(h.addon.starts.length, 2);
+  } finally {
+    h.close();
+  }
+});
+
 test('missing macOS permission is reported cleanly to the renderer without closing the viewer', async () => {
   const h = await viewerHarness({ platform: 'darwin', fullscreen: true, startError: 'screen_shortcut_permission_required' });
   try {

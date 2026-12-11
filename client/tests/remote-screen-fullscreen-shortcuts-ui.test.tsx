@@ -356,6 +356,28 @@ describe("Fullscreen shortcut preferences, Keyboard Lock, and UI", () => {
       .slice(sentKeys.length);
     expect(keysAfterFailure).toEqual(["+AltLeft", "-AltLeft"]);
 
+    // Window blur keeps the lease (#777) but pauses input: native capture and Keyboard Lock
+    // stop and nothing is released; focus back resumes input and re-engages capture.
+    const releasesBeforeBlur = portMessages.filter(m => m.type === "release").length;
+    const unlocksBeforeBlur = dom.keyboardUnlock.mock.calls.length;
+    await act(async () => {
+      dom.setHasFocus(false);
+      dom.window.dispatchEvent(new dom.window.Event("blur"));
+      await Promise.resolve();
+    });
+    expect(portMessages.filter(m => m.type === "release").length).toBe(releasesBeforeBlur);
+    expect(portMessages.filter(m => m.type === "fullscreen-shortcuts").at(-1)).toMatchObject({ enabled: false });
+    expect(dom.keyboardUnlock.mock.calls.length).toBeGreaterThan(unlocksBeforeBlur);
+    expect(dom.container.textContent).toContain("已暂停输入，点击画面继续");
+    await act(async () => {
+      dom.setHasFocus(true);
+      dom.window.dispatchEvent(new dom.window.Event("focus"));
+      await Promise.resolve();
+    });
+    expect(dom.container.textContent).not.toContain("已暂停输入，点击画面继续");
+    expect(portMessages.filter(m => m.type === "fullscreen-shortcuts").at(-1)).toMatchObject({ enabled: true });
+    expect(portMessages.filter(m => m.type === "release").length).toBe(releasesBeforeBlur);
+
     // Toggling the setting OFF while in fullscreen control immediately unlocks Keyboard Lock & stops capture.
     const toggle = dom.container.querySelector<HTMLInputElement>('.screen-shortcut-setting input[type="checkbox"]')!;
     await act(async () => {
