@@ -2512,6 +2512,8 @@
   "显示模型图标": "Show model icons",
   "当前配置模型：{0}": "Configured model: {0}",
   "引擎默认品牌：{0}，具体模型未指定": "Engine default brand: {0}; model not specified",
+  "引擎：{0}": "Engine: {0}",
+  "{0} · 模型 {1}": "{0} · model {1}",
   "回到接入前的会话。": "Return to the session used before connecting.",
   "Bot 将从新的上下文开始，不再带入之前的聊天内容。": "The Bot starts with fresh context, without the previous chat content.",
   "只清除已选会话，不撤销已经发生的切换。": "Clear the session selection. Previous session switches are not undone.",

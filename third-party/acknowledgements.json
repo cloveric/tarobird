@@ -207,8 +207,8 @@
       "version": "monochrome mark",
       "license": "Trademark notice",
       "licenseFile": "third-party/licenses/pi-mark.txt",
-      "usage": "Monochrome mark identifying the supported Pi engine in product documentation artwork",
-      "location": "assets/product/engines.png"
+      "usage": "Monochrome mark identifying the supported Pi engine in the App and product documentation artwork",
+      "location": "client/src/assets/model-brands/pi.svg, assets/product/engines.png"
     },
     {
       "id": "bricolage-grotesque",
