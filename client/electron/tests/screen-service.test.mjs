@@ -542,3 +542,141 @@ test('a target-side RTC failure closes only its own capture sender before TCP re
   control.receive({ type: 'rtc-close', sessionId: session.id, nonce: active });
   assert.deepEqual(commands.filter(c => c.type === 'rtc-close').map(c => c.nonce), [probe, active]);
 });
+
+test('ScreenService advertises screen.hide-cursor.v1 without native screenCursorShape and keeps cursor hidden across control leases', async t => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'screen-hide-cursor-'));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  let hooks;
+  const ws = sockets(), starts = [], hideCalls = [], cursorCalls = [];
+  const display = { id: 1, bounds: { x: 0, y: 0, width: 1280, height: 720 }, scaleFactor: 1, rotation: 0, label: 'Display' };
+  const electron = { screen: Object.assign(new EventEmitter(), { getAllDisplays: () => [display] }), powerMonitor: new EventEmitter(),
+    systemPreferences: { getMediaAccessStatus: () => 'granted', isTrustedAccessibilityClient: () => true }, shell: {} };
+  // Deliberately omit `screenCursorShape` to verify hiding works regardless of native cursor shape support.
+  const addon = { screenSession: () => ({ available: true, onConsole: true, locked: false, unique: '00000000-0000-0000-0000-000000000001' }), screenDisplayUuid: () => 'display',
+    screenMouse() {}, screenReleaseAll: () => 0, screenMonitorStart() {}, screenMonitorStop() {}, screenMonitorPoll: () => ({ alive: true, foreign: 0, interrupted: 0 }) };
+  const service = new ScreenService({ electron, addon, stateDir, platform: 'darwin', WebSocketClass: ws.FakeSocket,
+    hostControl: { ticket: async () => ({ ticket: 'T'.repeat(43), instancePort: 1234, capabilities: ['screen-quality-v1', 'screen-cursor-v1', 'screen-hide-cursor-v1'] }) },
+    captureHost: callbacks => (hooks = callbacks, {
+      start: async s => { starts.push(s); },
+      stop() {},
+      cursorCapture: (...args) => { cursorCalls.push(args); return true; },
+      hideCursor: (...args) => { hideCalls.push(args); return true; },
+      reset() {}, pause() {}, credit() {}, keyframe() {}, close() {},
+    }) });
+  t.after(() => service.dispose());
+  await service.start(); await tick();
+  const [control] = ws.find('/screen/v1/target');
+  control.open();
+  const hello = control.sent.find(m => m.type === 'hello');
+  assert.ok(hello.features.includes('screen.hide-cursor.v1'));
+  assert.ok(!hello.features.includes('screen.cursor.v1'), 'native cursor shape feature stays gated on screenCursorShape');
+  control.receive({ type: 'registered', epoch: 'desktop_epoch', serverTime: Date.now() });
+
+  const session = { id: 'screen_hide_1', desktopId: service.desktopId, deviceId: 'viewer', deviceName: 'Viewer', generation: 'generation_1',
+    display: service.status().desktop.displays[0], controlAllowed: true, state: 'connecting', createdAt: Date.now() };
+  control.receive({ type: 'start', session, mediaTicket: 'M'.repeat(43), streamGeneration: 1, codecs: ['h264'], hideCursor: true });
+  const [media] = ws.find('/screen/v1/target-media');
+  media.open(); media.receive({ type: 'attached', sessionId: session.id }); await tick();
+  assert.equal(starts[0].hideCursor, true);
+
+  hooks.onMessage({ type: 'started', sessionId: session.id, canSeparateCursor: true, canHideCursor: true, cursorHidden: true });
+  assert.deepEqual(control.sent.filter(m => m.type === 'cursor-hide'), [{ type: 'cursor-hide', sessionId: session.id, supported: true, hidden: true }]);
+
+  // Acquire and release control: never touches cursorCapture or native cursor shape
+  const captureMs = Date.now();
+  hooks.onMessage({ type: 'frame', sessionId: session.id, sequence: 1, streamGeneration: 1, captureMs, geometryRevision: 1, bytes: new Uint8Array([1]) });
+  control.receive({ type: 'ack', sessionId: session.id, frameSequence: 1, streamGeneration: 1 });
+  const leaseId = 'L'.repeat(43);
+  control.receive({ type: 'lease', sessionId: session.id, generation: session.generation, leaseId, expiresAt: captureMs + 5000, frameSequence: 1, streamGeneration: 1 });
+  await settled(control);
+  assert.deepEqual(cursorCalls, []);
+  control.receive({ type: 'release', sessionId: session.id, reason: 'screen_control_stopped' });
+  assert.deepEqual(cursorCalls, [], 'releasing control does not restore target cursor while hideCursor is on');
+
+  // Toggle OFF then rapidly ON with viewer seq: stale internal reply is ignored, final reply echoes viewer seq
+  control.receive({ type: 'hide-cursor', sessionId: session.id, hide: false, seq: 1 });
+  control.receive({ type: 'hide-cursor', sessionId: session.id, hide: true, seq: 2 });
+  assert.equal(hideCalls.length, 2);
+  assert.equal(hideCalls[0][1], false);
+  assert.equal(hideCalls[1][1], true);
+  hooks.onMessage({ type: 'hide-cursor', sessionId: session.id, seq: hideCalls[0][2], supported: true, hidden: false });
+  assert.equal(control.sent.filter(m => m.type === 'cursor-hide').length, 1, 'stale seq reply ignored');
+  hooks.onMessage({ type: 'hide-cursor', sessionId: session.id, seq: hideCalls[1][2], supported: true, hidden: true });
+  assert.equal(control.sent.filter(m => m.type === 'cursor-hide').length, 2);
+  assert.deepEqual(control.sent.filter(m => m.type === 'cursor-hide').at(-1), { type: 'cursor-hide', sessionId: session.id, supported: true, hidden: true, seq: 2 });
+
+  // Same-value hide-cursor command with a new seq still answers with correlated seq
+  control.receive({ type: 'hide-cursor', sessionId: session.id, hide: true, seq: 3 });
+  assert.equal(hideCalls.length, 2, 'no redundant capture call when already at desired hideCursor');
+  assert.deepEqual(control.sent.filter(m => m.type === 'cursor-hide').at(-1), { type: 'cursor-hide', sessionId: session.id, supported: true, hidden: true, seq: 3 });
+});
+
+test('ScreenService reports unsupported capturer and coordinates mid-lease toggle between hideCursor and localCursor', async t => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'screen-hide-toggle-'));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  let hooks;
+  const ws = sockets(), hideCalls = [], cursorCalls = [];
+  const display = { id: 1, bounds: { x: 0, y: 0, width: 1280, height: 720 }, scaleFactor: 1, rotation: 0, label: 'Display' };
+  const electron = { screen: Object.assign(new EventEmitter(), { getAllDisplays: () => [display] }), powerMonitor: new EventEmitter(),
+    systemPreferences: { getMediaAccessStatus: () => 'granted', isTrustedAccessibilityClient: () => true }, shell: {} };
+  const addon = { screenCursorShape: () => 'text', screenSession: () => ({ available: true, onConsole: true, locked: false, unique: '00000000-0000-0000-0000-000000000001' }), screenDisplayUuid: () => 'display',
+    screenMouse() {}, screenReleaseAll: () => 0, screenMonitorStart() {}, screenMonitorStop() {}, screenMonitorPoll: () => ({ alive: true, foreign: 0, interrupted: 0 }) };
+  const service = new ScreenService({ electron, addon, stateDir, platform: 'darwin', WebSocketClass: ws.FakeSocket,
+    hostControl: { ticket: async () => ({ ticket: 'T'.repeat(43), instancePort: 1234, capabilities: ['screen-quality-v1', 'screen-cursor-v1', 'screen-hide-cursor-v1'] }) },
+    captureHost: callbacks => (hooks = callbacks, {
+      start: async () => {},
+      stop() {},
+      cursorCapture: (...args) => { cursorCalls.push(args); return true; },
+      hideCursor: (...args) => { hideCalls.push(args); return true; },
+      reset() {}, pause() {}, credit() {}, keyframe() {}, close() {},
+    }) });
+  t.after(() => service.dispose());
+  await service.start(); await tick();
+  const [control] = ws.find('/screen/v1/target');
+  control.open();
+  control.receive({ type: 'registered', epoch: 'desktop_epoch', serverTime: Date.now() });
+
+  const session = { id: 'screen_toggle_1', desktopId: service.desktopId, deviceId: 'viewer', deviceName: 'Viewer', generation: 'generation_1',
+    display: service.status().desktop.displays[0], controlAllowed: true, state: 'connecting', createdAt: Date.now() };
+  control.receive({ type: 'start', session, mediaTicket: 'M'.repeat(43), streamGeneration: 1, codecs: ['h264'], localCursor: true, hideCursor: true });
+  const [media] = ws.find('/screen/v1/target-media');
+  media.open(); media.receive({ type: 'attached', sessionId: session.id }); await tick();
+
+  hooks.onMessage({ type: 'started', sessionId: session.id, canSeparateCursor: true, canHideCursor: true, cursorHidden: true });
+  const captureMs = Date.now();
+  hooks.onMessage({ type: 'frame', sessionId: session.id, sequence: 1, streamGeneration: 1, captureMs, geometryRevision: 1, bytes: new Uint8Array([1]) });
+  control.receive({ type: 'ack', sessionId: session.id, frameSequence: 1, streamGeneration: 1 });
+  const leaseId = 'L'.repeat(43);
+  control.receive({ type: 'lease', sessionId: session.id, generation: session.generation, leaseId, expiresAt: captureMs + 5000, frameSequence: 1, streamGeneration: 1 });
+  await settled(control);
+  assert.deepEqual(control.sent.filter(m => m.type === 'cursor'), [], 'no native shape events while target cursor is hidden');
+
+  // Toggle hideCursor OFF mid-lease -> resumes normal localCursor separate-pointer flow
+  control.receive({ type: 'hide-cursor', sessionId: session.id, hide: false });
+  assert.equal(hideCalls.length, 1);
+  hooks.onMessage({ type: 'hide-cursor', sessionId: session.id, seq: hideCalls[0][2], supported: true, hidden: false });
+  assert.equal(cursorCalls.length, 1);
+  assert.deepEqual(cursorCalls[0], [session.id, leaseId, true]);
+  hooks.onMessage({ type: 'cursor-capture', sessionId: session.id, leaseId, separate: true });
+  assert.equal(control.sent.filter(m => m.type === 'cursor').at(-1).shape, 'text');
+
+  // Toggle hideCursor back ON mid-lease -> capturer reports unsupported -> surfaces unavailable event cleanly
+  control.receive({ type: 'hide-cursor', sessionId: session.id, hide: true });
+  hooks.onMessage({ type: 'hide-cursor', sessionId: session.id, seq: hideCalls[1][2], supported: false, hidden: false });
+  assert.deepEqual(control.sent.filter(m => m.type === 'cursor-hide').at(-1), { type: 'cursor-hide', sessionId: session.id, supported: false, hidden: false });
+
+  // Second session: hide-cursor arrives after start and before target-media attaches -> coalesced into start and started echoes viewer seq
+  const starts = [];
+  const origStart = service.capture.start;
+  service.capture.start = async s => { starts.push(s); return origStart(s); };
+  const session2 = { ...session, id: 'screen_toggle_2', generation: 'generation_2' };
+  control.receive({ type: 'start', session: session2, mediaTicket: 'N'.repeat(43), streamGeneration: 1, codecs: ['h264'], hideCursor: true });
+  control.receive({ type: 'hide-cursor', sessionId: session2.id, hide: false, seq: 7 });
+  const media2 = ws.find('/screen/v1/target-media').at(-1);
+  media2.open(); media2.receive({ type: 'attached', sessionId: session2.id }); await tick();
+  assert.equal(starts[0].hideCursor, undefined);
+  hooks.onMessage({ type: 'started', sessionId: session2.id, canSeparateCursor: false, canHideCursor: true, cursorHidden: false });
+  assert.deepEqual(control.sent.filter(m => m.type === 'cursor-hide' && m.sessionId === session2.id), [
+    { type: 'cursor-hide', sessionId: session2.id, supported: true, hidden: false, seq: 7 },
+  ]);
+});

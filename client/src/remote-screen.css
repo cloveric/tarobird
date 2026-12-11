@@ -23,7 +23,7 @@
 .screen-rtc-video{position:absolute;inset:0;width:100%;height:100%;object-fit:fill;pointer-events:none;display:none}
 .screen-rtc-video-active{display:block}
 .screen-viewport canvas:focus-visible{outline:2px solid var(--accent)}.screen-stale{opacity:.55}
-/* Controlling a computer whose picture shows its own pointer: one pointer only. */
+/* Local aim dot shown when target cursor is hidden in capture (or embedded fallback). */
 .screen-viewport canvas.screen-pointer-aim{cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13'%3E%3Ccircle cx='6.5' cy='6.5' r='4' fill='none' stroke='white' stroke-width='3'/%3E%3Ccircle cx='6.5' cy='6.5' r='4' fill='none' stroke='black'/%3E%3C/svg%3E") 6 6,crosshair}
 .screen-settings button,.remote-screen-panel button:not(.icon-button),.remote-screen-panel select,.screen-settings select{border:1px solid var(--border);border-radius:6px;background-color:var(--surface);color:var(--text);padding:5px 8px;font-size:12px}
 .remote-screen-panel button:disabled{opacity:.45}
@@ -124,6 +124,10 @@
 .screen-mobile .screen-metrics-overlay{top:8px;left:8px;font-size:10.5px;padding:6px 8px;min-width:185px}
 .screen-metrics-toggle{cursor:pointer}
 .screen-metrics-toggle input[type="checkbox"]{accent-color:var(--mono-mark,var(--accent));flex:none}
+.screen-cursor-setting{padding:4px 0}
+.screen-setting-unavailable{cursor:default;color:var(--muted)}
+.screen-setting-unavailable-badge{margin-left:6px;font-size:11px;color:var(--muted)}
+.screen-cursor-reason{margin:2px 0 0;color:var(--muted);font-size:11px;line-height:1.45}
 .screen-udp-boost{margin-top:14px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
 .screen-udp-boost-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:6px}
 .screen-udp-boost .screen-enable{color:var(--text);font-weight:550;font-size:13px}

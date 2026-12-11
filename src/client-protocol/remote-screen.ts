@@ -20,6 +20,8 @@ export const REMOTE_SCREEN_FLIGHT_CAPABILITY = "desktop.screen.flight.v1";
 export const REMOTE_SCREEN_UDP_BOOST_CAPABILITY = "desktop.screen.udp-boost.v1";
 /** Hub → App (`serverCapabilities`): `screenOpen` accepts `adaptiveResolution: true` for resolution-first TCP fallback. */
 export const REMOTE_SCREEN_ADAPTIVE_CAPABILITY = "desktop.screen.adaptive.v1";
+/** Hub → App (`serverCapabilities`): desktop viewer may negotiate hiding the target computer's cursor (`includeHideCursor=1`, `screenHideCursor=1|0`, `hide-cursor`, `cursor-hide`). */
+export const REMOTE_SCREEN_HIDE_CURSOR_CAPABILITY = "desktop.screen.hide-cursor.v1";
 /** Host control socket → target (`controlCapabilities`): the hello may carry `features`. */
 export const SCREEN_CONTROL_QUALITY_CAPABILITY = "screen-quality-v1";
 /** Host control socket → target: this Host can negotiate QHD. */
@@ -39,6 +41,10 @@ export const SCREEN_CONTROL_RATE_CAPABILITY = "screen-rate-v1";
  * same-generation adaptive resolution updates on opted-in TCP sessions. */
 export const SCREEN_CONTROL_CURSOR_CAPABILITY = "screen-cursor-v1";
 export const SCREEN_SERVICE_CURSOR_FEATURE = "screen.cursor.v1";
+/** Host control socket → target (`controlCapabilities`): this Host supports `SCREEN_SERVICE_HIDE_CURSOR_FEATURE` and `hide-cursor`/`cursor-hide` messages. */
+export const SCREEN_CONTROL_HIDE_CURSOR_CAPABILITY = "screen-hide-cursor-v1";
+/** Target → Hub (hello `features`): `start` may carry `hideCursor`, control may carry `hide-cursor`, and target may emit `cursor-hide`. */
+export const SCREEN_SERVICE_HIDE_CURSOR_FEATURE = "screen.hide-cursor.v1";
 export const SCREEN_POINTER_SHAPES = ["default", "text", "pointer", "crosshair", "move", "ew-resize", "ns-resize", "nwse-resize", "nesw-resize", "wait", "progress", "not-allowed", "grab", "grabbing", "none"] as const;
 export const screenPointerShapeSchema = z.enum(SCREEN_POINTER_SHAPES);
 export type ScreenPointer = z.infer<typeof screenPointerShapeSchema> | "embedded";
@@ -72,12 +78,17 @@ export const SCREEN_MAX_FRAME_BYTES = 1024 * 1024;
 export const SCREEN_MAX_CONTROL_BYTES = 16384;
 const integer = z.number().int().nonnegative().safe();
 const token = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+const revision = z.number().int().positive().max(0xffffffff);
 const cursorEvent = z.object({
   type: z.literal("cursor"), sessionId: idSchema, leaseId: token,
   shape: z.union([screenPointerShapeSchema, z.literal("embedded")]),
 }).strict();
+const cursorHideEvent = z.object({
+  type: z.literal("cursor-hide"), sessionId: idSchema,
+  supported: z.boolean(), hidden: z.boolean(),
+  seq: revision.optional(),
+}).strict();
 const publicKey = z.string().regex(/^[A-Za-z0-9+/]{59}=$/);
-const revision = z.number().int().positive().max(0xffffffff);
 const displayId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 export const screenGrantSchema = z.object({ deviceId: idSchema, publicKey, permission: z.enum(["view", "control"]) }).strict();
 export const screenPolicySchema = z.object({ revision: integer, enabled: z.boolean(), grants: z.array(screenGrantSchema).max(64), udpBoost: z.boolean().optional() }).strict()
@@ -129,12 +140,14 @@ export const screenStatusSchema = z.object({
   policy: screenPolicySchema.optional(), devices: z.array(z.object({ id: idSchema, name: z.string(), platform: z.string(), publicKey }).strict()).max(256).optional(), desktop: screenDesktopSchema.nullable(),
   sessions: z.array(screenSessionSchema).max(SCREEN_MAX_VIEWERS), serverTime: integer,
   udpStatus: screenUdpStatusSchema.optional(),
+  hideCursorAvailable: z.boolean().optional(),
 }).strict();
 export type ScreenStatus = z.infer<typeof screenStatusSchema>;
 /** `quality` is present only when the open requested it and the Host and its
  * target accepted it; it is that session's fixed quality. */
 export const screenJoinSchema = z.object({ session: screenSessionSchema, controlTicket: token, mediaTicket: token, expiresAt: integer, serverTime: integer, quality: screenQualitySchema.optional(), rtc: z.literal(true).optional(),
   localCursor: z.literal(true).optional(),
+  hideCursor: z.literal(true).optional(),
   rtcRelayFirst: z.literal(true).optional(),
   rtcInput: z.literal(true).optional(),
 }).strict();
@@ -164,6 +177,7 @@ export const screenViewerCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("renew"), sessionId: idSchema, generation: idSchema, leaseId: token, frameSequence: revision, challenge: token }).strict(),
   z.object({ type: z.literal("release"), sessionId: idSchema, generation: idSchema }).strict(),
   z.object({ type: z.literal("visibility"), sessionId: idSchema, generation: idSchema, visible: z.boolean() }).strict(),
+  z.object({ type: z.literal("hide-cursor"), sessionId: idSchema, generation: idSchema, hide: z.boolean(), seq: revision.optional() }).strict(),
   z.object({ type: z.literal("keyframe"), sessionId: idSchema, generation: idSchema }).strict(),
   // `heldMs` only from a viewer that opened with `flight`.
   z.object({ type: z.literal("ack"), sessionId: idSchema, generation: idSchema, frameSequence: revision, heldMs: heldSchema.optional() }).strict(),
@@ -181,9 +195,10 @@ export const screenServiceCommandSchema = z.discriminatedUnion("type", [
     // `flight` (the viewer's capacity) and `heldMs` on `ack` only to a target that advertised SCREEN_SERVICE_FLIGHT_FEATURE.
     flight: flightSchema.optional(),
     // `adaptiveResolution` only when both viewer opted in and target advertised SCREEN_SERVICE_ADAPTIVE_FEATURE.
-    adaptiveResolution: z.literal(true).optional(), localCursor: z.literal(true).optional() }).strict(),
+    adaptiveResolution: z.literal(true).optional(), localCursor: z.literal(true).optional(), hideCursor: z.boolean().optional() }).strict(),
   z.object({ type: z.literal("stop"), sessionId: idSchema, reason: z.string().max(128) }).strict(),
   z.object({ type: z.literal("pause"), sessionId: idSchema, paused: z.boolean(), streamGeneration: revision }).strict(),
+  z.object({ type: z.literal("hide-cursor"), sessionId: idSchema, hide: z.boolean(), seq: revision.optional() }).strict(),
   z.object({ type: z.literal("reset"), sessionId: idSchema, streamGeneration: revision }).strict(),
   z.object({ type: z.literal("ack"), sessionId: idSchema, frameSequence: revision, streamGeneration: revision, heldMs: heldSchema.optional() }).strict(),
   z.object({ type: z.literal("lease"), sessionId: idSchema, generation: idSchema, leaseId: token, expiresAt: integer, frameSequence: revision, streamGeneration: revision }).strict(),
@@ -206,7 +221,7 @@ export const screenStreamSchema = z.object({
   && s.width * s.height <= SCREEN_STREAM_MAX_AREA && s.contentRect.width === s.width && s.contentRect.height === s.height, "screen_stream_invalid");
 export type ScreenStream = z.infer<typeof screenStreamSchema>;
 export const screenServiceEventSchema = z.discriminatedUnion("type", [
-  ...screenRtcServiceEvents, cursorEvent,
+  ...screenRtcServiceEvents, cursorEvent, cursorHideEvent,
   z.object({ type: z.literal("status"), desktop: screenDesktopSchema }).strict(),
   z.object({ type: z.literal("lease-ready"), sessionId: idSchema, leaseId: token }).strict(),
   z.object({ type: z.literal("lease-denied"), sessionId: idSchema, leaseId: token, reason: z.enum(["screen_frame_stale", "screen_lease_invalid", "screen_input_denied", "screen_geometry_changed", "screen_locked", "screen_takeover_unavailable"]) }).strict(),
@@ -220,7 +235,7 @@ export const screenServiceHelloSchema = screenHelloSchema.extend({ desktop: scre
   features: z.array(z.string().regex(/^[a-z0-9.-]{1,32}$/)).max(16).optional() }).strict();
 export const screenStopSchema = z.object({ sessionId: idSchema.optional() }).strict();
 export const screenViewerEventSchema = z.discriminatedUnion("type", [
-  screenRtcViewerFrameSchema, cursorEvent,
+  screenRtcViewerFrameSchema, cursorEvent, cursorHideEvent,
   z.object({ type: z.literal("rtc-promotion"), sessionId: idSchema, generation: idSchema, nonce: token,
     frameSequence: revision, streamGeneration: revision, expiresAt: integer.optional() }).strict(),
   z.object({ type: z.literal("attached"), sessionId: idSchema }).strict(),

@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { WebSocket } from 'ws';
 import { z } from 'zod';
-import { SCREEN_CONTROL_CURSOR_CAPABILITY, SCREEN_SERVICE_CURSOR_FEATURE, screenPointerShapeSchema, SCREEN_CONTROL_ADAPTIVE_CAPABILITY, SCREEN_CONTROL_QHD_CAPABILITY, SCREEN_CONTROL_QUALITY_CAPABILITY, SCREEN_CONTROL_RATE_CAPABILITY, SCREEN_CONTROL_WINDOWS_CAPABILITY, SCREEN_MAX_CONTROL_BYTES, SCREEN_MAX_VIEWERS, SCREEN_SERVICE_ADAPTIVE_FEATURE, SCREEN_SERVICE_FLIGHT_FEATURE, SCREEN_SERVICE_PACE_FEATURE, SCREEN_SERVICE_QHD_FEATURE, SCREEN_SERVICE_QUALITY_FEATURE, screenDesktopSchema, screenInputSchema, screenServiceCommandSchema, screenServiceEventSchema } from '../../src/client-protocol/remote-screen.ts';
+import { SCREEN_CONTROL_CURSOR_CAPABILITY, SCREEN_CONTROL_HIDE_CURSOR_CAPABILITY, SCREEN_SERVICE_CURSOR_FEATURE, SCREEN_SERVICE_HIDE_CURSOR_FEATURE, screenPointerShapeSchema, SCREEN_CONTROL_ADAPTIVE_CAPABILITY, SCREEN_CONTROL_QHD_CAPABILITY, SCREEN_CONTROL_QUALITY_CAPABILITY, SCREEN_CONTROL_RATE_CAPABILITY, SCREEN_CONTROL_WINDOWS_CAPABILITY, SCREEN_MAX_CONTROL_BYTES, SCREEN_MAX_VIEWERS, SCREEN_SERVICE_ADAPTIVE_FEATURE, SCREEN_SERVICE_FLIGHT_FEATURE, SCREEN_SERVICE_PACE_FEATURE, SCREEN_SERVICE_QHD_FEATURE, SCREEN_SERVICE_QUALITY_FEATURE, screenDesktopSchema, screenInputSchema, screenServiceCommandSchema, screenServiceEventSchema } from '../../src/client-protocol/remote-screen.ts';
 import { SCREEN_RTC_CONTROL_CAPABILITY, SCREEN_RTC_FEATURE, SCREEN_RTC_H264_CONTROL_CAPABILITY, SCREEN_RTC_H264_FEATURE, SCREEN_RTC_HD_CONTROL_CAPABILITY, SCREEN_RTC_HD_FEATURE, SCREEN_RTC_INPUT_CONTROL_CAPABILITY, SCREEN_RTC_INPUT_FEATURE, SCREEN_RTC_PROBE_CONTROL_CAPABILITY, SCREEN_RTC_PROBE_FEATURE, SCREEN_RTC_SEQUENCE_START, screenRtcFrameSchema } from '../../src/client-protocol/screen-rtc.ts';
 import { SCREEN_DEFAULT_QUALITY, SCREEN_LEGACY_FPS, screenQualityProfile } from '../../src/client-protocol/screen-quality.ts';
 import { ScreenGeometry, encodeSize } from './screen-geometry.mjs';
@@ -247,6 +247,7 @@ export class ScreenService {
         ...(capabilities.includes(SCREEN_CONTROL_QHD_CAPABILITY) ? [SCREEN_SERVICE_QHD_FEATURE] : []),
         ...(this.#hostRate ? [SCREEN_SERVICE_PACE_FEATURE, SCREEN_SERVICE_FLIGHT_FEATURE] : []),
         ...(capabilities.includes(SCREEN_CONTROL_CURSOR_CAPABILITY) && this.capture.cursorCapture && this.addon?.screenCursorShape ? [SCREEN_SERVICE_CURSOR_FEATURE] : []),
+        ...(capabilities.includes(SCREEN_CONTROL_HIDE_CURSOR_CAPABILITY) && this.capture.hideCursor ? [SCREEN_SERVICE_HIDE_CURSOR_FEATURE] : []),
         ...(capabilities.includes(SCREEN_CONTROL_ADAPTIVE_CAPABILITY) ? [SCREEN_SERVICE_ADAPTIVE_FEATURE] : []),
         ...(rtc ? [SCREEN_RTC_FEATURE] : []),
         ...(rtc && capabilities.includes(SCREEN_RTC_HD_CONTROL_CAPABILITY) ? [SCREEN_RTC_HD_FEATURE] : []),
@@ -356,6 +357,12 @@ export class ScreenService {
         if (!record.paused || c.streamGeneration <= record.streamGeneration) return;
         record.paused = false; record.streamGeneration = c.streamGeneration; record.ledger.clear();
         this.#reconcile(record); return;
+      case 'hide-cursor':
+        if (!record || !record.hideCursorCapable) return;
+        record.hideCursor = c.hide;
+        record.viewerHideCursorSeq = c.seq;
+        this.#reconcileHideCursor(record, true);
+        return;
       case 'reset':
         if (!record || c.streamGeneration <= record.streamGeneration) return;
         this.#releaseFor(record, 'screen_lease_invalid');
@@ -380,7 +387,7 @@ export class ScreenService {
       default: return;
     }
   }
-  #startSession({ session, mediaTicket, streamGeneration, codecs, quality, mediaBytesPerMs, flight, adaptiveResolution, localCursor }) {
+  #startSession({ session, mediaTicket, streamGeneration, codecs, quality, mediaBytesPerMs, flight, adaptiveResolution, localCursor, hideCursor }) {
     if (this.#sessions.has(session.id)) return;
     const fail = reason => this.#emit({ type: 'stop', sessionId: session.id, reason });
     // An App update replaces this process: no new sessions while it installs.
@@ -390,8 +397,10 @@ export class ScreenService {
     const display = this.geometry.find(session.display.id);
     if (!display || display.revision !== session.display.revision) return fail('screen_geometry_changed');
     const media = new this.WebSocketClass(`ws://127.0.0.1:${this.#instancePort}/screen/v1/target-media`, { perMessageDeflate: false, maxPayload: SCREEN_MAX_CONTROL_BYTES, handshakeTimeout: 5000 });
-    // `sent*` = what the capture page has actually been told (generation/paused).
+    // `sent*` = what the capture page has actually been told (generation/paused/hideCursor).
+    const hideCursorCapable = typeof hideCursor === 'boolean';
     const record = { session, display, media, streamGeneration, ledger: new Map(), lastCaptureMs: 0, lastCaptureMono: 0, paused: false, localCursor,
+      hideCursorCapable, hideCursor: hideCursor === true, sentHideCursor: hideCursor === true, hideCursorSeq: 0, viewerHideCursorSeq: undefined, hideCursorPending: false, canHideCursor: false, cursorHidden: false,
       sentGeneration: 0, sentPaused: false, started: false };
     this.#sessions.set(session.id, record);
     this.#sharing();
@@ -416,10 +425,12 @@ export class ScreenService {
       // The session's fixed quality sets the real capture constraints, encoder
       // size, frame rate and quantizer/bitrate (omitted = legacy balanced).
       const profile = screenQualityProfile(quality);
+      record.sentHideCursor = record.hideCursor;
       this.capture.start({ sessionId: session.id, display, streamGeneration: record.streamGeneration, codecs, encode: encodeSize(display, profile),
         // The Host names a byte budget only when it is not the default; the encoder paces itself 15% below it.
         fps: this.#hostRate ? profile.fps : Math.min(profile.fps, SCREEN_LEGACY_FPS), profile: { quality: quality ?? SCREEN_DEFAULT_QUALITY, qpBase: profile.qpBase, qpMax: profile.qpMax, bitrate: profile.bitrate, h264Only: profile.h264Only,
-          ...(mediaBytesPerMs ? { bytesPerMs: Math.floor(mediaBytesPerMs * PACE_SHARE) } : {}) }, ...(flight ? { flight } : {}), ...(adaptiveResolution ? { adaptiveResolution: true } : {}) })
+          ...(mediaBytesPerMs ? { bytesPerMs: Math.floor(mediaBytesPerMs * PACE_SHARE) } : {}) }, ...(flight ? { flight } : {}), ...(adaptiveResolution ? { adaptiveResolution: true } : {}),
+        ...(record.hideCursor ? { hideCursor: true } : {}) })
         .then(() => {
           if (this.#sessions.get(session.id) !== record || this.#disposed) { this.capture?.stop(session.id); return; }
           record.started = true;
@@ -433,6 +444,7 @@ export class ScreenService {
    * applied once it has started, so the page never keeps an old generation. */
   #reconcile(record) {
     if (!record.started || this.#sessions.get(record.session.id) !== record) return;
+    this.#reconcileHideCursor(record);
     const id = record.session.id;
     if (record.paused) {
       if (!record.sentPaused && this.capture.pause(id, true, record.pauseGeneration ?? record.streamGeneration)) record.sentPaused = true;
@@ -441,6 +453,22 @@ export class ScreenService {
     if (!record.sentPaused && record.sentGeneration === record.streamGeneration) return;
     const sent = record.sentPaused ? this.capture.pause(id, false, record.streamGeneration) : this.capture.reset(id, record.streamGeneration, record.display.revision);
     if (sent) { record.sentPaused = false; record.sentGeneration = record.streamGeneration; }
+  }
+  #reconcileHideCursor(record, fromCommand = false) {
+    if (!record.started || !record.hideCursorCapable || this.#sessions.get(record.session.id) !== record) return;
+    if (record.sentHideCursor === record.hideCursor) {
+      if (fromCommand && !record.hideCursorPending) {
+        this.#emit({ type: 'cursor-hide', sessionId: record.session.id, supported: record.canHideCursor, hidden: record.cursorHidden,
+          ...(record.viewerHideCursorSeq !== undefined ? { seq: record.viewerHideCursorSeq } : {}) });
+      }
+      return;
+    }
+    const seq = ++record.hideCursorSeq;
+    if (this.capture.hideCursor?.(record.session.id, record.hideCursor, seq)) {
+      record.sentHideCursor = record.hideCursor;
+      record.hideCursorPending = true;
+      if (record.hideCursor && record.pointer) record.pointer.mode = 'hidden';
+    }
   }
   #capture(message) {
     const record = this.#sessions.get(message.sessionId);
@@ -510,9 +538,36 @@ export class ScreenService {
       case 'stream':
         if (message.stream?.streamGeneration !== record.streamGeneration) return;
         this.#send(record.media, message.stream, record.fail); return;
-      case 'started': record.canSeparateCursor = message.canSeparateCursor === true; return;
+      case 'started':
+        record.canSeparateCursor = message.canSeparateCursor === true;
+        record.canHideCursor = message.canHideCursor !== undefined ? message.canHideCursor === true : record.canSeparateCursor;
+        record.cursorHidden = message.cursorHidden === true;
+        if (record.hideCursor && !record.cursorHidden) record.canSeparateCursor = false;
+        if (record.hideCursorCapable && record.sentHideCursor === record.hideCursor) {
+          this.#emit({ type: 'cursor-hide', sessionId: record.session.id, supported: record.canHideCursor, hidden: record.cursorHidden,
+            ...(record.viewerHideCursorSeq !== undefined ? { seq: record.viewerHideCursorSeq } : {}) });
+        }
+        return;
+      case 'hide-cursor':
+        if (!record.hideCursorCapable) return;
+        if (message.seq !== undefined && message.seq !== record.hideCursorSeq) return;
+        record.hideCursorPending = false;
+        record.canHideCursor = message.supported === true;
+        record.cursorHidden = message.hidden === true;
+        if (record.hideCursor && !record.cursorHidden) record.canSeparateCursor = false;
+        this.#emit({ type: 'cursor-hide', sessionId: record.session.id, supported: record.canHideCursor, hidden: record.cursorHidden,
+          ...(record.viewerHideCursorSeq !== undefined ? { seq: record.viewerHideCursorSeq } : {}) });
+        if (this.#leaseReady && this.input.lease?.sessionId === record.session.id) {
+          if (record.hideCursor && record.cursorHidden) {
+            record.pointer = undefined;
+          } else if (!record.hideCursor && !record.cursorHidden && record.localCursor) {
+            record.pointer = { leaseId: this.#leaseReady, mode: record.canSeparateCursor ? 'initial' : 'embedded' };
+            this.#syncPointer(record);
+          }
+        }
+        return;
       case 'cursor-capture':
-        if (record.pointer?.leaseId === message.leaseId && this.#leaseReady === message.leaseId) {
+        if (!record.hideCursor && record.pointer?.leaseId === message.leaseId && this.#leaseReady === message.leaseId) {
           record.pointer.mode = message.separate ? 'separate' : 'embedded';
           this.#syncPointer(record);
         }
@@ -578,7 +633,7 @@ export class ScreenService {
       this.#watchTakeover();
       this.#sharing();
       this.#emit({ type: 'lease-ready', sessionId: c.sessionId, leaseId: c.leaseId });
-      if (record.localCursor) {
+      if (record.localCursor && !(record.hideCursor && record.cursorHidden)) {
         record.pointer = { leaseId: c.leaseId, mode: record.canSeparateCursor ? 'initial' : 'embedded' };
         this.#syncPointer(record);
       }
@@ -586,7 +641,7 @@ export class ScreenService {
   }
   #syncPointer(record) {
     const pointer = record?.pointer;
-    if (!pointer || this.#leaseReady !== pointer.leaseId || pointer.mode === 'pending') return;
+    if (!pointer || this.#leaseReady !== pointer.leaseId || pointer.mode === 'pending' || pointer.mode === 'hidden' || (record.hideCursor && record.cursorHidden)) return;
     let shape = 'embedded';
     if (pointer.mode !== 'embedded') {
       let native;
@@ -610,7 +665,7 @@ export class ScreenService {
   #released(lease, reason) {
     const record = this.#sessions.get(lease.sessionId);
     if (record?.pointer?.leaseId === lease.leaseId) {
-      const restore = ['pending', 'separate'].includes(record.pointer.mode);
+      const restore = ['pending', 'separate'].includes(record.pointer.mode) && !record.hideCursor;
       record.pointer = undefined;
       if (restore) this.capture.cursorCapture(record.session.id, lease.leaseId, false);
     }

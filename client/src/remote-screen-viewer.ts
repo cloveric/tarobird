@@ -8,7 +8,7 @@ import { SCREEN_RTC_SEQUENCE_START, type ScreenRtcFrame } from "../../src/client
 import { ScreenRtcReceiver, type ScreenRtcSignaling, type RtcDraw, type RtcFailure, type RtcStats } from "./screen-rtc-receiver.js";
 
 export type ViewerRtcProgress = "not_negotiated" | "waiting" | "trying" | RtcFailure;
-export type ViewerState = { pointer?: ScreenPointer; inputTransport?: ScreenPerformanceSnapshot["inputTransport"]; state: string; reason?: string; controlAllowed?: boolean; controlling: boolean; pending: boolean; fresh: boolean; width?: number; height?: number; metrics?: ScreenPerformanceSnapshot; rtcProgress?: ViewerRtcProgress; rtcHdDecoderUnavailable?: boolean; rtcVideoActive?: boolean };
+export type ViewerState = { pointer?: ScreenPointer; hideCursorNegotiated?: boolean; hideCursorSupported?: boolean; targetCursorHidden?: boolean; hideCursorLiveSwitchFailed?: boolean; inputTransport?: ScreenPerformanceSnapshot["inputTransport"]; state: string; reason?: string; controlAllowed?: boolean; controlling: boolean; pending: boolean; fresh: boolean; width?: number; height?: number; metrics?: ScreenPerformanceSnapshot; rtcProgress?: ViewerRtcProgress; rtcHdDecoderUnavailable?: boolean; rtcVideoActive?: boolean };
 /** Desktop input validity: this window is focused and visible and the canvas
  * holds focus, so clicking the chat input stops remote control at once. */
 export function screenCanvasFocused(canvas: HTMLCanvasElement) { return document.hasFocus() && document.activeElement === canvas && document.visibilityState === "visible"; }
@@ -91,6 +91,9 @@ export class RemoteScreenViewer {
   private tcpEphemeralAt = -Infinity;
   private moveTimer?: ReturnType<typeof setTimeout>; private pendingMove?: { event: Extract<ScreenInputEvent, { kind: "move" }> | { clientX: number; clientY: number }; leaseId: string; epoch: number };
   private inputFocused = false;
+  private pendingHideCursor?: { hide: boolean; seq: number };
+  private requestedHideCursor?: boolean;
+  private hideCursorSeq = 0;
   private controlRequested = false; private controlGeneration = 0;
   /** A Start request not yet sent to the Host: it is held while the UDP
    * attempt is in flight (see `control`). Nothing is requested, no lease exists
@@ -116,6 +119,7 @@ export class RemoteScreenViewer {
     this.reportHeld = options.flight !== undefined;
     this.flight = Math.min(SCREEN_FLIGHT_MAX, Math.max(SCREEN_FLIGHT_MIN, Math.floor(options.flight ?? SCREEN_FLIGHT_MIN)));
     this.state.controlAllowed = join.session.controlAllowed;
+    this.state.hideCursorNegotiated = join.hideCursor === true;
     this.serverTimeOffsetMs = options.serverTimeOffsetMs !== undefined && Number.isFinite(options.serverTimeOffsetMs)
       ? options.serverTimeOffsetMs
       : join.serverTime - Date.now();
@@ -208,6 +212,11 @@ export class RemoteScreenViewer {
     if (this.disposed) { port.close(); return; }
     this.port = port; this.lastMetricsAt = performance.now(); port.start(data => { void this.message(data).catch(error => this.fail(error instanceof Error ? error.message : "screen_decode_failed")); });
     if (!this.visible) this.sendVisibility();
+    if (this.pendingHideCursor !== undefined && this.join.hideCursor) {
+      const { hide, seq } = this.pendingHideCursor;
+      this.pendingHideCursor = undefined;
+      this.send({ type: "hide-cursor", hide, seq });
+    }
   }
   private checkQuality(value: {width:number;height:number;codec:string}) {
     const limit=screenQualityProfile(this.join.quality);
@@ -462,6 +471,15 @@ export class RemoteScreenViewer {
     const event = screenViewerEventSchema.parse(value);
     if (event.type === "cursor") {
       if (this.join.localCursor && this.state.controlling && event.sessionId === this.join.session.id && event.leaseId === this.lease?.id) this.update({ pointer: event.shape });
+    } else if (event.type === "cursor-hide") {
+      if (this.join.hideCursor && event.sessionId === this.join.session.id) {
+        const expectedSeq = this.hideCursorSeq > 0 ? this.hideCursorSeq : undefined;
+        if (event.seq !== expectedSeq) return;
+        const liveSwitchFailed = this.requestedHideCursor !== undefined
+          && event.hidden !== this.requestedHideCursor
+          && (this.requestedHideCursor === false || event.supported);
+        this.update({ hideCursorSupported: event.supported, targetCursorHidden: event.hidden, hideCursorLiveSwitchFailed: liveSwitchFailed });
+      }
     } else if (event.type === "rtc-frame") {
       if (event.sessionId === this.join.session.id && event.generation === this.join.session.generation && event.streamGeneration === this.minimumGeneration) this.rtc?.receive(event);
     } else if (event.type === "rtc-promotion") {
@@ -574,6 +592,17 @@ export class RemoteScreenViewer {
     if (this.disposed || this.state.state === "closed") return;
     this.clearControlWait(); this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear(); this.pausedReason = undefined; this.controlRequested = false; this.send({ type: "release" }); this.lease = undefined; this.leaseInputTransport = "tcp"; if (this.rtcActive) this.metricsTracker.setInputTransport(this.rtc?.inputOpen ? "udp_datachannel" : "tcp"); this.usedChallenge = ""; this.lastRenewAt = -Infinity; this.update({ ...(this.state.state === "controlling" ? { state: "viewing" } : {}), controlling: false, pending: false, reason: undefined }); }
   visibility(visible: boolean) { this.requestedVisible = visible; this.applyVisibility(); }
+  get desiredHideTargetCursor(): boolean | undefined { return this.requestedHideCursor; }
+  setHideTargetCursor(hide: boolean) {
+    if (this.disposed || !this.join.hideCursor) return false;
+    const seq = this.hideCursorSeq >= 0xffffffff ? 1 : this.hideCursorSeq + 1;
+    this.hideCursorSeq = seq;
+    this.requestedHideCursor = hide;
+    if (this.state.hideCursorLiveSwitchFailed) this.update({ hideCursorLiveSwitchFailed: false });
+    if (!this.port) { this.pendingHideCursor = { hide, seq }; return true; }
+    this.pendingHideCursor = undefined;
+    return this.send({ type: "hide-cursor", hide, seq });
+  }
   private applyVisibility() {
     const visible = this.requestedVisible && this.nativeVisible;
     if (this.visible === visible) return;

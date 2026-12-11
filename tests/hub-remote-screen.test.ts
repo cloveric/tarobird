@@ -579,3 +579,140 @@ it("preserves embedded capture for older targets and view-only grants", async ()
   service();
   expect((await join(true)).join).not.toHaveProperty("localCursor");
 });
+
+it("negotiates target cursor hiding independently of screen.cursor.v1 and keeps legacy viewers backwards-compatible", async () => {
+  await configure("control");
+  // Target advertises hide-cursor ONLY (no native screenCursorShape / screen.cursor.v1).
+  const { epoch, sink } = service(["screen.hide-cursor.v1"]);
+
+  // Legacy status omits hideCursorAvailable; opted-in status reports true.
+  expect(await screen.status(remote.session)).not.toHaveProperty("hideCursorAvailable");
+  expect((await screen.status(remote.session, { hideCursorStatus: true })).hideCursorAvailable).toBe(true);
+
+  const reqId = randomUUID();
+  const opened = await screen.open(
+    remote.session,
+    { desktopId: desktop.desktopId, displayId: "1", displayRevision: 1, requestId: reqId },
+    { localCursor: true, hideCursorCapable: true, hideCursor: true },
+  );
+  expect(opened.hideCursor).toBe(true);
+  expect(opened).not.toHaveProperty("localCursor");
+
+  // Idempotent retry with identical options succeeds; conflicting hideCursor value fails 409.
+  await expect(screen.open(
+    remote.session,
+    { desktopId: desktop.desktopId, displayId: "1", displayRevision: 1, requestId: reqId },
+    { localCursor: true, hideCursorCapable: true, hideCursor: true },
+  )).resolves.toMatchObject({ hideCursor: true, session: { id: opened.session.id } });
+  await expect(screen.open(
+    remote.session,
+    { desktopId: desktop.desktopId, displayId: "1", displayRevision: 1, requestId: reqId },
+    { localCursor: true, hideCursorCapable: true, hideCursor: false },
+  )).rejects.toMatchObject({ code: "screen_request_conflict", status: 409 });
+
+  const ctrl = channel(), med = channel();
+  await screen.attachViewer(opened.controlTicket, "control", ctrl);
+  await screen.attachViewer(opened.mediaTicket, "media", med);
+  expect(sink.messages.find(m => m.type === "start")).toMatchObject({ hideCursor: true });
+
+  // Target emits cursor-hide -> forwarded to opted-in viewer; wrong epoch ignored.
+  const hiddenEvt = { type: "cursor-hide" as const, sessionId: opened.session.id, supported: true, hidden: true };
+  screen.serviceCursorHide("old-epoch", hiddenEvt);
+  expect(ctrl.messages.filter(m => m.type === "cursor-hide")).toHaveLength(0);
+  screen.serviceCursorHide(epoch, hiddenEvt);
+  expect(ctrl.messages.at(-1)).toEqual(hiddenEvt);
+
+  // Viewer toggles hide-cursor live -> forwarded to target service with seq.
+  screen.viewerCommand(opened.session.id, { type: "hide-cursor", sessionId: opened.session.id, generation: opened.session.generation, hide: false, seq: 1 });
+  expect(sink.messages.at(-1)).toEqual({ type: "hide-cursor", sessionId: opened.session.id, hide: false, seq: 1 });
+  const toggledEvt = { type: "cursor-hide" as const, sessionId: opened.session.id, supported: true, hidden: false, seq: 1 };
+  screen.serviceCursorHide(epoch, toggledEvt);
+  expect(ctrl.messages.at(-1)).toEqual(toggledEvt);
+
+  // Legacy viewer (no hideCursorCapable) gets neither join.hideCursor nor start.hideCursor.
+  const legacy = await join(false);
+  expect(legacy.join).not.toHaveProperty("hideCursor");
+  const legacyStart = sink.messages.filter(m => m.type === "start").at(-1);
+  expect(legacyStart).not.toHaveProperty("hideCursor");
+  screen.serviceCursorHide(epoch, { type: "cursor-hide", sessionId: legacy.join.session.id, supported: true, hidden: false });
+  expect(legacy.control.messages.some(m => m.type === "cursor-hide")).toBe(false);
+
+  // Older target without screen.hide-cursor.v1 reports hideCursorAvailable: false and omits join.hideCursor.
+  screen.serviceLost(epoch);
+  service(["screen.cursor.v1"]);
+  expect((await screen.status(remote.session, { hideCursorStatus: true })).hideCursorAvailable).toBe(false);
+  const olderJoin = await screen.open(
+    remote.session,
+    { desktopId: desktop.desktopId, displayId: "1", displayRevision: 1, requestId: randomUUID() },
+    { localCursor: true, hideCursorCapable: true, hideCursor: true },
+  );
+  expect(olderJoin).not.toHaveProperty("hideCursor");
+  expect(olderJoin.localCursor).toBe(true);
+});
+
+it("buffers early hide-cursor commands before startVisible (control-before-media and hidden visibility) and correlates startup cursor-hide seq", async () => {
+  await configure("control");
+  const { epoch, sink } = service(["screen.hide-cursor.v1"]);
+
+  // Case 1: opened with hideCursor=false, toggled to true after attachViewer(control) and before attachViewer(media).
+  const reqId1 = randomUUID();
+  const opened1 = await screen.open(
+    remote.session,
+    { desktopId: desktop.desktopId, displayId: "1", displayRevision: 1, requestId: reqId1 },
+    { hideCursorCapable: true, hideCursor: false },
+  );
+  const ctrl1 = channel(), med1 = channel();
+  await screen.attachViewer(opened1.controlTicket, "control", ctrl1);
+  screen.viewerCommand(opened1.session.id, { type: "hide-cursor", sessionId: opened1.session.id, generation: opened1.session.generation, hide: true, seq: 1 });
+
+  // Must not forward hide-cursor to target before start; idempotent open() still checks initialHideCursor=false.
+  expect(sink.messages.filter(m => m.type === "hide-cursor")).toHaveLength(0);
+  expect(sink.messages.filter(m => m.type === "start")).toHaveLength(0);
+  await expect(screen.open(
+    remote.session,
+    { desktopId: desktop.desktopId, displayId: "1", displayRevision: 1, requestId: reqId1 },
+    { hideCursorCapable: true, hideCursor: false },
+  )).resolves.toMatchObject({ session: { id: opened1.session.id } });
+  await expect(screen.open(
+    remote.session,
+    { desktopId: desktop.desktopId, displayId: "1", displayRevision: 1, requestId: reqId1 },
+    { hideCursorCapable: true, hideCursor: true },
+  )).rejects.toMatchObject({ code: "screen_request_conflict", status: 409 });
+
+  // Attaching media triggers startVisible with updated hideCursor=true (not stale initialHideCursor=false).
+  await screen.attachViewer(opened1.mediaTicket, "media", med1);
+  expect(sink.messages.filter(m => m.type === "start").at(-1)).toMatchObject({ session: { id: opened1.session.id }, hideCursor: true });
+  expect(sink.messages.filter(m => m.type === "hide-cursor")).toHaveLength(0);
+
+  // Startup cursor-hide (without seq) receives the buffered seq=1 so the viewer accepts it.
+  screen.serviceCursorHide(epoch, { type: "cursor-hide", sessionId: opened1.session.id, supported: true, hidden: true });
+  expect(ctrl1.messages.at(-1)).toEqual({ type: "cursor-hide", sessionId: opened1.session.id, supported: true, hidden: true, seq: 1 });
+  screen.closeSession(opened1.session.id, "done");
+
+  // Case 2: visible=false delays startVisible; hide-cursor toggled while hidden updates startVisible and post-start toggle supersedes buffered seq.
+  const opened2 = await screen.open(
+    remote.session,
+    { desktopId: desktop.desktopId, displayId: "1", displayRevision: 1, requestId: randomUUID() },
+    { hideCursorCapable: true, hideCursor: true },
+  );
+  const ctrl2 = channel(), med2 = channel();
+  await screen.attachViewer(opened2.controlTicket, "control", ctrl2);
+  screen.viewerCommand(opened2.session.id, { type: "visibility", sessionId: opened2.session.id, generation: opened2.session.generation, visible: false });
+  await screen.attachViewer(opened2.mediaTicket, "media", med2);
+  expect(sink.messages.filter(m => m.type === "start" && (m.session as { id: string }).id === opened2.session.id)).toHaveLength(0);
+
+  screen.viewerCommand(opened2.session.id, { type: "hide-cursor", sessionId: opened2.session.id, generation: opened2.session.generation, hide: false, seq: 1 });
+  expect(sink.messages.filter(m => m.type === "hide-cursor")).toHaveLength(0);
+
+  // Becoming visible starts with hideCursor=false.
+  screen.viewerCommand(opened2.session.id, { type: "visibility", sessionId: opened2.session.id, generation: opened2.session.generation, visible: true });
+  expect(sink.messages.filter(m => m.type === "start").at(-1)).toMatchObject({ session: { id: opened2.session.id }, hideCursor: false });
+
+  // A post-start live toggle (seq=2) before startup cursor-hide arrives supersedes buffered seq=1.
+  screen.viewerCommand(opened2.session.id, { type: "hide-cursor", sessionId: opened2.session.id, generation: opened2.session.generation, hide: true, seq: 2 });
+  expect(sink.messages.at(-1)).toEqual({ type: "hide-cursor", sessionId: opened2.session.id, hide: true, seq: 2 });
+  screen.serviceCursorHide(epoch, { type: "cursor-hide", sessionId: opened2.session.id, supported: true, hidden: false });
+  expect(ctrl2.messages.at(-1)).toEqual({ type: "cursor-hide", sessionId: opened2.session.id, supported: true, hidden: false });
+  screen.serviceCursorHide(epoch, { type: "cursor-hide", sessionId: opened2.session.id, supported: true, hidden: true, seq: 2 });
+  expect(ctrl2.messages.at(-1)).toEqual({ type: "cursor-hide", sessionId: opened2.session.id, supported: true, hidden: true, seq: 2 });
+});
