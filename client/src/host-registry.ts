@@ -386,12 +386,16 @@ export class HostRegistry {
         // registry/key in that case, never its replacement's website data.
         await step("browser", async () => { if (cache) await backend.browser(host, await cache.workbenchBrowserScopes(host.publicKey)); });
         await step("key", async () => {
-          if (cache) await backend.wake?.(host);
-          if (!record!.keyRef) return;
+          let replacement: Identity | undefined;
           if (!cache) {
             const current = new ClientCache(record!.databaseName);
-            try { if ((await current.identity())?.keyRef === record!.keyRef) throw new Error("host_key_in_use"); } finally { current.close(); }
+            try { replacement = await current.identity(); } finally { current.close(); }
           }
+          // Wake settings are keyed by host.id, which derives from the Hub key:
+          // only a replacement pairing with the same Hub still owns them.
+          if (replacement?.hubPublicKey !== host.publicKey) await backend.wake?.(host);
+          if (!record!.keyRef) return;
+          if (replacement?.keyRef === record!.keyRef) throw new Error("host_key_in_use");
           await backend.key(record!.keyRef);
         });
         await step("cache", async () => { await cache?.finishReset(); });
