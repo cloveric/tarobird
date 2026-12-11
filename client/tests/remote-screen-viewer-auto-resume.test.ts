@@ -1177,3 +1177,213 @@ describe("auto-resume status translations (zh / en / ja)", () => {
     }
   });
 });
+
+// The three rules agreed when #786 met #777 (focus pause) and #782 (last
+// auto-stop cause): (1) DataChannel loss records the cause AND goes through
+// bounded auto-resume; (2) a loss during a focus pause may still auto-resume;
+// (3) a focus pause is not a manual Stop: it never cancels an in-flight
+// reclaim, only an explicit Stop (release), dispose or close does.
+describe("merged rules with #777 focus pause and #782 last auto-stop cause", () => {
+  /** What the panel does on window blur: the OS window loses focus while the
+   * canvas keeps its focus slot, then the viewer pauses input. */
+  async function blurWindow(rig: Awaited<ReturnType<typeof createRig>>) {
+    rig.docState.focused = false;
+    rig.viewer.pauseInput();
+    await vi.advanceTimersByTimeAsync(250);
+  }
+
+  it("rule 1: a DataChannel loss records the last auto-stop cause and auto-resumes", async () => {
+    const rig = await createRig({ rtc: true });
+    await vi.advanceTimersByTimeAsync(250);
+    rig.udpFrame(1);
+    rig.openDc();
+    rig.viewer.control();
+    rig.grantUdpControl(2, "u");
+    expect(rig.viewer.state).toMatchObject({ controlling: true, inputTransport: "udp_datachannel" });
+    expect(rig.viewer.state.lastAutoRelease).toBeUndefined();
+
+    const releasesBefore = rig.releases().length;
+    rig.dc.readyState = "closed";
+    rig.dc.onclose?.();
+
+    expect(rig.releases().length).toBe(releasesBefore + 1);
+    expect(rig.viewer.state).toMatchObject({
+      controlling: false,
+      reason: "screen_transport_fallback",
+      autoResuming: true,
+      lastAutoRelease: { reason: "screen_transport_fallback" },
+    });
+    expect(rig.viewer.state.lastAutoRelease?.time).toMatch(/^\d\d:\d\d:\d\d$/);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(rig.controls()).toHaveLength(2);
+    rig.grantUdpControl(3, "v");
+    expect(rig.viewer.state).toMatchObject({ controlling: true, autoResuming: false, reason: undefined });
+    // The notice of the last automatic stop stays after the reclaim.
+    expect(rig.viewer.state.lastAutoRelease?.reason).toBe("screen_transport_fallback");
+  });
+
+  it("rule 1: the DataChannel loss cause is recorded even when auto-resume cannot arm", async () => {
+    const rig = await createRig({ rtc: true });
+    await vi.advanceTimersByTimeAsync(250);
+    rig.udpFrame(1);
+    rig.openDc();
+    rig.viewer.control();
+    rig.grantUdpControl(2, "u");
+
+    rig.docState.activeElement = rig.otherElement;
+    rig.dc.readyState = "closed";
+    rig.dc.onclose?.();
+
+    expect(rig.viewer.state).toMatchObject({
+      controlling: false,
+      autoResuming: false,
+      lastAutoRelease: { reason: "screen_transport_fallback" },
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(rig.controls()).toHaveLength(1);
+  });
+
+  it("rule 2: a lease lost during a focus pause arms auto-resume and reclaims once focus returns", async () => {
+    const rig = await startTcpControlling();
+    await blurWindow(rig);
+    expect(rig.viewer.state).toMatchObject({ controlling: true, inputPaused: true });
+
+    rig.dropControl("screen_lease_expired", {}, 2);
+    expect(rig.viewer.state).toMatchObject({
+      controlling: false,
+      inputPaused: false,
+      autoResuming: true,
+      autoResumeExhausted: false,
+      lastAutoRelease: { reason: "screen_lease_expired" },
+    });
+
+    // The App refuses `control` from an unfocused window, so the due attempt
+    // waits instead of being spent; frames keep the picture fresh meanwhile.
+    for (let i = 0; i < 5; i++) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      rig.tcpFrame();
+    }
+    expect(rig.controls()).toHaveLength(1);
+    expect(rig.viewer.state).toMatchObject({ autoResuming: true, pending: false });
+
+    rig.docState.focused = true;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(rig.controls()).toHaveLength(2);
+    expect(rig.viewer.state).toMatchObject({ pending: true, autoResuming: true });
+    rig.deliver({ type: "state", session: { ...baseSession, state: "controlling" }, serverTime: Date.now(), streamGeneration: 3, lease: makeLease("z") });
+    expect(rig.viewer.state).toMatchObject({ controlling: true, autoResuming: false, autoResumeExhausted: false });
+  });
+
+  it("rule 2: a DataChannel loss during a focus pause records the cause and waits for focus to reclaim", async () => {
+    const rig = await createRig({ rtc: true });
+    await vi.advanceTimersByTimeAsync(250);
+    rig.udpFrame(1);
+    rig.openDc();
+    rig.viewer.control();
+    rig.grantUdpControl(2, "u");
+    await blurWindow(rig);
+    expect(rig.viewer.state).toMatchObject({ controlling: true, inputPaused: true, inputTransport: "udp_datachannel" });
+
+    rig.dc.readyState = "closed";
+    rig.dc.onclose?.();
+    expect(rig.viewer.state).toMatchObject({
+      controlling: false,
+      autoResuming: true,
+      lastAutoRelease: { reason: "screen_transport_fallback" },
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(rig.controls()).toHaveLength(1);
+    expect(rig.viewer.state.autoResuming).toBe(true);
+
+    rig.docState.focused = true;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(rig.controls()).toHaveLength(2);
+    rig.grantUdpControl(3, "v");
+    expect(rig.viewer.state).toMatchObject({ controlling: true, autoResuming: false });
+  });
+
+  it("rule 2: a window blur while waiting in backoff keeps the episode, and the 60 s window still bounds it", async () => {
+    const rig = await startTcpControlling();
+    rig.dropControl("screen_lease_expired", {}, 2);
+    expect(rig.viewer.state.autoResuming).toBe(true);
+    await vi.advanceTimersByTimeAsync(250);
+    await blurWindow(rig);
+    expect(rig.viewer.state).toMatchObject({ autoResuming: true, autoResumeExhausted: false });
+
+    for (let i = 0; i < 61; i++) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      rig.tcpFrame();
+    }
+    expect(rig.controls()).toHaveLength(1);
+    expect(rig.viewer.state).toMatchObject({ autoResuming: false, autoResumeExhausted: true });
+
+    // Coming back after the window has run out sends nothing on its own.
+    rig.docState.focused = true;
+    for (let i = 0; i < 5; i++) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      rig.tcpFrame();
+    }
+    expect(rig.controls()).toHaveLength(1);
+  });
+
+  it("rule 3: pauseInput on window blur keeps an in-flight reclaim; its lease is accepted with input paused", async () => {
+    const rig = await startTcpControlling();
+    rig.dropControl("screen_lease_expired", {}, 2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(rig.controls()).toHaveLength(2);
+    expect(rig.viewer.state).toMatchObject({ pending: true, autoResuming: true });
+
+    const releasesBefore = rig.releases().length;
+    await blurWindow(rig);
+    expect(rig.releases().length).toBe(releasesBefore);
+    expect(rig.viewer.state).toMatchObject({ pending: true, autoResuming: true, autoResumeExhausted: false });
+
+    rig.deliver({ type: "state", session: { ...baseSession, state: "controlling" }, serverTime: Date.now(), streamGeneration: 3, lease: makeLease("z") });
+    expect(rig.viewer.state).toMatchObject({ controlling: true, pending: false, autoResuming: false });
+    // The reclaimed lease enters the same focus pause as any held lease.
+    await vi.advanceTimersByTimeAsync(250);
+    expect(rig.viewer.state).toMatchObject({ controlling: true, inputPaused: true });
+    expect(rig.viewer.input({ kind: "key", code: "KeyA", down: true })).toBe(false);
+    expect(rig.releases().length).toBe(releasesBefore);
+
+    rig.docState.focused = true;
+    expect(rig.viewer.resumeInput()).toBe(true);
+    expect(rig.viewer.state).toMatchObject({ controlling: true, inputPaused: false });
+  });
+
+  it("rule 3: an explicit Stop still cancels an in-flight reclaim that survived a focus pause", async () => {
+    const rig = await startTcpControlling();
+    rig.dropControl("screen_lease_expired", {}, 2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(rig.controls()).toHaveLength(2);
+    await blurWindow(rig);
+    expect(rig.viewer.state).toMatchObject({ pending: true, autoResuming: true });
+
+    const releasesBefore = rig.releases().length;
+    rig.viewer.release();
+    expect(rig.releases().length).toBe(releasesBefore + 1);
+    expect(rig.viewer.state).toMatchObject({ pending: false, autoResuming: false, autoResumeExhausted: false });
+    rig.deliver({ type: "state", session: { ...baseSession, state: "controlling" }, serverTime: Date.now(), streamGeneration: 3, lease: makeLease("z") });
+    expect(rig.viewer.state.controlling).toBe(false);
+
+    rig.docState.focused = true;
+    for (let i = 0; i < 5; i++) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      rig.tcpFrame();
+    }
+    expect(rig.controls()).toHaveLength(2);
+  });
+
+  it("rule 3: a manual Start still pending on window blur is released as before (#777)", async () => {
+    const rig = await createRig();
+    rig.viewer.control();
+    expect(rig.controls()).toHaveLength(1);
+    expect(rig.viewer.state.pending).toBe(true);
+    const releasesBefore = rig.releases().length;
+    await blurWindow(rig);
+    expect(rig.releases().length).toBe(releasesBefore + 1);
+    expect(rig.viewer.state).toMatchObject({ pending: false, controlling: false, autoResuming: false });
+  });
+});
