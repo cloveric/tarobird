@@ -23,13 +23,16 @@ import { lstat, open, unlink, writeFile } from "node:fs/promises";
 import { constants, type Stats } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { isIPv4 } from "node:net";
+import { isIP, isIPv4 } from "node:net";
 import { createInterface } from "node:readline/promises";
 import { z } from "zod";
 import { exists, resolveHostDirectory } from "./paths.js";
 import { initializeHost, requireInitialized, readHostProfile } from "./setup.js";
 import { inspectHost, inspectEngines } from "./doctor.js";
 import { desktopHost, type DesktopStartIssue } from "../hub/desktop.js";
+import { selfCheckNetworkRoute } from "../hub/desktop-network.js";
+import { hostRouteSelfCheckCautionMessage, hostRouteSelfCheckConflictMessage } from "../hub/route-self-check-messages.js";
+import { hostRouteSelfCheckEntrySchema, type HostRouteSelfCheckEntry } from "../client-protocol/host-routes.js";
 import { hubServiceCommand, inspectHubService } from "../hub/service.js";
 import { assertHostSupervisor, assertWindowsHostLauncher, enableManagedServiceOnLogin, installManagedService, managedServiceStatus, reassertManagedServiceIntent, refreshManagedServiceRuntime, uninstallManagedService } from "./service-manager.js";
 import { LocalHostClient, resetCliController } from "./client.js";
@@ -299,7 +302,7 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
   devices rename ID --name N           修改此主机上的设备名称
                                       本机桌面端共用主机名称，请用 name <名称>
                                       撤销已入网设备会同步全网，不会让主机退出组网
-  pair [--lan | --tailscale | --cloudflare | --routes FILE] [--address IP] [--v2] [--out FILE] [--wait SECONDS]
+  pair [--lan | --tailscale | --cloudflare | --routes FILE] [--address IP] [--v2] [--new-port] [--out FILE] [--wait SECONDS]
   pair --browser [--url ORIGIN | --cloudflare | --routes FILE] [--out FILE] [--json]
     需运行新版主机并登记 CLI 控制器（tarobot enroll）；生成 5 分钟有效、仅限一台新设备的邀请。
     --browser 输出一次性浏览器配对链接（#pair=...&invite=...）：省略 --url 时使用本机回环地址（仅限当前主机上的浏览器）；
@@ -379,7 +382,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
     days: { type: "string" }, mode: { type: "string" }, adapter: { type: "string" }, "threshold-seconds": { type: "string" }, enabled: { type: "string" }, engine: { type: "string" }, model: { type: "string" }, effort: { type: "string" }, workspace: { type: "string" }, permission: { type: "string" },
     action: { type: "string" }, anchor: { type: "string" }, cursor: { type: "string" }, "request-id": { type: "string" }, "expected-name": { type: "string" }, yes: { type: "boolean" }, force: { type: "boolean" }, abandon: { type: "boolean" },
     wait: { type: "string" }, from: { type: "string" }, out: { type: "string" }, routes: { type: "string" },
-    lan: { type: "boolean" }, tailscale: { type: "boolean" }, cloudflare: { type: "boolean" }, browser: { type: "boolean" }, url: { type: "string" }, address: { type: "string" }, v2: { type: "boolean" }, reset: { type: "boolean" },
+    lan: { type: "boolean" }, tailscale: { type: "boolean" }, cloudflare: { type: "boolean" }, browser: { type: "boolean" }, url: { type: "string" }, address: { type: "string" }, v2: { type: "boolean" }, "new-port": { type: "boolean" }, reset: { type: "boolean" },
     protocol: { type: "string" }, origins: { type: "string" }, "clear-origins": { type: "boolean" },
     role: { type: "string" }, "dispatch-mode": { type: "string" }, "max-concurrent": { type: "string" }, allow: { type: "string" }, assist: { type: "string" }, status: { type: "string" }, note: { type: "string" }, open: { type: "boolean" }, match: { type: "string" }, offset: { type: "string" },
     total: { type: "string" }, "per-node": { type: "string" }, create: { type: "boolean" }, dispatch: { type: "boolean" }, batch: { type: "string" }, allowed: { type: "string" },
@@ -416,7 +419,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
     integrations: ["yes", "request-id", "mode", "enabled", "adapter", "threshold-seconds", "revision"], directory: ["from"], init: ["name"], stop: ["wait", "force"], restart: ["wait", "force"], enroll: ["reset", "yes"], name: ["name"], drain: ["wait"],
     service: ["yes"], bots: ["name", "engine", "model", "effort", "deepseek-source", "workspace", "permission", "request-id", "expected-name", "yes", "revision", "enabled", "role", "dispatch-mode", "max-concurrent", "allow", "from"],
     tickets: ["bot", "conversation", "match", "offset", "assist", "engine", "title", "text", "text-file", "model", "effort", "force", "status", "note", "open", "request-id", "context-message", "dispatch-mode", "max-concurrent", "allow", "revision", "host", "total", "per-node", "create", "dispatch", "action", "batch", "from", "allowed"],
-    devices: ["yes", "name"], pair: ["lan", "tailscale", "cloudflare", "browser", "url", "address", "v2", "routes", "out", "wait"], network: ["name", "from", "out", "yes", "tailscale", "recover"], update: ["from", "yes", "wait", "dry-run", "revision", "receipt"],
+    devices: ["yes", "name"], pair: ["lan", "tailscale", "cloudflare", "browser", "url", "address", "v2", "new-port", "routes", "out", "wait"], network: ["name", "from", "out", "yes", "tailscale", "recover"], update: ["from", "yes", "wait", "dry-run", "revision", "receipt"],
     folders: ["enabled", "revision", "unfiled"],
     conversations: ["host", "bot", "source-bot", "ids", "yes", "folder", "new-folder", "unfiled", "revision", "request-id", "model", "thinking", "session", "enabled", "global", "engine", "title", "workspace"],
     widgets: ["html-file", "report-file", "title", "summary", "request-id", "enabled", "revision"],
@@ -806,11 +809,12 @@ export async function runHostCli(argv: string[]): Promise<void> {
   }
   if (command === "pair") {
     if (v.url && !v.browser) throw new Error("--url 仅支持与 --browser 一起使用。");
-    if (v.browser && (v.lan || v.tailscale || v.address || v.v2)) {
-      throw new Error("浏览器配对不支持 --lan、--tailscale、--address 或 --v2（私有局域网或 Tailscale IP 自签名证书会被浏览器拒绝）。主机本机浏览器请运行 tarobot pair --browser；其他设备浏览器请使用受信任 HTTPS 域名并运行 tarobot pair --browser --url https://<host>[:port] 或 --cloudflare。");
+    if (v.browser && (v.lan || v.tailscale || v.address || v.v2 || v["new-port"])) {
+      throw new Error("浏览器配对不支持 --lan、--tailscale、--address、--v2 或 --new-port（私有局域网或 Tailscale IP 自签名证书会被浏览器拒绝）。主机本机浏览器请运行 tarobot pair --browser；其他设备浏览器请使用受信任 HTTPS 域名并运行 tarobot pair --browser --url https://<host>[:port] 或 --cloudflare。");
     }
     if (Number(!!v.lan) + Number(!!v.tailscale) + Number(!!v.cloudflare) + Number(!!v.routes) + Number(!!v.url) > 1) throw new Error("请选择一种配对线路来源。");
     if (v.address && !v.lan && !v.tailscale) throw new Error("--address 需与 --lan 或 --tailscale 一起使用。");
+    if (v["new-port"] && !v.lan && !v.tailscale) throw new Error("--new-port 需与 --lan 或 --tailscale 一起使用。");
     const outputFile = v.out ? await open(path.resolve(v.out), "wx", 0o600) : undefined;
     let reserved: Stats | undefined, exported = false;
     try {
@@ -900,6 +904,8 @@ export async function runHostCli(argv: string[]): Promise<void> {
     let routes: Route[];
     let candidates: NetworkCandidateMeta[] | undefined;
     let windowsFirewall: WindowsFirewallStatus | undefined;
+    let routeConflicts: HostRouteSelfCheckEntry[] | undefined;
+    const cliLocale = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG;
     if (v.lan || v.tailscale) {
       await startCompatible();
       let drainId: string | undefined, lease: ReturnType<typeof keepHostDrainLease> | undefined;
@@ -909,7 +915,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
       const requireSingleAddress = !!v.address || !!v.tailscale || !v.v2;
       try {
         checkCancelled();
-        configured = await desktopHost(v.tailscale ? "tailscale" : "network", directory, entrypoint, undefined, {
+        configured = await desktopHost(v.tailscale ? "tailscale" : "network", directory, entrypoint, v["new-port"] ? { reallocatePort: true } : undefined, {
           ...(requireSingleAddress ? {
             selectAddress: (addresses: readonly string[]) => {
               if (v.address && !addresses.includes(v.address)) throw new Error(`指定地址不在可用线路中：${addresses.join("、")}。请用 --address IP 选择。`);
@@ -928,6 +934,14 @@ export async function runHostCli(argv: string[]): Promise<void> {
             checkCancelled(); return guard;
           },
         });
+      } catch (error: unknown) {
+        if (error && typeof error === "object" && "check" in error) {
+          const parsed = hostRouteSelfCheckEntrySchema.safeParse((error as { check?: unknown }).check);
+          if (parsed.success && parsed.data.conflict) {
+            throw new Error(hostRouteSelfCheckConflictMessage(parsed.data, cliLocale), { cause: error });
+          }
+        }
+        throw error;
       } finally {
         lease?.stop();
         if (drainId) {
@@ -938,6 +952,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
       if (!("routes" in configured)) throw new Error("配对线路尚未准备好。");
       candidates = "candidates" in configured ? configured.candidates : undefined;
       windowsFirewall = "windowsFirewall" in configured ? configured.windowsFirewall : undefined;
+      routeConflicts = "routeConflicts" in configured && Array.isArray(configured.routeConflicts) && configured.routeConflicts.length ? configured.routeConflicts : undefined;
       if (requireSingleAddress) {
         routes = routesSchema.parse([configured.routes[0]]);
       } else {
@@ -963,6 +978,29 @@ export async function runHostCli(argv: string[]): Promise<void> {
     }
     if (!routes.length) throw new Error("尚无可分享线路。局域网用 pair --lan；已有 VPS / HTTPS 线路用 --routes FILE。");
     const service = await inspectHubService(directory); if (!service.running) throw new Error("请先启动主机。");
+    let routeSelfCheckCautions: HostRouteSelfCheckEntry[] = [];
+    if (!v.lan && !v.tailscale && !v.cloudflare) {
+      const checkTargets = routes.filter((route): route is Route & { name: "Direct" | "Tailscale" } => {
+        if (route.name !== "Direct" && route.name !== "Tailscale") return false;
+        try {
+          const parsed = new URL(route.url);
+          if (parsed.protocol !== "https:" || isLoopbackOrUnspecified(parsed.hostname)) return false;
+          const bare = parsed.hostname.replace(/^\[|\]$/g, "");
+          return isIP(bare) !== 0 || !!route.certificateAuthority;
+        } catch { return false; }
+      });
+      if (checkTargets.length) {
+        const results = await Promise.all(checkTargets.map(route => selfCheckNetworkRoute({
+          url: route.url,
+          name: route.name,
+          certificateAuthority: route.certificateAuthority,
+          publicKey: service.publicKey,
+        })));
+        const conflict = results.find(entry => entry.conflict);
+        if (conflict) throw new Error(hostRouteSelfCheckConflictMessage(conflict, cliLocale));
+        routeSelfCheckCautions = results.filter(entry => !entry.ok && !entry.conflict);
+      }
+    }
     const invitation = await withHostManagement(directory, async management => {
       if (v.lan && management.client.supports("host-routes.select-lan.v1")) {
         // Record an additional managed LAN choice, without editing any signed
@@ -983,8 +1021,10 @@ export async function runHostCli(argv: string[]): Promise<void> {
     });
     const link = hostPairingLink(service.publicKey, routes, invitation.invite, v.cloudflare ? { version: 1, cloudflare: true } : { version: v.v2 ? 2 : 1 });
     if (outputFile) { await outputFile.writeFile(link + "\n"); await outputFile.sync(); exported = true; }
-    if (v.json) await output({ host: await readHostProfile(directory), publicKey: service.publicKey, routes, ...(candidates ? { candidates } : {}), ...(windowsFirewall?.supported ? { windowsFirewall } : {}), link, inviteId: invitation.id, expiresAt: invitation.expiresAt, serverTime: invitation.serverTime });
+    if (v.json) await output({ host: await readHostProfile(directory), publicKey: service.publicKey, routes, ...(candidates ? { candidates } : {}), ...(windowsFirewall?.supported ? { windowsFirewall } : {}), ...(routeConflicts ? { routeConflicts } : {}), link, inviteId: invitation.id, expiresAt: invitation.expiresAt, serverTime: invitation.serverTime });
     else {
+      for (const conflict of routeConflicts ?? []) console.error(hostRouteSelfCheckConflictMessage(conflict, cliLocale));
+      for (const caution of routeSelfCheckCautions) console.error(hostRouteSelfCheckCautionMessage(caution, cliLocale));
       if (windowsFirewall?.supported && windowsFirewall.networkCategory !== "domain") {
         if (windowsFirewall.networkCategory === "public") {
           console.error("提示：Windows 当前将此网络标记为「公用网络」，可能阻止手机连接。请在 Windows「网络和 Internet」设置中将此网络改为「专用网络」。");
