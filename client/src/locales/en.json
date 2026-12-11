@@ -8456,5 +8456,6 @@
   "被控电脑的系统或 App 版本暂不支持共享声音": "Controlled computer's OS or app version doesn't support sound sharing",
   "被控电脑未允许共享声音": "Controlled computer hasn't allowed sound sharing",
   "声音仅在 UDP 下可用": "Sound is only available over UDP",
-  "被控电脑未能采集系统声音，请检查系统音频权限后重试": "Couldn't capture system audio on the controlled computer; check audio permission and retry"
+  "被控电脑未能采集系统声音，请检查系统音频权限后重试": "Couldn't capture system audio on the controlled computer; check audio permission and retry",
+  "Google 登录需要你亲自在当前网页完成，Bot 不会代为输入账号密码。": "Please complete Google sign-in yourself in this tab. Bots do not enter Google credentials."
 }
