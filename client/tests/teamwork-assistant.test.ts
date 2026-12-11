@@ -122,6 +122,15 @@ describe("Teamwork assistant edits", () => {
     expect([...built.participants.values()].map(p => p.conversationTitle)).toEqual(["README.md review"]);
     expect(built.text).not.toContain("Welcome");
   });
+  it("matches names in linear time even when the request holds a very long unbroken run", () => {
+    const targets = [target("artist", "Artist"), target("welcome", "Claude", "Welcome")];
+    const longRun = "a.".repeat(10_000);
+    const started = performance.now();
+    const built = buildAssistantRequest(blank, targets, `${longRun} then ask Artist to draw ${"x-".repeat(10_000)}`);
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect([...built.participants.values()].map(p => p.botName)).toEqual(["Artist"]);
+    expect(built.text).not.toContain("Welcome");
+  });
   const createAssistantHost = (conversations: Array<{ id: string; title: string; botIds: string[]; createdAt: number }> = []) => {
     const messages = new Map<string, Message[]>();
     const listeners = new Set<() => void>();

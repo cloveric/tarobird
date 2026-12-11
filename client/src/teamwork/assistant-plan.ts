@@ -40,10 +40,17 @@ const BARE_SUFFIX_RE = new RegExp(
   "gi",
 );
 
+// Every pattern above matches within one whitespace-free run, and some backtrack
+// quadratically on a long run (e.g. "a.a.a…" pasted from a log). Names to match
+// are short, so drop runs longer than this before matching, in linear time.
+const MAX_MATCH_TOKEN = 256;
+const LONG_TOKEN_RE = new RegExp(String.raw`(?<!\S)\S{${MAX_MATCH_TOKEN + 1},}`, "g");
+
 /** Strip URLs, file paths, and bare file-extension/TLD suffixes before participant
  * matching so path/domain tokens (e.g. .com, .io, .md) never match unrelated chats. */
 function sanitizeRequestForMatching(request: string, botNames: ReadonlySet<string>): string {
   return request
+    .replace(LONG_TOKEN_RE, " ")
     .replace(SCHEME_URL_RE, " ")
     .replace(SSH_GIT_URL_RE, " ")
     .replace(WWW_URL_RE, " ")
