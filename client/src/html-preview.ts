@@ -39,19 +39,26 @@ export const HTML_PREVIEW_WEBRTC_GLOBALS = [
  * 2. Locks down iframe/frame/object/embed prototypes (`srcdoc`, `src`, `data`, `contentWindow`,
  *    `contentDocument`) and guards DOM mutation/HTML parsing sinks so guest scripts cannot
  *    spawn a nested `about:srcdoc` or `about:blank` realm with an unpatched `RTCPeerConnection`,
- *    nor dynamically inject DNS-prefetch links or referrer/refresh/CSP override metas. */
+ *    nor dynamically inject DNS-prefetch links or referrer/refresh/CSP override metas.
+ * Every built-in the guards use is captured and uncurried (`Function.prototype.call.bind`) before
+ * guest code runs, and guest-supplied values are coerced to strings exactly once, so overriding
+ * `Function.prototype.call`/`apply`, `RegExp.prototype.exec`/`[Symbol.split]`, `String`, DOM
+ * getters such as `NodeList.prototype.length`, or a stateful `toString` cannot defeat them. */
 export const HTML_PREVIEW_BOOTSTRAP_SCRIPT = `(()=>{`
   + `"use strict";`
   + `const rtcNames=${JSON.stringify(HTML_PREVIEW_WEBRTC_GLOBALS)};`
-  + `const def=Object.defineProperty,getDesc=Object.getOwnPropertyDescriptor,getProto=Object.getPrototypeOf,hasOwn=Object.prototype.hasOwnProperty,call=Function.prototype.call;`
-  + `const setHas=Set.prototype.has,wsHas=WeakSet.prototype.has,wsAdd=WeakSet.prototype.add,reTest=RegExp.prototype.test;`
-  + `const strTrim=String.prototype.trim,strLower=String.prototype.toLowerCase,strUpper=String.prototype.toUpperCase,strSplit=String.prototype.split,strLastIndexOf=String.prototype.lastIndexOf,strSlice=String.prototype.slice;`
+  + `const apply=Reflect.apply,def=Object.defineProperty,getDesc=Object.getOwnPropertyDescriptor,getProto=Object.getPrototypeOf,Str=String,fnCall=Function.prototype.call,fnBind=Function.prototype.bind,topDoc=document;`
+  + `const uncurry=(f)=>typeof f==="function"?apply(fnBind,fnCall,[f]):undefined;`
+  + `const hasOwn=uncurry(Object.prototype.hasOwnProperty);`
+  + `const setHas=uncurry(Set.prototype.has),setAdd=uncurry(Set.prototype.add),wsHas=uncurry(WeakSet.prototype.has),wsAdd=uncurry(WeakSet.prototype.add),reExec=uncurry(RegExp.prototype.exec);`
+  + `const reTest=(re,s)=>reExec(re,s)!==null;`
+  + `const strTrim=uncurry(String.prototype.trim),strLower=uncurry(String.prototype.toLowerCase),strUpper=uncurry(String.prototype.toUpperCase),strIndexOf=uncurry(String.prototype.indexOf),strLastIndexOf=uncurry(String.prototype.lastIndexOf),strSlice=uncurry(String.prototype.slice);`
   + `const seen=new Set();`
   + `for(const root of [globalThis,window,self]){`
   + `for(let obj=root;obj&&obj!==Object.prototype;obj=getProto(obj)){`
-  + `if(call.call(setHas,seen,obj))continue;seen.add(obj);`
+  + `if(setHas(seen,obj))continue;setAdd(seen,obj);`
   + `for(let i=0;i<rtcNames.length;i++){const name=rtcNames[i];`
-  + `if(obj===root||call.call(hasOwn,obj,name)){try{def(obj,name,{value:undefined,writable:false,configurable:false});}catch{}}`
+  + `if(obj===root||hasOwn(obj,name)){try{def(obj,name,{value:undefined,writable:false,configurable:false});}catch{}}`
   + `}}}`
   + `const blockedTags=new Set(["IFRAME","FRAME","FRAMESET","PORTAL","FENCEDFRAME","OBJECT","EMBED","BASE"]);`
   + `const blockedAttrTags=new Set(["IFRAME","FRAME","FRAMESET","PORTAL","FENCEDFRAME","OBJECT","EMBED"]);`
@@ -60,96 +67,102 @@ export const HTML_PREVIEW_BOOTSTRAP_SCRIPT = `(()=>{`
   + `const blockedHttpEquiv=/^(?:content-security-policy|content-security-policy-report-only|x-dns-prefetch-control|refresh)$/i;`
   + `const referrerRe=/^referrer$/i;`
   + `const disallowedHtmlRe=/<\\s*(?:iframe|frame|frameset|portal|fencedframe|object|embed|base|link|meta)\\b/i;`
+  + `const writeTagRe=/^<\\s*(\\/?)\\s*([a-z][a-z0-9-]*)/i;`
   + `const selector="iframe,frame,frameset,portal,fencedframe,object,embed,base,link,meta,template";`
-  + `const nodeTypeGet=getDesc(Node.prototype,"nodeType")?.get;`
-  + `const tagNameGet=getDesc(Element.prototype,"tagName")?.get;`
-  + `const parentNodeGet=getDesc(Node.prototype,"parentNode")?.get;`
-  + `const firstChildGet=getDesc(Node.prototype,"firstChild")?.get;`
-  + `const nextSiblingGet=getDesc(Node.prototype,"nextSibling")?.get;`
-  + `const templateContentGet=typeof HTMLTemplateElement!=="undefined"?getDesc(HTMLTemplateElement.prototype,"content")?.get:undefined;`
-  + `const getAttr=Element.prototype.getAttribute,removeEl=Element.prototype.remove,cloneNode=Node.prototype.cloneNode;`
-  + `const qsaEl=Element.prototype.querySelectorAll,qsaFrag=DocumentFragment.prototype.querySelectorAll,qsaDoc=Document.prototype.querySelectorAll;`
-  + `const origCreateEl=Document.prototype.createElement,origAppendChild=Node.prototype.appendChild,origInsertBefore=Node.prototype.insertBefore,origReplaceChild=Node.prototype.replaceChild;`
+  + `const nodeTypeGet=uncurry(getDesc(Node.prototype,"nodeType")?.get);`
+  + `const tagNameGet=uncurry(getDesc(Element.prototype,"tagName")?.get);`
+  + `const parentNodeGet=uncurry(getDesc(Node.prototype,"parentNode")?.get);`
+  + `const firstChildGet=uncurry(getDesc(Node.prototype,"firstChild")?.get);`
+  + `const nextSiblingGet=uncurry(getDesc(Node.prototype,"nextSibling")?.get);`
+  + `const templateContentGet=typeof HTMLTemplateElement!=="undefined"?uncurry(getDesc(HTMLTemplateElement.prototype,"content")?.get):undefined;`
+  + `const listLength=uncurry(getDesc(NodeList.prototype,"length")?.get),listItem=uncurry(NodeList.prototype.item);`
+  + `const attrNameGet=uncurry(getDesc(Attr.prototype,"name")?.get),attrLocalNameGet=uncurry(getDesc(Attr.prototype,"localName")?.get),attrValueGet=uncurry(getDesc(Attr.prototype,"value")?.get);`
+  + `const getAttr=uncurry(Element.prototype.getAttribute),removeEl=uncurry(Element.prototype.remove),cloneNode=uncurry(Node.prototype.cloneNode);`
+  + `const qsaEl=uncurry(Element.prototype.querySelectorAll),qsaFrag=uncurry(DocumentFragment.prototype.querySelectorAll),qsaDoc=uncurry(Document.prototype.querySelectorAll);`
+  + `const createEl=uncurry(Document.prototype.createElement),appendChildU=uncurry(Node.prototype.appendChild),insertBeforeU=uncurry(Node.prototype.insertBefore),replaceChildU=uncurry(Node.prototype.replaceChild);`
   + `const lockProp=(proto,prop,val)=>{if(!proto)return;try{def(proto,prop,{get(){return val;},set(){},configurable:false});}catch{}};`
   + `const lockMethod=(proto,prop,fn)=>{if(!proto||typeof proto[prop]!=="function")return;try{def(proto,prop,{value:fn,writable:false,configurable:false});}catch{}};`
   + `if(typeof HTMLIFrameElement!=="undefined"){const p=HTMLIFrameElement.prototype;lockProp(p,"srcdoc","");lockProp(p,"src","");lockProp(p,"contentWindow",null);lockProp(p,"contentDocument",null);lockMethod(p,"getSVGDocument",()=>null);}`
   + `if(typeof HTMLFrameElement!=="undefined"){const p=HTMLFrameElement.prototype;lockProp(p,"src","");lockProp(p,"contentWindow",null);lockProp(p,"contentDocument",null);}`
   + `if(typeof HTMLObjectElement!=="undefined"){const p=HTMLObjectElement.prototype;lockProp(p,"data","");lockProp(p,"contentWindow",null);lockProp(p,"contentDocument",null);lockMethod(p,"getSVGDocument",()=>null);}`
   + `if(typeof HTMLEmbedElement!=="undefined"){const p=HTMLEmbedElement.prototype;lockProp(p,"src","");lockMethod(p,"getSVGDocument",()=>null);}`
-  + `const getTag=(el)=>{if(!el||typeof el!=="object"||!nodeTypeGet||!tagNameGet)return "";try{if(call.call(nodeTypeGet,el)!==1)return "";return call.call(strUpper,String(call.call(tagNameGet,el)));}catch{return "";}};`
-  + `const filterRel=(val)=>{const parts=call.call(strSplit,String(val||""),/\\s+/);let out="";for(let i=0;i<parts.length;i++){const tok=parts[i];if(tok&&!call.call(reTest,blockedRels,tok))out=out?out+" "+tok:tok;}return out;};`
-  + `const hasBlockedRel=(val)=>{const parts=call.call(strSplit,call.call(strTrim,String(val||"")),/\\s+/);for(let i=0;i<parts.length;i++){if(parts[i]&&call.call(reTest,blockedRels,parts[i]))return true;}return false;};`
-  + `const isBlockedEl=(el)=>{const tag=getTag(el);if(!tag)return false;if(call.call(setHas,blockedTags,tag))return true;`
-  + `if(tag==="LINK"){try{return hasBlockedRel(call.call(getAttr,el,"rel"));}catch{return false;}}`
-  + `if(tag==="META"){try{const he=call.call(strTrim,String(call.call(getAttr,el,"http-equiv")||""));const nm=call.call(strTrim,String(call.call(getAttr,el,"name")||""));return call.call(reTest,blockedHttpEquiv,he)||call.call(reTest,referrerRe,nm);}catch{return false;}}`
+  + `const getTag=(el)=>{if(!el||typeof el!=="object"||!nodeTypeGet||!tagNameGet)return "";try{if(nodeTypeGet(el)!==1)return "";return strUpper(Str(tagNameGet(el)));}catch{return "";}};`
+  + `const eachToken=(s,fn)=>{let tok="";for(let i=0;i<=s.length;i++){const c=i<s.length?s[i]:" ";if(c===" "||c==="\\t"||c==="\\n"||c==="\\f"||c==="\\r"){if(tok)fn(tok);tok="";}else tok+=c;}};`
+  + `const filterRel=(val)=>{let out="";eachToken(Str(val||""),(tok)=>{if(!reTest(blockedRels,tok))out=out?out+" "+tok:tok;});return out;};`
+  + `const hasBlockedRel=(val)=>{let hit=false;eachToken(Str(val||""),(tok)=>{if(reTest(blockedRels,tok))hit=true;});return hit;};`
+  + `const isBlockedEl=(el)=>{const tag=getTag(el);if(!tag)return false;if(setHas(blockedTags,tag))return true;`
+  + `if(tag==="LINK"){try{return hasBlockedRel(getAttr(el,"rel"));}catch{return false;}}`
+  + `if(tag==="META"){try{const he=strTrim(Str(getAttr(el,"http-equiv")||""));const nm=strTrim(Str(getAttr(el,"name")||""));return reTest(blockedHttpEquiv,he)||reTest(referrerRe,nm);}catch{return false;}}`
   + `return false;};`
-  + `const isBlockedAttr=(el,name,value)=>{const tag=getTag(el);if(!tag)return false;const attr=call.call(strLower,String(name||""));`
-  + `if(call.call(setHas,blockedAttrTags,tag)&&(attr==="srcdoc"||attr==="src"||attr==="data"))return true;`
+  + `const isBlockedAttr=(el,name,value)=>{const tag=getTag(el);if(!tag)return false;const attr=strLower(Str(name||""));`
+  + `if(setHas(blockedAttrTags,tag)&&(attr==="srcdoc"||attr==="src"||attr==="data"))return true;`
   + `if(tag==="BASE"&&(attr==="href"||attr==="target"))return true;`
   + `if(tag==="LINK"&&attr==="rel"&&hasBlockedRel(value))return true;`
   + `if(tag==="LINK"&&attr==="href"&&isBlockedEl(el))return true;`
-  + `if(tag==="META"){const val=call.call(strTrim,String(value||""));if(attr==="http-equiv"&&call.call(reTest,blockedHttpEquiv,val))return true;if(attr==="name"&&call.call(reTest,referrerRe,val))return true;}`
+  + `if(tag==="META"){const val=strTrim(Str(value||""));if(attr==="http-equiv"&&reTest(blockedHttpEquiv,val))return true;if(attr==="name"&&reTest(referrerRe,val))return true;}`
   + `return false;};`
-  + `const scrubSubtree=(node)=>{if(!node||typeof node!=="object"||!nodeTypeGet)return false;let nt=0;try{nt=call.call(nodeTypeGet,node);}catch{return false;}`
+  + `const scrubSubtree=(node)=>{if(!node||typeof node!=="object"||!nodeTypeGet)return false;let nt=0;try{nt=nodeTypeGet(node);}catch{return false;}`
   + `if(nt===1&&isBlockedEl(node))return true;`
-  + `let list=null;try{if(nt===1){if(getTag(node)==="TEMPLATE"&&templateContentGet)scrubSubtree(call.call(templateContentGet,node));list=call.call(qsaEl,node,selector);}else if(nt===11){list=call.call(qsaFrag,node,selector);}else if(nt===9){list=call.call(qsaDoc,node,selector);}}catch{}`
-  + `if(list){for(let i=list.length-1;i>=0;i--){const ch=list[i];if(getTag(ch)==="TEMPLATE"&&templateContentGet){scrubSubtree(call.call(templateContentGet,ch));}else if(isBlockedEl(ch)){try{call.call(removeEl,ch);}catch{}}}}`
+  + `let list=null;try{if(nt===1){if(getTag(node)==="TEMPLATE"&&templateContentGet)scrubSubtree(templateContentGet(node));list=qsaEl(node,selector);}else if(nt===11){list=qsaFrag(node,selector);}else if(nt===9){list=qsaDoc(node,selector);}}catch{}`
+  + `if(list){for(let i=listLength(list)-1;i>=0;i--){const ch=listItem(list,i);if(getTag(ch)==="TEMPLATE"&&templateContentGet){scrubSubtree(templateContentGet(ch));}else if(isBlockedEl(ch)){try{removeEl(ch);}catch{}}}}`
   + `return false;};`
-  + `const origSetAttr=Element.prototype.setAttribute;`
-  + `lockMethod(Element.prototype,"setAttribute",function setAttribute(name,value){if(isBlockedAttr(this,name,value))return;return call.call(origSetAttr,this,name,value);});`
-  + `const origSetAttrNS=Element.prototype.setAttributeNS;`
-  + `lockMethod(Element.prototype,"setAttributeNS",function setAttributeNS(ns,name,value){const raw=String(name||"");const colon=call.call(strLastIndexOf,raw,":");const local=colon>=0?call.call(strSlice,raw,colon+1):raw;if(isBlockedAttr(this,local,value))return;return call.call(origSetAttrNS,this,ns,name,value);});`
-  + `const origSetAttrNode=Element.prototype.setAttributeNode;`
-  + `lockMethod(Element.prototype,"setAttributeNode",function setAttributeNode(attr){if(attr&&isBlockedAttr(this,attr.name,attr.value))return null;return call.call(origSetAttrNode,this,attr);});`
-  + `const origSetAttrNodeNS=Element.prototype.setAttributeNodeNS;`
-  + `lockMethod(Element.prototype,"setAttributeNodeNS",function setAttributeNodeNS(attr){if(attr&&isBlockedAttr(this,attr.localName||attr.name,attr.value))return null;return call.call(origSetAttrNodeNS,this,attr);});`
+  + `const setAttrU=uncurry(Element.prototype.setAttribute);`
+  + `lockMethod(Element.prototype,"setAttribute",function setAttribute(name,value){const n=Str(name),v=Str(value);if(isBlockedAttr(this,n,v))return;return setAttrU(this,n,v);});`
+  + `const setAttrNSU=uncurry(Element.prototype.setAttributeNS);`
+  + `lockMethod(Element.prototype,"setAttributeNS",function setAttributeNS(ns,name,value){const raw=Str(name),v=Str(value);const colon=strLastIndexOf(raw,":");const local=colon>=0?strSlice(raw,colon+1):raw;if(isBlockedAttr(this,local,v))return;return setAttrNSU(this,ns,raw,v);});`
+  + `const setAttrNodeU=uncurry(Element.prototype.setAttributeNode);`
+  + `lockMethod(Element.prototype,"setAttributeNode",function setAttributeNode(attr){if(attr&&isBlockedAttr(this,attrNameGet(attr),attrValueGet(attr)))return null;return setAttrNodeU(this,attr);});`
+  + `const setAttrNodeNSU=uncurry(Element.prototype.setAttributeNodeNS);`
+  + `lockMethod(Element.prototype,"setAttributeNodeNS",function setAttributeNodeNS(attr){if(attr&&isBlockedAttr(this,attrLocalNameGet(attr)||attrNameGet(attr),attrValueGet(attr)))return null;return setAttrNodeNSU(this,attr);});`
   + `if(typeof HTMLLinkElement!=="undefined"){`
   + `const origRelDesc=getDesc(HTMLLinkElement.prototype,"rel");`
-  + `if(origRelDesc&&origRelDesc.get&&origRelDesc.set){try{def(HTMLLinkElement.prototype,"rel",{get(){return call.call(origRelDesc.get,this);},set(v){call.call(origRelDesc.set,this,filterRel(v));},configurable:false});}catch{}}`
+  + `if(origRelDesc&&origRelDesc.get&&origRelDesc.set){const relGet=uncurry(origRelDesc.get),relSet=uncurry(origRelDesc.set);try{def(HTMLLinkElement.prototype,"rel",{get(){return relGet(this);},set(v){relSet(this,filterRel(v));},configurable:false});}catch{}}`
   + `const origRelListDesc=getDesc(HTMLLinkElement.prototype,"relList");`
-  + `if(origRelListDesc&&origRelListDesc.get&&typeof DOMTokenList!=="undefined"){const linkRelLists=new WeakSet();try{`
-  + `def(HTMLLinkElement.prototype,"relList",{get(){const l=call.call(origRelListDesc.get,this);if(l&&typeof l==="object")call.call(wsAdd,linkRelLists,l);return l;},set(v){if(origRelListDesc.set)call.call(origRelListDesc.set,this,filterRel(v));},configurable:false});`
-  + `const origAdd=DOMTokenList.prototype.add;lockMethod(DOMTokenList.prototype,"add",function add(){if(call.call(wsHas,linkRelLists,this)){const safe=[];for(let i=0;i<arguments.length;i++){const tok=String(arguments[i]);if(!call.call(reTest,blockedRels,tok))safe[safe.length]=tok;}if(!safe.length)return;return origAdd.apply(this,safe);}return origAdd.apply(this,arguments);});`
-  + `const origToggle=DOMTokenList.prototype.toggle;lockMethod(DOMTokenList.prototype,"toggle",function toggle(tok,force){if(call.call(wsHas,linkRelLists,this)&&call.call(reTest,blockedRels,String(tok)))return false;return arguments.length>1?call.call(origToggle,this,tok,force):call.call(origToggle,this,tok);});`
-  + `const origRep=DOMTokenList.prototype.replace;lockMethod(DOMTokenList.prototype,"replace",function replace(o,n){if(call.call(wsHas,linkRelLists,this)&&call.call(reTest,blockedRels,String(n)))return false;return call.call(origRep,this,o,n);});`
-  + `const origValDesc=getDesc(DOMTokenList.prototype,"value");if(origValDesc&&origValDesc.get&&origValDesc.set){def(DOMTokenList.prototype,"value",{get(){return call.call(origValDesc.get,this);},set(v){call.call(origValDesc.set,this,call.call(wsHas,linkRelLists,this)?filterRel(v):v);},configurable:false});}`
+  + `if(origRelListDesc&&origRelListDesc.get&&typeof DOMTokenList!=="undefined"){const linkRelLists=new WeakSet(),relListGet=uncurry(origRelListDesc.get),relListSet=uncurry(origRelListDesc.set);try{`
+  + `def(HTMLLinkElement.prototype,"relList",{get(){const l=relListGet(this);if(l&&typeof l==="object")wsAdd(linkRelLists,l);return l;},set(v){if(relListSet)relListSet(this,filterRel(v));},configurable:false});`
+  + `const origAdd=DOMTokenList.prototype.add;lockMethod(DOMTokenList.prototype,"add",function add(){if(wsHas(linkRelLists,this)){const safe=[];for(let i=0;i<arguments.length;i++){const tok=Str(arguments[i]);if(!reTest(blockedRels,tok))safe[safe.length]=tok;}if(!safe.length)return;return apply(origAdd,this,safe);}return apply(origAdd,this,arguments);});`
+  + `const tokToggle=uncurry(DOMTokenList.prototype.toggle);lockMethod(DOMTokenList.prototype,"toggle",function toggle(tok,force){const t=Str(tok);if(wsHas(linkRelLists,this)&&reTest(blockedRels,t))return false;return arguments.length>1?tokToggle(this,t,force):tokToggle(this,t);});`
+  + `const tokReplace=uncurry(DOMTokenList.prototype.replace);lockMethod(DOMTokenList.prototype,"replace",function replace(o,n){const t=Str(n);if(wsHas(linkRelLists,this)&&reTest(blockedRels,t))return false;return tokReplace(this,o,t);});`
+  + `const origValDesc=getDesc(DOMTokenList.prototype,"value");if(origValDesc&&origValDesc.get&&origValDesc.set){const valGet=uncurry(origValDesc.get),valSet=uncurry(origValDesc.set);def(DOMTokenList.prototype,"value",{get(){return valGet(this);},set(v){valSet(this,wsHas(linkRelLists,this)?filterRel(v):v);},configurable:false});}`
   + `}catch{}}}`
   + `if(typeof HTMLMetaElement!=="undefined"){`
   + `const origHeDesc=getDesc(HTMLMetaElement.prototype,"httpEquiv");`
-  + `if(origHeDesc&&origHeDesc.get&&origHeDesc.set){try{def(HTMLMetaElement.prototype,"httpEquiv",{get(){return call.call(origHeDesc.get,this);},set(v){if(!call.call(reTest,blockedHttpEquiv,call.call(strTrim,String(v))))call.call(origHeDesc.set,this,v);},configurable:false});}catch{}}`
+  + `if(origHeDesc&&origHeDesc.get&&origHeDesc.set){const heGet=uncurry(origHeDesc.get),heSet=uncurry(origHeDesc.set);try{def(HTMLMetaElement.prototype,"httpEquiv",{get(){return heGet(this);},set(v){const s=Str(v);if(!reTest(blockedHttpEquiv,strTrim(s)))heSet(this,s);},configurable:false});}catch{}}`
   + `const origNameDesc=getDesc(HTMLMetaElement.prototype,"name");`
-  + `if(origNameDesc&&origNameDesc.get&&origNameDesc.set){try{def(HTMLMetaElement.prototype,"name",{get(){return call.call(origNameDesc.get,this);},set(v){if(!call.call(reTest,referrerRe,call.call(strTrim,String(v))))call.call(origNameDesc.set,this,v);},configurable:false});}catch{}}}`
-  + `lockMethod(Node.prototype,"appendChild",function appendChild(node){if(scrubSubtree(node))return node;return call.call(origAppendChild,this,node);});`
-  + `lockMethod(Node.prototype,"insertBefore",function insertBefore(node,ref){if(scrubSubtree(node))return node;return call.call(origInsertBefore,this,node,ref);});`
-  + `lockMethod(Node.prototype,"replaceChild",function replaceChild(node,oldChild){if(scrubSubtree(node)){try{if(oldChild&&parentNodeGet&&call.call(parentNodeGet,oldChild)===this)call.call(removeEl,oldChild);}catch{}return oldChild;}return call.call(origReplaceChild,this,node,oldChild);});`
+  + `if(origNameDesc&&origNameDesc.get&&origNameDesc.set){const nmGet=uncurry(origNameDesc.get),nmSet=uncurry(origNameDesc.set);try{def(HTMLMetaElement.prototype,"name",{get(){return nmGet(this);},set(v){const s=Str(v);if(!reTest(referrerRe,strTrim(s)))nmSet(this,s);},configurable:false});}catch{}}}`
+  + `lockMethod(Node.prototype,"appendChild",function appendChild(node){if(scrubSubtree(node))return node;return appendChildU(this,node);});`
+  + `lockMethod(Node.prototype,"insertBefore",function insertBefore(node,ref){if(scrubSubtree(node))return node;return insertBeforeU(this,node,ref);});`
+  + `lockMethod(Node.prototype,"replaceChild",function replaceChild(node,oldChild){if(scrubSubtree(node)){try{if(oldChild&&parentNodeGet&&parentNodeGet(oldChild)===this)removeEl(oldChild);}catch{}return oldChild;}return replaceChildU(this,node,oldChild);});`
   + `const filterNodes=(args)=>{const safe=[];for(let i=0;i<args.length;i++){const item=args[i];if(item&&typeof item==="object"&&scrubSubtree(item))continue;safe[safe.length]=item;}return safe;};`
-  + `for(const proto of [Element.prototype,Document.prototype,DocumentFragment.prototype]){for(const method of ["append","prepend","replaceChildren"]){const orig=proto[method];if(typeof orig==="function")lockMethod(proto,method,function(){return orig.apply(this,filterNodes(arguments));});}}`
-  + `for(const proto of [Element.prototype,typeof CharacterData!=="undefined"?CharacterData.prototype:null,typeof DocumentType!=="undefined"?DocumentType.prototype:null]){if(!proto)continue;for(const method of ["before","after","replaceWith"]){const orig=proto[method];if(typeof orig==="function")lockMethod(proto,method,function(){return orig.apply(this,filterNodes(arguments));});}}`
-  + `const origInsertAdjEl=Element.prototype.insertAdjacentElement;`
-  + `lockMethod(Element.prototype,"insertAdjacentElement",function insertAdjacentElement(pos,el){if(scrubSubtree(el))return null;return call.call(origInsertAdjEl,this,pos,el);});`
+  + `for(const proto of [Element.prototype,Document.prototype,DocumentFragment.prototype]){for(const method of ["append","prepend","replaceChildren"]){const orig=proto[method];if(typeof orig==="function")lockMethod(proto,method,function(){return apply(orig,this,filterNodes(arguments));});}}`
+  + `for(const proto of [Element.prototype,typeof CharacterData!=="undefined"?CharacterData.prototype:null,typeof DocumentType!=="undefined"?DocumentType.prototype:null]){if(!proto)continue;for(const method of ["before","after","replaceWith"]){const orig=proto[method];if(typeof orig==="function")lockMethod(proto,method,function(){return apply(orig,this,filterNodes(arguments));});}}`
+  + `const insertAdjElU=uncurry(Element.prototype.insertAdjacentElement);`
+  + `lockMethod(Element.prototype,"insertAdjacentElement",function insertAdjacentElement(pos,el){if(scrubSubtree(el))return null;return insertAdjElU(this,pos,el);});`
   + `const origInnerHTML=getDesc(Element.prototype,"innerHTML");`
-  + `const parseDetached=(contextEl,html)=>{const holder=contextEl?call.call(cloneNode,contextEl,false):call.call(origCreateEl,document,"div");call.call(origInnerHTML.set,holder,html);const root=getTag(holder)==="TEMPLATE"&&templateContentGet?call.call(templateContentGet,holder):holder;scrubSubtree(root);return root;};`
-  + `const moveChildren=(src,dest,beforeNode)=>{while(true){const ch=call.call(firstChildGet,src);if(!ch)break;if(beforeNode)call.call(origInsertBefore,dest,ch,beforeNode);else call.call(origAppendChild,dest,ch);}};`
-  + `if(origInnerHTML&&origInnerHTML.get&&origInnerHTML.set){try{def(Element.prototype,"innerHTML",{get(){return call.call(origInnerHTML.get,this);},set(val){const str=String(val);if(!call.call(reTest,disallowedHtmlRe,str)){call.call(origInnerHTML.set,this,str);return;}const parsed=parseDetached(this,str);const target=getTag(this)==="TEMPLATE"&&templateContentGet?call.call(templateContentGet,this):this;call.call(origInnerHTML.set,this,"");moveChildren(parsed,target,null);},configurable:false});}catch{}}`
+  + `const innerGet=uncurry(origInnerHTML?.get),innerSet=uncurry(origInnerHTML?.set);`
+  + `const parseDetached=(contextEl,html)=>{const holder=contextEl?cloneNode(contextEl,false):createEl(topDoc,"div");innerSet(holder,html);const root=getTag(holder)==="TEMPLATE"&&templateContentGet?templateContentGet(holder):holder;scrubSubtree(root);return root;};`
+  + `const moveChildren=(src,dest,beforeNode)=>{while(true){const ch=firstChildGet(src);if(!ch)break;if(beforeNode)insertBeforeU(dest,ch,beforeNode);else appendChildU(dest,ch);}};`
+  + `if(innerGet&&innerSet){try{def(Element.prototype,"innerHTML",{get(){return innerGet(this);},set(val){const str=Str(val);if(!reTest(disallowedHtmlRe,str)){innerSet(this,str);return;}const parsed=parseDetached(this,str);const target=getTag(this)==="TEMPLATE"&&templateContentGet?templateContentGet(this):this;innerSet(this,"");moveChildren(parsed,target,null);},configurable:false});}catch{}}`
   + `const origOuterHTML=getDesc(Element.prototype,"outerHTML");`
-  + `if(origOuterHTML&&origOuterHTML.get&&origOuterHTML.set&&origInnerHTML?.set){try{def(Element.prototype,"outerHTML",{get(){return call.call(origOuterHTML.get,this);},set(val){const str=String(val);if(!call.call(reTest,disallowedHtmlRe,str)){call.call(origOuterHTML.set,this,str);return;}const parent=call.call(parentNodeGet,this);if(!parent)return;const parsed=parseDetached(call.call(nodeTypeGet,parent)===1?parent:null,str);moveChildren(parsed,parent,this);call.call(removeEl,this);},configurable:false});}catch{}}`
-  + `const origInsertAdjHtml=Element.prototype.insertAdjacentHTML;`
-  + `if(typeof origInsertAdjHtml==="function"&&origInnerHTML?.set){lockMethod(Element.prototype,"insertAdjacentHTML",function insertAdjacentHTML(position,text){const str=String(text);if(!call.call(reTest,disallowedHtmlRe,str))return call.call(origInsertAdjHtml,this,position,str);const pos=call.call(strLower,String(position));if(pos==="beforebegin"||pos==="afterend"){const parent=call.call(parentNodeGet,this);if(!parent)return;const parsed=parseDetached(call.call(nodeTypeGet,parent)===1?parent:null,str);moveChildren(parsed,parent,pos==="beforebegin"?this:call.call(nextSiblingGet,this));}else if(pos==="afterbegin"||pos==="beforeend"){const parsed=parseDetached(this,str);moveChildren(parsed,this,pos==="afterbegin"?call.call(firstChildGet,this):null);}});}`
-  + `if(typeof Element.prototype.setHTMLUnsafe==="function"&&origInnerHTML?.set){const origSetHtmlUnsafe=Element.prototype.setHTMLUnsafe;lockMethod(Element.prototype,"setHTMLUnsafe",function setHTMLUnsafe(html){const str=String(html);if(!call.call(reTest,disallowedHtmlRe,str))return call.call(origSetHtmlUnsafe,this,str);const parsed=parseDetached(this,str);const target=getTag(this)==="TEMPLATE"&&templateContentGet?call.call(templateContentGet,this):this;call.call(origInnerHTML.set,this,"");moveChildren(parsed,target,null);});}`
-  + `if(typeof ShadowRoot!=="undefined"&&origInnerHTML?.set){const origShadowInner=getDesc(ShadowRoot.prototype,"innerHTML");if(origShadowInner&&origShadowInner.get&&origShadowInner.set){try{def(ShadowRoot.prototype,"innerHTML",{get(){return call.call(origShadowInner.get,this);},set(val){const str=String(val);if(!call.call(reTest,disallowedHtmlRe,str)){call.call(origShadowInner.set,this,str);return;}const parsed=parseDetached(null,str);call.call(origShadowInner.set,this,"");moveChildren(parsed,this,null);},configurable:false});}catch{}}`
-  + `if(typeof ShadowRoot.prototype.setHTMLUnsafe==="function"&&origShadowInner?.set){const origShadowUnsafe=ShadowRoot.prototype.setHTMLUnsafe;lockMethod(ShadowRoot.prototype,"setHTMLUnsafe",function setHTMLUnsafe(html){const str=String(html);if(!call.call(reTest,disallowedHtmlRe,str))return call.call(origShadowUnsafe,this,str);const parsed=parseDetached(null,str);call.call(origShadowInner.set,this,"");moveChildren(parsed,this,null);});}}`
+  + `const outerGet=uncurry(origOuterHTML?.get),outerSet=uncurry(origOuterHTML?.set);`
+  + `if(outerGet&&outerSet&&innerSet){try{def(Element.prototype,"outerHTML",{get(){return outerGet(this);},set(val){const str=Str(val);if(!reTest(disallowedHtmlRe,str)){outerSet(this,str);return;}const parent=parentNodeGet(this);if(!parent)return;const parsed=parseDetached(nodeTypeGet(parent)===1?parent:null,str);moveChildren(parsed,parent,this);removeEl(this);},configurable:false});}catch{}}`
+  + `const insertAdjHtmlU=uncurry(Element.prototype.insertAdjacentHTML);`
+  + `if(insertAdjHtmlU&&innerSet){lockMethod(Element.prototype,"insertAdjacentHTML",function insertAdjacentHTML(position,text){const str=Str(text);if(!reTest(disallowedHtmlRe,str))return insertAdjHtmlU(this,position,str);const pos=strLower(Str(position));if(pos==="beforebegin"||pos==="afterend"){const parent=parentNodeGet(this);if(!parent)return;const parsed=parseDetached(nodeTypeGet(parent)===1?parent:null,str);moveChildren(parsed,parent,pos==="beforebegin"?this:nextSiblingGet(this));}else if(pos==="afterbegin"||pos==="beforeend"){const parsed=parseDetached(this,str);moveChildren(parsed,this,pos==="afterbegin"?firstChildGet(this):null);}});}`
+  + `if(typeof Element.prototype.setHTMLUnsafe==="function"&&innerSet){const setUnsafeU=uncurry(Element.prototype.setHTMLUnsafe);lockMethod(Element.prototype,"setHTMLUnsafe",function setHTMLUnsafe(html){const str=Str(html);if(!reTest(disallowedHtmlRe,str))return setUnsafeU(this,str);const parsed=parseDetached(this,str);const target=getTag(this)==="TEMPLATE"&&templateContentGet?templateContentGet(this):this;innerSet(this,"");moveChildren(parsed,target,null);});}`
+  + `if(typeof ShadowRoot!=="undefined"&&innerSet){const origShadowInner=getDesc(ShadowRoot.prototype,"innerHTML");const shadowGet=uncurry(origShadowInner?.get),shadowSet=uncurry(origShadowInner?.set);if(shadowGet&&shadowSet){try{def(ShadowRoot.prototype,"innerHTML",{get(){return shadowGet(this);},set(val){const str=Str(val);if(!reTest(disallowedHtmlRe,str)){shadowSet(this,str);return;}const parsed=parseDetached(null,str);shadowSet(this,"");moveChildren(parsed,this,null);},configurable:false});}catch{}}`
+  + `if(typeof ShadowRoot.prototype.setHTMLUnsafe==="function"&&shadowSet){const shadowUnsafeU=uncurry(ShadowRoot.prototype.setHTMLUnsafe);lockMethod(ShadowRoot.prototype,"setHTMLUnsafe",function setHTMLUnsafe(html){const str=Str(html);if(!reTest(disallowedHtmlRe,str))return shadowUnsafeU(this,str);const parsed=parseDetached(null,str);shadowSet(this,"");moveChildren(parsed,this,null);});}}`
   + `if(typeof Range!=="undefined"){`
-  + `const origFrag=Range.prototype.createContextualFragment;if(typeof origFrag==="function")lockMethod(Range.prototype,"createContextualFragment",function createContextualFragment(html){const frag=call.call(origFrag,this,html);scrubSubtree(frag);return frag;});`
-  + `const origInsertNode=Range.prototype.insertNode;if(typeof origInsertNode==="function")lockMethod(Range.prototype,"insertNode",function insertNode(node){if(scrubSubtree(node))return;return call.call(origInsertNode,this,node);});`
-  + `const origSurround=Range.prototype.surroundContents;if(typeof origSurround==="function")lockMethod(Range.prototype,"surroundContents",function surroundContents(node){if(scrubSubtree(node))return;return call.call(origSurround,this,node);});}`
-  + `if(typeof DOMParser!=="undefined"&&typeof DOMParser.prototype.parseFromString==="function"){const origParse=DOMParser.prototype.parseFromString;lockMethod(DOMParser.prototype,"parseFromString",function parseFromString(str,type){const doc=call.call(origParse,this,str,type);scrubSubtree(doc);return doc;});}`
-  + `if(typeof Document.parseHTMLUnsafe==="function"){const origParseUnsafe=Document.parseHTMLUnsafe;lockMethod(Document,"parseHTMLUnsafe",function parseHTMLUnsafe(html){const doc=call.call(origParseUnsafe,this,html);scrubSubtree(doc);return doc;});}`
-  + `if(typeof Document.prototype.execCommand==="function"){const origExec=Document.prototype.execCommand;lockMethod(Document.prototype,"execCommand",function execCommand(cmd,ui,val){if(call.call(strLower,String(cmd))==="inserthtml"&&call.call(reTest,disallowedHtmlRe,String(val||"")))return false;return call.call(origExec,this,cmd,ui,val);});}`
-  + `const origWrite=Document.prototype.write,readyStateGet=getDesc(Document.prototype,"readyState")?.get;`
+  + `const fragU=uncurry(Range.prototype.createContextualFragment);if(fragU)lockMethod(Range.prototype,"createContextualFragment",function createContextualFragment(html){const frag=fragU(this,html);scrubSubtree(frag);return frag;});`
+  + `const insertNodeU=uncurry(Range.prototype.insertNode);if(insertNodeU)lockMethod(Range.prototype,"insertNode",function insertNode(node){if(scrubSubtree(node))return;return insertNodeU(this,node);});`
+  + `const surroundU=uncurry(Range.prototype.surroundContents);if(surroundU)lockMethod(Range.prototype,"surroundContents",function surroundContents(node){if(scrubSubtree(node))return;return surroundU(this,node);});}`
+  + `if(typeof DOMParser!=="undefined"&&typeof DOMParser.prototype.parseFromString==="function"){const parseU=uncurry(DOMParser.prototype.parseFromString);lockMethod(DOMParser.prototype,"parseFromString",function parseFromString(str,type){const doc=parseU(this,str,type);scrubSubtree(doc);return doc;});}`
+  + `if(typeof Document.parseHTMLUnsafe==="function"){const parseUnsafeU=uncurry(Document.parseHTMLUnsafe);lockMethod(Document,"parseHTMLUnsafe",function parseHTMLUnsafe(html){const doc=parseUnsafeU(this,html);scrubSubtree(doc);return doc;});}`
+  + `if(typeof Document.prototype.execCommand==="function"){const execU=uncurry(Document.prototype.execCommand);lockMethod(Document.prototype,"execCommand",function execCommand(cmd,ui,val){const c=Str(cmd),v=val===undefined?"":Str(val);if(strLower(c)==="inserthtml"&&reTest(disallowedHtmlRe,v))return false;return execU(this,c,ui,v);});}`
+  + `const writeU=uncurry(Document.prototype.write),readyStateGet=uncurry(getDesc(Document.prototype,"readyState")?.get);`
   + `let writeBuf="";`
   + `const findEnd=(s,start)=>{let q=null;for(let i=start+1;i<s.length;i++){const c=s[i];if(q){if(c===q)q=null;}else if(c==='"'||c==="'"){q=c;}else if(c===">"){return i+1;}}return s.length;};`
-  + `const stripWriteHtml=(s)=>{let out="",i=0,n=s.length;const low=call.call(strLower,s);while(i<n){if(s[i]==="<"){const end=findEnd(s,i),tag=call.call(strSlice,s,i,end);const m=/^<\\s*(\\/?)\\s*([a-z][a-z0-9-]*)/i.exec(tag);if(m){const isClose=m[1]==="/",tn=call.call(strLower,m[2]);if(call.call(setHas,blockedTags,call.call(strUpper,tn))||tn==="link"||tn==="meta"){if(!isClose&&call.call(setHas,blockedContainerTags,tn)){const closeNeedle="</"+tn;const ci=low.indexOf(closeNeedle,end);i=ci===-1?n:findEnd(s,ci);continue;}i=end;continue;}}out+=tag;i=end;continue;}out+=s[i++];}return out;};`
-  + `const safeWrite=(doc,args,ln)=>{try{if(readyStateGet&&call.call(readyStateGet,doc)!=="loading")return;}catch{return;}let raw="";for(let i=0;i<args.length;i++)raw+=String(args[i]);const combined=writeBuf+raw+(ln?"\\n":"");if(call.call(strLastIndexOf,combined,"<")>call.call(strLastIndexOf,combined,">")){writeBuf=combined;return;}writeBuf="";call.call(origWrite,doc,call.call(reTest,disallowedHtmlRe,combined)?stripWriteHtml(combined):combined);};`
+  + `const stripWriteHtml=(s)=>{let out="",i=0,n=s.length;const low=strLower(s);while(i<n){if(s[i]==="<"){const end=findEnd(s,i),tag=strSlice(s,i,end);const m=reExec(writeTagRe,tag);if(m){const isClose=m[1]==="/",tn=strLower(m[2]);if(setHas(blockedTags,strUpper(tn))||tn==="link"||tn==="meta"){if(!isClose&&setHas(blockedContainerTags,tn)){const closeNeedle="</"+tn;const ci=strIndexOf(low,closeNeedle,end);i=ci===-1?n:findEnd(s,ci);continue;}i=end;continue;}}out+=tag;i=end;continue;}out+=s[i++];}return out;};`
+  + `const safeWrite=(doc,args,ln)=>{try{if(readyStateGet&&readyStateGet(doc)!=="loading")return;}catch{return;}let raw="";for(let i=0;i<args.length;i++)raw+=Str(args[i]);const combined=writeBuf+raw+(ln?"\\n":"");if(strLastIndexOf(combined,"<")>strLastIndexOf(combined,">")){writeBuf=combined;return;}writeBuf="";writeU(doc,reTest(disallowedHtmlRe,combined)?stripWriteHtml(combined):combined);};`
   + `lockMethod(Document.prototype,"open",function open(){return this;});`
   + `lockMethod(Document.prototype,"write",function write(){safeWrite(this,arguments,false);});`
   + `lockMethod(Document.prototype,"writeln",function writeln(){safeWrite(this,arguments,true);});`

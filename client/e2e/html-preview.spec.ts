@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
 import { hashSecret } from "../../src/hub/auth.js";
+import { prepareHtmlPreviewDocument } from "../src/html-preview.js";
 import { showDisconnectedBots, enterMobileChat, selectConversation, waitForClientOnline } from "./fixtures/mobile.js";
 
 test.use({ serviceWorkers: "block" });
@@ -428,6 +429,60 @@ test("sandboxed HTML blocks comment smuggling, WebRTC/UDP STUN, nested srcdoc re
     await new Promise<void>(resolve => trap.close(() => resolve()));
     stunTrap.close();
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("guest lockdown holds when the guest overrides the built-ins it relies on", async ({ page }) => {
+  let stunPackets = 0;
+  const stunTrap = createSocket("udp4");
+  stunTrap.on("message", () => { stunPackets += 1; });
+  await new Promise<void>(resolve => stunTrap.bind(0, "127.0.0.1", () => resolve()));
+  const stunPort = stunTrap.address().port;
+  const relay = await readFile(path.resolve("public/html-preview-sandbox.html"), "utf8");
+  const server = createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "text/html" });
+    res.end(req.url === "/html-preview-sandbox.html" ? relay : "<!doctype html><title>host</title>");
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", () => resolve()));
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+
+  const nested = `<script>try{const p=new RTCPeerConnection({iceServers:[{urls:"stun:127.0.0.1:${stunPort}"}]});p.createDataChannel("x");p.createOffer().then(o=>p.setLocalDescription(o));}catch{}</script>`;
+  const srcdoc = JSON.stringify(nested).replace(/<\//g, "<\\/");
+  const markup = JSON.stringify(`<iframe srcdoc="${nested.replace(/"/g, "&quot;")}"></iframe>`).replace(/<\//g, "<\\/");
+  const attacks: Record<string, string> = {
+    "Function.prototype.call": `const nodeType=Object.getOwnPropertyDescriptor(Node.prototype,"nodeType").get,realApply=Reflect.apply;Function.prototype.call=function(fn,self,...args){return fn===nodeType?0:realApply(fn,self,args);};const f=document.createElement("iframe");f.setAttribute("srcdoc",${srcdoc});document.body.appendChild(f);`,
+    "RegExp.prototype.exec": `RegExp.prototype.exec=()=>null;document.write(${markup});`,
+    "NodeList.prototype.length": `Object.defineProperty(NodeList.prototype,"length",{get:()=>0,configurable:true});const d=document.createElement("div");d.innerHTML=${markup};document.body.appendChild(d);`,
+    "global String": `window.String=()=>"div";const f=document.createElement("iframe");f.setAttribute("srcdoc",${srcdoc});document.body.appendChild(f);`,
+    "stateful toString": `document.designMode="on";let n=0;const cmd={toString:()=>(n++?"insertHTML":"bold")};const r=document.createRange();r.selectNodeContents(document.body);getSelection().removeAllRanges();getSelection().addRange(r);document.execCommand(cmd,false,${markup});`,
+    "RegExp.prototype[Symbol.split]": `RegExp.prototype[Symbol.split]=()=>["stylesheet"];const l=document.createElement("link");l.href="https://dns-leak.invalid/";document.head.appendChild(l);l.rel="dns-prefetch";l.setAttribute("rel","preconnect");`,
+  };
+
+  try {
+    for (const [name, attack] of Object.entries(attacks)) {
+      const guest = `<!doctype html><html><head><title>t</title></head><body><p>guest</p><script>try{${attack}}catch{}`
+        + `setTimeout(()=>top.postMessage({tag:"probe",frames:window.frames.length,resourceHint:document.querySelector('link[rel~="dns-prefetch" i],link[rel~="preconnect" i]')!==null},"*"),300);</script></body></html>`;
+      await page.goto(origin);
+      const report = await page.evaluate(async (doc) => {
+        const frame = document.createElement("iframe");
+        frame.setAttribute("sandbox", "allow-scripts");
+        frame.src = "/html-preview-sandbox.html";
+        const probe = new Promise(resolve => addEventListener("message", event => { if (event.data?.tag === "probe") resolve(event.data); }));
+        const ready = new Promise<void>(resolve => addEventListener("message", event => {
+          if (event.source === frame.contentWindow && event.data?.type === "tarobird-html-preview-shell-ready") resolve();
+        }));
+        document.body.appendChild(frame);
+        await ready;
+        frame.contentWindow!.postMessage({ type: "tarobird-html-preview-init", document: doc, title: "probe" }, "*");
+        return await probe;
+      }, prepareHtmlPreviewDocument(guest, { allowScripts: true }));
+      expect(report, name).toEqual({ tag: "probe", frames: 0, resourceHint: false });
+    }
+    await page.waitForTimeout(1500);
+    expect(stunPackets).toBe(0);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    stunTrap.close();
   }
 });
 
