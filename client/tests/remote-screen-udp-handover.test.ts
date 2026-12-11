@@ -516,6 +516,36 @@ it("UDP -> TCP fallback and DataChannel close during active control hand input b
   lab.viewer.dispose();
 });
 
+it("a window-blur input pause that finds the DataChannel closed mid-lift hands input to TCP and keeps control", async () => {
+  const lab = await createLab();
+  lab.tcpStream(1);
+  await vi.advanceTimersByTimeAsync(250);
+  const firstUdp = lab.udpFrame(1);
+  lab.openDc();
+  lab.udpReady(firstUdp, 1);
+  lab.viewer.control();
+  const lease = leaseOf("P");
+  lab.deliver({ type: "state", session, serverTime: Date.now(), streamGeneration: 2, controlPending: true });
+  const gen2Udp = lab.udpFrame(2);
+  lab.udpReady(gen2Udp, 2);
+  lab.deliver({ type: "state", session: { ...session, state: "controlling" }, serverTime: Date.now(), streamGeneration: 2, lease });
+  expect(lab.viewer.state).toMatchObject({ controlling: true, inputTransport: "udp_datachannel" });
+  expect(lab.viewer.input({ kind: "key", code: "KeyA", down: true })).toBe(true);
+  expect(lab.viewer.input({ kind: "key", code: "KeyB", down: true })).toBe(true);
+
+  // The channel is already closed, but its close event has not fired yet,
+  // when the window blurs (#777) and the pause lifts the held keys.
+  lab.peers[0]!.dc!.readyState = "closed";
+  lab.viewer.pauseInput();
+
+  // The first lift moves input to TCP; the Target's channel-closed handover
+  // lifts the rest, so the pause neither fails nor turns into a Stop.
+  expect(lab.posts("release")).toHaveLength(0);
+  expect(lab.viewer.state).toMatchObject({ controlling: true, inputPaused: true, inputTransport: "tcp" });
+  expect(lab.posts("input")).toMatchObject([{ leaseId: lease.id, event: { kind: "key", code: "KeyB", down: false } }]);
+  lab.viewer.dispose();
+});
+
 it("keeps TCP control when the Hub restarts TCP after closing a background UDP attempt that never activated", async () => {
   const lab = await createLab({ holdOffer: true });
   lab.tcpStream(1);

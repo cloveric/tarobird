@@ -1255,6 +1255,37 @@ describe("merged rules with #777 focus pause and #782 last auto-stop cause", () 
     expect(rig.controls()).toHaveLength(1);
   });
 
+  it("rule 1: a DataChannel found closed while a focus pause lifts held keys still records the cause and auto-resumes", async () => {
+    const rig = await createRig({ rtc: true });
+    await vi.advanceTimersByTimeAsync(250);
+    rig.udpFrame(1);
+    rig.openDc();
+    rig.viewer.control();
+    rig.grantUdpControl(2, "u");
+    expect(rig.viewer.state).toMatchObject({ controlling: true, inputTransport: "udp_datachannel" });
+    expect(rig.viewer.input({ kind: "key", code: "KeyA", down: true })).toBe(true);
+    expect(rig.viewer.input({ kind: "key", code: "KeyB", down: true })).toBe(true);
+
+    // The channel is already closed, but its close event has not fired yet,
+    // when the window blurs and the pause lifts the held keys over it.
+    const releasesBefore = rig.releases().length;
+    rig.dc.readyState = "closed";
+    await blurWindow(rig);
+
+    // The loss is settled once (not escalated to a Stop by the failed lift).
+    expect(rig.releases().length).toBe(releasesBefore + 1);
+    expect(rig.viewer.state).toMatchObject({
+      controlling: false,
+      reason: "screen_transport_fallback",
+      autoResuming: true,
+      lastAutoRelease: { reason: "screen_transport_fallback" },
+    });
+
+    rig.docState.focused = true;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(rig.controls()).toHaveLength(2);
+  });
+
   it("rule 2: a lease lost during a focus pause arms auto-resume and reclaims once focus returns", async () => {
     const rig = await startTcpControlling();
     await blurWindow(rig);
