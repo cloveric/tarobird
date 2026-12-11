@@ -114,6 +114,8 @@
 .screen-mobile .screen-heading{flex-wrap:wrap;gap:4px 8px;padding:4px 8px}
 .screen-mobile .screen-title{flex:1;display:block;max-width:none}.screen-mobile .screen-title small{display:block;max-width:100%;font-size:12px}
 .screen-mobile .screen-toolbar{order:2;flex:1 0 100%;gap:8px}.screen-mobile .screen-window-actions{margin-left:0}
+.screen-drag-toggle{display:inline-flex;align-items:center;justify-content:center;gap:5px}
+.remote-screen-panel .screen-drag-toggle[data-active]{background-color:var(--screen-active-bg);border-color:var(--screen-active-bg);color:var(--screen-active-ink);font-weight:600}
 .screen-mobile button,.screen-mobile .screen-window-actions .icon-button,.screen-mobile select{min-width:44px;min-height:44px;font-size:13px}
 .screen-mobile .screen-window-actions .icon-button{width:44px;height:44px;padding:10px}
 .screen-mobile .screen-state{font-size:12px;padding:0 10px 7px}
@@ -144,11 +146,11 @@
    with --on-primary ink. Light monochrome deepens the pale mark, as the App's
    mono controls do, so white ink keeps 4.5:1 and the fill 3:1 on the white
    rail; dark themes use the mark as is under dark ink. */
-.screen-mobile.screen-landscape{--screen-active-bg:var(--mono-mark,var(--accent));--screen-active-ink:var(--on-primary)}
-:root[data-palette=mono]:not([data-theme=dark]) .screen-mobile.screen-landscape{--screen-active-bg:color-mix(in srgb,var(--mono-mark,var(--accent)) 70%,#171717)}
-@media(prefers-color-scheme:dark){:root[data-palette=mono][data-theme=system] .screen-mobile.screen-landscape{--screen-active-bg:var(--mono-mark,var(--accent))}}
+.screen-mobile{--screen-active-bg:var(--mono-mark,var(--accent));--screen-active-ink:var(--on-primary)}
+:root[data-palette=mono]:not([data-theme=dark]) .screen-mobile{--screen-active-bg:color-mix(in srgb,var(--mono-mark,var(--accent)) 70%,#171717)}
+@media(prefers-color-scheme:dark){:root[data-palette=mono][data-theme=system] .screen-mobile{--screen-active-bg:var(--mono-mark,var(--accent))}}
 /* Monochrome without an accent: a deep grey instead of the black action fill. */
-:root[data-palette=mono]:is([data-mono-accent=none],:not([data-mono-accent])) .screen-mobile.screen-landscape{--screen-active-bg:color-mix(in srgb,var(--primary-bg) 72%,var(--bg))}
+:root[data-palette=mono]:is([data-mono-accent=none],:not([data-mono-accent])) .screen-mobile{--screen-active-bg:color-mix(in srgb,var(--primary-bg) 72%,var(--bg))}
 .screen-landscape .screen-chrome{display:contents}
 .screen-mobile.screen-landscape .screen-stage{grid-column:1;grid-row:1/4;min-width:0}
 .screen-mobile.screen-landscape .screen-viewport{width:100%;height:100%;min-width:0}
@@ -158,6 +160,7 @@
 .screen-rail-group.screen-rail-session{margin-top:auto;padding-top:16px;gap:14px}
 .screen-mobile.screen-landscape .screen-rail .icon-button{display:grid;place-items:center;width:44px;height:44px;padding:0;border:1px solid transparent;border-radius:10px;background:transparent;color:var(--text)}
 .screen-mobile.screen-landscape .screen-rail .icon-button[aria-expanded=true]{background:var(--surface);border-color:var(--border)}
+.screen-mobile.screen-landscape .screen-rail .icon-button[aria-pressed=true]{background:var(--screen-active-bg);border-color:var(--screen-active-bg);color:var(--screen-active-ink)}
 .screen-mobile.screen-landscape .screen-rail .screen-rail-labeled{display:flex;flex-direction:column;align-items:center;gap:3px;width:54px;min-width:44px;min-height:44px;padding:0;border:0;border-radius:10px;background:transparent;color:var(--text);font-size:10px}
 .screen-rail-icon{display:grid;place-items:center;width:44px;height:44px;box-sizing:border-box;border:1px solid transparent;border-radius:10px}
 .screen-rail-control .screen-rail-icon{background:var(--surface);border-color:var(--border)}
@@ -166,9 +169,10 @@
 .screen-rail-control .screen-rail-label{color:var(--text)}.screen-rail-control[data-active] .screen-rail-label{font-weight:600}
 /* Above a system keyboard about 190 pt remain, too few for five 44 pt
    targets: keep what typing needs (keyboard, disconnect, control) without
-   captions. Close and More return with the keyboard's dismissal; an open
-   More sheet keeps its toggle. The rail still scrolls if even that is short. */
-html[data-keyboard-open="true"] .screen-mobile.screen-landscape :is(.screen-rail-close,.screen-rail-more[aria-expanded=false],.screen-rail-label){display:none}
+   captions. Close, More, and inactive Drag return with the keyboard's dismissal;
+   an open More sheet or active Drag mode keeps its toggle. The rail still
+   scrolls if even that is short. */
+html[data-keyboard-open="true"] .screen-mobile.screen-landscape :is(.screen-rail-close,.screen-rail-more[aria-expanded=false],.screen-rail-drag[aria-pressed=false],.screen-rail-label){display:none}
 html[data-keyboard-open="true"] .screen-mobile.screen-landscape .screen-rail{padding:4px 0}
 html[data-keyboard-open="true"] .screen-mobile.screen-landscape .screen-rail-group.screen-rail-session{padding-top:8px;gap:8px}
 /* Status label: one line, out of the way of touches on the picture. */
