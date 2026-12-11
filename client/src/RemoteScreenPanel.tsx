@@ -752,6 +752,9 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     inputTransport: state.controlling ? state.inputTransport : state.metrics?.inputTransport,
   });
   const transportOptions = transportOptionDescriptors(hostUdpAvailability);
+  // Auto went back to TCP because UDP was slower (#747 m1); the viewer clears it when UDP returns or the choice changes.
+  const transportGateNotice = transportPreference === "auto" && state.state !== "closed" && state.transportGate?.reason === "udp_slower"
+    ? t("UDP 延迟偏高，已自动改用 TCP") : "";
   const restoreTransportFocus = useCallback((wasControlling: boolean) => {
     const active = document.activeElement;
     if (!active || !transportMenuRef.current?.contains(active)) return;
@@ -819,6 +822,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       <span className="screen-transport-path-text">{transportPathSummary.pathText}</span>
       <span className={`screen-transport-status-tag is-${transportPathSummary.statusTone}`}>{transportPathSummary.statusText}</span>
     </div>
+    {landscape && transportGateNotice && <div className="screen-transport-host-warning" role="status" data-transport-gate="udp_slower"><span>{transportGateNotice}</span></div>}
     <div className="screen-transport-options" role="radiogroup" aria-label={t("传输通道与切换")}>
       {transportOptions.map(option => {
         const selected = transportPreference === option.value;
@@ -999,6 +1003,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         <button type="button" onMouseDown={e=>e.preventDefault()} onClick={()=>changeTransportPreference("auto")}>{t("切回自动")}</button>
       </div>
     </div>}
+    {!landscape&&transportGateNotice&&<div className="screen-transport-notice" role="status" data-transport-gate="udp_slower"><span>{transportGateNotice}</span></div>}
     {!landscape&&settingsShown&&<p className="screen-state"><button onClick={openSettings}>{t("屏幕控制设置")}</button></p>}
     {landscape&&(error==="screen_quality_unsupported"||settingsShown)&&<div className="screen-status-actions">{error==="screen_quality_unsupported"&&<button onClick={legacyConnect}>{t("以默认画质连接")}</button>}{settingsShown&&<button onClick={openSettings}>{t("屏幕控制设置")}</button>}</div>}
     {!mobile&&transportOpen&&<div ref={transportMenuRef} className="screen-transport-popover" role="dialog" aria-label={t("传输通道与切换")} onMouseDown={e=>e.preventDefault()}>

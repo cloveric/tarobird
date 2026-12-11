@@ -29,7 +29,16 @@ without per-frame 2D `<canvas>` copies and captures a single snapshot onto the
 `<canvas>` right before retiring UDP so fallback produces zero black frames.
 If UDP stalls after a frame stamp was forwarded, the Hub requests a fresh TCP
 keyframe even if the UDP frame was never confirmed. Control then requires a
-fresh confirmed frame of the new generation. The HUD classifies the selected
+fresh confirmed frame of the new generation. In Auto the viewer also returns
+to TCP by itself when UDP is clearly slower (`client/src/screen-transport-gate.ts`):
+in a 5 s window holding at least 30 stamped UDP frames, each half of the
+window must have a median capture-to-display latency above the larger of
+150 ms and this session's TCP median plus 100 ms. The viewer then holds UDP
+off for 60 s, the next time 180 s, after that 600 s, shows "UDP was slower.
+Using TCP." and tries UDP again when the hold ends. Choosing UDP bypasses the
+gate; any change of the choice starts it over. A still screen never trips it,
+and neither does a session whose control would end with the transport change
+(a pending Start, or an older Host without control hand-over). The HUD classifies the selected
 ICE pair when the browser exposes sufficient evidence and shows the target's
 reported WebRTC `encoderImplementation` and active input channel (`UDP DataChannel`
 or `TCP`) when negotiated. The Hub can confirm UDP playback without observing the
