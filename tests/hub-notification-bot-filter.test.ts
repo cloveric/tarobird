@@ -159,7 +159,7 @@ async function multiBotPushStore() {
   }
   const directAlpha = (await store.createConversation("owner", ["alpha"], "Direct Alpha", "create-alpha")).id;
   const directBeta = (await store.createConversation("owner", ["beta"], "Direct Beta", "create-beta")).id;
-  const group = (await store.createConversation("owner", ["alpha", "beta", "gamma"], "Team Room", "create-group", "group")).id;
+  const group = (await store.createConversation("owner", ["alpha", "beta", "gamma"], "Team Room", "create-group", { type: "group" })).id;
   const now = Date.now() + 2000;
   for (const deviceId of ["device_1", "device_2"] as const) {
     await store.db.run(
