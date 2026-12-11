@@ -431,7 +431,13 @@ test("fullscreen can send an explicit remote Esc without exiting the local fulls
  await page.getByRole('button',{name:'Esc',exact:true}).click();
  await expect.poll(()=>page.evaluate(()=>(window as any).screenFixture.commands.filter((c:any)=>c.type==='input'&&c.event.code==='Escape').map((c:any)=>c.event.down))).toEqual([true,false]);
  expect(await page.evaluate(()=>!!document.fullscreenElement)).toBe(true);
- await page.keyboard.press('Escape');await expect.poll(()=>page.evaluate(()=>!!document.fullscreenElement)).toBe(false);
+ // With fullscreen shortcut forwarding enabled by default (#760), a short physical Escape forwards
+ // to the controlled computer without exiting fullscreen, while holding Escape (>= 800ms) exits locally.
+ await page.keyboard.press('Escape');
+ await expect.poll(()=>page.evaluate(()=>(window as any).screenFixture.commands.filter((c:any)=>c.type==='input'&&c.event.code==='Escape').map((c:any)=>c.event.down))).toEqual([true,false,true,false]);
+ expect(await page.evaluate(()=>!!document.fullscreenElement)).toBe(true);
+ await page.keyboard.down('Escape');await page.waitForTimeout(900);await page.keyboard.up('Escape');
+ await expect.poll(()=>page.evaluate(()=>!!document.fullscreenElement)).toBe(false);
 });
 
 test("switching Host clears remote text drafts and a failed same-Host stop remains retryable",async({page})=>{

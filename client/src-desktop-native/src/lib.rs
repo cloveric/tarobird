@@ -41,6 +41,8 @@ mod cursor_macos;
 #[cfg(any(target_os = "windows", test))]
 #[cfg_attr(any(not(target_os = "windows"), not(feature = "addon")), allow(dead_code))]
 mod screen_windows;
+#[cfg_attr(not(feature = "addon"), allow(dead_code))]
+mod screen_shortcuts;
 use state::{Inbox, Notice, Operations, Submissions, Target};
 use std::sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}};
 
@@ -348,6 +350,55 @@ mod bindings {
     pub fn screen_monitor_stop() {
         #[cfg(target_os = "macos")] { screen_macos::monitor_stop() }
         #[cfg(target_os = "windows")] { screen_windows::monitor_stop() }
+    }
+    #[napi(object)]
+    pub struct ScreenShortcutStatus {
+        pub supported: bool,
+        pub active: bool,
+        pub failed: bool,
+        pub accessibility: bool,
+        pub input_monitoring: bool,
+    }
+    #[napi(object)]
+    pub struct ScreenShortcutKey {
+        pub code: String,
+        pub down: bool,
+        pub repeat: bool,
+        pub modifiers: u32,
+        pub escape_hatch: bool,
+    }
+    #[napi]
+    pub fn screen_shortcut_capture_status() -> ScreenShortcutStatus {
+        let s = screen_shortcuts::status();
+        ScreenShortcutStatus {
+            supported: s.supported,
+            active: s.active,
+            failed: s.failed,
+            accessibility: s.accessibility,
+            input_monitoring: s.input_monitoring,
+        }
+    }
+    #[napi]
+    pub fn screen_shortcut_capture_start(window_handle: Option<String>) -> napi::Result<u32> {
+        screen_shortcuts::start(window_handle.as_deref()).map_err(error)
+    }
+    #[napi]
+    pub async fn screen_shortcut_capture_next(generation: u32) -> napi::Result<Vec<ScreenShortcutKey>> {
+        Ok(screen_shortcuts::next_events(generation)
+            .await
+            .into_iter()
+            .map(|item| ScreenShortcutKey {
+                code: item.code,
+                down: item.down,
+                repeat: item.repeat,
+                modifiers: item.modifiers as u32,
+                escape_hatch: item.escape_hatch,
+            })
+            .collect())
+    }
+    #[napi]
+    pub fn screen_shortcut_capture_stop() {
+        screen_shortcuts::stop();
     }
     #[napi]
     pub fn screen_release_stale() -> napi::Result<()> {

@@ -8356,5 +8356,18 @@
   "目标电脑不能在控制中途切换鼠标指针。为免断开控制，这次先保持不变，松开控制后或下次连接时再应用。": "The target can't switch its cursor during control. To keep control, nothing changes now; the setting applies after you release control or on the next connection.",
   "已暂停输入，点击画面继续": "Input paused · Click the screen to continue",
   "正在自动恢复控制…": "Automatically resuming control…",
-  "自动恢复控制已停止，请点击开始控制重试。": "Automatic control resume stopped. Click Start control to try again."
+  "自动恢复控制已停止，请点击开始控制重试。": "Automatic control resume stopped. Click Start control to try again.",
+  "全屏时把系统快捷键发给被控电脑": "Send system shortcuts to the controlled computer in fullscreen",
+  "查看全屏快捷键映射": "View fullscreen shortcut mapping",
+  "Ctrl+Alt+Shift+Esc 随时退出控制；长按 Esc 或顶部工具栏退出全屏。": "Press Ctrl+Alt+Shift+Esc anytime to release control; hold Esc or use the top toolbar to exit fullscreen.",
+  "Ctrl+Alt+Del 与 Win+L 由 Windows 保留在本地。": "Ctrl+Alt+Del and Win+L remain local to Windows.",
+  "macOS 需要「辅助功能」和「输入监控」权限，才能在全屏控制时转发 ⌘Tab、⌘空格和 ⌃←/→。": "macOS requires Accessibility and Input Monitoring permissions to forward ⌘Tab, ⌘Space, and ⌃←/→ during fullscreen control.",
+  "打开辅助功能设置": "Open Accessibility settings",
+  "打开输入监控设置": "Open Input Monitoring settings",
+  "未能打开系统设置，请手动前往「隐私与安全性」授权。": "Could not open System Settings. Grant permission manually in Privacy & Security.",
+  "全屏系统快捷键提示": "Fullscreen system shortcuts notice",
+  "全屏控制时，系统快捷键会发给被控电脑": "System shortcuts go to the controlled computer during fullscreen control",
+  "按 Ctrl+Alt+Shift+Esc 退出控制；长按 Esc 或移至顶部工具栏退出全屏。": "Press Ctrl+Alt+Shift+Esc to release control; hold Esc or move to the top toolbar to exit fullscreen.",
+  "本机 macOS 尚未授予「辅助功能」或「输入监控」权限，⌘Tab、⌘空格和 ⌃←/→ 仍会留在本地。": "This Mac has not granted Accessibility or Input Monitoring yet, so ⌘Tab, ⌘Space, and ⌃←/→ still stay local.",
+  "关闭此功能": "Turn off"
 }

@@ -64,8 +64,13 @@ export class DesktopServices {
     // On macOS isFullScreen changes before the Space animation completes.
     // HTML viewers must not issue the opposite transition during that gap.
     this.settledFullscreen = window.isFullScreen?.() ?? false;
-    this.watch('enter-full-screen', () => { this.settledFullscreen = true; });
-    this.watch('leave-full-screen', () => { this.settledFullscreen = false; });
+    this.watch('enter-full-screen', () => { this.settledFullscreen = true; this.screenViewers?.fullscreenChanged(true); });
+    this.watch('leave-full-screen', () => { this.settledFullscreen = false; this.screenViewers?.fullscreenChanged(false); });
+    if (typeof window.webContents?.on === 'function') {
+      const onLeaveHtmlFullscreen = () => this.screenViewers?.fullscreenChanged(false);
+      window.webContents.on('leave-html-full-screen', onLeaveHtmlFullscreen);
+      this.cleanups.push(() => { if (!this.window.isDestroyed()) this.window.webContents?.removeListener?.('leave-html-full-screen', onLeaveHtmlFullscreen); });
+    }
     for (const name of ['resize', 'move', 'enter-full-screen', 'leave-full-screen', 'maximize', 'unmaximize']) this.watch(name, () => this.emit('window-state', null));
     for (const name of ['show', 'hide', 'minimize', 'restore']) this.watch(name, () => this.emit('window-state', { visible: this.window.isVisible(), minimized: this.window.isMinimized() }));
     this.watch('blur', () => this.screenViewers?.windowBlur());
@@ -114,11 +119,33 @@ export class DesktopServices {
         const epoch = this.screenEpoch;
         const { ScreenViewers } = await import('./screen-viewer.mjs');
         if (!active() || epoch !== this.screenEpoch) throw new Error('native_document_retired');
-        this.screenViewers ??= new ScreenViewers(this.window, this.electron);
+        this.screenViewers ??= new ScreenViewers(this.window, this.electron, { addon: this.addon, platform: this.platform });
         return this.screenViewers.open(input, () => active() && epoch === this.screenEpoch);
       }
       if (command === 'screen_viewer_close') { const { sessionId } = z.object({ sessionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/) }).strict().parse(input); this.screenViewers?.close(sessionId); return null; }
       if (command === 'screen_viewer_visibility') { const { sessionId, visible } = z.object({ sessionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/), visible: z.boolean() }).strict().parse(input); this.screenViewers?.visibility(sessionId, visible); return null; }
+      if (command === 'screen_viewer_shortcut_status') {
+        empty.parse(input);
+        return this.#viewerShortcutStatus();
+      }
+      if (command === 'screen_viewer_shortcut_permission') {
+        const { kind } = z.object({ kind: z.enum(['accessibility', 'input-monitoring']) }).strict().parse(input);
+        if (this.platform !== 'darwin') throw new Error('screen_permission_invalid');
+        const before = this.#viewerShortcutStatus();
+        const granted = kind === 'accessibility' ? before.accessibility : before.inputMonitoring;
+        let requested = false, requestError;
+        if (!granted) {
+          requested = true;
+          try {
+            if (kind === 'accessibility') this.electron.systemPreferences?.isTrustedAccessibilityClient?.(true);
+            else this.addon?.screenMonitorAccess?.(true);
+          } catch { requestError = 'screen_permission_request_failed'; }
+        }
+        const pane = kind === 'accessibility' ? 'Privacy_Accessibility' : 'Privacy_ListenEvent';
+        try { await this.electron.shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${pane}`); }
+        catch { throw new Error('screen_permission_settings_failed'); }
+        return { ...this.#viewerShortcutStatus(), requested, opened: true, ...(requestError ? { requestError } : {}) };
+      }
     }
     const schema = schemas[command];
     if (!schema) throw new Error('unknown_desktop_command');
@@ -203,6 +230,24 @@ export class DesktopServices {
         return null;
       default: throw new Error('unknown_desktop_command');
     }
+  }
+  #viewerShortcutStatus() {
+    const supported = Boolean(this.addon?.screenShortcutCaptureStart && this.addon?.screenShortcutCaptureNext);
+    let nativeStatus;
+    try { nativeStatus = this.addon?.screenShortcutCaptureStatus?.(); } catch {}
+    const active = typeof nativeStatus?.active === 'boolean'
+      ? nativeStatus.active
+      : Boolean(this.screenViewers?.shortcutActive);
+    if (this.platform === 'win32') {
+      return { supported, platform: 'win32', permission: supported ? 'not-required' : 'unsupported', accessibility: true, inputMonitoring: true, active };
+    }
+    if (this.platform === 'darwin') {
+      let accessibility = false, inputMonitoring = false;
+      try { accessibility = this.electron.systemPreferences?.isTrustedAccessibilityClient?.(false) === true; } catch {}
+      try { inputMonitoring = this.addon?.screenMonitorAccess?.(false) === true; } catch {}
+      return { supported, platform: 'darwin', permission: !supported ? 'unsupported' : accessibility && inputMonitoring ? 'granted' : 'missing', accessibility, inputMonitoring, active };
+    }
+    return { supported: false, platform: this.platform, permission: 'unsupported', accessibility: false, inputMonitoring: false, active: false };
   }
   restoreSideMinimum() {
     if (!this.sideMinimum) return;

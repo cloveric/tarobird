@@ -99,6 +99,12 @@ export type RemoteScreenViewerOptions = {
   videoElement?: HTMLVideoElement;
   /** Controlled computer platform used when formatting human-readable auto-release reasons. */
   targetPlatform?: "macos" | "windows" | "unknown";
+  /** Captured OS-level system shortcut key events forwarded from the native hook/tap (#760). */
+  onNativeShortcutKey?: (event: { code: string; down: boolean; repeat: boolean; modifiers: number }) => void;
+  /** Fired when the native hook intercepts the Ctrl+Alt+Shift+Esc release escape hatch (#760). */
+  onNativeShortcutEscape?: () => void;
+  /** Reports whether native system-shortcut capture is active or why it could not start. */
+  onNativeShortcutState?: (state: { active: boolean; reason?: string }) => void;
 };
 const MAX_DECODE_RECOVERY_ATTEMPTS = 3;
 const KEYFRAME_RECOVERY_COOLDOWN_MS = 600;
@@ -167,6 +173,10 @@ export class RemoteScreenViewer {
   private requestedHideCursor?: boolean;
   private hideCursorSeq = 0;
   private inputPaused = false;
+  private fullscreenShortcuts = false;
+  private readonly onNativeShortcutKey?: (event: { code: string; down: boolean; repeat: boolean; modifiers: number }) => void;
+  private readonly onNativeShortcutEscape?: () => void;
+  private readonly onNativeShortcutState?: (state: { active: boolean; reason?: string }) => void;
   private controlRequested = false; private controlGeneration = 0;
   /** A Start request not yet sent to the Host: it is held while the UDP
    * attempt is in flight (see `control`). Nothing is requested, no lease exists
@@ -196,6 +206,9 @@ export class RemoteScreenViewer {
   constructor(readonly join: ScreenJoin, private canvas: HTMLCanvasElement, private change: (state: ViewerState) => void, options: RemoteScreenViewerOptions = {}) {
     this.rtcSignaling = options.rtcSignaling;
     this.videoElement = options.videoElement;
+    this.onNativeShortcutKey = options.onNativeShortcutKey;
+    this.onNativeShortcutEscape = options.onNativeShortcutEscape;
+    this.onNativeShortcutState = options.onNativeShortcutState;
     this.rtcAllowed = join.rtc === true && !!options.rtcSignaling;
     this.rtcHandover = join.rtcHandover === true;
     this.state.rtcProgress = this.rtcAllowed ? "waiting" : "not_negotiated";
@@ -291,6 +304,7 @@ export class RemoteScreenViewer {
   }
   private pauseControl(reason: string) {
     this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear();
+    if (this.fullscreenShortcuts) { this.fullscreenShortcuts = false; this.send({ type: "fullscreen-shortcuts", enabled: false }); }
     const hadActiveControl = this.state.controlling || !!this.lease;
     const hadAutoResume = !!this.autoResume;
     const hadControl = hadActiveControl || this.state.pending || this.controlRequested;
@@ -312,6 +326,7 @@ export class RemoteScreenViewer {
   private pauseDataChannelControl(reason: string) {
     if (this.disposed || this.state.state === "closed" || !this.lease) return;
     const lastAutoRelease = this.recordAutoRelease(reason);
+    if (this.fullscreenShortcuts) { this.fullscreenShortcuts = false; this.send({ type: "fullscreen-shortcuts", enabled: false }); }
     this.clearControlWait(); this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear();
     this.controlRequested = false; this.lease = undefined; this.leaseInputTransport = "tcp"; this.rtcFallbackHandover = false; this.handoverStartedAt = undefined; this.usedChallenge = ""; this.lastRenewAt = -Infinity;
     this.pausedReason = reason;
@@ -388,6 +403,15 @@ export class RemoteScreenViewer {
       this.pendingHideCursor = undefined;
       this.send({ type: "hide-cursor", hide, seq });
     }
+    if (this.fullscreenShortcuts) this.send({ type: "fullscreen-shortcuts", enabled: true });
+  }
+  /** Tells the main-process viewer bridge whether fullscreen system-shortcut
+   * capture should run while this session holds focused control. */
+  setFullscreenShortcuts(enabled: boolean) {
+    const next = Boolean(enabled) && !this.disposed && this.state.controlling && this.focused();
+    if (next === this.fullscreenShortcuts) return;
+    this.fullscreenShortcuts = next;
+    this.send({ type: "fullscreen-shortcuts", enabled: next });
   }
   private checkQuality(value: {width:number;height:number;codec:string}) {
     const limit=screenQualityProfile(this.join.quality);
@@ -726,6 +750,30 @@ export class RemoteScreenViewer {
       if (this.state.pending || hadAutoResume) {
         this.controlRequested = false; this.lease = undefined;
         this.update({ controlling: false, pending: false, autoResuming: false, autoResumeExhausted: false });
+      }
+      return;
+    }
+    if ((value as { type: string }).type === "shortcut-key") {
+      const item = value as { code?: unknown; down?: unknown; repeat?: unknown; modifiers?: unknown };
+      if (typeof item.code === "string" && typeof item.down === "boolean" && this.state.controlling && !this.disposed) {
+        this.onNativeShortcutKey?.({
+          code: item.code,
+          down: item.down,
+          repeat: Boolean(item.repeat),
+          modifiers: typeof item.modifiers === "number" && Number.isInteger(item.modifiers) ? item.modifiers : 0,
+        });
+      }
+      return;
+    }
+    if ((value as { type: string }).type === "shortcut-escape") {
+      this.release();
+      this.onNativeShortcutEscape?.();
+      return;
+    }
+    if ((value as { type: string }).type === "shortcut-capture-state") {
+      const item = value as { active?: unknown; reason?: unknown };
+      if (typeof item.active === "boolean") {
+        this.onNativeShortcutState?.({ active: item.active, reason: typeof item.reason === "string" ? item.reason : undefined });
       }
       return;
     }
@@ -1249,6 +1297,7 @@ export class RemoteScreenViewer {
   }
   release() {
     if (this.disposed || this.state.state === "closed") return;
+    if (this.fullscreenShortcuts) { this.fullscreenShortcuts = false; this.send({ type: "fullscreen-shortcuts", enabled: false }); }
     this.clearAutoResume(); this.autoResumeEpisode = undefined;
     this.clearControlWait(); this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear(); this.pausedReason = undefined; this.controlRequested = false; this.rtcFallbackHandover = false; this.handoverStartedAt = undefined; this.send({ type: "release" }); this.lease = undefined; this.leaseInputTransport = "tcp"; if (this.rtcActive) this.metricsTracker.setInputTransport(this.rtc?.inputOpen ? "udp_datachannel" : "tcp"); this.usedChallenge = ""; this.lastRenewAt = -Infinity; this.update({ ...(this.state.state === "controlling" ? { state: "viewing" } : {}), controlling: false, pending: false, inputTransport: undefined, autoResuming: false, autoResumeExhausted: false, reason: undefined }); }
   visibility(visible: boolean) { this.requestedVisible = visible; this.applyVisibility(); }
@@ -1500,7 +1549,9 @@ export class RemoteScreenViewer {
     this.dispose();
   }
   dispose() {
-    if (this.disposed) return; this.send({ type: "disconnect" }); this.disposed = true; this.inputPaused = false; this.rtc?.stop();
+    if (this.disposed) return;
+    if (this.fullscreenShortcuts) { this.fullscreenShortcuts = false; this.send({ type: "fullscreen-shortcuts", enabled: false }); }
+    this.send({ type: "disconnect" }); this.disposed = true; this.inputPaused = false; this.rtc?.stop();
     this.clearAutoResume(); this.clearControlWait(); this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear(); this.clearKeyframeTimer(); clearInterval(this.timer); this.closeDecoder(); this.frames.clear(); this.port?.close();
     this.channel.close();
   }

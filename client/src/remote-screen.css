@@ -243,3 +243,20 @@ html[data-keyboard-open="true"] .screen-mobile.screen-landscape .screen-rail-gro
 /* "More" becomes a full-height side sheet against the rail. */
 .screen-mobile.screen-landscape .screen-tools-popover{position:absolute;z-index:4;top:var(--app-safe-top);bottom:var(--app-safe-bottom);right:calc(var(--app-safe-right) + 56px);left:auto;width:min(340px,60%);max-height:none;padding:8px 12px;border:0;border-left:1px solid var(--border);border-radius:0;box-shadow:-8px 0 24px #0002;overflow-y:auto}
 .screen-mobile.screen-landscape .screen-shortcuts summary{min-height:44px;box-sizing:border-box;line-height:34px}
+.screen-shortcut-setting{padding:6px 0;border-top:1px solid var(--border);margin-top:6px}
+.screen-shortcut-mapping{font-size:11.5px;margin-top:4px}
+.screen-shortcut-mapping summary{cursor:pointer;color:var(--muted);padding:2px 0}
+.screen-shortcut-mapping ul{list-style:none;margin:6px 0;padding:0;display:grid;gap:4px}
+.screen-shortcut-mapping li{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--text)}
+.screen-shortcut-mapping kbd{padding:1px 5px;border:1px solid var(--border);border-radius:4px;background:var(--surface);font-family:var(--font-mono,ui-monospace,monospace);font-size:10.5px}
+.screen-shortcut-permission{margin-top:6px;padding:7px 9px;border-radius:6px;background:var(--surface);border:1px solid var(--border)}
+.screen-shortcut-permission-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.screen-shortcut-hint{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);z-index:4;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;width:min(620px,calc(100% - 28px));padding:10px 14px;border-radius:10px;background:rgba(18,21,26,.92);color:#f2f5f8;border:1px solid rgba(255,255,255,.16);backdrop-filter:blur(8px);box-shadow:0 8px 28px rgba(0,0,0,.4);font-size:12px;line-height:1.5;box-sizing:border-box}
+.screen-shortcut-hint-body{min-width:0;flex:1}
+.screen-shortcut-hint-body strong{display:block;font-size:12.5px;font-weight:600;color:#fff}
+.screen-shortcut-hint-body p{margin:4px 0 0;color:rgba(242,245,248,.82);font-size:11.5px;overflow-wrap:anywhere}
+.screen-shortcut-hint-map{font-family:var(--font-mono,ui-monospace,monospace);color:#fff!important}
+.screen-shortcut-hint-permission{margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,.14)}
+.screen-shortcut-hint-actions{display:flex;flex-direction:column;gap:6px;flex:none}
+.remote-screen-panel .screen-shortcut-hint button{background:rgba(255,255,255,.12);color:#fff;border-color:rgba(255,255,255,.22);white-space:nowrap}
+.remote-screen-panel .screen-shortcut-hint button:hover:not(:disabled){background:rgba(255,255,255,.2)}
