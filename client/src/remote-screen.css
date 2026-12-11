@@ -36,8 +36,8 @@
 .remote-screen-panel button:disabled{opacity:.45}
 /* Retain the select chevron gutter across theme/panel stylesheet load order. */
 .remote-screen-panel select,.screen-settings select{padding-right:30px}
-.remote-screen-panel:not(.screen-mobile) .screen-toolbar select{padding:5px 22px 5px 6px;max-width:82px}
-.remote-screen-panel:not(.screen-mobile) .screen-toolbar select:first-of-type{max-width:78px}
+/* Size each select to its chosen option so the transport chip fits on the same row. */
+.remote-screen-panel:not(.screen-mobile) .screen-toolbar select{field-sizing:content;padding:5px 22px 5px 6px}
 .screen-tools-popover{position:absolute;right:8px;top:calc(100% + 5px);width:min(350px,calc(100% - 16px));max-height:calc(100dvh - 150px);overflow:auto;background:var(--bg);border:1px solid var(--border);border-radius:9px;box-shadow:0 6px 24px #0002;padding:8px;box-sizing:border-box}
 .remote-screen-panel button.screen-transport-trigger{display:inline-flex;align-items:center;gap:4px;max-width:104px;min-width:0;padding:4px 7px;font-size:11.5px;font-weight:550;line-height:1.3;border:1px solid var(--border);border-radius:999px;background-color:var(--surface);color:var(--text);white-space:nowrap}
 .remote-screen-panel button.screen-transport-trigger[data-transport-state="udp_connected"]{border-color:color-mix(in srgb,var(--blue,#3370ff) 36%,var(--border));background-color:color-mix(in srgb,var(--blue,#3370ff) 9%,var(--surface));color:color-mix(in srgb,var(--blue,#3370ff) 78%,var(--text))}
@@ -51,6 +51,8 @@
 @keyframes screen-transport-pulse{0%,100%{opacity:.4}50%{opacity:1}}
 @media (prefers-reduced-motion:reduce){[data-transport-state="udp_connecting"] .screen-transport-dot{animation:none}}
 .screen-transport-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+/* A narrow desktop panel shows the short label so the chip stays on the toolbar row. */
+.remote-screen-panel:not(.screen-mobile) .screen-transport-label:has(+.screen-transport-label-compact){display:none}
 .screen-transport-chevron{flex:none;color:var(--muted);transition:transform .14s ease}
 .screen-transport-trigger[aria-expanded="true"] .screen-transport-chevron{transform:rotate(180deg)}
 .screen-transport-popover{position:absolute;right:12px;left:auto;top:calc(100% + 6px);z-index:6;width:min(368px,calc(100% - 16px));max-height:calc(100dvh - 140px);overflow:auto;background:var(--bg);border:1px solid var(--border);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.16),0 2px 6px rgba(0,0,0,.06);padding:12px;box-sizing:border-box}
@@ -67,11 +69,10 @@
 .screen-transport-live-pill[data-transport-state="udp_failed"],.screen-transport-live-pill[data-transport-state="udp_unavailable"]{color:var(--red,#e03e39);border-color:color-mix(in srgb,var(--red,#f54a45) 35%,var(--border));background:color-mix(in srgb,var(--red,#f54a45) 9%,var(--surface))}
 .screen-transport-path-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:8px 2px 6px;font-size:11.5px;line-height:1.4}
 .screen-transport-path-text{color:var(--muted);min-width:0;overflow-wrap:anywhere}
-.screen-transport-quality-tag{flex:none;font-weight:600;white-space:nowrap}
-.screen-transport-quality-tag.is-ok{color:var(--green,#1f8854)}
-.screen-transport-quality-tag.is-warn{color:var(--orange,#c27006)}
-.screen-transport-quality-tag.is-muted{color:var(--muted);font-weight:500}
-.screen-transport-metrics-line{margin:0 0 6px;padding:0 2px;font-size:10.5px;line-height:1.35;color:var(--muted);font-variant-numeric:tabular-nums}
+.screen-transport-status-tag{flex:none;font-weight:600;white-space:nowrap}
+.screen-transport-status-tag.is-ok{color:var(--green,#1f8854)}
+.screen-transport-status-tag.is-warn{color:var(--orange,#c27006)}
+.screen-transport-status-tag.is-muted{color:var(--muted);font-weight:500}
 .screen-transport-options{display:flex;flex-direction:column;gap:6px;margin-top:2px}
 .remote-screen-panel button.screen-transport-option{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:9px;background-color:var(--surface);color:var(--text);text-align:left;white-space:normal}
 .remote-screen-panel button.screen-transport-option:hover:not(:disabled){background-color:var(--hover);border-color:color-mix(in srgb,var(--mono-mark,var(--accent,var(--blue))) 38%,var(--border))}
@@ -109,8 +110,10 @@
 .screen-text{padding-top:6px;border-top:1px solid var(--border)}
 .screen-text textarea{box-sizing:border-box;width:100%;min-height:70px}.screen-text p{font-size:11px;color:var(--muted)}
 @container (min-width:680px){
- .remote-screen-panel:not(.screen-mobile) .screen-toolbar select,.remote-screen-panel:not(.screen-mobile) .screen-toolbar select:first-of-type{max-width:110px;padding:5px 30px 5px 8px}
+ .remote-screen-panel:not(.screen-mobile) .screen-toolbar select{padding:5px 30px 5px 8px}
  .remote-screen-panel:not(.screen-mobile) button.screen-transport-trigger{max-width:146px;gap:5px;padding:4px 9px}
+ .remote-screen-panel:not(.screen-mobile) .screen-transport-label:has(+.screen-transport-label-compact){display:inline}
+ .remote-screen-panel:not(.screen-mobile) .screen-transport-label-compact{display:none}
 }
 @container (min-width:920px){
  .screen-heading{flex-wrap:nowrap;min-height:42px}

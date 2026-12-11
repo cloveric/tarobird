@@ -11,13 +11,9 @@ import { RemoteScreenPanel } from "../src/RemoteScreenPanel.js";
 import { RemoteScreenViewer, type ViewerState } from "../src/remote-screen-viewer.js";
 import { resolveScreenAudioAvailability, screenAudioReasonLabel } from "../src/screen-audio-prefs.js";
 import {
-  AUTO_QUALITY_DEGRADE_GRACE_MS,
-  AUTO_QUALITY_RETRY_COOLDOWN_MS,
   DEFAULT_SCREEN_TRANSPORT_PREFERENCE,
   SCREEN_TRANSPORT_PREFERENCE_STORAGE_KEY,
-  TransportQualityWindow,
   canRetryUdpIssue,
-  evaluateAutoUdpQuality,
   normalizeScreenTransportPreference,
   readScreenTransportPreference,
   resolveEffectiveScreenTransport,
@@ -57,7 +53,7 @@ function memoryStorage(initial?: Record<string, string>) {
   };
 }
 
-describe("screen transport preference persistence, m1 quality gate & Scheme C resolvers", () => {
+describe("screen transport preference persistence & Scheme C resolvers", () => {
   beforeEach(() => { setLocale("zh"); });
   afterEach(() => { setLocale("zh"); });
 
@@ -83,45 +79,6 @@ describe("screen transport preference persistence, m1 quality gate & Scheme C re
     expect(readScreenTransportPreference("host-b", invalid)).toBe("tcp");
   });
 
-  it("enforces #747 m1 Auto quality gate (UDP fps >= TCP fps AND UDP p50 <= TCP p50)", () => {
-    const tcp = new TransportQualityWindow();
-    const udpGood = new TransportQualityWindow();
-    const udpSlowFps = new TransportQualityWindow();
-    const udpHighLatency = new TransportQualityWindow();
-
-    // TCP baseline: 20 fps (50 ms spacing), p50 = 40 ms
-    for (let i = 0; i < 5; i++) tcp.record(1_000 + i * 50, [45, 38, 40, 42, 35][i]!);
-    const tcpSnap = tcp.snapshot(1_200);
-    expect(tcpSnap.fps).toBe(20);
-    expect(tcpSnap.p50LatencyMs).toBe(40);
-
-    // Good UDP: 25 fps (40 ms spacing), p50 = 22 ms -> passes
-    for (let i = 0; i < 5; i++) udpGood.record(1_000 + i * 40, [25, 20, 22, 24, 19][i]!);
-    const good = evaluateAutoUdpQuality(tcpSnap, udpGood.snapshot(1_160));
-    expect(good.met).toBe(true);
-    expect(good.report.status).toBe("met");
-    expect(good.report.udpFps).toBe(25);
-    expect(good.report.udpP50LatencyMs).toBe(22);
-
-    // Lower FPS UDP (10 fps, 100 ms spacing) even with lower latency -> rejected
-    for (let i = 0; i < 4; i++) udpSlowFps.record(1_000 + i * 100, 18);
-    const slow = evaluateAutoUdpQuality(tcpSnap, udpSlowFps.snapshot(1_300));
-    expect(slow.met).toBe(false);
-    expect(slow.report.status).toBe("below_tcp");
-
-    // Higher p50 latency UDP (65 ms) even with higher FPS (33 fps) -> rejected
-    for (let i = 0; i < 5; i++) udpHighLatency.record(1_000 + i * 30, [60, 70, 65, 68, 62][i]!);
-    const laggy = evaluateAutoUdpQuality(tcpSnap, udpHighLatency.snapshot(1_120));
-    expect(laggy.met).toBe(false);
-    expect(laggy.report.status).toBe("below_tcp");
-
-    // Static desktop (<= 2 fps on both): lower latency still passes
-    const tcpStatic = { fps: 1, p50LatencyMs: 45, sampleCount: 3, spanMs: 1800 };
-    const udpStatic = { fps: 1, p50LatencyMs: 25, sampleCount: 3, spanMs: 1800 };
-    expect(evaluateAutoUdpQuality(tcpStatic, udpStatic).met).toBe(true);
-    expect(evaluateAutoUdpQuality(tcpStatic, { ...udpStatic, p50LatencyMs: 60 }).met).toBe(false);
-  });
-
   it("uses Scheme C option labels, path summary line, and zh/en/ja handover help", () => {
     const avail = resolveHostUdpAvailability({ hostUdpBoostAvailable: true, status: { udpStatus: { enabled: true, state: "connected", route: "udp_lan_direct" } } });
     const opts = transportOptionDescriptors(avail);
@@ -135,7 +92,6 @@ describe("screen transport preference persistence, m1 quality gate & Scheme C re
       sessionState: "controlling",
       udpConnected: true,
       rtcProgress: "trying",
-      transportQuality: { status: "met", tcpFps: 20, tcpP50LatencyMs: 40, udpFps: 30, udpP50LatencyMs: 20 },
     });
     expect(transportStatusBadgeLabel({ preference: "auto", behavior: udpBehavior, route: "udp_lan_direct" })).toBe("UDP 直连");
     expect(transportHeaderPillLabel({ preference: "auto", behavior: udpBehavior, route: "udp_lan_direct" })).toBe("已连通 UDP · 直连");
@@ -144,32 +100,26 @@ describe("screen transport preference persistence, m1 quality gate & Scheme C re
       behavior: udpBehavior,
       route: "udp_lan_direct",
       inputTransport: "udp_datachannel",
-      transportQuality: { status: "met", tcpFps: 20, tcpP50LatencyMs: 40, udpFps: 30, udpP50LatencyMs: 20 },
     });
     expect(summary.pathText).toBe("当前路径：局域网直连（输入走 DataChannel）");
-    expect(summary.qualityText).toBe("质量达标");
-    expect(summary.qualityTone).toBe("ok");
+    // Auto has no quality gate yet (#747, separate work): the line reports the connection, not a quality verdict.
+    expect(summary.statusText).toBe("UDP 已连通");
+    expect(summary.statusTone).toBe("ok");
+    expect(opts[0].description).toBe("UDP 连通后自动升级，连不通时留在 TCP");
 
-    const rejectedBehavior = resolveEffectiveScreenTransport({
-      preference: "auto",
+    const failedBehavior = resolveEffectiveScreenTransport({
+      preference: "udp",
       hostUdpAvailability: avail,
       sessionState: "viewing",
       udpConnected: false,
-      rtcProgress: "waiting",
+      rtcProgress: "ice",
       rtcAttemptActive: false,
-      transportQuality: { status: "below_tcp", tcpFps: 30, tcpP50LatencyMs: 25, udpFps: 15, udpP50LatencyMs: 80 },
     });
-    expect(rejectedBehavior.udpIssue).toBe("quality_below_tcp");
-    expect(canRetryUdpIssue("quality_below_tcp")).toBe(true);
-    const rejectedSummary = transportCurrentPathSummary({
-      preference: "auto",
-      behavior: rejectedBehavior,
-      route: "tcp_lan_direct",
-      transportQuality: { status: "below_tcp", tcpFps: 30, tcpP50LatencyMs: 25, udpFps: 15, udpP50LatencyMs: 80 },
-    });
-    expect(rejectedSummary.qualityText).toBe("UDP 未达标");
-    expect(rejectedSummary.qualityTone).toBe("warn");
-    expect(transportUdpNoticeLabel("quality_below_tcp")).toContain("TCP");
+    expect(failedBehavior.udpIssue).toBe("ice");
+    expect(canRetryUdpIssue("ice")).toBe(true);
+    const failedSummary = transportCurrentPathSummary({ preference: "udp", behavior: failedBehavior, route: "tcp_lan_direct" });
+    expect(failedSummary.statusText).toBe("当前走 TCP");
+    expect(failedSummary.statusTone).toBe("warn");
 
     // Preserve #796 review safeguard: only promise control-safe switching when rtcHandover is negotiated.
     for (const [locale, safe, unsafe] of [
@@ -208,7 +158,7 @@ describe("screen transport preference persistence, m1 quality gate & Scheme C re
 });
 
 // Synthetic RemoteScreenViewer + ScreenRtcReceiver harness for viewer-side switching,
-// m1 quality gate, and all 4 main interaction guarantees.
+// and all 4 main interaction guarantees.
 const display = { id: "display", nativeId: "1", name: "Display", revision: 1, x: 0, y: 0, width: 1280, height: 720, scale: 1, rotation: 0 as const };
 const session = { id: "screen_switch", desktopId: "desktop_switch", deviceId: "viewer_switch", deviceName: "Viewer", generation: "generation_switch", display, controlAllowed: true, state: "viewing" as const, createdAt: 1 };
 const baseJoin: ScreenJoin = { session, controlTicket: "c".repeat(43), mediaTicket: "m".repeat(43), expiresAt: 2, serverTime: 1, rtc: true, rtcInput: true };
@@ -421,7 +371,7 @@ async function viewerRig(
   return api;
 }
 
-describe("RemoteScreenViewer transport selector, m1 quality gate & main interactions", () => {
+describe("RemoteScreenViewer transport selector & main interactions", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-11T10:00:00.000Z"));
@@ -435,100 +385,6 @@ describe("RemoteScreenViewer transport selector, m1 quality gate & main interact
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
-  });
-
-  it("m1: Auto mode rejects UDP when FPS or p50 latency is worse than TCP, preserving TCP & control, then promotes when UDP meets threshold", async () => {
-    const r = await viewerRig("tcp", { rtcHandover: true });
-    // Build a clean TCP baseline in the same session: 25 fps (40 ms spacing), 30 ms p50 latency.
-    for (let i = 0; i < 4; i++) {
-      await vi.advanceTimersByTimeAsync(40);
-      r.tcp(30);
-    }
-    r.viewer.control();
-    r.grant(leaseOf("a"), 2, "tcp");
-    for (let i = 0; i < 3; i++) {
-      await vi.advanceTimersByTimeAsync(40);
-      r.tcp(30);
-    }
-    expect(r.viewer.state.controlling).toBe(true);
-
-    // Switch to Auto -> UDP probes, but sends higher latency (85 ms > 30 ms) and slower FPS (10 fps < 25 fps).
-    r.viewer.setTransportPreference("auto");
-    await vi.advanceTimersByTimeAsync(1);
-    expect(r.rtcPrepareCount()).toBe(1);
-    await r.answer();
-
-    for (let i = 0; i < 3; i++) {
-      await vi.advanceTimersByTimeAsync(100);
-      r.udp(2, 85, false);
-    }
-    expect(r.viewer.state.metrics?.udpConnected).not.toBe(true);
-    expect(r.viewer.state.transportQuality?.status).toBe("below_tcp");
-    expect(r.viewer.state.controlling).toBe(true);
-    expect(r.posts("release")).toEqual([]);
-    expect(r.viewer.state.rtcAttemptActive).toBe(false);
-
-    // Cooldown prevents spamming signaling immediately while live TCP keeps
-    // painting and keeping control fresh.
-    const preparesBefore = r.rtcPrepareCount();
-    for (let elapsed = 0; elapsed < 5_000; elapsed += 500) {
-      await vi.advanceTimersByTimeAsync(500);
-      r.tcp(30);
-    }
-    expect(r.rtcPrepareCount()).toBe(preparesBefore);
-    expect(r.viewer.state.controlling).toBe(true);
-
-    // Keep live TCP streaming through the rest of the cooldown until the retry fires.
-    for (let elapsed = 0; elapsed < AUTO_QUALITY_RETRY_COOLDOWN_MS - 1_000; elapsed += 500) {
-      await vi.advanceTimersByTimeAsync(500);
-      r.tcp(30);
-    }
-    // Refresh 25 fps (40 ms spacing) / 30 ms TCP baseline right before retry fires.
-    for (let i = 0; i < 4; i++) {
-      await vi.advanceTimersByTimeAsync(40);
-      r.tcp(30);
-    }
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(r.rtcPrepareCount()).toBe(preparesBefore + 1);
-    await r.answer();
-    for (let i = 0; i < 3; i++) {
-      await vi.advanceTimersByTimeAsync(30);
-      r.udp(2, 15, i === 2);
-    }
-    expect(r.viewer.state.metrics?.udpConnected).toBe(true);
-    expect(r.viewer.state.transportQuality?.status).toBe("met");
-    expect(r.viewer.state.controlling).toBe(true);
-    expect(r.posts("release")).toEqual([]);
-    r.viewer.dispose();
-  });
-
-  it("m1: Auto mode falls back cleanly via #789 handover if active UDP degrades below TCP baseline", async () => {
-    const r = await viewerRig("tcp", { rtcHandover: true });
-    for (let i = 0; i < 4; i++) {
-      await vi.advanceTimersByTimeAsync(40);
-      r.tcp(25);
-    }
-    r.viewer.control();
-    r.grant(leaseOf("g"), 2, "tcp");
-    r.viewer.setTransportPreference("auto");
-    await vi.advanceTimersByTimeAsync(1);
-    await r.answer();
-    for (let i = 0; i < 3; i++) {
-      await vi.advanceTimersByTimeAsync(30);
-      r.udp(2, 15, true);
-    }
-    expect(r.viewer.state.metrics?.udpConnected).toBe(true);
-
-    // Sustained UDP degradation (100 ms latency > 25 ms TCP baseline across grace window).
-    for (let elapsed = 0; elapsed <= AUTO_QUALITY_DEGRADE_GRACE_MS + 300; elapsed += 100) {
-      await vi.advanceTimersByTimeAsync(100);
-      if (r.viewer.state.metrics?.udpConnected) r.udp(2, 100, true);
-    }
-    expect(r.viewer.state.metrics?.udpConnected).toBe(false);
-    expect(r.viewer.state.transportQuality?.status).toBe("below_tcp");
-    expect(r.viewer.state.controlling).toBe(true);
-    expect(r.posts("release")).toEqual([]);
-    r.viewer.dispose();
   });
 
   it("interaction 1 (#786): on legacy Host without rtcHandover, explicit UDP and retryUdp are blocked during bounded auto-resume", async () => {

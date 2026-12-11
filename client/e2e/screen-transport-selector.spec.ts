@@ -45,7 +45,7 @@ test("desktop Scheme C selector switches Auto / UDP / TCP live without dropping 
   await expect(popover).toContainText("传输通道与切换");
   await expect(popover).toContainText("已连通 UDP · 直连");
   await expect(popover).toContainText("当前路径：局域网直连（输入走 DataChannel）");
-  await expect(popover).toContainText("质量达标");
+  await expect(popover).toContainText("UDP 已连通");
   await expect(popover.locator('button[data-transport-option="auto"]')).toContainText("自动（推荐）");
   await expect(popover.locator('button[data-transport-option="udp"]')).toContainText("UDP（低延迟）");
   await expect(popover.locator('button[data-transport-option="tcp"]')).toContainText("TCP（稳定）");
@@ -136,7 +136,7 @@ test("desktop Scheme C popover renders cleanly in zh / en / ja (1320x800) and ha
       title: "传输通道与切换",
       pill: "已连通 UDP · 直连",
       path: "当前路径：局域网直连（输入走 DataChannel）",
-      quality: "质量达标",
+      quality: "UDP 已连通",
       auto: "自动（推荐）",
       udp: "UDP（低延迟）",
       tcp: "TCP（稳定）",
@@ -151,7 +151,7 @@ test("desktop Scheme C popover renders cleanly in zh / en / ja (1320x800) and ha
       title: "Transport & switching",
       pill: "UDP · Direct",
       path: "Current path: LAN direct (input via DataChannel)",
-      quality: "Quality met",
+      quality: "UDP connected",
       auto: "Auto (Recommended)",
       udp: "UDP (Low latency)",
       tcp: "TCP (Stable)",
@@ -166,7 +166,7 @@ test("desktop Scheme C popover renders cleanly in zh / en / ja (1320x800) and ha
       title: "伝送経路と切り替え",
       pill: "UDP 接続済み · 直接",
       path: "現在の経路：LAN 直接接続（入力は DataChannel）",
-      quality: "品質基準を満たす",
+      quality: "UDP 接続済み",
       auto: "自動（おすすめ）",
       udp: "UDP（低遅延）",
       tcp: "TCP（安定）",

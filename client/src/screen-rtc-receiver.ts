@@ -72,7 +72,6 @@ type Attempt = {
   lastPingAt?: number;
   lastPongAt?: number;
   dcHeartbeatSupported?: boolean;
-  qualityRejected?: boolean;
 };
 export const canReceiveScreenRtc = () => typeof RTCPeerConnection === "function"
   && typeof HTMLVideoElement.prototype.requestVideoFrameCallback === "function"
@@ -514,30 +513,6 @@ export class ScreenRtcReceiver {
     return true;
   }
 
-  /** Rejects an unpromoted UDP candidate that failed the Auto quality threshold
-   * (FPS or p50 latency below TCP) without disrupting TCP or firing fallback. */
-  rejectAutoQuality(cooldownMs = 15_000): void {
-    if (this.life.signal.aborted) return;
-    const current = this.attempt;
-    if (current && !current.painted) {
-      current.qualityRejected = true;
-      void this.retire(current);
-    }
-    this.clearRetryTimer();
-    if (!this.life.signal.aborted && !this.retriesDisabled) {
-      this.retryTimer = setTimeout(() => {
-        this.retryTimer = undefined;
-        if (this.life.signal.aborted || this.retriesDisabled || this.attempt || this.running) return;
-        if (this.options.canBackgroundUpgrade && !this.options.canBackgroundUpgrade()) {
-          this.scheduleRetry();
-          return;
-        }
-        this.options.onTrying?.();
-        void this.run();
-      }, Math.max(250, cooldownMs));
-    }
-  }
-
   /** Retire the current UDP stream back to TCP without disabling automatic recovery retries. */
   fallback(failure?: RtcFailure): void {
     if (this.life.signal.aborted) return;
@@ -640,7 +615,6 @@ export class ScreenRtcReceiver {
     this.clearRetryTimer();
     let lastFailure: RtcFailure = "signaling";
     let connected = false;
-    let qualityRejected = false;
     try {
       const { id: sessionId, generation } = this.join.session;
       const order = screenRtcModeSchema.options;
@@ -711,11 +685,6 @@ export class ScreenRtcReceiver {
           connected = true;
           return;
         } catch (error) {
-          if (a?.qualityRejected) {
-            qualityRejected = true;
-            await this.retire(a);
-            break;
-          }
           if (isTerminalAuthError(error)) this.retriesDisabled = true;
           if (stage === "picture" && a) {
             lastFailure = a.pc.connectionState === "connected" ? "media"
@@ -730,12 +699,12 @@ export class ScreenRtcReceiver {
           if (this.retriesDisabled) break;
         }
       }
-      if (!this.life.signal.aborted && !qualityRejected) this.onFailure(lastFailure);
+      if (!this.life.signal.aborted) this.onFailure(lastFailure);
     } finally {
       this.running = false;
       if (connected && this.attempt?.painted && this.attempt.mode === "relay") {
         this.scheduleDirectProbe();
-      } else if (!connected && !qualityRejected && !this.life.signal.aborted && !this.retriesDisabled && !this.attempt) {
+      } else if (!connected && !this.life.signal.aborted && !this.retriesDisabled && !this.attempt) {
         this.scheduleRetry();
       }
     }

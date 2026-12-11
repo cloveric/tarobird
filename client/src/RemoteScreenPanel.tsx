@@ -728,26 +728,28 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     controllingOnTcp: state.controlling && state.inputTransport === "tcp",
     rtcHdDecoderUnavailable: state.rtcHdDecoderUnavailable,
     hdQuality: screenQualityProfile(quality).h264Only,
-    transportQuality: state.transportQuality,
   });
   const transportBadgeText = transportStatusBadgeLabel({
     preference: transportPreference,
     behavior: transportBehavior,
     route: activeRouteKind,
-    transportQuality: state.transportQuality,
+  });
+  const transportBadgeCompact = transportStatusBadgeLabel({
+    preference: transportPreference,
+    behavior: transportBehavior,
+    route: activeRouteKind,
+    compact: true,
   });
   const transportHeaderPill = transportHeaderPillLabel({
     preference: transportPreference,
     behavior: transportBehavior,
     route: activeRouteKind,
-    transportQuality: state.transportQuality,
   });
   const transportPathSummary = transportCurrentPathSummary({
     preference: transportPreference,
     behavior: transportBehavior,
     route: activeRouteKind,
     inputTransport: state.controlling ? state.inputTransport : state.metrics?.inputTransport,
-    transportQuality: state.transportQuality,
   });
   const transportOptions = transportOptionDescriptors(hostUdpAvailability);
   const restoreTransportFocus = useCallback((wasControlling: boolean) => {
@@ -813,13 +815,10 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         {transportHeaderPill}
       </span>
     </div>
-    <div className="screen-transport-path-row" data-quality-tone={transportPathSummary.qualityTone}>
+    <div className="screen-transport-path-row" data-status-tone={transportPathSummary.statusTone}>
       <span className="screen-transport-path-text">{transportPathSummary.pathText}</span>
-      <span className={`screen-transport-quality-tag is-${transportPathSummary.qualityTone}`}>{transportPathSummary.qualityText}</span>
+      <span className={`screen-transport-status-tag is-${transportPathSummary.statusTone}`}>{transportPathSummary.statusText}</span>
     </div>
-    {transportPathSummary.metricsDetail && (
-      <p className="screen-transport-metrics-line">{transportPathSummary.metricsDetail}</p>
-    )}
     <div className="screen-transport-options" role="radiogroup" aria-label={t("传输通道与切换")}>
       {transportOptions.map(option => {
         const selected = transportPreference === option.value;
@@ -917,7 +916,6 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     : state.rtcHdDecoderUnavailable ? t("此查看端未确认当前尺寸的高清 UDP 解码")
     : hdNotNegotiated ? t("本次会话未协商高清 UDP")
     : udpConnected ? t("已连通")
-    : transportBehavior.udpIssue === "quality_below_tcp" ? t("UDP 未达标 · 留守 TCP")
     : state.controlling && state.inputTransport === "tcp" && state.rtcProgress === "waiting" ? t("本轮控制使用 TCP")
     : udpProgressLabel(state.rtcProgress);
   useEffect(() => {
@@ -950,6 +948,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         >
           <span className="screen-transport-dot" aria-hidden="true"/>
           <span className="screen-transport-label">{transportBadgeText}</span>
+          {!mobile&&transportBadgeCompact!==transportBadgeText&&<span className="screen-transport-label screen-transport-label-compact" aria-hidden="true">{transportBadgeCompact}</span>}
           <ChevronDown size={13} className="screen-transport-chevron" aria-hidden="true"/>
         </button>
         {state.state==="closed"?<button onClick={()=>void connect()} disabled={isClosing||!display||!!blocked||mobile&&!mobileForeground}>{t("连接屏幕")}</button>:<button className="screen-disconnect" aria-label={t("断开")} title={t("断开")} onClick={disconnect}><Unplug size={15}/></button>}
