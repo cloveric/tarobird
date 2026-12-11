@@ -236,6 +236,7 @@ export const HOST_EN = {
   "默认（Codex config: {0}）": "default (Codex config: {0})",
   "已拒绝执行该操作，Antigravity 已停止本轮。": "The action was declined, so Antigravity stopped this turn.",
   "部分附件未能直接内联读取，已改为仅以文件路径提供。": "Some attachments could not be read inline and were passed as file paths only.",
+  "部分音频、PDF 或视频附件超过 {0} 的内联上限，已改为仅以文件路径提供。": "Some audio, PDF or video attachments exceeded the {0} inline limit and were passed as file paths only.",
   "当前模型不支持图片输入，图片只以文件路径形式提供。": "The current model does not accept images. The image was passed as a file path only.",
   "单张超过 {0}": "over {0}",
   "本条消息的图片合计超过 {0}": "{0} per-message total reached",

@@ -360,7 +360,8 @@ const MAX_STDERR_TAIL_CHARS = 8_000;
 const MAX_INSTRUCTIONS_CHARS = 16_000;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_MEDIA_BYTES = MAX_IMAGE_BYTES;
-const MAX_TOTAL_INLINE_MEDIA_BYTES = 36 * 1024 * 1024;
+/** Audio/PDF/video only (images keep their own per-file limit); larger totals are unmeasured, so they go path-only. */
+const MAX_TOTAL_INLINE_MEDIA_BYTES = 10 * 1024 * 1024;
 const MAX_TEXT_ATTACHMENT_BYTES = 1024 * 1024;
 const DEFAULT_INITIALIZE_TIMEOUT_MS = 60_000;
 const DEFAULT_CLOSE_TIMEOUT_MS = 3_000;
@@ -406,11 +407,12 @@ const ANTIGRAVITY_EFFORTS: ReadonlySet<string> = new Set(ANTIGRAVITY_EFFORT_LEVE
 const IMAGE_MIME: Record<string, string> = {
   ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
 };
+// Only formats probed against agy 1.5.28; others stay path-only.
 const AUDIO_MIME: Record<string, string> = {
-  ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav", ".ogg": "audio/ogg", ".aac": "audio/aac", ".flac": "audio/flac",
+  ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav", ".ogg": "audio/ogg",
 };
 const EMBEDDED_MEDIA_MIME: Record<string, string> = {
-  ".pdf": "application/pdf", ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+  ".pdf": "application/pdf", ".mp4": "video/mp4", ".mov": "video/quicktime",
 };
 
 type PromptMediaCapabilities = {
@@ -419,19 +421,19 @@ type PromptMediaCapabilities = {
   embeddedContext?: boolean;
 };
 
+/** The audio and PDF/video blob blocks the path-only fallback drops; images are sent exactly as before. */
 function isInlineMediaContentBlock(block: ContentBlock): boolean {
-  if (block.type === "image" || block.type === "audio") return true;
+  if (block.type === "audio") return true;
   return block.type === "resource" && "blob" in block.resource;
 }
 
+/** Only a media-related message arms the fallback; a bare -32602 "Invalid params" is shown as is. */
 function isInlineMediaRejectionRpcError(rawError: unknown): boolean {
-  const rec = asRecord(rawError);
-  if (rec?.code === -32602) return true;
   const message = rpcErrorMessage(rawError);
   if (/\b(auth|unauthorized|unauthenticated|forbidden|quota|rate.?limit|billing|timeout|timed out|cancelled|canceled)\b/i.test(message)) {
     return false;
   }
-  return /\b(invalid.?param|unsupported|mime|media|audio|video|pdf|blob|content.?block|attachment|payload|too.?large|size.?limit|exceeds?)\b/i.test(message);
+  return /\b(unsupported|mime|media|audio|video|pdf|blob|content.?block|attachment|payload|too.?large|size.?limit|exceeds?)\b/i.test(message);
 }
 
 function permissionFlags(mode: ApprovalMode): string[] {
@@ -903,13 +905,16 @@ function isPlanSlashCommand(text: string): boolean {
 async function attachmentBlocks(
   files: string[],
   capabilities?: PromptMediaCapabilities,
-): Promise<{ blocks: ContentBlock[]; hasInlineMedia: boolean }> {
+): Promise<{ blocks: ContentBlock[]; hasInlineMedia: boolean; oversizedMedia: boolean }> {
   const blocks: ContentBlock[] = [];
   const canInlineImage = capabilities?.image !== false;
   const canInlineAudio = capabilities?.audio === true;
   const canInlineEmbeddedMedia = capabilities?.embeddedContext === true;
   let inlineMediaBytes = 0;
+  /** Audio or PDF/video blob blocks were added (images do not count). */
   let hasInlineMedia = false;
+  /** Audio or PDF/video that could have been inlined went path-only because of the size limits. */
+  let oversizedMedia = false;
 
   for (const file of files) {
     const uri = pathToFileURL(file).href;
@@ -921,27 +926,23 @@ async function attachmentBlocks(
       const info = await stat(file);
       if (!info.isFile()) continue;
       if (imageMime) {
-        if (canInlineImage && info.size <= MAX_IMAGE_BYTES && inlineMediaBytes + info.size <= MAX_TOTAL_INLINE_MEDIA_BYTES) {
+        if (canInlineImage && info.size <= MAX_IMAGE_BYTES) {
           blocks.push({ type: "image", mimeType: imageMime, data: (await readFile(file)).toString("base64"), uri });
-          inlineMediaBytes += info.size;
-          hasInlineMedia = true;
         }
         continue;
       }
-      if (audioMime) {
-        if (canInlineAudio && info.size <= MAX_MEDIA_BYTES && inlineMediaBytes + info.size <= MAX_TOTAL_INLINE_MEDIA_BYTES) {
-          blocks.push({ type: "audio", mimeType: audioMime, data: (await readFile(file)).toString("base64") });
-          inlineMediaBytes += info.size;
-          hasInlineMedia = true;
+      if (audioMime || embeddedMediaMime) {
+        if (audioMime ? !canInlineAudio : !canInlineEmbeddedMedia) continue;
+        if (info.size > MAX_MEDIA_BYTES || inlineMediaBytes + info.size > MAX_TOTAL_INLINE_MEDIA_BYTES) {
+          oversizedMedia = true;
+          continue;
         }
-        continue;
-      }
-      if (embeddedMediaMime) {
-        if (canInlineEmbeddedMedia && info.size <= MAX_MEDIA_BYTES && inlineMediaBytes + info.size <= MAX_TOTAL_INLINE_MEDIA_BYTES) {
-          blocks.push({ type: "resource", resource: { uri, mimeType: embeddedMediaMime, blob: (await readFile(file)).toString("base64") } });
-          inlineMediaBytes += info.size;
-          hasInlineMedia = true;
-        }
+        const data = (await readFile(file)).toString("base64");
+        blocks.push(audioMime
+          ? { type: "audio", mimeType: audioMime, data }
+          : { type: "resource", resource: { uri, mimeType: embeddedMediaMime!, blob: data } });
+        inlineMediaBytes += info.size;
+        hasInlineMedia = true;
         continue;
       }
       if (info.size <= MAX_TEXT_ATTACHMENT_BYTES) {
@@ -959,7 +960,7 @@ async function attachmentBlocks(
       // An unreadable attachment is still named by path below.
     }
   }
-  return { blocks, hasInlineMedia };
+  return { blocks, hasInlineMedia, oversizedMedia };
 }
 
 function formatExit(stderr: string, code: number | null, signal?: NodeJS.Signals | null): string {
@@ -1506,7 +1507,7 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     input: CodexUserMessageInput,
     unwrapWorkerMention = false,
     capabilities?: PromptMediaCapabilities,
-  ): Promise<{ blocks: ContentBlock[]; fallbackBlocks?: ContentBlock[]; hasInlineMedia: boolean }> {
+  ): Promise<{ blocks: ContentBlock[]; fallbackBlocks?: ContentBlock[]; hasInlineMedia: boolean; oversizedMedia: boolean }> {
     // The Host passes the stable channel contract in input.instructions.
     const instructions = combineInstructions(null, input.instructions ?? null);
     const bounded = instructions && instructions.length > MAX_INSTRUCTIONS_CHARS
@@ -1522,16 +1523,18 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     if (turnInstructions) blocks.push({ type: "text", text: turnInstructions });
     if (!unwrapped) blocks.push({ type: "text", text: ["<user_message>", input.text, "</user_message>"].join("\n") });
     let hasInlineMedia = false;
+    let oversizedMedia = false;
     if (input.files.length) {
       blocks.push({ type: "text", text: input.files.map((file) => `Attachment: ${file}`).join("\n") });
       const attached = await attachmentBlocks(input.files, capabilities);
       blocks.push(...attached.blocks);
       hasInlineMedia = attached.hasInlineMedia;
+      oversizedMedia = attached.oversizedMedia;
     }
     const fallbackBlocks = hasInlineMedia
       ? blocks.filter((block) => !isInlineMediaContentBlock(block))
       : undefined;
-    return { blocks, ...(fallbackBlocks ? { fallbackBlocks } : {}), hasInlineMedia };
+    return { blocks, ...(fallbackBlocks ? { fallbackBlocks } : {}), hasInlineMedia, oversizedMedia };
   }
 
   /** session/close, then the `agy acp` process tree of this session only; the next turn loads the session again. */
@@ -1612,6 +1615,7 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     worker.reserved = true;
     let prompt: ContentBlock[];
     let fallbackPrompt: ContentBlock[] | undefined;
+    let replySuffix: string | undefined;
     const entersPlanMode = isPlanSlashCommand(input.text);
     try {
       if (swarmCmd) {
@@ -1627,6 +1631,9 @@ export class AntigravityAcpAdapter implements CodexAdapter {
       const built = await this.buildPrompt(input, unwrapMention, worker.initialized?.agentCapabilities?.promptCapabilities);
       prompt = built.blocks;
       fallbackPrompt = built.fallbackBlocks;
+      if (built.oversizedMedia) {
+        replySuffix = hostT(input.locale ?? "en", "部分音频、PDF 或视频附件超过 {0} 的内联上限，已改为仅以文件路径提供。", `${MAX_TOTAL_INLINE_MEDIA_BYTES / 1024 / 1024} MiB`);
+      }
       try {
         await this.applySessionConfig(worker, config, entersPlanMode);
       } catch (error) {
@@ -1646,6 +1653,7 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     // permission requests are declined instead of prompting a second time.
     return await this.runTurn(worker, sessionId, prompt, input, wholeTurnApproval, {
       ...(fallbackPrompt ? { inlineMediaFallbackPrompt: fallbackPrompt } : {}),
+      ...(replySuffix ? { replySuffix } : {}),
     });
   }
 

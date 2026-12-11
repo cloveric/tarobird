@@ -1033,6 +1033,78 @@ describe("AntigravityAcpAdapter core", () => {
     expect(harness.children[0]!.server.prompts).toHaveLength(1);
   });
 
+  it("does not arm the path-only fallback for image-only prompts or a bare invalid-params error", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "agy-acp-fallback-gate-"));
+    tempRoots.push(root);
+    const image = path.join(root, "pic.png");
+    const clip = path.join(root, "clip.mp3");
+    await writeFile(image, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]));
+    await writeFile(clip, Buffer.from([0x49, 0x44, 0x33, 0, 1, 2]));
+
+    for (const files of [[image], [image, clip]]) {
+      const harness = createHarness((server) => {
+        server.promptCapabilities = { image: true, audio: true, embeddedContext: true };
+      });
+      const adapter = track(await adapterFor(harness));
+      const reply = adapter.sendUserMessage("tarobot-1", { text: "look", files, locale: "en" });
+      await waitFor(() => harness.children[0]?.server.prompts.length === 1);
+      harness.children[0]!.server.failPrompt({ code: -32602, message: "Invalid params" });
+      await expect(settleWithin(reply)).rejects.toThrow("Invalid params");
+      expect(harness.children[0]!.server.prompts).toHaveLength(1);
+    }
+  });
+
+  it("keeps unprobed .aac, .flac and .webm attachments path-only", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "agy-acp-unprobed-"));
+    tempRoots.push(root);
+    const files = ["a.aac", "b.flac", "c.webm"].map((name) => path.join(root, name));
+    for (const file of files) await writeFile(file, Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0, 1, 2]));
+
+    const harness = createHarness((server) => {
+      server.promptCapabilities = { image: true, audio: true, embeddedContext: true };
+    });
+    const adapter = track(await adapterFor(harness));
+    const reply = adapter.sendUserMessage("tarobot-1", { text: "listen", files });
+    await waitFor(() => harness.children[0]?.server.prompts.length === 1);
+    const blocks = promptBlocks(harness.children[0]!.server);
+    expect(blocks.some((block) => block.type === "audio" || block.type === "resource")).toBe(false);
+    for (const file of files) expect(JSON.stringify(blocks)).toContain(`Attachment: ${file}`);
+    harness.children[0]!.server.text("ok");
+    harness.children[0]!.server.respondPrompt();
+    await settleWithin(reply);
+  });
+
+  it("caps inline audio/PDF/video at 10 MiB per prompt with a short note, without counting images", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "agy-acp-media-total-"));
+    tempRoots.push(root);
+    const mib = 1024 * 1024;
+    const images = [path.join(root, "one.png"), path.join(root, "two.png")];
+    const firstClip = path.join(root, "first.wav");
+    const secondClip = path.join(root, "second.wav");
+    for (const [file, size] of [[images[0]!, 5.5 * mib], [images[1]!, 5.5 * mib], [firstClip, 6 * mib], [secondClip, 5 * mib]] as const) {
+      await writeFile(file, Buffer.alloc(1));
+      await truncate(file, size);
+    }
+
+    const harness = createHarness((server) => {
+      server.promptCapabilities = { image: true, audio: true, embeddedContext: true };
+    });
+    const adapter = track(await adapterFor(harness));
+    const reply = adapter.sendUserMessage("tarobot-1", { text: "compare", files: [...images, firstClip, secondClip], locale: "en" });
+    await waitFor(() => harness.children[0]?.server.prompts.length === 1, 10_000);
+    const blocks = promptBlocks(harness.children[0]!.server);
+    expect(blocks.filter((block) => block.type === "image")).toHaveLength(2);
+    const audio = blocks.filter((block) => block.type === "audio");
+    expect(audio).toHaveLength(1);
+    expect(Buffer.from(String(audio[0]!.data), "base64").length).toBe(6 * mib);
+    expect(JSON.stringify(blocks)).toContain(`Attachment: ${secondClip}`);
+    harness.children[0]!.server.text("compared");
+    harness.children[0]!.server.respondPrompt();
+    await expect(settleWithin(reply, 10_000)).resolves.toMatchObject({
+      text: "compared\n\nSome audio, PDF or video attachments exceeded the 10 MiB inline limit and were passed as file paths only.",
+    });
+  });
+
   it("keeps worker ownership continuous across inline-media fallback without re-reading disk, blocking concurrent turns and forkHistory", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "agy-acp-fallback-ownership-"));
     tempRoots.push(root);
@@ -1083,7 +1155,9 @@ describe("AntigravityAcpAdapter core", () => {
     await expect(adapter.getHistoryState(SESSION_A)).resolves.toEqual({ head: null, blocked: "busy" });
 
     const retryBlocks = promptBlocks(server, 1);
-    expect(retryBlocks.some((block) => block.type === "audio" || block.type === "image")).toBe(false);
+    expect(retryBlocks.some((block) => block.type === "audio")).toBe(false);
+    // Only the audio/PDF/video blocks are dropped; the image travels exactly as in the first prompt.
+    expect(retryBlocks.filter((block) => block.type === "image")).toEqual(firstBlocks.filter((block) => block.type === "image"));
     expect(retryBlocks.some((block) => block.type === "resource" && typeof (block.resource as Record<string, unknown>)?.blob === "string")).toBe(false);
     expect(retryBlocks).toContainEqual({
       type: "resource",
