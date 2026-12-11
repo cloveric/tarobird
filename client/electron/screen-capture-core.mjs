@@ -48,6 +48,15 @@ const effectiveFlightWindow = (session, at) => {
 /** A raw frame that waited this long for a credit is dropped, never encoded:
  * the Host refuses frames older than 2 s, and a stale delta cannot be skipped. */
 export const CAPTURE_HELD_MAX_MS = 1500;
+/** Idle interval before re-emitting the latest frame from a live, unmuted
+ * damage-driven capture track so static desktops keep TCP and UDP fresh.
+ * Re-sending stops when the track ends or mutes, and while the encoder or the
+ * transport is backlogged. It cannot tell a capturer that silently stops
+ * delivering frames while its track stays live and unmuted from a static
+ * desktop (which may deliver no new frame for minutes), so such a stall is not
+ * detected here: the viewer keeps the last picture and control is not ended by
+ * staleness. */
+export const CAPTURE_KEEPALIVE_MS = 750;
 /** Encoded-byte pacing below the Hub's per-source media budget (by default
  * 500 B/ms with a 1 MiB burst, ten times that rate for a viewer on the local
  * network; exceeding it ends the session as `screen_bandwidth_exceeded`).
@@ -120,7 +129,7 @@ export function createCaptureCore(env) {
       case 'reset': if (session) await restart(session, message.streamGeneration, message.geometryRevision); return;
       case 'pause':
         if (!session) return;
-        if (message.paused) { session.rtc?.close(); session.rtc = undefined; session.rtcProbe?.close(); session.rtcProbe = undefined; session.rtcOnly = false; retire(session); session.paused = true; return; }
+        if (message.paused) { clearKeepalive(session); session.rtc?.close(); session.rtc = undefined; session.rtcProbe?.close(); session.rtcProbe = undefined; session.rtcOnly = false; retire(session); session.paused = true; return; }
         session.paused = false; await restart(session, message.streamGeneration, session.geometryRevision); return;
       case 'cursor-capture':
         if (session) await setCursorCapture(session, message.leaseId, message.enable);
@@ -178,6 +187,113 @@ export function createCaptureCore(env) {
     }
   }
   const live = (session, epoch) => sessions.get(session.sessionId) === session && session.epoch === epoch;
+  const trackLive = track => !!track && track.readyState === 'live' && track.muted !== true;
+
+  function cloneFrame(frame, timestamp) {
+    if (typeof frame?.clone === 'function') {
+      try { return frame.clone(); } catch { /* fall through */ }
+    }
+    try { return new VideoFrame(frame, { timestamp }); } catch { return undefined; }
+  }
+
+  /** Stops re-sending but keeps the held picture, so a track that unmutes can resume. */
+  function pauseKeepalive(session) {
+    session.keepaliveToken = (session.keepaliveToken ?? 0) + 1;
+    timers.clearTimeout(session.keepaliveTimer);
+    session.keepaliveTimer = undefined;
+  }
+
+  function clearKeepalive(session) {
+    pauseKeepalive(session);
+    session.lastFrame?.close?.();
+    session.lastFrame = undefined;
+    session.keepaliveCanvas = undefined;
+    session.keepaliveContext = undefined;
+    session.keepaliveDirty = false;
+  }
+
+  function scheduleKeepalive(session, delayMs = CAPTURE_KEEPALIVE_MS, force = false) {
+    if (sessions.get(session.sessionId) !== session || session.paused || !trackLive(session.track)) return;
+    if (!force && session.keepaliveTimer !== undefined) return;
+    timers.clearTimeout(session.keepaliveTimer);
+    const token = ++session.keepaliveToken;
+    const wait = Math.max(1, Math.round(delayMs));
+    session.keepaliveTimer = timers.setTimeout(() => {
+      if (session.keepaliveToken !== token) return;
+      session.keepaliveTimer = undefined;
+      emitKeepalive(session);
+    }, wait);
+  }
+
+  function feedCapturedFrame(session, frame, captureMs, capturePerf) {
+    send({ type: 'captured', sessionId: session.sessionId, captureMs, captureAgeMs: 0 });
+    try { session.rtc?.sample(frame, captureMs, session.streamGeneration); } catch { session.rtc?.fail(); }
+    if (session.rtcProbe) { try { session.rtcProbe.sample(frame, captureMs, session.streamGeneration); } catch { session.rtcProbe.fail(); } }
+    if (!session.encoder) { frame.close(); return; }
+    // Latest wins: a frame that never got its turn is dropped before encode.
+    // Only one the viewer or the encoder held up counts as crowding, not one
+    // the schedule or the byte budget skipped.
+    if (session.held) { session.held.frame.close(); if (session.held.blocked) session.crowded++; }
+    session.held = { frame, captureMs, capturePerf, epoch: session.epoch };
+    pump(session);
+  }
+
+  function emitKeepalive(session) {
+    if (sessions.get(session.sessionId) !== session || session.paused || !trackLive(session.track)) {
+      clearKeepalive(session);
+      return;
+    }
+    if (!session.encoder && !session.rtc && !session.rtcProbe) return;
+    const perfNow = perf();
+    const elapsed = perfNow - (session.lastFeedPerf ?? -Infinity);
+    const needPromptKey = !session.rtcOnly && !!session.encoder && !session.chainStarted && session.needKey;
+    const needRtcGen = session.rtcOnly && !!session.rtc && !session.rtc.genAttested;
+    if (!needPromptKey && !needRtcGen && elapsed < CAPTURE_KEEPALIVE_MS - 10) {
+      scheduleKeepalive(session, CAPTURE_KEEPALIVE_MS - elapsed, true);
+      return;
+    }
+    // Materialize the latest captured frame once per static period onto an
+    // offscreen canvas and close the cloned VideoFrame so no OS capture buffer
+    // stays pinned across long idle periods.
+    if (session.lastFrame && session.keepaliveDirty) {
+      const width = session.baseEncode.width, height = session.baseEncode.height;
+      if (!session.keepaliveCanvas || session.keepaliveCanvas.width !== width || session.keepaliveCanvas.height !== height) {
+        session.keepaliveCanvas = new OffscreenCanvas(width, height);
+        session.keepaliveContext = session.keepaliveCanvas.getContext('2d', { alpha: false, desynchronized: true });
+      }
+      session.keepaliveContext?.drawImage(session.lastFrame, 0, 0, width, height);
+      session.lastFrame.close?.();
+      session.lastFrame = undefined;
+      session.keepaliveDirty = false;
+    }
+    if (!session.keepaliveCanvas) return;
+    // Never re-send while the active encoder or transport is stalled or
+    // backlogged, so those failures still release on staleness. (A capturer
+    // that stops while its track stays live and unmuted is not detected; see
+    // CAPTURE_KEEPALIVE_MS.)
+    const rtcAccepting = (!!session.rtc && session.rtc.peer?.connectionState === 'connected' && !session.rtc.writing)
+      || (!!session.rtcProbe && session.rtcProbe.peer?.connectionState === 'connected' && !session.rtcProbe.writing);
+    const tcpAccepting = !!session.encoder && session.encoder.state === 'configured'
+      && session.encoder.encodeQueueSize === 0 && !session.held
+      && session.outstanding.size < effectiveFlightWindow(session, perfNow)
+      && session.outbox.length === 0;
+    if (!rtcAccepting && !tcpAccepting) {
+      scheduleKeepalive(session, CAPTURE_KEEPALIVE_MS, true);
+      return;
+    }
+    const baseTs = session.lastRealTimestamp ?? session.lastFrameTimestamp ?? 0;
+    const elapsedUs = session.lastRealPerf !== undefined
+      ? Math.round(Math.max(0, perfNow - session.lastRealPerf) * 1000)
+      : Math.round(CAPTURE_KEEPALIVE_MS * 1000);
+    const timestamp = Math.max((session.lastFrameTimestamp ?? -1000) + 1000, baseTs + elapsedUs);
+    const captureMs = now();
+    let frame;
+    try { frame = new VideoFrame(session.keepaliveCanvas, { timestamp }); } catch { return; }
+    session.lastFrameTimestamp = timestamp;
+    session.lastFeedPerf = perfNow;
+    feedCapturedFrame(session, frame, captureMs, perfNow);
+    scheduleKeepalive(session, CAPTURE_KEEPALIVE_MS, true);
+  }
 
   async function start({ sessionId, streamGeneration, geometryRevision, codecs, encode, fps, profile, flight, adaptiveResolution, hideCursor }) {
     if (cancelled.delete(sessionId)) return;
@@ -194,7 +310,8 @@ export function createCaptureCore(env) {
       // (session-wide: the path and the viewer do not change with a generation).
       flight: Math.round(bounded(flight, CAPTURE_CREDITS, SCREEN_FLIGHT_MAX, CAPTURE_CREDITS)), rtt: Infinity, deliveryMs: undefined, cadence: undefined, paced: 0, creditAt: undefined, owed: false,
       // Session-wide, across generations: bytes sent count against the Hub budget whatever their chain.
-      bucket: PACE_BURST_BYTES, bucketAt: perf(), lastKeyBytes: 0, lastDeltaBytes: 0, starved: 0, outbox: [], outputTimer: undefined };
+      bucket: PACE_BURST_BYTES, bucketAt: perf(), lastKeyBytes: 0, lastDeltaBytes: 0, starved: 0, outbox: [], outputTimer: undefined,
+      lastFeedPerf: -Infinity, lastFrameTimestamp: undefined, lastRealTimestamp: undefined, lastRealPerf: undefined, lastFrame: undefined, keepaliveCanvas: undefined, keepaliveContext: undefined, keepaliveDirty: false, keepaliveTimer: undefined, keepaliveToken: 0 };
     sessions.set(sessionId, session);
     const epoch = session.epoch;
     const wantHidden = hideCursor === true;
@@ -207,6 +324,12 @@ export function createCaptureCore(env) {
     session.track = track;
     track.contentHint = 'text';
     track.addEventListener?.('ended', () => fail(session, 'screen_capture_failed', new Error('track_ended')));
+    // A muted track delivers nothing, so re-sending stops at once. If it stays
+    // muted, the target's stale-capture check ends control (no captured
+    // heartbeat for SCREEN_FRAME_FRESH_MS + 500 ms) with `screen_frame_stale`;
+    // if it unmutes inside that grace, re-sending resumes with the held picture.
+    track.addEventListener?.('mute', () => pauseKeepalive(session));
+    track.addEventListener?.('unmute', () => { if (session.lastFrame || session.keepaliveCanvas) scheduleKeepalive(session, 50, true); });
     let actual = track.getSettings?.() ?? {};
     const canSeparate = canSeparateCursor(track);
     if (wantHidden && actual.cursor !== 'never' && (canSeparate || typeof track.applyConstraints === 'function')) {
@@ -398,7 +521,10 @@ export function createCaptureCore(env) {
     session.streamGeneration = streamGeneration; session.geometryRevision = geometryRevision; session.needKey = true; session.chainStarted = false;
     session.rtc?.onGeneration?.(streamGeneration);
     session.rtcProbe?.onGeneration?.(streamGeneration);
-    if (session.rtcOnly) return;
+    if (session.rtcOnly) {
+      if (trackLive(session.track) && (session.lastFrame || session.keepaliveCanvas)) scheduleKeepalive(session, 50, true);
+      return;
+    }
     const chosen = session.chosen ?? await config(session);
     // A stop, pause or newer reset that ran while we awaited wins.
     if (!live(session, epoch) || session.paused) return;
@@ -421,6 +547,7 @@ export function createCaptureCore(env) {
     send({ type: 'stream', sessionId: session.sessionId, stream: { type: 'stream', streamGeneration, geometryRevision, codec: chosen.codec, codecString: chosen.codecString,
       width, height, contentRect: { x: 0, y: 0, width, height } } });
     pump(session);
+    if (trackLive(session.track) && (session.lastFrame || session.keepaliveCanvas)) scheduleKeepalive(session, 50, true);
   }
 
   async function read(session, track) {
@@ -432,18 +559,35 @@ export function createCaptureCore(env) {
       let result;
       try { result = await reader.read(); } catch (error) { if (sessions.get(session.sessionId) === session) fail(session, 'screen_capture_failed', error); return; }
       if (result.done) { if (sessions.get(session.sessionId) === session) fail(session, 'screen_capture_failed', new Error('capture_done')); return; }
-      const frame = result.value, captureMs = now();
+      const frame = result.value, captureMs = now(), capturePerf = perf();
       if (sessions.get(session.sessionId) !== session || session.paused || !session.encoder && !session.rtc && !session.rtcProbe) { frame.close(); if (sessions.get(session.sessionId) !== session) return; continue; }
-      send({ type: 'captured', sessionId: session.sessionId, captureMs });
-      try { session.rtc?.sample(frame, captureMs, session.streamGeneration); } catch { session.rtc?.fail(); }
-      if (session.rtcProbe) { try { session.rtcProbe.sample(frame, captureMs, session.streamGeneration); } catch { session.rtcProbe.fail(); } }
-      if (!session.encoder) { frame.close(); continue; }
-      // Latest wins: a frame that never got its turn is dropped before encode.
-      // Only one the viewer or the encoder held up counts as crowding, not one
-      // the schedule or the byte budget skipped.
-      if (session.held) { session.held.frame.close(); if (session.held.blocked) session.crowded++; }
-      session.held = { frame, captureMs, epoch: session.epoch };
-      pump(session);
+      const prevFeedPerf = session.lastFeedPerf;
+      const rawTs = Number.isFinite(frame.timestamp) ? frame.timestamp : undefined;
+      let inputFrame = frame;
+      let effectiveTs = rawTs;
+      if (effectiveTs === undefined || (session.lastFrameTimestamp !== undefined && effectiveTs <= session.lastFrameTimestamp)) {
+        const baseTs = session.lastFrameTimestamp ?? 0;
+        const elapsedUs = Number.isFinite(prevFeedPerf) ? Math.round(Math.max(0, capturePerf - prevFeedPerf) * 1000) : 0;
+        effectiveTs = Math.max(baseTs + 1000, baseTs + elapsedUs);
+        try {
+          const wrapped = new VideoFrame(frame, { timestamp: effectiveTs });
+          frame.close();
+          inputFrame = wrapped;
+        } catch {
+          effectiveTs = rawTs ?? effectiveTs;
+        }
+      }
+      session.lastFeedPerf = capturePerf;
+      session.lastFrameTimestamp = effectiveTs;
+      session.lastRealTimestamp = effectiveTs;
+      session.lastRealPerf = capturePerf;
+      if (trackLive(track)) {
+        session.lastFrame?.close?.();
+        session.lastFrame = cloneFrame(inputFrame, effectiveTs);
+        session.keepaliveDirty = !!session.lastFrame;
+        scheduleKeepalive(session);
+      }
+      feedCapturedFrame(session, inputFrame, captureMs, capturePerf);
     }
   }
 
@@ -455,7 +599,7 @@ export function createCaptureCore(env) {
   function encodeNext(session) {
     const encoder = session.encoder;
     if (!session.held || !encoder || session.paused || encoder.state !== 'configured') return;
-    if (session.held.epoch !== session.epoch || now() - session.held.captureMs > CAPTURE_HELD_MAX_MS) { session.held.frame.close(); session.held = undefined; return; }
+    if (session.held.epoch !== session.epoch || perf() - session.held.capturePerf > CAPTURE_HELD_MAX_MS) { session.held.frame.close(); session.held = undefined; return; }
     const atNow = perf();
     const flightCap = effectiveFlightWindow(session, atNow);
     if (session.outstanding.size >= flightCap || encoder.encodeQueueSize > 0) { session.held.blocked = true; return; }
@@ -499,13 +643,13 @@ export function createCaptureCore(env) {
     const wait = Math.max(early > session.interval * EARLY_FRACTION ? early : 0, jitWait, session.bucket < need ? (need - session.bucket) / session.profile.pace : 0);
     if (session.bucket < need) session.starved++;
     if (wait > 1) { timers.clearTimeout(session.pacing); session.pacing = timers.setTimeout(() => pump(session), wait); return; }
-    const { frame, captureMs } = session.held; session.held = undefined;
+    const { frame, captureMs, capturePerf } = session.held; session.held = undefined;
     const sequence = ++session.sequence, key = session.needKey;
     // More than one interval behind (idle, slow viewer, byte wait): the schedule
     // restarts here, so lost time is never made up with a burst.
     session.needKey = false; session.dueAt = (at - session.dueAt > session.interval ? at : session.dueAt) + session.interval; session.encoded++;
     session.outstanding.set(sequence, { captureMs });
-    session.pendingOutput.push({ sequence, captureMs, timestamp: frame.timestamp, key, generation: session.streamGeneration, geometryRevision: session.geometryRevision });
+    session.pendingOutput.push({ sequence, captureMs, capturePerf, timestamp: frame.timestamp, key, generation: session.streamGeneration, geometryRevision: session.geometryRevision });
     let source = frame;
     try {
       if (frame.displayWidth !== session.encode.width || frame.displayHeight !== session.encode.height) {
@@ -538,10 +682,13 @@ export function createCaptureCore(env) {
     session.chainStarted = true;
     if (dropped.length) pump(session);
     const payload = new Uint8Array(chunk.byteLength); chunk.copyTo(payload);
+    const encodeAge = Math.max(0, perf() - meta.capturePerf);
+    const wireCaptureMs = Math.abs((now() - meta.captureMs) - encodeAge) > 250 ? Math.round(now() - encodeAge) : meta.captureMs;
+    meta.captureMs = wireCaptureMs;
     let bytes;
     try {
       bytes = writeScreenFrame({ key: chunk.type === 'key', codec: session.chosen.codec, sequence: meta.sequence, geometryRevision: meta.geometryRevision,
-        streamGeneration: generation, captureMs: meta.captureMs, width: session.encode.width, height: session.encode.height }, payload);
+        streamGeneration: generation, captureMs: wireCaptureMs, width: session.encode.width, height: session.encode.height }, payload);
     } catch (error) { fail(session, 'screen_congested', error); return; }
     if (chunk.type === 'key') session.lastKeyBytes = bytes.byteLength; else session.lastDeltaBytes = bytes.byteLength;
     // Bounded by the flight window; sent strictly in encode order.
@@ -554,7 +701,7 @@ export function createCaptureCore(env) {
     while (session.outbox.length) {
       const head = session.outbox[0];
       if (!live(session, head.epoch) || head.generation !== session.streamGeneration) { session.outbox = []; return; }
-      const age = now() - head.meta.captureMs, size = head.bytes.byteLength;
+      const age = Math.max(0, perf() - head.meta.capturePerf), size = head.bytes.byteLength;
       if (age > OUTPUT_MAX_AGE_MS) { fail(session, 'screen_congested', new Error('screen_output_stale')); return; }
       refill(session);
       const inFlight = [...session.outstanding.values()].some(entry => entry.sent);
@@ -575,7 +722,7 @@ export function createCaptureCore(env) {
       const credit = session.outstanding.get(head.meta.sequence); if (credit) { credit.sent = true; credit.sentAt = perf(); credit.bytes = size; credit.key = head.key; credit.behindKey = behindKey; }
       // Copied, never transferred: Electron 45.1.0 main hangs on ArrayBuffer transfer.
       send({ type: 'frame', sessionId: session.sessionId, bytes: head.bytes, sequence: head.meta.sequence, streamGeneration: head.generation, captureMs: head.meta.captureMs,
-        geometryRevision: head.meta.geometryRevision, key: head.key });
+        captureAgeMs: Math.round(age), geometryRevision: head.meta.geometryRevision, key: head.key });
     }
   }
   function drain(session) {
@@ -665,6 +812,7 @@ export function createCaptureCore(env) {
     session.crowded = 0; session.starved = 0; session.encoded = 0;
   }
   function close(session) {
+    clearKeepalive(session);
     session.rtc?.close();
     session.rtcProbe?.close();
     sessions.delete(session.sessionId);

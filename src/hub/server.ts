@@ -427,7 +427,7 @@ export class HubServer {
       changed: async conversation => { await this.broadcastConversation(conversation, client => client.session?.userId === conversation.ownerId, undefined, true); },
       log: line => options.onWarning?.(line),
     });
-    this.remoteScreen = new HubRemoteScreen(store, auth, undefined, undefined, options.screenUdpRelay);
+    this.remoteScreen = new HubRemoteScreen(store, auth, undefined, undefined, options.screenUdpRelay, line => options.onWarning?.(line));
     this.hostTerminal = new HubHostTerminal({
       store,
       auth,

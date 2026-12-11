@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import english from "../client/src/locales/en.json" with { type: "json" };
+import japanese from "../client/src/locales/ja.json" with { type: "json" };
 import { setLocale } from "../client/src/i18n.js";
 import { SCREEN_ERROR_MESSAGES, SCREEN_ERROR_MESSAGES_UNKNOWN_TARGET, SCREEN_ERROR_MESSAGES_WINDOWS, isScreenReasonCode, screenError } from "../client/src/screen-errors.js";
 
@@ -128,4 +129,22 @@ it("when the target's platform is unknown, no sentence assumes a Mac or a Window
   setLocale("zh");
   expect(screenError("screen_locked", "macos")).toBe(SCREEN_ERROR_MESSAGES.screen_locked);
   expect(screenError("screen_input_denied", "windows")).toBe(SCREEN_ERROR_MESSAGES_WINDOWS.screen_input_denied);
+});
+
+it("screen_local_takeover accurately describes local mouse/keyboard takeover in zh, en, and ja", () => {
+  const zh = screenError("screen_local_takeover");
+  expect(zh).toContain("鼠标");
+  expect(zh).toContain("键盘");
+  expect(zh).not.toContain("停止共享");
+  vi.stubGlobal("document", { documentElement: { lang: "zh-CN" } });
+  setLocale("en");
+  const en = screenError("screen_local_takeover");
+  expect(en).toMatch(/mouse/i);
+  expect(en).toMatch(/key/i);
+  expect(en).not.toMatch(/stopped sharing/i);
+  setLocale("ja");
+  const ja = screenError("screen_local_takeover");
+  expect(ja).toBe((japanese as Record<string, string>)[SCREEN_ERROR_MESSAGES.screen_local_takeover!]);
+  expect(ja).toContain("マウス");
+  expect(ja).toContain("キーボード");
 });

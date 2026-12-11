@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { createCaptureCore, CAPTURE_CREDITS } from '../screen-capture-core.mjs';
+import { createCaptureCore, CAPTURE_CREDITS, CAPTURE_KEEPALIVE_MS } from '../screen-capture-core.mjs';
 import { ScreenRtcSender } from '../screen-rtc-sender.mjs';
 import { SCREEN_RTC_SEQUENCE_START, screenRtcFrameSchema } from '../../../src/client-protocol/screen-rtc.ts';
 import { SCREEN_RTC_HD_PROBE_MS } from '../../../src/client-protocol/screen-rtc-browser.ts';
@@ -1552,4 +1552,368 @@ test('ScreenService ignores rtc-input and rtc-input-closed from a non-active dir
   assert.equal(posted.length, 1, 'non-active probe cannot inject rtc-input');
   captureCb({ type: 'rtc-input-closed', sessionId: session.id, nonce: probeNonce });
   assert.ok(service.input.lease, 'non-active probe DC close must not release active relay lease');
+});
+
+test('static screen keepalive keeps live capture fresh over >10s, handles reset on static screen, and stops on mute/end', async () => {
+  const sent = [], encoders = [], pendingTimers = [];
+  let clock = 2_000_000_000_000, perf = 0, pushFrame, timerSeq = 0;
+  const listeners = new Map();
+  const track = {
+    readyState: 'live',
+    muted: false,
+    stopped: false,
+    stop() { this.stopped = true; this.readyState = 'ended'; },
+    getSettings: () => ({ cursor: 'always', width: 1280, height: 720 }),
+    addEventListener(name, fn) { listeners.set(name, fn); },
+  };
+  class Encoder {
+    static async isConfigSupported(config) { return { supported: config.bitrateMode === 'quantizer' }; }
+    constructor({ output, error }) { this.output = output; this.error = error; this.state = 'unconfigured'; this.encodeQueueSize = 0; this.encodes = []; encoders.push(this); }
+    configure(config) { this.config = config; this.state = 'configured'; }
+    encode(frame, options) {
+      this.encodes.push({ timestamp: frame.timestamp, options });
+      this.output({ type: options?.keyFrame ? 'key' : 'delta', timestamp: frame.timestamp, byteLength: 4, copyTo: dst => dst.set([1, 2, 3, 4]) });
+    }
+    close() { this.state = 'closed'; }
+  }
+  class FakeVideoFrame {
+    constructor(src, opts) { this.src = src; this.timestamp = opts?.timestamp ?? src?.timestamp ?? 0; this.displayWidth = 1280; this.displayHeight = 720; this.closed = false; }
+    close() { this.closed = true; }
+  }
+  class FakeCanvas {
+    constructor(w, h) { this.width = w; this.height = h; this.draws = 0; }
+    getContext() { return { drawImage: () => { this.draws++; } }; }
+  }
+  class Processor {
+    constructor() {
+      this.readable = { getReader: () => ({ read: () => new Promise(resolve => { pushFrame = value => resolve(value === undefined ? { done: true } : { value, done: false }); }), cancel() {} }) };
+    }
+  }
+  const core = createCaptureCore({
+    send: m => {
+      sent.push(m);
+      if (m.type === 'frame') void core.handle({ type: 'credit', sessionId: 's1', frameSequence: m.sequence, streamGeneration: m.streamGeneration, heldMs: 0 });
+    },
+    getDisplayMedia: async () => ({ getVideoTracks: () => [track], getTracks: () => [track] }),
+    VideoEncoder: Encoder, VideoFrame: FakeVideoFrame, OffscreenCanvas: FakeCanvas,
+    MediaStreamTrackProcessor: Processor, writeScreenFrame, now: () => Math.round(clock), perf: () => perf,
+    timers: {
+      setTimeout: (fn, ms) => { const entry = { id: ++timerSeq, fn, at: perf + ms, cancelled: false }; pendingTimers.push(entry); return entry.id; },
+      clearTimeout: id => { const entry = pendingTimers.find(t => t.id === id); if (entry) entry.cancelled = true; },
+      setInterval: () => 0, clearInterval() {},
+    },
+  });
+  const advanceTo = async targetPerf => {
+    for (;;) {
+      const next = pendingTimers.filter(t => !t.cancelled && t.at <= targetPerf).sort((a, b) => a.at - b.at)[0];
+      if (!next) break;
+      const delta = Math.max(0, next.at - perf);
+      perf += delta; clock += delta;
+      next.cancelled = true;
+      next.fn();
+      await tick();
+    }
+    if (targetPerf > perf) { const delta = targetPerf - perf; perf += delta; clock += delta; }
+  };
+
+  await core.handle({ type: 'start', sessionId: 's1', streamGeneration: 1, geometryRevision: 1, codecs: ['h264'], encode: { width: 1280, height: 720 }, fps: 30 });
+  await tick();
+  // Deliver ONE real frame, then leave the screen completely static for 12 seconds (>10s).
+  let cloned;
+  const firstFrame = { timestamp: 1000, displayWidth: 1280, displayHeight: 720, closed: false, clone() { cloned = new FakeVideoFrame(this, { timestamp: this.timestamp }); return cloned; }, close() { this.closed = true; } };
+  pushFrame(firstFrame);
+  await tick();
+  assert.equal(sent.filter(m => m.type === 'frame').length, 1);
+
+  await advanceTo(12_000);
+  const emittedFrames = sent.filter(m => m.type === 'frame');
+  const emittedCaptured = sent.filter(m => m.type === 'captured');
+  assert.ok(emittedFrames.length >= Math.floor(12_000 / CAPTURE_KEEPALIVE_MS), `expected keepalive frames over 12s, got ${emittedFrames.length}`);
+  assert.ok(emittedCaptured.length >= emittedFrames.length);
+  assert.equal(cloned.closed, true, 'cloned OS capture frame is released once materialized to keepalive canvas');
+  // Max gap between consecutive frame captureMs stays well inside 2000ms freshness window.
+  for (let i = 1; i < emittedFrames.length; i++) {
+    assert.ok(emittedFrames[i].captureMs - emittedFrames[i - 1].captureMs <= 1000, 'no freshness gap during 12s static screen');
+  }
+
+  // Reset (as on Start control) during a static screen promptly emits a keyframe for the new generation.
+  const beforeReset = sent.filter(m => m.type === 'frame').length;
+  await core.handle({ type: 'reset', sessionId: 's1', streamGeneration: 2, geometryRevision: 1 });
+  await advanceTo(12_100);
+  const gen2Frames = sent.filter(m => m.type === 'frame' && m.streamGeneration === 2);
+  assert.ok(gen2Frames.length >= 1 && gen2Frames[0].key === true, 'static screen emits prompt keyframe on generation reset');
+  assert.ok(sent.filter(m => m.type === 'frame').length > beforeReset);
+
+  // A brief mute stops re-sending at once; an unmute inside the target's stale
+  // window (SCREEN_FRAME_FRESH_MS + 500 ms of no captured heartbeat) resumes it
+  // with the held picture, so a static screen keeps control across the blip.
+  const framesBeforeBlip = sent.filter(m => m.type === 'frame').length;
+  track.muted = true;
+  listeners.get('mute')?.();
+  await advanceTo(13_100);
+  assert.equal(sent.filter(m => m.type === 'frame').length, framesBeforeBlip, 'muted capture track must not fabricate keepalive frames');
+  track.muted = false;
+  listeners.get('unmute')?.();
+  await advanceTo(15_000);
+  assert.ok(sent.filter(m => m.type === 'frame').length > framesBeforeBlip, 'unmuted live track resumes keepalive without a new real frame');
+  const blipCaptured = sent.filter(m => m.type === 'captured');
+  for (let i = 1; i < blipCaptured.length; i++) {
+    assert.ok(blipCaptured[i].captureMs - blipCaptured[i - 1].captureMs < 2_500, 'brief mute stays inside the stale window');
+  }
+
+  // A track that stays muted never fabricates frames: the target's stale check
+  // then ends control. (A capturer that stops while its track stays live and
+  // unmuted is indistinguishable from the static screen above and is NOT
+  // detected by the keepalive.)
+  const framesBeforeMute = sent.filter(m => m.type === 'frame').length;
+  track.muted = true;
+  listeners.get('mute')?.();
+  await advanceTo(20_000);
+  assert.equal(sent.filter(m => m.type === 'frame').length, framesBeforeMute, 'muted capture track must not fabricate keepalive frames');
+
+  // Ended track fails the session cleanly.
+  track.readyState = 'ended';
+  listeners.get('ended')?.();
+  assert.equal(sent.at(-1).type, 'ended');
+  assert.equal(sent.at(-1).reason, 'screen_capture_failed');
+});
+
+test('ScreenRtcSender Path 2 survives NTP wall-clock jumps without failing UDP', async t => {
+  const sent = [];
+  let seq = SCREEN_RTC_SEQUENCE_START, wallMs = 50_000, perfMs = 100, transformFn;
+  class FakePeer {
+    constructor() { this.iceGatheringState = 'complete'; this.connectionState = 'connected'; }
+    async setRemoteDescription() {}
+    addTrack() {
+      const sender = {
+        createEncodedStreams: () => ({
+          readable: { pipeThrough(ts) { transformFn = ts.transform; return { pipeTo() { return Promise.resolve(); } }; } },
+          writable: {},
+        }),
+        getParameters: () => ({ encodings: [{}] }),
+        setParameters: async () => {},
+      };
+      this.sender = sender;
+      return sender;
+    }
+    getTransceivers() { return [{ sender: this.sender, setCodecPreferences() {} }]; }
+    async createAnswer() { return { type: 'answer', sdp: 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 H264/90000\r\na=sendonly\r\na=fingerprint:sha-256 ' + Array(32).fill('aa').join(':') + '\r\na=candidate:1 1 udp 1 127.0.0.1 9000 typ host\r\n' }; }
+    async setLocalDescription(desc) { this.localDescription = desc; }
+    async getStats() { return new Map(); }
+    close() {}
+  }
+  const sender = new ScreenRtcSender({
+    command: { sessionId: 's1', nonce: 'n'.repeat(43), mode: 'lan', sdp: 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 H264/90000\r\na=recvonly\r\n' },
+    send: msg => sent.push(msg), nextSequence: () => seq++, encode: { width: 1920, height: 1080 },
+    profile: { quality: 'balanced', h264Only: false, fps: 60, bitrate: 2_500_000 }, streamGeneration: 1,
+    VideoFrame: class { close() {} }, OffscreenCanvas: class { getContext() { return { drawImage() {} }; } },
+    now: () => wallMs, perf: () => perfMs,
+    rtcEnv: {
+      RTCPeerConnection: FakePeer,
+      MediaStreamTrackGenerator: class { constructor() { this.writable = { getWriter: () => ({ write: async () => {}, abort: async () => {} }) }; } stop() {} },
+      MediaStream: class {}, TransformStream: class { constructor(tr) { this.transform = tr.transform; } },
+      RTCRtpSender: { getCapabilities: () => ({ codecs: [{ mimeType: 'video/H264', sdpFmtpLine: 'packetization-mode=1;profile-level-id=640034' }] }) },
+    },
+  });
+  t.after(() => sender.close());
+  await sender.open();
+  sender.sample({ visibleRect: { width: 1920, height: 1080 } }, wallMs, 1);
+  await tick();
+  wallMs += 10; perfMs += 10;
+  transformFn({ type: 'key', getMetadata: () => ({ rtpTimestamp: 9000 }) }, { enqueue() {} });
+  assert.equal(sent.filter(m => m.type === 'rtc-frame').length, 1);
+
+  // Simulate a +5 second NTP wall-clock jump while monotonic perf advances 510 ms from Frame 1 capture.
+  wallMs += 5_500; perfMs += 500;
+  sender.sample({ visibleRect: { width: 1920, height: 1080 } }, wallMs, 1);
+  await tick();
+  wallMs += 10; perfMs += 10;
+  transformFn({ type: 'delta', getMetadata: () => ({ rtpTimestamp: 9000 + 510 * 90 }) }, { enqueue() {} });
+  assert.equal(sent.some(m => m.type === 'rtc-failed'), false, 'wall-clock jump must not fail UDP sender');
+  assert.equal(sender.clockInvalid, false);
+  const framesOut = sent.filter(m => m.type === 'rtc-frame');
+  assert.equal(framesOut.length, 2);
+  assert.equal(framesOut[1].captureMs, wallMs - 10, 'captureMs projects monotonic age onto current wall clock');
+});
+
+test('static screen keepalive feeds active UDP (rtcOnly) sender over >10s without dropping', async () => {
+  const sent = [], pendingTimers = [], written = [];
+  let clock = 2_000_000_000_000, perf = 0, pushFrame, timerSeq = 0;
+  const track = {
+    readyState: 'live', muted: false, stopped: false,
+    stop() { this.stopped = true; this.readyState = 'ended'; },
+    getSettings: () => ({ cursor: 'always', width: 1280, height: 720 }),
+    addEventListener() {},
+  };
+  const rtcEnv = {
+    RTCPeerConnection: class {
+      constructor() { this.connectionState = 'connected'; this.iceGatheringState = 'complete'; this.transceivers = []; }
+      async setRemoteDescription() {}
+      addTrack(t) {
+        const sender = { track: t, getParameters: () => ({ encodings: [{}] }), setParameters: async () => {},
+          createEncodedStreams: () => ({ readable: new ReadableStream({ start() {} }), writable: new WritableStream({ write() {} }) }) };
+        this.transceivers.push({ sender, setCodecPreferences() {} });
+        return sender;
+      }
+      getTransceivers() { return this.transceivers; }
+      async createAnswer() { return { type: 'answer', sdp: 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=sendonly\r\na=fingerprint:sha-256 ' + Array(32).fill('11').join(':') + '\r\na=candidate:1 1 udp 1 192.168.1.2 5555 typ host\n' }; }
+      async setLocalDescription(desc) { this.localDescription = desc; }
+      async getStats() { return new Map(); }
+      close() { this.connectionState = 'closed'; }
+    },
+    RTCRtpSender: { getCapabilities: () => ({ codecs: [{ mimeType: 'video/VP8' }] }) },
+    MediaStreamTrackGenerator: class {
+      constructor() { this.writable = { getWriter: () => ({ write: async f => { written.push(f.timestamp); }, abort: async () => {} }) }; }
+      stop() {}
+    },
+    MediaStream: class { constructor(tracks) { this.tracks = tracks; } },
+    TransformStream,
+  };
+  class Encoder {
+    static async isConfigSupported(config) { return { supported: config.bitrateMode === 'quantizer' }; }
+    constructor({ output, error }) { this.output = output; this.error = error; this.state = 'unconfigured'; this.encodeQueueSize = 0; }
+    configure() { this.state = 'configured'; }
+    encode() {}
+    close() { this.state = 'closed'; }
+  }
+  class FakeVideoFrame {
+    constructor(src, opts) { this.src = src; this.timestamp = opts?.timestamp ?? src?.timestamp ?? 0; this.displayWidth = 1280; this.displayHeight = 720; this.visibleRect = { width: 1280, height: 720 }; }
+    close() {}
+  }
+  class Processor {
+    constructor() { this.readable = { getReader: () => ({ read: () => new Promise(r => { pushFrame = v => r({ value: v, done: false }); }), cancel() {} }) }; }
+  }
+  const core = createCaptureCore({
+    send: m => sent.push(m),
+    getDisplayMedia: async () => ({ getVideoTracks: () => [track], getTracks: () => [track] }),
+    VideoEncoder: Encoder, VideoFrame: FakeVideoFrame,
+    OffscreenCanvas: class { constructor(w, h) { this.width = w; this.height = h; } getContext() { return { drawImage() {} }; } },
+    MediaStreamTrackProcessor: Processor, writeScreenFrame, now: () => Math.round(clock), perf: () => perf, rtcEnv,
+    timers: {
+      setTimeout: (fn, ms) => { const entry = { id: ++timerSeq, fn, at: perf + ms, cancelled: false }; pendingTimers.push(entry); return entry.id; },
+      clearTimeout: id => { const entry = pendingTimers.find(t => t.id === id); if (entry) entry.cancelled = true; },
+      setInterval: () => 0, clearInterval() {},
+    },
+  });
+  const advanceTo = async targetPerf => {
+    for (;;) {
+      const next = pendingTimers.filter(t => !t.cancelled && t.at <= targetPerf).sort((a, b) => a.at - b.at)[0];
+      if (!next) break;
+      const delta = Math.max(0, next.at - perf);
+      perf += delta; clock += delta;
+      next.cancelled = true;
+      next.fn();
+      await tick();
+    }
+    if (targetPerf > perf) { const delta = targetPerf - perf; perf += delta; clock += delta; }
+  };
+
+  await core.handle({ type: 'start', sessionId: 's1', streamGeneration: 1, geometryRevision: 1, codecs: ['vp8'], encode: { width: 1280, height: 720 }, fps: 30 });
+  const nonce = 'r'.repeat(43);
+  await core.handle({ type: 'rtc-offer', sessionId: 's1', nonce, mode: 'lan', sdp: 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=recvonly\r\na=fingerprint:sha-256 ' + Array(32).fill('22').join(':') + '\r\na=candidate:1 1 udp 1 192.168.1.3 5555 typ host\n' });
+  await tick();
+  await core.handle({ type: 'rtc-activate', sessionId: 's1', nonce });
+  // One initial frame, then 12 seconds of static screen on UDP-only (`rtcOnly: true`).
+  pushFrame({ timestamp: 1000, displayWidth: 1280, displayHeight: 720, visibleRect: { width: 1280, height: 720 }, clone() { return new FakeVideoFrame(this, { timestamp: 1000 }); }, close() {} });
+  await tick();
+  await advanceTo(12_000);
+  assert.ok(written.length >= Math.floor(12_000 / CAPTURE_KEEPALIVE_MS), `expected UDP keepalive samples over 12s, got ${written.length}`);
+  assert.equal(sent.some(m => m.type === 'rtc-failed'), false);
+  await core.handle({ type: 'stop', sessionId: 's1' });
+});
+
+test('static screen keepalive preserves coherent monotonic timestamps across track-relative and large TimeTicks epochs', async () => {
+  const runScenario = async ({ initialPerf, firstFrameTs, postKeepaliveRealTs }) => {
+    const sent = [], encoders = [], pendingTimers = [];
+    let clock = 2_000_000_000_000, perf = initialPerf, pushFrame, timerSeq = 0;
+    const track = {
+      readyState: 'live', muted: false, stopped: false,
+      stop() { this.stopped = true; this.readyState = 'ended'; },
+      getSettings: () => ({ cursor: 'always', width: 1280, height: 720 }),
+      addEventListener() {},
+    };
+    class Encoder {
+      static async isConfigSupported(config) { return { supported: config.bitrateMode === 'variable' }; }
+      constructor({ output, error }) { this.output = output; this.error = error; this.state = 'unconfigured'; this.encodeQueueSize = 0; this.encodes = []; encoders.push(this); }
+      configure(config) { this.config = config; this.state = 'configured'; }
+      encode(frame, options) {
+        this.encodes.push({ timestamp: frame.timestamp, options });
+        this.output({ type: options?.keyFrame ? 'key' : 'delta', timestamp: frame.timestamp, byteLength: 4, copyTo: dst => dst.set([1, 2, 3, 4]) });
+      }
+      close() { this.state = 'closed'; }
+    }
+    class FakeVideoFrame {
+      constructor(src, opts) { this.src = src; this.timestamp = opts?.timestamp ?? src?.timestamp ?? 0; this.displayWidth = 1280; this.displayHeight = 720; this.closed = false; }
+      close() { this.closed = true; }
+    }
+    class FakeCanvas {
+      constructor(w, h) { this.width = w; this.height = h; }
+      getContext() { return { drawImage() {} }; }
+    }
+    class Processor {
+      constructor() {
+        this.readable = { getReader: () => ({ read: () => new Promise(resolve => { pushFrame = value => resolve(value === undefined ? { done: true } : { value, done: false }); }), cancel() {} }) };
+      }
+    }
+    const core = createCaptureCore({
+      send: m => {
+        sent.push(m);
+        if (m.type === 'frame') void core.handle({ type: 'credit', sessionId: 's1', frameSequence: m.sequence, streamGeneration: m.streamGeneration, heldMs: 0 });
+      },
+      getDisplayMedia: async () => ({ getVideoTracks: () => [track], getTracks: () => [track] }),
+      VideoEncoder: Encoder, VideoFrame: FakeVideoFrame, OffscreenCanvas: FakeCanvas,
+      MediaStreamTrackProcessor: Processor, writeScreenFrame, now: () => Math.round(clock), perf: () => perf,
+      timers: {
+        setTimeout: (fn, ms) => { const entry = { id: ++timerSeq, fn, at: perf + ms, cancelled: false }; pendingTimers.push(entry); return entry.id; },
+        clearTimeout: id => { const entry = pendingTimers.find(t => t.id === id); if (entry) entry.cancelled = true; },
+        setInterval: () => 0, clearInterval() {},
+      },
+    });
+    const advanceBy = async deltaMs => {
+      const targetPerf = perf + deltaMs;
+      for (;;) {
+        const next = pendingTimers.filter(t => !t.cancelled && t.at <= targetPerf).sort((a, b) => a.at - b.at)[0];
+        if (!next) break;
+        const step = Math.max(0, next.at - perf);
+        perf += step; clock += step;
+        next.cancelled = true;
+        next.fn();
+        await tick();
+      }
+      if (targetPerf > perf) { const rem = targetPerf - perf; perf += rem; clock += rem; }
+    };
+
+    await core.handle({ type: 'start', sessionId: 's1', streamGeneration: 1, geometryRevision: 1, codecs: ['h264'], encode: { width: 1280, height: 720 }, fps: 30 });
+    await tick();
+    pushFrame(new FakeVideoFrame(null, { timestamp: firstFrameTs }));
+    await tick();
+    // Two keepalive intervals (1500 ms total static screen).
+    await advanceBy(1600);
+    // Then a real frame arrives 100 ms later.
+    await advanceBy(100);
+    pushFrame(new FakeVideoFrame(null, { timestamp: postKeepaliveRealTs }));
+    await tick();
+    await core.handle({ type: 'stop', sessionId: 's1' });
+    return { timestamps: encoders[0].encodes.map(e => e.timestamp), framesSent: sent.filter(m => m.type === 'frame').length };
+  };
+
+  // 1. Track-relative timestamps starting at 1000 us while perfNow is already 50_000 ms (50_000_000 us),
+  //    followed by a real frame whose track-relative timestamp is slightly behind the last keepalive.
+  const trackRel = await runScenario({ initialPerf: 50_000, firstFrameTs: 1_000, postKeepaliveRealTs: 1_450_000 });
+  assert.equal(trackRel.timestamps.length, 4);
+  assert.equal(trackRel.framesSent, 4);
+  assert.equal(trackRel.timestamps[0], 1_000);
+  assert.equal(trackRel.timestamps[1], 751_000, 'keepalive stays on track-relative epoch (+750 ms, not perfNow*1000)');
+  assert.equal(trackRel.timestamps[2], 1_501_000, 'second keepalive advances by +750 ms');
+  assert.ok(trackRel.timestamps[3] > trackRel.timestamps[2], 'real frame after keepalive never jumps backwards in PTS');
+
+  // 2. Large OS-uptime TimeTicks timestamps (86_400_000_000 us >> perfNow * 1000):
+  //    keepalives advance by true elapsed 750_000 us (NOT +1000 us / 1000 fps rate-control distortion).
+  const ticksBase = 86_400_000_000;
+  const timeTicks = await runScenario({ initialPerf: 100, firstFrameTs: ticksBase, postKeepaliveRealTs: ticksBase + 1_700_000 });
+  assert.equal(timeTicks.timestamps.length, 4);
+  assert.equal(timeTicks.framesSent, 4);
+  assert.equal(timeTicks.timestamps[1] - timeTicks.timestamps[0], 750_000);
+  assert.equal(timeTicks.timestamps[2] - timeTicks.timestamps[1], 750_000);
+  assert.equal(timeTicks.timestamps[3], ticksBase + 1_700_000);
 });

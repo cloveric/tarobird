@@ -861,17 +861,22 @@ test('a record from another login session, readable or not, is dropped without l
   assert.deepEqual([existsSync(nameless.record), nameless.service.status().error], [true, 'screen_stale_record_invalid']);
 });
 
-test('the takeover distance is measured in the pointer units of the monitor', async t => {
-  let cursor = { x: 960, y: 540 };
-  const f = await controlling(t);
+test('cursor drift without foreign HID input does not misfire local takeover on Windows; real foreign input does', async t => {
+  let cursor = { x: 960, y: 540 }, foreign = 0;
+  const f = await controlling(t, { state: { poll: () => ({ alive: true, failed: false, foreign, interrupted: 0 }) } });
   f.service.addon.screenCursor = () => cursor;
   f.lease(); assert.ok(await f.ready());
   f.input({ kind: 'move', x: 0.5, y: 0.5 });
-  // 14 physical pixels at 125 % is 11.2 points: inside the 12-point tolerance.
-  cursor = { x: 974, y: 540 };
-  await new Promise(resolve => setTimeout(resolve, 700));
-  assert.ok(f.service.input.lease, 'not a takeover');
-  cursor = { x: 976, y: 540 };  // 16 pixels is 12.8 points
+  // Scaling rounding, pointer acceleration, or an app programmatically warping
+  // the cursor while the HID monitor is healthy must never misfire takeover.
+  cursor = { x: 976, y: 540 };
+  await new Promise(resolve => setTimeout(resolve, 600));
+  assert.ok(f.service.input.lease, 'minor cursor drift with foreign=0 is not a takeover');
+  cursor = { x: 1200, y: 300 };
+  await new Promise(resolve => setTimeout(resolve, 600));
+  assert.ok(f.service.input.lease, 'app cursor warp with foreign=0 is not a takeover');
+  // Real physical HID input reported by the monitor immediately triggers takeover.
+  foreign = 1;
   assert.ok(await until(() => !f.service.input.lease, 1500));
   assert.ok(f.control.sent.some(message => message.type === 'stop' && message.reason === 'screen_local_takeover'));
 });

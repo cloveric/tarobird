@@ -9,7 +9,6 @@ const HD_SAMPLE_EARLY_MS = 2;
 const MAX_DC_INPUT_BYTES = SCREEN_MAX_CONTROL_BYTES;
 const MAX_CLOCK_UNCERTAINTY_MS = 500;
 const MAX_RTP_GAP_MS = 10_000;
-const MAX_CLOCK_DRIFT_MS = 500;
 const DC_INPUT_KINDS = new Set(['move', 'wheel', 'button', 'key', 'text']);
 
 /** Operates inside the isolated capture renderer, with an already granted
@@ -166,17 +165,20 @@ export class ScreenRtcSender {
       const stamp = this.timestamps.get(meta.timestamp);
       this.timestamps.delete(meta.timestamp);
       if (!stamp || stamp.streamGeneration !== this.currentGeneration) return;
-      if (this.now() - stamp.captureMs > 1800) return;
+      const encodeAgeMs = Math.max(0, encPerf - stamp.capturePerf);
+      if (encodeAgeMs > 1800) return;
+      const nowWall = this.now();
+      const captureMs = Math.abs((nowWall - stamp.captureMs) - encodeAgeMs) > 250 ? Math.round(nowWall - encodeAgeMs) : stamp.captureMs;
       if (this.genAttested && encPerf - this.lastStamp < SEND_META_EVERY_MS) return;
       this.lastStamp = encPerf;
       this.genAttested = true;
-      this.#emitFrame(sessionId, nonce, stamp.captureMs, stamp.streamGeneration, rtp);
+      this.#emitFrame(sessionId, nonce, captureMs, stamp.streamGeneration, rtp);
       return;
     }
 
     // Path 2: Sound 90 kHz RTP clock interval proof when meta.timestamp is
     // omitted (macOS Electron hardware H.264). No keyframe bypasses checks.
-    if (this.clockInvalid || this.firstWrittenPerf === undefined || this.firstWrittenWall === undefined || this.genFirstWrittenPerf === undefined) {
+    if (this.clockInvalid || this.firstWrittenPerf === undefined || this.genFirstWrittenPerf === undefined) {
       return;
     }
     if (this.firstRtp === undefined) {
@@ -200,14 +202,8 @@ export class ScreenRtcSender {
       this.cMax = Math.min(this.cMax, encPerf - this.rtpAccumMs);
     }
 
-    // Detect clock inversion / SSRC discontinuity or wall-vs-monotonic drift.
+    // Detect clock inversion / SSRC discontinuity on the monotonic clock.
     if (this.cMax < this.cMin - 20) {
-      this.clockInvalid = true;
-      this.fail();
-      return;
-    }
-    const nowWall = this.now();
-    if (Math.abs((nowWall - this.firstWrittenWall) - (encPerf - this.firstWrittenPerf)) > MAX_CLOCK_DRIFT_MS) {
       this.clockInvalid = true;
       this.fail();
       return;
@@ -222,8 +218,11 @@ export class ScreenRtcSender {
     if (capPerfMin < this.genFirstWrittenPerf - 1) return;
     if (this.lastOldGenWrittenPerf !== undefined && capPerfMin <= this.lastOldGenWrittenPerf + 0.5) return;
 
-    const captureMs = Math.round(this.firstWrittenWall + this.rtpAccumMs);
-    if (encPerf - capPerfMin > 1800 || nowWall - captureMs > 1800 || captureMs > nowWall + 50) return;
+    const encodeAgeMs = Math.max(0, encPerf - capPerfMin);
+    if (encodeAgeMs > 1800) return;
+    // Project the monotonic capture age onto the current OS wall clock so NTP
+    // adjustments never falsely invalidate a healthy UDP stream.
+    const captureMs = Math.round(this.now() - encodeAgeMs);
     if (this.genAttested && encPerf - this.lastStamp < SEND_META_EVERY_MS) return;
 
     this.lastStamp = encPerf;
@@ -300,7 +299,7 @@ export class ScreenRtcSender {
       // Zero-copy GPU VideoFrame handle clone (no OffscreenCanvas 2D pixel copy).
       picture = new this.VideoFrame(frame, { timestamp });
     }
-    this.timestamps.set(timestamp, { captureMs, streamGeneration });
+    this.timestamps.set(timestamp, { captureMs, capturePerf: perfMs, streamGeneration });
     while (this.timestamps.size > 260) this.timestamps.delete(this.timestamps.keys().next().value);
     this.writing = true;
     this.writer.write(picture).catch(() => this.fail()).finally(() => { picture.close?.(); this.writing = false; });
