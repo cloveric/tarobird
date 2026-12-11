@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { WebSocket } from "ws";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import {
@@ -1089,6 +1089,146 @@ describe("Antigravity parallel subagents, workflows and background shell reader"
     expect(bounded.some((t) => t.id === "wf_live")).toBe(true);
     expect(bounded.filter((t) => t.parentId === "wf_live")).toHaveLength(4);
   });
+
+  it("keeps streaming a long subagent past 512 emitted keys without duplicates, and treats transcript growth as activity", async () => {
+    const sessionId = "parent-long-run-01";
+    const childId = "long-child-01";
+    const txPath = path.join(brainDir, childId, ".system_generated", "logs", "transcript.jsonl");
+    let stepIdx = 0;
+    const toolCallRows = (n: number) => {
+      const rows: unknown[] = [];
+      for (let k = 0; k < n; k++) {
+        rows.push({ step_index: stepIdx, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "view_file", args: { Path: `/tmp/f${stepIdx}` } }] });
+        rows.push({ step_index: stepIdx + 1, type: "GENERIC", status: "DONE", content: `ok ${stepIdx}` });
+        stepIdx += 2;
+      }
+      return rows;
+    };
+    const append = async (rows: unknown[]) => {
+      await mkdir(path.dirname(txPath), { recursive: true });
+      await writeFile(txPath, `${rows.map((r) => JSON.stringify(r)).join("\n")}\n`, { encoding: "utf8", flag: "a" });
+    };
+
+    let clock = Date.parse("2026-12-10T18:00:00Z");
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => clock);
+    try {
+      const events: EngineStreamEvent[] = [];
+      const monitor = new AntigravityScopedMonitor({ brainDir, getSessionId: () => sessionId, isWorkerLive: () => true, pollIntervalMs: 1_000_000 });
+      await mkdir(path.join(brainDir, sessionId, ".system_generated"), { recursive: true });
+      await monitor.prepareBaseline();
+      await append(toolCallRows(300));
+      monitor.trackSubagentLaunch({ conversationId: childId, role: "Researcher", typeName: "self", parentCallId: "call_long", emit: (e) => { events.push(e); } });
+      await monitor.pollNow();
+      await append(toolCallRows(5));
+      await monitor.pollNow();
+      await monitor.pollNow();
+
+      const toolUses = events.filter((e) => e.type === "scoped" && e.event.type === "tool_use");
+      const toolResults = events.filter((e) => e.type === "scoped" && e.event.type === "tool_result");
+      expect(toolUses).toHaveLength(305);
+      expect(toolResults).toHaveLength(305);
+      const ids = toolUses.map((e) => (e.type === "scoped" && e.event.type === "tool_use" ? e.event.toolUseId : ""));
+      expect(new Set(ids).size).toBe(305);
+
+      // Steps that emit nothing still count as activity, so a busy child is not closed as idle.
+      clock += 20 * 60_000;
+      await append([{ step_index: stepIdx++, type: "USER_INPUT", status: "DONE", content: "<USER_REQUEST>continue</USER_REQUEST>" }]);
+      await monitor.pollNow();
+      clock += 20 * 60_000;
+      await monitor.pollNow();
+      expect(events.some((e) => e.type === "scoped" && e.event.type === "scope_status" && e.event.status !== "running")).toBe(false);
+      expect(monitor.hasActiveScopes()).toBe(true);
+      await monitor.close();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("resolves subagents, workflows and shells left by an earlier agy process as stopped once a new worker starts", async () => {
+    const sessionId = "parent-restart-01";
+    const sysDir = path.join(brainDir, sessionId, ".system_generated");
+    const childId = "stale-sub-01";
+    await writeJson(path.join(sysDir, "subagents", `${childId}.json`), {
+      conversationId: childId,
+      subagentDescriptor: { typeName: "self", role: "Researcher" },
+      state: "SUBAGENT_STATE_ALIVE",
+      spawnStepIndex: 1,
+    });
+    await writeJsonl(path.join(brainDir, childId, ".system_generated", "logs", "transcript.jsonl"), [
+      { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-01T00:00:00Z", tool_calls: [{ name: "run_command", args: { CommandLine: "sleep 999" } }] },
+    ]);
+    await writeJsonl(path.join(sysDir, "logs", "transcript.jsonl"), [
+      { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-01T00:00:00Z", tool_calls: [{ name: "run_command", args: { CommandLine: "sleep 999" } }] },
+      { step_index: 2, type: "GENERIC", status: "RUNNING", created_at: "2026-12-01T00:00:01Z", content: `Tool is running as a background task with task id: ${sessionId}/task-2` },
+    ]);
+    await writeText(path.join(sysDir, "tasks", "task-2.log"), "");
+    const old = new Date("2026-12-01T00:00:02Z");
+    for (const file of [
+      path.join(sysDir, "subagents", `${childId}.json`),
+      path.join(brainDir, childId, ".system_generated", "logs", "transcript.jsonl"),
+      path.join(sysDir, "logs", "transcript.jsonl"),
+      path.join(sysDir, "tasks", "task-2.log"),
+    ]) await utimes(file, old, old);
+
+    const subTaskId = antigravitySubagentTaskId(sessionId, childId);
+    const shellTaskId = antigravityShellTaskId(sessionId, "task-2");
+    const statusOf = (tasks: EngineTask[]) => Object.fromEntries(tasks.map((t) => [t.id, t.status]));
+
+    // Same worker that spawned them (started before their activity): still running.
+    const sameWorker = await readAntigravityTasks(brainDir, sessionId, { workerLive: true, workerStartedAt: Date.parse("2026-11-30T23:59:00Z") });
+    expect(statusOf(sameWorker.tasks)).toEqual({ [subTaskId]: "running", [shellTaskId]: "running" });
+
+    // A later worker (Hub/App restart or reaped worker) must not report them as running.
+    const workerStartedAt = Date.parse("2026-12-01T01:00:00Z");
+    const restarted = await readAntigravityTasks(brainDir, sessionId, { workerLive: true, workerStartedAt });
+    expect(statusOf(restarted.tasks)).toEqual({ [subTaskId]: "stopped", [shellTaskId]: "stopped" });
+    expect((await readAntigravityTaskDetail(brainDir, sessionId, subTaskId, { workerLive: true, workerStartedAt }))?.status).toBe("stopped");
+    expect((await readAntigravityTaskDetail(brainDir, sessionId, shellTaskId, { workerLive: true, workerStartedAt }))?.status).toBe("stopped");
+
+    // New activity after the worker started makes the subagent live again.
+    const fresh = new Date(workerStartedAt + 60_000);
+    await utimes(path.join(brainDir, childId, ".system_generated", "logs", "transcript.jsonl"), fresh, fresh);
+    const resumed = await readAntigravityTasks(brainDir, sessionId, { workerLive: true, workerStartedAt });
+    expect(statusOf(resumed.tasks)[subTaskId]).toBe("running");
+  });
+
+  it("merges a workflow agent first logged without an id into its later id line instead of adding a phantom running duplicate", () => {
+    const parsed = parseWorkflowLog([
+      "- [phase] Gather",
+      "- [agent:self] Lane A: running (lane-a-0001)",
+      "- [agent:self] Lane B: running",
+      "- [agent:self] Lane B: done (lane-b-0001): \"B\"",
+      "- [agent:self] Lane A: done (lane-a-0001): \"A\"",
+    ].join("\n"), false, Date.now());
+    expect(parsed.agents.map((a) => ({ role: a.role, status: a.status, conversationId: a.conversationId }))).toEqual([
+      { role: "Lane A", status: "done", conversationId: "lane-a-0001" },
+      { role: "Lane B", status: "done", conversationId: "lane-b-0001" },
+    ]);
+    expect(parsed.phases[0]?.agents).toHaveLength(2);
+  });
+
+  it("consumes the pending launch used by the role-mismatch fallback so it cannot claim a second subagent", async () => {
+    const sessionId = "parent-pending-fallback-01";
+    const sysDir = path.join(brainDir, sessionId, ".system_generated");
+    await mkdir(path.join(sysDir, "subagents"), { recursive: true });
+    const monitor = new AntigravityScopedMonitor({ brainDir, getSessionId: () => sessionId, isWorkerLive: () => true, pollIntervalMs: 1_000_000 });
+    await monitor.prepareBaseline();
+    const opened: string[] = [];
+    monitor.trackSubagentLaunch({ role: "Alpha", typeName: "self", parentCallId: "call_alpha", emit: (e) => {
+      if (e.type === "scoped" && e.event.type === "scope_status" && e.event.status === "running") opened.push(e.scope.label ?? "");
+    } });
+    for (const [cid, role] of [["fb-child-1", "Beta"], ["fb-child-2", "Gamma"]] as const) {
+      await writeJson(path.join(sysDir, "subagents", `${cid}.json`), {
+        conversationId: cid,
+        subagentDescriptor: { typeName: "self", role },
+        state: "SUBAGENT_STATE_ALIVE",
+      });
+    }
+    await monitor.pollNow();
+    expect(opened).toHaveLength(1);
+    await monitor.close();
+  });
+
 });
 
 // Hub & Gateway backwards-compatibility + task detail endpoint tests.

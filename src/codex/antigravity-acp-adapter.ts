@@ -316,6 +316,8 @@ type Worker = {
   contextUsage?: { used: number; size: number };
   stderrTail: string;
   lastActivityAt: number;
+  /** Spawn time; brain entries with no activity since then were left by an earlier agy process. */
+  startedAt: number;
   quotaCredentialAtSpawn: string;
   removed: boolean;
   /** Set while initialize and the session request are in flight; ends that wait when the worker is removed. */
@@ -1363,6 +1365,7 @@ export class AntigravityAcpAdapter implements CodexAdapter {
 
     const discovered = await readAntigravityTasks(this.brainDir, effectiveSessionId, {
       workerLive,
+      workerStartedAt: worker?.startedAt,
       excludeConversationIds: swarmConversationIds,
       excludeSwarm: Boolean(swarm),
     });
@@ -1414,6 +1417,7 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     const workerLive = Boolean(worker && !worker.exited && !worker.closing);
     return readAntigravityTaskDetail(this.brainDir, effectiveSessionId, taskId, {
       workerLive,
+      workerStartedAt: worker?.startedAt,
       excludeConversationIds: swarmConversationIds,
       excludeSwarm: Boolean(swarm),
     });
@@ -1436,6 +1440,7 @@ export class AntigravityAcpAdapter implements CodexAdapter {
         const { swarmConversationIds } = await this.loadSwarmBoard(sessionId, worker);
         const discovered = await readAntigravityTasks(this.brainDir, worker.sessionId, {
           workerLive: !worker.exited,
+          workerStartedAt: worker.startedAt,
           excludeConversationIds: swarmConversationIds,
           excludeSwarm: true,
         });
@@ -1693,7 +1698,7 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     worker = {
       child, connection, sessionId: null, workspacePath: workspace, launchKey, configOptions: [], planModeRequested: false, announceSession: false, turn: null, reserved: false,
       commandCloseWaiters: new Set(), wake: null, promptSeq: 0,
-      tools: new Map(), finishedTools: new Set(), pendingPermissions: 0, stderrTail: "", lastActivityAt: Date.now(), quotaCredentialAtSpawn, removed: false, exited: false,
+      tools: new Map(), finishedTools: new Set(), pendingPermissions: 0, stderrTail: "", lastActivityAt: Date.now(), startedAt: Date.now(), quotaCredentialAtSpawn, removed: false, exited: false,
     };
     this.workers.set(requestedId, worker);
     const decoder = new TextDecoder();

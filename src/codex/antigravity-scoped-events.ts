@@ -45,6 +45,10 @@ type TrackedChild = {
   source: "subagent" | "workflow_agent";
   workflowTaskKey?: string;
   emittedKeys: Set<string>;
+  /** Highest step index whose keys were evicted from `emittedKeys`; those steps count as already emitted. */
+  evictedThroughStep: number;
+  /** Last transcript size seen; any growth counts as activity even when it emits nothing. */
+  transcriptSize?: number;
   emittedAssistantText: boolean;
   closed: boolean;
   lastChangeAt: number;
@@ -404,6 +408,7 @@ export class AntigravityScopedMonitor {
       source: input.source,
       workflowTaskKey: input.workflowTaskKey,
       emittedKeys: new Set(),
+      evictedThroughStep: -1,
       emittedAssistantText: false,
       closed: false,
       lastChangeAt: Date.now(),
@@ -507,11 +512,12 @@ export class AntigravityScopedMonitor {
       for (const meta of subagentMetas) {
         if (this.children.has(meta.conversationId) || this.retiredChildren.has(meta.conversationId) || this.baselineSubagentIds.has(meta.conversationId)) continue;
         if (meta.typeName?.toLowerCase() === "swarm") continue;
-        const idx = this.pending.findIndex(
+        let idx = this.pending.findIndex(
           (p) => p.kind === "subagent" && (!p.role || !meta.role || p.role.toLowerCase() === meta.role.toLowerCase()),
         );
-        const matched = idx >= 0 ? this.pending.splice(idx, 1)[0] : this.pending.find((p) => p.kind === "subagent");
-        if (!matched) continue;
+        if (idx < 0) idx = this.pending.findIndex((p) => p.kind === "subagent");
+        if (idx < 0) continue;
+        const matched = this.pending.splice(idx, 1)[0]!;
         this.openChildScope({
           sessionId,
           conversationId: meta.conversationId,
@@ -619,6 +625,10 @@ export class AntigravityScopedMonitor {
       const tx = await readSessionTranscript(this.options.brainDir, child.conversationId, MAX_TRANSCRIPT_TAIL_BYTES);
       if (this.closed || child.closed) continue;
       const steps = tx?.steps ?? [];
+      if (tx && tx.size > (child.transcriptSize ?? -1)) {
+        child.transcriptSize = tx.size;
+        child.lastChangeAt = now;
+      }
       if (steps.length > 0) {
         const emittedAny = this.emitNewTranscriptSteps(child, steps);
         if (emittedAny) child.lastChangeAt = now;
@@ -677,13 +687,21 @@ export class AntigravityScopedMonitor {
 
     const mark = (key: string): boolean => {
       if (child.emittedKeys.has(key)) return false;
-      if (child.emittedKeys.size >= MAX_EMITTED_KEYS_PER_SCOPE) return false;
       child.emittedKeys.add(key);
+      // Long runs evict the oldest keys instead of refusing new events; evicted steps stay suppressed via the watermark.
+      while (child.emittedKeys.size > MAX_EMITTED_KEYS_PER_SCOPE) {
+        const oldest = child.emittedKeys.values().next().value;
+        if (oldest === undefined) break;
+        child.emittedKeys.delete(oldest);
+        const evictedStep = Number(/^s(\d+):/.exec(oldest)?.[1]);
+        if (Number.isFinite(evictedStep)) child.evictedThroughStep = Math.max(child.evictedThroughStep, evictedStep);
+      }
       return true;
     };
 
     for (const step of steps) {
       if (step.type !== "PLANNER_RESPONSE") continue;
+      if (step.stepIndex <= child.evictedThroughStep) continue;
 
       if (step.thinking && mark(`s${step.stepIndex}:think`)) {
         const text = cleanMultiline(step.thinking, 8000);

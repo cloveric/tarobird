@@ -128,9 +128,16 @@ export type AntigravityDiscoveredTasks = {
 
 export type ReadAntigravityTasksOptions = {
   workerLive: boolean;
+  /** Start time of the live agy worker. Entries with no activity since then belong to an earlier process. */
+  workerStartedAt?: number;
   excludeConversationIds?: ReadonlySet<string>;
   excludeSwarm?: boolean;
 };
+
+/** A live worker only vouches for entries active since it started; older ones were left behind by an exited agy process. */
+function liveSince(options: ReadAntigravityTasksOptions, lastActivityAt: number): boolean {
+  return options.workerLive && (options.workerStartedAt === undefined || lastActivityAt >= options.workerStartedAt);
+}
 
 export function isSafeSegment(value: string): boolean {
   return Boolean(value) && value !== "." && value !== ".." && SAFE_SEGMENT_RE.test(value);
@@ -362,14 +369,14 @@ function parseTranscriptJsonl(raw: string): TranscriptStep[] {
   return steps;
 }
 
-export async function readSessionTranscript(brainDir: string, sessionId: string, maxBytes: number): Promise<{ steps: TranscriptStep[]; truncated: boolean; mtimeMs: number } | null> {
+export async function readSessionTranscript(brainDir: string, sessionId: string, maxBytes: number): Promise<{ steps: TranscriptStep[]; truncated: boolean; mtimeMs: number; size: number } | null> {
   const dir = resolveSessionDir(brainDir, sessionId);
   if (!dir) return null;
   const txPath = resolveSystemPath(dir, "logs", "transcript.jsonl");
   if (!txPath) return null;
   const read = await readBoundedText(txPath, maxBytes, true);
   if (!read) return null;
-  return { steps: parseTranscriptJsonl(read.text), truncated: read.truncated, mtimeMs: read.mtimeMs };
+  return { steps: parseTranscriptJsonl(read.text), truncated: read.truncated, mtimeMs: read.mtimeMs, size: read.size };
 }
 
 export async function readParentMessages(sessionDir: string): Promise<ParentMessage[]> {
@@ -896,8 +903,18 @@ export function parseWorkflowLog(raw: string, truncated: boolean, mtimeMs: numbe
         ? cleanSingleLine(unwrapJsonStringLiteral(rawPreview), 2000)
         : undefined;
       const phaseObj = ensurePhase(currentPhaseName || "Workflow");
-      const key = conversationId ?? `${phaseObj.name}::${typeName ?? ""}::${role}`;
-      const existing = agentByKey.get(key);
+      const noIdKey = `${phaseObj.name}::${typeName ?? ""}::${role}`;
+      const key = conversationId ?? noIdKey;
+      let existing = agentByKey.get(key);
+      if (!existing && conversationId) {
+        // An agent first logged without an id gets its id on a later line: attach it instead of adding a duplicate.
+        const pendingNoId = agentByKey.get(noIdKey);
+        if (pendingNoId && !pendingNoId.conversationId) {
+          existing = pendingNoId;
+          agentByKey.delete(noIdKey);
+          agentByKey.set(conversationId, pendingNoId);
+        }
+      }
       if (existing) {
         existing.status = status;
         if (resultPreview) existing.resultPreview = resultPreview;
@@ -1264,9 +1281,9 @@ export async function readAntigravityTasks(
         : fallbackLogText
           ? parseWorkflowLog(fallbackLogText, false, outputRead?.mtimeMs ?? rec.updatedAt)
           : undefined;
-      const wfStatus = resolveBackgroundStepStatus(rec, outputRead, parsedLog, options.workerLive);
-      const wfTaskId = antigravityWorkflowTaskId(sessionId, rec.taskKey);
       const updatedAt = Math.max(rec.updatedAt, logRead?.mtimeMs ?? 0, outputRead?.mtimeMs ?? 0);
+      const wfStatus = resolveBackgroundStepStatus(rec, outputRead, parsedLog, liveSince(options, updatedAt));
+      const wfTaskId = antigravityWorkflowTaskId(sessionId, rec.taskKey);
       workflowLabels.add(rec.label.toLowerCase());
 
       // Enrich workflow child agents with live transcript info (model + currentStep).
@@ -1338,8 +1355,8 @@ export async function readAntigravityTasks(
     }
 
     // Background shell command (`run_command`).
-    const shellStatus = resolveBackgroundStepStatus(rec, outputRead, undefined, options.workerLive);
     const updatedAt = Math.max(rec.updatedAt, logRead?.mtimeMs ?? 0, outputRead?.mtimeMs ?? 0);
+    const shellStatus = resolveBackgroundStepStatus(rec, outputRead, undefined, liveSince(options, updatedAt));
     if (rec.commandLine) shellCommands.add(rec.commandLine.toLowerCase());
     shellCommands.add(rec.label.toLowerCase());
     const sanitizedProgressText = stripInternalLogUriLines(logRead?.text || "")
@@ -1376,7 +1393,8 @@ export async function readAntigravityTasks(
     const childTx = await readSessionTranscript(brainDir, meta.conversationId, MAX_CHILD_TRANSCRIPT_LIST_BYTES);
     const summary = childTx ? deriveChildSummary(childTx.steps) : {};
     const latestMsgAt = latestMessageBySender.get(meta.conversationId);
-    const status = resolveSubagentStatus(meta, summary, latestMsgAt, options.workerLive);
+    const updatedAt = Math.max(summary.updatedAt ?? 0, latestMsgAt ?? 0, childTx?.mtimeMs ?? 0, meta.mtimeMs);
+    const status = resolveSubagentStatus(meta, summary, latestMsgAt, liveSince(options, updatedAt));
     const label = meta.role || meta.typeName || "Subagent";
     if (meta.role) subagentRoles.add(meta.role.toLowerCase());
     const batchStep = meta.spawnStepIndex !== undefined
@@ -1392,7 +1410,7 @@ export async function readAntigravityTasks(
       status,
       canStop: false,
       startedAt: summary.startedAt ?? meta.mtimeMs,
-      updatedAt: Math.max(summary.updatedAt ?? 0, latestMsgAt ?? 0, childTx?.mtimeMs ?? 0, meta.mtimeMs),
+      updatedAt,
       ...(summary.currentStep ? { progress: summary.currentStep } : {}),
       owner: "bound",
       ...(meta.role ? { role: meta.role } : {}),
@@ -1546,7 +1564,8 @@ export async function readAntigravityTaskDetail(
           const matchedAgent = parsedLog.agents.find((agent) => antigravityWorkflowAgentTaskId(sessionId, rec.taskKey, agent.key) === taskId);
           if (matchedAgent) {
             const outputRead = outputReadForMatch ?? (rec.outputPath ? await readBoundedText(rec.outputPath, MAX_STEP_OUTPUT_BYTES, false) : null);
-            const wfStatus = resolveBackgroundStepStatus(rec, outputRead, parsedLog, options.workerLive);
+            const wfUpdatedAt = Math.max(rec.updatedAt, logRead?.mtimeMs ?? 0, outputRead?.mtimeMs ?? 0);
+            const wfStatus = resolveBackgroundStepStatus(rec, outputRead, parsedLog, liveSince(options, wfUpdatedAt));
             target = { kind: "workflow_agent", record: rec, agent: matchedAgent, workflowTaskId: wfTaskId, workflowStatus: wfStatus };
             break;
           }
@@ -1564,7 +1583,8 @@ export async function readAntigravityTaskDetail(
     const childTx = await readSessionTranscript(brainDir, target.meta.conversationId, MAX_CHILD_TRANSCRIPT_DETAIL_BYTES);
     const steps = childTx?.steps ?? [];
     const summary = deriveChildSummary(steps);
-    const status = resolveSubagentStatus(target.meta, summary, target.latestParentMessageAt, options.workerLive);
+    const updatedAt = Math.max(summary.updatedAt ?? 0, target.latestParentMessageAt ?? 0, childTx?.mtimeMs ?? 0, target.meta.mtimeMs);
+    const status = resolveSubagentStatus(target.meta, summary, target.latestParentMessageAt, liveSince(options, updatedAt));
     const entries = buildTranscriptEntries(steps);
     return {
       id: taskId,
@@ -1577,7 +1597,7 @@ export async function readAntigravityTaskDetail(
       ...(summary.currentStep ? { currentStep: summary.currentStep } : {}),
       ...(summary.output ? { output: summary.output } : {}),
       startedAt: summary.startedAt ?? target.meta.mtimeMs,
-      updatedAt: Math.max(summary.updatedAt ?? 0, target.latestParentMessageAt ?? 0, childTx?.mtimeMs ?? 0, target.meta.mtimeMs),
+      updatedAt,
       ...(childTx?.truncated ? { truncated: true } : {}),
       ...(summary.usage ? { usage: summary.usage } : {}),
       entries,
@@ -1632,7 +1652,8 @@ export async function readAntigravityTaskDetail(
       : fallbackLogText
         ? parseWorkflowLog(fallbackLogText, false, outputRead?.mtimeMs ?? rec.updatedAt)
         : undefined;
-    const wfStatus = resolveBackgroundStepStatus(rec, outputRead, parsedLog, options.workerLive);
+    const updatedAt = Math.max(rec.updatedAt, logRead?.mtimeMs ?? 0, outputRead?.mtimeMs ?? 0);
+    const wfStatus = resolveBackgroundStepStatus(rec, outputRead, parsedLog, liveSince(options, updatedAt));
     const wfSummary = summarizeWorkflowProgress(parsedLog, wfStatus);
     const phases: EngineTaskDetailWorkflowPhase[] = [];
 
@@ -1684,7 +1705,7 @@ export async function readAntigravityTaskDetail(
       ...(wfSummary.phase ? { phase: wfSummary.phase } : {}),
       ...(wfSummary.progress ? { currentStep: wfSummary.progress.slice(0, 500) } : {}),
       startedAt: rec.startedAt,
-      updatedAt: Math.max(rec.updatedAt, logRead?.mtimeMs ?? 0, outputRead?.mtimeMs ?? 0),
+      updatedAt,
       ...(rec.script ? { script: cleanMultiline(rec.script, MAX_DETAIL_SCRIPT_CHARS) } : {}),
       ...(parsedLog?.logs ? { logs: parsedLog.logs } : {}),
       ...(outputText ? { output: outputText } : {}),
@@ -1702,7 +1723,8 @@ export async function readAntigravityTaskDetail(
   const outputHeadRead = outputRead?.truncated && rec.outputPath
     ? await readBoundedText(rec.outputPath, 4096, false)
     : null;
-  const shellStatus = resolveBackgroundStepStatus(rec, outputHeadRead ?? outputRead, undefined, options.workerLive);
+  const updatedAt = Math.max(rec.updatedAt, logRead?.mtimeMs ?? 0, outputRead?.mtimeMs ?? 0);
+  const shellStatus = resolveBackgroundStepStatus(rec, outputHeadRead ?? outputRead, undefined, liveSince(options, updatedAt));
   const logsTail = logRead?.text ? cleanMultilineTail(stripInternalLogUriLines(logRead.text), MAX_DETAIL_LOGS_CHARS) : undefined;
   const outputRaw = stripInternalLogUriLines(outputRead?.text || rec.completionMessage?.content || "");
   const outputTail = outputRaw ? cleanMultilineTail(outputRaw, MAX_DETAIL_OUTPUT_CHARS) : undefined;
@@ -1713,7 +1735,7 @@ export async function readAntigravityTaskDetail(
     kind: "shell",
     status: shellStatus,
     startedAt: rec.startedAt,
-    updatedAt: Math.max(rec.updatedAt, logRead?.mtimeMs ?? 0, outputRead?.mtimeMs ?? 0),
+    updatedAt,
     ...(rec.commandLine ? { commandLine: rec.commandLine } : {}),
     ...(logsTail?.text ? { logs: logsTail.text } : {}),
     ...(outputTail?.text ? { output: outputTail.text } : {}),
