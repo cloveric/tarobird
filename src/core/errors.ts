@@ -195,6 +195,7 @@ function renderCoreErrorText(
       : hostT(locale, "错误：模型服务拒绝了本轮 omp 请求。请检查所选模型、思考强度和附件后重试；重启实例无效。原会话已保留，未自动重发请求。");
   }
   const isAntigravityAuth = category === "auth" && /(?:antigravity|\bagy\b)/i.test(errorText);
+  const isOpenCodeAuth = category === "auth" && /\bopencode\b/i.test(errorText);
   const isClaudeAuth = category === "auth" && error instanceof Error && error.name === "ClaudeError";
   const isKimiAuth = category === "auth" && error instanceof Error && /^Kimi Code authentication required(?:$|\n)/.test(error.message);
   const isKimiQuota = category === "engine-quota" && /(?:kimi|5-hour usage limit)/i.test(errorText);
@@ -219,6 +220,9 @@ function renderCoreErrorText(
     if (isClaudeAuth) return hostT(locale, "错误：Claude Code 尚未登录或登录已过期。请在运行此 Bot 的主机上执行 `claude auth login`，完成登录后重试。聊天记录会保留。");
     if (isAntigravityAuth) {
       return hostT(locale, "错误：Antigravity 认证刷新失败。请先在本机运行 `agy` 完成登录，再重试。");
+    }
+    if (isOpenCodeAuth) {
+      return hostT(locale, "错误：OpenCode 尚未登录或提供商凭据已失效。请在运行此 Bot 的主机上执行 `opencode auth login`（或配置提供商凭据），完成后重试。聊天记录会保留。");
     }
     return phase === "engine"
       ? hostT(locale, "错误：模型引擎尚未登录或登录已过期。请在运行此 Bot 的主机上登录对应 CLI，再重试。")

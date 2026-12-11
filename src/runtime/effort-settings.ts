@@ -35,7 +35,7 @@ export async function effortSettings(
   try {
     assertSettingsWriteActive(cancel);
     const file = path.join(stateDir, "config.json");
-    const initial = engine === "pi" || engine === "omp" || engine === "deepseek" ? await readConfig(file) : undefined;
+    const initial = engine === "pi" || engine === "omp" || engine === "opencode" || engine === "deepseek" ? await readConfig(file) : undefined;
     const workspace = initial?.workspacePath ?? initial?.resume?.workspacePath ?? path.join(stateDir, "workspace");
     const catalog = await readModelCatalog(engine, process.env, workspace, patch !== undefined, { deepseekConfigSource: initial?.deepseekConfigSource }), models = catalog.choices;
     assertSettingsWriteActive(cancel);
@@ -45,7 +45,7 @@ export async function effortSettings(
       if (engine === "deepseek" && (config.deepseekConfigSource ?? "web") !== (initial?.deepseekConfigSource ?? "web")) throw new Error("effort_conflict");
       const before = snapshot(config, engine, activeCount(), models);
       if (engine === "deepseek") before.catalogStatus = catalog.status;
-      if ((engine === "pi" || engine === "omp" || engine === "deepseek") && (config.workspacePath ?? config.resume?.workspacePath ?? path.join(stateDir, "workspace")) !== workspace) throw new Error("effort_conflict");
+      if ((engine === "pi" || engine === "omp" || engine === "opencode" || engine === "deepseek") && (config.workspacePath ?? config.resume?.workspacePath ?? path.join(stateDir, "workspace")) !== workspace) throw new Error("effort_conflict");
       if (patch === undefined) return before;
       const update = effortPatchSchema.parse(patch);
       if (update.revision !== before.revision) throw new Error("effort_conflict");

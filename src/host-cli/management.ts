@@ -17,7 +17,7 @@ export class HostManagement {
   constructor(readonly client: LocalHostClient) {}
   bots(): Bot[] { return this.client.bots; }
   async catalog(workspace?: string, source?: DeepSeekConfigSource): Promise<BotCatalog> {
-    const params = new URLSearchParams({ includePi: "1", includeOmp: "1" });
+    const params = new URLSearchParams({ includePi: "1", includeOmp: "1", includeOpenCode: "1" });
     if (process.platform === "win32") params.set(DEEPSEEK_CATALOG_INTERACTIVE_QUERY, "1");
     if (workspace) params.set("workspace", workspace);
     if (source) params.set("deepseekConfigSource", source);

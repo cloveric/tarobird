@@ -9,7 +9,8 @@ import deepseek from "./assets/model-brands/deepseek.svg";
 import kimi from "./assets/model-brands/kimi.svg";
 import pi from "./assets/model-brands/pi.svg";
 import omp from "./assets/model-brands/omp.svg";
-const icons: Record<ModelBrand, string> = { openai, claude, gemini, deepseek, kimi, pi, omp };
+import opencode from "./assets/model-brands/opencode.svg";
+const icons: Record<ModelBrand, string> = { openai, claude, gemini, deepseek, kimi, pi, omp, opencode };
 
 export function describeModelBrand(identity?: ModelIdentity, match = resolveModelBrand(identity)): string | undefined {
   if (!match) return undefined;

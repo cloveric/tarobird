@@ -660,7 +660,7 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
     if (method === "commands") {
       const { query } = z.object({ query: z.string() }).parse(raw);
       const config = await loadInstanceConfig(options.stateDir);
-      let engineCommands = config.engine === "antigravity" || config.engine === "omp" ? (bridge.advertisedCommands?.() ?? []) : undefined;
+      let engineCommands = config.engine === "antigravity" || config.engine === "omp" || config.engine === "opencode" ? (bridge.advertisedCommands?.() ?? []) : undefined;
       if (config.engine === "antigravity" && config.antigravityRuntime === "acp" && !config.antigravityLegacyNormal && !bridge.hasReceivedAdvertisedCommands?.() && (!engineCommands || engineCommands.length === 0)) {
         const probe = startSwarmProbe();
         let supported: boolean;

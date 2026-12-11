@@ -1,4 +1,4 @@
-export type ModelBrand = "openai" | "claude" | "gemini" | "deepseek" | "kimi" | "pi" | "omp";
+export type ModelBrand = "openai" | "claude" | "gemini" | "deepseek" | "kimi" | "pi" | "omp" | "opencode";
 export type ModelIdentity = { engine?: string; model?: string };
 export const modelBrandNames: Record<ModelBrand, string> = {
   openai: "OpenAI",
@@ -8,6 +8,7 @@ export const modelBrandNames: Record<ModelBrand, string> = {
   kimi: "Kimi",
   pi: "Pi",
   omp: "oh-my-pi",
+  opencode: "OpenCode",
 };
 
 const HARNESS_BRANDS = new Set<ModelBrand>(["pi", "omp"]);
@@ -38,9 +39,10 @@ export function resolveModelBrand(bot?: ModelIdentity): { brand: ModelBrand; sou
   else if (/^gemini(?:[-_.\s\[]|$)/.test(leaf)) brand = "gemini";
   else if (/^deepseek(?:[-_.\s\[]|$)/.test(leaf)) brand = "deepseek";
   else if (/^(?:kimi|moonshot)(?:[-_.\s\[]|$)/.test(leaf) || /^kimi(?:-code)?\//.test(model)) brand = "kimi";
+  else if (/^opencode\//.test(model)) brand = "opencode";
   if (brand) return { brand, source: "model" };
   if (model && !["default", "auto"].includes(model)) return;
-  const engines: Record<string, ModelBrand> = { codex: "openai", claude: "claude", antigravity: "gemini", agy: "gemini", deepseek: "deepseek", kimi: "kimi" };
+  const engines: Record<string, ModelBrand> = { codex: "openai", claude: "claude", antigravity: "gemini", agy: "gemini", deepseek: "deepseek", kimi: "kimi", opencode: "opencode" };
   brand = Object.hasOwn(engines, engine) ? engines[engine] : undefined;
   if (brand) return { brand, source: "engine" };
 }

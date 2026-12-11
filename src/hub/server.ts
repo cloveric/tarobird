@@ -161,7 +161,7 @@ import { pipeline } from "node:stream/promises";
 import { WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
 import { AUDIO_RECORDING_CAPABILITY, SERVER_CAPABILITIES, CHUNK_BYTES, MAX_FRAME_BYTES, blocksText, idSchema, messageSchema, pairingSchema, parseClientFrame, type Block, type CardElement, type ClientFrame, type Conversation, type HubEvent, type Json, type Message } from "../client-protocol/index.js";
-import { DISPATCH_CAPABILITY, legacyDispatcherSettings, legacyDispatchTicket, REMOTE_DISPATCH_TARGET_BOT } from "../client-protocol/dispatch.js";
+import { DISPATCH_CAPABILITY, acceptedDispatchEngines, dispatchNodesResponseFor, legacyDispatcherSettings, legacyDispatchTicket, REMOTE_DISPATCH_TARGET_BOT } from "../client-protocol/dispatch.js";
 import { HubDispatch } from "./dispatch.js";
 import { handleRemoteDispatchRequest, readCrossHostDispatchGrants, readLocalHostLoad, updateCrossHostDispatchGrants, type RemoteDispatchContext } from "./dispatch-remote.js";
 import { BOT_PASSPORT_TTL_MS, type BotPassport } from "../client-protocol/bot-messages.js";
@@ -2973,8 +2973,9 @@ export class HubServer {
         await requireOwner();
         const url = new URL(req.url ?? "/", "http://hub"), refresh = url.searchParams.get("refresh") === "1", revision = url.searchParams.get("revision") ?? undefined, includeCurrencyBalances = url.searchParams.get("balances") === "currency";
         const includeOmp = url.searchParams.get("includeOmp") === "1";
+        const includeOpenCode = url.searchParams.get("includeOpenCode") === "1";
         if (revision && (revision.length > 128 || !/^[a-zA-Z0-9_.:-]+$/.test(revision)) || refresh && !quotaRoute[1]) throw new HubError("quota_request_invalid", 400);
-        const quotas = hubEngineQuotas({ bots: () => this.store.bots(userId), validate, includeOmp,
+        const quotas = hubEngineQuotas({ bots: () => this.store.bots(userId), validate, includeOmp, includeOpenCode,
           connection: id => { const connection = this.bots.get(id); return connection ? { key: connection, supported: connection.engineQuota, ready: connection.ready } : undefined; },
           call: (id, request) => this.callBot(id, "quota.get", request, request.refresh ? ENGINE_QUOTA_HUB_REFRESH_MS : 2_500),
           proofStore: this.quotaAccountProofs,
@@ -3055,11 +3056,12 @@ export class HubServer {
             { forceRefresh: url.searchParams.get("refresh") === "1", registryRefreshed: true },
           );
         }
-        // Existing clients validate a closed engine enum (five pre-Pi, six in v1.6.0).
-        // Gate Pi on includePi=1 and omp on includeOmp=1 so older clients stay compatible.
+        // Existing clients validate a closed engine enum (five pre-Pi, six in v1.6.0, seven before OpenCode).
+        // Gate Pi on includePi=1, omp on includeOmp=1, and OpenCode on includeOpenCode=1 so older clients stay compatible.
         const includePi = url.searchParams.get("includePi") === "1";
         const includeOmp = url.searchParams.get("includeOmp") === "1";
-        await reply(200, { ...view, engines: view.engines.filter(engine => (engine.id !== "pi" || includePi) && (engine.id !== "omp" || includeOmp)) }); return;
+        const includeOpenCode = url.searchParams.get("includeOpenCode") === "1";
+        await reply(200, { ...view, engines: view.engines.filter(engine => (engine.id !== "pi" || includePi) && (engine.id !== "omp" || includeOmp) && (engine.id !== "opencode" || includeOpenCode)) }); return;
       }
       if (route === "/api/settings/custom-agents" && ["GET", "PUT", "POST"].includes(req.method ?? "")) {
         await requireOwner();
@@ -3829,11 +3831,12 @@ export class HubServer {
               await validate();
             },
           });
-          // Existing clients validate closed engine enums (five pre-Pi, six in v1.6.0).
-          // Gate Pi on includePi=1, omp on includeOmp=1, and customAgents on includeCustomAgents=1 independently.
+          // Existing clients validate closed engine enums (five pre-Pi, six in v1.6.0, seven before OpenCode).
+          // Gate Pi on includePi=1, omp on includeOmp=1, OpenCode on includeOpenCode=1, and customAgents on includeCustomAgents=1 independently.
           const includePi = url.searchParams.get("includePi") === "1";
           const includeOmp = url.searchParams.get("includeOmp") === "1";
-          await reply(200, { ...catalog, engines: catalog.engines.filter(engine => (engine.id !== "pi" || includePi) && (engine.id !== "omp" || includeOmp)) });
+          const includeOpenCode = url.searchParams.get("includeOpenCode") === "1";
+          await reply(200, { ...catalog, engines: catalog.engines.filter(engine => (engine.id !== "pi" || includePi) && (engine.id !== "omp" || includeOmp) && (engine.id !== "opencode" || includeOpenCode)) });
         }
         else await reply(201, await this.botManager.create(userId, createBotSchema.parse(await this.jsonBody(req)), validateInQueue, { includeCatalogFailureReason, interactiveDeepSeek }));
         return;
@@ -4115,7 +4118,7 @@ export class HubServer {
         if (kind === "tickets/redirect" && req.method === "POST") { await reply(200, ticketForClient(await this.dispatch.redirect(owner, botId, await this.jsonBody(req)))); return; }
         if (kind === "tickets/plan" && req.method === "POST") { await reply(200, await this.dispatch.plan(owner, botId, await this.jsonBody(req))); return; }
         if (kind === "tickets/bulk-action" && req.method === "POST") { await reply(200, await this.dispatch.bulkAction(userId, botId, await this.jsonBody(req), validateInQueue)); return; }
-        if (kind === "dispatch-nodes" && req.method === "GET") { await reply(200, await this.dispatch.nodes(owner, botId)); return; }
+        if (kind === "dispatch-nodes" && req.method === "GET") { await reply(200, dispatchNodesResponseFor(await this.dispatch.nodes(owner, botId), acceptedDispatchEngines(dispatchQuery.get("acceptEngines")))); return; }
         if (kind === "dispatch-targets" && req.method === "GET") { await reply(200, await this.dispatch.targets(owner, botId)); return; }
         if (kind === "dispatch-capabilities" && req.method === "GET") {
           const query = new URL(req.url ?? "/", "http://hub").searchParams;

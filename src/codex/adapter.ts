@@ -315,7 +315,7 @@ export interface EngineApprovalScopes {
 }
 
 export interface EngineApprovalRequest {
-  engine: "claude" | "codex" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp" | "custom-acp";
+  engine: "claude" | "codex" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp" | "opencode" | "custom-acp";
   toolName: string;
   toolInput: unknown;
   /** Name of the worker / subagent requesting approval or asking a question (e.g. swarm worker). */

@@ -1,5 +1,29 @@
 # Entrypoint Map
 
+OpenCode CLI first-class engine support (#768): `src/codex/opencode-acp-adapter.ts`
+runs persistent `opencode acp` workers via `@agentclientprotocol/sdk/unstable`
+with streaming text/thinking/tool calls/diffs/plan/compaction, dynamic `provider/model`
+and per-model effort switching (`off` ↔ `none`, `""` ↔ `default`), `/plan` and
+`/build` session mode switching, `OPENCODE_CONFIG_CONTENT` permission mapping
+(`bypass` auto-allow vs granular `normal` interactive approvals), `elicitation/create`
+`AskUserQuestion` cards, `_session/steering` mid-turn steering, stdio Search MCP
+injection, `/compact`, `/context`, `/resume`/`/detach`, `/restart`, whole-session
+`session/fork`, and native `/btw` side sessions (`session/fork` + `plan` mode +
+`session/delete` on close). Executable discovery lives in
+`src/runtime/opencode-executable.ts` (`OPENCODE_EXECUTABLE`, PATH, `~/.opencode/bin`,
+Bun/local/Homebrew/Windows); browser-safe model helpers live in
+`src/codex/opencode-models.ts`; dynamic model & per-model effort discovery lives in
+`src/runtime/opencode-model-discovery.ts` (ACP probe + `opencode models` fallback);
+skills/MCP capability discovery is wired in `src/runtime/bot-capabilities.ts`.
+Hub endpoints (`/api/bots/catalog`, `/api/settings/engines`, `/api/engine-quotas`)
+gate `opencode` behind `includeOpenCode=1` for older-client compatibility.
+Client UI supports creation, Superagent/Dispatcher, searchable `provider/model`
+picker, per-conversation overrides, mid-turn steering choice, brand icon
+(`client/src/assets/model-brands/opencode.svg`), and zh/en/ja locales.
+Unsupported CLI features (OS sandbox `full-auto`, speed tiers, unified account quota
+API, per-turn rewind, structured Host `/goal` ledger) are explicitly excluded.
+Regressions: `tests/opencode-acp-adapter.test.ts`, `tests/opencode-executable-and-discovery.test.ts`.
+
 VPS relay stability and throughput (#731): `src/relay/protocol.ts`,
 `src/relay/server.ts`, `src/relay/managed-server.ts` and `src/relay/tunnel.ts`
 add authenticated rate-limited control takeover (`ControlTakeoverLimiter`,

@@ -73,7 +73,7 @@ export function conversationEffortErrorText(error: unknown): string {
 
 export function formatConversationEffortOption(engine: string, level: EffortValue, globalMode = false): string {
   if (!level) return globalMode ? t("跟随引擎默认") : t("使用 Bot 默认");
-  if (engine === "deepseek" && level === "off") return t("关闭推理（off）");
+  if ((engine === "deepseek" || engine === "opencode") && level === "off") return t("关闭推理（off）");
   return level;
 }
 
@@ -322,13 +322,13 @@ function ModelDialogBody({ connection, conversation, bot, online, globalChanges 
   const catalogBlocked = deepSeekCatalogBlocked(engine, settings?.catalogStatus);
   const defaultUnavailable = deepSeekDefaultUnavailable(settings?.engine, settings?.catalogStatus, settings?.choices);
   const options = modelOptions(engine, settings?.choices ?? []).filter((item) => item.id !== "");
-  const shownOptions = (engine === "pi" || engine === "omp") && search.trim()
+  const shownOptions = (engine === "pi" || engine === "omp" || engine === "opencode") && search.trim()
     ? options.filter((opt) => `${opt.label ?? ""} ${opt.id} ${opt.provider ?? ""}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
     : options;
   const defaultDisplay = settings?.model || botDefault || t("引擎默认模型");
   const currentModel = globalChanges ? settings?.model ?? botDefault : effective;
   const selectedOption = selectedModelOption(options, globalChanges ? settings?.model ?? botDefault : override);
-  const showRefresh = error === undefined && (engine === "pi" || engine === "omp" || engine === "deepseek" || engine === "antigravity") && settings !== undefined && settings.catalogStatus !== "ready";
+  const showRefresh = error === undefined && (engine === "pi" || engine === "omp" || engine === "opencode" || engine === "deepseek" || engine === "antigravity") && settings !== undefined && settings.catalogStatus !== "ready";
   const scope: ConversationSettingScope = globalChanges ? "global" : "conversation";
 
   async function choose(modelId: string) {
@@ -349,7 +349,7 @@ function ModelDialogBody({ connection, conversation, bot, online, globalChanges 
       <p className="muted">
         {t("当前生效：{0}", override ? `${effective} · ${t("此对话覆盖")}` : `${t("使用 Bot 默认")}（${defaultDisplay}）`)}
       </p>
-      {(engine === "pi" || engine === "omp") && settings && (
+      {(engine === "pi" || engine === "omp" || engine === "opencode") && settings && (
         <>
           <input
             className="pi-model-search"
@@ -435,7 +435,7 @@ function EffortDialogBody({ connection, conversation, bot, online, globalChanges
   const { effective, summary } = effectiveConversationEffort(conversation, settings ? { ...bot, ...settings } : bot);
   const catalogBlocked = deepSeekCatalogBlocked(engine, settings?.catalogStatus);
   const defaultUnavailable = deepSeekDefaultUnavailable(settings?.engine, settings?.catalogStatus, settings?.choices);
-  const showRefresh = error === undefined && (engine === "pi" || engine === "omp" || engine === "deepseek" || engine === "antigravity") && settings !== undefined && settings.catalogStatus !== "ready";
+  const showRefresh = error === undefined && (engine === "pi" || engine === "omp" || engine === "opencode" || engine === "deepseek" || engine === "antigravity") && settings !== undefined && settings.catalogStatus !== "ready";
   const scope: ConversationSettingScope = globalChanges ? "global" : "conversation";
 
   async function choose(level: EffortValue) {
@@ -452,7 +452,7 @@ function EffortDialogBody({ connection, conversation, bot, online, globalChanges
     <div className="conversation-effort-dialog" data-engine={engine} data-scope={scope}>
       <p className="muted">{t("当前生效：{0}", override ? `${effective} · ${t("此对话覆盖")}` : summary)}</p>
       <p className="muted">{t("模型：{0} · {1}", activeModel, engine)}</p>
-      {(engine === "pi" || engine === "omp") && settings && <PiModelCatalogNotice engine={engine} status={settings.catalogStatus}/>}
+      {(engine === "pi" || engine === "omp" || engine === "opencode") && settings && <PiModelCatalogNotice engine={engine} status={settings.catalogStatus}/>}
       {engine === "deepseek" && settings && <DeepSeekModelCatalogNotice status={settings.catalogStatus} defaultUnavailable={defaultUnavailable}/>}
       {loading && <p className="desktop-menu-note" role="status"><LoaderCircle size={14} className="spin"/>{t("正在读取…")}</p>}
       <div className="mobile-chat-action-list" role="group" aria-label={t("此对话思考强度")}>

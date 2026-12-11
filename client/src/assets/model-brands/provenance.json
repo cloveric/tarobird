@@ -44,6 +44,13 @@
       "license": "AGPL-3.0-only",
       "sha256": "15487d2733fa772a2c3a9f716dae8e83de560347d876277a9ce0b4dbf2423b28",
       "note": "Original monochrome geometric SVG icon authored in this repository for the oh-my-pi (omp) engine."
+    },
+    {
+      "name": "opencode",
+      "repository": "https://github.com/anomalyco/opencode",
+      "license": "MIT",
+      "note": "Monochrome geometric OpenCode nested-square emblem adapted for 24x24 mask-image rendering.",
+      "sha256": "cef7fbeea1176c4a57356b7618c843ffbf5439a8def9f33d4e901639ab141580"
     }
   ]
 }

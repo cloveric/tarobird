@@ -3,6 +3,8 @@ import type { DeepSeekConfigSource } from "../state/deepseek-config-source.js";
 import { deepseekSourceSettings } from "../runtime/deepseek-source-settings.js";
 import { resolvePiExecutable } from "../runtime/pi-executable.js";
 import { resolveOmpExecutable } from "../runtime/omp-executable.js";
+import { resolveOpenCodeExecutable } from "../runtime/opencode-executable.js";
+import { isValidOpenCodeModelId } from "../runtime/opencode-model-discovery.js";
 import { HubEngineSettings } from "./engine-settings.js";
 import { HubCustomAgents } from "./custom-agents.js";
 import { refreshWindowsRegistryPath } from "../runtime/windows-registry-path.js";
@@ -186,7 +188,7 @@ export class BotManager {
   private refreshEnvironment(force = false): Promise<string[]> { return refreshWindowsRegistryPath(this.baseEnv, { force }); }
   async capabilities(engine: Exclude<InstanceEngine, "custom-acp">) { await this.refreshEnvironment(); return readEngineCapabilities(engine, { env: this.env }); }
   private engineBinaries(env = this.env): Record<Exclude<InstanceEngine, "custom-acp">, string> {
-    return { codex: env.CODEX_EXECUTABLE || "codex", claude: env.CLAUDE_EXECUTABLE || "claude", kimi: env.KIMI_EXECUTABLE || "kimi", deepseek: resolveDeepSeekExecutable(env), antigravity: env.ANTIGRAVITY_EXECUTABLE || "agy", pi: resolvePiExecutable(env), omp: resolveOmpExecutable(env) };
+    return { codex: env.CODEX_EXECUTABLE || "codex", claude: env.CLAUDE_EXECUTABLE || "claude", kimi: env.KIMI_EXECUTABLE || "kimi", deepseek: resolveDeepSeekExecutable(env), antigravity: env.ANTIGRAVITY_EXECUTABLE || "agy", pi: resolvePiExecutable(env), omp: resolveOmpExecutable(env), opencode: resolveOpenCodeExecutable(env) };
   }
   engineAvailable(engine: InstanceEngine): boolean {
     if (engine === "custom-acp") return this.customAgents.list().agents.some(agent => agent.available);
@@ -215,8 +217,8 @@ export class BotManager {
     if (!discoveryReady) await this.ensureDiscovery({ allowStale: true });
     const env = this.env, bins = this.engineBinaries(env), available = !!resolveEngineExecutable(bins[id], env);
     const placeholder: Pick<ModelCatalogRead, "choices"> = { choices: [{ id: "", efforts: [""] }] }, now = Date.now();
-    if ((id === "pi" || id === "omp") && workspace && !(path.isAbsolute(workspace) && await stat(workspace).then(s => s.isDirectory(), () => false))) return { ...this.engineEntry(id, available, { ...placeholder, status: "unavailable" }), readAt: now };
-    if ((id === "antigravity" || id === "pi" || id === "omp" || id === "deepseek") && !available) return { ...this.engineEntry(id, available, placeholder), readAt: now };
+    if ((id === "pi" || id === "omp" || id === "opencode") && workspace && !(path.isAbsolute(workspace) && await stat(workspace).then(s => s.isDirectory(), () => false))) return { ...this.engineEntry(id, available, { ...placeholder, status: "unavailable" }), readAt: now };
+    if ((id === "antigravity" || id === "pi" || id === "omp" || id === "opencode" || id === "deepseek") && !available) return { ...this.engineEntry(id, available, placeholder), readAt: now };
     // A missing CLI cannot answer; its built-in list is what a failed read gives.
     if ((id === "claude" || id === "codex") && !available) return { ...this.engineEntry(id, available, fallbackModelCatalog(id)), readAt: now };
     const result = await this.catalogs.get(id, env, bins[id], workspace, {
@@ -294,6 +296,7 @@ export class BotManager {
       const incompatible = getEngineEffortValidationError(spec.engine, spec.effort || undefined, spec.model || undefined);
       if (incompatible) throw new HubError("bot_effort_incompatible");
       if ((spec.engine === "pi" || spec.engine === "omp") && spec.model && !decodePiModel(spec.model)) throw new HubError("model_id_invalid");
+      if (spec.engine === "opencode" && spec.model && !isValidOpenCodeModelId(spec.model)) throw new HubError("model_id_invalid");
       const botId = `client_${createHash("sha256").update(`${userId}:${spec.requestId}`).digest("hex").slice(0, 24)}`;
       if (await this.store.db.serial(() => this.store.db.get("SELECT 1 FROM bots WHERE id=? AND deleted_at IS NOT NULL", [botId]))) throw new HubError("bot_deleted", 410);
       let row = await this.store.db.serial(() => this.store.db.get<Managed>("SELECT * FROM managed_bots WHERE bot_id=?", [botId]));
@@ -340,14 +343,14 @@ export class BotManager {
           const selected = catalog.status === "ready" ? findDeepSeekModel(catalog.choices, spec.model) : undefined;
           if (!selected?.provider || !selected.modelId) throw new HubError("model_unavailable", 409);
           if (!selected.efforts.includes(spec.effort)) throw new HubError("bot_effort_incompatible");
-        } else if (spec.engine !== "custom-acp" && ((spec.engine === "pi" || spec.engine === "omp") && spec.model || spec.effort && (spec.engine === "kimi" || spec.engine === "pi" || spec.engine === "omp" || spec.engine === "antigravity"))) {
-          const workspace = spec.engine === "pi" || spec.engine === "omp" ? spec.workspace || undefined : undefined;
+        } else if (spec.engine !== "custom-acp" && ((spec.engine === "pi" || spec.engine === "omp" || spec.engine === "opencode") && spec.model || spec.effort && (spec.engine === "kimi" || spec.engine === "pi" || spec.engine === "omp" || spec.engine === "opencode" || spec.engine === "antigravity"))) {
+          const workspace = spec.engine === "pi" || spec.engine === "omp" || spec.engine === "opencode" ? spec.workspace || undefined : undefined;
           let engine = await this.engineCatalog(spec.engine, workspace, {}, true);
           // A stale list is fine to show, not to validate against: wait for its replacement.
           if (engine.stale) engine = await this.engineCatalog(spec.engine, workspace, { after: engine.readAt }, true);
           if (!engine.available) throw new HubError("bot_engine_unavailable", 409);
           if (spec.engine === "kimi" && engine.models.find(model => model.id === spec.model)?.efforts.includes(spec.effort) === false) throw new HubError("bot_effort_incompatible");
-          if (spec.engine === "pi" || spec.engine === "omp") {
+          if (spec.engine === "pi" || spec.engine === "omp" || spec.engine === "opencode") {
             const listed = engine.models.find(model => model.id === spec.model);
             // A model a complete list leaves out is the problem, not the effort; an incomplete list cannot refuse a model.
             if (spec.model && !listed && engine.catalogStatus === "ready") throw new HubError("model_unavailable", 409);
@@ -415,7 +418,7 @@ export class BotManager {
     // explicit bypass/manual; otherwise fall back to manual rather than widen.
     const permission = config.engine === engine || selected === "bypass" || selected === "normal" ? selected : "normal";
     const workspace = resolveInstanceWorkspacePath({ workspacePath: config.workspacePath, resume: config.resume }) ?? "";
-    const label = { codex: "Codex", claude: "Claude", kimi: "Kimi", deepseek: "DeepSeek", antigravity: "Antigravity", pi: "Pi", omp: "oh-my-pi", "custom-acp": "Custom ACP" }[engine];
+    const label = { codex: "Codex", claude: "Claude", kimi: "Kimi", deepseek: "DeepSeek", antigravity: "Antigravity", pi: "Pi", omp: "oh-my-pi", opencode: "OpenCode", "custom-acp": "Custom ACP" }[engine];
     const guard = async () => {
       await validate?.();
       if (!await this.store.db.get("SELECT 1 FROM bots WHERE id=? AND role='dispatcher' AND deleted_at IS NULL", [dispatcherId])) throw new HubError("dispatcher_required", 409);
@@ -484,7 +487,7 @@ export class BotManager {
       return botId;
     };
     if (existing && existing.deleted_at === null) return requireManual(existing);
-    const label = { codex: "Codex", claude: "Claude", kimi: "Kimi", deepseek: "DeepSeek", antigravity: "Antigravity", pi: "Pi", omp: "Oh My Pi", "custom-acp": "Custom ACP" }[engine];
+    const label = { codex: "Codex", claude: "Claude", kimi: "Kimi", deepseek: "DeepSeek", antigravity: "Antigravity", pi: "Pi", omp: "Oh My Pi", opencode: "OpenCode", "custom-acp": "Custom ACP" }[engine];
     const workspace = path.join(this.directory, "remote-dispatch", sourceHostId);
     await mkdir(workspace, { recursive: true, mode: 0o700 });
     const permission = "normal";

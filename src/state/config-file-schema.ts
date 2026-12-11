@@ -39,7 +39,7 @@ export const MeetingConfigFileSchema = z.object({
 }).passthrough();
 
 export const ConfigFileSchema = z.object({
-  engine: z.enum(["codex", "claude", "antigravity", "kimi", "deepseek", "pi", "omp", "custom-acp"]).optional(),
+  engine: z.enum(["codex", "claude", "antigravity", "kimi", "deepseek", "pi", "omp", "opencode", "custom-acp"]).optional(),
   customAgentId: z.string().min(1).max(48).optional(),
   /** Set once by the Hub when a dispatcher Bot is created. */
   role: z.enum(["dispatcher"]).optional(),

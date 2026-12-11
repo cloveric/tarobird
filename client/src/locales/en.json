@@ -8276,5 +8276,17 @@
   "搜索全网 Bot、会话或主机…": "Search Bots, conversations, or hosts…",
   "保留职责与连线，仅替换此节点绑定的 Bot 或会话": "Keeps this node's role and edges; replaces only its Bot or conversation",
   "当前没有可用的在线主机或 Bot": "No online hosts or Bots are currently available",
-  "查看「{0}」中的 {1} 项结果": "View {1} match(es) in “{0}”"
+  "查看「{0}」中的 {1} 项结果": "View {1} match(es) in “{0}”",
+  "OpenCode 不提供统一账号原生额度接口，仅统计本会话 token 与费用。": "OpenCode does not expose a unified account quota API; only per-session tokens and cost are tracked.",
+  "OpenCode 模型必须包含提供商，例如 provider/model。请从列表选择，或填写完整 ID。": "OpenCode models require a provider prefix, such as provider/model. Choose one from the list or enter the full ID.",
+  "OpenCode 会记录提供商返回的费用，不同供应商的上报口径可能不同。": "OpenCode records provider-reported cost; reporting semantics may vary by provider.",
+  "跟随 OpenCode 默认": "Follow OpenCode default",
+  "OpenCode 已安装，但未提供可用模型。请在主机上执行 opencode auth login 完成登录，或配置模型供应商，然后重新读取。": "OpenCode is installed, but no models are available. Run opencode auth login on the host (or configure a model provider), then reload.",
+  "暂未读取到 OpenCode 模型列表。请检查主机上的 OpenCode 配置，然后重新读取；已保存的选择不会被清除。": "Could not load OpenCode's model list yet. Check the OpenCode setup on the host and reload; your saved selection is kept.",
+  "提供商 {0} 已登录，但 OpenCode 的模型目录里没有 {1}。请从列表选择，或检查模型 ID。": "Provider {0} is signed in, but OpenCode's model catalog has no {1}. Choose one from the list or check the model ID.",
+  "提供商 {0} 当前没有可用凭据（或不存在）。请在运行 Bot 的主机终端执行 opencode auth login，然后重新读取。": "Provider {0} has no usable credentials (or does not exist). Run opencode auth login in the host terminal, then reload.",
+  "自动允许 · OpenCode": "Auto-allow · OpenCode",
+  "自动同意 OpenCode 工具权限请求；没有系统沙箱。": "Automatically approves OpenCode tool permission requests; no OS sandbox.",
+  "工具审批 · OpenCode": "Tool approval · OpenCode",
+  "写入、执行命令等操作通过 OpenCode 在对话中逐项确认；没有系统沙箱。": "Writes, shell commands, and similar operations ask for confirmation in chat through OpenCode; no OS sandbox."
 }

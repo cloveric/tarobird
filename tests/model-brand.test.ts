@@ -17,6 +17,7 @@ describe("Bot model brand", () => {
     ["anthropic/fable-5[1m]", "claude"], ["claude-fable-5", "claude"], ["us.anthropic.fable-5:0", "claude"],
     ["google/gemini-3.7-pro-high", "gemini"], ["DeepSeek-V4", "deepseek"], ["deepseek/deepseek-reasoner", "deepseek"],
     ["kimi-code/k3", "kimi"], ["moonshot-v1-128k", "kimi"], ["kimi-k2-thinking", "kimi"],
+    ["opencode/big-pickle", "opencode"], ["opencode/muse-ember-1.1-free", "opencode"],
   ])("recognizes %s regardless of non-harness runtime engine", (model, brand) => {
     expect(resolveModelBrand({ engine: "antigravity", model })).toEqual({ brand, source: "model" });
   });
@@ -108,7 +109,7 @@ describe("Bot model brand", () => {
     };
     const byName = new Map(provenance.assets.map(entry => [entry.name, entry]));
     const svgs = readdirSync(dir).filter(name => name.endsWith(".svg")).sort();
-    expect(svgs).toEqual(["claude.svg", "deepseek.svg", "gemini.svg", "kimi.svg", "omp.svg", "openai.svg", "pi.svg"]);
+    expect(svgs).toEqual(["claude.svg", "deepseek.svg", "gemini.svg", "kimi.svg", "omp.svg", "openai.svg", "opencode.svg", "pi.svg"]);
     for (const file of svgs) {
       const name = file.slice(0, -4);
       const entry = byName.get(name);
@@ -120,5 +121,7 @@ describe("Bot model brand", () => {
     expect(byName.get("pi")?.url).toBeTruthy();
     expect(byName.get("omp")?.license).toBeTruthy();
     expect(byName.get("omp")?.repository).toBeTruthy();
+    expect(byName.get("opencode")?.license).toBeTruthy();
+    expect(byName.get("opencode")?.repository).toBeTruthy();
   });
 });

@@ -3159,6 +3159,13 @@
       "note": "Monochrome geometric Pi logo SVG derived from pi.dev / earendil-works/pi; full SVG source and rendered preview inspected, no private data or external resource references."
     },
     {
+      "path": "client/src/assets/model-brands/opencode.svg",
+      "sha256": "cef7fbeea1176c4a57356b7618c843ffbf5439a8def9f33d4e901639ab141580",
+      "reviewer": "antigravity",
+      "method": "visual-review",
+      "note": "Monochrome geometric nested-square SVG icon for OpenCode; full 1-line SVG source reviewed, no private data or external resource references."
+    },
+    {
       "path": "client/src/brand/apple-touch-icon.png",
       "sha256": "f34571eee51a273e09c02bd85b60dce433cd3ed106374f8b56fc7f0d1f0fea13",
       "reviewer": "codex",
