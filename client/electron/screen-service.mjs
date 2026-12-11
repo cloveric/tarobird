@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { WebSocket } from 'ws';
 import { z } from 'zod';
 import { SCREEN_CONTROL_CURSOR_CAPABILITY, SCREEN_CONTROL_HIDE_CURSOR_CAPABILITY, SCREEN_SERVICE_CURSOR_FEATURE, SCREEN_SERVICE_HIDE_CURSOR_FEATURE, screenPointerShapeSchema, SCREEN_CONTROL_ADAPTIVE_CAPABILITY, SCREEN_CONTROL_QHD_CAPABILITY, SCREEN_CONTROL_QUALITY_CAPABILITY, SCREEN_CONTROL_RATE_CAPABILITY, SCREEN_CONTROL_WINDOWS_CAPABILITY, SCREEN_MAX_CONTROL_BYTES, SCREEN_MAX_VIEWERS, SCREEN_SERVICE_ADAPTIVE_FEATURE, SCREEN_SERVICE_FLIGHT_FEATURE, SCREEN_SERVICE_PACE_FEATURE, SCREEN_SERVICE_QHD_FEATURE, SCREEN_SERVICE_QUALITY_FEATURE, screenDesktopSchema, screenInputSchema, screenServiceCommandSchema, screenServiceEventSchema } from '../../src/client-protocol/remote-screen.ts';
-import { SCREEN_RTC_CONTROL_CAPABILITY, SCREEN_RTC_FEATURE, SCREEN_RTC_H264_CONTROL_CAPABILITY, SCREEN_RTC_H264_FEATURE, SCREEN_RTC_HANDOVER_CONTROL_CAPABILITY, SCREEN_RTC_HANDOVER_FEATURE, SCREEN_RTC_HD_CONTROL_CAPABILITY, SCREEN_RTC_HD_FEATURE, SCREEN_RTC_INPUT_CONTROL_CAPABILITY, SCREEN_RTC_INPUT_FEATURE, SCREEN_RTC_PROBE_CONTROL_CAPABILITY, SCREEN_RTC_PROBE_FEATURE, SCREEN_RTC_SEQUENCE_START, screenRtcFrameSchema } from '../../src/client-protocol/screen-rtc.ts';
+import { SCREEN_RTC_AUDIO_CONTROL_CAPABILITY, SCREEN_RTC_AUDIO_FEATURE, SCREEN_RTC_CONTROL_CAPABILITY, SCREEN_RTC_FEATURE, SCREEN_RTC_H264_CONTROL_CAPABILITY, SCREEN_RTC_H264_FEATURE, SCREEN_RTC_HANDOVER_CONTROL_CAPABILITY, SCREEN_RTC_HANDOVER_FEATURE, SCREEN_RTC_HD_CONTROL_CAPABILITY, SCREEN_RTC_HD_FEATURE, SCREEN_RTC_INPUT_CONTROL_CAPABILITY, SCREEN_RTC_INPUT_FEATURE, SCREEN_RTC_PROBE_CONTROL_CAPABILITY, SCREEN_RTC_PROBE_FEATURE, SCREEN_RTC_SEQUENCE_START, screenRtcFrameSchema } from '../../src/client-protocol/screen-rtc.ts';
 import { SCREEN_DEFAULT_QUALITY, SCREEN_LEGACY_FPS, screenQualityProfile } from '../../src/client-protocol/screen-quality.ts';
 import { ScreenGeometry, encodeSize } from './screen-geometry.mjs';
 import { HeldJournal, readHeldJournal } from './screen-held-journal.mjs';
@@ -33,6 +34,18 @@ const captureState = status => status === 'granted' ? 'granted' : status === 'no
 const CODE = /^[a-z_]{1,64}$/, HOST_REASON = /^screen_[a-z_]{1,57}$/;
 const ticketError = error => CODE.test(error?.message ?? '') ? error.message : 'screen_host_unavailable';
 const PANES = { capture: 'Privacy_ScreenCapture', accessibility: 'Privacy_Accessibility', 'input-monitoring': 'Privacy_ListenEvent' };
+
+/** System-audio loopback is available via WASAPI on Windows and via the
+ * Core Audio process tap on macOS 14.2+ (Darwin >= 23.2). */
+export function screenAudioCaptureSupported(platform = process.platform, release = os.release()) {
+  if (platform === 'win32') return true;
+  if (platform === 'darwin') {
+    const [major, minor] = String(release ?? '').split('.').map(Number);
+    return major > 23 || (major === 23 && minor >= 2);
+  }
+  return false;
+}
+
 /** App-level target service for this computer's desktop (a Mac, or a Windows
  * PC whose native addon has the Windows backend). Lives for the App's
  * lifetime, independent of the chat window and its document/NativeOwner: a
@@ -42,12 +55,12 @@ const PANES = { capture: 'Privacy_ScreenCapture', accessibility: 'Privacy_Access
  * session; the capture renderer is released after the last one ends. */
 export class ScreenService {
   #ws; #registered = false; #epoch; #timer; #retry; #retryAt; #retryDelay; #disposed = false; #started = false; #startFailed = false;
-  #connecting = false; #attempt = 0; #wsFailure; #hostRate = false; #hostRtcH264 = false;
+  #connecting = false; #attempt = 0; #wsFailure; #hostRate = false; #hostRtcH264 = false; #hostRtcAudio = false;
   #sessions = new Map(); #instancePort; #lastError; #clock; #takeover; #hostRelease = false; #releaseSource; #lockedEvent = false; #readyCache; #leaseReady; #leaseInputChannel;
   // Windows only. `#journal`: the on-disk record of what remote control holds (screen-held-journal.mjs).
   // `#stale`: what a process that died during control left behind, until that is settled.
   #journal; #markerOnDisk = false; #stale; #retiring; #settling;
-  constructor({ electron, addon, stateDir, hostControl, captureHost, platform = process.platform, WebSocketClass = WebSocket, heldFs,
+  constructor({ electron, addon, stateDir, hostControl, captureHost, platform = process.platform, osRelease = os.release(), WebSocketClass = WebSocket, heldFs,
     wall = Date.now, monotonic = () => performance.now(), onSharing = () => {}, isUpdating = () => false, log = () => {},
     registerTimeoutMs = 10000, attachTimeoutMs = 10000, retryBaseMs = 1000, retryMaxMs = 30000 }) {
     Object.assign(this, { electron, addon, stateDir, hostControl, platform, WebSocketClass, wall, monotonic, onSharing, isUpdating, log, registerTimeoutMs, attachTimeoutMs, retryBaseMs, retryMaxMs });
@@ -57,6 +70,7 @@ export class ScreenService {
     this.target = platform === 'win32' ? 'windows' : 'macos';
     let named; try { named = addon?.screenTargetPlatform?.(); } catch { named = undefined; }
     this.supported = platform === 'darwin' ? !!addon?.screenMouse : platform === 'win32' && named === 'windows';
+    this.audioSupported = this.supported && screenAudioCaptureSupported(platform, osRelease);
     // Why `status()` reports `supported: false`. A platform without a target
     // implementation is not repaired by reinstalling; an addon without the
     // screen functions is. Settings shows the two differently.
@@ -136,7 +150,7 @@ export class ScreenService {
     // A record of the last control that cannot be read is said here: it is why control stays off.
     return { supported: true, phase, registered: this.#registered, error: this.#lastError ?? (this.#stale?.unreadable ? 'screen_stale_record_invalid' : undefined), ...(phase === 'retrying' ? { retryAt: this.#retryAt } : {}),
       permissions, inputMonitoring: permissions.inputMonitoring, desktop,
-      sessions: [...this.#sessions.values()].map(r => ({ id: r.session.id, deviceName: r.session.deviceName, controlling: this.input.lease?.sessionId === r.session.id })) };
+      sessions: [...this.#sessions.values()].map(r => ({ id: r.session.id, deviceName: r.session.deviceName, controlling: this.input.lease?.sessionId === r.session.id, ...(r.audioActive ? { audio: true } : {}) })) };
   }
   /** Explicit user action: starts again after a startup failure, or skips the
    * current backoff once. Never requests a permission or changes any grant;
@@ -246,6 +260,7 @@ export class ScreenService {
       this.#hostRate = capabilities.includes(SCREEN_CONTROL_RATE_CAPABILITY);
       const rtc = capabilities.includes(SCREEN_RTC_CONTROL_CAPABILITY) && this.capture.rtc;
       this.#hostRtcH264 = Boolean(rtc && capabilities.includes(SCREEN_RTC_H264_CONTROL_CAPABILITY));
+      this.#hostRtcAudio = Boolean(rtc && this.audioSupported && capabilities.includes(SCREEN_RTC_AUDIO_CONTROL_CAPABILITY) && typeof this.capture?.setAudio === 'function');
       const features = capabilities.includes(SCREEN_CONTROL_QUALITY_CAPABILITY) ? [
         SCREEN_SERVICE_QUALITY_FEATURE,
         ...(capabilities.includes(SCREEN_CONTROL_QHD_CAPABILITY) ? [SCREEN_SERVICE_QHD_FEATURE] : []),
@@ -259,6 +274,7 @@ export class ScreenService {
         ...(rtc && capabilities.includes(SCREEN_RTC_INPUT_CONTROL_CAPABILITY) ? [SCREEN_RTC_INPUT_FEATURE] : []),
         ...(rtc && capabilities.includes(SCREEN_RTC_PROBE_CONTROL_CAPABILITY) ? [SCREEN_RTC_PROBE_FEATURE] : []),
         ...(rtc && capabilities.includes(SCREEN_RTC_HANDOVER_CONTROL_CAPABILITY) ? [SCREEN_RTC_HANDOVER_FEATURE] : []),
+        ...(this.#hostRtcAudio ? [SCREEN_RTC_AUDIO_FEATURE] : []),
       ] : undefined;
       try { this.#send(ws, { type: 'hello', ticket: ticket.ticket, desktop: this.#desktop(), ...(features ? { features } : {}) }); }
       catch { this.#wsFailure ??= 'screen_desktop_invalid'; ws.terminate(); }
@@ -356,6 +372,47 @@ export class ScreenService {
           this.#closeRtcNonce(record, c.nonce);
         }
         return;
+      case 'audio': {
+        if (!record) return;
+        const enabled = c.enabled === true && !record.paused && !!record.activeRtcNonce && this.audioSupported && typeof this.capture?.setAudio === 'function';
+        const hubSeq = c.seq;
+        record.hubAudioSeq = hubSeq;
+        record.audioDesired = enabled;
+        const seq = ++record.audioRequestSeq;
+        if (!enabled) {
+          record.audioActive = false;
+          record.audioSettledSeq = seq;
+          this.#sharing();
+          void this.capture.setAudio?.(record.session.id, { enabled: false });
+          if (this.#hostRtcAudio) this.#emit({ type: 'audio-state', sessionId: record.session.id, active: false, ...(hubSeq !== undefined ? { seq: hubSeq } : {}), ...(c.enabled === true ? { reason: !this.audioSupported ? 'screen_audio_unsupported' : 'screen_audio_udp_required' } : {}) });
+          return;
+        }
+        void Promise.resolve(this.capture.setAudio(record.session.id, { enabled: true })).then(result => {
+          if (this.#sessions.get(record.session.id) !== record || record.audioRequestSeq !== seq) return;
+          if (result?.active && record.audioDesired && !record.paused && !!record.activeRtcNonce) {
+            if (record.audioSettledSeq !== seq) {
+              record.audioSettledSeq = seq;
+              record.audioActive = true;
+              this.#sharing();
+              if (this.#hostRtcAudio) this.#emit({ type: 'audio-state', sessionId: record.session.id, active: true, ...(hubSeq !== undefined ? { seq: hubSeq } : {}) });
+            }
+            return;
+          }
+          if (!result?.active && record.audioDesired && !record.audioActive && record.audioSettledSeq !== seq) {
+            record.audioSettledSeq = seq;
+            record.audioDesired = false;
+            this.#sharing();
+            if (this.#hostRtcAudio) this.#emit({ type: 'audio-state', sessionId: record.session.id, active: false, ...(hubSeq !== undefined ? { seq: hubSeq } : {}), reason: result?.reason ?? 'screen_audio_capture_failed' });
+          }
+        }, () => {
+          if (this.#sessions.get(record.session.id) !== record || record.audioRequestSeq !== seq) return;
+          record.audioSettledSeq = seq;
+          record.audioDesired = false; record.audioActive = false;
+          this.#sharing();
+          if (this.#hostRtcAudio) this.#emit({ type: 'audio-state', sessionId: record.session.id, active: false, ...(hubSeq !== undefined ? { seq: hubSeq } : {}), reason: 'screen_audio_capture_failed' });
+        });
+        return;
+      }
       case 'stop': if (record) this.#end(record.session.id, c.reason, false); return;
       case 'pause':
         if (!record) return;
@@ -363,7 +420,17 @@ export class ScreenService {
         // resumes with that same announced generation. Only a resume while
         // paused, to a newer generation, restarts the stream: a repeated
         // resume never restarts the same reference chain.
-        if (c.paused) { this.#releaseFor(record, 'screen_lease_invalid', 'stream_pause'); record.paused = true; record.pauseGeneration = c.streamGeneration; record.rtcNonces?.clear(); record.rtcFramedNonces?.clear(); record.activeRtcNonce = undefined; record.rtcFallbackUntil = undefined; record.ledger.clear(); this.#reconcile(record); return; }
+        if (c.paused) {
+          this.#releaseFor(record, 'screen_lease_invalid', 'stream_pause');
+          record.paused = true; record.pauseGeneration = c.streamGeneration; record.rtcNonces?.clear(); record.rtcFramedNonces?.clear(); record.activeRtcNonce = undefined; record.rtcFallbackUntil = undefined; record.ledger.clear();
+          if (record.audioDesired || record.audioActive) {
+            record.audioRequestSeq++;
+            record.audioDesired = false; record.audioActive = false;
+            void this.capture.setAudio?.(record.session.id, { enabled: false });
+            this.#sharing();
+          }
+          this.#reconcile(record); return;
+        }
         if (!record.paused || c.streamGeneration <= record.streamGeneration) return;
         record.paused = false; record.streamGeneration = c.streamGeneration; record.ledger.clear();
         this.#reconcile(record); return;
@@ -424,7 +491,7 @@ export class ScreenService {
     const hideCursorCapable = typeof hideCursor === 'boolean';
     const record = { session, display, media, streamGeneration, ledger: new Map(), lastCaptureMs: 0, lastCaptureMono: 0, paused: false, localCursor,
       hideCursorCapable, hideCursor: hideCursor === true, sentHideCursor: hideCursor === true, hideCursorSeq: 0, viewerHideCursorSeq: undefined, hideCursorPending: false, canHideCursor: false, cursorHidden: false,
-      sentGeneration: 0, sentPaused: false, started: false };
+      sentGeneration: 0, sentPaused: false, started: false, audioDesired: false, audioActive: false, audioRequestSeq: 0, audioSettledSeq: 0, hubAudioSeq: undefined };
     this.#sessions.set(session.id, record);
     this.#sharing();
     const failed = () => { if (this.#sessions.get(session.id) === record) this.#end(session.id, 'screen_capture_failed', true); };
@@ -499,7 +566,16 @@ export class ScreenService {
     const framed = record.rtcFramedNonces?.delete(nonce) === true;
     if (isOtherProbe) return;
     const wasActive = record.activeRtcNonce === nonce;
-    if (wasActive) record.activeRtcNonce = undefined;
+    if (wasActive) {
+      record.activeRtcNonce = undefined;
+      // Sound only travels over UDP (#761): losing the active peer stops it.
+      if (record.audioDesired || record.audioActive) {
+        record.audioRequestSeq++;
+        record.audioDesired = false; record.audioActive = false;
+        void this.capture.setAudio?.(record.session.id, { enabled: false });
+        this.#sharing();
+      }
+    }
     if ((wasActive || framed || this.#leaseInputChannel === 'dc') && this.input.lease?.sessionId === record.session.id) {
       const released = this.input.releaseHeld();
       this.#leaseInputChannel = undefined;
@@ -521,6 +597,27 @@ export class ScreenService {
           this.#emit(message);
         }
         return;
+      case 'audio-state': {
+        const active = message.active === true && record.audioDesired === true && !record.paused && !!record.activeRtcNonce;
+        if (message.active === true && !active) {
+          void this.capture.setAudio?.(record.session.id, { enabled: false });
+        }
+        const wasActiveOrWanted = record.audioActive || record.audioDesired;
+        record.audioActive = active;
+        if (!active) record.audioDesired = false;
+        record.audioSettledSeq = record.audioRequestSeq;
+        this.#sharing();
+        if (this.#hostRtcAudio && (active || wasActiveOrWanted || message.reason)) {
+          this.#emit({
+            type: 'audio-state',
+            sessionId: record.session.id,
+            active,
+            ...(record.hubAudioSeq !== undefined ? { seq: record.hubAudioSeq } : {}),
+            ...(!active && message.reason ? { reason: message.reason } : {}),
+          });
+        }
+        return;
+      }
       case 'rtc-frame': {
         const parsed = screenRtcFrameSchema.safeParse(message);
         if (!parsed.success || record.paused || !record.rtcNonces?.has(message.nonce) || message.streamGeneration !== record.streamGeneration) return;
@@ -1010,6 +1107,6 @@ export class ScreenService {
   }
   #sharing() {
     try { this.onSharing([...this.#sessions.values()].map(r => ({ id: r.session.id, deviceName: r.session.deviceName, displayId: r.display.id, nativeId: r.display.nativeId,
-      controlling: this.input.lease?.sessionId === r.session.id }))); } catch { /* presentation only */ }
+      controlling: this.input.lease?.sessionId === r.session.id, audio: r.audioActive === true }))); } catch { /* presentation only */ }
   }
 }

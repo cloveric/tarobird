@@ -85,6 +85,7 @@ export async function packageDesktop(options) {
     asar: true, asarIntegrityDigest: true, prune: false, extraResource: [native, host],
     appCategoryType: 'public.app-category.productivity', darwinDarkModeSupport: true,
     extendInfo: { NSCameraUsageDescription: '拍照后作为消息附件发送。', NSMicrophoneUsageDescription: '录制语音消息并发送给你选择的 bot。',
+      NSAudioCaptureUsageDescription: '在远程屏幕共享时发送本机系统声音。',
       LSMinimumSystemVersion: '13.0', CFBundleURLTypes: production ? [{ CFBundleURLName: identifier, CFBundleURLSchemes: ['tarocub'] }] : [] },
   });
   const frontendChecks = [];

@@ -3,7 +3,7 @@ import { SCREEN_MAC_KEYCODES, SCREEN_TARGET_PLATFORMS } from "./screen-keys.js";
 import { idSchema } from "./index.js";
 import { deviceActionProofSchema } from "./device-actions.js";
 import { SCREEN_FLIGHT_MAX, SCREEN_FLIGHT_MIN, SCREEN_HELD_MAX_MS, SCREEN_QUALITIES, SCREEN_STREAM_MAX_AREA, SCREEN_STREAM_MAX_EDGE } from "./screen-quality.js";
-import { screenRtcServiceCommands, screenRtcServiceEvents, screenRtcViewerFrameSchema } from "./screen-rtc.js";
+import { screenRtcAudioReasonSchema, screenRtcServiceCommands, screenRtcServiceEvents, screenRtcViewerFrameSchema } from "./screen-rtc.js";
 import { screenUdpStatusSchema, type ScreenUdpStatus } from "./screen-metrics.js";
 export { screenUdpStatusSchema, type ScreenUdpStatus } from "./screen-metrics.js";
 
@@ -22,6 +22,8 @@ export const REMOTE_SCREEN_UDP_BOOST_CAPABILITY = "desktop.screen.udp-boost.v1";
 export const REMOTE_SCREEN_ADAPTIVE_CAPABILITY = "desktop.screen.adaptive.v1";
 /** Hub → App (`serverCapabilities`): desktop viewer may negotiate hiding the target computer's cursor (`includeHideCursor=1`, `screenHideCursor=1|0`, `hide-cursor`, `cursor-hide`). */
 export const REMOTE_SCREEN_HIDE_CURSOR_CAPABILITY = "desktop.screen.hide-cursor.v1";
+/** Hub → App (`serverCapabilities`): `screenConfigure` accepts `allowAudio`, and `includeAudio=1` returns `audioStatus`. */
+export const REMOTE_SCREEN_AUDIO_CAPABILITY = "desktop.screen.audio.v1";
 /** Host control socket → target (`controlCapabilities`): the hello may carry `features`. */
 export const SCREEN_CONTROL_QUALITY_CAPABILITY = "screen-quality-v1";
 /** Host control socket → target: this Host can negotiate QHD. */
@@ -91,19 +93,26 @@ const cursorHideEvent = z.object({
 const publicKey = z.string().regex(/^[A-Za-z0-9+/]{59}=$/);
 const displayId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 export const screenGrantSchema = z.object({ deviceId: idSchema, publicKey, permission: z.enum(["view", "control"]) }).strict();
-export const screenPolicySchema = z.object({ revision: integer, enabled: z.boolean(), grants: z.array(screenGrantSchema).max(64), udpBoost: z.boolean().optional() }).strict()
-  .refine(v => new Set(v.grants.map(g => g.deviceId)).size === v.grants.length, "duplicate_screen_device");
+// `muteLocalOnAudioShare` came only from pre-release builds of the sound option; it is accepted and dropped.
+export const screenPolicySchema = z.object({ revision: integer, enabled: z.boolean(), grants: z.array(screenGrantSchema).max(64), udpBoost: z.boolean().optional(), allowAudio: z.boolean().optional(), muteLocalOnAudioShare: z.boolean().optional() }).strict()
+  .refine(v => new Set(v.grants.map(g => g.deviceId)).size === v.grants.length, "duplicate_screen_device")
+  .transform(({ muteLocalOnAudioShare: _dropped, ...policy }) => policy);
 export type ScreenPolicy = z.infer<typeof screenPolicySchema>;
-export const screenConfigureSchema = z.object({ operation: z.literal("screen.configure"), expectedRevision: integer, enabled: z.boolean(), grants: z.array(screenGrantSchema).max(64), requestId: idSchema, udpBoost: z.boolean().optional() }).strict()
+// `muteLocalOnAudioShare`: pre-release builds only. Still accepted and signed over so their requests verify; the Host ignores it.
+export const screenConfigureSchema = z.object({ operation: z.literal("screen.configure"), expectedRevision: integer, enabled: z.boolean(), grants: z.array(screenGrantSchema).max(64), requestId: idSchema, udpBoost: z.boolean().optional(), allowAudio: z.boolean().optional(), muteLocalOnAudioShare: z.boolean().optional() }).strict()
   .refine(v => new Set(v.grants.map(g => g.deviceId)).size === v.grants.length, "duplicate_screen_device");
 export type ScreenConfigure = z.infer<typeof screenConfigureSchema>;
 export const signedScreenConfigureSchema = z.object({ command: screenConfigureSchema, proof: deviceActionProofSchema }).strict();
 /** Stable, domain-separated signed intent, shared by App/CLI/Host. */
 export function screenConfigureText(command: ScreenConfigure): string {
   const v = screenConfigureSchema.parse(command);
+  const audioOptions = v.allowAudio !== undefined || v.muteLocalOnAudioShare !== undefined
+    ? [{ ...(v.allowAudio !== undefined ? { allowAudio: v.allowAudio } : {}), ...(v.muteLocalOnAudioShare !== undefined ? { muteLocalOnAudioShare: v.muteLocalOnAudioShare } : {}) }]
+    : [];
   return JSON.stringify(["tarobot/screen-configure/v1", v.expectedRevision, v.enabled,
     [...v.grants].sort((a, b) => a.deviceId < b.deviceId ? -1 : a.deviceId > b.deviceId ? 1 : 0).map(g => [g.deviceId, g.publicKey, g.permission]), v.requestId,
-    ...(v.udpBoost !== undefined ? [v.udpBoost] : [])]);
+    ...(v.udpBoost !== undefined ? [v.udpBoost] : []),
+    ...audioOptions]);
 }
 export const screenDisplaySchema = z.object({
   id: displayId, nativeId: z.string().regex(/^[0-9]{1,20}$/), name: z.string().min(1).max(128), revision,
@@ -135,12 +144,23 @@ export const screenSessionSchema = z.object({
   createdAt: integer, reason: z.string().max(128).optional(),
 }).strict();
 export type ScreenSession = z.infer<typeof screenSessionSchema>;
+export const screenAudioStatusSchema = z.object({
+  allowed: z.boolean(),
+  targetSupported: z.boolean(),
+  // Sent only by pre-release Hosts; accepted and dropped.
+  muteLocal: z.boolean().optional(),
+  muteLocalSupported: z.boolean().optional(),
+  activeSessionIds: z.array(idSchema).max(SCREEN_MAX_VIEWERS).optional(),
+  sessionReasons: z.record(idSchema, screenRtcAudioReasonSchema).refine(v => Object.keys(v).length <= SCREEN_MAX_VIEWERS).optional(),
+}).strict().transform(({ muteLocal: _muteLocal, muteLocalSupported: _muteLocalSupported, ...status }) => status);
+export type ScreenAudioStatus = z.infer<typeof screenAudioStatusSchema>;
 export const screenStatusSchema = z.object({
   supported: z.literal(true), enabled: z.boolean(), canManage: z.boolean(), permission: z.enum(["none", "view", "control"]),
   policy: screenPolicySchema.optional(), devices: z.array(z.object({ id: idSchema, name: z.string(), platform: z.string(), publicKey }).strict()).max(256).optional(), desktop: screenDesktopSchema.nullable(),
   sessions: z.array(screenSessionSchema).max(SCREEN_MAX_VIEWERS), serverTime: integer,
   udpStatus: screenUdpStatusSchema.optional(),
   hideCursorAvailable: z.boolean().optional(),
+  audioStatus: screenAudioStatusSchema.optional(),
 }).strict();
 export type ScreenStatus = z.infer<typeof screenStatusSchema>;
 /** `quality` is present only when the open requested it and the Host and its
@@ -151,6 +171,7 @@ export const screenJoinSchema = z.object({ session: screenSessionSchema, control
   rtcRelayFirst: z.literal(true).optional(),
   rtcInput: z.literal(true).optional(),
   rtcHandover: z.literal(true).optional(),
+  rtcAudio: z.literal(true).optional(),
 }).strict();
 export type ScreenJoin = z.infer<typeof screenJoinSchema>;
 

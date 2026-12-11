@@ -2,7 +2,7 @@ import { screenModifierModeApplies, screenShortcuts, type ScreenModifierMode } f
 import { SCREEN_SHORTCUT_MOD, ScreenFullscreenShortcutMapper, screenFullscreenShortcutSummary, type ScreenShortcutKeyInput } from "../../src/client-protocol/screen-fullscreen-shortcuts.js";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Capacitor } from "@capacitor/core";
-import { Activity, Hand, Maximize, Maximize2, Minimize, Minimize2, X, Monitor, MoreHorizontal, ChevronDown, ChevronUp, Unplug, Keyboard, Plug, MousePointer2, CornerDownLeft } from "lucide-react";
+import { Activity, Hand, Maximize, Maximize2, Minimize, Minimize2, X, Monitor, MoreHorizontal, ChevronDown, ChevronUp, Unplug, Keyboard, Plug, MousePointer2, CornerDownLeft, Volume2, VolumeX } from "lucide-react";
 import type { HubConnection } from "./connection.js";
 import type { ScreenStatus } from "../../src/client-protocol/remote-screen.js";
 import { estimateServerTimeOffset, tcpRouteFromConnectionRoute, type ScreenPerformanceSnapshot, type ScreenRouteKind } from "../../src/client-protocol/screen-metrics.js";
@@ -28,6 +28,7 @@ import {
   writeFullscreenShortcutsHintDismissed,
   type ViewerShortcutStatus,
 } from "./screen-fullscreen-shortcut-prefs.js";
+import { readScreenAudioPref, resolveScreenAudioAvailability, screenAudioReasonLabel, writeScreenAudioPref, type ScreenAudioPref } from "./screen-audio-prefs.js";
 
 // A phone on its side keeps the picture at full height: the heading becomes a
 // right-hand rail and the status a small label over the picture. Tablets and
@@ -171,7 +172,13 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const knownTarget = useRef<{connection:HubConnection;platform:"macos"|"windows"}|undefined>(undefined);
   const tcpHint = useRef<{connection: HubConnection; url?: string; route?: ScreenRouteKind}>(undefined);
   const visibleNow=useRef(visible);visibleNow.current=visible;
-  const panel=useRef<HTMLElement>(null),canvas=useRef<HTMLCanvasElement>(null),video=useRef<HTMLVideoElement>(null),keyboardButton=useRef<HTMLButtonElement>(null),tray=useRef<HTMLDivElement>(null),viewer=useRef<RemoteScreenViewer>(undefined),attempt=useRef(0);
+  const panel=useRef<HTMLElement>(null),canvas=useRef<HTMLCanvasElement>(null),video=useRef<HTMLVideoElement>(null),audio=useRef<HTMLAudioElement>(null),keyboardButton=useRef<HTMLButtonElement>(null),tray=useRef<HTMLDivElement>(null),viewer=useRef<RemoteScreenViewer>(undefined),attempt=useRef(0);
+  const hostAudioKey=connection.identity.hubPublicKey||hostName;
+  const [audioPref,setAudioPref]=useState<ScreenAudioPref>(()=>readScreenAudioPref(hostAudioKey));
+  const audioPrefRef=useRef(audioPref);audioPrefRef.current=audioPref;
+  const audioSyncEpoch=useRef(0);
+  const refreshConnectedAudioRef=useRef<()=>void>(()=>{});
+  const lastAudioStallRefreshAt=useRef(-Infinity);
   const [status,setStatus]=useState<ScreenStatus>(),[display,setDisplay]=useState(""),[error,setError]=useState(""),[statusError,setStatusError]=useState(""),[notice,setNotice]=useState(""),[state,setState]=useState<ViewerState>({state:"closed",controlling:false,pending:false,fresh:false}),[lastAutoRelease,setLastAutoRelease]=useState<ScreenAutoRelease>();
   // Require pointer/touch clicks on "Start control" to originate on that same
   // mounted Start button: a touch/pointer press begun on "Stop control" before
@@ -238,7 +245,8 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     const owned=!!tray.current?.contains(document.activeElement);setShowText(false);
     if(owned&&activeNow.current&&document.hasFocus())(state.state!=="closed"?canvas.current:keyboardButton.current)?.focus({preventScroll:true});
   };
-  const clearPicture=()=>{clearTouch();if(canvas.current){canvas.current.width=1;canvas.current.height=1;}if(video.current){video.current.srcObject=null;}setText("");composing.current=false;setImeComposing(false);};
+  const silenceAudio=()=>{const el=audio.current;if(!el)return;try{el.pause();}catch{/* ignore */}el.muted=true;try{el.srcObject=null;}catch{/* ignore */}};
+  const clearPicture=()=>{clearTouch();silenceAudio();if(canvas.current){canvas.current.width=1;canvas.current.height=1;}if(video.current){video.current.srcObject=null;}setText("");composing.current=false;setImeComposing(false);};
   // Background/lock ends a session exactly as before; on return the status line
   // says why (screen_background) until the next connect. Repeated lifecycle
   // events while away keep it; hiding the viewer starts fresh.
@@ -249,6 +257,8 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const chromeVisibleRef=useRef(true); chromeVisibleRef.current=chromeVisible;
   const [hideTargetCursor,setHideTargetCursor]=useState<boolean>(()=>readHideTargetCursorPreference());
   const hideCursorAutoReconnect=useRef<boolean|undefined>(undefined);
+  const [audioControlWarning,setAudioControlWarning]=useState(false);
+  useEffect(()=>{if(!tools||!state.controlling&&!state.pending)setAudioControlWarning(false);},[tools,state.controlling,state.pending]);
   const closing=useRef<object>(undefined),[isClosing,setClosing]=useState(false);
   const shortcutMapper = useRef<ScreenFullscreenShortcutMapper>(undefined);
   const flushMapper = useCallback(() => {
@@ -360,7 +370,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     document.addEventListener("keyup",onKeyUp,true);
     return()=>{document.removeEventListener("keydown",onKeyDown,true);document.removeEventListener("keyup",onKeyUp,true);swallowedToolbarKey.current=false;};
   },[desktopFullscreen,visible]);
-  useEffect(()=>{if(mobile)clearPicture();hideCursorAutoReconnect.current=undefined;applyDragMode(false);setStatus(undefined);setDisplay("");setError("");setStatusError("");setNotice("");setLastAutoRelease(undefined);setQuality(mobile?"smooth":SCREEN_DEFAULT_QUALITY);setLegacyQuality(false);setText("");setShowText(false);setTools(false);lastClick.current=undefined;setState({state:"closed",controlling:false,pending:false,fresh:false});return()=>{++attempt.current;clearTouch();viewer.current?.dispose();viewer.current=undefined;void retire().catch(()=>undefined);};},[connection]);
+  useEffect(()=>{if(mobile)clearPicture();else silenceAudio();setAudioPref(readScreenAudioPref(hostAudioKey));audioSyncEpoch.current++;hideCursorAutoReconnect.current=undefined;applyDragMode(false);setStatus(undefined);setDisplay("");setError("");setStatusError("");setNotice("");setLastAutoRelease(undefined);setQuality(mobile?"smooth":SCREEN_DEFAULT_QUALITY);setLegacyQuality(false);setText("");setShowText(false);setTools(false);lastClick.current=undefined;setState({state:"closed",controlling:false,pending:false,fresh:false});return()=>{++attempt.current;clearTouch();silenceAudio();viewer.current?.dispose();viewer.current=undefined;void retire().catch(()=>undefined);};},[connection]);
   // While disconnected, refresh permissions and displays after the target
   // recovers or the user returns from Settings. Never reuse another Host's data.
   useEffect(()=>{
@@ -373,8 +383,43 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     window.addEventListener("focus",focus);document.addEventListener("visibilitychange",focus);
     return()=>{live=false;clearInterval(timer);window.removeEventListener("focus",focus);document.removeEventListener("visibilitychange",focus);};
   },[connection,visible,state.state,mobile,mobileForeground]);
+  // While connected with sound on (audio-capable Host), periodically synchronize
+  // authoritative audioStatus so mid-session Host allowAudio changes and
+  // target capture_ended events propagate promptly without touching /screen/v1/control.
   useEffect(()=>{
-    const update=()=>{viewer.current?.visibility(visible&&document.visibilityState==="visible");syncCanvasFocus();};
+    if(!visible||mobile&&!mobileForeground||state.state==="closed"||!connState.screenAudioAvailable||!audioPref.enabled){
+      refreshConnectedAudioRef.current=()=>{};
+      return;
+    }
+    let live=true,reading=false;
+    const read=async()=>{
+      if(reading||!live||document.visibilityState!=="visible")return;
+      reading=true;
+      const n=attempt.current,syncEpoch=audioSyncEpoch.current;
+      try{
+        const s=await connection.screenStatus();
+        if(live&&n===attempt.current){
+          setStatus(s);
+          if(syncEpoch===audioSyncEpoch.current)viewer.current?.syncAudioStatus(s.audioStatus);
+        }
+      }catch{/* keep live video/status intact on transient poll errors */}finally{reading=false;}
+    };
+    refreshConnectedAudioRef.current=()=>{
+      const now=performance.now();
+      if(now-lastAudioStallRefreshAt.current<1000)return;
+      lastAudioStallRefreshAt.current=now;
+      void read();
+    };
+    const timer=setInterval(()=>void read(),3000),focus=()=>void read();
+    window.addEventListener("focus",focus);document.addEventListener("visibilitychange",focus);
+    return()=>{live=false;refreshConnectedAudioRef.current=()=>{};clearInterval(timer);window.removeEventListener("focus",focus);document.removeEventListener("visibilitychange",focus);};
+  },[connection,visible,state.state,mobile,mobileForeground,connState.screenAudioAvailable,audioPref.enabled]);
+  useEffect(()=>{
+    const update=()=>{
+      const nowVisible=visible&&(!mobile||mobileForeground)&&document.visibilityState==="visible";
+      if(!nowVisible){silenceAudio();viewer.current?.setAudioOutput({visible:false});}else{viewer.current?.setAudioOutput({visible:true});}
+      viewer.current?.visibility(visible&&document.visibilityState==="visible");syncCanvasFocus();
+    };
     update();
     const focus=()=>{update();if(!mobile)viewer.current?.resumeInput();};
     const blur=()=>{lastClick.current=undefined;setCanvasFocused(false);if(mobile)releaseControl();else{flushMapper();viewer.current?.pauseInput();}};
@@ -386,7 +431,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       window.removeEventListener("focus",focus);
       window.removeEventListener("blur",blur);
     };
-  },[visible,mobile,releaseControl,flushMapper,syncCanvasFocus]);
+  },[visible,mobile,mobileForeground,releaseControl,flushMapper,syncCanvasFocus]);
   useLayoutEffect(()=>{
     const element=viewport.current;if(!mobile||!element)return;
     const next=new ScreenTouch({width:1,height:1,imageWidth:state.width??640,imageHeight:state.height??360},event=>{if(event.kind==="wheel")viewer.current?.wheel(event);else viewer.current?.input(event);},setTransform);touch.current=next;next.setControl(state.controlling&&state.fresh);next.setDragMode(dragModeNow.current);
@@ -436,7 +481,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       tcpHint.current = { connection, url: statusRoute, route: s.udpStatus?.tcpRoute ?? s.udpStatus?.route };
       const connectRoute = resolveScreenRoute(route?.name, route?.url === statusRoute ? tcpHint.current.route : undefined);
       const connectTarget = s.desktop.platform ?? (knownTarget.current?.connection===connection?knownTarget.current.platform:undefined) ?? "unknown";
-      const metricsOpts = { routeHint: connectRoute, udpRequested: s.udpStatus?.enabled ?? false, serverTimeOffsetMs, rtcSignaling: result.rtcSignaling, videoElement: video.current ?? undefined, targetPlatform: connectTarget };
+      const metricsOpts = { routeHint: connectRoute, udpRequested: s.udpStatus?.enabled ?? false, serverTimeOffsetMs, rtcSignaling: result.rtcSignaling, videoElement: video.current ?? undefined, audioElement: audio.current ?? undefined, audioEnabled: audioPrefRef.current.enabled, onAudioStall: () => refreshConnectedAudioRef.current(), targetPlatform: connectTarget };
       const shortcutCallbacks = !mobile ? {
         onNativeShortcutKey: (event: { code: string; down: boolean; repeat: boolean; modifiers: number }) => {
           dispatchMappedKeyRef.current({ code: event.code, down: event.down, repeat: event.repeat, native: true, modifiers: event.modifiers });
@@ -462,7 +507,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     }catch(e){if(n===attempt.current){viewer.current?.dispose();viewer.current=undefined;setError(mobile&&e instanceof Error&&e.message==="screen_decoder_unavailable"?"screen_mobile_decoder_unavailable":e instanceof Error?e.message:String(e));setState({state:"closed",controlling:false,pending:false,fresh:false});}if(cleanupOnError)await retire().catch(()=>undefined);}};
     lifecycle.opening=run();return lifecycle.opening;
   };
-  const disconnect=()=>{flushMapper();unlockFullscreenKeyboard();hideCursorAutoReconnect.current=undefined;setLegacyQuality(false);applyDragMode(false);const n=++attempt.current;clearTouch();viewer.current?.dispose();viewer.current=undefined;if(mobile)clearPicture();setState({state:"closed",controlling:false,pending:false,fresh:false});void retire().catch(e=>{if(n===attempt.current)setError(e instanceof Error?e.message:String(e));});};
+  const disconnect=()=>{flushMapper();unlockFullscreenKeyboard();hideCursorAutoReconnect.current=undefined;setLegacyQuality(false);applyDragMode(false);const n=++attempt.current;clearTouch();silenceAudio();viewer.current?.dispose();viewer.current=undefined;if(mobile)clearPicture();setState({state:"closed",controlling:false,pending:false,fresh:false});void retire().catch(e=>{if(n===attempt.current)setError(e instanceof Error?e.message:String(e));});};
   const closeViewer=async()=>{
     if(closing.current)return;
     const token={};closing.current=token;setClosing(true);disconnect();
@@ -647,6 +692,44 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const udpEnabled = status?.udpStatus?.enabled;
   const udpRequested = udpEnabled ?? false;
   const udpConnected = state.metrics?.udpConnected === true;
+  const effectiveAudioStatus = status?.audioStatus
+    ? { ...status.audioStatus, ...(state.audioAllowed !== undefined ? { allowed: state.audioAllowed } : {}) }
+    : undefined;
+  const audioAvailability = resolveScreenAudioAvailability({
+    hostAudioAvailable: connState.screenAudioAvailable === true,
+    audioStatus: effectiveAudioStatus,
+    desktopOnline: status ? !!status.desktop : undefined,
+    udpEnabled: status ? udpEnabled === true : undefined,
+    connected: state.state !== "closed",
+    udpConnected,
+    hasAudioChannel: state.rtcHasAudio,
+    rtcProgress: state.rtcProgress,
+    audioReason: state.audioReason,
+  });
+  const audioReasonText = screenAudioReasonLabel(audioAvailability.reasonCode);
+  const audioFailed = state.state !== "closed" && !state.audioActive && (state.audioReason === "screen_audio_capture_failed" || state.audioReason === "screen_audio_capture_ended");
+  const audioOn = audioAvailability.available && audioPref.enabled && !audioFailed;
+  const audioIcon = audioOn ? <Volume2 size={15}/> : <VolumeX size={15}/>;
+  const toggleAudio = () => {
+    if (!audioAvailability.available) {
+      if (audioReasonText) setTools(true);
+      return;
+    }
+    const nextEnabled = !audioOn;
+    // Sound on a UDP connection without an audio line reconnects UDP and ends control: say so first.
+    if (nextEnabled && !audioControlWarning && viewer.current?.audioEnableEndsControl) {
+      setAudioControlWarning(true);
+      setTools(true);
+      return;
+    }
+    setAudioControlWarning(false);
+    audioSyncEpoch.current++;
+    const next = writeScreenAudioPref(hostAudioKey, { enabled: nextEnabled });
+    setAudioPref(next);
+    if (!next.enabled) silenceAudio();
+    void viewer.current?.setAudioEnabled(next.enabled);
+  };
+  const audioHint = audioOn && !audioReasonText && state.state !== "closed" && !state.audioActive ? (udpConnected ? t("声音已开启") : t("等待 UDP 连通后开启声音")) : "";
   const hdNotNegotiated = screenQualityProfile(quality).h264Only && state.rtcProgress === "not_negotiated";
   const udpSessionStatus = !udpRequested ? t("未开启 · 当前使用 TCP")
     : state.state === "closed" ? t("已开启 · 尚无查看会话")
@@ -676,9 +759,11 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
             ?<button key="control-pending" disabled onMouseDown={e=>e.preventDefault()}>{t("等待新画面…")}</button>
             :<button key="control-start" data-screen-control="start" disabled={!state.fresh} onMouseDown={onControlStartMouseDown} onKeyDown={()=>{syntheticStartMouseDown.current=false;}} onClick={e=>activateControlStart(e,()=>hideLater())}>{t("开始控制")}</button>)}
         {mobile&&state.controlling&&<button key="drag-toggle" className="screen-drag-toggle" aria-label={t("拖拽模式")} aria-pressed={dragMode} data-active={dragMode?"":undefined} title={dragMode?t("关闭拖拽模式"):t("开启拖拽模式")} onMouseDown={e=>e.preventDefault()} onClick={()=>applyDragMode(!dragMode)}><Hand size={15} aria-hidden="true"/><span>{t("拖拽")}</span></button>}
+        {mobile&&<button type="button" className={`screen-audio-toggle${audioOn?" screen-audio-on":""}${!audioAvailability.available?" screen-audio-unavailable":""}`} data-screen-audio="toggle" aria-pressed={audioOn} aria-disabled={!audioAvailability.available||undefined} aria-label={audioOn?t("关闭远程声音"):t("开启远程声音")} title={audioReasonText||(audioOn?t("声音 开"):t("声音 关"))} onMouseDown={e=>e.preventDefault()} onClick={toggleAudio}>{audioIcon}<span>{audioOn?t("声音 开"):t("声音 关")}</span></button>}
       </div>
       <div className="screen-window-actions">
         {mobile&&<button ref={keyboardButton} className="icon-button" aria-label={t("键盘与快捷键")} aria-expanded={showText} onMouseDown={e=>e.preventDefault()} onClick={toggleKeyboard}><Keyboard size={19}/></button>}
+        {!mobile&&<button type="button" className={`icon-button${audioOn?" screen-audio-on":""}${!audioAvailability.available?" screen-audio-unavailable":""}`} data-screen-audio="toggle" aria-pressed={audioOn} aria-disabled={!audioAvailability.available||undefined} aria-label={audioOn?t("关闭远程声音"):t("开启远程声音")} title={audioReasonText||(audioOn?t("声音 开"):t("声音 关"))} onMouseDown={e=>e.preventDefault()} onClick={toggleAudio}>{audioIcon}</button>}
         {!mobile&&!standalone&&!fullscreen.active&&<button className="icon-button" aria-label={wide?t("返回并排"):t("展开屏幕")} title={wide?t("返回并排"):t("展开屏幕")} onClick={()=>setWide(v=>!v)}>{wide?<Minimize2 size={17}/>:<Maximize2 size={17}/>}</button>}
         {!mobile&&<button className="icon-button" aria-label={fullscreen.active?t("退出全屏"):t("全屏")} title={fullscreen.active?t("退出全屏"):t("全屏")} disabled={isClosing||!fullscreen.supported} onClick={fullscreen.toggle}>{fullscreen.active?<Minimize size={17}/>:<Maximize size={17}/>}</button>}
         <button className="icon-button" aria-label={showMetrics?t("隐藏性能数据"):t("显示性能数据")} title={showMetrics?t("隐藏性能数据"):t("显示性能数据")} aria-pressed={showMetrics} onMouseDown={e=>e.preventDefault()} onClick={()=>setShowMetrics(v=>!v)}><Activity size={16}/></button>
@@ -692,6 +777,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         <button className="icon-button screen-rail-more" aria-label={t("屏幕更多操作")} title={t("屏幕更多操作")} aria-expanded={tools} onMouseDown={e=>e.preventDefault()} onClick={()=>{wakeLabel();setTools(v=>!v);}}><MoreHorizontal size={20}/></button>
         <button ref={keyboardButton} className="icon-button" aria-label={t("键盘与快捷键")} aria-expanded={showText} onMouseDown={e=>e.preventDefault()} onClick={()=>{wakeLabel();toggleKeyboard();}}><Keyboard size={20}/></button>
         {state.controlling&&<button key="drag-toggle" className="icon-button screen-rail-drag" aria-label={t("拖拽模式")} aria-pressed={dragMode} data-active={dragMode?"":undefined} title={dragMode?t("关闭拖拽模式"):t("开启拖拽模式")} onMouseDown={e=>e.preventDefault()} onClick={()=>{wakeLabel();applyDragMode(!dragMode);}}><Hand size={20}/></button>}
+        <button type="button" className={`icon-button screen-rail-audio${!audioAvailability.available?" screen-audio-unavailable":""}`} data-screen-audio="toggle" aria-label={audioOn?t("关闭远程声音"):t("开启远程声音")} aria-pressed={audioOn} aria-disabled={!audioAvailability.available||undefined} title={audioReasonText||(audioOn?t("关闭远程声音"):t("开启远程声音"))} onMouseDown={e=>e.preventDefault()} onClick={()=>{wakeLabel();toggleAudio();}}>{audioOn?<Volume2 size={20}/>:<VolumeX size={20}/>}</button>
       </div>
       <div className="screen-rail-group screen-rail-session">
         {state.state==="closed"
@@ -719,6 +805,11 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       {status.canManage && openSettings && state.state === "closed"
         ? <button onClick={() => { setTools(false); openSettings(); }}>{t("屏幕控制设置")}</button>
         : <p className="screen-touch-help">{t("在被控电脑的「屏幕控制设置」中更改 UDP 加速。")}</p>}
+    </div>}
+    {(audioReasonText||audioControlWarning||audioHint)&&<div className="screen-audio-popover-section">
+      {audioReasonText&&<p className="screen-touch-help" data-screen-audio-reason={audioAvailability.reasonCode}>{audioReasonText}</p>}
+      {audioControlWarning&&<p className="screen-touch-help" data-screen-audio-warning="control">{t("开启声音会重新连接 UDP，当前控制会停止。再点一次开启声音。")}</p>}
+      {audioHint&&<p className="screen-touch-help">{audioHint}</p>}
     </div>}
     <label className="screen-display screen-metrics-toggle" onMouseDown={e=>e.preventDefault()}><span>{t("性能数据覆盖层")}</span><input type="checkbox" checked={showMetrics} onMouseDown={e=>e.preventDefault()} onChange={e=>setShowMetrics(e.target.checked)}/></label>
     {!mobile && <div className="screen-cursor-setting">
@@ -770,6 +861,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         onKeyUp={e=>{if(swallowedToolbarKey.current&&(e.code==="KeyT"||(!e.code&&e.key.toLowerCase()==="t"))){swallowedToolbarKey.current=false;e.preventDefault();return;}const current=viewer.current;if(!current?.state.controlling||current.state.inputPaused||e.nativeEvent.isComposing||(e.code!=="PrintScreen"&&!screenKeyCodeSchema.safeParse(e.code).success))return;e.preventDefault();dispatchMappedKey({code:e.code,down:false,repeat:false,native:false,modifiers:(e.ctrlKey?SCREEN_SHORTCUT_MOD.ctrl:0)|(e.altKey?SCREEN_SHORTCUT_MOD.alt:0)|(e.shiftKey?SCREEN_SHORTCUT_MOD.shift:0)|(e.metaKey?SCREEN_SHORTCUT_MOD.meta:0)});}}
       />
       <video ref={video} muted playsInline autoPlay aria-hidden="true" tabIndex={-1} className={["screen-rtc-video",state.rtcVideoActive?"screen-rtc-video-active":"",state.fresh?"":"screen-stale"].filter(Boolean).join(" ")}/>
+      <audio ref={audio} hidden aria-hidden="true"/>
       </div>
     </div>
     {showShortcutHint&&<div className="screen-shortcut-hint" role="region" aria-label={t("全屏系统快捷键提示")}>

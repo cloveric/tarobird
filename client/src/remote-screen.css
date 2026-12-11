@@ -12,6 +12,10 @@
 .screen-toolbar{order:2;display:flex;align-items:center;flex-wrap:wrap;flex:1 0 100%;gap:4px;min-width:0}
 .screen-toolbar select{max-width:110px;min-width:0}.screen-toolbar select[aria-label]{text-overflow:ellipsis}
 .screen-toolbar button{white-space:nowrap}.screen-disconnect{display:grid;place-items:center;min-width:30px}
+.screen-audio-toggle{display:inline-flex;align-items:center;gap:4px}
+.screen-audio-toggle.screen-audio-on{border-color:color-mix(in srgb,var(--mono-mark,var(--accent)) 45%,var(--border));background:color-mix(in srgb,var(--mono-mark,var(--accent)) 14%,var(--surface))}
+.screen-audio-unavailable{opacity:.48}
+.screen-audio-popover-section{padding:4px 0;border-bottom:1px solid var(--border);margin-bottom:4px}
 .screen-state{font-size:11px;color:var(--muted);padding:0 10px 5px;margin:0;line-height:1.4;overflow-wrap:anywhere}
 .screen-last-auto-stop{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 6px;font-size:11px;color:var(--muted);padding:0 10px 6px;margin:0;line-height:1.4;min-width:0;overflow-wrap:anywhere}
 .screen-last-auto-stop-code{font-family:var(--font-mono,ui-monospace,monospace);font-size:10.5px;padding:1px 5px;border-radius:4px;border:1px solid var(--border);background:var(--surface);color:var(--text);max-width:100%;overflow-wrap:anywhere;box-sizing:border-box}
@@ -130,15 +134,15 @@
 .screen-setting-unavailable{cursor:default;color:var(--muted)}
 .screen-setting-unavailable-badge{margin-left:6px;font-size:11px;color:var(--muted)}
 .screen-cursor-reason{margin:2px 0 0;color:var(--muted);font-size:11px;line-height:1.45}
-.screen-udp-boost{margin-top:14px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
-.screen-udp-boost-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:6px}
-.screen-udp-boost .screen-enable{color:var(--text);font-weight:550;font-size:13px}
-.screen-udp-boost .screen-settings-intro{margin:0}
+.screen-udp-boost,.screen-audio-settings{margin-top:14px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+.screen-udp-boost-row,.screen-audio-settings-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:6px}
+.screen-udp-boost .screen-enable,.screen-audio-settings .screen-enable{color:var(--text);font-weight:550;font-size:13px}
+.screen-udp-boost .screen-settings-intro,.screen-audio-settings .screen-settings-intro{margin:0}
 .screen-udp-detail{font-size:11.5px;color:var(--muted);line-height:1.45;margin:6px 0 0;font-family:var(--font-mono,ui-monospace,monospace);overflow-wrap:anywhere}
-.screen-udp-status{font-size:11.5px;color:var(--muted);white-space:nowrap}
-.screen-udp-status[data-state="connected"]{color:var(--accent);font-weight:550}
-.screen-udp-status[data-state="fallback_tcp"]{color:var(--text)}
-.screen-udp-status[data-state="unsupported"]{color:var(--muted)}
+.screen-udp-status,.screen-audio-status{font-size:11.5px;color:var(--muted);white-space:nowrap}
+.screen-udp-status[data-state="connected"],.screen-audio-status[data-state="connected"]{color:var(--accent);font-weight:550}
+.screen-udp-status[data-state="fallback_tcp"],.screen-audio-status[data-state="fallback_tcp"]{color:var(--text)}
+.screen-udp-status[data-state="unsupported"],.screen-audio-status[data-state="unsupported"]{color:var(--muted)}
 
 /* Native mobile viewing owns the available window, independently of chat width.
    Safe insets use the shared tokens: env() on iOS (Capacitor injects no
@@ -209,7 +213,7 @@
    captions. Close, More, and inactive Drag return with the keyboard's dismissal;
    an open More sheet or active Drag mode keeps its toggle. The rail still
    scrolls if even that is short. */
-html[data-keyboard-open="true"] .screen-mobile.screen-landscape :is(.screen-rail-close,.screen-rail-more[aria-expanded=false],.screen-rail-drag[aria-pressed=false],.screen-rail-label){display:none}
+html[data-keyboard-open="true"] .screen-mobile.screen-landscape :is(.screen-rail-close,.screen-rail-more[aria-expanded=false],.screen-rail-drag[aria-pressed=false],.screen-rail-audio,.screen-rail-label){display:none}
 html[data-keyboard-open="true"] .screen-mobile.screen-landscape .screen-rail{padding:4px 0}
 html[data-keyboard-open="true"] .screen-mobile.screen-landscape .screen-rail-group.screen-rail-session{padding-top:8px;gap:8px}
 /* Status label: one line, out of the way of touches on the picture. */

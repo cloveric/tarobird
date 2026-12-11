@@ -51,8 +51,13 @@ export function installDesktopLifecycle(electron, { createWindow, addon, icon, p
   const trayMenu = () => {
     if (!tray) return;
     const loc = resolveElectronLocale({ app });
+    const anyAudio = sharing.some(item => item.audio);
     const shared = sharing.length ? [
-      ...sharing.map(item => ({ enabled: false, label: pickElectronCopy(loc, {
+      ...sharing.map(item => ({ enabled: false, label: pickElectronCopy(loc, item.audio ? {
+        zh: `正在共享屏幕和声音：${item.deviceName}${item.controlling ? '（控制中）' : '（查看中）'}`,
+        en: `Sharing screen & sound with ${item.deviceName}${item.controlling ? ' (controlling)' : ' (viewing)'}`,
+        ja: `画面と音声を共有中：${item.deviceName}${item.controlling ? '（操作中）' : '（表示中）'}`,
+      } : {
         zh: `正在共享屏幕：${item.deviceName}${item.controlling ? '（控制中）' : '（查看中）'}`,
         en: `Sharing screen with ${item.deviceName}${item.controlling ? ' (controlling)' : ' (viewing)'}`,
         ja: `画面を共有中：${item.deviceName}${item.controlling ? '（操作中）' : '（表示中）'}`,
@@ -65,7 +70,11 @@ export function installDesktopLifecycle(electron, { createWindow, addon, icon, p
       { type: 'separator' },
       { role: 'quit', label: pickElectronCopy(loc, { zh: '退出', en: 'Quit', ja: '終了' }) },
     ]));
-    tray.setToolTip(sharing.length ? pickElectronCopy(loc, {
+    tray.setToolTip(sharing.length ? pickElectronCopy(loc, anyAudio ? {
+      zh: 'TaroBird · 正在共享屏幕和声音',
+      en: 'TaroBird · sharing screen & sound',
+      ja: 'TaroBird · 画面と音声を共有中',
+    } : {
       zh: 'TaroBird · 正在共享屏幕',
       en: 'TaroBird · sharing screen',
       ja: 'TaroBird · 画面を共有中',
