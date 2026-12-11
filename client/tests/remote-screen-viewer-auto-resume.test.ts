@@ -9,7 +9,10 @@ import {
   RemoteScreenViewer,
   SCREEN_AUTO_RESUME_ALLOWLIST,
   SCREEN_AUTO_RESUME_BACKOFF_MS,
+  SCREEN_AUTO_RESUME_GLOBAL_MAX,
+  SCREEN_AUTO_RESUME_GLOBAL_WINDOW_MS,
   SCREEN_AUTO_RESUME_MAX_ATTEMPTS,
+  SCREEN_AUTO_RESUME_STABLE_MS,
   SCREEN_AUTO_RESUME_WINDOW_MS,
   type ViewerState,
 } from "../src/remote-screen-viewer.js";
@@ -264,6 +267,9 @@ describe("isAutoResumeEligibleReason (default-closed security allowlist)", () =>
     expect(SCREEN_AUTO_RESUME_WINDOW_MS).toBe(60_000);
     expect(SCREEN_AUTO_RESUME_BACKOFF_MS).toEqual([1_000, 2_000, 4_000, 8_000]);
     expect(SCREEN_AUTO_RESUME_MAX_ATTEMPTS).toBe(4);
+    expect(SCREEN_AUTO_RESUME_STABLE_MS).toBe(60_000);
+    expect(SCREEN_AUTO_RESUME_GLOBAL_MAX).toBe(5);
+    expect(SCREEN_AUTO_RESUME_GLOBAL_WINDOW_MS).toBe(600_000);
   });
 
   it.each([
@@ -274,6 +280,8 @@ describe("isAutoResumeEligibleReason (default-closed security allowlist)", () =>
     "screen_lease_expired",
     "screen_renew_expired",
     "screen_input_stale",
+    "screen_stream_changed",
+    "screen_decode_failed",
   ])("allows explicitly allowlisted transient reason: %s", reason => {
     expect(SCREEN_AUTO_RESUME_ALLOWLIST.has(reason)).toBe(true);
     expect(isAutoResumeEligibleReason(reason)).toBe(true);
@@ -284,7 +292,6 @@ describe("isAutoResumeEligibleReason (default-closed security allowlist)", () =>
     null,
     "",
     "screen_control_stopped",
-    "screen_stream_changed",
     "screen_local_takeover",
     "screen_takeover_unavailable",
     "screen_input_denied",
@@ -370,6 +377,7 @@ describe("RemoteScreenViewer bounded auto-resume on allowlisted transient drops"
     "screen_lease_expired",
     "screen_renew_expired",
     "screen_input_stale",
+    "screen_decode_failed",
   ])("auto-resumes after Host transient drop reason: %s", async reason => {
     const rig = await startTcpControlling();
 
@@ -825,6 +833,87 @@ describe("RemoteScreenViewer bounded auto-resume on allowlisted transient drops"
     // Advancing past the original deadline must not send a duplicate release.
     await vi.advanceTimersByTimeAsync(1_000);
     expect(rigB.releases().length).toBe(releasesBeforeB + 1);
+  });
+});
+
+describe("RemoteScreenViewer auto-resume loop bounds and non-human stream resets", () => {
+  /** Sends fresh frames until the next control request (or `limitMs`). */
+  async function framesUntilControl(rig: Awaited<ReturnType<typeof createRig>>, before: number, limitMs = 20_000) {
+    for (let elapsed = 0; elapsed < limitMs && rig.controls().length === before; elapsed += 250) {
+      rig.tcpFrame();
+      await vi.advanceTimersByTimeAsync(250);
+    }
+    return rig.controls().length > before;
+  }
+
+  it("gives up when every reclaim is dropped again at once (no reset of attempts or window on reclaim)", async () => {
+    const rig = await startTcpControlling();
+    const start = performance.now();
+    let gen = 3;
+    rig.dropControl("screen_lease_expired", {}, 2);
+    // Reclaim -> immediate drop, as long as the viewer keeps asking.
+    for (let loop = 0; loop < 11 && !rig.viewer.state.autoResumeExhausted; loop++) {
+      if (!await framesUntilControl(rig, rig.controls().length)) break;
+      rig.grantTcpControl(gen, String.fromCharCode(98 + loop));
+      expect(rig.viewer.state.controlling).toBe(true);
+      rig.dropControl("screen_lease_expired", {}, gen++);
+    }
+    expect(rig.viewer.state).toMatchObject({ controlling: false, pending: false, autoResuming: false, autoResumeExhausted: true });
+    const automatic = rig.controls().length - 1;
+    expect(automatic).toBe(SCREEN_AUTO_RESUME_MAX_ATTEMPTS);
+    // Backoff kept growing across reclaims: 1 + 2 + 4 + 8 s, never 11 requests in 11 s.
+    expect(performance.now() - start).toBeGreaterThanOrEqual(15_000);
+
+    // No further automatic request even with fresh pictures for two minutes.
+    for (let i = 0; i < 120; i++) { await vi.advanceTimersByTimeAsync(1_000); rig.tcpFrame(); }
+    expect(rig.controls()).toHaveLength(1 + automatic);
+  });
+
+  it("starts a new episode only after a reclaimed lease was held 60 s, and caps automatic requests at 5 per 10 minutes", async () => {
+    const rig = await startTcpControlling();
+    let gen = 3;
+    for (let cycle = 0; cycle < SCREEN_AUTO_RESUME_GLOBAL_MAX; cycle++) {
+      rig.dropControl("screen_lease_expired", {}, gen - 1);
+      expect(rig.viewer.state.autoResuming).toBe(true);
+      const before = rig.controls().length;
+      const lostAt = performance.now();
+      expect(await framesUntilControl(rig, before)).toBe(true);
+      // A fresh episode each time: the first backoff step (1 s), not a carried-over longer one.
+      expect(performance.now() - lostAt).toBeLessThan(SCREEN_AUTO_RESUME_BACKOFF_MS[1]);
+      rig.grantTcpControl(gen++, String.fromCharCode(98 + cycle));
+      expect(rig.viewer.state.controlling).toBe(true);
+      // Hold the reclaimed lease past the stability period.
+      for (let held = 0; held <= SCREEN_AUTO_RESUME_STABLE_MS; held += 500) {
+        await vi.advanceTimersByTimeAsync(500);
+        rig.tcpFrame();
+      }
+      expect(rig.viewer.state.controlling).toBe(true);
+    }
+    // Five automatic requests in about five minutes: the next loss gives up at once, visibly.
+    rig.dropControl("screen_lease_expired", {}, gen - 1);
+    expect(rig.viewer.state).toMatchObject({ controlling: false, autoResuming: false, autoResumeExhausted: true });
+    const total = rig.controls().length;
+    for (let i = 0; i < 30; i++) { await vi.advanceTimersByTimeAsync(1_000); rig.tcpFrame(); }
+    expect(rig.controls()).toHaveLength(total);
+  });
+
+  it("auto-resumes when the Host resets the stream under a held lease without a reason, but not after our own Stop", async () => {
+    const rig = await startTcpControlling();
+    // Host stream reset: lease gone, no reason, next generation.
+    rig.deliver({ type: "state", session: { ...baseSession, state: "connecting" }, serverTime: Date.now(), streamGeneration: 3 });
+    expect(rig.viewer.state).toMatchObject({ controlling: false, autoResuming: true, autoResumeExhausted: false });
+    rig.tcpStream(3);
+    expect(await framesUntilControl(rig, 1)).toBe(true);
+    expect(rig.controls()).toHaveLength(2);
+    rig.grantTcpControl(4, "b");
+    expect(rig.viewer.state).toMatchObject({ controlling: true, autoResuming: false });
+
+    // Our own Stop, then the Host's echo without a reason: never armed.
+    rig.viewer.release();
+    rig.dropControl(undefined, {}, 4);
+    expect(rig.viewer.state).toMatchObject({ controlling: false, autoResuming: false, autoResumeExhausted: false });
+    for (let i = 0; i < 10; i++) { await vi.advanceTimersByTimeAsync(1_000); rig.tcpFrame(); }
+    expect(rig.controls()).toHaveLength(2);
   });
 });
 
