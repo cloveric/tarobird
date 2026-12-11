@@ -30,6 +30,7 @@ import { canOfferDesktopJoin, readDesktopJoinIntent, writeDesktopJoinIntent, typ
 import { isDesktop, isElectron } from "./desktop-bridge.js";
 import { DesktopUpdateNotice, startDesktopUpdateChecks } from "./DesktopUpdates.js";
 import { clearWorkbenchBrowserData } from "./workbench-reset.js";
+import { clearHostWakeConfig } from "./host-wake.js";
 import { maintainSystemPush } from "./system-push.js";
 import { maintainUnifiedPush, unregisterHostNotifications, migrateLegacyUnifiedPush } from "./unifiedpush.js";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode, type RefObject } from "react";
@@ -1133,7 +1134,7 @@ function HostManager({ registry, entries, pool, close, add, settings, history }:
         await registry.beginRemoval(entry.host.id); setRemoval(undefined);
       }
       await pool.refresh();
-      await registry.finishRemoval(entry.host.id, entry.host.registrationId, { shared: clearHostShares, push: clearHostPush, browser: (host, scopes) => clearWorkbenchBrowserData(host.publicKey, scopes), key: deleteNativeIdentity }, value => { step = value; });
+      await registry.finishRemoval(entry.host.id, entry.host.registrationId, { shared: clearHostShares, push: clearHostPush, browser: (host, scopes) => clearWorkbenchBrowserData(host.publicKey, scopes), wake: host => clearHostWakeConfig(host.id), key: deleteNativeIdentity }, value => { step = value; });
       setRemoval(undefined);
     } catch (e) { setError(step ? hostCleanupError(step) : e instanceof Error ? e.message : t("操作失败")); } finally { setBusy(false); }
   }

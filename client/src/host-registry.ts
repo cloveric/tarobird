@@ -55,6 +55,7 @@ export type HostRemovalBackend = {
   shared: (host: RuntimeHost) => Promise<void>;
   push: (host: RuntimeHost) => Promise<void>;
   browser: (host: RuntimeHost, scopes: BrowserScope[]) => Promise<void>;
+  wake?: (host: RuntimeHost) => Promise<void>;
   key: (keyRef: string) => Promise<void>;
 };
 function publicRecord({ pendingIdentity: _pendingIdentity, cleaned: _cleaned, cacheOwned: _cacheOwned, ...host }: StoredHost): RuntimeHost { return host; }
@@ -385,6 +386,7 @@ export class HostRegistry {
         // registry/key in that case, never its replacement's website data.
         await step("browser", async () => { if (cache) await backend.browser(host, await cache.workbenchBrowserScopes(host.publicKey)); });
         await step("key", async () => {
+          if (cache) await backend.wake?.(host);
           if (!record!.keyRef) return;
           if (!cache) {
             const current = new ClientCache(record!.databaseName);
