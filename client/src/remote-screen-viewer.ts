@@ -631,8 +631,9 @@ export class RemoteScreenViewer {
     } else if (event.type === "state") {
       if (event.session.generation !== this.join.session.generation || event.session.id !== this.join.session.id) throw new Error("screen_session_changed");
       if (event.streamGeneration && this.stream && event.streamGeneration > this.stream.streamGeneration) { this.clearMove(); this.clearKeyframeTimer(); this.picture = undefined; this.frames.clear(); this.closeDecoder(); this.stream = undefined; ++this.streamEpoch; this.metricsTracker.resetStream(event.streamGeneration); }
-      if (event.streamGeneration && event.streamGeneration > this.minimumGeneration) {
-        this.minimumGeneration = event.streamGeneration;
+      const newerGeneration = !!event.streamGeneration && event.streamGeneration > this.minimumGeneration;
+      if (newerGeneration) {
+        this.minimumGeneration = event.streamGeneration!;
         if (this.rtcActive) { this.rtcStartedAt = performance.now(); this.picture = undefined; this.clearMove(); ++this.streamEpoch; }
       }
       if (!event.session.controlAllowed || event.session.reason && !event.lease && !event.controlPending) this.controlRequested = false;
@@ -642,6 +643,14 @@ export class RemoteScreenViewer {
       if (permitted && !event.lease && !event.controlPending) this.controlRequested = false;
       const lease = permitted ? event.lease : undefined;
       if (!lease) { this.rtcFallbackHandover = false; this.handoverStartedAt = undefined; }
+      // The Hub restarted TCP at a newer generation and kept this lease (it
+      // closed a UDP attempt that had stamped a frame): a handover, not a
+      // release. Keep control through the new stream until its first picture,
+      // bounded by the handover stale check; held input was lifted by the reset.
+      if (this.rtcHandover && newerGeneration && !this.rtcActive && lease && lease.id === this.lease?.id) {
+        this.heldKeys.clear(); this.heldButtons.clear();
+        this.rtcFallbackHandover = true; this.handoverStartedAt ??= performance.now();
+      }
       if (lease?.id !== this.lease?.id) {
         this.update({ pointer: lease && this.join.localCursor ? "embedded" : undefined });
         this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear(); this.lastRenewAt = -Infinity;

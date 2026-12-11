@@ -7,7 +7,7 @@
 // 6. Brief ICE disconnected blip recovers within bounded grace; sustained disconnect retires cleanly
 // 7. Route-aware jitter/playout targets avoid 0 ms judder and initial direct connect survives past 1800 ms
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { ScreenJoin } from "../../src/client-protocol/remote-screen.js";
+import { SCREEN_FRAME_FRESH_MS, type ScreenJoin } from "../../src/client-protocol/remote-screen.js";
 import { SCREEN_RTC_INPUT_CHANNEL, SCREEN_RTC_SEQUENCE_START, type ScreenRtcFrame, type ScreenRtcMode } from "../../src/client-protocol/screen-rtc.js";
 import { writeScreenFrame } from "../../src/client-protocol/screen-wire.js";
 import { RemoteScreenViewer, SCREEN_CONTROL_UPGRADE_WAIT_MS, type ViewerState } from "../src/remote-screen-viewer.js";
@@ -514,6 +514,46 @@ it("UDP -> TCP fallback and DataChannel close during active control hand input b
     frameSequence: tcpSeq,
     event: { kind: "key", code: "KeyB", down: true },
   });
+  lab.viewer.dispose();
+});
+
+it("keeps TCP control when the Hub restarts TCP after closing a background UDP attempt that never activated", async () => {
+  const lab = await createLab({ holdOffer: true });
+  lab.tcpStream(1);
+  lab.tcpPaint();
+  await vi.advanceTimersByTimeAsync(SCREEN_CONTROL_UPGRADE_WAIT_MS + 10);
+  lab.tcpPaint();
+  lab.viewer.control();
+  const lease = leaseOf("L");
+  lab.deliver({ type: "state", session, serverTime: Date.now(), streamGeneration: 2, controlPending: true });
+  lab.tcpStream(2);
+  lab.tcpPaint();
+  lab.deliver({ type: "state", session: { ...session, state: "controlling" }, serverTime: Date.now(), streamGeneration: 2, lease });
+  expect(lab.viewer.state).toMatchObject({ controlling: true, fresh: true, inputTransport: "tcp" });
+  expect(lab.viewer.input({ kind: "key", code: "KeyA", down: true })).toBe(true);
+
+  // The background UDP attempt never paints here. The target stamped one frame,
+  // so the Hub's closeRtc() restarts TCP at generation 3 and keeps the same lease.
+  lab.deliver({ type: "state", session: { ...session, state: "controlling" }, serverTime: Date.now(), streamGeneration: 3, lease });
+  lab.tcpStream(3);
+  expect(lab.viewer.state.controlling).toBe(true);
+  // No input against a picture from the retired generation.
+  expect(lab.viewer.input({ kind: "key", code: "KeyB", down: true })).toBe(false);
+  const tcpSeq = lab.tcpPaint();
+  await vi.advanceTimersByTimeAsync(50);
+  expect(lab.viewer.state).toMatchObject({ state: "controlling", controlling: true, fresh: true, inputTransport: "tcp" });
+  expect(lab.viewer.state.reason).toBeUndefined();
+  expect(lab.posts("release")).toHaveLength(0);
+  expect(lab.viewer.input({ kind: "key", code: "KeyB", down: true })).toBe(true);
+  expect(lab.posts("input").at(-1)).toMatchObject({ leaseId: lease.id, frameSequence: tcpSeq, event: { kind: "key", code: "KeyB", down: true } });
+
+  // The kept lease is bounded: if the restarted TCP stream never paints, control is released as stale.
+  lab.deliver({ type: "state", session: { ...session, state: "controlling" }, serverTime: Date.now(), streamGeneration: 4, lease });
+  lab.tcpStream(4);
+  expect(lab.viewer.state.controlling).toBe(true);
+  await vi.advanceTimersByTimeAsync(SCREEN_FRAME_FRESH_MS + 750);
+  expect(lab.viewer.state).toMatchObject({ controlling: false, reason: "screen_frame_stale" });
+  expect(lab.posts("release")).toHaveLength(1);
   lab.viewer.dispose();
 });
 
