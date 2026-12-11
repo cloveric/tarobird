@@ -26,6 +26,10 @@ removed.
   or page actions touching `https://accounts.google.com` still stop and return
   `needs_user` (`google_sign_in_requires_user`) while handing tab control to
   the user (`control: 'user'`). Bots never enter Google credentials.
+  A tab whose last driver was the Bot treats any later main-frame Google
+  sign-in as Bot-initiated until the person's own input in that tab, and a Bot
+  click that lands in an `accounts.google.com` frame (One Tap) is refused.
+  Background Google subframes (cookie rotation) are held only during a Bot step.
 - **No cookie import**: Google sign-in cookies are never imported from external
   browsers; users sign in directly inside the built-in browser.
 - **Session isolation unchanged**: Web tabs stay sandboxed with no App preload

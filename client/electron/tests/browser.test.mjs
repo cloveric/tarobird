@@ -262,6 +262,90 @@ test('accounts.google.com subframes during Bot browsing are prevented without ta
   f.browser.dispose();
 });
 
+test('a tab the Bot drove last treats later main-frame Google sign-in as Bot-initiated until trusted user input there', async () => {
+  const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=public-example';
+  let clock = Date.now();
+  const f = fixture({ options: { now: () => clock } });
+  await f.call({ action: 'open', tab: 't1', url: 'https://app.example/', requestId: 'open-1' });
+  await f.layout([{ tab: 't1', x: 0, y: 0, width: 600, height: 400 }]);
+  const contents = f.children[0].webContents;
+  contents.page.prepare = { x: 20, y: 20, target: { tag: 'button', name: 'Sign in with Google' } };
+  contents.page.settle = { delivered: true };
+  assert.equal((await f.call({ action: 'click', tab: 't1', ref: 'r1.0.1', requestId: 'click-1' })).status, 'ok');
+  // Well after the synthetic-input window (the page fetched its OAuth URL first).
+  clock += 60_000;
+  const late = { url: authUrl, isMainFrame: true, preventDefault() { this.prevented = true; } };
+  contents.emit('will-frame-navigate', late);
+  assert.equal(late.prevented, true);
+  assert.equal((await f.call({ action: 'list' })).tabs[0].control, 'user');
+  assert.ok(f.events.some(event => event.kind === 'blocked' && event.reason === 'google_sign_in_requires_user'));
+  // Background Google subframes (cookie rotation) still load outside a Bot step.
+  const rotate = { url: 'https://accounts.google.com/RotateCookiesPage?origin=https://www.youtube.com', isMainFrame: false, preventDefault() { this.prevented = true; } };
+  contents.emit('will-frame-navigate', rotate);
+  assert.equal(rotate.prevented, undefined);
+  // The person's own input in that tab makes the next sign-in theirs.
+  contents.emit('input-event', {}, { type: 'mouseDown' });
+  const own = { url: authUrl, isMainFrame: true, preventDefault() { this.prevented = true; } };
+  contents.emit('will-frame-navigate', own);
+  assert.equal(own.prevented, undefined);
+  f.browser.dispose();
+
+  // A page the Bot opened that redirects on its own, with no Bot step running.
+  const g = fixture();
+  await g.call({ action: 'open', tab: 't2', url: 'https://app.example/', requestId: 'open-2' });
+  const redirect = { url: authUrl, isMainFrame: true, preventDefault() { this.prevented = true; } };
+  g.children[0].webContents.emit('will-redirect', redirect);
+  assert.equal(redirect.prevented, true);
+  assert.equal((await g.call({ action: 'list' })).tabs[0].control, 'user');
+  // A person-opened tab keeps its in-tab Google sign-in.
+  await g.call({ action: 'open', tab: 't3', url: 'https://app.example/', source: 'user' });
+  const userRedirect = { url: authUrl, isMainFrame: true, preventDefault() { this.prevented = true; } };
+  g.children[1].webContents.emit('will-redirect', userRedirect);
+  assert.equal(userRedirect.prevented, undefined);
+  g.browser.dispose();
+});
+
+test('Bot click or pointClick landing in an accounts.google.com frame is refused and handed to the user', async () => {
+  for (const mode of ['pointClick', 'click']) {
+    const f = fixture();
+    await f.call({ action: 'open', tab: 't1', url: 'https://app.example/', requestId: 'open-1' });
+    await f.layout([{ tab: 't1', x: 0, y: 0, width: 600, height: 400 }]);
+    const contents = f.children[0].webContents;
+    // One Tap loads by itself, outside any Bot step, and is not blocked.
+    const oneTap = { url: 'https://accounts.google.com/gsi/iframe/select?client_id=demo', isMainFrame: false, preventDefault() { this.prevented = true; } };
+    contents.emit('will-frame-navigate', oneTap);
+    assert.equal(oneTap.prevented, undefined);
+    contents.page.observe = { scroll: { x: 0, y: 0 }, elements: [], text: '' };
+    contents.page.pointTarget = { scroll: { x: 0, y: 0 }, target: { tag: 'iframe', name: 'Sign in with Google Dialog' }, frame: true, frameOrigin: 'https://accounts.google.com' };
+    contents.page.prepare = { x: 20, y: 20, target: { tag: 'div', name: 'Sign in with Google Dialog' }, frameOrigin: 'https://accounts.google.com' };
+    contents.page.settle = { delivered: true };
+    const observed = await f.call({ action: 'observe', tab: 't1' });
+    const receipt = mode === 'pointClick'
+      ? await f.call({ action: 'click', tab: 't1', point: { x: 20, y: 20 }, snapshot: observed.snapshot, requestId: 'pc-1' })
+      : await f.call({ action: 'click', tab: 't1', ref: 'r1.0.1', requestId: 'c-1' });
+    assert.equal(receipt.status, 'needs_user', mode);
+    assert.equal(receipt.error, 'google_sign_in_requires_user', mode);
+    assert.equal(receipt.control, 'user', mode);
+    assert.equal(contents.inputs.length, 0, `${mode}: no input reaches the Google frame`);
+    assert.equal(contents.calls.at(-1).operation, 'settle', `${mode}: the page mark is released`);
+    f.browser.dispose();
+  }
+  // Other cross-origin frames (e.g. an embedded player) still take Bot clicks.
+  const f = fixture();
+  await f.call({ action: 'open', tab: 't1', url: 'https://app.example/', requestId: 'open-1' });
+  await f.layout([{ tab: 't1', x: 0, y: 0, width: 600, height: 400 }]);
+  const contents = f.children[0].webContents;
+  contents.page.observe = { scroll: { x: 0, y: 0 }, elements: [], text: '' };
+  contents.page.pointTarget = { scroll: { x: 0, y: 0 }, target: { tag: 'iframe', name: 'Video' }, frame: true, frameOrigin: 'https://www.youtube.com' };
+  contents.page.settle = { delivered: true };
+  const observed = await f.call({ action: 'observe', tab: 't1' });
+  const receipt = await f.call({ action: 'click', tab: 't1', point: { x: 20, y: 20 }, snapshot: observed.snapshot, requestId: 'pc-2' });
+  assert.equal(receipt.status, 'ok');
+  assert.equal(receipt.control, 'bot');
+  assert.equal(contents.inputs.length, 3);
+  f.browser.dispose();
+});
+
 test('Bot click, pointClick and press triggering Google sign-in navigation, redirect or popup settle as needs_user', async () => {
   const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=public-example';
   const signinUrl = 'https://accounts.google.com/v3/signin/identifier';

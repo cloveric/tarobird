@@ -165,11 +165,11 @@ export class WorkbenchBrowser {
         if (args.targetRequestId) return this.#cancelTarget(args, tab, key);
         return this.#receipt(args, tab, 'ok', { cancelled: this.#interrupt(tab, 'cancelled', 'cancelled', false) });
       case 'takeover':
-        tab.control = 'user'; tab.botOpenedUntil = 0; tab.botOpener = undefined; this.#interrupt(tab, 'user_control', 'paused', true);
+        tab.control = 'user'; tab.actor = 'user'; tab.botOpener = undefined; this.#interrupt(tab, 'user_control', 'paused', true);
         this.#emit({ kind: 'control', tab: tab.id, control: 'user' }); return this.#receipt(args, tab, 'ok');
       case 'resume':
         if (tab.revoked) throw new BrowserError('scope_revoked');
-        tab.control = 'bot'; tab.botOpenedUntil = 0; tab.botOpener = undefined; tab.epoch++;
+        tab.control = 'bot'; tab.botOpener = undefined; tab.epoch++;
         this.#emit({ kind: 'control', tab: tab.id, control: 'bot' }); return this.#receipt(args, tab, 'ok', { observeRequired: true });
       case 'close': {
         const result = await this.#close(tab, { prompt: source === 'user', force: args.force === true && source === 'user', reason: source });
@@ -186,7 +186,7 @@ export class WorkbenchBrowser {
     if (args.action !== 'wake' && tab.state === 'sleeping') throw new BrowserError('tab_sleeping');
     const task = { args, source, active, tab, generation: this.#generation, dispatched: false, cancelled: null };
     if (source === 'user') {
-      if (MUTATING.has(args.action)) { tab.botOpenedUntil = 0; tab.botOpener = undefined; this.#interrupt(tab, 'user_input', 'paused', true); }
+      if (MUTATING.has(args.action)) { tab.actor = 'user'; tab.botOpener = undefined; this.#interrupt(tab, 'user_input', 'paused', true); }
       return this.#execute(tab, task);
     }
     return new Promise(resolve => {
@@ -202,6 +202,8 @@ export class WorkbenchBrowser {
     if (task.queued) { tab.current = task; this.#activity(tab); }
     try {
       this.#check(tab, task);
+      // The tab's last driver decides who started a later Google sign-in.
+      if (task.source === 'bot' && MUTATING.has(task.args.action)) tab.actor = 'bot';
       // A late page reply after the deadline must not dispatch input anymore.
       const timeout = new Promise((_, reject) => { timer = setTimeout(() => { task.cancelled ??= { code: 'timeout', status: 'failed' }; reject(new BrowserError('timeout', task.dispatched ? 'unknown' : 'failed')); }, ms); });
       // A timed-out Bot input step may still be finishing on the page. The next
@@ -406,6 +408,7 @@ export class WorkbenchBrowser {
     this.#ref(tab, args.ref);
     const token = randomUUID(), target = await this.#page(tab, 'prepare', { op: 'click', ref: args.ref, token }, task);
     this.#check(tab, task);
+    if (isGoogleSignInURL(target.frameOrigin)) await this.#refuseGoogleFrame(tab, token, target.frameOrigin);
     const contents = tab.contents, zoom = contents.getZoomFactor(), x = Math.round(target.x * zoom), y = Math.round(target.y * zoom);
     const before = { url: contents.getURL(), navigation: tab.navigation, starts: tab.starts };
     task.dispatched = true; this.#mark(tab);
@@ -420,6 +423,7 @@ export class WorkbenchBrowser {
     const token = randomUUID(), target = await this.#page(tab, 'pointTarget', { x: args.point.x, y: args.point.y, token }, task);
     if (target.scroll.x !== snapshot.scroll?.x || target.scroll.y !== snapshot.scroll?.y) { await this.#page(tab, 'settle', { token }).catch(() => {}); throw new BrowserError('stale_snapshot'); }
     this.#check(tab, task);
+    if (target.frame && isGoogleSignInURL(target.frameOrigin)) await this.#refuseGoogleFrame(tab, token, target.frameOrigin);
     const contents = tab.contents, zoom = contents.getZoomFactor(), x = Math.round(args.point.x * zoom), y = Math.round(args.point.y * zoom);
     const before = { url: contents.getURL(), navigation: tab.navigation, starts: tab.starts };
     task.dispatched = true; this.#mark(tab);
@@ -427,6 +431,13 @@ export class WorkbenchBrowser {
     contents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
     contents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
     return this.#settle(args, tab, task, token, before, { target: target.target, frame: target.frame });
+  }
+  /** A Bot click landing in a Google Accounts frame (One Tap, account chooser)
+   * could sign in without a navigation or popup: refuse it, hand over. */
+  async #refuseGoogleFrame(tab, token, origin) {
+    await this.#page(tab, 'settle', { token }).catch(() => {});
+    this.#pauseBotForGoogleSignIn(tab, origin);
+    throw new BrowserError('google_sign_in_requires_user', 'needs_user');
   }
   /** Success needs evidence: the page saw a trusted event on the target, or a
    * navigation started. Otherwise the side effect is reported as unknown. */
@@ -492,7 +503,7 @@ export class WorkbenchBrowser {
     if (resetting.has(args.scope.host)) throw new BrowserError('scope_resetting', 'cancelled');
     if (this.#tabs.size >= this.limits.tabs) throw new BrowserError('tab_limit', 'needs_user');
     const url = args.url ? navigationURL(args.url) : 'about:blank';
-    const tab = this.#newTab({ id: args.tab, scope: args.scope, key, url, title: args.title ?? '' });
+    const tab = this.#newTab({ id: args.tab, scope: args.scope, key, url, title: args.title ?? '', actor: args.source === 'user' ? 'user' : 'bot' });
     if (args.restore) { this.#emitState(tab); return this.#receipt(args, tab, 'ok', { restored: true }); }
     const task = { args: { ...args, action: 'wake' }, source: args.source ?? 'bot', active, tab, generation: this.#generation, dispatched: false, cancelled: null };
     // Until its page exists a Bot open may wait for a background page to
@@ -508,8 +519,8 @@ export class WorkbenchBrowser {
     if (task.cancelled && !task.dispatched && !this.#live(tab)) { this.#forget(tab, 'cancelled'); result = { ...result, ...this.#state(tab) }; }
     return { ...result, action: 'open' };
   }
-  #newTab({ id, scope, key, url, title, opener, popup = false }) {
-    const tab = { id, scope: { ...scope }, key, url, title, opener, popup, state: 'sleeping', navigation: 0, epoch: 0, snapshot: 0, starts: 0, control: 'bot',
+  #newTab({ id, scope, key, url, title, opener, popup = false, actor }) {
+    const tab = { id, scope: { ...scope }, key, url, title, opener, popup, actor, state: 'sleeping', navigation: 0, epoch: 0, snapshot: 0, starts: 0, control: 'bot',
       visible: false, edited: false, crashed: false, audible: false, tasks: [], queue: Promise.resolve(), downloads: new Set(), uploads: new Set(), shownAt: 0, wakeOnShow: true };
     this.#tabs.set(id, tab);
     return tab;
@@ -611,8 +622,14 @@ export class WorkbenchBrowser {
     try { contents.setZoomMode('isolated'); } catch { /* not supported */ }
     this.#applyZoom(tab);
   }
+  /** Who started a main-frame Google sign-in or popup: the tab's last driver.
+   * A tab the Bot drove stays Bot-driven until trusted user input there. */
   #isBotDriven(tab) {
-    return tab.current?.source === 'bot' || this.now() < (tab.syntheticUntil ?? 0) || this.now() < (tab.botOpenedUntil ?? 0);
+    return tab.current?.source === 'bot' || tab.actor === 'bot';
+  }
+  /** Subframes (e.g. RotateCookiesPage) are held only during a Bot step. */
+  #inBotStep(tab) {
+    return tab.current?.source === 'bot' || this.now() < (tab.syntheticUntil ?? 0);
   }
   #pauseBotForGoogleSignIn(tab, url) {
     tab.control = 'user';
@@ -624,7 +641,6 @@ export class WorkbenchBrowser {
     for (let current = tab; current && !visited.has(current.id);) {
       visited.add(current.id);
       const nextId = current.botOpener;
-      current.botOpenedUntil = 0;
       current.botOpener = undefined;
       this.#pauseBotForGoogleSignIn(current, url);
       this.#interrupt(current, 'google_sign_in_requires_user', 'needs_user', true);
@@ -637,7 +653,7 @@ export class WorkbenchBrowser {
     return this.#receipt(args, tab, 'needs_user', { error: 'google_sign_in_requires_user', evidence: { committed: false } });
   }
   #guard(tab, event, url, main) {
-    if (isGoogleSignInURL(url) && this.#isBotDriven(tab)) {
+    if (isGoogleSignInURL(url) && (main ? this.#isBotDriven(tab) : this.#inBotStep(tab))) {
       event.preventDefault();
       if (main) this.#pauseBotForGoogleSignInChain(tab, url);
       return;
@@ -689,7 +705,7 @@ export class WorkbenchBrowser {
   }
   #userInput(tab, input) {
     if (!USER_INPUT.has(input.type) || this.now() < (tab.syntheticUntil ?? 0)) return;
-    tab.botOpenedUntil = 0; tab.botOpener = undefined;
+    tab.actor = 'user'; tab.botOpener = undefined;
     if (KEYBOARD.has(input.type)) tab.edited = true;
     // Counted for a compatibility switch: any input while it asks cancels it.
     tab.inputs = (tab.inputs ?? 0) + 1;
@@ -744,9 +760,9 @@ export class WorkbenchBrowser {
       outlivesOpener: true,
       overrideBrowserWindowOptions: { webPreferences: preferences },
       createWindow: options => {
-        const child = this.#newTab({ id: `w${randomUUID().replace(/-/g, '').slice(0, 24)}`, scope: tab.scope, key: tab.key, url: target.url, title: '', opener: tab.id, popup: isPopup });
+        const child = this.#newTab({ id: `w${randomUUID().replace(/-/g, '').slice(0, 24)}`, scope: tab.scope, key: tab.key, url: target.url, title: '', opener: tab.id, popup: isPopup, actor: botInitiated ? 'bot' : 'user' });
         if (isGoogleSignInURL(target.url)) child.control = 'user';
-        else if (botInitiated) { child.botOpenedUntil = this.now() + 5000; child.botOpener = tab.id; }
+        else if (botInitiated) child.botOpener = tab.id;
         this.#install(child, new this.electron.WebContentsView({ webContents: options.webContents, webPreferences: options.webPreferences ?? preferences }));
         void this.#defaultZoom(child).then(() => { this.#applyZoom(child); this.#emitState(child); });
         this.#emit({ kind: 'opened', tab: child.id, opener: tab.id, url: target.url, control: child.control });
