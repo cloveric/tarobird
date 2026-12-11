@@ -1,20 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { setLocale, t } from "../src/i18n.js";
 import { isDuplicateStepHeader, presentQuestionOption } from "../src/question-presentation.js";
 
 describe("isDuplicateStepHeader", () => {
   it("returns true when header is empty or whitespace", () => {
-    expect(isDuplicateStepHeader({ header: "", question: "这条视频你希望控制在多长?" })).toBe(true);
+    expect(isDuplicateStepHeader({ header: "", question: "这份示例报告你希望写多长?" })).toBe(true);
     expect(isDuplicateStepHeader({ header: "   ", question: "Favorite color?" })).toBe(true);
   });
 
   it("returns true when trimmed header matches trimmed question", () => {
     expect(isDuplicateStepHeader({
-      header: "这条视频你希望控制在多长?",
-      question: "这条视频你希望控制在多长?",
+      header: "这份示例报告你希望写多长?",
+      question: "这份示例报告你希望写多长?",
     })).toBe(true);
     expect(isDuplicateStepHeader({
-      header: "  主画风选哪一种？（上一条刚用过暖调书房） ",
-      question: "主画风选哪一种？（上一条刚用过暖调书房）",
+      header: "  封面配色选哪一种？（上一份刚用过浅蓝方案） ",
+      question: "封面配色选哪一种？（上一份刚用过浅蓝方案）",
     })).toBe(true);
   });
 
@@ -32,16 +33,16 @@ describe("isDuplicateStepHeader", () => {
 
 describe("presentQuestionOption", () => {
   it("extracts leading recommended marker and trailing Chinese explanation", () => {
-    const option = { label: "(Recommended) 3 分钟左右（约 1250 字，信息密度高、更利于完播）" };
+    const option = { label: "(Recommended) 中等篇幅（约 1200 字，要点完整、便于快速阅读）" };
     const presented = presentQuestionOption(option);
 
     expect(presented).toEqual({
-      title: "3 分钟左右",
-      description: "约 1250 字，信息密度高、更利于完播",
+      title: "中等篇幅",
+      description: "约 1200 字，要点完整、便于快速阅读",
       recommended: true,
     });
     // Never mutates the original option label.
-    expect(option.label).toBe("(Recommended) 3 分钟左右（约 1250 字，信息密度高、更利于完播）");
+    expect(option.label).toBe("(Recommended) 中等篇幅（约 1200 字，要点完整、便于快速阅读）");
   });
 
   it("handles Chinese and Japanese leading recommended markers with fullwidth or ASCII parentheses", () => {
@@ -64,27 +65,27 @@ describe("presentQuestionOption", () => {
 
   it("splits trailing Chinese parenthetical explanations when no explicit description exists", () => {
     expect(presentQuestionOption({
-      label: "4 分钟左右（约 1650 字，把 5 大亮点和细节全部讲透）",
+      label: "较长篇幅（约 1600 字，把 5 个模块和细节全部讲透）",
     })).toEqual({
-      title: "4 分钟左右",
-      description: "约 1650 字，把 5 大亮点和细节全部讲透",
+      title: "较长篇幅",
+      description: "约 1600 字，把 5 个模块和细节全部讲透",
       recommended: false,
     });
     expect(presentQuestionOption({
-      label: "2 分钟左右（约 800 字，短平快强钩子种草）",
+      label: "简短篇幅（约 800 字，只列结论和下一步）",
     })).toEqual({
-      title: "2 分钟左右",
-      description: "约 800 字，短平快强钩子种草",
+      title: "简短篇幅",
+      description: "约 800 字，只列结论和下一步",
       recommended: false,
     });
   });
 
   it("preserves explicit option descriptions instead of splitting trailing parentheticals", () => {
     expect(presentQuestionOption({
-      label: "(Recommended) 3 分钟左右（约 1250 字，信息密度高、更利于完播）",
+      label: "(Recommended) 中等篇幅（约 1200 字，要点完整、便于快速阅读）",
       description: "来自协议的官方说明",
     })).toEqual({
-      title: "3 分钟左右（约 1250 字，信息密度高、更利于完播）",
+      title: "中等篇幅（约 1200 字，要点完整、便于快速阅读）",
       description: "来自协议的官方说明",
       recommended: true,
     });
@@ -124,5 +125,15 @@ describe("presentQuestionOption", () => {
       description: undefined,
       recommended: false,
     });
+  });
+});
+
+describe("question step pill accessible name", () => {
+  afterEach(() => setLocale("zh"));
+
+  it.each(["zh", "en", "ja"] as const)("starts with the visible compact step label in %s (label in name)", (locale) => {
+    setLocale(locale);
+    const visible = t("第 {0} 题", 2);
+    expect(t("第 {0} 题：{1}", 2, "Pick a layout").startsWith(visible)).toBe(true);
   });
 });

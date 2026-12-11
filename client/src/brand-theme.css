@@ -1256,7 +1256,7 @@ dialog:focus{outline:none}
   .command-menu button{min-height:44px}
   .reply-preview{margin:0 16px}
   .search-results{padding:16px}
-  .question-steps button.question-step{min-height:34px}
+  .question-steps button.question-step{min-height:36px}
   .card-button{min-height:40px}
   .modal-scrim{padding:12px}
   .settings-panel,.new-chat-panel{padding:16px}

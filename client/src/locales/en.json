@@ -1372,7 +1372,7 @@
   "已回答 {0} 项": "{0} answered",
   "切换问题": "Navigate questions",
   "第 {0} 题": "Q{0}",
-  "第 {0} 题：{1}": "Question {0}: {1}",
+  "第 {0} 题：{1}": "Q{0}: {1}",
   "推荐": "Recommended",
   "请选择一项": "Choose one",
   "（选填）": " (optional)",

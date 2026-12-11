@@ -51,7 +51,7 @@
 :where(.question-preview) pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;background:var(--surface);padding:12px;border-radius:var(--radius-sm,6px)}
 :where(.question-footer){display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--border);padding-top:12px;margin-top:2px}
 :where(.question-footer.is-single){justify-content:flex-end}
-.question-footer button{min-height:36px;padding:0 14px;border-radius:var(--radius,8px);font-size:13.5px;font-weight:550;gap:4px}
+.question-footer button{min-height:40px;padding:0 14px;border-radius:var(--radius,8px);font-size:13.5px;font-weight:550;gap:4px}
 :where(.question-footer) button.question-secondary{border:1px solid var(--border);background:var(--raised,var(--bg));color:var(--grey)}
 :where(.question-footer) button.question-secondary:hover:not(:disabled){background:var(--hover);border-color:var(--border-strong,var(--border));color:var(--text)}
 :where(.question-footer) button.question-secondary:disabled{background:transparent;border-color:transparent;color:var(--muted)}
@@ -61,7 +61,7 @@
 @media(max-width:760px){
   .native-question{gap:10px}
   .question-steps{gap:5px}
-  .question-steps button.question-step{min-height:34px;padding:4px 9px}
+  .question-steps button.question-step{min-height:36px;padding:4px 9px}
   .question-steps button.question-step.is-compact{padding:4px 8px;gap:3px}
   .question-steps button.question-step:not(.is-compact){max-width:100%}
   .question-option{padding:11px;min-height:46px}

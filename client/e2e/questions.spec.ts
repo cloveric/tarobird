@@ -713,20 +713,20 @@ test("Antigravity 4-question Chinese card uses compact steps, parsed options, ex
   await mkdir(stateDir); await mkdir(workspace);
   await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "antigravity", antigravityRuntime: "acp", approvalMode: "normal", locale: "zh" }));
 
-  const q1Prompt = "这条视频你希望控制在多长?";
-  const q2Prompt = "主画风选哪一种？（上一条刚用过暖调书房）";
-  const q3Prompt = "插段画风想怎么搭配?";
-  const q4Prompt = "口播里关于 Neon 模型的表述口径怎么定?";
-  const q1Opt1 = "(Recommended) 3 分钟左右（约 1250 字，信息密度高、更利于完播）";
-  const q1Opt2 = "4 分钟左右（约 1650 字，把 5 大亮点和细节全部讲透）";
-  const q1Opt3 = "2 分钟左右（约 800 字，短平快强钩子种草）";
-  const q2Opt1 = "(Recommended) 现代极简白瓷科技感（干净利落、突出产品界面）";
-  const q2Opt2 = "深夜桌面暗调光影（氛围感强、适合技术向深度种草）";
-  const q3Opt1 = "高密度信息图表（重点拆解架构与流程）";
-  const q3Opt2 = "真实录屏加动效标注（直观展示实际操作）";
-  const q3Opt3 = "手绘白板概念图（轻松易懂、适合过渡）";
-  const q4Opt1 = "(Recommended) 强调多模型协作与顺手体验（不拉踩、偏客观实用）";
-  const q4Opt2 = "直接突出响应速度与代码质量优势（观点更鲜明）";
+  const q1Prompt = "这份示例报告你希望写多长?";
+  const q2Prompt = "封面配色选哪一种？（上一份刚用过浅蓝方案）";
+  const q3Prompt = "附录图示想怎么搭配?";
+  const q4Prompt = "结论部分的表述风格怎么定?";
+  const q1Opt1 = "(Recommended) 中等篇幅（约 1200 字，要点完整、便于快速阅读）";
+  const q1Opt2 = "较长篇幅（约 1600 字，把 5 个模块和细节全部讲透）";
+  const q1Opt3 = "简短篇幅（约 800 字，只列结论和下一步）";
+  const q2Opt1 = "(Recommended) 浅灰极简方案（干净利落、突出数据图表）";
+  const q2Opt2 = "深色高对比方案（层次分明、适合投屏演示）";
+  const q3Opt1 = "数据汇总表格（集中对比各项指标）";
+  const q3Opt2 = "流程示意图（直观展示处理步骤）";
+  const q3Opt3 = "简笔示意图（轻松易懂、适合过渡）";
+  const q4Opt1 = "(Recommended) 客观陈述为主（列出依据、语气平实）";
+  const q4Opt2 = "直接给出建议（观点更鲜明）";
 
   let elicitationResult: Record<string, unknown> | undefined;
   let pendingPromptId: number | string | undefined;
@@ -746,7 +746,7 @@ test("Antigravity 4-question Chinese card uses compact steps, parsed options, ex
           const msg = JSON.parse(line) as { id?: number | string; method?: string; params?: Record<string, unknown>; result?: Record<string, unknown> };
           if (!msg.method && msg.id === "elicit-803") {
             elicitationResult = msg.result;
-            emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-803-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "好的，已按你的 4 项选择开始构思视频脚本。" } } } });
+            emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-803-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "好的，已按你的 4 项选择开始构思示例报告。" } } } });
             if (pendingPromptId !== undefined) emit({ jsonrpc: "2.0", id: pendingPromptId, result: { stopReason: "end_turn" } });
             continue;
           }
@@ -814,15 +814,15 @@ test("Antigravity 4-question Chinese card uses compact steps, parsed options, ex
   const adapter = new AntigravityAcpAdapter("agy", { configPath: path.join(stateDir, "config.json"), workspacePath: workspace, spawnFn, killProcessTreeFn: () => {}, supportsSwarmFn: async () => true });
   const hub = await HubServer.start({ stateDir: path.join(root, "hub"), clientDir: path.resolve("dist") });
   const secret = randomBytes(32).toString("base64url");
-  await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('agy-neon','MBP-Neon',?)", [hashSecret(secret)]);
+  await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('agy-sample','示例 AGY 助手',?)", [hashSecret(secret)]);
   const gateway = await attachGateway({
-    stateDir, url: hub.instanceUrl.replace("http", "ws") + "/instance", botId: "agy-neon", secret, engine: "antigravity", runtime: createCoreServiceRuntime(),
+    stateDir, url: hub.instanceUrl.replace("http", "ws") + "/instance", botId: "agy-sample", secret, engine: "antigravity", runtime: createCoreServiceRuntime(),
     bridge: { handleAuthorizedMessage: async (input) => {
       const { sessionId } = await adapter.createSession(1);
       return adapter.sendUserMessage(sessionId, { text: input.text, files: [], locale: "zh", onApprovalRequest: input.onApprovalRequest });
     } },
   });
-  await hub.store.createConversation("owner", ["agy-neon"], "视频脚本构思", "agy-803");
+  await hub.store.createConversation("owner", ["agy-sample"], "示例报告构思", "agy-803");
   const desktopContext = await browser.newContext({ viewport: { width: 1360, height: 900 } });
   const phoneContext = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const desktop = await desktopContext.newPage(), phone = await phoneContext.newPage();
@@ -831,7 +831,7 @@ test("Antigravity 4-question Chinese card uses compact steps, parsed options, ex
     await page.goto(hub.url); await preparePairing(page, hub); await page.getByRole("button", { name: "配对此设备", exact: true }).click();
     await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
     await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" }); await waitForClientOnline(page);
-    await selectConversation(page, "视频脚本构思");
+    await selectConversation(page, "示例报告构思");
   }
 
   async function assertSingleRowSteps(page: Page) {
@@ -851,7 +851,7 @@ test("Antigravity 4-question Chinese card uses compact steps, parsed options, ex
 
   try {
     await pair(desktop); await pair(phone);
-    await desktop.getByRole("textbox", { name: "消息", exact: true }).fill("帮我构思下一条 TaroBird 介绍视频");
+    await desktop.getByRole("textbox", { name: "消息", exact: true }).fill("帮我构思一份示例报告");
     await desktop.getByRole("button", { name: "发送消息", exact: true }).click();
 
     for (const page of [desktop, phone]) {
@@ -864,12 +864,16 @@ test("Antigravity 4-question Chinese card uses compact steps, parsed options, ex
       await expect(form.getByRole("button", { name: `第 1 题：${q1Prompt}`, exact: true })).toHaveAttribute("aria-current", "step");
       await assertQuestionHeaderBodyAligned(page);
       await assertSingleRowSteps(page);
+      // Touch targets: phone step pills stay >= 36px; footer buttons >= 40px on desktop and 44px on phone.
+      const targetHeights = async (selector: string) => form.locator(selector).evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height));
+      if (page === phone) expect(Math.min(...await targetHeights(".question-steps button"))).toBeGreaterThanOrEqual(36);
+      expect(Math.min(...await targetHeights(".question-footer button"))).toBeGreaterThanOrEqual(page === phone ? 44 : 40);
 
       // Parsed option presentation: sleek title + recommended badge + muted description.
       const firstOption = form.locator(".question-option").first();
-      await expect(firstOption.locator(".question-option-title")).toHaveText("3 分钟左右");
+      await expect(firstOption.locator(".question-option-title")).toHaveText("中等篇幅");
       await expect(firstOption.locator(".question-recommended-badge")).toHaveText("推荐");
-      await expect(firstOption.locator(".question-description")).toHaveText("约 1250 字，信息密度高、更利于完播");
+      await expect(firstOption.locator(".question-description")).toHaveText("约 1200 字，要点完整、便于快速阅读");
       await expect(firstOption).not.toContainText("(Recommended)");
       await expect(form.getByRole("radio", { name: q1Opt1, exact: true })).toBeVisible();
 
@@ -924,7 +928,7 @@ test("Antigravity 4-question Chinese card uses compact steps, parsed options, ex
     // Step 2: expand compact Other textarea and enter custom answer.
     const q2Other = dForm.locator('textarea[name="q1_other"]');
     expect((await q2Other.boundingBox())!.height).toBeLessThan(60);
-    await q2Other.fill("极简白瓷主画面 + 轻暖光点缀");
+    await q2Other.fill("浅灰主色 + 少量蓝色点缀");
     expect((await q2Other.boundingBox())!.height).toBeGreaterThanOrEqual(70);
     await expect(dForm.locator(".question-custom.is-compact")).toHaveClass(/is-filled/);
     await desktop.locator(".rich-card.is-question-card").screenshot({ path: info.outputPath("agy-803-desktop-light-answered.png"), animations: "disabled" });
@@ -953,14 +957,14 @@ test("Antigravity 4-question Chinese card uses compact steps, parsed options, ex
     // Submit on desktop and verify exact AGY wire payload.
     await dForm.getByRole("button", { name: "提交", exact: true }).click();
     for (const page of [desktop, phone]) {
-      await expect(page.locator(".message-body").getByText("好的，已按你的 4 项选择开始构思视频脚本。", { exact: true })).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator(".message-body").getByText("好的，已按你的 4 项选择开始构思示例报告。", { exact: true })).toBeVisible({ timeout: 15_000 });
       await expect(page.getByRole("region", { name: "回答问题", exact: true })).toHaveCount(0);
     }
     expect(elicitationResult).toEqual({
       action: "accept",
       content: {
         q1: "1",
-        q2_other: "极简白瓷主画面 + 轻暖光点缀",
+        q2_other: "浅灰主色 + 少量蓝色点缀",
         q3: ["1", "2"],
         q4: "1",
       },
