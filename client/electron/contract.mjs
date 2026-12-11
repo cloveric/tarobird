@@ -20,6 +20,8 @@ export const DESKTOP_COMMANDS = Object.freeze([
   'desktop_cloud_account',
   'desktop_host_wake',
   'desktop_launch_links', 'desktop_autostart_get', 'desktop_autostart_set', 'desktop_set_global_shortcut', 'unread_count', 'desktop_notification_settings', 'desktop_network_settings',
+  // What Quit does with the local Host, and the one-shot start after "Quit and stop Host" (#814).
+  'desktop_quit_host_get', 'desktop_quit_host_set', 'desktop_quit_host_launch',
   'desktop_save_begin', 'desktop_save_write', 'desktop_save_commit', 'desktop_save_cancel', 'open_saved_file', 'reveal_saved_file',
   'desktop_notifications_supported', 'desktop_notification_permission', 'desktop_notification_context', 'desktop_notification_show',
   'desktop_notification_clear', 'desktop_notification_peek', 'desktop_notification_ack', 'desktop_notification_diagnostics',

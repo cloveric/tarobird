@@ -132,7 +132,10 @@ export async function recoverLocalController(registry: HostRegistry, pool: Pick<
     if (!current()) return false;
     const issue = status.publicKey && status.publicKey !== expectedKey ? "identity_changed"
       : status.directoryState && directoryIssues.has(status.directoryState) && status.directoryState !== "probe_failed" ? status.directoryState as LocalControllerIssue
-      : status.runtimeIssue && runtimeIssues.has(status.runtimeIssue) ? status.runtimeIssue : undefined;
+      : status.runtimeIssue && runtimeIssues.has(status.runtimeIssue) ? status.runtimeIssue
+      // Explicitly stopped while connected (the App's stop, `tarobot stop`):
+      // show the stopped state and its start entry, as at boot.
+      : status.running === false && status.hostEnabled === false ? "stopped" : undefined;
     // A previously authenticated connection can still handle questions and
     // approvals while its tasks finish. Do not deadlock drain behind pairing.
     if (issue === "runtime_waiting" || (issue === "runtime_restart_required" && desktopControllerSupported(status))

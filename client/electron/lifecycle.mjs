@@ -65,11 +65,16 @@ export async function probeLinuxStatusNotifierHost(env = process.env, { exec = p
 /** Application lifetime is independent of its visible window and the Host.
  * Closing hides the main window; quitting retires the desktop bridge while the
  * canonical detached Host follows its existing service lifecycle. */
-export function installDesktopLifecycle(electron, { createWindow, addon, icon, production = false, platform = process.platform, env = process.env, probeLinuxTrayHost = probeLinuxStatusNotifierHost, updating = () => false, prepareQuit, quitCancelled = () => {}, stopSharing = () => {} }) {
-  const { app, Menu, Tray, nativeImage, globalShortcut, dialog } = electron;
+export function installDesktopLifecycle(electron, { createWindow, addon, icon, production = false, platform = process.platform, env = process.env, probeLinuxTrayHost = probeLinuxStatusNotifierHost, updating = () => false, prepareQuit, quitCancelled = () => {}, stopSharing = () => {}, hostQuit }) {
+  const { app, Menu, Tray, nativeImage, globalShortcut, dialog, powerMonitor } = electron;
   // Register before ready: cold-start notification activation must not be lost.
   addon?.initializeNotifications();
   let window, creating, tray, linuxTrayHostAvailable = false, quitting = false, registered = false, restarting = false, prepared = false, preparing, sharing = [], emergency = false;
+  // Local Host at Quit (#814): asked once per quit attempt, before anything is
+  // prepared or torn down; the Host is stopped only after every other step
+  // that can still cancel this quit has agreed.
+  let hostDecision, deciding, hostStopped = false, stoppingHost, sessionEnding = false, closingWindow = false;
+  const cancelQuit = () => { quitting = false; restarting = false; prepared = false; hostDecision = undefined; hostStopped = false; closingWindow = false; quitCancelled(); };
   const STOP_SHORTCUT = 'Control+Alt+Command+Escape';
   let currentShowShortcut = 'CommandOrControl+Shift+T';
   const trayAllowed = platform !== 'linux' || !/^(1|true|yes|on)$/i.test(String(env?.TAROBIRD_NO_TRAY ?? '').trim());
@@ -98,9 +103,14 @@ export function installDesktopLifecycle(electron, { createWindow, addon, icon, p
             if (canCloseToTray()) { event.preventDefault(); window.hide(); return; }
             // On Linux without an available tray/AppIndicator, closing the main
             // window must quit through before-quit rather than stranding a hidden window.
+            // It is still a window close: it never asks about the local Host.
             event.preventDefault();
+            closingWindow = true;
             app.quit();
           });
+          // Windows session end: before-quit is not emitted then, but never
+          // let a later quit in this ending session ask about the Host.
+          for (const name of ['query-session-end', 'session-end']) window.on(name, () => { sessionEnding = true; });
           window.webContents.on('will-prevent-unload', event => {
             const loc = resolveElectronLocale({ app });
             const result = dialog.showMessageBoxSync(window, { type: 'question', title: 'TaroBird',
@@ -114,7 +124,7 @@ export function installDesktopLifecycle(electron, { createWindow, addon, icon, p
                 en: ['Keep open', 'Quit'],
                 ja: ['開いたままにする', '終了'],
               }), defaultId: 0, cancelId: 0 });
-            if (result === 1) event.preventDefault(); else { quitting = false; restarting = false; prepared = false; quitCancelled(); }
+            if (result === 1) event.preventDefault(); else cancelQuit();
           });
           return value;
         }).finally(() => { creating = undefined; });
@@ -168,7 +178,7 @@ export function installDesktopLifecycle(electron, { createWindow, addon, icon, p
   app.on('activate', () => { if (app.isReady()) void show(); });
   app.on('before-quit', event => {
     if (updating()) {
-      event.preventDefault(); quitting = false; restarting = false; void show();
+      event.preventDefault(); quitting = false; restarting = false; hostDecision = undefined; closingWindow = false; void show();
       void dialog.showMessageBox(window, { type: 'info', title: 'TaroBird', message: pickElectronCopy(resolveElectronLocale({ app }), {
         zh: '正在更新 TaroBird。请等待完成；下载或等待任务时，可以在“应用更新”中取消。',
         en: 'An update is in progress. Wait for it to finish, or cancel it in App updates while downloading or waiting for tasks.',
@@ -176,18 +186,46 @@ export function installDesktopLifecycle(electron, { createWindow, addon, icon, p
       }) });
       return;
     }
+    // The local Host question comes first: nothing has been prepared or torn
+    // down yet, so Cancel leaves everything as it was. Restart/update
+    // relaunches, OS session end and a trayless Linux window close never ask.
+    if (hostQuit && hostDecision === undefined) {
+      if (restarting || sessionEnding || closingWindow || hostQuit.skip?.()) hostDecision = 'app';
+      else {
+        event.preventDefault();
+        deciding ??= Promise.resolve().then(() => hostQuit.decide(window)).catch(() => 'app').then(choice => {
+          deciding = undefined;
+          if (choice === 'cancel') { cancelQuit(); return; }
+          hostDecision = choice === 'stop' ? 'stop' : 'app';
+          app.quit();
+        });
+        return;
+      }
+    }
     // Workbench pages answer beforeunload before any window closes. A page the
     // person keeps open cancels this quit; nothing else is torn down yet.
     if (prepareQuit && !prepared) {
       event.preventDefault();
       preparing ??= Promise.resolve().then(prepareQuit).catch(() => false).then(ready => {
         preparing = undefined;
-        if (ready === true) { prepared = true; app.quit(); } else { restarting = false; quitCancelled(); }
+        if (ready === true) { prepared = true; app.quit(); } else cancelQuit();
+      });
+      return;
+    }
+    // Last step that can still cancel: a failed stop keeps the App open.
+    if (hostDecision === 'stop' && !hostStopped) {
+      event.preventDefault();
+      stoppingHost ??= Promise.resolve().then(() => hostQuit.stop(window)).catch(() => false).then(stopped => {
+        stoppingHost = undefined;
+        if (stopped === true) { hostStopped = true; app.quit(); } else cancelQuit();
       });
       return;
     }
     quitting = true;
   });
+  // macOS/Linux logout, restart or shutdown: never hold the session on a
+  // Host question (Windows does not emit before-quit then; see session-end).
+  if (platform !== 'win32') { try { powerMonitor?.on?.('shutdown', () => { sessionEnding = true; }); } catch { /* unavailable */ } }
   app.on('window-all-closed', () => {
     if (platform === 'linux' && !canCloseToTray()) app.quit();
   });

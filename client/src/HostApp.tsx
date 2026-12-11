@@ -8,6 +8,7 @@ import { flushWidgetStateWithin } from "./widget-state-lifecycle.js";
 import { ConversationBulkProvider, ConversationBulkToolbar } from './ConversationBulkSelection.js';
 import { localControllerMessage, localHostStartFailureMessage } from "./local-controller-message.js";
 import { LocalHostStartButton, LocalHostStartError, type LocalHostStartControl } from "./LocalHostStart.js";
+import { QUIT_HOST_STATUS_EVENT, inspectLocalHost, localHostStopFailureMessage, stopLocalHost, takeLaunchHostStart, workingBotCount, type LocalHostStopControl } from "./local-host-run.js";
 import { coalescedReader } from "./coalesced-reader.js";
 import { shareDirectory } from "./share-directory.js";
 import type { OpenNetwork, NetworkNavigationGuard } from "./network-navigation.js";
@@ -313,6 +314,27 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   };
   const localStartControl: LocalHostStartControl = { ...localStart, start: () => { void startLocal(); } };
   const localStopped = localIssue === "stopped";
+  // Explicit "Stop local host" (#814): stays stopped until started, like
+  // `tarobot stop`; the ordinary recovery then shows the stopped state.
+  const [localStop, setLocalStop] = useState({ busy: false, error: "" });
+  const localStopBusy = useRef(false);
+  const stopLocal = async (): Promise<boolean> => {
+    if (localStopBusy.current) return false;
+    localStopBusy.current = true; setLocalStop({ busy: true, error: "" });
+    try {
+      const result = await stopLocalHost();
+      if (!result.ok) { setLocalStop({ busy: false, error: result.message }); return false; }
+      // The Host is already stopped; a refresh hiccup is not a stop failure.
+      await Promise.resolve(localRecovery.current?.()).catch(() => undefined);
+      setLocalStop({ busy: false, error: "" });
+      return true;
+    } catch { setLocalStop({ busy: false, error: localHostStopFailureMessage() }); return false; }
+    finally { localStopBusy.current = false; }
+  };
+  const localStopControl: LocalHostStopControl = { ...localStop, stop: stopLocal, inspect: () => {
+    const local = pool.state.hosts.find(entry => entry.host.publicKey === pool.localHostKey);
+    return inspectLocalHost(pool.localHostKey, local?.connection?.state.status === "online" ? local.connection : undefined);
+  } };
   // A new stopped episode starts without an earlier attempt's failure text.
   useEffect(() => { if (!localStartBusy.current) setLocalStart(old => old.error ? { busy: false, error: "" } : old); }, [localIssue]);
   const [startupAttempts, setStartupAttempts] = useState<StartupAttempt[]>();
@@ -532,6 +554,11 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
       if (isDesktop()) {
         try {
           nativeBootAttempted.current = true;
+          // After "Quit and stop Host" the next launch starts the Host again
+          // (an explicit start, which re-enables it). Only for an existing
+          // local Host; a failure leaves the ordinary stopped state.
+          if (await takeLaunchHostStart() && await registry.nativeLocalHost() && alive) await startLocalHost().catch(() => undefined);
+          if (!alive) return;
           const local = await prepareLocalController(registry);
           if (!alive) return;
           pool.localHostKey = local.publicKey ?? "";
@@ -581,6 +608,19 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     const stop = watchLocalHostRecovery(recover);
     return () => { alive = false; stop(); if (localRecovery.current === recoverNow) localRecovery.current = undefined; };
   }, [loading, pool, registry]);
+  // The Quit prompt asks the App how many Bots on this computer's Host have
+  // a turn running (see electron/quit-host.mjs); unknown makes no claim.
+  useEffect(() => {
+    if (!isElectron()) return;
+    const answer = (event: Event) => {
+      const pending = (event as CustomEvent<{ pending?: Promise<unknown>[] }>).detail?.pending;
+      if (!Array.isArray(pending)) return;
+      const local = pool.localHostKey && !pool.localControllerPending ? pool.state.hosts.find(entry => entry.host.publicKey === pool.localHostKey) : undefined;
+      pending.push(local?.connection?.state.status === "online" ? workingBotCount(local.connection) : Promise.resolve(undefined));
+    };
+    window.addEventListener(QUIT_HOST_STATUS_EVENT, answer);
+    return () => window.removeEventListener(QUIT_HOST_STATUS_EVENT, answer);
+  }, [pool]);
   useEffect(() => {
     if (loading) return;
     setLocale(preferences.locale); applyAppearance(preferences); setTicketConversationsVisible(preferences.showTicketConversations); document.documentElement.style.setProperty("--font-size", `${preferences.fontSize}px`);
@@ -1110,7 +1150,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
         close={() => setChooseCreation(undefined)}
       />
     ) : chooseCreation && <CreationDialog title={t("选择运行主机")} close={() => setChooseCreation(undefined)}><p>{chooseCreation === "group" ? t("所选主机保存这个群组。创建后，可在群组设置中加入其他主机上已授权的 Bot。") : t("Bot、工作区和会话将保存在所选主机上。")}</p><div className="host-choices">{hosts.map((entry) => <button key={entry.host.id} disabled={!entry.connection || entry.connection.state.status !== "online" || (chooseCreation === "bot" || chooseCreation === "schedule") && entry.connection.state.user?.role !== "owner"} onClick={() => { command(entry.host.id, { kind: chooseCreation }); setChooseCreation(undefined); }}><Monitor size={20}/><span><strong>{entry.host.name}</strong><small>{(chooseCreation === "bot" || chooseCreation === "schedule") && entry.connection?.state.user?.role !== "owner" ? t("需要管理员权限") : hostConnectionLabel(entry)}</small></span></button>)}</div></CreationDialog>}
-    {managing && <PageLoadBoundary close={() => { setManaging(false); setInitialJoin(undefined); setNetworkInitialHostKey(undefined); setNetworkInitialHostDetails(false); networkNavigationGuard.current = undefined; }}><Suspense fallback={null}><NetworkManager entries={state.hosts} browserUnavailablePeers={state.browserUnavailablePeers} localHostKey={localHostKey} localHostStart={localStopped ? localStartControl : undefined} initialJoin={initialJoin} initialHostKey={networkInitialHostKey} initialHostDetails={networkInitialHostDetails} close={() => { setManaging(false); setInitialJoin(undefined); setNetworkInitialHostKey(undefined); setNetworkInitialHostDetails(false); networkNavigationGuard.current = undefined; }} addHost={() => leaveNetworkPage(() => setPairing(true))} manageConnections={() => openConnections(navigate => leaveNetworkPage(navigate))} confirmDevice={(hostKey, mode = "invite") => { setNetworkDeviceMode(mode); setNetworkDeviceHostKey(hostKey); }} onChanged={() => { void pool.refreshNetwork(); }}/></Suspense></PageLoadBoundary>}
+    {managing && <PageLoadBoundary close={() => { setManaging(false); setInitialJoin(undefined); setNetworkInitialHostKey(undefined); setNetworkInitialHostDetails(false); networkNavigationGuard.current = undefined; }}><Suspense fallback={null}><NetworkManager entries={state.hosts} browserUnavailablePeers={state.browserUnavailablePeers} localHostKey={localHostKey} localHostStart={localStopped ? localStartControl : undefined} localHostStop={isElectron() && localHostKey && !localStopped ? localStopControl : undefined} initialJoin={initialJoin} initialHostKey={networkInitialHostKey} initialHostDetails={networkInitialHostDetails} close={() => { setManaging(false); setInitialJoin(undefined); setNetworkInitialHostKey(undefined); setNetworkInitialHostDetails(false); networkNavigationGuard.current = undefined; }} addHost={() => leaveNetworkPage(() => setPairing(true))} manageConnections={() => openConnections(navigate => leaveNetworkPage(navigate))} confirmDevice={(hostKey, mode = "invite") => { setNetworkDeviceMode(mode); setNetworkDeviceHostKey(hostKey); }} onChanged={() => { void pool.refreshNetwork(); }}/></Suspense></PageLoadBoundary>}
     {networkDeviceHost && <RuntimeHostContext.Provider value={networkDeviceHost.host.name}><Suspense fallback={null}><PreferencesPanel key={`${networkDeviceHost.host.registrationId}:${networkDeviceMode}`} connection={networkDeviceHost.connection!} preferences={preferences} update={setPreferences} initialSection="devices" initialPairingStep={networkDeviceMode === "manage" ? undefined : networkDeviceMode === "approve" ? 1 : 0} singleSection backLabel={t("返回设备与网络")} close={() => setNetworkDeviceHostKey(undefined)} forget={async () => { setNetworkDeviceHostKey(undefined); openConnections(navigate => leaveNetworkPage(navigate)); }} manageNetwork={(beforeLeave, hostKey) => {
       const navigate = () => { setNetworkDeviceHostKey(undefined); setNetworkInitialHostKey(hostKey ?? networkDeviceHost.host.publicKey); };
       if (beforeLeave) beforeLeave(navigate); else navigate();
