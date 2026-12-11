@@ -152,7 +152,7 @@ test("全览 lists every conversation by Host and state, moves tiles live, and o
     // ADHD offers 全览 too: its guarded exit opens 全览, and 按对话 there leaves 全览 (owner, 2026-11-29).
     const adhdShell = page.locator(".adhd-shell"), boardViews = adhdShell.getByRole("group", { name: "列表排列方式", exact: true });
     await views.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
-    await expect(boardViews.getByRole("button")).toHaveText(["按 Bot", "按对话", "ADHD", "全览"]);
+    await expect(boardViews.getByRole("button")).toHaveText(["按 Bot", "按对话", "ADHD", "全览", "最近"]);
     await expect(boardViews.getByRole("button", { name: "全览", exact: true })).toHaveAttribute("aria-pressed", "false");
     await boardViews.getByRole("button", { name: "全览", exact: true }).click();
     await expect(adhdShell).toHaveCount(0);

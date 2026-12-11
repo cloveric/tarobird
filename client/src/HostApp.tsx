@@ -82,6 +82,7 @@ const ConnectionPanel = lazy(() => import("./ConnectionPanel.js").then(module =>
 const NetworkManager = lazy(() => import("./NetworkManager.js").then(module => ({ default: module.NetworkManager })));
 const PreferencesPanel = lazy(() => import("./PreferencesPanel.js").then(module => ({ default: module.PreferencesPanel })));
 const CombinedSidebar = lazy(() => import("./CombinedSidebar.js").then(module => ({ default: module.CombinedSidebar })));
+const RecentSidebar = lazy(() => import("./RecentSidebar.js").then(module => ({ default: module.RecentSidebar })));
 const ConversationList = lazy(() => import("./ConversationList.js").then(module => ({ default: module.ConversationList })));
 const LocalReset = lazy(() => import("./LocalReset.js").then(module => ({ default: module.LocalReset })));
 import type { UsageOverviewHostSource } from "./UsageOverviewWorkspace.js";
@@ -911,7 +912,9 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     return available.filter(entry => !scope || entry.host.id === scope);
   };
   const navigation = (currentId: string, current: HostDirectory & { selected: string }, board?: AdhdSidebarOptions, sidebarQuery = "") => {
-    const layout = board ? "conversations" : preferences.sidebarLayout;
+    const recent = !board && preferences.sidebarLayout === "recent";
+    // 最近 lists conversation rows, so every row renders as in 按对话.
+    const layout = board || recent ? "conversations" : preferences.sidebarLayout;
     // The board picker and the sidebar search box both narrow the list.
     const query = (board ? board.query : sidebarQuery).trim().toLocaleLowerCase();
     const entries = board ? hosts.filter(entry => !filter || entry.host.id === filter)
@@ -963,6 +966,13 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     const bulkScope = (children: ReactNode) => <ConversationBulkProvider hosts={bulkHosts} showGroupHint={layout !== "conversations"} visible={board ? board.visible : !pairingVisible && currentId === activeId && !adhd} scopeKey={`${layout}:${filter}:${!!board}`} archived={(host, ids) => { if (!board) conversationsArchived(host.id, ids); }}><SidebarBotSettingsProvider hosts={sidebarSettingsHosts} visible={sidebarVisible} scope={`${layout}:${filter}:${!!board}:${selectedScope}`}><ConversationBulkToolbar/><FolderListOptions hosts={bulkHosts} combined={combinedFolders} defaultConnection={toolbarHost?.connection} visible={board ? board.visible : !pairingVisible && currentId === activeId && !adhd} scope={`${layout}:${filter}:${!!board}:${preferences.sidebarGroupByHost}`} conversationDrag={!board && layout === "conversations"} options={grouping}>{children}</FolderListOptions></SidebarBotSettingsProvider></ConversationBulkProvider>;
     if (query && !entries.some(entry => dataFor(entry.host.id)?.conversations.some(c => !c.archived))) return bulkScope(<><p className="empty-sidebar">{t("没有找到对话，换个关键词试试。")}</p></>);
     const unavailable = (entry: ConnectedHost) => <button className="host-unavailable" onClick={() => setManaging(true)}>{entry.host.name} · {entry.host.state === "removing" ? t("等待完成移除") : entry.error ? t("无法打开主机，请重试") : localStopped && entry.host.publicKey === localHostKey ? t("本机主机已停用") : t("正在连接主机…")}</button>;
+    if (recent) {
+      const ready = entries.flatMap(entry => {
+        const data = dataFor(entry.host.id);
+        return entry.connection && data ? [{ id: entry.host.id, name: entry.host.name, connection: entry.connection, ...data, viewingHistory: viewingHistory(entry) }] : [];
+      });
+      return bulkScope(<div className="host-directory-content"><Suspense fallback={null}><RecentSidebar showDisconnectedBots={preferences.showDisconnectedBots} inboxFilter={activeInboxFilter} retainedOpen={unreadFilterActive ? retainedOpen : undefined} hosts={ready} render={(id, slice) => render(id, slice)}/></Suspense>{entries.filter(entry => !entry.connection || !dataFor(entry.host.id)).map(entry => <div key={entry.host.id}>{unavailable(entry)}</div>)}</div>);
+    }
     if (combinedFolders) {
       const ready = entries.flatMap(entry => {
         const data = dataFor(entry.host.id);
