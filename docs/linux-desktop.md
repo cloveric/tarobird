@@ -1,5 +1,7 @@
 # Linux Desktop App & Packager Guide (x64, Phase 1)
 
+[中文](linux-desktop.zh-CN.md) · [日本語](linux-desktop.ja.md) · [Back to README](../README.md)
+
 TaroBird supports Linux in two ways:
 
 1. **Headless Host (`tarobot` CLI)** — runs on Linux servers and desktops without a GUI, serving the paired web client and mobile Apps. See [Host CLI](host-cli.md).
@@ -113,6 +115,10 @@ The Linux desktop App and the `tarobot` CLI share the **exact same Host director
   1. **Build time:** pass `--disable-update-check` or set `TAROBIRD_DISABLE_UPDATE_CHECK=1` when building.
   2. **Packaged config:** set `resources/native/update-config.json` to `{"linux-updates":{"mode":"disabled","disabled":true}}`.
   3. **Runtime environment:** launch with `TAROBIRD_DISABLE_UPDATE_CHECK=1` (also accepts `TAROBOT_DISABLE_UPDATE_CHECK=1`).
+
+## Engine CLI discovery on Linux
+
+TaroBird automatically discovers installed AI engine CLIs (`codex`, `claude`, `agy`, `kimi`, `dsh`, `pi`, `omp`, `opencode`) across `PATH`, `~/.local/bin`, npm/pnpm/yarn/bun/nvm/fnm/volta/asdf/mise global directories, engine-specific install folders (`~/.claude/{bin,local}`, `~/.kimi-code/bin`, `~/.kimi/bin`, `~/.dsh/bin`, `~/.omp/bin`, `~/.pi/agent/bin`, `~/.opencode/bin`), `/usr/local/bin`, Linuxbrew (`$HOMEBREW_PREFIX/bin`), `/snap/bin`, and `/var/lib/snapd/snap/bin`. Run `tarobot doctor` or open **Settings → Engine program paths** to inspect detected paths or set a custom path.
 
 ## Known Phase 1 limits
 

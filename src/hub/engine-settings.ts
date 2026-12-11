@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { withFileMutex } from "../state/file-mutex.js";
 import { resolveEngineExecutable } from "../runtime/engine-process.js";
+import { enginePlatformSupport } from "../runtime/engine-platform-support.js";
 import { deepseekExecutableOverride, resolveDeepSeekExecutable } from "../runtime/deepseek-executable.js";
 import {
   EngineSettingsReadError,
@@ -242,15 +243,17 @@ export class HubEngineSettings {
             rule = "auto-discovered";
           }
         }
+        const support = enginePlatformSupport(id, platform);
         return {
           id,
           override: settings.paths[id] ?? null,
           source: hasManual ? "setting" : explicit ? "environment" : "auto",
           command,
-          executable,
-          available: !!executable,
-          rule,
-          ...(danglingLinks.length ? { danglingLinks } : {}),
+          executable: support.supported ? executable : null,
+          available: support.supported && !!executable,
+          ...(support.supported ? {} : { platformUnsupported: true }),
+          rule: support.supported ? rule : null,
+          ...(support.supported && danglingLinks.length ? { danglingLinks } : {}),
         };
       }),
     };
@@ -315,6 +318,7 @@ export class HubEngineSettings {
         command: row.command,
         executable: row.executable,
         available: row.available,
+        ...(row.platformUnsupported ? { platformUnsupported: true } : {}),
         version,
         rule: row.rule,
         ...(row.danglingLinks.length ? { danglingLinks: row.danglingLinks } : {}),

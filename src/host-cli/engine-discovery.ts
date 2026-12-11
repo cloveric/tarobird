@@ -291,9 +291,29 @@ export function discoverEngineDirectories(
 ): string[] {
   if (platform === "win32") return discoverWindowsEngineDirectories(home, env, existsCheck);
   const root = (key: string, fallback: string) => env[key] && path.posix.isAbsolute(env[key]!) && !/[\x00-\x1f\x7f:]/.test(env[key]!) ? env[key]! : fallback;
+  const optRoot = (key: string) => env[key] && path.posix.isAbsolute(env[key]!) && !/[\x00-\x1f\x7f:]/.test(env[key]!) ? env[key]! : undefined;
   const data = root("XDG_DATA_HOME", path.join(home, ".local/share"));
   const fnm = root("FNM_DIR", fnmDirectory(home, data, platform));
+  const npmPrefix = optRoot("NPM_CONFIG_PREFIX") ?? optRoot("npm_config_prefix");
+  const pnpmHome = optRoot("PNPM_HOME") ?? path.join(data, "pnpm");
+  const homebrewPrefix = optRoot("HOMEBREW_PREFIX");
+  const piAgent = root("PI_CODING_AGENT_DIR", path.join(home, ".pi", "agent"));
   const candidates = [
+    ...(platform === "linux" ? [
+      path.join(home, ".local", "bin"),
+      ...(npmPrefix ? [path.join(npmPrefix, "bin")] : []),
+      path.join(home, ".npm-global", "bin"),
+      path.join(home, ".npm-packages", "bin"),
+      pnpmHome,
+      path.join(home, ".yarn", "bin"),
+      path.join(home, ".claude", "bin"),
+      path.join(home, ".claude", "local"),
+      path.join(home, ".kimi-code", "bin"),
+      path.join(home, ".kimi", "bin"),
+      path.join(home, ".dsh", "bin"),
+      path.join(home, ".omp", "bin"),
+      path.join(piAgent, "bin"),
+    ] : []),
     path.join(home, ".opencode", "bin"),
     path.join(root("VOLTA_HOME", path.join(home, ".volta")), "bin"),
     path.join(root("BUN_INSTALL", path.join(home, ".bun")), "bin"),
@@ -302,9 +322,20 @@ export function discoverEngineDirectories(
     path.join(root("MISE_DATA_DIR", path.join(data, "mise")), "shims"),
     path.join(fnm, "aliases/default/bin"),
     nvmDefault(root("NVM_DIR", path.join(home, ".nvm"))),
-    ...(platform === "linux" ? ["/snap/bin"] : []),
+    ...(platform === "linux" ? [
+      ...(homebrewPrefix ? [path.join(homebrewPrefix, "bin")] : []),
+      path.posix.join("/", "home", "linuxbrew", ".linuxbrew", "bin"),
+      "/usr/local/bin",
+      "/snap/bin",
+      "/var/lib/snapd/snap/bin",
+    ] : []),
   ];
-  return candidates.filter((directory): directory is string => !!directory && !/[\x00-\x1f\x7f:]/.test(directory) && existsCheck(directory));
+  const seen = new Set<string>();
+  return candidates.filter((directory): directory is string => {
+    if (!directory || /[\x00-\x1f\x7f:]/.test(directory) || seen.has(directory)) return false;
+    seen.add(directory);
+    return existsCheck(directory);
+  });
 }
 
 const SHELL_PATH_BEGIN = "__TAROBIRD_SHELL_PATH_BEGIN__";

@@ -622,6 +622,9 @@ an immediate rebuild, dependency upgrade or new publication.
     `tarobot devices approve <8-digit-code>`.
   - Verify Host update check/apply (`tarobot update status` / `update apply --dry-run`)
     including Linux ELF runtime validation.
+  - Verify Linux engine CLI discovery and launch (`tarobot doctor` and `/api/bots/catalog`)
+    across `PATH`, `~/.local/bin`, npm/pnpm/yarn/bun/nvm/fnm/volta/asdf/mise global
+    directories, and `/snap/bin` / `/var/lib/snapd/snap/bin`.
 - **Linux x64 Desktop App (Phase 1 — generic `tar.gz` + `AppImage`):**
   - Build unsigned from source with `TAROBOT_GITHUB_REPOSITORY=<owner>/<repo> npm run desktop:build -- --platform linux --arch x64`
     (no signing keys required; without the repository the build has update checks off) and verify `TaroBird_<version>_linux_x64.tar.gz`,
@@ -639,4 +642,5 @@ an immediate rebuild, dependency upgrade or new publication.
     that `--disable-update-check` / `TAROBIRD_DISABLE_UPDATE_CHECK=1` suppresses update
     checks cleanly.
   - Verify Remote screen settings show the clear Linux Phase 1 unsupported message
-    while viewing other macOS/Windows computers remains functional.
+    while viewing other macOS/Windows computers remains functional and does not display
+    the Windows-only `Ctrl+Alt+Del` / `Win+L` hint.

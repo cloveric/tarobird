@@ -91,7 +91,8 @@ export function EngineSettings({ connection, active, onBusy, onDirty, onSaved, o
         const danglingLinks = engine.danglingLinks ?? [];
         const terminalExecutable = engine.terminalExecutable ?? null;
         return <section className="engine-path-card" key={engine.id} aria-label={labels[engine.id]}>
-          <div className="engine-path-heading"><strong>{labels[engine.id]}</strong><span className={engine.available ? "muted" : "settings-warning"}>{engine.available ? t("已检测到 CLI") : t("未检测到 CLI")}</span></div>
+          <div className="engine-path-heading"><strong>{labels[engine.id]}</strong><span className={engine.available ? "muted" : "settings-warning"}>{engine.platformUnsupported ? t("当前系统暂不支持") : engine.available ? t("已检测到 CLI") : t("未检测到 CLI")}</span></div>
+          {engine.platformUnsupported ? <p className="settings-note muted">{t("此引擎暂不支持在当前主机系统上运行。")}</p> : <>
           <p className="engine-path-source">
             <span>{t(ruleLabel(engine.source, engine.rule))}</span>
             {engine.version && <span className="engine-path-version">{t("版本：{0}", engine.version)}</span>}
@@ -123,6 +124,7 @@ export function EngineSettings({ connection, active, onBusy, onDirty, onSaved, o
             {recoveryFor(engine.id)}
             <div className="engine-path-actions"><button type="button" className="primary" disabled={busy || !online || needsRead || !draft.trim()} onClick={() => void save(engine.id, draft.trim())}>{t("保存路径")}</button><button type="button" className="secondary" disabled={busy} onClick={cancelEdit}>{t("取消")}</button></div>
           </div> : <div className="engine-path-actions"><button type="button" className="secondary" ref={button => { if (button) editButtons.current.set(engine.id, button); else editButtons.current.delete(engine.id); }} disabled={busy || !online || needsRead || !!editing} onClick={() => { setConfirmAdopt(undefined); setEditing(engine.id); setDraft(engine.override ?? ""); setSaved(false); setError(""); }}>{t("指定路径")}</button>{engine.override && <button type="button" className="secondary" disabled={busy || !online || needsRead || !!editing} onClick={() => void save(engine.id, null)}>{t("清除手动路径")}</button>}</div>}
+          </>}
         </section>;
       })}</div>
       {!view && !error && online && <p role="status">{t("正在读取…")}</p>}

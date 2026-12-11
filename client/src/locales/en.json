@@ -8653,5 +8653,10 @@
   "退出 TaroBird 时": "When quitting TaroBird",
   "每次询问": "Ask every time",
   "只退出 App": "Quit App only",
-  "同时停止本机主机": "Also stop local host"
+  "同时停止本机主机": "Also stop local host",
+  "当前主机系统暂不支持所选引擎。": "The selected engine is not supported on this Host OS.",
+  "（当前系统暂不支持）": " (unsupported on this OS)",
+  "当前主机系统暂不支持 {0}。": "{0} is not supported on this Host OS.",
+  "当前系统暂不支持": "Unsupported on this OS",
+  "此引擎暂不支持在当前主机系统上运行。": "This engine is not supported on the current Host operating system."
 }

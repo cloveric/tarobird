@@ -267,7 +267,7 @@ export function NewBot({ hostName, localHost = false, connection, close, chat, s
     catch (e) {
       if (e instanceof HubHttpError && e.status >= 400 && e.status < 500) pending.current = undefined;
       const code = e instanceof Error ? e.message : "";
-      setError(deepSeekCreationErrorText(e) ?? (code === "engine_settings_unavailable" ? t(ENGINE_SETTINGS_REPAIR_HINT) : code === "bot_engine_unavailable" ? t("运行主机未检测到所选引擎的 CLI。请在该主机安装并完成登录或 API 密钥配置后重试。") : code === "bot_workspace_unavailable" ? t("工作区不存在，请填写运行 Bot 的主机上的文件夹路径。") : code === "permissions_incompatible" ? t("当前引擎不支持此权限模式，请重新读取可用选项。") : code === "bot_effort_incompatible" ? t("所选模型不支持这个 effort，请重新选择。") : t("暂未收到创建结果，请重试。重试会继续同一次创建。")));
+      setError(deepSeekCreationErrorText(e) ?? (code === "engine_settings_unavailable" ? t(ENGINE_SETTINGS_REPAIR_HINT) : code === "bot_engine_unsupported" ? t("当前主机系统暂不支持所选引擎。") : code === "bot_engine_unavailable" ? t("运行主机未检测到所选引擎的 CLI。请在该主机安装并完成登录或 API 密钥配置后重试。") : code === "bot_workspace_unavailable" ? t("工作区不存在，请填写运行 Bot 的主机上的文件夹路径。") : code === "permissions_incompatible" ? t("当前引擎不支持此权限模式，请重新读取可用选项。") : code === "bot_effort_incompatible" ? t("所选模型不支持这个 effort，请重新选择。") : t("暂未收到创建结果，请重试。重试会继续同一次创建。")));
     } finally { setBusy(false); }
   };
   const bot = state.bots.find((b) => b.id === created?.id) ?? created;
@@ -294,12 +294,13 @@ export function NewBot({ hostName, localHost = false, connection, close, chat, s
         const raw = e.target.value;
         if (raw.startsWith("custom-acp:")) changeEngine("custom-acp", catalog, raw.slice("custom-acp:".length));
         else changeEngine(raw as CreateBotInput["engine"]);
-      }}>{catalog?.engines.map((e) => <option key={e.id} value={e.id} disabled={!e.available}>{e.id}{!e.available ? t("（未检测到 CLI）") : ""}</option>)}{customAgents.length > 0 && <optgroup label={t("本机自定义 ACP Agent")}>{customAgents.map((agent) => <option key={agent.id} value={`custom-acp:${agent.id}`} disabled={!agent.available}>{agent.name} (ACP){!agent.available ? t("（未检测到 CLI）") : ""}</option>)}</optgroup>}</select></label>
+      }}>{catalog?.engines.map((e) => <option key={e.id} value={e.id} disabled={!e.available || !!e.platformUnsupported}>{e.id}{e.platformUnsupported ? t("（当前系统暂不支持）") : !e.available ? t("（未检测到 CLI）") : ""}</option>)}{customAgents.length > 0 && <optgroup label={t("本机自定义 ACP Agent")}>{customAgents.map((agent) => <option key={agent.id} value={`custom-acp:${agent.id}`} disabled={!agent.available}>{agent.name} (ACP){!agent.available ? t("（未检测到 CLI）") : ""}</option>)}</optgroup>}</select></label>
       {canRegister && <button type="button" className="secondary new-bot-add-cli" aria-haspopup="dialog" disabled={!online} onClick={() => setRegistrationHost(connection)}><Plus size={15} aria-hidden="true"/>{t("添加其他 CLI（ACP）…")}</button>}
       {selectedCustomAgent && <CustomAgentCapabilityBadges capabilities={selectedCustomAgent.capabilities}/>}
       {/* Detection only proves the executable exists; sign-in is still the owner's step. */}
       <p id={cliHelp} className="new-bot-hint new-bot-cli"><SquareTerminal size={14} aria-hidden="true"/><span>{hostName ? t("需先在「{0}」安装此引擎的 CLI，并完成登录或 API 密钥配置。", hostName) : t("需先在运行主机上安装此引擎的 CLI，并完成登录或 API 密钥配置。")}</span></p>
       {availability.partialUnavailable && <div className="new-bot-unavailable"><p className="new-bot-hint">{t(state.engineSettingsAvailable ? "未检测到 {0}。若刚安装 CLI，可点击重新检测或在「找不到引擎？检查 CLI 路径」中指定路径；如仍找不到，请重启主机。" : "未检测到 {0}。若刚安装 CLI，可点击重新检测或在「设置 → 引擎程序路径」中配置；如仍找不到，请重启主机。", formatUnavailableEngineList(availability.unavailableLabels, t("、")))}</p><button type="button" className="secondary new-bot-redetect" disabled={busy || catalogLoading || !online || !!pending.current} onClick={redetectCatalog}>{t("重新检测引擎")}</button></div>}
+      {availability.unsupportedLabels.length > 0 && <p className="new-bot-hint" role="status">{t("当前主机系统暂不支持 {0}。", formatUnavailableEngineList(availability.unsupportedLabels, t("、")))}</p>}
       {engine === "deepseek" && catalog?.deepseekConfigSource && <DeepSeekSourceSelect source={deepseekSource} disabled={catalogLoading} change={source => {
         selectionOnRefresh.current = { connection, engine };
         setDeepseekSource(source); setCatalogLoading(true); setModel(""); setEffort(""); setEffortAdjusted(false); setError("");

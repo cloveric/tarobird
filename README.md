@@ -419,7 +419,7 @@ For a host without a desktop window, use the [TaroBird CLI](#headless-host-tarob
 
 ## Headless host (TaroBird CLI)
 
-Install the TaroBird CLI on a computer or server to run a host without the desktop App. You do not need to install a native App first: the host serves the full web client directly, and you can pair a browser straight from the server terminal (as well as pair phones later).
+Install the TaroBird CLI on a computer or server (including Linux, with a `systemd --user` service sharing `$XDG_DATA_HOME/com.tarobot.client/host` with the Linux desktop App) to run a host without the desktop App. You do not need to install a native App first: the host serves the full web client directly, and you can pair a browser straight from the server terminal (as well as pair phones later).
 
 - **Open in a browser on the host itself:** run `tarobot pair --browser`, open the printed `http://127.0.0.1:<port>/#pair=...` link in a browser on that same machine, click **Pair this device**, and run `tarobot devices approve <8-digit-code>` (note: `127.0.0.1` opened on a laptop points to the laptop, not a remote server).
 - **Open in a browser from another device:** configure a trusted HTTPS origin in `config.json` (`"origins"`), run `tarobot pair --browser --url https://<your-host>[:port]` (or `--cloudflare`), open the link on your laptop or phone, and approve the 8-digit code with `tarobot devices approve <8-digit-code>`.
@@ -457,7 +457,7 @@ Yes. If Claude Code is the only agent you use, Anthropic's own Remote Control is
 <details>
 <summary><b>Can I use Claude Code and Codex in one app on desktop and phone?</b></summary>
 
-Yes. Install and sign in to both official CLIs on the host; each becomes a Bot in the same app on macOS, Windows, iOS and Android. Chat with them separately, or put them in one group so one writes and the other reviews.
+Yes. Install and sign in to both official CLIs on the host; each becomes a Bot in the same app on macOS, Windows, Linux, iOS and Android. Chat with them separately, or put them in one group so one writes and the other reviews.
 
 </details>
 

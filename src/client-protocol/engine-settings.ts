@@ -36,6 +36,7 @@ export const engineSettingsSchema = z.object({
     command: z.string(),
     executable: z.string().nullable(),
     available: z.boolean(),
+    platformUnsupported: z.boolean().optional(),
     version: z.string().nullable().optional(),
     rule: discoveryRuleSchema.nullable().optional(),
     danglingLinks: z.array(danglingLinkSchema).optional(),
