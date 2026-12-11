@@ -20,9 +20,10 @@ export function LocalReset({ complete }: { complete: () => void }) {
       browser: async () => {
         const identity = await cache.identity();
         await clearLocalBrowserData(identity?.hubPublicKey, identity?.hubPublicKey ? await cache.workbenchBrowserScopes(identity.hubPublicKey) : []);
-        if (identity?.hubPublicKey) {
-          try { await clearHostWakeConfig(runtimeHostId(identity.hubPublicKey)); } catch { /* ignore malformed legacy key */ }
-        }
+        let wakeHostId: string | undefined;
+        try { wakeHostId = identity?.hubPublicKey ? runtimeHostId(identity.hubPublicKey) : undefined; } catch { /* malformed legacy key has no wake slot */ }
+        // A native clear failure must fail this step so reset can be retried.
+        if (wakeHostId) await clearHostWakeConfig(wakeHostId);
       },
       key: deleteNativeIdentity, finish: () => cache.finishReset() }, setStep);
     // Coordinate multiple browser tabs; every page re-reads the durable record
