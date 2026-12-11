@@ -5,6 +5,7 @@
 //   node --import tsx client/electron/tests/screen-lan-bench.mjs --lab <dir.noindex> --electron <Electron binary>
 //     --bind <LAN IPv4> [--port 47800] [--quality smooth|balanced|qhd|sharp] [--source-size WxH]
 //     [--local-viewer headless|headed|none] [--plan <json or file>] [--label <text>] [--source-clock raf|timer]
+//     [--shape-kbps N [--shape-queue-ms 300]] [--main-hints]
 //
 // Then open the printed https://<bind>:<port>/ URL in Chrome/Edge on the other machine.
 import { spawn, execFileSync } from 'node:child_process';
@@ -12,7 +13,9 @@ import { appendFile, cp, mkdir, mkdtemp, readFile, rename, writeFile } from 'nod
 import { existsSync, readFileSync } from 'node:fs';
 import { createServer as createHttpsServer } from 'node:https';
 import { createServer as createNetServer, isIPv4 } from 'node:net';
-import { createHash, randomUUID, sign } from 'node:crypto';
+import { createSocket as createUdpSocket } from 'node:dgram';
+import { createHash, createHmac, randomUUID, sign } from 'node:crypto';
+import { crc32 } from 'node:zlib';
 import { parseArgs } from 'node:util';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,8 +33,17 @@ import { helperEnvironment } from '../helper-rpc.mjs';
 
 const { values } = parseArgs({ options: { lab: { type: 'string' }, electron: { type: 'string' }, bind: { type: 'string' }, port: { type: 'string' }, quality: { type: 'string' },
   'source-size': { type: 'string' }, 'local-viewer': { type: 'string' }, plan: { type: 'string' }, label: { type: 'string' }, 'source-clock': { type: 'string' }, 'timeout-min': { type: 'string' },
-  'target-fieldtrials': { type: 'string' }, 'viewer-fieldtrials': { type: 'string' }, rounds: { type: 'string' }, 'target-app-trials': { type: 'boolean' } } });
-const usage = 'usage: --lab <dir.noindex> --electron <executable> --bind <LAN IPv4> [--port 47800] [--quality smooth|balanced|qhd|sharp] [--source-size WxH] [--local-viewer headless|headed|none] [--plan default|burst|<json>|<file>] [--label text] [--target-fieldtrials "<trials>"] [--target-app-trials] [--viewer-fieldtrials "<trials>"]';
+  'target-fieldtrials': { type: 'string' }, 'viewer-fieldtrials': { type: 'string' }, rounds: { type: 'string' }, 'target-app-trials': { type: 'boolean' },
+  'shape-kbps': { type: 'string' }, 'shape-queue-ms': { type: 'string' }, 'main-hints': { type: 'boolean' } } });
+const usage = 'usage: --lab <dir.noindex> --electron <executable> --bind <LAN IPv4> [--port 47800] [--quality smooth|balanced|qhd|sharp] [--source-size WxH] [--local-viewer headless|headed|none] [--plan default|burst|steady|<json>|<file>] [--label text] [--target-fieldtrials "<trials>"] [--target-app-trials] [--viewer-fieldtrials "<trials>"] [--shape-kbps N [--shape-queue-ms 300]] [--main-hints]';
+// --shape-kbps: the UDP (WebRTC) media goes through a userspace UDP proxy on the bind address whose
+// target -> viewer direction is a token bucket of N kbps with a FIFO capped at --shape-queue-ms of data.
+const shapeKbps = values['shape-kbps'] !== undefined ? Number(values['shape-kbps']) : undefined;
+const shapeQueueMs = Number(values['shape-queue-ms'] ?? 300);
+if (shapeKbps !== undefined && !(shapeKbps >= 100 && shapeKbps <= 1_000_000)) throw new Error('--shape-kbps 100..1000000');
+if (!(shapeQueueMs >= 1 && shapeQueueMs <= 10_000)) throw new Error('--shape-queue-ms 1..10000');
+// --main-hints: the capture page puts main's LAN bitrate behaviour back (bench-only, see the banner).
+const mainHints = !!values['main-hints'];
 const targetFieldTrials = values['target-fieldtrials'] || undefined, viewerFieldTrials = values['viewer-fieldtrials'] || undefined;
 // The page and its helper routes have no sign-in (throwaway identities, synthetic screen), so the
 // server listens on the one address it is given and never on every interface.
@@ -54,6 +66,8 @@ const PLANS = {
   // Onset after idle: measuring starts right after the switch; earlier-scenario frames are dropped by scenario id.
   burst: { rounds: 2, transports: ['tcp', 'udp'], scenarios: [{ name: 'static', seconds: 6, settleMs: 300 }, { name: 'video', seconds: 12, settleMs: 0 }, { name: 'static', seconds: 4, settleMs: 300 },
     { name: 'scroll', seconds: 12, settleMs: 0 }, { name: 'pointer', seconds: 12 }] },
+  // Long steady load (for a shaped link): read the per-second `series` of the video scenario.
+  steady: { rounds: 1, transports: ['tcp', 'udp'], scenarios: [{ name: 'static', seconds: 4, settleMs: 300 }, { name: 'video', seconds: 60, settleMs: 0 }] },
 };
 let planName = 'default', planOverride;
 if (values.plan && PLANS[values.plan]) planName = values.plan;
@@ -67,9 +81,24 @@ const timeoutMs = Number(values['timeout-min'] ?? 30) * 60_000;
 // Bench-only banner for the capture renderer bundle: keeps each RTCPeerConnection
 // and prints one compact WebRTC sender sample per second as `BENCHSTAT {json}`
 // (copied to target.log by the bench main). No production file changes.
+// It also logs the bitrate hints in the offer the sender applies (`offer-hints`), and with
+// --main-hints puts main's `balanced` hints back in that offer (start 4000, min 1000, max 10000 kbps).
 const CAPTURE_STATS_BANNER = `(() => {
   const Native = globalThis.RTCPeerConnection; if (!Native) return;
+  const MAIN_HINTS = ${mainHints};
   const peers = [];
+  const hintsOf = sdp => [...new Set(String(sdp).match(/x-google-(?:start|min|max)-bitrate=\\d+/g) || [])].join(';');
+  const nativeSetRemote = Native.prototype.setRemoteDescription;
+  Native.prototype.setRemoteDescription = function (description, ...rest) {
+    if (description && description.type === 'offer' && typeof description.sdp === 'string') {
+      const before = hintsOf(description.sdp);
+      if (MAIN_HINTS) description = { type: 'offer', sdp: description.sdp
+        .replace(/x-google-start-bitrate=\\d+/g, 'x-google-start-bitrate=4000').replace(/x-google-min-bitrate=\\d+/g, 'x-google-min-bitrate=1000')
+        .replace(/x-google-max-bitrate=\\d+/g, 'x-google-max-bitrate=10000') };
+      console.log('BENCHSTAT ' + JSON.stringify({ kind: 'offer-hints', at: Date.now(), mainHints: MAIN_HINTS, before, after: hintsOf(description.sdp) }));
+    }
+    return nativeSetRemote.call(this, description, ...rest);
+  };
   globalThis.RTCPeerConnection = class extends Native { constructor(...args) { super(...args); peers.push({ pc: this, id: peers.length, prev: undefined }); } };
   setInterval(async () => {
     for (const entry of peers) {
@@ -81,6 +110,10 @@ const CAPTURE_STATS_BANNER = `(() => {
       if (!out) continue;
       const transport = stats.get(out.transportId);
       const pair = (transport && stats.get(transport.selectedCandidatePairId)) || all.find(s => s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded');
+      // The receiver's latest report about this stream, and the encoder ceiling now in force.
+      const rin = all.find(s => s.type === 'remote-inbound-rtp' && s.kind === 'video');
+      let ceiling;
+      try { const vs = pc.getSenders().find(s => s.track && s.track.kind === 'video'); ceiling = vs && vs.getParameters().encodings[0] && vs.getParameters().encodings[0].maxBitrate; } catch {}
       const now = { at: Date.now(), bytesSent: out.bytesSent, framesEncoded: out.framesEncoded, framesSent: out.framesSent, hugeFramesSent: out.hugeFramesSent,
         keyFramesEncoded: out.keyFramesEncoded, totalEncodeTime: out.totalEncodeTime, totalPacketSendDelay: out.totalPacketSendDelay, packetsSent: out.packetsSent,
         retransmittedBytesSent: out.retransmittedBytesSent, nackCount: out.nackCount, pliCount: out.pliCount };
@@ -94,7 +127,9 @@ const CAPTURE_STATS_BANNER = `(() => {
         huge: d('hugeFramesSent'), keys: d('keyFramesEncoded'), encMs: enc ? r(d('totalEncodeTime') / enc * 1000) : undefined,
         sendDelayMs: pk ? r(d('totalPacketSendDelay') / pk * 1000) : undefined, qlr: out.qualityLimitationReason, qlrChanges: out.qualityLimitationResolutionChanges,
         w: out.frameWidth, h: out.frameHeight, fps: out.framesPerSecond, rtxKbps: r(d('retransmittedBytesSent') * 8 / 1000 / dt), nack: d('nackCount'), pli: d('pliCount'),
-        impl: out.encoderImplementation, availKbps: r(pair && pair.availableOutgoingBitrate / 1000), rttMs: r(pair && pair.currentRoundTripTime * 1000) }));
+        impl: out.encoderImplementation, availKbps: r(pair && pair.availableOutgoingBitrate / 1000), rttMs: r(pair && pair.currentRoundTripTime * 1000),
+        rinRttMs: r(rin && rin.roundTripTime * 1000), fractionLost: rin && typeof rin.fractionLost === 'number' ? Math.round(rin.fractionLost * 1000) / 1000 : undefined,
+        rinLost: rin && rin.packetsLost, rinAt: rin && Math.round(rin.timestamp), ceilingKbps: typeof ceiling === 'number' ? Math.round(ceiling / 1000) : undefined }));
     }
   }, 1000);
 })();`;
@@ -107,6 +142,138 @@ const freePort = (host, wanted) => new Promise(resolve => {
 if (!(await freePort(bind, port))) throw new Error(`port ${port} on ${bind} is busy; pass --port`);
 let hubPort = port + 1;
 while (!(await freePort(bind, hubPort))) hubPort++;
+
+/**
+ * Userspace link shaper for the WebRTC media (--shape-kbps). Two UDP sockets on the bind address:
+ * the viewer's offer is rewritten to name P1 and the answer to name P2 (viewer page shim), so
+ * target -> P1 -> (shaped) -> P2 -> viewer and viewer -> P2 -> P1 -> target (not shaped).
+ * Target -> viewer: token bucket of `kbps` (depth max(3000 B, 5 ms)), FIFO capped at `queueMs`
+ * of data at that rate, tail drop. A peer's address is the one the page signalled (bind IP +
+ * the port of its own host candidate) or, until then, the first source seen on that socket.
+ */
+/** A STUN Binding success response carries the requester's address as the responder saw it: here
+ * a shaper port, which would make the requester learn a peer-reflexive candidate (a NAT the real
+ * LAN does not have). Rewrite XOR-MAPPED-ADDRESS to `to` (the address the shaper delivers to) and
+ * re-sign it: MESSAGE-INTEGRITY is HMAC-SHA1 keyed with the responder's ICE password, then
+ * FINGERPRINT. Returns the message unchanged if it is not such a response or the key is unknown. */
+function rewriteStunMapped(msg, to, password) {
+  if (msg.length < 20 || msg.readUInt16BE(0) !== 0x0101 || msg.readUInt32BE(4) !== 0x2112a442 || 20 + msg.readUInt16BE(2) !== msg.length) return { msg, changed: false };
+  const out = Buffer.from(msg);
+  let mapped = -1, integrity = -1, fingerprint = -1;
+  for (let at = 20; at + 4 <= out.length;) {
+    const type = out.readUInt16BE(at), length = out.readUInt16BE(at + 2);
+    if (type === 0x0020 && length === 8 && out[at + 5] === 0x01) mapped = at;
+    else if (type === 0x0008 && length === 20) integrity = at;
+    else if (type === 0x8028 && length === 4) fingerprint = at;
+    at += 4 + length + ((4 - (length % 4)) % 4);
+  }
+  if (mapped < 0) return { msg, changed: false };
+  if (integrity < 0 || !password) return { msg, changed: false, unsigned: true };
+  out.writeUInt16BE(to.port ^ 0x2112, mapped + 6);
+  const ip = to.address.split('.').map(Number);
+  out.writeUInt32BE((((ip[0] << 24) | (ip[1] << 16) | (ip[2] << 8) | ip[3]) ^ 0x2112a442) >>> 0, mapped + 8);
+  const total = out.readUInt16BE(2);
+  out.writeUInt16BE(integrity + 24 - 20, 2);
+  createHmac('sha1', password).update(out.subarray(0, integrity)).digest().copy(out, integrity + 4);
+  out.writeUInt16BE(total, 2);
+  if (fingerprint > integrity) out.writeUInt32BE((crc32(out.subarray(0, fingerprint)) ^ 0x5354554e) >>> 0, fingerprint + 4);
+  return { msg: out, changed: true };
+}
+async function startShaper(host, fromPort, kbps, queueMs, file) {
+  const bindUdp = async start => {
+    for (let p = start; p <= 47990; p++) {
+      const socket = createUdpSocket('udp4');
+      const ok = await new Promise(resolve => { socket.once('error', () => resolve(false)); socket.bind(p, host, () => resolve(true)); });
+      if (ok) return socket;
+      try { socket.close(); } catch { /* never bound */ }
+    }
+    throw new Error('no free UDP port for the shaper in ' + start + '..47990');
+  };
+  const p1 = await bindUdp(fromPort), p2 = await bindUdp(p1.address().port + 1);
+  const rate = kbps / 8; // bytes per ms
+  const depth = Math.max(3000, rate * 5), queueCap = rate * queueMs;
+  const peer = { viewer: undefined, target: undefined }, signalled = { viewer: undefined, target: undefined };
+  const sources = { viewer: {}, target: {} };
+  const icePwd = { viewer: undefined, target: undefined }, stun = { rewritten: 0, unsigned: 0 };
+  const stunFix = (msg, to, password) => {
+    const r = rewriteStunMapped(msg, to, password);
+    if (r.changed) stun.rewritten++;
+    // Key not known yet (the page's report is in flight): drop it rather than let a wrong mapped
+    // address through; ICE retransmits the check.
+    else if (r.unsigned) { stun.unsigned++; return undefined; }
+    return r.msg;
+  };
+  const zero = () => ({ t2v: { fwdPkts: 0, fwdBytes: 0, dropPkts: 0, dropBytes: 0, unroutablePkts: 0, delaySum: 0, delayMax: 0, queueMsMax: 0 }, v2t: { fwdPkts: 0, fwdBytes: 0, unroutablePkts: 0 }, lateMax: 0 });
+  const total = zero(); let sec = zero();
+  const records = [];
+  let tokens = depth, last = performance.now(), queue = [], queued = 0, timer, due = 0;
+  const destination = side => signalled[side] ?? peer[side];
+  const both = (f) => { f(total); f(sec); };
+  const deliver = (item, now) => {
+    const to = destination('viewer');
+    if (!to) { both(s => { s.t2v.unroutablePkts++; }); return; }
+    const out = stunFix(item.msg, to, icePwd.target);
+    if (!out) return;
+    p2.send(out, to.port, to.address);
+    const delay = now - item.at;
+    both(s => { s.t2v.fwdPkts++; s.t2v.fwdBytes += item.msg.length; s.t2v.delaySum += delay; s.t2v.delayMax = Math.max(s.t2v.delayMax, delay); });
+  };
+  const pump = () => {
+    const now = performance.now();
+    if (timer !== undefined) { both(s => { s.lateMax = Math.max(s.lateMax, now - due); }); timer = undefined; }
+    tokens = Math.min(depth, tokens + (now - last) * rate); last = now;
+    while (queue.length && queue[0].msg.length <= tokens) { const item = queue.shift(); queued -= item.msg.length; tokens -= item.msg.length; deliver(item, now); }
+    if (queue.length) { const wait = Math.max(1, (queue[0].msg.length - tokens) / rate); due = now + wait; timer = setTimeout(pump, wait); }
+  };
+  const learn = (side, rinfo) => {
+    const key = `${rinfo.address}:${rinfo.port}`;
+    sources[side][key] = (sources[side][key] ?? 0) + 1;
+    if (!peer[side]) peer[side] = { address: rinfo.address, port: rinfo.port };
+  };
+  p1.on('message', (msg, rinfo) => { // from the target
+    learn('target', rinfo);
+    if (queued + msg.length > queueCap) { both(s => { s.t2v.dropPkts++; s.t2v.dropBytes += msg.length; }); return; }
+    queue.push({ msg, at: performance.now() }); queued += msg.length;
+    both(s => { s.t2v.queueMsMax = Math.max(s.t2v.queueMsMax, queued / rate); });
+    if (timer === undefined) pump();
+  });
+  p2.on('message', (msg, rinfo) => { // from the viewer
+    learn('viewer', rinfo);
+    const to = destination('target');
+    if (!to) { both(s => { s.v2t.unroutablePkts++; }); return; }
+    const out = stunFix(msg, to, icePwd.viewer);
+    if (!out) return;
+    p1.send(out, to.port, to.address);
+    both(s => { s.v2t.fwdPkts++; s.v2t.fwdBytes += msg.length; });
+  });
+  const round1 = v => Math.round(v * 10) / 10;
+  const tick = setInterval(() => {
+    const s = sec; sec = zero();
+    if (!s.t2v.fwdPkts && !s.t2v.dropPkts && !s.v2t.fwdPkts && !s.t2v.unroutablePkts && !s.v2t.unroutablePkts) return;
+    const line = { at: Date.now(), t2v: { fwdPkts: s.t2v.fwdPkts, fwdKbps: Math.round(s.t2v.fwdBytes * 8 / 1000), dropPkts: s.t2v.dropPkts, dropBytes: s.t2v.dropBytes,
+      unroutablePkts: s.t2v.unroutablePkts, delayMsMean: s.t2v.fwdPkts ? round1(s.t2v.delaySum / s.t2v.fwdPkts) : undefined, delayMsMax: round1(s.t2v.delayMax), queueMsMax: round1(s.t2v.queueMsMax) },
+      v2t: { fwdPkts: s.v2t.fwdPkts, fwdKbps: Math.round(s.v2t.fwdBytes * 8 / 1000), unroutablePkts: s.v2t.unroutablePkts }, timerLateMsMax: round1(s.lateMax) };
+    records.push(line);
+    void appendFile(file, JSON.stringify(line) + '\n');
+  }, 1000);
+  return {
+    p1: p1.address().port, p2: p2.address().port, records,
+    /** The page's report of a real candidate port; a new viewer offer starts a new attempt. */
+    signal(side, port, address, password) {
+      if (!Number.isInteger(port) || port <= 0 || port > 65535) return;
+      if (side === 'viewer') { peer.viewer = undefined; peer.target = undefined; signalled.target = undefined; icePwd.target = undefined; }
+      signalled[side] = { address: host, port, candidateAddress: address };
+      icePwd[side] = typeof password === 'string' && password ? password : undefined;
+    },
+    summary: () => ({ kbps, queueMs, bucketBytes: Math.round(depth), queueCapBytes: Math.round(queueCap), bind: host, p1: p1.address().port, p2: p2.address().port,
+      peers: Object.fromEntries(['viewer', 'target'].map(side => [side, { used: destination(side) ? `${destination(side).address}:${destination(side).port}` : undefined,
+        learnedFrom: signalled[side] ? 'signalled candidate' : peer[side] ? 'first datagram' : 'none', signalled: signalled[side], firstDatagram: peer[side], sources: sources[side] }])),
+      t2v: { fwdPkts: total.t2v.fwdPkts, fwdBytes: total.t2v.fwdBytes, dropPkts: total.t2v.dropPkts, dropBytes: total.t2v.dropBytes, unroutablePkts: total.t2v.unroutablePkts,
+        delayMsMean: total.t2v.fwdPkts ? round1(total.t2v.delaySum / total.t2v.fwdPkts) : undefined, delayMsMax: round1(total.t2v.delayMax), queueMsMax: round1(total.t2v.queueMsMax) },
+      v2t: { ...total.v2t }, timerLateMsMax: round1(total.lateMax), stunMappedRewritten: stun.rewritten, stunMappedUnsigned: stun.unsigned }),
+    close() { clearInterval(tick); if (timer !== undefined) clearTimeout(timer); try { p1.close(); } catch { /* closed */ } try { p2.close(); } catch { /* closed */ } },
+  };
+}
 
 // Short names: the Hub control socket path (<hostDir>/hub-control.sock) must stay within 100 bytes.
 const run = await mkdtemp(path.join(await isolatedRoot(values.lab), 'lb-'));
@@ -131,6 +298,8 @@ execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyo
 const tls = { key: await readFile(path.join(run, 'bench.key')), cert: await readFile(path.join(run, 'bench.pem')) };
 const git = args => { try { return execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim(); } catch { return 'unknown'; } };
 const gitInfo = { sha: git(['rev-parse', '--short', 'HEAD']), dirty: git(['status', '--porcelain']).length > 0, branch: git(['rev-parse', '--abbrev-ref', 'HEAD']) };
+const shaper = shapeKbps !== undefined ? await startShaper(bind, hubPort + 1, shapeKbps, shapeQueueMs, path.join(run, 'shaper.jsonl')) : undefined;
+if (shaper) console.log(`shaper: ${shapeKbps} kbps target->viewer, queue ${shapeQueueMs} ms; viewer offer -> ${bind}:${shaper.p1}, target answer -> ${bind}:${shaper.p2}`);
 
 const webOrigin = `https://${bind}:${port}`, hubUrl = `https://${bind}:${hubPort}`;
 let hub, child, browser, stop, web, viewerDevice, ownerLogin, viewerLogin, desktopStatus, finished = false, finishing;
@@ -184,15 +353,36 @@ async function routeOf(sessionId) {
 function fmt(v, d = 0) { return v === undefined || v === null || Number.isNaN(v) ? '–' : typeof v === 'number' ? v.toFixed(d) : String(v); }
 function mean(values) { const xs = values.filter(v => typeof v === 'number' && Number.isFinite(v)); return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : undefined; }
 /** WebRTC sender samples (BENCHSTAT lines in target.log) inside a scenario's target-clock window. */
-function senderStats(window) {
-  if (!window) return undefined;
+function senderSamples(window, kind = 'sender') {
+  if (!window) return [];
   let lines;
-  try { lines = readFileSync(path.join(run, 'target.log'), 'utf8').split('\n'); } catch { return undefined; }
+  try { lines = readFileSync(path.join(run, 'target.log'), 'utf8').split('\n'); } catch { return []; }
   const samples = [];
   for (const line of lines) {
-    if (!line.startsWith('{"kind":"sender"')) continue;
+    if (!line.startsWith(`{"kind":"${kind}"`)) continue;
     try { const s = JSON.parse(line); if (s.at > window.start && s.at <= window.end + 500) samples.push(s); } catch { /* partial line */ }
   }
+  return samples;
+}
+/** Adds the sender's and the shaper's per-second figures to a scenario's per-second `series`
+ * (series[t] covers [start + t s, start + t + 1 s) on the target clock; a sample describes the
+ * second before its `at`, so it is filed under the second holding at - 500 ms). */
+function joinSeries(scenario) {
+  const series = scenario.series, window = scenario.windowTarget;
+  if (!Array.isArray(series) || !window) return;
+  const slot = at => { const i = Math.floor((at - 500 - window.start) / 1000); return i >= 0 && i < series.length ? series[i] : undefined; };
+  for (const s of senderSamples(window)) {
+    const row = slot(s.at); if (!row) continue;
+    Object.assign(row, { tgtKbps: s.targetKbps, sentKbps: s.kbps, ceilingKbps: s.ceilingKbps, availKbps: s.availKbps, rttMs: s.rinRttMs, fractionLost: s.fractionLost, rinLost: s.rinLost, encFps: s.encFps, qlr: s.qlr });
+  }
+  for (const r of shaper?.records ?? []) {
+    if (r.at <= window.start || r.at > window.end + 500) continue;
+    const row = slot(r.at); if (!row) continue;
+    Object.assign(row, { shFwdKbps: r.t2v.fwdKbps, shDropPkts: r.t2v.dropPkts, shQueueMsMax: r.t2v.queueMsMax, shDelayMsMax: r.t2v.delayMsMax });
+  }
+}
+function senderStats(window) {
+  const samples = senderSamples(window);
   if (!samples.length) return undefined;
   const nums = k => samples.map(s => s[k]).filter(v => typeof v === 'number' && Number.isFinite(v));
   const mn = k => { const v = nums(k); return v.length ? Math.min(...v) : undefined; };
@@ -204,6 +394,7 @@ function senderStats(window) {
     availKbpsMin: mn('availKbps'), availKbpsMean: av('availKbps'), sendDelayMsMean: av('sendDelayMs'), sendDelayMsMax: mx('sendDelayMs'),
     encodeMsMean: av('encMs'), sentFpsMean: av('sentFps'), encFpsMean: av('encFps'), hugeFrames: nums('huge').reduce((a, b) => a + b, 0), keyFrames: nums('keys').reduce((a, b) => a + b, 0),
     nack: nums('nack').reduce((a, b) => a + b, 0), pli: nums('pli').reduce((a, b) => a + b, 0), rtxKbpsMean: av('rtxKbps'), rttMsMean: av('rttMs'),
+    remoteRttMsMean: av('rinRttMs'), remoteRttMsMax: mx('rinRttMs'), fractionLostMax: mx('fractionLost'), ceilingKbpsMin: mn('ceilingKbps'), ceilingKbpsMax: mx('ceilingKbps'),
     limitationReasons: [...new Set(samples.map(s => s.qlr).filter(Boolean))], minFrameSize: smallest ? `${smallest.w}x${smallest.h}` : undefined,
     encoderImplementation: [...new Set(samples.map(s => s.impl).filter(Boolean))].join('/') || undefined };
 }
@@ -238,7 +429,16 @@ function summarize(complete) {
     targetDrawFps, bind, webOrigin, hubUrl, runDir: run, plan: viewerPlan ?? plan, targetFieldTrials: targetReady?.fieldTrials ?? targetFieldTrials, viewerFieldTrials,
     visibility: runs.map(r => r.visibility && `${r.transport}#${r.round} hidden ${r.visibility.hiddenSeconds}s unfocused ${r.visibility.unfocusedSeconds}s of ${r.visibility.samples}s`).filter(Boolean),
     failures: runs.filter(r => r.error || r.udpFailed).map(r => ({ round: r.round, transport: r.transport, error: r.error, udpFailed: r.udpFailed, rtcProgress: r.rtcProgress, prepareModes: r.prepareModes })),
-    timings: runs.map(r => ({ round: r.round, transport: r.transport, ...r.timings, prepareModes: r.prepareModes?.join(',') })) };
+    timings: runs.map(r => ({ round: r.round, transport: r.transport, ...r.timings, prepareModes: r.prepareModes?.join(',') })),
+    mainHints, shaper: shaper?.summary(), offerHints: senderSamples({ start: 0, end: Infinity }, 'offer-hints') };
+  // Per-second tables for long scenarios (>= 20 s), e.g. the `steady` plan's video.
+  const perSecond = [];
+  for (const r of runs) for (const [name, s] of Object.entries(r.scenarios ?? {})) {
+    if (!(s.seconds >= 20) || !Array.isArray(s.series)) continue;
+    perSecond.push('', `### ${r.transport}#${r.round} ${name}: per second (webrtc packetsLost ${fmt(s.webrtc?.packetsLost)}, glass p50/p95/max ${fmt(s.glassLatencyMs?.p50)}/${fmt(s.glassLatencyMs?.p95)}/${fmt(s.glassLatencyMs?.max)} ms)`, '',
+      '| s | frames | glass p50 | glass max | tgt kbps | sent kbps | ceiling kbps | RTT ms (RR) | fractionLost | shaper kbps | shaper drops | shaper queue ms max |', '|---|---|---|---|---|---|---|---|---|---|---|---|',
+      ...s.series.map(x => `| ${x.t} | ${x.frames} | ${fmt(x.glassP50)} | ${fmt(x.glassMax)} | ${fmt(x.tgtKbps)} | ${fmt(x.sentKbps)} | ${fmt(x.ceilingKbps)} | ${fmt(x.rttMs, 1)} | ${fmt(x.fractionLost, 3)} | ${fmt(x.shFwdKbps)} | ${fmt(x.shDropPkts)} | ${fmt(x.shQueueMsMax)} |`));
+  }
   const md = [`# TaroBird LAN screen bench — ${label}`, '',
     `- git: ${gitInfo.sha}${gitInfo.dirty ? ' (dirty)' : ''} on ${gitInfo.branch}; quality ${quality}; source ${sourceW}x${sourceH} (${sourceClock} clock); Electron ${header.electron ?? '?'} (Chrome ${header.chrome ?? '?'})`,
     `- viewer: ${first.userAgent ?? '?'}; screen ${first.screen ? `${first.screen.w}x${first.screen.h}@${first.screen.dpr}` : '?'}; rAF Hz ${header.rafHz.join('/')}`,
@@ -248,11 +448,13 @@ function summarize(complete) {
     `- selected UDP pair: ${[...new Set(runs.flatMap(r => Object.values(r.scenarios ?? {}).map(s => s.webrtc?.local && `${s.webrtc.local} -> ${s.webrtc.remote}`)).filter(Boolean))].join('; ') || '–'}`,
     `- patch alignment (texture PSNR at 0,0 / best shift): ${runs.map(r => r.patchAlignment && `${r.transport}#${r.round} ${r.patchAlignment.atZero}/${r.patchAlignment.best.psnr}@${r.patchAlignment.best.dx},${r.patchAlignment.best.dy}`).filter(Boolean).join('; ')}`, `- target drawn fps by scenario: ${JSON.stringify(targetDrawFps)}`,
     `- timings: ${header.timings.map(t => `${t.transport}#${t.round} first ${fmt(t.timeToFirstPictureMs)}ms${t.timeToUdpMs !== undefined ? ` udp ${fmt(t.timeToUdpMs)}ms` : ''} control ${fmt(t.timeToControlMs)}ms in=${t.inputTransport ?? '–'}${t.tcpOnlyHeld !== undefined ? ` tcpOnly=${t.tcpOnlyHeld}` : ''}`).join('; ')}`,
-    ...(header.failures.length ? [`- failures: ${JSON.stringify(header.failures)}`] : []), '',
+    ...(header.failures.length ? [`- failures: ${JSON.stringify(header.failures)}`] : []),
+    `- sender offer hints: ${header.offerHints.map(h => `${h.before}${h.mainHints ? ` -> ${h.after} (--main-hints)` : ''}`).join('; ') || '–'}`,
+    ...(header.shaper ? [`- shaper ${header.shaper.kbps} kbps, queue ${header.shaper.queueMs} ms (P1 ${header.shaper.p1}, P2 ${header.shaper.p2}): target->viewer fwd ${header.shaper.t2v.fwdPkts} pkts / ${header.shaper.t2v.fwdBytes} B, dropped ${header.shaper.t2v.dropPkts} pkts / ${header.shaper.t2v.dropBytes} B, unroutable ${header.shaper.t2v.unroutablePkts}, queue max ${header.shaper.t2v.queueMsMax} ms; viewer->target fwd ${header.shaper.v2t.fwdPkts} pkts; timer late max ${header.shaper.timerLateMsMax} ms; peers ${JSON.stringify(Object.fromEntries(Object.entries(header.shaper.peers).map(([k, v]) => [k, `${v.used} (${v.learnedFrom})`])))}`] : []), '',
     '| scenario | transport | codec size | pres fps | src fps | int p50 | p95 | p99 | max | stalls>100 | glass p50 | glass p95 | glass p99 | glass max | glass>250 | jb ms/f | kbps | send delay max | tgt kbps min | PSNR texture mean/min | PSNR text | cksum fail | in→disp p50 | p95 | moves/s | input |',
     '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|',
     ...rows.map(r => `| ${r.scenario} | ${r.transport} | ${r.codec} ${r.size} | ${fmt(r.presentedFps, 1)} | ${fmt(r.sourceFps, 1)} | ${fmt(r.p50, 1)} | ${fmt(r.p95, 1)} | ${fmt(r.p99, 1)} | ${fmt(r.max, 0)} | ${fmt(r.stalls100, 1)} | ${fmt(r.latP50, 0)} | ${fmt(r.latP95, 0)} | ${fmt(r.latP99, 0)} | ${fmt(r.latMax, 0)} | ${fmt(r.over250, 1)} | ${r.transport === 'udp' ? fmt(r.jbMs, 1) : ''} | ${fmt(r.kbps, 0)} | ${r.transport === 'udp' ? fmt(r.sendDelayMax, 1) : ''} | ${r.transport === 'udp' ? fmt(r.tgtKbpsMin, 0) : ''} | ${fmt(r.psnrTexture, 1)}/${fmt(r.psnrTextureMin, 1)} | ${fmt(r.psnrText, 1)} | ${fmt(r.checksumFails, 0)} | ${r.scenario.startsWith('pointer') ? fmt(r.inP50, 1) : ''} | ${r.scenario.startsWith('pointer') ? fmt(r.inP95, 1) : ''} | ${r.scenario.startsWith('pointer') ? fmt(r.movesPerS, 1) : ''} | ${r.scenario.startsWith('pointer') ? r.inputTransport ?? '–' : ''} |`),
-    '', 'Rows average the rounds; per-round values are in summary.json. Intervals are between first rAF sightings of a new stamp counter (quantised to the viewer rAF).'];
+    '', 'Rows average the rounds; per-round values are in summary.json. Intervals are between first rAF sightings of a new stamp counter (quantised to the viewer rAF).', ...perSecond];
   return { header, rows, markdown: md.join('\n') + '\n' };
 }
 let targetReady, viewerPlan;
@@ -276,6 +478,7 @@ async function cleanup() {
     if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
   }
   await stop?.().catch(() => {});
+  shaper?.close();
   web?.closeAllConnections?.(); web?.close();
   await hub?.close().catch(() => {});
 }
@@ -291,7 +494,7 @@ try {
       if (req.method === 'GET' && url.pathname === '/viewer.js') { res.writeHead(200, { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-store' }); res.end(viewerScript); return; }
       if (req.method === 'GET' && url.pathname === '/time') return json(res, 200, { t: Date.now() });
       if (req.method === 'GET' && url.pathname === '/identity') return json(res, 200, hub.auth.publicKey);
-      if (req.method === 'GET' && url.pathname === '/config') return json(res, 200, { quality, source: { w: sourceW, h: sourceH }, hubUrl, label, defaultPlan: plan, plans: PLANS });
+      if (req.method === 'GET' && url.pathname === '/config') return json(res, 200, { quality, source: { w: sourceW, h: sourceH }, hubUrl, label, defaultPlan: plan, plans: PLANS, shape: shaper && { bind, p1: shaper.p1, p2: shaper.p2 } });
       if (req.method !== 'POST') return json(res, 404, {});
       let body = '';
       for await (const chunk of req) { body += chunk; if (body.length > 4 * 1024 * 1024) throw new Error('oversized bench request'); }
@@ -299,7 +502,7 @@ try {
       switch (url.pathname) {
         case '/time': return json(res, 200, { t: Date.now() });
         case '/identity': return json(res, 200, hub.auth.publicKey);
-        case '/config': return json(res, 200, { quality, source: { w: sourceW, h: sourceH }, hubUrl, label, defaultPlan: plan, plans: PLANS });
+        case '/config': return json(res, 200, { quality, source: { w: sourceW, h: sourceH }, hubUrl, label, defaultPlan: plan, plans: PLANS, shape: shaper && { bind, p1: shaper.p1, p2: shaper.p2 } });
         case '/session': {
           if (!['tcp', 'udp'].includes(value.transport)) return json(res, 400, { error: 'transport' });
           const opened = await openSession(value.transport, value.codecs);
@@ -338,6 +541,13 @@ try {
           await writeFile(path.join(run, name), Buffer.from(match[1], 'base64'));
           return json(res, 200, { ok: true });
         }
+        case '/shaper': {
+          // The viewer page's shim: the real port behind a candidate it rewrote (viewer = its offer, target = the answer).
+          if (!shaper || !['viewer', 'target'].includes(value.side)) return json(res, 400, {});
+          shaper.signal(value.side, Number(value.port), String(value.address ?? ''), value.icePwd);
+          say(`shaper: ${value.side} candidate ${value.address}:${value.port} (of ${value.candidates} candidates) -> forwarding to ${bind}:${value.port}`);
+          return json(res, 200, { ok: true });
+        }
         case '/plan': {
           viewerPlan = value.plan;
           if (Number.isInteger(value.runs) && value.runs > 0) expectedRuns = value.runs;
@@ -350,6 +560,7 @@ try {
           for (const scenario of Object.values(value.scenarios ?? {})) {
             const sender = senderStats(scenario.windowTarget);
             if (sender) scenario.sender = sender;
+            joinSeries(scenario);
           }
           await appendFile(resultsFile, JSON.stringify(value) + '\n');
           if (value.done) {

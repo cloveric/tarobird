@@ -25,8 +25,8 @@ video 12 s, still 3 s, scroll, pointer), because that order is what exposed the
 worst behaviour.
 
 Set-up for every number below: sharing computer Mac mini (Apple M4, macOS,
-Electron 45.2.3, VideoToolbox H.264; `client/package.json` pins Electron
-45.6.1, which was not the binary measured), viewer Chrome 158 on a Windows 11 laptop
+Electron 45.2.3, VideoToolbox H.264; the acceptance run used Electron
+45.6.1, the version `client/package.json` pins), viewer Chrome 158 on a Windows 11 laptop
 (240 Hz panel), both on the same Wi-Fi 6 access point (5 GHz, channel 36),
 `balanced` preset (1920x1080) unless noted, route `tcp_lan_direct` and UDP
 `lan` (host to host). Run on 2026-12-11/12.
@@ -108,14 +108,20 @@ after a spell of 100 ms round-trip times. Six of the eight starts queued
 0.36-1.5 s in the sender again (glass-to-glass p95 527-1656 ms); the one
 start that found the estimate above 40 Mbps was clean.
 
-A pinned floor means libwebrtc's estimate can no longer lower the encoder on
-a link that has a LAN address but is slow (weak Wi-Fi, powerline, a
-site-to-site VPN). The sender therefore watches the receiver's loss reports on
-a LAN route (`screenRtcLossGuardStep`): three reports in a row with 10 % loss
-or more lower the encoder ceiling to 0.7 times its value, down to the budget's
-floor; twenty reports in a row with 2 % or less raise it by 1.15 times, up to
-the budget's ceiling. This guard is covered by unit tests only (see "Not
-measured").
+A pinned floor means libwebrtc's estimate can no longer lower the encoder,
+and a route is called `lan` by its addresses alone: weak Wi-Fi, powerline or
+a site-to-site VPN can have LAN addresses and carry less than the encoder
+sends. The sender therefore watches the receiver's reports on a LAN route
+(`screenRtcLanGuardStep`, about one report a second). A report is bad when
+it shows 10 % loss or more, or when 5 % or more of the bytes sent since the
+previous report were retransmissions, or when the round-trip time is 200 ms
+above the lowest one seen while the sender is sending at least 60 % of the
+encoder ceiling. Three bad reports in a row give the pin up for the rest of
+the session: the sender applies the same verified offer again with the
+adaptive hints every other route uses and answers it locally (nothing goes on
+the wire), which hands the bitrate back to libwebrtc's congestion control. If
+that fails, the sender ends UDP and the viewer falls back to TCP. Measured in
+"A link that carries less than the encoder sends" below.
 
 ## Results on the two computers
 
@@ -123,7 +129,7 @@ measured").
 intervals over 100 ms in the window.
 
 The "fix" runs in this section were made with the pinned estimate and the
-sender trial, before the loss guard was added, and with the receiver trial
+sender trial, before the guard that gives the pin up was added, and with the receiver trial
 also set in the sharing App (it does not act on what an App sends). The final
 code was measured again as a whole; those runs are under "Acceptance run".
 
@@ -202,59 +208,111 @@ Loopback on the Mac mini (no Wi-Fi), fix, `burst` plan: UDP video 26 / 43 ms
 
 ## Acceptance run
 
-The final code (pinned estimate, loss guard, sender trial only), merged
-locally with the transport selector (#827) and the removal of "hide target
-cursor" (#823), same two computers and Wi-Fi, Chrome started without any
-`--force-fieldtrials`.
+The final code (pinned estimate, the guard that gives the pin up, sender
+trial only), merged locally with the transport selector (#827), the removal
+of "hide target cursor" (#823) and the Auto quality gate (#835). Sharing side
+in Electron 45.6.1, viewer Chrome 158 started without any
+`--force-fieldtrials`, same two computers and Wi-Fi.
+
+In every second of every UDP session below the sender's estimate stayed at
+the pinned 50 Mbps (the guard never gave the pin up; no second met its loss
+or round-trip condition) and the route stayed `udp_direct` (the Auto gate
+never moved a session to TCP).
 
 | `burst` plan, 2 rounds | TCP | UDP |
 |---|---|---|
-| video: presented fps | 44.6 | 40.6 |
-| video: glass p50 / p95 / max (ms) | 24 / 159 / 187 | 27 / 84 / 195 |
-| scroll: presented fps | 43.7 | 42.4 |
-| scroll: glass p50 / p95 / max (ms) | 25 / 147 / 189 | 27 / 61 / 158 |
-| pointer: presented fps | 45.3 | 41.6 |
-| pointer: glass p50 / p95 (ms) | 24 / 43 | 26 / 73 |
-| pointer: input to display p50 / p95 (ms) | 31 / 160 | 33 / 97 |
+| video: presented fps | 45.0 | 42.2 |
+| video: glass p50 / p95 / max (ms) | 25 / 158 / 194 | 26 / 88 / 186 |
+| scroll: presented fps | 44.7 | 43.0 |
+| scroll: glass p50 / p95 / max (ms) | 23 / 149 / 171 | 27 / 80 / 182 |
+| pointer: presented fps | 44.2 | 41.8 |
+| pointer: glass p50 / p95 (ms) | 23 / 44 | 26 / 58 |
+| pointer: input to display p50 / p95 (ms) | 30 / 163 | 33 / 112 |
 | pointer: moves delivered per second | 30 | 88 |
-| stalls (video / scroll / pointer) | 23 / 22 / 22.5 | 23.5 / 22.5 / 23 |
-| samples over 250 ms | 0 | 0 |
+| stalls (video / scroll / pointer) | 23 / 22.5 / 23 | 22.5 / 22 / 23 |
+| samples over 250 ms | 0 | 2 (pointer, round 1) |
 | texture PSNR (dB) | 34.5 | 42-43 |
-| frames dropped by the receiver / keyframe requests | - | 0 / 0 |
-| packets lost (round 1, round 2) | - | 95, 0 |
-| sender packet queue delay, max (ms) | - | 3.1 |
+| frames dropped by the receiver / keyframe requests | - | round 1: 32 / 2; round 2: 0 / 0 |
+| packets lost (round 1, round 2) | - | 12, 0 |
+| sender packet queue delay, max (ms) | - | 8.2 |
+
+Round 1's dropped frames and keyframe requests fall in one second of the
+pointer scenario (16 frames shown, worst sample 373 ms); no packet was lost
+in that scenario and the cause was not established.
 
 | default plan, 1 round | TCP fps | UDP fps | TCP glass p50 / p95 | UDP glass p50 / p95 | TCP stalls | UDP stalls |
 |---|---|---|---|---|---|---|
-| drag | 44.5 | 43.1 | 40 / 58 ms | 25 / 57 ms | 28 | 28 |
-| scroll | 44.1 | 44.1 | 39 / 168 ms | 26 / 96 ms | 29 | 28 |
-| video | 43.7 | 42.4 | 39 / 172 ms | 26 / 60 ms | 29 | 29 |
-| pointer | 45.4 | 44.1 | 39 / 58 ms | 26 / 64 ms | 28 | 28 |
+| drag | 44.7 | 42.3 | 41 / 58 ms | 26 / 59 ms | 29 | 28 |
+| scroll | 44.6 | 44.1 | 41 / 168 ms | 27 / 78 ms | 28 | 28 |
+| video | 43.6 | 43.7 | 41 / 168 ms | 28 / 82 ms | 28 | 29 |
+| pointer | 44.2 | 42.8 | 41 / 60 ms | 25 / 59 ms | 29 | 29 |
 
-Pointer input to display in that round: TCP 47.0 / 171.6 ms, UDP 31.8 /
-62.7 ms; UDP lost 7 packets and asked for no keyframe.
+Pointer input to display in that round: TCP 48.2 / 176.8 ms, UDP 32.4 /
+160.8 ms. UDP lost no packet and asked for no keyframe; no UDP sample was
+over 250 ms; TCP had three in the video scenario (worst 425 ms).
 
 | 8 starts (still 4 s, video 4 s) | TCP | UDP |
 |---|---|---|
-| glass p50, range over the 8 | 24-28 ms | 26-29 ms |
-| glass p95, range | 156-169 ms | 68-122 ms |
-| glass max, range | 181-205 ms | 159-225 ms |
+| glass p50, range over the 8 | 24-29 ms | 27-30 ms |
+| glass p95, range | 153-167 ms | 79-156 ms |
+| glass max, range | 171-196 ms | 182-236 ms |
 | samples over 250 ms | 0 | 0 |
-| presented fps, mean | 43.2 | 38.4 |
-| sender packet queue delay, max | - | 11.9 ms |
+| presented fps, mean | 44.4 | 38.8 |
+| stalls per start | 7-8 | 7-8 |
+| sender packet queue delay, max | - | 11.2 ms |
 | packets lost / keyframe requests | - | 0 / 0 |
 
-Time to the first picture in these three runs: TCP 401-851 ms, UDP 280-690 ms.
+Time to the first picture in these three runs: TCP sessions 523-974 ms, UDP
+sessions 340-509 ms (the first picture arrives over TCP; the session was on
+UDP 820-1112 ms after it was opened).
+
+The same three plans were also run on the previous version of the guard (it
+lowered the encoder ceiling instead of giving the pin up; the two-computer
+path is the same while the guard stays quiet) with Electron 45.2.3: video
+24 / 159 / 187 ms on TCP against 27 / 84 / 195 ms on UDP, eight starts p50
+24-28 against 26-29 ms, no sample over 250 ms on either.
+
+## A link that carries less than the encoder sends
+
+Measured on one Mac: the bench routes the UDP media through a userspace
+proxy that limits the sharing-to-viewer direction to 8 Mbps with a tail-drop
+queue (`--shape-kbps`, see "Reproduce"); the route is still `lan` and the
+encoder ceiling is 10 Mbps. `steady` plan: still 4 s, then video for 60 s.
+One run each; the base round-trip time is 1 ms and there is no Wi-Fi, so read
+these as the shape of the behaviour, not as figures for a real slow link.
+
+| 8 Mbps link, 60 s of video | glass p50 / p95 / max | samples over 250 ms / over 1 s | what happened |
+|---|---|---|---|
+| this change, 300 ms queue | 24 / 28 / 278 ms | 1 / 0 | nothing shown in seconds 1-2; pin given up in second 3; 23-28 ms from then on while the estimate climbed from 2 to 6.6 Mbps |
+| this change, 100 ms queue | 29 / 44 / 1418 ms | 6 / 2 | 5 frames shown in seconds 0-2, up to 1.4 s late; pin given up in second 3; 14-44 ms from then on |
+| main's bitrate hints, 300 ms queue | 32 / 63 / 2068 ms | 12 / 3 | 0.5-2 s late in seconds 0-2, then 17-37 ms; rising to 83 ms at the end as the estimate reached the link rate |
+| this change, 50 Mbps (control) | 15 / 19 / 51 ms | 0 / 0 | pin kept for the whole run |
+
+Both senders flood the link for the first seconds: the hardware encoder's
+start overshoot (13-52 Mbps sent) does not follow the target. "Main's bitrate
+hints" is this branch with the old start / floor / ceiling put back by a
+bench-only switch, not a build of main.
+
+Two variants were measured and dropped, both on the 8 Mbps link. Pinned
+with a guard that lowered the encoder ceiling on loss alone: nothing shown in
+seconds 1-5, and 148 samples over 250 ms in the run (25 / 275 / 1787 ms).
+Pinned with a guard that lowered and raised the encoder ceiling on loss or
+round-trip time: nothing shown in seconds 1-5 and fine after that on the
+300 ms queue (25 / 29 / 343 ms), but on the 100 ms queue the loss was
+repaired by retransmission before it reached the thresholds and latency sat
+at 0.3-0.8 s (38 / 842 / 1953 ms, 307 samples over 250 ms).
 
 ## What the numbers say
 
-- Median glass-to-glass and pointer latency on UDP are now within 1-3 ms of
-  TCP on this LAN (26-28 ms against 24-27 ms), down from 250-430 ms.
+- Median glass-to-glass and pointer latency on UDP are now within 1-4 ms of
+  TCP on this LAN (25-30 ms; TCP 23-29 ms, and 41 ms in the default-plan
+  acceptance round), down from 250-430 ms.
 - UDP's 95th percentile is lower than TCP's in most motion scenarios: after a
   Wi-Fi spike TCP plays the backlog in order, UDP shows the newest frame.
-- For the same reason UDP presents from as many to 12 % fewer distinct frames
-  than TCP on this spiky link (mean 41.9 against 43.9 fps over the eight
-  starts). On loopback UDP reaches 59-60 fps.
+- For the same reason UDP presents from as many to 13 % fewer distinct frames
+  than TCP on this spiky link (in the acceptance run: 42.2 against 45.0 fps
+  in video, 38.8 against 44.4 fps over the eight starts). On loopback UDP
+  reaches 59-60 fps.
 - Picture quality is higher on UDP (texture PSNR 42 dB against 34.5 dB) at a
   higher bitrate (drag 4.3 Mbps against 0.4 Mbps, video 10-13 Mbps against
   8-9 Mbps).
@@ -264,10 +322,11 @@ Time to the first picture in these three runs: TCP 401-851 ms, UDP 280-690 ms.
 - Any route other than `lan`. The playout trial applies to every route; its
   effect on `tailscale`, `p2p` and `relay` paths, where a jitter buffer may be
   worth its delay, is not measured.
-- A slow or lossy link with a LAN address (weak Wi-Fi, powerline, a
-  site-to-site VPN). The loss guard that lowers the encoder there was never
-  exercised on a real link: packet loss in every run here stayed far below
-  its threshold. Its thresholds are reasoned, not tuned.
+- A real slow or lossy link with a LAN address (weak Wi-Fi, powerline, a
+  site-to-site VPN). Giving the pin up was measured only through the
+  userspace 8 Mbps proxy on one Mac, one run per case; other rates, random
+  loss and long round-trip times were not tried. On the two-computer Wi-Fi
+  the pin was never given up.
 - A call in the built-in browser with the trial on.
 - A wired LAN between two computers.
 - A Windows or Linux sharing computer, and encoders other than VideoToolbox.
@@ -299,6 +358,16 @@ node --import tsx client/electron/tests/screen-lan-bench.mjs \
 ```
 
 The command prints the URL to open in Chrome or Edge on the second computer.
+Open it within ten minutes: the bench signs in once when it starts, and a
+page opened after that sign-in expires ends with `session_expired` and no
+data (seen with a page opened 15.5 minutes after the start; one opened after
+11.5 minutes ran).
 Without `--target-app-trials` the target runs without the field trials;
 `--local-viewer headless` runs a loopback viewer on the same computer. Results
 are written to `summary.md` and `summary.json` in the run directory.
+
+`--shape-kbps N [--shape-queue-ms 300]` sends the UDP media through a userspace
+proxy on the bind address (viewer page rewrites the candidates; route stays LAN):
+target to viewer is limited to N kbps, queue capped at that many ms, tail drop;
+per-second counters go to `shaper.jsonl`. `--plan steady` (still 4 s, video 60 s)
+adds per-second tables to `summary.md`; `--main-hints` restores main's hints.

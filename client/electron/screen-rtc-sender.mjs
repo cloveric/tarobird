@@ -1,7 +1,7 @@
 import { screenRtcApplyStartBitrate, screenRtcAudioCodecs, screenRtcCodecs, screenRtcConfiguration, screenRtcGather, screenRtcHdSupported } from '../../src/client-protocol/screen-rtc-browser.ts';
 import { SCREEN_MAX_CONTROL_BYTES } from '../../src/client-protocol/remote-screen.ts';
 import { SCREEN_RTC_HD_H264_MAX_FPS, SCREEN_RTC_HD_MAX_FPS, SCREEN_RTC_INPUT_CHANNEL, screenRtcEncoderName } from '../../src/client-protocol/screen-rtc.ts';
-import { screenRtcBitrateBudget, screenRtcEstimateHints, screenRtcLossGuardStart, screenRtcLossGuardStep } from '../../src/client-protocol/screen-quality.ts';
+import { screenRtcBitrateBudget, screenRtcEstimateHints, screenRtcLanGuardStart, screenRtcLanGuardStep } from '../../src/client-protocol/screen-quality.ts';
 
 const SEND_META_EVERY_MS = 40;
 const STATS_POLL_MS = 1000;
@@ -66,7 +66,7 @@ export class ScreenRtcSender {
     this.encoderImpl = undefined;
     this.powerEfficient = undefined;
     this.statsTimer = undefined;
-    this.lossGuard = undefined;
+    this.lanGuard = undefined;
     this.inputChannel = undefined;
     this.pendingAudioTrack = audioTrack;
     this.audioSender = undefined;
@@ -179,10 +179,11 @@ export class ScreenRtcSender {
       params.encodings[0].maxFramerate = targetFps;
       params.degradationPreference = this.hd ? 'balanced' : 'maintain-framerate';
       await sender.setParameters(params);
-      // The LAN estimate is pinned, so it cannot lower the encoder on a slow
-      // link; the receiver's loss reports do that instead (#747).
-      if (mode === 'lan') this.lossGuard = { sender, budget, state: screenRtcLossGuardStart(budget), reportAt: undefined };
     }
+    // The LAN estimate is pinned, so it cannot lower the encoder on a slow
+    // link. The receiver's reports are watched for one, and the pin is then
+    // given up (#747).
+    if (mode === 'lan') this.lanGuard = { budget, offerSdp: sdp, state: screenRtcLanGuardStart(), reportAt: undefined, sent: undefined };
     if (this.audioSender && typeof this.audioSender.getParameters === 'function') {
       try {
         const audioParams = this.audioSender.getParameters();
@@ -323,23 +324,49 @@ export class ScreenRtcSender {
           this.powerEfficient = outbound.powerEfficientEncoder;
         }
       }
-      if (remoteInbound) await this.#guardLoss(remoteInbound);
+      if (remoteInbound) await this.#guardLan(remoteInbound, outbound);
     } catch { /* peer closed */ }
   }
 
-  /** Each new receiver report moves the LAN loss guard one step; a changed
-   * ceiling is applied to the encoder. */
-  async #guardLoss(remoteInbound) {
-    const guard = this.lossGuard;
-    if (!guard || remoteInbound.timestamp === guard.reportAt) return;
+  /** Each new receiver report moves the LAN guard one step. Once it trips,
+   * the pin is given up for the rest of this session. */
+  async #guardLan(remoteInbound, outbound) {
+    const guard = this.lanGuard;
+    if (!guard || guard.state.tripped || remoteInbound.timestamp === guard.reportAt) return;
     guard.reportAt = remoteInbound.timestamp;
-    const before = guard.state.ceilingBps;
-    guard.state = screenRtcLossGuardStep(guard.state, remoteInbound.fractionLost, guard.budget);
-    if (guard.state.ceilingBps === before) return;
-    const params = guard.sender.getParameters();
-    if (!params.encodings.length) return;
-    params.encodings[0].maxBitrate = guard.state.ceilingBps;
-    await guard.sender.setParameters(params);
+    // What was sent, and sent again, since the previous report.
+    let sentBps, resentBps;
+    if (typeof outbound?.bytesSent === 'number' && typeof outbound.timestamp === 'number') {
+      const last = guard.sent, resent = typeof outbound.retransmittedBytesSent === 'number' ? outbound.retransmittedBytesSent : undefined;
+      if (last && outbound.timestamp > last.at && outbound.bytesSent >= last.bytes) {
+        const perSecond = 8000 / (outbound.timestamp - last.at);
+        sentBps = (outbound.bytesSent - last.bytes) * perSecond;
+        if (resent !== undefined && last.resent !== undefined && resent >= last.resent) resentBps = (resent - last.resent) * perSecond;
+      }
+      guard.sent = { bytes: outbound.bytesSent, resent, at: outbound.timestamp };
+    }
+    guard.state = screenRtcLanGuardStep(guard.state, {
+      fractionLost: remoteInbound.fractionLost,
+      roundTripTimeMs: typeof remoteInbound.roundTripTime === 'number' ? remoteInbound.roundTripTime * 1000 : undefined,
+      sentBps, resentBps,
+    }, guard.budget);
+    if (guard.state.tripped) await this.#unpinEstimate(guard);
+  }
+
+  /** Hands the bitrate back to libwebrtc's congestion control: the same
+   * verified offer is applied again with the adaptive hints every other
+   * route uses, and answered locally. Nothing goes on the wire. If that
+   * cannot be done, UDP is given up and the viewer falls back to TCP. */
+  async #unpinEstimate(guard) {
+    const peer = this.peer;
+    if (!peer || this.abort.signal.aborted) return;
+    try {
+      await peer.setRemoteDescription({ type: 'offer', sdp: screenRtcApplyStartBitrate(guard.offerSdp, guard.budget) });
+      if (this.abort.signal.aborted) return;
+      await peer.setLocalDescription(await peer.createAnswer());
+    } catch {
+      if (!this.abort.signal.aborted) this.fail();
+    }
   }
 
   sample(frame, captureMs, streamGeneration) {
@@ -404,7 +431,7 @@ export class ScreenRtcSender {
     this.abort.abort();
     clearInterval(this.statsTimer);
     this.statsTimer = undefined;
-    this.lossGuard = undefined;
+    this.lanGuard = undefined;
     try { this.inputChannel?.close(); } catch { /* already closed */ }
     this.inputChannel = undefined;
     this.pendingAudioTrack = null;

@@ -141,7 +141,8 @@ export const SCREEN_RTC_LAN_ESTIMATE_MULTIPLE = 5;
  * left at the budget's, the estimate sat at 10-35 Mbps on a Wi-Fi link with
  * delay spikes and six of eight starts measured queued 0.36-1.5 s again. A
  * pinned floor means the estimate no longer lowers the encoder on a slow
- * link, so the sender does that itself: see `screenRtcLossGuardStep`. */
+ * link, so the sender watches for one and then gives the pin up: see
+ * `screenRtcLanGuardStep`. */
 export function screenRtcEstimateHints(
   budget: Readonly<ScreenRtcBitrateBudget>,
   mode: "lan" | "tailscale" | "p2p" | "relay",
@@ -150,45 +151,59 @@ export function screenRtcEstimateHints(
   const pinned = budget.maxKbps * SCREEN_RTC_LAN_ESTIMATE_MULTIPLE;
   return { startKbps: pinned, minKbps: pinned, maxKbps: pinned };
 }
-/** When the sender lowers and raises its own encoder ceiling on a LAN route,
- * counted in receiver reports (about one a second). */
-export const SCREEN_RTC_LOSS_GUARD = Object.freeze({
-  /** A report at or above this loss fraction is a bad one. */
+/** When the sender gives the LAN pin up. A route is called LAN by its
+ * addresses, and some links with LAN addresses carry less than the encoder
+ * sends (weak Wi-Fi, powerline, a site-to-site VPN). Pinned, the sender keeps
+ * flooding such a link, so it watches for the signs and then hands the
+ * bitrate back to libwebrtc's congestion control for the rest of the session.
+ * Counted in receiver reports (about one a second). */
+export const SCREEN_RTC_LAN_GUARD = Object.freeze({
+  /** A report with at least this loss fraction is a bad one. */
   badFraction: 0.1,
-  /** This many bad reports in a row lower the ceiling. */
+  /** So is one where this share of the bytes sent since the previous report
+   * were retransmissions: on a link with a shallow buffer the loss is
+   * repaired before the receiver counts it. */
+  badResendShare: 0.05,
+  /** Retransmission share is only read when at least this share of the
+   * encoder ceiling was sent; a still screen sends too little to judge. */
+  resendMinShare: 0.1,
+  /** So is one whose round-trip time is this far above the lowest one seen
+   * while at least `busyShare` of the encoder ceiling is being sent. Wi-Fi
+   * delay spikes of 100-170 ms stay below it. */
+  badRttRiseMs: 200,
+  busyShare: 0.6,
+  /** This many bad reports in a row give the pin up. */
   badReports: 3,
-  lower: 0.7,
-  /** A report at or below this loss fraction is a good one. */
-  goodFraction: 0.02,
-  /** This many good reports in a row raise a lowered ceiling. */
-  goodReports: 20,
-  raise: 1.15,
 });
-export interface ScreenRtcLossGuardState { ceilingBps: number; bad: number; good: number }
-export function screenRtcLossGuardStart(budget: Readonly<ScreenRtcBitrateBudget>): ScreenRtcLossGuardState {
-  return { ceilingBps: budget.maxBitrate, bad: 0, good: 0 };
+export interface ScreenRtcLanGuardState { bad: number; tripped: boolean; rttBaseMs?: number }
+/** What one receiver report says, and what the sender sent since the previous
+ * one; any figure may be missing. */
+export interface ScreenRtcLanGuardReport { fractionLost?: number; roundTripTimeMs?: number; sentBps?: number; resentBps?: number }
+export function screenRtcLanGuardStart(): ScreenRtcLanGuardState {
+  return { bad: 0, tripped: false };
 }
-/** One receiver report's loss fraction in, the encoder ceiling to use out.
- * Sustained loss steps the ceiling down towards the budget's floor; a long
- * clean spell steps it back up to the budget's ceiling. A report between the
- * two thresholds, or one with no loss figure, starts both counts again. */
-export function screenRtcLossGuardStep(
-  state: Readonly<ScreenRtcLossGuardState>,
-  fractionLost: number | undefined,
+/** One receiver report in; `tripped` turns true once and stays true. */
+export function screenRtcLanGuardStep(
+  state: Readonly<ScreenRtcLanGuardState>,
+  report: Readonly<ScreenRtcLanGuardReport>,
   budget: Readonly<ScreenRtcBitrateBudget>,
-): ScreenRtcLossGuardState {
-  const guard = SCREEN_RTC_LOSS_GUARD;
-  if (typeof fractionLost !== "number" || !Number.isFinite(fractionLost)) return { ...state, bad: 0, good: 0 };
-  if (fractionLost >= guard.badFraction) {
-    if (state.bad + 1 < guard.badReports) return { ceilingBps: state.ceilingBps, bad: state.bad + 1, good: 0 };
-    return { ceilingBps: Math.max(budget.minKbps * 1000, Math.round(state.ceilingBps * guard.lower)), bad: 0, good: 0 };
-  }
-  if (fractionLost <= guard.goodFraction) {
-    if (state.ceilingBps >= budget.maxBitrate) return { ceilingBps: budget.maxBitrate, bad: 0, good: 0 };
-    if (state.good + 1 < guard.goodReports) return { ceilingBps: state.ceilingBps, bad: 0, good: state.good + 1 };
-    return { ceilingBps: Math.min(budget.maxBitrate, Math.round(state.ceilingBps * guard.raise)), bad: 0, good: 0 };
-  }
-  return { ceilingBps: state.ceilingBps, bad: 0, good: 0 };
+): ScreenRtcLanGuardState {
+  if (state.tripped) return { ...state };
+  const guard = SCREEN_RTC_LAN_GUARD;
+  const figure = (value: number | undefined) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+  const loss = figure(report.fractionLost), rtt = figure(report.roundTripTimeMs);
+  const sent = figure(report.sentBps), resent = figure(report.resentBps);
+  if (loss === undefined && rtt === undefined && resent === undefined) return { ...state };
+  const rttBaseMs = rtt === undefined ? state.rttBaseMs : Math.min(state.rttBaseMs ?? rtt, rtt);
+  const base = rttBaseMs === undefined ? {} : { rttBaseMs };
+  const lossBad = (loss ?? 0) >= guard.badFraction;
+  const resendBad = sent !== undefined && resent !== undefined
+    && sent >= budget.maxBitrate * guard.resendMinShare && resent >= sent * guard.badResendShare;
+  const delayBad = sent !== undefined && rtt !== undefined && rttBaseMs !== undefined
+    && sent >= budget.maxBitrate * guard.busyShare && rtt - rttBaseMs >= guard.badRttRiseMs;
+  if (!lossBad && !resendBad && !delayBad) return { bad: 0, tripped: false, ...base };
+  const bad = state.bad + 1;
+  return { bad, tripped: bad >= guard.badReports, ...base };
 }
 /** The profile for `quality`; an omitted quality is the legacy default. */
 export function screenQualityProfile(quality: ScreenQuality | undefined): Readonly<ScreenQualityProfile> {

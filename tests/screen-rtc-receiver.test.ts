@@ -3,8 +3,8 @@ import { ScreenRtcReceiver } from "../client/src/screen-rtc-receiver.js";
 import { SCREEN_RTC_HD_PROBE_MS, screenRtcApplyStartBitrate, screenRtcCodecs, screenRtcGather } from "../src/client-protocol/screen-rtc-browser.js";
 import { SCREEN_MAX_CONTROL_BYTES, type ScreenJoin } from "../src/client-protocol/remote-screen.js";
 import {
-  SCREEN_RTC_LAN_ESTIMATE_MULTIPLE, SCREEN_RTC_LOSS_GUARD, screenRtcBitrateBudget, screenRtcEstimateHints,
-  screenRtcLossGuardStart, screenRtcLossGuardStep, type ScreenRtcLossGuardState,
+  SCREEN_RTC_LAN_ESTIMATE_MULTIPLE, SCREEN_RTC_LAN_GUARD, screenRtcBitrateBudget, screenRtcEstimateHints,
+  screenRtcLanGuardStart, screenRtcLanGuardStep, type ScreenRtcLanGuardReport, type ScreenRtcLanGuardState,
 } from "../src/client-protocol/screen-quality.js";
 import { SCREEN_RTC_INPUT_CHANNEL, SCREEN_RTC_SEQUENCE_START, type ScreenRtcFrame } from "../src/client-protocol/screen-rtc.js";
 
@@ -307,29 +307,44 @@ it("ranks hardware-backed H.264 profiles ahead of OpenH264 42e0 and VP8, and inj
   expect(hinted).toContain("a=fingerprint:sha-256 " + Array(32).fill("aa").join(":"));
 });
 
-it("lowers the encoder ceiling on sustained loss and restores it after a long clean spell (#747)", () => {
+it("gives the LAN pin up after three bad receiver reports in a row, and only then (#747)", () => {
   const budget = screenRtcBitrateBudget("balanced", "lan");
-  const feed = (state: ScreenRtcLossGuardState, fractions: readonly (number | undefined)[]) =>
-    fractions.reduce((next, fraction) => screenRtcLossGuardStep(next, fraction, budget), state);
-  const start = screenRtcLossGuardStart(budget);
-  expect(start).toEqual({ ceilingBps: 10_000_000, bad: 0, good: 0 });
-  // Fewer than three bad reports in a row never move it: one lost burst at a
-  // Wi-Fi spike is not a slow link.
-  expect(feed(start, [0.5, 0.5]).ceilingBps).toBe(10_000_000);
-  expect(feed(start, [0.5, 0.5, 0.05, 0.5, 0.5]).ceilingBps).toBe(10_000_000);
-  expect(feed(start, [0.5, 0.5, undefined, 0.5, 0.5]).ceilingBps).toBe(10_000_000);
-  expect(feed(start, [0.5, 0.5, 0, 0.5, 0.5]).ceilingBps).toBe(10_000_000);
-  const lowered = feed(start, [0.1, 0.1, 0.1]);
-  expect(lowered).toEqual({ ceilingBps: 7_000_000, bad: 0, good: 0 });
-  // It keeps stepping down while the loss lasts, and stops at the budget's floor.
-  expect(feed(start, Array(6).fill(0.3)).ceilingBps).toBe(4_900_000);
-  expect(feed(start, Array(60).fill(0.3)).ceilingBps).toBe(budget.minKbps * 1000);
-  // Twenty clean reports in a row raise it one step; the budget's ceiling is the limit.
-  expect(feed(lowered, Array(SCREEN_RTC_LOSS_GUARD.goodReports - 1).fill(0)).ceilingBps).toBe(7_000_000);
-  expect(feed(lowered, Array(SCREEN_RTC_LOSS_GUARD.goodReports).fill(0.02)).ceilingBps).toBe(8_050_000);
-  expect(feed(lowered, [...Array(10).fill(0), 0.05, ...Array(19).fill(0)]).ceilingBps).toBe(7_000_000);
-  expect(feed(lowered, Array(200).fill(0))).toEqual({ ceilingBps: 10_000_000, bad: 0, good: 0 });
-  expect(feed(start, Array(200).fill(0))).toEqual(start);
+  const feed = (reports: readonly ScreenRtcLanGuardReport[], state: ScreenRtcLanGuardState = screenRtcLanGuardStart()) =>
+    reports.reduce((next, report) => screenRtcLanGuardStep(next, report, budget), state);
+  const busy = 9_000_000, idle = 300_000;
+  expect(screenRtcLanGuardStart()).toEqual({ bad: 0, tripped: false });
+  expect(SCREEN_RTC_LAN_GUARD.badReports).toBe(3);
+
+  // Loss the receiver counts.
+  expect(feed([{ fractionLost: 0.5 }, { fractionLost: 0.5 }]).tripped).toBe(false);
+  expect(feed([{ fractionLost: 0.1 }, { fractionLost: 0.1 }, { fractionLost: 0.1 }])).toEqual({ bad: 3, tripped: true });
+  // One lost burst at a Wi-Fi spike is not a slow link: the count starts again.
+  expect(feed([{ fractionLost: 0.9 }, { fractionLost: 0.9 }, { fractionLost: 0.05 }, { fractionLost: 0.9 }, { fractionLost: 0.9 }]).tripped).toBe(false);
+  // A report with no figure at all changes nothing.
+  expect(feed([{ fractionLost: 0.5 }, { fractionLost: 0.5 }, {}, { fractionLost: Number.NaN, roundTripTimeMs: -1 }, { fractionLost: 0.5 }]).tripped).toBe(true);
+
+  // Loss repaired by retransmission before the receiver counts it.
+  const resend = (share: number, sentBps = busy): ScreenRtcLanGuardReport => ({ fractionLost: 0, sentBps, resentBps: sentBps * share });
+  expect(feed([resend(0.05), resend(0.3), resend(0.05)]).tripped).toBe(true);
+  expect(feed(Array<ScreenRtcLanGuardReport>(30).fill(resend(0.04))).tripped).toBe(false);
+  // A still screen sends too little for the share to mean anything.
+  expect(feed(Array<ScreenRtcLanGuardReport>(30).fill(resend(0.5, idle))).tripped).toBe(false);
+
+  // A queue on the path: round-trip time 200 ms above the lowest seen, while busy.
+  const rtt = (roundTripTimeMs: number, sentBps = busy): ScreenRtcLanGuardReport => ({ fractionLost: 0, roundTripTimeMs, sentBps });
+  const calm = feed([rtt(8), rtt(6), rtt(9)]);
+  expect(calm).toEqual({ bad: 0, tripped: false, rttBaseMs: 6 });
+  expect(feed([rtt(206), rtt(400), rtt(700)], calm)).toEqual({ bad: 3, tripped: true, rttBaseMs: 6 });
+  expect(feed([rtt(206), rtt(400), rtt(120), rtt(400), rtt(400)], calm).tripped).toBe(false);
+  // Wi-Fi delay spikes of 100-170 ms never count, busy or not.
+  expect(feed(Array<ScreenRtcLanGuardReport>(60).fill(rtt(176)), calm).tripped).toBe(false);
+  // Nor does any delay while little is sent, or while the send rate is unknown.
+  expect(feed(Array<ScreenRtcLanGuardReport>(60).fill(rtt(900, idle)), calm).tripped).toBe(false);
+  expect(feed(Array<ScreenRtcLanGuardReport>(60).fill({ fractionLost: 0, roundTripTimeMs: 900 }), calm).tripped).toBe(false);
+
+  // Once tripped it stays tripped.
+  const tripped = feed([{ fractionLost: 0.5 }, { fractionLost: 0.5 }, { fractionLost: 0.5 }]);
+  expect(feed(Array<ScreenRtcLanGuardReport>(100).fill({ fractionLost: 0, roundTripTimeMs: 5, sentBps: busy, resentBps: 0 }), tripped)).toEqual(tripped);
 });
 
 it("pins the sender's bandwidth estimate above the encoder ceiling on a LAN route only (#747)", () => {

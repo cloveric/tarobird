@@ -44,16 +44,75 @@ function drawPatch(ctx: CanvasRenderingContext2D, x: number, y: number, L: typeo
 type Transport = 'tcp' | 'udp';
 /** `pointer` entries run the control + pointer-sweep measurement. `pointerSeconds` (legacy) appends one. */
 type Plan = { rounds: number; transports: Transport[]; scenarios: { name: string; seconds: number; settleMs?: number }[]; pointerSeconds?: number; settleMs?: number };
-type Config = { quality: ScreenQuality; source: { w: number; h: number }; hubUrl: string; label: string; defaultPlan: Plan; plans: Record<string, Plan> };
+type Config = { quality: ScreenQuality; source: { w: number; h: number }; hubUrl: string; label: string; defaultPlan: Plan; plans: Record<string, Plan>; shape?: { bind: string; p1: number; p2: number } };
 type Session = { join: ScreenJoin; wsUrl: string; routeHint?: ScreenRouteKind; query: string; codecs: string[] };
 
 // Keep every RTCPeerConnection the receiver creates, to read getStats().
 const peers: RTCPeerConnection[] = [];
+/** --shape-kbps: the bench's UDP shaper sockets (P1 faces the target, P2 the viewer). */
+let benchShape: { bind: string; p1: number; p2: number } | undefined;
+/** Replace every a=candidate line with ONE host candidate at address:port (one per m-section that
+ * had candidates). The kept candidate is the IPv4 or mDNS UDP host candidate at `address` if there
+ * is one, else the first; IPv6, TCP, srflx/relay and the rest are dropped. */
+function rewriteCandidates(sdp: string, address: string, port: number) {
+  const lines = sdp.split('\n');
+  const fields = lines.filter(l => l.startsWith('a=candidate:')).map(l => l.replace(/\r$/, '').split(/\s+/));
+  const usable = fields.filter(f => f[1] === '1' && f[2]?.toLowerCase() === 'udp' && f[6] === 'typ' && f[7] === 'host'
+    && (/^\d+\.\d+\.\d+\.\d+$/.test(f[4] ?? '') || /^[^.]+\.local$/i.test(f[4] ?? '')));
+  const chosen = usable.find(f => f[4] === address) ?? usable[0];
+  if (!chosen) return { sdp, total: fields.length };
+  const replacement = [...chosen.slice(0, 4), address, String(port), ...chosen.slice(6)].join(' ');
+  const out: string[] = [];
+  let placed = false;
+  for (const line of lines) {
+    if (line.startsWith('m=')) placed = false;
+    if (line.startsWith('a=candidate:')) {
+      if (!placed) { out.push(replacement + (line.endsWith('\r') ? '\r' : '')); placed = true; }
+      continue;
+    }
+    out.push(line);
+  }
+  return { sdp: out.join('\n'), total: fields.length, real: { address: chosen[4]!, port: Number(chosen[5]) } };
+}
 {
   const Native = window.RTCPeerConnection;
-  window.RTCPeerConnection = class extends Native {
+  const reported = new WeakMap<RTCPeerConnection, string>();
+  // The ICE password lets the shaper re-sign the STUN responses whose mapped address it corrects.
+  const report = (pc: RTCPeerConnection, side: 'viewer' | 'target', real: { address: string; port: number }, total: number, sdp: string) => {
+    const key = `${side}:${real.port}`;
+    if (side === 'viewer' && reported.get(pc) === key) return;
+    if (side === 'viewer') reported.set(pc, key);
+    const icePwd = /^a=ice-pwd:(\S+)/m.exec(sdp)?.[1];
+    void fetch('/shaper', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ side, port: real.port, address: real.address, candidates: total, icePwd }) }).catch(() => {});
+  };
+  const Shim = class extends Native {
     constructor(config?: RTCConfiguration) { super(config); peers.push(this); }
-  } as typeof RTCPeerConnection;
+    // The receiver verifies the answer's signature on the SDP it got, then applies it here: the
+    // target's candidates become ONE candidate at P2, so the viewer only sends to the shaper.
+    override async setRemoteDescription(description: RTCSessionDescriptionInit): Promise<void> {
+      if (benchShape && description?.type === 'answer' && typeof description.sdp === 'string') {
+        const r = rewriteCandidates(description.sdp, benchShape.bind, benchShape.p2);
+        if (r.real) { report(this, 'target', r.real, r.total, description.sdp); description = { type: 'answer', sdp: r.sdp }; }
+        else remoteLog('shaper: answer has no usable host candidate');
+      }
+      return super.setRemoteDescription(description);
+    }
+  };
+  // screenRtcGather reads `localDescription.sdp` after gathering and that SDP is what gets signed and
+  // sent: the viewer's own candidates become ONE candidate at P1, so the target only sends to the shaper.
+  const nativeLocal = Object.getOwnPropertyDescriptor(Native.prototype, 'localDescription')!;
+  Object.defineProperty(Shim.prototype, 'localDescription', {
+    configurable: true, enumerable: true,
+    get(this: RTCPeerConnection) {
+      const d = nativeLocal.get!.call(this) as RTCSessionDescription | null;
+      if (!benchShape || !d || d.type !== 'offer') return d;
+      const r = rewriteCandidates(d.sdp, benchShape.bind, benchShape.p1);
+      if (!r.real) return d;
+      report(this, 'viewer', r.real, r.total, d.sdp);
+      return new RTCSessionDescription({ type: d.type, sdp: r.sdp });
+    },
+  });
+  window.RTCPeerConnection = Shim as typeof RTCPeerConnection;
 }
 
 const canvas = document.querySelector('canvas')!;
@@ -86,6 +145,8 @@ const until = async (f: () => boolean, ms: number, step = 20) => {
 
 const params = new URLSearchParams(location.search);
 const config = await post<Config>('/config');
+benchShape = config.shape;
+if (benchShape) remoteLog(`shaper: offers -> ${benchShape.bind}:${benchShape.p1}, answers -> ${benchShape.bind}:${benchShape.p2}`);
 const SRC = config.source;
 const label = params.get('label') ?? config.label;
 // plan=<name>|<json>; then rounds=N, transports=tcp,udp, scenarios=static:6,video:12[:settleMs],... override it.
@@ -308,7 +369,7 @@ async function pcSample(): Promise<PcSample | undefined> {
   if (!inbound) return undefined;
   const transport = stats.get(inbound.transportId as string) as Record<string, unknown> | undefined;
   const pair = transport && stats.get(transport.selectedCandidatePairId as string) as Record<string, unknown> | undefined;
-  const cand = (id: unknown) => { const c = stats.get(id as string) as Record<string, unknown> | undefined; return c ? `${c.candidateType}/${c.protocol}/${c.address ?? c.ip ?? ''}` : undefined; };
+  const cand = (id: unknown) => { const c = stats.get(id as string) as Record<string, unknown> | undefined; return c ? `${c.candidateType}/${c.protocol}/${c.address ?? c.ip ?? ''}:${c.port ?? ''}` : undefined; };
   const n = (k: string) => typeof inbound[k] === 'number' ? inbound[k] as number : undefined;
   return { at: performance.now(), pc: index.i, framesDecoded: n('framesDecoded'), framesDropped: n('framesDropped'), framesPerSecond: n('framesPerSecond'), framesReceived: n('framesReceived'),
     bytesReceived: n('bytesReceived'), jitterBufferDelay: n('jitterBufferDelay'), jitterBufferEmittedCount: n('jitterBufferEmittedCount'), totalDecodeTime: n('totalDecodeTime'),

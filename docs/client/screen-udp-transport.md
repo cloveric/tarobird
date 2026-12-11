@@ -54,8 +54,10 @@ the desktop App also forces one WebRTC field trial before Electron is ready
 with a playout delay of 0, so a viewer shows a frame when it arrives instead
 of after the jitter buffer. On a LAN route the sender also pins its bandwidth
 estimate at five times the encoder ceiling, so the pacer does not queue an
-encoder overshoot, and lowers its own encoder ceiling when the receiver
-reports sustained packet loss; other routes keep the adaptive estimate.
+encoder overshoot. It gives that pin up for the rest of the session, back to
+the adaptive estimate, when the receiver's reports show the link cannot carry
+it (sustained loss, retransmission or round-trip time); other routes always
+use the adaptive estimate.
 Measurements and limits are in
 [remote-screen-udp-lan-latency.md](remote-screen-udp-lan-latency.md). The viewer optionally opens a
 DTLS-authenticated `"screen-input"` ordered DataChannel (strictly gated by
