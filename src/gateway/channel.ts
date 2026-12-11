@@ -44,7 +44,7 @@ import { raceAbort } from "../runtime/abort-race.js";
 import { APP_USER_STOP_REASON } from "../runtime/turn-cancellation.js";
 import { buildCoreGroupTaskKey, type CoreGroupTaskTurn } from "../core/message-normalizer.js";
 
-const context = new AsyncLocalStorage<{ conversationId: string; messageId?: string; workbench?: WorkbenchContext; workbenchContextOmitted?: WorkbenchContextOmitted; queueSlot?: boolean; canvasConnected?: boolean; ticket?: Conversation["ticket"]; botSource?: Message["botSource"]; ticketNotice?: boolean; groupDiscussion?: GroupDiscussionDispatch; groupSession?: GroupLocalSessionDispatch; groupTaskBinding?: Conversation; admit?: () => void; turnConfigReady?: () => void; turnOutcome?: DeliveryTurnOutcome }>();
+const context = new AsyncLocalStorage<{ conversationId: string; messageId?: string; workbench?: WorkbenchContext; workbenchContextOmitted?: WorkbenchContextOmitted; queueSlot?: boolean; canvasConnected?: boolean; ticket?: Conversation["ticket"]; botSource?: Message["botSource"]; teamworkHandoff?: boolean; ticketNotice?: boolean; groupDiscussion?: GroupDiscussionDispatch; groupSession?: GroupLocalSessionDispatch; groupTaskBinding?: Conversation; admit?: () => void; turnConfigReady?: () => void; turnOutcome?: DeliveryTurnOutcome }>();
 const MAX_ACTIVE_GROUP_TASK_TURNS = 2;
 const inputSchema = z.object({ widget: z.unknown().optional(), text: z.string().optional(), markdown: z.string().optional(), card: z.unknown().optional(), post: z.unknown().optional(), image: z.unknown().optional(), file: z.unknown().optional(), audio: z.unknown().optional(), video: z.unknown().optional() });
 /** Upload failed before any publish request. Safe to repair with a new call ID. */
@@ -128,7 +128,7 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
     this.runWriter = new GatewayRunWriter(input => transport.request("run.write", input));
     this.scopedRunWriter = new GatewayRunWriter(input => transport.request("run.scope.write", input));
     this.receiveMessage = async (deliveryMessage, conversation, agentBus, groupDiscussion, queueSlot = false, workbench, workbenchContextOmitted, ticketNotice, groupSession, canvasConnected, groupTaskStopped) => {
-      const { teamworkTurn, teamworkBackground, teamworkScoped, groupSchedule, ...message } = deliveryMessage;
+      const { teamworkTurn, teamworkBackground, teamworkHandoff, teamworkScoped, groupSchedule, ...message } = deliveryMessage;
       if (this.shouldDeferNewInput?.()) return;
       if (this.processing.has(message.id)) { if (agentBus?.stopRequested) this.onAgentBusStopRequested?.(agentBus.runId); return; }
       // Only an explicit Host delivery can create one of these scopes. A
@@ -173,7 +173,7 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
       // ordinary room post, never a task, discussion, delegated or ticket turn.
       const scheduled = groupSchedule && conversation.type === "group" && !conversation.ticket && message.conversationId === conversation.id
         && message.authorType === "user" && !message.botSource && !agentBus && !groupDiscussion && !groupTask && !teamworkTurn ? groupSchedule : undefined;
-      const turnContext = { conversationId: conversation.id, messageId: message.id, workbench: workbenchContextOmitted ? undefined : workbench, workbenchContextOmitted, queueSlot: queueSlot && !groupTask, canvasConnected, ticket: conversation.ticket, botSource: message.botSource, ticketNotice: resolvedTicketNotice, ...(discussion ? { groupDiscussion: discussion } : {}), ...(groupSession ? { groupSession } : {}), groupTaskBinding: undefined as Conversation | undefined, admit: groupTask ? undefined : admit, turnConfigReady, turnOutcome: undefined as DeliveryTurnOutcome | undefined };
+      const turnContext = { conversationId: conversation.id, messageId: message.id, workbench: workbenchContextOmitted ? undefined : workbench, workbenchContextOmitted, queueSlot: queueSlot && !groupTask, canvasConnected, ticket: conversation.ticket, botSource: message.botSource, teamworkHandoff: teamworkHandoff === true, ticketNotice: resolvedTicketNotice, ...(discussion ? { groupDiscussion: discussion } : {}), ...(groupSession ? { groupSession } : {}), groupTaskBinding: undefined as Conversation | undefined, admit: groupTask ? undefined : admit, turnConfigReady, turnOutcome: undefined as DeliveryTurnOutcome | undefined };
       const task = withChannelProfile("gateway", () => context.run(turnContext, async () => {
         let releaseGroupTaskSlot: (() => void) | undefined;
         try {
@@ -428,6 +428,7 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
   }
   isProcessingAgentBus(runId: string, messageId: string): boolean { return this.processingAgentBus.get(messageId) === runId; }
   currentBotSource(): Message["botSource"] { return context.getStore()?.botSource; }
+  currentTeamworkHandoff(): boolean { return context.getStore()?.teamworkHandoff === true; }
   currentTicketNotice(): boolean { return context.getStore()?.ticketNotice === true; }
   currentGroupDiscussion(): GroupDiscussionDispatch | undefined { return context.getStore()?.groupDiscussion; }
   currentGroupSession(): GroupLocalSessionDispatch | undefined { return context.getStore()?.groupSession; }

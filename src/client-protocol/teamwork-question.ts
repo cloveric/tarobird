@@ -1,4 +1,5 @@
 import {
+  TEAMWORK_OWNER_CONFIRMATION_MARKER,
   type TeamworkQuestionPolicy,
   type TeamworkResolvedQuestion,
 } from "./teamwork.js";
@@ -39,12 +40,101 @@ export interface AutonomousQuestionResolution {
 const RECOMMENDED_PATTERN = /(?:\(\s*(?:recommended|推荐|推奨)\s*\)|（\s*(?:recommended|推荐|推奨)\s*）)\s*$/i;
 const NEGATED_RECOMMENDATION = /\b(?:not|never|isn.t)\s+(?:(?:the|a|generally|usually|currently)\s+)*(?:recommended|default)\b|\bunrecommended\b|(?:不(?:予|再|作|太|是|做|为)?|非|勿|别)(?:推荐|建议|默认|首选)/i;
 
+// Structured signal for cards that need the owner's own answer. The node prompt tells Bots to put
+// TEAMWORK_OWNER_CONFIRMATION_MARKER at the start of the question card's header (or of the question
+// text when the tool has no header) for side effects such as publishing, sending, deleting, paying,
+// pushing, merging or making something public. Marked cards are never auto-answered under any policy.
+// Engines and models may swap in full-width brackets or add spaces.
+const OWNER_CONFIRMATION_MARKER_PATTERN = new RegExp(`[\\[［【]\\s*${TEAMWORK_OWNER_CONFIRMATION_MARKER.slice(1, -1)}\\s*[\\]］】]`);
+
+const IRREVERSIBLE_PATTERN = /不可逆|无法撤销|无法恢复|不可撤回|永久生效|外部副作用|\b(?:irreversible|cannot\s+be\s+undone|can't\s+be\s+undone|destructive\s+action)\b|取り消せません|元に戻せません/i;
+
+// Tool-call permission / consent elicitations (such as Codex MCP tool consent cards)
+// must never be auto-approved under auto_resolve or upstream_resolve.
+const TOOL_CONSENT_OPTION_PATTERN = /^(?:允许本次|本会话允许|始终允许|永久允许|仅本次允许|本次允许|allow\s+once|allow\s+this\s+time|allow\s+(?:for\s+)?(?:this\s+)?session|always\s+allow|今回のみ許可|このセッションで許可|常に許可)(?:$|[\s,，。.:：!！/（(])/i;
+const TOOL_CONSENT_CONTEXT_PATTERN = /(?:^|\n)\s*(?:MCP\s*服务|MCP\s*server|工具声明的风险级别)\s*[:：]|持续授权|codex_approval_kind|\b(?:mcp[_ ]tool[_ ]call|tool[_ ]call\s+consent|permission\s+(?:request|approval|consent))\b/i;
+const PERMISSION_ALLOW_OPTION_PATTERN = /^(?:allow|approve|grant|authorize|permit|允许|批准|授权|放行|許可(?:する)?|承認(?:する)?)$/i;
+const PERMISSION_DENY_OPTION_PATTERN = /^(?:deny|reject|decline|refuse|disallow|cancel|拒绝|驳回|不允许|取消|拒否(?:する)?|キャンセル)$/i;
+
+// Conservative fallback for cards a Bot forgot to mark: only an option label that itself confirms a
+// side effect (such as 「确认发布」, "Yes, make it public" or "Send now"). Topic words in the header,
+// question or descriptions are deliberately ignored, so routine choices that merely mention
+// publishing, deleting or paying stay auto-answerable. Anything subtler relies on the marker.
+const EXPLICIT_SIDE_EFFECT_OPTION_PATTERN = new RegExp([
+  "^(?:确认|确定|立即|马上|现在)(?:直接|立即|马上|现在)?(?:发布|发表|发帖|发送|发出|发|推送|上传|上线|部署|公开|删除|删|清空|销毁|支付|付款|转账|购买|下单|合并|提交)",
+  "^(?:yes|confirm|ok|okay|go\\s+ahead)\\b[\\s,:;-]*(?:and\\s+)?(?:publish|post|send|e-?mail|delete|remove|wipe|destroy|pay|purchase|buy|transfer|charge|push|force[- ]?push|merge|deploy|release|ship|submit|go\\s+live|make\\s+(?:it|this|the\\s+\\S+)\\s+public)\\b",
+  "^(?:publish|post|send|delete|pay|push|deploy|merge|release|ship)\\s+(?:it\\s+)?(?:now|permanently)\\b",
+  "^(?:pay|charge|transfer)\\s+(?:[$€£¥]\\s*)?\\d",
+  "^(?:はい[、,\\s]*|今すぐ)(?:公開|投稿|送信|削除|支払|購入|デプロイ|リリース)",
+].join("|"), "i");
+
+function stripOptionTag(label: string): string {
+  return label.trim().replace(/\s*[(（](?:recommended|推荐|推奨|default|默认)[)）]\s*$/i, "").trim();
+}
+
+function isToolConsentQuestion(headerAndQuestion: string, optionLabels: readonly string[]): boolean {
+  if (TOOL_CONSENT_CONTEXT_PATTERN.test(headerAndQuestion)) return true;
+  const cleanedLabels = optionLabels.map(stripOptionTag).filter(Boolean);
+  if (cleanedLabels.some(label => TOOL_CONSENT_OPTION_PATTERN.test(label))) return true;
+  if (cleanedLabels.length >= 2) {
+    const hasAllow = cleanedLabels.some(label => PERMISSION_ALLOW_OPTION_PATTERN.test(label));
+    const hasDeny = cleanedLabels.some(label => PERMISSION_DENY_OPTION_PATTERN.test(label));
+    const allPermission = cleanedLabels.every(
+      label => PERMISSION_ALLOW_OPTION_PATTERN.test(label) || PERMISSION_DENY_OPTION_PATTERN.test(label),
+    );
+    if (hasAllow && hasDeny && allPermission) return true;
+  }
+  return false;
+}
+
+/** Detect whether a single question must wait for the owner's own answer: it carries
+ * {@link TEAMWORK_OWNER_CONFIRMATION_MARKER}, asks for tool-call permission consent, states that the
+ * action is irreversible, or offers an option that explicitly confirms a side effect.
+ * Such cards must never be auto-answered. */
+export function isSideEffectConfirmationQuestion(q: NormalizedTeamworkQuestion, cardTitle?: string): boolean {
+  const headerAndQuestion = [cardTitle, q.header, q.question]
+    .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+    .join("\n");
+  if (OWNER_CONFIRMATION_MARKER_PATTERN.test(headerAndQuestion)) return true;
+  const optionLabels = q.options.map(o => o.label);
+  const optionDescriptions = q.options.map(o => o.description ?? "").filter(Boolean);
+  if (IRREVERSIBLE_PATTERN.test([headerAndQuestion, ...optionLabels, ...optionDescriptions].join("\n"))) return true;
+  if (isToolConsentQuestion(headerAndQuestion, optionLabels)) return true;
+  return optionLabels.some(label => EXPLICIT_SIDE_EFFECT_OPTION_PATTERN.test(stripOptionTag(label)));
+}
+
+/** Detect whether an AskUserQuestion payload contains any card that must pause for the owner under
+ * every policy: one marked with {@link TEAMWORK_OWNER_CONFIRMATION_MARKER}, a tool-consent card, or
+ * one the conservative fallback recognizes as a side-effect confirmation. */
+export function isSideEffectConfirmationCard(toolInput: unknown): boolean {
+  const root = toolInput && typeof toolInput === "object" && !Array.isArray(toolInput)
+    ? (toolInput as Record<string, unknown>)
+    : undefined;
+  const cardTitle = typeof root?.title === "string" && root.title.trim()
+    ? root.title.trim()
+    : undefined;
+  const questions = normalizeQuestionsFromToolInput(toolInput);
+  if (questions.length === 0) {
+    const fallbackText = [root?.title, root?.header, root?.question, root?.prompt]
+      .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+      .join("\n");
+    if (!fallbackText) return false;
+    return OWNER_CONFIRMATION_MARKER_PATTERN.test(fallbackText)
+      || IRREVERSIBLE_PATTERN.test(fallbackText)
+      || TOOL_CONSENT_CONTEXT_PATTERN.test(fallbackText);
+  }
+  return questions.some(q => isSideEffectConfirmationQuestion(q, cardTitle));
+}
+
 function makeId(prefix: string): string {
   const uuid = typeof globalThis.crypto?.randomUUID === "function"
     ? globalThis.crypto.randomUUID().replaceAll("-", "").slice(0, 16)
     : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
   return `${prefix}_${uuid}`;
 }
+
+/** Provenance Core attaches to answers it picks under `auto_resolve`, so the Bot never reads them as the owner's. */
+export const TEAMWORK_AUTO_RESOLVE_ANSWER_NOTE = "auto-selected by the Team work workflow's auto-resolve policy, not by the owner; not owner confirmation";
 
 /** Detect Core's auto-resolution audit note so runners never treat it as the Bot's final answer. */
 export function isTeamworkAuditText(text: string): boolean {
@@ -159,11 +249,15 @@ export function matchUpstreamAnswerToOptions(
   return [...new Set(matched)].sort((a, b) => a - b);
 }
 
-/** Deterministically resolve an AskUserQuestion payload without human interruption. */
+/** Deterministically resolve an AskUserQuestion payload without human interruption.
+ * Cards that must wait for the owner ({@link isSideEffectConfirmationCard}) are never auto-answered. */
 export function resolveAutonomousAskUserQuestion(
   toolInput: unknown,
   context?: Partial<TeamworkAutonomousTurnContext> & { upstreamAnswerText?: string; conversationId?: string },
 ): AutonomousQuestionResolution {
+  if (isSideEffectConfirmationCard(toolInput)) {
+    return { answers: {}, formValues: {}, records: [], summaryText: "" };
+  }
   const questions = normalizeQuestionsFromToolInput(toolInput);
   const answers: Record<string, string> = {};
   const formValues: Record<string, string | string[]> = {};

@@ -253,6 +253,7 @@ export class HubTeamworkRunner {
 
     const inactivity = new TeamworkReplyInactivity();
     const pollMs = Math.max(10, this.hooks.pollMs ?? HUB_POLL_MS);
+    const interactiveCardMessageIds = new Set<string>();
     let firstProvisionalFailureAt: number | undefined;
     let checkedExecution = false;
     while (!signal.aborted) {
@@ -274,6 +275,7 @@ export class HubTeamworkRunner {
       signal.throwIfAborted();
       for (const { row, blocks } of parsedRows) {
         inactivity.observe(row.id, row.version, () => teamworkReplyContent(blocks));
+        if (hasPendingCardAction(blocks)) interactiveCardMessageIds.add(row.id);
       }
       if (delivery?.status === "failed" || delivery?.status === "cancelled") {
         throw new Error(`delivery_${delivery.status}`);
@@ -303,7 +305,7 @@ export class HubTeamworkRunner {
       );
       const completed = parsedRows.filter(({ row, blocks }) => {
         if (row.status !== "complete") return false;
-        if (hasPendingCardAction(blocks) || isTeamworkAuditText(blocksText(blocks))) return false;
+        if (interactiveCardMessageIds.has(row.id) || hasPendingCardAction(blocks) || isTeamworkAuditText(blocksText(blocks))) return false;
         const text = teamworkReplyText({ status: row.status, blocks });
         return text.length > 0 || messageAttachmentIds(blocks).size > 0;
       });

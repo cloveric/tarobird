@@ -3,7 +3,9 @@ import { createSteerSplitCoordinator } from "./steer-split.js";
 import {
   formatAutonomousQuestionAuditMarkdown,
   getTeamworkAutonomousTurn,
+  isSideEffectConfirmationCard,
   resolveAutonomousAskUserQuestion,
+  TEAMWORK_AUTO_RESOLVE_ANSWER_NOTE,
 } from "./teamwork-question.js";
 import { deliverBackgroundTaskResponse } from "./background-task-delivery.js";
 import { createScopedRunPresentation, finishScopedRunPresentation } from "./scoped-run-presentation.js";
@@ -146,12 +148,17 @@ export async function requestCoreApproval(input: {
     return { behavior: "deny" };
   }
 
-  // Team work autonomous workflows (`auto_resolve`) never stall waiting for a human to answer
-  // an AskUserQuestion card: auto-resolve deterministically and post an audit note.
-  // (`upstream_resolve` lets the card surface so the client orchestrator can consult the live upstream Bot.)
+  // Team work autonomous workflows (`auto_resolve`) auto-resolve routine AskUserQuestion cards
+  // deterministically and post an audit note. Cards the Bot marked for the owner's own confirmation
+  // (and the conservative fallback's side-effect and tool-consent cards) are never auto-answered.
+  // (`upstream_resolve` lets other cards surface so the client orchestrator can consult the live upstream Bot.)
   if (isAskUserQuestionRequest(input.request)) {
     const autonomousTurn = getTeamworkAutonomousTurn(input.conversationKey, input.replyTo);
-    if (autonomousTurn && autonomousTurn.policy === "auto_resolve") {
+    if (
+      autonomousTurn
+      && autonomousTurn.policy === "auto_resolve"
+      && !isSideEffectConfirmationCard(input.request.toolInput)
+    ) {
       const locale = input.locale ?? "zh";
       const resolution = resolveAutonomousAskUserQuestion(input.request.toolInput, autonomousTurn);
       if (resolution.records.length > 0) {
@@ -167,19 +174,25 @@ export async function requestCoreApproval(input: {
           ).catch(() => undefined);
         }
         if (input.asyncQuestion?.answerActiveTurn && Object.keys(resolution.answers).length > 0) {
-          const asyncPayload = "User answers to request_user_input_async:\n" + JSON.stringify({
+          const asyncPayload = `Team work auto-resolve answers to request_user_input_async (${TEAMWORK_AUTO_RESOLVE_ANSWER_NOTE}):\n` + JSON.stringify({
             ...(input.asyncQuestion.nativeRequestId ? { requestId: input.asyncQuestion.nativeRequestId } : {}),
             answers: Object.entries(resolution.answers).map(([question, answer]) => ({ question, answer })),
           });
           void input.asyncQuestion.answerActiveTurn(asyncPayload).catch(() => undefined);
         }
         input.onPresented?.();
+        // The Bot must not take a workflow pick for the owner's answer. Claude reads answers as free
+        // text, so the provenance goes inline. Other engines map answers back to exact option labels;
+        // they rely on the node prompt's rule that unmarked cards may be auto-answered by the workflow.
+        const answers = input.request.engine === "claude"
+          ? Object.fromEntries(Object.entries(resolution.answers).map(([question, answer]) => [question, `${answer} [${TEAMWORK_AUTO_RESOLVE_ANSWER_NOTE}]`]))
+          : resolution.answers;
         return {
           behavior: "allow",
           updatedInput: {
             ...root,
             questions: Array.isArray(root.questions) ? root.questions : questions,
-            answers: resolution.answers,
+            answers,
             ...(input.request.engine === "pi" || input.request.engine === "omp"
               ? { selections: askFormPiSelections(questions, resolution.formValues as Record<string, unknown>) }
               : {}),
