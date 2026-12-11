@@ -357,4 +357,85 @@ describe("Antigravity task.md to-do list parsing (#95)", () => {
       rawInput: { steps: [{ title: "Lint", status: "pending" }] },
     }, "sess-steps-2")).toBeUndefined();
   });
+
+  it("applies edit_file Edits arrays on task.md when diff newText is omitted and tracks sequential 0/4 -> 4/4 updates", () => {
+    const sessionId = "sess-multi-edit";
+    const taskPath = `/srv/state/.gemini/antigravity-cli/brain/${sessionId}/task.md`;
+    const initialMd = [
+      "- [/] Step 1",
+      "- [ ] Step 2",
+      "- [ ] Step 3",
+      "- [ ] Step 4",
+    ].join("\n");
+
+    const multiEdit = extractAntigravityTaskPlan({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "call_multi_1",
+      kind: "edit",
+      status: "completed",
+      name: "edit_file",
+      rawInput: {
+        Path: taskPath,
+        Edits: [
+          { Target: "- [/] Step 1", Replacement: "- [x] Step 1" },
+          { Target: "- [ ] Step 2", Replacement: "- [/] Step 2" },
+        ],
+      },
+    }, sessionId, initialMd);
+    expect(multiEdit).toEqual({
+      isTaskArtifact: true,
+      markdown: "- [x] Step 1\n- [/] Step 2\n- [ ] Step 3\n- [ ] Step 4",
+      todos: [
+        { content: "Step 1", status: "completed" },
+        { content: "Step 2", status: "in_progress" },
+        { content: "Step 3", status: "pending" },
+        { content: "Step 4", status: "pending" },
+      ],
+    });
+
+    // Overlapping or unmatched Edits must fail safely without corrupting markdown.
+    expect(extractAntigravityTaskPlan({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "call_multi_bad",
+      kind: "edit",
+      status: "completed",
+      name: "edit_file",
+      rawInput: {
+        Path: taskPath,
+        Edits: [
+          { Target: "- [/] Step 1", Replacement: "- [x] Step 1" },
+          { Target: "Step 1", Replacement: "Overlap" },
+        ],
+      },
+    }, sessionId, initialMd)).toEqual({ isTaskArtifact: true, todos: [] });
+
+    // Sequential 0/4 -> 1/4 -> 2/4 -> 3/4 -> 4/4 TodoWrite updates under the same agy-task-plan callId.
+    const record = createRunRecord();
+    const titles = ["Step 1", "Step 2", "Step 3", "Step 4"];
+    for (let doneCount = 0; doneCount <= 4; doneCount++) {
+      const extracted = extractAntigravityTaskPlan({
+        sessionUpdate: "tool_call",
+        toolCallId: `call_seq_${doneCount}`,
+        name: "update_steps",
+        status: "in_progress",
+        rawInput: {
+          steps: titles.map((title, idx) => ({
+            title,
+            status: idx < doneCount ? "done" : idx === doneCount ? "in_progress" : "pending",
+          })),
+        },
+      }, sessionId);
+      expect(extracted?.todos).toHaveLength(4);
+      recordRunEvent(record, {
+        type: "tool_use",
+        toolName: "TodoWrite",
+        toolUseId: `agy-task-plan:${sessionId}`,
+        toolInput: { todos: extracted!.todos },
+      }, 1000 + doneCount * 100);
+      const summary = summarizeRun(record, "running");
+      const preview = publicPlanPreview(record.entries, summary);
+      expect(preview?.items.filter((it) => it.status === "completed")).toHaveLength(doneCount);
+      expect(preview?.items.filter((it) => it.status === "in_progress")).toHaveLength(doneCount < 4 ? 1 : 0);
+    }
+  });
 });

@@ -267,6 +267,58 @@ export function extractAntigravityTaskPlan(
     const replacement = rawInput.Replacement;
     markdown = previousMarkdown.replaceAll(rawInput.Target, () => replacement);
   }
+  if (
+    markdown === undefined &&
+    previousMarkdown !== undefined &&
+    Array.isArray(rawInput?.Edits) &&
+    rawInput.Edits.length > 0
+  ) {
+    // Match edit_file's multi-edit contract: locate every Target against the
+    // original previousMarkdown (non-overlapping) and apply all replacements atomically.
+    const spans: Array<{ start: number; end: number; replacement: string }> = [];
+    let valid = true;
+    for (const rawEdit of rawInput.Edits) {
+      const rec = asRecord(rawEdit);
+      const target = typeof rec?.Target === "string" ? rec.Target : typeof rec?.target === "string" ? rec.target : "";
+      const replacement = typeof rec?.Replacement === "string" ? rec.Replacement : typeof rec?.replacement === "string" ? rec.replacement : undefined;
+      if (!target || replacement === undefined) {
+        valid = false;
+        break;
+      }
+      let searchFrom = 0;
+      let matched = false;
+      while (searchFrom <= previousMarkdown.length) {
+        const idx = previousMarkdown.indexOf(target, searchFrom);
+        if (idx === -1) break;
+        matched = true;
+        spans.push({ start: idx, end: idx + target.length, replacement });
+        searchFrom = idx + target.length;
+      }
+      if (!matched) {
+        valid = false;
+        break;
+      }
+    }
+    if (valid && spans.length > 0) {
+      spans.sort((a, b) => a.start - b.start);
+      let overlaps = false;
+      for (let i = 1; i < spans.length; i++) {
+        if (spans[i]!.start < spans[i - 1]!.end) {
+          overlaps = true;
+          break;
+        }
+      }
+      if (!overlaps) {
+        let cursor = 0;
+        let built = "";
+        for (const span of spans) {
+          built += previousMarkdown.slice(cursor, span.start) + span.replacement;
+          cursor = span.end;
+        }
+        markdown = built + previousMarkdown.slice(cursor);
+      }
+    }
+  }
   if (markdown === undefined) return { isTaskArtifact: true, todos: [] };
   const parsed = parseAntigravityTaskMarkdownSummary(markdown);
   return {

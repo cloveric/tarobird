@@ -332,3 +332,152 @@ for (const theme of ["light", "dark"] as const) for (const phone of [false, true
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("Antigravity sequential 0/4 -> 4/4 checklist completion animates every step in RunPlanPanel and RunPlanDock without replaying on expand or settle", async ({ browser }) => {
+  const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
+  const { randomBytes } = await import("node:crypto");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { HubServer } = await import("../../src/hub/server.js");
+  const { hashSecret } = await import("../../src/hub/auth.js");
+  const { attachGateway } = await import("../../src/gateway/service.js");
+  const { createCoreServiceRuntime } = await import("../../src/core/runtime.js");
+
+  const root = await mkdtemp(path.join(os.tmpdir(), "agy-seq-plan-"));
+  const stateDir = path.join(root, "bot");
+  await mkdir(stateDir);
+  await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "antigravity", antigravityRuntime: "acp", approvalMode: "normal", locale: "zh" }));
+  const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist") });
+  await hub.profile.update({ name: "example-host", revision: (await hub.profile.read()).revision });
+  const secret = randomBytes(32).toString("base64url");
+  await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,engine) VALUES('bot','Antigravity',?,'antigravity')", [hashSecret(secret)]);
+
+  let finishTurn: (() => void) | undefined;
+  let emitEvent: ((ev: any) => Promise<void>) | undefined;
+  const gateway = await attachGateway({
+    stateDir,
+    url: hub.instanceUrl.replace("http", "ws") + "/instance",
+    secret,
+    botId: "bot",
+    engine: "antigravity",
+    runtime: createCoreServiceRuntime(),
+    bridge: {
+      supportsSteering: () => true,
+      inFlightSendBehavior: async () => "steer",
+      steerActiveTurn: async () => true,
+      handleAuthorizedMessage: async (input) => {
+        emitEvent = async (ev) => { await input.onEngineEvent?.(ev); };
+        await new Promise<void>((resolve) => {
+          finishTurn = resolve;
+          input.abortSignal?.addEventListener("abort", resolve, { once: true });
+        });
+        return { text: "四个步骤已全部完成。" };
+      },
+    },
+  });
+
+  const chat = await hub.store.createConversation("owner", ["bot"], "AGY 顺序完成动效", "first");
+  const context = await browser.newContext({ viewport: { width: 1360, height: 900 }, locale: "zh-CN", serviceWorkers: "block" });
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+
+  const titles = ["创建 step1.txt", "创建 step2.txt", "创建 step3.txt", "创建 step4.txt"];
+  const emitStepCount = async (completedCount: number) => {
+    await emitEvent!({
+      type: "tool_use",
+      toolName: "TodoWrite",
+      toolUseId: "agy-task-plan:seq",
+      toolInput: {
+        todos: titles.map((content, idx) => ({
+          content,
+          status: idx < completedCount ? "completed" : idx === completedCount ? "in_progress" : "pending",
+        })),
+      },
+    });
+  };
+
+  try {
+    await page.goto(hub.url);
+    await preparePairing(page, hub);
+    await page.getByRole("button", { name: "配对此设备", exact: true }).click();
+    const code = page.getByLabel("配对码", { exact: true });
+    await hub.auth.approve(await code.innerText(), "local-owner");
+    await code.waitFor({ state: "hidden" });
+    await waitForClientOnline(page);
+    await selectConversation(page, chat.title);
+
+    await page.getByRole("textbox", { name: "消息", exact: true }).fill("按顺序完成 4 个步骤");
+    await page.getByRole("button", { name: "发送消息", exact: true }).click();
+    await expect.poll(() => Boolean(emitEvent)).toBe(true);
+
+    const card = page.locator(".run-plan-card");
+    const dock = page.locator(".run-plan-dock");
+
+    // 0/4 initial state: no item is pulsing completed.
+    await emitStepCount(0);
+    await expect(card.locator(".run-plan-count")).toHaveText("0/4");
+    await expect(card.locator(".run-plan-fill")).toHaveAttribute("style", /width:\s*0%/);
+    await expect(card.locator(".run-plan-item.is-just-completed")).toHaveCount(0);
+    await expect(dock.locator(".run-plan-count")).toHaveText("0/4");
+
+    // Step 1 -> 1/4: ONLY step 1 gets is-just-completed, then clears cleanly.
+    await emitStepCount(1);
+    await expect(card.locator(".run-plan-count")).toHaveText("1/4");
+    await expect(card.locator(".run-plan-fill")).toHaveAttribute("style", /width:\s*25%/);
+    await expect(card.locator(".run-plan-item").nth(0)).toHaveClass(/is-completed/);
+    await expect(card.locator(".run-plan-item").nth(0)).toHaveClass(/is-just-completed/);
+    await expect(card.locator(".run-plan-item.is-just-completed")).toHaveCount(1);
+    await expect(card.locator(".run-plan-item.is-just-completed")).toHaveCount(0, { timeout: 2500 });
+
+    // Step 2 -> 2/4: ONLY step 2 gets is-just-completed (step 1 must NOT replay!).
+    await emitStepCount(2);
+    await expect(card.locator(".run-plan-count")).toHaveText("2/4");
+    await expect(card.locator(".run-plan-fill")).toHaveAttribute("style", /width:\s*50%/);
+    await expect(card.locator(".run-plan-item").nth(1)).toHaveClass(/is-just-completed/);
+    await expect(card.locator(".run-plan-item").nth(0)).not.toHaveClass(/is-just-completed/);
+    await expect(card.locator(".run-plan-item.is-just-completed")).toHaveCount(0, { timeout: 2500 });
+
+    // Expand RunPlanDock mid-run at 2/4: previously completed items 1 & 2 must NOT replay is-just-completed.
+    await dock.locator(".run-plan-dock-header").click();
+    await expect(dock.locator(".run-plan-item.is-completed")).toHaveCount(2);
+    await expect(dock.locator(".run-plan-item.is-just-completed")).toHaveCount(0);
+
+    // Step 3 -> 3/4: BOTH RunPlanPanel and expanded RunPlanDock animate ONLY step 3!
+    await emitStepCount(3);
+    await expect(card.locator(".run-plan-count")).toHaveText("3/4");
+    await expect(dock.locator(".run-plan-count")).toHaveText("3/4");
+    await expect(card.locator(".run-plan-fill")).toHaveAttribute("style", /width:\s*75%/);
+    await expect(card.locator(".run-plan-item").nth(2)).toHaveClass(/is-just-completed/);
+    await expect(dock.locator(".run-plan-item").nth(2)).toHaveClass(/is-just-completed/);
+    await expect(dock.locator(".run-plan-item.is-just-completed")).toHaveCount(1);
+    await expect(dock.locator(".run-plan-item.is-just-completed")).toHaveCount(0, { timeout: 2500 });
+
+    // Step 4 -> 4/4: BOTH animate ONLY step 4 and turn is-complete at 100%!
+    await emitStepCount(4);
+    await expect(card.locator(".run-plan-count")).toHaveText("4/4");
+    await expect(card).toHaveClass(/is-complete/);
+    await expect(dock).toHaveClass(/is-complete/);
+    await expect(card.locator(".run-plan-fill")).toHaveAttribute("style", /width:\s*100%/);
+    await expect(card.locator(".run-plan-item").nth(3)).toHaveClass(/is-just-completed/);
+    await expect(dock.locator(".run-plan-item").nth(3)).toHaveClass(/is-just-completed/);
+    await expect(card.locator(".run-plan-item.is-completed")).toHaveCount(4);
+    await expect(card.locator(".run-plan-item.is-just-completed")).toHaveCount(0, { timeout: 2500 });
+
+    // Settling collapses card cleanly and hides dock; expanding settled card never replays animations.
+    finishTurn?.();
+    await expect(page.locator(".native-run-status").first()).toContainText("已完成");
+    await expect(dock).toHaveCount(0);
+    await expect(card.locator(".run-plan-header")).toHaveAttribute("aria-expanded", "false");
+    await card.locator(".run-plan-header").click();
+    await expect(card.locator(".run-plan-item.is-completed")).toHaveCount(4);
+    await expect(card.locator(".run-plan-item.is-just-completed")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  } finally {
+    finishTurn?.();
+    await context.close();
+    await gateway.disconnect();
+    await hub.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

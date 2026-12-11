@@ -102,15 +102,19 @@
 .run-plan-icon{display:inline-flex;align-items:center;justify-content:center;flex:none;color:var(--accent)}
 .run-plan-card.is-complete .run-plan-icon{color:var(--run-plan-complete-accent)}
 .run-plan-icon.is-failed{color:var(--red)}
+.run-plan-icon.is-just-all-done-a{animation:run-plan-done-pop-a .52s cubic-bezier(.22,1,.36,1) both}
+.run-plan-icon.is-just-all-done-b{animation:run-plan-done-pop-b .52s cubic-bezier(.22,1,.36,1) both}
 .run-plan-heading{flex:1;min-width:0;display:flex;align-items:baseline;gap:8px}
 .run-plan-title{font-weight:600;color:var(--text);flex:none}
 .run-plan-subtitle{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--muted);font-weight:400}
 .run-plan-count{flex:none;padding:1px 7px;border-radius:999px;background:color-mix(in srgb,var(--border) 55%,transparent);color:var(--muted);font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.6}
+.run-plan-count.is-pulsing-a{animation:run-plan-count-bump-a .44s cubic-bezier(.22,1,.36,1) both}
+.run-plan-count.is-pulsing-b{animation:run-plan-count-bump-b .44s cubic-bezier(.22,1,.36,1) both}
 .run-plan-card.is-complete .run-plan-count,.run-plan-dock.is-complete .run-plan-count{background:var(--run-plan-complete-count-bg);color:var(--run-plan-complete-ink)}
 .run-plan-chevron{flex:none;color:var(--muted);transition:transform .16s ease}
 .run-plan-card.is-collapsed .run-plan-chevron,.run-plan-dock.is-collapsed .run-plan-chevron{transform:rotate(-90deg)}
-.run-plan-track{height:2px;background:color-mix(in srgb,var(--border) 68%,transparent);overflow:hidden}
-.run-plan-fill{height:100%;background:color-mix(in srgb,var(--accent) 82%,transparent);transition:width .24s ease}
+.run-plan-track{height:3px;background:color-mix(in srgb,var(--border) 68%,transparent);overflow:hidden}
+.run-plan-fill{height:100%;background:color-mix(in srgb,var(--run-plan-complete-accent) 82%,transparent);transition:width .32s cubic-bezier(.22,1,.36,1)}
 .run-plan-card.is-complete .run-plan-fill,.run-plan-dock.is-complete .run-plan-fill{background:var(--run-plan-complete-accent)}
 .run-plan-body{padding:6px 8px 8px}
 .run-plan-inline{margin:8px 0 4px}
@@ -119,8 +123,14 @@
 .run-plan-item.is-in-progress{background:color-mix(in srgb,var(--accent) 6%,var(--bg));border-color:color-mix(in srgb,var(--accent) 12%,var(--border))}
 .run-plan-item.is-completed,.run-plan-item.is-skipped{color:var(--muted)}
 .run-plan-item.is-failed{background:color-mix(in srgb,var(--red) 4%,var(--bg));border-color:color-mix(in srgb,var(--red) 16%,var(--border))}
+.run-plan-item.is-just-completed-a{animation:run-plan-row-complete-a .62s cubic-bezier(.22,1,.36,1) var(--plan-complete-delay,0ms) both}
+.run-plan-item.is-just-completed-b{animation:run-plan-row-complete-b .62s cubic-bezier(.22,1,.36,1) var(--plan-complete-delay,0ms) both}
 .run-plan-marker{width:16px;height:16px;margin-top:2px;flex:none;border-radius:50%;display:inline-flex;align-items:center;justify-content:center}
 .run-plan-item.is-completed .run-plan-marker{background:var(--run-plan-complete-marker-bg);color:var(--run-plan-complete-ink)}
+.run-plan-item.is-just-completed-a .run-plan-marker{animation:run-plan-check-pop-a .44s cubic-bezier(.22,1,.36,1) var(--plan-complete-delay,0ms) both}
+.run-plan-item.is-just-completed-b .run-plan-marker{animation:run-plan-check-pop-b .44s cubic-bezier(.22,1,.36,1) var(--plan-complete-delay,0ms) both}
+.run-plan-item.is-just-completed-a .run-plan-check-icon path{stroke-dasharray:24 24;animation:run-plan-check-draw-a .32s ease-out var(--plan-complete-delay,0ms) both}
+.run-plan-item.is-just-completed-b .run-plan-check-icon path{stroke-dasharray:24 24;animation:run-plan-check-draw-b .32s ease-out var(--plan-complete-delay,0ms) both}
 .run-plan-item.is-skipped .run-plan-marker{background:color-mix(in srgb,var(--muted) 15%,transparent);color:var(--muted)}
 .run-plan-item.is-failed .run-plan-marker{background:color-mix(in srgb,var(--red) 14%,transparent);color:var(--red)}
 .run-plan-item.is-in-progress .run-plan-marker{background:color-mix(in srgb,var(--accent) 11%,transparent);color:var(--accent)}
@@ -145,6 +155,20 @@
 .run-plan-dock .run-plan-subtitle{font-size:11.5px}
 .run-plan-dock-body{padding:5px 6px 6px;border-top:1px solid var(--border);max-height:min(220px,32dvh);overflow-y:auto;overscroll-behavior-y:contain;background:color-mix(in srgb,var(--bg) 55%,var(--raised))}
 .run-plan-dock-body .run-plan-item{padding:4px 7px;font-size:12px;gap:8px}
+@keyframes run-plan-check-pop-a{0%{transform:scale(.55);opacity:.45;box-shadow:0 0 0 0 color-mix(in srgb,var(--run-plan-complete-accent) 44%,transparent)}55%{transform:scale(1.18);opacity:1;box-shadow:0 0 0 5px color-mix(in srgb,var(--run-plan-complete-accent) 16%,transparent)}100%{transform:scale(1);opacity:1;box-shadow:0 0 0 8px transparent}}
+@keyframes run-plan-check-pop-b{0%{transform:scale(.55);opacity:.45;box-shadow:0 0 0 0 color-mix(in srgb,var(--run-plan-complete-accent) 44%,transparent)}55%{transform:scale(1.18);opacity:1;box-shadow:0 0 0 5px color-mix(in srgb,var(--run-plan-complete-accent) 16%,transparent)}100%{transform:scale(1);opacity:1;box-shadow:0 0 0 8px transparent}}
+@keyframes run-plan-check-draw-a{0%{stroke-dashoffset:-24}100%{stroke-dashoffset:0}}
+@keyframes run-plan-check-draw-b{0%{stroke-dashoffset:-24}100%{stroke-dashoffset:0}}
+@keyframes run-plan-row-complete-a{0%{background:color-mix(in srgb,var(--run-plan-complete-accent) 13%,var(--bg));border-color:color-mix(in srgb,var(--run-plan-complete-accent) 30%,var(--border))}100%{background:transparent;border-color:transparent}}
+@keyframes run-plan-row-complete-b{0%{background:color-mix(in srgb,var(--run-plan-complete-accent) 13%,var(--bg));border-color:color-mix(in srgb,var(--run-plan-complete-accent) 30%,var(--border))}100%{background:transparent;border-color:transparent}}
+@keyframes run-plan-count-bump-a{0%{transform:scale(1)}40%{transform:scale(1.13);background:var(--run-plan-complete-count-bg);color:var(--run-plan-complete-ink)}100%{transform:scale(1)}}
+@keyframes run-plan-count-bump-b{0%{transform:scale(1)}40%{transform:scale(1.13);background:var(--run-plan-complete-count-bg);color:var(--run-plan-complete-ink)}100%{transform:scale(1)}}
+@keyframes run-plan-done-pop-a{0%{transform:scale(.72);opacity:.5}60%{transform:scale(1.18);opacity:1}100%{transform:scale(1);opacity:1}}
+@keyframes run-plan-done-pop-b{0%{transform:scale(.72);opacity:.5}60%{transform:scale(1.18);opacity:1}100%{transform:scale(1);opacity:1}}
+@media (prefers-reduced-motion:reduce){
+ .run-plan-chevron,.run-plan-fill,.run-plan-item{transition:none}
+ .run-plan-item.is-just-completed-a,.run-plan-item.is-just-completed-b,.run-plan-item.is-just-completed-a .run-plan-marker,.run-plan-item.is-just-completed-b .run-plan-marker,.run-plan-item.is-just-completed-a .run-plan-check-icon path,.run-plan-item.is-just-completed-b .run-plan-check-icon path,.run-plan-count.is-pulsing-a,.run-plan-count.is-pulsing-b,.run-plan-icon.is-just-all-done-a,.run-plan-icon.is-just-all-done-b{animation:none}
+}
 @media(max-width:760px),(hover:none) and (pointer:coarse){
  .run-plan-header{min-height:42px;padding:9px 11px}
  .run-plan-body{padding:6px 6px 8px}
