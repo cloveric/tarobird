@@ -8249,6 +8249,7 @@
   "请在被控电脑的「屏幕控制设置」中开启 UDP 加速。": "Turn on UDP boost in Screen control settings on the controlled computer.",
   "打开屏幕控制设置": "Open Screen control settings",
   "切换立即生效且不中断控制，按设备与主机记住选择。": "Applies immediately without dropping control, remembered per device and Host.",
+  "控制中切换可能会停止控制，需要重新开始控制；按设备与主机记住选择。": "Switching during control may stop it; start control again afterwards. Remembered per device and Host.",
   "查看端已设为仅 TCP": "Viewer set to TCP only",
   "重试 UDP": "Retry UDP",
   "切回自动": "Switch to Auto",

@@ -380,6 +380,14 @@ export function transportUdpNoticeLabel(issue?: ScreenTransportUdpIssue): string
   }
 }
 
+/** Help under the selector. Only a session that negotiated control-safe
+ * switching (`rtcHandover`) may promise that switching keeps control. */
+export function transportSwitchHelpLabel(controlSafe: boolean): string {
+  return controlSafe
+    ? t("切换立即生效且不中断控制，按设备与主机记住选择。")
+    : t("控制中切换可能会停止控制，需要重新开始控制；按设备与主机记住选择。");
+}
+
 export function canRetryUdpIssue(issue?: ScreenTransportUdpIssue): boolean {
   return issue === "paused_for_control"
     || issue === "relay_unavailable"

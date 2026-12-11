@@ -16,6 +16,7 @@ import {
   transportPreferenceLabel,
   transportRouteDetailLabel,
   transportStatusBadgeLabel,
+  transportSwitchHelpLabel,
   transportUdpNoticeLabel,
   transportUdpUnavailableReasonLabel,
   writeScreenTransportPreference,
@@ -498,7 +499,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         )}
       </div>
     ) : (
-      <p className="screen-transport-help">{t("切换立即生效且不中断控制，按设备与主机记住选择。")}</p>
+      <p className="screen-transport-help">{transportSwitchHelpLabel(state.transportHandover === true)}</p>
     )}
   </>;
   useEffect(() => {

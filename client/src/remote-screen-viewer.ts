@@ -9,7 +9,7 @@ import { ScreenRtcReceiver, type ScreenRtcSignaling, type RtcDraw, type RtcFailu
 import { DEFAULT_SCREEN_TRANSPORT_PREFERENCE, normalizeScreenTransportPreference, type ScreenTransportPreference } from "./screen-transport-preference.js";
 
 export type ViewerRtcProgress = "not_negotiated" | "waiting" | "trying" | RtcFailure;
-export type ViewerState = { pointer?: ScreenPointer; inputTransport?: ScreenPerformanceSnapshot["inputTransport"]; transportPreference?: ScreenTransportPreference; state: string; reason?: string; controlAllowed?: boolean; controlling: boolean; pending: boolean; fresh: boolean; width?: number; height?: number; metrics?: ScreenPerformanceSnapshot; rtcProgress?: ViewerRtcProgress; rtcAttemptActive?: boolean; rtcHdDecoderUnavailable?: boolean; rtcVideoActive?: boolean };
+export type ViewerState = { pointer?: ScreenPointer; inputTransport?: ScreenPerformanceSnapshot["inputTransport"]; transportPreference?: ScreenTransportPreference; /** The Host negotiated control-safe transport switching (`rtcHandover`). */ transportHandover?: boolean; state: string; reason?: string; controlAllowed?: boolean; controlling: boolean; pending: boolean; fresh: boolean; width?: number; height?: number; metrics?: ScreenPerformanceSnapshot; rtcProgress?: ViewerRtcProgress; rtcAttemptActive?: boolean; rtcHdDecoderUnavailable?: boolean; rtcVideoActive?: boolean };
 /** Desktop input validity: this window is focused and visible and the canvas
  * holds focus, so clicking the chat input stops remote control at once. */
 export function screenCanvasFocused(canvas: HTMLCanvasElement) { return document.hasFocus() && document.activeElement === canvas && document.visibilityState === "visible"; }
@@ -120,6 +120,7 @@ export class RemoteScreenViewer {
     this.videoElement = options.videoElement;
     this.rtcAllowed = join.rtc === true && !!options.rtcSignaling;
     this.rtcHandover = (join as ScreenJoin & { rtcHandover?: boolean }).rtcHandover === true;
+    this.state.transportHandover = this.rtcHandover;
     this.transportPreference = normalizeScreenTransportPreference(options.transportPreference);
     this.state.transportPreference = this.transportPreference;
     this.state.rtcProgress = this.rtcAllowed ? "waiting" : "not_negotiated";

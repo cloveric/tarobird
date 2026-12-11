@@ -18,6 +18,7 @@ import {
   resolveHostUdpAvailability,
   transportOptionDescriptors,
   transportStatusBadgeLabel,
+  transportSwitchHelpLabel,
   transportUdpNoticeLabel,
   transportUdpUnavailableReasonLabel,
   writeScreenTransportPreference,
@@ -190,6 +191,22 @@ describe("screen transport preference persistence & pure resolvers", () => {
       expect(udpOption.disabled).toBe(true);
       expect(udpOption.description).toBe(disabledText);
       expect(udpOption.unavailableTag).toBeTruthy();
+    }
+  });
+
+  it("promises a control-safe switch only when the session negotiated rtcHandover, in zh / en / ja", () => {
+    for (const [locale, safe, unsafe] of [
+      ["zh", "切换立即生效且不中断控制，按设备与主机记住选择。", "控制中切换可能会停止控制，需要重新开始控制；按设备与主机记住选择。"],
+      ["en", "Applies immediately without dropping control, remembered per device and Host.", "Switching during control may stop it; start control again afterwards. Remembered per device and Host."],
+      ["ja", "操作を中断せず即座に反映され、デバイスとホストごとに記憶されます。", "操作中に切り替えると操作が停止することがあり、その場合は再度操作を開始してください。デバイスとホストごとに記憶されます。"],
+    ] as const) {
+      setLocale(locale);
+      expect(transportSwitchHelpLabel(true)).toBe(safe);
+      expect(transportSwitchHelpLabel(false)).toBe(unsafe);
+    }
+    for (const locale of ["zh", "en", "ja"] as const) {
+      setLocale(locale);
+      expect(transportSwitchHelpLabel(false)).not.toMatch(/不中断|without dropping|中断せず/);
     }
   });
 });
@@ -526,8 +543,42 @@ describe("RemoteScreenViewer.setTransportPreference handover, legacy-Host gating
     r.viewer.dispose();
   });
 
+  it("without rtcHandover, switching tcp -> udp during control settles control on the UDP switch and tcp -> auto waits until control ends", async () => {
+    const r = await viewerRig("tcp", { rtcHandover: false });
+    expect(r.viewer.state.transportHandover).toBe(false);
+    r.viewer.control();
+    r.grant(leaseOf("t"), 2, "tcp");
+    expect(r.viewer.state).toMatchObject({ controlling: true, inputTransport: "tcp" });
+
+    // Auto never starts UDP under a legacy lease: control stays on TCP.
+    r.viewer.setTransportPreference("auto");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(r.rtcPrepareCount()).toBe(0);
+    expect(r.viewer.state.controlling).toBe(true);
+    expect(r.posts("release")).toEqual([]);
+
+    // UDP only does switch now; once UDP video takes over, held TCP input is
+    // fenced and control is released (the legacy Host revokes it on UDP).
+    expect(r.viewer.input({ kind: "key", code: "KeyH", down: true })).toBe(true);
+    r.viewer.setTransportPreference("udp");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(r.rtcPrepareCount()).toBe(1);
+    expect(r.viewer.state.controlling).toBe(true);
+    await r.answer();
+    r.udp(2);
+    expect(r.posts("input").map(m => [(m.event as { code: string }).code, (m.event as { down: boolean }).down])).toEqual([
+      ["KeyH", true],
+      ["KeyH", false],
+    ]);
+    expect(r.posts("release")).toHaveLength(1);
+    expect(r.viewer.state).toMatchObject({ controlling: false, pending: false });
+    expect(r.viewer.input({ kind: "key", code: "KeyD", down: true })).toBe(false);
+    r.viewer.dispose();
+  });
+
   it.each(["auto", "udp"] as const)("switching tcp -> %s on a handover Host fences held TCP inputs and upgrades without calling release()", async targetMode => {
     const r = await viewerRig("tcp", { rtcHandover: true });
+    expect(r.viewer.state.transportHandover).toBe(true);
     // Starting in TCP mode never starts RTC negotiation.
     expect(r.rtcPrepareCount()).toBe(0);
     expect(r.viewer.state.transportPreference).toBe("tcp");
