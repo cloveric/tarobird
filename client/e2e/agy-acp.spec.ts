@@ -253,6 +253,8 @@ for (const theme of ["light", "dark"] as const) for (const phone of [false, true
       const dockEl = document.querySelector(".run-plan-dock")!.getBoundingClientRect();
       return {
         composerWidth: composer.width,
+        composerLeft: composer.left,
+        dockLeft: dockEl.left,
         stripWidth: stripEl.width,
         dockWidth: dockEl.width,
         dockBottom: dockEl.bottom,
@@ -263,7 +265,9 @@ for (const theme of ["light", "dark"] as const) for (const phone of [false, true
       };
     });
     expect(Math.abs(layoutMetrics.stripWidth - layoutMetrics.composerWidth)).toBeLessThanOrEqual(4);
-    expect(Math.abs(layoutMetrics.dockWidth - layoutMetrics.composerWidth)).toBeLessThanOrEqual(4);
+    // #821: the task list stays a compact card (at most 640px) aligned with the composer's left edge.
+    expect(Math.abs(layoutMetrics.dockWidth - Math.min(layoutMetrics.composerWidth, 640))).toBeLessThanOrEqual(4);
+    expect(Math.abs(layoutMetrics.dockLeft - layoutMetrics.composerLeft)).toBeLessThanOrEqual(4);
     expect(layoutMetrics.dockBottom).toBeLessThanOrEqual(layoutMetrics.stripTop + 1);
     expect(layoutMetrics.stripBottom).toBeLessThanOrEqual(layoutMetrics.barTop + 1);
     expect(layoutMetrics.stripBottom).toBeLessThanOrEqual(layoutMetrics.choiceTop + 1);
