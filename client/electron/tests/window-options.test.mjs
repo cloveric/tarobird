@@ -24,9 +24,17 @@ test('desktopWindowOptions never sets acceptFirstMouse and preserves platform/se
     const opts = desktopWindowOptions({ preload: '/preload.cjs', session: fakeSession, production: false, platform });
     assert.equal('acceptFirstMouse' in opts, false, `${platform} must not set acceptFirstMouse`);
     assert.equal(opts.titleBarStyle, undefined);
-    assert.equal(opts.autoHideMenuBar, platform === 'win32');
+    assert.equal(opts.autoHideMenuBar, platform === 'win32' || platform === 'linux');
     assert.equal(opts.webPreferences.devTools, true);
   }
+
+  // The window icon is a Linux-only option (#790); macOS and Windows keep their bundle icons.
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    const opts = desktopWindowOptions({ preload: '/preload.cjs', session: fakeSession, platform, icon: '/opt/TaroBird/icon.png' });
+    assert.equal(opts.icon, platform === 'linux' ? '/opt/TaroBird/icon.png' : undefined, platform);
+    assert.equal('icon' in opts, platform === 'linux', platform);
+  }
+  assert.equal('icon' in desktopWindowOptions({ preload: '/preload.cjs', session: fakeSession, platform: 'linux' }), false);
 });
 
 test('createDesktopWindow never passes acceptFirstMouse to BrowserWindow on darwin or win32', async () => {
@@ -41,7 +49,7 @@ test('createDesktopWindow never passes acceptFirstMouse to BrowserWindow on darw
     define: { 'import.meta.url': JSON.stringify(new URL('../window.mjs', import.meta.url).href) },
   });
 
-  async function runCreate(platform) {
+  async function runCreate(platform, icon) {
     const constructedOptions = [];
     const fakeSession = {
       protocol: {
@@ -123,6 +131,7 @@ test('createDesktopWindow never passes acceptFirstMouse to BrowserWindow on darw
       owners,
       visible: false,
       production: true,
+      icon,
     });
     owners.get(win.webContents.id)?.dispose();
     return constructedOptions;
@@ -137,4 +146,13 @@ test('createDesktopWindow never passes acceptFirstMouse to BrowserWindow on darw
   assert.equal(winOptions.length, 1);
   assert.equal('acceptFirstMouse' in winOptions[0], false);
   assert.equal(winOptions[0].autoHideMenuBar, true);
+
+  const iconPath = '/opt/TaroBird/icon.png';
+  assert.equal('icon' in (await runCreate('darwin', iconPath))[0], false);
+  assert.equal('icon' in (await runCreate('win32', iconPath))[0], false);
+  const linuxOptions = await runCreate('linux', iconPath);
+  assert.equal(linuxOptions.length, 1);
+  assert.equal(linuxOptions[0].autoHideMenuBar, true);
+  assert.equal(linuxOptions[0].icon, iconPath);
+  assert.equal(linuxOptions[0].titleBarStyle, undefined);
 });
