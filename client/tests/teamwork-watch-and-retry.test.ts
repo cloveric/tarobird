@@ -706,3 +706,70 @@ it.each([
     await running;
   }
 });
+
+it.each(["pause_branch", "auto_resolve"] as const)(
+  "waits for the Bot's resumed final reply after an owner submits a paused question card (%s)",
+  async (questionPolicy) => {
+    const { orchestrator, workflow, messages, send, start } = fixture("manual");
+    workflow.questionPolicy = questionPolicy;
+    workflow.nodes = [workflow.nodes[0]!];
+    workflow.edges = [];
+    const running = start("Confirm before proceeding");
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      const inputA = messages.conv_a![0]!;
+      const qMsg = questionCardMessage(
+        `paused_q_${questionPolicy}`,
+        "conv_a",
+        inputA.id,
+        "bot_a",
+        "发布确认",
+        [{
+          header: "发布确认",
+          question: "是否立即发布到公开渠道？",
+          options: [{ label: "确认发布 (Recommended)" }, { label: "先不发" }],
+        }],
+      );
+      messages.conv_a!.push(qMsg);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(orchestrator.currentRun?.nodeStates.a).toMatchObject({
+        status: "blocked",
+        pendingApproval: { messageId: qMsg.id },
+      });
+
+      // Owner submits -> Core flips card in place to "✅ 已提交" while Bot is still generating.
+      qMsg.version = 2;
+      qMsg.status = "complete";
+      qMsg.blocks = [{
+        type: "card",
+        title: "✅ 已提交",
+        summary: "已提交",
+        elements: [{ type: "markdown", text: "**发布确认**: 先不发\n答案已收到，无需重复提交。" }],
+      }];
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(orchestrator.currentRun?.status).toBe("running");
+      expect(orchestrator.currentRun?.nodeStates.a?.status).toBe("running");
+      expect(orchestrator.currentRun?.nodeStates.a?.pendingApproval).toBeUndefined();
+
+      // Bot emits resumed final reply -> completes cleanly with the real answer!
+      messages.conv_a!.push(message("resumed_reply", "conv_a", {
+        authorId: "bot_a",
+        replyTo: inputA.id,
+        blocks: [{ type: "text", text: "PUBLISH_DECISION=先不发" }],
+      }));
+      await vi.advanceTimersByTimeAsync(1_500);
+      const done = await running;
+      expect(done.status).toBe("completed");
+      expect(done.resolvedQuestions).toEqual([]);
+      expect(done.nodeStates.a).toMatchObject({
+        status: "completed",
+        lastMessageId: "resumed_reply",
+        fullOutput: "PUBLISH_DECISION=先不发",
+      });
+    } finally {
+      orchestrator.stop();
+      await running.catch(() => undefined);
+    }
+  },
+);
