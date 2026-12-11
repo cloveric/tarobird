@@ -180,8 +180,10 @@ import { HubAttachments } from "./attachments.js";
 import { HubAuth, hashSecret, parsePublicKey, type AuthSession } from "./auth.js";
 import { assertSafeBind, isLocalNetworkAddress, isLoopback, isTailscaleAddress, NATIVE_ORIGINS, type ListenerExposure } from "./network.js";
 import { HubError, HubStore, newId } from "./store.js";
-import { NOTIFICATION_OPTION_KEYS, notificationBotMuteSchema, notificationPreferencesSchema, pushSubscriptionSchema, pushRotationSchema } from "../client-protocol/push.js";
-import { allowedApnsTopics, assertApnsTopicAllowed, createPushSender, validatePushDestination, type PushConfig } from "./push/providers.js";
+import { NOTIFICATION_OPTION_KEYS, notificationBotMuteSchema, notificationPreferencesSchema, pushSubscriptionSchema, pushRotationSchema, quietNow, type PushPayload } from "../client-protocol/push.js";
+import { allowedApnsTopics, assertApnsTopicAllowed, createPushSender, validatePushDestination, type PushConfig, type PushSender } from "./push/providers.js";
+import { RELAY_CERT_ALERTS_PATH, RELAY_CERT_ALERT_CONVERSATION_ID, formatRelayCertPushBody, type RelayCertAlert } from "../client-protocol/relay-cert-alerts.js";
+import { RelayCertMonitor, type RelayCertMonitorOptions } from "./relay-cert-monitor.js";
 import { PushWorker } from "./push/worker.js";
 import { effectivePreferences, parseNotificationOptions, parsePreferences } from "./push/model.js";
 import type { GoogleDocs } from "../gdocs/client.js";
@@ -200,7 +202,7 @@ const BOT_RPC_TIMEOUT_MS = 10_000;
  * but successful catalog read is not reported as an unconfirmed save. */
 export const BOT_MODEL_SETTINGS_RPC_TIMEOUT_MS = 18_000;
 type SnapshotTransfer = { id: string; sent: number; received: number; bytes: number; pending: { count: number; bytes: number }[]; changed?: () => void };
-type Client = { codexCatalogBots?: Set<string>; foreground: boolean; lastSeenAt: number; ws: WebSocket; session?: AuthSession; rejected?: "device_revoked" | "session_expired"; capabilities: string[]; cursors: Record<string, number>; syncLineages: Record<string, string>; conversationIds: Set<string>; readySent: boolean; pendingPublications: unknown[]; syncing: boolean; pendingSync: Set<string>; syncingConversations: Set<string>; syncFailures: Set<string>; streams: Map<string, Message>; snapshot?: SnapshotTransfer };
+type Client = { isOwner?: boolean; codexCatalogBots?: Set<string>; foreground: boolean; lastSeenAt: number; ws: WebSocket; session?: AuthSession; rejected?: "device_revoked" | "session_expired"; capabilities: string[]; cursors: Record<string, number>; syncLineages: Record<string, string>; conversationIds: Set<string>; readySent: boolean; pendingPublications: unknown[]; syncing: boolean; pendingSync: Set<string>; syncingConversations: Set<string>; syncFailures: Set<string>; streams: Map<string, Message>; snapshot?: SnapshotTransfer };
 /** Older gateways parse turn metadata strictly and predate design.open: give
  * them the context exactly as an older App would have frozen it. */
 function gatewayWorkbenchMetadata<T extends { workbench?: WorkbenchContext }>(metadata: T, designOpen: boolean): T {
@@ -212,7 +214,7 @@ type BotConnection = { teamworkStop: boolean; teamworkInputStatus: boolean; code
 type QueueTakeResult = { payload: { message: Message } & Record<string, unknown>; peerProjectTask?: true; reviewResume?: true };
 type Rpc = { resolve: (value: Json) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; ws: WebSocket };
 export interface HubTlsListener { exposure?: ListenerExposure; host: string; port: number; tls: TlsOptions; managed?: boolean }
-export interface HubServerOptions { pluginArtifactsDir?: string; officialPluginCatalog?: OfficialPluginCatalogOptions; voiceSettings?: HubVoiceSettings; asrSetup?: QwenAsrSetup; /** Internal lease duration override for isolated tests. */ drainLeaseMs?: number; /** Max silence before a foreground client socket stops suppressing pushes. */ foregroundTimeoutMs?: number; relaySources?: RelaySources; screenUdpRelay?: ConstructorParameters<typeof HubRemoteScreen>[4]; exposure?: ListenerExposure; maxFileBytes?: number; managedBots?: BotManagerOptions; hostResourcesSampler?: () => Promise<OsProcessSample[]>; hostResourcesBotPids?: () => Map<string, number>; hostResourcesTurnPids?: (botId: string) => ReadonlyMap<string, readonly number[]> | undefined; hostResourcesKillPid?: (pid: number) => Promise<void>; hostResourcesStopBotTurn?: (botId: string, conversationId: string, userId: string) => Promise<boolean>; hostResourcesDesktopAppPid?: number | (() => number | undefined); hostResourcesSampleCacheTtlMs?: number; hostResourcesNow?: () => number; hostTerminalSpawner?: (options: { cwd: string; cols: number; rows: number }) => Promise<TerminalProcessHandle>; hostTerminalDefaultWorkspace?: string; hostTerminalIdleTimeoutMs?: number; stateDir: string; host?: string; port?: number; tls?: TlsOptions; instancePort?: number; edgePort?: number; tlsListeners?: HubTlsListener[]; push?: PushConfig; origins?: string[]; clientDir?: string; googleDocs?: () => Promise<GoogleDocs>; onWarning?: (code: string) => void; networkExchange?: typeof exchangeNetworkPeer; selfCheckRoute?: HostRoutesOptions["selfCheckRoute"] }
+export interface HubServerOptions { pluginArtifactsDir?: string; officialPluginCatalog?: OfficialPluginCatalogOptions; voiceSettings?: HubVoiceSettings; asrSetup?: QwenAsrSetup; /** Internal lease duration override for isolated tests. */ drainLeaseMs?: number; /** Max silence before a foreground client socket stops suppressing pushes. */ foregroundTimeoutMs?: number; pushSender?: PushSender; relayCertMonitor?: Omit<RelayCertMonitorOptions, "db" | "stateDir" | "hubPublicKey" | "getHostName" | "getSharedRoutes" | "onAlertsChanged" | "onAlertTriggered" | "onAudit" | "onWarning">; relaySources?: RelaySources; screenUdpRelay?: ConstructorParameters<typeof HubRemoteScreen>[4]; exposure?: ListenerExposure; maxFileBytes?: number; managedBots?: BotManagerOptions; hostResourcesSampler?: () => Promise<OsProcessSample[]>; hostResourcesBotPids?: () => Map<string, number>; hostResourcesTurnPids?: (botId: string) => ReadonlyMap<string, readonly number[]> | undefined; hostResourcesKillPid?: (pid: number) => Promise<void>; hostResourcesStopBotTurn?: (botId: string, conversationId: string, userId: string) => Promise<boolean>; hostResourcesDesktopAppPid?: number | (() => number | undefined); hostResourcesSampleCacheTtlMs?: number; hostResourcesNow?: () => number; hostTerminalSpawner?: (options: { cwd: string; cols: number; rows: number }) => Promise<TerminalProcessHandle>; hostTerminalDefaultWorkspace?: string; hostTerminalIdleTimeoutMs?: number; stateDir: string; host?: string; port?: number; tls?: TlsOptions; instancePort?: number; edgePort?: number; tlsListeners?: HubTlsListener[]; push?: PushConfig; origins?: string[]; clientDir?: string; googleDocs?: () => Promise<GoogleDocs>; onWarning?: (code: string) => void; networkExchange?: typeof exchangeNetworkPeer; selfCheckRoute?: HostRoutesOptions["selfCheckRoute"] }
 export class HubServer {
   private readonly relaySources: RelaySources;
   private readonly fragmentSockets = new WeakSet<WebSocket>();
@@ -238,6 +240,8 @@ export class HubServer {
   readonly profile: HostProfile;
   readonly network: PrivateNetwork;
   readonly hostRoutes: HostRoutes;
+  readonly relayCertMonitor: RelayCertMonitor;
+  private readonly systemPushTimers = new Set<ReturnType<typeof setTimeout>>();
   readonly cloudflare: HubCloudflareTunnel;
   readonly botMessages: BotMessages;
   readonly agentBuses: HubAgentBuses;
@@ -766,12 +770,93 @@ export class HubServer {
       }
       return result;
     });
-    const pushSender = createPushSender(options.push ?? {}), pushHostId = `hub_${createHash("sha256").update(Buffer.from(this.auth.publicKey, "base64")).digest("hex")}`;
-    this.disposers.push(pushSender.close);
+    const ownedPushSender = options.pushSender ? undefined : createPushSender(options.push ?? {});
+    const pushSender: PushSender = options.pushSender ?? ownedPushSender!;
+    const pushHostId = `hub_${createHash("sha256").update(Buffer.from(this.auth.publicKey, "base64")).digest("hex")}`;
+    if (ownedPushSender) this.disposers.push(ownedPushSender.close);
+    this.disposers.push(() => {
+      for (const timer of this.systemPushTimers) clearTimeout(timer);
+      this.systemPushTimers.clear();
+    });
     const foregroundTimeoutMs = options.foregroundTimeoutMs ?? 20_000;
     this.pushWorker = new PushWorker(store, (subscription, payload) => pushSender(subscription, { ...payload, hostId: pushHostId }), (deviceId) => {
       const now = Date.now();
       return [...this.clients].some((c) => c.session?.deviceId === deviceId && c.foreground && c.ws.readyState === WebSocket.OPEN && now - c.lastSeenAt <= foregroundTimeoutMs);
+    });
+    const deliverOwnerSystemPush = async (alert: RelayCertAlert): Promise<void> => {
+      if (this.stopping) return;
+      const rows = await this.store.db.serial(() => this.store.db.all<{
+        id: string;
+        push_json: string;
+        binding_revision: string | null;
+        preferences_json: string | null;
+        options_json: string | null;
+      }>(
+        "SELECT d.id,d.push_json,b.revision binding_revision,p.preferences_json,o.options_json FROM devices d LEFT JOIN push_bindings b ON b.device_id=d.id LEFT JOIN device_preferences p ON p.device_id=d.id LEFT JOIN device_notification_options o ON o.device_id=d.id WHERE d.user_id='owner' AND d.revoked=0 AND d.push_json IS NOT NULL",
+      ));
+      const now = (options.relayCertMonitor?.now ?? Date.now)();
+      const urgent = alert.status === "imminent" || alert.status === "expired" || alert.status === "identity_mismatch";
+      for (const row of rows) {
+        if (this.stopping) return;
+        let rawSub: unknown;
+        try { rawSub = JSON.parse(row.push_json); } catch { continue; }
+        const sub = pushSubscriptionSchema.safeParse(rawSub);
+        if (!sub.success) continue;
+        const prefs = effectivePreferences(row.preferences_json, row.options_json);
+        if (!prefs.enabled) continue;
+        if (!urgent && quietNow(prefs, now)) continue;
+        const payload: PushPayload = {
+          id: alert.id,
+          hostId: pushHostId,
+          title: "TaroCub",
+          body: formatRelayCertPushBody(alert, prefs.timeZone),
+          conversationId: RELAY_CERT_ALERT_CONVERSATION_ID,
+          messageId: alert.id,
+          kind: "action",
+          at: alert.checkedAt,
+        };
+        const attemptDelivery = async (attempt: number): Promise<void> => {
+          if (this.stopping) return;
+          const result = await pushSender(sub.data, payload).catch(() => "retry" as const);
+          if (result === "gone") {
+            await this.store.db.transaction(async () => {
+              await this.store.db.run(
+                "UPDATE devices SET push_json=NULL WHERE id=? AND push_json=? AND (SELECT revision FROM push_bindings WHERE device_id=devices.id) IS ?",
+                [row.id, row.push_json, row.binding_revision],
+              );
+            }).catch(() => undefined);
+            return;
+          }
+          if (result === "retry" && attempt < 4 && !this.stopping) {
+            const delayMs = Math.min(60_000, 2_000 * 2 ** attempt);
+            const timer = setTimeout(() => {
+              this.systemPushTimers.delete(timer);
+              this.trackTask(attemptDelivery(attempt + 1).catch(() => undefined));
+            }, delayMs);
+            timer.unref();
+            this.systemPushTimers.add(timer);
+          }
+        };
+        await attemptDelivery(0);
+      }
+    };
+    this.relayCertMonitor = new RelayCertMonitor({
+      db: store.db,
+      stateDir: options.stateDir,
+      hubPublicKey: this.auth.publicKey,
+      getHostName: async () => (await this.profile.read()).name,
+      getSharedRoutes: async () => (await this.hostRoutes.view()).routes.map(item => item.route),
+      onAlertsChanged: (alerts) => {
+        for (const client of this.clients) {
+          if (client.isOwner && client.readySent) {
+            this.publishClient(client, { v: 1, type: "relay.cert-alerts.updated", alerts });
+          }
+        }
+      },
+      onAlertTriggered: deliverOwnerSystemPush,
+      onAudit: (kind, detail) => this.store.audit(kind, "hub", detail),
+      onWarning: options.onWarning,
+      ...options.relayCertMonitor,
     });
     this.http = options.tls ? createTlsServer(options.tls) : createServer();
     this.attachListener(this.http, options.host ?? "127.0.0.1", options.port ?? 0, !!options.tls, !options.tls, options.exposure);
@@ -964,6 +1049,8 @@ export class HubServer {
         await hub.botManager.restore();
       }
       hub.pushWorker.start();
+      await hub.relayCertMonitor.hydrate();
+      hub.relayCertMonitor.start();
       hub.dispatch.start();
       hub.startNetworkSync();
       store.activityIndex.start();
@@ -1018,6 +1105,7 @@ export class HubServer {
     await errors.run("engine-settings.close", () => this.engineSettings.close());
     await errors.run("host-terminal.close", () => this.hostTerminal.dispose());
     await errors.run("dispatch.stop", () => this.dispatch.stop());
+    await errors.run("relay-cert-monitor.stop", () => this.relayCertMonitor.stop());
     await errors.run("push.stop", () => this.pushWorker.stop());
     await errors.run("cloudflare.close", () => this.cloudflare.close());
     for (const dispose of this.disposers.splice(0)) await errors.run("subscription.close", dispose);
@@ -1494,7 +1582,9 @@ export class HubServer {
           const user = await this.store.user(session.userId);
           const bots = listedBots(await this.store.bots(session.userId, client.capabilities.includes("bots.delete.v1")), client.capabilities);
           const avatars = await this.avatars.list(session.userId, session);
-          await this.sendClient(client, { v: 1, type: "ready", sessionToken: session.token, expiresAt: session.expiresAt, serverTime: Date.now(), serverCapabilities: [...SERVER_CAPABILITIES, TEAMWORK_CAPABILITY, TEAMWORK_BACKGROUND_CAPABILITY, TEAMWORK_STOP_CAPABILITY], uploadLimits: { maxFileBytes: this.attachments.maxFileBytes, chunkBytes: CHUNK_BYTES }, user, bots, conversations, ...(conversationFolders ? { conversationFolders } : {}), ...(conversationPins ? { conversationPins } : {}), ...(crossHostFolderOrder ? { crossHostFolderOrder } : {}), avatars });
+          client.isOwner = user?.role === "owner";
+          const relayCertAlerts = client.isOwner ? this.relayCertMonitor.activeAlerts() : undefined;
+          await this.sendClient(client, { v: 1, type: "ready", sessionToken: session.token, expiresAt: session.expiresAt, serverTime: Date.now(), serverCapabilities: [...SERVER_CAPABILITIES, TEAMWORK_CAPABILITY, TEAMWORK_BACKGROUND_CAPABILITY, TEAMWORK_STOP_CAPABILITY], uploadLimits: { maxFileBytes: this.attachments.maxFileBytes, chunkBytes: CHUNK_BYTES }, user, bots, conversations, ...(conversationFolders ? { conversationFolders } : {}), ...(conversationPins ? { conversationPins } : {}), ...(crossHostFolderOrder ? { crossHostFolderOrder } : {}), ...(relayCertAlerts ? { relayCertAlerts } : {}), avatars });
           while (client.pendingPublications.length) await this.sendClient(client, client.pendingPublications.shift());
           client.readySent = true;
           if (client.capabilities.includes(CONVERSATION_SYNC_CAPABILITY)) {
@@ -3475,6 +3565,10 @@ export class HubServer {
         await requireOwner();
         const targetUrl = url.searchParams.get("url") ?? undefined;
         await reply(200, await this.hostRoutes.selfCheck(validateInQueue, { ...(targetUrl ? { url: targetUrl } : {}) })); return;
+      }
+      if (route === RELAY_CERT_ALERTS_PATH && req.method === "GET") {
+        await requireOwner();
+        await reply(200, { alerts: this.relayCertMonitor.activeAlerts() }); return;
       }
       if (route === HOST_CLOUDFLARE_PATH && req.method === "GET") {
         await requireOwner(); await reply(200, await this.cloudflare.view()); return;

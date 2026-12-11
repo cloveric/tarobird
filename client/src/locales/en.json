@@ -8653,5 +8653,13 @@
   "退出 TaroBird 时": "When quitting TaroBird",
   "每次询问": "Ask every time",
   "只退出 App": "Quit App only",
-  "同时停止本机主机": "Also stop local host"
+  "同时停止本机主机": "Also stop local host",
+  "主机「{0}」的公共中转（{1}）证书将于 {2} 过期，请检查续期与中转实际下发的证书。": "The public relay ({1}) certificate for host \"{0}\" expires on {2}. Check certificate renewal and the certificate actually served by the relay.",
+  "主机「{0}」的公共中转（{1}）证书临近过期，请检查续期与中转实际下发的证书。": "The public relay ({1}) certificate for host \"{0}\" is approaching expiry. Check certificate renewal and the certificate actually served by the relay.",
+  "紧急：主机「{0}」的公共中转（{1}）证书即将于 {2} 过期，请立即检查续期与中转实际下发的证书。": "Urgent: the public relay ({1}) certificate for host \"{0}\" expires soon on {2}. Check certificate renewal and the certificate served by the relay right away.",
+  "紧急：主机「{0}」的公共中转（{1}）证书即将过期，请立即检查续期与中转实际下发的证书。": "Urgent: the public relay ({1}) certificate for host \"{0}\" is about to expire. Check certificate renewal and the certificate served by the relay right away.",
+  "主机「{0}」的公共中转（{1}）证书已于 {2} 过期，请检查续期与中转实际下发的证书。": "The public relay ({1}) certificate for host \"{0}\" expired on {2}. Check certificate renewal and the certificate actually served by the relay.",
+  "主机「{0}」的公共中转（{1}）证书已过期，请检查续期与中转实际下发的证书。": "The public relay ({1}) certificate for host \"{0}\" has expired. Check certificate renewal and the certificate actually served by the relay.",
+  "主机「{0}」的公共中转（{1}）返回了非本机身份，请检查中转路由与实际下发的证书。": "The public relay ({1}) for host \"{0}\" returned a different Hub identity. Check the relay route and the certificate it serves.",
+  "主机「{0}」的公共中转（{1}）当前无法连通（尚未确认证书过期），请检查网络与中转服务。": "The public relay ({1}) for host \"{0}\" is currently unreachable (certificate expiry not confirmed). Check the network and relay service."
 }
