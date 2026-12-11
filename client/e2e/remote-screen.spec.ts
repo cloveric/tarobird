@@ -417,6 +417,7 @@ test("Fit fills a large fullscreen proportionally and keeps remote pointer coord
  await expect.poll(()=>page.evaluate(()=>(window as any).screenFixture.commands.some((v:any)=>v.type==='input'&&v.event.kind==='button'&&v.event.down))).toBe(true);
  const input=await page.evaluate(()=>(window as any).screenFixture.commands.filter((v:any)=>v.type==='input'&&v.event.kind==='button'&&v.event.down).at(-1).event);
  expect(input.x).toBeCloseTo(.25,2);expect(input.y).toBeCloseTo(.75,2);
+ await page.getByRole("button",{name:"显示屏幕工具栏",exact:true}).click();
  await page.getByLabel("画面缩放",{exact:true}).selectOption('1');
  await expect.poll(()=>page.locator('canvas').evaluate(c=>c.getBoundingClientRect().width)).toBe(1280);
  await page.getByLabel("画面缩放",{exact:true}).selectOption('fit');
