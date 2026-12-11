@@ -126,6 +126,10 @@ export class ScreenFullscreenShortcutMapper {
   private ctrlPass: { physicalMod: CtrlCode; remoteMod: CtrlCode } | null = null;
   /** Active remapped non-modifier keys awaiting their matching physical key-up. */
   private remappedKeys = new Map<string, { remoteCode: string | null; synthesizedMods: string[] }>();
+  /** Mac → Windows: Win keys the controller holds as a modifier but not yet sent.
+   * Windows opens Start when Win goes down and up with no key in between, so a
+   * held Win is sent only right before the next non-modifier key. */
+  private deferredWin = new Set<string>();
 
   constructor(config: ScreenShortcutMapperConfig) {
     this.config = { ...config };
@@ -159,6 +163,7 @@ export class ScreenFullscreenShortcutMapper {
       if (screenIsModifier(code)) events.push({ code, down: false });
     }
     this.remoteHeld.clear();
+    this.deferredWin.clear();
     this.physicalDown.clear();
     this.inferredMods.clear();
     this.switcher = null;
@@ -212,8 +217,27 @@ export class ScreenFullscreenShortcutMapper {
     return { matched: false, remoteCode: null };
   }
 
-  private emitDown(out: ScreenKeyOutput[], code: string, allowRepeat = true): boolean {
+  private defersWin(): boolean {
+    return this.config.fullscreenShortcutsEnabled && this.config.controller === "mac" && this.config.target === "windows";
+  }
+
+  /** `mayDefer: false` sends a Win key at once (only the deliberate ⌘Space → Win tap). */
+  private emitDown(out: ScreenKeyOutput[], code: string, allowRepeat = true, mayDefer = true): boolean {
     if (!isProtocolCode(code)) return false;
+    if (this.defersWin()) {
+      if (mayDefer && isMeta(code)) {
+        if (this.remoteHeld.has(code) || this.deferredWin.has(code)) return false;
+        this.deferredWin.add(code);
+        return true;
+      }
+      if (!screenIsModifier(code)) {
+        for (const win of this.deferredWin) {
+          this.remoteHeld.add(win);
+          out.push({ code: win, down: true });
+        }
+        this.deferredWin.clear();
+      }
+    }
     if (this.remoteHeld.has(code) && (!allowRepeat || screenIsModifier(code))) return false;
     this.remoteHeld.add(code);
     out.push({ code, down: true });
@@ -221,6 +245,8 @@ export class ScreenFullscreenShortcutMapper {
   }
 
   private emitUp(out: ScreenKeyOutput[], code: string): boolean {
+    // A deferred Win never reached the target, so there is nothing to lift.
+    if (this.deferredWin.delete(code)) return false;
     if (!this.remoteHeld.delete(code)) return false;
     out.push({ code, down: false });
     return true;
@@ -234,7 +260,7 @@ export class ScreenFullscreenShortcutMapper {
       }
     }
     if (isProtocolCode(key)) {
-      this.emitDown(out, key, true);
+      this.emitDown(out, key, true, false);
       this.emitUp(out, key);
     }
     for (const mod of [...pressedMods].reverse()) {
@@ -342,6 +368,25 @@ export class ScreenFullscreenShortcutMapper {
     out: ScreenKeyOutput[],
   ): void {
     const { code, down, repeat = false } = input;
+
+    // 0. Native Ctrl+Esc / Win+Ctrl+* can arrive before Chromium delivers DOM ControlLeft/ControlRight down:
+    // press the mapped Ctrl first, then reconcile the late DOM Ctrl against it.
+    if (input.native && down && ctrl && !isCtrl(code) && !this.physicalDown.has("ControlLeft") && !this.physicalDown.has("ControlRight")) {
+      const remoteCode = this.defaultMap("ControlLeft");
+      this.inferModifier("ctrl", "ControlLeft", remoteCode);
+      this.emitDown(out, remoteCode, false);
+    }
+    if (isCtrl(code)) {
+      if (down && this.reconcileInferredDown("ctrl", code)) return;
+      if (!down) {
+        const released = this.releaseInferredUp("ctrl", code, input.modifiers);
+        if (released.matched) {
+          this.physicalDown.delete(code);
+          if (released.remoteCode) this.emitUp(out, released.remoteCode);
+          return;
+        }
+      }
+    }
 
     // 1. Standalone Win / Win+* handling
     if (isMeta(code)) {

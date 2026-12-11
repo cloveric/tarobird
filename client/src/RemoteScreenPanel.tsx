@@ -320,6 +320,8 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
           unlockFullscreenKeyboard();
         },
         onNativeShortcutState: (captureState: { active: boolean; reason?: string }) => {
+          // A failed capture (e.g. its queue overflowed) may have lost key-ups: lift everything held.
+          if (!captureState.active && captureState.reason === "screen_shortcut_failed") flushMapper();
           if (captureState.reason === "screen_shortcut_permission_required") {
             setShortcutStatus(prev => prev ? { ...prev, active: false, permission: "missing" } : { supported: true, platform: window.tarobotDesktop?.platform ?? "darwin", permission: "missing", accessibility: false, inputMonitoring: false, active: false });
           } else {

@@ -488,6 +488,8 @@ pub struct MacKeyInput {
     pub flags: u64,
     pub autorepeat: bool,
     pub user_data: i64,
+    /// This App is the active (frontmost) one; the tap is session-wide.
+    pub frontmost: bool,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -519,6 +521,24 @@ impl MacShortcutFilter {
 
     pub fn process(&mut self, input: MacKeyInput) -> FilterVerdict {
         if input.user_data == mac_const::TAG {
+            return FilterVerdict::Pass;
+        }
+        if !input.frontmost {
+            // Another App's keys are never swallowed. Forget chords released meanwhile.
+            match input.event_kind {
+                mac_const::KEY_UP => {
+                    self.swallowed_keys.remove(&input.keycode);
+                }
+                mac_const::FLAGS_CHANGED => {
+                    if input.flags & mac_const::FLAG_COMMAND == 0 {
+                        self.cmd_chord_active = false;
+                    }
+                    if input.flags & mac_const::FLAG_CONTROL == 0 {
+                        self.ctrl_chord_active = false;
+                    }
+                }
+                _ => {}
+            }
             return FilterVerdict::Pass;
         }
         let cmd = input.flags & mac_const::FLAG_COMMAND != 0;
@@ -653,15 +673,23 @@ impl CaptureSession {
         })
     }
 
-    /// Non-blocking enqueue from the hook/tap callback.
+    /// Non-blocking enqueue from the hook/tap callback. A full queue would drop
+    /// the event, and a dropped key-up leaves that key stuck on the target, so
+    /// the session ends instead: the viewer drains what was queued, sees
+    /// `failed`, and lifts every key it still holds.
     pub fn emit(&self, event: CapturedKey) {
         if self.cancelled.load(Ordering::Acquire) && !event.escape_hatch {
             return;
         }
-        if let Ok(guard) = self.sender.lock() {
-            if let Some(tx) = guard.as_ref() {
-                let _ = tx.try_send(event);
-            }
+        let full = match self.sender.lock() {
+            Ok(guard) => guard.as_ref().is_some_and(|tx| {
+                matches!(tx.try_send(event), Err(mpsc::error::TrySendError::Full(_)))
+            }),
+            Err(_) => false,
+        };
+        if full {
+            self.failed.store(true, Ordering::Release);
+            self.cancel();
         }
     }
 
@@ -1051,6 +1079,25 @@ mod os_macos {
         unsafe { CGPreflightListenEventAccess() }
     }
 
+    /// Whether this App is the active one. Unknown counts as not frontmost, so
+    /// the tap never swallows keys meant for another App.
+    fn app_is_frontmost() -> bool {
+        use objc2::rc::{autoreleasepool, Retained};
+        use objc2::runtime::{AnyClass, AnyObject, Bool};
+        autoreleasepool(|_| {
+            let Some(class) = AnyClass::get(c"NSRunningApplication") else {
+                return false;
+            };
+            let app: Option<Retained<AnyObject>> =
+                unsafe { objc2::msg_send![class, currentApplication] };
+            let Some(app) = app else {
+                return false;
+            };
+            let active: Bool = unsafe { objc2::msg_send![&app, isActive] };
+            active.as_bool()
+        })
+    }
+
     struct TapContext {
         session: Arc<CaptureSession>,
         tap: AtomicUsize,
@@ -1088,6 +1135,7 @@ mod os_macos {
             flags: unsafe { CGEventGetFlags(event) },
             autorepeat: unsafe { CGEventGetIntegerValueField(event, FIELD_AUTOREPEAT) } != 0,
             user_data: unsafe { CGEventGetIntegerValueField(event, FIELD_USER_DATA) },
+            frontmost: app_is_frontmost(),
         };
         let verdict = match ctx.filter.lock() {
             Ok(mut filter) => filter.process(input),
@@ -1451,6 +1499,7 @@ mod tests {
                 flags: mac_const::FLAG_COMMAND,
                 autorepeat: false,
                 user_data: 0,
+                frontmost: true,
             }),
             FilterVerdict::Swallow(CapturedKey {
                 code: "Tab".into(),
@@ -1467,6 +1516,7 @@ mod tests {
                 flags: mac_const::FLAG_COMMAND,
                 autorepeat: false,
                 user_data: 0,
+                frontmost: true,
             }),
             FilterVerdict::Swallow(CapturedKey {
                 code: "Tab".into(),
@@ -1484,6 +1534,7 @@ mod tests {
                 flags: 0,
                 autorepeat: false,
                 user_data: 0,
+                frontmost: true,
             }),
             FilterVerdict::PassAndEmit(CapturedKey {
                 code: "MetaLeft".into(),
@@ -1501,6 +1552,7 @@ mod tests {
                 flags: mac_const::FLAG_COMMAND,
                 autorepeat: false,
                 user_data: 0,
+                frontmost: true,
             }),
             FilterVerdict::Swallow(CapturedKey { ref code, down: true, .. }) if code == "Space"
         ));
@@ -1512,6 +1564,7 @@ mod tests {
                 flags: mac_const::FLAG_CONTROL,
                 autorepeat: false,
                 user_data: 0,
+                frontmost: true,
             }),
             FilterVerdict::Swallow(CapturedKey { ref code, down: true, .. }) if code == "ArrowLeft"
         ));
@@ -1523,6 +1576,7 @@ mod tests {
                 flags: mac_const::FLAG_CONTROL | mac_const::FLAG_OPTION | mac_const::FLAG_SHIFT,
                 autorepeat: false,
                 user_data: 0,
+                frontmost: true,
             }),
             FilterVerdict::Pass
         );
@@ -1534,9 +1588,88 @@ mod tests {
                 flags: mac_const::FLAG_COMMAND,
                 autorepeat: false,
                 user_data: mac_const::TAG,
+                frontmost: true,
             }),
             FilterVerdict::Pass
         );
+    }
+
+    #[test]
+    fn mac_filter_passes_everything_when_another_app_is_frontmost() {
+        use mac_const::{FLAGS_CHANGED, FLAG_COMMAND, KEY_DOWN, KEY_META_LEFT, KEY_TAB, KEY_UP};
+        let mut f = MacShortcutFilter::default();
+        let key = |event_kind, keycode, flags, frontmost| MacKeyInput {
+            event_kind,
+            keycode,
+            flags,
+            autorepeat: false,
+            user_data: 0,
+            frontmost,
+        };
+        // Cmd+Tab / Cmd+Space / Ctrl+Left while another App is in front reach macOS.
+        for (keycode, flags) in [
+            (KEY_TAB, FLAG_COMMAND),
+            (mac_const::KEY_SPACE, FLAG_COMMAND),
+            (mac_const::KEY_ARROW_LEFT, mac_const::FLAG_CONTROL),
+        ] {
+            let down = f.process(key(KEY_DOWN, keycode, flags, false));
+            assert_eq!(down, FilterVerdict::Pass);
+            let up = f.process(key(KEY_UP, keycode, flags, false));
+            assert_eq!(up, FilterVerdict::Pass);
+        }
+        let release = f.process(key(FLAGS_CHANGED, KEY_META_LEFT, 0, false));
+        assert_eq!(release, FilterVerdict::Pass);
+
+        // A chord swallowed in front and released after focus moved is passed and forgotten.
+        assert!(matches!(
+            f.process(key(KEY_DOWN, KEY_TAB, FLAG_COMMAND, true)),
+            FilterVerdict::Swallow(CapturedKey { down: true, .. })
+        ));
+        let up = f.process(key(KEY_UP, KEY_TAB, FLAG_COMMAND, false));
+        assert_eq!(up, FilterVerdict::Pass);
+        let release = f.process(key(FLAGS_CHANGED, KEY_META_LEFT, 0, false));
+        assert_eq!(release, FilterVerdict::Pass);
+        let up = f.process(key(KEY_UP, KEY_TAB, 0, true));
+        assert_eq!(up, FilterVerdict::Pass);
+        let release = f.process(key(FLAGS_CHANGED, KEY_META_LEFT, 0, true));
+        assert_eq!(release, FilterVerdict::Pass);
+    }
+
+    #[test]
+    fn capture_session_ends_instead_of_dropping_events_when_the_queue_is_full() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let session = CaptureSession::new(1, 0);
+            session.alive.store(true, Ordering::Release);
+            let key = |down| CapturedKey {
+                code: "Tab".into(),
+                down,
+                repeat: false,
+                modifiers: mod_flag::ALT,
+                escape_hatch: false,
+            };
+            for i in 0..EVENT_CHANNEL_CAPACITY {
+                session.emit(key(i % 2 == 0));
+            }
+            assert!(!session.failed.load(Ordering::Acquire));
+            // This key-up has no room: the session fails and stops capturing rather than lose it.
+            session.emit(key(false));
+            assert!(session.failed.load(Ordering::Acquire));
+            assert!(session.cancelled.load(Ordering::Acquire));
+            assert!(!session.alive.load(Ordering::Acquire));
+            let mut delivered = 0;
+            loop {
+                let batch = session.next_batch().await;
+                if batch.is_empty() {
+                    break;
+                }
+                delivered += batch.len();
+            }
+            assert_eq!(delivered, EVENT_CHANNEL_CAPACITY);
+        });
     }
 
     #[test]

@@ -341,6 +341,21 @@ describe("Fullscreen shortcut preferences, Keyboard Lock, and UI", () => {
       });
     expect(sentKeys).toEqual(["+AltLeft", "-AltLeft", "+MetaLeft", "+Tab", "-Tab", "-MetaLeft"]);
 
+    // A failed native capture (e.g. its queue overflowed) may have lost key-ups, so held keys are lifted.
+    await act(async () => {
+      fakePort.onmessage?.({ data: { type: "shortcut-key", code: "AltLeft", down: true, repeat: false, modifiers: 2 } });
+      fakePort.onmessage?.({ data: { type: "shortcut-capture-state", active: false, reason: "screen_shortcut_failed" } });
+      await Promise.resolve();
+    });
+    const keysAfterFailure = portMessages
+      .filter(m => m.type === "input" && (m.event as { kind?: string })?.kind === "key")
+      .map(m => {
+        const ev = m.event as { code: string; down: boolean };
+        return `${ev.down ? "+" : "-"}${ev.code}`;
+      })
+      .slice(sentKeys.length);
+    expect(keysAfterFailure).toEqual(["+AltLeft", "-AltLeft"]);
+
     // Toggling the setting OFF while in fullscreen control immediately unlocks Keyboard Lock & stops capture.
     const toggle = dom.container.querySelector<HTMLInputElement>('.screen-shortcut-setting input[type="checkbox"]')!;
     await act(async () => {
