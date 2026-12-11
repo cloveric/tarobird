@@ -241,3 +241,30 @@ test('desktop_set_global_shortcut enforces controller gate and strict schema (#1
     await assert.rejects(service.request('desktop_set_global_shortcut', { action: 'show_app', accelerator: 'Alt+V' }, () => false), /native_document_retired/);
   } finally { service.dispose(); }
 });
+
+test('window blur pauses screen viewer input without releasing control, while hide and minimize drop visibility (#766)', () => {
+  const window = new EventEmitter();
+  let visible = true, minimized = false;
+  Object.assign(window, { isDestroyed: () => false, isVisible: () => visible, isMinimized: () => minimized, webContents: { send() {} } });
+  const service = new DesktopServices(window, {});
+  const calls = [];
+  service.screenViewers = {
+    windowBlur: () => calls.push(['windowBlur']),
+    releaseAll: () => calls.push(['releaseAll']),
+    windowVisibility: value => calls.push(['windowVisibility', value]),
+    retire: () => calls.push(['retire']),
+  };
+  try {
+    window.emit('blur');
+    assert.deepEqual(calls, [['windowBlur']], 'blur must not call releaseAll');
+    minimized = true; window.emit('minimize');
+    minimized = false; visible = false; window.emit('hide');
+    visible = true; window.emit('show');
+    assert.deepEqual(calls, [
+      ['windowBlur'],
+      ['windowVisibility', false],
+      ['windowVisibility', false],
+      ['windowVisibility', true],
+    ]);
+  } finally { service.dispose(); }
+});

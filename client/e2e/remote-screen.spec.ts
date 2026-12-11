@@ -538,9 +538,14 @@ test("controlling a Mac hides the local pointer over the picture only and shows 
  await page.screenshot({path:info.outputPath("controlling-mac.png")});
  // Stop control: back at once.
  await page.getByRole("button",{name:"停止控制",exact:true}).click();await expect(page.getByRole("button",{name:"开始控制",exact:true})).toBeVisible();expect(await cursor()).not.toBe("none");
- // Window focus leaves: control is released and the pointer returns in the same step.
+ // Window focus leaves: input pauses on the same lease and the pointer returns; clicking the canvas resumes and delivers the click.
  await start();await page.evaluate(()=>window.dispatchEvent(new Event("blur")));
- await expect(page.getByRole("button",{name:"开始控制",exact:true})).toBeVisible();expect(await cursor()).not.toBe("none");
+ await expect(page.getByRole("button",{name:"停止控制",exact:true})).toBeVisible();
+ await expect(page.locator(".screen-state[role=status]")).toContainText("已暂停输入，点击画面继续");
+ expect(await cursor()).not.toBe("none");
+ await canvas.click();await expect.poll(cursor).toBe("none");
+ await expect(page.locator(".screen-state[role=status]")).toContainText("正在控制");
+ await page.getByRole("button",{name:"停止控制",exact:true}).click();await expect(page.getByRole("button",{name:"开始控制",exact:true})).toBeVisible();
  // The picture stops updating: the pointer returns as soon as it is stale.
  await start();await page.evaluate(()=>{(window as any).screenFixture.active=false;});
  await expect.poll(cursor,{timeout:4000}).not.toBe("none");await expect(page.getByRole("button",{name:"停止控制",exact:true})).toHaveCount(0);
@@ -892,3 +897,61 @@ for (const target of ["macos", "windows"]) {
     await expect(canvas).not.toHaveCSS("cursor", "text");
   });
 }
+
+test("returning focus resumes control on the same lease without forwarding the activating click; Stop and local chat still end control", async ({ page }) => {
+  const startBtn = page.getByRole("button", { name: "开始控制", exact: true });
+  const stopBtn = page.getByRole("button", { name: "停止控制", exact: true });
+  const canvas = page.locator("canvas");
+  const chat = page.getByLabel("本地聊天草稿");
+  const status = page.locator(".screen-state[role=status]");
+  const count = (type: string) => page.evaluate((t: string) => (window as any).screenFixture.commands.filter((c: any) => c.type === t).length, type);
+  const buttonsSince = (since: number) => page.evaluate((n: number) =>
+    (window as any).screenFixture.commands.filter((c: any) => c.type === "input").slice(n).filter((c: any) => c.event.kind === "button").map((c: any) => c.event.down), since);
+  // No acceptFirstMouse: AppKit keeps the activating mouse-down, so the page only sees
+  // window focus and, at most, the matching button-up.
+  const activate = async () => {
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    const box = (await canvas.boundingBox())!;
+    await canvas.dispatchEvent("pointerup", { pointerId: 1, pointerType: "mouse", button: 0, clientX: box.x + box.width * 0.3, clientY: box.y + box.height * 0.4 });
+  };
+
+  await startBtn.click();
+  await expect(stopBtn).toBeVisible();
+
+  // 1. Blur pauses; activation resumes the same lease and forwards no click.
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await expect(status).toContainText("已暂停输入，点击画面继续");
+  const inputsAtPause = await count("input");
+  await activate();
+  await expect(status).toContainText("正在控制");
+  expect(await buttonsSince(inputsAtPause)).toEqual([]);
+  expect(await count("control")).toBe(1);
+  // The next click is a normal click on the same lease.
+  await canvas.click({ position: { x: 40, y: 30 } });
+  await expect.poll(() => buttonsSince(inputsAtPause)).toEqual([true, false]);
+  expect(await count("control")).toBe(1);
+
+  // 2. Blur, activate, then click local chat: control ends and typing stays local.
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await expect(status).toContainText("已暂停输入，点击画面继续");
+  await activate();
+  const inputsBeforeChat = await count("input");
+  await chat.click();
+  await expect(startBtn).toBeEnabled();
+  await expect(stopBtn).toHaveCount(0);
+  await page.keyboard.type("本地回复");
+  expect(await chat.inputValue()).toContain("本地回复");
+  expect(await count("input")).toBe(inputsBeforeChat);
+
+  // 3. Re-acquire, blur, activate, then click Stop: control ends and no click is forwarded.
+  await startBtn.click();
+  await expect(stopBtn).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await expect(status).toContainText("已暂停输入，点击画面继续");
+  const inputsBeforeStop = await count("input");
+  await activate();
+  await stopBtn.click();
+  await expect(startBtn).toBeEnabled();
+  await expect(stopBtn).toHaveCount(0);
+  expect(await buttonsSince(inputsBeforeStop)).toEqual([]);
+});

@@ -229,8 +229,8 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   useEffect(()=>{setClosing(false);return()=>{closing.current=undefined;};},[connection,visible]);
   const fullscreen=useScreenFullscreen(panel,visible,()=>viewer.current?.release());
   const desktopFullscreen=!mobile&&fullscreen.active;
-  const fullscreenUi=useRef({desktopFullscreen,fresh:state.fresh,tools,closed:state.state==="closed"});
-  fullscreenUi.current={desktopFullscreen,fresh:state.fresh,tools,closed:state.state==="closed"};
+  const fullscreenUi=useRef({desktopFullscreen,fresh:state.fresh,tools,inputPaused:!!state.inputPaused,closed:state.state==="closed"});
+  fullscreenUi.current={desktopFullscreen,fresh:state.fresh,tools,inputPaused:!!state.inputPaused,closed:state.state==="closed"};
   useEffect(()=>{if(state.state==="closed")setLegacyQuality(false);},[state.state]);
   useEffect(()=>{if(desktopFullscreen)canvas.current?.focus({preventScroll:true});},[desktopFullscreen]);
   const isChromeHovered=()=>{
@@ -238,7 +238,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   };
   const canAutoHideChrome=(ignoreHover=false)=>{
     const ui=fullscreenUi.current;
-    return ui.desktopFullscreen&&ui.fresh&&!ui.tools&&!pointerInChrome.current&&(ignoreHover||!isChromeHovered())&&!focusChromeOnReveal.current&&!chrome.current?.contains(document.activeElement);
+    return ui.desktopFullscreen&&ui.fresh&&!ui.tools&&!ui.inputPaused&&!pointerInChrome.current&&(ignoreHover||!isChromeHovered())&&!focusChromeOnReveal.current&&!chrome.current?.contains(document.activeElement);
   };
   const cancelHoverReveal=()=>{clearTimeout(hoverTimer.current);hoverTimer.current=undefined;};
   const reveal=()=>{clearTimeout(hideTimer.current);hideTimer.current=undefined;chromeVisibleRef.current=true;setChromeVisible(true);};
@@ -275,7 +275,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   // The pull-tab handle hangs below the zone; resting on it is not the top edge.
   const edgeHoverReveal=(e:{clientY:number;currentTarget:Element})=>{if(e.clientY-e.currentTarget.getBoundingClientRect().top<=FULLSCREEN_HOVER_EDGE_PX)startHoverReveal();else cancelHoverReveal();};
   useEffect(()=>{pointerInChrome.current=false;focusChromeOnReveal.current=false;},[desktopFullscreen]);
-  useEffect(()=>{cancelHoverReveal();reveal();hideLater();return()=>{cancelHoverReveal();clearTimeout(hideTimer.current);hideTimer.current=undefined;};},[desktopFullscreen,state.fresh]);
+  useEffect(()=>{cancelHoverReveal();reveal();hideLater();return()=>{cancelHoverReveal();clearTimeout(hideTimer.current);hideTimer.current=undefined;};},[desktopFullscreen,state.fresh,state.inputPaused]);
   useLayoutEffect(()=>{
     if(!focusChromeOnReveal.current)return;
     focusChromeOnReveal.current=false;
@@ -326,7 +326,20 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     window.addEventListener("focus",focus);document.addEventListener("visibilitychange",focus);
     return()=>{live=false;clearInterval(timer);window.removeEventListener("focus",focus);document.removeEventListener("visibilitychange",focus);};
   },[connection,visible,state.state,mobile,mobileForeground]);
-  useEffect(()=>{const update=()=>viewer.current?.visibility(visible&&document.visibilityState==="visible");update();document.addEventListener("visibilitychange",update);window.addEventListener("focus",update);const blur=()=>viewer.current?.release();window.addEventListener("blur",blur);return()=>{document.removeEventListener("visibilitychange",update);window.removeEventListener("focus",update);window.removeEventListener("blur",blur);};},[visible]);
+  useEffect(()=>{
+    const update=()=>viewer.current?.visibility(visible&&document.visibilityState==="visible");
+    update();
+    const focus=()=>{update();if(!mobile)viewer.current?.resumeInput();};
+    const blur=()=>{lastClick.current=undefined;if(mobile)viewer.current?.release();else viewer.current?.pauseInput();};
+    document.addEventListener("visibilitychange",update);
+    window.addEventListener("focus",focus);
+    window.addEventListener("blur",blur);
+    return()=>{
+      document.removeEventListener("visibilitychange",update);
+      window.removeEventListener("focus",focus);
+      window.removeEventListener("blur",blur);
+    };
+  },[visible,mobile]);
   useLayoutEffect(()=>{
     const element=viewport.current;if(!mobile||!element)return;
     const next=new ScreenTouch({width:1,height:1,imageWidth:state.width??640,imageHeight:state.height??360},event=>{if(event.kind==="wheel")viewer.current?.wheel(event);else viewer.current?.input(event);},setTransform);touch.current=next;next.setControl(state.controlling&&state.fresh);next.setDragMode(dragModeNow.current);
@@ -338,7 +351,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     const observer=new ResizeObserver(measure);observer.observe(element);measure();return()=>{observer.disconnect();clearTouch();if(touch.current===next)touch.current=undefined;};
   },[mobile,state.width,state.height]);
   useEffect(()=>{clearTouch();const active=state.controlling&&state.fresh;touch.current?.setControl(active);if(!active)applyDragMode(false);},[state.controlling,state.fresh]);
-  useEffect(()=>{const target=canvas.current;if(!target)return;const wheel=(e:WheelEvent)=>{const current=viewer.current;if(!current?.state.controlling)return;e.preventDefault();const factor=e.deltaMode===1?16:e.deltaMode===2?target.clientHeight:1;current.wheel({kind:"wheel",...point(e),dx:Math.max(-2000,Math.min(2000,e.deltaX*factor)),dy:Math.max(-2000,Math.min(2000,e.deltaY*factor))});};target.addEventListener("wheel",wheel,{passive:false});return()=>target.removeEventListener("wheel",wheel);},[]);
+  useEffect(()=>{const target=canvas.current;if(!target)return;const wheel=(e:WheelEvent)=>{const current=viewer.current;if(!current?.state.controlling||current.state.inputPaused)return;e.preventDefault();const factor=e.deltaMode===1?16:e.deltaMode===2?target.clientHeight:1;current.wheel({kind:"wheel",...point(e),dx:Math.max(-2000,Math.min(2000,e.deltaX*factor)),dy:Math.max(-2000,Math.min(2000,e.deltaY*factor))});};target.addEventListener("wheel",wheel,{passive:false});return()=>target.removeEventListener("wheel",wheel);},[]);
   useLayoutEffect(()=>{if(!wide||!visible){setBounds(undefined);return;}const shell=panel.current?.parentElement,main=shell?.querySelector<HTMLElement>(":scope > .conversation-main");if(!shell||!main)return;const measure=()=>{const a=shell.getBoundingClientRect(),b=main.getBoundingClientRect();setBounds({left:b.left-a.left,top:b.top-a.top,width:a.right-b.left,height:b.height});};const ro=new ResizeObserver(measure);ro.observe(shell);ro.observe(main);measure();return()=>ro.disconnect();},[wide,visible]);
   const connect=(requested:ScreenQuality=quality,legacy=legacyQuality,hideCursorRestore=false)=>{
     if(mobile&&!activeNow.current)return;
@@ -440,7 +453,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   // When the setting is off, keep existing separate-pointer / embedded behavior.
   const pointer = resolveDesktopCanvasPointer({
     mobile,
-    controlling: state.controlling,
+    controlling: state.controlling && !state.inputPaused,
     fresh: state.fresh,
     hideTargetCursor,
     pointer: state.pointer,
@@ -465,7 +478,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         ? t("画面曾短暂中断，控制已暂停。新画面已恢复，点击开始控制即可继续。")
         : ""
     : "";
-  const stateText=error?screenError(error,errorTarget):statusShown?screenError(statusError,errorTarget):recoveredPauseText?recoveredPauseText:state.reason?screenError(state.reason,errorTarget):state.controlling?mobile?(dragMode?t("正在控制 · 拖拽模式"):t("正在控制 · 可随时停止控制")):t("正在控制 · Ctrl+Alt+Shift+Esc 退出控制"):state.state==="connecting"?t("正在连接屏幕…"):state.state==="closed"?(blocked?screenError(blocked,errorTarget):notice?screenError(notice,errorTarget):t("尚未连接")):!state.fresh?t("画面暂未更新，控制已停止，请等待新画面。"):state.controlAllowed?t("查看中 · 点击开始控制后操作"):t("查看中 · 仅查看");
+  const stateText=error?screenError(error,errorTarget):statusShown?screenError(statusError,errorTarget):recoveredPauseText?recoveredPauseText:state.reason?screenError(state.reason,errorTarget):state.controlling?(state.inputPaused?t("已暂停输入，点击画面继续"):mobile?(dragMode?t("正在控制 · 拖拽模式"):t("正在控制 · 可随时停止控制")):t("正在控制 · Ctrl+Alt+Shift+Esc 退出控制")):state.state==="connecting"?t("正在连接屏幕…"):state.state==="closed"?(blocked?screenError(blocked,errorTarget):notice?screenError(notice,errorTarget):t("尚未连接")):!state.fresh?t("画面暂未更新，控制已停止，请等待新画面。"):state.controlAllowed?t("查看中 · 点击开始控制后操作"):t("查看中 · 仅查看");
   const actualResolution=!error&&!statusError&&state.state!=="closed"&&state.fresh&&state.width&&state.height?`${state.width}×${state.height}`:"";
   const qualityHint=sharpSupported?t("720p 节省带宽，最高 3K 保留更多文字细节"):t("此设备不支持最高 3K 解码，请选择较低的可用清晰度。");
   const qualityTitle=!connection.state.screenQualityAvailable?t("更新主机后可选择清晰度"):legacyQuality?t("目标电脑的 App 暂不支持画质选择，请更新后重试，或以默认画质连接。"):actualResolution?t("当前 {0} · {1}",actualResolution,qualityHint):qualityHint;
@@ -569,9 +582,9 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     </div>}
     {state.state !== "closed" && !udpConnected && <button onMouseDown={e=>e.preventDefault()} onClick={()=>{viewer.current?.requestKeyframe();setTools(false);}}>{t("刷新画面")}</button>}
     <label className="screen-display">{t("显示器")}<select aria-label={t("显示器")} value={display} onChange={e=>{disconnect();setDisplay(e.target.value);}}>{status?.desktop?.displays.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
-    <div className="screen-shortcuts"><details><summary onMouseDown={e=>e.preventDefault()}>{t("发送组合键")}</summary><div>{screenShortcuts(target).map(shortcut=><button key={shortcut.id} disabled={!state.controlling} onMouseDown={e=>e.preventDefault()} onClick={e=>{canvas.current?.focus();for(const code of shortcut.codes)viewer.current?.input({kind:"key",code,down:true});for(const code of [...shortcut.codes].reverse())viewer.current?.input({kind:"key",code,down:false});e.currentTarget.closest("details")?.removeAttribute("open");}}>{shortcut.label[locale] ?? shortcut.label.en}</button>)}</div></details>{remap&&<select aria-label={controller==="windows"?t("Windows 修饰键"):t("Mac 修饰键")} value={modifierMode} onChange={e=>{viewer.current?.release();setModifierMode(e.target.value as ScreenModifierMode);}}>{controller==="windows"?<><option value="command">Ctrl → ⌘ · Win → ⌃</option><option value="physical">Ctrl → ⌃ · Win → ⌘</option></>:<><option value="command">⌘ → Ctrl · ⌃ → Win</option><option value="physical">⌃ → Ctrl · ⌘ → Win</option></>}</select>}</div>
+    <div className="screen-shortcuts"><details><summary onMouseDown={e=>e.preventDefault()}>{t("发送组合键")}</summary><div>{screenShortcuts(target).map(shortcut=><button key={shortcut.id} disabled={!state.controlling} onMouseDown={e=>e.preventDefault()} onClick={e=>{canvas.current?.focus();if(!mobile)viewer.current?.resumeInput();for(const code of shortcut.codes)viewer.current?.input({kind:"key",code,down:true});for(const code of [...shortcut.codes].reverse())viewer.current?.input({kind:"key",code,down:false});e.currentTarget.closest("details")?.removeAttribute("open");}}>{shortcut.label[locale] ?? shortcut.label.en}</button>)}</div></details>{remap&&<select aria-label={controller==="windows"?t("Windows 修饰键"):t("Mac 修饰键")} value={modifierMode} onChange={e=>{viewer.current?.release();setModifierMode(e.target.value as ScreenModifierMode);}}>{controller==="windows"?<><option value="command">Ctrl → ⌘ · Win → ⌃</option><option value="physical">Ctrl → ⌃ · Win → ⌘</option></>:<><option value="command">⌘ → Ctrl · ⌃ → Win</option><option value="physical">⌃ → Ctrl · ⌘ → Win</option></>}</select>}</div>
     {!mobile&&<div className="screen-bottom"><button onClick={()=>{viewer.current?.release();setShowText(v=>!v);}}>{t("发送文本")}</button><span>{target==="windows"?<>{remap&&<>{modifierMode==="command"?t("Command 对应 Ctrl，Control 对应 Win，Option 对应 Alt"):t("Control 对应 Ctrl，Command 对应 Win，Option 对应 Alt")}{" · "}</>}{t("按键按键位发送，字符由目标电脑的键盘布局决定。")}</>:windows?(modifierMode==="command"?t("Ctrl 对应 Command，Win 对应 Control，Alt 对应 Option"):t("Windows：Ctrl 对应 Control，Win 对应 Command，Alt 对应 Option")):t("点击聊天输入框会立即停止远端控制。")}</span></div>}
-    {!mobile&&showText&&<div className="screen-text"><textarea aria-label={t("发送到远端的文本")} maxLength={2048} value={text} onChange={e=>setText(e.target.value)} placeholder={t("在这里输入或粘贴中文文本，不会同步剪贴板。")}/><button disabled={!text||!state.controlling} onMouseDown={e=>e.preventDefault()} onClick={()=>{canvas.current?.focus();if(viewer.current?.input({kind:"text",text}))setText("");}}>{t("发送到远端")}</button><p>{t("编辑完成后点击开始控制，再发送文本。")}</p></div>}
+    {!mobile&&showText&&<div className="screen-text"><textarea aria-label={t("发送到远端的文本")} maxLength={2048} value={text} onChange={e=>setText(e.target.value)} placeholder={t("在这里输入或粘贴中文文本，不会同步剪贴板。")}/><button disabled={!text||!state.controlling} onMouseDown={e=>e.preventDefault()} onClick={()=>{canvas.current?.focus();if(!mobile)viewer.current?.resumeInput();if(viewer.current?.input({kind:"text",text}))setText("");}}>{t("发送到远端")}</button><p>{t("编辑完成后点击开始控制，再发送文本。")}</p></div>}
     </div>}
     {desktopFullscreen&&<button type="button" className="screen-reveal screen-reveal-collapse" aria-label={t("隐藏屏幕工具栏")} aria-expanded={chromeVisible} aria-keyshortcuts="Control+Alt+Shift+T" title={t("隐藏屏幕工具栏（{0}）",FULLSCREEN_TOOLBAR_SHORTCUT_LABEL)} onMouseDown={e=>e.preventDefault()} onClick={()=>collapseChrome()}><ChevronUp size={13} aria-hidden="true"/></button>}
     </div>
@@ -580,12 +593,13 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     <div ref={viewport} className={`screen-viewport${!mobile&&scale==="fit"?" screen-fit":""}`} onPointerDown={e=>{if(desktopFullscreen&&chromeVisibleRef.current&&state.fresh)collapseChrome();if(!mobile||e.pointerType==="mouse")return;e.preventDefault();canvas.current?.focus({preventScroll:true});e.currentTarget.setPointerCapture(e.pointerId);touch.current?.down(e.pointerId,touchPoint(e),performance.now());clearTimeout(holdTimer.current);holdTimer.current=setTimeout(()=>touch.current?.hold(performance.now()),SCREEN_TOUCH_HOLD_MS);}} onPointerMove={e=>{if(!mobile||e.pointerType==="mouse")return;e.preventDefault();touch.current?.move(e.pointerId,touchPoint(e));if(!touchFrame.current)touchFrame.current=requestAnimationFrame(()=>{touchFrame.current=0;touch.current?.flush();});}} onPointerUp={e=>{if(!mobile||e.pointerType==="mouse")return;e.preventDefault();clearTimeout(holdTimer.current);touch.current?.up(e.pointerId,performance.now());if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);}} onPointerCancel={()=>{if(mobile)clearTouch();}} onLostPointerCapture={e=>{if(mobile&&touch.current?.hasPointer(e.pointerId))clearTouch();}}>
       <div className="screen-surface" style={mobile?{width:fitSize.width,height:fitSize.height,transform:`translate(-50%,-50%) translate(${transform.x}px,${transform.y}px) scale(${transform.zoom})`}:scale==="fit"?(state.width&&state.height?{aspectRatio:`${state.width}/${state.height}`,width:`min(100cqw, calc(100cqh * ${state.width/state.height}))`}:undefined):{width:(state.width??640)*Number(scale),height:(state.height??360)*Number(scale)}}>
       <canvas ref={canvas} tabIndex={0} style={{cursor:aimPointer?undefined:pointer}} aria-label={t("{0}的远程屏幕",hostName)} className={[state.fresh?"":"screen-stale",aimPointer?"screen-pointer-aim":""].filter(Boolean).join(" ")}
-        onBlur={e=>{if(!mobile||!panel.current?.contains(e.relatedTarget as Node|null))viewer.current?.release();}} onContextMenu={e=>{if(state.controlling||mobile)e.preventDefault();}}
-        onPointerDown={e=>{if(mobile&&e.pointerType!=="mouse"||!state.controlling)return;e.preventDefault();e.currentTarget.focus();e.currentTarget.setPointerCapture(e.pointerId);if(e.button>=0&&e.button<=2){const at=performance.now(),last=lastClick.current;const count=last&&last.button===e.button&&at-last.at<=450&&Math.hypot(e.clientX-last.x,e.clientY-last.y)<=4&&last.count<3?(last.count+1) as 2|3:1;lastClick.current={button:e.button,x:e.clientX,y:e.clientY,at,count};viewer.current?.input({kind:"button",...point(e),button:e.button as 0|1|2,down:true,clicks:count});}}}
-        onPointerUp={e=>{if(mobile&&e.pointerType!=="mouse"||!state.controlling)return;e.preventDefault();if(e.button>=0&&e.button<=2)viewer.current?.input({kind:"button",...point(e),button:e.button as 0|1|2,down:false,clicks:lastClick.current?.button===e.button?lastClick.current.count:1});if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);}}
-        onPointerMove={e=>{if((!mobile||e.pointerType==="mouse")&&state.controlling)viewer.current?.pointerMove(e);}} onPointerCancel={()=>viewer.current?.release()}
-        onKeyDown={e=>{if(!state.controlling)return;if(e.code==="Escape"&&e.ctrlKey&&e.altKey&&e.shiftKey){e.preventDefault();viewer.current?.release();return;}if(e.nativeEvent.isComposing||!screenKeyCodeSchema.safeParse(e.code).success)return;e.preventDefault();viewer.current?.input({kind:"key",code:screenControllerCode(e.code,controller,modifierMode,target),down:true});}}
-        onKeyUp={e=>{if(swallowedToolbarKey.current&&(e.code==="KeyT"||(!e.code&&e.key.toLowerCase()==="t"))){swallowedToolbarKey.current=false;e.preventDefault();return;}if(!state.controlling||e.nativeEvent.isComposing||!screenKeyCodeSchema.safeParse(e.code).success)return;e.preventDefault();viewer.current?.input({kind:"key",code:screenControllerCode(e.code,controller,modifierMode,target),down:false});}}
+        onFocus={()=>{if(!mobile)viewer.current?.resumeInput();}}
+        onBlur={e=>{lastClick.current=undefined;if(mobile){if(!panel.current?.contains(e.relatedTarget as Node|null))viewer.current?.release();return;}if(!document.hasFocus()&&!e.relatedTarget)viewer.current?.pauseInput();else if(viewer.current?.state.controlling||viewer.current?.state.pending)viewer.current.release();}} onContextMenu={e=>{if(state.controlling||mobile)e.preventDefault();}}
+        onPointerDown={e=>{if(mobile&&e.pointerType!=="mouse"||!viewer.current?.state.controlling)return;e.preventDefault();e.currentTarget.focus();if(!mobile)viewer.current?.resumeInput();e.currentTarget.setPointerCapture(e.pointerId);if(e.button>=0&&e.button<=2){const at=performance.now(),last=lastClick.current;const count=last&&last.button===e.button&&at-last.at<=450&&Math.hypot(e.clientX-last.x,e.clientY-last.y)<=4&&last.count<3?(last.count+1) as 2|3:1;lastClick.current={button:e.button,x:e.clientX,y:e.clientY,at,count};viewer.current?.input({kind:"button",...point(e),button:e.button as 0|1|2,down:true,clicks:count});}}}
+        onPointerUp={e=>{if(mobile&&e.pointerType!=="mouse")return;const current=viewer.current;if(current?.state.controlling&&!current.state.inputPaused){e.preventDefault();if(e.button>=0&&e.button<=2&&lastClick.current?.button===e.button)current.input({kind:"button",...point(e),button:e.button as 0|1|2,down:false,clicks:lastClick.current.count});}if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);}}
+        onPointerMove={e=>{const current=viewer.current;if((!mobile||e.pointerType==="mouse")&&current?.state.controlling&&!current.state.inputPaused)current.pointerMove(e);}} onPointerCancel={()=>{if(!mobile&&!document.hasFocus())viewer.current?.pauseInput();else viewer.current?.release();}}
+        onKeyDown={e=>{const current=viewer.current;if(!current?.state.controlling)return;if(e.code==="Escape"&&e.ctrlKey&&e.altKey&&e.shiftKey){e.preventDefault();current.release();return;}if(current.state.inputPaused||e.nativeEvent.isComposing||!screenKeyCodeSchema.safeParse(e.code).success)return;e.preventDefault();current.input({kind:"key",code:screenControllerCode(e.code,controller,modifierMode,target),down:true});}}
+        onKeyUp={e=>{if(swallowedToolbarKey.current&&(e.code==="KeyT"||(!e.code&&e.key.toLowerCase()==="t"))){swallowedToolbarKey.current=false;e.preventDefault();return;}const current=viewer.current;if(!current?.state.controlling||current.state.inputPaused||e.nativeEvent.isComposing||!screenKeyCodeSchema.safeParse(e.code).success)return;e.preventDefault();current.input({kind:"key",code:screenControllerCode(e.code,controller,modifierMode,target),down:false});}}
       />
       <video ref={video} muted playsInline autoPlay aria-hidden="true" tabIndex={-1} className={["screen-rtc-video",state.rtcVideoActive?"screen-rtc-video-active":"",state.fresh?"":"screen-stale"].filter(Boolean).join(" ")}/>
       </div>
