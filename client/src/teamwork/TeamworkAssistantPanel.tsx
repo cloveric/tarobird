@@ -85,6 +85,9 @@ export function TeamworkAssistantPanel({
 }: TeamworkAssistantPanelProps) {
   const locale = useLocale();
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
+  const [seenMessageIds, setSeenMessageIds] = useState<ReadonlySet<string>>(
+    () => new Set(messages.map(item => item.id)),
+  );
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -164,7 +167,8 @@ export function TeamworkAssistantPanel({
       }
     }
     maxHeight = Math.max(TEXTAREA_MIN_HEIGHT, maxHeight);
-    el.style.maxHeight = `${maxHeight}px`;
+    const nextMaxHeight = `${maxHeight}px`;
+    if (el.style.maxHeight !== nextMaxHeight) el.style.maxHeight = nextMaxHeight;
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`;
   }, []);
@@ -194,31 +198,63 @@ export function TeamworkAssistantPanel({
     const root = rootRef.current;
     if (!root) return;
     const stage = root.parentElement;
+    let rafId: number | undefined;
     const syncLayout = () => {
+      if (!mountedRef.current || !root.isConnected) return;
       const nextMax = getMaxPanelWidth();
       setMaxPanelWidth(prev => (prev === nextMax ? prev : nextMax));
       syncTextareaHeight();
     };
+    const scheduleSyncLayout = () => {
+      if (rafId !== undefined) return;
+      if (typeof requestAnimationFrame === "function") {
+        rafId = requestAnimationFrame(() => {
+          rafId = undefined;
+          syncLayout();
+        });
+      } else {
+        syncLayout();
+      }
+    };
     let resizeObserver: ResizeObserver | undefined;
     if (typeof ResizeObserver !== "undefined") {
-      resizeObserver = new ResizeObserver(syncLayout);
+      resizeObserver = new ResizeObserver(scheduleSyncLayout);
       resizeObserver.observe(root);
       if (stage) resizeObserver.observe(stage);
     }
     let mutationObserver: MutationObserver | undefined;
     if (stage && typeof MutationObserver !== "undefined") {
-      mutationObserver = new MutationObserver(syncLayout);
+      mutationObserver = new MutationObserver(scheduleSyncLayout);
       mutationObserver.observe(stage, { attributes: true, attributeFilter: ["style"] });
     }
-    window.addEventListener("resize", syncLayout);
-    window.visualViewport?.addEventListener("resize", syncLayout);
+    window.addEventListener("resize", scheduleSyncLayout);
+    window.visualViewport?.addEventListener("resize", scheduleSyncLayout);
     return () => {
+      if (rafId !== undefined && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+      }
+      rafId = undefined;
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
-      window.removeEventListener("resize", syncLayout);
-      window.visualViewport?.removeEventListener("resize", syncLayout);
+      window.removeEventListener("resize", scheduleSyncLayout);
+      window.visualViewport?.removeEventListener("resize", scheduleSyncLayout);
     };
   }, [collapsed, getMaxPanelWidth, syncTextareaHeight]);
+
+  useEffect(() => {
+    if (collapsed) {
+      if (messages.length === 0) {
+        setSeenMessageIds(prev => (prev.size === 0 ? prev : new Set()));
+      }
+      return;
+    }
+    setSeenMessageIds(prev => {
+      if (prev.size === messages.length && messages.every(item => prev.has(item.id))) {
+        return prev;
+      }
+      return new Set(messages.map(item => item.id));
+    });
+  }, [collapsed, messages]);
 
   useEffect(() => {
     if (collapsed) return;
@@ -236,6 +272,12 @@ export function TeamworkAssistantPanel({
 
   const toggle = (next: boolean) => {
     focusAfterToggle.current = true;
+    setSeenMessageIds(prev => {
+      if (prev.size === messages.length && messages.every(item => prev.has(item.id))) {
+        return prev;
+      }
+      return new Set(messages.map(item => item.id));
+    });
     setCollapsed(next);
   };
 
@@ -353,6 +395,37 @@ export function TeamworkAssistantPanel({
 
   const title = t("编辑助手");
   const lede = t("像普通对话一样沟通，帮你搭建或调整工作流");
+  const unreadAssistantMessages = collapsed
+    ? messages.filter(item => item.role === "assistant" && !seenMessageIds.has(item.id))
+    : [];
+  const unreadQuestionCount = unreadAssistantMessages.filter(item => !item.applied).length;
+  const unreadAppliedCount = unreadAssistantMessages.length - unreadQuestionCount;
+  const hasUnreadQuestion = !working && tone !== "error" && unreadQuestionCount > 0;
+  const hasUnreadApplied = !working && tone !== "error" && unreadQuestionCount === 0 && unreadAppliedCount > 0;
+  const hasLauncherCue = hasUnreadQuestion || hasUnreadApplied;
+
+  let launcherAriaLabel = t("展开编辑助手");
+  if (working) {
+    launcherAriaLabel = t("展开编辑助手，处理中");
+  } else if (tone === "error") {
+    launcherAriaLabel = t("展开编辑助手，发生错误：{0}", error);
+  } else if (unreadQuestionCount > 1) {
+    launcherAriaLabel = t("展开编辑助手，Bot 有 {0} 条新提问待回复", unreadQuestionCount);
+  } else if (unreadQuestionCount === 1) {
+    launcherAriaLabel = t("展开编辑助手，Bot 有新提问待回复");
+  } else if (unreadAppliedCount > 0) {
+    launcherAriaLabel = t("展开编辑助手，画布修改已应用");
+  }
+
+  let launcherLiveAnnouncement = "";
+  if (hasUnreadQuestion) {
+    launcherLiveAnnouncement = unreadQuestionCount > 1
+      ? t("Bot 有 {0} 条新提问待回复", unreadQuestionCount)
+      : t("Bot 有新提问待回复");
+  } else if (hasUnreadApplied) {
+    launcherLiveAnnouncement = t("画布修改已保存。");
+  }
+
   const errorShownInTimeline = hasHistory && Boolean(error) && messages.at(-1)?.role === "error" && messages.at(-1)?.text === error;
   const footerTone = errorShownInTimeline ? "idle" : tone;
   const footerMessage = errorShownInTimeline ? t("Ctrl/⌘ + Enter 发送") : message;
@@ -364,40 +437,57 @@ export function TeamworkAssistantPanel({
       ref={rootRef}
       tabIndex={-1}
       style={panelStyle}
-      className={`teamwork-assistant ${collapsed ? "is-collapsed" : "is-open"} ${picking && !collapsed ? "is-picking" : ""} ${resizing ? "is-resizing" : ""} ${hasHistory ? "has-history" : ""}`}
+      className={`teamwork-assistant ${collapsed ? "is-collapsed" : "is-open"} ${collapsed && hasLauncherCue ? "has-launcher-cue" : ""} ${picking && !collapsed ? "is-picking" : ""} ${resizing ? "is-resizing" : ""} ${hasHistory ? "has-history" : ""}`}
       aria-label={t("工作流编辑助手")}
       data-tone={tone}
       onPointerDown={keepPointerInside}
     >
       {collapsed ? (
-        <button
-          ref={launcherRef}
-          type="button"
-          className="teamwork-assistant-launcher"
-          aria-expanded={false}
-          title={t("展开编辑助手")}
-          onClick={() => toggle(false)}
-        >
-          <span className="teamwork-assistant-mark" aria-hidden="true">
-            <WandSparkles size={14} />
-          </span>
-          <span className="teamwork-assistant-launcher-copy">
-            <strong>{title}</strong>
-            <span>{lede}</span>
-          </span>
-          {working && (
-            <span className="teamwork-assistant-launcher-state is-busy">
-              <LoaderCircle size={13} className="spin" aria-hidden="true" />
-              <span className="teamwork-assistant-sr">{t("处理中")}</span>
+        <>
+          <button
+            ref={launcherRef}
+            type="button"
+            className={`teamwork-assistant-launcher ${hasUnreadQuestion ? "has-unread-question" : ""} ${hasUnreadApplied ? "has-unread-applied" : ""}`}
+            aria-expanded={false}
+            aria-label={launcherAriaLabel}
+            title={launcherAriaLabel}
+            data-launcher-cue={hasUnreadQuestion ? "question" : hasUnreadApplied ? "applied" : undefined}
+            onClick={() => toggle(false)}
+          >
+            <span className="teamwork-assistant-mark" aria-hidden="true">
+              <WandSparkles size={14} />
             </span>
-          )}
-          {!working && tone === "error" && (
-            <span className="teamwork-assistant-launcher-state is-error">
-              <CircleAlert size={13} aria-hidden="true" />
-              <span className="teamwork-assistant-sr">{error}</span>
+            <span className="teamwork-assistant-launcher-copy">
+              <strong>{title}</strong>
+              <span>{lede}</span>
             </span>
-          )}
-        </button>
+            {working && (
+              <span className="teamwork-assistant-launcher-state is-busy" aria-hidden="true">
+                <LoaderCircle size={13} className="spin" />
+              </span>
+            )}
+            {!working && tone === "error" && (
+              <span className="teamwork-assistant-launcher-state is-error" aria-hidden="true">
+                <CircleAlert size={13} />
+              </span>
+            )}
+            {hasUnreadQuestion && (
+              <span className="teamwork-assistant-launcher-cue is-question">
+                <span className="teamwork-assistant-launcher-dot" aria-hidden="true" />
+                <span>{unreadQuestionCount > 1 ? t("待回复 · {0}", unreadQuestionCount) : t("待回复")}</span>
+              </span>
+            )}
+            {hasUnreadApplied && (
+              <span className="teamwork-assistant-launcher-cue is-applied">
+                <CircleCheck size={12} aria-hidden="true" />
+                <span>{t("已更新")}</span>
+              </span>
+            )}
+          </button>
+          <span className="teamwork-assistant-sr" role="status" aria-live="polite">
+            {launcherLiveAnnouncement}
+          </span>
+        </>
       ) : (
         <form ref={cardRef} className="teamwork-assistant-card" onSubmit={handleSubmit} aria-busy={working}>
           {working && <div className="teamwork-assistant-progress" aria-hidden="true" />}

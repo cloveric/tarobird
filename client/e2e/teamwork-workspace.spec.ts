@@ -536,6 +536,222 @@ test.describe("Team work visual multi-session workflow canvas", () => {
     await expect(panel).not.toHaveClass(/is-resizing/);
   });
 
+  test("edit assistant emits zero ResizeObserver loop or console/page errors during open, resize, typing, and collapse", async ({ page }) => {
+    const pageErrors: string[] = [];
+    const consoleErrors: string[] = [];
+    page.on("pageerror", err => pageErrors.push(err.message));
+    page.on("console", msg => {
+      if (msg.type() === "error" || /ResizeObserver/i.test(msg.text())) {
+        consoleErrors.push(`${msg.type()}: ${msg.text()}`);
+      }
+    });
+    await page.addInitScript(() => {
+      const winErrors: string[] = [];
+      let turns = 0;
+      Object.assign(window, {
+        assistantWindowErrors: winErrors,
+        assistantRoTurns: () => turns,
+      });
+      window.addEventListener("error", event => {
+        winErrors.push(String(event.message || event.error || "window-error"));
+      });
+      window.addEventListener("teamwork-assistant-input", () => { turns += 1; });
+    });
+
+    await page.setViewportSize({ width: 1320, height: 820 });
+    await page.goto(baseUrl + "?blank=1&assistant=1");
+    const panel = page.getByRole("region", { name: "工作流编辑助手" });
+    await expect(panel).toBeVisible();
+
+    // Pointer-drag resize across multiple frames + keyboard resize.
+    const resizeHandle = panel.getByRole("separator", { name: "调整编辑助手面板宽度" });
+    const handleBox = (await resizeHandle.boundingBox())!;
+    await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
+    await page.mouse.down();
+    for (let dx = 16; dx <= 112; dx += 16) {
+      await page.mouse.move(handleBox.x + handleBox.width / 2 + dx, handleBox.y + handleBox.height / 2);
+    }
+    await page.mouse.up();
+    await resizeHandle.focus();
+    await resizeHandle.press("ArrowLeft");
+    await resizeHandle.press("ArrowRight");
+
+    // Pick editor, submit multi-line draft, receive Bot reply, then type multi-line follow-up & expand command bar.
+    await panel.getByRole("button", { name: "交给", exact: true }).click();
+    await page.getByRole("listbox", { name: "交给", exact: true }).getByRole("option").first().click();
+    const requestBox = panel.getByRole("textbox");
+    await requestBox.fill("第 1 行需求\n第 2 行需求\n第 3 行需求\n第 4 行需求");
+    await panel.getByRole("button", { name: "交给 Bot 修改" }).click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { assistantRoTurns: () => number }).assistantRoTurns())).toBe(1);
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("teamwork-assistant-answer", {
+      detail: { text: "请问审查节点最多允许几轮打回？", authorId: "bot_codex" },
+    })));
+    await expect(panel.locator(".teamwork-assistant-msg.is-bot")).toBeVisible();
+
+    for (const lines of [3, 6, 10, 2]) {
+      await requestBox.fill(Array.from({ length: lines }, (_, idx) => `补充说明第 ${idx + 1} 行`).join("\n"));
+    }
+    await page.locator(".teamwork-goal-input").fill("总目标 1\n总目标 2\n总目标 3\n总目标 4\n总目标 5");
+
+    // Viewport transitions (narrow desktop + mobile + back) and collapse/expand.
+    await page.setViewportSize({ width: 900, height: 720 });
+    await page.setViewportSize({ width: 390, height: 640 });
+    await page.setViewportSize({ width: 1320, height: 820 });
+    await panel.getByRole("button", { name: "收起编辑助手" }).click();
+    await expect(panel.locator(".teamwork-assistant-launcher")).toBeVisible();
+    await panel.locator(".teamwork-assistant-launcher").click();
+    await expect(requestBox).toBeVisible();
+
+    // Wait two animation frames so any queued ResizeObserver notifications settle.
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const windowErrors = await page.evaluate(() => (window as unknown as { assistantWindowErrors: string[] }).assistantWindowErrors);
+    expect(windowErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test("collapsed edit assistant launcher displays a localized cue when a Bot question arrives and clears it on expand", async ({ page }) => {
+    const cases = [
+      {
+        lang: "zh",
+        query: "?blank=1&assistant=1",
+        regionName: "工作流编辑助手",
+        collapseLabel: "收起编辑助手",
+        expandDefault: "展开编辑助手",
+        expandBusy: "展开编辑助手，处理中",
+        expandQuestion: "展开编辑助手，Bot 有新提问待回复",
+        expandApplied: "展开编辑助手，画布修改已应用",
+        cueQuestion: "待回复",
+        cueApplied: "已更新",
+        questionText: "请问审查回路最多允许几轮打回？",
+      },
+      {
+        lang: "en",
+        query: "?blank=1&assistant=1&lang=en",
+        regionName: "Workflow edit assistant",
+        collapseLabel: "Collapse edit assistant",
+        expandDefault: "Expand edit assistant",
+        expandBusy: "Expand edit assistant, in progress",
+        expandQuestion: "Expand edit assistant, new Bot question awaiting reply",
+        expandApplied: "Expand edit assistant, canvas changes applied",
+        cueQuestion: "Needs reply",
+        cueApplied: "Updated",
+        questionText: "How many review rounds should be allowed before stopping?",
+      },
+      {
+        lang: "ja",
+        query: "?blank=1&assistant=1&lang=ja",
+        regionName: "ワークフロー編集アシスタント",
+        collapseLabel: "編集アシスタントを折りたたむ",
+        expandDefault: "編集アシスタントを展開",
+        expandBusy: "編集アシスタントを展開、処理中",
+        expandQuestion: "編集アシスタントを展開、Bot から新しい質問があり返信待ちです",
+        expandApplied: "編集アシスタントを展開、キャンバスの変更が適用されました",
+        cueQuestion: "返信待ち",
+        cueApplied: "更新済み",
+        questionText: "レビューの差し戻し回数は最大何回にしますか？",
+      },
+    ] as const;
+
+    const windowErrors: string[] = [];
+    page.on("pageerror", err => windowErrors.push(`pageerror: ${err.message}`));
+    page.on("console", msg => {
+      if (msg.type() === "error" || /ResizeObserver/i.test(msg.text())) {
+        windowErrors.push(`console:${msg.type()}: ${msg.text()}`);
+      }
+    });
+    await page.addInitScript(() => {
+      const errs: string[] = [];
+      let inputs: Array<{ text: string; conversationId: string }> = [];
+      Object.assign(window, {
+        assistantCueErrors: errs,
+        assistantCueInputs: () => inputs,
+      });
+      window.addEventListener("error", event => {
+        errs.push(String(event.message || event.error || "window-error"));
+      });
+      window.addEventListener("teamwork-assistant-input", event => {
+        inputs = [...inputs, (event as CustomEvent<{ text: string; conversationId: string }>).detail];
+      });
+    });
+
+    await page.setViewportSize({ width: 1320, height: 820 });
+    for (const c of cases) {
+      await page.goto(baseUrl + c.query);
+      const panel = page.getByRole("region", { name: c.regionName });
+      await panel.locator(".teamwork-picker-trigger").click();
+      await page.locator(".teamwork-picker-row").first().click();
+
+      // Send a request and collapse the panel while the Bot is working.
+      await panel.locator("textarea").fill("Build a review workflow");
+      await panel.locator(".teamwork-assistant-send").click();
+      await expect.poll(() => page.evaluate(() => (window as unknown as { assistantCueInputs: () => unknown[] }).assistantCueInputs().length)).toBe(1);
+
+      await panel.getByRole("button", { name: c.collapseLabel }).click();
+      const launcher = panel.locator(".teamwork-assistant-launcher");
+      await expect(launcher).toBeVisible();
+      await expect(launcher).toHaveAttribute("aria-label", c.expandBusy);
+      await expect(launcher.locator(".teamwork-assistant-launcher-cue")).toHaveCount(0);
+
+      // Bot clarifying question arrives while collapsed -> warm cue badge + updated aria-label!
+      await page.evaluate(text => window.dispatchEvent(new CustomEvent("teamwork-assistant-answer", {
+        detail: { text, authorId: "bot_codex" },
+      })), c.questionText);
+
+      await expect(launcher).toHaveClass(/has-unread-question/);
+      await expect(launcher).toHaveAttribute("data-launcher-cue", "question");
+      await expect(launcher).toHaveAttribute("aria-label", c.expandQuestion);
+      await expect(launcher.locator(".teamwork-assistant-launcher-cue.is-question")).toHaveText(c.cueQuestion);
+
+      // Clicking the collapsed launcher expands the panel, showing the Bot's question and clearing the cue.
+      await launcher.click();
+      await expect(panel.locator(".teamwork-assistant-msg.is-bot .teamwork-assistant-msg-bubble")).toContainText(c.questionText);
+
+      // Collapsing again keeps the cue cleared.
+      await panel.getByRole("button", { name: c.collapseLabel }).click();
+      await expect(launcher).toBeVisible();
+      await expect(launcher).not.toHaveClass(/has-unread-question/);
+      await expect(launcher).not.toHaveAttribute("data-launcher-cue", "question");
+      await expect(launcher).toHaveAttribute("aria-label", c.expandDefault);
+      await expect(launcher.locator(".teamwork-assistant-launcher-cue")).toHaveCount(0);
+
+      // In zh, also verify an applied patch arriving while collapsed shows the green applied cue and clears on expand.
+      if (c.lang === "zh") {
+        await launcher.click();
+        await panel.locator("textarea").fill("最多 2 轮，直接生成。");
+        await panel.locator(".teamwork-assistant-send").click();
+        await expect.poll(() => page.evaluate(() => (window as unknown as { assistantCueInputs: () => unknown[] }).assistantCueInputs().length)).toBe(2);
+        const turn2Text = await page.evaluate(() => (window as unknown as { assistantCueInputs: () => Array<{ text: string }> }).assistantCueInputs()[1]!.text);
+        const roster = JSON.parse(turn2Text.split("Available matching participants: ")[1]!.split("\n")[0]!) as Array<{ ref: string; bot: string; chat?: string }>;
+        const codexRef = roster.find(p => p.bot === "Codex 架构师" && !p.chat)!.ref;
+
+        await panel.getByRole("button", { name: c.collapseLabel }).click();
+        await page.evaluate(ref => window.dispatchEvent(new CustomEvent("teamwork-assistant-answer", {
+          detail: {
+            text: JSON.stringify({
+              name: "审阅流水线",
+              nodes: [{ id: "plan", participant: ref, role: "方案" }],
+              edges: [],
+            }),
+            authorId: "bot_codex",
+          },
+        })), codexRef);
+        await expect(launcher).toHaveAttribute("data-launcher-cue", "applied");
+        await expect(launcher).toHaveAttribute("aria-label", c.expandApplied);
+        await expect(launcher.locator(".teamwork-assistant-launcher-cue.is-applied")).toHaveText(c.cueApplied);
+
+        await launcher.click();
+        await expect(panel.locator(".teamwork-assistant-applied-badge")).toBeVisible();
+        await panel.getByRole("button", { name: c.collapseLabel }).click();
+        await expect(launcher.locator(".teamwork-assistant-launcher-cue")).toHaveCount(0);
+      }
+
+      const pageWinErrors = await page.evaluate(() => (window as unknown as { assistantCueErrors: string[] }).assistantCueErrors);
+      expect(pageWinErrors).toEqual([]);
+    }
+    expect(windowErrors).toEqual([]);
+  });
+
   test("grant reads ignore drag and equivalent host rerenders, but react to authorization inputs and poll", async ({ page }) => {
     await page.clock.install();
     await page.addInitScript(() => {

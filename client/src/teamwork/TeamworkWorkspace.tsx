@@ -675,11 +675,16 @@ export function TeamworkWorkspace({
   const observedNodesRef = useRef(new Set<Element>());
   useEffect(() => {
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(entries => {
+    const pendingNodes = new Set<HTMLElement>();
+    let rafId: number | undefined;
+    const flushNodeSizes = () => {
+      rafId = undefined;
+      if (pendingNodes.size === 0) return;
+      const targets = Array.from(pendingNodes);
+      pendingNodes.clear();
       setNodeSizes(prev => {
         let next: Map<string, { w: number; h: number }> | undefined;
-        for (const entry of entries) {
-          const element = entry.target as HTMLElement;
+        for (const element of targets) {
           const id = element.dataset.nodeId;
           if (!id || !element.isConnected) continue;
           const size = { w: element.offsetWidth, h: element.offsetHeight };
@@ -690,10 +695,24 @@ export function TeamworkWorkspace({
         }
         return next ?? prev;
       });
+    };
+    const observer = new ResizeObserver(entries => {
+      for (const entry of entries) pendingNodes.add(entry.target as HTMLElement);
+      if (rafId !== undefined) return;
+      if (typeof requestAnimationFrame === "function") {
+        rafId = requestAnimationFrame(flushNodeSizes);
+      } else {
+        flushNodeSizes();
+      }
     });
     sizeObserverRef.current = observer;
     const observed = observedNodesRef.current;
     return () => {
+      if (rafId !== undefined && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+      }
+      rafId = undefined;
+      pendingNodes.clear();
       observer.disconnect();
       observed.clear();
       sizeObserverRef.current = undefined;
@@ -722,21 +741,58 @@ export function TeamworkWorkspace({
     const stage = stageRef.current;
     const commandBar = commandBarRef.current;
     if (!stage || !commandBar) return;
-    const syncStage = () => setStageSize({ width: stage.clientWidth, height: stage.clientHeight });
-    const reserveCommandBarSpace = () =>
-      stage.style.setProperty("--teamwork-command-height", `${commandBar.offsetHeight}px`);
+    let lastCommandHeight = "";
+    const syncStage = () => {
+      const width = stage.clientWidth;
+      const height = stage.clientHeight;
+      setStageSize(prev => (prev.width === width && prev.height === height ? prev : { width, height }));
+    };
+    const reserveCommandBarSpace = () => {
+      const next = `${commandBar.offsetHeight}px`;
+      if (next !== lastCommandHeight) {
+        lastCommandHeight = next;
+        stage.style.setProperty("--teamwork-command-height", next);
+      }
+    };
     syncStage();
     reserveCommandBarSpace();
     if (typeof ResizeObserver !== "undefined") {
+      let stageDirty = false;
+      let commandDirty = false;
+      let rafId: number | undefined;
+      const flush = () => {
+        rafId = undefined;
+        if (!stage.isConnected || !commandBar.isConnected) return;
+        if (stageDirty) {
+          stageDirty = false;
+          syncStage();
+        }
+        if (commandDirty) {
+          commandDirty = false;
+          reserveCommandBarSpace();
+        }
+      };
       const observer = new ResizeObserver(entries => {
         for (const { target } of entries) {
-          if (target === stage) syncStage();
-          else reserveCommandBarSpace();
+          if (target === stage) stageDirty = true;
+          else commandDirty = true;
+        }
+        if (rafId !== undefined) return;
+        if (typeof requestAnimationFrame === "function") {
+          rafId = requestAnimationFrame(flush);
+        } else {
+          flush();
         }
       });
       observer.observe(stage);
       observer.observe(commandBar, { box: "border-box" });
-      return () => observer.disconnect();
+      return () => {
+        if (rafId !== undefined && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(rafId);
+        }
+        rafId = undefined;
+        observer.disconnect();
+      };
     }
   }, []);
 

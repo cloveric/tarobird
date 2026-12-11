@@ -15,6 +15,9 @@
   width: auto;
   max-width: min(360px, calc(100% - 24px));
 }
+.teamwork-assistant.is-collapsed.has-launcher-cue {
+  max-width: min(412px, calc(100% - 24px));
+}
 .teamwork-assistant.is-open {
   max-height: calc(100% - var(--teamwork-command-height, 96px) - 38px);
   display: flex;
@@ -101,6 +104,46 @@
 }
 .teamwork-assistant-launcher-state.is-error {
   color: var(--red, #dc2626);
+}
+.teamwork-assistant-launcher.has-unread-question {
+  border-color: color-mix(in srgb, var(--orange, #b45309) 46%, var(--border));
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.08), 0 0 0 1px color-mix(in srgb, var(--orange, #b45309) 14%, transparent);
+}
+.teamwork-assistant-launcher.has-unread-question:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--orange, #b45309) 68%, var(--border));
+}
+.teamwork-assistant-launcher.has-unread-applied {
+  border-color: color-mix(in srgb, var(--green, #1d7a45) 42%, var(--border));
+}
+.teamwork-assistant-launcher-cue {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.teamwork-assistant-launcher-cue.is-question {
+  background: var(--badge-pending-bg, #fdf2df);
+  color: var(--badge-pending-fg, #8c4f00);
+  border: 1px solid color-mix(in srgb, var(--orange, #b45309) 28%, transparent);
+}
+.teamwork-assistant-launcher-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--orange, #d97706);
+}
+.teamwork-assistant-launcher-cue.is-applied {
+  background: var(--green-soft, #e7f3eb);
+  color: var(--green, #1d7a45);
+  border: 1px solid color-mix(in srgb, var(--green, #1d7a45) 28%, transparent);
 }
 
 /* Open panel */
@@ -490,6 +533,7 @@
   clip: rect(0 0 0 0);
   white-space: nowrap;
   border: 0;
+  pointer-events: none;
 }
 
 /* 交给 picker: a field-like button and a searchable list grouped by host.
@@ -840,7 +884,9 @@
 }
 
 @media (max-width: 760px) {
-  .teamwork-assistant {
+  .teamwork-assistant,
+  .teamwork-assistant.is-collapsed,
+  .teamwork-assistant.is-collapsed.has-launcher-cue {
     top: 10px;
     left: max(10px, var(--app-safe-left, 0px));
     right: max(10px, var(--app-safe-right, 0px));
