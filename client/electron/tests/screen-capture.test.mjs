@@ -1059,12 +1059,40 @@ test('ScreenRtcSender zero-copy VideoFrame clone, 90 kHz interval proof (no dela
     assert.equal(frame.powerEfficient, true);
   }
 
+  // #747: the LAN estimate is pinned, so it is the receiver's loss reports
+  // that lower the encoder ceiling, and a long clean spell that restores it.
+  {
+    const f = await makeFixture();
+    let at = 0, fractionLost = 0.2;
+    f.peerRef.getStats = async () => new Map([
+      ['out', { type: 'outbound-rtp', kind: 'video', encoderImplementation: 'VideoToolbox' }],
+      ['rin', { type: 'remote-inbound-rtp', kind: 'video', timestamp: at, fractionLost }],
+    ]);
+    const report = async (fresh = true) => { if (fresh) at += 1000; f.peerRef.onconnectionstatechange(); await tick(); };
+    const ceilings = () => f.setParamsCalls.map(call => call.encodings[0].maxBitrate);
+    await report();
+    await report();
+    assert.deepEqual(ceilings(), [10_000_000], 'two bad reports change nothing');
+    await report(false);
+    assert.deepEqual(ceilings(), [10_000_000], 'one report read twice counts once');
+    await report();
+    assert.deepEqual(ceilings(), [10_000_000, 7_000_000], 'the third bad report in a row lowers the ceiling');
+    fractionLost = 0;
+    for (let index = 0; index < 19; index += 1) await report();
+    assert.equal(ceilings().length, 2, 'nineteen clean reports are not enough to raise it');
+    await report();
+    assert.deepEqual(ceilings(), [10_000_000, 7_000_000, 8_050_000], 'the twentieth raises it one step');
+  }
+
   // Case 1 (calibrated): Gen 1 encodes frame 0, then a Gen 1 keyframe is delayed 2.05s across onGeneration(2).
   // Must NOT re-stamp the delayed Gen 1 keyframe as Gen 2 or fresh captureMs!
   {
     const f = await makeFixture();
     assert.equal(f.genTrack.contentHint, '', 'WebRTC track clears text contentHint');
     assert.ok(f.remoteOfferReceived[0].includes('x-google-start-bitrate='), 'local remote offer receives start bitrate hint');
+    // #747: on a LAN route the estimate (which also sets the pacing rate) is
+    // pinned at five times the encoder ceiling; the encoder ceiling stays.
+    assert.ok(f.remoteOfferReceived[0].includes('x-google-start-bitrate=50000;x-google-min-bitrate=50000;x-google-max-bitrate=50000'), 'LAN offer pins the estimate above the encoder ceiling');
     assert.equal(f.setParamsCalls[0].encodings[0].maxBitrate, 10_000_000);
     assert.equal(f.setParamsCalls[0].encodings[0].maxFramerate, 60);
     f.peerRef.onconnectionstatechange();

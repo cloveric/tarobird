@@ -1,7 +1,7 @@
 import { screenRtcApplyStartBitrate, screenRtcAudioCodecs, screenRtcCodecs, screenRtcConfiguration, screenRtcGather, screenRtcHdSupported } from '../../src/client-protocol/screen-rtc-browser.ts';
 import { SCREEN_MAX_CONTROL_BYTES } from '../../src/client-protocol/remote-screen.ts';
 import { SCREEN_RTC_HD_H264_MAX_FPS, SCREEN_RTC_HD_MAX_FPS, SCREEN_RTC_INPUT_CHANNEL, screenRtcEncoderName } from '../../src/client-protocol/screen-rtc.ts';
-import { screenRtcBitrateBudget } from '../../src/client-protocol/screen-quality.ts';
+import { screenRtcBitrateBudget, screenRtcEstimateHints, screenRtcLossGuardStart, screenRtcLossGuardStep } from '../../src/client-protocol/screen-quality.ts';
 
 const SEND_META_EVERY_MS = 40;
 const STATS_POLL_MS = 1000;
@@ -66,6 +66,7 @@ export class ScreenRtcSender {
     this.encoderImpl = undefined;
     this.powerEfficient = undefined;
     this.statsTimer = undefined;
+    this.lossGuard = undefined;
     this.inputChannel = undefined;
     this.pendingAudioTrack = audioTrack;
     this.audioSender = undefined;
@@ -115,7 +116,9 @@ export class ScreenRtcSender {
     // Locally inject route-aware start/min/max bitrate hints on our in-memory
     // copy of the Hub-verified remote offer so hardware H.264 reaches full FPS
     // immediately without mutating the wire SDP or its Ed25519 signature.
-    const remoteOfferSdp = screenRtcApplyStartBitrate(sdp, budget);
+    // On a LAN route the estimate may go above the encoder ceiling, so the
+    // pacer can send an encoder overshoot at once instead of queueing it (#747).
+    const remoteOfferSdp = screenRtcApplyStartBitrate(sdp, screenRtcEstimateHints(budget, mode ?? 'relay'));
     await peer.setRemoteDescription({ type: 'offer', sdp: remoteOfferSdp });
     this.abort.signal.throwIfAborted();
     this.mediaStream = new MediaStream([this.track]);
@@ -176,6 +179,9 @@ export class ScreenRtcSender {
       params.encodings[0].maxFramerate = targetFps;
       params.degradationPreference = this.hd ? 'balanced' : 'maintain-framerate';
       await sender.setParameters(params);
+      // The LAN estimate is pinned, so it cannot lower the encoder on a slow
+      // link; the receiver's loss reports do that instead (#747).
+      if (mode === 'lan') this.lossGuard = { sender, budget, state: screenRtcLossGuardStart(budget), reportAt: undefined };
     }
     if (this.audioSender && typeof this.audioSender.getParameters === 'function') {
       try {
@@ -305,16 +311,35 @@ export class ScreenRtcSender {
     try {
       const report = await this.peer.getStats();
       if (this.abort.signal.aborted) return;
+      let outbound, remoteInbound;
       for (const stat of report.values()) {
-        if (stat.type === 'outbound-rtp' && stat.kind === 'video') {
-          this.encoderImpl = screenRtcEncoderName(stat.encoderImplementation);
-          if (typeof stat.powerEfficientEncoder === 'boolean') {
-            this.powerEfficient = stat.powerEfficientEncoder;
-          }
-          break;
+        if (stat.kind !== 'video') continue;
+        if (stat.type === 'outbound-rtp') outbound ??= stat;
+        else if (stat.type === 'remote-inbound-rtp') remoteInbound ??= stat;
+      }
+      if (outbound) {
+        this.encoderImpl = screenRtcEncoderName(outbound.encoderImplementation);
+        if (typeof outbound.powerEfficientEncoder === 'boolean') {
+          this.powerEfficient = outbound.powerEfficientEncoder;
         }
       }
+      if (remoteInbound) await this.#guardLoss(remoteInbound);
     } catch { /* peer closed */ }
+  }
+
+  /** Each new receiver report moves the LAN loss guard one step; a changed
+   * ceiling is applied to the encoder. */
+  async #guardLoss(remoteInbound) {
+    const guard = this.lossGuard;
+    if (!guard || remoteInbound.timestamp === guard.reportAt) return;
+    guard.reportAt = remoteInbound.timestamp;
+    const before = guard.state.ceilingBps;
+    guard.state = screenRtcLossGuardStep(guard.state, remoteInbound.fractionLost, guard.budget);
+    if (guard.state.ceilingBps === before) return;
+    const params = guard.sender.getParameters();
+    if (!params.encodings.length) return;
+    params.encodings[0].maxBitrate = guard.state.ceilingBps;
+    await guard.sender.setParameters(params);
   }
 
   sample(frame, captureMs, streamGeneration) {
@@ -379,6 +404,7 @@ export class ScreenRtcSender {
     this.abort.abort();
     clearInterval(this.statsTimer);
     this.statsTimer = undefined;
+    this.lossGuard = undefined;
     try { this.inputChannel?.close(); } catch { /* already closed */ }
     this.inputChannel = undefined;
     this.pendingAudioTrack = null;

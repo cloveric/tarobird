@@ -2,7 +2,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ScreenRtcReceiver } from "../client/src/screen-rtc-receiver.js";
 import { SCREEN_RTC_HD_PROBE_MS, screenRtcApplyStartBitrate, screenRtcCodecs, screenRtcGather } from "../src/client-protocol/screen-rtc-browser.js";
 import { SCREEN_MAX_CONTROL_BYTES, type ScreenJoin } from "../src/client-protocol/remote-screen.js";
-import { screenRtcBitrateBudget } from "../src/client-protocol/screen-quality.js";
+import {
+  SCREEN_RTC_LAN_ESTIMATE_MULTIPLE, SCREEN_RTC_LOSS_GUARD, screenRtcBitrateBudget, screenRtcEstimateHints,
+  screenRtcLossGuardStart, screenRtcLossGuardStep, type ScreenRtcLossGuardState,
+} from "../src/client-protocol/screen-quality.js";
 import { SCREEN_RTC_INPUT_CHANNEL, SCREEN_RTC_SEQUENCE_START, type ScreenRtcFrame } from "../src/client-protocol/screen-rtc.js";
 
 const session = {
@@ -302,6 +305,55 @@ it("ranks hardware-backed H.264 profiles ahead of OpenH264 42e0 and VP8, and inj
   expect(hinted).toContain(`x-google-start-bitrate=${budget.startKbps}`);
   expect(hinted).toContain(`x-google-max-bitrate=${budget.maxKbps}`);
   expect(hinted).toContain("a=fingerprint:sha-256 " + Array(32).fill("aa").join(":"));
+});
+
+it("lowers the encoder ceiling on sustained loss and restores it after a long clean spell (#747)", () => {
+  const budget = screenRtcBitrateBudget("balanced", "lan");
+  const feed = (state: ScreenRtcLossGuardState, fractions: readonly (number | undefined)[]) =>
+    fractions.reduce((next, fraction) => screenRtcLossGuardStep(next, fraction, budget), state);
+  const start = screenRtcLossGuardStart(budget);
+  expect(start).toEqual({ ceilingBps: 10_000_000, bad: 0, good: 0 });
+  // Fewer than three bad reports in a row never move it: one lost burst at a
+  // Wi-Fi spike is not a slow link.
+  expect(feed(start, [0.5, 0.5]).ceilingBps).toBe(10_000_000);
+  expect(feed(start, [0.5, 0.5, 0.05, 0.5, 0.5]).ceilingBps).toBe(10_000_000);
+  expect(feed(start, [0.5, 0.5, undefined, 0.5, 0.5]).ceilingBps).toBe(10_000_000);
+  expect(feed(start, [0.5, 0.5, 0, 0.5, 0.5]).ceilingBps).toBe(10_000_000);
+  const lowered = feed(start, [0.1, 0.1, 0.1]);
+  expect(lowered).toEqual({ ceilingBps: 7_000_000, bad: 0, good: 0 });
+  // It keeps stepping down while the loss lasts, and stops at the budget's floor.
+  expect(feed(start, Array(6).fill(0.3)).ceilingBps).toBe(4_900_000);
+  expect(feed(start, Array(60).fill(0.3)).ceilingBps).toBe(budget.minKbps * 1000);
+  // Twenty clean reports in a row raise it one step; the budget's ceiling is the limit.
+  expect(feed(lowered, Array(SCREEN_RTC_LOSS_GUARD.goodReports - 1).fill(0)).ceilingBps).toBe(7_000_000);
+  expect(feed(lowered, Array(SCREEN_RTC_LOSS_GUARD.goodReports).fill(0.02)).ceilingBps).toBe(8_050_000);
+  expect(feed(lowered, [...Array(10).fill(0), 0.05, ...Array(19).fill(0)]).ceilingBps).toBe(7_000_000);
+  expect(feed(lowered, Array(200).fill(0))).toEqual({ ceilingBps: 10_000_000, bad: 0, good: 0 });
+  expect(feed(start, Array(200).fill(0))).toEqual(start);
+});
+
+it("pins the sender's bandwidth estimate above the encoder ceiling on a LAN route only (#747)", () => {
+  expect(SCREEN_RTC_LAN_ESTIMATE_MULTIPLE).toBe(5);
+  for (const quality of ["smooth", "balanced", "qhd", "sharp"] as const) {
+    const budget = screenRtcBitrateBudget(quality, "lan");
+    const pinned = budget.maxKbps * SCREEN_RTC_LAN_ESTIMATE_MULTIPLE;
+    // One value for start, floor and ceiling: the estimate cannot fall back
+    // towards the encoder ceiling after a Wi-Fi delay spike or an idle screen.
+    expect(screenRtcEstimateHints(budget, "lan")).toEqual({ startKbps: pinned, minKbps: pinned, maxKbps: pinned });
+    // The encoder ceiling itself does not move.
+    expect(budget.maxBitrate).toBe(budget.maxKbps * 1000);
+    for (const mode of ["tailscale", "p2p"] as const) {
+      expect(screenRtcEstimateHints(screenRtcBitrateBudget(quality, mode), mode))
+        .toEqual({ startKbps: budget.startKbps, minKbps: budget.minKbps, maxKbps: budget.maxKbps });
+    }
+    const relay = screenRtcBitrateBudget(quality, "relay");
+    expect(screenRtcEstimateHints(relay, "relay")).toEqual({ startKbps: relay.startKbps, minKbps: relay.minKbps, maxKbps: relay.maxKbps });
+  }
+  const sdp = ["v=0", "m=video 9 UDP/TLS/RTP/SAVPF 96", "a=rtpmap:96 H264/90000", "a=fmtp:96 packetization-mode=1"].join("\r\n");
+  const lan = screenRtcApplyStartBitrate(sdp, screenRtcEstimateHints(screenRtcBitrateBudget("balanced", "lan"), "lan"));
+  expect(lan).toContain("a=fmtp:96 packetization-mode=1;x-google-start-bitrate=50000;x-google-min-bitrate=50000;x-google-max-bitrate=50000");
+  const p2p = screenRtcApplyStartBitrate(sdp, screenRtcEstimateHints(screenRtcBitrateBudget("balanced", "p2p"), "p2p"));
+  expect(p2p).toContain("x-google-start-bitrate=4000;x-google-min-bitrate=1000;x-google-max-bitrate=10000");
 });
 
 it("uses direct <video> playback with playoutDelayHint=0, DataChannel input, single fallback snapshot, and tolerates transient HD scale-down", async () => {

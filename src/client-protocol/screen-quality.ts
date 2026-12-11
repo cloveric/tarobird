@@ -126,6 +126,70 @@ export function screenRtcBitrateBudget(quality: ScreenQuality | undefined, mode:
   const key = quality && isScreenQuality(quality) ? quality : SCREEN_DEFAULT_QUALITY;
   return mode === "relay" ? RTC_BITRATE_RELAY[key] : RTC_BITRATE_DIRECT[key];
 }
+/** On a LAN route the sender's bandwidth estimate is pinned at this multiple
+ * of the encoder ceiling (#747). The estimate sets the pacing rate as well as
+ * the encoder target. Capped at the encoder ceiling, it left no room for a
+ * hardware encoder that sends two to five times its target for the first
+ * seconds after a still screen starts moving, and about 1.5 s of video queued
+ * in the pacer. Pinned, the pacer sends an overshoot at once; the encoder
+ * stays limited by `budget.maxBitrate`. */
+export const SCREEN_RTC_LAN_ESTIMATE_MULTIPLE = 5;
+/** The start/min/max bandwidth-estimate hints the sender applies to its local
+ * copy of the offer. Routes other than LAN keep the adaptive estimate.
+ *
+ * The LAN floor is pinned as well as the start and ceiling. With the floor
+ * left at the budget's, the estimate sat at 10-35 Mbps on a Wi-Fi link with
+ * delay spikes and six of eight starts measured queued 0.36-1.5 s again. A
+ * pinned floor means the estimate no longer lowers the encoder on a slow
+ * link, so the sender does that itself: see `screenRtcLossGuardStep`. */
+export function screenRtcEstimateHints(
+  budget: Readonly<ScreenRtcBitrateBudget>,
+  mode: "lan" | "tailscale" | "p2p" | "relay",
+): { startKbps: number; minKbps: number; maxKbps: number } {
+  if (mode !== "lan") return { startKbps: budget.startKbps, minKbps: budget.minKbps, maxKbps: budget.maxKbps };
+  const pinned = budget.maxKbps * SCREEN_RTC_LAN_ESTIMATE_MULTIPLE;
+  return { startKbps: pinned, minKbps: pinned, maxKbps: pinned };
+}
+/** When the sender lowers and raises its own encoder ceiling on a LAN route,
+ * counted in receiver reports (about one a second). */
+export const SCREEN_RTC_LOSS_GUARD = Object.freeze({
+  /** A report at or above this loss fraction is a bad one. */
+  badFraction: 0.1,
+  /** This many bad reports in a row lower the ceiling. */
+  badReports: 3,
+  lower: 0.7,
+  /** A report at or below this loss fraction is a good one. */
+  goodFraction: 0.02,
+  /** This many good reports in a row raise a lowered ceiling. */
+  goodReports: 20,
+  raise: 1.15,
+});
+export interface ScreenRtcLossGuardState { ceilingBps: number; bad: number; good: number }
+export function screenRtcLossGuardStart(budget: Readonly<ScreenRtcBitrateBudget>): ScreenRtcLossGuardState {
+  return { ceilingBps: budget.maxBitrate, bad: 0, good: 0 };
+}
+/** One receiver report's loss fraction in, the encoder ceiling to use out.
+ * Sustained loss steps the ceiling down towards the budget's floor; a long
+ * clean spell steps it back up to the budget's ceiling. A report between the
+ * two thresholds, or one with no loss figure, starts both counts again. */
+export function screenRtcLossGuardStep(
+  state: Readonly<ScreenRtcLossGuardState>,
+  fractionLost: number | undefined,
+  budget: Readonly<ScreenRtcBitrateBudget>,
+): ScreenRtcLossGuardState {
+  const guard = SCREEN_RTC_LOSS_GUARD;
+  if (typeof fractionLost !== "number" || !Number.isFinite(fractionLost)) return { ...state, bad: 0, good: 0 };
+  if (fractionLost >= guard.badFraction) {
+    if (state.bad + 1 < guard.badReports) return { ceilingBps: state.ceilingBps, bad: state.bad + 1, good: 0 };
+    return { ceilingBps: Math.max(budget.minKbps * 1000, Math.round(state.ceilingBps * guard.lower)), bad: 0, good: 0 };
+  }
+  if (fractionLost <= guard.goodFraction) {
+    if (state.ceilingBps >= budget.maxBitrate) return { ceilingBps: budget.maxBitrate, bad: 0, good: 0 };
+    if (state.good + 1 < guard.goodReports) return { ceilingBps: state.ceilingBps, bad: 0, good: state.good + 1 };
+    return { ceilingBps: Math.min(budget.maxBitrate, Math.round(state.ceilingBps * guard.raise)), bad: 0, good: 0 };
+  }
+  return { ceilingBps: state.ceilingBps, bad: 0, good: 0 };
+}
 /** The profile for `quality`; an omitted quality is the legacy default. */
 export function screenQualityProfile(quality: ScreenQuality | undefined): Readonly<ScreenQualityProfile> {
   if (quality === undefined) return SCREEN_QUALITY_PROFILES[SCREEN_DEFAULT_QUALITY];
