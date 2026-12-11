@@ -138,6 +138,10 @@ function runTailscaleServeCommand(
         shell: false,
         stdio: ["ignore", "pipe", "ignore"],
         windowsHide: true,
+        // POSIX: own process group, so a timeout also kills the grandchild of a
+        // wrapper script (the macOS `tailscale` wrapper runs the app binary
+        // without `exec`), which would otherwise hold stdout open.
+        detached: process.platform !== "win32",
         ...(env ? { env } : {}),
       });
     } catch {
@@ -155,7 +159,14 @@ function runTailscaleServeCommand(
       resolve(value);
     };
     const killChild = () => {
-      try { child.kill("SIGKILL"); } catch { /* process may have already exited */ }
+      // Drop our end of the pipe so nothing left running keeps the event loop alive.
+      child.stdout?.destroy();
+      try {
+        if (process.platform !== "win32" && child.pid) process.kill(-child.pid, "SIGKILL");
+        else child.kill("SIGKILL");
+      } catch {
+        try { child.kill("SIGKILL"); } catch { /* process may have already exited */ }
+      }
     };
     const onAbort = () => {
       killChild();

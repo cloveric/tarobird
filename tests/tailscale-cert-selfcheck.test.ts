@@ -1,4 +1,5 @@
 import "reflect-metadata";
+import { execFile } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign, webcrypto, X509Certificate } from "node:crypto";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
@@ -7,9 +8,10 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
+import { promisify } from "node:util";
 import { EventEmitter } from "node:events";
 import { BasicConstraintsExtension, ExtendedKeyUsageExtension, KeyUsageFlags, KeyUsagesExtension, SubjectAlternativeNameExtension, X509CertificateGenerator } from "@peculiar/x509";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { desktopTls } from "../src/hub/desktop-tls.js";
 import * as desktopTlsModule from "../src/hub/desktop-tls.js";
 import {
@@ -146,6 +148,12 @@ afterAll(async () => {
   setLocale("zh");
   if (!prevDocument) delete (globalThis as { document?: unknown }).document;
   await rm(root, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+  // Never reach the test machine's real `tailscale` CLI: Tailscale routes see a
+  // missing CLI unless a test injects its own inspector or explicitly opts in.
+  vi.spyOn(tailscaleServe, "inspectTailscaleServePorts").mockResolvedValue({ available: false, reason: "missing" });
 });
 
 afterEach(() => {
@@ -1041,6 +1049,8 @@ describe("Tailscale Serve status port-conflict detection (#785 M1)", () => {
   });
 
   it("spawns `tailscale serve status --json`, falls through missing binaries, strips hostnames, and bounds failure modes", async () => {
+    // Opt in to the real runner; every command below is a fake in a temp dir.
+    vi.mocked(tailscaleServe.inspectTailscaleServePorts).mockRestore();
     const dir = await mkdtemp(path.join(root, "ts-serve-cli-"));
     const makeFake = async (name: string, body: string): Promise<string> => {
       const file = path.join(dir, name);
@@ -1104,6 +1114,41 @@ describe("Tailscale Serve status port-conflict detection (#785 M1)", () => {
       reason: "timeout",
     });
     expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  it.skipIf(process.platform === "win32")("kills a wrapper script's whole process tree on timeout so a hung CLI cannot keep Node alive", async () => {
+    const dir = await mkdtemp(path.join(root, "ts-serve-tree-"));
+    const pidFile = path.join(dir, "grandchild.pid");
+    const wrapper = path.join(dir, "tailscale");
+    // Like the macOS `tailscale` wrapper: runs the binary WITHOUT `exec`, so a hung
+    // binary is a grandchild that holds the stdout pipe open.
+    await writeFile(wrapper, `#!/bin/sh\nsh -c 'echo $$ > "${pidFile}"; exec sleep 60'\n`);
+    await chmod(wrapper, 0o755);
+    const source = new URL("../src/hub/tailscale-serve.ts", import.meta.url).href;
+    const script = `import { inspectTailscaleServePorts } from ${JSON.stringify(source)};
+      const started = performance.now();
+      const result = await inspectTailscaleServePorts({ commands: [${JSON.stringify(wrapper)}], timeoutMs: 2000 });
+      console.log(JSON.stringify({ result, elapsedMs: performance.now() - started }));`;
+    const isAlive = (pid: number) => {
+      try { process.kill(pid, 0); return true; } catch { return false; }
+    };
+    let reaped = false;
+    try {
+      // The child Node must exit soon after the timeout, not when the grandchild does.
+      const { stdout } = await promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { timeout: 20_000 });
+      const out = JSON.parse(stdout) as { result: unknown; elapsedMs: number };
+      expect(out.result).toEqual({ available: false, reason: "timeout" });
+      expect(out.elapsedMs).toBeLessThan(4_000);
+      const grandchildPid = Number((await readFile(pidFile, "utf8")).trim());
+      expect(grandchildPid).toBeGreaterThan(0);
+      await vi.waitFor(() => expect(isAlive(grandchildPid)).toBe(false), { timeout: 3_000, interval: 50 });
+      reaped = true;
+    } finally {
+      const leftover = Number((await readFile(pidFile, "utf8").catch(() => "")).trim());
+      if (!reaped && leftover > 0) {
+        try { process.kill(leftover, "SIGKILL"); } catch { /* already gone */ }
+      }
+    }
   });
 
   it("catches Tailscale Serve port conflict via status JSON even when local loopback TLS probe succeeds", async () => {
