@@ -8369,5 +8369,8 @@
   "全屏控制时，系统快捷键会发给被控电脑": "System shortcuts go to the controlled computer during fullscreen control",
   "按 Ctrl+Alt+Shift+Esc 退出控制；长按 Esc 或移至顶部工具栏退出全屏。": "Press Ctrl+Alt+Shift+Esc to release control; hold Esc or move to the top toolbar to exit fullscreen.",
   "本机 macOS 尚未授予「辅助功能」或「输入监控」权限，⌘Tab、⌘空格和 ⌃←/→ 仍会留在本地。": "This Mac has not granted Accessibility or Input Monitoring yet, so ⌘Tab, ⌘Space, and ⌃←/→ still stay local.",
-  "关闭此功能": "Turn off"
+  "关闭此功能": "Turn off",
+  "HTML 预览：{0}": "HTML preview: {0}",
+  "HTML 预览视图": "HTML preview mode",
+  "运行脚本": "Run scripts"
 }
