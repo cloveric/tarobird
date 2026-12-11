@@ -34,6 +34,8 @@ const RAIL_LABELS: Record<SupportedLocale, { connect: string; disconnect: string
 };
 const SCREEN_STATUS_LABEL_MS = 4000;
 export const FULLSCREEN_HOVER_DWELL_MS = 400;
+/** Only a pointer resting this close to the top edge (within the narrow centered zone) starts the dwell. */
+export const FULLSCREEN_HOVER_EDGE_PX = 2;
 export const FULLSCREEN_CHROME_AUTOHIDE_MS = 2400;
 export const FULLSCREEN_TOOLBAR_SHORTCUT_LABEL = "Ctrl+Alt+Shift+T";
 
@@ -264,6 +266,8 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       reveal();hideLater();
     },FULLSCREEN_HOVER_DWELL_MS);
   };
+  // The pull-tab handle hangs below the zone; resting on it is not the top edge.
+  const edgeHoverReveal=(e:{clientY:number;currentTarget:Element})=>{if(e.clientY-e.currentTarget.getBoundingClientRect().top<=FULLSCREEN_HOVER_EDGE_PX)startHoverReveal();else cancelHoverReveal();};
   useEffect(()=>{pointerInChrome.current=false;focusChromeOnReveal.current=false;},[desktopFullscreen]);
   useEffect(()=>{cancelHoverReveal();reveal();hideLater();return()=>{cancelHoverReveal();clearTimeout(hideTimer.current);hideTimer.current=undefined;};},[desktopFullscreen,state.fresh]);
   useLayoutEffect(()=>{
@@ -444,7 +448,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const legacyConnect=()=>{setLegacyQuality(true);setQuality(SCREEN_DEFAULT_QUALITY);void connect(SCREEN_DEFAULT_QUALITY,true);};
   const rail=RAIL_LABELS[locale];
   return <aside ref={panel} hidden={!visible||mobile&&!mobileForeground} style={!mobile&&bounds?{position:"absolute",...bounds}:undefined} className={`conversation-side-panel remote-screen-panel${mobile?" screen-mobile":""}${landscape?" screen-landscape":""}${wide?" screen-wide":""}${fullscreen.active?" screen-fullscreen":""}`} aria-label={t("远程屏幕")} onFocusCapture={e=>{lastFocus.current=e.target;}} onBlurCapture={e=>{if(!mobile)return;if(e.relatedTarget instanceof Node&&panel.current?.contains(e.relatedTarget))return;queueMicrotask(()=>{if(!panel.current?.contains(document.activeElement))viewer.current?.release();});}}>
-    {desktopFullscreen&&!chromeVisible&&<div className="screen-fullscreen-hover-zone" onPointerEnter={startHoverReveal} onPointerMove={startHoverReveal} onPointerLeave={cancelHoverReveal} onPointerCancel={cancelHoverReveal}><button type="button" className="screen-reveal" aria-label={t("显示屏幕工具栏")} aria-expanded={false} aria-keyshortcuts="Control+Alt+Shift+T" title={t("显示屏幕工具栏（{0}）",FULLSCREEN_TOOLBAR_SHORTCUT_LABEL)} onMouseDown={e=>e.preventDefault()} onClick={e=>{focusChromeOnReveal.current=document.activeElement===e.currentTarget;openChromeImmediate();}}><ChevronDown size={14} aria-hidden="true"/></button></div>}
+    {desktopFullscreen&&!chromeVisible&&<div className="screen-fullscreen-hover-zone" onMouseDown={e=>e.preventDefault()} onPointerEnter={edgeHoverReveal} onPointerMove={edgeHoverReveal} onPointerLeave={cancelHoverReveal} onPointerCancel={cancelHoverReveal}><button type="button" className="screen-reveal" aria-label={t("显示屏幕工具栏")} aria-expanded={false} aria-keyshortcuts="Control+Alt+Shift+T" title={t("显示屏幕工具栏（{0}）",FULLSCREEN_TOOLBAR_SHORTCUT_LABEL)} onMouseDown={e=>e.preventDefault()} onClick={e=>{focusChromeOnReveal.current=document.activeElement===e.currentTarget;openChromeImmediate();}}><ChevronDown size={14} aria-hidden="true"/></button></div>}
     <div ref={chrome} className={`screen-chrome${desktopFullscreen?" screen-fullscreen-island":""}${desktopFullscreen&&!chromeVisible?" screen-chrome-hidden":""}`} onPointerEnter={()=>{if(!fullscreenUi.current.desktopFullscreen)return;pointerInChrome.current=true;reveal();}} onPointerLeave={()=>{if(!fullscreenUi.current.desktopFullscreen)return;pointerInChrome.current=false;hideLater(true);}} onFocusCapture={()=>{if(fullscreenUi.current.desktopFullscreen)reveal();}} onBlurCapture={()=>{if(fullscreenUi.current.desktopFullscreen)queueMicrotask(()=>hideLater());}} inert={desktopFullscreen&&!chromeVisible?true:undefined}>
     {!landscape&&<header className="screen-heading">
       <div className="screen-title">{desktopFullscreen?<><Monitor size={14} aria-hidden="true"/><small className="screen-island-host" title={hostName}>{hostName}</small>{state.state!=="closed"&&<span className="screen-island-badge" data-controlling={state.controlling?"":undefined}>{state.controlling&&state.inputTransport?(state.inputTransport==="udp_datachannel"?"UDP":"TCP"):(udpConnected?"UDP":"TCP")}</span>}</>:<><strong><Monitor size={15}/>{t("远程屏幕")}</strong><small title={hostName}>{hostName}</small></>}</div>

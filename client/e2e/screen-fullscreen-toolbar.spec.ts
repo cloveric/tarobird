@@ -74,7 +74,7 @@ test("desktop fullscreen uses a narrow top-center trigger and compact centered f
   await expect(page.locator(".screen-chrome")).toHaveClass(/screen-chrome-hidden/);
   await expect(page.getByRole("button", { name: "显示屏幕工具栏", exact: true })).toBeVisible();
 
-  // 3. Collapsed trigger bounding box: narrow & centered (does not cover x < 350 or x > 930).
+  // 3. Collapsed trigger bounding box: ~120 px wide, at most 2 px tall, centered (does not cover x < 350 or x > 930).
   const trigger = await page.evaluate(() => {
     const zone = document.querySelector(".screen-fullscreen-hover-zone")!.getBoundingClientRect();
     const handle = document.querySelector(".screen-reveal")!.getBoundingClientRect();
@@ -90,15 +90,24 @@ test("desktop fullscreen uses a narrow top-center trigger and compact centered f
     };
   });
   expect(trigger.zone.center).toBeCloseTo(trigger.viewportWidth / 2, 0);
-  expect(trigger.zone.width).toBeGreaterThanOrEqual(140);
-  expect(trigger.zone.width).toBeLessThanOrEqual(180);
-  expect(trigger.zone.height).toBeLessThanOrEqual(10);
+  expect(trigger.zone.width).toBeGreaterThanOrEqual(110);
+  expect(trigger.zone.width).toBeLessThanOrEqual(130);
+  expect(trigger.zone.top).toBe(0);
+  expect(trigger.zone.height).toBeLessThanOrEqual(2);
   expect(trigger.zone.left).toBeGreaterThanOrEqual(350);
   expect(trigger.zone.right).toBeLessThanOrEqual(930);
   expect(trigger.handle.left).toBeGreaterThanOrEqual(350);
   expect(trigger.handle.right).toBeLessThanOrEqual(930);
   expect(trigger.leftEdgeClear).toBe(true);
   expect(trigger.rightEdgeClear).toBe(true);
+
+  // 3b. Pressing the edge zone beside the handle keeps canvas focus and control (no blur release).
+  const releasesBefore = await page.evaluate(() => (window as any).screenFixture.commands.filter((c: any) => c.type === "release").length);
+  await page.mouse.click(trigger.zone.left + 8, trigger.zone.top + 1);
+  await page.waitForTimeout(100);
+  expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("CANVAS");
+  expect(await page.evaluate(() => (window as any).screenFixture.commands.filter((c: any) => c.type === "release").length)).toBe(releasesBefore);
+  await page.mouse.move(200, 400);
 
   // 4. Resting pointer at top-left (Apple menu) and top-right (Windows titlebar buttons) NEVER reveals toolbar.
   await page.mouse.move(16, 4);
@@ -108,15 +117,18 @@ test("desktop fullscreen uses a narrow top-center trigger and compact centered f
   await page.waitForTimeout(550);
   await expect(page.locator(".screen-chrome")).toHaveClass(/screen-chrome-hidden/);
 
-  // 5. Passing quickly through the narrow top-center trigger (< 400ms) does NOT open the toolbar.
-  await page.mouse.move(640, 4);
+  // 5. Resting on the handle below the 2 px edge, or passing quickly along the edge (< 400ms), does NOT open the toolbar.
+  await page.mouse.move(640, 10);
+  await page.waitForTimeout(550);
+  await expect(page.locator(".screen-chrome")).toHaveClass(/screen-chrome-hidden/);
+  await page.mouse.move(640, 1);
   await page.waitForTimeout(180);
   await page.mouse.move(640, 260);
   await page.waitForTimeout(450);
   await expect(page.locator(".screen-chrome")).toHaveClass(/screen-chrome-hidden/);
 
-  // 6. Dwelling inside the narrow top-center trigger for >= 400ms opens the compact island toolbar.
-  await page.mouse.move(640, 4);
+  // 6. Dwelling at the top edge of the narrow top-center trigger for >= 400ms opens the compact island toolbar.
+  await page.mouse.move(640, 1);
   await page.waitForTimeout(200);
   await expect(page.locator(".screen-chrome")).toHaveClass(/screen-chrome-hidden/);
   await expect(page.locator(".screen-chrome")).not.toHaveClass(/screen-chrome-hidden/, { timeout: 1000 });

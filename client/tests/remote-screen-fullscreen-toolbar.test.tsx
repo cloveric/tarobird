@@ -96,6 +96,7 @@ vi.mock("../src/remote-screen-viewer.js", () => ({
 import {
   FULLSCREEN_CHROME_AUTOHIDE_MS,
   FULLSCREEN_HOVER_DWELL_MS,
+  FULLSCREEN_HOVER_EDGE_PX,
   isFullscreenToolbarShortcut,
   RemoteScreenPanel,
 } from "../src/RemoteScreenPanel.js";
@@ -408,7 +409,7 @@ describe("RemoteScreenPanel desktop fullscreen floating island toolbar (Part C)"
 
     // Pass quickly across the narrow top-center trigger (< 400ms) -> must NOT reveal.
     await act(async () => {
-      movePointer(canvas, hoverZone, { clientX: 640, clientY: 4 });
+      movePointer(canvas, hoverZone, { clientX: 640, clientY: 1 });
       vi.advanceTimersByTime(FULLSCREEN_HOVER_DWELL_MS - 100);
       movePointer(hoverZone, canvas, { clientX: 640, clientY: 40 });
       vi.advanceTimersByTime(500);
@@ -417,7 +418,7 @@ describe("RemoteScreenPanel desktop fullscreen floating island toolbar (Part C)"
 
     // Deliberately dwell inside the narrow top-center trigger for >= 400ms -> reveals compact floating island.
     await act(async () => {
-      movePointer(canvas, hoverZone, { clientX: 640, clientY: 4 });
+      movePointer(canvas, hoverZone, { clientX: 640, clientY: 1 });
       vi.advanceTimersByTime(FULLSCREEN_HOVER_DWELL_MS - 1);
     });
     expect(chrome.classList.contains("screen-chrome-hidden")).toBe(true);
@@ -427,6 +428,61 @@ describe("RemoteScreenPanel desktop fullscreen floating island toolbar (Part C)"
     });
     expect(chrome.classList.contains("screen-chrome-hidden")).toBe(false);
     expect(chrome.classList.contains("screen-fullscreen-island")).toBe(true);
+  });
+
+  it("starts the dwell only at the top edge, not while resting on the pull-tab handle below it", async () => {
+    const { chrome, canvas } = await mountConnectedFullscreen();
+    await collapseByInitialTimeout();
+    const hoverZone = container.querySelector<HTMLDivElement>(".screen-fullscreen-hover-zone")!;
+    const revealHandle = container.querySelector<HTMLButtonElement>('button[aria-label="显示屏幕工具栏"]')!;
+    const below = { clientX: 640, clientY: FULLSCREEN_HOVER_EDGE_PX + 6 };
+
+    // Resting on the handle below the edge never opens the toolbar.
+    await act(async () => {
+      movePointer(canvas, revealHandle, below);
+      dispatchPointer(revealHandle, "pointermove", below);
+      vi.advanceTimersByTime(FULLSCREEN_HOVER_DWELL_MS + 200);
+    });
+    expect(chrome.classList.contains("screen-chrome-hidden")).toBe(true);
+
+    // Touching the edge starts the dwell; dropping back onto the handle before 400 ms cancels it.
+    await act(async () => {
+      dispatchPointer(revealHandle, "pointermove", { clientX: 640, clientY: FULLSCREEN_HOVER_EDGE_PX });
+      vi.advanceTimersByTime(FULLSCREEN_HOVER_DWELL_MS - 100);
+      dispatchPointer(revealHandle, "pointermove", below);
+      vi.advanceTimersByTime(500);
+    });
+    expect(chrome.classList.contains("screen-chrome-hidden")).toBe(true);
+
+    // Resting at the edge beside the handle opens it.
+    await act(async () => {
+      dispatchPointer(hoverZone, "pointermove", { clientX: 600, clientY: 0 });
+      vi.advanceTimersByTime(FULLSCREEN_HOVER_DWELL_MS);
+    });
+    expect(chrome.classList.contains("screen-chrome-hidden")).toBe(false);
+  });
+
+  it("keeps canvas focus and control when the top hover zone is pressed beside the pull-tab handle", async () => {
+    const { chrome, canvas } = await mountConnectedFullscreen();
+    await collapseByInitialTimeout();
+    const handle = testState.viewerHandles.at(-1)!;
+    await act(async () => {
+      handle.emit({ state: "controlling", controlling: true, fresh: true });
+      canvas.focus();
+    });
+    expect(chrome.classList.contains("screen-chrome-hidden")).toBe(true);
+    handle.release.mockClear();
+    const hoverZone = container.querySelector<HTMLDivElement>(".screen-fullscreen-hover-zone")!;
+    expect(hoverZone).toBeTruthy();
+
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true, clientX: 600, clientY: 1 });
+    await act(async () => {
+      hoverZone.dispatchEvent(down);
+    });
+    // A prevented mousedown keeps focus on the canvas, so its blur handler never releases control.
+    expect(down.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(canvas);
+    expect(handle.release).not.toHaveBeenCalled();
   });
 
   it("opens and collapses immediately via the centered pull-tab handle and Ctrl+Alt+Shift+T shortcut", async () => {
