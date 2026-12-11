@@ -51,7 +51,7 @@ async function annotatedDraft(page: Page, blank = false) {
 test("full workbench history still sends chat and explains the omitted context", async ({ page }) => {
   const fixture = await annotatedDraft(page, true);
   try {
-    await fixture.hub.store.db.run("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", ["workbench-history-budget-v1", JSON.stringify({entries:WORKBENCH_HISTORY_LIMITS.maxEntries,bytes:1000,cleanedAt:Date.now()})]);
+    await fixture.hub.store.db.run("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", ["workbench-history-budget-v1", JSON.stringify({version:2,entries:WORKBENCH_HISTORY_LIMITS.maxEntries,bytes:1000,cleanedAt:Date.now()})]);
     await page.locator(".conversation-main textarea").last().fill("HISTORY_CAP_CHAT_SENT");
     await page.getByRole("button", {name:"发送消息",exact:true}).click();
     await expect(page.getByText("消息已发送，但工作台历史容量已满；本轮无法操作工作台内容。", {exact:true})).toBeVisible();
@@ -74,9 +74,11 @@ for (const action of ["cancel", "navigate"] as const) test(`annotation hashing r
       const state = { blocked: false, released: false, release: () => {} };
       const hold = new Promise<void>(resolve => { state.release = () => { state.released = true; resolve(); }; });
       (window as unknown as { annotationHash: typeof state }).annotationHash = state;
+      let previewReads = 0;
       File.prototype.arrayBuffer = async function () {
         const bytes = await original.call(this);
-        if (this.name === "annotation-preview.png" && !state.released) { state.blocked = true; await hold; }
+        // First read hashes for upload; second read runs inside resolveWorkbenchDraft after uploads finish.
+        if (this.name === "annotation-preview.png" && ++previewReads === 2 && !state.released) { state.blocked = true; await hold; }
         return bytes;
       };
     });
