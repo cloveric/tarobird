@@ -157,12 +157,14 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
     {opened?.key === key && opened.kind === "report" && hostActive && createPortal(<RunReport key={key} status={phaseLabel} block={block} message={message} source={backgroundSource} returnFocus={reportFocus} close={() => open(undefined)} process={scopeUnsupported ? undefined : () => open({ key, kind: "process" })}/>, document.body)}
     {opened?.key === key && opened.kind === "process" && hostActive && !scopeUnsupported && createPortal(<RunDetails key={key} goalTurnEnded={goalTurnEnded} outcome={outcome} scoped={scoped} run={run} phase={phase} observedNow={observedNow} sync={sync} connection={connection} message={message} view={position(key)} returnFocus={detailFocus} close={() => open(undefined)} report={compact ? () => open({ key, kind: "report" }) : undefined}/>, document.body)}
   </>;
+  const compactActiveStep = active && !disconnected && !scopeUnsupported && run.current && phase === "working" ? runEntryTitle(run.current) : "";
   if (compact && scoped) return <>
     <button type="button" ref={trigger} className="background-task-row" data-phase={phase}
       title={`${taskLabel.success ? taskLabel.data.label : t("后台任务")} · ${phaseLabel}`} aria-label={t("查看子代理过程：{0}", taskLabel.success ? taskLabel.data.label : t("后台任务"))}
       onClick={() => open({ key, kind: scopeUnsupported ? "report" : "process" })}>
       <span className={`background-task-dot${disconnected || scopeUnsupported ? " is-uncertain" : ""}`} aria-hidden="true"/>
       <span className="background-task-name">{taskLabel.success ? taskLabel.data.label : t("后台任务")}</span>
+      {compactActiveStep && <span className="background-task-step">{compactActiveStep}</span>}
       <time title={t(ticking ? "本次运行总耗时" : "截至最近一次事件")}>{formatRunDuration(elapsed)}</time>
       <span className="background-task-state">{notice?.delivery === "unconfirmed" ? t("交付未确认") : disconnected || scopeUnsupported ? t("待确认") : phase === "done" ? t("完成") : phase === "error" ? t("失败") : ["stopped", "interrupted"].includes(phase) ? t("中断") : phase === "partial" ? t("待确认") : ["waiting_approval", "waiting_answer"].includes(phase) ? t("等待") : run.count ? t("{0} 步", `${run.count}${run.truncated ? "+" : ""}`) : t("运行中")}</span>
       <ChevronRight size={13} aria-hidden="true"/>
