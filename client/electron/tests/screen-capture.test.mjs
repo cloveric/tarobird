@@ -1528,11 +1528,31 @@ test('static screen keepalive keeps live capture fresh over >10s, handles reset 
   assert.ok(gen2Frames.length >= 1 && gen2Frames[0].key === true, 'static screen emits prompt keyframe on generation reset');
   assert.ok(sent.filter(m => m.type === 'frame').length > beforeReset);
 
-  // When the capture track mutes (genuinely unavailable), keepalive stops immediately.
+  // A brief mute stops re-sending at once; an unmute inside the target's stale
+  // window (SCREEN_FRAME_FRESH_MS + 500 ms of no captured heartbeat) resumes it
+  // with the held picture, so a static screen keeps control across the blip.
+  const framesBeforeBlip = sent.filter(m => m.type === 'frame').length;
+  track.muted = true;
+  listeners.get('mute')?.();
+  await advanceTo(13_100);
+  assert.equal(sent.filter(m => m.type === 'frame').length, framesBeforeBlip, 'muted capture track must not fabricate keepalive frames');
+  track.muted = false;
+  listeners.get('unmute')?.();
+  await advanceTo(15_000);
+  assert.ok(sent.filter(m => m.type === 'frame').length > framesBeforeBlip, 'unmuted live track resumes keepalive without a new real frame');
+  const blipCaptured = sent.filter(m => m.type === 'captured');
+  for (let i = 1; i < blipCaptured.length; i++) {
+    assert.ok(blipCaptured[i].captureMs - blipCaptured[i - 1].captureMs < 2_500, 'brief mute stays inside the stale window');
+  }
+
+  // A track that stays muted never fabricates frames: the target's stale check
+  // then ends control. (A capturer that stops while its track stays live and
+  // unmuted is indistinguishable from the static screen above and is NOT
+  // detected by the keepalive.)
   const framesBeforeMute = sent.filter(m => m.type === 'frame').length;
   track.muted = true;
   listeners.get('mute')?.();
-  await advanceTo(17_000);
+  await advanceTo(20_000);
   assert.equal(sent.filter(m => m.type === 'frame').length, framesBeforeMute, 'muted capture track must not fabricate keepalive frames');
 
   // Ended track fails the session cleanly.

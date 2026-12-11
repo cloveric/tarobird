@@ -49,7 +49,13 @@ const effectiveFlightWindow = (session, at) => {
  * the Host refuses frames older than 2 s, and a stale delta cannot be skipped. */
 export const CAPTURE_HELD_MAX_MS = 1500;
 /** Idle interval before re-emitting the latest frame from a live, unmuted
- * damage-driven capture track so static desktops keep TCP and UDP fresh. */
+ * damage-driven capture track so static desktops keep TCP and UDP fresh.
+ * Re-sending stops when the track ends or mutes, and while the encoder or the
+ * transport is backlogged. It cannot tell a capturer that silently stops
+ * delivering frames while its track stays live and unmuted from a static
+ * desktop (which may deliver no new frame for minutes), so such a stall is not
+ * detected here: the viewer keeps the last picture and control is not ended by
+ * staleness. */
 export const CAPTURE_KEEPALIVE_MS = 750;
 /** Encoded-byte pacing below the Hub's per-source media budget (by default
  * 500 B/ms with a 1 MiB burst, ten times that rate for a viewer on the local
@@ -187,10 +193,15 @@ export function createCaptureCore(env) {
     try { return new VideoFrame(frame, { timestamp }); } catch { return undefined; }
   }
 
-  function clearKeepalive(session) {
+  /** Stops re-sending but keeps the held picture, so a track that unmutes can resume. */
+  function pauseKeepalive(session) {
     session.keepaliveToken = (session.keepaliveToken ?? 0) + 1;
     timers.clearTimeout(session.keepaliveTimer);
     session.keepaliveTimer = undefined;
+  }
+
+  function clearKeepalive(session) {
+    pauseKeepalive(session);
     session.lastFrame?.close?.();
     session.lastFrame = undefined;
     session.keepaliveCanvas = undefined;
@@ -253,8 +264,10 @@ export function createCaptureCore(env) {
       session.keepaliveDirty = false;
     }
     if (!session.keepaliveCanvas) return;
-    // Never fabricate capture liveness when the active encoder or transport is
-    // stalled or backlogged: real failures must still release on staleness.
+    // Never re-send while the active encoder or transport is stalled or
+    // backlogged, so those failures still release on staleness. (A capturer
+    // that stops while its track stays live and unmuted is not detected; see
+    // CAPTURE_KEEPALIVE_MS.)
     const rtcAccepting = (!!session.rtc && session.rtc.peer?.connectionState === 'connected' && !session.rtc.writing)
       || (!!session.rtcProbe && session.rtcProbe.peer?.connectionState === 'connected' && !session.rtcProbe.writing);
     const tcpAccepting = !!session.encoder && session.encoder.state === 'configured'
@@ -306,7 +319,12 @@ export function createCaptureCore(env) {
     session.track = track;
     track.contentHint = 'text';
     track.addEventListener?.('ended', () => fail(session, 'screen_capture_failed', new Error('track_ended')));
-    track.addEventListener?.('mute', () => clearKeepalive(session));
+    // A muted track delivers nothing, so re-sending stops at once. If it stays
+    // muted, the target's stale-capture check ends control (no captured
+    // heartbeat for SCREEN_FRAME_FRESH_MS + 500 ms) with `screen_frame_stale`;
+    // if it unmutes inside that grace, re-sending resumes with the held picture.
+    track.addEventListener?.('mute', () => pauseKeepalive(session));
+    track.addEventListener?.('unmute', () => { if (session.lastFrame || session.keepaliveCanvas) scheduleKeepalive(session, 50, true); });
     const actual = track.getSettings?.() ?? {};
     session.canvas = new OffscreenCanvas(encode.width, encode.height);
     session.context = session.canvas.getContext('2d', { alpha: false, desynchronized: true });

@@ -569,7 +569,7 @@ test('cursor drift or app cursor snap without foreign HID input never misfires s
   assert.ok(f.logs.includes('screen_lease_released:screen_local_takeover:source=monitor_foreign'));
 });
 
-test('wall-clock NTP jump >1s does not drop an active lease in ScreenService; genuinely stale capture still releases', async t => {
+test('wall-clock NTP jump >1s does not drop an active lease in ScreenService; a missing capture heartbeat still releases', async t => {
   let wallMs = 1_800_000_000_000, monoMs = 10_000;
   const f = await leased(t, () => ({ alive: true, failed: false, foreign: 0, interrupted: 0 }), { wall: () => wallMs, monotonic: () => monoMs });
   await settled(f.control);
@@ -590,12 +590,27 @@ test('wall-clock NTP jump >1s does not drop an active lease in ScreenService; ge
     event: { kind: 'move', x: 0.4, y: 0.4 } });
   assert.ok(f.service.input.lease);
 
-  // Now simulate genuinely dead/stalled capture (> 2.5 s monotonic without any captured heartbeat).
+  // No captured heartbeat for > 2.5 s monotonic (track ended or stayed muted, or
+  // keepalive withheld by a stalled encoder or transport) still releases.
   monoMs += 3_000;
   await new Promise(r => setTimeout(r, 1150));
-  assert.equal(f.service.input.lease, undefined, 'genuinely stalled capture still releases lease');
+  assert.equal(f.service.input.lease, undefined, 'missing capture heartbeat still releases lease');
   assert.ok(f.control.sent.some(m => m.type === 'lease-denied' && m.reason === 'screen_frame_stale'));
   assert.ok(f.logs.includes('screen_lease_released:screen_frame_stale:source=capture_stale'));
+});
+
+test('a forward wall-clock jump past 30 s (a sleep the suspend event missed) invalidates the lease', async t => {
+  let wallMs = 1_800_000_000_000, monoMs = 10_000;
+  const f = await leased(t, () => ({ alive: true, failed: false, foreign: 0, interrupted: 0 }), { wall: () => wallMs, monotonic: () => monoMs });
+  await settled(f.control);
+  assert.ok(f.service.input.lease);
+  // Monotonic time pauses in sleep on macOS; only the wall clock moves on.
+  wallMs += 40_000; monoMs += 500;
+  await new Promise(r => setTimeout(r, 1150));
+  assert.equal(f.service.input.lease, undefined, 'missed sleep invalidates the lease');
+  assert.ok(f.control.sent.some(m => m.type === 'lease-denied' && m.reason === 'screen_lease_invalid'));
+  assert.ok(f.logs.includes('screen_lease_released:screen_lease_invalid:source=wall_clock_jump'));
+  assert.equal(f.service.status().sessions.length, 1, 'the viewing session stays');
 });
 
 test('static screen keepalive heartbeats keep ScreenService lease alive over >10s simulated time', async t => {
@@ -621,15 +636,14 @@ test('static screen keepalive heartbeats keep ScreenService lease alive over >10
   assert.equal(f.control.sent.some(m => m.type === 'lease-denied'), false);
 });
 
-test('powerMonitor suspend and resume immediately release control and notify Host to stop active sessions', async t => {
-  for (const eventName of ['suspend', 'resume']) {
-    const f = await leased(t, () => ({ alive: true, failed: false, foreign: 0, interrupted: 0 }));
-    await settled(f.control);
-    assert.ok(f.service.input.lease);
-    f.service.electron.powerMonitor.emit(eventName);
-    assert.equal(f.service.input.lease, undefined, `${eventName} releases active control lease`);
-    assert.equal(f.service.status().sessions.length, 0, `${eventName} tears down active sessions`);
-    assert.ok(f.control.sent.some(m => m.type === 'stop' && m.sessionId === f.session.id && m.reason === 'screen_service_stopped'), `${eventName} notifies Host to stop session`);
-    assert.ok(f.logs.includes(`screen_lease_released:screen_lease_invalid:source=${eventName}`));
-  }
+test('powerMonitor suspend releases control but keeps the viewing session; resume ends nothing', async t => {
+  const f = await leased(t, () => ({ alive: true, failed: false, foreign: 0, interrupted: 0 }));
+  await settled(f.control);
+  assert.ok(f.service.input.lease);
+  f.service.electron.powerMonitor.emit('suspend');
+  assert.equal(f.service.input.lease, undefined, 'suspend releases active control lease');
+  assert.ok(f.logs.includes('screen_lease_released:screen_lease_invalid:source=suspend'));
+  f.service.electron.powerMonitor.emit('resume');
+  assert.equal(f.service.status().sessions.length, 1, 'suspend/resume never tear down the viewing session');
+  assert.equal(f.control.sent.some(m => m.type === 'stop'), false, 'the Host is not told to stop the session');
 });

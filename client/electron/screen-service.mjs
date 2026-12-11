@@ -22,6 +22,10 @@ const attachedSchema = z.object({ type: z.literal('attached'), sessionId: z.stri
 const CONTROL_BACKLOG = 16 * 1024;
 // LEDGER: sent frames remembered for their receipts; 512 covers four seconds at 120 fps (frames are fresh for two).
 const MEDIA_BACKLOG = 2 * 1024 * 1024, LEDGER = 512, PACE_SHARE = 0.85, CLOCK_JUMP_MS = 1000;
+// The wall clock running this far ahead of the monotonic clock between two
+// health ticks is a sleep the suspend event missed (the monotonic clock pauses
+// in sleep on macOS), not an NTP correction: the lease is invalidated.
+const SLEEP_WALL_JUMP_MS = 30_000;
 const captureState = status => status === 'granted' ? 'granted' : status === 'not-determined' ? 'not-determined' : ['denied', 'restricted'].includes(status) ? 'denied' : 'unavailable';
 /** Service readiness errors (`status().error`) are bounded `[a-z_]` codes; the
  * ticket step reports screen-host-control's codes, a Host refusal before
@@ -89,13 +93,7 @@ export class ScreenService {
       this.#watch(powerMonitor, 'unlock-screen', () => { this.#lockedEvent = false; this.#readyCache = undefined; });
       this.#watch(powerMonitor, 'user-did-resign-active', () => { this.#lockedEvent = true; this.#readyCache = undefined; this.#invalidate('screen_locked', false, 'resign_active'); });
       this.#watch(powerMonitor, 'user-did-become-active', () => { this.#lockedEvent = false; this.#readyCache = undefined; });
-      const onPowerSleep = source => {
-        this.#readyCache = undefined;
-        this.#invalidate('screen_lease_invalid', true, source);
-        for (const id of [...this.#sessions.keys()]) this.#end(id, 'screen_service_stopped', true);
-      };
-      this.#watch(powerMonitor, 'suspend', () => onPowerSleep('suspend'));
-      this.#watch(powerMonitor, 'resume', () => onPowerSleep('resume'));
+      this.#watch(powerMonitor, 'suspend', () => { this.#readyCache = undefined; this.#invalidate('screen_lease_invalid', true, 'suspend'); });
       for (const name of ['display-added', 'display-removed', 'display-metrics-changed']) this.#watch(screen, name, () => this.#geometryChanged());
       this.#clock = { wall: this.wall(), mono: this.monotonic() };
     } catch (error) {
@@ -666,10 +664,13 @@ export class ScreenService {
   #tick() {
     const wall = this.wall(), mono = this.monotonic();
     // Lease TTL and frame freshness are tracked on the monotonic clock, so NTP
-    // or system wall-clock adjustments never falsely drop an active lease.
-    if (this.#clock && Math.abs((wall - this.#clock.wall) - (mono - this.#clock.mono)) > CLOCK_JUMP_MS) {
+    // or system wall-clock adjustments never falsely drop an active lease; only
+    // a forward jump past SLEEP_WALL_JUMP_MS (a missed sleep) invalidates it.
+    const wallShift = this.#clock ? (wall - this.#clock.wall) - (mono - this.#clock.mono) : 0;
+    if (Math.abs(wallShift) > CLOCK_JUMP_MS) {
       this.log('screen_clock_adjusted');
     }
+    if (wallShift > SLEEP_WALL_JUMP_MS) this.#invalidate('screen_lease_invalid', true, 'wall_clock_jump');
     this.#clock = { wall, mono };
     this.#readyCache = undefined;
     if (this.isUpdating() && this.#sessions.size) { this.stop(undefined, 'screen_service_stopped'); }

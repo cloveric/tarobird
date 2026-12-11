@@ -567,6 +567,7 @@ export class RemoteScreenViewer {
         this.lastServerTime = event.serverTime;
       }
       const wasControlling = this.state.controlling || !!this.lease || (this.controlRequested && !this.controlWait);
+      const heldLease = this.state.controlling || !!this.lease;
       if (event.streamGeneration && this.stream && event.streamGeneration > this.stream.streamGeneration) { this.clearMove(); this.clearKeyframeTimer(); this.picture = undefined; this.frames.clear(); this.closeDecoder(); this.stream = undefined; ++this.streamEpoch; this.metricsTracker.resetStream(event.streamGeneration); }
       if (this.rtcActive && event.streamGeneration && event.streamGeneration > this.minimumGeneration) {
         this.minimumGeneration = event.streamGeneration; this.rtcStartedAt = performance.now(); this.picture = undefined; this.clearMove(); ++this.streamEpoch;
@@ -607,9 +608,14 @@ export class RemoteScreenViewer {
       const pending = !!this.controlWait || this.controlRequested && (!!event.controlPending || !permitted);
       if (controlling || event.session.reason || event.session.state === "closed" || !event.session.controlAllowed) this.pausedReason = undefined;
       const reason = event.session.reason ?? (controlling ? undefined : this.pausedReason);
+      // The Host clears `reason` for a release it made itself on a stream
+      // reset (`screen_stream_changed`); our own Stop has already dropped the
+      // lease here, so a held lease that ends without a reason is that reset.
       const autoStopReason = wasControlling && !controlling && !pending && event.session.reason && event.session.reason !== "screen_control_stopped"
         ? event.session.reason
-        : undefined;
+        : heldLease && !event.lease && !controlling && !pending && !event.session.reason && event.session.state !== "closed"
+          ? "screen_stream_changed"
+          : undefined;
       const lastAutoRelease = autoStopReason ? this.recordAutoRelease(autoStopReason) : undefined;
       this.update({ state: event.session.state === "controlling" && !controlling ? "viewing" : event.session.state, reason, ...(lastAutoRelease ? { lastAutoRelease } : {}), controlAllowed: event.session.controlAllowed, controlling, inputTransport: controlling ? this.leaseInputTransport : undefined,
         pending, ...(!this.picture ? { fresh: false } : pictureFreshUpdate !== undefined ? { fresh: pictureFreshUpdate } : {}) });

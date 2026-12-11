@@ -99,7 +99,7 @@ async function createControllingViewer(options: { targetPlatform?: "macos" | "wi
   return { viewer, join, stamp, states, posted, deliver: (v: unknown) => deliver(v), failTransport: (r: string) => failTransport(r), sendFrame, grantLease };
 }
 
-it("keeps Viewer control alive over >10s static screen with keepalive frames, and records screen_frame_stale + timestamp if capture truly stalls", async () => {
+it("keeps Viewer control alive over >10s static screen with keepalive frames, and records screen_frame_stale + timestamp if frames stop arriving", async () => {
   const f = await createControllingViewer();
   let seq = 2;
   let challengeIdx = 0;
@@ -117,7 +117,7 @@ it("keeps Viewer control alive over >10s static screen with keepalive frames, an
     expect(f.viewer.state.lastAutoRelease).toBeUndefined();
   }
 
-  // Now simulate genuinely broken capture: stop frames for > 2.4 s.
+  // Now frames stop arriving (e.g. the capture track ended or stayed muted): > 2.4 s.
   await vi.advanceTimersByTimeAsync(2500);
   expect(f.viewer.state.controlling).toBe(false);
   expect(f.viewer.state.reason).toBe("screen_frame_stale");
@@ -174,6 +174,22 @@ it("records non-manual Host releases with exact reason code, corrected screen_lo
     reason: "screen_network_timeout",
     time: "14:05:11",
   });
+});
+
+it("records screen_stream_changed when the Host ends a held lease on a stream reset without a reason, but not after a manual stop", async () => {
+  const f = await createControllingViewer();
+  await vi.advanceTimersByTimeAsync(1000);
+  // The Host's stream reset releases the lease and clears `reason` (screen_stream_changed).
+  f.deliver({ type: "state", session: { ...f.join.session, state: "connecting" }, serverTime: Date.now(), streamGeneration: 3 });
+  expect(f.viewer.state.controlling).toBe(false);
+  expect(f.viewer.state.lastAutoRelease).toMatchObject({ reason: "screen_stream_changed", time: "14:05:10" });
+  expect(f.viewer.state.lastAutoRelease!.message).toBe("控制已暂停，请等待新画面后重新开始控制。");
+
+  // Our own Stop: the Host's echo without a reason is not an automatic stop.
+  const g = await createControllingViewer();
+  g.viewer.release();
+  g.deliver({ type: "state", session: { ...g.join.session, state: "viewing" }, serverTime: Date.now(), streamGeneration: 2 });
+  expect(g.viewer.state.lastAutoRelease).toBeUndefined();
 });
 
 it("records screen_transport_fallback with timestamp when UDP falls back to TCP during control", async () => {

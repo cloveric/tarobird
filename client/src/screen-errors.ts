@@ -113,6 +113,7 @@ export const SCREEN_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.fr
   screen_input_failed: "目标电脑的远程输入失败，控制已停止。请重新连接。",
   screen_channel_closed: "屏幕连接已关闭。请重新连接，再单独开始控制。",
   screen_input_stale: "控制已暂停，请等待新画面后重新开始控制。",
+  screen_stream_changed: "控制已暂停，请等待新画面后重新开始控制。",
   screen_renew_expired: "控制授权已过期，请重新点击开始控制。",
   screen_packet_invalid: "屏幕服务协议不兼容，请检查 App 与主机版本后重试。",
   screen_attach_invalid: "屏幕服务协议不兼容，请检查 App 与主机版本后重试。",
