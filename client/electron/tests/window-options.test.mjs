@@ -6,10 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { build } from '../../../node_modules/esbuild/lib/main.js';
 import { desktopWindowOptions } from '../window-options.mjs';
 
-test('desktopWindowOptions enables acceptFirstMouse on macOS and preserves platform/security defaults', () => {
+test('desktopWindowOptions never sets acceptFirstMouse and preserves platform/security defaults', () => {
   const fakeSession = { id: 'sess' };
   const mac = desktopWindowOptions({ preload: '/preload.cjs', session: fakeSession, production: true, platform: 'darwin' });
-  assert.equal(mac.acceptFirstMouse, true);
+  // macOS keeps the activating click with AppKit, so it never reaches the page.
+  assert.equal('acceptFirstMouse' in mac, false);
   assert.equal(mac.titleBarStyle, 'hiddenInset');
   assert.deepEqual(mac.trafficLightPosition, { x: 18, y: 21 });
   assert.equal(mac.autoHideMenuBar, false);
@@ -21,14 +22,14 @@ test('desktopWindowOptions enables acceptFirstMouse on macOS and preserves platf
 
   for (const platform of ['win32', 'linux']) {
     const opts = desktopWindowOptions({ preload: '/preload.cjs', session: fakeSession, production: false, platform });
-    assert.equal(opts.acceptFirstMouse, undefined, `${platform} must not set macOS-only acceptFirstMouse`);
+    assert.equal('acceptFirstMouse' in opts, false, `${platform} must not set acceptFirstMouse`);
     assert.equal(opts.titleBarStyle, undefined);
     assert.equal(opts.autoHideMenuBar, platform === 'win32');
     assert.equal(opts.webPreferences.devTools, true);
   }
 });
 
-test('createDesktopWindow passes acceptFirstMouse: true to BrowserWindow on darwin and omits it on win32', async () => {
+test('createDesktopWindow never passes acceptFirstMouse to BrowserWindow on darwin or win32', async () => {
   const bundled = await build({
     entryPoints: [fileURLToPath(new URL('../window.mjs', import.meta.url))],
     write: false,
@@ -129,11 +130,11 @@ test('createDesktopWindow passes acceptFirstMouse: true to BrowserWindow on darw
 
   const macOptions = await runCreate('darwin');
   assert.equal(macOptions.length, 1);
-  assert.equal(macOptions[0].acceptFirstMouse, true);
+  assert.equal('acceptFirstMouse' in macOptions[0], false);
   assert.equal(macOptions[0].titleBarStyle, 'hiddenInset');
 
   const winOptions = await runCreate('win32');
   assert.equal(winOptions.length, 1);
-  assert.equal(winOptions[0].acceptFirstMouse, undefined);
+  assert.equal('acceptFirstMouse' in winOptions[0], false);
   assert.equal(winOptions[0].autoHideMenuBar, true);
 });

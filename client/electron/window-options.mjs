@@ -14,13 +14,9 @@ export function desktopWindowOptions({ title = 'TaroBird', preload, session, pro
     autoHideMenuBar: platform === 'win32',
     show: false,
     backgroundColor: '#f6f6f6',
-    // On macOS, acceptFirstMouse delivers activating clicks to the renderer so
-    // paused remote-screen sessions deliver the first click on canvas or release
-    // control when clicking Stop / local chat. The renderer's macOS first-mouse
-    // guard preserves standard macOS safety against accidental click-through.
-    ...(platform === 'darwin'
-      ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 21 }, acceptFirstMouse: true }
-      : {}),
+    // No acceptFirstMouse on macOS: the click that activates the window stays
+    // with AppKit, so it never reaches the page or a paused remote screen.
+    ...(platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 21 } } : {}),
     webPreferences: { ...secureWebPreferences(preload, session), devTools: !production, backgroundThrottling: false },
   };
 }

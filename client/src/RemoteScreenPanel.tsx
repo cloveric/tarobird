@@ -16,7 +16,6 @@ import { isMobileScreenApp, mobileScreenViewerTransport, screenViewerFlight } fr
 import { isScreenReasonCode } from "./screen-errors.js";
 import { useScreenMobileLifecycle } from "./use-screen-mobile-lifecycle.js";
 import { ScreenTouch, SCREEN_TOUCH_HOLD_MS, type ScreenTransform } from "./screen-touch.js";
-import { deferMacFirstMouseResume, registerRemoteScreenFirstMouseTarget } from "./macos-first-mouse-guard.js";
 
 // A phone on its side keeps the picture at full height: the heading becomes a
 // right-hand rail and the status a small label over the picture. Tablets and
@@ -228,27 +227,9 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     return()=>{live=false;clearInterval(timer);window.removeEventListener("focus",focus);document.removeEventListener("visibilitychange",focus);};
   },[connection,visible,state.state,mobile,mobileForeground]);
   useEffect(()=>{
-    if(mobile)return;
-    return registerRemoteScreenFirstMouseTarget({
-      isPausedControlling:()=>!!viewer.current?.state.controlling&&!!viewer.current?.state.inputPaused,
-      canvas:()=>canvas.current,
-      isStopControlTarget:target=>{
-        const stopButton=target.closest<HTMLButtonElement>('button[data-screen-control="stop"]');
-        return !!stopButton&&!stopButton.disabled&&!!panel.current?.contains(stopButton);
-      },
-      releaseControl:(blurCanvas=false)=>{
-        if(viewer.current?.state.controlling||viewer.current?.state.pending)viewer.current.release();
-        if(blurCanvas&&canvas.current&&document.activeElement===canvas.current)canvas.current.blur?.();
-      },
-      resumeIfStillFocused:()=>{
-        if(visibleNow.current&&document.visibilityState==="visible")viewer.current?.resumeInput();
-      },
-    });
-  },[mobile]);
-  useEffect(()=>{
     const update=()=>viewer.current?.visibility(visible&&document.visibilityState==="visible");
     update();
-    const focus=()=>{update();if(!mobile&&!deferMacFirstMouseResume())viewer.current?.resumeInput();};
+    const focus=()=>{update();if(!mobile)viewer.current?.resumeInput();};
     const blur=()=>{lastClick.current=undefined;if(mobile)viewer.current?.release();else viewer.current?.pauseInput();};
     document.addEventListener("visibilitychange",update);
     window.addEventListener("focus",focus);
@@ -397,7 +378,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         {(state.state==="closed"?status?.permission==="control":state.controlAllowed)&&(state.pending
           ?<button key="control-pending" disabled onMouseDown={e=>e.preventDefault()}>{t("等待新画面…")}</button>
           :state.controlling
-            ?<button key="control-stop" data-screen-control="stop" onMouseDown={e=>e.preventDefault()} onClick={()=>{if(viewer.current?.state.controlling)viewer.current.release();hideLater();}}>{t("停止控制")}</button>
+            ?<button key="control-stop" onMouseDown={e=>e.preventDefault()} onClick={()=>{if(viewer.current?.state.controlling)viewer.current.release();hideLater();}}>{t("停止控制")}</button>
             :<button key="control-start" data-screen-control="start" disabled={!state.fresh} onMouseDown={onControlStartMouseDown} onKeyDown={()=>{syntheticStartMouseDown.current=false;}} onClick={e=>activateControlStart(e,hideLater)}>{t("开始控制")}</button>)}
       </div>
       <div className="screen-window-actions">
@@ -422,7 +403,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         {(state.state==="closed"?status?.permission==="control":state.controlAllowed)&&(state.pending
           ?<button key="control-pending" className="screen-rail-labeled screen-rail-control" aria-label={t("等待新画面…")} disabled onMouseDown={e=>e.preventDefault()}><span className="screen-rail-icon"><MousePointer2 size={19}/></span><span className="screen-rail-label" aria-hidden="true">{rail.wait}</span></button>
           :state.controlling
-            ?<button key="control-stop" data-screen-control="stop" className="screen-rail-labeled screen-rail-control" data-active="" aria-label={t("停止控制")} onMouseDown={e=>e.preventDefault()} onClick={()=>{wakeLabel();if(viewer.current?.state.controlling)viewer.current.release();}}><span className="screen-rail-icon"><MousePointer2 size={19}/></span><span className="screen-rail-label" aria-hidden="true">{rail.stop}</span></button>
+            ?<button key="control-stop" className="screen-rail-labeled screen-rail-control" data-active="" aria-label={t("停止控制")} onMouseDown={e=>e.preventDefault()} onClick={()=>{wakeLabel();if(viewer.current?.state.controlling)viewer.current.release();}}><span className="screen-rail-icon"><MousePointer2 size={19}/></span><span className="screen-rail-label" aria-hidden="true">{rail.stop}</span></button>
             :<button key="control-start" data-screen-control="start" className="screen-rail-labeled screen-rail-control" aria-label={t("开始控制")} disabled={!state.fresh} onMouseDown={onControlStartMouseDown} onKeyDown={()=>{syntheticStartMouseDown.current=false;}} onClick={e=>activateControlStart(e,wakeLabel)}><span className="screen-rail-icon"><MousePointer2 size={19}/></span><span className="screen-rail-label" aria-hidden="true">{rail.control}</span></button>)}
       </div>
     </div>}
@@ -453,10 +434,10 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     <div ref={viewport} className={`screen-viewport${!mobile&&scale==="fit"?" screen-fit":""}`} onPointerDown={e=>{if(!mobile||e.pointerType==="mouse")return;e.preventDefault();canvas.current?.focus({preventScroll:true});e.currentTarget.setPointerCapture(e.pointerId);touch.current?.down(e.pointerId,touchPoint(e),performance.now());clearTimeout(holdTimer.current);holdTimer.current=setTimeout(()=>touch.current?.hold(performance.now()),SCREEN_TOUCH_HOLD_MS);}} onPointerMove={e=>{if(!mobile||e.pointerType==="mouse")return;e.preventDefault();touch.current?.move(e.pointerId,touchPoint(e));if(!touchFrame.current)touchFrame.current=requestAnimationFrame(()=>{touchFrame.current=0;touch.current?.flush();});}} onPointerUp={e=>{if(!mobile||e.pointerType==="mouse")return;e.preventDefault();clearTimeout(holdTimer.current);touch.current?.up(e.pointerId);if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);}} onPointerCancel={()=>{if(mobile)clearTouch();}} onLostPointerCapture={e=>{if(mobile&&touch.current?.hasPointer(e.pointerId))clearTouch();}}>
       <div className="screen-surface" style={mobile?{width:fitSize.width,height:fitSize.height,transform:`translate(-50%,-50%) translate(${transform.x}px,${transform.y}px) scale(${transform.zoom})`}:scale==="fit"?(state.width&&state.height?{aspectRatio:`${state.width}/${state.height}`,width:`min(100cqw, calc(100cqh * ${state.width/state.height}))`}:undefined):{width:(state.width??640)*Number(scale),height:(state.height??360)*Number(scale)}}>
       <canvas ref={canvas} tabIndex={0} style={{cursor:pointer==="embedded"?undefined:pointer}} aria-label={t("{0}的远程屏幕",hostName)} className={[state.fresh?"":"screen-stale",pointer==="embedded"?"screen-pointer-aim":""].filter(Boolean).join(" ")}
-        onFocus={()=>{if(!mobile&&!deferMacFirstMouseResume())viewer.current?.resumeInput();}}
+        onFocus={()=>{if(!mobile)viewer.current?.resumeInput();}}
         onBlur={e=>{lastClick.current=undefined;if(mobile){if(!panel.current?.contains(e.relatedTarget as Node|null))viewer.current?.release();return;}if(!document.hasFocus()&&!e.relatedTarget)viewer.current?.pauseInput();else if(viewer.current?.state.controlling||viewer.current?.state.pending)viewer.current.release();}} onContextMenu={e=>{if(state.controlling||mobile)e.preventDefault();}}
         onPointerDown={e=>{if(mobile&&e.pointerType!=="mouse"||!viewer.current?.state.controlling)return;e.preventDefault();e.currentTarget.focus();if(!mobile)viewer.current?.resumeInput();e.currentTarget.setPointerCapture(e.pointerId);if(e.button>=0&&e.button<=2){const at=performance.now(),last=lastClick.current;const count=last&&last.button===e.button&&at-last.at<=450&&Math.hypot(e.clientX-last.x,e.clientY-last.y)<=4&&last.count<3?(last.count+1) as 2|3:1;lastClick.current={button:e.button,x:e.clientX,y:e.clientY,at,count};viewer.current?.input({kind:"button",...point(e),button:e.button as 0|1|2,down:true,clicks:count});}}}
-        onPointerUp={e=>{if(mobile&&e.pointerType!=="mouse")return;const current=viewer.current;if(current?.state.controlling&&!current.state.inputPaused){e.preventDefault();if(e.button>=0&&e.button<=2)current.input({kind:"button",...point(e),button:e.button as 0|1|2,down:false,clicks:lastClick.current?.button===e.button?lastClick.current.count:1});}if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);}}
+        onPointerUp={e=>{if(mobile&&e.pointerType!=="mouse")return;const current=viewer.current;if(current?.state.controlling&&!current.state.inputPaused){e.preventDefault();if(e.button>=0&&e.button<=2&&lastClick.current?.button===e.button)current.input({kind:"button",...point(e),button:e.button as 0|1|2,down:false,clicks:lastClick.current.count});}if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);}}
         onPointerMove={e=>{const current=viewer.current;if((!mobile||e.pointerType==="mouse")&&current?.state.controlling&&!current.state.inputPaused)current.pointerMove(e);}} onPointerCancel={()=>{if(!mobile&&!document.hasFocus())viewer.current?.pauseInput();else viewer.current?.release();}}
         onKeyDown={e=>{const current=viewer.current;if(!current?.state.controlling)return;if(e.code==="Escape"&&e.ctrlKey&&e.altKey&&e.shiftKey){e.preventDefault();current.release();return;}if(current.state.inputPaused||e.nativeEvent.isComposing||!screenKeyCodeSchema.safeParse(e.code).success)return;e.preventDefault();current.input({kind:"key",code:screenControllerCode(e.code,controller,modifierMode,target),down:true});}}
         onKeyUp={e=>{const current=viewer.current;if(!current?.state.controlling||current.state.inputPaused||e.nativeEvent.isComposing||!screenKeyCodeSchema.safeParse(e.code).success)return;e.preventDefault();current.input({kind:"key",code:screenControllerCode(e.code,controller,modifierMode,target),down:false});}}

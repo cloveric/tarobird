@@ -897,72 +897,60 @@ for (const target of ["macos", "windows"]) {
   });
 }
 
-test("macOS first-mouse activating clicks deliver first click on canvas, release on Stop/chat, and block accidental Start when not paused", async ({ page }) => {
+test("returning focus resumes control on the same lease without forwarding the activating click; Stop and local chat still end control", async ({ page }) => {
   const startBtn = page.getByRole("button", { name: "开始控制", exact: true });
   const stopBtn = page.getByRole("button", { name: "停止控制", exact: true });
   const canvas = page.locator("canvas");
   const chat = page.getByLabel("本地聊天草稿");
   const status = page.locator(".screen-state[role=status]");
-
-  const activatingClick = async (locator: ReturnType<typeof page.locator>, fx = 0.5, fy = 0.5) => {
-    const box = (await locator.boundingBox())!;
-    await page.mouse.move(box.x + box.width * fx, box.y + box.height * fy);
+  const count = (type: string) => page.evaluate((t: string) => (window as any).screenFixture.commands.filter((c: any) => c.type === t).length, type);
+  const buttonsSince = (since: number) => page.evaluate((n: number) =>
+    (window as any).screenFixture.commands.filter((c: any) => c.type === "input").slice(n).filter((c: any) => c.event.kind === "button").map((c: any) => c.event.down), since);
+  // No acceptFirstMouse: AppKit keeps the activating mouse-down, so the page only sees
+  // window focus and, at most, the matching button-up.
+  const activate = async () => {
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await page.mouse.down();
-    await page.mouse.up();
+    const box = (await canvas.boundingBox())!;
+    await canvas.dispatchEvent("pointerup", { pointerId: 1, pointerType: "mouse", button: 0, clientX: box.x + box.width * 0.3, clientY: box.y + box.height * 0.4 });
   };
 
-  // 1. When NOT paused-controlling, clicking an unfocused macOS window on Start control is suppressed;
-  //    the follow-up click on the active window starts control normally.
-  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
-  await activatingClick(startBtn);
-  await expect(stopBtn).toHaveCount(0);
-  await expect(startBtn).toBeEnabled();
   await startBtn.click();
   await expect(stopBtn).toBeVisible();
 
-  // 2. Blur while controlling, then simulate macOS activating click on <canvas>:
-  //    window focus arrives first, then click lands on canvas on the same lease.
-  const inputsBeforeCanvas = await page.evaluate(() => (window as any).screenFixture.commands.filter((c: any) => c.type === "input").length);
+  // 1. Blur pauses; activation resumes the same lease and forwards no click.
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
   await expect(status).toContainText("已暂停输入，点击画面继续");
-  await activatingClick(canvas, 0.3, 0.4);
+  const inputsAtPause = await count("input");
+  await activate();
   await expect(status).toContainText("正在控制");
-  await expect.poll(async () => page.evaluate((since: number) =>
-    (window as any).screenFixture.commands.filter((c: any) => c.type === "input").slice(since).map((c: any) => [c.event.kind, c.event.down]),
-    inputsBeforeCanvas,
-  )).toEqual([["button", true], ["button", false]]);
-  expect(await page.evaluate(() => (window as any).screenFixture.commands.filter((c: any) => c.type === "control").length)).toBe(1);
+  expect(await buttonsSince(inputsAtPause)).toEqual([]);
+  expect(await count("control")).toBe(1);
+  // The next click is a normal click on the same lease.
+  await canvas.click({ position: { x: 40, y: 30 } });
+  await expect.poll(() => buttonsSince(inputsAtPause)).toEqual([true, false]);
+  expect(await count("control")).toBe(1);
 
-  // 3. Blur while controlling, then activating click on local chat <textarea>:
-  //    releases control cleanly without resuming and focuses local chat so typing stays local.
-  const inputsBeforeChat = await page.evaluate(() => (window as any).screenFixture.commands.filter((c: any) => c.type === "input").length);
+  // 2. Blur, activate, then click local chat: control ends and typing stays local.
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
   await expect(status).toContainText("已暂停输入，点击画面继续");
-  const focusBeforeChat = await page.evaluate(() => (window as any).screenFixture.commands.filter((c: any) => c.type === "input-focus").length);
-  await activatingClick(chat);
+  await activate();
+  const inputsBeforeChat = await count("input");
+  await chat.click();
   await expect(startBtn).toBeEnabled();
   await expect(stopBtn).toHaveCount(0);
-  expect(await page.evaluate((since: number) =>
-    (window as any).screenFixture.commands.filter((c: any) => c.type === "input-focus").slice(since),
-    focusBeforeChat,
-  )).toEqual([]);
   await page.keyboard.type("本地回复");
   expect(await chat.inputValue()).toContain("本地回复");
-  expect(await page.evaluate(() => (window as any).screenFixture.commands.filter((c: any) => c.type === "input").length)).toBe(inputsBeforeChat);
+  expect(await count("input")).toBe(inputsBeforeChat);
 
-  // 4. Re-acquire control, blur, then activating click on "停止控制":
-  //    releases control cleanly without silently resuming.
+  // 3. Re-acquire, blur, activate, then click Stop: control ends and no click is forwarded.
   await startBtn.click();
   await expect(stopBtn).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
   await expect(status).toContainText("已暂停输入，点击画面继续");
-  const focusBeforeStop = await page.evaluate(() => (window as any).screenFixture.commands.filter((c: any) => c.type === "input-focus").length);
-  await activatingClick(stopBtn);
+  const inputsBeforeStop = await count("input");
+  await activate();
+  await stopBtn.click();
   await expect(startBtn).toBeEnabled();
   await expect(stopBtn).toHaveCount(0);
-  expect(await page.evaluate((since: number) =>
-    (window as any).screenFixture.commands.filter((c: any) => c.type === "input-focus").slice(since),
-    focusBeforeStop,
-  )).toEqual([]);
+  expect(await buttonsSince(inputsBeforeStop)).toEqual([]);
 });
