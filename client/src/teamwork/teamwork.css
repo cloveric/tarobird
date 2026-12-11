@@ -1081,6 +1081,7 @@
   bottom: 14px;
   transform: translateX(-50%);
   width: min(740px, calc(100% - 32px));
+  container-type: inline-size;
   border-radius: 16px;
   border: 1px solid var(--border);
   background: color-mix(in srgb, var(--surface, #fff) 95%, transparent);
@@ -1091,6 +1092,10 @@
   flex-direction: column;
   gap: 8px;
   z-index: 14;
+}
+/* Stack the command bar above the inspector (16) and assistant picker (18) while the popover is open. */
+.teamwork-command-bar.is-popover-open {
+  z-index: 19;
 }
 
 .teamwork-command-row {
@@ -1419,4 +1424,526 @@
   margin: 0;
   font-size: 12px;
   color: var(--muted);
+}
+
+/* Past goals strip, popover, and drawer history (#758 Scheme A) */
+.teamwork-latest-goal-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  background: color-mix(in srgb, var(--bg) 75%, var(--surface, #fff));
+  font-size: 12px;
+  min-width: 0;
+}
+.teamwork-latest-goal-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.teamwork-latest-goal-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 7px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.teamwork-latest-goal-label {
+  flex-shrink: 0;
+  color: var(--muted, #666);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.teamwork-latest-goal-text {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.45;
+}
+.teamwork-latest-goal-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+  max-height: 150px;
+  overflow-y: auto;
+  padding-top: 2px;
+  user-select: text;
+}
+.teamwork-latest-goal-chevron {
+  flex-shrink: 0;
+  color: var(--muted, #666);
+}
+.teamwork-latest-goal-reuse {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface, #fff);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.teamwork-latest-goal-reuse:hover {
+  border-color: var(--accent, #2563eb);
+  color: var(--accent, #2563eb);
+}
+
+.teamwork-past-goals-btn {
+  flex-shrink: 0;
+  height: 36px;
+  padding: 0 10px;
+  gap: 5px;
+  white-space: nowrap;
+}
+.teamwork-past-goals-btn.is-active {
+  border-color: var(--accent, #2563eb);
+  color: var(--accent, #2563eb);
+  background: color-mix(in srgb, var(--accent, #2563eb) 10%, var(--surface, #fff));
+}
+
+.teamwork-past-goals-popover {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: var(--teamwork-popover-bottom, calc(100% + 8px));
+  max-height: min(360px, var(--teamwork-popover-max-height, 48vh));
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface, #fff);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.16);
+  z-index: 20;
+  overflow: hidden;
+}
+.teamwork-past-goals-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.teamwork-past-goals-header strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.teamwork-past-goals-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.teamwork-past-goals-hint {
+  font-size: 11px;
+  color: var(--muted, #666);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.teamwork-past-goals-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.teamwork-past-goals-empty {
+  margin: 0;
+  padding: 14px 10px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted, #666);
+}
+.teamwork-past-goal-item {
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 140ms ease;
+}
+.teamwork-past-goal-item:hover {
+  border-color: color-mix(in srgb, var(--accent, #2563eb) 34%, var(--border));
+}
+.teamwork-past-goal-item.is-current {
+  border-color: color-mix(in srgb, var(--accent, #2563eb) 50%, var(--border));
+}
+.teamwork-past-goal-pick {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 5px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.teamwork-past-goal-pick:hover:not(:disabled) {
+  background: transparent;
+}
+.teamwork-past-goal-pick:disabled {
+  cursor: default;
+  opacity: 0.85;
+}
+.teamwork-past-goal-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted, #666);
+}
+.teamwork-past-goal-text {
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.teamwork-past-goal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.teamwork-past-goal-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface, #fff);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.teamwork-past-goal-action:hover {
+  border-color: var(--accent, #2563eb);
+  color: var(--accent, #2563eb);
+}
+.teamwork-past-goal-action.is-primary {
+  border-color: color-mix(in srgb, var(--accent, #2563eb) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent, #2563eb) 10%, var(--surface, #fff));
+  color: var(--accent, #2563eb);
+}
+
+/* Mobile half-screen bottom sheet & backdrop scrim (<= 760px, #758 Scheme A) */
+.teamwork-past-goals-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  background: rgba(15, 23, 42, 0.32);
+  animation: teamwork-backdrop-in 160ms ease both;
+}
+:root[data-theme="dark"] .teamwork-past-goals-backdrop {
+  background: rgba(0, 0, 0, 0.52);
+}
+.teamwork-sheet-handle-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 8px 0 4px;
+  flex-shrink: 0;
+}
+.teamwork-sheet-handle {
+  width: 36px;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text, #1a1a1a) 20%, transparent);
+}
+.teamwork-past-goals-popover.is-bottom-sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  top: auto;
+  width: 100%;
+  max-height: 55vh;
+  max-height: 55dvh;
+  border-radius: 18px 18px 0 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: var(--raised, var(--surface, #fff));
+  box-shadow: 0 -10px 32px rgba(15, 23, 42, 0.18);
+  z-index: 31;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  outline: none;
+  animation: teamwork-sheet-up 140ms ease-out both;
+}
+.teamwork-past-goals-popover.is-bottom-sheet .teamwork-past-goals-header {
+  padding: 4px 12px 10px 14px;
+  font-size: 13px;
+}
+.teamwork-past-goals-popover.is-bottom-sheet .teamwork-past-goals-list {
+  padding: 10px 12px 14px;
+  gap: 8px;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.teamwork-past-goals-popover.is-bottom-sheet .teamwork-past-goal-item {
+  flex-direction: row;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg, #fff);
+}
+.teamwork-past-goals-popover.is-bottom-sheet .teamwork-past-goal-pick {
+  flex: 1;
+  min-width: 0;
+  gap: 6px;
+}
+.teamwork-past-goals-popover.is-bottom-sheet .teamwork-past-goal-meta {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+.teamwork-past-goals-popover.is-bottom-sheet .teamwork-past-goal-text {
+  font-size: 13px;
+  line-height: 1.45;
+}
+.teamwork-past-goals-popover.is-bottom-sheet .teamwork-past-goal-text.is-watch-only {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted, #666);
+  font-weight: 500;
+}
+.teamwork-past-goal-watch-icon {
+  flex-shrink: 0;
+  color: var(--accent, #2563eb);
+}
+.teamwork-past-goals-popover.is-bottom-sheet .teamwork-past-goal-actions {
+  flex-shrink: 0;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 6px;
+  min-width: 64px;
+}
+.teamwork-past-goals-popover.is-bottom-sheet .teamwork-past-goal-action {
+  justify-content: center;
+  min-height: 28px;
+  height: auto;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.teamwork-past-goals-popover.is-bottom-sheet .teamwork-past-goal-action.is-primary {
+  background: var(--primary-bg, var(--accent, #171717));
+  border-color: var(--primary-bg, var(--accent, #171717));
+  color: var(--on-primary, #fff);
+}
+.teamwork-past-goals-popover.is-bottom-sheet .teamwork-past-goal-action.is-primary:hover:not(:disabled) {
+  background: var(--primary-hover, var(--primary-bg, #333));
+  border-color: var(--primary-hover, var(--primary-bg, #333));
+  color: var(--on-primary, #fff);
+}
+.teamwork-past-goals-popover.is-bottom-sheet .teamwork-past-goal-action:not(.is-primary) {
+  background: var(--raised, var(--surface, #fff));
+  border-color: var(--border);
+  color: var(--text);
+}
+@keyframes teamwork-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes teamwork-sheet-up {
+  from { opacity: 0.01; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .teamwork-past-goals-backdrop,
+  .teamwork-past-goals-popover.is-bottom-sheet {
+    animation: none;
+  }
+}
+
+/* Drawer history section placed above per-node cards */
+.teamwork-drawer-history {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.teamwork-drawer-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.teamwork-drawer-history-item {
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+  overflow: hidden;
+}
+.teamwork-drawer-history-item.is-active {
+  border-color: color-mix(in srgb, var(--accent, #2563eb) 55%, var(--border));
+}
+.teamwork-drawer-history-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.teamwork-drawer-history-row:hover {
+  background: color-mix(in srgb, var(--accent, #2563eb) 6%, transparent);
+}
+.teamwork-drawer-history-row .teamwork-run-history-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  width: 100%;
+  font-size: 11px;
+  color: var(--muted, #666);
+}
+.teamwork-drawer-history-goal {
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.teamwork-drawer-history-detail {
+  padding: 6px 9px 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.teamwork-drawer-history-full {
+  width: 100%;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+@container (max-width: 500px) {
+  .teamwork-command-row {
+    flex-wrap: wrap;
+  }
+  .teamwork-command-row > svg {
+    display: none;
+  }
+  .teamwork-goal-editor {
+    flex: 1 1 100%;
+  }
+  .teamwork-command-row .teamwork-btn {
+    max-width: 100%;
+  }
+  .teamwork-past-goals-btn {
+    height: 32px;
+    font-size: 12px;
+  }
+  .teamwork-latest-goal-bar:not(.is-expanded) .teamwork-latest-goal-label {
+    display: none;
+  }
+}
+
+@container (max-width: 300px) {
+  .teamwork-latest-goal-header {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .teamwork-latest-goal-toggle {
+    flex: 1 1 100%;
+  }
+}
+
+@media (max-width: 760px) {
+  .teamwork-perm-bar:not(.teamwork-cycle-notice) {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 6px 10px;
+    gap: 6px;
+    white-space: nowrap;
+  }
+  .teamwork-perm-bar:not(.teamwork-cycle-notice) > * {
+    flex-shrink: 0;
+  }
+  .teamwork-minimap {
+    display: none;
+  }
+  .teamwork-command-bar {
+    width: calc(100% - 16px);
+    bottom: 8px;
+    padding: 8px 10px;
+  }
+  .teamwork-command-row {
+    flex-wrap: wrap;
+  }
+  .teamwork-command-row > svg {
+    display: none;
+  }
+  .teamwork-goal-editor {
+    flex: 1 1 100%;
+  }
+  .teamwork-past-goals-btn {
+    height: 32px;
+    font-size: 12px;
+  }
+  .teamwork-latest-goal-bar {
+    padding: 5px 8px;
+  }
+  .teamwork-latest-goal-bar:not(.is-expanded) .teamwork-latest-goal-label {
+    display: none;
+  }
 }

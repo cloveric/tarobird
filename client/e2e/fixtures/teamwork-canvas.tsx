@@ -26,6 +26,8 @@ const boundTitles = query.get("boundTitles") === "1";
 const draftFixture = query.get("draftFixture") === "1";
 const crowdedPicker = query.has("crowdedPicker");
 const watchRun = query.get("watchRun") === "1";
+const pastGoalsMode = query.get("pastGoals");
+const pastGoals = Boolean(pastGoalsMode && pastGoalsMode !== "0");
 const stopReceipt = query.get("stopReceipt") === "1";
 const legacyStorage = query.get("legacyStorage") === "1";
 const draftSaveError = query.get("draftSaveError");
@@ -174,7 +176,7 @@ const seededWorkflows: TeamworkWorkflow[] = (watchRun || query.get("liveRun") ==
         ],
       },
     ]
-  : query.get("seeded") === "1"
+  : query.get("seeded") === "1" || pastGoals
   ? [
       {
         id: "tw_demo_flow",
@@ -837,6 +839,74 @@ function makeConnection(kind: "mac" | "win" | "srv", online: boolean): HubConnec
           return { ok: true };
         }
         const wf = workflowStore.find(w => w.id === id);
+        if (pastGoals && wf) {
+          const now = Date.now();
+          const longFirstGoal = pastGoalsMode === "long"
+            ? Array.from({ length: 16 }, (_, idx) => `第 ${idx + 1} 行：核对发布说明、边界回归用例与跨主机回滚验证步骤`).join("\n")
+            : "整理本周所有发布说明，核对回归清单并生成中英文更新日志\n补充边界说明与回滚验证步骤";
+          const baseRuns = [
+            {
+              id: "run_past_1",
+              workflowId: wf.id,
+              goal: longFirstGoal,
+              triggerMode: "manual" as const,
+              questionPolicy: "auto_resolve" as const,
+              status: "completed" as const,
+              startedAt: now - 300_000,
+              finishedAt: now - 120_000,
+              nodeStates: {},
+              edgeStates: {},
+              resolvedQuestions: [],
+            },
+            {
+              id: "run_past_2",
+              workflowId: wf.id,
+              goal: "梳理跨主机权限边界测试用例",
+              triggerMode: "manual" as const,
+              questionPolicy: "auto_resolve" as const,
+              status: "failed" as const,
+              startedAt: now - 86_400_000,
+              finishedAt: now - 86_300_000,
+              nodeStates: {},
+              edgeStates: {},
+              resolvedQuestions: [],
+            },
+            {
+              id: "run_past_watch",
+              workflowId: wf.id,
+              goal: "",
+              triggerMode: "watch" as const,
+              questionPolicy: "auto_resolve" as const,
+              status: "stopped" as const,
+              startedAt: now - 172_800_000,
+              finishedAt: now - 172_000_000,
+              nodeStates: {},
+              edgeStates: {},
+              resolvedQuestions: [],
+            },
+          ];
+          const activeRuns = pastGoalsMode === "active"
+            ? [
+                {
+                  id: "run_active_now",
+                  workflowId: wf.id,
+                  goal: "正在执行当前跨主机发布回归任务",
+                  triggerMode: "manual" as const,
+                  questionPolicy: "auto_resolve" as const,
+                  status: "running" as const,
+                  startedAt: now - 10_000,
+                  nodeStates: {},
+                  edgeStates: {},
+                  resolvedQuestions: [],
+                },
+                ...baseRuns,
+              ]
+            : baseRuns;
+          return {
+            workflow: wf,
+            runs: activeRuns,
+          };
+        }
         return { workflow: wf, runs: wf?.latestRun ? [wf.latestRun] : [] };
       }
       if (route === "/api/bot-messages/cross-host-grants") {
@@ -1086,7 +1156,7 @@ function AppFixture() {
           blankDraft ? selection.id :
           watchRun || query.get("liveRun") === "1"
             ? "tw_live_flow"
-            : query.get("seeded") === "1"
+            : query.get("seeded") === "1" || pastGoals
               ? "tw_demo_flow"
               : layoutScenario
                 ? "tw_layout"
