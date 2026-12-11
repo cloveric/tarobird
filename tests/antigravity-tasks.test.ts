@@ -731,11 +731,12 @@ describe("Antigravity parallel subagents, workflows and background shell reader"
     await monitor.close();
   });
 
-  it("parses workflow agent roles containing colons and keeps status, conversationId and live streaming intact", async () => {
+  it("parses workflow agent roles containing colons, unwraps JSON string previews, and preserves JSON object previews", async () => {
     const log = [
       "- [phase] Security",
       "- [agent:research] Auth: audit: running (cid-colon-1)",
       '- [agent:research] API: v2: error: done (cid-colon-2): "Status: ok"',
+      '- [agent:research] Data: check: done (cid-colon-3): {"ok":true}',
     ].join("\n");
     const parsed = parseWorkflowLog(log, false, Date.now());
     expect(parsed.agents).toEqual([
@@ -754,9 +755,200 @@ describe("Antigravity parallel subagents, workflows and background shell reader"
         role: "API: v2: error",
         phase: "Security",
         status: "done",
-        resultPreview: '"Status: ok"',
+        resultPreview: "Status: ok",
+      },
+      {
+        key: "cid-colon-3",
+        conversationId: "cid-colon-3",
+        typeName: "research",
+        role: "Data: check",
+        phase: "Security",
+        status: "done",
+        resultPreview: '{"ok":true}',
       },
     ]);
+  });
+
+  it("decodes real agy 1.5.28 JSON-encoded transcript tool_calls args, delegated SYSTEM_MESSAGE prompts, and finish/send_message outputs without UUID leaks", async () => {
+    const sessionId = "1f2f8c81-6525-4e50-b3d9-ae7b7996a4ce";
+    const sysDir = path.join(brainDir, sessionId, ".system_generated");
+    const subId = "a9fd43a5-27f2-4a97-a024-c937d34e3194";
+    const wfChildId = "f92f2394-f800-4db4-bb8d-f2b0d61b49d0";
+
+    // Parent transcript matching real agy 1.5.28 double-JSON-encoded tool_calls[].args.
+    await writeJsonl(path.join(sysDir, "logs", "transcript.jsonl"), [
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-11T00:57:56Z",
+        tool_calls: [
+          {
+            name: "run_workflow",
+            args: {
+              Description: JSON.stringify("Run 2-agent Check phase"),
+              Script: JSON.stringify('phase("Check")\nres = await parallel(["A"], run)\nprint(res)\n'),
+            },
+          },
+          {
+            name: "run_command",
+            args: {
+              CommandLine: JSON.stringify("npm run watch"),
+              toolSummary: JSON.stringify("Watch build"),
+              WaitMsBeforeAsync: "500",
+            },
+          },
+        ],
+      },
+      {
+        step_index: 2,
+        type: "GENERIC",
+        status: "RUNNING",
+        created_at: "2026-12-11T00:58:02Z",
+        content: `Created At: 2026-12-11T08:58:02+08:00\nTool is running as a background task with task id: ${sessionId}/task-2`,
+      },
+      {
+        step_index: 3,
+        type: "GENERIC",
+        status: "RUNNING",
+        created_at: "2026-12-11T00:58:02Z",
+        content: `Created At: 2026-12-11T08:58:02+08:00\nTool is running as a background task with task id: ${sessionId}/task-3`,
+      },
+    ]);
+    await writeText(
+      path.join(sysDir, "tasks", "task-2.log"),
+      `- [phase] Check\n- [agent:self] Check A: done (${wfChildId}): "ALPHA_OK"\nOutput:\n{'A': 'ALPHA_OK'}\n`,
+    );
+    await writeText(path.join(sysDir, "tasks", "task-3.log"), "watching...\n");
+
+    // Workflow child transcript with real agy JSON-encoded finish({ result: "\"ALPHA_OK\"" }) + boilerplate GENERIC output.
+    await writeJsonl(path.join(brainDir, wfChildId, ".system_generated", "logs", "transcript.jsonl"), [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: "2026-12-11T00:58:03Z", content: "<USER_REQUEST>\nReply with ALPHA_OK.\n</USER_REQUEST>" },
+      { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-11T00:58:03Z", model: "gemini-3.5-flash-lite", tool_calls: [{ name: "finish", args: { result: JSON.stringify("ALPHA_OK") } }] },
+      { step_index: 2, type: "GENERIC", status: "DONE", created_at: "2026-12-11T00:58:05Z", content: "Created At: 2026-12-11T08:58:05+08:00\nCompleted At: 2026-12-11T08:58:05+08:00\nTask is complete. Summarize what you did and do not call any more tools." },
+    ]);
+
+    // Parallel subagent with real agy 1.5.28 SYSTEM_MESSAGE preamble + JSON-encoded read_file/send_message + terse "Done.".
+    await writeJson(path.join(sysDir, "subagents", `${subId}.json`), {
+      conversationId: subId,
+      subagentDescriptor: { typeName: "research", role: "File Checker" },
+      state: "SUBAGENT_STATE_ALIVE",
+      spawnStepIndex: 4,
+    });
+    await writeJsonl(path.join(brainDir, subId, ".system_generated", "logs", "transcript.jsonl"), [
+      {
+        step_index: 0,
+        source: "SYSTEM",
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        created_at: "2026-12-11T00:57:33Z",
+        content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T00:57:33Z sender=${sessionId} priority=MESSAGE_PRIORITY_HIGH content=Read sample.txt and return the exact build number.\n</SYSTEM_MESSAGE>`,
+      },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-11T00:57:34Z",
+        model: "gemini-4-neon-high",
+        tool_calls: [{ name: "read_file", args: { Path: JSON.stringify("/tmp/ws/sample.txt") } }],
+      },
+      {
+        step_index: 2,
+        type: "GENERIC",
+        status: "DONE",
+        created_at: "2026-12-11T00:57:35Z",
+        content: "Created At: 2026-12-11T08:57:35+08:00\n1: build 42",
+      },
+      {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-11T00:57:37Z",
+        model: "gemini-4-neon-high",
+        tool_calls: [{ name: "send_message", args: { Message: JSON.stringify("The exact build number is 42."), Recipient: JSON.stringify(sessionId) } }],
+      },
+      {
+        step_index: 4,
+        type: "GENERIC",
+        status: "DONE",
+        created_at: "2026-12-11T00:57:39Z",
+        content: `Created At: 2026-12-11T08:57:39+08:00\nMessage sent to "${sessionId}".`,
+      },
+      {
+        step_index: 5,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-11T00:57:40Z",
+        model: "gemini-4-neon-high",
+        content: "Done.",
+      },
+    ]);
+    await writeJson(path.join(sysDir, "messages", "m-sub.json"), {
+      id: "m-sub",
+      sender: subId,
+      timestamp: "2026-12-11T00:57:40Z",
+      content: "The exact build number is 42.",
+    });
+
+    const discovered = await readAntigravityTasks(brainDir, sessionId, { workerLive: true });
+    const wfId = antigravityWorkflowTaskId(sessionId, "task-2");
+    const wfAgentId = antigravityWorkflowAgentTaskId(sessionId, "task-2", wfChildId);
+    const shellId = antigravityShellTaskId(sessionId, "task-3");
+    const subTaskId = antigravitySubagentTaskId(sessionId, subId);
+
+    // Labels, dedup keys, and previews must all be cleanly decoded without surrounding JSON quotes.
+    expect(discovered.workflowLabels.has("run 2-agent check phase")).toBe(true);
+    expect(discovered.shellCommands.has("npm run watch")).toBe(true);
+    expect(discovered.tasks.find((t) => t.id === wfId)?.label).toBe("Run 2-agent Check phase");
+    expect(discovered.tasks.find((t) => t.id === wfAgentId)?.progress).toBe("ALPHA_OK");
+    expect(discovered.tasks.find((t) => t.id === shellId)?.label).toBe("Watch build");
+    expect(discovered.tasks.find((t) => t.id === subTaskId)?.progress).toBe("send_message: The exact build number is 42.");
+
+    // Workflow detail script must be decoded multi-line Python, not an escaped JSON string.
+    const wfDetail = await readAntigravityTaskDetail(brainDir, sessionId, wfId, { workerLive: true });
+    expect(wfDetail?.label).toBe("Run 2-agent Check phase");
+    expect(wfDetail?.script).toBe('phase("Check")\nres = await parallel(["A"], run)\nprint(res)');
+
+    // Workflow child finish entry must show decoded ALPHA_OK instead of boilerplate "Task is complete."
+    const wfChildDetail = await readAntigravityTaskDetail(brainDir, sessionId, wfAgentId, { workerLive: true });
+    expect(wfChildDetail?.output).toBe("ALPHA_OK");
+    expect(wfChildDetail?.entries?.find((e) => e.toolName === "finish")?.output).toBe("ALPHA_OK");
+
+    // Subagent detail must extract clean Prompt, decode tool titles, replace send_message boilerplate, and never leak parent UUID.
+    const subDetail = await readAntigravityTaskDetail(brainDir, sessionId, subTaskId, { workerLive: true });
+    expect(subDetail?.output).toBe("The exact build number is 42.");
+    expect(subDetail?.entries?.[0]).toMatchObject({
+      kind: "system",
+      title: "Prompt",
+      text: "Read sample.txt and return the exact build number.",
+    });
+    expect(subDetail?.entries?.find((e) => e.toolName === "read_file")?.title).toBe("read_file: /tmp/ws/sample.txt");
+    expect(subDetail?.entries?.find((e) => e.toolName === "send_message")).toMatchObject({
+      title: "send_message: The exact build number is 42.",
+      output: "The exact build number is 42.",
+    });
+    const serializedSub = JSON.stringify(subDetail);
+    expect(serializedSub).not.toContain("not actually sent by the user");
+    expect(serializedSub).not.toContain("<SYSTEM_MESSAGE>");
+    expect(serializedSub).not.toContain(sessionId);
+
+    // Scoped streaming monitor must decode toolInput, sanitize send_message Recipient/output, and emit clean final report.
+    const scopedEvents: EngineStreamEvent[] = [];
+    const monitor = new AntigravityScopedMonitor({
+      brainDir,
+      getSessionId: () => sessionId,
+      isWorkerLive: () => true,
+      pollIntervalMs: 50,
+    });
+    monitor.trackSubagentLaunch({ conversationId: subId, role: "File Checker", typeName: "research", parentCallId: "call_sub", emit: (ev) => { scopedEvents.push(ev); } });
+    await monitor.pollNow();
+    await monitor.close();
+    const scopedJson = JSON.stringify(scopedEvents);
+    expect(scopedJson).not.toContain(sessionId);
+    const readTool = scopedEvents.find((e) => e.type === "scoped" && e.event.type === "tool_use" && e.event.toolName === "read_file");
+    expect(readTool?.type === "scoped" && readTool.event.type === "tool_use" ? readTool.event.toolInput : undefined).toEqual({ Path: "/tmp/ws/sample.txt" });
+    const sendResult = scopedEvents.find((e) => e.type === "scoped" && e.event.type === "tool_result" && e.event.toolName === "send_message");
+    expect(sendResult?.type === "scoped" && sendResult.event.type === "tool_result" ? sendResult.event.output : undefined).toBe("Message sent.");
   });
 
   it("keeps shell list/detail exit status consistent past 64KB, ignores background-start notice in output.txt, and strips internal URIs everywhere", async () => {

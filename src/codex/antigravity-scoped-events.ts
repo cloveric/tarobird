@@ -45,6 +45,7 @@ type TrackedChild = {
   source: "subagent" | "workflow_agent";
   workflowTaskKey?: string;
   emittedKeys: Set<string>;
+  emittedAssistantText: boolean;
   closed: boolean;
   lastChangeAt: number;
   lastKnownStatus?: "running" | "done" | "error" | "stopped" | "unknown";
@@ -79,8 +80,9 @@ function cleanMultiline(value: string, max: number): string {
 }
 
 const SENSITIVE_ARG_KEY_RE = /(?:secret|token|api[_-]?key|apikey|password|passwd|authorization|cookie|credential)/i;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function redactToolInput(value: unknown, depth = 0): unknown {
+function redactToolInput(value: unknown, depth = 0, toolName?: string): unknown {
   if (depth > 4) return "[nested]";
   if (typeof value === "string") return cleanMultiline(value, 2000);
   if (typeof value === "number" || typeof value === "boolean" || value === null || value === undefined) return value;
@@ -90,6 +92,9 @@ function redactToolInput(value: unknown, depth = 0): unknown {
     let count = 0;
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (count++ >= 20) break;
+      if (depth === 0 && toolName === "send_message" && k === "Recipient" && typeof v === "string" && UUID_RE.test(v.trim())) {
+        continue;
+      }
       out[k] = SENSITIVE_ARG_KEY_RE.test(k) ? "[redacted]" : redactToolInput(v, depth + 1);
     }
     return out;
@@ -146,7 +151,7 @@ export class AntigravityScopedMonitor {
   private baselineReady = false;
   private baselinePromise: Promise<void> | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
-  private polling = false;
+  private activePoll: Promise<void> | null = null;
   private closed = false;
   private readonly inFlight = new Set<Promise<void>>();
   private readonly pollIntervalMs: number;
@@ -326,11 +331,27 @@ export class AntigravityScopedMonitor {
     return false;
   }
 
+  private async runSerializedPoll(): Promise<void> {
+    if (this.closed) return;
+    if (this.baselinePromise) await this.baselinePromise;
+    if (this.closed) return;
+    await this.pollOnce();
+  }
+
   /** Wait briefly for any pending poll flush; used by tests and clean shutdown. */
   async pollNow(): Promise<void> {
     if (this.closed) return;
-    if (this.baselinePromise) await this.baselinePromise;
-    await this.pollOnce();
+    while (this.activePoll) {
+      await this.activePoll.catch(() => undefined);
+      if (this.closed) return;
+    }
+    const run = this.runSerializedPoll();
+    this.activePoll = run;
+    try {
+      await run;
+    } finally {
+      if (this.activePoll === run) this.activePoll = null;
+    }
   }
 
   async close(finalStatus: "stopped" | "unknown" = "stopped"): Promise<void> {
@@ -383,6 +404,7 @@ export class AntigravityScopedMonitor {
       source: input.source,
       workflowTaskKey: input.workflowTaskKey,
       emittedKeys: new Set(),
+      emittedAssistantText: false,
       closed: false,
       lastChangeAt: Date.now(),
       lastKnownStatus: "running",
@@ -420,15 +442,13 @@ export class AntigravityScopedMonitor {
   }
 
   private async runPollTick(): Promise<void> {
-    if (this.closed || this.polling) return;
-    this.polling = true;
+    if (this.closed || this.activePoll) return;
+    const run = this.runSerializedPoll().catch(() => undefined);
+    this.activePoll = run;
     try {
-      if (this.baselinePromise) await this.baselinePromise;
-      await this.pollOnce();
-    } catch {
-      // Best-effort tailing; never crash the worker.
+      await run;
     } finally {
-      this.polling = false;
+      if (this.activePoll === run) this.activePoll = null;
       if (!this.closed && this.hasMoreWork()) {
         this.schedulePoll(this.pollIntervalMs);
       }
@@ -459,13 +479,18 @@ export class AntigravityScopedMonitor {
       readParentMessages(sessionDir),
       readSubagentMetaFiles(sessionDir),
     ]);
+    if (this.closed) return;
 
     const latestMessageBySender = new Map<string, number>();
+    const latestMessageContentBySender = new Map<string, string>();
     const completionMessageByTaskKey = new Map<string, { content: string; timestamp: number }>();
     const taskPrefix = `${sessionId}/`;
     for (const msg of messages) {
       const prev = latestMessageBySender.get(msg.sender);
-      if (prev === undefined || msg.timestamp > prev) latestMessageBySender.set(msg.sender, msg.timestamp);
+      if (prev === undefined || msg.timestamp >= prev) {
+        latestMessageBySender.set(msg.sender, msg.timestamp);
+        if (msg.content.trim()) latestMessageContentBySender.set(msg.sender, msg.content.trim());
+      }
       if (msg.sender.startsWith(taskPrefix)) {
         const key = msg.sender.slice(taskPrefix.length);
         if (/^task-\d+$/.test(key)) {
@@ -592,6 +617,7 @@ export class AntigravityScopedMonitor {
         continue;
       }
       const tx = await readSessionTranscript(this.options.brainDir, child.conversationId, MAX_TRANSCRIPT_TAIL_BYTES);
+      if (this.closed || child.closed) continue;
       const steps = tx?.steps ?? [];
       if (steps.length > 0) {
         const emittedAny = this.emitNewTranscriptSteps(child, steps);
@@ -599,6 +625,7 @@ export class AntigravityScopedMonitor {
       }
 
       let status: "running" | "done" | "error" | "stopped" | "unknown" = "running";
+      let subagentFinalOutput: string | undefined;
       if (child.source === "subagent") {
         const meta: SubagentMeta = metaByChildId.get(child.conversationId) ?? {
           conversationId: child.conversationId,
@@ -607,6 +634,7 @@ export class AntigravityScopedMonitor {
         };
         const summary = deriveChildSummary(steps);
         status = resolveSubagentStatus(meta, summary, latestMessageBySender.get(child.conversationId), workerLive);
+        subagentFinalOutput = latestMessageContentBySender.get(child.conversationId) ?? summary.output;
       } else {
         const wfInfo = latestWorkflowAgentByChildId.get(child.conversationId);
         const parentWf = child.workflowTaskKey ? this.workflows.get(child.workflowTaskKey) : undefined;
@@ -621,11 +649,15 @@ export class AntigravityScopedMonitor {
       }
 
       if (status !== "running") {
-        // Emit result preview as final assistant text if workflow agent finished via finish() with no text output.
-        if (status === "done" && child.resultPreview && !child.emittedKeys.has("final_preview")) {
+        // Emit final result preview as assistant_text when child finished via finish() or send_message with no text output.
+        const finalPreview = child.resultPreview ?? (!child.emittedAssistantText ? subagentFinalOutput : undefined);
+        if (status === "done" && finalPreview && !child.emittedKeys.has("final_preview")) {
           child.emittedKeys.add("final_preview");
-          const previewText = cleanMultiline(child.resultPreview, 2000);
-          if (previewText) this.emitScoped(child, { type: "assistant_text", text: previewText });
+          const previewText = cleanMultiline(finalPreview, 2000);
+          if (previewText) {
+            child.emittedAssistantText = true;
+            this.emitScoped(child, { type: "assistant_text", text: previewText });
+          }
         }
         child.closed = true;
         this.emitScoped(child, { type: "scope_status", status: status === "unknown" ? "unknown" : status });
@@ -668,7 +700,7 @@ export class AntigravityScopedMonitor {
           this.emitScoped(child, {
             type: "tool_use",
             toolName: tc.name.slice(0, 128),
-            ...(tc.args ? { toolInput: redactToolInput(tc.args) } : {}),
+            ...(tc.args ? { toolInput: redactToolInput(tc.args, 0, tc.name) } : {}),
             toolUseId,
           });
           emitted = true;
@@ -678,7 +710,14 @@ export class AntigravityScopedMonitor {
         if (paired && paired.type === "GENERIC" && paired.status !== "RUNNING" && paired.status !== "PENDING") {
           if (mark(`s${step.stepIndex}:r${i}`)) {
             const stripped = stripInternalLogUriLines(stripStepTimestamps(paired.content ?? ""));
-            const output = stripped ? cleanMultiline(stripped, 6000) : undefined;
+            let output = stripped ? cleanMultiline(stripped, 6000) : undefined;
+            if (tc.name === "send_message" && output && /^Message sent to\s+"?[0-9a-f-]{8,}"?\.?$/i.test(output)) {
+              output = "Message sent.";
+            } else if (tc.name === "finish" && tc.args && "result" in tc.args && (!output || /^Task is complete\./i.test(output))) {
+              const rawResult = typeof tc.args.result === "string" ? tc.args.result : JSON.stringify(tc.args.result, null, 2);
+              const cleaned = cleanMultiline(rawResult, 6000);
+              if (cleaned) output = cleaned;
+            }
             this.emitScoped(child, {
               type: "tool_result",
               toolName: tc.name.slice(0, 128),
@@ -694,6 +733,7 @@ export class AntigravityScopedMonitor {
       if (step.content?.trim() && mark(`s${step.stepIndex}:msg`)) {
         const text = cleanMultiline(step.content, 8000);
         if (text) {
+          child.emittedAssistantText = true;
           this.emitScoped(child, { type: "assistant_text", text });
           emitted = true;
         }

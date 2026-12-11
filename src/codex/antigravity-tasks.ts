@@ -269,6 +269,54 @@ export function antigravityShellTaskId(sessionId: string, taskKey: string): stri
   return `agysh_${createHash("sha256").update(`${sessionId}\0shell\0${taskKey}`).digest("hex").slice(0, 24)}`;
 }
 
+function decodeTranscriptToolArgValue(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  const trimmed = value.trim();
+  if (!trimmed) return value;
+  const isJsonContainer =
+    (trimmed.startsWith("\"") && trimmed.endsWith("\"") && trimmed.length >= 2)
+    || (trimmed.startsWith("{") && trimmed.endsWith("}"))
+    || (trimmed.startsWith("[") && trimmed.endsWith("]"));
+  if (isJsonContainer) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return value;
+    }
+  }
+  if (trimmed === "true") return true;
+  if (trimmed === "false") return false;
+  if (trimmed === "null") return null;
+  if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(trimmed)) {
+    const num = Number(trimmed);
+    if (Number.isFinite(num)) return num;
+  }
+  return value;
+}
+
+function decodeTranscriptToolArgs(raw: unknown): Record<string, unknown> | undefined {
+  const rec = asRecord(raw);
+  if (!rec) return undefined;
+  const decoded: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(rec)) {
+    decoded[key] = decodeTranscriptToolArgValue(value);
+  }
+  return decoded;
+}
+
+function unwrapJsonStringLiteral(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("\"") && trimmed.endsWith("\"") && trimmed.length >= 2) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (typeof parsed === "string") return parsed;
+    } catch {
+      // Keep original text when not a valid JSON string literal.
+    }
+  }
+  return raw;
+}
+
 function parseTranscriptJsonl(raw: string): TranscriptStep[] {
   const steps: TranscriptStep[] = [];
   for (const line of raw.split(/\r?\n/)) {
@@ -293,7 +341,7 @@ function parseTranscriptJsonl(raw: string): TranscriptStep[] {
         const tc = asRecord(item);
         const name = typeof tc?.name === "string" ? tc.name.trim() : "";
         if (!name) continue;
-        toolCalls.push({ name, args: asRecord(tc?.args) });
+        toolCalls.push({ name, args: decodeTranscriptToolArgs(tc?.args) });
       }
     }
     steps.push({
@@ -465,12 +513,27 @@ export function stripStepTimestamps(content: string): string {
   return lines.slice(idx).join("\n").trim();
 }
 
-function extractUserRequestText(content: string): string {
+const TRIVIAL_SUBAGENT_CLOSING_RE = /^(?:done|ok|completed|finished|sent(?:\s+[^.!\n]{0,80})?)\.?$/i;
+
+function extractUserRequestEntry(content: string): { text: string; isDelegatedMessage: boolean } {
   const match = content.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
-  if (match?.[1]?.trim()) return match[1].trim();
-  const sysMatch = content.match(/<SYSTEM_MESSAGE>\s*([\s\S]*?)\s*<\/SYSTEM_MESSAGE>/i);
-  if (sysMatch?.[1]?.trim()) return sysMatch[1].trim();
-  return content.trim();
+  if (match?.[1]?.trim()) {
+    const rawReq = match[1].trim();
+    const unwrapped = rawReq.match(/^<user_message>\s*([\s\S]*?)\s*<\/user_message>$/i);
+    return { text: (unwrapped?.[1] ?? rawReq).trim(), isDelegatedMessage: false };
+  }
+  // Match the innermost <SYSTEM_MESSAGE>...</SYSTEM_MESSAGE> so preamble prose
+  // ("The following is a <SYSTEM_MESSAGE> not actually sent by the user...") is never captured.
+  const sysMatch = content.match(/<SYSTEM_MESSAGE>(?![\s\S]*<SYSTEM_MESSAGE>)\s*([\s\S]*?)\s*<\/SYSTEM_MESSAGE>/i);
+  if (sysMatch?.[1]?.trim()) {
+    const inner = sysMatch[1].trim();
+    const delegated = inner.match(/^\[Message\]\s+[^\n]*?\bcontent=([\s\S]+)$/i);
+    if (delegated?.[1]?.trim()) {
+      return { text: delegated[1].trim(), isDelegatedMessage: true };
+    }
+    return { text: inner, isDelegatedMessage: false };
+  }
+  return { text: content.trim(), isDelegatedMessage: false };
 }
 
 function normalizeStepStatus(raw: string | undefined): "running" | "done" | "error" | "unknown" {
@@ -484,6 +547,7 @@ function normalizeStepStatus(raw: string | undefined): "running" | "done" | "err
 export function deriveChildSummary(steps: TranscriptStep[]): {
   model?: string;
   currentStep?: string;
+  output?: string;
   startedAt?: number;
   updatedAt?: number;
   lastStep?: TranscriptStep;
@@ -494,6 +558,8 @@ export function deriveChildSummary(steps: TranscriptStep[]): {
   let startedAt: number | undefined;
   let updatedAt: number | undefined;
   let latestInputAt: number | undefined;
+  let lastSentMessage: string | undefined;
+  let lastAssistantText: string | undefined;
   let inputTokens = 0;
   let outputTokens = 0;
   let cachedTokens = 0;
@@ -507,6 +573,16 @@ export function deriveChildSummary(steps: TranscriptStep[]): {
     if (step.model) model = step.model;
     if (step.type === "USER_INPUT" || step.type === "SYSTEM_MESSAGE") {
       if (step.createdAt !== undefined) latestInputAt = step.createdAt;
+    }
+    if (step.type === "PLANNER_RESPONSE") {
+      for (const tc of step.toolCalls) {
+        if (tc.name === "send_message" && typeof tc.args?.Message === "string" && tc.args.Message.trim()) {
+          lastSentMessage = tc.args.Message.trim();
+        }
+      }
+      if (step.content?.trim()) {
+        lastAssistantText = step.content.trim();
+      }
     }
     if (step.inputTokens !== undefined || step.outputTokens !== undefined || step.cachedTokens !== undefined) {
       hasUsage = true;
@@ -534,7 +610,11 @@ export function deriveChildSummary(steps: TranscriptStep[]): {
         break;
       }
       if (step.content?.trim()) {
-        currentStep = cleanSingleLine(step.content, 500);
+        const cleanedText = cleanSingleLine(step.content, 500);
+        if (lastSentMessage && TRIVIAL_SUBAGENT_CLOSING_RE.test(cleanedText)) {
+          continue;
+        }
+        currentStep = cleanedText;
         break;
       }
       if (step.thinking?.trim()) {
@@ -553,9 +633,11 @@ export function deriveChildSummary(steps: TranscriptStep[]): {
     }
   }
 
+  const rawOutput = lastSentMessage ?? lastAssistantText;
   return {
     model,
     currentStep,
+    ...(rawOutput ? { output: cleanMultiline(rawOutput, MAX_DETAIL_OUTPUT_CHARS) } : {}),
     startedAt,
     updatedAt,
     lastStep,
@@ -625,7 +707,8 @@ function buildTranscriptEntries(steps: TranscriptStep[]): EngineTaskDetailEntry[
 
   for (const step of steps) {
     if (step.type === "USER_INPUT") {
-      const prompt = cleanMultiline(extractUserRequestText(step.content ?? ""), MAX_DETAIL_ENTRY_TEXT_CHARS);
+      const extracted = extractUserRequestEntry(step.content ?? "");
+      const prompt = cleanMultiline(extracted.text, MAX_DETAIL_ENTRY_TEXT_CHARS);
       if (prompt) {
         entries.push({
           id: `s${step.stepIndex}_prompt`,
@@ -640,12 +723,13 @@ function buildTranscriptEntries(steps: TranscriptStep[]): EngineTaskDetailEntry[
     }
 
     if (step.type === "SYSTEM_MESSAGE") {
-      const body = cleanMultiline(extractUserRequestText(step.content ?? ""), MAX_DETAIL_ENTRY_TEXT_CHARS);
+      const extracted = extractUserRequestEntry(step.content ?? "");
+      const body = cleanMultiline(extracted.text, MAX_DETAIL_ENTRY_TEXT_CHARS);
       if (body && !/^The following is a <SYSTEM_MESSAGE>/i.test(body)) {
         entries.push({
           id: `s${step.stepIndex}_sys`,
           kind: "system",
-          title: "System",
+          title: extracted.isDelegatedMessage ? (step.stepIndex === 0 ? "Prompt" : "Message") : "System",
           text: body,
           status: normalizeStepStatus(step.status),
           createdAt: step.createdAt,
@@ -680,12 +764,12 @@ function buildTranscriptEntries(steps: TranscriptStep[]): EngineTaskDetailEntry[
           const cleaned = cleanMultiline(stripped, MAX_DETAIL_ENTRY_OUTPUT_CHARS);
           if (cleaned) output = cleaned;
         }
-        if (!output && tc.name === "finish" && tc.args && "result" in tc.args) {
+        if (tc.name === "finish" && tc.args && "result" in tc.args && (!output || /^Task is complete\./i.test(output))) {
           const rawResult = typeof tc.args.result === "string" ? tc.args.result : JSON.stringify(tc.args.result, null, 2);
           const cleaned = cleanMultiline(rawResult, MAX_DETAIL_ENTRY_OUTPUT_CHARS);
           if (cleaned) output = cleaned;
         }
-        if (!output && tc.name === "send_message" && typeof tc.args?.Message === "string") {
+        if (tc.name === "send_message" && typeof tc.args?.Message === "string" && (!output || /^Message sent(?:\s+to\b.*)?$/i.test(output))) {
           const cleaned = cleanMultiline(tc.args.Message, MAX_DETAIL_ENTRY_OUTPUT_CHARS);
           if (cleaned) output = cleaned;
         }
@@ -808,7 +892,9 @@ export function parseWorkflowLog(raw: string, truncated: boolean, mtimeMs: numbe
       const rawChildId = idMatch?.[4]?.trim();
       const conversationId = rawChildId && isSafeSegment(rawChildId) ? rawChildId : undefined;
       const rawPreview = idMatch ? idMatch[5] : noIdMatch?.[4];
-      const resultPreview = rawPreview?.trim() ? cleanSingleLine(rawPreview, 2000) : undefined;
+      const resultPreview = rawPreview?.trim()
+        ? cleanSingleLine(unwrapJsonStringLiteral(rawPreview), 2000)
+        : undefined;
       const phaseObj = ensurePhase(currentPhaseName || "Workflow");
       const key = conversationId ?? `${phaseObj.name}::${typeName ?? ""}::${role}`;
       const existing = agentByKey.get(key);
@@ -1489,6 +1575,7 @@ export async function readAntigravityTaskDetail(
       ...(target.meta.typeName ? { typeName: target.meta.typeName } : {}),
       ...(summary.model ? { model: summary.model } : {}),
       ...(summary.currentStep ? { currentStep: summary.currentStep } : {}),
+      ...(summary.output ? { output: summary.output } : {}),
       startedAt: summary.startedAt ?? target.meta.mtimeMs,
       updatedAt: Math.max(summary.updatedAt ?? 0, target.latestParentMessageAt ?? 0, childTx?.mtimeMs ?? 0, target.meta.mtimeMs),
       ...(childTx?.truncated ? { truncated: true } : {}),
