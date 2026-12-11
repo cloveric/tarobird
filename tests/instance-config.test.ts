@@ -22,6 +22,14 @@ afterEach(() => {
 describe("getEngineEffortValidationError", () => {
   it.each([
     ["claude", "ultra", undefined, "Claude effort"],
+    ["claude", "low", "claude-haiku-4-5-20251001", "does not support effort"],
+    ["claude", "high", "claude-haiku-4-5", "does not support effort"],
+    ["claude", "high", "claude-haiku-4.5", "does not support effort"],
+    ["claude", "high", "us.anthropic.claude-haiku-4-5-20251001-v1:0", "does not support effort"],
+    ["claude", "medium", "claude-haiku-4-5@20251001", "does not support effort"],
+    ["claude", "low", "claude-3-5-haiku-20241022", "does not support effort"],
+    ["claude", "low", "claude-3-haiku-20240307", "does not support effort"],
+    ["claude", "low", "claude-haiku-3-5", "does not support effort"],
     ["kimi", "medium", undefined, "Kimi effort"],
     ["antigravity", "ultra", undefined, "Antigravity effort"],
     ["codex", "ultra", "gpt-5.6-luna", "selected Codex model"],
@@ -33,6 +41,13 @@ describe("getEngineEffortValidationError", () => {
 
   it.each([
     ["claude", "max", undefined],
+    ["claude", "low", "haiku"],
+    ["claude", "xhigh", "haiku"],
+    ["claude", "max", "haiku[1m]"],
+    ["claude", "xhigh", "claude-haiku-5-5"],
+    ["claude", "max", "claude-haiku-5-5[1m]"],
+    ["claude", "high", "claude-haiku-5.5"],
+    ["claude", "medium", "claude-haiku-5"],
     ["kimi", "high", undefined],
     ["antigravity", "medium", undefined],
     ["antigravity", "xhigh", undefined],
