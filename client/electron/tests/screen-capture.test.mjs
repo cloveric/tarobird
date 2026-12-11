@@ -1654,3 +1654,90 @@ test('ScreenService preserves active TCP control lease across Hub reset when an 
   assert.ok(service.input.lease, 'TCP lease must survive Hub reset after unactivated framed UDP rtc-failed');
   assert.equal(controlWs.sent.some(m => m.type === 'lease-denied'), false);
 });
+
+test('ScreenRtcSender 90 kHz proof tolerates bounded zero-copy VideoFrame Frame-1 pipeline lag without false clockInvalid, keeps Gen-2 attestation sound, and rejects >250 ms SSRC jumps', async t => {
+  const sent = [];
+  let transformFn, peerRef, wallMs = 50_000, perfMs = 1_641.7, seq = SCREEN_RTC_SEQUENCE_START;
+  const offerSdp = ['v=0', 'm=video 9 UDP/TLS/RTP/SAVPF 96', 'a=rtpmap:96 H264/90000', 'a=fmtp:96 packetization-mode=1;profile-level-id=640033', 'a=recvonly',
+    'a=fingerprint:sha-256 ' + Array(32).fill('aa').join(':'), 'a=candidate:1 1 udp 1 127.0.0.1 9999 typ host'].join('\n');
+  const answerSdp = ['v=0', 'm=video 9 UDP/TLS/RTP/SAVPF 96', 'a=rtpmap:96 H264/90000', 'a=sendonly',
+    'a=fingerprint:sha-256 ' + Array(32).fill('bb').join(':'), 'a=candidate:1 1 udp 1 127.0.0.1 8888 typ host'].join('\n');
+  const sender = new ScreenRtcSender({
+    command: { sessionId: 's1', nonce: 'q'.repeat(43), mode: 'lan', sdp: offerSdp },
+    encode: { width: 2560, height: 1440 },
+    profile: { quality: 'qhd', fps: 60, h264Only: false, bitrate: 3_000_000 },
+    streamGeneration: 1,
+    send: msg => sent.push(msg),
+    nextSequence: () => seq++,
+    now: () => wallMs,
+    perf: () => perfMs,
+    VideoFrame: class { constructor(s) { this.visibleRect = s.visibleRect; } close() {} },
+    rtcEnv: {
+      RTCPeerConnection: class {
+        constructor() { this.connectionState = 'connected'; this.iceConnectionState = 'connected'; this.iceGatheringState = 'complete'; peerRef = this; }
+        async setRemoteDescription() {}
+        addTrack() {
+          const s = {
+            getParameters: () => ({ encodings: [{}] }),
+            setParameters: async () => {},
+            createEncodedStreams: () => ({
+              readable: { pipeThrough(ts) { transformFn = ts.transform; return { pipeTo() { return Promise.resolve(); } }; } },
+              writable: {},
+            }),
+          };
+          this.sender = s;
+          return s;
+        }
+        getTransceivers() { return [{ sender: this.sender, setCodecPreferences() {} }]; }
+        async createAnswer() { return { type: 'answer', sdp: answerSdp }; }
+        async setLocalDescription(d) { this.localDescription = d; }
+        async getStats() { return new Map(); }
+        close() { this.connectionState = 'closed'; }
+      },
+      RTCRtpSender: { getCapabilities: () => ({ codecs: [{ mimeType: 'video/H264', sdpFmtpLine: 'packetization-mode=1;profile-level-id=640033' }] }) },
+      MediaStreamTrackGenerator: class { constructor() { this.writable = { getWriter: () => ({ write: async () => {}, abort: async () => {}, releaseLock() {} }) }; } stop() {} },
+      MediaStream: class {},
+      TransformStream: class { constructor(spec) { this.transform = spec.transform; } },
+    },
+  });
+  t.after(() => sender.close());
+  await sender.open();
+  peerRef.onconnectionstatechange?.();
+  await tick();
+
+  // Frame 1 arrived with ~97 ms capture-to-JS lag (matching real macOS QHD VideoToolbox trace).
+  sender.sample({ visibleRect: { width: 2560, height: 1440 } }, wallMs, 1);
+  await tick();
+  wallMs += 113.1; perfMs += 113.1;
+  transformFn({ type: 'key', getMetadata: () => ({ rtpTimestamp: 90_000 }) }, { enqueue() {} });
+  assert.equal(sent.filter(m => m.type === 'rtc-frame').length, 1);
+
+  // Later frame arrives with minimal lag -> RTP delta (369 ms) exceeds encPerf - firstWrittenPerf (293.1 ms) by 75.9 ms.
+  wallMs += 158.6; perfMs += 158.6;
+  sender.sample({ visibleRect: { width: 2560, height: 1440 } }, wallMs, 1);
+  await tick();
+  wallMs += 21.4; perfMs += 21.4;
+  transformFn({ type: 'delta', getMetadata: () => ({ rtpTimestamp: 90_000 + 369 * 90 }) }, { enqueue() {} });
+  assert.equal(sent.some(m => m.type === 'rtc-failed'), false, 'bounded Frame-1 pipeline lag must not trigger false clockInvalid');
+  const framesAfterLag = sent.filter(m => m.type === 'rtc-frame');
+  assert.equal(framesAfterLag.length, 2);
+  assert.ok(framesAfterLag[1].captureMs <= wallMs, 'conservative captureMs never exceeds current wall clock');
+
+  // Gen-2 reset still rejects delayed pre-reset Gen-1 frames and attests fresh Gen-2 frames cleanly.
+  wallMs += 100; perfMs += 100;
+  sender.onGeneration(2);
+  wallMs += 50; perfMs += 50;
+  sender.sample({ visibleRect: { width: 2560, height: 1440 } }, wallMs, 2);
+  await tick();
+  transformFn({ type: 'key', getMetadata: () => ({ rtpTimestamp: 90_000 + 375 * 90 }) }, { enqueue() {} });
+  assert.equal(sent.filter(m => m.type === 'rtc-frame').length, 2, 'delayed Gen-1 frame rejected after cMin tightening');
+  wallMs += 10; perfMs += 10;
+  transformFn({ type: 'key', getMetadata: () => ({ rtpTimestamp: 90_000 + 520 * 90 }) }, { enqueue() {} });
+  assert.equal(sent.filter(m => m.type === 'rtc-frame').length, 3, 'fresh Gen-2 frame attested');
+  assert.equal(sent.filter(m => m.type === 'rtc-frame')[2].streamGeneration, 2);
+
+  // Discontinuous SSRC / >250 ms future RTP jump still fails closed.
+  wallMs += 10; perfMs += 10;
+  transformFn({ type: 'delta', getMetadata: () => ({ rtpTimestamp: 90_000 + 1_200 * 90 }) }, { enqueue() {} });
+  assert.equal(sent.some(m => m.type === 'rtc-failed'), true, '>250 ms RTP jump still triggers fail()');
+});

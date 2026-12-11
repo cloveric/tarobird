@@ -69,6 +69,7 @@ export class RemoteScreenViewer {
   private readonly rtcHandover: boolean;
   private rtc?: ScreenRtcReceiver;
   private rtcActive = false;
+  private tcpPainted = false;
   private rtcRoute?: ScreenRouteKind;
   private rtcStartedAt = 0;
   private rtcStats?: RtcStats;
@@ -227,6 +228,9 @@ export class RemoteScreenViewer {
   }
   private startRtc() {
     if (this.rtc || this.rtcActive || !this.rtcAllowed || !this.rtcSignaling || !this.visible || this.disposed || !this.stream) return;
+    // HD sessions probe WebRTC decoder capabilities against the authenticated TCP
+    // geometry only after the first TCP picture has painted (TCP-first contract).
+    if (screenQualityProfile(this.join.quality).h264Only && !this.tcpPainted) return;
     if (!this.rtcHandover && (this.controlRequested || this.state.controlling || this.state.pending)) return;
     const rtc = this.rtc = new ScreenRtcReceiver(
       this.join,
@@ -577,6 +581,7 @@ export class RemoteScreenViewer {
               this.metricsTracker.recordFrameRendered({ nowMs: paintAt, latencyMs });
               this.frames.delete(sequence);
               this.send({ type: "ack", frameSequence: sequence, ...(this.reportHeld ? { heldMs } : {}) });
+              this.tcpPainted = true;
               this.startRtc();
             }
           });
@@ -710,7 +715,7 @@ export class RemoteScreenViewer {
     const visible = this.requestedVisible && this.nativeVisible;
     if (this.visible === visible) return;
     this.visible = visible; this.release();
-    if (!visible) { this.rtc?.stop(); this.rtc = undefined; }
+    if (!visible) { this.rtc?.stop(); this.rtc = undefined; this.tcpPainted = false; }
     this.stream = undefined; this.closeDecoder(); this.clearKeyframeTimer(); this.recoveringKeyframe = false; ++this.streamEpoch; this.picture = undefined; this.frames.clear();
     this.metricsTracker.resetStream(this.minimumGeneration);
     this.sendVisibility();

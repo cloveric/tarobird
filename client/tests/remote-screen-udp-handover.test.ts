@@ -854,3 +854,32 @@ it("does not leak controlRequested = true when UDP falls back during pending con
   expect(lab2.viewer.state).toMatchObject({ pending: false, controlling: false });
   lab2.viewer.dispose();
 });
+
+it("HD sessions wait for first TCP paint before probing WebRTC decoder capabilities, and reset that gate across hide/show", async () => {
+  const decodingInfo = vi.fn(async () => ({ supported: true }));
+  vi.stubGlobal("navigator", { mediaCapabilities: { decodingInfo } });
+  const lab = await createLab({ join: { quality: "qhd" } });
+
+  // Stream metadata + timer ticks before any TCP frame paints must NOT probe HD decoder or prepare UDP.
+  lab.tcpStream(1);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(decodingInfo).toHaveBeenCalledTimes(0);
+  expect(lab.requests.filter(r => r.type === "prepare")).toHaveLength(0);
+
+  // First TCP frame paint triggers the HD decoder probe and starts UDP.
+  lab.tcpPaint();
+  await vi.advanceTimersByTimeAsync(50);
+  expect(decodingInfo).toHaveBeenCalledTimes(1);
+  expect(lab.requests.filter(r => r.type === "prepare").length).toBeGreaterThanOrEqual(1);
+
+  // Hide -> show resets tcpPainted so the reopened HD stream again paints TCP before probing.
+  lab.viewer.visibility(false);
+  lab.viewer.visibility(true);
+  lab.tcpStream(2);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(decodingInfo).toHaveBeenCalledTimes(1);
+  lab.tcpPaint();
+  await vi.advanceTimersByTimeAsync(50);
+  expect(decodingInfo).toHaveBeenCalledTimes(2);
+  lab.viewer.dispose();
+});

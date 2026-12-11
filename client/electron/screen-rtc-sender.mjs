@@ -218,11 +218,18 @@ export class ScreenRtcSender {
       this.cMax = Math.min(this.cMax, encPerf - this.rtpAccumMs);
     }
 
-    // Detect clock inversion / SSRC discontinuity.
-    if (this.cMax < this.cMin - 20) {
+    // Zero-copy VideoFrame clones retain Chromium's original OS capture reference
+    // time, so Frame 1 can legitimately predate `firstWrittenPerf` by its initial
+    // capture-to-JS pipeline latency (bounded by MAX_RTP_FUTURE_SLOP_MS). Lower
+    // `cMin` monotonically into that bounded window so `capPerfMin` and `captureMs`
+    // remain sound and conservative, while still rejecting SSRC discontinuities.
+    if (this.cMax < this.firstWrittenPerf - MAX_RTP_FUTURE_SLOP_MS) {
       this.clockInvalid = true;
       this.fail();
       return;
+    }
+    if (this.cMax < this.cMin) {
+      this.cMin = this.cMax;
     }
     const nowWall = this.now();
     const wallDrift = (nowWall - this.firstWrittenWall) - (encPerf - this.firstWrittenPerf);
@@ -242,7 +249,7 @@ export class ScreenRtcSender {
     if (capPerfMin < this.genFirstWrittenPerf - 1) return;
     if (this.lastOldGenWrittenPerf !== undefined && capPerfMin <= this.lastOldGenWrittenPerf + 0.5) return;
 
-    const captureMs = Math.round(this.firstWrittenWall + this.rtpAccumMs);
+    const captureMs = Math.round(this.firstWrittenWall + (this.cMin - this.firstWrittenPerf) + this.rtpAccumMs);
     if (encPerf - capPerfMin > 1800 || nowWall - captureMs > 1800 || captureMs > nowWall + 50) return;
     if (this.genAttested && encPerf - this.lastStamp < SEND_META_EVERY_MS) return;
 
