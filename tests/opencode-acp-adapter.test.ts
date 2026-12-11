@@ -2,7 +2,9 @@ import { EventEmitter } from "node:events";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { engineTaskSnapshotSchema } from "../src/client-protocol/engine-tasks.js";
+import type { SteeringApplication } from "../src/client-protocol/steering-outcome.js";
 import {
   EngineIncompleteResponseError,
   EngineSteeringRejectedError,
@@ -17,7 +19,10 @@ import {
   OpenCodeAcpAdapter,
   type OpenCodeAcpChildProcess,
 } from "../src/codex/opencode-acp-adapter.js";
-import type { SteeringApplication } from "../src/client-protocol/steering-outcome.js";
+import type { GatewayChannel } from "../src/gateway/channel.js";
+import { gatewayEngineTasks } from "../src/gateway/engine-tasks.js";
+import { Bridge, type AccessStoreLike } from "../src/runtime/bridge.js";
+import { bindTaskEventSink } from "../src/runtime/task-input.js";
 
 const tempDirs: string[] = [];
 
@@ -42,7 +47,7 @@ function readStore() {
   try {
     return JSON.parse(fs.readFileSync(STORE_FILE, "utf8"));
   } catch {
-    return { nextSession: 1, sessions: {} };
+    return { nextSession: 1, sessions: {}, cancelledSessions: [], closedSessions: [] };
   }
 }
 
@@ -322,6 +327,9 @@ rl.on("line", async (line) => {
     }
 
     if (method === "session/close") {
+      const store = readStore();
+      store.closedSessions = [...(store.closedSessions || []), params.sessionId];
+      writeStore(store);
       send({ jsonrpc: "2.0", id, result: {} });
       return;
     }
@@ -340,6 +348,9 @@ rl.on("line", async (line) => {
     }
 
     if (method === "session/cancel") {
+      const store = readStore();
+      store.cancelledSessions = [...(store.cancelledSessions || []), params.sessionId];
+      writeStore(store);
       const active = activePrompts.get(params.sessionId);
       if (active) {
         active.cancelled = true;
@@ -760,6 +771,320 @@ rl.on("line", async (line) => {
         return;
       }
 
+      if (text.includes("[SUBAGENT_SCOPED_LIFECYCLE]")) {
+        // 1) Foreground subagent with full thinking + deferred pending tool + diff + recoverable tool failure + text + done
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "tool_call", toolCallId: "tc_fg_sub", name: "subagent", title: "subagent", kind: "think", status: "pending", rawInput: {} },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "tc_fg_sub",
+              status: "in_progress",
+              title: "subagent",
+              rawInput: { agent: "general", description: "Audit auth module" },
+            },
+          },
+        });
+        // Real OpenCode v2.5.1 child-session metadata shape (parent sessionId + _meta["opencode/child-session"])
+        // arrives BEFORE parent tool_call_update reveals sessionID!
+        const childMetaFg = { "opencode/child-session": { id: "ses_fg_1", parentID: s.sessionId, depth: 1, title: "Audit auth module" } };
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Checking auth.ts..." }, _meta: childMetaFg },
+          },
+        });
+        // Child tool 1: pending stub deferred -> in_progress -> failed (recoverable! must NOT close scope!)
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "tool_call", toolCallId: "ses_fg_1:c_tool_1", name: "shell", title: "Audit auth module: shell", kind: "execute", status: "pending", rawInput: {}, _meta: childMetaFg },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "tool_call_update", toolCallId: "ses_fg_1:c_tool_1", status: "in_progress", title: "Audit auth module: grep token", rawInput: { command: "grep token" }, _meta: childMetaFg },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "ses_fg_1:c_tool_1",
+              status: "failed",
+              content: [{ type: "content", content: { type: "text", text: "no matches" } }],
+              rawOutput: { metadata: { exit: 1 } },
+              _meta: childMetaFg,
+            },
+          },
+        });
+        // Child tool 2: edit with diff -> completed
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "tool_call", toolCallId: "ses_fg_1:c_tool_2", name: "edit", title: "Audit auth module: edit", kind: "edit", status: "in_progress", locations: [{ path: "auth.ts" }], rawInput: { path: "auth.ts" }, _meta: childMetaFg },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "ses_fg_1:c_tool_2",
+              status: "completed",
+              content: [
+                { type: "diff", path: "auth.ts", oldText: "const ok = false;\\n", newText: "const ok = true;\\n" },
+                { type: "content", content: { type: "text", text: "patched auth.ts" } },
+              ],
+              _meta: childMetaFg,
+            },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Auth check passed after retry." }, _meta: childMetaFg },
+          },
+        });
+        // Parent tool completes synchronously (foreground, NOT background) carrying sessionID
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "tc_fg_sub",
+              status: "completed",
+              content: [{ type: "content", content: { type: "text", text: "Auth check passed (sessionID: ses_fg_1)." } }],
+              rawOutput: { metadata: { sessionID: "ses_fg_1", status: "completed" } },
+            },
+          },
+        });
+
+        // 2) Background subagent + nested grandchild + failing sibling subagent
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "tool_call", toolCallId: "tc_bg_sub", name: "subagent", title: "subagent", kind: "think", status: "in_progress", rawInput: { agent: "explore", description: "Index codebase" } },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "tc_bg_sub",
+              status: "completed",
+              content: [{ type: "content", content: { type: "text", text: "The subagent is working in the background (sessionID: ses_bg_1)." } }],
+              rawOutput: { metadata: { sessionID: "ses_bg_1", status: "running", truncated: false } },
+            },
+          },
+        });
+        const childMetaGrand = { "opencode/child-session": { id: "ses_grand_1", parentID: "ses_bg_1", depth: 2, title: "Scan packages" } };
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Nested scan" }, _meta: childMetaGrand },
+          },
+        });
+        // Failing foreground subagent
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "tool_call", toolCallId: "tc_err_sub", name: "task", title: "task", kind: "think", status: "in_progress", rawInput: { prompt: "Inspect broken endpoint" } },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "tc_err_sub",
+              status: "failed",
+              content: [{ type: "content", content: { type: "text", text: "Subagent crashed (sessionID: ses_err_1)" } }],
+              rawOutput: { metadata: { sessionID: "ses_err_1" } },
+            },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: s.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Foreground done; background running." } } },
+        });
+        send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+
+        // Post-turn updates from ses_bg_1 AFTER parent prompt returned!
+        setTimeout(() => {
+          const childMetaBg = { "opencode/child-session": { id: "ses_bg_1", parentID: s.sessionId, depth: 1, title: "Index codebase" } };
+          send({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: s.sessionId,
+              update: { sessionUpdate: "tool_call", toolCallId: "ses_bg_1:bg_t1", name: "grep", title: "Index codebase: grep", status: "in_progress", rawInput: { pattern: "export" }, _meta: childMetaBg },
+            },
+          });
+          send({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: s.sessionId,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Post-turn child progress chunk." }, _meta: childMetaBg },
+            },
+          });
+        }, 30);
+        return;
+      }
+
+      if (text.includes("[SUBAGENT_DETACHED_ONLY]")) {
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: { sessionUpdate: "tool_call", toolCallId: "tc_det", name: "subagent", title: "subagent", status: "in_progress", rawInput: { description: "Long runner" } },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "tc_det",
+              status: "completed",
+              content: [{ type: "content", content: { type: "text", text: "The subagent is working in the background (sessionID: ses_det_1)." } }],
+              rawOutput: { metadata: { sessionID: "ses_det_1", status: "running" } },
+            },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: s.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Started long runner." } } },
+        });
+        send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+        return;
+      }
+
+      if (text.includes("[SUBAGENT_PRUNE_STORM]")) {
+        // Spawn 134 completed foreground subagents + 2 still-running background subagents
+        for (let i = 1; i <= 134; i++) {
+          const cid = "ses_done_" + i;
+          const tid = "tc_done_" + i;
+          send({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: s.sessionId,
+              update: { sessionUpdate: "tool_call", toolCallId: tid, name: "subagent", title: "subagent", status: "in_progress", rawInput: { description: "Batch task " + i } },
+            },
+          });
+          send({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: s.sessionId,
+              update: {
+                sessionUpdate: "tool_call_update",
+                toolCallId: tid,
+                status: "completed",
+                content: [{ type: "content", content: { type: "text", text: "done (sessionID: " + cid + ")" } }],
+                rawOutput: { metadata: { sessionID: cid, status: "completed" } },
+              },
+            },
+          });
+        }
+        for (let j = 1; j <= 2; j++) {
+          const cid = "ses_live_" + j;
+          const tid = "tc_live_" + j;
+          send({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: s.sessionId,
+              update: { sessionUpdate: "tool_call", toolCallId: tid, name: "subagent", title: "subagent", status: "in_progress", rawInput: { description: "Live runner " + j } },
+            },
+          });
+          send({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: s.sessionId,
+              update: {
+                sessionUpdate: "tool_call_update",
+                toolCallId: tid,
+                status: "completed",
+                content: [{ type: "content", content: { type: "text", text: "The subagent is working in the background (sessionID: " + cid + ")." } }],
+                rawOutput: { metadata: { sessionID: cid, status: "running" } },
+              },
+            },
+          });
+        }
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: s.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Storm complete." } } },
+        });
+        send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+        return;
+      }
+
+      if (text.includes("[QUERY_CANCEL_LOG]")) {
+        const store = readStore();
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: s.sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: JSON.stringify({ cancelled: store.cancelledSessions || [], closed: store.closedSessions || [] }) },
+            },
+          },
+        });
+        send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+        return;
+      }
+
       if (text.includes("[ECHO_META]")) {
         send({
           jsonrpc: "2.0",
@@ -1139,17 +1464,32 @@ describe("OpenCodeAcpAdapter", () => {
       const defaultModel = await adapter.sendUserMessage(nativeId, { text: "check2", committedConfig: { model: "" } });
       expect(defaultModel.text).toContain("model=openai/gpt-5.4");
 
-      // 6. Post-turn background subagent wakeups are delivered as task_notification & child updates route via sessionID.
+      // 6. Post-turn background subagent wakeups are delivered as task_notification & child updates emit scoped events.
       const wakeEvents: EngineStreamEvent[] = [];
       await adapter.sendUserMessage(nativeId, {
         text: "[SUBAGENT_BG_WAKE]",
         onEngineEvent: (e) => { wakeEvents.push(e); },
       });
-      expect(wakeEvents.some((e) => e.type === "tool_progress" && e.toolUseId === "tc_sub" && e.text.includes("child-progress"))).toBe(true);
+      const childScopedText = wakeEvents.find(
+        (e): e is Extract<EngineStreamEvent, { type: "scoped" }> =>
+          e.type === "scoped" && e.event.type === "assistant_text" && e.event.text.includes("child-progress"),
+      );
+      expect(childScopedText).toBeDefined();
+      expect(childScopedText?.scope).toMatchObject({ kind: "subagent", label: "Check status", parentCallId: "tc_sub" });
+      expect(childScopedText?.detached).toBe(true);
       await new Promise((r) => setTimeout(r, 250));
       const notif = wakeEvents.find((e) => e.type === "task_notification");
       expect(notif).toMatchObject({ type: "task_notification", status: "completed", origin: "bound" });
       expect(notif?.type === "task_notification" && notif.text).toContain("RESULT_42");
+      // Completing the sole waiting background subagent via autonomous wake seals its scope as done.
+      const childDone = wakeEvents.find(
+        (e): e is Extract<EngineStreamEvent, { type: "scoped" }> =>
+          e.type === "scoped"
+          && e.scope.id === childScopedText?.scope.id
+          && e.event.type === "scope_status"
+          && e.event.status === "done",
+      );
+      expect(childDone).toBeDefined();
     } finally {
       await adapter.destroy();
     }
@@ -1552,6 +1892,217 @@ describe("OpenCodeAcpAdapter", () => {
       expect(switchedModel.text).toContain("model=local/plain");
     } finally {
       await adapter.destroy();
+    }
+  });
+
+  it("streams first-class scoped subagent events (foreground + post-turn background + recoverable tool failure + nested grandchild)", async () => {
+    const dir = await makeTempDir("oc-adapter-subagents-");
+    const cli = await createMockOpenCodeCli(dir);
+    const adapter = new OpenCodeAcpAdapter(cli, { workspacePath: dir, mcpServers: [], wakeQuietMs: 60 });
+    const turn1Events: EngineStreamEvent[] = [];
+    const turn2Events: EngineStreamEvent[] = [];
+    try {
+      const s = await adapter.createSession(11);
+      const res1 = await adapter.sendUserMessage(s.sessionId, {
+        text: "[SUBAGENT_SCOPED_LIFECYCLE]",
+        onEngineEvent: (e) => { turn1Events.push(e); },
+      });
+      const nativeId = res1.sessionId!;
+
+      // Foreground subagent arrived BEFORE parent tool_call_update carried sessionID,
+      // recovered from tool 1 failure, emitted diff on tool 2, and sealed cleanly as done ONCE.
+      const scoped1 = turn1Events.filter((e): e is Extract<EngineStreamEvent, { type: "scoped" }> => e.type === "scoped");
+      const fgEvents = scoped1.filter((e) => e.scope.label === "Audit auth module");
+      expect(fgEvents.filter((e) => e.event.type === "scope_status" && e.event.status === "running")).toHaveLength(1);
+      expect(fgEvents.some((e) => e.event.type === "thinking" && e.event.delta === true && e.event.text.includes("Checking auth.ts"))).toBe(true);
+      // Pending child tool stub was deferred until in_progress carried real rawInput.
+      const childTool1Use = fgEvents.find((e) => e.event.type === "tool_use" && e.event.toolUseId === "ses_fg_1:c_tool_1");
+      expect(childTool1Use?.event.type === "tool_use" && childTool1Use.event.toolInput).toEqual({ command: "grep token" });
+      const childTool1Result = fgEvents.find((e) => e.event.type === "tool_result" && e.event.toolUseId === "ses_fg_1:c_tool_1");
+      expect(childTool1Result?.event).toMatchObject({ type: "tool_result", isError: true, exitCode: 1, output: "no matches" });
+      // Tool 2 edit diff + text arrived AFTER tool 1 failure — proving recoverable tool failure did NOT close the scope!
+      const childTool2Result = fgEvents.find((e) => e.event.type === "tool_result" && e.event.toolUseId === "ses_fg_1:c_tool_2");
+      expect(childTool2Result?.event.type === "tool_result" && childTool2Result.event.changes?.[0]?.path).toBe("auth.ts");
+      expect(fgEvents.some((e) => e.event.type === "assistant_text" && e.event.text.includes("Auth check passed"))).toBe(true);
+      const fgTerminals = fgEvents.filter((e) => e.event.type === "scope_status" && e.event.status !== "running");
+      expect(fgTerminals).toHaveLength(1);
+      expect(fgTerminals[0]?.event).toEqual({ type: "scope_status", status: "done" });
+      expect(fgEvents.every((e) => !e.detached)).toBe(true);
+
+      // Failing foreground task subagent sealed cleanly as error with prompt-derived label.
+      const errEvents = scoped1.filter((e) => e.scope.label === "Inspect broken endpoint");
+      expect(errEvents.some((e) => e.event.type === "scope_status" && e.event.status === "running")).toBe(true);
+      expect(errEvents.filter((e) => e.event.type === "scope_status" && e.event.status === "error")).toHaveLength(1);
+
+      // Start a second turn while Turn 1's background subagent is STILL running and emitting post-turn updates!
+      await new Promise((r) => setTimeout(r, 80));
+      await adapter.sendUserMessage(nativeId, {
+        text: "unrelated turn 2",
+        onEngineEvent: (e) => { turn2Events.push(e); },
+      });
+
+      // Post-turn updates from ses_bg_1 must land on turn1Events (retained owner) with detached: true,
+      // MUST NOT leak into turn2Events, and MUST NOT be duplicated by trackWake as task_notification!
+      const bgEvents = turn1Events.filter(
+        (e): e is Extract<EngineStreamEvent, { type: "scoped" }> => e.type === "scoped" && e.scope.label === "Index codebase",
+      );
+      expect(bgEvents.some((e) => e.event.type === "scope_status" && e.event.status === "running" && e.detached === true)).toBe(true);
+      expect(bgEvents.some((e) => e.event.type === "tool_use" && e.event.toolName === "grep" && e.detached === true)).toBe(true);
+      expect(bgEvents.some((e) => e.event.type === "assistant_text" && e.event.text.includes("Post-turn child progress chunk") && e.detached === true)).toBe(true);
+      expect(turn1Events.filter((e) => e.type === "task_notification")).toEqual([]);
+      expect(turn2Events.filter((e) => e.type === "scoped")).toEqual([]);
+
+      // Nested grandchild scope links to parent background scope.
+      const grandEvent = turn1Events.find(
+        (e): e is Extract<EngineStreamEvent, { type: "scoped" }> => e.type === "scoped" && e.scope.label === "Scan packages",
+      );
+      expect(grandEvent?.scope.parentId).toBe(bgEvents[0]?.scope.id);
+      expect(grandEvent?.rootScope?.id).toBe(bgEvents[0]?.scope.id);
+
+      // listTasks() validates strictly against engineTaskSnapshotSchema and reflects running + finished + parentId.
+      const snapshot = engineTaskSnapshotSchema.parse(await adapter.listTasks(nativeId));
+      expect(snapshot.supported).toBe(true);
+      expect(snapshot.foregroundStopScope).toBe("foreground");
+      const bgTask = snapshot.tasks.find((t) => t.label === "Index codebase");
+      const grandTask = snapshot.tasks.find((t) => t.label === "Scan packages");
+      const fgTask = snapshot.tasks.find((t) => t.label === "Audit auth module");
+      const errTask = snapshot.tasks.find((t) => t.label === "Inspect broken endpoint");
+      expect(bgTask).toMatchObject({ kind: "subagent", mode: "background", status: "running", canStop: true, owner: "bound" });
+      expect(bgTask?.id).not.toBe("ses_bg_1"); // opaque worker-scoped handle
+      expect(bgTask?.progress).toContain("Post-turn child progress chunk");
+      expect(grandTask).toMatchObject({ kind: "subagent", mode: "background", status: "running", canStop: true, parentId: bgTask?.id });
+      expect(fgTask).toMatchObject({ kind: "subagent", mode: "foreground", status: "done", canStop: false });
+      expect(errTask).toMatchObject({ kind: "subagent", mode: "foreground", status: "error", canStop: false });
+
+      // hasPendingNativeWork() remains true while detached background subagent is active.
+      expect(adapter.hasPendingNativeWork()).toBe(true);
+
+      // stopTask() rejects unknown/raw/terminal IDs cleanly, then stops bgTask via session/cancel + session/close and cascades to grandchild!
+      expect(await adapter.stopTask("unknown-session", { taskId: bgTask!.id })).toEqual({ outcome: "rejected", reason: "not_ready" });
+      expect(await adapter.stopTask(nativeId, { taskId: "ses_bg_1" })).toEqual({ outcome: "rejected", reason: "stale" });
+      expect(await adapter.stopTask(nativeId, { taskId: fgTask!.id })).toEqual({ outcome: "rejected", reason: "stale" });
+      expect(await adapter.stopTask(nativeId, { taskId: bgTask!.id })).toEqual({ outcome: "accepted" });
+      expect(await adapter.stopTask(nativeId, { taskId: bgTask!.id })).toEqual({ outcome: "rejected", reason: "stale" });
+
+      // Verify ACP wire received both session/cancel and session/close for ses_bg_1.
+      const wireCheck = await adapter.sendUserMessage(nativeId, { text: "[QUERY_CANCEL_LOG]" });
+      const wire = JSON.parse(wireCheck.text) as { cancelled: string[]; closed: string[] };
+      expect(wire.cancelled).toContain("ses_bg_1");
+      expect(wire.closed).toContain("ses_bg_1");
+
+      // Both bgTask and its nested grandchild are now sealed as stopped (once each), and hasPendingNativeWork() is false.
+      const afterStop = engineTaskSnapshotSchema.parse(await adapter.listTasks(nativeId));
+      expect(afterStop.tasks.find((t) => t.id === bgTask!.id)).toMatchObject({ status: "stopped", canStop: false });
+      expect(afterStop.tasks.find((t) => t.id === grandTask!.id)).toMatchObject({ status: "stopped", canStop: false });
+      expect(adapter.hasPendingNativeWork()).toBe(false);
+      expect(
+        turn1Events.filter((e) => e.type === "scoped" && e.scope.id === bgEvents[0]!.scope.id && e.event.type === "scope_status" && e.event.status === "stopped"),
+      ).toHaveLength(1);
+    } finally {
+      await adapter.destroy();
+    }
+  });
+
+  it("protects running background subagents from idle worker reaping, seals all open scopes on destroy, and bounds subagent history at 128", async () => {
+    const dir = await makeTempDir("oc-adapter-subagent-bounds-");
+    const cli = await createMockOpenCodeCli(dir);
+
+    // 1. Idle reaper must NOT kill a worker while a detached background subagent is still running;
+    //    destroy() seals all open child scopes cleanly with scope_status: "stopped".
+    const reapAdapter = new OpenCodeAcpAdapter(cli, {
+      workspacePath: dir,
+      mcpServers: [],
+      idleWorkerTtlMs: 30,
+      idleSweepIntervalMs: 20,
+    });
+    const detachedEvents: EngineStreamEvent[] = [];
+    try {
+      const s = await reapAdapter.createSession(12);
+      const res = await reapAdapter.sendUserMessage(s.sessionId, {
+        text: "[SUBAGENT_DETACHED_ONLY]",
+        onEngineEvent: (e) => { detachedEvents.push(e); },
+      });
+      const nativeId = res.sessionId!;
+      await new Promise((r) => setTimeout(r, 120));
+      // Still alive because ses_det_1 is running!
+      expect(reapAdapter.hasPendingNativeWork()).toBe(true);
+      const snap = await reapAdapter.listTasks(nativeId);
+      expect(snap.tasks).toHaveLength(1);
+      expect(snap.tasks[0]).toMatchObject({ label: "Long runner", status: "running", canStop: true });
+
+      await reapAdapter.destroy();
+      const stopped = detachedEvents.filter(
+        (e): e is Extract<EngineStreamEvent, { type: "scoped" }> =>
+          e.type === "scoped" && e.event.type === "scope_status" && e.event.status === "stopped",
+      );
+      expect(stopped).toHaveLength(1);
+      expect(stopped[0]?.scope.label).toBe("Long runner");
+    } finally {
+      await reapAdapter.destroy();
+    }
+
+    // 2. Bounded pruning (>128 subagents) retains all live running subagents and prunes oldest closed ones.
+    const pruneAdapter = new OpenCodeAcpAdapter(cli, { workspacePath: dir, mcpServers: [] });
+    try {
+      const s = await pruneAdapter.createSession(13);
+      const res = await pruneAdapter.sendUserMessage(s.sessionId, { text: "[SUBAGENT_PRUNE_STORM]" });
+      const snap = engineTaskSnapshotSchema.parse(await pruneAdapter.listTasks(res.sessionId!));
+      expect(snap.tasks.length).toBe(128);
+      const liveLabels = snap.tasks.filter((t) => t.status === "running").map((t) => t.label).sort();
+      expect(liveLabels).toEqual(["Live runner 1", "Live runner 2"]);
+      // Oldest closed tasks (Batch task 1..8) were pruned while newest closed tasks remain.
+      expect(snap.tasks.some((t) => t.label === "Batch task 134")).toBe(true);
+      expect(snap.tasks.some((t) => t.label === "Batch task 1")).toBe(false);
+    } finally {
+      await pruneAdapter.destroy();
+    }
+
+    // 3. Gateway + Bridge end-to-end tasks.list / tasks.stop wiring with sourceInputId enforcement.
+    const gwAdapter = new OpenCodeAcpAdapter(cli, { workspacePath: dir, mcpServers: [] });
+    const stateDir = await makeTempDir("oc-gw-tasks-");
+    try {
+      let boundSessionId = "tarobot-14-gw";
+      const sessions = {
+        getOrCreateSession: vi.fn(async () => ({ sessionId: boundSessionId })),
+        getExistingSession: vi.fn(async () => ({ sessionId: boundSessionId })),
+        bindSession: vi.fn(async (_scope: unknown, nextId: string) => { boundSessionId = nextId; }),
+      };
+      const bridge = new Bridge(
+        { load: vi.fn(), issuePairingCode: vi.fn() } as unknown as AccessStoreLike,
+        sessions,
+        gwAdapter,
+      );
+      const channel = { canSteerConversation: vi.fn(async () => true) } as unknown as GatewayChannel;
+      const runTasks = gatewayEngineTasks(bridge, channel, stateDir);
+
+      const sink = bindTaskEventSink(() => undefined, "msg_owner_1");
+      const res = await gwAdapter.sendUserMessage(boundSessionId, {
+        text: "[SUBAGENT_DETACHED_ONLY]",
+        onEngineEvent: sink,
+      });
+      boundSessionId = res.sessionId!;
+
+      const listed = engineTaskSnapshotSchema.parse(await runTasks("tasks.list", { conversationId: "chat_oc" }));
+      expect(listed.supported).toBe(true);
+      expect(listed.tasks).toHaveLength(1);
+      const taskId = listed.tasks[0]!.id;
+
+      // Wrong sourceInputId is rejected directly at adapter level.
+      expect(await gwAdapter.stopTask(boundSessionId, { taskId, sourceInputId: "msg_other" })).toEqual({ outcome: "rejected", reason: "stale" });
+
+      // Gateway tasks.stop succeeds and stops the OpenCode subagent end-to-end.
+      const stopped = await runTasks("tasks.stop", {
+        conversationId: "chat_oc",
+        userId: "owner_1",
+        taskId,
+        requestId: "req_oc_stop_1",
+      });
+      expect(stopped).toEqual({ outcome: "accepted" });
+
+      const after = engineTaskSnapshotSchema.parse(await runTasks("tasks.list", { conversationId: "chat_oc" }));
+      expect(after.tasks[0]).toMatchObject({ id: taskId, status: "stopped", canStop: false });
+    } finally {
+      await gwAdapter.destroy();
     }
   });
 });

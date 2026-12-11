@@ -33,7 +33,10 @@ import {
   toOpenCodeEffort,
 } from "../runtime/opencode-model-discovery.js";
 import { resolveSearchRoutingSync, SEARCH_CREDENTIAL_KEYS } from "../runtime/search-routing.js";
+import { bindEngineTask, taskEventInput } from "../runtime/task-input.js";
 import { APP_STOP_PROCESS_GRACE_MS, appStopKillOptions } from "../runtime/turn-cancellation.js";
+import type { EngineTask, EngineTaskControlResult, EngineTaskSnapshot } from "../client-protocol/engine-tasks.js";
+import type { RunScope } from "../client-protocol/run.js";
 import { resolveApprovalModeForEngine, type ApprovalMode } from "../state/approval-mode.js";
 import {
   readValidatedConfigFile,
@@ -65,6 +68,7 @@ import {
   type NativeHistoryRejection,
   type NativeHistoryResult,
   type NativeHistoryState,
+  type ScopedEngineEvent,
   type SideCapability,
 } from "./adapter.js";
 import { EngineSessionRestarts, observeEngineProcessExit } from "./engine-session-restart.js";
@@ -144,6 +148,64 @@ type OpenCodeWakeState = {
   openTools: Set<string>;
   timer?: ReturnType<typeof setTimeout>;
   owner?: CodexUserMessageInput["onEngineEvent"];
+  startedAt: number;
+  launchedSubagents: Set<string>;
+};
+
+type OpenCodeSubagentStatus = "running" | "done" | "error" | "stopped" | "unknown";
+
+type ChildSessionMeta = {
+  childSessionId: string;
+  parentSessionId?: string;
+  parentToolCallId?: string;
+  depth?: number;
+  title?: string;
+  status?: string;
+  explicitObject: boolean;
+};
+
+type PendingSubagentTool = {
+  toolCallId: string;
+  label?: string;
+  rawInput?: unknown;
+  background: boolean;
+  startedAt: number;
+  turn?: Turn;
+};
+
+type OpenCodeSubagent = {
+  childSessionId: string;
+  taskId: string;
+  scope: RunScope;
+  rootScope?: RunScope;
+  parentSubagentId?: string;
+  parentToolCallId?: string;
+  turn?: Turn;
+  owner?: CodexUserMessageInput["onEngineEvent"];
+  ownerBound: boolean;
+  sourceInputId?: string;
+  label: string;
+  hasExplicitLabel: boolean;
+  background: boolean;
+  detached: boolean;
+  status: OpenCodeSubagentStatus;
+  closed: boolean;
+  userStopped: boolean;
+  stopping: boolean;
+  activation: number;
+  startedAt: number;
+  updatedAt: number;
+  finishedAt?: number;
+  lastChildUpdateAt: number;
+  hadToolCall: boolean;
+  emittedAssistantText: boolean;
+  launchParentMessageId?: string;
+  parentProgressedAfterAnswer: boolean;
+  assistantProgress: string;
+  progress?: string;
+  tools: Map<string, ToolState>;
+  finishedTools: Set<string>;
+  emitChain: Promise<void>;
 };
 
 type SelectOption = { value: string; name?: string };
@@ -177,6 +239,7 @@ type Turn = {
   costBaselineUsd: number | undefined;
   latestCostUsd: number | undefined;
   toolSeen: boolean;
+  lastParentMessageId?: string;
   locale?: CodexUserMessageInput["locale"];
   onProgress?: CodexUserMessageInput["onProgress"];
   onEngineEvent?: CodexUserMessageInput["onEngineEvent"];
@@ -218,7 +281,10 @@ type Worker = {
   reserved: boolean;
   tools: Map<string, ToolState>;
   finishedTools: Set<string>;
-  childToolBySessionId: Map<string, string>;
+  subagents: Map<string, OpenCodeSubagent>;
+  subagentByTaskId: Map<string, OpenCodeSubagent>;
+  subagentByParentToolId: Map<string, OpenCodeSubagent>;
+  pendingSubagentTools: Map<string, PendingSubagentTool>;
   pendingPermissions: number;
   contextUsage?: { used: number; size: number };
   sessionCostUsd?: number;
@@ -255,7 +321,9 @@ const DEFAULT_IDLE_WORKER_TTL_MS = 2 * 60 * 60_000;
 const DEFAULT_IDLE_SWEEP_INTERVAL_MS = 60_000;
 const MAX_NATIVE_COMMANDS = 500;
 const MAX_FINISHED_TOOLS_PER_WORKER = 512;
-const MAX_CHILD_SESSION_LINKS = 128;
+const MAX_FINISHED_TOOLS_PER_SUBAGENT = 256;
+const MAX_SUBAGENTS_PER_WORKER = 128;
+const MAX_PENDING_SUBAGENT_TOOLS = 128;
 const STOPPED_BY_USER = "Task was stopped by user";
 const NATIVE_COMMAND_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const IMAGE_MIME: Record<string, string> = {
@@ -544,6 +612,193 @@ function matchElicitationOption(options: readonly ElicitationOption[], input: st
     ?? options.find((opt) => opt.label.trim().toLowerCase() === normalized);
 }
 
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function isSubagentToolName(name: string | undefined): boolean {
+  if (!name) return false;
+  const normalized = name.trim().toLowerCase();
+  return normalized === "subagent" || normalized === "task" || normalized === "agent";
+}
+
+function extractSubagentLabel(rawInput: unknown, fallbackTitle?: string): string | undefined {
+  const input = asRecord(rawInput);
+  const direct = [input?.description, input?.title, input?.label, input?.name]
+    .map((v) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : ""))
+    .find(Boolean);
+  if (direct) return direct.slice(0, 500);
+  const role = [input?.role, input?.subagent_type, input?.agent]
+    .map((v) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : ""))
+    .find(Boolean);
+  const promptRaw = typeof input?.prompt === "string" ? input.prompt.replace(/\s+/g, " ").trim() : "";
+  if (promptRaw) {
+    const excerpt = promptRaw.length > 80 ? `${promptRaw.slice(0, 77)}...` : promptRaw;
+    return (role ? `${role}: ${excerpt}` : excerpt).slice(0, 500);
+  }
+  const fallback = typeof fallbackTitle === "string" ? fallbackTitle.replace(/\s+/g, " ").trim() : "";
+  if (fallback && !isSubagentToolName(fallback)) return fallback.slice(0, 500);
+  if (role) return role.slice(0, 500);
+  return undefined;
+}
+
+function extractChildSessionMeta(
+  worker: Worker,
+  notification: SessionNotification,
+  update: Record<string, unknown>,
+): ChildSessionMeta | undefined {
+  const meta = asRecord(update._meta);
+  const childObj = asRecord(meta?.["opencode/child-session"] ?? meta?.childSession);
+  const explicitParentToolCallId = nonEmptyString(
+    meta?.parentToolCallId ?? meta?.["opencode/parentToolCallId"] ?? childObj?.parentToolCallId,
+  );
+  if (childObj) {
+    const id = nonEmptyString(childObj.id ?? childObj.sessionId ?? childObj.sessionID);
+    if (id && id !== worker.sessionId) {
+      const depth = typeof childObj.depth === "number" && Number.isFinite(childObj.depth) ? childObj.depth : undefined;
+      return {
+        childSessionId: id,
+        parentSessionId: nonEmptyString(childObj.parentID ?? childObj.parentId),
+        ...(explicitParentToolCallId ? { parentToolCallId: explicitParentToolCallId } : {}),
+        ...(depth !== undefined ? { depth } : {}),
+        title: nonEmptyString(childObj.title ?? childObj.label),
+        status: nonEmptyString(childObj.status),
+        explicitObject: true,
+      };
+    }
+  }
+  const metaChildId = nonEmptyString(meta?.["opencode/childSessionId"] ?? meta?.childSessionId);
+  if (metaChildId && metaChildId !== worker.sessionId) {
+    return {
+      childSessionId: metaChildId,
+      parentSessionId: nonEmptyString(meta?.parentSessionId ?? meta?.parentID),
+      ...(explicitParentToolCallId ? { parentToolCallId: explicitParentToolCallId } : {}),
+      title: nonEmptyString(meta?.title ?? meta?.label),
+      status: nonEmptyString(meta?.status),
+      explicitObject: false,
+    };
+  }
+  if (notification.sessionId && worker.sessionId && notification.sessionId !== worker.sessionId) {
+    return {
+      childSessionId: notification.sessionId,
+      parentSessionId: nonEmptyString(meta?.parentSessionId ?? meta?.parentID),
+      ...(explicitParentToolCallId ? { parentToolCallId: explicitParentToolCallId } : {}),
+      title: nonEmptyString(meta?.title ?? meta?.label),
+      status: nonEmptyString(meta?.status),
+      explicitObject: false,
+    };
+  }
+  return undefined;
+}
+
+function extractChildSessionIdFromParentTool(
+  worker: Worker,
+  tool: ToolState,
+  update: Record<string, unknown>,
+  textOutput?: string,
+): string | undefined {
+  const rawOutput = asRecord(update.rawOutput);
+  const metadata = asRecord(rawOutput?.metadata);
+  const rawInput = asRecord(tool.rawInput);
+  const meta = asRecord(update._meta);
+  const childObj = asRecord(meta?.["opencode/child-session"] ?? meta?.childSession);
+  const candidates = [
+    nonEmptyString(metadata?.sessionID ?? metadata?.sessionId ?? metadata?.childSessionId),
+    nonEmptyString(rawOutput?.sessionID ?? rawOutput?.sessionId ?? rawOutput?.childSessionId),
+    nonEmptyString(childObj?.id ?? meta?.["opencode/childSessionId"] ?? meta?.childSessionId),
+    nonEmptyString(rawInput?.sessionID ?? rawInput?.sessionId),
+  ];
+  for (const candidate of candidates) {
+    if (candidate && candidate !== worker.sessionId) return candidate;
+  }
+  const text = textOutput || tool.lastOutput;
+  if (text) {
+    const match = /\bsession(?:ID|_id):\s*([A-Za-z0-9_-]+)/i.exec(text);
+    if (match?.[1] && match[1] !== worker.sessionId) return match[1];
+  }
+  return undefined;
+}
+
+function isBackgroundSubagentLaunch(
+  rawInput: unknown,
+  update: Record<string, unknown>,
+  textOutput?: string,
+): boolean {
+  const input = asRecord(rawInput);
+  if (input?.run_in_background === true || input?.background === true || input?.async === true) return true;
+  const rawOutput = asRecord(update.rawOutput);
+  const metadata = asRecord(rawOutput?.metadata);
+  const metaStatus = nonEmptyString(metadata?.status ?? rawOutput?.status)?.toLowerCase() ?? "";
+  if (metaStatus === "running" || metaStatus === "started" || metaStatus === "queued" || metaStatus === "pending") return true;
+  if (textOutput && /\bworking in the background\b/i.test(textOutput)) return true;
+  return false;
+}
+
+function mapChildTerminalStatus(status: string | undefined): Exclude<OpenCodeSubagentStatus, "running"> | undefined {
+  const normalized = status?.trim().toLowerCase();
+  if (!normalized) return undefined;
+  if (normalized === "completed" || normalized === "done" || normalized === "idle" || normalized === "finished" || normalized === "succeeded" || normalized === "success") {
+    return "done";
+  }
+  if (normalized === "failed" || normalized === "error" || normalized === "errored" || normalized === "timeout" || normalized === "timed_out") {
+    return "error";
+  }
+  if (normalized === "stopped" || normalized === "cancelled" || normalized === "canceled" || normalized === "aborted" || normalized === "killed" || normalized === "interrupted") {
+    return "stopped";
+  }
+  return undefined;
+}
+
+function extractToolResultPayload(tool: ToolState, update: Record<string, unknown>): {
+  output?: string;
+  isError: boolean;
+  exitCode?: number;
+  truncated?: true;
+  changes?: Array<{ path: string; diff: string }>;
+} {
+  const rawOutput = asRecord(update.rawOutput);
+  const metadata = asRecord(rawOutput?.metadata);
+  const exitCode = typeof metadata?.exit === "number"
+    ? metadata.exit
+    : typeof metadata?.exitCode === "number"
+      ? metadata.exitCode
+      : typeof rawOutput?.exitCode === "number"
+        ? rawOutput.exitCode
+        : undefined;
+  const truncated = metadata?.truncated === true || rawOutput?.truncated === true ? true : undefined;
+  const changes = tool.diffs?.map((d) => ({
+    path: d.path,
+    diff: unifiedPatchFromTexts(d.oldText, d.newText, RECORDED_DIFF_MAX_CHARS) ?? "",
+  })).filter((c) => c.diff.length > 0);
+  const output = tool.lastOutput ?? (typeof rawOutput?.output === "string" ? rawOutput.output : undefined);
+  const isError = tool.status === "failed" || (exitCode !== undefined && exitCode !== 0);
+  return {
+    ...(output !== undefined ? { output } : {}),
+    isError,
+    ...(exitCode !== undefined ? { exitCode } : {}),
+    ...(truncated ? { truncated: true } : {}),
+    ...(changes && changes.length > 0 ? { changes } : {}),
+  };
+}
+
+function formatChildToolProgress(tool: ToolState, scopeLabel: string): string {
+  const rawTitle = tool.title?.replace(/\s+/g, " ").trim() ?? "";
+  const prefix = `${scopeLabel}: `;
+  const stripped = rawTitle.startsWith(prefix) ? rawTitle.slice(prefix.length).trim() : rawTitle;
+  const summary = stripped && stripped.toLowerCase() !== tool.name.toLowerCase()
+    ? `${tool.name}: ${stripped}`
+    : tool.name;
+  return summary.slice(0, 500);
+}
+
+function extractBaseMessageId(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const colonIdx = trimmed.indexOf(":");
+  return colonIdx > 0 ? trimmed.slice(0, colonIdx) : trimmed;
+}
+
 /**
  * First-class OpenCode CLI adapter built on `opencode acp` (ACP JSON-RPC 2.0 over stdio).
  * Supports streaming text/thinking/tools/diffs/plan/compaction, dynamic model & effort
@@ -631,11 +886,121 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     return steering?.supported !== false;
   }
 
-  hasPendingNativeWork(): boolean {
-    for (const worker of new Set(this.workers.values())) {
-      if (!worker.removed && (worker.turn || worker.reserved || worker.pendingPermissions > 0 || worker.wake !== null)) return true;
+  private hasActiveSubagents(worker: Worker): boolean {
+    for (const sub of worker.subagents.values()) {
+      if (sub.status === "running" && !sub.closed) return true;
     }
     return false;
+  }
+
+  hasPendingNativeWork(): boolean {
+    for (const worker of new Set(this.workers.values())) {
+      if (
+        !worker.removed
+        && (
+          worker.turn
+          || worker.reserved
+          || worker.pendingPermissions > 0
+          || worker.wake !== null
+          || this.hasActiveSubagents(worker)
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async listTasks(sessionId: string): Promise<EngineTaskSnapshot> {
+    if (this.destroyed) return { supported: true, tasks: [], foregroundStopScope: "foreground" };
+    const worker = this.workers.get(sessionId);
+    if (!worker || worker.removed || worker.closing || worker.exited) {
+      return { supported: true, tasks: [], foregroundStopScope: "foreground" };
+    }
+    this.pruneSubagents(worker);
+    const all = [...worker.subagents.values()];
+    const running = all
+      .filter((sub) => sub.status === "running" && !sub.closed)
+      .sort((a, b) => a.startedAt - b.startedAt);
+    const ended = all
+      .filter((sub) => sub.status !== "running" || sub.closed)
+      .sort((a, b) => (b.finishedAt ?? b.updatedAt) - (a.finishedAt ?? a.updatedAt));
+    const keptRunning = running.slice(-MAX_SUBAGENTS_PER_WORKER);
+    const room = Math.max(0, MAX_SUBAGENTS_PER_WORKER - keptRunning.length);
+    const keptEnded = room > 0 ? ended.slice(0, room) : [];
+    const selected = [...keptRunning, ...keptEnded];
+    const visibleChildIds = new Set(selected.map((sub) => sub.childSessionId));
+
+    const tasks: EngineTask[] = selected.map((sub) => {
+      const parentSub = sub.parentSubagentId && visibleChildIds.has(sub.parentSubagentId)
+        ? worker.subagents.get(sub.parentSubagentId)
+        : undefined;
+      return bindEngineTask<EngineTask>({
+        id: sub.taskId,
+        label: (sub.label || "Subagent").slice(0, 500),
+        kind: "subagent",
+        mode: sub.background ? "background" : "foreground",
+        status: sub.status,
+        canStop: sub.status === "running" && !sub.closed,
+        startedAt: sub.startedAt,
+        updatedAt: sub.updatedAt,
+        ...(sub.progress ? { progress: sub.progress.slice(0, 2000) } : {}),
+        ...(parentSub ? { parentId: parentSub.taskId } : {}),
+        owner: sub.ownerBound ? "bound" : "unattributed",
+      }, sub.sourceInputId);
+    });
+
+    return { supported: true, tasks, foregroundStopScope: "foreground" };
+  }
+
+  async stopTask(
+    sessionId: string,
+    input: { taskId: string; sourceInputId?: string },
+  ): Promise<EngineTaskControlResult> {
+    if (this.destroyed) return { outcome: "rejected", reason: "not_ready" };
+    const worker = this.workers.get(sessionId);
+    if (!worker || worker.removed || worker.closing || worker.exited || !worker.sessionId) {
+      return { outcome: "rejected", reason: "not_ready" };
+    }
+    const sub = worker.subagentByTaskId.get(input.taskId);
+    if (!sub || sub.closed || sub.status !== "running" || sub.stopping) {
+      return { outcome: "rejected", reason: "stale" };
+    }
+    if (input.sourceInputId && sub.sourceInputId !== input.sourceInputId) {
+      return { outcome: "rejected", reason: "stale" };
+    }
+    sub.stopping = true;
+    try {
+      try {
+        await worker.connection.agent.notify(acpMethods.agent.session.cancel, { sessionId: sub.childSessionId });
+      } catch {
+        sub.stopping = false;
+        return { outcome: "unknown", reason: "uncertain" };
+      }
+
+      const closeCap = worker.initialized?.agentCapabilities?.sessionCapabilities?.close;
+      if (closeCap && !worker.exited && !worker.removed && !worker.closing) {
+        try {
+          await withTimeout(
+            worker.connection.agent.request(acpMethods.agent.session.close, { sessionId: sub.childSessionId }),
+            this.closeTimeoutMs,
+            "OpenCode ACP child session/close timed out",
+          );
+        } catch (error) {
+          const code = asRecord(error)?.code;
+          if (code !== -32601 && !isMissingSessionError(error)) {
+            sub.stopping = false;
+            return { outcome: "unknown", reason: "uncertain" };
+          }
+        }
+      }
+
+      sub.userStopped = true;
+      await this.finishSubagent(worker, sub, "stopped");
+      return { outcome: "accepted" };
+    } finally {
+      sub.stopping = false;
+    }
   }
 
   sessionRestartPending(sessionId: string): Promise<void> | undefined {
@@ -949,7 +1314,10 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       reserved: false,
       tools: new Map(),
       finishedTools: new Set(),
-      childToolBySessionId: new Map(),
+      subagents: new Map(),
+      subagentByTaskId: new Map(),
+      subagentByParentToolId: new Map(),
+      pendingSubagentTools: new Map(),
       pendingPermissions: 0,
       stderrTail: "",
       lastActivityAt: Date.now(),
@@ -1484,6 +1852,13 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
             finalText = this.formatGoalAck(turn.goalAction, worker.goal, turn.goalObjective, turn.locale);
             this.emit(turn, { type: "assistant_text", text: finalText, sessionId: nativeId });
           }
+          for (const sub of [...worker.subagents.values()]) {
+            if (sub.turn === turn && !sub.closed && sub.status === "running") {
+              if (!sub.background || (sub.parentProgressedAfterAnswer && sub.emittedAssistantText && sub.tools.size === 0)) {
+                void this.finishSubagent(worker, sub, "done");
+              }
+            }
+          }
           this.emit(turn, { type: "result", text: finalText, sessionId: nativeId });
           await turn.eventChain;
           this.settleTurn(turn, {
@@ -1587,8 +1962,27 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     if (turn.inactivityTimer) clearTimeout(turn.inactivityTimer);
     turn.abortCleanup?.();
     turn.approvals.abort();
-    if (turn.worker.turn === turn) turn.worker.turn = null;
-    turn.worker.lastActivityAt = Date.now();
+    const worker = turn.worker;
+    if (worker.turn === turn) worker.turn = null;
+    for (const [toolId, pending] of worker.pendingSubagentTools) {
+      if (pending.turn === turn) worker.pendingSubagentTools.delete(toolId);
+    }
+    const fgStatus: Exclude<OpenCodeSubagentStatus, "running"> = outcome instanceof Error
+      ? (turn.stopRequested ? "stopped" : "error")
+      : "done";
+    for (const sub of [...worker.subagents.values()]) {
+      if (sub.turn === turn) {
+        sub.turn = undefined;
+        if (!sub.closed && sub.status === "running") {
+          if (!sub.background) {
+            void this.finishSubagent(worker, sub, fgStatus);
+          } else if (!(outcome instanceof Error) && sub.parentProgressedAfterAnswer && sub.emittedAssistantText && sub.tools.size === 0) {
+            void this.finishSubagent(worker, sub, "done");
+          }
+        }
+      }
+    }
+    worker.lastActivityAt = Date.now();
     if (outcome instanceof Error) turn.reject(outcome);
     else turn.resolve(outcome);
   }
@@ -1679,23 +2073,31 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     // Ignore session notifications (such as session/load history replay) until the worker is bound to a session.
     if (!worker.sessionId) return;
 
-    // Child-session updates carry a distinct sessionId or child metadata; route to tool_progress
-    // without polluting the parent turn's final assistant_text or parent goal/usage/config state.
+    // Child-session updates carry `_meta["opencode/child-session"]`, `_meta["opencode/childSessionId"]`,
+    // or a distinct `sessionId`. Route them into first-class `type: "scoped"` subagent streams both
+    // during an active turn and after the turn finishes, without ever mutating parent state or trackWake.
+    const childMeta = extractChildSessionMeta(worker, notification, update);
+    if (childMeta) {
+      if (worker.turn && !worker.turn.done) {
+        this.resetInactivityWatchdog(worker, worker.turn);
+      }
+      this.handleChildUpdate(worker, kind, update, childMeta);
+      return;
+    }
+
     const meta = asRecord(update._meta);
-    const isChildSession = Boolean(notification.sessionId && notification.sessionId !== worker.sessionId)
-      || Boolean(meta?.["opencode/childSessionId"] || meta?.childSessionId);
 
     if (kind === "config_option_update") {
-      if (!isChildSession) this.applyConfigOptionsUpdate(worker, update.configOptions);
+      this.applyConfigOptionsUpdate(worker, update.configOptions);
       return;
     }
 
     if (kind === "current_mode_update") {
-      if (!isChildSession && typeof update.currentModeId === "string") worker.currentModeId = update.currentModeId;
+      if (typeof update.currentModeId === "string") worker.currentModeId = update.currentModeId;
       return;
     }
 
-    if (!isChildSession && kind === "session_info_update" && meta && Object.prototype.hasOwnProperty.call(meta, "opencode/goal")) {
+    if (kind === "session_info_update" && meta && Object.prototype.hasOwnProperty.call(meta, "opencode/goal")) {
       const rawGoal = meta["opencode/goal"];
       if (rawGoal === null) {
         worker.goal = null;
@@ -1717,57 +2119,18 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
 
     const turn = worker.turn;
     if (!turn || turn.done) {
-      if (!isChildSession) {
-        if (kind === "usage_update") this.recordUsageUpdate(worker, null, update);
-        this.trackWake(worker, kind, update);
-      }
+      if (kind === "usage_update") this.recordUsageUpdate(worker, null, update);
+      this.trackWake(worker, kind, update);
       return;
     }
     this.resetInactivityWatchdog(worker, turn);
 
-    if (isChildSession) {
-      const childSessionId = typeof meta?.["opencode/childSessionId"] === "string"
-        ? meta["opencode/childSessionId"]
-        : typeof meta?.childSessionId === "string"
-          ? meta.childSessionId
-          : notification.sessionId;
-      const parentToolId = typeof meta?.parentToolCallId === "string"
-        ? meta.parentToolCallId
-        : typeof meta?.["opencode/parentToolCallId"] === "string"
-          ? meta["opencode/parentToolCallId"]
-          : (childSessionId ? worker.childToolBySessionId.get(childSessionId) : undefined);
-      if (parentToolId) {
-        if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
-          const content = asRecord(update.content);
-          if (content?.type === "text" && typeof content.text === "string" && content.text) {
-            this.emit(turn, {
-              type: "tool_progress",
-              toolUseId: parentToolId,
-              text: content.text,
-              delta: true,
-              sessionId: worker.sessionId ?? undefined,
-            });
-          }
-        } else if (kind === "tool_call" || kind === "tool_call_update") {
-          const childToolName = (typeof update.title === "string" && update.title.trim())
-            || (typeof update.name === "string" && update.name.trim())
-            || "";
-          const childStatus = typeof update.status === "string" ? update.status : "";
-          if (childToolName && childStatus && childStatus !== "pending") {
-            this.emit(turn, {
-              type: "tool_progress",
-              toolUseId: parentToolId,
-              text: `[${childStatus}] ${childToolName}\n`,
-              delta: true,
-              sessionId: worker.sessionId ?? undefined,
-            });
-          }
-        }
-      }
-      return;
-    }
-
     if (kind === "agent_message_chunk") {
+      const msgBaseId = extractBaseMessageId(update.messageId);
+      if (msgBaseId) {
+        turn.lastParentMessageId = msgBaseId;
+        this.markParentProgressedForSubagents(worker, turn, msgBaseId);
+      }
       const content = asRecord(update.content);
       if (content?.type === "text" && typeof content.text === "string" && content.text.length > 0) {
         turn.text += content.text;
@@ -1783,6 +2146,11 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     }
 
     if (kind === "agent_thought_chunk") {
+      const msgBaseId = extractBaseMessageId(update.messageId);
+      if (msgBaseId) {
+        turn.lastParentMessageId = msgBaseId;
+        this.markParentProgressedForSubagents(worker, turn, msgBaseId);
+      }
       const content = asRecord(update.content);
       if (content?.type === "text" && typeof content.text === "string" && content.text.length > 0) {
         this.emit(turn, {
@@ -1839,15 +2207,530 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     }
   }
 
+  private markParentProgressedForSubagents(worker: Worker, turn: Turn, msgBaseId: string): void {
+    for (const sub of worker.subagents.values()) {
+      if (
+        sub.turn === turn
+        && sub.background
+        && !sub.closed
+        && sub.status === "running"
+        && sub.hadToolCall
+        && sub.emittedAssistantText
+        && sub.tools.size === 0
+        && msgBaseId !== sub.launchParentMessageId
+      ) {
+        sub.parentProgressedAfterAnswer = true;
+      }
+    }
+  }
+
+  private emitSubagentEvent(worker: Worker, sub: OpenCodeSubagent, event: ScopedEngineEvent): Promise<void> {
+    const turn = worker.turn;
+    const handler = sub.owner ?? (turn && !turn.done ? turn.onEngineEvent : undefined) ?? worker.lastTurnHandler;
+    if (!handler) return Promise.resolve();
+    const detached = sub.detached || sub.background || !turn || turn.done || handler !== turn.onEngineEvent;
+    if (detached) sub.detached = true;
+    const wrapped: Extract<EngineStreamEvent, { type: "scoped" }> = {
+      type: "scoped",
+      scope: sub.scope,
+      ...(sub.rootScope ? { rootScope: sub.rootScope } : {}),
+      origin: "bound",
+      taskId: sub.taskId,
+      ...(detached ? { detached: true } : {}),
+      event,
+    };
+    if (turn && !turn.done && handler === turn.onEngineEvent) {
+      const delivered = turn.eventChain.then(async () => {
+        try {
+          await handler(wrapped);
+        } catch {
+          // Never break ACP stream processing due to observer error.
+        }
+      });
+      turn.eventChain = delivered;
+      sub.emitChain = sub.emitChain.then(() => delivered);
+      return delivered;
+    }
+    const delivered = sub.emitChain.then(async () => {
+      try {
+        await handler(wrapped);
+      } catch {
+        // Never break ACP stream processing due to observer error.
+      }
+    });
+    sub.emitChain = delivered;
+    return delivered;
+  }
+
+  private matchPendingSubagentTool(worker: Worker, explicitParentToolId?: string, labelHint?: string): PendingSubagentTool | undefined {
+    if (explicitParentToolId) {
+      const direct = worker.pendingSubagentTools.get(explicitParentToolId);
+      if (direct) return direct;
+    }
+    const unlinked = [...worker.pendingSubagentTools.values()].filter((p) => !worker.subagentByParentToolId.has(p.toolCallId));
+    if (unlinked.length === 0) return undefined;
+    if (labelHint) {
+      const byLabel = unlinked.filter((p) => p.label && p.label === labelHint);
+      if (byLabel.length === 1) return byLabel[0];
+    }
+    if (unlinked.length === 1) return unlinked[0];
+    return undefined;
+  }
+
+  private ensureSubagent(
+    worker: Worker,
+    childSessionId: string,
+    opts: {
+      parentToolCallId?: string;
+      parentSessionId?: string;
+      label?: string;
+      background?: boolean;
+      turn?: Turn;
+      owner?: CodexUserMessageInput["onEngineEvent"];
+      reopen?: boolean;
+    } = {},
+  ): OpenCodeSubagent {
+    const now = Date.now();
+    const pending = this.matchPendingSubagentTool(worker, opts.parentToolCallId, opts.label);
+    const parentToolCallId = opts.parentToolCallId ?? pending?.toolCallId;
+    const resolvedLabel = opts.label || pending?.label;
+    const background = Boolean(opts.background || pending?.background);
+    const turn = opts.turn ?? pending?.turn;
+    const owner = opts.owner ?? turn?.onEngineEvent ?? worker.lastTurnHandler;
+
+    if (pending && parentToolCallId === pending.toolCallId) {
+      worker.pendingSubagentTools.delete(pending.toolCallId);
+    }
+
+    const parentSub = opts.parentSessionId && opts.parentSessionId !== worker.sessionId
+      ? worker.subagents.get(opts.parentSessionId)
+      : undefined;
+
+    let sub = worker.subagents.get(childSessionId);
+    if (!sub) {
+      const taskId = `oc_sub_${randomUUID().replace(/-/g, "").slice(0, 20)}`;
+      const label = (resolvedLabel || "Subagent").slice(0, 500);
+      const isBg = background || Boolean(parentSub?.background);
+      const scope: RunScope = {
+        id: taskId,
+        kind: "subagent",
+        label: label.slice(0, 512),
+        ...(parentSub ? { parentId: parentSub.scope.id } : {}),
+        ...(parentToolCallId ? { parentCallId: parentToolCallId.slice(0, 512) } : {}),
+      };
+      sub = {
+        childSessionId,
+        taskId,
+        scope,
+        ...(parentSub ? { rootScope: parentSub.rootScope ?? parentSub.scope, parentSubagentId: parentSub.childSessionId } : {}),
+        ...(parentToolCallId ? { parentToolCallId } : {}),
+        ...(turn ? { turn } : {}),
+        ...(owner ? { owner } : {}),
+        ownerBound: Boolean(owner),
+        ...(taskEventInput(owner) ? { sourceInputId: taskEventInput(owner) } : {}),
+        label,
+        hasExplicitLabel: Boolean(resolvedLabel),
+        background: isBg,
+        detached: isBg || !worker.turn || worker.turn.done,
+        status: "running",
+        closed: false,
+        userStopped: false,
+        stopping: false,
+        activation: 1,
+        startedAt: now,
+        updatedAt: now,
+        lastChildUpdateAt: now,
+        hadToolCall: false,
+        emittedAssistantText: false,
+        launchParentMessageId: turn?.lastParentMessageId,
+        parentProgressedAfterAnswer: false,
+        assistantProgress: "",
+        tools: new Map(),
+        finishedTools: new Set(),
+        emitChain: Promise.resolve(),
+      };
+      worker.subagents.set(childSessionId, sub);
+      worker.subagentByTaskId.set(taskId, sub);
+      if (parentToolCallId) worker.subagentByParentToolId.set(parentToolCallId, sub);
+      this.pruneSubagents(worker);
+      void this.emitSubagentEvent(worker, sub, { type: "scope_status", status: "running" });
+      return sub;
+    }
+
+    if (sub.closed) {
+      if (!opts.reopen) return sub;
+      sub.activation += 1;
+      const nextLabel = (resolvedLabel || sub.label || "Subagent").slice(0, 500);
+      const isBg = background || sub.background || Boolean(parentSub?.background);
+      const nextParentCallId = parentToolCallId ?? sub.parentToolCallId;
+      sub.label = nextLabel;
+      sub.hasExplicitLabel = sub.hasExplicitLabel || Boolean(resolvedLabel);
+      sub.background = isBg;
+      sub.detached = isBg || !worker.turn || worker.turn.done;
+      sub.status = "running";
+      sub.closed = false;
+      sub.userStopped = false;
+      sub.stopping = false;
+      sub.finishedAt = undefined;
+      sub.assistantProgress = "";
+      sub.progress = undefined;
+      sub.updatedAt = now;
+      sub.lastChildUpdateAt = now;
+      sub.hadToolCall = false;
+      sub.emittedAssistantText = false;
+      sub.launchParentMessageId = turn?.lastParentMessageId;
+      sub.parentProgressedAfterAnswer = false;
+      sub.tools.clear();
+      sub.finishedTools.clear();
+      if (turn) sub.turn = turn;
+      if (owner) {
+        sub.owner = owner;
+        sub.ownerBound = true;
+        sub.sourceInputId = taskEventInput(owner);
+      }
+      if (nextParentCallId) {
+        sub.parentToolCallId = nextParentCallId;
+        worker.subagentByParentToolId.set(nextParentCallId, sub);
+      }
+      sub.scope = {
+        id: `${sub.taskId}_r${sub.activation}`.slice(0, 128),
+        kind: "subagent",
+        label: nextLabel.slice(0, 512),
+        ...(parentSub ? { parentId: parentSub.scope.id } : sub.scope.parentId ? { parentId: sub.scope.parentId } : {}),
+        ...(nextParentCallId ? { parentCallId: nextParentCallId.slice(0, 512) } : {}),
+      };
+      void this.emitSubagentEvent(worker, sub, { type: "scope_status", status: "running" });
+      return sub;
+    }
+
+    sub.updatedAt = now;
+    if (resolvedLabel && (!sub.hasExplicitLabel || sub.label === "Subagent")) {
+      sub.label = resolvedLabel.slice(0, 500);
+      sub.hasExplicitLabel = true;
+      sub.scope = { ...sub.scope, label: sub.label.slice(0, 512) };
+    }
+    if (parentToolCallId && !sub.parentToolCallId) {
+      sub.parentToolCallId = parentToolCallId;
+      sub.scope = { ...sub.scope, parentCallId: parentToolCallId.slice(0, 512) };
+      worker.subagentByParentToolId.set(parentToolCallId, sub);
+    }
+    if (background && !sub.background) {
+      sub.background = true;
+      sub.detached = true;
+    }
+    if (turn && !sub.turn) sub.turn = turn;
+    if (owner && !sub.owner) {
+      sub.owner = owner;
+      sub.ownerBound = true;
+      sub.sourceInputId = taskEventInput(owner);
+    }
+    return sub;
+  }
+
+  private finishSubagent(
+    worker: Worker,
+    sub: OpenCodeSubagent,
+    status: Exclude<OpenCodeSubagentStatus, "running">,
+  ): Promise<void> {
+    if (sub.closed) return sub.emitChain;
+    const now = Date.now();
+    sub.closed = true;
+    sub.status = status;
+    sub.stopping = false;
+    sub.updatedAt = now;
+    sub.finishedAt = now;
+    sub.turn = undefined;
+    sub.assistantProgress = "";
+    sub.tools.clear();
+    sub.finishedTools.clear();
+    const delivery = this.emitSubagentEvent(worker, sub, { type: "scope_status", status });
+    // Release the per-turn closure once terminal emission is queued so bounded finished
+    // subagents never pin old turn callbacks or run-card controllers in memory.
+    sub.owner = undefined;
+
+    const descendants: Promise<void>[] = [];
+    for (const child of [...worker.subagents.values()]) {
+      if (child.parentSubagentId === sub.childSessionId && !child.closed && child.status === "running") {
+        descendants.push(this.finishSubagent(worker, child, status === "stopped" ? "stopped" : "unknown"));
+      }
+    }
+    this.pruneSubagents(worker);
+    return descendants.length > 0
+      ? Promise.allSettled([delivery, ...descendants]).then(() => undefined)
+      : delivery;
+  }
+
+  private pruneSubagents(worker: Worker): void {
+    if (worker.subagents.size <= MAX_SUBAGENTS_PER_WORKER) return;
+    const closed = [...worker.subagents.values()]
+      .filter((sub) => sub.closed || sub.status !== "running")
+      .sort((a, b) => (a.finishedAt ?? a.updatedAt) - (b.finishedAt ?? b.updatedAt));
+    for (const sub of closed) {
+      if (worker.subagents.size <= MAX_SUBAGENTS_PER_WORKER) break;
+      worker.subagents.delete(sub.childSessionId);
+      worker.subagentByTaskId.delete(sub.taskId);
+      if (sub.parentToolCallId && worker.subagentByParentToolId.get(sub.parentToolCallId) === sub) {
+        worker.subagentByParentToolId.delete(sub.parentToolCallId);
+      }
+    }
+    while (worker.subagents.size > MAX_SUBAGENTS_PER_WORKER) {
+      const oldest = worker.subagents.values().next().value;
+      if (!oldest) break;
+      worker.subagents.delete(oldest.childSessionId);
+      worker.subagentByTaskId.delete(oldest.taskId);
+      if (oldest.parentToolCallId && worker.subagentByParentToolId.get(oldest.parentToolCallId) === oldest) {
+        worker.subagentByParentToolId.delete(oldest.parentToolCallId);
+      }
+    }
+  }
+
+  private sealAllOpenSubagents(
+    worker: Worker,
+    status: Exclude<OpenCodeSubagentStatus, "running">,
+  ): Promise<void> {
+    const deliveries: Promise<void>[] = [];
+    for (const sub of [...worker.subagents.values()]) {
+      if (!sub.closed && sub.status === "running") {
+        deliveries.push(this.finishSubagent(worker, sub, status));
+      }
+    }
+    return deliveries.length > 0 ? Promise.allSettled(deliveries).then(() => undefined) : Promise.resolve();
+  }
+
+  private handleChildUpdate(
+    worker: Worker,
+    kind: string,
+    update: Record<string, unknown>,
+    childMeta: ChildSessionMeta,
+  ): void {
+    if (kind === "config_option_update" || kind === "current_mode_update") return;
+    const existing = worker.subagents.get(childMeta.childSessionId);
+
+    if (kind === "usage_update") {
+      if (existing && !existing.closed) {
+        const now = Date.now();
+        existing.updatedAt = now;
+        existing.lastChildUpdateAt = now;
+      }
+      return;
+    }
+
+    if (kind === "session_info_update") {
+      const meta = asRecord(update._meta);
+      if (!existing && meta && Object.prototype.hasOwnProperty.call(meta, "opencode/goal") && !childMeta.explicitObject) {
+        return;
+      }
+      if (!existing) return;
+      const now = Date.now();
+      existing.updatedAt = now;
+      existing.lastChildUpdateAt = now;
+      const title = nonEmptyString(update.title) ?? childMeta.title;
+      if (title && (!existing.hasExplicitLabel || existing.label === "Subagent")) {
+        existing.label = title.slice(0, 500);
+        existing.hasExplicitLabel = true;
+        existing.scope = { ...existing.scope, label: existing.label.slice(0, 512) };
+      }
+      const terminal = mapChildTerminalStatus(nonEmptyString(update.status) ?? childMeta.status);
+      if (terminal && !existing.closed) {
+        void this.finishSubagent(worker, existing, terminal);
+      }
+      return;
+    }
+
+    if (existing?.closed) return;
+
+    const isChunk = kind === "agent_thought_chunk" || kind === "agent_message_chunk";
+    const isTool = kind === "tool_call" || kind === "tool_call_update";
+    if (!isChunk && !isTool) return;
+
+    let chunkText: string | undefined;
+    if (isChunk) {
+      const content = asRecord(update.content);
+      if (content?.type !== "text" || typeof content.text !== "string" || !content.text.length) return;
+      chunkText = content.text;
+    }
+    if (isTool && (typeof update.toolCallId !== "string" || !update.toolCallId)) return;
+
+    const activeTurn = worker.turn && !worker.turn.done ? worker.turn : undefined;
+    const sub = this.ensureSubagent(worker, childMeta.childSessionId, {
+      parentToolCallId: childMeta.parentToolCallId,
+      parentSessionId: childMeta.parentSessionId,
+      label: childMeta.title,
+      background: !activeTurn,
+      turn: activeTurn,
+      owner: activeTurn?.onEngineEvent ?? worker.lastTurnHandler,
+    });
+    if (sub.closed) return;
+
+    const now = Date.now();
+    sub.updatedAt = now;
+    sub.lastChildUpdateAt = now;
+    sub.parentProgressedAfterAnswer = false;
+
+    if (kind === "agent_thought_chunk" && chunkText) {
+      void this.emitSubagentEvent(worker, sub, {
+        type: "thinking",
+        text: chunkText,
+        delta: true,
+        sessionId: sub.childSessionId,
+      });
+    } else if (kind === "agent_message_chunk" && chunkText) {
+      sub.emittedAssistantText = true;
+      sub.assistantProgress = (sub.assistantProgress + chunkText).slice(-600);
+      const trimmed = sub.assistantProgress.replace(/\s+/g, " ").trim();
+      if (trimmed) sub.progress = trimmed.slice(-500);
+      void this.emitSubagentEvent(worker, sub, {
+        type: "assistant_text",
+        text: chunkText,
+        delta: true,
+        sessionId: sub.childSessionId,
+      });
+    } else if (isTool) {
+      sub.hadToolCall = true;
+      sub.emittedAssistantText = false;
+      sub.assistantProgress = "";
+      this.handleChildToolUpdate(worker, sub, update);
+    }
+
+    const terminal = mapChildTerminalStatus(childMeta.status);
+    if (terminal && !sub.closed) {
+      void this.finishSubagent(worker, sub, terminal);
+    }
+  }
+
+  private handleChildToolUpdate(
+    worker: Worker,
+    sub: OpenCodeSubagent,
+    update: Record<string, unknown>,
+  ): void {
+    const id = typeof update.toolCallId === "string" ? update.toolCallId : "";
+    if (!id || sub.finishedTools.has(id)) return;
+
+    let tool = sub.tools.get(id);
+    if (!tool) {
+      const name = (typeof update.name === "string" && update.name.trim())
+        || (typeof update.title === "string" && update.title.trim())
+        || (typeof update.kind === "string" && update.kind.trim())
+        || "tool";
+      tool = {
+        id,
+        name,
+        kind: typeof update.kind === "string" ? update.kind : undefined,
+        title: typeof update.title === "string" ? update.title : undefined,
+        rawInput: update.rawInput,
+        status: typeof update.status === "string" ? update.status : "pending",
+        emittedUse: false,
+        emittedResult: false,
+        emittedPermission: false,
+      };
+      sub.tools.set(id, tool);
+    }
+
+    if (typeof update.name === "string" && update.name.trim()) tool.name = update.name.trim();
+    if (typeof update.kind === "string" && update.kind.trim()) tool.kind = update.kind.trim();
+    if (typeof update.title === "string" && update.title.trim()) tool.title = update.title.trim();
+    if (update.rawInput !== undefined) tool.rawInput = update.rawInput;
+    if (typeof update.status === "string") tool.status = update.status;
+    const locPath = extractLocationPath(update.locations);
+    if (locPath) tool.locationPath = locPath;
+
+    const textOutput = extractTextFromContent(update.content);
+    if (textOutput) tool.lastOutput = textOutput;
+    const diffs = extractDiffsFromContent(update.content, tool.locationPath);
+    if (diffs.length > 0) tool.diffs = diffs;
+
+    if (!tool.emittedUse && (tool.status === "in_progress" || tool.status === "completed" || tool.status === "failed")) {
+      tool.emittedUse = true;
+      sub.progress = formatChildToolProgress(tool, sub.label);
+      void this.emitSubagentEvent(worker, sub, {
+        type: "tool_use",
+        toolName: tool.name,
+        toolInput: tool.rawInput ?? (tool.title ? { title: tool.title } : undefined),
+        toolUseId: id,
+        sessionId: sub.childSessionId,
+      });
+    }
+
+    if ((tool.status === "completed" || tool.status === "failed") && !tool.emittedResult) {
+      tool.emittedResult = true;
+      const result = extractToolResultPayload(tool, update);
+      // A single tool failure inside a child subagent is recoverable: report tool_result(isError)
+      // without sealing or terminating the child scope itself.
+      void this.emitSubagentEvent(worker, sub, {
+        type: "tool_result",
+        toolUseId: id,
+        toolName: tool.name,
+        ...result,
+        sessionId: sub.childSessionId,
+      });
+      sub.tools.delete(id);
+      sub.finishedTools.add(id);
+      if (sub.finishedTools.size > MAX_FINISHED_TOOLS_PER_SUBAGENT) {
+        const oldest = sub.finishedTools.values().next().value;
+        if (oldest !== undefined) sub.finishedTools.delete(oldest);
+      }
+    }
+  }
+
   private trackWake(worker: Worker, kind: string, update: Record<string, unknown>): void {
     if (!worker.sessionId || worker.removed || worker.closing) return;
     if (kind !== "agent_message_chunk" && kind !== "agent_thought_chunk" && kind !== "tool_call" && kind !== "tool_call_update" && kind !== "usage_update") return;
     if (kind === "usage_update" && !worker.wake) return;
-    const wake = worker.wake ??= { text: "", openTools: new Set(), owner: worker.lastTurnHandler };
+    const wake = worker.wake ??= {
+      text: "",
+      openTools: new Set(),
+      owner: worker.lastTurnHandler,
+      startedAt: Date.now(),
+      launchedSubagents: new Set(),
+    };
     if (wake.timer) clearTimeout(wake.timer);
     wake.timer = undefined;
     const id = typeof update.toolCallId === "string" ? update.toolCallId : undefined;
     const finished = update.status === "completed" || update.status === "failed";
+    if (kind === "tool_call" || kind === "tool_call_update") {
+      const toolName = nonEmptyString(update.name) ?? nonEmptyString(update.title);
+      const textOutput = extractTextFromContent(update.content);
+      const pseudoTool: ToolState = {
+        id: id ?? "",
+        name: toolName ?? "",
+        title: nonEmptyString(update.title),
+        rawInput: update.rawInput,
+        status: typeof update.status === "string" ? update.status : "pending",
+        emittedUse: false,
+        emittedResult: false,
+        emittedPermission: false,
+        lastOutput: textOutput || undefined,
+      };
+      const wakeChildId = extractChildSessionIdFromParentTool(worker, pseudoTool, update, textOutput);
+      const wakeLabel = extractSubagentLabel(update.rawInput, nonEmptyString(update.title));
+      if (id && !wakeChildId && isSubagentToolName(toolName) && update.status === "in_progress") {
+        worker.pendingSubagentTools.set(id, {
+          toolCallId: id,
+          label: wakeLabel,
+          rawInput: update.rawInput,
+          background: true,
+          startedAt: Date.now(),
+        });
+        if (worker.pendingSubagentTools.size > MAX_PENDING_SUBAGENT_TOOLS) {
+          const oldest = worker.pendingSubagentTools.keys().next().value;
+          if (oldest !== undefined) worker.pendingSubagentTools.delete(oldest);
+        }
+      } else if (wakeChildId && (isSubagentToolName(toolName) || isBackgroundSubagentLaunch(update.rawInput, update, textOutput) || (id ? worker.pendingSubagentTools.has(id) : false))) {
+        const pendingTool = id ? worker.pendingSubagentTools.get(id) : undefined;
+        if (id) worker.pendingSubagentTools.delete(id);
+        const sub = this.ensureSubagent(worker, wakeChildId, {
+          parentToolCallId: id,
+          label: wakeLabel ?? pendingTool?.label,
+          background: true,
+          owner: wake.owner ?? worker.lastTurnHandler,
+          reopen: update.status !== "failed",
+        });
+        wake.launchedSubagents.add(wakeChildId);
+        if (update.status === "failed" && !sub.closed) {
+          void this.finishSubagent(worker, sub, "error");
+        }
+      }
+    }
     if (kind === "agent_message_chunk") {
       const content = asRecord(update.content);
       if (content?.type === "text" && typeof content.text === "string") wake.text += content.text;
@@ -1891,6 +2774,29 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     const text = wake.text.trim();
     const handler = wake.owner ?? worker.lastTurnHandler;
     if (!text || !handler || !worker.sessionId) return;
+
+    // OpenCode v2.5.1 delivers background subagent completion by waking the parent session
+    // autonomously without emitting a separate child idle frame. Seal an unambiguously
+    // completed background subagent so its scoped card & /tasks status settle cleanly.
+    if (worker.goal?.status !== "active") {
+      const candidates = [...worker.subagents.values()].filter(
+        (sub) => sub.background
+          && sub.status === "running"
+          && !sub.closed
+          && !wake.launchedSubagents.has(sub.childSessionId)
+          && sub.startedAt <= wake.startedAt
+          && sub.lastChildUpdateAt <= wake.startedAt,
+      );
+      if (candidates.length === 1) {
+        void this.finishSubagent(worker, candidates[0]!, "done");
+      } else if (candidates.length > 1) {
+        const mentioned = candidates.filter((sub) => text.includes(sub.childSessionId));
+        for (const sub of mentioned) {
+          void this.finishSubagent(worker, sub, "done");
+        }
+      }
+    }
+
     const event: EngineStreamEvent = {
       type: "task_notification",
       text,
@@ -1955,17 +2861,14 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     const textOutput = extractTextFromContent(update.content);
     if (textOutput) {
       tool.lastOutput = textOutput;
-      const childSessionMatch = /\bsessionID:\s*(ses_[A-Za-z0-9_-]+)/.exec(textOutput);
-      if (childSessionMatch?.[1]) {
-        worker.childToolBySessionId.set(childSessionMatch[1], id);
-        if (worker.childToolBySessionId.size > MAX_CHILD_SESSION_LINKS) {
-          const oldest = worker.childToolBySessionId.keys().next().value;
-          if (oldest !== undefined) worker.childToolBySessionId.delete(oldest);
-        }
-      }
     }
     const diffs = extractDiffsFromContent(update.content, tool.locationPath);
     if (diffs.length > 0) tool.diffs = diffs;
+
+    const isDelegate = isSubagentToolName(tool.name);
+    const childSessionId = isDelegate ? extractChildSessionIdFromParentTool(worker, tool, update, textOutput) : undefined;
+    const delegateLabel = isDelegate ? extractSubagentLabel(tool.rawInput, tool.title) : undefined;
+    const delegateBg = isDelegate ? isBackgroundSubagentLaunch(tool.rawInput, update, textOutput) : false;
 
     // OpenCode emits an initial `pending` tool_call stub (often with only `{ cwd }` or `{}`),
     // followed by `in_progress` carrying the real command/args/title. Wait until the call leaves
@@ -1981,34 +2884,62 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       });
     }
 
+    if (isDelegate && tool.status !== "pending") {
+      if (childSessionId) {
+        worker.pendingSubagentTools.delete(id);
+        this.ensureSubagent(worker, childSessionId, {
+          parentToolCallId: id,
+          label: delegateLabel,
+          background: delegateBg,
+          turn,
+          owner: turn.onEngineEvent,
+          reopen: tool.status === "in_progress" || (tool.status === "completed" && delegateBg),
+        });
+      } else if (tool.status === "in_progress" && !worker.subagentByParentToolId.has(id)) {
+        worker.pendingSubagentTools.set(id, {
+          toolCallId: id,
+          label: delegateLabel,
+          rawInput: tool.rawInput,
+          background: delegateBg,
+          startedAt: Date.now(),
+          turn,
+        });
+        if (worker.pendingSubagentTools.size > MAX_PENDING_SUBAGENT_TOOLS) {
+          const oldest = worker.pendingSubagentTools.keys().next().value;
+          if (oldest !== undefined) worker.pendingSubagentTools.delete(oldest);
+        }
+      }
+    }
+
     if ((tool.status === "completed" || tool.status === "failed") && !tool.emittedResult) {
       tool.emittedResult = true;
-      const rawOutput = asRecord(update.rawOutput);
-      const metadata = asRecord(rawOutput?.metadata);
-      const exitCode = typeof metadata?.exit === "number"
-        ? metadata.exit
-        : typeof metadata?.exitCode === "number"
-          ? metadata.exitCode
-          : typeof rawOutput?.exitCode === "number"
-            ? rawOutput.exitCode
-            : undefined;
-      const truncated = metadata?.truncated === true || rawOutput?.truncated === true ? true : undefined;
-      const changes = tool.diffs?.map((d) => ({
-        path: d.path,
-        diff: unifiedPatchFromTexts(d.oldText, d.newText, RECORDED_DIFF_MAX_CHARS) ?? "",
-      })).filter((c) => c.diff.length > 0);
+      const result = extractToolResultPayload(tool, update);
 
       this.emit(turn, {
         type: "tool_result",
         toolUseId: id,
         toolName: tool.name,
-        output: tool.lastOutput ?? (typeof rawOutput?.output === "string" ? rawOutput.output : undefined),
-        isError: tool.status === "failed" || (exitCode !== undefined && exitCode !== 0),
-        ...(exitCode !== undefined ? { exitCode } : {}),
-        ...(truncated ? { truncated: true } : {}),
-        ...(changes && changes.length > 0 ? { changes } : {}),
+        ...result,
         sessionId: worker.sessionId ?? undefined,
       });
+
+      if (isDelegate) {
+        worker.pendingSubagentTools.delete(id);
+        const linked = (childSessionId ? worker.subagents.get(childSessionId) : undefined)
+          ?? worker.subagentByParentToolId.get(id);
+        if (linked && !linked.closed) {
+          if (tool.status === "failed") {
+            void this.finishSubagent(worker, linked, "error");
+          } else if (delegateBg) {
+            linked.background = true;
+            linked.detached = true;
+          } else {
+            const rawMetaStatus = nonEmptyString(asRecord(asRecord(update.rawOutput)?.metadata)?.status);
+            const terminalStatus = mapChildTerminalStatus(rawMetaStatus) ?? "done";
+            void this.finishSubagent(worker, linked, terminalStatus);
+          }
+        }
+      }
 
       worker.tools.delete(id);
       worker.finishedTools.add(id);
@@ -2020,7 +2951,27 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
   }
 
   private async handlePermission(worker: Worker, request: RequestPermissionRequest): Promise<RequestPermissionResponse> {
-    if (!worker || worker.removed || !worker.sessionId || request.sessionId !== worker.sessionId) {
+    const toolCall = asRecord(request.toolCall) ?? {};
+    const toolCallId = typeof toolCall.toolCallId === "string" ? toolCall.toolCallId : undefined;
+    const toolCallMeta = asRecord(toolCall._meta);
+    const toolChildObj = asRecord(toolCallMeta?.["opencode/child-session"] ?? toolCallMeta?.childSession);
+    const toolChildId = nonEmptyString(
+      toolChildObj?.id ?? toolCallMeta?.["opencode/childSessionId"] ?? toolCallMeta?.childSessionId,
+    );
+    let childSub = request.sessionId && request.sessionId !== worker.sessionId
+      ? worker.subagents.get(request.sessionId)
+      : toolChildId
+        ? worker.subagents.get(toolChildId)
+        : undefined;
+    if (!childSub && toolCallId) {
+      for (const candidate of worker.subagents.values()) {
+        if (!candidate.closed && candidate.tools.has(toolCallId)) {
+          childSub = candidate;
+          break;
+        }
+      }
+    }
+    if (!worker || worker.removed || !worker.sessionId || (request.sessionId !== worker.sessionId && !childSub)) {
       return { outcome: { outcome: "cancelled" } };
     }
     const options = Array.isArray(request.options) ? request.options : [];
@@ -2039,8 +2990,6 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       return reject ? { outcome: { outcome: "selected", optionId: reject } } : { outcome: { outcome: "cancelled" } };
     }
 
-    const toolCall = asRecord(request.toolCall) ?? {};
-    const toolCallId = typeof toolCall.toolCallId === "string" ? toolCall.toolCallId : undefined;
     const toolName = (typeof toolCall.name === "string" && toolCall.name.trim())
       || (typeof toolCall.title === "string" && toolCall.title.trim())
       || (typeof toolCall.kind === "string" && toolCall.kind.trim())
@@ -2048,26 +2997,49 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     const toolInput = toolCall.rawInput ?? (toolCall.title ? { title: toolCall.title } : {});
 
     if (toolCallId) {
-      const tracked = worker.tools.get(toolCallId);
-      if (tracked && !tracked.emittedUse) {
-        tracked.name = toolName;
-        tracked.rawInput = toolInput;
-        tracked.emittedUse = true;
+      if (childSub && !childSub.closed) {
+        const tracked = childSub.tools.get(toolCallId);
+        if (tracked && !tracked.emittedUse) {
+          tracked.name = toolName;
+          tracked.rawInput = toolInput;
+          tracked.emittedUse = true;
+          void this.emitSubagentEvent(worker, childSub, {
+            type: "tool_use",
+            toolName,
+            toolInput,
+            toolUseId: toolCallId,
+            sessionId: childSub.childSessionId,
+          });
+        }
+        void this.emitSubagentEvent(worker, childSub, {
+          type: "permission_request",
+          toolName,
+          toolInput,
+          toolUseId: toolCallId,
+          sessionId: childSub.childSessionId,
+        });
+      } else {
+        const tracked = worker.tools.get(toolCallId);
+        if (tracked && !tracked.emittedUse) {
+          tracked.name = toolName;
+          tracked.rawInput = toolInput;
+          tracked.emittedUse = true;
+          this.emit(turn, {
+            type: "tool_use",
+            toolName,
+            toolInput,
+            toolUseId: toolCallId,
+            sessionId: worker.sessionId,
+          });
+        }
         this.emit(turn, {
-          type: "tool_use",
+          type: "permission_request",
           toolName,
           toolInput,
           toolUseId: toolCallId,
           sessionId: worker.sessionId,
         });
       }
-      this.emit(turn, {
-        type: "permission_request",
-        toolName,
-        toolInput,
-        toolUseId: toolCallId,
-        sessionId: worker.sessionId,
-      });
     }
 
     const approval: EngineApprovalRequest = {
@@ -2874,6 +3846,8 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
 
   private failWorker(worker: Worker, error: Error): void {
     worker.failure ??= error;
+    void this.sealAllOpenSubagents(worker, "stopped");
+    worker.pendingSubagentTools.clear();
     const turn = worker.turn;
     if (turn && !turn.done) {
       const usage = this.mergeTurnUsage(turn, turn.usage);
@@ -2902,6 +3876,8 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     worker.closing = (async () => {
       if (worker.wake?.timer) clearTimeout(worker.wake.timer);
       worker.wake = null;
+      const sealed = this.sealAllOpenSubagents(worker, "stopped");
+      worker.pendingSubagentTools.clear();
       const turn = worker.turn;
       if (error) worker.failure ??= error;
       this.removeWorker(worker);
@@ -2912,6 +3888,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
           : (error ?? new Error("OpenCode ACP worker was closed"));
         this.settleTurn(turn, withFailedTurnUsage(failure, usage));
       }
+      await sealed;
       const closeCap = worker.initialized?.agentCapabilities?.sessionCapabilities?.close;
       if (worker.sessionId && closeCap && !worker.exited) {
         await withTimeout(
@@ -2932,7 +3909,15 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     try {
       const now = Date.now();
       for (const worker of new Set(this.workers.values())) {
-        if (worker.removed || worker.rejectStart || worker.turn || worker.reserved || worker.pendingPermissions > 0 || worker.wake !== null) continue;
+        if (
+          worker.removed
+          || worker.rejectStart
+          || worker.turn
+          || worker.reserved
+          || worker.pendingPermissions > 0
+          || worker.wake !== null
+          || this.hasActiveSubagents(worker)
+        ) continue;
         if (now - worker.lastActivityAt < this.idleWorkerTtlMs) continue;
         void this.closeWorker(worker);
       }
