@@ -10,6 +10,7 @@ import {
   inferCompletionStatus,
   isBackgroundTaskStartNotice,
   isSafeSegment,
+  lateWorkflowStartedAt,
   parseWorkflowLog,
   readBoundedText,
   readParentMessages,
@@ -258,14 +259,18 @@ export class AntigravityScopedMonitor {
     if (!sessionId) return;
 
     if (input.taskKey && /^task-\d+$/.test(input.taskKey)) {
-      let startedAt = Date.now();
+      let startedAt: number | undefined;
       if (input.parentCallId) {
         for (const p of this.pending) {
-          if (p.kind === "workflow" && p.parentCallId === input.parentCallId && p.createdAt < startedAt) {
+          if (p.kind === "workflow" && p.parentCallId === input.parentCallId && (startedAt === undefined || p.createdAt < startedAt)) {
             startedAt = p.createdAt;
           }
         }
       }
+      // Without the pending launch record (pruned after 30 s, or the call was first seen
+      // already completed) "now" is when run_workflow returned, which can be after the
+      // first children were created, so use the same wide margin as a log-derived start.
+      startedAt ??= lateWorkflowStartedAt(Date.now());
       this.cancelPendingWorkflow(input.parentCallId);
       if (!this.workflows.has(input.taskKey) && !this.retiredWorkflows.has(input.taskKey)) {
         const stepNum = Number(input.taskKey.slice("task-".length));

@@ -30,6 +30,17 @@ const MAX_DETAIL_ENTRY_TEXT_CHARS = 8_000;
 const MAX_DETAIL_ENTRY_OUTPUT_CHARS = 6_000;
 const MAX_WORKFLOW_CHILD_HEAD_BYTES = 64 * 1024;
 export const WORKFLOW_CHILD_CLOCK_SKEW_MS = 5_000;
+/**
+ * Total margin when the workflow start is only known from a time observed after the
+ * workflow was already running (task-N.log birthtime, or the run_workflow completion
+ * notification without an earlier launch record). Real agy runs created task-N.log up
+ * to ~10 s after the first child folders; 60 s leaves 6x headroom over that while still
+ * rejecting conversations that were opened well before the workflow.
+ */
+export const WORKFLOW_CHILD_LATE_START_MARGIN_MS = 60_000;
+const MAX_PASSED_WORKFLOW_CHILD_HEADS = 512;
+/** Transcript heads that already passed the post-start check, keyed by cutoff, inode and real path. */
+const passedWorkflowChildHeads = new Set<string>();
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 type TaskStatus = EngineTask["status"];
@@ -1258,7 +1269,8 @@ function earliestStepTimestamp(steps: readonly TranscriptStep[]): number | undef
  * Real `agy 1.5.28` workflow agents do not register in `subagents/*.json`, so
  * ownership is enforced by rejecting unsafe/self/excluded/symlink IDs and requiring
  * any existing child directory & transcript to have been created at or after
- * `workflowStartedAt - WORKFLOW_CHILD_CLOCK_SKEW_MS`.
+ * `workflowStartedAt - WORKFLOW_CHILD_CLOCK_SKEW_MS`. With an unknown start an
+ * existing child is allowed but not readable.
  */
 export async function validateWorkflowChild(
   brainDir: string,
@@ -1304,10 +1316,12 @@ export async function validateWorkflowChild(
     }
   }
 
-  // Existing directory under brainDir: fail closed unless workflowStartedAt is known
-  // and the child directory/transcript were created at or after workflow start.
+  // Existing directory under brainDir: without a trustworthy workflow start the age
+  // check cannot run, so keep the row visible (data from the log only) but never read
+  // the child transcript. Otherwise require the child directory/transcript to be
+  // created at or after workflow start.
   if (workflowStartedAt === undefined || !Number.isFinite(workflowStartedAt)) {
-    return { status: "reject" };
+    return { status: "allow", readable: false };
   }
   const cutoff = workflowStartedAt - WORKFLOW_CHILD_CLOCK_SKEW_MS;
 
@@ -1338,28 +1352,48 @@ export async function validateWorkflowChild(
   if (hasValidBirthtime(txStat) && txStat.birthtimeMs < cutoff) return { status: "reject" };
   if (txStat.mtimeMs < cutoff) return { status: "reject" };
 
-  const headRead = await readBoundedText(realTxPath, MAX_WORKFLOW_CHILD_HEAD_BYTES, false);
-  if (headRead) {
-    const firstStepAt = earliestStepTimestamp(parseTranscriptJsonl(headRead.text));
+  // The head check reads up to 64 KB; once a transcript passed it for this cutoff its
+  // first steps do not change, so skip the read for the same file (inode) afterwards.
+  const headKey = `${cutoff}\0${txStat.ino}\0${realTxPath}`;
+  if (!passedWorkflowChildHeads.has(headKey)) {
+    const headRead = await readBoundedText(realTxPath, MAX_WORKFLOW_CHILD_HEAD_BYTES, false);
+    const firstStepAt = headRead ? earliestStepTimestamp(parseTranscriptJsonl(headRead.text)) : undefined;
     if (firstStepAt !== undefined && firstStepAt < cutoff) {
       return { status: "reject" };
+    }
+    if (firstStepAt !== undefined) {
+      passedWorkflowChildHeads.add(headKey);
+      if (passedWorkflowChildHeads.size > MAX_PASSED_WORKFLOW_CHILD_HEADS) {
+        const oldest = passedWorkflowChildHeads.values().next().value;
+        if (oldest !== undefined) passedWorkflowChildHeads.delete(oldest);
+      }
     }
   }
 
   return { status: "allow", readable: true };
 }
 
+/**
+ * Turns a start time observed only after the workflow was already running into the
+ * value passed to validateWorkflowChild, so the total margin becomes
+ * WORKFLOW_CHILD_LATE_START_MARGIN_MS instead of WORKFLOW_CHILD_CLOCK_SKEW_MS.
+ */
+export function lateWorkflowStartedAt(observedAt: number): number {
+  return observedAt - (WORKFLOW_CHILD_LATE_START_MARGIN_MS - WORKFLOW_CHILD_CLOCK_SKEW_MS);
+}
+
 async function resolveWorkflowStartedAt(rec: BackgroundStepRecord): Promise<number | undefined> {
   if (rec.startedAt !== undefined && Number.isFinite(rec.startedAt)) return rec.startedAt;
-  for (const candidatePath of [rec.logPath, rec.outputPath]) {
-    if (!candidatePath) continue;
-    try {
-      const info = await stat(candidatePath);
-      if (!info.isFile()) continue;
-      if (hasValidBirthtime(info)) return info.birthtimeMs;
-    } catch {
-      continue;
-    }
+  // The run_workflow step has dropped out of the parent transcript window. task-N.log
+  // can be created several seconds after the first child folders, so its birthtime only
+  // gives a late start. steps/N/output.txt is written when the workflow finishes and is
+  // not a start time at all; with no log, children stay visible but unread.
+  if (!rec.logPath) return undefined;
+  try {
+    const info = await stat(rec.logPath);
+    if (info.isFile() && hasValidBirthtime(info)) return lateWorkflowStartedAt(info.birthtimeMs);
+  } catch {
+    // No task log.
   }
   return undefined;
 }

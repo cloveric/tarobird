@@ -1,5 +1,5 @@
 import { generateKeyPairSync, randomBytes, sign, verify } from "node:crypto";
-import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { WebSocket } from "ws";
@@ -54,6 +54,46 @@ async function writeJson(filePath: string, value: unknown): Promise<void> {
 async function writeText(filePath: string, value: string): Promise<void> {
   await mkdir(path.dirname(filePath), { recursive: true });
   await writeFile(filePath, value, "utf8");
+}
+
+/** Writes a child transcript and backdates the child folder + transcript (mtime, and birthtime on APFS) to `atMs`. */
+async function writeBackdatedChild(brainDir: string, childId: string, atMs: number, marker: string, model = "gemini-3.5-flash"): Promise<void> {
+  const txPath = path.join(brainDir, childId, ".system_generated", "logs", "transcript.jsonl");
+  await writeJsonl(txPath, [
+    { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: new Date(atMs).toISOString(), content: `<USER_REQUEST>${marker}</USER_REQUEST>` },
+    { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: new Date(atMs + 500).toISOString(), model, content: marker },
+  ]);
+  await utimes(txPath, new Date(atMs), new Date(atMs));
+  await utimes(path.join(brainDir, childId), new Date(atMs), new Date(atMs));
+}
+
+/** Parent transcript whose run_workflow step is followed by >512 KB of later steps, so the tail read no longer sees it. */
+async function writeParentWithWorkflowStepOutOfWindow(sysDir: string, sessionId: string, taskKey: string, startMs: number): Promise<void> {
+  const filler = "later step ".repeat(100);
+  await writeJsonl(path.join(sysDir, "logs", "transcript.jsonl"), [
+    { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: new Date(startMs - 2_000).toISOString(), content: "<USER_REQUEST>Run workflow</USER_REQUEST>" },
+    {
+      step_index: 1,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: new Date(startMs - 1_000).toISOString(),
+      tool_calls: [{ name: "run_workflow", args: { Description: "Out of window workflow", Script: 'phase("Build")' } }],
+    },
+    {
+      step_index: 2,
+      type: "GENERIC",
+      status: "RUNNING",
+      created_at: new Date(startMs).toISOString(),
+      content: `Tool is running as a background task with task id: ${sessionId}/${taskKey}`,
+    },
+    ...Array.from({ length: 600 }, (_, i) => ({
+      step_index: 3 + i,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: new Date(startMs + 60_000).toISOString(),
+      content: filler,
+    })),
+  ]);
 }
 
 describe("Antigravity parallel subagents, workflows and background shell reader", () => {
@@ -1498,8 +1538,8 @@ describe("Antigravity parallel subagents, workflows and background shell reader"
     const legitDetail = await readAntigravityTaskDetail(brainDir, sessionId, legitTaskId, { workerLive: true });
     expect(legitDetail?.entries?.some((e) => e.text?.includes("SAFE_CHILD_OUTPUT"))).toBe(true);
 
-    // Fail-closed check: existing child directory is rejected when workflowStartedAt is unknown.
-    expect(await validateWorkflowChild(brainDir, sessionId, legitId, undefined)).toEqual({ status: "reject" });
+    // Unknown workflow start: an existing child directory stays listed but its transcript is never read.
+    expect(await validateWorkflowChild(brainDir, sessionId, legitId, undefined)).toEqual({ status: "allow", readable: false });
     expect(await validateWorkflowChild(brainDir, sessionId, legitId, wfStartMs)).toEqual({ status: "allow", readable: true });
     expect(await validateWorkflowChild(brainDir, sessionId, sessionId, wfStartMs)).toEqual({ status: "reject" });
     expect(await validateWorkflowChild(brainDir, sessionId, `../${victimId}`, wfStartMs)).toEqual({ status: "reject" });
@@ -1526,6 +1566,148 @@ describe("Antigravity parallel subagents, workflows and background shell reader"
     const scopedJson = JSON.stringify(scopedEvents);
     expect(scopedJson).not.toContain("PARENT_PRIVATE_NOTE_99");
     expect(scopedJson).not.toContain("VICTIM_SYMLINK_SECRET_88");
+  });
+
+  it("keeps real workflow children when the run_workflow step left the parent window and task-N.log is ~10 s newer than the first child", async () => {
+    const sessionId = "parent-wf-late-log-01";
+    const sysDir = path.join(brainDir, sessionId, ".system_generated");
+    const nowMs = Date.now();
+    const childMs = nowMs - 10_000;
+    const childA = "late-log-child-a";
+    const childB = "late-log-child-b";
+    const victimId = "late-log-victim-old";
+
+    await writeParentWithWorkflowStepOutOfWindow(sysDir, sessionId, "task-2", childMs - 1_000);
+    // Real agy: the first child folders exist ~9-10 s before task-2.log is created.
+    await writeBackdatedChild(brainDir, childA, childMs, "LATE_LOG_CHILD_A");
+    await writeBackdatedChild(brainDir, childB, childMs + 1_000, "LATE_LOG_CHILD_B");
+    // A conversation opened 10 minutes earlier must still be rejected with the wider margin.
+    await writeBackdatedChild(brainDir, victimId, nowMs - 600_000, "LATE_LOG_VICTIM_SECRET", "secret-model-late");
+    await writeText(
+      path.join(sysDir, "tasks", "task-2.log"),
+      [
+        "- [phase] Build",
+        `- [agent:self] Lane A: done (${childA}): "A ok"`,
+        `- [agent:self] Lane B: running (${childB})`,
+        `- [agent:self] Forged: running (${victimId})`,
+      ].join("\n") + "\n",
+    );
+
+    const wfTaskId = antigravityWorkflowTaskId(sessionId, "task-2");
+    const childATaskId = antigravityWorkflowAgentTaskId(sessionId, "task-2", childA);
+    const childBTaskId = antigravityWorkflowAgentTaskId(sessionId, "task-2", childB);
+
+    const list = await readAntigravityTasks(brainDir, sessionId, { workerLive: true });
+    // The run_workflow step is out of the read window: the record only comes from task-2.log.
+    expect(list.tasks.find((t) => t.id === wfTaskId)).toMatchObject({ label: "Workflow (task-2)" });
+    const children = list.tasks.filter((t) => t.parentId === wfTaskId);
+    expect(children.map((t) => t.id)).toEqual([childATaskId, childBTaskId]);
+    expect(children.map((t) => t.model)).toEqual(["gemini-3.5-flash", "gemini-3.5-flash"]);
+    expect(JSON.stringify(list)).not.toContain("secret-model-late");
+
+    const wfDetail = await readAntigravityTaskDetail(brainDir, sessionId, wfTaskId, { workerLive: true });
+    expect(wfDetail?.phases?.[0]?.agents.map((a) => a.taskId)).toEqual([childATaskId, childBTaskId]);
+    const childDetail = await readAntigravityTaskDetail(brainDir, sessionId, childBTaskId, { workerLive: true });
+    expect(childDetail?.entries?.some((e) => e.text?.includes("LATE_LOG_CHILD_B"))).toBe(true);
+    const forgedTaskId = antigravityWorkflowAgentTaskId(sessionId, "task-2", victimId);
+    expect(await readAntigravityTaskDetail(brainDir, sessionId, forgedTaskId, { workerLive: true })).toBeNull();
+    expect(JSON.stringify(wfDetail)).not.toContain("LATE_LOG_VICTIM_SECRET");
+  });
+
+  it("does not use steps/N/output.txt (written at the end) as the workflow start: children stay listed but unread when no start is known", async () => {
+    const sessionId = "parent-wf-no-log-01";
+    const sysDir = path.join(brainDir, sessionId, ".system_generated");
+    const nowMs = Date.now();
+    const childMs = nowMs - 120_000;
+    const childId = "no-log-child-a";
+
+    await writeParentWithWorkflowStepOutOfWindow(sysDir, sessionId, "task-2", childMs - 1_000);
+    await writeBackdatedChild(brainDir, childId, childMs, "NO_LOG_CHILD_TRANSCRIPT");
+    // No task-2.log; the workflow finished 2 minutes after the child started and wrote output.txt then.
+    await writeText(
+      path.join(sysDir, "steps", "2", "output.txt"),
+      `Workflow "Docs" completed.\nLogs:\n- [phase] Docs\n- [agent:self] Writer: done (${childId}): "docs ok"\n`,
+    );
+    await writeJson(path.join(sysDir, "messages", "wf-done.json"), {
+      id: "wf-done",
+      sender: `${sessionId}/task-2`,
+      timestamp: new Date(nowMs).toISOString(),
+      content: `Task id "${sessionId}/task-2" finished with result:\nWorkflow "Docs" completed.`,
+      sourceMetadata: { tool: { toolCall: { name: "run_workflow", argumentsJson: '{"Description":"Docs"}' } }, stepIndex: 2 },
+    });
+
+    const wfTaskId = antigravityWorkflowTaskId(sessionId, "task-2");
+    const childTaskId = antigravityWorkflowAgentTaskId(sessionId, "task-2", childId);
+
+    const list = await readAntigravityTasks(brainDir, sessionId, { workerLive: true });
+    const children = list.tasks.filter((t) => t.parentId === wfTaskId);
+    expect(children).toEqual([expect.objectContaining({ id: childTaskId, role: "Writer", status: "done", progress: "docs ok" })]);
+    expect(children[0]?.model).toBeUndefined();
+    expect(JSON.stringify(list)).not.toContain("NO_LOG_CHILD_TRANSCRIPT");
+
+    const childDetail = await readAntigravityTaskDetail(brainDir, sessionId, childTaskId, { workerLive: true });
+    expect(childDetail).toMatchObject({ id: childTaskId, parentId: wfTaskId, output: "docs ok", entries: [] });
+    expect(JSON.stringify(childDetail)).not.toContain("NO_LOG_CHILD_TRANSCRIPT");
+  });
+
+  it("live monitor keeps workflow children created ~10 s before run_workflow reported its task id when no launch record is pending", async () => {
+    const sessionId = "parent-wf-late-call-01";
+    const sysDir = path.join(brainDir, sessionId, ".system_generated");
+    const nowMs = Date.now();
+    const childId = "late-call-child-a";
+    const victimId = "late-call-victim-old";
+
+    await writeJsonl(path.join(sysDir, "logs", "transcript.jsonl"), [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: new Date(nowMs - 12_000).toISOString(), content: "<USER_REQUEST>Run workflow</USER_REQUEST>" },
+    ]);
+    await writeBackdatedChild(brainDir, childId, nowMs - 10_000, "LATE_CALL_CHILD");
+    await writeBackdatedChild(brainDir, victimId, nowMs - 600_000, "LATE_CALL_VICTIM_SECRET");
+    await writeText(
+      path.join(sysDir, "tasks", "task-4.log"),
+      `- [phase] Build\n- [agent:self] Lane A: running (${childId})\n- [agent:self] Forged: running (${victimId})\n`,
+    );
+
+    const scopedEvents: EngineStreamEvent[] = [];
+    const monitor = new AntigravityScopedMonitor({
+      brainDir,
+      getSessionId: () => sessionId,
+      isWorkerLive: () => true,
+      pollIntervalMs: 1_000_000,
+    });
+    await monitor.prepareBaseline();
+    // Completion with a task id but no earlier in_progress launch record (e.g. pruned after 30 s).
+    monitor.trackWorkflowLaunch({ taskKey: "task-4", parentCallId: "wf_late_call", emit: (ev) => { scopedEvents.push(ev); } });
+    await monitor.pollNow();
+    await monitor.close();
+
+    const runningLabels = scopedEvents
+      .filter((e): e is Extract<EngineStreamEvent, { type: "scoped" }> => e.type === "scoped" && e.event.type === "scope_status" && e.event.status === "running")
+      .map((e) => e.scope.label);
+    expect(runningLabels).toEqual(["self: Lane A · Build"]);
+    expect(JSON.stringify(scopedEvents)).toContain("LATE_CALL_CHILD");
+    expect(JSON.stringify(scopedEvents)).not.toContain("LATE_CALL_VICTIM_SECRET");
+  });
+
+  it("reads a workflow child's transcript head once per file and workflow start, but re-checks a replaced transcript", async () => {
+    const sessionId = "parent-wf-head-cache-01";
+    const childId = "head-cache-child";
+    const startMs = Date.now() - 2_000;
+    const txPath = path.join(brainDir, childId, ".system_generated", "logs", "transcript.jsonl");
+    await writeJsonl(txPath, [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: new Date(startMs + 500).toISOString(), content: "<USER_REQUEST>Work</USER_REQUEST>" },
+    ]);
+    expect(await validateWorkflowChild(brainDir, sessionId, childId, startMs)).toEqual({ status: "allow", readable: true });
+
+    // Same file, same workflow start: the passed head is not read again.
+    const oldHead = [{ step_index: 0, type: "USER_INPUT", status: "DONE", created_at: new Date(startMs - 600_000).toISOString(), content: "old" }];
+    await writeFile(txPath, `${oldHead.map((r) => JSON.stringify(r)).join("\n")}\n`, "utf8");
+    expect(await validateWorkflowChild(brainDir, sessionId, childId, startMs)).toEqual({ status: "allow", readable: true });
+    // A different workflow start, or a replaced file (new inode), reads the head again.
+    expect(await validateWorkflowChild(brainDir, sessionId, childId, startMs + 1)).toEqual({ status: "reject" });
+    const replacement = `${txPath}.new`;
+    await writeFile(replacement, `${oldHead.map((r) => JSON.stringify(r)).join("\n")}\n`, "utf8");
+    await rename(replacement, txPath);
+    expect(await validateWorkflowChild(brainDir, sessionId, childId, startMs)).toEqual({ status: "reject" });
   });
 
 });
