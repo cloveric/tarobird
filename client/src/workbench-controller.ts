@@ -28,6 +28,7 @@ const stableId = (kind: string, requestId?: string) => `${kind}_${requestId ? fi
 const errorCode = (error: unknown) => error instanceof Error ? error.message.slice(0, 256) : "workbench_failed";
 const json = (value: unknown): Json => JSON.parse(JSON.stringify(value)) as Json;
 class ChartRenderRejected extends Error {}
+class PopupClosedBeforeOpen extends Error {}
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid_workbench_payload");
   return value as Record<string, unknown>;
@@ -72,6 +73,9 @@ export class WorkbenchController {
   private browserMetaTimer?: ReturnType<typeof setTimeout>;
   private browserMetaDue = Infinity;
   private browserMetaWritten = 0;
+  // Native-opened tabs whose async layout open has not finished committing yet.
+  private pendingBrowserOpens = new Set<string>();
+  private closedBeforeOpen = new Set<string>();
   private chartApplying = false;
   private committedChartLayout?: WorkbenchLayout;
   private snapshot: WorkbenchSnapshot;
@@ -895,13 +899,81 @@ export class WorkbenchController {
   }
   private browserEvent(event: BrowserEvent): void {
     if (this.disposed || !event.tab || !this.snapshot.ready) return;
-    if (event.kind === "opened" && !this.snapshot.layout.tabs.some(tab => tab.id === event.tab) && typeof event.opener === "string" && this.snapshot.layout.tabs.some(tab => tab.id === event.opener && tab.kind === "browser")) {
-      void this.change({ type: "open", tab: { id: event.tab, kind: "browser", title: "网页", url: typeof event.url === "string" ? event.url : "about:blank" } }).catch(error => this.setError(errorCode(error))); return;
+    const tabId = event.tab;
+    if (event.kind === "opened") {
+      if (this.snapshot.layout.tabs.some(tab => tab.id === tabId) || this.pendingBrowserOpens.has(tabId)) return;
+      if (typeof event.opener !== "string") return;
+      const opener = event.opener;
+      if (!this.snapshot.layout.tabs.some(tab => tab.id === opener && tab.kind === "browser") && !this.pendingBrowserOpens.has(opener)) return;
+      const initialUrl = typeof event.url === "string" ? event.url.slice(0, 8192) : "about:blank";
+      this.pendingBrowserOpens.add(tabId);
+      this.closedBeforeOpen.delete(tabId);
+      const browserTabs = new Map(this.snapshot.browserTabs);
+      browserTabs.set(tabId, {
+        ...browserTabs.get(tabId),
+        tab: tabId,
+        opener,
+        url: typeof event.url === "string" ? event.url : undefined,
+        ...(typeof event.control === "string" ? { takeover: event.control === "user" } : {}),
+      });
+      this.publish({ browserTabs });
+      void this.serial(async () => {
+        const dropPendingState = () => {
+          this.browserMeta.delete(tabId);
+          if (this.snapshot.browserTabs.has(tabId)) {
+            const cleaned = new Map(this.snapshot.browserTabs);
+            cleaned.delete(tabId);
+            this.publish({ browserTabs: cleaned });
+          }
+        };
+        try {
+          if (this.closedBeforeOpen.delete(tabId)) { dropPendingState(); return; }
+          const live = this.snapshot.browserTabs.get(tabId);
+          const title = live?.title?.trim().slice(0, 128) || "网页";
+          const url = (live?.url || initialUrl).slice(0, 8192);
+          try {
+            await this.changeNow({ type: "open", tab: { id: tabId, kind: "browser", title, url } }, () => {
+              if (this.closedBeforeOpen.has(tabId)) throw new PopupClosedBeforeOpen();
+            });
+          } catch (error) {
+            if (!(error instanceof PopupClosedBeforeOpen)) throw error;
+            this.closedBeforeOpen.delete(tabId);
+            if (this.snapshot.layout.tabs.some(value => value.id === tabId)) {
+              await this.changeNow({ type: "delete", id: tabId, restoreId: opener });
+            }
+            dropPendingState();
+            return;
+          }
+          if (this.closedBeforeOpen.delete(tabId)) {
+            if (this.snapshot.layout.tabs.some(value => value.id === tabId)) {
+              await this.changeNow({ type: "delete", id: tabId, restoreId: opener });
+            }
+            dropPendingState();
+            return;
+          }
+          const latest = this.snapshot.browserTabs.get(tabId);
+          if (latest?.url) this.queueBrowserMeta(tabId, latest.url, latest.title);
+        } finally {
+          this.pendingBrowserOpens.delete(tabId);
+        }
+      }).catch(error => {
+        this.closedBeforeOpen.delete(tabId);
+        if (!this.snapshot.layout.tabs.some(value => value.id === tabId) && this.snapshot.browserTabs.has(tabId)) {
+          const cleaned = new Map(this.snapshot.browserTabs);
+          cleaned.delete(tabId);
+          this.publish({ browserTabs: cleaned });
+        }
+        if (!this.disposed) this.setError(errorCode(error));
+      });
+      return;
     }
-    const tab = this.snapshot.layout.tabs.find(tab => tab.id === event.tab && tab.kind === "browser"); if (!tab) return;
-    const previous = this.snapshot.browserTabs.get(tab.id), state: BrowserTabState = { ...previous, tab: tab.id };
+    const pending = this.pendingBrowserOpens.has(tabId);
+    const tab = this.snapshot.layout.tabs.find(value => value.id === tabId && value.kind === "browser");
+    if (!tab && !pending) return;
+    if (pending && this.closedBeforeOpen.has(tabId)) return;
+    const previous = this.snapshot.browserTabs.get(tabId), state: BrowserTabState = { ...previous, tab: tabId };
     if (event.kind === "state") {
-      for (const name of ["url", "title"] as const) if (typeof event[name] === "string") state[name] = event[name];
+      for (const name of ["url", "title", "opener"] as const) if (typeof event[name] === "string") state[name] = event[name];
       for (const name of ["loading", "canGoBack", "canGoForward"] as const) if (typeof event[name] === "boolean") state[name] = event[name];
       if (typeof event.navigation === "number") state.navigation = event.navigation;
       if (typeof event.zoomFactor === "number" && Number.isFinite(event.zoomFactor)) state.zoomFactor = event.zoomFactor;
@@ -909,7 +981,7 @@ export class WorkbenchController {
       if (typeof event.state === "string") state.sleeping = event.state === "sleeping";
       if (typeof event.control === "string") state.takeover = event.control === "user";
       if (event.responsive === true || event.crashed === false && (event.loading === false || typeof event.navigation === "number" && event.navigation !== previous?.navigation)) { state.error = undefined; state.notice = undefined; }
-      if (state.url) this.queueBrowserMeta(tab.id, state.url, state.title);
+      if (tab && state.url) this.queueBrowserMeta(tab.id, state.url, state.title);
     } else if (event.kind === "control") state.takeover = event.control === "user";
     else if (event.kind === "fullscreen") state.fullscreen = event.enabled === true;
     else if (event.kind === "popup") state.popup = event.state === "opened";
@@ -917,8 +989,26 @@ export class WorkbenchController {
     else if (event.kind === "activity") state.activity = event.bot ? String(event.current ?? "pending") : undefined;
     else if (event.kind === "gone") state.error = String(event.reason ?? "page_unavailable");
     else if (event.kind === "blocked" && event.what === "navigation") state.notice = String(event.reason ?? "unsupported_scheme");
-    else if (event.kind === "closed") { void this.serial(async () => { if (this.snapshot.layout.tabs.some(value => value.id === tab.id)) await this.changeNow({ type: "close", id: tab.id }); }).catch(error => this.setError(errorCode(error))); return; }
-    const browserTabs = new Map(this.snapshot.browserTabs); browserTabs.set(tab.id, state); this.publish({ browserTabs });
+    else if (event.kind === "closed") {
+      const opener = previous?.opener, reason = event.reason;
+      this.browserMeta.delete(tabId);
+      if (this.snapshot.browserTabs.has(tabId)) {
+        const browserTabs = new Map(this.snapshot.browserTabs);
+        browserTabs.delete(tabId);
+        this.publish({ browserTabs });
+      }
+      if (pending) {
+        this.closedBeforeOpen.add(tabId);
+        return;
+      }
+      void this.serial(async () => {
+        if (!this.snapshot.layout.tabs.some(value => value.id === tabId)) return;
+        if (reason === "page") await this.changeNow({ type: "delete", id: tabId, restoreId: opener });
+        else await this.changeNow({ type: "close", id: tabId, restoreId: opener });
+      }).catch(error => { if (!this.disposed) this.setError(errorCode(error)); });
+      return;
+    }
+    const browserTabs = new Map(this.snapshot.browserTabs); browserTabs.set(tabId, state); this.publish({ browserTabs });
   }
   cancel(frame: WorkbenchCancelFrame): void {
     const abort = this.pending.get(frame.dispatchId), target = this.pendingTargets.get(frame.dispatchId);
@@ -1089,6 +1179,7 @@ export class WorkbenchController {
             if (abort.signal.aborted || !this.isVisible || Date.now() >= frame.deadline) await this.rememberNativeTab(tab);
             throw error;
           }
+          this.browserEvent({ ...receipt, url: tab.url, title: tab.title, kind: "state", tab: tabId! });
         }
         const status = receipt.status === "ok" ? "success" : receipt.status === "unknown" ? "unknown" : receipt.status === "cancelled" ? "cancelled" : receipt.status === "failed" ? "failed" : "not_executed";
         const outcome = workbenchReceiptSchema.safeParse({ ...base, status, result: json({ ...receipt, ...(tabId ? { tabId } : {}) }), ...(receipt.error ? { error: receipt.error } : {}) });
@@ -1118,6 +1209,7 @@ export class WorkbenchController {
     // Queue the last page address before teardown; its write may finish after it.
     void this.flushBrowserMeta();
     this.disposed = true; this.visible = false;
+    this.pendingBrowserOpens.clear(); this.closedBeforeOpen.clear();
     for (const dispatchId of this.pending.keys()) this.cancel({ v: 1, type: "workbench.cancel", dispatchId, reason: "workbench_disposed" }); this.pending.clear(); this.pendingTargets.clear();
     // Retain emergency text before asynchronous teardown. Release ownership even
     // if the cache has closed; a reconstructed controller can offer recovery.

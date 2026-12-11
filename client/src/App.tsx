@@ -199,6 +199,7 @@ import { MobileResourcesDialog, ResourcesManagerDialog, ResourcesTriggerButton, 
 import { DesktopUpdateNotice, startDesktopUpdateChecks } from "./DesktopUpdates.js";
 import { installPushActions } from "./notifications.js";
 import { runtimeHostId } from "./host-registry.js";
+import { hostWakeInlineStatusMessage, noteHostWakeOnline, retryHostWake, triggerHostWakeOnSend, useHostWakeState } from "./host-wake.js";
 import { ListenerScope } from "./listener-scope.js";
 
 const MobileHome = lazy(() => import("./MobileHome.js").then(({ MobileHome }) => ({ default: MobileHome })));
@@ -467,6 +468,14 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     [runSteers.messages, pendingMessages],
   );
   const offlinePending = pane ? queued.filter(item => !item.sent && !item.syncing && !item.error).length : state.outbox;
+  const hostWakeId = useMemo(() => {
+    try { return connection.identity.hubPublicKey ? runtimeHostId(connection.identity.hubPublicKey) : undefined; }
+    catch { return undefined; }
+  }, [connection.identity.hubPublicKey]);
+  const hostWakeState = useHostWakeState(hostWakeId);
+  useEffect(() => { if (state.status === "online") noteHostWakeOnline(hostWakeId); }, [state.status, hostWakeId]);
+  const hasOfflinePendingQueued = state.status !== "online" && attentionQueued.some(item => !item.error && !item.blocked);
+  const hostWakeInlineText = hasOfflinePendingQueued ? hostWakeInlineStatusMessage(hostWakeState) : undefined;
   const [commands, setCommands] = useState<{ command: string; description: { defaultValue?: string; i18n: Record<string, string | undefined> } }[]>([]);
   const [piCommands, setPiCommands] = useState<{ scope: string; values: PiSessionCommand[] }>({ scope: "", values: [] });
   const receivePiCommands = useCallback((conversationId: string, botId: string, values: PiSessionCommand[]) => {
@@ -2022,6 +2031,9 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
         timing?.setClientMsgId(frame.clientMsgId);
         await connection.send(frame, imageDraft?.context.kind === "design" ? imageDraft : undefined);
       }
+      if (connection.state.status !== "online" && !finishDiscussionSend && hostWakeId) {
+        void triggerHostWakeOnSend(hostWakeId);
+      }
       void nativeHaptic().catch(() => undefined);
       const unchangedText = (draftVersions.current.get(selected) ?? 0) === version && (!intent || groupDraft(selected).intent?.id === intent.id);
       try {
@@ -3125,8 +3137,8 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     onDeletionToggle={onDeletionToggle}
     onDeletionClose={onDeletionClose}
   />;
-})}</ReplyWidthContext.Provider></MessageOverlayContext.Provider></ImageQuoteContext.Provider></TurnStopContext.Provider></div><div ref={queuedRows} style={{ display: "flow-root" }}>{attentionQueued.map((q) => <div className="queued-message" key={q.id}><span><ReferencePreview text={q.text}/></span><small>{q.error ? q.expired ? q.error : t("发送失败：{0}", q.error) : q.blocked ? t("等待前一条消息处理") : t("等待发送")}</small>{q.error && <>{current?.type === "group" && q.copyable && <button onClick={() => { clearTimeout(copiedTimer.current); setCopied(undefined); let write: Promise<void>; try { write = writeClipboardText(q.text); } catch (error) { write = Promise.reject(error); } write.then(() => { setCopied(q.id); copiedTimer.current = setTimeout(() => setCopied(undefined), 3000); }, () => setError(t("无法写入剪贴板，请检查权限后重试。"))); }}>{copied === q.id ? t("已复制") : t("复制文字")}</button>}{!q.expired && <button disabled={retryBlocked} title={retryBlocked ? t("对话已归档，恢复后可重新发送。") : undefined} onClick={() => { if (retryBlocked) return; report(connection.retryFailed(q.id)); }}>{t("重试")}</button>}<button onClick={() => report(connection.discardFailed(q.id))}>{t("移除待发送项")}</button></>}</div>)}</div>{pane && <span ref={readTail} aria-hidden="true" style={{ display: "block", height: 1 }}/>}</div>
-    : <WelcomeHome pairDevice={["macos", "windows"].includes(nativePlatform()) && state.status === "online" && state.user?.role === "owner" ? () => { setSettingsSection("pairing"); setSettings(true); } : undefined} hasBots={state.status !== "online" || state.bots.length > 0} newChat={() => shell ? shell.create("direct") : setNewChat({ kind: "direct", ...(choosableBot ? { botId: choosableBot.id } : {}) })} newBot={() => shell ? shell.create("bot") : setNewBot(true)} newGroup={() => shell ? shell.create("group") : setNewChat({ kind: "group", ...(choosableBot ? { botId: choosableBot.id } : {}) })}/>}
+})}</ReplyWidthContext.Provider></MessageOverlayContext.Provider></ImageQuoteContext.Provider></TurnStopContext.Provider></div><div ref={queuedRows} style={{ display: "flow-root" }}>{attentionQueued.map((q) => <div className="queued-message" key={q.id}><span><ReferencePreview text={q.text}/></span><small>{q.error ? q.expired ? q.error : t("发送失败：{0}", q.error) : q.blocked ? t("等待前一条消息处理") : t("等待发送")}</small>{q.error && <>{current?.type === "group" && q.copyable && <button onClick={() => { clearTimeout(copiedTimer.current); setCopied(undefined); let write: Promise<void>; try { write = writeClipboardText(q.text); } catch (error) { write = Promise.reject(error); } write.then(() => { setCopied(q.id); copiedTimer.current = setTimeout(() => setCopied(undefined), 3000); }, () => setError(t("无法写入剪贴板，请检查权限后重试。"))); }}>{copied === q.id ? t("已复制") : t("复制文字")}</button>}{!q.expired && <button disabled={retryBlocked} title={retryBlocked ? t("对话已归档，恢复后可重新发送。") : undefined} onClick={() => { if (retryBlocked) return; report(connection.retryFailed(q.id)); }}>{t("重试")}</button>}<button onClick={() => report(connection.discardFailed(q.id))}>{t("移除待发送项")}</button></>}</div>)}{hostWakeInlineText && <div className="host-wake-inline" role={hostWakeState.status === "failed" ? "alert" : "status"} data-host-wake-status={hostWakeState.status}><span>{hostWakeInlineText}</span>{hostWakeState.status === "failed" && hostWakeId && <button type="button" onClick={() => { void retryHostWake(hostWakeId); }}>{t("重新唤醒")}</button>}</div>}</div>{pane && <span ref={readTail} aria-hidden="true" style={{ display: "block", height: 1 }}/>}</div>
+    : <WelcomeHome pairDevice={["macos", "windows", "linux"].includes(nativePlatform()) && state.status === "online" && state.user?.role === "owner" ? () => { setSettingsSection("pairing"); setSettings(true); } : undefined} hasBots={state.status !== "online" || state.bots.length > 0} newChat={() => shell ? shell.create("direct") : setNewChat({ kind: "direct", ...(choosableBot ? { botId: choosableBot.id } : {}) })} newBot={() => shell ? shell.create("bot") : setNewBot(true)} newGroup={() => shell ? shell.create("group") : setNewChat({ kind: "group", ...(choosableBot ? { botId: choosableBot.id } : {}) })}/>}
     {railEnabled && !searchResults && selected && railItems.length >= 2 && <MessageRail items={railItems} scrollRef={scroll} anchorIndex={railPosition.index} atBottom={railPosition.atBottom} onJump={jumpToRailItem} onWheelDirection={(deltaY) => { if (deltaY < 0) readHistory(); else if (deltaY > 0) readTowardLatest(); }}/>}
     {deletion.toolbar}
     {!searchResults && selected && (current?.archived || group?.archived) && <div className="archived-notice"><span>{!current?.botIds.length || current.botIds.some(id => state.deletedBots?.some(bot => bot.id === id)) ? t("Bot 已删除，此对话仅保留历史记录。") : t("已归档，历史记录仍可查看。恢复后可继续讨论。")}</span><button onClick={() => { if (group?.archived) setSelected(group.id); setManage(true); }}>{current?.parentId && !group?.archived ? t("管理话题") : t("管理对话")}</button></div>}

@@ -297,10 +297,12 @@ export function discoverEngineDirectories(
     path.join(home, ".opencode", "bin"),
     path.join(root("VOLTA_HOME", path.join(home, ".volta")), "bin"),
     path.join(root("BUN_INSTALL", path.join(home, ".bun")), "bin"),
+    path.join(root("CARGO_HOME", path.join(home, ".cargo")), "bin"),
     path.join(root("ASDF_DATA_DIR", path.join(home, ".asdf")), "shims"),
     path.join(root("MISE_DATA_DIR", path.join(data, "mise")), "shims"),
     path.join(fnm, "aliases/default/bin"),
     nvmDefault(root("NVM_DIR", path.join(home, ".nvm"))),
+    ...(platform === "linux" ? ["/snap/bin"] : []),
   ];
   return candidates.filter((directory): directory is string => !!directory && !/[\x00-\x1f\x7f:]/.test(directory) && existsCheck(directory));
 }

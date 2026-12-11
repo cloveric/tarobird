@@ -839,7 +839,8 @@ function platformPushConfigured(notifications: NonNullable<HubConnection['state'
     case 'ios': return notifications.providers.apns;
     case 'android': return notifications.providers.fcm || notifications.providers.unifiedpush;
     case 'macos':
-    case 'windows': return true;
+    case 'windows':
+    case 'linux': return true;
     case 'web': return notifications.providers.webpush && !!notifications.vapidPublicKey;
   }
 }

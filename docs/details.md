@@ -310,6 +310,7 @@ VPS routes need no VPN on the phone. For each host, a device can keep one direct
 | :--- | :--- |
 | Mac desktop-managed host | From 1.0.85, use **Settings → General → App updates** and sign in to GitHub. Older versions need one bootstrap DMG upgrade. The updater waits for active work and preserves application data. |
 | Windows desktop-managed host | From 1.0.86, use **Settings → General → App updates** and sign in to GitHub. Earlier versions need one manual install of the new package, preserving application data. Let active work finish before restarting. |
+| Linux desktop App (x64, Phase 1) | Checks the GitHub Releases of the repository set at build time (`TAROBOT_GITHUB_REPOSITORY`; no default, so checks stay off without it) and shows a release-page link (notice-only, never self-replaces in-App). Distribution packages can disable the check with `--disable-update-check` or `TAROBIRD_DISABLE_UPDATE_CHECK=1`. See [Linux desktop guide](linux-desktop.md). |
 | Android | Install 1.0.89 once using the same-signer APK. Subsequent updates are available in **Me → Settings → General → App updates** after GitHub sign-in; Android asks for installation confirmation. Do not uninstall merely to upgrade. |
 | CLI-managed host | Install the new CLI, stage its complete standalone package with production dependencies, inspect `update status` and `update apply REVISION --dry-run`, then apply the selected revision. Follow the [upgrade guide](host-cli-update.md). |
 | Private network | Update the participating Apps and the hosts providing the features. Keep host identities and pairing; an upgrade is not a reason to create a new network. |
@@ -347,6 +348,7 @@ Do not use production state for development. Other devices cannot reach the host
 | Client validation | `npm run build --prefix client` (translations, TypeScript, production assets) |
 | Browser regression | In `client/`, run `npx playwright install chromium`, then `npm run test:e2e`; run macOS WebKit only on [isolated CI](client/playwright-keychain-isolation.md) |
 | Desktop development | `npm run desktop:dev --prefix client`; Rust and platform build tools required |
+| Linux x64 desktop build (unsigned) | `npm run desktop:build -- --platform linux --arch x64` (produces generic `tar.gz` + `AppImage` + `.desktop`/icons with no signing keys; pass `--disable-update-check` / `TAROBIRD_DISABLE_UPDATE_CHECK=1` for distro packages and `--no-appimage` to omit `AppImage`). Requires Node 24, Rust 1.90+, glibc >= 2.31 (bundled Node 24 >= 2.28, Electron 45 >= 2.31), and GNOME Keyring / KWallet Secret Service at runtime. See [Linux desktop guide](linux-desktop.md). |
 | Android/iOS project sync | `npm run mobile:sync --prefix client`, then `android:open` / `ios:open`; Android SDK/JDK or Xcode required |
 | Standalone distribution | `npm run pack:standalone`; use the [release checklist](release-checklist.md) for launcher/native toolchains, dependencies and packaging |
 

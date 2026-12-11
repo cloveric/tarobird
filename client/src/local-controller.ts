@@ -3,6 +3,7 @@ import type { HostRegistry } from "./host-registry.js";
 import type { HostConnections } from "./host-connections.js";
 import { LocalControllerStartupError, startupAttempt, type StartupAttempt } from "./startup-diagnostics.js";
 import { desktopControllerSupported, type DesktopRuntimeIssue, type DesktopStartIssue } from "../../src/client-protocol/desktop-runtime.js";
+import { wireDevicePlatform } from "../../src/client-protocol/device-platform.js";
 import { localControllerMessage, localHostStartFailureMessage, localHostStartIssueMessage } from "./local-controller-message.js";
 
 export type LocalControllerIssue = DesktopRuntimeIssue | "directory_missing" | "redirected" | "shadow_only" | "conflict" | "incomplete" | "probe_failed" | "foreign_runtime" | "identity_changed" | "credentials" | "keychain" | "controller_failed" | "background" | "stopped";
@@ -105,7 +106,7 @@ export async function prepareLocalController(registry: HostRegistry, request: Na
     try {
       handle = await registry.open(local.id); current();
       const { deviceId, name, platform, publicKey: deviceKey, keyRef } = handle.identity;
-      await request({ action: "pair", device: { deviceId, name, platform, publicKey: deviceKey, keyRef } });
+      await request({ action: "pair", device: { deviceId, name, platform: wireDevicePlatform(platform), publicKey: deviceKey, keyRef } });
       current();
       const latest = (await registry.list()).find(entry => entry.id === local.id);
       if (!latest || latest.registrationId !== local.registrationId || latest.state !== "ready") throw new Error("local_controller_registration_changed");

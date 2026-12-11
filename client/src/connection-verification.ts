@@ -10,6 +10,14 @@ export function deviceStorageErrorMessage(error: unknown): string | undefined {
   return undefined;
 }
 
+/** Linux keeps the device key in the Secret Service; without a running,
+ * unlocked one, creating the key fails with this code. */
+export function linuxSecretServiceMessage(error: unknown, platform: string): string | undefined {
+  const code = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return platform === "linux" && code === "system_keychain_write_failed"
+    ? t("无法保存此设备的配对密钥：Linux 需要正在运行并已解锁的 Secret Service（例如 GNOME Keyring 或 KWallet）。请安装或解锁后重试。") : undefined;
+}
+
 const NATIVE_LIFECYCLE_ERRORS = new Set([
   "native_document_retired",
   "native_document_unavailable",

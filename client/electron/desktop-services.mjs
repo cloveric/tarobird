@@ -13,6 +13,7 @@ import { resolveElectronLocale, pickElectronCopy } from './locale.mjs';
 import { windowsUnreadBadge } from './windows-unread-badge.mjs';
 import { readClipboardImage } from './clipboard-image.mjs';
 import { DesktopCloudAccount } from './cloud-account.mjs';
+import { DesktopHostWake, HOST_WAKE_COMMAND } from './host-wake.mjs';
 
 const empty = z.object({}).strict();
 const point = z.object({ x: z.number().finite().min(-100000).max(100000), y: z.number().finite().min(-100000).max(100000) }).strict();
@@ -38,7 +39,7 @@ export function externalURL(raw) {
 /** Main-owned OS operations. No renderer-selected executable, IPC channel,
  * filesystem root, arbitrary shell, or BrowserWindow object crosses the bridge. */
 export class DesktopServices {
-  constructor(window, electron, { platform = process.platform, launchLinks = () => [], addon, badgeChanged = () => {}, migration, autostart, setGlobalShortcut, updater, restart, reveal, devTools = false, screenService, cloudAccountOrigin } = {}) {
+  constructor(window, electron, { platform = process.platform, launchLinks = () => [], addon, badgeChanged = () => {}, migration, autostart, setGlobalShortcut, updater, restart, reveal, devTools = false, screenService, cloudAccountOrigin, icon } = {}) {
     this.window = window; this.electron = electron; this.platform = platform; this.launchLinks = launchLinks;
     this.files = new DesktopFiles(window, electron, { platform, ...(addon ? { mark: file => addon.markSavedFile(file) } : {}) });
     this.addon = addon; this.screenService = screenService; this.screenEpoch = 0;
@@ -52,11 +53,16 @@ export class DesktopServices {
       afterInstall: installed => this.finishInstall(installed),
       version: electron.app.getVersion(), quit: () => electron.app.quit(), relaunch: () => { if (!restart) throw new Error('restart_unavailable'); restart(); },
     });
-    this.notifications = new DesktopNotifications(window, addon, (name, payload) => this.emit(name, payload), { platform, shell: electron.shell });
+    this.notifications = new DesktopNotifications(window, addon, (name, payload) => this.emit(name, payload), {
+      platform,
+      shell: electron.shell,
+      ...(platform === 'linux' ? { Notification: electron.Notification, icon } : {}),
+    });
     // Workbench web partitions: registry of partition→Host for Host removal, and
     // Chromium's Partitions directory to confirm a partition exists before clearing.
     const appPath = name => { try { return electron.app.getPath(name); } catch { return undefined; } }, userData = appPath('userData'), sessionData = appPath('sessionData');
-    this.cloudAccount = new DesktopCloudAccount({ origin: cloudAccountOrigin, profile: userData, safeStorage: electron.safeStorage, shell: electron.shell });
+    this.cloudAccount = new DesktopCloudAccount({ origin: cloudAccountOrigin, profile: userData, safeStorage: electron.safeStorage, shell: electron.shell, platform });
+    this.hostWake = new DesktopHostWake({ profile: userData, safeStorage: electron.safeStorage, session: electron.session, platform });
     this.browser = new WorkbenchBrowser(window, electron, { emit: payload => this.emit(BROWSER_EVENT, payload), reveal, addon, platform, devTools,
       ...(userData ? { registry: path.join(userData, 'workbench-browser-partitions.json') } : {}), ...(sessionData ? { partitionRoot: path.join(sessionData, 'Partitions') } : {}) });
     this.cleanups = []; this.menu = undefined;
@@ -90,6 +96,7 @@ export class DesktopServices {
     if (!active()) throw new Error('native_document_retired');
     if (command === 'desktop_canvas_network') return canvasNetworkRequest(input, active);
     if (command === 'desktop_cloud_account') return this.cloudAccount.perform(input, active);
+    if (command === HOST_WAKE_COMMAND) return this.hostWake.perform(input, active);
     if (command === 'desktop_clipboard_image') return readClipboardImage(this.window, this.electron.clipboard, input, active);
     if (UPDATE_COMMANDS.includes(command)) {
       if (this.migration && !this.migration.ready && ['github_update_install', 'restart_client'].includes(command)) throw new Error('migration_not_complete');

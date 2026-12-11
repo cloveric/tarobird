@@ -45,7 +45,7 @@ export type { Route } from "../../src/client-protocol/routes.js";
 // same device key and request ID across retries/reload; never generate a new key
 // after a possibly accepted request. The short-lived invite is cleared on auth.
 export type PendingPairing = { code: string; expiresAt: number; serverTimeOffset?: number; request?: { invite?: string; requestId: string } };
-export type Identity = { deviceId: string; name: string; privateKey?: CryptoKey; keyRef?: string; platform?: "web" | "macos" | "windows" | "ios" | "android"; publicKey: string; hubPublicKey?: string; deployment?: Deployment; routes: Route[]; pendingPairing?: PendingPairing };
+export type Identity = { deviceId: string; name: string; privateKey?: CryptoKey; keyRef?: string; platform?: "web" | "macos" | "windows" | "linux" | "ios" | "android"; publicKey: string; hubPublicKey?: string; deployment?: Deployment; routes: Route[]; pendingPairing?: PendingPairing };
 export type LocalReset = { keyRef?: string };
 type SortTimeBackfill = { after?: string; maxAt: number; seq?: number; lineage?: string };
 // Keep receipt sequence numbers and the messages' creation times separately.

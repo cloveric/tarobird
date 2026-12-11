@@ -42,6 +42,7 @@ function installingStatusText(state: UpdateState): string {
 export function updateErrorMessage(error: string) {
   switch (error) {
     case "design_not_saved": return t("设计尚未保存，更新尚未开始。请保留设计页面并重试保存。");
+    case "linux_update_notice_only": return t("Linux 版暂不支持应用内自动替换安装，请前往发布页下载更新。");
     case "github_update_login_required": return t("GitHub 登录已失效，请重新登录后检查更新。");
     case "github_update_denied": return t("已拒绝 GitHub 登录，可重新尝试。");
     case "github_update_expired": return t("GitHub 验证码已过期，请重新登录。");
@@ -108,6 +109,15 @@ export function DesktopUpdateNotice({ hasSidebarFooter = true, onOpenSettings }:
     }
   }, [settingsOpen, state.actionErrorId]);
   if (!isDesktop() || settingsOpen) return null;
+  if (state.phase === "available" && state.noticeOnly && state.noticePromptVisible && state.releaseUrl) {
+    return <div className="desktop-update-toast" role="status" aria-live="polite">
+      <span className="desktop-update-toast-text">{t("发现新版本 TaroBird {0}", state.nextVersion ?? "")}</span>
+      <div className="desktop-update-toast-actions">
+        <button type="button" className="primary" onClick={() => { updater.dismissNoticePrompt(); void openDesktopUrl(state.releaseUrl!); }}>{t("打开发布页")}</button>
+        <button type="button" onClick={() => updater.dismissNoticePrompt()}>{t("稍后")}</button>
+      </div>
+    </div>;
+  }
   if (state.phase === "ready" && state.readyPromptVisible) {
     return <div className="desktop-update-toast" role="status" aria-live="polite">
       <span className="desktop-update-toast-text">{t("TaroBird {0} 已下载", state.nextVersion ?? "")}</span>
@@ -183,7 +193,7 @@ export function DesktopUpdates({ visible = true }: { visible?: boolean } = {}) {
     finally { setAccountBusy(false); }
   };
   return <section className="desktop-updates"><h3>{t("应用更新")}</h3><p>TaroBird {state.version ?? ""}</p>
-    {state.phase === "disabled" ? <p className="muted">{t("此开发版本尚未配置签名更新源。")}</p> : <>
+    {state.phase === "disabled" ? <p className="muted">{state.disabledByPolicy ? t("已禁用应用内更新检查，请通过系统包管理器更新 TaroBird。") : state.releaseRepositoryMissing ? t("此版本构建时未设置发布仓库，应用内更新检查已关闭。") : t("此开发版本尚未配置签名更新源。")}</p> : <>
       {state.provider === "github" && !state.public && <>
         {state.authenticated ? <><p>{t("已登录 GitHub：{0}", state.login ?? "GitHub")}</p><button disabled={busy || updateBlocked} onClick={() => { void logout(); }}>{t("退出 GitHub 登录")}</button></> : <>
           <p className="muted">{state.phase === "ready" ? t("登录 GitHub 后可检查新版本。") : t("登录 GitHub 后可检查和安装私有更新。")}</p>
@@ -203,12 +213,16 @@ export function DesktopUpdates({ visible = true }: { visible?: boolean } = {}) {
       {state.phase === "current" && <p>{t("已是最新版本")}</p>}
       {state.nextVersion && <p>{t("新版本 {0}", state.nextVersion)}</p>}
       {state.notes && <pre className="update-notes">{state.notes}</pre>}
-      {state.phase === "available" && state.canBackgroundDownload && <>
+      {state.phase === "available" && state.noticeOnly && <>
+        <p className="muted">{t("Linux 版暂不支持应用内自动替换安装，请前往发布页下载更新。")}</p>
+        {state.releaseUrl && <button className="primary" onClick={() => { void openDesktopUrl(state.releaseUrl!); }}>{t("打开发布页")}</button>}
+      </>}
+      {state.phase === "available" && !state.noticeOnly && state.canBackgroundDownload && <>
         <button className="primary" disabled={busy || updateBlocked} onClick={() => { void updater.download(); }}>{t("下载更新")}</button>
         <p className="muted">{t("下载会在后台进行，可关闭设置继续聊天。")}</p>
       </>}
-      {state.phase === "available" && !state.canBackgroundDownload && <button className="primary" disabled={busy || updateBlocked} onClick={() => setConfirmInstall(true)}>{t("下载并安装")}</button>}
-      {confirmInstall && state.phase === "available" && !state.canBackgroundDownload && <CreationDialog title={t("安装 TaroBird {0}", state.nextVersion ?? "")} close={() => setConfirmInstall(false)} closeLabel={t("取消")} showHost={false} className="confirmation-dialog">
+      {state.phase === "available" && !state.noticeOnly && !state.canBackgroundDownload && <button className="primary" disabled={busy || updateBlocked} onClick={() => setConfirmInstall(true)}>{t("下载并安装")}</button>}
+      {confirmInstall && state.phase === "available" && !state.noticeOnly && !state.canBackgroundDownload && <CreationDialog title={t("安装 TaroBird {0}", state.nextVersion ?? "")} close={() => setConfirmInstall(false)} closeLabel={t("取消")} showHost={false} className="confirmation-dialog">
         <p>{t("更新会替换应用，保留聊天记录、Bot 和配对。请先保存当前操作，安装后重新启动应用。")}</p>
         <footer><button onClick={() => setConfirmInstall(false)}>{t("稍后再说")}</button><button className="primary" onClick={() => { setConfirmInstall(false); void updater.install(); }}>{t("开始更新")}</button></footer>
       </CreationDialog>}

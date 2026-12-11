@@ -610,3 +610,33 @@ an immediate rebuild, dependency upgrade or new publication.
   compilation, upload success or a quiet screen is not evidence that they are
   fixed. Keep the shared GitHub/Play version/code policy and existing freeze,
   dependency and mobile-runtime rules; this follow-up does not expand them.
+
+## Linux verification (Headless Host & x64 Desktop App Phase 1)
+
+- **Headless Host (`tarobot` CLI on Linux):**
+  - Install standalone package on a clean Linux x64 host.
+  - Run `tarobot init`, `tarobot service install`, and verify the systemd user
+    unit (`~/.config/systemd/user/<label>.service`) and Host data directory
+    (`$XDG_DATA_HOME/com.tarobot.client/host`, default `~/.local/share/com.tarobot.client/host`).
+  - Pair a browser (`tarobot pair --browser`) or phone via QR and approve with
+    `tarobot devices approve <8-digit-code>`.
+  - Verify Host update check/apply (`tarobot update status` / `update apply --dry-run`)
+    including Linux ELF runtime validation.
+- **Linux x64 Desktop App (Phase 1 — generic `tar.gz` + `AppImage`):**
+  - Build unsigned from source with `TAROBOT_GITHUB_REPOSITORY=<owner>/<repo> npm run desktop:build -- --platform linux --arch x64`
+    (no signing keys required; without the repository the build has update checks off) and verify `TaroBird_<version>_linux_x64.tar.gz`,
+    `TaroBird_<version>_x64.AppImage`, `SHA256SUMS`, `share/applications/tarobird.desktop`,
+    and hicolor PNG icons.
+  - GUI smoke test on a current mainstream glibc Linux x64 environment (e.g. WSL2/WSLg
+    or native GNOME/KDE desktop): launch App, start local Host, confirm sharing one
+    Host with `tarobot` CLI (`tarobot service install` does not conflict), pair by QR,
+    check notifications, `tarobird://` / `tarocub://` protocol handling, and graceful
+    window close when no AppIndicator tray is present.
+  - Verify Secret Service enforcement: with GNOME Keyring / KWallet unlocked, credentials
+    save normally; with `basic_text` fallback (no Secret Service), Cloud credentials are
+    never silently written in plain text and the Secret Service warning is displayed.
+  - Verify notice-only updates (shows release notice + link, never self-replaces) and
+    that `--disable-update-check` / `TAROBIRD_DISABLE_UPDATE_CHECK=1` suppresses update
+    checks cleanly.
+  - Verify Remote screen settings show the clear Linux Phase 1 unsupported message
+    while viewing other macOS/Windows computers remains functional.

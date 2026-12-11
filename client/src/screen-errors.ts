@@ -41,6 +41,7 @@ export const SCREEN_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.fr
   screen_service_start_failed: "屏幕服务启动失败，请重试；若仍失败，请保存工作后重新打开 TaroBird。",
   screen_desktop_invalid: "无法读取本机显示器信息，请确认当前用户已登录桌面后重试。",
   screen_native_unavailable: "屏幕原生模块不可用，请重新安装完整的 TaroBird 桌面版。",
+  screen_platform_unsupported: "Linux 暂不支持被远程查看或控制（第一阶段未包含 Wayland/PipeWire 与 X11 采集及输入实现）。从本机查看其他电脑不受影响。",
   screen_permission_settings_failed: "系统设置未能打开，请在系统设置 → 隐私与安全性中打开对应权限页面后重试。",
   screen_permission_request_failed: "系统权限请求未完成，请重试或在系统设置 → 隐私与安全性中添加 TaroBird。",
   host_directory_conflict: "检测到多份主机数据，请先解决主机目录冲突，再重试屏幕服务。",

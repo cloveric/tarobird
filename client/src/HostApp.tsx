@@ -30,6 +30,7 @@ import { canOfferDesktopJoin, readDesktopJoinIntent, writeDesktopJoinIntent, typ
 import { isDesktop, isElectron } from "./desktop-bridge.js";
 import { DesktopUpdateNotice, startDesktopUpdateChecks } from "./DesktopUpdates.js";
 import { clearWorkbenchBrowserData } from "./workbench-reset.js";
+import { clearHostWakeConfig } from "./host-wake.js";
 import { maintainSystemPush } from "./system-push.js";
 import { maintainUnifiedPush, unregisterHostNotifications, migrateLegacyUnifiedPush } from "./unifiedpush.js";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode, type RefObject } from "react";
@@ -60,7 +61,8 @@ import { RuntimeHostContext } from "./RuntimeHost.js";
 import { applyAppearance, syncThemeColor } from "./appearance.js";
 import { listedConversations, setTicketConversationsVisible, useTicketConversationsVisible } from "./dispatcher.js";
 import type { ForwardHostTarget } from "./cross-host-forward.js";
-import { deleteNativeIdentity, installNativeEvents, nativePlatform, updateBadge } from "./native.js";
+import { deleteNativeIdentity, flushDeferredPairingLink, installNativeEvents, nativePlatform, PAIRING_LINK_EVENT, updateBadge, type PairingLinkDetail } from "./native.js";
+import { pairingInviteError } from "./pairing-invite-errors.js";
 import { installPushActions } from "./notifications.js";
 import { ListenerScope } from "./listener-scope.js";
 import { clearHostPush } from "./notifications.js";
@@ -161,7 +163,7 @@ export type ConversationPane = {
   microphoneBusy: boolean; claimMicrophone: () => boolean; releaseMicrophone: () => void;
 };
 export type WorkspaceProps = { connection: HubConnection; forget: () => Promise<void>; shell?: ManagedWorkspace; pane?: ConversationPane };
-export type BrowserPairingImport = { serial: number; payload?: ConnectPayload; error?: string };
+export type BrowserPairingImport = { serial: number; source?: "browser" | "deep-link"; payload?: ConnectPayload; error?: string };
 export type PairingProps = {
   connected: (identity: Identity) => void | Promise<void>;
   pendingConnection?: HubConnection;
@@ -605,6 +607,26 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     capture();
     window.addEventListener("hashchange", capture);
     return () => window.removeEventListener("hashchange", capture);
+  }, []);
+  useEffect(() => {
+    const onPairLink = (event: Event) => {
+      const detail = (event as CustomEvent<PairingLinkDetail>).detail;
+      if (!detail?.payload) return;
+      event.preventDefault();
+      const serial = ++browserImportSerial.current;
+      if (detail.payload.kind !== "connect") {
+        setCapturedBrowserImport({ serial, source: "deep-link", error: t("请扫描已信任设备显示的 Hub 二维码") });
+        return;
+      }
+      if (!detail.payload.invite) {
+        setCapturedBrowserImport({ serial, source: "deep-link", error: pairingInviteError("invite_required") ?? t("配对二维码无效") });
+        return;
+      }
+      setCapturedBrowserImport({ serial, source: "deep-link", payload: detail.payload });
+    };
+    window.addEventListener(PAIRING_LINK_EVENT, onPairLink);
+    flushDeferredPairingLink();
+    return () => window.removeEventListener(PAIRING_LINK_EVENT, onPairLink);
   }, []);
   useEffect(() => {
     if (loading || !capturedBrowserImport) return;
@@ -1147,7 +1169,7 @@ function HostManager({ registry, entries, pool, close, add, settings, history }:
         await registry.beginRemoval(entry.host.id); setRemoval(undefined);
       }
       await pool.refresh();
-      await registry.finishRemoval(entry.host.id, entry.host.registrationId, { shared: clearHostShares, push: clearHostPush, browser: (host, scopes) => clearWorkbenchBrowserData(host.publicKey, scopes), key: deleteNativeIdentity }, value => { step = value; });
+      await registry.finishRemoval(entry.host.id, entry.host.registrationId, { shared: clearHostShares, push: clearHostPush, browser: (host, scopes) => clearWorkbenchBrowserData(host.publicKey, scopes), wake: host => clearHostWakeConfig(host.id), key: deleteNativeIdentity }, value => { step = value; });
       setRemoval(undefined);
     } catch (e) { setError(step ? hostCleanupError(step) : e instanceof Error ? e.message : t("操作失败")); } finally { setBusy(false); }
   }

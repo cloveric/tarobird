@@ -11,7 +11,7 @@ import { APP_ENTRY } from './contract.mjs';
 /** Main-owned constructor; none of these paths/options come from renderer IPC.
  * Production launch remains gated until data migration and desktop capabilities
  * pass acceptance. This constructor is exercised by the isolated native suite. */
-export async function createDesktopWindow({ assets, preload, nativeConfig, partition, owners, visible = true, addon, screenService, launchLinks, badgeChanged, migration, autostart, setGlobalShortcut, updater, restart, reveal, quitting, production = false, cloudAccountOrigin }) {
+export async function createDesktopWindow({ assets, preload, nativeConfig, partition, owners, visible = true, addon, screenService, launchLinks, badgeChanged, migration, autostart, setGlobalShortcut, updater, restart, reveal, quitting, production = false, cloudAccountOrigin, icon }) {
   const desktopSession = session.fromPartition(partition);
   secureSession(desktopSession, { owns: contents => owners.has(contents.id), systemPreferences: electron.systemPreferences });
   if (await desktopSession.protocol.isProtocolHandled('tarobot')) desktopSession.protocol.unhandle('tarobot');
@@ -19,10 +19,10 @@ export async function createDesktopWindow({ assets, preload, nativeConfig, parti
   desktopSession.protocol.handle('tarobot', assetHandler(assets, url => net.fetch(url)));
   desktopSession.protocol.handle('tarobot-widget', assetHandler(assets, url => net.fetch(url), { widget: true }));
   const title = 'TaroBird';
-  const window = new BrowserWindow(desktopWindowOptions({ title, preload, session: desktopSession, production }));
+  const window = new BrowserWindow(desktopWindowOptions({ title, preload, session: desktopSession, production, icon }));
   secureContents(window.webContents);
   window.webContents.on('page-title-updated', event => { event.preventDefault(); window.setTitle(title); });
-  const services = new DesktopServices(window, electron, { addon, screenService, launchLinks, badgeChanged, migration, autostart, setGlobalShortcut, updater, restart, reveal, devTools: !production, cloudAccountOrigin });
+  const services = new DesktopServices(window, electron, { addon, screenService, launchLinks, badgeChanged, migration, autostart, setGlobalShortcut, updater, restart, reveal, devTools: !production, cloudAccountOrigin, icon });
   const owner = new NativeOwner(window.webContents, nativeConfig, { controller: true, services, beforeNativeStart: reason => {
     // Focus/online recovery sends Host commands automatically. Refuse those
     // without turning a passive status check into an unsolicited App restart.

@@ -37,6 +37,8 @@
   },
   "scripts": {
     "build": "node scripts/build-standalone.mjs",
+    "desktop:build": "node client/scripts/electron-build.mjs",
+    "desktop:linux": "node client/scripts/linux-build.mjs",
     "check:translations": "node scripts/check-translations.mjs",
     "build:web": "vite build web && node scripts/inline-web.mjs",
     "dev": "tsx src/index.ts",

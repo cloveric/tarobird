@@ -4,19 +4,29 @@ export interface UpdateOffer {
   body?: string;
   /** True when already downloaded, verified and staged on disk. */
   staged?: boolean;
+  /** Linux Phase 1: notice-only release offer with an external download page URL. */
+  noticeOnly?: boolean;
+  releaseUrl?: string;
   close(): Promise<void>;
   /** Optional two-phase download: downloads, verifies signature and stages without installing or quitting. */
   download?(progress: (event: UpdateEvent) => void, options: { timeout: number }): Promise<void>;
-  downloadAndInstall(progress: (event: UpdateEvent) => void, options: { timeout: number }): Promise<void>;
+  downloadAndInstall?(progress: (event: UpdateEvent) => void, options: { timeout: number }): Promise<void>;
 }
 export interface UpdateInfo {
   configured: boolean;
   version: string;
-  provider?: "github" | "default";
+  provider?: "github" | "default" | "linux-notice";
   authenticated?: boolean;
   login?: string;
   /** Public release repository: no sign-in. */
   public?: boolean;
+  /** Notice-only updates (Linux Phase 1): never downloads or replaces in-App. */
+  noticeOnly?: boolean;
+  /** True when update checks are disabled by build/config/environment policy (e.g. distro package). */
+  disabledByPolicy?: boolean;
+  /** Linux build made without a release repository: update checks stay off. */
+  releaseRepositoryMissing?: boolean;
+  releaseUrl?: string;
   /** Verified staged update ready on disk, if any. */
   stagedOffer?: UpdateOffer;
 }
@@ -24,15 +34,21 @@ export interface UpdateBackend { info(): Promise<UpdateInfo>; check(): Promise<U
 export interface UpdateState {
   phase: "initial" | "disabled" | "login-required" | "checking" | "current" | "available" | "downloading" | "ready" | "installing" | "installed" | "restart-required" | "recovery-required" | "error";
   version?: string;
-  provider?: "github" | "default";
+  provider?: "github" | "default" | "linux-notice";
   authenticated?: boolean;
   login?: string;
   public?: boolean;
+  noticeOnly?: boolean;
+  disabledByPolicy?: boolean;
+  releaseRepositoryMissing?: boolean;
+  releaseUrl?: string;
   nextVersion?: string;
   notes?: string;
   canBackgroundDownload?: boolean;
   /** Shown outside Settings after a background download completes in this session until dismissed via "Later". */
   readyPromptVisible?: boolean;
+  /** Shown outside Settings when a notice-only release (Linux) is available until dismissed. */
+  noticePromptVisible?: boolean;
   installStage?: "downloading" | "waiting" | "replacing" | "restarting";
   bytes?: number;
   total?: number;
@@ -40,7 +56,7 @@ export interface UpdateState {
   /** Monotonic ID set when a download or install fails with a user-actionable error, so outside-Settings notices never miss fast/batched failures. */
   actionErrorId?: number;
 }
-const privateErrors = new Set(["design_not_saved", "github_update_login_required", "github_update_denied", "github_update_expired", "github_update_network", "github_update_configuration", "github_update_repo_unavailable", "github_update_signature", "github_update_invalid_offer", "github_update_redownload_required", "github_update_cancelled", "github_update_browser", "github_update_response", "github_update_manifest", "github_update_keychain", "github_update_install", "github_update_busy", "github_update_bounds", "github_update_failed", "github_update_host", "github_update_permissions", "github_update_recovery", "github_update_installed_host_failed"]);
+const privateErrors = new Set(["design_not_saved", "linux_update_notice_only", "github_update_login_required", "github_update_denied", "github_update_expired", "github_update_network", "github_update_configuration", "github_update_repo_unavailable", "github_update_signature", "github_update_invalid_offer", "github_update_redownload_required", "github_update_cancelled", "github_update_browser", "github_update_response", "github_update_manifest", "github_update_keychain", "github_update_install", "github_update_busy", "github_update_bounds", "github_update_failed", "github_update_host", "github_update_permissions", "github_update_recovery", "github_update_installed_host_failed"]);
 /** Native private-update failures are stable codes; never render native response detail. */
 export function githubUpdateError(error: unknown): string {
   const code = error instanceof Error ? error.message : String(error);
@@ -49,18 +65,19 @@ export function githubUpdateError(error: unknown): string {
 /** No automatic install: discovery, background download and installation have separate entrypoints. */
 export class UpdateController {
   state: UpdateState = { phase: "initial" }; private offer: UpdateOffer | null = null; private pending: Promise<void> | undefined; private nextErrorId = 0;
+  private dismissedNoticeVersion: string | undefined;
   private listeners = new Set<() => void>();
   constructor(private backend: UpdateBackend) {}
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => this.listeners.delete(listener); };
   snapshot = () => this.state;
   private set(value: UpdateState) { this.state = value; this.listeners.forEach((listener) => listener()); }
   private formatError(error: unknown) {
-    return this.state.provider === "github" ? githubUpdateError(error) : error instanceof Error ? error.message : String(error);
+    return this.state.provider === "github" || this.state.provider === "linux-notice" ? githubUpdateError(error) : error instanceof Error ? error.message : String(error);
   }
   private fail(error: unknown, fromAction = false) {
     const message = this.formatError(error);
     const recordActionError = fromAction && message !== "github_update_cancelled" && message !== "github_update_recovery" && message !== "github_update_installed_host_failed";
-    this.set({ ...this.state, phase: message === "github_update_recovery" ? "recovery-required" : message === "github_update_login_required" ? "login-required" : "error", ...(message === "github_update_login_required" ? { authenticated: false, login: undefined } : {}), installStage: undefined, readyPromptVisible: false, error: message, actionErrorId: recordActionError ? ++this.nextErrorId : undefined });
+    this.set({ ...this.state, phase: message === "github_update_recovery" ? "recovery-required" : message === "github_update_login_required" ? "login-required" : "error", ...(message === "github_update_login_required" ? { authenticated: false, login: undefined } : {}), installStage: undefined, readyPromptVisible: false, noticePromptVisible: false, error: message, actionErrorId: recordActionError ? ++this.nextErrorId : undefined });
   }
   check(): Promise<void> {
     if (this.pending) return this.pending;
@@ -76,8 +93,19 @@ export class UpdateController {
     try {
       info = await this.backend.info();
       if (this.offer && !this.offer.staged) { await this.offer.close(); this.offer = null; }
-      this.set({ phase: "checking", version: info.version, provider: info.provider, authenticated: info.authenticated, login: info.login, public: info.public });
-      if (!info.configured) { this.offer = null; this.set({ ...this.state, phase: "disabled" }); return; }
+      this.set({
+        phase: "checking",
+        version: info.version,
+        provider: info.provider,
+        authenticated: info.authenticated,
+        login: info.login,
+        public: info.public,
+        noticeOnly: info.noticeOnly,
+        disabledByPolicy: info.disabledByPolicy,
+        releaseRepositoryMissing: info.releaseRepositoryMissing,
+        releaseUrl: info.releaseUrl,
+      });
+      if (!info.configured) { this.offer = null; this.set({ ...this.state, phase: "disabled", noticePromptVisible: false }); return; }
       if (info.provider === "github" && !info.authenticated && !info.public) {
         if (info.stagedOffer) {
           this.offer = info.stagedOffer;
@@ -99,7 +127,19 @@ export class UpdateController {
       const next = await this.backend.check();
       this.offer = next;
       if (!next) {
-        this.set({ ...this.state, phase: "current", nextVersion: undefined, notes: undefined, canBackgroundDownload: undefined, readyPromptVisible: false });
+        this.set({ ...this.state, phase: "current", nextVersion: undefined, notes: undefined, canBackgroundDownload: undefined, readyPromptVisible: false, noticePromptVisible: false });
+      } else if (next.noticeOnly || info.noticeOnly) {
+        this.set({
+          ...this.state,
+          phase: "available",
+          noticeOnly: true,
+          releaseUrl: next.releaseUrl ?? info.releaseUrl,
+          nextVersion: next.version,
+          notes: next.body,
+          canBackgroundDownload: false,
+          readyPromptVisible: false,
+          noticePromptVisible: this.dismissedNoticeVersion !== next.version,
+        });
       } else if (next.staged) {
         this.set({
           ...this.state,
@@ -139,7 +179,7 @@ export class UpdateController {
   }
   download(): Promise<void> {
     if (this.pending) return this.pending;
-    if (!this.offer || this.state.phase !== "available" || !this.offer.download) return Promise.resolve();
+    if (!this.offer || this.state.phase !== "available" || this.state.noticeOnly || !this.offer.download) return Promise.resolve();
     this.pending = this.performDownload(this.offer).finally(() => { this.pending = undefined; }); return this.pending;
   }
   private async performDownload(offer: UpdateOffer) {
@@ -162,9 +202,15 @@ export class UpdateController {
       this.set({ ...this.state, readyPromptVisible: false });
     }
   }
+  dismissNoticePrompt() {
+    if (this.state.phase === "available" && this.state.noticePromptVisible) {
+      this.dismissedNoticeVersion = this.state.nextVersion;
+      this.set({ ...this.state, noticePromptVisible: false });
+    }
+  }
   install(): Promise<void> {
     if (this.pending) return this.pending;
-    if (!this.offer || (this.state.phase !== "available" && this.state.phase !== "ready")) return Promise.resolve();
+    if (!this.offer || this.state.noticeOnly || !this.offer.downloadAndInstall || (this.state.phase !== "available" && this.state.phase !== "ready")) return Promise.resolve();
     this.pending = this.performInstall(this.offer).finally(() => { this.pending = undefined; }); return this.pending;
   }
   private async performInstall(offer: UpdateOffer) {
@@ -173,7 +219,7 @@ export class UpdateController {
     let keepStagedOffer = false;
     try {
       // The native updater verifies the pinned signing key before installation.
-      await offer.downloadAndInstall((event) => {
+      await offer.downloadAndInstall!((event) => {
         if (event.event === "WaitingForHost") this.set({ ...this.state, installStage: "waiting" });
         if (event.event === "Installing") this.set({ ...this.state, installStage: "replacing" });
         if (event.event === "RestartingHost") this.set({ ...this.state, installStage: "restarting" });

@@ -13,7 +13,8 @@ const iosSettings = registerPlugin<{
  * so it opens the System Settings app and the user chooses Notifications → TaroBird.
  * Browsers own site permissions. */
 export function supportsSystemNotificationSettings(): boolean {
-  return nativePlatform() !== "web";
+  const platform = nativePlatform();
+  return platform !== "web" && platform !== "linux";
 }
 
 /** Opens the system notification settings without changing any channel or
