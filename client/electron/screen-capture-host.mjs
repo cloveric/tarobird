@@ -53,9 +53,11 @@ export class ScreenCaptureHost {
       if (superseded()) throw new Error('screen_capture_cancelled');
       if (handled) ses.protocol.unhandle('tarobot-screen');
       ses.protocol.handle('tarobot-screen', captureAsset(this.root));
+      const audioArmed = () => !!this.#pendingAudio || this.#audioSessions.size > 0 || this.#audioRequests.size > 0;
+      // Audio only as display-capture loopback that main armed; 'media' audio is a microphone.
       const mediaAllowed = (contents, permission, details) => owned(contents) && ['media', 'display-capture'].includes(permission)
         && (details?.requestingUrl ?? details?.requestingOrigin ?? '').startsWith(CAPTURE_ORIGIN)
-        && (!details?.mediaTypes || details.mediaTypes.every(type => type === 'video' || (type === 'audio' && (!!this.#pendingAudio || this.#audioSessions.size > 0 || this.#audioRequests.size > 0))));
+        && (!details?.mediaTypes || details.mediaTypes.every(type => type === 'video' || (type === 'audio' && permission === 'display-capture' && audioArmed())));
       ses.setPermissionCheckHandler((contents, permission, _origin, details) => mediaAllowed(contents, permission, details));
       ses.setPermissionRequestHandler((contents, permission, callback, details) => callback(mediaAllowed(contents, permission, details)));
       ses.setDevicePermissionHandler(() => false);

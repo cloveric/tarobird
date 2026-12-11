@@ -212,6 +212,8 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const activeNow=useRef(true);activeNow.current=!mobile||mobileForeground&&visible&&document.documentElement.dataset.mobileLocked!=="true";
   const chrome=useRef<HTMLDivElement>(null), hideTimer=useRef<ReturnType<typeof setTimeout>>(undefined);
   const [tools,setTools]=useState(false),[chromeVisible,setChromeVisible]=useState(true),[showMetrics,setShowMetrics]=useState(false);
+  const [audioControlWarning,setAudioControlWarning]=useState(false);
+  useEffect(()=>{if(!tools||!state.controlling&&!state.pending)setAudioControlWarning(false);},[tools,state.controlling,state.pending]);
   const closing=useRef<object>(undefined),[isClosing,setClosing]=useState(false);
   // Navigation hides this Host-owned viewer without unmounting it. A pending
   // close belongs to the visibility instance where the user requested it.
@@ -235,11 +237,11 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     window.addEventListener("focus",focus);document.addEventListener("visibilitychange",focus);
     return()=>{live=false;clearInterval(timer);window.removeEventListener("focus",focus);document.removeEventListener("visibilitychange",focus);};
   },[connection,visible,state.state,mobile,mobileForeground]);
-  // While connected on an audio-capable Host, periodically synchronize
+  // While connected with sound on (audio-capable Host), periodically synchronize
   // authoritative audioStatus so mid-session Host allowAudio changes and
   // target capture_ended events propagate promptly without touching /screen/v1/control.
   useEffect(()=>{
-    if(!visible||mobile&&!mobileForeground||state.state==="closed"||!connState.screenAudioAvailable){
+    if(!visible||mobile&&!mobileForeground||state.state==="closed"||!connState.screenAudioAvailable||!audioPref.enabled){
       refreshConnectedAudioRef.current=()=>{};
       return;
     }
@@ -265,7 +267,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     const timer=setInterval(()=>void read(),3000),focus=()=>void read();
     window.addEventListener("focus",focus);document.addEventListener("visibilitychange",focus);
     return()=>{live=false;refreshConnectedAudioRef.current=()=>{};clearInterval(timer);window.removeEventListener("focus",focus);document.removeEventListener("visibilitychange",focus);};
-  },[connection,visible,state.state,mobile,mobileForeground,connState.screenAudioAvailable]);
+  },[connection,visible,state.state,mobile,mobileForeground,connState.screenAudioAvailable,audioPref.enabled]);
   useEffect(()=>{const update=()=>{const nowVisible=visible&&(!mobile||mobileForeground)&&document.visibilityState==="visible";if(!nowVisible){silenceAudio();viewer.current?.setAudioOutput({visible:false});}else{viewer.current?.setAudioOutput({visible:true,muted:audioPrefRef.current.muted,volume:audioPrefRef.current.volume});}viewer.current?.visibility(visible&&document.visibilityState==="visible");};update();document.addEventListener("visibilitychange",update);window.addEventListener("focus",update);const blur=()=>viewer.current?.release();window.addEventListener("blur",blur);return()=>{document.removeEventListener("visibilitychange",update);window.removeEventListener("focus",update);window.removeEventListener("blur",blur);};},[visible,mobile,mobileForeground]);
   useLayoutEffect(()=>{
     const element=viewport.current;if(!mobile||!element)return;
@@ -405,8 +407,15 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       if (audioReasonText) setTools(true);
       return;
     }
-    audioSyncEpoch.current++;
     const nextEnabled = !audioOn;
+    // Sound on a UDP connection without an audio line reconnects UDP and ends control: say so first.
+    if (nextEnabled && !audioControlWarning && viewer.current?.audioEnableEndsControl) {
+      setAudioControlWarning(true);
+      setTools(true);
+      return;
+    }
+    setAudioControlWarning(false);
+    audioSyncEpoch.current++;
     const next = writeScreenAudioPref(hostAudioKey, { enabled: nextEnabled });
     setAudioPref(next);
     if (!next.enabled) silenceAudio();
@@ -510,6 +519,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         <span className="screen-audio-volume-pct">{effectivelyMuted?"0%":`${Math.round(audioPref.volume*100)}%`}</span>
       </div>}
       {audioReasonText&&<p className="screen-touch-help" data-screen-audio-reason={audioAvailability.reasonCode}>{audioReasonText}</p>}
+      {audioControlWarning&&<p className="screen-touch-help" data-screen-audio-warning="control">{t("开启声音会重新连接 UDP，当前控制会停止。再点一次开启声音。")}</p>}
       {audioOn&&!audioReasonText&&state.state!=="closed"&&!state.audioActive&&!effectivelyMuted&&<p className="screen-touch-help">{udpConnected?t("声音已开启"):t("等待 UDP 连通后开启声音")}</p>}
     </div>
     <label className="screen-display screen-metrics-toggle" onMouseDown={e=>e.preventDefault()}><span>{t("性能数据覆盖层")}</span><input type="checkbox" checked={showMetrics} onMouseDown={e=>e.preventDefault()} onChange={e=>setShowMetrics(e.target.checked)}/></label>

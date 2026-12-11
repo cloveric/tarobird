@@ -617,6 +617,11 @@ export class RemoteScreenViewer {
   release() {
     if (this.disposed || this.state.state === "closed") return;
     this.clearControlWait(); this.clearMove(); this.clearWheel(); this.heldKeys.clear(); this.heldButtons.clear(); this.pausedReason = undefined; this.controlRequested = false; this.send({ type: "release" }); this.lease = undefined; this.leaseInputTransport = "tcp"; if (this.rtcActive) this.metricsTracker.setInputTransport(this.rtc?.inputOpen ? "udp_datachannel" : "tcp"); this.usedChallenge = ""; this.lastRenewAt = -Infinity; this.update({ ...(this.state.state === "controlling" ? { state: "viewing" } : {}), controlling: false, pending: false, reason: undefined }); }
+  /** Turning sound on now reconnects a UDP peer that has no audio line, which ends control. */
+  get audioEnableEndsControl(): boolean {
+    return !!this.rtc && this.rtcActive && !this.rtc.hasAudioChannel && this.state.audioAllowed === true
+      && (this.state.controlling || this.state.pending || this.controlRequested);
+  }
   async setAudioEnabled(enabled: boolean): Promise<ScreenRtcAudioResult | undefined> {
     this.audioEnabled = enabled === true;
     if (!this.audioEnabled) {
@@ -624,10 +629,7 @@ export class RemoteScreenViewer {
       this.update({ audioActive: false, audioReason: undefined });
     } else {
       this.update({ audioReason: undefined });
-      if (this.rtc && this.rtcActive && !this.rtc.hasAudioChannel && this.state.audioAllowed === true
-        && (this.state.controlling || this.state.pending || this.controlRequested)) {
-        this.release();
-      }
+      if (this.audioEnableEndsControl) this.release();
     }
     if (!this.rtc) {
       return { allowed: this.state.audioAllowed !== false, active: false, ...(enabled ? { reason: this.state.audioAllowed === false ? "screen_audio_not_allowed" : "screen_audio_udp_required" } : {}) };

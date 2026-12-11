@@ -311,4 +311,60 @@ describe("RemoteScreenPanel audio UI regression tests", () => {
     expect(audioBtn().getAttribute("aria-disabled")).toBe("true");
     expect(audioBtn().getAttribute("title")).toBe("被控电脑未允许共享声音");
   });
+  function rtcConnection(hostKey: string, screenStatus = vi.fn(async () => makeStatus())) {
+    return {
+      identity: { hubPublicKey: hostKey },
+      state: { screenAvailable: true, screenAudioAvailable: true, screenUdpBoostAvailable: true, route: { name: "Direct", url: "https://h.invalid" } },
+      subscribe: () => () => {},
+      screenStatus,
+      screenOpen: vi.fn(async () => ({ join: makeJoin({ rtc: true, rtcAudio: true }), rtcSignaling: {}, network: {}, serverTimeOffsetMs: 0 })),
+      screenStop: vi.fn(async () => {}),
+    } as unknown as HubConnection;
+  }
+
+  async function connect(connection: HubConnection) {
+    await act(async () => {
+      root!.render(createElement(RemoteScreenPanel, { connection, hostName: "Mac", visible: true, close: vi.fn() }));
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    const connectBtn = [...container.querySelectorAll("button")].find(b => b.textContent === "连接屏幕")!;
+    await act(async () => {
+      connectBtn.click();
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    return mockViewer.instances[0]!;
+  }
+
+  it("polls screen status while connected only when sound is on", async () => {
+    const screenStatus = vi.fn(async () => makeStatus());
+    const inst = await connect(rtcConnection("host_poll_gate", screenStatus));
+    const callsWhileOff = screenStatus.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(9500); });
+    expect(screenStatus.mock.calls.length).toBe(callsWhileOff);
+    expect(inst.syncAudioStatus).not.toHaveBeenCalled();
+
+    const audioBtn = container.querySelector<HTMLButtonElement>('button[data-screen-audio="toggle"]')!;
+    await act(async () => { audioBtn.click(); });
+    expect(inst.setAudioEnabled).toHaveBeenLastCalledWith(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+    expect(screenStatus.mock.calls.length).toBeGreaterThan(callsWhileOff);
+    expect(inst.syncAudioStatus).toHaveBeenCalled();
+  });
+
+  it("warns before turning sound on would reconnect UDP and end control, and turns it on only on the next click", async () => {
+    const inst = await connect(rtcConnection("host_control_warning"));
+    await act(async () => { inst.emit({ state: "controlling", controlling: true, metrics: { udpConnected: true } }); });
+    (inst as unknown as { audioEnableEndsControl: boolean }).audioEnableEndsControl = true;
+
+    const audioBtn = () => container.querySelector<HTMLButtonElement>('button[data-screen-audio="toggle"]')!;
+    const warning = () => container.querySelector('[data-screen-audio-warning="control"]');
+    await act(async () => { audioBtn().click(); });
+    expect(inst.setAudioEnabled).not.toHaveBeenCalled();
+    expect(inst.release).not.toHaveBeenCalled();
+    expect(warning()?.textContent).toBe("开启声音会重新连接 UDP，当前控制会停止。再点一次开启声音。");
+
+    await act(async () => { audioBtn().click(); });
+    expect(inst.setAudioEnabled).toHaveBeenLastCalledWith(true);
+    expect(warning()).toBeNull();
+  });
 });

@@ -31,13 +31,13 @@ const CODE = /^[a-z_]{1,64}$/, HOST_REASON = /^screen_[a-z_]{1,57}$/;
 const ticketError = error => CODE.test(error?.message ?? '') ? error.message : 'screen_host_unavailable';
 const PANES = { capture: 'Privacy_ScreenCapture', accessibility: 'Privacy_Accessibility', 'input-monitoring': 'Privacy_ListenEvent' };
 
-/** System-audio loopback is available via WASAPI on Windows and via
- * ScreenCaptureKit / CoreAudio Process Tap on macOS 13+ (Darwin >= 22). */
+/** System-audio loopback is available via WASAPI on Windows and via the
+ * Core Audio process tap on macOS 14.2+ (Darwin >= 23.2). */
 export function screenAudioCaptureSupported(platform = process.platform, release = os.release()) {
   if (platform === 'win32') return true;
   if (platform === 'darwin') {
-    const major = Number(String(release ?? '').split('.')[0]);
-    return Number.isFinite(major) && major >= 22;
+    const [major, minor] = String(release ?? '').split('.').map(Number);
+    return major > 23 || (major === 23 && minor >= 2);
   }
   return false;
 }

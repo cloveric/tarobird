@@ -78,10 +78,12 @@ function electronCaptureFake() {
   };
 }
 
-test('screenAudioCaptureSupported: Windows and macOS 13+ supported, older macOS and Linux unsupported', () => {
+test('screenAudioCaptureSupported: Windows and macOS 14.2+ supported, older macOS and Linux unsupported', () => {
   assert.equal(screenAudioCaptureSupported('win32', '10.0.22631'), true);
-  assert.equal(screenAudioCaptureSupported('darwin', '22.0.0'), true);
+  assert.equal(screenAudioCaptureSupported('darwin', '22.0.0'), false);
+  assert.equal(screenAudioCaptureSupported('darwin', '23.1.0'), false);
   assert.equal(screenAudioCaptureSupported('darwin', '23.2.0'), true);
+  assert.equal(screenAudioCaptureSupported('darwin', '24.0.0'), true);
   assert.equal(screenAudioCaptureSupported('darwin', '27.2.0'), true);
   assert.equal(screenAudioCaptureSupported('darwin', '21.6.0'), false);
   assert.equal(screenAudioCaptureSupported('linux', '6.8.0'), false);
@@ -130,6 +132,10 @@ test('ScreenCaptureHost refuses unsolicited audio requests and grants loopback /
   win.onPage = data => {
     if (data.type === 'audio' && data.enabled) {
       assert.equal(fake.permissionCheck(win.webContents, 'display-capture', 'tarobot-screen://capture', { requestingOrigin: 'tarobot-screen://capture', mediaTypes: ['video', 'audio'] }), true);
+      // Armed loopback never opens the microphone ('media' audio).
+      assert.equal(fake.permissionCheck(win.webContents, 'media', 'tarobot-screen://capture', { requestingOrigin: 'tarobot-screen://capture', mediaTypes: ['audio'] }), false);
+      assert.equal(fake.permissionCheck(win.webContents, 'media', 'tarobot-screen://capture', { requestingOrigin: 'tarobot-screen://capture', mediaTypes: ['video', 'audio'] }), false);
+      assert.equal(fake.permissionCheck(win.webContents, 'media', 'tarobot-screen://capture', { requestingOrigin: 'tarobot-screen://capture', mediaTypes: ['video'] }), true);
       let grant;
       fake.displayMediaHandler({ frame, audioRequested: true }, g => { grant = g; });
       assert.deepEqual(grant, { video: { id: 'screen:1:0' }, audio: data.muteLocal ? 'loopbackWithMute' : 'loopback' });
