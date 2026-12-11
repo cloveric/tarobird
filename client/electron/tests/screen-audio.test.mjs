@@ -89,7 +89,7 @@ test('screenAudioCaptureSupported: Windows and macOS 14.2+ supported, older macO
   assert.equal(screenAudioCaptureSupported('linux', '6.8.0'), false);
 });
 
-test('ScreenCaptureHost refuses unsolicited audio requests and grants loopback / loopbackWithMute only when authorized', async () => {
+test('ScreenCaptureHost refuses unsolicited audio requests and grants plain loopback only when authorized', async () => {
   const fake = electronCaptureFake();
   const messages = [];
   const host = new ScreenCaptureHost({
@@ -128,7 +128,7 @@ test('ScreenCaptureHost refuses unsolicited audio requests and grants loopback /
   fake.displayMediaHandler({ frame, audioRequested: true }, g => { unsolicited = g; });
   assert.deepEqual(unsolicited, {});
 
-  // Authorized loopback grant (muteLocal: false) -> audio: 'loopback'.
+  // Authorized grant -> audio: 'loopback' (never 'loopbackWithMute'; the target's speakers are left alone).
   win.onPage = data => {
     if (data.type === 'audio' && data.enabled) {
       assert.equal(fake.permissionCheck(win.webContents, 'display-capture', 'tarobot-screen://capture', { requestingOrigin: 'tarobot-screen://capture', mediaTypes: ['video', 'audio'] }), true);
@@ -138,20 +138,17 @@ test('ScreenCaptureHost refuses unsolicited audio requests and grants loopback /
       assert.equal(fake.permissionCheck(win.webContents, 'media', 'tarobot-screen://capture', { requestingOrigin: 'tarobot-screen://capture', mediaTypes: ['video'] }), true);
       let grant;
       fake.displayMediaHandler({ frame, audioRequested: true }, g => { grant = g; });
-      assert.deepEqual(grant, { video: { id: 'screen:1:0' }, audio: data.muteLocal ? 'loopbackWithMute' : 'loopback' });
+      assert.equal('muteLocal' in data, false);
+      assert.deepEqual(grant, { video: { id: 'screen:1:0' }, audio: 'loopback' });
       // A second immediate request without re-authorization is refused.
       let second;
       fake.displayMediaHandler({ frame, audioRequested: true }, g => { second = g; });
       assert.deepEqual(second, {});
-      win.page.postMessage({ type: 'audio-state', sessionId: 's1', active: true, muteLocal: data.muteLocal, audioSeq: data.audioSeq });
+      win.page.postMessage({ type: 'audio-state', sessionId: 's1', active: true, audioSeq: data.audioSeq });
     }
   };
-  const loopbackResult = await host.setAudio('s1', { enabled: true, muteLocal: false });
+  const loopbackResult = await host.setAudio('s1', { enabled: true });
   assert.equal(loopbackResult.active, true);
-
-  // Authorized loopbackWithMute grant (muteLocal: true) -> audio: 'loopbackWithMute'.
-  const muteResult = await host.setAudio('s1', { enabled: true, muteLocal: true });
-  assert.equal(muteResult.active, true);
 
   // Disabling sends audio enabled: false (with monotonic audioSeq) and revokes audio permission check.
   const offResult = await host.setAudio('s1', { enabled: false });
@@ -161,7 +158,7 @@ test('ScreenCaptureHost refuses unsolicited audio requests and grants loopback /
   assert.equal(lastAudioMsg.type, 'audio');
   assert.equal(lastAudioMsg.sessionId, 's1');
   assert.equal(lastAudioMsg.enabled, false);
-  assert.equal(lastAudioMsg.muteLocal, false);
+  assert.equal('muteLocal' in lastAudioMsg, false);
   assert.equal(typeof lastAudioMsg.audioSeq, 'number');
 
   host.close();
@@ -231,14 +228,14 @@ test('createCaptureCore does not block pause/credit/audio-off behind pending get
   assert.equal(rtcConfigs[0]?.bundlePolicy, 'max-bundle');
 
   // 1. Trigger audio enable whose getDisplayMedia hangs indefinitely.
-  await core.handle({ type: 'audio', sessionId: 's1', enabled: true, muteLocal: false, audioSeq: 1 });
+  await core.handle({ type: 'audio', sessionId: 's1', enabled: true, audioSeq: 1 });
   assert.equal(audioCalls, 1);
 
   // Subsequent commands (credit, audio:false, pause) MUST execute immediately without blocking behind getDisplayMedia!
   let audioOffRan = false;
   let pauseRan = false;
   await core.handle({ type: 'credit', sessionId: 's1', frameSequence: 1, streamGeneration: 1 });
-  await core.handle({ type: 'audio', sessionId: 's1', enabled: false, muteLocal: false, audioSeq: 2 }).then(() => { audioOffRan = true; });
+  await core.handle({ type: 'audio', sessionId: 's1', enabled: false, audioSeq: 2 }).then(() => { audioOffRan = true; });
   assert.equal(audioOffRan, true);
 
   // Now resolve the hung getDisplayMedia -> its late tracks must be stopped immediately and NO stale active:true sent!
@@ -254,10 +251,10 @@ test('createCaptureCore does not block pause/credit/audio-off behind pending get
   await core.handle({ type: 'pause', sessionId: 's1', paused: true, streamGeneration: 2 }).then(() => { pauseRan = true; });
   assert.equal(pauseRan, true);
   sent.length = 0;
-  await core.handle({ type: 'audio', sessionId: 's1', enabled: true, muteLocal: false, audioSeq: 3 });
+  await core.handle({ type: 'audio', sessionId: 's1', enabled: true, audioSeq: 3 });
   assert.deepEqual(sent.at(-1), { type: 'audio-state', sessionId: 's1', active: false, reason: 'screen_audio_udp_required', audioSeq: 3, mediaRequested: false });
 
-  await core.handle({ type: 'audio', sessionId: 'missing', enabled: true, muteLocal: false, audioSeq: 4 });
+  await core.handle({ type: 'audio', sessionId: 'missing', enabled: true, audioSeq: 4 });
   assert.deepEqual(sent.at(-1), { type: 'audio-state', sessionId: 'missing', active: false, reason: 'screen_audio_udp_required', audioSeq: 4, mediaRequested: false });
 
   await core.handle({ type: 'stop', sessionId: 's1' });
@@ -301,7 +298,7 @@ test('ScreenCaptureHost correlates audioSeq on rapid OFF->ON, handles paused/no-
   await host.setAudio('s1', { enabled: false });
   assert.equal(typeof offSeq, 'number');
 
-  const onPromise = host.setAudio('s1', { enabled: true, muteLocal: false });
+  const onPromise = host.setAudio('s1', { enabled: true });
   await tick();
   assert.ok(onSeq > offSeq);
 
@@ -315,24 +312,24 @@ test('ScreenCaptureHost correlates audioSeq on rapid OFF->ON, handles paused/no-
   let onGrant;
   fake.displayMediaHandler({ frame, audioRequested: true }, g => { onGrant = g; });
   assert.deepEqual(onGrant, { video: { id: 'screen:1:0' }, audio: 'loopback' });
-  win.page.postMessage({ type: 'audio-state', sessionId: 's1', active: true, muteLocal: false, audioSeq: onSeq });
+  win.page.postMessage({ type: 'audio-state', sessionId: 's1', active: true, audioSeq: onSeq });
   assert.equal((await onPromise).active, true);
 
-  // 2. Duplicate no-op setAudio with same muteLocal skips re-arming #pendingAudio and does not corrupt #discardAudio.
+  // 2. Duplicate no-op setAudio skips re-arming #pendingAudio and does not corrupt #discardAudio.
   const sentBeforeNoop = win.sentToPage.length;
-  const noopRes = await host.setAudio('s1', { enabled: true, muteLocal: false });
-  assert.deepEqual(noopRes, { active: true, muteLocal: false });
+  const noopRes = await host.setAudio('s1', { enabled: true });
+  assert.deepEqual(noopRes, { active: true });
   assert.equal(win.sentToPage.length, sentBeforeNoop);
 
   // 3. Paused session settles immediately without waiting startTimeoutMs.
   host.pause('s1', true, 2);
-  const pausedRes = await host.setAudio('s1', { enabled: true, muteLocal: false });
+  const pausedRes = await host.setAudio('s1', { enabled: true });
   assert.deepEqual(pausedRes, { active: false, reason: 'screen_audio_udp_required' });
   host.pause('s1', false, 3);
 
   // 4. Timeout on s1 increments #discardAudio so s1's late getDisplayMedia cannot steal s2's #pendingAudio!
   win.onPage = () => {};
-  const timedOutS1 = await host.setAudio('s1', { enabled: true, muteLocal: true });
+  const timedOutS1 = await host.setAudio('s1', { enabled: true });
   assert.deepEqual(timedOutS1, { active: false, reason: 'screen_audio_capture_failed' });
 
   // Start valid setAudio on s2 (arms #pendingAudio for screen:2:0).
@@ -340,7 +337,7 @@ test('ScreenCaptureHost correlates audioSeq on rapid OFF->ON, handles paused/no-
   win.onPage = data => {
     if (data.type === 'audio' && data.sessionId === 's2' && data.enabled) s2Seq = data.audioSeq;
   };
-  const s2AudioPromise = host.setAudio('s2', { enabled: true, muteLocal: false });
+  const s2AudioPromise = host.setAudio('s2', { enabled: true });
   await tick();
   assert.equal(typeof s2Seq, 'number');
 
@@ -353,7 +350,7 @@ test('ScreenCaptureHost correlates audioSeq on rapid OFF->ON, handles paused/no-
   let s2Grant;
   fake.displayMediaHandler({ frame, audioRequested: true }, g => { s2Grant = g; });
   assert.deepEqual(s2Grant, { video: { id: 'screen:2:0' }, audio: 'loopback' });
-  win.page.postMessage({ type: 'audio-state', sessionId: 's2', active: true, muteLocal: false, audioSeq: s2Seq });
+  win.page.postMessage({ type: 'audio-state', sessionId: 's2', active: true, audioSeq: s2Seq });
   assert.equal((await s2AudioPromise).active, true);
 
   host.close();
@@ -451,12 +448,12 @@ test('createCaptureCore keeps video audio:false, captures audio on demand, isola
   assert.equal(calls.length, 1, 'activating UDP with viewer audio off still captures zero audio');
 
   // Enable audio -> captures system audio, immediately stops throwaway video track, replaces RTC audio track.
-  await core.handle({ type: 'audio', sessionId: 's1', enabled: true, muteLocal: false });
+  await core.handle({ type: 'audio', sessionId: 's1', enabled: true });
   assert.equal(calls.length, 2);
   assert.equal(typeof calls[1].audio, 'object');
   assert.equal(lastDummyVideoTrack.stopped, true);
   assert.equal(replacedTracks.at(-1), lastAudioTrack);
-  assert.deepEqual(sent.at(-1), { type: 'audio-state', sessionId: 's1', active: true, muteLocal: false });
+  assert.deepEqual(sent.at(-1), { type: 'audio-state', sessionId: 's1', active: true });
 
   // OS ends audio track -> audio cleans up gracefully, video session remains alive!
   lastAudioTrack.emitEnded();
@@ -467,13 +464,13 @@ test('createCaptureCore keeps video audio:false, captures audio on demand, isola
 
   // Audio capture failure -> reports failure without breaking video session.
   audioFailure = true;
-  await core.handle({ type: 'audio', sessionId: 's1', enabled: true, muteLocal: true });
+  await core.handle({ type: 'audio', sessionId: 's1', enabled: true });
   assert.deepEqual(sent.at(-1), { type: 'audio-state', sessionId: 's1', active: false, reason: 'screen_audio_capture_failed' });
   assert.equal(videoTrack.stopped, false);
 
   // Re-enable succeeds, then rtc-close immediately stops audio track.
   audioFailure = false;
-  await core.handle({ type: 'audio', sessionId: 's1', enabled: true, muteLocal: false });
+  await core.handle({ type: 'audio', sessionId: 's1', enabled: true });
   assert.equal(lastAudioTrack.stopped, false);
   await core.handle({ type: 'rtc-close', sessionId: 's1', nonce });
   assert.equal(lastAudioTrack.stopped, true);
@@ -570,16 +567,16 @@ test('ScreenService advertises audio feature by OS, routes audio commands, and u
     controlWs.emit('message', Buffer.from(JSON.stringify({ type: 'rtc-offer', sessionId: 's_audio', nonce, sdp: offerSdp, mode: 'lan', audioAllowed: true })), false);
     controlWs.emit('message', Buffer.from(JSON.stringify({ type: 'rtc-activate', sessionId: 's_audio', nonce })), false);
 
-    // Enable audio with muteLocal: true.
+    // Enable audio. A pre-release Host may still send `muteLocal`; it is accepted and ignored.
     controlWs.emit('message', Buffer.from(JSON.stringify({ type: 'audio', sessionId: 's_audio', enabled: true, muteLocal: true })), false);
     await tick();
-    assert.deepEqual(setAudioCalls.at(-1), { sessionId: 's_audio', enabled: true, muteLocal: true });
+    assert.deepEqual(setAudioCalls.at(-1), { sessionId: 's_audio', enabled: true });
     assert.equal(sharingUpdates.at(-1)[0].audio, true);
     assert.equal(service.status().sessions[0].audio, true);
     assert.deepEqual(controlWs.sent.at(-1), { type: 'audio-state', sessionId: 's_audio', active: true });
 
     // Disable audio -> clears privacy indicator audio flag immediately.
-    controlWs.emit('message', Buffer.from(JSON.stringify({ type: 'audio', sessionId: 's_audio', enabled: false, muteLocal: false })), false);
+    controlWs.emit('message', Buffer.from(JSON.stringify({ type: 'audio', sessionId: 's_audio', enabled: false })), false);
     await tick();
     assert.equal(sharingUpdates.at(-1)[0].audio, false);
     assert.equal(service.status().sessions[0].audio, undefined);

@@ -29,7 +29,7 @@ export function captureAsset(root) {
  * token, and can only obtain the display source that main bound for the
  * session it is starting. Created on the first session, destroyed after the last. */
 export class ScreenCaptureHost {
-  #window; #port; #ready; #pending; #pendingAudio; #starting = Promise.resolve(); #sessions = new Set(); #sources = new Map(); #pausedSessions = new Set(); #audioSessions = new Map(); #generation = 0; #waiters = new Map(); #audioWaiters = new Map(); #requests = new Map(); #audioRequests = new Map(); #closes = 0;
+  #window; #port; #ready; #pending; #pendingAudio; #starting = Promise.resolve(); #sessions = new Set(); #sources = new Map(); #pausedSessions = new Set(); #audioSessions = new Set(); #generation = 0; #waiters = new Map(); #audioWaiters = new Map(); #requests = new Map(); #audioRequests = new Map(); #closes = 0;
   #openAbort; #discard = 0; #discardAudio = 0; #audioSeq = 0; #latestAudioSeq = new Map(); #unconsumedCancelledAudioSeqs = new Set(); #detach; #opened = false;
   constructor({ electron, root, preload, resolveSource, onMessage, onGone, partition = 'screen-capture-v1', startTimeoutMs = 15000 }) {
     Object.assign(this, { electron, root, preload, resolveSource, onMessage, onGone, partition, startTimeoutMs });
@@ -125,7 +125,7 @@ export class ScreenCaptureHost {
           if (data.type === 'audio-state') {
             const latest = this.#latestAudioSeq.get(data.sessionId) ?? 0;
             if (typeof data.audioSeq === 'number' && data.audioSeq < latest) return;
-            if (data.active) this.#audioSessions.set(data.sessionId, { muteLocal: data.muteLocal === true });
+            if (data.active) this.#audioSessions.add(data.sessionId);
             else this.#audioSessions.delete(data.sessionId);
             const waiter = this.#audioWaiters.get(data.sessionId);
             if (waiter && (data.audioSeq === undefined || data.audioSeq === waiter.audioSeq)) {
@@ -276,14 +276,14 @@ export class ScreenCaptureHost {
   /** Explicitly authorizes or revokes system-audio loopback capture for one
    * active session. Serialized with `start()` so `getDisplayMedia` requests on
    * the shared capture renderer never race or take another session's grant. */
-  setAudio(sessionId, { enabled, muteLocal = false } = {}) {
+  setAudio(sessionId, { enabled } = {}) {
     if (!enabled) {
       this.#audioRequests.get(sessionId)?.cancel();
       this.#audioSessions.delete(sessionId);
       if (this.#sessions.has(sessionId)) {
         const audioSeq = ++this.#audioSeq;
         this.#latestAudioSeq.set(sessionId, audioSeq);
-        try { this.#send({ type: 'audio', sessionId, enabled: false, muteLocal: false, audioSeq }); } catch { /* window already gone */ }
+        try { this.#send({ type: 'audio', sessionId, enabled: false, audioSeq }); } catch { /* window already gone */ }
       }
       return Promise.resolve({ active: false });
     }
@@ -293,9 +293,8 @@ export class ScreenCaptureHost {
     if (this.#pausedSessions.has(sessionId)) {
       return Promise.resolve({ active: false, reason: 'screen_audio_udp_required' });
     }
-    const wantMute = !!muteLocal;
-    if (!this.#audioRequests.has(sessionId) && this.#audioSessions.get(sessionId)?.muteLocal === wantMute) {
-      return Promise.resolve({ active: true, muteLocal: wantMute });
+    if (!this.#audioRequests.has(sessionId) && this.#audioSessions.has(sessionId)) {
+      return Promise.resolve({ active: true });
     }
     this.#audioRequests.get(sessionId)?.cancel();
     const audioSeq = ++this.#audioSeq;
@@ -318,7 +317,7 @@ export class ScreenCaptureHost {
       if (notifyRenderer && this.#sessions.has(sessionId) && this.#opened) {
         const cancelSeq = ++this.#audioSeq;
         this.#latestAudioSeq.set(sessionId, cancelSeq);
-        try { this.#send({ type: 'audio', sessionId, enabled: false, muteLocal: false, audioSeq: cancelSeq }); } catch { /* window already gone */ }
+        try { this.#send({ type: 'audio', sessionId, enabled: false, audioSeq: cancelSeq }); } catch { /* window already gone */ }
       }
       const outcome = { active: false, ...(reason ? { reason } : {}) };
       const waiter = this.#audioWaiters.get(sessionId);
@@ -335,7 +334,7 @@ export class ScreenCaptureHost {
       if (!live()) return { active: false, ...(this.#pausedSessions.has(sessionId) ? { reason: 'screen_audio_udp_required' } : {}) };
       const source = this.#sources.get(sessionId);
       if (!source) return { active: false, reason: 'screen_audio_capture_failed' };
-      const pendingAudio = { sessionId, source, audio: wantMute ? 'loopbackWithMute' : 'loopback' };
+      const pendingAudio = { sessionId, source, audio: 'loopback' };
       const settled = new Promise(resolve => {
         request.deadline = setTimeout(() => {
           request.cancel('screen_audio_capture_failed', true);
@@ -353,13 +352,13 @@ export class ScreenCaptureHost {
       this.#pendingAudio = pendingAudio;
       request.pendingAudio = pendingAudio;
       try {
-        this.#send({ type: 'audio', sessionId, enabled: true, muteLocal: wantMute, audioSeq });
+        this.#send({ type: 'audio', sessionId, enabled: true, audioSeq });
         const outcome = await settled;
         if (!live() || !outcome?.active) {
           this.#audioSessions.delete(sessionId);
           return outcome?.active ? { active: false } : (outcome ?? { active: false });
         }
-        this.#audioSessions.set(sessionId, { muteLocal: wantMute });
+        this.#audioSessions.add(sessionId);
         return outcome;
       } catch {
         this.#audioSessions.delete(sessionId);

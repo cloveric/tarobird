@@ -8,31 +8,16 @@ export const SCREEN_AUDIO_PREFS_KEY = "tarobird.screenAudioPrefs.v1";
 export type ScreenAudioPref = {
   /** Whether the viewer wants to hear the controlled computer's sound. Defaults to false. */
   enabled: boolean;
-  /** Quick viewer-side mute without discarding the saved volume level. */
-  muted: boolean;
-  /** Viewer playback volume in [0, 1]. */
-  volume: number;
 };
 
 export const DEFAULT_SCREEN_AUDIO_PREF: Readonly<ScreenAudioPref> = Object.freeze({
   enabled: false,
-  muted: false,
-  volume: 1,
 });
-
-function clampVolume(value: unknown): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return DEFAULT_SCREEN_AUDIO_PREF.volume;
-  return Math.max(0, Math.min(1, Math.round(value * 100) / 100));
-}
 
 function normalizePref(raw: unknown): ScreenAudioPref {
   if (!raw || typeof raw !== "object") return { ...DEFAULT_SCREEN_AUDIO_PREF };
   const record = raw as Record<string, unknown>;
-  return {
-    enabled: record.enabled === true,
-    muted: record.muted === true,
-    volume: clampVolume(record.volume),
-  };
+  return { enabled: record.enabled === true };
 }
 
 function defaultStorage(): Pick<Storage, "getItem" | "setItem"> | undefined {
@@ -78,8 +63,6 @@ export function writeScreenAudioPref(
   const current = readScreenAudioPref(hostKey, store);
   const next: ScreenAudioPref = {
     enabled: patch.enabled !== undefined ? patch.enabled === true : current.enabled,
-    muted: patch.muted !== undefined ? patch.muted === true : current.muted,
-    volume: patch.volume !== undefined ? clampVolume(patch.volume) : current.volume,
   };
   if (hostKey && store) {
     const all = readAllPrefs(store);
@@ -97,25 +80,6 @@ export function writeScreenAudioPref(
     }
   }
   return next;
-}
-
-export function isScreenAudioEffectivelyMuted(pref: Pick<ScreenAudioPref, "muted" | "volume">): boolean {
-  return pref.muted || pref.volume <= 0;
-}
-
-export function toggleScreenAudioMutePatch(
-  pref: Pick<ScreenAudioPref, "muted" | "volume">,
-  lastNonZeroVolume?: number,
-): Partial<ScreenAudioPref> {
-  if (isScreenAudioEffectivelyMuted(pref)) {
-    const restored = pref.volume > 0
-      ? pref.volume
-      : (typeof lastNonZeroVolume === "number" && Number.isFinite(lastNonZeroVolume) && lastNonZeroVolume > 0
-        ? clampVolume(lastNonZeroVolume)
-        : DEFAULT_SCREEN_AUDIO_PREF.volume);
-    return { muted: false, volume: restored };
-  }
-  return { muted: true };
 }
 
 export type ScreenAudioReasonCode =

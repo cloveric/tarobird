@@ -26,10 +26,8 @@ export type ScreenRtcReceiverOptions = {
   videoElement?: HTMLVideoElement;
   /** Optional managed <audio> element for WebRTC Opus playback. */
   audioElement?: HTMLAudioElement;
-  /** Initial viewer audio preferences (enabled defaults to false). */
+  /** Initial viewer sound preference (defaults to false). */
   audioEnabled?: boolean;
-  audioMuted?: boolean;
-  audioVolume?: number;
   /** Called when the authoritative audio playback state changes. */
   onAudioState?: (state: { allowed: boolean; active: boolean; reason?: ScreenRtcAudioReason }) => void;
   /** Called when an active inbound audio track mutes so the viewer can refresh authoritative status. */
@@ -145,8 +143,6 @@ export class ScreenRtcReceiver {
   private requiredSize?: { width: number; height: number };
   private audioAllowed: boolean;
   private audioEnabled: boolean;
-  private audioMuted: boolean;
-  private audioVolume: number;
   private audioVisible = true;
   private audioActive = false;
   private audioSeq = 0;
@@ -162,10 +158,6 @@ export class ScreenRtcReceiver {
     private readonly options: ScreenRtcReceiverOptions = {}) {
     this.audioAllowed = join.rtcAudio === true;
     this.audioEnabled = options.audioEnabled === true;
-    this.audioMuted = options.audioMuted === true;
-    this.audioVolume = typeof options.audioVolume === "number" && Number.isFinite(options.audioVolume)
-      ? Math.max(0, Math.min(1, options.audioVolume))
-      : 1;
   }
 
   get inputOpen(): boolean {
@@ -276,9 +268,7 @@ export class ScreenRtcReceiver {
     }
   }
 
-  setAudioOutput(opts: { muted?: boolean; volume?: number; visible?: boolean }): void {
-    if (opts.muted !== undefined) this.audioMuted = opts.muted === true;
-    if (opts.volume !== undefined && Number.isFinite(opts.volume)) this.audioVolume = Math.max(0, Math.min(1, opts.volume));
+  setAudioOutput(opts: { visible?: boolean }): void {
     if (opts.visible !== undefined) this.audioVisible = opts.visible === true;
     if (!this.audioVisible) {
       this.flushAudioConfirmWaiters(this.attempt, { allowed: this.audioAllowed, active: false });
@@ -384,8 +374,7 @@ export class ScreenRtcReceiver {
     }
     if (!el) return;
     el.autoplay = true;
-    el.muted = this.audioMuted;
-    el.volume = this.audioVolume;
+    el.muted = false;
     const currentStream = el.srcObject as MediaStream | null;
     const currentTrack = currentStream?.getAudioTracks?.()[0];
     if (currentTrack !== track && typeof MediaStream === "function") {

@@ -362,8 +362,8 @@ export class ScreenService {
             record.activeRtcNonce = undefined;
             if (record.audioDesired || record.audioActive) {
               record.audioRequestSeq++;
-              record.audioDesired = false; record.audioActive = false; record.audioMuteLocal = false;
-              void this.capture.setAudio?.(record.session.id, { enabled: false, muteLocal: false });
+              record.audioDesired = false; record.audioActive = false;
+              void this.capture.setAudio?.(record.session.id, { enabled: false });
               this.#sharing();
             }
           }
@@ -372,21 +372,19 @@ export class ScreenService {
       case 'audio': {
         if (!record) return;
         const enabled = c.enabled === true && !record.paused && !!record.activeRtcNonce && this.audioSupported && typeof this.capture?.setAudio === 'function';
-        const muteLocal = enabled && c.muteLocal === true;
         const hubSeq = c.seq;
         record.hubAudioSeq = hubSeq;
         record.audioDesired = enabled;
-        record.audioMuteLocal = muteLocal;
         const seq = ++record.audioRequestSeq;
         if (!enabled) {
           record.audioActive = false;
           record.audioSettledSeq = seq;
           this.#sharing();
-          void this.capture.setAudio?.(record.session.id, { enabled: false, muteLocal: false });
+          void this.capture.setAudio?.(record.session.id, { enabled: false });
           if (this.#hostRtcAudio) this.#emit({ type: 'audio-state', sessionId: record.session.id, active: false, ...(hubSeq !== undefined ? { seq: hubSeq } : {}), ...(c.enabled === true ? { reason: !this.audioSupported ? 'screen_audio_unsupported' : 'screen_audio_udp_required' } : {}) });
           return;
         }
-        void Promise.resolve(this.capture.setAudio(record.session.id, { enabled: true, muteLocal })).then(result => {
+        void Promise.resolve(this.capture.setAudio(record.session.id, { enabled: true })).then(result => {
           if (this.#sessions.get(record.session.id) !== record || record.audioRequestSeq !== seq) return;
           if (result?.active && record.audioDesired && !record.paused && !!record.activeRtcNonce) {
             if (record.audioSettledSeq !== seq) {
@@ -399,14 +397,14 @@ export class ScreenService {
           }
           if (!result?.active && record.audioDesired && !record.audioActive && record.audioSettledSeq !== seq) {
             record.audioSettledSeq = seq;
-            record.audioDesired = false; record.audioMuteLocal = false;
+            record.audioDesired = false;
             this.#sharing();
             if (this.#hostRtcAudio) this.#emit({ type: 'audio-state', sessionId: record.session.id, active: false, ...(hubSeq !== undefined ? { seq: hubSeq } : {}), reason: result?.reason ?? 'screen_audio_capture_failed' });
           }
         }, () => {
           if (this.#sessions.get(record.session.id) !== record || record.audioRequestSeq !== seq) return;
           record.audioSettledSeq = seq;
-          record.audioDesired = false; record.audioActive = false; record.audioMuteLocal = false;
+          record.audioDesired = false; record.audioActive = false;
           this.#sharing();
           if (this.#hostRtcAudio) this.#emit({ type: 'audio-state', sessionId: record.session.id, active: false, ...(hubSeq !== undefined ? { seq: hubSeq } : {}), reason: 'screen_audio_capture_failed' });
         });
@@ -424,8 +422,8 @@ export class ScreenService {
           record.paused = true; record.pauseGeneration = c.streamGeneration; record.rtcNonces?.clear(); record.activeRtcNonce = undefined; record.ledger.clear();
           if (record.audioDesired || record.audioActive) {
             record.audioRequestSeq++;
-            record.audioDesired = false; record.audioActive = false; record.audioMuteLocal = false;
-            void this.capture.setAudio?.(record.session.id, { enabled: false, muteLocal: false });
+            record.audioDesired = false; record.audioActive = false;
+            void this.capture.setAudio?.(record.session.id, { enabled: false });
             this.#sharing();
           }
           this.#reconcile(record); return;
@@ -469,7 +467,7 @@ export class ScreenService {
     const media = new this.WebSocketClass(`ws://127.0.0.1:${this.#instancePort}/screen/v1/target-media`, { perMessageDeflate: false, maxPayload: SCREEN_MAX_CONTROL_BYTES, handshakeTimeout: 5000 });
     // `sent*` = what the capture page has actually been told (generation/paused).
     const record = { session, display, media, streamGeneration, ledger: new Map(), lastCaptureMs: 0, lastCaptureMono: 0, paused: false, localCursor,
-      sentGeneration: 0, sentPaused: false, started: false, audioDesired: false, audioActive: false, audioMuteLocal: false, audioRequestSeq: 0, audioSettledSeq: 0, hubAudioSeq: undefined };
+      sentGeneration: 0, sentPaused: false, started: false, audioDesired: false, audioActive: false, audioRequestSeq: 0, audioSettledSeq: 0, hubAudioSeq: undefined };
     this.#sessions.set(session.id, record);
     this.#sharing();
     const failed = () => { if (this.#sessions.get(session.id) === record) this.#end(session.id, 'screen_capture_failed', true); };
@@ -534,8 +532,8 @@ export class ScreenService {
               record.activeRtcNonce = undefined;
               if (record.audioDesired || record.audioActive) {
                 record.audioRequestSeq++;
-                record.audioDesired = false; record.audioActive = false; record.audioMuteLocal = false;
-                void this.capture.setAudio?.(record.session.id, { enabled: false, muteLocal: false });
+                record.audioDesired = false; record.audioActive = false;
+                void this.capture.setAudio?.(record.session.id, { enabled: false });
                 this.#sharing();
               }
             }
@@ -546,11 +544,11 @@ export class ScreenService {
       case 'audio-state': {
         const active = message.active === true && record.audioDesired === true && !record.paused && !!record.activeRtcNonce;
         if (message.active === true && !active) {
-          void this.capture.setAudio?.(record.session.id, { enabled: false, muteLocal: false });
+          void this.capture.setAudio?.(record.session.id, { enabled: false });
         }
         const wasActiveOrWanted = record.audioActive || record.audioDesired;
         record.audioActive = active;
-        if (!active) { record.audioDesired = false; record.audioMuteLocal = false; }
+        if (!active) record.audioDesired = false;
         record.audioSettledSeq = record.audioRequestSeq;
         this.#sharing();
         if (this.#hostRtcAudio && (active || wasActiveOrWanted || message.reason)) {

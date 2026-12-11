@@ -7,6 +7,7 @@ import type { HubConnection } from "../src/connection.js";
 import { setLocale } from "../src/i18n.js";
 import { writeScreenAudioPref } from "../src/screen-audio-prefs.js";
 
+const mobileApp = vi.hoisted(() => ({ value: false }));
 const mockViewer = vi.hoisted(() => ({
   instances: [] as Array<{
     join: ScreenJoin;
@@ -26,7 +27,7 @@ const mockViewer = vi.hoisted(() => ({
 
 vi.mock("@capacitor/core", () => ({ Capacitor: { isNativePlatform: () => false, getPlatform: () => "web" } }));
 vi.mock("../src/mobile-screen-viewer-transport.js", () => ({
-  isMobileScreenApp: () => false,
+  isMobileScreenApp: () => mobileApp.value,
   mobileScreenViewerTransport: vi.fn(),
   screenViewerFlight: vi.fn(async () => 3),
 }));
@@ -123,6 +124,7 @@ describe("RemoteScreenPanel audio UI regression tests", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     setLocale("zh");
+    mobileApp.value = false;
     mockViewer.instances.length = 0;
     storageMap = new Map();
     const dom = parseHTML("<!doctype html><html><body><div id='root'></div></body></html>");
@@ -157,69 +159,6 @@ describe("RemoteScreenPanel audio UI regression tests", () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     setLocale("zh");
-  });
-
-  function setRangeValue(input: HTMLInputElement, value: string) {
-    const propsKey = Object.keys(input).find(k => k.startsWith("__reactProps$"));
-    const props = propsKey ? (input as unknown as Record<string, { onChange?: (e: { target: HTMLInputElement }) => void }>)[propsKey] : undefined;
-    input.value = value;
-    if (props?.onChange) {
-      props.onChange({ target: input });
-      return;
-    }
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    input.dispatchEvent(new Event("change", { bubbles: true }));
-  }
-
-  it("unmuting after dragging the volume slider to 0 restores nonzero volume and flips aria-pressed/aria-label (Bug #7)", async () => {
-    const hostKey = "host_panel_vol";
-    writeScreenAudioPref(hostKey, { enabled: true, muted: false, volume: 0.7 });
-    const connection = {
-      identity: { hubPublicKey: hostKey },
-      state: { screenAvailable: true, screenAudioAvailable: true, screenUdpBoostAvailable: true, route: { name: "Direct", url: "https://h.invalid" } },
-      subscribe: () => () => {},
-      screenStatus: vi.fn(async () => makeStatus()),
-      screenOpen: vi.fn(),
-      screenStop: vi.fn(async () => {}),
-    } as unknown as HubConnection;
-
-    await act(async () => {
-      root!.render(createElement(RemoteScreenPanel, { connection, hostName: "Mac", visible: true, close: vi.fn() }));
-      await vi.advanceTimersByTimeAsync(10);
-    });
-
-    const muteBtn = () => container.querySelector<HTMLButtonElement>('button[data-screen-audio="mute"]')!;
-    const slider = () => container.querySelector<HTMLInputElement>('input[data-screen-audio="volume"]')!;
-    expect(muteBtn()).not.toBeNull();
-    expect(slider().value).toBe("70");
-    expect(muteBtn().getAttribute("aria-pressed")).toBe("false");
-    expect(muteBtn().getAttribute("aria-label")).toBe("静音");
-
-    // Drag slider to 0 -> effectively muted.
-    await act(async () => { setRangeValue(slider(), "0"); });
-    expect(slider().value).toBe("0");
-    expect(muteBtn().getAttribute("aria-pressed")).toBe("true");
-    expect(muteBtn().getAttribute("aria-label")).toBe("取消静音");
-
-    // Click Unmute -> MUST restore nonzero volume (70) and flip aria-pressed/aria-label back!
-    await act(async () => { muteBtn().click(); });
-    expect(slider().value).toBe("70");
-    expect(muteBtn().getAttribute("aria-pressed")).toBe("false");
-    expect(muteBtn().getAttribute("aria-label")).toBe("静音");
-
-    // Verify the popover mute button also tracks effective mute and restores nonzero volume.
-    const moreBtn = container.querySelector<HTMLButtonElement>('button[aria-label="屏幕更多操作"]')!;
-    await act(async () => { moreBtn.click(); });
-    const popoverMute = () => container.querySelector<HTMLButtonElement>(".screen-audio-volume-row button")!;
-    const popoverPct = () => container.querySelector(".screen-audio-volume-pct")!;
-    await act(async () => { setRangeValue(slider(), "0"); });
-    expect(popoverMute().getAttribute("aria-pressed")).toBe("true");
-    expect(popoverMute().getAttribute("aria-label")).toBe("取消静音");
-    expect(popoverPct().textContent).toBe("0%");
-    await act(async () => { popoverMute().click(); });
-    expect(popoverMute().getAttribute("aria-pressed")).toBe("false");
-    expect(popoverMute().getAttribute("aria-label")).toBe("静音");
-    expect(popoverPct().textContent).toBe("70%");
   });
 
   it("connected TCP session with Host allowAudio=true and udpBoost=false shows udp_required instead of host_disabled (Bug #3)", async () => {
@@ -258,7 +197,7 @@ describe("RemoteScreenPanel audio UI regression tests", () => {
 
   it("polls audioStatus while connected and clears active UI on mid-session capture_ended and allowAudio revocation (Bug #6)", async () => {
     const hostKey = "host_mid_session";
-    writeScreenAudioPref(hostKey, { enabled: true, muted: false, volume: 0.8 });
+    writeScreenAudioPref(hostKey, { enabled: true });
     let currentStatus = makeStatus({
       audioStatus: { allowed: true, targetSupported: true, activeSessionIds: ["screen_panel_1"] },
     });
@@ -327,7 +266,7 @@ describe("RemoteScreenPanel audio UI regression tests", () => {
       root!.render(createElement(RemoteScreenPanel, { connection, hostName: "Mac", visible: true, close: vi.fn() }));
       await vi.advanceTimersByTimeAsync(10);
     });
-    const connectBtn = [...container.querySelectorAll("button")].find(b => b.textContent === "连接屏幕")!;
+    const connectBtn = [...container.querySelectorAll("button")].find(b => b.textContent === "连接屏幕" || b.getAttribute("aria-label") === "连接屏幕")!;
     await act(async () => {
       connectBtn.click();
       await vi.advanceTimersByTimeAsync(20);
@@ -366,5 +305,49 @@ describe("RemoteScreenPanel audio UI regression tests", () => {
     await act(async () => { audioBtn().click(); });
     expect(inst.setAudioEnabled).toHaveBeenLastCalledWith(true);
     expect(warning()).toBeNull();
+  });
+
+  // Owner decision on #795: the viewer offers one sound on/off switch and nothing else
+  // (no volume slider, no mute button, no second switch in the More popover).
+  async function expectOnlySoundSwitch(label: string) {
+    const soundControls = () => [...container.querySelectorAll("[data-screen-audio]")];
+    expect(soundControls()).toHaveLength(1);
+    expect(soundControls()[0]!.getAttribute("data-screen-audio")).toBe("toggle");
+    expect(soundControls()[0]!.getAttribute("aria-pressed")).toBe("true");
+    expect(soundControls()[0]!.textContent).toBe(label);
+    expect(container.querySelectorAll('input[type="range"]')).toHaveLength(0);
+    const more = [...container.querySelectorAll<HTMLButtonElement>('button[aria-label="屏幕更多操作"]')];
+    expect(more).toHaveLength(1);
+    await act(async () => { more[0]!.click(); });
+    expect(container.querySelector('[role="region"][aria-label="屏幕更多操作"]')).not.toBeNull();
+    expect(soundControls()).toHaveLength(1);
+    expect(container.querySelectorAll('input[type="range"]')).toHaveLength(0);
+    expect([...container.querySelectorAll('input[type="checkbox"]')].map(input => input.closest("label")?.textContent)).toEqual(["性能数据覆盖层"]);
+  }
+
+  async function connectWithSoundOn(hostKey: string) {
+    writeScreenAudioPref(hostKey, { enabled: true });
+    const inst = await connect(rtcConnection(hostKey));
+    await act(async () => { inst.emit({ audioActive: true, rtcHasAudio: true, metrics: { udpConnected: true } }); });
+    return inst;
+  }
+
+  it("desktop viewer shows only the sound on/off switch", async () => {
+    await connectWithSoundOn("host_only_switch_desktop");
+    await expectOnlySoundSwitch("");
+  });
+
+  it("phone viewer shows only the sound on/off switch, upright and on its side", async () => {
+    mobileApp.value = true;
+    await connectWithSoundOn("host_only_switch_phone");
+    await expectOnlySoundSwitch("声音 开");
+
+    await act(async () => { root!.unmount(); });
+    mockViewer.instances.length = 0;
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }));
+    root = createRoot(container);
+    await connectWithSoundOn("host_only_switch_phone_landscape");
+    expect(container.querySelector(".screen-rail [data-screen-audio]")).not.toBeNull();
+    await expectOnlySoundSwitch("");
   });
 });

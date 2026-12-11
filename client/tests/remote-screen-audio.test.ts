@@ -6,11 +6,9 @@ import { setLocale } from "../src/i18n.js";
 import { RemoteScreenViewer } from "../src/remote-screen-viewer.js";
 import {
   DEFAULT_SCREEN_AUDIO_PREF,
-  isScreenAudioEffectivelyMuted,
   readScreenAudioPref,
   resolveScreenAudioAvailability,
   screenAudioReasonLabel,
-  toggleScreenAudioMutePatch,
   writeScreenAudioPref,
 } from "../src/screen-audio-prefs.js";
 import { ScreenRtcReceiver } from "../src/screen-rtc-receiver.js";
@@ -26,23 +24,31 @@ function memoryStorage() {
 describe("remote screen audio preferences & localized availability reasons", () => {
   afterEach(() => { setLocale("zh"); });
 
-  it("defaults OFF and persists enabled/muted/volume independently per Host", () => {
+  it("defaults OFF and persists the sound switch independently per Host", () => {
     const store = memoryStorage();
     expect(readScreenAudioPref("host-a", store)).toEqual(DEFAULT_SCREEN_AUDIO_PREF);
     expect(readScreenAudioPref("host-a", store).enabled).toBe(false);
 
-    writeScreenAudioPref("host-a", { enabled: true, volume: 0.65 }, store);
-    writeScreenAudioPref("host-b", { enabled: false, muted: true, volume: 1.8 }, store);
+    writeScreenAudioPref("host-a", { enabled: true }, store);
+    writeScreenAudioPref("host-b", { enabled: false }, store);
 
-    expect(readScreenAudioPref("host-a", store)).toEqual({ enabled: true, muted: false, volume: 0.65 });
-    expect(readScreenAudioPref("host-b", store)).toEqual({ enabled: false, muted: true, volume: 1 });
+    expect(readScreenAudioPref("host-a", store)).toEqual({ enabled: true });
+    expect(readScreenAudioPref("host-b", store)).toEqual({ enabled: false });
     expect(readScreenAudioPref("host-c", store)).toEqual(DEFAULT_SCREEN_AUDIO_PREF);
+  });
+
+  it("reads only the on/off switch from preferences saved with the removed mute and volume fields", () => {
+    const store = memoryStorage();
+    store.setItem("tarobird.screenAudioPrefs.v1", JSON.stringify({ "host-old": { enabled: true, muted: true, volume: 0.3 } }));
+    expect(readScreenAudioPref("host-old", store)).toEqual({ enabled: true });
+    expect(writeScreenAudioPref("host-old", { enabled: false }, store)).toEqual({ enabled: false });
+    expect(JSON.parse(store.getItem("tarobird.screenAudioPrefs.v1")!)).toEqual({ "host-old": { enabled: false } });
   });
 
   it("handles corrupt or throwing storage gracefully without failing", () => {
     const broken = { getItem: () => "{not-json", setItem: () => { throw new Error("quota"); } };
     expect(readScreenAudioPref("host-a", broken)).toEqual(DEFAULT_SCREEN_AUDIO_PREF);
-    expect(writeScreenAudioPref("host-a", { enabled: true, volume: -5 }, broken)).toEqual({ enabled: true, muted: false, volume: 0 });
+    expect(writeScreenAudioPref("host-a", { enabled: true }, broken)).toEqual({ enabled: true });
   });
 
   it("classifies unavailable reasons accurately and localizes in zh / en / ja", () => {
@@ -100,33 +106,6 @@ describe("remote screen audio preferences & localized availability reasons", () 
       udpEnabled: true, connected: true, udpConnected: true, hasAudioChannel: false,
       rtcProgress: "trying", audioReason: "screen_audio_udp_required",
     })).toEqual({ available: false, reasonCode: "udp_required" });
-  });
-
-  it("unmuting after dragging volume to 0 restores a nonzero audible volume and effective mute state", () => {
-    const store = memoryStorage();
-    // User sets volume to 65%, then drags slider down to 0 (writes { volume: 0, muted: true }).
-    let pref = writeScreenAudioPref("host-vol", { enabled: true, volume: 0.65, muted: false }, store);
-    const lastNonZero = pref.volume;
-    pref = writeScreenAudioPref("host-vol", { volume: 0, muted: true }, store);
-    expect(isScreenAudioEffectivelyMuted(pref)).toBe(true);
-
-    // Clicking Unmute restores lastNonZero volume (0.65) and muted: false.
-    pref = writeScreenAudioPref("host-vol", toggleScreenAudioMutePatch(pref, lastNonZero), store);
-    expect(pref).toEqual({ enabled: true, muted: false, volume: 0.65 });
-    expect(isScreenAudioEffectivelyMuted(pref)).toBe(false);
-
-    // Even if storage already contains { muted: false, volume: 0 } with no remembered nonzero volume,
-    // effective mute is true and toggling unmute restores full audible volume (1).
-    const silentPref = writeScreenAudioPref("host-zero", { enabled: true, muted: false, volume: 0 }, store);
-    expect(isScreenAudioEffectivelyMuted(silentPref)).toBe(true);
-    const restored = writeScreenAudioPref("host-zero", toggleScreenAudioMutePatch(silentPref, 0), store);
-    expect(restored).toEqual({ enabled: true, muted: false, volume: 1 });
-    expect(isScreenAudioEffectivelyMuted(restored)).toBe(false);
-
-    // Clicking Mute while audible sets muted: true without discarding saved volume.
-    const muted = writeScreenAudioPref("host-zero", toggleScreenAudioMutePatch(restored, restored.volume), store);
-    expect(muted).toEqual({ enabled: true, muted: true, volume: 1 });
-    expect(isScreenAudioEffectivelyMuted(muted)).toBe(true);
   });
 
   it("keeps audioAllowed undefined on non-RTC TCP sessions so Host allowAudio=true reports udp_required rather than host_disabled", () => {
@@ -286,8 +265,6 @@ describe("ScreenRtcReceiver audio track lifecycle & background/visibility safety
         videoElement: video as unknown as HTMLVideoElement,
         audioElement: audioEl as unknown as HTMLAudioElement,
         audioEnabled,
-        audioMuted: false,
-        audioVolume: 0.75,
         onAudioState: s => audioStates.push(s),
         onAudioStall: opts.onAudioStall,
       },
@@ -354,20 +331,12 @@ describe("ScreenRtcReceiver audio track lifecycle & background/visibility safety
     expect(f.audioEl.srcObject).toBeNull();
     expect(f.audioEl.play).not.toHaveBeenCalled();
 
-    // Toggle ON -> sends { type: "audio", enabled: true }, attaches track, applies volume 0.75, plays!
+    // Toggle ON -> sends { type: "audio", enabled: true }, attaches track unmuted, plays!
     const res = await f.receiver.setAudioEnabled(true);
     expect(res).toEqual({ allowed: true, active: true });
     expect(f.audioEl.srcObject).not.toBeNull();
     expect(f.audioEl.muted).toBe(false);
-    expect(f.audioEl.volume).toBe(0.75);
     expect(f.audioEl.play).toHaveBeenCalled();
-
-    // Volume & mute changes apply live.
-    f.receiver.setAudioOutput({ muted: true, volume: 0.4 });
-    expect(f.audioEl.muted).toBe(true);
-    expect(f.audioEl.volume).toBe(0.4);
-    f.receiver.setAudioOutput({ muted: false });
-    expect(f.audioEl.muted).toBe(false);
 
     // Panel hidden / phone backgrounded -> immediately pauses, mutes, detaches srcObject, and stops remote audio capture!
     f.receiver.setAudioOutput({ visible: false });

@@ -34,10 +34,8 @@ export type RemoteScreenViewerOptions = {
   videoElement?: HTMLVideoElement;
   /** Optional managed <audio> element for WebRTC Opus sound playback. */
   audioElement?: HTMLAudioElement;
-  /** Initial saved viewer audio preferences (enabled defaults to false). */
+  /** Initial saved viewer sound preference (defaults to false). */
   audioEnabled?: boolean;
-  audioMuted?: boolean;
-  audioVolume?: number;
   /** Called when an active WebRTC audio track mutes so the caller can refresh status. */
   onAudioStall?: () => void;
 };
@@ -76,8 +74,6 @@ export class RemoteScreenViewer {
   private readonly audioElement?: HTMLAudioElement;
   private readonly onAudioStall?: () => void;
   private audioEnabled: boolean;
-  private audioMuted: boolean;
-  private audioVolume: number;
   private rtcAllowed: boolean;
   private rtc?: ScreenRtcReceiver;
   private rtcActive = false;
@@ -123,8 +119,6 @@ export class RemoteScreenViewer {
     this.audioElement = options.audioElement;
     this.onAudioStall = options.onAudioStall;
     this.audioEnabled = options.audioEnabled === true;
-    this.audioMuted = options.audioMuted === true;
-    this.audioVolume = typeof options.audioVolume === "number" && Number.isFinite(options.audioVolume) ? Math.max(0, Math.min(1, options.audioVolume)) : 1;
     this.rtcAllowed = join.rtc === true && !!options.rtcSignaling;
     this.state.rtcProgress = this.rtcAllowed ? "waiting" : "not_negotiated";
     this.state.audioAllowed = this.rtcAllowed ? (join.rtcAudio === true) : undefined;
@@ -248,8 +242,6 @@ export class RemoteScreenViewer {
         videoElement: this.videoElement,
         audioElement: this.audioElement,
         audioEnabled: this.audioEnabled,
-        audioMuted: this.audioMuted,
-        audioVolume: this.audioVolume,
         onAudioState: audio => {
           if (!this.disposed) this.update({ audioAllowed: audio.allowed, audioActive: audio.active, audioReason: audio.reason, rtcHasAudio: this.rtc?.hasAudioChannel === true });
         },
@@ -672,9 +664,7 @@ export class RemoteScreenViewer {
       }
     }
   }
-  setAudioOutput(opts: { muted?: boolean; volume?: number; visible?: boolean }): void {
-    if (opts.muted !== undefined) this.audioMuted = opts.muted === true;
-    if (opts.volume !== undefined && Number.isFinite(opts.volume)) this.audioVolume = Math.max(0, Math.min(1, opts.volume));
+  setAudioOutput(opts: { visible?: boolean }): void {
     if (opts.visible === false) {
       this.silenceAudioElement();
       this.update({ audioActive: false });

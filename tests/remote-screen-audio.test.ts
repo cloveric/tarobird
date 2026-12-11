@@ -9,6 +9,7 @@ import { deviceActionProofText } from "../src/client-protocol/device-actions.js"
 import {
   REMOTE_SCREEN_AUDIO_CAPABILITY,
   screenConfigureText,
+  screenStatusSchema,
   type ScreenConfigure,
   type ScreenDesktop,
 } from "../src/client-protocol/remote-screen.js";
@@ -114,8 +115,9 @@ describe("Remote screen optional audio protocol & Hub negotiation (#761)", () =>
     expect(JSON.parse(screenConfigureText(withAudioOnly))).toEqual(["tarobot/screen-configure/v1", 0, true, [], "req_1", { allowAudio: true }]);
     expect(screenConfigureText(withAudioOnly)).not.toEqual(screenConfigureText(withUdp));
 
-    const withAll: ScreenConfigure = { ...legacy, udpBoost: true, allowAudio: true, muteLocalOnAudioShare: true };
-    expect(JSON.parse(screenConfigureText(withAll))).toEqual(["tarobot/screen-configure/v1", 0, true, [], "req_1", true, { allowAudio: true, muteLocalOnAudioShare: true }]);
+    // A pre-release App may still send `muteLocalOnAudioShare`; it stays in the signed text so that request verifies.
+    const preRelease: ScreenConfigure = { ...legacy, udpBoost: true, allowAudio: true, muteLocalOnAudioShare: true };
+    expect(JSON.parse(screenConfigureText(preRelease))).toEqual(["tarobot/screen-configure/v1", 0, true, [], "req_1", true, { allowAudio: true, muteLocalOnAudioShare: true }]);
   });
 
   it("validates audio SDP structure and directions strictly", () => {
@@ -138,21 +140,20 @@ describe("Remote screen optional audio protocol & Hub negotiation (#761)", () =>
     expect(screenRtcSdpSchema.safeParse(badOrder).success).toBe(false);
   });
 
-  it("defaults allowAudio/muteLocal OFF, hides audio fields from legacy clients, and refuses audio SDP/toggles when Host permission is OFF", async () => {
+  it("defaults allowAudio OFF, hides audio fields from legacy clients, and refuses audio SDP/toggles when Host permission is OFF", async () => {
     const sink = channel(), { ticket } = screen.serviceTicket(desktop.desktopId);
     screen.registerService(ticket, desktop, sink, [SCREEN_RTC_FEATURE, SCREEN_RTC_AUDIO_FEATURE]);
 
     await configure({ udpBoost: true });
 
-    // Legacy client without includeAudio=1 sees neither audioStatus nor allowAudio/muteLocalOnAudioShare.
+    // Legacy client without includeAudio=1 sees neither audioStatus nor allowAudio.
     const legacyStatus = await screen.status(local.session, { windows: true, udpStatus: true });
     expect(legacyStatus.audioStatus).toBeUndefined();
     expect("allowAudio" in (legacyStatus.policy ?? {})).toBe(false);
-    expect("muteLocalOnAudioShare" in (legacyStatus.policy ?? {})).toBe(false);
 
     // Modern client with includeAudio=1 sees allowAudio default OFF and targetSupported true.
     const modernStatus = await screen.status(local.session, { windows: true, udpStatus: true, audio: true });
-    expect(modernStatus.audioStatus).toEqual({ allowed: false, targetSupported: true, muteLocal: false, muteLocalSupported: true });
+    expect(modernStatus.audioStatus).toEqual({ allowed: false, targetSupported: true });
     const viewerStatus = await screen.status(remote.session, { windows: true, udpStatus: true, audio: true });
     expect(viewerStatus.audioStatus).toEqual({ allowed: false, targetSupported: true });
 
@@ -179,7 +180,7 @@ describe("Remote screen optional audio protocol & Hub negotiation (#761)", () =>
     expect(sink.messages.some(m => m.type === "audio")).toBe(false);
   });
 
-  it("negotiates WebRTC audio when Host allows it, tracks activeSessionIds, updates muteLocal live, and revokes immediately when turned OFF", async () => {
+  it("negotiates WebRTC audio when Host allows it, tracks activeSessionIds, and revokes immediately when turned OFF", async () => {
     const sink = channel(), { ticket } = screen.serviceTicket(desktop.desktopId);
     let nextAnswer: string | undefined;
     const origSend = sink.send.bind(sink);
@@ -196,7 +197,7 @@ describe("Remote screen optional audio protocol & Hub negotiation (#761)", () =>
     };
     const { epoch } = screen.registerService(ticket, desktop, sink, [SCREEN_RTC_FEATURE, SCREEN_RTC_INPUT_FEATURE, SCREEN_RTC_AUDIO_FEATURE]);
 
-    await configure({ udpBoost: true, allowAudio: true, muteLocalOnAudioShare: false });
+    await configure({ udpBoost: true, allowAudio: true });
 
     const join = await screen.open(remote.session, { desktopId: desktop.desktopId, displayId: "1", displayRevision: 1, requestId: randomUUID(), codecs: ["vp8"] }, { rtc: true, rtcInput: true, rtcAudio: true });
     expect(join.rtc).toBe(true);
@@ -236,21 +237,38 @@ describe("Remote screen optional audio protocol & Hub negotiation (#761)", () =>
     // Enable audio -> succeeds and exposes activeSessionIds in status.
     const onRes = await screen.rtcRequest(remote.session, { type: "audio", sessionId: join.session.id, generation: join.session.generation, enabled: true });
     expect(onRes).toEqual({ allowed: true, active: true });
-    expect(sink.messages.findLast(m => m.type === "audio")).toMatchObject({ type: "audio", sessionId: join.session.id, enabled: true, muteLocal: false });
+    expect(sink.messages.findLast(m => m.type === "audio")).toEqual({ type: "audio", sessionId: join.session.id, enabled: true, seq: expect.any(Number) });
     const statusOn = await screen.status(local.session, { windows: true, udpStatus: true, audio: true });
     expect(statusOn.audioStatus?.activeSessionIds).toEqual([join.session.id]);
 
-    // Toggle muteLocalOnAudioShare while audio is active -> forwards updated muteLocal: true immediately.
-    await configure({ udpBoost: true, allowAudio: true, muteLocalOnAudioShare: true });
-    expect(sink.messages.findLast(m => m.type === "audio")).toMatchObject({ type: "audio", sessionId: join.session.id, enabled: true, muteLocal: true });
-
     // Host turns allowAudio OFF -> immediately sends enabled: false to target and clears activeSessionIds.
-    await configure({ udpBoost: true, allowAudio: false, muteLocalOnAudioShare: true });
-    expect(sink.messages.findLast(m => m.type === "audio")).toMatchObject({ type: "audio", sessionId: join.session.id, enabled: false, muteLocal: false });
+    await configure({ udpBoost: true, allowAudio: false });
+    expect(sink.messages.findLast(m => m.type === "audio")).toEqual({ type: "audio", sessionId: join.session.id, enabled: false, seq: expect.any(Number) });
     const statusOff = await screen.status(local.session, { windows: true, udpStatus: true, audio: true });
     expect(statusOff.audioStatus?.allowed).toBe(false);
     expect(statusOff.audioStatus?.activeSessionIds).toBeUndefined();
     expect(statusOff.audioStatus?.sessionReasons?.[join.session.id]).toBe("screen_audio_not_allowed");
+  });
+
+  it("accepts and drops the removed local-mute option from pre-release peers instead of failing", async () => {
+    const sink = channel(), { ticket } = screen.serviceTicket(desktop.desktopId);
+    screen.registerService(ticket, desktop, sink, [SCREEN_RTC_FEATURE, SCREEN_RTC_AUDIO_FEATURE]);
+    // A policy a pre-release Host stored with the option still loads.
+    await hub.store.db.run("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ["remote-screen:policy:v1", JSON.stringify({ revision: 1, enabled: true, grants: [], allowAudio: true, muteLocalOnAudioShare: true })]);
+    const stored = await screen.status(local.session, { windows: true, udpStatus: true, audio: true });
+    expect(stored.policy).toEqual({ revision: 1, enabled: true, grants: [], allowAudio: true });
+    expect(stored.audioStatus).toEqual({ allowed: true, targetSupported: true });
+
+    // A pre-release App's signed configure that still carries it verifies, and the option is not kept.
+    const policy = await configure({ udpBoost: true, allowAudio: true, muteLocalOnAudioShare: true });
+    expect(policy).toEqual({ revision: 2, enabled: true, grants: [{ deviceId: viewer.deviceId, publicKey: viewer.publicKey, permission: "control" }], udpBoost: true, allowAudio: true });
+    const row = await hub.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", ["remote-screen:policy:v1"]);
+    expect("muteLocalOnAudioShare" in JSON.parse(row!.value)).toBe(false);
+
+    // A current App reads a pre-release Host's status without a schema error and drops the fields.
+    const parsed = screenStatusSchema.parse({ ...stored, policy: { ...stored.policy!, muteLocalOnAudioShare: true }, audioStatus: { allowed: true, targetSupported: true, muteLocal: true, muteLocalSupported: true } });
+    expect(parsed.policy).toEqual({ revision: 1, enabled: true, grants: [], allowAudio: true });
+    expect(parsed.audioStatus).toEqual({ allowed: true, targetSupported: true });
   });
 
   it("ignores stale audio-state seq from an earlier disable during a rapid OFF->ON toggle", async () => {
@@ -452,8 +470,6 @@ describe("Remote screen optional audio protocol & Hub negotiation (#761)", () =>
         videoElement: videoEl as unknown as HTMLVideoElement,
         audioElement: audioEl as unknown as HTMLAudioElement,
         audioEnabled: true, // Persisted ON from prior session!
-        audioMuted: false,
-        audioVolume: 0.8,
       });
 
       try {

@@ -105,6 +105,7 @@ export const screenRtcServiceCommands = [
   z.object({ type: z.literal("rtc-offer"), sessionId: id, nonce, sdp: screenRtcSdpSchema, mode: screenRtcModeSchema, ice: screenRtcIceSchema.optional(), audioAllowed: z.literal(true).optional() }).strict(),
   z.object({ type: z.literal("rtc-close"), sessionId: id, nonce }).strict(),
   z.object({ type: z.literal("rtc-activate"), sessionId: id, nonce }).strict(),
+  // `muteLocal` is sent only by pre-release Hosts; accepted and ignored.
   z.object({ type: z.literal("audio"), sessionId: id, enabled: z.boolean(), muteLocal: z.boolean().optional(), seq: z.number().int().positive().safe().optional() }).strict(),
 ] as const;
 export const screenRtcServiceEvents = [

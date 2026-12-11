@@ -140,7 +140,7 @@ export function createCaptureCore(env) {
         }
         // Launch asynchronously (like rtc-offer) so pause, reset, credit,
         // rtc-close and audio:false preempt immediately while getDisplayMedia is pending.
-        void setAudio(session, message.muteLocal === true, audioSeq).catch(() => {});
+        void setAudio(session, audioSeq).catch(() => {});
         return;
       }
       case 'cursor-capture':
@@ -217,7 +217,7 @@ export function createCaptureCore(env) {
       flight: Math.round(bounded(flight, CAPTURE_CREDITS, SCREEN_FLIGHT_MAX, CAPTURE_CREDITS)), rtt: Infinity, deliveryMs: undefined, cadence: undefined, paced: 0, creditAt: undefined, owed: false,
       // Session-wide, across generations: bytes sent count against the Hub budget whatever their chain.
       bucket: PACE_BURST_BYTES, bucketAt: perf(), lastKeyBytes: 0, lastDeltaBytes: 0, starved: 0, outbox: [], outputTimer: undefined,
-      audioTrack: undefined, audioEnabled: false, audioMuteLocal: false, audioEpoch: 0, activeAudioSeq: undefined };
+      audioTrack: undefined, audioEnabled: false, audioEpoch: 0, activeAudioSeq: undefined };
     sessions.set(sessionId, session);
     const epoch = session.epoch;
     // The capture itself is constrained to the encoded size and rate: a lower
@@ -244,7 +244,6 @@ export function createCaptureCore(env) {
     const hadAudio = session.audioEnabled || !!session.audioTrack;
     const effectiveSeq = audioSeq ?? session.activeAudioSeq;
     session.audioEnabled = false;
-    session.audioMuteLocal = false;
     session.activeAudioSeq = undefined;
     const track = session.audioTrack;
     session.audioTrack = undefined;
@@ -263,19 +262,18 @@ export function createCaptureCore(env) {
     }
   }
 
-  async function setAudio(session, muteLocal, audioSeq = undefined) {
+  async function setAudio(session, audioSeq = undefined) {
     // Only reuse an already-live track when called without a main-authorized
     // audioSeq; whenever ScreenCaptureHost arms #pendingAudio (passing audioSeq),
     // always invoke getDisplayMedia so #pendingAudio / #discardAudio stay 1:1.
-    if (audioSeq === undefined && session.audioTrack && session.audioTrack.readyState !== 'ended' && session.audioEnabled && session.audioMuteLocal === muteLocal) {
+    if (audioSeq === undefined && session.audioTrack && session.audioTrack.readyState !== 'ended' && session.audioEnabled) {
       session.rtc?.setAudioTrack?.(session.audioTrack);
-      send({ type: 'audio-state', sessionId: session.sessionId, active: true, muteLocal });
+      send({ type: 'audio-state', sessionId: session.sessionId, active: true });
       return;
     }
     stopAudio(session, false);
     const audioEpoch = ++session.audioEpoch;
     session.audioEnabled = true;
-    session.audioMuteLocal = muteLocal;
     session.activeAudioSeq = audioSeq;
     let stream;
     try {
@@ -285,7 +283,7 @@ export function createCaptureCore(env) {
       });
     } catch {
       if (sessions.get(session.sessionId) === session && session.audioEpoch === audioEpoch) {
-        session.audioEnabled = false; session.audioMuteLocal = false; session.activeAudioSeq = undefined;
+        session.audioEnabled = false; session.activeAudioSeq = undefined;
         send({ type: 'audio-state', sessionId: session.sessionId, active: false, reason: 'screen_audio_capture_failed', ...(audioSeq !== undefined ? { audioSeq } : {}) });
       }
       return;
@@ -299,7 +297,7 @@ export function createCaptureCore(env) {
       return;
     }
     if (!audioTrack || audioTrack.readyState === 'ended') {
-      session.audioEnabled = false; session.audioMuteLocal = false; session.activeAudioSeq = undefined;
+      session.audioEnabled = false; session.activeAudioSeq = undefined;
       send({ type: 'audio-state', sessionId: session.sessionId, active: false, reason: 'screen_audio_capture_failed', ...(audioSeq !== undefined ? { audioSeq } : {}) });
       return;
     }
@@ -310,7 +308,7 @@ export function createCaptureCore(env) {
       }
     });
     session.rtc?.setAudioTrack?.(audioTrack);
-    send({ type: 'audio-state', sessionId: session.sessionId, active: true, muteLocal, ...(audioSeq !== undefined ? { audioSeq } : {}) });
+    send({ type: 'audio-state', sessionId: session.sessionId, active: true, ...(audioSeq !== undefined ? { audioSeq } : {}) });
   }
 
   function canSeparateCursor(track) {

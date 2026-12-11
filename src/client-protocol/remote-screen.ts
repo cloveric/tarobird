@@ -20,7 +20,7 @@ export const REMOTE_SCREEN_FLIGHT_CAPABILITY = "desktop.screen.flight.v1";
 export const REMOTE_SCREEN_UDP_BOOST_CAPABILITY = "desktop.screen.udp-boost.v1";
 /** Hub → App (`serverCapabilities`): `screenOpen` accepts `adaptiveResolution: true` for resolution-first TCP fallback. */
 export const REMOTE_SCREEN_ADAPTIVE_CAPABILITY = "desktop.screen.adaptive.v1";
-/** Hub → App (`serverCapabilities`): `screenConfigure` accepts `allowAudio` / `muteLocalOnAudioShare`, and `includeAudio=1` returns `audioStatus`. */
+/** Hub → App (`serverCapabilities`): `screenConfigure` accepts `allowAudio`, and `includeAudio=1` returns `audioStatus`. */
 export const REMOTE_SCREEN_AUDIO_CAPABILITY = "desktop.screen.audio.v1";
 /** Host control socket → target (`controlCapabilities`): the hello may carry `features`. */
 export const SCREEN_CONTROL_QUALITY_CAPABILITY = "screen-quality-v1";
@@ -82,9 +82,12 @@ const publicKey = z.string().regex(/^[A-Za-z0-9+/]{59}=$/);
 const revision = z.number().int().positive().max(0xffffffff);
 const displayId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 export const screenGrantSchema = z.object({ deviceId: idSchema, publicKey, permission: z.enum(["view", "control"]) }).strict();
+// `muteLocalOnAudioShare` came only from pre-release builds of the sound option; it is accepted and dropped.
 export const screenPolicySchema = z.object({ revision: integer, enabled: z.boolean(), grants: z.array(screenGrantSchema).max(64), udpBoost: z.boolean().optional(), allowAudio: z.boolean().optional(), muteLocalOnAudioShare: z.boolean().optional() }).strict()
-  .refine(v => new Set(v.grants.map(g => g.deviceId)).size === v.grants.length, "duplicate_screen_device");
+  .refine(v => new Set(v.grants.map(g => g.deviceId)).size === v.grants.length, "duplicate_screen_device")
+  .transform(({ muteLocalOnAudioShare: _dropped, ...policy }) => policy);
 export type ScreenPolicy = z.infer<typeof screenPolicySchema>;
+// `muteLocalOnAudioShare`: pre-release builds only. Still accepted and signed over so their requests verify; the Host ignores it.
 export const screenConfigureSchema = z.object({ operation: z.literal("screen.configure"), expectedRevision: integer, enabled: z.boolean(), grants: z.array(screenGrantSchema).max(64), requestId: idSchema, udpBoost: z.boolean().optional(), allowAudio: z.boolean().optional(), muteLocalOnAudioShare: z.boolean().optional() }).strict()
   .refine(v => new Set(v.grants.map(g => g.deviceId)).size === v.grants.length, "duplicate_screen_device");
 export type ScreenConfigure = z.infer<typeof screenConfigureSchema>;
@@ -133,11 +136,12 @@ export type ScreenSession = z.infer<typeof screenSessionSchema>;
 export const screenAudioStatusSchema = z.object({
   allowed: z.boolean(),
   targetSupported: z.boolean(),
+  // Sent only by pre-release Hosts; accepted and dropped.
   muteLocal: z.boolean().optional(),
   muteLocalSupported: z.boolean().optional(),
   activeSessionIds: z.array(idSchema).max(SCREEN_MAX_VIEWERS).optional(),
   sessionReasons: z.record(idSchema, screenRtcAudioReasonSchema).refine(v => Object.keys(v).length <= SCREEN_MAX_VIEWERS).optional(),
-}).strict();
+}).strict().transform(({ muteLocal: _muteLocal, muteLocalSupported: _muteLocalSupported, ...status }) => status);
 export type ScreenAudioStatus = z.infer<typeof screenAudioStatusSchema>;
 export const screenStatusSchema = z.object({
   supported: z.literal(true), enabled: z.boolean(), canManage: z.boolean(), permission: z.enum(["none", "view", "control"]),

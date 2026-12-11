@@ -87,7 +87,6 @@ export function RemoteScreenSettings({ connection, local, open, openBlocked, bus
     grants: policy.grants,
     ...(udpBoostAvailable && policy.udpBoost !== undefined ? { udpBoost: policy.udpBoost } : {}),
     ...(audioAvailable && policy.allowAudio !== undefined ? { allowAudio: policy.allowAudio } : {}),
-    ...(audioAvailable && policy.muteLocalOnAudioShare !== undefined ? { muteLocalOnAudioShare: policy.muteLocalOnAudioShare } : {}),
     requestId: crypto.randomUUID(),
   }));
   const permission = (kind: "capture" | "accessibility" | "input-monitoring") => run(async () => {
@@ -225,7 +224,6 @@ export function RemoteScreenSettings({ connection, local, open, openBlocked, bus
       </div>
       {(() => {
         const allowAudioEnabled = audioAvailable && Boolean(status.policy.allowAudio);
-        const muteLocalEnabled = audioAvailable && Boolean(status.policy.muteLocalOnAudioShare);
         const targetAudioSupported = !status.desktop || !status.audioStatus || status.audioStatus.targetSupported;
         const activeAudioCount = status.audioStatus?.activeSessionIds?.length ?? 0;
         const audioState = !audioAvailable || !targetAudioSupported
@@ -264,13 +262,6 @@ export function RemoteScreenSettings({ connection, local, open, openBlocked, bus
                     : t("查看端可在屏幕工具栏自行开启或关闭声音；未开启时不会采集或发送任何声音。"))
                   : t("默认关闭以保护隐私。开启后，已授权的查看端可在 UDP 连接下选择收听这台电脑的系统声音。")}
           </p>
-          {audioAvailable && <div className="screen-audio-suboption">
-            <label className="screen-enable">
-              <input type="checkbox" checked={muteLocalEnabled} disabled={busy || !allowAudioEnabled} onChange={event => { if (audioAvailable) void save({ ...status.policy!, muteLocalOnAudioShare: event.target.checked }); }}/>
-              <span>{t("远程收听时本机静音")}</span>
-            </label>
-            <p className="screen-settings-intro">{t("在查看端收听声音期间尝试静音本机扬声器（视系统支持情况而定）。")}</p>
-          </div>}
         </div>;
       })()}
       {localMac && <div className="screen-system-permissions">
