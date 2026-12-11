@@ -692,6 +692,7 @@ export class TeamworkOrchestrator {
     input.signal.throwIfAborted();
 
     const answeredQuestionMessageIds = new Set<string>();
+    const interactiveCardMessageIds = new Set<string>();
     const inactivity = new TeamworkReplyInactivity();
     let lastApprovalMessageId: string | undefined;
     let resolvingQuestion = false;
@@ -715,6 +716,7 @@ export class TeamworkOrchestrator {
       input.signal.addEventListener("abort", onAbort, { once: true });
 
       const checkInputStatus = async () => {
+        if (typeof conn.http !== "function") return false;
         checkingExecution = true;
         const request = queueRequest([input.signal], 6_000);
         try {
@@ -752,10 +754,14 @@ export class TeamworkOrchestrator {
         const newBotMessages = repliesToInput(messages, clientMsgId, input.node.botId);
         for (const reply of newBotMessages) {
           inactivity.observe(reply.id, reply.version, () => teamworkReplyContent(reply.blocks));
+          if (isQuestionFormMessage(reply) || hasPendingCardAction(reply.blocks)) {
+            interactiveCardMessageIds.add(reply.id);
+          }
         }
         // A pending snapshot started before expiry can miss a reply saved while it was read.
         let expired = checkingDeadline && !inactivity.remainingMs;
         const pendingQ = findPendingQuestionCard(newBotMessages);
+        if (pendingQ) interactiveCardMessageIds.add(pendingQ.messageId);
         const pausedQuestionApproval: TeamworkPendingApproval | undefined =
           pendingQ && (input.workflow.questionPolicy === "pause_branch" || manualQuestions.has(pendingQ.messageId))
             ? {
@@ -767,6 +773,7 @@ export class TeamworkOrchestrator {
 
         // 1. Surface non-question approval cards (or paused AskUserQuestion in pause_branch mode) on the canvas.
         const pendingApproval = findPendingApprovalCard(newBotMessages) ?? pausedQuestionApproval;
+        if (pendingApproval) interactiveCardMessageIds.add(pendingApproval.messageId);
         if (expired && (pendingApproval || pendingQ || resolvingQuestion)) {
           if (executionChecked) {
             finish(() => reject(new Error("node_reply_timeout")));
@@ -863,7 +870,9 @@ export class TeamworkOrchestrator {
           m => m.status === "pending" || m.status === "streaming" || hasActiveRunCard(m.blocks),
         );
         const completed = newBotMessages.filter(reply => reply.status === "complete" &&
-          !answeredQuestionMessageIds.has(reply.id) && !isQuestionFormMessage(reply));
+          !answeredQuestionMessageIds.has(reply.id) &&
+          !interactiveCardMessageIds.has(reply.id) &&
+          !isQuestionFormMessage(reply));
         const errored = newBotMessages.find(teamworkReplyFailed);
         let final = teamworkFinalReply(completed);
         if (!hostWaitsForBackground && !final?.reply.blocks.some(block => block.type === "card" && runFinalAnswer(block))) {
@@ -875,6 +884,14 @@ export class TeamworkOrchestrator {
           finish(() => reject(new Error(errored.status === "error" ? messageVisibleText(errored) || "bot_turn_failed" : "bot_turn_failed")));
         } else if (!anyActive && !pendingApproval && !pendingQ &&
           (final || artifacts.length || !hostWaitsForBackground && completed.some(isBoundTerminalBackgroundReport))) {
+          if (
+            interactiveCardMessageIds.size > 0 &&
+            !final?.reply.blocks.some(block => block.type === "card" && runFinalAnswer(block)) &&
+            !expired &&
+            await checkInputStatus()
+          ) {
+            return;
+          }
           if (!hostWaitsForBackground) {
             checkingLegacyResult = true;
             try {
@@ -889,7 +906,9 @@ export class TeamworkOrchestrator {
                   || findPendingQuestionCard(latest) || findPendingApprovalCard(latest);
                 if (stillActive && !expired) return;
                 const freshCompleted = latest.filter(reply => reply.status === "complete" &&
-                  !answeredQuestionMessageIds.has(reply.id) && !isQuestionFormMessage(reply));
+                  !answeredQuestionMessageIds.has(reply.id) &&
+                  !interactiveCardMessageIds.has(reply.id) &&
+                  !isQuestionFormMessage(reply));
                 // Catch any additional foreground reply absent from the cached snapshot.
                 const result = freshCompleted.length && !stillActive && !latest.some(teamworkReplyFailed)
                   && await legacyBackgroundTaskCount(conn, freshCompleted, input.signal) === 1

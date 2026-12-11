@@ -119,6 +119,24 @@ test.describe("Team work inline question & confirmation answering (Scheme C)", (
       await expect(drawer).toBeVisible();
       await expect(drawer).toContainText("Studio Mac · Codex 架构师");
 
+      // Active waiting pill keeps high-contrast solid amber background + white text even while hovered.
+      await waitingPill.hover();
+      await expect.poll(() =>
+        waitingPill.evaluate(el => {
+          const style = getComputedStyle(el);
+          return { bg: style.backgroundColor, color: style.color };
+        }),
+      ).toEqual({ bg: "rgb(217, 119, 6)", color: "rgb(255, 255, 255)" });
+
+      if (!isPhone) {
+        // Focusing the waiting node waits for post-drawer layout so the node stays completely clear of the drawer.
+        await expect.poll(async () => {
+          const nodeBox = await page.locator('.teamwork-node[data-node-id="node_mac_arch"]').boundingBox();
+          const drawerBox = await drawer.boundingBox();
+          return !!nodeBox && !!drawerBox && nodeBox.x + nodeBox.width <= drawerBox.x + 1;
+        }).toBe(true);
+      }
+
       // Secondary "Open conversation" button stays visible and accessible beside the card.
       const openConvBtn = drawer.getByRole("button", { name: labels.openConversation });
       await expect(openConvBtn).toBeVisible();
@@ -322,9 +340,12 @@ test.describe("Team work inline question & confirmation answering (Scheme C)", (
       },
     });
 
-    // Waiting badge clears and the full cross-host workflow resumes and completes!
+    // Waiting badge clears, Node 1 waits for the real resumed answer (never completing prematurely on "✅ 已提交"),
+    // and the full cross-host workflow completes with the real Bot output!
     await expect(page.getByRole("button", { name: /个节点在等你/ })).toHaveCount(0);
     await expect(page.locator(".teamwork-node.is-completed")).toHaveCount(2, { timeout: 10_000 });
+    await expect(page.locator('.teamwork-node[data-node-id="node_mac_arch"]')).toContainText("架构方案已定稿");
+    await expect(page.locator('.teamwork-node[data-node-id="node_mac_arch"]')).not.toContainText("已提交");
     await expect(page.getByTestId("opened-conv")).toHaveCount(0);
     expect(errors).toEqual([]);
   });

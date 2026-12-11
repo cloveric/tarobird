@@ -507,3 +507,126 @@ it("settles parallel App nodes on stop and discards a late result after a new ru
   expect(execute.mock.calls.filter(([input]) => input.run.goal === "First").map(([input]) => input.node.id)).toEqual([a!.id, "b", "c"]);
   expect(vi.mocked(callbacks.onRunUpdate).mock.calls.at(-1)?.[0].id).toBe(second.id);
 });
+
+it("does not complete prematurely when an owner-answered question or approval card flips in place before the Bot replies", async () => {
+  const { orchestrator, workflow, messages, send, start } = fixture("manual");
+  workflow.questionPolicy = "pause_branch";
+  workflow.nodes = [workflow.nodes[0]!];
+  workflow.edges = [];
+  const running = start("Confirm environment");
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    const inputA = messages.conv_a![0]!;
+
+    // 1. Bot emits an AskUserQuestion card and pauses the node.
+    const qMsg: Message = message("ask_env", "conv_a", {
+      authorId: "bot_a",
+      replyTo: inputA.id,
+      blocks: [{
+        type: "card",
+        title: "选择环境",
+        elements: [{
+          type: "form",
+          name: "askq_form",
+          extra: {
+            tarocub_questions: {
+              version: 1,
+              requestId: "req_env",
+              questions: [{
+                header: "Target Env",
+                question: "Pick Staging or Production",
+                multiSelect: false,
+                required: true,
+                allowFreeText: true,
+                options: [{ label: "Staging" }, { label: "Production" }],
+              }],
+            },
+          },
+          children: [{
+            type: "button",
+            name: "askq_submit",
+            text: "提交",
+            actionId: "act_env",
+            extra: { form_action_type: "submit" },
+          }],
+        }],
+      }],
+    });
+    messages.conv_a!.push(qMsg);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(orchestrator.currentRun?.nodeStates.a).toMatchObject({
+      status: "blocked",
+      pendingApproval: { messageId: "ask_env" },
+    });
+
+    // 2. Owner answers inline -> Core flips ask_env in place to "✅ 已提交" while Bot is still generating.
+    qMsg.version = 2;
+    qMsg.status = "complete";
+    qMsg.blocks = [{
+      type: "card",
+      title: "✅ 已提交",
+      summary: "已提交",
+      elements: [{ type: "markdown", text: "**Target Env**: Staging\n答案已收到，无需重复提交。" }],
+    }];
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(orchestrator.currentRun?.status).toBe("running");
+    expect(orchestrator.currentRun?.nodeStates.a?.status).toBe("running");
+    expect(orchestrator.currentRun?.nodeStates.a?.pendingApproval).toBeUndefined();
+
+    // 3. Bot requests a tool approval card, owner approves -> card flips in place before final reply.
+    const apprMsg: Message = message("appr_tool", "conv_a", {
+      authorId: "bot_a",
+      replyTo: inputA.id,
+      blocks: [{
+        type: "card",
+        summary: "请求审批：Bash",
+        elements: [
+          { type: "markdown", text: "**请求审批**\nBash" },
+          {
+            type: "button",
+            text: "允许本次",
+            actionId: "act_allow",
+            style: "primary",
+            value: { cctb_lark: "approval", requestId: "req_appr_1", decision: "allow_once" },
+          },
+        ],
+      }],
+    });
+    messages.conv_a!.push(apprMsg);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(orchestrator.currentRun?.nodeStates.a).toMatchObject({
+      status: "blocked",
+      pendingApproval: { messageId: "appr_tool" },
+    });
+
+    apprMsg.version = 2;
+    apprMsg.status = "complete";
+    apprMsg.blocks = [{
+      type: "card",
+      summary: "已允许 — Bash",
+      elements: [{ type: "markdown", text: "**请求审批**\nBash" }, { type: "markdown", text: "已允许" }],
+    }];
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(orchestrator.currentRun?.status).toBe("running");
+    expect(orchestrator.currentRun?.nodeStates.a?.status).toBe("running");
+
+    // 4. Bot finally posts its resumed output -> node completes with CONFIRMED_ENV=Staging!
+    messages.conv_a!.push(message("final_env", "conv_a", {
+      authorId: "bot_a",
+      replyTo: inputA.id,
+      blocks: [{ type: "text", text: "CONFIRMED_ENV=Staging" }],
+    }));
+    await vi.advanceTimersByTimeAsync(1_500);
+    const done = await running;
+    expect(done.status).toBe("completed");
+    expect(done.nodeStates.a).toMatchObject({
+      status: "completed",
+      lastMessageId: "final_env",
+      fullOutput: "CONFIRMED_ENV=Staging",
+    });
+  } finally {
+    orchestrator.stop();
+    await running.catch(() => undefined);
+  }
+});

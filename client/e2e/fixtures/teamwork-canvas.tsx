@@ -983,25 +983,35 @@ function makeConnection(kind: "mac" | "win" | "srv", online: boolean): HubConnec
         }
       } else if (frame.type === "interaction.submit" && convId === "conv_arch") {
         window.dispatchEvent(new CustomEvent("teamwork-inline-submit", { detail: { host: kind, frame } }));
-        // Mark question form resolved & emit Node 1 final answer!
+        // Mirror real Core behavior: flip the question card in place to "✅ 已提交" immediately,
+        // then emit Node 1's resumed final answer asynchronously after a realistic model delay.
         if (query.get("revokeBeforeHandoff") === "1") winGrants.length = 0;
         const qMsg = list.find(m => m.id === frame.messageId);
         if (qMsg) {
           qMsg.status = "complete";
-          qMsg.blocks = [{ type: "text", text: "已收到自动代答：SQLite 持久化（推荐）" }];
+          qMsg.version = Number(qMsg.version ?? 1) + 1;
+          qMsg.blocks = [{
+            type: "card",
+            title: "✅ 已提交",
+            summary: "已提交",
+            elements: [{ type: "markdown", text: "**部署模式**: SQLite 持久化（推荐）" }],
+          }];
         }
-        list.push({
-          id: `msg_b_mac_${Date.now()}`,
-          conversationId: convId,
-          authorId: "bot_codex",
-          authorType: "bot",
-          replyTo: qMsg?.replyTo,
-          status: "complete",
-          version: 1,
-          createdAt: Date.now(),
-          blocks: [{ type: "text", text: "架构方案已定稿，已按 SQLite 持久化生成交付清单。" }],
-        });
         notify();
+        setTimeout(() => {
+          list.push({
+            id: `msg_b_mac_${Date.now()}`,
+            conversationId: convId,
+            authorId: "bot_codex",
+            authorType: "bot",
+            replyTo: qMsg?.replyTo,
+            status: "complete",
+            version: 1,
+            createdAt: Date.now(),
+            blocks: [{ type: "text", text: "架构方案已定稿，已按 SQLite 持久化生成交付清单。" }],
+          });
+          notify();
+        }, 320);
       }
     },
     createConversation: async (frame: { clientActionId: string; title: string; botIds: string[] }) => {

@@ -1461,11 +1461,12 @@ export function TeamworkWorkspace({
       setSelectedEdgeId(undefined);
       setSelectedNodeId(undefined);
       setWaitingTransitionNotice("");
+      setRightDrawer("waiting");
       if (targetId) {
         setFocusedWaitingNodeId(targetId);
-        focusWaitingCanvasNode(targetId);
+        // Wait one animation frame so stageRef reflects the post-drawer width before centering.
+        window.requestAnimationFrame(() => focusWaitingCanvasNode(targetId));
       }
-      setRightDrawer("waiting");
     },
     [waitingNodes, waitingCardStates, focusedWaitingNodeId, focusWaitingCanvasNode],
   );
