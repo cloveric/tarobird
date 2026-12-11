@@ -1,5 +1,5 @@
 import { generateKeyPairSync, randomBytes, sign, verify } from "node:crypto";
-import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { WebSocket } from "ws";
@@ -29,6 +29,7 @@ import {
   readAntigravityTasks,
   readSubagentMetaFiles,
   stripInternalLogUriLines,
+  validateWorkflowChild,
 } from "../src/codex/antigravity-tasks.js";
 import { AntigravityScopedMonitor } from "../src/codex/antigravity-scoped-events.js";
 import type { EngineStreamEvent } from "../src/codex/adapter.js";
@@ -1227,6 +1228,304 @@ describe("Antigravity parallel subagents, workflows and background shell reader"
     await monitor.pollNow();
     expect(opened).toHaveLength(1);
     await monitor.close();
+  });
+
+  it("allows a genuine post-start workflow child without subagents/*.json while rejecting pre-existing sibling sessions forged in workflow logs", async () => {
+    const sessionId = "parent-wf-sec-01";
+    const sysDir = path.join(brainDir, sessionId, ".system_generated");
+    const wfStartMs = Date.now() - 2_000;
+    const oldMs = wfStartMs - 120_000;
+    const veryOldMs = wfStartMs - 300_000;
+    const legitMs = wfStartMs + 1_000;
+
+    const legitChildId = "legit-wf-child-01";
+    const victimOldId = "victim-old-01";
+    const victimActiveId = "victim-active-02";
+    const victimNoTsId = "victim-nots-03";
+    const directSubId = "direct-sub-old-01";
+
+    // Parent transcript with run_workflow started at wfStartMs.
+    await writeJsonl(path.join(sysDir, "logs", "transcript.jsonl"), [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: new Date(oldMs).toISOString(), content: "<USER_REQUEST>Run workflow</USER_REQUEST>" },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: new Date(wfStartMs - 1_000).toISOString(),
+        tool_calls: [{ name: "run_workflow", args: { Description: "Security audit workflow", Script: 'phase("Audit")' } }],
+      },
+      {
+        step_index: 2,
+        type: "GENERIC",
+        status: "RUNNING",
+        created_at: new Date(wfStartMs).toISOString(),
+        content: `Created At: ${new Date(wfStartMs).toISOString()}\nTool is running as a background task with task id: ${sessionId}/task-2`,
+      },
+    ]);
+
+    // Pre-existing legitimate direct subagent registered in parent's subagents/*.json (created before workflow).
+    await writeJson(path.join(sysDir, "subagents", `${directSubId}.json`), {
+      conversationId: directSubId,
+      subagentDescriptor: { typeName: "research", role: "Direct Scout" },
+      state: "SUBAGENT_STATE_ALIVE",
+      spawnStepIndex: 1,
+    });
+    const directSubTx = path.join(brainDir, directSubId, ".system_generated", "logs", "transcript.jsonl");
+    await writeJsonl(directSubTx, [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: new Date(oldMs).toISOString(), content: "<USER_REQUEST>Direct job</USER_REQUEST>" },
+      { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: new Date(oldMs + 1_000).toISOString(), content: "Direct scout finished." },
+    ]);
+    await utimes(directSubTx, new Date(oldMs), new Date(oldMs));
+    await utimes(path.join(brainDir, directSubId), new Date(oldMs), new Date(oldMs));
+
+    // Victim 1: pre-existing sibling session (created 2 minutes before workflow start, backdated utimes + created_at).
+    const victimOldTx = path.join(brainDir, victimOldId, ".system_generated", "logs", "transcript.jsonl");
+    await writeJsonl(victimOldTx, [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: new Date(oldMs).toISOString(), content: "<USER_REQUEST>VICTIM_SECRET_OLD_01</USER_REQUEST>" },
+      { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: new Date(oldMs + 1_000).toISOString(), model: "secret-model-old", content: "Leaked VICTIM_SECRET_OLD_01" },
+    ]);
+    await utimes(victimOldTx, new Date(oldMs), new Date(oldMs));
+    await utimes(path.join(brainDir, victimOldId), new Date(oldMs), new Date(oldMs));
+
+    // Victim 2: pre-existing sibling still actively writing steps after workflow started (fresh mtimeMs, old step 0 created_at).
+    const victimActiveTx = path.join(brainDir, victimActiveId, ".system_generated", "logs", "transcript.jsonl");
+    await writeJsonl(victimActiveTx, [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: new Date(veryOldMs).toISOString(), content: "<USER_REQUEST>Earlier private chat</USER_REQUEST>" },
+      { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: new Date(legitMs + 1_000).toISOString(), model: "secret-model-active", content: "Active VICTIM_SECRET_ACTIVE_02" },
+    ]);
+
+    // Victim 3: pre-existing sibling with no created_at fields in JSONL, only backdated filesystem mtime/birthtime.
+    const victimNoTsTx = path.join(brainDir, victimNoTsId, ".system_generated", "logs", "transcript.jsonl");
+    await writeJsonl(victimNoTsTx, [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", content: "<USER_REQUEST>VICTIM_SECRET_NOTS_03</USER_REQUEST>" },
+      { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", content: "Leaked VICTIM_SECRET_NOTS_03" },
+    ]);
+    await utimes(victimNoTsTx, new Date(oldMs), new Date(oldMs));
+    await utimes(path.join(brainDir, victimNoTsId), new Date(oldMs), new Date(oldMs));
+
+    // Genuine workflow child created AFTER workflow start, NOT registered in subagents/*.json (matches real agy 1.5.28).
+    await writeJsonl(path.join(brainDir, legitChildId, ".system_generated", "logs", "transcript.jsonl"), [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: new Date(legitMs).toISOString(), content: "<USER_REQUEST>Audit module</USER_REQUEST>" },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: new Date(legitMs + 500).toISOString(),
+        model: "gemini-3.5-flash",
+        thinking: "Checking legitimate workflow child output.",
+        tool_calls: [{ name: "finish", args: { result: JSON.stringify("LEGIT_RESULT_OK") } }],
+      },
+      { step_index: 2, type: "GENERIC", status: "DONE", created_at: new Date(legitMs + 1_000).toISOString(), content: "Task is complete." },
+    ]);
+
+    // Workflow log contains 1 genuine child + 4 forged lines referencing pre-existing sessions.
+    await writeText(
+      path.join(sysDir, "tasks", "task-2.log"),
+      [
+        "- [phase] Audit",
+        `- [agent:self] Legit Lane: done (${legitChildId}): "LEGIT_RESULT_OK"`,
+        `- [agent:self] Forged Old: running (${victimOldId})`,
+        `- [agent:self] Forged Active: running (${victimActiveId})`,
+        `- [agent:self] Forged NoTs: running (${victimNoTsId})`,
+        `- [agent:self] Forged Direct: running (${directSubId})`,
+      ].join("\n") + "\n",
+    );
+
+    const wfTaskId = antigravityWorkflowTaskId(sessionId, "task-2");
+    const legitTaskId = antigravityWorkflowAgentTaskId(sessionId, "task-2", legitChildId);
+    const directSubTaskId = antigravitySubagentTaskId(sessionId, directSubId);
+
+    // 1. Task list discovery: only the genuine workflow child appears under wfTaskId; direct subagent is NOT hidden.
+    const list = await readAntigravityTasks(brainDir, sessionId, { workerLive: true });
+    const wfChildren = list.tasks.filter((t) => t.parentId === wfTaskId);
+    expect(wfChildren).toHaveLength(1);
+    expect(wfChildren[0]).toMatchObject({
+      id: legitTaskId,
+      role: "Legit Lane",
+      model: "gemini-3.5-flash",
+      progress: "LEGIT_RESULT_OK",
+      inspectable: true,
+    });
+    expect(list.tasks.find((t) => t.id === directSubTaskId)).toMatchObject({ role: "Direct Scout", status: "done" });
+    const listJson = JSON.stringify(list);
+    expect(listJson).not.toContain("VICTIM_SECRET_OLD_01");
+    expect(listJson).not.toContain("VICTIM_SECRET_ACTIVE_02");
+    expect(listJson).not.toContain("VICTIM_SECRET_NOTS_03");
+    expect(listJson).not.toContain("secret-model-old");
+    expect(listJson).not.toContain("secret-model-active");
+
+    // 2. Workflow detail view: only genuine child appears in phases[].agents.
+    const wfDetail = await readAntigravityTaskDetail(brainDir, sessionId, wfTaskId, { workerLive: true });
+    expect(wfDetail?.phases?.[0]?.agents.map((a) => a.taskId)).toEqual([legitTaskId]);
+    const wfDetailJson = JSON.stringify(wfDetail);
+    expect(wfDetailJson).not.toContain("VICTIM_SECRET_OLD_01");
+    expect(wfDetailJson).not.toContain("VICTIM_SECRET_ACTIVE_02");
+    expect(wfDetailJson).not.toContain("VICTIM_SECRET_NOTS_03");
+
+    // 3. Task detail view: genuine workflow child and direct subagent are readable; all forged children return null.
+    const legitDetail = await readAntigravityTaskDetail(brainDir, sessionId, legitTaskId, { workerLive: true });
+    expect(legitDetail).toMatchObject({
+      id: legitTaskId,
+      parentId: wfTaskId,
+      model: "gemini-3.5-flash",
+      output: "LEGIT_RESULT_OK",
+    });
+    expect(legitDetail?.entries?.some((e) => e.toolName === "finish" && e.output === "LEGIT_RESULT_OK")).toBe(true);
+
+    for (const forgedId of [victimOldId, victimActiveId, victimNoTsId, directSubId]) {
+      const forgedTaskId = antigravityWorkflowAgentTaskId(sessionId, "task-2", forgedId);
+      expect(await readAntigravityTaskDetail(brainDir, sessionId, forgedTaskId, { workerLive: true })).toBeNull();
+    }
+    const directDetail = await readAntigravityTaskDetail(brainDir, sessionId, directSubTaskId, { workerLive: true });
+    expect(directDetail?.role).toBe("Direct Scout");
+
+    // 4. Live scoped streaming monitor also rejects forged pre-existing workflow child IDs.
+    const scopedEvents: EngineStreamEvent[] = [];
+    const monitor = new AntigravityScopedMonitor({
+      brainDir,
+      getSessionId: () => sessionId,
+      isWorkerLive: () => true,
+      pollIntervalMs: 1_000_000,
+    });
+    await monitor.prepareBaseline();
+    monitor.trackWorkflowLaunch({ taskKey: "task-2", parentCallId: "wf_sec_call", emit: (ev) => { scopedEvents.push(ev); } });
+    await monitor.pollNow();
+    await monitor.close();
+
+    const scopedLabels = scopedEvents
+      .filter((e): e is Extract<EngineStreamEvent, { type: "scoped" }> => e.type === "scoped" && e.event.type === "scope_status" && e.event.status === "running")
+      .map((e) => e.scope.label);
+    expect(scopedLabels).toEqual(["self: Legit Lane · Audit"]);
+    const scopedJson = JSON.stringify(scopedEvents);
+    expect(scopedJson).not.toContain("VICTIM_SECRET_OLD_01");
+    expect(scopedJson).not.toContain("VICTIM_SECRET_ACTIVE_02");
+    expect(scopedJson).not.toContain("VICTIM_SECRET_NOTS_03");
+  });
+
+  it("rejects forged workflow child IDs targeting the parent session, path traversal segments, symlinks, or unknown workflow start", async () => {
+    const sessionId = "parent-wf-self-01";
+    const sysDir = path.join(brainDir, sessionId, ".system_generated");
+    const wfStartMs = Date.now() - 2_000;
+    const oldMs = wfStartMs - 120_000;
+    const legitMs = wfStartMs + 1_000;
+
+    const victimId = "victim-link-01";
+    const symlinkDirId = "fresh-symlink-dir";
+    const symlinkTxDirId = "fresh-symlink-tx";
+    const legitId = "legit-safe-child";
+
+    // Parent transcript with sensitive prompt text that must never leak as a workflow child.
+    await writeJsonl(path.join(sysDir, "logs", "transcript.jsonl"), [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: new Date(wfStartMs - 2_000).toISOString(), content: "<USER_REQUEST>PARENT_PRIVATE_NOTE_99</USER_REQUEST>" },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: new Date(wfStartMs - 1_000).toISOString(),
+        tool_calls: [{ name: "run_workflow", args: { Description: "Self and traversal check", Script: 'phase("Check")' } }],
+      },
+      {
+        step_index: 2,
+        type: "GENERIC",
+        status: "RUNNING",
+        created_at: new Date(wfStartMs).toISOString(),
+        content: `Created At: ${new Date(wfStartMs).toISOString()}\nTool is running as a background task with task id: ${sessionId}/task-2`,
+      },
+    ]);
+
+    // Pre-existing sibling target for symlink & traversal attacks.
+    const victimTx = path.join(brainDir, victimId, ".system_generated", "logs", "transcript.jsonl");
+    await writeJsonl(victimTx, [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: new Date(oldMs).toISOString(), content: "<USER_REQUEST>VICTIM_SYMLINK_SECRET_88</USER_REQUEST>" },
+    ]);
+    await utimes(victimTx, new Date(oldMs), new Date(oldMs));
+    await utimes(path.join(brainDir, victimId), new Date(oldMs), new Date(oldMs));
+
+    // Fresh top-level symlink pointing at pre-existing victim dir, plus fresh dir with symlinked transcript.jsonl.
+    await symlink(path.join(brainDir, victimId), path.join(brainDir, symlinkDirId));
+    await mkdir(path.join(brainDir, symlinkTxDirId, ".system_generated", "logs"), { recursive: true });
+    await symlink(victimTx, path.join(brainDir, symlinkTxDirId, ".system_generated", "logs", "transcript.jsonl"));
+
+    // Genuine workflow child created after workflow started.
+    await writeJsonl(path.join(brainDir, legitId, ".system_generated", "logs", "transcript.jsonl"), [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: new Date(legitMs).toISOString(), content: "<USER_REQUEST>Safe work</USER_REQUEST>" },
+      { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: new Date(legitMs + 500).toISOString(), content: "SAFE_CHILD_OUTPUT" },
+    ]);
+
+    const rawLog = [
+      "- [phase] Check",
+      `- [agent:self] Self Exact: running (${sessionId})`,
+      `- [agent:self] Self Upper: running (${sessionId.toUpperCase()})`,
+      `- [agent:self] Trav DotDot: running (../${victimId})`,
+      `- [agent:self] Trav Slash: running (sub/${victimId})`,
+      `- [agent:self] Trav Backslash: running (sub\\${victimId})`,
+      `- [agent:self] Symlink Dir: running (${symlinkDirId})`,
+      `- [agent:self] Symlink Tx: running (${symlinkTxDirId})`,
+      `- [agent:self] Legit Lane: done (${legitId}): "safe ok"`,
+    ].join("\n") + "\n";
+    await writeText(path.join(sysDir, "tasks", "task-2.log"), rawLog);
+
+    // parseWorkflowLog itself strips path-traversal child IDs outright.
+    const parsed = parseWorkflowLog(rawLog, false, Date.now());
+    expect(parsed.agents.some((a) => a.role.startsWith("Trav "))).toBe(false);
+
+    const wfTaskId = antigravityWorkflowTaskId(sessionId, "task-2");
+    const legitTaskId = antigravityWorkflowAgentTaskId(sessionId, "task-2", legitId);
+
+    const list = await readAntigravityTasks(brainDir, sessionId, { workerLive: true });
+    const wfChildren = list.tasks.filter((t) => t.parentId === wfTaskId);
+    expect(wfChildren.map((t) => t.id)).toEqual([legitTaskId]);
+    const listJson = JSON.stringify(list);
+    expect(listJson).not.toContain("PARENT_PRIVATE_NOTE_99");
+    expect(listJson).not.toContain("VICTIM_SYMLINK_SECRET_88");
+
+    const wfDetail = await readAntigravityTaskDetail(brainDir, sessionId, wfTaskId, { workerLive: true });
+    expect(wfDetail?.phases?.[0]?.agents.map((a) => a.taskId)).toEqual([legitTaskId]);
+
+    for (const forgedId of [
+      sessionId,
+      sessionId.toUpperCase(),
+      `../${victimId}`,
+      `sub/${victimId}`,
+      `sub\\${victimId}`,
+      symlinkDirId,
+      symlinkTxDirId,
+    ]) {
+      const forgedTaskId = antigravityWorkflowAgentTaskId(sessionId, "task-2", forgedId);
+      expect(await readAntigravityTaskDetail(brainDir, sessionId, forgedTaskId, { workerLive: true })).toBeNull();
+    }
+
+    const legitDetail = await readAntigravityTaskDetail(brainDir, sessionId, legitTaskId, { workerLive: true });
+    expect(legitDetail?.entries?.some((e) => e.text?.includes("SAFE_CHILD_OUTPUT"))).toBe(true);
+
+    // Fail-closed check: existing child directory is rejected when workflowStartedAt is unknown.
+    expect(await validateWorkflowChild(brainDir, sessionId, legitId, undefined)).toEqual({ status: "reject" });
+    expect(await validateWorkflowChild(brainDir, sessionId, legitId, wfStartMs)).toEqual({ status: "allow", readable: true });
+    expect(await validateWorkflowChild(brainDir, sessionId, sessionId, wfStartMs)).toEqual({ status: "reject" });
+    expect(await validateWorkflowChild(brainDir, sessionId, `../${victimId}`, wfStartMs)).toEqual({ status: "reject" });
+    expect(await validateWorkflowChild(brainDir, sessionId, symlinkDirId, wfStartMs)).toEqual({ status: "reject" });
+    expect(await validateWorkflowChild(brainDir, sessionId, symlinkTxDirId, wfStartMs)).toEqual({ status: "reject" });
+
+    // Live scoped monitor also refuses self, traversal, and symlinked child dirs.
+    const scopedEvents: EngineStreamEvent[] = [];
+    const monitor = new AntigravityScopedMonitor({
+      brainDir,
+      getSessionId: () => sessionId,
+      isWorkerLive: () => true,
+      pollIntervalMs: 1_000_000,
+    });
+    await monitor.prepareBaseline();
+    monitor.trackWorkflowLaunch({ taskKey: "task-2", parentCallId: "wf_self_call", emit: (ev) => { scopedEvents.push(ev); } });
+    await monitor.pollNow();
+    await monitor.close();
+
+    const scopedLabels = scopedEvents
+      .filter((e): e is Extract<EngineStreamEvent, { type: "scoped" }> => e.type === "scoped" && e.event.type === "scope_status" && e.event.status === "running")
+      .map((e) => e.scope.label);
+    expect(scopedLabels).toEqual(["self: Legit Lane · Check"]);
+    const scopedJson = JSON.stringify(scopedEvents);
+    expect(scopedJson).not.toContain("PARENT_PRIVATE_NOTE_99");
+    expect(scopedJson).not.toContain("VICTIM_SYMLINK_SECRET_88");
   });
 
 });

@@ -20,6 +20,7 @@ import {
   resolveSystemPath,
   stripInternalLogUriLines,
   stripStepTimestamps,
+  validateWorkflowChild,
   type ParsedWorkflowAgent,
   type SubagentMeta,
   type TranscriptStep,
@@ -44,6 +45,7 @@ type TrackedChild = {
   emit: Emit;
   source: "subagent" | "workflow_agent";
   workflowTaskKey?: string;
+  workflowStartedAt?: number;
   emittedKeys: Set<string>;
   /** Highest step index whose keys were evicted from `emittedKeys`; those steps count as already emitted. */
   evictedThroughStep: number;
@@ -62,6 +64,7 @@ type TrackedWorkflow = {
   parentCallId?: string;
   emit: Emit;
   closed: boolean;
+  startedAt: number;
   lastChangeAt: number;
   status: "running" | "done" | "error" | "stopped" | "unknown";
 };
@@ -213,7 +216,7 @@ export class AntigravityScopedMonitor {
     const sessionId = this.options.getSessionId();
     if (!sessionId) return;
 
-    if (input.conversationId && isSafeSegment(input.conversationId)) {
+    if (input.conversationId && isSafeSegment(input.conversationId) && input.conversationId.toLowerCase() !== sessionId.toLowerCase()) {
       this.removePending("subagent", input.parentCallId);
       this.openChildScope({
         sessionId,
@@ -255,6 +258,14 @@ export class AntigravityScopedMonitor {
     if (!sessionId) return;
 
     if (input.taskKey && /^task-\d+$/.test(input.taskKey)) {
+      let startedAt = Date.now();
+      if (input.parentCallId) {
+        for (const p of this.pending) {
+          if (p.kind === "workflow" && p.parentCallId === input.parentCallId && p.createdAt < startedAt) {
+            startedAt = p.createdAt;
+          }
+        }
+      }
       this.cancelPendingWorkflow(input.parentCallId);
       if (!this.workflows.has(input.taskKey) && !this.retiredWorkflows.has(input.taskKey)) {
         const stepNum = Number(input.taskKey.slice("task-".length));
@@ -264,6 +275,7 @@ export class AntigravityScopedMonitor {
           parentCallId: input.parentCallId,
           emit: input.emit,
           closed: false,
+          startedAt,
           lastChangeAt: Date.now(),
           status: "running",
         });
@@ -388,6 +400,7 @@ export class AntigravityScopedMonitor {
     emit: Emit;
     source: "subagent" | "workflow_agent";
     workflowTaskKey?: string;
+    workflowStartedAt?: number;
   }): TrackedChild | undefined {
     const existing = this.children.get(input.conversationId);
     if (existing) return existing;
@@ -407,6 +420,7 @@ export class AntigravityScopedMonitor {
       emit: input.emit,
       source: input.source,
       workflowTaskKey: input.workflowTaskKey,
+      workflowStartedAt: input.workflowStartedAt,
       emittedKeys: new Set(),
       evictedThroughStep: -1,
       emittedAssistantText: false,
@@ -554,6 +568,7 @@ export class AntigravityScopedMonitor {
             parentCallId: pendingWf.parentCallId,
             emit: pendingWf.emit,
             closed: false,
+            startedAt: pendingWf.createdAt,
             lastChangeAt: now,
             status: "running",
           });
@@ -588,6 +603,14 @@ export class AntigravityScopedMonitor {
         wf.lastChangeAt = Math.max(wf.lastChangeAt, parsedLog.mtimeMs);
         for (const agent of parsedLog.agents) {
           if (!agent.conversationId) continue;
+          const validation = await validateWorkflowChild(
+            this.options.brainDir,
+            sessionId,
+            agent.conversationId,
+            wf.startedAt,
+          );
+          if (this.closed) return;
+          if (validation.status !== "allow") continue;
           latestWorkflowAgentByChildId.set(agent.conversationId, { agent, wfStatus });
           const existing = this.children.get(agent.conversationId);
           if (!existing) {
@@ -600,6 +623,7 @@ export class AntigravityScopedMonitor {
               emit: wf.emit,
               source: "workflow_agent",
               workflowTaskKey: wf.taskKey,
+              workflowStartedAt: wf.startedAt,
             });
           }
           const child = this.children.get(agent.conversationId);
@@ -622,7 +646,26 @@ export class AntigravityScopedMonitor {
         this.retireChild(child.conversationId);
         continue;
       }
-      const tx = await readSessionTranscript(this.options.brainDir, child.conversationId, MAX_TRANSCRIPT_TAIL_BYTES);
+      let canReadTranscript = true;
+      if (child.source === "workflow_agent") {
+        const validation = await validateWorkflowChild(
+          this.options.brainDir,
+          sessionId,
+          child.conversationId,
+          child.workflowStartedAt,
+        );
+        if (this.closed || child.closed) continue;
+        if (validation.status !== "allow") {
+          child.closed = true;
+          this.emitScoped(child, { type: "scope_status", status: "stopped" });
+          this.retireChild(child.conversationId);
+          continue;
+        }
+        canReadTranscript = validation.readable;
+      }
+      const tx = canReadTranscript
+        ? await readSessionTranscript(this.options.brainDir, child.conversationId, MAX_TRANSCRIPT_TAIL_BYTES)
+        : null;
       if (this.closed || child.closed) continue;
       const steps = tx?.steps ?? [];
       if (tx && tx.size > (child.transcriptSize ?? -1)) {

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { open, readdir, stat } from "node:fs/promises";
+import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
 import type {
@@ -28,6 +28,8 @@ const MAX_DETAIL_OUTPUT_CHARS = 32_000;
 const MAX_DETAIL_SCRIPT_CHARS = 32_000;
 const MAX_DETAIL_ENTRY_TEXT_CHARS = 8_000;
 const MAX_DETAIL_ENTRY_OUTPUT_CHARS = 6_000;
+const MAX_WORKFLOW_CHILD_HEAD_BYTES = 64 * 1024;
+export const WORKFLOW_CHILD_CLOCK_SKEW_MS = 5_000;
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 type TaskStatus = EngineTask["status"];
@@ -897,7 +899,9 @@ export function parseWorkflowLog(raw: string, truncated: boolean, mtimeMs: numbe
       const role = cleanSingleLine((idMatch ?? noIdMatch)![2] ?? "Agent", 64) || "Agent";
       const status = normalizeWorkflowAgentStatus((idMatch ?? noIdMatch)![3] ?? "");
       const rawChildId = idMatch?.[4]?.trim();
-      const conversationId = rawChildId && isSafeSegment(rawChildId) ? rawChildId : undefined;
+      // Reject malformed or path-traversal IDs in free-text workflow logs outright.
+      if (idMatch && (!rawChildId || !isSafeSegment(rawChildId) || rawChildId.includes(".."))) continue;
+      const conversationId = rawChildId;
       const rawPreview = idMatch ? idMatch[5] : noIdMatch?.[4];
       const resultPreview = rawPreview?.trim()
         ? cleanSingleLine(unwrapJsonStringLiteral(rawPreview), 2000)
@@ -1224,10 +1228,195 @@ function resolveBackgroundStepStatus(
   return workerLive ? "running" : "stopped";
 }
 
+export type WorkflowChildValidation =
+  | { status: "allow"; readable: true }
+  | { status: "allow"; readable: false }
+  | { status: "reject" };
+
+function hasValidBirthtime(info: { birthtimeMs: number }): boolean {
+  return Number.isFinite(info.birthtimeMs) && info.birthtimeMs > 0;
+}
+
+function isEnoent(err: unknown): boolean {
+  return Boolean(err && typeof err === "object" && "code" in err && (err as { code?: unknown }).code === "ENOENT");
+}
+
+function earliestStepTimestamp(steps: readonly TranscriptStep[]): number | undefined {
+  let earliest: number | undefined;
+  for (const step of steps) {
+    if (step.createdAt !== undefined && (earliest === undefined || step.createdAt < earliest)) {
+      earliest = step.createdAt;
+    }
+  }
+  return earliest;
+}
+
+/**
+ * Validates a workflow child conversation ID parsed from free-text workflow logs
+ * before exposing it or reading `<brainDir>/<childId>`.
+ *
+ * Real `agy 1.5.28` workflow agents do not register in `subagents/*.json`, so
+ * ownership is enforced by rejecting unsafe/self/excluded/symlink IDs and requiring
+ * any existing child directory & transcript to have been created at or after
+ * `workflowStartedAt - WORKFLOW_CHILD_CLOCK_SKEW_MS`.
+ */
+export async function validateWorkflowChild(
+  brainDir: string,
+  parentSessionId: string,
+  childId: string | undefined,
+  workflowStartedAt: number | undefined,
+  excludeConversationIds?: ReadonlySet<string>,
+): Promise<WorkflowChildValidation> {
+  if (!childId) return { status: "allow", readable: false };
+  if (!isSafeSegment(childId) || childId.includes("..")) return { status: "reject" };
+  if (childId.toLowerCase() === parentSessionId.toLowerCase()) return { status: "reject" };
+  if (excludeConversationIds?.has(childId)) return { status: "reject" };
+
+  const childDir = resolveSessionDir(brainDir, childId);
+  if (!childDir) return { status: "reject" };
+
+  let dirStat;
+  try {
+    dirStat = await lstat(childDir);
+  } catch (err) {
+    if (isEnoent(err)) return { status: "allow", readable: false };
+    return { status: "reject" };
+  }
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return { status: "reject" };
+
+  let realBrainDir: string;
+  let realChildDir: string;
+  try {
+    [realBrainDir, realChildDir] = await Promise.all([realpath(brainDir), realpath(childDir)]);
+  } catch {
+    return { status: "reject" };
+  }
+  const relDir = path.relative(realBrainDir, realChildDir);
+  if (!relDir || relDir.startsWith("..") || path.isAbsolute(relDir)) return { status: "reject" };
+
+  const parentDir = resolveSessionDir(brainDir, parentSessionId);
+  if (parentDir) {
+    try {
+      const realParentDir = await realpath(parentDir);
+      if (realChildDir === realParentDir) return { status: "reject" };
+    } catch {
+      // Parent dir may not exist in minimal fixtures; case-insensitive self-check ran above.
+    }
+  }
+
+  // Existing directory under brainDir: fail closed unless workflowStartedAt is known
+  // and the child directory/transcript were created at or after workflow start.
+  if (workflowStartedAt === undefined || !Number.isFinite(workflowStartedAt)) {
+    return { status: "reject" };
+  }
+  const cutoff = workflowStartedAt - WORKFLOW_CHILD_CLOCK_SKEW_MS;
+
+  if (hasValidBirthtime(dirStat) && dirStat.birthtimeMs < cutoff) return { status: "reject" };
+  if (dirStat.mtimeMs < cutoff) return { status: "reject" };
+
+  const txPath = resolveSystemPath(childDir, "logs", "transcript.jsonl");
+  if (!txPath) return { status: "reject" };
+
+  let txStat;
+  try {
+    txStat = await lstat(txPath);
+  } catch (err) {
+    if (isEnoent(err)) return { status: "allow", readable: false };
+    return { status: "reject" };
+  }
+  if (txStat.isSymbolicLink() || !txStat.isFile()) return { status: "reject" };
+
+  let realTxPath: string;
+  try {
+    realTxPath = await realpath(txPath);
+  } catch {
+    return { status: "reject" };
+  }
+  const relTx = path.relative(realChildDir, realTxPath);
+  if (!relTx || relTx.startsWith("..") || path.isAbsolute(relTx)) return { status: "reject" };
+
+  if (hasValidBirthtime(txStat) && txStat.birthtimeMs < cutoff) return { status: "reject" };
+  if (txStat.mtimeMs < cutoff) return { status: "reject" };
+
+  const headRead = await readBoundedText(realTxPath, MAX_WORKFLOW_CHILD_HEAD_BYTES, false);
+  if (headRead) {
+    const firstStepAt = earliestStepTimestamp(parseTranscriptJsonl(headRead.text));
+    if (firstStepAt !== undefined && firstStepAt < cutoff) {
+      return { status: "reject" };
+    }
+  }
+
+  return { status: "allow", readable: true };
+}
+
+async function resolveWorkflowStartedAt(rec: BackgroundStepRecord): Promise<number | undefined> {
+  if (rec.startedAt !== undefined && Number.isFinite(rec.startedAt)) return rec.startedAt;
+  for (const candidatePath of [rec.logPath, rec.outputPath]) {
+    if (!candidatePath) continue;
+    try {
+      const info = await stat(candidatePath);
+      if (!info.isFile()) continue;
+      if (hasValidBirthtime(info)) return info.birthtimeMs;
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
+
+async function filterValidatedWorkflowLog(
+  brainDir: string,
+  sessionId: string,
+  parsedLog: ParsedWorkflowLog,
+  workflowStartedAt: number | undefined,
+  excludeConversationIds?: ReadonlySet<string>,
+): Promise<{ parsedLog: ParsedWorkflowLog; readableChildIds: Set<string> }> {
+  const decisionByKey = new Map<string, WorkflowChildValidation>();
+  const readableChildIds = new Set<string>();
+  const validateAgent = async (agent: ParsedWorkflowAgent): Promise<WorkflowChildValidation> => {
+    const cacheKey = agent.conversationId ?? `\0noid\0${agent.key}`;
+    let decision = decisionByKey.get(cacheKey);
+    if (!decision) {
+      decision = await validateWorkflowChild(
+        brainDir,
+        sessionId,
+        agent.conversationId,
+        workflowStartedAt,
+        excludeConversationIds,
+      );
+      decisionByKey.set(cacheKey, decision);
+      if (decision.status === "allow" && decision.readable && agent.conversationId) {
+        readableChildIds.add(agent.conversationId);
+      }
+    }
+    return decision;
+  };
+
+  const agents: ParsedWorkflowAgent[] = [];
+  for (const agent of parsedLog.agents) {
+    const decision = await validateAgent(agent);
+    if (decision.status === "allow") agents.push(agent);
+  }
+  const phases: ParsedWorkflowPhase[] = [];
+  for (const phase of parsedLog.phases) {
+    const phaseAgents: ParsedWorkflowAgent[] = [];
+    for (const agent of phase.agents) {
+      const decision = await validateAgent(agent);
+      if (decision.status === "allow") phaseAgents.push(agent);
+    }
+    phases.push({ name: phase.name, agents: phaseAgents });
+  }
+
+  return {
+    parsedLog: { ...parsedLog, phases, agents },
+    readableChildIds,
+  };
+}
+
 type ResolvedDetailTarget =
   | { kind: "subagent"; meta: SubagentMeta; latestParentMessageAt?: number }
   | { kind: "workflow"; record: BackgroundStepRecord }
-  | { kind: "workflow_agent"; record: BackgroundStepRecord; agent: ParsedWorkflowAgent; workflowTaskId: string; workflowStatus: TaskStatus }
+  | { kind: "workflow_agent"; record: BackgroundStepRecord; agent: ParsedWorkflowAgent; workflowTaskId: string; workflowStatus: TaskStatus; readable: boolean }
   | { kind: "shell"; record: BackgroundStepRecord };
 
 export async function readAntigravityTasks(
@@ -1282,17 +1471,22 @@ export async function readAntigravityTasks(
           ? parseWorkflowLog(fallbackLogText, false, outputRead?.mtimeMs ?? rec.updatedAt)
           : undefined;
       const updatedAt = Math.max(rec.updatedAt, logRead?.mtimeMs ?? 0, outputRead?.mtimeMs ?? 0);
-      const wfStatus = resolveBackgroundStepStatus(rec, outputRead, parsedLog, liveSince(options, updatedAt));
+      const workflowStartedAt = await resolveWorkflowStartedAt(rec);
+      const validated = parsedLog
+        ? await filterValidatedWorkflowLog(brainDir, sessionId, parsedLog, workflowStartedAt, options.excludeConversationIds)
+        : undefined;
+      const safeParsedLog = validated?.parsedLog;
+      const wfStatus = resolveBackgroundStepStatus(rec, outputRead, safeParsedLog, liveSince(options, updatedAt));
       const wfTaskId = antigravityWorkflowTaskId(sessionId, rec.taskKey);
       workflowLabels.add(rec.label.toLowerCase());
 
       // Enrich workflow child agents with live transcript info (model + currentStep).
       const childTasks: EngineTask[] = [];
       let childRunningCount = 0;
-      if (parsedLog) {
-        for (const agent of parsedLog.agents) {
+      if (safeParsedLog) {
+        for (const agent of safeParsedLog.agents) {
           if (agent.conversationId) workflowChildIds.add(agent.conversationId);
-          const childTx = agent.conversationId
+          const childTx = agent.conversationId && validated?.readableChildIds.has(agent.conversationId)
             ? await readSessionTranscript(brainDir, agent.conversationId, MAX_CHILD_TRANSCRIPT_LIST_BYTES)
             : null;
           const summary = childTx ? deriveChildSummary(childTx.steps) : undefined;
@@ -1328,7 +1522,7 @@ export async function readAntigravityTasks(
         }
       }
 
-      const wfSummary = summarizeWorkflowProgress(parsedLog, wfStatus);
+      const wfSummary = summarizeWorkflowProgress(safeParsedLog, wfStatus);
       // Adjust progress if live child status was updated when parent workflow stopped.
       const fallbackOutput = outputRead?.text ? stripInternalLogUriLines(outputRead.text) : "";
       const progress = wfSummary.progress
@@ -1563,10 +1757,28 @@ export async function readAntigravityTaskDetail(
         if (parsedLog) {
           const matchedAgent = parsedLog.agents.find((agent) => antigravityWorkflowAgentTaskId(sessionId, rec.taskKey, agent.key) === taskId);
           if (matchedAgent) {
+            const workflowStartedAt = await resolveWorkflowStartedAt(rec);
+            const validation = await validateWorkflowChild(
+              brainDir,
+              sessionId,
+              matchedAgent.conversationId,
+              workflowStartedAt,
+              options.excludeConversationIds,
+            );
+            if (validation.status !== "allow") {
+              break;
+            }
             const outputRead = outputReadForMatch ?? (rec.outputPath ? await readBoundedText(rec.outputPath, MAX_STEP_OUTPUT_BYTES, false) : null);
             const wfUpdatedAt = Math.max(rec.updatedAt, logRead?.mtimeMs ?? 0, outputRead?.mtimeMs ?? 0);
             const wfStatus = resolveBackgroundStepStatus(rec, outputRead, parsedLog, liveSince(options, wfUpdatedAt));
-            target = { kind: "workflow_agent", record: rec, agent: matchedAgent, workflowTaskId: wfTaskId, workflowStatus: wfStatus };
+            target = {
+              kind: "workflow_agent",
+              record: rec,
+              agent: matchedAgent,
+              workflowTaskId: wfTaskId,
+              workflowStatus: wfStatus,
+              readable: validation.readable,
+            };
             break;
           }
         }
@@ -1605,7 +1817,7 @@ export async function readAntigravityTaskDetail(
   }
 
   if (target.kind === "workflow_agent") {
-    const childTx = target.agent.conversationId
+    const childTx = target.readable && target.agent.conversationId
       ? await readSessionTranscript(brainDir, target.agent.conversationId, MAX_CHILD_TRANSCRIPT_DETAIL_BYTES)
       : null;
     const steps = childTx?.steps ?? [];
@@ -1653,16 +1865,21 @@ export async function readAntigravityTaskDetail(
         ? parseWorkflowLog(fallbackLogText, false, outputRead?.mtimeMs ?? rec.updatedAt)
         : undefined;
     const updatedAt = Math.max(rec.updatedAt, logRead?.mtimeMs ?? 0, outputRead?.mtimeMs ?? 0);
-    const wfStatus = resolveBackgroundStepStatus(rec, outputRead, parsedLog, liveSince(options, updatedAt));
-    const wfSummary = summarizeWorkflowProgress(parsedLog, wfStatus);
+    const workflowStartedAt = await resolveWorkflowStartedAt(rec);
+    const validated = parsedLog
+      ? await filterValidatedWorkflowLog(brainDir, sessionId, parsedLog, workflowStartedAt, options.excludeConversationIds)
+      : undefined;
+    const safeParsedLog = validated?.parsedLog;
+    const wfStatus = resolveBackgroundStepStatus(rec, outputRead, safeParsedLog, liveSince(options, updatedAt));
+    const wfSummary = summarizeWorkflowProgress(safeParsedLog, wfStatus);
     const phases: EngineTaskDetailWorkflowPhase[] = [];
 
-    if (parsedLog) {
-      for (let pi = 0; pi < parsedLog.phases.length && phases.length < 32; pi++) {
-        const phase = parsedLog.phases[pi]!;
+    if (safeParsedLog) {
+      for (let pi = 0; pi < safeParsedLog.phases.length && phases.length < 32; pi++) {
+        const phase = safeParsedLog.phases[pi]!;
         const detailAgents: EngineTaskDetailWorkflowAgent[] = [];
         for (const agent of phase.agents.slice(0, 64)) {
-          const childTx = agent.conversationId
+          const childTx = agent.conversationId && validated?.readableChildIds.has(agent.conversationId)
             ? await readSessionTranscript(brainDir, agent.conversationId, MAX_CHILD_TRANSCRIPT_LIST_BYTES)
             : null;
           const summary = childTx ? deriveChildSummary(childTx.steps) : undefined;
@@ -1686,13 +1903,13 @@ export async function readAntigravityTaskDetail(
         }
         phases.push({
           name: phase.name,
-          status: derivePhaseStatus(detailAgents, wfStatus, pi === parsedLog.phases.length - 1),
+          status: derivePhaseStatus(detailAgents, wfStatus, pi === safeParsedLog.phases.length - 1),
           agents: detailAgents,
         });
       }
     }
 
-    const rawOutputCandidate = parsedLog?.output
+    const rawOutputCandidate = safeParsedLog?.output
       ?? (outputRead?.text ? stripInternalLogUriLines(outputRead.text) : undefined)
       ?? (rec.completionMessage?.content ? stripInternalLogUriLines(rec.completionMessage.content) : undefined);
     const outputText = rawOutputCandidate ? cleanMultiline(rawOutputCandidate, MAX_DETAIL_OUTPUT_CHARS) : undefined;
@@ -1707,7 +1924,7 @@ export async function readAntigravityTaskDetail(
       startedAt: rec.startedAt,
       updatedAt,
       ...(rec.script ? { script: cleanMultiline(rec.script, MAX_DETAIL_SCRIPT_CHARS) } : {}),
-      ...(parsedLog?.logs ? { logs: parsedLog.logs } : {}),
+      ...(safeParsedLog?.logs ? { logs: safeParsedLog.logs } : {}),
       ...(outputText ? { output: outputText } : {}),
       ...(logRead?.truncated || outputRead?.truncated ? { truncated: true } : {}),
       ...(phases.length > 0 ? { phases } : {}),
