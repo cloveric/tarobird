@@ -13,6 +13,9 @@ export const SCREEN_RTC_INPUT_CONTROL_CAPABILITY = "screen-rtc-input-v1";
 /** Target & Host support non-disruptive direct-path probing while relay is active. */
 export const SCREEN_RTC_PROBE_FEATURE = "screen.rtc-probe-v1";
 export const SCREEN_RTC_PROBE_CONTROL_CAPABILITY = "screen-rtc-probe-v1";
+/** Target & Host support control-safe UDP/TCP handover without dropping the lease. */
+export const SCREEN_RTC_HANDOVER_FEATURE = "screen.rtc-handover-v1";
+export const SCREEN_RTC_HANDOVER_CONTROL_CAPABILITY = "screen-rtc-handover-v1";
 /** DataChannel label for authenticated low-latency remote input. */
 export const SCREEN_RTC_INPUT_CHANNEL = "screen-input";
 /** Legacy software VP8 HD frame-rate cap; hardware H.264 uses SCREEN_RTC_HD_H264_MAX_FPS. */

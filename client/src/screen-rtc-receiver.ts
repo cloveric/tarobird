@@ -28,8 +28,10 @@ export type ScreenRtcReceiverOptions = {
   onVideoRetire?: (video: HTMLVideoElement, width: number, height: number) => void;
   /** Called when the authenticated WebRTC DataChannel for ephemeral input opens or closes. */
   onInputChannel?: (open: boolean) => void;
-  /** Whether background UDP retry or relay->direct probing is allowed right now (false while controlling). */
+  /** Whether background UDP retry is allowed right now. */
   canBackgroundUpgrade?: () => boolean;
+  /** Whether background relay->direct probing is allowed right now (defaults to canBackgroundUpgrade). */
+  canDirectProbe?: () => boolean;
   /** Called when an automatic UDP recovery retry starts. */
   onTrying?: () => void;
   commitProbe?: (nonce: string, frameSequence: number, activate?: true) => boolean;
@@ -51,6 +53,13 @@ type Attempt = {
   confirmed?: number;
   finishCommit?: (accepted: boolean) => void;
   onReady?: () => void;
+  disconnectedAt?: number;
+  disconnectTimer?: ReturnType<typeof setTimeout>;
+  mutedSince?: number;
+  missingRouteSince?: number;
+  lastPingAt?: number;
+  lastPongAt?: number;
+  dcHeartbeatSupported?: boolean;
 };
 export const canReceiveScreenRtc = () => typeof RTCPeerConnection === "function"
   && typeof HTMLVideoElement.prototype.requestVideoFrameCallback === "function"
@@ -65,7 +74,19 @@ const DIRECT_PROBE_INITIAL_MS = 10_000;
 const DIRECT_PROBE_MAX_MS = 60_000;
 const FLAP_STABLE_MS = 10_000;
 const ROUTE_SWITCH_COOLDOWN_MS = 15_000;
+const ATTEMPT_TIMEOUT_MS = 15_000;
+const DIRECT_PROBE_WAIT_MS = 4_000;
+const DC_HEARTBEAT_INTERVAL_MS = 1_500;
+const DC_HEARTBEAT_TIMEOUT_MS = 6_000;
+const TRACK_MUTED_STALL_MS = 5_000;
+const MISSING_ROUTE_STALL_MS = 4_000;
 const DIRECT_MODES: readonly ScreenRtcMode[] = ["lan", "tailscale", "p2p"];
+
+/** Realistic initial connect budgets for ICE + DTLS + first IDR keyframe + Hub stamp. */
+export const SCREEN_RTC_DIRECT_PICTURE_WAIT_MS = 4_500;
+export const SCREEN_RTC_RELAY_PICTURE_WAIT_MS = 6_000;
+/** Bounded grace window before retiring a painted UDP peer on ICE disconnected. */
+export const SCREEN_RTC_ICE_DISCONNECTED_GRACE_MS = 5_000;
 
 type RouteStatsCheck =
   | { status: "ok"; route: RtcRoute }
@@ -131,7 +152,7 @@ export class ScreenRtcReceiver {
   private requiredSize?: { width: number; height: number };
 
   constructor(private readonly join: ScreenJoin, private readonly signaler: ScreenRtcSignaling,
-    private readonly onDraw: (value: RtcDraw) => void, private readonly onReceipt: (stamp: ScreenRtcFrame, probe?: boolean) => void,
+    private readonly onDraw: (value: RtcDraw) => boolean | void, private readonly onReceipt: (stamp: ScreenRtcFrame, probe?: boolean) => void,
     private readonly onStats: (value: RtcStats) => void, private readonly onFallback: () => void,
     private readonly onFailure: (stage: RtcFailure) => void = () => {},
     private readonly options: ScreenRtcReceiverOptions = {}) {}
@@ -146,10 +167,24 @@ export class ScreenRtcReceiver {
     if (!dc) return;
     attempt.inputChannel = undefined;
     dc.onopen = null;
+    dc.onmessage = null;
     dc.onclose = null;
     dc.onerror = null;
     try { dc.close(); } catch { /* already closed */ }
     if (notify && this.attempt === attempt) this.options.onInputChannel?.(false);
+  }
+
+  private sendDcHeartbeatPing(attempt: Attempt, now = performance.now()): void {
+    const dc = attempt.inputChannel;
+    if (!dc || dc.readyState !== "open") return;
+    attempt.lastPingAt = now;
+    try { dc.send(JSON.stringify({ type: "ping", t: Math.round(now) })); }
+    catch { this.retireInputChannel(attempt); }
+  }
+
+  private allowDirectProbe(): boolean {
+    const check = this.options.canDirectProbe ?? this.options.canBackgroundUpgrade;
+    return !check || check();
   }
 
   sendInput(payload: Record<string, unknown>, ephemeral = false): "sent" | "dropped" | "closed" {
@@ -272,7 +307,7 @@ export class ScreenRtcReceiver {
       this.directProbeTimer = undefined;
       if (this.life.signal.aborted || this.retriesDisabled || this.probing || this.probe) return;
       if (!this.attempt?.painted || this.attempt.mode !== "relay") return;
-      if (this.options.canBackgroundUpgrade && !this.options.canBackgroundUpgrade()) {
+      if (!this.allowDirectProbe()) {
         this.scheduleDirectProbeWait();
         return;
       }
@@ -290,7 +325,7 @@ export class ScreenRtcReceiver {
       this.directProbeTimer = undefined;
       if (this.life.signal.aborted || this.retriesDisabled || this.probing || this.probe) return;
       if (!this.attempt?.painted || this.attempt.mode !== "relay") return;
-      if (this.options.canBackgroundUpgrade && !this.options.canBackgroundUpgrade()) {
+      if (!this.allowDirectProbe()) {
         this.scheduleDirectProbeWait();
         return;
       }
@@ -317,7 +352,7 @@ export class ScreenRtcReceiver {
         let a: Attempt | undefined;
         let stage: "signaling" | "gathering" | "picture" = "signaling";
         try {
-          const attemptSignal = anySignal([this.life.signal, timeoutSignal(13_000)]);
+          const attemptSignal = anySignal([this.life.signal, timeoutSignal(ATTEMPT_TIMEOUT_MS)]);
           const prepared = screenRtcPrepareSchema.parse(await this.signaler.request({ type: "prepare", sessionId, generation, mode }, attemptSignal));
           nonce = prepared.nonce;
           if (attemptSignal.aborted) throw attemptSignal.reason;
@@ -332,7 +367,22 @@ export class ScreenRtcReceiver {
             const attempt = a;
             const dc = pc.createDataChannel(SCREEN_RTC_INPUT_CHANNEL, { ordered: true });
             attempt.inputChannel = dc;
-            dc.onopen = () => { if (this.attempt === attempt && attempt.inputChannel === dc && attempt.painted) this.options.onInputChannel?.(true); };
+            dc.onopen = () => {
+              if (this.attempt === attempt && attempt.inputChannel === dc && attempt.painted) {
+                this.sendDcHeartbeatPing(attempt);
+                if (attempt.inputChannel === dc) this.options.onInputChannel?.(true);
+              }
+            };
+            dc.onmessage = event => {
+              if (attempt.inputChannel !== dc || typeof event.data !== "string" || event.data.length > 256) return;
+              try {
+                const msg = JSON.parse(event.data) as { type?: unknown };
+                if (msg?.type === "pong") {
+                  attempt.dcHeartbeatSupported = true;
+                  attempt.lastPongAt = performance.now();
+                }
+              } catch { /* ignore non-json */ }
+            };
             dc.onclose = () => { this.retireInputChannel(attempt); };
             dc.onerror = () => { this.retireInputChannel(attempt); };
           }
@@ -348,7 +398,7 @@ export class ScreenRtcReceiver {
           await pc.setRemoteDescription({ type: "answer", sdp: answer.sdp });
           a.pollStats?.();
           stage = "picture";
-          await this.waitForPicture(a, mode === "relay" ? 4200 : 1800, attemptSignal);
+          await this.waitForPicture(a, mode === "relay" ? SCREEN_RTC_RELAY_PICTURE_WAIT_MS : SCREEN_RTC_DIRECT_PICTURE_WAIT_MS, attemptSignal);
           connected = true;
           return;
         } catch (error) {
@@ -380,7 +430,7 @@ export class ScreenRtcReceiver {
   private async probeDirect() {
     if (this.probing || this.probe || this.life.signal.aborted || this.retriesDisabled) return;
     if (!this.attempt?.painted || this.attempt.mode !== "relay") return;
-    if (this.options.canBackgroundUpgrade && !this.options.canBackgroundUpgrade()) {
+    if (!this.allowDirectProbe()) {
       this.scheduleDirectProbeWait();
       return;
     }
@@ -391,7 +441,7 @@ export class ScreenRtcReceiver {
       const { id: sessionId, generation } = this.join.session;
       for (const mode of DIRECT_MODES) {
         if (this.life.signal.aborted || this.retriesDisabled || !this.attempt?.painted || this.attempt.mode !== "relay") return;
-        if (this.options.canBackgroundUpgrade && !this.options.canBackgroundUpgrade()) {
+        if (!this.allowDirectProbe()) {
           pausedForControl = true;
           return;
         }
@@ -399,7 +449,7 @@ export class ScreenRtcReceiver {
         let p: Attempt | undefined;
         const probeAbort = new AbortController();
         try {
-          const probeSignal = anySignal([this.life.signal, probeAbort.signal, timeoutSignal(13_000)]);
+          const probeSignal = anySignal([this.life.signal, probeAbort.signal, timeoutSignal(ATTEMPT_TIMEOUT_MS)]);
           const prepared = screenRtcPrepareSchema.parse(await this.signaler.request({ type: "prepare", sessionId, generation, mode }, probeSignal));
           nonce = prepared.nonce;
           if (probeSignal.aborted) throw probeSignal.reason;
@@ -414,7 +464,22 @@ export class ScreenRtcReceiver {
             const attempt = p;
             const dc = pc.createDataChannel(SCREEN_RTC_INPUT_CHANNEL, { ordered: true });
             attempt.inputChannel = dc;
-            dc.onopen = () => { if (this.attempt === attempt && attempt.inputChannel === dc && attempt.painted) this.options.onInputChannel?.(true); };
+            dc.onopen = () => {
+              if (this.attempt === attempt && attempt.inputChannel === dc && attempt.painted) {
+                this.sendDcHeartbeatPing(attempt);
+                if (attempt.inputChannel === dc) this.options.onInputChannel?.(true);
+              }
+            };
+            dc.onmessage = event => {
+              if (attempt.inputChannel !== dc || typeof event.data !== "string" || event.data.length > 256) return;
+              try {
+                const msg = JSON.parse(event.data) as { type?: unknown };
+                if (msg?.type === "pong") {
+                  attempt.dcHeartbeatSupported = true;
+                  attempt.lastPongAt = performance.now();
+                }
+              } catch { /* ignore non-json */ }
+            };
             dc.onclose = () => { this.retireInputChannel(attempt); };
             dc.onerror = () => { this.retireInputChannel(attempt); };
           }
@@ -427,12 +492,12 @@ export class ScreenRtcReceiver {
           if (!screenRtcDirection(answer.sdp, "sendonly") || !screenRtcHasRoute(answer.sdp, mode, prepared.ice) || !this.signaler.verifyAnswer(signed, answer.signature)) throw new Error("screen_rtc_proof_invalid");
           await pc.setRemoteDescription({ type: "answer", sdp: answer.sdp });
           p.pollStats?.();
-          await this.waitForProbeReady(p, 1800, probeSignal);
+          await this.waitForProbeReady(p, DIRECT_PROBE_WAIT_MS, probeSignal);
           if (this.life.signal.aborted || this.probe !== p || !this.attempt?.painted || this.attempt.mode !== "relay") {
             await this.retireProbe(p);
             return;
           }
-          if (this.options.canBackgroundUpgrade && !this.options.canBackgroundUpgrade()) {
+          if (!this.allowDirectProbe()) {
             pausedForControl = true;
             await this.retireProbe(p);
             return;
@@ -478,7 +543,7 @@ export class ScreenRtcReceiver {
       const until = performance.now() + ms;
       const timer = setInterval(() => {
         if (a.painted && this.attempt === a) done(true);
-        else if (signal.aborted || this.attempt !== a || performance.now() >= until || a.pc.connectionState === "failed") done(false);
+        else if (signal.aborted || this.attempt !== a || performance.now() >= until || a.pc.connectionState === "failed" || a.pc.iceConnectionState === "failed") done(false);
       }, 25);
       signal.addEventListener("abort", abort, { once: true });
       if (signal.aborted) abort();
@@ -544,7 +609,7 @@ export class ScreenRtcReceiver {
       const until = performance.now() + ms;
       const timer = setInterval(() => {
         if (p.confirmed && this.probe === p) done(true);
-        else if (signal.aborted || this.probe !== p || performance.now() >= until || p.pc.connectionState === "failed") done(false);
+        else if (signal.aborted || this.probe !== p || performance.now() >= until || p.pc.connectionState === "failed" || p.pc.iceConnectionState === "failed") done(false);
       }, 25);
       signal.addEventListener("abort", abort, { once: true });
       if (signal.aborted) abort();
@@ -566,11 +631,64 @@ export class ScreenRtcReceiver {
   private attachActiveWatch(a: Attempt) {
     const { pc, video, ownedVideo } = a;
     let busy = false;
+    const clearDisconnected = () => {
+      a.disconnectedAt = undefined;
+      if (a.disconnectTimer !== undefined) { clearTimeout(a.disconnectTimer); a.disconnectTimer = undefined; }
+    };
+    const handleDisconnected = () => {
+      if (this.attempt !== a || !a.painted) return;
+      if (a.disconnectedAt === undefined) {
+        a.disconnectedAt = performance.now();
+        // Allow WebRTC's built-in ICE connectivity/consent checks a bounded grace
+        // window to recover from transient packet loss before falling back to TCP.
+        if (a.disconnectTimer !== undefined) clearTimeout(a.disconnectTimer);
+        a.disconnectTimer = setTimeout(() => {
+          a.disconnectTimer = undefined;
+          if (this.attempt !== a || !a.painted) return;
+          if (a.disconnectedAt !== undefined && (pc.connectionState === "disconnected" || pc.iceConnectionState === "disconnected")) {
+            void this.retire(a, "ice");
+          }
+        }, SCREEN_RTC_ICE_DISCONNECTED_GRACE_MS);
+      }
+    };
     const pollStats = () => {
       if (this.attempt !== a || busy) return;
-      if (a.painted && (performance.now() - a.lastPaintAt > 2000 || pc.connectionState === "failed" || pc.connectionState === "closed")) {
-        void this.retire(a, "media");
-        return;
+      const now = performance.now();
+      if (a.painted) {
+        if (pc.connectionState === "failed" || pc.connectionState === "closed" || pc.iceConnectionState === "failed" || pc.iceConnectionState === "closed" || a.track?.readyState === "ended") {
+          void this.retire(a, pc.iceConnectionState === "failed" ? "ice" : "media");
+          return;
+        }
+        if (pc.connectionState === "disconnected" || pc.iceConnectionState === "disconnected") {
+          handleDisconnected();
+          if (a.disconnectedAt !== undefined && now - a.disconnectedAt >= SCREEN_RTC_ICE_DISCONNECTED_GRACE_MS) {
+            void this.retire(a, "ice");
+            return;
+          }
+        } else if (a.disconnectedAt !== undefined) {
+          clearDisconnected();
+        }
+        if (a.track?.muted === true) {
+          a.mutedSince ??= now;
+          if (now - a.mutedSince >= TRACK_MUTED_STALL_MS && now - a.lastPaintAt >= TRACK_MUTED_STALL_MS) {
+            void this.retire(a, "media");
+            return;
+          }
+        } else {
+          a.mutedSince = undefined;
+        }
+        // Lightweight idle DataChannel heartbeat: distinguishes a healthy static
+        // desktop from a silently blackholed UDP transport without killing UDP on
+        // damage-driven idle screens.
+        if (a.inputChannel?.readyState === "open") {
+          if (now - a.lastPaintAt >= DC_HEARTBEAT_INTERVAL_MS && (a.lastPingAt === undefined || now - a.lastPingAt >= DC_HEARTBEAT_INTERVAL_MS)) {
+            this.sendDcHeartbeatPing(a, now);
+          }
+          if (a.dcHeartbeatSupported && a.lastPongAt !== undefined && now - Math.max(a.lastPaintAt, a.lastPongAt) >= DC_HEARTBEAT_TIMEOUT_MS) {
+            void this.retire(a, "media");
+            return;
+          }
+        }
       }
       busy = true;
       void pc.getStats().then(report => {
@@ -583,6 +701,7 @@ export class ScreenRtcReceiver {
         const check = classifyRouteStats(a.mode, transport, local, remote);
         if (check.status === "ok") {
           a.route = check.route;
+          a.missingRouteSince = undefined;
           if (a.painted && a.activatedAt !== undefined && performance.now() - a.activatedAt >= FLAP_STABLE_MS) {
             this.retryAttempts = 0;
             if (a.mode !== "relay") {
@@ -596,10 +715,16 @@ export class ScreenRtcReceiver {
         } else if (!a.painted) {
           // Initial admission always requires full positive route verification.
           a.route = undefined;
+        } else {
+          // Preserve `a.route` across transient single-sample omissions, but
+          // retire if route stats vanish continuously while no frames paint.
+          const sampleNow = performance.now();
+          a.missingRouteSince ??= sampleNow;
+          if (sampleNow - a.missingRouteSince >= MISSING_ROUTE_STALL_MS && sampleNow - a.lastPaintAt >= MISSING_ROUTE_STALL_MS) {
+            void this.retire(a, "media");
+            return;
+          }
         }
-        // When `a.painted` is already true and a single stats sample omits an
-        // entry without any DTLS/protocol/mode violation, preserve `a.route`
-        // while frames continue painting instead of falsely retiring to TCP.
         if (a.painted && live) {
           const codecEntry = report.get(live.codecId as string) as { mimeType?: string } | undefined;
           const codec = codecEntry?.mimeType?.toLowerCase();
@@ -618,12 +743,25 @@ export class ScreenRtcReceiver {
     a.pollStats = pollStats;
     pc.onconnectionstatechange = () => {
       if (this.attempt !== a) return;
-      if (pc.connectionState === "connected") pollStats();
-      else if ((pc.connectionState === "failed" || pc.connectionState === "closed") && a.painted) void this.retire(a, "media");
+      if (pc.connectionState === "connected") {
+        if (pc.iceConnectionState !== "disconnected") clearDisconnected();
+        pollStats();
+      } else if (pc.connectionState === "disconnected") {
+        handleDisconnected();
+      } else if ((pc.connectionState === "failed" || pc.connectionState === "closed") && a.painted) {
+        void this.retire(a, "media");
+      }
     };
     pc.oniceconnectionstatechange = () => {
       if (this.attempt !== a) return;
-      if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") pollStats();
+      if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
+        if (pc.connectionState !== "disconnected") clearDisconnected();
+        pollStats();
+      } else if (pc.iceConnectionState === "disconnected") {
+        handleDisconnected();
+      } else if ((pc.iceConnectionState === "failed" || pc.iceConnectionState === "closed") && a.painted) {
+        void this.retire(a, "ice");
+      }
     };
     pc.ontrack = event => {
       if (this.attempt !== a || event.track.kind !== "video") return;
@@ -754,6 +892,7 @@ export class ScreenRtcReceiver {
     if (p.callback !== undefined) { p.video.cancelVideoFrameCallback(p.callback); p.callback = undefined; }
 
     clearInterval(old.statsTimer); old.statsTimer = undefined;
+    if (old.disconnectTimer !== undefined) { clearTimeout(old.disconnectTimer); old.disconnectTimer = undefined; }
     if (old.callback !== undefined) { old.video.cancelVideoFrameCallback(old.callback); old.callback = undefined; }
     if (old.painted && !old.ownedVideo && old.lastPicture) {
       try { this.options.onVideoRetire?.(old.video, old.lastPicture.width, old.lastPicture.height); } catch { /* best-effort snapshot */ }
@@ -808,11 +947,16 @@ export class ScreenRtcReceiver {
   private draw(a: Attempt, picture: CanvasImageSource, width: number, height: number, stamp?: ScreenRtcFrame) {
     if (this.attempt !== a || !a.route) return;
     const firstPaint = !a.painted;
+    if (this.onDraw({ picture, width, height, route: a.route, stamp, ...(!a.ownedVideo ? { directVideo: true } : {}) }) === false) return;
+    if (this.attempt !== a) return;
     a.painted = true; a.lastPaintAt = performance.now(); a.scratch = undefined;
+    a.mutedSince = undefined; a.missingRouteSince = undefined;
     if (firstPaint && a.activatedAt === undefined) a.activatedAt = a.lastPaintAt;
-    this.onDraw({ picture, width, height, route: a.route, stamp, ...(!a.ownedVideo ? { directVideo: true } : {}) });
     if (firstPaint) {
-      if (a.inputChannel?.readyState === "open") this.options.onInputChannel?.(true);
+      if (a.inputChannel?.readyState === "open") {
+        this.sendDcHeartbeatPing(a, a.lastPaintAt);
+        if (a.inputChannel?.readyState === "open") this.options.onInputChannel?.(true);
+      }
       a.onPainted?.();
     }
   }
@@ -836,6 +980,7 @@ export class ScreenRtcReceiver {
     if (this.attempt !== a) return;
     this.attempt = undefined;
     clearInterval(a.statsTimer); a.statsTimer = undefined;
+    if (a.disconnectTimer !== undefined) { clearTimeout(a.disconnectTimer); a.disconnectTimer = undefined; }
     this.clearDirectProbeTimer();
     if (this.probe) {
       this.probe.abort?.abort();

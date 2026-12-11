@@ -209,8 +209,11 @@ it("records screen_transport_fallback with timestamp when UDP falls back to TCP 
     `a=fingerprint:sha-256 ${Array(32).fill("aa").join(":")}`,
     "a=candidate:1 1 udp 1 127.0.0.1 5555 typ host",
   ].join("\n");
+  let lastPeer: FakePeer | undefined;
   class FakePeer {
     iceGatheringState = "complete"; connectionState = "connected"; localDescription?: RTCSessionDescriptionInit;
+    onconnectionstatechange?: () => void;
+    constructor() { lastPeer = this; }
     addTransceiver = () => ({ setCodecPreferences: () => {} });
     createOffer = async () => ({ type: "offer", sdp: validSdp("recvonly") });
     setLocalDescription = async (v: RTCSessionDescriptionInit) => { this.localDescription = v; };
@@ -267,8 +270,10 @@ it("records screen_transport_fallback with timestamp when UDP falls back to TCP 
   deliver({ type: "state", session: { ...join.session, state: "controlling" }, serverTime: nowWall, streamGeneration: 2, lease: { id: "l".repeat(43), expiresAt: nowWall + 6000, challenge: "h".repeat(43), challengeExpiresAt: nowWall + 3000 } });
   expect(viewer.state.controlling).toBe(true);
 
-  // Trigger UDP stall -> fallback to TCP
-  await vi.advanceTimersByTimeAsync(2250);
+  // A genuine UDP transport failure falls back to TCP. (#789: a painted UDP
+  // peer is no longer retired on picture age alone; a static desktop stays on UDP.)
+  lastPeer!.connectionState = "failed"; lastPeer!.onconnectionstatechange?.();
+  await vi.advanceTimersByTimeAsync(1);
   expect(viewer.state.controlling).toBe(false);
   expect(viewer.state.reason).toBe("screen_transport_fallback");
   expect(viewer.state.lastAutoRelease).toMatchObject({

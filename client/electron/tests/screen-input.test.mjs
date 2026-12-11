@@ -192,3 +192,41 @@ test('wall-clock jumps forward or backward do not invalidate an active lease or 
   assert.equal(t.send({ kind: 'move', x: 0.5, y: 0.5 }), 'screen_lease_invalid');
   assert.deepEqual(t.released, ['screen_lease_invalid']);
 });
+
+test('releaseHeld() lifts held keys and buttons cleanly across a transport handover without dropping the lease or resetting sequence', () => {
+  const t = lab(); t.grant();
+  assert.equal(t.send({ kind: 'key', code: 'ShiftLeft', down: true }), null);
+  assert.equal(t.send({ kind: 'key', code: 'KeyA', down: true }), null);
+  assert.equal(t.send({ kind: 'button', x: 0.5, y: 0.5, button: 0, down: true, clicks: 1 }), null);
+  const seqBefore = t.input.sequence;
+  t.calls.length = 0;
+
+  assert.equal(t.input.releaseHeld(), true);
+  assert.deepEqual(t.calls.map(c => c.slice(0, 3)), [
+    ['key', 0x00, false],
+    ['key', 0x38, false],
+    ['mouse', 'up', 'left'],
+    ['releaseAll'],
+  ]);
+  assert.equal(t.released.length, 0, 'must not release or revoke the control lease');
+  assert.equal(t.input.lease?.leaseId, lease);
+  assert.equal(t.input.sequence, seqBefore);
+  // Subsequent input continues monotonically on the preserved lease.
+  assert.equal(t.send({ kind: 'key', code: 'KeyB', down: true }), null);
+});
+
+test('releaseHeld() ends the lease with screen_input_denied on macOS if native key release or releaseAll throws', () => {
+  const keyFail = lab(); keyFail.grant();
+  assert.equal(keyFail.send({ kind: 'key', code: 'ShiftLeft', down: true }), null);
+  keyFail.input.native.key = () => { throw new Error('event_post_failed'); };
+  assert.equal(keyFail.input.releaseHeld(), false);
+  assert.deepEqual(keyFail.released, ['screen_input_denied']);
+  assert.equal(keyFail.input.lease, undefined);
+
+  const allFail = lab(); allFail.grant();
+  assert.equal(allFail.send({ kind: 'key', code: 'KeyA', down: true }), null);
+  allFail.input.native.releaseAll = () => { throw new Error('release_all_failed'); };
+  assert.equal(allFail.input.releaseHeld(), false);
+  assert.deepEqual(allFail.released, ['screen_input_denied']);
+  assert.equal(allFail.input.lease, undefined);
+});

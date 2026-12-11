@@ -27,6 +27,8 @@ export class ScreenInput {
     this.windows = target === 'windows';
   }
   get lease() { return this.#lease && { ...this.#lease }; }
+  /** Highest input sequence accepted under the active lease (0 before first input). */
+  get sequence() { return this.#sequence; }
   /** Last remote pointer position and when it was posted (local-takeover check).
    * `scale`: units of that position per display point (1 on macOS). */
   get pointer() { return this.#lease && this.#point ? { ...this.#point, at: this.#pointAt, scale: this.#pointScale } : undefined; }
@@ -176,6 +178,42 @@ export class ScreenInput {
     else this.native.key(keycode, false, this.#extra(event.code), { modifier: false, repeat: false });
     // Only an up the native layer did not refuse: a refused one threw above.
     if (this.windows) this.settled('key', keycode);
+  }
+
+  /** Releases every key and mouse button currently held by the active lease
+   * without ending the lease itself (input fence across transport handovers). */
+  releaseHeld() {
+    if (!this.#lease) return true;
+    const keys = [...this.#keys.entries()].reverse(), buttons = [...this.#buttons.entries()];
+    const physical = new Map(this.#physical);
+    this.#keys.clear(); this.#buttons.clear(); this.#physical.clear();
+    this.#wheel = undefined;
+    if (!keys.length && !buttons.length) return true;
+    const errors = [];
+    const attempt = fn => { try { fn(); } catch (error) { errors.push(error); } };
+    if (!this.windows) {
+      for (const [code, keycode] of keys.filter(([code]) => !screenIsModifier(code))) attempt(() => this.native.key(keycode, false, 0, { modifier: false, repeat: false }));
+      for (const [, keycode] of keys.filter(([code]) => screenIsModifier(code))) attempt(() => this.native.key(keycode, false, 0, { modifier: true, repeat: false }));
+      if (buttons.length) {
+        let point = this.#point; if (!point) attempt(() => { point = this.native.location(); });
+        for (const [button, clicks] of buttons) if (point) attempt(() => this.native.mouse('up', BUTTONS[button], point.x, point.y, clicks, 0));
+      }
+      attempt(() => this.native.releaseAll());
+      if (errors.length > 0) this.release('screen_input_denied');
+    } else {
+      try {
+        this.native.releaseAll();
+        for (const [, keycode] of keys) this.settled('key', keycode);
+        for (const [button] of buttons) {
+          const name = physical.get(button) ?? BUTTONS[button];
+          this.settled('button', name);
+        }
+      } catch (error) {
+        errors.push(error);
+        this.release('screen_input_denied');
+      }
+    }
+    return errors.length === 0;
   }
 
   /** Releases everything this lease pressed, then forgets the lease. Never

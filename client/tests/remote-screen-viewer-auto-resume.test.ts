@@ -124,9 +124,12 @@ async function createRig(options: { rtc?: boolean; useDefaultInputActive?: boole
     send: vi.fn(),
     close: () => { dc.readyState = "closed"; },
   };
+  const peers: Array<{ connectionState: string; onconnectionstatechange?: () => void }> = [];
   if (options.rtc) {
     class FakePeer {
       iceGatheringState = "complete"; connectionState = "connected"; localDescription?: RTCSessionDescriptionInit;
+      onconnectionstatechange?: () => void;
+      constructor() { peers.push(this); }
       addTransceiver = () => ({ setCodecPreferences: () => {} });
       createDataChannel = () => dc;
       createOffer = async () => ({ type: "offer", sdp: sdp("recvonly") });
@@ -190,6 +193,13 @@ async function createRig(options: { rtc?: boolean; useDefaultInputActive?: boole
     openDc() {
       dc.readyState = "open";
       dc.onopen?.();
+    },
+    /** A genuine UDP transport failure (DTLS/ICE failed) on the active peer. */
+    async failPeer() {
+      const peer = peers.at(-1)!;
+      peer.connectionState = "failed";
+      peer.onconnectionstatechange?.();
+      await vi.advanceTimersByTimeAsync(1);
     },
     deliver: (msg: unknown) => deliver(msg),
     controls: () => posted.filter(m => m.type === "control"),
@@ -418,11 +428,11 @@ describe("RemoteScreenViewer bounded auto-resume on allowlisted transient drops"
       inputTransport: "udp_datachannel",
     });
 
-    // Sustained UDP media stall (> 2500 ms) triggers retire() -> onInputChannel(false) -> fallbackRtc().
-    // Note: keep frame-ready fresh past 2400 ms so RTC_INACTIVE_MS (2500 ms) triggers fallbackRtc directly.
+    // A genuine UDP transport failure triggers retire() -> onInputChannel(false) -> fallbackRtc().
+    // (#789: a painted UDP peer is no longer retired on picture age alone.)
     const releasesBefore = rig.releases().length;
     rig.udpFrame(2, 5_000);
-    await vi.advanceTimersByTimeAsync(2_750);
+    await rig.failPeer();
     expect(rig.releases().length).toBe(releasesBefore + 1);
     expect(rig.viewer.state).toMatchObject({
       controlling: false,
@@ -536,8 +546,8 @@ describe("RemoteScreenViewer bounded auto-resume on allowlisted transient drops"
     });
 
     // Realistic latency (500 ms capture/network delay -> 1500 ms remaining freshness):
-    // pauseControl("screen_frame_stale") fires at +1900..2000 ms BEFORE pollStats (> 2000 ms)
-    // and RTC_INACTIVE_MS (> 2500 ms) trigger fallbackRtc() on the following tick.
+    // pauseControl("screen_frame_stale") fires at +1900..2000 ms, before the UDP
+    // transport itself is found failed and fallbackRtc() runs.
     rig.udpFrame(2, 1_500);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(rig.viewer.state).toMatchObject({
@@ -549,8 +559,9 @@ describe("RemoteScreenViewer bounded auto-resume on allowlisted transient drops"
       autoResumeExhausted: false,
     });
 
-    // Next interval tick triggers pollStats (> 2000 ms since last paint) -> fallbackRtc().
-    await vi.advanceTimersByTimeAsync(250);
+    // The UDP transport then fails -> fallbackRtc(). (#789: a stale picture alone
+    // no longer retires a painted UDP peer.)
+    await rig.failPeer();
     expect(rig.viewer.state).toMatchObject({
       controlling: false,
       fresh: false,
@@ -649,8 +660,8 @@ describe("RemoteScreenViewer bounded auto-resume on allowlisted transient drops"
     expect(rig.controls()).toHaveLength(1);
     expect(rig.viewer.state).toMatchObject({ controlling: false, pending: true });
 
-    // UDP stalls before the first lease is ever granted.
-    await vi.advanceTimersByTimeAsync(2_750);
+    // The UDP transport fails before the first lease is ever granted.
+    await rig.failPeer();
     expect(rig.viewer.state).toMatchObject({
       controlling: false,
       pending: false,

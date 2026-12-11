@@ -864,3 +864,376 @@ it("revokes the service and closes sessions after OS sleep when wall/boot clocks
   expect(s2.sink.closed).toEqual(["screen_clock_or_sleep_changed"]);
   expect(v2.control.closed).toEqual(["screen_clock_or_sleep_changed"]);
 });
+
+it("rtcHandover preserves active control across TCP->UDP activation and UDP->TCP fallback, while static UDP screens do not trigger false fallback", async () => {
+  let relayAlive = true;
+  const hubWithRelay = new HubRemoteScreen(hub.store, hub.auth, () => clock, () => clock, {
+    endpoint: () => ({ address: "127.0.0.1", port: 8443 }),
+    lease: async () => ({
+      address: "127.0.0.1",
+      port: 8443,
+      username: "u".repeat(24),
+      credential: "p".repeat(32),
+      isAlive: () => relayAlive,
+      close: () => { relayAlive = false; },
+    }),
+  });
+  try {
+    const status = await hubWithRelay.status(local.session);
+    const cmd: ScreenConfigure = {
+      operation: "screen.configure", expectedRevision: status.policy!.revision, enabled: true, udpBoost: true,
+      grants: [{ deviceId: viewer.deviceId, publicKey: viewer.publicKey, permission: "control" }], requestId: randomUUID(),
+    };
+    const stmt = await hub.auth.prepareDeviceAction({ operation: "screen-grant", target: hashSecret(screenConfigureText(cmd)) }, local.token, local.session);
+    await hubWithRelay.configure(local.session, cmd, { nonce: stmt.nonce, signature: sign(null, Buffer.from(deviceActionProofText(stmt)), owner.privateKey).toString("base64") });
+
+    const sink = channel();
+    const answerSdp = ["v=0", "m=video 9 UDP/TLS/RTP/SAVPF 96", "a=sendonly", `a=fingerprint:sha-256 ${Array(32).fill("bb").join(":")}`, "a=candidate:1 1 udp 1 127.0.0.1 8443 typ relay raddr 0.0.0.0 rport 0"].join("\n");
+    const offerSdp = ["v=0", "m=video 9 UDP/TLS/RTP/SAVPF 96", "a=recvonly", `a=fingerprint:sha-256 ${Array(32).fill("aa").join(":")}`, "a=candidate:1 1 udp 1 127.0.0.1 8443 typ relay raddr 0.0.0.0 rport 0"].join("\n");
+    const origSend = sink.send;
+    let serviceEpoch = "";
+    sink.send = (v: any) => {
+      origSend(v);
+      if (v?.type === "rtc-offer") {
+        queueMicrotask(() => hubWithRelay.rtcAnswer(serviceEpoch, v.sessionId, v.nonce, answerSdp));
+      }
+      return true;
+    };
+    const { ticket } = hubWithRelay.serviceTicket(desktop.desktopId);
+    const reg = hubWithRelay.registerService(ticket, desktop, sink, [SCREEN_RTC_FEATURE, "screen.rtc-handover-v1"]);
+    serviceEpoch = reg.epoch;
+
+    const j = await hubWithRelay.open(
+      remote.session,
+      { desktopId: desktop.desktopId, displayId: "1", displayRevision: 1, requestId: randomUUID(), codecs: ["vp8"] },
+      { rtc: true, rtcHandover: true },
+    );
+    expect(j.rtcHandover).toBe(true);
+    const out = channel(), media = channel();
+    await hubWithRelay.attachViewer(j.controlTicket, "control", out);
+    await hubWithRelay.attachViewer(j.mediaTicket, "media", media);
+
+    // 1. Acquire TCP control in generation 2.
+    expect(hubWithRelay.stream(serviceEpoch, j.session.id, j.session.generation, stream(1))).toBe(true);
+    expect(hubWithRelay.frame(serviceEpoch, j.session.id, j.session.generation, header(1, 1), new Uint8Array([1]))).toBe(true);
+    hubWithRelay.viewerCommand(j.session.id, { type: "ack", sessionId: j.session.id, generation: j.session.generation, frameSequence: 1 });
+    hubWithRelay.serviceFrameConfirmed(serviceEpoch, j.session.id, 1, clock, 1);
+
+    hubWithRelay.viewerCommand(j.session.id, { type: "control", sessionId: j.session.id, generation: j.session.generation, frameSequence: 1 });
+    expect(hubWithRelay.stream(serviceEpoch, j.session.id, j.session.generation, stream(2))).toBe(true);
+    expect(hubWithRelay.frame(serviceEpoch, j.session.id, j.session.generation, header(2, 2), new Uint8Array([1]))).toBe(true);
+    hubWithRelay.viewerCommand(j.session.id, { type: "ack", sessionId: j.session.id, generation: j.session.generation, frameSequence: 2 });
+    hubWithRelay.serviceFrameConfirmed(serviceEpoch, j.session.id, 2, clock, 2);
+    const leaseMsg = sink.messages.findLast(m => m.type === "lease");
+    hubWithRelay.serviceLeaseReady(serviceEpoch, j.session.id, leaseMsg.leaseId);
+    expect((await hubWithRelay.status(remote.session)).sessions[0]?.state).toBe("controlling");
+
+    // 2. Activate UDP on generation 2 while controlling -> lease MUST stay alive!
+    const prep = await hubWithRelay.rtcRequest(remote.session, { type: "prepare", sessionId: j.session.id, generation: j.session.generation, mode: "relay" }) as { nonce: string };
+    await hubWithRelay.rtcRequest(remote.session, {
+      type: "offer", sessionId: j.session.id, generation: j.session.generation, nonce: prep.nonce, sdp: offerSdp,
+      signature: sign(null, deviceProof(viewer.deviceId, prep.nonce, createHash("sha256").update(screenRtcOfferText({ sessionId: j.session.id, generation: j.session.generation, desktopId: desktop.desktopId, deviceId: viewer.deviceId, nonce: prep.nonce, mode: "relay", sdp: offerSdp })).digest("base64url")), viewer.privateKey).toString("base64"),
+    });
+    const rtcSeq = SCREEN_RTC_SEQUENCE_START;
+    hubWithRelay.rtcFrame(serviceEpoch, { type: "rtc-frame", sessionId: j.session.id, nonce: prep.nonce, streamGeneration: 2, frameSequence: rtcSeq, rtpTimestamp: 9000, captureMs: clock });
+    hubWithRelay.viewerCommand(j.session.id, { type: "ack", sessionId: j.session.id, generation: j.session.generation, frameSequence: rtcSeq });
+    hubWithRelay.serviceFrameConfirmed(serviceEpoch, j.session.id, rtcSeq, clock, 2);
+    expect(sink.messages.some(m => m.type === "rtc-activate" && m.nonce === prep.nonce)).toBe(true);
+    expect(sink.messages.some(m => m.type === "release")).toBe(false);
+    expect((await hubWithRelay.status(remote.session)).sessions[0]?.state).toBe("controlling");
+
+    // 3. UDP -> TCP fallback via rtc-failed (rtcAnswer with undefined sdp) during active control preserves lease across reset!
+    hubWithRelay.rtcAnswer(serviceEpoch, j.session.id, prep.nonce);
+    expect(sink.messages.some(m => m.type === "release")).toBe(false);
+    expect(sink.messages.at(-1)).toMatchObject({ type: "reset", sessionId: j.session.id, streamGeneration: 3 });
+    expect((await hubWithRelay.status(remote.session)).sessions[0]?.state).toBe("controlling");
+    clock += 500;
+    hubWithRelay.serviceStatus(serviceEpoch, desktop);
+    hubWithRelay.tick();
+    expect((await hubWithRelay.status(remote.session)).sessions[0]?.state).toBe("controlling");
+    expect(hubWithRelay.stream(serviceEpoch, j.session.id, j.session.generation, stream(3))).toBe(true);
+    expect(hubWithRelay.frame(serviceEpoch, j.session.id, j.session.generation, header(3, 3), new Uint8Array([1]))).toBe(true);
+    hubWithRelay.viewerCommand(j.session.id, { type: "ack", sessionId: j.session.id, generation: j.session.generation, frameSequence: 3 });
+    hubWithRelay.serviceFrameConfirmed(serviceEpoch, j.session.id, 3, clock, 3);
+    expect(out.messages.some(m => m.type === "frame-ready" && m.frameSequence === 3 && m.streamGeneration === 3)).toBe(true);
+    expect((await hubWithRelay.status(remote.session)).sessions[0]?.state).toBe("controlling");
+
+    // 4. Static screen (> 12 s with zero new RTC frames) NEVER kills active UDP while relay is alive;
+    //    dead relay lease (isAlive() === false) still triggers clean fallback.
+    hubWithRelay.viewerCommand(j.session.id, { type: "release", sessionId: j.session.id, generation: j.session.generation });
+    relayAlive = true;
+    const prep2 = await hubWithRelay.rtcRequest(remote.session, { type: "prepare", sessionId: j.session.id, generation: j.session.generation, mode: "relay" }) as { nonce: string };
+    await hubWithRelay.rtcRequest(remote.session, {
+      type: "offer", sessionId: j.session.id, generation: j.session.generation, nonce: prep2.nonce, sdp: offerSdp,
+      signature: sign(null, deviceProof(viewer.deviceId, prep2.nonce, createHash("sha256").update(screenRtcOfferText({ sessionId: j.session.id, generation: j.session.generation, desktopId: desktop.desktopId, deviceId: viewer.deviceId, nonce: prep2.nonce, mode: "relay", sdp: offerSdp })).digest("base64url")), viewer.privateKey).toString("base64"),
+    });
+    const rtcSeq2 = SCREEN_RTC_SEQUENCE_START + 1;
+    hubWithRelay.rtcFrame(serviceEpoch, { type: "rtc-frame", sessionId: j.session.id, nonce: prep2.nonce, streamGeneration: 3, frameSequence: rtcSeq2, rtpTimestamp: 18000, captureMs: clock });
+    hubWithRelay.viewerCommand(j.session.id, { type: "ack", sessionId: j.session.id, generation: j.session.generation, frameSequence: rtcSeq2 });
+    hubWithRelay.serviceFrameConfirmed(serviceEpoch, j.session.id, rtcSeq2, clock, 3);
+    const closesBeforeStatic = sink.messages.filter(m => m.type === "rtc-close").length;
+    for (let i = 0; i < 6; i++) {
+      clock += 2000;
+      hubWithRelay.serviceStatus(serviceEpoch, desktop);
+      hubWithRelay.tick();
+    }
+    expect(sink.messages.filter(m => m.type === "rtc-close").length).toBe(closesBeforeStatic);
+    relayAlive = false;
+    hubWithRelay.tick();
+    expect(sink.messages.filter(m => m.type === "rtc-close").length).toBe(closesBeforeStatic + 1);
+  } finally {
+    hubWithRelay.dispose();
+  }
+});
+
+it("negotiates rtcHandover in ScreenJoin only when viewer, policy, and target support it, and strips it on idempotent retry if revoked", async () => {
+  const setUdpBoost = async (udpBoost: boolean) => {
+    const status = await screen.status(local.session);
+    const command: ScreenConfigure = {
+      operation: "screen.configure", expectedRevision: status.policy!.revision, enabled: true, udpBoost,
+      grants: [{ deviceId: viewer.deviceId, publicKey: viewer.publicKey, permission: "control" }], requestId: randomUUID(),
+    };
+    const statement = await hub.auth.prepareDeviceAction({ operation: "screen-grant", target: hashSecret(screenConfigureText(command)) }, local.token, local.session);
+    await screen.configure(local.session, command, { nonce: statement.nonce, signature: sign(null, Buffer.from(deviceActionProofText(statement)), owner.privateKey).toString("base64") });
+  };
+  await setUdpBoost(true);
+  // 1. Target WITHOUT screen.rtc-handover-v1 -> rtcHandover omitted even if viewer asks.
+  const { epoch: legacyEpoch } = service([SCREEN_RTC_FEATURE, "screen.rtc-input-v1"]);
+  const openLegacyTarget = await screen.open(
+    remote.session,
+    { desktopId: desktop.desktopId, displayId: "1", displayRevision: 1, requestId: randomUUID(), codecs: ["vp8"] },
+    { rtc: true, rtcInput: true, rtcHandover: true },
+  );
+  expect(openLegacyTarget.rtc).toBe(true);
+  expect(openLegacyTarget.rtcInput).toBe(true);
+  expect(openLegacyTarget.rtcHandover).toBeUndefined();
+  screen.serviceLost(legacyEpoch);
+
+  // 2. Target WITH screen.rtc-handover-v1:
+  service([SCREEN_RTC_FEATURE, "screen.rtc-input-v1", "screen.rtc-handover-v1"]);
+  // Older viewer (no rtcHandover flag) -> omitted for strict backward compatibility.
+  const oldViewerJoin = await screen.open(
+    remote.session,
+    { desktopId: desktop.desktopId, displayId: "1", displayRevision: 1, requestId: randomUUID(), codecs: ["vp8"] },
+    { rtc: true, rtcInput: true },
+  );
+  expect(oldViewerJoin.rtc).toBe(true);
+  expect(oldViewerJoin.rtcHandover).toBeUndefined();
+
+  // Modern viewer (rtcHandover: true) -> returned in ScreenJoin; idempotent retry strips it when viewer drops flag or udpBoost turns off.
+  const reqId = randomUUID();
+  const body = { desktopId: desktop.desktopId, displayId: "1", displayRevision: 1, requestId: reqId, codecs: ["vp8"] as const };
+  const modernJoin = await screen.open(remote.session, body, { rtc: true, rtcInput: true, rtcHandover: true });
+  expect(modernJoin.rtcHandover).toBe(true);
+
+  const retryWithoutFlag = await screen.open(remote.session, body, { rtc: true, rtcInput: true });
+  expect(retryWithoutFlag.session.id).toBe(modernJoin.session.id);
+  expect(retryWithoutFlag.rtc).toBe(true);
+  expect(retryWithoutFlag.rtcHandover).toBeUndefined();
+
+  await setUdpBoost(false);
+  const retryAfterUdpOff = await screen.open(remote.session, body, { rtc: true, rtcInput: true, rtcHandover: true });
+  expect(retryAfterUdpOff.session.id).toBe(modernJoin.session.id);
+  expect(retryAfterUdpOff.rtc).toBeUndefined();
+  expect(retryAfterUdpOff.rtcInput).toBeUndefined();
+  expect(retryAfterUdpOff.rtcHandover).toBeUndefined();
+});
+
+it("preserves control lease during UDP->TCP handover grace when in-flight renew or TCP input arrives before generation+1 confirms", async () => {
+  const hubWithRelay = new HubRemoteScreen(hub.store, hub.auth, () => clock, () => clock, {
+    endpoint: () => ({ address: "127.0.0.1", port: 8443 }),
+    lease: async () => ({
+      address: "127.0.0.1",
+      port: 8443,
+      username: "u".repeat(24),
+      credential: "p".repeat(32),
+      isAlive: () => true,
+      close: () => {},
+    }),
+  });
+  try {
+    const status = await hubWithRelay.status(local.session);
+    const cmd: ScreenConfigure = {
+      operation: "screen.configure", expectedRevision: status.policy!.revision, enabled: true, udpBoost: true,
+      grants: [{ deviceId: viewer.deviceId, publicKey: viewer.publicKey, permission: "control" }], requestId: randomUUID(),
+    };
+    const stmt = await hub.auth.prepareDeviceAction({ operation: "screen-grant", target: hashSecret(screenConfigureText(cmd)) }, local.token, local.session);
+    await hubWithRelay.configure(local.session, cmd, { nonce: stmt.nonce, signature: sign(null, Buffer.from(deviceActionProofText(stmt)), owner.privateKey).toString("base64") });
+
+    const sink = channel();
+    const answerSdp = ["v=0", "m=video 9 UDP/TLS/RTP/SAVPF 96", "a=sendonly", `a=fingerprint:sha-256 ${Array(32).fill("bb").join(":")}`, "a=candidate:1 1 udp 1 127.0.0.1 8443 typ relay raddr 0.0.0.0 rport 0"].join("\n");
+    const offerSdp = ["v=0", "m=video 9 UDP/TLS/RTP/SAVPF 96", "a=recvonly", `a=fingerprint:sha-256 ${Array(32).fill("aa").join(":")}`, "a=candidate:1 1 udp 1 127.0.0.1 8443 typ relay raddr 0.0.0.0 rport 0"].join("\n");
+    const origSend = sink.send;
+    let serviceEpoch = "";
+    sink.send = (v: any) => {
+      origSend(v);
+      if (v?.type === "rtc-offer") {
+        queueMicrotask(() => hubWithRelay.rtcAnswer(serviceEpoch, v.sessionId, v.nonce, answerSdp));
+      }
+      return true;
+    };
+    const { ticket } = hubWithRelay.serviceTicket(desktop.desktopId);
+    serviceEpoch = hubWithRelay.registerService(ticket, desktop, sink, [SCREEN_RTC_FEATURE, "screen.rtc-handover-v1"]).epoch;
+
+    const j = await hubWithRelay.open(
+      remote.session,
+      { desktopId: desktop.desktopId, displayId: "1", displayRevision: 1, requestId: randomUUID(), codecs: ["vp8"] },
+      { rtc: true, rtcHandover: true },
+    );
+    const out = channel(), media = channel();
+    await hubWithRelay.attachViewer(j.controlTicket, "control", out);
+    await hubWithRelay.attachViewer(j.mediaTicket, "media", media);
+
+    // Acquire control on gen 2, then activate UDP on gen 2.
+    expect(hubWithRelay.stream(serviceEpoch, j.session.id, j.session.generation, stream(1))).toBe(true);
+    expect(hubWithRelay.frame(serviceEpoch, j.session.id, j.session.generation, header(1, 1), new Uint8Array([1]))).toBe(true);
+    hubWithRelay.viewerCommand(j.session.id, { type: "ack", sessionId: j.session.id, generation: j.session.generation, frameSequence: 1 });
+    hubWithRelay.serviceFrameConfirmed(serviceEpoch, j.session.id, 1, clock, 1);
+    hubWithRelay.viewerCommand(j.session.id, { type: "control", sessionId: j.session.id, generation: j.session.generation, frameSequence: 1 });
+    expect(hubWithRelay.stream(serviceEpoch, j.session.id, j.session.generation, stream(2))).toBe(true);
+    expect(hubWithRelay.frame(serviceEpoch, j.session.id, j.session.generation, header(2, 2), new Uint8Array([1]))).toBe(true);
+    hubWithRelay.viewerCommand(j.session.id, { type: "ack", sessionId: j.session.id, generation: j.session.generation, frameSequence: 2 });
+    hubWithRelay.serviceFrameConfirmed(serviceEpoch, j.session.id, 2, clock, 2);
+    const leaseMsg = sink.messages.findLast(m => m.type === "lease");
+    hubWithRelay.serviceLeaseReady(serviceEpoch, j.session.id, leaseMsg.leaseId);
+    const initialState = out.messages.findLast(m => m.type === "state" && m.lease);
+    const initialExpiresAt = initialState.lease.expiresAt;
+    const initialChallenge = initialState.lease.challenge;
+
+    const prep = await hubWithRelay.rtcRequest(remote.session, { type: "prepare", sessionId: j.session.id, generation: j.session.generation, mode: "relay" }) as { nonce: string };
+    await hubWithRelay.rtcRequest(remote.session, {
+      type: "offer", sessionId: j.session.id, generation: j.session.generation, nonce: prep.nonce, sdp: offerSdp,
+      signature: sign(null, deviceProof(viewer.deviceId, prep.nonce, createHash("sha256").update(screenRtcOfferText({ sessionId: j.session.id, generation: j.session.generation, desktopId: desktop.desktopId, deviceId: viewer.deviceId, nonce: prep.nonce, mode: "relay", sdp: offerSdp })).digest("base64url")), viewer.privateKey).toString("base64"),
+    });
+    const rtcSeq = SCREEN_RTC_SEQUENCE_START;
+    hubWithRelay.rtcFrame(serviceEpoch, { type: "rtc-frame", sessionId: j.session.id, nonce: prep.nonce, streamGeneration: 2, frameSequence: rtcSeq, rtpTimestamp: 9000, captureMs: clock });
+    hubWithRelay.viewerCommand(j.session.id, { type: "ack", sessionId: j.session.id, generation: j.session.generation, frameSequence: rtcSeq });
+    hubWithRelay.serviceFrameConfirmed(serviceEpoch, j.session.id, rtcSeq, clock, 2);
+
+    // Trigger UDP -> TCP handover (clears live.frames, sets handoverUntil, resets to gen 3).
+    const inputsToServiceBefore = sink.messages.filter(m => m.type === "input").length;
+    hubWithRelay.rtcAnswer(serviceEpoch, j.session.id, prep.nonce);
+    expect(sink.messages.some(m => m.type === "release")).toBe(false);
+
+    // 1. In-flight TCP input referencing pre-handover rtcSeq arrives during handoverUntil:
+    //    must silently drop (never forward to target), advance sequence, and keep lease alive!
+    clock += 200;
+    expect(() => hubWithRelay.viewerCommand(j.session.id, {
+      type: "input", sessionId: j.session.id, desktopId: desktop.desktopId, generation: j.session.generation,
+      displayId: "1", displayRevision: 1, leaseId: leaseMsg.leaseId, sequence: 1,
+      frameSequence: rtcSeq, expiresAt: clock + 1800, event: { kind: "key", code: "KeyA", down: true },
+    })).not.toThrow();
+    expect(sink.messages.filter(m => m.type === "input").length).toBe(inputsToServiceBefore);
+    expect(sink.messages.some(m => m.type === "release")).toBe(false);
+    expect((await hubWithRelay.status(remote.session)).sessions[0]?.state).toBe("controlling");
+
+    // 2. In-flight renew referencing pre-handover rtcSeq arrives during handoverUntil:
+    //    must keep lease alive, NOT extend expiresAt yet, and rotate challenge via state notify!
+    clock += 200;
+    const statesBeforeRenew = out.messages.filter(m => m.type === "state").length;
+    expect(() => hubWithRelay.viewerCommand(j.session.id, {
+      type: "renew", sessionId: j.session.id, generation: j.session.generation,
+      leaseId: leaseMsg.leaseId, frameSequence: rtcSeq, challenge: initialChallenge,
+    })).not.toThrow();
+    expect(sink.messages.some(m => m.type === "release")).toBe(false);
+    const statesAfterRenew = out.messages.filter(m => m.type === "state");
+    expect(statesAfterRenew.length).toBe(statesBeforeRenew + 1);
+    const rotated = statesAfterRenew.at(-1);
+    expect(rotated.lease?.id).toBe(leaseMsg.leaseId);
+    expect(rotated.lease?.expiresAt).toBe(initialExpiresAt);
+    expect(rotated.lease?.challenge).not.toBe(initialChallenge);
+
+    // 3. First gen-3 TCP frame confirms -> viewer renews with rotated challenge and sends seq 2 cleanly!
+    clock += 200;
+    expect(hubWithRelay.stream(serviceEpoch, j.session.id, j.session.generation, stream(3))).toBe(true);
+    expect(hubWithRelay.frame(serviceEpoch, j.session.id, j.session.generation, header(3, 3), new Uint8Array([1]))).toBe(true);
+    hubWithRelay.viewerCommand(j.session.id, { type: "ack", sessionId: j.session.id, generation: j.session.generation, frameSequence: 3 });
+    hubWithRelay.serviceFrameConfirmed(serviceEpoch, j.session.id, 3, clock, 3);
+
+    hubWithRelay.viewerCommand(j.session.id, {
+      type: "renew", sessionId: j.session.id, generation: j.session.generation,
+      leaseId: leaseMsg.leaseId, frameSequence: 3, challenge: rotated.lease.challenge,
+    });
+    expect(out.messages.findLast(m => m.type === "state" && m.lease).lease.expiresAt).toBeGreaterThan(initialExpiresAt);
+
+    // Replayed sequence 1 must be rejected (sequence was advanced during handover); sequence 2 succeeds!
+    hubWithRelay.viewerCommand(j.session.id, {
+      type: "input", sessionId: j.session.id, desktopId: desktop.desktopId, generation: j.session.generation,
+      displayId: "1", displayRevision: 1, leaseId: leaseMsg.leaseId, sequence: 2,
+      frameSequence: 3, expiresAt: clock + 2000, event: { kind: "key", code: "KeyB", down: true },
+    });
+    expect(sink.messages.filter(m => m.type === "input").length).toBe(inputsToServiceBefore + 1);
+  } finally {
+    hubWithRelay.dispose();
+  }
+});
+
+it("preserves pendingControl when an unactivated UDP attempt closes concurrently with a TCP control request", async () => {
+  for (const rtcHandover of [false, true]) {
+    const relay = {
+      endpoint: () => ({ address: "127.0.0.1", port: 4444 }),
+      lease: async () => ({ address: "127.0.0.1", port: 4444, viewer: { username: "v", credential: "c" }, sender: { username: "s", credential: "c" }, close() {}, isAlive: () => true }),
+    };
+    const hubWithRelay = new HubRemoteScreen(hub.store, hub.auth, () => clock, () => clock, relay);
+    const offerSdp = ["v=0", "o=- 1 1 IN IP4 127.0.0.1", "s=-", "t=0 0", "m=video 9 UDP/TLS/RTP/SAVPF 96", "a=recvonly",
+      `a=fingerprint:sha-256 ${Array(32).fill("aa").join(":")}`, "a=candidate:1 1 udp 1 127.0.0.1 4444 typ relay raddr 0.0.0.0 rport 0"].join("\n");
+    const answerSdp = ["v=0", "o=- 1 1 IN IP4 127.0.0.1", "s=-", "t=0 0", "m=video 9 UDP/TLS/RTP/SAVPF 96", "a=sendonly",
+      `a=fingerprint:sha-256 ${Array(32).fill("bb").join(":")}`, "a=candidate:1 1 udp 1 127.0.0.1 4444 typ relay raddr 0.0.0.0 rport 0"].join("\n");
+    try {
+      const sink = channel(), { ticket } = hubWithRelay.serviceTicket(desktop.desktopId);
+      const serviceEpoch = hubWithRelay.registerService(ticket, desktop, sink, [
+        SCREEN_RTC_FEATURE, SCREEN_RTC_H264_FEATURE, SCREEN_RTC_INPUT_FEATURE, "screen.rtc-handover-v1",
+      ]).epoch;
+      sink.send = (v: any) => {
+        sink.messages.push(v);
+        if (v?.type === "rtc-offer") queueMicrotask(() => hubWithRelay.rtcAnswer(serviceEpoch, v.sessionId, v.nonce, answerSdp));
+        return true;
+      };
+      const curStatus = await hubWithRelay.status(local.session);
+      const policyCmd: ScreenConfigure = {
+        operation: "screen.configure", expectedRevision: curStatus.policy!.revision, enabled: true, udpBoost: true, requestId: randomUUID(),
+        grants: [{ deviceId: viewer.deviceId, publicKey: viewer.publicKey, permission: "control" }],
+      };
+      const stmt = await hub.auth.prepareDeviceAction({ operation: "screen-grant", target: hashSecret(screenConfigureText(policyCmd)) }, local.token, local.session);
+      await hubWithRelay.configure(local.session, policyCmd, { nonce: stmt.nonce, signature: sign(null, Buffer.from(deviceActionProofText(stmt)), owner.privateKey).toString("base64") });
+
+      const j = await hubWithRelay.open(remote.session, { desktopId: desktop.desktopId, displayId: "1", displayRevision: 1, requestId: randomUUID(), codecs: ["vp8"] }, {
+        rtc: true, rtcH264: true, rtcInput: true, rtcHandover,
+      });
+      const out = channel(), media = channel();
+      await hubWithRelay.attachViewer(j.controlTicket, "control", out);
+      await hubWithRelay.attachViewer(j.mediaTicket, "media", media);
+
+      // TCP gen 1 confirms, and an unactivated UDP attempt forwards a gen-1 rtc-frame.
+      expect(hubWithRelay.stream(serviceEpoch, j.session.id, j.session.generation, stream(1))).toBe(true);
+      expect(hubWithRelay.frame(serviceEpoch, j.session.id, j.session.generation, header(1, 1), new Uint8Array([1]))).toBe(true);
+      hubWithRelay.viewerCommand(j.session.id, { type: "ack", sessionId: j.session.id, generation: j.session.generation, frameSequence: 1 });
+      hubWithRelay.serviceFrameConfirmed(serviceEpoch, j.session.id, 1, clock, 1);
+
+      const prep = await hubWithRelay.rtcRequest(remote.session, { type: "prepare", sessionId: j.session.id, generation: j.session.generation, mode: "relay" }) as { nonce: string };
+      await hubWithRelay.rtcRequest(remote.session, {
+        type: "offer", sessionId: j.session.id, generation: j.session.generation, nonce: prep.nonce, sdp: offerSdp,
+        signature: sign(null, deviceProof(viewer.deviceId, prep.nonce, createHash("sha256").update(screenRtcOfferText({ sessionId: j.session.id, generation: j.session.generation, desktopId: desktop.desktopId, deviceId: viewer.deviceId, nonce: prep.nonce, mode: "relay", sdp: offerSdp })).digest("base64url")), viewer.privateKey).toString("base64"),
+      });
+      hubWithRelay.rtcFrame(serviceEpoch, { type: "rtc-frame", sessionId: j.session.id, nonce: prep.nonce, streamGeneration: 1, frameSequence: SCREEN_RTC_SEQUENCE_START, rtpTimestamp: 9000, captureMs: clock });
+
+      // Viewer requests TCP control (bumps gen 1 -> 2, sets pendingControl) while the unactivated gen-1 RTC attempt closes concurrently.
+      hubWithRelay.viewerCommand(j.session.id, { type: "control", sessionId: j.session.id, generation: j.session.generation, frameSequence: 1 });
+      if (rtcHandover) {
+        await hubWithRelay.rtcRequest(remote.session, { type: "close", sessionId: j.session.id, generation: j.session.generation, nonce: prep.nonce });
+      } else {
+        await expect(hubWithRelay.rtcRequest(remote.session, { type: "close", sessionId: j.session.id, generation: j.session.generation, nonce: prep.nonce })).rejects.toThrow("screen_rtc_attempt_changed");
+      }
+
+      // Confirm gen-2 TCP frame -> pendingControl MUST still be intact and issue a lease (not wiped by a second resetStream)!
+      expect(hubWithRelay.stream(serviceEpoch, j.session.id, j.session.generation, stream(2))).toBe(true);
+      expect(hubWithRelay.frame(serviceEpoch, j.session.id, j.session.generation, header(2, 2), new Uint8Array([1]))).toBe(true);
+      hubWithRelay.viewerCommand(j.session.id, { type: "ack", sessionId: j.session.id, generation: j.session.generation, frameSequence: 2 });
+      hubWithRelay.serviceFrameConfirmed(serviceEpoch, j.session.id, 2, clock, 2);
+      const leaseMsg = sink.messages.findLast(m => m.type === "lease");
+      expect(leaseMsg?.streamGeneration).toBe(2);
+    } finally {
+      hubWithRelay.dispose();
+    }
+  }
+});

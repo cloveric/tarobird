@@ -3150,6 +3150,7 @@ export class HubServer {
         hideCursorCapable: screenHideCursor === "1" || screenHideCursor === "0",
         hideCursor: screenHideCursor === "1",
         rtcInput: url.searchParams.get("screenRtcInput") === "1",
+        rtcHandover: url.searchParams.get("screenRtcHandover") === "1",
         windows: url.searchParams.get("includeWindows") === "1",
         udpStatus: url.searchParams.get("includeUdpStatus") === "1",
         udpRelaySelection: url.searchParams.get("includeScreenUdpRoute") === "1",

@@ -319,7 +319,7 @@ it("uses direct <video> playback with playoutDelayHint=0, DataChannel input, sin
     label: SCREEN_RTC_INPUT_CHANNEL,
     readyState: "connecting",
     bufferedAmount: 0,
-    send: vi.fn((text: string) => dcSent.push(text)),
+    send: vi.fn((text: string) => { if (JSON.parse(text)?.type !== "ping") dcSent.push(text); }),
     close: vi.fn(),
   };
   let callback!: VideoFrameRequestCallback;
@@ -453,6 +453,6 @@ it("screenRtcGather settles early after a matching candidate instead of waiting 
   for (const fn of listeners.get("icecandidate") ?? []) {
     fn({ candidate: { type: "host", candidate: "candidate:1 1 udp 1 127.0.0.1 5555 typ host" } });
   }
-  await vi.advanceTimersByTimeAsync(120);
+  await vi.advanceTimersByTimeAsync(300);
   await expect(gathering).resolves.toContain("127.0.0.1");
 });

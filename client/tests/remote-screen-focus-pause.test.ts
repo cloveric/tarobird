@@ -324,7 +324,9 @@ it("lifts held inputs over the pinned DataChannel on blur, renews over TCP, and 
 
   expect(f.posted.filter(m => m.type === "input")).toEqual([]);
   expect(f.posted.filter(m => m.type === "release")).toEqual([]);
-  expect(dcMessages.map(m => [(m.event as ScreenInputEvent).kind, (m.event as { down?: boolean }).down])).toEqual([
+  // #789 adds idle DataChannel heartbeat pings; only input messages matter here.
+  const dcInputs = () => dcMessages.filter(m => m.type === "input");
+  expect(dcInputs().map(m => [(m.event as ScreenInputEvent).kind, (m.event as { down?: boolean }).down])).toEqual([
     ["key", true], ["button", true], ["key", false], ["button", false],
   ]);
 
@@ -338,7 +340,7 @@ it("lifts held inputs over the pinned DataChannel on blur, renews over TCP, and 
   doc.focused = true;
   expect(viewer.resumeInput()).toBe(true);
   expect(viewer.input({ kind: "button", x: 0.5, y: 0.5, button: 0, down: true, clicks: 1 })).toBe(true);
-  expect(dcMessages.at(-1)).toMatchObject({ leaseId, sequence: 5, event: { kind: "button", down: true } });
+  expect(dcInputs().at(-1)).toMatchObject({ leaseId, sequence: 5, event: { kind: "button", down: true } });
 });
 
 it.each(["release", "visibility", "native-visibility", "dispose", "host-revoke"] as const)(
