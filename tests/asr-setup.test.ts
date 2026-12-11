@@ -115,3 +115,72 @@ it.skipIf(process.platform === 'win32')('does not treat a reused live PID as the
   expect((await setup.status()).job?.status).toBe('interrupted');
   expect((await setup.start({...command,requestId:'replacement'})).requestId).toBe('replacement');await setup.wait();
 });
+
+it('checks Windows ASR status in Node without spawning Python, caches unsupported status, and passes windowsHide on spawns', async () => {
+  const home = await temp();
+  const spawnSpy = vi.fn(() => { throw new Error('unexpected_spawn'); });
+  const probeLocal = vi.fn(async (_port: number, route: 'status' | 'health') => (route === 'status' ? null : null));
+  const winSetup = new QwenAsrSetup(home, undefined, { platform: 'win32', spawnFn: spawnSpy as any, probeLocal });
+
+  const first = await winSetup.status();
+  expect(first).toMatchObject({ platform: 'win32', supported: false, installed: false, pythonPresent: false, modelPresent: false, running: false, managed: false, legacyService: false, autostart: 'disabled', job: null });
+  expect(spawnSpy).not.toHaveBeenCalled();
+  expect(probeLocal).toHaveBeenCalledTimes(2); // status + health
+
+  // Cached without re-probing within the unsupported TTL.
+  const cached = await winSetup.status();
+  expect(cached).toMatchObject({ platform: 'win32', supported: false });
+  expect(probeLocal).toHaveBeenCalledTimes(2);
+  expect(spawnSpy).not.toHaveBeenCalled();
+
+  // Explicit force refresh bypasses cache and still never spawns Python on Windows.
+  probeLocal.mockImplementation(async (_port, route) => (route === 'health' ? 'ok' : null));
+  const forced = await winSetup.status(undefined, { force: true });
+  expect(forced).toMatchObject({ platform: 'win32', supported: false, running: true, legacyService: true });
+  expect(spawnSpy).not.toHaveBeenCalled();
+
+  // When the script runner does spawn on supported platforms, windowsHide is always set.
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const spawnOpts: Array<Record<string, unknown>> = [];
+  const fakeSpawn = vi.fn((_cmd: string, _args: string[], opts: Record<string, unknown>) => {
+    spawnOpts.push(opts);
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(), pid: 12345 });
+    queueMicrotask(() => { child.stdout.end(JSON.stringify(idle)); child.stderr.end(); child.emit('close', 0); });
+    return child as any;
+  });
+  const macSetup = new QwenAsrSetup(home, undefined, { platform: 'darwin', spawnFn: fakeSpawn as any });
+  expect(await macSetup.status()).toMatchObject(idle);
+  expect(fakeSpawn).toHaveBeenCalledTimes(1);
+  expect(spawnOpts[0]).toMatchObject({ windowsHide: true });
+});
+
+it('passes windowsHide: true to voice ffprobe/CLI and video-input execFile calls', async () => {
+  const voiceCalls: Array<Record<string, unknown>> = [];
+  const voice = createDefaultTranscribeVoice({
+    env: {},
+    httpUrl: '',
+    cliPython: '/fixture/python',
+    cliScript: '/fixture/transcribe.py',
+    execFileImpl: ((file: string, _args: readonly string[], options: Record<string, unknown>, cb: any) => {
+      voiceCalls.push({ file, ...options });
+      if (file.includes('ffprobe')) cb(null, '3.5', '');
+      else cb(null, 'transcribed fixture', '');
+    }) as any,
+  });
+  expect(await voice('/fixture/sample.wav')).toBe('transcribed fixture');
+  expect(voiceCalls.length).toBeGreaterThanOrEqual(2);
+  for (const call of voiceCalls) expect(call.windowsHide).toBe(true);
+
+  const { probeVideoDurationSeconds } = await import('../src/runtime/video-input.js');
+  const videoCalls: Array<Record<string, unknown>> = [];
+  const duration = await probeVideoDurationSeconds('/fixture/clip.mp4', {
+    execFileImpl: ((_file, _args, options, cb) => {
+      videoCalls.push(options as Record<string, unknown>);
+      cb(null, '4.2', '');
+    }),
+  });
+  expect(duration).toBe(4.2);
+  expect(videoCalls).toHaveLength(1);
+  expect(videoCalls[0]!.windowsHide).toBe(true);
+});
