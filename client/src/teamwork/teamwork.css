@@ -3305,6 +3305,20 @@ html[data-keyboard-resize="overlay"][data-keyboard-motion] .teamwork-replace-pop
   cursor: pointer;
   transition: filter 130ms ease, border-color 130ms ease, background 130ms ease;
 }
+.teamwork-focus-footer.has-choice-actions .teamwork-focus-approval-actions {
+  flex-shrink: 1;
+  min-width: 0;
+}
+.teamwork-focus-action-btn.is-choice {
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  min-height: 34px;
+  padding-block: 6px;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .teamwork-focus-action-btn:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--accent, #2563eb) 42%, var(--border));
 }
@@ -3680,6 +3694,13 @@ html[data-keyboard-resize="overlay"][data-keyboard-motion] .teamwork-replace-pop
   .teamwork-focus-footer {
     padding: 10px 14px max(12px, var(--app-safe-bottom, 12px));
     gap: 8px;
+  }
+  .teamwork-focus-footer.has-choice-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .teamwork-focus-action-btn.is-choice {
+    min-height: 44px;
   }
   .teamwork-focus-trust {
     font-size: 11.5px;

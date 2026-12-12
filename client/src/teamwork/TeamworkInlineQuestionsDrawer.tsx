@@ -1160,6 +1160,7 @@ function FocusCardContent({
 
   const isQuestionForm = !!questionData && !!questionActionId;
   const isApprovalCard = !isQuestionForm && approvalActions.length > 0;
+  const hasChoiceActions = isApprovalCard && approvalActions.some(action => action.choice);
   const fallbackMessage =
     !isQuestionForm && !isApprovalCard && message && guardedConnection
       ? buildInlineCardMessage(message, { disabled: controlsLocked })
@@ -1493,7 +1494,7 @@ function FocusCardContent({
       </div>
 
       {(isQuestionForm || isApprovalCard) && (
-        <footer className="teamwork-focus-footer">
+        <footer className={`teamwork-focus-footer${hasChoiceActions ? " has-choice-actions" : ""}`}>
           <div className="teamwork-focus-trust">
             <ShieldCheck size={14} aria-hidden="true" />
             <span className="teamwork-focus-trust-desktop">
@@ -1533,7 +1534,7 @@ function FocusCardContent({
                   <button
                     key={action.actionId}
                     type="button"
-                    className={`teamwork-focus-action-btn ${styleClass}`}
+                    className={`teamwork-focus-action-btn ${styleClass}${action.choice ? " is-choice" : ""}`}
                     disabled={controlsLocked || !!action.disabled}
                     onClick={() => handleApprovalClick(action)}
                   >
