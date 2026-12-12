@@ -148,6 +148,13 @@ function conversationCatalogQuery(catalog?: { view: string; revision: string }):
   return catalog ? "?" + new URLSearchParams({ view: catalog.view, catalogRevision: catalog.revision }) : "";
 }
 
+function latencyBucket(ms: number): 1 | 2 | 3 | 4 {
+  if (ms <= 80) return 4;
+  if (ms <= 220) return 3;
+  if (ms <= 500) return 2;
+  return 1;
+}
+
 export class HubConnection {
   teamworkAvailable?: boolean;
   private readonly codexCatalogVersions = new Map<string, number>();
@@ -249,6 +256,10 @@ export class HubConnection {
   private closingReceive?: { generation: number; resume: boolean };
   private userId?: string; private notificationRequest = 0;
   private token?: string; private renewal?: ReturnType<typeof setTimeout>; private reconnect?: ReturnType<typeof setTimeout>; private heartbeat?: ReturnType<typeof setInterval>; private lastPong = 0;
+  private pendingPings: Array<{ sentAt: number; measure: boolean }> = [];
+  private droppedPongs = 0;
+  private wsLatency?: number;
+  private latencyPublishedAt = -Infinity;
   private syncing = true; private inflight?: string; private inflightEntry?: OutboxEntry; private retry = 0;
   private browserPeerFailures = 0;
   private independentSync = false;
@@ -517,6 +528,51 @@ export class HubConnection {
   private awaitingForegroundProbe = false;
   private foregroundProbe?: ReturnType<typeof setTimeout>;
   private clearForegroundProbe(): void { clearTimeout(this.foregroundProbe); this.foregroundProbe = undefined; }
+  private resetLatencyMeasurement(): void {
+    this.pendingPings = [];
+    this.droppedPongs = 0;
+    this.wsLatency = undefined;
+    this.latencyPublishedAt = -Infinity;
+  }
+  private invalidatePendingPings(): void {
+    for (const entry of this.pendingPings) entry.measure = false;
+  }
+  private sendPing(ws: HubSocket, measure = true): void {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    if (this.pendingPings.length >= 16) {
+      this.pendingPings.shift();
+      this.droppedPongs++;
+    }
+    this.pendingPings.push({ sentAt: performance.now(), measure });
+    ws.send('{"v":1,"type":"ping"}');
+  }
+  private recordPongRtt(arrivedAt: number, maxSampleMs: number): void {
+    if (this.droppedPongs > 0) {
+      this.droppedPongs--;
+      return;
+    }
+    const pending = this.pendingPings.shift();
+    if (!pending || !pending.measure) return;
+    const sample = arrivedAt - pending.sentAt;
+    if (!Number.isFinite(sample) || sample < 0 || sample > maxSampleMs) return;
+    this.wsLatency = this.wsLatency === undefined ? sample : this.wsLatency * 0.7 + sample * 0.3;
+    const published = Math.max(0, Math.round(this.wsLatency));
+    const current = this.state.latency;
+    if (
+      current === undefined
+      || (
+        current !== published
+        && (
+          Math.abs(published - current) >= 5
+          || latencyBucket(published) !== latencyBucket(current)
+          || arrivedAt - this.latencyPublishedAt >= 15_000
+        )
+      )
+    ) {
+      this.latencyPublishedAt = arrivedAt;
+      this.update({ latency: published });
+    }
+  }
   resume(force = false): void {
     // Background timers may be suspended. Expire the display grace on wake-up
     // even when an existing handshake is still in progress.
@@ -539,6 +595,7 @@ export class HubConnection {
       // Grant one wake-up grace period, not a new lease for every duplicate
       // foreground/online signal. Only incoming traffic proves this link alive.
       if (!this.awaitingForegroundProbe) {
+        this.invalidatePendingPings();
         this.lastPong = performance.now(); this.awaitingForegroundProbe = true;
         if (nativePlatform() === "ios") {
           const ws = this.ws, generation = this.generation, started = performance.now();
@@ -557,7 +614,7 @@ export class HubConnection {
           this.foregroundProbe = probe;
         }
       }
-      this.ws.send('{"v":1,"type":"ping"}');
+      this.sendPing(this.ws, true);
       void this.pollPreferredRoute(this.generation, true); return;
     }
     this.retry = 0;
@@ -673,7 +730,7 @@ export class HubConnection {
     if (this.cache.isClosed) { this.cacheUnavailable(); return; }
     this.clearForegroundProbe();
     const handoff = this.routeHandoff?.generation === this.generation ? this.routeHandoff : undefined; this.routeHandoff = undefined;
-    const generation = ++this.generation; this.update({ status: "connecting", syncProgress: undefined }); this.syncing = true; this.inflight = undefined;
+    const generation = ++this.generation; this.resetLatencyMeasurement(); this.update({ status: "connecting", latency: undefined, syncProgress: undefined }); this.syncing = true; this.inflight = undefined;
     this.independentSync = false; this.pendingSync.clear();
     this.preferredProbeAt = 0; this.preferredProbeMisses = 0; this.preferredProbeStarted = -Infinity;
     if (this.reconnect) clearTimeout(this.reconnect); this.reconnect = undefined;
@@ -709,7 +766,8 @@ export class HubConnection {
       } while (!chosen);
       const handshakeStarted = performance.now();
       this.update({
-        ...chosen,
+        route: chosen.route,
+        latency: undefined,
         routeDiagnosis: undefined,
         ...(this.state.routeDiagnosis
           ? { error: this.authRejected ? connectionErrorMessage(this.authRejectedCode ?? "untrusted_device") : undefined }
@@ -754,9 +812,18 @@ export class HubConnection {
         // Incoming traffic is observed before IndexedDB/render work; a busy
         // catch-up queue must not be mistaken for a blackholed transport.
         const receivedAt = Date.now();
-        this.lastPong = performance.now();
+        const arrivedAt = performance.now();
+        this.lastPong = arrivedAt;
         this.awaitingForegroundProbe = false;
         this.clearForegroundProbe();
+        // Measure steady-state WS ping/pong RTT on arrival before IndexedDB
+        // catch-up work so local persistence backlog does not inflate latency.
+        if (handshakeState === "ready" && typeof event.data === "string" && event.data.length < 128 && event.data.includes('"pong"')) {
+          try {
+            const quick = JSON.parse(event.data) as { v?: unknown; type?: unknown };
+            if (quick.v === 1 && quick.type === "pong") this.recordPongRtt(arrivedAt, timing.staleMs);
+          } catch { /* Handled by the ordered frame reader below. */ }
+        }
         pendingFrames++;
         chain = chain.then(async () => {
         if (generation !== this.generation) return;
@@ -830,7 +897,7 @@ export class HubConnection {
           this.lastConnectedUrl = chosen.route.url;
           this.update({ routeSelection: { reason, changedAt: Date.now() } });
           this.teamworkAvailable = ready.serverCapabilities.includes(TEAMWORK_CAPABILITY);
-          this.update({ codexPickerAvailable: ready.serverCapabilities.includes(CODEX_PICKER_CATALOG_CAPABILITY), requestLocalesAvailable: ready.serverCapabilities.includes(REQUEST_LOCALES_CAPABILITY), customAgentsAvailable: ready.serverCapabilities.includes(CUSTOM_ACP_AGENTS_CAPABILITY), hostResourcesAvailable: ready.serverCapabilities.includes(HOST_RESOURCES_CAPABILITY),hostTerminalAvailable: ready.serverCapabilities.includes(HOST_TERMINAL_CAPABILITY), audioRecordingMarkerAvailable: ready.serverCapabilities.includes(AUDIO_RECORDING_CAPABILITY), dispatchAvailable: ready.serverCapabilities.includes(DISPATCH_CAPABILITY), crossHostDispatchAvailable: ready.serverCapabilities.includes(DISPATCH_CROSS_HOST_CAPABILITY), screenAvailable: ready.serverCapabilities.includes("desktop.screen.v1"), pairingInvitesAvailable: ready.serverCapabilities.includes(PAIRING_INVITES_CAPABILITY), conversationBatchAvailable: ready.serverCapabilities.includes(CONVERSATION_BATCH_CAPABILITY), conversationEffortAvailable: ready.serverCapabilities.includes(CONVERSATION_EFFORT_CAPABILITY), conversationModelAvailable: ready.serverCapabilities.includes(CONVERSATION_MODEL_CAPABILITY), groupReplyGuardAvailable: ready.serverCapabilities.includes("groups.reply-guard.v1"), groupDiscussionAvailable: ready.serverCapabilities.includes("groups.discussion.v1"), groupDiscussionComposerAvailable: ready.serverCapabilities.includes("groups.discussion.composer.v1"), groupDiscussionRecoveryAvailable: ready.serverCapabilities.includes("groups.discussion.recovery.v1"), groupParallelAvailable: ready.serverCapabilities.includes("groups.parallel.v1"), crossHostGroupsAvailable: ready.serverCapabilities.includes(CROSS_HOST_GROUPS_CAPABILITY), crossHostForwardAvailable: ready.serverCapabilities.includes(CROSS_HOST_FORWARD_CAPABILITY), groupRecipientKeysAvailable: ready.serverCapabilities.includes(GROUP_RECIPIENT_KEYS_CAPABILITY), groupRecipientRetryAvailable: ready.serverCapabilities.includes(GROUP_RECIPIENT_RETRY_CAPABILITY), voiceSettingsAvailable: ready.serverCapabilities.includes("integrations.voice.v2"), widgetSettingsAvailable: ready.serverCapabilities.includes("widgets.settings.v1"), engineSettingsAvailable: ready.serverCapabilities.includes("engines.settings.v1"), engineQuotaAvailable: ready.serverCapabilities.includes(ENGINE_QUOTA_CAPABILITY), engineQuotaCurrencyAvailable: ready.serverCapabilities.includes(ENGINE_QUOTA_CURRENCY_CAPABILITY), contextUsageAvailable: ready.serverCapabilities.includes(CONTEXT_USAGE_CAPABILITY), backupSettingsAvailable: ready.serverCapabilities.includes("backups.settings.v1"), hostRoutesAvailable: ready.serverCapabilities.includes("host-routes.v1"), hostBalanceResourcesAvailable: ready.serverCapabilities.includes(HOST_BALANCE_RESOURCES_CAPABILITY), hostLanSelectionAvailable: ready.serverCapabilities.includes("host-routes.select-lan.v1"), hostSharedDirectAvailable: ready.serverCapabilities.includes("host-routes.share-direct.v1"), hostRouteSelfCheckAvailable: ready.serverCapabilities.includes("host-routes.self-check.v1"), cloudflareRoutesAvailable: ready.serverCapabilities.includes(HOST_CLOUDFLARE_CAPABILITY), attachmentAdminAvailable: ready.serverCapabilities.includes("attachments.admin.v1"), asrSetupAvailable: ready.serverCapabilities.includes("integrations.asr.v1"), workspaceDiffAvailable: ready.serverCapabilities.includes("workspace.diff.v1"), workspaceFilesAvailable: ready.serverCapabilities.includes(WORKSPACE_FILES_CAPABILITY), workspaceFilesDisplayPathAvailable: ready.serverCapabilities.includes(WORKSPACE_FILES_DISPLAY_PATH_CAPABILITY), workspaceFilesDownloadAvailable: ready.serverCapabilities.includes(WORKSPACE_FILES_DOWNLOAD_CAPABILITY), runChangesAvailable: ready.serverCapabilities.includes("runs.changes.v1"), runScopesAvailable: ready.serverCapabilities.includes(RUN_SCOPES_CAPABILITY), runGroupsAvailable: ready.serverCapabilities.includes(BACKGROUND_TASK_GROUP_CAPABILITY), runTailAvailable: ready.serverCapabilities.includes(RUN_TAIL_CAPABILITY), serverTimeOffset, networkAvailable: ready.serverCapabilities.includes(PRIVATE_NETWORK_CAPABILITY), networkRecoveryAvailable: ready.serverCapabilities.includes(PRIVATE_NETWORK_RECOVERY_CAPABILITY), folderReorderAvailable: ready.serverCapabilities.includes("conversation-folders.reorder.v1"), folderPinAvailable: ready.serverCapabilities.includes("conversation-folders.pin.v1"), conversationAvatarsAvailable: ready.serverCapabilities.includes("conversation-avatars.v1"), foldersAvailable: !!ready.conversationFolders, pinsAvailable: ready.serverCapabilities.includes(CONVERSATION_PINS_CAPABILITY) && !!ready.conversationPins, crossHostFolderOrderAvailable: ready.serverCapabilities.includes(CROSS_HOST_FOLDER_ORDER_CAPABILITY) && !!ready.crossHostFolderOrder, user: ready.user, avatars: ready.avatars, status: "online", bots: ready.bots.filter(bot => !bot.deletedAt && bot.role !== "worker"), deletedBots: ready.bots.filter(bot => !!bot.deletedAt && bot.role !== "worker"), dispatchWorkers: ready.bots.filter(bot => !bot.deletedAt && bot.role === "worker"), botDeletionAvailable: ready.serverCapabilities.includes("bots.delete.v1"), promptQueueAvailable: ready.serverCapabilities.includes("prompt-queue.v1"), messageDeletionAvailable: ready.serverCapabilities.includes(MESSAGE_DELETE_CAPABILITY), messageClearAvailable: ready.serverCapabilities.includes(MESSAGE_CLEAR_CAPABILITY), maxFileBytes: ready.uploadLimits?.maxFileBytes ?? MAX_FILE_BYTES, error: undefined, routeDiagnosis: undefined }, true); void rememberGroupReplyCapabilities(this).catch(() => undefined); void syncShareUploadLimit(this.state.maxFileBytes ?? MAX_FILE_BYTES).catch(() => console.warn("share_limit_cache_failed")); this.lastPong = performance.now(); this.presence(); void this.refreshNotificationPreferences().catch(() => undefined); if (canvasAgentAvailable && this.canvasAgentSessions.size > 0) void this.reattachCanvasAgentSessions();
+          this.update({ codexPickerAvailable: ready.serverCapabilities.includes(CODEX_PICKER_CATALOG_CAPABILITY), requestLocalesAvailable: ready.serverCapabilities.includes(REQUEST_LOCALES_CAPABILITY), customAgentsAvailable: ready.serverCapabilities.includes(CUSTOM_ACP_AGENTS_CAPABILITY), hostResourcesAvailable: ready.serverCapabilities.includes(HOST_RESOURCES_CAPABILITY),hostTerminalAvailable: ready.serverCapabilities.includes(HOST_TERMINAL_CAPABILITY), audioRecordingMarkerAvailable: ready.serverCapabilities.includes(AUDIO_RECORDING_CAPABILITY), dispatchAvailable: ready.serverCapabilities.includes(DISPATCH_CAPABILITY), crossHostDispatchAvailable: ready.serverCapabilities.includes(DISPATCH_CROSS_HOST_CAPABILITY), screenAvailable: ready.serverCapabilities.includes("desktop.screen.v1"), pairingInvitesAvailable: ready.serverCapabilities.includes(PAIRING_INVITES_CAPABILITY), conversationBatchAvailable: ready.serverCapabilities.includes(CONVERSATION_BATCH_CAPABILITY), conversationEffortAvailable: ready.serverCapabilities.includes(CONVERSATION_EFFORT_CAPABILITY), conversationModelAvailable: ready.serverCapabilities.includes(CONVERSATION_MODEL_CAPABILITY), groupReplyGuardAvailable: ready.serverCapabilities.includes("groups.reply-guard.v1"), groupDiscussionAvailable: ready.serverCapabilities.includes("groups.discussion.v1"), groupDiscussionComposerAvailable: ready.serverCapabilities.includes("groups.discussion.composer.v1"), groupDiscussionRecoveryAvailable: ready.serverCapabilities.includes("groups.discussion.recovery.v1"), groupParallelAvailable: ready.serverCapabilities.includes("groups.parallel.v1"), crossHostGroupsAvailable: ready.serverCapabilities.includes(CROSS_HOST_GROUPS_CAPABILITY), crossHostForwardAvailable: ready.serverCapabilities.includes(CROSS_HOST_FORWARD_CAPABILITY), groupRecipientKeysAvailable: ready.serverCapabilities.includes(GROUP_RECIPIENT_KEYS_CAPABILITY), groupRecipientRetryAvailable: ready.serverCapabilities.includes(GROUP_RECIPIENT_RETRY_CAPABILITY), voiceSettingsAvailable: ready.serverCapabilities.includes("integrations.voice.v2"), widgetSettingsAvailable: ready.serverCapabilities.includes("widgets.settings.v1"), engineSettingsAvailable: ready.serverCapabilities.includes("engines.settings.v1"), engineQuotaAvailable: ready.serverCapabilities.includes(ENGINE_QUOTA_CAPABILITY), engineQuotaCurrencyAvailable: ready.serverCapabilities.includes(ENGINE_QUOTA_CURRENCY_CAPABILITY), contextUsageAvailable: ready.serverCapabilities.includes(CONTEXT_USAGE_CAPABILITY), backupSettingsAvailable: ready.serverCapabilities.includes("backups.settings.v1"), hostRoutesAvailable: ready.serverCapabilities.includes("host-routes.v1"), hostBalanceResourcesAvailable: ready.serverCapabilities.includes(HOST_BALANCE_RESOURCES_CAPABILITY), hostLanSelectionAvailable: ready.serverCapabilities.includes("host-routes.select-lan.v1"), hostSharedDirectAvailable: ready.serverCapabilities.includes("host-routes.share-direct.v1"), hostRouteSelfCheckAvailable: ready.serverCapabilities.includes("host-routes.self-check.v1"), cloudflareRoutesAvailable: ready.serverCapabilities.includes(HOST_CLOUDFLARE_CAPABILITY), attachmentAdminAvailable: ready.serverCapabilities.includes("attachments.admin.v1"), asrSetupAvailable: ready.serverCapabilities.includes("integrations.asr.v1"), workspaceDiffAvailable: ready.serverCapabilities.includes("workspace.diff.v1"), workspaceFilesAvailable: ready.serverCapabilities.includes(WORKSPACE_FILES_CAPABILITY), workspaceFilesDisplayPathAvailable: ready.serverCapabilities.includes(WORKSPACE_FILES_DISPLAY_PATH_CAPABILITY), workspaceFilesDownloadAvailable: ready.serverCapabilities.includes(WORKSPACE_FILES_DOWNLOAD_CAPABILITY), runChangesAvailable: ready.serverCapabilities.includes("runs.changes.v1"), runScopesAvailable: ready.serverCapabilities.includes(RUN_SCOPES_CAPABILITY), runGroupsAvailable: ready.serverCapabilities.includes(BACKGROUND_TASK_GROUP_CAPABILITY), runTailAvailable: ready.serverCapabilities.includes(RUN_TAIL_CAPABILITY), serverTimeOffset, networkAvailable: ready.serverCapabilities.includes(PRIVATE_NETWORK_CAPABILITY), networkRecoveryAvailable: ready.serverCapabilities.includes(PRIVATE_NETWORK_RECOVERY_CAPABILITY), folderReorderAvailable: ready.serverCapabilities.includes("conversation-folders.reorder.v1"), folderPinAvailable: ready.serverCapabilities.includes("conversation-folders.pin.v1"), conversationAvatarsAvailable: ready.serverCapabilities.includes("conversation-avatars.v1"), foldersAvailable: !!ready.conversationFolders, pinsAvailable: ready.serverCapabilities.includes(CONVERSATION_PINS_CAPABILITY) && !!ready.conversationPins, crossHostFolderOrderAvailable: ready.serverCapabilities.includes(CROSS_HOST_FOLDER_ORDER_CAPABILITY) && !!ready.crossHostFolderOrder, user: ready.user, avatars: ready.avatars, status: "online", bots: ready.bots.filter(bot => !bot.deletedAt && bot.role !== "worker"), deletedBots: ready.bots.filter(bot => !!bot.deletedAt && bot.role !== "worker"), dispatchWorkers: ready.bots.filter(bot => !bot.deletedAt && bot.role === "worker"), botDeletionAvailable: ready.serverCapabilities.includes("bots.delete.v1"), promptQueueAvailable: ready.serverCapabilities.includes("prompt-queue.v1"), messageDeletionAvailable: ready.serverCapabilities.includes(MESSAGE_DELETE_CAPABILITY), messageClearAvailable: ready.serverCapabilities.includes(MESSAGE_CLEAR_CAPABILITY), maxFileBytes: ready.uploadLimits?.maxFileBytes ?? MAX_FILE_BYTES, error: undefined, routeDiagnosis: undefined }, true); void rememberGroupReplyCapabilities(this).catch(() => undefined); void syncShareUploadLimit(this.state.maxFileBytes ?? MAX_FILE_BYTES).catch(() => console.warn("share_limit_cache_failed")); this.lastPong = performance.now(); this.presence(); this.sendPing(ws, true); void this.refreshNotificationPreferences().catch(() => undefined); if (canvasAgentAvailable && this.canvasAgentSessions.size > 0) void this.reattachCanvasAgentSessions();
           if (ready.conversationPins && ready.serverCapabilities.includes(CONVERSATION_PINS_CAPABILITY)) void this.syncPinsWithHost(generation);
           let heartbeatAt = performance.now();
           this.heartbeat = setInterval(() => {
@@ -839,10 +906,13 @@ export class HubConnection {
             // A paused UI cannot receive socket events either. After missing
             // two ticks, send a fresh probe before treating queued replies as
             // network loss. Only the loopback desktop path uses a short deadline.
-            if (now - heartbeatAt > timing.heartbeatMs * 2 && !this.awaitingForegroundProbe) this.lastPong = now;
+            if (now - heartbeatAt > timing.heartbeatMs * 2 && !this.awaitingForegroundProbe) {
+              this.invalidatePendingPings();
+              this.lastPong = now;
+            }
             heartbeatAt = now;
             if (now - this.lastPong > timing.staleMs) this.abandon(ws, generation);
-            else if (ws.readyState === WebSocket.OPEN) ws.send('{"v":1,"type":"ping"}');
+            else this.sendPing(ws, true);
           }, timing.heartbeatMs);
           this.probeTimer = setInterval(() => { void this.pollPreferredRoute(generation); }, 1500);
           this.renewal = setTimeout(() => { renewing = true; ws.close(1000, "session_renewal"); }, Math.max(1000, ready.expiresAt - (ready.serverTime ?? Date.now()) - 30_000)); return;
@@ -1133,7 +1203,8 @@ export class HubConnection {
     if (this.heartbeat) clearInterval(this.heartbeat); if (this.renewal) clearTimeout(this.renewal); if (this.probeTimer) clearInterval(this.probeTimer); if (this.handshake) clearTimeout(this.handshake); this.token = undefined;
     for (const session of this.canvasAgentSessions.values()) { clearTimeout(session.renewTimer); session.renewTimer = undefined; }
     for (const [cid, waiter] of this.canvasAgentHelloWaiters) { clearTimeout(waiter.timer); waiter.reject(new Error("canvas_agent_offline")); this.canvasAgentHelloWaiters.delete(cid); }
-    this.update({ status: "offline", syncProgress: undefined });
+    this.resetLatencyMeasurement();
+    this.update({ status: "offline", latency: undefined, syncProgress: undefined });
     if (this.closed || !scheduleReconnect || this.cacheFull) return;
     const browserPeerUnavailable = this.state.routeDiagnosis?.code === "browser-peer-route-unavailable";
     if (!browserPeerUnavailable) this.browserPeerFailures = 0;
@@ -1176,7 +1247,7 @@ export class HubConnection {
     try {
       const chosen = await this.selectRoute(); if (!currentProbe()) return;
       const active = this.state.routeHealth?.find(probe => probe.url === this.state.route?.url);
-      if (active?.latency !== undefined) this.update({ latency: active.latency });
+      if (this.wsLatency === undefined && active?.latency !== undefined) this.update({ latency: active.latency });
       const candidate = this.state.routeHealth?.find(probe => probe.url === chosen.route.url);
       if (chosen.route.url === this.state.route?.url || !candidate || !this.routePerformance.promising(candidate, active, Date.now())) { this.preferred = undefined; return; }
       const previous = this.preferred;

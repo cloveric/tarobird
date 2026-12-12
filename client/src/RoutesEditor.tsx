@@ -66,7 +66,7 @@ export function RoutesEditor({ connection, dirtyChange, busyChange, localHost = 
   return <div className="routes-settings">
     <div className="connection-summary" data-status={state.status}>
       <span className="connection-dot" aria-hidden="true"/>
-      <div><strong>{online ? t("已连接") : state.status === "connecting" ? t("正在连接…") : t("未连接")}</strong><span>{online && state.route ? <>{t("正在使用「{0}」", title(state.route))}{state.latency !== undefined && t(" · 延迟 {0} ms", state.latency)}</> : summaryError ? summaryError : t("正在检测已保存线路的可达性与主机身份。")}</span></div>
+      <div><strong>{online ? t("已连接") : state.status === "connecting" ? t("正在连接…") : t("未连接")}</strong><span>{online && state.route ? <>{t("正在使用「{0}」", title(state.route))}{state.latency !== undefined && <span title={t("到主机的往返延迟")}>{t(" · 延迟 {0} ms", state.latency)}</span>}</> : summaryError ? summaryError : t("正在检测已保存线路的可达性与主机身份。")}</span></div>
       {!online && <button type="button" className="secondary connection-retry" disabled={state.status === "connecting"} onClick={() => connection.resume(true)}>{t("重新连接")}</button>}
     </div>
     {!online && !connection.isReadOnly && <div className="connection-checks" role="region" aria-label={t("连不上时先检查")}>
@@ -85,6 +85,7 @@ export function RoutesEditor({ connection, dirtyChange, busyChange, localHost = 
       {!localHost && <details className="settings-help"><summary>{t("线路如何切换")}</summary><ExplanationList items={[
         { label: t("自动选择"), description: t("同时检查多条线路，结合近期稳定性和响应速度选择；消息只通过当前线路发送。") },
         { label: t("稳定切换"), description: t("更快的线路持续稳定后，在空闲时切换；发送消息、保存设置或传输文件时不会主动切换。") },
+        { label: t("往返延迟"), description: t("显示的是当前已建立连接下到主机的实时心跳往返耗时，不含首次建连与加密握手时间。") },
       ]}/></details>}
       <HostRoutesStatus connection={connection} view={hostView}/>
       <ol className="saved-routes">{orderedRoutes(connection.identity.routes).map((route, index) => { const routeStatus = routeState(route); return <li key={route.url}><span className="saved-route-index" aria-hidden="true">{index + 1}</span><div><strong>{title(route)}</strong><span>{route.url}</span></div>{routeStatus && <small className="route-state" data-tone={routeStatus.tone}>{routeStatus.label}</small>}</li>; })}{entries.map((entry, index) => <li key={`host-entry-${entry.route.url}`} data-host-entry={entry.mode}><span className="saved-route-index" aria-hidden="true">{connection.identity.routes.length + index + 1}</span><div><strong>{entry.mode === "lan" ? t("局域网") : "Tailscale"}</strong><span>{entry.route.url}</span></div><small className="route-state" data-tone={entry.listening && !entry.confirmationRequired ? "current" : "warn"}>{entry.confirmationRequired ? t("地址需确认") : entry.listening ? t("已就绪") : t("等待网络连接")}</small></li>)}</ol>
