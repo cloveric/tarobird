@@ -30,6 +30,8 @@ import { z } from "zod";
 import { CHUNK_BYTES, blocksText, conversationSchema, idSchema, messageSchema, type Block, type CardElement, type Conversation, type Json, type Message } from "../client-protocol/index.js";
 import { newId } from "../hub/store.js";
 import { withChannelProfile } from "./platform-profile.js";
+import { recordFinalArtifact } from "../core/channel-profile.js";
+import { messageAttachmentIds } from "../client-protocol/forwarding.js";
 import type { CardUpdateOptions, CoreFetchedMessage, CoreRuntimeChannelLike, CoreSendOptions, CoreStreamControllerLike } from "../core/types.js";
 import { translateCard } from "./card-translator.js";
 import { GatewayTransport, type GatewayCallMeta, type GatewayDeliveryMessage } from "./transport.js";
@@ -748,6 +750,7 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
     const runSegment = runSegmentAnchor.extend({
       index: z.number().int().nonnegative(),
       priorAnchors: z.array(runSegmentAnchor).max(64).optional(),
+      fileMessageIds: z.array(idSchema).optional(),
     }).strict().safeParse(appRunSegment);
     let translated = translateCard(fallback, () => this.transport.options.onWarning?.("card_property_preserved"));
     const queue = queueNoticeSchema.safeParse(appQueue);
@@ -881,6 +884,7 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
         blocks[0] = widgetFallback; published = await publish();
       }
       const message = messageSchema.parse(published);
+      if (messageAttachmentIds(message.blocks).size) recordFinalArtifact(message);
       this.rememberMessage(message); return { messageId: id };
     } finally { prepared?.afterPublish?.(); }
   }
@@ -905,6 +909,7 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
       : input.kind === "audio" ? { type: "audio", attachmentId, name: input.name }
       : { type: "file", attachmentId, name: input.name, size: input.bytes.length, mime: input.mime });
     const message = messageSchema.parse(await this.transport.request("publish", { id: input.messageId, conversationId: input.conversationId, replyTo: input.replyTo, blocks, version: 1, status: "complete" }));
+    recordFinalArtifact(message);
     this.rememberMessage(message);
     return { messageId: message.id };
   }
@@ -937,6 +942,7 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
         : { type: "file", attachmentId: artifact.attachmentId, name: artifact.name, size: artifact.bytes.length, mime: artifact.mime });
     }
     const message = messageSchema.parse(await this.transport.request("publish", { id: input.messageId, conversationId: input.conversationId, replyTo: input.replyTo, blocks, version: 1, status: "complete" }));
+    recordFinalArtifact(message);
     this.rememberMessage(message);
     return { messageId: message.id };
   }

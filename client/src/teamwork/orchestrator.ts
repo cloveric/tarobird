@@ -3,7 +3,7 @@ import { MESSAGE_ATTACHMENT_LIMIT, blocksText, type Block, type CardElement, typ
 import { backgroundTaskNotice, backgroundTaskStatus } from "../../../src/client-protocol/background-task.js";
 import { engineTaskSnapshotSchema } from "../../../src/client-protocol/engine-tasks.js";
 import {
-  hasPendingTeamworkCard, isTeamworkConfirmationCard, resolveTeamworkConfirmation, teamworkConfirmationSources,
+  hasPendingTeamworkCard, isTeamworkConfirmationCard, resolveTeamworkConfirmation, teamworkConfirmationSources, teamworkConfirmedFiles,
 } from "../../../src/client-protocol/teamwork-confirmation.js";
 import { messagePageSchema } from "../../../src/client-protocol/message-deletion.js";
 import { anyRun, isRunActive, nativeRun, runFinalAnswer, runPageSchema, scopedJournal, type RunEntry } from "../../../src/client-protocol/run.js";
@@ -220,16 +220,19 @@ async function readRetryArtifacts(
 ): Promise<TeamworkArtifactRef[]> {
   const belongsToBot = (message: Message) => message.conversationId === conversationId &&
     message.authorType === "bot" && message.authorId === botId && message.status === "complete" && !isQuestionFormMessage(message);
-  const matchesSource = (message: Message, sources: string[]) => {
+  const matchesSource = (message: Message, sources: string[], files: string[]) => {
+    if (files.includes(message.id)) return true;
     const boundTo = teamworkConfirmationSources(message.blocks);
     return sources.every(id => boundTo.includes(id));
   };
   const cached = await connection.cache.messages(conversationId).catch(() => []);
   const cachedReply = cached.find(message => message.id === replyId && belongsToBot(message));
-  if (cachedReply && (!cachedReply.replyTo || cached.some(message => message.id === cachedReply.replyTo))) {
+  const cachedFiles = cachedReply ? teamworkConfirmedFiles(cachedReply.blocks) : [];
+  if (cachedReply && cachedFiles.every(id => cached.some(m => m.id === id && belongsToBot(m) && m.replyTo === cachedReply.replyTo)) &&
+    (!cachedReply.replyTo || cached.some(message => message.id === cachedReply.replyTo))) {
     const sources = teamworkConfirmationSources(cachedReply.blocks).filter(id => id !== cachedReply.replyTo);
     const replies = cachedReply.replyTo
-      ? cached.filter(message => message.replyTo === cachedReply.replyTo && belongsToBot(message) && matchesSource(message, sources))
+      ? cached.filter(message => message.replyTo === cachedReply.replyTo && belongsToBot(message) && matchesSource(message, sources, cachedFiles))
       : [cachedReply];
     return extractMessageArtifacts(replies, hostPublicKey);
   }
@@ -238,7 +241,7 @@ async function readRetryArtifacts(
   const filesByInput = new Map<string, { message: Message; files: TeamworkArtifactRef[] }[]>();
   const inputs = new Set<string>();
   const cursors = new Set<string>();
-  let anchor: { replyTo?: string; files: TeamworkArtifactRef[]; sources: string[] } | undefined;
+  let anchor: { replyTo?: string; files: TeamworkArtifactRef[]; fileIds: string[]; sources: string[] } | undefined;
   let before: string | undefined;
   try {
     do {
@@ -253,7 +256,10 @@ async function readRetryArtifacts(
         if (message.authorType === "user") inputs.add(message.id);
         if (!belongsToBot(message)) continue;
         const files = extractMessageArtifacts([message], hostPublicKey);
-        if (message.id === replyId) anchor = { replyTo: message.replyTo, files, sources: teamworkConfirmationSources(message.blocks).filter(id => id !== message.replyTo) };
+        if (message.id === replyId) anchor = {
+          replyTo: message.replyTo, files, fileIds: teamworkConfirmedFiles(message.blocks),
+          sources: teamworkConfirmationSources(message.blocks).filter(id => id !== message.replyTo),
+        };
         if (message.replyTo && files.length) {
           const batches = filesByInput.get(message.replyTo) ?? [];
           batches.push({ message, files });
@@ -263,9 +269,10 @@ async function readRetryArtifacts(
       if (anchor && !anchor.replyTo) return anchor.files;
       if (anchor?.replyTo && (inputs.has(anchor.replyTo) || !page.nextBefore)) {
         // Host history is newest-first. Restore the reply order seen on a live turn.
-        const sources = anchor.sources;
-        return filesByInput.get(anchor.replyTo)?.reverse()
-          .flatMap(({ message, files }) => matchesSource(message, sources) ? files : []) ?? [];
+        const { sources, fileIds } = anchor;
+        const batches = filesByInput.get(anchor.replyTo) ?? [];
+        if (fileIds.some(id => !batches.some(row => row.message.id === id))) break;
+        return batches.reverse().flatMap(({ message, files }) => matchesSource(message, sources, fileIds) ? files : []);
       }
       before = page.nextBefore;
       if (before && cursors.has(before)) break;

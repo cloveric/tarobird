@@ -67,6 +67,17 @@ export function teamworkConfirmationSources(blocks: readonly Block[]): string[] 
     ? block.extra.teamworkConfirmedBy.filter((id): id is string => typeof id === "string") : []);
 }
 
+/** Only the completed continuation can name sibling files from its final delivery. */
+export function teamworkConfirmedFiles(blocks: readonly Block[]): string[] {
+  return blocks.flatMap(block => {
+    if (block.type !== "card" || !Array.isArray(block.extra?.teamworkConfirmedBy) ||
+      !block.extra.teamworkConfirmedBy.length || nativeRun(block)?.phase !== "done") return [];
+    const segment = block.extra.nativeRunSegment;
+    if (!segment || typeof segment !== "object" || Array.isArray(segment) || !Array.isArray(segment.fileMessageIds)) return [];
+    return segment.fileMessageIds.filter((id): id is string => typeof id === "string");
+  });
+}
+
 function confirmedBy(reply: Reply, id: string): boolean {
   return teamworkConfirmationSources(reply.blocks).includes(id);
 }
@@ -118,7 +129,16 @@ export function resolveTeamworkConfirmation<T extends Reply>(
 
   const resumed = replies.filter(reply => gates.every(gate => confirmedBy(reply, gate.id)));
   if (resumed.length && !resumed.some(isActive) && resumed.some(hasSuccessfulRun)) {
-    return { state: "ready", replies: resumed.filter(reply => reply.status === "complete") };
+    const complete = resumed.filter(reply => reply.status === "complete");
+    const files = new Set(complete.flatMap(reply => teamworkConfirmedFiles(reply.blocks)));
+    if (files.size) {
+      // A client can observe the terminal card before its sibling messages.
+      // Never finish early or substitute a pre-confirmation draft.
+      const siblings = replies.filter(reply => files.has(reply.id) && reply.status === "complete");
+      if (siblings.length !== files.size) return { state: "awaiting" };
+      return { state: "ready", replies: [...siblings, ...complete] };
+    }
+    return { state: "ready", replies: complete };
   }
 
   // Separately queued continuations are rooted at the answered card, and may

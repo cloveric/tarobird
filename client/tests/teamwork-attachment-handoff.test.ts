@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { createRunRecord, summarizeRun } from "../../src/core/run-record.js";
 import type { Block, Message } from "../../src/client-protocol/index.js";
 import { teamworkWorkflowConfigSchema, type TeamworkRun } from "../../src/client-protocol/teamwork.js";
 import type { AdhdHost } from "../src/AdhdBoard.js";
@@ -141,11 +142,12 @@ it("reuses an existing zero-length attachment in its own conversation", async ()
 });
 
 
-it.each(["available", "Host history only", "Host history on legacy WebKit", "unavailable"] as const)(
+it.each(["available", "Host history only", "Host history on legacy WebKit", "unavailable", "confirmed in cache", "confirmed in history"] as const)(
   "retries an all-input join when the completed sibling's attachment reply is %s",
   async siblingState => {
     const legacyWebKit = siblingState === "Host history on legacy WebKit";
-    const usesHostHistory = siblingState === "Host history only" || legacyWebKit;
+    const confirmed = siblingState === "confirmed in cache" || siblingState === "confirmed in history";
+    const usesHostHistory = siblingState === "Host history only" || legacyWebKit || siblingState === "confirmed in history";
     if (legacyWebKit) {
       vi.stubGlobal("AbortSignal", new Proxy(AbortSignal, {
         get(target, property, receiver) {
@@ -165,12 +167,22 @@ it.each(["available", "Host history only", "Host history on legacy WebKit", "una
       ...siblingReply, id: "previous_input", authorType: "user", authorId: "owner", replyTo: undefined, blocks: [],
     };
     const firstReply = { ...siblingReply, id: "sibling_first", blocks: [fileBlock(1)] };
-    const finalReply = { ...siblingReply, id: "sibling_final", blocks: [fileBlock(2)] };
+    const finalReply: Message = { ...siblingReply, id: "sibling_final", blocks: [fileBlock(2)] };
+    const draft: Message = { ...siblingReply, id: "draft", blocks: [fileBlock(3)] };
+    if (confirmed) finalReply.blocks.push({
+      type: "card", elements: [], extra: {
+        nativeRun: { ...summarizeRun(createRunRecord(), "done") },
+        teamworkConfirmedBy: ["question"],
+        nativeRunSegment: { index: 1, fileMessageIds: [firstReply.id] },
+      },
+    });
     const unrelated = { ...siblingReply, id: "unrelated_reply", replyTo: "unrelated_input", blocks: [fileBlock(3)] };
-    f.messages.sibling = siblingState === "available" ? [siblingInput, firstReply, finalReply, unrelated] : [];
+    const earlier = confirmed ? [draft, firstReply] : [firstReply];
+    f.messages.sibling = siblingState === "available" || siblingState === "confirmed in cache"
+      ? [siblingInput, ...earlier, finalReply, unrelated] : [];
     if (usesHostHistory) {
       f.source.http.mockImplementation(async (route: string) => route.endsWith("?before=sibling_final")
-        ? { messages: [firstReply, siblingInput] }
+        ? { messages: [...earlier].reverse().concat(siblingInput) }
         : { messages: [unrelated, finalReply], nextBefore: "sibling_final" });
     }
     const run: TeamworkRun = {

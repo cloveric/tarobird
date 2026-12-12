@@ -1970,6 +1970,7 @@ export class HubStore {
   }
   private extractNativeRunSegment(blocks: Block[]): {
     index: number;
+    fileMessageIds?: string[];
     afterMessageId?: string;
     afterActionId?: string;
     afterClientMsg?: { userId: string; requestId: string };
@@ -1991,6 +1992,8 @@ export class HubStore {
         : undefined;
       return {
         index: rec.index,
+        ...(Array.isArray(rec.fileMessageIds)
+          ? { fileMessageIds: rec.fileMessageIds.filter((id): id is string => typeof id === "string") } : {}),
         ...(own ?? {}),
         ...(priorAnchors && priorAnchors.length > 0 ? { priorAnchors } : {}),
       };
@@ -2259,6 +2262,20 @@ export class HubStore {
         confirmedBy.push(replyTo);
       }
     }
+    // The file and the run are separate publications. Only accept delivery
+    // receipts for completed attachments from this exact Bot, chat and input.
+    const fileMessageIds: string[] = [];
+    if (replyTo && confirmedBy.length && incomingSegment?.fileMessageIds?.length) {
+      const rows = await this.db.all<{ id: string; blocks_json: string }>(`
+        SELECT id,blocks_json FROM messages WHERE id IN (SELECT value FROM json_each(?))
+          AND conversation_id=? AND author_type='bot' AND author_id=? AND reply_to=? AND status='complete'
+      `, [JSON.stringify(incomingSegment.fileMessageIds), input.conversationId, botId, replyTo]);
+      const files = new Set(rows.filter(row => messageAttachmentIds(JSON.parse(row.blocks_json)).size).map(row => row.id));
+      for (const id of new Set(incomingSegment.fileMessageIds)) {
+        if (!files.has(id)) throw new HubError("invalid_run_attachment", 409);
+        fileMessageIds.push(id);
+      }
+    }
     const wasConfirmation = old?.blocks.some(block => block.type === "card" && isTeamworkConfirmationCard(block));
     const createdAt = old?.createdAt ?? await this.resolveBotMessageCreatedAtInTransaction(botId, input.conversationId, replyTo, incomingSegment);
     const messageId = input.id ?? (incomingSegment && incomingSegment.index > 0
@@ -2268,7 +2285,7 @@ export class HubStore {
       if (block.type !== "card") return block;
       const hasPlanActivity = block.extra?.[RUN_PLAN_ACTIVITY] !== undefined;
       const seg = block.extra?.nativeRunSegment;
-      const hasSegAnchor = Boolean(seg && typeof seg === "object" && !Array.isArray(seg) && ("afterMessageId" in seg || "afterActionId" in seg || "afterClientMsg" in seg || "priorAnchors" in seg));
+      const hasSegAnchor = Boolean(seg && typeof seg === "object" && !Array.isArray(seg) && ("afterMessageId" in seg || "afterActionId" in seg || "afterClientMsg" in seg || "priorAnchors" in seg || "fileMessageIds" in seg));
       const confirmation = wasConfirmation || isTeamworkConfirmationCard(block);
       const hasConfirmationProof = block.extra?.teamworkConfirmedBy !== undefined;
       if (!hasPlanActivity && !hasSegAnchor && !confirmation && !hasConfirmationProof && !confirmedBy.length) return block;
@@ -2277,7 +2294,13 @@ export class HubStore {
       if (confirmation) extra.teamworkConfirmation = true;
       if (confirmedBy.length && nativeRun(block)?.phase === "done") extra.teamworkConfirmedBy = confirmedBy;
       if (hasPlanActivity) delete extra[RUN_PLAN_ACTIVITY];
-      if (hasSegAnchor && incomingSegment !== undefined) extra.nativeRunSegment = { index: incomingSegment.index };
+      if (hasSegAnchor) {
+        if (incomingSegment) extra.nativeRunSegment = {
+          index: incomingSegment.index,
+          ...(fileMessageIds.length && nativeRun(block)?.phase === "done" ? { fileMessageIds } : {}),
+        };
+        else delete extra.nativeRunSegment;
+      }
       return { ...block, extra };
     })), status: input.status ?? "complete", version: supersedeAutoSeal ? old!.version + 1 : (input.version ?? ((old?.version ?? 0) + 1)), ...(replyTo ? { replyTo } : {}), createdAt });
     validatePublication?.(message.blocks, old?.blocks ?? []);

@@ -8,6 +8,8 @@ import type { GatewayChannel } from "../src/gateway/channel.js";
 import { hashSecret } from "../src/hub/auth.js";
 import { messageHostId, BotMessages } from "../src/hub/bot-messages.js";
 import { HubServer } from "../src/hub/server.js";
+import { teamworkFinalReply } from "../src/client-protocol/teamwork-reply.js";
+import { readTeamworkConfirmation } from "../src/hub/teamwork-confirmation.js";
 import { HubTeamworkRunner } from "../src/hub/teamwork-runner.js";
 import { deferred } from "./helpers/deferred.js";
 import { blocksText, type CardElement } from "../src/client-protocol/index.js";
@@ -325,7 +327,7 @@ describe("Cross-Host Team work handoff question instructions", () => {
       await b.store.enqueueAction("owner", action.clientActionId, action, "target", conversationId, {
         ...action, userId: "owner", tag: "button", name: button.name ?? "", value: button.value ?? {},
       });
-      await b.dispatchActions("target");
+      await b["dispatchActions"]("target");
       await vi.waitFor(() => expect(resumed).toHaveBeenCalledOnce(), { timeout: 8_000 });
       expect(resumed.mock.calls[0]![0]).toContain("Wait");
       await vi.waitFor(async () => {
@@ -347,6 +349,69 @@ describe("Cross-Host Team work handoff question instructions", () => {
       resume.resolve();
       if (remote) followup.close();
     }
+  }, 30_000);
+
+  it.each(["caption", "file-only", "streamed", "cumulative", "native"] as const)(
+    "keeps only the final file of a synchronous approval (%s)", async mode => {
+    const workspace = path.join(root, "bots", "target", "workspace");
+    await mkdir(workspace, { recursive: true });
+    const report = path.join(workspace, "report.txt");
+    await writeFile(report, "final");
+    const draftFile = path.join(workspace, "draft", "report.txt");
+    await mkdir(path.dirname(draftFile), { recursive: true });
+    await writeFile(draftFile, "earlier");
+    await attachTargetGateway(async turn => {
+      const prefix = mode === "cumulative" ? `Draft\n[send-file:${draftFile}]` : "Draft";
+      if (mode === "streamed" || mode === "cumulative") await turn.onEngineEvent?.({ type: "assistant_text", text: prefix });
+      await turn.onApprovalRequest!({
+        engine: "claude", toolName: "AskUserQuestion",
+        toolInput: { questions: [{ header: "[本人确认] Report", question: "Use this report?",
+          options: [{ label: "Use" }, { label: "Wait" }] }] },
+      });
+      if (mode === "native") {
+        await turn.appPlatformTools!.call({
+          name: "app_send_file", arguments: { path: report, kind: "file" },
+          callId: "approved-file", sessionId: "review", abortSignal: turn.abortSignal!,
+        });
+        return { text: "Final report" };
+      }
+      const caption = mode === "caption" ? "Final report" : mode === "cumulative" ? prefix : "";
+      return { text: `${caption}\n[send-file:${report}]` };
+    });
+    const chat = await b.store.createConversation("owner", ["target"], "Review", "report_chat");
+    const workflow = await b.teamworks.create("owner", { config: {
+      name: "Confirm report", questionPolicy: "auto_resolve", nodes: [{
+        id: "review", kind: "bot", hostId: messageHostId(b.auth.publicKey), hostPublicKey: b.auth.publicKey,
+        hostName: "Windows", botId: "target", botName: "Target", conversationId: chat.id, x: 0, y: 0,
+      }], edges: [],
+    } });
+    const run = await b.teamworkRunner.start("owner", workflow.id, { goal: "Review" });
+    const state = async () => (await b.teamworks.detail("owner", workflow.id)).runs.find(r => r.id === run.id)!.nodeStates.review!;
+    await vi.waitFor(async () => expect((await state()).status).toBe("blocked"), { timeout: 10_000 });
+    const { lastInputMessageId: inputId, pendingApproval } = await state();
+    const card = await b.store.messageForUser("owner", pendingApproval!.messageId);
+    const find = (items: CardElement[]): CardElement | undefined => items.reduce<CardElement | undefined>(
+      (hit, el) => hit ?? (el.name === "askq_submit" ? el : find(el.children ?? [])), undefined);
+    const button = card.blocks.flatMap(block => block.type === "card" ? find(block.elements) ?? [] : [])[0]!;
+    const draft = await channel!.send(chat.id, { file: { source: Buffer.from("draft"), fileName: "report.txt" } }, { replyTo: inputId });
+    const action = { v: 1 as const, type: "interaction.submit" as const, conversationId: chat.id, messageId: card.id,
+      actionId: button.actionId!, clientActionId: "owner_confirm", values: { q0: "0" } };
+    await b.store.enqueueAction("owner", action.clientActionId, action, "target", chat.id, {
+      ...action, userId: "owner", tag: "button", name: button.name ?? "", value: button.value ?? {},
+    });
+    await b["dispatchActions"]("target");
+    await vi.waitFor(async () => expect((await state()).status).toBe("completed"), { timeout: 10_000 });
+    const { confirmation, replies } = await readTeamworkConfirmation(b.store, chat.id, "target", inputId!);
+    const files = replies.filter(row => row.blocks.some(block => block.type === "file"));
+    expect(files).toHaveLength(2);
+    expect(confirmation.state).toBe("ready");
+    if (confirmation.state !== "ready") throw new Error("missing confirmed output");
+    const terminal = confirmation.replies.find(row => row.blocks.some(block => block.type === "card" && block.extra?.teamworkConfirmedBy));
+    expect(terminal).toBeDefined();
+    expect((await state()).lastMessageId).toBe(terminal!.id);
+    expect(teamworkFinalReply(confirmation.replies)?.reply.id).toBe(terminal!.id);
+    expect(confirmation.replies.map(row => row.id)).not.toContain(draft.messageId);
+    expect(confirmation.replies.map(row => row.id)).toContain(files.find(row => row.id !== draft.messageId)!.id);
   }, 30_000);
 
   it.each(["omitted_capability", "legacy_route_forbidden"] as const)(
