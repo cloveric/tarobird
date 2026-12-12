@@ -5,6 +5,7 @@ import { setLocale } from "../../src/i18n.js";
 import type { HubConnection } from "../../src/connection.js";
 import type { ScreenUdpStatus } from "../../../src/client-protocol/screen-metrics.js";
 import { SCREEN_RTC_INPUT_CHANNEL, SCREEN_RTC_SEQUENCE_START } from "../../../src/client-protocol/screen-rtc.js";
+import { SCREEN_FLIGHT_MIN } from "../../../src/client-protocol/screen-quality.js";
 import { writeScreenFrame } from "../../../src/client-protocol/screen-wire.js";
 import "../../src/styles.css";
 import "../../src/side-conversation.css";
@@ -23,8 +24,32 @@ const initialUdpStatus:ScreenUdpStatus|undefined=query.get("udp")==="on"?{enable
 const audioOn=query.get("audio")==="on";
 const state={hostUdpStatus:initialUdpStatus,canManage:query.has("can-manage"),settingsOpened:0,refuseControl:false,commands:[] as any[],requests:[] as any[],rtcRequestsLog:[] as any[],delayStop:false,failStop:false,rejectQuality:false,unconfirmedQuality:false,resumeStop:undefined as (()=>void)|undefined,events:[] as string[],opens:[] as any[],stops:[] as string[],seq:0,generation:1,width:1280,height:720,port:undefined as MessagePort|undefined,timer:0,active:false,delayOpen:false,resumeOpen:undefined as (()=>void)|undefined,rtcMockConnected:query.get("rtc")==="mock",rtcMockFail:query.get("rtc")==="fail"};
 const session={id:"screen_fixture",desktopId:"desktop_mini",deviceId:"viewer",deviceName:"MacBook",generation:"generation_fixture",display,controlAllowed:true,state:"viewing",createdAt:Date.now()};
-function frame(){if(!state.active||mockRtcActiveNonce)return;const bytes=writeScreenFrame({key:true,codec:["qhd","sharp"].includes(state.requests.at(-1)?.quality)?"h264":"vp8",sequence:++state.seq,geometryRevision:1,streamGeneration:state.generation,captureMs:Date.now(),width:state.width,height:state.height},new Uint8Array([1,2,3]));state.port!.postMessage(bytes.buffer);}
-function stream(){state.port!.postMessage({type:"stream",streamGeneration:state.generation,geometryRevision:1,codec:["qhd","sharp"].includes(state.requests.at(-1)?.quality)?"h264":"vp8",codecString:["qhd","sharp"].includes(state.requests.at(-1)?.quality)?"avc1.640028":"vp8",width:state.width,height:state.height,contentRect:{x:0,y:0,width:state.width,height:state.height}});frame();}
+// The synthetic source has no negotiated flight, just like a legacy target.
+// A native fullscreen transition can pause repaint while timers keep firing.
+// Resume when frames are acknowledged, without producing an artificial backlog.
+const inFlight = new Set<number>();
+function frame() {
+  if (!state.active || mockRtcActiveNonce || inFlight.size >= SCREEN_FLIGHT_MIN) return;
+  const sequence = ++state.seq;
+  const bytes = writeScreenFrame({
+    key: true, codec: ["qhd", "sharp"].includes(state.requests.at(-1)?.quality) ? "h264" : "vp8",
+    sequence, geometryRevision: 1, streamGeneration: state.generation, captureMs: Date.now(),
+    width: state.width, height: state.height,
+  }, new Uint8Array([1, 2, 3]));
+  inFlight.add(sequence);
+  state.port!.postMessage(bytes.buffer);
+}
+function stream() {
+  inFlight.clear();
+  const hd = ["qhd", "sharp"].includes(state.requests.at(-1)?.quality);
+  state.port!.postMessage({
+    type: "stream", streamGeneration: state.generation, geometryRevision: 1,
+    codec: hd ? "h264" : "vp8", codecString: hd ? "avc1.640028" : "vp8",
+    width: state.width, height: state.height,
+    contentRect: { x: 0, y: 0, width: state.width, height: state.height },
+  });
+  frame();
+}
 let pending=false;
 let controlling=false;
 function status(nextControlling=false,reason?:string){controlling=nextControlling;state.port!.postMessage({type:"state",session:{...session,state:nextControlling?"controlling":"viewing",...(reason?{reason}:{})},streamGeneration:state.generation,serverTime:Date.now(),...(pending?{controlPending:true}:{}),...(nextControlling?{lease:{id:"l".repeat(43),expiresAt:Date.now()+6000,challenge:"c".repeat(43),challengeExpiresAt:Date.now()+3000}}:{})});}
@@ -32,7 +57,44 @@ function status(nextControlling=false,reason?:string){controlling=nextControllin
  if(command==="desktop_window_read")return (window as any).screenReadNativeWindow?.()??{fullscreen:!!document.fullscreenElement,fullscreenTransitioning:false};
  if(command==="screen_viewer_open"){
   state.opens.push(args);state.active=true;state.seq=0;state.generation=1;state.width=1280;state.height=720;pending=false;controlling=false;clearInterval(state.timer);const channel=new MessageChannel();state.port=channel.port1;
-  channel.port1.onmessage=({data})=>{state.commands.push(data);if(data.type==="ack"){state.port!.postMessage({type:"frame-ready",sessionId:session.id,generation:session.generation,streamGeneration:state.generation,frameSequence:data.frameSequence,expiresAt:Date.now()+2000});if(pending){pending=false;status(true);}}else if(data.type==="control"){if(state.refuseControl){state.port!.postMessage({type:"control-refused"});}else{pending=true;state.generation++;if(mockRtcActiveNonce){status(false);}else{stream();}}}else if(data.type==="keyframe"){pending=false;state.generation++;status(false);stream();}else if(data.type==="release"){pending=false;status(false);}else if(data.type==="visibility"){state.active=data.visible;if(!data.visible){pending=false;controlling=false;state.generation++;}else stream();}else if(data.type==="disconnect"){state.active=false;pending=false;controlling=false;}};
+  channel.port1.onmessage = ({ data }) => {
+    if (state.port !== channel.port1) return;
+    state.commands.push(data);
+    if (data.type === "ack") {
+      if (data.frameSequence < SCREEN_RTC_SEQUENCE_START) {
+        if (!inFlight.has(data.frameSequence)) return;
+        // As in the capture service, TCP credit is cumulative within a stream.
+        for (const sequence of inFlight) if (sequence <= data.frameSequence) inFlight.delete(sequence);
+      }
+      channel.port1.postMessage({
+        type: "frame-ready", sessionId: session.id, generation: session.generation,
+        streamGeneration: state.generation, frameSequence: data.frameSequence, expiresAt: Date.now() + 2000,
+      });
+      if (pending) { pending = false; status(true); }
+    } else if (data.type === "control") {
+      if (state.refuseControl) { channel.port1.postMessage({ type: "control-refused" }); return; }
+      pending = true;
+      state.generation++;
+      if (mockRtcActiveNonce) status(false);
+      else stream();
+    } else if (data.type === "keyframe") {
+      pending = false;
+      state.generation++;
+      status(false);
+      stream();
+    } else if (data.type === "release") {
+      pending = false;
+      status(false);
+    } else if (data.type === "visibility") {
+      state.active = data.visible;
+      if (!data.visible) { pending = false; controlling = false; state.generation++; }
+      else stream();
+    } else if (data.type === "disconnect") {
+      state.active = false;
+      pending = false;
+      controlling = false;
+    }
+  };
   window.postMessage({type:"tarobot:screen-port:v1",channelId:args.channelId,sessionId:session.id},location.origin,[channel.port2]);setTimeout(()=>{status();stream();},20);state.timer=window.setInterval(frame,500);if(state.delayOpen)await new Promise<void>(resolve=>state.resumeOpen=resolve);return{sessionId:session.id};
  }
  if(command==="screen_viewer_close"){state.active=false;pending=false;controlling=false;clearInterval(state.timer);clearInterval(mockRtcTimer);mockRtcTimer=0;mockRtcActiveNonce="";mockRtcHadFrames=false;state.stops.push(args.sessionId);state.port?.close();return null;}return null;
