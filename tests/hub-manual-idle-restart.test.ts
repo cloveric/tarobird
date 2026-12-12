@@ -247,6 +247,14 @@ it.each(["drain", "CLI update", "shutdown"] as const)("fences a cancellation rac
     await command(worker, "fixture.unblock");
     await vi.waitFor(() => expect(worker.child.exitCode).toBe(75), wait);
     await vi.waitFor(async () => expect(await status(id)).toMatchObject({ phase: "replaced" }), wait);
+    expect((await status(id)).maintenance).toBeUndefined();
+    const replacement = workers.at(-1)!;
+    await seen(replacement, "fixture.ready");
+    await command(replacement, "fixture.block");
+    const nextWait = await restart(id, "manual_after_update");
+    expect(nextWait).toMatchObject({ phase: "waiting", canCancel: true });
+    expect(nextWait.maintenance).toBeUndefined();
+    expect(await cancel(id, nextWait.generation!)).toMatchObject({ status: 200, body: { phase: "cancelled" } });
   } else {
     expect(await (hub.dispatch.workers as BotManager).restartStatus(id)).toMatchObject({ phase: "retiring", canCancel: false });
     expect(await request(restartPath(id))).toMatchObject({ status: 503, body: { error: "hub_stopping" } });

@@ -11,6 +11,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { HubConnection, Bot } from "./connection.js";
 type Usage = { totalInputTokens: number; totalOutputTokens: number; totalCostUsd: number; requestCount: number; unmeteredRequestCount?: number };
 type OperationBot = Bot & { status?: { engine?: string; activeTurns: number; queued: number; approvals: number; usage: Usage | null; usageSource?: "current" | "last-good" | null }; restart?: BotRestartStatus };
+type LocalRestartRequest = { previousGeneration?: string; phase?: "requesting" | "unconfirmed" };
 type Status = { hub: { uptimeSeconds: number; memoryBytes: number; routes: string[]; clients: number }; instances: OperationBot[] };
 
 const blockerLabels: Record<RestartBlocker["type"], string> = {
@@ -22,10 +23,12 @@ const blockerLabels: Record<RestartBlocker["type"], string> = {
 function restartInProgress(restart?: BotRestartStatus) {
   return !!restart && !["none", "replaced", "cancelled"].includes(restart.phase);
 }
-function RestartStatus({ restart }: { restart: BotRestartStatus }) {
-  if (restart.phase === "none") return null;
+function RestartStatus({ restart, request }: { restart: BotRestartStatus; request?: LocalRestartRequest }) {
   const pending = restartInProgress(restart);
-  const message = {
+  const superseded = request && request.previousGeneration === restart.generation && !pending;
+  const phase = superseded ? request.phase : restart.phase;
+  if ((!phase || phase === "none") && !restart.maintenance) return null;
+  const message = phase && phase !== "none" && {
     requesting: "正在确认重启请求。",
     unconfirmed: "重启请求尚未确认。",
     waiting: "已排定重启，正在等待 Bot 空闲。",
@@ -33,9 +36,9 @@ function RestartStatus({ restart }: { restart: BotRestartStatus }) {
     replacing: "旧进程已退出，正在等待新进程。",
     replaced: "旧进程已退出，新进程已启动。",
     cancelled: restart.maintenance ? "已取消本次重启等待。" : "已取消等待，恢复派发。",
-  }[restart.phase];
+  }[phase];
   return <div role="status">
-    <p>{t(message)}{pending && restart.waitedSeconds !== undefined && <> {t("已等待 {0} 秒。", restart.waitedSeconds)}</>}</p>
+    {message && <p>{t(message)}{pending && restart.waitedSeconds !== undefined && <> {t("已等待 {0} 秒。", restart.waitedSeconds)}</>}</p>}
     {(pending || restart.maintenance) && <p className="muted">{t("等待期间，新消息保留在主机队列。")}</p>}
     {restart.maintenance && <p>{t(restart.maintenance === "host_drain" ? "主机正在等待各 Bot 收尾。" : "引擎 CLI 更新仍需要重启。")}</p>}
     {(restart.phase === "waiting" || restart.phase === "unconfirmed") && <p className="muted">
@@ -99,6 +102,7 @@ export function OperationsPanel({ connection, close, initialBot, initialView }: 
   const [dashboard, setDashboard] = useState<{ botId: string; name: string } | undefined>(initialView === "dashboard" ? initialBot : undefined);
   const [diagnostic, setDiagnostic] = useState<{ botId: string | null; name: string }>();
   const [status, setStatus] = useState<Status>(); const [error, setError] = useState(""); const [result, setResult] = useState(""); const [busy, setBusy] = useState(false);
+  const [restartRequests, setRestartRequests] = useState<Record<string, LocalRestartRequest>>({});
   useLayoutEffect(() => { if (body.current) body.current.scrollTop = 0; if (panel.current) panel.current.scrollTop = 0; }, [dashboard?.botId, diagnostic?.botId]);
   const back = () => {
     if (busy) return;
@@ -118,18 +122,26 @@ export function OperationsPanel({ connection, close, initialBot, initialView }: 
     return restart;
   };
   const restartBot = async (bot: OperationBot) => {
-    if (bot.restart) {
-      const latest = await readRestart(bot.id);
-      if (restartInProgress(bot.restart) || restartInProgress(latest)) return;
-    }
+    const latest = bot.restart && await readRestart(bot.id);
+    if (restartInProgress(bot.restart) || restartInProgress(latest)) return;
     if (!window.confirm(t("安排 {0} 在当前任务完成后重启？", bot.name))) return;
+    // The Hub keeps the last completed generation until it observes a new one.
+    const markRequest = (phase?: LocalRestartRequest["phase"]) => {
+      if (latest) setRestartRequests(current => ({ ...current, [bot.id]: { previousGeneration: latest.generation, phase } }));
+    };
+    markRequest("requesting");
     try {
       const receipt = await connection.http<{ ok: boolean; result?: { text: string }; error?: string }>(`/api/bots/${bot.id}/restart`, {
         method: "POST", body: JSON.stringify({ receiptId: `restart_${crypto.randomUUID()}` }),
       });
       if (!receipt.ok) throw new Error(receipt.error ?? t("未安排重启"));
-      if (!bot.restart || (await readRestart(bot.id)).phase === "none") setResult(receipt.result?.text ?? t("已安排空闲后重启"));
+      const current = latest && await readRestart(bot.id);
+      markRequest();
+      if (!current || current.phase === "none" || current.generation === latest?.generation) {
+        setResult(receipt.result?.text ?? t("已安排空闲后重启"));
+      }
     } catch (error) {
+      markRequest(error instanceof Error && ["restart_confirmation_unavailable", "operation_interrupted"].includes(error.message) ? "unconfirmed" : undefined);
       if (bot.restart) await readRestart(bot.id).catch(() => undefined);
       throw error;
     }
@@ -167,7 +179,7 @@ export function OperationsPanel({ connection, close, initialBot, initialView }: 
                   <UsageSummary usage={bot.status.usage} engine={bot.status.engine ?? bot.engine}/>
                   {bot.status.usageSource === "last-good" && <p className="muted">{t("当前账本不可读，正在展示最近有效备份，数据可能较旧。")}</p>}
                 </>}
-                {bot.restart && <RestartStatus restart={bot.restart}/>}
+                {bot.restart && <RestartStatus restart={bot.restart} request={restartRequests[bot.id]}/>}
                 <div className="quick-actions">
                   <button onClick={() => setDashboard({ botId: bot.id, name: bot.name })}>{t("详细概览")}</button>
                   <button onClick={() => setDiagnostic({ botId: bot.id, name: bot.name })}>{t("运行记录")}</button>
