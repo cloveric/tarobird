@@ -21,7 +21,14 @@ if (process.argv.includes('--fixture-loopback-turn')) app.commandLine.appendSwit
 
 app.whenReady().then(async () => {
   const [width, height] = process.argv[3] === 'qhd' ? [2560, 1440] : process.argv[3] === 'sharp' ? [3072, 1920] : [640, 360];
-  const synthetic = new BrowserWindow({ show: false, width, height, frame: false, webPreferences: { sandbox: true, backgroundThrottling: false } });
+  // A scaled Windows work area can clamp a hidden window to a different
+  // aspect ratio. Chromium then reports the requested track size but delivers
+  // a narrower VideoFrame, correctly rejected by the HD sender.
+  const fullSize = process.platform === 'win32' && width >= 2560;
+  const synthetic = new BrowserWindow({ show: false, width, height, frame: false,
+    ...(fullSize ? { useContentSize: true, enableLargerThanScreen: true } : {}),
+    webPreferences: { sandbox: true, backgroundThrottling: false } });
+  if (fullSize) synthetic.setContentSize(width, height);
   await synthetic.loadURL(`data:text/html,${encodeURIComponent(`<!doctype html><body style="margin:0"><canvas width="${width}" height="${height}"></canvas><script>
   const canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d');
   let n=0;
