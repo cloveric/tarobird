@@ -58,15 +58,31 @@ test("最近 lists every Host's conversations in one list, newest first, with th
     // No folder or Host headings: one flat list.
     await expect(list.locator(".folder-section, .sidebar-list-heading, .host-section")).toHaveCount(0);
 
-    // A newer reply on the other Host moves its row to the top.
+    // Pairing opened B's only chat, so its visible first reply is read.
+    const deployment = list.locator(`.conversation-row[data-conversation-id="${middle.id}"]`);
+    await expect(deployment).toHaveAttribute("aria-current", "page");
+    await expect(deployment).toContainText("部署完成");
+    await expect(deployment.locator(".unread-badge")).toHaveCount(0);
+
+    // Move away before publishing to B again. A selection in a hidden Host
+    // workspace must not consume the newer reply.
+    const weekly = list.locator(`.conversation-row[data-conversation-id="${oldest.id}"]`);
+    await weekly.click();
+    await expect(workspace(page).getByRole("heading", { name: "周报整理", exact: true })).toBeVisible();
+    await expect(weekly.locator(".unread-badge")).toHaveCount(0);
     await b.store.publishBotMessage("gamma", { conversationId: middle.id, blocks: [{ type: "text", text: "又部署了一次" }] });
     await expect(rows.locator("strong")).toHaveText(["部署检查", "合同条款核对", "周报整理"]);
 
-    // The filters still narrow it.
-    await rows.filter({ hasText: "周报整理" }).click();
-    await sidebar(page).getByRole("group", { name: "筛选会话", exact: true }).getByRole("button", { name: /^未读/ }).click();
-    await expect(rows.locator("strong")).toContainText(["部署检查", "合同条款核对"]);
-    await sidebar(page).getByRole("group", { name: "筛选会话", exact: true }).getByRole("button", { name: "全部", exact: true }).click();
+    // Both Hosts contribute an unread row while the already-read current chat is excluded.
+    const filters = sidebar(page).getByRole("group", { name: "筛选会话", exact: true });
+    const unread = filters.getByRole("button", { name: /^未读/ });
+    await expect(sidebar(page).getByLabel("筛选运行主机", { exact: true })).toHaveValue("");
+    await unread.click();
+    await expect(rows.locator("strong")).toHaveText(["部署检查", "合同条款核对"]);
+    await expect(rows.locator(".inbox-row-host")).toHaveText(["studio-b", "macmini"]);
+    await expect(rows.locator(".unread-badge")).toHaveText(["1", "1"]);
+    await expect(unread.locator(".sidebar-unread-total")).toHaveText("2");
+    await filters.getByRole("button", { name: "全部", exact: true }).click();
 
     // The choice survives a reload.
     await page.reload();
