@@ -472,6 +472,21 @@ CREATE TABLE IF NOT EXISTS group_project_task_steps (
   stage TEXT NOT NULL CHECK(stage IN ('work','review','revision'))
 );
 CREATE INDEX IF NOT EXISTS group_project_steps_task ON group_project_task_steps(task_id);
+-- Only explicit room questions have a deadline. A project step can wait
+-- for several answers but gets exactly one continuation in its own session.
+CREATE TABLE IF NOT EXISTS group_question_waits (
+  handoff_id TEXT PRIMARY KEY REFERENCES group_handoffs(id) ON DELETE CASCADE,
+  task_step_id TEXT REFERENCES group_project_task_steps(handoff_id) ON DELETE CASCADE,
+  retried INTEGER NOT NULL DEFAULT 0,
+  undelivered INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER NOT NULL,
+  outcome TEXT CHECK(outcome IN ('answered','failed','timeout','stopped')),
+  result TEXT,
+  continuation_id TEXT REFERENCES group_handoffs(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS group_wait_open ON group_question_waits(expires_at) WHERE outcome IS NULL;
+CREATE INDEX IF NOT EXISTS group_wait_step ON group_question_waits(task_step_id);
+CREATE INDEX IF NOT EXISTS group_wait_continuation ON group_question_waits(continuation_id);
 -- An ordinary quoted reply can continue one existing project review.
 CREATE TABLE IF NOT EXISTS group_project_review_resumes (
   message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
