@@ -22,6 +22,7 @@ export const catalogV1CapabilitySchema = z.enum([
 export const pluginCapabilitySchema = z.enum([
   ...catalogV1CapabilitySchema.options,
   "runtime.wasm",
+  "bot.bridge",
 ]);
 export type PluginCapability = z.infer<typeof pluginCapabilitySchema>;
 
@@ -98,6 +99,15 @@ export const pluginManifestSchema = z.object({
 export type PluginManifest = z.infer<typeof pluginManifestSchema>;
 
 const binaryPayload = z.instanceof(Uint8Array).refine(value => value.byteLength <= 32 * 1024 * 1024);
+const safeAttachmentFilename = z.string().trim().min(1).max(200).refine(
+  (value) => !/[\\/\x00-\x1f]/.test(value) && value !== "." && value !== "..",
+  "invalid_attachment_filename",
+);
+const botBridgeAttachmentSchema = z.object({
+  filename: safeAttachmentFilename,
+  mime: z.string().trim().min(1).max(128).optional(),
+  content: binaryPayload,
+}).strict();
 const canvasRequest = { protocol: z.literal(PLUGIN_HOST_PROTOCOL), id: z.string().min(1).max(64) };
 const canvasDataKey = z.string().min(1).max(256);
 export const pluginHostRequestSchema = z.discriminatedUnion("method", [
@@ -133,6 +143,10 @@ export const pluginHostRequestSchema = z.discriminatedUnion("method", [
   z.object({ protocol: z.literal(PLUGIN_HOST_PROTOCOL), id: z.string().min(1).max(64), method: z.literal("canvas.agent.state"), clientId: z.string().min(1).max(128), snapshot: z.object({ projectId: z.string().max(128), title: z.string().max(256) }).nullable() }).strict(),
   z.object({ protocol: z.literal(PLUGIN_HOST_PROTOCOL), id: z.string().min(1).max(64), method: z.literal("canvas.agent.activate"), clientId: z.string().min(1).max(128) }).strict(),
   z.object({ protocol: z.literal(PLUGIN_HOST_PROTOCOL), id: z.string().min(1).max(64), method: z.literal("canvas.agent.result"), clientId: z.string().min(1).max(128), requestId: z.string().min(1).max(128), result: z.unknown().optional(), error: z.object({ code: z.string().max(128), message: z.string().max(512) }).optional() }).strict(),
+  z.object({ protocol: z.literal(PLUGIN_HOST_PROTOCOL), id: z.string().min(1).max(64), method: z.literal("bot.targets.list") }).strict(),
+  z.object({ protocol: z.literal(PLUGIN_HOST_PROTOCOL), id: z.string().min(1).max(64), method: z.literal("bot.turn.send"), conversationId: z.string().trim().min(1).max(128), botId: z.string().trim().min(1).max(128).optional(), prompt: z.string().trim().min(1).max(64 * 1024), attachments: z.array(botBridgeAttachmentSchema).max(4).optional() }).strict(),
+  z.object({ protocol: z.literal(PLUGIN_HOST_PROTOCOL), id: z.string().min(1).max(64), method: z.literal("bot.turn.poll"), turnId: z.string().trim().min(1).max(128) }).strict(),
+  z.object({ protocol: z.literal(PLUGIN_HOST_PROTOCOL), id: z.string().min(1).max(64), method: z.literal("bot.turn.cancel"), turnId: z.string().trim().min(1).max(128) }).strict(),
 ]);
 export type PluginHostRequest = z.infer<typeof pluginHostRequestSchema>;
 
@@ -186,6 +200,11 @@ export function requiredCapabilityForMethod(method: PluginHostRequest["method"])
     case "canvas.agent.activate":
     case "canvas.agent.result":
       return "canvas.agent";
+    case "bot.targets.list":
+    case "bot.turn.send":
+    case "bot.turn.poll":
+    case "bot.turn.cancel":
+      return "bot.bridge";
   }
 }
 

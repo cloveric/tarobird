@@ -9,6 +9,7 @@ import {
   type PluginRegistry,
 } from "./plugin-registry.js";
 import type { HubConnection } from "./connection.js";
+import { createPluginBotBridge, type BotBridgeAdapter } from "./plugin-bot-bridge.js";
 import { createPluginSensitiveActionGate } from "./plugin-sensitive-action.js";
 import { exportAttachment } from "./attachment-export.js";
 import { t, useLocale } from "./i18n.js";
@@ -253,6 +254,30 @@ export function PluginSandboxFrame({
     canvasAgentClients.clear();
   }, [connection, canvasAgentClients]);
 
+  const botBridge = useMemo<BotBridgeAdapter | undefined>(() => {
+    if (!connection || !plugin.grantedCapabilities.includes("bot.bridge")) {
+      return undefined;
+    }
+    return createPluginBotBridge({
+      connection,
+      currentConversationId: conversationId,
+      isActive: () => !!iframeRef.current?.contentWindow && activeRegistry.isActive(plugin),
+      onTurnUpdate: (snapshot) => {
+        const frame = iframeRef.current?.contentWindow;
+        if (!frame || !activeRegistry.isActive(plugin)) return;
+        frame.postMessage({
+          protocol: PLUGIN_HOST_PROTOCOL,
+          type: "bot.turn.update",
+          ...snapshot,
+        }, "*");
+      },
+    });
+  }, [connection, conversationId, plugin, activeRegistry, frameKey]);
+
+  useLayoutEffect(() => () => {
+    botBridge?.dispose();
+  }, [botBridge]);
+
   // Cancel any pending domain confirmation modal if the frame unmounts.
   useEffect(() => () => {
     if (domainPromptRef.current) {
@@ -316,6 +341,7 @@ export function PluginSandboxFrame({
           setDomainPrompt({ domain, reason, resolve });
         }),
         canvasAgent,
+        botBridge,
       });
       const method = event.data?.method;
       const operation = typeof method === "string" && /^(?:storage\.|credentials\.|canvas\.(?:data|nodes)\.)/.test(method)
@@ -336,7 +362,7 @@ export function PluginSandboxFrame({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [admitted, bundleReady, frameKey, initialize, canvasAgent, plugin, activeRegistry, sensitiveActions, frameTitle, isOfficialCanvas]);
+  }, [admitted, bundleReady, frameKey, initialize, canvasAgent, botBridge, plugin, activeRegistry, sensitiveActions, frameTitle, isOfficialCanvas]);
 
   if (!supported) {
     return (
