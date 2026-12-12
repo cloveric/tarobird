@@ -127,19 +127,18 @@ it("gives an explicit refresh, and a reload after a failure, the longer startup 
 
 it("returns a slow catalog on the first opted-in picker read", async () => {
   const f = await rereadFixture();
-  // The CLI needs longer than both the passive and legacy refresh budgets.
-  await f.setMode("delay-13000");
+  // The fixture exceeds the former 20-second interactive deadline.
+  await f.setMode("delay-23000");
   const result = await readModelCatalog("deepseek", f.env, f.workspace, false, { interactiveDeepSeek: true });
   expect(result).toMatchObject({ status: "ready", choices: [{ id: "" }, { id: "alpha/family/model" }, { id: "beta/family/model" }] });
   expect(await f.starts()).toHaveLength(1);
-}, 24_000);
+}, 35_000);
 
 it.each(["darwin", "linux"] as const)("uses one bounded interactive deadline on %s", async platform => {
-  const { deepSeekInteractiveCatalogTiming, DEEPSEEK_CATALOG_REFRESH_DEADLINE_MS } = await import("../src/runtime/deepseek-model-discovery.js");
-  const { DEEPSEEK_CATALOG_CLIENT_TIMEOUT_MS } = await import("../src/client-protocol/deepseek-catalog-timing.js");
-  const timing = deepSeekInteractiveCatalogTiming(platform);
-  expect(timing).toEqual({ deadlineMs: 20_000, refreshDeadlineMs: 20_000 });
-  expect(DEEPSEEK_CATALOG_CLIENT_TIMEOUT_MS).toBeGreaterThan(DEEPSEEK_CATALOG_REFRESH_DEADLINE_MS + timing.refreshDeadlineMs!);
+  const { deepSeekInteractiveCatalogTiming } = await import("../src/runtime/deepseek-model-discovery.js");
+  const { DEEPSEEK_CATALOG_CLIENT_TIMEOUT_MS, DEEPSEEK_CATALOG_QUERY_MS, DEEPSEEK_CATALOG_REFRESH_DEADLINE_MS } = await import("../src/client-protocol/deepseek-catalog-timing.js");
+  expect(deepSeekInteractiveCatalogTiming(platform)).toEqual({ deadlineMs: DEEPSEEK_CATALOG_QUERY_MS, refreshDeadlineMs: DEEPSEEK_CATALOG_QUERY_MS });
+  expect(DEEPSEEK_CATALOG_CLIENT_TIMEOUT_MS).toBeGreaterThan(DEEPSEEK_CATALOG_REFRESH_DEADLINE_MS + DEEPSEEK_CATALOG_QUERY_MS);
 });
 
 it("lets Windows New Bot finish a cold CLI launch after spending its preparation budget on the mirror lock", async () => {
