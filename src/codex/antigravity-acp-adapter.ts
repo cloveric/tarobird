@@ -501,10 +501,15 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
 /** Check the installed transport without opening a session or submitting input. */
 type AcpResumeProbe = "supported" | "timed_out" | "unavailable" | "resume_unsupported" | "protocol_unsupported" | "exit_unconfirmed";
 
-export async function probeAntigravityAcpResume(executable: string, env: NodeJS.ProcessEnv, mode: ApprovalMode): Promise<AcpResumeProbe> {
+export async function probeAntigravityAcpResume(
+  executable: string,
+  env: NodeJS.ProcessEnv,
+  mode: ApprovalMode,
+  spawnFn: typeof spawnEngine = spawnEngine,
+): Promise<AcpResumeProbe> {
   const invocation = buildCommandInvocation(executable, ["acp", ...permissionFlags(mode)]);
-  const child = spawnEngine(invocation.command, invocation.args, {
-    stdio: ["pipe", "pipe", "pipe"], shell: invocation.shell, env, windowsHide: true,
+  const child = spawnFn(invocation.command, invocation.args, {
+    stdio: ["pipe", "pipe", "pipe"], shell: invocation.shell, env: applyAntigravityChildEnv(env), windowsHide: true,
   });
   const exited = observeEngineProcessExit(child);
   let rejectTransport!: (error: Error) => void;
