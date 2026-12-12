@@ -11,7 +11,7 @@ Per-distro packages (`.deb`, `.rpm`, AUR, Flatpak) are not produced directly; di
 
 ### Prerequisites
 
-- **Linux x86_64** build machine
+- **Linux x86_64** or **Linux arm64 (`aarch64`)** build machine. Native builds on the target architecture are supported; cross-building `linux-arm64` from an `x64` Linux machine requires an `aarch64` C compiler and linker (for example `aarch64-linux-gnu-gcc`) configured for Cargo/Rust.
 - **Node.js 24** (`.nvmrc`) and **npm**
 - **Rust 1.90+** (`cargo` / `rustc`) and a standard C linker (`cc`) for the two Rust helper crates (`tarobot-desktop-core` and `tarobot-desktop-native`). Linux builds do **not** compile `src-tauri`, so GTK3 / WebKit2GTK development headers are **not** required to build.
 - **`appimagetool`** on `PATH` (or `APPIMAGETOOL=/path/to/appimagetool`) to emit the `.AppImage`. Pass `--no-appimage` if you only need the generic `tar.gz` directory.
@@ -40,6 +40,7 @@ Useful flags for distribution packagers:
 | `--package-only` | Stops after `@electron/packager` produces the unpacked Electron directory. |
 | `--out /abs/path.noindex/out` `--cache /abs/path.noindex/cache` `--targetDir /abs/path.noindex/target` | Override the default `.desktop-build.noindex/linux-x64/{out,cache,target}` locations (each path must include a `.noindex` ancestor). |
 | `npm run desktop:linux` | Shorthand equivalent to `npm run desktop:build -- --platform linux --arch x64`. |
+| `npm run desktop:linux:arm64` | Shorthand equivalent to `npm run desktop:build -- --platform linux --arch arm64` (native arm64 Linux recommended; cross-building arm64 on x64 requires an `aarch64` linker). |
 
 ### Outputs
 
