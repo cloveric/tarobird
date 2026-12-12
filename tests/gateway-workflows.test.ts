@@ -285,7 +285,7 @@ it.each([
   "App workflow on older Host fast task without journal", "App workflow on older Host fast task reviewed",
   "App workflow on older Host fast task with empty review", "App workflow on older Host foreground",
   "App workflow on older Host fast task reviewed with stale cache", "App workflow on older Host fast task with previous turn review",
-  "foreground", "foreground sweep", "foreground stale stream", "reviewed", "failed reviewed", "stopped reviewed",
+  "foreground", "foreground sweep", "foreground sweep mid-turn", "foreground sweep mid-turn unanswered", "foreground stale stream", "reviewed", "failed reviewed", "stopped reviewed",
   "late start", "unconfirmed", "review engine error", "unconfirmed with late sibling", "stopped", "restarted", "ordinary chat",
   "App workflow", "App workflow without a confirmed review", "App workflow on older Host",
   "ordinary native single", "ordinary native gallery", "ordinary native mixed", "ordinary native cancelled", "ordinary native stopped", "ordinary native failed task", "ordinary native missing",
@@ -325,7 +325,7 @@ it.each([
     }
   });
   const adapter = new ClaudeStreamAdapter("claude", { spawnFn: () => child, historyHelper: null,
-    ...(scenario === "foreground sweep" ? { taskNotificationStartGraceMs: 5 } : {}),
+    ...(scenario.startsWith("foreground sweep") ? { taskNotificationStartGraceMs: 5 } : {}),
   });
   const interim = "The command is still running. I will reply when it finishes.";
   const deliverable = "Verified deliverable from the background operation.";
@@ -518,6 +518,31 @@ it.each([
       await adapter.destroy();
       expect((await replies()).filter(message => blocksText(message.blocks).includes(deliverable))).toHaveLength(1);
       expect(readInputs).toHaveLength(1);
+      return;
+    }
+    if (scenario === "foreground sweep mid-turn" || scenario === "foreground sweep mid-turn unanswered") {
+      const answers = scenario === "foreground sweep mid-turn";
+      if (!answers) assistantText(interim);
+      finishTask("completed");
+      // The turn keeps working past the grace window, so a Host sweep settles
+      // the system-only notification before this turn's own result.
+      await new Promise(resolve => setTimeout(resolve, 25));
+      await adapter.getHistoryState(fixtureSession);
+      if (answers) {
+        frame({ type: "assistant", message: { content: [{ type: "tool_use", id: "poll", name: "Bash", input: { command: "tail render.log" } }] } });
+        frame({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "poll", content: "render done" }] } });
+        assistantText(deliverable);
+      }
+      frame({ type: "result", subtype: "success", is_error: false, result: answers ? deliverable : interim });
+      if (answers) {
+        await completedOnce();
+        await adapter.destroy();
+        expect((await replies()).filter(message => blocksText(message.blocks).includes(deliverable))).toHaveLength(1);
+        expect(readInputs).toHaveLength(1);
+      } else {
+        await until(async () => (await snapshot()).status === "failed");
+        expect(readInputs).toEqual([]);
+      }
       return;
     }
     if (scenario === "foreground stale stream") {
