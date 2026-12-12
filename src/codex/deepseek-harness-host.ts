@@ -795,14 +795,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-const MCP_CONNECTOR_REL = path.join("storages", "mcp_connector.json");
+const MCP_CONNECTOR_UNIT = "mcp_connector";
+const MCP_CONNECTOR_REL = path.join("storages", MCP_CONNECTOR_UNIT + ".json");
 const SHARED_MCP_KEYS_FILE = ".tarobot-shared-mcp-keys.json";
 const LAST_MCP_HOME_FILE = "dsh-mcp-last-home.json";
 
+type McpConnectorUnit = { name: typeof MCP_CONNECTOR_UNIT; version: number };
 type ParsedMcpConnectorDocument =
   | { kind: "missing" }
   | { kind: "invalid" }
-  | { kind: "valid"; doc: Record<string, unknown>; connections: Record<string, unknown>; isSymlink: boolean };
+  | { kind: "valid"; doc: Record<string, unknown>; connections: Record<string, unknown>; isSymlink: boolean; unit?: McpConnectorUnit; version?: number };
+
+function isMcpConnectorVersion(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
 
 async function readMcpConnectorDocument(filePath: string): Promise<ParsedMcpConnectorDocument> {
   let isSymlink = false;
@@ -818,8 +824,14 @@ async function readMcpConnectorDocument(filePath: string): Promise<ParsedMcpConn
     const raw = await readFile(filePath, "utf8");
     const parsed: unknown = JSON.parse(raw);
     if (!isRecord(parsed)) return { kind: "invalid" };
+    const header = parsed.unit;
+    let unit: McpConnectorUnit | undefined;
+    if (header !== undefined) {
+      if (!isRecord(header) || header.name !== MCP_CONNECTOR_UNIT || !isMcpConnectorVersion(header.version)) return { kind: "invalid" };
+      unit = { name: MCP_CONNECTOR_UNIT, version: header.version };
+    }
     const tables = parsed.tables;
-    if (tables !== undefined && !isRecord(tables)) return { kind: "invalid" };
+    if ((unit || tables !== undefined) && !isRecord(tables)) return { kind: "invalid" };
     const connections = isRecord(tables) ? tables.connections : undefined;
     if (connections !== undefined && !isRecord(connections)) return { kind: "invalid" };
     return {
@@ -827,6 +839,8 @@ async function readMcpConnectorDocument(filePath: string): Promise<ParsedMcpConn
       doc: parsed,
       connections: isRecord(connections) ? connections : {},
       isSymlink,
+      unit,
+      version: unit?.version ?? (isMcpConnectorVersion(parsed.version) ? parsed.version : undefined),
     };
   } catch {
     return { kind: "invalid" };
@@ -891,6 +905,11 @@ async function syncSharedMcpConnectorConnections(input: {
   if (shared.kind === "invalid") return;
   const target = await readMcpConnectorDocument(targetFile);
   if (target.kind === "invalid") return;
+  const targetVersion = target.kind === "valid" ? target.version : undefined;
+  const sharedVersion = shared.kind === "valid" ? shared.version : undefined;
+  if (targetVersion !== undefined && sharedVersion !== undefined && targetVersion !== sharedVersion) return;
+  let version = targetVersion ?? sharedVersion;
+  let unit = (target.kind === "valid" ? target.unit : undefined) ?? (shared.kind === "valid" ? shared.unit : undefined);
 
   const prevSharedKeys = await readTrackedSharedMcpKeys(input.home);
   const prevSharedSet = new Set(prevSharedKeys);
@@ -920,6 +939,11 @@ async function syncSharedMcpConnectorConnections(input: {
     const previousHome = path.join(input.stateDir, previousHomeName);
     const previousDoc = await readMcpConnectorDocument(path.join(previousHome, MCP_CONNECTOR_REL));
     if (previousDoc.kind === "invalid") continue;
+    if (previousDoc.kind === "valid" && previousDoc.version !== undefined && version !== undefined && previousDoc.version !== version) {
+      // Keep the last active home and both versions intact on a tracked switch.
+      if (switchedTrackedHome) return;
+      continue;
+    }
     if (switchedTrackedHome) switchedAuthoritative = true;
     if (previousDoc.kind !== "valid") continue;
     // A legacy symlinked mcp_connector.json points at a shared file rather than
@@ -929,18 +953,21 @@ async function syncSharedMcpConnectorConnections(input: {
     for (const [key, value] of Object.entries(previousDoc.connections)) {
       if (!previousHomeShared.has(key) && !Object.hasOwn(sharedConnections, key) && !Object.hasOwn(carriedBotConnections, key)) {
         carriedBotConnections[key] = value;
+        // A Bot's native file can be the only source of a header on a switch.
+        unit ??= previousDoc.unit;
+        version ??= previousDoc.version;
       }
     }
   }
 
+  const projectedHeader = unit ? { unit } : version === undefined ? {} : { version };
   let nextDoc: Record<string, unknown> | undefined;
   let needsWrite = false;
 
   if (target.kind === "missing") {
     if (shared.kind === "valid" || Object.keys(carriedBotConnections).length > 0) {
-      // Carry only `tables.connections` (plus scalar `version` when present),
-      // matching subsequent syncs so unrelated shared tables (such as OAuth
-      // tokens or caches) are never copied once and left to go stale.
+      // Project the storage header and connections so DSH can open the private file
+      // without inheriting the source's global state or unrelated tables.
       const merged: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(carriedBotConnections)) {
         merged[key] = structuredClone(value);
@@ -949,9 +976,7 @@ async function syncSharedMcpConnectorConnections(input: {
         merged[key] = structuredClone(value);
       }
       nextDoc = {
-        ...(shared.kind === "valid" && shared.doc.version !== undefined
-          ? { version: structuredClone(shared.doc.version) }
-          : {}),
+        ...projectedHeader,
         tables: { connections: merged },
       };
       needsWrite = true;
@@ -980,7 +1005,9 @@ async function syncSharedMcpConnectorConnections(input: {
     for (const [key, value] of Object.entries(sharedConnections)) {
       merged[key] = structuredClone(value);
     }
-    const candidateDoc: Record<string, unknown> = structuredClone(target.doc);
+    // A legacy link may point at shared storage. Preserve extra fields only in a private file.
+    const candidateDoc: Record<string, unknown> = target.isSymlink ? { ...projectedHeader } : structuredClone(target.doc);
+    if (!target.unit && unit) candidateDoc.unit = unit;
     const candidateTables = isRecord(candidateDoc.tables) ? { ...candidateDoc.tables } : {};
     candidateTables.connections = merged;
     candidateDoc.tables = candidateTables;
@@ -992,7 +1019,6 @@ async function syncSharedMcpConnectorConnections(input: {
 
   if (needsWrite && nextDoc) {
     await ensureRealPrivateDirectory(path.join(input.home, "storages"));
-    await removeIfExists(targetFile);
     await writeFileAtomically(targetFile, `${JSON.stringify(nextDoc, null, 2)}\n`, 0o600);
   }
   if (JSON.stringify(nextSharedKeys) !== JSON.stringify(prevSharedKeys)) {
