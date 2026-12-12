@@ -74,17 +74,11 @@ child.on('error', () => process.exit(1)); child.on('exit', (code) => process.exi
     await pair(phone);
     const conversation = (await hub.store.conversations("owner"))[0]!;
     await selectConversation(phone, conversation.title);
+    // The composer button now assigns through Bot messages; Bus commands are
+    // still typed by hand, so send the exact command to the initiating Bot.
     const send = async (text: string) => {
-      const match = text.match(/^\/(ask|fan|chain|verify)\s+([\s\S]+)$/); if (!match) throw new Error("fixture_command_invalid");
-      const mode = match[1]!, input = match[2]!, split = input.indexOf(" ");
-      const target = mode === "ask" ? input.slice(0, split) : undefined, prompt = mode === "ask" ? input.slice(split + 1) : input;
-      await page.getByRole("button", { name: "发起 Bot 协作", exact: true }).click();
-      const dialog = page.getByRole("dialog", { name: "发起 Bot 协作", exact: true });
-      await dialog.getByRole("combobox", { name: "发起 Bot", exact: true }).selectOption(main!.id);
-      await dialog.getByRole("combobox", { name: "协作方式", exact: true }).selectOption(mode);
-      if (target) await dialog.getByRole("combobox", { name: "协作对象", exact: true }).selectOption(target);
-      await dialog.getByRole("textbox", { name: "协作任务", exact: true }).fill(prompt);
-      await dialog.getByRole("button", { name: "发送协作任务", exact: true }).click();
+      if (!/^\/(ask|fan|chain|verify)\s+[\s\S]+$/.test(text)) throw new Error("fixture_command_invalid");
+      await hub.store.sendMessage("owner", { conversationId: conversation.id, clientMsgId: `client_${crypto.randomUUID()}`, text, attachments: [], mentions: [main!.id] });
     };
     const idle = async () => { await expect.poll(async () => (await hub.store.pendingForBot(main!.id)).length).toBe(0); };
     const command = async (text: string, marker: string) => {

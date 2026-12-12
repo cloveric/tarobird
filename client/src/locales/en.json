@@ -8653,5 +8653,22 @@
   "退出 TaroBird 时": "When quitting TaroBird",
   "每次询问": "Ask every time",
   "只退出 App": "Quit App only",
-  "同时停止本机主机": "Also stop local host"
+  "同时停止本机主机": "Also stop local host",
+  "{0} 离线，请先连接它的服务。": "{0} is offline. Connect its service first.",
+  "{0} 还不能给 {1} 发消息": "{0} cannot message {1} yet",
+  "关闭指派": "Close assignment",
+  "发送": "Send",
+  "只有主机所有者可以开通 Bot 通信授权；如果还没授权，发出的 Bot 会在对话里告诉你。": "Only the Host owner can allow Bot messages. If a grant is missing, the sending Bot will say so in the conversation.",
+  "指派": "Assign",
+  "指派给": "Assign to",
+  "指派给 Bot": "Assign to Bot",
+  "描述目标和期望的交付结果…": "Describe the goal and the expected result…",
+  "操作未完成。任务文字会保留，请检查连接后重试。": "The action did not finish. The task text is kept; check the connection and try again.",
+  "由 {0} 发出": "Sent by {0}",
+  "由当前 Bot 通过 Bot 通信把任务转派给所选 Bot，结果回到这个对话。": "The current Bot forwards the task to the selected Bots through Bot messages. Results come back to this conversation.",
+  "由谁发出": "Sent by",
+  "请先新建至少一个 Bot，再返回这里。任务文字会保留。": "Create at least one more Bot first, then come back. The task text is kept.",
+  "请通过 Bot 通信（tarobot messages send）把上面的任务转派给 {0}（本机：{1}），结合这段对话的背景写清楚；对方回复后在这里汇总给我。": "Please use Bot messages (tarobot messages send) to forward the task above to {0} (this Host: {1}), with the relevant context from this conversation. When they reply, summarize the results for me here.",
+  "请通过 Bot 通信（tarobot messages send）把上面的任务转派给 {0}，结合这段对话的背景写清楚；对方回复后在这里汇总给我。": "Please use Bot messages (tarobot messages send) to forward the task above to {0}, with the relevant context from this conversation. When they reply, summarize the results for me here.",
+  "这台主机还没有其他 Bot": "This Host has no other Bots yet"
 }
