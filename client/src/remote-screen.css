@@ -16,7 +16,9 @@
 .screen-audio-toggle{display:inline-flex;align-items:center;gap:4px}
 .screen-audio-toggle.screen-audio-on{border-color:color-mix(in srgb,var(--mono-mark,var(--accent)) 45%,var(--border));background:color-mix(in srgb,var(--mono-mark,var(--accent)) 14%,var(--surface))}
 .screen-audio-unavailable{opacity:.48}
-.screen-audio-popover-section{padding:4px 0;border-bottom:1px solid var(--border);margin-bottom:4px}
+.screen-audio-popover-section{padding:0 10px 8px;border-bottom:1px solid var(--border);margin-bottom:6px}
+.screen-audio-popover-section .screen-touch-help{font-size:11.5px;line-height:1.5;color:var(--muted)}
+.screen-audio-popover-section .screen-touch-help+.screen-touch-help{margin-top:4px}
 .screen-state{font-size:11px;color:var(--muted);padding:0 10px 5px;margin:0;line-height:1.4;overflow-wrap:anywhere}
 .screen-last-auto-stop{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 6px;font-size:11px;color:var(--muted);padding:0 10px 6px;margin:0;line-height:1.4;min-width:0;overflow-wrap:anywhere}
 .screen-last-auto-stop-code{font-family:var(--font-mono,ui-monospace,monospace);font-size:10.5px;padding:1px 5px;border-radius:4px;border:1px solid var(--border);background:var(--surface);color:var(--text);max-width:100%;overflow-wrap:anywhere;box-sizing:border-box}
@@ -38,7 +40,6 @@
 .remote-screen-panel select,.screen-settings select{padding-right:30px}
 /* Size each select to its chosen option so the transport chip fits on the same row. */
 .remote-screen-panel:not(.screen-mobile) .screen-toolbar select{field-sizing:content;padding:5px 22px 5px 6px}
-.screen-tools-popover{position:absolute;right:8px;top:calc(100% + 5px);width:min(350px,calc(100% - 16px));max-height:calc(100dvh - 150px);overflow:auto;background:var(--bg);border:1px solid var(--border);border-radius:9px;box-shadow:0 6px 24px #0002;padding:8px;box-sizing:border-box}
 .remote-screen-panel button.screen-transport-trigger{display:inline-flex;align-items:center;gap:4px;max-width:104px;min-width:0;padding:4px 7px;font-size:11.5px;font-weight:550;line-height:1.3;border:1px solid var(--border);border-radius:999px;background-color:var(--surface);color:var(--text);white-space:nowrap}
 .remote-screen-panel button.screen-transport-trigger[data-transport-state="udp_connected"]{border-color:color-mix(in srgb,var(--blue,#3370ff) 36%,var(--border));background-color:color-mix(in srgb,var(--blue,#3370ff) 9%,var(--surface));color:color-mix(in srgb,var(--blue,#3370ff) 78%,var(--text))}
 .remote-screen-panel button.screen-transport-trigger:hover:not(:disabled),.remote-screen-panel button.screen-transport-trigger[aria-expanded="true"]{background-color:var(--hover);border-color:color-mix(in srgb,var(--mono-mark,var(--accent,var(--blue))) 48%,var(--border))}
@@ -101,12 +102,29 @@
 .screen-transport-sheet-backdrop{position:fixed;inset:0;z-index:11;background:rgba(0,0,0,.32)}
 .screen-transport-sheet{position:fixed;left:0;right:0;bottom:0;z-index:12;max-height:min(62dvh,470px);overflow-y:auto;overscroll-behavior:contain;border-radius:18px 18px 0 0;border-top:1px solid var(--border);background:var(--bg);box-shadow:0 -10px 32px rgba(0,0,0,.22);padding:8px 14px calc(12px + var(--app-safe-bottom,0px));box-sizing:border-box}
 .screen-transport-sheet-handle{width:36px;height:4px;border-radius:999px;background:color-mix(in srgb,var(--muted) 42%,transparent);margin:0 auto 10px}
+.screen-tools-popover{position:absolute;right:8px;top:calc(100% + 5px);width:min(350px,calc(100% - 16px));max-height:calc(100dvh - 150px);overflow:auto;background:var(--bg);border:1px solid var(--border);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.14),0 1px 4px rgba(0,0,0,.06);padding:6px;box-sizing:border-box}
+/* More menu: menu-row rhythm, a status card on top, switches and chevron disclosures. */
+.screen-tools-popover p{margin:0}
+.screen-tools-popover .screen-display{min-height:34px;padding:0 8px;border-radius:7px;font-size:12.5px;color:var(--text)}
+.screen-tools-popover>.screen-touch-help{padding:4px 8px;font-size:11.5px;line-height:1.5;color:var(--muted)}
+.screen-tools-status{padding:9px 10px;margin-bottom:6px;border-radius:8px;background:var(--surface)}
+.screen-tools-popover .screen-tools-status .screen-display{min-height:0;padding:0}
+.screen-tools-status strong{font-weight:600}
+.screen-tools-status .screen-touch-help{margin-top:3px;font-size:11.5px;line-height:1.5;color:var(--muted)}
+.screen-tools-status button{margin-top:8px}
+.screen-tools-popover summary{display:flex;align-items:center;gap:6px;list-style:none;cursor:pointer}
+.screen-tools-popover summary::-webkit-details-marker{display:none}
+.screen-tools-popover summary::after{content:"";flex:none;width:5px;height:5px;margin-top:-2px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg);opacity:.5;transition:transform .15s}
+.screen-tools-popover details[open]>summary::after{margin-top:2px;transform:rotate(-135deg)}
+.remote-screen-panel .screen-tools-popover>button:not(.icon-button),.remote-screen-panel .screen-tools-popover .screen-bottom>button:not(.icon-button){display:flex;justify-content:flex-start;width:100%;min-height:34px;padding:0 8px;border:0;border-radius:7px;background:transparent;font-size:12.5px;color:var(--text)}
+.remote-screen-panel .screen-tools-popover>button:not(.icon-button):hover:not(:disabled),.remote-screen-panel .screen-tools-popover .screen-bottom>button:not(.icon-button):hover:not(:disabled),.screen-tools-popover .screen-shortcuts summary:hover,.screen-tools-popover .screen-metrics-toggle:hover{background:var(--hover)}
+.remote-screen-panel .screen-tools-popover .screen-display select{max-width:190px;padding:4px 28px 4px 9px;border-radius:7px;font-size:12px}
 .screen-display{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px}.screen-display select{min-width:0;max-width:240px}.screen-state button{margin-left:8px}
-.screen-shortcuts{display:flex;flex-wrap:wrap;gap:6px;padding:4px 0}.screen-shortcuts select{max-width:100%}
-.screen-shortcuts details{font-size:12px}.screen-shortcuts summary{cursor:pointer;padding:5px 0}
-.screen-shortcuts details>div{display:flex;flex-wrap:wrap;gap:5px;padding:6px 0}
-.screen-bottom{display:flex;align-items:center;gap:8px;padding:6px 0}
-.screen-bottom span{font-size:10px;color:var(--muted);line-height:1.5}
+.screen-shortcuts{display:block;padding:0}.screen-shortcuts select{max-width:100%}
+.screen-shortcuts details{font-size:12.5px}.screen-shortcuts summary{justify-content:space-between;min-height:34px;padding:0 8px;border-radius:7px;color:var(--text)}
+.screen-shortcuts details>div{display:flex;flex-wrap:wrap;gap:6px;padding:4px 8px 8px}
+.screen-bottom{display:flex;flex-direction:column;align-items:stretch;padding:0}
+.screen-bottom span{padding:0 8px 6px;font-size:11px;color:var(--muted);line-height:1.5}
 .screen-text{padding-top:6px;border-top:1px solid var(--border)}
 .screen-text textarea{box-sizing:border-box;width:100%;min-height:70px}.screen-text p{font-size:11px;color:var(--muted)}
 @container (min-width:680px){
@@ -201,6 +219,11 @@
 .screen-mobile .screen-metrics-overlay{top:8px;left:8px;font-size:10.5px;padding:6px 8px;min-width:185px}
 .screen-metrics-toggle{cursor:pointer}
 .screen-metrics-toggle input[type="checkbox"]{accent-color:var(--mono-mark,var(--accent));flex:none}
+/* Desktop switch, matching the phone one; resets the theme check mark drawn on ::before. */
+.remote-screen-panel:not(.screen-mobile) .screen-metrics-toggle input[type="checkbox"]{appearance:none;-webkit-appearance:none;position:relative;display:block;width:30px;height:18px;min-height:0;margin:0;padding:0;border:1px solid var(--border-strong,var(--border));border-radius:999px;background:var(--surface-alt,var(--surface));cursor:pointer;transition:background-color .15s,border-color .15s}
+.remote-screen-panel:not(.screen-mobile) .screen-metrics-toggle input[type="checkbox"]::before{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:var(--muted);-webkit-mask:none;mask:none;transform:none;transition:transform .15s,background-color .15s}
+.remote-screen-panel:not(.screen-mobile) .screen-metrics-toggle input[type="checkbox"]:checked{background:var(--mono-mark,var(--accent));border-color:var(--mono-mark,var(--accent))}
+.remote-screen-panel:not(.screen-mobile) .screen-metrics-toggle input[type="checkbox"]:checked::before{background:var(--on-primary,#fff);transform:translateX(12px)}
 .screen-cursor-setting{padding:4px 0}
 .screen-setting-unavailable{cursor:default;color:var(--muted)}
 .screen-setting-unavailable-badge{margin-left:6px;font-size:11px;color:var(--muted)}
@@ -242,7 +265,7 @@
 .screen-mobile .screen-display{gap:8px;flex-wrap:wrap}.screen-mobile .screen-display select{max-width:100%}
 .screen-mobile .screen-metrics-toggle{min-height:44px;flex-wrap:nowrap}
 .screen-mobile .screen-metrics-toggle input[type="checkbox"]{appearance:none;-webkit-appearance:none;position:relative;display:grid;place-items:center;width:44px;height:44px;min-width:44px;min-height:44px;margin:0 -4px 0 0;padding:0;border:0;background:transparent;cursor:pointer;flex:none}
-.screen-mobile .screen-metrics-toggle input[type="checkbox"]::before{content:"";width:38px;height:22px;border-radius:999px;border:1px solid var(--border);background:var(--surface);box-sizing:border-box;transition:background .15s,border-color .15s}
+.screen-mobile .screen-metrics-toggle input[type="checkbox"]::before{content:"";width:38px;height:22px;border-radius:999px;border:1px solid var(--border);background:var(--surface);box-sizing:border-box;transition:background .15s,border-color .15s;-webkit-mask:none;mask:none;transform:none}
 .screen-mobile .screen-metrics-toggle input[type="checkbox"]::after{content:"";position:absolute;width:16px;height:16px;border-radius:50%;background:var(--muted);transform:translateX(-8px);transition:transform .15s,background .15s}
 .screen-mobile .screen-metrics-toggle input[type="checkbox"]:checked::before{background:var(--mono-mark,var(--accent));border-color:var(--mono-mark,var(--accent))}
 .screen-mobile .screen-metrics-toggle input[type="checkbox"]:checked::after{background:var(--on-primary,#fff);transform:translateX(8px)}
@@ -321,10 +344,11 @@ html[data-keyboard-open="true"] .screen-mobile.screen-landscape .screen-rail-gro
 /* "More" becomes a full-height side sheet against the rail. */
 .screen-mobile.screen-landscape .screen-tools-popover{position:absolute;z-index:4;top:var(--app-safe-top);bottom:var(--app-safe-bottom);right:calc(var(--app-safe-right) + 56px);left:auto;width:min(340px,60%);max-height:none;padding:8px 12px;border:0;border-left:1px solid var(--border);border-radius:0;box-shadow:-8px 0 24px #0002;overflow-y:auto}
 .screen-mobile.screen-landscape .screen-shortcuts summary{min-height:44px;box-sizing:border-box;line-height:34px}
-.screen-shortcut-setting{padding:6px 0;border-top:1px solid var(--border);margin-top:6px}
-.screen-shortcut-mapping{font-size:11.5px;margin-top:4px}
-.screen-shortcut-mapping summary{cursor:pointer;color:var(--muted);padding:2px 0}
-.screen-shortcut-mapping ul{list-style:none;margin:6px 0;padding:0;display:grid;gap:4px}
+.screen-shortcut-setting{padding:0 0 6px;border-bottom:1px solid var(--border);margin-bottom:6px}
+.screen-shortcut-mapping{font-size:11.5px}
+.screen-shortcut-mapping summary{cursor:pointer;color:var(--muted);padding:2px 8px 4px}.screen-shortcut-mapping summary:hover{color:var(--text)}
+.screen-shortcut-mapping .screen-touch-help{margin:0 8px 6px;font-size:11px;line-height:1.5;color:var(--muted)}
+.screen-shortcut-mapping ul{list-style:none;margin:2px 8px 6px;padding:0;display:grid;gap:4px}
 .screen-shortcut-mapping li{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--text)}
 .screen-shortcut-mapping kbd{padding:1px 5px;border:1px solid var(--border);border-radius:4px;background:var(--surface);font-family:var(--font-mono,ui-monospace,monospace);font-size:10.5px}
 .screen-shortcut-permission{margin-top:6px;padding:7px 9px;border-radius:6px;background:var(--surface);border:1px solid var(--border)}

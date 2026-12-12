@@ -1014,7 +1014,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     {landscape&&lastAutoRelease&&<ScreenLastAutoStopNotice record={lastAutoRelease} target={errorTarget}/>}
     {mobile&&<><label className="screen-display"><span>{t("画面清晰度")}{actualResolution&&<small className="screen-quality-actual">{t("当前 {0}",actualResolution)}</small>}</span>{qualitySelect}</label><button onMouseDown={e=>e.preventDefault()} onClick={()=>{touch.current?.fit();setTools(false);}}>{t("适应窗口")}</button><p className="screen-touch-help">{t("查看时拖动画面、双指缩放。控制时单指移动指针、点按左键、长按右键，双击按住拖动或开启「拖拽」按住左键拖动，双指滚动；捏合只缩放画面。")}</p></>}
     {landscape&&<p className="screen-touch-help">{t("仅在开始控制后，点击发送才会提交文本。")}</p>}
-    {status && <div>
+    {status && <div className="screen-tools-status">
       <div className="screen-display"><strong>{t("UDP 加速（实验性）")}</strong>
         {status.udpStatus && <span>{udpSessionStatus}</span>}
       </div>
