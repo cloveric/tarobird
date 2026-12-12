@@ -1,9 +1,16 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { parseHTML } from "linkedom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CardElement, ClientFrame, Message } from "../../src/client-protocol/index.js";
 import type { TeamworkNode } from "../../src/client-protocol/teamwork.js";
+import { deliverCoreResponse } from "../../src/core/delivery.js";
+import { createCoreServiceRuntime } from "../../src/core/runtime.js";
+import type { CoreChannelLike } from "../../src/core/types.js";
+import { translateCard } from "../../src/gateway/card-translator.js";
 import type { AdhdHost } from "../src/AdhdBoard.js";
 import type { HubConnection } from "../src/connection.js";
 import type { OutboxEntry } from "../src/storage.js";
@@ -316,6 +323,79 @@ describe("useTeamworkWaitingCards & TeamworkInlineQuestionsDrawer regressions", 
     }
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it("shows the option names on focus buttons and submits the second choice by name", async () => {
+    const stateDir = await mkdtemp(path.join(os.tmpdir(), "teamwork-choice-labels-"));
+    const spec = {
+      name: "send.choice",
+      payload: { title: "[本人确认] Review the draft", prompt: "Review step", options: [
+        { title: "Approve the sample", label: "Approve", value: "example_approve" },
+        { title: "Keep the draft", label: "Wait", value: "example_keep", description: "The draft remains available." },
+      ] },
+    };
+    let rawCard: unknown;
+    const channel: CoreChannelLike = {
+      profile: "gateway",
+      send: async (_to, content) => {
+        rawCard = (content as { card?: unknown }).card ?? rawCard;
+        return { messageId: "msg_appr_1" };
+      },
+      stream: vi.fn(),
+      downloadResource: vi.fn(),
+    };
+    try {
+      await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ locale: "en" }));
+      const result = await deliverCoreResponse({
+        channel, stateDir, runtime: createCoreServiceRuntime(), chatId: "conv_uncached",
+        conversationKey: "example", text: `[tool:${JSON.stringify(spec)}]`,
+      });
+      expect(result.ok).toBe(true);
+    } finally {
+      await rm(stateDir, { recursive: true, force: true });
+    }
+    const card = translateCard(rawCard);
+    const secondPanel = card.elements.filter(element => element.type === "collapsible")[1];
+    const secondButton = secondPanel?.children?.find(element => element.type === "button");
+    expect(secondButton?.value).toMatchObject({ cctb_lark: "choice", value: "example_keep" });
+    expect(secondButton?.actionId).toBeTruthy();
+    const message = makeApprovalMessage({ blocks: [card] });
+    const host = createMockHost({ cachedMessages: { [message.conversationId]: [message] } });
+    const node = makeNode();
+    const key = "review";
+    const focus = inspectTeamworkPendingMessage(message);
+    if (focus.status !== "pending") throw new Error("expected pending choice");
+    await act(async () => {
+      root!.render(createElement(TeamworkInlineQuestionsDrawer, {
+        waitingNodes: [{ key, node, pendingApproval: { messageId: message.id }, host: host.host,
+          hostOnline: true, readOnly: false, conversationId: message.conversationId }],
+        cardStates: { [key]: { ...focus, status: "ready", fromCache: true } },
+        submissionGuard: new TeamworkInlineSubmissionGuard(),
+        submissionTick: 0,
+        focusedNodeId: node.id,
+        transitionNotice: "",
+        onSelectNode: () => undefined,
+        onOpenConversation: () => undefined,
+        onRetryLoad: () => undefined,
+        onRefreshAfterSubmit: () => undefined,
+        onMarkResolved: () => undefined,
+        onClose: () => undefined,
+      }));
+    });
+
+    const choices = [...container!.querySelectorAll<HTMLButtonElement>(".teamwork-focus-approval-actions button")];
+    expect(choices.map(button => button.textContent)).toEqual(["Approve the sample", "Keep the draft"]);
+    expect(container!.textContent).toContain("The draft remains available.");
+    expect(container!.textContent).not.toMatch(/Click the button below|example_approve|example_keep/);
+
+    await act(async () => {
+      choices.find(button => button.textContent === "Keep the draft")!.click();
+      await flushMicrotasks();
+    });
+    expect(host.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      type: "interaction.submit", conversationId: message.conversationId, messageId: message.id,
+      actionId: secondButton!.actionId, values: {},
+    }));
   });
 
   it("keeps uncached HTTP-loaded cards ready across conn.subscribe() notifications and Submit (P0)", async () => {

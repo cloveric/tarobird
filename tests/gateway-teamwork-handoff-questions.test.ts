@@ -252,7 +252,12 @@ describe("Cross-Host Team work handoff question instructions", () => {
       }
       if (prompt === "choice") {
         return { text: preface + '\n```tool-call\n' + JSON.stringify({ name: "send.choice", payload: {
-          title: "[本人确认] Publish now?", options: ["Publish", "Wait"],
+          title: "[本人确认] Publish now?",
+          prompt: "Choose what to do with the draft.",
+          options: [
+            { label: "Publish", title: "Publish this example", value: "example_publish" },
+            { label: "Wait", title: "Keep the draft", value: "example_keep_draft" },
+          ],
         } }) + '\n```' };
       }
       await turn.onEngineEvent?.({ type: "user_input_request", toolName: "request_user_input_async", requestId: "review",
@@ -325,9 +330,13 @@ describe("Cross-Host Team work handoff question instructions", () => {
       await b.store.enqueueAction("owner", action.clientActionId, action, "target", conversationId, {
         ...action, userId: "owner", tag: "button", name: button.name ?? "", value: button.value ?? {},
       });
-      await b.dispatchActions("target");
+      await b["dispatchActions"]("target");
       await vi.waitFor(() => expect(resumed).toHaveBeenCalledOnce(), { timeout: 8_000 });
       expect(resumed.mock.calls[0]![0]).toContain("Wait");
+      if (prompt === "choice") {
+        expect(resumed.mock.calls[0]![0]).toContain("choice_value: example_keep_draft");
+        expect(resumed.mock.calls[0]![0]).not.toContain("example_publish");
+      }
       await vi.waitFor(async () => {
         const receipt = await b.store.messageForUser("owner", card.id);
         expect(receipt.version).toBeGreaterThan(card.version);

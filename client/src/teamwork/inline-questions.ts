@@ -37,6 +37,7 @@ export interface TeamworkWaitingNode {
 export interface TeamworkApprovalAction {
   actionId: string;
   label: string;
+  choice?: true;
   style?: CardElement["style"];
   decision?: string;
   confirm?: CardElement["confirm"];
@@ -381,27 +382,42 @@ function extractQuestionFormFromBlocks(
   return undefined;
 }
 
+function buttonCallback(element: CardElement): Record<string, Json> | undefined {
+  const value = element.value;
+  return value && typeof value === "object" && !Array.isArray(value) ? value : undefined;
+}
+
+/** Core choice cards give each option one panel with a numbered Markdown heading
+ * and its own callback button. The heading is display text, the callback owns the action. */
+function legacyChoicePanel(element: CardElement) {
+  if (element.type !== "collapsible") return;
+  const title = /^\*\*(?:[A-Z]|[0-9]+)\. ([\s\S]+)\*\*$/.exec(element.text?.trim() ?? "")?.[1]?.trim();
+  if (!title) return;
+  const buttons = element.children?.filter(child => child.type === "button");
+  const button = buttons?.length === 1 ? buttons[0] : undefined;
+  if (button?.actionId && !button.url && buttonCallback(button)?.cctb_lark === "choice") return { title, button };
+}
+
 function extractApprovalActionsFromBlocks(
   blocks: readonly Extract<Block, { type: "card" }>[],
 ): TeamworkApprovalAction[] {
   const actions: TeamworkApprovalAction[] = [];
   const seen = new Set<string>();
-  const visit = (elements: readonly CardElement[]) => {
+  const visit = (elements: readonly CardElement[], option?: ReturnType<typeof legacyChoicePanel>) => {
     for (const element of elements) {
       if (element.disabled) continue;
       if (element.type === "button" && element.actionId && !element.url) {
-        const value =
-          element.value && typeof element.value === "object" && !Array.isArray(element.value)
-            ? (element.value as Record<string, unknown>)
-            : undefined;
+        const value = buttonCallback(element);
         const isAskqSubmit =
           element.name === "askq_submit" ||
           (value?.cctb_lark === "ask_user_question" && value.action === "form_submit");
         if (!isAskqSubmit && !seen.has(element.actionId)) {
           seen.add(element.actionId);
+          const choiceLabel = option?.button === element ? option.title : undefined;
           actions.push({
             actionId: element.actionId,
-            label: element.text?.trim() || t("确认"),
+            label: choiceLabel || element.text?.trim() || t("确认"),
+            ...(choiceLabel ? { choice: true } : {}),
             style: element.style,
             decision: typeof value?.decision === "string" ? value.decision : undefined,
             confirm: element.confirm,
@@ -409,7 +425,7 @@ function extractApprovalActionsFromBlocks(
           });
         }
       }
-      if (element.children?.length) visit(element.children);
+      if (element.children?.length) visit(element.children, legacyChoicePanel(element));
     }
   };
   for (const block of blocks) visit(block.elements);
@@ -901,6 +917,14 @@ export function buildInlineQuestionSubmitValues(
   return out;
 }
 
+// Older Hosts send these as ordinary Markdown in each option panel. Keep
+// authored descriptions and omit only Core's stock instruction in that shape.
+const legacyChoiceInstructions = new Set([
+  "_点击下方按钮选择此项。_",
+  "_Click the button below to choose this option._",
+  "_下のボタンをクリックしてこの項目を選択してください。_",
+]);
+
 /** Extract markdown/text summary blocks from a pending approval/confirmation card message. */
 export function extractCardPromptTexts(message: Message | undefined): {
   title?: string;
@@ -910,12 +934,13 @@ export function extractCardPromptTexts(message: Message | undefined): {
   const cards = extractPendingCardBlocks(message);
   let title: string | undefined;
   const paragraphs: string[] = [];
-  const visit = (elements: readonly CardElement[]) => {
+  const visit = (elements: readonly CardElement[], choicePanel = false) => {
     for (const el of elements) {
-      if (el.type === "markdown" && el.text?.trim()) {
-        paragraphs.push(el.text.trim());
+      const text = el.type === "markdown" ? el.text?.trim() : undefined;
+      if (text && !(choicePanel && el.layout?.textSize === "notation" && legacyChoiceInstructions.has(text))) {
+        paragraphs.push(text);
       }
-      if (el.children?.length) visit(el.children);
+      if (el.children?.length) visit(el.children, !!legacyChoicePanel(el));
     }
   };
   for (const card of cards) {
