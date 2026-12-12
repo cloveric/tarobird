@@ -1,4 +1,5 @@
 import { BotMessageHostsContext, LocalHostKeyContext } from "./bot-message-hosts.js";
+import { RELAY_CERT_ALERT_CONVERSATION_ID } from "../../src/client-protocol/relay-cert-alerts.js";
 import { WorkbenchLibraryContext, type WorkbenchFileRequest, type WorkbenchFileTarget, type WorkbenchLibraryHost } from "./workbench-library-context.js";
 import { workbenchScope } from "./workbench-model.js";
 import { GlobalPinSection } from "./GlobalPinSection.js";
@@ -778,6 +779,12 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
         if (!entriesRef.current.some(current => current.host.registrationId === entry.host.registrationId
           && current.connection === entry.connection && !networkHostBlocked(current, pool.localHostKey))) {
           setError(t("目标主机尚未连接，请在主机管理中重试。"));
+          return;
+        }
+        if (conversationId === RELAY_CERT_ALERT_CONVERSATION_ID) {
+          if (adhdRef.current) setAdhd(false);
+          selectHost(entry.host.id);
+          setCommands((old) => ({ ...old, [entry.host.id]: { serial: ++sequence.current, kind: "connection-settings" } }));
           return;
         }
         if (adhdRef.current) {
