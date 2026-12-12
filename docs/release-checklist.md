@@ -622,12 +622,15 @@ an immediate rebuild, dependency upgrade or new publication.
     `tarobot devices approve <8-digit-code>`.
   - Verify Host update check/apply (`tarobot update status` / `update apply --dry-run`)
     including Linux ELF runtime validation.
-- **Linux x64 Desktop App (Phase 1 — generic `tar.gz` + `AppImage`):**
+  - Verify Linux engine CLI discovery and launch (`tarobot doctor` and `/api/bots/catalog`)
+    across `PATH`, `~/.local/bin`, npm/pnpm/yarn/bun/nvm/fnm/volta/asdf/mise global
+    directories, and `/snap/bin` / `/var/lib/snapd/snap/bin`.
+- **Linux x64/arm64 Desktop App (Phase 1 — generic `tar.gz` + `AppImage`):**
   - Build unsigned from source with `TAROBOT_GITHUB_REPOSITORY=<owner>/<repo> npm run desktop:build -- --platform linux --arch x64`
     (no signing keys required; without the repository the build has update checks off) and verify `TaroBird_<version>_linux_x64.tar.gz`,
     `TaroBird_<version>_x64.AppImage`, `SHA256SUMS`, `share/applications/tarobird.desktop`,
-    and hicolor PNG icons.
-  - GUI smoke test on a current mainstream glibc Linux x64 environment (e.g. WSL2/WSLg
+    and hicolor PNG icons. For arm64, use `npm run desktop:linux:arm64` and verify the corresponding `_linux_arm64.tar.gz` and `_arm64.AppImage`.
+  - GUI smoke test each shipped architecture on a current mainstream glibc Linux environment (e.g. WSL2/WSLg
     or native GNOME/KDE desktop): launch App, start local Host, confirm sharing one
     Host with `tarobot` CLI (`tarobot service install` does not conflict), pair by QR,
     check notifications, `tarobird://` / `tarocub://` protocol handling, and graceful
@@ -638,5 +641,7 @@ an immediate rebuild, dependency upgrade or new publication.
   - Verify notice-only updates (shows release notice + link, never self-replaces) and
     that `--disable-update-check` / `TAROBIRD_DISABLE_UPDATE_CHECK=1` suppresses update
     checks cleanly.
-  - Verify Remote screen settings show the clear Linux Phase 1 unsupported message
-    while viewing other macOS/Windows computers remains functional.
+  - Verify an authorized viewer can view and control a Linux X11 desktop. Check local
+    input takeover, lock or session-switch retirement, and the missing-library notice.
+    Verify Wayland shows a hosting notice and can still view and control authorized
+    targets. The Linux viewer does not show the Windows-only `Ctrl+Alt+Del` / `Win+L` hint.

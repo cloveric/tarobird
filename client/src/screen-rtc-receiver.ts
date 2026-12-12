@@ -198,6 +198,10 @@ export class ScreenRtcReceiver {
     return this.audioActive;
   }
 
+  get isActive(): boolean {
+    return this.running || !!this.attempt;
+  }
+
   private flushAudioConfirmWaiters(a: Attempt | undefined, result: ScreenRtcAudioResult): void {
     if (!a) return;
     if (a.audioConfirmTimer !== undefined) {
@@ -495,6 +499,18 @@ export class ScreenRtcReceiver {
     }
     a.stamps.set(stamp.rtpTimestamp, stamp);
     if (a.stamps.size > 120) a.stamps.delete(a.stamps.keys().next().value!);
+  }
+
+  /** Immediately attempts UDP negotiation (e.g. after explicit user retry or
+   * switching to UDP), cancelling any pending backoff timer. */
+  retryNow(bypassUpgradeCheck = false): boolean {
+    if (this.life.signal.aborted || this.retriesDisabled || this.running || this.attempt?.painted) return false;
+    if (!bypassUpgradeCheck && this.options.canBackgroundUpgrade && !this.options.canBackgroundUpgrade()) return false;
+    this.clearRetryTimer();
+    this.retryAttempts = 0;
+    this.options.onTrying?.();
+    void this.run();
+    return true;
   }
 
   /** Retire the current UDP stream back to TCP without disabling automatic recovery retries. */

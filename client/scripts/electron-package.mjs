@@ -23,7 +23,7 @@ export const desktopMainBundleOptions = Object.freeze({
 export async function packageDesktop(options) {
   const root = await isolatedRoot(options.out), cache = await isolatedRoot(options.cache);
   const platform = options.platform ?? process.platform, arch = options.arch ?? process.arch;
-  if (!['darwin-arm64', 'win32-x64', 'linux-x64'].includes(`${platform}-${arch}`)) throw new Error('unsupported_desktop_target');
+  if (!['darwin-arm64', 'darwin-x64', 'win32-x64', 'linux-x64', 'linux-arm64'].includes(`${platform}-${arch}`)) throw new Error('unsupported_desktop_target');
   if (platform === 'darwin' && process.platform !== 'darwin') throw new Error('macos_packaging_requires_macos');
   if (platform === 'linux' && process.platform !== 'linux') throw new Error('linux_packaging_requires_linux');
   const production = options.production === true;

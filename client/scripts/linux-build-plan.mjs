@@ -17,12 +17,18 @@ export function isUpdateCheckDisabledEnv(env = process.env) {
   return false;
 }
 
-/** Phase 1 Linux x64 build plan: unsigned generic tar.gz + AppImage with
- * notice-only release checks (or disabled for distro packages). Release checks
- * need an explicit TAROBOT_GITHUB_REPOSITORY; without one the App reports that
- * no release repository was set and never sends a request. */
+export const LINUX_RUST_TARGETS = Object.freeze({
+  x64: 'x86_64-unknown-linux-gnu',
+  arm64: 'aarch64-unknown-linux-gnu',
+});
+
+/** Linux desktop build plan (x64 and arm64): unsigned generic tar.gz + AppImage
+ * with notice-only release checks (or disabled for distro packages). Release
+ * checks need an explicit TAROBOT_GITHUB_REPOSITORY; without one the App
+ * reports that no release repository was set and never sends a request. */
 export function linuxBuildPlan({ arch = 'x64', disableUpdateCheck = false, skipAppImage = false } = {}, env = process.env) {
-  if (arch !== 'x64') throw new Error('Supported desktop builds are macOS arm64, Windows x64 and Linux x64');
+  const target = LINUX_RUST_TARGETS[arch];
+  if (!target) throw new Error('Supported desktop builds are macOS arm64/x64, Windows x64 and Linux x64/arm64');
   const updatesDisabled = disableUpdateCheck === true || isUpdateCheckDisabledEnv(env);
   const repository = updatesDisabled || !env?.TAROBOT_GITHUB_REPOSITORY ? undefined : validateGithubRepository(env.TAROBOT_GITHUB_REPOSITORY);
   const updateConfig = updatesDisabled
@@ -38,8 +44,8 @@ export function linuxBuildPlan({ arch = 'x64', disableUpdateCheck = false, skipA
     };
   return {
     platform: 'linux',
-    arch: 'x64',
-    target: 'x86_64-unknown-linux-gnu',
+    arch,
+    target,
     signingRequired: false,
     updatesDisabled,
     updateProvider: updatesDisabled ? 'disabled' : repository ? 'linux-notice' : 'none',

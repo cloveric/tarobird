@@ -11,6 +11,7 @@ import { refreshWindowsRegistryPath } from "../runtime/windows-registry-path.js"
 import { assignNewBotAvatar } from "./bot-avatar-default.js";
 import { publishExclusive } from "../state/publish-exclusive.js";
 import { resolveEngineExecutable } from "../runtime/engine-process.js";
+import { enginePlatformSupport } from "../runtime/engine-platform-support.js";
 import { resolveDeepSeekExecutable } from "../runtime/deepseek-executable.js";
 import { killProcessTree } from "../codex/process-tree.js";
 import { applyPermission, currentPermission, defaultPermission, permissionOptions } from "../state/permission-options.js";
@@ -192,6 +193,7 @@ export class BotManager {
   }
   engineAvailable(engine: InstanceEngine): boolean {
     if (engine === "custom-acp") return this.customAgents.list().agents.some(agent => agent.available);
+    if (!enginePlatformSupport(engine).supported) return false;
     const env = this.env;
     return !!resolveEngineExecutable(this.engineBinaries(env)[engine], env);
   }
@@ -204,19 +206,22 @@ export class BotManager {
     if (this.agyAcp?.executable !== resolved || now - this.agyAcp.at >= 60_000) this.agyAcp = { executable: resolved, at: now, supported: antigravitySupportsAcp(resolved, env) };
     return this.agyAcp.supported;
   }
-  private engineEntry(id: InstanceEngine, available: boolean, catalog: Pick<ModelCatalogRead, "choices" | "status" | "deepseekSourceUnavailable" | "failureReason">, runtime?: "acp"): CatalogEngine {
+  private engineEntry(id: InstanceEngine, available: boolean, catalog: Pick<ModelCatalogRead, "choices" | "status" | "deepseekSourceUnavailable" | "failureReason">, runtime?: "acp", platformUnsupported = false): CatalogEngine {
     const models = catalog.choices;
     const defaults: Record<string, unknown> = {}; applyEngineSelection(defaults, id);
     if (id === "antigravity") defaults.model = preferredAntigravityModel(models);
-    return { id, available, models, ...(catalog.deepseekSourceUnavailable ? { deepseekSourceUnavailable: true } : {}), ...(catalog.status ? { catalogStatus: catalog.status } : {}), ...(catalog.failureReason ? { catalogFailureReason: catalog.failureReason } : {}), permissions: { defaultChoice: defaultPermission(id), choices: permissionOptions(id, runtime) }, defaultModel: String(defaults.model ?? (id === "codex" ? CODEX_MODEL_CHOICES[0] : "")), defaultEffort: String(defaults.effort ?? "") };
+    return { id, available: !platformUnsupported && available, ...(platformUnsupported ? { platformUnsupported: true as const } : {}), models, ...(catalog.deepseekSourceUnavailable ? { deepseekSourceUnavailable: true } : {}), ...(catalog.status ? { catalogStatus: catalog.status } : {}), ...(catalog.failureReason ? { catalogFailureReason: catalog.failureReason } : {}), permissions: { defaultChoice: defaultPermission(id), choices: permissionOptions(id, runtime) }, defaultModel: String(defaults.model ?? (id === "codex" ? CODEX_MODEL_CHOICES[0] : "")), defaultEffort: String(defaults.effort ?? "") };
   }
   /** One engine's catalog entry, read through the Hub cache. */
   async engineCatalog(id: Exclude<InstanceEngine, "custom-acp">, workspace?: string, request: ModelCatalogRequest = {}, discoveryReady = false): Promise<EngineRead> {
     await this.refreshEnvironment(!!request.refresh);
     void this.env;
     if (!discoveryReady) await this.ensureDiscovery({ allowStale: true });
-    const env = this.env, bins = this.engineBinaries(env), available = !!resolveEngineExecutable(bins[id], env);
+    const env = this.env, bins = this.engineBinaries(env);
+    const support = enginePlatformSupport(id);
+    const available = support.supported && !!resolveEngineExecutable(bins[id], env);
     const placeholder: Pick<ModelCatalogRead, "choices"> = { choices: [{ id: "", efforts: [""] }] }, now = Date.now();
+    if (!support.supported) return { ...this.engineEntry(id, false, placeholder, undefined, true), readAt: now };
     if ((id === "pi" || id === "omp" || id === "opencode") && workspace && !(path.isAbsolute(workspace) && await stat(workspace).then(s => s.isDirectory(), () => false))) return { ...this.engineEntry(id, available, { ...placeholder, status: "unavailable" }), readAt: now };
     if ((id === "antigravity" || id === "pi" || id === "omp" || id === "opencode" || id === "deepseek") && !available) return { ...this.engineEntry(id, available, placeholder), readAt: now };
     // A missing CLI cannot answer; its built-in list is what a failed read gives.
@@ -246,8 +251,9 @@ export class BotManager {
     const deepseekConfigSource = options.deepseekConfigSource ?? "web";
     const engines = await Promise.all(ids.map(async id => {
       if (id === "deepseek" && options.deferDeepseek && freshEngine !== id) {
-        const available = this.engineAvailable(id);
-        const entry = this.engineEntry(id, available, { choices: [{ id: "", efforts: [""] }] });
+        const support = enginePlatformSupport(id);
+        const available = support.supported && this.engineAvailable(id);
+        const entry = this.engineEntry(id, available, { choices: [{ id: "", efforts: [""] }] }, undefined, !support.supported);
         return available ? { ...entry, catalogDeferred: true as const } : entry;
       }
       const { readAt: _readAt, stale: _stale, catalogFailureReason, ...entry } = await this.engineCatalog(id, workspace, { refresh: freshEngine === id, deepseekConfigSource: options.deepseekConfigSource, interactiveDeepSeek: options.interactiveDeepSeek, beforeDeepSeekRetry: options.beforeDeepSeekRetry }, true);
@@ -310,6 +316,7 @@ export class BotManager {
           const customAgent = spec.customAgentId ? this.customAgents.find(spec.customAgentId) : undefined;
           if (!customAgent || !customAgent.available) throw new HubError("bot_engine_unavailable", 409);
         } else {
+          if (!enginePlatformSupport(spec.engine).supported) throw new HubError("bot_engine_unsupported", 409);
           await this.ensureDiscovery({ allowStale: this.engineAvailable(spec.engine) });
           if (!this.engineAvailable(spec.engine)) throw new HubError("bot_engine_unavailable", 409);
         }

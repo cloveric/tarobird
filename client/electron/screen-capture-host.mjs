@@ -7,11 +7,19 @@ const FILES = { '/capture.html': 'text/html; charset=utf-8', '/capture.js': 'tex
 const CSP = { '/indicator.html': `${CAPTURE_CSP}; style-src 'unsafe-inline'` };
 const MAX_MESSAGE_BYTES = 1024 * 1024 + 4096;
 
-/** The macOS display source for `display`, matched by CGDirectDisplayID. Only
- * called for an admitted session after screen recording is already granted. */
-export async function desktopSource(desktopCapturer, display) {
+/** The display source for `display`, matched by native display ID. Only
+ * called for an admitted session after screen capture is allowed. On Linux X11,
+ * Chromium's X11 capturer may report a single full-desktop source with an
+ * empty/`"0"` `display_id`; only when there is a single display is that source
+ * bound so multi-monitor input coordinates can never land on the wrong screen. */
+export async function desktopSource(desktopCapturer, display, { platform = process.platform, displayCount } = {}) {
   const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 }, fetchWindowIcons: false });
-  return sources.find(source => source.display_id === display.nativeId);
+  const exact = sources.find(source => source.display_id === display.nativeId);
+  if (exact) return exact;
+  if (platform === 'linux' && sources.length === 1 && displayCount === 1 && (!sources[0].display_id || sources[0].display_id === '0')) {
+    return sources[0];
+  }
+  return undefined;
 }
 
 /** Serves only the capture and indicator files from a main-fixed directory. */
@@ -188,7 +196,7 @@ export class ScreenCaptureHost {
    * or close at any point (queued, opening, resolving, awaiting the page)
    * cancels it at once: the promise rejects promptly, nothing is sent after it,
    * and the queue moves on. */
-  start({ sessionId, display, streamGeneration, codecs, encode, fps = 15, profile, flight, adaptiveResolution, hideCursor }) {
+  start({ sessionId, display, streamGeneration, codecs, encode, fps = 15, profile, flight, adaptiveResolution }) {
     if (this.#requests.has(sessionId) || this.#sessions.has(sessionId)) return Promise.reject(new Error('screen_capture_duplicate'));
     let cancel, release;
     const cancelled = new Promise((_, reject) => { cancel = (reason = 'screen_capture_cancelled') => reject(new Error(reason)); });
@@ -230,7 +238,7 @@ export class ScreenCaptureHost {
       });
       this.#pending = source; request.source = source;
       try {
-        this.#send({ type: 'start', sessionId, streamGeneration, geometryRevision: display.revision, codecs, encode, fps, ...(profile ? { profile } : {}), ...(flight ? { flight } : {}), ...(adaptiveResolution ? { adaptiveResolution: true } : {}), ...(hideCursor ? { hideCursor: true } : {}) });
+        this.#send({ type: 'start', sessionId, streamGeneration, geometryRevision: display.revision, codecs, encode, fps, ...(profile ? { profile } : {}), ...(flight ? { flight } : {}), ...(adaptiveResolution ? { adaptiveResolution: true } : {}) });
         await settled; live();
       } catch (error) {
         // Own failure: clean up here. A cancellation was already cleaned up by
@@ -253,12 +261,6 @@ export class ScreenCaptureHost {
   cursorCapture(sessionId, leaseId, enable) {
     if (!this.#sessions.has(sessionId)) return false;
     this.#send({ type: 'cursor-capture', sessionId, leaseId, enable });
-    return true;
-  }
-  /** True if the command reached the page (only once its start was sent). */
-  hideCursor(sessionId, hide, seq) {
-    if (!this.#sessions.has(sessionId)) return false;
-    this.#send({ type: 'hide-cursor', sessionId, hide: hide === true, ...(seq !== undefined ? { seq } : {}) });
     return true;
   }
   reset(sessionId, streamGeneration, geometryRevision) { if (!this.#sessions.has(sessionId)) return false; this.#send({ type: 'reset', sessionId, streamGeneration, geometryRevision }); return true; }

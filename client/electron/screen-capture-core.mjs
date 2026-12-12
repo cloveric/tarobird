@@ -155,9 +155,6 @@ export function createCaptureCore(env) {
       case 'cursor-capture':
         if (session) await setCursorCapture(session, message.leaseId, message.enable);
         return;
-      case 'hide-cursor':
-        if (session) await setHideCursor(session, message.hide === true, message.seq);
-        return;
       case 'rtc-offer': {
         if (!session || session.paused || !rtcEnv) { send({ type: 'rtc-failed', sessionId: message.sessionId, nonce: message.nonce }); return; }
         const isProbe = Boolean(session.rtc && session.rtcOnly);
@@ -321,7 +318,7 @@ export function createCaptureCore(env) {
     scheduleKeepalive(session, CAPTURE_KEEPALIVE_MS, true);
   }
 
-  async function start({ sessionId, streamGeneration, geometryRevision, codecs, encode, fps, profile, flight, adaptiveResolution, hideCursor }) {
+  async function start({ sessionId, streamGeneration, geometryRevision, codecs, encode, fps, profile, flight, adaptiveResolution }) {
     if (cancelled.delete(sessionId)) return;
     if (sessions.has(sessionId)) throw new Error('screen_capture_duplicate');
     const settings = encoderProfile(fps, profile);
@@ -331,7 +328,6 @@ export function createCaptureCore(env) {
       resIndex: 0, resChangedAt: -Infinity, resCalm: 0, resizing: false, resizeToken: 0, unsupportedResolutions: new Set(),
       baseFps: settings.fps, profile: settings, interval: 1000 / settings.fps, sequence: 0, nextRtcSequence: SCREEN_RTC_SEQUENCE_START, outstanding: new Map(), pendingOutput: [],
       geometryRevision, streamGeneration: 0, paused: false, needKey: true, qp: settings.qpBase, crowded: 0, encoded: 0, calm: 0, held: undefined, dueAt: -Infinity, epoch: 0,
-      hideCursorStartFailed: false,
       // The viewer's capacity, the shortest network round trip its receipts have shown and the pace they come back at
       // (session-wide: the path and the viewer do not change with a generation).
       flight: Math.round(bounded(flight, CAPTURE_CREDITS, SCREEN_FLIGHT_MAX, CAPTURE_CREDITS)), rtt: Infinity, deliveryMs: undefined, cadence: undefined, paced: 0, creditAt: undefined, owed: false,
@@ -341,11 +337,10 @@ export function createCaptureCore(env) {
       audioTrack: undefined, audioEnabled: false, audioEpoch: 0, activeAudioSeq: undefined };
     sessions.set(sessionId, session);
     const epoch = session.epoch;
-    const wantHidden = hideCursor === true;
     // The capture itself is constrained to the encoded size and rate: a lower
     // quality never captures full resolution only to discard it.
     const stream = await getDisplayMedia({ audio: false,
-      video: { cursor: wantHidden ? 'never' : 'always', frameRate: { max: settings.fps }, width: { max: encode.width }, height: { max: encode.height } } });
+      video: { cursor: 'always', frameRate: { max: settings.fps }, width: { max: encode.width }, height: { max: encode.height } } });
     if (!live(session, epoch)) { for (const track of stream.getTracks()) track.stop(); return; }
     const [track] = stream.getVideoTracks();
     session.track = track;
@@ -357,26 +352,12 @@ export function createCaptureCore(env) {
     // if it unmutes inside that grace, re-sending resumes with the held picture.
     track.addEventListener?.('mute', () => pauseKeepalive(session));
     track.addEventListener?.('unmute', () => { if (session.lastFrame || session.keepaliveCanvas) scheduleKeepalive(session, 50, true); });
-    let actual = track.getSettings?.() ?? {};
-    const canSeparate = canSeparateCursor(track);
-    if (wantHidden && actual.cursor !== 'never' && (canSeparate || typeof track.applyConstraints === 'function')) {
-      try { await track.applyConstraints({ ...(track.getConstraints?.() ?? {}), cursor: 'never' }); }
-      catch { /* read back the actual mode */ }
-      if (!live(session, epoch)) { for (const t of stream.getTracks()) t.stop(); return; }
-      actual = track.getSettings?.() ?? {};
-    }
-    const cursorHidden = actual.cursor === 'never';
-    session.hideCursorStartFailed = wantHidden && !cursorHidden;
-    // Only report `canHideCursor: false` when `getDisplayMedia({ video: { cursor: 'never' } })`
-    // was actually attempted at start time and failed. When starting with `hideCursor: false`,
-    // `canSeparate` being false only means live `applyConstraints` is unavailable, not that
-    // starting capture with `cursor: 'never'` is unsupported.
-    const canHideCursor = !session.hideCursorStartFailed;
+    const actual = track.getSettings?.() ?? {};
     session.canvas = new OffscreenCanvas(encode.width, encode.height);
     session.context = session.canvas.getContext('2d', { alpha: false, desynchronized: true });
     await restart(session, streamGeneration, geometryRevision);
     if (sessions.get(sessionId) !== session) return;
-    send({ type: 'started', sessionId, canSeparateCursor: canSeparate, canHideCursor, cursorHidden, cursor: actual.cursor ?? 'unknown', width: actual.width ?? 0, height: actual.height ?? 0 });
+    send({ type: 'started', sessionId, canSeparateCursor: canSeparateCursor(track), cursor: actual.cursor ?? 'unknown', width: actual.width ?? 0, height: actual.height ?? 0 });
     session.adapt = timers.setInterval(() => adapt(session), 1000);
     void read(session, track);
   }
@@ -477,24 +458,6 @@ export function createCaptureCore(env) {
     const separate = track.getSettings?.().cursor === 'never';
     if (!enable && separate) throw new Error('screen_cursor_restore_failed');
     send({ type: 'cursor-capture', sessionId: session.sessionId, leaseId, separate });
-  }
-
-  async function setHideCursor(session, hide, seq) {
-    const track = session.track;
-    if (!track) return;
-    const desired = hide ? 'never' : 'always';
-    const current = track.getSettings?.().cursor;
-    if (current !== desired && (canSeparateCursor(track) || typeof track.applyConstraints === 'function')) {
-      try { await track.applyConstraints({ ...(track.getConstraints?.() ?? {}), cursor: desired }); }
-      catch { /* read back the actual mode */ }
-    }
-    if (sessions.get(session.sessionId) !== session) return;
-    const hidden = track.getSettings?.().cursor === 'never';
-    // Start-time `hideCursor: true` failure definitively proves the capturer cannot exclude the
-    // cursor. Otherwise keep `supported: true` when live `applyConstraints` was ignored in either
-    // direction so the viewer can perform a single bounded reconnect with the desired start mode.
-    const supported = !session.hideCursorStartFailed || hidden;
-    send({ type: 'hide-cursor', sessionId: session.sessionId, ...(seq !== undefined ? { seq } : {}), supported, hidden });
   }
 
   async function config(session, targetEncode = session.encode, requiredCodec = undefined) {

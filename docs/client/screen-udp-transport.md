@@ -29,7 +29,16 @@ without per-frame 2D `<canvas>` copies and captures a single snapshot onto the
 `<canvas>` right before retiring UDP so fallback produces zero black frames.
 If UDP stalls after a frame stamp was forwarded, the Hub requests a fresh TCP
 keyframe even if the UDP frame was never confirmed. Control then requires a
-fresh confirmed frame of the new generation. The HUD classifies the selected
+fresh confirmed frame of the new generation. In Auto the viewer also returns
+to TCP by itself when UDP is clearly slower (`client/src/screen-transport-gate.ts`):
+in a 5 s window holding at least 30 stamped UDP frames, each half of the
+window must have a median capture-to-display latency above the larger of
+150 ms and this session's TCP median plus 100 ms. The viewer then holds UDP
+off for 60 s, the next time 180 s, after that 600 s, shows "UDP was slower.
+Using TCP." and tries UDP again when the hold ends. Choosing UDP bypasses the
+gate; any change of the choice starts it over. A still screen never trips it,
+and neither does a session whose control would end with the transport change
+(a pending Start, or an older Host without control hand-over). The HUD classifies the selected
 ICE pair when the browser exposes sufficient evidence and shows the target's
 reported WebRTC `encoderImplementation` and active input channel (`UDP DataChannel`
 or `TCP`) when negotiated. The Hub can confirm UDP playback without observing the
@@ -47,7 +56,19 @@ without altering the signed wire SDP, and attests encoded frame timestamps via
 exact `meta.timestamp` (VP8) or a sound 90 kHz RTP clock interval proof
 `[cMin, cMax]` (hardware H.264) so delayed pre-reset or stale frames can never
 pass freshness or generation checks. The viewer sets `playoutDelayHint = 0` and
-`jitterBufferTarget = 0` when supported, and optionally opens a
+`jitterBufferTarget = 0` when supported. Those two only lower the minimum
+delay, so since [Issue #747](https://github.com/cloveric/tarobird/issues/747)
+the desktop App also forces one WebRTC field trial before Electron is ready
+(`client/electron/screen-rtc-trials.mjs`): its screen sender marks every frame
+with a playout delay of 0, so a viewer shows a frame when it arrives instead
+of after the jitter buffer. On a LAN route the sender also pins its bandwidth
+estimate at five times the encoder ceiling, so the pacer does not queue an
+encoder overshoot. It gives that pin up for the rest of the session, back to
+the adaptive estimate, when the receiver's reports show the link cannot carry
+it (sustained loss, retransmission or round-trip time); other routes always
+use the adaptive estimate.
+Measurements and limits are in
+[remote-screen-udp-lan-latency.md](remote-screen-udp-lan-latency.md). The viewer optionally opens a
 DTLS-authenticated `"screen-input"` ordered DataChannel (strictly gated by
 `screenRtcInput=1`, pinned to one single input transport per control lease so
 key/button releases never reorder across UDP and TCP, settling held keys via

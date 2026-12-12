@@ -38,6 +38,12 @@ windows = { version = "=0.62.2", features = ["Data_Xml_Dom", "Foundation_Metadat
   "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_Security"] }
 png = "=0.18.1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Blocking D-Bus client reusing the existing tokio runtime (no async-io) for
+# systemd-logind Session.LockedHint/Active and org.freedesktop.ScreenSaver lock
+# detection on Linux remote-screen targets.
+zbus = { version = "=5.19.0", default-features = false, features = ["blocking-api", "tokio"] }
+
 [profile.release]
 lto = true
 codegen-units = 1

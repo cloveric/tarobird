@@ -1,8 +1,8 @@
-import { screenModifierModeApplies, screenShortcuts, type ScreenModifierMode } from "../../src/client-protocol/screen-keys.js";
+import { screenModifierModeApplies, screenShortcuts, type ScreenModifierMode, type ScreenTargetPlatform } from "../../src/client-protocol/screen-keys.js";
 import { SCREEN_SHORTCUT_MOD, ScreenFullscreenShortcutMapper, screenFullscreenShortcutSummary, type ScreenShortcutKeyInput } from "../../src/client-protocol/screen-fullscreen-shortcuts.js";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Capacitor } from "@capacitor/core";
-import { Activity, Hand, Maximize, Maximize2, Minimize, Minimize2, X, Monitor, MoreHorizontal, ChevronDown, ChevronUp, Unplug, Keyboard, Plug, MousePointer2, CornerDownLeft, Volume2, VolumeX } from "lucide-react";
+import { Activity, Check, CheckCircle2, Hand, Maximize, Maximize2, Minimize, Minimize2, X, Monitor, MoreHorizontal, ChevronDown, ChevronUp, Unplug, Keyboard, Plug, MousePointer2, CornerDownLeft, Volume2, VolumeX, Zap } from "lucide-react";
 import type { HubConnection } from "./connection.js";
 import type { ScreenStatus } from "../../src/client-protocol/remote-screen.js";
 import { estimateServerTimeOffset, tcpRouteFromConnectionRoute, type ScreenPerformanceSnapshot, type ScreenRouteKind } from "../../src/client-protocol/screen-metrics.js";
@@ -17,7 +17,6 @@ import { isMobileScreenApp, mobileScreenViewerTransport, screenViewerFlight } fr
 import { isScreenReasonCode } from "./screen-errors.js";
 import { useScreenMobileLifecycle } from "./use-screen-mobile-lifecycle.js";
 import { ScreenTouch, SCREEN_TOUCH_HOLD_MS, type ScreenTransform } from "./screen-touch.js";
-import { readHideTargetCursorPreference, resolveDesktopCanvasPointer, resolveHideCursorUnavailable, writeHideTargetCursorPreference } from "./screen-cursor-preference.js";
 import { invoke, isElectron } from "./desktop-bridge.js";
 import {
   lockFullscreenKeyboard,
@@ -29,6 +28,22 @@ import {
   type ViewerShortcutStatus,
 } from "./screen-fullscreen-shortcut-prefs.js";
 import { readScreenAudioPref, resolveScreenAudioAvailability, screenAudioReasonLabel, writeScreenAudioPref, type ScreenAudioPref } from "./screen-audio-prefs.js";
+import {
+  canRetryUdpIssue,
+  readScreenTransportPreference,
+  resolveEffectiveScreenTransport,
+  resolveHostUdpAvailability,
+  transportCurrentPathSummary,
+  transportHeaderPillLabel,
+  transportOptionDescriptors,
+  transportPreferenceLabel,
+  transportStatusBadgeLabel,
+  transportSwitchHelpLabel,
+  transportUdpNoticeLabel,
+  transportUdpUnavailableReasonLabel,
+  writeScreenTransportPreference,
+  type ScreenTransportPreference,
+} from "./screen-transport-preference.js";
 
 // A phone on its side keeps the picture at full height: the heading becomes a
 // right-hand rail and the status a small label over the picture. Tablets and
@@ -132,7 +147,7 @@ function ScreenMetricsOverlay({ metrics, activeRoute, inputTransport, udpStatus,
   </div>;
 }
 
-export function ScreenLastAutoStopNotice({ record, target }: { record: ScreenAutoRelease; target: "macos" | "windows" | "unknown" }) {
+export function ScreenLastAutoStopNotice({ record, target }: { record: ScreenAutoRelease; target: ScreenTargetPlatform | "unknown" }) {
   const validCode = isScreenReasonCode(record.reason) ? record.reason.slice(0, 120) : undefined;
   return <p className="screen-last-auto-stop" data-screen-auto-stop={validCode}>
     <span>{t("上次自动停止（{0}）：{1}", record.time, screenError(record.reason, target))}</span>
@@ -169,13 +184,18 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   lifecycles.current.set(connection,lifecycle);
   const retire=()=>{const task=lifecycle.retiring.catch(()=>undefined).then(async()=>{for(const id of lifecycle.sessions){await connection.screenStop(id);lifecycle.sessions.delete(id);}});lifecycle.retiring=task;return task;};
   const [modifierMode, setModifierMode] = useState<ScreenModifierMode>("command"), lastClick = useRef<{button:number;x:number;y:number;at:number;count:1|2|3}|undefined>(undefined);
-  const knownTarget = useRef<{connection:HubConnection;platform:"macos"|"windows"}|undefined>(undefined);
+  const knownTarget = useRef<{connection:HubConnection;platform:ScreenTargetPlatform}|undefined>(undefined);
   const tcpHint = useRef<{connection: HubConnection; url?: string; route?: ScreenRouteKind}>(undefined);
   const visibleNow=useRef(visible);visibleNow.current=visible;
   const panel=useRef<HTMLElement>(null),canvas=useRef<HTMLCanvasElement>(null),video=useRef<HTMLVideoElement>(null),audio=useRef<HTMLAudioElement>(null),keyboardButton=useRef<HTMLButtonElement>(null),tray=useRef<HTMLDivElement>(null),viewer=useRef<RemoteScreenViewer>(undefined),attempt=useRef(0);
   const hostAudioKey=connection.identity.hubPublicKey||hostName;
   const [audioPref,setAudioPref]=useState<ScreenAudioPref>(()=>readScreenAudioPref(hostAudioKey));
   const audioPrefRef=useRef(audioPref);audioPrefRef.current=audioPref;
+  const [transportPreference,setTransportPreference]=useState<ScreenTransportPreference>(()=>readScreenTransportPreference(hostAudioKey));
+  const transportPreferenceRef=useRef(transportPreference);transportPreferenceRef.current=transportPreference;
+  const [transportOpen,setTransportOpen]=useState(false);
+  const transportTriggerRef=useRef<HTMLButtonElement>(null);
+  const transportMenuRef=useRef<HTMLDivElement>(null);
   const audioSyncEpoch=useRef(0);
   const refreshConnectedAudioRef=useRef<()=>void>(()=>{});
   const lastAudioStallRefreshAt=useRef(-Infinity);
@@ -255,8 +275,6 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const chrome=useRef<HTMLDivElement>(null), hideTimer=useRef<ReturnType<typeof setTimeout>>(undefined), hoverTimer=useRef<ReturnType<typeof setTimeout>>(undefined), pointerInChrome=useRef(false), focusChromeOnReveal=useRef(false), swallowedToolbarKey=useRef(false);
   const [tools,setTools]=useState(false),[chromeVisible,setChromeVisible]=useState(true),[showMetrics,setShowMetrics]=useState(false);
   const chromeVisibleRef=useRef(true); chromeVisibleRef.current=chromeVisible;
-  const [hideTargetCursor,setHideTargetCursor]=useState<boolean>(()=>readHideTargetCursorPreference());
-  const hideCursorAutoReconnect=useRef<boolean|undefined>(undefined);
   const [audioControlWarning,setAudioControlWarning]=useState(false);
   useEffect(()=>{if(!tools||!state.controlling&&!state.pending)setAudioControlWarning(false);},[tools,state.controlling,state.pending]);
   const closing=useRef<object>(undefined),[isClosing,setClosing]=useState(false);
@@ -286,8 +304,8 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   useEffect(()=>{setClosing(false);return()=>{closing.current=undefined;};},[connection,visible]);
   const fullscreen=useScreenFullscreen(panel,visible,releaseControl,!mobile&&fullscreenShortcuts&&state.controlling&&!state.inputPaused&&canvasFocused);
   const desktopFullscreen=!mobile&&fullscreen.active;
-  const fullscreenUi=useRef({desktopFullscreen,fresh:state.fresh,tools,inputPaused:!!state.inputPaused,closed:state.state==="closed"});
-  fullscreenUi.current={desktopFullscreen,fresh:state.fresh,tools,inputPaused:!!state.inputPaused,closed:state.state==="closed"};
+  const fullscreenUi=useRef({desktopFullscreen,fresh:state.fresh,tools,transportOpen,inputPaused:!!state.inputPaused,closed:state.state==="closed"});
+  fullscreenUi.current={desktopFullscreen,fresh:state.fresh,tools,transportOpen,inputPaused:!!state.inputPaused,closed:state.state==="closed"};
   useEffect(()=>{if(state.state==="closed")setLegacyQuality(false);},[state.state]);
   useEffect(()=>{if(desktopFullscreen){canvas.current?.focus({preventScroll:true});syncCanvasFocus();}},[desktopFullscreen,syncCanvasFocus]);
   const isChromeHovered=()=>{
@@ -295,7 +313,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   };
   const canAutoHideChrome=(ignoreHover=false)=>{
     const ui=fullscreenUi.current;
-    return ui.desktopFullscreen&&ui.fresh&&!ui.tools&&!ui.inputPaused&&!pointerInChrome.current&&(ignoreHover||!isChromeHovered())&&!focusChromeOnReveal.current&&!chrome.current?.contains(document.activeElement);
+    return ui.desktopFullscreen&&ui.fresh&&!ui.tools&&!ui.transportOpen&&!ui.inputPaused&&!pointerInChrome.current&&(ignoreHover||!isChromeHovered())&&!focusChromeOnReveal.current&&!chrome.current?.contains(document.activeElement);
   };
   const cancelHoverReveal=()=>{clearTimeout(hoverTimer.current);hoverTimer.current=undefined;};
   const reveal=()=>{clearTimeout(hideTimer.current);hideTimer.current=undefined;chromeVisibleRef.current=true;setChromeVisible(true);};
@@ -315,7 +333,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     pointerInChrome.current=false;
     focusChromeOnReveal.current=false;
     const chromeFocused=!!chrome.current?.contains(document.activeElement);
-    chromeVisibleRef.current=false;setTools(false);setChromeVisible(false);
+    chromeVisibleRef.current=false;setTools(false);setTransportOpen(false);setChromeVisible(false);
     if(restoreCanvasFocus&&chromeFocused){
       if(!fullscreenUi.current.closed&&canvas.current)canvas.current.focus({preventScroll:true});
       else if(document.activeElement instanceof HTMLElement)document.activeElement.blur();
@@ -349,7 +367,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     if(chrome.current?.contains(document.activeElement)){clearTimeout(hideTimer.current);hideTimer.current=undefined;}
     else hideLater();
   },[desktopFullscreen,chromeVisible]);
-  useEffect(()=>{if(!desktopFullscreen)return;if(tools)reveal();else if(chromeVisibleRef.current)hideLater();},[desktopFullscreen,tools]);
+  useEffect(()=>{if(!desktopFullscreen)return;if(tools||transportOpen)reveal();else if(chromeVisibleRef.current)hideLater();},[desktopFullscreen,tools,transportOpen]);
   useEffect(()=>{
     if(!desktopFullscreen||!visible){swallowedToolbarKey.current=false;return;}
     const onKeyDown=(event:KeyboardEvent)=>{
@@ -370,7 +388,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     document.addEventListener("keyup",onKeyUp,true);
     return()=>{document.removeEventListener("keydown",onKeyDown,true);document.removeEventListener("keyup",onKeyUp,true);swallowedToolbarKey.current=false;};
   },[desktopFullscreen,visible]);
-  useEffect(()=>{if(mobile)clearPicture();else silenceAudio();setAudioPref(readScreenAudioPref(hostAudioKey));audioSyncEpoch.current++;hideCursorAutoReconnect.current=undefined;applyDragMode(false);setStatus(undefined);setDisplay("");setError("");setStatusError("");setNotice("");setLastAutoRelease(undefined);setQuality(mobile?"smooth":SCREEN_DEFAULT_QUALITY);setLegacyQuality(false);setText("");setShowText(false);setTools(false);lastClick.current=undefined;setState({state:"closed",controlling:false,pending:false,fresh:false});return()=>{++attempt.current;clearTouch();silenceAudio();viewer.current?.dispose();viewer.current=undefined;void retire().catch(()=>undefined);};},[connection]);
+  useEffect(()=>{if(mobile)clearPicture();else silenceAudio();setAudioPref(readScreenAudioPref(hostAudioKey));const savedTransport=readScreenTransportPreference(hostAudioKey);transportPreferenceRef.current=savedTransport;setTransportPreference(savedTransport);setTransportOpen(false);audioSyncEpoch.current++;applyDragMode(false);setStatus(undefined);setDisplay("");setError("");setStatusError("");setNotice("");setLastAutoRelease(undefined);setQuality(mobile?"smooth":SCREEN_DEFAULT_QUALITY);setLegacyQuality(false);setText("");setShowText(false);setTools(false);lastClick.current=undefined;setState({state:"closed",controlling:false,pending:false,fresh:false});return()=>{++attempt.current;clearTouch();silenceAudio();viewer.current?.dispose();viewer.current=undefined;void retire().catch(()=>undefined);};},[connection]);
   // While disconnected, refresh permissions and displays after the target
   // recovers or the user returns from Settings. Never reuse another Host's data.
   useEffect(()=>{
@@ -445,9 +463,8 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   useEffect(()=>{clearTouch();const active=state.controlling&&state.fresh;touch.current?.setControl(active);if(!active)applyDragMode(false);},[state.controlling,state.fresh]);
   useEffect(()=>{const target=canvas.current;if(!target)return;const wheel=(e:WheelEvent)=>{const current=viewer.current;if(!current?.state.controlling||current.state.inputPaused)return;e.preventDefault();const factor=e.deltaMode===1?16:e.deltaMode===2?target.clientHeight:1;current.wheel({kind:"wheel",...point(e),dx:Math.max(-2000,Math.min(2000,e.deltaX*factor)),dy:Math.max(-2000,Math.min(2000,e.deltaY*factor))});};target.addEventListener("wheel",wheel,{passive:false});return()=>target.removeEventListener("wheel",wheel);},[]);
   useLayoutEffect(()=>{if(!wide||!visible){setBounds(undefined);return;}const shell=panel.current?.parentElement,main=shell?.querySelector<HTMLElement>(":scope > .conversation-main");if(!shell||!main)return;const measure=()=>{const a=shell.getBoundingClientRect(),b=main.getBoundingClientRect();setBounds({left:b.left-a.left,top:b.top-a.top,width:a.right-b.left,height:b.height});};const ro=new ResizeObserver(measure);ro.observe(shell);ro.observe(main);measure();return()=>ro.disconnect();},[wide,visible]);
-  const connect=(requested:ScreenQuality=quality,legacy=legacyQuality,hideCursorRestore=false)=>{
+  const connect=(requested:ScreenQuality=quality,legacy=legacyQuality)=>{
     if(mobile&&!activeNow.current)return;
-    if(!hideCursorRestore)hideCursorAutoReconnect.current=undefined;
     const n=++attempt.current,previous=lifecycle.opening;
     viewer.current?.dispose();viewer.current=undefined;setError("");setNotice("");setState({state:"connecting",controlling:false,pending:false,fresh:false});
     const run=async()=>{let cleanupOnError=false;try{
@@ -465,10 +482,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       const flight=connection.state.screenFlightAvailable?await screenViewerFlight():undefined;if(n!==attempt.current)return;
       const openStartMs = Date.now(), openMonoStart = performance.now();
       const adaptiveResolution = connection.state.screenAdaptiveAvailable && !mobile ? true : undefined;
-      // Every desktop session starts with the target cursor visible; it is hidden
-      // live only while this viewer holds control (see the effect below).
-      const hideCursor = !mobile ? false : undefined;
-      const result=await connection.screenOpen({desktopId:s.desktop.desktopId,displayId:d.id,displayRevision:d.revision,requestId:crypto.randomUUID(),codecs,...(explicit?{quality:requested}:{}),...(flight?{flight}:{}),...(adaptiveResolution?{adaptiveResolution}:{})}, !mobile, hideCursor);
+      const result=await connection.screenOpen({desktopId:s.desktop.desktopId,displayId:d.id,displayRevision:d.revision,requestId:crypto.randomUUID(),codecs,...(explicit?{quality:requested}:{}),...(flight?{flight}:{}),...(adaptiveResolution?{adaptiveResolution}:{})}, !mobile);
       const openEndMs = Date.now(), openMonoRtt = Math.max(0, performance.now() - openMonoStart);
       const serverTimeOffsetMs = typeof (result as { serverTimeOffsetMs?: number }).serverTimeOffsetMs === "number"
         ? (result as { serverTimeOffsetMs: number }).serverTimeOffsetMs
@@ -481,7 +495,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       tcpHint.current = { connection, url: statusRoute, route: s.udpStatus?.tcpRoute ?? s.udpStatus?.route };
       const connectRoute = resolveScreenRoute(route?.name, route?.url === statusRoute ? tcpHint.current.route : undefined);
       const connectTarget = s.desktop.platform ?? (knownTarget.current?.connection===connection?knownTarget.current.platform:undefined) ?? "unknown";
-      const metricsOpts = { routeHint: connectRoute, udpRequested: s.udpStatus?.enabled ?? false, serverTimeOffsetMs, rtcSignaling: result.rtcSignaling, videoElement: video.current ?? undefined, audioElement: audio.current ?? undefined, audioEnabled: audioPrefRef.current.enabled, onAudioStall: () => refreshConnectedAudioRef.current(), targetPlatform: connectTarget };
+      const metricsOpts = { routeHint: connectRoute, udpRequested: s.udpStatus?.enabled ?? false, transportPreference: transportPreferenceRef.current, serverTimeOffsetMs, rtcSignaling: result.rtcSignaling, videoElement: video.current ?? undefined, audioElement: audio.current ?? undefined, audioEnabled: audioPrefRef.current.enabled, onAudioStall: () => refreshConnectedAudioRef.current(), targetPlatform: connectTarget };
       const shortcutCallbacks = !mobile ? {
         onNativeShortcutKey: (event: { code: string; down: boolean; repeat: boolean; modifiers: number }) => {
           dispatchMappedKeyRef.current({ code: event.code, down: event.down, repeat: event.repeat, native: true, modifiers: event.modifiers });
@@ -507,7 +521,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     }catch(e){if(n===attempt.current){viewer.current?.dispose();viewer.current=undefined;setError(mobile&&e instanceof Error&&e.message==="screen_decoder_unavailable"?"screen_mobile_decoder_unavailable":e instanceof Error?e.message:String(e));setState({state:"closed",controlling:false,pending:false,fresh:false});}if(cleanupOnError)await retire().catch(()=>undefined);}};
     lifecycle.opening=run();return lifecycle.opening;
   };
-  const disconnect=()=>{flushMapper();unlockFullscreenKeyboard();hideCursorAutoReconnect.current=undefined;setLegacyQuality(false);applyDragMode(false);const n=++attempt.current;clearTouch();silenceAudio();viewer.current?.dispose();viewer.current=undefined;if(mobile)clearPicture();setState({state:"closed",controlling:false,pending:false,fresh:false});void retire().catch(e=>{if(n===attempt.current)setError(e instanceof Error?e.message:String(e));});};
+  const disconnect=()=>{flushMapper();unlockFullscreenKeyboard();setLegacyQuality(false);applyDragMode(false);const n=++attempt.current;clearTouch();silenceAudio();viewer.current?.dispose();viewer.current=undefined;if(mobile)clearPicture();setState({state:"closed",controlling:false,pending:false,fresh:false});void retire().catch(e=>{if(n===attempt.current)setError(e instanceof Error?e.message:String(e));});};
   const closeViewer=async()=>{
     if(closing.current)return;
     const token={};closing.current=token;setClosing(true);disconnect();
@@ -518,60 +532,17 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     finally{if(closing.current===token){closing.current=undefined;setClosing(false);}}
   };
   const changeQuality=(value:ScreenQuality)=>{setQuality(value);setError("");if(state.state!=="closed")void connect(value);};
-  const changeHideTargetCursor=(next:boolean)=>{
-    setHideTargetCursor(next);
-    hideCursorAutoReconnect.current=undefined;
-    writeHideTargetCursorPreference(next);
-  };
-  // Hide the target cursor only while this viewer holds the control lease;
-  // view-only shows the real cursor again.
-  useEffect(()=>{
-    const current=viewer.current;
-    if(mobile||!current||state.state==="closed")return;
-    const want=hideTargetCursor&&state.controlling;
-    if((current.desiredHideTargetCursor??false)!==want)current.setHideTargetCursor(want);
-  },[mobile,state.state,state.controlling,hideTargetCursor]);
-  // A capturer that cannot switch live never costs the lease: nothing changes
-  // while controlling. Only a cursor still hidden after release is restored by
-  // one reconnect, which starts visible.
-  useEffect(()=>{
-    if(mobile||state.state==="closed"||!state.hideCursorLiveSwitchFailed||state.controlling||state.pending)return;
-    if(state.targetCursorHidden!==true||hideCursorAutoReconnect.current)return;
-    hideCursorAutoReconnect.current=true;
-    void connect(quality,legacyQuality,true);
-  },[mobile,state.state,state.hideCursorLiveSwitchFailed,state.targetCursorHidden,state.controlling,state.pending]);
   const point=(e:{clientX:number;clientY:number})=>{const b=canvas.current!.getBoundingClientRect();return{x:Math.max(0,Math.min(1,(e.clientX-b.left)/b.width)),y:Math.max(0,Math.min(1,(e.clientY-b.top)/b.height))};};
   const touchPoint=(e:{clientX:number;clientY:number})=>{const b=viewport.current!.getBoundingClientRect();return{x:e.clientX-b.left,y:e.clientY-b.top};};
   const shortcut=(codes:readonly string[])=>{if(!state.controlling)return;canvas.current?.focus();for(const code of codes)viewer.current?.input({kind:"key",code,down:true});for(const code of [...codes].reverse())viewer.current?.input({kind:"key",code,down:false});};
   // Keys and shortcuts follow the controlled computer; mobile hardware keys
   // use the controller platform instead of the browser user-agent brand.
   const target = status?.desktop?.platform ?? "macos", remap = screenModifierModeApplies(controller, target);
-  const hideCursorUnavailable = resolveHideCursorUnavailable({
-    mobile,
-    hostSupportsHideCursor: connState.screenHideCursorAvailable === true,
-    statusHideCursorAvailable: status?.hideCursorAvailable,
-    connected: state.state !== "closed",
-    hideCursorNegotiated: state.hideCursorNegotiated,
-    hideCursorSupported: state.hideCursorSupported,
-  });
-  const hideCursorUnavailableReason = hideCursorUnavailable === "capture_unsupported"
-    ? t("当前目标电脑的屏幕采集不支持隐藏鼠标指针。")
-    : hideCursorUnavailable === "host_unsupported"
-      ? t("此主机或目标电脑的 App 暂不支持隐藏远端鼠标指针，请更新后重试。")
-      : "";
-  const hideCursorDeferred = !mobile && !hideCursorUnavailableReason && state.controlling && !!state.hideCursorLiveSwitchFailed;
-  // When target cursor exclusion is active, show only our small aim dot.
-  // When the setting is off, keep existing separate-pointer / embedded behavior.
-  const pointer = resolveDesktopCanvasPointer({
-    mobile,
-    controlling: state.controlling && !state.inputPaused,
-    fresh: state.fresh,
-    hideTargetCursor,
-    pointer: state.pointer,
-    hideCursorSupported: state.hideCursorSupported,
-    targetCursorHidden: state.targetCursorHidden,
-  });
-  const aimPointer = pointer === "embedded" || pointer === "aim";
+  // Legacy and touch sessions retain the captured pointer. On a negotiated
+  // desktop, a small local aim point distinguishes feedback from the remote
+  // arrow when the capturer cannot separate it or the app uses a custom shape.
+  const pointer = !mobile && state.controlling && !state.inputPaused && state.fresh ? state.pointer ?? "none" : undefined;
+  const aimPointer = pointer === "embedded";
   // A focus pause (#777) keeps control but never keeps the OS-level shortcut capture.
   const shortcutCaptureActive = !mobile && fullscreenShortcuts && fullscreen.active && state.controlling && !state.inputPaused && canvasFocused;
   const shortcutSummary = screenFullscreenShortcutSummary(controller, target);
@@ -692,6 +663,167 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const udpEnabled = status?.udpStatus?.enabled;
   const udpRequested = udpEnabled ?? false;
   const udpConnected = state.metrics?.udpConnected === true;
+  const hostUdpAvailability = resolveHostUdpAvailability({
+    hostUdpBoostAvailable: connState.screenUdpBoostAvailable,
+    status,
+  });
+  const activeRouteKind: ScreenRouteKind = state.metrics?.route ?? activeRoute;
+  const transportBehavior = resolveEffectiveScreenTransport({
+    preference: transportPreference,
+    hostUdpAvailability,
+    sessionState: state.state,
+    udpConnected,
+    rtcProgress: state.rtcProgress,
+    rtcAttemptActive: state.rtcAttemptActive,
+    controllingOnTcp: state.controlling && state.inputTransport === "tcp",
+    rtcHdDecoderUnavailable: state.rtcHdDecoderUnavailable,
+    hdQuality: screenQualityProfile(quality).h264Only,
+  });
+  const transportBadgeText = transportStatusBadgeLabel({
+    preference: transportPreference,
+    behavior: transportBehavior,
+    route: activeRouteKind,
+  });
+  const transportBadgeCompact = transportStatusBadgeLabel({
+    preference: transportPreference,
+    behavior: transportBehavior,
+    route: activeRouteKind,
+    compact: true,
+  });
+  const transportHeaderPill = transportHeaderPillLabel({
+    preference: transportPreference,
+    behavior: transportBehavior,
+    route: activeRouteKind,
+  });
+  const transportPathSummary = transportCurrentPathSummary({
+    preference: transportPreference,
+    behavior: transportBehavior,
+    route: activeRouteKind,
+    inputTransport: state.controlling ? state.inputTransport : state.metrics?.inputTransport,
+  });
+  const transportOptions = transportOptionDescriptors(hostUdpAvailability);
+  // Auto went back to TCP because UDP was slower (#747 m1); the viewer clears it when UDP returns or the choice changes.
+  const transportGateNotice = transportPreference === "auto" && state.state !== "closed" && state.transportGate?.reason === "udp_slower"
+    ? t("UDP 延迟偏高，已自动改用 TCP") : "";
+  const restoreTransportFocus = useCallback((wasControlling: boolean) => {
+    const active = document.activeElement;
+    if (!active || !transportMenuRef.current?.contains(active)) return;
+    if (wasControlling || viewer.current?.state.controlling || viewer.current?.state.state !== "closed") {
+      canvas.current?.focus({ preventScroll: true });
+    } else {
+      transportTriggerRef.current?.focus({ preventScroll: true });
+    }
+  }, []);
+  const changeTransportPreference = useCallback((next: ScreenTransportPreference) => {
+    const wasControlling = viewer.current?.state.controlling === true;
+    restoreTransportFocus(wasControlling);
+    transportPreferenceRef.current = next;
+    setTransportPreference(next);
+    writeScreenTransportPreference(hostAudioKey, next);
+    if (next === "tcp") {
+      setAudioControlWarning(false);
+      silenceAudio();
+    }
+    viewer.current?.setTransportPreference?.(next);
+    setTransportOpen(false);
+  }, [hostAudioKey, restoreTransportFocus]);
+  const retryTransportUdp = useCallback(() => {
+    viewer.current?.retryUdp?.();
+  }, []);
+  useEffect(() => {
+    if (!transportOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      if (state.controlling) {
+        restoreTransportFocus(true);
+      } else {
+        transportTriggerRef.current?.focus({ preventScroll: true });
+      }
+      setTransportOpen(false);
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const targetNode = event.target as Node | null;
+      if (!targetNode) return;
+      if (transportMenuRef.current?.contains(targetNode) || transportTriggerRef.current?.contains(targetNode)) return;
+      setTransportOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, [transportOpen, state.controlling, restoreTransportFocus]);
+  const openTransportSettings = () => {
+    setTransportOpen(false);
+    setTools(false);
+    openSettings?.();
+  };
+  const renderTransportCardBody = (isMobileSheet: boolean) => <>
+    <div className="screen-transport-header">
+      <strong className="screen-transport-title"><Zap size={14} aria-hidden="true"/>{t("传输通道与切换")}</strong>
+      <span className="screen-transport-live-pill" data-transport-state={transportBehavior.liveState}>
+        <span className="screen-transport-dot" aria-hidden="true"/>
+        {transportHeaderPill}
+      </span>
+    </div>
+    <div className="screen-transport-path-row" data-status-tone={transportPathSummary.statusTone}>
+      <span className="screen-transport-path-text">{transportPathSummary.pathText}</span>
+      <span className={`screen-transport-status-tag is-${transportPathSummary.statusTone}`}>{transportPathSummary.statusText}</span>
+    </div>
+    {landscape && transportGateNotice && <div className="screen-transport-host-warning" role="status" data-transport-gate="udp_slower"><span>{transportGateNotice}</span></div>}
+    <div className="screen-transport-options" role="radiogroup" aria-label={t("传输通道与切换")}>
+      {transportOptions.map(option => {
+        const selected = transportPreference === option.value;
+        return <button
+          key={option.value}
+          type="button"
+          role="radio"
+          aria-checked={selected}
+          className="screen-transport-option"
+          data-transport-option={option.value}
+          data-selected={selected ? "true" : "false"}
+          disabled={option.disabled}
+          onMouseDown={e => e.preventDefault()}
+          onClick={() => changeTransportPreference(option.value)}
+        >
+          <span className="screen-transport-option-body">
+            <span className="screen-transport-option-title">
+              <strong>{option.label}</strong>
+              {option.unavailableTag && <span className="screen-transport-tag">{option.unavailableTag}</span>}
+            </span>
+            <small>{option.description}</small>
+          </span>
+          <span className="screen-transport-check" aria-hidden="true">{selected ? <Check size={15}/> : null}</span>
+        </button>;
+      })}
+    </div>
+    {!hostUdpAvailability.available && (
+      <div className="screen-transport-host-warning">
+        <span>{status?.canManage && openSettings
+          ? (isMobileSheet ? t("主机未开启 UDP 时可直达设置") : t("主机端未开 UDP 时，此处直接提供入口："))
+          : transportUdpUnavailableReasonLabel(hostUdpAvailability.reason)}</span>
+        {status?.canManage && openSettings && (
+          <button type="button" className="screen-transport-settings-btn" onMouseDown={e => e.preventDefault()} onClick={openTransportSettings}>{t("屏幕控制设置")}</button>
+        )}
+      </div>
+    )}
+    {state.state !== "closed" && canRetryUdpIssue(transportBehavior.udpIssue) && (
+      <div className="screen-transport-inline-actions">
+        <button type="button" className="screen-transport-action" onMouseDown={e => e.preventDefault()} onClick={retryTransportUdp}>{t("重试 UDP")}</button>
+        {transportPreference === "udp" && (
+          <button type="button" className="screen-transport-action" onMouseDown={e => e.preventDefault()} onClick={() => changeTransportPreference("auto")}>{t("切回自动")}</button>
+        )}
+      </div>
+    )}
+    <div className="screen-transport-footer">
+      <p className={`screen-transport-help${state.transportHandover ? " is-handover-safe" : ""}`}>
+        {state.transportHandover && <CheckCircle2 size={13} aria-hidden="true"/>}
+        <span>{transportSwitchHelpLabel(state.transportHandover === true)}</span>
+      </p>
+    </div>
+  </>;
   const effectiveAudioStatus = status?.audioStatus
     ? { ...status.audioStatus, ...(state.audioAllowed !== undefined ? { allowed: state.audioAllowed } : {}) }
     : undefined;
@@ -700,6 +832,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     audioStatus: effectiveAudioStatus,
     desktopOnline: status ? !!status.desktop : undefined,
     udpEnabled: status ? udpEnabled === true : undefined,
+    transportPreference,
     connected: state.state !== "closed",
     udpConnected,
     hasAudioChannel: state.rtcHasAudio,
@@ -731,7 +864,8 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   };
   const audioHint = audioOn && !audioReasonText && state.state !== "closed" && !state.audioActive ? (udpConnected ? t("声音已开启") : t("等待 UDP 连通后开启声音")) : "";
   const hdNotNegotiated = screenQualityProfile(quality).h264Only && state.rtcProgress === "not_negotiated";
-  const udpSessionStatus = !udpRequested ? t("未开启 · 当前使用 TCP")
+  const udpSessionStatus = transportPreference === "tcp" ? t("查看端已选 TCP")
+    : !udpRequested ? t("未开启 · 当前使用 TCP")
     : state.state === "closed" ? t("已开启 · 尚无查看会话")
     : state.rtcHdDecoderUnavailable ? t("此查看端未确认当前尺寸的高清 UDP 解码")
     : hdNotNegotiated ? t("本次会话未协商高清 UDP")
@@ -752,6 +886,25 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       <div className="screen-toolbar">
         {!mobile&&qualitySelect}
         {!mobile&&<select aria-label={t("画面缩放")} value={scale} onChange={e=>setScale(e.target.value)}><option value="fit">{t("适应窗口")}</option><option value="1">100%</option><option value="1.5">150%</option><option value="2">200%</option></select>}
+        <button
+          ref={transportTriggerRef}
+          type="button"
+          className="screen-transport-trigger"
+          data-screen-transport="trigger"
+          data-transport-mode={transportPreference}
+          data-transport-state={transportBehavior.liveState}
+          aria-haspopup="dialog"
+          aria-expanded={transportOpen}
+          aria-label={t("传输通道与切换：{0}", transportPreferenceLabel(transportPreference))}
+          title={`${t("传输通道与切换")} · ${transportHeaderPill}`}
+          onMouseDown={e=>e.preventDefault()}
+          onClick={()=>{setTools(false);setTransportOpen(v=>!v);}}
+        >
+          <span className="screen-transport-dot" aria-hidden="true"/>
+          <span className="screen-transport-label">{transportBadgeText}</span>
+          {!mobile&&transportBadgeCompact!==transportBadgeText&&<span className="screen-transport-label screen-transport-label-compact" aria-hidden="true">{transportBadgeCompact}</span>}
+          <ChevronDown size={13} className="screen-transport-chevron" aria-hidden="true"/>
+        </button>
         {state.state==="closed"?<button onClick={()=>void connect()} disabled={isClosing||!display||!!blocked||mobile&&!mobileForeground}>{t("连接屏幕")}</button>:<button className="screen-disconnect" aria-label={t("断开")} title={t("断开")} onClick={disconnect}><Unplug size={15}/></button>}
         {(state.state==="closed"?status?.permission==="control":state.controlAllowed)&&(state.controlling||state.autoResuming
           ?<button key="control-stop" onMouseDown={e=>e.preventDefault()} onClick={()=>{clearTouch();if(viewer.current?.state.controlling||viewer.current?.state.autoResuming)releaseControl();hideLater();}}>{t("停止控制")}</button>
@@ -759,7 +912,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
             ?<button key="control-pending" disabled onMouseDown={e=>e.preventDefault()}>{t("等待新画面…")}</button>
             :<button key="control-start" data-screen-control="start" disabled={!state.fresh} onMouseDown={onControlStartMouseDown} onKeyDown={()=>{syntheticStartMouseDown.current=false;}} onClick={e=>activateControlStart(e,()=>hideLater())}>{t("开始控制")}</button>)}
         {mobile&&state.controlling&&<button key="drag-toggle" className="screen-drag-toggle" aria-label={t("拖拽模式")} aria-pressed={dragMode} data-active={dragMode?"":undefined} title={dragMode?t("关闭拖拽模式"):t("开启拖拽模式")} onMouseDown={e=>e.preventDefault()} onClick={()=>applyDragMode(!dragMode)}><Hand size={15} aria-hidden="true"/><span>{t("拖拽")}</span></button>}
-        {mobile&&<button type="button" className={`screen-audio-toggle${audioOn?" screen-audio-on":""}${!audioAvailability.available?" screen-audio-unavailable":""}`} data-screen-audio="toggle" aria-pressed={audioOn} aria-disabled={!audioAvailability.available||undefined} aria-label={audioOn?t("关闭远程声音"):t("开启远程声音")} title={audioReasonText||(audioOn?t("声音 开"):t("声音 关"))} onMouseDown={e=>e.preventDefault()} onClick={toggleAudio}>{audioIcon}<span>{audioOn?t("声音 开"):t("声音 关")}</span></button>}
+        {mobile&&<button type="button" className={`screen-audio-toggle${audioOn?" screen-audio-on":""}${!audioAvailability.available?" screen-audio-unavailable":""}`} data-screen-audio="toggle" aria-pressed={audioOn} aria-disabled={!audioAvailability.available||undefined} aria-label={audioOn?t("关闭远程声音"):t("开启远程声音")} title={audioReasonText||(audioOn?t("声音 开"):t("声音 关"))} onMouseDown={e=>e.preventDefault()} onClick={toggleAudio}>{audioIcon}<span>{audioAvailability.reasonCode==="tcp_selected"?t("声音 · 已选 TCP"):audioOn?t("声音 开"):t("声音 关")}</span></button>}
       </div>
       <div className="screen-window-actions">
         {mobile&&<button ref={keyboardButton} className="icon-button" aria-label={t("键盘与快捷键")} aria-expanded={showText} onMouseDown={e=>e.preventDefault()} onClick={toggleKeyboard}><Keyboard size={19}/></button>}
@@ -767,7 +920,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         {!mobile&&!standalone&&!fullscreen.active&&<button className="icon-button" aria-label={wide?t("返回并排"):t("展开屏幕")} title={wide?t("返回并排"):t("展开屏幕")} onClick={()=>setWide(v=>!v)}>{wide?<Minimize2 size={17}/>:<Maximize2 size={17}/>}</button>}
         {!mobile&&<button className="icon-button" aria-label={fullscreen.active?t("退出全屏"):t("全屏")} title={fullscreen.active?t("退出全屏"):t("全屏")} disabled={isClosing||!fullscreen.supported} onClick={fullscreen.toggle}>{fullscreen.active?<Minimize size={17}/>:<Maximize size={17}/>}</button>}
         <button className="icon-button" aria-label={showMetrics?t("隐藏性能数据"):t("显示性能数据")} title={showMetrics?t("隐藏性能数据"):t("显示性能数据")} aria-pressed={showMetrics} onMouseDown={e=>e.preventDefault()} onClick={()=>setShowMetrics(v=>!v)}><Activity size={16}/></button>
-        <button className="icon-button" aria-label={t("屏幕更多操作")} title={t("屏幕更多操作")} aria-expanded={tools} onMouseDown={e=>e.preventDefault()} onClick={()=>setTools(v=>!v)}><MoreHorizontal size={17}/></button>
+        <button className="icon-button" aria-label={t("屏幕更多操作")} title={t("屏幕更多操作")} aria-expanded={tools} onMouseDown={e=>e.preventDefault()} onClick={()=>{setTransportOpen(false);setTools(v=>!v);}}><MoreHorizontal size={17}/></button>
         <button className="icon-button" aria-label={t("断开并关闭屏幕")} title={t("断开并关闭屏幕")} disabled={isClosing} onClick={()=>void closeViewer()}><X size={18}/></button>
       </div>
     </header>}
@@ -792,13 +945,26 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     </div>}
     <p className={landscape?"screen-state screen-status-label":"screen-state"} role="status" data-faded={landscape&&calm&&!labelAwake?"":undefined} data-alert={landscape&&attention?"":undefined}>{landscape?statusLabel:<>{fullscreen.error??stateText}{!mobile&&state.controlling&&state.inputTransport&&<span className="screen-resolution"> · {state.inputTransport==="udp_datachannel"?"UDP":"TCP"}</span>}{!error&&!statusError&&!state.reason&&!state.autoResuming&&!state.autoResumeExhausted&&state.fresh&&state.width&&<span className="screen-resolution"> · {state.width} × {state.height}</span>}{error==="screen_quality_unsupported"&&<button onClick={legacyConnect}>{t("以默认画质连接")}</button>}</>}</p>
     {!landscape&&lastAutoRelease&&<ScreenLastAutoStopNotice record={lastAutoRelease} target={errorTarget}/>}
+    {!landscape&&transportBehavior.showUdpNotice&&<div className="screen-transport-notice" role="status" data-transport-state={transportBehavior.liveState}>
+      <span>{transportUdpNoticeLabel(transportBehavior.udpIssue)}</span>
+      <div className="screen-transport-notice-actions">
+        {canRetryUdpIssue(transportBehavior.udpIssue)&&<button type="button" onMouseDown={e=>e.preventDefault()} onClick={retryTransportUdp}>{t("重试 UDP")}</button>}
+        {!hostUdpAvailability.available&&status?.canManage&&openSettings&&<button type="button" onMouseDown={e=>e.preventDefault()} onClick={openTransportSettings}>{t("屏幕控制设置")}</button>}
+        <button type="button" onMouseDown={e=>e.preventDefault()} onClick={()=>changeTransportPreference("auto")}>{t("切回自动")}</button>
+      </div>
+    </div>}
+    {!landscape&&transportGateNotice&&<div className="screen-transport-notice" role="status" data-transport-gate="udp_slower"><span>{transportGateNotice}</span></div>}
     {!landscape&&settingsShown&&<p className="screen-state"><button onClick={openSettings}>{t("屏幕控制设置")}</button></p>}
     {landscape&&(error==="screen_quality_unsupported"||settingsShown)&&<div className="screen-status-actions">{error==="screen_quality_unsupported"&&<button onClick={legacyConnect}>{t("以默认画质连接")}</button>}{settingsShown&&<button onClick={openSettings}>{t("屏幕控制设置")}</button>}</div>}
+    {!mobile&&transportOpen&&<div ref={transportMenuRef} className="screen-transport-popover" role="dialog" aria-label={t("传输通道与切换")} onMouseDown={e=>e.preventDefault()}>
+      {renderTransportCardBody(false)}
+    </div>}
     {tools&&<div className="screen-tools-popover" role="region" aria-label={t("屏幕更多操作")}>
+    {landscape&&<div className="screen-transport-inline">{renderTransportCardBody(false)}</div>}
     {landscape&&lastAutoRelease&&<ScreenLastAutoStopNotice record={lastAutoRelease} target={errorTarget}/>}
     {mobile&&<><label className="screen-display"><span>{t("画面清晰度")}{actualResolution&&<small className="screen-quality-actual">{t("当前 {0}",actualResolution)}</small>}</span>{qualitySelect}</label><button onMouseDown={e=>e.preventDefault()} onClick={()=>{touch.current?.fit();setTools(false);}}>{t("适应窗口")}</button><p className="screen-touch-help">{t("查看时拖动画面、双指缩放。控制时单指移动指针、点按左键、长按右键，双击按住拖动或开启「拖拽」按住左键拖动，双指滚动；捏合只缩放画面。")}</p></>}
     {landscape&&<p className="screen-touch-help">{t("仅在开始控制后，点击发送才会提交文本。")}</p>}
-    {status && <div>
+    {status && <div className="screen-tools-status">
       <div className="screen-display"><strong>{t("UDP 加速（实验性）")}</strong>
         {status.udpStatus && <span>{udpSessionStatus}</span>}
       </div>
@@ -812,13 +978,6 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       {audioHint&&<p className="screen-touch-help">{audioHint}</p>}
     </div>}
     <label className="screen-display screen-metrics-toggle" onMouseDown={e=>e.preventDefault()}><span>{t("性能数据覆盖层")}</span><input type="checkbox" checked={showMetrics} onMouseDown={e=>e.preventDefault()} onChange={e=>setShowMetrics(e.target.checked)}/></label>
-    {!mobile && <div className="screen-cursor-setting">
-      <label className={`screen-display screen-metrics-toggle${hideCursorUnavailableReason ? " screen-setting-unavailable" : ""}`} onMouseDown={e=>e.preventDefault()}>
-        <span>{t("隐藏被控电脑的鼠标指针")}{hideCursorUnavailableReason && <small className="screen-setting-unavailable-badge">{t("不可用")}</small>}</span>
-        <input type="checkbox" checked={!hideCursorUnavailableReason && hideTargetCursor} disabled={!!hideCursorUnavailableReason} onMouseDown={e=>e.preventDefault()} onChange={e=>changeHideTargetCursor(e.target.checked)}/>
-      </label>
-      {(hideCursorUnavailableReason || hideCursorDeferred) && <p className="screen-touch-help screen-cursor-reason">{hideCursorUnavailableReason || t("目标电脑不能在控制中途切换鼠标指针。为免断开控制，这次先保持不变，松开控制后或下次连接时再应用。")}</p>}
-    </div>}
     {!mobile&&<div className="screen-shortcut-setting">
       <label className="screen-display screen-metrics-toggle" onMouseDown={e=>e.preventDefault()}>
         <span>{t("全屏时把系统快捷键发给被控电脑")}</span>
@@ -828,7 +987,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         <summary onMouseDown={e=>e.preventDefault()}>{t("查看全屏快捷键映射")}</summary>
         <ul>{shortcutSummary.map(item=><li key={item.id}><kbd>{item.from}</kbd><span>→</span><kbd>{item.to}</kbd></li>)}</ul>
         <p className="screen-touch-help">{t("Ctrl+Alt+Shift+Esc 随时退出控制；长按 Esc 或顶部工具栏退出全屏。")}</p>
-        {controller==="windows"&&<p className="screen-touch-help">{t("Ctrl+Alt+Del 与 Win+L 由 Windows 保留在本地。")}</p>}
+        {windows&&<p className="screen-touch-help">{t("Ctrl+Alt+Del 与 Win+L 由 Windows 保留在本地。")}</p>}
       </details>
       {desktopMac&&fullscreenShortcuts&&macPermissionMissing&&<div className="screen-shortcut-permission">
         <p className="screen-touch-help">{t("macOS 需要「辅助功能」和「输入监控」权限，才能在全屏控制时转发 ⌘Tab、⌘空格和 ⌃←/→。")}</p>
@@ -842,7 +1001,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     {state.state !== "closed" && !udpConnected && <button onMouseDown={e=>e.preventDefault()} onClick={()=>{viewer.current?.requestKeyframe();setTools(false);}}>{t("刷新画面")}</button>}
     <label className="screen-display">{t("显示器")}<select aria-label={t("显示器")} value={display} onChange={e=>{disconnect();setDisplay(e.target.value);}}>{status?.desktop?.displays.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
     <div className="screen-shortcuts"><details><summary onMouseDown={e=>e.preventDefault()}>{t("发送组合键")}</summary><div>{screenShortcuts(target).map(shortcut=><button key={shortcut.id} disabled={!state.controlling} onMouseDown={e=>e.preventDefault()} onClick={e=>{canvas.current?.focus();if(!mobile)viewer.current?.resumeInput();for(const code of shortcut.codes)viewer.current?.input({kind:"key",code,down:true});for(const code of [...shortcut.codes].reverse())viewer.current?.input({kind:"key",code,down:false});e.currentTarget.closest("details")?.removeAttribute("open");}}>{shortcut.label[locale] ?? shortcut.label.en}</button>)}</div></details>{remap&&<select aria-label={controller==="windows"?t("Windows 修饰键"):t("Mac 修饰键")} value={modifierMode} onChange={e=>{releaseControl();setModifierMode(e.target.value as ScreenModifierMode);}}>{controller==="windows"?<><option value="command">Ctrl → ⌘ · Win → ⌃</option><option value="physical">Ctrl → ⌃ · Win → ⌘</option></>:<><option value="command">⌘ → Ctrl · ⌃ → Win</option><option value="physical">⌃ → Ctrl · ⌘ → Win</option></>}</select>}</div>
-    {!mobile&&<div className="screen-bottom"><button onClick={()=>{releaseControl();setShowText(v=>!v);}}>{t("发送文本")}</button><span>{target==="windows"?<>{remap&&<>{modifierMode==="command"?t("Command 对应 Ctrl，Control 对应 Win，Option 对应 Alt"):t("Control 对应 Ctrl，Command 对应 Win，Option 对应 Alt")}{" · "}</>}{t("按键按键位发送，字符由目标电脑的键盘布局决定。")}</>:windows?(modifierMode==="command"?t("Ctrl 对应 Command，Win 对应 Control，Alt 对应 Option"):t("Windows：Ctrl 对应 Control，Win 对应 Command，Alt 对应 Option")):t("点击聊天输入框会立即停止远端控制。")}</span></div>}
+    {!mobile&&<div className="screen-bottom"><button onClick={()=>{releaseControl();setShowText(v=>!v);}}>{t("发送文本")}</button><span>{target!=="macos"?<>{remap&&<>{modifierMode==="command"?t("Command 对应 Ctrl，Control 对应 Win，Option 对应 Alt"):t("Control 对应 Ctrl，Command 对应 Win，Option 对应 Alt")}{" · "}</>}{t("按键按键位发送，字符由目标电脑的键盘布局决定。")}</>:windows?(modifierMode==="command"?t("Ctrl 对应 Command，Win 对应 Control，Alt 对应 Option"):t("Windows：Ctrl 对应 Control，Win 对应 Command，Alt 对应 Option")):t("点击聊天输入框会立即停止远端控制。")}</span></div>}
     {!mobile&&showText&&<div className="screen-text"><textarea aria-label={t("发送到远端的文本")} maxLength={2048} value={text} onChange={e=>setText(e.target.value)} placeholder={t("在这里输入或粘贴中文文本，不会同步剪贴板。")}/><button disabled={!text||!state.controlling} onMouseDown={e=>e.preventDefault()} onClick={()=>{canvas.current?.focus();if(!mobile)viewer.current?.resumeInput();if(viewer.current?.input({kind:"text",text}))setText("");}}>{t("发送到远端")}</button><p>{t("编辑完成后点击开始控制，再发送文本。")}</p></div>}
     </div>}
     {desktopFullscreen&&<button type="button" className="screen-reveal screen-reveal-collapse" aria-label={t("隐藏屏幕工具栏")} aria-expanded={chromeVisible} aria-keyshortcuts="Control+Alt+Shift+T" title={t("隐藏屏幕工具栏（{0}）",FULLSCREEN_TOOLBAR_SHORTCUT_LABEL)} onMouseDown={e=>e.preventDefault()} onClick={()=>collapseChrome()}><ChevronUp size={13} aria-hidden="true"/></button>}
@@ -885,6 +1044,13 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     </div>}
     {showMetrics&&<ScreenMetricsOverlay metrics={state.metrics} activeRoute={activeRoute} inputTransport={state.controlling ? state.inputTransport : undefined} udpStatus={udpRequested && state.state !== "closed" && !udpConnected ? udpSessionStatus : undefined} fallbackWidth={state.width} fallbackHeight={state.height}/>}
     </div>
+    {mobile&&!landscape&&transportOpen&&<>
+      <div className="screen-transport-sheet-backdrop" data-screen-transport="backdrop" onPointerDown={e=>{e.preventDefault();setTransportOpen(false);}} onClick={()=>setTransportOpen(false)}/>
+      <div ref={transportMenuRef} className="screen-transport-sheet" role="dialog" aria-modal="true" aria-label={t("传输通道与切换")} data-screen-transport="sheet" onMouseDown={e=>e.preventDefault()}>
+        <div className="screen-transport-sheet-handle" aria-hidden="true"/>
+        {renderTransportCardBody(true)}
+      </div>
+    </>}
 
   </aside>;
 }

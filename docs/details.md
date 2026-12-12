@@ -224,6 +224,13 @@ These are current-user services, normally started at login. The computer must st
 
 **Commands, not a second host implementation:** `tarobot bots`, `devices`, `network`, `queue`, `status`, `doctor`, `logs` and `update` manage the selected local host. A remote computer's Bots remain owned by that computer. Host features use the same APIs and rules as the Apps; visual-only features need no terminal equivalent. This is a [project maintenance rule](../AGENTS.md#desktop-mobile-and-cli-evolve-together), including publishing the CLI alongside host-affecting App releases.
 
+### Linux support (desktop & headless) and known limits
+
+- **Headless Host (`tarobot` CLI on Linux):** Runs on Linux servers and desktops without a GUI. Stores Host data in `$XDG_DATA_HOME/com.tarobot.client/host` (default `~/.local/share/com.tarobot.client/host`) and manages background startup through a `systemd --user` service (`~/.config/systemd/user/<label>.service`). Serves the paired web client and mobile Apps directly.
+- **Desktop App (x64, Phase 1):** Ships as a generic unsigned `tar.gz` directory and an `AppImage`, and builds from source in one command with no signing keys (`npm run desktop:build -- --platform linux --arch x64`). Shares the exact same Host directory and `systemd --user` ownership rules with `tarobot` CLI. Requires **glibc >= 2.31** and an unlocked **GNOME Keyring** or **KWallet** Secret Service (refuses plain-text `basic_text` credential storage). See [Linux desktop guide](linux-desktop.md) ([中文](linux-desktop.zh-CN.md) · [日本語](linux-desktop.ja.md)).
+- **Engine CLI discovery on Linux:** Automatically searches `PATH`, `~/.local/bin`, npm/pnpm/yarn/bun/nvm/fnm/volta/asdf/mise global directories, engine-specific install folders, `/usr/local/bin`, Linuxbrew (`$HOMEBREW_PREFIX/bin`), `/snap/bin`, and `/var/lib/snapd/snap/bin`.
+- **Known Phase 1 limits:** remote screen hosting on Linux requires an X11 session (viewing and controlling authorized computers also works on Wayland); updates are notice-only with a release link and a packager disable switch (`--disable-update-check` / `TAROBIRD_DISABLE_UPDATE_CHECK=1`); interactive region screenshot button is macOS/Windows only.
+
 ## Live replies and pending prompts
 
 **The chat is a timeline; the queue controls what runs next.** A Bot reply can sit between several user messages without changing their execution order.
@@ -348,7 +355,7 @@ Do not use production state for development. Other devices cannot reach the host
 | Client validation | `npm run build --prefix client` (translations, TypeScript, production assets) |
 | Browser regression | In `client/`, run `npx playwright install chromium`, then `npm run test:e2e`; run macOS WebKit only on [isolated CI](client/playwright-keychain-isolation.md) |
 | Desktop development | `npm run desktop:dev --prefix client`; Rust and platform build tools required |
-| Linux x64 desktop build (unsigned) | `npm run desktop:build -- --platform linux --arch x64` (produces generic `tar.gz` + `AppImage` + `.desktop`/icons with no signing keys; pass `--disable-update-check` / `TAROBIRD_DISABLE_UPDATE_CHECK=1` for distro packages and `--no-appimage` to omit `AppImage`). Requires Node 24, Rust 1.90+, glibc >= 2.31 (bundled Node 24 >= 2.28, Electron 45 >= 2.31), and GNOME Keyring / KWallet Secret Service at runtime. See [Linux desktop guide](linux-desktop.md). |
+| Linux x64/arm64 desktop build (unsigned) | `npm run desktop:build -- --platform linux --arch x64` or `npm run desktop:linux:arm64` (produces generic `tar.gz` + `AppImage` + `.desktop`/icons with no signing keys; pass `--disable-update-check` / `TAROBIRD_DISABLE_UPDATE_CHECK=1` for distro packages and `--no-appimage` to omit `AppImage`). Requires Node 24, Rust 1.90+, glibc >= 2.31 (bundled Node 24 >= 2.28, Electron 45 >= 2.31), and GNOME Keyring / KWallet Secret Service at runtime. See [Linux desktop guide](linux-desktop.md). |
 | Android/iOS project sync | `npm run mobile:sync --prefix client`, then `android:open` / `ios:open`; Android SDK/JDK or Xcode required |
 | Standalone distribution | `npm run pack:standalone`; use the [release checklist](release-checklist.md) for launcher/native toolchains, dependencies and packaging |
 

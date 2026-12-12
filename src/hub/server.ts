@@ -3239,19 +3239,16 @@ export class HubServer {
       }
       // `includeWindows=1`: this client can read a Windows desktop. Older ones parse the reply strictly as a Mac's.
       // `includeUdpStatus=1`: this client can read `udpStatus` and `policy.udpBoost`. Older ones parse the reply strictly.
-      const screenHideCursor = url.searchParams.get("screenHideCursor");
       const screenViewer = {
         rtcHd: url.searchParams.get("screenRtcHd") === "1",
         rtcH264: url.searchParams.get("screenRtcH264") === "1",
         localCursor: url.searchParams.get("screenCursor") === "1",
-        hideCursorStatus: url.searchParams.get("includeHideCursor") === "1",
-        hideCursorCapable: screenHideCursor === "1" || screenHideCursor === "0",
-        hideCursor: screenHideCursor === "1",
         rtcInput: url.searchParams.get("screenRtcInput") === "1",
         rtcHandover: url.searchParams.get("screenRtcHandover") === "1",
         rtcAudio: url.searchParams.get("screenRtcAudio") === "1",
         audio: url.searchParams.get("includeAudio") === "1",
         windows: url.searchParams.get("includeWindows") === "1",
+        linux: url.searchParams.get("includeLinux") === "1",
         udpStatus: url.searchParams.get("includeUdpStatus") === "1",
         udpRelaySelection: url.searchParams.get("includeScreenUdpRoute") === "1",
         rtc: url.searchParams.get("screenRtc") === "1",

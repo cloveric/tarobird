@@ -9,10 +9,10 @@ export async function screenCommand(client: LocalHostClient, sub: string, device
     if (!options.yes) throw new Error("停止指定屏幕会话（未填 ID 则停止全部），确认后加 --yes。");
     return client.request("/api/screens/stop", "POST", { ...(deviceId ? { sessionId: deviceId } : {}) });
   }
-  // This CLI reads a Windows desktop as well as a Mac's; see `HubRemoteScreen.status`.
+  // This CLI reads macOS, Windows and Linux desktops; see `HubRemoteScreen.status`.
   const includeUdpStatus = client.supports(REMOTE_SCREEN_UDP_BOOST_CAPABILITY);
   const includeAudio = client.supports(REMOTE_SCREEN_AUDIO_CAPABILITY);
-  const query = `includeWindows=1${includeUdpStatus ? "&includeUdpStatus=1" : ""}${includeAudio ? "&includeAudio=1" : ""}`;
+  const query = `includeWindows=1&includeLinux=1${includeUdpStatus ? "&includeUdpStatus=1" : ""}${includeAudio ? "&includeAudio=1" : ""}`;
   const status = screenStatusSchema.parse(await client.request(`/api/screens/status?${query}`));
   if (sub === "status") return status;
   if (!["configure", "enable", "disable", "allow", "revoke"].includes(sub)) throw new Error("未知 screens 命令。");

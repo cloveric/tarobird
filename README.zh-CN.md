@@ -43,7 +43,7 @@ TaroBird 是像聊天软件（IM）一样的开源、自托管 ADE（Agentic Dev
 </table>
 
 <h3 align="center">桌面端</h3>
-<p align="center">macOS · Windows · Linux（x64，第一阶段）<br>按 Bot 或按对话整理工作，展开执行过程、查看回复与文件。</p>
+<p align="center">macOS · Windows · Linux（x64/arm64，第一阶段）<br>按 Bot 或按对话整理工作，展开执行过程、查看回复与文件。</p>
 
 <p align="center">
   <a href="assets/product/desktop-zh.png"><img src="assets/product/workspace-zh.png" width="100%" alt="桌面端：黑白与浅暖灰配色的 TaroBird 桌面界面，包含七个 Bot、文件附件和表格回复"></a>
@@ -329,7 +329,7 @@ Team work 工作流可以用到私有网络内每台已连接主机上的对话�
 
 ### 01 · 安装主机
 
-1. 安装桌面版。macOS 将 **TaroBird.app**拖入「应用程序」（已通过 Apple 公证）。Windows 运行安装程序；安装包暂未进行代码签名，若出现 SmartScreen 提示，请点击「更多信息 → 仍要运行」。Linux（x64，第一阶段）可解压通用 `tar.gz` 目录、运行 `AppImage`，或一条命令从源码构建（见 [Linux 桌面端与打包指南](docs/linux-desktop.md)）。已安装的 Mac 用户优先在 **设置 → 通用 → 应用更新** 中原地升级，保留现有安装位置；不要同时保留 TaroBot.app 与 TaroBird.app。手动升级请按[更名过渡说明](docs/client/artifact-branding-2026-11-05.md#upgrading-an-existing-mac)操作。
+1. 安装桌面版。macOS 将 **TaroBird.app**拖入「应用程序」（已通过 Apple 公证）。Windows 运行安装程序；安装包暂未进行代码签名，若出现 SmartScreen 提示，请点击「更多信息 → 仍要运行」。Linux（x64/arm64，第一阶段）可解压通用 `tar.gz` 目录、运行 `AppImage`，或一条命令从源码构建（见 [Linux 桌面端与打包指南](docs/linux-desktop.zh-CN.md)）。已安装的 Mac 用户优先在 **设置 → 通用 → 应用更新** 中原地升级，保留现有安装位置；不要同时保留 TaroBot.app 与 TaroBird.app。手动升级请按[更名过渡说明](docs/client/artifact-branding-2026-11-05.md#upgrading-an-existing-mac)操作。
 2. 首次启动时选择 **将这台电脑设为主机**，并为电脑命名。
 3. 新建 Bot，选择本机已安装的引擎。
 
@@ -419,7 +419,7 @@ flowchart TB
 
 ## 无界面主机（TaroBird CLI）
 
-在电脑或服务器上安装 TaroBird CLI，无需打开桌面 App 即可作为主机运行，也无需先安装原生客户端：主机直接提供完整网页版，可在终端生成一次性浏览器配对链接并批准首个浏览器，手机之后也可照常连接。
+在电脑或服务器上安装 TaroBird CLI（包括 Linux，支持 `systemd --user` 用户服务并与 Linux 桌面端共用 `$XDG_DATA_HOME/com.tarobot.client/host`），无需打开桌面 App 即可作为主机运行，也无需先安装原生客户端：主机直接提供完整网页版，可在终端生成一次性浏览器配对链接并批准首个浏览器，手机之后也可照常连接。
 
 - **在主机本机的浏览器打开**：运行 `tarobot pair --browser`，在**主机本机**浏览器打开输出的 `http://127.0.0.1:<端口>/#pair=...` 链接，点击 **配对此设备** 后运行 `tarobot devices approve <8位配对码>`（注意：在笔记本上打开 `127.0.0.1` 访问的是笔记本自身，不是远程服务器）。
 - **在其他设备的浏览器打开**：在主机 `config.json` 的 `"origins"` 中配置受信任 HTTPS 来源，运行 `tarobot pair --browser --url https://<your-host>[:port]`（或 `--cloudflare`），在笔记本或手机浏览器打开链接并用 `tarobot devices approve <8位配对码>` 批准。
@@ -457,7 +457,7 @@ TaroBird 是开源、自托管的 AI 智能体 IM，也是一个聊天式的 ADE
 <details>
 <summary><b>能在一个 App 里同时用 Claude Code 和 Codex 吗？桌面和手机都能用吗？</b></summary>
 
-可以。在主机上安装并登录这两个官方 CLI，它们会作为两个 Bot 出现在同一个 App 里，macOS、Windows、iOS、Android 都能用。可以分别聊，也可以拉进一个群，一个写、一个审。
+可以。在主机上安装并登录这两个官方 CLI，它们会作为两个 Bot 出现在同一个 App 里，macOS、Windows、Linux、iOS、Android 都能用。可以分别聊，也可以拉进一个群，一个写、一个审。
 
 </details>
 
@@ -478,7 +478,7 @@ TaroBird 是开源、自托管的 AI 智能体 IM，也是一个聊天式的 ADE
 <details>
 <summary><b>支持哪些平台？</b></summary>
 
-桌面 App 有 macOS（Apple 芯片）、Windows（x64）与 Linux（x64，第一阶段：提供通用 `tar.gz` 目录、`AppImage` 及免签名一键源码构建；需要 GNOME Keyring 或 KWallet Secret Service，更新为仅提示并附带发行版关闭开关，暂不支持被远程控制屏幕，详见 [Linux 桌面端指南](docs/linux-desktop.md)）。iOS 可在 App Store 下载（目前中国大陆商店未上架），也有 TestFlight 公测。Android 可从 [Google Play](https://play.google.com/store/apps/details?id=com.tarobot.client) 安装，也可在 [Releases](https://github.com/cloveric/tarobird/releases/latest) 提供 APK。无界面的 TaroBird CLI 可以把电脑或服务器（包括 Linux，支持 systemd 用户服务）作为主机运行，配对过的浏览器也可以使用主机自带的[网页版](docs/client/web-client.zh-CN.md)。
+桌面 App 有 macOS（Apple 芯片）、Windows（x64）与 Linux（x64/arm64，第一阶段：提供通用 `tar.gz` 目录、`AppImage` 及免签名一键源码构建；需要 GNOME Keyring 或 KWallet Secret Service，更新为仅提示并附带发行版关闭开关，支持 X11 远程屏幕主机，详见 [Linux 桌面端指南](docs/linux-desktop.zh-CN.md)）。iOS 可在 App Store 下载（目前中国大陆商店未上架），也有 TestFlight 公测。Android 可从 [Google Play](https://play.google.com/store/apps/details?id=com.tarobot.client) 安装，也可在 [Releases](https://github.com/cloveric/tarobird/releases/latest) 提供 APK。无界面的 TaroBird CLI 可以把电脑或服务器（包括 Linux，支持 systemd 用户服务）作为主机运行，配对过的浏览器也可以使用主机自带的[网页版](docs/client/web-client.zh-CN.md)。
 
 </details>
 

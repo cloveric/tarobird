@@ -1059,12 +1059,60 @@ test('ScreenRtcSender zero-copy VideoFrame clone, 90 kHz interval proof (no dela
     assert.equal(frame.powerEfficient, true);
   }
 
+  // #747: the LAN estimate is pinned. Three bad receiver reports in a row give
+  // the pin up: the same offer is applied again with the adaptive hints and
+  // answered locally, once; the encoder ceiling is left alone.
+  {
+    const f = await makeFixture();
+    let at = 0, fractionLost = 0.2, answered = 0;
+    f.peerRef.getStats = async () => new Map([
+      ['out', { type: 'outbound-rtp', kind: 'video', encoderImplementation: 'VideoToolbox', timestamp: at, bytesSent: at * 1000, retransmittedBytesSent: 0 }],
+      ['rin', { type: 'remote-inbound-rtp', kind: 'video', timestamp: at, fractionLost }],
+    ]);
+    const setLocalDescription = f.peerRef.setLocalDescription.bind(f.peerRef);
+    f.peerRef.setLocalDescription = async description => { answered += 1; return setLocalDescription(description); };
+    const report = async (fresh = true) => { if (fresh) at += 1000; f.peerRef.onconnectionstatechange(); await tick(); };
+    await report();
+    await report();
+    await report(false);
+    assert.equal(f.remoteOfferReceived.length, 1, 'two bad reports, one of them read twice, change nothing');
+    fractionLost = 0;
+    await report();
+    fractionLost = 0.2;
+    await report();
+    await report();
+    assert.equal(f.remoteOfferReceived.length, 1, 'a clean report in between starts the count again');
+    await report();
+    assert.equal(f.remoteOfferReceived.length, 2, 'the third bad report in a row applies the offer again');
+    assert.ok(f.remoteOfferReceived[1].includes('x-google-start-bitrate=4000;x-google-min-bitrate=1000;x-google-max-bitrate=10000'), 'with the adaptive hints');
+    const withoutHints = sdp => sdp.replace(/;?x-google-[a-z-]+=\d+/g, '');
+    assert.equal(withoutHints(f.remoteOfferReceived[1]), withoutHints(f.remoteOfferReceived[0]), 'and nothing else in it changed');
+    assert.equal(answered, 1, 'and answers it locally');
+    assert.equal(f.setParamsCalls.length, 1, 'the encoder ceiling is left alone');
+    for (let index = 0; index < 5; index += 1) await report();
+    assert.equal(f.remoteOfferReceived.length, 2, 'it happens once per session');
+    assert.equal(f.sent.filter(message => message.type === 'rtc-failed').length, 0);
+  }
+  // A pin that cannot be given up ends UDP, so the viewer falls back to TCP.
+  {
+    const f = await makeFixture();
+    let at = 0;
+    f.peerRef.getStats = async () => new Map([['rin', { type: 'remote-inbound-rtp', kind: 'video', timestamp: at, fractionLost: 0.5 }]]);
+    f.peerRef.setRemoteDescription = async () => { throw new Error('refused'); };
+    for (let index = 0; index < 3; index += 1) { at += 1000; f.peerRef.onconnectionstatechange(); await tick(); }
+    assert.equal(f.sent.filter(message => message.type === 'rtc-failed').length, 1);
+    assert.equal(f.peerRef.closed, true);
+  }
+
   // Case 1 (calibrated): Gen 1 encodes frame 0, then a Gen 1 keyframe is delayed 2.05s across onGeneration(2).
   // Must NOT re-stamp the delayed Gen 1 keyframe as Gen 2 or fresh captureMs!
   {
     const f = await makeFixture();
     assert.equal(f.genTrack.contentHint, '', 'WebRTC track clears text contentHint');
     assert.ok(f.remoteOfferReceived[0].includes('x-google-start-bitrate='), 'local remote offer receives start bitrate hint');
+    // #747: on a LAN route the estimate (which also sets the pacing rate) is
+    // pinned at five times the encoder ceiling; the encoder ceiling stays.
+    assert.ok(f.remoteOfferReceived[0].includes('x-google-start-bitrate=50000;x-google-min-bitrate=50000;x-google-max-bitrate=50000'), 'LAN offer pins the estimate above the encoder ceiling');
     assert.equal(f.setParamsCalls[0].encodings[0].maxBitrate, 10_000_000);
     assert.equal(f.setParamsCalls[0].encodings[0].maxFramerate, 60);
     f.peerRef.onconnectionstatechange();
@@ -1267,122 +1315,6 @@ test('desktop cursor switches only on confirmed capture settings and restores th
   await change(true);
   assert.equal(b.sent.at(-1).separate, false);
   assert.equal(b.track.stopped, false);
-});
-
-test('hideCursor starts with cursor never when requested, falls back to applyConstraints, and reports unsupported when ignored', async () => {
-  const mkCore = (mode, { ignoreApply = false, capabilities = ['always', 'never'] } = {}) => {
-    const sent = [], seenConstraints = [];
-    let currentCursor = mode;
-    let applied = {};
-    const track = {
-      stopped: false,
-      stop() { this.stopped = true; },
-      getSettings: () => ({ cursor: currentCursor, width: 1280, height: 720 }),
-      getCapabilities: () => (capabilities ? { cursor: capabilities } : {}),
-      getConstraints: () => ({ width: { max: 1280 }, frameRate: { max: 15 }, cursor: currentCursor }),
-      applyConstraints: async constraints => {
-        applied = constraints;
-        if (!ignoreApply && constraints.cursor) currentCursor = constraints.cursor;
-      },
-      addEventListener() {},
-    };
-    class Encoder {
-      static async isConfigSupported(config) { return { supported: config.bitrateMode === 'quantizer' }; }
-      configure() { this.state = 'configured'; }
-      encode() {}
-      close() { this.state = 'closed'; }
-    }
-    class Processor {
-      constructor() { this.readable = { getReader: () => ({ read: () => new Promise(() => {}), cancel() {} }) }; }
-    }
-    const core = createCaptureCore({
-      send: m => sent.push(m),
-      getDisplayMedia: async constraints => {
-        seenConstraints.push(constraints);
-        if (mode === 'follow') currentCursor = constraints.video.cursor;
-        return { getVideoTracks: () => [track], getTracks: () => [track] };
-      },
-      VideoEncoder: Encoder,
-      VideoFrame: class { close() {} },
-      OffscreenCanvas: class { getContext() { return { drawImage() {} }; } },
-      MediaStreamTrackProcessor: Processor,
-      writeScreenFrame,
-      timers: { setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {} },
-    });
-    return { core, sent, seenConstraints, getCursor: () => currentCursor, getApplied: () => applied };
-  };
-
-  // 1. Direct getDisplayMedia({ video: { cursor: 'never' } }) honored
-  const direct = mkCore('follow');
-  await direct.core.handle({ type: 'start', sessionId: 's1', streamGeneration: 1, geometryRevision: 1, codecs: ['h264'], encode: { width: 1280, height: 720 }, fps: 15, hideCursor: true });
-  assert.equal(direct.seenConstraints[0].video.cursor, 'never');
-  assert.equal(direct.sent.find(m => m.type === 'started').canHideCursor, true);
-  assert.equal(direct.sent.find(m => m.type === 'started').cursorHidden, true);
-
-  // Live toggle OFF then ON preserves other constraints and echoes seq
-  await direct.core.handle({ type: 'hide-cursor', sessionId: 's1', hide: false, seq: 1 });
-  assert.equal(direct.getCursor(), 'always');
-  assert.deepEqual(direct.getApplied().width, { max: 1280 });
-  assert.deepEqual(direct.sent.at(-1), { type: 'hide-cursor', sessionId: 's1', seq: 1, supported: true, hidden: false });
-  await direct.core.handle({ type: 'hide-cursor', sessionId: 's1', hide: true, seq: 2 });
-  assert.equal(direct.getCursor(), 'never');
-  assert.deepEqual(direct.sent.at(-1), { type: 'hide-cursor', sessionId: 's1', seq: 2, supported: true, hidden: true });
-  await direct.core.handle({ type: 'stop', sessionId: 's1' });
-
-  // 2. getDisplayMedia ignores cursor:'never' initially, applyConstraints succeeds
-  const fallbackApply = mkCore('always');
-  await fallbackApply.core.handle({ type: 'start', sessionId: 's2', streamGeneration: 1, geometryRevision: 1, codecs: ['h264'], encode: { width: 1280, height: 720 }, fps: 15, hideCursor: true });
-  assert.equal(fallbackApply.getCursor(), 'never');
-  assert.equal(fallbackApply.sent.find(m => m.type === 'started').canHideCursor, true);
-  assert.equal(fallbackApply.sent.find(m => m.type === 'started').cursorHidden, true);
-  await fallbackApply.core.handle({ type: 'stop', sessionId: 's2' });
-
-  // 3. Backend ignores cursor:'never' completely -> reports unsupported cleanly
-  const ignored = mkCore('always', { ignoreApply: true });
-  await ignored.core.handle({ type: 'start', sessionId: 's3', streamGeneration: 1, geometryRevision: 1, codecs: ['h264'], encode: { width: 1280, height: 720 }, fps: 15, hideCursor: true });
-  assert.equal(ignored.sent.find(m => m.type === 'started').canHideCursor, false);
-  assert.equal(ignored.sent.find(m => m.type === 'started').cursorHidden, false);
-  await ignored.core.handle({ type: 'hide-cursor', sessionId: 's3', hide: true, seq: 3 });
-  assert.deepEqual(ignored.sent.at(-1), { type: 'hide-cursor', sessionId: 's3', seq: 3, supported: false, hidden: false });
-  await ignored.core.handle({ type: 'stop', sessionId: 's3' });
-
-  // 4. Start with hideCursor false without cursor:'never' advertised in live capabilities:
-  // do NOT prematurely mark canHideCursor false when getDisplayMedia({ cursor: 'never' }) has not failed.
-  const offNoCaps = mkCore('always', { ignoreApply: true, capabilities: ['always'] });
-  await offNoCaps.core.handle({ type: 'start', sessionId: 's4', streamGeneration: 1, geometryRevision: 1, codecs: ['h264'], encode: { width: 1280, height: 720 }, fps: 15, hideCursor: false });
-  assert.equal(offNoCaps.seenConstraints[0].video.cursor, 'always');
-  assert.equal(offNoCaps.sent.find(m => m.type === 'started').canSeparateCursor, false);
-  assert.equal(offNoCaps.sent.find(m => m.type === 'started').canHideCursor, true);
-  assert.equal(offNoCaps.sent.find(m => m.type === 'started').cursorHidden, false);
-  // Live OFF -> ON when applyConstraints is ignored signals restart-needed (supported: true, hidden: false)
-  // rather than permanently disabling cursor hiding before a fresh start with cursor:'never' is tried.
-  await offNoCaps.core.handle({ type: 'hide-cursor', sessionId: 's4', hide: true, seq: 4 });
-  assert.deepEqual(offNoCaps.sent.at(-1), { type: 'hide-cursor', sessionId: 's4', seq: 4, supported: true, hidden: false });
-  await offNoCaps.core.handle({ type: 'stop', sessionId: 's4' });
-
-  // 5. Start-only backend (honors getDisplayMedia({ cursor: 'never' }) at start, ignores live applyConstraints,
-  // and omits cursor capabilities): symmetric live-switch fallback works in BOTH ON->OFF and OFF->ON directions.
-  const startOnly = mkCore('follow', { ignoreApply: true, capabilities: [] });
-  await startOnly.core.handle({ type: 'start', sessionId: 's5a', streamGeneration: 1, geometryRevision: 1, codecs: ['h264'], encode: { width: 1280, height: 720 }, fps: 15, hideCursor: true });
-  assert.equal(startOnly.sent.find(m => m.type === 'started').canHideCursor, true);
-  assert.equal(startOnly.sent.find(m => m.type === 'started').cursorHidden, true);
-  await startOnly.core.handle({ type: 'hide-cursor', sessionId: 's5a', hide: false, seq: 1 });
-  assert.deepEqual(startOnly.sent.at(-1), { type: 'hide-cursor', sessionId: 's5a', seq: 1, supported: true, hidden: true });
-  await startOnly.core.handle({ type: 'stop', sessionId: 's5a' });
-
-  await startOnly.core.handle({ type: 'start', sessionId: 's5b', streamGeneration: 1, geometryRevision: 1, codecs: ['h264'], encode: { width: 1280, height: 720 }, fps: 15, hideCursor: false });
-  const started5b = startOnly.sent.filter(m => m.type === 'started').at(-1);
-  assert.equal(started5b.canHideCursor, true);
-  assert.equal(started5b.cursorHidden, false);
-  await startOnly.core.handle({ type: 'hide-cursor', sessionId: 's5b', hide: true, seq: 2 });
-  assert.deepEqual(startOnly.sent.at(-1), { type: 'hide-cursor', sessionId: 's5b', seq: 2, supported: true, hidden: false });
-  await startOnly.core.handle({ type: 'stop', sessionId: 's5b' });
-
-  await startOnly.core.handle({ type: 'start', sessionId: 's5c', streamGeneration: 1, geometryRevision: 1, codecs: ['h264'], encode: { width: 1280, height: 720 }, fps: 15, hideCursor: true });
-  const started5c = startOnly.sent.filter(m => m.type === 'started').at(-1);
-  assert.equal(started5c.canHideCursor, true);
-  assert.equal(started5c.cursorHidden, true);
-  await startOnly.core.handle({ type: 'stop', sessionId: 's5c' });
 });
 
 for (const [sourceName, sampleCount, arrivalMs] of [

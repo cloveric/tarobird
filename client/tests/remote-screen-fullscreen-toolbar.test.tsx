@@ -67,9 +67,7 @@ vi.mock("../src/remote-screen-viewer.js", () => ({
     setRoute = vi.fn();
     requestKeyframe = vi.fn();
     dispose = vi.fn();
-    // Viewer APIs added by the hide-cursor (#780) and keep-control (#777) PRs.
-    desiredHideTargetCursor: boolean | undefined = undefined;
-    setHideTargetCursor = vi.fn((next: boolean) => { this.desiredHideTargetCursor = next; return true; });
+    // Viewer APIs added by the keep-control (#777) PR.
     pauseInput = vi.fn();
     resumeInput = vi.fn();
     // Viewer API added by the fullscreen system shortcuts PR (#760).

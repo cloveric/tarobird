@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { desktopHostTargetPlan } from '../../../scripts/prepare-desktop-host.mjs';
-import { assertLinuxX64, prepareDesktopPty } from '../../../scripts/prepare-desktop-pty.mjs';
+import { assertLinuxArch, assertLinuxArm64, assertLinuxX64, prepareDesktopPty } from '../../../scripts/prepare-desktop-pty.mjs';
 import { releaseArtifactNames } from '../../../scripts/release-artifact-names.mjs';
 import { desktopHostDirectory } from '../../../src/host-cli/paths.ts';
 import { linuxArtifacts, renderAppRunScript, renderLinuxDesktopEntry, resolveAppImageTool } from '../../scripts/electron-linux-artifacts.mjs';
@@ -23,53 +23,83 @@ import { compareStableVersions, DesktopUpdates, isUpdateCheckDisabled, LinuxNoti
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 
-test('prepare-desktop-host pins verified Node 24 and sqlite3 checksums for linux-x64', () => {
-  const plan = desktopHostTargetPlan('linux', 'x64');
-  assert.equal(plan.target, 'linux-x64');
-  assert.equal(plan.linux, true);
-  assert.equal(plan.windows, false);
-  assert.equal(plan.nodeVersion, 'v24.22.3');
-  assert.equal(plan.archive, 'node-v24.22.3-linux-x64.tar.gz');
-  assert.equal(plan.sha256, '061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2');
-  assert.equal(plan.outputNodeName, 'node');
-  assert.equal(plan.buildHostLauncher, false);
-  assert.deepEqual(plan.npmCiArgs, ['ci', '--omit=dev', '--no-audit', '--no-fund', '--ignore-scripts', '--os=linux', '--cpu=x64']);
-  assert.deepEqual(plan.sqlite, {
+test('prepare-desktop-host pins verified Node 24 and sqlite3 checksums for linux-x64 and linux-arm64', () => {
+  const x64 = desktopHostTargetPlan('linux', 'x64');
+  assert.equal(x64.target, 'linux-x64');
+  assert.equal(x64.linux, true);
+  assert.equal(x64.windows, false);
+  assert.equal(x64.nodeVersion, 'v24.22.3');
+  assert.equal(x64.archive, 'node-v24.22.3-linux-x64.tar.gz');
+  assert.equal(x64.sha256, '061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2');
+  assert.equal(x64.outputNodeName, 'node');
+  assert.equal(x64.buildHostLauncher, false);
+  assert.deepEqual(x64.npmCiArgs, ['ci', '--omit=dev', '--no-audit', '--no-fund', '--ignore-scripts', '--os=linux', '--cpu=x64']);
+  assert.deepEqual(x64.sqlite, {
     version: '6.0.1',
     archive: 'sqlite3-v6.0.1-napi-v6-linux-x64.tar.gz',
     sha256: '3b2aba05ec737aeed4d686b7309df57b1c93a217c8d7f3a09aa952a87db071b6',
     url: 'https://github.com/TryGhost/node-sqlite3/releases/download/v6.0.1/sqlite3-v6.0.1-napi-v6-linux-x64.tar.gz',
   });
-  assert.throws(() => desktopHostTargetPlan('linux', 'arm64'), /Verified host targets/);
+
+  const arm64 = desktopHostTargetPlan('linux', 'arm64');
+  assert.equal(arm64.target, 'linux-arm64');
+  assert.equal(arm64.linux, true);
+  assert.equal(arm64.windows, false);
+  assert.equal(arm64.nodeVersion, 'v24.22.3');
+  assert.equal(arm64.archive, 'node-v24.22.3-linux-arm64.tar.gz');
+  assert.equal(arm64.sha256, '261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8');
+  assert.equal(arm64.outputNodeName, 'node');
+  assert.equal(arm64.buildHostLauncher, false);
+  assert.deepEqual(arm64.npmCiArgs, ['ci', '--omit=dev', '--no-audit', '--no-fund', '--ignore-scripts', '--os=linux', '--cpu=arm64']);
+  assert.deepEqual(arm64.sqlite, {
+    version: '6.0.1',
+    archive: 'sqlite3-v6.0.1-napi-v6-linux-arm64.tar.gz',
+    sha256: '57b036cc4fd1664be6995d8c3d0ed740a89d8eedfa7c07b7198d1551327f6bb9',
+    url: 'https://github.com/TryGhost/node-sqlite3/releases/download/v6.0.1/sqlite3-v6.0.1-napi-v6-linux-arm64.tar.gz',
+  });
+
+  assert.throws(() => desktopHostTargetPlan('linux', 'riscv64'), /Verified host targets/);
 });
 
-test('prepare-desktop-pty verifies Linux x64 ELF prebuilds and prunes foreign targets', async t => {
+test('prepare-desktop-pty verifies Linux x64 and arm64 ELF prebuilds and prunes foreign targets', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'tarobird-linux-pty-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const realLinuxPty = path.join(repoRoot, 'node_modules/node-pty/prebuilds/linux-x64/pty.node');
-  await assertLinuxX64(realLinuxPty);
+  const realLinuxX64Pty = path.join(repoRoot, 'node_modules/node-pty/prebuilds/linux-x64/pty.node');
+  const realLinuxArm64Pty = path.join(repoRoot, 'node_modules/node-pty/prebuilds/linux-arm64/pty.node');
+  await assertLinuxX64(realLinuxX64Pty);
+  await assertLinuxArch(realLinuxX64Pty, 'x64');
+  await assertLinuxArm64(realLinuxArm64Pty);
+  await assertLinuxArch(realLinuxArm64Pty, 'arm64');
 
-  // Reject wrong binary formats (Mach-O, PE, ELF arm64).
+  // Cross-architecture ELF binaries fail closed.
+  await assert.rejects(assertLinuxX64(realLinuxArm64Pty), /Wrong Linux x64 ELF binary/);
+  await assert.rejects(assertLinuxArm64(realLinuxX64Pty), /Wrong Linux arm64 ELF binary/);
+  await assert.rejects(assertLinuxArch(realLinuxX64Pty, 'riscv64'), /Unsupported Linux ELF architecture/);
+
+  // Reject wrong binary formats (Mach-O, PE, ELF arm64) for x64.
   const badElf = path.join(root, 'arm64.node');
   const arm64Header = Buffer.alloc(24);
   arm64Header.writeUInt32BE(0x7f454c46, 0);
   arm64Header[4] = 2; arm64Header[5] = 1; arm64Header.writeUInt16LE(0x00b7, 18); // EM_AARCH64
   await writeFile(badElf, arm64Header);
   await assert.rejects(assertLinuxX64(badElf), /Wrong Linux x64 ELF binary/);
+  await assertLinuxArm64(badElf);
 
-  const staged = path.join(root, 'host');
-  const ptyRoot = path.join(staged, 'node_modules/node-pty');
-  await mkdir(path.join(ptyRoot, 'prebuilds/linux-x64'), { recursive: true });
-  await mkdir(path.join(ptyRoot, 'prebuilds/darwin-arm64'), { recursive: true });
-  await mkdir(path.join(ptyRoot, 'build/Release'), { recursive: true });
-  await writeFile(path.join(ptyRoot, 'LICENSE'), 'MIT');
-  await writeFile(path.join(ptyRoot, 'prebuilds/linux-x64/pty.node'), await readFile(realLinuxPty));
-  await writeFile(path.join(ptyRoot, 'prebuilds/darwin-arm64/pty.node'), 'foreign');
-  await writeFile(path.join(ptyRoot, 'build/Release/pty.node'), 'builder-host');
+  for (const [arch, sourceFile] of [['x64', realLinuxX64Pty], ['arm64', realLinuxArm64Pty]]) {
+    const staged = path.join(root, `host-${arch}`);
+    const ptyRoot = path.join(staged, 'node_modules/node-pty');
+    await mkdir(path.join(ptyRoot, `prebuilds/linux-${arch}`), { recursive: true });
+    await mkdir(path.join(ptyRoot, 'prebuilds/darwin-arm64'), { recursive: true });
+    await mkdir(path.join(ptyRoot, 'build/Release'), { recursive: true });
+    await writeFile(path.join(ptyRoot, 'LICENSE'), 'MIT');
+    await writeFile(path.join(ptyRoot, `prebuilds/linux-${arch}/pty.node`), await readFile(sourceFile));
+    await writeFile(path.join(ptyRoot, 'prebuilds/darwin-arm64/pty.node'), 'foreign');
+    await writeFile(path.join(ptyRoot, 'build/Release/pty.node'), 'builder-host');
 
-  await prepareDesktopPty(staged, 'linux', 'x64');
-  assert.deepEqual(await readdir(path.join(ptyRoot, 'prebuilds')), ['linux-x64']);
-  await assert.rejects(lstat(path.join(ptyRoot, 'build')), { code: 'ENOENT' });
+    await prepareDesktopPty(staged, 'linux', arch);
+    assert.deepEqual(await readdir(path.join(ptyRoot, 'prebuilds')), [`linux-${arch}`]);
+    await assert.rejects(lstat(path.join(ptyRoot, 'build')), { code: 'ENOENT' });
+  }
 });
 
 test('Linux artifacts produce generic tar.gz + AppImage with .desktop entry, hicolor icons and SHA256SUMS', async t => {
@@ -174,6 +204,66 @@ test('Linux artifacts produce generic tar.gz + AppImage with .desktop entry, hic
     linuxArtifacts({ appDir, out: path.join(root, 'out-missing-tool.noindex'), version: '1.9.0', appImageTool: null }),
     /appimagetool is required.*--no-appimage/,
   );
+
+  // Linux arm64 emits distinct arm64 tarball/AppImage filenames, root folder, and ARCH=aarch64.
+  const probedArm64 = [];
+  assert.equal(
+    resolveAppImageTool({}, {
+      arch: 'arm64',
+      hostArch: 'arm64',
+      probe: cmd => {
+        probedArm64.push(cmd);
+        return cmd === 'appimagetool-aarch64.AppImage' ? { status: 0 } : { error: new Error('ENOENT'), status: null };
+      },
+    }),
+    'appimagetool-aarch64.AppImage',
+  );
+  assert.deepEqual(probedArm64, ['appimagetool', 'appimagetool-aarch64.AppImage']);
+
+  const probedCross = [];
+  assert.equal(
+    resolveAppImageTool({}, {
+      arch: 'arm64',
+      hostArch: 'x64',
+      probe: cmd => {
+        probedCross.push(cmd);
+        return cmd === 'appimagetool-x86_64.AppImage' ? { status: 0 } : { error: new Error('ENOENT'), status: null };
+      },
+    }),
+    'appimagetool-x86_64.AppImage',
+  );
+  assert.deepEqual(probedCross, ['appimagetool', 'appimagetool-x86_64.AppImage']);
+
+  const arm64Out = path.join(root, 'out-arm64.noindex');
+  const arm64Calls = [];
+  const arm64Result = await linuxArtifacts({
+    appDir,
+    out: arm64Out,
+    version: '1.9.0',
+    arch: 'arm64',
+    appImageTool: 'fake-appimagetool-aarch64',
+    runCommand: (command, args, options) => {
+      if (command === 'fake-appimagetool-aarch64') {
+        arm64Calls.push({ args, arch: options.env.ARCH });
+        return execFileSync(process.execPath, ['-e', `require('node:fs').writeFileSync(process.argv[1], 'APPIMAGE-ARM64-STUB')`, args[2]]);
+      }
+      return execFileSync(command, args, { encoding: 'utf8', ...options });
+    },
+  });
+  const arm64Names = releaseArtifactNames('1.9.0', { linuxArch: 'arm64' });
+  assert.equal(arm64Result.arch, 'arm64');
+  assert.equal(path.basename(arm64Result.tarball), arm64Names.linuxTarball);
+  assert.equal(path.basename(arm64Result.appImage), arm64Names.linuxAppImage);
+  assert.equal(arm64Names.linuxTarball, 'TaroBird_1.9.0_linux_arm64.tar.gz');
+  assert.equal(arm64Names.linuxAppImage, 'TaroBird_1.9.0_arm64.AppImage');
+  assert.deepEqual(arm64Calls.map(call => call.arch), ['aarch64']);
+  const arm64Entries = execFileSync('tar', ['-tzf', arm64Result.tarball], { encoding: 'utf8' }).trim().split('\n');
+  assert.ok(arm64Entries.includes('TaroBird-1.9.0-linux-arm64/tarocub-client'));
+  assert.ok(arm64Entries.includes('TaroBird-1.9.0-linux-arm64/share/applications/tarobird.desktop'));
+  const arm64Sums = await readFile(path.join(arm64Out, 'SHA256SUMS'), 'utf8');
+  assert.match(arm64Sums, /TaroBird_1\.9\.0_linux_arm64\.tar\.gz/);
+  assert.match(arm64Sums, /TaroBird_1\.9\.0_arm64\.AppImage/);
+  await assert.rejects(linuxArtifacts({ appDir, out: path.join(root, 'out-bad-arch.noindex'), version: '1.9.0', arch: 'riscv64', skipAppImage: true }), /Unsupported Linux architecture/);
 });
 
 test('AppImage AppRun explains a missing user-namespace sandbox instead of letting Electron abort, and never adds --no-sandbox', async t => {
