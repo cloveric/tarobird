@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
 import { readRegistry } from "../../src/bus/bus-registry.js";
+import { readCollaboration, saveCollaboration } from "../../src/hub/collaboration.js";
 import { blocksText } from "../../src/client-protocol/index.js";
 
 test("real configured Bus peers answer group ask, fan, chain, verify and obey phone stop", async ({ page, browser }, info) => {
@@ -47,23 +48,13 @@ child.on('error', () => process.exit(1)); child.on('exit', (code) => process.exi
     const [main, beta, gamma] = bots;
     await expect.poll(async () => (await hub.store.bots("owner")).filter((bot) => bot.online).length).toBe(3);
     await pair(page);
-    // Enable the native Bus through the same owner UI used on desktop/phone.
-    // Only isolated fixture Bots are selected, then their idle workers restart.
+    // 运行状态 no longer offers 协作设置 (#847), so the native Bus is enabled on
+    // the Host for the isolated fixture Bots only, then their idle workers restart.
     for (const bot of bots) {
-      await clickAppAction(page, "运行状态", page.getByRole("button", { name: "运行状态", exact: true }));
-      await page.locator(".operation-bot").filter({ hasText: bot.name }).getByRole("button", { name: "协作设置", exact: true }).click();
-      await page.getByLabel("启用多 Bot 协作", { exact: true }).check();
-      for (const peer of bots.filter((peer) => peer.id !== bot.id)) await page.getByRole("checkbox", { name: peer.name, exact: true }).check();
-      if (bot.id === main!.id) {
-        for (const peer of [beta!, gamma!]) {
-          await page.getByRole("combobox", { name: "添加到并行询问", exact: true }).selectOption(peer.id);
-          await page.getByRole("combobox", { name: "添加到串联步骤", exact: true }).selectOption(peer.id);
-        }
-        await page.getByRole("combobox", { name: "复核 Bot", exact: true }).selectOption(gamma!.id);
-      }
-      await page.getByRole("button", { name: "保存协作设置", exact: true }).click(); await expect(page.getByRole("status")).toContainText("协作设置已保存");
-      await page.getByRole("button", { name: "空闲后重启并应用", exact: true }).click(); await expect(page.getByRole("status")).toContainText("已安排空闲后重启");
-      await page.getByRole("button", { name: "关闭运行状态", exact: true }).click();
+      const current = await readCollaboration(hub.botManager!, "owner", bot.id), coordinator = bot.id === main!.id;
+      await saveCollaboration(hub.botManager!, "owner", bot.id, { revision: current.revision, settings: { ...current.settings, enabled: true, peers: bots.filter((peer) => peer.id !== bot.id).map((peer) => peer.id),
+        ...(coordinator ? { parallel: [beta!.id, gamma!.id], chain: [beta!.id, gamma!.id], verifier: gamma!.id } : {}) } });
+      expect((await hub.botManager!.restart(bot.id)).ok).toBe(true);
     }
     await expect.poll(async () => Object.keys((await readRegistry(path.join(root, "hub", "bots"))).instances).length, { timeout: 20_000 }).toBe(3);
     await clickAppAction(page, "新建群组", page.getByRole("button", { name: "新建群组", exact: true }));
