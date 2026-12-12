@@ -125,6 +125,6 @@ TaroBird automatically discovers installed AI engine CLIs (`codex`, `claude`, `a
 
 ## Known Phase 1 limits
 
-- **Remote screen hosting:** Being viewed/controlled on Linux is not yet supported in Phase 1 (Wayland/PipeWire screencast portal and X11 capture/input are planned for Phase 2). Viewing and controlling authorized macOS/Windows computers from a Linux desktop works.
+- **Remote screen hosting:** Linux X11 sessions can share their screen and accept authorized remote control. The X11 backend needs `libX11`, `libXtst` and `libXi` at runtime. Wayland sessions (including XWayland) can still view and control authorized computers. Hosting on Wayland is planned as view-only.
 - **Updates:** Notice-only with release link; no in-App self-replace or AppImage delta self-update in Phase 1.
 - **Interactive region screenshot button:** macOS and Windows only in Phase 1.

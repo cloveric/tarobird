@@ -476,7 +476,7 @@ TaroBird は、AI エージェントのためのオープンソース・セル�
 <details>
 <summary><b>どのプラットフォームに対応していますか？</b></summary>
 
-デスクトップ App は macOS（Apple シリコン）、Windows（x64）、Linux（x64/arm64、フェーズ 1：汎用 `tar.gz`、`AppImage`、署名キー不要のソースビルドに対応。GNOME Keyring または KWallet の Secret Service が必要で、アップデートは通知のみ＋ディストリビューション向け無効化スイッチ付き、Linux 側のリモート画面ホストは未対応。詳細は [Linux デスクトップガイド](docs/linux-desktop.ja.md)）に対応しています。iOS は App Store（現在、中国本土では未配信）と TestFlight のパブリックベータで提供しています。Android は [Google Play](https://play.google.com/store/apps/details?id=com.tarobot.client) で配信しています。[Releases](https://github.com/cloveric/tarobird/releases/latest) から APK として入手できます。ヘッドレスの TaroBird CLI は Linux（systemd ユーザーサービス対応）を含むコンピュータやサーバーでホストを実行でき、ペアリング済みのブラウザからはホストの [Web クライアント](docs/client/web-client.md)を使えます。
+デスクトップ App は macOS（Apple シリコン）、Windows（x64）、Linux（x64/arm64、フェーズ 1：汎用 `tar.gz`、`AppImage`、署名キー不要のソースビルドに対応。GNOME Keyring または KWallet の Secret Service が必要で、アップデートは通知のみ＋ディストリビューション向け無効化スイッチ付き、X11 リモート画面ホストに対応。詳細は [Linux デスクトップガイド](docs/linux-desktop.ja.md)）に対応しています。iOS は App Store（現在、中国本土では未配信）と TestFlight のパブリックベータで提供しています。Android は [Google Play](https://play.google.com/store/apps/details?id=com.tarobot.client) で配信しています。[Releases](https://github.com/cloveric/tarobird/releases/latest) から APK として入手できます。ヘッドレスの TaroBird CLI は Linux（systemd ユーザーサービス対応）を含むコンピュータやサーバーでホストを実行でき、ペアリング済みのブラウザからはホストの [Web クライアント](docs/client/web-client.md)を使えます。
 
 </details>
 

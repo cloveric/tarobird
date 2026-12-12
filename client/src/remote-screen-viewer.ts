@@ -1,4 +1,4 @@
-import { screenIsModifier } from "../../src/client-protocol/screen-keys.js";
+import { screenIsModifier, type ScreenTargetPlatform } from "../../src/client-protocol/screen-keys.js";
 import { SCREEN_FLIGHT_MAX, SCREEN_FLIGHT_MIN, SCREEN_HELD_MAX_MS, screenH264Codec, screenQualityProfile, type ScreenQuality } from "../../src/client-protocol/screen-quality.js";
 import { SCREEN_FRAME_FRESH_MS, screenStreamSchema, screenViewerEventSchema, type ScreenInputEvent, type ScreenPointer, type ScreenJoin, type ScreenStatus, type ScreenStream } from "../../src/client-protocol/remote-screen.js";
 import { readScreenFrame, SCREEN_HEADER_BYTES } from "../../src/client-protocol/screen-wire.js";
@@ -102,7 +102,7 @@ export type RemoteScreenViewerOptions = {
   /** Optional visible <video> element overlaid on the canvas for zero-copy hardware-composited WebRTC display. */
   videoElement?: HTMLVideoElement;
   /** Controlled computer platform used when formatting human-readable auto-release reasons. */
-  targetPlatform?: "macos" | "windows" | "unknown";
+  targetPlatform?: ScreenTargetPlatform | "unknown";
   /** Captured OS-level system shortcut key events forwarded from the native hook/tap (#760). */
   onNativeShortcutKey?: (event: { code: string; down: boolean; repeat: boolean; modifiers: number }) => void;
   /** Fired when the native hook intercepts the Ctrl+Alt+Shift+Esc release escape hatch (#760). */
@@ -169,7 +169,7 @@ export class RemoteScreenViewer {
   private serverClockEpochMs: number;
   private serverClockMonoMs: number;
   private lastServerTime: number;
-  private readonly targetPlatform: "macos" | "windows" | "unknown";
+  private readonly targetPlatform: ScreenTargetPlatform | "unknown";
   private lastAutoRelease?: ScreenAutoRelease;
   private lastMetricsAt: number;
   private picture?: { sequence: number; expiresAt: number; at: number; localExpiresAt: number };

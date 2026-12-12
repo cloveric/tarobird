@@ -641,6 +641,7 @@ an immediate rebuild, dependency upgrade or new publication.
   - Verify notice-only updates (shows release notice + link, never self-replaces) and
     that `--disable-update-check` / `TAROBIRD_DISABLE_UPDATE_CHECK=1` suppresses update
     checks cleanly.
-  - Verify Remote screen settings show the clear Linux Phase 1 unsupported message
-    while viewing other macOS/Windows computers remains functional and does not display
-    the Windows-only `Ctrl+Alt+Del` / `Win+L` hint.
+  - Verify an authorized viewer can view and control a Linux X11 desktop. Check local
+    input takeover, lock or session-switch retirement, and the missing-library notice.
+    Verify Wayland shows a hosting notice and can still view and control authorized
+    targets. The Linux viewer does not show the Windows-only `Ctrl+Alt+Del` / `Win+L` hint.

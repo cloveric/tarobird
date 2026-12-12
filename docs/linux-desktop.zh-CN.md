@@ -91,6 +91,6 @@ TaroBird 自动在以下位置发现已安装的 AI 引擎 CLI（`codex`、`clau
 
 ## 第一阶段已知限制
 
-- **被远程控制屏幕：** 第一阶段暂不支持共享 Linux 本机屏幕给其他设备查看或控制（X11 与 Wayland/PipeWire 方案计划于第二阶段提供）；从 Linux 查看和控制已授权的 macOS/Windows 电脑正常。
+- **远程屏幕主机：** Linux X11 会话可共享屏幕并接受经授权的远程控制，运行时需要 `libX11`、`libXtst` 和 `libXi`。Wayland 会话（含 XWayland）仍可查看和控制已授权的电脑，后续作为主机时计划仅支持查看。
 - **更新方式：** 仅提示并跳转发布页，不支持应用内自替换。
 - **交互式区域截图按钮：** 第一阶段仅限 macOS 与 Windows。

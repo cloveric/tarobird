@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { WebSocket } from 'ws';
 import { z } from 'zod';
-import { SCREEN_CONTROL_CURSOR_CAPABILITY, SCREEN_SERVICE_CURSOR_FEATURE, screenPointerShapeSchema, SCREEN_CONTROL_ADAPTIVE_CAPABILITY, SCREEN_CONTROL_QHD_CAPABILITY, SCREEN_CONTROL_QUALITY_CAPABILITY, SCREEN_CONTROL_RATE_CAPABILITY, SCREEN_CONTROL_WINDOWS_CAPABILITY, SCREEN_MAX_CONTROL_BYTES, SCREEN_MAX_VIEWERS, SCREEN_SERVICE_ADAPTIVE_FEATURE, SCREEN_SERVICE_FLIGHT_FEATURE, SCREEN_SERVICE_PACE_FEATURE, SCREEN_SERVICE_QHD_FEATURE, SCREEN_SERVICE_QUALITY_FEATURE, screenDesktopSchema, screenInputSchema, screenServiceCommandSchema, screenServiceEventSchema } from '../../src/client-protocol/remote-screen.ts';
+import { SCREEN_CONTROL_CURSOR_CAPABILITY, SCREEN_CONTROL_LINUX_CAPABILITY, SCREEN_SERVICE_CURSOR_FEATURE, screenPointerShapeSchema, SCREEN_CONTROL_ADAPTIVE_CAPABILITY, SCREEN_CONTROL_QHD_CAPABILITY, SCREEN_CONTROL_QUALITY_CAPABILITY, SCREEN_CONTROL_RATE_CAPABILITY, SCREEN_CONTROL_WINDOWS_CAPABILITY, SCREEN_MAX_CONTROL_BYTES, SCREEN_MAX_VIEWERS, SCREEN_SERVICE_ADAPTIVE_FEATURE, SCREEN_SERVICE_FLIGHT_FEATURE, SCREEN_SERVICE_PACE_FEATURE, SCREEN_SERVICE_QHD_FEATURE, SCREEN_SERVICE_QUALITY_FEATURE, screenDesktopSchema, screenInputSchema, screenServiceCommandSchema, screenServiceEventSchema } from '../../src/client-protocol/remote-screen.ts';
 import { SCREEN_RTC_AUDIO_CONTROL_CAPABILITY, SCREEN_RTC_AUDIO_FEATURE, SCREEN_RTC_CONTROL_CAPABILITY, SCREEN_RTC_FEATURE, SCREEN_RTC_H264_CONTROL_CAPABILITY, SCREEN_RTC_H264_FEATURE, SCREEN_RTC_HANDOVER_CONTROL_CAPABILITY, SCREEN_RTC_HANDOVER_FEATURE, SCREEN_RTC_HD_CONTROL_CAPABILITY, SCREEN_RTC_HD_FEATURE, SCREEN_RTC_INPUT_CONTROL_CAPABILITY, SCREEN_RTC_INPUT_FEATURE, SCREEN_RTC_PROBE_CONTROL_CAPABILITY, SCREEN_RTC_PROBE_FEATURE, SCREEN_RTC_SEQUENCE_START, screenRtcFrameSchema } from '../../src/client-protocol/screen-rtc.ts';
 import { SCREEN_DEFAULT_QUALITY, SCREEN_LEGACY_FPS, screenQualityProfile } from '../../src/client-protocol/screen-quality.ts';
 import { ScreenGeometry, encodeSize } from './screen-geometry.mjs';
@@ -57,24 +57,33 @@ export class ScreenService {
   #ws; #registered = false; #epoch; #timer; #retry; #retryAt; #retryDelay; #disposed = false; #started = false; #startFailed = false;
   #connecting = false; #attempt = 0; #wsFailure; #hostRate = false; #hostRtcH264 = false; #hostRtcAudio = false;
   #sessions = new Map(); #instancePort; #lastError; #clock; #takeover; #hostRelease = false; #releaseSource; #lockedEvent = false; #readyCache; #leaseReady; #leaseInputChannel;
-  // Windows only. `#journal`: the on-disk record of what remote control holds (screen-held-journal.mjs).
-  // `#stale`: what a process that died during control left behind, until that is settled.
-  #journal; #markerOnDisk = false; #stale; #retiring; #settling;
+  // Windows and Linux X11: `#journal` is the on-disk record of what remote
+  // control holds (screen-held-journal.mjs); `#stale` is what a crashed
+  // process left behind until settled.
+  #journaled = false; #journal; #markerOnDisk = false; #stale; #retiring; #settling;
   constructor({ electron, addon, stateDir, hostControl, captureHost, platform = process.platform, osRelease = os.release(), WebSocketClass = WebSocket, heldFs,
     wall = Date.now, monotonic = () => performance.now(), onSharing = () => {}, isUpdating = () => false, log = () => {},
     registerTimeoutMs = 10000, attachTimeoutMs = 10000, retryBaseMs = 1000, retryMaxMs = 30000 }) {
     Object.assign(this, { electron, addon, stateDir, hostControl, platform, WebSocketClass, wall, monotonic, onSharing, isUpdating, log, registerTimeoutMs, attachTimeoutMs, retryBaseMs, retryMaxMs });
     this.#retryDelay = retryBaseMs;
-    // The controlled platform. A Windows addon is a target only if it says so
-    // itself: older Windows addons export the same screen functions as stubs.
-    this.target = platform === 'win32' ? 'windows' : 'macos';
+    // The controlled platform. Windows and Linux X11 addons are targets only if
+    // they say so themselves: older addons export stubs, and Linux Wayland
+    // reports `screen_linux_wayland_unsupported` until Wayland is implemented.
+    this.target = platform === 'win32' ? 'windows' : platform === 'linux' ? 'linux' : 'macos';
+    this.#journaled = this.target === 'windows' || this.target === 'linux';
     let named; try { named = addon?.screenTargetPlatform?.(); } catch { named = undefined; }
-    this.supported = platform === 'darwin' ? !!addon?.screenMouse : platform === 'win32' && named === 'windows';
+    let unsupported; try { unsupported = addon?.screenUnsupportedReason?.(); } catch { unsupported = undefined; }
+    this.supported = platform === 'darwin' ? !!addon?.screenMouse
+      : platform === 'win32' ? named === 'windows'
+      : platform === 'linux' && named === 'linux';
     this.audioSupported = this.supported && screenAudioCaptureSupported(platform, osRelease);
-    // Why `status()` reports `supported: false`. A platform without a target
-    // implementation is not repaired by reinstalling; an addon without the
-    // screen functions is. Settings shows the two differently.
-    this.unsupportedReason = this.supported ? undefined : platform === 'darwin' || platform === 'win32' ? 'screen_native_unavailable' : 'screen_platform_unsupported';
+    // Why `status()` reports `supported: false`. A platform/session without a
+    // target implementation is not repaired by reinstalling; an addon without
+    // the screen functions is. Settings shows the two differently.
+    this.unsupportedReason = this.supported ? undefined
+      : platform === 'darwin' || platform === 'win32' ? 'screen_native_unavailable'
+      : platform === 'linux' && typeof unsupported === 'string' && HOST_REASON.test(unsupported) ? unsupported
+      : 'screen_platform_unsupported';
     this.instanceId = `screen-${randomUUID()}`;
     this.geometry = new ScreenGeometry({ screen: electron.screen, uuidOf: id => addon?.screenDisplayUuid?.(id) ?? null, platform: this.target, monitors: () => addon.screenMonitors() });
     this.#journal = new HeldJournal({ file: path.join(stateDir, 'screen-control.held.log'), login: () => this.#login(), ...(heldFs ? { fs: heldFs } : {}) });
@@ -171,7 +180,7 @@ export class ScreenService {
    * stands in the way; watching for the local person needs no grant. Electron's
    * media status always says `granted` on Windows and is not used. */
   #permission(kind) {
-    if (this.target === 'windows') {
+    if (this.#journaled) {
       let blocked; try { blocked = this.#ready(); } catch { blocked = 'screen_locked'; }
       return kind === 'capture' ? blocked === 'screen_locked' ? 'unavailable' : 'granted' : kind === 'accessibility' ? blocked === null : true;
     }
@@ -240,9 +249,10 @@ export class ScreenService {
     if (this.#disposed || attempt !== this.#attempt) return;
     // An install may have begun while the ticket was pending.
     if (this.isUpdating()) { this.#attemptFailed(attempt, 'screen_service_updating'); return; }
-    // A Host that does not know Windows targets parses the hello strictly and
-    // would refuse it on every attempt: say what is needed instead of sending it.
+    // A Host that does not know Windows or Linux targets parses the hello
+    // strictly and would refuse it on every attempt: say what is needed instead.
     if (this.target === 'windows' && !(Array.isArray(ticket.capabilities) && ticket.capabilities.includes(SCREEN_CONTROL_WINDOWS_CAPABILITY))) { this.#attemptFailed(attempt, 'screen_host_update_required'); return; }
+    if (this.target === 'linux' && !(Array.isArray(ticket.capabilities) && ticket.capabilities.includes(SCREEN_CONTROL_LINUX_CAPABILITY))) { this.#attemptFailed(attempt, 'screen_host_update_required'); return; }
     this.#instancePort = ticket.instancePort;
     const ws = new this.WebSocketClass(`ws://127.0.0.1:${ticket.instancePort}/screen/v1/target`, { perMessageDeflate: false, maxPayload: SCREEN_MAX_CONTROL_BYTES, handshakeTimeout: 5000 });
     this.#ws = ws; this.#wsFailure = undefined;
@@ -475,8 +485,8 @@ export class ScreenService {
     const fail = reason => this.#emit({ type: 'stop', sessionId: session.id, reason });
     // An App update replaces this process: no new sessions while it installs.
     if (session.desktopId !== this.desktopId || this.#sessions.size >= SCREEN_MAX_VIEWERS || this.isUpdating()) return fail('screen_service_stopped');
-    // Windows has no capture permission: what stops capture there is a session that cannot be seen.
-    if (this.target === 'windows' ? this.#permission('capture') !== 'granted' : captureState(this.electron.systemPreferences.getMediaAccessStatus('screen')) !== 'granted') return fail(this.target === 'windows' ? 'screen_locked' : 'screen_capture_failed');
+    // Windows and Linux X11 have no capture permission dialog: what stops capture there is a session that cannot be seen.
+    if (this.#journaled ? this.#permission('capture') !== 'granted' : captureState(this.electron.systemPreferences.getMediaAccessStatus('screen')) !== 'granted') return fail(this.#journaled ? 'screen_locked' : 'screen_capture_failed');
     const display = this.geometry.find(session.display.id);
     if (!display || display.revision !== session.display.revision) return fail('screen_geometry_changed');
     const media = new this.WebSocketClass(`ws://127.0.0.1:${this.#instancePort}/screen/v1/target-media`, { perMessageDeflate: false, maxPayload: SCREEN_MAX_CONTROL_BYTES, handshakeTimeout: 5000 });
@@ -775,7 +785,7 @@ export class ScreenService {
     try { this.addon.screenMonitorStop(); } catch { /* already stopped */ }
     if (this.#leaseReady === lease.leaseId) { this.#leaseReady = undefined; this.#leaseInputChannel = undefined; }
     // Whether input can be posted again depends on how this release went.
-    if (this.target === 'windows') { this.#readyCache = undefined; this.#heldSettled(); this.#settleLater(); }
+    if (this.#journaled) { this.#readyCache = undefined; this.#heldSettled(); this.#settleLater(); }
     void this.#marker();
     this.#sharing();
     if (this.#hostRelease || !this.#sessions.has(lease.sessionId)) return;
@@ -809,7 +819,7 @@ export class ScreenService {
     if (this.isUpdating() && this.#sessions.size) { this.stop(undefined, 'screen_service_stopped'); }
     const blocked = this.#ready();
     if (blocked && this.input.lease) this.#releaseInput(blocked, 'target_not_ready');
-    if (this.target === 'windows' && blocked === 'screen_locked') this.#lockedOut();
+    if (this.#journaled && blocked === 'screen_locked') this.#lockedOut();
     const lease = this.input.lease, record = lease && this.#sessions.get(lease.sessionId);
     if (record && mono - record.lastCaptureMono > SCREEN_FRAME_FRESH_MS + 500) this.#releaseInput('screen_frame_stale', 'capture_stale');
     if (this.#registered) { try { this.#send(this.#ws, { type: 'status', desktop: this.#desktop() }); } catch (error) { this.log(`screen_status_failed:${error?.message?.slice(0, 64)}`); } }
@@ -834,16 +844,15 @@ export class ScreenService {
     if (this.#readyCache && now - this.#readyCache.at < 250) return this.#readyCache.value;
     const session = this.#session();
     const value = !session.available || !session.onConsole || session.locked || this.#lockedEvent ? 'screen_locked'
-      : this.target === 'windows' ? this.#stale || !this.#heldSettled() ? 'screen_input_denied' : null
+      : this.#journaled ? this.#stale || !this.#heldSettled() ? 'screen_input_denied' : null
       : !this.electron.systemPreferences.isTrustedAccessibilityClient(false) ? 'screen_input_denied' : null;
     this.#readyCache = { at: now, value };
     return value;
   }
-  /** Windows: the lock screen, a consent prompt, a disconnected session or
-   * another desktop has the input. Capture stops here and now, not at the
-   * Host's next status reading, and nothing resumes by itself afterwards. */
+  /** Windows and Linux X11: the lock screen, a consent prompt, a disconnected
+   * session or another desktop/VT has the input. Capture stops here and now. */
   #lockedOut() {
-    if (this.target !== 'windows') return;
+    if (!this.#journaled) return;
     for (const id of [...this.#sessions.keys()]) this.#end(id, 'screen_locked', true);
   }
   /** The person at the Mac moved the pointer away from where remote input
@@ -899,9 +908,9 @@ export class ScreenService {
   #desktop() {
     const session = this.#session();
     const locked = !session.available || !session.onConsole || session.locked || this.#lockedEvent;
-    if (this.target === 'windows') {
+    if (this.#journaled) {
       // `accessibility` is the wire's name for "input can be posted now".
-      return screenDesktopSchema.parse({ desktopId: this.desktopId, instanceId: this.instanceId, loginSession: this.#login(session), platform: 'windows',
+      return screenDesktopSchema.parse({ desktopId: this.desktopId, instanceId: this.instanceId, loginSession: this.#login(session), platform: this.target,
         capture: locked ? 'unavailable' : 'granted', accessibility: this.#ready() === null, locked, displays: this.geometry.displays() });
     }
     const login = session.unique ? `cgs-${session.unique}` : Number.isSafeInteger(session.audit) ? `asid-${session.audit}` : 'unknown';
@@ -937,9 +946,9 @@ export class ScreenService {
     const run = this.#markers.then(async () => {
       const active = !!this.input.lease;
       try {
-        // Windows also names the login session: a later start can tell that the session the keys were pressed in is gone.
-        if (active) { await mkdir(this.stateDir, { recursive: true }); await writeFile(file, this.target === 'windows' ? `${this.wall()} ${this.#login()}` : String(this.wall()), { mode: 0o600 }); this.#markerOnDisk = true; }
-        else if (this.target === 'windows' && (this.#stale || !this.#heldSettled())) return false;
+        // Windows and Linux X11 also name the login session: a later start can tell that the session the keys were pressed in is gone.
+        if (active) { await mkdir(this.stateDir, { recursive: true }); await writeFile(file, this.#journaled ? `${this.wall()} ${this.#login()}` : String(this.wall()), { mode: 0o600 }); this.#markerOnDisk = true; }
+        else if (this.#journaled && (this.#stale || !this.#heldSettled())) return false;
         else { await rm(file, { force: true }); this.#markerOnDisk = false; }
         return active;
       } catch { return false; }
@@ -949,33 +958,32 @@ export class ScreenService {
   }
   async #recoverStaleInput() {
     const file = path.join(this.stateDir, 'screen-control.active');
-    if (this.target === 'windows') return this.#recoverStaleWindows(file);
+    if (this.#journaled) return this.#recoverStaleWindows(file);
     try { await readFile(file); } catch { return; }
     try { this.addon.screenReleaseStale(); } catch { /* reported by status */ }
     await rm(file, { force: true }).catch(() => {});
   }
 
-  // ---------------- Windows: what remote control may have left down ----------------
+  // ---------------- Windows & Linux X11: what remote control may have left down ----------------
   // See screen-held-journal.mjs for the record itself. In short: a key or
-  // button is on disk before it is pressed and off it once Windows has taken
+  // button is on disk before it is pressed and off it once the OS has taken
   // its up, so after a crash exactly what remote control held is a candidate
   // for lifting, and nothing else on the keyboard or mouse is ever examined.
   //
-  // What is not covered. (1) Between Windows taking an up and its line being
+  // What is not covered. (1) Between the OS taking an up and its line being
   // written, the record still names that input; a crash in that instant leaves
-  // one candidate too many. (2) Typed text presses Unicode keys (VK_PACKET)
-  // that are not recorded. The native layer lifts what a half-taken text call
-  // pressed before it reports the failure; a process that dies before that
-  // leaves at most such a key marked down, which recovery does not look for.
+  // one candidate too many. (2) Typed text presses Unicode keys (VK_PACKET on
+  // Windows, scratch keycodes on X11) that are not recorded. The native layer
+  // lifts what a half-taken text call pressed before it reports the failure.
   // (3) Whoever physically holds a recorded key at the moment of recovery has
-  // it lifted once: Windows does not say who is holding a key.
+  // it lifted once: neither OS says who is holding a key.
   /** The login session's bounded name, or 'unknown' while it cannot be read. */
-  #login(session = this.#session()) { return session.unique ? `wts-${session.unique}` : 'unknown'; }
-  /** True when nothing this process pressed is still down. A release Windows
-   * refused (another desktop had the input) is tried again here; the record
-   * on disk is removed only after Windows took everything and no lease is live. */
+  #login(session = this.#session()) { return session.unique ? `${this.target === 'linux' ? 'x11' : 'wts'}-${session.unique}` : 'unknown'; }
+  /** True when nothing this process pressed is still down. A release the OS
+   * refused is tried again here; the record on disk is removed only after
+   * everything is released and no lease is live. */
   #heldSettled() {
-    if (this.target !== 'windows') return true;
+    if (!this.#journaled) return true;
     if (this.input?.lease) return true;
     // The file on disk is then the dead process's record: only #retireStale removes it.
     if (this.#stale) return false;
@@ -1001,11 +1009,11 @@ export class ScreenService {
     if (!await this.#retireStale()) this.#settleLater();
   }
   /** Once a second, with or without a Host: finishes what is outstanding (a
-   * recovery Windows has not taken, a release it refused, the marker of
+   * recovery the OS has not taken, a release it refused, the marker of
    * either) and stops by itself when nothing is. A held key must not wait for
    * a Host connection to come back. */
   #settleLater() {
-    if (this.target !== 'windows' || this.#settling || this.#disposed) return;
+    if (!this.#journaled || this.#settling || this.#disposed) return;
     this.#settling = setInterval(() => {
       this.#readyCache = undefined;
       if (this.#stale) { void this.#retireStale(); return; }

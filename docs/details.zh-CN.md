@@ -229,7 +229,7 @@ tarobot devices approve 12345678
 - **无界面主机（Linux 上的 `tarobot` CLI）**：无需桌面环境即可在 Linux 电脑或服务器运行；数据目录为 `$XDG_DATA_HOME/com.tarobot.client/host`（默认 `~/.local/share/com.tarobot.client/host`），通过 `systemd --user` 用户服务（`~/.config/systemd/user/<label>.service`）常驻，直接提供网页版与手机端连接。
 - **Linux 桌面端（x64，第一阶段）**：提供通用免签名 `tar.gz` 目录与 `AppImage`，可一条命令免签名从源码构建（`npm run desktop:build -- --platform linux --arch x64`）。与 `tarobot` CLI 共用同一主机目录和 `systemd --user` 归属规则。运行时要求 **glibc >= 2.31** 及已解锁的 **GNOME Keyring** 或 **KWallet** Secret Service（不会静默以明文 `basic_text` 保存凭据）。详见 [Linux 桌面端指南](linux-desktop.zh-CN.md)（[English](linux-desktop.md) · [日本語](linux-desktop.ja.md)）。
 - **Linux 引擎 CLI 发现**：自动检索 `PATH`、`~/.local/bin`、npm/pnpm/yarn/bun/nvm/fnm/volta/asdf/mise 全局目录、各引擎常见安装目录、`/usr/local/bin`、Linuxbrew（`$HOMEBREW_PREFIX/bin`）、`/snap/bin` 与 `/var/lib/snapd/snap/bin`。
-- **第一阶段已知限制**：暂不支持将 Linux 屏幕共享给其他设备远程控制（从 Linux 查看/控制已授权的 macOS/Windows 电脑正常）；更新为仅提示并附带发布页链接与发行版关闭开关（`--disable-update-check` / `TAROBIRD_DISABLE_UPDATE_CHECK=1`）；交互式区域截图按钮当前仅限 macOS/Windows。
+- **第一阶段已知限制**：作为远程屏幕主机需要 X11 会话（Wayland 仍可查看和控制已授权的电脑）；更新为仅提示并附带发布页链接与发行版关闭开关（`--disable-update-check` / `TAROBIRD_DISABLE_UPDATE_CHECK=1`）；交互式区域截图按钮当前仅限 macOS/Windows。
 
 ## 回复过程与排队消息
 

@@ -247,6 +247,6 @@ it.each([true, false])("requests UDP status and relay selection only when advert
   Reflect.set(connection, "screenRequest", request);
   await connection.screenStatus();
   expect(request).toHaveBeenCalledWith(supported
-    ? "/api/screens/status?includeWindows=1&includeUdpStatus=1&screenRtc=1&includeScreenUdpRoute=1"
-    : "/api/screens/status?includeWindows=1");
+    ? "/api/screens/status?includeWindows=1&includeLinux=1&includeUdpStatus=1&screenRtc=1&includeScreenUdpRoute=1"
+    : "/api/screens/status?includeWindows=1&includeLinux=1");
 });

@@ -7,11 +7,19 @@ const FILES = { '/capture.html': 'text/html; charset=utf-8', '/capture.js': 'tex
 const CSP = { '/indicator.html': `${CAPTURE_CSP}; style-src 'unsafe-inline'` };
 const MAX_MESSAGE_BYTES = 1024 * 1024 + 4096;
 
-/** The macOS display source for `display`, matched by CGDirectDisplayID. Only
- * called for an admitted session after screen recording is already granted. */
-export async function desktopSource(desktopCapturer, display) {
+/** The display source for `display`, matched by native display ID. Only
+ * called for an admitted session after screen capture is allowed. On Linux X11,
+ * Chromium's X11 capturer may report a single full-desktop source with an
+ * empty/`"0"` `display_id`; only when there is a single display is that source
+ * bound so multi-monitor input coordinates can never land on the wrong screen. */
+export async function desktopSource(desktopCapturer, display, { platform = process.platform, displayCount } = {}) {
   const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 }, fetchWindowIcons: false });
-  return sources.find(source => source.display_id === display.nativeId);
+  const exact = sources.find(source => source.display_id === display.nativeId);
+  if (exact) return exact;
+  if (platform === 'linux' && sources.length === 1 && displayCount === 1 && (!sources[0].display_id || sources[0].display_id === '0')) {
+    return sources[0];
+  }
+  return undefined;
 }
 
 /** Serves only the capture and indicator files from a main-fixed directory. */
