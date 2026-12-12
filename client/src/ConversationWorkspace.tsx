@@ -1223,7 +1223,7 @@ export function ConversationWorkspace({
                     <HostComputerArt online={online} />
                     <span className="workspace-env-hostname">{hostName}</span>
                   </span>
-                  <span className={`workspace-env-signal is-${signal.tone}`} title={connectionSummary}>
+                  <span className={`workspace-env-signal is-${signal.tone}`} title={online ? [connectionSummary, t("到主机的往返延迟")].filter(Boolean).join(" · ") : connectionSummary}>
                     <SignalBarsArt bars={signal.bars} tone={signal.tone} />
                     <span>{signal.label}</span>
                   </span>

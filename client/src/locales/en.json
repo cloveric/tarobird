@@ -8653,5 +8653,8 @@
   "退出 TaroBird 时": "When quitting TaroBird",
   "每次询问": "Ask every time",
   "只退出 App": "Quit App only",
-  "同时停止本机主机": "Also stop local host"
+  "同时停止本机主机": "Also stop local host",
+  "到主机的往返延迟": "Round-trip latency to host",
+  "往返延迟": "Round-trip latency",
+  "显示的是当前已建立连接下到主机的实时心跳往返耗时，不含首次建连与加密握手时间。": "Live heartbeat round-trip time to the host on the active connection, excluding initial connect and TLS handshake."
 }

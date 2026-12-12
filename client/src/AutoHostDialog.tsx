@@ -467,7 +467,7 @@ export function AutoHostDialog({
                 <span><Cpu size={11}/> CPU {chosenCandidate.resources.cpuPercent}%</span>
                 <span><MemoryStick size={11}/> {t("内存")} {chosenCandidate.resources.memoryUsedPercent}%</span>
                 <span><Activity size={11}/> {t("{0} 个进行中", chosenCandidate.resources.activeTurns + chosenCandidate.resources.activeTickets)}</span>
-                {typeof chosenCandidate.latencyMs === "number" && <span>{Math.round(chosenCandidate.latencyMs)} ms</span>}
+                {typeof chosenCandidate.latencyMs === "number" && <span title={t("到主机的往返延迟")}>{Math.round(chosenCandidate.latencyMs)} ms</span>}
               </div>}
               <div className="lb-bot-plan">
                 <BotIcon size={13} aria-hidden="true"/>

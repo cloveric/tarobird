@@ -229,3 +229,42 @@ it("ignores pre-suspension pings after foreground wake so OS sleep is not report
 
   connection.close();
 });
+
+it("keeps FIFO ping/pong pairing aligned when more than 16 pings are outstanding", async () => {
+  const { connection, ws, emit } = await connectWith(150);
+  // Drain the initial ready ping first so latency starts clean.
+  await vi.advanceTimersByTimeAsync(10);
+  emit({ type: "pong" });
+  expect(connection.state.latency).toBe(10);
+
+  const sendPing = (Reflect.get(connection, "sendPing") as (socket: typeof ws, measure?: boolean) => void).bind(connection);
+  // Queue 18 outstanding pings spaced 5 ms apart (2 overflow the 16-entry buffer).
+  // Total elapsed while sending = 17 * 5 = 85 ms.
+  for (let i = 0; i < 18; i++) {
+    if (i > 0) await vi.advanceTimersByTimeAsync(5);
+    sendPing(ws, true);
+  }
+  // Wait 20 ms after ping #18, then receive pongs for ping #1 and ping #2 (the 2 dropped entries).
+  // If pairing shifted, pong #1 would be paired with ping #3 (wrong RTT) and subsequent pings would be misaligned.
+  await vi.advanceTimersByTimeAsync(20);
+  emit({ type: "pong" }); // corresponds to dropped ping #1 -> discarded
+  emit({ type: "pong" }); // corresponds to dropped ping #2 -> discarded
+  expect(connection.state.latency).toBe(10);
+
+  // Drain pongs #3..#17 (all 15 retained entries preceding ping #18), then pong #18:
+  // ping #18 was sent 20 ms ago, so its exact RTT sample is 20 ms.
+  for (let i = 0; i < 15; i++) emit({ type: "pong" });
+  // Now send a fresh ping #19 and answer it in 2 ms; if FIFO stayed aligned,
+  // pong #18 drains ping #18 cleanly and pong #19 pairs with ping #19 (2 ms, not an older timestamp).
+  emit({ type: "pong" }); // drains ping #18
+  expect(Reflect.get(connection, "pendingPings")).toEqual([]);
+  expect(Reflect.get(connection, "droppedPongs")).toBe(0);
+
+  sendPing(ws, true);
+  await vi.advanceTimersByTimeAsync(2);
+  const before = connection.state.latency!;
+  emit({ type: "pong" });
+  expect(connection.state.latency!).toBeLessThanOrEqual(before);
+
+  connection.close();
+});

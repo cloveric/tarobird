@@ -257,6 +257,7 @@ export class HubConnection {
   private userId?: string; private notificationRequest = 0;
   private token?: string; private renewal?: ReturnType<typeof setTimeout>; private reconnect?: ReturnType<typeof setTimeout>; private heartbeat?: ReturnType<typeof setInterval>; private lastPong = 0;
   private pendingPings: Array<{ sentAt: number; measure: boolean }> = [];
+  private droppedPongs = 0;
   private wsLatency?: number;
   private latencyPublishedAt = -Infinity;
   private syncing = true; private inflight?: string; private inflightEntry?: OutboxEntry; private retry = 0;
@@ -529,6 +530,7 @@ export class HubConnection {
   private clearForegroundProbe(): void { clearTimeout(this.foregroundProbe); this.foregroundProbe = undefined; }
   private resetLatencyMeasurement(): void {
     this.pendingPings = [];
+    this.droppedPongs = 0;
     this.wsLatency = undefined;
     this.latencyPublishedAt = -Infinity;
   }
@@ -537,11 +539,18 @@ export class HubConnection {
   }
   private sendPing(ws: HubSocket, measure = true): void {
     if (ws.readyState !== WebSocket.OPEN) return;
-    if (this.pendingPings.length >= 16) this.pendingPings.shift();
+    if (this.pendingPings.length >= 16) {
+      this.pendingPings.shift();
+      this.droppedPongs++;
+    }
     this.pendingPings.push({ sentAt: performance.now(), measure });
     ws.send('{"v":1,"type":"ping"}');
   }
   private recordPongRtt(arrivedAt: number, maxSampleMs: number): void {
+    if (this.droppedPongs > 0) {
+      this.droppedPongs--;
+      return;
+    }
     const pending = this.pendingPings.shift();
     if (!pending || !pending.measure) return;
     const sample = arrivedAt - pending.sentAt;
