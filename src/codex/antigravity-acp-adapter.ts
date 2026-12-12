@@ -2517,6 +2517,10 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     }
     let madeProgress = false;
     if (kind === "tool_call" || kind === "tool_call_update") {
+      // Ignore stale calls before both activity tracking and idle wake tracking.
+      // Otherwise a late "in_progress" can reopen a finished tool indefinitely.
+      const id = update.toolCallId;
+      if (typeof id === "string" && !worker.tools.has(id) && worker.finishedTools.has(id)) return;
       const toolProgressed = this.trackTool(worker, update, turn);
       if (toolProgressed && turn) {
         turn.awaitingReactiveWake = false;
@@ -2710,10 +2714,6 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     if (!id) return false;
     const now = Date.now();
     let tool = worker.tools.get(id);
-    if (!tool && worker.finishedTools.has(id)) {
-      // Duplicate or late update for an already-finished tool call: ignore without re-emitting or extending inactivity.
-      return false;
-    }
     const isNew = !tool;
     if (!tool) {
       tool = { id, token: randomUUID(), name: "", status: "pending", startedAt: now, updatedAt: now, ...(turn ? { turn } : {}), background: !turn, emittedUse: false, emittedResult: false, emittedPermission: false };

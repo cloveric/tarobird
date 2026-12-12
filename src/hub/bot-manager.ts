@@ -1015,6 +1015,13 @@ export class BotManager {
         if (this.isCurrentRestart(botId, attempt)) {
           if (result.ok) this.applyRestartReceipt(botId, attempt, result.receipt);
           if (attempt.phase === "requesting") attempt.phase = "unconfirmed";
+          // A failed send can mean either the start or its acknowledgement
+          // was lost. Read back this generation once, without sending a second
+          // start. Only a matching receipt may reopen delivery.
+          if (!result.ok && attempt.phase === "unconfirmed" && child.connected && !this.stopping && !this.draining) {
+            const status = await this.restartStatus(botId);
+            if (status.generation === attempt.generation && status.phase === "waiting") return restartScheduled;
+          }
         }
         return result.ok && (result.receipt.phase === "waiting" || result.receipt.phase === "required")
           ? restartScheduled : { ok: false, error: result.ok ? "restart_confirmation_unavailable" : result.error };

@@ -162,6 +162,48 @@ it("holds real private and group queues through repeated requests and resumes ea
   expect(peer.child.exitCode).toBeNull();
 }, 35_000);
 
+it("restores delivery automatically after a failed start when the worker confirms it never started waiting", async () => {
+  const worker = await create("fixture_start"), id = worker.botId;
+  const chat = await conversation(id, "start_private");
+  const manager = hub.dispatch.workers as BotManager;
+  const ipc = vi.spyOn(worker.child, "send").mockImplementationOnce((...args) => {
+    const callback = args.at(-1);
+    if (typeof callback === "function") callback(new Error("synthetic failure before delivery"));
+    return false;
+  });
+  expect(await manager.restart(id, "failed_start")).toMatchObject({ ok: false, error: "restart_send_failed" });
+  ipc.mockRestore();
+  const queued = await send(id, chat, 400);
+  await vi.waitFor(() => expect(executes(worker)).toEqual([queued]), { timeout: 4000, interval: 50 });
+  expect(manager.isRestartPending(id)).toBe(false);
+  expect(worker.child.exitCode).toBeNull();
+}, 20_000);
+
+it("holds the queue when a failed acknowledgement masks a delivered restart", async () => {
+  const worker = await create("fixture_lost_ack"), id = worker.botId;
+  const chat = await conversation(id, "ack_private");
+  await command(worker, "fixture.block");
+  const manager = hub.dispatch.workers as BotManager;
+  const originalSend = worker.child.send.bind(worker.child);
+  const ipc = vi.spyOn(worker.child, "send").mockImplementationOnce((...args) => {
+    originalSend(args[0]);
+    const callback = args.at(-1);
+    if (typeof callback === "function") callback(new Error("synthetic lost acknowledgement"));
+    return false;
+  });
+  expect(await manager.restart(id, "uncertain_start")).toMatchObject({ ok: true });
+  expect(ipc.mock.calls.map(args => (args[0] as { type?: string }).type).filter(type => type?.startsWith("restart.")))
+    .toEqual(["restart.manual.start", "restart.manual.status"]);
+  ipc.mockRestore();
+  const queued = await send(id, chat, 401);
+  expect(manager.isRestartPending(id)).toBe(true);
+  expect(executes(worker)).toEqual([]);
+  const current = await status(id);
+  expect(current.phase).toBe("waiting");
+  expect(await cancel(id, current.generation!)).toMatchObject({ status: 200 });
+  await vi.waitFor(() => expect(executes(worker)).toEqual([queued]), wait);
+}, 25_000);
+
 it("recovers a lost cancellation acknowledgement only after a matching worker readback", async () => {
   const worker = await create("fixture_ipc"), id = worker.botId;
   await command(worker, "fixture.block");

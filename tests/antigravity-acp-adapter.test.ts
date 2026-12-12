@@ -1795,6 +1795,14 @@ describe("AntigravityAcpAdapter idle wake-up", () => {
     expect(notifications(events)).toEqual([]);
   });
 
+  it.each(["pending", "in_progress"])("ignores stale %s after a silent terminal update while idle", async status => {
+    const { adapter, events, server } = await finishedTurn(backgroundCommand);
+    server.sendUpdate({ sessionUpdate: "tool_call_update", toolCallId: "call_bg", status: "completed" });
+    server.sendUpdate({ sessionUpdate: "tool_call_update", toolCallId: "call_bg", status });
+    await waitFor(() => !adapter.hasPendingNativeWork());
+    expect(notifications(events)).toEqual([]);
+  });
+
   it("keeps the originating turn and all active tools while waiting for a late follow-up without usage", async () => {
     const { adapter, events, server } = await finishedTurn(backgroundCommand);
     server.sendUpdate({ sessionUpdate: "tool_call_update", toolCallId: "call_bg", status: "completed" });
@@ -1911,7 +1919,8 @@ describe("AntigravityAcpAdapter tasks and native commands", () => {
       canStop: false, startedAt: expect.any(Number), updatedAt: expect.any(Number), owner: "bound",
     }]);
     expect(running.tasks[0]!.id).not.toContain("call_bg");
-    expect(adapter.stopTask).toBeUndefined();
+    const engine: CodexAdapter = adapter;
+    expect(engine.stopTask).toBeUndefined();
     server.respondPrompt();
     await settleWithin(reply);
     expect((await adapter.listTasks(SESSION_A)).tasks.map((task) => task.label)).toEqual(["npm run build"]);
