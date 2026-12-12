@@ -752,11 +752,19 @@ it.each(["pause_branch", "auto_resolve"] as const)(
       expect(orchestrator.currentRun?.nodeStates.a?.status).toBe("running");
       expect(orchestrator.currentRun?.nodeStates.a?.pendingApproval).toBeUndefined();
 
-      // Bot emits resumed final reply -> completes cleanly with the real answer!
+      // A reply on the original input alone is insufficient. The Host binds
+      // the final continuation to the action that answered this exact card.
+      const state = initialCoreRunState("test", "private");
+      state.status = "done";
+      state.nativeRun = createRunRecord();
+      state.nativeRun.phase = "done";
+      state.nativeRun.endedAt = Date.now();
+      state.blocks = [{ kind: "text", content: "PUBLISH_DECISION=先不发", streaming: false }];
+      const resumed = nativeReplyCard(state);
+      resumed.extra = { ...resumed.extra, teamworkConfirmedBy: [qMsg.id] };
       messages.conv_a!.push(message("resumed_reply", "conv_a", {
-        authorId: "bot_a",
         replyTo: inputA.id,
-        blocks: [{ type: "text", text: "PUBLISH_DECISION=先不发" }],
+        blocks: [resumed],
       }));
       await vi.advanceTimersByTimeAsync(1_500);
       const done = await running;
@@ -894,5 +902,57 @@ it("does not complete prematurely when an owner-answered question or approval ca
   } finally {
     orchestrator.stop();
     await running.catch(() => undefined);
+  }
+});
+
+
+it.each(["manual", "watch"] as const)("hands off only the answer to a marked choice in %s mode", async mode => {
+  const { orchestrator, messages, send, start } = fixture(mode);
+  const running = start(mode === "manual" ? "Prepare an example" : "");
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    if (mode === "watch") messages.conv_a!.push(input("watched", "ordinary"));
+    const original = messages.conv_a![0]!.id;
+    const pending = message("confirmation", "conv_a", {
+      replyTo: original,
+      blocks: [{ type: "card", title: "[本人确认] Publish?", elements: [
+        { type: "button", text: "Wait", actionId: "wait",
+          value: { cctb_lark: "choice", conversationKey: "example", label: "Wait" } },
+      ] }],
+    });
+    messages.conv_a!.push(pending, message("draft", "conv_a", {
+      replyTo: original, blocks: [{ type: "text", text: "PRE_CONFIRMATION_DRAFT" },
+        { type: "file", attachmentId: "old_attachment", mime: "text/plain", name: "draft.txt", size: 4 }],
+    }));
+    await vi.advanceTimersByTimeAsync(2_600);
+    expect(orchestrator.currentRun?.nodeStates.a).toMatchObject({ status: "blocked", pendingApproval: { messageId: pending.id } });
+    const downstream = () => send.mock.calls.filter(([frame]) => frame.conversationId === "conv_b");
+    expect(downstream()).toHaveLength(0);
+
+    pending.blocks = [{ type: "card", title: "✅ Choice received", summary: "Choice received", elements: [] }];
+    pending.version++;
+    await vi.advanceTimersByTimeAsync(2_600);
+    expect(downstream()).toHaveLength(0);
+
+    messages.conv_a!.push(message("unrelated", "conv_a", { replyTo: original }));
+    await vi.advanceTimersByTimeAsync(2_600);
+    expect(downstream()).toHaveLength(0);
+
+    const state = initialCoreRunState("test", "private");
+    state.status = "done";
+    state.nativeRun = createRunRecord();
+    state.nativeRun.phase = "done";
+    state.nativeRun.endedAt = Date.now();
+    state.blocks = [{ kind: "text", content: "OWNER_CHOSE_WAIT", streaming: false }];
+    const reply = nativeReplyCard(state);
+    reply.extra = { ...reply.extra, teamworkConfirmedBy: [pending.id] };
+    messages.conv_a!.push(message("answer", "conv_a", { replyTo: pending.id, blocks: [reply] }));
+    await vi.advanceTimersByTimeAsync(5_200);
+    expect(downstream()).toHaveLength(1);
+    expect(downstream()[0]![0]).toMatchObject({ text: expect.stringContaining("OWNER_CHOSE_WAIT"), attachments: [] });
+    expect(downstream()[0]![0].text).not.toMatch(/PRE_CONFIRMATION_DRAFT|unrelated/);
+  } finally {
+    orchestrator.stop();
+    await running;
   }
 });

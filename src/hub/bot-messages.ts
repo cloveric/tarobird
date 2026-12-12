@@ -1,3 +1,4 @@
+import { readTeamworkConfirmation } from "./teamwork-confirmation.js";
 import { emptyTeamworkCancellation, TEAMWORK_PEER_STOP_PATH, TEAMWORK_PEER_STOP_TARGET, teamworkCancellationSchema, teamworkWorkBindingSchema, type TeamworkWorkBinding, type TeamworkCancellation } from "../client-protocol/teamwork-stop.js";
 import { forwardedTeamworkScope, registerTeamworkParticipant, requireTeamworkWorkOpen, teamworkInputBinding } from "./teamwork-stop.js";
 import { createHash, randomUUID, verify } from "node:crypto";
@@ -24,7 +25,7 @@ import { botMessageCapabilitiesSchema, botMessageSendSchema, botMessageSteeringC
   type BotMessageDelivery, type BotMessageDeliveryReceipt, type BotMessageSteeringSnapshot, type BotSteerFallbackReason } from "../client-protocol/bot-message-delivery.js";
 import { botSteerCallSchema, botSteerStatusSchema, steerResultSchema, type SteerResult } from "../client-protocol/steering.js";
 import { teamworkReplyContent, type TeamworkInputStatus } from "../client-protocol/teamwork-progress.js";
-import { teamworkReplyText } from "../client-protocol/teamwork-reply.js";
+import { teamworkFinalReply, teamworkReplyText } from "../client-protocol/teamwork-reply.js";
 import type { TeamworkPendingApproval } from "../client-protocol/teamwork.js";
 import { hasPendingCardAction } from "../client-protocol/message-clear.js";
 import { BOT_COMMS_LIMIT, botCommDeliverySchema, botCommItemSchema, conversationBotCommsSchema, type BotCommDelivery, type BotCommItem, type BotCommPendingApproval, type BotCommStatus, type ConversationBotComms } from "../client-protocol/workspace-comms.js";
@@ -144,6 +145,7 @@ type ReplyState = {
   pendingApproval?: TeamworkPendingApproval;
   teamworkText?: string;
   teamworkFailed?: boolean;
+  teamworkConfirmation?: true;
   teamworkProgress?: z.infer<typeof teamworkProgressSchema>;
   teamworkInputStatus?: TeamworkInputStatus;
   replyReceived: boolean;
@@ -1043,19 +1045,20 @@ export class BotMessages {
         const messageId = idSchema.parse(data.messageId);
         const isWait = path.endsWith("/wait");
         const waitMs = isWait ? z.number().int().min(0).max(8_000).optional().parse(data.waitMs) ?? 0 : 0;
-        const teamwork = isWait && data.teamworkReply === true;
+        const teamwork = data.teamworkReply === true;
         const includeProgress = teamwork && data.teamworkProgress === true;
         const checkExecution = teamwork && data.teamworkExecution === true;
         if (isWait) await this.reconcileSteer(p, bot.id, target, messageId);
         const readReply = (withProgress = false) => this.store.db.serial(async (): Promise<WaitResult> => {
           await scope();
-          const row = await this.store.db.get<{ bot_source_json: string; status: string }>("SELECT m.bot_source_json,d.status FROM messages m JOIN deliveries d ON d.message_id=m.id WHERE m.id=? AND m.conversation_id=? AND d.bot_id=?", [messageId, target.conversationId, bot.id]);
+          const row = await this.store.db.get<{ bot_source_json: string; status: string; teamwork_handoff: number | null }>("SELECT m.bot_source_json,m.teamwork_handoff,d.status FROM messages m JOIN deliveries d ON d.message_id=m.id WHERE m.id=? AND m.conversation_id=? AND d.bot_id=?", [messageId, target.conversationId, bot.id]);
           // A steered message has no delivery of its own: it reports the turn it joined.
           if (!row) { const steered = await this.steeredWaitInTransaction(passport, bot.id, target, messageId); if (steered) return steered; }
           const origin = row?.bot_source_json ? botSourceSchema.parse(JSON.parse(row.bot_source_json)) : undefined;
           if (!row || !origin || origin.hostId !== passport.source.hostId || origin.botId !== passport.source.botId) throw new HubError("bot_message_reply_forbidden", 403);
           const reason = (await this.memo<IncomingMemo>(memoKey("incoming", passport.sourceKey, passport.source.botId, origin.requestId)))?.steer?.reason;
-          return { ...target, messageId, ...await this.replyStateInTransaction(bot.id, target.conversationId, messageId, row.status, teamwork, withProgress),
+          return { ...target, messageId, ...await this.replyStateInTransaction(bot.id, target.conversationId, messageId, row.status, teamwork, withProgress,
+            row.teamwork_handoff === 1),
             ...(reason ? { delivery: { requested: "steer" as const, actual: "fell_back_to_queue" as const, reason } } : {}) };
         });
         let result = await readReply(includeProgress && waitMs === 0);
@@ -1099,7 +1102,7 @@ export class BotMessages {
   }
 
   /** The replies to one input message, as `messages wait` reports them. */
-  private async replyStateInTransaction(botId: string, conversationId: string, inputId: string, deliveryStatus: string, teamwork = false, includeProgress = false): Promise<ReplyState> {
+  private async replyStateInTransaction(botId: string, conversationId: string, inputId: string, deliveryStatus: string, teamwork = false, includeProgress = false, boundTeamwork = false): Promise<ReplyState> {
     const messages = await this.store.db.all<{ id: string; blocks_json: string; status: string }>("SELECT id,blocks_json,status FROM messages WHERE conversation_id=? AND author_type='bot' AND author_id=? AND reply_to=? AND status!='deleted' ORDER BY created_at,id LIMIT 201", [conversationId, botId, inputId]);
     const files = await this.store.db.all<{ id: string; name: string; size: number; mime: string; sha256: string }>(`SELECT DISTINCT a.id,a.name,a.size,a.mime,a.sha256 FROM attachments a JOIN message_attachments ma ON ma.attachment_id=a.id JOIN messages m ON m.id=ma.message_id WHERE m.reply_to=? AND m.author_type='bot' AND m.author_id=? AND m.conversation_id=? AND m.status!='deleted' AND a.complete=1`, [inputId, botId, conversationId]);
     // An accepted delivery only ends the foreground turn. Bound background
@@ -1246,6 +1249,43 @@ export class BotMessages {
       truncated: messages.length > 200,
     };
     if (!teamwork) return result;
+
+    // Teamwork may outlive the foreground ACK when the owner answers a
+    // separate card. Ordinary message waits still return the original receipt.
+    const turnFailed = errorCount > 0 || status !== "pending" && turnOutcome !== "completed" ||
+      deliveryStatus === "cancelled" || deliveryStatus === "failed" || !!deliveryOutcome && deliveryOutcome.outcome !== "completed";
+    if (!turnFailed && (status === "pending" || status === "completed")) {
+      const { confirmation } = await readTeamworkConfirmation(this.store, conversationId, botId, inputId);
+      if (confirmation.state !== "ordinary") {
+        result.teamworkConfirmation = true;
+        result.text = "";
+        result.teamworkText = "";
+        result.files = [];
+        if (confirmation.state === "pending") result.pendingApproval = confirmation.approval;
+        if (confirmation.state === "failed") {
+          result.status = "failed";
+          result.turnOutcome = "failed";
+          result.teamworkFailed = true;
+        } else if (confirmation.state === "ready" && status === "completed" && boundTeamwork) {
+          result.teamworkText = teamworkFinalReply(confirmation.replies)?.text ?? "";
+          result.files = await this.store.db.all<ReplyState["files"][number]>(`
+            SELECT DISTINCT a.id,a.name,a.size,a.mime,a.sha256 FROM attachments a
+            JOIN message_attachments ma ON ma.attachment_id=a.id
+            WHERE a.complete=1 AND ma.message_id IN (SELECT value FROM json_each(?))
+          `, [JSON.stringify(confirmation.replies.map(reply => reply.id))]);
+          if (!result.teamworkText && !result.files.length) {
+            result.status = "failed";
+            result.turnOutcome = "failed";
+            result.teamworkFailed = true;
+          }
+        } else {
+          result.status = "pending";
+          result.replyReceived = false;
+          result.turnOutcome = "pending";
+        }
+        return result;
+      }
+    }
 
     if (includeProgress && status === "pending") {
       // The answer preview is capped at the first 200 messages. Track the

@@ -47,6 +47,10 @@ const NEGATED_RECOMMENDATION = /\b(?:not|never|isn.t)\s+(?:(?:the|a|generally|us
 // Engines and models may swap in full-width brackets or add spaces.
 const OWNER_CONFIRMATION_MARKER_PATTERN = new RegExp(`[\\[［【]\\s*${TEAMWORK_OWNER_CONFIRMATION_MARKER.slice(1, -1)}\\s*[\\]］】]`);
 
+export function hasTeamworkOwnerConfirmationMarker(text: string): boolean {
+  return OWNER_CONFIRMATION_MARKER_PATTERN.test(text);
+}
+
 const IRREVERSIBLE_PATTERN = /不可逆|无法撤销|无法恢复|不可撤回|永久生效|外部副作用|\b(?:irreversible|cannot\s+be\s+undone|can't\s+be\s+undone|destructive\s+action)\b|取り消せません|元に戻せません/i;
 
 // Tool-call permission / consent elicitations (such as Codex MCP tool consent cards)
@@ -72,13 +76,19 @@ function stripOptionTag(label: string): string {
   return label.trim().replace(/\s*[(（](?:recommended|推荐|推奨|default|默认)[)）]\s*$/i, "").trim();
 }
 
-function isToolConsentQuestion(headerAndQuestion: string, optionLabels: readonly string[]): boolean {
+// A recommendation on an explicit confirm-or-cancel prompt is not the owner's
+// authorization. Do not infer consent requests from topic words or descriptions.
+const PERSONAL_CONFIRMATION = /^(?:我(?:本人)?确认|I (?:personally )?confirm|私が承認します)[。.！!]?$/i;
+const GIT_PUSH_TARGET = /^(?:force[- ]?)?push to [\w.-]+\/[\w.-]+(?:\/[\w.-]+)*$/i;
+
+function isConsentQuestion(headerAndQuestion: string, optionLabels: readonly string[]): boolean {
   if (TOOL_CONSENT_CONTEXT_PATTERN.test(headerAndQuestion)) return true;
   const cleanedLabels = optionLabels.map(stripOptionTag).filter(Boolean);
   if (cleanedLabels.some(label => TOOL_CONSENT_OPTION_PATTERN.test(label))) return true;
   if (cleanedLabels.length >= 2) {
     const hasAllow = cleanedLabels.some(label => PERMISSION_ALLOW_OPTION_PATTERN.test(label));
     const hasDeny = cleanedLabels.some(label => PERMISSION_DENY_OPTION_PATTERN.test(label));
+    if (hasDeny && cleanedLabels.some(label => PERSONAL_CONFIRMATION.test(label) || GIT_PUSH_TARGET.test(label))) return true;
     const allPermission = cleanedLabels.every(
       label => PERMISSION_ALLOW_OPTION_PATTERN.test(label) || PERMISSION_DENY_OPTION_PATTERN.test(label),
     );
@@ -88,18 +98,18 @@ function isToolConsentQuestion(headerAndQuestion: string, optionLabels: readonly
 }
 
 /** Detect whether a single question must wait for the owner's own answer: it carries
- * {@link TEAMWORK_OWNER_CONFIRMATION_MARKER}, asks for tool-call permission consent, states that the
+ * {@link TEAMWORK_OWNER_CONFIRMATION_MARKER}, asks for explicit consent, states that the
  * action is irreversible, or offers an option that explicitly confirms a side effect.
  * Such cards must never be auto-answered. */
 export function isSideEffectConfirmationQuestion(q: NormalizedTeamworkQuestion, cardTitle?: string): boolean {
   const headerAndQuestion = [cardTitle, q.header, q.question]
     .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
     .join("\n");
-  if (OWNER_CONFIRMATION_MARKER_PATTERN.test(headerAndQuestion)) return true;
+  if (hasTeamworkOwnerConfirmationMarker(headerAndQuestion)) return true;
   const optionLabels = q.options.map(o => o.label);
   const optionDescriptions = q.options.map(o => o.description ?? "").filter(Boolean);
   if (IRREVERSIBLE_PATTERN.test([headerAndQuestion, ...optionLabels, ...optionDescriptions].join("\n"))) return true;
-  if (isToolConsentQuestion(headerAndQuestion, optionLabels)) return true;
+  if (isConsentQuestion(headerAndQuestion, optionLabels)) return true;
   return optionLabels.some(label => EXPLICIT_SIDE_EFFECT_OPTION_PATTERN.test(stripOptionTag(label)));
 }
 
@@ -119,7 +129,7 @@ export function isSideEffectConfirmationCard(toolInput: unknown): boolean {
       .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
       .join("\n");
     if (!fallbackText) return false;
-    return OWNER_CONFIRMATION_MARKER_PATTERN.test(fallbackText)
+    return hasTeamworkOwnerConfirmationMarker(fallbackText)
       || IRREVERSIBLE_PATTERN.test(fallbackText)
       || TOOL_CONSENT_CONTEXT_PATTERN.test(fallbackText);
   }

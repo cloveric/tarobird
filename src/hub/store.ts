@@ -1,3 +1,4 @@
+import { isTeamworkConfirmationCard } from "../client-protocol/teamwork-confirmation.js";
 import { mayDeliverRoomHandoff, pendingProjectReviewResume, quotedProjectReview } from "./group-room-context.js";
 import { requireTeamworkWorkOpen, teamworkInputBinding } from "./teamwork-stop.js";
 import type { TeamworkWorkBinding } from "../client-protocol/teamwork-stop.js";
@@ -2232,6 +2233,33 @@ export class HubStore {
       throw new HubError("delivery_already_failed", 409);
     }
     const incomingSegment = this.extractNativeRunSegment(input.blocks);
+    const actionIds = [incomingSegment, ...(incomingSegment?.priorAnchors ?? [])]
+      .flatMap(anchor => anchor?.afterActionId ? [anchor.afterActionId] : []);
+    // Resolve private ordering anchors to the public message IDs of confirmation
+    // cards on this exact turn. Only Gateway continuation segments carry anchors.
+    const terminalRun = input.status === "complete" && input.blocks.some(block => block.type === "card" &&
+      nativeRun(block)?.phase === "done" && nativeRun(block)?.endedAt !== undefined);
+    const confirmedBy = terminalRun && replyTo && actionIds.length ? (await this.db.all<{ id: string; blocks_json: string }>(`
+      SELECT DISTINCT m.id,m.blocks_json FROM action_deliveries a JOIN messages m
+        ON m.id=json_extract(a.params_json,'$.messageId')
+      WHERE a.id IN (SELECT value FROM json_each(?)) AND a.bot_id=? AND a.conversation_id=?
+        AND m.author_type='bot' AND m.author_id=a.bot_id AND m.conversation_id=a.conversation_id AND m.reply_to=?
+        AND json_extract(a.params_json,'$.value.cctb_lark') IN ('ask_user_question','choice')
+    `, [JSON.stringify(actionIds), botId, input.conversationId, replyTo]))
+      .filter(row => (JSON.parse(row.blocks_json) as Block[]).some(block => block.type === "card" && isTeamworkConfirmationCard(block)))
+      .map(row => row.id) : [];
+    if (terminalRun && replyTo && !confirmedBy.length) {
+      // A queued answer turn replies to the card itself. A terminal native run
+      // published by the worker is stronger evidence than a local auto-seal.
+      const parent = await this.db.get<{ blocks_json: string }>(
+        "SELECT blocks_json FROM messages WHERE id=? AND conversation_id=? AND author_type='bot' AND author_id=? AND status='complete'",
+        [replyTo, input.conversationId, botId],
+      );
+      if (parent && (JSON.parse(parent.blocks_json) as Block[]).some(block => block.type === "card" && isTeamworkConfirmationCard(block))) {
+        confirmedBy.push(replyTo);
+      }
+    }
+    const wasConfirmation = old?.blocks.some(block => block.type === "card" && isTeamworkConfirmationCard(block));
     const createdAt = old?.createdAt ?? await this.resolveBotMessageCreatedAtInTransaction(botId, input.conversationId, replyTo, incomingSegment);
     const messageId = input.id ?? (incomingSegment && incomingSegment.index > 0
       ? newId(`msg_z${String(incomingSegment.index).padStart(6, "0")}`)
@@ -2241,8 +2269,13 @@ export class HubStore {
       const hasPlanActivity = block.extra?.[RUN_PLAN_ACTIVITY] !== undefined;
       const seg = block.extra?.nativeRunSegment;
       const hasSegAnchor = Boolean(seg && typeof seg === "object" && !Array.isArray(seg) && ("afterMessageId" in seg || "afterActionId" in seg || "afterClientMsg" in seg || "priorAnchors" in seg));
-      if (!hasPlanActivity && !hasSegAnchor) return block;
+      const confirmation = wasConfirmation || isTeamworkConfirmationCard(block);
+      const hasConfirmationProof = block.extra?.teamworkConfirmedBy !== undefined;
+      if (!hasPlanActivity && !hasSegAnchor && !confirmation && !hasConfirmationProof && !confirmedBy.length) return block;
       const extra = { ...block.extra };
+      delete extra.teamworkConfirmedBy;
+      if (confirmation) extra.teamworkConfirmation = true;
+      if (confirmedBy.length && nativeRun(block)?.phase === "done") extra.teamworkConfirmedBy = confirmedBy;
       if (hasPlanActivity) delete extra[RUN_PLAN_ACTIVITY];
       if (hasSegAnchor && incomingSegment !== undefined) extra.nativeRunSegment = { index: incomingSegment.index };
       return { ...block, extra };

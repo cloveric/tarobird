@@ -2,6 +2,7 @@ import { answerFollowup } from "./answer-followup.js";
 import { blocksText, type Block, type Message } from "./index.js";
 import { hasPendingCardAction } from "./message-clear.js";
 import { anyRun, isRunActive, nativeRun, runFinalAnswer } from "./run.js";
+import { isTeamworkConfirmationCard } from "./teamwork-confirmation.js";
 import { isTeamworkAuditText } from "./teamwork-question.js";
 
 type Reply = { status: string; blocks: Message["blocks"] };
@@ -25,7 +26,7 @@ const APPROVAL_CARD_HEADER_RE = /^\*\*(?:请求审批|Approval requested|承認�
  * resolved/closed approval cards, queue wait notices) so Team work never mistakes a
  * submission receipt for the Bot's final answer or hands it to downstream nodes. */
 export function isTeamworkInteractionReceiptCard(block: Extract<Block, { type: "card" }>): boolean {
-  if (hasPendingCardAction([block])) return true;
+  if (hasPendingCardAction([block]) || isTeamworkConfirmationCard(block)) return true;
   if (answerFollowup(block)) return true;
   if (block.extra?.appQueue !== undefined) return true;
   const title = block.title?.trim() ?? "";

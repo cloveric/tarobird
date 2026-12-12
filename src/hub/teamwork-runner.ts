@@ -7,7 +7,8 @@ import { CHUNK_BYTES, blocksText, idSchema, uploadSchema, type Block, type Conve
 import { BOT_MESSAGE_ATTACHMENT_LIMIT } from "../client-protocol/bot-message-delivery.js";
 import { parseStoredDeliveryTurnOutcome, type BotMessageTarget } from "../client-protocol/bot-messages.js";
 import { messageAttachmentIds } from "../client-protocol/forwarding.js";
-import { hasPendingCardAction } from "../client-protocol/message-clear.js";
+import { hasPendingTeamworkCard } from "../client-protocol/teamwork-confirmation.js";
+import { readTeamworkConfirmation } from "./teamwork-confirmation.js";
 import { anyRun, isRunActive } from "../client-protocol/run.js";
 import {
   allocateTeamworkConversation,
@@ -30,7 +31,7 @@ import {
 import type { TeamworkTurn } from "../client-protocol/teamwork-turn.js";
 import { isTeamworkAuditText } from "../client-protocol/teamwork-question.js";
 import { TeamworkReplyInactivity, teamworkReplyContent, type TeamworkInputStatus } from "../client-protocol/teamwork-progress.js";
-import { teamworkReplyFailed, teamworkReplyText } from "../client-protocol/teamwork-reply.js";
+import { teamworkFinalReply, teamworkReplyFailed, teamworkReplyText } from "../client-protocol/teamwork-reply.js";
 import { botMessageInputClientId, messageHostId, teamworkProgressSchema, type BotMessages } from "./bot-messages.js";
 import type { HubAttachments } from "./attachments.js";
 import { HubError, newId, type HubStore, type TransactionGuard } from "./store.js";
@@ -193,7 +194,7 @@ export class HubTeamworkRunner {
           host: reply.host,
           bot: reply.bot,
           conversation: reply.conversation,
-          data: { messageId: reply.messageId, attachmentId, offset },
+          data: { messageId: reply.messageId, attachmentId, offset, teamworkReply: true },
         }, reply.sourceBot, guard, true) as { bytes?: string; offset?: number };
         const bytes = typeof result.bytes === "string" ? Buffer.from(result.bytes, "base64") : Buffer.alloc(0);
         if (result.offset !== offset || bytes.length === 0 || bytes.length > chunk.length - written) {
@@ -254,63 +255,60 @@ export class HubTeamworkRunner {
     const inactivity = new TeamworkReplyInactivity();
     const pollMs = Math.max(10, this.hooks.pollMs ?? HUB_POLL_MS);
     const interactiveCardMessageIds = new Set<string>();
+    const observedConfirmations = new Set<string>();
     let firstProvisionalFailureAt: number | undefined;
     let checkedExecution = false;
     while (!signal.aborted) {
       await sleep(Math.min(pollMs, inactivity.remainingMs), undefined, { signal });
-      const { delivery, rows } = await this.store.db.serial(async () => ({
+      const { delivery, replies, confirmation } = await this.store.db.serial(async () => ({
         delivery: await this.store.db.get<{ status: string; outcome_json: string | null }>(
           "SELECT status,outcome_json FROM deliveries WHERE message_id=? AND bot_id=?",
           [sent.message.id, node.botId],
         ),
-        rows: await this.store.db.all<{ id: string; version: number; blocks_json: string; status: Message["status"] }>(
-          "SELECT id,version,blocks_json,status FROM messages WHERE conversation_id=? AND author_type='bot' AND author_id=? AND reply_to=? AND status!='deleted' ORDER BY created_at,id",
-          [conversationId, node.botId, sent.message.id],
-        ),
-      }));
-      const parsedRows = rows.map(row => ({
-        row,
-        blocks: JSON.parse(row.blocks_json) as Message["blocks"],
+        ...await readTeamworkConfirmation(this.store, conversationId, node.botId, sent.message.id, observedConfirmations),
       }));
       signal.throwIfAborted();
-      for (const { row, blocks } of parsedRows) {
-        inactivity.observe(row.id, row.version, () => teamworkReplyContent(blocks));
-        if (hasPendingCardAction(blocks)) interactiveCardMessageIds.add(row.id);
+      for (const reply of replies) {
+        inactivity.observe(reply.id, reply.version, () => teamworkReplyContent(reply.blocks));
+        if (hasPendingTeamworkCard(reply.blocks)) interactiveCardMessageIds.add(reply.id);
       }
       if (delivery?.status === "failed" || delivery?.status === "cancelled") {
         throw new Error(`delivery_${delivery.status}`);
       }
       const deliveryOutcome = parseStoredDeliveryTurnOutcome(delivery?.outcome_json);
-      const activeScoped = parsedRows.some(({ blocks }) => hasActiveRunCard(blocks, true));
+      const activeScoped = replies.some(({ blocks }) => hasActiveRunCard(blocks, true));
       // An explicitly unfinished workflow reply has no handoff even if the
       // original chat still has an active review that can report later.
       if (deliveryOutcome && deliveryOutcome.outcome !== "completed"
         && (!activeScoped || teamworkTurn && deliveryOutcome.outcome === "incomplete")) {
         throw new Error(`bot_turn_${deliveryOutcome.outcome}`);
       }
-      if (!deliveryOutcome || activeScoped) {
-        const approval = parsedRows.find(({ row, blocks }) => row.status !== "error" && hasPendingCardAction(blocks));
-        await onApproval(approval ? { messageId: approval.row.id } : undefined);
-        if (approval) {
-          inactivity.renew();
-          continue;
-        }
+      if (confirmation.state === "failed" || deliveryOutcome?.outcome === "completed" && replies.some(row => row.status === "error")) {
+        throw new Error("bot_turn_failed");
       }
-      const anyActive = deliveryOutcome ? activeScoped : parsedRows.some(
-        ({ row, blocks }) =>
-          row.status === "pending" ||
-          row.status === "streaming" ||
+      const approval = confirmation.state === "pending" ? confirmation.approval :
+        !deliveryOutcome || activeScoped
+          ? replies.find(row => row.status !== "error" && hasPendingTeamworkCard(row.blocks))
+          : undefined;
+      await onApproval(approval && ("messageId" in approval ? approval : { messageId: approval.id }));
+      if (approval) {
+        inactivity.renew();
+        continue;
+      }
+      const anyActive = deliveryOutcome ? activeScoped : replies.some(
+        ({ status, blocks }) =>
+          status === "pending" ||
+          status === "streaming" ||
           hasActiveRunCard(blocks) ||
-          hasPendingCardAction(blocks),
+          hasPendingTeamworkCard(blocks),
       );
-      const completed = parsedRows.filter(({ row, blocks }) => {
-        if (row.status !== "complete") return false;
-        if (interactiveCardMessageIds.has(row.id) || hasPendingCardAction(blocks) || isTeamworkAuditText(blocksText(blocks))) return false;
-        const text = teamworkReplyText({ status: row.status, blocks });
-        return text.length > 0 || messageAttachmentIds(blocks).size > 0;
+      const outputRows = confirmation.state === "ready" ? confirmation.replies : confirmation.state === "ordinary" ? replies : [];
+      const completed = outputRows.filter(reply => {
+        if (reply.status !== "complete") return false;
+        if (interactiveCardMessageIds.has(reply.id) || hasPendingTeamworkCard(reply.blocks) || isTeamworkAuditText(blocksText(reply.blocks))) return false;
+        return !!teamworkReplyText(reply) || messageAttachmentIds(reply.blocks).size > 0;
       });
-      if (!anyActive && parsedRows.some(({ row, blocks }) => row.status === "error" ||
-        (!deliveryOutcome && teamworkReplyFailed({ status: row.status, blocks })))) {
+      if (!anyActive && replies.some(reply => reply.status === "error" || (!deliveryOutcome && teamworkReplyFailed(reply)))) {
         if (teamworkTurn && delivery?.status === "pending") {
           // The run card can finish before Gateway stores the more specific
           // workflow outcome. Give that receipt a bounded opportunity to arrive.
@@ -324,17 +322,18 @@ export class HubTeamworkRunner {
         }
         throw new Error("bot_turn_failed");
       }
-      if (!anyActive && completed.length > 0 && delivery?.status === "accepted") {
+      if (!anyActive && delivery?.status === "accepted" && (completed.length || confirmation.state === "ready")) {
+        if (!completed.length) throw new Error("bot_turn_incomplete");
         const allAttachmentIds = new Set<string>();
         const texts: string[] = [];
-        for (const { row, blocks } of completed) {
-          const text = teamworkReplyText({ status: row.status, blocks });
+        for (const reply of completed) {
+          const text = teamworkReplyText(reply);
           if (text) texts.push(text);
-          for (const attId of messageAttachmentIds(blocks)) allAttachmentIds.add(attId);
+          for (const attId of messageAttachmentIds(reply.blocks)) allAttachmentIds.add(attId);
         }
         return {
-          output: texts.join("\n\n"),
-          messageId: completed[completed.length - 1]!.row.id,
+          output: confirmation.state === "ready" ? teamworkFinalReply(completed)?.text ?? "" : texts.join("\n\n"),
+          messageId: completed[completed.length - 1]!.id,
           localAttachmentIds: [...allAttachmentIds],
         };
       }
@@ -535,6 +534,7 @@ export class HubTeamworkRunner {
     let pollMs = Math.max(10, this.hooks.pollMs ?? HUB_POLL_MS);
     let legacyText = "";
     const legacyFiles = new Set<string>();
+    let sawConfirmation = false;
 
     while (!signal.aborted) {
       const remainingAtRequest = inactivity.remainingMs;
@@ -546,6 +546,7 @@ export class HubTeamworkRunner {
         text?: string;
         teamworkText?: string;
         teamworkFailed?: boolean;
+        teamworkConfirmation?: boolean;
         teamworkProgress?: unknown;
         teamworkInputStatus?: unknown;
         pendingApproval?: unknown;
@@ -600,12 +601,14 @@ export class HubTeamworkRunner {
           }
         }
       }
+      sawConfirmation ||= waited?.teamworkConfirmation === true;
       const approval = teamworkPendingApprovalSchema.safeParse(waited?.pendingApproval);
       await onApproval(approval.data);
       if (approval.success) inactivity.renew();
 
       if (waited?.teamworkFailed && !approval.success) throw new Error("cross_host_turn_failed");
       if (!approval.success && (waited?.status === "complete" || waited?.status === "completed")) {
+        if (sawConfirmation && waited.teamworkConfirmation !== true) throw new Error("cross_host_turn_incomplete");
         if (!Array.isArray(waited.files) || waited.files.some(file => !idSchema.safeParse(file?.id).success)) {
           throw new Error("teamwork_reply_attachments_unavailable");
         }
