@@ -156,7 +156,9 @@ it("views and controls a Linux X11 desktop end to end with XKB keycodes, HiDPI p
   const key = f.emit(session.id, f.capture.resets[0][1], size);
   control.send({ type: "ack", sessionId: session.id, generation: session.generation, frameSequence: key });
   await wait(() => control.values.some(v => v.type === "state" && v.lease && v.session.state === "controlling"));
-  const state = control.values.findLast(v => v.type === "state" && v.lease), ready = control.values.findLast(v => v.type === "frame-ready");
+  const recent = control.values.slice().reverse();
+  const state = recent.find(v => v.type === "state" && v.lease);
+  const ready = recent.find(v => v.type === "frame-ready");
   await stat(path.join(f.appState, "screen-control.active"));
 
   let sequence = 0;
