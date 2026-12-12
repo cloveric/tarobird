@@ -1,4 +1,5 @@
 import { screenStreamSchema, screenViewerCommandSchema, screenViewerEventSchema, type ScreenJoin } from "../../src/client-protocol/remote-screen.js";
+import { SCREEN_RTC_SEQUENCE_START } from "../../src/client-protocol/screen-rtc.js";
 import { readScreenFrame, SCREEN_PACKET_LIMIT } from "../../src/client-protocol/screen-wire.js";
 import type { ScreenViewerPort, ScreenViewerTransport } from "./screen-viewer-transport.js";
 
@@ -42,6 +43,7 @@ export function createMobileScreenViewerTransport(bridge: ScreenNativeBridge): S
     // Stream configs counted as they arrive: native delivers each before its generation's packets.
     let streams = 0, streamBinaries = 0, capacity = BINARY_WINDOW;
     let incoming = Promise.resolve(), outgoing = Promise.resolve();
+    const pendingRtcAcks = new Set<Promise<void>>();
     const receipts = new Map<number, { deliverySequence: number; bytes: number; stream: number }>();
     const close = (reason?: string) => {
       if (closed) return;
@@ -83,13 +85,24 @@ export function createMobileScreenViewerTransport(bridge: ScreenNativeBridge): S
           const bytes = size(command);
           const admittedFocus = focusGeneration;
           if (++commands > capacity + PENDING_SLACK || (commandBytes += bytes) > CONTROL_BYTES) throw new Error("screen_congested");
-          outgoing = outgoing.then(async () => {
+          // Native enqueues each screenSend on the ordered bridge. Only the
+          // response to a painted RTC frame may overlap the next one. Waiting
+          // a WebView round trip per frame otherwise fills even a healthy
+          // viewer's command window. TCP credits and control stay serialized.
+          const rtcAck = command.type === "ack" && command.frameSequence >= SCREEN_RTC_SEQUENCE_START;
+          const ready = !rtcAck && pendingRtcAcks.size ? Promise.all([outgoing, ...pendingRtcAcks]) : outgoing;
+          const sent: Promise<void> = ready.then(async () => {
             if ((command.type === "input" || command.type === "renew") && (!focused || admittedFocus !== focusGeneration)) return;
             if (live()) await bridge.invoke("net_screen_send", { id: allocation!.id, command }).catch(error => {
               if ((command.type === "input" || command.type === "renew") && error instanceof Error && error.message === CONTROL_ENDED) return;
               throw error;
             });
-          }).catch(fail).finally(() => { commands--; commandBytes -= bytes; });
+          }).catch(fail).finally(() => {
+            pendingRtcAcks.delete(sent);
+            commands--; commandBytes -= bytes;
+          });
+          if (rtcAck) pendingRtcAcks.add(sent);
+          else outgoing = sent;
         } catch (error) { fail(error); }
       },
     };
