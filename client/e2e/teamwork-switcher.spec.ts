@@ -145,7 +145,15 @@ test("shows a slow CLI catalog update in the same open selector without disturbi
   await goal.fill("Unsaved workflow goal");
 
   const assistant = page.getByRole("region", { name: "工作流编辑助手", exact: true });
-  await assistant.getByRole("button", { name: /编辑助手/ }).click();
+  const openAssistant = assistant.getByRole("button", { name: "展开编辑助手", exact: true });
+  await expect(openAssistant).toBeVisible();
+  const world = page.locator(".teamwork-canvas-world");
+  const readScale = () => world.evaluate(element => new DOMMatrixReadOnly(element.style.transform).a);
+  const initialScale = await readScale();
+  await page.getByRole("button", { name: "放大画布", exact: true }).click();
+  await expect.poll(readScale).toBeCloseTo(initialScale + 0.1);
+
+  await openAssistant.click();
   await assistant.getByRole("button", { name: "交给", exact: true }).click();
   await page.getByRole("listbox", { name: "交给", exact: true }).getByRole("option", { name: /Fixture Editor/ }).click();
   const request = assistant.getByRole("textbox");
@@ -153,8 +161,6 @@ test("shows a slow CLI catalog update in the same open selector without disturbi
   await assistant.getByRole("button", { name: "交给 Bot 修改" }).click();
   await expect.poll(() => host.editorInputs.length).toBe(1);
   await expect(assistant).toHaveAttribute("data-tone", "busy");
-  await page.getByRole("button", { name: "放大画布", exact: true }).click();
-  const world = page.locator(".teamwork-canvas-world");
   const transform = await world.evaluate(element => element.style.transform);
 
   const created = await host.create("Created by the CLI");
