@@ -924,7 +924,7 @@ dialog:focus{outline:none}
 .topic-directory-row,.topic-default-row{min-height:52px;padding:8px 10px;border-bottom-color:var(--border);border-radius:0}
 .topic-directory-row.selected{background:var(--accent-soft)}
 .topic-default-row{border-radius:var(--radius-sm);background:var(--surface)}
-.forward-preview,.delegation-route{border:1px solid var(--border);border-radius:var(--radius);background:var(--surface)}
+.forward-preview{border:1px solid var(--border);border-radius:var(--radius);background:var(--surface)}
 .forward-preview>svg{color:var(--muted)}
 .forward-target{min-height:52px;border-radius:var(--radius-sm)}
 .forward-target[aria-pressed=true]{border-color:var(--accent);background:var(--accent-soft)}
