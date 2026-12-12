@@ -2599,6 +2599,7 @@ describe("CodexAppServerAdapter", () => {
     { label: "max on GPT-6.2-Astra", model: "gpt-6.2-astra", effort: "max" },
     { label: "ultra on GPT-6.2-Sol", model: "gpt-6.2-sol", effort: "ultra" },
     { label: "ultra on GPT-6.3-Astra", model: "gpt-6.3-astra", effort: "ultra" },
+    { label: "persistent on GPT-6.3-Astra", model: "gpt-6.3-astra", effort: "persistent" },
     { label: "default effort", model: "gpt-5.6-sol", effort: undefined },
     { label: "default model", model: undefined, effort: "low" },
     { label: "no Bot overrides", model: undefined, effort: undefined },

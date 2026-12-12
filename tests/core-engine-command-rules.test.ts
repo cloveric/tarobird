@@ -104,6 +104,32 @@ describe("shared engine command rules", () => {
     });
   });
 
+  it("sets persistent only on GPT-6.3-Astra and keeps it when switching would drop it", async () => {
+    await withCommandInstance({ engine: "codex" }, async (send, stateDir) => {
+      await send("/model gpt-6-astra");
+      expect((await send("/effort persistent")).join("\n")).toContain("persistent");
+      expect(await readConfig(stateDir)).not.toHaveProperty("effort", "persistent");
+      await send("/model gpt-6.3-astra");
+      await send("/effort persistent");
+      const saved = await readConfig(stateDir);
+      expect(saved).toMatchObject({ model: "gpt-6.3-astra", effort: "persistent" });
+      await send("/model gpt-6-astra");
+      await send("/model gpt-6.2-fixture-sol");
+      await send("/model off");
+      expect(await readConfig(stateDir)).toEqual(saved);
+      await send("/effort ultra");
+      expect(await readConfig(stateDir)).toMatchObject({ model: "gpt-6.3-astra", effort: "ultra" });
+    });
+  });
+
+  it.each(["claude", "kimi", "antigravity"] as const)("refuses /effort persistent on %s", async engine => {
+    await withCommandInstance({ engine }, async (send, stateDir) => {
+      const before = await readConfig(stateDir);
+      await send("/effort persistent");
+      expect(await readConfig(stateDir)).toEqual(before);
+    });
+  });
+
   it("appends the Claude-only budget note to /usage on non-Claude engines with a budget set", async () => {
     await withCommandInstance({ engine: "codex", budgetUsd: 25 }, async (send) => {
       expect((await send("/usage")).join("\n")).toContain(

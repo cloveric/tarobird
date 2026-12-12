@@ -159,7 +159,7 @@ for (const { engine, mobile } of [{ engine: "codex", mobile: false }, { engine: 
         for (const model of ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna"]) {
           await page.getByLabel("模型", { exact: true }).selectOption(model);
           const options = page.getByLabel("推理强度（effort）").locator("option");
-          expect(await options.evaluateAll(nodes => nodes.map(node => (node as HTMLOptionElement).value))).toEqual(["", "low", "medium", "high", "xhigh", "max", ...(model === "gpt-6-luna" ? [] : ["ultra"])]);
+          expect(await options.evaluateAll(nodes => nodes.map(node => (node as HTMLOptionElement).value))).toEqual(["", "low", "medium", "high", "xhigh", "max", ...(model === "gpt-6-luna" ? [] : ["ultra"]), ...(model === "gpt-6.3-astra" ? ["persistent"] : [])]);
         }
         await page.getByLabel("模型", { exact: true }).selectOption("gpt-5.5");
         await expect(page.getByLabel("推理强度（effort）").locator('option[value="ultra"]')).toHaveCount(0);
