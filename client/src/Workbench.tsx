@@ -1,8 +1,8 @@
 import type { DesignBotDraft } from "./workbench-design-comments.js";
 import { workbenchErrorText } from "./workbench-error.js";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import { ArrowLeft, ChevronDown, Columns2, Download, FileText, FolderOpen, Globe, LayoutGrid, Presentation, List, Maximize2, Minimize2, MoreHorizontal, Plus, Puzzle, RotateCw, Square, SquarePen, Trash2, Users, X } from "lucide-react";
-import { getPluginRegistry, resolvePluginScopeId, unavailablePluginRegistry, type PluginRegistry } from "./plugin-registry.js";
+import { DEVICE_PLUGIN_SCOPE, getPluginRegistry, type PluginRegistry } from "./plugin-registry.js";
 import { PluginSandboxFrame } from "./PluginSandboxFrame.js";
 import { isPluginSandboxSupported } from "./plugin-sandbox-runtime.js";
 import { InstalledPluginGlyph, PluginGlyph } from "./PluginsPanel.js";
@@ -37,13 +37,8 @@ export function Workbench({ id = "conversation-workbench", compact = false, cont
   useEffect(()=>controller.setDesignComposer(onDesignCompose),[controller,onDesignCompose]);
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot), locale = useLocale();
   const connection = controller.connection, subscribeConnection = useCallback((listener: () => void) => connection.subscribe(listener), [connection]);
-  const connectionUserId = useSyncExternalStore(subscribeConnection, () => connection.state.user?.id);
-  const resolvedPluginScope = resolvePluginScopeId(connection.identity.hubPublicKey, connectionUserId, connection.identity.deviceId);
-  const activePluginRegistry = useMemo(
-    () => resolvedPluginScope === null ? unavailablePluginRegistry
-      : pluginRegistryProp?.getScopeId() === resolvedPluginScope ? pluginRegistryProp : getPluginRegistry(resolvedPluginScope),
-    [pluginRegistryProp, resolvedPluginScope],
-  );
+  // Plugins follow this device, whichever Host the conversation is on.
+  const activePluginRegistry = pluginRegistryProp?.getScopeId() === DEVICE_PLUGIN_SCOPE ? pluginRegistryProp : getPluginRegistry(DEVICE_PLUGIN_SCOPE);
   const pluginState = useSyncExternalStore(activePluginRegistry.subscribe, activePluginRegistry.getSnapshot);
   const pluginRuntimeAvailable = isPluginSandboxSupported();
   const pluginUnavailableMessage = pluginRuntimeAvailable ? undefined : t("当前版本缺少插件隔离运行支持，请更新 App 或系统后重试。");
@@ -331,7 +326,7 @@ export function Workbench({ id = "conversation-workbench", compact = false, cont
               : tab.kind === "design" ? tab.designFormat === "slides" && controller.designSession(tab.id) ? <Suspense fallback={<p role="status">{t("正在打开演示文稿…")}</p>}><WorkbenchDesign controller={controller} session={controller.designSession(tab.id)!} active={active} title={tab.title} phone={phone} botAvailable={controller.connection.state.workbenchSlidesAvailable === true} onActivate={() => { if (controller.getSnapshot().layout.active !== tab.id) action(() => controller.change({ type: "select", id: tab.id })); }}/></Suspense> : tab.designFormat !== "slides" ? <div className="workbench-removed-canvas"><p>{t("Baoyu 画布已从工作台移除。可导出此项目。")}</p><button onClick={() => action(async () => saveDesignBackup(await controller.exportRemovedCanvas(tab.id, tab.title), tab.title))}><Download size={15}/>{t("导出项目")}</button></div> : <p>{t("正在打开演示文稿…")}</p>
               : tab.kind === "markdown" ? active && controller.markdownSession(tab.id) ? <Suspense fallback={<p role="status">{t("正在打开笔记…")}</p>}><WorkbenchMarkdown session={controller.markdownSession(tab.id)!} title={tab.title} botAvailable={controller.connection.state.workbenchMarkdownAvailable === true}/></Suspense> : <p>{t("正在打开笔记…")}</p>
                 : tab.kind === "chart" ? <ChartPane controller={controller} tab={tab} active={active} compact={shown.length > 2} version={state.chartVersion} onCompose={onCompose}/>
-                : tab.kind === "plugin" ? (activePluginRegistry && tab.pluginId && pluginState.installed[tab.pluginId]?.enabled ? <PluginSandboxFrame plugin={pluginState.installed[tab.pluginId]!} title={tab.title} registry={activePluginRegistry} connection={controller.connection} conversationId={controller.conversationId} windowId={state.windowId} tabId={tab.id}/> : <p className="workbench-unavailable" role="status">{t("此插件已停用或已卸载，请在插件页重新启用。")}</p>)
+                : tab.kind === "plugin" ? (activePluginRegistry && tab.pluginId && pluginState.installed[tab.pluginId]?.enabled ? <PluginSandboxFrame plugin={pluginState.installed[tab.pluginId]!} title={tab.title} registry={activePluginRegistry} connection={controller.connection} conversationId={controller.conversationId} windowId={state.windowId} tabId={tab.id} pluginAgentVisible={active}/> : <p className="workbench-unavailable" role="status">{t("此插件已停用或已卸载，请在插件页重新启用。")}</p>)
                 : <BrowserPane controller={controller} tab={tab} active={active}/>}
           </div>
         </section>;

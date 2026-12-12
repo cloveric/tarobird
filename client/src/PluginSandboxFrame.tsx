@@ -9,6 +9,8 @@ import {
   type PluginRegistry,
 } from "./plugin-registry.js";
 import type { HubConnection } from "./connection.js";
+import { createPluginAgentBridge } from "./plugin-agent-bridge.js";
+import { createPluginBotBridge, type BotBridgeAdapter } from "./plugin-bot-bridge.js";
 import { createPluginSensitiveActionGate } from "./plugin-sensitive-action.js";
 import { exportAttachment } from "./attachment-export.js";
 import { t, useLocale } from "./i18n.js";
@@ -59,6 +61,7 @@ export function PluginSandboxFrame({
   registry,
   connection,
   conversationId,
+  pluginAgentVisible = true,
   windowId,
   tabId,
 }: {
@@ -67,6 +70,7 @@ export function PluginSandboxFrame({
   registry: PluginRegistry;
   connection?: HubConnection;
   conversationId?: string;
+  pluginAgentVisible?: boolean;
   windowId?: string;
   tabId?: string;
 }) {
@@ -132,7 +136,13 @@ export function PluginSandboxFrame({
   const frameTitle = title ?? (locale === "zh" ? plugin.manifest.nameZh ?? plugin.manifest.name : plugin.manifest.name);
   const grantedDomainsKey = plugin.grantedDomains.join(",");
   const bundleReady = plugin.bundleHtml.length > 0;
-  const frameKey = `${activeRegistry.getScopeId()}:${plugin.grantedCapabilities.join(",")}:${plugin.manifest.id}:${plugin.manifest.version}:${plugin.manifest.artifact.sha256}:${plugin.installedAt}:${grantedDomainsKey}:${bundleReady ? "1" : "0"}:${admitted ? "1" : "0"}`;
+  const hasPluginAgent = plugin.grantedCapabilities.includes("plugin.agent");
+  const agentUserId = connectionState?.user?.role === "owner" ? connectionState.user.id : undefined;
+  // Replace the iframe on a routing change so a queued message from the old
+  // frame cannot acquire an attachment on the newly selected conversation.
+  const agentFrameKey = useMemo(() => hasPluginAgent ? Math.random().toString(36).slice(2) : "",
+    [hasPluginAgent, connection, agentUserId, conversationId, windowId, tabId]);
+  const frameKey = `${agentFrameKey}:${activeRegistry.dataScopeFor(plugin)}:${plugin.grantedCapabilities.join(",")}:${plugin.manifest.id}:${plugin.manifest.version}:${plugin.manifest.artifact.sha256}:${plugin.installedAt}:${grantedDomainsKey}:${bundleReady ? "1" : "0"}:${admitted ? "1" : "0"}`;
   const nodeConsent = useCanvasNodeConsent(frameKey);
   const sensitiveActions = useMemo(() => createPluginSensitiveActionGate(), [frameKey]);
   useLayoutEffect(() => () => sensitiveActions.cancel(), [sensitiveActions]);
@@ -253,6 +263,60 @@ export function PluginSandboxFrame({
     canvasAgentClients.clear();
   }, [connection, canvasAgentClients]);
 
+  const mountFallbackTabId = useMemo(
+    () => `side_${plugin.manifest.id.replace(/[^A-Za-z0-9_-]/g, "_")}_${Math.random().toString(36).slice(2, 10)}`,
+    [plugin.manifest.id],
+  );
+  const effectiveWindowId = windowId ?? "side_panel";
+  const effectiveTabId = tabId ?? mountFallbackTabId;
+  const pluginAgent = useMemo(() => {
+    if (!connection || !conversationId || !agentUserId || !hasPluginAgent) return undefined;
+    return createPluginAgentBridge({
+      connection,
+      pluginId: plugin.manifest.id,
+      title: () => latestInitRef.current.title,
+      conversationId,
+      windowId: effectiveWindowId,
+      tabId: effectiveTabId,
+      isCurrent: () => !connection.isClosed && !connection.isReadOnly
+        && connection.state.user?.id === agentUserId && connection.state.user?.role === "owner"
+        && !!iframeRef.current?.contentWindow && activeRegistry.isActive(plugin),
+      onEvent: (clientId, event) => iframeRef.current?.contentWindow?.postMessage({
+        ...(event.data ?? {}),
+        protocol: PLUGIN_HOST_PROTOCOL,
+        type: `plugin.agent.${event.event}`,
+        clientId,
+      }, "*"),
+    });
+  }, [connection, conversationId, effectiveWindowId, effectiveTabId, plugin, activeRegistry, agentUserId, hasPluginAgent, frameKey]);
+
+  useLayoutEffect(() => () => pluginAgent?.dispose(), [pluginAgent]);
+  useLayoutEffect(() => { pluginAgent?.setVisible(pluginAgentVisible); }, [pluginAgent, pluginAgentVisible]);
+
+  const botBridge = useMemo<BotBridgeAdapter | undefined>(() => {
+    if (!connection || !plugin.grantedCapabilities.includes("bot.bridge")) {
+      return undefined;
+    }
+    return createPluginBotBridge({
+      connection,
+      currentConversationId: conversationId,
+      isActive: () => !!iframeRef.current?.contentWindow && activeRegistry.isActive(plugin),
+      onTurnUpdate: (snapshot) => {
+        const frame = iframeRef.current?.contentWindow;
+        if (!frame || !activeRegistry.isActive(plugin)) return;
+        frame.postMessage({
+          protocol: PLUGIN_HOST_PROTOCOL,
+          type: "bot.turn.update",
+          ...snapshot,
+        }, "*");
+      },
+    });
+  }, [connection, connectionState?.user?.id, conversationId, plugin, activeRegistry, frameKey]);
+
+  useLayoutEffect(() => () => {
+    botBridge?.dispose();
+  }, [botBridge]);
+
   // Cancel any pending domain confirmation modal if the frame unmounts.
   useEffect(() => () => {
     if (domainPromptRef.current) {
@@ -288,7 +352,7 @@ export function PluginSandboxFrame({
       }
       const ctx = latestContextRef.current;
       if (!ctx.registry.isActive(plugin)) return;
-      const scopeId = ctx.registry.getScopeId();
+      const scopeId = ctx.registry.dataScopeFor(plugin);
       const isActive = () => iframeRef.current?.contentWindow === frameWindow && ctx.registry.isActive(plugin);
       const dispatch = () => handlePluginHostMessage(event.data, {
         pluginId: ctx.pluginId,
@@ -316,6 +380,8 @@ export function PluginSandboxFrame({
           setDomainPrompt({ domain, reason, resolve });
         }),
         canvasAgent,
+        pluginAgent,
+        botBridge,
       });
       const method = event.data?.method;
       const operation = typeof method === "string" && /^(?:storage\.|credentials\.|canvas\.(?:data|nodes)\.)/.test(method)
@@ -336,7 +402,7 @@ export function PluginSandboxFrame({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [admitted, bundleReady, frameKey, initialize, canvasAgent, plugin, activeRegistry, sensitiveActions, frameTitle, isOfficialCanvas]);
+  }, [admitted, bundleReady, frameKey, initialize, canvasAgent, pluginAgent, botBridge, plugin, activeRegistry, sensitiveActions, frameTitle, isOfficialCanvas]);
 
   if (!supported) {
     return (

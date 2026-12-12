@@ -1129,9 +1129,16 @@ unsigned HTML receives no execution frame.
 
 Calls to the App use a capability-checked message bridge. Its hello reply
 contains the plugin ID, theme, language, and granted capabilities and domains.
-The registry and storage remain scoped to the device, full Host identity and
-user. Clipboard and export requests need individual trusted App confirmations.
-The action runs in the accepting click and the same request cannot be replayed.
+The installed plugin set and new plugin data belong to the device: they stay
+the same whichever Host is selected. Installations that earlier versions kept
+per Host (device, full Host identity and user) are combined on first start;
+for a plugin installed under several Hosts the newest installation wins. Each
+carried-over installation keeps its saved data, including Infinite Canvas
+secrets, under its original per-Host scope; nothing is copied. A plugin can
+therefore use the same saved data while another Host is selected, and its
+Host calls go to the selected Host. Clipboard and export requests need
+individual trusted App confirmations. The action runs in the accepting click
+and the same request cannot be replayed.
 
 Infinite Canvas receives no network domains in its guest CSP. Trusted App
 code brokers the supported network operations and checks their destinations.

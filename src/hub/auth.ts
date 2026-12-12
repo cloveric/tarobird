@@ -443,6 +443,15 @@ export class HubAuth {
     // `rate` throws once the budget is spent; the caller reports its own 401.
     try { this.rate(`canvas-bridge:${rateSource(source)}`, CANVAS_BRIDGE_REJECTIONS, isLoopback(source) ? "trusted" : "anonymous"); } catch { /* counted */ }
   }
+  pluginBridgeRefused(source: string): void {
+    this.prune();
+    const limits = isLoopback(source) ? this.trustedLimits : this.limits;
+    const entry = limits.get(`plugin-bridge:${rateSource(source)}`);
+    if (entry && entry.count > CANVAS_BRIDGE_REJECTIONS) throw new HubError("rate_limited", 429);
+  }
+  pluginBridgeRejected(source: string): void {
+    try { this.rate(`plugin-bridge:${rateSource(source)}`, CANVAS_BRIDGE_REJECTIONS, isLoopback(source) ? "trusted" : "anonymous"); } catch { /* counted */ }
+  }
   tlsIdentity(nonce: string, certificate: Buffer, source: string): TlsIdentity {
     this.rate(`tls-identity:${rateSource(source)}`, 60, isLoopback(source) ? "trusted" : "anonymous");
     tlsIdentityNonceSchema.parse(nonce);
