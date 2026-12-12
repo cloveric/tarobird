@@ -48,6 +48,8 @@ export type BotCatalog = {
   engines: {
     id: CreateBotInput["engine"];
     available: boolean;
+    /** True when the Host OS/platform does not support this engine (distinct from an uninstalled CLI). */
+    platformUnsupported?: true;
     models: { id: string; label?: string; provider?: string; modelId?: string; efforts: string[] }[];
     defaultModel: string;
     defaultEffort: string;

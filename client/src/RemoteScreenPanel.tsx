@@ -828,7 +828,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
         <summary onMouseDown={e=>e.preventDefault()}>{t("查看全屏快捷键映射")}</summary>
         <ul>{shortcutSummary.map(item=><li key={item.id}><kbd>{item.from}</kbd><span>→</span><kbd>{item.to}</kbd></li>)}</ul>
         <p className="screen-touch-help">{t("Ctrl+Alt+Shift+Esc 随时退出控制；长按 Esc 或顶部工具栏退出全屏。")}</p>
-        {controller==="windows"&&<p className="screen-touch-help">{t("Ctrl+Alt+Del 与 Win+L 由 Windows 保留在本地。")}</p>}
+        {windows&&<p className="screen-touch-help">{t("Ctrl+Alt+Del 与 Win+L 由 Windows 保留在本地。")}</p>}
       </details>
       {desktopMac&&fullscreenShortcuts&&macPermissionMissing&&<div className="screen-shortcut-permission">
         <p className="screen-touch-help">{t("macOS 需要「辅助功能」和「输入监控」权限，才能在全屏控制时转发 ⌘Tab、⌘空格和 ⌃←/→。")}</p>

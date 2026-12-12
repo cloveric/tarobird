@@ -63,7 +63,7 @@ export function resolveOpenCodeExecutable(env: NodeJS.ProcessEnv, platform = pro
     ...(home ? [p.join(home, ".opencode", "bin")] : []),
     ...(bunInstall ? [p.join(bunInstall, "bin")] : []),
     ...(home ? [p.join(home, ".bun", "bin"), p.join(home, ".local", "bin")] : []),
-    ...(!windows ? ["/opt/homebrew/bin", "/usr/local/bin"] : []),
+    ...(platform === "darwin" ? ["/opt/homebrew/bin", "/usr/local/bin"] : platform === "linux" ? [path.posix.join("/", "home", "linuxbrew", ".linuxbrew", "bin"), "/usr/local/bin", "/snap/bin", "/var/lib/snapd/snap/bin"] : !windows ? ["/usr/local/bin"] : []),
     ...(windows && localAppData ? [p.join(localAppData, "opencode", "bin"), p.join(localAppData, "Programs", "opencode")] : []),
     ...(windows && roaming ? [p.join(roaming, "npm")] : []),
     ...(windows && home ? [p.join(home, "scoop", "shims")] : []),
