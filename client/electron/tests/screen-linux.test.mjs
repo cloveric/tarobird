@@ -71,16 +71,16 @@ test('ScreenService on Linux distinguishes Wayland, missing X11 runtime, older H
   t.after(() => wayland.dispose());
   assert.deepEqual(wayland.status(), { supported: false, reason: 'screen_linux_wayland_unsupported' });
 
-  // 2. X11 missing runtime libraries reports screen_native_unavailable.
+  // 2. X11 missing runtime libraries (libXtst/libXi) reports screen_linux_libs_missing.
   const missingX11 = new ScreenService({
     electron,
-    addon: { screenTargetPlatform: () => null, screenUnsupportedReason: () => 'screen_native_unavailable' },
+    addon: { screenTargetPlatform: () => null, screenUnsupportedReason: () => 'screen_linux_libs_missing' },
     stateDir: dir,
     platform: 'linux',
     hostControl: { ticket: async () => { throw new Error('must not connect'); } },
   });
   t.after(() => missingX11.dispose());
-  assert.deepEqual(missingX11.status(), { supported: false, reason: 'screen_native_unavailable' });
+  assert.deepEqual(missingX11.status(), { supported: false, reason: 'screen_linux_libs_missing' });
 
   // 3. X11 target refuses a Host that does not advertise screen-linux-v1 and lifts stale candidates from the same X11 session on startup.
   const recovered = [];

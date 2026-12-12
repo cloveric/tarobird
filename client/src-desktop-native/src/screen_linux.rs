@@ -39,6 +39,9 @@ pub const EVENT_SETTLE_MS: u64 = 500;
 /// `XTestFakeMotionEvent` is attributed to us (Xorg may coalesce or skip
 /// redundant motion events when the cursor is already at the target point).
 pub const MOTION_MATCH_WINDOW_MS: u64 = 350;
+/// Maximum age of cached X11 session-state checks used on high-frequency input
+/// events. Live D-Bus lock/VT signals bypass and invalidate this cache at once.
+pub const SESSION_STATE_CACHE_MS: u64 = 150;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisplayServer {
@@ -88,7 +91,7 @@ pub fn classify_target_availability(
     match server {
         DisplayServer::X11 if x11_ready => (Some("linux"), None),
         DisplayServer::Wayland => (None, Some("screen_linux_wayland_unsupported")),
-        DisplayServer::X11 => (None, Some("screen_native_unavailable")),
+        DisplayServer::X11 => (None, Some("screen_linux_libs_missing")),
         DisplayServer::Unknown => (None, Some("screen_platform_unsupported")),
     }
 }
@@ -321,7 +324,7 @@ pub fn char_to_keysym(ch: char) -> Result<u32, String> {
     let cp = ch as u32;
     if (0x20..=0x7e).contains(&cp) || (0xa0..=0xff).contains(&cp) {
         Ok(cp)
-    } else if cp >= 0x100 && cp <= 0x0010_ffff {
+    } else if (0x100..=0x0010_ffff).contains(&cp) {
         Ok(0x0100_0000 | cp)
     } else {
         Err("screen_input_invalid".into())
@@ -471,15 +474,114 @@ pub fn candidate_releases(
 
 // ---------------- session state ----------------
 
+/// Live snapshot maintained by the D-Bus `org.freedesktop.login1` and
+/// `org.freedesktop.ScreenSaver` / `org.gnome.ScreenSaver` watchers.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DbusLockSnapshot {
+    pub logind_session_id: Option<String>,
+    pub logind_active: Option<bool>,
+    pub logind_locked: Option<bool>,
+    pub screensaver_active: Option<bool>,
+}
+
+impl DbusLockSnapshot {
+    pub fn is_locked_or_inactive(&self) -> bool {
+        self.logind_locked == Some(true)
+            || self.logind_active == Some(false)
+            || self.screensaver_active == Some(true)
+    }
+}
+
+/// Metadata for one `org.freedesktop.login1` session when `XDG_SESSION_ID` is
+/// absent (e.g. systemd user service / desktop autostart) and we need to locate
+/// the user's graphical X11 session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogindSessionCandidate {
+    pub id: String,
+    pub uid: u32,
+    pub session_type: String,
+    pub display: String,
+    pub active: bool,
+    pub state: String,
+}
+
+/// Selects the best logind session for `uid` when `XDG_SESSION_ID` is unset.
+/// Prefers an X11 session matching `display`, then any X11 session (preferring
+/// active/online), then any active graphical session for `uid`. Never picks a
+/// tty session or another user's session.
+pub fn select_logind_session<'a>(
+    candidates: &'a [LogindSessionCandidate],
+    uid: u32,
+    display: Option<&str>,
+) -> Option<&'a LogindSessionCandidate> {
+    let want_display = display.map(str::trim).filter(|d| !d.is_empty());
+    let mut best: Option<(u8, &'a LogindSessionCandidate)> = None;
+    for candidate in candidates {
+        if candidate.uid != uid || candidate.id.is_empty() {
+            continue;
+        }
+        let is_x11 = candidate.session_type.eq_ignore_ascii_case("x11");
+        let is_graphical = is_x11 || candidate.session_type.eq_ignore_ascii_case("wayland");
+        if !is_graphical {
+            continue;
+        }
+        let display_match = want_display.is_some_and(|want| candidate.display.trim() == want);
+        let is_active = candidate.active || candidate.state.eq_ignore_ascii_case("active");
+        let score = if is_x11 && display_match && is_active {
+            6
+        } else if is_x11 && display_match {
+            5
+        } else if is_x11 && is_active {
+            4
+        } else if is_x11 {
+            3
+        } else if is_active {
+            2
+        } else {
+            1
+        };
+        if best.is_none_or(|(prev, _)| score > prev) {
+            best = Some((score, candidate));
+        }
+    }
+    best.map(|(_, c)| c)
+}
+
+/// Short-lived cache for X11 session queries on high-frequency input events.
+/// Always bypassed immediately if live D-Bus state reports locked or inactive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionCache {
+    pub cached_at_ms: u64,
+    pub session: Session,
+}
+
+impl SessionCache {
+    pub fn get_if_fresh(&self, now_ms: u64, dbus: &DbusLockSnapshot) -> Option<Session> {
+        if dbus.is_locked_or_inactive() {
+            return None;
+        }
+        if now_ms.saturating_sub(self.cached_at_ms) < SESSION_STATE_CACHE_MS {
+            Some(self.session.clone())
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SessionFacts {
     pub server: Option<DisplayServer>,
     pub x11_connected: bool,
     pub xtest_available: bool,
     pub xinput2_available: bool,
-    /// `Some(true)` when systemd reports `STATE=active`, `Some(false)` when
-    /// `STATE` is non-active (e.g. switched VT), `None` when not under systemd.
+    /// `Some(true)` when logind reports `Active == true` / `STATE=active`,
+    /// `Some(false)` when VT switched / non-active, `None` when not under systemd.
     pub systemd_active: Option<bool>,
+    /// `Some(true)` when logind reports `Session.LockedHint == true` or `Lock`.
+    pub logind_locked: Option<bool>,
+    /// `Some(true)` when `org.freedesktop.ScreenSaver` or `org.gnome.ScreenSaver`
+    /// reports `GetActive() == true` or `ActiveChanged(true)`.
+    pub dbus_screensaver_active: Option<bool>,
     /// True when XScreenSaver reports `ScreenSaverOn`.
     pub screensaver_on: bool,
     /// Stable bounded login identifier (no username or paths).
@@ -542,10 +644,14 @@ pub fn classify_session(facts: &SessionFacts) -> Session {
         };
     }
     let on_console = facts.systemd_active != Some(false);
+    let locked = !on_console
+        || facts.logind_locked == Some(true)
+        || facts.dbus_screensaver_active == Some(true)
+        || facts.screensaver_on;
     Session {
         available: true,
         on_console,
-        locked: facts.screensaver_on || !on_console,
+        locked,
         unique: facts.unique.clone(),
     }
 }
@@ -873,10 +979,16 @@ pub use os::*;
 #[cfg(target_os = "linux")]
 mod os {
     use super::*;
+    use std::collections::HashMap;
     use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void, CStr, CString};
     use std::ptr;
-    use std::sync::OnceLock;
+    use std::sync::{Condvar, OnceLock};
     use std::time::{Duration, Instant};
+    use zbus::blocking::connection::Builder as DbusConnectionBuilder;
+    use zbus::blocking::{Connection as DbusConnection, MessageIterator};
+    use zbus::message::Type as DbusMessageType;
+    use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+    use zbus::MatchRule;
 
     const RTLD_LAZY: c_int = 1;
     const GENERIC_EVENT: c_int = 35;
@@ -903,7 +1015,6 @@ mod os {
     type RROutput = c_ulong;
     type RRCrtc = c_ulong;
     type RRMode = c_ulong;
-    type XErrorHandler = unsafe extern "C" fn(*mut Display, *mut c_void) -> c_int;
 
     #[repr(C)]
     struct PollFd {
@@ -1037,10 +1148,6 @@ mod os {
         fn geteuid() -> c_uint;
     }
 
-    unsafe extern "C" fn ignore_x_error(_dpy: *mut Display, _err: *mut c_void) -> c_int {
-        0
-    }
-
     unsafe fn load_lib(names: &[&str]) -> Option<*mut c_void> {
         for name in names {
             let Ok(cstr) = CString::new(*name) else {
@@ -1064,8 +1171,6 @@ mod os {
     }
 
     struct X11Api {
-        x_init_threads: unsafe extern "C" fn() -> c_int,
-        x_set_error_handler: unsafe extern "C" fn(Option<XErrorHandler>) -> Option<XErrorHandler>,
         x_open_display: unsafe extern "C" fn(*const c_char) -> *mut Display,
         x_close_display: unsafe extern "C" fn(*mut Display) -> c_int,
         x_default_screen: unsafe extern "C" fn(*mut Display) -> c_int,
@@ -1153,8 +1258,6 @@ mod os {
             let xss = load_lib(&["libXss.so.1", "libXss.so"]);
 
             let loaded = X11Api {
-                x_init_threads: sym(x11, "XInitThreads")?,
-                x_set_error_handler: sym(x11, "XSetErrorHandler")?,
                 x_open_display: sym(x11, "XOpenDisplay")?,
                 x_close_display: sym(x11, "XCloseDisplay")?,
                 x_default_screen: sym(x11, "XDefaultScreen")?,
@@ -1199,8 +1302,10 @@ mod os {
                 xss_alloc_info: xss.and_then(|h| sym(h, "XScreenSaverAllocInfo")),
                 xss_query_info: xss.and_then(|h| sym(h, "XScreenSaverQueryInfo")),
             };
-            (loaded.x_init_threads)();
-            (loaded.x_set_error_handler)(Some(ignore_x_error));
+            // Do not call XInitThreads() lazily or install a process-wide
+            // XSetErrorHandler(): Chromium/Electron initializes Xlib at startup
+            // and owns the process-wide error handler; our own Xlib connections
+            // stay isolated per mutex/thread.
             Some(loaded)
         })
         .as_ref()
@@ -1298,10 +1403,455 @@ mod os {
             .map(str::to_string)
     }
 
-    /// Persistent connection + held-input state + scratch Unicode keycodes for
-    /// posting input. Serialized by one mutex so Xlib calls never race.
+    // ---------------- D-Bus logind & ScreenSaver lock watcher ----------------
+
+    struct DbusLockState {
+        logind_active_known: AtomicBool,
+        logind_active: AtomicBool,
+        logind_locked_known: AtomicBool,
+        logind_locked: AtomicBool,
+        fdo_screensaver_active: AtomicBool,
+        gnome_screensaver_active: AtomicBool,
+        screensaver_known: AtomicBool,
+        logind_session_id: Mutex<Option<String>>,
+        init_done: Mutex<(bool, bool)>, // (logind_initial_done, screensaver_initial_done)
+        init_cv: Condvar,
+    }
+
+    impl DbusLockState {
+        fn new() -> Self {
+            Self {
+                logind_active_known: AtomicBool::new(false),
+                logind_active: AtomicBool::new(true),
+                logind_locked_known: AtomicBool::new(false),
+                logind_locked: AtomicBool::new(false),
+                fdo_screensaver_active: AtomicBool::new(false),
+                gnome_screensaver_active: AtomicBool::new(false),
+                screensaver_known: AtomicBool::new(false),
+                logind_session_id: Mutex::new(None),
+                init_done: Mutex::new((false, false)),
+                init_cv: Condvar::new(),
+            }
+        }
+
+        fn mark_logind_init_done(&self) {
+            if let Ok(mut done) = self.init_done.lock() {
+                done.0 = true;
+                self.init_cv.notify_all();
+            }
+        }
+
+        fn mark_screensaver_init_done(&self) {
+            if let Ok(mut done) = self.init_done.lock() {
+                done.1 = true;
+                self.init_cv.notify_all();
+            }
+        }
+
+        fn wait_initial(&self, timeout: Duration) {
+            let deadline = Instant::now() + timeout;
+            let Ok(mut done) = self.init_done.lock() else {
+                return;
+            };
+            while !(done.0 && done.1) {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                match self.init_cv.wait_timeout(done, remaining) {
+                    Ok((guard, res)) => {
+                        done = guard;
+                        if res.timed_out() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+
+        fn snapshot(&self) -> DbusLockSnapshot {
+            let logind_active = self
+                .logind_active_known
+                .load(Ordering::Acquire)
+                .then(|| self.logind_active.load(Ordering::Acquire));
+            let logind_locked = self
+                .logind_locked_known
+                .load(Ordering::Acquire)
+                .then(|| self.logind_locked.load(Ordering::Acquire));
+            let screensaver_active = self.screensaver_known.load(Ordering::Acquire).then(|| {
+                self.fdo_screensaver_active.load(Ordering::Acquire)
+                    || self.gnome_screensaver_active.load(Ordering::Acquire)
+            });
+            let logind_session_id = self
+                .logind_session_id
+                .lock()
+                .ok()
+                .and_then(|guard| guard.clone());
+            DbusLockSnapshot {
+                logind_session_id,
+                logind_active,
+                logind_locked,
+                screensaver_active,
+            }
+        }
+
+        fn apply_logind_properties(&self, props: &HashMap<String, OwnedValue>) {
+            if let Some(val) = props.get("Id") {
+                if let Ok(id) = <&str>::try_from(val) {
+                    let trimmed = id.trim();
+                    if !trimmed.is_empty() {
+                        if let Ok(mut slot) = self.logind_session_id.lock() {
+                            *slot = Some(trimmed.to_string());
+                        }
+                    }
+                }
+            }
+            if let Some(val) = props.get("LockedHint") {
+                if let Ok(locked) = bool::try_from(val) {
+                    self.logind_locked.store(locked, Ordering::Release);
+                    self.logind_locked_known.store(true, Ordering::Release);
+                }
+            }
+            let active_prop = props.get("Active").and_then(|val| bool::try_from(val).ok());
+            let state_prop = props
+                .get("State")
+                .and_then(|val| <&str>::try_from(val).ok())
+                .map(|s| s.trim() == "active");
+            match (active_prop, state_prop) {
+                (Some(a), Some(s)) => {
+                    self.logind_active.store(a && s, Ordering::Release);
+                    self.logind_active_known.store(true, Ordering::Release);
+                }
+                (Some(a), None) => {
+                    self.logind_active.store(a, Ordering::Release);
+                    self.logind_active_known.store(true, Ordering::Release);
+                }
+                (None, Some(s)) => {
+                    self.logind_active.store(s, Ordering::Release);
+                    self.logind_active_known.store(true, Ordering::Release);
+                }
+                (None, None) => {}
+            }
+        }
+    }
+
+    fn resolve_logind_session_path(
+        conn: &DbusConnection,
+        uid: u32,
+        display: Option<&str>,
+    ) -> Option<(Option<String>, OwnedObjectPath)> {
+        // 1. Explicit XDG_SESSION_ID if present.
+        if let Some(id) = env_nonempty("XDG_SESSION_ID") {
+            if let Ok(reply) = conn.call_method(
+                Some("org.freedesktop.login1"),
+                "/org/freedesktop/login1",
+                Some("org.freedesktop.login1.Manager"),
+                "GetSession",
+                &(id.as_str(),),
+            ) {
+                if let Ok(path) = reply.body().deserialize::<OwnedObjectPath>() {
+                    return Some((Some(id), path));
+                }
+            }
+        }
+        // 2. Process cgroup lookup (works even when XDG_SESSION_ID was stripped).
+        if let Ok(reply) = conn.call_method(
+            Some("org.freedesktop.login1"),
+            "/org/freedesktop/login1",
+            Some("org.freedesktop.login1.Manager"),
+            "GetSessionByPID",
+            &(std::process::id(),),
+        ) {
+            if let Ok(path) = reply.body().deserialize::<OwnedObjectPath>() {
+                return Some((None, path));
+            }
+        }
+        // 3. logind User.Display (authoritative primary graphical session for
+        // systemd --user services running outside the login session cgroup).
+        if let Ok(user_reply) = conn.call_method(
+            Some("org.freedesktop.login1"),
+            "/org/freedesktop/login1",
+            Some("org.freedesktop.login1.Manager"),
+            "GetUser",
+            &(uid,),
+        ) {
+            if let Ok(user_path) = user_reply.body().deserialize::<OwnedObjectPath>() {
+                if let Ok(prop_reply) = conn.call_method(
+                    Some("org.freedesktop.login1"),
+                    user_path.as_str(),
+                    Some("org.freedesktop.DBus.Properties"),
+                    "Get",
+                    &("org.freedesktop.login1.User", "Display"),
+                ) {
+                    if let Ok(val) = prop_reply.body().deserialize::<OwnedValue>() {
+                        if let Ok((sid, spath)) = <(String, OwnedObjectPath)>::try_from(val) {
+                            if !sid.is_empty() && spath.as_str() != "/" {
+                                return Some((Some(sid), spath));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // 4. Fallback: enumerate sessions for this UID and select the X11 session.
+        let list_reply = conn
+            .call_method(
+                Some("org.freedesktop.login1"),
+                "/org/freedesktop/login1",
+                Some("org.freedesktop.login1.Manager"),
+                "ListSessions",
+                &(),
+            )
+            .ok()?;
+        let raw_sessions: Vec<(String, u32, String, String, OwnedObjectPath)> =
+            list_reply.body().deserialize().ok()?;
+        let mut candidates = Vec::new();
+        let mut paths = HashMap::new();
+        for (sid, suid, _user, _seat, spath) in raw_sessions {
+            if suid != uid {
+                continue;
+            }
+            let Ok(props_reply) = conn.call_method(
+                Some("org.freedesktop.login1"),
+                spath.as_str(),
+                Some("org.freedesktop.DBus.Properties"),
+                "GetAll",
+                &("org.freedesktop.login1.Session",),
+            ) else {
+                continue;
+            };
+            let Ok(props) = props_reply
+                .body()
+                .deserialize::<HashMap<String, OwnedValue>>()
+            else {
+                continue;
+            };
+            let session_type = props
+                .get("Type")
+                .and_then(|v| <&str>::try_from(v).ok())
+                .unwrap_or("")
+                .to_string();
+            let sess_display = props
+                .get("Display")
+                .and_then(|v| <&str>::try_from(v).ok())
+                .unwrap_or("")
+                .to_string();
+            let active = props
+                .get("Active")
+                .and_then(|v| bool::try_from(v).ok())
+                .unwrap_or(false);
+            let state = props
+                .get("State")
+                .and_then(|v| <&str>::try_from(v).ok())
+                .unwrap_or("")
+                .to_string();
+            paths.insert(sid.clone(), spath);
+            candidates.push(LogindSessionCandidate {
+                id: sid,
+                uid: suid,
+                session_type,
+                display: sess_display,
+                active,
+                state,
+            });
+        }
+        let chosen = select_logind_session(&candidates, uid, display)?;
+        let spath = paths.remove(&chosen.id)?;
+        Some((Some(chosen.id.clone()), spath))
+    }
+
+    fn run_logind_watcher(state: Arc<DbusLockState>) {
+        let conn = match DbusConnectionBuilder::system()
+            .map(|b| b.method_timeout(Duration::from_secs(2)))
+            .and_then(|b| b.build())
+        {
+            Ok(conn) => conn,
+            Err(_) => {
+                state.mark_logind_init_done();
+                return;
+            }
+        };
+        let uid = unsafe { geteuid() };
+        let display = env_nonempty("DISPLAY");
+        let Some((resolved_id, session_path)) =
+            resolve_logind_session_path(&conn, uid, display.as_deref())
+        else {
+            state.mark_logind_init_done();
+            return;
+        };
+        if let Some(id) = resolved_id {
+            if let Ok(mut slot) = state.logind_session_id.lock() {
+                *slot = Some(id);
+            }
+        }
+        if let Ok(props_reply) = conn.call_method(
+            Some("org.freedesktop.login1"),
+            session_path.as_str(),
+            Some("org.freedesktop.DBus.Properties"),
+            "GetAll",
+            &("org.freedesktop.login1.Session",),
+        ) {
+            if let Ok(props) = props_reply
+                .body()
+                .deserialize::<HashMap<String, OwnedValue>>()
+            {
+                state.apply_logind_properties(&props);
+            }
+        }
+        state.mark_logind_init_done();
+
+        let Ok(rule_builder) = MatchRule::builder()
+            .msg_type(DbusMessageType::Signal)
+            .path(session_path.as_str())
+        else {
+            return;
+        };
+        let rule = rule_builder.build();
+        let Ok(iter) = MessageIterator::for_match_rule(rule, &conn, Some(64)) else {
+            return;
+        };
+        for item in iter {
+            let Ok(msg) = item else {
+                break;
+            };
+            let header = msg.header();
+            let iface = header.interface().map(|i| i.as_str());
+            let member = header.member().map(|m| m.as_str());
+            match (iface, member) {
+                (Some("org.freedesktop.login1.Session"), Some("Lock")) => {
+                    state.logind_locked.store(true, Ordering::Release);
+                    state.logind_locked_known.store(true, Ordering::Release);
+                }
+                (Some("org.freedesktop.login1.Session"), Some("Unlock")) => {
+                    state.logind_locked.store(false, Ordering::Release);
+                    state.logind_locked_known.store(true, Ordering::Release);
+                }
+                (Some("org.freedesktop.DBus.Properties"), Some("PropertiesChanged")) => {
+                    if let Ok((changed_iface, changed, _invalidated)) = msg
+                        .body()
+                        .deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>()
+                    {
+                        if changed_iface == "org.freedesktop.login1.Session" {
+                            state.apply_logind_properties(&changed);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn query_dbus_screensaver_active(conn: &DbusConnection, dest: &str, paths: &[&str], iface: &str) -> Option<bool> {
+        for &path in paths {
+            if let Ok(reply) = conn.call_method(Some(dest), path, Some(iface), "GetActive", &()) {
+                if let Ok(active) = reply.body().deserialize::<bool>() {
+                    return Some(active);
+                }
+            }
+        }
+        None
+    }
+
+    fn run_screensaver_watcher(state: Arc<DbusLockState>) {
+        let conn = match DbusConnectionBuilder::session()
+            .map(|b| b.method_timeout(Duration::from_secs(2)))
+            .and_then(|b| b.build())
+        {
+            Ok(conn) => conn,
+            Err(_) => {
+                state.mark_screensaver_init_done();
+                return;
+            }
+        };
+        if let Some(active) = query_dbus_screensaver_active(
+            &conn,
+            "org.freedesktop.ScreenSaver",
+            &["/org/freedesktop/ScreenSaver", "/ScreenSaver"],
+            "org.freedesktop.ScreenSaver",
+        ) {
+            state.fdo_screensaver_active.store(active, Ordering::Release);
+            state.screensaver_known.store(true, Ordering::Release);
+        }
+        if let Some(active) = query_dbus_screensaver_active(
+            &conn,
+            "org.gnome.ScreenSaver",
+            &["/org/gnome/ScreenSaver"],
+            "org.gnome.ScreenSaver",
+        ) {
+            state.gnome_screensaver_active.store(active, Ordering::Release);
+            state.screensaver_known.store(true, Ordering::Release);
+        }
+        state.mark_screensaver_init_done();
+
+        let Ok(rule_builder) = MatchRule::builder()
+            .msg_type(DbusMessageType::Signal)
+            .member("ActiveChanged")
+        else {
+            return;
+        };
+        let rule = rule_builder.build();
+        let Ok(iter) = MessageIterator::for_match_rule(rule, &conn, Some(64)) else {
+            return;
+        };
+        for item in iter {
+            let Ok(msg) = item else {
+                break;
+            };
+            let header = msg.header();
+            let iface = header.interface().map(|i| i.as_str());
+            let Ok(active) = msg.body().deserialize::<bool>() else {
+                continue;
+            };
+            match iface {
+                Some("org.freedesktop.ScreenSaver")
+                | Some("org.mate.ScreenSaver")
+                | Some("org.cinnamon.ScreenSaver") => {
+                    state.fdo_screensaver_active.store(active, Ordering::Release);
+                    state.screensaver_known.store(true, Ordering::Release);
+                }
+                Some("org.gnome.ScreenSaver") => {
+                    state.gnome_screensaver_active.store(active, Ordering::Release);
+                    state.screensaver_known.store(true, Ordering::Release);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn dbus_lock_snapshot() -> DbusLockSnapshot {
+        static WATCHER: OnceLock<Arc<DbusLockState>> = OnceLock::new();
+        let state = WATCHER.get_or_init(|| {
+            let state = Arc::new(DbusLockState::new());
+            let logind_state = state.clone();
+            if std::thread::Builder::new()
+                .name("tarobot-dbus-logind".into())
+                .spawn(move || run_logind_watcher(logind_state))
+                .is_err()
+            {
+                state.mark_logind_init_done();
+            }
+            let ss_state = state.clone();
+            if std::thread::Builder::new()
+                .name("tarobot-dbus-screensaver".into())
+                .spawn(move || run_screensaver_watcher(ss_state))
+                .is_err()
+            {
+                state.mark_screensaver_init_done();
+            }
+            state.wait_initial(Duration::from_millis(120));
+            state
+        });
+        state.snapshot()
+    }
+
+    /// Persistent connection + held-input state + cached session probe + scratch
+    /// Unicode keycodes for posting input. Serialized by one mutex so Xlib calls
+    /// never race and input events never open a fresh X11 connection.
     struct InjectorState {
         dpy: Option<ScopedDisplay>,
+        xtest_available: bool,
+        xinput2_available: bool,
+        session_cache: Option<SessionCache>,
         held: Held,
         scratch_keycodes: Vec<u8>,
         scratch_cursor: usize,
@@ -1313,6 +1863,9 @@ mod os {
         const fn new() -> Self {
             Self {
                 dpy: None,
+                xtest_available: false,
+                xinput2_available: false,
+                session_cache: None,
                 held: Held::new(),
                 scratch_keycodes: Vec::new(),
                 scratch_cursor: 0,
@@ -1322,7 +1875,9 @@ mod os {
         fn ensure_display(&mut self) -> Result<&ScopedDisplay, String> {
             if self.dpy.is_none() {
                 let dpy = ScopedDisplay::open().ok_or_else(|| "screen_input_unavailable".to_string())?;
-                if !has_xtest(&dpy) {
+                self.xtest_available = has_xtest(&dpy);
+                self.xinput2_available = xinput2_opcode(&dpy).is_some();
+                if !self.xtest_available {
                     return Err("screen_input_unavailable".into());
                 }
                 self.dpy = Some(dpy);
@@ -1470,55 +2025,84 @@ mod os {
             .unwrap_or(0)
     }
 
-    pub fn session_state() -> Session {
-        let server = current_display_server();
-        if server != DisplayServer::X11 {
-            return Session {
-                available: false,
-                on_console: false,
-                locked: true,
-                unique: None,
-            };
-        }
-        let Some(dpy) = ScopedDisplay::open() else {
-            return Session {
-                available: false,
-                on_console: false,
-                locked: true,
-                unique: None,
-            };
-        };
-        let xtest_available = has_xtest(&dpy);
-        let xinput2_available = xinput2_opcode(&dpy).is_some();
-
-        let uid = unsafe { geteuid() };
-        let session_id = env_nonempty("XDG_SESSION_ID");
-        let systemd_active = session_id.as_deref().and_then(|id| {
-            if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-                return None;
-            }
-            let text = std::fs::read_to_string(format!("/run/systemd/sessions/{id}")).ok()?;
-            parse_systemd_session_active(&text)
-        });
-
-        let mut screensaver_on = false;
-        if let (Some(q_ext), Some(alloc), Some(query)) = (
+    fn query_x11_screensaver_on(dpy: &ScopedDisplay) -> bool {
+        let (Some(q_ext), Some(alloc), Some(query)) = (
             dpy.api.xss_query_extension,
             dpy.api.xss_alloc_info,
             dpy.api.xss_query_info,
-        ) {
-            let (mut ev, mut err) = (0, 0);
-            if unsafe { q_ext(dpy.ptr, &mut ev, &mut err) != 0 } {
-                let info = unsafe { alloc() };
-                if !info.is_null() {
-                    let root = unsafe { (dpy.api.x_default_root_window)(dpy.ptr) };
-                    if unsafe { query(dpy.ptr, root, info) != 0 } {
-                        screensaver_on = unsafe { (*info).state == SCREEN_SAVER_ON };
-                    }
-                    unsafe { (dpy.api.x_free)(info as *mut c_void) };
-                }
+        ) else {
+            return false;
+        };
+        let (mut ev, mut err) = (0, 0);
+        if unsafe { q_ext(dpy.ptr, &mut ev, &mut err) == 0 } {
+            return false;
+        }
+        let info = unsafe { alloc() };
+        if info.is_null() {
+            return false;
+        }
+        let root = unsafe { (dpy.api.x_default_root_window)(dpy.ptr) };
+        let mut active = false;
+        if unsafe { query(dpy.ptr, root, info) != 0 } {
+            active = unsafe { (*info).state == SCREEN_SAVER_ON };
+        }
+        unsafe { (dpy.api.x_free)(info as *mut c_void) };
+        active
+    }
+
+    fn session_state_locked(state: &mut InjectorState, allow_cache: bool) -> Session {
+        let server = current_display_server();
+        if server != DisplayServer::X11 {
+            state.session_cache = None;
+            return Session {
+                available: false,
+                on_console: false,
+                locked: true,
+                unique: None,
+            };
+        }
+        let dbus = dbus_lock_snapshot();
+        let now = now_ms();
+        if allow_cache {
+            if let Some(cached) = state
+                .session_cache
+                .as_ref()
+                .and_then(|cache| cache.get_if_fresh(now, &dbus))
+            {
+                return cached;
             }
         }
+        let screensaver_on = match state.ensure_display() {
+            Ok(dpy) => query_x11_screensaver_on(dpy),
+            Err(_) => {
+                state.session_cache = None;
+                return Session {
+                    available: false,
+                    on_console: false,
+                    locked: true,
+                    unique: None,
+                };
+            }
+        };
+        let xtest_available = state.xtest_available;
+        let xinput2_available = state.xinput2_available;
+
+        let uid = unsafe { geteuid() };
+        let env_session_id = env_nonempty("XDG_SESSION_ID");
+        let session_id = env_session_id.or(dbus.logind_session_id);
+        let systemd_active = dbus.logind_active.or_else(|| {
+            session_id.as_deref().and_then(|id| {
+                if id.is_empty()
+                    || !id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                {
+                    return None;
+                }
+                let text = std::fs::read_to_string(format!("/run/systemd/sessions/{id}")).ok()?;
+                parse_systemd_session_active(&text)
+            })
+        });
 
         let display_part = sanitize_session_token(
             env_nonempty("DISPLAY").as_deref().unwrap_or("0"),
@@ -1529,15 +2113,34 @@ mod os {
             None => format!("{uid}-{display_part}"),
         };
 
-        classify_session(&SessionFacts {
+        let session = classify_session(&SessionFacts {
             server: Some(server),
             x11_connected: true,
             xtest_available,
             xinput2_available,
             systemd_active,
+            logind_locked: dbus.logind_locked,
+            dbus_screensaver_active: dbus.screensaver_active,
             screensaver_on,
             unique: Some(unique),
-        })
+        });
+        state.session_cache = Some(SessionCache {
+            cached_at_ms: now,
+            session: session.clone(),
+        });
+        session
+    }
+
+    pub fn session_state() -> Session {
+        let Ok(mut state) = INJECTOR.lock() else {
+            return Session {
+                available: false,
+                on_console: false,
+                locked: true,
+                unique: None,
+            };
+        };
+        session_state_locked(&mut state, false)
     }
 
     fn emit_xinputs(state: &mut InjectorState, inputs: &[XInput]) -> Result<(), String> {
@@ -1610,12 +2213,12 @@ mod os {
         y: f64,
         clicks: i64,
     ) -> Result<(), String> {
-        if !session_state().controllable() {
-            return Err("screen_locked".into());
-        }
         let mut state = INJECTOR
             .lock()
             .map_err(|_| "screen_input_unavailable".to_string())?;
+        if !session_state_locked(&mut state, true).controllable() {
+            return Err("screen_locked".into());
+        }
         let root = {
             let dpy = state.ensure_display()?;
             root_rect(dpy)
@@ -1625,12 +2228,12 @@ mod os {
     }
 
     pub fn post_scroll(x: f64, y: f64, vertical: i32, horizontal: i32) -> Result<(), String> {
-        if !session_state().controllable() {
-            return Err("screen_locked".into());
-        }
         let mut state = INJECTOR
             .lock()
             .map_err(|_| "screen_input_unavailable".to_string())?;
+        if !session_state_locked(&mut state, true).controllable() {
+            return Err("screen_locked".into());
+        }
         let root = {
             let dpy = state.ensure_display()?;
             root_rect(dpy)
@@ -1640,13 +2243,13 @@ mod os {
     }
 
     pub fn post_key(keycode: u16, down: bool, modifier: bool) -> Result<(), String> {
-        if down && !session_state().controllable() {
-            return Err("screen_locked".into());
-        }
         let inputs = key_inputs(keycode, down, modifier)?;
         let mut state = INJECTOR
             .lock()
             .map_err(|_| "screen_input_unavailable".to_string())?;
+        if down && !session_state_locked(&mut state, true).controllable() {
+            return Err("screen_locked".into());
+        }
         emit_xinputs(&mut state, &inputs)
     }
 
@@ -1688,13 +2291,13 @@ mod os {
     }
 
     pub fn post_text(text: &str) -> Result<(), String> {
-        if !session_state().controllable() {
-            return Err("screen_locked".into());
-        }
         let steps = text_plan(text)?;
         let mut state = INJECTOR
             .lock()
             .map_err(|_| "screen_input_unavailable".to_string())?;
+        if !session_state_locked(&mut state, true).controllable() {
+            return Err("screen_locked".into());
+        }
         state.ensure_display()?;
 
         for step in steps {
@@ -2109,7 +2712,7 @@ mod tests {
         );
         assert_eq!(
             classify_target_availability(DisplayServer::X11, false),
-            (None, Some("screen_native_unavailable"))
+            (None, Some("screen_linux_libs_missing"))
         );
         assert_eq!(
             classify_target_availability(DisplayServer::Wayland, false),
@@ -2288,10 +2891,28 @@ mod tests {
             xtest_available: true,
             xinput2_available: true,
             systemd_active: Some(true),
+            logind_locked: Some(false),
+            dbus_screensaver_active: Some(false),
             screensaver_on: false,
             unique: Some("1000-42-_0".into()),
         };
         assert!(classify_session(&base).controllable());
+
+        // logind Session.LockedHint=true locks even when X11 ScreenSaver is off (e.g. i3lock/xss-lock).
+        let logind_locked = SessionFacts {
+            logind_locked: Some(true),
+            ..base.clone()
+        };
+        assert!(!classify_session(&logind_locked).controllable());
+        assert!(classify_session(&logind_locked).locked);
+
+        // org.freedesktop.ScreenSaver / org.gnome.ScreenSaver Active=true locks even when XScreenSaver is off.
+        let dbus_ss_locked = SessionFacts {
+            dbus_screensaver_active: Some(true),
+            ..base.clone()
+        };
+        assert!(!classify_session(&dbus_ss_locked).controllable());
+        assert!(classify_session(&dbus_ss_locked).locked);
 
         let locked = SessionFacts {
             screensaver_on: true,
@@ -2309,9 +2930,103 @@ mod tests {
 
         let wayland = SessionFacts {
             server: Some(DisplayServer::Wayland),
-            ..base
+            ..base.clone()
         };
         assert!(!classify_session(&wayland).available);
+
+        // SessionCache serves cached controllable state within SESSION_STATE_CACHE_MS,
+        // expires at the TTL, and is bypassed immediately when D-Bus reports lock/VT-switch.
+        let controllable = classify_session(&base);
+        let cache = SessionCache {
+            cached_at_ms: 1000,
+            session: controllable.clone(),
+        };
+        let unlocked_dbus = DbusLockSnapshot {
+            logind_session_id: Some("42".into()),
+            logind_active: Some(true),
+            logind_locked: Some(false),
+            screensaver_active: Some(false),
+        };
+        assert_eq!(cache.get_if_fresh(1100, &unlocked_dbus), Some(controllable));
+        assert_eq!(
+            cache.get_if_fresh(1000 + SESSION_STATE_CACHE_MS, &unlocked_dbus),
+            None
+        );
+        assert_eq!(
+            cache.get_if_fresh(
+                1005,
+                &DbusLockSnapshot {
+                    logind_locked: Some(true),
+                    ..unlocked_dbus.clone()
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            cache.get_if_fresh(
+                1005,
+                &DbusLockSnapshot {
+                    logind_active: Some(false),
+                    ..unlocked_dbus.clone()
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            cache.get_if_fresh(
+                1005,
+                &DbusLockSnapshot {
+                    screensaver_active: Some(true),
+                    ..unlocked_dbus
+                }
+            ),
+            None
+        );
+
+        // Logind session selection when XDG_SESSION_ID is unset prefers matching UID + DISPLAY + x11.
+        let candidates = vec![
+            LogindSessionCandidate {
+                id: "1".into(),
+                uid: 1000,
+                session_type: "tty".into(),
+                display: String::new(),
+                active: true,
+                state: "active".into(),
+            },
+            LogindSessionCandidate {
+                id: "2".into(),
+                uid: 1001,
+                session_type: "x11".into(),
+                display: ":0".into(),
+                active: true,
+                state: "active".into(),
+            },
+            LogindSessionCandidate {
+                id: "3".into(),
+                uid: 1000,
+                session_type: "x11".into(),
+                display: ":1".into(),
+                active: false,
+                state: "online".into(),
+            },
+            LogindSessionCandidate {
+                id: "4".into(),
+                uid: 1000,
+                session_type: "x11".into(),
+                display: ":0".into(),
+                active: false,
+                state: "online".into(),
+            },
+        ];
+        assert_eq!(
+            select_logind_session(&candidates, 1000, Some(":0")).map(|c| c.id.as_str()),
+            Some("4")
+        );
+        assert_eq!(
+            select_logind_session(&candidates, 1000, Some(":1")).map(|c| c.id.as_str()),
+            Some("3")
+        );
+        assert_eq!(select_logind_session(&candidates, 2000, Some(":0")), None);
     }
 
     #[test]

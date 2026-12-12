@@ -39,6 +39,7 @@ if(params.has("configured")){state.status.desktop=desktop;state.local.registered
 // a Mac addon without the screen functions. `platform` only changes the shell.
 if(params.get("native")==="platform")(state as any).local={supported:false,reason:"screen_platform_unsupported"};
 if(params.get("native")==="wayland")(state as any).local={supported:false,reason:"screen_linux_wayland_unsupported"};
+if(params.get("native")==="x11libs")(state as any).local={supported:false,reason:"screen_linux_libs_missing"};
 if(params.get("native")==="addon")(state as any).local={supported:false,reason:"screen_native_unavailable"};
 if(params.has("en"))setLocale("en");
 function connection(key:string) {

@@ -131,7 +131,10 @@ it("when the target's platform is unknown, no sentence assumes a Mac or a Window
   expect(screenError("screen_input_denied", "windows")).toBe(SCREEN_ERROR_MESSAGES_WINDOWS.screen_input_denied);
   expect(screenError("screen_input_denied", "linux")).toBe(SCREEN_ERROR_MESSAGES_LINUX.screen_input_denied);
   expect(screenError("screen_platform_unsupported", "unknown")).toContain("X11");
-  expect(screenError("screen_linux_wayland_unsupported", "unknown")).toContain("Wayland/PipeWire");
+  expect(screenError("screen_linux_wayland_unsupported", "unknown")).toContain("仅支持查看");
+  expect(screenError("screen_linux_libs_missing", "linux")).toContain("libXtst");
+  expect(screenError("screen_linux_libs_missing", "linux")).toContain("libXi");
+  expect(screenError("screen_linux_libs_missing", "linux")).not.toContain("重新安装");
   for (const [reason, message] of Object.entries(SCREEN_ERROR_MESSAGES_LINUX)) {
     expect(SCREEN_ERROR_MESSAGES[reason], reason).toBeTruthy();
     expect(mac.test(message) || windowsOnly.test(message), reason).toBe(false);
@@ -144,16 +147,19 @@ it("when the target's platform is unknown, no sentence assumes a Mac or a Window
   }
   setLocale("en");
   expect(screenError("screen_platform_unsupported", "unknown")).toContain("Linux");
-  expect(screenError("screen_platform_unsupported", "unknown")).toContain("Wayland/PipeWire");
-  expect(screenError("screen_linux_wayland_unsupported", "unknown")).toContain("Wayland/PipeWire");
+  expect(screenError("screen_platform_unsupported", "unknown")).toContain("view-only");
+  expect(screenError("screen_linux_wayland_unsupported", "unknown")).toContain("view-only");
+  expect(screenError("screen_linux_libs_missing", "linux")).toContain("libXtst");
+  expect(screenError("screen_linux_libs_missing", "linux")).not.toMatch(/reinstall/i);
   for (const reason of Object.keys(SCREEN_ERROR_MESSAGES)) {
     const text = screenError(reason, "linux");
     expect(macEnglish.test(text) || windowsEnglish.test(text), `linux-en:${reason}: ${text}`).toBe(false);
   }
   setLocale("ja");
   expect(screenError("screen_platform_unsupported", "unknown")).toContain("Linux");
-  expect(screenError("screen_platform_unsupported", "unknown")).toContain("Wayland/PipeWire");
-  expect(screenError("screen_linux_wayland_unsupported", "unknown")).toContain("Wayland/PipeWire");
+  expect(screenError("screen_platform_unsupported", "unknown")).toContain("表示のみ");
+  expect(screenError("screen_linux_wayland_unsupported", "unknown")).toContain("表示のみ");
+  expect(screenError("screen_linux_libs_missing", "linux")).toContain("libXtst");
   setLocale("zh");
 });
 

@@ -106,9 +106,9 @@ export function RemoteScreenSettings({ connection, local, open, openBlocked, bus
     : permissionRequest?.kind === "accessibility" ? permissions?.accessibility : permissionRequest?.kind === "input-monitoring" ? permissions?.inputMonitoring : false;
   const blocked = targetUnsupported
     ? (waylandUnsupported
-      ? t("Linux Wayland 暂不支持远程屏幕控制（当前仅支持 X11；Wayland/PipeWire 采集与输入方案尚待支持）。从这台电脑查看其他电脑不受影响。")
+      ? t("Linux Wayland 暂未支持（当前仅支持 X11；后续 Wayland 仅支持查看，不支持远程控制）。从这台电脑查看其他电脑不受影响。")
       : localLinux
-        ? t("当前 Linux 会话暂不支持远程屏幕控制（当前仅支持 X11，暂不支持 Wayland/PipeWire）。从这台电脑查看其他电脑不受影响。")
+        ? t("当前 Linux 会话暂不支持远程屏幕主机（当前仅支持 X11；后续 Wayland 仅支持查看）。从这台电脑查看其他电脑不受影响。")
         : t("这台电脑的系统暂时不能被远程查看或控制。从这台电脑查看其他电脑不受影响。"))
     : openBlocked || (state.status !== "online" ? t("主机暂时离线，请恢复连接后重试。")
     : !state.screenAvailable ? t("此主机需要更新后才能使用远程屏幕。")
@@ -162,12 +162,15 @@ export function RemoteScreenSettings({ connection, local, open, openBlocked, bus
       </div>}
     </div>
     {error && <p className="screen-notice" role="alert">{screenError(error, target)}</p>}
-    {localDesktop && native && !targetUnsupported && <div className="screen-service-recovery">
-      {native.phase === "retrying" && Number.isFinite(native.retryAt) && <p role="status">{t("自动重试时间：{0}", new Date(native.retryAt!).toLocaleTimeString())}</p>}
-      {native.error && native.error !== error && <p className="screen-notice" role="status">{screenError(native.error, target)}</p>}
-      {!native.supported && error !== "screen_native_unavailable" && native.error !== "screen_native_unavailable" && <p className="screen-notice" role="alert">{screenError("screen_native_unavailable")}</p>}
-      {native.supported && !native.registered && <button disabled={busy || native.phase === "starting" || native.phase === "connecting" || native.error === "screen_service_updating"} onClick={() => void run(() => invoke("screen_service_retry", {}))}>{t("重试屏幕服务")}</button>}
-    </div>}
+    {localDesktop && native && !targetUnsupported && (() => {
+      const nativeReason = !native.supported ? (native.reason || "screen_native_unavailable") : undefined;
+      return <div className="screen-service-recovery">
+        {native.phase === "retrying" && Number.isFinite(native.retryAt) && <p role="status">{t("自动重试时间：{0}", new Date(native.retryAt!).toLocaleTimeString())}</p>}
+        {native.error && native.error !== error && <p className="screen-notice" role="status">{screenError(native.error, target)}</p>}
+        {nativeReason && error !== nativeReason && native.error !== nativeReason && <p className="screen-notice" role="alert">{screenError(nativeReason, target)}</p>}
+        {native.supported && !native.registered && <button disabled={busy || native.phase === "starting" || native.phase === "connecting" || native.error === "screen_service_updating"} onClick={() => void run(() => invoke("screen_service_retry", {}))}>{t("重试屏幕服务")}</button>}
+      </div>;
+    })()}
     {!!status?.sessions.length && <div className="screen-active-sessions"><h4>{t("当前共享")}</h4>{status.sessions.map(session => {
       const audioSharing = status.audioStatus?.activeSessionIds?.includes(session.id) === true;
       return <div className="screen-setting-row" key={session.id}><span>{session.deviceName}<small>{session.display.name} · {session.state === "controlling" ? t("正在控制") : t("查看中")}{audioSharing ? ` · ${t("声音共享中")}` : ""}</small></span><button disabled={busy} onClick={() => void run(() => connection.screenStop(session.id))}>{t("断开")}</button></div>;
@@ -312,7 +315,7 @@ export function RemoteScreenSettings({ connection, local, open, openBlocked, bus
     {!targetUnsupported && <details className="screen-permission-explanation"><summary>{t("权限说明")}</summary><p>{localWindows
       ? t("Windows 不需要另外授予系统权限。锁屏和安全提示出现时共享会停止；以管理员身份运行的窗口能看到，但不能被远程控制。配对和总开关不会自动授权设备。")
       : localLinux
-        ? t("Linux X11 不需要另外授予系统权限；锁屏或切换会话时共享会停止，本机移动鼠标或按键会立即接管。当前仅支持 X11，暂不支持 Wayland。配对和总开关不会自动授权设备。")
+        ? t("Linux X11 不需要另外授予系统权限；通过 logind / ScreenSaver 检测到锁屏或切换会话时共享会停止，本机移动鼠标或按键会立即接管（不经 logind / D-Bus 的独立锁屏工具可能无法触发自动停止；多屏若缺少 X11 显示器标识将仅限单屏）。当前仅支持 X11，后续 Wayland 仅支持查看。配对和总开关不会自动授权设备。")
         : t("查看只需屏幕录制权限；远程控制还需辅助功能与输入监控。配对和总开关不会自动授权设备。")}</p></details>}
 
   </section>;
