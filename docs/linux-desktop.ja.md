@@ -61,6 +61,7 @@ TAROBOT_GITHUB_REPOSITORY=<owner>/<repo> npm run desktop:build -- --platform lin
   - 同梱の公式 Node.js 24（`v24.22.3` linux-x64）は **glibc >= 2.28** が必要です。
   - 同梱の Electron 45（Chromium）は **glibc >= 2.31** が必要です（Ubuntu 22.04+ / Debian 12+ / Fedora 38+ 推奨）。
   - ソースからビルドした Rust バイナリはビルド環境の glibc にリンクされます。
+- **ディスプレイおよび Electron 共有ライブラリ：** 標準的なデスクトップ Electron / Chromium 実行時ライブラリ（X11 または Wayland コンポジタ、GTK3、NSS、Mesa / GBM / libdrm、PulseAudio / PipeWire / ALSA、D-Bus）。
 - **Secret Service（認証情報の保存に必須）：**
   - クラウドアカウントのセッション（`safeStorage`）およびデバイス鍵は、ロック解除された **GNOME Keyring** または **KWallet** の Secret Service が必要です。
   - Electron の `safeStorage` が `basic_text`（平文フォールバック）になった場合、TaroBird は**平文保存を拒否して警告を表示します**。
@@ -72,12 +73,13 @@ TAROBOT_GITHUB_REPOSITORY=<owner>/<repo> npm run desktop:build -- --platform lin
 Linux デスクトップ App と `tarobot` CLI は**同一のホストデータディレクトリ**とサービス所有権ルールを共有します：
 
 - **ホストディレクトリ：** `$XDG_DATA_HOME/com.tarobot.client/host`（既定 `~/.local/share/com.tarobot.client/host`）
+- **デスクトップ App のプロファイルと状態：** `$XDG_DATA_HOME/com.tarobot.client/`
 - **バックグラウンドサービス：** `~/.config/systemd/user/<label>.service`（`tarobot service install` で管理。設定済みの場合、デスクトップ App はそのサービスに委譲し競合しません）
 - **自動起動：** `$XDG_CONFIG_HOME/autostart/tarobird.desktop` を使用します（AppImage 実行時は `$APPIMAGE` を保持）。
 
 ## Linux でのエンジン CLI 検出
 
-TaroBird は、`PATH`、`~/.local/bin`、npm/pnpm/yarn/bun/nvm/fnm/volta/asdf/mise のグローバルディレクトリ、各エンジン既定パス（`~/.claude/{bin,local}`、`~/.kimi-code/bin`、`~/.kimi/bin`、`~/.dsh/bin`、`~/.omp/bin`、`~/.pi/agent/bin`、`~/.opencode/bin`）、`/usr/local/bin`、Linuxbrew（`$HOMEBREW_PREFIX/bin`）、`/snap/bin`、`/var/lib/snapd/snap/bin` から各 AI エンジン CLI（`codex`、`claude`、`agy`、`kimi`、`dsh`、`pi`、`omp`、`opencode`）を自動検出します。`tarobot doctor` または **設定 → エンジンプログラムのパス** で確認・手動指定できます。
+TaroBird は、`PATH`、`~/.local/bin`、npm/pnpm/yarn/bun/nvm/fnm/volta/asdf/mise のグローバルディレクトリ、各エンジン既定パス（`~/.claude/{bin,local}`、`~/.kimi-code/bin`、`~/.kimi/bin`、`~/.dsh/bin`、`~/.omp/bin`、`~/.pi/agent/bin`、`~/.opencode/bin`）、`/usr/local/bin`、Linuxbrew（`$HOMEBREW_PREFIX/bin`）、`/snap/bin`、`/var/lib/snapd/snap/bin` から各 AI エンジン CLI（`codex`、`claude`、`agy`、`kimi`、`dsh`、`pi`、`omp`、`opencode`）を自動検出します。`tarobot doctor` または **設定 → エンジン実行ファイルパス** で確認・手動指定できます。
 
 ## アップデートとディストリビューション向け無効化
 

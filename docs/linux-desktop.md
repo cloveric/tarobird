@@ -118,7 +118,7 @@ The Linux desktop App and the `tarobot` CLI share the **exact same Host director
 
 ## Engine CLI discovery on Linux
 
-TaroBird automatically discovers installed AI engine CLIs (`codex`, `claude`, `agy`, `kimi`, `dsh`, `pi`, `omp`, `opencode`) across `PATH`, `~/.local/bin`, npm/pnpm/yarn/bun/nvm/fnm/volta/asdf/mise global directories, engine-specific install folders (`~/.claude/{bin,local}`, `~/.kimi-code/bin`, `~/.kimi/bin`, `~/.dsh/bin`, `~/.omp/bin`, `~/.pi/agent/bin`, `~/.opencode/bin`), `/usr/local/bin`, Linuxbrew (`$HOMEBREW_PREFIX/bin`), `/snap/bin`, and `/var/lib/snapd/snap/bin`. Run `tarobot doctor` or open **Settings → Engine program paths** to inspect detected paths or set a custom path.
+TaroBird automatically discovers installed AI engine CLIs (`codex`, `claude`, `agy`, `kimi`, `dsh`, `pi`, `omp`, `opencode`) across `PATH`, `~/.local/bin`, npm/pnpm/yarn/bun/nvm/fnm/volta/asdf/mise global directories, engine-specific install folders (`~/.claude/{bin,local}`, `~/.kimi-code/bin`, `~/.kimi/bin`, `~/.dsh/bin`, `~/.omp/bin`, `~/.pi/agent/bin`, `~/.opencode/bin`), `/usr/local/bin`, Linuxbrew (`$HOMEBREW_PREFIX/bin`), `/snap/bin`, and `/var/lib/snapd/snap/bin`. Run `tarobot doctor` or open **Settings → Engine executable paths** to inspect detected paths or set a custom path.
 
 ## Known Phase 1 limits
 
