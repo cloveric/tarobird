@@ -56,11 +56,14 @@ export type TeamworkPendingMessageInspection =
       approvalActions: TeamworkApprovalAction[];
     };
 
+/** What a waiting node needs: a card answer, an approval, or a reply to a plain-text question. */
+export type TeamworkWaitingKind = PendingCardActionKind | "text_reply";
+
 export type TeamworkPendingCardState =
   | { status: "loading" }
   | {
       status: "ready";
-      kind: PendingCardActionKind;
+      kind: TeamworkWaitingKind;
       message: Message;
       cardMessage: Message;
       questionData?: QuestionData;
@@ -71,7 +74,7 @@ export type TeamworkPendingCardState =
   | {
       status: "offline";
       reason: "offline" | "read_only";
-      kind?: PendingCardActionKind;
+      kind?: TeamworkWaitingKind;
       message?: Message;
       cardMessage?: Message;
       questionData?: QuestionData;
@@ -676,7 +679,8 @@ export function pickNextWaitingNodeId(
 export function waitingNodeKind(
   item: TeamworkWaitingNode,
   cardState: TeamworkPendingCardState | undefined,
-): PendingCardActionKind | undefined {
+): TeamworkWaitingKind | undefined {
+  if (item.pendingApproval.kind === "text_reply") return "text_reply";
   if (!cardState) return undefined;
   if (cardState.status === "ready") return cardState.kind;
   if (cardState.status === "offline") return cardState.kind;

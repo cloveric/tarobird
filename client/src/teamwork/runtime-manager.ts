@@ -1,9 +1,10 @@
 import { emptyTeamworkCancellation, TEAMWORK_STOP_CAPABILITY } from "../../../src/client-protocol/teamwork-stop.js";
-import { settleStoppedTeamworkRun, type TeamworkRun, type TeamworkWorkflow, type TeamworkWorkflowConfig } from "../../../src/client-protocol/teamwork.js";
+import { settleStoppedTeamworkRun, TEAMWORK_TEXT_REPLY_CAPABILITY, type TeamworkRun, type TeamworkWorkflow, type TeamworkWorkflowConfig } from "../../../src/client-protocol/teamwork.js";
 import type { AdhdHost } from "../AdhdBoard.js";
 import { HubHttpError } from "../http-error.js";
-import { TeamworkOrchestrator } from "./orchestrator.js";
+import { TeamworkOrchestrator, type TeamworkTextReplyAnswer } from "./orchestrator.js";
 import {
+  answerRemoteTeamworkTextQuestion,
   claimTeamworkRetry,
   claimTeamworkRun,
   isRemoteTeamwork,
@@ -76,6 +77,17 @@ class TeamworkRuntimeManager {
 
   hasRunStorageFailure(target: TeamworkStorageTarget, workflowId: string): boolean {
     return this.runStorageFailures.has(runKey(target, workflowId));
+  }
+
+  /** Answer a node paused on a plain-text question, in this App or on the Host that runs it. */
+  async answerTextQuestion(target: TeamworkStorageTarget, workflowId: string, runId: string, nodeId: string, answer: TeamworkTextReplyAnswer): Promise<void> {
+    const session = this.sessions.get(runKey(target, workflowId));
+    if (session) {
+      await session.orchestrator.answerTextQuestion(nodeId, answer);
+      return;
+    }
+    if (!isRemoteTeamwork(target)) throw new Error("teamwork_text_reply_not_waiting");
+    await answerRemoteTeamworkTextQuestion(workflowId, runId, { nodeId, ...answer }, target);
   }
 
   isRunning(target: TeamworkStorageTarget, workflowId: string): boolean {
@@ -167,6 +179,9 @@ class TeamworkRuntimeManager {
           return { sourceKey, scopeId: run.cancellationAttempt ?? run.id };
         },
         getHosts: () => this.hostsProvider(),
+        // App-local runs store the field themselves. A Host keeps a remote run only if it accepts it.
+        canPauseForTextReply: () => !isRemoteTeamwork(target)
+          || target.connection?.state.hostCapabilities?.includes(TEAMWORK_TEXT_REPLY_CAPABILITY) === true,
         onNodeConversationBound: (nodeId: string, conversationId: string, title: string) => {
           if (!isCurrent()) return;
           const original = workflow.nodes.find(node => node.id === nodeId);

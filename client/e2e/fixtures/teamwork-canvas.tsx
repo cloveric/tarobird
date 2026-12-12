@@ -35,6 +35,9 @@ const stopReceipt = query.get("stopReceipt") === "1";
 const legacyStorage = query.get("legacyStorage") === "1";
 const inlineQuestions = query.get("inlineQuestions") === "1";
 const showcaseInline = query.get("showcase") === "1";
+// The publish node ended its turn with a plain-text question instead of a card.
+const textReply = showcaseInline && query.get("textReply") === "1";
+const TEXT_REPLY_ASK = "草稿已经填好：视频已 Ready，正文是那一行原文。\n\n点 Post 会用你的账号公开发帖，发之前要你确认。**回我一个「发」我就点 Post**；要改正文就直接告诉我。";
 const multiWaiting = query.get("multiWaiting") === "1";
 const uncachedInline = query.get("uncached") === "1";
 const unboundHostRunner = query.get("unboundHostRunner") === "1";
@@ -294,23 +297,34 @@ const seededWorkflows: TeamworkWorkflow[] = inlineQuestions && showcaseInline
           questionPolicy: "pause_branch",
           status: "running",
           startedAt: Date.now() - 8_000,
-          nodeStates: {
-            node_brief: { status: "completed", roundsCompleted: 1 },
-            node_mac_arch: {
-              status: "blocked",
-              roundsCompleted: 0,
-              pendingApproval: {
-                messageId: "msg_inline_q1",
-                title: showcaseCopy.cardTitle,
+          nodeStates: textReply
+            ? {
+                node_brief: { status: "completed", roundsCompleted: 1 },
+                node_mac_arch: { status: "completed", roundsCompleted: 1 },
+                node_cover: { status: "completed", roundsCompleted: 1 },
+                node_publish: {
+                  status: "blocked",
+                  roundsCompleted: 0,
+                  pendingApproval: { messageId: "msg_text_ask", kind: "text_reply", detail: TEXT_REPLY_ASK },
+                },
+              }
+            : {
+                node_brief: { status: "completed", roundsCompleted: 1 },
+                node_mac_arch: {
+                  status: "blocked",
+                  roundsCompleted: 0,
+                  pendingApproval: {
+                    messageId: "msg_inline_q1",
+                    title: showcaseCopy.cardTitle,
+                  },
+                },
+                node_cover: { status: "idle", roundsCompleted: 0 },
+                node_publish: { status: "idle", roundsCompleted: 0 },
               },
-            },
-            node_cover: { status: "idle", roundsCompleted: 0 },
-            node_publish: { status: "idle", roundsCompleted: 0 },
-          },
           edgeStates: {
             edge_s1: { status: "completed", transfers: 1 },
-            edge_s2: { status: "idle", transfers: 0 },
-            edge_s3: { status: "idle", transfers: 0 },
+            edge_s2: textReply ? { status: "completed", transfers: 1 } : { status: "idle", transfers: 0 },
+            edge_s3: textReply ? { status: "completed", transfers: 1 } : { status: "idle", transfers: 0 },
           },
           resolvedQuestions: [],
         },
@@ -875,6 +889,29 @@ function makeConnection(kind: "mac" | "win" | "srv", online: boolean): HubConnec
     });
   }
   const notify = () => listeners.forEach(fn => fn());
+  if (textReply && kind === "mac") {
+    messageMap.set("conv_publish", [
+      { id: "msg_text_input", conversationId: "conv_publish", authorId: "owner", authorType: "user", status: "complete",
+        version: 1, createdAt: Date.now() - 6_000, clientMsgId: "tw_text_input", blocks: [{ type: "text", text: "Team work input" }] },
+      { id: "msg_text_ask", conversationId: "conv_publish", authorId: "bot_codex", authorType: "bot", status: "complete",
+        version: 1, createdAt: Date.now() - 5_000, replyTo: "msg_text_input", blocks: [{ type: "text", text: TEXT_REPLY_ASK }] },
+    ]);
+    window.addEventListener("teamwork-text-reply", event => {
+      const detail = (event as CustomEvent<{ nodeId: string; messageId: string; text?: string }>).detail;
+      const list = messageMap.get("conv_publish")!;
+      if (detail.text) {
+        list.push({ id: `msg_text_owner_${list.length}`, conversationId: "conv_publish", authorId: "owner", authorType: "user",
+          status: "complete", version: 1, createdAt: Date.now(), clientMsgId: `tw_text_owner_${list.length}`,
+          blocks: [{ type: "text", text: detail.text }] });
+      }
+      const wf = workflowStore.find(w => w.id === "tw_inline_q");
+      if (wf?.latestRun?.nodeStates[detail.nodeId]) {
+        wf.latestRun = { ...wf.latestRun, nodeStates: { ...wf.latestRun.nodeStates,
+          [detail.nodeId]: { ...wf.latestRun.nodeStates[detail.nodeId]!, status: "running", pendingApproval: undefined } } };
+      }
+      notify();
+    });
+  }
   if (inlineQuestions && kind === "mac") {
     messageMap.set("conv_arch", [
       {
@@ -1855,6 +1892,14 @@ if (boundTitles) {
   }
 }
 teamworkRuntime.setHostsProvider(() => hosts);
+if (textReply) {
+  // The showcase run has no live orchestrator. Record the owner's answer and resume the node.
+  teamworkRuntime.answerTextQuestion = async (_target, _workflowId, _runId, nodeId, answer) => {
+    (window as unknown as { __teamworkTextReplies?: unknown[] }).__teamworkTextReplies ??= [];
+    (window as unknown as { __teamworkTextReplies: unknown[] }).__teamworkTextReplies.push({ nodeId, ...answer });
+    window.dispatchEvent(new CustomEvent("teamwork-text-reply", { detail: { nodeId, ...answer } }));
+  };
+}
 const fixtureTarget = teamworkStorageTarget(hosts[query.get("fixtureHost") === "win" ? 1 : 0]?.connection);
 if (legacyStorage && fixtureTarget.key) {
   const key = `tarobird:teamwork:workflows:v1:${fixtureTarget.key}`;

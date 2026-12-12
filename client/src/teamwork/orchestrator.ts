@@ -27,7 +27,7 @@ import {
 } from "../../../src/client-protocol/teamwork.js";
 import { transientUploadError } from "../http-error.js";
 import { TeamworkReplyInactivity, teamworkReplyContent } from "../../../src/client-protocol/teamwork-progress.js";
-import { isSideEffectConfirmationCard, resolveAutonomousAskUserQuestion } from "../../../src/client-protocol/teamwork-question.js";
+import { isSideEffectConfirmationCard, resolveAutonomousAskUserQuestion, teamworkTextQuestionExcerpt } from "../../../src/client-protocol/teamwork-question.js";
 import { teamworkFinalReply, teamworkReplyFailed, teamworkReplyText } from "../../../src/client-protocol/teamwork-reply.js";
 import type { AdhdHost } from "../AdhdBoard.js";
 import { anySignal, timeoutSignal } from "../abort-signals.js";
@@ -355,8 +355,9 @@ function botRepliesByParent(messages: readonly Message[], botId: string): Map<st
   return replies;
 }
 
-export function repliesToInput(messages: readonly Message[], clientMsgId: string, botId: string): Message[] {
-  const input = messages.find(message => message.authorType === "user" && message.clientMsgId === clientMsgId);
+export function repliesToInput(messages: readonly Message[], clientMsgId: string, botId: string, inputMessageId?: string): Message[] {
+  const input = messages.find(message => message.authorType === "user"
+    && (inputMessageId ? message.id === inputMessageId : message.clientMsgId === clientMsgId));
   if (!input) return [];
   return messages.filter(message =>
     message.authorType === "bot" && message.authorId === botId &&
@@ -433,7 +434,17 @@ export interface TeamworkOrchestratorCallbacks {
   onNodeConversationBound: (nodeId: string, conversationId: string, title: string) => void;
   onRunUpdate: (run: TeamworkRun) => void;
   bindWork?: (run: TeamworkRun, targetKey: string, signal: AbortSignal) => Promise<TeamworkWorkBinding | undefined>;
+  /** Whether run storage accepts a text-question pause (`pendingApproval.kind`). */
+  canPauseForTextReply?: () => boolean;
 }
+
+/** The owner's answer to a node paused on a plain-text question. */
+export interface TeamworkTextReplyAnswer {
+  messageId: string;
+  /** Sent to the node's conversation as the owner. Without it the current reply becomes the output. */
+  text?: string;
+}
+
 
 /** Cross-host multi-session orchestrator supporting on-demand DAG/review-loop runs,
  * persistent Watch mode, live upstream Bot Q&A, approval card surfacing, and autonomous question resolution. */
@@ -442,6 +453,14 @@ export class TeamworkOrchestrator {
   private watchCleanup?: () => void;
   private activeRun?: TeamworkRun;
   private retrying = false;
+  private readonly textReplies = new Map<string, (answer: TeamworkTextReplyAnswer) => Promise<void>>();
+
+  /** Answer a node paused on a plain-text question: reply as the owner, or accept the reply as is. */
+  async answerTextQuestion(nodeId: string, answer: TeamworkTextReplyAnswer): Promise<void> {
+    const handler = this.textReplies.get(nodeId);
+    if (!handler) throw new Error("teamwork_text_reply_not_waiting");
+    await handler(answer);
+  }
 
   get retryInProgress(): boolean {
     return this.retrying;
@@ -744,8 +763,15 @@ export class TeamworkOrchestrator {
     const observedConfirmations = new Set<string>();
     const answeredQuestionMessageIds = new Set<string>();
     const interactiveCardMessageIds = new Set<string>();
-    const inactivity = new TeamworkReplyInactivity();
+    let inactivity = new TeamworkReplyInactivity();
     let lastApprovalMessageId: string | undefined;
+    // The input this turn waits on. An owner reply to a text question replaces it.
+    let watchClientMsgId = clientMsgId;
+    let watchMessageId: string | undefined;
+    let hostWaitsForTurn = hostWaitsForBackground;
+    let textPause: { messageId: string; output: string; artifacts: TeamworkArtifactRef[] } | undefined;
+    let textAnswerBusy = false;
+    const canPauseForText = input.callbacks.canPauseForTextReply?.() ?? false;
     let resolvingQuestion = false;
     const manualQuestions = new Set<string>();
 
@@ -758,6 +784,7 @@ export class TeamworkOrchestrator {
       const finish = (fn: () => void) => {
         if (settled) return;
         settled = true;
+        if (this.textReplies.get(input.node.id) === answerText) this.textReplies.delete(input.node.id);
         clearInterval(timer);
         unsubscribe();
         input.signal.removeEventListener("abort", onAbort);
@@ -771,7 +798,7 @@ export class TeamworkOrchestrator {
         checkingExecution = true;
         const request = queueRequest([input.signal], 6_000);
         try {
-          const params = new URLSearchParams({ conversationId, botId: input.node.botId, clientMsgId });
+          const params = new URLSearchParams({ conversationId, botId: input.node.botId, clientMsgId: watchClientMsgId });
           const result = await request.wait(conn.http<{ state?: unknown }>(`/api/teamworks/input-status?${params}`, { signal: request.signal }));
           if (settled || !canInspectReply(this.findHost(input.callbacks.getHosts(), input.node))) return false;
           return inactivity.keepWaiting(result?.state);
@@ -802,7 +829,8 @@ export class TeamworkOrchestrator {
         const messages = await conn.cache.messages(conversationId).catch(() => [] as Message[]);
         cacheReadStartedAt = undefined;
         if (settled || checkingExecution || !canInspectReply(this.findHost(input.callbacks.getHosts(), input.node))) return;
-        const newBotMessages = repliesToInput(messages, clientMsgId, input.node.botId);
+        if (textPause && inspectTextPause(messages)) return;
+        const newBotMessages = repliesToInput(messages, watchClientMsgId, input.node.botId, watchMessageId);
         for (const reply of newBotMessages) {
           inactivity.observe(reply.id, reply.version, () => teamworkReplyContent(reply.blocks));
           if (isQuestionFormMessage(reply) || hasPendingTeamworkCard(reply.blocks)) {
@@ -939,7 +967,7 @@ export class TeamworkOrchestrator {
           if (!final && !artifacts.length) {
             finish(() => reject(new Error("bot_turn_incomplete")));
           } else {
-            finish(() => resolve({ output: final?.text ?? "", messageId: final?.reply.id ?? confirmation.replies.at(-1)?.id, artifacts }));
+            settleOutput(final?.text ?? "", final?.reply.id ?? confirmation.replies.at(-1)?.id, artifacts);
           }
           return;
         }
@@ -960,7 +988,7 @@ export class TeamworkOrchestrator {
           !isQuestionFormMessage(reply));
         const errored = newBotMessages.find(teamworkReplyFailed);
         let final = teamworkFinalReply(completed);
-        if (!hostWaitsForBackground && !final?.reply.blocks.some(block => block.type === "card" && runFinalAnswer(block))) {
+        if (!hostWaitsForTurn && !final?.reply.blocks.some(block => block.type === "card" && runFinalAnswer(block))) {
           final = legacyForegroundReply(completed) ?? final;
         }
         let artifacts = extractMessageArtifacts(completed, input.node.hostPublicKey);
@@ -968,7 +996,7 @@ export class TeamworkOrchestrator {
         if (!anyActive && errored) {
           finish(() => reject(new Error(errored.status === "error" ? messageVisibleText(errored) || "bot_turn_failed" : "bot_turn_failed")));
         } else if (!anyActive && !pendingApproval && !pendingQ &&
-          (final || artifacts.length || !hostWaitsForBackground && completed.some(isBoundTerminalBackgroundReport))) {
+          (final || artifacts.length || !hostWaitsForTurn && completed.some(isBoundTerminalBackgroundReport))) {
           if (
             interactiveCardMessageIds.size > 0 &&
             !final?.reply.blocks.some(block => block.type === "card" && runFinalAnswer(block)) &&
@@ -977,14 +1005,14 @@ export class TeamworkOrchestrator {
           ) {
             return;
           }
-          if (!hostWaitsForBackground) {
+          if (!hostWaitsForTurn) {
             checkingLegacyResult = true;
             try {
               const count = await legacyBackgroundTaskCount(conn, completed, input.signal);
               if (count !== 0 || !final && !artifacts.length) {
                 const inputId = newBotMessages[0]?.replyTo;
                 const fresh = count === 1 && inputId
-                  ? await readLegacyTurnReplies(conn, conversationId, inputId, clientMsgId, input.node.botId, input.signal)
+                  ? await readLegacyTurnReplies(conn, conversationId, inputId, watchClientMsgId, input.node.botId, input.signal)
                   : undefined;
                 const latest = fresh ?? [];
                 if (latest.some(reply => reply.blocks.some(block => block.type === "card" && isTeamworkConfirmationCard(block)))) return;
@@ -1016,11 +1044,89 @@ export class TeamworkOrchestrator {
             }
           }
           const last = final?.reply ?? completed.at(-1);
-          finish(() => resolve({ output: final?.text ?? "", messageId: last?.id, artifacts }));
+          settleOutput(final?.text ?? "", last?.id, artifacts);
         } else if (expired) {
           if (executionChecked) finish(() => reject(new Error("node_reply_timeout")));
           else if (!await checkInputStatus()) await inspect(true);
         }
+      };
+
+      /** Hand the node's output downstream, unless it asks the owner in plain text. */
+      const settleOutput = (output: string, messageId: string | undefined, artifacts: TeamworkArtifactRef[]) => {
+        const excerpt = canPauseForText && messageId ? teamworkTextQuestionExcerpt(output, input.workflow.questionPolicy) : undefined;
+        if (!excerpt || !messageId || input.signal.aborted) {
+          finish(() => resolve({ output, messageId, artifacts }));
+          return;
+        }
+        // The Bot asked the owner in plain text. Wait for the owner instead of handing the question downstream.
+        textPause = { messageId, output, artifacts };
+        this.textReplies.set(input.node.id, answerText);
+        input.run.nodeStates[input.node.id] = {
+          ...input.run.nodeStates[input.node.id]!,
+          status: "blocked",
+          pendingApproval: { messageId, kind: "text_reply", detail: excerpt },
+        };
+        input.callbacks.onRunUpdate({ ...input.run, nodeStates: { ...input.run.nodeStates } });
+      };
+
+      const adoptInput = (nextClientMsgId: string, nextMessageId: string | undefined, waitsForTurn: boolean) => {
+        textPause = undefined;
+        // Confirmation cards seen under the previous input do not gate the new one.
+        observedConfirmations.clear();
+        watchClientMsgId = nextClientMsgId;
+        watchMessageId = nextMessageId;
+        hostWaitsForTurn = waitsForTurn;
+        inactivity = new TeamworkReplyInactivity();
+        if (this.textReplies.get(input.node.id) === answerText) this.textReplies.delete(input.node.id);
+        input.run.nodeStates[input.node.id] = {
+          ...input.run.nodeStates[input.node.id]!,
+          status: "running",
+          pendingApproval: undefined,
+          lastInputClientMsgId: nextClientMsgId,
+          lastInputMessageId: nextMessageId,
+        };
+        input.callbacks.onRunUpdate({ ...input.run, nodeStates: { ...input.run.nodeStates } });
+      };
+
+      const answerText = async (answer: TeamworkTextReplyAnswer) => {
+        const pause = textPause;
+        if (settled || !pause || answer.messageId !== pause.messageId) throw new Error("teamwork_text_reply_not_waiting");
+        if (textAnswerBusy) throw new Error("teamwork_text_reply_busy");
+        if (answer.text === undefined) {
+          finish(() => resolve({ output: pause.output, messageId: pause.messageId, artifacts: pause.artifacts }));
+          return;
+        }
+        textAnswerBusy = true;
+        try {
+          const replyClientMsgId = makeClientId("twreply");
+          const waits = await this.sendNodeInput(input.node, [], input.callbacks.getHosts(),
+            { clientMsgId: replyClientMsgId, conversationId, text: answer.text, attachments: [] }, input.signal, true,
+            await input.callbacks.bindWork?.(input.run, input.node.hostPublicKey, input.signal));
+          if (!settled && textPause === pause) adoptInput(replyClientMsgId, undefined, waits);
+        } finally {
+          textAnswerBusy = false;
+        }
+        inspectWhenConnected();
+      };
+
+      /** While paused on a text question, adopt an owner reply typed in the node's conversation.
+       * Returns true while the node keeps waiting. */
+      const inspectTextPause = (messages: readonly Message[]): boolean => {
+        const pause = textPause!;
+        inactivity.renew();
+        if (textAnswerBusy) return true;
+        const question = messages.find(message => message.id === pause.messageId);
+        // Collaboration and other workflows also write user-shaped messages.
+        // Only the first direct owner reply can take over this particular wait.
+        const typed = question && messages.find(message =>
+          message.authorType === "user" && message.authorId === (conn.state.user?.id ?? "owner")
+          && message.status === "complete" && message.createdAt > question.createdAt
+          && (!message.replyTo || message.replyTo === pause.messageId)
+          && !message.botSource && !message.forwardedFrom && !message.groupDiscussion && !message.historyContext
+          && !/^(?:twmsg|twreply|twupq|gdnote)_/.test(message.clientMsgId ?? ""));
+        if (!typed) return true;
+        adoptInput(typed.clientMsgId ?? watchClientMsgId, typed.id, false);
+        return false;
       };
 
       const canInspectReply = (latestHost: AdhdHost | undefined) => {
@@ -1430,7 +1536,7 @@ export class TeamworkOrchestrator {
         if (signal.aborted) return;
         const error = err instanceof Error ? err.message : "watch_handoff_failed";
         if (edge) run.edgeStates[edge.id] = { ...run.edgeStates[edge.id]!, status: "failed", error };
-        run.nodeStates[target.id] = { ...run.nodeStates[target.id]!, status: "failed", finishedAt: Date.now(), error };
+        run.nodeStates[target.id] = { ...run.nodeStates[target.id]!, status: "failed", finishedAt: Date.now(), pendingApproval: undefined, error };
         emit();
       } finally {
         inFlight.delete(target.id);

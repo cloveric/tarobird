@@ -136,6 +136,54 @@ export function isSideEffectConfirmationCard(toolInput: unknown): boolean {
   return questions.some(q => isSideEffectConfirmationQuestion(q, cardTitle));
 }
 
+// Plain-text requests for the owner's own reply or confirmation. Bots are told to ask with a card,
+// but some still end the turn with "回我一个「发」" or "waiting for your approval". Courtesy endings
+// such as "如需调整请告诉我" or "let me know if you want changes" deliberately do not match.
+const TEXT_OWNER_REQUEST_PATTERNS: readonly RegExp[] = [
+  /(?:回|回复|回个|告诉)我?(?:一个|一句|一声|个)?\s*[「“"『‘'][^」”"』’'\n]{1,16}[」”"』’']/,
+  /(?:需要|要|等|请|待|得)(?:你|您|主人)(?:的)?(?:确认|批准|同意|授权|点头|拍板|定夺|回复|答复)/,
+  /(?:你|您)(?:确认|同意|批准|授权|点头)(?:后|之后|以后|了|的话)/,
+  /(?:要不要|要我)(?:现在|直接|马上)?(?:发|发布|发表|发帖|发送|提交|推送|合并|删除|部署|上线|付款|支付|购买)[^\n？?]{0,40}[？?]/,
+  /是否(?:现在|直接|马上)?(?:发布|发表|发帖|发送|提交|推送|合并|删除|部署|上线|付款|支付|购买)[^\n？?]{0,40}[？?]/,
+  /\b(?:reply|respond|answer)\s+(?:me\s+)?(?:with\s+)?["“'‘][^"”'’\n]{1,24}["”'’]/i,
+  /\b(?:awaiting|waiting\s+(?:for|on)|need|needs|require|requires|pending)\s+(?:your|the\s+owner'?s?)\s+(?:explicit\s+)?(?:confirmation|approval|go-?ahead|sign-?off|ok|okay|permission|reply|answer)\b/i,
+  /\bconfirm\s+(?:before\s+I|and\s+I(?:'ll|\s+will))\b/i,
+  /\b(?:once|after|when)\s+you\s+(?:confirm|approve|reply|say\s+(?:so|yes|go))\b/i,
+  /\b(?:shall|should)\s+I\s+(?:go\s+ahead|proceed|publish|post|send|submit|push|merge|delete|deploy|release|pay|buy)\b[^\n?]{0,60}\?/i,
+  /確認(?:を)?(?:お願いします|お願いいたします|ください|して(?:ください|いただけますか))/,
+  /(?:返信|返事|ご指示|承認)(?:を)?(?:ください|お願いします)/,
+  /よろしい(?:ですか|でしょうか)/,
+];
+
+/** The part of a reply that can address the owner: its last two paragraphs, without code or quotes. */
+function teamworkReplyTail(text: string): string {
+  const prose = text
+    .replace(/```[\s\S]*?(?:```|$)/g, "\n")
+    .replace(/~~~[\s\S]*?(?:~~~|$)/g, "\n")
+    .split("\n")
+    .filter(line => !/^\s*>/.test(line))
+    .join("\n");
+  const paragraphs = prose.split(/\n\s*\n/).map(part => part.trim()).filter(Boolean);
+  return paragraphs.slice(-2).join("\n\n").slice(-600).trim();
+}
+
+/** Detect a completed reply that asks the owner in plain text instead of a question card, so a
+ * Team work node pauses for the owner's reply instead of handing the question downstream.
+ * Every policy pauses on an explicit request for the owner's reply or confirmation. `pause_branch`
+ * also pauses when the reply ends with a question. Returns the excerpt to show, or undefined. */
+export function teamworkTextQuestionExcerpt(text: string, policy: TeamworkQuestionPolicy): string | undefined {
+  const tail = teamworkReplyTail(text);
+  if (!tail) return undefined;
+  // Remove only the negated phrase, not a separate request later in the same reply.
+  const requests = tail
+    .replace(/(?:不(?:再)?(?:需要|用|必|要)|无需|无须|没必要|甭|毋须)(?:再)?(?:等(?:待)?)?(?:你|您|主人)(?:的)?(?:确认|批准|同意|授权|点头|拍板|定夺|回复|答复)/g, "")
+    .replace(/\b(?:do(?:es)?n['’]t|not|never|no longer)\s+(?:need|require|wait(?:ing)?\s+(?:for|on))\s+(?:your|the owner['’]?s?)\s+(?:explicit\s+)?(?:confirmation|approval|go-?ahead|sign-?off|ok|okay|permission|reply|answer)\b/gi, "");
+  const asks = OWNER_CONFIRMATION_MARKER_PATTERN.test(tail)
+    || TEXT_OWNER_REQUEST_PATTERNS.some(pattern => pattern.test(requests))
+    || policy === "pause_branch" && /[?？][\s*_`)）」』"”]*$/.test(tail);
+  return asks ? tail.slice(-320) : undefined;
+}
+
 function makeId(prefix: string): string {
   const uuid = typeof globalThis.crypto?.randomUUID === "function"
     ? globalThis.crypto.randomUUID().replaceAll("-", "").slice(0, 16)
