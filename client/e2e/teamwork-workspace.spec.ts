@@ -929,12 +929,20 @@ test.describe("Team work visual multi-session workflow canvas", () => {
       await expect(page.locator(".teamwork-node").getByText("Release review · Claude 构建审阅", { exact: true })).toBeVisible();
       await expect(page.locator(".teamwork-node").getByText("发布说明汇总", { exact: true })).toBeVisible();
       if (!nameFirst) {
-        await name.fill("Renamed release review");
-        await page.getByLabel("Team work 总任务目标").fill("Review the follow-up");
+        const renamedWorkflow = "Renamed release review";
+        const followUpGoal = "Review the follow-up";
+        await name.fill(renamedWorkflow);
+        await page.getByLabel("Team work 总任务目标").fill(followUpGoal);
         await page.getByRole("button", { name: "开始执行" }).click();
-        await expect(page.getByText("Team work 工作流已保存", { exact: true })).toBeVisible();
+        const followUpRun = page.locator(".teamwork-latest-goal-toggle").filter({ hasText: followUpGoal });
+        await expect(followUpRun.locator(".teamwork-node-status.is-completed")).toBeVisible();
         await expect(page.locator(".teamwork-node.is-completed")).toHaveCount(3);
-        await expect(page.locator(".teamwork-node").getByText("Release review · Claude 构建审阅", { exact: true })).toBeVisible();
+        await page.getByTestId("remount").click();
+        await expect(name).toHaveValue(renamedWorkflow);
+        const nodes = page.locator(".teamwork-node");
+        await expect(nodes.getByText("Release review · Codex 架构师", { exact: true })).toBeVisible();
+        await expect(nodes.getByText("Release review · Claude 构建审阅", { exact: true })).toBeVisible();
+        await expect(nodes.getByText("发布说明汇总", { exact: true })).toBeVisible();
         expect(await attempts()).toHaveLength(2);
       }
     });

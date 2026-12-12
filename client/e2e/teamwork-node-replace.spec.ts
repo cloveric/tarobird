@@ -200,7 +200,7 @@ test.describe("Team work in-place node Agent replacement (Scheme A)", () => {
   test("opens a clean bottom sheet on a 390px phone viewport and swaps in place", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${baseUrl}?seeded=1&idle=1&srvOffline=1`);
-    await page.getByRole("button", { name: "收起左侧会话栏" }).click();
+    await expect(page.getByRole("button", { name: "展开左侧会话栏", exact: true })).toBeVisible();
 
     const node = page.locator('.teamwork-node[data-node-id="node_mac_arch"]');
     const identity = node.locator(".teamwork-node-identity");
@@ -636,7 +636,7 @@ test.describe("Team work in-place node Agent replacement (Scheme A)", () => {
     const page = await context.newPage();
     try {
       await page.goto(`${baseUrl}?seeded=1&idle=1&srvOffline=1`);
-      await page.getByRole("button", { name: "收起左侧会话栏" }).click();
+      await expect(page.getByRole("button", { name: "展开左侧会话栏", exact: true })).toBeVisible();
 
       const node = page.locator('.teamwork-node[data-node-id="node_mac_arch"]');
       const identity = node.locator(".teamwork-node-identity");
@@ -829,8 +829,7 @@ test.describe("Team work in-place node Agent replacement (Scheme A)", () => {
     ] as const) {
       await page.setViewportSize({ width: 390, height: 844 });
       await page.goto(`${baseUrl}?seeded=1&idle=1&srvOffline=1&groupChat=1&theme=light&lang=${lang}`);
-      const collapseBtn = page.locator(".teamwork-topbar-left > button").nth(1);
-      await collapseBtn.click();
+      await expect(page.locator("aside.teamwork-palette")).toHaveCount(0);
       await page.locator('.teamwork-node[data-node-id="node_mac_arch"] .teamwork-node-identity').click();
       await waitPopoverSettled();
       await page.mouse.move(0, 0);
