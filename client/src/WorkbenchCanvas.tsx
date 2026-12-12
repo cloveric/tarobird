@@ -1,4 +1,5 @@
 import { boardRasterMime as raster, validateBoardCopyScene as validateScene } from "../../src/client-protocol/workbench-host-copy.js";
+import { useBackAction } from "./back-navigation.js";
 import { decodeBase64 } from "../../src/client-protocol/base64.js";
 import { normalizeLocale, t, useLocale, type Locale } from "./i18n.js";
 import { useEffect, useRef, useState } from "react";
@@ -35,7 +36,7 @@ if (NativeFontFace && !(NativeFontFace as { __tbTracked?: boolean }).__tbTracked
 }
 
 export type WorkbenchCanvasProps = {
-  scope: string; document: BoardDocument; visible?: boolean; lang?: Locale;
+  scope: string; document: BoardDocument; visible?: boolean; phone?: boolean; lang?: Locale;
   /** The stored revision of `document` (lower when it carries a retained unsaved edit). */
   savedRevision?(): number | undefined;
   persist(expectedRevision: number, next: BoardDocument): Promise<void>;
@@ -194,6 +195,11 @@ function BoardEditor(props: WorkbenchCanvasProps & { restart?(): void }) {
   const [view, setView] = useState(props.document), [writable, setWritable] = useState(false), [ownership, setOwnership] = useState("waiting");
   const [error, setError] = useState(""), [dirty, setDirty] = useState(false), [busy, setBusy] = useState(false);
   const [annotation, setAnnotation] = useState<{ original: string; selected: string[] } | null>(null);
+  const annotationDialog = useRef<HTMLDivElement>(null);
+  useBackAction(annotationDialog, () => {
+    if (!props.phone || props.visible === false || !annotation) return false;
+    if (!busy) setAnnotation(null);
+  });
   const [annotationPreview, setAnnotationPreview] = useState("");
   const themeValue = (): "dark" | "light" => globalThis.document.documentElement.dataset.theme === "dark" || globalThis.document.documentElement.dataset.theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   const [theme, setTheme] = useState(themeValue);
@@ -407,7 +413,7 @@ function BoardEditor(props: WorkbenchCanvasProps & { restart?(): void }) {
     {error && <div className="workbench-canvas-error" role="alert" title={error}>{errorText(error)}{dirty && <button type="button" onClick={() => run(flush)}>{t("重新保存")}</button>}</div>}
     <div className="workbench-canvas-editor"><Excalidraw initialData={{ elements: props.document.scene.elements as unknown as ExcalidrawElement[], appState: props.document.scene.appState as Partial<AppState>, files: props.document.files as unknown as BinaryFiles }} excalidrawAPI={value => { apiRef.current = value; setApi(value); }} onChange={change} viewModeEnabled={!writable} langCode={excalidrawLang} handleKeyboardGlobally={false} autoFocus={false} validateEmbeddable={false} aiEnabled={false} theme={theme}
       UIOptions={{ canvasActions: { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false, toggleTheme: false } }} onPointerDown={() => { pointerDown.current = true; clearTimeout(timer.current); }} onPointerUp={() => { pointerDown.current = false; clearTimeout(timer.current); timer.current = setTimeout(() => void flush().catch(() => undefined), 0); }} /></div>
-    {annotation && <div className="workbench-annotation-backdrop"><div role="dialog" aria-modal="true" aria-label={t("发送改图材料")} className="workbench-annotation-dialog">
+    {annotation && <div className="workbench-annotation-backdrop"><div ref={annotationDialog} role="dialog" aria-modal="true" aria-label={t("发送改图材料")} className="workbench-annotation-dialog">
       <h3>{t("发送改图材料")}</h3><p>{t("原图、标注预览和参考图将加入当前聊天草稿。标注仅说明修改要求，不属于最终图片。")}</p>
       <label>{t("要修改的原图")}<select value={annotation.original} onChange={event => setAnnotation({ ...annotation, original: event.currentTarget.value })}>{view.scene.elements.filter(element => element.type === "image").map((element, index) => <option key={String(element.id)} value={String(element.id)}>{t("图片")} {index + 1}</option>)}</select></label>
       {annotationPreview && <img className="workbench-annotation-preview" src={annotationPreview} alt={t("本次标注材料预览")} />}

@@ -20,6 +20,7 @@ import { Report } from "./Report.js";
 import { RuntimeHostActiveContext } from "./RuntimeHost.js";
 import { SidePanelResize } from "./SidePanelResize.js";
 import { DesktopMenu } from "./DesktopMenu.js";
+import { useBackAction } from "./back-navigation.js";
 import { WidgetComposeProvider } from "./widget-compose.js";
 import { BrowserPage } from "./BrowserPage.js";
 import { saveDesignBackup } from "./workbench-design-export.js";
@@ -63,6 +64,16 @@ export function Workbench({ id = "conversation-workbench", compact = false, cont
   const [menu, setMenu] = useState<"add" | "all" | string>(), [rename, setRename] = useState<string>(), [name, setName] = useState("");
   const [menuPoint, setMenuPoint] = useState<{ x: number; y: number }>();
   const [deleting, setDeleting] = useState<string>(), dialog = useRef<HTMLDialogElement>(null);
+  const cancelDialog = () => { setRename(undefined); setDeleting(undefined); };
+  const dismissMenu = useCallback(() => { setMenu(undefined); menuTrigger.current?.focus({ preventScroll: true }); }, []);
+  useBackAction(dialog, () => {
+    if (!phone || !visible || !dialog.current?.open) return false;
+    cancelDialog();
+  });
+  useBackAction(menuElement, () => {
+    if (!phone || !visible || !menu) return false;
+    dismissMenu();
+  });
   const [ratio, setRatio] = useState<{ column: number; row: number }>();
   const [expandedBounds, setExpandedBounds] = useState<CSSProperties>();
   const markdownImporter = useRef<HTMLInputElement>(null), designImporter = useRef<HTMLInputElement>(null), pptxImporter = useRef<HTMLInputElement>(null);
@@ -176,7 +187,7 @@ export function Workbench({ id = "conversation-workbench", compact = false, cont
     const keys = (event: KeyboardEvent) => {
       const element = menuElement.current;
       if (!element || !(event.target instanceof Node) || !element.contains(event.target) && event.target !== menuTrigger.current) return;
-      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setMenu(undefined); menuTrigger.current?.focus({preventScroll:true}); return; }
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); dismissMenu(); return; }
       // WebKit may move Tab focus outside the document without a focusin.
       // Close explicitly and let normal Tab traversal continue from the opener.
       if (event.key === "Tab") { setMenu(undefined); menuTrigger.current?.focus({preventScroll:true}); return; }
@@ -195,7 +206,7 @@ export function Workbench({ id = "conversation-workbench", compact = false, cont
     (restored || element?.querySelector<HTMLButtonElement>("button:not(:disabled)"))?.focus({preventScroll:true});
     document.addEventListener("pointerdown", close); document.addEventListener("keydown", keys); document.addEventListener("focusin", leave);
     return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("keydown", keys); document.removeEventListener("focusin", leave); };
-  }, [menu, menuPoint]);
+  }, [menu, menuPoint, dismissMenu]);
   useEffect(() => { if (phone || fullscreenBrowser) setMenu(current => current === "split" ? undefined : current); }, [phone, fullscreenBrowser]);
   useEffect(() => { if (rename || deleting) dialog.current?.showModal(); else dialog.current?.close(); }, [rename, deleting]);
   const dragRatio = (event: PointerEvent<HTMLDivElement>, axis: "column" | "row") => {
@@ -321,7 +332,7 @@ export function Workbench({ id = "conversation-workbench", compact = false, cont
             <button aria-label={t("移出分屏，保留标签")} onClick={() => action(() => controller.change({ type: "remove", id: tab.id }))}><X size={15}/></button></header>}
           {active && hostCopyAvailable && (tab.kind === "whiteboard" || tab.kind === "markdown") && <WorkbenchHostCopySave controller={controller} tab={tab} revision={(tab.kind === "markdown" ? state.notes : state.boards).get(tab.id)?.revision} online={hostCopyOnline} linkChange={hostCopyLinkChange}/>}
           <div className={`workbench-pane-content workbench-${tab.kind}`}>
-            {tab.kind === "whiteboard" ? state.boards.has(tab.id) ? <Suspense fallback={<p role="status">{t("正在加载白板…")}</p>}><WorkbenchCanvas key={tab.id} scope={controller.scope} document={state.boards.get(tab.id)!} savedRevision={() => controller.boardSavedRevision(tab.id)} visible={active} lang={locale}
+            {tab.kind === "whiteboard" ? state.boards.has(tab.id) ? <Suspense fallback={<p role="status">{t("正在加载白板…")}</p>}><WorkbenchCanvas key={tab.id} scope={controller.scope} document={state.boards.get(tab.id)!} savedRevision={() => controller.boardSavedRevision(tab.id)} visible={active} phone={phone} lang={locale}
               persist={(revision, document) => controller.persistBoard(revision, document)} onDocument={controller.boardDocument} onController={value => controller.bindBoard(tab.id, value)} onAnnotate={onAnnotate} onImportBoard={content => controller.importBoard(content)}/></Suspense> : <p>{t("白板文件不可用。")}</p>
               : tab.kind === "design" ? tab.designFormat === "slides" && controller.designSession(tab.id) ? <Suspense fallback={<p role="status">{t("正在打开演示文稿…")}</p>}><WorkbenchDesign controller={controller} session={controller.designSession(tab.id)!} active={active} title={tab.title} phone={phone} botAvailable={controller.connection.state.workbenchSlidesAvailable === true} onActivate={() => { if (controller.getSnapshot().layout.active !== tab.id) action(() => controller.change({ type: "select", id: tab.id })); }}/></Suspense> : tab.designFormat !== "slides" ? <div className="workbench-removed-canvas"><p>{t("Baoyu 画布已从工作台移除。可导出此项目。")}</p><button onClick={() => action(async () => saveDesignBackup(await controller.exportRemovedCanvas(tab.id, tab.title), tab.title))}><Download size={15}/>{t("导出项目")}</button></div> : <p>{t("正在打开演示文稿…")}</p>
               : tab.kind === "markdown" ? active && controller.markdownSession(tab.id) ? <Suspense fallback={<p role="status">{t("正在打开笔记…")}</p>}><WorkbenchMarkdown session={controller.markdownSession(tab.id)!} title={tab.title} botAvailable={controller.connection.state.workbenchMarkdownAvailable === true}/></Suspense> : <p>{t("正在打开笔记…")}</p>
@@ -338,7 +349,7 @@ export function Workbench({ id = "conversation-workbench", compact = false, cont
         if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return; event.preventDefault(); event.stopPropagation(); action(() => controller.change({ type: "ratio", axis: "row", value: layout.row + (event.key === "ArrowUp" ? -.05 : .05) }));
       }}/>}
     </div>
-    <dialog ref={dialog} className="workbench-dialog" onCancel={event => { event.preventDefault(); setRename(undefined); setDeleting(undefined); }}>
+    <dialog ref={dialog} className="workbench-dialog" onCancel={event => { event.preventDefault(); cancelDialog(); }}>
       {rename ? <form onSubmit={event => { event.preventDefault(); const id = rename; setRename(undefined); action(() => controller.change({ type: "rename", id, title: name })); }}><label>{t("重命名标签")}<input autoFocus value={name} maxLength={128} required onChange={event => setName(event.target.value)}/></label><div><button type="button" onClick={() => setRename(undefined)}>{t("取消")}</button><button type="submit">{t("保存")}</button></div></form> : deleting ? <><h3>{t(deletingSlides ? "删除这个演示文稿？" : deletingTab?.kind === "design" ? "删除这个设计？" : deletingNote ? "删除这篇笔记？" : "删除这张白板？")}</h3><p>{t("仅删除此对话中的「{0}」及其在当前设备保存的内容。其他设计、笔记、白板和聊天消息保留。需要保留时请先导出。", deletingTab?.title ?? "")}</p><div><button onClick={() => setDeleting(undefined)}>{t("取消")}</button><button className="danger" onClick={() => { const id = deleting; setDeleting(undefined); action(() => deletingTab?.kind === "design" ? controller.deleteDesign(id) : deletingNote ? controller.deleteMarkdown(id) : controller.deleteBoard(id)); }}>{t(deletingSlides ? "删除演示文稿" : deletingTab?.kind === "design" ? "删除设计" : deletingNote ? "删除笔记" : "删除白板")}</button></div></> : null}
     </dialog>
   </aside>;
