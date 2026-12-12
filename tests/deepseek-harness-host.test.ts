@@ -1318,6 +1318,9 @@ describe("MCP connector storage sync & startup timeout (#727)", () => {
           playwright: { transport: "stdio", command: "npx", args: ["-y", "@playwright/mcp@latest"], enabled: true, env: { SYNTHETIC_TOKEN: "fixture-tok-1" } },
           "chrome-devtools": { transport: "stdio", command: "npx", args: ["-y", "chrome-devtools-mcp@latest"], enabled: true },
         },
+        oauth_tokens: {
+          synthetic: "never-copy-other-tables",
+        },
       },
     });
 
@@ -1326,6 +1329,7 @@ describe("MCP connector storage sync & startup timeout (#727)", () => {
     const botMcp = JSON.parse(await readFile(botMcpFile, "utf8"));
     expect(botMcp.version).toBe(1);
     expect(Object.keys(botMcp.tables.connections).sort()).toEqual(["chrome-devtools", "playwright"]);
+    expect(botMcp.tables.oauth_tokens).toBeUndefined();
     expect(botMcp.tables.connections.playwright.env.SYNTHETIC_TOKEN).toBe("fixture-tok-1");
     expect((await lstat(botMcpFile)).isSymbolicLink()).toBe(false);
     if (process.platform !== "win32") {
@@ -1395,6 +1399,19 @@ describe("MCP connector storage sync & startup timeout (#727)", () => {
     await prepareDeepSeekHarnessHome({ sharedHome: webShared, stateDir, source: "web" });
     const backToWeb = JSON.parse(await readFile(webMcpFile, "utf8"));
     expect(Object.keys(backToWeb.tables.connections).sort()).toEqual(["bot-custom", "bot-desktop-added", "web-shared"]);
+
+    // Bot deletes bot-custom while on web, switches web -> desktop, then desktop -> web:
+    // bot-custom must NOT resurrect from the older copy in desktop or web.
+    delete backToWeb.tables.connections["bot-custom"];
+    backToWeb.tables.connections["bot-desktop-added"] = { transport: "stdio", command: "node", args: ["edited-on-web.js"], enabled: true };
+    await writeFile(webMcpFile, `${JSON.stringify(backToWeb, null, 2)}\n`, "utf8");
+    await prepareDeepSeekHarnessHome({ sharedHome: desktopShared, stateDir, source: "desktop" });
+    const desktopAfterDelete = JSON.parse(await readFile(path.join(desktopPrep.home, "storages", "mcp_connector.json"), "utf8"));
+    expect(Object.keys(desktopAfterDelete.tables.connections).sort()).toEqual(["bot-desktop-added", "desktop-shared"]);
+    expect(desktopAfterDelete.tables.connections["bot-desktop-added"].args).toEqual(["edited-on-web.js"]);
+    await prepareDeepSeekHarnessHome({ sharedHome: webShared, stateDir, source: "web" });
+    const webAfterRoundTrip = JSON.parse(await readFile(webMcpFile, "utf8"));
+    expect(Object.keys(webAfterRoundTrip.tables.connections).sort()).toEqual(["bot-desktop-added", "web-shared"]);
   });
 
   it("carries Bot-owned web connections into Desktop when the source switch happened before connector sync existed", async () => {
@@ -1419,6 +1436,33 @@ describe("MCP connector storage sync & startup timeout (#727)", () => {
     await prepareDeepSeekHarnessHome({ sharedHome: desktopShared, stateDir, source: "desktop" });
     const again = JSON.parse(await readFile(path.join(prepared.home, "storages", "mcp_connector.json"), "utf8"));
     expect(Object.keys(again.tables.connections)).toEqual(["desktop-shared"]);
+
+    // Shared entries present in the desktop source are tracked on first sync so
+    // later Desktop deletions still remove them.
+    await writeFile(path.join(desktopShared, "storages", "mcp_connector.json"), `${JSON.stringify({ tables: { connections: {} } })}\n`, "utf8");
+    await prepareDeepSeekHarnessHome({ sharedHome: desktopShared, stateDir, source: "desktop" });
+    const afterSharedDelete = JSON.parse(await readFile(path.join(prepared.home, "storages", "mcp_connector.json"), "utf8"));
+    expect(Object.keys(afterSharedDelete.tables.connections)).toEqual([]);
+  });
+
+  it("does not treat a legacy symlinked mcp_connector.json as Bot-owned during one-time migration", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "dsh-mcp-legacy-symlink-")); roots.push(root);
+    const stateDir = path.join(root, "bot");
+    const webShared = await createSourceHome(root, "web", {
+      tables: { connections: { "web-only-shared": { transport: "stdio", command: "npx", args: ["web-mcp"], enabled: true } } },
+    });
+    const desktopShared = await createSourceHome(root, "desktop", {
+      tables: { connections: { "desktop-shared": { transport: "stdio", command: "npx", args: ["desktop-mcp"], enabled: true } } },
+    });
+    await mkdir(path.join(stateDir, "dsh-home", "storages"), { recursive: true });
+    await symlink(
+      path.join(webShared, "storages", "mcp_connector.json"),
+      path.join(stateDir, "dsh-home", "storages", "mcp_connector.json"),
+    );
+
+    const prepared = await prepareDeepSeekHarnessHome({ sharedHome: desktopShared, stateDir, source: "desktop" });
+    const doc = JSON.parse(await readFile(path.join(prepared.home, "storages", "mcp_connector.json"), "utf8"));
+    expect(Object.keys(doc.tables.connections)).toEqual(["desktop-shared"]);
   });
 
   it("fails quietly without leaking secrets when shared mcp_connector.json is malformed JSON", async () => {
@@ -1432,12 +1476,15 @@ describe("MCP connector storage sync & startup timeout (#727)", () => {
     expect(onDiagnostic.mock.calls.map(String).join("\n")).not.toContain("SECRET_HEADER_VALUE");
   });
 
-  it("renders a clear localized startup-timeout message while retaining engine-cli classification", () => {
-    const err = new DeepSeekHarnessStartupTimeoutError(45_000);
-    for (const locale of ["zh", "en", "ja"] as const) {
-      const text = renderCoreUserFacingError(err, "engine", locale);
-      expect(text).toContain("45");
-      expect(renderedEngineFailure(text)?.category).toBe("engine-cli");
+  it("renders a clear localized startup-timeout message (direct and via { cause }) while retaining engine-cli classification", () => {
+    const directErr = new DeepSeekHarnessStartupTimeoutError(45_000);
+    const wrappedErr = new Error("DeepSeek Harness runtime error: timed out", { cause: directErr });
+    for (const err of [directErr, wrappedErr]) {
+      for (const locale of ["zh", "en", "ja"] as const) {
+        const text = renderCoreUserFacingError(err, "engine", locale);
+        expect(text).toContain("45");
+        expect(renderedEngineFailure(text)?.category).toBe("engine-cli");
+      }
     }
   });
 });

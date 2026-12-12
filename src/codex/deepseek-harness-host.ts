@@ -899,22 +899,35 @@ async function syncSharedMcpConnectorConnections(input: {
 
   // When switching between web and desktop private homes, carry over any
   // Bot-owned connections (keys not sourced from the previous shared home).
-  // Without a marker this is the first start since connector sync existed:
-  // the Bot may already have switched source on an older release, and every
-  // connection in its other private homes was then created by the Bot itself.
+  // Once `lastHomeName` is recorded, switching homes treats `lastHomeName` as
+  // authoritative for Bot-owned connections so deletions and edits made in the
+  // previously active home are never resurrected or reverted by a stale copy
+  // left behind in the other home. Without a marker this is a one-time legacy
+  // migration from an older release: symlinked files (manual shared links) are
+  // skipped, keys present in the current shared home are tracked as shared so
+  // later Desktop/Web deletions propagate, and remaining non-shared keys in
+  // other legacy homes are carried conservatively (we cannot inspect the other
+  // source's shared directory to distinguish manual copies from Bot-created keys).
   const currentHomeName = path.basename(input.home);
   const lastHomeName = await readLastMcpHomeName(input.stateDir);
+  const switchedTrackedHome = Boolean(lastHomeName && lastHomeName !== currentHomeName);
   const previousHomeNames = lastHomeName
     ? (lastHomeName !== currentHomeName ? [lastHomeName] : [])
     : await legacyPrivateHomeNames(input.stateDir, currentHomeName);
   const carriedBotConnections: Record<string, unknown> = {};
+  let switchedAuthoritative = false;
   for (const previousHomeName of previousHomeNames) {
     const previousHome = path.join(input.stateDir, previousHomeName);
     const previousDoc = await readMcpConnectorDocument(path.join(previousHome, MCP_CONNECTOR_REL));
+    if (previousDoc.kind === "invalid") continue;
+    if (switchedTrackedHome) switchedAuthoritative = true;
     if (previousDoc.kind !== "valid") continue;
+    // A legacy symlinked mcp_connector.json points at a shared file rather than
+    // Bot-owned connections; never carry its entries as Bot-owned.
+    if (!lastHomeName && previousDoc.isSymlink) continue;
     const previousHomeShared = new Set(await readTrackedSharedMcpKeys(previousHome));
     for (const [key, value] of Object.entries(previousDoc.connections)) {
-      if (!previousHomeShared.has(key) && !Object.hasOwn(carriedBotConnections, key)) {
+      if (!previousHomeShared.has(key) && !Object.hasOwn(sharedConnections, key) && !Object.hasOwn(carriedBotConnections, key)) {
         carriedBotConnections[key] = value;
       }
     }
@@ -925,10 +938,9 @@ async function syncSharedMcpConnectorConnections(input: {
 
   if (target.kind === "missing") {
     if (shared.kind === "valid" || Object.keys(carriedBotConnections).length > 0) {
-      const baseDoc: Record<string, unknown> = shared.kind === "valid"
-        ? structuredClone(shared.doc)
-        : { tables: { connections: {} } };
-      const baseTables = isRecord(baseDoc.tables) ? { ...baseDoc.tables } : {};
+      // Carry only `tables.connections` (plus scalar `version` when present),
+      // matching subsequent syncs so unrelated shared tables (such as OAuth
+      // tokens or caches) are never copied once and left to go stale.
       const merged: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(carriedBotConnections)) {
         merged[key] = structuredClone(value);
@@ -936,22 +948,33 @@ async function syncSharedMcpConnectorConnections(input: {
       for (const [key, value] of Object.entries(sharedConnections)) {
         merged[key] = structuredClone(value);
       }
-      baseTables.connections = merged;
-      baseDoc.tables = baseTables;
-      nextDoc = baseDoc;
+      nextDoc = {
+        ...(shared.kind === "valid" && shared.doc.version !== undefined
+          ? { version: structuredClone(shared.doc.version) }
+          : {}),
+        tables: { connections: merged },
+      };
       needsWrite = true;
     }
   } else {
     const merged: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(target.connections)) {
-      if (prevSharedSet.has(key) && !Object.hasOwn(sharedConnections, key)) {
-        continue;
-      }
-      merged[key] = structuredClone(value);
-    }
-    for (const [key, value] of Object.entries(carriedBotConnections)) {
-      if (!Object.hasOwn(merged, key) && !Object.hasOwn(sharedConnections, key)) {
+    if (switchedAuthoritative) {
+      // Switching back from another tracked home: the previously active home's
+      // non-shared entries are authoritative (carries additions, edits, and deletions).
+      for (const [key, value] of Object.entries(carriedBotConnections)) {
         merged[key] = structuredClone(value);
+      }
+    } else {
+      for (const [key, value] of Object.entries(target.connections)) {
+        if (prevSharedSet.has(key) && !Object.hasOwn(sharedConnections, key)) {
+          continue;
+        }
+        merged[key] = structuredClone(value);
+      }
+      for (const [key, value] of Object.entries(carriedBotConnections)) {
+        if (!Object.hasOwn(merged, key) && !Object.hasOwn(sharedConnections, key)) {
+          merged[key] = structuredClone(value);
+        }
       }
     }
     for (const [key, value] of Object.entries(sharedConnections)) {

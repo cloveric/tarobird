@@ -97,6 +97,17 @@ export function renderCoreUserFacingError(
   return lead + native;
 }
 
+function findErrorInChain<T extends Error>(error: unknown, ctor: new (...args: never[]) => T): T | undefined {
+  let current: unknown = error;
+  const seen = new Set<unknown>();
+  for (let depth = 0; depth < 8 && current instanceof Error && !seen.has(current); depth++) {
+    if (current instanceof ctor) return current;
+    seen.add(current);
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
 function renderCoreErrorText(
   error: unknown,
   phase: "prepare" | "engine" | "tool",
@@ -169,8 +180,9 @@ function renderCoreErrorText(
   const piProvider = renderPiProviderFailure(error, category, locale);
   if (piProvider) return piProvider;
   const errorText = error instanceof Error ? `${error.name}\n${error.message}` : String(error);
-  if (error instanceof DeepSeekHarnessStartupTimeoutError) {
-    const seconds = Math.max(1, Math.round(error.timeoutMs / 1000));
+  const dshStartupTimeout = findErrorInChain(error, DeepSeekHarnessStartupTimeoutError);
+  if (dshStartupTimeout) {
+    const seconds = Math.max(1, Math.round(dshStartupTimeout.timeoutMs / 1000));
     return hostT(locale, "错误：无法启动引擎，DeepSeek Harness 启动超时（{0} 秒）。首次冷启动或包含较慢的 MCP 连接时可能需要更长时间；请稍后重试，或检查已配置的 MCP 服务器是否卡住。", seconds);
   }
   if (error instanceof OmpProtocolVersionError) return !isChineseLocale(locale)
