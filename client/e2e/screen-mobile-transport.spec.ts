@@ -8,11 +8,11 @@ const display = { id: "display", nativeId: "1", name: "Fixture display", revisio
 const join: ScreenJoin = { session: { id: "session", desktopId: "desktop", deviceId: "device", deviceName: "Fixture", generation: "generation", display, controlAllowed: true, state: "viewing", createdAt: 1 }, controlTicket: "c".repeat(43), mediaTicket: "m".repeat(43), expiresAt: 2, serverTime: 1 };
 const stamp = { sessionId: "session", generation: "generation" };
 const frame = () => writeScreenFrame({ key: true, codec: "h264", sequence: 7, geometryRevision: 1, streamGeneration: 1, captureMs: 1, width: 1280, height: 720 }, new Uint8Array(300_000));
-function fixture(window?: number, screenJoin: ScreenJoin = join) {
+function fixture(window?: number, screenJoin: ScreenJoin = join, nativeId = "native-group") {
   const life = new AbortController(), calls: { name: string; args: Record<string, unknown> }[] = [], values: unknown[] = [];
   let deliver: (value: unknown) => void = () => {}, port: ScreenViewerPort;
-  const allocation: ScreenAllocation = { id: "native-group", document: "native-document", signal: life.signal };
-  const options: { allocate?: Promise<ScreenAllocation>; read?: Promise<void>; send?: Promise<void>; opening?: Promise<void>; reject: Record<string, string>; refuse: Record<string, string>; bytes: Uint8Array } = { bytes: frame(), reject: {}, refuse: {} };
+  const allocation: ScreenAllocation = { id: nativeId, document: "native-document", signal: life.signal };
+  const options: { allocate?: Promise<ScreenAllocation>; read?: Promise<void>; ack?: (sequence: number) => Promise<void>; send?: Promise<void>; opening?: Promise<void>; reject: Record<string, string>; refuse: Record<string, string>; bytes: Uint8Array } = { bytes: frame(), reject: {}, refuse: {} };
   const bridge: ScreenNativeBridge = { ...(window ? { window: async () => window } : {}), allocate: async () => options.allocate ?? allocation, invoke: async <T>(name: string, args: Record<string, unknown>) => {
     calls.push({ name, args });
     if (name === "net_screen_open") { deliver = (args.events as { onmessage(value: unknown): void }).onmessage; await options.opening; }
@@ -20,6 +20,7 @@ function fixture(window?: number, screenJoin: ScreenJoin = join) {
     if (options.reject[name]) throw new Error(options.reject[name]);
     if (name === "net_screen_send" && options.refuse[(args.command as { type: string }).type]) throw new Error(options.refuse[(args.command as { type: string }).type]);
     if (name === "net_screen_send") await options.send;
+    if (name === "net_screen_ack") await options.ack?.(args.deliverySequence as number);
     if (name === "net_screen_read") { await options.read; return options.bytes.slice(args.offset as number, (args.offset as number) + (args.maxBytes as number)).buffer as T; }
     return {} as T;
   } };
@@ -145,6 +146,113 @@ for (const [call, code] of [["ack", "native_document_retired"], ["ack", "native_
     expect(closes(f.values)).toEqual([{ type: "closed", reason: "screen_viewer_congested" }]);
     expect(f.calls.filter(value => value.name === "net_screen_close")).toHaveLength(1);
   });
+
+const rtcFrame = (f: ReturnType<typeof fixture>, deliverySequence: number, frameSequence: number) => {
+  const captureMs = Date.now();
+  const scope = { ...stamp, streamGeneration: 1, frameSequence };
+  f.event({ kind: "screen", deliverySequence, value: { type: "rtc-frame", ...scope, captureMs, nonce: "n".repeat(43), rtpTimestamp: deliverySequence * 1500 } });
+  return () => f.event({ kind: "screen", deliverySequence: deliverySequence + 1, value: { type: "frame-ready", ...scope, expiresAt: captureMs + 2000 } });
+};
+
+test("consumed RTC JSON does not block later frame proofs on a pending native receipt", async () => {
+  const f = fixture(16);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  f.options.ack = sequence => sequence === 2 ? held : Promise.resolve();
+  await f.open();
+  attached(f);
+  await expect.poll(() => f.values.length).toBe(1);
+  const ready = rtcFrame(f, 2, 0x80000001);
+  await expect.poll(() => f.calls.some(call => call.name === "net_screen_ack" && call.args.deliverySequence === 2)).toBe(true);
+  ready();
+  // One bridge response is still pending. Each later pair makes progress, far
+  // past the 21-event bound that could otherwise close an established viewer.
+  try {
+    for (let pair = 0; pair < 24; pair++) {
+      rtcFrame(f, 4 + pair * 2, 0x80000002 + pair)();
+      await expect.poll(() => f.values.length).toBe(5 + pair * 2);
+    }
+    const events = f.values.slice(1) as { type: string; frameSequence: number }[];
+    expect(events.map(({ type, frameSequence }) => [type, frameSequence])).toEqual(
+      Array.from({ length: 25 }, (_, pair) => [
+        ["rtc-frame", 0x80000001 + pair], ["frame-ready", 0x80000001 + pair],
+      ]).flat(),
+    );
+    const receipts = f.calls.filter(call => call.name === "net_screen_ack").map(call => call.args.deliverySequence);
+    expect(receipts).toEqual(Array.from({ length: 51 }, (_, i) => i + 1));
+    expect(f.calls.filter(call => call.name === "net_screen_open")).toHaveLength(1);
+    expect(closes(f.values)).toEqual([]);
+  } finally {
+    release();
+    f.channel.close();
+  }
+});
+
+test("JSON acknowledgements in flight still count against the native delivery bound", async () => {
+  const f = fixture();
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  f.options.ack = () => held;
+  await f.open();
+  try {
+    // Legacy window: 3 + 5 JSON slots. All are consumed but still unacknowledged.
+    for (let pair = 0; pair < 4; pair++) rtcFrame(f, 1 + pair * 2, 0x80000001 + pair)();
+    await expect.poll(() => f.values.length).toBe(8);
+    rtcFrame(f, 9, 0x80000005);
+    expect(closes(f.values)).toEqual([{ type: "closed", reason: "screen_congested" }]);
+    expect(f.calls.filter(call => call.name === "net_screen_close")).toHaveLength(1);
+  } finally {
+    release();
+    f.channel.close();
+  }
+});
+
+test("late JSON receipt rejection fences the adapter and preserves the native terminal reason", async () => {
+  const f = fixture();
+  let reject!: (error: Error) => void;
+  const held = new Promise<void>((_, failure) => { reject = failure; });
+  f.options.ack = sequence => sequence === 2 ? held : Promise.resolve();
+  await f.open();
+  attached(f);
+  rtcFrame(f, 2, 0x80000001)();
+  await expect.poll(() => f.values.length).toBe(3);
+  reject(new Error("native_request_cancelled"));
+  await tick();
+  rtcFrame(f, 4, 0x80000002)();
+  f.post({ type: "keyframe", ...stamp });
+  await tick();
+  expect(f.values).toHaveLength(3);
+  expect(f.calls.filter(call => call.name === "net_screen_send")).toHaveLength(0);
+  f.event({ kind: "close", reason: "screen_permission_revoked" });
+  expect(closes(f.values)).toEqual([{ type: "closed", reason: "screen_permission_revoked" }]);
+  expect(f.calls.filter(call => call.name === "net_screen_close")).toHaveLength(1);
+});
+
+test("a late receipt from a stopped session cannot affect a manually opened replacement", async () => {
+  const old = fixture();
+  let reject!: (error: Error) => void;
+  const held = new Promise<void>((_, failure) => { reject = failure; });
+  old.options.ack = () => held;
+  await old.open();
+  attached(old);
+  await expect.poll(() => old.calls.some(call => call.name === "net_screen_ack")).toBe(true);
+  old.channel.close();
+
+  const replacementJoin = { ...join, session: { ...join.session, id: "replacement", generation: "next-generation" } };
+  const replacement = fixture(undefined, replacementJoin, "new-group");
+  await replacement.open();
+  reject(new Error("invalid_screen_receipt"));
+  replacement.event({ id: old.allocation.id, kind: "close", reason: "screen_permission_revoked" });
+  replacement.event({ kind: "screen", deliverySequence: 1, value: { type: "attached", sessionId: "replacement" } });
+  await expect.poll(() => replacement.values.length).toBe(1);
+  expect(replacement.values).toEqual([{ type: "attached", sessionId: "replacement" }]);
+  expect(closes(old.values)).toEqual([]);
+  expect(old.calls.filter(call => call.name === "net_screen_open")).toHaveLength(1);
+  expect(old.calls.filter(call => call.name === "net_screen_close")).toHaveLength(1);
+  expect(replacement.calls.filter(call => call.name === "net_screen_open")).toHaveLength(1);
+  expect(replacement.calls.some(call => call.name === "net_screen_send" || call.name === "net_screen_close")).toBe(false);
+  replacement.channel.close();
+});
 
 test("native's own local close reason is shown as it is, never a guessed Host reason or the raw call code", async () => {
   const f = fixture(); f.options.reject.net_screen_send = "native_request_cancelled"; await f.open();

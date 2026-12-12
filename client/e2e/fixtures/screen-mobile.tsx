@@ -11,18 +11,20 @@ const remoteWidth = Math.round(displayWidth * streamScale / 2) * 2, remoteHeight
 const blocked = new URL(location.href).searchParams.get("blocked");
 const audioOn = params.get("audio") === "on";
 const rtcMock = params.get("rtc") === "mock";
-const fixture = { calls: [] as { plugin: string; method: string; args: any }[], commands: [] as any[], opens: 0, stops: 0, documents: 0, active: true, locked: false, delayOpen: false, resumeOpen: undefined as (()=>void)|undefined, statusFailure: "" as ""|"abort"|"offline", renewals: false, viewOnly: false, endBehind: undefined as undefined|{ method: string; code: string; reason: string }, withdrawOnRenew: false, pauseFrames: false, rejectQuality: false, holdHubOpen: false, settingsOpened: 0, canManage: params.has("can-manage"), hostUdpStatus: params.get("udp") === "on" ? { enabled: true, state: "fallback_tcp" as const, route: "tcp_lan_direct" as const } : params.get("udp") === "off" ? { enabled: false, state: "disabled" as const, route: "tcp_lan_direct" as const } : undefined };
+const rtcBurst = rtcMock && params.has("rtc-burst");
+const fixture = { calls: [] as { plugin: string; method: string; args: any }[], commands: [] as any[], opens: 0, stops: 0, documents: 0, rtcReceiptDelay: rtcBurst ? 2 : 0, active: true, locked: false, delayOpen: false, resumeOpen: undefined as (()=>void)|undefined, statusFailure: "" as ""|"abort"|"offline", renewals: false, viewOnly: false, endBehind: undefined as undefined|{ method: string; code: string; reason: string }, withdrawOnRenew: false, pauseFrames: false, rejectQuality: false, holdHubOpen: false, settingsOpened: 0, canManage: params.has("can-manage"), hostUdpStatus: params.get("udp") === "on" ? { enabled: true, state: "fallback_tcp" as const, route: "tcp_lan_direct" as const } : params.get("udp") === "off" ? { enabled: false, state: "disabled" as const, route: "tcp_lan_direct" as const } : undefined };
 let challenge = 0;
 let socketListener = (_value: any) => {}, appListener = (_value: any) => {};
 const groups = new Map<string, { join: any; delivery: number; frame: number; generation: number; timer: number; packets: Map<number, Uint8Array>; pending: boolean }>();
 let allocation = 0;
 const doc = `${platform}-screen-document`;
 Object.assign(window, { ...(platform === "ios" ? { webkit: { messageHandlers: { bridge: {} } } } : { androidBridge: {} }), Capacitor: {
-  PluginHeaders: [{ name: "TaroCubHubTransport", methods: [..."document allocate cancel screenOpen screenSend screenRead screenAck screenClose".split(" ").map(name=>({name,rtype:"promise"})),{name:"addListener",rtype:"callback"}] }, { name: "App", methods: [{name:"getState",rtype:"promise"},{name:"addListener",rtype:"callback"},{name:"removeListener",rtype:"promise"}] }],
+  PluginHeaders: [{ name: "TaroCubHubTransport", methods: [...("document allocate cancel screenOpen screenSend screenRead screenAck screenClose" + (rtcBurst ? " screenWindow" : "")).split(" ").map(name=>({name,rtype:"promise"})),{name:"addListener",rtype:"callback"}] }, { name: "App", methods: [{name:"getState",rtype:"promise"},{name:"addListener",rtype:"callback"},{name:"removeListener",rtype:"promise"}] }],
   nativePromise: async (plugin:string, method:string, args:any = {}) => {
     fixture.calls.push({plugin,method,args});
     if(plugin==="App")return method==="getState"?{isActive:fixture.active}:{};
     if(platform==="ios"&&args.pageToken!==(window as any).__TAROCUB_NATIVE_PAGE_TOKEN__)throw Error("missing_current_page_token");
+    if(method==="screenWindow")return {value:16};
     if(method==="document"){fixture.documents++;return {value:doc};}
     if(method==="allocate"){if(new URL(location.href).searchParams.has("old-native"))throw Error("invalid_native_kind");if(args.kind!=="screen"||args.document!==doc)throw Error("wrong_screen_allocation");return {value:`screen-${++allocation}`};}
     if(method==="screenOpen") {
@@ -39,10 +41,19 @@ Object.assign(window, { ...(platform === "ios" ? { webkit: { messageHandlers: { 
     if(method==="screenClose"){if(group){clearInterval(group.timer);groups.delete(args.id);}return {value:true};}
     if(!group)throw Error("screen_inactive");
     if(method==="screenRead"){const bytes=group.packets.get(args.deliverySequence)!;return {data:btoa(String.fromCharCode(...bytes.slice(args.offset,args.offset+args.maxBytes)))};}
-    if(method==="screenAck"){group.packets.delete(args.deliverySequence);return {};}
+    if(method==="screenAck"){
+      group.packets.delete(args.deliverySequence);
+      if (fixture.rtcReceiptDelay) await new Promise(resolve => setTimeout(resolve, fixture.rtcReceiptDelay));
+      return {};
+    }
     if(method==="screenSend"){
       const value=args.command;fixture.commands.push(value);
-      if(value.type==="ack"){event(args.id,{type:"frame-ready",sessionId:group.join.session.id,generation:group.join.session.generation,streamGeneration:group.generation,frameSequence:value.frameSequence,expiresAt:Date.now()+2000});if(group.pending){group.pending=false;status(args.id,true);}}
+      if(value.type==="ack"){
+        const ready = {type:"frame-ready",sessionId:group.join.session.id,generation:group.join.session.generation,streamGeneration:group.generation,frameSequence:value.frameSequence,expiresAt:Date.now()+2000};
+        if (rtcBurst && value.frameSequence >= SCREEN_RTC_SEQUENCE_START) setTimeout(() => event(args.id, ready), 36);
+        else event(args.id, ready);
+        if(group.pending){group.pending=false;status(args.id,true);}
+      }
       if(value.type==="control"){group.pending=true;group.generation++;stream(args.id);}
       if(value.type==="release")status(args.id);
       // The Hub withdrew control (here: the lease expired) just before this renew reached
@@ -148,7 +159,7 @@ const mobileRtcSignaling = {
       }
     };
     setTimeout(emitRtc, 80);
-    mobileRtcTimer = window.setInterval(emitRtc, 300);
+    mobileRtcTimer = window.setInterval(emitRtc, rtcBurst ? 16 : 300);
     return { sdp, signature: "A".repeat(86) + "==" };
   },
   signOffer: async () => "A".repeat(86) + "==",
