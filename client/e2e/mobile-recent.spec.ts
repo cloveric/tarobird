@@ -163,3 +163,98 @@ test('phone 最近 icon lists every Host\'s conversations newest first, ignoring
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('phone Messages and Recent reset long lists when shared filters change and restore positions on navigation', async ({ page }) => {
+  test.setTimeout(150_000);
+  const root = await mkdtemp(path.join(os.tmpdir(), 'mobile-recent-scroll-'));
+  const a = await HubServer.start({ stateDir: path.join(root, 'a'), clientDir: path.resolve('dist') });
+  const b = await HubServer.start({ stateDir: path.join(root, 'b'), origins: [a.url] });
+  try {
+    for (const hub of [a, b]) {
+      await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,online) VALUES('alpha','Sample Bot','fixture',1)");
+    }
+    for (let index = 0; index < 36; index++) {
+      const chat = await a.store.createConversation('owner', ['alpha'], `Sample Thread ${index}`, `sample-${index}`);
+      await a.store.publishBotMessage('alpha', { conversationId: chat.id, blocks: [{ type: 'text', text: 'Sample reply' }], status: 'complete' });
+      if (index % 3 === 0) await markRead(a, chat.id);
+    }
+    await b.store.createConversation('owner', ['alpha'], 'Other Thread', 'other-thread');
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await pairHost(page, a, 'Fixture Alpha');
+    await pairHost(page, b, 'Fixture Bravo', true);
+
+    const rows = home(page).locator('.mh-row');
+    const body = home(page).locator('.mh-body');
+    const scrollTop = () => body.evaluate(node => node.scrollTop);
+    const scrollTo = async (top: number) => {
+      await body.evaluate((node, value) => {
+        node.scrollTop = value;
+        node.dispatchEvent(new Event('scroll'));
+      }, top);
+      await expect.poll(scrollTop).toBe(top);
+    };
+    const toggleRecent = () => home(page).getByRole('button', { name: '最近对话', exact: true }).click();
+    const expectResultsAtTop = async (count: number) => {
+      await expect(rows).toHaveCount(count);
+      await expect.poll(scrollTop).toBe(0);
+      await expect(rows.first()).toBeInViewport();
+    };
+
+    await expect(rows).toHaveCount(37);
+    await scrollTo(440);
+    await toggleRecent();
+    await expectResultsAtTop(37);
+    const title = 'Sample Thread 18';
+    const row = rows.filter({ has: page.getByText(title, { exact: true }) });
+    await row.scrollIntoViewIfNeeded();
+    const recentPosition = await scrollTop();
+    expect(recentPosition).toBeGreaterThan(400);
+    await scrollTo(recentPosition);
+    await row.click();
+    const workspace = page.locator('.host-workspace:not([hidden])');
+    await expect(workspace.getByRole('heading', { name: title, exact: true })).toBeVisible();
+    await workspace.getByRole('button', { name: '打开会话列表', exact: true }).click();
+    await expect(home(page)).toHaveAttribute('data-recent', 'true');
+    await expect.poll(scrollTop).toBe(recentPosition);
+    await expect(row).toBeInViewport();
+    await toggleRecent();
+    await expect.poll(scrollTop).toBe(440);
+    await toggleRecent();
+    await expect.poll(scrollTop).toBe(recentPosition);
+
+    await scrollTo(600);
+    await home(page).getByRole('button', { name: '未读', exact: true }).click();
+    await expectResultsAtTop(24);
+    await toggleRecent();
+    await expectResultsAtTop(24);
+    await home(page).getByRole('button', { name: '全部', exact: true }).click();
+    await expectResultsAtTop(37);
+
+    await scrollTo(440);
+    await toggleRecent();
+    await scrollTo(600);
+    await openMobileSearch(page);
+    await home(page).getByLabel('查找会话或 Bot', { exact: true }).fill('Sample Thread');
+    await expectResultsAtTop(36);
+    await toggleRecent();
+    await expectResultsAtTop(36);
+    await scrollTo(600);
+    await home(page).getByRole('button', { name: '关闭搜索', exact: true }).click();
+    await expectResultsAtTop(37);
+
+    await scrollTo(440);
+    await toggleRecent();
+    await scrollTo(600);
+    await home(page).getByRole('button', { name: '最近', exact: true }).click();
+    await home(page).getByRole('menu', { name: '筛选运行主机', exact: true }).getByRole('menuitemradio', { name: 'Fixture Alpha', exact: true }).click();
+    await expect(home(page).getByRole('heading', { name: '最近 · Fixture Alpha', exact: true })).toBeVisible();
+    await expectResultsAtTop(36);
+    await toggleRecent();
+    await expectResultsAtTop(36);
+  } finally {
+    await a.close();
+    await b.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

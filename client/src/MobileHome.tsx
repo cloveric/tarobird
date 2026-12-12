@@ -63,7 +63,8 @@ export type MobileFilter = MobileInboxFilter;
 type BotScope = { hostId: string; botId: string };
 /** recent: 最近, the desktop sidebar's one list of every conversation by time (#744, #862). */
 export type MobileInboxState = { query: string; filter: MobileFilter; botScope?: BotScope; botQuery?: string; overview?: boolean; recent?: boolean };
-export type MobileScrollPositions = Record<MobileTab | 'overview' | 'recent', number>;
+type MobileScrollKey = MobileTab | 'overview' | 'recent';
+export type MobileScrollPositions = Record<MobileScrollKey, number> & { messageListConditions?: string };
 export type MobileCreateKind = 'bot' | 'group' | 'direct' | 'schedule';
 export type MobileOpenTarget = 'settings' | 'connection' | 'screen' | 'devices' | 'notifications' | 'files' | 'capabilities' | 'operations' | 'usage' | 'resources' | 'schedules' | 'hosts' | 'archives' | 'plugins';
 type Locale = ReturnType<typeof useLocale>;
@@ -176,7 +177,7 @@ export const MobileHome = memo(function MobileHome(props: MobileHomeProps) {
 }, (previous, next) => previous.visible === false && next.visible === false);
 
 const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
-  const { hosts, registeredHostCount, activeHostId, tab, setTab, create } = props;
+  const { hosts, registeredHostCount, activeHostId, tab, setTab, create, changeHostFilter } = props;
   const totalHosts = Math.max(hosts.length, registeredHostCount ?? 0);
   const hostFilterOptions = (props.hostFilterOptions?.length ?? 0) > 1 ? props.hostFilterOptions! : [];
   const activeHostFilter = props.hostFilter && hostFilterOptions.some(option => option.id === props.hostFilter) ? props.hostFilter : '';
@@ -191,7 +192,8 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
   const { filter, botScope } = inbox;
   const overview = tab === 'messages' && !!inbox.overview;
   const recent = tab === 'messages' && !overview && !!inbox.recent;
-  const scrollKey: keyof MobileScrollPositions = overview ? 'overview' : recent ? 'recent' : tab;
+  const scrollKey: MobileScrollKey = overview ? 'overview' : recent ? 'recent' : tab;
+  const messageListConditions = JSON.stringify([inbox.query, filter, activeHostFilter]);
   const query = tab === 'bots' ? inbox.botQuery ?? '' : inbox.query;
   const updateInbox = props.updateInbox ?? setLocalInbox;
   const localScroll = useRef<MobileScrollPositions>({ messages: 0, bots: 0, me: 0, overview: 0, recent: 0 });
@@ -234,12 +236,12 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
   useLayoutEffect(() => { setSearchTab(undefined); }, [tab]);
   const setQuery = (query: string) => {
     setSearchTab(tab);
-    positions.current[tab] = 0;
+    if (tab === 'bots') positions.current.bots = 0;
     updateInbox(tab === 'bots' ? { ...inbox, botQuery: query } : { ...inbox, query });
   };
   const setFilter = (nextFilter: MobileFilter) => {
-    positions.current.messages = 0;
     if (nextFilter === filter) {
+      positions.current[scrollKey] = 0;
       if (body.current) body.current.scrollTop = 0;
       return;
     }
@@ -274,14 +276,18 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
     if (!visible || tab !== 'messages' || !botScope) return false;
     setScope(undefined);
   });
-  const handleHostFilterChange = (nextHostId: string) => {
-    positions.current.messages = 0;
-    if (body.current) body.current.scrollTop = 0;
-    props.changeHostFilter?.(nextHostId);
-  };
   useLayoutEffect(() => {
-    if (visible && body.current) body.current.scrollTop = positions.current[scrollKey];
-  }, [visible, scrollKey, query, filter, botScope?.hostId, botScope?.botId, activeHostFilter, positions]);
+    if (!visible || !body.current) return;
+    const saved = positions.current;
+    // Messages and Recent keep separate offsets for the same list conditions,
+    // including when another Host workspace shows the inbox next.
+    if (saved.messageListConditions !== messageListConditions) {
+      saved.messageListConditions = messageListConditions;
+      saved.messages = 0;
+      saved.recent = 0;
+    }
+    body.current.scrollTop = saved[scrollKey];
+  }, [visible, scrollKey, query, messageListConditions, botScope?.hostId, botScope?.botId, positions]);
   const showTickets = useTicketConversationsVisible();
   const rows = useMemo(() => buildMobileRows(hosts), [hosts, showTickets, locale]);
   const workingRows = useMemo(() => buildMobileRows(hosts, isWorkingConversation), [hosts, showTickets, locale]);
@@ -318,7 +324,7 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
     : recent ? t('最近')
     : scoped ? scopeBot ? t('{0} 的对话', scopeBot.name) : t('Bot 已不可用')
     : tab === 'messages' ? t('消息') : tab === 'bots' ? t('Bot') : t('我的');
-  const showHostSwitch = tab === 'messages' && !overview && !scoped && hostFilterOptions.length > 1 && !!props.changeHostFilter;
+  const showHostSwitch = tab === 'messages' && !overview && !scoped && hostFilterOptions.length > 1 && !!changeHostFilter;
   const filteredCreateHost = tab === 'messages' && selectedFilterHost?.connection.state.status === 'online' ? selectedFilterHost : undefined;
   const singleCreateHost = totalHosts === 1 && activeHost?.connection.state.status === 'online' && activeHost.connection.state.user?.role === 'owner' ? activeHost.name : undefined;
   const noticeHost = scopeHost ?? (tab === 'messages' && activeHostFilter ? selectedFilterHost : undefined) ?? activeHost;
@@ -326,7 +332,7 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
   const noticeHidden = useSyncExternalStore(subscribeNoticeDismissals,
     () => !!noticeHost && episode !== undefined && dismissedNotices.get(noticeHost.connection)?.episode === episode,
     () => false);
-  const pane: PaneProps = { ...props, recent, rows: scopedRows, workingRows: scopedWorkingRows, hiddenConversations: scopedRows.length < scopedAllRows.length, activeHost, searchHost, needle, query, filter, locale, botScope, hostFilterName: selectedFilterOption?.name, clearHostFilter: activeHostFilter && props.changeHostFilter ? () => handleHostFilterChange('') : undefined, browseBot, botCounts, openActions };
+  const pane: PaneProps = { ...props, recent, rows: scopedRows, workingRows: scopedWorkingRows, hiddenConversations: scopedRows.length < scopedAllRows.length, activeHost, searchHost, needle, query, filter, locale, botScope, hostFilterName: selectedFilterOption?.name, clearHostFilter: activeHostFilter && changeHostFilter ? () => changeHostFilter('') : undefined, browseBot, botCounts, openActions };
 
   const header = (<>
       <header className="mh-header">
@@ -342,7 +348,7 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
                 value={activeHostFilter}
                 disabled={!!bulk?.active}
                 visible={visible}
-                onChange={handleHostFilterChange}
+                onChange={changeHostFilter}
               />
             ) : (
               <h1 className="mh-title" title={title}>{title}</h1>
