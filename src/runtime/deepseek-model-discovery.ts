@@ -18,6 +18,7 @@ import { modelDiscoveryEnabled } from "./cli-model-discovery.js";
 
 // Existing Bot settings run inside a short Gateway RPC. New Bot reads go directly to the Hub.
 export const DEEPSEEK_CATALOG_PASSIVE_DEADLINE_MS = 7000;
+const INTERACTIVE_DEADLINE_MS = 20_000;
 export { DEEPSEEK_CATALOG_REFRESH_DEADLINE_MS };
 const REFRESH_DEADLINE_MS = DEEPSEEK_CATALOG_REFRESH_DEADLINE_MS;
 // A replacing read first waits this long for the previous child to exit and its private home to go.
@@ -41,8 +42,8 @@ export type DeepSeekDiscoveryTiming = {
    * Without it each read copies the profile into a new temporary home, as before. */
   catalogHome?: string;
 };
-export function windowsDeepSeekCreationTiming(platform: NodeJS.Platform): DeepSeekDiscoveryTiming {
-  if (platform !== "win32") return {};
+export function deepSeekInteractiveCatalogTiming(platform: NodeJS.Platform): DeepSeekDiscoveryTiming {
+  if (platform !== "win32") return { deadlineMs: INTERACTIVE_DEADLINE_MS, refreshDeadlineMs: INTERACTIVE_DEADLINE_MS };
   return { preparationDeadlineMs: DEEPSEEK_CATALOG_PREPARATION_MS, reclaimWaitMs: DEEPSEEK_CATALOG_PREPARATION_MS, deadlineMs: DEEPSEEK_CATALOG_QUERY_MS, refreshDeadlineMs: DEEPSEEK_CATALOG_QUERY_MS };
 }
 const settledWithin = (promise: Promise<void>, ms: number) => new Promise<boolean>(resolve => {

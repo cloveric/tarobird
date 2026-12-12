@@ -131,8 +131,7 @@ export class ModelCatalogCache {
     const key = this.key(engine, env, executable, cwd, source, deepseekHome), entry = this.pending.get(key) ?? this.entries.get(key) ?? { readAt: 0, retryAt: 0 };
     const now = this.now(), answer = (): CachedModelCatalog => ({ ...entry.value!, readAt: entry.readAt });
     const interactive = engine === "deepseek" && request.interactiveDeepSeek === true;
-    const canUpgrade = interactive && this.platform === "win32";
-    const shortTimeout = canUpgrade && !entry.inflight && entry.latest?.interactive === false
+    const shortTimeout = interactive && !entry.inflight && entry.latest?.interactive === false
       && now < entry.retryAt && entry.lastFailure === "timeout" ? entry.latest : undefined;
     const readForCaller = async (fresh: boolean): Promise<{ result: ModelCatalogRead; probe?: Probe }> => {
       const start = () => this.start(key, entry, engine, env, executable, cwd, fresh, source, deepseekHome, interactive);
@@ -151,7 +150,7 @@ export class ModelCatalogCache {
       let probe = shortTimeout ? await retry(shortTimeout) : entry.inflight ?? start();
       if (!probe) return { result: fallbackModelCatalog(engine) };
       let result = await this.awaitRead(probe, interactive, fresh);
-      if (canUpgrade && !shortTimeout && !probe.interactive && result.failureReason === "timeout") {
+      if (interactive && !shortTimeout && !probe.interactive && result.failureReason === "timeout") {
         probe = await retry(probe);
         result = probe ? await probe.promise : fallbackModelCatalog(engine);
       }
@@ -165,7 +164,7 @@ export class ModelCatalogCache {
       const { result, probe } = await readForCaller(true);
       return { ...result, readAt: this.now(), creationStamp: { key, read: probe?.stamp } };
     }
-    const joinShort = canUpgrade && entry.inflight?.interactive === false && !entry.value?.answered;
+    const joinShort = interactive && entry.inflight?.interactive === false && !entry.value?.answered;
     if (entry.value && !request.refresh && !shortTimeout && !joinShort) {
       if (request.after !== undefined) {
         // A follow-up waits for the replacement once; a replacement that went

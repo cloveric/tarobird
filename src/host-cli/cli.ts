@@ -98,7 +98,7 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
     [--role dispatcher [--dispatch-mode ask|auto] [--max-concurrent N] [--allow ENGINE,ENGINE|all]]
     --role dispatcher 创建幕僚长（Superagent）：支持多个对话、群组和 Bot 消息，把任务拆成工单交给本机已装的 CLI 执行；只能在创建时选择。
   bots status ID | restart ID | rename ID --name N --expected-name OLD
-  bots catalog --deepseek-source desktop  读取 Desktop 模型目录
+  bots catalog --deepseek-source web|desktop  读取指定来源的 DeepSeek 模型目录
   bots deepseek-source ID                 读取 DeepSeek 配置来源和 revision
   bots deepseek-source ID --deepseek-source web|desktop --revision REV
     保存后用 bots restart ID 在空闲时应用。
