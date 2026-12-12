@@ -3,6 +3,13 @@ import { createServer } from "./fixtures/vite.js";
 
 test.use({ serviceWorkers: "block" });
 
+const maxCompactWidth = 760;
+const expandPaletteLabels = {
+  zh: "展开左侧会话栏",
+  en: "Expand left sessions panel",
+  ja: "左セッションパネルを展開",
+} as const;
+
 test.describe("Team work command bar", () => {
   let server: Awaited<ReturnType<typeof createServer>>;
   let baseUrl = "";
@@ -20,13 +27,22 @@ test.describe("Team work command bar", () => {
     await server.close();
   });
 
-  // 768px and 700px keep the left conversation panel open, the narrowest bar.
+  // Keep the conversation panel open to exercise the narrowest command bar.
   for (const [lang, width] of [["zh", 1440], ["en", 1440], ["zh", 900], ["en", 900], ["zh", 768], ["en", 768], ["zh", 700], ["en", 700]] as const) {
     test(`run settings show their whole choice (${lang}, ${width}px)`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: 900 });
-      await page.goto(`${baseUrl}${lang === "en" ? "?lang=en" : ""}`);
+      await page.goto(`${baseUrl}?seeded=1${lang === "en" ? "&lang=en" : ""}`);
+      await expect(page.locator(".teamwork-node")).toHaveCount(4);
       const bar = page.locator(".teamwork-command-bar");
-      await expect(page.getByRole("complementary", { name: lang === "en" ? /conversations and Bots/i : "网络会话与 Bot 列表" })).toBeVisible();
+      const palette = page.getByRole("complementary", {
+        name: lang === "en" ? "Network conversations and Bots" : "网络会话与 Bot 列表",
+        exact: true,
+      });
+      if (width <= maxCompactWidth) {
+        await expect(palette).toBeHidden();
+        await page.getByRole("button", { name: expandPaletteLabels[lang], exact: true }).click();
+      }
+      await expect(palette).toBeVisible();
       const selects = bar.locator("select");
       await expect(selects).toHaveCount(2);
       for (const select of await selects.all()) {
@@ -50,49 +66,80 @@ test.describe("Team work command bar", () => {
         expect(box.x).toBeGreaterThanOrEqual(barBox.x);
         expect(box.x + box.width).toBeLessThanOrEqual(barBox.x + barBox.width + 0.5);
       }
-      const zoomBox = (await page.locator(".teamwork-zoom-pill").boundingBox())!;
-      expect(zoomBox.y + zoomBox.height, `${lang} ${width}px zoom pill clears command bar`).toBeLessThanOrEqual(barBox.y + 0.5);
+      const zoom = page.locator(".teamwork-zoom-pill");
       const minimap = page.locator(".teamwork-minimap");
-      if (await minimap.isVisible()) {
+      if (width <= maxCompactWidth) {
+        await expect(zoom).toBeHidden();
+        await expect(minimap).toBeHidden();
+      } else {
+        await expect(zoom).toBeVisible();
+        await expect(minimap).toBeVisible();
+        const zoomBox = (await zoom.boundingBox())!;
         const minimapBox = (await minimap.boundingBox())!;
+        expect(zoomBox.y + zoomBox.height, `${lang} ${width}px zoom pill clears command bar`).toBeLessThanOrEqual(barBox.y + 0.5);
         expect(minimapBox.y + minimapBox.height, `${lang} ${width}px minimap clears command bar`).toBeLessThanOrEqual(barBox.y + 0.5);
       }
       await bar.screenshot({ path: info.outputPath("command-bar.png") });
     });
   }
 
-  for (const [lang, width, height] of [["zh", 700, 900], ["en", 700, 900], ["zh", 390, 844], ["en", 390, 844]] as const) {
-    test(`zoom controls and minimap clear wrapped command bar (${lang}, ${width}px)`, async ({ page }) => {
+  for (const [lang, width, height] of [
+    ["zh", 768, 900], ["en", 768, 900], ["zh", 700, 900], ["en", 700, 900], ["zh", 390, 844], ["en", 390, 844],
+  ] as const) {
+    const compact = width <= maxCompactWidth;
+    const overlayBehavior = compact ? "hides canvas overlays" : "keeps canvas overlays clear";
+    test(`wrapped command bar ${overlayBehavior} (${lang}, ${width}px)`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       await page.goto(`${baseUrl}?layout=row${lang === "en" ? "&lang=en" : ""}`);
-      if (width <= 420) {
-        await page.getByRole("button", { name: lang === "en" ? /collapse/i : "收起左侧会话栏" }).click();
-      }
+      await expect(page.locator(".teamwork-node")).toHaveCount(3);
+      const topBar = page.locator(".teamwork-topbar");
       const bar = page.locator(".teamwork-command-bar");
       const zoom = page.locator(".teamwork-zoom-pill");
+      const zoomIn = zoom.getByRole("button", { name: lang === "en" ? "Zoom in" : "放大画布", exact: true });
+      const zoomOut = zoom.getByRole("button", { name: lang === "en" ? "Zoom out" : "缩小画布", exact: true });
       const minimap = page.locator(".teamwork-minimap");
-      await expect(bar).toBeVisible();
-      await expect(zoom).toBeVisible();
-      await expect(minimap).toBeVisible();
+      if (compact) {
+        await expect(topBar.getByRole("button", { name: expandPaletteLabels[lang], exact: true })).toBeVisible();
+      }
+      const goal = bar.locator(".teamwork-goal-input");
+      const run = bar.locator(".teamwork-command-row .teamwork-btn.is-primary");
       const policySelect = bar.locator("select").nth(1);
+      await expect(policySelect).toBeEnabled();
       for (const value of await policySelect.locator("option").evaluateAll(options => options.map(option => (option as HTMLOptionElement).value))) {
         await policySelect.selectOption(value);
-        // ResizeObserver updates `--teamwork-command-height` on the next animation frame.
-        await expect.poll(async () => {
-          const barBox = (await bar.boundingBox())!;
-          const zoomBox = (await zoom.boundingBox())!;
-          const minimapBox = (await minimap.boundingBox())!;
-          return Math.max(zoomBox.y + zoomBox.height - barBox.y, minimapBox.y + minimapBox.height - barBox.y);
-        }, { message: `${lang} ${width}px ${value} overlays clear command bar` }).toBeLessThanOrEqual(0.5);
+        await expect(policySelect).toHaveValue(value);
+        const goalBox = (await goal.boundingBox())!;
+        const runBox = (await run.boundingBox())!;
+        expect(goalBox.y + goalBox.height, "goal and run button are on separate rows").toBeLessThanOrEqual(runBox.y + 0.5);
+        if (compact) {
+          await expect(zoom).toBeHidden();
+          await expect(minimap).toBeHidden();
+        } else {
+          await expect(zoomIn).toBeVisible();
+          await expect(zoomOut).toBeVisible();
+          await expect(minimap).toBeVisible();
+          // ResizeObserver updates the overlay offsets after the bar changes height.
+          await expect.poll(async () => {
+            const topBox = (await topBar.boundingBox())!;
+            const barBox = (await bar.boundingBox())!;
+            const overlayBoxes = await Promise.all([zoom, zoomIn, zoomOut, minimap].map(locator => locator.boundingBox()));
+            return Math.max(...overlayBoxes.map(box => box
+              ? Math.max(topBox.y + topBox.height - box.y, box.y + box.height - barBox.y)
+              : Infinity));
+          }, { message: `${lang} ${width}px ${value} overlays clear both bars` }).toBeLessThanOrEqual(0.5);
+        }
+      }
+      if (!compact) {
+        const world = page.locator(".teamwork-canvas-world");
+        const canvasScale = () => world.evaluate(el => new DOMMatrixReadOnly(getComputedStyle(el).transform).a);
+        const initialScale = await canvasScale();
+        await zoomIn.click();
+        await expect.poll(canvasScale).toBeCloseTo(initialScale + 0.1);
+        await zoomOut.click();
+        await expect.poll(canvasScale).toBeCloseTo(initialScale);
       }
     });
   }
-
-  const collapsePaletteLabels = {
-    zh: "收起左侧会话栏",
-    en: "Collapse left sessions panel",
-    ja: "左セッションパネルを折りたたむ",
-  } as const;
 
   for (const [lang, width, height, pastLabel, watchLabel, reuseLabel, sheetFillLabel, sheetRunLabel, sheetHint] of [
     ["zh", 1280, 820, "历史目标", "监听流", "填入目标", "填入", "记录", "点一条填入目标框"],
@@ -106,8 +153,9 @@ test.describe("Team work command bar", () => {
     test(`shows latest run goal, reuses a past goal, stays inside stage, and keeps drawer history readable (${lang}, ${width}x${height})`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       await page.goto(`${baseUrl}?pastGoals=1${lang === "zh" ? "" : `&lang=${lang}`}`);
-      if (width <= 760) {
-        await page.getByRole("button", { name: collapsePaletteLabels[lang] }).click();
+      const isMobile = width <= maxCompactWidth;
+      if (isMobile) {
+        await expect(page.getByRole("button", { name: expandPaletteLabels[lang], exact: true })).toBeVisible();
       }
       const stage = page.locator(".teamwork-stage-wrap");
       const bar = page.locator(".teamwork-command-bar");
@@ -152,7 +200,6 @@ test.describe("Team work command bar", () => {
       const historyBtn = bar.locator(".teamwork-past-goals-btn");
       await expect(historyBtn).toContainText(pastLabel);
       await historyBtn.click();
-      const isMobile = width <= 760;
       const popover = isMobile
         ? page.locator(".teamwork-past-goals-popover")
         : bar.locator(".teamwork-past-goals-popover");
@@ -326,8 +373,8 @@ test.describe("Team work command bar", () => {
     test(`stacks past-goals popover above open node inspector and delivers clicks (${width}x${height})`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       await page.goto(`${baseUrl}?pastGoals=1`);
-      if (width <= 760) {
-        await page.getByRole("button", { name: collapsePaletteLabels.zh }).click();
+      if (width <= maxCompactWidth) {
+        await expect(page.getByRole("button", { name: expandPaletteLabels.zh, exact: true })).toBeVisible();
       }
       // Select a node to open the node inspector.
       await page.locator(".teamwork-node").first().focus();
