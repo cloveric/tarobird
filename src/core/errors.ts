@@ -11,6 +11,7 @@ import { AntigravityCommandStreamInterruptedError, EngineCancellationUnconfirmed
 import { formatCoreFileSize, isCoreAttachmentTooLargeError } from "./files.js";
 import { isChineseLocale, type Locale } from "../runtime/locale.js";
 import { hostT } from "../locales/index.js";
+import { redactCoreErrorDetail } from "./redaction.js";
 import { EngineRecoveryBudgetError, EngineRecoveryExhaustedError, EngineRecoveryUnconfirmedError } from "../runtime/engine-recovery.js";
 import { DeepSeekHarnessRunFailure } from "../codex/deepseek-harness-failure.js";
 import { DeepSeekHarnessRpcError } from "../codex/deepseek-harness-protocol.js";
@@ -27,7 +28,7 @@ const ATTACHMENT_KIND_KEYS: Record<string, string> = {
 /**
  * An oversize inbound attachment gets its own message: the generic file-workflow
  * text ("换一个文件") does not tell the user what actually happened, and the
- * generic prepare text ("准备飞书消息时失败") is actively misleading.
+ * generic prepare text ("准备这条消息时失败") is actively misleading.
  */
 function renderCoreAttachmentTooLarge(error: unknown, locale: Locale): string | undefined {
   if (!isCoreAttachmentTooLargeError(error)) {
@@ -36,7 +37,7 @@ function renderCoreAttachmentTooLarge(error: unknown, locale: Locale): string | 
   const size = formatCoreFileSize(error.attachmentBytes);
   const limit = formatCoreFileSize(error.limitBytes);
   const kind = hostT(locale, ATTACHMENT_KIND_KEYS[error.attachmentKind] ?? "文件");
-  return hostT(locale, "这个{0} {1}，超过飞书机器人可下载的上限（{2}），请压缩或切分后再发。", kind, size, limit);
+  return hostT(locale, "这个{0} {1}，超过可接收的附件上限（{2}），请压缩或切分后再发。", kind, size, limit);
 }
 
 /** Recovers the engine failure category from the user-facing text this module
@@ -272,11 +273,29 @@ function renderCoreErrorText(
   }
 
   switch (phase) {
-    case "prepare":
-      return hostT(locale, "错误：准备飞书消息时失败，请稍后重试。");
+    case "prepare": {
+      const reason = prepareFailureReason(error);
+      return reason
+        ? hostT(locale, "错误：准备这条消息时失败（{0}），请稍后重试。", reason)
+        : hostT(locale, "错误：准备这条消息时失败，请稍后重试。");
+    }
     case "tool":
-      return hostT(locale, "错误：飞书工具执行失败，详细原因已记录到日志。");
+      return hostT(locale, "错误：工具执行失败，详细原因已记录到日志。");
     case "engine":
       return hostT(locale, "错误：本轮运行失败，详细原因已记录到日志。");
   }
+}
+
+/** The unclassified prepare failure used to say only "retry later", while the
+ * real cause (for example a Windows EPERM on the attachment write) stayed in the
+ * Host timeline the App user often cannot reach. Show one short, redacted line;
+ * absolute paths shrink to their last segment so no home directory leaks. */
+function prepareFailureReason(error: unknown): string | undefined {
+  const line = redactCoreErrorDetail(error).split(/\r?\n/, 1)[0]?.trim();
+  if (!line) return undefined;
+  const short = line
+    .replace(/'([^']+)'/g, (match, quoted: string) => /[\\/]/.test(quoted) ? `'${quoted.split(/[\\/]/).filter(Boolean).at(-1) ?? ""}'` : match)
+    .replace(/(?:[A-Za-z]:[\\/]|\\\\)[^'"\s]*/g, (match) => match.split(/[\\/]/).filter(Boolean).at(-1) ?? match)
+    .replace(/(?<![\w.])\/(?:[^/'"\s]+\/)+([^/'"\s]*)/g, (_match, last: string) => last);
+  return short.length > 160 ? `${short.slice(0, 159)}…` : short;
 }

@@ -33,7 +33,7 @@ export type DownloadedCoreAttachment = {
  *
  * Feishu's `im.v1.messageResource.get` refuses very large resources with a bare
  * HTTP 400, and the whole body is buffered in memory here before it is written
- * to disk — so a 100 MB+ send used to surface as the generic "准备飞书消息时失败"
+ * to disk — so a 100 MB+ send used to surface as the generic "准备这条消息时失败"
  * after a pointless download attempt. 100 MB is the documented bridge-side cap:
  * anything above it is refused up front with an actionable message.
  */
@@ -224,7 +224,7 @@ async function downloadCoreAttachmentBody(
   } catch (error) {
     if (isCoreAttachmentTooLargeError(error)) throw error;
     // The SDK surfaces a refused resource as a bare HTTP 400, which used to
-    // fall through classifyFailure into the generic "准备飞书消息时失败".
+    // fall through classifyFailure into the generic "准备这条消息时失败".
     // Name the failure so it classifies as file-workflow and the user is told
     // to try a different/smaller file.
     const detail = error instanceof Error ? error.message : String(error);
