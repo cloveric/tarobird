@@ -56,7 +56,19 @@ without altering the signed wire SDP, and attests encoded frame timestamps via
 exact `meta.timestamp` (VP8) or a sound 90 kHz RTP clock interval proof
 `[cMin, cMax]` (hardware H.264) so delayed pre-reset or stale frames can never
 pass freshness or generation checks. The viewer sets `playoutDelayHint = 0` and
-`jitterBufferTarget = 0` when supported, and optionally opens a
+`jitterBufferTarget = 0` when supported. Those two only lower the minimum
+delay, so since [Issue #747](https://github.com/cloveric/tarobird/issues/747)
+the desktop App also forces one WebRTC field trial before Electron is ready
+(`client/electron/screen-rtc-trials.mjs`): its screen sender marks every frame
+with a playout delay of 0, so a viewer shows a frame when it arrives instead
+of after the jitter buffer. On a LAN route the sender also pins its bandwidth
+estimate at five times the encoder ceiling, so the pacer does not queue an
+encoder overshoot. It gives that pin up for the rest of the session, back to
+the adaptive estimate, when the receiver's reports show the link cannot carry
+it (sustained loss, retransmission or round-trip time); other routes always
+use the adaptive estimate.
+Measurements and limits are in
+[remote-screen-udp-lan-latency.md](remote-screen-udp-lan-latency.md). The viewer optionally opens a
 DTLS-authenticated `"screen-input"` ordered DataChannel (strictly gated by
 `screenRtcInput=1`, pinned to one single input transport per control lease so
 key/button releases never reorder across UDP and TCP, settling held keys via

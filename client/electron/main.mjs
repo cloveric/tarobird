@@ -21,10 +21,13 @@ import { ScreenCaptureHost, desktopSource } from './screen-capture-host.mjs';
 import { desktopScreenTicket } from './screen-host-control.mjs';
 import { ScreenIndicator } from './screen-indicator.mjs';
 import { DesktopQuitHost, queryWorkingBots } from './quit-host.mjs';
+import { applyScreenRtcFieldTrials } from './screen-rtc-trials.mjs';
 
 const { app, protocol, ipcMain, dialog } = electron;
 app.setName('TaroBird');
 app.enableSandbox();
+// Before `ready`: remote-screen UDP shows each frame on arrival (#747).
+applyScreenRtcFieldTrials(app.commandLine);
 protocol.registerSchemesAsPrivileged(SCHEMES);
 async function failStartup(error) {
   const code = error instanceof Error ? error.message.slice(0, 512) : 'desktop_start_failed';

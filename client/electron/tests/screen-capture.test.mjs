@@ -1059,12 +1059,60 @@ test('ScreenRtcSender zero-copy VideoFrame clone, 90 kHz interval proof (no dela
     assert.equal(frame.powerEfficient, true);
   }
 
+  // #747: the LAN estimate is pinned. Three bad receiver reports in a row give
+  // the pin up: the same offer is applied again with the adaptive hints and
+  // answered locally, once; the encoder ceiling is left alone.
+  {
+    const f = await makeFixture();
+    let at = 0, fractionLost = 0.2, answered = 0;
+    f.peerRef.getStats = async () => new Map([
+      ['out', { type: 'outbound-rtp', kind: 'video', encoderImplementation: 'VideoToolbox', timestamp: at, bytesSent: at * 1000, retransmittedBytesSent: 0 }],
+      ['rin', { type: 'remote-inbound-rtp', kind: 'video', timestamp: at, fractionLost }],
+    ]);
+    const setLocalDescription = f.peerRef.setLocalDescription.bind(f.peerRef);
+    f.peerRef.setLocalDescription = async description => { answered += 1; return setLocalDescription(description); };
+    const report = async (fresh = true) => { if (fresh) at += 1000; f.peerRef.onconnectionstatechange(); await tick(); };
+    await report();
+    await report();
+    await report(false);
+    assert.equal(f.remoteOfferReceived.length, 1, 'two bad reports, one of them read twice, change nothing');
+    fractionLost = 0;
+    await report();
+    fractionLost = 0.2;
+    await report();
+    await report();
+    assert.equal(f.remoteOfferReceived.length, 1, 'a clean report in between starts the count again');
+    await report();
+    assert.equal(f.remoteOfferReceived.length, 2, 'the third bad report in a row applies the offer again');
+    assert.ok(f.remoteOfferReceived[1].includes('x-google-start-bitrate=4000;x-google-min-bitrate=1000;x-google-max-bitrate=10000'), 'with the adaptive hints');
+    const withoutHints = sdp => sdp.replace(/;?x-google-[a-z-]+=\d+/g, '');
+    assert.equal(withoutHints(f.remoteOfferReceived[1]), withoutHints(f.remoteOfferReceived[0]), 'and nothing else in it changed');
+    assert.equal(answered, 1, 'and answers it locally');
+    assert.equal(f.setParamsCalls.length, 1, 'the encoder ceiling is left alone');
+    for (let index = 0; index < 5; index += 1) await report();
+    assert.equal(f.remoteOfferReceived.length, 2, 'it happens once per session');
+    assert.equal(f.sent.filter(message => message.type === 'rtc-failed').length, 0);
+  }
+  // A pin that cannot be given up ends UDP, so the viewer falls back to TCP.
+  {
+    const f = await makeFixture();
+    let at = 0;
+    f.peerRef.getStats = async () => new Map([['rin', { type: 'remote-inbound-rtp', kind: 'video', timestamp: at, fractionLost: 0.5 }]]);
+    f.peerRef.setRemoteDescription = async () => { throw new Error('refused'); };
+    for (let index = 0; index < 3; index += 1) { at += 1000; f.peerRef.onconnectionstatechange(); await tick(); }
+    assert.equal(f.sent.filter(message => message.type === 'rtc-failed').length, 1);
+    assert.equal(f.peerRef.closed, true);
+  }
+
   // Case 1 (calibrated): Gen 1 encodes frame 0, then a Gen 1 keyframe is delayed 2.05s across onGeneration(2).
   // Must NOT re-stamp the delayed Gen 1 keyframe as Gen 2 or fresh captureMs!
   {
     const f = await makeFixture();
     assert.equal(f.genTrack.contentHint, '', 'WebRTC track clears text contentHint');
     assert.ok(f.remoteOfferReceived[0].includes('x-google-start-bitrate='), 'local remote offer receives start bitrate hint');
+    // #747: on a LAN route the estimate (which also sets the pacing rate) is
+    // pinned at five times the encoder ceiling; the encoder ceiling stays.
+    assert.ok(f.remoteOfferReceived[0].includes('x-google-start-bitrate=50000;x-google-min-bitrate=50000;x-google-max-bitrate=50000'), 'LAN offer pins the estimate above the encoder ceiling');
     assert.equal(f.setParamsCalls[0].encodings[0].maxBitrate, 10_000_000);
     assert.equal(f.setParamsCalls[0].encodings[0].maxFramerate, 60);
     f.peerRef.onconnectionstatechange();
