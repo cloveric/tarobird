@@ -456,8 +456,15 @@ export function safeSegment(value: string): string {
 }
 
 function safeFileName(value: string): string {
-  const base = path.basename(value).replace(/[/\\:]/g, "_");
-  // basename(".." ) === "..", and dots survive the replace above — reject all-dot
+  // A name taken from a download link keeps its query ("clip.mp4?sign=…&t=…").
+  // The query is never part of the file name, so drop it before sanitising.
+  const unqueried = value.replace(/^(.*\.[A-Za-z0-9]{1,8})\?[^?]*=.*$/s, "$1");
+  // Windows refuses <>:"|?* and control characters in a name, a trailing dot
+  // or space, and device names (CON, NUL, COM1…). One such character used to
+  // fail the whole turn with ENOENT on a Windows Host (#842).
+  let base = path.basename(unqueried).replace(/[/\\:<>"|?*\u0000-\u001f]/g, "_").replace(/[. ]+$/, "");
+  if (/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i.test(base)) base = `_${base}`;
+  // basename("..") === "..", and dots survive the replace above — reject all-dot
   // names so an attachment file_name of ".."/"." can't traverse out of input/.
   if (!base || /^\.+$/.test(base)) {
     return "attachment";
