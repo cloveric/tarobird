@@ -35,7 +35,7 @@ import { BotSettings } from "./BotSettings.js";
 import { useSidebarBotSettings } from "./SidebarBotSettings.js";
 import { findSidebarBotSettingsReturnTarget, isLiveConversation, resolveConversationSettingsBots, resolveSidebarBotSettingsTargets, type HostedSidebarBotSettingsRequest, type SidebarBotSettingsRequest } from "./conversation-bot-settings.js";
 import { RuntimeHostContext } from "./RuntimeHost.js";
-export type SidebarSlice = { kind: "bot"; id: string } | { kind: "conversation"; id: string; inbox?: InboxRow; /** 最近: the Host name sits under the time. */ hostUnderTime?: boolean } | { kind: "folders" } | { kind: "folder"; folderId: string | null; crossHost: CrossHostFolderActionsContext };
+export type SidebarSlice = { kind: "bot"; id: string } | { kind: "conversation"; id: string; inbox?: InboxRow; recent?: boolean; /** 最近: the Host name sits under the time. */ hostUnderTime?: boolean } | { kind: "folders" } | { kind: "folder"; folderId: string | null; crossHost: CrossHostFolderActionsContext };
 
 export type ConversationSelection = {
   selected: ReadonlySet<string>; ready: boolean; key: (id: string) => string;
@@ -46,6 +46,7 @@ export type ConversationSelection = {
 export const ConversationList = memo(function ConversationList({ connection, hostId, hostName, slice, showHostBadge = false, showDisconnectedBots = false, visible = true, layout = "bots", selection, filtered = false, inboxFilter, retainedConversationId, conversations, bots, selected, pins, globalPins = [], showGlobalPins = true, activity, select, newChat, openBot }: { connection: HubConnection; hostId?: string; hostName?: string; slice?: SidebarSlice; showHostBadge?: boolean; showDisconnectedBots?: boolean; visible?: boolean; layout?: SidebarLayout; selection?: ConversationSelection; filtered?: boolean; inboxFilter?: InboxFilter; retainedConversationId?: string; conversations: Conversation[]; bots: Bot[]; selected: string; pins: string[]; globalPins?: string[]; showGlobalPins?: boolean; activity: Record<string, ConversationActivity>; select: (id: string) => void; newChat: (botId: string) => void; openBot: (botId: string, destination: "capabilities" | "operations") => void }) {
   const drafts = useDraftPreviews(connection.cache);
   const sourceHost = showHostBadge && hostName ? <HostSourceBadge name={hostName}/> : null;
+  const recent = slice?.kind === "conversation" && slice.recent;
   const hostUnderTime = slice?.kind === "conversation" && !!slice.hostUnderTime && !!hostName;
   const bulk = useConversationBulk();
   const locale = useLocale(); const labels = useBotLabels(); const prefix = useId();
@@ -208,7 +209,7 @@ export const ConversationList = memo(function ConversationList({ connection, hos
   // Nested rows sit on their parent's guide line: the Bot or group avatar above
   // already identifies them, so chats show text only and topics a "#".
   const row = (c: Conversation, nested = false, inbox?: InboxRow) => {
-    const current = selected === c.id || c.id === parent && !globalPinSet.has(selected) && (!!inbox || !effectiveFiltered && topicFolds.collapsed.has(c.id));
+    const current = selected === c.id || !recent && c.id === parent && !globalPinSet.has(selected) && (!!inbox || !effectiveFiltered && topicFolds.collapsed.has(c.id));
     const bot = c.botIds[0] ? botsById.get(c.botIds[0]) : undefined;
     const online = state.status === "online" && c.botIds.some((id) => !!botsById.get(id)?.online);
     const groupChildren = childrenByParent.get(c.id) ?? [];
@@ -216,11 +217,11 @@ export const ConversationList = memo(function ConversationList({ connection, hos
     const unread = inbox?.unread ?? (Object.keys(activity[c.id]?.unread ?? {}).length + (!effectiveFiltered && topicFolds.collapsed.has(c.id) ? children.reduce((sum, child) => sum + Object.keys(activity[child.id]?.unread ?? {}).length, 0) : 0));
     // A row that counts its folded topics' unread opens where that unread is
     // (not in the ADHD picker, where a click adds the row itself to a panel).
-    const foldsTopics = !selection && (!!inbox || !c.parentId && !effectiveFiltered && topicFolds.collapsed.has(c.id));
-    const parentName = c.parentId && (pinSet.has(c.id) || globalPinSet.has(c.id)) ? conversationsById.get(c.parentId)?.title : undefined;
+    const foldsTopics = !recent && !selection && (!!inbox || !c.parentId && !effectiveFiltered && topicFolds.collapsed.has(c.id));
+    const parentName = recent ? inbox?.parentTitle : c.parentId && (pinSet.has(c.id) || globalPinSet.has(c.id)) ? conversationsById.get(c.parentId)?.title : undefined;
     // Nested rows show a preview only when there is one: the parent row already
     // carries the Bot's model/engine, so children do not repeat it (or "独立话题").
-    const draftPreview = listDraftPreview(c, conversations, drafts, !!inbox || !effectiveFiltered && !!topicFolds.collapsed.has(c.id));
+    const draftPreview = listDraftPreview(c, conversations, drafts, !recent && (!!inbox || !effectiveFiltered && !!topicFolds.collapsed.has(c.id)));
     const detail = draftPreview ? <DraftPreviewText text={draftPreview}/> : inbox ? (inbox.preview ? <ReferencePreview text={inbox.previewTopic ? t("{0}：{1}", inbox.previewTopic, inbox.preview) : inbox.preview}/> : t("暂无消息")) : activity[c.id]?.preview ? <ReferencePreview text={conversationPreview(conversationActivityPreview(activity[c.id]))}/> : nested ? undefined : c.parentId ? t("独立话题") : c.type === "group" ? t("{0} 个话题 · {1} 个 Bot", children.length, c.botIds.length + (c.remoteMemberCount ?? c.remoteAvatarMembers?.length ?? 0)) : bot?.model || bot?.engine || "TaroBird";
     // Inbox rows put the host label on this preview line, so it never narrows the title line.
     const preview = (parentName || detail) && <small>{parentName && `${parentName} · `}{detail}</small>;
