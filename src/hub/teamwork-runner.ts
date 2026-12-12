@@ -7,7 +7,7 @@ import { CHUNK_BYTES, blocksText, idSchema, uploadSchema, type Block, type Conve
 import { BOT_MESSAGE_ATTACHMENT_LIMIT } from "../client-protocol/bot-message-delivery.js";
 import { parseStoredDeliveryTurnOutcome, type BotMessageTarget } from "../client-protocol/bot-messages.js";
 import { messageAttachmentIds } from "../client-protocol/forwarding.js";
-import { hasPendingTeamworkCard } from "../client-protocol/teamwork-confirmation.js";
+import { hasPendingTeamworkCard, teamworkConfirmedFiles } from "../client-protocol/teamwork-confirmation.js";
 import { readTeamworkConfirmation } from "./teamwork-confirmation.js";
 import { anyRun, isRunActive } from "../client-protocol/run.js";
 import {
@@ -393,7 +393,8 @@ export class HubTeamworkRunner {
         const completed = outputRows.filter(reply => {
           if (reply.status !== "complete") return false;
           if (interactiveCardMessageIds.has(reply.id) || hasPendingTeamworkCard(reply.blocks) || isTeamworkAuditText(blocksText(reply.blocks))) return false;
-          return !!teamworkReplyText(reply) || messageAttachmentIds(reply.blocks).size > 0;
+          return !!teamworkReplyText(reply) || messageAttachmentIds(reply.blocks).size > 0 ||
+            teamworkConfirmedFiles(reply.blocks).length > 0;
         });
         if (!anyActive && replies.some(reply => reply.status === "error" || (!deliveryOutcome && teamworkReplyFailed(reply)))) {
           if (teamworkTurn && delivery?.status === "pending") {

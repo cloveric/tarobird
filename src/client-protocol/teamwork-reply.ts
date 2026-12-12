@@ -2,7 +2,7 @@ import { answerFollowup } from "./answer-followup.js";
 import { blocksText, type Block, type Message } from "./index.js";
 import { hasPendingCardAction } from "./message-clear.js";
 import { anyRun, isRunActive, nativeRun, runFinalAnswer } from "./run.js";
-import { isTeamworkConfirmationCard } from "./teamwork-confirmation.js";
+import { isTeamworkConfirmationCard, teamworkConfirmedFiles } from "./teamwork-confirmation.js";
 import { isTeamworkAuditText } from "./teamwork-question.js";
 
 type Reply = { status: string; blocks: Message["blocks"] };
@@ -72,6 +72,9 @@ export function teamworkFinalReply<T extends Reply>(replies: readonly T[]): { re
   for (let i = replies.length - 1; i >= 0; i--) {
     const reply = replies[i]!;
     const text = teamworkReplyText(reply);
+    // For a file-only answer preserve the receipt-bearing card as the retry
+    // anchor. A sibling filename is neither the answer nor proof of approval.
+    if (reply.status === "complete" && teamworkConfirmedFiles(reply.blocks).length) return { reply, text };
     if (!text) continue;
     if (reply.blocks.some(block => block.type === "card" && !!runFinalAnswer(block))) return { reply, text };
     latest ??= { reply, text };
