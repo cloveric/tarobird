@@ -300,7 +300,7 @@ describe("remote screen target cursor hiding (issue #759 Part B)", () => {
 
     const modern = mkConnection(true);
     await modern.conn.screenStatus();
-    expect(modern.screenRequest).toHaveBeenLastCalledWith("/api/screens/status?includeWindows=1&includeHideCursor=1");
+    expect(modern.screenRequest).toHaveBeenLastCalledWith("/api/screens/status?includeWindows=1&includeLinux=1&includeHideCursor=1");
     await modern.conn.screenOpen({ desktopId: "desktop_1", displayId: "display", displayRevision: 1, requestId: "req_1", codecs: ["vp8"] }, true, true);
     expect(modern.screenRequest.mock.calls.at(-1)?.[0]).toContain("&screenCursor=1&screenHideCursor=1");
     await modern.conn.screenOpen({ desktopId: "desktop_1", displayId: "display", displayRevision: 1, requestId: "req_2", codecs: ["vp8"] }, true, false);
@@ -308,7 +308,7 @@ describe("remote screen target cursor hiding (issue #759 Part B)", () => {
 
     const legacy = mkConnection(false);
     await legacy.conn.screenStatus();
-    expect(legacy.screenRequest).toHaveBeenLastCalledWith("/api/screens/status?includeWindows=1");
+    expect(legacy.screenRequest).toHaveBeenLastCalledWith("/api/screens/status?includeWindows=1&includeLinux=1");
     await legacy.conn.screenOpen({ desktopId: "desktop_1", displayId: "display", displayRevision: 1, requestId: "req_3", codecs: ["vp8"] }, true, true);
     expect(legacy.screenRequest.mock.calls.at(-1)?.[0]).not.toContain("screenHideCursor");
   });
