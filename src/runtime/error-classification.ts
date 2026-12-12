@@ -449,7 +449,7 @@ export function classifyFailure(error: unknown): FailureCategory {
     text.includes("telegram api request failed for downloadfile") ||
     // Lark equivalent: an inbound Feishu attachment over the documented
     // download limit. Without this branch it fell through to "unknown" and the
-    // user got the generic "failed to prepare the Lark message" instead of a
+    // user got the generic "failed to prepare this message" instead of a
     // message telling them to compress or split the file.
     text.includes("lark attachment is too large to download")
   ) {
