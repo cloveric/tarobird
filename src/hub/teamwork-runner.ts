@@ -23,13 +23,15 @@ import {
   teamworkPendingApprovalSchema,
   type TeamworkPendingApproval,
   teamworkStopRunSchema,
+  teamworkTextReplyInputSchema,
+  type TeamworkTextReplyInput,
   type TeamworkEdge,
   type TeamworkNode,
   type TeamworkRun,
   type TeamworkWorkflow,
 } from "../client-protocol/teamwork.js";
 import type { TeamworkTurn } from "../client-protocol/teamwork-turn.js";
-import { isTeamworkAuditText } from "../client-protocol/teamwork-question.js";
+import { isTeamworkAuditText, teamworkTextQuestionExcerpt } from "../client-protocol/teamwork-question.js";
 import { TeamworkReplyInactivity, teamworkReplyContent, type TeamworkInputStatus } from "../client-protocol/teamwork-progress.js";
 import { teamworkFinalReply, teamworkReplyFailed, teamworkReplyText } from "../client-protocol/teamwork-reply.js";
 import { botMessageInputClientId, messageHostId, teamworkProgressSchema, type BotMessages } from "./bot-messages.js";
@@ -95,6 +97,8 @@ interface NodeTurnOutcome {
  * and durable local + Hub-to-Hub cross-host execution (with attachment forwarding) that survives closing the Desktop App. */
 export class HubTeamworkRunner {
   private readonly activeControllers = new Map<string, AbortController>();
+  /** Local nodes paused on a plain-text question, keyed by run and node. */
+  private readonly textReplies = new Map<string, { userId: string; workflowId: string; answer: (input: TeamworkTextReplyInput) => Promise<void> }>();
   private closing = false;
 
   constructor(
@@ -137,6 +141,16 @@ export class HubTeamworkRunner {
     this.activeControllers.get(runId)?.abort();
     const cancellation = await this.cancelStoppedWork(run);
     return input.cancellationReceipt ? { ...run, cancellation } : run;
+  }
+
+  /** Answer a node paused on a plain-text question: reply as the owner, or accept the reply as the output. */
+  async answerTextQuestion(userId: string, workflowId: string, runId: string, raw: unknown): Promise<void> {
+    const input = teamworkTextReplyInputSchema.parse(raw ?? {});
+    const waiter = this.textReplies.get(`${runId}:${input.nodeId}`);
+    if (!waiter || waiter.userId !== userId || waiter.workflowId !== workflowId) {
+      throw new HubError("teamwork_text_reply_not_waiting", 409);
+    }
+    await waiter.answer(input);
   }
 
   async cancelStoppedWork(run: TeamworkRun): Promise<TeamworkCancellation> {
@@ -252,101 +266,173 @@ export class HubTeamworkRunner {
     await onInputUpdated({ lastInputMessageId: sent.message.id });
     this.hooks.onBotDispatchNeeded(node.botId);
 
-    const inactivity = new TeamworkReplyInactivity();
+    let inactivity = new TeamworkReplyInactivity();
     const pollMs = Math.max(10, this.hooks.pollMs ?? HUB_POLL_MS);
     const interactiveCardMessageIds = new Set<string>();
     const observedConfirmations = new Set<string>();
     let firstProvisionalFailureAt: number | undefined;
     let checkedExecution = false;
-    while (!signal.aborted) {
-      await sleep(Math.min(pollMs, inactivity.remainingMs), undefined, { signal });
-      const { delivery, replies, confirmation } = await this.store.db.serial(async () => ({
-        delivery: await this.store.db.get<{ status: string; outcome_json: string | null }>(
-          "SELECT status,outcome_json FROM deliveries WHERE message_id=? AND bot_id=?",
-          [sent.message.id, node.botId],
-        ),
-        ...await readTeamworkConfirmation(this.store, conversationId, node.botId, sent.message.id, observedConfirmations),
-      }));
-      signal.throwIfAborted();
-      for (const reply of replies) {
-        inactivity.observe(reply.id, reply.version, () => teamworkReplyContent(reply.blocks));
-        if (hasPendingTeamworkCard(reply.blocks)) interactiveCardMessageIds.add(reply.id);
+    // The input this turn waits on. An owner reply to a text question replaces it.
+    let inputMessageId = sent.message.id;
+    let textPause: { output: string; messageId: string; localAttachmentIds: string[]; accepted?: boolean } | undefined;
+    let textReplyBusy = false;
+    const waiterKey = `${runId}:${node.id}`;
+    const adoptInput = async (messageId: string, clientMsgId: string | undefined) => {
+      inputMessageId = messageId;
+      textPause = undefined;
+      // Confirmation cards seen under the previous input do not gate the new one.
+      observedConfirmations.clear();
+      inactivity = new TeamworkReplyInactivity();
+      checkedExecution = false;
+      firstProvisionalFailureAt = undefined;
+      if (this.textReplies.get(waiterKey)?.answer === answerText) this.textReplies.delete(waiterKey);
+      await onApproval(undefined);
+      await onInputUpdated({ ...(clientMsgId ? { lastInputClientMsgId: clientMsgId } : {}), lastInputMessageId: messageId });
+    };
+    const answerText = async (answer: TeamworkTextReplyInput) => {
+      const pause = textPause;
+      if (signal.aborted || !pause || pause.accepted || answer.messageId !== pause.messageId) {
+        throw new HubError("teamwork_text_reply_not_waiting", 409);
       }
-      if (delivery?.status === "failed" || delivery?.status === "cancelled") {
-        throw new Error(`delivery_${delivery.status}`);
+      if (textReplyBusy) throw new HubError("teamwork_text_reply_busy", 409);
+      if (answer.text === undefined) {
+        pause.accepted = true;
+        return;
       }
-      const deliveryOutcome = parseStoredDeliveryTurnOutcome(delivery?.outcome_json);
-      const activeScoped = replies.some(({ blocks }) => hasActiveRunCard(blocks, true));
-      // An explicitly unfinished workflow reply has no handoff even if the
-      // original chat still has an active review that can report later.
-      if (deliveryOutcome && deliveryOutcome.outcome !== "completed"
-        && (!activeScoped || teamworkTurn && deliveryOutcome.outcome === "incomplete")) {
-        throw new Error(`bot_turn_${deliveryOutcome.outcome}`);
+      textReplyBusy = true;
+      try {
+        const replyClientMsgId = newId("twreply");
+        const reply = await this.store.sendMessage(userId, {
+          conversationId,
+          clientMsgId: replyClientMsgId,
+          teamworkTurn,
+          teamworkWork: { sourceKey: this.hooks.localPublicKey, scopeId: runId },
+          text: answer.text,
+          attachments: [],
+          mentions: [node.botId],
+        }, async () => signal.throwIfAborted());
+        if (textPause === pause) await adoptInput(reply.message.id, replyClientMsgId);
+        this.hooks.onBotDispatchNeeded(node.botId);
+      } finally {
+        textReplyBusy = false;
       }
-      if (confirmation.state === "failed" || deliveryOutcome?.outcome === "completed" && replies.some(row => row.status === "error")) {
-        throw new Error("bot_turn_failed");
-      }
-      const approval = confirmation.state === "pending" ? confirmation.approval :
-        !deliveryOutcome || activeScoped
-          ? replies.find(row => row.status !== "error" && hasPendingTeamworkCard(row.blocks))
-          : undefined;
-      await onApproval(approval && ("messageId" in approval ? approval : { messageId: approval.id }));
-      if (approval) {
-        inactivity.renew();
-        continue;
-      }
-      const anyActive = deliveryOutcome ? activeScoped : replies.some(
-        ({ status, blocks }) =>
-          status === "pending" ||
-          status === "streaming" ||
-          hasActiveRunCard(blocks) ||
-          hasPendingTeamworkCard(blocks),
-      );
-      const outputRows = confirmation.state === "ready" ? confirmation.replies : confirmation.state === "ordinary" ? replies : [];
-      const completed = outputRows.filter(reply => {
-        if (reply.status !== "complete") return false;
-        if (interactiveCardMessageIds.has(reply.id) || hasPendingTeamworkCard(reply.blocks) || isTeamworkAuditText(blocksText(reply.blocks))) return false;
-        return !!teamworkReplyText(reply) || messageAttachmentIds(reply.blocks).size > 0;
-      });
-      if (!anyActive && replies.some(reply => reply.status === "error" || (!deliveryOutcome && teamworkReplyFailed(reply)))) {
-        if (teamworkTurn && delivery?.status === "pending") {
-          // The run card can finish before Gateway stores the more specific
-          // workflow outcome. Give that receipt a bounded opportunity to arrive.
-          const now = Date.now();
-          firstProvisionalFailureAt ??= now;
-          const graceRemaining = TURN_OUTCOME_GRACE_MS - (now - firstProvisionalFailureAt);
-          if (graceRemaining > 0) {
-            if (!inactivity.remainingMs) await sleep(Math.min(pollMs, graceRemaining), undefined, { signal });
-            continue;
+    };
+    try {
+      while (!signal.aborted) {
+        await sleep(Math.min(pollMs, inactivity.remainingMs), undefined, { signal });
+        if (textPause) {
+          inactivity.renew();
+          if (textPause.accepted) {
+            const { accepted: _accepted, ...outcome } = textPause;
+            return outcome;
           }
+          if (textReplyBusy) continue;
+          // The owner may also reply in the node's own conversation.
+          const typed = await this.store.db.get<{ id: string; client_msg_id: string | null }>(
+            "SELECT id,client_msg_id FROM messages WHERE conversation_id=? AND author_type='user' AND status!='deleted' AND created_at>(SELECT created_at FROM messages WHERE id=?) ORDER BY created_at DESC,id DESC LIMIT 1",
+            [conversationId, textPause.messageId],
+          );
+          signal.throwIfAborted();
+          if (typed) await adoptInput(typed.id, typed.client_msg_id ?? undefined);
+          continue;
         }
-        throw new Error("bot_turn_failed");
-      }
-      if (!anyActive && delivery?.status === "accepted" && (completed.length || confirmation.state === "ready")) {
-        if (!completed.length) throw new Error("bot_turn_incomplete");
-        const allAttachmentIds = new Set<string>();
-        const texts: string[] = [];
-        for (const reply of completed) {
-          const text = teamworkReplyText(reply);
-          if (text) texts.push(text);
-          for (const attId of messageAttachmentIds(reply.blocks)) allAttachmentIds.add(attId);
-        }
-        return {
-          output: confirmation.state === "ready" ? teamworkFinalReply(completed)?.text ?? "" : texts.join("\n\n"),
-          messageId: completed[completed.length - 1]!.id,
-          localAttachmentIds: [...allAttachmentIds],
-        };
-      }
-      if (inactivity.remainingMs) {
-        checkedExecution = false;
-      } else if (checkedExecution || !this.hooks.readInputStatus) {
-        break;
-      } else {
-        const state = await this.hooks.readInputStatus(node.botId, conversationId, sent.message.id);
+        const { delivery, replies, confirmation } = await this.store.db.serial(async () => ({
+          delivery: await this.store.db.get<{ status: string; outcome_json: string | null }>(
+            "SELECT status,outcome_json FROM deliveries WHERE message_id=? AND bot_id=?",
+            [inputMessageId, node.botId],
+          ),
+          ...await readTeamworkConfirmation(this.store, conversationId, node.botId, inputMessageId, observedConfirmations),
+        }));
         signal.throwIfAborted();
-        // Reread after a negative probe: a terminal reply may have arrived while it ran.
-        checkedExecution = !inactivity.keepWaiting(state);
+        for (const reply of replies) {
+          inactivity.observe(reply.id, reply.version, () => teamworkReplyContent(reply.blocks));
+          if (hasPendingTeamworkCard(reply.blocks)) interactiveCardMessageIds.add(reply.id);
+        }
+        if (delivery?.status === "failed" || delivery?.status === "cancelled") {
+          throw new Error(`delivery_${delivery.status}`);
+        }
+        const deliveryOutcome = parseStoredDeliveryTurnOutcome(delivery?.outcome_json);
+        const activeScoped = replies.some(({ blocks }) => hasActiveRunCard(blocks, true));
+        // An explicitly unfinished workflow reply has no handoff even if the
+        // original chat still has an active review that can report later.
+        if (deliveryOutcome && deliveryOutcome.outcome !== "completed"
+          && (!activeScoped || teamworkTurn && deliveryOutcome.outcome === "incomplete")) {
+          throw new Error(`bot_turn_${deliveryOutcome.outcome}`);
+        }
+        if (confirmation.state === "failed" || deliveryOutcome?.outcome === "completed" && replies.some(row => row.status === "error")) {
+          throw new Error("bot_turn_failed");
+        }
+        const approval = confirmation.state === "pending" ? confirmation.approval :
+          !deliveryOutcome || activeScoped
+            ? replies.find(row => row.status !== "error" && hasPendingTeamworkCard(row.blocks))
+            : undefined;
+        await onApproval(approval && ("messageId" in approval ? approval : { messageId: approval.id }));
+        if (approval) {
+          inactivity.renew();
+          continue;
+        }
+        const anyActive = deliveryOutcome ? activeScoped : replies.some(
+          ({ status, blocks }) =>
+            status === "pending" ||
+            status === "streaming" ||
+            hasActiveRunCard(blocks) ||
+            hasPendingTeamworkCard(blocks),
+        );
+        const outputRows = confirmation.state === "ready" ? confirmation.replies : confirmation.state === "ordinary" ? replies : [];
+        const completed = outputRows.filter(reply => {
+          if (reply.status !== "complete") return false;
+          if (interactiveCardMessageIds.has(reply.id) || hasPendingTeamworkCard(reply.blocks) || isTeamworkAuditText(blocksText(reply.blocks))) return false;
+          return !!teamworkReplyText(reply) || messageAttachmentIds(reply.blocks).size > 0;
+        });
+        if (!anyActive && replies.some(reply => reply.status === "error" || (!deliveryOutcome && teamworkReplyFailed(reply)))) {
+          if (teamworkTurn && delivery?.status === "pending") {
+            // The run card can finish before Gateway stores the more specific
+            // workflow outcome. Give that receipt a bounded opportunity to arrive.
+            const now = Date.now();
+            firstProvisionalFailureAt ??= now;
+            const graceRemaining = TURN_OUTCOME_GRACE_MS - (now - firstProvisionalFailureAt);
+            if (graceRemaining > 0) {
+              if (!inactivity.remainingMs) await sleep(Math.min(pollMs, graceRemaining), undefined, { signal });
+              continue;
+            }
+          }
+          throw new Error("bot_turn_failed");
+        }
+        if (!anyActive && delivery?.status === "accepted" && (completed.length || confirmation.state === "ready")) {
+          if (!completed.length) throw new Error("bot_turn_incomplete");
+          const allAttachmentIds = new Set<string>();
+          const texts: string[] = [];
+          for (const reply of completed) {
+            const text = teamworkReplyText(reply);
+            if (text) texts.push(text);
+            for (const attId of messageAttachmentIds(reply.blocks)) allAttachmentIds.add(attId);
+          }
+          const outcome = {
+            output: confirmation.state === "ready" ? teamworkFinalReply(completed)?.text ?? "" : texts.join("\n\n"),
+            messageId: completed[completed.length - 1]!.id,
+            localAttachmentIds: [...allAttachmentIds],
+          };
+          const excerpt = teamworkTextQuestionExcerpt(outcome.output, workflow.questionPolicy);
+          if (!excerpt) return outcome;
+          // The Bot asked the owner in plain text. Wait for the owner instead of handing the question downstream.
+          textPause = outcome;
+          this.textReplies.set(waiterKey, { userId, workflowId: workflow.id, answer: answerText });
+          await onApproval({ messageId: outcome.messageId, kind: "text_reply", detail: excerpt });
+          continue;
+        }
+        if (inactivity.remainingMs) {
+          checkedExecution = false;
+        } else if (checkedExecution || !this.hooks.readInputStatus) {
+          break;
+        } else {
+          const state = await this.hooks.readInputStatus(node.botId, conversationId, inputMessageId);
+          signal.throwIfAborted();
+          // Reread after a negative probe: a terminal reply may have arrived while it ran.
+          checkedExecution = !inactivity.keepWaiting(state);
+        }
       }
+    } finally {
+      if (this.textReplies.get(waiterKey)?.answer === answerText) this.textReplies.delete(waiterKey);
     }
     throw new Error(signal.aborted ? "teamwork_stopped" : "node_reply_timeout");
   }

@@ -22,7 +22,7 @@ import {
   ShieldCheck,
   WifiOff,
 } from "lucide-react";
-import type { ClientFrame, Json, Message } from "../../../src/client-protocol/index.js";
+import { blocksText, type ClientFrame, type Json, type Message } from "../../../src/client-protocol/index.js";
 import type {
   TeamworkEdge,
   TeamworkNode,
@@ -31,6 +31,7 @@ import type {
 import { Avatar, AvatarProvider } from "../Avatar.js";
 import type { HubConnection } from "../connection.js";
 import { MessageContent } from "../Content.js";
+import { MarkdownText } from "../MarkdownText.js";
 import { t, useLocale, type SupportedLocale } from "../i18n.js";
 import {
   questionDraftKey,
@@ -60,11 +61,12 @@ import {
   type TeamworkFocusTerminationKind,
   type TeamworkPendingCardCandidate,
   type TeamworkPendingCardState,
+  type TeamworkWaitingKind,
   type TeamworkWaitingNode,
 } from "./inline-questions.js";
 
-function waitingCueLabel(kind: "question" | "approval" | undefined): string {
-  return kind === "question" ? t("等你回答") : t("待你确认");
+function waitingCueLabel(kind: TeamworkWaitingKind | undefined): string {
+  return kind === "question" ? t("等你回答") : kind === "text_reply" ? t("等你回复") : t("待你确认");
 }
 
 function formatDownstreamNames(labels: readonly string[], locale: SupportedLocale): string {
@@ -319,6 +321,18 @@ export function useTeamworkWaitingCards(
         if (controller.signal.aborted) {
           return { candidate: { status: "loading" }, fetchedViaHttp: false };
         }
+        if (item.pendingApproval.kind === "text_reply" && loaded.message) {
+          // A text question has no card. The node stays waiting until its runner resumes it.
+          const base = { kind: "text_reply" as const, message: loaded.message, cardMessage: loaded.message, approvalActions: [] };
+          return {
+            candidate: !liveOnline
+              ? { status: "offline", reason: "offline", ...base }
+              : liveReadOnly
+                ? { status: "offline", reason: "read_only", ...base }
+                : { status: "ready", ...base, fromCache: loaded.fromCache },
+            fetchedViaHttp: allowHttpFallback && !loaded.fromCache,
+          };
+        }
         const inspected = inspectTeamworkPendingMessage(loaded.message);
         if (inspected.status === "pending") {
           if (!liveOnline) {
@@ -572,6 +586,144 @@ function defaultQuestionValues(data: QuestionData): QuestionDraft["values"] {
         ? [[`q${i}_other`, q.input.prefill]]
         : [],
     ),
+  );
+}
+
+/** The owner's answer to a node paused on a plain-text question: reply as the owner, or continue as is. */
+export type TeamworkTextReplyHandler = (item: TeamworkWaitingNode, text?: string) => Promise<void>;
+
+function TextReplyContent({
+  item,
+  cardState,
+  termination,
+  onReply,
+  onMarkResolved,
+}: {
+  item: TeamworkWaitingNode;
+  cardState: TeamworkPendingCardState | undefined;
+  termination: TeamworkFocusTerminationKind | undefined;
+  onReply?: TeamworkTextReplyHandler;
+  onMarkResolved: (itemKey: string) => void;
+}) {
+  useLocale();
+  const inputId = useId();
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState<"reply" | "continue" | undefined>(undefined);
+  const [error, setError] = useState("");
+  const message = cardState && "message" in cardState ? cardState.message : undefined;
+  const question = (message ? blocksText(message.blocks) : item.pendingApproval.detail ?? "").trim();
+  const botName = item.node.botName;
+  const offline = !isTeamworkHostOnline(item.host) || (cardState?.status === "offline" && cardState.reason === "offline");
+  const readOnly = !offline && (item.readOnly || !!item.host?.connection?.isReadOnly
+    || (cardState?.status === "offline" && cardState.reason === "read_only"));
+  const locked = !!termination || offline || readOnly || !!busy || !onReply;
+
+  const answer = async (reply: string | undefined) => {
+    if (locked) return;
+    setBusy(reply === undefined ? "continue" : "reply");
+    setError("");
+    try {
+      await onReply!(item, reply);
+      onMarkResolved(item.key);
+    } catch (cause) {
+      setError(cause instanceof Error && cause.message === "teamwork_text_reply_not_waiting"
+        ? t("这里暂时无法回复。请打开原对话直接回复，工作流会接着执行。")
+        : t("发送失败：{0}", cause instanceof Error ? cause.message : t("提交失败")));
+    } finally {
+      setBusy(undefined);
+    }
+  };
+
+  if (!termination && cardState?.status === "resolved") {
+    return (
+      <div className="teamwork-focus-body">
+        <div className="teamwork-waiting-notice is-resolved" role="status">
+          <CheckCircle2 size={16} aria-hidden="true" />
+          <div>
+            <strong>{t("已处理")}</strong>
+            <p>{t("这一步收到了你的处理，工作流将继续执行。")}</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <div className="teamwork-focus-body">
+        {(offline || readOnly) && (
+          <div className="teamwork-waiting-notice is-offline" role="status">
+            <WifiOff size={15} aria-hidden="true" />
+            <div>
+              <strong>{readOnly ? t("只读模式") : t("主机离线")}</strong>
+              <p>
+                {readOnly
+                  ? t("当前主机为只读模式，无法提交回答。")
+                  : t("主机「{0}」当前离线，恢复连接后即可提交回答。", item.node.hostName)}
+              </p>
+            </div>
+          </div>
+        )}
+        <div className="teamwork-focus-text-reply">
+          <div className="teamwork-focus-text-question">
+            <span className="teamwork-focus-text-question-label">{t("{0} 的最后回复", botName)}</span>
+            {question
+              ? <div className="teamwork-focus-text-question-body"><MarkdownText text={question} reply /></div>
+              : <LoaderCircle size={15} className="spin" aria-hidden="true" />}
+          </div>
+          <textarea
+            id={inputId}
+            className="teamwork-focus-note-input"
+            rows={2}
+            value={text}
+            disabled={locked}
+            aria-label={t("回复 {0}", botName)}
+            placeholder={t("回复 {0}…", botName)}
+            onChange={event => {
+              setError("");
+              setText(event.target.value);
+            }}
+            onKeyDown={event => {
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && text.trim()) {
+                event.preventDefault();
+                void answer(text.trim());
+              }
+            }}
+          />
+          {error && <p className="teamwork-focus-error" role="alert">{error}</p>}
+        </div>
+      </div>
+      <footer className="teamwork-focus-footer">
+        <div className="teamwork-focus-trust">
+          <ShieldCheck size={14} aria-hidden="true" />
+          <span className="teamwork-focus-trust-desktop">{t("以你的本人身份发到原对话")}</span>
+          <span className="teamwork-focus-trust-mobile">{t("以你本人身份回复")}</span>
+        </div>
+        <div className="teamwork-focus-text-actions">
+          <button
+            type="button"
+            className="teamwork-btn teamwork-focus-continue-btn"
+            disabled={locked}
+            title={t("把这条回复当作这一步的结果，交给下游")}
+            onClick={() => void answer(undefined)}
+          >
+            {busy === "continue" && <LoaderCircle size={13} className="spin" aria-hidden="true" />}
+            <span>{t("不用回，直接继续")}</span>
+          </button>
+          <button
+            type="button"
+            className="teamwork-focus-submit-btn"
+            disabled={locked || !text.trim()}
+            onClick={() => void answer(text.trim())}
+          >
+            {busy === "reply"
+              ? <LoaderCircle size={14} className="spin" aria-hidden="true" />
+              : <Send size={13} aria-hidden="true" />}
+            <span>{t("回复并继续")}</span>
+          </button>
+        </div>
+      </footer>
+    </>
   );
 }
 
@@ -1422,6 +1574,7 @@ export function TeamworkInlineQuestionsDrawer({
   onRetryLoad,
   onRefreshAfterSubmit,
   onMarkResolved,
+  onTextReply,
   onClose,
 }: {
   waitingNodes: readonly TeamworkWaitingNode[];
@@ -1441,6 +1594,7 @@ export function TeamworkInlineQuestionsDrawer({
   onRetryLoad: (itemKey: string) => void;
   onRefreshAfterSubmit: () => void;
   onMarkResolved: (itemKey: string) => void;
+  onTextReply?: TeamworkTextReplyHandler;
   onClose: () => void;
 }) {
   const locale = useLocale();
@@ -1493,27 +1647,34 @@ export function TeamworkInlineQuestionsDrawer({
     : "";
   const hostName = focused?.node.hostName ?? "";
 
+  const textReply = focused?.pendingApproval.kind === "text_reply";
   const desktopTitle =
-    focused && questionCount && questionCount > 0
+    focused && textReply
+      ? t("{0} ({1}) 在等你回复", nodeLabel, hostName)
+      : focused && questionCount && questionCount > 0
       ? t("{0} ({1}) 正在等你回答 · 共 {2} 题", nodeLabel, hostName, questionCount)
       : focused
         ? t("{0} ({1}) 等待你确认", nodeLabel, hostName)
         : t("待你处理");
 
   const mobileTitle =
-    focused && questionCount && questionCount > 0
+    focused && textReply
+      ? t("{0} · 等你回复", nodeLabel)
+      : focused && questionCount && questionCount > 0
       ? t("{0} · 等你回答（{1} 题）", nodeLabel, questionCount)
       : focused
         ? t("{0} · 待你确认", nodeLabel)
         : t("待你处理");
 
-  const desktopSubtitle =
-    downstreamNames.length > 0
+  const desktopSubtitle = textReply
+    ? t("Bot 用文字问了你一句；你回复后这一步接着做，做完再交给下游")
+    : downstreamNames.length > 0
       ? t("下游{0}已暂停，等待你提交后自动继续", formatDownstreamNames(downstreamNames, locale))
       : t("当前节点已暂停，等待你提交后自动继续");
 
-  const mobileSubtitle =
-    downstreamNames.length > 0
+  const mobileSubtitle = textReply
+    ? t("你回复后这一步接着做")
+    : downstreamNames.length > 0
       ? t("提交后自动交接给{0}", formatDownstreamNames(downstreamNames.slice(0, 1), locale))
       : t("当前节点已暂停，等待你提交后自动继续");
 
@@ -1642,6 +1803,16 @@ export function TeamworkInlineQuestionsDrawer({
             </div>
           </header>
 
+          {textReply ? (
+            <TextReplyContent
+              key={focused.key}
+              item={focused}
+              cardState={focusedState}
+              termination={termination}
+              onReply={onTextReply}
+              onMarkResolved={onMarkResolved}
+            />
+          ) : (
           <FocusCardContent
             key={focused.key}
             item={focused}
@@ -1659,6 +1830,7 @@ export function TeamworkInlineQuestionsDrawer({
             onMarkResolved={onMarkResolved}
             onAfterSubmit={onRefreshAfterSubmit}
           />
+          )}
         </>
       ) : termination ? (
         <div className="teamwork-focus-body">

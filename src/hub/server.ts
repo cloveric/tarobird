@@ -62,7 +62,7 @@ import { STEER_CALL_TIMEOUT_MS, STEER_RECONCILE_TIMEOUT_MS, STEER_STATUS_TIMEOUT
 import { BOT_MESSAGE_STEER_CAPABILITY, botMessageSteeringCommandSchema } from "../client-protocol/bot-message-delivery.js";
 import { HubAgentBuses } from "./agent-bus.js";
 import { HubTeamworkWorkflows } from "./teamwork.js";
-import { TEAMWORK_CAPABILITY } from "../client-protocol/teamwork.js";
+import { TEAMWORK_CAPABILITY, TEAMWORK_TEXT_REPLY_CAPABILITY } from "../client-protocol/teamwork.js";
 import { TEAMWORK_BACKGROUND_CAPABILITY } from "../client-protocol/teamwork-turn.js";
 import { HubTeamworkRunner } from "./teamwork-runner.js";
 import { HubGroupDiscussions } from "./group-discussions.js";
@@ -1572,7 +1572,7 @@ export class HubServer {
           if (client.capabilities.includes("management.v1")) {
             const user = await this.store.user(session.userId);
             const bots = listedBots(await this.store.bots(session.userId, client.capabilities.includes("bots.delete.v1")), client.capabilities);
-            await this.sendClient(client, { v: 1, type: "ready", sessionToken: session.token, expiresAt: session.expiresAt, serverTime: Date.now(), serverCapabilities: [...SERVER_CAPABILITIES, TEAMWORK_CAPABILITY, TEAMWORK_BACKGROUND_CAPABILITY, TEAMWORK_STOP_CAPABILITY],
+            await this.sendClient(client, { v: 1, type: "ready", sessionToken: session.token, expiresAt: session.expiresAt, serverTime: Date.now(), serverCapabilities: [...SERVER_CAPABILITIES, TEAMWORK_CAPABILITY, TEAMWORK_BACKGROUND_CAPABILITY, TEAMWORK_STOP_CAPABILITY, TEAMWORK_TEXT_REPLY_CAPABILITY],
               uploadLimits: { maxFileBytes: this.attachments.maxFileBytes, chunkBytes: CHUNK_BYTES }, user, bots, conversations: [], avatars: [] });
             client.readySent = true; client.syncing = false;
             client.pendingPublications.length = 0; client.pendingSync.clear();
@@ -1599,7 +1599,7 @@ export class HubServer {
           const avatars = await this.avatars.list(session.userId, session);
           client.isOwner = user?.role === "owner";
           const relayCertAlerts = client.isOwner ? this.relayCertMonitor.activeAlerts() : undefined;
-          await this.sendClient(client, { v: 1, type: "ready", sessionToken: session.token, expiresAt: session.expiresAt, serverTime: Date.now(), serverCapabilities: [...SERVER_CAPABILITIES, TEAMWORK_CAPABILITY, TEAMWORK_BACKGROUND_CAPABILITY, TEAMWORK_STOP_CAPABILITY], uploadLimits: { maxFileBytes: this.attachments.maxFileBytes, chunkBytes: CHUNK_BYTES }, user, bots, conversations, ...(conversationFolders ? { conversationFolders } : {}), ...(conversationPins ? { conversationPins } : {}), ...(crossHostFolderOrder ? { crossHostFolderOrder } : {}), ...(relayCertAlerts ? { relayCertAlerts } : {}), avatars });
+          await this.sendClient(client, { v: 1, type: "ready", sessionToken: session.token, expiresAt: session.expiresAt, serverTime: Date.now(), serverCapabilities: [...SERVER_CAPABILITIES, TEAMWORK_CAPABILITY, TEAMWORK_BACKGROUND_CAPABILITY, TEAMWORK_STOP_CAPABILITY, TEAMWORK_TEXT_REPLY_CAPABILITY], uploadLimits: { maxFileBytes: this.attachments.maxFileBytes, chunkBytes: CHUNK_BYTES }, user, bots, conversations, ...(conversationFolders ? { conversationFolders } : {}), ...(conversationPins ? { conversationPins } : {}), ...(crossHostFolderOrder ? { crossHostFolderOrder } : {}), ...(relayCertAlerts ? { relayCertAlerts } : {}), avatars });
           while (client.pendingPublications.length) await this.sendClient(client, client.pendingPublications.shift());
           client.readySent = true;
           if (client.capabilities.includes(CONVERSATION_SYNC_CAPABILITY)) {
@@ -5061,7 +5061,7 @@ export class HubServer {
         await this.store.audit("teamwork.saved", session.deviceId, { workflowId: workflow.id });
         await reply(200, workflow); return;
       }
-      const teamwork = route.match(/^\/api\/teamworks\/([A-Za-z0-9_-]+)(\/runs(?:\/(start)|\/([A-Za-z0-9_-]+)\/(stop|retry))?)?$/);
+      const teamwork = route.match(/^\/api\/teamworks\/([A-Za-z0-9_-]+)(\/runs(?:\/(start)|\/([A-Za-z0-9_-]+)\/(stop|retry|reply))?)?$/);
       if (teamwork && (teamwork[2] ? req.method === "POST" : ["GET", "PUT", "DELETE"].includes(req.method ?? ""))) {
         await requireOwner();
         const workflowId = teamwork[1]!;
@@ -5069,6 +5069,11 @@ export class HubServer {
           const run = await this.teamworkRunner.start(userId, workflowId, await this.jsonBody(req), validateInQueue);
           await this.store.audit("teamwork.run_started", session.deviceId, { workflowId, runId: run.id });
           await reply(200, run); return;
+        }
+        if (teamwork[4] && teamwork[5] === "reply") {
+          await this.teamworkRunner.answerTextQuestion(userId, workflowId, teamwork[4], await this.jsonBody(req));
+          await this.store.audit("teamwork.text_reply", session.deviceId, { workflowId, runId: teamwork[4] });
+          await reply(200, { ok: true }); return;
         }
         if (teamwork[4] && teamwork[5] === "retry") {
           const run = await this.teamworks.claimRetry(userId, workflowId, teamwork[4], await this.jsonBody(req), validateInQueue);

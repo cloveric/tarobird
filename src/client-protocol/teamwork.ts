@@ -4,6 +4,8 @@ import { z } from "zod";
 import { idSchema } from "./index.js";
 
 export const TEAMWORK_CAPABILITY = "teamwork.workflows.v1";
+/** The Hub stores text-question pauses (`pendingApproval.kind`) and accepts owner replies to them. */
+export const TEAMWORK_TEXT_REPLY_CAPABILITY = "teamwork.text_reply.v1";
 export const TEAMWORK_STOPPED = "teamwork_stopped";
 export const TEAMWORK_AUTONOMOUS_MARKER = "[TAROBIRD_TEAMWORK_AUTONOMOUS]";
 /** Fixed marker a Bot puts at the start of a question card's header (or of the question text when the
@@ -221,8 +223,20 @@ export const teamworkPendingApprovalSchema = z.object({
   messageId: z.string().max(160),
   title: z.string().max(200).optional(),
   detail: z.string().max(400).optional(),
+  /** `text_reply`: the Bot asked the owner in plain text instead of a card. The node waits for
+   * the owner's reply in its conversation, or for the owner to accept the reply as the output. */
+  kind: z.literal("text_reply").optional(),
 }).strict();
 export type TeamworkPendingApproval = z.infer<typeof teamworkPendingApprovalSchema>;
+
+/** Owner's answer to a text-question pause. `text` is sent to the node's conversation as the owner;
+ * without it, the current reply becomes the node output and the run continues downstream. */
+export const teamworkTextReplyInputSchema = z.object({
+  nodeId: idSchema,
+  messageId: z.string().max(160),
+  text: z.string().trim().min(1).max(8_000).optional(),
+}).strict();
+export type TeamworkTextReplyInput = z.infer<typeof teamworkTextReplyInputSchema>;
 
 export const teamworkNodeRunStateSchema = z.object({
   status: teamworkNodeRuntimeStatusSchema,

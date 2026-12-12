@@ -8754,5 +8754,21 @@
   "控制中切换可能会停止控制，需要重新开始控制；按设备与主机记住选择。": "Switching during control may stop it; start control again afterwards. Remembered per device and Host.",
   "UDP 连通后自动升级，连不通时留在 TCP": "Upgrades to UDP once it connects; stays on TCP if it can't",
   "优先使用 UDP 直连/中转；网络中断时平滑交接回 TCP": "Prefer UDP direct/relay; smoothly hand over to TCP if the link drops",
-  "仅走 TCP 通道，避免 UDP 抖动或企业网络限制": "Use TCP only to avoid UDP jitter or corporate network restrictions"
+  "仅走 TCP 通道，避免 UDP 抖动或企业网络限制": "Use TCP only to avoid UDP jitter or corporate network restrictions",
+  "等你回复": "Waiting for your reply",
+  "去回复": "Reply",
+  "{0} 问了你一句": "{0} asked you something",
+  "{0} ({1}) 在等你回复": "{0} ({1}) is waiting for your reply",
+  "{0} · 等你回复": "{0} · Waiting for your reply",
+  "Bot 用文字问了你一句；你回复后这一步接着做，做完再交给下游": "The Bot asked you in a message. After you reply, this step continues and then hands off downstream.",
+  "你回复后这一步接着做": "This step continues after your reply",
+  "{0} 的最后回复": "{0}'s last reply",
+  "回复 {0}…": "Reply to {0}…",
+  "以你的本人身份发到原对话": "Sent as you to the original conversation",
+  "以你本人身份回复": "Reply as yourself",
+  "把这条回复当作这一步的结果，交给下游": "Use this reply as this step's result and hand it off downstream",
+  "不用回，直接继续": "Continue without replying",
+  "回复并继续": "Reply and continue",
+  "这里暂时无法回复。请打开原对话直接回复，工作流会接着执行。": "You can't reply here right now. Reply in the original conversation and the workflow will continue.",
+  "这一步收到了你的处理，工作流将继续执行。": "Got it. The workflow will continue."
 }

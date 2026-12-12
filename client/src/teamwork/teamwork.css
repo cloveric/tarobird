@@ -3239,6 +3239,48 @@ html[data-keyboard-resize="overlay"][data-keyboard-motion] .teamwork-replace-pop
   }
 }
 
+/* A node paused on a plain-text question: the Bot's reply and the owner's answer. */
+.teamwork-focus-text-reply {
+  display: grid;
+  gap: 10px;
+}
+.teamwork-focus-text-question {
+  display: grid;
+  gap: 2px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--border);
+  border-radius: 0 8px 8px 0;
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text);
+}
+.teamwork-focus-text-question-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+.teamwork-focus-text-question-body {
+  max-height: 180px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.teamwork-focus-text-question-body > :first-child {
+  margin-top: 0;
+}
+.teamwork-focus-text-question-body > :last-child {
+  margin-bottom: 0;
+}
+.teamwork-focus-text-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.teamwork-focus-text-actions .teamwork-btn {
+  height: 36px;
+  white-space: nowrap;
+}
+
 .teamwork-focus-approval-actions {
   display: inline-flex;
   align-items: center;
@@ -3645,6 +3687,13 @@ html[data-keyboard-resize="overlay"][data-keyboard-motion] .teamwork-replace-pop
   .teamwork-focus-submit-btn {
     height: 36px;
     padding: 0 14px;
+    font-size: 12.5px;
+  }
+  .teamwork-focus-text-question-body {
+    max-height: 132px;
+  }
+  .teamwork-focus-text-actions .teamwork-btn {
+    padding: 0 10px;
     font-size: 12.5px;
   }
   .teamwork-focus-collapsed-bar {

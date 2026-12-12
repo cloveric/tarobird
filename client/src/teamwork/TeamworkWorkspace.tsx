@@ -172,6 +172,7 @@ import {
   TeamworkInlineFocusCard,
   useTeamworkWaitingCards,
   type TeamworkFrozenFocusSession,
+  type TeamworkTextReplyHandler,
 } from "./TeamworkInlineQuestionsDrawer.js";
 import "./teamwork.css";
 
@@ -1902,6 +1903,15 @@ export function TeamworkWorkspace({
     [waitingNodes, waitingCardStates, focusedWaitingNodeId, focusWaitingCanvasNode],
   );
 
+  const answerWaitingTextQuestion = useCallback<TeamworkTextReplyHandler>(async (item, text) => {
+    const run = activeRunRef.current;
+    if (!run) throw new Error("teamwork_text_reply_not_waiting");
+    await teamworkRuntime.answerTextQuestion(target, run.workflowId, run.id, item.node.id, {
+      messageId: item.pendingApproval.messageId,
+      ...(text === undefined ? {} : { text }),
+    });
+  }, [target]);
+
   const collapseWaitingPanel = useCallback(() => {
     setWaitingTransitionNotice("");
     setWaitingPanelOpen(false);
@@ -2731,7 +2741,7 @@ export function TeamworkWorkspace({
                       : item.readOnly
                         ? t("只读模式")
                         : item.pendingApproval.title ||
-                          (kind === "question" ? t("等你回答") : t("待你确认"))}
+                          (kind === "question" ? t("等你回答") : kind === "text_reply" ? t("等你回复") : t("待你确认"))}
                   </small>
                 </button>
               );
@@ -3291,7 +3301,7 @@ export function TeamworkWorkspace({
                       {status === "disconnected" && unavailableInBrowser(node.hostPublicKey)
                         ? browserPeerRouteLabel()
                         : isWaitingOnOwner && hostOnline
-                          ? (waitingKind === "question" ? t("等你回答") : t("待你确认"))
+                          ? (waitingKind === "question" ? t("等你回答") : waitingKind === "text_reply" ? t("等你回复") : t("待你确认"))
                           : nodeDisplayStatusLabel(status)}
                     </span>
                   </div>
@@ -3364,7 +3374,9 @@ export function TeamworkWorkspace({
                             ? t("1 个问题等你确认")
                             : t("{0} 个问题等你确认", waitingQuestionCount)
                           : nodeRun.pendingApproval.title ||
-                            (waitingKind === "question" ? t("等你回答") : t("待你确认"))}
+                            (waitingKind === "question"
+                              ? t("等你回答")
+                              : waitingKind === "text_reply" ? t("{0} 问了你一句", node.botName) : t("待你确认"))}
                       </span>
                       <button
                         type="button"
@@ -3373,7 +3385,7 @@ export function TeamworkWorkspace({
                           openWaitingNode(node.id);
                         }}
                       >
-                        {waitingKind === "question" ? t("去回答") : t("去确认")}
+                        {waitingKind === "question" ? t("去回答") : waitingKind === "text_reply" ? t("去回复") : t("去确认")}
                       </button>
                     </div>
                   )}
@@ -3914,6 +3926,7 @@ export function TeamworkWorkspace({
                 onRetryLoad={retryWaitingCard}
                 onRefreshAfterSubmit={refreshWaitingCards}
                 onMarkResolved={markWaitingCardResolved}
+                onTextReply={answerWaitingTextQuestion}
                 onClose={collapseWaitingPanel}
               />
             </div>

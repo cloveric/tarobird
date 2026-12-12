@@ -8,6 +8,8 @@ import {
   type TeamworkRun,
   type TeamworkWorkflow,
   type TeamworkWorkflowConfig,
+  TEAMWORK_TEXT_REPLY_CAPABILITY,
+  type TeamworkTextReplyInput,
 } from "../../../src/client-protocol/teamwork.js";
 import type { ConnectedHost } from "../host-connections.js";
 import type { HubConnection } from "../connection.js";
@@ -437,6 +439,19 @@ export async function claimTeamworkRetry(
     throw new HubHttpError(409, "teamwork_retry_conflict");
   }
   return confirmed;
+}
+
+/** Answer a Host-run node paused on a plain-text question. */
+export async function answerRemoteTeamworkTextQuestion(workflowId: string, runId: string, input: TeamworkTextReplyInput, target: TeamworkStorageTarget): Promise<void> {
+  requireScope(target);
+  const connection = writableHub(target);
+  if (!connection) throw new HubHttpError(0, "teamwork_host_offline");
+  if (!connection.state.hostCapabilities?.includes(TEAMWORK_TEXT_REPLY_CAPABILITY)) throw new HubHttpError(409, "teamwork_text_reply_not_waiting");
+  await connection.http<unknown>(`/api/teamworks/${workflowId}/runs/${runId}/reply`, {
+    method: "POST",
+    body: JSON.stringify(input),
+    signal: AbortSignal.timeout(20_000),
+  });
 }
 
 export async function stopRemoteTeamworkRun(workflowId: string, runId: string, target: TeamworkStorageTarget, attempt?: string): Promise<TeamworkRun> {
