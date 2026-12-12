@@ -14,7 +14,7 @@ import { coalescedReader } from "./coalesced-reader.js";
 import { shareDirectory } from "./share-directory.js";
 import type { OpenNetwork, NetworkNavigationGuard } from "./network-navigation.js";
 import { FolderListOptions } from "./ConversationFolders.js";
-import { AgentBusList, type AgentBusNavigation } from "./AgentBusList.js";
+import type { AgentBusNavigation } from "./AgentBusList.js";
 import { TeamworkList, useTeamworkSidebarLists, type TeamworkListSource } from "./teamwork/TeamworkList.js";
 import { TeamworkErrorBoundary } from "./teamwork/TeamworkErrorBoundary.js";
 import { teamworkRuntime } from "./teamwork/runtime-manager.js";
@@ -942,12 +942,10 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     const toolbarHost = entries.find(entry => entry.host.id === activeId && entry.connection && dataFor(entry.host.id)) ?? entries.find(entry => entry.connection && dataFor(entry.host.id));
     const grouping = <>{multiHost && <HostGroupingSwitch menu checked={preferences.sidebarGroupByHost} change={sidebarGroupByHost => setPreferences({ ...preferences, sidebarGroupByHost })}/>}<DisconnectedBotsSwitch menu checked={preferences.showDisconnectedBots} change={showDisconnectedBots => setPreferences({ ...preferences, showDisconnectedBots })}/></>;
     const groupsVisible = !adhd && !teamworkOpen && !pairingVisible && currentId === activeId;
-    const leadingSection = desktopBoard ? board ? board.renderGroups(entries) : unreadFilterActive || query ? undefined : <>
+    const leadingSection = desktopBoard && !board && !unreadFilterActive && !query ? <>
       <TeamworkList sources={sidebarTeamworkSources} data={teamworkSidebarData} showHosts={entries.length > 1} visible={groupsVisible}
         open={(source, id) => openTeamwork(id, false, source.target.key)}
         create={sidebarCreationSource && (() => openTeamwork(undefined, true, sidebarCreationSource.target.key))}/>
-      <AgentBusList hosts={entries.map(host => ({ ...host, blocked: networkHostBlocked(host, localHostKey) }))}
-        visible={groupsVisible} open={(host, id) => openAgentBus(host.host.id, host.host.registrationId, id)}/>
     </> : undefined;
     const render = (id: string, slice?: SidebarSlice, showHostBadge = false) => {
       const entry = entries.find(entry => entry.host.id === id)!;
