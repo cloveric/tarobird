@@ -133,6 +133,74 @@ for(const kind of ["input","renew"] as const) test(`blur and refocus cannot revi
 // lost to the session's end; the close event carries why the session ended.
 const closes = (values: unknown[]) => values.filter(value => (value as { type?: string })?.type === "closed");
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+const sentCommands = (f: ReturnType<typeof fixture>) => f.calls
+  .filter(call => call.name === "net_screen_send")
+  .map(call => call.args.command as { type: string; frameSequence?: number });
+
+test("a slow native send reply cannot stall later painted RTC frame acknowledgements", async () => {
+  const f = fixture(16);
+  let release!: () => void;
+  f.options.send = new Promise(resolve => { release = resolve; });
+  await f.open();
+  const paint = (i: number) => f.post({ ...stamp, type: "ack", frameSequence: 0x80000000 + i });
+  try {
+    paint(1);
+    await tick();
+    expect(sentCommands(f)).toHaveLength(1);
+    f.options.send = undefined;
+    for (let i = 2; i <= 48; ++i) { paint(i); await tick(); }
+    expect(closes(f.values)).toEqual([]);
+    expect(sentCommands(f).map(c => c.frameSequence)).toEqual(Array.from({ length: 48 }, (_, i) => 0x80000001 + i));
+    // A control transition and a TCP receipt must stay behind the pending
+    // frame. Subsequent RTC receipts cannot overtake that transition.
+    f.post({ ...stamp, type: "release" });
+    f.post({ ...stamp, type: "ack", frameSequence: 7 });
+    paint(49);
+    await tick();
+    expect(sentCommands(f)).toHaveLength(48);
+    release();
+    await tick();
+    expect(sentCommands(f).slice(48).map(c => c.frameSequence ?? c.type)).toEqual(["release", 7, 0x80000031]);
+  } finally { release(); f.channel.close(); }
+});
+
+test("RTC frame sends still count toward the command window until native replies", async () => {
+  const f = fixture(16);
+  let release!: () => void;
+  f.options.send = new Promise(resolve => { release = resolve; });
+  await f.open();
+  try {
+    for (let i = 1; i <= 21; ++i) f.post({ ...stamp, type: "ack", frameSequence: 0x80000000 + i });
+    await tick();
+    expect(sentCommands(f)).toHaveLength(21);
+    expect(closes(f.values)).toEqual([]);
+    f.post({ ...stamp, type: "ack", frameSequence: 0x80000016 });
+    expect(closes(f.values)).toEqual([{ type: "closed", reason: "screen_congested" }]);
+    release();
+    await tick();
+    expect(sentCommands(f)).toHaveLength(21);
+  } finally { release(); f.channel.close(); }
+});
+
+test("a rejected RTC frame send preserves the native close reason and fences queued work", async () => {
+  const f = fixture();
+  let reject!: (error: Error) => void;
+  f.options.send = new Promise((_, fail) => { reject = fail; });
+  await f.open();
+  f.post({ ...stamp, type: "ack", frameSequence: 0x80000001 });
+  await tick();
+  f.options.send = undefined;
+  f.post({ ...stamp, type: "ack", frameSequence: 0x80000002 });
+  f.post({ ...stamp, type: "keyframe" });
+  f.post({ ...stamp, type: "ack", frameSequence: 0x80000003 });
+  await tick();
+  reject(new Error("native_request_cancelled"));
+  await tick();
+  f.event({ kind: "close", reason: "screen_network_closed" });
+  expect(closes(f.values)).toEqual([{ type: "closed", reason: "screen_network_closed" }]);
+  expect(sentCommands(f).map(c => c.frameSequence)).toEqual([0x80000001, 0x80000002]);
+});
 const attached = (f: ReturnType<typeof fixture>, deliverySequence = 1) => f.event({ kind: "screen", deliverySequence, value: { type: "attached", sessionId: "session" } });
 for (const [call, code] of [["ack", "native_document_retired"], ["ack", "native_request_cancelled"], ["ack", "screen_inactive"], ["receipt", "native_request_cancelled"], ["send", "native_request_cancelled"], ["read", "native_document_retired"]] as const)
   test(`a ${call} rejected with ${code} does not hide the native close reason that follows it`, async () => {
