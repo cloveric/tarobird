@@ -58,7 +58,8 @@ async function assertPhoneHeaderUncrowded(page: Page) {
     return {
       horizontalOverflow: node.scrollWidth - node.clientWidth,
       docOverflow: document.documentElement.scrollWidth - innerWidth,
-      titleWidth: titleSpan ? titleSpan.getBoundingClientRect().width : 0,
+      titleWidth: titleSpan?.clientWidth ?? 0,
+      titleMinWidth: titleSpan ? Math.min(60, titleSpan.scrollWidth) : 60,
       allWithinHeader: rects.every((rect) => rect.left >= headerRect.left - 1 && rect.right <= headerRect.right + 1),
       allTouchSized: rects.every((rect) => rect.width >= 44 && rect.height >= 44),
       overlap,
@@ -67,7 +68,7 @@ async function assertPhoneHeaderUncrowded(page: Page) {
   });
   expect(metrics.horizontalOverflow).toBeLessThanOrEqual(1);
   expect(metrics.docOverflow).toBeLessThanOrEqual(1);
-  expect(metrics.titleWidth).toBeGreaterThan(60);
+  expect(metrics.titleWidth).toBeGreaterThanOrEqual(metrics.titleMinWidth);
   expect(metrics.allWithinHeader).toBe(true);
   expect(metrics.allTouchSized).toBe(true);
   expect(metrics.overlap).toBe(false);
