@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import AdmZip from 'adm-zip';
 import { preparationEnvironment } from './build-environment.mjs';
-import { assertLinuxX64, assertWindowsX64, prepareDesktopPty } from './prepare-desktop-pty.mjs';
+import { assertDarwinArch, assertLinuxX64, assertWindowsX64, prepareDesktopPty } from './prepare-desktop-pty.mjs';
 
 export const BUNDLED_NODE_VERSION = 'v24.22.3';
 export const BUNDLED_SQLITE3_VERSION = '6.0.1';
@@ -18,6 +18,11 @@ export const PINNED_NODE_ARCHIVES = Object.freeze({
     basename: `node-${BUNDLED_NODE_VERSION}-darwin-arm64`,
     archive: `node-${BUNDLED_NODE_VERSION}-darwin-arm64.tar.gz`,
     sha256: 'ff6e17d4874b76d272212b908cc020d6e815fba5a6c7eaaa06add725840307fd',
+  }),
+  'darwin-x64': Object.freeze({
+    basename: `node-${BUNDLED_NODE_VERSION}-darwin-x64`,
+    archive: `node-${BUNDLED_NODE_VERSION}-darwin-x64.tar.gz`,
+    sha256: '977614af0504c81045e7fd85596dbca0e5f951b96681516dadafedcca8c447f7',
   }),
   'win32-x64': Object.freeze({
     basename: `node-${BUNDLED_NODE_VERSION}-win-x64`,
@@ -34,6 +39,10 @@ export const PINNED_NODE_ARCHIVES = Object.freeze({
 // N-API v6 binaries published by TryGhost/node-sqlite3 v6.0.1. Fail closed on a
 // changed upstream asset; never silently fall back to compiling for the builder host.
 export const PINNED_SQLITE3_PREBUILDS = Object.freeze({
+  'darwin-x64': Object.freeze({
+    archive: `sqlite3-v${BUNDLED_SQLITE3_VERSION}-napi-v6-darwin-x64.tar.gz`,
+    sha256: '04c9e612a9fce5f62f1a779b44cb75f4d944c02dde615dbd8a1dff51569a2570',
+  }),
   'win32-x64': Object.freeze({
     archive: `sqlite3-v${BUNDLED_SQLITE3_VERSION}-napi-v6-win32-x64.tar.gz`,
     sha256: 'e0bbbb6e43b45378e6d6e2c5cc096e61e4c8932dbc2d2c9c08b8e3aaa80c9adf',
@@ -48,20 +57,22 @@ export function desktopHostTargetPlan(platform, arch) {
   const target = `${platform}-${arch}`;
   const runtime = PINNED_NODE_ARCHIVES[target];
   if (!runtime) {
-    throw new Error('Verified host targets: darwin-arm64, win32-x64 (also usable under Windows ARM64 x64 emulation), linux-x64');
+    throw new Error('Verified host targets: darwin-arm64, darwin-x64, win32-x64 (also usable under Windows ARM64 x64 emulation), linux-x64');
   }
   if (!/^[a-f0-9]{64}$/.test(runtime.sha256)) throw new Error('Node archive checksum unavailable');
   const windows = platform === 'win32';
   const linux = platform === 'linux';
+  const darwin = platform === 'darwin';
   const sqlite = PINNED_SQLITE3_PREBUILDS[target] ?? null;
   const npmCiArgs = ['ci', '--omit=dev', '--no-audit', '--no-fund',
-    ...(windows ? ['--ignore-scripts', '--os=win32', '--cpu=x64'] : linux ? ['--ignore-scripts', '--os=linux', '--cpu=x64'] : [])];
+    ...(sqlite ? ['--ignore-scripts', `--os=${platform}`, `--cpu=${arch}`] : [])];
   return {
     platform,
     arch,
     target,
     windows,
     linux,
+    darwin,
     nodeVersion: BUNDLED_NODE_VERSION,
     basename: runtime.basename,
     archive: runtime.archive,
@@ -129,11 +140,14 @@ export async function prepareDesktopHost({ platform = process.platform, arch = p
           await assertWindowsX64(file);
         } else if (plan.linux && entry.name.endsWith('.node')) {
           await assertLinuxX64(file);
+        } else if (plan.darwin && (entry.name.endsWith('.node') || entry.name.endsWith('.dylib'))) {
+          await assertDarwinArch(file, arch);
         }
       }
     }
     await checkNative(path.join(output, 'node_modules'));
   }
+  if (plan.darwin) await assertDarwinArch(node, arch);
   await cp(node, path.join(output, plan.outputNodeName));
   if (!plan.windows) await chmod(path.join(output, plan.outputNodeName), 0o755);
   let hostLauncher;
