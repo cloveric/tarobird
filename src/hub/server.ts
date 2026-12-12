@@ -1178,6 +1178,7 @@ export class HubServer {
       this.recoveringGroupTurns = true;
       this.nextGroupTurnRecovery = Date.now() + 10_000;
       this.trackTask(recoverGroupSettlements(this.store.db, this.groupHandoffs)
+        .then(() => this.groupHandoffs.sweepQuestions())
         .catch(() => this.options.onWarning?.("group_handoff_recovery_failed"))
         .finally(() => { this.recoveringGroupTurns = false; }));
     }
