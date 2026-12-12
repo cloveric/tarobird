@@ -61,7 +61,7 @@ import { BotMessages, messageHostId } from "./bot-messages.js";
 import { STEER_CALL_TIMEOUT_MS, STEER_RECONCILE_TIMEOUT_MS, STEER_STATUS_TIMEOUT_MS, botMessageSteeringProofTarget } from "./bot-message-steering.js";
 import { BOT_MESSAGE_STEER_CAPABILITY, botMessageSteeringCommandSchema } from "../client-protocol/bot-message-delivery.js";
 import { HubAgentBuses } from "./agent-bus.js";
-import { HubTeamworkWorkflows } from "./teamwork.js";
+import { HubTeamworkWorkflows, teamworkDetailForReader, teamworkWorkflowForReader } from "./teamwork.js";
 import { TEAMWORK_CAPABILITY, TEAMWORK_TEXT_REPLY_CAPABILITY } from "../client-protocol/teamwork.js";
 import { TEAMWORK_BACKGROUND_CAPABILITY } from "../client-protocol/teamwork-turn.js";
 import { HubTeamworkRunner } from "./teamwork-runner.js";
@@ -5056,7 +5056,12 @@ export class HubServer {
       }
       if (route === "/api/teamworks" && (req.method === "GET" || req.method === "POST")) {
         await requireOwner();
-        if (req.method === "GET") { await reply(200, { items: await this.teamworks.list(userId, validateInQueue) }); return; }
+        if (req.method === "GET") {
+          const textReply = url.searchParams.get("textReply") === "1";
+          const items = await this.teamworks.list(userId, validateInQueue);
+          await reply(200, { items: items.map(item => teamworkWorkflowForReader(item, textReply)) });
+          return;
+        }
         const workflow = await this.teamworks.create(userId, await this.jsonBody(req), validateInQueue);
         await this.store.audit("teamwork.saved", session.deviceId, { workflowId: workflow.id });
         await reply(200, workflow); return;
@@ -5091,11 +5096,15 @@ export class HubServer {
           if (run.status === "stopped") this.trackTask(this.teamworkRunner.cancelStoppedWork(run).catch(() => emptyTeamworkCancellation()));
           await reply(200, run); return;
         }
-        if (req.method === "GET") { await reply(200, await this.teamworks.detail(userId, workflowId, validateInQueue)); return; }
+        if (req.method === "GET") {
+          const detail = await this.teamworks.detail(userId, workflowId, validateInQueue);
+          await reply(200, teamworkDetailForReader(detail, url.searchParams.get("textReply") === "1"));
+          return;
+        }
         if (req.method === "PUT") {
           const workflow = await this.teamworks.update(userId, workflowId, await this.jsonBody(req), validateInQueue);
           await this.store.audit("teamwork.saved", session.deviceId, { workflowId });
-          await reply(200, workflow); return;
+          await reply(200, teamworkWorkflowForReader(workflow, url.searchParams.get("textReply") === "1")); return;
         }
         const removed = await this.teamworks.remove(userId, workflowId, await this.jsonBody(req), validateInQueue);
         await this.store.audit("teamwork.deleted", session.deviceId, { workflowId });

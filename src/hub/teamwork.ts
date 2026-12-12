@@ -46,6 +46,28 @@ type RunRow = {
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
+// A 1.9.0 reader rejects the entire detail if even a historical node has
+// an unknown approval field. Project only at the HTTP boundary, never in storage.
+function legacyTextPause(run: TeamworkRun): TeamworkRun {
+  const states = { ...run.nodeStates };
+  for (const [id, state] of Object.entries(states)) {
+    if (state.pendingApproval?.kind !== "text_reply") continue;
+    const { kind: _kind, ...pendingApproval } = state.pendingApproval;
+    states[id] = { ...state, pendingApproval };
+  }
+  return { ...run, nodeStates: states };
+}
+
+export function teamworkWorkflowForReader(workflow: TeamworkWorkflow, textReply: boolean): TeamworkWorkflow {
+  if (textReply || !workflow.latestRun) return workflow;
+  return { ...workflow, latestRun: legacyTextPause(workflow.latestRun) };
+}
+
+export function teamworkDetailForReader(detail: TeamworkDetail, textReply: boolean): TeamworkDetail {
+  if (textReply) return detail;
+  return { workflow: teamworkWorkflowForReader(detail.workflow, false), runs: detail.runs.map(legacyTextPause) };
+}
+
 /** Owner-scoped durable persistence for Team work visual cross-host workflows and run audit records. */
 export class HubTeamworkWorkflows {
   constructor(private readonly store: HubStore, private readonly localKey?: string) {}

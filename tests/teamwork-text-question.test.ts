@@ -152,4 +152,35 @@ describe("Host-run text question", () => {
     const downstream = await f.reply(f.convB.id, "bot_b", "Summary done");
     expect(downstream.input.text).toContain("Posted after the owner's reply.");
   });
+
+  it("does not adopt a Bot's message or a second workflow as the owner's answer", async () => {
+    const f = await fixture();
+    const { snapshot } = await f.start();
+    const { message } = await f.reply(f.convA.id, "bot_a", ASK);
+    await expect.poll(async () => (await snapshot()).nodeStates.a?.status).toBe("blocked");
+    for (const extra of [
+      { clientMsgId: "collaboration", botSource: { hostId: "hub", hostName: "Host", botId: "bot_b", botName: "Writer", requestId: "request_b", hops: 1 } },
+      { clientMsgId: "twmsg_another", teamworkWork: { sourceKey: "pk", scopeId: "another_run" } },
+    ]) {
+      await f.store.sendMessage("owner", { conversationId: f.convA.id, text: "Other work", mentions: ["bot_a"], attachments: [], ...extra });
+      await f.reply(f.convA.id, "bot_a", "Unrelated result");
+      await new Promise(resolve => setTimeout(resolve, 160));
+      expect((await snapshot()).nodeStates.a?.pendingApproval?.messageId).toBe(message.id);
+      expect(await f.inputs(f.convB.id)).toHaveLength(0);
+    }
+    await f.store.sendMessage("owner", { conversationId: f.convA.id, clientMsgId: "owner_reply", text: "Yes", attachments: [] });
+    await f.reply(f.convA.id, "bot_a", "Owner result");
+    const downstream = await f.reply(f.convB.id, "bot_b", "Summary done");
+    expect(downstream.input.text).toContain("Owner result");
+    expect(downstream.input.text).not.toContain("Unrelated result");
+  });
+});
+
+it.each(["已经完成，不需要你确认。", "不用等你确认。", "I don't need your approval.", "We are not waiting for your approval."])("ignores a negated confirmation: %s", text => {
+  expect(teamworkTextQuestionExcerpt(text, "auto_resolve")).toBeUndefined();
+});
+
+it("keeps a second explicit request even if an earlier step needs no approval", () => {
+  expect(teamworkTextQuestionExcerpt("预览不需要你确认。正式发布需要你确认。", "auto_resolve")).toBeTruthy();
+  expect(teamworkTextQuestionExcerpt("I don't need your approval to draft. Reply with 'publish' to send.", "auto_resolve")).toBeTruthy();
 });

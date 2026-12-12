@@ -426,3 +426,41 @@ it("keeps the Team work retry verb out of the legacy Agent Bus stop route", asyn
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("keeps old readers compatible with the list and history of paused text replies", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "tarobird-tw-reader-"));
+  const hub = await HubServer.start({ stateDir: dir });
+  try {
+    const device = testDevice("text_reply_reader");
+    await bootstrapTrusted(hub.auth, deviceFields(device));
+    const { token } = await loginFor(hub.auth, device);
+    const workflow = await hub.teamworks.create("owner", { config: {
+      name: "Mixed versions",
+      nodes: [{ id: "worker", kind: "bot", hostId: "host", hostPublicKey: "key", hostName: "Host", botId: "bot", botName: "Bot", x: 0, y: 0 }],
+      edges: [],
+    } });
+    const pendingApproval = { messageId: "question", detail: "Please confirm", kind: "text_reply" as const };
+    const run = runningSnapshot(workflow.id);
+    run.nodeStates.worker = { status: "blocked", roundsCompleted: 0, pendingApproval };
+    await hub.teamworks.saveRun("owner", workflow.id, { run });
+    const base = hub.url + "/api/teamworks";
+    const get = async (url: string) => {
+      const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    for (const query of ["", "?textReply=1", ""]) {
+      const list = await get(base + query);
+      const detail = await get(base + "/" + workflow.id + query);
+      const expected = query ? pendingApproval : { messageId: "question", detail: "Please confirm" };
+      for (const snapshot of [list.items[0].latestRun, detail.workflow.latestRun, detail.runs[0]]) {
+        expect(snapshot.nodeStates.worker.status).toBe("blocked");
+        expect(snapshot.nodeStates.worker.pendingApproval).toEqual(expected);
+      }
+    }
+    expect((await hub.teamworks.detail("owner", workflow.id)).runs[0]?.nodeStates.worker?.pendingApproval).toEqual(pendingApproval);
+  } finally {
+    await hub.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

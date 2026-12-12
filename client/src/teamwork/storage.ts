@@ -181,6 +181,11 @@ function newLocalId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID().replaceAll("-", "").slice(0, 20)}`;
 }
 
+// Opt in only on capable Hosts. Older Apps continue to receive strict 1.9.0 snapshots.
+function textReplyQuery(connection: HubConnection): string {
+  return connection.state.hostCapabilities?.includes(TEAMWORK_TEXT_REPLY_CAPABILITY) ? "?textReply=1" : "";
+}
+
 /** Load Team work workflows from Hub if supported, with seamless local fallback for older/offline Hubs. */
 export async function listTeamworkWorkflows(target = teamworkStorageTarget()): Promise<TeamworkWorkflow[]> {
   const scope = target.key;
@@ -188,7 +193,7 @@ export async function listTeamworkWorkflows(target = teamworkStorageTarget()): P
   const connection = onlineConnection(target);
   if (connection && target.remote) {
     try {
-      const response = await connection.http<{ items: unknown[] }>("/api/teamworks");
+      const response = await connection.http<{ items: unknown[] }>(`/api/teamworks${textReplyQuery(connection)}`);
       const items = (response.items ?? [])
         .map(item => teamworkWorkflowSchema.safeParse(item))
         .filter((r): r is { success: true; data: TeamworkWorkflow } => r.success)
@@ -213,7 +218,7 @@ export async function readTeamworkDetail(workflowId: string, target = teamworkSt
   const connection = onlineConnection(target);
   if (connection && target.remote) {
     try {
-      const raw = await connection.http(`/api/teamworks/${workflowId}`);
+      const raw = await connection.http(`/api/teamworks/${workflowId}${textReplyQuery(connection)}`);
       if (!scopeIsCurrent(target)) return undefined;
       const detail = teamworkDetailSchema.parse(raw);
       if (!detail.runs.some(run => run.status === "running" || run.status === "watching" || run.status === "stopped")) return detail;
@@ -333,7 +338,7 @@ export async function updateTeamworkWorkflow(
   const connection = writableHub(target);
   if (connection) {
     const updated = teamworkWorkflowSchema.parse(
-      await connection.http(`/api/teamworks/${id}`, {
+      await connection.http(`/api/teamworks/${id}${textReplyQuery(connection)}`, {
         method: "PUT",
         body: JSON.stringify({ revision, config }),
       }),
@@ -478,7 +483,7 @@ export async function readRemoteTeamworkRun(
 ): Promise<TeamworkRun | undefined> {
   const connection = writableHub(target);
   if (!connection) return;
-  const raw = await connection.http(`/api/teamworks/${workflowId}`, { signal: AbortSignal.timeout(8_000) });
+  const raw = await connection.http(`/api/teamworks/${workflowId}${textReplyQuery(connection)}`, { signal: AbortSignal.timeout(8_000) });
   return scopeIsCurrent(target) ? teamworkDetailSchema.parse(raw).runs.find(run => run.id === runId) : undefined;
 }
 

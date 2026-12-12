@@ -328,12 +328,23 @@ export class HubTeamworkRunner {
           }
           if (textReplyBusy) continue;
           // The owner may also reply in the node's own conversation.
+          const paused = textPause;
           const typed = await this.store.db.get<{ id: string; client_msg_id: string | null }>(
-            "SELECT id,client_msg_id FROM messages WHERE conversation_id=? AND author_type='user' AND status!='deleted' AND created_at>(SELECT created_at FROM messages WHERE id=?) ORDER BY created_at DESC,id DESC LIMIT 1",
-            [conversationId, textPause.messageId],
+            `SELECT m.id,m.client_msg_id FROM messages m JOIN deliveries d ON d.message_id=m.id
+             WHERE m.conversation_id=? AND d.bot_id=? AND m.author_type='user' AND m.author_id=? AND m.status='complete'
+               AND m.created_at>(SELECT created_at FROM messages WHERE id=?) AND (m.reply_to IS NULL OR m.reply_to=?)
+               AND m.bot_source_json IS NULL AND m.forwarded_json IS NULL AND m.discussion_json IS NULL
+               AND m.history_json IS NULL AND m.teamwork_context_json IS NULL AND m.teamwork_handoff IS NULL
+               AND NOT EXISTS (SELECT 1 FROM teamwork_inputs t WHERE t.message_id=m.id)
+               AND coalesce(m.client_msg_id,'') NOT GLOB 'twmsg_*' AND coalesce(m.client_msg_id,'') NOT GLOB 'twreply_*'
+               AND coalesce(m.client_msg_id,'') NOT GLOB 'twupq_*' AND coalesce(m.client_msg_id,'') NOT GLOB 'gdnote_*'
+             ORDER BY m.created_at,m.rowid LIMIT 1`,
+            [conversationId, node.botId, userId, paused.messageId, paused.messageId],
           );
           signal.throwIfAborted();
-          if (typed) await adoptInput(typed.id, typed.client_msg_id ?? undefined);
+          if (typed && textPause === paused && !textReplyBusy && !paused.accepted) {
+            await adoptInput(typed.id, typed.client_msg_id ?? undefined);
+          }
           continue;
         }
         const { delivery, replies, confirmation } = await this.store.db.serial(async () => ({
@@ -925,7 +936,7 @@ export class HubTeamworkRunner {
         activeNodes.delete(nodeId);
         if (!controller.signal.aborted) {
           const code = err instanceof Error ? err.message : "teamwork_node_failed";
-          run.nodeStates[nodeId] = { ...run.nodeStates[nodeId]!, status: "failed", finishedAt: Date.now(), error: code };
+          run.nodeStates[nodeId] = { ...run.nodeStates[nodeId]!, status: "failed", finishedAt: Date.now(), pendingApproval: undefined, error: code };
           for (const eid of triggerEdgeIds) {
             run.edgeStates[eid] = { ...run.edgeStates[eid]!, status: "failed", error: code };
           }

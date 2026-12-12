@@ -206,3 +206,32 @@ it("resumes after a text question that follows an answered confirmation card", a
     await f.running.catch(() => undefined);
   }
 }, 30_000);
+
+it("ignores collaboration and other runs while waiting for a direct owner reply", async () => {
+  const f = fixture();
+  try {
+    const asked = await f.reply("a", ASK);
+    await vi.waitFor(() => expect(f.state()?.nodeStates.a?.status).toBe("blocked"));
+    const inputs: Partial<Message>[] = [
+      { clientMsgId: "twmsg_another" },
+      { clientMsgId: "twreply_another" },
+      { clientMsgId: "twupq_other" },
+      { authorId: "other" },
+      { replyTo: "a_different_message" },
+      { botSource: { hostId: "hub", hostName: "Host", botId: "bot_b", botName: "Writer", requestId: "another", hops: 1 } },
+    ];
+    for (const [index, extra] of inputs.entries()) {
+      f.push(message("other_" + index, "conv_a", { authorType: "user", authorId: "owner", clientMsgId: "other_" + index, ...extra }));
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(f.state()?.nodeStates.a?.pendingApproval?.messageId).toBe(asked.id);
+    }
+    f.push(message("manual", "conv_a", { authorType: "user", authorId: "owner", clientMsgId: "manual_input", replyTo: asked.id }));
+    await vi.waitFor(() => expect(f.state()?.nodeStates.a?.lastInputMessageId).toBe("manual"));
+    await f.reply("a", "Owner result");
+    await f.reply("b", "Summary done");
+    expect((await f.running).nodeStates.a?.fullOutput).toBe("Owner result");
+  } finally {
+    f.orchestrator.stop();
+    await f.running.catch(() => undefined);
+  }
+});

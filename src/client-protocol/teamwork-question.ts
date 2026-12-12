@@ -174,8 +174,12 @@ function teamworkReplyTail(text: string): string {
 export function teamworkTextQuestionExcerpt(text: string, policy: TeamworkQuestionPolicy): string | undefined {
   const tail = teamworkReplyTail(text);
   if (!tail) return undefined;
+  // Remove only the negated phrase, not a separate request later in the same reply.
+  const requests = tail
+    .replace(/(?:不(?:再)?(?:需要|用|必|要)|无需|无须|没必要|甭|毋须)(?:再)?(?:等(?:待)?)?(?:你|您|主人)(?:的)?(?:确认|批准|同意|授权|点头|拍板|定夺|回复|答复)/g, "")
+    .replace(/\b(?:do(?:es)?n['’]t|not|never|no longer)\s+(?:need|require|wait(?:ing)?\s+(?:for|on))\s+(?:your|the owner['’]?s?)\s+(?:explicit\s+)?(?:confirmation|approval|go-?ahead|sign-?off|ok|okay|permission|reply|answer)\b/gi, "");
   const asks = OWNER_CONFIRMATION_MARKER_PATTERN.test(tail)
-    || TEXT_OWNER_REQUEST_PATTERNS.some(pattern => pattern.test(tail))
+    || TEXT_OWNER_REQUEST_PATTERNS.some(pattern => pattern.test(requests))
     || policy === "pause_branch" && /[?？][\s*_`)）」』"”]*$/.test(tail);
   return asks ? tail.slice(-320) : undefined;
 }

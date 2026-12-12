@@ -357,7 +357,7 @@ function botRepliesByParent(messages: readonly Message[], botId: string): Map<st
 
 export function repliesToInput(messages: readonly Message[], clientMsgId: string, botId: string, inputMessageId?: string): Message[] {
   const input = messages.find(message => message.authorType === "user"
-    && (message.clientMsgId === clientMsgId || !!inputMessageId && message.id === inputMessageId));
+    && (inputMessageId ? message.id === inputMessageId : message.clientMsgId === clientMsgId));
   if (!input) return [];
   return messages.filter(message =>
     message.authorType === "bot" && message.authorId === botId &&
@@ -1116,9 +1116,14 @@ export class TeamworkOrchestrator {
         inactivity.renew();
         if (textAnswerBusy) return true;
         const question = messages.find(message => message.id === pause.messageId);
-        const typed = question && messages
-          .filter(message => message.authorType === "user" && message.status !== "deleted" && message.createdAt > question.createdAt)
-          .at(-1);
+        // Collaboration and other workflows also write user-shaped messages.
+        // Only the first direct owner reply can take over this particular wait.
+        const typed = question && messages.find(message =>
+          message.authorType === "user" && message.authorId === (conn.state.user?.id ?? "owner")
+          && message.status === "complete" && message.createdAt > question.createdAt
+          && (!message.replyTo || message.replyTo === pause.messageId)
+          && !message.botSource && !message.forwardedFrom && !message.groupDiscussion && !message.historyContext
+          && !/^(?:twmsg|twreply|twupq|gdnote)_/.test(message.clientMsgId ?? ""));
         if (!typed) return true;
         adoptInput(typed.clientMsgId ?? watchClientMsgId, typed.id, false);
         return false;
@@ -1531,7 +1536,7 @@ export class TeamworkOrchestrator {
         if (signal.aborted) return;
         const error = err instanceof Error ? err.message : "watch_handoff_failed";
         if (edge) run.edgeStates[edge.id] = { ...run.edgeStates[edge.id]!, status: "failed", error };
-        run.nodeStates[target.id] = { ...run.nodeStates[target.id]!, status: "failed", finishedAt: Date.now(), error };
+        run.nodeStates[target.id] = { ...run.nodeStates[target.id]!, status: "failed", finishedAt: Date.now(), pendingApproval: undefined, error };
         emit();
       } finally {
         inFlight.delete(target.id);
