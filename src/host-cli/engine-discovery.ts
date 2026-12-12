@@ -297,7 +297,6 @@ export function discoverEngineDirectories(
   const npmPrefix = optRoot("NPM_CONFIG_PREFIX") ?? optRoot("npm_config_prefix");
   const pnpmHome = optRoot("PNPM_HOME") ?? path.join(data, "pnpm");
   const homebrewPrefix = optRoot("HOMEBREW_PREFIX");
-  const piAgent = root("PI_CODING_AGENT_DIR", path.join(home, ".pi", "agent"));
   const candidates = [
     ...(platform === "linux" ? [
       path.join(home, ".local", "bin"),
@@ -312,7 +311,6 @@ export function discoverEngineDirectories(
       path.join(home, ".kimi", "bin"),
       path.join(home, ".dsh", "bin"),
       path.join(home, ".omp", "bin"),
-      path.join(piAgent, "bin"),
     ] : []),
     path.join(home, ".opencode", "bin"),
     path.join(root("VOLTA_HOME", path.join(home, ".volta")), "bin"),

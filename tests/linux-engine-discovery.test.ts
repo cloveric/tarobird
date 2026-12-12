@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { discoverEngineDirectories } from "../src/host-cli/engine-discovery.js";
 import { hostProcessEnvironment } from "../src/host-cli/environment.js";
 import { resolveEngineExecutable } from "../src/runtime/engine-process.js";
+import { resolvePiExecutable } from "../src/runtime/pi-executable.js";
 import { enginePlatformSupport } from "../src/runtime/engine-platform-support.js";
 import { hostEngineEnvironment, resolveDiscoveredEngines } from "../src/runtime/host-engine-settings.js";
 import { unavailableEngines } from "../client/src/new-bot-hints.js";
@@ -40,7 +41,6 @@ describe("Linux engine CLI discovery & platform support (#753)", () => {
       "/home/tester/.kimi-code/bin",
       "/home/tester/.dsh/bin",
       "/home/tester/.omp/bin",
-      "/home/tester/.pi/agent/bin",
       "/home/tester/.opencode/bin",
       path.posix.join("/", "home", "linuxbrew", ".linuxbrew", "bin"),
       "/usr/local/bin",
@@ -90,7 +90,7 @@ describe("Linux engine CLI discovery & platform support (#753)", () => {
     expect(resolveEngineExecutable("codex", env, "linux")).toBe(codex);
     expect(resolveEngineExecutable("kimi", env, "linux")).toBe(kimi);
     expect(resolveEngineExecutable("dsh", env, "linux")).toBe(dsh);
-    expect(resolveEngineExecutable("pi", env, "linux")).toBe(pi);
+    expect(resolvePiExecutable(env, "linux")).toBe(pi);
     expect(resolveEngineExecutable("omp", env, "linux")).toBe(omp);
     expect(resolveEngineExecutable("opencode", env, "linux")).toBe(opencode);
 
