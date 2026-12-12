@@ -152,12 +152,24 @@ export function pairingLink(payload: PairingPayload): string {
   return `tarocub://pair?data=${encodeURIComponent(JSON.stringify(data))}${invite === undefined ? "" : `&invite=${inviteSchema.parse(invite)}`}`;
 }
 
+const pairingLinkParts = /^tarocub:\/\/([^/?#]*)(.*)$/i;
+
 export function parsePairingLink(value: string): PairingPayload {
   if (value.length > MAX_PAIRING_LINK_LENGTH) throw new Error(t("配对二维码无效"));
+  // `tarocub:` is a non-standard scheme. ArkWeb (HarmonyOS) parses such URLs
+  // with an empty hostname, so `new URL(link).hostname` is "" there and a valid
+  // link was rejected before pairing started. Split the raw string ourselves,
+  // then hand the identical authority and tail to a standard https parse: the
+  // host, path and query semantics are the same on every WebView engine.
+  const parts = pairingLinkParts.exec(value.trim());
+  if (!parts) throw new Error(t("这不是 TaroBird 配对码"));
+  const host = parts[1]!.toLowerCase();
+  const tail = parts[2]!;
+  if (host !== "pair" || (tail !== "" && !tail.startsWith("?"))) throw new Error(t("这不是 TaroBird 配对码"));
   let url: URL;
-  try { url = new URL(value.trim()); }
+  try { url = new URL(`https://pair${tail}`); }
   catch { throw new Error(t("这不是 TaroBird 配对码")); }
-  if (url.protocol !== "tarocub:" || url.hostname !== "pair" || url.pathname || url.hash || url.username || url.password || url.port) throw new Error(t("这不是 TaroBird 配对码"));
+  if (url.hash || url.username || url.password || url.port) throw new Error(t("这不是 TaroBird 配对码"));
   try {
     if ([...url.searchParams.keys()].some(key => key !== "data" && key !== "invite") || url.searchParams.getAll("data").length !== 1 || url.searchParams.getAll("invite").length > 1) throw new Error("invalid_pairing_query");
     const parsedJson: unknown = JSON.parse(url.searchParams.get("data") ?? "{}");
