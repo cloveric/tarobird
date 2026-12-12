@@ -16,7 +16,6 @@ import {
   createDefaultPluginStorage,
   getPluginRegistry,
   pluginScopeId,
-  resolvePluginScopeId,
   type PluginBundleStore,
   type PluginCatalogEntry,
   type PluginStorageAdapter,
@@ -441,13 +440,12 @@ describe("Plugin manifest, integrity and registry (#101)", () => {
   });
 
   it("isolates full host identities and does not import ambiguous preview installs or KV", async () => {
-    expect(resolvePluginScopeId("host_alpha", undefined, "dev_1")).toBeNull();
-    expect(resolvePluginScopeId(undefined, "owner", "dev_1")).toBeNull();
-    expect(resolvePluginScopeId("host_alpha", "owner", undefined)).toBeNull();
-    expect(resolvePluginScopeId()).toBe("default");
-    const scopeA = resolvePluginScopeId("MCowBQYDK2VwAyEA_host_a", "owner", "dev_1")!;
-    const scopeB = resolvePluginScopeId("MCowBQYDK2VwAyEA_host_b", "owner", "dev_1")!;
-    expect(scopeA).toBe(pluginScopeId("MCowBQYDK2VwAyEA_host_a", "owner", "dev_1"));
+    expect(() => pluginScopeId("host_alpha", undefined, "dev_1")).toThrow("plugin_scope_incomplete");
+    expect(() => pluginScopeId(undefined, "owner", "dev_1")).toThrow("plugin_scope_incomplete");
+    expect(() => pluginScopeId("host_alpha", "owner", undefined)).toThrow("plugin_scope_incomplete");
+    expect(pluginScopeId()).toBe("default");
+    const scopeA = pluginScopeId("MCowBQYDK2VwAyEA_host_a", "owner", "dev_1");
+    const scopeB = pluginScopeId("MCowBQYDK2VwAyEA_host_b", "owner", "dev_1");
     expect(scopeA).not.toBe(scopeB);
 
     const store = memoryStorage();
