@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
@@ -14,7 +14,7 @@ import { createDefaultTranscribeVoice } from "../src/core/voice.js";
 
 const roots:string[]=[];
 afterEach(async()=>{for(const root of roots.splice(0))await rm(root,{recursive:true,force:true});});
-const temp=async()=>{const root=await mkdtemp(path.join(os.tmpdir(),'asr-setup-'));roots.push(root);return root;};
+const temp=async()=>{const root=await realpath(await mkdtemp(path.join(os.tmpdir(),'asr-setup-')));roots.push(root);return root;};
 const idle={platform:'darwin',supported:true,installed:false,pythonPresent:true,modelPresent:false,running:false,managed:false,legacyService:false,activeRequests:null,watchdog:null,autostart:'disabled'};
 const command={requestId:'install-one',model:true,service:true};
 
@@ -183,4 +183,56 @@ it('passes windowsHide: true to voice ffprobe/CLI and video-input execFile calls
   expect(duration).toBe(4.2);
   expect(videoCalls).toHaveLength(1);
   expect(videoCalls[0]!.windowsHide).toBe(true);
+});
+
+it('Node status() reports invalid_configuration on malformed installation.json and rejects symlinks like Python safe()', async () => {
+  const probeLocal = vi.fn(async () => null);
+  const spawnSpy = vi.fn(() => { throw new Error('unexpected_spawn'); });
+
+  // 1. Malformed JSON syntax in installation.json -> invalid_configuration
+  const badSyntaxHome = await temp();
+  const badSyntaxTarget = path.join(badSyntaxHome, '.tarobot', 'integrations', 'qwen3-asr');
+  await mkdir(badSyntaxTarget, { recursive: true });
+  await writeFile(path.join(badSyntaxTarget, 'installation.json'), '{not-valid-json');
+  const badSyntaxSetup = new QwenAsrSetup(badSyntaxHome, undefined, { platform: 'win32', spawnFn: spawnSpy as any, probeLocal });
+  expect(await badSyntaxSetup.status()).toMatchObject({ platform: 'win32', supported: false, error: 'invalid_configuration' });
+
+  // 2. Schema-invalid installation.json -> invalid_configuration
+  await writeFile(path.join(badSyntaxTarget, 'installation.json'), JSON.stringify({ format: 2, port: 80 }));
+  expect(await badSyntaxSetup.status(undefined, { force: true })).toMatchObject({ platform: 'win32', supported: false, error: 'invalid_configuration' });
+
+  // 3. Symlink in ancestor directory -> unsafe_symlink (matching Python safe())
+  const symlinkHome = await temp();
+  const realTarget = path.join(symlinkHome, 'real-asr');
+  await mkdir(realTarget, { recursive: true });
+  await mkdir(path.join(symlinkHome, '.tarobot', 'integrations'), { recursive: true });
+  await symlink(realTarget, path.join(symlinkHome, '.tarobot', 'integrations', 'qwen3-asr'));
+  const symlinkSetup = new QwenAsrSetup(symlinkHome, undefined, { platform: 'win32', spawnFn: spawnSpy as any, probeLocal });
+  expect(await symlinkSetup.status()).toMatchObject({ platform: 'win32', supported: false, error: 'unsafe_symlink' });
+
+  // 4. Symlinked model weight file is rejected (lstat, never link-following stat)
+  const modelHome = await temp();
+  const modelTarget = path.join(modelHome, '.tarobot', 'integrations', 'qwen3-asr');
+  const modelDir = path.join(modelTarget, 'models', 'Qwen3-ASR-0.6B');
+  await mkdir(modelDir, { recursive: true });
+  await writeFile(path.join(modelDir, 'config.json'), JSON.stringify({ model_type: 'qwen3_asr' }));
+  for (const name of ['tokenizer_config.json', 'vocab.json', 'merges.txt', 'preprocessor_config.json']) {
+    await writeFile(path.join(modelDir, name), '{}');
+  }
+  const header = Buffer.from(JSON.stringify({ w: { data_offsets: [0, 4] } }), 'utf8');
+  const len = Buffer.alloc(8);
+  len.writeBigUInt64LE(BigInt(header.length), 0);
+  const weightBytes = Buffer.concat([len, header, Buffer.from('1234')]);
+  const externalWeight = path.join(modelHome, 'external.safetensors');
+  await writeFile(externalWeight, weightBytes);
+  await symlink(externalWeight, path.join(modelDir, 'model.safetensors'));
+
+  const modelSetup = new QwenAsrSetup(modelHome, undefined, { platform: 'win32', spawnFn: spawnSpy as any, probeLocal });
+  expect(await modelSetup.status()).toMatchObject({ platform: 'win32', supported: false, modelPresent: false });
+
+  // Replacing the symlink with a regular file makes modelPresent true.
+  await rm(path.join(modelDir, 'model.safetensors'));
+  await writeFile(path.join(modelDir, 'model.safetensors'), weightBytes);
+  expect(await modelSetup.status(undefined, { force: true })).toMatchObject({ platform: 'win32', supported: false, modelPresent: true });
+  expect(spawnSpy).not.toHaveBeenCalled();
 });

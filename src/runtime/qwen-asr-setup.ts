@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, readFile, stat } from "node:fs/promises";
+import { lstat, mkdir, open, readFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import os from "node:os";
@@ -41,40 +41,88 @@ const SUPPORTED_STATUS_CACHE_TTL_MS = 3_000;
 const UNSUPPORTED_STATUS_CACHE_TTL_MS = 30_000;
 const REQUIRED_MODEL_FILES = ['tokenizer_config.json', 'vocab.json', 'merges.txt', 'preprocessor_config.json'] as const;
 
+/** Mirrors `scripts/qwen-asr-install.py:safe()` — rejects non-absolute paths,
+ * control chars, any symlink in the path or its ancestors, and non-file/dir nodes. */
+async function assertSafePath(targetPath: string): Promise<void> {
+  if (!path.isAbsolute(targetPath) || /[\n\r\0]/.test(targetPath)) {
+    throw new AsrSetupError('invalid_path', 400);
+  }
+  let current = targetPath;
+  while (true) {
+    try {
+      const info = await lstat(current);
+      if (info.isSymbolicLink()) throw new AsrSetupError('unsafe_symlink', 400);
+    } catch (error) {
+      if (error instanceof AsrSetupError) throw error;
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  try {
+    const info = await lstat(targetPath);
+    if (!info.isDirectory() && !info.isFile()) throw new AsrSetupError('unsafe_file', 400);
+  } catch (error) {
+    if (error instanceof AsrSetupError) throw error;
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+  }
+}
+
 async function isRegularFile(filePath: string, nonEmpty = false): Promise<boolean> {
   try {
-    const info = await stat(filePath);
-    return info.isFile() && (!nonEmpty || info.size > 0);
+    const info = await lstat(filePath);
+    return !info.isSymbolicLink() && info.isFile() && (!nonEmpty || info.size > 0);
   } catch {
     return false;
   }
 }
 
 async function readLocalInstallationConfig(target: string): Promise<{ modelPath?: string; installationId?: string; port?: number; service?: boolean }> {
+  await assertSafePath(target);
   const file = path.join(target, 'installation.json');
+  await assertSafePath(file);
+  let info;
   try {
-    const info = await lstat(file);
-    if (info.isSymbolicLink() || !info.isFile() || info.size > 65536) return {};
-    const parsed = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    if (parsed.format !== 1 || typeof parsed.modelPath !== 'string' || typeof parsed.installationId !== 'string'
-      || typeof parsed.port !== 'number' || !Number.isInteger(parsed.port) || parsed.port < 1024 || parsed.port > 65535) {
-      return {};
-    }
-    return {
-      modelPath: parsed.modelPath,
-      installationId: parsed.installationId,
-      port: parsed.port,
-      service: Boolean(parsed.service),
-    };
-  } catch {
-    return {};
+    info = await lstat(file);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return {};
+    throw error;
   }
+  if (info.isSymbolicLink()) throw new AsrSetupError('unsafe_symlink', 400);
+  if (!info.isFile() || info.size > 65536) throw new AsrSetupError('invalid_configuration', 400);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await readFile(file, 'utf8'));
+  } catch {
+    throw new AsrSetupError('invalid_configuration', 400);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new AsrSetupError('invalid_configuration', 400);
+  }
+  const record = parsed as Record<string, unknown>;
+  if (Object.keys(record).length === 0) return {};
+  if (record.format !== 1 || typeof record.modelPath !== 'string' || typeof record.installationId !== 'string'
+    || typeof record.port !== 'number' || !Number.isInteger(record.port) || record.port < 1024 || record.port > 65535) {
+    throw new AsrSetupError('invalid_configuration', 400);
+  }
+  return {
+    modelPath: record.modelPath,
+    installationId: record.installationId,
+    port: record.port,
+    service: Boolean(record.service),
+  };
 }
 
 async function isModelPresent(modelDir: string): Promise<boolean> {
   try {
-    const config = JSON.parse(await readFile(path.join(modelDir, 'config.json'), 'utf8')) as { model_type?: unknown };
+    await assertSafePath(modelDir);
+    const configPath = path.join(modelDir, 'config.json');
+    if (!await isRegularFile(configPath, true)) return false;
+    const config = JSON.parse(await readFile(configPath, 'utf8')) as { model_type?: unknown };
     if (config.model_type !== 'qwen3_asr') return false;
     for (const name of REQUIRED_MODEL_FILES) {
       if (!await isRegularFile(path.join(modelDir, name), true)) return false;
@@ -87,10 +135,11 @@ async function isModelPresent(modelDir: string): Promise<boolean> {
       if (!names.length || names.some(name => path.basename(name) !== name)) return false;
       weights = names.map(name => path.join(modelDir, name));
     }
+    const openFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
     for (const weight of weights) {
-      const info = await stat(weight);
-      if (!info.isFile() || info.size < 8) return false;
-      const handle = await open(weight, 'r');
+      const info = await lstat(weight);
+      if (info.isSymbolicLink() || !info.isFile() || info.size < 8) return false;
+      const handle = await open(weight, openFlags);
       try {
         const lenBuf = Buffer.alloc(8);
         const lenRead = await handle.read(lenBuf, 0, 8, 0);
@@ -279,9 +328,16 @@ export class QwenAsrSetup {
         state = await this.reading; this.cached = { at: Date.now(), value: state };
       }
     }
-    catch { state = { platform: this.platform, supported: this.platform === 'darwin' || this.platform === 'linux', installed: false,
-      pythonPresent: false, modelPresent: false, running: false, managed: false, legacyService: false, activeRequests: null, watchdog: null,
-      autostart: 'disabled', error: 'status_unavailable' }; }
+    catch (error) {
+      const code = error instanceof AsrSetupError
+        ? safeError(error.code)
+        : (error instanceof Error && ['invalid_configuration', 'unsafe_symlink', 'invalid_path', 'unsafe_file'].includes(error.message)
+          ? error.message
+          : 'status_unavailable');
+      state = { platform: this.platform, supported: this.platform === 'darwin' || this.platform === 'linux', installed: false,
+        pythonPresent: false, modelPresent: false, running: false, managed: false, legacyService: false, activeRequests: null, watchdog: null,
+        autostart: 'disabled', error: code };
+    }
     const jobs = (await this.records.read({ jobs: [] })).jobs; let job = requestId ? jobs.find(value => value.requestId === requestId) : jobs.at(-1);
     if (job?.status === 'running' && !active.has(this.file)) {
       if (!await jobAlive(job)) job = { ...job, status: 'interrupted', error: 'installation_interrupted' };
