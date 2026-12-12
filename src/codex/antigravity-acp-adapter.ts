@@ -276,7 +276,8 @@ type Turn = {
  * Output agy pushes to an idle session (a background command or subagent
  * finished). It carries no request id and no end marker: it ends after the
  * last usage_update once nothing arrives for a quiet period, unless a tool
- * started after that model call is still running.
+ * started after that model call is still running. A terminal tool event or
+ * text can also be the last event when agy omits usage_update.
  */
 type Wake = {
   text: string;
@@ -2661,29 +2662,32 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     if (kind === "usage_update" && !worker.wake) return;
     const wake = worker.wake ??= { text: "", openTools: new Set() };
     if (worker.swarm?.ownerTurn?.onEngineEvent) wake.owner ??= worker.swarm.ownerTurn.onEngineEvent;
+    const settling = wake.timer !== undefined;
     if (wake.timer) clearTimeout(wake.timer);
     wake.timer = undefined;
-    const id = typeof update.toolCallId === "string" ? update.toolCallId : undefined;
-    const finished = update.status === "completed" || update.status === "failed";
+    const toolId = (kind === "tool_call" || kind === "tool_call_update") && typeof update.toolCallId === "string"
+      ? update.toolCallId : undefined;
+    const finished = toolId && (update.status === "completed" || update.status === "failed");
     if (kind === "agent_message_chunk") {
       const content = asRecord(update.content);
       if (content?.type === "text" && typeof content.text === "string") wake.text += content.text;
-      if (!wake.openTools.size && wake.text.trim()) {
-        wake.timer = setTimeout(() => this.flushWake(worker), Math.max(this.wakeQuietMs * 2, 200));
-        wake.timer.unref?.();
-      }
-      return;
-    } else if (kind === "tool_call" && id && !finished) {
-      wake.openTools.add(id);
-    } else if (kind === "tool_call_update" && id && finished) {
-      wake.openTools.delete(id);
-      const owner = worker.tools.get(id)?.turn;
+    } else if (toolId && finished) {
+      wake.openTools.delete(toolId);
+      const owner = worker.tools.get(toolId)?.turn;
       if (owner?.onEngineEvent) wake.owner ??= owner.onEngineEvent;
+    } else if (toolId && (kind === "tool_call" || update.status === "in_progress" || update.status === "pending")) {
+      wake.openTools.add(toolId);
     } else if (kind === "usage_update") {
       wake.openTools.clear();
     }
-    if (kind !== "usage_update" || wake.openTools.size) return;
-    wake.timer = setTimeout(() => this.flushWake(worker), this.wakeQuietMs);
+    // A silent terminal update may be the last signal. Keep its owner for a
+    // trailing reply, but do not let an empty wake block idle restart forever.
+    // An intervening chunk must rearm an existing timer, never just erase it.
+    if (wake.openTools.size) return;
+    const usage = kind === "usage_update";
+    if (!usage && !finished && !settling && !wake.text.trim()) return;
+    const quietMs = usage ? this.wakeQuietMs : Math.max(this.wakeQuietMs * 2, 200);
+    wake.timer = setTimeout(() => this.flushWake(worker), quietMs);
     wake.timer.unref?.();
   }
 
