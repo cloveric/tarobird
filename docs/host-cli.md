@@ -418,6 +418,14 @@ tarobot bots deepseek-source BOT_ID --deepseek-source web --revision REV
 tarobot bots restart BOT_ID
 ```
 
+运行状态页和 `tarobird bots restart-status BOT_ID` 都可查看单个 Bot 的
+重启阶段、等待时间和当前阻塞项。状态为 `waiting` 时，新消息保留在主机
+队列。需要恢复接单时，使用状态回执中的 `generation` 调用
+`tarobird bots cancel-restart BOT_ID --request-id GENERATION`。主机确认
+当前 Gateway 已恢复接单后再继续派发。正在运行的任务会继续。
+主机维护或引擎 CLI 更新仍需完成自己的重启。较早版本的 Gateway
+可能无法提供阻塞项或取消本次等待。
+
 Claude Bot 的浏览器联动使用 `bots chrome BOT_ID` 读取当前开关和专属
 `revision`，再用 `--enabled on|off --revision REV` 保存。只影响这个 Bot，
 不改 Claude 全局设置；手机、桌面在「Bot 设置 → Chrome 浏览器联动」

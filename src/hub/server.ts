@@ -143,6 +143,7 @@ import { HOST_TERMINAL_CONFIGURE_PATH, HOST_TERMINAL_STATUS_PATH, HOST_TERMINALS
 import { HubHostTerminal, type TerminalProcessHandle } from "./host-terminal.js";
 import { HOST_RESOURCES_PATH, HOST_RESOURCES_STOP_PATH, hostResourceStopRequestSchema } from "../client-protocol/host-resources.js";
 import { HubHostResources, type OsProcessSample } from "./host-resources.js";
+import { botRestartCancelSchema } from "../client-protocol/bot-restart.js";
 import { BotManager, createBotSchema, type BotManagerOptions } from "./bot-manager.js";
 import { deepseekConfigSourceSchema } from "../state/deepseek-config-source.js";
 import { DEEPSEEK_CATALOG_INTERACTIVE_QUERY } from "../client-protocol/deepseek-catalog-timing.js";
@@ -4311,7 +4312,13 @@ export class HubServer {
       if (route === "/api/ops" && req.method === "GET") {
         await requireOwner();
         const bots = await this.store.bots(userId);
-        const instances = await Promise.all(bots.map(async (bot) => ({ ...bot, ...(bot.online ? { status: await this.callBot(bot.id, "status", {}).catch(() => null) } : {}) })));
+        const instances = await Promise.all(bots.map(async (bot) => {
+          const [status, restart] = await Promise.all([
+            bot.online ? this.callBot(bot.id, "status", {}).catch(() => null) : undefined,
+            bot.managed ? this.botManager?.restartStatus(bot.id) : undefined,
+          ]);
+          return { ...bot, ...(bot.online ? { status } : {}), ...(restart ? { restart } : {}) };
+        }));
         await reply(200, { hub: { uptimeSeconds: Math.floor(process.uptime()), memoryBytes: process.memoryUsage().rss, routes: this.urls, clients: this.clients.size }, instances }); return;
       }
       if (route === "/api/ops/audit" && req.method === "GET") {
@@ -5151,6 +5158,15 @@ export class HubServer {
         if (!(await this.store.bots(userId)).some((b) => b.id === botId)) throw new HubError("bot_forbidden", 403);
         if (operation[2] === "sessions" && req.method === "GET") { await reply(200, await this.callBot(botId, "sessions", {})); return; }
         if (operation[2] === "service-status" && req.method === "GET") { await reply(200, this.botManager && await this.botManager.owns(botId) ? this.botManager.serviceStatus(botId) : await this.callBot(botId, "service.status", {})); return; }
+        if (operation[2] === "restart" && (req.method === "GET" || req.method === "DELETE")) {
+          const manager = this.botManager;
+          if (!manager || !await manager.owns(botId)) throw new HubError("restart_control_unsupported", 404);
+          if (req.method === "GET") { await reply(200, await manager.restartStatus(botId)); return; }
+          const { generation } = botRestartCancelSchema.parse(await this.jsonBody(req));
+          const status = await manager.cancelRestart(botId, generation, validate);
+          await this.store.audit("instance.restart_cancelled", session.deviceId, { botId });
+          await reply(200, status); return;
+        }
         if (operation[2] === "restart" && req.method === "POST") {
           const input = z.object({ receiptId: idSchema }).strict().parse(await this.jsonBody(req));
           await this.store.audit("instance.restart_requested", session.deviceId, { botId, deferred: true });
