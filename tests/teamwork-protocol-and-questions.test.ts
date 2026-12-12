@@ -607,6 +607,14 @@ describe("Team work autonomous AskUserQuestion resolution", () => {
         { header: "Release", question: "Ship v2.0 to users?", options: [{ label: "Ship it (Recommended)" }, { label: "Not yet" }] },
         { header: "Share", question: "把预览链接分享给客户？", options: [{ label: "分享（推荐）" }, { label: "不分享" }] },
       ].map(q => ({ questions: [{ ...q, header: mark(q.header) }] })),
+      // Some engines drop the marker but preserve the owner's explicit answer and refusal.
+      { questions: [{ header: "发布确认", question: "需要主人本人确认后继续发布，请确认",
+        options: [{ label: "我确认 (Recommended)" }, { label: "取消" }] }] },
+      { questions: [{ question: "Proceed?", options: [{ label: "Cancel" }, { label: "I confirm (Default)" }] }] },
+      { questions: [{ question: "実行しますか？", options: [{ label: "私が承認します（推奨）" }, { label: "キャンセル" }] }] },
+      { questions: [{ question: "Push commits to origin/main?",
+        options: [{ label: "Push to origin/main (Recommended)" }, { label: "Cancel" }] }] },
+      { questions: [{ question: "Proceed?", options: [{ label: "Force-push to upstream/release/test" }, { label: "Reject" }] }] },
       // Engines without a header field keep the marker in the question text; full-width brackets still count.
       { questions: [{ question: `${TEAMWORK_OWNER_CONFIRMATION_MARKER} Push to origin/main?`, options: [{ label: "Push (Recommended)" }, { label: "Hold" }] }] },
       { questions: [{ header: "［本人确认］Git", question: "Merge the PR?", options: [{ label: "Merge (Recommended)" }, { label: "Hold" }] }] },
@@ -694,6 +702,9 @@ describe("Team work autonomous AskUserQuestion resolution", () => {
       },
       // Review probes: routine choices that merely mention removing, sending, publishing or paying.
       ...[
+        { header: "Button label", question: "Which label should we use?", options: [{ label: "I confirm (Recommended)" }, { label: "Continue" }] },
+        { header: "Delivery", question: "Choose a strategy", options: [{ label: "Push to a queue (Recommended)" }, { label: "Cancel" }] },
+        { header: "Git", question: "Which command should be documented?", options: [{ label: "Push to origin/main (Recommended)" }, { label: "Pull from origin/main" }] },
         { header: "清理", question: "要不要移除旧的 ESLint 配置？", options: [{ label: "移除（推荐）" }, { label: "保留" }] },
         { header: "构建", question: "构建前是否清除缓存？", options: [{ label: "清除缓存（推荐）" }, { label: "不清除" }] },
         { header: "UI", question: "Do you want to keep the delete button in the toolbar?", options: [{ label: "Keep it (Recommended)" }, { label: "Move to menu" }] },
