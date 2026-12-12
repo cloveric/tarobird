@@ -20,6 +20,7 @@ import { RunJournal } from "../src/hub/run-journal.js";
 import { HubServer } from "../src/hub/server.js";
 import { FileWorkflowStore } from "../src/state/file-workflow-store.js";
 import { UsageStore } from "../src/state/usage-store.js";
+import { deferred } from "./helpers/deferred.js";
 
 let root: string;
 let stateDir: string;
@@ -63,6 +64,10 @@ const options = () => ({
 function buttons(message: Message): CardElement[] {
   const walk = (elements: CardElement[]): CardElement[] => elements.flatMap((item) => [item, ...walk(item.children ?? [])]);
   return message.blocks.flatMap((block) => (block.type === "card" ? walk(block.elements).filter((el) => el.type === "button") : []));
+}
+
+function buttonValue({ value }: CardElement, key: string) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value[key] : undefined;
 }
 
 async function tap(message: Message, button: CardElement, receiptId: string, values: Record<string, string> = {}) {
@@ -137,12 +142,12 @@ async function createAwaitingArchiveCard(
     locale: "en",
   });
   const snap = await hub.store.snapshot("owner", conversationId);
-  const card = snap.messages.find((m) => buttons(m).some((b) => b.value?.cctb_lark === "continue_archive"))!;
+  const card = snap.messages.find((m) => buttons(m).some((b) => buttonValue(b, "cctb_lark") === "continue_archive"))!;
   return { conversationKey, card, store };
 }
 
 it("shows live running state and process steps during archive continuation and finishes in place", async () => {
-  const gate = Promise.withResolvers<void>();
+  const gate = deferred<void>();
   let onEvent: Parameters<CoreBridgeLike["handleAuthorizedMessage"]>[0]["onEngineEvent"];
   const engine = vi.fn<CoreBridgeLike["handleAuthorizedMessage"]>(async (input) => {
     onEvent = input.onEngineEvent;
@@ -282,6 +287,7 @@ it("preserves approval cards, AskUserQuestion cards, and async question cards du
 
     await input.onEngineEvent?.({
       type: "user_input_request",
+      toolName: "request_user_input_async",
       requestId: "async_archive_q1",
       toolInput: {
         questions: [{
@@ -307,12 +313,12 @@ it("preserves approval cards, AskUserQuestion cards, and async question cards du
   await until(async () => {
     const snap = await hub.store.snapshot("owner", c.id);
     const runs = findRunCards(snap.messages);
-    const pending = snap.messages.find((m) => buttons(m).some((b) => b.value?.decision === "allow_once"));
+    const pending = snap.messages.find((m) => buttons(m).some((b) => buttonValue(b, "decision") === "allow_once"));
     if (!pending || runs.length < 1 || getRunMeta(runs[0]!)?.phase !== "waiting_approval") return false;
     approvalCard = pending;
     return true;
   });
-  const allowBtn = buttons(approvalCard).find((b) => b.value?.decision === "allow_once")!;
+  const allowBtn = buttons(approvalCard).find((b) => buttonValue(b, "decision") === "allow_once")!;
   await tap(approvalCard, allowBtn, "approve_archive_bash");
 
   // 2. AskUserQuestion card + waiting_answer phase on the live run card.
@@ -568,6 +574,7 @@ it("records usage and marks post-engine delivery failure instead of engine failu
     send: vi.fn(async () => ({ messageId: "msg_sent" })),
     stream: vi.fn(async () => ({ messageId: "msg_stream" })),
     updateCard: vi.fn(async () => undefined),
+    downloadResource: vi.fn(async () => { throw new Error("Unexpected resource download"); }),
   };
   await handleCoreCardAction({
     channel: fakeChannel,
@@ -647,7 +654,7 @@ it("splits long archive continuation answers into continuation cards when card c
       sentPayloads.push(payload as Record<string, unknown>);
       return { messageId: `msg_${nextId++}` };
     }),
-    stream: vi.fn(async (_chatId, streamInput) => {
+    stream: vi.fn<CoreChannelLike["stream"]>(async (_chatId, streamInput) => {
       const messageId = `msg_${nextId++}`;
       let current = streamInput.card.initial;
       streamedCards.push({ messageId, card: current });
@@ -664,6 +671,7 @@ it("splits long archive continuation answers into continuation cards when card c
     updateCard: vi.fn(async (messageId, card) => {
       streamedCards.push({ messageId, card });
     }),
+    downloadResource: vi.fn(async () => { throw new Error("Unexpected resource download"); }),
   };
 
   // Two distinct ~3200-char sections exceed the ~4920-char single-card budget -> 2 chunks (run card + 1 continuation card).

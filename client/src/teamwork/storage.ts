@@ -271,8 +271,9 @@ export async function createTeamworkWorkflow(
 }
 
 export function workflowConfig(workflow: TeamworkWorkflow): TeamworkWorkflowConfig {
-  const { id: _id, revision: _revision, createdAt: _createdAt, updatedAt: _updatedAt, latestRun: _latestRun, ...config } = workflow;
-  return config;
+  // Sidebar rows also carry the UI identity and the source Host connection.
+  const { name, description, triggerMode, questionPolicy, layoutPreset, nodes, edges, draftGoal } = workflow;
+  return { name, description, triggerMode, questionPolicy, layoutPreset, nodes, edges, draftGoal };
 }
 
 function binding(node: TeamworkNode) {

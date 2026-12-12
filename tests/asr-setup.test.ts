@@ -6,7 +6,7 @@ import { parseIntegrationEnvironment } from "../src/runtime/integration-environm
 import { standardAsrReady } from "../src/runtime/qwen-asr-paths.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { QwenAsrSetup, type AsrExecutor } from "../src/runtime/qwen-asr-setup.js";
+import { QwenAsrSetup, type AsrExecutor, type QwenAsrSetupOptions } from "../src/runtime/qwen-asr-setup.js";
 import { HubServer } from "../src/hub/server.js";
 import { LocalHostClient } from "../src/host-cli/client.js";
 import { startHubControl } from "../src/hub/service.js";
@@ -119,7 +119,7 @@ it.skipIf(process.platform === 'win32')('does not treat a reused live PID as the
 it('checks Windows ASR status in Node without spawning Python, caches unsupported status, and passes windowsHide on spawns', async () => {
   const home = await temp();
   const spawnSpy = vi.fn(() => { throw new Error('unexpected_spawn'); });
-  const probeLocal = vi.fn(async (_port: number, route: 'status' | 'health') => (route === 'status' ? null : null));
+  const probeLocal = vi.fn<NonNullable<QwenAsrSetupOptions['probeLocal']>>(async () => null);
   const winSetup = new QwenAsrSetup(home, undefined, { platform: 'win32', spawnFn: spawnSpy as any, probeLocal });
 
   const first = await winSetup.status();
