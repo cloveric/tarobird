@@ -31,7 +31,7 @@ test.describe("Team work command bar", () => {
   for (const [lang, width] of [["zh", 1440], ["en", 1440], ["zh", 900], ["en", 900], ["zh", 768], ["en", 768], ["zh", 700], ["en", 700]] as const) {
     test(`run settings show their whole choice (${lang}, ${width}px)`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: 900 });
-      await page.goto(`${baseUrl}?seeded=1${lang === "en" ? "&lang=en" : ""}`);
+      await page.goto(`${baseUrl}?seeded=1&idle=1${lang === "en" ? "&lang=en" : ""}`);
       await expect(page.locator(".teamwork-node")).toHaveCount(4);
       const bar = page.locator(".teamwork-command-bar");
       const palette = page.getByRole("complementary", {
@@ -46,6 +46,7 @@ test.describe("Team work command bar", () => {
       const selects = bar.locator("select");
       await expect(selects).toHaveCount(2);
       for (const select of await selects.all()) {
+        await expect(select).toBeEnabled();
         for (const value of await select.locator("option").evaluateAll(options => options.map(option => (option as HTMLOptionElement).value))) {
           await select.selectOption(value);
           const room = await select.evaluate((el: HTMLSelectElement) => {
