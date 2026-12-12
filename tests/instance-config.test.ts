@@ -61,7 +61,7 @@ describe("getEngineEffortValidationError", () => {
     expect(getEngineEffortValidationError(engine, effort, model)).toBeUndefined();
   });
 
-  it.each(["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"])("accepts max and ultra for %s", model => {
+  it.each(["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.3-astra"])("accepts max and ultra for %s", model => {
     expect.soft(getEngineEffortValidationError("codex", "max", model)).toBeUndefined();
     expect.soft(getEngineEffortValidationError("codex", "ultra", model)).toBeUndefined();
   });

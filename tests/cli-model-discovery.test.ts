@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseClaudeModels, parseCodexModels, resetModelDiscoveryCacheForTest } from "../src/runtime/cli-model-discovery.js";
 import { fallbackModelCatalog, modelCatalog, readModelCatalogAnswer } from "../src/runtime/model-catalog.js";
 
-const extendedCodexModels = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"] as const;
+const extendedCodexModels = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.3-astra"] as const;
 
 describe("installed CLI model discovery", () => {
   let root: string;
