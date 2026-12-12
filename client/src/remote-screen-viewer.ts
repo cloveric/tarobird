@@ -29,7 +29,7 @@ export function formatScreenLocalTime(at: number): string {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 export type ViewerRtcProgress = "not_negotiated" | "waiting" | "trying" | RtcFailure;
-export type ViewerState = { pointer?: ScreenPointer; hideCursorNegotiated?: boolean; hideCursorSupported?: boolean; targetCursorHidden?: boolean; hideCursorLiveSwitchFailed?: boolean; inputTransport?: ScreenPerformanceSnapshot["inputTransport"]; transportPreference?: ScreenTransportPreference; transportHandover?: boolean; transportGate?: ScreenTransportGateNotice; state: string; reason?: string; lastAutoRelease?: ScreenAutoRelease; controlAllowed?: boolean; controlling: boolean; inputPaused?: boolean; pending: boolean; fresh: boolean; autoResuming?: boolean; autoResumeExhausted?: boolean; width?: number; height?: number; metrics?: ScreenPerformanceSnapshot; rtcProgress?: ViewerRtcProgress; rtcAttemptActive?: boolean; rtcHdDecoderUnavailable?: boolean; rtcVideoActive?: boolean; rtcHasAudio?: boolean; audioAllowed?: boolean; audioActive?: boolean; audioReason?: ScreenRtcAudioReason };
+export type ViewerState = { pointer?: ScreenPointer; inputTransport?: ScreenPerformanceSnapshot["inputTransport"]; transportPreference?: ScreenTransportPreference; transportHandover?: boolean; transportGate?: ScreenTransportGateNotice; state: string; reason?: string; lastAutoRelease?: ScreenAutoRelease; controlAllowed?: boolean; controlling: boolean; inputPaused?: boolean; pending: boolean; fresh: boolean; autoResuming?: boolean; autoResumeExhausted?: boolean; width?: number; height?: number; metrics?: ScreenPerformanceSnapshot; rtcProgress?: ViewerRtcProgress; rtcAttemptActive?: boolean; rtcHdDecoderUnavailable?: boolean; rtcVideoActive?: boolean; rtcHasAudio?: boolean; audioAllowed?: boolean; audioActive?: boolean; audioReason?: ScreenRtcAudioReason };
 /** Maximum elapsed time after an involuntary control loss during which the
  * viewer may automatically reclaim control without another Start click. */
 export const SCREEN_AUTO_RESUME_WINDOW_MS = 60_000;
@@ -186,9 +186,6 @@ export class RemoteScreenViewer {
   private tcpEphemeralAt = -Infinity;
   private moveTimer?: ReturnType<typeof setTimeout>; private pendingMove?: { event: Extract<ScreenInputEvent, { kind: "move" }> | { clientX: number; clientY: number }; leaseId: string; epoch: number };
   private inputFocused = false;
-  private pendingHideCursor?: { hide: boolean; seq: number };
-  private requestedHideCursor?: boolean;
-  private hideCursorSeq = 0;
   private inputPaused = false;
   private fullscreenShortcuts = false;
   private readonly onNativeShortcutKey?: (event: { code: string; down: boolean; repeat: boolean; modifiers: number }) => void;
@@ -247,7 +244,6 @@ export class RemoteScreenViewer {
     this.reportHeld = options.flight !== undefined;
     this.flight = Math.min(SCREEN_FLIGHT_MAX, Math.max(SCREEN_FLIGHT_MIN, Math.floor(options.flight ?? SCREEN_FLIGHT_MIN)));
     this.state.controlAllowed = join.session.controlAllowed;
-    this.state.hideCursorNegotiated = join.hideCursor === true;
     this.serverTimeOffsetMs = options.serverTimeOffsetMs !== undefined && Number.isFinite(options.serverTimeOffsetMs)
       ? options.serverTimeOffsetMs
       : join.serverTime - Date.now();
@@ -430,11 +426,6 @@ export class RemoteScreenViewer {
     if (this.disposed) { port.close(); return; }
     this.port = port; this.lastMetricsAt = performance.now(); port.start(data => { void this.message(data).catch(error => this.fail(error instanceof Error ? error.message : "screen_protocol_invalid", "screen_protocol_invalid")); });
     if (!this.visible) this.sendVisibility();
-    if (this.pendingHideCursor !== undefined && this.join.hideCursor) {
-      const { hide, seq } = this.pendingHideCursor;
-      this.pendingHideCursor = undefined;
-      this.send({ type: "hide-cursor", hide, seq });
-    }
     if (this.fullscreenShortcuts) this.send({ type: "fullscreen-shortcuts", enabled: true });
   }
   /** Tells the main-process viewer bridge whether fullscreen system-shortcut
@@ -1064,15 +1055,6 @@ export class RemoteScreenViewer {
     const event = screenViewerEventSchema.parse(value);
     if (event.type === "cursor") {
       if (this.join.localCursor && this.state.controlling && event.sessionId === this.join.session.id && event.leaseId === this.lease?.id) this.update({ pointer: event.shape });
-    } else if (event.type === "cursor-hide") {
-      if (this.join.hideCursor && event.sessionId === this.join.session.id) {
-        const expectedSeq = this.hideCursorSeq > 0 ? this.hideCursorSeq : undefined;
-        if (event.seq !== expectedSeq) return;
-        const liveSwitchFailed = this.requestedHideCursor !== undefined
-          && event.hidden !== this.requestedHideCursor
-          && (this.requestedHideCursor === false || event.supported);
-        this.update({ hideCursorSupported: event.supported, targetCursorHidden: event.hidden, hideCursorLiveSwitchFailed: liveSwitchFailed });
-      }
     } else if (event.type === "rtc-frame") {
       const expectedGen = this.rtcHandover && this.controlRequested && !this.controlWait
         ? Math.max(this.minimumGeneration, this.controlGeneration)
@@ -1604,17 +1586,6 @@ export class RemoteScreenViewer {
     try { el.srcObject = null; } catch { /* ignore */ }
   }
   visibility(visible: boolean) { this.requestedVisible = visible; this.applyVisibility(); }
-  get desiredHideTargetCursor(): boolean | undefined { return this.requestedHideCursor; }
-  setHideTargetCursor(hide: boolean) {
-    if (this.disposed || !this.join.hideCursor) return false;
-    const seq = this.hideCursorSeq >= 0xffffffff ? 1 : this.hideCursorSeq + 1;
-    this.hideCursorSeq = seq;
-    this.requestedHideCursor = hide;
-    if (this.state.hideCursorLiveSwitchFailed) this.update({ hideCursorLiveSwitchFailed: false });
-    if (!this.port) { this.pendingHideCursor = { hide, seq }; return true; }
-    this.pendingHideCursor = undefined;
-    return this.send({ type: "hide-cursor", hide, seq });
-  }
   private applyVisibility() {
     const visible = this.requestedVisible && this.nativeVisible;
     if (this.visible === visible) return;

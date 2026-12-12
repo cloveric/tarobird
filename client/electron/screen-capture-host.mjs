@@ -188,7 +188,7 @@ export class ScreenCaptureHost {
    * or close at any point (queued, opening, resolving, awaiting the page)
    * cancels it at once: the promise rejects promptly, nothing is sent after it,
    * and the queue moves on. */
-  start({ sessionId, display, streamGeneration, codecs, encode, fps = 15, profile, flight, adaptiveResolution, hideCursor }) {
+  start({ sessionId, display, streamGeneration, codecs, encode, fps = 15, profile, flight, adaptiveResolution }) {
     if (this.#requests.has(sessionId) || this.#sessions.has(sessionId)) return Promise.reject(new Error('screen_capture_duplicate'));
     let cancel, release;
     const cancelled = new Promise((_, reject) => { cancel = (reason = 'screen_capture_cancelled') => reject(new Error(reason)); });
@@ -230,7 +230,7 @@ export class ScreenCaptureHost {
       });
       this.#pending = source; request.source = source;
       try {
-        this.#send({ type: 'start', sessionId, streamGeneration, geometryRevision: display.revision, codecs, encode, fps, ...(profile ? { profile } : {}), ...(flight ? { flight } : {}), ...(adaptiveResolution ? { adaptiveResolution: true } : {}), ...(hideCursor ? { hideCursor: true } : {}) });
+        this.#send({ type: 'start', sessionId, streamGeneration, geometryRevision: display.revision, codecs, encode, fps, ...(profile ? { profile } : {}), ...(flight ? { flight } : {}), ...(adaptiveResolution ? { adaptiveResolution: true } : {}) });
         await settled; live();
       } catch (error) {
         // Own failure: clean up here. A cancellation was already cleaned up by
@@ -253,12 +253,6 @@ export class ScreenCaptureHost {
   cursorCapture(sessionId, leaseId, enable) {
     if (!this.#sessions.has(sessionId)) return false;
     this.#send({ type: 'cursor-capture', sessionId, leaseId, enable });
-    return true;
-  }
-  /** True if the command reached the page (only once its start was sent). */
-  hideCursor(sessionId, hide, seq) {
-    if (!this.#sessions.has(sessionId)) return false;
-    this.#send({ type: 'hide-cursor', sessionId, hide: hide === true, ...(seq !== undefined ? { seq } : {}) });
     return true;
   }
   reset(sessionId, streamGeneration, geometryRevision) { if (!this.#sessions.has(sessionId)) return false; this.#send({ type: 'reset', sessionId, streamGeneration, geometryRevision }); return true; }

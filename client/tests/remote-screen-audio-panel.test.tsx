@@ -58,8 +58,7 @@ vi.mock("../src/remote-screen-viewer.js", () => {
     open = vi.fn(async () => {});
     dispose = vi.fn();
     release = vi.fn();
-    // Viewer API the panel gained from #780 (hide cursor), #777 (focus pause) and #760 (fullscreen shortcuts).
-    setHideTargetCursor = vi.fn(() => true);
+    // Viewer API the panel gained from #777 (focus pause) and #760 (fullscreen shortcuts).
     pauseInput = vi.fn();
     resumeInput = vi.fn(() => false);
     setFullscreenShortcuts = vi.fn();
