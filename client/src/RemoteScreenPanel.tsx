@@ -48,6 +48,11 @@ import {
 // A phone on its side keeps the picture at full height: the heading becomes a
 // right-hand rail and the status a small label over the picture. Tablets and
 // portrait phones keep the stacked layout.
+function typedLineBreak(event: InputEvent): boolean {
+  return event.inputType === "insertLineBreak" || event.inputType === "insertParagraph"
+    || (event.inputType === "insertText" && event.data === "\n");
+}
+
 const LANDSCAPE_PHONE = "(orientation: landscape) and (max-height: 540px)";
 const landscapeMedia = () => typeof matchMedia === "function" ? matchMedia(LANDSCAPE_PHONE) : undefined;
 const watchLandscape = (listener: () => void) => { const media = landscapeMedia(); media?.addEventListener("change", listener); return () => media?.removeEventListener("change", listener); };
@@ -537,13 +542,35 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const shortcut=(codes:readonly string[])=>{if(!state.controlling)return;canvas.current?.focus();for(const code of codes)viewer.current?.input({kind:"key",code,down:true});for(const code of [...codes].reverse())viewer.current?.input({kind:"key",code,down:false});};
   // The landscape editor is one line tall: a typed line break scrolls the words out of
   // sight while they still go out on Send, so there the keyboard's Enter sends instead.
-  const mobileEditor=useRef<HTMLTextAreaElement>(null),sendMobileText=useRef(()=>{});
-  const mobileTextReady=!imeComposing&&state.controlling&&screenInputEventSchema.safeParse({kind:"text",text}).success;
-  sendMobileText.current=()=>{if(composing.current||!mobileTextReady)return;if(viewer.current?.input({kind:"text",text}))setText("");};
-  const typedLineBreak=(event:InputEvent)=>event.inputType==="insertLineBreak"||event.inputType==="insertParagraph"||event.inputType==="insertText"&&event.data==="\n";
-  useEffect(()=>{const editor=mobileEditor.current;if(!editor||!landscape)return;const onBeforeInput=(event:InputEvent)=>{if(!typedLineBreak(event))return;event.preventDefault();sendMobileText.current();};editor.addEventListener("beforeinput",onBeforeInput);return()=>editor.removeEventListener("beforeinput",onBeforeInput);},[landscape,mobile,showText]);
-  // Fallback for keyboards whose line break cannot be cancelled before it lands.
-  const changeMobileText=(event:ChangeEvent<HTMLTextAreaElement>)=>{const next=event.target.value,at=event.target.selectionStart-1;if(landscape&&typedLineBreak(event.nativeEvent as InputEvent)&&next.length===text.length+1&&next[at]==="\n"&&next.slice(0,at)+next.slice(at+1)===text){sendMobileText.current();return;}setText(next);};
+  const mobileEditor = useRef<HTMLTextAreaElement>(null), sendMobileText = useRef(() => {});
+  const mobileTextReady = !imeComposing && state.controlling && screenInputEventSchema.safeParse({ kind: "text", text }).success;
+  sendMobileText.current = () => {
+    if (composing.current || !mobileTextReady) return;
+    if (viewer.current?.input({ kind: "text", text })) setText("");
+  };
+  useEffect(() => {
+    const editor = mobileEditor.current;
+    if (!editor || !landscape) return;
+    const onBeforeInput = (event: InputEvent) => {
+      // Non-cancellable keyboard events also reach onChange. Give that path
+      // sole ownership of sending, so a single Enter never sends twice.
+      if (!event.cancelable || !typedLineBreak(event)) return;
+      event.preventDefault();
+      if (!event.isComposing) sendMobileText.current();
+    };
+    editor.addEventListener("beforeinput", onBeforeInput);
+    return () => editor.removeEventListener("beforeinput", onBeforeInput);
+  }, [landscape, mobile, showText]);
+  const changeMobileText = (event: ChangeEvent<HTMLTextAreaElement>) => {
+    const next = event.target.value, at = event.target.selectionStart - 1;
+    const input = event.nativeEvent as InputEvent;
+    if (landscape && typedLineBreak(input) && next[at] === "\n" && next.length <= text.length + 1
+      && text.startsWith(next.slice(0, at)) && text.endsWith(next.slice(at + 1))) {
+      if (!input.isComposing) sendMobileText.current();
+      return;
+    }
+    setText(next);
+  };
   // Keys and shortcuts follow the controlled computer; mobile hardware keys
   // use the controller platform instead of the browser user-agent brand.
   const target = status?.desktop?.platform ?? "macos", remap = screenModifierModeApplies(controller, target);

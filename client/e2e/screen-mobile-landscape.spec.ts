@@ -532,6 +532,7 @@ test("landscape keyboard Enter sends the text instead of hiding it on a second l
   // Keyboards whose line break lands before it can be cancelled.
   await editor.fill("再来");
   await editor.evaluate((node: HTMLTextAreaElement) => {
+    node.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: false, inputType: "insertLineBreak" }));
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(node, "再来\n"); node.setSelectionRange(3, 3);
     node.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertLineBreak" }));
   });
