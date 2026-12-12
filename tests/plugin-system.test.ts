@@ -1065,7 +1065,7 @@ describe("Plugin CSP wrapping, WebRTC hardening, domain filtering and theme reso
       { id: "m_next_b", conversationId: "conv_arcade", authorId: "bot_1", authorType: "bot", blocks: [{ type: "text", text: "private next bot answer" }], status: "complete", version: 1, createdAt: 301 },
     ];
     const snap = extractBotTurnSnapshot(
-      { turnId: "pturn_1", conversationId: "conv_arcade", clientMsgId: "plugin_msg_1", botId: "bot_1", sentAt: 199 },
+      { turnId: "pturn_1", conversationId: "conv_arcade", clientMsgId: "plugin_msg_1", botId: "bot_1", userId: "u1" },
       history,
       new Map([["bot_1", "Antigravity"]]),
     );

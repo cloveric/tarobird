@@ -18,6 +18,9 @@ import {
   pluginManifestSchema,
 } from "../src/client-protocol/plugins.js";
 import { handlePluginHostMessage } from "../client/src/plugin-sandbox-runtime.js";
+import { createPluginBotBridge, type BotBridgeTurnSnapshot } from "../client/src/plugin-bot-bridge.js";
+import type { HubConnection } from "../client/src/connection.js";
+import type { ClientFrame } from "../src/client-protocol/index.js";
 import { createAppPlatformTools } from "../src/gateway/app-tools.js";
 import { GatewayChannel } from "../src/gateway/channel.js";
 import { GatewayReceipts } from "../src/gateway/receipts.js";
@@ -359,6 +362,72 @@ describe("Host PluginAgentBroker end-to-end handshake, auth, security & Gateway 
     expect((await owner.request("/api/plugin-agent/revoke", { conversationId: chat.id, pluginId: "tarobird.arcade", clientId: tab1.clientId, token: tab1.token })).status).toBe(200);
     expect((await pluginPost(hub, "activate", tab1)).status).toBe(401);
   });
+
+  it("streams only the plugin input's Gateway progress and answer after another user message", async () => {
+    const { hub, dir, chat } = await startHub();
+    const owner = await app(hub, "owner_bridge");
+    const stateDir = path.join(dir, "bot_state");
+    await mkdir(stateDir);
+    await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "codex", locale: "en" }));
+    let allowTool!: () => void, finishTurn!: () => void;
+    const startTool = new Promise<void>((resolve) => { allowTool = resolve; });
+    const finish = new Promise<void>((resolve) => { finishTurn = resolve; });
+    const gateway = await attachGateway({
+      stateDir, url: hub.instanceUrl.replace(/^http/, "ws") + "/instance", botId: "plugin_bot", secret, engine: "codex",
+      runtime: createCoreServiceRuntime(),
+      bridge: {
+        async handleAuthorizedMessage(input) {
+          if (input.authoredText !== "Run plugin report") return { text: "Other user answer" };
+          await startTool;
+          await input.onEngineEvent?.({ type: "tool_use", toolUseId: "fixture_tool", toolName: "Read", toolInput: { path: "fixture.txt" } });
+          await finish;
+          await input.onEngineEvent?.({ type: "tool_result", toolUseId: "fixture_tool", toolName: "Read", output: "Fixture data" });
+          return { text: "Plugin report ready" };
+        },
+      },
+    });
+    const updates: BotBridgeTurnSnapshot[] = [];
+    // Connect the adapter to the real App socket and Hub history. The WebView's
+    // local cache and the model service are the only fixture replacements.
+    const connection = {
+      state: { user: { id: "owner" }, bots: [{ id: "plugin_bot", name: "Plugin Bot", online: 1, engine: "codex", model: "" }] },
+      isClosed: false, isReadOnly: false,
+      cache: {
+        conversations: async () => [chat],
+        messages: async (id: string) => (await hub.store.snapshot("owner", id)).messages,
+      },
+      async send(frame: ClientFrame) {
+        owner.send(frame);
+        await owner.next("message.ack", (ack) => "clientMsgId" in frame && ack.clientMsgId === frame.clientMsgId);
+      },
+      subscribeConversationHistory(id: string, notify: () => void) {
+        return hub.store.subscribe((event) => { if (event.conversationId === id) notify(); });
+      },
+    } as unknown as HubConnection;
+    const bridge = createPluginBotBridge({
+      connection, currentConversationId: chat.id, isActive: () => true, onTurnUpdate: (update) => updates.push(update),
+    });
+    try {
+      const sent = await bridge.sendTurn({ conversationId: chat.id, botId: "plugin_bot", prompt: "Run plugin report" });
+      await gateway.send(chat.id, { text: "Unbound Bot publication" });
+      await connection.send({ v: 1, type: "message.send", conversationId: chat.id, clientMsgId: "other_user_input", text: "Different input", attachments: [] });
+      allowTool();
+      await expect.poll(() => updates.some((update) =>
+        update.status === "streaming" && update.tools.some((tool) => tool.name === "Read" && tool.status === "running"),
+      ), { timeout: 4_000 }).toBe(true);
+      finishTurn();
+      await expect.poll(() => bridge.pollTurn(sent.turnId), { timeout: 4_000 }).toMatchObject({
+        status: "complete", text: "Plugin report ready",
+      });
+      expect(updates.map((snapshot) => snapshot.text).join(" ")).not.toMatch(/Unbound Bot publication|Other user answer/);
+      expect((await hub.store.snapshot("owner", chat.id)).messages.some((m) => m.clientMsgId === "other_user_input")).toBe(true);
+    } finally {
+      allowTool();
+      finishTurn();
+      bridge.dispose();
+      await gateway.disconnect();
+    }
+  }, 12_000);
 
   it("runs a live app_plugin_agent tool call end-to-end through Gateway into the connected plugin", async () => {
     const { hub, dir, chat } = await startHub();
