@@ -26,6 +26,24 @@ for(const [platform,width,height,english] of [["ios",320,568,false],["ios",320,5
   }finally{await context.close();}
 });
 
+for (const platform of ["android", "ios"]) test(`${platform} keeps an established UDP viewer open through slower native receipts`, async ({ page }) => {
+  await page.goto(url(platform) + "&rtc=mock&rtc-burst");
+  await page.getByRole("button", { name: "连接屏幕", exact: true }).click();
+  const decodedRtc = () => page.evaluate(() => {
+    const fixture = (window as any).screenMobileFixture;
+    return fixture.commands.filter((command: { type: string; frameSequence: number }) => command.type === "ack" && command.frameSequence >= 0x80000000).length;
+  });
+  await expect.poll(decodedRtc).toBeGreaterThanOrEqual(10);
+  const initialFrames = await decodedRtc();
+  await page.evaluate(() => { (window as any).screenMobileFixture.rtcReceiptDelay = 12; });
+  await expect.poll(decodedRtc, { timeout: 6000 }).toBeGreaterThanOrEqual(initialFrames + 120);
+  await expect(page.getByRole("button", { name: "开始控制", exact: true })).toBeEnabled();
+  const fixture = await log(page);
+  expect(fixture.opens).toBe(1);
+  expect(fixture.calls.filter((call: { method: string }) => call.method === "screenClose")).toHaveLength(0);
+  expect(fixture.commands.filter((command: { type: string }) => ["control", "input"].includes(command.type))).toHaveLength(0);
+});
+
 test("mobile background and lock clear pixels and require explicit reconnect and control",async({page})=>{
   await page.goto(url());await page.getByRole("button",{name:"连接屏幕",exact:true}).click();await expect(page.getByRole("button",{name:"开始控制",exact:true})).toBeEnabled();
   await page.getByRole("button",{name:"开始控制",exact:true}).click();await expect(page.getByRole("button",{name:"停止控制",exact:true})).toBeVisible();

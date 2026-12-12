@@ -109,11 +109,26 @@ export function createMobileScreenViewerTransport(bridge: ScreenNativeBridge): S
           const data = (value.value as { type?: unknown })?.type === "stream" ? screenStreamSchema.parse(value.value) : screenViewerEventSchema.parse(value.value);
           if ("sessionId" in data && data.sessionId !== join.session.id || "session" in data && (data.session.id !== join.session.id || data.session.generation !== join.session.generation) || "generation" in data && data.generation !== join.session.generation) throw new Error("screen_session_changed");
           if (data.type === "stream") { streams++; streamBinaries = 0; }
-          incoming = incoming.then(async () => {
-            if (closed) return;
-            if (!receive) throw new Error("screen_protocol_invalid");
-            receive(data); await ack(deliverySequence);
-          }).catch(fail).finally(() => { jsonCount--; jsonBytes -= bytes; });
+          const releaseDelivery = () => { jsonCount--; jsonBytes -= bytes; };
+          incoming = incoming.then(() => {
+            try {
+              if (live()) {
+                if (!receive) throw new Error("screen_protocol_invalid");
+                receive(data);
+              }
+            } catch (error) {
+              releaseDelivery();
+              fail(error);
+              return;
+            }
+            // Keep delivery ordered, but let native receipts finish independently.
+            // Both RTC stamps and frame-ready events can arrive once per frame.
+            // Unacknowledged deliveries still occupy their original count/byte budget.
+            void ack(deliverySequence).then(releaseDelivery, error => {
+              releaseDelivery();
+              if (live()) fail(error);
+            });
+          });
         } else if (value.kind === "binary") {
           const bytes = value.byteLength as number;
           if (!Number.isSafeInteger(bytes) || bytes <= 32 || bytes > SCREEN_PACKET_LIMIT) throw new Error("screen_congested");
