@@ -1169,7 +1169,7 @@ export const HOST_EN = {
   "Claude 不支持 ultra；最高可用 max。": "Claude does not support ultra; use max for its highest effort.",
   "Kimi effort 仅支持 low、high、max 或 off。": "Kimi effort supports only low, high, max, or off.",
   "Antigravity effort 仅支持 low、medium、high、xhigh、max 或 off。": "Antigravity effort supports only low, medium, high, xhigh, max, or off.",
-  "用法: /effort [low|medium|high|xhigh|max|ultra|off]": "Usage: /effort [low|medium|high|xhigh|max|ultra|off]",
+  "用法: /effort [low|medium|high|xhigh|max|ultra|persistent|off]": "Usage: /effort [low|medium|high|xhigh|max|ultra|persistent|off]",
   "当前 Claude 模型不支持 {0}。": "The selected Claude model does not support {0}.",
   "{0} 与 effort {1} 不兼容；请选择对应强度的模型，或用 /effort default 重置。": "{0} is incompatible with effort {1}; choose its matching model preset or reset /effort default.",
   "{0} 不支持 {1}；最高可用 {2}。": "{0} does not support {1}; its highest effort is {2}.",

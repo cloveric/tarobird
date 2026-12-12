@@ -4,7 +4,7 @@ import { botCapabilitiesSchema } from "./capabilities.js";
 // to avoid an initialization cycle.
 
 const id = z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/);
-const effort = z.enum(["", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
+const effort = z.enum(["", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
 // Becomes a native CLI argument; never an option-like or shell-like value.
 const modelValue = z.string().trim().max(512).regex(/^(?!-)[A-Za-z0-9.%_:/@+~!'()*[\]-]*$/);
 export const dispatchEngineSelectionValid = (value: { engine: string; model?: string; effort?: string }) => value.engine === "deepseek" || value.engine === "opencode"

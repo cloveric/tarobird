@@ -76,9 +76,9 @@ export function extractModelEffortMismatch(error: unknown): { model: string; eff
   if (conflict) return { model: conflict[1]!, effort: conflict[3]!.toLowerCase(), available: [conflict[2]!.toLowerCase()] };
   // Pi provider/model IDs may include escaped providers, tags and context
   // suffixes. Require the whole bounded identifier, never a partial path/tail.
-  const match = text.match(/invalid model selection(?: \([^\r\n]{1,512}\))?: ([a-zA-Z0-9][a-zA-Z0-9._/%:\[\]-]{0,511}|the current model) has no "(off|minimal|low|medium|high|xhigh|max|ultra)" effort \(available: ([a-z, ]{1,80})\)/i);
+  const match = text.match(/invalid model selection(?: \([^\r\n]{1,512}\))?: ([a-zA-Z0-9][a-zA-Z0-9._/%:\[\]-]{0,511}|the current model) has no "(off|minimal|low|medium|high|xhigh|max|ultra|persistent)" effort \(available: ([a-z, ]{1,80})\)/i);
   if (!match) return undefined;
-  const available = match[3]!.split(",").map((v) => v.trim().toLowerCase()).filter((v) => /^(off|minimal|low|medium|high|xhigh|max|ultra)$/.test(v));
+  const available = match[3]!.split(",").map((v) => v.trim().toLowerCase()).filter((v) => /^(off|minimal|low|medium|high|xhigh|max|ultra|persistent)$/.test(v));
   return available.length ? { model: match[1]!, effort: match[2]!, available } : undefined;
 }
 export function renderEngineSettingsError(error: unknown, locale: Locale): string {
@@ -329,7 +329,7 @@ export function classifyFailure(error: unknown): FailureCategory {
   // Native Pi labels can contain Unicode or spaces. Recognize that bounded
   // diagnostic as settings, while rendering only the safe identifier above.
   if (deepSeekSelectionFailure(error)) return "engine-settings";
-  if (extractModelEffortMismatch(text) || /invalid model selection: [^\r\n]{1,512} has no "(?:off|minimal|low|medium|high|xhigh|max|ultra)" effort \(available: [a-z, ]{1,80}\)/.test(text) || isPiModelUnavailable(text) || isOmpModelUnavailable(text) || isOpenCodeModelUnavailable(text) || /invalid model selection: \S{1,512} does not support effort/.test(text)) return "engine-settings";
+  if (extractModelEffortMismatch(text) || /invalid model selection: [^\r\n]{1,512} has no "(?:off|minimal|low|medium|high|xhigh|max|ultra|persistent)" effort \(available: [a-z, ]{1,80}\)/.test(text) || isPiModelUnavailable(text) || isOmpModelUnavailable(text) || isOpenCodeModelUnavailable(text) || /invalid model selection: \S{1,512} does not support effort/.test(text)) return "engine-settings";
 
   // A Codex thread whose writer lock is held elsewhere. The adapter appends an
   // actionable diagnosis naming the holder; keep it as its own category so the

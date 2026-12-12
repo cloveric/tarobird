@@ -47,7 +47,7 @@ export function parseDeepSeekModelCatalog(value: unknown): DeepSeekModelCatalog 
       const reasoning = record(model.reasoning);
       if (model.reasoning !== undefined && (!reasoning || !Array.isArray(reasoning.efforts))) { malformed = true; continue; }
       const levels = reasoning && Array.isArray(reasoning.efforts) ? reasoning.efforts.map(item => record(item)?.id) : [];
-      const efforts: ("" | EffortLevel)[] = ["", ...EFFORT_LEVELS.filter(level => levels.includes(level))];
+      const efforts: ("" | EffortLevel)[] = ["", ...EFFORT_LEVELS.filter(level => level !== "persistent" && levels.includes(level))];
       const name = typeof model.name === "string" && model.name.trim() && !/\p{Cc}/u.test(model.name) ? model.name.trim().slice(0, 160) : model.id;
       seen.add(id); models.push({ id, provider: group.id, modelId: model.id, label: name, efforts });
     }

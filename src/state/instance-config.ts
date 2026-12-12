@@ -51,7 +51,8 @@ export const ANTIGRAVITY_EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max
 // DSH reasoning levels are model-owned. This is the shared protocol vocabulary,
 // not a model capability list; catalog/settings and the native adapter validate
 // the exact route. Empty means default, while off is an explicit native choice.
-export const DEEPSEEK_EFFORT_LEVELS = EFFORT_LEVELS;
+// `persistent` is Codex-only.
+export const DEEPSEEK_EFFORT_LEVELS: readonly EffortLevel[] = EFFORT_LEVELS.filter(level => level !== "persistent");
 
 export function isEffortLevel(value: unknown): value is EffortLevel {
   return typeof value === "string" && EFFORT_LEVELS.includes(value as EffortLevel);
@@ -64,13 +65,13 @@ export function getEngineEffortValidationError(
 ): string | undefined {
   if (effort === undefined) return undefined;
   if (engine === "deepseek") return DEEPSEEK_EFFORT_LEVELS.includes(effort) ? undefined : "Unknown DeepSeek Harness effort";
-  if (engine === "pi" || engine === "omp") return effort === "ultra" ? `${engine === "omp" ? "omp" : "Pi"} thinking supports off, minimal, low, medium, high, xhigh, or max` : undefined;
-  if (engine === "opencode") return effort === "ultra" ? "OpenCode effort supports off, minimal, low, medium, high, xhigh, or max" : undefined;
+  if (engine === "pi" || engine === "omp") return effort === "ultra" || effort === "persistent" ? `${engine === "omp" ? "omp" : "Pi"} thinking supports off, minimal, low, medium, high, xhigh, or max` : undefined;
+  if (engine === "opencode") return effort === "ultra" || effort === "persistent" ? "OpenCode effort supports off, minimal, low, medium, high, xhigh, or max" : undefined;
   if (effort === "off" || effort === "minimal") return "This engine does not support Pi thinking levels";
   if (engine === "codex" && isExtendedCodexEffort(effort) && knownCodexModelSupportsEffort(model, effort) !== true) {
     return "The selected Codex model does not support this effort";
   }
-  if (engine === "claude" && effort === "ultra") {
+  if (engine === "claude" && (effort === "ultra" || effort === "persistent")) {
     return "Claude effort supports only low, medium, high, xhigh, or max";
   }
   // Official Claude model capability matrix: legacy models (3.x, Haiku 4.x,
@@ -252,7 +253,7 @@ export interface GroupModeConfig {
 }
 
 const VALID_EFFORT_LEVELS: EffortLevel[] = [...EFFORT_LEVELS];
-const VALID_CLAUDE_EFFORT_LEVELS: EffortLevel[] = VALID_EFFORT_LEVELS.filter((level) => level !== "ultra");
+const VALID_CLAUDE_EFFORT_LEVELS: EffortLevel[] = VALID_EFFORT_LEVELS.filter((level) => level !== "ultra" && level !== "persistent");
 const VALID_KIMI_EFFORT_LEVELS: EffortLevel[] = [...KIMI_EFFORT_LEVELS];
 const VALID_ANTIGRAVITY_EFFORT_LEVELS: EffortLevel[] = [...ANTIGRAVITY_EFFORT_LEVELS];
 

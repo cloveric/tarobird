@@ -13,7 +13,7 @@ const pages = {
     row("gpt-6.1-terra", "GPT-6.1-Terra", all),
     row("gpt-6.3-astra", "GPT-6.3-Astra", [...all, { reasoningEffort: "persistent", description: "" }]),
     row("gpt-6-luna", "GPT-6-Luna", all.slice(0, 5)),
-    row("gpt-6.2-fixture-sol", "Unverified Sol", all),
+    row("gpt-6.2-fixture-sol", "Unverified Sol", [...all, { reasoningEffort: "persistent", description: "" }]),
     row("gpt-internal", "Internal", all, { hidden: true }),
   ], nextCursor: null },
 };

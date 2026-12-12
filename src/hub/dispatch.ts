@@ -34,7 +34,7 @@ const ASSIST_RESULT_ROWS = 8, ASSIST_RESULT_CHARS = 800;
 const plannedBatchMetaSchema = z.object({
   engine: dispatchEngineSchema,
   model: z.string().max(512).default(""),
-  effort: z.enum(["", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]).default(""),
+  effort: z.enum(["", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]).default(""),
   force: z.boolean().default(false),
   hostIds: z.array(idSchema).min(1).max(32).optional(),
   reason: z.string().max(128).optional(),
@@ -2895,7 +2895,7 @@ export class HubDispatch {
       if (remaining <= 0) throw new HubError("dispatch_assist_limit", 409);
       if (settings.allowedEngines && !settings.allowedEngines.includes(input.engine)) throw new HubError("dispatch_engine_not_allowed", 409);
       const model = input.model ?? "", effort = input.effort ?? "";
-      if (effort === "max" || effort === "ultra") throw new HubError("dispatch_assist_effort_requires_owner", 409);
+      if (effort === "max" || effort === "ultra" || effort === "persistent") throw new HubError("dispatch_assist_effort_requires_owner", 409);
       if ((model || effort) && getEngineEffortValidationError(input.engine, effort || undefined, model || undefined)) throw new HubError("dispatch_effort_incompatible", 409);
       if (this.workers?.engineAvailable && !this.workers.engineAvailable(input.engine)) throw new HubError("bot_engine_unavailable", 409);
       const blocked = (await this.health()).find(item => item.engine === input.engine);

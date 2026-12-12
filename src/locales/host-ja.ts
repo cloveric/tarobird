@@ -1171,7 +1171,7 @@ export const HOST_JA: Record<keyof typeof HOST_EN, string> = {
   "Claude 不支持 ultra；最高可用 max。": "Claude は ultra に非対応です。最高の推論強度には max を使用してください。",
   "Kimi effort 仅支持 low、high、max 或 off。": "Kimi の effort は low、high、max、または off のみ対応しています。",
   "Antigravity effort 仅支持 low、medium、high、xhigh、max 或 off。": "Antigravity の effort は low、medium、high、xhigh、max、または off のみ対応しています。",
-  "用法: /effort [low|medium|high|xhigh|max|ultra|off]": "使い方: /effort [low|medium|high|xhigh|max|ultra|off]",
+  "用法: /effort [low|medium|high|xhigh|max|ultra|persistent|off]": "使い方: /effort [low|medium|high|xhigh|max|ultra|persistent|off]",
   "当前 Claude 模型不支持 {0}。": "選択中の Claude モデルは {0} に対応していません。",
   "{0} 与 effort {1} 不兼容；请选择对应强度的模型，或用 /effort default 重置。": "{0} は effort {1} と互換性がありません。対応するモデルプリセットを選択するか /effort default でリセットしてください。",
   "{0} 不支持 {1}；最高可用 {2}。": "{0} は {1} に対応していません。最大は {2} です。",

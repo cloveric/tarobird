@@ -52,7 +52,7 @@ describe("installed CLI model discovery", () => {
     expect(choices.some(choice => choice.id === "gpt-internal")).toBe(false);
     expect(JSON.parse(await readFile(path.join(root, "args.json"), "utf8"))).toEqual(["app-server"]);
     for (const model of extendedCodexModels) {
-      expect.soft(choices.find(choice => choice.id === model)?.efforts, model).toEqual([...all, "ultra"]);
+      expect.soft(choices.find(choice => choice.id === model)?.efforts, model).toEqual([...all, "ultra", ...(model === "gpt-6.3-astra" ? ["persistent"] : [])]);
     }
   });
 
@@ -71,8 +71,9 @@ describe("installed CLI model discovery", () => {
     expect(fallback.choices.find(choice => choice.id === "gpt-6-luna")?.efforts).toEqual(all);
     expect(fallback.choices.some(choice => choice.id === "gpt-6.2-fixture-sol")).toBe(false);
     for (const model of extendedCodexModels) {
-      expect.soft(fallback.choices.find(choice => choice.id === model)?.efforts, model).toEqual([...all, "ultra"]);
+      expect.soft(fallback.choices.find(choice => choice.id === model)?.efforts, model).toEqual([...all, "ultra", ...(model === "gpt-6.3-astra" ? ["persistent"] : [])]);
     }
+    expect(fallback.choices.filter(choice => choice.efforts.includes("persistent")).map(choice => choice.id)).toEqual(["gpt-6.3-astra"]);
   });
 
   it("ignores malformed rows", () => {

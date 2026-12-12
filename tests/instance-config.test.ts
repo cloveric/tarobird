@@ -61,6 +61,18 @@ describe("getEngineEffortValidationError", () => {
     expect(getEngineEffortValidationError(engine, effort, model)).toBeUndefined();
   });
 
+  it("accepts persistent only on verified Codex models that offer it", () => {
+    expect(getEngineEffortValidationError("codex", "persistent", "gpt-6.3-astra")).toBeUndefined();
+    expect(getEngineEffortValidationError("codex", "persistent", " GPT-6.3-Astra ")).toBeUndefined();
+    for (const model of ["gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna", "gpt-5.5", "gpt-6.2-fixture-sol", undefined]) {
+      expect.soft(getEngineEffortValidationError("codex", "persistent", model), String(model)).toContain("selected Codex model");
+    }
+  });
+
+  it.each(["claude", "kimi", "antigravity", "deepseek", "pi", "omp", "opencode"] as const)("rejects persistent on %s", engine => {
+    expect(getEngineEffortValidationError(engine, "persistent", engine === "claude" ? "claude-opus-5-5" : undefined)).toBeTruthy();
+  });
+
   it.each(["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.3-astra"])("accepts max and ultra for %s", model => {
     expect.soft(getEngineEffortValidationError("codex", "max", model)).toBeUndefined();
     expect.soft(getEngineEffortValidationError("codex", "ultra", model)).toBeUndefined();

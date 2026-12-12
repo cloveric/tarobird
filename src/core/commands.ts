@@ -96,7 +96,7 @@ import { appendCoreTimelineEvent } from "./timeline.js";
 const goalPursuitCompletions = new WeakMap<CoreServiceRuntime, Map<string, Promise<void>>>();
 const goalCommandLocks = new WeakMap<CoreServiceRuntime, Map<string, Promise<unknown>>>();
 
-const VALID_LARK_EFFORT_LEVELS: EffortLevel[] = ["low", "medium", "high", "xhigh", "max", "ultra"];
+const VALID_LARK_EFFORT_LEVELS: EffortLevel[] = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
 const LARK_ENGINE_CHOICES: InstanceEngine[] = ["claude", "codex", "kimi", "deepseek", "antigravity", "pi", "omp", "opencode"];
 
 type RequestCoreApproval = (input: {
@@ -1884,7 +1884,7 @@ async function handleCoreEffortCommand(
     return hostT(locale, "Antigravity effort 仅支持 low、medium、high、xhigh、max 或 off。");
   }
   if (!VALID_LARK_EFFORT_LEVELS.includes(level as EffortLevel)) {
-    return hostT(locale, "用法: /effort [low|medium|high|xhigh|max|ultra|off]");
+    return hostT(locale, "用法: /effort [low|medium|high|xhigh|max|ultra|persistent|off]");
   }
   if (cfg.engine === "claude" && getEngineEffortValidationError(cfg.engine, level as EffortLevel, cfg.model)) {
     return hostT(locale, "当前 Claude 模型不支持 {0}。", level);
