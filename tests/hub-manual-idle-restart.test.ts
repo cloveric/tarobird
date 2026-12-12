@@ -92,6 +92,19 @@ async function send(botId: string, conversationId: string, index: number) {
   return message.id;
 }
 
+async function holdRepeatDuringOwnership(id: string) {
+  const manager = hub.dispatch.workers as BotManager;
+  const originalOwns = manager.owns.bind(manager);
+  let releaseRepeat: (() => void) | undefined;
+  const owns = vi.spyOn(manager, "owns").mockImplementationOnce(originalOwns).mockImplementationOnce(async botId => {
+    await new Promise<void>(resolve => { releaseRepeat = resolve; });
+    return originalOwns(botId);
+  });
+  const repeated = manager.restart(id, "late_repeat");
+  await vi.waitFor(() => expect(releaseRepeat).toBeTypeOf("function"), wait);
+  return { repeated, release: () => { releaseRepeat?.(); owns.mockRestore(); } };
+}
+
 it("holds real private and group queues through repeated requests and resumes each in order on the same Gateway", async () => {
   const worker = await create("fixture_primary"), peer = await create("fixture_peer");
   const id = worker.botId, primary = await conversation(id, "private_one");
@@ -128,8 +141,13 @@ it("holds real private and group queues through repeated requests and resumes ea
   const peerInput = await send(peer.botId, peerChat, 200);
   await vi.waitFor(() => expect(executes(peer)).toEqual([peerInput]), wait);
   expect(await cancel(id, "stale_generation")).toMatchObject({ status: 409, body: { error: "restart_cancel_stale" } });
-  const cancels = await Promise.all([cancel(id, generation), cancel(id, generation)]);
-  for (const reply of cancels) expect(reply).toMatchObject({ status: 200, body: { phase: "cancelled", canCancel: false } });
+  const { repeated, release } = await holdRepeatDuringOwnership(id);
+  try {
+    const cancels = await Promise.all([cancel(id, generation), cancel(id, generation)]);
+    for (const reply of cancels) expect(reply).toMatchObject({ status: 200, body: { phase: "cancelled", canCancel: false } });
+  } finally { release(); }
+  expect(await repeated).toMatchObject({ ok: true, result: { text: "已取消本次重启等待。" } });
+  expect(sendIPC.mock.calls.filter(args => (args[0] as { type?: string }).type === "restart.manual.start")).toHaveLength(1);
   expect(sendIPC.mock.calls.filter(args => (args[0] as { type?: string }).type === "restart.manual.cancel")).toHaveLength(1);
   await vi.waitFor(async () => {
     expect(executes(worker)).toHaveLength(10);
@@ -204,7 +222,11 @@ it.each(["drain", "CLI update", "shutdown"] as const)("fences a cancellation rac
   expect((await restart(id, "repeat_during_cancel")).generation).toBe(generation);
   if (mode === "drain") await hub.drainHost("fixture_drain");
   else if (mode === "CLI update") {
-    expect(await (hub.dispatch.workers as BotManager)["requestCliUpdateRestart"](id, worker.child, "codex", null)).toBe(true);
+    const { repeated, release } = await holdRepeatDuringOwnership(id);
+    try {
+      expect(await (hub.dispatch.workers as BotManager)["requestCliUpdateRestart"](id, worker.child, "codex", null)).toBe(true);
+    } finally { release(); }
+    expect(await repeated).toMatchObject({ ok: true });
   } else {
     await command(worker, "fixture.hold-exit");
     hub.beginShutdown();
@@ -226,7 +248,8 @@ it.each(["drain", "CLI update", "shutdown"] as const)("fences a cancellation rac
     await vi.waitFor(() => expect(worker.child.exitCode).toBe(75), wait);
     await vi.waitFor(async () => expect(await status(id)).toMatchObject({ phase: "replaced" }), wait);
   } else {
-    expect(await status(id)).toMatchObject({ phase: "retiring", canCancel: false });
+    expect(await (hub.dispatch.workers as BotManager).restartStatus(id)).toMatchObject({ phase: "retiring", canCancel: false });
+    expect(await request(restartPath(id))).toMatchObject({ status: 503, body: { error: "hub_stopping" } });
     expect(await hub.store.db.get("SELECT status,dispatched FROM deliveries WHERE message_id=?", [held])).toEqual({ status: "pending", dispatched: 0 });
     await command(worker, "fixture.release-exit");
   }

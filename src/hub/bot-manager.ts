@@ -909,14 +909,17 @@ export class BotManager {
     const hadPreviousTarget = this.cliUpdateRestartChildren.has(child);
     this.cliUpdateRestartChildren.set(child, targetFingerprint);
     const attempt = this.restartAttempts.get(botId);
-    if (this.restartQueued.has(child) && !(attempt?.child === child && attempt.cancelRequested && !attempt.workerRequired)) {
-      return true;
-    }
-    let task = this.restartPending.get(botId);
+    const cancellationMayHaveReachedWorker = attempt?.child === child && attempt.cancelRequested && !attempt.workerRequired;
+    if (this.restartQueued.has(child) && !cancellationMayHaveReachedWorker) return true;
+    // A manual receipt can finish without sending any new IPC. When a cancel
+    // may already be on the worker, send the required restart independently.
+    let task = cancellationMayHaveReachedWorker ? undefined : this.restartPending.get(botId);
     if (!task) {
       task = this.performRestart(botId, false, child);
-      this.restartPending.set(botId, task);
-      void task.finally(() => { if (this.restartPending.get(botId) === task) this.restartPending.delete(botId); }).catch(() => undefined);
+      if (!cancellationMayHaveReachedWorker) {
+        this.restartPending.set(botId, task);
+        void task.finally(() => { if (this.restartPending.get(botId) === task) this.restartPending.delete(botId); }).catch(() => undefined);
+      }
     }
     this.restartTasks.add(task);
     void task.finally(() => this.restartTasks.delete(task)).catch(() => undefined);
@@ -956,28 +959,37 @@ export class BotManager {
   }
   private async restartOnce(botId: string, receiptId: string, authorize?: () => Promise<void>): Promise<RestartResult> {
     idSchema.parse(botId); idSchema.parse(receiptId);
-    const observed = this.isRestartPending(botId) ? this.restartAttempts.get(botId) : undefined;
+    const last = this.restartAttempts.get(botId);
+    const observed = this.isRestartPending(botId) || last?.phase === "replacing" ? last : undefined;
     if (!await this.owns(botId)) throw new HubError("bot_forbidden", 403);
     let receipts = this.restartReceipts.get(botId);
     if (!receipts) { receipts = new GatewayReceipts(path.join(this.directory, "bot-operations", botId)); this.restartReceipts.set(botId, receipts); }
     const receipt = await receipts.run(`restart:${receiptId}`, async () => {
-      // A request that arrived during a wait is a repeat, even when the
-      // cancellation or replacement finishes during durable receipt I/O.
-      if (observed && this.cliRespawnWait.has(botId)) return restartWaitingForCli;
-      if (observed?.phase === "cancelled") return { ok: true, result: { text: "已取消本次重启等待。" } };
-      if (observed?.phase === "replaced") return { ok: true, result: { text: "旧进程已退出，新进程已启动。" } };
-      if (observed?.phase === "replacing") return { ok: true, result: { text: "旧进程已退出，正在等待新进程。" } };
+      const existing = this.repeatedRestartResult(botId, observed);
+      if (existing) return existing;
       let task = this.restartPending.get(botId);
       if (!task) {
-        task = this.performRestart(botId); this.restartPending.set(botId, task);
+        task = this.performRestart(botId, false, undefined, observed); this.restartPending.set(botId, task);
         void task.finally(() => this.restartPending.delete(botId)).catch(() => undefined);
       }
       return task;
     }, 0, authorize);
     return restartResultSchema.parse(receipt.ok ? receipt.result : receipt);
   }
-  private async performRestart(botId: string, drain: false | string = false, expectedChild?: ChildProcess): Promise<RestartResult> {
+  /** A click that arrived during a wait belongs to that generation, even if
+   * cancellation or replacement overtakes the durable receipt or ownership read. */
+  private repeatedRestartResult(botId: string, observed?: RestartAttempt): RestartResult | undefined {
+    if (!observed) return;
+    if (this.cliRespawnWait.has(botId)) return restartWaitingForCli;
+    if (observed.phase === "cancelled") return { ok: true, result: { text: "已取消本次重启等待。" } };
+    if (observed.phase === "replaced") return { ok: true, result: { text: "旧进程已退出，新进程已启动。" } };
+    if (observed.phase === "replacing") return { ok: true, result: { text: "旧进程已退出，正在等待新进程。" } };
+    if (this.restartAttempts.get(botId) !== observed) return { ok: false, error: "restart_confirmation_unavailable" };
+  }
+  private async performRestart(botId: string, drain: false | string = false, expectedChild?: ChildProcess, observed?: RestartAttempt): Promise<RestartResult> {
     if (this.deleted.has(botId) || !await this.owns(botId)) throw new HubError("bot_deleted", 410);
+    const existing = this.repeatedRestartResult(botId, observed);
+    if (existing) return existing;
     if (this.stopping || (!drain && this.draining)) return { ok: false, error: "hub_stopping" };
     const child = this.children.get(botId);
     if (expectedChild && child !== expectedChild) return { ok: false, error: "bot_worker_stopping" };
