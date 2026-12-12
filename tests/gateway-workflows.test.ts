@@ -288,7 +288,7 @@ it.each([
   "foreground", "foreground sweep", "foreground stale stream", "reviewed", "failed reviewed", "stopped reviewed",
   "late start", "unconfirmed", "review engine error", "unconfirmed with late sibling", "stopped", "restarted", "ordinary chat",
   "App workflow", "App workflow without a confirmed review", "App workflow on older Host",
-  "ordinary native single", "ordinary native gallery", "ordinary native mixed", "ordinary native cancelled", "ordinary native stopped", "ordinary native failed task", "ordinary native missing",
+  "ordinary native single", "ordinary native gallery", "ordinary native mixed", "ordinary native cancelled", "ordinary native stopped", "ordinary native failed task", "ordinary native missing", "ordinary native chain",
   "App workflow native file", "App workflow missing native file", "Host workflow native file", "Host workflow missing native file",
   "App workflow native batch", "Host workflow native batch", "Host workflow native batch missing", "Host workflow native batch failed sibling", "Host workflow native batch aborted review", "Host workflow native batch stopped workflow",
   "App workflow native batch over signed limit", "Host workflow native batch over handoff limit",
@@ -618,10 +618,22 @@ it.each([
           await otherEntered.promise;
         }
         const status = scenario.endsWith("stopped") ? "stopped" : scenario.endsWith("failed task") ? "failed" : "completed";
-        finishTask(status);
-        frame({ type: "user", origin: { kind: "task-notification" }, message: { content: [{
-          type: "text", text: `<task-notification><task-id>author-task</task-id><status>${status}</status></task-notification>`,
+        const chained = scenario.endsWith("chain");
+        const reviewTask = chained ? "chain-task" : "author-task";
+        const notify = (taskId: string, taskStatus: string) => frame({ type: "user", origin: { kind: "task-notification" }, message: { content: [{
+          type: "text", text: `<task-notification><task-id>${taskId}</task-id><status>${taskStatus}</status></task-notification>`,
         }] } });
+        if (chained) {
+          // The first review starts another command; that command's own review sends the files.
+          finishTask("completed");
+          notify("author-task", "completed");
+          launch("call-chain");
+          startTask("chain-task", "call-chain");
+          frame({ type: "result", subtype: "success", is_error: false, result: "Started the follow-up.", task_id: "author-task", origin: { kind: "task-notification" } });
+          await until(async () => (await replies()).some(message => JSON.stringify(message.blocks).includes("Started the follow-up.")));
+          finishTask(status, "chain-task", "call-chain");
+        } else finishTask(status);
+        notify(reviewTask, status);
         const tool = { type: "tool_use", id: "review-delivery", name: `mcp__tarocub_app__${name}`, input: args };
         frame({ type: "assistant", parent_tool_use_id: "foreign-child", message: { content: [{ ...tool, id: "child" }] } });
         frame({ type: "assistant", message: { content: [{ ...tool, id: "recipient", input: { ...args, conversationId: unrelated.id } }, tool] } });
@@ -651,7 +663,7 @@ it.each([
           expect(await hub.teamworkRunner.stop("owner", workflow.id, run!.id, { cancellationReceipt: true }))
             .toMatchObject({ status: "stopped", cancellation: { unsupported: 0 } });
         }
-        const terminal = { type: "result", subtype: "success", task_id: "author-task",
+        const terminal = { type: "result", subtype: "success", task_id: reviewTask,
           is_error: scenario.endsWith("cancelled") || scenario.endsWith("aborted review"),
           ...(scenario === "App workflow native batch" ? {} : {
             result: status === "stopped" ? "Review finished" : `Review finished\n[send-file:${workspace}/./${path.basename(artifacts[0]!.path)}]`,
