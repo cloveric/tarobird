@@ -142,5 +142,5 @@ export function isUnreadSelectionTarget(
   if (!conversationId || filter === 'working') return false;
   const match = filterUnreadHostItems(all, activity, globalPins, undefined, filter);
   if (match.matchingIds.has(conversationId)) return true;
-  return layout === 'conversations' && match.groupIds.has(conversationId);
+  return layout !== 'bots' && match.groupIds.has(conversationId);
 }
