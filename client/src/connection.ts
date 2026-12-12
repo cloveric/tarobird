@@ -501,7 +501,6 @@ export class HubConnection {
     tabId: string;
     clientId: string;
     tools: PluginAgentToolDefinition[];
-    state?: PluginAgentState | null;
     token: string;
     expiresAt: number;
     protocolVersion: number;
@@ -1351,6 +1350,11 @@ export class HubConnection {
     for (const session of this.canvasAgentSessions.values()) { clearTimeout(session.renewTimer); session.renewTimer = undefined; }
     for (const [cid, waiter] of this.canvasAgentHelloWaiters) { clearTimeout(waiter.timer); waiter.reject(new Error("canvas_agent_offline")); this.canvasAgentHelloWaiters.delete(cid); }
     for (const session of this.pluginAgentSessions.values()) { clearTimeout(session.renewTimer); session.renewTimer = undefined; }
+    for (const [clientId, waiter] of this.pluginAgentHelloWaiters) {
+      clearTimeout(waiter.timer);
+      this.pluginAgentHelloWaiters.delete(clientId);
+      waiter.reject(new Error("plugin_agent_offline"));
+    }
     this.resetLatencyMeasurement();
     this.update({ status: "offline", latency: undefined, syncProgress: undefined });
     if (this.closed || !scheduleReconnect || this.cacheFull) return;
@@ -2885,7 +2889,6 @@ export class HubConnection {
         tabId: session.tabId,
         clientId,
         tools: session.tools,
-        ...(session.state !== undefined ? { state: session.state } : {}),
         renewToken: session.token,
       });
       if (this.pluginAgentSessions.get(clientId) !== session || session.closed || this.closed || this.ws !== ws || ws.readyState !== WebSocket.OPEN) {
@@ -2928,7 +2931,8 @@ export class HubConnection {
   }): Promise<{ protocolVersion: number; conversationId: string; pluginId: string; clientId: string; tabId: string }> {
     const { pluginId, pluginTitle, conversationId, windowId, tabId, clientId, tools, state, onEvent } = input;
     const ws = this.ws;
-    if (this.closed || this.state.status !== "online" || !this.token || !this.state.route || ws?.readyState !== WebSocket.OPEN) {
+    const ownerId = this.state.user?.role === "owner" ? this.state.user.id : undefined;
+    if (!ownerId || this.isReadOnly || this.closed || this.state.status !== "online" || !this.token || !this.state.route || ws?.readyState !== WebSocket.OPEN) {
       throw new Error("plugin_agent_offline");
     }
     if (!this.state.pluginAgentAvailable) throw new Error("plugin_agent_unavailable");
@@ -2938,7 +2942,10 @@ export class HubConnection {
     let issued: Awaited<ReturnType<HubConnection["issuePluginAgentToken"]>>;
     try {
       issued = await this.issuePluginAgentToken({ pluginId, ...(pluginTitle ? { pluginTitle } : {}), conversationId, windowId, tabId, clientId, tools, ...(state !== undefined ? { state } : {}) });
-      if (start.cancelled || this.closed || this.state.status !== "online" || this.ws !== ws || ws.readyState !== WebSocket.OPEN) {
+      if (start.cancelled || this.closed || this.isReadOnly || this.state.user?.id !== ownerId
+        || this.state.status !== "online" || this.ws !== ws || ws.readyState !== WebSocket.OPEN
+        || issued.pluginId !== pluginId || issued.conversationId !== conversationId
+        || issued.windowId !== windowId || issued.tabId !== tabId || issued.clientId !== clientId) {
         await this.revokePluginAgentToken(conversationId, pluginId, clientId, issued.token).catch(() => undefined);
         throw new Error("plugin_agent_offline");
       }
@@ -2954,7 +2961,6 @@ export class HubConnection {
       tabId,
       clientId,
       tools,
-      ...(state !== undefined ? { state } : {}),
       token: issued.token,
       expiresAt: issued.expiresAt,
       protocolVersion: issued.protocolVersion,
@@ -3016,7 +3022,7 @@ export class HubConnection {
   async pluginAgentRequest(clientId: string, operation: "state" | "activate" | "result", init: RequestInit = {}): Promise<Response> {
     if (!this.state.pluginAgentAvailable) throw new Error("plugin_agent_unavailable");
     const session = this.pluginAgentSessions.get(clientId);
-    if (!session || session.closed || this.closed || !this.state.route) {
+    if (!session || session.closed || this.closed || this.isReadOnly || this.state.status !== "online" || !this.state.route) {
       throw new Error("plugin_agent_offline");
     }
     const headers = new Headers(init.headers);

@@ -9,6 +9,7 @@ import {
   type PluginRegistry,
 } from "./plugin-registry.js";
 import type { HubConnection } from "./connection.js";
+import { createPluginAgentBridge } from "./plugin-agent-bridge.js";
 import { createPluginBotBridge, type BotBridgeAdapter } from "./plugin-bot-bridge.js";
 import { createPluginSensitiveActionGate } from "./plugin-sensitive-action.js";
 import { exportAttachment } from "./attachment-export.js";
@@ -20,7 +21,6 @@ import {
   resolvePluginTheme,
   wrapSandboxedDocument,
   type CanvasAgentBridgeAdapter,
-  type PluginAgentBridgeAdapter,
 } from "./plugin-sandbox-runtime.js";
 
 export { handlePluginHostMessage, isPluginSandboxSupported } from "./plugin-sandbox-runtime.js";
@@ -61,6 +61,7 @@ export function PluginSandboxFrame({
   registry,
   connection,
   conversationId,
+  pluginAgentVisible = true,
   windowId,
   tabId,
 }: {
@@ -69,6 +70,7 @@ export function PluginSandboxFrame({
   registry: PluginRegistry;
   connection?: HubConnection;
   conversationId?: string;
+  pluginAgentVisible?: boolean;
   windowId?: string;
   tabId?: string;
 }) {
@@ -134,7 +136,13 @@ export function PluginSandboxFrame({
   const frameTitle = title ?? (locale === "zh" ? plugin.manifest.nameZh ?? plugin.manifest.name : plugin.manifest.name);
   const grantedDomainsKey = plugin.grantedDomains.join(",");
   const bundleReady = plugin.bundleHtml.length > 0;
-  const frameKey = `${activeRegistry.dataScopeFor(plugin)}:${plugin.grantedCapabilities.join(",")}:${plugin.manifest.id}:${plugin.manifest.version}:${plugin.manifest.artifact.sha256}:${plugin.installedAt}:${grantedDomainsKey}:${bundleReady ? "1" : "0"}:${admitted ? "1" : "0"}`;
+  const hasPluginAgent = plugin.grantedCapabilities.includes("plugin.agent");
+  const agentUserId = connectionState?.user?.role === "owner" ? connectionState.user.id : undefined;
+  // Replace the iframe on a routing change so a queued message from the old
+  // frame cannot acquire an attachment on the newly selected conversation.
+  const agentFrameKey = useMemo(() => hasPluginAgent ? Math.random().toString(36).slice(2) : "",
+    [hasPluginAgent, connection, agentUserId, conversationId, windowId, tabId]);
+  const frameKey = `${agentFrameKey}:${activeRegistry.dataScopeFor(plugin)}:${plugin.grantedCapabilities.join(",")}:${plugin.manifest.id}:${plugin.manifest.version}:${plugin.manifest.artifact.sha256}:${plugin.installedAt}:${grantedDomainsKey}:${bundleReady ? "1" : "0"}:${admitted ? "1" : "0"}`;
   const nodeConsent = useCanvasNodeConsent(frameKey);
   const sensitiveActions = useMemo(() => createPluginSensitiveActionGate(), [frameKey]);
   useLayoutEffect(() => () => sensitiveActions.cancel(), [sensitiveActions]);
@@ -261,94 +269,29 @@ export function PluginSandboxFrame({
   );
   const effectiveWindowId = windowId ?? "side_panel";
   const effectiveTabId = tabId ?? mountFallbackTabId;
-  const pluginAgentClients = useMemo(() => new Map<string, Window>(), [connection, conversationId, effectiveWindowId, effectiveTabId, frameKey]);
-  const pluginAgent = useMemo<PluginAgentBridgeAdapter | undefined>(() => {
-    if (!connection || !conversationId || !plugin.grantedCapabilities.includes("plugin.agent")) {
-      return undefined;
-    }
-    const isCurrent = (frame: Window) =>
-      iframeRef.current?.contentWindow === frame && activeRegistry.isActive(plugin);
-    const assertClient = (clientId: string) => {
-      const frame = pluginAgentClients.get(clientId);
-      if (!frame || !isCurrent(frame)) throw new Error("plugin_agent_offline");
-    };
-    return {
-      async connect(clientId, tools, state) {
-        const frame = iframeRef.current?.contentWindow;
-        if (!frame || !isCurrent(frame)) throw new Error("plugin_agent_offline");
-        if (pluginAgentClients.has(clientId)) throw new Error("plugin_agent_already_attached");
-        pluginAgentClients.set(clientId, frame);
-        let attachedHere = false;
-        try {
-          const attached = await connection.pluginAgentAttach({
-            pluginId: plugin.manifest.id,
-            pluginTitle: frameTitle,
-            conversationId,
-            windowId: effectiveWindowId,
-            tabId: effectiveTabId,
-            clientId,
-            tools,
-            ...(state !== undefined ? { state } : {}),
-            onEvent: (event) => {
-              if (pluginAgentClients.get(clientId) !== frame || !isCurrent(frame)) return;
-              if (event.event === "closed") pluginAgentClients.delete(clientId);
-              frame.postMessage({
-                protocol: PLUGIN_HOST_PROTOCOL,
-                type: `plugin.agent.${event.event}`,
-                clientId,
-                ...(event.data ?? {}),
-              }, "*");
-            },
-          });
-          attachedHere = true;
-          assertClient(clientId);
-          return {
-            connected: true,
-            protocolVersion: attached.protocolVersion,
-            pluginId: attached.pluginId,
-            conversationId: attached.conversationId,
-            tabId: attached.tabId,
-          };
-        } catch (error) {
-          if (pluginAgentClients.get(clientId) === frame) {
-            pluginAgentClients.delete(clientId);
-            if (attachedHere) void connection.pluginAgentDetach(clientId, true).catch(() => undefined);
-          }
-          throw error;
-        }
-      },
-      async disconnect(clientId) {
-        assertClient(clientId);
-        pluginAgentClients.delete(clientId);
-        return connection.pluginAgentDetach(clientId, true);
-      },
-      async sendState(clientId, state) {
-        assertClient(clientId);
-        const response = await connection.pluginAgentRequest(clientId, "state", {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ state }),
-        });
-        return response.ok;
-      },
-      async activate(clientId) {
-        assertClient(clientId);
-        return (await connection.pluginAgentRequest(clientId, "activate", { method: "POST" })).ok;
-      },
-      async sendResult(clientId, requestId, payload) {
-        assertClient(clientId);
-        const response = await connection.pluginAgentRequest(clientId, "result", {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ requestId, ...payload }),
-        });
-        return response.ok;
-      },
-    };
-  }, [connection, conversationId, effectiveWindowId, effectiveTabId, plugin, frameTitle, activeRegistry, pluginAgentClients]);
+  const pluginAgent = useMemo(() => {
+    if (!connection || !conversationId || !agentUserId || !hasPluginAgent) return undefined;
+    return createPluginAgentBridge({
+      connection,
+      pluginId: plugin.manifest.id,
+      title: () => latestInitRef.current.title,
+      conversationId,
+      windowId: effectiveWindowId,
+      tabId: effectiveTabId,
+      isCurrent: () => !connection.isClosed && !connection.isReadOnly
+        && connection.state.user?.id === agentUserId && connection.state.user?.role === "owner"
+        && !!iframeRef.current?.contentWindow && activeRegistry.isActive(plugin),
+      onEvent: (clientId, event) => iframeRef.current?.contentWindow?.postMessage({
+        ...(event.data ?? {}),
+        protocol: PLUGIN_HOST_PROTOCOL,
+        type: `plugin.agent.${event.event}`,
+        clientId,
+      }, "*"),
+    });
+  }, [connection, conversationId, effectiveWindowId, effectiveTabId, plugin, activeRegistry, agentUserId, hasPluginAgent, frameKey]);
 
-  useLayoutEffect(() => () => {
-    for (const clientId of pluginAgentClients.keys()) {
-      void connection?.pluginAgentDetach(clientId, true).catch(() => undefined);
-    }
-    pluginAgentClients.clear();
-  }, [connection, pluginAgentClients]);
+  useLayoutEffect(() => () => pluginAgent?.dispose(), [pluginAgent]);
+  useLayoutEffect(() => { pluginAgent?.setVisible(pluginAgentVisible); }, [pluginAgent, pluginAgentVisible]);
 
   const botBridge = useMemo<BotBridgeAdapter | undefined>(() => {
     if (!connection || !plugin.grantedCapabilities.includes("bot.bridge")) {
@@ -368,7 +311,7 @@ export function PluginSandboxFrame({
         }, "*");
       },
     });
-  }, [connection, conversationId, plugin, activeRegistry, frameKey]);
+  }, [connection, connectionState?.user?.id, conversationId, plugin, activeRegistry, frameKey]);
 
   useLayoutEffect(() => () => {
     botBridge?.dispose();
