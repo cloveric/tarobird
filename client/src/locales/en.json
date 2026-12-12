@@ -8685,6 +8685,7 @@
   "UDP 未连通 · 当前 TCP": "UDP unavailable · On TCP",
   "已选 TCP": "TCP selected",
   "当前走 TCP": "Using TCP",
+  "UDP 延迟偏高，已自动改用 TCP": "UDP was slower. Using TCP.",
   "{0}（输入走 DataChannel）": "{0} (input via DataChannel)",
   "当前路径：尚未连接": "Current path: Not connected",
   "当前路径：{0}": "Current path: {0}",

@@ -511,6 +511,141 @@ describe("RemoteScreenViewer transport selector & main interactions", () => {
   });
 });
 
+describe("RemoteScreenViewer Auto quality gate (#747 m1)", () => {
+  beforeEach(() => {
+    // Date and performance advance together so capture-to-present latency stays what the rig sets.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"] });
+    vi.setSystemTime(new Date("2026-12-11T10:00:00.000Z"));
+    vi.stubGlobal("document", {
+      visibilityState: "visible",
+      hasFocus: () => true,
+      createElement: () => ({ style: {}, setAttribute: () => {}, remove: () => {} }),
+      body: { append: () => {} },
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  /** A TCP baseline, then UDP connected at `udpGeneration`. */
+  async function onUdp(preference: ScreenTransportPreference, opts: { rtcHandover?: boolean } = {}) {
+    const r = await viewerRig(preference, opts);
+    for (let i = 0; i < 10; i++) r.tcp(20);
+    await vi.advanceTimersByTimeAsync(1);
+    await r.answer();
+    r.udp(1, 15);
+    expect(r.viewer.state.metrics?.udpConnected).toBe(true);
+    return r;
+  }
+  /** 41 UDP frames over 5 s at `latencyMs` each. */
+  async function slowUdp(r: Awaited<ReturnType<typeof viewerRig>>, generation: number, latencyMs: number) {
+    for (let i = 0; i < 41; i++) {
+      r.udp(generation, latencyMs);
+      await vi.advanceTimersByTimeAsync(125);
+    }
+  }
+
+  it("Auto returns to TCP when UDP is clearly slower, says why, and holds UDP off until retryAtMs", async () => {
+    const r = await onUdp("auto", { rtcHandover: true });
+    const prepares = r.rtcPrepareCount();
+    await slowUdp(r, 1, 400);
+
+    const gate = r.viewer.state.transportGate;
+    expect(gate).toMatchObject({ reason: "udp_slower", udpMs: 400, tcpMs: 20 });
+    // Demotion fires once both halves of the 5 s window are slow, before the feed loop ends.
+    expect(gate!.retryAtMs - performance.now()).toBeGreaterThan(58_000);
+    expect(gate!.retryAtMs - performance.now()).toBeLessThanOrEqual(60_000);
+    expect(r.viewer.state.metrics?.udpConnected).toBe(false);
+    expect(r.viewer.state.transportPreference).toBe("auto");
+    expect(r.rtcCloseCount()).toBeGreaterThanOrEqual(1);
+
+    // The Host restarts TCP; neither the new stream, TCP paints nor the 250 ms timer start UDP during the hold.
+    r.tcpStream(2);
+    r.tcp(20);
+    await vi.advanceTimersByTimeAsync(gate!.retryAtMs - performance.now() - 300);
+    r.tcp(20);
+    expect(r.rtcPrepareCount()).toBe(prepares);
+    expect(r.viewer.state.transportGate).toEqual(gate);
+
+    // After retryAtMs the 250 ms viewer timer tries UDP again by itself.
+    await vi.advanceTimersByTimeAsync(600);
+    expect(r.rtcPrepareCount()).toBe(prepares + 1);
+    await r.answer();
+    r.udp(2, 15);
+    expect(r.viewer.state.metrics?.udpConnected).toBe(true);
+    expect(r.viewer.state.transportGate).toBeUndefined();
+
+    // Still slow: the second demotion holds for 180 s.
+    await slowUdp(r, 2, 400);
+    const second = r.viewer.state.transportGate;
+    expect(second?.reason).toBe("udp_slower");
+    expect(second!.retryAtMs - performance.now()).toBeGreaterThan(178_000);
+    expect(second!.retryAtMs - performance.now()).toBeLessThanOrEqual(180_000);
+    r.viewer.dispose();
+  });
+
+  it("keeps control on a control-safe Host when Auto returns to TCP", async () => {
+    const r = await onUdp("auto", { rtcHandover: true });
+    r.viewer.control();
+    r.grant(leaseOf("g"), 2, "udp");
+    expect(r.viewer.state.controlling).toBe(true);
+    await slowUdp(r, 2, 400);
+    expect(r.viewer.state.transportGate?.reason).toBe("udp_slower");
+    expect(r.viewer.state.controlling).toBe(true);
+    expect(r.posts("release")).toEqual([]);
+    r.viewer.dispose();
+  });
+
+  it("explicit UDP is never demoted by the gate", async () => {
+    const r = await onUdp("udp", { rtcHandover: true });
+    const closes = r.rtcCloseCount();
+    await slowUdp(r, 1, 400);
+    expect(r.viewer.state.transportGate).toBeUndefined();
+    expect(r.viewer.state.metrics?.udpConnected).toBe(true);
+    expect(r.rtcCloseCount()).toBe(closes);
+    r.viewer.dispose();
+  });
+
+  it("does not demote when UDP is not clearly slower than TCP", async () => {
+    const r = await onUdp("auto", { rtcHandover: true });
+    await slowUdp(r, 1, 140);
+    expect(r.viewer.state.transportGate).toBeUndefined();
+    expect(r.viewer.state.metrics?.udpConnected).toBe(true);
+    r.viewer.dispose();
+  });
+
+  it("changing the preference clears the gate and lets Auto try UDP at once", async () => {
+    const r = await onUdp("auto", { rtcHandover: true });
+    await slowUdp(r, 1, 400);
+    expect(r.viewer.state.transportGate).toBeDefined();
+    r.tcpStream(2);
+    r.tcp(20);
+
+    r.viewer.setTransportPreference("tcp");
+    expect(r.viewer.state.transportGate).toBeUndefined();
+    const prepares = r.rtcPrepareCount();
+    r.viewer.setTransportPreference("auto");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(r.rtcPrepareCount()).toBe(prepares + 1);
+    expect(r.viewer.state.transportGate).toBeUndefined();
+    r.viewer.dispose();
+  });
+
+  it("choosing UDP during the hold clears the gate and starts UDP", async () => {
+    const r = await onUdp("auto", { rtcHandover: true });
+    await slowUdp(r, 1, 400);
+    r.tcpStream(2);
+    r.tcp(20);
+    const prepares = r.rtcPrepareCount();
+    r.viewer.setTransportPreference("udp");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(r.viewer.state.transportGate).toBeUndefined();
+    expect(r.rtcPrepareCount()).toBe(prepares + 1);
+    r.viewer.dispose();
+  });
+});
+
 describe("RemoteScreenPanel Scheme C transport UI & audio TCP label integration", () => {
   let root: Root | undefined;
   let container: HTMLElement;
