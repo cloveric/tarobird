@@ -407,6 +407,7 @@ DeepSeek Bot 可从运行主机的 Web 或原生 Desktop 配置读取模型、�
 省略来源的 Bot 使用 Web。来源切换后会使用新来源的模型和推理默认值，
 原会话仍保存在 Bot 的私有目录。在 Desktop 使用独立 `DSH_HOME` 时，
 可为 TaroBird 主机设置 `TAROBOT_DSH_DESKTOP_HOME`。
+显式使用 `bots catalog --deepseek-source web|desktop` 或创建 DeepSeek Bot 时，CLI 会为冷启动的模型目录读取等待更久。
 详情见 [DeepSeek Harness 配置来源](deepseek-harness-engine.md)。
 
 ```sh

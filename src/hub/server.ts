@@ -4073,7 +4073,7 @@ export class HubServer {
         await requireOwner();
         if (!this.botManager) throw new HubError("bot_creation_unavailable", 503);
         const includeCatalogFailureReason = url.searchParams.get(BOT_CATALOG_FAILURE_REASON_QUERY) === "1";
-        // New Bot's opt-in clients already allow the Windows cold-read budget.
+        // New Bot's opt-in clients can wait for a longer DeepSeek catalog probe.
         const interactiveDeepSeek = includeCatalogFailureReason || url.searchParams.get(DEEPSEEK_CATALOG_INTERACTIVE_QUERY) === "1";
         if (req.method === "GET") {
           // `refresh=<engine>` is the owner's "Refresh models": a new read of that engine, past the short retry

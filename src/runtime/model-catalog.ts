@@ -9,7 +9,7 @@ import { discoverCliModels } from "./cli-model-discovery.js";
 import { discoverPiModels } from "./pi-model-discovery.js";
 import { discoverOmpModels } from "./omp-model-discovery.js";
 import { discoverOpenCodeModels } from "./opencode-model-discovery.js";
-import { discoverDeepSeekModels, windowsDeepSeekCreationTiming } from "./deepseek-model-discovery.js";
+import { deepSeekInteractiveCatalogTiming, discoverDeepSeekModels } from "./deepseek-model-discovery.js";
 import type { DeepSeekConfigSource } from "../state/deepseek-config-source.js";
 import { findDeepSeekModel, type DeepSeekCatalogFailure } from "../codex/deepseek-models.js";
 
@@ -35,7 +35,7 @@ export type ModelCatalogOptions = {
   /** Skip settled results in short-lived discovery caches while joining an
    * in-progress read. The Hub catalog owns freshness for these requests. */
   reread?: boolean;
-  /** The caller can wait for cold Windows profile preparation and discovery. */
+  /** The caller can wait for interactive DeepSeek discovery, including cold Windows profile preparation. */
   interactiveDeepSeek?: boolean;
   /** DeepSeek's persistent catalog home. A managed Bot shares its Host's. */
   deepseekCatalogHome?: string;
@@ -54,7 +54,7 @@ export async function readModelCatalogAnswer(engine: InstanceEngine, env = proce
   const reread = options.reread ?? false;
   if (engine === "deepseek") {
     const catalogHome = options.deepseekCatalogHome ?? (env.TAROBOT_HOST_DIR?.trim() ? deepseekCatalogHome(env.TAROBOT_HOST_DIR.trim()) : undefined);
-    const timing = options.interactiveDeepSeek ? windowsDeepSeekCreationTiming(process.platform) : {};
+    const timing = options.interactiveDeepSeek ? deepSeekInteractiveCatalogTiming(process.platform) : {};
     const result = await discoverDeepSeekModels(env, cwd, fresh, { ...timing, catalogHome, source: options.deepseekConfigSource, reread }), selected = result.models.find(model => model.id === result.defaultModel);
     return { choices: [{ id: "", ...(selected ? { label: `${selected.provider} / ${selected.label}`, provider: selected.provider, modelId: selected.modelId } : {}), efforts: selected?.efforts ?? [""] }, ...result.models], status: result.status, answered: result.status !== "unavailable", ...(result.failureReason ? { failureReason: result.failureReason } : {}), ...(result.sourceUnavailable ? { deepseekSourceUnavailable: true } : {}) };
   }

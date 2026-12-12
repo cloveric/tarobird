@@ -245,8 +245,8 @@ it("shares a successful short probe with opted-in callers without rerunning disc
   expect(calls).toHaveLength(1);
 });
 
-it("upgrades a joined or freshly cached short timeout once and shares the long probe", async () => {
-  const { calls, read } = reader(), cache = new ModelCatalogCache({}, read, () => clock, "win32");
+it.each(["darwin", "win32", "linux"] as const)("upgrades a short timeout once on %s and shares the long probe", async platform => {
+  const { calls, read } = reader(), cache = new ModelCatalogCache({}, read, () => clock, platform);
   const passive = cache.get("deepseek", env, "dsh", root);
   const guard = Promise.withResolvers<void>();
   const joined = cache.get("deepseek", env, "dsh", root, {
@@ -259,8 +259,12 @@ it("upgrades a joined or freshly cached short timeout once and shares the long p
   await settle();
   expect(calls).toHaveLength(2);
   expect(calls[1]!.options.interactiveDeepSeek).toBe(true);
+  const create = cache.get("deepseek", env, "dsh", root, { validateDeepSeekCreation: true, interactiveDeepSeek: true });
   calls[1]!.resolve({ ...answer("web/model"), status: "ready" });
   await expect(later).resolves.toMatchObject({ status: "ready" });
+  const creation = await create;
+  expect(creation.status).toBe("ready");
+  await expect(cache.isCurrentDeepSeekCreation(creation, env, "dsh", root)).resolves.toBe(true);
   guard.resolve();
   await expect(joined).resolves.toMatchObject({ status: "ready" });
   expect(calls).toHaveLength(2);

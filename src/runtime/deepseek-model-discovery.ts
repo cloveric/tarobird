@@ -41,9 +41,10 @@ export type DeepSeekDiscoveryTiming = {
    * Without it each read copies the profile into a new temporary home, as before. */
   catalogHome?: string;
 };
-export function windowsDeepSeekCreationTiming(platform: NodeJS.Platform): DeepSeekDiscoveryTiming {
-  if (platform !== "win32") return {};
-  return { preparationDeadlineMs: DEEPSEEK_CATALOG_PREPARATION_MS, reclaimWaitMs: DEEPSEEK_CATALOG_PREPARATION_MS, deadlineMs: DEEPSEEK_CATALOG_QUERY_MS, refreshDeadlineMs: DEEPSEEK_CATALOG_QUERY_MS };
+export function deepSeekInteractiveCatalogTiming(platform: NodeJS.Platform): DeepSeekDiscoveryTiming {
+  const queryTiming = { deadlineMs: DEEPSEEK_CATALOG_QUERY_MS, refreshDeadlineMs: DEEPSEEK_CATALOG_QUERY_MS };
+  if (platform !== "win32") return queryTiming;
+  return { ...queryTiming, preparationDeadlineMs: DEEPSEEK_CATALOG_PREPARATION_MS, reclaimWaitMs: DEEPSEEK_CATALOG_PREPARATION_MS };
 }
 const settledWithin = (promise: Promise<void>, ms: number) => new Promise<boolean>(resolve => {
   const timer = setTimeout(() => resolve(false), Math.max(0, ms)); timer.unref?.();

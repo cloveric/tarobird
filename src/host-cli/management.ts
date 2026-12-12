@@ -18,7 +18,7 @@ export class HostManagement {
   bots(): Bot[] { return this.client.bots; }
   async catalog(workspace?: string, source?: DeepSeekConfigSource): Promise<BotCatalog> {
     const params = new URLSearchParams({ includePi: "1", includeOmp: "1", includeOpenCode: "1" });
-    if (process.platform === "win32") params.set(DEEPSEEK_CATALOG_INTERACTIVE_QUERY, "1");
+    if (source || process.platform === "win32") params.set(DEEPSEEK_CATALOG_INTERACTIVE_QUERY, "1");
     if (workspace) params.set("workspace", workspace);
     if (source) params.set("deepseekConfigSource", source);
     const catalog = await this.client.request<BotCatalog>(`/api/bots/catalog?${params}`);
@@ -31,7 +31,7 @@ export class HostManagement {
   }
   createBot(input: CreateBotInput): Promise<Bot> {
     const spec = createBotSchema.parse(input);
-    const route = spec.engine === "deepseek" && process.platform === "win32" ? `/api/bots?${DEEPSEEK_CATALOG_INTERACTIVE_QUERY}=1` : "/api/bots";
+    const route = spec.engine === "deepseek" ? `/api/bots?${DEEPSEEK_CATALOG_INTERACTIVE_QUERY}=1` : "/api/bots";
     return this.client.request(route, "POST", spec);
   }
   deleteBot(id: string, input: DeleteBotInput) { return this.client.request(`/api/bots/${idSchema.parse(id)}`, "DELETE", deleteBotSchema.parse(input)); }
