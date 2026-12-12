@@ -172,16 +172,17 @@ export class HubPromptQueue {
       return !await this.store.db.get("SELECT 1 FROM deliveries WHERE bot_id=? AND message_id=? AND status='pending'", [botId, messageId]);
     });
   }
-  /** Called from the Hub's serialized dispatch loop. On reconnect only, replay
-   * fenced inputs to GatewayReceipts; never revert them to the waiting state. */
   private async agentBusInput(messageId: string): Promise<boolean> {
     return !!await this.store.db.get("SELECT 1 FROM agent_bus_runs WHERE message_id=?", [messageId]);
   }
   /** `agentBus` is true for a worker that executes run inputs. Otherwise the
    * caller's function settles those inputs in this transaction; without one
    * they are only withheld. Either way they are never dispatched as chat. */
-  async claim(botId: string, queueCapable: boolean, replay: boolean, active: () => boolean = () => true, botMessages = true, agentBus: boolean | ((messageIds: string[]) => Promise<HubEvent[]>) = true,
+  async claim(botId: string, queueCapable: boolean, replay: boolean | ReadonlySet<string>, active: () => boolean = () => true, botMessages = true, agentBus: boolean | ((messageIds: string[]) => Promise<HubEvent[]>) = true,
     groupDiscussion: boolean | ((messageIds: string[]) => Promise<HubEvent[]>) = true, pull?: { ready: Set<string> }, projectTasks = false, peerDiscussions = false, rejectMixedDiscussions?: (messageIds: string[]) => Promise<HubEvent[]>): Promise<Message[]> {
+    // Reconnect uses receipt recovery for all fenced inputs. On a live socket
+    // only the exact deferrals (or unsent claims) get another handoff.
+    const replays = (row: Delivery) => row.dispatched && (replay === true || (replay !== false && replay.has(row.message_id)));
     const unsupportedPeerTasks: string[] = [];
     const result = await this.store.db.transaction(async () => {
       if (!active()) return { messages: [], events: [] };
@@ -232,7 +233,7 @@ export class HubPromptQueue {
         // A reconnect must not replay a ticket the owner already stopped.
         // Resolve the one ticket through this conversation's indexed ID; never
         // scan all ticket history on the shared dispatch queue.
-        const stoppedTicket = replay && row.dispatched && (
+        const stoppedTicket = replays(row) && (
           await this.store.db.get(`SELECT 1 FROM conversations c JOIN dispatch_tickets t ON t.id=json_extract(c.ticket_json,'$.id')
             WHERE c.id=? AND json_extract(t.attempts_json,'$[#-1].inputMessageId')=? AND json_extract(t.attempts_json,'$[#-1].botId')=?
             AND json_extract(t.attempts_json,'$[#-1].stopRequested') IN ('pause','cancel')`, [row.conversation_id, row.message_id, botId])
@@ -279,7 +280,7 @@ export class HubPromptQueue {
         let lastCommand = -1; for (let i = 0; i < queued.length; i++) if (command(queued[i]!.message) && !await this.agentBusInput(queued[i]!.message.id)) lastCommand = i;
         const claimed = !managed ? queued : lastCommand >= 0 ? queued.slice(0, lastCommand + 1) : regular.some(entry => entry.row.dispatched) ? [] : pullHere ? [] : queued.slice(0, 1);
         if (managed && pull && pullHere && lastCommand < 0 && queued.length && !regular.some(entry => entry.row.dispatched)) pull.ready.add(conversationId);
-        if (replay) messages.push(...pending.filter(entry => entry.row.dispatched).map(entry => entry.message));
+        messages.push(...pending.filter(entry => replays(entry.row)).map(entry => entry.message));
         for (const entry of [...separate.filter(entry => !entry.row.dispatched), ...claimed]) {
           const claim = await this.store.db.run("UPDATE deliveries SET dispatched=1 WHERE message_id=? AND bot_id=? AND status='pending' AND dispatched=0", [entry.row.message_id, botId]);
           if (entry.row.peer_discussion && claim.changes) this.firstPeerClaims.add(entry.message);

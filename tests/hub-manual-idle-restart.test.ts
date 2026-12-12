@@ -8,6 +8,7 @@ import { botRestartStatusSchema } from "../src/client-protocol/bot-restart.js";
 import { deviceProof } from "../src/hub/auth.js";
 import type { BotManager } from "../src/hub/bot-manager.js";
 import { HubServer } from "../src/hub/server.js";
+import { deferred as promiseGate } from "./helpers/deferred.js";
 
 vi.mock("node:child_process", async (original) => {
   const module = await original<typeof import("node:child_process")>();
@@ -48,6 +49,7 @@ afterEach(async () => {
   for (const { child } of workers) if (child.connected) {
     child.send({ type: "fixture.release-cancel" }, () => {});
     child.send({ type: "fixture.release-exit" }, () => {});
+    child.send({ type: "fixture.release-inputs" }, () => {});
   }
   await hub?.close();
   vi.restoreAllMocks();
@@ -203,6 +205,82 @@ it("holds the queue when a failed acknowledgement masks a delivered restart", as
   expect(await cancel(id, current.generation!)).toMatchObject({ status: 200 });
   await vi.waitFor(() => expect(executes(worker)).toEqual([queued]), wait);
 }, 25_000);
+
+it.each(["cancel first", "defer first", "notice in flight"] as const)("replays only the unstarted input after receipt rollback (%s)", async order => {
+  const worker = await create("fixture_cancel_in_flight"), id = worker.botId;
+  const privateChat = await conversation(id, "deferred_private");
+  const otherChat = await conversation(id, "already_running");
+  const group = await conversation(id, "deferred_group", true);
+  await command(worker, "fixture.gate-running");
+  const running = await send(id, otherChat, 601);
+  await vi.waitFor(() => expect(executes(worker)).toEqual([running]), wait);
+  await command(worker, "fixture.gate-input");
+  const deferred = await send(id, privateChat, 602);
+  await seen(worker, "fixture.before-input");
+  const { generation } = await restart(id, "before_engine_commit");
+  expect((await restart(id, "repeat_before_commit")).generation).toBe(generation);
+  expect((await restart(id, "repeat_before_commit_again")).generation).toBe(generation);
+  worker.child.send({ type: "fixture.check-input", messageId: deferred });
+  await seen(worker, "fixture.pre-input-deferred");
+
+  const followup = await send(id, privateChat, 603), groupInput = await send(id, group, 604);
+  const delivery = (messageId: string) => hub.store.db.get("SELECT status,dispatched FROM deliveries WHERE bot_id=? AND message_id=?", [id, messageId]);
+  expect(await delivery(deferred)).toEqual({ status: "pending", dispatched: 1 });
+  expect(await delivery(followup)).toEqual({ status: "pending", dispatched: 0 });
+  const push = vi.spyOn(hub as unknown as { send: (socket: unknown, frame: unknown) => Promise<void> }, "send");
+  const releaseDeferred = () => worker.child.send({ type: "fixture.release-input", messageId: deferred });
+  const noticeGate = promiseGate<void>();
+  let noticeArrived = false;
+  const originalRequest = hub["instanceRequest"].bind(hub);
+  const requests = vi.spyOn(hub as unknown as { instanceRequest: HubServer["instanceRequest"] }, "instanceRequest");
+  if (order === "notice in flight") {
+    requests.mockImplementation(async (...args) => {
+      const params = args[2] as { messageId?: string; admissionPaused?: boolean };
+      if (args[1] === "delivery.defer" && params.messageId === deferred && params.admissionPaused) {
+        noticeArrived = true;
+        await noticeGate.promise;
+      }
+      return originalRequest(...args);
+    });
+  }
+  if (order === "defer first") {
+    releaseDeferred();
+    await vi.waitFor(() => expect(hub["bots"].get(id)?.deferredDeliveries?.has(deferred)).toBe(true), wait);
+    expect(executes(worker)).toEqual([running]);
+  }
+  try {
+    if (order === "notice in flight") {
+      releaseDeferred();
+      await vi.waitFor(() => expect(noticeArrived).toBe(true), wait);
+    }
+    expect(await cancel(id, generation!)).toMatchObject({ status: 200, body: { phase: "cancelled" } });
+    if (order === "notice in flight") await hub["dispatchBot"](id);
+  } finally { noticeGate.resolve(); }
+  if (order === "cancel first") {
+    await hub["dispatchBot"](id);
+    await vi.waitFor(() => expect(executes(worker)).toEqual([running, groupInput]), wait);
+    expect(await delivery(deferred)).toEqual({ status: "pending", dispatched: 1 });
+    releaseDeferred();
+  }
+  await vi.waitFor(async () => {
+    expect(executes(worker)).toHaveLength(4);
+    expect(executes(worker).filter(messageId => messageId !== groupInput)).toEqual([running, deferred, followup]);
+    for (const messageId of [deferred, followup, groupInput]) expect(await delivery(messageId)).toEqual({ status: "accepted", dispatched: 1 });
+  }, wait);
+  const replayed = push.mock.calls.flatMap(([, raw]) => {
+    const frame = raw as { type?: string; message?: { id: string } };
+    return frame.type === "instance.message" && frame.message ? [frame.message.id] : [];
+  });
+  expect(replayed.filter(messageId => messageId === deferred || messageId === running)).toEqual([deferred]);
+  if (order === "notice in flight") expect(requests.mock.calls.some(([, method, params]) =>
+    method === "delivery.defer" && (params as { wake?: boolean }).wake === true)).toBe(true);
+  expect(await delivery(running)).toEqual({ status: "pending", dispatched: 1 });
+  worker.child.send({ type: "fixture.release-input", messageId: running });
+  await vi.waitFor(async () => expect(await delivery(running)).toEqual({ status: "accepted", dispatched: 1 }), wait);
+  expect(executes(worker)).toHaveLength(4);
+  expect(workers).toEqual([worker]);
+  expect(worker.child.exitCode).toBeNull();
+}, 40_000);
 
 it("recovers a lost cancellation acknowledgement only after a matching worker readback", async () => {
   const worker = await create("fixture_ipc"), id = worker.botId;

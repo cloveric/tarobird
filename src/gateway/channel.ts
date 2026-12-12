@@ -35,6 +35,7 @@ import { messageAttachmentIds } from "../client-protocol/forwarding.js";
 import type { CardUpdateOptions, CoreFetchedMessage, CoreRuntimeChannelLike, CoreSendOptions, CoreStreamControllerLike } from "../core/types.js";
 import { translateCard } from "./card-translator.js";
 import { GatewayTransport, type GatewayCallMeta, type GatewayDeliveryMessage } from "./transport.js";
+import { DEFERRED_DELIVERY_CAPABILITY } from "../client-protocol/instance.js";
 import { GatewayReceipts, ReceiptDeferredError } from "./receipts.js";
 import { GatewayRunWriter } from "./run-writer.js";
 import type { GroupDiscussionDispatch } from "../client-protocol/group-discussion.js";
@@ -105,6 +106,7 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
   private readonly updates = new Map<string, Promise<void>>();
   private segmentCardSeq = 0;
   private readonly tasks = new Set<Promise<void>>();
+  private disconnecting = false;
   private receiveMessage!: (message: GatewayDeliveryMessage, conversation: Conversation, agentBus?: AgentBusDispatch, groupDiscussion?: GroupDiscussionDispatch, queueSlot?: boolean, workbench?: WorkbenchContext, workbenchContextOmitted?: WorkbenchContextOmitted, ticketNotice?: boolean, groupSession?: GroupLocalSessionDispatch, canvasConnected?: boolean, groupTaskStopped?: boolean, connectedPlugins?: PluginAgentTurnSummary[]) => Promise<void>;
   prepareConversation?: CoreRuntimeChannelLike["prepareConversation"];
   canSteerConversation?: (chatId: string) => Promise<boolean>;
@@ -132,8 +134,11 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
     this.scopedRunWriter = new GatewayRunWriter(input => transport.request("run.scope.write", input));
     this.receiveMessage = async (deliveryMessage, conversation, agentBus, groupDiscussion, queueSlot = false, workbench, workbenchContextOmitted, ticketNotice, groupSession, canvasConnected, groupTaskStopped, connectedPlugins) => {
       const { teamworkTurn, teamworkBackground, teamworkHandoff, teamworkScoped, groupSchedule, ...message } = deliveryMessage;
-      if (this.shouldDeferNewInput?.()) return;
       if (this.processing.has(message.id)) { if (agentBus?.stopRequested) this.onAgentBusStopRequested?.(agentBus.runId); return; }
+      if (this.shouldDeferNewInput?.()) {
+        await this.reportDeferredDelivery(message.id, conversation.id);
+        return;
+      }
       // Only an explicit Host delivery can create one of these scopes. A
       // request ID, system-looking text, or clientMsgId cannot select it.
       const groupTask: CoreGroupTaskTurn | undefined = groupSession?.taskId ? {
@@ -178,6 +183,7 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
         && message.authorType === "user" && !message.botSource && !agentBus && !groupDiscussion && !groupTask && !teamworkTurn ? groupSchedule : undefined;
       const turnContext = { conversationId: conversation.id, messageId: message.id, workbench: workbenchContextOmitted ? undefined : workbench, workbenchContextOmitted, queueSlot: queueSlot && !groupTask, canvasConnected, ...(connectedPlugins?.length ? { connectedPlugins } : {}), ticket: conversation.ticket, botSource: message.botSource, teamworkHandoff: teamworkHandoff === true, ticketNotice: resolvedTicketNotice, ...(discussion ? { groupDiscussion: discussion } : {}), ...(groupSession ? { groupSession } : {}), groupTaskBinding: undefined as Conversation | undefined, admit: groupTask ? undefined : admit, turnConfigReady, turnOutcome: undefined as DeliveryTurnOutcome | undefined };
       const task = withChannelProfile("gateway", () => context.run(turnContext, async () => {
+        let deferred = false;
         let releaseGroupTaskSlot: (() => void) | undefined;
         try {
           if (groupTask) {
@@ -300,7 +306,7 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
           // turns and autonomous work from this worker remain untouched.
           if (!executed && receipt.ok) await this.onRecoveredDelivery?.();
         } catch (error) {
-          if (error instanceof ReceiptDeferredError) return;
+          if (error instanceof ReceiptDeferredError) { deferred = true; return; }
           // A receipt/outbox write may have failed after execution. Reattach so
           // the durable receipt can settle the fence without repeating work.
           transport.reconnectAfterDeliveryFailure();
@@ -313,7 +319,11 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
           if (groupTask && previous) void previous.then(admit); else admit();
           this.groupTaskTurns.delete(message.id);
           this.teamworkTurns.delete(message.id);
-          turnConfigReady(); this.processing.delete(message.id); this.processingConversations.delete(message.id); this.processingAgentBus.delete(message.id); await transport.refreshStatus();
+          turnConfigReady(); this.processing.delete(message.id); this.processingConversations.delete(message.id); this.processingAgentBus.delete(message.id);
+          // The receipt was rolled back and this attempt no longer owns the
+          // input. A resend can now take admission on this same Gateway.
+          if (deferred) await this.reportDeferredDelivery(message.id, conversation.id);
+          await transport.refreshStatus();
         }
       }));
       this.tasks.add(task);
@@ -347,7 +357,7 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
     const listener = (...args: unknown[]) => (handler as (...values: unknown[]) => unknown)(...args);
     this.events.on(name, listener); return () => this.events.off(name, listener);
   }
-  connect(): Promise<void> { return this.transport.connect(); }
+  connect(): Promise<void> { this.disconnecting = false; return this.transport.connect(); }
   supportsScopedRunPresentation(): boolean { return !!this.transport.capabilities?.includes(RUN_CAPABILITY) && this.transport.capabilities.includes(RUN_SCOPES_CAPABILITY); }
   inConversation<T>(conversationId: string, operation: () => T): T { return withChannelProfile("gateway", () => context.run({ conversationId }, operation)); }
   currentConversationId(): string | undefined { return context.getStore()?.conversationId; }
@@ -612,6 +622,22 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
     void task.finally(() => this.tasks.delete(task)).catch(() => undefined);
     return task;
   }
+  private async reportDeferredDelivery(messageId: string, conversationId: string): Promise<void> {
+    if (this.disconnecting || !this.transport.capabilities.includes(DEFERRED_DELIVERY_CAPABILITY)) return;
+    const admissionPaused = this.shouldDeferNewInput?.() === true;
+    try {
+      // Scope proof to the live worker. A persisted request could arrive after
+      // a replacement has already admitted the same message.
+      await this.transport.requestLive("delivery.defer", { messageId, conversationId, admissionPaused }, AbortSignal.timeout(3_000));
+      // Parent IPC can resume the Hub before this notice reaches it. Wake the
+      // recorded claims without reporting this input a second time.
+      if (admissionPaused && !this.disconnecting && !this.shouldDeferNewInput?.()) {
+        await this.transport.requestLive("delivery.defer", { wake: true }, AbortSignal.timeout(3_000));
+      }
+    } catch {
+      if (!this.disconnecting) this.transport.reconnectAfterDeliveryFailure();
+    }
+  }
   async takeQueued(conversationId: string): Promise<boolean> {
     let task: Promise<void> | undefined;
     const next = await this.transport.takeQueued(conversationId, (payload) => {
@@ -620,14 +646,15 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
     });
     if (!next) return false;
     // An in-flight queue.take response that lands after restart/drain paused
-    // admission must not start on this retiring CLI; Hub replay delivers it once
-    // to the replacement worker (or on drain cancel).
+    // admission must not start on this retiring CLI. receiveMessage reports
+    // this exact unstarted claim for replay after admission resumes.
     if (this.shouldDeferNewInput?.()) return false;
     if (next.conversation.id !== conversationId || next.message.conversationId !== conversationId) throw new Error("gateway_queue_scope_mismatch");
     await task;
     return true;
   }
   async disconnect(): Promise<void> {
+    this.disconnecting = true;
     for (const turn of this.groupTaskTurns.values()) turn.controller.abort();
     await this.beforeDisconnect?.();
     // Both writers register their pending durable batches before transport stop.
