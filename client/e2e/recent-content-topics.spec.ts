@@ -30,6 +30,7 @@ test("desktop and phone Recent show topic rows and rank a later reply completion
     await preparePairing(page, hub);
     await page.getByRole("button", { name: "配对此设备", exact: true }).click();
     await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
+    await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" });
     await waitForClientOnline(page);
 
     const workspace = page.locator(".host-workspace:not([hidden])");
