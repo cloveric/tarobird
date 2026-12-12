@@ -2,7 +2,9 @@ import { TEAMWORK_STOP_CAPABILITY, type TeamworkWorkBinding } from "../../../src
 import { MESSAGE_ATTACHMENT_LIMIT, blocksText, type Block, type CardElement, type Message } from "../../../src/client-protocol/index.js";
 import { backgroundTaskNotice, backgroundTaskStatus } from "../../../src/client-protocol/background-task.js";
 import { engineTaskSnapshotSchema } from "../../../src/client-protocol/engine-tasks.js";
-import { hasPendingCardAction } from "../../../src/client-protocol/message-clear.js";
+import {
+  hasPendingTeamworkCard, isTeamworkConfirmationCard, resolveTeamworkConfirmation, teamworkConfirmationSources,
+} from "../../../src/client-protocol/teamwork-confirmation.js";
 import { messagePageSchema } from "../../../src/client-protocol/message-deletion.js";
 import { anyRun, isRunActive, nativeRun, runFinalAnswer, runPageSchema, scopedJournal, type RunEntry } from "../../../src/client-protocol/run.js";
 import {
@@ -218,20 +220,25 @@ async function readRetryArtifacts(
 ): Promise<TeamworkArtifactRef[]> {
   const belongsToBot = (message: Message) => message.conversationId === conversationId &&
     message.authorType === "bot" && message.authorId === botId && message.status === "complete" && !isQuestionFormMessage(message);
+  const matchesSource = (message: Message, sources: string[]) => {
+    const boundTo = teamworkConfirmationSources(message.blocks);
+    return sources.every(id => boundTo.includes(id));
+  };
   const cached = await connection.cache.messages(conversationId).catch(() => []);
   const cachedReply = cached.find(message => message.id === replyId && belongsToBot(message));
   if (cachedReply && (!cachedReply.replyTo || cached.some(message => message.id === cachedReply.replyTo))) {
+    const sources = teamworkConfirmationSources(cachedReply.blocks).filter(id => id !== cachedReply.replyTo);
     const replies = cachedReply.replyTo
-      ? cached.filter(message => message.replyTo === cachedReply.replyTo && belongsToBot(message))
+      ? cached.filter(message => message.replyTo === cachedReply.replyTo && belongsToBot(message) && matchesSource(message, sources))
       : [cachedReply];
     return extractMessageArtifacts(replies, hostPublicKey);
   }
 
   const requestSignal = anySignal([signal, timeoutSignal(20_000)]);
-  const filesByInput = new Map<string, TeamworkArtifactRef[][]>();
+  const filesByInput = new Map<string, { message: Message; files: TeamworkArtifactRef[] }[]>();
   const inputs = new Set<string>();
   const cursors = new Set<string>();
-  let anchor: { replyTo?: string; files: TeamworkArtifactRef[] } | undefined;
+  let anchor: { replyTo?: string; files: TeamworkArtifactRef[]; sources: string[] } | undefined;
   let before: string | undefined;
   try {
     do {
@@ -246,17 +253,19 @@ async function readRetryArtifacts(
         if (message.authorType === "user") inputs.add(message.id);
         if (!belongsToBot(message)) continue;
         const files = extractMessageArtifacts([message], hostPublicKey);
-        if (message.id === replyId) anchor = { replyTo: message.replyTo, files };
+        if (message.id === replyId) anchor = { replyTo: message.replyTo, files, sources: teamworkConfirmationSources(message.blocks).filter(id => id !== message.replyTo) };
         if (message.replyTo && files.length) {
           const batches = filesByInput.get(message.replyTo) ?? [];
-          batches.push(files);
+          batches.push({ message, files });
           filesByInput.set(message.replyTo, batches);
         }
       }
       if (anchor && !anchor.replyTo) return anchor.files;
       if (anchor?.replyTo && (inputs.has(anchor.replyTo) || !page.nextBefore)) {
         // Host history is newest-first. Restore the reply order seen on a live turn.
-        return filesByInput.get(anchor.replyTo)?.reverse().flat() ?? [];
+        const sources = anchor.sources;
+        return filesByInput.get(anchor.replyTo)?.reverse()
+          .flatMap(({ message, files }) => matchesSource(message, sources) ? files : []) ?? [];
       }
       before = page.nextBefore;
       if (before && cursors.has(before)) break;
@@ -284,7 +293,7 @@ interface PendingQuestionCard {
 function findPendingQuestionCard(messages: readonly Message[]): PendingQuestionCard | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]!;
-    if (msg.status === "deleted" || msg.authorType !== "bot") continue;
+    if (msg.status === "deleted" || msg.status === "error" || msg.authorType !== "bot") continue;
     const visit = (elements: CardElement[], cardTitle?: string): PendingQuestionCard | undefined => {
       for (const el of elements) {
         if (el.type === "form" && !el.disabled) {
@@ -315,8 +324,8 @@ function findPendingQuestionCard(messages: readonly Message[]): PendingQuestionC
 function findPendingApprovalCard(messages: readonly Message[]): TeamworkPendingApproval | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]!;
-    if (msg.status === "deleted" || msg.authorType !== "bot") continue;
-    if (!hasPendingCardAction(msg.blocks)) continue;
+    if (msg.status === "deleted" || msg.status === "error" || msg.authorType !== "bot") continue;
+    if (!hasPendingTeamworkCard(msg.blocks)) continue;
     // Skip AskUserQuestion forms (handled by findPendingQuestionCard)
     if (findPendingQuestionCard([msg])) continue;
     const card = msg.blocks.find((b): b is Extract<Message["blocks"][number], { type: "card" }> => b.type === "card");
@@ -333,6 +342,17 @@ function findPendingApprovalCard(messages: readonly Message[]): TeamworkPendingA
 
 function messageVisibleText(message: Message): string {
   return blocksText(message.blocks).trim();
+}
+
+function botRepliesByParent(messages: readonly Message[], botId: string): Map<string, Message[]> {
+  const replies = new Map<string, Message[]>();
+  for (const message of messages) {
+    if (message.authorType !== "bot" || message.authorId !== botId || !message.replyTo || message.status === "deleted") continue;
+    const siblings = replies.get(message.replyTo) ?? [];
+    siblings.push(message);
+    replies.set(message.replyTo, siblings);
+  }
+  return replies;
 }
 
 export function repliesToInput(messages: readonly Message[], clientMsgId: string, botId: string): Message[] {
@@ -567,7 +587,7 @@ export class TeamworkOrchestrator {
         const messages = await conn.cache.messages(convId).catch(() => [] as Message[]);
         if (done) return;
         const replies = repliesToInput(messages, clientMsgId, input.upstreamNode.botId);
-        const active = replies.some(m => m.status === "pending" || m.status === "streaming" || hasActiveRunCard(m.blocks) || hasPendingCardAction(m.blocks));
+        const active = replies.some(m => m.status === "pending" || m.status === "streaming" || hasActiveRunCard(m.blocks) || hasPendingTeamworkCard(m.blocks));
         const answer = teamworkFinalReply(replies.filter(reply => !isQuestionFormMessage(reply)));
         if (!active && replies.some(teamworkReplyFailed)) finish(undefined);
         else if (!active && answer) finish(answer.text);
@@ -721,6 +741,7 @@ export class TeamworkOrchestrator {
       await input.callbacks.bindWork?.(input.run, input.node.hostPublicKey, input.signal));
     input.signal.throwIfAborted();
 
+    const observedConfirmations = new Set<string>();
     const answeredQuestionMessageIds = new Set<string>();
     const interactiveCardMessageIds = new Set<string>();
     const inactivity = new TeamworkReplyInactivity();
@@ -784,12 +805,18 @@ export class TeamworkOrchestrator {
         const newBotMessages = repliesToInput(messages, clientMsgId, input.node.botId);
         for (const reply of newBotMessages) {
           inactivity.observe(reply.id, reply.version, () => teamworkReplyContent(reply.blocks));
-          if (isQuestionFormMessage(reply) || hasPendingCardAction(reply.blocks)) {
+          if (isQuestionFormMessage(reply) || hasPendingTeamworkCard(reply.blocks)) {
             interactiveCardMessageIds.add(reply.id);
           }
         }
         // A pending snapshot started before expiry can miss a reply saved while it was read.
         let expired = checkingDeadline && !inactivity.remainingMs;
+        const byParent = botRepliesByParent(messages, input.node.botId);
+        const confirmation = resolveTeamworkConfirmation(newBotMessages, id => byParent.get(id) ?? [], observedConfirmations);
+        if (confirmation.state === "failed" || confirmation.state !== "ordinary" && newBotMessages.some(teamworkReplyFailed)) {
+          finish(() => reject(new Error("bot_turn_failed")));
+          return;
+        }
         const pendingQ = findPendingQuestionCard(newBotMessages);
         if (pendingQ) interactiveCardMessageIds.add(pendingQ.messageId);
         const pendingQInput = pendingQ
@@ -810,7 +837,8 @@ export class TeamworkOrchestrator {
             : undefined;
 
         // 1. Surface non-question approval cards (or paused AskUserQuestion in pause_branch / side-effect confirmation) on the canvas.
-        const pendingApproval = findPendingApprovalCard(newBotMessages) ?? pausedQuestionApproval;
+        const pendingApproval = confirmation.state === "pending" ? confirmation.approval :
+          findPendingApprovalCard(newBotMessages) ?? pausedQuestionApproval;
         if (pendingApproval) interactiveCardMessageIds.add(pendingApproval.messageId);
         if (expired && (pendingApproval || pendingQ || resolvingQuestion)) {
           if (executionChecked) {
@@ -845,7 +873,7 @@ export class TeamworkOrchestrator {
 
         // 2. AskUserQuestion interception (auto_resolve OR real live upstream Bot consultation!).
         // Side-effect confirmation cards never auto-resolve or consult upstream Bots; they always pause for the owner.
-        if (!mustPauseQuestion && pendingQ && !resolvingQuestion && !answeredQuestionMessageIds.has(pendingQ.messageId)) {
+        if (confirmation.state !== "pending" && !mustPauseQuestion && pendingQ && !resolvingQuestion && !answeredQuestionMessageIds.has(pendingQ.messageId)) {
           resolvingQuestion = true;
           try {
             let liveUpstreamAnswer: string | undefined;
@@ -904,6 +932,24 @@ export class TeamworkOrchestrator {
 
         if (resolvingQuestion) return;
 
+        if (confirmation.state === "ready" && !pendingApproval && !pendingQ &&
+          !newBotMessages.some(reply => reply.status === "pending" || reply.status === "streaming" || hasActiveRunCard(reply.blocks))) {
+          const final = teamworkFinalReply(confirmation.replies);
+          const artifacts = extractMessageArtifacts(confirmation.replies, input.node.hostPublicKey);
+          if (!final && !artifacts.length) {
+            finish(() => reject(new Error("bot_turn_incomplete")));
+          } else {
+            finish(() => resolve({ output: final?.text ?? "", messageId: final?.reply.id ?? confirmation.replies.at(-1)?.id, artifacts }));
+          }
+          return;
+        }
+        if (confirmation.state === "awaiting" || confirmation.state === "ready") {
+          if (expired && (executionChecked || !await checkInputStatus())) {
+            finish(() => reject(new Error("node_reply_timeout")));
+          }
+          return;
+        }
+
         // 3. Wait until at least one real bot reply completes and none remain active, pending approval, or unanswered.
         const anyActive = newBotMessages.some(
           m => m.status === "pending" || m.status === "streaming" || hasActiveRunCard(m.blocks),
@@ -941,6 +987,7 @@ export class TeamworkOrchestrator {
                   ? await readLegacyTurnReplies(conn, conversationId, inputId, clientMsgId, input.node.botId, input.signal)
                   : undefined;
                 const latest = fresh ?? [];
+                if (latest.some(reply => reply.blocks.some(block => block.type === "card" && isTeamworkConfirmationCard(block)))) return;
                 const stillActive = latest.some(reply => reply.status === "pending" || reply.status === "streaming" || hasActiveRunCard(reply.blocks))
                   || findPendingQuestionCard(latest) || findPendingApprovalCard(latest);
                 if (stillActive && !expired) return;
@@ -1277,6 +1324,7 @@ export class TeamworkOrchestrator {
     type Handoff = { fromNode: TeamworkNode; edge: TeamworkEdge; output: Output; round: number; rounds: Map<string, number> };
     const { entries, feedbackIds, oneWayReviewIds } = teamworkDependencies(workflow.nodes, workflow.edges);
     const seenTurns = new Map<string, Set<string>>();
+    const observedWatchConfirmations = new Map<string, Map<string, Set<string>>>();
     const nodeById = new Map(workflow.nodes.map(n => [n.id, n]));
     const outgoingEdges = new Map<string, TeamworkEdge[]>();
     const pending = new Map<string, Handoff[]>();
@@ -1284,6 +1332,7 @@ export class TeamworkOrchestrator {
     for (const node of workflow.nodes) {
       outgoingEdges.set(node.id, []);
       pending.set(node.id, []);
+      observedWatchConfirmations.set(node.id, new Map());
     }
     for (const edge of workflow.edges) outgoingEdges.get(edge.fromNodeId)?.push(edge);
 
@@ -1314,6 +1363,8 @@ export class TeamworkOrchestrator {
       run.nodeStates[node.id] = {
         ...run.nodeStates[node.id]!,
         status: "completed",
+        pendingApproval: undefined,
+        error: undefined,
         finishedAt: Date.now(),
         lastMessageId: output.messageId,
         outputExcerpt: output.output.slice(0, 320),
@@ -1396,6 +1447,7 @@ export class TeamworkOrchestrator {
       polling = true;
       try {
         const hosts = callbacks.getHosts();
+        const waitingForConfirmation = new Set<string>();
         for (const node of workflow.nodes) {
           if (signal.aborted) return;
           if (inFlight.has(node.id)) continue;
@@ -1429,35 +1481,62 @@ export class TeamworkOrchestrator {
           }
 
           const inputs = new Map(messages.filter(m => m.status !== "deleted").map(m => [m.id, m]));
-          const repliesByTurn = new Map<string, Message[]>();
-          for (const message of messages) {
-            if (message.authorType !== "bot" || message.authorId !== node.botId || message.status === "deleted" || !message.replyTo || seen.has(message.replyTo)) continue;
-            const parent = inputs.get(message.replyTo);
-            // Our handoff outputs have a direct completion path. Consultations should
-            // never start a workflow branch, even when their answer arrives late.
-            if (!parent || parent.clientMsgId?.startsWith("twupq_") || parent.clientMsgId?.startsWith("twmsg_")) continue;
-            const replies = repliesByTurn.get(parent.id) ?? [];
-            replies.push(message);
-            repliesByTurn.set(parent.id, replies);
-          }
+          const repliesByTurn = botRepliesByParent(messages, node.botId);
+          const observedTurns = observedWatchConfirmations.get(node.id)!;
+          const observedCards = new Set([...observedTurns.values()].flatMap(cards => [...cards]));
           for (const [turnId, replies] of repliesByTurn) {
-            if (replies.some(reply => reply.status === "pending" || reply.status === "streaming" || hasActiveRunCard(reply.blocks) || hasPendingCardAction(reply.blocks))) continue;
-            if (replies.some(teamworkReplyFailed)) {
+            const parent = inputs.get(turnId);
+            // Card continuations belong to the input that produced the card.
+            // Handoffs and consultations are already owned by their dispatch.
+            if (!parent || seen.has(turnId) || parent.clientMsgId?.startsWith("twupq_") || parent.clientMsgId?.startsWith("twmsg_") ||
+              observedCards.has(turnId) || parent.blocks.some(block => block.type === "card" && isTeamworkConfirmationCard(block))) continue;
+            const observed = observedTurns.get(turnId) ?? new Set<string>();
+            const confirmation = resolveTeamworkConfirmation(replies, id => repliesByTurn.get(id) ?? [], observed);
+            if (observed.size) {
+              observedTurns.set(turnId, observed);
+              for (const id of observed) observedCards.add(id);
+            }
+            if (confirmation.state === "failed" || replies.some(teamworkReplyFailed)) {
               seen.add(turnId);
+              if (confirmation.state !== "ordinary") {
+                run.nodeStates[node.id] = { ...run.nodeStates[node.id]!, status: "failed", pendingApproval: undefined, error: "bot_turn_failed" };
+                emit();
+              }
               continue;
             }
-            const final = teamworkFinalReply(replies.filter(reply => !isQuestionFormMessage(reply)));
-            if (!final) continue;
+            if (confirmation.state === "pending" || confirmation.state === "awaiting") {
+              waitingForConfirmation.add(node.id);
+              const approval = confirmation.state === "pending" ? confirmation.approval : undefined;
+              const previous = run.nodeStates[node.id]!;
+              const status = approval ? "blocked" : "running";
+              if (previous.status !== status || previous.pendingApproval?.messageId !== approval?.messageId) {
+                run.nodeStates[node.id] = { ...previous, status, pendingApproval: approval };
+                emit();
+              }
+              break;
+            }
+            if (replies.some(reply => reply.status === "pending" || reply.status === "streaming" || hasActiveRunCard(reply.blocks) || hasPendingTeamworkCard(reply.blocks))) continue;
+            const completed = confirmation.state === "ready" ? confirmation.replies : replies.filter(reply => !isQuestionFormMessage(reply));
+            const final = teamworkFinalReply(completed);
+            const artifacts = extractMessageArtifacts(confirmation.state === "ready" ? completed : replies, node.hostPublicKey);
+            if (!final && (confirmation.state !== "ready" || !artifacts.length)) {
+              if (confirmation.state === "ready") {
+                seen.add(turnId);
+                run.nodeStates[node.id] = { ...run.nodeStates[node.id]!, status: "failed", pendingApproval: undefined, error: "bot_turn_incomplete" };
+                emit();
+              }
+              continue;
+            }
             seen.add(turnId);
             publishOutput(node, {
-              output: final.text,
-              messageId: final.reply.id,
-              artifacts: extractMessageArtifacts(replies, node.hostPublicKey),
+              output: final?.text ?? "",
+              messageId: final?.reply.id ?? completed.at(-1)?.id,
+              artifacts,
             }, new Map());
           }
         }
         for (const [nodeId, queue] of pending) {
-          if (inFlight.has(nodeId)) continue;
+          if (inFlight.has(nodeId) || waitingForConfirmation.has(nodeId)) continue;
           const node = nodeById.get(nodeId)!;
           const host = this.findHost(hosts, node);
           if (!host?.connection || host.blocked || host.connection.state.status !== "online") continue;
@@ -1555,7 +1634,7 @@ export class TeamworkOrchestrator {
             message.replyTo === previousInput && message.status !== "deleted")
           : [];
         const active = replies.some(reply => reply.status === "pending" || reply.status === "streaming" ||
-          hasActiveRunCard(reply.blocks) || hasPendingCardAction(reply.blocks));
+          hasActiveRunCard(reply.blocks) || hasPendingTeamworkCard(reply.blocks));
         const terminal = replies.some(reply => teamworkReplyFailed(reply) || !!teamworkReplyText(reply) ||
           reply.blocks.some(block => block.type === "card" && nativeRun(block)?.phase === "done"));
         let backgroundUnconfirmed = replies.some(reply => hasUnconfirmedBackground(reply.blocks));

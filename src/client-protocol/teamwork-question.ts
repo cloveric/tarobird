@@ -47,6 +47,10 @@ const NEGATED_RECOMMENDATION = /\b(?:not|never|isn.t)\s+(?:(?:the|a|generally|us
 // Engines and models may swap in full-width brackets or add spaces.
 const OWNER_CONFIRMATION_MARKER_PATTERN = new RegExp(`[\\[［【]\\s*${TEAMWORK_OWNER_CONFIRMATION_MARKER.slice(1, -1)}\\s*[\\]］】]`);
 
+export function hasTeamworkOwnerConfirmationMarker(text: string): boolean {
+  return OWNER_CONFIRMATION_MARKER_PATTERN.test(text);
+}
+
 const IRREVERSIBLE_PATTERN = /不可逆|无法撤销|无法恢复|不可撤回|永久生效|外部副作用|\b(?:irreversible|cannot\s+be\s+undone|can't\s+be\s+undone|destructive\s+action)\b|取り消せません|元に戻せません/i;
 
 // Tool-call permission / consent elicitations (such as Codex MCP tool consent cards)
@@ -95,7 +99,7 @@ export function isSideEffectConfirmationQuestion(q: NormalizedTeamworkQuestion, 
   const headerAndQuestion = [cardTitle, q.header, q.question]
     .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
     .join("\n");
-  if (OWNER_CONFIRMATION_MARKER_PATTERN.test(headerAndQuestion)) return true;
+  if (hasTeamworkOwnerConfirmationMarker(headerAndQuestion)) return true;
   const optionLabels = q.options.map(o => o.label);
   const optionDescriptions = q.options.map(o => o.description ?? "").filter(Boolean);
   if (IRREVERSIBLE_PATTERN.test([headerAndQuestion, ...optionLabels, ...optionDescriptions].join("\n"))) return true;
@@ -119,7 +123,7 @@ export function isSideEffectConfirmationCard(toolInput: unknown): boolean {
       .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
       .join("\n");
     if (!fallbackText) return false;
-    return OWNER_CONFIRMATION_MARKER_PATTERN.test(fallbackText)
+    return hasTeamworkOwnerConfirmationMarker(fallbackText)
       || IRREVERSIBLE_PATTERN.test(fallbackText)
       || TOOL_CONSENT_CONTEXT_PATTERN.test(fallbackText);
   }

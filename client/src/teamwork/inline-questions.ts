@@ -1,3 +1,4 @@
+import { hasPendingTeamworkConfirmation } from "../../../src/client-protocol/teamwork-confirmation.js";
 import {
   type Block,
   type CardElement,
@@ -335,7 +336,7 @@ export function extractPendingCardBlocks(message: Message): Extract<Block, { typ
   }
   return message.blocks.filter(
     (block): block is Extract<Block, { type: "card" }> =>
-      block.type === "card" && pendingCardActionKind([block]) !== undefined,
+      block.type === "card" && (pendingCardActionKind([block]) !== undefined || hasPendingTeamworkConfirmation(block)),
   );
 }
 
@@ -421,7 +422,7 @@ export function inspectTeamworkPendingMessage(
   if (cards.length === 0) {
     return { status: "resolved", message };
   }
-  const kind = pendingCardActionKind(cards)!;
+  const kind = pendingCardActionKind(cards) ?? "approval";
   const questionForm = extractQuestionFormFromBlocks(cards);
   const approvalActions = extractApprovalActionsFromBlocks(cards);
   return {

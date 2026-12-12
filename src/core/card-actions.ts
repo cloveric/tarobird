@@ -1684,7 +1684,11 @@ export async function handleCoreCardAction(input: {
         settleThenUpdateManagedCard(
           input.channel,
           previousManagedCard,
-          renderCoreAskUserQuestionRetrySentCard(notice, locale),
+          {
+            ...renderCoreAskUserQuestionRetrySentCard(notice, locale),
+            ...(managedRetry?.native && isSideEffectConfirmationCard(pending.askUserQuestionInput)
+              ? { teamworkConfirmationReplacedBy: managedRetry.messageId } : {}),
+          },
         );
       }
     };

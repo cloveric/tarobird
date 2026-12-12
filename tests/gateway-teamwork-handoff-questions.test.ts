@@ -2,12 +2,15 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { attachGateway } from "../src/gateway/service.js";
 import type { GatewayChannel } from "../src/gateway/channel.js";
 import { hashSecret } from "../src/hub/auth.js";
-import { BotMessages } from "../src/hub/bot-messages.js";
+import { messageHostId, BotMessages } from "../src/hub/bot-messages.js";
 import { HubServer } from "../src/hub/server.js";
+import { HubTeamworkRunner } from "../src/hub/teamwork-runner.js";
+import { deferred } from "./helpers/deferred.js";
+import { blocksText, type CardElement } from "../src/client-protocol/index.js";
 import { HubError } from "../src/hub/store.js";
 import { networkId } from "../src/hub/private-network.js";
 import { networkCanonical, networkManifestSchema } from "../src/client-protocol/private-network.js";
@@ -82,7 +85,7 @@ describe("Cross-Host Team work handoff question instructions", () => {
     await rm(root, { recursive: true, force: true, maxRetries: 3 });
   });
 
-  async function attachTargetGateway() {
+  async function attachTargetGateway(handler?: CoreBridgeLike["handleAuthorizedMessage"]) {
     const stateDir = path.join(root, "bots", "target");
     await mkdir(stateDir, { recursive: true });
     await writeFile(path.join(stateDir, "gateway.key"), targetSecret, { mode: 0o600 });
@@ -111,7 +114,7 @@ describe("Cross-Host Team work handoff question instructions", () => {
       engine: "claude",
       url: b.instanceUrl.replace("http", "ws") + "/instance",
       runtime: createCoreServiceRuntime(),
-      bridge: { handleAuthorizedMessage },
+      bridge: { handleAuthorizedMessage: handler ?? handleAuthorizedMessage },
     });
     await until(async () => (await b.store.bots("owner")).every(bot => bot.online === 1));
     return captured;
@@ -231,6 +234,119 @@ describe("Cross-Host Team work handoff question instructions", () => {
     expect(captured[3]!.turnInstructions).toContain("end the turn with a plain-text reply");
     expect(captured[3]!.questionCapability).toContain("do not use AskUserQuestion");
     expect(captured[3]!.questionCapability).toContain("end the turn with a plain-text reply");
+  }, 30_000);
+
+  it.each([
+    { remote: false, policy: "pause_branch", prompt: "async", preface: "" },
+    { remote: false, policy: "auto_resolve", prompt: "choice", preface: "Unconfirmed draft" },
+    { remote: true, policy: "pause_branch", prompt: "async", preface: "Unconfirmed draft" },
+    { remote: true, policy: "auto_resolve", prompt: "async", preface: "Unconfirmed draft" },
+  ] as const)("waits past a completed Gateway ack ($remote, $policy, $prompt)", async ({ remote, policy, prompt, preface }) => {
+    const resume = deferred<void>();
+    const resumed = vi.fn();
+    await attachTargetGateway(async turn => {
+      if (/User answers to request_user_input_async|<lark_card_action>/.test(turn.text)) {
+        resumed(turn.text);
+        await resume.promise;
+        return { text: "Owner chose to wait" };
+      }
+      if (prompt === "choice") {
+        return { text: preface + '\n```tool-call\n' + JSON.stringify({ name: "send.choice", payload: {
+          title: "[本人确认] Publish now?", options: ["Publish", "Wait"],
+        } }) + '\n```' };
+      }
+      await turn.onEngineEvent?.({ type: "user_input_request", toolName: "request_user_input_async", requestId: "review",
+        toolInput: { questions: [{ header: "[本人确认] Publish now?", question: "Publish now?",
+          options: [{ label: "Publish" }, { label: "Wait" }] }] } });
+      return { text: preface };
+    });
+    const hub = remote ? a : b;
+    const conversationId = remote
+      ? (await source.local({ operation: "resolve", host: "Windows", bot: "target",
+        requestId: randomUUID(), data: {} }, "source", guard, true) as { conversationId: string }).conversationId
+      : (await b.store.createConversation("owner", ["target"], "Review", "review_chat")).id;
+    const upstreamChat = remote ? await a.store.createConversation("owner", ["source"], "Input", "upstream_chat") : undefined;
+    const followup = (remote ? new HubTeamworkRunner(a.store, a.teamworks, {
+      localPublicKey: a.auth.publicKey, botMessages: source, pollMs: 25,
+      onBotDispatchNeeded: () => {
+        void (async () => {
+          for (const input of await a.store.pendingForBot("source")) {
+            await a.store.publishBotMessage("source", { conversationId: input.conversationId, replyTo: input.id,
+              blocks: [{ type: "text", text: "Review this draft" }] });
+            await a.store.acknowledgeDelivery("source", input.id);
+          }
+        })();
+      },
+      onConversationsCreated: () => undefined,
+    }) : b.teamworkRunner);
+    try {
+      const workflow = await hub.teamworks.create("owner", { config: {
+        name: "Example review", questionPolicy: policy, nodes: [{
+          id: "review", kind: "bot", hostId: messageHostId(b.auth.publicKey), hostPublicKey: b.auth.publicKey,
+          hostName: "Windows", botId: "target", botName: "Target", conversationId, x: 0, y: 0,
+        }, ...(upstreamChat ? [{
+          id: "upstream", kind: "bot" as const, hostId: messageHostId(a.auth.publicKey), hostPublicKey: a.auth.publicKey,
+          hostName: "Mac", botId: "source", botName: "Source", conversationId: upstreamChat.id, x: 0, y: 0,
+        }] : [])], edges: upstreamChat ? [{ id: "handoff", fromNodeId: "upstream", toNodeId: "review" }] : [],
+      } });
+      const admitted = await followup.start("owner", workflow.id, { goal: "Review a draft" });
+      const node = async () => (await hub.teamworks.detail("owner", workflow.id)).runs.find(run => run.id === admitted.id)?.nodeStates.review;
+      await vi.waitFor(async () => {
+        const state = await node();
+        expect(state).toMatchObject({ status: "blocked", pendingApproval: { messageId: expect.any(String) } });
+        const ack = await b.store.db.get<{ status: string; outcome_json: string }>(
+          "SELECT status,outcome_json FROM deliveries WHERE message_id=? AND bot_id='target'", [state!.lastInputMessageId!],
+        );
+        expect(ack).toMatchObject({ status: "accepted", outcome_json: '{"outcome":"completed"}' });
+      }, { timeout: 10_000, interval: 25 });
+      const pending = (await node())!;
+      if (remote) {
+        const ordinary = await source.local({
+          operation: "wait", host: "Windows", bot: "target", conversation: conversationId,
+          requestId: randomUUID(), data: { messageId: pending.lastInputMessageId },
+        }, "source", guard, true);
+        expect(ordinary).toMatchObject({ status: "completed", turnOutcome: "completed", text: expect.stringContaining(preface) });
+        expect(ordinary).not.toHaveProperty("pendingApproval");
+      }
+      const card = await b.store.messageForUser("owner", pending.pendingApproval!.messageId);
+      const findButton = (elements: CardElement[]): CardElement | undefined => {
+        for (const element of elements) {
+          const value = element.value as { cctb_lark?: string; label?: string } | undefined;
+          if (element.type === "button" && (element.name === "askq_submit" || value?.cctb_lark === "choice" && value.label === "Wait")) return element;
+          const nested = findButton(element.children ?? []);
+          if (nested) return nested;
+        }
+      };
+      const button = card.blocks.flatMap(block => block.type === "card" ? findButton(block.elements) ?? [] : [])[0]!;
+      expect(button.actionId).toBeTruthy();
+      const values: Record<string, string> = prompt === "choice" ? {} : { q0: "1" };
+      const action = { v: 1 as const, type: "interaction.submit" as const, conversationId, messageId: card.id,
+        actionId: button.actionId!, clientActionId: "owner_answer", values };
+      await b.store.enqueueAction("owner", action.clientActionId, action, "target", conversationId, {
+        ...action, userId: "owner", tag: "button", name: button.name ?? "", value: button.value ?? {},
+      });
+      await b.dispatchActions("target");
+      await vi.waitFor(() => expect(resumed).toHaveBeenCalledOnce(), { timeout: 8_000 });
+      expect(resumed.mock.calls[0]![0]).toContain("Wait");
+      await vi.waitFor(async () => {
+        const receipt = await b.store.messageForUser("owner", card.id);
+        expect(receipt.version).toBeGreaterThan(card.version);
+        expect(blocksText(receipt.blocks)).toContain("Wait");
+        expect(await node()).toMatchObject({ status: "running" });
+        expect((await node())?.pendingApproval).toBeUndefined();
+      }, { timeout: 8_000 });
+      resume.resolve();
+      await vi.waitFor(async () => {
+        expect(await node()).toMatchObject({ status: "completed", fullOutput: "Owner chose to wait" });
+      }, { timeout: 8_000 });
+      const outline = await b.store.db.all<{ reply_to: string; blocks_json: string }>(
+        "SELECT reply_to,blocks_json FROM messages WHERE reply_to=? AND author_id='target'", [card.id],
+      );
+      expect(outline.some(row => row.blocks_json.includes("Owner chose to wait"))).toBe(true);
+    } finally {
+      resume.resolve();
+      if (remote) followup.close();
+    }
   }, 30_000);
 
   it.each(["omitted_capability", "legacy_route_forbidden"] as const)(
