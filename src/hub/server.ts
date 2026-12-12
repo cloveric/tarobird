@@ -3170,7 +3170,7 @@ export class HubServer {
       if (route === "/api/screens/rtc" && req.method === "POST") { await reply(200, await this.remoteScreen.rtcRequest(session, await this.jsonBody(req, SCREEN_MAX_CONTROL_BYTES))); return; }
       if (route === "/api/screens/stop" && req.method === "POST") { const input = screenStopSchema.parse(await this.jsonBody(req, 4096)); await this.remoteScreen.stop(session, input.sessionId); await reply(200, { ok: true }); return; }
       if (route === "/api/integrations/asr" && req.method === "GET") {
-        await requireOwner(); await reply(200, await this.asrSetup.status()); return;
+        await requireOwner(); await reply(200, await this.asrSetup.status(undefined, { force: url.searchParams.get("refresh") === "1" })); return;
       }
       if (route === "/api/integrations/asr/install" && req.method === "POST") {
         await requireOwner(); const command = asrInstallSchema.parse(await this.jsonBody(req, 4096));
