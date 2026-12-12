@@ -381,10 +381,20 @@ test("phone with two computers: the quota button clears the screen shortcut", as
     for (const width of [360, 320]) {
       await page.setViewportSize({ width, height: 844 });
       await expect(header.locator(".header-activity .activity-dot")).toBeVisible();
-      const spacing = await header.evaluate(node => { const dot = node.querySelector(".activity-dot")!.getBoundingClientRect(), group = node.querySelector(".header-host-usage")!, box = group.getBoundingClientRect(), next = group.nextElementSibling!, glyph = (next.querySelector("svg") ?? next).getBoundingClientRect();
-        return { fromDot: box.left - dot.right, toNextGlyph: glyph.left - box.right, title: node.querySelector(".header-title")!.getBoundingClientRect().width, overflow: node.scrollWidth - node.clientWidth }; });
+      const spacing = await header.evaluate(node => {
+        const dot = node.querySelector(".activity-dot")!.getBoundingClientRect();
+        const box = node.querySelector(".header-host-usage")!.getBoundingClientRect();
+        const glyph = node.querySelector(".screen-trigger svg")!.getBoundingClientRect();
+        const title = node.querySelector<HTMLElement>(".chat-identity > span[title]")!;
+        return {
+          fromDot: box.left - dot.right,
+          toNextGlyph: glyph.left - box.right,
+          titleOverflow: title.scrollWidth - title.clientWidth,
+          overflow: node.scrollWidth - node.clientWidth,
+        };
+      });
       expect(spacing.fromDot).toBeGreaterThan(3); expect(spacing.toNextGlyph).toBeGreaterThanOrEqual(4);
-      expect(spacing.title).toBeGreaterThan(88); expect(spacing.overflow).toBeLessThanOrEqual(1);
+      expect(spacing.titleOverflow).toBeLessThanOrEqual(1); expect(spacing.overflow).toBeLessThanOrEqual(1);
     }
     await a.store.publishBotMessage("alpha", { id: reply.id, conversationId, blocks: [{ type: "text", text: "整理好了" }], status: "complete" });
     await page.setViewportSize({ width: 320, height: 844 });
