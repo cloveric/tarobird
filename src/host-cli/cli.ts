@@ -98,6 +98,8 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
     [--role dispatcher [--dispatch-mode ask|auto] [--max-concurrent N] [--allow ENGINE,ENGINE|all]]
     --role dispatcher 创建幕僚长（Superagent）：支持多个对话、群组和 Bot 消息，把任务拆成工单交给本机已装的 CLI 执行；只能在创建时选择。
   bots status ID | restart ID | rename ID --name N --expected-name OLD
+  bots restart-status ID | cancel-restart ID --request-id GENERATION
+    先读取 restart-status 的 generation，再取消本次手动等待。当前任务继续运行。
   bots catalog --deepseek-source web|desktop  读取指定来源的 DeepSeek 模型目录
   bots deepseek-source ID                 读取 DeepSeek 配置来源和 revision
   bots deepseek-source ID --deepseek-source web|desktop --revision REV
@@ -1166,6 +1168,8 @@ export async function runHostCli(argv: string[]): Promise<void> {
       else if (sub === "delete") { yes(); await output(await management.deleteBot(required(argument, "缺少 Bot ID。"), { expectedName: required(v["expected-name"], "删除需填写 --expected-name，核对 Bot 名称。"), confirm: true })); }
       else if (sub === "rename") await output(await management.renameBot(required(argument, "缺少 Bot ID。"), { name: required(v.name, "缺少 --name。"), expectedName: required(v["expected-name"], "缺少 --expected-name。") }));
       else if (sub === "restart") await output(await management.restartBot(required(argument, "缺少 Bot ID。"), v["request-id"]));
+      else if (sub === "restart-status") await output(await management.restartStatus(required(argument, "缺少 Bot ID。")));
+      else if (sub === "cancel-restart") await output(await management.cancelRestart(required(argument, "缺少 Bot ID。"), required(v["request-id"], "请先读取 restart-status 的 generation，再填写 --request-id。")));
       else if (sub === "status") await output(await management.botStatus(required(argument, "缺少 Bot ID。")));
       else if (sub === "deepseek-source") {
         const id = required(argument, "缺少 Bot ID。");

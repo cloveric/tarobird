@@ -1787,6 +1787,36 @@ describe("AntigravityAcpAdapter idle wake-up", () => {
     expect(events.slice(before).filter((event) => event.type !== "task_notification")).toEqual([]);
   });
 
+  it.each(["completed", "failed"])("releases an idle restart after a silent %s background tool without a usage update", async status => {
+    const { adapter, events, server } = await finishedTurn(backgroundCommand);
+    expect(adapter.hasPendingNativeWork()).toBe(true);
+    server.sendUpdate({ sessionUpdate: "tool_call_update", toolCallId: "call_bg", status });
+    await waitFor(() => !adapter.hasPendingNativeWork());
+    expect(notifications(events)).toEqual([]);
+  });
+
+  it.each(["pending", "in_progress"])("ignores stale %s after a silent terminal update while idle", async status => {
+    const { adapter, events, server } = await finishedTurn(backgroundCommand);
+    server.sendUpdate({ sessionUpdate: "tool_call_update", toolCallId: "call_bg", status: "completed" });
+    server.sendUpdate({ sessionUpdate: "tool_call_update", toolCallId: "call_bg", status });
+    await waitFor(() => !adapter.hasPendingNativeWork());
+    expect(notifications(events)).toEqual([]);
+  });
+
+  it("keeps the originating turn and all active tools while waiting for a late follow-up without usage", async () => {
+    const { adapter, events, server } = await finishedTurn(backgroundCommand);
+    server.sendUpdate({ sessionUpdate: "tool_call_update", toolCallId: "call_bg", status: "completed" });
+    server.text("Checking");
+    server.sendUpdate({ sessionUpdate: "tool_call", toolCallId: "next_tool", name: "run_command", kind: "execute", title: "Check result", status: "in_progress", rawInput: { CommandLine: "check" } });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(adapter.hasPendingNativeWork()).toBe(true);
+    expect(notifications(events)).toEqual([]);
+    server.sendUpdate({ sessionUpdate: "tool_call_update", toolCallId: "next_tool", status: "completed" });
+    server.sendUpdate({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "private thought" } });
+    await waitFor(() => !adapter.hasPendingNativeWork());
+    expect(notifications(events)).toEqual([expect.objectContaining({ text: "Checking", origin: "bound" })]);
+  });
+
   it("waits while a tool the wake-up started is still running", async () => {
     const { events, server } = await finishedTurn();
     server.text("Checking the result");
@@ -1889,7 +1919,8 @@ describe("AntigravityAcpAdapter tasks and native commands", () => {
       canStop: false, startedAt: expect.any(Number), updatedAt: expect.any(Number), owner: "bound",
     }]);
     expect(running.tasks[0]!.id).not.toContain("call_bg");
-    expect(adapter.stopTask).toBeUndefined();
+    const engine: CodexAdapter = adapter;
+    expect(engine.stopTask).toBeUndefined();
     server.respondPrompt();
     await settleWithin(reply);
     expect((await adapter.listTasks(SESSION_A)).tasks.map((task) => task.label)).toEqual(["npm run build"]);

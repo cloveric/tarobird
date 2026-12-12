@@ -1,3 +1,4 @@
+import { botRestartCancelSchema, botRestartStatusSchema } from "../client-protocol/bot-restart.js";
 import { PAIRING_INVITES_CAPABILITY, PAIRING_INVITES_PATH, PAIRING_INVITE_REVOKE_PATH, pairingInviteCreateSchema, pairingInviteIssuedSchema, pairingInviteListSchema, pairingInviteRevokeSchema, pairingInviteStatusSchema } from "../client-protocol/pairing-invites.js";
 import { chromeSettingsSchema, chromePatchSchema, type ChromePatch } from "../client-protocol/chrome.js";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -41,6 +42,12 @@ export class HostManagement {
       await this.client.request(`/api/bots/${idSchema.parse(id)}/restart`, "POST", { receiptId: idSchema.parse(receiptId) }));
     if (!result.ok) throw new HostCliError(result.error);
     return result;
+  }
+  async restartStatus(id: string) {
+    return botRestartStatusSchema.parse(await this.client.request(`/api/bots/${idSchema.parse(id)}/restart`));
+  }
+  async cancelRestart(id: string, generation: string) {
+    return botRestartStatusSchema.parse(await this.client.request(`/api/bots/${idSchema.parse(id)}/restart`, "DELETE", botRestartCancelSchema.parse({ generation })));
   }
   botStatus(id: string) { return this.client.request(`/api/bots/${idSchema.parse(id)}/service-status`); }
   async botChrome(id: string, patch?: ChromePatch) {
