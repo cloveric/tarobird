@@ -2,6 +2,7 @@ import type { EffortLevel } from "../state/config-file-schema.js";
 
 export const CODEX_MODEL_CHOICES = [
   "gpt-6-astra",
+  "gpt-6.3-astra",
   "gpt-6.2-sol",
   "gpt-6.2-astra",
   "gpt-6.1-terra",
@@ -20,6 +21,9 @@ export const CODEX_EFFORT_COMPATIBILITY_JA = "Astra/Sol/Terra は max と ultra 
 
 const CODEX_MODEL_MAX_EFFORT: Readonly<Record<string, EffortLevel>> = {
   "gpt-6-astra": "ultra",
+  // Verified by Codex CLI 0.177.3's model/list (it also lists "persistent",
+  // which TaroBird does not offer yet).
+  "gpt-6.3-astra": "ultra",
   // Verified by Codex CLI 0.173.0's model/list.
   "gpt-6.2-sol": "ultra",
   "gpt-6.2-astra": "ultra",

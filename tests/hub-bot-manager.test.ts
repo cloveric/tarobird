@@ -29,7 +29,7 @@ describe("client-created TaroCub instances", () => {
   });
   it.each([
     ["gpt-6.1-sol", "ultra"], ["gpt-6-sol", "ultra"], ["gpt-6-luna", "max"],
-    ["gpt-6.2-sol", "max"], ["gpt-6.2-astra", "ultra"], ["gpt-6.1-terra", "ultra"],
+    ["gpt-6.2-sol", "max"], ["gpt-6.2-astra", "ultra"], ["gpt-6.1-terra", "ultra"], ["gpt-6.3-astra", "ultra"],
   ] as const)("advertises and creates %s with its supported effort, retaining saved settings on restore", async (model, effort) => {
     const codex = (await manager.catalog()).engines.find(engine => engine.id === "codex")!;
     expect(codex.defaultModel).toBe("gpt-6-astra"); // Adding presets must not change the creation default.
