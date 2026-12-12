@@ -194,17 +194,16 @@ test("cross-host usage overview matches Scheme C layout across desktop and phone
     await expect(desktop.locator(".dashboard-metrics")).toContainText("$4.8200");
     await desktop.getByRole("button", { name: "关闭运行状态", exact: true }).click();
 
-    // 2. Desktop Scheme C layout: open 跨 Bot 用量汇总 from left sidebar under 工具.
-    const usageEntry = sidebar.getByRole("button", { name: "跨 Bot 用量汇总", exact: true });
-    await expect(sidebar.locator(".sidebar-tools-label")).toHaveText("工具");
-    await usageEntry.click();
+    // 2. Desktop Scheme C layout: open 跨 Bot 用量汇总 from the 工作台 menu (#819); the
+    //    sidebar no longer carries a separate 工具 section for it.
+    await expect(sidebar.getByRole("button", { name: "跨 Bot 用量汇总", exact: true })).toHaveCount(0);
+    await openWorkspacePage(desktop, "跨 Bot 用量汇总");
 
     const overview = desktop.getByTestId("usage-overview-workspace");
     await expect(overview).toBeVisible();
 
     // Assert left App sidebar stays visible & highlighted, and overview renders beside it (NOT position: fixed).
     await expect(sidebar).toBeVisible();
-    await expect(usageEntry).toHaveAttribute("aria-current", "page");
     const [sidebarBox, overviewBox, overviewPosition] = await Promise.all([
       sidebar.boundingBox(),
       overview.boundingBox(),
@@ -311,17 +310,15 @@ test("cross-host usage overview matches Scheme C layout across desktop and phone
     await expect(overview).toHaveCount(0);
     await expect(workspace(desktop).locator(".conversation-main")).toBeVisible();
 
-    await usageEntry.click();
+    await openWorkspacePage(desktop, "跨 Bot 用量汇总");
     await expect(overview).toBeVisible();
     await desktop.keyboard.press("Escape");
     await expect(overview).toHaveCount(0);
 
     // 8. Desktop English & Japanese verification + screenshots (1320x800).
     await setLanguage(desktop, "en");
-    const enUsageEntry = sidebar.getByRole("button", { name: "Cross-Bot usage", exact: true });
-    await enUsageEntry.click();
+    await openWorkspacePage(desktop, "Cross-Bot usage");
     await expect(overview).toBeVisible();
-    await expect(enUsageEntry).toHaveAttribute("aria-current", "page");
     // Apply saved group ("发版小组") so KPIs match Scheme C with 1 offline + 2 unmetered.
     const enGroupBtn = overview.locator(".usage-preset-btn").filter({ hasText: "发版小组" });
     await enGroupBtn.click();
@@ -335,8 +332,7 @@ test("cross-host usage overview matches Scheme C layout across desktop and phone
     await desktop.screenshot({ path: info.outputPath("desktop-en.png"), animations: "disabled" });
 
     await setLanguage(desktop, "ja");
-    const jaUsageEntry = sidebar.getByRole("button", { name: "クロス Bot 使用量", exact: true });
-    await expect(jaUsageEntry).toHaveAttribute("aria-current", "page");
+    await expect(overview.getByRole("heading", { name: "クロス Bot 使用量", exact: true })).toBeVisible();
     await expect(overview.locator('[data-kpi="cost"]')).toContainText("記録済み金額（推定なし）");
     await expect(overview.locator('[data-kpi="alerts"]')).toContainText("未取得 / オフライン");
     await expect(overview.locator('[data-kpi="alerts"]')).toContainText("1 オフライン · 2 回未計測");
