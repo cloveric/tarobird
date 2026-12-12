@@ -180,7 +180,8 @@ import { HubAttachments } from "./attachments.js";
 import { HubAuth, hashSecret, parsePublicKey, type AuthSession } from "./auth.js";
 import { assertSafeBind, isLocalNetworkAddress, isLoopback, isTailscaleAddress, NATIVE_ORIGINS, type ListenerExposure } from "./network.js";
 import { HubError, HubStore, newId } from "./store.js";
-import { NOTIFICATION_OPTION_KEYS, notificationBotMuteSchema, notificationPreferencesSchema, pushSubscriptionSchema, pushRotationSchema, quietNow, type PushPayload } from "../client-protocol/push.js";
+import { NOTIFICATION_OPTION_KEYS, notificationBotMuteSchema, notificationPreferencesSchema, notificationShowsPreview, pushSubscriptionSchema, pushRotationSchema, quietNow, type PushPayload } from "../client-protocol/push.js";
+import { genericNotificationBody } from "../client-protocol/notification-content.js";
 import { allowedApnsTopics, assertApnsTopicAllowed, createPushSender, validatePushDestination, type PushConfig, type PushSender } from "./push/providers.js";
 import { RELAY_CERT_ALERTS_PATH, RELAY_CERT_ALERT_CONVERSATION_ID, formatRelayCertPushBody, type RelayCertAlert } from "../client-protocol/relay-cert-alerts.js";
 import { RelayCertMonitor, type RelayCertMonitorOptions } from "./relay-cert-monitor.js";
@@ -783,7 +784,7 @@ export class HubServer {
       const now = Date.now();
       return [...this.clients].some((c) => c.session?.deviceId === deviceId && c.foreground && c.ws.readyState === WebSocket.OPEN && now - c.lastSeenAt <= foregroundTimeoutMs);
     });
-    const deliverOwnerSystemPush = async (alert: RelayCertAlert): Promise<void> => {
+    const deliverOwnerSystemPush = async (alert: RelayCertAlert): Promise<void | { deferred?: boolean }> => {
       if (this.stopping) return;
       const rows = await this.store.db.serial(() => this.store.db.all<{
         id: string;
@@ -796,6 +797,8 @@ export class HubServer {
       ));
       const now = (options.relayCertMonitor?.now ?? Date.now)();
       const urgent = alert.status === "imminent" || alert.status === "expired" || alert.status === "identity_mismatch";
+      let attempted = 0;
+      let quietDeferred = 0;
       for (const row of rows) {
         if (this.stopping) return;
         let rawSub: unknown;
@@ -804,12 +807,16 @@ export class HubServer {
         if (!sub.success) continue;
         const prefs = effectivePreferences(row.preferences_json, row.options_json);
         if (!prefs.enabled) continue;
-        if (!urgent && quietNow(prefs, now)) continue;
+        if (!urgent && quietNow(prefs, now)) { quietDeferred++; continue; }
+        attempted++;
+        const body = notificationShowsPreview(prefs)
+          ? formatRelayCertPushBody(alert, prefs.timeZone)
+          : genericNotificationBody("action");
         const payload: PushPayload = {
           id: alert.id,
           hostId: pushHostId,
           title: "TaroCub",
-          body: formatRelayCertPushBody(alert, prefs.timeZone),
+          body,
           conversationId: RELAY_CERT_ALERT_CONVERSATION_ID,
           messageId: alert.id,
           kind: "action",
@@ -839,6 +846,7 @@ export class HubServer {
         };
         await attemptDelivery(0);
       }
+      if (attempted === 0 && quietDeferred > 0) return { deferred: true };
     };
     this.relayCertMonitor = new RelayCertMonitor({
       db: store.db,

@@ -9,7 +9,9 @@ import {
   RELAY_CERT_ALERTS_PATH,
   RELAY_CERT_ALERT_CONVERSATION_ID,
   formatRelayCertPushBody,
+  parseRelayCertAlertsLenient,
 } from "../src/client-protocol/relay-cert-alerts.js";
+import { RelayCertMonitor } from "../src/hub/relay-cert-monitor.js";
 import { HubServer } from "../src/hub/server.js";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -377,4 +379,162 @@ describe("public relay certificate expiry monitor (#721)", () => {
     await vi.advanceTimersByTimeAsync(2_500);
     expect(attempts).toBe(2);
   }, 30_000);
+
+  test("preserves alert state when route discovery fails transiently instead of treating routes as deleted", async () => {
+    const fixture = await createCertFixture();
+    const stateDir = await mkdtemp(path.join(tmpdir(), "hub-relay-readfail-"));
+    cleanups.push(() => rm(stateDir, { recursive: true, force: true }));
+
+    let servedPublicKey = "";
+    const relay = await startLocalTestRelay(fixture.key, fixture.shortCert, () => servedPublicKey);
+    cleanups.push(() => relay.close());
+
+    const hub = await HubServer.start({
+      stateDir,
+      relayCertMonitor: { allowLoopback: true, ca: fixture.ca, initialDelayMs: 600_000, intervalMs: 600_000 },
+    });
+    cleanups.push(() => hub.close());
+    servedPublicKey = hub.auth.publicKey;
+
+    let failSharedRead = false;
+    let triggered = 0;
+    const monitor = new RelayCertMonitor({
+      db: hub.store.db,
+      stateDir,
+      hubPublicKey: hub.auth.publicKey,
+      allowLoopback: true,
+      ca: fixture.ca,
+      getHostName: async () => "macmini",
+      getSharedRoutes: async () => {
+        if (failSharedRead) throw new Error("transient_route_read_error");
+        return [{ name: "VPS", label: "SharedRelay", url: relay.origin }];
+      },
+      onAlertTriggered: async () => { triggered++; },
+    });
+
+    const first = await monitor.tick();
+    expect(first).toHaveLength(1);
+    expect(first[0]!.status).toBe("expiring");
+    expect(triggered).toBe(1);
+
+    // Transient route read failure must keep the existing incident intact (no clear, no re-alert after recovery).
+    failSharedRead = true;
+    const duringFailure = await monitor.tick();
+    expect(duringFailure).toHaveLength(1);
+    expect(duringFailure[0]!.incidentId).toBe(first[0]!.incidentId);
+    expect(triggered).toBe(1);
+
+    failSharedRead = false;
+    const afterRecovery = await monitor.tick();
+    expect(afterRecovery).toHaveLength(1);
+    expect(afterRecovery[0]!.incidentId).toBe(first[0]!.incidentId);
+    expect(triggered).toBe(1);
+  }, 30_000);
+
+  test("defers expiring push during quiet hours until quiet hours end and omits host/route names when preview is hidden", async () => {
+    const fixture = await createCertFixture();
+    const stateDir = await mkdtemp(path.join(tmpdir(), "hub-relay-quiet-preview-"));
+    cleanups.push(() => rm(stateDir, { recursive: true, force: true }));
+
+    let servedPublicKey = "";
+    const relay = await startLocalTestRelay(fixture.key, fixture.shortCert, () => servedPublicKey);
+    cleanups.push(() => relay.close());
+    await writeFile(
+      path.join(stateDir, "config.json"),
+      JSON.stringify({
+        routeMonitor: {
+          routes: [{ name: "VPS", label: "SecretRelay", url: relay.origin }],
+          botId: "alpha",
+          conversationId: "conv-1",
+        },
+      }),
+    );
+
+    // Keep clock close to baseNow so shortCert (~24h from now) stays in "expiring" (12h..48h).
+    const baseNow = Date.now();
+    const pad2 = (hour: number) => String(hour).padStart(2, "0");
+    const quietStart = `${pad2((new Date(baseNow).getUTCHours() + 23) % 24)}:00`;
+    const quietEnd = `${pad2((new Date(baseNow).getUTCHours() + 2) % 24)}:00`;
+    let clock = baseNow;
+
+    const sentPushes: PushPayload[] = [];
+    const hub = await HubServer.start({
+      stateDir,
+      pushSender: async (_sub, payload) => { sentPushes.push(payload); return "sent"; },
+      relayCertMonitor: {
+        allowLoopback: true,
+        ca: fixture.ca,
+        now: () => clock,
+        initialDelayMs: 600_000,
+        intervalMs: 600_000,
+        warningHours: 48,
+        imminentHours: 12,
+      },
+    });
+    cleanups.push(() => hub.close());
+    servedPublicKey = hub.auth.publicKey;
+    await hub.profile.update({ name: "PrivateHost", revision: (await hub.profile.read()).revision });
+    await registerSubscribedOwnerDevice(hub, "ios_quiet", "ios", { provider: "apns", token: "e".repeat(64) });
+    await hub.store.db.run(
+      "INSERT OR REPLACE INTO device_preferences(device_id,preferences_json) VALUES(?,?)",
+      ["ios_quiet", JSON.stringify({ enabled: true, quietStart, quietEnd, timeZone: "UTC" })],
+    );
+    await hub.store.db.run(
+      "INSERT OR REPLACE INTO device_notification_options(device_id,options_json) VALUES(?,?)",
+      ["ios_quiet", JSON.stringify({ showPreview: false })],
+    );
+
+    // Tick during quiet hours: banner alert exists, push is deferred (0 sent).
+    const quietAlerts = await hub.relayCertMonitor.tick();
+    expect(quietAlerts).toHaveLength(1);
+    expect(quietAlerts[0]!.status).toBe("expiring");
+    expect(sentPushes).toHaveLength(0);
+
+    // Second tick still during quiet hours: still 0 sent.
+    clock = baseNow + 30 * 60_000;
+    await hub.relayCertMonitor.tick();
+    expect(sentPushes).toHaveLength(0);
+
+    // Advance 3 hours past quiet hours end (still >12h before expiry -> still "expiring"): push fires ONCE with redacted preview!
+    clock = baseNow + 3 * 3_600_000;
+    await hub.relayCertMonitor.tick();
+    expect(sentPushes).toHaveLength(1);
+    expect(sentPushes[0]!.body).not.toContain("PrivateHost");
+    expect(sentPushes[0]!.body).not.toContain("SecretRelay");
+    expect(sentPushes[0]!.body.length).toBeGreaterThan(0);
+
+    // Next tick after delivery: no duplicate push.
+    clock = baseNow + 3.5 * 3_600_000;
+    await hub.relayCertMonitor.tick();
+    expect(sentPushes).toHaveLength(1);
+  }, 30_000);
+
+  test("parseRelayCertAlertsLenient keeps valid alerts with unknown future fields and drops unrecognized statuses", () => {
+    const parsed = parseRelayCertAlertsLenient([
+      {
+        id: "cert_valid1",
+        incidentId: "inc_valid1",
+        routeUrl: "https://relay.example",
+        routeName: "VPS",
+        label: "Primary",
+        hostName: "macmini",
+        status: "expiring",
+        checkedAt: 1700000000000,
+        futureField: "ignored-safely",
+      },
+      {
+        id: "cert_future_status",
+        incidentId: "inc_future",
+        routeUrl: "https://relay2.example",
+        routeName: "VPS",
+        hostName: "macmini",
+        status: "future_unknown_status",
+        checkedAt: 1700000000000,
+      },
+      "not-an-object",
+    ]);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]!.id).toBe("cert_valid1");
+    expect("futureField" in parsed[0]!).toBe(false);
+  });
 });

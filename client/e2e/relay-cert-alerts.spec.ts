@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:https";
 import os from "node:os";
@@ -103,6 +104,21 @@ test("shows localized relay certificate expiry alert in desktop and mobile UI an
     await expect(zhBanner).toContainText("PublicRelay");
     await expect(zhBanner).toContainText("检查续期与中转实际下发的证书");
     if (shotDir) await zhPage.screenshot({ path: path.join(shotDir, "desktop-zh.png"), animations: "disabled" });
+
+    // 1b. Dispatching `tarocub-navigate` with `host_relay_cert` under the real
+    // HostApp shell must open Connection settings (never select a nonexistent chat).
+    const runtimeHostId = `hub_${createHash("sha256").update(Buffer.from(hub.auth.publicKey, "base64")).digest("hex")}`;
+    await zhPage.evaluate(({ hostId, alertId }) => {
+      window.dispatchEvent(new CustomEvent("tarocub-navigate", {
+        detail: { hostId, conversationId: "host_relay_cert", messageId: alertId },
+        cancelable: true,
+      }));
+    }, { hostId: runtimeHostId, alertId: alerts[0]!.id });
+    const connectionDialog = zhPage.getByRole("dialog");
+    await expect(connectionDialog).toBeVisible();
+    await expect(connectionDialog).toContainText(/连接|公共中转|VPS|路线/);
+    await zhPage.keyboard.press("Escape");
+    await expect(connectionDialog).toBeHidden();
 
     await zhPage.setViewportSize({ width: 390, height: 844 });
     await zhPage.waitForTimeout(150);

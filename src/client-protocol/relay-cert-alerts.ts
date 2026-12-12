@@ -19,7 +19,7 @@ export const relayCertAlertStatusSchema = z.enum([
 ]);
 export type RelayCertAlertStatus = z.infer<typeof relayCertAlertStatusSchema>;
 
-export const relayCertAlertSchema = z.object({
+const relayCertAlertItemSchema = z.object({
   id: alertIdSchema,
   incidentId: alertIdSchema,
   routeUrl: routeUrlSchema,
@@ -31,8 +31,23 @@ export const relayCertAlertSchema = z.object({
   fingerprint256: z.string().min(1).max(128).optional(),
   checkedAt: z.number().int().nonnegative(),
   errorCode: z.string().min(1).max(64).optional(),
-}).strict();
+});
+
+export const relayCertAlertSchema = relayCertAlertItemSchema.strict();
 export type RelayCertAlert = z.infer<typeof relayCertAlertSchema>;
+
+/** Tolerant client-side alert list parser: strips future extra fields on known
+ * alerts and drops unrecognized/malformed entries one by one so a newer Host
+ * never breaks an older App's `ready` handshake or live alert stream. */
+export function parseRelayCertAlertsLenient(raw: unknown): RelayCertAlert[] {
+  if (!Array.isArray(raw)) return [];
+  const valid: RelayCertAlert[] = [];
+  for (const item of raw.slice(0, 16)) {
+    const parsed = relayCertAlertItemSchema.safeParse(item);
+    if (parsed.success) valid.push(parsed.data);
+  }
+  return valid;
+}
 
 export const relayCertAlertsViewSchema = z.object({
   alerts: z.array(relayCertAlertSchema).max(16),

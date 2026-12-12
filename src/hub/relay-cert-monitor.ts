@@ -183,7 +183,7 @@ export interface RelayCertMonitorOptions {
   getHostName: () => Promise<string>;
   getSharedRoutes: () => Promise<readonly Route[]>;
   onAlertsChanged?: (alerts: RelayCertAlert[]) => void;
-  onAlertTriggered?: (alert: RelayCertAlert) => Promise<void>;
+  onAlertTriggered?: (alert: RelayCertAlert) => Promise<void | { deferred?: boolean }>;
   onAudit?: (kind: string, detail: Record<string, string | number | boolean>) => Promise<void>;
   onWarning?: (code: string) => void;
   probe?: (target: RelayCertTarget, signal: AbortSignal) => Promise<RelayCertProbeResult>;
@@ -301,17 +301,22 @@ export class RelayCertMonitor {
     );
   }
 
-  private async discoverTargets(): Promise<RelayCertTarget[]> {
+  private async discoverTargets(): Promise<{ targets: RelayCertTarget[]; complete: boolean }> {
+    let configOk = true;
+    let sharedOk = true;
     const [config, shared] = await Promise.all([
-      readHubConfig(this.options.stateDir).catch(() => undefined),
-      this.options.getSharedRoutes().catch(() => [] as readonly Route[]),
+      readHubConfig(this.options.stateDir).catch(() => { configOk = false; return undefined; }),
+      this.options.getSharedRoutes().catch(() => { sharedOk = false; return [] as readonly Route[]; }),
     ]);
     const combined: Route[] = [
       ...(config?.managedRelayPublicRoutes ?? []),
       ...shared,
       ...(config?.routeMonitor?.routes ?? []),
     ];
-    return extractPublicRelayTargets(combined, this.options.allowLoopback ?? false);
+    return {
+      targets: extractPublicRelayTargets(combined, this.options.allowLoopback ?? false),
+      complete: configOk && sharedOk,
+    };
   }
 
   private buildAlerts(state: Record<string, StoredEntry>, hostName: string): RelayCertAlert[] {
@@ -343,17 +348,20 @@ export class RelayCertMonitor {
   }
 
   private async runCheck(): Promise<RelayCertAlert[]> {
-    const targets = await this.discoverTargets();
+    const { targets, complete } = await this.discoverTargets();
     const state = await this.loadState();
     const now = (this.options.now ?? Date.now)();
     const warningMs = (this.options.warningHours ?? RELAY_CERT_WARNING_HOURS) * 3_600_000;
     const imminentMs = (this.options.imminentHours ?? RELAY_CERT_IMMINENT_HOURS) * 3_600_000;
     const hostName = await this.safeHostName();
 
-    // Remove state for routes no longer configured on this host.
-    const activeUrls = new Set(targets.map(target => target.url));
-    for (const existingUrl of Object.keys(state)) {
-      if (!activeUrls.has(existingUrl)) delete state[existingUrl];
+    // Only prune routes when both config and shared-route reads succeeded; a
+    // transient read error must never erase active alert state.
+    if (complete) {
+      const activeUrls = new Set(targets.map(target => target.url));
+      for (const existingUrl of Object.keys(state)) {
+        if (!activeUrls.has(existingUrl)) delete state[existingUrl];
+      }
     }
 
     const probeFn = this.options.probe
@@ -364,7 +372,7 @@ export class RelayCertMonitor {
           now: this.options.now,
         }));
 
-    const newlyTriggered: RelayCertAlert[] = [];
+    const newlyTriggered: Array<{ url: string; priorNotified: StoredEntry["notifiedLevel"]; alert: RelayCertAlert }> = [];
 
     for (const target of targets) {
       if (this.stopped || this.abort.signal.aborted) break;
@@ -438,7 +446,7 @@ export class RelayCertMonitor {
             fingerprint256: result.fingerprint256,
             checkedAt: now,
           });
-          newlyTriggered.push(alert);
+          newlyTriggered.push({ url: target.url, priorNotified, alert });
           await this.options.onAudit?.(`relay_cert.${nextStatus}`, {
             url: target.url,
             expiresAt: result.expiresAt,
@@ -490,7 +498,7 @@ export class RelayCertMonitor {
             checkedAt: now,
             errorCode: result.errorCode,
           });
-          newlyTriggered.push(alert);
+          newlyTriggered.push({ url: target.url, priorNotified, alert });
           await this.options.onAudit?.("relay_cert.expired", {
             url: target.url,
             ...(expiresAt ? { expiresAt } : {}),
@@ -506,7 +514,8 @@ export class RelayCertMonitor {
         const incidentId = sameIncident
           ? previous.incidentId!
           : stableIncidentId(target.url, `identity_mismatch:${now}`);
-        const shouldNotify = !sameIncident || previous.notifiedLevel !== "identity_mismatch";
+        const priorNotified = sameIncident ? previous.notifiedLevel : undefined;
+        const shouldNotify = !sameIncident || priorNotified !== "identity_mismatch";
         state[target.url] = {
           url: target.url,
           routeName: target.routeName,
@@ -531,7 +540,7 @@ export class RelayCertMonitor {
             checkedAt: now,
             errorCode: result.errorCode,
           });
-          newlyTriggered.push(alert);
+          newlyTriggered.push({ url: target.url, priorNotified, alert });
         }
         continue;
       }
@@ -574,9 +583,19 @@ export class RelayCertMonitor {
       this.lastSignature = nextSignature;
       this.options.onAlertsChanged?.(this.activeAlerts());
     }
-    for (const alert of newlyTriggered) {
-      await this.options.onAlertTriggered?.(alert).catch(() => this.options.onWarning?.("relay_cert_push_failed"));
+    let stateUpdated = false;
+    for (const item of newlyTriggered) {
+      const outcome = await this.options.onAlertTriggered?.(item.alert).catch(() => {
+        this.options.onWarning?.("relay_cert_push_failed");
+        return undefined;
+      });
+      if (outcome && outcome.deferred && state[item.url]) {
+        if (item.priorNotified === undefined) delete state[item.url]!.notifiedLevel;
+        else state[item.url]!.notifiedLevel = item.priorNotified;
+        stateUpdated = true;
+      }
     }
+    if (stateUpdated) await this.saveState(state);
     return this.activeAlerts();
   }
 }
