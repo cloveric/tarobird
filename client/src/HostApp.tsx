@@ -727,6 +727,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     if (entry.connection) workingCount += sidebarWorkingTotal(
       { id: entry.host.id, name: entry.host.name, connection: entry.connection, ...value },
       preferences.showDisconnectedBots,
+      preferences.sidebarLayout === "recent",
     );
   }
   const activeConversationId = activeId ? selected[activeId] ?? "" : "";

@@ -12,7 +12,7 @@ import { resolveCrossHostFolderOrder, visibleCrossHostFolders } from "./cross-ho
 import { buildCrossHostFolderSources, buildHostArchivedOnlyFolders, buildHostFolderRowCounts, useCrossHostFolderOrder, useHostFolderUpdates } from "./use-cross-host-folder-order.js";
 import { DisconnectedBotsSwitch, emptyInboxFilterMessage } from "./SidebarLayoutSwitch.js";
 import { isWorkingConversation } from './conversation-unread.js';
-import { botAgentSignal, buildConversationRows as buildMobileRows, folderSectionHosts, navigationItems, retainsOfflineNavigation, unreadFor, formatRowTime, type InboxHost as MobileHost, type InboxRow as MobileConversationRow } from './conversation-inbox.js';
+import { botAgentSignal, buildConversationRows as buildMobileRows, buildRecentRows, folderSectionHosts, navigationItems, retainsOfflineNavigation, unreadFor, formatRowTime, type InboxHost as MobileHost, type InboxRow as MobileConversationRow } from './conversation-inbox.js';
 export { buildConversationRows as buildMobileRows, unreadFor, formatRowTime, type InboxHost as MobileHost, type InboxRow as MobileConversationRow } from './conversation-inbox.js';
 import { MobileListOptions } from "./MobileListOptions.js";
 import { HostSourceBadge } from "./HostSourceBadge.js";
@@ -290,7 +290,9 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
   }, [visible, scrollKey, query, messageListConditions, botScope?.hostId, botScope?.botId, positions]);
   const showTickets = useTicketConversationsVisible();
   const rows = useMemo(() => buildMobileRows(hosts), [hosts, showTickets, locale]);
-  const workingRows = useMemo(() => buildMobileRows(hosts, isWorkingConversation), [hosts, showTickets, locale]);
+  const messageRows = useMemo(() => recent ? buildRecentRows(hosts) : rows, [recent, hosts, rows]);
+  const buildWorkingRows = recent ? buildRecentRows : buildMobileRows;
+  const workingRows = useMemo(() => buildWorkingRows(hosts, isWorkingConversation), [buildWorkingRows, hosts, showTickets, locale]);
   const botCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const row of rows) for (const id of row.conversation.botIds) {
@@ -306,7 +308,7 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
     ? row.hostId === botScope.hostId && row.conversation.botIds.includes(botScope.botId)
     : !activeHostFilter || row.hostId === activeHostFilter;
   const isVisible = (row: MobileConversationRow) => visibleKeys.has(botScopeKey(row.hostId, row.conversation.id));
-  const scopedAllRows = rows.filter(inMessageScope);
+  const scopedAllRows = messageRows.filter(inMessageScope);
   const scopedRows = scopedAllRows.filter(isVisible);
   const scopedWorkingRows = workingRows.filter(row => inMessageScope(row) && isVisible(row));
   const activeHost = hosts.find((host) => host.id === activeHostId);
@@ -541,7 +543,7 @@ function MessagesPane({
   const renderRow = (row: MobileConversationRow, showHost: boolean) => {
     const host = hostById.get(row.hostId); if (!host) return null;
     const dispatcherBotIds = row.conversation.botIds.filter(id => isDispatcher(host.bots.find(bot => bot.id === id)));
-    return <AvatarProvider connection={host.connection} conversations={host.conversations} directory={host.bots}><BotReferences bots={host.bots}><ConversationRow row={row} connection={host.connection} conversations={host.conversations} dispatcher={row.conversation.type === 'direct' && !row.conversation.parentId && dispatcherBotIds.length > 0} dispatcherBotIds={dispatcherBotIds} multiHost={showHost} locale={locale} attentionOnly={filter === 'attention'} preview={preview} onSelect={select} onActions={openActions}/></BotReferences></AvatarProvider>;
+    return <AvatarProvider connection={host.connection} conversations={host.conversations} directory={host.bots}><BotReferences bots={host.bots}><ConversationRow row={row} connection={host.connection} conversations={host.conversations} dispatcher={row.conversation.type === 'direct' && !row.conversation.parentId && dispatcherBotIds.length > 0} dispatcherBotIds={dispatcherBotIds} multiHost={showHost} locale={locale} attentionOnly={filter === 'attention'} recent={recent} preview={preview} onSelect={select} onActions={openActions}/></BotReferences></AvatarProvider>;
   };
   const renderFolders = (host: MobileHost, showHostBadge: boolean) => <FolderSections connection={host.connection} hostId={host.id} conversations={host.conversations} hostName={host.name} showHostBadge={showHostBadge} visible={paneVisible} holdActions={!preview} rows={ordinary.filter(row => row.hostId === host.id)} filtered={!!needle || filter !== 'all' || !!botScope} renderRow={row => renderRow(row, false)}/>;
   const renderList = (items: MobileConversationRow[], showHost: boolean) => <ul className="mh-list">{items.map(row => <li key={row.key}>{renderRow(row, showHost)}</li>)}</ul>;
@@ -608,7 +610,7 @@ function MessagesPane({
       {/* 最近 (#862) mirrors the desktop RecentSidebar: one list, newest activity first,
           with no pinned block, folders or Host sections. */}
       {recent ? visible.length > 0 && <section className="mh-recent-list" aria-label={t('最近对话')}>
-        {renderList([...visible].sort((a, b) => b.sortAt - a.sortAt || a.key.localeCompare(b.key)), multiHost && !botScope)}
+        {renderList(visible, multiHost && !botScope)}
       </section> : <>
       {globalRows.length > 0 && <GlobalPinSection>{renderList(globalRows, multiHost && !botScope)}</GlobalPinSection>}
       {/* Folders keep their owning host, just like the desktop combined list.
@@ -651,7 +653,7 @@ function MessagesPane({
   );
 }
 
-function ConversationRow({ row, connection, conversations, dispatcher, dispatcherBotIds, multiHost, locale, attentionOnly, preview: isPreview = false, onSelect, onActions }: {
+function ConversationRow({ row, connection, conversations, dispatcher, dispatcherBotIds, multiHost, locale, attentionOnly, recent, preview: isPreview = false, onSelect, onActions }: {
   row: MobileConversationRow;
   connection: HubConnection;
   conversations: Conversation[];
@@ -660,6 +662,7 @@ function ConversationRow({ row, connection, conversations, dispatcher, dispatche
   multiHost: boolean;
   locale: Locale;
   attentionOnly: boolean;
+  recent: boolean;
   preview?: boolean;
   onActions: (row: HTMLElement) => void;
   onSelect: (hostId: string, conversationId: string, messageId?: string) => void;
@@ -669,7 +672,7 @@ function ConversationRow({ row, connection, conversations, dispatcher, dispatche
   // The row time is worded relative to today; render it again when the local day changes.
   useLocalDay();
   const { conversation } = row;
-  const draftPreview = useDraftPreviewText(connection.cache, conversation, conversations, true);
+  const draftPreview = useDraftPreviewText(connection.cache, conversation, conversations, !recent);
   const isGroup = conversation.type === 'group' && !conversation.parentId;
   const title = titleOf(conversation);
   const botId = conversation.botIds[0];
