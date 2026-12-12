@@ -43,7 +43,7 @@ TaroBird は、チャットアプリ（IM）のようなオープンソース・
 </table>
 
 <h3 align="center">デスクトップ</h3>
-<p align="center">macOS · Windows · Linux（x64、フェーズ 1）<br>Bot ごと、会話ごとに作業を整理し、各実行の詳細を確認して、返信やファイルをレビューできます。</p>
+<p align="center">macOS · Windows · Linux（x64/arm64、フェーズ 1）<br>Bot ごと、会話ごとに作業を整理し、各実行の詳細を確認して、返信やファイルをレビューできます。</p>
 
 <p align="center">
   <a href="assets/product/desktop-ja.png"><img src="assets/product/workspace-ja.png" width="100%" alt="デスクトップ：モノクロとウォームグレーの TaroBird ウィンドウ。7 つの Bot、添付ファイル、表形式の返信"></a>
@@ -329,7 +329,7 @@ Team work のワークフローでは、プライベートネットワーク内�
 
 ### 01 · ホストをインストール
 
-1. デスクトップ App をインストールします。macOS では **TaroBird.app** を「アプリケーション」フォルダにドラッグします（App は Apple の公証を受けています）。Windows ではインストーラーを実行します。インストーラーはまだコード署名されていないため、SmartScreen が表示された場合は **詳細情報 → 実行** を選んでください。Linux（x64、フェーズ 1）では、汎用 `tar.gz` ディレクトリを展開するか、`AppImage` を実行するか、署名キー不要の 1 コマンドでソースからビルドできます（[Linux デスクトップとパッケージングガイド](docs/linux-desktop.ja.md)）。既存の Mac ユーザーは、現在のインストール場所を保つために **設定 → 一般 → アプリのアップデート** を使ってください。TaroBot.app と TaroBird.app を両方残さないでください。手動でアップグレードする場合は、[名称変更に伴う移行手順](docs/client/artifact-branding-2026-11-05.md#upgrading-an-existing-mac)に従ってください。
+1. デスクトップ App をインストールします。macOS では **TaroBird.app** を「アプリケーション」フォルダにドラッグします（App は Apple の公証を受けています）。Windows ではインストーラーを実行します。インストーラーはまだコード署名されていないため、SmartScreen が表示された場合は **詳細情報 → 実行** を選んでください。Linux（x64/arm64、フェーズ 1）では、汎用 `tar.gz` ディレクトリを展開するか、`AppImage` を実行するか、署名キー不要の 1 コマンドでソースからビルドできます（[Linux デスクトップとパッケージングガイド](docs/linux-desktop.ja.md)）。既存の Mac ユーザーは、現在のインストール場所を保つために **設定 → 一般 → アプリのアップデート** を使ってください。TaroBot.app と TaroBird.app を両方残さないでください。手動でアップグレードする場合は、[名称変更に伴う移行手順](docs/client/artifact-branding-2026-11-05.md#upgrading-an-existing-mac)に従ってください。
 2. 初回起動時に **このコンピュータをホストとして使用** を選び、コンピュータに名前を付けます。
 3. このコンピュータにインストールされているエンジンで Bot を作成します。
 
@@ -476,7 +476,7 @@ TaroBird は、AI エージェントのためのオープンソース・セル�
 <details>
 <summary><b>どのプラットフォームに対応していますか？</b></summary>
 
-デスクトップ App は macOS（Apple シリコン）、Windows（x64）、Linux（x64、フェーズ 1：汎用 `tar.gz`、`AppImage`、署名キー不要のソースビルドに対応。GNOME Keyring または KWallet の Secret Service が必要で、アップデートは通知のみ＋ディストリビューション向け無効化スイッチ付き、Linux 側のリモート画面ホストは未対応。詳細は [Linux デスクトップガイド](docs/linux-desktop.ja.md)）に対応しています。iOS は App Store（現在、中国本土では未配信）と TestFlight のパブリックベータで提供しています。Android は [Google Play](https://play.google.com/store/apps/details?id=com.tarobot.client) で配信しています。[Releases](https://github.com/cloveric/tarobird/releases/latest) から APK として入手できます。ヘッドレスの TaroBird CLI は Linux（systemd ユーザーサービス対応）を含むコンピュータやサーバーでホストを実行でき、ペアリング済みのブラウザからはホストの [Web クライアント](docs/client/web-client.md)を使えます。
+デスクトップ App は macOS（Apple シリコン）、Windows（x64）、Linux（x64/arm64、フェーズ 1：汎用 `tar.gz`、`AppImage`、署名キー不要のソースビルドに対応。GNOME Keyring または KWallet の Secret Service が必要で、アップデートは通知のみ＋ディストリビューション向け無効化スイッチ付き、Linux 側のリモート画面ホストは未対応。詳細は [Linux デスクトップガイド](docs/linux-desktop.ja.md)）に対応しています。iOS は App Store（現在、中国本土では未配信）と TestFlight のパブリックベータで提供しています。Android は [Google Play](https://play.google.com/store/apps/details?id=com.tarobot.client) で配信しています。[Releases](https://github.com/cloveric/tarobird/releases/latest) から APK として入手できます。ヘッドレスの TaroBird CLI は Linux（systemd ユーザーサービス対応）を含むコンピュータやサーバーでホストを実行でき、ペアリング済みのブラウザからはホストの [Web クライアント](docs/client/web-client.md)を使えます。
 
 </details>
 

@@ -38,9 +38,23 @@ export async function assertDarwinArch(file, arch) {
   throw new Error(`Wrong macOS ${arch} Mach-O binary: ${file}`);
 }
 
+export async function assertLinuxArm64(file) {
+  const data = await readFile(file);
+  // ELF magic (\x7fELF), 64-bit (EI_CLASS=2), little-endian (EI_DATA=1), AArch64 (e_machine=0xb7).
+  if (data.length < 20 || data.readUInt32BE(0) !== 0x7f454c46 || data[4] !== 2 || data[5] !== 1 || data.readUInt16LE(18) !== 0x00b7) {
+    throw new Error(`Wrong Linux arm64 ELF binary: ${file}`);
+  }
+}
+
+export async function assertLinuxArch(file, arch) {
+  if (arch === 'x64') return assertLinuxX64(file);
+  if (arch === 'arm64') return assertLinuxArm64(file);
+  throw new Error(`Unsupported Linux ELF architecture: ${arch}`);
+}
+
 export async function prepareDesktopPty(output, platform, arch) {
   const target = `${platform}-${arch}`;
-  if (!['darwin-arm64', 'darwin-x64', 'win32-x64', 'linux-x64'].includes(target)) throw new Error(`Unsupported desktop PTY target: ${target}`);
+  if (!['darwin-arm64', 'darwin-x64', 'win32-x64', 'linux-x64', 'linux-arm64'].includes(target)) throw new Error(`Unsupported desktop PTY target: ${target}`);
   const packageRoot = path.join(output, 'node_modules', 'node-pty');
   const prebuilds = path.join(packageRoot, 'prebuilds');
   const selected = path.join(prebuilds, target);
@@ -60,7 +74,7 @@ export async function prepareDesktopPty(output, platform, arch) {
     if (platform === 'win32') {
       await assertWindowsX64(file);
     } else if (platform === 'linux') {
-      await assertLinuxX64(file);
+      await assertLinuxArch(file, arch);
     } else {
       await assertDarwinArch(file, arch);
     }

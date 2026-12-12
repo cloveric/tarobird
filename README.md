@@ -43,7 +43,7 @@ TaroBird is an open-source, self-hosted ADE (agentic development environment) th
 </table>
 
 <h3 align="center">Desktop</h3>
-<p align="center">macOS · Windows · Linux (x64, Phase 1)<br>Organize work by Bot or by conversation, inspect each run, and review replies and files.</p>
+<p align="center">macOS · Windows · Linux (x64/arm64, Phase 1)<br>Organize work by Bot or by conversation, inspect each run, and review replies and files.</p>
 
 <p align="center">
   <a href="assets/product/desktop-en.png"><img src="assets/product/workspace-en.png" width="100%" alt="Desktop: the monochrome and warm-gray TaroBird window, with seven Bots, a file attachment and a table reply"></a>
@@ -329,7 +329,7 @@ Install and sign in to any one engine on the computer that runs your Bots to get
 
 ### 01 · Install the host
 
-1. Install the desktop App. On macOS, drag **TaroBird.app** into Applications; the App is notarized by Apple. On Windows, run the installer. The installer is not yet code-signed, so if SmartScreen appears, choose **More info → Run anyway**. On Linux (x64, Phase 1), unpack the generic `tar.gz`, run the `AppImage`, or build from source in one command ([Linux desktop & packager guide](docs/linux-desktop.md)). Existing Mac users should use **Settings → General → App updates** to keep their current installation location; do not keep both TaroBot.app and TaroBird.app. For a manual upgrade, follow the [rename transition](docs/client/artifact-branding-2026-11-05.md#upgrading-an-existing-mac).
+1. Install the desktop App. On macOS, drag **TaroBird.app** into Applications; the App is notarized by Apple. On Windows, run the installer. The installer is not yet code-signed, so if SmartScreen appears, choose **More info → Run anyway**. On Linux (x64/arm64, Phase 1), unpack the generic `tar.gz`, run the `AppImage`, or build from source in one command ([Linux desktop & packager guide](docs/linux-desktop.md)). Existing Mac users should use **Settings → General → App updates** to keep their current installation location; do not keep both TaroBot.app and TaroBird.app. For a manual upgrade, follow the [rename transition](docs/client/artifact-branding-2026-11-05.md#upgrading-an-existing-mac).
 2. On first launch, choose **Use this computer as a host** and name the computer.
 3. Create a Bot with an engine installed on this computer.
 
@@ -478,7 +478,7 @@ Many of them focus on one agent at a time. TaroBird manages several agents the w
 <details>
 <summary><b>Which platforms are supported?</b></summary>
 
-Desktop Apps for macOS (Apple silicon), Windows (x64), and Linux (x64, Phase 1: generic `tar.gz` directory, `AppImage`, and one-command unsigned source build; requires GNOME Keyring or KWallet Secret Service, notice-only updates with a packager disable switch, remote screen hosting not yet supported — see [Linux desktop guide](docs/linux-desktop.md)). iOS on the App Store (not currently listed in mainland China) and as a public TestFlight beta. Android on [Google Play](https://play.google.com/store/apps/details?id=com.tarobot.client) and as an APK from [Releases](https://github.com/cloveric/tarobird/releases/latest). The headless TaroBird CLI runs a host on computers and servers, including Linux (with systemd user service), and a paired browser can use the host's [web client](docs/client/web-client.md).
+Desktop Apps for macOS (Apple silicon), Windows (x64), and Linux (x64/arm64, Phase 1: generic `tar.gz` directory, `AppImage`, and one-command unsigned source build; requires GNOME Keyring or KWallet Secret Service, notice-only updates with a packager disable switch, remote screen hosting not yet supported — see [Linux desktop guide](docs/linux-desktop.md)). iOS on the App Store (not currently listed in mainland China) and as a public TestFlight beta. Android on [Google Play](https://play.google.com/store/apps/details?id=com.tarobot.client) and as an APK from [Releases](https://github.com/cloveric/tarobird/releases/latest). The headless TaroBird CLI runs a host on computers and servers, including Linux (with systemd user service), and a paired browser can use the host's [web client](docs/client/web-client.md).
 
 </details>
 

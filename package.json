@@ -39,6 +39,7 @@
     "build": "node scripts/build-standalone.mjs",
     "desktop:build": "node client/scripts/electron-build.mjs",
     "desktop:linux": "node client/scripts/linux-build.mjs",
+    "desktop:linux:arm64": "node client/scripts/linux-build.mjs --arch arm64",
     "check:translations": "node scripts/check-translations.mjs",
     "build:web": "vite build web && node scripts/inline-web.mjs",
     "dev": "tsx src/index.ts",

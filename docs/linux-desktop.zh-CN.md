@@ -1,11 +1,11 @@
-# Linux 桌面端与打包指南（x64，第一阶段）
+# Linux 桌面端与打包指南（x64 与 arm64，第一阶段）
 
 [English](linux-desktop.md) · [日本語](linux-desktop.ja.md) · [返回首页](../README.zh-CN.md)
 
 TaroBird 以两种方式支持 Linux：
 
 1. **无界面主机（`tarobot` CLI）** — 无需图形界面即可在 Linux 服务器或桌面上运行，为已配对的网页版与手机 App 提供服务。详见 [主机 CLI 文档](host-cli.md)。
-2. **Linux x64 桌面端（第一阶段）** — 提供免签名的通用 `tar.gz` 目录与 `AppImage`，可运行于主流 glibc 发行版，并支持一条命令免签名从源码构建。
+2. **Linux x64 与 arm64 桌面端（第一阶段）** — 提供免签名的通用 `tar.gz` 目录与 `AppImage`，可运行于主流 glibc 发行版，并支持一条命令免签名从源码构建。
 
 我们不直接产出各发行版专属包（`.deb`、`.rpm`、AUR、Flatpak）；发行版维护者可直接封装通用 `tar.gz` 产物或使用下方命令与文件从源码构建。
 
@@ -13,7 +13,7 @@ TaroBird 以两种方式支持 Linux：
 
 ### 前提条件
 
-- **Linux x86_64** 构建环境
+- **Linux x86_64** 或 **Linux arm64（`aarch64`）** 构建环境。支持在目标架构上原生构建。在 x64 Linux 上交叉构建 `linux-arm64` 时，需要为 Cargo/Rust 配置 `aarch64` C 编译器与链接器，例如 `aarch64-linux-gnu-gcc`。
 - **Node.js 24**（见 `.nvmrc`）与 **npm**
 - **Rust 1.90+**（`cargo` / `rustc`）及标准 C 链接器（`cc`），用于构建两个 Rust 辅助 crate（`tarobot-desktop-core` 与 `tarobot-desktop-native`）。Linux 构建**不**编译 `src-tauri`，因此无需安装 GTK3 / WebKit2GTK 开发头文件。
 - `PATH` 中可用的 **`appimagetool`**（或设置 `APPIMAGETOOL=/path/to/appimagetool`）用于产出 `.AppImage`。如仅需通用 `tar.gz` 目录，可传入 `--no-appimage`。
@@ -39,12 +39,13 @@ TAROBOT_GITHUB_REPOSITORY=<owner>/<repo> npm run desktop:build -- --platform lin
 | `--disable-update-check` 或 `TAROBIRD_DISABLE_UPDATE_CHECK=1` | 关闭应用内更新检查，交由发行版包管理器统一更新。 |
 | `--no-appimage` | 仅产出通用 `tar.gz` 目录（无需 `appimagetool`）。 |
 | `--package-only` | 在 `@electron/packager` 生成解包后的 Electron 目录后停止。 |
-| `--out` / `--cache` / `--targetDir` | 覆盖默认的 `.desktop-build.noindex/linux-x64/{out,cache,target}` 目录（路径中必须含 `.noindex`）。 |
-| `npm run desktop:linux` | 等价于 `npm run desktop:build -- --platform linux --arch x64`。 |
+| `--out` / `--cache` / `--targetDir` | 覆盖默认的 `.desktop-build.noindex/linux-<arch>/{out,target}` 目录与共享的 `.desktop-build.noindex/cache`（路径中必须含 `.noindex`）。 |
+| `npm run desktop:linux` | 按本机 Linux 架构构建（x64 或 arm64）。 |
+| `npm run desktop:linux:arm64` | 等价于 `npm run desktop:build -- --platform linux --arch arm64`。推荐在 arm64 Linux 上原生构建，在 x64 上交叉构建需要 `aarch64` 链接器。 |
 
 ### 构建产物
 
-默认输出位于 `.desktop-build.noindex/linux-x64/out/artifacts.noindex/`：
+默认输出位于 `.desktop-build.noindex/linux-<arch>/out/artifacts.noindex/`。以 x64 为例：
 
 - `TaroBird_<version>_linux_x64.tar.gz` — 通用可移动目录（`TaroBird-<version>-linux-x64/`），包含：
   - `tarocub-client`（Electron 主程序）及 `tarobird` 软链接
@@ -55,10 +56,12 @@ TAROBOT_GITHUB_REPOSITORY=<owner>/<repo> npm run desktop:build -- --platform lin
 - `TaroBird_<version>_x64.AppImage` — 便携 Type 2 AppImage（未传入 `--no-appimage` 且存在 `appimagetool` 时）
 - `SHA256SUMS` 与 `linux-artifacts.json`
 
+arm64 构建使用 `TaroBird-<version>-linux-arm64/` 目录，产出 `TaroBird_<version>_linux_arm64.tar.gz`，启用 AppImage 时还会生成 `TaroBird_<version>_arm64.AppImage`。主机运行时与原生模块均为 arm64。
+
 ## 运行依赖与最低 glibc
 
 - **最低 glibc：**
-  - 内置官方 Node.js 24（`v24.22.3` linux-x64）要求 **glibc >= 2.28**（Debian 10+ / Ubuntu 20.04+ / RHEL 8+）。
+  - 内置官方 Node.js 24（`v24.22.3`，Linux x64/arm64）要求 **glibc >= 2.28**（Debian 10+ / Ubuntu 20.04+ / RHEL 8+）。
   - 内置 Electron 45（Chromium）要求 **glibc >= 2.31**（推荐 Ubuntu 22.04+ / Debian 12+ / Fedora 38+）。
   - 在本地从源码编译时，两个 Rust 二进制会链接构建机上的 glibc（除非在更旧基线容器/sysroot 中构建）。
 - **显示与共享库：** 标准 Electron/Chromium 运行库（X11 或 Wayland 合成器、GTK3、NSS、Mesa/GBM/libdrm、PulseAudio/PipeWire/ALSA、D-Bus）。
@@ -88,7 +91,6 @@ TaroBird 自动在以下位置发现已安装的 AI 引擎 CLI（`codex`、`clau
 
 ## 第一阶段已知限制
 
-- **架构：** 仅限 `x64`（`x86_64`），`arm64` 计划于第二阶段提供。
 - **被远程控制屏幕：** 第一阶段暂不支持共享 Linux 本机屏幕给其他设备查看或控制（X11 与 Wayland/PipeWire 方案计划于第二阶段提供）；从 Linux 查看和控制已授权的 macOS/Windows 电脑正常。
 - **更新方式：** 仅提示并跳转发布页，不支持应用内自替换。
 - **交互式区域截图按钮：** 第一阶段仅限 macOS 与 Windows。

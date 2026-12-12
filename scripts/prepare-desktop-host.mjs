@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import AdmZip from 'adm-zip';
 import { preparationEnvironment } from './build-environment.mjs';
-import { assertDarwinArch, assertLinuxX64, assertWindowsX64, prepareDesktopPty } from './prepare-desktop-pty.mjs';
+import { assertDarwinArch, assertLinuxArch, assertWindowsX64, prepareDesktopPty } from './prepare-desktop-pty.mjs';
 
 export const BUNDLED_NODE_VERSION = 'v24.22.3';
 export const BUNDLED_SQLITE3_VERSION = '6.0.1';
@@ -34,6 +34,11 @@ export const PINNED_NODE_ARCHIVES = Object.freeze({
     archive: `node-${BUNDLED_NODE_VERSION}-linux-x64.tar.gz`,
     sha256: '061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2',
   }),
+  'linux-arm64': Object.freeze({
+    basename: `node-${BUNDLED_NODE_VERSION}-linux-arm64`,
+    archive: `node-${BUNDLED_NODE_VERSION}-linux-arm64.tar.gz`,
+    sha256: '261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8',
+  }),
 });
 
 // N-API v6 binaries published by TryGhost/node-sqlite3 v6.0.1. Fail closed on a
@@ -51,13 +56,17 @@ export const PINNED_SQLITE3_PREBUILDS = Object.freeze({
     archive: `sqlite3-v${BUNDLED_SQLITE3_VERSION}-napi-v6-linux-x64.tar.gz`,
     sha256: '3b2aba05ec737aeed4d686b7309df57b1c93a217c8d7f3a09aa952a87db071b6',
   }),
+  'linux-arm64': Object.freeze({
+    archive: `sqlite3-v${BUNDLED_SQLITE3_VERSION}-napi-v6-linux-arm64.tar.gz`,
+    sha256: '57b036cc4fd1664be6995d8c3d0ed740a89d8eedfa7c07b7198d1551327f6bb9',
+  }),
 });
 
 export function desktopHostTargetPlan(platform, arch) {
   const target = `${platform}-${arch}`;
   const runtime = PINNED_NODE_ARCHIVES[target];
   if (!runtime) {
-    throw new Error('Verified host targets: darwin-arm64, darwin-x64, win32-x64 (also usable under Windows ARM64 x64 emulation), linux-x64');
+    throw new Error('Verified host targets: darwin-arm64, darwin-x64, win32-x64 (also usable under Windows ARM64 x64 emulation), linux-x64, linux-arm64');
   }
   if (!/^[a-f0-9]{64}$/.test(runtime.sha256)) throw new Error('Node archive checksum unavailable');
   const windows = platform === 'win32';
@@ -139,7 +148,7 @@ export async function prepareDesktopHost({ platform = process.platform, arch = p
         else if (plan.windows && (entry.name.endsWith('.node') || entry.name.endsWith('.dll'))) {
           await assertWindowsX64(file);
         } else if (plan.linux && entry.name.endsWith('.node')) {
-          await assertLinuxX64(file);
+          await assertLinuxArch(file, arch);
         } else if (plan.darwin && (entry.name.endsWith('.node') || entry.name.endsWith('.dylib'))) {
           await assertDarwinArch(file, arch);
         }
@@ -150,6 +159,7 @@ export async function prepareDesktopHost({ platform = process.platform, arch = p
   if (plan.darwin) await assertDarwinArch(node, arch);
   await cp(node, path.join(output, plan.outputNodeName));
   if (!plan.windows) await chmod(path.join(output, plan.outputNodeName), 0o755);
+  if (plan.linux) await assertLinuxArch(path.join(output, plan.outputNodeName), arch);
   let hostLauncher;
   if (plan.buildHostLauncher) {
     execFileSync(process.execPath, ['scripts/build-host-launcher.mjs', '--output', path.join(output, 'bin')], { cwd: root, stdio: 'inherit' });

@@ -229,7 +229,7 @@ tarobot devices approve 12345678
 - **无界面主机（Linux 上的 `tarobot` CLI）**：无需桌面环境即可在 Linux 电脑或服务器运行；数据目录为 `$XDG_DATA_HOME/com.tarobot.client/host`（默认 `~/.local/share/com.tarobot.client/host`），通过 `systemd --user` 用户服务（`~/.config/systemd/user/<label>.service`）常驻，直接提供网页版与手机端连接。
 - **Linux 桌面端（x64，第一阶段）**：提供通用免签名 `tar.gz` 目录与 `AppImage`，可一条命令免签名从源码构建（`npm run desktop:build -- --platform linux --arch x64`）。与 `tarobot` CLI 共用同一主机目录和 `systemd --user` 归属规则。运行时要求 **glibc >= 2.31** 及已解锁的 **GNOME Keyring** 或 **KWallet** Secret Service（不会静默以明文 `basic_text` 保存凭据）。详见 [Linux 桌面端指南](linux-desktop.zh-CN.md)（[English](linux-desktop.md) · [日本語](linux-desktop.ja.md)）。
 - **Linux 引擎 CLI 发现**：自动检索 `PATH`、`~/.local/bin`、npm/pnpm/yarn/bun/nvm/fnm/volta/asdf/mise 全局目录、各引擎常见安装目录、`/usr/local/bin`、Linuxbrew（`$HOMEBREW_PREFIX/bin`）、`/snap/bin` 与 `/var/lib/snapd/snap/bin`。
-- **第一阶段已知限制**：当前仅支持 `x64`（`x86_64`，`arm64` 计划在第二阶段）；暂不支持将 Linux 屏幕共享给其他设备远程控制（从 Linux 查看/控制已授权的 macOS/Windows 电脑正常）；更新为仅提示并附带发布页链接与发行版关闭开关（`--disable-update-check` / `TAROBIRD_DISABLE_UPDATE_CHECK=1`）；交互式区域截图按钮当前仅限 macOS/Windows。
+- **第一阶段已知限制**：暂不支持将 Linux 屏幕共享给其他设备远程控制（从 Linux 查看/控制已授权的 macOS/Windows 电脑正常）；更新为仅提示并附带发布页链接与发行版关闭开关（`--disable-update-check` / `TAROBIRD_DISABLE_UPDATE_CHECK=1`）；交互式区域截图按钮当前仅限 macOS/Windows。
 
 ## 回复过程与排队消息
 
@@ -355,7 +355,7 @@ node dist/src/index.js hub devices approve '<屏幕上的配对码>' --state-dir
 | 客户端检查 | `npm run build --prefix client`，包含翻译、TypeScript 和生产资源构建 |
 | 浏览器回归 | 在 `client/` 中先运行 `npx playwright install chromium`，再运行 `npm run test:e2e`；macOS WebKit 仅在[隔离 CI](client/playwright-keychain-isolation.md)运行 |
 | 桌面开发 | `npm run desktop:dev --prefix client`，需要 Rust 和平台构建工具 |
-| Linux x64 桌面版（免签名） | `npm run desktop:build -- --platform linux --arch x64`（无需签名密钥，产出通用 `tar.gz` 目录、`AppImage` 与 `.desktop`/图标；发行版打包可加 `--disable-update-check` / `TAROBIRD_DISABLE_UPDATE_CHECK=1` 关闭更新检查，`--no-appimage` 仅生成 `tar.gz`）。需要 Node 24、Rust 1.90+；运行时要求 glibc >= 2.31（内置 Node 24 >= 2.28、Electron 45 >= 2.31）及 GNOME Keyring / KWallet Secret Service。详见 [Linux 桌面端指南](linux-desktop.md)。 |
+| Linux x64/arm64 桌面版（免签名） | `npm run desktop:build -- --platform linux --arch x64` 或 `npm run desktop:linux:arm64`（无需签名密钥，产出通用 `tar.gz` 目录、`AppImage` 与 `.desktop`/图标；发行版打包可加 `--disable-update-check` / `TAROBIRD_DISABLE_UPDATE_CHECK=1` 关闭更新检查，`--no-appimage` 仅生成 `tar.gz`）。需要 Node 24、Rust 1.90+；运行时要求 glibc >= 2.31（内置 Node 24 >= 2.28、Electron 45 >= 2.31）及 GNOME Keyring / KWallet Secret Service。详见 [Linux 桌面端指南](linux-desktop.md)。 |
 | Android/iOS 工程同步 | `npm run mobile:sync --prefix client`，再执行 `android:open` / `ios:open`；需要 Android SDK/JDK 或 Xcode |
 | 独立分发包 | `npm run pack:standalone`；启动器、原生工具链、依赖和打包前提见[发布清单](release-checklist.md) |
 

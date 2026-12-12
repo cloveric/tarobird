@@ -76,10 +76,21 @@ export function renderAppRunScript() {
   ].join('\n');
 }
 
-export function resolveAppImageTool(env = process.env, { probe = cmd => spawnSync(cmd, ['--version'], { stdio: 'ignore', timeout: 5000 }) } = {}) {
+const LINUX_APPIMAGE_ARCH = Object.freeze({
+  x64: Object.freeze({ appImageArch: 'x86_64', appImageTool: 'appimagetool-x86_64.AppImage' }),
+  arm64: Object.freeze({ appImageArch: 'aarch64', appImageTool: 'appimagetool-aarch64.AppImage' }),
+});
+
+export function resolveAppImageTool(env = process.env, {
+  arch = 'x64',
+  hostArch = process.platform === 'linux' ? process.arch : arch,
+  probe = cmd => spawnSync(cmd, ['--version'], { stdio: 'ignore', timeout: 5000 }),
+} = {}) {
+  if (!LINUX_APPIMAGE_ARCH[arch]) throw new Error(`Unsupported Linux architecture: ${arch}`);
   const explicit = env.APPIMAGETOOL?.trim();
   if (explicit) return explicit;
-  for (const candidate of ['appimagetool', 'appimagetool-x86_64.AppImage']) {
+  const hostTool = (LINUX_APPIMAGE_ARCH[hostArch] ?? LINUX_APPIMAGE_ARCH[arch]).appImageTool;
+  for (const candidate of ['appimagetool', hostTool]) {
     const result = probe(candidate);
     if (!result.error && result.status === 0) return candidate;
   }
@@ -138,29 +149,32 @@ export async function stageLinuxAppDir({ appDir, stageDir, repoRoot = repository
   return { appDirRoot: stageDir, appRun, desktopFile: path.join(stageDir, 'tarobird.desktop'), iconFile: path.join(stageDir, 'tarobird.png') };
 }
 
-/** Package a generic Linux x64 tar.gz directory and (unless skipped) an AppImage.
- * Unsigned source builds require no signing keys. */
+/** Package a generic Linux tar.gz directory and (unless skipped) an AppImage
+ * for x64 or arm64. Unsigned source builds require no signing keys. */
 export async function linuxArtifacts({
   appDir,
   out,
   version,
+  arch = 'x64',
   skipAppImage = false,
   env = process.env,
   repoRoot = repository,
   appImageTool,
   runCommand = run,
 }) {
+  const archConfig = LINUX_APPIMAGE_ARCH[arch];
+  if (!archConfig) throw new Error(`Unsupported Linux architecture: ${arch}`);
   const root = await isolatedRoot(out);
   if (!(await lstat(appDir)).isDirectory()) throw new Error('A packaged Linux application directory is required');
   let tool;
   if (!skipAppImage) {
-    tool = appImageTool === undefined ? resolveAppImageTool(env) : appImageTool;
+    tool = appImageTool === undefined ? resolveAppImageTool(env, { arch }) : appImageTool;
     if (!tool) {
       throw new Error('appimagetool is required to build the Linux AppImage (install appimagetool, set APPIMAGETOOL, or pass --no-appimage to build only the generic tar.gz)');
     }
   }
-  const names = releaseArtifactNames(version);
-  const rootName = `TaroBird-${version}-linux-x64`;
+  const names = releaseArtifactNames(version, { linuxArch: arch });
+  const rootName = `TaroBird-${version}-linux-${arch}`;
   const tarStage = path.join(root, `tar-stage-${randomUUID()}.noindex`);
   let appDirStage;
   try {
@@ -185,7 +199,7 @@ export async function linuxArtifacts({
       appImage = path.join(root, names.linuxAppImage);
       await rm(appImage, { force: true });
       runCommand(tool, ['--no-appstream', appDirStage, appImage], {
-        env: { ...env, ARCH: 'x86_64' },
+        env: { ...env, ARCH: archConfig.appImageArch },
       });
       await chmod(appImage, 0o755);
       artifactFiles.push(appImage);
@@ -199,7 +213,7 @@ export async function linuxArtifacts({
     const result = {
       version,
       platform: 'linux',
-      arch: 'x64',
+      arch,
       tarball,
       ...(appImage ? { appImage } : { appImageSkipped: true }),
       desktopEntry: path.relative(unpackedDir, tarIntegration.desktopFile),

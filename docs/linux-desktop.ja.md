@@ -1,11 +1,11 @@
-# Linux デスクトップ App とパッケージングガイド（x64、フェーズ 1）
+# Linux デスクトップ App とパッケージングガイド（x64 と arm64、フェーズ 1）
 
 [English](linux-desktop.md) · [中文](linux-desktop.zh-CN.md) · [README に戻る](../README.ja.md)
 
 TaroBird は Linux を次の 2 通りの方法でサポートしています：
 
 1. **ヘッドレスホスト（`tarobot` CLI）** — GUI なしで Linux サーバーやデスクトップ上でホストを実行し、ペアリング済みの Web クライアントやモバイル App にサービスを提供します。詳細は [Host CLI ガイド](host-cli.md) を参照してください。
-2. **Linux x64 デスクトップ App（フェーズ 1）** — 主要な glibc ディストリビューションで動作し、署名キー不要の 1 コマンドでソースからビルドできる汎用 `tar.gz` ディレクトリおよび `AppImage` を提供します。
+2. **Linux x64 と arm64 のデスクトップ App（フェーズ 1）** — 主要な glibc ディストリビューションで動作し、署名キー不要の 1 コマンドでソースからビルドできる汎用 `tar.gz` ディレクトリおよび `AppImage` を提供します。
 
 ディストリビューション個別パッケージ（`.deb`、`.rpm`、AUR、Flatpak）は直接配布していません。パッケージメンテナは汎用 `tar.gz` をラップするか、以下の手順・ファイルを使ってソースからビルドできます。
 
@@ -13,7 +13,7 @@ TaroBird は Linux を次の 2 通りの方法でサポートしています：
 
 ### 前提条件
 
-- **Linux x86_64** ビルド環境
+- **Linux x86_64** または **Linux arm64（`aarch64`）** のビルド環境。対象アーキテクチャ上でのネイティブビルドに対応します。x64 Linux 上で `linux-arm64` をクロスビルドするには、`aarch64-linux-gnu-gcc` などの `aarch64` 用 C コンパイラとリンカを Cargo/Rust に設定する必要があります。
 - **Node.js 24**（`.nvmrc`）および **npm**
 - **Rust 1.90+**（`cargo` / `rustc`）と標準 C リンカ（`cc`）。`tarobot-desktop-core` と `tarobot-desktop-native` の 2 クレートのみビルドし、`src-tauri` はビルドしないため GTK3 / WebKit2GTK の開発ヘッダは不要です。
 - `.AppImage` を出力する場合は `PATH` 上の **`appimagetool`**（または `APPIMAGETOOL=/path/to/appimagetool`）。汎用 `tar.gz` のみ必要な場合は `--no-appimage` を指定します。
@@ -39,12 +39,13 @@ TAROBOT_GITHUB_REPOSITORY=<owner>/<repo> npm run desktop:build -- --platform lin
 | `--disable-update-check` または `TAROBIRD_DISABLE_UPDATE_CHECK=1` | アプリ内の更新確認を完全に無効化し、ディストリビューションのパッケージマネージャに更新を任せます。 |
 | `--no-appimage` | 汎用 `tar.gz` ディレクトリのみを生成します（`appimagetool` 不要）。 |
 | `--package-only` | `@electron/packager` の出力時点で停止します。 |
-| `--out` / `--cache` / `--targetDir` | 既定の `.desktop-build.noindex/linux-x64/{out,cache,target}` を変更します（各パスに `.noindex` が必要）。 |
-| `npm run desktop:linux` | `npm run desktop:build -- --platform linux --arch x64` の短縮コマンド。 |
+| `--out` / `--cache` / `--targetDir` | 既定の `.desktop-build.noindex/linux-<arch>/{out,target}` と共用の `.desktop-build.noindex/cache` を変更します（各パスに `.noindex` が必要）。 |
+| `npm run desktop:linux` | ビルドする Linux のアーキテクチャ（x64 または arm64）を自動選択します。 |
+| `npm run desktop:linux:arm64` | `npm run desktop:build -- --platform linux --arch arm64` の短縮コマンド。arm64 Linux 上でのネイティブビルドを推奨します。x64 でのクロスビルドには `aarch64` 用リンカが必要です。 |
 
 ### 出力物
 
-既定の出力先は `.desktop-build.noindex/linux-x64/out/artifacts.noindex/` です：
+既定の出力先は `.desktop-build.noindex/linux-<arch>/out/artifacts.noindex/` です。x64 の出力例：
 
 - `TaroBird_<version>_linux_x64.tar.gz` — 汎用ディレクトリ（`TaroBird-<version>-linux-x64/`）：
   - `tarocub-client`（Electron 実行ファイル）および `tarobird` シンボリックリンク
@@ -55,10 +56,12 @@ TAROBOT_GITHUB_REPOSITORY=<owner>/<repo> npm run desktop:build -- --platform lin
 - `TaroBird_<version>_x64.AppImage` — Type 2 AppImage（`appimagetool` があり `--no-appimage` 未指定時）
 - `SHA256SUMS` および `linux-artifacts.json`
 
+arm64 ビルドは `TaroBird-<version>-linux-arm64/` ディレクトリを使用し、`TaroBird_<version>_linux_arm64.tar.gz` と、AppImage が有効な場合は `TaroBird_<version>_arm64.AppImage` を出力します。ホストのランタイムとネイティブモジュールはいずれも arm64 です。
+
 ## 実行時依存と最小 glibc
 
 - **最小 glibc：**
-  - 同梱の公式 Node.js 24（`v24.22.3` linux-x64）は **glibc >= 2.28** が必要です。
+  - 同梱の公式 Node.js 24（`v24.22.3`、Linux x64/arm64）は **glibc >= 2.28** が必要です。
   - 同梱の Electron 45（Chromium）は **glibc >= 2.31** が必要です（Ubuntu 22.04+ / Debian 12+ / Fedora 38+ 推奨）。
   - ソースからビルドした Rust バイナリはビルド環境の glibc にリンクされます。
 - **ディスプレイおよび Electron 共有ライブラリ：** 標準的なデスクトップ Electron / Chromium 実行時ライブラリ（X11 または Wayland コンポジタ、GTK3、NSS、Mesa / GBM / libdrm、PulseAudio / PipeWire / ALSA、D-Bus）。
@@ -88,7 +91,6 @@ TaroBird は、`PATH`、`~/.local/bin`、npm/pnpm/yarn/bun/nvm/fnm/volta/asdf/mi
 
 ## フェーズ 1 の既知の制限事項
 
-- **アーキテクチャ：** `x64`（`x86_64`）のみ（`arm64` はフェーズ 2 で対応予定）。
 - **リモート画面のホスト機能：** フェーズ 1 では Linux 側画面の共有・操作ホストには未対応です（X11 および Wayland/PipeWire はフェーズ 2 で予定）。Linux から許可済みの macOS / Windows コンピュータを表示・操作する機能は利用できます。
 - **アップデート：** リリース通知とリンク表示のみ（アプリ内自己更新なし）。
 - **対話的な領域スクリーンショットボタン：** フェーズ 1 では macOS / Windows のみ対応。

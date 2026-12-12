@@ -37,8 +37,8 @@ export const DESKTOP_RUST_CRATES_LINUX = Object.freeze(
 export function electronBuildPlan(options, env = process.env) {
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? (platform === 'darwin' ? 'arm64' : 'x64');
-  if (!['darwin-arm64', 'darwin-x64', 'win32-x64', 'linux-x64'].includes(`${platform}-${arch}`)) {
-    throw new Error('Supported desktop builds are macOS arm64/x64, Windows x64 and Linux x64');
+  if (!['darwin-arm64', 'darwin-x64', 'win32-x64', 'linux-x64', 'linux-arm64'].includes(`${platform}-${arch}`)) {
+    throw new Error('Supported desktop builds are macOS arm64/x64, Windows x64 and Linux x64/arm64');
   }
   const production = options.production === true;
   if (platform === 'linux') {
@@ -96,7 +96,7 @@ export function rustBuildCommand(plan, [kind, directory, args], { targetDir, bui
       ...(kind === 'exporter' ? { TAURI_CONFIG: JSON.stringify({ version, build: { windows: { staticVCRuntime: false } }, bundle: { resources: null } }) } : {}) } };
 }
 export function assertLinuxPackagingTools(plan, options = {}, env = process.env, { resolveTool = resolveAppImageTool } = {}) {
-  if (plan.platform === 'linux' && !options.packageOnly && !options.skipAppImage && !resolveTool(env)) {
+  if (plan.platform === 'linux' && !options.packageOnly && !options.skipAppImage && !resolveTool(env, { arch: plan.arch })) {
     throw new Error('appimagetool is required to build the Linux AppImage (install appimagetool, set APPIMAGETOOL, or pass --no-appimage to build only the generic tar.gz)');
   }
 }
@@ -163,6 +163,7 @@ export async function buildElectronDesktop(options, env = process.env) {
     appDir: packaged.paths[0],
     out: path.join(out, 'artifacts.noindex'),
     version: pkg.version,
+    arch: plan.arch,
     skipAppImage: options.skipAppImage === true,
     env,
   });
@@ -180,7 +181,7 @@ export async function buildElectronDesktop(options, env = process.env) {
   await writeFile(path.join(out, 'desktop-build.json'), JSON.stringify(result, null, 2));
   return result;
 }
-export function resolveElectronBuildCLIOptions(args = process.argv.slice(2), defaults = {}, env = process.env) {
+export function resolveElectronBuildCLIOptions(args = process.argv.slice(2), defaults = {}, env = process.env, { hostPlatform = process.platform, hostArch = process.arch } = {}) {
   const { values } = parseArgs({ args, options: {
     platform: { type: 'string' }, arch: { type: 'string' }, production: { type: 'boolean' }, development: { type: 'boolean' },
     'unsigned-development': { type: 'boolean' }, 'signed-updates': { type: 'boolean' },
@@ -188,8 +189,8 @@ export function resolveElectronBuildCLIOptions(args = process.argv.slice(2), def
     out: { type: 'string' }, cache: { type: 'string' },
     targetDir: { type: 'string' }, sourceCommit: { type: 'string' }, 'package-only': { type: 'boolean' }, 'signed-acceptance': { type: 'boolean' },
   } });
-  const platform = values.platform ?? defaults.platform ?? process.platform;
-  const arch = values.arch ?? defaults.arch ?? (platform === 'darwin' ? 'arm64' : 'x64');
+  const platform = values.platform ?? defaults.platform ?? hostPlatform;
+  const arch = values.arch ?? defaults.arch ?? (platform === 'darwin' ? 'arm64' : platform === 'linux' && hostPlatform === 'linux' && hostArch === 'arm64' ? 'arm64' : 'x64');
   const isDevFlag = Boolean(values.development || values['unsigned-development']);
   const linuxDefaultBase = platform === 'linux' ? path.join(repository, '.desktop-build.noindex', `linux-${arch}`) : undefined;
   return {
