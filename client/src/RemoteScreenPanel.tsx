@@ -1,6 +1,6 @@
 import { screenModifierModeApplies, screenShortcuts, type ScreenModifierMode, type ScreenTargetPlatform } from "../../src/client-protocol/screen-keys.js";
 import { SCREEN_SHORTCUT_MOD, ScreenFullscreenShortcutMapper, screenFullscreenShortcutSummary, type ScreenShortcutKeyInput } from "../../src/client-protocol/screen-fullscreen-shortcuts.js";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ChangeEvent } from "react";
 import { Capacitor } from "@capacitor/core";
 import { Activity, Check, CheckCircle2, Hand, Maximize, Maximize2, Minimize, Minimize2, X, Monitor, MoreHorizontal, ChevronDown, ChevronUp, Unplug, Keyboard, Plug, MousePointer2, CornerDownLeft, Volume2, VolumeX, Zap } from "lucide-react";
 import type { HubConnection } from "./connection.js";
@@ -48,6 +48,11 @@ import {
 // A phone on its side keeps the picture at full height: the heading becomes a
 // right-hand rail and the status a small label over the picture. Tablets and
 // portrait phones keep the stacked layout.
+function typedLineBreak(event: InputEvent): boolean {
+  return event.inputType === "insertLineBreak" || event.inputType === "insertParagraph"
+    || (event.inputType === "insertText" && event.data === "\n");
+}
+
 const LANDSCAPE_PHONE = "(orientation: landscape) and (max-height: 540px)";
 const landscapeMedia = () => typeof matchMedia === "function" ? matchMedia(LANDSCAPE_PHONE) : undefined;
 const watchLandscape = (listener: () => void) => { const media = landscapeMedia(); media?.addEventListener("change", listener); return () => media?.removeEventListener("change", listener); };
@@ -535,6 +540,37 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const point=(e:{clientX:number;clientY:number})=>{const b=canvas.current!.getBoundingClientRect();return{x:Math.max(0,Math.min(1,(e.clientX-b.left)/b.width)),y:Math.max(0,Math.min(1,(e.clientY-b.top)/b.height))};};
   const touchPoint=(e:{clientX:number;clientY:number})=>{const b=viewport.current!.getBoundingClientRect();return{x:e.clientX-b.left,y:e.clientY-b.top};};
   const shortcut=(codes:readonly string[])=>{if(!state.controlling)return;canvas.current?.focus();for(const code of codes)viewer.current?.input({kind:"key",code,down:true});for(const code of [...codes].reverse())viewer.current?.input({kind:"key",code,down:false});};
+  // The landscape editor is one line tall: a typed line break scrolls the words out of
+  // sight while they still go out on Send, so there the keyboard's Enter sends instead.
+  const mobileEditor = useRef<HTMLTextAreaElement>(null), sendMobileText = useRef(() => {});
+  const mobileTextReady = !imeComposing && state.controlling && screenInputEventSchema.safeParse({ kind: "text", text }).success;
+  sendMobileText.current = () => {
+    if (composing.current || !mobileTextReady) return;
+    if (viewer.current?.input({ kind: "text", text })) setText("");
+  };
+  useEffect(() => {
+    const editor = mobileEditor.current;
+    if (!editor || !landscape) return;
+    const onBeforeInput = (event: InputEvent) => {
+      // Non-cancellable keyboard events also reach onChange. Give that path
+      // sole ownership of sending, so a single Enter never sends twice.
+      if (!event.cancelable || !typedLineBreak(event)) return;
+      event.preventDefault();
+      if (!event.isComposing) sendMobileText.current();
+    };
+    editor.addEventListener("beforeinput", onBeforeInput);
+    return () => editor.removeEventListener("beforeinput", onBeforeInput);
+  }, [landscape, mobile, showText]);
+  const changeMobileText = (event: ChangeEvent<HTMLTextAreaElement>) => {
+    const next = event.target.value, at = event.target.selectionStart - 1;
+    const input = event.nativeEvent as InputEvent;
+    if (landscape && typedLineBreak(input) && next[at] === "\n" && next.length <= text.length + 1
+      && text.startsWith(next.slice(0, at)) && text.endsWith(next.slice(at + 1))) {
+      if (!input.isComposing) sendMobileText.current();
+      return;
+    }
+    setText(next);
+  };
   // Keys and shortcuts follow the controlled computer; mobile hardware keys
   // use the controller platform instead of the browser user-agent brand.
   const target = status?.desktop?.platform ?? "macos", remap = screenModifierModeApplies(controller, target);
@@ -1006,7 +1042,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     </div>}
     {desktopFullscreen&&<button type="button" className="screen-reveal screen-reveal-collapse" aria-label={t("隐藏屏幕工具栏")} aria-expanded={chromeVisible} aria-keyshortcuts="Control+Alt+Shift+T" title={t("隐藏屏幕工具栏（{0}）",FULLSCREEN_TOOLBAR_SHORTCUT_LABEL)} onMouseDown={e=>e.preventDefault()} onClick={()=>collapseChrome()}><ChevronUp size={13} aria-hidden="true"/></button>}
     </div>
-    {mobile&&showText&&<div ref={tray} className="screen-mobile-keyboard"><div className="screen-mobile-keys" aria-label={t("快捷键")}>{["Escape","Tab","Enter","Backspace","ArrowLeft","ArrowUp","ArrowDown","ArrowRight"].map(code=><button key={code} disabled={!state.controlling} onMouseDown={e=>e.preventDefault()} onClick={()=>shortcut([code])} aria-label={landscape&&code==="Enter"?"Enter":undefined}>{landscape&&code==="Enter"?<CornerDownLeft size={16} aria-hidden="true"/>:({Escape:"Esc",Backspace:"⌫",ArrowLeft:"←",ArrowUp:"↑",ArrowDown:"↓",ArrowRight:"→"} as Record<string,string>)[code]??code}</button>)}{screenShortcuts(target).map(item=><button key={item.id} disabled={!state.controlling} onMouseDown={e=>e.preventDefault()} onClick={()=>shortcut(item.codes)}>{item.label[locale] ?? item.label.en}</button>)}</div><div className="screen-text" onPointerDownCapture={e=>{if(e.target instanceof HTMLButtonElement&&e.target.disabled)e.preventDefault();}}><textarea aria-label={t("发送到远端的文本")} maxLength={2048} value={text} onCompositionStart={()=>{composing.current=true;setImeComposing(true);}} onCompositionEnd={()=>{composing.current=false;setImeComposing(false);}} onChange={e=>setText(e.target.value)} placeholder={t("在这里输入或粘贴中文文本，不会同步剪贴板。")}/><button disabled={imeComposing||!state.controlling||!screenInputEventSchema.safeParse({kind:"text",text}).success} onMouseDown={e=>e.preventDefault()} onClick={()=>{if(composing.current)return;if(viewer.current?.input({kind:"text",text}))setText("");}} aria-label={landscape?t("发送到远端"):undefined}>{landscape?rail.send:t("发送到远端")}</button><small>{imeComposing?t("请先在键盘上确认候选词，再发送。"):t("仅在开始控制后，点击发送才会提交文本。")}</small></div></div>}
+    {mobile&&showText&&<div ref={tray} className="screen-mobile-keyboard"><div className="screen-mobile-keys" aria-label={t("快捷键")}>{["Escape","Tab","Enter","Backspace","ArrowLeft","ArrowUp","ArrowDown","ArrowRight"].map(code=><button key={code} disabled={!state.controlling} onMouseDown={e=>e.preventDefault()} onClick={()=>shortcut([code])} aria-label={landscape&&code==="Enter"?"Enter":undefined}>{landscape&&code==="Enter"?<CornerDownLeft size={16} aria-hidden="true"/>:({Escape:"Esc",Backspace:"⌫",ArrowLeft:"←",ArrowUp:"↑",ArrowDown:"↓",ArrowRight:"→"} as Record<string,string>)[code]??code}</button>)}{screenShortcuts(target).map(item=><button key={item.id} disabled={!state.controlling} onMouseDown={e=>e.preventDefault()} onClick={()=>shortcut(item.codes)}>{item.label[locale] ?? item.label.en}</button>)}</div><div className="screen-text" onPointerDownCapture={e=>{if(e.target instanceof HTMLButtonElement&&e.target.disabled)e.preventDefault();}}><textarea ref={mobileEditor} aria-label={t("发送到远端的文本")} maxLength={2048} value={text} enterKeyHint={landscape?"send":undefined} onCompositionStart={()=>{composing.current=true;setImeComposing(true);}} onCompositionEnd={()=>{composing.current=false;setImeComposing(false);}} onChange={changeMobileText} placeholder={t("在这里输入或粘贴中文文本，不会同步剪贴板。")}/><button disabled={!mobileTextReady} onMouseDown={e=>e.preventDefault()} onClick={()=>sendMobileText.current()} aria-label={landscape?t("发送到远端"):undefined}>{landscape?rail.send:t("发送到远端")}</button><small>{imeComposing?t("请先在键盘上确认候选词，再发送。"):t("仅在开始控制后，点击发送才会提交文本。")}</small></div></div>}
     <div className="screen-stage">
     <div ref={viewport} className={`screen-viewport${!mobile&&scale==="fit"?" screen-fit":""}`} onPointerDown={e=>{if(desktopFullscreen&&chromeVisibleRef.current&&state.fresh)collapseChrome();if(!mobile||e.pointerType==="mouse")return;e.preventDefault();canvas.current?.focus({preventScroll:true});e.currentTarget.setPointerCapture(e.pointerId);touch.current?.down(e.pointerId,touchPoint(e),performance.now());clearTimeout(holdTimer.current);holdTimer.current=setTimeout(()=>touch.current?.hold(performance.now()),SCREEN_TOUCH_HOLD_MS);}} onPointerMove={e=>{if(!mobile||e.pointerType==="mouse")return;e.preventDefault();touch.current?.move(e.pointerId,touchPoint(e));if(!touchFrame.current)touchFrame.current=requestAnimationFrame(()=>{touchFrame.current=0;touch.current?.flush();});}} onPointerUp={e=>{if(!mobile||e.pointerType==="mouse")return;e.preventDefault();clearTimeout(holdTimer.current);touch.current?.up(e.pointerId,performance.now());if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);}} onPointerCancel={()=>{if(mobile)clearTouch();}} onLostPointerCapture={e=>{if(mobile&&touch.current?.hasPointer(e.pointerId))clearTouch();}}>
       <div className="screen-surface" style={mobile?{width:fitSize.width,height:fitSize.height,transform:`translate(-50%,-50%) translate(${transform.x}px,${transform.y}px) scale(${transform.zoom})`}:scale==="fit"?(state.width&&state.height?{aspectRatio:`${state.width}/${state.height}`,width:`min(100cqw, calc(100cqh * ${state.width/state.height}))`}:undefined):{width:(state.width??640)*Number(scale),height:(state.height??360)*Number(scale)}}>

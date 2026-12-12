@@ -504,3 +504,47 @@ test("landscape system keyboard keeps an active Drag mode toggle visible and rea
     await close();
   }
 });
+
+// Landscape squeezes the editor to one line, so a typed line break would scroll the
+// words out of sight while they still go out (with a remote Enter) on Send.
+test("landscape keyboard Enter sends the text instead of hiding it on a second line", async ({ browser }) => {
+  const text = say(false), { page, errors, close } = await open(browser, phones[0]);
+  const sentTexts = async () => (await log(page)).commands.filter((v: any) => v.type === "input" && v.event.kind === "text").map((v: any) => v.event.text);
+  await connect(page, text);
+  await page.getByRole("button", { name: text("开始控制"), exact: true }).click();
+  await expect(page.getByRole("button", { name: text("停止控制"), exact: true })).toBeVisible();
+  await page.getByRole("button", { name: text("键盘与快捷键"), exact: true }).click();
+  const editor = page.getByLabel(text("发送到远端的文本"));
+  await editor.tap();
+  await expect(editor).toHaveAttribute("enterkeyhint", "send");
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "lai", selectionStart: 3, selectionEnd: 3 });
+  await cdp.send("Input.insertText", { text: "来来来" });
+  await expect(editor).toHaveValue("来来来");
+  await page.keyboard.press("Enter");
+  await expect.poll(sentTexts).toEqual(["来来来"]);
+  await expect(editor).toHaveValue("");
+  // A line break committed as text by the keyboard behaves the same.
+  await cdp.send("Input.insertText", { text: "继续" });
+  await cdp.send("Input.insertText", { text: "\n" });
+  await expect.poll(sentTexts).toEqual(["来来来", "继续"]);
+  await expect(editor).toHaveValue("");
+  // Keyboards whose line break lands before it can be cancelled.
+  await editor.fill("再来");
+  await editor.evaluate((node: HTMLTextAreaElement) => {
+    node.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: false, inputType: "insertLineBreak" }));
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(node, "再来\n"); node.setSelectionRange(3, 3);
+    node.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertLineBreak" }));
+  });
+  await expect.poll(sentTexts).toEqual(["来来来", "继续", "再来"]);
+  await expect(editor).toHaveValue("");
+  // Nothing to send: Enter still never leaves a hidden line break behind.
+  await page.keyboard.press("Enter");
+  await expect(editor).toHaveValue("");
+  // Pasted multi-line text is kept as typed and sent whole by the Send button.
+  await editor.fill("第一行\n第二行");
+  await page.getByRole("button", { name: text("发送到远端"), exact: true }).click();
+  await expect.poll(sentTexts).toEqual(["来来来", "继续", "再来", "第一行\n第二行"]);
+  expect(errors).toEqual([]);
+  await close();
+});
