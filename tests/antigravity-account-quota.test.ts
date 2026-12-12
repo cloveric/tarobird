@@ -578,4 +578,59 @@ describe("Windows quota visibility (#205)", () => {
     expect(poolCoversModel(enriched.pools[0]!.models!, "gemini-4-neon")).toBe(false);
     expect(withAntigravityModelIds(snapshot, [])).toBe(snapshot);
   });
+
+  it("defaults AGY_CLI_DISABLE_AUTO_UPDATE=true on Windows without overriding explicit settings or non-Windows platforms", async () => {
+    const { applyAntigravityChildEnv } = await import("../src/codex/antigravity-acp-support.js");
+    const winDefault = applyAntigravityChildEnv({ PATH: "C:\\Windows", TELEGRAM_BOT_TOKEN: "secret" }, "win32");
+    expect(winDefault.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+    expect(winDefault.AGY_CLI_HIDE_ACCOUNT_INFO).toBe("1");
+    expect(winDefault.TELEGRAM_BOT_TOKEN).toBeUndefined();
+
+    const winExplicit = applyAntigravityChildEnv({ AGY_CLI_DISABLE_AUTO_UPDATE: "0" }, "win32");
+    expect(winExplicit.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("0");
+
+    const macDefault = applyAntigravityChildEnv({ PATH: "/usr/bin" }, "darwin");
+    expect(macDefault.AGY_CLI_DISABLE_AUTO_UPDATE).toBeUndefined();
+    expect(macDefault.AGY_CLI_HIDE_ACCOUNT_INFO).toBe("1");
+
+    const linuxDefault = applyAntigravityChildEnv({ PATH: "/usr/bin" }, "linux");
+    expect(linuxDefault.AGY_CLI_DISABLE_AUTO_UPDATE).toBeUndefined();
+  });
+
+  it("routes probeAntigravityAcpResume child env through applyAntigravityChildEnv", async () => {
+    const { PassThrough } = await import("node:stream");
+    const { probeAntigravityAcpResume } = await import("../src/codex/antigravity-acp-adapter.js");
+    let capturedEnv: NodeJS.ProcessEnv | undefined;
+    let capturedWindowsHide: boolean | undefined;
+    const spawn = vi.fn((_cmd: string, _args: string[], opts: { env?: NodeJS.ProcessEnv; windowsHide?: boolean }) => {
+      capturedEnv = opts.env;
+      capturedWindowsHide = opts.windowsHide;
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        kill: vi.fn(),
+      });
+      queueMicrotask(() => {
+        child.stdout.end();
+        child.stderr.end();
+        child.emit("exit", 1, null);
+        child.emit("close", 1, null);
+      });
+      return child;
+    });
+    const status = await probeAntigravityAcpResume(
+      "agy",
+      { PATH: "/usr/bin", TELEGRAM_BOT_TOKEN: "secret" },
+      "full-auto",
+      spawn as any,
+    );
+    expect(status).toBe("unavailable");
+    expect(capturedWindowsHide).toBe(true);
+    expect(capturedEnv?.AGY_CLI_HIDE_ACCOUNT_INFO).toBe("1");
+    expect(capturedEnv?.TELEGRAM_BOT_TOKEN).toBeUndefined();
+    if (process.platform === "win32") {
+      expect(capturedEnv?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+    }
+  });
 });
