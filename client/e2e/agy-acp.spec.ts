@@ -253,6 +253,11 @@ for (const theme of ["light", "dark"] as const) for (const phone of [false, true
       const dockEl = document.querySelector(".run-plan-dock")!.getBoundingClientRect();
       return {
         composerWidth: composer.width,
+        composerLeft: composer.left,
+        dockLeft: dockEl.left,
+        stripLeft: stripEl.left,
+        bodyLeft: [...document.querySelectorAll(".message.bot .message-body")].at(-1)!.getBoundingClientRect().left,
+        bodyWidth: [...document.querySelectorAll(".message.bot .message-body")].at(-1)!.getBoundingClientRect().width,
         stripWidth: stripEl.width,
         dockWidth: dockEl.width,
         dockBottom: dockEl.bottom,
@@ -262,8 +267,16 @@ for (const theme of ["light", "dark"] as const) for (const phone of [false, true
         choiceTop: choiceEl.top,
       };
     });
-    expect(Math.abs(layoutMetrics.stripWidth - layoutMetrics.composerWidth)).toBeLessThanOrEqual(4);
-    expect(Math.abs(layoutMetrics.dockWidth - layoutMetrics.composerWidth)).toBeLessThanOrEqual(4);
+    if (phone) {
+      expect(Math.abs(layoutMetrics.stripWidth - layoutMetrics.composerWidth)).toBeLessThanOrEqual(4);
+      expect(Math.abs(layoutMetrics.dockWidth - layoutMetrics.composerWidth)).toBeLessThanOrEqual(4);
+    } else {
+      // #821: on desktop the task list and the subagent strip line up with the Bot reply column.
+      for (const [left, width] of [[layoutMetrics.dockLeft, layoutMetrics.dockWidth], [layoutMetrics.stripLeft, layoutMetrics.stripWidth]]) {
+        expect(Math.abs(left - layoutMetrics.bodyLeft)).toBeLessThanOrEqual(2);
+        expect(Math.abs(width - layoutMetrics.bodyWidth)).toBeLessThanOrEqual(2);
+      }
+    }
     expect(layoutMetrics.dockBottom).toBeLessThanOrEqual(layoutMetrics.stripTop + 1);
     expect(layoutMetrics.stripBottom).toBeLessThanOrEqual(layoutMetrics.barTop + 1);
     expect(layoutMetrics.stripBottom).toBeLessThanOrEqual(layoutMetrics.choiceTop + 1);
