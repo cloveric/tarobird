@@ -371,7 +371,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   const mobileTab = shell?.mobileTab ?? localMobileTab;
   const setMobileTab = shell?.setMobileTab ?? setLocalMobileTab;
   const [localMobileInbox, setLocalMobileInbox] = useState<MobileInboxState>({ query: "", filter: "all" });
-  const localMobileScroll = useRef<MobileScrollPositions>({ messages: 0, bots: 0, me: 0, overview: 0 });
+  const localMobileScroll = useRef<MobileScrollPositions>({ messages: 0, bots: 0, me: 0, overview: 0, recent: 0 });
   const mobileInbox = shell?.mobileInbox ?? localMobileInbox;
   const updateMobileInbox = shell?.updateMobileInbox ?? setLocalMobileInbox;
   const mobileScroll = shell?.mobileScrollPositions ?? localMobileScroll;
@@ -1827,7 +1827,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   };
   const browseBotConversations = (botId: string) => {
     mobileScroll.current.messages = 0;
-    updateMobileInbox({ ...mobileInbox, overview: false, query: "", filter: "all", botScope: { hostId: shell?.host.id ?? "local", botId } });
+    updateMobileInbox({ ...mobileInbox, overview: false, recent: false, query: "", filter: "all", botScope: { hostId: shell?.host.id ?? "local", botId } });
     setChatActions(false); setDetails(false); openMobileHome();
   };
   useBackAction(backRoot, () => {

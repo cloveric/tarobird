@@ -182,14 +182,19 @@
     overflow: visible;
   }
 
+  /* The trigger is pulled left so its tap area starts at the title's edge.
+     Give that width back in max-width: otherwise a heading sized to its own
+     max-content (data-host-filtered) is narrower than the trigger and the
+     Host name gets clipped when the title row is exactly full. */
   .mobile-home .mh-host-trigger {
+    --mh-host-trigger-pull: 6px;
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    max-width: 100%;
+    max-width: calc(100% + var(--mh-host-trigger-pull));
     min-width: 0;
     min-height: 44px;
-    margin-left: -6px;
+    margin-left: calc(-1 * var(--mh-host-trigger-pull));
     padding: 0 8px 0 6px;
     border: 0;
     border-radius: 10px;
@@ -294,8 +299,8 @@
     }
 
     .mobile-home .mh-host-trigger {
+      --mh-host-trigger-pull: 4px;
       gap: 3px;
-      margin-left: -4px;
       padding: 0 5px 0 4px;
     }
   }
