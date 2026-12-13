@@ -154,15 +154,25 @@ export function pairingLink(payload: PairingPayload): string {
 
 export function parsePairingLink(value: string): PairingPayload {
   if (value.length > MAX_PAIRING_LINK_LENGTH) throw new Error(t("配对二维码无效"));
-  let url: URL;
-  try { url = new URL(value.trim()); }
-  catch { throw new Error(t("这不是 TaroBird 配对码")); }
-  if (url.protocol !== "tarocub:" || url.hostname !== "pair" || url.pathname || url.hash || url.username || url.password || url.port) throw new Error(t("这不是 TaroBird 配对码"));
+  // Avoid depending on compatibility WebViews' parsing of non-HTTP schemes.
+  // Parse the fixed envelope directly, retaining an exact authority and no path,
+  // fragment, credentials or port. Schemes remain case-insensitive.
+  const envelope = /^([^:]+):\/\/pair\?([^#\s]*)$/.exec(value.trim());
+  if (!envelope || envelope[1].toLowerCase() !== "tarocub") throw new Error(t("这不是 TaroBird 配对码"));
   try {
-    if ([...url.searchParams.keys()].some(key => key !== "data" && key !== "invite") || url.searchParams.getAll("data").length !== 1 || url.searchParams.getAll("invite").length > 1) throw new Error("invalid_pairing_query");
-    const parsedJson: unknown = JSON.parse(url.searchParams.get("data") ?? "{}");
+    const params = new Map<string, string[]>();
+    const decode = (part: string) => decodeURIComponent(part.replace(/\+/g, " "));
+    for (const field of envelope[2].split("&")) {
+      if (!field) continue;
+      const equals = field.indexOf("=");
+      const key = decode(equals < 0 ? field : field.slice(0, equals));
+      const item = decode(equals < 0 ? "" : field.slice(equals + 1));
+      params.set(key, [...(params.get(key) ?? []), item]);
+    }
+    if ([...params.keys()].some(key => key !== "data" && key !== "invite") || params.get("data")?.length !== 1 || (params.get("invite")?.length ?? 0) > 1) throw new Error("invalid_pairing_query");
+    const parsedJson: unknown = JSON.parse(params.get("data")![0]);
     const isV2 = typeof parsedJson === "object" && parsedJson !== null && (parsedJson as { v?: unknown }).v === 2;
-    const invite = url.searchParams.get("invite");
+    const invite = params.get("invite")?.[0] ?? null;
     if (isV2) {
       const v2 = connectV2Schema.parse(parsedJson);
       const routes = v2.routes.map((r): Route => ({
