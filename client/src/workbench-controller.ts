@@ -16,6 +16,7 @@ import { markdownCreateSchema, markdownReadSchema, workbenchSourceSchema, workbe
 import { readReport, readWidget } from "../../src/client-protocol/widget.js";
 import type { Message, Json } from "../../src/client-protocol/index.js";
 import type { HubConnection } from "./connection.js";
+import { t } from "./i18n.js";
 import { changeWorkbench, emptyWorkbench, emptyBoard, boardDocumentSchema, workbenchLayoutSchema, workbenchScope, type WorkbenchLayout, type WorkbenchTab, type LayoutAction, type BoardDocument } from "./workbench-model.js";
 import type { WorkbenchLocalCopyRevision } from "./storage.js";
 import { canonicalBoardJson, type BoardController, type BoardResult, type BoardImport } from "./workbench-board.js";
@@ -164,7 +165,7 @@ export class WorkbenchController {
               // An opener can create a page while React is unmounted. Recover
               // the native page as a nonselected Tab without disturbing splits.
               let url: string; try { url = browserAddress(typeof value.url === "string" ? value.url : "about:blank"); } catch { continue; }
-              recovered = workbenchLayoutSchema.parse({ ...recovered, tabs: [...recovered.tabs, { id: value.tab, kind: "browser", title: typeof value.title === "string" && value.title.trim() ? value.title.trim().slice(0, 128) : "网页", url }], closed: recovered.closed.filter(tab => tab.id !== value.tab) });
+              recovered = workbenchLayoutSchema.parse({ ...recovered, tabs: [...recovered.tabs, { id: value.tab, kind: "browser", title: typeof value.title === "string" && value.title.trim() ? value.title.trim().slice(0, 128) : t("网页"), url }], closed: recovered.closed.filter(tab => tab.id !== value.tab) });
             }
             if (recovered !== layout) { recovered = { ...recovered, revision: layout.revision + 1 }; this.check(); await this.connection.cache.saveWorkbench(this.scope, layout.revision, recovered); layout = recovered; }
           }
@@ -773,7 +774,7 @@ export class WorkbenchController {
   async openBrowser(input = "about:blank", requestId?: string): Promise<string> {
     await this.initialize(); if (!this.snapshot.browser) throw new Error("workbench_browser_requires_desktop");
     const id = stableId("web", requestId ? `${this.scope}:${requestId}` : undefined), url = browserAddress(input);
-    await this.change({ type: "open", tab: { id, kind: "browser", title: "网页", url } });
+    await this.change({ type: "open", tab: { id, kind: "browser", title: t("网页"), url } });
     const receipt = await this.browser.command("open", id, { url }, requestId);
     if (receipt.status !== "ok") throw new Error(receipt.error ?? "browser_open_failed"); scheduleBrowserLayout(); return id;
   }
@@ -936,7 +937,7 @@ export class WorkbenchController {
         try {
           if (this.closedBeforeOpen.delete(tabId)) { dropPendingState(); return; }
           const live = this.snapshot.browserTabs.get(tabId);
-          const title = live?.title?.trim().slice(0, 128) || "网页";
+          const title = live?.title?.trim().slice(0, 128) || t("网页");
           const url = (live?.url || initialUrl).slice(0, 8192);
           try {
             await this.changeNow({ type: "open", tab: { id: tabId, kind: "browser", title, url } }, () => {
@@ -1180,7 +1181,7 @@ export class WorkbenchController {
         // A real navigation error can still have created a page; keep that page
         // addressable so the person can inspect or retry it.
         if (parsed.action === "open" && (receipt.state === "live" || receipt.state === "sleeping" || receipt.status === "ok" && receipt.state === undefined)) {
-          const tab: WorkbenchTab = { id: tabId!, kind: "browser", title: (typeof receipt.title === "string" && receipt.title.trim() ? receipt.title : typeof parsed.fields.title === "string" ? parsed.fields.title : "网页").trim().slice(0, 128).replace(/[\uD800-\uDBFF]$/, "") || "网页", url: typeof receipt.url === "string" ? browserAddress(receipt.url) : browserAddress(String(parsed.fields.url)) };
+          const tab: WorkbenchTab = { id: tabId!, kind: "browser", title: (typeof receipt.title === "string" && receipt.title.trim() ? receipt.title : typeof parsed.fields.title === "string" ? parsed.fields.title : t("网页")).trim().slice(0, 128).replace(/[\uD800-\uDBFF]$/, "") || t("网页"), url: typeof receipt.url === "string" ? browserAddress(receipt.url) : browserAddress(String(parsed.fields.url)) };
           try { check(); await this.change({ type: "open", tab }, check); }
           catch (error) {
             if (abort.signal.aborted || !this.isVisible || Date.now() >= frame.deadline) await this.rememberNativeTab(tab);

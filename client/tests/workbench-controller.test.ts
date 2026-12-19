@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyMarkdown } from "../src/workbench-markdown.js";
 import { WorkbenchController } from "../src/workbench-controller.js";
+import { setLocale } from "../src/i18n.js";
 import { emptyWorkbench, emptyBoard, type WorkbenchLayout, type BoardDocument } from "../src/workbench-model.js";
 import type { HubConnection } from "../src/connection.js";
 import type { WorkbenchCommandFrame, WorkbenchRequest } from "../../src/client-protocol/workbench.js";
@@ -268,6 +269,14 @@ describe("workbench App command fencing", () => {
     const first = await fixture(); const a = await first.controller.openBrowser("https://example.com", "same-request");
     const second = await fixture(undefined, "other-conversation"); const b = await second.controller.openBrowser("https://example.com", "same-request");
     expect(a).not.toBe(b);
+  });
+  it.each([["zh", "网页"], ["en", "Webpage"], ["ja", "Web ページ"]] as const)("names a new browser Tab in the App language until the page reports a title (%s)", async (locale, title) => {
+    setLocale(locale);
+    try {
+      const f = await fixture(undefined, "conversation", [{ tab: "untitled", url: "https://example.com/popup", state: "live", navigation: 1, crashed: false }]);
+      const id = await f.controller.openBrowser("https://example.com/new");
+      expect(f.stored().tabs).toEqual(expect.arrayContaining([expect.objectContaining({ id, title }), expect.objectContaining({ id: "untitled", title })]));
+    } finally { setLocale("zh"); }
   });
   it("recovers orphan native tabs without replacing the active split and clears only recovered page errors", async () => {
     const f = await fixture(undefined, "conversation", [{ tab: "orphan", url: "https://example.com/popup", title: "Recovered", state: "live", navigation: 1, crashed: false }]);
