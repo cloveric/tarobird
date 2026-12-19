@@ -2918,6 +2918,8 @@
   "本次加入已超时。请在待加入主机上取消，再重新发起加入。": "This join request expired. Cancel it on the joining host, then start again.",
   "正在等待协调主机确认，连接恢复后会自动继续；完成前不会向其他设备开放此主机。": "Waiting for the coordinator. Joining resumes when the connection returns; other devices cannot access this host until it completes.",
   "取消加入": "Cancel join",
+  "这台主机已申请加入另一个网络。请先完成加入，或取消这次加入后再创建。": "This host has asked to join another network. Finish joining, or cancel this request first, then create a network.",
+  "取消这次加入": "Cancel this request",
   "取消「{0}」加入此网络。": "Cancel the request for “{0}” to join this network.",
   "这台主机尚未向网络开放。取消后可以重新申请加入；Bot、对话和文件保留。": "This host is not accessible to the network yet. You can request to join again after canceling. Bots, conversations, and files are preserved.",
   "这会撤销此主机及其带入设备的网络授权。此网络不再接受该主机身份；再次加入需要新的主机身份。主机上的 Bot、对话和文件保留。": "This revokes network access for this host and the devices it authorized. The network will no longer accept this host identity; rejoining requires a new identity. Bots, conversations, and files remain on the host.",

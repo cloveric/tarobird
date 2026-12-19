@@ -638,6 +638,9 @@ export class PrivateNetwork {
       let proposal: SignedNetworkProposal | undefined, departure: SignedNetworkManifest | undefined;
       if (command.operation === "create") {
         if (state.membership) throw new HubError("network_already_joined", 409);
+        // The other host may admit this proposal at any moment; founding a
+        // network here would drop it. It ends by itself, or with `leave`.
+        if (state.proposal && state.proposal.proposal.expiresAt > this.now()) throw new HubError("network_join_in_progress", 409);
         const genesisNonce = randomBytes(32).toString("base64url");
         const manifest: NetworkManifest = { v: 2, id: networkId(this.auth.publicKey, genesisNonce), name: command.name, authorityKey: this.auth.publicKey, genesisNonce, revision: 0,
           hosts: [this.host(state, name)], devices: (await this.originals(state)).map(device => ({ ...device, memberId: networkMemberId(this.auth.publicKey, device.id), originHost: this.auth.publicKey, attestedBy: this.auth.publicKey, revoked: false })), revokedMembers: [], blockedBindings: [], blockedKeys: [], pendingProposals: [], cancelledProposals: [] };

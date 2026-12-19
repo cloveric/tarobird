@@ -265,6 +265,43 @@ test("a rejected join retains its review reason through refresh failure and requ
   } finally { await page.close(); await vite.close(); }
 });
 
+test("an unanswered join request can be withdrawn, and the next one starts from a new review", async ({ page }) => {
+  const vite = await fixture(page);
+  try {
+    await page.evaluate(() => (window as any).networkFixture.dropAdmissionResponse());
+    await overview(page).getByRole("button", { name: "加入网络", exact: true }).click();
+    const join = page.getByRole("dialog", { name: "加入网络", exact: true });
+    await expect(join.getByRole("button", { name: "取消这次加入", exact: true })).toHaveCount(0);
+    await join.getByRole("checkbox").check();
+    await join.getByRole("button", { name: "确认加入", exact: true }).click();
+    await expect(join.getByRole("alert")).toBeVisible();
+    await join.getByRole("button", { name: "取消这次加入", exact: true }).click();
+    await expect(join).toHaveCount(0);
+    expect((await inspectCalls(page)).at(-1)).toEqual({ host: 1, command: { operation: "leave", networkId: "", expectedState: "standalone" } });
+    expect(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("tarobot:network-join:")))).toEqual([]);
+    await overview(page).getByRole("button", { name: "加入网络", exact: true }).click();
+    await expect(join.getByRole("checkbox")).not.toBeChecked();
+    await expect(join.getByRole("button", { name: "确认加入", exact: true })).toBeDisabled();
+  } finally { await page.close(); await vite.close(); }
+});
+
+test("creating a network on a host that asked to join another one offers to cancel that request", async ({ page }) => {
+  const vite = await fixture(page);
+  try {
+    await page.evaluate(() => { (window as any).networkFixture.standaloneTarget("macmini"); (window as any).networkFixture.openProposal(0); });
+    await overview(page).getByRole("button", { name: "创建网络", exact: true }).click();
+    const create = page.getByRole("dialog", { name: "创建网络", exact: true }), submit = create.getByRole("button", { name: "创建网络", exact: true });
+    await submit.click();
+    await expect(create.getByRole("alert")).toContainText("已申请加入另一个网络");
+    await create.getByRole("button", { name: "取消这次加入", exact: true }).click();
+    await expect(create.getByRole("alert")).toHaveCount(0);
+    await expect(create.getByRole("button", { name: "取消这次加入", exact: true })).toHaveCount(0);
+    await submit.click();
+    await expect(create).toHaveCount(0);
+    expect((await inspectCalls(page)).map(call => call.command.operation)).toEqual(["create", "leave", "create"]);
+  } finally { await page.close(); await vite.close(); }
+});
+
 test("sharing routes cannot look cancelled while the host is still committing them", async ({ page }) => {
   const vite = await fixture(page);
   try {

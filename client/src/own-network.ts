@@ -7,10 +7,11 @@ import { readOnboarding } from "./onboarding.js";
 type NetworkConnection = Pick<HubConnection, "identity" | "refreshNetwork" | "networkCommand">;
 export type OwnNetworkResult = "member" | "created" | "joining" | "unavailable";
 
-// The host drops an unanswered join proposal when a network is created on it,
-// and its view does not show that proposal. Both directions are therefore
-// ordered here, by host key: a join that has begun stops a creation that has
-// not been sent, and a join waits for a creation that has.
+// Hosts up to 1.11.6 drop an unanswered join proposal when a network is created
+// on them, newer ones refuse with `network_join_in_progress`; neither shows the
+// proposal in its view. Both directions are therefore also ordered here, by
+// host key: a join that has begun stops a creation that has not been sent, and
+// a join waits for a creation that has.
 const creating = new Map<string, Promise<OwnNetworkResult>>();
 const joins = new Map<string, number>();
 
@@ -49,6 +50,8 @@ export function ensureOwnNetwork(connection: NetworkConnection): Promise<OwnNetw
     if (networkJoinInProgress(hostKey)) return "joining";
     try { await connection.networkCommand({ operation: "create", name: defaultNetworkName(view.host.name) }); return "created"; }
     catch (error) {
+      // Another device asked for this join, or this App did before a restart.
+      if (error instanceof Error && error.message === "network_join_in_progress") return "joining";
       // A lost answer, or the same network created by hand a moment earlier.
       if ((await connection.refreshNetwork().catch(() => undefined))?.membership) return "member";
       throw error;

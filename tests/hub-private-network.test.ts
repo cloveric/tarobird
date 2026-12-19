@@ -987,13 +987,23 @@ it("moves from a singleton network of its own into another one without revoking 
   expect((await b.store.device("phone"))?.revoked).toBe(0);
 });
 
-it("drops an unanswered join proposal when a network is created on the same host", async () => {
-  // Why the App never creates one while a join is in progress (own-network.ts).
+it("refuses to create a network while a join proposal is unanswered, and still finishes that join", async () => {
   const a = await host("a"), b = await host("b"); await create(a);
   const { proposal, membership } = await prepareJoin(a, b);
-  await create(b);
-  await expect(mutation(b, { operation: "join", membership, nonce: proposal.proposal.nonce })).rejects.toThrow();
-  expect((await b.network.view()).membership!.manifest.authorityKey).toBe(b.auth.publicKey);
+  await expect(create(b)).rejects.toThrow("network_join_in_progress");
+  await mutation(b, { operation: "join", membership, nonce: proposal.proposal.nonce });
+  expect((await b.network.view()).membership!.manifest.authorityKey).toBe(a.auth.publicKey);
+});
+
+it("creates a network once the proposal was cancelled or has expired, and the old approval no longer works", async () => {
+  const a = await host("a"), b = await host("b"), c = await host("c"); await create(a);
+  const { proposal, membership } = await prepareJoin(a, b);
+  expect((await mutation(b, { operation: "leave" })).view.sync).toBe("standalone");
+  expect((await create(b)).manifest.authorityKey).toBe(b.auth.publicKey);
+  await expect(mutation(b, { operation: "join", membership, nonce: proposal.proposal.nonce })).rejects.toThrow("network_proposal_missing");
+  const late = await prepareJoin(a, c);
+  now = late.proposal.proposal.expiresAt + 1;
+  expect((await create(c)).manifest.authorityKey).toBe(c.auth.publicKey);
 });
 
 it("creates a native controller and its trusted marker in the same pairing approval", async () => {

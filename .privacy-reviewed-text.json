@@ -210,6 +210,18 @@
       ]
     },
     {
+      "path": "client/e2e/fixtures/network-manager.tsx",
+      "sha256": "04cbaff7208fa486c6a09af45dbdda65013afd6b8057283f90f8d60edc2ee307",
+      "reviewer": "claude",
+      "note": "Reviewed synthetic test identities, addresses and negative-case data; no owner deployment or contact information.",
+      "findings": [
+        {
+          "kind": "non-example-public-ip",
+          "fingerprint": "8308f3a233cf4bd3987f20880945ac60b08eacaa9e85391fd66c5919780196e3"
+        }
+      ]
+    },
+    {
       "path": "client/e2e/fixtures/tailscale-pairing.tsx",
       "sha256": "0a36551ead552a51e284a85d32b1224a61e869c785358342a77cb21931198595",
       "reviewer": "codex",
@@ -457,6 +469,18 @@
       "path": "client/e2e/network-manager.spec.ts",
       "sha256": "e48ab127d8099bff204416eb576585fc440d26273de3d7e4a56b621b19bee6b9",
       "reviewer": "codex",
+      "note": "Reviewed synthetic test identities, addresses and negative-case data; no owner deployment or contact information.",
+      "findings": [
+        {
+          "kind": "non-example-public-ip",
+          "fingerprint": "8308f3a233cf4bd3987f20880945ac60b08eacaa9e85391fd66c5919780196e3"
+        }
+      ]
+    },
+    {
+      "path": "client/e2e/network-manager.spec.ts",
+      "sha256": "29e5b326d386718aba82210183189f8e24993fcdb5b24427fd848af0306cac29",
+      "reviewer": "claude",
       "note": "Reviewed synthetic test identities, addresses and negative-case data; no owner deployment or contact information.",
       "findings": [
         {

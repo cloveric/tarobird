@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { NetworkManager } from "../../src/NetworkManager.js";
 import { runtimeHostId } from "../../src/host-registry.js";
+import { HubHttpError } from "../../src/http-error.js";
 import { reviewedNetworkHash } from "../../src/network-join.js";
 import { PRIVATE_NETWORK_RECOVERY_CAPABILITY, networkCommandSchema, unreadyRecoveryHosts } from "../../../src/client-protocol/private-network.js";
 import type { ConnectedHost } from "../../src/host-connections.js";
@@ -39,6 +40,7 @@ class FixtureConnection {
   failLeave = "";
   failRoutes = "";
   routesWaiting = false;
+  openProposal = false;
   confirmedChanges: NetworkView[] = [];
   constructor(readonly index: number) {
     this.identity = { routes: [{ name: "Direct" as const, url: `https://host-${index ? "b" : "a"}.test` }], hubPublicKey: keys[index], publicKey: key(index + 5), deviceId: `device-${index}`, name: "Fixture" };
@@ -57,6 +59,7 @@ class FixtureConnection {
     if (heldCommand?.operation === command.operation) await heldCommand.promise;
     if (command.operation === "create") {
       networkCommandSchema.parse(command);
+      if (this.openProposal) throw new HubHttpError(409, "network_join_in_progress");
       const membership = structuredClone(initial);
       membership.manifest = { ...membership.manifest, v: 2, id: "created-network", name: command.name, authorityKey: this.state.network.host.publicKey, hosts: [{ ...this.state.network.host, protocol: 2 as const }] };
       this.state.network = { ...this.state.network, membership, sync: "current", ...(this.state.networkRecoveryAvailable ? { hostCapabilities: recoveryCaps(this.state.network.host.publicKey) } : {}) };
@@ -67,6 +70,7 @@ class FixtureConnection {
       if (this.routesWaiting) this.state.network.sync = "waiting";
     }
     if (command.operation === "propose") {
+      this.openProposal = true;
       const gen = command.generation;
       const nonce = String(++proposalSeq).padStart(43, "n");
       const proposal: SignedNetworkProposal = { signature: "A".repeat(86) + "==", proposal: { v: 1, host: { publicKey: this.state.network.host.publicKey, name: this.state.network.host.name, routes: this.state.network.host.routes, ...(gen ? { generation: gen, protocol: 2 as const } : {}) }, devices: [], authorityKey: command.authorityKey, networkId: command.networkId, seenManifestHash: command.seenManifestHash, nonce, expiresAt: Date.now() + 60_000 } };
@@ -103,7 +107,7 @@ class FixtureConnection {
     }
     if (command.operation === "join") {
       if (this.failJoin) { this.failJoin = false; throw new Error("模拟连接中断"); }
-      const membership = structuredClone(command.membership); membership.manifest.revision++;
+      const membership = structuredClone(command.membership); membership.manifest.revision++; this.openProposal = false;
       const protocolField = membership.manifest.v === 2 ? { protocol: 2 as const } : {};
       membership.manifest.hosts = membership.manifest.hosts.map(host => host.publicKey === this.state.network.host.publicKey ? { publicKey: host.publicKey, name: host.name, routes: host.routes, ...(host.generation ? { generation: host.generation } : {}), ...protocolField, state: "active", revoked: false } : host);
       this.state.network = { ...this.state.network, membership, sync: "current" };
@@ -127,7 +131,9 @@ class FixtureConnection {
       if (this.failLeave) throw new Error(this.failLeave);
       const own = this.state.network.membership?.manifest.hosts.find(host => host.publicKey === this.state.network.host.publicKey);
       if (command.expectedState !== (own?.state ?? "standalone")) throw new Error("network_host_state_changed");
-      if (this.index === 1 && connections[0]!.state.network.membership) {
+      this.openProposal = false;
+      // Withdrawing an unanswered request is local to the host that made it.
+      if (this.index === 1 && command.expectedState !== "standalone" && connections[0]!.state.network.membership) {
         const membership = structuredClone(connections[0]!.state.network.membership);
         membership.manifest.revision++;
         membership.manifest.hosts = membership.manifest.hosts.map(host => {
@@ -178,6 +184,8 @@ const entries = connections.map((connection, index) => ({ host: { id: runtimeHos
   },
   releaseCommand() { const current = heldCommand; heldCommand = undefined; current?.release(); },
   refreshFailure(index: number, error: string) { connections[index]!.refreshError = error; },
+  /** As if another device had asked this host to join elsewhere. */
+  openProposal(index: number) { connections[index]!.openProposal = true; },
   standaloneTarget(name: string) {
     const connection = connections[0]!;
     connection.state.hostProfile = { name, revision: connection.state.hostProfile.revision + 1 };

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("../src/connection.js", () => ({}));
 const { claimNetworkJoin, ensureOnboardingNetwork, ensureOwnNetwork } = await import("../src/own-network.js");
+const { HubHttpError } = await import("../src/http-error.js");
 const { readOnboarding, writeOnboarding } = await import("../src/onboarding.js");
 const { writeDesktopJoinIntent } = await import("../src/desktop-join-intent.js");
 
@@ -67,6 +68,15 @@ it("holds a join back until a creation that was already sent has finished", asyn
   await Promise.resolve(); expect(value.sent).toEqual([]);
   finish(); expect(await creation).toBe("created"); await join; claim.release();
   expect(value.sent).toEqual(["create", "propose"]);
+});
+
+it("treats the host's own refusal during a join as joining, not as a failure", async () => {
+  // The request came from another device, so nothing in this App knows about it.
+  const value = connection();
+  value.networkCommand.mockRejectedValueOnce(new HubHttpError(409, "network_join_in_progress"));
+  expect(await ensure(value)).toBe("joining");
+  expect(value.refreshNetwork).toHaveBeenCalledOnce();
+  expect(await ensure(value)).toBe("created");
 });
 
 it("accepts a creation whose answer was lost, and reports a real failure so it can be tried again", async () => {
