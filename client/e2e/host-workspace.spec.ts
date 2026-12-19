@@ -167,6 +167,8 @@ test("duplicate host labels remain distinguishable and offline local removal req
     await clickAppAction(page, "设备与网络", visible(page).getByRole("button", { name: "设备与网络", exact: true }).filter({visible:true}));
     await page.getByRole("dialog", { name: "设备与网络", exact: true }).getByRole("button", { name: "此设备的连接", exact: true }).click();
     const manager = page.getByRole("dialog", { name: "此设备的连接", exact: true });
+    // Different names need no key; once two hosts share a name, both show it.
+    await expect(manager.locator(".saved-host-heading small")).toHaveCount(0);
     const currentWorkspace = await page.locator(".host-workspace:not([hidden])").getAttribute("data-active-host");
     await manager.locator(".host-manager-row").first().getByRole("button", { name: "设置连接", exact: true }).click();
     await expect(page.getByRole("dialog", { name: "连接状态与线路", exact: true })).toContainText("电脑 A");
@@ -182,6 +184,7 @@ test("duplicate host labels remain distinguishable and offline local removal req
     await rename.getByRole("textbox", { name: "主机名称", exact: true }).fill("电脑 A");
     await rename.getByRole("button", { name: "保存名称", exact: true }).click();
     await expect(manager.getByRole('status')).toContainText('主机名称已保存为「电脑 A」');
+    await expect(manager.locator(".saved-host-heading small")).toHaveText([/^公钥尾号 /, /^公钥尾号 /]);
     await expect(manager.getByRole('button', { name: '关闭连接管理', exact: true })).toBeEnabled();
     await page.keyboard.press("Escape");
     await expect(manager).toBeHidden();

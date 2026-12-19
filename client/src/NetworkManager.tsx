@@ -6,6 +6,7 @@ import { HostAddressSyncHelp } from "./HostAddressSyncHelp.js";
 import { ConnectionPanel } from "./ConnectionPanel.js";
 import { RuntimeHostContext } from "./RuntimeHost.js";
 import { projectNetworkSyncRoutes } from "./network-routes.js";
+import { routeTitle } from "./RouteFields.js";
 import { isDirectRoute } from "../../src/client-protocol/routes.js";
 import { canOfferDesktopJoin } from "./desktop-join-intent.js";
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -118,7 +119,7 @@ export function NetworkManager({ entries, browserUnavailablePeers, close, addHos
   localHostStop?: LocalHostStopControl;
 }) {
   useLocale();
-  const snapshot = useSyncExternalStore(notify => { const cleanups = entries.map(entry => entry.connection?.subscribe(notify)); return () => cleanups.forEach(cleanup => cleanup?.()); }, () => JSON.stringify(entries.map(entry => { const state = connectionOf(entry)?.state; return [state?.status, state?.network, state?.hostProfile, state?.networkAvailable, state?.networkRecoveryAvailable, state?.user?.role, state?.networkChange]; })));
+  const snapshot = useSyncExternalStore(notify => { const cleanups = entries.map(entry => entry.connection?.subscribe(notify)); return () => cleanups.forEach(cleanup => cleanup?.()); }, () => JSON.stringify(entries.map(entry => { const state = connectionOf(entry)?.state; return [state?.status, state?.network, state?.hostProfile, state?.networkAvailable, state?.networkRecoveryAvailable, state?.user?.role, state?.networkChange, state?.route]; })));
   const [confirmedNames, setConfirmedNames] = useState<Record<string, HostProfileState>>({});
   const hostName = (entry: ConnectedHost) => { const confirmed = confirmedNames[entry.host.publicKey], current = connectionOf(entry)?.state.hostProfile; return confirmed && (!current || current.revision < confirmed.revision) ? confirmed.name : entryName(entry); };
   const [selectedNetwork, setSelectedNetwork] = useState("");
@@ -472,10 +473,19 @@ export function NetworkManager({ entries, browserUnavailablePeers, close, addHos
   const pendingCount = visibleHosts.filter(host => host.state === "pending").length;
   const state = authorityBrowserUnavailable ? { label: browserPeerRouteLabel(), tone: "warn" } : networkState(authority);
   // Spaces keep tags separate in accessible names; flex layout drops them visually.
-  const tags = (publicKey: string) => <>
-    {network?.authorityKey === publicKey && <>{" "}<span className="network-tag" data-kind="authority">{t("协调")}</span></>}
+  // Computers are equal in the lists; who registers the members is a detail.
+  const tags = (publicKey: string, detail = false) => <>
+    {detail && network?.authorityKey === publicKey && <>{" "}<span className="network-tag" data-kind="authority">{t("协调")}</span></>}
     {!!localHostKey && localHostKey === publicKey && <>{" "}<span className="network-tag" data-kind="local">{t("本机")}</span></>}
   </>;
+  // How this device reaches an online host. It says nothing about the links
+  // between hosts, and this computer's own host needs no route.
+  const routeTag = (entry?: ConnectedHost) => {
+    const c = entry && connectionOf(entry), route = c?.state.status === "online" ? c.state.route : undefined;
+    if (!c || !route || entry.host.publicKey === localHostKey) return null;
+    const title = routeTitle(route, c.identity.routes);
+    return <>{" "}<span className="network-tag" data-kind="route" title={t("此设备通过「{0}」连接这台主机", title)}>{title}</span>{" "}</>;
+  };
   const joinReason = (entry: ConnectedHost) => {
     const c = connectionOf(entry);
     if (!c || c.state.status !== "online") return "";
@@ -494,7 +504,7 @@ export function NetworkManager({ entries, browserUnavailablePeers, close, addHos
     if (localStopped) note = t("本机主机已停用，App 不会自动重新启用。");
     const member = <button type="button" className="network-member" key={host.publicKey} disabled={busy} onClick={() => openDetails(host.publicKey)}>
       <span className="network-member-icon"><Monitor size={18} aria-hidden="true"/></span>
-      <span className="network-member-name"><span className="network-member-title"><strong>{name}</strong>{tags(host.publicKey)}</span>{duplicateName(name) && <small>{fingerprint(host.publicKey)}</small>}{note && <small className="network-member-note">{note}</small>}</span>
+      <span className="network-member-name"><span className="network-member-title"><strong>{name}</strong>{tags(host.publicKey)}</span>{online && routeTag(entry)}{duplicateName(name) && <small>{fingerprint(host.publicKey)}</small>}{note && <small className="network-member-note">{note}</small>}</span>
       <span className={`network-member-status${online ? " is-online" : ""}`} data-tone={tone}><i aria-hidden="true"/>{status}</span><ChevronRight size={15} aria-hidden="true"/>
     </button>;
     // A sibling, not nested in the row button: the same explicit start as the banner.
@@ -766,7 +776,7 @@ export function NetworkManager({ entries, browserUnavailablePeers, close, addHos
     {details && (detailEntry || detailHost || detailRevokedHost) && <CreationDialog mobilePage title={detailName} busy={busy || preparingLocal} close={closeDetails} closeLabel={t("返回设备与网络")} back showHost={false} className="network-subpage network-detail">
       <div className="network-detail-head">
         <span className="network-member-icon"><Monitor size={18} aria-hidden="true"/></span>
-        <div><span className="network-member-title">{tags(details)}{detailHost ? <span className="network-detail-state">{detailHost.state === "pending" ? t("待完成加入") : t("网络成员")}</span> : detailRevokedHost ? <span className="network-detail-state">{detailRevokedHost.reinstated === hostGen(detailRevokedHost) + 1 ? t("已允许恢复加入") : t("已退出或移出")}</span> : <span className="network-detail-state">{t("未加入网络")}</span>}</span><p className="network-fingerprint">{t("主机身份")} · {fingerprint(details)}</p></div>
+        <div><span className="network-member-title">{tags(details, true)}{detailHost ? <span className="network-detail-state">{detailHost.state === "pending" ? t("待完成加入") : t("网络成员")}</span> : detailRevokedHost ? <span className="network-detail-state">{detailRevokedHost.reinstated === hostGen(detailRevokedHost) + 1 ? t("已允许恢复加入") : t("已退出或移出")}</span> : <span className="network-detail-state">{t("未加入网络")}</span>}</span><p className="network-fingerprint">{t("主机身份")} · {fingerprint(details)}</p></div>
       </div>
       {network && details === network.authorityKey && <p className="network-note">{t("协调主机：负责确认新主机和新设备，日常对话无需通过它转发。")}</p>}
       {detailBrowserUnavailable && <p className="network-note" role="status">{browserPeerRouteGuidance()}</p>}
@@ -823,7 +833,7 @@ export function NetworkManager({ entries, browserUnavailablePeers, close, addHos
         <label className="network-field">{t("要同步的主机")}<select value={routesFor ?? ""} disabled={busy || preparingLocal || !routesNetwork} onChange={event => { setRoutesFor(event.target.value || undefined); setError(""); }}>
           <option value="">{t("请选择主机")}</option>
           {!!routesFor && !routesHosts.some(host => host.publicKey === routesFor) && <option value={routesFor} disabled>{t("原主机已不在此网络")}</option>}
-          {routesHosts.map(host => { const entry = entryOf(host.publicKey); return <option key={host.publicKey} value={host.publicKey}>{entry ? hostName(entry) : host.name} · {fingerprint(host.publicKey)}</option>; })}
+          {routesHosts.map(host => { const entry = entryOf(host.publicKey); return <option key={host.publicKey} value={host.publicKey}>{entry ? hostName(entry) : host.name}{duplicateName(entry ? hostName(entry) : host.name) ? ` · ${fingerprint(host.publicKey)}` : ""}</option>; })}
         </select></label>
         {routesNetwork?.hosts.some(host => !host.revoked && host.state === "pending") && <p className="network-note">{t("待加入主机的地址请在「继续加入」中设置。")}</p>}
       </>}

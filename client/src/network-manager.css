@@ -63,6 +63,11 @@
 .network-member-name small { color: var(--muted); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 .network-tag { flex: none; padding: 0 6px; border: 1px solid var(--border-strong); border-radius: var(--radius-xs); color: var(--grey); font-size: 11px; font-weight: 600; line-height: 16px; white-space: nowrap; }
 .network-tag[data-kind=authority] { border-color: transparent; background: var(--accent-soft); color: var(--accent); }
+/* Beside the name and its notes where there is room, below the name on a phone. */
+.network-member-name:has(> [data-kind=route]) { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.network-member-name > [data-kind=route] { grid-area: 1 / 2; margin-left: 10px; }
+.network-member-name:has(> [data-kind=route]) > small { grid-column: 1 / -1; }
+.network-tag[data-kind=route] { max-width: 12em; overflow: hidden; text-overflow: ellipsis; padding: 1px 9px; border-color: var(--border); border-radius: 999px; background: var(--surface); font-weight: 500; }
 /* A shared width keeps every status dot on one vertical line, whatever the label length. */
 .network-member-status { flex: none; display: flex; align-items: center; justify-content: flex-start; gap: 5px; min-width: 6.5em; color: var(--muted); font-size: 12px; }
 .network-member-status[data-tone=ok] { color: var(--green); }
@@ -208,6 +213,8 @@
 @media (max-width: 760px) {
   .creation-dialog:is(.network-manager,.network-subpage) { width: 100%; }
   :is(.network-member,.network-candidate) { min-height: 56px; }
+  .network-member-name:has(> [data-kind=route]) { grid-template-columns: minmax(0, 1fr); }
+  .network-member-name > [data-kind=route] { grid-area: auto; justify-self: start; max-width: 100%; margin: 1px 0 0; }
   :is(.network-secondary,.network-add-row,.network-actions > button,.network-candidate > button,.network-detail-row > button,.network-danger-row > .text-danger,.network-join-route > button,.network-notice > button,.network-text-button,.network-pending > .primary,.network-rename > button) { min-height: 44px; }
   .creation-dialog .network-refresh { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
   .network-empty > .primary,.network-add-section > .primary { min-height: 44px; }

@@ -4677,6 +4677,7 @@
   "添加与管理设备": "Add and manage devices",
   "手机、平板或电脑 · 显示连接二维码": "Phone, tablet or computer · Show connection QR code",
   "通过「{0}」为此网络添加设备。": "Add a device to this network through {0}.",
+  "此设备通过「{0}」连接这台主机": "This device reaches the host through {0}",
   "连接主机：{0}": "Connect to host: {0}",
   "管理访问设备": "Manage authorized devices",
   "选择新设备要连接的主机。二维码会使用所选主机的身份。": "Choose the host for the new device. The QR code will identify that host.",

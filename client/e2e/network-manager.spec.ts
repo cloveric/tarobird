@@ -133,6 +133,7 @@ for (const width of [320, 390, 1360]) test(`network overview stays compact and a
     await members.first().focus(); await page.keyboard.press("Enter");
     const detail = page.getByRole("dialog", { name: "example-mac", exact: true });
     await expect(detail).toContainText("公钥尾号");
+    await expect(detail.locator('[data-kind="authority"]')).toHaveText("协调");
     await expect(detail).toContainText("日常对话无需通过它转发");
     await detail.getByRole("button", { name: "返回设备与网络", exact: true }).click();
     await expect(members.first()).toBeFocused();
@@ -633,6 +634,35 @@ test("a confirmed shared rename closes the editor even when directory refresh fa
   } finally { await page.close(); await vite.close(); }
 });
 
+test("a member row says how this device reaches an online host, and only that", async ({ page }, info) => {
+  const vite = await fixture(page);
+  try {
+    await page.evaluate(() => {
+      const fixture = (window as any).networkFixture; fixture.overview(); fixture.localController(true);
+      fixture.reach(0, { name: "Direct", url: "http://127.0.0.1:8788" }); fixture.reach(1, { name: "Tailscale", url: "https://100.80.1.20:8788" });
+    });
+    const [local, other] = [overview(page).locator(".network-member").first(), overview(page).locator(".network-member").nth(1)];
+    const tag = other.locator('[data-kind="route"]');
+    await expect(other).toHaveAccessibleName("示例电脑 Tailscale 已连接");
+    await expect(tag).toHaveAttribute("title", "此设备通过「Tailscale」连接这台主机");
+    await expect(local).toHaveAccessibleName("example-mac 本机 已连接");
+    // The row follows a switch of routes and shows none without a connection.
+    await page.evaluate(() => (window as any).networkFixture.reach(1, { name: "Direct", url: "https://192.168.10.21:8788" }));
+    await expect(tag).toHaveText("主机直连");
+    await page.evaluate(() => (window as any).networkFixture.sourceOnline(false));
+    await expect(other).toHaveAccessibleName("示例电脑 离线");
+    // A long name of the user's own gives way to the host name and the state.
+    await page.evaluate(() => { const fixture = (window as any).networkFixture; fixture.sourceOnline(true); fixture.reach(1, { name: "VPS", url: "https://relay.example.com", label: "办公室备用中转线路（香港机房二号）" }); });
+    for (const width of [1200, 390, 320]) {
+      await page.setViewportSize({ width, height: 760 });
+      const fits = await other.evaluate(node => { const name = node.querySelector("strong")!, status = node.querySelector(".network-member-status")!, row = node.getBoundingClientRect(); return [name.scrollWidth <= name.clientWidth, status.getBoundingClientRect().right <= row.right, node.scrollWidth <= node.clientWidth]; });
+      expect(fits, String(width)).toEqual([true, true, true]);
+      await overview(page).screenshot({ path: info.outputPath(`route-tag-${width}.png`) });
+    }
+    expect(await inspectCalls(page)).toHaveLength(0);
+  } finally { await page.close(); await vite.close(); }
+});
+
 test("the summary names the network, its coordinator, counts and management state", async ({ page }) => {
   const vite = await fixture(page);
   try {
@@ -641,14 +671,15 @@ test("the summary names the network, its coordinator, counts and management stat
     await expect(summary.getByRole("heading", { name: "网络 我的网络", exact: true })).toBeVisible();
     await expect(summary.locator(".network-summary-meta")).toHaveText(/协调 example-mac.*2 台主机.*2 台在线/);
     await expect(summary.locator(".network-state")).toHaveText("正常");
-    await expect(overview(page).locator(".network-member").first()).toContainText("协调");
+    // The list itself ranks no computer above another.
+    await expect(overview(page).locator(".network-member").first()).not.toContainText("协调");
     await page.evaluate(() => (window as any).networkFixture.authorityAccess("member"));
     await expect(summary.locator(".network-state")).toHaveText("仅可查看");
     await page.evaluate(() => (window as any).networkFixture.offlineAuthority());
     await expect(summary.locator(".network-state")).toHaveText("协调主机离线");
     await expect(summary.locator(".network-summary-meta")).toContainText("1 台在线");
     await page.evaluate(() => (window as any).networkFixture.localController(true));
-    await expect(overview(page).locator(".network-member").first().locator(".network-tag")).toHaveText(["协调", "本机"]);
+    await expect(overview(page).locator(".network-member").first().locator(".network-tag")).toHaveText(["本机"]);
     expect(await inspectCalls(page)).toHaveLength(0);
   } finally { await page.close(); await vite.close(); }
 });
@@ -907,7 +938,7 @@ test("an opening host selects its network once without taking later selections a
     await expect(select).toHaveValue(/:network-fixture$/);
     await page.evaluate(() => (window as any).networkFixture.openFor(1));
     await expect(select).toHaveValue(/:other-network$/);
-    await expect(overview(page).locator(".network-member").first()).toContainText("协调");
+    await expect(overview(page).locator(".network-summary-meta")).toContainText("协调 ");
     await select.selectOption({ index: 0 });
     await expect(select).toHaveValue(/:network-fixture$/);
     await page.evaluate(() => { (window as any).networkFixture.sourceOnline(false); (window as any).networkFixture.sourceOnline(true); });

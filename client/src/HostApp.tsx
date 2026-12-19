@@ -1471,6 +1471,8 @@ function HostManager({ registry, entries, pool, close, add, settings, history }:
       setRemoval(undefined);
     } catch (e) { setError(step ? hostCleanupError(step) : e instanceof Error ? e.message : t("操作失败")); } finally { setBusy(false); }
   }
+  // The key tail only tells hosts of the same name apart; 「设备与网络」 shows it in the host's details.
+  const nameOf = (entry: ConnectedHost) => entry.host.name.normalize("NFKC").trim().toLowerCase();
   return <CreationDialog mobilePage title={t("此设备的连接")} close={close} closeLabel={t("关闭连接管理")} busy={busy} showHost={false} className="saved-host-manager">
     <p className="muted">{t("这些连接保存在此设备。移除连接不会让主机退出网络，也不会删除主机上的 Bot。")}</p>
     {!entries.length && <p className="settings-note">{t("还没有保存的主机连接。")}</p>}
@@ -1478,7 +1480,7 @@ function HostManager({ registry, entries, pool, close, add, settings, history }:
       const blocked = networkHostBlocked(entry, pool.localHostKey);
       const issue = savedHostIssue(entry, pool.localHostKey);
       return <section className="host-manager-row" aria-label={entry.host.name} key={entry.host.registrationId}>
-      <div className="saved-host-heading"><Monitor size={20} aria-hidden="true"/><div><strong>{entry.host.name}</strong><small>{t("公钥尾号 {0}", entry.host.publicKey.slice(-8))}</small></div><span className="saved-host-state">{issue ? issue.label : pairingState(entry.connection?.identity) ? pairingStateLabel(pairingState(entry.connection?.identity)!) : hostConnectionLabel(entry)}</span></div>
+      <div className="saved-host-heading"><Monitor size={20} aria-hidden="true"/><div><strong>{entry.host.name}</strong>{entries.some(other => other !== entry && nameOf(other) === nameOf(entry)) && <small>{t("公钥尾号 {0}", entry.host.publicKey.slice(-8))}</small>}</div><span className="saved-host-state">{issue ? issue.label : pairingState(entry.connection?.identity) ? pairingStateLabel(pairingState(entry.connection?.identity)!) : hostConnectionLabel(entry)}</span></div>
       {issue && <p className="muted">{issue.detail}</p>}
       <div className="quick-actions">
         {blocked && <button disabled={busy || !entry.connection} onClick={() => history(entry.host.id)}>{t("查看历史记录")}</button>}

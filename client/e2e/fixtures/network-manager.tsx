@@ -247,6 +247,8 @@ const entries = connections.map((connection, index) => ({ host: { id: runtimeHos
   failLeave(index: number, error: string) { connections[index]!.failLeave = error; },
   failRoutes(index: number, error: string) { connections[index]!.failRoutes = error; },
   routesWaiting(index: number) { connections[index]!.routesWaiting = true; },
+  /** The route this device currently uses to reach that host. */
+  reach(index: number, route: { name: string; url: string; label?: string }) { const state = connections[index]!.state as { route?: unknown }; state.route = route; connections[index]!.emit(); },
   sourceAccess(role: string) { connections[1]!.state.user.role = role; connections[1]!.emit(); },
   noShareableRoutes(index: number) {
     const connection = connections[index]!;

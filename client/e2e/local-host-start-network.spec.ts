@@ -14,7 +14,7 @@ test("the stopped coordinator's network status offers the local start entry", as
     await expect(summary.getByRole("status")).toHaveText("协调主机「macmini」就是这台电脑上的主机，目前已停用，所以暂时无法管理网络。启动后会自动重新连接。");
     const summaryStart = summary.getByRole("button", { name: "启动本机主机" });
     const members = page.getByRole("region", { name: "网络成员" });
-    await expect(members.getByRole("button", { name: /macmini.*协调.*本机.*本机主机已停用，App 不会自动重新启用。.*已停止/ })).toBeVisible();
+    await expect(members.getByRole("button", { name: /macmini.*本机.*本机主机已停用，App 不会自动重新启用。.*已停止/ })).toBeVisible();
     const rowStart = members.getByRole("button", { name: "启动本机主机" });
     // This desktop's stopped coordinator is a listed member, not "not joined";
     // another saved member without a connection keeps its existing place.
