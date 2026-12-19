@@ -12,6 +12,7 @@ import { HubHttpError } from "./http-error.js";
 import { NewConversation, conversationCreationError } from "./NewConversation.js";
 import { AutoHostDialog } from "./AutoHostDialog.js";
 import type { IntegrationFeature } from "./IntegrationRecommendations.js";
+import { isDesktop } from "./desktop-bridge.js";
 import { rememberFirstChat } from "./first-chat.js";
 import type { ConnectedHost } from "./host-connections.js";
 import type { Bot, HubConnection } from "./connection.js";
@@ -156,7 +157,7 @@ export function WorkspaceNewBot({ connection, opened, ...props }: {
   hostName?: string; localHost?: boolean; soleHost?: boolean; close: () => void; setup: (bot: Bot, features: IntegrationFeature[]) => void;
 }) {
   const chat = useCreatedBotChat(connection, opened);
-  return <NewBot {...props} connection={connection} chat={(bot, firstRun) => chat.start(bot, connection, firstRun)} chatBusy={chat.opening} chatError={chat.error}/>;
+  return <NewBot {...props} desktopPicker={isDesktop()} connection={connection} chat={(bot, firstRun) => chat.start(bot, connection, firstRun)} chatBusy={chat.opening} chatError={chat.error}/>;
 }
 
 /** Keep the text draft across hosts, but never carry a Bot ID, workspace, CLI,

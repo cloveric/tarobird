@@ -4,6 +4,7 @@ import { parseHTML } from "linkedom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { BotCatalog } from "../../src/client-protocol/bots.js";
 import type { Conversation } from "../../src/client-protocol/index.js";
+import { permissionOptions } from "../../src/state/permission-options.js";
 import type { Bot, HubConnection } from "../src/connection.js";
 import { WorkspaceNewBot } from "../src/HostCreation.js";
 import { setLocale } from "../src/i18n.js";
@@ -12,9 +13,10 @@ const saved = new Map<string, string>();
 const firstChat = () => saved.get("tarobird:first-chat:v1");
 
 vi.mock("../src/CreationDialog.js", () => ({
-  CreationDialog: ({ children, className }: { children: React.ReactNode; className?: string }) => <div className={className}>{children}</div>,
+  CreationDialog: ({ title, subtitle, children, className }: { title: string; subtitle?: string; children: React.ReactNode; className?: string }) => <div className={className} title={title} data-subtitle={subtitle}>{children}</div>,
 }));
 
+vi.mock("../src/EngineSettings.js", async load => ({ ...await load<object>(), EngineSettings: () => null }));
 // The created page offers it; this file covers creation, not the installer's polling.
 vi.mock("../src/LocalAsrSetup.js", () => ({ LocalAsrSetup: () => null }));
 
@@ -67,6 +69,7 @@ const render = async (connection: HubConnection, props: { localHost?: boolean; s
   return { opened, view };
 };
 const buttons = () => [...container.querySelectorAll(".new-bot-footer button")].map(button => button.textContent!.trim());
+const firstRunButtons = ["切换到完整设置（工作区 / 幕僚长 / 高级）", "创建并开始对话"];
 const button = (text: string) => [...container.querySelectorAll("button")].find(item => item.textContent!.trim() === text)!;
 const fill = async (name: string) => {
   const input = container.querySelector("input[required]") as HTMLInputElement;
@@ -84,7 +87,7 @@ it("creates the first local Bot and opens its chat in one step", async () => {
   const { connection, createBot, createConversation, change } = host();
   createConversation.mockImplementation(async () => { await Promise.resolve(); return conversation; });
   const { opened } = await render(connection);
-  expect(buttons()).toEqual(["创建并开始对话"]);
+  expect(buttons()).toEqual(firstRunButtons);
   await fill("研究助手");
   createBot.mockImplementation(async () => { await change({ bots: [bot] }); return bot; });
   expect(firstChat()).toBeUndefined();
@@ -160,9 +163,60 @@ it("decides once the host is online and keeps the answer", async () => {
   const fresh = host({ status: "connecting" });
   const { view } = await render(fresh.connection);
   await fresh.change({ status: "online" });
-  expect(buttons()).toEqual(["创建并开始对话"]);
+  expect(buttons()).toEqual(firstRunButtons);
   await fresh.change({ status: "connecting" });
   await fresh.change({ status: "online", bots: [bot] });
   await view({ soleHost: false });
+  expect(buttons()).toEqual(firstRunButtons);
+});
+
+const permissions = { defaultChoice: "bypass", choices: permissionOptions("codex") } as const;
+const sections = () => ({
+  title: container.querySelector("[title]")!.getAttribute("title"),
+  permission: (container.querySelector(".permission-select select") as HTMLSelectElement | null)?.value,
+  superagent: !!container.querySelector(".new-bot-role"), workspace: !!container.querySelector(".new-bot-directory"),
+  advanced: !!container.querySelector(".bot-fields > details"), paths: !!container.querySelector(".new-bot-engine-settings"),
+});
+const withEverything = { dispatchAvailable: true, engineSettingsAvailable: true } as Partial<HubConnection["state"]>;
+
+it("starts the first Bot from a short card and switches to the full form once", async () => {
+  catalog.engines[0]!.permissions = permissions as never;
+  const { connection, createBot } = host(withEverything);
+  await render(connection);
+  expect(sections()).toEqual({ title: "创建你的第一个 Bot", permission: "bypass", superagent: false, workspace: false, advanced: false, paths: false });
+  expect(container.querySelector(".new-bot-model")).toBeTruthy();
+  await fill("研究助手");
+  const name = container.querySelector("input[required]") as HTMLInputElement;
+  // The engine was found, so the card does not ask to install it.
+  const notes = () => [...container.querySelectorAll(".new-bot-cli, .permission-select > p")].map(item => item.textContent);
+  expect(notes()).toEqual(["已检测到 Codex。第一次对话前，请先在终端里登录。", "跳过工具权限确认，并允许工作区以外的访问。想更严格可在上面改。"]);
+  await act(async () => { button("切换到完整设置（工作区 / 幕僚长 / 高级）").click(); });
+  expect(sections()).toEqual({ title: "新建 Bot", permission: "bypass", superagent: true, workspace: true, advanced: true, paths: true });
+  expect(notes()).toEqual([expect.stringContaining("安装此引擎的 CLI"), "跳过工具权限确认，并允许工作区以外的访问。", expect.stringMatching(/^默认：/)]);
+  // The same form grew around the draft; there is no switch back.
+  expect(container.querySelector("input[required]")).toBe(name);
+  expect(name.value).toBe("研究助手");
+  expect(container.querySelector(".first-bot-full")).toBeNull();
   expect(buttons()).toEqual(["创建并开始对话"]);
+  await submit();
+  expect(createBot).toHaveBeenCalledWith(expect.objectContaining({ name: "研究助手", permission: "bypass", workspace: "" }));
+  delete catalog.engines[0]!.permissions;
+});
+
+it("locks the switch while a creation is uncertain", async () => {
+  const { connection, createBot } = host(withEverything);
+  createBot.mockRejectedValueOnce(new Error("socket_closed"));
+  await render(connection);
+  await fill("研究助手");
+  const full = () => container.querySelector(".first-bot-full") as HTMLButtonElement;
+  expect(full().disabled).toBe(false);
+  await submit();
+  expect(full().disabled).toBe(true);
+  expect(container.querySelector(".new-bot-submit")?.textContent).toContain("重试创建");
+});
+
+it("gives later Bots the full form at once", async () => {
+  await render(host({ ...withEverything, bots: [{ ...bot, id: "bot_0" }] }).connection);
+  expect(sections()).toMatchObject({ title: "新建 Bot", superagent: true, workspace: true, advanced: true, paths: true });
+  expect(container.querySelector(".first-bot-full")).toBeNull();
 });

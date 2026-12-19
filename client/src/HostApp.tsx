@@ -53,6 +53,7 @@ import { prepareLocalController, recoverLocalController, startLocalHost, watchLo
 import { LocalControllerStartupError, type StartupAttempt } from "./startup-diagnostics.js";
 import { StartupFailure } from "./StartupFailure.js";
 import { HostCreation, usePhoneQuickChat, type CreationTarget } from "./HostCreation.js";
+import { FirstBotOffer } from "./FirstBotOffer.js";
 import { isDesktopDevice } from "./desktop-layout.js";
 import type { IntegrationFeature } from "./IntegrationRecommendations.js";
 import { AutoHostDialog } from "./AutoHostDialog.js";
@@ -1297,6 +1298,10 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   const continueJoin = () => { if (!joinSource || !joinTarget) return; setInitialJoin({ hostId: joinSource.host.id, networkHostId: joinTarget.host.id }); setManaging(true); };
   const unfinishedJoin = joinSource && joinTarget && !joinedIntent && canOfferDesktopJoin(joinSource.connection?.state.network, joinSource.host.publicKey, joinTarget.host.publicKey) && !joinTarget.connection?.identity.pendingPairing;
   const networkNotice = unfinishedJoin ? <div className="network-change-notice" role="status"><span>{t("这台电脑尚未加入「{0}」的网络。本机 Bot 尚未向该网络开放；已配对的远程主机在线时仍可使用。", joinTarget!.host.name)}</span><button onClick={continueJoin}>{t("继续加入网络")}</button><button onClick={() => rememberJoin(undefined)}>{t("暂不加入")}</button></div> : state.hosts.some(entry => entry.connection?.state.networkChange) ? <div className="network-change-notice" role="status"><span>{t("主机网络已变更，请确认后同步其他主机。")}</span><button onClick={() => setManaging(true)}>{t("查看变更")}</button></div> : undefined;
+  // First use only: another host, a pending join or any open surface means the
+  // user is already doing something else.
+  const onlyHost = isDesktop() && localHostKey && state.hosts.length === 1 && state.hosts[0]!.host.publicKey === localHostKey ? state.hosts[0] : undefined;
+  const firstBotHost = onlyHost?.host.state === "ready" && !loading && !joinIntent && !pairingVisible && !managing && !connections && !adhd && !teamworkOpen && !usageOverviewOpen && !overviewBoardOpen && !hostCreation && !chooseCreation ? onlyHost : undefined;
   const boardSettingsHost = allHosts.find(entry => entry.host.registrationId === boardConnectionSettings && entry.connection && !networkHostBlocked(entry, localHostKey));
   const networkDeviceHost = state.hosts.find(entry => entry.host.publicKey === networkDeviceHostKey && entry.connection && !entry.host.networkBlocked);
   if (loading) return <div className="loading-screen"><BrandMark/><span><LoaderCircle className="spin" size={16}/>{t("正在打开 TaroBird…")}</span></div>;
@@ -1392,6 +1397,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     {boardEntryPending && <div className="adhd-entry-notice" role="status"><span>{t("正在保存草稿…")}</span><button onClick={() => setBoardEntryPending(false)}>{t("取消")}</button></div>}
     {boardEntryConfirm && <CreationDialog title={t("有草稿尚未保存")} close={cancelBoardEntry} showHost={false} className="adhd-leave-dialog"><p>{state.hosts.filter(entry => workspaceLocks[entry.host.registrationId]?.dirty).map(entry => entry.host.name).join(" · ")}</p><p>{t("关闭后，未保存的文字或附件修改将丢失。已保存的内容和正在运行的任务会保留。")}</p><footer><button className="primary" onClick={cancelBoardEntry}>{t("继续编辑")}</button><button className="text-danger" disabled={workspaceLocked || state.hosts.some(entry => workspaceLocks[entry.host.registrationId]?.saving)} onClick={() => { setBoardEntryConfirm(false); continueBoardEntry(true); }}>{t("放弃未保存的修改")}</button></footer></CreationDialog>}
     {quickChat.dialog}
+    {firstBotHost?.connection && <FirstBotOffer connection={firstBotHost.connection} hostKey={localHostKey} open={() => create("bot")}/>}
     {hostCreation && <HostCreation initial={hostCreation} hosts={hosts} soleHost={state.hosts.length === 1} localHostKey={isDesktop() ? localHostKey : undefined}
       loadBalancing={preferences.loadBalancing} recentAssignments={recentBalancedHosts}
       onAssigned={id => setRecentBalancedHosts(old => [...old.slice(-9), id])}

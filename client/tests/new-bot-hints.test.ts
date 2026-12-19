@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BotCatalog } from "../../src/client-protocol/bots.js";
-import { formatUnavailableEngineList, unavailableEngines } from "../src/new-bot-hints.js";
+import { formatUnavailableEngineList, newBotDetectedHint, unavailableEngines } from "../src/new-bot-hints.js";
 
 function engineEntry(id: BotCatalog["engines"][number]["id"], available: boolean): BotCatalog["engines"][number] {
   return { id, available, models: [{ id: "", efforts: [""] }], defaultModel: "", defaultEffort: "" };
@@ -59,5 +59,13 @@ describe("New Bot unavailable engine hints", () => {
     expect(summary.allUnavailable).toBe(false);
     expect(summary.partialUnavailable).toBe(false);
     expect(summary.unavailableIds).toEqual([]);
+  });
+});
+
+describe("the note for an engine that was found", () => {
+  it("names the engine and only mentions the terminal where signing in happens there", () => {
+    expect(newBotDetectedHint("claude")).toBe("已检测到 Claude Code。第一次对话前，请先在终端里登录。");
+    expect(newBotDetectedHint("deepseek")).toBe("已检测到 DeepSeek。第一次对话前，请先完成登录或 API 密钥配置。");
+    expect(newBotDetectedHint("custom-acp", "My Agent")).toBe("已检测到 My Agent。第一次对话前，请先完成登录或 API 密钥配置。");
   });
 });

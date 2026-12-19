@@ -17,7 +17,6 @@ for (const choice of ["skip", "configure", "configure-delayed"] as const) test(`
     await page.goto(fixture.origin + "__novice");
     await page.getByRole("button", { name: "将这台电脑设为主机", exact: true }).click();
     await waitForClientOnline(page);
-    await clickAppAction(page, "新建 Bot");
     await page.getByLabel("Bot 名称", { exact: true }).fill("本机助手");
     await newBotEngine(page).selectOption("codex");
     // The first Bot opens its chat directly. The created page, with its

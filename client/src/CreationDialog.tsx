@@ -7,7 +7,7 @@ import { useDialogDrag } from "./dialog-drag.js";
 import { useSettingsPageViewport } from "./SettingsPageHeader.js";
 import "./settings-dialog.css";
 
-export function CreationDialog({ title, children, hostRail, inlineHost, hostLocked, headerActions, close, onBack, busy = false, closeLabel, returnFocus, initialFocus, describedBy, back = false, movable = false, mobilePage = false, showHost = true, className = "", onPaste, onDragOver, onDrop }: { title: string; describedBy?: string; children: ReactNode; hostRail?: ReactNode; inlineHost?: boolean; hostLocked?: boolean; headerActions?: ReactNode; close: () => void; onBack?: () => void; busy?: boolean; back?: boolean; movable?: boolean; mobilePage?: boolean; showHost?: boolean; closeLabel?: string; returnFocus?: RefObject<HTMLElement | null>; className?: string; onPaste?: ClipboardEventHandler<HTMLDialogElement>; onDragOver?: DragEventHandler<HTMLDialogElement>; onDrop?: DragEventHandler<HTMLDialogElement>; initialFocus?: RefObject<HTMLElement | null> }) {
+export function CreationDialog({ title, subtitle, titleArt, children, hostRail, inlineHost, hostLocked, headerActions, close, onBack, busy = false, closeLabel, returnFocus, initialFocus, describedBy, back = false, movable = false, mobilePage = false, showHost = true, className = "", onPaste, onDragOver, onDrop }: { title: string; /** Optional line and picture beside the title. */ subtitle?: string; titleArt?: string; describedBy?: string; children: ReactNode; hostRail?: ReactNode; inlineHost?: boolean; hostLocked?: boolean; headerActions?: ReactNode; close: () => void; onBack?: () => void; busy?: boolean; back?: boolean; movable?: boolean; mobilePage?: boolean; showHost?: boolean; closeLabel?: string; returnFocus?: RefObject<HTMLElement | null>; className?: string; onPaste?: ClipboardEventHandler<HTMLDialogElement>; onDragOver?: DragEventHandler<HTMLDialogElement>; onDrop?: DragEventHandler<HTMLDialogElement>; initialFocus?: RefObject<HTMLElement | null> }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const header = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -52,7 +52,9 @@ export function CreationDialog({ title, children, hostRail, inlineHost, hostLock
     <header ref={header}>
       {(mobilePage || inlineHost) && <button ref={backButton} type="button" className={inlineHost ? "icon-button" : "icon-button settings-dialog-back"}
         disabled={busy} aria-label={onBack || inlineHost ? t("返回") : closeLabel ?? t("返回")} onClick={onBack ?? close}><ArrowLeft size={20}/></button>}
-      <h2 ref={heading} tabIndex={-1}>{title}</h2>
+      {subtitle ? <div className="creation-intro">{titleArt && <img src={titleArt} alt="" draggable={false}/>}
+        <div><h2 ref={heading} tabIndex={-1}>{title}</h2><p>{subtitle}</p></div></div>
+        : <h2 ref={heading} tabIndex={-1}>{title}</h2>}
       {!inlineHost && <button ref={closeButton} type="button" className={`icon-button${mobilePage ? " settings-dialog-close" : ""}`} disabled={busy}
         aria-label={closeLabel ?? t("关闭新建对话")} onClick={close}>{back ? <ArrowLeft size={20}/> : <X size={20}/>}</button>}
       {inlineHost && hostRail && <fieldset className="phone-creation-picker" disabled={busy || hostLocked}>{hostRail}</fieldset>}

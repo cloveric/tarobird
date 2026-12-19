@@ -18,8 +18,7 @@ async function withFirstChat(page: Page, run: (local: Awaited<ReturnType<typeof 
     await page.goto(fixture.origin + "__novice");
     await page.getByRole("button", { name: "将这台电脑设为主机", exact: true }).click();
     await waitForClientOnline(page);
-    await clickAppAction(page, "新建 Bot");
-    const form = page.getByRole("dialog", { name: "新建 Bot", exact: true });
+    const form = page.getByRole("dialog", { name: "创建你的第一个 Bot", exact: true });
     await form.getByLabel("Bot 名称", { exact: true }).fill("研究助手");
     await newBotEngine(form).selectOption("codex");
     await form.getByRole("button", { name: "创建并开始对话", exact: true }).click();

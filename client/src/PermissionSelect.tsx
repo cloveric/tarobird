@@ -4,8 +4,10 @@ import type { PermissionChoice, PermissionOption } from "../../src/state/permiss
 import { t } from "./i18n.js";
 import "./phone-bot-role.css";
 
-export function PermissionSelect({ value, choices, defaultChoice, disabled, change, phone }: {
+export function PermissionSelect({ value, choices, defaultChoice, disabled, change, phone, brief }: {
   value: PermissionChoice; choices: PermissionOption[]; defaultChoice: PermissionChoice; disabled?: boolean; change: (value: PermissionChoice) => void; phone?: boolean;
+  /** One line under the field instead of two, for the first-Bot card. */
+  brief?: boolean;
 }) {
   const descriptionId = useId();
   const selected = choices.find(option => option.id === value);
@@ -42,7 +44,7 @@ export function PermissionSelect({ value, choices, defaultChoice, disabled, chan
     <label>{t("权限与批准")}<select aria-label={t("权限与批准")} value={value} disabled={disabled} onChange={event => change(event.target.value as PermissionChoice)}>
       {options}
     </select></label>
-    <p className="muted" role="note">{selected && t(selected.description)}</p>
-    <p className="muted">{t("默认：{0}。可按需选择更严格的审批方式。", t(choices.find(option => option.id === defaultChoice)?.label ?? ""))}</p>
+    <p className="muted" role="note">{selected && (brief && selected.id !== "normal" ? t("{0}想更严格可在上面改。", t(selected.description)) : t(selected.description))}</p>
+    {!brief && <p className="muted">{t("默认：{0}。可按需选择更严格的审批方式。", t(choices.find(option => option.id === defaultChoice)?.label ?? ""))}</p>}
   </div>;
 }
