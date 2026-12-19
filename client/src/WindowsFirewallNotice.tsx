@@ -5,6 +5,12 @@ import { writeClipboardText } from "./clipboard-write.js";
 import { isDesktop, openWindowsNetworkSettings } from "./desktop-bridge.js";
 import { t, useLocale } from "./i18n.js";
 
+/** Other devices probably cannot reach this computer's listener yet. */
+export function windowsFirewallNeedsAttention(status?: WindowsFirewallStatus): status is Extract<WindowsFirewallStatus, { supported: true }> {
+  if (!status?.supported || status.networkCategory === "domain") return false;
+  return status.networkCategory === "public" || status.privateFirewallEnabled && (!status.ruleAllowed || status.blockingRuleDetected);
+}
+
 export function WindowsFirewallNotice({
   status,
   hasFallback = false,
@@ -17,13 +23,10 @@ export function WindowsFirewallNotice({
   const [openingSettings, setOpeningSettings] = useState(false);
   const [openFailed, setOpenFailed] = useState(false);
 
-  if (!status?.supported) return null;
-  if (status.networkCategory === "domain") return null;
+  if (!windowsFirewallNeedsAttention(status)) return null;
 
   const isPublic = status.networkCategory === "public";
   const blocked = status.blockingRuleDetected;
-  const needsRule = !isPublic && status.privateFirewallEnabled && (!status.ruleAllowed || blocked);
-  if (!isPublic && !needsRule) return null;
 
   const command = status.recommendedCommand
     ?? `New-NetFirewallRule -DisplayName "TaroBird Hub" -Direction Inbound -Protocol TCP -LocalPort ${status.port} -Profile Private -Action Allow`;

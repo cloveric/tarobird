@@ -8,7 +8,7 @@ for (const approvalView of ["foreground", "background", "controller-only", "netw
   const fixture = await noviceNetworkFixture();
   let releaseNetwork!: () => void;
   const networkReady = new Promise<void>(resolve => { releaseNetwork = resolve; });
-  if (approvalView === "network-loading") await page.route(/\/__novice\/proxy\/[12]\/api\/network$/, async route => { await networkReady; await route.continue().catch(() => {}); });
+  if (approvalView === "network-loading") await page.route(/\/__novice\/proxy\/[12]\/api\/network(\?.*)?$/, async route => { await networkReady; await route.continue().catch(() => {}); });
   const context = await browser.newContext({ serviceWorkers: "block" }), phone = await context.newPage();
   try {
     await phone.setViewportSize({ width: 390, height: 844 });
@@ -73,26 +73,22 @@ for (const approvalView of ["foreground", "background", "controller-only", "netw
     await page.reload();
     await page.getByRole("button", { name: "继续加入网络", exact: true }).click();
     await expect(join).toBeVisible();
-    await expect(join.getByRole("checkbox")).toBeDisabled();
-    await expect(join.getByRole("button", { name: "准备本机连接线路", exact: true })).toBeEnabled();
-    await join.getByRole("button", { name: "准备本机连接线路", exact: true }).click();
-    await expect(join.getByText("已共享 1 条线路", { exact: true })).toHaveCount(2);
-    expect((await fixture.hubs[1]!.network.view()).host.routes).toHaveLength(1);
-    // The owner can correct a LAN choice without leaving the join flow.
-    await join.getByText("更换本机连接方式", { exact: true }).click();
+    const go = join.getByRole("button", { name: "开启连接并加入", exact: true });
+    await expect(join.getByRole("checkbox")).not.toBeChecked();
+    await expect(go).toBeDisabled();
+    // The way to connect is chosen in the same place, before the consent.
     await join.getByRole("button", { name: "Tailscale 异地连接", exact: true }).click();
-    await expect(join.getByRole("button", { name: "准备 Tailscale 线路", exact: true })).toBeVisible();
-    await join.getByText("更换本机连接方式", { exact: true }).click();
+    await expect(join.getByText(/^确认后会先开启本机连接线路（Tailscale 异地连接），再加入。/)).toBeVisible();
+    await join.getByRole("button", { name: "同一 Wi-Fi", exact: true }).click();
     await join.getByRole("checkbox").check();
-    await expect(join.getByRole("button", { name: /^确认加入/ })).toBeEnabled();
+    await go.click();
     // A genuinely changed directory requires another explicit review, never an auto retry.
-    await join.getByRole("button", { name: /^确认加入/ }).click();
-    if (await join.isVisible() && await join.getByRole("alert").count()) {
-      await expect(join.getByRole("alert")).toContainText("网络成员已变化");
-      await join.getByRole("checkbox").check(); await join.getByRole("button", { name: /^确认加入/ }).click();
-    }
+    const changed = join.getByRole("alert").filter({ hasText: "网络成员已变化" });
+    await expect.poll(async () => await changed.count() > 0 || !await join.count(), { timeout: 30_000 }).toBe(true);
+    if (await join.count()) { await join.getByRole("checkbox").check(); await join.getByRole("button", { name: /^确认加入/ }).click(); }
     await expect(join).toHaveCount(0);
     await expect(page.getByRole("status").filter({ hasText: "已加入" })).toBeVisible();
+    expect((await fixture.hubs[1]!.network.view()).host.routes).toHaveLength(1);
     const localKey = fixture.hubs[1]!.auth.publicKey;
     await expect.poll(async () => (await fixture.hubs[0]!.network.view()).membership?.manifest.hosts.find(host => host.publicKey === localKey)?.state).toBe("active");
     await phone.getByRole("button", { name: "完成", exact: true }).click();

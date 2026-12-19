@@ -144,3 +144,57 @@ describe("first port allocation after an interface disappears", () => {
     expect(verifyNetworkRoute).not.toHaveBeenCalled();
   });
 });
+
+describe("opening the connection while Bots work", () => {
+  const ask = { ifBusy: "report" } as const;
+  const run = { botId: "bot_a", type: "run", count: 1 }, approval = { botId: "bot_b", type: "approval", count: 1 }, worker = { botId: "bot_c", type: "worker", count: 1 };
+  /** A running host that reports `blockers` while it is draining. */
+  function host(blockers: unknown[] = [], state: Record<string, unknown> = {}) {
+    const seen: string[] = []; let drainId: string | undefined;
+    vi.mocked(inspectHubService).mockImplementation(async (_directory, action = "status", options = {}) => {
+      if (action !== "status") seen.push(action);
+      if (action === "drain") drainId = options.drainId;
+      if (action === "drain-cancel") drainId = undefined;
+      return { running: true, pid: 2000000001, publicKey: key, url: "http://127.0.0.1:1", version: "1.11.6", controlCapabilities: ["drain", "drain-renew", "drain-cancel", "drained-stop"],
+        draining: !!drainId, ...drainId ? { drainId, ...blockers.length ? { drainBlockers: blockers } : {} } : {}, drained: !!drainId && !blockers.length, ...state } as Awaited<ReturnType<typeof inspectHubService>>;
+    });
+    return seen;
+  }
+  const files = async () => [await readFile(path.join(directory, "config.json"), "utf8"), await readFile(path.join(directory, "desktop-network-port.json"), "utf8").catch(() => "")];
+
+  it("restarts an idle host under a drain lease", async () => {
+    const seen = host();
+    expect(await desktopHost("network", directory, "unused", ask)).toMatchObject({ running: true, routes: expect.any(Array) });
+    expect(hubServiceCommand).toHaveBeenCalledExactlyOnceWith("restart", directory, "unused", { requireDrained: true, drainedStop: { drainId: expect.any(String), pid: 2000000001, publicKey: key } });
+    expect(seen).toEqual(["drain", "drain-cancel"]);
+  });
+
+  it("reports the working Bots, changes nothing and lets them go on", async () => {
+    const seen = host([run, { ...run, type: "queue" }, approval, worker]), before = await files();
+    const result = await desktopHost("network", directory, "unused", ask);
+    expect(result).toMatchObject({ running: true, publicKey: key, busy: { bots: 2, needsAnswer: true } });
+    expect(result).not.toHaveProperty("routes");
+    expect(hubServiceCommand).not.toHaveBeenCalled(); expect(seen).toEqual(["drain", "drain-cancel"]);
+    expect(await files()).toEqual(before);
+  });
+
+  it.each([["another operation already waits for this host", { draining: true, drainId: "other" }], ["a host that cannot prove it is idle", { controlCapabilities: ["stop"] }]])("asks instead of guessing: %s", async (_name, state) => {
+    const seen = host([], state);
+    expect(await desktopHost("network", directory, "unused", ask)).toMatchObject({ busy: { bots: 0, needsAnswer: false } });
+    expect(hubServiceCommand).not.toHaveBeenCalled(); expect(seen).toEqual([]);
+  });
+
+  it("restarts at once when the user chose that, and never asks when nothing has to restart", async () => {
+    const seen = host([run]);
+    await desktopHost("network", directory, "unused");
+    expect(hubServiceCommand).toHaveBeenCalledExactlyOnceWith("restart", directory, "unused", {});
+    vi.mocked(hubServiceCommand).mockClear();
+    expect(await desktopHost("network", directory, "unused", ask)).toMatchObject({ routes: expect.any(Array) });
+    expect(hubServiceCommand).toHaveBeenCalledExactlyOnceWith("start", directory, "unused"); expect(seen).toEqual([]);
+  });
+
+  it("is not an option of stop", async () => {
+    await expect(desktopHost("stop", directory, "unused", ask)).rejects.toThrow("host_if_busy_only_network");
+    expect(hubServiceCommand).not.toHaveBeenCalled();
+  });
+});

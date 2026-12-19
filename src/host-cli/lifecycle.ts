@@ -46,16 +46,18 @@ export async function captureDrainedStopGuard(directory: string, drainId?: strin
   const status = await inspectHubService(directory);
   if (!status.running) return;
   if (!drainId || status.drainId !== drainId) throw drainOwnedError(status.drainLeaseExpiresAt);
-  if (!status.drained || !status.controlCapabilities?.includes("drained-stop")) throw new Error("host_drain_stop_unsupported_or_unfinished");
+  if (!status.drained || !status.controlCapabilities?.includes("drained-stop")) throw Object.assign(new Error("host_drain_stop_unsupported_or_unfinished"), { code: "host_drain_unsupported" });
   return { drainId, pid: status.pid, publicKey: status.publicKey };
 }
 
-export async function waitForHostIdle(directory: string, timeoutMs = 300_000, signal?: AbortSignal): Promise<string | undefined> {
+/** With `blockedAfterMs`, running work reported for that long ends the wait, with
+ * its reasons on the error. Idle workers still get `timeoutMs` to exit. */
+export async function waitForHostIdle(directory: string, timeoutMs = 300_000, signal?: AbortSignal, blockedAfterMs?: number): Promise<string | undefined> {
   if (signal?.aborted) throw new Error("等待已取消，未强制停止或更新。");
   const initial = await inspectHubService(directory);
   if (!initial.running) return;
   if (signal?.aborted) throw new Error("等待已取消，未强制停止或更新。");
-  if (initial.drained === undefined || !initial.controlCapabilities?.includes("drain-renew")) throw new Error("当前主机不支持带租约的安全等待。请在任务结束后手动停止旧版主机，再启动新版。");
+  if (initial.drained === undefined || !initial.controlCapabilities?.includes("drain-renew")) throw Object.assign(new Error("当前主机不支持带租约的安全等待。请在任务结束后手动停止旧版主机，再启动新版。"), { code: "host_drain_unsupported" });
   if (initial.draining) throw drainOwnedError(initial.drainLeaseExpiresAt);
   const waitStarted = Date.now();
   if (!drainCountsNativeBackground(initial.version)) {
@@ -67,7 +69,7 @@ export async function waitForHostIdle(directory: string, timeoutMs = 300_000, si
       // A cancellation during the read must not be followed by a drain request.
       if (signal?.aborted) throw new Error("等待已取消，未强制停止或更新。");
       if (!work.length) break;
-      const remaining = waitStarted + timeoutMs - Date.now();
+      const remaining = waitStarted + (blockedAfterMs ?? timeoutMs) - Date.now();
       if (remaining <= 0) throw Object.assign(new Error(`任务仍未收尾，未强制停止或更新。${legacyWorkDetail(initial.version, work)}`), { code: "host_drain_busy" });
       await new Promise(resolve => setTimeout(resolve, Math.min(1000, remaining)));
       if (signal?.aborted) throw new Error("等待已取消，未强制停止或更新。");
@@ -78,7 +80,7 @@ export async function waitForHostIdle(directory: string, timeoutMs = 300_000, si
   try {
     const requested = drainId ? await inspectHubService(directory, "drain", { drainId }) : initial;
     if (requested.running && requested.controlError) throw requested.controlError === "host_drain_owned" ? drainOwnedError(requested.drainLeaseExpiresAt) : new Error(requested.controlError);
-    const deadline = Date.now() + budget; let renewAt = Date.now() + 5000;
+    const deadline = Date.now() + budget, blockedAt = blockedAfterMs === undefined ? Infinity : Date.now() + blockedAfterMs; let renewAt = Date.now() + 5000;
     for (;;) {
       if (signal?.aborted) throw new Error("等待已取消，未强制停止或更新。");
       if (drainId && Date.now() >= renewAt) {
@@ -90,7 +92,8 @@ export async function waitForHostIdle(directory: string, timeoutMs = 300_000, si
       if (!status.running) return drainId;
       if (!status.draining || (drainId && status.drainId !== drainId)) throw new Error("收尾操作已被其他请求改变，未强制停止或更新。");
       if (status.drained) return drainId;
-      if (Date.now() >= deadline) throw Object.assign(new Error(`任务仍未收尾，未强制停止或更新。${drainWaitDetail(status.drainBlockers)}`), { code: "host_drain_busy" });
+      const blocked = Date.now() >= blockedAt && !!status.drainBlockers?.some(item => item.type !== "worker");
+      if (blocked || Date.now() >= deadline) throw Object.assign(new Error(`任务仍未收尾，未强制停止或更新。${drainWaitDetail(status.drainBlockers)}`), { code: "host_drain_busy", blockers: status.drainBlockers });
       await new Promise(resolve => setTimeout(resolve, 250));
     }
   } catch (error) {
@@ -101,7 +104,7 @@ export async function waitForHostIdle(directory: string, timeoutMs = 300_000, si
       if (resumed.running && resumed.controlError === "host_drain_owned") throw new Error(`${String(error)} 其他请求的收尾操作保持不变。`);
       if (resumed.running && (resumed.controlError || resumed.draining)) throw new Error(`${String(error)} 恢复接收任务失败；请执行 host drain-cancel。`);
       const wrapped = new Error(`${error instanceof Error ? error.message : String(error)} 已恢复接收任务。`);
-      if (error && typeof error === "object" && "code" in error && error.code === "host_drain_busy") Object.assign(wrapped, { code: error.code });
+      if (error && typeof error === "object" && "code" in error && error.code === "host_drain_busy") Object.assign(wrapped, { code: error.code, ..."blockers" in error && error.blockers ? { blockers: error.blockers } : {} });
       throw wrapped;
     }
     throw error;

@@ -811,3 +811,25 @@ test("Issue #369 R3: older Host without share-direct hides switch button with up
   await page.getByRole("button", { name: "刷新状态", exact: true }).click();
   await expect(page.getByRole("button", { name: "改为向网络共享局域网线路", exact: true })).toHaveCount(0);
 });
+
+for (const entry of [{ name: "adding a device", render: "render", open: "生成局域网二维码" }, { name: "the connection settings", render: "renderSettings", first: "Tailscale 未开启", open: "开启 Tailscale 访问" }])
+  test(`opening the connection from ${entry.name} asks before it interrupts running work`, async ({ page }) => {
+    const opened = () => page.evaluate(() => (window.tailscaleFixture as any).state.opened as unknown[]);
+    await page.evaluate(render => { const f = window.tailscaleFixture as any; f.state.busy = { bots: 1, needsAnswer: false }; f[render](); }, entry.render);
+    if (entry.first) await page.getByRole("button", { name: entry.first, exact: true }).click();
+    await page.getByRole("button", { name: entry.open, exact: true }).click();
+    const question = page.getByRole("dialog", { name: "有 Bot 正在工作", exact: true });
+    await expect(question).toContainText("1 个 Bot 正在工作。");
+    await question.getByRole("button", { name: "返回", exact: true }).click();
+    await expect(question).toHaveCount(0);
+    expect(await opened()).toEqual([]);
+
+    // The work ends while the window waits: the connection opens by itself.
+    await page.getByRole("button", { name: entry.open, exact: true }).click();
+    await question.getByRole("button", { name: "等手头任务跑完再开启", exact: true }).click();
+    const waiting = page.getByRole("dialog", { name: "正在等手头任务跑完", exact: true });
+    await expect(waiting).toContainText("做完后会自动开启。");
+    await page.evaluate(() => { (window.tailscaleFixture as any).state.busy = undefined; });
+    await expect(waiting).toHaveCount(0, { timeout: 15_000 });
+    expect(await opened()).toEqual([{ ifBusy: "report" }]);
+  });

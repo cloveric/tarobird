@@ -8,6 +8,7 @@ import { WindowsFirewallNotice } from "./WindowsFirewallNotice.js";
 import { describeNetworkCandidate } from "./network-address-label.js";
 import { connectionPairingPayload } from "./pairing-link.js";
 import { routeSelfCheckConflictMessage } from "./route-self-check.js";
+import { HostBusyDialog } from "./HostBusyDialog.js";
 import { useDesktopHostAccess, type DesktopHostAccessReady } from "./useDesktopHostAccess.js";
 import { t, useLocale } from "./i18n.js";
 import "./desktop-host.css";
@@ -33,6 +34,7 @@ export function DesktopHostInvite({
   // Apps up to 1.6.0 read only a v1 code (one direct address) and call any
   // other code damaged, so several candidates are the owner's explicit choice.
   const [multiAddress, setMultiAddress] = useState(false);
+  const access = useDesktopHostAccess({ hubKey, connection, purpose, disabled, busyChange, onReady });
   const {
     method,
     chooseMethod,
@@ -49,7 +51,7 @@ export function DesktopHostInvite({
     unavailableRouteCount,
     error,
     prepare,
-  } = useDesktopHostAccess({ hubKey, connection, purpose, disabled, busyChange, onReady });
+  } = access;
   const selectedRoute = routes[selected];
   const candidateByUrl = new Map(candidates.map(item => [item.url, item]));
   const recommendedUrl = candidates.find(item => !item.demoted && !item.virtualBridge)?.url;
@@ -86,7 +88,7 @@ export function DesktopHostInvite({
        three loose paragraphs in three text styles. */}
     {(() => {
       const notes = [
-        ...(!compact || !routes.length ? [t("TaroBird 主机服务会短暂重启（不是重启电脑），正在运行的 Bot 任务会被中断，请先等它们结束。只在首次开启或网络变化时发生。")] : []),
+        ...(!compact || !routes.length ? [t("TaroBird 主机服务会短暂重启（不是重启电脑）。若有 Bot 正在工作，会先让你选择。只在首次开启或网络变化时发生。")] : []),
         ...(purpose === "network" ? [t("本机开启加密连接，把地址共享给网络成员；不改防火墙，仍只有授权设备能访问。")] : []),
         ...(!compact ? [t("已配对的管理设备在线时会自动收到新线路；旧地址都连不上时，再扫码更新。")] : []),
       ];
@@ -116,5 +118,6 @@ export function DesktopHostInvite({
     {routeConflicts.map(conflict => <p key={conflict.url} className="settings-warning" role="alert">{routeSelfCheckConflictMessage(conflict)}</p>)}
     {unavailableRouteCount > 0 && <p className="settings-note" role="status">{t("{0} 个地址暂未就绪，已显示可用地址。", unavailableRouteCount)}</p>}
     {error && <p className="error-text" role="alert">{error}</p>}
+    <HostBusyDialog access={access}/>
   </section>;
 }

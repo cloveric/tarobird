@@ -61,3 +61,11 @@ label.pairing-qr-compat input[type="checkbox"] { width: 16px; height: 16px; min-
 .windows-firewall-command code { flex: 1; min-width: 0; padding: 6px 8px; border-radius: 6px; background: var(--surface, transparent); border: 1px solid var(--border); font-size: 11px; overflow-wrap: anywhere; user-select: all; }
 .windows-firewall-command button { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px; min-height: 34px; font-size: 12px; }
 @media (max-width: 380px) { .local-access-choices button { padding: 10px; gap: 6px; } }
+.creation-dialog.host-busy-dialog { width: min(420px, calc(100vw - 32px)); }
+.host-busy-dialog > p { margin: 0 0 10px; color: var(--text); font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; text-wrap: pretty; }
+.host-busy-dialog > p[role="status"] { display: flex; align-items: flex-start; gap: 9px; }
+.host-busy-dialog > p[role="status"] > svg { flex: none; margin-top: 4px; color: var(--grey); }
+.host-busy-dialog > p.network-note { color: var(--grey); font-size: 13px; }
+.host-busy-dialog > footer { display: grid; gap: 10px; margin-top: 18px; }
+.host-busy-dialog > footer > button { min-height: 44px; padding: 8px 14px; border-radius: var(--radius-lg); font-size: 14px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.host-busy-dialog > footer > button:not(.primary) { border: 1px solid var(--border-strong); background: var(--raised); color: var(--text); }

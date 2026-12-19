@@ -1,18 +1,20 @@
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Check, Link, LoaderCircle, Monitor, ShieldCheck } from "lucide-react";
 import type { NetworkDevice, NetworkHost, NetworkManifest } from "../../src/client-protocol/private-network.js";
 import type { HubConnection } from "./connection.js";
 import { CreationDialog } from "./CreationDialog.js";
 import { DesktopHostInvite } from "./DesktopHostInvite.js";
 import { HostAddressSyncHelp } from "./HostAddressSyncHelp.js";
+import { HostBusyDialog } from "./HostBusyDialog.js";
 import { deviceDisplayName } from "./device-presentation.js";
 import { describeNetworkCandidate } from "./network-address-label.js";
 import { reviewedNetworkHash, type NetworkJoinAttempt } from "./network-join.js";
+import { claimNetworkJoin } from "./own-network.js";
 import { platformName, PlatformIcon } from "./SettingsParts.js";
 import { routeSelfCheckConflictMessage } from "./route-self-check.js";
 import type { Route } from "./storage.js";
 import { useDesktopHostAccess } from "./useDesktopHostAccess.js";
-import { WindowsFirewallNotice } from "./WindowsFirewallNotice.js";
+import { WindowsFirewallNotice, windowsFirewallNeedsAttention } from "./WindowsFirewallNotice.js";
 import { t } from "./i18n.js";
 
 export type JoinHost = { publicKey: string; name: string; routes: Route[]; manageable: boolean; connection?: HubConnection };
@@ -53,7 +55,9 @@ export function NetworkJoinDialog({ attempt, network, source, authority, localHo
   /** Withdraws the request that is already open on the host. */
   cancel: () => void;
   openRoutes: (publicKey: string) => void;
-  confirm: () => void;
+  /** `recheck`: time has passed since the review, so read the members again
+   * before anything is requested. */
+  confirm: (recheck?: boolean) => Promise<void>;
 }) {
   const hintId = useId();
   const hosts = [source, authority].filter((host): host is JoinHost => !!host);
@@ -64,6 +68,22 @@ export function NetworkJoinDialog({ attempt, network, source, authority, localHo
   const locked = busy || preparing, isLocal = source.publicKey === localHostKey;
   const next = hosts.find(host => !host.routes.length), ready = !!authority && !next;
   const prepareHere = !!next && next === local;
+  // Only this computer's own connection is missing: one confirmation covers
+  // opening it and joining. Opening the other host's would change the very
+  // member list under review, so that case keeps its two steps.
+  const [opening, setOpening] = useState(false);
+  const oneStep = prepareHere && (opening || isLocal && !attempt.recover && !attempt.proposal && source.manageable && !!authority?.routes.length && authority.manageable);
+  const claim = useRef<{ release: () => void } | undefined>(undefined);
+  const releaseClaim = () => { claim.current?.release(); claim.current = undefined; };
+  useEffect(() => releaseClaim, []);
+  const stopOpening = () => { setOpening(false); releaseClaim(); };
+  function connectAndJoin() {
+    releaseClaim();
+    // Held from the consent on: nothing may give this host a network of its own
+    // while it restarts.
+    const held = claimNetworkJoin(source.publicKey); claim.current = held;
+    setOpening(true); void access.prepare("ask", held.ready);
+  }
   const manifest = attempt.reviewedManifest ?? (network && reviewedNetworkHash(network) === attempt.seenManifestHash ? network : undefined);
   const networkName = network?.name ?? manifest?.name ?? t("我的网络");
   const members = manifest && joinReviewMembers(manifest, source.publicKey, device => isLocal && ownDevice(device));
@@ -71,6 +91,17 @@ export function NetworkJoinDialog({ attempt, network, source, authority, localHo
   const hostCount = (members?.hosts.length ?? 0) + 1;
   const title = attempt.recover ? t("恢复加入网络") : isLocal ? t("将这台电脑加入同一网络") : t("将「{0}」加入同一网络", source.name);
   const chooseAddress = access.routes.length > 0 && access.selected < 0;
+  // Goes on by itself only while nothing needs a look: an address to choose, a
+  // warning or a failure leaves the rest to 「确认加入」.
+  const needsLook = chooseAddress || access.publicationFailed || !access.routes.length && !!access.error || access.routeConflicts.length > 0
+    || access.method === "network" && windowsFirewallNeedsAttention(access.windowsFirewall);
+  const connected = ready && source.manageable && !!authority?.manageable && !!access.publishedRoute;
+  useEffect(() => {
+    if (!opening || access.busy || access.blocked || busy) return;
+    if (needsLook || !consent || recoveryBlocker) { stopOpening(); return; }
+    if (!connected) return;
+    setOpening(false); void confirm(true).finally(releaseClaim);
+  }, [opening, access.busy, access.blocked, busy, needsLook, consent, recoveryBlocker, connected]);
   // The button that asks for the choice stays in view; the choice itself may not.
   const prepareArea = useRef<HTMLDivElement>(null);
   useEffect(() => { if (chooseAddress) prepareArea.current?.scrollIntoView({ block: "center" }); }, [chooseAddress]);
@@ -130,20 +161,23 @@ export function NetworkJoinDialog({ attempt, network, source, authority, localHo
 
     <footer className="network-join-tray">
       {!authority ? <p role="status">{t("尚未连接负责登记成员的主机。请检查它是否在线，并刷新网络；已有授权会自动恢复。若从未连接过它，请先通过「连接另一台主机」完成配对。")}</p> : !authority.manageable && authorityNotice ? <p role="status">{authorityNotice}</p> : null}
-      {!ready && <p id={hintId} role="status">{prepareHere ? t("还差一步：先准备本机连接线路（{0}），再确认加入。会短暂重启本机服务，不会重启电脑；正在运行的 Bot 任务会中断，请先等它们结束。", methodName(access.method)) : next ? t("还差一步：请先准备或共享「{0}」的连接线路。", next.name) : t("还差一步：请先准备或共享上方缺少的连接线路。")}</p>}
+      {!ready && <p id={hintId} role="status">{oneStep ? t("确认后会先开启本机连接线路（{0}），再加入。会短暂重启本机服务，不会重启电脑；若有 Bot 正在工作，会先让你选择。", methodName(access.method))
+        : prepareHere ? t("还差一步：先准备本机连接线路（{0}），再确认加入。会短暂重启本机服务，不会重启电脑；若有 Bot 正在工作，会先让你选择。", methodName(access.method)) : next ? t("还差一步：请先准备或共享「{0}」的连接线路。", next.name) : t("还差一步：请先准备或共享上方缺少的连接线路。")}</p>}
       {attempt.membership && <p role="status">{t("已保存加入批准，但主机之间的连接确认尚未完成。请检查两台主机共享的线路，再重试；无需重新配对。")}</p>}
       {recoveryBlocker && <p role="alert" className="error-text">{recoveryBlocker}</p>}
-      <label className="network-consent"><input type="checkbox" checked={consent} disabled={busy || !ready || !!recoveryBlocker} aria-describedby={!ready ? hintId : undefined} onChange={event => setConsent(event.target.checked)}/><span>{attempt.recover ? t("确认由协调主机允许并让「{0}」恢复加入此网络，主机上的 Bot 和数据保留原位", source.name)
+      <label className="network-consent"><input type="checkbox" checked={consent} disabled={busy || (oneStep ? preparing || chooseAddress : !ready) || !!recoveryBlocker} aria-describedby={!ready ? hintId : undefined} onChange={event => setConsent(event.target.checked)}/><span>{attempt.recover ? t("确认由协调主机允许并让「{0}」恢复加入此网络，主机上的 Bot 和数据保留原位", source.name)
         : isLocal ? t("我已核对上方设备列表，同意将这台电脑加入同一网络（两边的已授权手机和电脑都能访问网络内的主机）") : t("我已核对上方设备列表，同意将「{0}」加入同一网络（两边的已授权手机和电脑都能访问网络内的主机）", source.name)}</span></label>
       {access.error && <p role="alert" className="error-text">{access.error}</p>}
       {error && error !== recoveryBlocker && <p role="alert" className="error-text">{error}</p>}
       <div className="network-join-actions">
         {attempt.proposal ? <button type="button" disabled={locked || !source.manageable} onClick={cancel}>{t("取消这次加入")}</button>
           : <button type="button" disabled={locked} onClick={decline}>{pairedWith ? t("暂不加入（仅连接 {0}）", pairedWith) : t("暂不加入")}</button>}
-        {prepareHere ? <button type="button" className="primary" disabled={locked || chooseAddress} aria-describedby={hintId} onClick={() => void access.prepare()}>{access.operationBusy ? <LoaderCircle className="spin" size={16} aria-hidden="true"/> : <Link size={16} aria-hidden="true"/>}<span>{access.operationBusy ? t("正在准备连接…") : chooseAddress ? t("请先选择上方的连接地址") : access.routes.length ? t("重新准备线路") : t("准备本机连接线路")}</span></button>
+        {oneStep && !chooseAddress ? <button type="button" className="primary" disabled={locked || !consent || !!recoveryBlocker} aria-describedby={hintId} onClick={connectAndJoin}>{access.operationBusy ? <LoaderCircle className="spin" size={16} aria-hidden="true"/> : <ShieldCheck size={16} aria-hidden="true"/>}<span>{access.operationBusy ? t("正在开启连接…") : t("开启连接并加入")}</span></button>
+          : prepareHere ? <button type="button" className="primary" disabled={locked || chooseAddress} aria-describedby={hintId} onClick={() => void access.prepare()}>{access.operationBusy ? <LoaderCircle className="spin" size={16} aria-hidden="true"/> : <Link size={16} aria-hidden="true"/>}<span>{access.operationBusy ? t("正在准备连接…") : chooseAddress ? t("请先选择上方的连接地址") : access.routes.length ? t("重新准备线路") : t("准备本机连接线路")}</span></button>
           : next ? <button type="button" className="primary" disabled={locked || !next.manageable} aria-describedby={hintId} onClick={() => openRoutes(next.publicKey)}><Link size={16} aria-hidden="true"/><span>{t("准备「{0}」的连接线路", next.name)}</span></button>
-          : <button type="button" className="primary" disabled={locked || !consent || !source.manageable || !authority?.manageable || !ready || !!recoveryBlocker} onClick={confirm}><ShieldCheck size={16} aria-hidden="true"/><span>{busy ? t("正在加入…") : attempt.proposal ? t("重试加入") : attempt.recover ? t("确认恢复加入") : t("确认加入（共 {0} 台主机）", hostCount)}</span></button>}
+          : <button type="button" className="primary" disabled={locked || !consent || !source.manageable || !authority?.manageable || !ready || !!recoveryBlocker} onClick={() => void confirm()}><ShieldCheck size={16} aria-hidden="true"/><span>{busy ? t("正在加入…") : attempt.proposal ? t("重试加入") : attempt.recover ? t("确认恢复加入") : t("确认加入（共 {0} 台主机）", hostCount)}</span></button>}
       </div>
     </footer>
+    <HostBusyDialog access={access} joining={opening} cancelled={stopOpening}/>
   </CreationDialog>;
 }

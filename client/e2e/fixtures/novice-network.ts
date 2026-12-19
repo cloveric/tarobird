@@ -21,7 +21,9 @@ export async function noviceNetworkFixture(managedBots?: Parameters<typeof HubSe
   const certificateAuthority = new X509Certificate(tls.cert).raw.toString("base64");
   const hubs: HubServer[] = [], keys = new Map<string, { publicKey: string; privateKey: KeyObject }>();
   let started = false;
-  const native = { starts: 0, failStart: false };
+  // `busy`: the local host reports running work instead of restarting.
+  // `opened`: one entry per restart that opened the connection, with its options.
+  const native: { starts: number; failStart: boolean; busy?: { bots: number; needsAnswer: boolean }; asked: number; opened: unknown[]; extra: Record<string, unknown> } = { starts: 0, failStart: false, asked: 0, opened: [], extra: {} };
   const html = '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/e2e/fixtures/novice-desktop.ts"></script></body></html>';
   const vite = await createServer({ server: { host: "127.0.0.1", port: 0, hmr: false }, plugins: [{ name: "novice-network-fixture", configureServer(server) {
     server.middlewares.use(async (request, response, next) => {
@@ -41,8 +43,10 @@ export async function noviceNetworkFixture(managedBots?: Parameters<typeof HubSe
         if (command === "desktop_host") {
           if (args.action === "start") { native.starts++; if (native.failStart) throw new Error("desktop_host_operation_failed"); started = true; await local.profile.update({ name: args.device.hostName, revision: (await local.profile.read()).revision }); }
           if (args.action === "pair") { const { keyRef: _keyRef, ...device } = args.device; const pair = await local.auth.pair(device, "127.0.0.1").catch(error => { if (String(error).includes("device_already_registered")) return undefined; throw error; }); if (pair) await local.auth.approveLocalDesktop(pair.code); }
+          const opens = ["network", "tailscale"].includes(args.action), busy = opens && args.device?.ifBusy === "report" ? native.busy : undefined;
+          if (busy) native.asked++; else if (opens) native.opened.push(args.device ?? null);
           result = { available: true, running: started, ...(started ? { url: origin.slice(0, -1), publicKey: local.auth.publicKey } : fresh ? { directoryState: "missing" } : {}), hostName: (await local.profile.read()).name,
-            ...(["network", "tailscale"].includes(args.action) ? { routes: [{ name: "Direct", url: local.url, certificateAuthority }] } : {}) };
+            ...(busy ? { busy } : opens ? { routes: [{ name: "Direct", url: local.url, certificateAuthority }], ...native.extra } : {}) };
         } else if (command === "device_create") {
           const key = generateKeyPairSync("ed25519"), deviceId = `device_${randomBytes(16).toString("hex")}`, publicKey = key.publicKey.export({ format: "der", type: "spki" }).toString("base64");
           keys.set(deviceId, { publicKey, privateKey: key.privateKey }); result = { deviceId, keyRef: deviceId, publicKey };

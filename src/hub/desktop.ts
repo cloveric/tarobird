@@ -22,6 +22,7 @@ import { defaultHostName, HOST_PROFILE_KEY, HostProfile } from "./host-profile.j
 import { desktopControllerProofSchema } from "./local-controller.js";
 import { isCurrentHostRuntime } from "../host-cli/foreground.js";
 import type { DesktopStartIssue } from "../client-protocol/desktop-runtime.js";
+import type { DrainBlocker } from "../gateway/control.js";
 
 function extractRouteConflict(error: unknown): HostRouteSelfCheckEntry | undefined {
   if (!error || typeof error !== "object" || !("check" in error)) return undefined;
@@ -110,6 +111,35 @@ async function explicitStartIssue(directory: string, entrypoint: string): Promis
   }
   return undefined;
 }
+/** Work that a restart of this computer's host would interrupt. No Bot counted:
+ * other work, or a host that cannot prove it is idle. */
+export type DesktopHostBusy = { bots: number; needsAnswer: boolean };
+class DesktopHostBusyError extends Error { constructor(readonly busy: DesktopHostBusy) { super("desktop_host_busy"); } }
+/** Restarts only an idle host. The drain lease closes the gap between looking
+ * and stopping; running work is reported, and nothing about it changes. */
+function idleRestart(directory: string) {
+  let drainId: string | undefined, lease: { stop(): void; check(): void } | undefined;
+  return {
+    async before(): Promise<DrainedStopGuard | undefined> {
+      const { waitForHostIdle, keepHostDrainLease, captureDrainedStopGuard } = await import("../host-cli/lifecycle.js");
+      try {
+        drainId = await waitForHostIdle(directory, 30_000, undefined, 2000);
+        lease = drainId ? keepHostDrainLease(directory, drainId) : undefined;
+        const guard = await captureDrainedStopGuard(directory, drainId);
+        lease?.check(); return guard;
+      } catch (error) {
+        if (!error || typeof error !== "object" || !("code" in error) || !["host_drain_busy", "host_drain_owned", "host_drain_unsupported"].includes(String(error.code))) throw error;
+        const blockers = ("blockers" in error && Array.isArray(error.blockers) ? error.blockers as DrainBlocker[] : []).filter(item => item.type !== "worker");
+        throw new DesktopHostBusyError({ bots: new Set(blockers.map(item => item.botId)).size, needsAnswer: blockers.some(item => ["approval", "async_question", "native_choice"].includes(item.type)) });
+      }
+    },
+    /** A restarted host knows nothing of this lease; one that stayed resumes work. */
+    async finish(): Promise<void> {
+      lease?.stop();
+      if (drainId) await inspectHubService(directory, "drain-cancel", { drainId }).catch(() => undefined);
+    },
+  };
+}
 /** Called by native desktop IPC and the local host CLI. No public HTTP bootstrap or
  * first-device auto-approval: owning the local OS account is the authority. */
 export interface DesktopHostNetworkHooks {
@@ -135,11 +165,12 @@ export async function desktopHost(action: string, directory: string, entrypoint:
   const directoryState = await hostDirectoryState(directory);
   const setup = command === "start" ? startSchema.parse(input ?? {}) : undefined;
   const rawStopOptions = ["stop", "network", "tailscale"].includes(command)
-    ? z.object({ drainedStop: drainedStopGuardSchema.optional(), requireDrained: z.boolean().optional(), force: z.boolean().optional(), reallocatePort: z.boolean().optional() }).strict().parse(input ?? {})
+    ? z.object({ drainedStop: drainedStopGuardSchema.optional(), requireDrained: z.boolean().optional(), force: z.boolean().optional(), reallocatePort: z.boolean().optional(), ifBusy: z.literal("report").optional() }).strict().parse(input ?? {})
     : {};
   if (rawStopOptions.force && command !== "stop") throw new Error("host_force_only_explicit_stop");
   if (rawStopOptions.reallocatePort && command === "stop") throw new Error("host_reallocate_port_only_network");
-  const { reallocatePort, ...stopOptions } = rawStopOptions;
+  if (rawStopOptions.ifBusy && command === "stop") throw new Error("host_if_busy_only_network");
+  const { reallocatePort, ifBusy, ...stopOptions } = rawStopOptions;
   const enabledFile = path.join(directory, "desktop-enabled.json");
   if (command === "status") return { available: true, ...(directoryState === "missing" ? { directoryState } : {}), ...await inspectHubService(directory), hostName: await existingHostName(directory) };
   // Resume of a host without the enabled flag never starts anything; it reports
@@ -278,10 +309,11 @@ export async function desktopHost(action: string, directory: string, entrypoint:
       config.tlsListeners = [...config.tlsListeners.filter((listener) => listener.tls.cert !== tls.cert), ...listeners(addresses, port, tls)];
       if (tls.renewed || JSON.stringify(config.tlsListeners) !== previousListeners) {
         let restartAttempted = false;
+        const idle = ifBusy && !networkHooks?.beforeRestart ? idleRestart(directory) : undefined, beforeRestart = networkHooks?.beforeRestart ?? idle?.before;
         try {
           // CLI callers acquire their drain lease only after the locked
           // listener/certificate comparison proves a restart is necessary.
-          const restartOptions = networkHooks?.beforeRestart ? { ...stopOptions, drainedStop: await networkHooks.beforeRestart(), requireDrained: true } : stopOptions;
+          const restartOptions = beforeRestart ? { ...stopOptions, drainedStop: await beforeRestart(), requireDrained: true } : stopOptions;
           await writeFile(path.join(directory, "config.json"), JSON.stringify(config), { mode: 0o600 });
           restartAttempted = true;
           await hubServiceCommand("restart", directory, entrypoint, restartOptions);
@@ -296,8 +328,9 @@ export async function desktopHost(action: string, directory: string, entrypoint:
             await writeFile(tls.key, previousKey, { mode: 0o600 });
           }
           if (restartAttempted && !(error && typeof error === "object" && "drainedStopFailure" in error)) await hubServiceCommand("start", directory, entrypoint);
+          if (error instanceof DesktopHostBusyError) return { available: true, ...await inspectHubService(directory), busy: error.busy };
           throw error;
-        }
+        } finally { await idle?.finish(); }
       } else await hubServiceCommand("start", directory, entrypoint);
       await saveNetworks(directory, modes);
       const status = await inspectHubService(directory);
@@ -370,15 +403,29 @@ export async function runDesktopHostCli(args: string[]) {
   await assertWindowsRuntimeAdmission(selected.entrypoint);
   if (!await isCurrentHostRuntime(selected, entrypoint)) {
     // JavaScript and Node/native-addon ABI are one frozen runtime.
-    const child = spawn(selected.executable, [selected.entrypoint, "desktop-host", action, directory], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
-    let out = "", err = "";
-    const limit = 2 * 1024 * 1024;
-    child.stdout.on("data", chunk => { out += String(chunk); if (out.length > limit) child.kill(); });
-    child.stderr.on("data", chunk => { err += String(chunk); if (err.length > limit) child.kill(); });
-    child.stdin.on("error", () => undefined); child.stdin.end(body);
-    const code = await new Promise<number | null>((resolve, reject) => { child.once("error", reject); child.once("exit", resolve); });
-    if (code !== 0) throw new Error(err.trim() || "desktop_host_selected_runtime_failed");
-    console.log(JSON.stringify(JSON.parse(out))); return;
+    const run = async (request: string) => {
+      const child = spawn(selected.executable, [selected.entrypoint, "desktop-host", action, directory], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+      let out = "", err = "";
+      const limit = 2 * 1024 * 1024;
+      child.stdout.on("data", chunk => { out += String(chunk); if (out.length > limit) child.kill(); });
+      child.stderr.on("data", chunk => { err += String(chunk); if (err.length > limit) child.kill(); });
+      child.stdin.on("error", () => undefined); child.stdin.end(request);
+      const code = await new Promise<number | null>((resolve, reject) => { child.once("error", reject); child.once("exit", resolve); });
+      return { code, out, err: err.trim() };
+    };
+    let result = await run(body);
+    // A separately installed runtime from before `ifBusy` refuses it before it
+    // touches anything. It does know the guarded restart this one can prepare.
+    if (result.code !== 0 && result.err.includes("unrecognized_keys") && result.err.includes("ifBusy")) {
+      const { ifBusy: _ifBusy, ...rest } = input as Record<string, unknown>, idle = idleRestart(directory);
+      try { const drainedStop = await idle.before(); result = await run(JSON.stringify({ ...rest, ...drainedStop ? { drainedStop, requireDrained: true } : {} })); }
+      catch (error) {
+        if (!(error instanceof DesktopHostBusyError)) throw error;
+        console.log(JSON.stringify({ available: true, ...await inspectHubService(directory), busy: error.busy })); return;
+      } finally { await idle.finish(); }
+    }
+    if (result.code !== 0) throw new Error(result.err || "desktop_host_selected_runtime_failed");
+    console.log(JSON.stringify(JSON.parse(result.out))); return;
   }
   console.log(JSON.stringify(await desktopHost(action, directory, selected.entrypoint, input)));
 }

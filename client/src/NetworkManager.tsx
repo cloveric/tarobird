@@ -399,11 +399,15 @@ export function NetworkManager({ entries, browserUnavailablePeers, close, addHos
     const active = document.activeElement, sheet = overviewHeading.current?.closest("dialog");
     if (!active || active === document.body || active === sheet || !sheet?.contains(active)) overviewHeading.current?.focus({ preventScroll: true });
   }, [details]);
-  async function completeJoin() {
+  async function completeJoin(recheck = false) {
     if (!source || !attempt.current || !canManage(source) || !canManage(joinAuthority)) throw new Error("network_host_unavailable");
     const activeAttempt = attempt.current;
     const wasRecover = !!activeAttempt.recover;
     try {
+      if (recheck && !attempt.current.proposal) {
+        const latest = (await connectionOf(joinAuthority)!.refreshNetwork())?.membership?.manifest;
+        if (!latest || reviewedNetworkHash(latest) !== attempt.current.seenManifestHash) throw new Error("network_review_changed");
+      }
       if (attempt.current.recover && !attempt.current.proposal) {
         const latest = currentNetwork(joinAuthority!);
         if (latest && reviewedNetworkHash(latest) !== attempt.current.seenManifestHash) throw new Error("network_review_changed");
@@ -772,7 +776,7 @@ export function NetworkManager({ entries, browserUnavailablePeers, close, addHos
       recoveryBlocker={joinRecoveryBlocker} authorityNotice={joinAuthority ? managementNotice(joinAuthority, hostName(joinAuthority)) : ""}
       consent={consent} setConsent={setConsent} busy={busy} preparing={preparingLocal} setPreparing={setPreparingLocal} error={error}
       close={() => { setJoining(undefined); setError(""); }} decline={declineJoin} cancel={() => void run(() => cancelJoin(source))}
-      openRoutes={key => { setRoutesFor(key); setError(""); }} confirm={() => void run(completeJoin)}/>}
+      openRoutes={key => { setRoutesFor(key); setError(""); }} confirm={recheck => run(() => completeJoin(recheck))}/>}
 
     {details && (detailEntry || detailHost || detailRevokedHost) && <CreationDialog mobilePage title={detailName} busy={busy || preparingLocal} close={closeDetails} closeLabel={t("返回设备与网络")} back showHost={false} className="network-subpage network-detail">
       <div className="network-detail-head">

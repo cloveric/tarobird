@@ -24,6 +24,7 @@ import {
 } from "../../src/client-protocol/network-candidates.js";
 import { routesSchema } from "../../src/client-protocol/routes.js";
 import { loadPreferredPairingAddress, savePreferredPairingAddress } from "./network-address-label.js";
+import { workingBotCount } from "./local-host-run.js";
 import { t } from "./i18n.js";
 
 export type DesktopHostAccessReady = (
@@ -34,6 +35,16 @@ export type DesktopHostAccessReady = (
   windowsFirewall?: WindowsFirewallStatus,
   routeConflicts?: HostRouteSelfCheckEntry[],
 ) => void;
+
+/** Work that restarting this computer's host would interrupt. `bots: 0` means
+ * other work, or a host that cannot tell. */
+export type HostBusy = { bots: number; needsAnswer: boolean };
+const hostBusy = (value: unknown): HostBusy | undefined => {
+  if (!value || typeof value !== "object") return undefined;
+  const { bots, needsAnswer } = value as Record<string, unknown>;
+  return { bots: typeof bots === "number" && Number.isSafeInteger(bots) && bots > 0 ? bots : 0, needsAnswer: needsAnswer === true };
+};
+const IDLE_CHECK_MS = 3000, IDLE_RETRY_MS = 30_000;
 
 /** Shared explicit listener preparation for invitations and connection settings. */
 export function useDesktopHostAccess({
@@ -64,6 +75,9 @@ export function useDesktopHostAccess({
   // still succeed afterwards and hand the invitation to the parent view.
   const [publicationFailed, setPublicationFailed] = useState(false);
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
+  // Opening the connection restarts the host. `blocked` asks what to do about
+  // the work this would interrupt; `waiting` opens it once that work is done.
+  const [blocked, setBlocked] = useState<HostBusy>(), [waiting, setWaiting] = useState(false);
   // Publish only after the owner explicitly opens LAN/Tailscale access.
   // Wait for the restarted local Hub before signing its shareable routes.
   useEffect(() => {
@@ -129,16 +143,22 @@ export function useDesktopHostAccess({
   useEffect(() => {
     setRoutes([]); setCandidates([]); setWindowsFirewall(undefined); setRouteConflicts([]);
     setSelected(-1); setUnavailableRouteCount(0); setError(""); setPublicationFailed(false); setBusy(false);
+    setBlocked(undefined); setWaiting(false);
     preparing.current = false;
     return () => { ++operation.current; };
   }, [hubKey]);
 
-  async function prepare() {
+  /** "interrupt" restarts at once, whatever is running; only the user's own
+   * choice in the question above may ask for it. `after` delays the restart. */
+  async function prepare(work: "ask" | "interrupt" = "ask", after?: Promise<unknown>) {
     if (preparing.current || operationBusy || disabled) return;
     preparing.current = true; const current = ++operation.current;
+    if (work === "interrupt") { setBlocked(undefined); setWaiting(false); }
     setBusy(true); setError(""); setPublicationFailed(false); setRoutes([]); setCandidates([]); setWindowsFirewall(undefined); setRouteConflicts([]);
     setSelected(-1); setUnavailableRouteCount(0); setPublishedRoute("");
     try {
+      await after;
+      if (current !== operation.current) return;
       const local = await invoke<{ running: boolean; publicKey?: string }>("desktop_host", { action: "status" });
       if (current !== operation.current) return;
       if (!local.running || local.publicKey !== hubKey) throw new Error("not_local_host");
@@ -150,8 +170,13 @@ export function useDesktopHostAccess({
         windowsFirewall?: unknown;
         unavailableRouteCount?: number;
         routeConflicts?: unknown[];
-      }>("desktop_host", { action: method });
+        busy?: unknown;
+      }>("desktop_host", { action: method, ...(work === "ask" ? { device: { ifBusy: "report" } } : {}) });
       if (current !== operation.current) return;
+      const running = hostBusy(result.busy);
+      setBlocked(running);
+      if (running) return;
+      setWaiting(false);
       if (!result.running || result.publicKey !== hubKey || !result.routes.length) throw new Error("invalid_host");
       const readyRoutes = result.routes.map((route) => routesSchema.parse([route])[0]!);
       const parsedCandidates = Array.isArray(result.candidates)
@@ -190,6 +215,7 @@ export function useDesktopHostAccess({
       }
     } catch (cause) {
       if (current !== operation.current) return;
+      setBlocked(undefined); setWaiting(false);
       if (cause instanceof Error && ["not_local_host", "invalid_host"].includes(cause.message)) {
         setError(t("请先启动当前电脑上的主机，并确认正在为这台主机添加设备。"));
         return;
@@ -220,6 +246,23 @@ export function useDesktopHostAccess({
     } finally { if (current === operation.current) { preparing.current = false; setBusy(false); } }
   }
 
+  // Watch the Bots' own turn counts and ask the host again only once they are
+  // quiet: every such question briefly holds new messages back.
+  const retry = useRef(prepare); retry.current = prepare;
+  useEffect(() => {
+    if (!waiting) return;
+    let stopped = false, timer: ReturnType<typeof setTimeout> | undefined;
+    const check = async () => {
+      const bots = await workingBotCount(connection);
+      if (stopped) return;
+      if (bots) setBlocked(old => old && old.bots === bots ? old : { bots, needsAnswer: !!old?.needsAnswer });
+      else await retry.current();
+      if (!stopped) timer = setTimeout(() => void check(), bots ? IDLE_CHECK_MS : IDLE_RETRY_MS);
+    };
+    timer = setTimeout(() => void check(), IDLE_CHECK_MS);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [waiting, connection]);
+
   function chooseMethod(value: "network" | "tailscale") {
     if (operationBusy || disabled || value === method) return;
     setMethod(value); setPublicationFailed(false); setRoutes([]); setCandidates([]); setWindowsFirewall(undefined); setRouteConflicts([]);
@@ -249,5 +292,11 @@ export function useDesktopHostAccess({
     operationBusy,
     error,
     prepare,
+    blocked,
+    waiting,
+    /** Open the connection by itself as soon as the running work is done. */
+    waitForIdle: () => { if (blocked) setWaiting(true); },
+    /** Leave everything as it is. */
+    keepRunning: () => { setBlocked(undefined); setWaiting(false); },
   };
 }
