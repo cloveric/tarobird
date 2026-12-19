@@ -75,9 +75,9 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>录制语音消息并发送给你选择的 bot。</string>
 	<key>NSCameraUsageDescription</key>
-	<string>拍照后作为消息附件发送。</string>
+	<string>拍照作为消息附件，或扫描连接二维码。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>选择照片作为消息附件。</string>
+	<string>选择照片作为消息附件，或读取照片里的连接二维码。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>将连接二维码保存到照片。</string>
 	<key>CFBundleURLTypes</key>

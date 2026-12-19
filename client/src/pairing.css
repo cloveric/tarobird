@@ -83,19 +83,48 @@
   .pairing-security { display:none; } /* Security is already next to the pairing action. */
 }
 
-/* Native phone welcome only: the heading already carries the product name.
-   Pending approval, desktop setup and shared loading scenes stay compact. */
-.pairing-phone-welcome>.wordmark { justify-content:center; margin-bottom:12px; }
+/* Native phone home: a small app tile in a soft morning glow, one path card,
+   scanning first. Pending approval, desktop setup and shared loading scenes
+   keep the compact mark. */
+.pairing-page:has(.pairing-phone-welcome) { --home-ground:#faf8f5; --home-card:#f3efe9; --home-tile:#fffaf4; --home-glow:rgb(232 178 122/.34); background:var(--home-ground); }
+:root[data-theme=dark] .pairing-page:has(.pairing-phone-welcome) { --home-ground:var(--bg); --home-card:#2b2825; --home-tile:#2b2825; --home-glow:rgb(232 178 122/.16); }
+@media (prefers-color-scheme:dark) { :root[data-theme=system] .pairing-page:has(.pairing-phone-welcome) { --home-ground:var(--bg); --home-card:#2b2825; --home-tile:#2b2825; --home-glow:rgb(232 178 122/.16); } }
+.pairing-layout:has(.pairing-phone-welcome) { grid-template-columns:minmax(0,460px); justify-content:center; }
+.pairing-card.pairing-phone-welcome { padding:0; border-radius:0; box-shadow:none; background:transparent; }
+.pairing-phone-welcome>.wordmark { position:relative; justify-content:center; margin:20px 0 22px; }
+.pairing-phone-welcome>.wordmark::before { content:""; position:absolute; inset:50% auto auto 50%; width:200px; height:200px; translate:-50% -50%; border-radius:50%; background:radial-gradient(closest-side,var(--home-glow),transparent); pointer-events:none; }
 .pairing-phone-welcome>.wordmark .wordmark-text { display:none; }
-.pairing-phone-welcome>.wordmark .wordmark-icon { width:128px; height:128px; border-radius:0; }
-.pairing-phone-welcome>h1 { text-align:center; margin-bottom:16px; }
+.pairing-phone-welcome>.wordmark .wordmark-icon { position:relative; width:74px; height:74px; padding:5px; border-radius:20px; background:var(--home-tile); box-shadow:0 1px 2px rgb(96 70 40/.08),0 6px 18px rgb(96 70 40/.1); }
+.pairing-phone-welcome>h1 { text-align:center; margin-bottom:8px; }
+.pairing-phone-welcome>.pairing-lede { margin:0 0 26px; text-align:center; text-wrap:balance; font-size:14px; line-height:1.6; }
+.pairing-phone-welcome form { margin-top:0; }
+.pairing-phone-welcome .pairing-import-actions { gap:12px; }
+.pairing-phone-welcome .pairing-import-actions>.pairing-scan { flex-basis:8em; }
+.pairing-phone-welcome .pairing-import-actions>.primary { min-height:54px; gap:10px; border-radius:14px; font-size:16px; font-weight:600; }
+.pairing-phone-welcome .pairing-import-actions>.pairing-scan { min-height:48px; border-radius:12px; font-size:14px; }
+.pairing-help { margin-top:22px; font-size:13px; }
+.pairing-help>summary { display:flex; align-items:center; justify-content:center; gap:6px; min-height:44px; padding:8px 12px; color:var(--grey); cursor:pointer; list-style:none; text-align:center; line-height:1.5; }
+.pairing-help>summary::-webkit-details-marker { display:none; }
+.pairing-help>summary::before { content:""; flex:none; width:6px; height:6px; border:solid currentColor; border-width:1.5px 1.5px 0 0; rotate:45deg; transition:rotate .16s ease; }
+.pairing-help[open]>summary::before { rotate:135deg; }
+@media (prefers-reduced-motion:reduce) { .pairing-help>summary::before { transition:none; } }
+.pairing-help .pairing-intro { padding:14px 0 0; border:0; }
+.pairing-help .pairing-intro>h2 { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+.pairing-help .pairing-security { display:flex; margin-top:20px; padding-top:16px; }
+.pairing-phone-welcome>footer { justify-content:center; margin-top:8px; text-align:center; text-wrap:balance; }
+@media (max-height:640px) { .pairing-phone-welcome>.wordmark { margin:4px 0 14px; } .pairing-phone-welcome>.pairing-lede { margin-bottom:18px; } .pairing-phone-welcome .pairing-qr-source { margin-bottom:16px; } }
 
-/* Where the QR code comes from: the step new users miss, kept above the import buttons. */
-.pairing-qr-source { display:flex; align-items:flex-start; gap:12px; margin:0 0 16px; padding:12px 14px; border-radius:12px; background:var(--accent-soft,var(--surface)); color:var(--text); }
-.pairing-qr-source>svg { flex-shrink:0; margin-top:1px; color:var(--accent,var(--blue)); }
-.pairing-qr-source>div { min-width:0; }
-.pairing-qr-source strong { display:block; font-size:14px; font-weight:600; line-height:1.45; overflow-wrap:anywhere; }
-.pairing-qr-source p { margin:4px 0 0; font-size:13px; line-height:1.5; color:var(--muted); overflow-wrap:anywhere; }
+/* Where the QR code comes from: the step new users miss, kept above the
+   import buttons. Both places a connected device offers it, by their labels. */
+.pairing-qr-source { --source-bg:#f3efe9; --source-line:#e4ddd4; margin:0 0 22px; color:var(--text); }
+:root[data-theme=dark] .pairing-qr-source { --source-bg:#2b2825; --source-line:#3d3833; }
+@media (prefers-color-scheme:dark) { :root[data-theme=system] .pairing-qr-source { --source-bg:#2b2825; --source-line:#3d3833; } }
+.pairing-qr-source>strong { display:block; margin:0 2px 8px; font-size:12px; font-weight:500; line-height:1.5; color:var(--grey); }
+.pairing-qr-source dl { margin:0; padding:2px 16px; border-radius:14px; background:var(--source-bg); }
+.pairing-qr-source dl>div { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:2px 14px; padding:12px 0; }
+.pairing-qr-source dl>div+div { border-top:1px solid var(--source-line); }
+.pairing-qr-source dt { flex:none; font-size:13px; line-height:1.5; color:var(--grey); }
+.pairing-qr-source dd { min-width:0; margin:0; font-size:13px; font-weight:600; line-height:1.5; overflow-wrap:anywhere; }
 .pairing-import-actions { display:flex; flex-wrap:wrap; gap:8px; }
 .pairing-import-actions>button { flex:1 1 10em; min-width:0; white-space:normal; overflow-wrap:anywhere; }
 .pairing-import-actions>button:first-child { flex-basis:100%; }
@@ -117,8 +146,8 @@
    The entry points give way to one summary card where the "where to find the
    QR code" note was, and the pair action is the only filled control left.
    Nothing here claims a connection. Desktop and browser keep the plain row. */
-.pairing-phone-welcome .pairing-review { margin-top:0; }
-.pairing-phone-welcome .pairing-import { display:grid; grid-template-columns:18px minmax(0,1fr); align-items:start; gap:10px 12px; margin:0; padding:14px; border:0; border-radius:12px; background:var(--accent-soft,var(--surface)); }
+.pairing-phone-welcome .pairing-review { margin-top:8px; }
+.pairing-phone-welcome .pairing-import { display:grid; grid-template-columns:18px minmax(0,1fr); align-items:start; gap:10px 12px; margin:0; padding:14px; border:0; border-radius:14px; background:var(--home-card); }
 .pairing-phone-welcome .pairing-import>svg { margin-top:2px; color:var(--mono-signal,var(--mono-mark,var(--accent,var(--blue)))); }
 .pairing-phone-welcome .pairing-import strong { display:block; font-size:15px; font-weight:600; line-height:1.4; overflow-wrap:anywhere; }
 .pairing-phone-welcome .pairing-import p { margin:3px 0 0; font-size:13px; line-height:1.5; }

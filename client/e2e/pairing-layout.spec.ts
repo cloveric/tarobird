@@ -1,5 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { createServer } from "./fixtures/vite.js";
+import { pairingLink } from "../src/pairing-link.js";
+import en from "../src/locales/en.json" with { type: "json" };
 
 test.use({ hasTouch: true });
 const pageErrors = new WeakMap<Page, string[]>();
@@ -46,15 +48,32 @@ for (const phone of phones) for (const lang of ["zh", "en"]) test(`phone welcome
   const mark = page.locator(".pairing-card>.wordmark");
   await expect(mark.locator(".wordmark-text")).toBeHidden();
   const logo = (await mark.locator("img").boundingBox())!, heading = (await page.locator(".pairing-card h1").boundingBox())!;
-  expect(logo.width).toBe(128); expect(logo.y).toBeGreaterThanOrEqual(phone.safe);
+  const label = (key: keyof typeof en) => lang === "en" ? en[key] : key;
+  expect(logo.width).toBe(74); expect(logo.y).toBeGreaterThanOrEqual(phone.safe);
   expect(Math.abs(logo.x + logo.width / 2 - heading.x - heading.width / 2)).toBeLessThan(1);
-  expect(heading.y - logo.y - logo.height).toBeLessThanOrEqual(16);
+  expect(heading.y - logo.y - logo.height).toBeLessThanOrEqual(24);
   await fits(page);
-  const paste = page.locator(".pairing-import-actions button").first();
+  // Both places that show the code, then scanning as the one filled action.
+  await expect(page.locator(".pairing-qr-source dl>div")).toHaveText([label("电脑端") + label("设置 → 网络与连接 → 添加设备"), label("已连手机") + label("我的 → 设备与网络 → 添加设备")]);
+  const actions = page.locator(".pairing-import-actions button");
+  await expect(actions).toHaveText([label("扫描连接二维码"), label("粘贴连接信息"), label("导入二维码图片")]);
+  await expect(page.locator(".pairing-card .primary")).toHaveText([label("扫描连接二维码")]);
+  for (const box of await actions.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height))) expect(box).toBeGreaterThanOrEqual(44);
+  if (phone.height >= 800) await expect(page.locator(".pairing-card>footer")).toBeInViewport({ ratio: 1 });
+  // Without an invitation the address form could only be refused, so it is absent.
+  await expect(page.locator(".pairing-manual")).toHaveCount(0); await expect(page.locator('input[type="url"]')).toHaveCount(0);
+  const paste = actions.nth(1);
   await paste.click();
   const dialog = page.getByRole("dialog"); await expect(dialog).toBeVisible();
   await page.keyboard.press("Escape"); await expect(dialog).toHaveCount(0);
-  const manual = page.locator(".pairing-manual"); await manual.click();
+  await paste.click();
+  await page.getByLabel(label("配对信息"), { exact: true }).fill(pairingLink({ v: 1, kind: "connect", hubPublicKey: "k".repeat(44), routes: [{ name: "Direct", url: "https://192.168.1.100:8788" }], invite: "a".repeat(43) }));
+  await page.getByRole("button", { name: label("使用配对信息"), exact: true }).click(); await expect(dialog).toHaveCount(0);
+  // Changing what was read starts with the camera again.
+  await page.getByRole("button", { name: label("更换连接信息"), exact: true }).click();
+  await expect(page.getByRole("dialog", { name: label("扫描配对二维码"), exact: true })).toBeVisible();
+  await page.keyboard.press("Escape"); await expect(dialog).toHaveCount(0);
+  await page.locator(".pairing-review summary").first().click();
   const address = page.locator('input[type="url"]'); await expect(address).toBeVisible();
   await address.fill("https://example.test");
   // Rotation and a keyboard-sized viewport must keep entered fields reachable.
@@ -74,6 +93,9 @@ for (const os of ["ios", "android"]) test(`landscape ${os} leaves the top and fi
   });
   const first = (await page.locator(".pairing-card>.wordmark").boundingBox())!;
   expect(first.y).toBeGreaterThanOrEqual(0);
+  await expect(page.locator(".pairing-steps")).toBeHidden();
+  await page.locator(".pairing-help>summary").click();
+  await expect(page.locator(".pairing-security")).toBeVisible();
   const last = page.locator(".pairing-steps li").last();
   await last.scrollIntoViewIfNeeded(); await expect(last).toBeInViewport();
   await page.locator(".pairing-page").evaluate(element => { element.scrollTop = 0; });
