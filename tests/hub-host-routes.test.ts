@@ -9,8 +9,9 @@ import { deviceProof } from "../src/hub/auth.js";
 import * as desktopTls from "../src/hub/desktop-tls.js";
 import { loadHubTls } from "../src/hub/tls.js";
 import { CAPABILITIES, SERVER_CAPABILITIES } from "../src/client-protocol/index.js";
-import { HOST_ROUTES_CAPABILITY, HOST_ROUTES_PATH, HOST_LAN_SELECTION_CAPABILITY, HOST_LAN_SELECTION_PATH, HOST_SHARED_DIRECT_CAPABILITY, hostRoutesViewSchema } from "../src/client-protocol/host-routes.js";
+import { HOST_ROUTES_CAPABILITY, HOST_ROUTES_PATH, HOST_ROUTE_FIREWALL_PATH, HOST_LAN_SELECTION_CAPABILITY, HOST_LAN_SELECTION_PATH, HOST_SHARED_DIRECT_CAPABILITY, hostRoutesViewSchema } from "../src/client-protocol/host-routes.js";
 import { routesSchema, type Route } from "../src/client-protocol/routes.js";
+import { windowsFirewallStatusSchema } from "../src/client-protocol/network-candidates.js";
 import { networkViewSchema, sharedRoutesSchema } from "../src/client-protocol/private-network.js";
 import {
   certificateAuthorityFromChain, lanInterfaceKey, emptyHostRoutesRecord, HOST_ROUTE_COOLDOWN_MS, HOST_ROUTES_KEY, HostRoutes, observeHostRoutes, sharedRouteReplacement,
@@ -286,6 +287,26 @@ describe("owner-only host routes endpoint", () => {
     expect((await fetch(target.url + HOST_ROUTES_PATH, { headers: await enroll(target, "member_device", "member") })).status).toBe(403);
     await target.auth.revoke("owner_device", "local-owner");
     expect((await fetch(target.url + HOST_ROUTES_PATH, { headers: owner })).status).toBe(401);
+  });
+});
+
+describe("Windows firewall hint", () => {
+  it("reads the rules for the host's own LAN listener, shares a recent answer and is for owners only", async () => {
+    const target = await start();
+    vi.spyOn(target, "managedListeners").mockReturnValue([listener("100.64.0.7", true, CA, 9443), listener("192.168.10.10")]);
+    const inspect = vi.fn(async (port: number | null) => ({ supported: true as const, port: port!, networkCategory: "private" as const, privateFirewallEnabled: true, ruleAllowed: false, blockingRuleDetected: false, inspectionAvailable: true }));
+    (target.hostRoutes as unknown as { options: { inspectFirewall: unknown } }).options.inspectFirewall = inspect;
+    expect((await fetch(target.url + HOST_ROUTE_FIREWALL_PATH)).status).toBe(401);
+    await target.store.db.run("INSERT INTO users VALUES('member','Member','member')");
+    expect((await fetch(target.url + HOST_ROUTE_FIREWALL_PATH, { headers: await enroll(target, "member_device", "member") })).status).toBe(403);
+    const owner = await enroll(target), before = await target.network.sharedRoutes();
+    expect(inspect).not.toHaveBeenCalled();
+    const [first, second] = await Promise.all([fetch(target.url + HOST_ROUTE_FIREWALL_PATH, { headers: owner }), fetch(target.url + HOST_ROUTE_FIREWALL_PATH, { headers: owner })]);
+    expect(first.status).toBe(200); expect(windowsFirewallStatusSchema.parse(await first.json())).toMatchObject({ port: 8443, ruleAllowed: false }); expect(second.status).toBe(200);
+    expect(inspect.mock.calls).toEqual([[8443, "192.168.10.10"]]);
+    expect(await target.network.sharedRoutes()).toEqual(before);
+    // It reads only: nothing can be posted to it.
+    expect((await fetch(target.url + HOST_ROUTE_FIREWALL_PATH, { method: "POST", headers: { ...owner, "Content-Type": "application/json" }, body: "{}" })).status).toBe(404);
   });
 });
 

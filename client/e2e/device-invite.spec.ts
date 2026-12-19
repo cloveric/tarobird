@@ -68,6 +68,8 @@ async function codeShown(page: Page): Promise<boolean> {
   await expect(qr(page)).toBeVisible();
   return true;
 }
+// Where there is room for two columns the extra choices are folded away.
+const openOtherWays = (page: Page) => page.locator(".device-invite-options > summary").click();
 const managed = (route: { name: "Direct" | "Tailscale" | "VPS"; url: string; certificateAuthority?: string }) => ({ source: "managed" as const, route });
 const shared = (route: { name: "Direct" | "Tailscale" | "VPS"; url: string; certificateAuthority?: string }) => ({ source: "shared" as const, route });
 
@@ -141,6 +143,7 @@ test("every offered connection choice yields a decodable code for that network",
   await choice.selectOption(lan);
   const several = page.getByLabel("加入多个候选地址（仅适用于高于 1.6.0 的 App）");
   await expect(several).not.toBeChecked();
+  await openOtherWays(page);
   await several.check();
   await expect.poll(async () => {
     const links = await page.evaluate(() => window.inviteFixture.decodeAll());
@@ -415,6 +418,7 @@ test("first-time compact pairing waits for the chosen LAN address before advanci
   const payload = await scanned(page);
   expect(payload.v).toBe(1);
   expect(payload.routes.map(route => route.url)).toEqual([lan]);
+  await openOtherWays(page);
   await page.getByLabel("加入多个候选地址（仅适用于高于 1.6.0 的 App）").check();
   await expect.poll(async () => {
     const links = await page.evaluate(() => window.inviteFixture.decodeAll());
@@ -699,6 +703,7 @@ test("conflicted direct routes are excluded from multi-address v2 QR payloads", 
   await show(page, "TWO_HEALTHY", true);
   await scanned(page);
   const several = page.getByLabel("加入多个候选地址（仅适用于高于 1.6.0 的 App）");
+  await openOtherWays(page);
   await expect(several).toBeVisible();
   await several.check();
   await expect.poll(async () => {

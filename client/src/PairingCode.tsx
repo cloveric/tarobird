@@ -8,6 +8,7 @@ import { HoldTracker, type HoldPoint } from "./qr-hold.js";
 import { qrSaveError, qrSaveLabel, qrSaveTarget, saveQrImage } from "./qr-photo-save.js";
 import { t, useLocale } from "./i18n.js";
 import { useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 /** A save is bound to one live invitation: `key` identifies it and `valid`
  * reports, at the moment of the request, that it is neither expired nor replaced. */
@@ -22,7 +23,7 @@ export function pairingQrErrorCorrectionLevel(text: string): "L" | "M" {
   return text.length > 400 ? "L" : "M";
 }
 
-export function PairingCode({ payload, save, textOverride, browserMode = false, hideQr = false }: { payload: PairingPayload; save?: QrSaveBinding; textOverride?: string; browserMode?: boolean; hideQr?: boolean }) {
+export function PairingCode({ payload, save, textOverride, browserMode = false, hideQr = false, linkSlot }: { payload: PairingPayload; save?: QrSaveBinding; textOverride?: string; browserMode?: boolean; hideQr?: boolean; /** Shows the link, masked, with its copy button in this element instead of under the code. */ linkSlot?: HTMLElement | null }) {
   useLocale();
   const text = textOverride ?? pairingLink(payload);
   const [qr, setQr] = useState<{ text: string; url: string }>(); const [error, setError] = useState(false);
@@ -99,15 +100,19 @@ export function PairingCode({ payload, save, textOverride, browserMode = false, 
     } finally { inflight.current = false; }
   };
   const label = qrSaveLabel(target);
+  const copyButton = <button type="button" onClick={() => void copy()}><Copy size={15}/>{browserMode ? t("复制浏览器链接") : payload.kind === "connect" ? t("复制连接信息") : t("复制配对信息")}</button>;
+  const copyResult = copyState?.text === text && (copyState.status === "copied" ? <small role="status">{browserMode ? t("已复制浏览器链接。在目标浏览器中打开后点「配对此设备」，再核对 8 位配对码确认。") : t("已复制。在新设备选择「粘贴连接信息」；确认配对时也可粘贴到扫码窗口。")}</small> : <><small role="status">{t("无法自动复制，请选中下方信息复制。")}</small><textarea aria-label={t("可复制的配对信息")} readOnly value={text} onFocus={event => event.currentTarget.select()}/></>);
   return <>
     {!hideQr && (error ? <p role="alert">{t("线路信息过长，无法生成二维码。请复制配对信息，在新设备粘贴。")}</p> : url ? <img ref={image} className="pair-qr" data-save={saveKey ? "hold" : undefined} draggable={false} src={url} width={300} height={300} alt={browserMode ? t("浏览器配对二维码") : payload.kind === "connect" ? t("连接二维码") : t("确认新设备二维码")}/> : null)}
     <div className="pair-code-actions">
-      <button type="button" onClick={() => void copy()}><Copy size={15}/>{browserMode ? t("复制浏览器链接") : payload.kind === "connect" ? t("复制连接信息") : t("复制配对信息")}</button>
+      {!linkSlot && copyButton}
       {!hideQr && url && <button type="button" onClick={() => { setMenu(undefined); if (save && !save.valid()) return; setEnlarged(true); }}><Maximize2 size={15} aria-hidden="true"/>{t("放大二维码")}</button>}
       {!hideQr && saveKey && url && <button ref={saveButton} type="button" disabled={busy} aria-busy={busy || undefined} onClick={() => void saveImage()}>{busy ? <LoaderCircle size={15} className="spin" aria-hidden="true"/> : <ImageDown size={15} aria-hidden="true"/>}{label}</button>}
-      {copyState?.text === text && (copyState.status === "copied" ? <small role="status">{browserMode ? t("已复制浏览器链接。在目标浏览器中打开后点「配对此设备」，再核对 8 位配对码确认。") : t("已复制。在新设备选择「粘贴连接信息」；确认配对时也可粘贴到扫码窗口。")}</small> : <><small role="status">{t("无法自动复制，请选中下方信息复制。")}</small><textarea aria-label={t("可复制的配对信息")} readOnly value={text} onFocus={event => event.currentTarget.select()}/></>)}
+      {!linkSlot && copyResult}
       {saving && saving.key === saveKey && <small role={saving.error ? "alert" : "status"} className={saving.error ? "error-text" : undefined}>{saving.text}</small>}
     </div>
+    {/* The link carries a one-time invitation, so the page shows only its start. */}
+    {linkSlot && createPortal(<><div className="pair-link-bar"><code aria-hidden="true">{text.slice(0, text.search(/[=#]/) + 1)}••••••••••••</code>{copyButton}</div>{copyResult}</>, linkSlot)}
     {enlarged && !hideQr && url && <CreationDialog title={t("放大二维码")} className="pair-qr-enlarged-dialog" close={() => setEnlarged(false)} closeLabel={t("关闭")}>
       <div className="pair-qr-enlarged-frame">
         <img className="pair-qr pair-qr-enlarged" draggable={false} src={url} alt={browserMode ? t("已放大的浏览器配对二维码") : payload.kind === "connect" ? t("已放大的连接二维码") : t("已放大的确认新设备二维码")}/>

@@ -110,13 +110,21 @@ test("a delayed real approval keeps progress visible, then completes and focuses
     await page.keyboard.press("Escape");
     await expect(wizard(page).getByRole("heading",{name:"输入新设备上的 8 位配对码",exact:true})).toBeVisible();
     expect(posts).toBe(1); held.release();
-    await expect(wizard(page).getByRole("heading",{name:"新设备自动连接",exact:true})).toBeVisible();
-    await expect(wizard(page).getByRole("status")).toHaveText(`已在主机「${hostName}」上确认新设备。`);
+    // Nothing is left to do in the wizard, so it ends with a receipt that also
+    // works above the settings page it returns to.
+    await expect(wizard(page)).toHaveCount(0);
+    const receipt=page.locator(".device-approved-notice");
+    await expect(receipt.getByRole("status")).toContainText(`已在「${hostName}」确认新设备「新配对手机」`);
     await other.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" }); await waitForClientOnline(other);
     expect((await hub.store.db.get<{name:string}>("SELECT name FROM devices WHERE id=?",[approvedId]))?.name).toBe("新配对手机");
-    await wizard(page).getByRole("button",{name:"完成",exact:true}).click();
     const row=device(page,approvedId); await expect(row).toHaveClass(/just-added/); await expect(row).toBeFocused(); await expect(row).toBeInViewport();
     await expect(row).toContainText("新配对手机"); expect(posts).toBe(1);
+    // Undoing it goes through the usual confirmation, never straight to a write.
+    await receipt.getByRole("button",{name:"撤销授权",exact:true}).click();
+    const confirmation=page.getByRole("dialog",{name:"撤销设备授权？",exact:true});
+    await expect(confirmation).toContainText("新配对手机"); await expect(receipt).toHaveCount(0);
+    await confirmation.getByRole("button",{name:"取消",exact:true}).click();
+    expect((await hub.store.db.get<{revoked:number}>("SELECT revoked FROM devices WHERE id=?",[approvedId]))?.revoked).toBe(0);
   } finally { held.release(); await otherContext.close(); await dispose(); }
 });
 
@@ -135,8 +143,7 @@ test("lost approval acknowledgment stays uncertain without a second POST or fals
     await wizard(page).getByRole("button",{name:"确认配对",exact:true}).click();
     await expect(wizard(page).getByRole("alert")).toHaveText(unknownApproval);
     await expect(wizard(page).getByRole("heading",{name:"输入新设备上的 8 位配对码",exact:true})).toBeVisible();
-    await expect(wizard(page).getByRole("heading",{name:"新设备自动连接",exact:true})).toHaveCount(0);
-    await expect(wizard(page).getByRole("button",{name:"完成",exact:true})).toHaveCount(0);
+    await expect(page.locator(".device-approved-notice")).toHaveCount(0);
     await expect(wizard(page).getByRole("button",{name:"已扫码，输入配对码",exact:true})).toHaveCount(0);
     await expect(page.locator(".device-row.just-added")).toHaveCount(0); expect(posts).toBe(1);
     await other.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" }); await waitForClientOnline(other);

@@ -228,7 +228,7 @@ test("the footer menu lists paired hosts and one click switches to another (mock
     const menu = visible(page).locator(".workspace-menu");
     await expect(menu).toContainText("当前主机：Mac mini");
     await expect(menu.locator(".workspace-host-option")).toHaveCount(0);
-    await expect(menu.locator(".desktop-menu-label")).toHaveText(["文件中心", "Skills 与 MCP", "定时任务", "Bot 运行状态", "跨 Bot 用量汇总", "资源管理", "已归档对话"]);
+    await expect(menu.locator(".desktop-menu-label")).toHaveText(["添加设备", "文件中心", "Skills 与 MCP", "定时任务", "Bot 运行状态", "跨 Bot 用量汇总", "资源管理", "已归档对话"]);
     await expect(visible(page).getByRole("button", { name: "打开 ADHD 模式", exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
     await pair(page, b, "笔记本", true);

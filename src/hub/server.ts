@@ -102,7 +102,7 @@ import { readHostBalanceResources } from "./host-balance-resources.js";
 import { hostNameSchema } from "../client-protocol/host-profile.js";
 import { PrivateNetwork } from "./private-network.js";
 import { certificateAuthorityFromChain, lanInterfaceKey, HostRoutes, type HostRoutesOptions, type ManagedListener } from "./host-routes.js";
-import { HOST_ROUTES_PATH, HOST_LAN_SELECTION_PATH, HOST_ROUTE_SELF_CHECK_PATH, managedLanSelectionSchema } from "../client-protocol/host-routes.js";
+import { HOST_ROUTES_PATH, HOST_LAN_SELECTION_PATH, HOST_ROUTE_FIREWALL_PATH, HOST_ROUTE_SELF_CHECK_PATH, managedLanSelectionSchema } from "../client-protocol/host-routes.js";
 import { HOST_CLOUDFLARE_PATH, HOST_CLOUDFLARE_QUICK_PATH, cloudflareQuickActionProofText, cloudflareQuickActionSchema, cloudflareUpdateProofText, cloudflareUpdateSchema } from "../client-protocol/cloudflare.js";
 import { HubCloudflareTunnel } from "./cloudflare-tunnel.js";
 import { markDeviceNameAlias } from "./network-device-name.js";
@@ -3866,6 +3866,9 @@ export class HubServer {
         await requireOwner();
         const targetUrl = url.searchParams.get("url") ?? undefined;
         await reply(200, await this.hostRoutes.selfCheck(validateInQueue, { ...(targetUrl ? { url: targetUrl } : {}) })); return;
+      }
+      if (route === HOST_ROUTE_FIREWALL_PATH && req.method === "GET") {
+        await requireOwner(); await reply(200, await this.hostRoutes.firewall()); return;
       }
       if (route === RELAY_CERT_ALERTS_PATH && req.method === "GET") {
         await requireOwner();

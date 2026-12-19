@@ -5,13 +5,13 @@ import { HubHttpError } from "./http-error.js";
 import { platformName } from "./SettingsParts.js";
 import { t } from "./i18n.js";
 
-type Request = { deviceId: string; name: string; platform: string; expiresAt: number };
+export type PendingPairing = { deviceId: string; name: string; platform: string; expiresAt: number };
 /** Read-only hints. A name or a pending request can never authorize a device:
  * approval still requires its eight-digit code and the existing signed action. */
-export function PendingPairings({ connection, confirm }: { connection: HubConnection; confirm?: () => void }) {
+export function PendingPairings({ connection, confirm, seen }: { connection: HubConnection; confirm?: () => void; seen?: (requests: PendingPairing[]) => void }) {
   const state = useSyncExternalStore(notify => connection.subscribe(notify), () => connection.state);
   const owner = state.user?.role === "owner";
-  const [requests, setRequests] = useState<Request[]>([]), [failed, setFailed] = useState(false);
+  const [requests, setRequests] = useState<PendingPairing[]>([]), [failed, setFailed] = useState(false);
   useEffect(() => {
     setRequests([]); setFailed(false);
     if (!owner) return;
@@ -21,9 +21,9 @@ export function PendingPairings({ connection, confirm }: { connection: HubConnec
       if (!active) return;
       if (document.visibilityState !== "hidden" && connection.state.status === "online") {
         try {
-          const next = await connection.http<Request[]>("/api/devices/pending", { signal: anySignal([abort.signal, timeoutSignal(6000)]) });
+          const next = await connection.http<PendingPairing[]>("/api/devices/pending", { signal: anySignal([abort.signal, timeoutSignal(6000)]) });
           if (!active) return;
-          setRequests(next); setFailed(false);
+          setRequests(next); setFailed(false); seen?.(next);
         } catch (error) {
           if (!active) return;
           // Older hosts can still approve by code, even without this read-only list.
@@ -35,7 +35,7 @@ export function PendingPairings({ connection, confirm }: { connection: HubConnec
     };
     void load();
     return () => { active = false; abort.abort(); clearTimeout(timer); };
-  }, [connection, owner]);
+  }, [connection, owner, seen]);
   if (!owner) return null;
   if (failed) return <p className="settings-note muted">{t("暂时无法读取待确认设备，仍可输入新设备上的配对码确认。")}</p>;
   const live = requests.filter(request => request.expiresAt > Date.now() + (state.serverTimeOffset ?? 0));

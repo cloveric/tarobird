@@ -1,7 +1,9 @@
 .device-invite { min-width: 0; }
-.device-invite-mode { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 12px; }
-.device-invite-mode > button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg); color: var(--text); font-size: 13px; }
-.device-invite-mode > button[aria-pressed="true"] { border-color: var(--accent, var(--border-strong)); background: color-mix(in srgb, var(--accent, var(--text)) 10%, var(--bg)); font-weight: 600; }
+/* Phone, computer or browser: one recessed track, the choice raised on it. */
+.device-invite-mode { display: flex; gap: 3px; margin-bottom: 12px; padding: 3px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+.device-invite-mode > button { display: inline-flex; flex: 1 1 auto; align-items: center; justify-content: center; gap: 6px; min-width: 0; min-height: 34px; padding: 5px 8px; border: 1px solid transparent; border-radius: 9px; background: none; color: var(--grey); font-size: 12.5px; line-height: 1.3; }
+.device-invite-mode > button > svg { flex: none; }
+.device-invite-mode > button[aria-pressed="true"] { border-color: var(--border); background: var(--bg); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px #0000000d; }
 .device-invite-browser-cert { margin: 8px 0; padding: 10px 12px; border-radius: 10px; background: var(--orange-soft, var(--surface)); text-align: left; }
 .device-invite-browser-cert p { margin: 0; font-size: 12.5px; line-height: 1.55; }
 .device-invite-browser-cert p + p { margin-top: 6px; }
@@ -13,6 +15,13 @@
 .device-invite-route { margin-bottom: 8px; }
 .device-invite-route label { display: grid; gap: 8px; font-size: 13px; }
 .device-invite-route select { width: 100%; min-height: 44px; box-sizing: border-box; }
+.device-invite-setup > .pairing-instruction { margin: 0 0 14px; }
+.device-invite-route-row { display: flex; align-items: flex-end; gap: 8px; }
+.device-invite-route-row > :first-child { flex: 1; min-width: 0; }
+.device-invite-route-row > p { display: grid; gap: 2px; align-content: center; min-height: 44px; margin: 0; text-align: start; }
+.device-invite-route-row small { color: var(--grey); font-size: 12px; }
+.device-invite-route-row strong { font-size: 13px; font-weight: 600; }
+.device-invite-reread { display: grid; place-items: center; flex: none; width: 44px; height: 44px; min-height: 44px; padding: 0; border-radius: 12px; }
 .device-invite-options { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 12px; }
 .device-invite-options summary { cursor: pointer; min-height: 32px; }
 .device-invite .settings-note { margin: 8px 0 0; }
@@ -29,3 +38,42 @@
 .pair-qr[data-save] { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; touch-action: manipulation; }
 .device-invite-route .settings-warning { margin: 8px 0 0; text-align: left; }
 .device-invite .device-invite-note { margin: 8px 0 0; }
+/* Takes the place of a code that is being made, or that has ended, so the page
+   keeps its height and nothing scannable stays behind. */
+.pair-qr-placeholder { display: grid; place-items: center; box-sizing: border-box; width: min(268px, 100%); aspect-ratio: 1; margin: 6px auto 2px; border: 1px dashed var(--border); border-radius: 14px; background: var(--bg); color: var(--muted); }
+.device-invite-folds { display: grid; gap: 8px; }
+.device-invite-folds > details { min-width: 0; text-align: start; }
+.pair-link-bar { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 5px 5px 5px 13px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+.pair-link-bar > code { flex: 1; min-width: 0; overflow: hidden; color: var(--grey); font-size: 12px; text-overflow: clip; white-space: nowrap; }
+.pair-link-bar > button { display: inline-flex; flex: none; align-items: center; gap: 6px; min-height: 36px; padding: 0 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg); color: var(--text); font-size: 13px; font-weight: 600; }
+.pair-link-slot > small { display: block; margin-top: 6px; color: var(--grey); font-size: 12px; line-height: 1.55; }
+.pair-link-slot > textarea { width: 100%; min-height: 72px; margin-top: 6px; font-size: 12px; overflow-wrap: anywhere; }
+
+/* Two columns: the code on a warm stage, what to do with it beside it. */
+.device-invite[data-columns] { display: grid; grid-template: "stage setup" auto "stage rest" 1fr / 296px minmax(0, 1fr); gap: 14px 24px; text-align: start; }
+.device-invite[data-columns] > .device-invite-setup { grid-area: setup; display: grid; align-content: start; gap: 14px; min-width: 0; }
+.device-invite[data-columns] > .device-invite-rest { grid-area: rest; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.device-invite[data-columns] > .device-invite-stage { grid-area: stage; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; box-sizing: border-box; min-height: 404px; padding: 13px; border: 1px solid var(--border); border-radius: 18px; background: var(--surface); text-align: center; }
+.device-invite[data-columns] .device-invite-mode { margin: 0; }
+.device-invite[data-columns] .device-invite-mode > button { gap: 5px; padding: 5px 6px; font-size: 12px; white-space: nowrap; }
+.device-invite[data-columns] .device-invite-route { margin: 0; }
+.device-invite[data-columns] .device-invite-route-row { align-items: stretch; }
+.device-invite[data-columns] .device-invite-route-row > :is(label, p) { display: grid; gap: 1px; padding: 7px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--grey); font-size: 12px; }
+.device-invite[data-columns] .device-invite-route-row select { min-height: 26px; height: 26px; margin-inline-start: -4px; padding: 0 4px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font-size: 13px; font-weight: 600; }
+.device-invite[data-columns] .device-invite-reread { width: 46px; height: auto; }
+.device-invite-guide { display: grid; gap: 9px; margin: 0; padding: 0; list-style: none; font-size: 13px; line-height: 1.55; }
+.device-invite-guide > li { display: grid; grid-template-columns: 21px minmax(0, 1fr); gap: 9px; }
+.device-invite-guide > li > span { display: grid; place-items: center; width: 21px; height: 21px; border: 1px solid var(--border); border-radius: 50%; background: var(--surface); color: var(--grey); font-size: 11px; font-variant-numeric: tabular-nums; }
+.device-invite[data-columns] .connection-invite-code { width: 100%; gap: 8px; }
+.device-invite[data-columns] :is(.pair-qr, .pair-qr-placeholder) { width: 268px; margin: 0; border-radius: 14px; }
+.device-invite[data-columns] .pair-qr { height: 268px; }
+.device-invite[data-columns] .pair-code-actions { display: grid; grid-auto-columns: auto; grid-auto-flow: column; gap: 6px; width: 100%; }
+.device-invite[data-columns] .pair-code-actions > button { justify-content: center; gap: 5px; min-height: 36px; padding: 0 5px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); font-size: 12px; white-space: nowrap; }
+.device-invite[data-columns] .pair-code-actions > small { grid-row: 2; grid-column: 1 / -1; }
+.device-invite[data-columns] .invite-validity { order: 2; gap: 6px 8px; }
+.device-invite[data-columns] .invite-validity > button { min-height: 28px; padding: 0 4px; border: 0; background: none; font-size: 12.5px; }
+.device-invite[data-columns] .device-invite-folds { display: flex; flex-wrap: wrap; align-items: start; gap: 4px 18px; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border); }
+.device-invite[data-columns] .device-invite-options { margin: 0; padding: 0; border: 0; }
+.device-invite[data-columns] .device-invite-folds > details[open] { flex: 1 0 100%; }
+.device-invite[data-columns] .device-invite-folds summary { min-height: 28px; color: var(--grey); font-size: 12.5px; line-height: 28px; }
+.device-invite[data-columns] .device-invite-note { margin: 0; }

@@ -1,6 +1,7 @@
-import type { RefObject } from "react";
-import { Activity, Archive, BarChart3, CalendarClock, Check, ChevronsUpDown, Cpu, FolderOpen, Plug, Settings } from "lucide-react";
+import { useContext, type RefObject } from "react";
+import { Activity, Archive, BarChart3, CalendarClock, Check, ChevronsUpDown, Cpu, FolderOpen, Plug, QrCode, Settings } from "lucide-react";
 import { Avatar } from "./Avatar.js";
+import { AddDeviceContext } from "./add-device-context.js";
 import { DesktopMenu } from "./DesktopMenu.js";
 import { DesktopUpdateSidebarStatus, useDesktopUpdateState } from "./DesktopUpdates.js";
 import { isDesktop } from "./desktop-bridge.js";
@@ -31,7 +32,7 @@ export function WorkspaceMenu({
 }: WorkspaceMenuProps) {
   useLocale();
   const statusLabel = workspaceStatusLabel(status);
-  const switching = !!selectHost && !!hosts && hosts.length > 1;
+  const switching = !!selectHost && !!hosts && hosts.length > 1, addDevice = useContext(AddDeviceContext)?.open;
   return (
     <DesktopMenu id={menuId} portalTarget={portalTarget} label={t("工作台")} open={menuOpen} close={closeMenu} trigger={trigger} placement={placement} className="workspace-menu">
       {switching ? <>
@@ -42,6 +43,7 @@ export function WorkspaceMenu({
         </button>)}
         <hr/>
       </> : <p className="desktop-menu-heading"><i className={`status-dot ${status}`}/><span>{t("当前主机：{0}", hostName)}</span><span className="desktop-menu-value">{statusLabel}</span></p>}
+      {addDevice && <><button onClick={addDevice}><QrCode size={16}/><span className="desktop-menu-label">{t("添加设备")}</span></button><hr/></>}
       <button onClick={() => open("files")}><FolderOpen size={16}/><span className="desktop-menu-label">{t("文件中心")}</span></button>
       <button onClick={() => open("capabilities")}><Plug size={16}/><span className="desktop-menu-label">{t("Skills 与 MCP")}</span></button>
       <button onClick={() => open("schedules")}><CalendarClock size={16}/><span className="desktop-menu-label">{t("定时任务")}</span></button>

@@ -1,0 +1,10 @@
+.device-approved-notice{position:fixed;bottom:calc(24px + var(--app-safe-bottom,0px));left:50%;z-index:90;display:flex;align-items:center;gap:12px;box-sizing:border-box;width:max-content;max-width:min(560px,calc(100vw - 24px));padding:11px 10px 11px 14px;border:1px solid var(--border);border-radius:14px;background:var(--bg);color:var(--text);box-shadow:0 10px 34px #0000001f;translate:-50% 0;animation:device-approved-in .22s ease-out}
+.device-approved-mark{display:grid;place-items:center;flex:none;width:24px;height:24px;border-radius:50%;background:color-mix(in srgb,var(--green) 14%,var(--bg));color:var(--green)}
+.device-approved-notice>p{display:grid;gap:2px;min-width:0;margin:0;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.device-approved-notice strong{font-weight:600}
+.device-approved-notice small{color:var(--grey);font-size:12px;line-height:1.5}
+.device-approved-notice>button:not(.icon-button){flex:none;min-height:34px;padding:0 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface);color:var(--text);font-size:13px}
+.device-approved-notice>.icon-button{flex:none;width:32px;height:32px}
+@keyframes device-approved-in{from{opacity:0;transform:translateY(8px)}}
+@media(max-width:760px),(hover:none) and (pointer:coarse){.device-approved-notice{width:calc(100vw - 24px)}.device-approved-notice>button:not(.icon-button){min-height:44px}.device-approved-notice>.icon-button{width:44px;height:44px}}
+@media(prefers-reduced-motion:reduce){.device-approved-notice{animation:none}}

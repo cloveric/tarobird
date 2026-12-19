@@ -73,7 +73,7 @@ test("browser invite mode handles loopback locality, lan_not_listening, Tailscal
     ],
   });
   await show(page, "remote-loopback", false);
-  await page.getByRole("button", { name: "在浏览器中使用", exact: true }).click();
+  await page.getByRole("button", { name: "浏览器", exact: true }).click();
   // Tailscale IP without CA is untrusted for browsers and shows Tailscale-specific warning (not LAN copy) without mentioning "本机浏览器".
   await expect(page.locator(".device-invite-browser-cert")).toContainText("Tailscale");
   await expect(page.locator(".device-invite-browser-cert")).not.toContainText("这条局域网线路");
@@ -95,7 +95,7 @@ test("browser invite mode handles loopback locality, lan_not_listening, Tailscal
     },
   });
   await show(page, "local-lan-down", true);
-  await page.getByRole("button", { name: "在浏览器中使用", exact: true }).click();
+  await page.getByRole("button", { name: "浏览器", exact: true }).click();
   await expect(page.getByRole("combobox")).toHaveValue("http://127.0.0.1:8787");
   // Loopback link is copy-only (no QR to scan with a phone camera).
   await expect(page.locator(".pair-qr")).toHaveCount(0);
@@ -119,7 +119,7 @@ test("browser invite mode handles loopback locality, lan_not_listening, Tailscal
     },
   });
   await show(page, "trusted-vps", false);
-  await page.getByRole("button", { name: "在浏览器中使用", exact: true }).click();
+  await page.getByRole("button", { name: "浏览器", exact: true }).click();
   await expect(page.getByRole("img", { name: "浏览器配对二维码", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "复制浏览器链接", exact: true }).click();
   const relayLink = await page.evaluate(() => window.inviteFixture.copied());
@@ -140,7 +140,7 @@ test("oversized browser pairing link renders an inline alert instead of crashing
   );
   await add(page, "huge", { key: keyA, view: { routes: longRelays } });
   await show(page, "huge", false);
-  await page.getByRole("button", { name: "在浏览器中使用", exact: true }).click();
+  await page.getByRole("button", { name: "浏览器", exact: true }).click();
   await expect(page.locator(".device-invite")).toBeVisible();
   await expect(page.getByRole("alert")).toContainText("配对信息过长");
   expect(errors).toEqual([]);

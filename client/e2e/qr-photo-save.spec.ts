@@ -60,7 +60,7 @@ test("long press opens the QR menu and saves exactly the shown invitation to Pho
   await expect(page.getByText("已保存到相册", { exact: true })).toBeVisible();
   const [saved, ...rest] = await calls(page);
   expect(rest).toEqual([]);
-  expect(saved!.name).toMatch(/^TaroBird-QR-\d{8}-\d{6}\.png$/);
+  expect(saved!.name).toMatch(/^TaroBot-QR-\d{8}-\d{6}\.png$/);
   expect(`data:image/png;base64,${saved!.data}`).toBe(await qr(page).getAttribute("src"));
 });
 

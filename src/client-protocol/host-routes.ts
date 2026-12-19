@@ -10,6 +10,8 @@ export const HOST_SHARED_DIRECT_CAPABILITY = "host-routes.share-direct.v1";
 export const HOST_ROUTE_SELF_CHECK_CAPABILITY = "host-routes.self-check.v1";
 export const HOST_LAN_SELECTION_PATH = "/api/network/host-routes/select-lan";
 export const HOST_ROUTE_SELF_CHECK_PATH = "/api/network/host-routes/self-check";
+/** GET → `windowsFirewallStatusSchema`. Reads the firewall, never changes it. */
+export const HOST_ROUTE_FIREWALL_PATH = "/api/network/host-routes/firewall";
 export const managedLanSelectionSchema = z.object({ route: routeSchema }).strict();
 export const HOST_ROUTES_PATH = "/api/network/host-routes";
 

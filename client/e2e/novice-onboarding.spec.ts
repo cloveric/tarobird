@@ -95,7 +95,6 @@ for (const approvalView of ["foreground", "background", "controller-only", "netw
     await expect(page.getByRole("status").filter({ hasText: "已加入" })).toBeVisible();
     const localKey = fixture.hubs[1]!.auth.publicKey;
     await expect.poll(async () => (await fixture.hubs[0]!.network.view()).membership?.manifest.hosts.find(host => host.publicKey === localKey)?.state).toBe("active");
-    await phone.getByRole("button", { name: "完成", exact: true }).click();
     await phone.getByRole("button", { name: "关闭设置", exact: true }).click();
     await expect(phone.getByRole("button", { name: "新的 MacBook Pro 已连接", exact: true })).toBeVisible({ timeout: 30000 });
     await page.screenshot({ path: info.outputPath("joined-desktop.png") });

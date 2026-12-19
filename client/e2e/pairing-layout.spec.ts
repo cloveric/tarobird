@@ -96,6 +96,8 @@ for (const os of ["ios", "android"]) test(`200 percent text, dark theme and pend
     expect(await button.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
   }
   await page.goto(`${base}?view=phone&os=${os}&pending=1`);
+  // The add-device page's "waiting" line must not style this section.
+  await expect(page.locator("section.pairing-waiting")).toHaveCSS("display", "block");
   await expect(page.getByLabel("配对码", { exact: true })).toHaveText("12345678");
   await expect(page.locator(".wordmark-text")).toBeVisible();
   expect((await page.locator(".wordmark img").boundingBox())!.width).toBe(64);

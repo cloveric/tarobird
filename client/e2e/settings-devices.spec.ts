@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
-import { openSettings, closeSettings, openDevicePairing, closeDevicePairing } from "./fixtures/settings.js";
+import { openSettings, closeSettings, openDevicePairing } from "./fixtures/settings.js";
 import { waitForClientOnline } from "./fixtures/mobile.js";
 
 test.use({ serviceWorkers: "block" });
@@ -169,8 +169,8 @@ test("pair approval remains successful when rereading devices fails; retry disco
     await openDevicePairing(page); await page.getByLabel("新设备配对码", { exact: true }).fill(await second.getByLabel("配对码", { exact: true }).innerText());
     await page.route("**/api/devices", route => route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"fixture_unavailable"}' }));
     await page.getByRole("button", { name: "确认配对", exact: true }).click();
-    await expect(page.getByRole("status").filter({hasText: /已在.+确认新设备/})).toBeVisible(); await page.getByRole("button",{name:"上一步",exact:true}).click();
-    await expect(page.getByLabel("新设备配对码", { exact: true })).toHaveValue(""); await closeDevicePairing(page);
+    await expect(page.getByRole("status").filter({hasText: /已在.+确认新设备/})).toBeVisible();
+    await expect(page.getByLabel("新设备配对码", { exact: true })).toHaveCount(0);
     await second.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" }); await waitForClientOnline(second);
     await page.unroute("**/api/devices"); await page.getByRole("button", { name: "刷新设备列表", exact: true }).click();
     await expect(page.locator(".device-row").filter({ hasText: "新电脑" })).toBeVisible();

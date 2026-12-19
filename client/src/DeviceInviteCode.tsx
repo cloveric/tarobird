@@ -1,8 +1,8 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
-import { Globe, Smartphone } from "lucide-react";
-import { HOST_ROUTES_PATH, HOST_ROUTE_SELF_CHECK_PATH, hostRouteSelfCheckViewSchema, hostRoutesViewSchema, type HostRouteSelfCheckEntry } from "../../src/client-protocol/host-routes.js";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Globe, LoaderCircle, Monitor, RefreshCw, Smartphone } from "lucide-react";
+import { HOST_ROUTES_PATH, HOST_ROUTE_FIREWALL_PATH, HOST_ROUTE_SELF_CHECK_PATH, hostRouteSelfCheckViewSchema, hostRoutesViewSchema, type HostRouteSelfCheckEntry } from "../../src/client-protocol/host-routes.js";
 import { isLoopbackOrUnspecified } from "../../src/client-protocol/loopback-address.js";
-import { selectPairingInviteRoutes, type NetworkCandidateMeta, type WindowsFirewallStatus } from "../../src/client-protocol/network-candidates.js";
+import { selectPairingInviteRoutes, windowsFirewallStatusSchema, type NetworkCandidateMeta, type WindowsFirewallStatus } from "../../src/client-protocol/network-candidates.js";
 import { isDirectRoute, isEdgeTlsRoute, isRelayRoute, legacyV1Routes, MAX_VPS_ROUTES } from "../../src/client-protocol/routes.js";
 import type { HubConnection } from "./connection.js";
 import type { Route } from "./storage.js";
@@ -11,15 +11,19 @@ import { DesktopHostInvite } from "./DesktopHostInvite.js";
 import { ConnectionInviteCode } from "./ConnectionInviteCode.js";
 import { WindowsFirewallNotice } from "./WindowsFirewallNotice.js";
 import { describeNetworkCandidate, savePreferredPairingAddress } from "./network-address-label.js";
+import { nativePlatform } from "./native.js";
 import { connectionPairingPayload } from "./pairing-link.js";
 import { routeSelfCheckCautionMessage, routeSelfCheckConflictMessage } from "./route-self-check.js";
 import { isBrowserTrustedRoute, isWebBrowser } from "./web-browser.js";
+import { usePairingColumns } from "./pairing-columns.js";
 import { t, useLocale } from "./i18n.js";
 import "./device-invite.css";
 
+type InviteTarget = "phone" | "computer" | "browser";
+
 /** Displaying an invite only reads existing routes. Opening a listener remains
  * an explicit action in DesktopHostInvite; never restart a host to show a QR. */
-export function DeviceInviteCode({ connection, localHost, busyChange, claimed }: { connection: HubConnection; localHost: boolean; busyChange?: (busy: boolean) => void; claimed?: (inviteId: string) => void }) {
+export function DeviceInviteCode({ connection, localHost, busyChange, claimed, waiting, identity }: { connection: HubConnection; localHost: boolean; busyChange?: (busy: boolean) => void; claimed?: (inviteId: string) => void; waiting?: (waiting: boolean) => void; /** Shown after the other folded details. */ identity?: ReactNode }) {
   useLocale();
   const state = useSyncExternalStore(notify => connection.subscribe(notify), () => connection.state);
   const key = connection.identity.hubPublicKey!;
@@ -34,12 +38,15 @@ export function DeviceInviteCode({ connection, localHost, busyChange, claimed }:
   // Apps up to 1.6.0 read only a v1 code (one direct address) and call any
   // other code damaged, so several candidates are the owner's explicit choice.
   const [multiAddress, setMultiAddress] = useState(false);
-  const [targetMode, setTargetMode] = useState<"app" | "browser">("app");
+  const [target, setTarget] = useState<InviteTarget>("phone"), targetMode = target === "browser" ? "browser" : "app";
+  const wide = usePairingColumns(), [linkSlot, setLinkSlot] = useState<HTMLElement | null>(null);
+  const [reading, setReading] = useState(false);
   useEffect(() => {
     setRead(previous => previous?.key === key && !previous.failed ? previous : undefined);
     setPrepared(previous => previous?.key === key ? previous : undefined);
     if (!available) return;
     const abort = new AbortController();
+    setReading(true);
     void connection.http(HOST_ROUTES_PATH, { signal: anySignal([abort.signal, timeoutSignal(8000)]) }).then(raw => {
       const view = hostRoutesViewSchema.parse(raw);
       if (view.hostPublicKey !== key) throw new Error("invite_host_mismatch");
@@ -47,7 +54,7 @@ export function DeviceInviteCode({ connection, localHost, busyChange, claimed }:
       if (view.notices.includes("lan_not_listening")) unavailableNames.push("Direct");
       if (view.notices.includes("tailscale_not_listening")) unavailableNames.push("Tailscale");
       if (!abort.signal.aborted) setRead({ key, routes: view.routes.map(entry => entry.route), unavailable: unavailableNames.length > 0, unavailableNames, selectionRequired: view.notices.includes("lan_selection_required") });
-    }).catch(() => { if (!abort.signal.aborted) setRead({ key, routes: [], failed: true }); });
+    }).catch(() => { if (!abort.signal.aborted) setRead({ key, routes: [], failed: true }); }).finally(() => { if (!abort.signal.aborted) setReading(false); });
     return () => abort.abort();
   }, [connection, key, available, retry]);
   const loading = available && read?.key !== key;
@@ -78,6 +85,19 @@ export function DeviceInviteCode({ connection, localHost, busyChange, claimed }:
     }).catch(() => { if (!abort.signal.aborted) setSelfCheck({ key, token, failed: true }); });
     return () => abort.abort();
   }, [connection, key, selfCheckAvailable, read?.key, read?.failed, hasCheckableDirect, retry]);
+  // Whether Windows lets a phone reach this computer. Only its own host can
+  // tell, and only by reading: changing a rule stays with the owner.
+  const firewallAvailable = available && localHost && nativePlatform() === "windows" && directs.some(route => route.name === "Direct");
+  const [firewall, setFirewall] = useState<{ key: string; status: WindowsFirewallStatus }>();
+  useEffect(() => {
+    if (!firewallAvailable) { setFirewall(undefined); return; }
+    const abort = new AbortController();
+    void connection.http(HOST_ROUTE_FIREWALL_PATH, { signal: anySignal([abort.signal, timeoutSignal(15_000)]) }).then(raw => {
+      const status = windowsFirewallStatusSchema.parse(raw);
+      if (!abort.signal.aborted) setFirewall({ key, status });
+    }).catch(() => undefined); // A host without this check shows no hint.
+    return () => abort.abort();
+  }, [connection, key, firewallAvailable, retry]);
   const selfCheckResults = selfCheck?.key === key && selfCheck.token === retry ? selfCheck.results : undefined;
   const conflictedUrls = new Set([
     ...(selfCheckResults?.filter(item => item.conflict).map(item => item.url) ?? []),
@@ -159,42 +179,88 @@ export function DeviceInviteCode({ connection, localHost, busyChange, claimed }:
     setConfigure(false);
     setRetry(value => value + 1);
   };
+  const loopbackBrowser = targetMode === "browser" && chosenIsLoopback;
+  const untrustedBrowser = targetMode === "browser" && !browserTrusted;
+  const showCode = !!chosen && !loading && !failed && !untrustedBrowser && !selfCheckPending && !chosenBlockedByTlsConflict;
+  // One invitation serves every address, target and re-read on this page. Once
+  // shown it stays mounted and is only hidden, because unmounting revokes it.
+  const invitation = useRef<{ key: string; payload: ReturnType<typeof connectionPairingPayload> }>(undefined);
+  if (showCode) invitation.current = { key, payload: connectionPairingPayload(key, inviteRoutes, connection.identity.deployment, chosen.url, { version: multiAddress && targetMode === "app" ? 2 : 1 }) };
+  const kept = invitation.current?.key === key ? invitation.current.payload : undefined;
   if (configure) return <div className="device-invite"><button type="button" disabled={preparing} onClick={() => { setConfigure(false); setRetry(value => value + 1); }}>{t("返回连接二维码")}</button><DesktopHostInvite compact connection={connection} hubKey={key} busyChange={setPreparing} onReady={handleReady}/></div>;
+  // Reads what the host offers now. It starts nothing: an address that is not
+  // listening yet still goes through "set up another connection".
+  const reread = () => { setPrepared(undefined); setRetry(value => value + 1); };
   // The host's own report stays visible, next to the network choice it concerns.
   const unavailableWarning = !prepared && read?.key === key && read.unavailable && <p role="alert" className="settings-warning">{t("主机报告本地线路当前不可用。请检查网络后重新生成，或选择其他可用连接方式。")}</p>;
-  return <section className="device-invite" aria-label={t("连接二维码")}>
-    <div className="device-invite-mode" role="group" aria-label={t("连接方式")}>
-      <button type="button" aria-pressed={targetMode === "app"} onClick={() => setTargetMode("app")}><Smartphone size={15} aria-hidden="true"/>{t("配对 App")}</button>
-      <button type="button" aria-pressed={targetMode === "browser"} onClick={() => setTargetMode("browser")}><Globe size={15} aria-hidden="true"/>{t("在浏览器中使用")}</button>
+  const columns = wide && (!!chosen || loading || !!failed);
+  const steps = target === "computer" ? [
+    t("在那台电脑上打开 TaroBird，选择「连接另一台电脑」。"),
+    t("把连接信息复制过去，在那里点「粘贴连接信息」；有摄像头也可以扫码。"),
+    t("对方提交后，这里会自动进入下一步，输入那台电脑上的 8 位配对码。"),
+  ] : target === "browser" ? [
+    loopbackBrowser ? t("复制链接，在这台电脑的浏览器中打开。") : t("复制链接，在目标浏览器中打开；手机也可以用系统相机扫码。"),
+    t("在打开的页面点「配对此设备」。"),
+    t("对方提交后，这里会自动进入下一步，输入浏览器上的 8 位配对码。"),
+  ] : [
+    t("在手机或平板上打开 TaroBird，点「扫描连接二维码」。"),
+    t("对准二维码，再在手机上点「下一步：配对此设备」。"),
+    t("对方提交后，这里会自动进入下一步，输入手机上的 8 位配对码。"),
+  ];
+  const targets = [
+    { id: "phone" as const, label: t("手机或平板"), icon: Smartphone },
+    { id: "computer" as const, label: t("另一台电脑"), icon: Monitor },
+    { id: "browser" as const, label: t("浏览器"), icon: Globe },
+  ];
+  const note = !chosen || !showCode ? undefined : targetMode === "browser"
+    ? loopbackBrowser ? t("复制上方一次性链接并在这台电脑的浏览器中打开（仅限本机访问，无法用手机扫码），再在已配对设备核对 8 位配对码确认。浏览器会出现在设备列表中，可随时吊销。") : t("用桌面或手机浏览器打开一次性链接（或直接用系统相机扫码），再在已配对设备核对 8 位配对码确认。浏览器会出现在设备列表中，可随时吊销。")
+    : chosen.name === "Tailscale" ? t("新设备和主机都需开启 Tailscale，并允许互相访问。")
+      : chosen.name === "Cloudflare" ? t("新设备联网即可通过你自建的 Cloudflare Tunnel 连接主机。")
+        : chosen.name === "VPS" ? t("新设备联网即可通过已配置的中转连接主机。")
+          : t("新设备与主机需连接同一 Wi-Fi 或局域网。");
+  const multiOption = canOfferMultiAddress && <label className="pairing-qr-compat"><input type="checkbox" checked={multiAddress} onChange={(e) => setMultiAddress(e.target.checked)}/><span>{t("加入多个候选地址（仅适用于高于 1.6.0 的 App）")}</span></label>;
+  const otherWays = localHost && chosen && !loading && !failed;
+  return <section className="device-invite" data-columns={columns || undefined} aria-label={t("连接二维码")}>
+    <div className="device-invite-setup">
+      <div className="device-invite-mode" role="group" aria-label={t("新设备类型")}>
+        {targets.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-pressed={target === id} onClick={() => setTarget(id)}><Icon size={15} aria-hidden="true"/>{label}</button>)}
+      </div>
+      {columns ? <ol className="device-invite-guide">{steps.map((step, index) => <li key={index}><span aria-hidden="true">{index + 1}</span>{step}</li>)}</ol> : <p className="pairing-instruction">{steps[0]}</p>}
+      {state.status !== "online" && <p role="status" className="settings-warning">{t("当前主机离线。这里显示的是已保存的连接信息；请先恢复连接，再确认新设备。")}</p>}
+      {!prepared && read?.key === key && read.selectionRequired && <p role="status" className="settings-note">{t("这台主机有多个局域网地址。请在主机电脑选择新设备所在的网络，再生成连接二维码。")}</p>}
+      {chosen && !loading && !failed && <div className="device-invite-route"><div className="device-invite-route-row">{activeChoices.length > 1 ? <label>{targetMode === "browser" ? t("浏览器通过哪条线路访问？") : t("新设备通过什么网络连接？")}<select value={chosen.url} onChange={event => { setSelected(event.target.value); if (targetMode === "app" && event.target.value !== relays[0]?.url && event.target.value !== cfRelays[0]?.url) savePreferredPairingAddress(key, event.target.value); }}>{activeChoices.map(route => <option key={route.url} value={route.url}>{optionLabel(route)}</option>)}</select></label> : <p><small>{t("连接线路")}</small><strong>{title(chosen)}</strong></p>}
+        {available && <button type="button" className="secondary device-invite-reread" aria-label={t("重新读取线路")} title={t("重新读取线路")} disabled={reading || preparing} onClick={reread}><RefreshCw size={16} className={reading ? "spin" : undefined} aria-hidden="true"/></button>}</div>{unavailableWarning}</div>}
     </div>
-    {state.status !== "online" && <p role="status" className="settings-warning">{t("当前主机离线。这里显示的是已保存的连接信息；请先恢复连接，再确认新设备。")}</p>}
-    {!prepared && read?.key === key && read.selectionRequired && <p role="status" className="settings-note">{t("这台主机有多个局域网地址。请在主机电脑选择新设备所在的网络，再生成连接二维码。")}</p>}
-    {loading ? <p role="status">{t("正在读取可用的连接二维码…")}</p> : failed ? <div role="alert"><p>{t("未能读取主机的连接信息，请重试。现有连接不会改变。")}</p><button type="button" onClick={() => setRetry(value => value + 1)}>{t("重试")}</button></div> : chosen ? <>
-      <div className="device-invite-route">{activeChoices.length > 1 ? <label>{targetMode === "browser" ? t("浏览器通过哪条线路访问？") : t("新设备通过什么网络连接？")}<select value={chosen.url} onChange={event => { setSelected(event.target.value); if (targetMode === "app" && event.target.value !== relays[0]?.url && event.target.value !== cfRelays[0]?.url) savePreferredPairingAddress(key, event.target.value); }}>{activeChoices.map(route => <option key={route.url} value={route.url}>{optionLabel(route)}</option>)}</select></label> : <strong>{title(chosen)}</strong>}{unavailableWarning}</div>
-      {targetMode === "browser" && !browserTrusted ? <div role="status" className="settings-warning device-invite-browser-cert">
+    <div className="device-invite-stage">
+      {loading ? <p role="status">{t("正在读取可用的连接二维码…")}</p> : failed ? <div role="alert"><p>{t("未能读取主机的连接信息，请重试。现有连接不会改变。")}</p><button type="button" onClick={() => setRetry(value => value + 1)}>{t("重试")}</button></div> : !chosen ? <>
+        {unavailableWarning}
+        <p className="settings-note">{localHost ? t("首次设置：选择连接方式并生成二维码。") : t("此主机尚未提供可分享的连接地址。请在主机电脑打开「添加设备」，生成连接二维码。")}</p>
+        {localHost && <DesktopHostInvite compact connection={connection} hubKey={key} busyChange={setPreparing} onReady={handleReady}/>}
+      </> : untrustedBrowser ? <div role="status" className="settings-warning device-invite-browser-cert">
         <p>{chosen.name === "Tailscale" ? t("这条 Tailscale 线路使用主机自签名证书（或私有 IP），浏览器不会信任它。请勿绕过浏览器的证书安全警告。") : chosen.name === "VPS" ? t("这条中转线路使用私有证书或非公网受信任地址，浏览器不会信任它。请勿绕过浏览器的证书安全警告。") : t("这条局域网线路使用主机自签名证书，浏览器不会信任它。请勿绕过浏览器的证书安全警告。")}</p>
         <p>{localLoopback ? t("要从其他设备的浏览器打开，请切换到具备受信任 HTTPS 证书的线路（如 VPS 中转、Tailscale HTTPS），或在本机直接选择「本机浏览器」。") : t("要从浏览器打开，请切换到具备受信任 HTTPS 证书的线路（如 VPS 中转或 Tailscale HTTPS 域名），或使用原生 TaroBird App。")}</p>
-      </div> : selfCheckPending ? <p role="status">{t("正在检查主机线路证书…")}</p> : chosenBlockedByTlsConflict && chosenSelfCheck ? <div role="alert" className="settings-warning device-invite-tls-warning">
+      </div> : selfCheckPending ? <><div className="pair-qr-placeholder" aria-hidden="true"><LoaderCircle size={34} strokeWidth={1.4} className="spin"/></div><p role="status">{t("正在检查主机线路证书…")}</p></> : chosenBlockedByTlsConflict && chosenSelfCheck ? <div role="alert" className="settings-warning device-invite-tls-warning">
         <p>{routeSelfCheckConflictMessage(chosenSelfCheck)}</p>
         <div className="device-invite-tls-actions">
           <button type="button" onClick={() => setRetry(value => value + 1)}>{t("重新检查")}</button>
           {localHost && <button type="button" className="primary" onClick={() => setConfigure(true)}>{t("设置其他连接方式")}</button>}
         </div>
-      </div> : <>
-        {chosenCaution && <p role="status" className="settings-note">{chosenCaution}</p>}
-        <ConnectionInviteCode connection={connection} claimed={claimed} browserUrl={targetMode === "browser" ? chosen.url : undefined} hideQr={targetMode === "browser" && chosenIsLoopback} payload={connectionPairingPayload(key, inviteRoutes, connection.identity.deployment, chosen.url, { version: multiAddress && targetMode === "app" ? 2 : 1 })}/>
-      </>}
-      {!chosenBlockedByTlsConflict && !selfCheckPending && directInviteCount > 1 && <p className="settings-note pairing-multi-note" role="status">{t("二维码已包含 {0} 个可用候选地址{1}，新设备会同时尝试并选择最快的一条。", directInviteCount, relays.length ? t("和备用中转") : "")}</p>}
-      {canOfferMultiAddress && <label className="pairing-qr-compat"><input type="checkbox" checked={multiAddress} onChange={(e) => setMultiAddress(e.target.checked)}/><span>{t("加入多个候选地址（仅适用于高于 1.6.0 的 App）")}</span></label>}
-      {prepared?.key === key && <WindowsFirewallNotice status={prepared.windowsFirewall} hasFallback={relays.length > 0 || directs.some(route => route.name === "Tailscale")}/>}
-      {!(targetMode === "browser" && !browserTrusted) && !chosenBlockedByTlsConflict && !selfCheckPending && <p className="settings-note device-invite-note">{targetMode === "browser" ? chosenIsLoopback ? t("复制上方一次性链接并在这台电脑的浏览器中打开（仅限本机访问，无法用手机扫码），再在已配对设备核对 8 位配对码确认。浏览器会出现在设备列表中，可随时吊销。") : t("用桌面或手机浏览器打开一次性链接（或直接用系统相机扫码），再在已配对设备核对 8 位配对码确认。浏览器会出现在设备列表中，可随时吊销。") : chosen.name === "Tailscale" ? t("新设备和主机都需开启 Tailscale，并允许互相访问。") : chosen.name === "Cloudflare" ? t("新设备联网即可通过你自建的 Cloudflare Tunnel 连接主机。") : chosen.name === "VPS" ? t("新设备联网即可通过已配置的中转连接主机。") : t("新设备与主机需连接同一 Wi-Fi 或局域网。")} {targetMode === "app" && t("扫码后仍需核对 8 位配对码并确认，才会授权新设备。")}</p>}
-    </> : <>
-      {unavailableWarning}
-      <p className="settings-note">{localHost ? t("首次设置：选择连接方式并生成二维码。") : t("此主机尚未提供可分享的连接地址。请在主机电脑打开「添加设备」，生成连接二维码。")}</p>
-      {localHost && <DesktopHostInvite compact connection={connection} hubKey={key} busyChange={setPreparing} onReady={handleReady}/>}
-    </>}
-    {prepared?.key === key && chosen && (chosen.url === prepared.route.url || preparedRoutes.some(item => item.url === chosen.url)) && prepared.routeConflicts?.filter(conflict => !(chosenBlockedByTlsConflict && chosenSelfCheck?.url === conflict.url)).map(conflict => <p key={conflict.url} role="alert" className="settings-warning">{routeSelfCheckConflictMessage(conflict)}</p>)}
-    {prepared?.key === key && chosen?.url === prepared.route.url && (prepared.unavailableRouteCount ?? 0) > 0 && <p role="status" className="settings-note">{t("{0} 个地址暂未就绪，已显示可用地址。", prepared.unavailableRouteCount)}</p>}
-    {localHost && chosen && !loading && !failed && <details className="device-invite-options"><summary>{t("其他连接方式")}</summary><p>{t("已有线路不适用时，可在这里配置局域网或 Tailscale。")}</p><button type="button" onClick={() => setConfigure(true)}>{t("设置其他连接方式")}</button></details>}
+      </div> : null}
+      {kept && <ConnectionInviteCode key="invitation" hidden={!showCode} connection={connection} claimed={claimed} waiting={waiting} linkSlot={columns ? linkSlot : undefined} browserUrl={targetMode === "browser" ? chosen?.url : undefined} hideQr={loopbackBrowser} payload={kept}/>}
+    </div>
+    <div className="device-invite-rest">
+      {columns && <div ref={setLinkSlot} className="pair-link-slot"/>}
+      {showCode && chosenCaution && <p role="status" className="settings-note">{chosenCaution}</p>}
+      {showCode && directInviteCount > 1 && <p className="settings-note pairing-multi-note" role="status">{t("二维码已包含 {0} 个可用候选地址{1}，新设备会同时尝试并选择最快的一条。", directInviteCount, relays.length ? t("和备用中转") : "")}</p>}
+      {!columns && multiOption}
+      {chosen?.name === "Direct" && <WindowsFirewallNotice status={firewall?.key === key ? firewall.status : prepared?.key === key ? prepared.windowsFirewall : undefined} hasFallback={relays.length > 0 || directs.some(route => route.name === "Tailscale")}/>}
+      {note && <p className="settings-note device-invite-note">{note}{targetMode === "app" && !columns && <> {t("扫码后仍需核对 8 位配对码并确认，才会授权新设备。")}</>}</p>}
+      {prepared?.key === key && chosen && (chosen.url === prepared.route.url || preparedRoutes.some(item => item.url === chosen.url)) && prepared.routeConflicts?.filter(conflict => !(chosenBlockedByTlsConflict && chosenSelfCheck?.url === conflict.url)).map(conflict => <p key={conflict.url} role="alert" className="settings-warning">{routeSelfCheckConflictMessage(conflict)}</p>)}
+      {prepared?.key === key && chosen?.url === prepared.route.url && (prepared.unavailableRouteCount ?? 0) > 0 && <p role="status" className="settings-note">{t("{0} 个地址暂未就绪，已显示可用地址。", prepared.unavailableRouteCount)}</p>}
+      <div className="device-invite-folds">
+        {(otherWays || columns && multiOption) && <details className="device-invite-options"><summary>{t("其他连接方式")}</summary>{columns && multiOption}{otherWays && <><p>{t("已有线路不适用时，可在这里配置局域网或 Tailscale。")}</p><button type="button" onClick={() => setConfigure(true)}>{t("设置其他连接方式")}</button></>}</details>}
+        {identity}
+      </div>
+    </div>
   </section>;
 }

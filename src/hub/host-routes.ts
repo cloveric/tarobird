@@ -12,10 +12,12 @@ import {
   type HostRoutesView,
 } from "../client-protocol/host-routes.js";
 import { isLoopbackOrUnspecified } from "../client-protocol/loopback-address.js";
+import type { WindowsFirewallStatus } from "../client-protocol/network-candidates.js";
 import { networkCanonical, sharedRoutesSchema } from "../client-protocol/private-network.js";
 import { isDirectRoute, isRelayRoute, MAX_VPS_ROUTES, routeSchema, type Route } from "../client-protocol/routes.js";
 import { DEFAULT_ROUTE_SELF_CHECK_TIMEOUT_MS, selfCheckNetworkRoute } from "./desktop-network.js";
 import { isTailscaleAddress } from "./network.js";
+import { inspectWindowsMobileFirewall } from "./windows-network-check.js";
 import { readHubConfig } from "./config.js";
 import { configuredRelays } from "../relay/tunnels.js";
 import { verifyManagedRelayEntries } from "../relay/managed-config.js";
@@ -167,6 +169,7 @@ export type HostRoutesOptions = {
   listeners: () => ManagedListener[];
   now?: () => number;
   selfCheckRoute?: typeof selfCheckNetworkRoute;
+  inspectFirewall?: typeof inspectWindowsMobileFirewall;
 };
 /** Host-owned route publication for its own owner devices (C3) and its own
  * signed descriptor (B7). Runs only after listener maintenance releases the
@@ -286,6 +289,18 @@ export class HostRoutes {
     return hostRoutesViewSchema.parse({ v: 1, hostPublicKey: this.options.publicKey, routes,
       local: { lan: { enabled: enabled.lan, listening: listening("lan") }, tailscale: { enabled: enabled.tailscale, listening: listening("tailscale") } },
       notices, observedAt: this.observedAt });
+  }
+  private firewallRead?: { at: number; status: Promise<WindowsFirewallStatus> };
+  /** The Windows firewall as it applies to this host's own LAN listener. Reads
+   * only: no rule, profile or elevation. Each read starts PowerShell, so
+   * answers are shared for a few seconds. */
+  firewall(): Promise<WindowsFirewallStatus> {
+    const at = this.now();
+    if (this.firewallRead && at - this.firewallRead.at < 10_000) return this.firewallRead.status;
+    const lan = this.options.listeners().find(listener => managedRouteMode(listener.host) === "lan");
+    const status = (this.options.inspectFirewall ?? inspectWindowsMobileFirewall)(lan?.port ?? null, lan?.host);
+    this.firewallRead = { at, status };
+    return status;
   }
   /** Bounded, non-destructive TLS self-check of this host's own published direct
    * HTTPS routes (Tailscale and LAN). Never dials caller-invented URLs; only

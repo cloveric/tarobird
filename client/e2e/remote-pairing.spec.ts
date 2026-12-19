@@ -43,7 +43,8 @@ test("a paired phone shares a connection and confirms a new computer without the
     // The used invitation asks this phone for the code by itself.
     await page.getByLabel("新设备配对码", { exact: true }).fill(code);
     await page.getByRole("button", { name: "确认配对", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "新设备自动连接" })).toBeVisible();
+    const receipt = page.locator(".device-approved-notice");
+    await expect(receipt.getByRole("status")).toContainText("确认新设备「旅途中的 MacBook Pro」");
     await expect(computer.getByLabel("配对码", { exact: true })).toHaveCount(0);
     await expect(computer.locator(".host-workspace:not([hidden]) .connection-pill.online")).toBeAttached();
     expect(((await hub.store.devices("owner")).filter(device => device.id !== "pairing_fixture_owner")).map(device => device.name)).toContain("旅途中的 MacBook Pro");
