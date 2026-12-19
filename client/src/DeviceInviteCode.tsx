@@ -105,8 +105,8 @@ export function DeviceInviteCode({ connection, localHost, busyChange, claimed, w
   ]);
   // Keep QR v1's bounded relay list, preserving the connection in use first.
   // Keep LAN/Tailscale/VPS invites free of Cloudflare routes so v1.6.0 Apps can
-  // still decode them: a Cloudflare route gets its own v1 code, never a v2 code
-  // or a browser link.
+  // still decode them: a Cloudflare route gets its own v1 code, never a v2 code,
+  // and a browser link of its own.
   const allRelays = routes.filter(isRelayRoute).sort((a, b) => Number(b.url === state.route?.url) - Number(a.url === state.route?.url));
   const relays = legacyV1Routes(allRelays).slice(0, MAX_VPS_ROUTES);
   const cfRelays = allRelays.filter(isEdgeTlsRoute).slice(0, MAX_VPS_ROUTES);
@@ -121,7 +121,7 @@ export function DeviceInviteCode({ connection, localHost, busyChange, claimed, w
     && isBrowserTrustedRoute(route)
     && (localHost || (isWebBrowser() && state.route?.url === route.url)),
   );
-  const browserChoices = [...choices.filter(route => !isEdgeTlsRoute(route)), ...(localLoopback && !choices.some(r => r.url === localLoopback.url) ? [localLoopback] : [])];
+  const browserChoices = [...choices, ...(localLoopback && !choices.some(r => r.url === localLoopback.url) ? [localLoopback] : [])];
   const activeChoices = targetMode === "browser" ? browserChoices : choices;
   const candidateByUrl = new Map((prepared?.key === key ? prepared.candidates : []).map(item => [item.url, item]));
   const usable = activeChoices.filter(route =>
@@ -152,11 +152,12 @@ export function DeviceInviteCode({ connection, localHost, busyChange, claimed, w
     if (route.name === "Tailscale") return describeNetworkCandidate(route);
     return activeChoices.filter(other => other.name === route.name && !isLoopbackHost(other.url)).length > 1 ? describeNetworkCandidate(route) : title(route);
   };
-  // A browser link names the one address the browser will open, plus relays it
-  // can trust. Only an App code can carry several direct candidates.
+  // A browser link names the one address the browser will open, plus VPS relays
+  // it can trust; a Cloudflare link names only itself. Only an App code can carry
+  // several direct candidates.
   const inviteRoutes = chosen
     ? targetMode === "browser"
-      ? [chosen, ...trustedRelays.filter(route => route.url !== chosen.url)]
+      ? isEdgeTlsRoute(chosen) ? [chosen] : [chosen, ...trustedRelays.filter(route => route.url !== chosen.url)]
       : isEdgeTlsRoute(chosen)
         ? cfRelays
         : chosen.name === "VPS"
@@ -238,7 +239,7 @@ export function DeviceInviteCode({ connection, localHost, busyChange, claimed, w
         {localHost && <DesktopHostInvite compact connection={connection} hubKey={key} busyChange={setPreparing} onReady={handleReady}/>}
       </> : untrustedBrowser ? <div role="status" className="settings-warning device-invite-browser-cert">
         <p>{chosen.name === "Tailscale" ? t("这条 Tailscale 线路使用主机自签名证书（或私有 IP），浏览器不会信任它。请勿绕过浏览器的证书安全警告。") : chosen.name === "VPS" ? t("这条中转线路使用私有证书或非公网受信任地址，浏览器不会信任它。请勿绕过浏览器的证书安全警告。") : t("这条局域网线路使用主机自签名证书，浏览器不会信任它。请勿绕过浏览器的证书安全警告。")}</p>
-        <p>{localLoopback ? t("要从其他设备的浏览器打开，请切换到具备受信任 HTTPS 证书的线路（如 VPS 中转、Tailscale HTTPS），或在本机直接选择「本机浏览器」。") : t("要从浏览器打开，请切换到具备受信任 HTTPS 证书的线路（如 VPS 中转或 Tailscale HTTPS 域名），或使用原生 TaroBird App。")}</p>
+        <p>{localLoopback ? t("要从其他设备的浏览器打开，请切换到具备受信任 HTTPS 证书的线路（如 VPS 中转、Cloudflare Tunnel、Tailscale HTTPS），或在本机直接选择「本机浏览器」。") : t("要从浏览器打开，请切换到具备受信任 HTTPS 证书的线路（如 VPS 中转、Cloudflare Tunnel 或 Tailscale HTTPS 域名），或使用原生 TaroBird App。")}</p>
       </div> : selfCheckPending ? <><div className="pair-qr-placeholder" aria-hidden="true"><LoaderCircle size={34} strokeWidth={1.4} className="spin"/></div><p role="status">{t("正在检查主机线路证书…")}</p></> : chosenBlockedByTlsConflict && chosenSelfCheck ? <div role="alert" className="settings-warning device-invite-tls-warning">
         <p>{routeSelfCheckConflictMessage(chosenSelfCheck)}</p>
         <div className="device-invite-tls-actions">
