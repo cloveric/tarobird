@@ -214,6 +214,7 @@ export type BrowserPairingImport = { serial: number; source?: "browser" | "deep-
 export type PairingProps = {
   connected: (identity: Identity) => void | Promise<void>;
   pendingConnection?: HubConnection;
+  pendingHostName?: string;
   localHostReady?: boolean;
   /** This computer's own host, once it is registered here. */
   localHost?: HubConnection;
@@ -225,6 +226,8 @@ export type PairingProps = {
   manage?: () => void;
   manageConnections?: () => void;
   existingHostStatus?: (publicKey: string) => ExistingHostStatus | undefined;
+  /** A host this App already uses, so its code needs no second pairing. */
+  existingHost?: (publicKey: string) => { name: string; open: () => void } | undefined;
   browserImport?: BrowserPairingImport;
   consumeBrowserImport?: (serial: number) => void;
   save?: (identity: Identity, hostName: string) => Promise<void>;
@@ -790,7 +793,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
       event.preventDefault();
       const serial = ++browserImportSerial.current;
       if (detail.payload.kind !== "connect") {
-        setCapturedBrowserImport({ serial, source: "deep-link", error: t("请扫描已信任设备显示的 Hub 二维码") });
+        setCapturedBrowserImport({ serial, source: "deep-link", error: t("这是确认新设备用的配对码，不是连接二维码。要批准另一台设备，请在已配对的手机或电脑上打开「设备与网络 → 输入配对码确认」再扫描。") });
         return;
       }
       if (!detail.payload.invite) {
@@ -1342,11 +1345,14 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     })().catch(() => undefined); // The welcome page shows why; trying again is the user's choice.
   }, [loading]);
   // 「返回会话」, offered next to another computer, also leaves the first use.
-  const leavePairing = () => {
+  const leavePairing = (hostId = state.hosts.find((entry) => entry.connection && !entry.connection.identity.pendingPairing)?.host.id) => {
     if (onboardingRef.current?.step === "welcome") rememberOnboarding({ ...onboardingRef.current, step: "later" });
-    const ready = state.hosts.find((entry) => entry.connection && !entry.connection.identity.pendingPairing);
-    if (ready) selectHost(ready.host.id);
+    if (hostId) selectHost(hostId);
     setPairing(false);
+  };
+  const existingHost = (publicKey: string) => {
+    const entry = state.hosts.find(item => item.host.publicKey === publicKey && item.connection && !item.connection.identity.pendingPairing);
+    return entry && { name: entry.host.name, open: () => leavePairing(entry.host.id) };
   };
   const existingHostStatus = (publicKey: string): ExistingHostStatus | undefined => {
     const entry = state.hosts.find((item) => item.host.publicKey === publicKey && !item.connection?.identity.pendingPairing);
@@ -1452,7 +1458,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
         return [{ id: other.host.id, name: other.host.name, connection: other.connection, conversations: listedConversations(data?.conversations ?? []), bots: data?.bots ?? other.connection.state.bots, currentHost: other.host.id === entry.host.id }];
       }), openForwardedConversation: (hostId, conversationId, messageId) => { setFilter(current => current === hostId ? current : ""); command(hostId, { kind: "select", conversationId, ...(messageId ? { messageId } : {}) }); } }}/></section>)}
     <DesktopUpdateNotice hasSidebarFooter={!!activeId && updateFooterHost === activeId && !pairingVisible && !teamworkOpen && !wideMobileTeamworkListOpen && !overviewBoardOpen && !adhd} onOpenSettings={activeId && !pairingVisible ? () => { setTeamworkOpen(false); setOverviewExpanded(false); setUsageOverviewOpen(false); setAdhd(false); command(activeId, { kind: "app-settings" }); } : undefined}/>
-    {(pairingVisible || !state.hosts.length) && <Pairing localHostReady={!!localHostKey && state.hosts.some(entry => entry.host.publicKey === localHostKey && !entry.connection?.identity.pendingPairing)} localHost={state.hosts.find(entry => !!localHostKey && entry.host.publicKey === localHostKey)?.connection} localHostSetup={localHostSetup} firstUse={firstUse} changeLocale={locale => setPreferences(old => ({ ...old, locale }))} key={pairingEpoch} manage={() => setManaging(true)} manageConnections={() => setConnections(true)} existingHostStatus={existingHostStatus} browserImport={deliveredBrowserImport} consumeBrowserImport={consumeBrowserImport} pendingConnection={pendingConnection} save={savePairing} beforePair={beforePair} discard={discardPairing} connected={onConnected} cancel={!firstUse && state.hosts.some((entry) => entry.connection && !entry.connection.identity.pendingPairing) ? leavePairing : undefined}/>}
+    {(pairingVisible || !state.hosts.length) && <Pairing localHostReady={!!localHostKey && state.hosts.some(entry => entry.host.publicKey === localHostKey && !entry.connection?.identity.pendingPairing)} localHost={state.hosts.find(entry => !!localHostKey && entry.host.publicKey === localHostKey)?.connection} localHostSetup={localHostSetup} firstUse={firstUse} changeLocale={locale => setPreferences(old => ({ ...old, locale }))} key={pairingEpoch} manage={() => setManaging(true)} manageConnections={() => setConnections(true)} existingHostStatus={existingHostStatus} existingHost={existingHost} pendingHostName={pendingEntry?.host.name} browserImport={deliveredBrowserImport} consumeBrowserImport={consumeBrowserImport} pendingConnection={pendingConnection} save={savePairing} beforePair={beforePair} discard={discardPairing} connected={onConnected} cancel={!firstUse && state.hosts.some((entry) => entry.connection && !entry.connection.identity.pendingPairing) ? () => leavePairing() : undefined}/>}
     {!pairingVisible && !!state.hosts.length && !hosts.some((entry) => entry.connection) && !historyHostId && (() => {
       const failedEntry = hosts.find((entry) => entry.error);
       return <main className="pairing-page"><BrandMark/><p>{failedEntry?.error ? connectionErrorMessage(failedEntry.error) : t("主机连接尚未就绪。其他主机的配对和数据会保留。")}</p><button onClick={() => { void registry.recoverPreparations().then(() => pool.refresh()); }}>{t("重试")}</button><button onClick={() => setConnections(true)}>{t("此设备的连接")}</button><button onClick={() => setManaging(true)}>{t("设备与网络")}</button><button onClick={() => setPairing(true)}>{t("连接另一台主机")}</button></main>;

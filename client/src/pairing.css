@@ -40,11 +40,58 @@
 .pairing-existing-host { display:grid; gap:10px; justify-items:start; margin:0 0 18px; padding:12px 14px; border-radius:12px; background:var(--orange-soft,var(--surface)); font-size:13px; line-height:1.55; }
 .pairing-existing-host p { margin:0; }
 .pairing-layout:has(.pairing-waiting) { grid-template-columns:minmax(0,460px); justify-content:center; }
-.pairing-waiting>p { font-size:14px; line-height:1.75; }
-.pair-code { margin:28px 0 12px; padding:20px 10px; border-radius:12px; background:var(--surface); color:var(--text); font:600 30px/1.25 var(--font-mono,monospace); letter-spacing:.16em; text-align:center; font-variant-numeric:tabular-nums; }
-.pairing-countdown { text-align:center; color:var(--grey); font-variant-numeric:tabular-nums; }
-.pairing-connection-status { display:flex; align-items:center; justify-content:center; gap:8px; margin:24px 0; font-size:14px; color:var(--grey); }
-.pairing-waiting>.full { margin-bottom:12px; }
+/* Waiting for approval: one white card on the warm ground holds everything
+   this device knows about the request. */
+.pairing-page:has(.pairing-waiting) { --wait-line:#ece6de; background:#faf8f5; }
+:root[data-theme=dark] .pairing-page:has(.pairing-waiting) { --wait-line:#3d3833; background:var(--bg); }
+@media (prefers-color-scheme:dark) { :root[data-theme=system] .pairing-page:has(.pairing-waiting) { --wait-line:#3d3833; background:var(--bg); } }
+.pairing-card:has(>.pairing-waiting) { padding:0; border-radius:0; box-shadow:none; background:transparent; }
+.pairing-card:has(>.pairing-waiting)>.wordmark { align-items:center; justify-content:center; gap:10px; margin-bottom:22px; }
+.pairing-card:has(>.pairing-waiting)>.wordmark .wordmark-icon { width:48px; height:48px; }
+.pairing-card:has(>.pairing-waiting)>h1 { text-align:center; margin-bottom:10px; font-size:26px; }
+.pairing-card:has(>.pairing-waiting)>footer { justify-content:center; text-align:center; }
+.pairing-waiting>p { margin:0 0 12px; font-size:14px; line-height:1.7; }
+.pairing-waiting>p:first-child { text-align:center; text-wrap:balance; color:var(--grey); }
+.pairing-state { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:4px 10px; margin:18px 0 14px; font-size:14px; line-height:1.5; color:var(--grey); }
+.pairing-connection-status { display:flex; align-items:center; gap:8px; min-width:0; }
+.pairing-connection-status svg { flex:none; }
+.pairing-countdown { color:var(--text); font-weight:550; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.pairing-waiting-card { margin:0 0 18px; padding:8px 20px; border-radius:20px; background:var(--raised,var(--bg)); box-shadow:inset 0 0 0 1px var(--wait-line),0 8px 24px rgb(96 70 40/.06); }
+/* Inline on purpose: flex items would put a line break into the copied code. */
+.pair-code { padding:20px 0 6px; text-align:center; white-space:nowrap; color:var(--text); font:650 clamp(30px,10vw,38px)/1.2 var(--font-mono,monospace); letter-spacing:.04em; font-variant-numeric:tabular-nums; }
+.pair-code>span+span { margin-left:.5em; }
+.pair-code.expired { color:var(--muted); text-decoration:line-through; text-decoration-thickness:1px; }
+.pairing-code-note { margin:0 0 14px; text-align:center; text-wrap:balance; font-size:12px; line-height:1.6; color:var(--grey); }
+.pairing-waiting-card dl { margin:0; }
+.pairing-waiting-card dl>div { display:flex; justify-content:space-between; align-items:baseline; gap:16px; padding:11px 0; font-size:13px; line-height:1.5; }
+.pairing-waiting-card :is(dl>div+div,.pairing-code-note+dl>div:first-child) { border-top:1px solid var(--wait-line); }
+.pairing-waiting-card dt { flex:none; color:var(--grey); }
+.pairing-waiting-card dd { min-width:0; margin:0; text-align:right; font-weight:550; overflow-wrap:anywhere; }
+.pairing-waiting-card dd .muted { font-weight:400; white-space:nowrap; }
+.pairing-waiting>.full { margin-bottom:10px; }
+.pairing-waiting>.pairing-options { margin:4px 0; }
+
+/* Likely reasons, most common first; the same list before and after a request. */
+.pairing-troubleshooting { --help-tile:#f3efe9; display:grid; grid-template-columns:minmax(0,1fr); gap:14px; padding-top:4px; }
+:root[data-theme=dark] .pairing-troubleshooting { --help-tile:#2b2825; }
+@media (prefers-color-scheme:dark) { :root[data-theme=system] .pairing-troubleshooting { --help-tile:#2b2825; } }
+.pairing-troubleshooting>ol { display:grid; gap:14px; margin:0; padding:0; list-style:none; }
+.pairing-troubleshooting li { display:grid; grid-template-columns:22px minmax(0,1fr); gap:10px; }
+.pairing-troubleshooting li>span { display:grid; place-items:center; width:22px; height:22px; border-radius:7px; background:var(--help-tile); color:var(--grey); font-size:11px; font-variant-numeric:tabular-nums; }
+.pairing-troubleshooting li strong { display:block; font-size:13px; font-weight:600; line-height:22px; }
+.pairing-troubleshooting li p { margin:2px 0 0; font-size:12px; line-height:1.65; color:var(--grey); overflow-wrap:anywhere; }
+.pairing-troubleshooting li button { display:inline-flex; align-items:center; gap:6px; min-height:36px; margin-top:8px; padding:6px 12px; font-size:12px; }
+.pairing-troubleshooting .device-add { margin:0; border-color:transparent; border-radius:14px; background:var(--help-tile); }
+.pairing-troubleshooting .pairing-manage { justify-self:start; min-height:36px; }
+.pairing-retry { display:flex; flex-wrap:wrap; gap:8px; }
+.pairing-retry>button { flex:1 1 9em; min-width:0; min-height:44px; display:inline-flex; align-items:center; justify-content:center; gap:8px; border-radius:10px; font-size:13px; line-height:1.4; white-space:normal; }
+.pairing-retry svg { flex:none; }
+.pairing-options.pairing-log { margin:0; }
+.pairing-log>pre { max-height:200px; margin:0; padding:10px 12px; overflow:auto; border-radius:10px; background:var(--help-tile); color:var(--text); font:11px/1.7 var(--font-mono,monospace); white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; }
+.pairing-log>.muted { margin:8px 0; font-size:12px; line-height:1.6; }
+.pairing-log>button { display:inline-flex; align-items:center; gap:6px; min-height:36px; padding:6px 12px; font-size:12px; }
+.pairing-log>small { margin-left:10px; color:var(--grey); }
+@media(pointer:coarse) { :is(.pairing-troubleshooting li,.pairing-troubleshooting,.pairing-log) button { min-height:44px; } }
 .pair-command { display:block; padding:8px 10px; margin:8px 0 15px; border:1px solid var(--border); border-radius:6px; background:var(--surface); font:12px/1.5 var(--font-mono,monospace); color:var(--text); overflow-wrap:anywhere; }
 .pairing-intro { min-width:0; }
 .pairing-intro>h2 { margin:0 0 24px; font-size:14px; font-weight:550; color:var(--muted); }

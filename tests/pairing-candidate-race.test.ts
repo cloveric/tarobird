@@ -49,6 +49,16 @@ describe("concurrent pairing candidate race", () => {
     ]);
   });
 
+  it("treats a Cloudflare tunnel as a relay, not as a second direct address", async () => {
+    const direct: Route = { name: "Direct", url: "https://192.168.1.10:23456", certificateAuthority: ca };
+    const tunnel: Route = { name: "Cloudflare", url: "https://tunnel.example" };
+    // The tunnel answers a little earlier; the local address still wins.
+    const winner = await racePairingCandidates([tunnel, direct], {
+      probe: async route => { if (route === direct) await new Promise(resolve => setTimeout(resolve, 15)); return { route, publicKey: key, supportsInvites: true }; },
+    });
+    expect(winner.route.url).toBe(direct.url);
+  });
+
   it("prefers direct over relay on a close tie and falls back to relay when direct fails", async () => {
     const direct: Route = { name: "Direct", url: "https://192.168.1.10:23456", certificateAuthority: ca };
     const relay: Route = { name: "VPS", url: "https://relay.example:8443" };

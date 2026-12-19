@@ -765,7 +765,11 @@ export class HubConnection {
     }
     this.retry = 0;
     if (this.reconnect) clearTimeout(this.reconnect);
-    if (this.ws) this.abandon(this.ws, this.generation, false); else void this.connect();
+    if (!this.ws) { void this.connect(); return; }
+    this.abandon(this.ws, this.generation, false);
+    // An unapproved device asks again every few seconds. A request for a check
+    // now (a new pairing code, "Check connection again") must not wait for that.
+    if (force && this.identity.pendingPairing && this.reconnect) { clearTimeout(this.reconnect); this.reconnect = undefined; void this.connect(); }
   }
   private failRoute(): void {
     const url = this.state.route?.url; if (!url) return;

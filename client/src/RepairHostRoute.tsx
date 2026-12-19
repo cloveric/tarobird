@@ -8,6 +8,8 @@ import { routeTitle } from "./RouteFields.js";
 import { t, useLocale } from "./i18n.js";
 import type { HubConnection } from "./connection.js";
 import type { Identity, Route } from "./storage.js";
+// Also shown on the pairing page, where no settings page has loaded these.
+import "./device-settings.css";
 
 const loopback = (url: string) => { const host = new URL(url).hostname; return host === "localhost" || host === "[::1]" || host.startsWith("127."); };
 const ipv4Octets = (host: string) => /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host) && host.split(".").every(value => Number(value) <= 255) ? host.split(".").map(Number) : undefined;
@@ -18,7 +20,7 @@ export type RouteRepair = { routes: Route[]; deployment?: Deployment; direct: Ro
 /** Refresh one access type from a QR of the same Hub key. The other access
  * types and paired device identity stay; undefined means nothing changes. */
 export function repairRoutes(identity: Pick<Identity, "hubPublicKey" | "routes" | "deployment">, payload: PairingPayload): RouteRepair | undefined {
-  if (payload.kind !== "connect") throw new Error(t("请扫描已信任设备显示的 Hub 二维码"));
+  if (payload.kind !== "connect") throw new Error(t("这是确认新设备用的配对码，不是连接二维码。要批准另一台设备，请在已配对的手机或电脑上打开「设备与网络 → 输入配对码确认」再扫描。"));
   if (!identity.hubPublicKey || payload.hubPublicKey !== identity.hubPublicKey) throw new Error(t("这不是当前主机的二维码。请扫描此主机显示的连接二维码。"));
   const scannedAll = payload.routes.filter(isDirectRoute);
   const scanned = scannedAll[0];

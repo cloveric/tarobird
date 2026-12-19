@@ -22,6 +22,9 @@ import { pairingInviteError } from "./pairing-invite-errors.js";
 import { inspectBrowserPairingHash, stripBrowserPairingHash, type ConnectPayload } from "./web-browser.js";
 import { PairingCandidateRaceError, racePairingCandidates, type PairingProbeSuccess } from "./pairing-candidate-race.js";
 import { requestPhoneCamera, type CameraRequest } from "./camera-stream.js";
+import { PairingLog } from "./pairing-log.js";
+import { PairingTroubleshooting, type ImportMode } from "./PairingTroubleshooting.js";
+import { routeFacts } from "./route-facts.js";
 import { CloudAccountEntry } from "./CloudMembershipSettings.js";
 
 const PairingCode = lazy(() => import("./PairingCode.js").then(module => ({ default: module.PairingCode })));
@@ -37,16 +40,16 @@ const localNetworkTried = () => { try { return localStorage.getItem(LOCAL_NETWOR
 
 class PairingRequestError extends Error { constructor(readonly code: string, message: string) { super(message); } }
 class PairingDiagnosticError extends Error { constructor(message: string, readonly diagnostic?: string) { super(message); } }
-const idle = { status: "offline" as const, error: undefined as string | undefined, routeDiagnosis: undefined as RouteDiagnosis | undefined, awaitingApproval: false };
+const idle = { status: "offline" as const, error: undefined as string | undefined, route: undefined as Route | undefined, routeDiagnosis: undefined as RouteDiagnosis | undefined, awaitingApproval: false };
 const noopSubscribe = () => () => undefined;
-export function Pairing({ connected, save, beforePair, discard, cancel, pendingConnection, manage, manageConnections, existingHostStatus, browserImport, consumeBrowserImport, localHostReady = false, localHost, localHostSetup, firstUse = false, changeLocale }: PairingProps) {
+export function Pairing({ connected, save, beforePair, discard, cancel, pendingConnection, manage, manageConnections, existingHostStatus, existingHost, pendingHostName, browserImport, consumeBrowserImport, localHostReady = false, localHost, localHostSetup, firstUse = false, changeLocale }: PairingProps) {
   useLocale();
   const [preparedLocal, setPreparedLocal] = useState<Identity>();
   const saveLocal = async (identity: Identity, name: string) => { if (save) await save(identity, name); else await cache.saveIdentity(identity); setPreparedLocal(identity); setName(name); };
   const platform = nativePlatform(), desktop = platform === "macos" || platform === "windows" || platform === "linux", phone = platform === "ios" || platform === "android";
   const [remote, setRemote] = useState(!!pendingConnection?.identity.pendingPairing), [manual, setManual] = useState(platform === "web");
   const [hostName, setHostName] = useState(t("我的主机"));
-  const [scan, setScan] = useState(false), [inputMode, setInputMode] = useState<"scan" | "text" | "image">("scan"), [optionsOpen, setOptionsOpen] = useState(false), [expectedKey, setExpectedKey] = useState<string>();
+  const [scan, setScan] = useState(false), [inputMode, setInputMode] = useState<ImportMode>("scan"), [optionsOpen, setOptionsOpen] = useState(false), [expectedKey, setExpectedKey] = useState<string>();
   const [invite, setInvite] = useState<string>();
   const [requestError, setRequestError] = useState<string>();
   const [manualKey, setManualKey] = useState(""); const trustedKey = expectedKey ?? (manualKey.replace(/\s/g, "") || undefined);
@@ -60,6 +63,9 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   const camera = useRef<CameraRequest>(undefined);
   useEffect(() => () => camera.current?.release(), []);
   const openScanner = () => { setInputMode("scan"); camera.current = requestPhoneCamera(); setScan(true); };
+  const openImport = (mode: ImportMode) => { if (mode === "scan") openScanner(); else { setInputMode(mode); setScan(true); } };
+  // In memory only, for this page: see PairingLog for what it may hold.
+  const [log] = useState(() => new PairingLog());
   useEffect(() => {
     if (scan || !imported.current) return;
     imported.current = false;
@@ -84,7 +90,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   useEffect(() => { if (displayedError) revealFailure(); }, [displayedError]);
   // "Connect a different host" sets the unanswered request aside without
   // touching it; the page only uses a pending connection of the shown identity.
-  const [another, setAnother] = useState(false);
+  const [another, setAnother] = useState(false), [openFailed, setOpenFailed] = useState(false);
   const identity = createdIdentity ?? (another ? undefined : pendingConnection?.identity);
   const connection = pendingConnection && identity && pendingConnection.identity.deviceId === identity.deviceId ? pendingConnection : undefined;
   const joiningDesktop = desktop && (localHostReady || !!preparedLocal);
@@ -106,6 +112,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   ].filter((host, index, all) => all.indexOf(host) === index);
   const routeSummary = routeHosts.length ? routeHosts.join(" · ") : t("VPS 中转");
   const existingStatus = trustedKey && !pending ? existingHostStatus?.(trustedKey) : undefined;
+  const knownHost = trustedKey && existingStatus === "paired" ? existingHost?.(trustedKey) : undefined;
   const existingHostNotice = existingStatus === "revoked"
     ? (platform === "web"
       ? t("此浏览器在该主机上的旧授权已失效。请先在「此设备的连接」中移除旧连接，再点击下方「配对此设备」。")
@@ -117,7 +124,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
         : existingStatus === "removing"
           ? t("这台主机的旧连接尚未清理完成。请先在「此设备的连接」中完成清理，再点击下方「配对此设备」。")
           : existingStatus === "paired"
-            ? (platform === "web"
+            ? knownHost ? t("这台设备已经连接过「{0}」，可以直接切换过去，不用重新配对。只想更新地址时，请打开此设备的连接。", knownHost.name) : (platform === "web"
               ? t("此浏览器已配对这台主机。如需重新配对，请先在「此设备的连接」中移除旧连接，或返回会话继续使用。")
               : t("此设备已配对这台主机。如只需更新地址，请在「此设备的连接」中打开连接设置；如需重新配对，请先移除旧连接，再点击下方「配对此设备」。"))
             : undefined;
@@ -126,6 +133,10 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   const [localNetworkHint] = useState(() => platform === "ios" && !localNetworkTried());
   const status = useSyncExternalStore(connection ? (notify) => connection.subscribe(notify) : noopSubscribe, () => connection?.state ?? idle);
   const statusError = routeDiagnosisMessage(status.routeDiagnosis) ?? status.error;
+  // The host answered over this route: it accepted the device, or it knows the
+  // request. `awaitingApproval` alone outlives a host that went away since.
+  const reached = status.status === "online" || status.awaitingApproval && !status.routeDiagnosis;
+  useEffect(() => { if (connection) log.connection(status.status, !!status.awaitingApproval && !status.routeDiagnosis, connection.identity.routes, status.route); }, [connection, log, status.status, status.awaitingApproval, status.routeDiagnosis, status.route]);
   const [now, setNow] = useState(Date.now), completing = useRef(false), admission = useRef(false);
   const remaining = pending ? pairingRemaining(pending.expiresAt, now, pending.serverTimeOffset) : 0;
   useEffect(() => { if (!pending) return; const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, [pending]);
@@ -154,6 +165,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       .catch(cause => showError(cause instanceof Error && cause.message === "pairing_route_confirmation_required" ? t("新连接码包含不同的公网地址或证书。请先通过「更新主机地址」核对并保存，再扫描此连接码。") : t("配对状态已变化，请重新检查连接。")))
       .finally(() => { admission.current = false; setBusy(false); });
   };
+  const readCode = (payload: ConnectPayload) => log.imported(payload.v, payload.routes.length);
   const applyBrowserImport = (item: BrowserPairingImport) => {
     if (item.error) {
       if (desktop) setRemote(true);
@@ -162,6 +174,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     }
     const payload = item.payload;
     if (!payload) return;
+    readCode(payload);
     const fromBrowser = item.source !== "deep-link";
     if (desktop) setRemote(true);
     const activePendingConnection = connection?.identity.pendingPairing ? connection : pendingConnection?.identity.pendingPairing ? pendingConnection : undefined;
@@ -223,9 +236,21 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     if (status.status !== "online") { completing.current = false; return; }
     if (!identity || !pending || completing.current) return;
     completing.current = true;
-    void Promise.resolve(connected(identity)).catch((e: unknown) => { showError(e instanceof Error ? e.message : t("连接失败")); });
+    // Approved and stored already; only opening it failed. Saying "connection
+    // failed" here made people scan a second code.
+    void Promise.resolve(connected(identity)).then(() => setOpenFailed(false), (e: unknown) => {
+      setOpenFailed(true);
+      showError(`${t("已配对成功，并保存在这台设备上，不用再扫码。只是暂时没能打开，可以重新检查连接。")} ${localActionErrorMessage(e, "", "pairing")}`.trim());
+    });
   }, [identity, pending, status.status, connected, desktop, remote]);
 
+  /** One line before and one after each request, whatever came of it. */
+  const logged = async <T,>(step: "check" | "request", routes: readonly Route[], route: Route, run: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
+    log.started(step, routes, route);
+    try { const result = await run(); log.answered(step, routes, route); return result; }
+    // A slower route that lost the race was stopped here, it did not fail.
+    catch (error) { if (!signal?.aborted) log.failed(step, routes, route, error, error instanceof PairingRequestError ? error.code : undefined); throw error; }
+  };
   const requestPair = async (device: Identity, route: Route, key: string, request: NonNullable<PendingPairing["request"]>): Promise<PendingPairing> => {
     const response = await hubFetch(route.url, "/api/pair", key, { method: "POST", signal: timeoutSignal(usesPinnedTransport() ? 15_000 : 10_000), body: JSON.stringify({ deviceId: device.deviceId, name: device.name, platform: wireDevicePlatform(device.platform), publicKey: device.publicKey, ...request }) });
     const result = await response.json() as { code: string; expiresAt: number; hubPublicKey: string; serverTime?: number; error?: string };
@@ -277,7 +302,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
         // A browser page served by one of the routes pairs through that route
         // or not at all, so there is nothing to race: every probe is awaited
         // and the page's own address decides.
-        const probes = await Promise.allSettled(ordered.map((route) => probeHealth(route, trustedKey)));
+        const probes = await Promise.allSettled(ordered.map((route) => logged("check", ordered, route, () => probeHealth(route, trustedKey))));
         const pageProbe = probes[pageOriginIndex];
         if (!pageProbe || pageProbe.status !== "fulfilled") {
           const reason = pageProbe?.status === "rejected" ? pageProbe.reason : undefined;
@@ -291,7 +316,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       } else {
         try {
           available = await racePairingCandidates(ordered, {
-            probe: (route, signal) => probeHealth(route, trustedKey, signal),
+            probe: (route, signal) => logged("check", ordered, route, () => probeHealth(route, trustedKey, signal), signal),
           });
         } catch (raceError) {
           if (!(raceError instanceof PairingCandidateRaceError)) throw raceError;
@@ -333,13 +358,13 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       let fastWinner: Route | undefined;
       if (!active && ordered.length > 1) {
         fastWinner = await racePairingCandidates(ordered, {
-          probe: (route, signal) => probeHealth(route, identity.hubPublicKey, signal),
+          probe: (route, signal) => logged("check", identity.routes, route, () => probeHealth(route, identity.hubPublicKey, signal), signal),
         }).then(winner => winner.route, () => undefined);
       }
       const routes = [active, fastWinner, ...ordered].filter((route): route is Route => !!route);
       let next: PendingPairing | undefined, failure: unknown;
       for (const route of routes.filter((route, index) => routes.findIndex(other => other.url === route.url) === index)) {
-        try { next = await requestPair(identity, route, identity.hubPublicKey, request); break; }
+        try { next = await logged("request", identity.routes, route, () => requestPair(identity, route, identity.hubPublicKey!, request)); break; }
         catch (e) { if (e instanceof PairingRequestError) throw e; failure = e; failedAttempts.push({ route, error: e }); }
       }
       if (!next) throw failure ?? new Error("pairing_response_unknown");
@@ -399,6 +424,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     if (hasCf) return "Cloudflare Tunnel";
     return t("VPS 中转");
   })();
+  const facts = status.route && routeFacts(status.route);
   const routeHint = expectedKey && (tailscaleRoute || lanRoute) && <p className="pairing-route-hint">{tailscaleRoute ? t("此连接使用 Tailscale。这台设备也需连接同一 Tailscale 网络，并允许访问目标主机；仅复制地址不会自动建立连接。") : t("此连接包含局域网地址。人在外面时需有可用的 Tailscale 或 VPS 线路；家里的 Wi-Fi 地址通常无法从外部直接访问。")}</p>;
   if (desktop && !remote) return <Suspense fallback={<div className="loading-screen"><BrandMark/><LoaderCircle className="spin" size={16}/></div>}><DesktopWelcome localHostReady={localHostReady || !!preparedLocal} localHost={localHost} localHostSetup={localHostSetup} firstUse={firstUse} changeLocale={changeLocale} connected={connected} save={saveLocal} beforePair={beforePair} discard={discard} cancel={cancel ?? (preparedLocal && !firstUse ? () => { void Promise.resolve(connected(preparedLocal)).catch(e => showError(String(e))); } : undefined)} pending={!!pending} remote={() => setRemote(true)}/></Suspense>;
   return <main className="pairing-page"><div className="pairing-layout"><div className={`pairing-card${!pending && phone ? " pairing-phone-welcome" : ""}`}>
@@ -411,15 +437,27 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     {phone && !pending && !reviewing && <p className="pairing-lede">{t("无需注册账号，每台设备有独立密钥。")}</p>}
     {pending ? <section className="pairing-waiting">
       <p>{!pending.code ? t("正在核对这台设备的配对申请。回执丢失时会复用原申请，设备身份不会重新生成。") : joiningDesktop ? t("打开已配对手机的「设备与网络 › 输入配对码确认」，输入下方 8 位配对码。手机确认后，这里会继续设置本机线路并确认加入网络。") : t("打开已配对手机或电脑的「设备与网络」，选择「输入配对码确认」，输入下方 8 位配对码。无需回到主机旁，确认后这里会自动进入聊天。")}</p>
-      {identity?.hubPublicKey && <p className="muted">{t("目标主机身份尾号：{0}。请与手机上显示的尾号核对。", identity.hubPublicKey.slice(-8))}</p>}
-      <p className="muted">{t("新设备：{0}", identity?.name ?? name)}</p>
-      {pending.code && <><div className="pair-code" aria-label={t("配对码")}>{pending.code}</div>
-      <p className="pairing-countdown">{remaining ? t("有效时间 {0}:{1}", Math.floor(remaining / 60), String(remaining % 60).padStart(2, "0")) : t("配对码已过期，请扫描新的限时连接码。")}</p></>}
-      <div role="status" className="pairing-connection-status">{remaining > 0 && <LoaderCircle className="spin" size={18}/>}<span>{status.status === "online" ? joiningDesktop ? t("已连接，正在继续加入网络…") : t("已连接，正在打开聊天…") : !pending.code ? busy ? t("正在核对申请…") : ["pairing_invite_invalid", "pairing_invite_expired", "pairing_invite_used", "pairing_invite_required"].includes(requestError ?? "") ? t("连接码无效或已过期，请重新获取。") : t("配对申请结果待确认，请核对上次申请。") : !remaining ? t("配对码已过期，请扫描新的限时连接码。") : status.awaitingApproval ? t("等待已配对设备确认…") : t("正在连接主机…")}</span></div>
+      <div className="pairing-state"><div role="status" className="pairing-connection-status">{remaining > 0 && <LoaderCircle className="spin" size={16}/>}<span>{status.status === "online" ? joiningDesktop ? t("已连接，正在继续加入网络…") : t("已连接，正在打开聊天…") : !pending.code ? busy ? t("正在核对申请…") : ["pairing_invite_invalid", "pairing_invite_expired", "pairing_invite_used", "pairing_invite_required"].includes(requestError ?? "") ? t("连接码无效或已过期，请重新获取。") : t("配对申请结果待确认，请核对上次申请。") : !remaining ? t("配对码已过期，请扫描新的限时连接码。") : reached ? t("等待已配对设备确认…") : t("正在连接主机…")}</span></div>
+        {/* Outside the live region: it changes every second. */}
+        {pending.code && remaining > 0 && <span className="pairing-countdown">{t("剩余 {0}", `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")}`)}</span>}</div>
+      <div className="pairing-waiting-card">
+        {pending.code && <>
+          {/* Two groups to read, eight digits in the text: the gap is only CSS. */}
+          <div className={`pair-code${remaining ? "" : " expired"}`} aria-label={t("配对码")}><span>{pending.code.slice(0, 4)}</span><span>{pending.code.slice(4)}</span></div>
+          <p className="pairing-code-note">{t("只在你自己的设备上输入，不要发给别人。")}</p>
+        </>}
+        <dl>
+          <div><dt>{t("新设备")}</dt><dd>{identity?.name ?? name}</dd></div>
+          {identity?.hubPublicKey && <div><dt>{t("目标主机")}</dt><dd>{pendingHostName || (createdIdentity ? hostName : "")} <span className="muted">…{identity.hubPublicKey.slice(-8)}</span></dd></div>}
+          <div><dt>{t("连接方式")}</dt><dd>{facts ? reached ? facts.label : t("正在尝试：{0}", facts.label) : t("正在选择线路（{0} 条候选）", identity?.routes.length ?? 0)}</dd></div>
+          <div><dt>{t("传输保护")}</dt><dd>{facts && reached ? facts.protection : t("连接后显示")}</dd></div>
+        </dl>
+      </div>
       {statusError && <p className="error-text" role="alert">{statusError}</p>}
       {displayedError && <p ref={failure} role="alert" className="error-text">{displayedError}</p>}
       {displayedError && diagnostic && <details className="pairing-options pairing-diagnostic"><summary>{t("技术诊断")}</summary><p className="muted">{t("诊断码：{0}", diagnostic)}</p></details>}
       <button className="secondary full" disabled={busy || status.status === "connecting"} onClick={() => { clearError(); setRouteFailure(undefined); completing.current = false; connection?.resume(true); }}>{t("重新检查连接")}</button>
+      {openFailed && manage && <button className="secondary full" disabled={busy} onClick={manage}>{t("设备与网络")}</button>}
       {!pending.code && pending.request && <button className="primary full" disabled={busy} onClick={() => void submitPending()}>{busy ? t("正在核对申请…") : t("核对上次申请")}</button>}
       {((!!pending.code && !remaining) || ["pairing_invite_invalid", "pairing_invite_expired", "pairing_invite_used", "pairing_invite_required"].includes(requestError ?? "")) && <>
         <button className="secondary full" disabled={busy} onClick={openScanner}>{t("扫描新的连接码")}</button>
@@ -428,13 +466,15 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       {/* Pairing another host never cancels or renews this request. The desktop
           network-join journey keeps its own guided steps. */}
       {!joiningDesktop && <button className="secondary full" disabled={busy} onClick={startAnother}>{t("连接其他主机")}</button>}
-      {!pending.code && requestError && <p className="settings-note">{t("若主机地址也已改变，请先在下方「无法连接？更新主机地址」更新线路。")}</p>}
+      {!pending.code && requestError && <p className="settings-note">{t("若主机地址也已改变，请先在下方「连不上？排查或更新主机地址」更新线路。")}</p>}
       {pending.code && <details className="pairing-options"><summary>{t("其他确认方式")}</summary>
         {remaining > 0 && identity?.hubPublicKey && <Suspense fallback={null}><PairingCode payload={{ v: 1, kind: "approve", code: pending.code, hubPublicKey: identity.hubPublicKey }}/></Suspense>}
         <p className="muted">{t("也可以用已配对手机扫描此码，核对后点「确认配对」。")}</p>
         <p className="muted">{t("CLI 主机也支持手机确认；没有已配对设备时，可在主机终端运行 tarobot devices approve 加上上方的配对码。")}</p>
       </details>}
-      {connection && <details className="pairing-options"><summary>{t("无法连接？更新主机地址")}</summary><Suspense fallback={null}><RepairHostRoute connection={connection} online={status.status === "online"} busyChange={setBusy}/></Suspense>{manage && <button type="button" disabled={busy} onClick={manage}>{t("设备与网络")}</button>}</details>}
+      {connection && <details className="pairing-options"><summary>{t("连不上？排查或更新主机地址")}</summary><PairingTroubleshooting routes={connection.identity.routes} log={log}>
+        <Suspense fallback={null}><RepairHostRoute connection={connection} online={status.status === "online"} busyChange={setBusy}/></Suspense>{manage && !openFailed && <button type="button" className="pairing-manage" disabled={busy} onClick={manage}>{t("设备与网络")}</button>}
+      </PairingTroubleshooting></details>}
     </section> : <>
       {/* New users look for the QR code here; say where it comes from in the eye line, not only in the side guide. */}
       {!reviewing && !fromBrowserLink && <div className="pairing-qr-source" role="note">
@@ -457,7 +497,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
         {!phone && <button type="button" className="pairing-scan full" disabled={busy} onClick={(event) => { event.currentTarget.focus(); openScanner(); }}><QrCode size={20} aria-hidden="true"/>{t("扫描连接二维码")}</button>}
         </div>}
         {expectedKey && <div className="pairing-import" role="status"><Monitor size={18}/><div><strong>{fromBrowserLink ? t("已读取浏览器配对链接") : t("已读取主机信息")}</strong><p className="muted">{importedDirects.length > 1 ? t("{0} 等 {1} 个候选地址{2}", directHost || address, importedDirects.length, relays.length ? t(" + 中转") : "") : routeSummary}</p>{(reviewing || fromBrowserLink || (!fromBrowserLink && !!routeFailure)) && <p className="pairing-import-state">{fromBrowserLink ? t("点击下方「配对此设备」，再在已配对设备上确认 8 位配对码。") : routeFailure ? t("主机信息已读取，连接或校验失败；请按下方具体提示处理。") : t("尚未连接，请继续完成下方配对。")}</p>}</div><button type="button" disabled={busy} onClick={() => { if (phone) openScanner(); else { setInputMode("text"); setScan(true); } }}>{t("更换连接信息")}</button></div>}
-        {existingHostNotice && <div className="pairing-existing-host" role="status"><p>{existingHostNotice}</p>{manageConnections && <button type="button" className="secondary" disabled={busy} onClick={manageConnections}>{t("打开此设备的连接")}</button>}</div>}
+        {existingHostNotice && <div className="pairing-existing-host" role="status"><p>{existingHostNotice}</p>{knownHost && <button type="button" className="primary" disabled={busy} onClick={knownHost.open}>{t("切换到「{0}」", knownHost.name)}</button>}{manageConnections && <button type="button" className="secondary" disabled={busy} onClick={manageConnections}>{t("打开此设备的连接")}</button>}</div>}
         {!reviewing && routeHint}
         {/* First pairing needs an invitation, which no field below can hold: on a
             phone the form would only lead to a refusal, so it waits for a code. */}
@@ -478,14 +518,17 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     </>}
     {!pending && displayedError && <p ref={failure} role="alert" className="error-text">{displayedError}</p>}
     {!pending && displayedError && diagnostic && <details className="pairing-options pairing-diagnostic"><summary>{t("技术诊断")}</summary><p className="muted">{t("诊断码：{0}", diagnostic)}</p></details>}
+    {!pending && routeFailure && <details className="pairing-options" open><summary>{t("连不上？按常见原因排查")}</summary>
+      <PairingTroubleshooting routes={routeFailure.configuredRoutes} log={log} lastMode={inputMode} busy={busy} retry={fromBrowserLink ? undefined : openImport}/></details>}
     {!pending && reviewing && !displayedError && routeHint}
     {!pending && !reviewing && !fromBrowserLink && <CloudAccountEntry/>}
     {!pending && phone && !reviewing && <details className="pairing-help"><summary>{t("如何连接与安全说明")}</summary><PairingIntro/></details>}
     <footer><ShieldCheck size={13} aria-hidden="true"/>{phone && !pending ? t("每台设备独立密钥 · 随时可单独撤销") : t("只有经过你确认的设备才能访问 Bot。")}</footer>
   </div>{!pending && !phone && <PairingIntro/>}</div>
   {scan && <Suspense fallback={null}><PairingScanner initialMode={inputMode} camera={inputMode === "scan" ? camera.current : undefined} close={() => setScan(false)} receive={(payload) => {
-    if (payload.kind !== "connect") throw new Error(t("请扫描已信任设备显示的 Hub 二维码"));
+    if (payload.kind !== "connect") throw new Error(t("这是确认新设备用的配对码，不是连接二维码。要批准另一台设备，请在已配对的手机或电脑上打开「设备与网络 → 输入配对码确认」再扫描。"));
     if (!payload.invite) throw new Error(pairingInviteError("invite_required"));
+    readCode(payload);
     const pendingConnection = connection;
     if (pending && identity && pendingConnection) {
       renewPendingConnection(pendingConnection, pending, payload);

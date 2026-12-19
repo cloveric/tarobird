@@ -42,10 +42,15 @@ if (desktopPlatform) {
 }
 const [{ DesktopWelcome }, { Pairing }] = await Promise.all([import("../../src/DesktopWelcome.js"), import("../../src/Pairing.js")]);
 const { HubConnection } = await import("../../src/connection.js");
-const pendingConnection = params.has("pending") ? new HubConnection({ deviceId: "design-device", name: "Preview desktop", publicKey: "device", hubPublicKey: "host", routes: [{ name: "Direct", url: "http://127.0.0.1:8788" }], pendingPairing: { code: "12345678", expiresAt: Date.now() + 300000 } }) : undefined;
+// ?pending shows the request before any answer, ?pending=<route> after the host
+// answered over that route and waits for the approval.
+const waitingRoutes = { lan: { name: "Direct", url: "https://192.168.10.20:8788" }, tailscale: { name: "Tailscale", url: "https://100.64.0.1:8788" }, vps: { name: "VPS", url: "https://relay.example" }, cloudflare: { name: "Cloudflare", url: "https://tunnel.example" } } as const;
+const answered = waitingRoutes[params.get("pending") as keyof typeof waitingRoutes];
+const pendingConnection = params.has("pending") ? new HubConnection({ deviceId: "design-device", name: params.get("view") === "phone" ? "iPhone" : "Preview desktop", publicKey: "device", hubPublicKey: "host-8f21c9a4", routes: [answered ?? { name: "Direct", url: "http://127.0.0.1:8788" }], pendingPairing: { code: answered ? "48291073" : "12345678", expiresAt: Date.now() + (answered ? 272_000 : 300_000) } }) : undefined;
+if (answered) Object.assign(pendingConnection!.state, { status: "connecting", awaitingApproval: true, route: answered });
 function Fixture() {
   const [remote, setRemote] = useState(params.get("view") === "phone");
-  if (desktopPlatform) return <Pairing connected={() => undefined} pendingConnection={pendingConnection}/>;
-  return remote ? <Pairing connected={() => undefined} pendingConnection={pendingConnection} cancel={params.get("view") === "phone" ? undefined : () => setRemote(false)}/> : <DesktopWelcome connected={() => undefined} remote={() => setRemote(true)}/>;
+  if (desktopPlatform) return <Pairing connected={() => undefined} pendingConnection={pendingConnection} pendingHostName="macmini"/>;
+  return remote ? <Pairing connected={() => undefined} pendingConnection={pendingConnection} pendingHostName="macmini" cancel={params.get("view") === "phone" ? undefined : () => setRemote(false)}/> : <DesktopWelcome connected={() => undefined} remote={() => setRemote(true)}/>;
 }
 createRoot(document.getElementById("root")!).render(<Fixture/>);

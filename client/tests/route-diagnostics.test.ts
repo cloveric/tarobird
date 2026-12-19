@@ -121,11 +121,11 @@ describe("route-diagnostics", () => {
     expect(mismatch.code).toBe("identity-mismatch");
     expect(mismatch.actionRequired).toBe(true);
 
-    expect(pairingInviteError("pairing_invite_expired")).toMatch(/已过期或失效/);
-    expect(pairingInviteError("pairing_invite_invalid")).toMatch(/已过期或失效/);
+    expect(pairingInviteError("pairing_invite_expired")).toMatch(/超过 5 分钟.*重新生成二维码/);
+    expect(pairingInviteError("pairing_invite_invalid")).toMatch(/已失效.*重新打开「添加设备」/);
     expect(pairingInviteError("pairing_invite_used")).toMatch(/已用于另一份设备申请/);
     setLocale("en");
-    expect(pairingInviteError("pairing_invite_expired")).toMatch(/expired or is no longer valid/);
+    expect(pairingInviteError("pairing_invite_expired")).toMatch(/over 5 minutes old and has expired/);
 
     expect(routeHealthStatusLabel({ url: tailscale.url, status: "unreachable", reason: "local-network-denied" }).label).toBe("Local network permission denied");
     expect(routeHealthStatusLabel({ url: tailscale.url, status: "unreachable", reason: "connection-refused" }).label).toBe("Host refused connection");

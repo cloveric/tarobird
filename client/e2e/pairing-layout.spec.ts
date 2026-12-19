@@ -120,7 +120,7 @@ for (const os of ["ios", "android"]) test(`200 percent text, dark theme and pend
   await page.goto(`${base}?view=phone&os=${os}&pending=1`);
   await expect(page.getByLabel("配对码", { exact: true })).toHaveText("12345678");
   await expect(page.locator(".wordmark-text")).toBeVisible();
-  expect((await page.locator(".wordmark img").boundingBox())!.width).toBe(64);
+  expect((await page.locator(".wordmark img").boundingBox())!.width).toBe(48);
   await fits(page);
 });
 

@@ -76,7 +76,7 @@ test("an abandoned first enrollment can be removed without trapping the welcome 
   try {
     await page.goto(hub.url); await preparePairing(page, hub); await page.getByRole("button", { name: "配对此设备", exact: true }).click();
     await expect(page.getByLabel("配对码", { exact: true })).toBeVisible();
-    await page.getByText("无法连接？更新主机地址", { exact: true }).click();
+    await page.getByText("连不上？排查或更新主机地址", { exact: true }).click();
     await page.getByRole("button", { name: "设备与网络", exact: true }).click(); await page.getByRole("dialog", { name: "设备与网络", exact: true }).getByRole("button", { name: "此设备的连接", exact: true }).click();
     await page.getByRole("button", { name: "从此设备移除", exact: true }).click();
     await page.getByRole("checkbox").check();

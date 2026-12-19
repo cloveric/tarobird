@@ -289,7 +289,7 @@ test("real Hub pairing surfaces expired invite explanation and saved phone conne
       route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify({ error: "pairing_invite_expired" }) }),
     );
     await page.getByRole("button", { name: "配对此设备", exact: true }).click();
-    await expect(page.getByRole("alert")).toContainText("此连接码已过期或失效");
+    await expect(page.getByRole("alert")).toContainText("这个连接码已超过 5 分钟，过期了。");
     await expect(page.getByRole("button", { name: "扫描新的连接码", exact: true })).toBeVisible();
 
     await page.unroute("**/api/pair");
