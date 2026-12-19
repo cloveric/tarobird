@@ -21,19 +21,21 @@ import { useState } from "react";
 import { Capacitor } from "@capacitor/core";
 import { setLocale } from "../../src/i18n.js";
 const params = new URLSearchParams(location.search);
-if (params.get("lang") === "en") setLocale("en");
+const lang = params.get("lang"); if (lang === "en" || lang === "ja") setLocale(lang);
 const desktopPlatform = params.get("platform");
 Capacitor.getPlatform = () => desktopPlatform ? "web" : params.get("os") === "ios" ? "ios" : "android";
 const { restoreAppearance, applyAppearance } = await import("../../src/appearance.js");
 const { defaultPreferences } = await import("../../src/storage.js");
 restoreAppearance();
-applyAppearance({ ...defaultPreferences, theme: params.get("theme") === "dark" ? "dark" : "light" });
+const theme = params.get("theme"), palette = params.get("palette");
+applyAppearance({ ...defaultPreferences, theme: theme === "dark" || theme === "system" ? theme : "light", ...(palette ? { palette: palette as typeof defaultPreferences.palette } : {}) });
 if (desktopPlatform) {
   Object.assign(globalThis, { isTauri: true });
   if (desktopPlatform === "windows") Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
   const { mockIPC } = await import("@tauri-apps/api/mocks");
-  mockIPC((command) => {
+  mockIPC((command, args: any) => {
     if (command === "net_document") return "pairing-design";
+    if (command === "desktop_host" && args?.action === "status" && params.has("running")) return { available: true, running: true, hostName: "macmini" };
     if (command === "desktop_host") return Promise.reject("desktop_host_runtime_missing");
     return Promise.reject("native_request_timeout");
   });

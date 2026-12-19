@@ -296,6 +296,13 @@
       "note": "Generated from the visually reviewed selected phoenix artwork; deterministic regeneration and exact icon-manifest hashes verified. Platform contact sheet and adaptive edge previews inspected; PNG metadata and icon containers checked. No private UI or identity data."
     },
     {
+      "path": "assets/brand/tb-pano-desk.jpg",
+      "sha256": "1ebec1b30f9cd9157a1f1533867a50692a887f1c48867b1c98fdbab088f8c6f0",
+      "reviewer": "claude",
+      "method": "visual-review",
+      "note": "Desktop welcome background: generated illustration of the TaroBird mascot on a window sill with a mug, a plant, a notebook and clouds. No text, screenshot, account, device, path, address or credential data. Its embedded C2PA record names only Google's signing services."
+    },
+    {
       "path": "assets/brand/tray-macos.svg",
       "sha256": "9771b7e065521b05bd9e77298d4ecc1f312638439dfe4d3df33749f5be1bdaf3",
       "reviewer": "codex",

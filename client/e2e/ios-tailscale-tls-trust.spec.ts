@@ -96,7 +96,7 @@ test("Flow A pairing: v2 QR keeps Tailscale CA when switching to the scanned Tai
     fixture.renderPairing({ localHostReady: true });
   });
 
-  await page.getByRole("button", { name: "连接已有主机", exact: true }).click();
+  await page.getByRole("button", { name: "连接另一台电脑", exact: true }).click();
   await page.getByRole("button", { name: "粘贴连接信息", exact: true }).click();
   await page.getByLabel("配对信息", { exact: true }).fill(v2Link);
   await page.getByRole("button", { name: "使用配对信息", exact: true }).click();
@@ -161,7 +161,7 @@ test("Flow A dual-probe v2 QR: LAN local_network_permission_denied preserves LAN
     fixture.renderPairing({ localHostReady: true });
   }, { lanUrl, tsUrl });
 
-  await page.getByRole("button", { name: "连接已有主机", exact: true }).click();
+  await page.getByRole("button", { name: "连接另一台电脑", exact: true }).click();
   await page.getByRole("button", { name: "粘贴连接信息", exact: true }).click();
   await page.getByLabel("配对信息", { exact: true }).fill(v2Link);
   await page.getByRole("button", { name: "使用配对信息", exact: true }).click();
@@ -221,7 +221,7 @@ test("Flow A three-route v2 QR: LAN permission denied + Tailscale & VPS both tls
     fixture.renderPairing({ localHostReady: true });
   }, { lanUrl, tsUrl, vpsUrl });
 
-  await page.getByRole("button", { name: "连接已有主机", exact: true }).click();
+  await page.getByRole("button", { name: "连接另一台电脑", exact: true }).click();
   await page.getByRole("button", { name: "粘贴连接信息", exact: true }).click();
   await page.getByLabel("配对信息", { exact: true }).fill(v2Link);
   await page.getByRole("button", { name: "使用配对信息", exact: true }).click();

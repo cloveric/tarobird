@@ -61,7 +61,7 @@ test("native key confirmation stays recoverable through cancellation and never o
     await expect(page.getByRole("status")).toContainText("正在清理设备密钥");
     await expect.poll(() => page.evaluate(() => (window as unknown as { nativeResetCalls: unknown[] }).nativeResetCalls)).toEqual([{ keyRef: "device_native_reset" }, { keyRef: "device_native_reset" }]);
     await page.evaluate(() => (window as unknown as { settleNativeReset(allow: boolean): void }).settleNativeReset(true));
-    await expect(page.getByRole("heading", { name: "从这台电脑开始" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "把你的 AI 助手，安顿在这台电脑里" })).toBeVisible();
     expect(await page.evaluate(() => (window as unknown as { nativeHostChecks: unknown[] }).nativeHostChecks)).toContainEqual({ action: "resume" });
     expect(await resetRecord()).toBeUndefined(); expect(sockets).toBe(0);
     await page.setViewportSize({ width: 1200, height: 820 });

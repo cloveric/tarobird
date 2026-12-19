@@ -19,7 +19,7 @@ const startHost = async (page: Page, width: number) => {
   const fixture = await noviceNetworkFixture({ entrypoint: path.resolve("../tests/fixtures/managed-bot-worker.mjs"), env: { ...process.env, CODEX_EXECUTABLE: process.execPath } });
   await page.setViewportSize({ width, height: 816 });
   await page.goto(fixture.origin + "__novice");
-  await page.getByRole("button", { name: "将这台电脑设为主机", exact: true }).click();
+  await page.getByRole("button", { name: "开始使用", exact: true }).click();
   await waitForClientOnline(page);
   await passCliCheck(page);
   return fixture;

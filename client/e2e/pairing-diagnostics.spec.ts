@@ -87,7 +87,7 @@ for (const locale of ["zh", "en"] as const) {
         fixture.renderPairing({ localHostReady: true });
       }, { locale, errorCode: scenario.errorCode });
 
-      await page.getByRole("button", { name: locale === "zh" ? "连接已有主机" : "Connect to an existing host", exact: true }).click();
+      await page.getByRole("button", { name: locale === "zh" ? "连接另一台电脑" : "Connect to another computer", exact: true }).click();
       await importInvitation(page, scenario.route, locale);
       await page.getByRole("button", { name: locale === "zh" ? "配对此设备" : "Pair this device", exact: true }).click();
       const alert = page.getByRole("alert");
@@ -176,7 +176,7 @@ test("pending /api/pair failure omits client device name, avoids paired retry wo
     fixture.renderPairing({ localHostReady: true });
   }, HUB_KEY);
 
-  await page.getByRole("button", { name: "连接已有主机", exact: true }).click();
+  await page.getByRole("button", { name: "连接另一台电脑", exact: true }).click();
   await importInvitation(page, { name: "Tailscale", url: "https://100.64.0.1:8788" }, "zh");
   await page.getByLabel("设备名称", { exact: true }).fill("FixturePhone");
   await page.getByRole("button", { name: "配对此设备", exact: true }).click();
@@ -212,7 +212,7 @@ test("pairing handles native lifecycle errors and clears stale Tailscale hint af
     fixture.renderPairing({ localHostReady: true });
   });
 
-  await page.getByRole("button", { name: "连接已有主机", exact: true }).click();
+  await page.getByRole("button", { name: "连接另一台电脑", exact: true }).click();
   await importInvitation(page, { name: "Tailscale", url: "https://100.64.0.1:8788" }, "zh");
   await expect(page.locator(".pairing-route-hint")).toContainText("此连接使用 Tailscale");
 

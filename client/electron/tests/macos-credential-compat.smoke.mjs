@@ -37,7 +37,7 @@ try {
   const page = await app.firstWindow();
   await page.waitForFunction(() => window.tarobotDesktop?.engine === 'electron' && !document.querySelector('.desktop-migration-gate'), null, { timeout: 30000 });
   // Before React mounts, absence of the gate is not startup completion.
-  await page.getByRole('heading', { name: '从这台电脑开始', exact: true }).waitFor({ timeout: 30000 });
+  await page.getByRole('heading', { name: '把你的 AI 助手，安顿在这台电脑里', exact: true }).waitFor({ timeout: 30000 });
   assert.equal(JSON.parse(await readFile(path.join(profile, 'tarobot-desktop-profile-v1.json'), 'utf8')).mode, 'fresh');
   created = JSON.parse(execFileSync(fixture, ['create', service, id, input], { encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] }));
   const call = (command, args) => page.evaluate(({ command, args }) => window.tarobotDesktop.invoke(command, args), { command, args });

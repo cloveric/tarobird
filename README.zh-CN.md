@@ -371,7 +371,7 @@ TaroBird 是像聊天软件（IM）一样的开源、自托管 ADE（Agentic Dev
 
 <p align="center"><img src="assets/product/home-steps-zh.webp" width="100%" alt="三步开始：装在电脑上，手机扫个码，出门也能用"></p>
 
-1. [下载桌面版](https://github.com/cloveric/tarobird/releases/latest)，首次启动时选「将这台电脑设为主机」，新建一个 Bot。
+1. [下载桌面版](https://github.com/cloveric/tarobird/releases/latest)，首次启动时点「开始使用」，新建一个 Bot。
 2. 手机装好 TaroBird，扫描电脑上的二维码，再到电脑上输入 8 位配对码。
 3. 外出使用，选 Tailscale 或一台 VPS 做中转。Bot 和文件始终在你自己的电脑上。
 
@@ -382,7 +382,7 @@ TaroBird 是像聊天软件（IM）一样的开源、自托管 ADE（Agentic Dev
 ### 01 · 安装主机
 
 1. 安装桌面版。macOS 将 **TaroBird.app**拖入「应用程序」（已通过 Apple 公证）。Windows 运行安装程序；安装包暂未进行代码签名，若出现 SmartScreen 提示，请点击「更多信息 → 仍要运行」。Linux（x64/arm64，第一阶段）可解压通用 `tar.gz` 目录、运行 `AppImage`，或一条命令从源码构建（见 [Linux 桌面端与打包指南](docs/linux-desktop.zh-CN.md)）。已安装的 Mac 用户优先在 **设置 → 通用 → 应用更新** 中原地升级，保留现有安装位置；不要同时保留 TaroBot.app 与 TaroBird.app。手动升级请按[更名过渡说明](docs/client/artifact-branding-2026-11-05.md#upgrading-an-existing-mac)操作。
-2. 首次启动时选择 **将这台电脑设为主机**，并为电脑命名。
+2. 首次启动时点 **开始使用**，这台电脑就会成为主机。
 3. 新建 Bot，选择本机已安装的引擎。
 
 ### 02 · 配对手机
@@ -466,7 +466,7 @@ flowchart TB
 
 **添加更多电脑**
 
-在新电脑上安装 TaroBird，选择 **连接已有主机**，扫描或粘贴已配对设备「添加设备」中的连接信息。随后在任意一台已配对的手机或电脑上打开 **设备与网络 → 输入配对码确认**，输入新电脑显示的 8 位配对码即可，无需回到主机旁操作。若新电脑也将运行自己的 Bot，连接后按提示确认加入网络。[私有网络说明](docs/client/private-network.md)
+在新电脑上安装 TaroBird，选择 **连接另一台电脑**，扫描或粘贴已配对设备「添加设备」中的连接信息。随后在任意一台已配对的手机或电脑上打开 **设备与网络 → 输入配对码确认**，输入新电脑显示的 8 位配对码即可，无需回到主机旁操作。若新电脑也将运行自己的 Bot，连接后按提示确认加入网络。[私有网络说明](docs/client/private-network.md)
 
 不需要桌面窗口的主机，可改用 [TaroBird CLI](#无界面主机tarobird-cli) 运行。macOS 首次启动时可能请求访问钥匙串，请选择 **始终允许**（[原因说明](docs/client/macos-keychain-prompts.md)）。
 

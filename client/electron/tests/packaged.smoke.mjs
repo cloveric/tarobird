@@ -28,13 +28,12 @@ for (const scenario of ['fresh', 'legacy']) {
     await page.waitForLoadState('domcontentloaded');
     if (scenario === 'fresh') {
       await page.waitForFunction(() => !document.querySelector('.desktop-migration-gate'), null, { timeout: 30000 });
-      await page.getByRole('heading', { name: '从这台电脑开始', exact: true }).waitFor({ timeout: 30000 });
+      await page.getByRole('heading', { name: '把你的 AI 助手，安顿在这台电脑里', exact: true }).waitFor({ timeout: 30000 });
       assert.equal(await page.evaluate(() => window.tarobotDesktop?.engine), 'electron');
       const marker = JSON.parse(await readFile(path.join(state, 'electron-profile/tarobot-desktop-profile-v1.json'), 'utf8'));
       assert.equal(marker.mode, 'fresh');
       checks.push('packaged full App passed fresh-profile gate');
-      await page.getByLabel('主机名称', { exact: true }).fill('Electron isolated acceptance');
-      await page.getByRole('button', { name: '将这台电脑设为主机', exact: true }).click();
+      await page.getByRole('button', { name: '开始使用', exact: true }).click();
       await page.waitForFunction(() => !!document.querySelector('.host-workspace'), null, { timeout: 45000 });
       const status = await page.evaluate(() => window.tarobotDesktop.invoke('desktop_host', { action: 'status' }));
       assert.equal(status.running, true); assert.ok(status.publicKey);

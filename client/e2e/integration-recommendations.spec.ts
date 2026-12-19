@@ -16,7 +16,7 @@ for (const choice of ["skip", "configure", "configure-delayed"] as const) test(`
   const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
   try {
     await page.goto(fixture.origin + "__novice");
-    await page.getByRole("button", { name: "将这台电脑设为主机", exact: true }).click();
+    await page.getByRole("button", { name: "开始使用", exact: true }).click();
     await waitForClientOnline(page);
     await passCliCheck(page);
     await page.getByLabel("Bot 名称", { exact: true }).fill("本机助手");

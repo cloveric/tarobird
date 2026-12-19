@@ -17,7 +17,7 @@ async function withFirstChat(page: Page, run: (local: Awaited<ReturnType<typeof 
   const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
   try {
     await page.goto(fixture.origin + "__novice");
-    await page.getByRole("button", { name: "将这台电脑设为主机", exact: true }).click();
+    await page.getByRole("button", { name: "开始使用", exact: true }).click();
     await waitForClientOnline(page);
     await passCliCheck(page);
     const form = page.getByRole("dialog", { name: "创建你的第一个 Bot", exact: true });

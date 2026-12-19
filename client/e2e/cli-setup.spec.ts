@@ -25,7 +25,7 @@ async function freshHost(page: Page) {
   const fixture = await noviceNetworkFixture({ entrypoint: path.resolve("../tests/fixtures/managed-bot-worker.mjs"), env: { ...process.env, CODEX_EXECUTABLE: process.execPath } });
   const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
   await page.goto(fixture.origin + "__novice");
-  await page.getByRole("button", { name: "将这台电脑设为主机", exact: true }).click();
+  await page.getByRole("button", { name: "开始使用", exact: true }).click();
   await waitForClientOnline(page);
   await expect(setup(page)).toBeVisible();
   return { installed, reads, errors, close: async () => { await page.close(); await fixture.close(); } };

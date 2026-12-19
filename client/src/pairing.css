@@ -63,22 +63,8 @@
 .pairing-step-key p { color:var(--text); }
 .pairing-security { display:flex; gap:8px; margin:28px 0 0; padding-top:20px; border-top:1px solid var(--border); font-size:12px; line-height:1.7; color:var(--muted); }
 .pairing-security svg { flex-shrink:0; margin-top:3px; }
-.pairing-card.desktop-welcome { width:min(580px,100%); padding:40px; }
-.desktop-welcome .pairing-heading { margin-bottom:30px; }
-.desktop-welcome h1 { font-size:32px; }
 .host-choices { display:grid; gap:12px; }
-.host-choices .host-role { display:flex; width:100%; min-width:0; align-items:center; gap:16px; padding:22px; border:1px solid var(--border); border-radius:14px; background:transparent; text-align:left; white-space:normal; }
-.host-choices .host-role-primary { align-items:flex-start; border-color:transparent; background:var(--accent-soft,var(--surface)); }
-.host-choices .host-role:hover:not(:disabled) { background:var(--surface); border-color:var(--border-strong,var(--border)); }
-.host-choices .host-role-primary:hover:not(:disabled) { background:var(--accent-soft-hover,var(--hover)); border-color:transparent; }
-.host-role>.host-role-icon { display:grid; place-items:center; flex:none; width:32px; height:32px; color:var(--accent,var(--blue)); }
-.host-role>.host-role-copy { display:grid; flex:1; min-width:0; gap:7px; }
-.host-role strong { font-size:16px; line-height:1.5; font-weight:600; }
-.host-role small { font-size:13px; line-height:1.7; color:var(--grey); }
-.host-role .host-role-action { display:flex; align-items:center; gap:8px; margin-top:10px; color:var(--accent,var(--blue)); font-size:13px; font-weight:550; }
-.host-role>svg { flex-shrink:0; color:var(--muted); }
 .pairing-card .host-welcome-note { margin-top:24px; font-size:12px; line-height:1.8; color:var(--muted); }
-.desktop-welcome footer { margin-top:18px; }
 @media(max-width:959px) {
   .pairing-layout { grid-template-columns:minmax(0,460px); justify-content:center; gap:32px; }
   .pairing-intro { padding:0 20px; }
@@ -86,17 +72,15 @@
 @media(max-width:600px) {
   .pairing-page { align-items:start; padding:calc(28px + var(--app-safe-top)) 24px max(24px,var(--app-safe-bottom)); background:var(--bg); }
   .pairing-layout { gap:36px; }
-  .pairing-card,.pairing-card.desktop-welcome { padding:0; border-radius:0; box-shadow:none; background:transparent; }
+  .pairing-card { padding:0; border-radius:0; box-shadow:none; background:transparent; }
   .pairing-card>.wordmark { margin-bottom:36px; }
-  .pairing-card h1,.desktop-welcome h1 { font-size:28px; }
+  .pairing-card h1 { font-size:28px; }
   .pairing-card input { min-height:48px; font-size:16px; }
   .pairing-card .full { min-height:48px; }
   .pairing-intro { padding:28px 0 0; border-top:1px solid var(--border); }
   .pairing-steps { gap:22px; }
   .pairing-intro>h2 { margin-bottom:20px; }
   .pairing-security { display:none; } /* Security is already next to the pairing action. */
-  .host-choices .host-role { padding:18px 16px; gap:12px; }
-  .host-role strong { font-size:15px; }
 }
 
 /* Native phone welcome only: the heading already carries the product name.

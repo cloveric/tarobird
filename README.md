@@ -382,7 +382,7 @@ Install and sign in to any one engine on the computer that runs your Bots to get
 ### 01 · Install the host
 
 1. Install the desktop App. On macOS, drag **TaroBird.app** into Applications; the App is notarized by Apple. On Windows, run the installer. The installer is not yet code-signed, so if SmartScreen appears, choose **More info → Run anyway**. On Linux (x64/arm64, Phase 1), unpack the generic `tar.gz`, run the `AppImage`, or build from source in one command ([Linux desktop & packager guide](docs/linux-desktop.md)). Existing Mac users should use **Settings → General → App updates** to keep their current installation location; do not keep both TaroBot.app and TaroBird.app. For a manual upgrade, follow the [rename transition](docs/client/artifact-branding-2026-11-05.md#upgrading-an-existing-mac).
-2. On first launch, choose **Use this computer as a host** and name the computer.
+2. On first launch, choose **Get started**. This computer becomes the host.
 3. Create a Bot with an engine installed on this computer.
 
 ### 02 · Pair your phone
@@ -466,7 +466,7 @@ Keep Tailscale connected on both devices, and make sure your Tailscale access ru
 
 **Add more computers**
 
-Install TaroBird on the new computer, choose **Connect to an existing host**, then scan or paste the connection details from **Add device** on a paired device. On any paired phone or computer, open **Devices & network → Enter code to confirm** and enter the 8-digit code shown on the new computer; there is no need to be at the host. If the new computer will run its own Bots, confirm joining the network when prompted. [Private network](docs/client/private-network.md)
+Install TaroBird on the new computer, choose **Connect to another computer**, then scan or paste the connection details from **Add device** on a paired device. On any paired phone or computer, open **Devices & network → Enter code to confirm** and enter the 8-digit code shown on the new computer; there is no need to be at the host. If the new computer will run its own Bots, confirm joining the network when prompted. [Private network](docs/client/private-network.md)
 
 For a host without a desktop window, use the [TaroBird CLI](#headless-host-tarobird-cli). On first launch, macOS may ask for keychain access; choose **Always Allow** ([why](docs/client/macos-keychain-prompts.md)).
 

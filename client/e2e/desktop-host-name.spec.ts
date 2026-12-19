@@ -10,7 +10,7 @@ test.beforeEach(async ({ page }) => {
   await page.waitForFunction(() => !!(window as any).nativeTransportFixture);
 });
 
-for (const platform of ["macos", "windows"]) test(`${platform}: named desktop setup uses the durable host name for its registry and local device`, async ({ page }) => {
+for (const platform of ["macos", "windows"]) test(`${platform}: desktop setup keeps the durable host name for its registry and local device`, async ({ page }) => {
   await page.evaluate(platform => {
     if (platform === "windows") Object.defineProperty(navigator, "userAgent", { value: "Windows NT 10.0" });
     const fixture = (window as any).nativeTransportFixture;
@@ -25,10 +25,10 @@ for (const platform of ["macos", "windows"]) test(`${platform}: named desktop se
     });
     fixture.renderPairing({ save: async (_identity: unknown, name: string) => { result.savedName = name; }, connected: () => { result.connected++; } });
   }, platform);
-  await expect(page.getByLabel("主机名称", { exact: true })).toHaveValue("工作电脑");
-  await page.getByLabel("主机名称", { exact: true }).fill("  新名称  ");
-  await page.getByRole("button", { name: "将这台电脑设为主机", exact: true }).click();
-  await expect.poll(() => page.evaluate(() => (window as any).hostNameFixture)).toEqual({ started: { hostName: "新名称" }, savedName: "保留的主机名称", deviceName: "保留的主机名称", nativeKey: "device_local", connected: 1 });
+  // The name is the host's own; the welcome page no longer asks for one.
+  await expect(page.locator("input")).toHaveCount(0);
+  await page.getByRole("button", { name: "开始使用", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).hostNameFixture)).toEqual({ started: { hostName: "工作电脑" }, savedName: "保留的主机名称", deviceName: "保留的主机名称", nativeKey: "device_local", connected: 1 });
 });
 
 test("joining an existing network first registers the named local host without opening its workspace", async ({ page }) => {
@@ -45,37 +45,30 @@ test("joining an existing network first registers the named local host without o
     });
     fixture.renderPairing({ save: async (_identity: unknown, name: string) => { result.savedName = name; }, connected: () => { result.connected++; } });
   });
-  await expect(page.getByLabel("主机名称", { exact: true })).toHaveValue("我的 Windows");
-  await page.getByRole("button", { name: "连接已有主机", exact: true }).click();
+  await page.getByRole("button", { name: "连接另一台电脑", exact: true }).click();
   await expect(page.getByRole("heading", { name: "连接你的 TaroBird" })).toBeVisible();
   expect(await page.evaluate(() => (window as any).hostNameFixture)).toEqual({ starts: 1, paired: 1, savedName: "我的 Windows", connected: 0 });
 });
 
-test("a late status read cannot overwrite edited names and invalid names never start either setup path", async ({ page }) => {
+test("a new host is named after this computer without waiting for a slow status read", async ({ page }) => {
   await page.evaluate(() => {
     const fixture = (window as any).nativeTransportFixture;
-    const result = { starts: 0, resolveStatus: undefined as undefined | ((value: unknown) => void) };
+    const result = { names: [] as string[] };
     Object.assign(window, { hostNameFixture: result });
     fixture.mockIPC((command: string, args: any) => {
-      if (command === "desktop_host" && args.action === "status") return new Promise(resolve => { result.resolveStatus = resolve; });
-      if (command === "desktop_host" && args.action === "start") { result.starts++; return Promise.reject("desktop_host_operation_failed"); }
+      if (command === "desktop_host" && args.action === "status") return new Promise(() => undefined);
+      if (command === "desktop_host" && args.action === "start") { result.names.push(args.device.hostName); return Promise.reject("desktop_host_operation_failed"); }
       throw new Error("unexpected_native_request");
     });
     fixture.renderPairing();
   });
-  const input = page.getByLabel("主机名称", { exact: true });
-  await input.fill("我的主机");
-  await page.evaluate(() => (window as any).hostNameFixture.resolveStatus({ available: true, running: false, hostName: "迟到的名称" }));
-  await expect(input).toHaveValue("我的主机");
-  await input.fill("   ");
-  await expect(page.getByRole("button", { name: "将这台电脑设为主机", exact: true })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "连接已有主机", exact: true })).toBeDisabled();
-  expect(await page.evaluate(() => (window as any).hostNameFixture.starts)).toBe(0);
-  await input.fill("失败后保留");
-  await page.getByRole("button", { name: "将这台电脑设为主机", exact: true }).click();
+  await page.getByRole("button", { name: "开始使用", exact: true }).click();
   await expect(page.getByRole("alert")).toBeVisible();
-  await expect(input).toHaveValue("失败后保留");
-  await expect(input).toBeEnabled();
+  // A failed start can be retried and still offers the other computer.
+  await expect(page.getByRole("button", { name: "开始使用", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "先连接另一台电脑", exact: true })).toBeVisible();
+  const names = await page.evaluate(() => (window as any).hostNameFixture.names);
+  expect(names).toHaveLength(1); expect(names[0].trim()).not.toBe("");
 });
 
 for (const [reason, text] of [
@@ -92,10 +85,9 @@ for (const [reason, text] of [
     });
     fixture.renderPairing();
   }, reason);
-  await page.getByRole('button', { name:'将这台电脑设为主机', exact:true }).click();
+  await page.getByRole('button', { name:'开始使用', exact:true }).click();
   await expect(page.getByRole('alert')).toContainText(text!);
   await expect(page.getByRole('alert')).not.toContainText('desktop_host_');
-  await expect(page.getByLabel('主机名称', { exact:true })).toHaveValue('原主机');
 });
 
 test("a database from a newer version says to update the App instead of retrying", async ({ page }) => {
@@ -108,7 +100,7 @@ test("a database from a newer version says to update the App instead of retrying
     });
     fixture.renderPairing();
   });
-  await page.getByRole("button", { name: "将这台电脑设为主机", exact: true }).click();
+  await page.getByRole("button", { name: "开始使用", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("主机数据来自更新版本的 TaroBird");
   await expect(page.getByRole("alert")).not.toContainText("请重试");
 });

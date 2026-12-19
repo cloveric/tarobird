@@ -26,7 +26,7 @@ for (const approvalView of ["foreground", "background", "controller-only", "netw
     const invitation = await phone.evaluate(() => (window as any).invitation as string);
 
     await page.goto(fixture.origin + "__novice");
-    await page.getByRole("button", { name: "连接已有主机", exact: true }).click();
+    await page.getByRole("button", { name: "连接另一台电脑", exact: true }).click();
     await expect(page.getByLabel("加入步骤")).toBeVisible();
     await page.getByRole("button", { name: "粘贴连接信息", exact: true }).click();
     await page.getByLabel("配对信息", { exact: true }).fill(invitation);

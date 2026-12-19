@@ -66,13 +66,12 @@ async function startHost(dir, label) {
 const visible = page => page.locator('.host-workspace:not([hidden])');
 async function pair(page, { hub, label }, add) {
   if (add) await clickAppAction(page, '连接另一台主机', visible(page).getByRole('button', { name: '连接另一台主机', exact: true }));
-  const welcome = page.getByRole('heading', { name: '从这台电脑开始' });
+  const welcome = page.getByRole('heading', { name: '把你的 AI 助手，安顿在这台电脑里' });
   const paste = page.getByRole('button', { name: '粘贴连接信息', exact: true });
   await expect(welcome.or(paste).first()).toBeVisible();
   if (await welcome.isVisible()) {
-    await page.getByRole('textbox', { name: '主机名称', exact: true }).fill('Fixture Desktop');
-    await page.getByRole('button', { name: '连接已有主机', exact: true }).click();
-    await page.getByRole('button', { name: '先连接已有主机', exact: true }).click();
+    await page.getByRole('button', { name: '连接另一台电脑', exact: true }).click();
+    await page.getByRole('button', { name: '先连接另一台电脑', exact: true }).click();
   }
   await preparePairing(page, hub, routes(hub));
   const name = page.getByRole('textbox', { name: '主机名称', exact: true });

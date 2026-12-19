@@ -9,8 +9,8 @@ for (const platform of ["macos", "windows"]) test(`desktop ${platform} pending s
     const back = page.getByRole("button", { name: "返回开始", exact: true });
     await expect(back).toBeInViewport();
     await back.click();
-    await expect(page.getByRole("heading", { name: "从这台电脑开始" })).toBeInViewport();
-    await page.getByRole("button", { name: "继续连接已有主机", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "把你的 AI 助手，安顿在这台电脑里" })).toBeInViewport();
+    await page.getByRole("button", { name: "继续连接另一台电脑", exact: true }).click();
     await expect(page.getByLabel("配对码", { exact: true })).toHaveText("12345678");
     await expect(back).toBeInViewport();
   } finally { await server.close(); }
@@ -23,9 +23,8 @@ for (const locale of ["zh", "en"]) test(`first-run choices and phone scanner fit
   try {
     await page.setViewportSize({ width: 1200, height: 800 });
     await page.goto(`${base}?lang=${locale}`);
-    const host = page.getByRole("button", { name: locale === "zh" ? "将这台电脑设为主机" : "Use this computer as a host", exact: true });
+    const host = page.getByRole("button", { name: locale === "zh" ? "开始使用" : "Get started", exact: true });
     await expect(host).toBeVisible();
-    await expect(host.locator(".host-role-copy small")).toContainText(locale === "zh" ? "升级到最新版本" : "update it to the latest version");
     expect((await page.locator(".desktop-welcome").boundingBox())!.width).toBeGreaterThan(500);
     await fits();
     for (const width of [320, 390]) {

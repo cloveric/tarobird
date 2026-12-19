@@ -50,7 +50,7 @@ test("restores the global shortcut after desktop migration without a paired host
       } });
     });
     const recorded = () => page.evaluate(() => (window as any).shortcutBootProbe.shortcuts);
-    const welcome = page.getByRole("heading", { name: "从这台电脑开始" });
+    const welcome = page.getByRole("heading", { name: "把你的 AI 助手，安顿在这台电脑里" });
     await page.goto(hub.url);
     await page.waitForFunction(() => Boolean((window as any).shortcutBootProbe.finishMigration));
     expect(await recorded()).toEqual([]);

@@ -4608,8 +4608,9 @@ See [implementation, review and native limits](client/notification-readiness-202
 
 ### 2026-10-11 desktop first installation
 
-`DesktopWelcome.tsx` explains that running Bots requires a separately installed
-AI CLI and provider sign-in/API configuration on that host. Phones and computers
+`CliSetupPage.tsx` explains that running Bots requires a separately installed
+AI CLI and provider sign-in/API configuration on that host; `DesktopWelcome.tsx`
+only names the CLIs the host has found. Phones and computers
 used only as controllers do not need CLIs. `NewBot.tsx` repeats this at engine
 selection and distinguishes executable detection from authentication readiness;
 both READMEs put the prerequisite before product screenshots and in setup steps.
@@ -4749,10 +4750,10 @@ host/CLI network suites. [Behavior and acceptance boundaries](client/local-conne
 ## Pairing and scanner presentation (2026-10-11)
 
 - Monochrome setup/settings primary buttons use a fixed light warm grey fill and dark warm text, with or without an accent, in light/dark/system modes (`porcelain-details.css`). This covers pairing, Bot setup (the `bot-setup` surface in `NewBot.tsx`), device/network setup and settings saves. Existing neutral/secondary and destructive buttons, chat sends, other palettes, focus, disabled guards and layout stay unchanged. This is App presentation only; no Host/CLI or configuration protocol change.
-- `client/src/DesktopWelcome.tsx`, `Pairing.tsx`: desktop host choice and remote pairing; device/security semantics unchanged.
+- `client/src/DesktopWelcome.tsx`, `Pairing.tsx`: desktop host choice and remote pairing; device/security semantics unchanged. The welcome page is a full-window painting set as the CSS background of `main` in `desktop-welcome.css`, so empty areas still move the window. It asks for no host name: an existing Host keeps its own, a new one is named after the computer and is renamed in device settings. `desktop-welcome` and `desktop-host-name` cover it.
 - Unfinished desktop enrollment can return to the start page without deleting its identity. Late approval cannot steal navigation; Windows explains its companion-only boundary. Regressions: `native-transport`, `pairing-design`, `pairing-recovery`, `host-workspace`. [Return-flow repair](client/onboarding-return-2026-10-13.md).
 - `client/src/pairing.css`, `pairing-scanner.css`: consolidated first-run layout and scanner states; do not add pairing overrides back to global theme sheets.
-- Native phone first-run branding uses a 128 px mascot over its named heading; desktop setup and pending confirmation retain a 64 px mark with the name bottom-aligned. Connection actions wrap at narrow widths and large text sizes. `pairing-layout` covers portrait, landscape, safe-area tokens, text scaling and preserved input across resizing on Chromium/WebKit. This is presentation only; no Host/CLI change. [Evidence and physical-device boundary](client/onboarding-brand-layout-2026-11-05.md).
+- Native phone first-run branding uses a 128 px mascot over its named heading; pending confirmation retains a 64 px mark with the name bottom-aligned; the desktop welcome page uses 42 px. Connection actions wrap at narrow widths and large text sizes. `pairing-layout` covers portrait, landscape, safe-area tokens, text scaling and preserved input across resizing on Chromium/WebKit. This is presentation only; no Host/CLI change. [Evidence and physical-device boundary](client/onboarding-brand-layout-2026-11-05.md).
 - Existing users' “返回会话” action in `DesktopWelcome.tsx` and `Pairing.tsx` uses an arrow and a palette-aware filled, bordered button, with a larger touch target on touch screens. The action, busy guard and first-run visibility are unchanged; this presentation-only refinement has no headless CLI or Host impact.
 - `client/src/PairingCode.tsx`: image decoder and owned camera-stream lifecycle; `pairing-link.ts` owns the validated QR protocol. Hide the video until actual playback; clean up late camera results after closing. `qr-image.ts` loads and resamples screenshot pixels with bounded work; scanner text entry and QR copy use the same strict pairing parser. [Image recognition and recovery evidence](client/qr-pairing-2026-10-13.md).
 - Focused regressions: `qr-scanner`, `pairing-design`, `pairing` and `native-transport` browser journeys, then client and root builds. Native versus browser/physical-camera evidence is recorded in `docs/client/pairing-design-2026-10-11.md`.

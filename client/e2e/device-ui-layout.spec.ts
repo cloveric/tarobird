@@ -33,7 +33,7 @@ test("the desktop welcome pairing button clears the action card and keeps its le
   const fixture = await noviceNetworkFixture();
   try {
     await page.goto(fixture.origin + "__novice");
-    await page.getByRole("button", { name: "将这台电脑设为主机", exact: true }).click();
+    await page.getByRole("button", { name: "开始使用", exact: true }).click();
     await waitForClientOnline(page);
     // The first-run card lies over the start page on a fresh host.
     await page.getByRole("button", { name: "先跳过", exact: true }).click();

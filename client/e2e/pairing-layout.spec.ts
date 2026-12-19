@@ -102,14 +102,14 @@ for (const os of ["ios", "android"]) test(`200 percent text, dark theme and pend
   await fits(page);
 });
 
-for (const platform of ["macos", "windows"]) test(`desktop ${platform} keeps the bottom aligned name at narrow and wide widths`, async ({ page }) => {
+for (const platform of ["macos", "windows"]) test(`desktop ${platform} keeps the name beside the mascot at narrow and wide widths`, async ({ page }) => {
   for (const width of [390, 1180]) {
     await page.setViewportSize({ width, height: 880 });
     await page.goto(`${base}?platform=${platform}`);
     const logo = page.locator(".desktop-welcome .wordmark img"), name = page.locator(".desktop-welcome .wordmark-text");
     await expect(name).toBeVisible();
     const a = (await logo.boundingBox())!, b = (await name.boundingBox())!;
-    expect(a.width).toBe(64); expect(Math.abs(a.y + a.height - b.y - b.height)).toBeLessThan(1);
+    expect(a.width).toBe(42); expect(b.x).toBeGreaterThan(a.x + a.width); expect(Math.abs(a.y + a.height / 2 - b.y - b.height / 2)).toBeLessThan(1);
     await fits(page);
   }
 });

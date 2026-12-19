@@ -2304,6 +2304,42 @@
           "fingerprint": "ca0dbeb4ea5ac20be37c2b620413fedbcbe8a3d032b9561d9de1fac82f0147c2"
         }
       ]
+    },
+    {
+      "path": "README.ja.md",
+      "sha256": "56ad30cf0fd7e98eb7c9e445a08cf832d05d2b97269b882919cc25ca33cec41b",
+      "reviewer": "claude",
+      "note": "Same owner-published project contact line as the previous reviewed version; only the desktop welcome button names changed.",
+      "findings": [
+        {
+          "kind": "personal-email",
+          "fingerprint": "ca0dbeb4ea5ac20be37c2b620413fedbcbe8a3d032b9561d9de1fac82f0147c2"
+        }
+      ]
+    },
+    {
+      "path": "README.md",
+      "sha256": "3b4d3199fee2c4ca61d5d67c691b724b1f93de862370e77b3995b4c6ceff3e9f",
+      "reviewer": "claude",
+      "note": "Same owner-published project contact line as the previous reviewed version; only the desktop welcome button names changed.",
+      "findings": [
+        {
+          "kind": "personal-email",
+          "fingerprint": "ca0dbeb4ea5ac20be37c2b620413fedbcbe8a3d032b9561d9de1fac82f0147c2"
+        }
+      ]
+    },
+    {
+      "path": "README.zh-CN.md",
+      "sha256": "6f75954ea8a576d99e16e05c1fbf5b4a5985e0ef7768d43b26a6cb9cade15c7f",
+      "reviewer": "claude",
+      "note": "Same owner-published project contact line as the previous reviewed version; only the desktop welcome button names changed.",
+      "findings": [
+        {
+          "kind": "personal-email",
+          "fingerprint": "ca0dbeb4ea5ac20be37c2b620413fedbcbe8a3d032b9561d9de1fac82f0147c2"
+        }
+      ]
     }
   ]
 }
