@@ -1,0 +1,57 @@
+/* First run without any supported CLI: a card over the main window, with the
+   frame of the first-Bot card that follows it. It stays below error notices,
+   and the dimmed area around it moves the window like the full pages. */
+.cli-setup-page{position:fixed;inset:0;z-index:85;display:grid;grid-template-rows:minmax(0,1fr);place-items:center;padding:24px 16px;background:var(--scrim);color:var(--text);animation:tc-fade var(--t-med) var(--ease) both}
+.cli-setup-content{display:flex;flex-direction:column;width:min(840px,100%);max-height:100%;min-width:0;overflow:hidden;border-radius:var(--radius-2xl);background:var(--bg);box-shadow:var(--elev-3);animation:tc-dialog-in var(--t-slow) var(--ease-out) both}
+.cli-setup-content>header{flex:none;padding:19px 24px;border-bottom:1px solid var(--border)}
+.cli-setup-content h1{margin:0;font-size:18px;font-weight:650;line-height:1.4;letter-spacing:-.012em;outline:0}
+/* The window controls lie over a card this close to the corners. */
+@media(max-width:1000px){:root[data-window-chrome]:not([data-window-fullscreen]) .cli-setup-page{padding-top:52px}}
+.cli-setup-mark{display:grid;flex:none;place-items:center;width:24px;height:24px}
+.cli-setup-page .cli-setup-content .cli-setup-mark>.bot-brand-icon{flex-basis:22px;width:22px;height:22px}
+.cli-setup-grid>button{display:flex;align-items:center;gap:10px;min-width:0;text-align:left;font-size:14px}
+.cli-setup-grid strong{font-weight:600;line-height:1.35;white-space:nowrap}
+.cli-setup-grid small{font-size:12px;line-height:1.4;color:var(--muted)}
+/* Names on the left, the chosen one on the right. In a low window they scroll
+   between the title and the buttons. */
+.cli-setup-body{display:grid;grid-template-columns:252px minmax(0,1fr);min-height:0;overflow:auto;overscroll-behavior:contain}
+.cli-setup-grid{display:flex;flex-direction:column;gap:2px;padding:10px;border-right:1px solid var(--border);background:color-mix(in srgb,var(--surface) 60%,var(--bg))}
+.cli-setup-grid>button{min-height:42px;padding:6px 12px;border:0;border-radius:10px;background:none}
+.cli-setup-grid>button:hover{background:var(--hover)}
+.cli-setup-grid>button[aria-pressed=true]{background:var(--surface-alt,var(--hover))}
+.cli-setup-grid small{margin-left:auto}
+.cli-setup-grid small[data-found]{display:inline-flex;align-items:center;gap:4px;font-weight:550;color:var(--green)}
+.cli-setup-present{display:flex;align-items:center;gap:8px;font-size:13.5px;line-height:1.6}
+.cli-setup-present>svg{flex:none;color:var(--green)}
+.cli-setup-signin{display:grid;gap:8px;min-width:0}
+.cli-setup-detail{padding:22px 26px}
+.cli-setup-detail{display:flex;flex-direction:column;align-items:stretch;gap:14px;min-width:0}
+.cli-setup-detail>header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}
+.cli-setup-detail h2{display:flex;align-items:center;gap:10px;font-size:18px;font-weight:650;line-height:1.4}
+.cli-setup-before{font-size:13px;line-height:1.65;color:var(--grey)}
+.cli-setup-platforms{display:flex;flex:none;gap:2px;padding:3px;border:1px solid var(--border);border-radius:10px;background:var(--surface)}
+.cli-setup-platforms button{min-height:26px;padding:2px 11px;border:0;border-radius:7px;background:none;font-size:12px;font-weight:550;color:var(--grey)}
+.cli-setup-platforms button[aria-pressed=true]{background:var(--raised,var(--bg));color:var(--text);font-weight:650;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.cli-setup-detail ol{display:grid;gap:16px;margin:2px 0 0;padding:0;list-style:none;counter-reset:step}
+.cli-setup-detail li{display:grid;gap:8px;align-content:start;min-width:0;counter-increment:step}
+.cli-setup-detail h3{display:flex;align-items:center;gap:9px;font-size:13.5px;font-weight:600;line-height:1.5}
+.cli-setup-detail li>h3::before{content:counter(step);display:grid;flex:none;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--surface-alt,var(--hover));font-size:11.5px;font-weight:650;color:var(--grey)}
+.cli-setup-code{display:flex;align-items:center;gap:8px;padding:8px 8px 8px 14px;border-radius:10px;background:var(--surface);border:1px solid var(--border)}
+.cli-setup-code code{flex:1;min-width:0;font:12.5px/1.6 var(--font-mono,monospace);overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
+.cli-setup-code button{display:grid;flex:none;place-items:center;width:30px;height:28px;min-height:0;padding:0;border:0;border-radius:7px;background:none;color:var(--grey)}
+.cli-setup-code button:hover{background:var(--hover);color:var(--text)}
+.cli-setup-content .cli-setup-link{display:inline-flex;align-items:center;align-self:start;gap:5px;min-height:32px;padding:0;border:0;background:none;font-size:13px;font-weight:500;color:var(--grey)}
+.cli-setup-content .cli-setup-link:hover:not(:disabled){background:none;color:var(--text);text-decoration:underline;text-underline-offset:3px}
+.cli-setup-notice{flex:1 0 100%;font-size:13px;line-height:1.5;color:var(--text)}
+.cli-setup-notice:empty{position:absolute}
+.cli-setup-content>footer{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:8px 20px;padding:13px 24px;border-top:1px solid var(--border)}
+.cli-setup-content>footer>.cli-setup-link{align-self:center}
+.cli-setup-content>footer>.cli-setup-skip{min-height:38px;margin-left:auto;padding:0 8px;border:0;background:none;font-size:13.5px;font-weight:550;color:var(--grey)}
+.cli-setup-content>footer>.primary{min-height:40px;padding-inline:20px;font-size:13.5px;font-weight:600}
+.cli-setup-detail li>.secondary{justify-self:start;min-height:36px;font-size:13px}
+@media(max-width:820px){
+  .cli-setup-body{grid-template-columns:minmax(0,1fr)}
+  .cli-setup-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-right:0;border-bottom:1px solid var(--border)}
+  .cli-setup-detail{padding:18px 20px}
+}
+@media(prefers-reduced-motion:reduce){.cli-setup-page,.cli-setup-content{animation:none}}

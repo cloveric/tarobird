@@ -4,6 +4,7 @@ import path from "node:path";
 import { blocksText } from "../../src/client-protocol/index.js";
 import { noviceNetworkFixture } from "./fixtures/novice-network.js";
 import { clickAppAction } from "./fixtures/desktop-actions.js";
+import { passCliCheck } from "./fixtures/first-run.js";
 import { openWorkspacePage, waitForClientOnline } from "./fixtures/mobile.js";
 
 test.use({ serviceWorkers: "block" });
@@ -17,6 +18,7 @@ for (const choice of ["skip", "configure", "configure-delayed"] as const) test(`
     await page.goto(fixture.origin + "__novice");
     await page.getByRole("button", { name: "将这台电脑设为主机", exact: true }).click();
     await waitForClientOnline(page);
+    await passCliCheck(page);
     await page.getByLabel("Bot 名称", { exact: true }).fill("本机助手");
     await newBotEngine(page).selectOption("codex");
     // The first Bot opens its chat directly. The created page, with its

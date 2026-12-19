@@ -30,13 +30,9 @@ import { defaultDispatcherSettings, type DispatcherSettings } from "../../src/cl
 import { DispatcherSettingsFields, installedEngines, normalizedDispatcherSettings } from "./DispatcherSettings.js";
 import { DispatcherRoutingHelp } from "./DispatcherRoutingHelp.js";
 import { formatUnavailableEngineList, unavailableEngines, newBotDetectedHint } from "./new-bot-hints.js";
-import { botAvatarById } from "../../src/client-protocol/bot-avatar-catalog.js";
-import { botAvatarImage } from "./bot-avatar-images.js";
+import { firstRunArt } from "./bot-avatar-images.js";
 import "./conversation-creation.css";
 import "./new-bot.css";
-
-/** The little phoenix from the avatar library, drawn like any Bot avatar. */
-const firstBotArt = botAvatarImage(botAvatarById("pastel-phoenix")!).url;
 
 export function NewBot({ hostName, localHost = false, soleHost = false, desktopPicker = false, hostRail, nameDraft, connection, close, chat, chatBusy = false, chatError, setup }: {
   hostName?: string;
@@ -362,7 +358,7 @@ export function NewBot({ hostName, localHost = false, soleHost = false, desktopP
       </div>)}
       {permissionField}
     </div>;
-  return <CreationDialog className={`bot-setup${bot ? "" : " conversation-creation"}${!bot && desktopPicker && !hostRail ? " single-host-creation" : ""}${!bot && shortForm ? " first-bot-card" : ""}`} title={shortForm && !bot ? t("创建你的第一个 Bot") : t("新建 Bot")} subtitle={shortForm && !bot ? t("设置一次，开对话、开群和开话题都能直接选用。") : undefined} titleArt={firstBotArt} showHost={!shortForm} initialFocus={nameField} close={close} busy={busy || pathsBusy || chatBusy} hostRail={bot ? undefined : hostRail} inlineHost={!desktopPicker && !!hostRail} hostLocked={fieldsLocked || pathsDirty || !!registrationHost}>{bot ? <div className="bot-created"><Avatar kind="bot" id={bot.id} name={bot.name} size={64}/><h3>{t("{0} 已创建", bot.name)}</h3><p>{bot.engine} · {bot.model || t("引擎默认")} · {bot.effort || t("引擎默认")}</p><p role="status">{bot.online ? t("Bot 已上线，可以开始对话。") : slowStart ? t("Bot 已创建但尚未上线，可在运行状态中查看详情并重试启动。") : t("Bot 正在启动，进入对话后可以先写消息。")}</p>
+  return <CreationDialog className={`bot-setup${bot ? "" : " conversation-creation"}${!bot && desktopPicker && !hostRail ? " single-host-creation" : ""}${!bot && shortForm ? " first-bot-card" : ""}`} title={shortForm && !bot ? t("创建你的第一个 Bot") : t("新建 Bot")} subtitle={shortForm && !bot ? t("设置一次，开对话、开群和开话题都能直接选用。") : undefined} titleArt={firstRunArt} showHost={!shortForm} initialFocus={nameField} close={close} busy={busy || pathsBusy || chatBusy} hostRail={bot ? undefined : hostRail} inlineHost={!desktopPicker && !!hostRail} hostLocked={fieldsLocked || pathsDirty || !!registrationHost}>{bot ? <div className="bot-created"><Avatar kind="bot" id={bot.id} name={bot.name} size={64}/><h3>{t("{0} 已创建", bot.name)}</h3><p>{bot.engine} · {bot.model || t("引擎默认")} · {bot.effort || t("引擎默认")}</p><p role="status">{bot.online ? t("Bot 已上线，可以开始对话。") : slowStart ? t("Bot 已创建但尚未上线，可在运行状态中查看详情并重试启动。") : t("Bot 正在启动，进入对话后可以先写消息。")}</p>
     {workspaceSaveFailure && <div className="new-bot-alert is-warning">
       <p role="alert">{t("Bot 已创建，目录尚未收藏。{0}", workspaceSaveFailure.message)}</p>
       <button type="button" disabled={busy || chatBusy || !canBrowseWorkspaces} onClick={() => { void retryWorkspaceSave(); }}>{t("重试收藏工作区")}</button>

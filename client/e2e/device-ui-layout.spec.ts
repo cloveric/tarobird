@@ -35,9 +35,8 @@ test("the desktop welcome pairing button clears the action card and keeps its le
     await page.goto(fixture.origin + "__novice");
     await page.getByRole("button", { name: "将这台电脑设为主机", exact: true }).click();
     await waitForClientOnline(page);
-    // The first-Bot card opens over the start page on a fresh host.
-    await expect(page.getByRole("dialog", { name: "创建你的第一个 Bot", exact: true })).toBeVisible();
-    await page.keyboard.press("Escape");
+    // The first-run card lies over the start page on a fresh host.
+    await page.getByRole("button", { name: "先跳过", exact: true }).click();
     const button = page.getByRole("button", { name: "添加设备 · 显示二维码", exact: true });
     await expect(button).toBeVisible();
     const card = (await page.locator(".welcome-actions").boundingBox())!;

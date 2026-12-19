@@ -11,7 +11,7 @@ const DRAG_ROWS = ":is(.host-workspace>.app-shell,.adhd-shell,.overview-shell)>.
 // and creation dialogs own their in-page movement; never mark their headers.
 const DRAG_DIALOG_ROWS = ".file-center>.file-center-header, .file-preview:not(.is-movable)>header";
 // Full-page screens drag only from their own background, so text stays selectable.
-const DRAG_PAGES = ".pairing-page, .loading-screen, .app-lock-screen, .startup-failure";
+const DRAG_PAGES = ".pairing-page, .cli-setup-page, .loading-screen, .app-lock-screen, .startup-failure";
 
 // Only the theme crosses the native boundary. Window controls keep their
 // native size when the renderer switches between compact and wide layouts.

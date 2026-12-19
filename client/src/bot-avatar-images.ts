@@ -1,3 +1,4 @@
+import { botAvatarById } from "../../src/client-protocol/bot-avatar-catalog.js";
 import type { BotAvatar } from "./bot-avatar-catalog.js";
 
 // Transparent cutouts of the owner's mascot sheets, split by scripts/crop-bot-mascots.py.
@@ -10,3 +11,6 @@ export function botAvatarImage(avatar: BotAvatar) {
     width: 256, height: 256, x: 0, y: 0, edge: 256,
   };
 }
+
+/** The little phoenix beside the titles of the two first-run cards. */
+export const firstRunArt = botAvatarImage(botAvatarById("pastel-phoenix")!).url;

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import path from "node:path";
 import { clickAppAction } from "./fixtures/desktop-actions.js";
+import { passCliCheck } from "./fixtures/first-run.js";
 import { waitForClientOnline } from "./fixtures/mobile.js";
 import { newBotEngine } from "./fixtures/new-bot-engine.js";
 import { noviceNetworkFixture } from "./fixtures/novice-network.js";
@@ -20,6 +21,7 @@ const startHost = async (page: Page, width: number) => {
   await page.goto(fixture.origin + "__novice");
   await page.getByRole("button", { name: "将这台电脑设为主机", exact: true }).click();
   await waitForClientOnline(page);
+  await passCliCheck(page);
   return fixture;
 };
 const firstCard = (page: Page) => page.getByRole("dialog", { name: "创建你的第一个 Bot", exact: true });

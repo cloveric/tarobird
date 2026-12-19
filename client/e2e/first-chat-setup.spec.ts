@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import path from "node:path";
 import { colorPalettes, monoAccents } from "../src/palettes.js";
 import { clickAppAction } from "./fixtures/desktop-actions.js";
+import { passCliCheck } from "./fixtures/first-run.js";
 import { waitForClientOnline } from "./fixtures/mobile.js";
 import { newBotEngine } from "./fixtures/new-bot-engine.js";
 import { noviceNetworkFixture } from "./fixtures/novice-network.js";
@@ -18,6 +19,7 @@ async function withFirstChat(page: Page, run: (local: Awaited<ReturnType<typeof 
     await page.goto(fixture.origin + "__novice");
     await page.getByRole("button", { name: "将这台电脑设为主机", exact: true }).click();
     await waitForClientOnline(page);
+    await passCliCheck(page);
     const form = page.getByRole("dialog", { name: "创建你的第一个 Bot", exact: true });
     await form.getByLabel("Bot 名称", { exact: true }).fill("研究助手");
     await newBotEngine(form).selectOption("codex");
