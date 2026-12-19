@@ -74,6 +74,12 @@ test("two edits and two runs of the same file keep independent persistent notes 
   const text = await page.evaluate(() => (window as any).runDiffFixture.sent[0].text);
   expect(text).toContain("message-one"); expect(text).toContain("message-two"); expect(text).toContain("修改步骤 2-0"); expect(text).toContain("当前文件可能已变化"); expect(text).not.toContain("HEAD：0000");
 });
+test("the step select leaves room for the theme's drop-down arrow", async ({ page }) => {
+  await page.goto(url); await file(page).click();
+  // porcelain-details.css draws a 14px arrow 10px from the right edge of every select.
+  const padding = await page.getByRole("combobox", { name: "修改步骤" }).evaluate(node => parseFloat(getComputedStyle(node).paddingRight));
+  expect(padding).toBeGreaterThanOrEqual(24);
+});
 test("active, missing, expired and old-host states never pretend to be empty Git diffs", async ({ page }) => {
   for (const [mode, text] of [["active", "本轮仍在进行"], ["expired", "超过保存期限"], ["not_recorded", "不代表没有修改文件"], ["old", "请更新主机"]]) {
     await page.goto(url + "?mode=" + mode); await expect(page.getByRole("navigation", { name: "改动文件" })).toContainText(text!);
