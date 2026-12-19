@@ -104,6 +104,38 @@ it("bounds outstanding challenges per device without blocking a different truste
   expect((await post("challenge", first.token, action)).status).toBe(200);
 });
 
+it("stops a device from probing pairing codes, without touching the approval quota or other devices", async () => {
+  const owner = await enroll("owner_device"), second = await enroll("second_device"), target = await enroll("new_device", false);
+  const prepare = (code: string, token = owner.token) => post("challenge", token, { operation: "approve", target: code });
+  const wrong = target.pair.code === "12345678" ? "87654321" : "12345678";
+  for (let i = 0; i < 10; i++) {
+    const miss = await prepare(wrong);
+    expect(miss.status).toBe(403); expect(await miss.json()).toEqual({ error: "pairing_expired_or_invalid" });
+  }
+  // From here on the answer must not depend on whether the code exists.
+  for (const code of [wrong, target.pair.code]) {
+    const refused = await prepare(code);
+    expect(refused.status).toBe(429); expect(await refused.json()).toEqual({ error: "rate_limited" });
+  }
+  expect((await post("challenge", owner.token, { operation: "revoke", target: "second_device" })).status).toBe(200);
+  const limits = (hub.auth as unknown as { trustedLimits: Map<string, { count: number }> }).trustedLimits;
+  expect(limits.has("approve:owner_device")).toBe(false);
+  const { body } = await signedDeviceAction(hub.url, second.token, second.keys.privateKey, { operation: "approve", target: target.pair.code });
+  expect((await post("approve", second.token, body)).status).toBe(200);
+  vi.setSystemTime(Date.now() + 5 * 60_000 + 1);
+  expect((await prepare(wrong)).status).toBe(403);
+});
+
+it("never charges a correct pairing code to the probing limit", async () => {
+  const owner = await enroll("owner_device"), target = await enroll("new_device", false);
+  for (let i = 0; i < 12; i++) {
+    expect((await post("challenge", owner.token, { operation: "approve", target: target.pair.code })).status).toBe(200);
+    vi.setSystemTime(Date.now() + 8_000); // Two limits of the statements themselves stay out of the way.
+  }
+  const { body } = await signedDeviceAction(hub.url, owner.token, owner.keys.privateKey, { operation: "approve", target: target.pair.code });
+  expect((await post("approve", owner.token, body)).status).toBe(200);
+});
+
 it("does not let unsigned approval attempts exhaust the signed owner's approval quota", async () => {
   const owner = await enroll("owner_device"), target = await enroll("new_device", false);
   for (let i = 0; i < 12; i++) expect((await post("approve", owner.token, { code: target.pair.code })).status).toBe(403);
