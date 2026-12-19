@@ -70,12 +70,12 @@ export function navigateDeepLink(raw: string): boolean {
     const scheme = match[1]!.toLowerCase();
     const url = new URL(raw.trim().replace(/^[^:]+:/, "https:"));
     if (url.hostname !== match[2]!.toLowerCase() || url.username || url.password || url.port) return false;
-    // Phase 1 registers tarobird:// and pairing links on Linux only; other
-    // platforms keep handling tarocub://conversation alone.
-    const linux = nativePlatform() === "linux";
-    if (scheme !== "tarocub" && !(linux && scheme === "tarobird")) return false;
+    // The system camera of an iPhone opens the QR code of a computer, and Linux
+    // registers both schemes; other platforms handle conversations alone.
+    const platform = nativePlatform();
+    if (scheme !== "tarocub" && !(platform === "linux" && scheme === "tarobird")) return false;
     if (url.hostname === "pair") {
-      if (!linux) return false;
+      if (platform !== "linux" && platform !== "ios") return false;
       const link = raw.trim();
       const payload = parsePairingLink(scheme === "tarobird" ? `tarocub:${link.slice("tarobird:".length)}` : link);
       launchHandled = true;
@@ -165,7 +165,13 @@ export function installNativeEvents(resume: () => void, scope = new ListenerScop
       const pending = deferredDeepLink; deferredDeepLink = undefined;
       navigateDeepLink(pending.raw);
     });
-    readLaunchLinks(scope, async (active) => { const { App } = await import("@capacitor/app"); if (active()) { const launch = await App.getLaunchUrl(); return launch ? [launch.url] : undefined; } });
+    readLaunchLinks(scope, async (active) => { const { App } = await import("@capacitor/app"); if (active()) {
+      const launch = await App.getLaunchUrl();
+      // iOS repeats the last link here after every reload of the page, even when
+      // its invitation was used long ago. appUrlOpen keeps a link until it is
+      // delivered, once, so pairing needs no second source.
+      return launch && !/^tarocub:\/\/pair\b/i.test(launch.url) ? [launch.url] : undefined;
+    } });
     scope.listen<{ url: string }>(async (emit, active) => {
       const { App } = await import("@capacitor/app"); if (!active()) return;
       const listener = await App.addListener("appUrlOpen", emit); return () => listener.remove();

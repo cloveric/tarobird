@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+// Client packages resolve from client/node_modules, not the repository root.
+import { Capacitor } from "../client/node_modules/@capacitor/core";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { pairingLink, parsePairingLink } from "../client/src/pairing-link.js";
 import { flushDeferredPairingLink, navigateDeepLink, PAIRING_LINK_EVENT, type PairingLinkDetail } from "../client/src/native.js";
@@ -65,7 +67,23 @@ describe("Linux desktop pairing and protocol platform support", () => {
     target.removeEventListener(PAIRING_LINK_EVENT, listener);
   });
 
-  it("keeps pair and tarobird:// deep links off outside Linux", () => {
+  it("opens tarocub://pair on an iPhone, where the system camera reads the QR code, but not tarobird://", () => {
+    const target = new EventTarget(), tarocubLink = pairingLink({ ...base, invite }), received: PairingLinkDetail[] = [];
+    globalThis.window = target as unknown as Window;
+    target.addEventListener(PAIRING_LINK_EVENT, event => { received.push((event as CustomEvent<PairingLinkDetail>).detail); event.preventDefault(); });
+    const platform = vi.spyOn(Capacitor, "getPlatform").mockReturnValue("ios");
+    try {
+      expect(navigateDeepLink(tarocubLink)).toBe(true);
+      expect(received).toEqual([{ payload: { ...base, invite }, raw: tarocubLink }]);
+      expect(navigateDeepLink(tarocubLink.replace(/^tarocub:/, "tarobird:"))).toBe(false);
+      expect(navigateDeepLink("tarocub://pair?data=not-json")).toBe(false);
+      platform.mockReturnValue("android");
+      expect(navigateDeepLink(tarocubLink)).toBe(false);
+      expect(received).toHaveLength(1);
+    } finally { platform.mockRestore(); }
+  });
+
+  it("keeps pair and tarobird:// deep links off on the other platforms", () => {
     const target = new EventTarget();
     globalThis.window = target as unknown as Window;
     const tarocubLink = pairingLink({ ...base, invite });

@@ -172,7 +172,52 @@ test("relay-only Cloudflare and mixed invites show accurate summary labels inste
     invite: "b".repeat(43),
   });
   await page.getByRole("button", { name: "更换连接信息", exact: true }).click();
+  await page.getByRole("button", { name: "粘贴连接信息", exact: true }).click();
   await page.getByLabel("配对信息", { exact: true }).fill(mixed);
   await page.getByRole("button", { name: "使用配对信息", exact: true }).click();
   await expect(page.locator(".pairing-import")).toContainText("VPS 中转 · Cloudflare Tunnel");
+});
+
+const hostKey = "host-8f21c9a4", linked = (invite: string, routes: { name: string; url: string }[], hubPublicKey = hostKey) => ({ v: 1, kind: "connect", hubPublicKey, routes, invite: invite.repeat(43) });
+const openLink = async (page: Page, payload: unknown) => {
+  await page.waitForFunction(() => "openPairingLink" in window);
+  await page.evaluate(value => (window as unknown as { openPairingLink: (payload: unknown) => void }).openPairingLink(value), payload);
+};
+
+test("a link opened by the system camera names its host and waits for a tap", async ({ page }) => {
+  const sent: string[] = []; page.on("request", request => { if (request.url().includes("/api/pair")) sent.push(request.url()); });
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto(`${base}?view=phone&os=ios`);
+  await openLink(page, linked("c", [{ name: "Direct", url: "https://192.168.1.20:8788" }, { name: "Cloudflare", url: "https://hub.example.com" }]));
+  const card = page.locator(".pairing-import");
+  await expect(card).toContainText("连接地址：192.168.1.20:8788 · hub.example.com");
+  await expect(card).toContainText("公钥尾号 8f21c9a4");
+  await expect(card).toContainText("请先确认这是你自己的电脑，再继续。");
+  await expect(page.getByRole("button", { name: "下一步：配对此设备", exact: true })).toBeEnabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(sent).toEqual([]);
+  // A code read inside the App replaces it, and the warning about links goes away.
+  await page.getByRole("button", { name: "更换连接信息", exact: true }).click();
+  await page.getByRole("button", { name: "粘贴连接信息", exact: true }).click();
+  await page.getByLabel("配对信息", { exact: true }).fill(importedLink());
+  await page.getByRole("button", { name: "使用配对信息", exact: true }).click();
+  await expect(card).toContainText("尚未连接，请继续完成下方配对。");
+  await expect(card).not.toContainText("公钥尾号");
+});
+
+test("a waiting request only offers the code of a link, and keeps its own until a tap", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${base}?view=phone&os=ios&pending`);
+  const code = page.getByLabel("配对码", { exact: true }), offer = page.locator(".pairing-offer"), before = await code.innerText();
+  await openLink(page, linked("d", [{ name: "Direct", url: "https://192.168.1.20:8788" }]));
+  await expect(offer).toContainText("收到这台主机的新连接码"); await expect(offer).toBeInViewport();
+  await expect(offer).toContainText("192.168.1.20:8788"); await expect(offer).toContainText("公钥尾号 8f21c9a4");
+  await expect(code).toHaveText(before);
+  await offer.getByRole("button", { name: "忽略", exact: true }).click();
+  await expect(offer).toHaveCount(0); await expect(code).toHaveText(before);
+  // Another host is a separate pairing; this request stays as it is.
+  await openLink(page, linked("e", [{ name: "Direct", url: "https://192.168.1.30:8788" }], "other-host-5b7d"));
+  await expect(page.locator(".pairing-import")).toContainText("192.168.1.30:8788");
+  await page.getByRole("button", { name: "返回配对申请", exact: true }).click();
+  await expect(code).toHaveText(before); await expect(offer).toHaveCount(0);
 });

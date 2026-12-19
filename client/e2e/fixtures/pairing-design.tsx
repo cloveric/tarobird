@@ -17,7 +17,7 @@ import "../../src/porcelain-details.css";
 import "../../src/desktop-window-chrome.css";
 import "../../src/ios-adaptive.css";
 import { createRoot } from "react-dom/client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Capacitor } from "@capacitor/core";
 import { setLocale } from "../../src/i18n.js";
 const params = new URLSearchParams(location.search);
@@ -50,7 +50,10 @@ const pendingConnection = params.has("pending") ? new HubConnection({ deviceId: 
 if (answered) Object.assign(pendingConnection!.state, { status: "connecting", awaitingApproval: true, route: answered });
 function Fixture() {
   const [remote, setRemote] = useState(params.get("view") === "phone");
+  // What HostApp hands over after the system opened a tarocub://pair link.
+  const [link, setLink] = useState<{ serial: number; source: "deep-link"; payload: any }>();
+  useEffect(() => { Object.assign(window, { openPairingLink: (payload: unknown) => setLink(old => ({ serial: (old?.serial ?? 0) + 1, source: "deep-link", payload })) }); }, []);
   if (desktopPlatform) return <Pairing connected={() => undefined} pendingConnection={pendingConnection} pendingHostName="macmini"/>;
-  return remote ? <Pairing connected={() => undefined} pendingConnection={pendingConnection} pendingHostName="macmini" cancel={params.get("view") === "phone" ? undefined : () => setRemote(false)}/> : <DesktopWelcome connected={() => undefined} remote={() => setRemote(true)}/>;
+  return remote ? <Pairing browserImport={link} consumeBrowserImport={() => undefined} connected={() => undefined} pendingConnection={pendingConnection} pendingHostName="macmini" cancel={params.get("view") === "phone" ? undefined : () => setRemote(false)}/> : <DesktopWelcome connected={() => undefined} remote={() => setRemote(true)}/>;
 }
 createRoot(document.getElementById("root")!).render(<Fixture/>);

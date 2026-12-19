@@ -1,7 +1,7 @@
 import { anySignal, timeoutSignal } from "./abort-signals.js";
 import { pairingClockOffset, pairingRemaining } from "./pairing-time.js";
 import { defaultDeviceName } from "./device-presentation.js";
-import { isDirectRoute, isRelayRoute } from "../../src/client-protocol/routes.js";
+import { isDirectRoute, isEdgeTlsRoute, isRelayRoute } from "../../src/client-protocol/routes.js";
 import { rememberRouteTrust } from "./route-trust.js";
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { ArrowLeft, ChevronLeft, ClipboardPaste, ImagePlus, LoaderCircle, Monitor, QrCode, ScanLine, ShieldCheck } from "lucide-react";
@@ -57,6 +57,11 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   const [address, setAddress] = useState(nativePlatform() === "web" && location.origin.startsWith("http") ? location.origin : ""), [relays, setRelays] = useState<Route[]>([]);
   const [name, setName] = useState(() => defaultDeviceName(platform));
   const [fromBrowserLink, setFromBrowserLink] = useState(false);
+  // Opened from outside the App: anybody can send such a link, so the review
+  // names its host, and a waiting request only offers it.
+  const [fromDeepLink, setFromDeepLink] = useState(false);
+  const [offered, setOffered] = useState<ConnectPayload>();
+  const sentInvite = useRef<string | undefined>(undefined);
   const pairButton = useRef<HTMLButtonElement>(null), imported = useRef(false), failure = useRef<HTMLParagraphElement>(null);
   const handledBrowserImport = useRef(0);
   // Asked for inside the tap: the scanner itself still has to load.
@@ -110,7 +115,13 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     ...(address ? [directHost || address] : []),
     ...relays.map((route) => { try { return new URL(route.url).hostname || route.url; } catch { return route.url; } }).filter(Boolean),
   ].filter((host, index, all) => all.indexOf(host) === index);
-  const routeSummary = routeHosts.length ? routeHosts.join(" · ") : t("VPS 中转");
+  const relaySummary = relays.some(isEdgeTlsRoute)
+    ? relays.every(isEdgeTlsRoute) ? "Cloudflare Tunnel" : t("VPS 中转 · Cloudflare Tunnel")
+    : t("VPS 中转");
+  const routeSummary = [...(address ? [] : [relaySummary]), ...routeHosts].join(" · ");
+  const linkedHost = (routes: { url: string }[], hubPublicKey: string) => <>
+    <p className="muted">{t("连接地址：{0}", [...new Set(routes.map(route => { try { return new URL(route.url).host; } catch { return route.url; } }))].join(" · "))}</p>
+    <p className="muted">{t("公钥尾号 {0}", hubPublicKey.slice(-8))}</p></>;
   const existingStatus = trustedKey && !pending ? existingHostStatus?.(trustedKey) : undefined;
   const knownHost = trustedKey && existingStatus === "paired" ? existingHost?.(trustedKey) : undefined;
   const existingHostNotice = existingStatus === "revoked"
@@ -161,7 +172,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
         pairing: { next, expected: { code: targetPending.code, requestId: targetPending.request?.requestId } },
       });
     })()
-      .then(() => { setAnother(false); setFromBrowserLink(false); setIdentity(targetConnection.identity); setNow(Date.now()); targetConnection.refreshCache(); })
+      .then(() => { setAnother(false); setOffered(undefined); setFromBrowserLink(false); setFromDeepLink(false); setIdentity(targetConnection.identity); setNow(Date.now()); targetConnection.refreshCache(); })
       .catch(cause => showError(cause instanceof Error && cause.message === "pairing_route_confirmation_required" ? t("新连接码包含不同的公网地址或证书。请先通过「更新主机地址」核对并保存，再扫描此连接码。") : t("配对状态已变化，请重新检查连接。")))
       .finally(() => { admission.current = false; setBusy(false); });
   };
@@ -179,9 +190,11 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     if (desktop) setRemote(true);
     const activePendingConnection = connection?.identity.pendingPairing ? connection : pendingConnection?.identity.pendingPairing ? pendingConnection : undefined;
     if (activePendingConnection?.identity.pendingPairing) {
+      // Opening a link never sends anything by itself, not even for this host.
       if (payload.hubPublicKey === activePendingConnection.identity.hubPublicKey) {
-        try { renewPendingConnection(activePendingConnection, activePendingConnection.identity.pendingPairing, payload); }
-        catch (e) { showError(e instanceof Error ? e.message : t("连接失败")); }
+        setAnother(false); setIdentity(activePendingConnection.identity); clearError();
+        // The same code opened twice: this request already used it.
+        setOffered(payload.invite === sentInvite.current ? undefined : payload);
         return;
       }
       // Switch cleanly to the new-host flow without wiping the imported payload.
@@ -189,6 +202,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     }
     imported.current = true;
     setFromBrowserLink(fromBrowser);
+    setFromDeepLink(!fromBrowser);
     setInvite(payload.invite);
     setDeployment(payload.deployment);
     // Same bookkeeping as a scanned code: the candidate list always belongs to
@@ -252,6 +266,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     catch (error) { if (!signal?.aborted) log.failed(step, routes, route, error, error instanceof PairingRequestError ? error.code : undefined); throw error; }
   };
   const requestPair = async (device: Identity, route: Route, key: string, request: NonNullable<PendingPairing["request"]>): Promise<PendingPairing> => {
+    if (request.invite) sentInvite.current = request.invite;
     const response = await hubFetch(route.url, "/api/pair", key, { method: "POST", signal: timeoutSignal(usesPinnedTransport() ? 15_000 : 10_000), body: JSON.stringify({ deviceId: device.deviceId, name: device.name, platform: wireDevicePlatform(device.platform), publicKey: device.publicKey, ...request }) });
     const result = await response.json() as { code: string; expiresAt: number; hubPublicKey: string; serverTime?: number; error?: string };
     if (!response.ok) {
@@ -413,17 +428,19 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   // (its invite, address and key) must not be submitted for another host.
   const startAnother = () => {
     setAnother(true); setIdentity(undefined); clearError(); setRouteFailure(undefined); setRequestError(undefined);
-    setFromBrowserLink(false);
+    setFromBrowserLink(false); setFromDeepLink(false);
     setInvite(undefined); setExpectedKey(undefined); setManualKey(""); setDeployment(undefined); setLegacyDirect(undefined); setImportedDirects([]); setImportedRoutes([]); setRelays([]);
     setAddress(nativePlatform() === "web" && location.origin.startsWith("http") ? location.origin : ""); setManual(platform === "web"); setOptionsOpen(false); setHostName(t("我的主机"));
   };
-  const relaySummary = (() => {
-    const hasCf = relays.some(route => route.name === "Cloudflare");
-    const hasVps = relays.some(route => route.name === "VPS");
-    if (hasCf && hasVps) return t("VPS 中转 · Cloudflare Tunnel");
-    if (hasCf) return "Cloudflare Tunnel";
-    return t("VPS 中转");
-  })();
+  // Returned from the form of another host, or approved since: nothing to offer.
+  const offer = pending && connection && status.status !== "online" && offered?.hubPublicKey === identity?.hubPublicKey ? offered : undefined;
+  const offerCard = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (offer) offerCard.current?.scrollIntoView({ block: "center" }); }, [offer]);
+  const acceptOffer = () => {
+    if (!offer || !pending || !connection) return;
+    try { renewPendingConnection(connection, pending, offer); }
+    catch (e) { showError(e instanceof Error ? e.message : t("连接失败")); }
+  };
   const facts = status.route && routeFacts(status.route);
   const routeHint = expectedKey && (tailscaleRoute || lanRoute) && <p className="pairing-route-hint">{tailscaleRoute ? t("此连接使用 Tailscale。这台设备也需连接同一 Tailscale 网络，并允许访问目标主机；仅复制地址不会自动建立连接。") : t("此连接包含局域网地址。人在外面时需有可用的 Tailscale 或 VPS 线路；家里的 Wi-Fi 地址通常无法从外部直接访问。")}</p>;
   if (desktop && !remote) return <Suspense fallback={<div className="loading-screen"><BrandMark/><LoaderCircle className="spin" size={16}/></div>}><DesktopWelcome localHostReady={localHostReady || !!preparedLocal} localHost={localHost} localHostSetup={localHostSetup} firstUse={firstUse} changeLocale={changeLocale} connected={connected} save={saveLocal} beforePair={beforePair} discard={discard} cancel={cancel ?? (preparedLocal && !firstUse ? () => { void Promise.resolve(connected(preparedLocal)).catch(e => showError(String(e))); } : undefined)} pending={!!pending} remote={() => setRemote(true)}/></Suspense>;
@@ -440,6 +457,12 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       <div className="pairing-state"><div role="status" className="pairing-connection-status">{remaining > 0 && <LoaderCircle className="spin" size={16}/>}<span>{status.status === "online" ? joiningDesktop ? t("已连接，正在继续加入网络…") : t("已连接，正在打开聊天…") : !pending.code ? busy ? t("正在核对申请…") : ["pairing_invite_invalid", "pairing_invite_expired", "pairing_invite_used", "pairing_invite_required"].includes(requestError ?? "") ? t("连接码无效或已过期，请重新获取。") : t("配对申请结果待确认，请核对上次申请。") : !remaining ? t("配对码已过期，请扫描新的限时连接码。") : reached ? t("等待已配对设备确认…") : t("正在连接主机…")}</span></div>
         {/* Outside the live region: it changes every second. */}
         {pending.code && remaining > 0 && <span className="pairing-countdown">{t("剩余 {0}", `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")}`)}</span>}</div>
+      {offer && <div ref={offerCard} className="pairing-offer" role="status">
+        <strong>{t("收到这台主机的新连接码")}</strong>
+        <p>{t("它来自刚打开的链接。使用后会换一个新的 8 位配对码，现在这个随即失效。")}</p>
+        {linkedHost(offer.routes, offer.hubPublicKey)}
+        <div className="pairing-offer-actions"><button type="button" disabled={busy} onClick={() => setOffered(undefined)}>{t("忽略")}</button><button type="button" className="primary" disabled={busy} onClick={acceptOffer}>{t("用新连接码重新申请")}</button></div>
+      </div>}
       <div className="pairing-waiting-card">
         {pending.code && <>
           {/* Two groups to read, eight digits in the text: the gap is only CSS. */}
@@ -496,7 +519,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
         <button type="button" className="pairing-scan full" disabled={busy} onClick={() => { setInputMode("image"); setScan(true); }}>{!phone && <ImagePlus size={18}/>}{t("导入二维码图片")}</button>
         {!phone && <button type="button" className="pairing-scan full" disabled={busy} onClick={(event) => { event.currentTarget.focus(); openScanner(); }}><QrCode size={20} aria-hidden="true"/>{t("扫描连接二维码")}</button>}
         </div>}
-        {expectedKey && <div className="pairing-import" role="status"><Monitor size={18}/><div><strong>{fromBrowserLink ? t("已读取浏览器配对链接") : t("已读取主机信息")}</strong><p className="muted">{importedDirects.length > 1 ? t("{0} 等 {1} 个候选地址{2}", directHost || address, importedDirects.length, relays.length ? t(" + 中转") : "") : routeSummary}</p>{(reviewing || fromBrowserLink || (!fromBrowserLink && !!routeFailure)) && <p className="pairing-import-state">{fromBrowserLink ? t("点击下方「配对此设备」，再在已配对设备上确认 8 位配对码。") : routeFailure ? t("主机信息已读取，连接或校验失败；请按下方具体提示处理。") : t("尚未连接，请继续完成下方配对。")}</p>}</div><button type="button" disabled={busy} onClick={() => { if (phone) openScanner(); else { setInputMode("text"); setScan(true); } }}>{t("更换连接信息")}</button></div>}
+        {expectedKey && <div className="pairing-import" role="status"><Monitor size={18}/><div><strong>{fromBrowserLink ? t("已读取浏览器配对链接") : t("已读取主机信息")}</strong>{fromDeepLink ? linkedHost([...(matchedLegacyDirect ? importedDirects : address ? [{ url: address }] : []), ...relays], expectedKey) : <p className="muted">{importedDirects.length > 1 ? t("{0} 等 {1} 个候选地址{2}", directHost || address, importedDirects.length, relays.length ? t(" + 中转") : "") : routeSummary}</p>}{(reviewing || fromBrowserLink || fromDeepLink || (!fromBrowserLink && !!routeFailure)) && <p className="pairing-import-state">{fromBrowserLink ? t("点击下方「配对此设备」，再在已配对设备上确认 8 位配对码。") : routeFailure ? t("主机信息已读取，连接或校验失败；请按下方具体提示处理。") : fromDeepLink ? t("这份连接信息来自 App 外的链接。请先确认这是你自己的电脑，再继续。") : t("尚未连接，请继续完成下方配对。")}</p>}</div><button type="button" disabled={busy} onClick={() => { if (phone) openScanner(); else { setInputMode("text"); setScan(true); } }}>{t("更换连接信息")}</button></div>}
         {existingHostNotice && <div className="pairing-existing-host" role="status"><p>{existingHostNotice}</p>{knownHost && <button type="button" className="primary" disabled={busy} onClick={knownHost.open}>{t("切换到「{0}」", knownHost.name)}</button>}{manageConnections && <button type="button" className="secondary" disabled={busy} onClick={manageConnections}>{t("打开此设备的连接")}</button>}</div>}
         {!reviewing && routeHint}
         {/* First pairing needs an invitation, which no field below can hold: on a
@@ -535,7 +558,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       return;
     }
     imported.current = true;
-    setFromBrowserLink(false);
+    setFromBrowserLink(false); setFromDeepLink(false);
     const directRoutes = payload.routes.filter(isDirectRoute);
     setInvite(payload.invite);
     setDeployment(payload.deployment); setImportedRoutes(payload.routes); setImportedDirects(directRoutes); setLegacyDirect(directRoutes[0]); setAddress(directRoutes[0]?.url ?? ""); setRelays(payload.routes.filter(isRelayRoute)); setExpectedKey(payload.hubPublicKey); setManual(false); setOptionsOpen(false); clearError(); setRouteFailure(undefined);

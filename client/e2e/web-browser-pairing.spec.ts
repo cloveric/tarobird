@@ -151,7 +151,7 @@ test("cross-origin and malformed #pair= fragments fail closed and are stripped f
   }
 });
 
-test("pending pairing renews on same-host #pair= link and switches cleanly on different-host link", async ({ page }) => {
+test("pending pairing offers a same-host #pair= link, renews after a tap, and switches cleanly on different-host link", async ({ page }) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "web-pair-pending-"));
   const hubA = await startHub(root, "hub-a");
   const hubB = await startHub(root, "hub-b", [hubA.url]);
@@ -175,14 +175,21 @@ test("pending pairing renews on same-host #pair= link and switches cleanly on di
     await expect(page.getByRole("status").filter({ hasText: "配对码已过期" })).toBeVisible({ timeout: 10_000 });
     await hubA.store.db.run("UPDATE pairing_requests SET expires_at=?", [Date.now() - 1]);
 
-    // Opening a fresh #pair= link for the SAME host renews the pending pairing with the same deviceId.
+    // A fresh #pair= link for the SAME host is only offered: opening a link sends nothing.
+    // Accepting it renews the pending pairing with the same deviceId.
     const invite2 = await fixtureInvitation(hubA);
     await page.goto(browserPairingLink(hubA.url, {
       v: 1, kind: "connect", hubPublicKey: hubA.auth.publicKey,
       routes: [{ name: "Direct", url: hubA.url }], invite: invite2.invite,
     }));
     await expect.poll(() => page.evaluate(() => window.location.hash)).toBe("");
+    const offer = page.locator(".pairing-offer");
+    await expect(offer).toContainText("收到这台主机的新连接码");
+    await expect(page.getByLabel("配对码", { exact: true })).toHaveText(expiredCode);
+    expect(pairCalls).toBe(1);
+    await offer.getByRole("button", { name: "用新连接码重新申请", exact: true }).click();
     await expect(page.getByLabel("配对码", { exact: true })).not.toHaveText(expiredCode, { timeout: 10_000 });
+    await expect(offer).toHaveCount(0);
     const renewedCode = await page.getByLabel("配对码", { exact: true }).innerText();
     expect(await hubA.store.db.get("SELECT device_id FROM pairing_requests WHERE status='pending'")).toEqual(pendingBefore);
 

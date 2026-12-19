@@ -524,3 +524,22 @@ test("Linux HostApp delivers deferred tarobird://pair and live tarocub://pair de
     payload: { hubPublicKey: hubKey, invite: "j".repeat(43) },
   });
 });
+
+test("iOS delivers a scanned tarocub://pair link once, and a reload does not open it again", async ({ page }) => {
+  const hubKey = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+  const data = encodeURIComponent(JSON.stringify({ v: 1, kind: "connect", hubPublicKey: hubKey, routes: [{ name: "Direct", url: "https://100.64.0.1:8788" }] }));
+  const link = `tarocub://pair?data=${data}&invite=${"i".repeat(43)}`;
+  // Cold start: Capacitor keeps the link for the first listener and also reports it as the launch URL.
+  await page.evaluate(url => { const f = window.nativeEventsFixture; f.configure("ios", { appUrlOpen: { replay: { url } } }, url); f.mountHost(); }, link);
+  await expect.poll(async () => (await snap(page)).pairingImports.length).toBe(1);
+  expect((await snap(page)).pairingImports[0]).toMatchObject({ source: "deep-link", payload: { hubPublicKey: hubKey, invite: "i".repeat(43) } });
+  await page.waitForTimeout(100); expect((await snap(page)).pairingImports).toHaveLength(1);
+  // While the App runs, the same code can be scanned again.
+  await page.evaluate(url => window.nativeEventsFixture.emit("appUrlOpen", { url }), link);
+  await expect.poll(async () => (await snap(page)).pairingImports.length).toBe(2);
+  // The page was reloaded: the launch URL is still the old link, with nothing to deliver.
+  await page.reload(); await page.waitForFunction(() => !!window.nativeEventsFixture);
+  await page.evaluate(url => { const f = window.nativeEventsFixture; f.configure("ios", {}, url); f.mountHost(); }, link);
+  await expect.poll(async () => (await snap(page)).calls.includes("launch")).toBe(true);
+  await page.waitForTimeout(100); expect((await snap(page)).pairingImports).toHaveLength(0);
+});
