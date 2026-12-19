@@ -49,7 +49,7 @@
 
   /* Safe width alone still centred sheets in the full display, under the wider
      reserved edge. Position them inside the same safe rectangle. */
-  :root[data-platform=ios] dialog.creation-dialog:not(.mobile-settings-dialog):not(.conversation-files):not(.conversation-details-phone):not(.markdown-table-dialog):not(.run-details):not(.device-detail):not(.prompt-queue-panel):not(.diff-viewer) {
+  :root[data-platform=ios] dialog.creation-dialog:not(.mobile-settings-dialog):not(.conversation-files):not(.conversation-details-phone):not(.markdown-table-dialog):not(.run-details):not(.device-detail):not(.prompt-queue-panel):not(.diff-viewer):not(.is-immersive) {
     left: var(--app-safe-left); right: var(--app-safe-right);
     margin-left: auto; margin-right: auto;
   }

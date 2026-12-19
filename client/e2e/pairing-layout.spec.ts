@@ -71,7 +71,7 @@ for (const phone of phones) for (const lang of ["zh", "en"]) test(`phone welcome
   await page.getByRole("button", { name: label("使用配对信息"), exact: true }).click(); await expect(dialog).toHaveCount(0);
   // Changing what was read starts with the camera again.
   await page.getByRole("button", { name: label("更换连接信息"), exact: true }).click();
-  await expect(page.getByRole("dialog", { name: label("扫描配对二维码"), exact: true })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: label("扫描连接二维码"), exact: true })).toBeVisible();
   await page.keyboard.press("Escape"); await expect(dialog).toHaveCount(0);
   await page.locator(".pairing-review summary").first().click();
   const address = page.locator('input[type="url"]'); await expect(address).toBeVisible();

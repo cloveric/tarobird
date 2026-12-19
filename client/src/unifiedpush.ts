@@ -11,7 +11,7 @@ export class UnifiedPushRemovalError extends Error {
 
 export interface UnifiedPushNative extends UnifiedBridge {
   notificationStatus(): Promise<{ appEnabled: boolean; channel: "enabled" | "disabled" | "missing" | "not-required"; soundEnabled?: boolean; vibrationEnabled?: boolean }>;
-  openNotificationSettings(): Promise<void>;
+  openNotificationSettings(options?: { page?: "app" }): Promise<void>;
   clearHostNotifications?(options: { hostId: string }): Promise<void>;
   distributors(): Promise<{ distributors: { id: string; name: string }[] }>;
   unregister(scope: Pick<UnifiedScope, "instance">): Promise<void>;

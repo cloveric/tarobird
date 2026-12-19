@@ -81,6 +81,11 @@ public class UnifiedPushPlugin extends Plugin {
     /** Explicit user action; opening settings does not change any channel. */
     @PluginMethod public void openNotificationSettings(PluginCall call) {
         try {
+            // The camera permission is on the App's own page, not the channel's.
+            if ("app".equals(call.getString("page"))) {
+                getContext().startActivity(MessageNotificationChannel.appSettingsIntent(getContext()).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+                call.resolve(); return;
+            }
             try { getContext().startActivity(MessageNotificationChannel.settingsIntent(getContext()).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); }
             catch (android.content.ActivityNotFoundException unsupported) {
                 getContext().startActivity(MessageNotificationChannel.appSettingsIntent(getContext()).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));

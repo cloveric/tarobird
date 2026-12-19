@@ -26,7 +26,7 @@ for (const os of ["ios", "android"]) for (const width of [320, 390]) for (const 
   await page.getByLabel(label("设备名称"), { exact: true }).fill("My phone");
   const change = page.getByRole("button", { name: label("更换连接信息"), exact: true });
   await change.click();
-  await page.getByRole("button", { name: label("粘贴配对信息"), exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: label("粘贴连接信息"), exact: true }).click();
   await page.getByLabel(label("配对信息"), { exact: true }).fill("not a pairing code");
   await page.getByRole("button", { name: label("使用配对信息"), exact: true }).click();
   await expect(page.getByRole("dialog").getByRole("alert")).toBeVisible();

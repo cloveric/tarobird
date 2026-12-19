@@ -35,3 +35,40 @@
 .pair-code-actions>button { display:flex; align-items:center; gap:6px; background:transparent; color:var(--text); }
 .pair-code-actions>small { color:var(--grey); font-size:12px; line-height:1.6; }
 .pair-code-actions>textarea { width:100%; min-height:80px; font-size:12px; overflow-wrap:anywhere; }
+
+/* Phones scan on a dark full screen. The colour is the native reader canvas
+   (appearance.ts), so the system bars continue the page. Only the scan step:
+   pasting and pictures keep the light sheet above. */
+:root dialog.creation-dialog.pairing-scanner.is-immersive[open] { --scan-safe-x:max(16px,var(--app-safe-left,0px),var(--app-safe-right,0px)); position:fixed; inset:0; display:flex; flex-direction:column; box-sizing:border-box; width:100%; max-width:none; height:100dvh; max-height:none; margin:0; padding:calc(10px + var(--app-safe-top,0px)) var(--scan-safe-x) calc(20px + var(--app-safe-bottom,0px)); border:0; border-radius:0; box-shadow:none; background:#101113; color:#fff; overflow:hidden; animation:tc-fade var(--t-med,.2s) ease both; }
+:root .creation-dialog.pairing-scanner.is-immersive::before { content:none; }
+.pairing-scanner.is-immersive>header { position:relative; z-index:2; flex:none; display:grid; grid-template-columns:44px minmax(0,1fr) 44px; align-items:center; min-height:44px; margin:0; padding:0; border:0; background:none; }
+.pairing-scanner.is-immersive>header h2 { grid-area:1/2; margin:0; color:#fff; font-size:17px; font-weight:600; text-align:center; }
+.pairing-scanner.is-immersive>header .icon-button { grid-area:1/1; width:44px; height:44px; border-radius:50%; background:#ffffff24; color:#fff; }
+.is-immersive .scanner-viewfinder { position:static; flex:1; min-height:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:clamp(16px,4vh,32px); aspect-ratio:auto; border-radius:0; background:none; overflow:visible; }
+.is-immersive .scanner-viewfinder .scanner-video,.is-immersive .scanner-frame { position:absolute; inset:0; z-index:0; width:100%; height:100%; object-fit:cover; }
+.is-immersive .scanner-frame[hidden] { display:none; }
+.is-immersive .scanner-placeholder { position:static; padding:0 12px; }
+.is-immersive .scanner-placeholder>svg { color:#ffffffb8; }
+.is-immersive .scanner-placeholder span { color:#ffffffa8; }
+.is-immersive .scanner-reticle { position:relative; z-index:1; inset:auto; flex:none; margin:0; width:min(68vw,42vh,320px); border:0; border-radius:9%; box-shadow:0 0 0 200vmax #0000006b; transition:scale .16s ease-out; }
+.is-immersive .scanner-reticle svg { position:absolute; inset:0; width:100%; height:100%; stroke:#fff; stroke-width:1.6; stroke-linecap:round; }
+.is-immersive .scanner-reticle::after { content:""; position:absolute; inset:50% 5% auto; height:2px; border-radius:2px; background:linear-gradient(90deg,transparent,#ffffffd0,transparent); animation:scanner-sweep 2.6s ease-in-out infinite alternate; }
+.is-immersive .scanner-reticle[data-found] { scale:.94; }
+.is-immersive .scanner-reticle[data-found]::after { content:none; }
+@keyframes scanner-sweep { from { transform:translateY(calc(-1*min(27vw,17vh,128px))); } to { transform:translateY(min(27vw,17vh,128px)); } }
+@media (prefers-reduced-motion:reduce) { .is-immersive .scanner-reticle { transition:none; } .is-immersive .scanner-reticle::after { animation:none; } }
+.scanner-guide { position:relative; z-index:1; display:grid; gap:6px; max-width:330px; min-height:52px; text-align:center; color:#fff; text-shadow:0 1px 6px #000a; }
+.scanner-guide strong { font-size:16px; font-weight:600; line-height:1.4; }
+.scanner-guide span { font-size:13px; line-height:1.55; color:#ffffffc7; text-wrap:balance; }
+.pairing-scanner.is-immersive .scanner-error { position:relative; z-index:1; flex:none; align-self:center; max-width:420px; margin:0 0 14px; padding:10px 14px; border-radius:12px; background:#000000b3; color:#ffd2c9; font-size:13px; line-height:1.55; text-align:center; }
+.pairing-scanner.is-immersive .scanner-actions { position:relative; z-index:1; flex:none; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; width:100%; max-width:460px; margin:0 auto; }
+.pairing-scanner.is-immersive .scanner-actions>button { min-height:50px; border-radius:14px; white-space:normal; line-height:1.3; }
+.pairing-scanner.is-immersive .scanner-actions>.primary { grid-column:1/-1; background:#e7e2dc; color:#171717; }
+.pairing-scanner.is-immersive .scanner-actions>:not(.primary) { border:1px solid #ffffff2e; background:#2a2b2ecc; color:#fff; }
+.pairing-scanner.is-immersive button:focus-visible { outline:2px solid #fff; outline-offset:2px; }
+@media (orientation:landscape) and (max-height:520px) {
+  .is-immersive .scanner-viewfinder { flex-direction:row; gap:28px; padding:8px 0; }
+  .is-immersive .scanner-reticle { width:min(52vh,220px); }
+  .is-immersive .scanner-guide { max-width:240px; text-align:start; }
+  @keyframes scanner-sweep { from { transform:translateY(-84px); } to { transform:translateY(84px); } }
+}

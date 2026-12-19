@@ -230,6 +230,13 @@ export class QrCameraReader extends BrowserQRCodeReader {
 
     throw state.miss ?? new NotFoundException();
   }
+  /** Light modules on a dark ground, in the centre where the code is held.
+   * jsQR 1.4 never builds the inverted matrix for "onlyInvert" and throws. */
+  decodeInverted(source: HTMLCanvasElement): string | undefined {
+    const side = Math.min(source.width, source.height);
+    const pixels = side && source.getContext("2d", { willReadFrequently: true })?.getImageData((source.width - side) >> 1, (source.height - side) >> 1, side, side);
+    return pixels ? jsQR(pixels.data, side, side, { inversionAttempts: "invertFirst" })?.data || undefined : undefined;
+  }
   dispose(): void {
     this.bounded.width = this.bounded.height = 1;
     this.roi.width = this.roi.height = 1;
@@ -253,7 +260,10 @@ export async function startPairingCameraScan(
     onRejected?: (error: unknown) => void;
     onError: (error: unknown) => void;
   },
-): Promise<{ stop: () => void }> {
+): Promise<{ stop: () => void; tryInverted: () => void }> {
+  // One extra pass on the next frame; every frame would halve the scan rate.
+  let invertNext = false;
+  const tryInverted = () => { invertNext = true; };
   const reader = new QrCameraReader();
   const capture = document.createElement("canvas");
   let stopped = false;
@@ -280,7 +290,7 @@ export async function startPairingCameraScan(
     capture.width = capture.height = 1;
   };
   try {
-    if (callbacks.signal?.aborted || !callbacks.active()) { stop(); return { stop }; }
+    if (callbacks.signal?.aborted || !callbacks.active()) { stop(); return { stop, tryInverted }; }
     callbacks.signal?.addEventListener("abort", onAbort, { once: true });
 
     video.srcObject = camera;
@@ -309,7 +319,7 @@ export async function startPairingCameraScan(
     const played = await Promise.race([playOutcome, startupInterrupt]);
     if (played.kind === "aborted" || stopped || !callbacks.active()) {
       stop();
-      return { stop };
+      return { stop, tryInverted };
     }
     if (played.kind === "timeout") {
       stop();
@@ -328,7 +338,7 @@ export async function startPairingCameraScan(
     settleStartup = undefined;
     if (detectorOutcome.kind === "aborted" || stopped || !callbacks.active()) {
       stop();
-      return { stop };
+      return { stop, tryInverted };
     }
     if (detectorOutcome.kind === "timeout") {
       stop();
@@ -389,6 +399,7 @@ export async function startPairingCameraScan(
             let softwareText: string | undefined;
             try { softwareText = reader.decodeFromCanvas(capture).getText(); }
             catch (error) { if (!qrFrameMiss(error)) throw error; }
+            if (!softwareText && invertNext) { invertNext = false; softwareText = reader.decodeInverted(capture); }
             if (softwareText && !stopped && callbacks.active()) {
               accepted = tryAccept(softwareText);
             }
@@ -411,7 +422,7 @@ export async function startPairingCameraScan(
       }
     };
     timer = setTimeout(() => { void attempt(); }, 0);
-    return { stop };
+    return { stop, tryInverted };
   } catch (error) {
     stop();
     throw error;

@@ -21,6 +21,7 @@ import { classifyRouteKind, diagnoseRouteFailures, routeDiagnosisMessage, type R
 import { pairingInviteError } from "./pairing-invite-errors.js";
 import { inspectBrowserPairingHash, stripBrowserPairingHash, type ConnectPayload } from "./web-browser.js";
 import { PairingCandidateRaceError, racePairingCandidates, type PairingProbeSuccess } from "./pairing-candidate-race.js";
+import { requestPhoneCamera, type CameraRequest } from "./camera-stream.js";
 import { CloudAccountEntry } from "./CloudMembershipSettings.js";
 
 const PairingCode = lazy(() => import("./PairingCode.js").then(module => ({ default: module.PairingCode })));
@@ -28,6 +29,11 @@ const PairingScanner = lazy(() => import("./PairingCode.js").then(module => ({ d
 const PairingRouteOptions = lazy(() => import("./PairingRouteOptions.js").then(module => ({ default: module.PairingRouteOptions })));
 const DesktopWelcome = lazy(() => import("./DesktopWelcome.js").then(module => ({ default: module.DesktopWelcome })));
 const RepairHostRoute = lazy(() => import("./RepairHostRoute.js").then(module => ({ default: module.RepairHostRoute })));
+
+/** iOS asks for local network access at the first connection, once. The hint
+ * before it is shown until this device has tried one, and claims no result. */
+const LOCAL_NETWORK_HINT = "tarobot.local-network-hint";
+const localNetworkTried = () => { try { return localStorage.getItem(LOCAL_NETWORK_HINT) === "1"; } catch { return true; } };
 
 class PairingRequestError extends Error { constructor(readonly code: string, message: string) { super(message); } }
 class PairingDiagnosticError extends Error { constructor(message: string, readonly diagnostic?: string) { super(message); } }
@@ -50,6 +56,10 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   const [fromBrowserLink, setFromBrowserLink] = useState(false);
   const pairButton = useRef<HTMLButtonElement>(null), imported = useRef(false), failure = useRef<HTMLParagraphElement>(null);
   const handledBrowserImport = useRef(0);
+  // Asked for inside the tap: the scanner itself still has to load.
+  const camera = useRef<CameraRequest>(undefined);
+  useEffect(() => () => camera.current?.release(), []);
+  const openScanner = () => { setInputMode("scan"); camera.current = requestPhoneCamera(); setScan(true); };
   useEffect(() => {
     if (scan || !imported.current) return;
     imported.current = false;
@@ -113,6 +123,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
             : undefined;
   const tailscaleRoute = matchedLegacyDirect?.name === "Tailscale" || directRouteKind === "tailscale";
   const lanRoute = directRouteKind === "lan";
+  const [localNetworkHint] = useState(() => platform === "ios" && !localNetworkTried());
   const status = useSyncExternalStore(connection ? (notify) => connection.subscribe(notify) : noopSubscribe, () => connection?.state ?? idle);
   const statusError = routeDiagnosisMessage(status.routeDiagnosis) ?? status.error;
   const [now, setNow] = useState(Date.now), completing = useRef(false), admission = useRef(false);
@@ -252,6 +263,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       if (usesPinnedTransport() && routes.some((route) => route.url.startsWith("https:")) && !trustedKey) throw new Error(t("请扫描可信设备上的 Hub 二维码，或填写主机身份公钥。"));
       if (usesPinnedTransport() && trustedKey && !validHubPublicKey(trustedKey)) throw new Error("invalid_hub_key");
       rememberRouteTrust(routes, trustedKey);
+      if (localNetworkHint && lanRoute) try { localStorage.setItem(LOCAL_NETWORK_HINT, "1"); } catch { /* shown again next time */ }
       const pageOrigin = platform === "web" && location.origin.startsWith("http") ? location.origin : undefined;
       const ordered = orderedRoutes(routes);
       const pageOriginIndex = pageOrigin ? ordered.findIndex((route) => {
@@ -410,7 +422,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       <button className="secondary full" disabled={busy || status.status === "connecting"} onClick={() => { clearError(); setRouteFailure(undefined); completing.current = false; connection?.resume(true); }}>{t("重新检查连接")}</button>
       {!pending.code && pending.request && <button className="primary full" disabled={busy} onClick={() => void submitPending()}>{busy ? t("正在核对申请…") : t("核对上次申请")}</button>}
       {((!!pending.code && !remaining) || ["pairing_invite_invalid", "pairing_invite_expired", "pairing_invite_used", "pairing_invite_required"].includes(requestError ?? "")) && <>
-        <button className="secondary full" disabled={busy} onClick={() => { setInputMode("scan"); setScan(true); }}>{t("扫描新的连接码")}</button>
+        <button className="secondary full" disabled={busy} onClick={openScanner}>{t("扫描新的连接码")}</button>
         <button className="secondary full" disabled={busy} onClick={() => { setInputMode("text"); setScan(true); }}>{t("粘贴连接信息")}</button>
       </>}
       {/* Pairing another host never cancels or renews this request. The desktop
@@ -439,12 +451,12 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
             "Change connection details" reopens the same scanner dialog. */}
         {!reviewing && !fromBrowserLink && <div className="pairing-import-actions">
         {/* A phone has its camera at hand, a computer its clipboard. */}
-        {phone && <button type="button" className="primary full" disabled={busy} onClick={(event) => { event.currentTarget.focus(); setInputMode("scan"); setScan(true); }}><ScanLine size={20} aria-hidden="true"/>{t("扫描连接二维码")}</button>}
+        {phone && <button type="button" className="primary full" disabled={busy} onClick={(event) => { event.currentTarget.focus(); openScanner(); }}><ScanLine size={20} aria-hidden="true"/>{t("扫描连接二维码")}</button>}
         <button type="button" className={phone ? "pairing-scan full" : "primary full"} disabled={busy} onClick={() => { setInputMode("text"); setScan(true); }}>{!phone && <ClipboardPaste size={18}/>}{t("粘贴连接信息")}</button>
         <button type="button" className="pairing-scan full" disabled={busy} onClick={() => { setInputMode("image"); setScan(true); }}>{!phone && <ImagePlus size={18}/>}{t("导入二维码图片")}</button>
-        {!phone && <button type="button" className="pairing-scan full" disabled={busy} onClick={(event) => { event.currentTarget.focus(); setInputMode("scan"); setScan(true); }}><QrCode size={20} aria-hidden="true"/>{t("扫描连接二维码")}</button>}
+        {!phone && <button type="button" className="pairing-scan full" disabled={busy} onClick={(event) => { event.currentTarget.focus(); openScanner(); }}><QrCode size={20} aria-hidden="true"/>{t("扫描连接二维码")}</button>}
         </div>}
-        {expectedKey && <div className="pairing-import" role="status"><Monitor size={18}/><div><strong>{fromBrowserLink ? t("已读取浏览器配对链接") : t("已读取主机信息")}</strong><p className="muted">{importedDirects.length > 1 ? t("{0} 等 {1} 个候选地址{2}", directHost || address, importedDirects.length, relays.length ? t(" + 中转") : "") : routeSummary}</p>{(reviewing || fromBrowserLink || (!fromBrowserLink && !!routeFailure)) && <p className="pairing-import-state">{fromBrowserLink ? t("点击下方「配对此设备」，再在已配对设备上确认 8 位配对码。") : routeFailure ? t("主机信息已读取，连接或校验失败；请按下方具体提示处理。") : t("尚未连接，请继续完成下方配对。")}</p>}</div><button type="button" disabled={busy} onClick={() => { setInputMode(phone ? "scan" : "text"); setScan(true); }}>{t("更换连接信息")}</button></div>}
+        {expectedKey && <div className="pairing-import" role="status"><Monitor size={18}/><div><strong>{fromBrowserLink ? t("已读取浏览器配对链接") : t("已读取主机信息")}</strong><p className="muted">{importedDirects.length > 1 ? t("{0} 等 {1} 个候选地址{2}", directHost || address, importedDirects.length, relays.length ? t(" + 中转") : "") : routeSummary}</p>{(reviewing || fromBrowserLink || (!fromBrowserLink && !!routeFailure)) && <p className="pairing-import-state">{fromBrowserLink ? t("点击下方「配对此设备」，再在已配对设备上确认 8 位配对码。") : routeFailure ? t("主机信息已读取，连接或校验失败；请按下方具体提示处理。") : t("尚未连接，请继续完成下方配对。")}</p>}</div><button type="button" disabled={busy} onClick={() => { if (phone) openScanner(); else { setInputMode("text"); setScan(true); } }}>{t("更换连接信息")}</button></div>}
         {existingHostNotice && <div className="pairing-existing-host" role="status"><p>{existingHostNotice}</p>{manageConnections && <button type="button" className="secondary" disabled={busy} onClick={manageConnections}>{t("打开此设备的连接")}</button>}</div>}
         {!reviewing && routeHint}
         {/* First pairing needs an invitation, which no field below can hold: on a
@@ -458,6 +470,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
             <details className="pairing-options" open={optionsOpen} onToggle={(e) => setOptionsOpen(e.currentTarget.open)}><summary>{t("连接选项与备用中转（可选）")}</summary>{optionsOpen && <Suspense fallback={null}><PairingRouteOptions relays={relays} busy={busy} setRelays={setRelays}/></Suspense>}</details>
           </details>
           {reviewing && <p id="pairing-next-help" className="pairing-next-hint">{t("之后会显示 8 位配对码，需在已连接的手机或电脑上确认，才会完成连接。")}</p>}
+          {reviewing && lanRoute && localNetworkHint && <p className="pairing-next-hint">{t("如果 iOS 询问本地网络权限，请选「允许」，否则连不上局域网里的电脑。")}</p>}
           <button ref={pairButton} className="primary full" disabled={busy} aria-describedby={reviewing ? "pairing-next-help" : undefined}>{busy ? <LoaderCircle className="spin" size={17}/> : <ShieldCheck size={17}/>}{busy ? t("正在请求连接…") : reviewing ? t("下一步：配对此设备") : t("配对此设备")}</button>
         </>}
         {!phone && !manual && !expectedKey && <button type="button" className="pairing-manual full" disabled={busy} onClick={() => setManual(true)}>{t("手动连接与高级选项")}</button>}
@@ -470,7 +483,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     {!pending && phone && !reviewing && <details className="pairing-help"><summary>{t("如何连接与安全说明")}</summary><PairingIntro/></details>}
     <footer><ShieldCheck size={13} aria-hidden="true"/>{phone && !pending ? t("每台设备独立密钥 · 随时可单独撤销") : t("只有经过你确认的设备才能访问 Bot。")}</footer>
   </div>{!pending && !phone && <PairingIntro/>}</div>
-  {scan && <Suspense fallback={null}><PairingScanner initialMode={inputMode} close={() => setScan(false)} receive={(payload) => {
+  {scan && <Suspense fallback={null}><PairingScanner initialMode={inputMode} camera={inputMode === "scan" ? camera.current : undefined} close={() => setScan(false)} receive={(payload) => {
     if (payload.kind !== "connect") throw new Error(t("请扫描已信任设备显示的 Hub 二维码"));
     if (!payload.invite) throw new Error(pairingInviteError("invite_required"));
     const pendingConnection = connection;

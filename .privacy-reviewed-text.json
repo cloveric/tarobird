@@ -490,6 +490,18 @@
       ]
     },
     {
+      "path": "client/e2e/pairing-route-repair.spec.ts",
+      "sha256": "aad1a43a00ddca3e15023e2775289fc5cf904da38f20e6823b57295049c72477",
+      "reviewer": "claude",
+      "note": "Re-reviewed unchanged synthetic CGNAT Tailscale test address after adding PR #166 v2 repair confirmation test; no real deployment or owner identity.",
+      "findings": [
+        {
+          "kind": "non-example-public-ip",
+          "fingerprint": "d2a4c7100116c273732bd68f5fc6f61ba55591215158ab88b06927b0c899d454"
+        }
+      ]
+    },
+    {
       "path": "client/e2e/tailscale-pairing.spec.ts",
       "sha256": "100c1ba49796b9d154a7ddc0018e712afb413d8ff7cfdf79b42c6e1caf6dd68d",
       "reviewer": "codex",

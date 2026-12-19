@@ -17,9 +17,10 @@ public final class NotificationSettingsPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func open(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
             // iOS 16 links straight to TaroBot's notification page; iOS 15
-            // falls back to TaroBot's own page in Settings.
+            // falls back to TaroBot's own page in Settings. The camera switch is
+            // on that own page, so the scanner asks for it by name.
             let destination: String
-            if #available(iOS 16.0, *) { destination = UIApplication.openNotificationSettingsURLString }
+            if #available(iOS 16.0, *), call.getString("page") != "app" { destination = UIApplication.openNotificationSettingsURLString }
             else { destination = UIApplication.openSettingsURLString }
             guard let url = URL(string: destination) else { call.reject("notification_settings_unavailable"); return }
             UIApplication.shared.open(url) { opened in

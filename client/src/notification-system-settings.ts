@@ -4,7 +4,7 @@ import { nativePlatform } from "./native.js";
 import { UnifiedPush } from "./unifiedpush.js";
 
 const iosSettings = registerPlugin<{
-  open(): Promise<void>;
+  open(options?: { page: "app" }): Promise<void>;
   clearDelivered(options?: { hostId?: string }): Promise<void>;
 }>("TaroBotNotificationSettings");
 
@@ -26,6 +26,15 @@ export async function openSystemNotificationSettings(): Promise<void> {
   if (platform === "ios") return iosSettings.open();
   if (platform === "windows" || platform === "macos") return invoke<void>("desktop_notification_settings");
   throw new Error("notification_settings_unavailable");
+}
+
+/** A phone's own page for this App in the system settings, where the camera
+ * switch is. The notification page above does not show it. */
+export async function openSystemAppSettings(): Promise<void> {
+  const platform = nativePlatform();
+  if (platform === "android") return UnifiedPush.openNotificationSettings({ page: "app" });
+  if (platform === "ios") return iosSettings.open({ page: "app" });
+  throw new Error("app_settings_unavailable");
 }
 
 /** Clears delivered iOS notifications directly through UNUserNotificationCenter

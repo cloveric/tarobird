@@ -2,6 +2,7 @@ import { QrCode, ScanLine } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { deploymentMatchesRoutes, isDirectRoute, isRelayRoute, localRoutesSchema, MAX_DIRECT_ROUTES, type Deployment } from "../../src/client-protocol/routes.js";
 import { CreationDialog } from "./CreationDialog.js";
+import { requestPhoneCamera, type CameraRequest } from "./camera-stream.js";
 import { PairingScanner, type PairingPayload } from "./PairingCode.js";
 import { routeTitle } from "./RouteFields.js";
 import { t, useLocale } from "./i18n.js";
@@ -101,6 +102,7 @@ export function RepairHostRoute({ connection, online, busyChange }: { connection
   useLocale();
   const [scan, setScan] = useState(false), [proposal, setProposal] = useState<{ payload: PairingPayload; repair: RouteRepair }>();
   const [status, setStatus] = useState(""), [error, setError] = useState(""), [busy, setBusy] = useState(false);
+  const camera = useRef<CameraRequest>(undefined);
   const busyRef = useRef(false), button = useRef<HTMLButtonElement>(null), titleId = useId();
   useLayoutEffect(() => { busyChange?.(busy); }, [busy, busyChange]);
   useLayoutEffect(() => () => { busyChange?.(false); }, [busyChange]);
@@ -133,10 +135,10 @@ export function RepairHostRoute({ connection, online, busyChange }: { connection
     <div className="device-add">
       <span className="device-add-icon" aria-hidden="true"><QrCode size={20}/></span>
       <div className="device-add-text"><strong id={titleId}>{t("主机换了网络或地址？")}</strong><small>{t("在电脑或其他已连接的设备上打开「设备与网络 → 添加设备」，扫描连接二维码即可更新。无需重新配对，聊天记录保持不变。")}</small></div>
-      <button ref={button} type="button" className={online ? "secondary" : "primary"} aria-haspopup="dialog" aria-describedby={titleId} disabled={busy} onClick={(event) => { event.currentTarget.focus(); setStatus(""); setError(""); setScan(true); }}><ScanLine size={16}/>{t("扫描二维码更新连接")}</button>
+      <button ref={button} type="button" className={online ? "secondary" : "primary"} aria-haspopup="dialog" aria-describedby={titleId} disabled={busy} onClick={(event) => { event.currentTarget.focus(); setStatus(""); setError(""); camera.current = requestPhoneCamera(); setScan(true); }}><ScanLine size={16}/>{t("扫描二维码更新连接")}</button>
     </div>
     {status && <p role="status" className="settings-feedback">{status}</p>}
-    {scan && <PairingScanner close={() => setScan(false)} receive={receive}/>}
+    {scan && <PairingScanner camera={camera.current} close={() => setScan(false)} receive={receive}/>}
     {shown && <CreationDialog title={t("更新此主机的连接？")} close={cancel} busy={busy} closeLabel={t("关闭确认")} returnFocus={button}>
       <p className="muted">{t("二维码来自同一台主机。只更新此设备的直连地址，无需重新配对，聊天记录保持不变。")}</p>
       <dl className="device-facts">

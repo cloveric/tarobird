@@ -1,13 +1,16 @@
 import { writeClipboardText } from "./clipboard-write.js";
 import { MAX_PAIRING_LINK_LENGTH, pairingLink, parsePairingLink, type PairingPayload } from "./pairing-link.js";
 export { pairingLink, parsePairingLink, type PairingPayload } from "./pairing-link.js";
-import { Camera, Copy, ImageDown, ImagePlus, LoaderCircle, Maximize2, ScanLine } from "lucide-react";
+import { Camera, ClipboardPaste, Copy, ImageDown, ImagePlus, LoaderCircle, Maximize2, ScanLine, Settings } from "lucide-react";
+import { acquireDarkNativeStatusBar } from "./appearance.js";
+import { isPhone, requestCameraStream, type CameraRequest } from "./camera-stream.js";
 import { CreationDialog } from "./CreationDialog.js";
 import { DesktopMenu } from "./DesktopMenu.js";
+import { nativePlatform } from "./native.js";
 import { HoldTracker, type HoldPoint } from "./qr-hold.js";
 import { qrSaveError, qrSaveLabel, qrSaveTarget, saveQrImage } from "./qr-photo-save.js";
 import { t, useLocale } from "./i18n.js";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 /** A save is bound to one live invitation: `key` identifies it and `valid`
  * reports, at the moment of the request, that it is neither expired nor replaced. */
@@ -127,41 +130,30 @@ function cameraError(error: unknown): string {
   if (name === "NotReadableError" || name === "AbortError") return t("摄像头暂时无法使用。请关闭占用摄像头的应用后重试，或选择二维码图片。");
   return t("无法使用摄像头，请重试或选择二维码图片。");
 }
-const CAMERA_CONSTRAINTS: readonly MediaStreamConstraints[] = [
-  { video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 24, max: 30 } }, audio: false },
-  { video: { facingMode: { ideal: "environment" } }, audio: false },
-  { video: true, audio: false },
-];
-
-async function requestCameraStream(active: () => boolean): Promise<MediaStream> {
-  if (!navigator.mediaDevices?.getUserMedia) throw new Error("camera_unavailable");
-  let lastError: unknown;
-  for (let index = 0; index < CAMERA_CONSTRAINTS.length; index++) {
-    try {
-      return await navigator.mediaDevices.getUserMedia(CAMERA_CONSTRAINTS[index]!);
-    } catch (error) {
-      lastError = error;
-      const name = typeof error === "object" && error !== null ? (error as { name?: unknown }).name : undefined;
-      if (!active() || name !== "OverconstrainedError" || index === CAMERA_CONSTRAINTS.length - 1) throw error;
-    }
-  }
-  throw lastError;
-}
-
+const permissionDenied = (error: unknown) => error instanceof Error && (error.name === "NotAllowedError" || error.name === "SecurityError");
 const SLOW_SCAN_HINT_MS = 6000;
+/** The recognised code stays in its frame this long before the page moves on. */
+const FOUND_HOLD_MS = 160;
 
 export type PairingInputMode = "scan" | "text" | "image";
-export function PairingScanner({ receive, close, initialMode = "scan", purpose = "connect" }: { receive: (payload: PairingPayload) => void; close: () => void; initialMode?: PairingInputMode; purpose?: "connect" | "approve" }) {
+export function PairingScanner({ receive, close, initialMode = "scan", purpose = "connect", camera: prepared }: { receive: (payload: PairingPayload) => void; close: () => void; initialMode?: PairingInputMode; purpose?: "connect" | "approve"; /** Asked for in the tap that opened this dialog; scanning starts with it at once. */ camera?: CameraRequest }) {
   useLocale();
+  const phone = isPhone();
   const video = useRef<HTMLVideoElement>(null), imageInput = useRef<HTMLInputElement>(null);
-  const controls = useRef<{ stop: () => void } | undefined>(undefined), stream = useRef<MediaStream | undefined>(undefined);
+  const controls = useRef<{ stop: () => void; tryInverted: () => void } | undefined>(undefined), stream = useRef<MediaStream | undefined>(undefined);
   const cameraAbort = useRef<AbortController | undefined>(undefined);
   const operation = useRef(0), done = useRef(false), cameraBusy = useRef(false);
-  const [error, setError] = useState(""), [phase, setPhase] = useState<"idle" | "starting" | "live" | "image">("idle");
+  const [error, setError] = useState(""), [phase, setPhase] = useState<"idle" | "starting" | "live" | "image" | "found">("idle");
   const [slowScan, setSlowScan] = useState(false);
   const textId = useId();
   const [mode, setMode] = useState<PairingInputMode>(initialMode), [text, setText] = useState("");
   const textMode = mode === "text";
+  // Phones scan on a dark full screen. Pasting keeps the light page, where the
+  // keyboard has room, and a picked image is read there as well.
+  const immersive = phone && mode === "scan", immersed = useRef(immersive); immersed.current = immersive;
+  useLayoutEffect(() => immersive ? acquireDarkNativeStatusBar() : undefined, [immersive]);
+  const frame = useRef<HTMLCanvasElement>(null), closing = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const [denials, setDenials] = useState(0), rechecked = useRef(false);
   const stopCamera = () => {
     cameraAbort.current?.abort(); cameraAbort.current = undefined;
     controls.current?.stop(); controls.current = undefined;
@@ -169,18 +161,30 @@ export function PairingScanner({ receive, close, initialMode = "scan", purpose =
     if (video.current) video.current.srcObject = null;
     cameraBusy.current = false;
   };
-  useEffect(() => { done.current = false; return () => { done.current = true; ++operation.current; stopCamera(); }; }, []);
+  useEffect(() => {
+    done.current = false;
+    if (prepared && initialMode === "scan") void scan(prepared.take);
+    return () => { done.current = true; ++operation.current; clearTimeout(closing.current); stopCamera(); prepared?.release(); };
+  }, []);
   useEffect(() => {
     if (phase !== "live") { setSlowScan(false); return; }
-    const timer = setTimeout(() => setSlowScan(true), SLOW_SCAN_HINT_MS);
+    rechecked.current = false; setDenials(0);
+    const timer = setTimeout(() => { setSlowScan(true); controls.current?.tryInverted(); }, SLOW_SCAN_HINT_MS);
     return () => clearTimeout(timer);
   }, [phase]);
   const found = (value: string) => {
     if (done.current) return;
     const payload = parsePairingLink(value); receive(payload);
-    done.current = true; ++operation.current; stopCamera(); close();
+    // The result is final from here on: nothing below can read a second code.
+    done.current = true; ++operation.current;
+    const source = video.current, still = frame.current;
+    const hold = immersed.current && !!source?.videoWidth && !!still && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (hold) { still.width = source.videoWidth; still.height = source.videoHeight; still.getContext("2d")?.drawImage(source, 0, 0); }
+    stopCamera();
+    if (!hold) { close(); return; }
+    setError(""); setPhase("found"); closing.current = setTimeout(close, FOUND_HOLD_MS);
   };
-  const scan = async () => {
+  const scan = async (request = requestCameraStream) => {
     if (cameraBusy.current || done.current) return;
     cameraBusy.current = true; const current = ++operation.current;
     const abort = new AbortController();
@@ -196,7 +200,7 @@ export function PairingScanner({ receive, close, initialMode = "scan", purpose =
       // Own the stream before giving it to the decoder, so closing during a
       // permission prompt or lazy import cannot leave a late camera running.
       // Keep getUserMedia before the dynamic import to preserve mobile user activation.
-      const camera = await requestCameraStream(active);
+      const camera = await request(active);
       ownedCamera = camera;
       if (!active()) { releaseOwned(); return; }
       stream.current = camera;
@@ -232,10 +236,24 @@ export function PairingScanner({ receive, close, initialMode = "scan", purpose =
         controls.current = scanner;
       }
     } catch (e) {
-      if (active()) { stopCamera(); setPhase("idle"); setError(cameraError(e)); }
+      if (active()) { stopCamera(); setPhase("idle"); setError(cameraError(e)); if (permissionDenied(e)) setDenials(count => count + 1); }
       else releaseOwned();
     }
   };
+  // Back from the system settings, or from another App that took the camera:
+  // look once more. A second refusal waits for a tap, so nothing asks in a loop.
+  const retry = useRef<() => void>(undefined); retry.current = () => {
+    if (!immersed.current || document.visibilityState === "hidden" || phase !== "idle" || !error || rechecked.current) return;
+    rechecked.current = true; void scan();
+  };
+  useEffect(() => {
+    const returned = () => retry.current?.();
+    document.addEventListener("visibilitychange", returned);
+    return () => document.removeEventListener("visibilitychange", returned);
+  }, []);
+  // iOS asks only once. Android may ask again after a first refusal.
+  const needsSettings = immersive && denials > (nativePlatform() === "ios" ? 0 : 1);
+  const openSettings = () => { rechecked.current = false; void import("./notification-system-settings.js").then(settings => settings.openSystemAppSettings()).catch(() => setError(t("无法打开系统设置，请手动前往：设置 → TaroBird → 相机。"))); };
   const fromImage = async (file: File) => {
     const current = ++operation.current; stopCamera(); setError(""); setPhase("image");
     const active = () => !done.current && current === operation.current;
@@ -251,33 +269,38 @@ export function PairingScanner({ receive, close, initialMode = "scan", purpose =
     } catch (e) { if (active()) setError(e instanceof Error ? e.message : t("无法识别二维码")); }
     finally { if (url) URL.revokeObjectURL(url); if (active()) setPhase("idle"); }
   };
-  const toggleText = () => { ++operation.current; stopCamera(); setPhase("idle"); setError(""); setMode(textMode ? "scan" : "text"); };
+  const toggleText = () => { ++operation.current; stopCamera(); setPhase("idle"); setError(""); setMode(textMode ? "scan" : "text"); if (textMode && phone) void scan(); };
   const fromText = () => {
     setError("");
     try { found(text); }
     catch (e) { setError(e instanceof Error ? e.message : t("配对二维码无效")); }
   };
-  return <CreationDialog title={textMode ? t("粘贴配对信息") : mode === "image" ? t("导入二维码图片") : t("扫描配对二维码")} className="pairing-scanner" close={close} closeLabel={t("关闭")} onPaste={event => { const file = [...event.clipboardData?.files ?? []].find(item => item.type.startsWith("image/")); if (file) { event.preventDefault(); setMode("image"); void fromImage(file); } }} onDragOver={event => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; } }} onDrop={event => { event.preventDefault(); const file = [...event.dataTransfer.files].find(item => item.type.startsWith("image/")); if (file) { setMode("image"); void fromImage(file); } }}>
-    <p className="scanner-description">{textMode ? purpose === "approve" ? t("在新设备的 8 位配对码页面展开「其他确认方式」，复制配对信息并粘贴到这里。") : t("复制已连接设备「添加设备」页面中的连接信息，并粘贴到这里。") : mode === "image" ? t("选择、拖入或粘贴包含二维码的图片。整张截图也可以，无需先裁剪。") : purpose === "approve" ? t("在新设备的 8 位配对码页面展开「其他确认方式」，扫描其中的确认二维码。") : t("扫描已连接手机或电脑「设备与网络 → 添加设备」页面上的二维码。")}</p>
+  return <CreationDialog title={textMode ? t("粘贴配对信息") : mode === "image" ? t("导入二维码图片") : immersive && purpose === "connect" ? t("扫描连接二维码") : t("扫描配对二维码")} className={`pairing-scanner${immersive ? " is-immersive" : ""}`} close={close} closeLabel={t("关闭")} onPaste={event => { const file = [...event.clipboardData?.files ?? []].find(item => item.type.startsWith("image/")); if (file) { event.preventDefault(); setMode("image"); void fromImage(file); } }} onDragOver={event => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; } }} onDrop={event => { event.preventDefault(); const file = [...event.dataTransfer.files].find(item => item.type.startsWith("image/")); if (file) { setMode("image"); void fromImage(file); } }}>
+    {!immersive && <p className="scanner-description">{textMode ? purpose === "approve" ? t("在新设备的 8 位配对码页面展开「其他确认方式」，复制配对信息并粘贴到这里。") : t("复制已连接设备「添加设备」页面中的连接信息，并粘贴到这里。") : mode === "image" ? t("选择、拖入或粘贴包含二维码的图片。整张截图也可以，无需先裁剪。") : purpose === "approve" ? t("在新设备的 8 位配对码页面展开「其他确认方式」，扫描其中的确认二维码。") : t("扫描已连接手机或电脑「设备与网络 → 添加设备」页面上的二维码。")}</p>}
     {textMode ? <div className="scanner-text-label"><label htmlFor={textId}>{t("配对信息")}</label><textarea id={textId} className="scanner-text-input" value={text} maxLength={MAX_PAIRING_LINK_LENGTH} spellCheck={false} autoCapitalize="off" autoCorrect="off" placeholder={t("在此粘贴完整的配对信息")} onChange={event => setText(event.target.value)}/></div> : <div className={`scanner-viewfinder${phase === "live" ? " is-live" : ""}`}>
       <video ref={video} className="scanner-video" aria-hidden="true" autoPlay muted playsInline disablePictureInPicture onPlaying={() => { if (!done.current && cameraBusy.current && stream.current && video.current?.srcObject === stream.current) setPhase("live"); }}/>
-      {phase !== "live" && <div className="scanner-placeholder" role="status">
+      {immersive && <canvas ref={frame} className="scanner-frame" aria-hidden="true" hidden={phase !== "found"}/>}
+      {phase !== "live" && phase !== "found" && <div className="scanner-placeholder" role="status">
         {phase === "starting" || phase === "image" ? <LoaderCircle size={32} strokeWidth={1.5} className="spin"/> : <ScanLine size={40} strokeWidth={1.25}/>}
         <strong>{phase === "starting" ? t("正在打开摄像头…") : phase === "image" ? t("正在识别图片…") : mode === "image" ? t("导入二维码图片") : t("准备扫描")}</strong>
         <span>{phase === "starting" ? t("如有提示，请允许摄像头访问。") : phase === "image" ? t("识别后会自动填入主机信息。") : mode === "image" ? t("选择原图可以保留更多二维码细节。") : t("打开摄像头，将二维码放入取景框。")}</span>
       </div>}
-      {phase === "live" && <div className="scanner-reticle" aria-hidden="true"/>}
-      {phase === "live" && <div className={`scanner-live-hint${slowScan ? " is-slow" : ""}`} role="status">{slowScan ? t("仍未识别？请移近屏幕、在电脑上点「放大二维码」，或改用下方图片导入 / 粘贴配对信息。") : t("对准二维码，识别后自动继续")}</div>}
+      {(phase === "live" || phase === "found") && <div className="scanner-reticle" data-found={phase === "found" || undefined} aria-hidden="true">{immersive && <svg viewBox="0 0 100 100" fill="none"><path d="M2 20V11a9 9 0 0 1 9-9h9M80 2h9a9 9 0 0 1 9 9v9M98 80v9a9 9 0 0 1-9 9h-9M20 98h-9a9 9 0 0 1-9-9v-9"/></svg>}</div>}
+      {immersive && (phase === "live" || phase === "found") && <div className="scanner-guide" role="status">{slowScan ? <span>{t("仍未识别？请移近屏幕、在电脑上点「放大二维码」，或改用下方图片导入 / 粘贴配对信息。")}</span> : <>
+        <strong>{purpose === "approve" ? t("对准新设备上的确认二维码") : t("对准电脑或已连手机上的二维码")}</strong>
+        <span>{purpose === "approve" ? t("识别后自动填入配对码，再由你确认") : t("识别后自动进入核对页")}</span></>}</div>}
+      {!immersive && phase === "live" && <div className={`scanner-live-hint${slowScan ? " is-slow" : ""}`} role="status">{slowScan ? t("仍未识别？请移近屏幕、在电脑上点「放大二维码」，或改用下方图片导入 / 粘贴配对信息。") : t("对准二维码，识别后自动继续")}</div>}
     </div>}
     {error && <p role="alert" className="error-text scanner-error">{error}</p>}
     <div className="scanner-actions">
       {textMode ? <button type="button" className="primary full" disabled={!text.trim()} onClick={fromText}>{t("使用配对信息")}</button> : <>
-      {mode !== "image" && <button type="button" className="primary full" disabled={phase !== "idle"} onClick={() => { setMode("scan"); void scan(); }}><Camera size={18}/>{phase === "live" ? t("正在扫描…") : phase === "starting" ? t("正在打开摄像头…") : t("打开摄像头")}</button>}
-      <button type="button" className="scanner-image-button full" disabled={phase === "image"} onClick={() => imageInput.current?.click()}><ImagePlus size={18}/>{t("选择二维码图片")}</button>
-      <input ref={imageInput} className="scanner-file-input" type="file" accept="image/*" aria-label={t("二维码图片")} tabIndex={-1} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void fromImage(file); }}/>
+      {needsSettings && phase === "idle" && <button type="button" className="primary full" onClick={openSettings}><Settings size={18}/>{t("前往系统设置")}</button>}
+      {mode !== "image" && !(immersive && (phase !== "idle" || needsSettings)) && <button type="button" className="primary full" disabled={phase !== "idle"} onClick={() => { setMode("scan"); void scan(); }}><Camera size={18}/>{phase === "live" ? t("正在扫描…") : phase === "starting" ? t("正在打开摄像头…") : t("打开摄像头")}</button>}
+      <button type="button" className="scanner-image-button full" disabled={phase === "image"} onClick={() => imageInput.current?.click()}><ImagePlus size={18}/>{immersive ? t("从相册选图") : t("选择二维码图片")}</button>
+      <input ref={imageInput} className="scanner-file-input" type="file" accept="image/*" aria-label={t("二维码图片")} tabIndex={-1} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (!file) return; if (immersive) setMode("image"); void fromImage(file); }}/>
       </>}
-      {mode === "image" && <button type="button" className="scanner-text-button full" onClick={() => { ++operation.current; stopCamera(); setPhase("idle"); setError(""); setMode("scan"); }}>{t("改用摄像头扫描")}</button>}
-      <button type="button" className="scanner-text-button full" onClick={toggleText}>{textMode ? t("返回扫码") : t("粘贴配对信息")}</button>
+      {mode === "image" && <button type="button" className="scanner-text-button full" onClick={() => { ++operation.current; stopCamera(); setPhase("idle"); setError(""); setMode("scan"); if (phone) void scan(); }}>{t("改用摄像头扫描")}</button>}
+      <button type="button" className="scanner-text-button full" onClick={toggleText}>{immersive && <ClipboardPaste size={18}/>}{textMode ? t("返回扫码") : immersive && purpose === "connect" ? t("粘贴连接信息") : t("粘贴配对信息")}</button>
     </div>
   </CreationDialog>;
 }

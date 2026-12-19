@@ -42,6 +42,7 @@ import { AndroidUpdates } from "./AndroidUpdates.js";
 import { MobileLockSettings } from "./MobileLock.js";
 import { NotificationSettings, DesktopPreferences } from "./NotificationSettings.js";
 import { PendingPairings } from "./PendingPairings.js";
+import { requestPhoneCamera, type CameraRequest } from "./camera-stream.js";
 import { PairingScanner } from "./PairingCode.js";
 import { DeviceName } from "./RoutesEditor.js";
 import { PlatformIcon, SettingsGroupHeading, SettingsScope, platformName } from "./SettingsParts.js";
@@ -172,6 +173,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
   // Pairing flow. `added` outlives the flow so the approved device stays marked;
   // `reveal` lands on it once, after the flow closes and the list contains it.
   const [wizard, setWizard] = useState(initialPairingStep !== undefined), [step, setStep] = useState<number>(initialPairingStep ?? 0), [approvedHere, setApprovedHere] = useState(false), [added, setAdded] = useState<string>();
+  const camera = useRef<CameraRequest>(undefined);
   const addButton = useRef<HTMLButtonElement>(null), stepHeading = useRef<HTMLHeadingElement>(null), deviceList = useRef<HTMLDivElement>(null), reveal = useRef(false);
   const locale = localeIntlTag(activeLocale);
 
@@ -725,7 +727,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
           {!online && <p role="status" className="settings-offline">{t("连接恢复后即可操作")}</p>}
           <form className="pair-approve" onSubmit={(event) => { event.preventDefault(); approve(); }}>
             <input required inputMode="numeric" autoComplete="off" spellCheck={false} maxLength={32} disabled={busy || !online} aria-label={t("新设备配对码")} placeholder={t("输入新设备的 8 位配对码")} pattern="[0-9]{8}" value={code} onChange={(e) => setCode(e.target.value.replace(/[^0-9]/g, "").slice(0, 8))}/>
-            <button type="button" className="secondary" disabled={busy || !online} onClick={(event) => { event.currentTarget.focus(); setScan(true); }}><ScanLine size={16}/>{t("扫描新设备配对码")}</button>
+            <button type="button" className="secondary" disabled={busy || !online} onClick={(event) => { event.currentTarget.focus(); camera.current = requestPhoneCamera(); setScan(true); }}><ScanLine size={16}/>{t("扫描新设备配对码")}</button>
             <button className="primary" type="submit" disabled={!approving && (busy || !online || state.user?.role !== "owner" || !pairingCode.test(code))} aria-disabled={approving || undefined}>{approving ? t("正在确认…") : t("确认配对")}</button>
           </form>
           {message("pair")}
@@ -743,7 +745,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
         {step === 1 && approvedHere && <button type="button" className="secondary pairing-forward" disabled={busy} onClick={() => setStep(2)}>{t("下一步")}<ChevronRight size={16}/></button>}
         {step === 2 && <button type="button" className="primary pairing-forward" onClick={closeWizard}>{t("完成")}</button>}
       </div>
-      {scan && <PairingScanner purpose="approve" close={() => setScan(false)} receive={(payload) => {
+      {scan && <PairingScanner purpose="approve" camera={camera.current} close={() => setScan(false)} receive={(payload) => {
         if (payload.kind !== "approve") throw new Error(t("这是连接二维码。请扫描新设备上显示的配对码二维码。"));
         if (payload.hubPublicKey !== connection.identity.hubPublicKey) throw new Error(t("这个配对码属于另一台主机，不能在这里确认。"));
         setCode(payload.code); setFeedback({ area: "pair", text: () => t("已读取配对码。核对与新设备上显示的数字一致后，点「确认配对」。") });

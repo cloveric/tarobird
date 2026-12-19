@@ -22,7 +22,7 @@ for (const name of ["Direct", "Tailscale"] as const) test(`${name} offline QR re
     await openSettings(page, "connection");
     await page.getByLabel("主机的直连地址（可选）", { exact: true }).fill(original);
     await page.getByRole("button", { name: "保存线路", exact: true }).click();
-    await expect(page.getByRole("status")).toContainText("线路已保存");
+    await expect(page.getByRole("status").filter({ hasText: "线路已保存" })).toBeVisible();
     await page.getByRole("button", { name: "取消", exact: true }).click();
     await page.getByRole("button", { name: "扫描二维码更新连接", exact: true }).click();
     const scan = page.getByRole("dialog", { name: "扫描配对二维码", exact: true });
@@ -72,7 +72,7 @@ test("v2 multi-candidate QR repair displays every added direct URL in confirmati
     await openSettings(page, "connection");
     await page.getByLabel("主机的直连地址（可选）", { exact: true }).fill(original);
     await page.getByRole("button", { name: "保存线路", exact: true }).click();
-    await expect(page.getByRole("status")).toContainText("线路已保存");
+    await expect(page.getByRole("status").filter({ hasText: "线路已保存" })).toBeVisible();
     await page.getByRole("button", { name: "取消", exact: true }).click();
     await page.getByRole("button", { name: "扫描二维码更新连接", exact: true }).click();
     const scan = page.getByRole("dialog", { name: "扫描配对二维码", exact: true });

@@ -86,7 +86,7 @@
     max-height: calc(var(--shell-height) - max(20px, var(--app-safe-top)) - 12px);
   }
 
-  :root dialog.creation-dialog:not(.mobile-settings-dialog):not(.phone-creation-page):not(.conversation-files):not(.conversation-details-phone):not(.markdown-table-dialog):not(.run-details):not(.device-detail):not(.prompt-queue-panel):not(.diff-viewer) {
+  :root dialog.creation-dialog:not(.mobile-settings-dialog):not(.phone-creation-page):not(.conversation-files):not(.conversation-details-phone):not(.markdown-table-dialog):not(.run-details):not(.device-detail):not(.prompt-queue-panel):not(.diff-viewer):not(.is-immersive) {
     max-width: calc(100% - var(--app-safe-left) - var(--app-safe-right));
     max-height: calc(var(--shell-height) - max(20px, var(--app-safe-top)) - 12px);
     margin-left: auto;

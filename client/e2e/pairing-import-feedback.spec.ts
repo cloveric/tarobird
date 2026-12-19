@@ -76,7 +76,7 @@ for (const os of ["ios", "android"]) test(`QR image, cancelled replacement and r
   const change = page.getByRole("button", { name: "更换连接信息", exact: true });
   await change.click();
   // A phone starts over with its camera; pasting is one step away.
-  await page.getByRole("button", { name: "粘贴配对信息", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "粘贴连接信息", exact: true }).click();
   await page.getByLabel("配对信息", { exact: true }).fill("not a pairing code");
   await page.getByRole("button", { name: "使用配对信息", exact: true }).click();
   await expect(page.getByRole("dialog").getByRole("alert")).toBeVisible();
@@ -86,7 +86,7 @@ for (const os of ["ios", "android"]) test(`QR image, cancelled replacement and r
   await expect(page.getByLabel("设备名称", { exact: true })).toHaveValue("我的手机");
   expect(admissions).toEqual([]);
   await change.click();
-  await page.getByRole("button", { name: "粘贴配对信息", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "粘贴连接信息", exact: true }).click();
   await page.getByLabel("配对信息", { exact: true }).fill(importedLink("https://192.168.1.101:8788"));
   await page.getByRole("button", { name: "使用配对信息", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
