@@ -12,11 +12,11 @@ import { t, useLocale } from "./i18n.js";
 type ConnectPayload = Extract<PairingPayload, { kind: "connect" }>;
 /** Route preparation and invitation issuance are independent: this component
  * never prepares listeners or changes network settings. No static-QR fallback. */
-export function ConnectionInviteCode({ connection, payload, browserUrl, hideQr = false }: { connection?: HubConnection; payload: ConnectPayload; browserUrl?: string; hideQr?: boolean }) {
+export function ConnectionInviteCode({ connection, payload, browserUrl, hideQr = false, claimed }: { connection?: HubConnection; payload: ConnectPayload; browserUrl?: string; hideQr?: boolean; claimed?: (inviteId: string) => void }) {
   useLocale();
-  return connection ? <ConnectedInvite key={connection.identity.deviceId + payload.hubPublicKey} connection={connection} payload={payload} browserUrl={browserUrl} hideQr={hideQr}/> : <p role="status" className="settings-note">{t("连接主机并取得管理权限后，才能生成限时连接码。")}</p>;
+  return connection ? <ConnectedInvite key={connection.identity.deviceId + payload.hubPublicKey} connection={connection} payload={payload} browserUrl={browserUrl} hideQr={hideQr} claimed={claimed}/> : <p role="status" className="settings-note">{t("连接主机并取得管理权限后，才能生成限时连接码。")}</p>;
 }
-function ConnectedInvite({ connection, payload, browserUrl, hideQr = false }: { connection: HubConnection; payload: ConnectPayload; browserUrl?: string; hideQr?: boolean }) {
+function ConnectedInvite({ connection, payload, browserUrl, hideQr = false, claimed }: { connection: HubConnection; payload: ConnectPayload; browserUrl?: string; hideQr?: boolean; claimed?: (inviteId: string) => void }) {
   const state = useSyncExternalStore(notify => connection.subscribe(notify), () => connection.state);
   const available = state.status === "online" && state.user?.role === "owner" && !!state.pairingInvitesAvailable && connection.identity.hubPublicKey === payload.hubPublicKey;
   const [issued, setIssued] = useState<PairingInviteIssued & { received: number; mono: number }>();
@@ -63,9 +63,10 @@ function ConnectedInvite({ connection, payload, browserUrl, hideQr = false }: { 
   useEffect(() => {
     if (!issued || !available || phase !== "available") return;
     let live = true, polling = false;
-    const timer = setInterval(() => setTick(value => value + 1), 1000);
+    const hidden = () => document.visibilityState === "hidden";
+    const timer = setInterval(() => { if (!hidden()) setTick(value => value + 1); }, 1000);
     const check = () => {
-      if (polling) return; polling = true;
+      if (polling || hidden()) return; polling = true;
       void connection.http(PAIRING_INVITES_PATH, { signal: timeoutSignal(8000) }).then(raw => {
         if (!live) return;
         const status = pairingInviteListSchema.parse(raw).invites.find(item => item.id === issued.id);
@@ -75,8 +76,12 @@ function ConnectedInvite({ connection, payload, browserUrl, hideQr = false }: { 
     };
     check();
     const poll = setInterval(check, 4000);
-    return () => { live = false; clearInterval(timer); clearInterval(poll); };
+    // Nobody reads the code in the background. Coming back asks at once.
+    const returned = () => { if (hidden()) return; setTick(value => value + 1); check(); };
+    document.addEventListener("visibilitychange", returned);
+    return () => { live = false; clearInterval(timer); clearInterval(poll); document.removeEventListener("visibilitychange", returned); };
   }, [connection, issued, available, phase]);
+  useEffect(() => { if (phase === "claimed" && issued) claimed?.(issued.id); }, [phase, issued, claimed]);
   // Wall time accounts for sleeping; monotonic time prevents a clock rollback
   // from extending the displayed lifetime. The Host is the final authority.
   void tick;

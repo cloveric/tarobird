@@ -19,7 +19,7 @@ import "./device-invite.css";
 
 /** Displaying an invite only reads existing routes. Opening a listener remains
  * an explicit action in DesktopHostInvite; never restart a host to show a QR. */
-export function DeviceInviteCode({ connection, localHost, busyChange }: { connection: HubConnection; localHost: boolean; busyChange?: (busy: boolean) => void }) {
+export function DeviceInviteCode({ connection, localHost, busyChange, claimed }: { connection: HubConnection; localHost: boolean; busyChange?: (busy: boolean) => void; claimed?: (inviteId: string) => void }) {
   useLocale();
   const state = useSyncExternalStore(notify => connection.subscribe(notify), () => connection.state);
   const key = connection.identity.hubPublicKey!;
@@ -182,7 +182,7 @@ export function DeviceInviteCode({ connection, localHost, busyChange }: { connec
         </div>
       </div> : <>
         {chosenCaution && <p role="status" className="settings-note">{chosenCaution}</p>}
-        <ConnectionInviteCode connection={connection} browserUrl={targetMode === "browser" ? chosen.url : undefined} hideQr={targetMode === "browser" && chosenIsLoopback} payload={connectionPairingPayload(key, inviteRoutes, connection.identity.deployment, chosen.url, { version: multiAddress && targetMode === "app" ? 2 : 1 })}/>
+        <ConnectionInviteCode connection={connection} claimed={claimed} browserUrl={targetMode === "browser" ? chosen.url : undefined} hideQr={targetMode === "browser" && chosenIsLoopback} payload={connectionPairingPayload(key, inviteRoutes, connection.identity.deployment, chosen.url, { version: multiAddress && targetMode === "app" ? 2 : 1 })}/>
       </>}
       {!chosenBlockedByTlsConflict && !selfCheckPending && directInviteCount > 1 && <p className="settings-note pairing-multi-note" role="status">{t("二维码已包含 {0} 个可用候选地址{1}，新设备会同时尝试并选择最快的一条。", directInviteCount, relays.length ? t("和备用中转") : "")}</p>}
       {canOfferMultiAddress && <label className="pairing-qr-compat"><input type="checkbox" checked={multiAddress} onChange={(e) => setMultiAddress(e.target.checked)}/><span>{t("加入多个候选地址（仅适用于高于 1.6.0 的 App）")}</span></label>}

@@ -38,7 +38,7 @@ for (const approvalView of ["foreground", "background", "controller-only", "netw
     await page.reload();
     await expect(page.getByLabel("配对码", { exact: true })).toHaveText(code, { timeout: 20000 });
     if (approvalView === "background") await page.getByRole("button", { name: "返回会话", exact: true }).click();
-    await phone.getByRole("button", { name: "已扫码，输入配对码", exact: true }).click();
+    // The used invitation asks the phone for the code by itself.
     await phone.getByLabel("新设备配对码", { exact: true }).fill(code);
     await phone.getByRole("button", { name: "确认配对", exact: true }).click();
     const join = page.getByRole("dialog", { name: "加入网络", exact: true });

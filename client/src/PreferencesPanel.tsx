@@ -172,6 +172,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
   // Pairing flow. `added` outlives the flow so the approved device stays marked;
   // `reveal` lands on it once, after the flow closes and the list contains it.
   const [wizard, setWizard] = useState(initialPairingStep !== undefined), [step, setStep] = useState<number>(initialPairingStep ?? 0), [approvedHere, setApprovedHere] = useState(false), [added, setAdded] = useState<string>();
+  const [codeShown, setCodeShown] = useState(!initialPairingStep), claimedInvite = useRef<string>(undefined);
   const addButton = useRef<HTMLButtonElement>(null), stepHeading = useRef<HTMLHeadingElement>(null), deviceList = useRef<HTMLDivElement>(null), reveal = useRef(false);
   const locale = localeIntlTag(activeLocale);
 
@@ -407,14 +408,21 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
     if (busyRef.current) return;
     // A receipt belongs to the last flow; an unconfirmed result stays until acted on.
     if (feedback?.area === "pair" && !feedback.error) setFeedback(undefined);
-    reveal.current = false; setStep(firstStep); setApprovedHere(false); setWizard(true);
+    reveal.current = false; setCodeShown(firstStep === 0); setStep(firstStep); setApprovedHere(false); setWizard(true);
   };
+  // A new device that used the code now shows its own. Each invitation moves
+  // the owner on once; going back to the code stays possible.
+  const inviteClaimed = useCallback((inviteId: string) => {
+    if (claimedInvite.current === inviteId) return;
+    claimedInvite.current = inviteId; setStep(current => current === 0 ? 1 : current);
+  }, []);
   const closeWizard = () => {
     if (busyRef.current || inviteBusy) return;
     reveal.current = approvedHere && !!added; setScan(false); setWizard(false); if (initialPairingStep !== undefined) close();
   };
   const wizardBack = () => {
     if (busyRef.current || inviteBusy) return;
+    if (step === 1) setCodeShown(true);
     if (step > 0) setStep(step - 1); else closeWizard();
   };
   const approve = () => {
@@ -711,15 +719,17 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
         </div>
         <p className="pairing-host"><SettingsScope kind="host" host={hostName}/>{keyTail && <span>{t("身份公钥尾号 {0}", keyTail)}</span>}</p>
         {step < 2 && online && <PendingPairings connection={connection} confirm={step === 0 && !inviteBusy ? () => setStep(1) : undefined}/>}
-        <div hidden={step !== 0}>
+        {/* Mounting the code issues an invitation, so it waits until the code is
+            first shown. After that it stays mounted: unmounting revokes it. */}
+        {codeShown && <div hidden={step !== 0}>
           <p className="pairing-instruction">{t("在新手机、平板或电脑打开 TaroBird，选择「扫描连接二维码」。")}</p>
           {networkFailed && <p role="alert" className="settings-warning">{t("本机已准备好，网络尚未创建。请在「设备与网络」中重试。")}</p>}
           {localRoutes && localHostIdentity.resolved && !desktopLocalHost && <p className="settings-warning">{t("已保存的线路中有本机地址（如 127.0.0.1、localhost），只有这台设备能用，新设备无法通过它连接。")}</p>}
           {connection.identity.hubPublicKey ? <div className="settings-invite">
-            {!localHostIdentity.resolved ? <p role="status">{t("正在确认本机身份，暂不修改连接线路。")}{localHostIdentity.failed && <button onClick={localHostIdentity.retry}>{t("重试")}</button>}</p> : <DeviceInviteCode connection={connection} localHost={desktopLocalHost} busyChange={setInviteBusy}/> }
+            {!localHostIdentity.resolved ? <p role="status">{t("正在确认本机身份，暂不修改连接线路。")}{localHostIdentity.failed && <button onClick={localHostIdentity.retry}>{t("重试")}</button>}</p> : <DeviceInviteCode connection={connection} localHost={desktopLocalHost} busyChange={setInviteBusy} claimed={inviteClaimed}/> }
             <details><summary>{t("主机身份信息")}</summary><input aria-label={t("主机身份公钥")} readOnly value={connection.identity.hubPublicKey} onFocus={(event) => event.currentTarget.select()}/><p className="muted">{t("二维码包含主机地址、身份和 5 分钟有效的邀请；新设备仍需你确认授权。")}</p></details>
           </div> : <p role="alert" className="settings-warning">{t("暂时无法显示此主机的连接信息，请稍后重试。")}</p>}
-        </div>
+        </div>}
         {step === 1 && <>
           <p className="pairing-instruction">{t("新设备会显示 8 位配对码和对应的二维码，5 分钟内有效，只能使用一次。扫描它，或在下面输入这 8 位数字。")}</p>
           {!online && <p role="status" className="settings-offline">{t("连接恢复后即可操作")}</p>}

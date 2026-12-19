@@ -40,7 +40,7 @@ test("a paired phone shares a connection and confirms a new computer without the
     const pending = page.getByRole("region", { name: "等待确认的设备" });
     await expect(pending).toContainText("旅途中的 MacBook Pro", { timeout: 12000 });
     expect(((await hub.store.devices("owner")).filter(device => device.id !== "pairing_fixture_owner")).length).toBe(existingDevices);
-    await pending.getByRole("button", { name: "输入配对码确认", exact: true }).click();
+    // The used invitation asks this phone for the code by itself.
     await page.getByLabel("新设备配对码", { exact: true }).fill(code);
     await page.getByRole("button", { name: "确认配对", exact: true }).click();
     await expect(page.getByRole("heading", { name: "新设备自动连接" })).toBeVisible();
