@@ -1,5 +1,6 @@
 import { ZodError } from "zod";
 import { defaultNetworkName } from "./network-name.js";
+import { NetworkJoinDialog, type JoinHost } from "./NetworkJoinDialog.js";
 import { platformName } from "./SettingsParts.js";
 import { DesktopHostInvite } from "./DesktopHostInvite.js";
 import { HostAddressSyncHelp } from "./HostAddressSyncHelp.js";
@@ -11,7 +12,7 @@ import { canOfferDesktopJoin } from "./desktop-join-intent.js";
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { LocalHostStartButton, LocalHostStartError, type LocalHostStartControl } from "./LocalHostStart.js";
 import type { LocalHostRunState, LocalHostStopControl } from "./local-host-run.js";
-import { ArrowRight, Check, ChevronRight, Globe, Link, LoaderCircle, Monitor, MonitorSmartphone, Pencil, Plus, Power, QrCode, RefreshCw, ShieldCheck, SlidersHorizontal } from "lucide-react";
+import { Check, ChevronRight, Globe, Link, LoaderCircle, Monitor, MonitorSmartphone, Pencil, Plus, Power, QrCode, RefreshCw, ShieldCheck, SlidersHorizontal } from "lucide-react";
 import type { NetworkHost, NetworkManifest, NetworkView } from "../../src/client-protocol/private-network.js";
 import { PRIVATE_NETWORK_RECOVERY_CAPABILITY, sharedRoutesSchema, unreadyRecoveryHosts } from "../../src/client-protocol/private-network.js";
 import { hostNameSchema, hostProfileSchema, type HostProfileState } from "../../src/client-protocol/host-profile.js";
@@ -139,7 +140,7 @@ export function NetworkManager({ entries, browserUnavailablePeers, close, addHos
   const [joining, setJoining] = useState<NetworkJoinAttempt>();
   const attempt = useRef<NetworkJoinAttempt | undefined>(undefined);
   const [consent, setConsent] = useState(false);
-  const joinRouteHintId = useId(), connectionsScopeId = useId();
+  const connectionsScopeId = useId();
   const [details, setDetails] = useState<string>();
   // `original` is the host name read when editing began; only the user's own
   // edits make the draft dirty, never a rename arriving from another device.
@@ -257,6 +258,8 @@ export function NetworkManager({ entries, browserUnavailablePeers, close, addHos
   const changedEntry = entries.find(entry => entry.host.publicKey === networkChange?.sourceKey);
   const changedManifest = networkChange?.view.sync === "removed" ? undefined : networkChange?.view.membership?.manifest;
   const publicRoutes = (entry: ConnectedHost | undefined) => connectionOf(entry)?.state.network?.host.routes ?? [];
+  const joinHost = (entry: ConnectedHost): JoinHost => ({ publicKey: entry.host.publicKey, name: hostName(entry), routes: publicRoutes(entry), manageable: !!canManage(entry), connection: connectionOf(entry) });
+  const ownDevice = (device: { host: string; id: string }) => entries.some(entry => entry.host.publicKey === device.host && entry.connection?.identity.deviceId === device.id);
   const directCandidates = (() => {
     if (!routesEntry) return [];
     const seen = new Set<string>();
@@ -322,8 +325,6 @@ export function NetworkManager({ entries, browserUnavailablePeers, close, addHos
     const value = newJoinAttempt(joiningNetwork, joining.sourceKey, joining.recover && joining.generation ? { generation: joining.generation } : undefined);
     attempt.current = value; setJoining(value);
   }, [joiningNetwork, consent, busy, joining]);
-  const nextJoinRoute = [source, joinAuthority].find((entry): entry is ConnectedHost => !!entry && !publicRoutes(entry).length);
-  const joinRoutesReady = !!source && !!joinAuthority && !nextJoinRoute;
   const changed = async () => { await joined?.(); onChanged?.(); };
 
   async function run(work: () => Promise<void>) {
@@ -364,6 +365,7 @@ export function NetworkManager({ entries, browserUnavailablePeers, close, addHos
     const value = prior?.networkId === network.id && prior.authorityKey === network.authorityKey && prior.sourceKey === entry.host.publicKey && !prior.recover && (!prior.proposal || prior.proposal.proposal.expiresAt > Date.now()) ? prior : newJoinAttempt(network, entry.host.publicKey);
     attempt.current = value; setJoining(value); setConsent(false); setError("");
   }
+  function openCreate(entry: ConnectedHost) { setCreateHost(entry.host.publicKey); setNetworkName(defaultNetworkName()); setCreateBlocked(""); setCreate(true); setError(""); }
   function startRecover(host: NetworkHost, entry: ConnectedHost, generation = hostGen(host) + 1) {
     if (!network) return;
     setRoutesSuccess(undefined);
@@ -464,6 +466,12 @@ export function NetworkManager({ entries, browserUnavailablePeers, close, addHos
     // The signed join already succeeded. Other hosts can be briefly unavailable;
     // a background refresh must not turn that success into a failed admission.
     await Promise.allSettled([refresh(), changed()]);
+  }
+  /** 「暂不加入」: no request was made, so there is nothing to withdraw. */
+  function declineJoin() {
+    const key = joining?.sourceKey;
+    attempt.current = undefined; setJoining(undefined); setConsent(false); setError("");
+    if (key) joinCancelled?.(key);
   }
   /** Withdraws the open request of `entry`, which only that host can do. A host
    * that still has a network of its own keeps it; its request just expires. */
@@ -629,7 +637,7 @@ export function NetworkManager({ entries, browserUnavailablePeers, close, addHos
     {joinSuccess && <p role="status" className="settings-feedback">{joinSuccess}</p>}
     {routesSuccess && network?.id === routesSuccess.id && network.authorityKey === routesSuccess.authorityKey && <p role="status" className="settings-feedback">{routesSuccess.text}</p>}
     {initialTarget && !initialTargetView && <p role="status" className="network-note">{connectionOf(initialTarget)?.state.status !== "online" ? t("请等待目标主机恢复连接，再继续加入。") : connectionOf(initialTarget)?.state.networkAvailable === false ? t("请确认目标主机已升级到支持组网的版本，且当前设备拥有管理权限。") : t("正在读取目标主机的网络信息…")}</p>}
-    {initialMissingNetwork && <section className="network-onboarding-note"><h3>{t("连接已确认，主机尚未组网")}</h3><p>{t("已连接「{0}」，但这台主机还没有可加入的网络。", hostName(initialTarget!))}</p>{canManage(initialTarget) && initialTargetView?.sync === "standalone" ? <button type="button" className="primary" disabled={busy} onClick={() => { setCreateHost(initialTarget!.host.publicKey); setNetworkName(defaultNetworkName(hostName(initialTarget!))); setCreate(true); }}>{t("在「{0}」创建网络", hostName(initialTarget!))}</button> : <p>{connectionOf(initialTarget)?.state.status !== "online" ? t("请等待目标主机恢复连接，再继续加入。") : t("请确认目标主机已升级到支持组网的版本，且当前设备拥有管理权限。")}</p>}</section>}
+    {initialMissingNetwork && <section className="network-onboarding-note"><h3>{t("连接已确认，主机尚未组网")}</h3><p>{t("已连接「{0}」，但这台主机还没有可加入的网络。", hostName(initialTarget!))}</p>{canManage(initialTarget) && initialTargetView?.sync === "standalone" ? <button type="button" className="primary" disabled={busy} onClick={() => { openCreate(initialTarget!); }}>{t("在「{0}」创建网络", hostName(initialTarget!))}</button> : <p>{connectionOf(initialTarget)?.state.status !== "online" ? t("请等待目标主机恢复连接，再继续加入。") : t("请确认目标主机已升级到支持组网的版本，且当前设备拥有管理权限。")}</p>}</section>}
     {(refreshError || error) && !create && !joining && !details && !routesFor && !routesOverview && !confirm && !reinstateConfirm && !networkChange && <p role="alert" className="error-text network-overview-error">{error || refreshError}</p>}
     {entries.filter(entry => !entry.host.networkBlocked && connectionOf(entry)?.state.networkChange).map(entry => <div className="network-notice" key={entry.host.publicKey}><span>{hostName(entry)} · {connectionOf(entry)!.state.networkChange!.membership && connectionOf(entry)!.state.networkChange!.sync !== "removed" ? t("主机的网络已变更") : t("已退出网络")}</span><button type="button" className="network-secondary" disabled={busy} onClick={() => { setNetworkChange({ sourceKey: entry.host.publicKey, view: structuredClone(connectionOf(entry)!.state.networkChange!) }); setChangeConsent(false); setError(""); }}>{t("查看变更")}</button></div>)}
     {network ? <>
@@ -674,6 +682,8 @@ export function NetworkManager({ entries, browserUnavailablePeers, close, addHos
             <button type="button" className="network-secondary" disabled={busy || !canManage(authority)} aria-describedby={authorityNotice ? authorityNoticeId : undefined} onClick={() => startJoin(entry)}>{isPendingRecover ? t("恢复加入") : t("加入网络")}</button>
           </div>;
         })}</div>
+        {/* Not joining leaves this computer without a network; phones need one to reach its Bots. */}
+        {localEntry && candidates.includes(localEntry) && ready.includes(localEntry) && <div className="network-own-network"><span>{t("不加入也可以，单独为这台电脑创建一个网络。")}</span><button type="button" className="network-text-button" disabled={busy} onClick={() => openCreate(localEntry)}>{t("创建网络")}</button></div>}
       </section>}
       {!!unjoined.length && <section className="network-members" aria-label={t("未加入网络")}>
         <header><h3>{t("未加入网络")}</h3></header>
@@ -716,7 +726,7 @@ export function NetworkManager({ entries, browserUnavailablePeers, close, addHos
       <section className="network-empty">
         <div className="network-empty-head"><Globe size={20} aria-hidden="true"/><h3 ref={overviewHeading} tabIndex={-1}>{standalone.length ? t("还没有组网") : t("还没有连接主机")}</h3>{!!entries.length && refreshButton}</div>
         <p>{standalone.length ? t("组网后，各主机的 Bot 会出现在同一个列表里；Bot、对话和文件仍保存在原来的电脑上。") : t("先连接一台运行 TaroBird 的电脑，再创建网络。")}</p>
-        {standalone.length || entries.length ? <button type="button" className="primary" disabled={!ready.length || busy} onClick={() => { const preferred = initialTarget && ready.includes(initialTarget) ? initialTarget : ready.find(entry => entry.host.publicKey === initialHostKey) ?? ready[0]!; setCreateHost(preferred.host.publicKey); setNetworkName(defaultNetworkName(hostName(preferred))); setCreateBlocked(""); setCreate(true); setError(""); }}>{t("创建网络")}</button>
+        {standalone.length || entries.length ? <button type="button" className="primary" disabled={!ready.length || busy} onClick={() => { const preferred = initialTarget && ready.includes(initialTarget) ? initialTarget : ready.find(entry => entry.host.publicKey === initialHostKey) ?? ready[0]!; openCreate(preferred); }}>{t("创建网络")}</button>
           : <button type="button" className="primary" disabled={busy} onClick={addHost}><Plus size={16} aria-hidden="true"/>{t("连接主机")}</button>}
         {(standalone.length || entries.length) && !ready.length ? <p className="network-note">{!standalone.length ? t("先添加一台运行 TaroBird 的电脑，再创建网络。") : !standalone.some(entry => entry.connection?.state.status === "online") ? t("暂无已连接的主机，请先恢复连接。") : standalone.some(entry => entry.connection?.state.status === "online" && entry.connection.state.user && entry.connection.state.user.role !== "owner") ? t("此设备没有网络管理权限，请使用已授权的管理设备创建网络。") : standalone.some(entry => entry.connection?.state.status === "online" && entry.connection.state.networkAvailable === false) ? t("已连接的主机需要更新后才能创建网络。") : t("正在读取主机状态，请稍后刷新。")}</p> : null}
       </section>
@@ -747,46 +757,22 @@ export function NetworkManager({ entries, browserUnavailablePeers, close, addHos
       <footer className="network-actions"><button type="button" disabled={busy} onClick={() => { setCreate(false); setError(""); }}>{t("取消")}</button><button type="submit" className="primary" disabled={busy || !networkName.trim() || !ready.some(entry => entry.host.publicKey === createHost)}>{busy ? t("处理中…") : t("创建网络")}</button></footer>
     </form></CreationDialog>}
 
-    {joining && source && <CreationDialog mobilePage title={joining.recover ? t("恢复加入网络") : t("加入网络")} close={() => { setJoining(undefined); setError(""); }} closeLabel={t("返回设备与网络")} back showHost={false} busy={busy || preparingLocal} className="network-subpage">
-      {initialJoin && <p className="network-note">{joining.recover ? t("手机已确认连接。最后一步：将这台电脑恢复加入网络，原有 Bot 和数据会保留。") : t("手机已确认连接。最后一步：让这台电脑作为主机加入网络。")}</p>}
-      <div className="network-direction">
-        <div><small>{t("主机")}</small><strong>{hostName(source)}</strong><span>{fingerprint(source.host.publicKey)}</span></div>
-        <ArrowRight size={18} aria-hidden="true"/>
-        <div><small>{t("网络")}</small><strong>{joiningNetwork?.name ?? t("我的网络")}</strong><span>{t("协调 {0}", joinAuthority ? hostName(joinAuthority) : t("协调主机"))} · {fingerprint(joining.authorityKey)}</span></div>
-      </div>
-      {joining.recover ? <div className="network-recovery-lead" role="note">
+    {joining && source && <NetworkJoinDialog attempt={joining} network={joiningNetwork} source={joinHost(source)} authority={joinAuthority && joinHost(joinAuthority)} localHostKey={localHostKey}
+      pairedWith={initialJoin && initialTarget ? hostName(initialTarget) : undefined} ownDevice={ownDevice} fingerprint={fingerprint}
+      hostNote={host => { const entry = entryOf(host.publicKey); return isOnline(host, entry) ? t("在线") : entry?.connection?.state.status === "connecting" ? t("连接中…") : entry?.connection ? t("离线") : t("未连接"); }}
+      leavesOwnNetwork={currentNetwork(source)?.authorityKey === source.host.publicKey}
+      recoveryLead={<div className="network-recovery-lead" role="note">
         <p>{t("「{0}」此前曾退出或被移出「{1}」。恢复加入后，主机上的 Bot、对话和文件保留原位；此前撤销的旧设备授权不会自动恢复。", hostName(source), joiningNetwork?.name ?? t("我的网络"))}</p>
         <p>{joiningReinstated
           ? t("协调主机「{0}」已允许这台主机重新加入，确认后将完成加入。", joinAuthority ? hostName(joinAuthority) : t("协调主机"))
           : canManage(joinAuthority)
             ? t("确认后，将先在协调主机「{0}」明确允许恢复，再让这台主机重新加入。", joinAuthority ? hostName(joinAuthority) : t("协调主机"))
             : t("协调主机「{0}」尚未允许恢复。请先在协调主机的「设备与网络」允许它重新加入。", joinAuthority ? hostName(joinAuthority) : t("协调主机"))}</p>
-      </div>
-        : <p className="network-note">{t("加入后，两边已授权的设备都能访问网络内的 Bot 和对话。主机上的历史和文件保留原位。")}</p>}
-      {currentNetwork(source)?.authorityKey === source.host.publicKey && <p className="network-note network-caution">{t("「{0}」将离开原来的单主机网络，改由「{1}」协调。请确认加入方向正确。", hostName(source), joinAuthority ? hostName(joinAuthority) : t("协调主机"))}</p>}
-      {joining.reviewedManifest && <details open={!!initialJoin} className="network-review-members"><summary>{t("查看网络成员和已授权设备")}</summary><ul>{joining.reviewedManifest.hosts.filter(host => !host.revoked).map(host => <li key={host.publicKey}>{host.name} · {fingerprint(host.publicKey)}{host.state === "pending" ? " · " + t("待完成加入") : ""}</li>)}{joining.reviewedManifest.devices.filter(device => !device.revoked).map(device => <li key={`${device.host}:${device.id}`}>{device.name} · {platformName(device.platform)}</li>)}</ul></details>}
-      <section className="network-join-routes" aria-label={t("连接线路")}>
-        <h4>{t("连接线路")}</h4>
-        {[source, joinAuthority].filter((entry): entry is ConnectedHost => !!entry).map(entry => <div className="network-join-route" key={entry.host.publicKey}>
-          <div className="network-join-route-head"><strong>{hostName(entry)}</strong>{tags(entry.host.publicKey)}<span className="network-route-state" data-ready={!!publicRoutes(entry).length}>{publicRoutes(entry).length ? <><Check size={13} aria-hidden="true"/>{t("已共享 {0} 条线路", publicRoutes(entry).length)}</> : t("尚未共享线路")}</span></div>
-          {!publicRoutes(entry).length && entry.host.publicKey === localHostKey
-            ? <DesktopHostInvite hubKey={entry.host.publicKey} connection={connectionOf(entry)} purpose="network" disabled={busy} busyChange={setPreparingLocal}/>
-            : <><div className="network-sync-actions"><button type="button" className="network-secondary" disabled={busy || preparingLocal} onClick={() => { setRoutesFor(entry.host.publicKey); setError(""); }}>{t("检查或同步地址")}</button><HostAddressSyncHelp/></div>{entry.host.publicKey === localHostKey && <details><summary>{t("更换本机连接方式")}</summary><DesktopHostInvite hubKey={entry.host.publicKey} connection={connectionOf(entry)} purpose="network" disabled={busy} busyChange={setPreparingLocal}/></details>}</>}
-        </div>)}
-        <p className="network-note">{t("这台设备能连上，不代表主机之间互通。共享只是把地址告诉网络成员，不检测连通，也不部署中转。")}</p>
-      </section>
-      {!joinAuthority ? <p className="network-note" role="status">{t("尚未连接协调主机。请检查它是否在线，并刷新网络；已有授权会自动恢复。若从未连接过它，请先通过「连接另一台主机」完成配对。")}</p> : !canManage(joinAuthority) ? <p className="network-note" role="status">{managementNotice(joinAuthority, hostName(joinAuthority))}</p> : null}
-      <p className="network-note">{t("手机将自动发现这台主机，无需再次扫码。")}</p>
-      {!joinRoutesReady && <p id={joinRouteHintId} role="status" className="network-note">{nextJoinRoute ? t("还差一步：请先准备或共享「{0}」的连接线路。", hostName(nextJoinRoute)) : t("还差一步：请先准备或共享上方缺少的连接线路。")}</p>}
-      {joinRecoveryBlocker && <p role="alert" className="error-text">{joinRecoveryBlocker}</p>}
-      <label className="network-consent"><input type="checkbox" checked={consent} disabled={busy || !joinRoutesReady || !!joinRecoveryBlocker} aria-describedby={!joinRoutesReady ? joinRouteHintId : undefined} onChange={event => setConsent(event.target.checked)}/><span>{joining.recover ? t("确认由协调主机允许并让「{0}」恢复加入此网络，主机上的 Bot 和数据保留原位", hostName(source)) : t("允许两边已授权的设备访问同一网络中的主机")}</span></label>
-      {joining.membership && <p role="status" className="network-note">{t("已保存加入批准，但主机之间的连接确认尚未完成。请检查两台主机共享的线路，再重试；无需重新配对。")}</p>}
-      {joining.proposal && <button type="button" className="network-text-button" disabled={busy || preparingLocal || !canManage(source)} onClick={() => void run(() => cancelJoin(source))}>{t("取消这次加入")}</button>}
-      {error && error !== joinRecoveryBlocker && <p role="alert" className="error-text">{error}</p>}
-      <footer className="network-actions"><button type="button" disabled={busy || preparingLocal} onClick={() => { setJoining(undefined); setError(""); }}>{t("返回")}</button>{nextJoinRoute
-        ? <button type="button" className="primary network-prepare-route" disabled={busy || preparingLocal || !canManage(nextJoinRoute)} aria-describedby={joinRouteHintId} onClick={() => { setRoutesFor(nextJoinRoute.host.publicKey); setError(""); }}><Link size={16}/><span>{t("准备「{0}」的连接线路", hostName(nextJoinRoute))}</span></button>
-        : <button type="button" className="primary" disabled={busy || preparingLocal || !consent || !canManage(source) || !canManage(joinAuthority) || !joinRoutesReady || !!joinRecoveryBlocker} onClick={() => void run(completeJoin)}><ShieldCheck size={16}/>{busy ? t("正在加入…") : joining.proposal ? t("重试加入") : joining.recover ? t("确认恢复加入") : t("确认加入")}</button>}</footer>
-    </CreationDialog>}
+      </div>}
+      recoveryBlocker={joinRecoveryBlocker} authorityNotice={joinAuthority ? managementNotice(joinAuthority, hostName(joinAuthority)) : ""}
+      consent={consent} setConsent={setConsent} busy={busy} preparing={preparingLocal} setPreparing={setPreparingLocal} error={error}
+      close={() => { setJoining(undefined); setError(""); }} decline={declineJoin} cancel={() => void run(() => cancelJoin(source))}
+      openRoutes={key => { setRoutesFor(key); setError(""); }} confirm={() => void run(completeJoin)}/>}
 
     {details && (detailEntry || detailHost || detailRevokedHost) && <CreationDialog mobilePage title={detailName} busy={busy || preparingLocal} close={closeDetails} closeLabel={t("返回设备与网络")} back showHost={false} className="network-subpage network-detail">
       <div className="network-detail-head">

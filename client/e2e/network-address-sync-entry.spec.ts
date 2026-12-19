@@ -172,7 +172,7 @@ for (const joining of [false, true]) test(`existing ${joining ? "join" : "detail
     if (joining) {
       await page.evaluate(() => (window as any).networkFixture.requireRouteReview(1));
       await overview(page).getByRole("button", { name: "加入网络", exact: true }).click();
-      await page.getByRole("dialog", { name: "加入网络", exact: true }).getByRole("button", { name: "准备「同名主机」的连接线路", exact: true }).click();
+      await page.getByRole("dialog", { name: /加入同一网络$/ }).getByRole("button", { name: "准备「同名主机」的连接线路", exact: true }).click();
     } else {
       await page.evaluate(() => (window as any).networkFixture.overview());
       await overview(page).locator(".network-member").nth(1).click();
@@ -180,7 +180,7 @@ for (const joining of [false, true]) test(`existing ${joining ? "join" : "detail
     }
     await review(page).getByRole("button", { name: "确认同步", exact: true }).click();
     await expect(review(page)).toHaveCount(0);
-    await expect(page.getByRole("dialog", { name: joining ? "加入网络" : "示例电脑", exact: true })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: joining ? /加入同一网络$/ : "示例电脑", exact: !joining })).toBeVisible();
     await expect(overview(page).locator(".settings-feedback")).toHaveCount(0);
     expect(await calls(page)).toHaveLength(1);
   } finally { await page.close(); await vite.close(); }

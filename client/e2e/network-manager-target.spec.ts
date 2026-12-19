@@ -19,7 +19,7 @@ test("creating a network starts on the host whose settings were opened", async (
     await create.getByRole("button", { name: "创建网络", exact: true }).click();
     await expect(create).toHaveCount(0);
     const calls = await page.evaluate(() => (window as any).networkFixture.calls);
-    expect(calls).toEqual([{ host: 1, command: { operation: "create", name: "当前工作站的网络" } }]);
+    expect(calls).toEqual([{ host: 1, command: { operation: "create", name: "我的网络" } }]);
   } finally { await page.close(); await vite.close(); }
 });
 
@@ -34,7 +34,7 @@ for (const joining of [false, true]) test(`shared route back label matches its p
     const overview = page.getByRole("dialog", { name: "设备与网络", exact: true });
     if (joining) {
       await overview.getByRole("button", { name: "加入网络", exact: true }).click();
-      await page.getByRole("dialog", { name: "加入网络", exact: true }).locator(".network-join-route").filter({ hasText: "尚未共享线路" }).getByRole("button", { name: "检查或同步地址", exact: true }).click();
+      await page.getByRole("dialog", { name: /加入同一网络$/ }).locator(".network-join-route").filter({ hasText: "尚未共享线路" }).getByRole("button", { name: "检查或同步地址", exact: true }).click();
     } else {
       await overview.locator(".network-member").nth(1).click();
       await page.getByRole("dialog", { name: "示例电脑", exact: true }).getByRole("button", { name: "同步主机地址", exact: true }).click();
@@ -42,7 +42,7 @@ for (const joining of [false, true]) test(`shared route back label matches its p
     const routes = page.getByRole("dialog", { name: "同步主机地址", exact: true });
     await routes.getByRole("button", { name: joining ? "返回加入网络" : "返回主机详情", exact: true }).click();
     await expect(routes).toHaveCount(0);
-    await expect(page.getByRole("dialog", { name: joining ? "加入网络" : "示例电脑", exact: true })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: joining ? /加入同一网络$/ : "示例电脑", exact: !joining })).toBeVisible();
     expect(await page.evaluate(() => (window as any).networkFixture.calls)).toEqual([]);
   } finally { await page.close(); await vite.close(); }
 });

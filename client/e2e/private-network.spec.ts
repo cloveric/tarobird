@@ -83,7 +83,7 @@ test('one approved device discovers three real TLS Hubs, keeps keys and messages
     await setListOption(page, '按主机分组', true);
     for(const name of ['主机一','主机二','主机三']) await expect(visible(page).getByRole('region',{name:`主机：${name}`,exact:true}).locator('.host-heading')).toHaveAttribute('aria-label',`${name}，已连接`,{timeout:30000});
     const manifest=(await a.network.view()).membership!.manifest;
-    const automatic=manifest.devices.filter(d=>d.id!=='fixture_owner' && !d.revoked);
+    const automatic=manifest.devices.filter(d=>!['fixture_owner','pairing_fixture_owner'].includes(d.id) && !d.revoked);
     expect(automatic).toHaveLength(3);
     expect(new Set(automatic.map(d=>d.publicKey)).size).toBe(3);
     expect(new Set(automatic.map(d=>d.memberId)).size).toBe(1);

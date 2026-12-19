@@ -121,7 +121,7 @@ test("connecting to another computer first joins its network, with none of its o
     await preparePairing(page, fixture.hubs[0]!);
     await page.getByRole("button", { name: "配对此设备", exact: true }).click();
     await fixture.hubs[0]!.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
-    const join = page.getByRole("dialog", { name: "加入网络", exact: true });
+    const join = page.getByRole("dialog", { name: /加入同一网络$/ });
     await expect(join).toBeVisible({ timeout: 20_000 });
     expect(await onboarding(page)).toBe("later");
     // The offered join is enough to hold back a network of its own.
@@ -129,6 +129,19 @@ test("connecting to another computer first joins its network, with none of its o
     await expect(page.getByRole("button", { name: "继续加入网络", exact: true })).toBeVisible({ timeout: 20_000 });
     expect(await membership(fixture)).toBeUndefined();
     expect(created).not.toContain("create");
+    // Declining is final for this offer, also across a restart. The computer can
+    // still get a network of its own, and nothing creates one by itself.
+    await page.getByRole("button", { name: "继续加入网络", exact: true }).click();
+    await join.getByRole("button", { name: /^暂不加入/ }).click();
+    await expect(join).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => localStorage.getItem("tarobot:desktop-join-intent:v1"))).toBeNull();
+    const own = page.locator(".network-own-network");
+    await expect(own).toContainText("不加入也可以，单独为这台电脑创建一个网络。");
+    await own.getByRole("button", { name: "创建网络", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "创建网络", exact: true }).getByLabel("网络名称", { exact: true })).toHaveValue("我的网络");
+    await page.reload(); await waitForClientOnline(page);
+    await expect(page.getByRole("button", { name: "继续加入网络", exact: true })).toHaveCount(0);
+    expect(created).toEqual([]);
   } finally { await close(); }
 });
 

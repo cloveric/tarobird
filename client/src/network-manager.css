@@ -1,6 +1,7 @@
 /* Devices & network: one primary action, a quiet overview surface and grouped
    device rows. All surfaces follow the selected palette in light and dark. */
 .creation-dialog:is(.network-manager,.network-subpage) { width: min(500px, calc(100vw - 32px)); }
+.creation-dialog.network-join-dialog { width: min(580px, calc(100vw - 32px)); padding-bottom: 0; }
 .network-note { color: var(--muted); font-size: 12.5px; line-height: 1.6; margin: 8px 0 12px; overflow-wrap: anywhere; }
 .network-caution { color: var(--orange); }
 .network-overview-error,.network-manager > .settings-feedback,.network-manager > .settings-dialog-body > .settings-feedback { margin: 0 0 12px; }
@@ -161,25 +162,74 @@
 .network-steps > li::before { content: counter(network-step); width: 22px; height: 22px; display: grid; place-items: center; border: 1px solid var(--border-strong); border-radius: 50%; color: var(--grey); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .network-add-section > .primary { min-height: 40px; display: inline-flex; align-items: center; gap: 6px; }
 
-/* Join review. */
-.network-direction { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 10px; margin: 0 0 6px; padding: 12px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
-.network-direction > div { min-width: 0; display: grid; gap: 2px; }
-.network-direction small,.network-direction span { color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; }
-.network-direction strong { font-size: 14px; overflow-wrap: anywhere; }
-.network-direction > svg { color: var(--accent); }
-.network-join-routes { margin: 14px 0 8px; }
-.network-join-route { padding: 10px 0; border-top: 1px solid var(--border); }
-.network-join-route-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
-.network-join-route-head > strong { min-width: 0; font-size: 13.5px; overflow-wrap: anywhere; }
+/* Join review: what is checked scrolls, the decision stays in reach below it. */
+.network-join-dialog { --join-tray: var(--surface); }
+:root[data-palette=mono][data-mono-accent=warm-gray] .network-join-dialog { --join-tray: #f7f4f0; }
+:root[data-palette=mono][data-mono-accent=warm-gray][data-theme=dark] .network-join-dialog { --join-tray: #26231f; }
+@media (prefers-color-scheme: dark) { :root[data-palette=mono][data-mono-accent=warm-gray][data-theme=system] .network-join-dialog { --join-tray: #26231f; } }
+.network-join-steps { display: flex; align-items: center; gap: 10px; margin: 0 0 14px; padding: 0; list-style: none; color: var(--grey); font-size: 12.5px; }
+.network-join-steps li { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.network-join-steps li + li { flex: 1; }
+.network-join-steps li + li::before { content: ""; flex: 1; height: 1px; min-width: 10px; margin-right: 3px; background: var(--border-strong); }
+.network-join-steps li[data-state=current] { color: var(--text); font-weight: 600; }
+.network-join-step-mark { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border: 1px solid var(--border-strong); border-radius: 50%; font-size: 11px; font-variant-numeric: tabular-nums; }
+.network-join-steps li[data-state=done] .network-join-step-mark { color: var(--green); }
+.network-join-steps li[data-state=current] .network-join-step-mark { background: var(--surface-alt); }
+.network-join-intro { margin: 0 0 14px; color: var(--grey); font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.network-review-members { overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-xl); background: var(--raised); }
+.network-review-members > header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; margin: 0; padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--join-tray); }
+.network-review-members > header h3 { min-width: 0; margin: 0; font-size: 13.5px; font-weight: 600; overflow-wrap: anywhere; }
+.network-review-members > header span { color: var(--grey); font-size: 12px; }
+.network-review-members ul { margin: 0; padding: 0; list-style: none; }
+.network-review-members li { display: flex; align-items: center; gap: 12px; min-height: 54px; padding: 8px 14px; }
+.network-review-members li + li { border-top: 1px solid var(--border); }
+.network-review-members li > span:last-child { min-width: 0; display: grid; gap: 2px; }
+.network-review-members li strong { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; font-size: 13.5px; font-weight: 600; overflow-wrap: anywhere; }
+.network-review-members li small { color: var(--muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.network-review-members li[data-joining] { background: var(--join-tray); }
+.network-review-members li[data-joining] .network-member-icon { background: var(--surface-alt); color: var(--text); }
+.network-joining-tag { padding: 0 8px; border: 1px solid var(--border-strong); border-radius: 999px; color: var(--grey); font-size: 11.5px; font-weight: 500; line-height: 18px; white-space: nowrap; }
+.network-review-members > p { margin: 0; padding: 9px 14px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; line-height: 1.6; }
+.network-join-tech { margin: 6px 0 0; color: var(--muted); font-size: 12.5px; }
+.network-join-tech summary { min-height: 34px; display: flex; align-items: center; gap: 8px; list-style: none; cursor: pointer; }
+.network-join-tech summary::-webkit-details-marker { display: none; }
+.network-join-tech summary::before { content: "›"; font-size: 18px; line-height: 1; transition: transform var(--t-fast) var(--ease); }
+.network-join-tech[open] summary::before { transform: rotate(90deg); }
+.network-join-tech dl { display: grid; gap: 8px; margin: 2px 0 10px; }
+.network-join-tech dl > div { display: grid; grid-template-columns: minmax(96px, 150px) minmax(0, 1fr); gap: 10px; }
+.network-join-tech dt,.network-join-tech dd { margin: 0; overflow-wrap: anywhere; }
+.network-join-tech dd { color: var(--text); }
+.network-join-tech dd small { display: block; color: var(--muted); font-size: 12px; line-height: 1.55; }
+.network-join-routes { margin: 10px 0 0; }
+.network-join-routes > header { display: flex; align-items: center; gap: 4px; min-height: 34px; margin: 0; }
+.network-join-routes > header h3 { margin: 0; font-size: 13.5px; font-weight: 600; }
+.network-join-route { padding: 8px 0; border-top: 1px solid var(--border); }
+.network-join-route-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.network-join-route-head > strong { min-width: 0; font-size: 13px; font-weight: 550; overflow-wrap: anywhere; }
+.network-join-route-head > .network-text-button { margin: 0; }
 .network-route-state { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; color: var(--orange); font-size: 12px; }
 .network-route-state[data-ready=true] { color: var(--green); }
-.network-join-route > button { min-height: 34px; }
+.network-join-route > details { margin-top: 2px; font-size: 13px; }
+.network-join-route > details > summary { min-height: 32px; color: var(--muted); font-size: 12.5px; cursor: pointer; }
+.network-join-prepare { margin: 8px 0 4px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--join-tray); }
+.network-join-prepare > p { margin: 8px 0 0; color: var(--grey); font-size: 12.5px; line-height: 1.6; overflow-wrap: anywhere; }
+.network-join-method { display: flex; gap: 2px; width: fit-content; max-width: 100%; padding: 3px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface-alt); }
+.network-join-method > button { min-height: 32px; padding: 4px 14px; border: 1px solid transparent; border-radius: var(--radius); background: transparent; color: var(--grey); font-size: 13px; }
+.network-join-method > button[aria-pressed=true] { border-color: var(--border); background: var(--raised); color: var(--text); font-weight: 600; }
+.network-join-tray { position: sticky; bottom: 0; z-index: 1; margin: 14px -24px 0; padding: 14px 24px max(18px, var(--app-safe-bottom)); border-top: 1px solid var(--border); background: var(--join-tray); }
+.network-join-tray > p { margin: 0 0 8px; color: var(--grey); font-size: 12.5px; line-height: 1.6; overflow-wrap: anywhere; }
+.network-join-tray > p.error-text { color: var(--red); }
+.network-join-tray > label.network-consent { margin: 0; }
+.network-join-tray > label.network-consent + p { margin: 10px 0 0; }
+.network-join-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+.network-join-actions > button { display: flex; align-items: center; justify-content: center; gap: 7px; min-width: 0; min-height: 44px; padding: 6px 12px; border-radius: var(--radius-lg); font-size: 13.5px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.network-join-actions > button:not(.primary) { border: 1px solid var(--border-strong); background: var(--raised); color: var(--text); }
+.network-join-actions > button > svg { flex: none; }
+.network-own-network { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 6px 4px 0; color: var(--muted); font-size: 12.5px; }
+.network-own-network > .network-text-button { margin: 0; }
 .network-join-review { display: grid; justify-items: center; gap: 6px; padding: 12px 10px; }
 .network-join-review strong { max-width: 100%; overflow-wrap: anywhere; }
 .network-join-review :is(small,svg) { color: var(--muted); }
-.network-review-members { margin: 10px 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
-.network-review-members summary { min-height: 32px; cursor: pointer; }
-.network-review-members ul { padding-left: 20px; overflow-wrap: anywhere; }
 .new-chat-panel > label.network-consent,.new-chat-panel > .settings-dialog-body > label.network-consent,.network-consent { display: flex; flex-direction: row; align-items: flex-start; gap: 10px; margin: 14px 0 0; padding: 0; color: var(--text); font-size: 13px; font-weight: 400; line-height: 1.6; }
 .network-consent > input { flex: none; width: 18px; height: 18px; margin-top: 2px; }
 
@@ -208,16 +258,22 @@
 @media (max-width: 760px) {
   .creation-dialog:is(.network-manager,.network-subpage) { width: 100%; }
   :is(.network-member,.network-candidate) { min-height: 56px; }
-  :is(.network-secondary,.network-add-row,.network-actions > button,.network-candidate > button,.network-detail-row > button,.network-danger-row > .text-danger,.network-join-route > button,.network-notice > button,.network-text-button,.network-pending > .primary,.network-rename > button) { min-height: 44px; }
+  :is(.network-secondary,.network-add-row,.network-actions > button,.network-candidate > button,.network-detail-row > button,.network-danger-row > .text-danger,.network-notice > button,.network-text-button,.network-pending > .primary,.network-rename > button) { min-height: 44px; }
+  .creation-dialog.network-join-dialog { width: 100%; }
+  .mobile-settings-dialog.network-join-dialog > .settings-dialog-body { padding-bottom: 0; }
+  .network-join-tray { margin-inline: -16px; padding: 12px 16px max(14px, var(--app-safe-bottom)); }
+  .network-join-method > button { min-height: 40px; }
   .creation-dialog .network-refresh { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
   .network-empty > .primary,.network-add-section > .primary { min-height: 44px; }
+}
+@media (max-width: 480px) {
+  .network-join-actions { grid-template-columns: minmax(0, 1fr); gap: 8px; }
 }
 @media (max-width: 360px) {
   :is(.network-member,.network-candidate) { gap: 8px; }
   .network-member-icon { width: 28px; height: 28px; }
   .network-member-status { max-width: 84px; }
-  .network-direction { grid-template-columns: minmax(0, 1fr); }
-  .network-direction > svg { transform: rotate(90deg); }
+  .network-join-steps { gap: 6px; font-size: 12px; }
 }
 
 /* Invite a phone or computer directly; connection maintenance stays secondary. */

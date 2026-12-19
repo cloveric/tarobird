@@ -526,7 +526,7 @@
 }
 /* Secondary controls need the same touch target as the primary settings rows. */
 @media (max-width:760px), (hover:none) and (pointer:coarse) {
-  :root :is(.diagnostic-advanced, .diagnostic-statistics, .diagnostic-event details, .diagnostic-warnings, .network-review-members, .device-revoked)>summary {
+  :root :is(.diagnostic-advanced, .diagnostic-statistics, .diagnostic-event details, .diagnostic-warnings, .network-join-tech, .device-revoked)>summary {
     min-height:44px; padding-block:12px; box-sizing:border-box;
   }
   :root :is(.device-name-hint, .integration-recommendations, .diagnostic-filters) button { min-height:44px; }

@@ -62,7 +62,7 @@ test("automatic admission uses the same capability and connection guidance as ov
     await overview(page).getByRole("button", { name: "关闭设备与网络", exact: true }).click();
     await page.evaluate(() => (window as any).networkFixture.authorityAccess("owner", false));
     await page.getByRole("button", { name: "继续配对后加入", exact: true }).click();
-    const join = page.getByRole("dialog", { name: "加入网络", exact: true });
+    const join = page.getByRole("dialog", { name: /加入同一网络$/ });
     await expect(join).toContainText("尚不支持网络管理");
     await expect(join).not.toContainText("没有网络管理权限");
     await page.evaluate(() => (window as any).networkFixture.authorityStatus("connecting"));
@@ -70,7 +70,7 @@ test("automatic admission uses the same capability and connection guidance as ov
     await expect(join).not.toContainText("离线");
     await page.evaluate(() => { (window as any).networkFixture.authorityStatus("online"); (window as any).networkFixture.authorityAccess("member"); });
     await expect(join).toContainText("没有网络管理权限");
-    await expect(join.getByRole("button", { name: "确认加入", exact: true })).toBeDisabled();
+    await expect(join.getByRole("button", { name: /^确认加入/ })).toBeDisabled();
     expect(await inspectCalls(page)).toHaveLength(0);
   } finally { await page.close(); await vite.close(); }
 });
@@ -106,13 +106,14 @@ for (const width of [320, 390, 1360]) test(`network overview stays compact and a
     await expect(sheet.locator(".network-help > div")).not.toBeVisible();
     await expectOneDisclosure(sheet.locator(".network-help > summary"));
     await sheet.evaluate(async node => { await Promise.all(node.getAnimations().map(animation => animation.finished.catch(() => undefined))); });
-    expect((await sheet.boundingBox())!.height).toBeLessThanOrEqual(820);
+    // A phone shows a full page; a wider window a sheet with room around it.
+    expect((await sheet.boundingBox())!.height).toBeLessThanOrEqual(width < 761 ? 844 : 820);
     for (const node of [sheet, ...await members.all(), sheet.getByRole("button", { name: "此设备的连接", exact: true })]) {
       const box = (await node.boundingBox())!;
       expect(box.x).toBeGreaterThanOrEqual(0); expect(box.x + box.width).toBeLessThanOrEqual(width);
       expect(box.y + box.height).toBeLessThanOrEqual(844);
     }
-    for (const target of await sheet.locator("button, summary").all()) {
+    for (const target of await sheet.locator("button:visible, summary:visible").all()) {
       const box = (await target.boundingBox())!;
       expect(box.height, await target.evaluate(node => node.outerHTML.slice(0, 160))).toBeGreaterThanOrEqual(width < 761 ? 44 : 32);
     }
@@ -177,7 +178,7 @@ for (const missingHost of [0, 1]) test(`join footer guides route sharing before 
   try {
     await page.evaluate(index => (window as any).networkFixture.requireRouteReview(index), missingHost);
     await overview(page).getByRole("button", { name: "加入网络", exact: true }).click();
-    const join = page.getByRole("dialog", { name: "加入网络", exact: true });
+    const join = page.getByRole("dialog", { name: /加入同一网络$/ });
     await expect(join.getByRole("checkbox")).toBeDisabled();
     const next = join.getByRole("button", { name: "准备「同名主机」的连接线路", exact: true });
     await expect(next).toBeEnabled();
@@ -189,10 +190,10 @@ for (const missingHost of [0, 1]) test(`join footer guides route sharing before 
     await routes.getByRole("button", { name: "确认同步", exact: true }).click();
     await expect(routes).toHaveCount(0);
     await expect(join.getByRole("checkbox")).toBeEnabled();
-    await expect(join.getByRole("button", { name: "确认加入", exact: true })).toBeDisabled();
+    await expect(join.getByRole("button", { name: /^确认加入/ })).toBeDisabled();
     expect((await inspectCalls(page)).map(call => [call.host, call.command.operation])).toEqual([[missingHost, "routes"]]);
     await join.getByRole("checkbox").check();
-    await expect(join.getByRole("button", { name: "确认加入", exact: true })).toBeEnabled();
+    await expect(join.getByRole("button", { name: /^确认加入/ })).toBeEnabled();
   } finally { await page.close(); await vite.close(); }
 });
 
@@ -239,13 +240,13 @@ test("a rejected join retains its review reason through refresh failure and requ
   const vite = await fixture(page);
   try {
     await overview(page).getByRole("button", { name: "加入网络", exact: true }).click();
-    const join = page.getByRole("dialog", { name: "加入网络", exact: true });
+    const join = page.getByRole("dialog", { name: /加入同一网络$/ });
     await join.getByRole("checkbox").check();
     await page.evaluate(() => {
       (window as any).networkFixture.changeDirectory();
       (window as any).networkFixture.refreshFailure(0, "network_membership_changed");
     });
-    await join.getByRole("button", { name: "确认加入", exact: true }).click();
+    await join.getByRole("button", { name: /^确认加入/ }).click();
     await expect(join.getByRole("alert")).toContainText("网络成员已变化");
     await expect(join.getByRole("checkbox")).not.toBeChecked();
     await expect(join.getByRole("button", { name: "重试加入", exact: true })).toBeDisabled();
@@ -256,10 +257,9 @@ test("a rejected join retains its review reason through refresh failure and requ
     await join.getByRole("checkbox").check();
     await join.getByRole("button", { name: "重试加入", exact: true }).click();
     await expect(join.getByRole("checkbox")).not.toBeChecked();
-    await join.locator("summary").click();
     await expect(join).toContainText("刚加入的另一台主机");
     await join.getByRole("checkbox").check();
-    await join.getByRole("button", { name: "确认加入", exact: true }).click();
+    await join.getByRole("button", { name: /^确认加入/ }).click();
     await expect(join).toHaveCount(0);
     expect((await inspectCalls(page)).map(call => call.command.operation)).toEqual(["propose", "admit", "admit", "propose", "admit", "join"]);
   } finally { await page.close(); await vite.close(); }
@@ -270,10 +270,10 @@ test("an unanswered join request can be withdrawn, and the next one starts from 
   try {
     await page.evaluate(() => (window as any).networkFixture.dropAdmissionResponse());
     await overview(page).getByRole("button", { name: "加入网络", exact: true }).click();
-    const join = page.getByRole("dialog", { name: "加入网络", exact: true });
+    const join = page.getByRole("dialog", { name: /加入同一网络$/ });
     await expect(join.getByRole("button", { name: "取消这次加入", exact: true })).toHaveCount(0);
     await join.getByRole("checkbox").check();
-    await join.getByRole("button", { name: "确认加入", exact: true }).click();
+    await join.getByRole("button", { name: /^确认加入/ }).click();
     await expect(join.getByRole("alert")).toBeVisible();
     await join.getByRole("button", { name: "取消这次加入", exact: true }).click();
     await expect(join).toHaveCount(0);
@@ -281,7 +281,7 @@ test("an unanswered join request can be withdrawn, and the next one starts from 
     expect(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("tarobot:network-join:")))).toEqual([]);
     await overview(page).getByRole("button", { name: "加入网络", exact: true }).click();
     await expect(join.getByRole("checkbox")).not.toBeChecked();
-    await expect(join.getByRole("button", { name: "确认加入", exact: true })).toBeDisabled();
+    await expect(join.getByRole("button", { name: /^确认加入/ })).toBeDisabled();
   } finally { await page.close(); await vite.close(); }
 });
 
@@ -377,16 +377,16 @@ test("network membership requires consent, preserves staged retry, and retains o
     await expect(overview(page).locator(".network-member")).toHaveCount(2);
     await expect(overview(page).getByRole("button", { name: /尚未连接的工作主机/ })).toContainText("未连接");
     await overview(page).getByRole("button", { name: "加入网络", exact: true }).click();
-    const join = page.getByRole("dialog", { name: "加入网络", exact: true });
-    await expect(join.getByRole("button", { name: "确认加入", exact: true })).toBeDisabled();
+    const join = page.getByRole("dialog", { name: /加入同一网络$/ });
+    await expect(join.getByRole("button", { name: /^确认加入/ })).toBeDisabled();
     expect(await inspectCalls(page)).toHaveLength(0);
     await join.getByRole("checkbox").check();
-    await join.getByRole("button", { name: "确认加入", exact: true }).click();
+    await join.getByRole("button", { name: /^确认加入/ }).click();
     await expect(join.getByRole("alert")).toHaveText("模拟连接中断");
     await expect(join.getByRole("status")).toContainText("已保存加入批准");
     // Back remains usable after a partial success; returning to the same join
     // retains its signed admission instead of asking the authority twice.
-    await join.getByRole("button", { name: "返回", exact: true }).click();
+    await join.getByRole("button", { name: "返回设备与网络", exact: true }).click();
     await expect(overview(page).locator(".network-member").filter({ hasText: "待完成加入" })).toHaveCount(1);
     await expect(overview(page).locator(".network-summary-meta")).toContainText("1 台待加入");
     await expect(overview(page).locator(".network-member-status.is-online")).toHaveCount(1);
@@ -415,7 +415,7 @@ test("routes are published only after their own review and confirmation", async 
     await expect(overview(page)).toBeVisible();
     await page.evaluate(() => (window as any).networkFixture.requireRouteReview());
     await overview(page).getByRole("button", { name: "加入网络", exact: true }).click();
-    const join = page.getByRole("dialog", { name: "加入网络", exact: true });
+    const join = page.getByRole("dialog", { name: /加入同一网络$/ });
     await expect(join.getByRole("checkbox")).toBeDisabled();
     await expect(join).toContainText("还差一步");
     await join.evaluate(async node => { await Promise.all(node.getAnimations().map(animation => animation.finished.catch(() => undefined))); });
@@ -430,8 +430,8 @@ test("routes are published only after their own review and confirmation", async 
     await expect(routes).toHaveCount(0);
     expect((await inspectCalls(page)).map(call => call.command.operation)).toEqual(["routes"]);
     await join.getByRole("checkbox").check();
-    await expect(join.getByRole("button", { name: "确认加入", exact: true })).toBeEnabled();
-    await join.getByRole("button", { name: "返回", exact: true }).click();
+    await expect(join.getByRole("button", { name: /^确认加入/ })).toBeEnabled();
+    await join.getByRole("button", { name: "返回设备与网络", exact: true }).click();
   } finally { await page.close(); await vite.close(); }
 });
 
@@ -477,18 +477,17 @@ test("a changed directory invalidates consent and requires a fresh explicit revi
   const vite = await fixture(page);
   try {
     await overview(page).getByRole("button", { name: "加入网络", exact: true }).click();
-    const join = page.getByRole("dialog", { name: "加入网络", exact: true });
+    const join = page.getByRole("dialog", { name: /加入同一网络$/ });
     await join.getByRole("checkbox").check();
     await page.evaluate(() => (window as any).networkFixture.changeDirectory());
-    await join.getByRole("button", { name: "确认加入", exact: true }).click();
+    await join.getByRole("button", { name: /^确认加入/ }).click();
     await expect(join.getByRole("alert")).toContainText("网络成员已变化");
     await expect(join.getByRole("checkbox")).not.toBeChecked();
-    await expect(join.getByRole("button", { name: "确认加入", exact: true })).toBeDisabled();
-    await join.locator("summary").click();
+    await expect(join.getByRole("button", { name: /^确认加入/ })).toBeDisabled();
     await expect(join).toContainText("刚加入的另一台主机");
     expect((await inspectCalls(page)).map(call => call.command.operation)).toEqual(["propose", "admit"]);
     await join.getByRole("checkbox").check();
-    await join.getByRole("button", { name: "确认加入", exact: true }).click();
+    await join.getByRole("button", { name: /^确认加入/ }).click();
     await expect(join).toHaveCount(0);
     expect((await inspectCalls(page)).map(call => call.command.operation)).toEqual(["propose", "admit", "propose", "admit", "join"]);
   } finally { await page.close(); await vite.close(); }
@@ -584,8 +583,8 @@ test("a successful join stays successful when another host cannot refresh", asyn
     await expect(overview(page)).toBeVisible();
     await page.evaluate(() => (window as any).networkFixture.failRefreshAfterJoin());
     await overview(page).getByRole("button", { name: "加入网络", exact: true }).click();
-    const join = page.getByRole("dialog", { name: "加入网络", exact: true });
-    await join.getByRole("checkbox").check(); await join.getByRole("button", { name: "确认加入", exact: true }).click();
+    const join = page.getByRole("dialog", { name: /加入同一网络$/ });
+    await join.getByRole("checkbox").check(); await join.getByRole("button", { name: /^确认加入/ }).click();
     await expect(join).toHaveCount(0);
     await expect(overview(page).getByRole("alert")).toHaveCount(0);
     expect(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("tarobot:network-join:v1:")))).toEqual([]);
@@ -598,10 +597,10 @@ test("a lost admission response can resume the same signed proposal after closin
     await expect(overview(page)).toBeVisible();
     await page.evaluate(() => (window as any).networkFixture.dropAdmissionResponse());
     await overview(page).getByRole("button", { name: "加入网络", exact: true }).click();
-    const join = page.getByRole("dialog", { name: "加入网络", exact: true });
-    await join.getByRole("checkbox").check(); await join.getByRole("button", { name: "确认加入", exact: true }).click();
+    const join = page.getByRole("dialog", { name: /加入同一网络$/ });
+    await join.getByRole("checkbox").check(); await join.getByRole("button", { name: /^确认加入/ }).click();
     await expect(join.getByRole("alert")).toContainText("加入确认响应丢失");
-    await join.getByRole("button", { name: "返回", exact: true }).click();
+    await join.getByRole("button", { name: "返回设备与网络", exact: true }).click();
     await overview(page).getByRole("button", { name: "关闭设备与网络", exact: true }).click();
     await page.getByRole("button", { name: "打开网络", exact: true }).click();
     await overview(page).getByRole("button", { name: "加入网络", exact: true }).click();
@@ -618,10 +617,10 @@ test("automatic join review explains an offline coordinator", async ({ page }) =
     await page.evaluate(() => (window as any).networkFixture.offlineAuthority());
     await overview(page).getByRole("button", { name: "关闭设备与网络", exact: true }).click();
     await page.getByRole("button", { name: "继续配对后加入", exact: true }).click();
-    const join = page.getByRole("dialog", { name: "加入网络", exact: true });
+    const join = page.getByRole("dialog", { name: /加入同一网络$/ });
     await expect(join).toContainText("「同名主机」暂时离线");
     await join.getByRole("checkbox").check();
-    await expect(join.getByRole("button", { name: "确认加入", exact: true })).toBeDisabled();
+    await expect(join.getByRole("button", { name: /^确认加入/ })).toBeDisabled();
     expect(await inspectCalls(page)).toHaveLength(0);
   } finally { await page.close(); await vite.close(); }
 });
@@ -633,7 +632,7 @@ test("automatic join does not offer to merge a host that already coordinates ano
     await page.evaluate(() => (window as any).networkFixture.ownMultiHostNetwork());
     await overview(page).getByRole("button", { name: "关闭设备与网络", exact: true }).click();
     await page.getByRole("button", { name: "继续配对后加入", exact: true }).click();
-    await expect(page.getByRole("dialog", { name: "加入网络", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("dialog", { name: /加入同一网络$/ })).toHaveCount(0);
     await expect(overview(page).getByRole("alert")).toContainText("已属于另一个网络");
     expect(await inspectCalls(page)).toHaveLength(0);
   } finally { await page.close(); await vite.close(); }
@@ -648,9 +647,9 @@ test("a resumed join opens after the local host reconnects without reopening the
     await overview(page).getByRole("button", { name: "关闭设备与网络", exact: true }).click();
     await page.getByRole("button", { name: "继续配对后加入", exact: true }).click();
     await expect(overview(page).getByRole("alert")).toContainText("主机当前不可用");
-    await expect(page.getByRole("dialog", { name: "加入网络", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("dialog", { name: /加入同一网络$/ })).toHaveCount(0);
     await page.evaluate(() => (window as any).networkFixture.sourceOnline(true));
-    await expect(page.getByRole("dialog", { name: "加入网络", exact: true })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: /加入同一网络$/ })).toBeVisible();
     expect(await inspectCalls(page)).toHaveLength(0);
   } finally { await page.close(); await vite.close(); }
 });
@@ -917,7 +916,7 @@ for (const width of [320, 390]) test(`host detail and confirmation fit a ${width
     await expect(detail.getByRole("region", { name: "危险操作", exact: true })).toBeVisible();
     await detail.evaluate(async node => { await Promise.all(node.getAnimations().map(animation => animation.finished.catch(() => undefined))); });
     expect(await detail.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
-    for (const target of await detail.locator("button").all()) {
+    for (const target of await detail.locator("button:visible").all()) {
       const box = (await target.boundingBox())!;
       expect(box.height, await target.evaluate(node => node.outerHTML.slice(0, 160))).toBeGreaterThanOrEqual(44);
       expect(box.x + box.width).toBeLessThanOrEqual(width);
@@ -965,7 +964,7 @@ test("multiple local paths remain shareable through the legacy single-direct dir
   try {
     await page.evaluate(() => { const f = (window as any).networkFixture; f.requireRouteReview(1); f.multipleRoutes(1); });
     await overview(page).getByRole("button", { name: "加入网络", exact: true }).click();
-    const join = page.getByRole("dialog", { name: "加入网络", exact: true });
+    const join = page.getByRole("dialog", { name: /加入同一网络$/ });
     await join.getByRole("button", { name: "准备「同名主机」的连接线路", exact: true }).click();
     const routes = page.getByRole("dialog", { name: "同步主机地址", exact: true });
     await expect(routes).toContainText("https://100.80.1.20:8788");
@@ -1027,7 +1026,6 @@ test("recovery triggers network_review_changed when directory changes between co
     await recover.getByRole("button", { name: "确认恢复加入", exact: true }).click();
     await expect(recover.getByRole("alert")).toContainText("网络成员已变化");
     await expect(recover.getByRole("checkbox")).not.toBeChecked();
-    await recover.locator(".network-review-members summary").click();
     await expect(recover.locator(".network-review-members")).toContainText("刚加入的另一台主机");
     // No reinstate or propose was issued before re-review.
     expect((await inspectCalls(page)).map(call => call.command.operation)).toEqual(["leave"]);
@@ -1092,7 +1090,7 @@ test("mixed 1.6.0 active peer blocks both direct recovery and coordinator reinst
     const recoverEn = page.getByRole("dialog", { name: "Recover & rejoin network", exact: true });
     await expect(recoverEn.getByRole("alert")).toContainText("Update all hosts and Apps in this network before reinstating a host.");
     await expect(recoverEn.getByRole("button", { name: "Confirm recovery", exact: true })).toBeDisabled();
-    await recoverEn.getByRole("button", { name: "Back", exact: true }).click();
+    await recoverEn.getByRole("button", { name: "Back to devices & network", exact: true }).click();
 
     // Coordinator-only "Allow rejoin" dialog for a non-connected revoked host is also blocked cleanly.
     await page.evaluate(async () => {

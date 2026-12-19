@@ -4,8 +4,8 @@ import { hostNameSchema } from "../src/client-protocol/host-profile.js";
 import { setLocale } from "../client/src/i18n.js";
 beforeEach(() => vi.stubGlobal("document", { documentElement: { lang: "zh-CN" } }));
 afterEach(() => { setLocale("zh"); vi.unstubAllGlobals(); });
-it.each(["zh", "en", "ja"] as const)("keeps default network names valid in %s even for a full-length host name", locale => {
+it.each([["zh", "我的网络"], ["en", "My network"], ["ja", "マイネットワーク"]] as const)("names a new network after nobody's computer in %s", (locale, name) => {
   setLocale(locale);
-  for (const name of ["Mac mini", "机".repeat(100), "a".repeat(100)]) expect(hostNameSchema.safeParse(defaultNetworkName(name)).success).toBe(true);
-  expect(defaultNetworkName("Mac mini")).toContain("Mac mini");
+  expect(defaultNetworkName()).toBe(name);
+  expect(hostNameSchema.safeParse(name).success).toBe(true);
 });

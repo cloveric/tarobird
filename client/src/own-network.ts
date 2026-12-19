@@ -48,7 +48,7 @@ export function ensureOwnNetwork(connection: NetworkConnection): Promise<OwnNetw
     if (view.membership || view.sync !== "standalone") return "member";
     // The read above took time; nothing may wait between this check and the request.
     if (networkJoinInProgress(hostKey)) return "joining";
-    try { await connection.networkCommand({ operation: "create", name: defaultNetworkName(view.host.name) }); return "created"; }
+    try { await connection.networkCommand({ operation: "create", name: defaultNetworkName() }); return "created"; }
     catch (error) {
       // Another device asked for this join, or this App did before a restart.
       if (error instanceof Error && error.message === "network_join_in_progress") return "joining";

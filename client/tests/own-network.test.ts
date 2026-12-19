@@ -29,7 +29,7 @@ const ensure = (value: ReturnType<typeof connection>) => ensureOwnNetwork(value 
 it("creates the host's own network once, however often and however concurrently it is asked", async () => {
   const value = connection();
   expect(await Promise.all([ensure(value), ensure(value), ensure(value)])).toEqual(["created", "created", "created"]);
-  expect(value.networkCommand).toHaveBeenCalledExactlyOnceWith({ operation: "create", name: "macmini的网络" });
+  expect(value.networkCommand).toHaveBeenCalledExactlyOnceWith({ operation: "create", name: "我的网络" });
   expect(await ensure(value)).toBe("member");
   expect(value.sent).toEqual(["create"]);
 });
