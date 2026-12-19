@@ -7,6 +7,24 @@ dialog.creation-dialog.new-chat-panel.has-creation-rail[open] {
   flex-direction: column;
   overflow: hidden;
 }
+/* With one host there is no column to choose from, so the form stands alone
+   with the same fixed title and compact spacing. */
+@media (min-width: 761px) {
+  dialog.creation-dialog.new-chat-panel.single-host-creation[open] {
+    width: min(680px, calc(100vw - 32px));
+    max-height: calc(100dvh - 48px);
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .single-host-creation > .runtime-host-label { flex: none; margin: 14px 24px 0; }
+  .single-host-creation > :is(form, .bot-created) { min-height: 0; margin: 0; padding: 17px 24px 20px; overflow-y: auto; overscroll-behavior: contain; }
+  .single-host-creation .new-bot-form .new-bot-block + .new-bot-block { margin-top: 16px; }
+  .single-host-creation .new-bot-block > * + * { margin-top: 9px; }
+  .single-host-creation .new-bot-lead { display: none; }
+  .single-host-creation > header { flex: none; margin: 0; padding: 19px 24px; border-bottom: 1px solid var(--border); }
+}
 dialog.has-creation-rail > header {
   flex: none;
   margin: 0;

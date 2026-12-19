@@ -152,7 +152,7 @@ import { useGroupReplyMode } from "./group-reply-mode-cache.js";
 import { groupMessageRetryAddress, unknownGroupReplyMode } from "./group-reply-guard.js";
 import { automaticComposer, groupReplyModeFromView, sendGroupComposerMessage, type GroupReplyMode } from "./group-composer-send.js";
 import { DesktopMenu, DesktopMenuPortalContext } from "./DesktopMenu.js";
-import { NewBot } from "./NewBot.js";
+import { WorkspaceNewBot } from "./HostCreation.js";
 import { NewConversation, type ConversationCreation } from "./NewConversation.js";
 import { useShareInbox } from "./ShareInbox.js";
 import { maintainUnifiedPush } from "./unifiedpush.js";
@@ -3607,7 +3607,9 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   {deletion.dialog}
   {sheetTarget && <MessageActionSheet connection={connection} message={sheetMessage} meta={sheetMessage ? `${authorName(sheetMessage)} · ${formatMessageTime(sheetMessage.createdAt, locale)}` : ""} quoteBlocked={groupSending || !!current?.archived || !!group?.archived} canRetry={!!sheetMessage && canRetry(sheetMessage)} retryBlocked={retryBlocked} returnFocus={sheetReturn} close={closeSheet} actions={sheetActions}/>}
   {archives && <ArchivedConversations connection={connection} conversations={listedChats} close={() => setArchives(false)} open={id => { setSelected(id); setSidebar(false); setArchives(false); }}/>}
-  {newBot && <NewBot hostName={shell?.host.name} localHost={(shell?.localHost ?? pane?.localHost)} setup={(bot, features) => { setNewBot(false); setCapabilityHelp({ bot, request: { botId: bot.id, kind: "integrations", features } }); }} connection={connection} close={() => setNewBot(false)} chat={(bot) => { setNewBot(false); report(connection.createConversation({ v: 1, type: "conversation.create", conversationType: "direct", botIds: [bot.id], title: t("与 {0} 的新对话", bot.name).slice(0, 256), titleFromFirstPrompt: true, clientActionId: `first_${bot.id}` }).then((conversation) => { selectCreatedConversation(conversation); setSidebar(false); closeSearch(); if (!phone) pendingComposerFocus.current = conversation.id; })); }}/>}
+  {newBot && <WorkspaceNewBot hostName={shell?.host.name} localHost={(shell?.localHost ?? pane?.localHost)} soleHost={shell?.soleHost} connection={connection} close={() => setNewBot(false)}
+    setup={(bot, features) => { setNewBot(false); setCapabilityHelp({ bot, request: { botId: bot.id, kind: "integrations", features } }); }}
+    opened={(conversation) => { setNewBot(false); selectCreatedConversation(conversation); setSidebar(false); closeSearch(); if (!phone) pendingComposerFocus.current = conversation.id; }}/>}
   {scheduledTasks && visible && <ScheduledTasks connection={connection} bots={state.bots} conversations={listedChats} initialBot={activeBot?.id} startCreating={scheduledTasks === "create"} close={() => setScheduledTasks(undefined)} newBot={() => { setScheduledTasks(undefined); if (shell) shell.create("bot"); else setNewBot(true); }} openConversation={id => { setScheduledTasks(undefined); shell?.conversationOpened(); selectChat(id); }}/> }
   {newChat && <NewConversation hostName={shell?.host.name} connection={connection} bots={state.bots} request={newChat} close={() => setNewChat(undefined)} newBot={() => { setNewChat(undefined); if (shell) shell.create("bot"); else setNewBot(true); }} created={(conversation) => { setConversations((old) => [...old.filter((c) => c.id !== conversation.id), conversation]); selectCreatedConversation(conversation); setNewChat(undefined); setSidebar(false); closeSearch(); setFocusTarget(undefined); if (!phone) pendingComposerFocus.current = conversation.id; }}/>}
   {!shell && !pane && <DesktopUpdateNotice hasSidebarFooter={updateFooterVisible} onOpenSettings={() => { setSettingsFromMenu(false); setSettingsSection("general"); setSettings(true); }}/>}

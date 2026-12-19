@@ -33,9 +33,10 @@ import { formatUnavailableEngineList, unavailableEngines } from "./new-bot-hints
 import "./conversation-creation.css";
 import "./new-bot.css";
 
-export function NewBot({ hostName, localHost = false, desktopPicker = false, hostRail, nameDraft, connection, close, chat, chatBusy = false, chatError, setup }: {
+export function NewBot({ hostName, localHost = false, soleHost = false, desktopPicker = false, hostRail, nameDraft, connection, close, chat, chatBusy = false, chatError, setup }: {
   hostName?: string;
   localHost?: boolean;
+  soleHost?: boolean;
   desktopPicker?: boolean;
   hostRail?: ReactNode;
   nameDraft?: { value: string; change: (value: string) => void };
@@ -47,7 +48,12 @@ export function NewBot({ hostName, localHost = false, desktopPicker = false, hos
   setup?: (bot: Bot, features: IntegrationFeature[]) => void;
 }) {
   useLocale(); const state = useSyncExternalStore((f) => connection.subscribe(f), () => connection.state);
-  const [firstBot] = useState(() => !state.bots.length && !state.deletedBots?.length);
+  // A reconnecting Host briefly reports no Bots. Decide once it is online, then
+  // keep the answer: creating the Bot must not switch the form that created it.
+  const emptyHost = state.status === "online" ? !state.bots.length && !state.deletedBots?.length : undefined;
+  const [first, setFirst] = useState(() => ({ bot: emptyHost, run: emptyHost && localHost && soleHost }));
+  if (first.bot === undefined && emptyHost !== undefined) setFirst({ bot: emptyHost, run: emptyHost && localHost && soleHost });
+  const firstBot = !!first.bot, firstRun = !!first.run;
   const recommend = localHost && firstBot && !!setup;
   const cliHelp = useId();
   const [catalog, setCatalog] = useState<BotCatalog>(), [catalogLoading, setCatalogLoading] = useState(true);
@@ -281,7 +287,7 @@ export function NewBot({ hostName, localHost = false, desktopPicker = false, hos
   const submit = async (openChat: boolean) => {
     if (creating.current || creationBlocked || created) return;
     creating.current = true;
-    if (!pending.current) openAfterCreate.current = phoneActions && openChat;
+    if (!pending.current) openAfterCreate.current = openChat;
     setBusy(true); setError("");
     const selection = engine === "custom-acp"
       ? { model: selectedCustomAgent?.capabilities?.modelSelection ? model : "", effort: "" as CreateBotInput["effort"] }
@@ -343,13 +349,13 @@ export function NewBot({ hostName, localHost = false, desktopPicker = false, hos
       </div>)}
       {permissions && <PermissionSelect phone={phoneActions} value={permission} choices={permissions.choices} defaultChoice={permissions.defaultChoice} change={setPermission}/>}
     </div>;
-  return <CreationDialog className={`bot-setup${bot ? "" : " conversation-creation"}`} title={t("新建 Bot")} close={close} busy={busy || pathsBusy || chatBusy} hostRail={bot ? undefined : hostRail} inlineHost={!desktopPicker && !!hostRail} hostLocked={fieldsLocked || pathsDirty || !!registrationHost}>{bot ? <div className="bot-created"><Avatar kind="bot" id={bot.id} name={bot.name} size={64}/><h3>{t("{0} 已创建", bot.name)}</h3><p>{bot.engine} · {bot.model || t("引擎默认")} · {bot.effort || t("引擎默认")}</p><p role="status">{bot.online ? t("Bot 已上线，可以开始对话。") : slowStart ? t("Bot 已创建但尚未上线，可在运行状态中查看详情并重试启动。") : t("Bot 正在启动，进入对话后可以先写消息。")}</p>
+  return <CreationDialog className={`bot-setup${bot ? "" : " conversation-creation"}${!bot && desktopPicker && !hostRail ? " single-host-creation" : ""}`} title={t("新建 Bot")} close={close} busy={busy || pathsBusy || chatBusy} hostRail={bot ? undefined : hostRail} inlineHost={!desktopPicker && !!hostRail} hostLocked={fieldsLocked || pathsDirty || !!registrationHost}>{bot ? <div className="bot-created"><Avatar kind="bot" id={bot.id} name={bot.name} size={64}/><h3>{t("{0} 已创建", bot.name)}</h3><p>{bot.engine} · {bot.model || t("引擎默认")} · {bot.effort || t("引擎默认")}</p><p role="status">{bot.online ? t("Bot 已上线，可以开始对话。") : slowStart ? t("Bot 已创建但尚未上线，可在运行状态中查看详情并重试启动。") : t("Bot 正在启动，进入对话后可以先写消息。")}</p>
     {workspaceSaveFailure && <div className="new-bot-alert is-warning">
       <p role="alert">{t("Bot 已创建，目录尚未收藏。{0}", workspaceSaveFailure.message)}</p>
       <button type="button" disabled={busy || chatBusy || !canBrowseWorkspaces} onClick={() => { void retryWorkspaceSave(); }}>{t("重试收藏工作区")}</button>
     </div>}
     {chatError && <p className="error-text" role="alert">{chatError}</p>}
-    {recommend && <IntegrationRecommendations connection={connection} disabled={chatBusy || state.status !== "online"} prepare={features => setup!(bot, features)}/>}<button className={recommend ? "full" : "primary full"} disabled={busy || chatBusy} onClick={() => void chat(bot)}>{phoneActions && chatError ? t("重试打开对话") : recommend ? t("跳过，开始对话") : t("开始对话")}</button></div> : <form className="new-bot-form" aria-busy={busy || undefined} onSubmit={(e) => {
+    {recommend && <IntegrationRecommendations connection={connection} disabled={chatBusy || state.status !== "online"} prepare={features => setup!(bot, features)}/>}<button className={recommend ? "full" : "primary full"} disabled={busy || chatBusy} onClick={() => void chat(bot)}>{chatError ? t("重试打开对话") : recommend ? t("跳过，开始对话") : t("开始对话")}</button></div> : <form className="new-bot-form" aria-busy={busy || undefined} onSubmit={(e) => {
       e.preventDefault();
       void submit((e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "chat");
     }}>
@@ -528,9 +534,11 @@ export function NewBot({ hostName, localHost = false, desktopPicker = false, hos
       {phoneActions && !pending.current ? <div className="phone-create-actions">
         <button type="submit" value="only" disabled={creationBlocked} aria-describedby={pathsDirty ? pathsReason : undefined}>{t("仅创建")}</button>
         <button type="submit" value="chat" className="primary" disabled={creationBlocked} aria-describedby={pathsDirty ? pathsReason : undefined}>{t("创建并对话")}</button>
-      </div> : (
-        <button className="primary full new-bot-submit" disabled={creationBlocked} aria-describedby={pathsDirty ? pathsReason : undefined}>{busy ? <LoaderCircle className="spin" size={17}/> : <BotIcon size={17}/>} {chatBusy ? t("正在打开…") : busy ? t("正在创建 Bot…") : pending.current ? t("重试创建") : t("创建 Bot")}</button>
-      )}
+      </div> : <div className={firstRun || pending.current ? undefined : "new-bot-actions"}>
+        {!firstRun && !pending.current && <button type="button" disabled={creationBlocked} aria-describedby={pathsDirty ? pathsReason : undefined}
+          onClick={event => { if (event.currentTarget.form?.reportValidity()) void submit(true); }}>{t("创建并对话")}</button>}
+        <button type="submit" value={firstRun ? "chat" : "only"} className="primary full new-bot-submit" disabled={creationBlocked} aria-describedby={pathsDirty ? pathsReason : undefined}>{busy ? <LoaderCircle className="spin" size={17}/> : <BotIcon size={17}/>} {chatBusy ? t("正在打开…") : busy ? t("正在创建 Bot…") : pending.current ? t("重试创建") : firstRun ? t("创建并开始对话") : t("创建 Bot")}</button>
+      </div>}
     </div>
   </form>}
   {canRegister && registrationHost === connection && <CustomAgentRegistrationDialog connection={connection} close={closeRegistration} onSaved={selectRegisteredAgent}/>}

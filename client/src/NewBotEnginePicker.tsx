@@ -84,7 +84,7 @@ export function NewBotEnginePicker({ catalog, engine, customAgentId, describedBy
     const moved = (event: Event) => {
       if (event.target instanceof Node && !event.target.contains(anchor)) return;
       const bounds = anchor.getBoundingClientRect();
-      const viewport = anchor.closest(".creation-content")?.getBoundingClientRect();
+      const viewport = anchor.closest(".creation-content, .single-host-creation > form")?.getBoundingClientRect();
       if (viewport && (bounds.top >= viewport.bottom || bounds.bottom <= viewport.top)) close(true);
       else place();
     };
