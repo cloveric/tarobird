@@ -97,7 +97,7 @@ export type MobileHomeProps = {
   select: (hostId: string, conversationId: string, messageId?: string) => void;
   newChat: (hostId: string, botId: string) => void;
   settingsBot: (hostId: string, botId: string) => void;
-  create: (kind: MobileCreateKind, options?: { ignoreFilter?: boolean }) => void;
+  create: (kind: MobileCreateKind, options?: { ignoreFilter?: boolean; hostId?: string }) => void;
   selectHost: (hostId: string) => void;
   open: (kind: MobileOpenTarget) => void;
   usageOverviewAvailable?: boolean;
@@ -515,6 +515,11 @@ function HomeConnectionNotice({ host, manage, dismiss }: { host?: MobileHost; ma
   </section>;
 }
 
+/** A host that can take its first Bot from this device. `bots` is the whole
+ * directory, so Bots that are only hidden as disconnected do not count as none. */
+const canCreateFirstBot = (host: MobileHost) => !host.bots.length && !host.viewingHistory
+  && host.connection.state.status === 'online' && host.connection.state.user?.role === 'owner';
+
 type PaneProps = MobileHomeProps & {
   byBot: boolean;
   collapsedBots?: ReadonlySet<string>;
@@ -628,7 +633,9 @@ function MessagesPane({
       })}
     </>;
   };
-  const emptyText = rows.length === 0
+  // Without any Bot a conversation cannot start; the first Bot comes before it.
+  const firstBotHost = !botScope && rows.length === 0 && hosts.every(host => !host.bots.length) ? hosts.find(canCreateFirstBot) : undefined;
+  const emptyText = firstBotHost ? t('还没有 Bot。先创建一个，就能开始对话。') : rows.length === 0
     ? hiddenConversations ? t('未连接的 Bot 已隐藏，勾选「显示未连接 Bot」即可查看。') : !scopeAvailable ? t('此 Bot 已不可用，请选择其他 Bot') : botScope ? t('还没有与此 Bot 的会话') : t('还没有会话')
     : needle
       ? t('没有匹配的会话')
@@ -734,7 +741,7 @@ function MessagesPane({
         <EmptyState
           text={emptyText}
           preview={preview}
-          action={rows.length === 0 && scopeAvailable && (!hiddenConversations || connectedBotAvailable) ? { label: t('新建对话'), onClick: () => botScope ? newChat(botScope.hostId, botScope.botId) : create('direct') } : undefined}
+          action={firstBotHost ? { label: t('创建第一个 Bot'), onClick: () => create('bot', { hostId: firstBotHost.id }) } : rows.length === 0 && scopeAvailable && (!hiddenConversations || connectedBotAvailable) ? { label: t('新建对话'), onClick: () => botScope ? newChat(botScope.hostId, botScope.botId) : create('direct') } : undefined}
         />
       )}
     </>
@@ -912,7 +919,7 @@ function BotRow({ host, bot, count, showHost, directory = false, preview = false
   );
 }
 
-function BotsPane({ hosts, needle, browseBot, botCounts, newChat, settingsBot, open, showDisconnectedBots = false }: PaneProps) {
+function BotsPane({ hosts, needle, browseBot, botCounts, newChat, settingsBot, create, open, showDisconnectedBots = false }: PaneProps) {
   if (hosts.length === 0) {
     return <EmptyState text={t('还没有可用的主机')} action={{ label: t('主机管理'), onClick: () => open('hosts') }} />;
   }
@@ -922,6 +929,7 @@ function BotsPane({ hosts, needle, browseBot, botCounts, newChat, settingsBot, o
       bots: navigationItems(host, showDisconnectedBots).bots.filter((bot) => !needle || bot.name.toLocaleLowerCase().includes(needle)),
     }))
     .filter(({ host, bots }) => bots.length > 0 || !needle && !host.bots.length);
+  const noBots = hosts.every(host => !host.bots.length);
   const hiddenBots = hosts.some(host => navigationItems(host, showDisconnectedBots).bots.length < host.bots.length);
 
   return (
@@ -944,6 +952,8 @@ function BotsPane({ hosts, needle, browseBot, botCounts, newChat, settingsBot, o
                   </li>
                 ))}
               </ul>
+            ) : noBots && canCreateFirstBot(host) ? (
+              <EmptyState text={t('还没有 Bot。先创建一个，就能开始对话。')} action={{ label: t('创建第一个 Bot'), onClick: () => create('bot', { ignoreFilter: true, hostId: host.id }) }} />
             ) : (
               <p className="mh-section-empty">{t('此主机暂无 Bot')}</p>
             )}

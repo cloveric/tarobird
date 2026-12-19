@@ -413,3 +413,52 @@ test("phone shortcuts reuse the same request after a lost reply and never send a
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("a phone connected to a host without Bots offers the first one", async ({ page }) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "phone-first-bot-"));
+  let hub: HubServer | undefined = await HubServer.start({ stateDir: path.join(root, "hub"), clientDir: path.resolve("dist") });
+  const { store } = hub;
+  const home = mobileHome(page);
+  const tab = (name: string | RegExp) => home.getByRole("navigation", { name: "主导航" }).getByRole("button", { name }).click();
+  const first = home.getByRole("button", { name: "创建第一个 Bot", exact: true });
+  try {
+    await pairHost(page, hub, "测试工作站");
+    await expect(home.getByText("还没有 Bot。先创建一个，就能开始对话。", { exact: true })).toBeVisible();
+    // Without a Bot there is nobody to start a conversation with.
+    await expect(home.getByRole("button", { name: "新建对话", exact: true })).toHaveCount(0);
+    for (const name of [/^消息/, "Bot"]) {
+      await tab(name);
+      await expect(first).toHaveCount(1);
+      await first.tap();
+      const dialog = page.getByRole("dialog", { name: "新建 Bot", exact: true });
+      await expect(dialog.locator("select.phone-creation-host option:checked")).toHaveText(/测试工作站/);
+      await dialog.getByRole("button", { name: "返回", exact: true }).tap();
+      await expect(dialog).toBeHidden();
+    }
+
+    // Creating a Bot is the owner's action.
+    await store.db.run("UPDATE users SET role='member' WHERE id='owner'");
+    await page.reload(); await waitForClientOnline(page);
+    await expect(home.getByRole("button", { name: "新建对话", exact: true })).toBeVisible();
+    await expect(first).toHaveCount(0);
+    await tab("Bot");
+    await expect(home.getByText("此主机暂无 Bot", { exact: true })).toBeVisible();
+    await expect(first).toHaveCount(0);
+
+    // A Bot that is only hidden as disconnected is not "no Bots".
+    await store.db.run("UPDATE users SET role='owner' WHERE id='owner'");
+    await store.db.run("INSERT INTO bots(id,name,secret_hash,online,engine,model) VALUES('away','离线助手','fixture',0,'codex','gpt-6.2-sol')");
+    await page.reload(); await waitForClientOnline(page);
+    for (const name of [/^消息/, "Bot"]) { await tab(name); await expect(home).toBeVisible(); await expect(first).toHaveCount(0); }
+
+    // Nor can a host that is out of reach take one.
+    await store.db.run("DELETE FROM bots WHERE id='away'");
+    await page.reload(); await waitForClientOnline(page);
+    await expect(first).toBeVisible();
+    await hub.close(); hub = undefined;
+    await expect(first).toHaveCount(0);
+  } finally {
+    await hub?.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

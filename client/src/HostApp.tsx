@@ -179,7 +179,7 @@ export type ManagedWorkspace = {
   changeMobileHostFilter: (hostId: string) => void;
   preferences: Preferences; updatePreferences: (value: Preferences) => void;
   createDirect?: (botId?: string) => void;
-  create: (kind: "bot" | "group" | "direct" | "schedule", options?: { ignoreFilter?: boolean }) => void;
+  create: (kind: "bot" | "group" | "direct" | "schedule", options?: { ignoreFilter?: boolean; hostId?: string }) => void;
   selection: (id: string) => void;
   conversationOpened: () => void;
   consumed: (serial: number) => void;
@@ -970,16 +970,17 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   const navigationAvailability = state.hosts.map(({ host, connection }) =>
     `${host.id}:${host.state}:${connection?.state.status}:${connection?.sessionEpoch}`).join("|");
   useEffect(() => { if (!loading && !pairing) window.dispatchEvent(new Event("tarocub-navigation-ready")); }, [loading, pairing, navigationAvailability]);
-  const create = (kind: "bot" | "group" | "direct" | "schedule", options?: { ignoreFilter?: boolean }) => {
+  const create = (kind: "bot" | "group" | "direct" | "schedule", options?: { ignoreFilter?: boolean; hostId?: string }) => {
     const scopedFilter = options?.ignoreFilter ? "" : filter;
     const hosts = state.hosts.filter((entry) => entry.connection && !networkHostBlocked(entry, localHostKey) && (kind === "bot" || !scopedFilter || entry.host.id === scopedFilter));
     if (inlineCreation && (kind === "direct" || kind === "bot")) {
-      const preferred = state.hosts.find(entry => entry.host.id === (scopedFilter || activeId) && !networkHostBlocked(entry, localHostKey));
+      const preferred = state.hosts.find(entry => entry.host.id === (options?.hostId || scopedFilter || activeId) && !networkHostBlocked(entry, localHostKey));
       setHostCreation({ kind, phone: phonePicker, registration: preferred?.host.registrationId,
         auto: kind === "direct" && !scopedFilter && hosts.length > 1 && preferences.loadBalancing?.enabled });
       return;
     }
-    if (hosts.length === 1 && hosts[0]!.connection?.state.status === "online" && (!(kind === "bot" || kind === "schedule") || hosts[0]!.connection?.state.user?.role === "owner")) command(hosts[0]!.host.id, { kind }); else setChooseCreation(kind);
+    const only = options?.hostId ? hosts.find(entry => entry.host.id === options.hostId) : hosts.length === 1 ? hosts[0] : undefined;
+    if (only?.connection?.state.status === "online" && (!(kind === "bot" || kind === "schedule") || only.connection.state.user?.role === "owner")) command(only.host.id, { kind }); else setChooseCreation(kind);
   };
   const changeMobileHostFilter = (id: string) => {
     setFilter(id);

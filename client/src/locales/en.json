@@ -1820,6 +1820,8 @@
   "还没有可用的主机": "No hosts available",
   "主机管理": "Manage hosts",
   "还没有会话": "No chats yet",
+  "还没有 Bot。先创建一个，就能开始对话。": "No Bots yet. Create one to start a conversation.",
+  "创建第一个 Bot": "Create your first Bot",
   "没有未读会话": "No unread chats",
   "没有群组": "No groups",
   "没有匹配的会话": "No matching chats",
