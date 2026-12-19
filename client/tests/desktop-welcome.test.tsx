@@ -42,3 +42,16 @@ it("lists the CLIs the host found, and shortens a long list", async () => {
   expect(await service(true, host(["claude", "codex"]))).toMatch(/^本机服务已启动 · 已检测到 (Codex、Claude Code|Claude Code、Codex)$/);
   expect(await service(true, host([...hostEngineSchema.options]))).toMatch(/^本机服务已启动 · 已检测到 [^、]+、[^、]+、[^、，]+，另有 \d+ 款$/);
 });
+
+const click = (label: string) => act(async () => { [...container.querySelectorAll("button")].find(button => button.textContent === label)!.dispatchEvent(new window.Event("click", { bubbles: true })); });
+it("opens a host prepared in the background through the same button, and returns to one already in use", async () => {
+  mocks.invoke.mockResolvedValue({ available: true, running: true, hostName: "macmini" });
+  const connected = vi.fn(), cancel = vi.fn(), identity = { deviceId: "device" }, localHost = Object.assign(host([]), { identity });
+  await act(async () => root.render(<DesktopWelcome remote={() => undefined} connected={connected} localHost={localHost} localHostReady firstUse/>));
+  await click("开始使用");
+  expect(connected).toHaveBeenCalledExactlyOnceWith(identity);
+  await act(async () => root.render(<DesktopWelcome remote={() => undefined} connected={connected} localHost={localHost} localHostReady cancel={cancel}/>));
+  await click("返回本机");
+  expect(cancel).toHaveBeenCalledOnce(); expect(connected).toHaveBeenCalledOnce();
+  expect(mocks.invoke.mock.calls.every(([, args]) => args.action === "status")).toBe(true);
+});

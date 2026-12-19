@@ -5,7 +5,7 @@ import english from "../client/src/locales/en.json" with { type: "json" };
 import japanese from "../client/src/locales/ja.json" with { type: "json" };
 import { setLocale } from "../client/src/i18n.js";
 import { recoverLocalController } from "../client/src/local-controller.js";
-import { inspectLocalHost, localHostStopFailureMessage, quitHostChoice, setQuitHostChoice, stopLocalHost, takeLaunchHostStart, workingBotCount } from "../client/src/local-host-run.js";
+import { inspectLocalHost, localHostStopFailureMessage, localHostUnused, quitHostChoice, setQuitHostChoice, stopLocalHost, takeLaunchHostStart, workingBotCount } from "../client/src/local-host-run.js";
 import type { HostRegistry } from "../client/src/host-registry.js";
 
 afterEach(() => { setLocale("zh"); vi.unstubAllGlobals(); vi.useRealTimers(); });
@@ -31,6 +31,14 @@ it("makes no count claim when the count cannot be read in time", async () => {
   const pending = workingBotCount({ http: () => new Promise(() => {}) } as never, 1200);
   await vi.advanceTimersByTimeAsync(1200);
   expect(await pending).toBeUndefined();
+});
+
+it("calls a Host unused only when it certainly has no Bot and no network", () => {
+  const state = { status: "online", user: { role: "owner" }, bots: [], network: { sync: "standalone" } };
+  expect(localHostUnused({ state } as never)).toBe(true);
+  for (const patch of [{ status: "connecting" }, { user: { role: "member" } }, { user: undefined }, { bots: [{ id: "bot" }] }, { network: undefined }, { network: { sync: "current", membership: {} } }, { network: { sync: "removed" } }])
+    expect(localHostUnused({ state: { ...state, ...patch } } as never), JSON.stringify(patch)).toBe(false);
+  expect(localHostUnused(undefined)).toBe(false);
 });
 
 it("offers Stop only for this desktop's own running, App-managed Host", async () => {

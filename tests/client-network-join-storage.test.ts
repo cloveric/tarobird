@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clearNetworkJoinAttempt, loadNetworkJoinAttempt, saveNetworkJoinAttempt } from "../client/src/network-join-storage.js";
+import { clearNetworkJoinAttempt, hasPendingNetworkJoin, loadNetworkJoinAttempt, saveNetworkJoinAttempt } from "../client/src/network-join-storage.js";
 import { reviewedNetworkHash, type NetworkJoinAttempt } from "../client/src/network-join.js";
 import type { NetworkManifest } from "../src/client-protocol/private-network.js";
 
@@ -27,6 +27,17 @@ describe("public network join recovery", () => {
     expect(loadNetworkJoinAttempt(attempt.networkId,attempt.authorityKey,attempt.authorityKey,storage)).toBeUndefined();
     const key = [...data.keys()][0]!; const raw = JSON.parse(data.get(key)!); raw.reviewedManifest.name = "Unreviewed network"; data.set(key,JSON.stringify(raw));
     expect(loadNetworkJoinAttempt(attempt.networkId,attempt.authorityKey,attempt.sourceKey,storage)).toBeUndefined();
+  });
+  it("reports an unfinished join of one host until its proposal expires or is cleared", () => {
+    const {attempt,data,storage} = fixture(), all = { ...storage, get length() { return data.size; }, key: (index: number) => [...data.keys()][index] ?? null };
+    const expires = attempt.proposal!.proposal.expiresAt;
+    expect(hasPendingNetworkJoin(attempt.sourceKey,expires-1,all)).toBe(false);
+    data.set(`unrelated:${encodeURIComponent(attempt.sourceKey)}`,"{"); saveNetworkJoinAttempt(attempt,storage);
+    expect(hasPendingNetworkJoin(attempt.sourceKey,expires-1,all)).toBe(true);
+    expect(hasPendingNetworkJoin(attempt.authorityKey,expires-1,all)).toBe(false);
+    expect(hasPendingNetworkJoin(attempt.sourceKey,expires,all)).toBe(false);
+    clearNetworkJoinAttempt(attempt.networkId,attempt.authorityKey,attempt.sourceKey,storage);
+    expect(hasPendingNetworkJoin(attempt.sourceKey,expires-1,all)).toBe(false);
   });
   it("rejects malformed or private fields and reports failed persistence before admission", () => {
     const {attempt,storage} = fixture();

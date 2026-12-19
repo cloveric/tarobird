@@ -36,6 +36,20 @@ export function loadNetworkJoinAttempt(networkId: string, authorityKey: string, 
     return attempt;
   } catch { return; }
 }
+/** A saved attempt of this host, to whichever network, whose signed proposal has
+ * not expired: the join can still finish. */
+export function hasPendingNetworkJoin(sourceKey: string, now = Date.now(), storage?: Store & Pick<Storage, "key" | "length">): boolean {
+  try {
+    const saved = storage ?? localStorage, suffix = `:${encodeURIComponent(sourceKey)}`;
+    for (let index = 0; index < saved.length; index++) {
+      const name = saved.key(index);
+      if (!name?.startsWith("tarobot:network-join:v1:") || !name.endsWith(suffix)) continue;
+      const parsed = attemptSchema.safeParse(JSON.parse(saved.getItem(name) ?? "null"));
+      if (parsed.success && parsed.data.sourceKey === sourceKey && (parsed.data.proposal?.proposal.expiresAt ?? 0) > now) return true;
+    }
+  } catch { /* Unreadable recovery records describe no join this App can finish. */ }
+  return false;
+}
 export function clearNetworkJoinAttempt(networkId: string, authorityKey: string, sourceKey: string, storage?: Store): void {
   try { (storage ?? localStorage).removeItem(keyFor(networkId, authorityKey, sourceKey)); } catch { /* A later successful join recognizes the already-active membership. */ }
 }

@@ -20,7 +20,7 @@ import { ScreenService } from './screen-service.mjs';
 import { ScreenCaptureHost, desktopSource } from './screen-capture-host.mjs';
 import { desktopScreenTicket } from './screen-host-control.mjs';
 import { ScreenIndicator } from './screen-indicator.mjs';
-import { DesktopQuitHost, queryWorkingBots } from './quit-host.mjs';
+import { DesktopQuitHost, queryHostUse } from './quit-host.mjs';
 import { applyScreenRtcFieldTrials } from './screen-rtc-trials.mjs';
 
 const { app, protocol, ipcMain, dialog } = electron;
@@ -125,7 +125,7 @@ else {
       return owner.hostCommand(action);
     };
     quitHost = new DesktopQuitHost({ profile: paths.profile, app, dialog, host: { status: () => hostCommand('status'), stop: () => hostCommand('stop') },
-      workingBots: () => queryWorkingBots(lifecycle.window && !lifecycle.window.isDestroyed() ? lifecycle.window.webContents : undefined) });
+      hostUse: () => queryHostUse(lifecycle.window && !lifecycle.window.isDestroyed() ? lifecycle.window.webContents : undefined) });
     installNativeIPC(ipcMain, owners);
     return true;
   };

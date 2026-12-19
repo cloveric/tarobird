@@ -8,7 +8,8 @@ import { localControllerMessage, localHostStartFailureMessage, localHostStartIss
 
 export type LocalControllerIssue = DesktopRuntimeIssue | "directory_missing" | "redirected" | "shadow_only" | "conflict" | "incomplete" | "probe_failed" | "foreign_runtime" | "identity_changed" | "credentials" | "keychain" | "controller_failed" | "background" | "stopped";
 type NativeHostStatus = { available?: boolean; publicKey?: string; running?: boolean; directoryState?: string; hostEnabled?: boolean; runtimeIssue?: DesktopRuntimeIssue; startIssue?: DesktopStartIssue; controlCapabilities?: string[] };
-export type LocalControllerResult = { publicKey?: string; pending: boolean; issue?: LocalControllerIssue };
+/** `fresh`: the bundled host answered, and it has never been set up here. */
+export type LocalControllerResult = { publicKey?: string; pending: boolean; issue?: LocalControllerIssue; fresh?: true };
 const directoryIssues = new Set(["redirected", "shadow_only", "conflict", "incomplete", "probe_failed", "foreign_runtime", "runtime_update_required"]);
 const runtimeIssues = new Set<DesktopRuntimeIssue>(["runtime_update_required", "runtime_restart_required", "runtime_waiting", "runtime_recovery_failed"]);
 type NativeRequest = (args: { action: "resume" | "status" | "pair"; device?: Record<string, unknown> }) => Promise<NativeHostStatus>;
@@ -93,7 +94,8 @@ export async function prepareLocalController(registry: HostRegistry, request: Na
     // A successfully queried, unconfigured/client-only install has no local
     // identity to migrate. Unknown native failure must not start an old one.
     if (!host) throw new LocalControllerStartupError(attempts);
-    return { pending: false };
+    const fresh = resumed && host.available === true && host.running === false && ["missing", "empty"].includes(host.directoryState ?? "");
+    return { pending: false, ...(fresh ? { fresh } : {}) };
   }
   if (!resumed || host?.available === false || !host?.publicKey || host?.running === false) return { publicKey, pending: true,
     issue: host?.runtimeIssue && runtimeIssues.has(host.runtimeIssue) ? host.runtimeIssue : diagnosticIssue ?? (["missing", "empty"].includes(host?.directoryState ?? "") ? "directory_missing" : host?.hostEnabled === false ? "stopped" : "background") };

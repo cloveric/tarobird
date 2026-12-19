@@ -28,6 +28,13 @@ export async function workingBotCount(connection: Pick<HubConnection, "http"> | 
   finally { clearTimeout(timer); }
 }
 
+/** Nothing on this computer's Host could be missed: no Bot yet, and no network
+ * through which another device uses it. Anything unknown is not "unused". */
+export function localHostUnused(connection: Pick<HubConnection, "state"> | undefined): boolean {
+  const state = connection?.state;
+  return state?.status === "online" && state.user?.role === "owner" && !state.bots.length && state.network?.sync === "standalone" && !state.network.membership;
+}
+
 export type LocalHostRunState = { stoppable: boolean; workingBots?: number };
 /** Offered only while this desktop's own Host runs as an App-managed Host:
  * a Host launched by an OS service (`supervisor`) belongs to the CLI. */

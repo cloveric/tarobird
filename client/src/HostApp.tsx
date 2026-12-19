@@ -10,7 +10,7 @@ import { flushWidgetStateWithin } from "./widget-state-lifecycle.js";
 import { ConversationBulkProvider, ConversationBulkToolbar } from './ConversationBulkSelection.js';
 import { localControllerMessage, localHostStartFailureMessage } from "./local-controller-message.js";
 import { LocalHostStartButton, LocalHostStartError, type LocalHostStartControl } from "./LocalHostStart.js";
-import { QUIT_HOST_STATUS_EVENT, inspectLocalHost, localHostStopFailureMessage, stopLocalHost, takeLaunchHostStart, workingBotCount, type LocalHostStopControl } from "./local-host-run.js";
+import { QUIT_HOST_STATUS_EVENT, inspectLocalHost, localHostStopFailureMessage, stopLocalHost, localHostUnused, takeLaunchHostStart, workingBotCount, type LocalHostStopControl } from "./local-host-run.js";
 import { coalescedReader } from "./coalesced-reader.js";
 import { shareDirectory } from "./share-directory.js";
 import type { OpenNetwork, NetworkNavigationGuard } from "./network-navigation.js";
@@ -31,7 +31,10 @@ import { DisconnectedBotsSwitch, HostGroupingSwitch, SidebarLayoutSwitch, Sideba
 import { OverviewBoard, OverviewSidebar, OverviewSummary, type OverviewHost } from "./ConversationOverview.js";
 import { Sidebar } from "./Sidebar.js";
 import { BrandName } from "./BrandScenes.js";
-import { defaultNetworkName } from "./network-name.js";
+import { ensureOwnNetwork } from "./own-network.js";
+import { readOnboarding, writeOnboarding, type Onboarding } from "./onboarding.js";
+import { LocalHostSetup } from "./local-host-setup.js";
+import { defaultDeviceName } from "./device-presentation.js";
 import { canOfferDesktopJoin, readDesktopJoinIntent, writeDesktopJoinIntent, type DesktopJoinIntent } from "./desktop-join-intent.js";
 import { electronBridge, invoke, isDesktop, isElectron } from "./desktop-bridge.js";
 import { buildTrayActivity, currentTrayConversation, readTrayReplyAuthors, type TrayConversationTarget, type TrayReplyAuthors } from "./windows-tray-activity.js";
@@ -214,6 +217,10 @@ export type PairingProps = {
   localHostReady?: boolean;
   /** This computer's own host, once it is registered here. */
   localHost?: HubConnection;
+  /** The setup shared with the automatic start of a fresh installation. */
+  localHostSetup?: LocalHostSetup;
+  /** This computer's host is ready but 「开始使用」 has not been chosen yet. */
+  firstUse?: boolean;
   changeLocale?: (locale: Preferences["locale"]) => void;
   manage?: () => void;
   manageConnections?: () => void;
@@ -357,6 +364,10 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   const [localStart, setLocalStart] = useState({ busy: false, error: "" });
   const localStartBusy = useRef(false);
   const localRecovery = useRef<(() => Promise<unknown>) | undefined>(undefined);
+  // First use: this launch found the bundled host, never set up before.
+  const [localHostSetup] = useState(() => new LocalHostSetup());
+  // `created`: this launch set it up and 「开始使用」 has not been chosen since.
+  const freshLocalHost = useRef(false), createdLocalHost = useRef(false);
   const startLocal = async () => {
     if (localStartBusy.current) return;
     localStartBusy.current = true; setLocalStart({ busy: true, error: "" });
@@ -447,7 +458,17 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   const pendingEntry = state.hosts.find((entry) => !!pairingFocus && entry.connection?.identity.pendingPairing && entry.connection.identity.deviceId === pairingFocus)
     ?? state.hosts.find((entry) => entry.host.id === activeId && entry.connection?.identity.pendingPairing) ?? state.hosts.find((entry) => entry.connection?.identity.pendingPairing);
   const pendingConnection = pendingEntry?.connection;
-  const pairingVisible = pairing || !!pendingConnection && activeId === pendingEntry?.host.id;
+  const [onboarding, setOnboarding] = useState<Onboarding | undefined>(readOnboarding);
+  const onboardingRef = useRef(onboarding);
+  const rememberOnboarding = (value?: Onboarding) => {
+    if (value?.step !== "welcome") createdLocalHost.current = false;
+    onboardingRef.current = value; writeOnboarding(value); setOnboarding(value);
+  };
+  const ownHost = isDesktop() && localHostKey ? state.hosts.find(entry => entry.host.publicKey === localHostKey) : undefined;
+  // The welcome page stays until 「开始使用」, also across a restart. Once another
+  // computer is connected the user is past it.
+  const firstUse = !!ownHost && state.hosts.length === 1 && onboarding?.step === "welcome" && onboarding.hostKey === localHostKey;
+  const pairingVisible = pairing || firstUse && !!ownHost.connection || !!pendingConnection && activeId === pendingEntry?.host.id;
   const pairingRef = useRef(pairingVisible); pairingRef.current = pairingVisible;
   const [hostCreation, setHostCreation] = useState<CreationTarget>();
   const [firstRunCovered, setFirstRunCovered] = useState(false);
@@ -665,6 +686,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
           pool.localControllerPending = local.pending;
           setLocalHostKey(pool.localHostKey);
           showLocalIssue(local.issue);
+          freshLocalHost.current = !!local.fresh;
         } catch (error) {
           if (alive) {
             setStartupAttempts(error instanceof LocalControllerStartupError ? error.attempts : undefined);
@@ -722,9 +744,13 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   useEffect(() => {
     if (!isElectron()) return;
     const answer = (event: Event) => {
-      const pending = (event as CustomEvent<{ pending?: Promise<unknown>[] }>).detail?.pending;
+      const detail = (event as CustomEvent<{ pending?: Promise<unknown>[]; unused?: boolean }>).detail, pending = detail?.pending;
       if (!Array.isArray(pending)) return;
       const local = pool.localHostKey && !pool.localControllerPending ? pool.state.hosts.find(entry => entry.host.publicKey === pool.localHostKey) : undefined;
+      // A host this launch has just created cannot have a Bot before 「开始使用」,
+      // even while its connection or network view is still loading.
+      detail.unused = localHostUnused(local?.connection)
+        || createdLocalHost.current && !local?.connection?.state.bots.length;
       pending.push(local?.connection?.state.status === "online" ? workingBotCount(local.connection) : Promise.resolve(undefined));
     };
     window.addEventListener(QUIT_HOST_STATUS_EVENT, answer);
@@ -1231,7 +1257,12 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     if (isDesktop() && !identity.pendingPairing && identity.deployment === "computer") {
       pool.localHostKey = identity.hubPublicKey ?? ""; pool.localControllerPending = false;
       setLocalHostKey(pool.localHostKey); showLocalIssue();
-      if (pool.localHostKey) await registry.rememberNativeLocalHost(pool.localHostKey);
+      if (pool.localHostKey) {
+        await registry.rememberNativeLocalHost(pool.localHostKey);
+        // Kept until this host has a network, so a restart can finish it. Next to
+        // another computer it is an addition, not a first use.
+        rememberOnboarding({ hostKey: pool.localHostKey, step: (await registry.list()).some(item => item.publicKey !== pool.localHostKey) ? "later" : "welcome" });
+      }
     }
     await navigator.locks.request("tarocub-first-pairing", async () => {
       const legacy = new ClientCache();
@@ -1263,6 +1294,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     // visible confirmation; never silently merge two existing networks.
     const local = hosts.find(item => item.publicKey === localHostKey);
     if (local && local.id !== host.id) {
+      if (onboardingRef.current?.step === "welcome") rememberOnboarding({ ...onboardingRef.current, step: "later" });
       const offer = canOfferDesktopJoin(pool.connection(local.id)?.state.network, local.publicKey, host.publicKey);
       if (offer !== false) {
         rememberJoin({ sourceKey: local.publicKey, targetKey: host.publicKey });
@@ -1271,23 +1303,50 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     }
     else if (isDesktop() && identity.hubPublicKey === pool.localHostKey) {
       const existing = hosts.find(item => item.id !== host.id && item.state === "ready" && !item.networkBlocked);
-      if (existing) { rememberJoin({ sourceKey: host.publicKey, targetKey: existing.publicKey }); setInitialJoin({ hostId: host.id, networkHostId: existing.id }); setManaging(true); return; }
-      void (async () => {
-        await pool.refresh();
-        const c = pool.connection(host.id); if (!c) return;
-        if (c.state.status !== "online") await new Promise<void>(resolve => { const timer = setTimeout(() => { stop(); resolve(); }, 10000); const stop = c.subscribe(() => { if (c.state.status === "online" || c.isClosed) { clearTimeout(timer); stop(); resolve(); } }); });
-        const view = await c.refreshNetwork();
-        if (view?.sync === "standalone" && !view.membership) await c.networkCommand({ operation: "create", name: defaultNetworkName(host.name) });
-        await pool.refreshNetwork();
-      })().catch(() => setError(t("本机已准备好，网络尚未创建。请在「设备与网络」中重试。")));
+      if (existing) { rememberOnboarding({ hostKey: host.publicKey, step: "later" }); rememberJoin({ sourceKey: host.publicKey, targetKey: existing.publicKey }); setInitialJoin({ hostId: host.id, networkHostId: existing.id }); setManaging(true); return; }
+      // The network itself follows below, as soon as this host is online.
+      ownNetworkTried.current = false; rememberOnboarding({ hostKey: host.publicKey, step: "network" });
+      void pool.refresh();
     }
   };
+  // 「开始使用」 was chosen: give this computer its own network once it is online.
+  // A restart, or a connection that opens late, continues here; a failure is
+  // reported once and tried again on the next launch or from 「添加设备」.
+  const ownNetworkTried = useRef(false);
+  const ownConnection = ownHost?.connection, ownOnline = ownConnection?.state.status === "online";
+  const ownMembership = ownConnection?.state.network?.membership?.manifest.hosts.some(host => host.publicKey === localHostKey && host.state === "active" && !host.revoked);
+  useEffect(() => { if (ownMembership && onboarding?.hostKey === localHostKey) rememberOnboarding(undefined); }, [ownMembership, onboarding, localHostKey]);
+  useEffect(() => {
+    if (loading || !ownConnection || !ownOnline || ownNetworkTried.current || onboarding?.step !== "network" || onboarding.hostKey !== localHostKey) return;
+    ownNetworkTried.current = true;
+    void ensureOwnNetwork(ownConnection).then(() => pool.refreshNetwork()).catch(() => setError(t("本机已准备好，网络尚未创建。请在「设备与网络」中重试。")));
+  }, [loading, pool, ownConnection, ownOnline, onboarding, localHostKey]);
   const beforePair = async (publicKey: string) => {
     const existing = (await registry.list()).find(host => host.publicKey === publicKey);
     if (existing) {
       const entry = entriesRef.current.find(item => item.host.id === existing.id);
       throw new Error(beforePairRefusalMessage(existing, entry, pool.localHostKey));
     }
+  };
+  // A fresh installation prepares its bundled host behind the welcome page:
+  // start, pair and save only. One attempt per launch, and none when the user
+  // came here to connect to another computer or any earlier record exists.
+  useEffect(() => {
+    if (loading || !freshLocalHost.current) return;
+    freshLocalHost.current = false;
+    if (state.hosts.length || joinIntent || capturedBrowserImport || deliveredBrowserImport) return;
+    void (async () => {
+      if ((await registry.list()).length || await cache.identity()) return;
+      createdLocalHost.current = true;
+      await localHostSetup.run(defaultDeviceName(nativePlatform()), { save: savePairing, beforePair, discard: discardPairing });
+    })().catch(() => undefined); // The welcome page shows why; trying again is the user's choice.
+  }, [loading]);
+  // 「返回会话」, offered next to another computer, also leaves the first use.
+  const leavePairing = () => {
+    if (onboardingRef.current?.step === "welcome") rememberOnboarding({ ...onboardingRef.current, step: "later" });
+    const ready = state.hosts.find((entry) => entry.connection && !entry.connection.identity.pendingPairing);
+    if (ready) selectHost(ready.host.id);
+    setPairing(false);
   };
   const existingHostStatus = (publicKey: string): ExistingHostStatus | undefined => {
     const entry = state.hosts.find((item) => item.host.publicKey === publicKey && !item.connection?.identity.pendingPairing);
@@ -1393,7 +1452,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
         return [{ id: other.host.id, name: other.host.name, connection: other.connection, conversations: listedConversations(data?.conversations ?? []), bots: data?.bots ?? other.connection.state.bots, currentHost: other.host.id === entry.host.id }];
       }), openForwardedConversation: (hostId, conversationId, messageId) => { setFilter(current => current === hostId ? current : ""); command(hostId, { kind: "select", conversationId, ...(messageId ? { messageId } : {}) }); } }}/></section>)}
     <DesktopUpdateNotice hasSidebarFooter={!!activeId && updateFooterHost === activeId && !pairingVisible && !teamworkOpen && !wideMobileTeamworkListOpen && !overviewBoardOpen && !adhd} onOpenSettings={activeId && !pairingVisible ? () => { setTeamworkOpen(false); setOverviewExpanded(false); setUsageOverviewOpen(false); setAdhd(false); command(activeId, { kind: "app-settings" }); } : undefined}/>
-    {(pairingVisible || !state.hosts.length) && <Pairing localHostReady={!!localHostKey && state.hosts.some(entry => entry.host.publicKey === localHostKey && !entry.connection?.identity.pendingPairing)} localHost={state.hosts.find(entry => !!localHostKey && entry.host.publicKey === localHostKey)?.connection} changeLocale={locale => setPreferences(old => ({ ...old, locale }))} key={pairingEpoch} manage={() => setManaging(true)} manageConnections={() => setConnections(true)} existingHostStatus={existingHostStatus} browserImport={deliveredBrowserImport} consumeBrowserImport={consumeBrowserImport} pendingConnection={pendingConnection} save={savePairing} beforePair={beforePair} discard={discardPairing} connected={onConnected} cancel={state.hosts.some((entry) => entry.connection && !entry.connection.identity.pendingPairing) ? () => { const ready = state.hosts.find((entry) => entry.connection && !entry.connection.identity.pendingPairing); if (ready) selectHost(ready.host.id); setPairing(false); } : undefined}/>}
+    {(pairingVisible || !state.hosts.length) && <Pairing localHostReady={!!localHostKey && state.hosts.some(entry => entry.host.publicKey === localHostKey && !entry.connection?.identity.pendingPairing)} localHost={state.hosts.find(entry => !!localHostKey && entry.host.publicKey === localHostKey)?.connection} localHostSetup={localHostSetup} firstUse={firstUse} changeLocale={locale => setPreferences(old => ({ ...old, locale }))} key={pairingEpoch} manage={() => setManaging(true)} manageConnections={() => setConnections(true)} existingHostStatus={existingHostStatus} browserImport={deliveredBrowserImport} consumeBrowserImport={consumeBrowserImport} pendingConnection={pendingConnection} save={savePairing} beforePair={beforePair} discard={discardPairing} connected={onConnected} cancel={!firstUse && state.hosts.some((entry) => entry.connection && !entry.connection.identity.pendingPairing) ? leavePairing : undefined}/>}
     {!pairingVisible && !!state.hosts.length && !hosts.some((entry) => entry.connection) && !historyHostId && (() => {
       const failedEntry = hosts.find((entry) => entry.error);
       return <main className="pairing-page"><BrandMark/><p>{failedEntry?.error ? connectionErrorMessage(failedEntry.error) : t("主机连接尚未就绪。其他主机的配对和数据会保留。")}</p><button onClick={() => { void registry.recoverPreparations().then(() => pool.refresh()); }}>{t("重试")}</button><button onClick={() => setConnections(true)}>{t("此设备的连接")}</button><button onClick={() => setManaging(true)}>{t("设备与网络")}</button><button onClick={() => setPairing(true)}>{t("连接另一台主机")}</button></main>;

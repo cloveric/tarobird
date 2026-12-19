@@ -9056,6 +9056,7 @@
   "把你的 AI 助手，安顿在这台电脑里": "Give your AI assistants a home on this computer",
   "用你已有的本地 CLI 工具，给每个助手独立的工作区与记忆。": "Use the CLI tools you already have. Each assistant gets its own workspace and memory.",
   "本机服务已启动": "The service on this computer is running",
+  "正在启动本机服务…": "Starting the service on this computer…",
   "本机服务已启动 · 已检测到 {0}": "Service running · Detected {0}",
   "{0}，另有 {1} 款": "{0} and {1} more",
   "连接另一台电脑": "Connect to another computer",

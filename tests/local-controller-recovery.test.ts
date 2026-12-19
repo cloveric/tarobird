@@ -13,6 +13,14 @@ it("does not replace a remembered native identity merely because another directo
   expect(result).toMatchObject({ publicKey: "original-host-key", pending: true, issue: "identity_changed" });
   expect(value.rememberNativeLocalHost).not.toHaveBeenCalled();
 });
+it("reports a fresh installation only when the bundled host answered and was never set up", async () => {
+  const value = registry(); vi.spyOn(value, "nativeLocalHost").mockResolvedValue(undefined);
+  for (const directoryState of ["missing", "empty"]) expect(await prepareLocalController(value, async () => ({ available: true, running: false, hostEnabled: false, directoryState }))).toEqual({ pending: false, fresh: true });
+  for (const status of [{ available: false, running: false }, { available: true, running: false, directoryState: "ready" }, { available: true, running: false }, { running: false, directoryState: "missing" }])
+    expect(await prepareLocalController(value, async () => status)).toEqual({ pending: false });
+  // `status` after a failed `resume` proves nothing about this installation.
+  expect(await prepareLocalController(value, async ({ action }) => { if (action === "resume") throw new Error("transient failure"); return { available: true, running: false, directoryState: "missing" }; })).toEqual({ pending: false });
+});
 it("distinguishes a missing data directory from missing native credentials", async () => {
   const result = await prepareLocalController(registry(), async () => ({ available: true, running: false, directoryState: "missing" }));
   expect(result).toMatchObject({ pending: true, issue: "directory_missing" });

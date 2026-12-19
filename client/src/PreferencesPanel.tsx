@@ -14,6 +14,7 @@ import { timeoutSignal } from "./abort-signals.js";
 import { useDesktopLocalHost } from "./useDesktopLocalHost.js";
 import { nativePlatform } from "./native.js";
 import { DeviceInviteCode } from "./DeviceInviteCode.js";
+import { ensureOnboardingNetwork } from "./own-network.js";
 import { RuntimeHostContext } from "./RuntimeHost.js";
 import { DEFAULT_MONO_ACCENT, monoAccents, colorPalettes } from "./palettes.js";
 import { desktopLayoutOptions, isDesktopDevice, normalizeDesktopLayout } from "./desktop-layout.js";
@@ -355,6 +356,15 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
   const localRoutes = connection.identity.routes.some((route) => loopback(route.url));
   const localHostIdentity = useDesktopLocalHost(connection.identity.hubPublicKey);
   const desktopLocalHost = localHostIdentity.localHost;
+  // Adding a device is the other point, besides 「开始使用」, where a first use
+  // still without a network gets one. The code itself does not wait for it.
+  const [networkFailed, setNetworkFailed] = useState(false);
+  useEffect(() => {
+    if (!wizard || !online || !desktopLocalHost) return;
+    let active = true; setNetworkFailed(false);
+    void ensureOnboardingNetwork(connection).catch(() => { if (active) setNetworkFailed(true); });
+    return () => { active = false; };
+  }, [wizard, online, desktopLocalHost, connection]);
   const keyTail = connection.identity.hubPublicKey?.slice(-8);
   // Only the host's native enrollment receipt links a device name. Neither
   // being the current client nor claiming a desktop platform proves ownership.
@@ -703,6 +713,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
         {step < 2 && online && <PendingPairings connection={connection} confirm={step === 0 && !inviteBusy ? () => setStep(1) : undefined}/>}
         <div hidden={step !== 0}>
           <p className="pairing-instruction">{t("在新手机、平板或电脑打开 TaroBird，选择「扫描连接二维码」。")}</p>
+          {networkFailed && <p role="alert" className="settings-warning">{t("本机已准备好，网络尚未创建。请在「设备与网络」中重试。")}</p>}
           {localRoutes && localHostIdentity.resolved && !desktopLocalHost && <p className="settings-warning">{t("已保存的线路中有本机地址（如 127.0.0.1、localhost），只有这台设备能用，新设备无法通过它连接。")}</p>}
           {connection.identity.hubPublicKey ? <div className="settings-invite">
             {!localHostIdentity.resolved ? <p role="status">{t("正在确认本机身份，暂不修改连接线路。")}{localHostIdentity.failed && <button onClick={localHostIdentity.retry}>{t("重试")}</button>}</p> : <DeviceInviteCode connection={connection} localHost={desktopLocalHost} busyChange={setInviteBusy}/> }

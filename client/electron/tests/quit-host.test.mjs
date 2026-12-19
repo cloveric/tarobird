@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { DesktopQuitHost, QUIT_HOST_COMMANDS, QUIT_HOST_STATUS_EVENT, QUIT_HOST_STATUS_SCRIPT, appManagedHostRunning, queryWorkingBots, quitHostPromptCopy } from '../quit-host.mjs';
+import { DesktopQuitHost, QUIT_HOST_COMMANDS, QUIT_HOST_STATUS_EVENT, QUIT_HOST_STATUS_SCRIPT, appManagedHostRunning, queryHostUse, quitHostPromptCopy } from '../quit-host.mjs';
 import { DESKTOP_COMMANDS, validateViewRequest } from '../contract.mjs';
 import { DesktopServices } from '../desktop-services.mjs';
 
@@ -13,7 +13,7 @@ const RUNNING = { available: true, running: true, pid: 4242, publicKey: 'HUBKEY'
 async function fixture(t, options = {}) {
   // `in`, not defaults: an explicit undefined status/count is a case under test.
   const { stop = { available: true, running: false, hostEnabled: false }, answers = [], locale = 'zh-CN', visible = true } = options;
-  const status = 'status' in options ? options.status : RUNNING, working = 'working' in options ? options.working : 2;
+  const status = 'status' in options ? options.status : RUNNING, working = 'working' in options ? options.working : 2, unused = options.unused === true;
   const profile = await mkdtemp(path.join(os.tmpdir(), 'quit-host-'));
   t.after(() => rm(profile, { recursive: true, force: true }));
   const calls = [], dialogs = [];
@@ -28,7 +28,7 @@ async function fixture(t, options = {}) {
     status: async () => { calls.push(['status']); if (status instanceof Error) throw status; return status; },
     stop: async () => { calls.push(['stop']); if (stop instanceof Error) throw stop; return stop; },
   };
-  const quitHost = new DesktopQuitHost({ profile, app, dialog, platform: 'darwin', host, workingBots: async () => { calls.push(['working']); return working; } });
+  const quitHost = new DesktopQuitHost({ profile, app, dialog, platform: 'darwin', host, hostUse: async () => { calls.push(['use']); return { workingBots: working, unused }; } });
   return { profile, calls, dialogs, window, quitHost, file: path.join(profile, 'quit-host.json') };
 }
 
@@ -178,14 +178,30 @@ test('renderer commands validate their arguments and route through DesktopServic
   try { await assert.rejects(bare.request('desktop_quit_host_get', {}, () => true), /quit_host_unavailable/); } finally { bare.dispose(); }
 });
 
-test('the working-Bot question is bounded and only trusts a non-negative integer answer', async () => {
+test('the App is asked once, briefly, and only a well-formed answer counts', async () => {
   assert.match(QUIT_HOST_STATUS_SCRIPT, new RegExp(QUIT_HOST_STATUS_EVENT));
   const contents = value => ({ isDestroyed: () => false, isCrashed: () => false, executeJavaScript: async script => { assert.equal(script, QUIT_HOST_STATUS_SCRIPT); return value; } });
-  assert.equal(await queryWorkingBots(contents(3)), 3);
-  assert.equal(await queryWorkingBots(contents(0)), 0);
-  for (const value of [null, -1, 1.5, '2', undefined]) assert.equal(await queryWorkingBots(contents(value)), undefined);
-  assert.equal(await queryWorkingBots({ isDestroyed: () => false, executeJavaScript: () => new Promise(() => {}) }, { timeoutMs: 10 }), undefined);
-  assert.equal(await queryWorkingBots({ isDestroyed: () => false, executeJavaScript: async () => { throw new Error('gone'); } }), undefined);
-  assert.equal(await queryWorkingBots({ isDestroyed: () => true }), undefined);
-  assert.equal(await queryWorkingBots(undefined), undefined);
+  assert.deepEqual(await queryHostUse(contents({ workingBots: 3 })), { workingBots: 3 });
+  assert.deepEqual(await queryHostUse(contents({ workingBots: 0 })), { workingBots: 0 });
+  assert.deepEqual(await queryHostUse(contents({ unused: true })), { unused: true });
+  for (const value of [null, undefined, 2, { workingBots: -1 }, { workingBots: 1.5 }, { workingBots: '2' }, { unused: 'true' }, {}]) assert.deepEqual(await queryHostUse(contents(value)), {});
+  assert.deepEqual(await queryHostUse({ isDestroyed: () => false, executeJavaScript: () => new Promise(() => {}) }, { timeoutMs: 10 }), {});
+  assert.deepEqual(await queryHostUse({ isDestroyed: () => false, executeJavaScript: async () => { throw new Error('gone'); } }), {});
+  assert.deepEqual(await queryHostUse({ isDestroyed: () => true }), {});
+  assert.deepEqual(await queryHostUse(undefined), {});
+});
+
+test('a Host without a Bot or a network stops without a question, unless another choice is remembered', async t => {
+  const f = await fixture(t, { unused: true, stop: new Error('desktop_host_operation_failed') });
+  assert.equal(await f.quitHost.decide(f.window), 'stop');
+  assert.equal(f.dialogs.length, 0);
+  assert.equal(await f.quitHost.choice(), 'ask', 'nothing is remembered');
+  assert.equal(await f.quitHost.stop(f.window), false);
+  assert.equal(f.dialogs.length, 1, 'the failed stop is reported');
+  assert.equal(await f.quitHost.decide(f.window), 'app', 'and the next Quit asks, so the App can still be left');
+  assert.equal(f.dialogs.length, 2);
+  await f.quitHost.setChoice('app');
+  assert.equal(await f.quitHost.decide(f.window), 'app');
+  const stopped = await fixture(t, { unused: true, status: { available: true, running: false } });
+  assert.equal(await stopped.quitHost.decide(stopped.window), 'app', 'nothing to stop');
 });

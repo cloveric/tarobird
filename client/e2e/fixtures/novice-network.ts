@@ -11,7 +11,9 @@ import { deviceActionProofText } from "../../../src/client-protocol/device-actio
 import { networkCanonical, networkCommandSchema, type NetworkCommandInput } from "../../../src/client-protocol/private-network.js";
 import { createServer } from "./vite.js";
 
-export async function noviceNetworkFixture(managedBots?: Parameters<typeof HubServer.start>[0]["managedBots"]) {
+/** `fresh`: the native host reports that it was never set up, as a new
+ * installation does, so the App prepares it by itself. */
+export async function noviceNetworkFixture(managedBots?: Parameters<typeof HubServer.start>[0]["managedBots"], { fresh = false } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), "tarobot-novice-"));
   const address = Object.values(networkInterfaces()).flat().find(value => value?.family === "IPv4" && !value.internal)!.address;
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "tls.key", "-out", "tls.crt", "-days", "1", "-subj", "/CN=Disposable onboarding audit", "-addext", `subjectAltName=IP:${address}`, "-addext", "basicConstraints=critical,CA:TRUE"], { cwd: root, stdio: "ignore" });
@@ -19,6 +21,7 @@ export async function noviceNetworkFixture(managedBots?: Parameters<typeof HubSe
   const certificateAuthority = new X509Certificate(tls.cert).raw.toString("base64");
   const hubs: HubServer[] = [], keys = new Map<string, { publicKey: string; privateKey: KeyObject }>();
   let started = false;
+  const native = { starts: 0, failStart: false };
   const html = '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/e2e/fixtures/novice-desktop.ts"></script></body></html>';
   const vite = await createServer({ server: { host: "127.0.0.1", port: 0, hmr: false }, plugins: [{ name: "novice-network-fixture", configureServer(server) {
     server.middlewares.use(async (request, response, next) => {
@@ -36,9 +39,9 @@ export async function noviceNetworkFixture(managedBots?: Parameters<typeof HubSe
         const { command, args } = JSON.parse(body), local = hubs[1]!;
         let result: unknown;
         if (command === "desktop_host") {
-          if (args.action === "start") { started = true; await local.profile.update({ name: args.device.hostName, revision: (await local.profile.read()).revision }); }
+          if (args.action === "start") { native.starts++; if (native.failStart) throw new Error("desktop_host_operation_failed"); started = true; await local.profile.update({ name: args.device.hostName, revision: (await local.profile.read()).revision }); }
           if (args.action === "pair") { const { keyRef: _keyRef, ...device } = args.device; const pair = await local.auth.pair(device, "127.0.0.1").catch(error => { if (String(error).includes("device_already_registered")) return undefined; throw error; }); if (pair) await local.auth.approveLocalDesktop(pair.code); }
-          result = { available: true, running: started, ...(started ? { url: origin.slice(0, -1), publicKey: local.auth.publicKey } : {}), hostName: (await local.profile.read()).name,
+          result = { available: true, running: started, ...(started ? { url: origin.slice(0, -1), publicKey: local.auth.publicKey } : fresh ? { directoryState: "missing" } : {}), hostName: (await local.profile.read()).name,
             ...(["network", "tailscale"].includes(args.action) ? { routes: [{ name: "Direct", url: local.url, certificateAuthority }] } : {}) };
         } else if (command === "device_create") {
           const key = generateKeyPairSync("ed25519"), deviceId = `device_${randomBytes(16).toString("hex")}`, publicKey = key.publicKey.export({ format: "der", type: "spki" }).toString("base64");
@@ -84,6 +87,6 @@ export async function noviceNetworkFixture(managedBots?: Parameters<typeof HubSe
     }
     await mutate(0, { operation: "routes", networkId: "", routes: [{ name: "Direct", url: hubs[0]!.url, certificateAuthority }] });
     await mutate(0, { operation: "create", name: "家里的网络" });
-    return { origin, phoneOrigin, hubs, mutate, close: async () => { for (const client of ws.clients) client.terminate(); ws.close(); await Promise.allSettled(hubs.map(hub => hub.close())); await vite.close(); await rm(root, { recursive: true, force: true }); } };
+    return { origin, phoneOrigin, hubs, mutate, native, close: async () => { for (const client of ws.clients) client.terminate(); ws.close(); await Promise.allSettled(hubs.map(hub => hub.close())); await vite.close(); await rm(root, { recursive: true, force: true }); } };
   } catch (error) { await Promise.allSettled(hubs.map(hub => hub.close())); await vite.close(); await rm(root, { recursive: true, force: true }); throw error; }
 }

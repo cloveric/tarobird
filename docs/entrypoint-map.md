@@ -692,7 +692,9 @@ one-shot marker that makes the next launch run the explicit `start`. Restart,
 update handoff, OS shutdown/logoff (`powerMonitor` `shutdown`; Windows
 `query-session-end`/`session-end`) and closing the window never ask. The
 working-Bot count is the Hub's `/api/ops` `activeTurns`, read by the App
-document within a bound; unknown means no count claim. Regressions:
+document within a bound; unknown means no count claim. A Host without a Bot and
+without a network (`localHostUnused`) is stopped without the question, unless
+"Quit App Only" is remembered; if that stop fails, the next Quit asks. Regressions:
 `electron/tests/quit-host`, `lifecycle`, `native-owner`, `local-host-run`,
 browser `local-host-stop`.
 
@@ -4626,6 +4628,21 @@ Tests: `desktop-host`, `hub-tls-identity`, `hub-foundation`, Rust
 `pinned_transport`; browser `native-transport`, `mobile-network`,
 `android-transport`, `pairing`, `device-settings-ux`; JVM/Foundation audits.
 See [first-install evidence and limits](client/desktop-host-onboarding-2026-10-11.md).
+
+A fresh installation prepares that Hub by itself behind the welcome page
+(`HostApp.tsx` → `local-host-setup.ts`: start, pair, save; one shared request
+with the buttons, one attempt per launch). It needs a finished migration, no
+host record, join or pairing link, a bundled host (`available`), and `resume`
+reporting a `missing` or `empty` directory (`prepareLocalController` `fresh`);
+everything else keeps the explicit buttons. `onboarding.ts` keeps the unfinished
+step on this device, so a restart shows the welcome page again or finishes the
+network. `own-network.ts` `ensureOwnNetwork` creates the host's own network only
+after "Get started" or from "Add device" during an unfinished first use, once,
+and never while this host is joining another network (`claimNetworkJoin`): the
+Hub drops an open proposal when a network is created on it. Joining another
+network from a singleton one keeps the phones paired with that Host; dissolving
+it revokes them. Tests: `own-network`, `local-host-setup`,
+`local-controller-recovery`, `hub-private-network`; browser `local-host-auto-start`.
 
 ### 2026-10-11 LAN pairing recovery
 

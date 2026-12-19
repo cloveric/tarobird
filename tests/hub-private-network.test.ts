@@ -978,6 +978,24 @@ it("requires the trusted local controller to dissolve a singleton network", asyn
   await expect(a.auth.authorize(phone.token)).rejects.toThrow();
 });
 
+it("moves from a singleton network of its own into another one without revoking its phones", async () => {
+  // The other half of the test above: dissolving revokes them, joining does not.
+  const a = await host("a"), b = await host("b"), phone = await device(b, "phone"); await create(a); await create(b);
+  await join(a, b);
+  expect((await b.network.view()).membership!.manifest.authorityKey).toBe(a.auth.publicKey);
+  expect(await b.auth.authorize(phone.token)).toEqual(phone.session);
+  expect((await b.store.device("phone"))?.revoked).toBe(0);
+});
+
+it("drops an unanswered join proposal when a network is created on the same host", async () => {
+  // Why the App never creates one while a join is in progress (own-network.ts).
+  const a = await host("a"), b = await host("b"); await create(a);
+  const { proposal, membership } = await prepareJoin(a, b);
+  await create(b);
+  await expect(mutation(b, { operation: "join", membership, nonce: proposal.proposal.nonce })).rejects.toThrow();
+  expect((await b.network.view()).membership!.manifest.authorityKey).toBe(b.auth.publicKey);
+});
+
 it("creates a native controller and its trusted marker in the same pairing approval", async () => {
   const a = await host("a"), native = freshEnrollment(a, "native");
   const pending = await a.auth.pair({ deviceId: native.device.id, publicKey: native.device.publicKey, name: "Desktop", platform: "windows" }, "127.0.0.1");

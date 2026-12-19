@@ -8,14 +8,16 @@ import { resolveElectronLocale, pickElectronCopy } from './locale.mjs';
 export const QUIT_HOST_CHOICES = Object.freeze(['ask', 'app', 'stop']);
 export const QUIT_HOST_COMMANDS = Object.freeze(['desktop_quit_host_get', 'desktop_quit_host_set', 'desktop_quit_host_launch']);
 // Fixed main-to-renderer question, the same pattern as design-quit: the App
-// document answers with the Hub's own count of Bots that have a turn running.
+// document answers with the Hub's own count of Bots that have a turn running,
+// and whether the Host is still unused (no Bot and no network).
 export const QUIT_HOST_STATUS_EVENT = 'tarobot:quit-host-status';
 export const QUIT_HOST_STATUS_SCRIPT = `(async () => {
-  const detail = { pending: [] };
+  const detail = { pending: [], unused: false };
   window.dispatchEvent(new CustomEvent('${QUIT_HOST_STATUS_EVENT}', { detail }));
+  if (detail.unused === true) return { unused: true };
   const values = await Promise.all(detail.pending);
   const value = values.find(value => Number.isSafeInteger(value) && value >= 0);
-  return value === undefined ? null : value;
+  return value === undefined ? null : { workingBots: value };
 })()`;
 
 const empty = z.object({}).strict();
@@ -28,13 +30,14 @@ const timeout = (promise, ms, fallback) => {
     .finally(() => clearTimeout(timer));
 };
 
-/** Bounded: a busy, crashed or hidden App document answers "unknown" (null). */
-export async function queryWorkingBots(contents, { timeoutMs = 1500 } = {}) {
-  if (!contents || contents.isDestroyed?.() || contents.isCrashed?.()) return undefined;
+/** Bounded: a busy, crashed or hidden App document answers "unknown" ({}). */
+export async function queryHostUse(contents, { timeoutMs = 1500 } = {}) {
+  if (!contents || contents.isDestroyed?.() || contents.isCrashed?.()) return {};
   try {
     const value = await timeout(contents.executeJavaScript(QUIT_HOST_STATUS_SCRIPT), timeoutMs, null);
-    return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-  } catch { return undefined; }
+    if (value?.unused === true) return { unused: true };
+    return Number.isSafeInteger(value?.workingBots) && value.workingBots >= 0 ? { workingBots: value.workingBots } : {};
+  } catch { return {}; }
 }
 
 /** A Host this App may stop at Quit: running, and not launched by an OS
@@ -81,9 +84,10 @@ export function quitHostPromptCopy(locale, workingBots) {
  * Only a stop chosen at Quit writes the marker; the Devices & network stop
  * button keeps the explicit "stays stopped until started" behaviour (#63). */
 export class DesktopQuitHost {
-  constructor({ profile, app, dialog, platform = process.platform, host, workingBots = async () => undefined, statusTimeoutMs = 8000 } = {}) {
+  constructor({ profile, app, dialog, platform = process.platform, host, hostUse = async () => ({}), statusTimeoutMs = 8000 } = {}) {
     this.file = profile ? path.join(profile, 'quit-host.json') : undefined;
-    this.app = app; this.dialog = dialog; this.platform = platform; this.host = host; this.workingBots = workingBots;
+    this.app = app; this.dialog = dialog; this.platform = platform; this.host = host; this.hostUse = hostUse;
+    this.stopFailed = false;
     this.statusTimeoutMs = statusTimeoutMs;
     this.mutations = Promise.resolve();
   }
@@ -138,17 +142,21 @@ export class DesktopQuitHost {
   }
   #show(window, options) { const parent = this.#parent(window); return parent ? this.dialog.showMessageBox(parent, options) : this.dialog.showMessageBox(options); }
   /** 'app' | 'stop' | 'cancel'. An unreadable status or preference never
-   * blocks quitting: it behaves as today ("Quit App only"). */
+   * blocks quitting: it behaves as today ("Quit App only"). A Host without a
+   * Bot or a network is stopped without asking: nothing there could be missed.
+   * If that stop failed, the next Quit asks, so "Quit App Only" stays reachable. */
   async decide(window) {
     let choice;
     try { choice = await this.choice(); } catch { choice = 'ask'; }
     if (choice === 'app') return 'app';
-    const working = choice === 'ask' ? Promise.resolve().then(() => this.workingBots()).catch(() => undefined) : undefined;
+    const asked = choice === 'ask' ? Promise.resolve().then(() => this.hostUse()).catch(() => undefined) : undefined;
     let status;
     try { status = await timeout(Promise.resolve().then(() => this.host.status()), this.statusTimeoutMs, undefined); } catch { status = undefined; }
     if (!appManagedHostRunning(status)) return 'app';
     if (choice === 'stop') return 'stop';
-    const copy = quitHostPromptCopy(resolveElectronLocale({ app: this.app }), await working);
+    const use = await asked;
+    if (use?.unused === true && !this.stopFailed) return 'stop';
+    const copy = quitHostPromptCopy(resolveElectronLocale({ app: this.app }), use?.workingBots);
     const { response, checkboxChecked } = await this.#show(window, { type: 'question', title: 'TaroBird', message: copy.message, detail: copy.detail,
       checkboxLabel: copy.checkboxLabel, checkboxChecked: false, buttons: copy.buttons, defaultId: 0, cancelId: 2, noLink: true });
     if (response !== 0 && response !== 1) return 'cancel';
@@ -163,6 +171,7 @@ export class DesktopQuitHost {
       const result = await this.host.stop();
       if (!result || typeof result !== 'object' || result.running !== false) throw new Error('desktop_host_stop_unconfirmed');
     } catch {
+      this.stopFailed = true;
       const locale = resolveElectronLocale({ app: this.app });
       await this.#show(window, { type: 'error', title: 'TaroBird',
         message: pickElectronCopy(locale, { zh: '未能停止本机主机', en: "Couldn't stop the local host", ja: 'このコンピューターのホストを停止できませんでした' }),

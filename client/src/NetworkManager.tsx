@@ -21,6 +21,7 @@ import type { HubConnection } from "./connection.js";
 import { CreationDialog } from "./CreationDialog.js";
 import { isOnlyReinstatementChange, joinNetworkHosts, reviewedNetworkHash, type NetworkJoinAttempt } from "./network-join.js";
 import { clearNetworkJoinAttempt, loadNetworkJoinAttempt, saveNetworkJoinAttempt } from "./network-join-storage.js";
+import { claimNetworkJoin } from "./own-network.js";
 import { t, useLocale } from "./i18n.js";
 import "./network-manager.css";
 
@@ -430,7 +431,12 @@ export function NetworkManager({ entries, browserUnavailablePeers, close, addHos
           throw new Error("network_request_expired");
         }
       }
-      await joinNetworkHosts(connectionOf(source)!, connectionOf(joinAuthority)!, attempt.current, value => { saveNetworkJoinAttempt(value); attempt.current = value; setJoining(value); });
+      // A network being created for this host right now would drop the proposal.
+      const claim = claimNetworkJoin(source.host.publicKey);
+      try {
+        await claim.ready;
+        await joinNetworkHosts(connectionOf(source)!, connectionOf(joinAuthority)!, attempt.current, value => { saveNetworkJoinAttempt(value); attempt.current = value; setJoining(value); });
+      } finally { claim.release(); }
     } catch (cause) {
       if (cause instanceof Error && ["network_review_changed", "network_request_expired"].includes(cause.message)) {
         setConsent(false);
