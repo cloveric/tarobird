@@ -13,6 +13,7 @@ import { pluginManifestSchema } from "../../src/client-protocol/plugins.js";
 import { HubServer } from "../../src/hub/server.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 import { mobileHome, openWorkspacePage } from "./fixtures/mobile.js";
+import { openStartPage } from "./fixtures/side-panel.js";
 
 function createTestMinisignKeypair() {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -604,6 +605,92 @@ test("a signed file opens before publication and rechecks its proof after reload
   } finally {
     await page.close();
     await hub.close();
+  }
+});
+
+test("opening another side-panel plugin asks before closing the current one, with the shared confirmation buttons", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const root = await mkdtemp(path.join(os.tmpdir(), "plugin-replace-e2e-"));
+  const keypair = createTestMinisignKeypair();
+  const pages = {
+    "/weather-1.0.0.html": "<!doctype html><html><body><main id=\"plugin-root\">Weather panel</main></body></html>",
+    "/timer-1.0.0.html": "<!doctype html><html><body><main id=\"plugin-root\">Timer panel</main></body></html>",
+  } as Record<string, string>;
+  let catalogBytes = Buffer.alloc(0), signatureText = "";
+  const fixtureServer = http.createServer((req, res) => {
+    if (req.url === "/official-catalog.v1.json") { res.writeHead(200, { "Content-Type": "application/json" }); res.end(catalogBytes); return; }
+    if (req.url === "/official-catalog.v1.json.sig") { res.writeHead(200, { "Content-Type": "text/plain" }); res.end(signatureText); return; }
+    const html = pages[req.url ?? ""];
+    if (html) { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }); res.end(html); return; }
+    res.writeHead(404); res.end("not found");
+  });
+  await new Promise<void>((resolve) => fixtureServer.listen(0, "127.0.0.1", () => resolve()));
+  const origin = `http://127.0.0.1:${(fixtureServer.address() as { port: number }).port}`;
+  const entry = (id: string, name: string, nameZh: string, file: string) => {
+    const base = buildPluginEntry({ id, name, nameZh, version: "1.0.0", html: pages[file]!, downloadUrl: `${origin}${file}`, compatibility: { minClientVersion: "1.7.0", minHostVersion: "1.7.0", runtimes: ["electron", "web-chromium"] } });
+    return { ...base, manifest: { ...base.manifest, contributions: [{ kind: "side-panel", id: "main", title: name, titleZh: nameZh }] } } as OfficialPluginCatalogEntry;
+  };
+  const payload: OfficialPluginCatalog = { schemaVersion: 1, catalogVersion: 1, publishedAt: "2026-12-18T12:00:00Z", repository: "cloveric/tarobird-plugins",
+    entries: [entry("tarobird.replace-weather", "Weather", "天气", "/weather-1.0.0.html"), entry("tarobird.replace-timer", "Timer", "计时器", "/timer-1.0.0.html")] };
+  catalogBytes = Buffer.from(JSON.stringify(payload, null, 2), "utf8");
+  signatureText = signMinisign(catalogBytes, keypair, 1);
+  const hub = await HubServer.start({
+    stateDir: path.join(root, "hub"), clientDir: path.resolve("dist"), pluginArtifactsDir: path.resolve("../dist/plugins"),
+    officialPluginCatalog: { publicKey: keypair.encodedPublicKey, catalogUrl: `${origin}/official-catalog.v1.json`, signatureUrl: `${origin}/official-catalog.v1.json.sig`, allowedOrigins: [origin], hostVersion: "1.7.0" },
+  });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 820 }, serviceWorkers: "block", reducedMotion: "reduce" });
+  try {
+    await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,online) VALUES('alpha','Alpha Bot','fixture',1)");
+    await hub.store.createConversation("owner", ["alpha"], "插件切换", "replace_chat");
+    const page = await context.newPage();
+    await page.goto(hub.url); await preparePairing(page, hub);
+    await page.getByRole("button", { name: "配对此设备", exact: true }).click();
+    await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
+    await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" });
+    await expect(page.getByRole("heading", { name: "插件切换", level: 1 })).toBeVisible();
+    await openWorkspacePage(page, "插件市场");
+    const market = page.locator(".settings-content > section:not([hidden]):has(> .plugins-view)");
+    for (const [id, name] of [["tarobird.replace-weather", "天气"], ["tarobird.replace-timer", "计时器"]]) {
+      const card = market.locator(`[data-plugin-id="${id}"]`).first();
+      await expect(card).toBeVisible({ timeout: 15_000 });
+      await card.getByRole("button", { name: "下载并安装" }).click();
+      const consent = market.locator(".plugin-consent-box");
+      await expect(consent).toContainText(`确认安装「${name}」`);
+      await consent.getByRole("button", { name: "确认并安装" }).click();
+      await expect(card.getByRole("button", { name: "打开" })).toBeVisible({ timeout: 15_000 });
+    }
+    await page.getByRole("button", { name: "关闭设置", exact: true }).click();
+
+    const panel = page.locator("aside.conversation-side-panel.plugin-side-panel").filter({ visible: true });
+    const open = async (name: string) => { await (await openStartPage(page)).getByRole("button", { name, exact: true }).click(); };
+    await open("天气");
+    await expect(panel.getByRole("tab", { name: "天气", exact: true })).toHaveAttribute("aria-selected", "true");
+    await open("计时器");
+    const dialog = page.getByRole("dialog", { name: "关闭「天气」并打开「计时器」？", exact: true });
+    const cancel = dialog.getByRole("button", { name: "取消", exact: true }), confirm = dialog.getByRole("button", { name: "关闭并继续", exact: true });
+    await expect(dialog).toBeVisible();
+    // Both actions read as buttons: filled, side by side on the right, and the destructive one in red. The dialog opens with a short scale animation.
+    await dialog.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)));
+    const look = (button: Locator) => button.evaluate(node => { const { top, left, right, height } = node.getBoundingClientRect(), style = getComputedStyle(node); return { fill: style.backgroundColor, color: style.color, top, left, right, height }; });
+    const keep = await look(cancel), replace = await look(confirm);
+    for (const button of [keep, replace]) { expect(button.fill).not.toBe("rgba(0, 0, 0, 0)"); expect(button.height).toBeGreaterThanOrEqual(44); }
+    expect(replace.color).not.toBe(keep.color);
+    expect(Math.abs(keep.top - replace.top)).toBeLessThan(1); expect(replace.left - keep.right).toBeGreaterThanOrEqual(8);
+    if (process.env.PLUGIN_REPLACE_SHOT) await page.screenshot({ path: process.env.PLUGIN_REPLACE_SHOT });
+
+    await cancel.click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole("tab", { name: "天气", exact: true })).toHaveCount(1);
+    await expect(page.getByRole("tab", { name: "计时器", exact: true })).toHaveCount(0);
+    await open("计时器");
+    await confirm.click();
+    await expect(dialog).toHaveCount(0);
+    await expect(panel.getByRole("tab", { name: "计时器", exact: true })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tab", { name: "天气", exact: true })).toHaveCount(0);
+  } finally {
+    await context.close(); await hub.close();
+    await new Promise<void>((resolve) => fixtureServer.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
   }
 });
 

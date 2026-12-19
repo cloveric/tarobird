@@ -3502,12 +3502,14 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   })}
   {pluginRuntimeAvailable && phone && !pane && visible && mobilePluginPanel && mobilePluginRecord?.enabled && <MobilePluginSheet plugin={mobilePluginRecord} contributionId={mobilePluginPanel.contributionId} title={mobilePluginPanel.title} registry={activePluginRegistry} connection={connection} conversationId={current?.id} close={() => setMobilePluginPanel(undefined)}/>}
   {visible && replacement && replacement.previous === activePluginPanel && <CreationDialog title={t("关闭「{0}」并打开「{1}」？", replacement.previous.title, replacement.next.title)}
-    close={() => setReplacement(undefined)} showHost={false}>
+    close={() => setReplacement(undefined)} showHost={false} className="confirmation-dialog">
     <p>{t("关闭后，未保存的进度将丢失。")}</p>
-    <button type="button" onClick={() => setReplacement(undefined)}>{t("取消")}</button>
-    <button type="button" onClick={() => {
-      setDetails(false); closeSearch(); setActivePluginPanel(replacement.next); setRightMode("plugin"); setReplacement(undefined);
-    }}>{t("关闭并继续")}</button>
+    <div className="confirmation-actions">
+      <button type="button" onClick={() => setReplacement(undefined)}>{t("取消")}</button>
+      <button type="button" className="text-danger" onClick={() => {
+        setDetails(false); closeSearch(); setActivePluginPanel(replacement.next); setRightMode("plugin"); setReplacement(undefined);
+      }}>{t("关闭并继续")}</button>
+    </div>
   </CreationDialog>}
   {pluginsOpen && <PluginsModal platform={phone ? "phone" : "desktop"} registry={activePluginRegistry} connection={connection} initialInstallId={pluginInstallId} close={() => { setPluginsOpen(false); setPluginInstallId(undefined); }} onOpenContribution={openPluginContribution}/>}
   {side.shown && sideEligible && <SideConversation key={side.scope} tabRow={sidePanelTabRow(sideVisible)} side={side} appearance={`${preferences.palette}:${preferences.fontSize}`} mainRecording={recording} recordingChanged={setSideRecording} online={state.status === "online" && !!activeBot?.online} visible={sideVisible && sideWindowLayout !== "pending"} trigger={sideTrigger} close={() => { void side.close(); }} returnToComposer={() => composer.current?.focus({ preventScroll: true })} insert={text => { changeDraft(`${draft}${draft ? "\n\n" : ""}${text.split("\n").map(line => `> ${line}`).join("\n")}`); composer.current?.focus({ preventScroll: true }); }}/>}
