@@ -172,6 +172,8 @@ import { pluginEntryKey } from "./plugin-pins.js";
 import { SidePanelResize } from "./SidePanelResize.js";
 import { BrandName } from "./BrandScenes.js";
 import { DirectEmpty, WelcomeHome } from "./ChatEmpty.js";
+import { FirstChatSetup } from "./FirstChatSetup.js";
+import { forgetFirstChat, useIsFirstChat } from "./first-chat.js";
 import { blocksText, messageSchema, type Conversation, type Message } from "../../src/client-protocol/index.js";
 import { isRunActive, nativeRun, runSummarySchema } from "../../src/client-protocol/run.js";
 import { runPlanPreview } from "../../src/client-protocol/run-plan.js";
@@ -378,7 +380,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     setSettingsBotIds(botIds);
   };
   const [manage, setManage] = useState(false); const [operations, setOperations] = useState(false); const [resourcesOpen, setResourcesOpen] = useState(false); const resourcesDialogId = useId(); const resourcesTriggerRef = useRef<HTMLButtonElement>(null); const resourcesReturnFocus = useRef<HTMLButtonElement | null>(null); const [pins, setPins] = useState<string[]>([]); const [globalPins, setGlobalPins] = useState<string[]>([]);
-  const [settings, setSettings] = useState(false); const [settingsSection, setSettingsSection] = useState<"general" | "notifications" | "connection" | "screen" | "devices" | "pairing" | "workbench">("general"); const [sidebar, setSidebar] = useState(() => matchMedia("(max-width:760px)").matches);
+  const [settings, setSettings] = useState(false); const [settingsSection, setSettingsSection] = useState<"general" | "notifications" | "connection" | "screen" | "devices" | "pairing" | "workbench" | "voice">("general"); const [sidebar, setSidebar] = useState(() => matchMedia("(max-width:760px)").matches);
   const [localSidebarCollapsed, setLocalSidebarCollapsed] = useState(false);
   const narrowDesktop = useSyncExternalStore(
     useCallback((notify: () => void) => subscribeMediaQuery("(min-width:761px) and (max-width:1100px)", notify), []),
@@ -671,6 +673,13 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   const mobilePluginRecord = mobilePluginPanel ? pluginStore.installed[mobilePluginPanel.pluginId] : undefined;
   const pluginSideVisible = !usageOverviewOpen && pluginRuntimeAvailable && !pane && !phone && rightMode === "plugin" && !!activePluginRecord?.enabled && visible && !details && searchResults === undefined;
   const desktopDevice = isDesktopDevice(nativePlatform());
+  // Offered in one chat only: the one this device opened for its first local Bot.
+  // Any message ends it for good, even if the history is later cleared.
+  const isFirstChat = useIsFirstChat(connection.identity.hubPublicKey, current?.id);
+  const firstChatUsed = isFirstChat && messagesReady && messages.length > 0;
+  useEffect(() => { if (firstChatUsed) forgetFirstChat(); }, [firstChatUsed]);
+  const firstChatSetup = isFirstChat && isDesktop() && !pane && shell?.localHost && state.status === "online" && state.user?.role === "owner"
+    && !connection.isReadOnly && !current?.archived && !isDispatcher(activeBot) ? activeBot : undefined;
   const [terminalAccess, setTerminalAccess] = useState<{ connection: HubConnection; allowed: boolean }>(() => ({ connection, allowed: false }));
   useEffect(() => {
     if (!desktopDevice || phone || !!pane || state.status !== "online" || !state.hostTerminalAvailable) {
@@ -3343,7 +3352,10 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
         // of a pull are still near it. Rejoin only on an intentional return.
         if ((scrollingTowardLatest.current || scrollbarOrigin.current !== undefined && node.scrollTop > scrollbarOrigin.current) && node.scrollHeight - node.scrollTop - node.clientHeight <= 2) { followLatest.current = true; setShowLatest(false); setFocusTarget(undefined); }
         syncRailPosition();
-      }}>{phone && <div className="conversation-intro"><ShieldCheck size={14}/>{t("仅已授权设备可访问")}</div>}{messagesReady && group && current && !messages.length && !pendingMessages.length && !attentionQueued.length && <div className="conversation-empty"><MessageSquare size={28}/><h2>{current.parentId ? t("从这个话题开始") : t("默认讨论")}</h2><p>{current.parentId ? t("这里的消息只属于「{0}」。", current.title) : t("日常交流留在这里，不同事项可以新建话题。")}</p>{!group.archived && !current.parentId && !conversations.some((c) => c.parentId === group.id) && <button onClick={() => setNewChat({ kind: "topic", group })}><Plus size={16}/>{t("创建第一个话题")}</button>}</div>}{messagesReady && current?.historyOrigin && <ConversationHistoryOrigin conversation={current} source={conversations.find(value => value.id === current.historyOrigin?.sourceConversationId)} open={selectChat}/>}{messagesReady && !group && current && !current.historyOrigin && !messages.length && !pendingMessages.length && !attentionQueued.length && <DirectEmpty showShortcuts={desktopDevice && (!phone || isDesktop())} botId={current.botIds[0] ?? "unknown"} name={labels.get(current.botIds[0] ?? "") ?? activeBot?.name ?? current.title} archived={!!current.archived} online={state.status === "online"} draftEmpty={!draft} commands={() => { if (draft) return; changeDraft("/"); composer.current?.focus(); }} attach={attachments.show} dispatcher={isDispatcher(activeBot)}/>}<div ref={historyRows} className="virtual-messages" style={{ height: Math.max(0, virtualizer.getTotalSize() - readingScroll.shift), transform: readingScroll.shift ? `translateY(${-readingScroll.shift}px)` : undefined }}><TurnStopContext.Provider value={turnStop.request}><ImageQuoteContext.Provider value={quoteImage}><MessageOverlayContext.Provider value={retainMessageOverlay}><ReplyWidthContext.Provider value={replyWidth}>{virtualizer.getVirtualItems().map((item) => {
+      }}>{phone && <div className="conversation-intro"><ShieldCheck size={14}/>{t("仅已授权设备可访问")}</div>}{messagesReady && group && current && !messages.length && !pendingMessages.length && !attentionQueued.length && <div className="conversation-empty"><MessageSquare size={28}/><h2>{current.parentId ? t("从这个话题开始") : t("默认讨论")}</h2><p>{current.parentId ? t("这里的消息只属于「{0}」。", current.title) : t("日常交流留在这里，不同事项可以新建话题。")}</p>{!group.archived && !current.parentId && !conversations.some((c) => c.parentId === group.id) && <button onClick={() => setNewChat({ kind: "topic", group })}><Plus size={16}/>{t("创建第一个话题")}</button>}</div>}{messagesReady && current?.historyOrigin && <ConversationHistoryOrigin conversation={current} source={conversations.find(value => value.id === current.historyOrigin?.sourceConversationId)} open={selectChat}/>}{messagesReady && !group && current && !current.historyOrigin && !messages.length && !pendingMessages.length && !attentionQueued.length && <><DirectEmpty showShortcuts={desktopDevice && (!phone || isDesktop())} botId={current.botIds[0] ?? "unknown"} name={labels.get(current.botIds[0] ?? "") ?? activeBot?.name ?? current.title} archived={!!current.archived} online={state.status === "online"} draftEmpty={!draft} commands={() => { if (draft) return; changeDraft("/"); composer.current?.focus(); }} attach={attachments.show} dispatcher={isDispatcher(activeBot)}/>{firstChatSetup && <FirstChatSetup windows={state.hostPlatform === "win32"} dismiss={forgetFirstChat}
+        openVoice={() => { setSettingsFromMenu(false); setSettingsSection("voice"); setSettings(true); }}
+        askBot={feature => setCapabilityHelp({ bot: firstChatSetup, request: { botId: firstChatSetup.id, kind: "integrations", features: [feature] } })}
+        openMore={() => { setDetailBot(firstChatSetup.id); setCapabilities(true); }}/>}</>}<div ref={historyRows} className="virtual-messages" style={{ height: Math.max(0, virtualizer.getTotalSize() - readingScroll.shift), transform: readingScroll.shift ? `translateY(${-readingScroll.shift}px)` : undefined }}><TurnStopContext.Provider value={turnStop.request}><ImageQuoteContext.Provider value={quoteImage}><MessageOverlayContext.Provider value={retainMessageOverlay}><ReplyWidthContext.Provider value={replyWidth}>{virtualizer.getVirtualItems().map((item) => {
   const message = displayedMessages[item.index]!;
   const bot = botsById.get(message.authorId);
   const original = message.replyTo ? messagesById.get(message.replyTo) : undefined;

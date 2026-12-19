@@ -12,6 +12,7 @@ import { HubHttpError } from "./http-error.js";
 import { NewConversation, conversationCreationError } from "./NewConversation.js";
 import { AutoHostDialog } from "./AutoHostDialog.js";
 import type { IntegrationFeature } from "./IntegrationRecommendations.js";
+import { rememberFirstChat } from "./first-chat.js";
 import type { ConnectedHost } from "./host-connections.js";
 import type { Bot, HubConnection } from "./connection.js";
 import { t, useLocale } from "./i18n.js";
@@ -125,7 +126,7 @@ function useCreatedBotChat(connection: HubConnection | undefined, opened: (conve
     live.current = connection;
     return () => { live.current = undefined; };
   }, [connection]);
-  const start = async (bot: Bot, target: HubConnection) => {
+  const start = async (bot: Bot, target: HubConnection, firstRun: boolean) => {
     const owner = target.state.user?.id;
     if (starting.current || target !== live.current) return;
     if (target.isReadOnly || target.isClosed || target.state.status !== "online") {
@@ -137,7 +138,10 @@ function useCreatedBotChat(connection: HubConnection | undefined, opened: (conve
     try {
       const conversation = await target.createConversation({ v: 1, type: "conversation.create", conversationType: "direct", botIds: [bot.id],
         title: t("与 {0} 的新对话", bot.name).slice(0, 256), titleFromFirstPrompt: true, clientActionId: `first_${bot.id}` });
-      if (live.current === target && target.state.user?.id === owner && !target.isClosed && !target.isReadOnly) opened(conversation);
+      if (live.current !== target || target.state.user?.id !== owner || target.isClosed || target.isReadOnly) return;
+      // Before opening it, so its empty page already knows it is the first chat.
+      if (firstRun) rememberFirstChat(target.identity.hubPublicKey, conversation.id);
+      opened(conversation);
     } catch {
       setError(t("暂未收到创建结果，请重试。重试会继续同一次创建。"));
     } finally { starting.current = false; setOpening(false); }
@@ -152,7 +156,7 @@ export function WorkspaceNewBot({ connection, opened, ...props }: {
   hostName?: string; localHost?: boolean; soleHost?: boolean; close: () => void; setup: (bot: Bot, features: IntegrationFeature[]) => void;
 }) {
   const chat = useCreatedBotChat(connection, opened);
-  return <NewBot {...props} connection={connection} chat={bot => chat.start(bot, connection)} chatBusy={chat.opening} chatError={chat.error}/>;
+  return <NewBot {...props} connection={connection} chat={(bot, firstRun) => chat.start(bot, connection, firstRun)} chatBusy={chat.opening} chatError={chat.error}/>;
 }
 
 /** Keep the text draft across hosts, but never carry a Bot ID, workspace, CLI,
@@ -231,7 +235,7 @@ export function HostCreation({ initial, hosts, soleHost = false, localHostKey, l
             close={close} newBot={() => setKind("bot")} created={created}/>
           : <NewBot desktopPicker={!phone} soleHost={soleHost} hostRail={botRail ? rail : undefined} nameDraft={{ value: name, change: setName }} hostName={host.name}
             localHost={!!localHostKey && host.publicKey === localHostKey} connection={connection} close={close}
-            chat={bot => firstChat.start(bot, connection)} chatBusy={firstChat.opening} chatError={firstChat.error}
+            chat={(bot, firstRun) => firstChat.start(bot, connection, firstRun)} chatBusy={firstChat.opening} chatError={firstChat.error}
             setup={(bot, features) => onSetup(host.id, bot, features)}/>}
       </BotReferences>
     </AvatarProvider>

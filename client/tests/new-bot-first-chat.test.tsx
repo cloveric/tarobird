@@ -8,6 +8,9 @@ import type { Bot, HubConnection } from "../src/connection.js";
 import { WorkspaceNewBot } from "../src/HostCreation.js";
 import { setLocale } from "../src/i18n.js";
 
+const saved = new Map<string, string>();
+const firstChat = () => saved.get("tarobird:first-chat:v1");
+
 vi.mock("../src/CreationDialog.js", () => ({
   CreationDialog: ({ children, className }: { children: React.ReactNode; className?: string }) => <div className={className}>{children}</div>,
 }));
@@ -28,6 +31,8 @@ beforeEach(() => {
   vi.stubGlobal("window", dom.window);
   vi.stubGlobal("document", dom.document);
   vi.stubGlobal("HTMLElement", dom.HTMLElement);
+  saved.clear();
+  vi.stubGlobal("localStorage", { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => { saved.set(key, value); }, removeItem: (key: string) => { saved.delete(key); } });
   setLocale("zh");
   container = dom.document.getElementById("root") as unknown as HTMLElement;
   root = createRoot(container);
@@ -82,6 +87,8 @@ it("creates the first local Bot and opens its chat in one step", async () => {
   expect(buttons()).toEqual(["创建并开始对话"]);
   await fill("研究助手");
   createBot.mockImplementation(async () => { await change({ bots: [bot] }); return bot; });
+  expect(firstChat()).toBeUndefined();
+  opened.mockImplementation(() => expect(firstChat()).toBe(JSON.stringify({ hostKey: "host", conversationId: "conversation_1" })));
   await submit();
   expect(createBot).toHaveBeenCalledOnce();
   expect(createConversation).toHaveBeenCalledWith(expect.objectContaining({ botIds: ["bot_1"], clientActionId: "first_bot_1", titleFromFirstPrompt: true }));
@@ -95,12 +102,14 @@ it("falls back to the created page and retries only the chat", async () => {
   await fill("研究助手");
   await submit();
   expect(opened).not.toHaveBeenCalled();
+  expect(firstChat()).toBeUndefined();
   expect(container.querySelector(".bot-created h3")?.textContent).toBe("研究助手 已创建");
   expect(container.querySelector(".bot-created [role=alert]")?.textContent).toContain("重试会继续同一次创建");
   await act(async () => { button("重试打开对话").click(); });
   expect(opened).toHaveBeenCalledWith(conversation);
   expect(createBot).toHaveBeenCalledOnce();
   expect(createConversation.mock.calls.map(call => (call as unknown as [{ clientActionId: string }])[0].clientActionId)).toEqual(["first_bot_1", "first_bot_1"]);
+  expect(firstChat()).toContain("conversation_1");
 });
 
 it("keeps Create Bot as the default for later Bots and offers the chat beside it", async () => {
@@ -127,6 +136,7 @@ it("opens the chat for a later Bot only from its own button", async () => {
   expect(createBot).toHaveBeenCalledOnce();
   expect(createConversation).toHaveBeenCalledOnce();
   expect(opened).toHaveBeenCalledWith(conversation);
+  expect(firstChat()).toBeUndefined();
 });
 
 it.each([
