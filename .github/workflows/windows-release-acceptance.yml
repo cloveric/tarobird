@@ -23,10 +23,15 @@ permissions:
   contents: write # GitHub requires write access to read an unpublished draft.
 jobs:
   upgrade:
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [upgrade, clean]
     runs-on: windows-latest
     timeout-minutes: 60
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      SCENARIO: ${{ matrix.scenario }}
       TAROBOT_WINDOWS_ACCEPTANCE: disposable
       CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
@@ -79,15 +84,61 @@ jobs:
           CANDIDATE_VERSION: ${{ inputs.version }}
           BASELINE_VERSION: ${{ inputs.baseline_version }}
         run: |
-          node client/scripts/windows-acceptance.mjs --confirm-disposable-windows `
-            --installer "test-results/baseline/TaroBird_$($env:BASELINE_VERSION)_x64-setup.exe" --version $env:BASELINE_VERSION `
-            --next-installer "test-results/candidate/TaroBird_$($env:CANDIDATE_VERSION)_x64-setup.exe" --next-version $env:CANDIDATE_VERSION `
-            --report "$env:RUNNER_TEMP/windows-upgrade.noindex" --native-tests client/src-desktop-updater --scope install,update,native
+          @'
+          import {mkdir,writeFile} from 'node:fs/promises';
+          import path from 'node:path';
+          import {runAcceptance,windowsSystem} from './client/scripts/windows-acceptance.mjs';
+
+          const sys = windowsSystem();
+          const {CANDIDATE_VERSION: version, BASELINE_VERSION: baseline, SCENARIO: scenario, RUNNER_TEMP: tmp} = process.env;
+          if (!['upgrade','clean'].includes(scenario) || sys.platform !== 'win32' || sys.env.TAROBOT_WINDOWS_ACCEPTANCE !== 'disposable') throw Error('Expected disposable Windows runner');
+          const file = (dir,v) => path.resolve('test-results',dir,'TaroBird_'+v+'_x64-setup.exe');
+          const candidate = file('candidate',version), old = file('baseline',baseline);
+          const steps = [], clean = scenario === 'clean';
+          const options = {
+            installer: clean ? candidate : old, version: clean ? version : baseline, confirmed: true,
+            nativeTests: path.resolve('client/src-desktop-updater'), showToastProbe: false,
+            scopes: clean ? ['install','native'] : ['install','update','native'],
+            ...(clean ? {} : {nextInstaller: candidate, nextVersion: version})
+          };
+          const query = "Get-StartApps -ErrorAction Stop | Where-Object { $_.AppID -eq 'com.tarobot.client' } | ForEach-Object { $_.AppID }";
+          const initial = await sys.powershell(query);
+          if (initial.code !== 0 || initial.stdout.trim()) throw Error('Start menu query failed or a pre-existing AppID was found');
+          // Observe the system index after a real installer completes, before first launch.
+          // Do not register, repair, or launch anything. All frozen checks run independently.
+          const execute = sys.run;
+          sys.run = async (program, args, settings) => {
+            const result = await execute(program,args,settings);
+            if ((program === old || program === candidate) && result.code === 0) {
+              const started = Date.now(), polls = [];
+              const record = {version:program === old ? baseline : version, polls};
+              steps.push(record);
+              do {
+                const probe = await sys.powershell(query);
+                if (probe.code !== 0) throw Error('Windows Start menu query failed');
+                const hit = probe.stdout.trim().split(/\r?\n/).includes('com.tarobot.client');
+                polls.push({ms: Date.now()-started, hit});
+                if (hit) break;
+                await sys.sleep(3000);
+              } while (Date.now()-started < 75000);
+              console.log('Start menu observations', JSON.stringify(record));
+            }
+            return result;
+          };
+          const {report,meta} = await runAcceptance(options,sys);
+          const out = path.join(tmp,'windows-upgrade.noindex');
+          await mkdir(out,{recursive:true});
+          const body = {outcome:report.outcome,missing:report.missing,...meta,scenario,steps,finishedAt:new Date().toISOString(),checks:report.checks};
+          await writeFile(path.join(out,'windows-acceptance.json'), JSON.stringify(body,null,2));
+          await writeFile(path.join(out,'windows-acceptance.md'), report.markdown(meta));
+          console.log('Windows acceptance',scenario,report.outcome,'failures',report.checks.filter(x=>x.status==='fail').map(x=>x.id));
+          if(report.outcome !== 'pass' || steps.length !== (clean ? 1 : 2) || steps.some(s=>!s.polls.at(-1)?.hit)) process.exitCode=1;
+          '@ | node --input-type=module
           if ($LASTEXITCODE -ne 0) { throw "Windows upgrade acceptance failed; publication remains blocked" }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: TaroBird-windows-upgrade-evidence
+          name: TaroBird-windows-upgrade-evidence-${{ matrix.scenario }}
           path: |
             test-results/candidate-sha256.json
             ${{ runner.temp }}/windows-upgrade.noindex/windows-acceptance.*
