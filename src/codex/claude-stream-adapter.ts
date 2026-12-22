@@ -233,9 +233,16 @@ type ClaudeStreamEvent = {
     input_tokens?: number;
     output_tokens?: number;
     cache_read_input_tokens?: number;
+    cache_creation_input_tokens?: number;
   };
   total_cost_usd?: number;
 };
+
+// Claude reports cache reads and writes outside input_tokens.
+function claudeCacheTokens(usage: { cache_read_input_tokens?: number; cache_creation_input_tokens?: number }): number | undefined {
+  if (usage.cache_creation_input_tokens === undefined) return usage.cache_read_input_tokens;
+  return (usage.cache_read_input_tokens ?? 0) + usage.cache_creation_input_tokens;
+}
 
 type PendingTurn = {
   /** The host's own local `/goal` query: never shown, steered or counted as a
@@ -3193,7 +3200,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
         ? {
             inputTokens: usage.input_tokens ?? 0,
             outputTokens: usage.output_tokens ?? 0,
-            cachedTokens: usage.cache_read_input_tokens,
+            cachedTokens: claudeCacheTokens(usage),
             costUsd,
           }
         : undefined;
@@ -3593,7 +3600,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       const usage = nativeUsage ? {
         inputTokens: nativeUsage.input_tokens ?? 0,
         outputTokens: nativeUsage.output_tokens ?? 0,
-        cachedTokens: nativeUsage.cache_read_input_tokens,
+        cachedTokens: claudeCacheTokens(nativeUsage),
         costUsd,
       } : undefined;
       // The recovery path owns accounting for retry receipts. A terminal

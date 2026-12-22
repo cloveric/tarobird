@@ -1,3 +1,4 @@
+import { antigravityUsage } from "./usage-pricing.js";
 import { antigravityPreset } from "../client-protocol/antigravity-presets.js";
 import { resolveAntigravityTurnModel } from "./antigravity-turn-model.js";
 import { raceAbort } from "../runtime/abort-race.js";
@@ -577,21 +578,33 @@ function findOption(options: ConfigSelect[], id: string): ConfigSelect | undefin
   return options.find((option) => option.id === id) ?? options.find((option) => option.category === id);
 }
 
-function usageFromPrompt(result: PromptResponse): AdapterUsage | undefined {
+function usageFromPrompt(result: PromptResponse, model?: string): AdapterUsage | undefined {
   const usage = asRecord((result as { usage?: unknown }).usage);
   if (!usage) return undefined;
   const number = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
-  return {
-    inputTokens: number(usage.inputTokens),
-    outputTokens: number(usage.outputTokens),
-    ...(typeof usage.cachedReadTokens === "number" ? { cachedTokens: number(usage.cachedReadTokens) } : {}),
+  const input = number(usage.inputTokens), output = number(usage.outputTokens);
+  const cached = number(usage.cachedReadTokens), thoughts = number(usage.thoughtTokens);
+  const total = number(usage.totalTokens);
+  // ACP implementations differ. Only add separately billed thoughts or
+  // subtract included cache hits when the response total proves the split.
+  const separateThoughts = thoughts > 0 && total === input + output + cached + thoughts;
+  const includedCache = cached > 0 && cached <= input && total === input + output;
+  const tokens = {
+    inputTokens: includedCache ? input - cached : input,
+    outputTokens: separateThoughts ? output + thoughts : output,
+    ...(typeof usage.cachedReadTokens === "number" ? { cachedTokens: cached } : {}),
   };
+  if (total && total !== tokens.inputTokens + tokens.outputTokens + cached) return tokens;
+  return typeof usage.inputTokens === "number" && typeof usage.outputTokens === "number" && !usage.cachedWriteTokens
+    ? antigravityUsage(tokens, model) : tokens;
 }
 
 function addUsage(total: AdapterUsage | undefined, next: AdapterUsage | undefined): AdapterUsage | undefined {
   if (!next) return total;
   if (!total) return { ...next };
   return {
+    ...(total.estimatedCostUsd !== undefined && next.estimatedCostUsd !== undefined
+      ? { estimatedCostUsd: total.estimatedCostUsd + next.estimatedCostUsd } : {}),
     inputTokens: total.inputTokens + next.inputTokens,
     outputTokens: total.outputTokens + next.outputTokens,
     ...(total.cachedTokens !== undefined || next.cachedTokens !== undefined ? { cachedTokens: (total.cachedTokens ?? 0) + (next.cachedTokens ?? 0) } : {}),
@@ -2086,7 +2099,7 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     entry.outcome = outcome;
     if (outcome.result) {
       turn.sawActivity = true;
-      turn.usage = addUsage(turn.usage, usageFromPrompt(outcome.result));
+      turn.usage = addUsage(turn.usage, usageFromPrompt(outcome.result, findOption(turn.worker.configOptions, "model")?.currentValue));
     }
     // A refused steer never joined the run, even when its admission wait has
     // already ended; the prompt before it still owns the turn. A steer agy took

@@ -12,9 +12,10 @@ function UsageMetrics({ value }: { value: DashboardUsageBucket | undefined }) {
   const token = (n: number) => measured ? n.toLocaleString() : t("未知");
   const metrics = [
     [t("输入 tokens"), token(value.totalInputTokens)], [t("输出 tokens"), token(value.totalOutputTokens)], [t("缓存 tokens"), token(value.totalCachedTokens)],
-    [t("已记录费用"), value.totalCostUsd > 0 ? `$${value.totalCostUsd.toFixed(4)}` : t("费用未知")],
+    [t("已记录费用"), value.totalCostUsd > 0 || value.reportedCostRequestCount ? `$${value.totalCostUsd.toFixed(4)}` : t("费用未知")],
+    ...(value.estimatedCostUsd ? [[t("按 API 标价估算，不计入预算"), `$${value.estimatedCostUsd.toFixed(4)}`]] : []),
     [t("有用量记录的轮次"), value.requestCount.toLocaleString()], [t("未上报用量的轮次"), value.unmeteredRequestCount.toLocaleString()],
-    [t("每轮平均 tokens"), value.requestCount ? Math.round((value.totalInputTokens + value.totalOutputTokens) / value.requestCount).toLocaleString() : t("未知")],
+    [t("每轮平均 tokens"), value.requestCount ? Math.round((value.totalInputTokens + value.totalOutputTokens + value.totalCachedTokens) / value.requestCount).toLocaleString() : t("未知")],
     [t("缓存占输入与缓存之比"), value.totalInputTokens + value.totalCachedTokens > 0 ? `${(100 * value.totalCachedTokens / (value.totalInputTokens + value.totalCachedTokens)).toFixed(1)}%` : t("未知")],
   ];
   return <div className="dashboard-metrics">{metrics.map(([label, amount]) => <div key={label}><small>{label}</small><strong>{amount}</strong></div>)}</div>;

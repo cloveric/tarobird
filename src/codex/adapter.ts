@@ -110,6 +110,8 @@ export interface ExternalSessionInfo {
 }
 
 export interface AdapterUsage {
+  /** Reference API value only. Never feed this into costUsd or budget checks. */
+  estimatedCostUsd?: number;
   inputTokens: number;
   outputTokens: number;
   cachedTokens?: number;

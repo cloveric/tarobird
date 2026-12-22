@@ -15,7 +15,7 @@ import "./phone-operations.css";
 import { queueRequest } from "./prompt-queue-request.js";
 import { useCallback, useContext, useSyncExternalStore, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { HubConnection, Bot } from "./connection.js";
-type Usage = { totalInputTokens: number; totalOutputTokens: number; totalCostUsd: number; requestCount: number; unmeteredRequestCount?: number };
+type Usage = { estimatedCostUsd?: number; reportedCostRequestCount?: number; totalCachedTokens?: number; totalInputTokens: number; totalOutputTokens: number; totalCostUsd: number; requestCount: number; unmeteredRequestCount?: number };
 type OperationBot = Bot & { status?: { engine?: string; activeTurns: number; queued: number; approvals: number; usage: Usage | null; usageSource?: "current" | "last-good" | null } | null; restart?: BotRestartStatus };
 type UnconfirmedRestart = { botId: string; generation: string };
 type LocalRestartRequest = { previousGeneration?: string; phase?: "requesting" | "unconfirmed" };
@@ -146,13 +146,13 @@ function PhoneActivity({ bot }: { bot: OperationBot }) {
 
 function UsageSummary({ usage, engine, phone }: { usage: Usage | null; engine: string; phone: boolean }) {
   if (!usage) return <><p>{t("token 用量未知")} · {t("费用未知")}</p><p className="muted">{t("用量账本不可用，消耗未知。")}</p></>;
-  const tokens = usage.totalInputTokens + usage.totalOutputTokens;
+  const tokens = usage.totalInputTokens + usage.totalOutputTokens + (usage.totalCachedTokens ?? 0);
   // The instance ledger may include earlier engines. Keep recorded totals,
   // but an absent measurement is neither a zero-token turn nor free usage.
   const tokenText = usage.requestCount > 0 || tokens > 0 ? `${tokens.toLocaleString()} tokens` : t("token 用量未知");
   // This ledger has no per-request cost-presence flag, including across an
   // engine switch; a zero aggregate cannot establish a measured zero cost.
-  const costText = usage.totalCostUsd > 0 ? `$${phone ? usage.totalCostUsd.toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 4 }) : usage.totalCostUsd.toFixed(4)}` : t("费用未知");
+  const costText = usage.totalCostUsd > 0 || usage.reportedCostRequestCount ? `$${phone ? usage.totalCostUsd.toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 4 }) : usage.totalCostUsd.toFixed(4)}` : usage.estimatedCostUsd ? t("估算 {0}", `$${usage.estimatedCostUsd.toFixed(4)}`) : t("费用未知");
   return <>
     {phone ? <>
       <div className="op-usage">
@@ -161,6 +161,10 @@ function UsageSummary({ usage, engine, phone }: { usage: Usage | null; engine: s
       </div>
       {!!usage.unmeteredRequestCount && <p>{t("{0} 次用量未知", usage.unmeteredRequestCount)}</p>}
     </> : <p>{t("已记录用量：")}{tokenText} · {costText}{usage.unmeteredRequestCount ? t(" · {0} 次用量未知", usage.unmeteredRequestCount) : ""}</p>}
+    {!!usage.estimatedCostUsd && <p className="muted">
+      {usage.totalCostUsd > 0 || usage.reportedCostRequestCount ? t("估算 {0}", `$${usage.estimatedCostUsd.toFixed(4)}`) + " · " : ""}
+      {t("按 API 标价估算，不计入预算")}
+    </p>}
     <p className="muted">{t("累计记录不包含未上报的用量或费用。")}{engine === "kimi"
       ? t("Kimi 当前不提供逐轮 token 和美元费用。")
       : engine === "pi" ? t("Pi 费用按模型标价估算，订阅登录时不代表实际账单。") : engine === "omp" ? t("omp 费用按模型标价估算，订阅登录时不代表实际账单。") : engine === "opencode" ? t("OpenCode 会记录提供商返回的费用，不同供应商的上报口径可能不同。") : engine !== "claude" ? t("当前引擎不提供美元费用，美元预算无法约束其消耗。") : ""}</p>

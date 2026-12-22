@@ -400,6 +400,18 @@ test("cross-host usage overview matches Scheme C layout across desktop and phone
     expect(await phoneOverview.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
     await phone.screenshot({ path: info.outputPath("mobile-ja.png"), animations: "disabled" });
 
+    // Refresh both views with mixed coverage. The price estimate must
+    // survive the host and remote dashboard schemas, separate from cost.
+    const priced = { ...geminiThisMonth, estimatedCostUsd: 1.2345, estimatedRequestCount: 1, unpricedRequestCount: 2 };
+    await saveJson(geminiDir, "usage.json", { ...priced, monthly: { [thisMonth]: priced } });
+    for (const panel of [overview, phoneOverview]) {
+      await panel.getByRole("button", { name: "更新", exact: true }).click();
+      await expect(panel).toContainText("推定 $1.2345");
+      await expect(panel).toContainText("料金不明 2 件");
+      await expect(panel).toContainText("≈ $12.2045");
+      expect(await panel.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    }
+    expect(await overview.locator(".usage-table-wrap").evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     expect(errors).toEqual([]);
   } finally {
     await desktopContext.close().catch(() => undefined);

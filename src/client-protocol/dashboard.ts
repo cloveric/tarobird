@@ -4,6 +4,10 @@ const count = z.number().int().nonnegative();
 const text = z.string();
 const nullableText = text.nullable();
 export const dashboardUsageBucketSchema = z.object({
+  estimatedCostUsd: z.number().nonnegative().optional(),
+  estimatedRequestCount: z.number().int().nonnegative().optional(),
+  reportedCostRequestCount: z.number().int().nonnegative().optional(),
+  unpricedRequestCount: z.number().int().nonnegative().optional(),
   totalInputTokens: count, totalOutputTokens: count, totalCachedTokens: count,
   totalCostUsd: z.number().nonnegative(), requestCount: count, unmeteredRequestCount: count,
   lastUpdatedAt: text,
