@@ -3,6 +3,7 @@ import { isLogicalSessionId } from "../runtime/logical-session.js";
 import { raceAbort } from "../runtime/abort-race.js";
 import type { BackgroundArtifactCall } from "../core/app-artifact-args.js";
 import type { EngineObservedSpeedState, IsolatedAnswerInput, IsolatedAnswerResult } from "./adapter.js";
+import { addUsage, lacksAmount } from "./adapter-usage.js";
 import { AdapterQuotaCache, type AdapterQuotaScope, type EngineQuotaReadOptions, type EngineQuotaReadResult } from "./adapter-account-quota.js";
 import { applyClaudeQuotaEvent, claudeQuotaForModel, parseClaudeUsage, QuotaReadError, QUOTA_TTL_MS, unavailableQuota } from "./account-quota.js";
 import type { QuotaSnapshot } from "../client-protocol/engine-quota.js";
@@ -234,9 +235,16 @@ type ClaudeStreamEvent = {
     input_tokens?: number;
     output_tokens?: number;
     cache_read_input_tokens?: number;
+    cache_creation_input_tokens?: number;
   };
   total_cost_usd?: number;
 };
+
+// Claude reports cache reads and writes outside input_tokens.
+function claudeCacheTokens(usage: { cache_read_input_tokens?: number; cache_creation_input_tokens?: number }): number | undefined {
+  if (usage.cache_creation_input_tokens === undefined) return usage.cache_read_input_tokens;
+  return (usage.cache_read_input_tokens ?? 0) + usage.cache_creation_input_tokens;
+}
 
 type PendingTurn = {
   /** The host's own local `/goal` query: never shown, steered or counted as a
@@ -752,10 +760,12 @@ class ClaudeWorkerReplacedBeforeWriteError extends Error {
   constructor() { super("Claude engine process was replaced before this message was sent"); this.name = "ClaudeWorkerReplacedBeforeWriteError"; }
 }
 
-function sumUsage(a: AdapterUsage | undefined, b: AdapterUsage | undefined): AdapterUsage | undefined {
-  if (!a || !b) return a ?? b;
-  const add = (x?: number, y?: number) => x === undefined && y === undefined ? undefined : (x ?? 0) + (y ?? 0);
-  return { inputTokens: a.inputTokens + b.inputTokens, outputTokens: a.outputTokens + b.outputTokens, cachedTokens: add(a.cachedTokens, b.cachedTokens), costUsd: add(a.costUsd, b.costUsd) };
+/** Claude's cost ledger is cumulative: the segment that settles a turn also pays for the segments before it. */
+function sumSegments(earlier: AdapterUsage | undefined, last: AdapterUsage | undefined): AdapterUsage | undefined {
+  const total = addUsage(earlier, last);
+  if (!total?.unpriced || !last || lacksAmount(last)) return total;
+  const { unpriced: _, ...paid } = total;
+  return paid;
 }
 
 /** The answer streamed before Claude cut its turn for a send-now input stays
@@ -3210,7 +3220,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
         ? {
             inputTokens: usage.input_tokens ?? 0,
             outputTokens: usage.output_tokens ?? 0,
-            cachedTokens: usage.cache_read_input_tokens,
+            cachedTokens: claudeCacheTokens(usage),
             costUsd,
           }
         : undefined;
@@ -3223,7 +3233,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       const earlier = pending.continuation;
       // A segment Claude cut for a send-now input that did run says so.
       const text = earlier ? appendAssistantText(earlier.cut ? withSendNowCutNotice(earlier.text, pending.locale) : earlier.text, segmentText) : segmentText;
-      const turnUsage = earlier ? Promise.all([earlier.usage, segmentUsage]).then(([a, b]) => sumUsage(a, b)) : segmentUsage;
+      const turnUsage = earlier ? Promise.all([earlier.usage, segmentUsage]).then(([a, b]) => sumSegments(a, b)) : segmentUsage;
       worker.pendingTurn = null;
       this.markWorkerActivity(worker);
       // A review cannot start until this foreground turn closes. Measure the
@@ -3610,7 +3620,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       const usage = nativeUsage ? {
         inputTokens: nativeUsage.input_tokens ?? 0,
         outputTokens: nativeUsage.output_tokens ?? 0,
-        cachedTokens: nativeUsage.cache_read_input_tokens,
+        cachedTokens: claudeCacheTokens(nativeUsage),
         costUsd,
       } : undefined;
       // The recovery path owns accounting for retry receipts. A terminal

@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { EngineSessionRestarts, observeEngineProcessExit } from "./engine-session-restart.js";
 import { acpExtraWorkspaces } from "./acp-extra-workspaces.js";
+import { readAcpUsage } from "./adapter-usage.js";
 import { EngineTurnCancelledError, ExtraWorkspacesUnsupportedError, withFailedTurnUsage } from "./adapter.js";
 import { KimiContinuationPlanReader, parseKimiWireRecord } from "./kimi-plan-wire.js";
 import { wholeFilePatch } from "../core/recorded-diff.js";
@@ -2067,19 +2068,6 @@ function kimiApprovalScopes(request: RequestPermissionRequest): EngineApprovalRe
   };
 }
 
-function usageFromPromptResult(result: PromptResponse): AdapterUsage | undefined {
-  if (!result.usage) {
-    return undefined;
-  }
-  return {
-    inputTokens: result.usage.inputTokens,
-    outputTokens: result.usage.outputTokens,
-    ...(typeof result.usage.cachedReadTokens === "number"
-      ? { cachedTokens: result.usage.cachedReadTokens }
-      : {}),
-  };
-}
-
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(message)), timeoutMs);
@@ -3433,7 +3421,7 @@ export class KimiAcpAdapter implements CodexAdapter {
           if (result.stopReason === "cancelled") throw new Error("cancelled");
           if (result.stopReason !== "end_turn") throw new Error(`Kimi ACP stopped the side turn with reason ${result.stopReason}`);
           if (scope?.overflowed) throw new Error("Kimi ACP could not confirm all side output within the ownership buffer");
-          const usage = usageFromPromptResult(result);
+          const usage = readAcpUsage(result.usage)?.usage;
           return { text: current.text.trim(), ...(usage ? { usage } : {}) };
         } catch (error) {
           if (disposed || (exited && !request.abortSignal.aborted)) throw new Error("expired");
@@ -3974,7 +3962,7 @@ export class KimiAcpAdapter implements CodexAdapter {
         }).then((result) => ({ result }), (error: unknown) => ({ error })),
         pending.failurePromise,
       ]);
-      usage = "result" in reply ? usageFromPromptResult(reply.result) : undefined;
+      usage = "result" in reply ? readAcpUsage(reply.result.usage)?.usage : undefined;
       pending.promptReturned = true;
       // A terminal error can follow useful accepted updates. Drain them
       // before deciding whether the prompt ran or showing its final status.

@@ -5,19 +5,20 @@ import { withFileMutex } from "./file-mutex.js";
 import { JsonStore } from "./json-store.js";
 import { UsageRecordSchema } from "./usage-state-schema.js";
 
-export interface UsageRecord {
-  totalInputTokens: number;
-  totalOutputTokens: number;
-  totalCachedTokens: number;
-  totalCostUsd: number;
-  requestCount: number;
-  unmeteredRequestCount?: number;
-  lastUpdatedAt: string;
+export interface UsageRecord extends UsageBucket {
   daily?: Record<string, UsageBucket>;
   monthly?: Record<string, UsageBucket>;
 }
 
 export interface UsageBucket {
+  /** Kept apart from `totalCostUsd`, which holds reported amounts only and is what a budget is checked against. */
+  estimatedCostUsd?: number;
+  /** The day on which the newest list prices behind `estimatedCostUsd` were checked. */
+  estimateRatesDate?: string;
+  /** Each recorded request is in exactly one of these three; the rest predate them. */
+  estimatedRequestCount?: number;
+  reportedCostRequestCount?: number;
+  unpricedRequestCount?: number;
   totalInputTokens: number;
   totalOutputTokens: number;
   totalCachedTokens: number;
@@ -48,6 +49,10 @@ export interface TurnUsage {
   outputTokens: number;
   cachedTokens?: number;
   costUsd?: number;
+  estimatedCostUsd?: number;
+  estimateRatesDate?: string;
+  /** A part of the tokens has no amount at all. */
+  unpriced?: boolean;
 }
 
 function createEmptyBucket(): UsageBucket {
@@ -66,6 +71,13 @@ function addTurnUsage(target: UsageRecord | UsageBucket, turn: TurnUsage, timest
   target.totalOutputTokens += turn.outputTokens;
   target.totalCachedTokens += turn.cachedTokens ?? 0;
   target.totalCostUsd = Number((target.totalCostUsd + (turn.costUsd ?? 0)).toFixed(12));
+  if (turn.estimatedCostUsd !== undefined) {
+    target.estimatedCostUsd = Number(((target.estimatedCostUsd ?? 0) + turn.estimatedCostUsd).toFixed(12));
+    if (turn.estimateRatesDate && turn.estimateRatesDate > (target.estimateRatesDate ?? "")) target.estimateRatesDate = turn.estimateRatesDate;
+  }
+  const incomplete = turn.unpriced || (turn.costUsd === undefined && turn.estimatedCostUsd === undefined);
+  const count = incomplete ? "unpricedRequestCount" : turn.estimatedCostUsd !== undefined ? "estimatedRequestCount" : "reportedCostRequestCount";
+  target[count] = (target[count] ?? 0) + 1;
   target.requestCount += 1;
   target.lastUpdatedAt = timestamp;
 }

@@ -706,7 +706,7 @@ describe("ProcessCodexAdapter", () => {
     else { child.stderr.emitData("synthetic failure\n"); child.close(1); }
     const error = await failure;
     expect(error).toBeInstanceOf(Error);
-    expect(failedTurnUsage(error)).toEqual(mode === "unmetered" ? undefined : { inputTokens: 80, outputTokens: 6, cachedTokens: 20 });
+    expect(failedTurnUsage(error)).toEqual(mode === "unmetered" ? undefined : { inputTokens: 60, outputTokens: 6, cachedTokens: 20 });
   });
 
   it("rejects with stderr text on nonzero exit", async () => {

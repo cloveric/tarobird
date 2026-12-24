@@ -1,6 +1,7 @@
 import path from "node:path";
 
 import { failedTurnUsage, type AdapterUsage } from "../codex/adapter.js";
+import { PRICES_CHECKED } from "../codex/usage-pricing.js";
 import { hostT } from "../locales/index.js";
 import type { Locale } from "./locale.js";
 import { loadInstanceConfig } from "../state/instance-config.js";
@@ -83,6 +84,9 @@ export async function recordBridgeTurnUsage(
     outputTokens: usage.outputTokens,
     cachedTokens: usage.cachedTokens,
     costUsd: usage.costUsd,
+    estimatedCostUsd: usage.estimatedCostUsd,
+    ...(usage.estimatedCostUsd === undefined ? {} : { estimateRatesDate: PRICES_CHECKED }),
+    ...(usage.unpriced ? { unpriced: true } : {}),
   });
 
   const totals = await usageStore.load();

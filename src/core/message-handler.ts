@@ -18,6 +18,7 @@ import { isCloudAsrCancelledError, isCloudAsrRequiredError } from "../runtime/as
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
+import { addUsage } from "../codex/adapter-usage.js";
 import type { EngineStreamEvent } from "../codex/adapter.js";
 import { renderCodexWebCitations } from "../runtime/codex-web-citations.js";
 import type { ClaudeNativeGoalReceipt, ClaudeNativeGoalUpdate } from "../codex/claude-native-goal.js";
@@ -205,25 +206,6 @@ function claudeGoalReceiptText(receipt: ClaudeNativeGoalReceipt | undefined, loc
     return hostT(locale, "Claude 当前未报告已设置的目标；这不代表已确认达成目标条件。");
   }
   return hostT(locale, "尚未核实原生目标状态，可用 /goal 查询。");
-}
-
-function mergeCoreTurnUsage(first: CoreTurnUsage, second: CoreTurnUsage): CoreTurnUsage {
-  if (!first) return second;
-  if (!second) return first;
-  return {
-    inputTokens: first.inputTokens + second.inputTokens,
-    outputTokens: first.outputTokens + second.outputTokens,
-    ...(
-      first.cachedTokens !== undefined || second.cachedTokens !== undefined
-        ? { cachedTokens: (first.cachedTokens ?? 0) + (second.cachedTokens ?? 0) }
-        : {}
-    ),
-    ...(
-      first.costUsd !== undefined || second.costUsd !== undefined
-        ? { costUsd: (first.costUsd ?? 0) + (second.costUsd ?? 0) }
-        : {}
-    ),
-  };
 }
 
 /**
@@ -2897,7 +2879,7 @@ async function runNormalizedCoreMessage(
             text: !appDeliveries.size && await shouldRepairCoreDeliveryFollowup(commandText, repairedText, deliveryPreflight)
               ? renderUnverifiedCoreDeliveryClaim(locale)
               : repairedText,
-            usage: mergeCoreTurnUsage(firstUsage, repaired.usage),
+            usage: addUsage(firstUsage, repaired.usage),
           };
         }
         const initialDeliveryDirectivePreflight = await preflightCoreResponseDeliveryDirectives(
@@ -2995,7 +2977,7 @@ async function runNormalizedCoreMessage(
           result = {
             ...(repaired ?? result),
             text: await cleanAppDeliveryText([repairBase, repairResult].filter((part) => part.trim()).join("\n\n")),
-            usage: mergeCoreTurnUsage(firstUsage, repaired?.usage),
+            usage: addUsage(firstUsage, repaired?.usage),
           };
           if (!repairSucceeded) {
             deliveryPreflightFailed = true;

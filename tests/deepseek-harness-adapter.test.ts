@@ -1323,6 +1323,47 @@ describe("DeepSeekHarnessAdapter", () => {
     } finally { await adapter.destroy(); }
   });
 
+  it.each(["deepseek-official", "private"])("uses the actual %s provider and counts the repeated usage frame once", async provider => {
+    const { adapter, gateway } = createAdapter();
+    try {
+      const { sessionId } = await adapter.createSession(1);
+      const result = adapter.sendUserMessage(sessionId, { text: "Test", files: [] });
+      await waitForCall(gateway, "session.prompt");
+      const usage = { inputTokens: 100, outputTokens: 20, cacheReadTokens: 50 };
+      await gateway.emitSessionEvent(sessionId, "turn/start", { turn: 1 }, 1);
+      await gateway.emitSessionEvent(sessionId, "assistant/chunk", { turn: 1, step: 1, chunk: { type: "usage", usage } }, 2);
+      await gateway.emitSessionEvent(sessionId, "assistant/message", {
+        turn: 1, step: 1, usage,
+        message: { id: "m", role: "assistant", source: { kind: "model", provider, model: "deepseek-flash" }, content: [{ type: "text", text: "ok" }] },
+      }, 3);
+      await gateway.emitSessionEvent(sessionId, "turn/end", { turn: 1, reason: completedReason() }, 4);
+      const recorded = (await result).usage!;
+      expect(recorded).toMatchObject({ inputTokens: 100, outputTokens: 20, cachedTokens: 50 });
+      if (provider === "private") expect(recorded.estimatedCostUsd).toBeUndefined();
+      else expect(recorded.estimatedCostUsd).toBeGreaterThan(0);
+    } finally { await adapter.destroy(); }
+  });
+
+  it("keeps the estimate of the priced steps when another step of the turn has no price", async () => {
+    const { adapter, gateway } = createAdapter();
+    try {
+      const { sessionId } = await adapter.createSession(1);
+      const result = adapter.sendUserMessage(sessionId, { text: "Test", files: [] });
+      await waitForCall(gateway, "session.prompt");
+      await gateway.emitSessionEvent(sessionId, "turn/start", { turn: 1 }, 1);
+      for (const [step, model] of [[1, "deepseek-flash"], [2, "not-listed"]] as const) {
+        await gateway.emitSessionEvent(sessionId, "assistant/message", {
+          turn: 1, step, usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 50 },
+          message: { id: `m${step}`, role: "assistant", source: { kind: "model", provider: "deepseek-official", model }, content: [{ type: "text", text: "ok" }] },
+        }, step + 1);
+      }
+      await gateway.emitSessionEvent(sessionId, "turn/end", { turn: 1, reason: completedReason() }, 4);
+      const recorded = (await result).usage!;
+      expect(recorded).toMatchObject({ inputTokens: 200, outputTokens: 40, cachedTokens: 100, unpriced: true });
+      expect(recorded.estimatedCostUsd).toBeGreaterThan(0);
+    } finally { await adapter.destroy(); }
+  });
+
   it("streams reasoning, text, correlated tool calls/results, and disjoint usage once", async () => {
     const { adapter, gateway } = createAdapter();
     const { sessionId } = await adapter.createSession(1);

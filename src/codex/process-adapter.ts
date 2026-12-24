@@ -1,3 +1,4 @@
+import { codexUsage, type CodexPricing } from "./usage-pricing.js";
 import { isLogicalSessionId } from "../runtime/logical-session.js";
 import { AdapterQuotaCache, type EngineQuotaReadOptions, type EngineQuotaReadResult } from "./adapter-account-quota.js";
 import { cancelOwnedQuotaReads, readOwnedCodexQuota } from "./codex-quota-process.js";
@@ -10,6 +11,7 @@ import { StringDecoder } from "node:string_decoder";
 
 import { EngineHistoryBusyError, withFailedTurnUsage } from "./adapter.js";
 import type {
+  AdapterUsage,
   CodexAdapter,
   CodexAdapterResponse,
   CodexSessionHandle,
@@ -112,7 +114,7 @@ type CodexTurnState = {
   generatedImagePaths: string[];
   lastTurnFailureMessage: string | null;
   lastErrorMessage: string | null;
-  usage: { inputTokens: number; outputTokens: number; cachedTokens: number } | null;
+  usage: AdapterUsage | null;
 };
 
 type EmitEngineEvent = (event: EngineStreamEvent) => void;
@@ -136,7 +138,7 @@ function appendGeneratedImagePaths(text: string, imagePaths: string[]): string {
   return next;
 }
 
-function updateTurnStateFromLine(state: CodexTurnState, line: string, emitEngineEvent?: EmitEngineEvent): void {
+function updateTurnStateFromLine(state: CodexTurnState, line: string, emitEngineEvent?: EmitEngineEvent, pricing?: CodexPricing): void {
   let parsed: unknown;
   let event: CodexJsonEvent;
   try {
@@ -218,11 +220,11 @@ function updateTurnStateFromLine(state: CodexTurnState, line: string, emitEngine
   }
 
   if (event.type === "turn.completed" && event.usage) {
-    state.usage = {
+    state.usage = codexUsage({
       inputTokens: event.usage.input_tokens ?? 0,
       outputTokens: event.usage.output_tokens ?? 0,
       cachedTokens: event.usage.cached_input_tokens ?? 0,
-    };
+    }, event.usage.input_tokens !== undefined && event.usage.output_tokens !== undefined ? pricing : undefined);
     return;
   }
 
@@ -849,6 +851,7 @@ export class ProcessCodexAdapter implements CodexAdapter {
       input.extraEnv,
       input.onEngineEvent,
       search.env,
+      { model: engineOptions.model, tier: engineOptions.codexServiceTier },
     );
 
     if (result.state.lastTurnFailureMessage) {
@@ -899,6 +902,7 @@ export class ProcessCodexAdapter implements CodexAdapter {
     extraEnv?: Record<string, string>,
     onEngineEvent?: (event: EngineStreamEvent) => void | Promise<void>,
     searchEnv: Record<string, string> = {},
+    pricing?: CodexPricing,
   ): Promise<{ state: CodexTurnState; stderrTail: string; exitCode: number | null }> {
     const invocation = buildCommandInvocation(this.codexExecutable, args);
     const child = this.spawnCodex(invocation.command, invocation.args, {
@@ -997,7 +1001,7 @@ export class ProcessCodexAdapter implements CodexAdapter {
           stderrTail = appendHeadTailDiagnostic(stderrTail, stderrDecoder.end(), MAX_STDERR_DIAGNOSTIC_BYTES);
           const trailingLine = stdoutLineBuffer.trim();
           if (trailingLine) {
-            updateTurnStateFromLine(state, trailingLine, emitEngineEvent);
+            updateTurnStateFromLine(state, trailingLine, emitEngineEvent, pricing);
           }
           resolve({ state, stderrTail, exitCode: code });
         }
@@ -1020,7 +1024,7 @@ export class ProcessCodexAdapter implements CodexAdapter {
               return;
             }
           }
-          updateTurnStateFromLine(state, line, emitEngineEvent);
+          updateTurnStateFromLine(state, line, emitEngineEvent, pricing);
         }
         if (!settled && stdoutLineBuffer.length > MAX_OUTPUT_LINE_BUFFER_BYTES) {
           if (looksLikeStructuredCodexLine(stdoutLineBuffer)) {

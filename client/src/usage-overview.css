@@ -921,6 +921,43 @@
   gap: 4px;
   white-space: nowrap;
 }
+.usage-cost-stack {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.usage-cost-stack .usage-cost-inline {
+  gap: 2px 8px;
+}
+.usage-cost-gap {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0 8px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+/* Stays together at a line end, but still wraps when it alone is too long. */
+.usage-part {
+  display: inline-block;
+  max-width: 100%;
+}
+.usage-cost-notes {
+  padding: 12px 2px 4px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+.usage-cost-notes p {
+  margin: 0;
+}
+.usage-date {
+  white-space: nowrap;
+}
 .usage-unmetered-val {
   color: var(--orange);
   font-weight: 650;
@@ -1271,6 +1308,18 @@
     align-items: center;
     gap: 4px;
     white-space: nowrap;
+  }
+
+  .usage-mobile-bot-cost.has-breakdown {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 62%;
+  }
+
+  .usage-mobile-bot-cost.has-breakdown .usage-cost-inline {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: end;
   }
 
   .usage-mobile-recorded-tag {

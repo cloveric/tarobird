@@ -58,6 +58,38 @@ function makeMemoryStorage(): StorageLike {
 }
 
 describe("usage-overview pure aggregation", () => {
+  it("separates free, estimated and missing prices within one Bot and custom range", () => {
+    const free = bucket({ requestCount: 1, reportedCostRequestCount: 1, totalInputTokens: 3 });
+    const mixed = bucket({ requestCount: 2, estimatedCostUsd: 0.12, estimatedRequestCount: 1, unpricedRequestCount: 1 });
+    const snap: UsageBotSnapshot = {
+      hostId: "h", hostName: "Host", hostOnline: true, botId: "b", botName: "Bot", engine: "codex", model: "different",
+      status: "ready", warnings: [], usage: ledger(free, { "2026-12-01": free, "2026-12-02": mixed }),
+    };
+    const range = { kind: "date_range", startDate: "2026-12-01", endDate: "2026-12-02" } as const;
+    expect(computeBotUsageRow(snap, true, { kind: "all_time" })).toMatchObject({ costStatus: "recorded", costUsd: 0, hasPartialCost: false });
+    expect(aggregateUsageOverview([snap], [], new Set(), "all", range)).toMatchObject({
+      hasRecordedCost: true, totalCostUsd: 0, estimatedCostUsd: 0.12, unpricedRequestCount: 1, legacyRequestCount: 0, isPartialCost: true,
+    });
+  });
+
+  it("keeps the estimate of a partly priced turn and counts records from before amounts had a source", () => {
+    const partly = bucket({ requestCount: 1, estimatedCostUsd: 0.12, estimateRatesDate: "2026-12-24", unpricedRequestCount: 1 });
+    const old = bucket({ requestCount: 7, totalCostUsd: 0.5, totalInputTokens: 3 });
+    const total = bucket({ requestCount: 8, totalCostUsd: 0.5, totalInputTokens: 3, estimatedCostUsd: 0.12, estimateRatesDate: "2026-12-24", unpricedRequestCount: 1 });
+    const snap: UsageBotSnapshot = {
+      hostId: "h", hostName: "Host", hostOnline: true, botId: "b", botName: "Bot", engine: "codex", model: "m",
+      status: "ready", warnings: [], usage: ledger(total, { "2026-12-01": old, "2026-12-02": partly }, { "2026-12": total }),
+    };
+    const day = (date: string) => computeBotUsageRow(snap, true, { kind: "date_range", startDate: date, endDate: date });
+    expect(day("2026-12-01")).toMatchObject({ costStatus: "recorded", costUsd: 0.5, estimatedCostUsd: 0, legacyRequestCount: 7, unpricedRequestCount: 0 });
+    expect(day("2026-12-02")).toMatchObject({ costStatus: "estimated", estimatedCostUsd: 0.12, legacyRequestCount: 0, unpricedRequestCount: 1 });
+    // The custom range, the month and the lifetime total agree.
+    const expected = { totalCostUsd: 0.5, estimatedCostUsd: 0.12, estimateRatesDate: "2026-12-24", unpricedRequestCount: 1, legacyRequestCount: 7, requestCount: 8 };
+    for (const range of [{ kind: "date_range", startDate: "2026-12-01", endDate: "2026-12-31" }, { kind: "this_month" }, { kind: "all_time" }] as const) {
+      expect(aggregateUsageOverview([snap], [], new Set(), "all", range, new Date("2026-12-10T12:00:00.000Z"))).toMatchObject(expected);
+    }
+  });
+
   const now = new Date("2026-12-10T12:00:00.000Z");
 
   it("handles UTC month keys including January rollover to previous year December", () => {

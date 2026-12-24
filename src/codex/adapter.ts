@@ -110,6 +110,10 @@ export interface ExternalSessionInfo {
 }
 
 export interface AdapterUsage {
+  /** Reference API value only. Never feed this into costUsd or budget checks. */
+  estimatedCostUsd?: number;
+  /** Some of these tokens have neither a reported nor an estimated amount, so the amounts above are incomplete. */
+  unpriced?: true;
   inputTokens: number;
   outputTokens: number;
   cachedTokens?: number;

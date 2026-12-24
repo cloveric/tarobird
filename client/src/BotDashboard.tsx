@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, RefreshCw } from "lucide-react";
-import { botDashboardSchema, type BotDashboard as Dashboard, type DashboardUsageBucket } from "../../src/client-protocol/dashboard.js";
+import { botDashboardSchema, legacyUsageRequests, type BotDashboard as Dashboard, type DashboardUsageBucket } from "../../src/client-protocol/dashboard.js";
 import type { HubConnection } from "./connection.js";
 import { HubHttpError } from "./http-error.js";
 import { DashboardCronList } from "./DashboardCronList.js";
@@ -9,12 +9,16 @@ import { localeIntlTag, t, useLocale } from "./i18n.js";
 function UsageMetrics({ value }: { value: DashboardUsageBucket | undefined }) {
   if (!value) return <p className="dashboard-empty">{t("此期间没有用量记录，消耗未知。")}</p>;
   const measured = value.requestCount > 0 || value.totalInputTokens + value.totalOutputTokens + value.totalCachedTokens > 0;
+  const legacy = legacyUsageRequests(value);
   const token = (n: number) => measured ? n.toLocaleString() : t("未知");
   const metrics = [
     [t("输入 tokens"), token(value.totalInputTokens)], [t("输出 tokens"), token(value.totalOutputTokens)], [t("缓存 tokens"), token(value.totalCachedTokens)],
-    [t("已记录费用"), value.totalCostUsd > 0 ? `$${value.totalCostUsd.toFixed(4)}` : t("费用未知")],
+    [t("已记录费用"), value.totalCostUsd > 0 || value.reportedCostRequestCount ? `$${value.totalCostUsd.toFixed(4)}` : t("费用未知")],
+    ...(value.estimatedCostUsd ? [[value.estimateRatesDate ? t("按 API 标价估算（核对于 {0}），不计入预算", value.estimateRatesDate) : t("按 API 标价估算，不计入预算"), `$${value.estimatedCostUsd.toFixed(4)}`]] : []),
+    ...(value.unpricedRequestCount ? [[t("缺少价格的轮次"), value.unpricedRequestCount.toLocaleString()]] : []),
+    ...(legacy ? [[t("未区分金额来源的旧记录"), legacy.toLocaleString()]] : []),
     [t("有用量记录的轮次"), value.requestCount.toLocaleString()], [t("未上报用量的轮次"), value.unmeteredRequestCount.toLocaleString()],
-    [t("每轮平均 tokens"), value.requestCount ? Math.round((value.totalInputTokens + value.totalOutputTokens) / value.requestCount).toLocaleString() : t("未知")],
+    [t("每轮平均 tokens"), value.requestCount ? Math.round((value.totalInputTokens + value.totalOutputTokens + value.totalCachedTokens) / value.requestCount).toLocaleString() : t("未知")],
     [t("缓存占输入与缓存之比"), value.totalInputTokens + value.totalCachedTokens > 0 ? `${(100 * value.totalCachedTokens / (value.totalInputTokens + value.totalCachedTokens)).toFixed(1)}%` : t("未知")],
   ];
   return <div className="dashboard-metrics">{metrics.map(([label, amount]) => <div key={label}><small>{label}</small><strong>{amount}</strong></div>)}</div>;

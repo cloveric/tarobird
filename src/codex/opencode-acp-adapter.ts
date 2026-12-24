@@ -73,6 +73,7 @@ import {
   type ScopedEngineEvent,
   type SideCapability,
 } from "./adapter.js";
+import { readAcpUsage } from "./adapter-usage.js";
 import { EngineSessionRestarts, observeEngineProcessExit } from "./engine-session-restart.js";
 import type { SteeringApplication } from "../client-protocol/steering-outcome.js";
 import {
@@ -564,21 +565,8 @@ function extractLocationPath(locations: unknown): string | undefined {
 }
 
 function extractToolUsage(raw: unknown): AdapterUsage | undefined {
-  const rec = asRecord(raw);
-  if (!rec) return undefined;
-  const inputTokens = typeof rec.inputTokens === "number" && Number.isFinite(rec.inputTokens) ? rec.inputTokens : 0;
-  const outputTokens = typeof rec.outputTokens === "number" && Number.isFinite(rec.outputTokens) ? rec.outputTokens : 0;
-  const cachedTokens = typeof rec.cachedReadTokens === "number" && Number.isFinite(rec.cachedReadTokens)
-    ? rec.cachedReadTokens
-    : typeof rec.cachedTokens === "number" && Number.isFinite(rec.cachedTokens)
-      ? rec.cachedTokens
-      : undefined;
-  if (inputTokens <= 0 && outputTokens <= 0 && (cachedTokens ?? 0) <= 0) return undefined;
-  return {
-    inputTokens,
-    outputTokens,
-    ...(cachedTokens !== undefined && cachedTokens > 0 ? { cachedTokens } : {}),
-  };
+  const usage = readAcpUsage(raw)?.usage;
+  return usage && usage.inputTokens + usage.outputTokens + (usage.cachedTokens ?? 0) > 0 ? usage : undefined;
 }
 
 function isProbablyUtf8Text(buf: Buffer): boolean {

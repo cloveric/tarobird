@@ -1,6 +1,7 @@
 import { open, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type { AdapterUsage, EngineStreamEvent } from "./adapter.js";
+import { addUsage } from "./adapter-usage.js";
 import { engineRetryReason } from "./turn-retry.js";
 import { hostT } from "../locales/index.js";
 import type { Locale } from "../runtime/locale.js";
@@ -27,14 +28,12 @@ export function addPiUsage(total: AdapterUsage | undefined, usage: PiUsage | und
   if (!usage) return total;
   const number = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0);
   const cost = number(usage.cost?.total);
-  // Same split as the Claude and DeepSeek adapters: `inputTokens` is uncached input, cache traffic is reported apart.
-  const next: AdapterUsage = {
-    inputTokens: (total?.inputTokens ?? 0) + number(usage.input),
-    outputTokens: (total?.outputTokens ?? 0) + number(usage.output),
-    cachedTokens: (total?.cachedTokens ?? 0) + number(usage.cacheRead) + number(usage.cacheWrite),
-  };
-  const costUsd = (total?.costUsd ?? 0) + cost;
-  return costUsd > 0 ? { ...next, costUsd } : next;
+  return addUsage(total, {
+    // Same split as the Claude and DeepSeek adapters: `inputTokens` is uncached input, cache traffic is reported apart.
+    inputTokens: number(usage.input), outputTokens: number(usage.output), cachedTokens: number(usage.cacheRead) + number(usage.cacheWrite),
+    // Pi writes 0 for a model without prices. Only a total that the provider itself sent can mean "free".
+    ...(cost > 0 || (usage.cost?.totalFromProvider && usage.cost.total === 0) ? { costUsd: cost } : {}),
+  });
 }
 
 /**

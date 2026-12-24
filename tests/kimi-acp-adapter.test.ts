@@ -1260,7 +1260,8 @@ describe("KimiAcpAdapter", () => {
     { metered: true, partial: true, stopReason: "max_turn_requests" },
     { metered: true, partial: true, stopReason: "cancelled" },
   ])("keeps confirmed ACP usage for $stopReason (partial=$partial, metered=$metered)", async ({ metered, partial, stopReason }) => {
-    const expected = metered ? { inputTokens: 50, outputTokens: 9, cachedTokens: 12 } : undefined;
+    // The total proves that the cache hits are part of the 50 input tokens.
+    const expected = metered ? { inputTokens: 38, outputTokens: 9, cachedTokens: 12 } : undefined;
     const result = { stopReason, ...(metered ? { usage: {
       inputTokens: 50, outputTokens: 9, cachedReadTokens: 12, totalTokens: 59,
     } } : {}) };

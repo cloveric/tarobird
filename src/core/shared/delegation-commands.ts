@@ -5,7 +5,7 @@ import { isPeerAllowed, loadBusConfig as defaultLoadBusConfig, type BusConfig } 
 import { parseDelegationPlan } from "../../bus/delegation-plan.js";
 import { hasVisibleAgentBusText } from "../../client-protocol/agent-bus.js";
 import { delegateToInstance as defaultDelegateToInstance } from "../../bus/bus-client.js";
-import type { EngineStreamEvent } from "../../codex/adapter.js";
+import type { AdapterUsage, EngineStreamEvent } from "../../codex/adapter.js";
 import {
   appendUpdateHandleAuditEventBestEffort,
   maybeReplyWithBudgetExhausted,
@@ -88,12 +88,7 @@ export interface DelegationCommandBridge {
     conversationKey?: string;
   }): Promise<{
     text: string;
-    usage?: {
-      inputTokens: number;
-      outputTokens: number;
-      cachedTokens?: number;
-      costUsd?: number;
-    };
+    usage?: AdapterUsage;
   }>;
 }
 

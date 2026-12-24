@@ -4,11 +4,20 @@ const count = z.number().int().nonnegative();
 const text = z.string();
 const nullableText = text.nullable();
 export const dashboardUsageBucketSchema = z.object({
+  estimatedCostUsd: z.number().nonnegative().optional(),
+  estimateRatesDate: z.string().max(10).optional(),
+  estimatedRequestCount: z.number().int().nonnegative().optional(),
+  reportedCostRequestCount: z.number().int().nonnegative().optional(),
+  unpricedRequestCount: z.number().int().nonnegative().optional(),
   totalInputTokens: count, totalOutputTokens: count, totalCachedTokens: count,
   totalCostUsd: z.number().nonnegative(), requestCount: count, unmeteredRequestCount: count,
   lastUpdatedAt: text,
 });
 export type DashboardUsageBucket = z.infer<typeof dashboardUsageBucketSchema>;
+/** Requests from before the ledger noted where an amount came from. Whether each of them had one is unknown. */
+export function legacyUsageRequests(bucket: Pick<DashboardUsageBucket, "requestCount" | "reportedCostRequestCount" | "estimatedRequestCount" | "unpricedRequestCount">): number {
+  return Math.max(0, bucket.requestCount - (bucket.reportedCostRequestCount ?? 0) - (bucket.estimatedRequestCount ?? 0) - (bucket.unpricedRequestCount ?? 0));
+}
 const liveSchema = z.object({
   sampledAt: z.iso.datetime(), activeCount: count,
   active: z.array(z.object({ conversation: text, startedAt: nullableText })),

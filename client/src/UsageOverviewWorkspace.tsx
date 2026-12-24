@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   ArrowLeft,
   BarChart3,
@@ -663,6 +663,54 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
     }
   })();
 
+  const hasEstimate = isReadyTotal && summary.estimatedCostUsd > 0;
+  const estimateLabel = (amount: number) => t("估算 {0}", formatUsageUsd(amount));
+  const coverageGaps = (value: { unpricedRequestCount: number; legacyRequestCount: number }) => [
+    ...(value.unpricedRequestCount ? [t("{0} 次缺少价格", value.unpricedRequestCount.toLocaleString())] : []),
+    ...(value.legacyRequestCount ? [t("{0} 次旧记录", value.legacyRequestCount.toLocaleString())] : []),
+  ];
+  const costBreakdown = [
+    ...(hasEstimate && summary.hasRecordedCost ? [t("上报 {0}", formatUsageUsd(summary.totalCostUsd))] : []),
+    ...(hasEstimate ? [estimateLabel(summary.estimatedCostUsd)]
+      : summary.recordedCostBotCount > 0 ? [t("仅含 {0} 个已上报费用 Bot", summary.recordedCostBotCount)] : [t("暂无已上报费用")]),
+    ...coverageGaps(summary),
+  ];
+  /** "a · b · c" that only breaks between the parts. */
+  const joined = (parts: readonly string[]) => parts.map((part, index) => (
+    <Fragment key={part}><span className="usage-part">{part}{index < parts.length - 1 ? " ·" : ""}</span>{" "}</Fragment>
+  ));
+  /** Amounts on one line, what is missing from them below. */
+  const renderCost = (amounts: ReactNode, value: { unpricedRequestCount: number; legacyRequestCount: number }) => {
+    const gaps = coverageGaps(value);
+    return (
+      <span className="usage-cost-stack">
+        {amounts && <span className="usage-cost-inline">{amounts}</span>}
+        {gaps.length > 0 && <span className="usage-cost-gap">{gaps.map((gap) => <span key={gap}>{gap}</span>)}</span>}
+      </span>
+    );
+  };
+  const renderAmounts = (reported: number | undefined, value: { estimatedCostUsd: number; unpricedRequestCount: number; legacyRequestCount: number }) =>
+    renderCost((reported !== undefined || value.estimatedCostUsd > 0) && <>
+      {reported !== undefined && <span>{formatUsageUsd(reported)}</span>}
+      {value.estimatedCostUsd > 0 && <span className="usage-cell-muted">{estimateLabel(value.estimatedCostUsd)}</span>}
+    </>, value);
+  const ratesNote = (date: string) => {
+    const text = t("标价来自 OpenAI、Google 和 DeepSeek 官网，核对于 {0}。", date), at = text.indexOf(date);
+    return <>{text.slice(0, at)}<span className="usage-date">{date}</span>{text.slice(at + date.length)}</>;
+  };
+  const costNotes: ReactNode[] = isReadyTotal ? [
+    ...(hasEstimate ? [
+      t("估算按每轮实际所用模型的 API 标价计算，不计入预算，也不代表订阅账单。"),
+      ...(summary.estimateRatesDate ? [ratesNote(summary.estimateRatesDate)] : []),
+    ] : []),
+    ...(summary.unpricedRequestCount ? [t("缺少价格的轮次有 token 用量，但没有可用的标价。")] : []),
+    ...(summary.legacyRequestCount ? [t("旧记录没有区分金额来源，不会重新估价。")] : []),
+  ] : [];
+  const renderCostNotes = () => costNotes.length > 0 && (
+    <section className="usage-cost-notes" aria-label={t("金额说明")}>
+      {costNotes.map((note, index) => <p key={index}>{note}</p>)}
+    </section>
+  );
   const totalCostKpiText = (() => {
     switch (displayState) {
       case "invalid_date_range":
@@ -674,6 +722,7 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
         return t("暂未获取");
       case "unmetered_only":
       case "normal":
+        if (hasEstimate) return "≈ " + formatUsageUsd(summary.totalCostUsd + summary.estimatedCostUsd);
         return summary.hasRecordedCost ? formatUsageUsd(summary.totalCostUsd) : "—";
     }
   })();
@@ -716,13 +765,14 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
         return <span className="usage-pill is-unavailable">{t("暂未获取")}</span>;
       case "unmetered_only":
       case "normal":
+        if (hasEstimate || summary.unpricedRequestCount) {
+          return renderAmounts(summary.hasRecordedCost ? summary.totalCostUsd : undefined, summary);
+        }
         if (summary.hasRecordedCost) {
-          return (
-            <span className="usage-cost-inline">
-              <span>{formatUsageUsd(summary.totalCostUsd)}</span>
-              <span className="usage-pill is-recorded">{t("已记录")}</span>
-            </span>
-          );
+          return renderCost(<>
+            <span>{formatUsageUsd(summary.totalCostUsd)}</span>
+            <span className="usage-pill is-recorded">{t("已记录")}</span>
+          </>, summary);
         }
         return <span className="usage-cell-muted">—</span>;
     }
@@ -788,16 +838,17 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
 
   const renderRowCostCell = (row: UsageBotRowMetrics) => {
     if (summary.invalidDateRange) return <span className="usage-cell-muted">—</span>;
+    if (row.estimatedCostUsd || row.unpricedRequestCount) {
+      return renderAmounts(row.costStatus === "recorded" ? row.costUsd : undefined, row);
+    }
     switch (row.costStatus) {
       case "loading":
         return <span className="usage-cell-muted">{t("读取中…")}</span>;
       case "recorded":
-        return (
-          <span className="usage-cost-inline">
-            <span>{formatUsageUsd(row.costUsd)}</span>
-            <span className="usage-pill is-recorded">{t("已记录")}</span>
-          </span>
-        );
+        return renderCost(<>
+          <span>{formatUsageUsd(row.costUsd)}</span>
+          <span className="usage-pill is-recorded">{t("已记录")}</span>
+        </>, row);
       case "token_only":
       case "unmetered_only":
         return <span className="usage-cell-muted">{t("— 未上报")}</span>;
@@ -806,6 +857,9 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
         return <span className="usage-cell-muted">—</span>;
     }
   };
+
+  const hasBreakdown = (row: UsageBotRowMetrics) =>
+    row.estimatedCostUsd > 0 || row.unpricedRequestCount > 0 || (row.legacyRequestCount > 0 && row.costStatus === "recorded");
 
   const renderCreateGroupForm = () => (
     <form
@@ -892,7 +946,7 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
             summary.unavailableSelectedCount + summary.unavailableEmptyHostCount,
           )
         : t("已选合计（{0} 在线）", summary.availableSelectedCount);
-    const mobileSubParts: string[] = [t("仅含已上报金额（不估算）")];
+    const mobileSubParts: string[] = isReadyTotal ? [...costBreakdown] : [t("仅含已上报金额（不估算）")];
     if (unmeteredCount > 0) {
       mobileSubParts.push(t("{0} 次未计量", unmeteredCount.toLocaleString()));
     }
@@ -1020,7 +1074,7 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
           >
             <div className="usage-mobile-summary-head">
               <span>{mobileSummaryHeading}</span>
-              {isReadyTotal && summary.hasRecordedCost ? (
+              {hasEstimate ? <span className="usage-pill is-neutral">{t("含估算")}</span> : isReadyTotal && summary.hasRecordedCost ? (
                 <span className="usage-pill is-recorded">{t("已记录")}</span>
               ) : displayState === "unavailable" ? (
                 <span className="usage-pill is-unavailable">{t("暂未获取")}</span>
@@ -1036,7 +1090,7 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
                 {totalCostKpiText}
               </strong>
             </div>
-            <p className="usage-mobile-summary-sub">{mobileSubParts.join(" · ")}</p>
+            <p className="usage-mobile-summary-sub">{joined(mobileSubParts)}</p>
           </section>
 
           <section className="usage-mobile-bot-list" aria-label={t("各 Bot 用量明细")}>
@@ -1094,8 +1148,8 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
                                 ? t("入 {0} / 出 {1}", row.inputTokens.toLocaleString(), row.outputTokens.toLocaleString())
                                 : engineModelText(row.engine, row.model)}
                             </span>
-                            <span className="usage-mobile-bot-cost">
-                              {row.costStatus === "recorded" ? (
+                            <span className={`usage-mobile-bot-cost${hasBreakdown(row) ? " has-breakdown" : ""}`}>
+                              {hasBreakdown(row) ? renderRowCostCell(row) : row.costStatus === "recorded" ? (
                                 <>
                                   <span>{formatUsageUsd(row.costUsd)}</span>
                                   <span className="usage-mobile-recorded-tag">{t("已记录")}</span>
@@ -1137,6 +1191,7 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
             )}
           </section>
 
+          {renderCostNotes()}
           <p className="usage-mobile-footnote">
             {t("实时读取各主机现有用量账本，不改动记账与预算机制")}
           </p>
@@ -1485,8 +1540,8 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
 
                 <article className="usage-kpi-card is-cost" data-kpi="cost">
                   <div className="usage-kpi-head">
-                    <span className="usage-kpi-label">{t("已记录金额（不估算）")}</span>
-                    {isReadyTotal && summary.hasRecordedCost && (
+                    <span className="usage-kpi-label">{hasEstimate ? t("参考金额") : t("已记录金额（不估算）")}</span>
+                    {hasEstimate ? <span className="usage-pill is-neutral">{t("含估算")}</span> : isReadyTotal && summary.hasRecordedCost && (
                       <span className="usage-pill is-recorded">{t("已记录")}</span>
                     )}
                   </div>
@@ -1502,10 +1557,8 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
                       <span>{t("读取中…")}</span>
                     ) : displayState === "unavailable" ? (
                       <span>{t("暂未获取的 Bot 不计为 0")}</span>
-                    ) : isReadyTotal && summary.recordedCostBotCount > 0 ? (
-                      <span>{t("仅含 {0} 个已上报费用 Bot", summary.recordedCostBotCount)}</span>
                     ) : (
-                      <span>{t("暂无已上报费用")}</span>
+                      <span>{isReadyTotal ? joined(costBreakdown) : t("暂无已上报费用")}</span>
                     )}
                   </div>
                 </article>
@@ -1546,7 +1599,7 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
                           <th className="is-num">{t("输出")}</th>
                           <th className="is-num">{t("缓存")}</th>
                           <th className="is-num">{t("总计 Tokens")}</th>
-                          <th className="is-num">{t("已记录金额")}</th>
+                          <th className="is-num">{hasEstimate ? t("参考金额") : t("已记录金额")}</th>
                           <th className="is-num">{t("未计量")}</th>
                         </tr>
                       </thead>
@@ -1685,6 +1738,7 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
                   )}
                 </div>
               </section>
+              {renderCostNotes()}
             </div>
           </div>
 

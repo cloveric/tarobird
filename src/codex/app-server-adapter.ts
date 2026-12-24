@@ -1,3 +1,5 @@
+import { addUsage } from "./adapter-usage.js";
+import { codexUsage, type CodexPricing } from "./usage-pricing.js";
 import { parseBackgroundArtifactCall } from "../core/app-artifact-args.js";
 import { TEAMWORK_STOP_REASON } from "../runtime/turn-cancellation.js";
 import { raceAbort } from "../runtime/abort-race.js";
@@ -299,6 +301,8 @@ type CodexChildWorkLedger = {
 const childWorkLedger = (): CodexChildWorkLedger => ({ children: new Map(), launchStarts: new Map(), launchesInFlight: new Set(), seenItems: new Set(), unattributed: false });
 
 type PendingTurn = {
+  pricing?: CodexPricing;
+  usageWatermark?: number;
   threadId: string;
   chunks: string[];
   webSources?: CodexWebSources;
@@ -682,7 +686,7 @@ function readUsageNumber(value: Record<string, unknown>, ...keys: string[]): num
   return undefined;
 }
 
-function readAdapterUsage(value: unknown): AdapterUsage | undefined {
+function readAdapterUsage(value: unknown, pricing?: CodexPricing, oneRequest = false): AdapterUsage | undefined {
   if (typeof value !== "object" || value === null) {
     return undefined;
   }
@@ -690,6 +694,7 @@ function readAdapterUsage(value: unknown): AdapterUsage | undefined {
   const inputTokens = readUsageNumber(usage, "inputTokens", "input_tokens", "promptTokens", "prompt_tokens");
   const outputTokens = readUsageNumber(usage, "outputTokens", "output_tokens", "completionTokens", "completion_tokens");
   const cachedTokens = readUsageNumber(usage, "cachedTokens", "cached_tokens", "cachedInputTokens", "cached_input_tokens");
+  const cacheWriteTokens = readUsageNumber(usage, "cacheWriteInputTokens", "cache_write_input_tokens");
   const costUsd = readUsageNumber(usage, "costUsd", "cost_usd");
   if (
     inputTokens === undefined &&
@@ -699,20 +704,25 @@ function readAdapterUsage(value: unknown): AdapterUsage | undefined {
   ) {
     return undefined;
   }
-  return {
+  const raw = {
     inputTokens: inputTokens ?? 0,
     outputTokens: outputTokens ?? 0,
     cachedTokens: cachedTokens ?? 0,
     ...(costUsd !== undefined ? { costUsd } : {}),
   };
+  // Native Codex uses cachedInputTokens. Legacy compatible servers may
+  // instead send already-separated cachedTokens with no inclusion signal.
+  if (cachedTokens && usage.cachedInputTokens === undefined && usage.cached_input_tokens === undefined) return raw;
+  return codexUsage({ ...raw, ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}) },
+    inputTokens !== undefined && outputTokens !== undefined ? pricing : undefined, { oneRequest });
 }
 
-function readTurnUsage(value: unknown): AdapterUsage | undefined {
+function readTurnUsage(value: unknown, pricing?: CodexPricing): AdapterUsage | undefined {
   if (typeof value !== "object" || value === null) {
     return undefined;
   }
   const turn = value as Record<string, unknown>;
-  return readAdapterUsage(turn.usage) ?? readAdapterUsage(turn);
+  return readAdapterUsage(turn.usage, pricing) ?? readAdapterUsage(turn, pricing);
 }
 
 function extractCodexWebSearchItem(item: unknown): CodexToolItemEvent | null {
@@ -984,6 +994,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
   // `thread/resume`) and whether an explicit override ran on it so clearing a
   // conversation override or applying a deferred Bot default while another thread
   // keeps app-server busy explicitly restores the exact target model & effort (#343).
+  private readonly threadProvider = new Map<string, string>();
   private readonly threadBaselineModel = new Map<string, string>();
   private readonly threadOverriddenModel = new Set<string>();
   private readonly threadBaselineEffort = new Map<string, string>();
@@ -2447,7 +2458,16 @@ export class CodexAppServerAdapter implements CodexAdapter {
         // Never let it assign that stale turn id to the waiting turn.
         const pending = this.matchPendingTurn(threadId, this.readString(parsed.params?.turnId), { adopt: false });
         if (pending && last) {
-          pending.usage = readAdapterUsage(last) ?? pending.usage;
+          // "last" is one model call. Advance only on a distinct cumulative
+          // counter for this turn, never charge the whole resumed thread.
+          const total = usage.total && typeof usage.total === "object"
+            ? readUsageNumber(usage.total as Record<string, unknown>, "totalTokens", "total_tokens") : undefined;
+          const next = readAdapterUsage(last, pending.pricing, true);
+          if (next && (total === undefined || pending.usageWatermark === undefined || total > pending.usageWatermark)) {
+            const previous = pending.usage;
+            pending.usage = previous && total !== undefined && pending.usageWatermark !== undefined ? addUsage(previous, next) : next;
+            pending.usageWatermark = total;
+          }
         }
       }
       return;
@@ -2750,7 +2770,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
         this.settledTurnIds.add(`${threadId}:${turnId}`);
         if (this.settledTurnIds.size > 256) this.settledTurnIds.delete(this.settledTurnIds.values().next().value!);
       }
-      pending.usage = readTurnUsage(completedTurn) ?? readTurnUsage(parsed.params?.usage) ?? pending.usage;
+      pending.usage = readTurnUsage(completedTurn, pending.pricing) ?? readTurnUsage(parsed.params?.usage, pending.pricing) ?? pending.usage;
 
       // Modern app-server versions include the authoritative final item summary
       // on turn/completed. Consume it before falling back to thread/read: an
@@ -4026,9 +4046,11 @@ export class CodexAppServerAdapter implements CodexAdapter {
 
   private recordObservedThreadSpeed(
     threadId: string,
-    result: { model?: unknown; serviceTier?: unknown },
+    result: { model?: unknown; serviceTier?: unknown; modelProvider?: unknown },
     requested: "priority" | "ultrafast" | "flex" | "default" | undefined,
   ): void {
+    if (typeof result.modelProvider === "string") this.threadProvider.set(threadId, result.modelProvider);
+    else this.threadProvider.delete(threadId);
     const observed = normalizeCodexServiceTier(result.serviceTier);
     if (!observed && result.serviceTier !== null) return;
     this.threadObservedSpeed.set(threadId, {
@@ -4331,6 +4353,11 @@ export class CodexAppServerAdapter implements CodexAdapter {
       };
       const pendingTurn: PendingTurn = {
         threadId,
+        pricing: {
+          model: turnSettings.model ?? this.threadBaselineModel.get(threadId) ?? this.currentModelSettings.model,
+          tier: this.threadObservedSpeed.get(threadId)?.serviceTier ?? this.currentModelSettings.serviceTier,
+          provider: this.threadProvider.get(threadId),
+        },
         chunks: [],
         generatedImageTags: [],
         stderrOffset: this.stderrSeenChars,
@@ -4994,7 +5021,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
     if (targetTurn?.status === "failed" && turnErrorMessage) {
       return {
         text: "",
-        usage: readTurnUsage(targetTurn),
+        usage: readTurnUsage(targetTurn, pending?.pricing),
         errorMessage: turnErrorMessage,
       };
     }
@@ -5008,7 +5035,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
         text = [text, tag].filter(Boolean).join("\n");
       }
     }
-    return { text, usage: readTurnUsage(targetTurn) };
+    return { text, usage: readTurnUsage(targetTurn, pending?.pricing) };
   }
 
   /** The returned promise ends once this adapter's own quota helpers have closed (as the other adapters' destroy);
@@ -5073,6 +5100,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
     this.loadedThreads.clear();
     this.resumedThreads.clear();
     this.threadBaselineModel.clear();
+    this.threadProvider.clear();
     this.threadOverriddenModel.clear();
     this.threadBaselineEffort.clear();
     this.threadOverriddenEffort.clear();
