@@ -177,18 +177,22 @@ backups still snapshot the database only; full bundles are explicit offline oper
 ## Google account
 
 One Google sign-in serves the workspace calendar and the Google Docs export. In
-**Settings → General → Google account**, or from **Calendars** in the calendar tab,
-the host owner imports the OAuth client file, signs in, and disconnects. Google
-returns to a loopback listener, so the sign-in must be finished in a browser on the
+**Settings → General → Google account**, or in the calendar tab, the host owner
+clicks **Sign in with Google** and allows access on Google's page. No file and no
+Google Cloud project is needed: release packages carry TaroBird's own sign-in client.
+A build without it says so and shows no setup. Google returns to a loopback listener, so the sign-in must be finished in a browser on the
 host computer; from another device the App says so instead of opening Google. Phones
 and other clients use the connected host's authorization. A sign-in made before the
 calendar existed keeps exporting documents and asks for one more consent before it
 shows events.
 
-Enable the Google Calendar API and the Google Docs API in a Google Cloud project,
-configure its OAuth consent screen, and create a **Desktop app** OAuth client. This
-is OAuth, not a normal API key. The same steps work from the host terminal;
-`tarobot gdocs` remains an alias of `tarobot google`:
+TaroBird's own client is for what a person does in the App. Google asks for a separate
+client for agents, so `tarobot gdocs` and Bots never use it; they need a client of the
+owner. A headless host needs one too. Enable the Google Calendar API and the Google Docs
+API in a Google Cloud project, configure its OAuth consent screen, and create a
+**Desktop app** OAuth client. This is OAuth, not a normal API key. Once configured, the
+App signs in with that client as well. `tarobot gdocs` remains an alias of
+`tarobot google`:
 
 ```sh
 tarobot google configure --client-file /private/installed-app.json
@@ -237,7 +241,9 @@ References: [Google installed-app OAuth](https://developers.google.com/identity/
 ## Workspace calendar
 
 The calendar tab of the desktop workspace shows three kinds of entries in one month
-and one agenda. Each source can be hidden on this device without disconnecting it.
+and one agenda. Blue paper is Google, yellow Outlook, orange TaroBird, green another
+link and lavender a whole day; what is over fades. **My calendars** connects, removes
+and hides sources; a hidden one stays connected and is hidden on this device only.
 
 | Source | Where it is stored | In TaroBird |
 | --- | --- | --- |

@@ -7,15 +7,17 @@ import { GoogleAuthorization } from "./auth.js";
 import { GoogleDocs } from "./client.js";
 import { GoogleCalendar } from "../google/calendar.js";
 import { SystemSecretVault } from "./keychain.js";
-import { configureGoogleDocs, googleDocsClient, googleDocsStatus } from "./settings.js";
+import { configureGoogleDocs, googleDocsClient, googleDocsStatus, personalGoogleClient } from "./settings.js";
 import { GoogleDocsError } from "./errors.js";
 
 export async function openGoogleDocs(directory: string, clientFile?: string): Promise<GoogleDocs> {
   const client = await googleDocsClient(directory, clientFile);
   return new GoogleDocs(new GoogleAuthorization(client, new SystemSecretVault(client.client_id)));
 }
-/** The same sign-in as Google Docs, for the calendar. */
-export async function openGoogleCalendar(directory: string): Promise<GoogleCalendar> { return new GoogleCalendar((await openGoogleDocs(directory)).authorization); }
+const personalAuthorization = async (directory: string) => { const client = await personalGoogleClient(directory); return new GoogleAuthorization(client, new SystemSecretVault(client.client_id)); };
+/** One sign-in of the person in the App, for exporting messages and for the calendar. */
+export const openPersonalGoogleDocs = async (directory: string): Promise<GoogleDocs> => new GoogleDocs(await personalAuthorization(directory));
+export const openGoogleCalendar = async (directory: string): Promise<GoogleCalendar> => new GoogleCalendar(await personalAuthorization(directory));
 export async function runGoogleDocsCli(argv: string[]): Promise<void> {
   try { await googleDocsCli(argv); }
   catch (error) {
@@ -26,7 +28,7 @@ export async function runGoogleDocsCli(argv: string[]): Promise<void> {
 async function googleDocsCli(argv: string[]): Promise<void> {
   const args = parseArgs({ args: argv, allowPositionals: true, options: { "state-dir": { type: "string" }, "client-file": { type: "string" }, title: { type: "string" }, file: { type: "string" }, id: { type: "string" }, help: { type: "boolean", short: "h" } } });
   const [command] = args.positionals;
-  if (args.values.help || !command) { console.log("TaroBird Google account, Docs and Calendar\n  gdocs configure --client-file <installed-app.json>\n  gdocs auth [--client-file <installed-app.json>]\n  gdocs status\n  gdocs logout\n  gdocs create --title <title> --file <UTF-8 file>\n  gdocs update --id <document-id> --file <UTF-8 file>\n\n`tarobot google` is the same command. One sign-in covers Google Docs and Google Calendar; leave either out on Google's page. The App does the same under Settings > General > Google. Uses the same host directory as the App/host CLI; select another with --state-dir. configure imports Desktop app OAuth JSON privately into the host. auth --client-file also imports it for subsequent App exports. Open the authorization URL on the host computer. status checks saved credentials only, not Google connectivity. Updates replace the first document tab after checking its revision. Refresh tokens stay in the OS keychain. Text/Markdown is preserved as readable source text."); return; }
+  if (args.values.help || !command) { console.log("TaroBird Google account, Docs and Calendar\n  gdocs configure --client-file <installed-app.json>\n  gdocs auth [--client-file <installed-app.json>]\n  gdocs status\n  gdocs logout\n  gdocs create --title <title> --file <UTF-8 file>\n  gdocs update --id <document-id> --file <UTF-8 file>\n\n`tarobot google` is the same command. One sign-in covers Google Docs and Google Calendar; leave either out on Google's page. The App signs in under Settings > General > Google and needs no file; commands and Bots need a client of your own. Once configured, the App uses that client too. Uses the same host directory as the App/host CLI; select another with --state-dir. configure imports Desktop app OAuth JSON privately into the host. auth --client-file also imports it for subsequent App exports. Open the authorization URL on the host computer. status checks saved credentials only, not Google connectivity. Updates replace the first document tab after checking its revision. Refresh tokens stay in the OS keychain. Text/Markdown is preserved as readable source text."); return; }
   if (!["configure", "auth", "status", "logout", "create", "update"].includes(command)) throw new Error("Unknown gdocs command");
   if (["create", "update"].includes(command) && (!args.values.file || command === "create" && !args.values.title || command === "update" && !args.values.id)) throw new Error("Missing --file and --title/--id. Run gdocs --help.");
   const directory = await resolveHostDirectory(args.values["state-dir"]);

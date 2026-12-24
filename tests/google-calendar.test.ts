@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,7 +6,7 @@ import { GOOGLE_SCOPES } from "../src/gdocs/auth.js";
 import { readGoogleEvent } from "../src/google/calendar.js";
 import { plainNotes } from "../src/ics/notes.js";
 import { HubGoogleAccount } from "../src/hub/google-account.js";
-import { DESKTOP_CLIENT, failed, FakeGoogle } from "./fixtures/fake-google.js";
+import { failed, FakeGoogle } from "./fixtures/fake-google.js";
 
 const at = (text: string) => Date.parse(text);
 const id = (digit: string) => digit.repeat(32);
@@ -14,7 +14,7 @@ const week = [at("2026-12-20T00:00:00Z"), at("2026-12-27T00:00:00Z")] as const;
 let root: string, google: FakeGoogle, changed: ReturnType<typeof vi.fn<() => void>>, account: HubGoogleAccount;
 beforeEach(async () => {
   root = await mkdtemp(path.join(os.tmpdir(), "google-calendar-"));
-  google = new FakeGoogle(root); changed = vi.fn<() => void>(); account = new HubGoogleAccount(root, google.open, changed);
+  google = new FakeGoogle(root); changed = vi.fn<() => void>(); account = new HubGoogleAccount(google.open, changed);
 });
 afterEach(async () => { account.dispose(); await rm(root, { recursive: true, force: true }); });
 const signedIn = async (scopes?: string[]) => { await google.configure(); google.signIn(scopes); };
@@ -126,11 +126,8 @@ describe("events", () => {
 describe("signing in", () => {
   it("goes from nothing to connected and back", async () => {
     expect(await account.status()).toEqual({ configured: false, connecting: false, docs: false, calendar: false });
-    for (const file of [{}, { web: DESKTOP_CLIENT.installed }, "text", null]) await expect(account.importClient(file)).rejects.toMatchObject({ code: "google_config_invalid", status: 400 });
-    await account.importClient({ ...DESKTOP_CLIENT, extra: "ignored" });
-    const stored = path.join(root, "gdocs", "google-oauth-client.json");
-    if (process.platform !== "win32") expect((await stat(stored)).mode & 0o777).toBe(0o600);
-    expect(await readFile(stored, "utf8")).not.toContain("ignored");
+    await expect(account.connect()).rejects.toMatchObject({ code: "google_not_configured" });
+    await google.configure();
     const { url } = await account.connect();
     expect(new URL(url).searchParams.get("scope")).toBe(Object.values(GOOGLE_SCOPES).join(" "));
     expect((await account.status()).connecting).toBe(true);

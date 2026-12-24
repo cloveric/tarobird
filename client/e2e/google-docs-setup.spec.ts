@@ -41,15 +41,9 @@ for (const device of ["desktop", "phone", "ios-wide", "android-wide"] as const) 
     const panel = page.locator(".google-settings"), dialog = page.locator(".google-dialog");
     await expect(panel.getByRole("status")).toHaveText("在工作区查看日历，把消息导出为 Google 文档");
     await panel.getByRole("button", { name: "连接", exact: true }).click();
-    // Google's page can only report back on the Host's computer: a browser there gets the steps, an App elsewhere the way.
-    if (device.endsWith("-wide")) {
-      await expect(dialog).toContainText("Google 要求在主机所在的电脑上登录");
-      await expect(dialog.locator("ol, input")).toHaveCount(0);
-    } else {
-      await expect(dialog.locator(".connect-step")).toHaveCount(3);
-      await expect(dialog.getByRole("link", { name: "创建客户端" })).toHaveAttribute("href", /^https:\/\/console\.developers\.google\.com\//);
-      await expect(dialog.getByRole("button", { name: "选择文件" })).toBeVisible();
-    }
+    // Google's page can only report back on the Host's computer. This build has no sign-in client, and nothing asks for one.
+    await expect(dialog).toContainText(device.endsWith("-wide") ? "这台电脑上登录 Google" : "这个版本没有带 Google 登录。");
+    await expect(dialog.locator("ol, input")).toHaveCount(0);
     expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
     await dialog.screenshot({ path: info.outputPath(`google-account-${device}.png`) });
     await dialog.getByRole("button", { name: "关闭", exact: true }).click();

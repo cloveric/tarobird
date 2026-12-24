@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { googleAccountConnectSchema, googleAccountStatusSchema, GOOGLE_ACCOUNT_CAPABILITY, GOOGLE_CLIENT_FILE_BYTES, type GoogleAccountStatus } from "../../src/client-protocol/google-account.js";
+import { googleAccountConnectSchema, googleAccountStatusSchema, GOOGLE_ACCOUNT_CAPABILITY, type GoogleAccountStatus } from "../../src/client-protocol/google-account.js";
 import { isLoopbackOrUnspecified } from "../../src/client-protocol/loopback-address.js";
 import { timeoutSignal } from "./abort-signals.js";
 import type { HubConnection } from "./connection.js";
@@ -17,7 +17,7 @@ export type GoogleAccountView = {
   status?: GoogleAccountStatus;
   /** Google's page of the sign-in that is waiting. */
   url?: string;
-  busy?: "read" | "import" | "connect" | "disconnect";
+  busy?: "read" | "connect" | "disconnect";
   error?: string;
 };
 
@@ -76,15 +76,6 @@ export class GoogleAccount {
     catch (error) { if (!this.view.status) this.set({ error: errorCode(error) }); }
     finally { if (this.view.busy === "read") this.set({ busy: undefined }); }
   }
-  /** The file goes to the Host and is not kept in the App. */
-  importClient(file: Blob): Promise<boolean> {
-    return this.act("import", async () => {
-      if (file.size > GOOGLE_CLIENT_FILE_BYTES) throw new Error("google_config_invalid");
-      let value: unknown;
-      try { value = JSON.parse(await file.text()); } catch { throw new Error("google_config_invalid"); }
-      this.accept(await this.connection.http(`${ROUTE}/client`, { method: "PUT", body: JSON.stringify(value), signal: timeoutSignal(30_000) }));
-    });
-  }
   /** Google's page must open on the Host's computer, where the Host waits for the answer. */
   connect(open: (url: string) => Promise<void>): Promise<boolean> {
     return this.act("connect", async () => {
@@ -111,9 +102,9 @@ export function useGoogleAccount(connection: HubConnection): GoogleAccountView &
 
 export function googleErrorText(code: string): string {
   switch (code) {
-    case "google_not_configured": return t("还没有导入 Google 登录配置。");
-    case "google_config_invalid": return t("这个文件不对。请在 Google Cloud 创建「桌面应用」类型的客户端，再下载它的 JSON 文件。");
-    case "google_config_unreadable": return t("主机读不到 Google 登录配置，请重新选择文件。");
+    case "google_not_configured": return t("这个版本没有带 Google 登录。");
+    case "google_config_invalid":
+    case "google_config_unreadable": return t("主机读不到自己的 Google 登录配置，请在主机上重新运行 tarobot google configure。");
     case "google_sign_in_required": return t("还没有登录 Google。");
     case "google_sign_in_unfinished": return t("上次登录没有完成，可以重新连接。");
     case "google_sign_in_failed": return t("Google 没有完成授权。请重新连接，并在 Google 页面上勾选要用的权限。");

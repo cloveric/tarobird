@@ -68,30 +68,21 @@ export function upcoming<T extends Entry>(events: readonly T[], now: number, day
   }
   return [...byDay].sort(([a], [b]) => a < b ? -1 : 1).map(([day, list]) => ({ day, events: list.sort(inOrder) }));
 }
-export type DayMarks = { bars: ({ starts: boolean; ends: boolean } | undefined)[]; dots: number };
-const LANES = 2, DOTS = 3;
-/** Small marks under the days of one week: whole days as bars that run through every day they
- * cover and keep their row all week, entries within a day as dots. */
-export function weekMarks(week: readonly string[], events: readonly Entry[]): DayMarks[] {
-  const marks = week.map((): DayMarks => ({ bars: Array.from({ length: LANES }, () => undefined), dots: 0 })), first = week[0]!, last = week.at(-1)!;
-  const spans = events.map(event => ({ event, ...coveredDays(event.time) })).filter(({ from, to }) => from <= last && to >= first)
-    .sort((a, b) => a.from === b.from ? (a.to === b.to ? inOrder(a.event, b.event) : a.to > b.to ? -1 : 1) : a.from < b.from ? -1 : 1);
-  for (const { event, from, to } of spans) {
-    const at = Math.max(0, week.indexOf(from)), until = to > last ? week.length - 1 : week.indexOf(to);
-    const days = marks.slice(at, until + 1);
-    const lane = event.time.allDay || from !== to ? Array.from({ length: LANES }, (_, index) => index).find(index => days.every(day => !day.bars[index])) : undefined;
-    days.forEach((day, index) => {
-      if (lane === undefined) day.dots = Math.min(DOTS, day.dots + 1);
-      else day.bars[lane] = { starts: from === week[at + index], ends: to === week[at + index] };
-    });
+/** What stands on each of these days, which follow one another: how many entries, and which kinds of them. */
+export function marksOf<T extends Entry, K extends string>(days: readonly string[], events: readonly T[], kindOf: (event: T) => K): { count: number; kinds: K[] }[] {
+  const marks = days.map((): { count: number; kinds: K[] } => ({ count: 0, kinds: [] })), at = new Map(days.map((day, index) => [day, index])), last = days.at(-1)!;
+  for (const event of [...events].sort(inOrder)) {
+    const { from, to } = coveredDays(event.time);
+    if (from > last || to < days[0]!) continue;
+    const kind = kindOf(event);
+    for (let index = at.get(from) ?? 0; index < days.length && days[index]! <= to; index++) {
+      const mark = marks[index]!;
+      mark.count++;
+      if (!mark.kinds.includes(kind)) mark.kinds.push(kind);
+    }
   }
   return marks;
 }
-/** The entry with a time that is running or starts next today. */
-export function nextToday<T extends Entry>(events: readonly T[], now: number): T | undefined {
-  return events.filter(event => !event.time.allDay && covers(event.time, dayOf(now)) && !isOver(event.time, now)).sort(byStart)[0];
-}
-
 /** A new entry starts at the next full hour today, and at nine on any other day. */
 export function suggestedTime(day: string, now: number): CalendarTime {
   const next = new Date(now); next.setHours(next.getHours() + 1, 0, 0, 0);

@@ -1,9 +1,10 @@
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { stat } from "node:fs/promises";
 import { readHubConfig } from "../hub/config.js";
 import { JsonStore } from "../state/json-store.js";
 import { withFileMutex } from "../state/file-mutex.js";
-import { parseOAuthClient, readOAuthClient, type OAuthClient } from "./auth.js";
+import { readOAuthClient, type OAuthClient } from "./auth.js";
 import { GoogleDocsError, googleDocsErrorCode } from "./errors.js";
 import type { GoogleDocs } from "./client.js";
 import type { GoogleDocsStatus } from "../client-protocol/google-docs.js";
@@ -28,16 +29,16 @@ export async function googleDocsClient(directory: string, explicit?: string): Pr
   const config = await readHubConfig(directory);
   return readClient(config.gdocs?.clientFile ?? path.join(directory, "google-oauth-client.json"));
 }
+/** TaroBird's own sign-in client. Release builds put it here (scripts/build-standalone.mjs); a build without it has none. */
+const BUILT_IN = fileURLToPath(new URL("../google-client.json", import.meta.url));
+/** For what a person does in the App: the client set up on this Host, or else TaroBird's own. Google wants a separate
+ * client for agents, so Bot commands stay with `googleDocsClient`. */
+export async function personalGoogleClient(directory: string, builtIn = BUILT_IN): Promise<OAuthClient> {
+  try { return await googleDocsClient(directory); }
+  catch (error) { if (googleDocsErrorCode(error) !== "google_docs_not_configured") throw error; return readClient(builtIn); }
+}
 export async function configureGoogleDocs(directory: string, file: string): Promise<void> {
-  await storeGoogleClient(directory, await readClient(path.resolve(file)));
-}
-/** `value` is the content of the file Google offers for a Desktop app. */
-export async function importGoogleClient(directory: string, value: unknown): Promise<void> {
-  let client: OAuthClient;
-  try { client = parseOAuthClient(value); } catch { throw new GoogleDocsError("google_docs_config_invalid"); }
-  await storeGoogleClient(directory, client);
-}
-async function storeGoogleClient(directory: string, client: OAuthClient): Promise<void> {
+  const client = await readClient(path.resolve(file));
   await withFileMutex(path.join(directory, "gdocs-config"), () => new JsonStore(managedFile(directory)).write({ installed: client }));
 }
 export async function googleDocsStatus(open: () => Promise<GoogleDocs>): Promise<GoogleDocsStatus> {

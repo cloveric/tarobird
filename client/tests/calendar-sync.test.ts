@@ -114,14 +114,3 @@ it("follows the sign-in to its end and keeps the link when no browser opened", a
   expect(open).not.toHaveBeenCalled();
   off();
 });
-
-it("does not send a file that cannot be a sign-in file", async () => {
-  const { fake, calls } = connection({ "GET /api/google": { configured: false, connecting: false, docs: false, calendar: false } }), account = new GoogleAccount(fake);
-  for (const file of [new Blob(["not json"]), new Blob(["x".repeat(20_000)])]) {
-    expect(await account.importClient(file)).toBe(false);
-    expect(account.snapshot().error).toBe("google_config_invalid");
-  }
-  expect(calls).toEqual([]);
-  expect(errorCode(new TypeError("Failed to fetch"))).toBe("network");
-  expect(googleErrorText("something new")).toBe(googleErrorText("google_failed"));
-});

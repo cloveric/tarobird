@@ -10,7 +10,7 @@ import { deviceProof } from "../src/hub/auth.js";
 import { HubServer } from "../src/hub/server.js";
 import type { CalendarFeedEvents } from "../src/client-protocol/calendar-feeds.js";
 import { calendarLink, readCalendarLink } from "../src/hub/calendar-feeds.js";
-import { DESKTOP_CLIENT, FakeGoogle } from "./fixtures/fake-google.js";
+import { FakeGoogle } from "./fixtures/fake-google.js";
 import { FakeLinks, vcalendar, vevent } from "./fixtures/ics.js";
 
 const event = (id: string, updatedAt: number, fields: Partial<CalendarEvent> = {}): CalendarEvent => ({ id, title: id, time: { allDay: true, from: "2026-12-24", to: "2026-12-24" }, notes: "", updatedAt, ...fields });
@@ -76,7 +76,7 @@ describe("calendar routes", () => {
     await google.configure(); google.signIn();
     const { token } = await session("guest", "guest-phone"), item = google.allDay("Private", "2026-12-24");
     const range = `/api/calendar/google/events?from=${Date.parse("2026-12-20")}&to=${Date.parse("2026-12-30")}`;
-    for (const [method, route, body] of [["GET", "/api/calendar"], ["PATCH", "/api/calendar", { events: [event("a", 1)] }], ["GET", "/api/google"], ["DELETE", "/api/google"], ["PUT", "/api/google/client", DESKTOP_CLIENT], ["POST", "/api/google/connect"], ["DELETE", "/api/google/connect"], ["GET", range], ["GET", `/api/calendar/google/events?id=${item.id}`], ["DELETE", "/api/calendar/google/events", { id: item.id, etag: item.etag }], ["POST", "/api/calendar/feeds", { url: LINK, name: "" }], ["DELETE", "/api/calendar/feeds", { id: "0".repeat(24) }], ["GET", "/api/calendar/feeds/events?from=1&to=2"]] as [string, string, unknown?][]) {
+    for (const [method, route, body] of [["GET", "/api/calendar"], ["PATCH", "/api/calendar", { events: [event("a", 1)] }], ["GET", "/api/google"], ["DELETE", "/api/google"], ["POST", "/api/google/connect"], ["DELETE", "/api/google/connect"], ["GET", range], ["GET", `/api/calendar/google/events?id=${item.id}`], ["DELETE", "/api/calendar/google/events", { id: item.id, etag: item.etag }], ["POST", "/api/calendar/feeds", { url: LINK, name: "" }], ["DELETE", "/api/calendar/feeds", { id: "0".repeat(24) }], ["GET", "/api/calendar/feeds/events?from=1&to=2"]] as [string, string, unknown?][]) {
       const answer = await call(token, method, route, body);
       expect([method, route, answer.status]).toEqual([method, route, 403]);
       expect(await answer.text()).not.toContain("Private");
@@ -146,7 +146,6 @@ describe("calendar routes", () => {
     const conflict = await call(token, "PATCH", route, { id: item.id, etag: "\"0\"", timeZone: "UTC", title: "x" });
     expect([conflict.status, await conflict.text()]).toEqual([409, expect.stringContaining("google_event_changed")]);
     for (const query of ["", "?from=5", "?from=9&to=5", `?from=0&to=${400 * 86_400_000}`, "?from=a&to=b", "?id=..%2F..%2Fusers", "?id=a&from=1&to=2"]) expect([query, (await call(token, "GET", `${route}${query}`)).status]).toEqual([query, 400]);
-    expect((await call(token, "PUT", "/api/google/client", { installed: { client_id: "x".repeat(20_000) } })).status).toBeGreaterThanOrEqual(400);
     const rows = await hub.store.db.all<{ value: string }>("SELECT value FROM meta");
     expect(JSON.stringify(rows)).not.toMatch(/Dentist|Tooth|refresh/);
   });

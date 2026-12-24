@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CalendarTime } from "../../src/client-protocol/calendar.js";
-import { addDays, addMonths, coveredDays, dayOf, eventsOn, firstWeekday, isOver, momentOf, monthGrid, nextToday, sameDateIn, startOfDay, suggestedTime, upcoming, weekMarks } from "../src/calendar-dates.js";
+import { addDays, addMonths, coveredDays, dayOf, eventsOn, firstWeekday, isOver, marksOf, momentOf, monthGrid, sameDateIn, startOfDay, suggestedTime, upcoming } from "../src/calendar-dates.js";
 import { changeDraft, draftChanges, draftProblem, draftTime, editDraft, fieldsOf, moveDraft, newDraft } from "../src/calendar-draft.js";
 
 /** Node reads the zone again for every date, so one run covers several places. */
@@ -52,18 +52,14 @@ describe("agenda", () => {
     const now = momentOf("2026-12-24", "12:00");
     const list = [entry("over", hours("2026-12-24", "09:00", "10:00")), entry("runs", hours("2026-12-24", "11:30", "12:30")), entry("trip", days("2026-12-20", "2026-12-30")), entry("tomorrow", hours("2026-12-25", "09:00", "10:00")), entry("last", days("2026-12-26")), entry("far", days("2026-12-27")), entry("yesterday", days("2026-12-23"))];
     expect(upcoming(list, now, 3).map(({ day, events }) => [day, events.map(item => item.id)])).toEqual([["2026-12-24", ["trip", "runs"]], ["2026-12-25", ["tomorrow"]], ["2026-12-26", ["last"]]]);
-    expect(nextToday(list, now)?.id).toBe("runs");
-    expect(nextToday(list, momentOf("2026-12-24", "12:30"))).toBeUndefined();
     expect([isOver(days("2026-12-24"), momentOf("2026-12-24", "23:59")), isOver(days("2026-12-24"), startOfDay("2026-12-25")), isOver(hours("2026-12-24", "12:00", "12:00"), now)]).toEqual([false, true, false]);
   });
 
-  it("draws bars that keep their row through the week and counts the rest as dots", () => {
-    const week = monthGrid("2026-12", 1).slice(21, 28), marks = weekMarks(week, [entry("trip", days("2026-12-19", "2026-12-23")), entry("fair", days("2026-12-22", "2026-12-24")), entry("third", days("2026-12-23")), entry("long", days("2026-12-26", "2027-01-03")), ...["a", "b", "c", "d", "e"].map(id => entry(id, hours("2026-12-24", "09:00", "10:00")))]);
-    const row = (lane: number) => marks.map(({ bars }) => { const bar = bars[lane]; return !bar ? "." : `${bar.starts ? "[" : "-"}${bar.ends ? "]" : "-"}`; });
+  it("marks every day an entry covers, once for each kind", () => {
+    const week = monthGrid("2026-12", 1).slice(21, 28), marks = marksOf(week, [entry("trip", days("2026-12-19", "2026-12-23")), entry("call", hours("2026-12-23", "09:00", "10:00")), entry("fair", days("2026-12-22", "2026-12-24")), entry("night", hours("2026-12-24", "22:00", "00:00", "2026-12-25")), entry("long", days("2026-12-26", "2027-01-03")), entry("later", days("2026-12-28")), entry("before", days("2026-12-20"))], ({ time }) => time.allDay ? "day" : "own");
     expect(week[0]).toBe("2026-12-21");
-    expect(row(0)).toEqual(["--", "--", "-]", ".", ".", "[-", "--"]);
-    expect(row(1)).toEqual([".", "[-", "--", "-]", ".", ".", "."]);
-    expect(marks.map(({ dots }) => dots)).toEqual([0, 0, 1, 3, 0, 0, 0]);
+    expect(marks.map(({ count }) => count)).toEqual([1, 2, 3, 2, 0, 1, 1]);
+    expect(marks.map(({ kinds }) => kinds.join())).toEqual(["day", "day", "day,own", "day,own", "", "day", "day"]);
   });
 
   it("suggests the next full hour, but never one that is already tomorrow", () => {

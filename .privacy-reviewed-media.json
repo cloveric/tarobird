@@ -6174,6 +6174,55 @@
       "reviewer": "claude",
       "method": "visual-review",
       "note": "Homepage download button (zh/en/ja) drawn by scripts/render-readme-scenes.mjs: a rounded label with the text \"TestFlight\", no screenshot, account, device, path, address or credential data."
+    },
+    {
+      "path": "client/src/assets/calendar/paper-day.webp",
+      "sha256": "1bd6427c2928d9070b3b2e24953f6f980dd3ab3fd24a30a9334e8316e7f47292",
+      "reviewer": "claude",
+      "method": "visual-review",
+      "note": "Paper-cut landscape with the TaroBird phoenix, a sun, clouds and small paper houses, generated for the calendar; no text, account, device, path, address or credential data."
+    },
+    {
+      "path": "client/src/assets/calendar/paper-night.webp",
+      "sha256": "0ff44435f4257e9c05ec3b7642231e77d835a16da41c124b4bbcaca44530f943",
+      "reviewer": "claude",
+      "method": "visual-review",
+      "note": "The same paper-cut landscape at night with a moon and stars, generated for the calendar; no text, account, device, path, address or credential data."
+    },
+    {
+      "path": "client/src/assets/calendar/sky-day.webp",
+      "sha256": "9e94beefb49b595847b8f55a21819bd03acd07fb04e4a81b0c2edf9faab84f54",
+      "reviewer": "claude",
+      "method": "visual-review",
+      "note": "Daytime sky above a small coastal town, artwork of the TaroBird website; no text, account, device, path, address or credential data."
+    },
+    {
+      "path": "client/src/assets/calendar/sky-night.webp",
+      "sha256": "2c7287bf36dfe96f135a31c8fa0ce776223bf3a4bb7efefdf437f3dfe0728ed6",
+      "reviewer": "claude",
+      "method": "visual-review",
+      "note": "Night sky above the same small town, artwork of the TaroBird website; no text, account, device, path, address or credential data."
+    },
+    {
+      "path": "client/src/assets/calendar/phoenix.webp",
+      "sha256": "8b52964e24f3a675fbf8ce6c94e72cb808730a5a07c418d6cde0391f43e7082b",
+      "reviewer": "claude",
+      "method": "visual-review",
+      "note": "The TaroBird phoenix carrying a letter, artwork of the TaroBird website; no text, account, device, path, address or credential data."
+    },
+    {
+      "path": "client/src/assets/calendar/nap.webp",
+      "sha256": "6931ed21c63d97b7c5c0c837d432b353e36aa081e1bf41c6a2021bb558642a3f",
+      "reviewer": "claude",
+      "method": "visual-review",
+      "note": "The TaroBird phoenix asleep on a cloud, generated for the calendar; no text, account, device, path, address or credential data."
+    },
+    {
+      "path": "client/src/assets/fonts/bricolage-grotesque/BricolageGrotesque-Bold.woff2",
+      "sha256": "acc164465b2e31257e8a67357922c643d8c9c6f1b9c7737477286419f3b1dbf4",
+      "reviewer": "claude",
+      "method": "unpacked-review",
+      "note": "Open-source font (SIL OFL 1.1), Latin subset copied from the TaroBird website; no private data."
     }
   ]
 }

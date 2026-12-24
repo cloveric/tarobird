@@ -100,7 +100,6 @@ import { HubProjects, WorkspaceRepositories } from "./projects.js";
 import { HubCalendar } from "./calendar.js";
 import { HubCalendarFeeds, type CalendarLinkReader } from "./calendar-feeds.js";
 import { HubGoogleAccount } from "./google-account.js";
-import { GOOGLE_CLIENT_FILE_BYTES } from "../client-protocol/google-account.js";
 import { googleCalendarCreateSchema, googleCalendarEventIdSchema, googleCalendarRangeSchema, googleCalendarRemoveSchema, googleCalendarUpdateSchema } from "../client-protocol/calendar.js";
 import { calendarFeedAddSchema, calendarFeedRemoveSchema } from "../client-protocol/calendar-feeds.js";
 import { projectNumbersSchema, repositoryNameSchema } from "../client-protocol/projects.js";
@@ -829,7 +828,7 @@ export class HubServer {
     this.calendar = new HubCalendar(store.db);
     const calendarChanged = (part: { google: true } | { feeds: true }) => { for (const client of this.clients) if (client.isOwner) this.publishClient(client, { v: 1, type: "calendar.changed", ...part }); };
     this.calendarFeeds = new HubCalendarFeeds(store.db, () => calendarChanged({ feeds: true }), options.calendarLink);
-    this.google = new HubGoogleAccount(options.stateDir, options.googleCalendar, () => calendarChanged({ google: true }));
+    this.google = new HubGoogleAccount(options.googleCalendar, () => calendarChanged({ google: true }));
     this.disposers.push(() => this.google.dispose(), () => this.calendarFeeds.dispose());
     this.githubCli = options.githubCli ?? new GithubCli();
     this.avatars = new HubAvatars(store);
@@ -4204,13 +4203,6 @@ export class HubServer {
         const status = await this.google.status();
         await requireOwner();
         await reply(200, status); return;
-      }
-      if (route === "/api/google/client" && req.method === "PUT") {
-        await requireOwner();
-        const file = await this.jsonBody(req, GOOGLE_CLIENT_FILE_BYTES);
-        await requireOwner();
-        await this.google.importClient(file);
-        await reply(200, await this.google.status()); return;
       }
       if (route === "/api/google/connect" && (req.method === "POST" || req.method === "DELETE")) {
         await requireOwner();

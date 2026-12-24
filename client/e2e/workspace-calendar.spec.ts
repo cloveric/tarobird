@@ -17,18 +17,21 @@ const cell = (page: Page, date: string) => rail(page).locator(".calendar-week").
 const entries = (page: Page) => rail(page).locator(".calendar-entry strong");
 const field = (page: Page, name: string) => rail(page).getByLabel(name, { exact: true });
 const button = (page: Page, name: string) => rail(page).getByRole("button", { name, exact: true });
-async function openCalendar(page: Page, f: Fixture, locale: Locale = "zh") {
+async function openCalendar(page: Page, f: Fixture, locale: Locale = "zh", welcome = false) {
   await openConv(page, f.mainTitle);
   if (!await rail(page).isVisible()) await page.locator(".workspace-rail-trigger:not(.files-trigger)").click();
   await rail(page).getByRole("tab", { name: tr(locale)("日历"), exact: true }).click();
-  await expect(rail(page).locator(".calendar-month")).toBeVisible();
+  const month = rail(page).locator(".calendar-month"), later = rail(page).getByRole("button", { name: tr(locale)("先不接，直接记日程"), exact: true });
+  await expect(month.or(later)).toBeVisible();
+  if (!welcome && await later.isVisible()) await later.click();
+  if (!welcome) await expect(month).toBeVisible();
 }
-async function device(browser: Browser, f: Fixture, { locale = "zh" as Locale, width = 1440, now = undefined as number | undefined } = {}) {
+async function device(browser: Browser, f: Fixture, { locale = "zh" as Locale, width = 1440, now = undefined as number | undefined, welcome = false } = {}) {
   const { page, context, errors } = await newPage(browser, locale, { width, height: 900 });
   page.setDefaultTimeout(10_000);
   if (now) await page.clock.setFixedTime(now);
   await pair(page, f, locale);
-  await openCalendar(page, f, locale);
+  await openCalendar(page, f, locale, welcome);
   return { page, context, errors };
 }
 const live = async (hub: HubServer) => (await hub.store.db.all<{ value: string }>("SELECT value FROM meta WHERE key='calendar:owner'")).flatMap(row => (JSON.parse(row.value) as { events: Parameters<typeof isCalendarEvent>[0][] }).events.filter(isCalendarEvent));
@@ -38,7 +41,7 @@ test("keeps entries of one day, several days and whole days on their dates, in b
   try {
     const { page, errors } = await device(browser, f, { now: NOW });
     await expect(cell(page, "2027-03-17")).toHaveAttribute("aria-current", "date");
-    await expect(rail(page).getByText("今天没有日程", { exact: true })).toBeVisible();
+    await expect(rail(page).getByText("今天没有安排", { exact: true })).toBeVisible();
     // Without a title nothing is saved, and the form says why.
     await button(page, "新建日程").click(); await button(page, "保存").click();
     await expect(rail(page).getByRole("alert")).toHaveText("请填写标题");
@@ -58,16 +61,16 @@ test("keeps entries of one day, several days and whole days on their dates, in b
     await cell(page, "2027-04-03").click(); await expect(entries(page)).toHaveCount(0);
     // The upcoming list shows it once and gives the chosen day back.
     await button(page, "接下来").click(); await expect(entries(page)).toHaveText(["出差"]);
-    await button(page, "4月3日").click(); await expect(cell(page, "2027-04-03").locator("xpath=..")).toHaveAttribute("aria-selected", "true");
+    await button(page, "当天").click(); await expect(cell(page, "2027-04-03").locator("xpath=..")).toHaveAttribute("aria-selected", "true");
     // Moving it to another month updates the month and the day.
     await cell(page, "2027-04-01").click(); await entries(page).click();
     await field(page, "开始日期").fill("2027-05-10");
     await expect(field(page, "结束日期")).toHaveValue("2027-05-13");
     await button(page, "保存").click();
     await expect(rail(page).locator(".calendar-bar h3")).toHaveText("2027年5月");
-    await expect(rail(page).locator(".calendar-marks .is-bar")).toHaveCount(4);
+    await expect(rail(page).locator(".calendar-number.is-marked")).toHaveText(["10", "11", "12", "13"]);
     await button(page, "今天").click();
-    await expect(rail(page).locator(".calendar-marks .is-bar")).toHaveCount(0);
+    await expect(rail(page).locator(".calendar-number.is-marked")).toHaveText(["17"]);
     await expect(entries(page)).toHaveText(["设计评审"]);
     await page.reload(); await openCalendar(page, f);
     await expect(entries(page)).toHaveText(["设计评审"]);
@@ -75,7 +78,7 @@ test("keeps entries of one day, several days and whole days on their dates, in b
     await entries(page).click(); await button(page, "删除日程").click(); await button(page, "取消").click();
     await expect(button(page, "删除日程")).toBeFocused();
     await button(page, "删除日程").click(); await button(page, "删除").click();
-    await expect(rail(page).getByText("今天没有日程", { exact: true })).toBeVisible();
+    await expect(rail(page).getByText("今天没有安排", { exact: true })).toBeVisible();
     await expect.poll(async () => (await live(f.hub)).map(event => event.title)).toEqual(["出差"]);
     expect(errors).toEqual([]);
   } finally { await closeHub(f); }
@@ -120,7 +123,7 @@ test("what is being written stays through other tabs, conversations and a closed
     await expect(entries(page)).toHaveText(["写到一半"]);
     // An entry that was only looked at gives way to the next day.
     await entries(page).click(); await cell(page, "2027-03-17").click();
-    await expect(rail(page).getByText("今天没有日程", { exact: true })).toBeVisible();
+    await expect(rail(page).getByText("今天没有安排", { exact: true })).toBeVisible();
     await expect.poll(async () => (await live(f.hub)).map(event => event.time.allDay || new Date(event.time.from).getDate())).toEqual([23]);
   } finally { await closeHub(f); }
 });
@@ -155,7 +158,7 @@ test("two devices that change one entry at the same time both keep their part", 
     await field(a.page, "标题").fill("改了标题"); await field(b.page, "备注").fill("加了备注");
     await button(b.page, "保存").click(); await expect.poll(async () => (await live(f.hub))[0]?.notes).toBe("加了备注");
     await button(a.page, "保存").click();
-    for (const page of [a.page, b.page]) { await expect(entries(page)).toHaveText(["改了标题"]); await expect(rail(page).locator(".calendar-entry-text small")).toHaveText("加了备注"); }
+    for (const page of [a.page, b.page]) { await expect(entries(page)).toHaveText(["改了标题"]); await expect(rail(page).locator(".calendar-entry-detail")).toHaveText("加了备注"); }
     // Deleted on one while the other still writes: what was written is not lost.
     await entries(a.page).click(); await field(a.page, "标题").fill("还要保留");
     await entries(b.page).click(); await button(b.page, "删除日程").click(); await button(b.page, "删除").click();
@@ -199,43 +202,55 @@ test("shows and changes Google events, and stays calm when Google does not", asy
     await expect(entries(page).getByText("发布周")).toBeVisible();
     google.offline = false; await button(page, "重试").click(); await expect(rail(page).getByRole("alert")).toHaveCount(0);
     google.next.push(() => failed(403, "accessNotConfigured")); await page.getByRole("button", { name: "刷新工作区" }).click();
-    await expect(button(page, "去启用")).toBeVisible();
+    await expect(rail(page).getByRole("alert")).toContainText("Google Calendar API");
     google.revoked = true; google.endAccess(); await button(page, "重试").click();
     await expect(rail(page).getByRole("alert")).toContainText("Google 登录已失效");
-    await button(page, "查看连接").click(); await expect(page.locator(".google-dialog")).toBeVisible();
+    // Its card says so too, and signs in again.
+    await button(page, "查看连接").click(); await expect(rail(page).locator(".paper-card.is-google")).toBeVisible();
+    await button(page, "返回").click(); await expect(button(page, "我的日历")).toBeFocused();
     expect(errors).toEqual([]);
   } finally { await closeHub(f); }
 });
 
-test("connects from the calendar in three steps and disconnects again", async ({ browser }) => {
+test("begins with the ways to connect, signs in with one click and disconnects again", async ({ browser }) => {
   let google!: FakeGoogle;
   const f = await makeHub("zh", { google: dir => google = new FakeGoogle(dir) });
-  google.allDay("来自 Google", day(0));
+  await google.configure(); google.allDay("来自 Google", day(0));
   try {
-    const { page, context } = await device(browser, f), dialog = page.locator(".google-dialog");
+    const { page, context, errors } = await device(browser, f, { welcome: true });
     await context.route("https://accounts.google.com/**", route => route.fulfill({ body: "Google" }));
-    await button(page, "连接 Google 或 Outlook").click();
-    await page.locator(".calendar-sources-dialog li", { hasText: "Google" }).getByRole("button", { name: "连接" }).click();
-    const choose = (text: string) => dialog.locator("input[type=file]").setInputFiles({ name: "client.json", mimeType: "application/json", buffer: Buffer.from(text) });
-    for (const wrong of ["{", "{}", JSON.stringify({ web: { client_id: "a" } })]) { await choose(wrong); await expect(dialog.getByRole("alert")).toContainText("这个文件不对"); }
-    await choose(JSON.stringify({ installed: { client_id: "example.apps.googleusercontent.com" } }));
-    await dialog.getByRole("button", { name: "连接 Google 账号" }).click();
-    await expect(dialog.getByRole("status")).toContainText("请在浏览器里完成登录");
+    const consent = async (allow: boolean) => google.consent((await rail(page).getByRole("link", { name: "重新打开浏览器" }).getAttribute("href"))!, allow);
+    await expect(rail(page).getByRole("heading", { name: "把你的日历接进来" })).toBeVisible();
+    // Nothing asks for a file or a setup in Google Cloud.
+    await expect(rail(page).locator("input")).toHaveCount(0);
+    await button(page, "用 Google 登录").click(); await expect(rail(page).getByRole("status")).toContainText("去浏览器点一下「允许」");
+    await button(page, "取消").click(); await expect(button(page, "用 Google 登录")).toBeEnabled();
     // Going back on Google's page, then trying again.
-    await google.consent((await dialog.getByRole("link", { name: "重新打开页面" }).getAttribute("href"))!, false);
-    await expect(dialog.getByRole("alert")).toContainText("上次登录没有完成");
-    await dialog.getByRole("button", { name: "连接 Google 账号" }).click();
-    await google.consent((await dialog.getByRole("link", { name: "重新打开页面" }).getAttribute("href"))!);
-    await expect(dialog.getByText("已连接", { exact: true })).toHaveCount(2);
-    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
-    const sources = page.locator(".calendar-sources-dialog"); await sources.getByRole("button", { name: "关闭", exact: true }).click();
+    await button(page, "用 Google 登录").click(); await consent(false);
+    await expect(rail(page).getByRole("alert")).toContainText("上次登录没有完成");
+    await button(page, "用 Google 登录").click(); await consent(true);
     await expect(entries(page)).toHaveText(["来自 Google"]);
-    await expect(button(page, "日历来源")).toBeFocused(); await button(page, "日历来源").click();
-    await sources.getByRole("button", { name: "管理" }).click();
-    await dialog.getByRole("button", { name: "断开", exact: true }).click(); await dialog.getByRole("button", { name: "断开", exact: true }).click();
-    await expect(dialog.getByRole("button", { name: "连接 Google 账号" })).toBeVisible();
-    await dialog.getByRole("button", { name: "关闭", exact: true }).click(); await sources.getByRole("button", { name: "关闭", exact: true }).click();
-    await expect(entries(page)).toHaveCount(0);
+    // Not asked again after reopening, nor after signing out.
+    await page.reload(); await openCalendar(page, f, "zh", true); await expect(entries(page)).toHaveText(["来自 Google"]);
+    await button(page, "我的日历").click(); await expect(rail(page).getByRole("switch", { name: "显示 Google" })).toBeChecked();
+    await button(page, "管理").click(); await button(page, "断开 Google 账号").click(); await button(page, "断开").click();
+    await expect(button(page, "登录")).toBeVisible();
+    await page.keyboard.press("Escape"); await expect(entries(page)).toHaveCount(0); await expect(rail(page)).toBeVisible();
+    await expect(button(page, "连接 Google 或 Outlook")).toBeFocused();
+    expect(errors).toEqual([]);
+  } finally { await closeHub(f); }
+});
+
+test("without Google sign-in in this version the calendar still works and says why", async ({ browser }) => {
+  let google!: FakeGoogle;
+  const f = await makeHub("zh", { google: dir => google = new FakeGoogle(dir) });
+  try {
+    expect(google.requests).toEqual([]);
+    const { page } = await device(browser, f, { welcome: true });
+    await expect(button(page, "用 Google 登录")).toBeDisabled(); await expect(rail(page)).toContainText("这个版本没有带 Google 登录。");
+    await button(page, "添加公司 Outlook").click(); await expect(rail(page).getByLabel("把 ICS 链接贴在这里")).toBeVisible();
+    await page.keyboard.press("Escape"); await button(page, "先不接，直接记日程").click();
+    await expect(rail(page).getByText("今天没有安排", { exact: true })).toBeVisible();
   } finally { await closeHub(f); }
 });
 
@@ -253,7 +268,7 @@ test("stays quick and in shape with two thousand entries, long words and hasty c
     for (const theme of ["light", "dark"] as const) {
       await setTheme(page, theme);
       // Nothing is cut off or pushes the rail wider.
-      expect(await rail(page).evaluate(node => [...node.querySelectorAll<HTMLElement>(".workspace-calendar, .calendar-entries, .calendar-month, .workspace-tab, .calendar-bar")].filter(item => item.scrollWidth > item.clientWidth + 1).map(item => item.className))).toEqual([]);
+      expect(await rail(page).evaluate(node => [...node.querySelectorAll<HTMLElement>(".workspace-calendar, .calendar-entries, .calendar-entry, .calendar-month, .calendar-choice, .workspace-tab, .calendar-bar")].filter(item => item.scrollWidth > item.clientWidth + 1).map(item => item.className))).toEqual([]);
     }
     expect(await rail(page).evaluate(node => node.scrollLeft)).toBe(0);
     await rail(page).getByRole("button", { name: "New event", exact: true }).click(); await rail(page).getByLabel("Title", { exact: true }).fill("Number 2000"); await rail(page).getByRole("button", { name: "Save", exact: true }).click();
@@ -271,27 +286,27 @@ test("shows a company's Outlook calendar beside Google and the person's own entr
   const f = await makeHub("zh", { google: dir => google = new FakeGoogle(dir), links });
   await google.configure(); google.signIn(); google.allDay("私人日程", day(0));
   try {
-    const { page, errors } = await device(browser, f), sources = page.locator(".calendar-sources-dialog"), follow = page.locator(".calendar-follow-dialog");
-    await button(page, "日历来源").click(); await sources.locator("li", { hasText: "Outlook" }).getByRole("button", { name: "连接" }).click();
-    const link = follow.getByLabel("ICS 链接"), add = follow.getByRole("button", { name: /^添加$|正在读取/ });
-    for (const [url, message] of [["outlook", "请粘贴以 https:// 或 webcal:// 开头"], ["https://example.com/page", "不是 HTML 链接"], ["https://example.com/gone.ics", "这个链接打不开了"]] as const) { await link.fill(url); await add.click(); await expect(follow.getByRole("alert")).toContainText(message); await expect(link).toHaveValue(url); }
+    const { page, errors } = await device(browser, f), card = (name: string) => rail(page).locator(".paper-card", { hasText: name });
+    await button(page, "我的日历").click(); await card("公司 Outlook").getByRole("button", { name: "添加" }).click();
+    const link = rail(page).getByLabel("把 ICS 链接贴在这里"), add = rail(page).getByRole("button", { name: /^添加$|正在读取/ });
+    for (const [url, message] of [["outlook", "请粘贴以 https:// 或 webcal:// 开头"], ["https://example.com/page", "不是 HTML 链接"], ["https://example.com/gone.ics", "这个链接打不开了"]] as const) { await link.fill(url); await add.click(); await expect(rail(page).getByRole("alert")).toContainText(message); await expect(link).toHaveValue(url); }
     // The link of the web page works too, because Outlook shows both side by side.
-    await link.fill(LINK.replace(".ics", ".html")); await follow.getByLabel("名称（可不填）").fill("公司"); await add.click();
-    await expect(sources.locator("li", { hasText: "公司" })).toContainText("只能查看");
+    await link.fill(LINK.replace(".ics", ".html")); await rail(page).getByLabel("名称（可不填）").fill("公司"); await add.click();
+    await expect(card("公司")).toContainText("只能查看");
     await expect(page.locator("body")).not.toContainText("secret");
-    await sources.getByRole("button", { name: "关闭", exact: true }).click();
+    await button(page, "返回").click();
     await expect(entries(page)).toHaveText(["公司周会", "私人日程"]);
-    await expect(rail(page).locator(".calendar-entry-text small")).toHaveText("3 楼会议室");
+    await expect(rail(page).locator(".calendar-entry-detail")).toHaveText("3 楼会议室");
     // Only to read, with the way to Outlook.
     await entries(page).getByText("公司周会").click();
     await expect(rail(page).locator(".calendar-reading")).toContainText("重复日程"); await expect(rail(page).locator("input, textarea")).toHaveCount(0);
     await expect(rail(page).getByRole("link", { name: "打开 Outlook" })).toHaveAttribute("href", "https://outlook.office.com/calendar/");
     await cell(page, day(1)).click(); await expect(entries(page)).toHaveText(["公司周会", "客户会"]); await button(page, "今天").click();
     // Switched off and on again, also after reopening the App.
-    await button(page, "日历来源").click(); await sources.getByRole("switch", { name: "显示 公司" }).uncheck({ force: true }); await sources.getByRole("button", { name: "关闭", exact: true }).click();
+    await button(page, "我的日历").click(); await rail(page).getByRole("switch", { name: "显示 公司" }).uncheck({ force: true }); await button(page, "返回").click();
     await expect(entries(page)).toHaveText(["私人日程"]);
     await page.reload(); await openCalendar(page, f); await expect(entries(page)).toHaveText(["私人日程"]);
-    await button(page, "日历来源").click(); await sources.getByRole("switch", { name: "显示 公司" }).check({ force: true }); await sources.getByRole("switch", { name: "显示 TaroBird" }).uncheck({ force: true }); await sources.getByRole("button", { name: "关闭", exact: true }).click();
+    await button(page, "我的日历").click(); await rail(page).getByRole("switch", { name: "显示 公司" }).check({ force: true }); await rail(page).getByRole("switch", { name: "显示 TaroBird" }).uncheck({ force: true }); await button(page, "返回").click();
     // An entry written into a calendar that is switched off switches it on.
     await button(page, "新建日程").click(); await field(page, "标题").fill("自己的"); await button(page, "TaroBird").click(); await button(page, "保存").click();
     await expect(entries(page).getByText("自己的")).toBeVisible();
@@ -300,9 +315,9 @@ test("shows a company's Outlook calendar beside Google and the person's own entr
     await expect(async () => { await page.getByRole("button", { name: "刷新工作区" }).click(); await expect.poll(() => links.reads.length, { timeout: 500 }).toBeGreaterThan(reads); }).toPass({ timeout: 15_000 });
     await expect(rail(page).getByRole("alert")).toContainText("可能已经取消发布"); await expect(entries(page).getByText("公司周会")).toBeVisible();
     await rail(page).getByRole("alert").getByRole("button", { name: "查看" }).click();
-    await sources.getByRole("button", { name: "移除 公司" }).click(); await sources.getByRole("button", { name: "移除", exact: true }).click();
-    await expect(sources.locator("li", { hasText: "Outlook" }).getByRole("button", { name: "连接" })).toBeVisible();
-    await sources.getByRole("button", { name: "关闭", exact: true }).click();
+    await button(page, "管理").click(); await button(page, "移除 公司").click(); await button(page, "移除").click();
+    await expect(card("公司 Outlook").getByRole("button", { name: "添加" })).toBeVisible();
+    await button(page, "返回").click();
     await expect(entries(page).getByText("公司周会")).toHaveCount(0); await expect(rail(page).getByRole("alert")).toHaveCount(0);
     expect(errors).toEqual([]);
   } finally { await closeHub(f); }

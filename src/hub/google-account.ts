@@ -1,10 +1,9 @@
 import type { GoogleAccountStatus } from "../client-protocol/google-account.js";
-import { importGoogleClient } from "../gdocs/settings.js";
 import type { GoogleCalendar } from "../google/calendar.js";
 import { googleErrorCode } from "../google/errors.js";
 import { HubError } from "./store.js";
 
-const STATUS: Record<string, number> = { google_event_changed: 409, google_event_read_only: 409, google_event_gone: 404, google_config_invalid: 400 };
+const STATUS: Record<string, number> = { google_event_changed: 409, google_event_read_only: 409, google_event_gone: 404 };
 
 /** The owner's Google account on this Host: one sign-in for Docs and Calendar. What is read
  * from Google passes through; nothing of it is stored or logged. */
@@ -14,9 +13,9 @@ export class HubGoogleAccount {
   /** Why the last sign-in did not finish, until the next attempt. */
   private failed?: string;
 
-  constructor(private readonly stateDir: string, private readonly opener: (() => Promise<GoogleCalendar>) | undefined, private readonly changed: () => void) {}
+  constructor(private readonly opener: (() => Promise<GoogleCalendar>) | undefined, private readonly changed: () => void) {}
 
-  /** Keeps the short-lived access token between requests, but follows a newly imported sign-in client. */
+  /** Keeps the short-lived access token between requests, but follows a newly configured sign-in client. */
   private async open(): Promise<GoogleCalendar> {
     if (!this.opener) throw new HubError("google_not_configured", 503);
     const next = await this.opener(), known = this.calendar?.authorization.client, { client } = next.authorization;
@@ -34,13 +33,6 @@ export class HubGoogleAccount {
     }
     try { return { configured: true, connecting, ...await calendar.authorization.services(), ...(this.failed ? { error: this.failed } : {}) }; }
     catch (error) { return { configured: true, connecting, ...none, error: googleErrorCode(error) }; }
-  }
-
-  async importClient(file: unknown): Promise<void> {
-    try { await importGoogleClient(this.stateDir, file); } catch (error) { throw this.publicError(error); }
-    // A sign-in that is still waiting belongs to the previous client.
-    this.cancel();
-    this.changed();
   }
 
   async connect(): Promise<{ url: string }> {
