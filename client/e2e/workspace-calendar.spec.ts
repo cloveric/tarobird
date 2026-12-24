@@ -241,6 +241,29 @@ test("begins with the ways to connect, signs in with one click and disconnects a
   } finally { await closeHub(f); }
 });
 
+test("in a low window every step of the sign-in starts at its top, and nothing turns grey under the pointer", async ({ browser }) => {
+  let google!: FakeGoogle;
+  const f = await makeHub("zh", { google: dir => google = new FakeGoogle(dir) });
+  await google.configure(); google.timed("来自 Google", at(0, 9), at(0, 10));
+  try {
+    const { page, context, errors } = await device(browser, f, { welcome: true });
+    await context.route("https://accounts.google.com/**", route => route.fulfill({ body: "Google" }));
+    await page.setViewportSize({ width: 1100, height: 480 });
+    const top = () => rail(page).locator(".workspace-body").evaluate(body => body.scrollTop);
+    await button(page, "用 Google 登录").scrollIntoViewIfNeeded(); expect(await top()).toBeGreaterThan(0);
+    await button(page, "用 Google 登录").click();
+    await expect(rail(page).getByRole("status")).toContainText("去浏览器点一下「允许」"); expect(await top()).toBe(0);
+    await button(page, "取消").scrollIntoViewIfNeeded(); expect(await top()).toBeGreaterThan(0);
+    await google.consent((await rail(page).getByRole("link", { name: "重新打开浏览器" }).getAttribute("href"))!, true);
+    await expect(entries(page)).toHaveText(["来自 Google"]); expect(await top()).toBe(0);
+    // The colour lies on the sheet behind the entry, and on the number of the day.
+    for (const theme of ["light", "dark"] as const) {
+      await setTheme(page, theme);
+      for (const item of [rail(page).locator(".calendar-entry"), cell(page, day(0))]) { await item.hover(); await expect(item).toHaveCSS("background-color", "rgba(0, 0, 0, 0)"); }
+    }
+    expect(errors).toEqual([]);
+  } finally { await closeHub(f); }
+});
 test("without Google sign-in in this version the calendar still works and says why", async ({ browser }) => {
   let google!: FakeGoogle;
   const f = await makeHub("zh", { google: dir => google = new FakeGoogle(dir) });

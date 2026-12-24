@@ -41,6 +41,8 @@
 /* ---------- Agenda ---------- */
 .calendar-list { flex: none; }
 .paper .calendar-entry { display: grid; grid-template-columns: 47px minmax(0, 1fr) auto; align-items: start; column-gap: 10px; width: 100%; min-height: calc(82px + var(--tall) * 12px); padding: 12px 18px 34px; border: 0; border-radius: 26px 26px 0 0; background: transparent; color: inherit; text-align: left; font-weight: 400; }
+/* The sheet or the number shows through; the App's grey for a button under the pointer would hide it. */
+.paper button:is(.calendar-entry, .calendar-day):hover:not(:disabled) { background: transparent; }
 .calendar-entries > li:has(> .calendar-entry) { transition: transform 200ms var(--ease-out, ease-out); }
 .calendar-entries > li:has(> .calendar-entry:hover) { transform: translateY(-4px); }
 .paper .calendar-entry:focus-visible { outline: 2.5px solid currentColor; outline-offset: -8px; }

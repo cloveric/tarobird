@@ -356,6 +356,7 @@ export function WorkspaceCalendar({ hosts, current, refresh }: { hosts: readonly
   useLayoutEffect(() => {
     const left = paged.current && !view;
     paged.current = !!view;
+    if (left) scroller()?.scrollTo({ top: 0 });
     if (left && document.activeElement === document.body) sources.current?.focus({ preventScroll: true });
   }, [view]);
   useLayoutEffect(() => {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowLeft, ArrowUpRight, ChevronRight, Link2 } from "lucide-react";
 import { CALENDAR_FEED_NAME_CHARS, CALENDAR_LINK_CHARS } from "../../src/client-protocol/calendar-feeds.js";
 import phoenix from "./assets/calendar/phoenix.webp";
@@ -19,7 +19,8 @@ export const FeedMark = ({ kind, size }: { kind: FollowedCalendar["kind"]; size?
  *  what the tab begins with: it takes no focus, and Escape is left to the panel. */
 function Page({ label, back, className, children }: { label: string; back?: () => void; className: string; children: ReactNode }) {
   const root = useRef<HTMLElement>(null), held = useRef(!!back);
-  useEffect(() => { root.current?.closest(".workspace-body")?.scrollTo({ top: 0 }); }, []);
+  // Also when one page takes the place of another, as with waiting for Google.
+  useLayoutEffect(() => { root.current?.closest(".workspace-body")?.scrollTo({ top: 0 }); }, [label]);
   // Also when the button that was used is gone afterwards.
   useEffect(() => { if (held.current && document.activeElement === document.body) root.current?.focus({ preventScroll: true }); });
   return <section ref={root} tabIndex={-1} className={`calendar-page ${className}`} aria-label={label} onFocus={() => { held.current = true; }} onBlur={event => { if (event.target.isConnected && !event.target.matches(":disabled") && !event.relatedTarget) held.current = false; }}
