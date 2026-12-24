@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ConversationHistoryController } from "../src/runtime/conversation-history.js";
 import type { EngineStreamEvent, NativeHistoryAnchor } from "../src/codex/adapter.js";
 import { DeepSeekHarnessAdapter, type DeepSeekHarnessGateway } from "../src/codex/deepseek-harness-adapter.js";
 import { DeepSeekHarnessRpcError } from "../src/codex/deepseek-harness-protocol.js";
@@ -29,8 +30,9 @@ function harness(options: { head?: number; running?: boolean; blank?: boolean; c
   const heads = new Map<string, number>([[SOURCE, options.head ?? 38]]);
   const calls: Call[] = [];
   let forks = 0;
+  const connect = vi.fn(async () => {});
   const gateway: DeepSeekHarnessGateway = {
-    connect: async () => {},
+    connect,
     respond: async () => ({ accepted: true }),
     respondError: async () => ({ accepted: true }),
     close: async () => {},
@@ -70,11 +72,54 @@ function harness(options: { head?: number; running?: boolean; blank?: boolean; c
   const sent = (method: string) => calls.filter(call => call.method === method).map(call => call.payload);
   const through = (turnEndSeq: number, extra: Partial<NativeHistoryAnchor> = {}): NativeHistoryAnchor => ({ sessionId: SOURCE, inputId: "request-1", rewind: false, fork: true, forkBoundary: "after-turn", data: { inputSeq: turnEndSeq - 3, turnEndSeq }, ...extra });
   const inner = adapter as unknown as { pendingTurns: Map<string, unknown>; goalWatchers: Map<string, unknown>; jobsBySession: Map<string, Map<string, unknown>> };
-  return { adapter, calls, sent, through, heads, inner };
+  return { adapter, calls, sent, through, heads, inner, connect };
 }
 const reason = (result: { outcome: string; reason?: string }) => result.outcome === "rejected" ? result.reason : result.outcome;
 
 describe("what a DeepSeek Harness session's history can do now", () => {
+  it("previews an old conversation without starting Harness and checks native work only on prepare", async () => {
+    const h = harness({ running: true });
+    const scope = { chatId: 7, conversationKey: "history-source" };
+    const controller = new ConversationHistoryController({
+      getHistoryBinding: async () => ({ shared: false, record: {
+        telegramChatId: scope.chatId, codexSessionId: SOURCE, status: "idle", updatedAt: "2026-01-01T00:00:00Z",
+        historyRevision: "r1", historyGeneration: "g1",
+      } }),
+      reserveHistory: async () => { throw new Error("unexpected reservation"); },
+      releaseHistory: async () => { throw new Error("unexpected release"); },
+      finalizeHistory: async () => { throw new Error("unexpected mutation"); },
+    }, h.adapter);
+    for (let i = 0; i < 3; i++) {
+      const preview = await controller.get({ ...scope, historyPreview: true });
+      expect(preview).toMatchObject({ supported: true, deferred: true, capabilities: { fork: true, anchoredFork: true, rewind: false } });
+      expect(preview.revision).toBeUndefined();
+    }
+    expect(h.connect).not.toHaveBeenCalled();
+    expect(h.calls).toEqual([]);
+    const prepared = await controller.get(scope);
+    expect(prepared.blocked).toBe("busy");
+    expect(prepared.deferred).toBeUndefined();
+    expect(h.sent("session.history")).toHaveLength(1);
+    expect(h.sent("session.fork")).toEqual([]);
+  });
+
+  it("keeps local blocks visible without a native read", async () => {
+    const h = harness();
+    for (const id of ["", "tarobot-new", "telegram-new"]) {
+      expect(h.adapter.getHistoryPreview(id)).toEqual({ head: null, blocked: "not_ready" });
+    }
+    h.inner.pendingTurns.set(SOURCE, {});
+    expect(h.adapter.getHistoryPreview(SOURCE).blocked).toBe("busy");
+    h.inner.pendingTurns.delete(SOURCE);
+    h.inner.goalWatchers.set(SOURCE, {});
+    expect(h.adapter.getHistoryPreview(SOURCE).blocked).toBe("goal_active");
+    h.inner.goalWatchers.delete(SOURCE);
+    await h.adapter.destroy();
+    expect(h.adapter.getHistoryPreview(SOURCE)).toEqual({ head: null, blocked: "not_ready" });
+    expect(h.connect).not.toHaveBeenCalled();
+    expect(h.calls).toEqual([]);
+  });
+
   it("can be forked, whole or through a turn; its head is the last event; there is no rewind", async () => {
     const h = harness();
     expect(await h.adapter.getHistoryState(SOURCE)).toEqual({ fork: { whole: true, anchored: true }, head: "38" });

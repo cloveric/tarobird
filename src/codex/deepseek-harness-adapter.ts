@@ -1,3 +1,4 @@
+import { isLogicalSessionId } from "../runtime/logical-session.js";
 import { bindEngineTask, taskEventInput } from "../runtime/task-input.js";
 import type { DeepSeekConfigSource } from "../state/deepseek-config-source.js";
 import { decodeDeepSeekModel, encodeDeepSeekModel } from "./deepseek-models.js";
@@ -599,6 +600,15 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
         : teamAtWork || jobs.some(job => job.status === "running" || job.status === "stopping") || subagents.some(sub => sub.status === "running") ? "background_work" as const
           : undefined;
     return { head: Math.max(...seqs), blank: row.blank, ...(blocked ? { blocked } : {}) };
+  }
+
+  // Merely displaying a conversation must not reopen the Windows Desktop
+  // executable or postpone its idle release. Prepare checks the actual
+  // session, workspace, background work and head before any fork can run.
+  getHistoryPreview(sessionId: string): NativeHistoryState {
+    if (this.destroyed || !sessionId.trim() || isLogicalSessionId(sessionId)) return { head: null, blocked: "not_ready" };
+    const blocked = this.historyBlock(sessionId) ?? (this.activeSessionClaims.has(sessionId) ? "busy" : undefined);
+    return { head: null, fork: { whole: true, anchored: true }, ...(blocked ? { blocked } : {}) };
   }
 
   async getHistoryState(sessionId: string, input: { workspaceOverride?: string; signal?: AbortSignal } = {}): Promise<NativeHistoryState> {

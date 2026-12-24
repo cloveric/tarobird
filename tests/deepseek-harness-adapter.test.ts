@@ -270,6 +270,22 @@ describe("idle Windows Desktop Harness", () => {
     } finally { await adapter.destroy(); vi.useRealTimers(); }
   });
 
+  it("releases on schedule during history previews and stays closed on reconnect", async () => {
+    vi.useFakeTimers();
+    const gateway = new Desktop(), { adapter } = createAdapter(gateway);
+    const connect = vi.spyOn(gateway, "connect");
+    try {
+      const { sessionId } = await adapter.createSession(0);
+      for (let i = 0; i < 60; i++) {
+        expect(adapter.getHistoryPreview(sessionId).head).toBeNull();
+        await vi.advanceTimersByTimeAsync(1_000);
+        if (i >= 3) expect(gateway.closed).toBe(true);
+      }
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(gateway.calls.some(c => c.method === "session.history")).toBe(false);
+    } finally { await adapter.destroy(); vi.useRealTimers(); }
+  });
+
   it("releases only between turns, then follows the same session and reapplies permissions", async () => {
     vi.useFakeTimers();
     const gateway = new Desktop(), { adapter } = createAdapter(gateway);
