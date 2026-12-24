@@ -100,7 +100,7 @@ function connection(answers: Record<string, unknown>) {
   return { fake: fake as unknown as HubConnection, calls, push: () => { for (const listener of pushed) listener("google"); } };
 }
 it("follows the sign-in to its end and keeps the link when no browser opened", async () => {
-  const waiting = { configured: true, connecting: false, docs: false, calendar: false }, answers: Record<string, unknown> = { "GET /api/google": waiting, "POST /api/google/connect": { url: "https://accounts.google.com/o/oauth2/v2/auth?x=1" } };
+  const waiting = { configured: true, connecting: false, asksDocs: false, docs: false, calendar: false }, answers: Record<string, unknown> = { "GET /api/google": waiting, "POST /api/google/connect": { url: "https://accounts.google.com/o/oauth2/v2/auth?x=1" } };
   const { fake, push } = connection(answers), account = new GoogleAccount(fake), off = account.subscribe(() => undefined);
   await vi.waitFor(() => expect(account.snapshot().status).toEqual(waiting));
   expect(await account.connect(async () => { throw new Error("no browser"); })).toBe(true);
