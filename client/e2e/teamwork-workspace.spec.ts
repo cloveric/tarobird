@@ -417,6 +417,57 @@ test.describe("Team work visual multi-session workflow canvas", () => {
     await expect(panel.locator(".teamwork-assistant-msg.is-error")).toHaveCount(0);
   });
 
+  test("edit assistant grows the modification request, caps it, and shrinks on deletion and send", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(baseUrl + "?blank=1&assistant=1");
+    const panel = page.locator(".teamwork-assistant");
+    const input = panel.getByRole("textbox", { name: "修改要求" });
+    const send = panel.locator(".teamwork-assistant-send");
+    const goal = page.locator(".teamwork-goal-input");
+    await goal.fill("保留原目标");
+    await panel.locator(".teamwork-picker-trigger").click();
+    await page.locator(".teamwork-picker-row").first().click();
+    const height = () => input.evaluate(el => el.clientHeight);
+    const scrolls = () => input.evaluate(el => el.scrollHeight > el.clientHeight + 1);
+    const lines = (n: number) => Array.from({ length: n }, (_, i) => `第 ${i + 1} 步`).join("\n");
+    const initial = await height();
+    await input.fill(lines(7));
+    await expect.poll(height).toBeGreaterThan(initial + 35);
+    expect(await scrolls()).toBe(false);
+    await input.fill(lines(30));
+    await expect.poll(scrolls).toBe(true);
+    expect(await height()).toBeLessThanOrEqual(220);
+    await send.click({ trial: true });
+    await input.fill("修改节点");
+    await expect.poll(height).toBe(initial);
+
+    // Soft wraps without a newline should also expand the field.
+    await input.fill("调整节点顺序".repeat(40));
+    await expect.poll(height).toBeGreaterThan(initial);
+    await page.evaluate(() => window.addEventListener("teamwork-assistant-input", () => {
+      Object.assign(window, { editRequestReceived: true });
+    }, { once: true }));
+    await send.click();
+    await page.waitForFunction(() => "editRequestReceived" in window);
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("teamwork-assistant-answer", {
+      detail: { text: "需要哪种调整？", authorId: "bot_codex" },
+    })));
+    await expect(panel.locator(".teamwork-assistant-msg.is-bot").first()).toBeVisible();
+    await expect(input).toHaveValue("");
+    const followUp = await height();
+    expect(followUp).toBeLessThanOrEqual(initial);
+    await input.fill(lines(6));
+    await expect.poll(height).toBeGreaterThan(followUp + 35);
+    expect(await scrolls()).toBe(false);
+    await input.fill(lines(24));
+    await expect.poll(scrolls).toBe(true);
+    expect(await height()).toBeLessThanOrEqual(160);
+    await send.click({ trial: true });
+    await input.fill("");
+    await expect.poll(height).toBe(followUp);
+    await expect(goal).toHaveValue("保留原目标");
+  });
+
   test("open chat panel stays above the command bar and never clips the submit button on tight desktop and mobile viewports", async ({ page }) => {
     const assertSendReachable = async (checkCommandBar: boolean) => {
       await expect.poll(async () => page.evaluate(checkBar => {

@@ -199,7 +199,8 @@
 
 /* Scrollable chat timeline */
 .teamwork-assistant-messages {
-  flex: 1 1 120px;
+  /* Use the remaining height without shrinking the composer a second time. */
+  flex: 1 1 0px;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;

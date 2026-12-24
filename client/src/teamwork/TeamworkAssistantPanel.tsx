@@ -138,11 +138,12 @@ export function TeamworkAssistantPanel({
     let maxHeight = Math.min(hasTimeline ? TEXTAREA_HISTORY_MAX_HEIGHT : TEXTAREA_MAX_HEIGHT, viewportCap);
     const panel = rootRef.current;
     const card = cardRef.current;
-    if (panel && card) {
-      const panelMax = parseFloat(getComputedStyle(panel).maxHeight);
-      const availHeight = Number.isFinite(panelMax) && panelMax > 0
-        ? panelMax
-        : panel.clientHeight;
+    // Before the first message the panel hugs its contents. Its current
+    // height is not a limit: let the canvas max-height and flex layout cap it.
+    // With history, the panel is docked top and bottom. Reserve room for the
+    // timeline while the composer grows into the available space.
+    if (hasTimeline && panel && card) {
+      const availHeight = panel.clientHeight;
       if (availHeight > 0) {
         const cardStyle = getComputedStyle(card);
         const padAndBorder =
@@ -161,7 +162,7 @@ export function TeamworkAssistantPanel({
           chrome += node.offsetHeight;
         }
         chrome += Math.max(0, flowChildren - 1) * gap - el.offsetHeight;
-        const minMessages = hasTimeline ? (availHeight < 450 ? 48 : 72) : 0;
+        const minMessages = availHeight < 450 ? 48 : 72;
         const room = Math.floor(availHeight - chrome - minMessages);
         maxHeight = Math.min(maxHeight, room);
       }
@@ -170,7 +171,9 @@ export function TeamworkAssistantPanel({
     const nextMaxHeight = `${maxHeight}px`;
     if (el.style.maxHeight !== nextMaxHeight) el.style.maxHeight = nextMaxHeight;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`;
+    // scrollHeight includes padding but excludes the border (border-box).
+    const border = (el.offsetHeight - el.clientHeight) || 0;
+    el.style.height = `${Math.min(el.scrollHeight + border, maxHeight)}px`;
   }, []);
 
   // Scrolling or pinching over the panel scrolls the panel, never the canvas: the
