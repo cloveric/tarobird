@@ -74,11 +74,14 @@ import {
 } from "./workspace-visuals.js";
 import { localeIntlTag, t, useLocale } from "./i18n.js";
 import { formatFileLimit } from "./files.js";
+import { useCalendarHosts, type CalendarHost } from "./google-events.js";
+import { WorkspaceCalendar } from "./WorkspaceCalendar.js";
 import "./conversation-workspace.css";
 import { AllLocalBotsMessaging } from "./AllLocalBotsMessaging.js";
 import { SidePanelResize } from "./SidePanelResize.js";
 
-export type WorkspaceTab = "overview" | "comms" | "files";
+export type WorkspaceTab = "overview" | "comms" | "files" | "calendar";
+const NO_HOSTS: readonly CalendarHost[] = [];
 type HelpSectionId = "waiting" | "who" | "doing" | "comms" | "made";
 
 const FILES_PAGE_SIZE = 6;
@@ -261,6 +264,8 @@ export interface ConversationWorkspaceProps {
   onOpenWorkbenchFile: (target: WorkbenchFileTarget) => void;
   onOpenTasksModal?: () => void;
   footerTools?: ReactNode;
+  /** Where the owner's calendar is kept; without one there is no calendar here. */
+  calendarHosts?: readonly CalendarHost[];
   onOpenSwarmBoard?: () => void;
 }
 
@@ -293,6 +298,7 @@ export function ConversationWorkspace({
   onOpenTasksModal,
   footerTools,
   onOpenSwarmBoard,
+  calendarHosts = NO_HOSTS,
 }: ConversationWorkspaceProps) {
   const rail = useRef<HTMLElement>(null);
   const locale = useLocale();
@@ -307,7 +313,8 @@ export function ConversationWorkspace({
     readOnly: current.isReadOnly,
   }));
   const animatedMotion = useAvatarMotion();
-  const [tab, setTab] = useState<WorkspaceTab>("overview");
+  const [chosenTab, setTab] = useState<WorkspaceTab>("overview");
+  const calendars = useCalendarHosts(calendarHosts), tab = chosenTab === "calendar" && !calendars.length ? "overview" : chosenTab;
   const [commFilter, setCommFilter] = useState<"all" | "active" | "cross_host">("all");
   const [commPage, setCommPage] = useState(0);
   const [fileFilter, setFileFilter] = useState<"all" | "diff" | "files">("all");
@@ -1057,7 +1064,7 @@ export function ConversationWorkspace({
 
   const tabList = useRef<HTMLDivElement>(null);
   const onTabKey = (event: React.KeyboardEvent) => {
-    const order: WorkspaceTab[] = ["overview", "comms", "files"], at = order.indexOf(tab);
+    const order: WorkspaceTab[] = ["overview", "comms", "files", ...calendars.length ? ["calendar" as const] : []], at = order.indexOf(tab);
     const next = event.key === "ArrowRight" ? order[(at + 1) % order.length]
       : event.key === "ArrowLeft" ? order[(at + order.length - 1) % order.length]
         : event.key === "Home" ? order[0] : event.key === "End" ? order.at(-1) : undefined;
@@ -1111,11 +1118,6 @@ export function ConversationWorkspace({
           onClick={() => setTab("comms")}
         >
           <span>{t("Bot 通信")}</span>
-          {commItems.length > 0 && (
-            <span className={`workspace-tab-count${(comms?.summary.needsApproval ?? 0) > 0 ? " is-alert" : (comms?.summary.active ?? 0) > 0 ? " is-active" : ""}`}>
-              {commItems.length}
-            </span>
-          )}
         </button>
         <button
           type="button"
@@ -1128,8 +1130,19 @@ export function ConversationWorkspace({
           onClick={() => setTab("files")}
         >
           <span>{t("文件")}</span>
-          {artifactsCount > 0 && <span className="workspace-tab-count">{artifactsCount}</span>}
         </button>
+        {calendars.length > 0 && <button
+          type="button"
+          role="tab"
+          className="workspace-tab"
+          id={`${id}-tab-calendar`}
+          aria-controls={`${id}-panel`}
+          aria-selected={tab === "calendar"}
+          tabIndex={tab === "calendar" ? 0 : -1}
+          onClick={() => setTab("calendar")}
+        >
+          <span>{t("日历")}</span>
+        </button>}
       </div>
 
       <div className="workspace-body" ref={body} id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-tab-${tab}`}>
@@ -1550,6 +1563,8 @@ export function ConversationWorkspace({
             )}
           </section>
         )}
+
+        {tab === "calendar" && <WorkspaceCalendar hosts={calendars} current={connection} refresh={refreshTick}/>}
 
         {tab === "files" && (
           <section className="workspace-section" aria-label={t("产物与改动")}>

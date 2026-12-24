@@ -10,7 +10,7 @@ import { engineQuotaPageVisible, startingSettingsSection } from "./engine-quota-
 import { EngineSettings } from "./EngineSettings.js";
 import { WidgetSettings } from "./WidgetSettings.js";
 import { WeixinSettings } from "./WeixinSettings.js";
-import { GoogleDocsSettings } from "./GoogleDocsSettings.js";
+import { GoogleSettings } from "./GoogleSettings.js";
 import { VoiceSettings } from "./VoiceSettings.js";
 import { timeoutSignal } from "./abort-signals.js";
 import { useDesktopLocalHost } from "./useDesktopLocalHost.js";
@@ -596,7 +596,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
           <p id="language-note" className="settings-note muted">{t("切换后立即生效，草稿和当前页面都会保留。只翻译应用界面，Bot 回复和你写的内容保持原文。")}</p>
           {state.user && <><SettingsGroupHeading scope="synced">{t("个人资料")}</SettingsGroupHeading><PersonalAvatarEditor/><p className="settings-note muted">{hostName ? t("头像保存在主机「{0}」上，连接这台主机的其他设备会显示同一头像。", hostName) : t("头像保存在主机上，你的其他已配对设备会显示同一头像。")}</p></>}
           <WidgetSettings key={connection.identity.hubPublicKey} connection={connection} active={section === "general" && (!phone || !overview)} onBusy={setWidgetBusy}/>
-          <GoogleDocsSettings key={`gdocs:${connection.identity.hubPublicKey}`} connection={connection} phone={phone}/>
+          <GoogleSettings key={`google:${connection.identity.hubPublicKey}`} connection={connection}/>
           <SettingsGroupHeading scope="device">{t("消息")}</SettingsGroupHeading>
           <div className="settings-group general-message-settings">
             <div className="settings-row">

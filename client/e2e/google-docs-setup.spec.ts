@@ -9,7 +9,7 @@ import { showDisconnectedBots, selectConversation, waitForClientOnline } from ".
 import { messageAction } from "./fixtures/message-actions.js";
 import { openSettings } from "./fixtures/settings.js";
 
-for (const device of ["desktop", "phone", "ios-wide", "android-wide"] as const) test(`Google Docs setup is discoverable and missing config is actionable (${device})`, async ({ page }, info) => {
+for (const device of ["desktop", "phone", "ios-wide", "android-wide"] as const) test(`a missing Google sign-in is named, and Settings leads to it (${device})`, async ({ page }, info) => {
   const phone = device === "phone", mobile = device !== "desktop";
   const root = await mkdtemp(path.join(os.tmpdir(), "gdocs-ui-"));
   const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist"), googleDocs: () => openGoogleDocs(root) });
@@ -35,32 +35,28 @@ for (const device of ["desktop", "phone", "ios-wide", "android-wide"] as const) 
     // Simulate native platform identity at a wide viewport: rotation/tablet
     // size must not expose terminal setup on iOS/Android. No native OAuth test.
     if (device.endsWith("-wide")) await page.evaluate(platform => {
-      (window as unknown as { Capacitor: { getPlatform: () => string } }).Capacitor.getPlatform = () => platform;
+      Object.assign((window as unknown as { Capacitor: object }).Capacitor, { getPlatform: () => platform, isNativePlatform: () => true });
     }, device.split("-")[0]!);
     await openSettings(page, "general");
-    const panel = page.locator(".google-docs-settings");
-    if (mobile) {
-      await expect(panel).toContainText("请在主机的桌面版完成配置，配置后即可在手机上导出。");
-      await expect(panel.locator("button, details, pre")).toHaveCount(0);
+    const panel = page.locator(".google-settings"), dialog = page.locator(".google-dialog");
+    await expect(panel.getByRole("status")).toHaveText("在工作区查看日历，把消息导出为 Google 文档");
+    await panel.getByRole("button", { name: "连接", exact: true }).click();
+    // Google's page can only report back on the Host's computer: a browser there gets the steps, an App elsewhere the way.
+    if (device.endsWith("-wide")) {
+      await expect(dialog).toContainText("Google 要求在主机所在的电脑上登录");
+      await expect(dialog.locator("ol, input")).toHaveCount(0);
     } else {
-      await expect(panel).toContainText("点「转发」旁的 G");
-      await expect(panel.locator("details")).not.toHaveAttribute("open");
-      await panel.getByRole("button", { name: "检查 Google 文档配置" }).click();
-      await expect(panel.getByRole("status")).toContainText("尚未配置 Google 文档");
-      await panel.locator("summary").click();
-      await expect(panel).toContainText("OAuth 登录仍在主机终端发起");
-      await expect(panel).toContainText("tarobot gdocs configure --client-file");
-      await expect(panel.getByRole("link", { name: "Google 官方配置说明" })).toHaveAttribute("href", /^https:\/\/developers\.google\.com\//);
+      await expect(dialog.locator(".connect-step")).toHaveCount(3);
+      await expect(dialog.getByRole("link", { name: "创建客户端" })).toHaveAttribute("href", /^https:\/\/console\.developers\.google\.com\//);
+      await expect(dialog.getByRole("button", { name: "选择文件" })).toBeVisible();
     }
-    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
-    await panel.screenshot({ path: info.outputPath(`google-docs-${device}.png`) });
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await dialog.screenshot({ path: info.outputPath(`google-account-${device}.png`) });
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await expect(panel.getByRole("button", { name: "连接", exact: true })).toBeFocused();
+    // A simulated phone App has no device lock to ask when the page starts again.
+    if (device.endsWith("-wide")) await page.evaluate(() => { Object.assign((window as unknown as { Capacitor: object }).Capacitor, { isNativePlatform: () => false }); });
     await page.getByLabel("语言", { exact: true }).selectOption("en");
-    if (mobile) {
-      await expect(panel).toContainText("Complete setup in the desktop app on your host. You can then export from your phone.");
-      await expect(panel.locator("button, details, pre")).toHaveCount(0);
-    } else {
-      await expect(panel.getByRole("button", { name: "Check Google Docs setup" })).toBeVisible();
-      await expect(panel).toContainText("Google Docs is not configured");
-    }
+    await expect(panel.getByRole("status")).toHaveText("See your calendar in the workspace and export messages as Google Docs");
   } finally { await page.close(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });

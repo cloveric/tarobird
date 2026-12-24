@@ -3,7 +3,7 @@ import { stat } from "node:fs/promises";
 import { readHubConfig } from "../hub/config.js";
 import { JsonStore } from "../state/json-store.js";
 import { withFileMutex } from "../state/file-mutex.js";
-import { readOAuthClient, type OAuthClient } from "./auth.js";
+import { parseOAuthClient, readOAuthClient, type OAuthClient } from "./auth.js";
 import { GoogleDocsError, googleDocsErrorCode } from "./errors.js";
 import type { GoogleDocs } from "./client.js";
 import type { GoogleDocsStatus } from "../client-protocol/google-docs.js";
@@ -29,7 +29,15 @@ export async function googleDocsClient(directory: string, explicit?: string): Pr
   return readClient(config.gdocs?.clientFile ?? path.join(directory, "google-oauth-client.json"));
 }
 export async function configureGoogleDocs(directory: string, file: string): Promise<void> {
-  const client = await readClient(path.resolve(file));
+  await storeGoogleClient(directory, await readClient(path.resolve(file)));
+}
+/** `value` is the content of the file Google offers for a Desktop app. */
+export async function importGoogleClient(directory: string, value: unknown): Promise<void> {
+  let client: OAuthClient;
+  try { client = parseOAuthClient(value); } catch { throw new GoogleDocsError("google_docs_config_invalid"); }
+  await storeGoogleClient(directory, client);
+}
+async function storeGoogleClient(directory: string, client: OAuthClient): Promise<void> {
   await withFileMutex(path.join(directory, "gdocs-config"), () => new JsonStore(managedFile(directory)).write({ installed: client }));
 }
 export async function googleDocsStatus(open: () => Promise<GoogleDocs>): Promise<GoogleDocsStatus> {

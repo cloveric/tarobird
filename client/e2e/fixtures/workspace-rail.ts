@@ -8,6 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import { HubServer } from "../../../src/hub/server.js";
 import { RunJournal } from "../../../src/hub/run-journal.js";
+import type { FakeGoogle } from "../../../tests/fixtures/fake-google.js";
+import type { FakeLinks } from "../../../tests/fixtures/ics.js";
 import { hashSecret } from "../../../src/hub/auth.js";
 import { networkId } from "../../../src/hub/private-network.js";
 import { networkManifestSchema } from "../../../src/client-protocol/private-network.js";
@@ -33,9 +35,10 @@ export interface Fixture {
   hub: HubServer; root: string; ids: Record<string, string>; mainTitle: string;
 }
 
-export async function makeHub(locale: Locale, opts: { member?: boolean } = {}): Promise<Fixture> {
+export async function makeHub(locale: Locale, opts: { member?: boolean; google?: (stateDir: string) => FakeGoogle; links?: FakeLinks } = {}): Promise<Fixture> {
   const root = await mkdtemp(path.join(os.tmpdir(), "ws-look-"));
-  const hub = await HubServer.start({ stateDir: path.join(root, "hub"), clientDir: path.resolve("dist") });
+  const google = opts.google?.(path.join(root, "hub"));
+  const hub = await HubServer.start({ stateDir: path.join(root, "hub"), clientDir: path.resolve("dist"), ...(google ? { googleCalendar: google.open } : {}), ...(opts.links ? { calendarLink: opts.links.read } : {}) });
   await hub.profile.update({ name: HOST, revision: 0 });
   for (const [id, name, engine, model] of [
     ["bot_arch", "Architect", "claude", "claude-sonnet-4-6"],

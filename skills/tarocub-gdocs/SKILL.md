@@ -8,7 +8,7 @@ description: Create or update Google Docs from a TaroBot Gateway turn using the 
 Use when a user requests a Google document or a Gateway answer needs a document
 artifact. Run `tarobot gdocs status` first. It checks local configuration and
 saved authorization, not live Google access. For missing configuration, point the
-owner to **Settings → General → Google Docs**. The owner must enable Google Docs
+owner to **Settings → General → Google account**, where they can also sign in. The owner must enable Google Docs
 API, configure OAuth consent, download a **Desktop app** OAuth JSON to the host,
 and run `tarobot gdocs configure --client-file /private/installed-app.json` followed
 by `tarobot gdocs auth`. This is not a normal API key. Open the printed authorization

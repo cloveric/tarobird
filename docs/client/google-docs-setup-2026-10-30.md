@@ -75,7 +75,7 @@ part of this fix. Live OAuth consent and a real document write/read-back remain
 pending owner setup. Browser coverage is not physical-device acceptance. The
 source change is not a release or an update of the installed App/CLI.
 
-Setup steps: [operations](operations.md#google-docs) and the bundled
+Setup steps: [operations](operations.md#google-account) and the bundled
 [Google Docs skill](../../skills/tarocub-gdocs/SKILL.md).
 
 ## Mobile setup guidance, 2026-10-31

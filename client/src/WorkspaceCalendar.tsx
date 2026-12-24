@@ -1,0 +1,385 @@
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type Ref } from "react";
+import { AlignLeft, ArrowLeft, ArrowUpRight, CalendarDays, ChevronLeft, ChevronRight, Clock, MapPin, Plus, Repeat, Trash2 } from "lucide-react";
+import { CALENDAR_EVENTS_LIMIT, CALENDAR_NOTES_LIMIT, CALENDAR_TITLE_LIMIT } from "../../src/client-protocol/calendar.js";
+import type { HubConnection } from "./connection.js";
+import googleMark from "./assets/google-g.svg";
+import { addDays, addMonths, coveredDays, dayOf, eventsOn, firstWeekday, isOver, monthGrid, monthOf, nextToday, sameDateIn, startOfDay, timeOf, upcoming, weekMarks } from "./calendar-dates.js";
+import { changeDraft, draftChanges, draftProblem, draftTime, editDraft, feedEntry, googleEntry, isReadOnly, moveDraft, newDraft, rebaseDraft, tooLong, type CalendarDraft, type CalendarEntry, type DraftFields } from "./calendar-draft.js";
+import { feedErrorText, feedName, outlookAddress, useFeedEvents, type FollowedCalendar } from "./calendar-feeds.js";
+import { CalendarSourcesDialog, FeedMark, FollowDialog, OutlookMark } from "./CalendarSources.js";
+import { showCalendar, useHiddenCalendars } from "./calendar-visibility.js";
+import { CalendarSync, liveCalendarEvents, readCalendar, removeCalendarEvent, saveCalendarEvent, subscribeCalendarRecords } from "./calendar-store.js";
+import { errorCode, googleErrorText } from "./google-account.js";
+import { CONSOLE, GoogleDialog, openGooglePage } from "./GoogleConnect.js";
+import { createGoogleEvent, deviceTimeZone, readGoogleEvent, removeGoogleEvent, updateGoogleEvent, useGoogleEvents, useGoogleHost, type CalendarHost } from "./google-events.js";
+import { formatList, localeIntlTag, t, useLocale } from "./i18n.js";
+import "./workspace-calendar.css";
+
+export type { CalendarHost } from "./google-events.js";
+type CalendarView = { day: string; list: "day" | "next"; draft?: CalendarDraft };
+/** There is one calendar, so what is open in it is one thing too: it stays when the person looks
+ * at another tab, closes the rail or goes to another conversation in between. */
+const open: { view?: CalendarView; /** The day it was looked at last. */ on?: string; listeners: Set<() => void> } = { listeners: new Set() };
+function readView(): CalendarView { return open.view ??= { day: dayOf(Date.now()), list: "day" }; }
+function changeView(next: (view: CalendarView) => CalendarView): void {
+  open.view = next(readView());
+  for (const listener of [...open.listeners]) listener();
+}
+const subscribeView = (listener: () => void) => { open.listeners.add(listener); return () => { open.listeners.delete(listener); }; };
+/** On a new day the calendar opens at that day again, unless something is being written. */
+function greetView(): void {
+  const today = dayOf(Date.now()), stale = open.on !== today && !readView().draft;
+  open.on = today;
+  if (stale && readView().day !== today) changeView(view => ({ ...view, day: today }));
+}
+const UPCOMING_DAYS = 90, CLOCK_MS = 20_000, FRESH_MS = 1600, NO_HOSTS: readonly CalendarHost[] = [];
+
+function useNow(): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const tick = () => setNow(Date.now()), timer = setInterval(tick, CLOCK_MS);
+    document.addEventListener("visibilitychange", tick);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", tick); };
+  }, []);
+  return now;
+}
+
+const at = (day: string) => new Date(startOfDay(day));
+const dateText = (day: string, locale: string, options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(localeIntlTag(locale), options).format(at(day));
+const longDate = (day: string, locale: string) => dateText(day, locale, { month: "long", day: "numeric", weekday: "short", ...(day.slice(0, 4) === dayOf(Date.now()).slice(0, 4) ? {} : { year: "numeric" }) });
+const nearDay = (day: string, today: string) => day === today ? t("今天") : day === addDays(today, 1) ? t("明天") : day === addDays(today, -1) ? t("昨天") : undefined;
+const titleOf = (entry: CalendarEntry) => entry.title || t("无标题");
+
+/** When an entry takes place, as it reads under one day. */
+function timeOn(entry: CalendarEntry, day: string): { main: string; sub?: string } {
+  const { time } = entry, { from, to } = coveredDays(time);
+  if (time.allDay || day > from && day < to) return { main: t("全天") };
+  if (from === to) return { main: timeOf(time.from), sub: time.to > time.from ? timeOf(time.to) : undefined };
+  return day === from ? { main: timeOf(time.from), sub: t("开始") } : { main: timeOf(time.to), sub: t("结束") };
+}
+function soon(entry: CalendarEntry, now: number): string | undefined {
+  if (entry.time.allDay) return undefined;
+  const minutes = Math.ceil((entry.time.from - now) / 60_000);
+  return minutes <= 0 ? t("正在进行") : minutes < 60 ? t("{0} 分钟后", minutes) : minutes < 12 * 60 ? t("{0} 小时后", Math.round(minutes / 60)) : undefined;
+}
+
+function Month({ day, today, entries, browse, choose, add }: { day: string; today: string; entries: readonly CalendarEntry[]; browse: (day: string) => void; choose: (day: string) => void; /** On the chosen day: a first click on a neighbouring month has already turned the page. */ add: () => void }) {
+  const locale = useLocale(), month = monthOf(day), firstDay = firstWeekday(navigator.language, locale === "zh" ? 1 : 0);
+  const days = useMemo(() => monthGrid(month, firstDay), [month, firstDay]);
+  const weeks = useMemo(() => Array.from({ length: 6 }, (_, index) => { const week = days.slice(index * 7, index * 7 + 7); return { week, marks: weekMarks(week, entries) }; }), [days, entries]);
+  const grid = useRef<HTMLDivElement>(null), follow = useRef(false), sheet = useRef<HTMLDivElement>(null), turned = useRef(month), chosen = days.indexOf(day);
+  // Another month comes in from the side it lies on.
+  useLayoutEffect(() => {
+    const before = turned.current;
+    turned.current = month;
+    if (before === month || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    sheet.current?.animate([{ transform: `translateX(${month > before ? 22 : -22}px)`, opacity: .2 }, { transform: "none", opacity: 1 }], { duration: 220, easing: "cubic-bezier(.16,1,.3,1)" });
+  }, [month]);
+  useLayoutEffect(() => {
+    if (!follow.current) return;
+    follow.current = false;
+    grid.current?.querySelector<HTMLButtonElement>('button[tabindex="0"]')?.focus({ preventScroll: true });
+  }, [day]);
+  const onKeyDown = (event: ReactKeyboardEvent) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const column = days.indexOf(day) % 7;
+    const next = event.key === "ArrowLeft" ? addDays(day, -1) : event.key === "ArrowRight" ? addDays(day, 1) : event.key === "ArrowUp" ? addDays(day, -7) : event.key === "ArrowDown" ? addDays(day, 7)
+      : event.key === "Home" ? addDays(day, -column) : event.key === "End" ? addDays(day, 6 - column)
+        : event.key === "PageUp" ? sameDateIn(day, addMonths(month, -1)) : event.key === "PageDown" ? sameDateIn(day, addMonths(month, 1)) : undefined;
+    if (!next) return;
+    event.preventDefault();
+    follow.current = next !== day;
+    browse(next);
+  };
+  return <div className="calendar-month" role="grid" aria-label={dateText(day, locale, { year: "numeric", month: "long" })} ref={grid} onKeyDown={onKeyDown}>
+    <div className="calendar-weekdays" role="row">{days.slice(0, 7).map(date => <span key={date} role="columnheader" aria-label={dateText(date, locale, { weekday: "long" })}>{dateText(date, locale, { weekday: locale === "zh" ? "narrow" : "short" })}</span>)}</div>
+    <div className="calendar-weeks" role="rowgroup" ref={sheet}><i className="calendar-ring" aria-hidden="true" style={{ "--column": chosen % 7, "--row": Math.floor(chosen / 7) } as CSSProperties}/>
+    {weeks.map(({ week, marks }, row) => <div key={row} className="calendar-week" role="row">{week.map((date, index) => {
+      const { bars, dots } = marks[index]!, count = bars.filter(Boolean).length + dots ? eventsOn(entries, date).length : 0;
+      return <div key={index} role="gridcell" aria-selected={date === day} className="calendar-cell">
+        <button type="button" className={`calendar-day${monthOf(date) === month ? "" : " is-outside"}${date < today ? " is-past" : ""}`} tabIndex={date === day ? 0 : -1}
+          aria-current={date === today ? "date" : undefined} aria-label={`${dateText(date, locale, { month: "long", day: "numeric", weekday: "long" })}${count ? t("，{0} 项日程", count) : ""}`}
+          onClick={event => { if (event.detail < 2) choose(date); }} onDoubleClick={add}>
+          <span className="calendar-number">{Number(date.slice(8))}</span>
+          <span className="calendar-marks" aria-hidden="true">
+            {bars.map((bar, lane) => <i key={lane} className={bar ? `is-bar${bar.starts ? " is-start" : ""}${bar.ends ? " is-end" : ""}` : undefined}/>)}
+            <span>{Array.from({ length: dots }, (_, dot) => <b key={dot}/>)}</span>
+          </span>
+        </button>
+      </div>;
+    })}</div>)}</div>
+  </div>;
+}
+
+/** One line under the title: where it is, or how its notes begin. Rules that only separate say nothing. */
+const detailOf = ({ place, notes }: CalendarEntry) => place || notes.split("\n").find(line => /[\p{L}\p{N}]/u.test(line))?.trim();
+function SourceMark({ entry, size = 12 }: { entry: CalendarEntry; size?: number }) {
+  if (entry.google) return <img src={googleMark} width={size} height={size} alt="Google" title={t("来自 Google 日历")} draggable={false}/>;
+  return entry.feed ? <span role="img" aria-label={feedName(entry.feed)} title={t("来自 {0}", feedName(entry.feed))}><FeedMark kind={entry.feed.kind} size={size}/></span> : null;
+}
+/** `back`: it was opened from the list of sources and leads back there. */
+type Dialog = { view: "sources" | "google" | "outlook" | "link"; back?: boolean };
+type Rows = { now: number; open: (entry: CalendarEntry) => void; /** Was saved a moment ago. */ fresh?: string };
+function EntryRow({ entry, day, now, next, open, fresh }: Rows & { entry: CalendarEntry; day: string; next?: boolean }) {
+  const { main, sub } = timeOn(entry, day), over = isOver(entry.time, now), when = next ? soon(entry, now) : undefined, detail = detailOf(entry);
+  return <li><button type="button" className={`calendar-entry${over ? " is-over" : ""}${fresh === entry.id ? " is-fresh" : ""}`} data-entry={entry.id} onClick={() => open(entry)}>
+    <span className="calendar-entry-time"><span>{main}</span>{sub && <small>{sub}</small>}</span>
+    <span className={`calendar-entry-line${entry.time.allDay ? " is-all-day" : ""}`} aria-hidden="true"/>
+    <span className="calendar-entry-text"><strong>{titleOf(entry)}</strong>{detail && <small>{detail}</small>}</span>
+    {when && <em>{when}</em>}
+    {(entry.google || entry.feed) && <span className="calendar-entry-source"><SourceMark entry={entry}/></span>}
+  </button></li>;
+}
+
+function Day({ day, today, now, entries, open, fresh, add }: Rows & { day: string; today: string; entries: readonly CalendarEntry[]; add: () => void }) {
+  const list = useMemo(() => eventsOn(entries, day), [entries, day]);
+  if (!list.length) return <div className="calendar-empty"><CalendarDays size={22} strokeWidth={1.5} aria-hidden="true"/><p>{day === today ? t("今天没有日程") : t("这天没有日程")}</p><button type="button" className="calendar-quiet" onClick={add}>{t("添加日程")}</button></div>;
+  const next = day === today ? nextToday(entries, now) : undefined;
+  // The line of the present moment stands before the first timed entry that has not started.
+  const nowAt = day === today ? list.findIndex(entry => !entry.time.allDay && entry.time.from > now) : -1;
+  const line = <li className="calendar-now" aria-label={t("现在 {0}", timeOf(now))}><span aria-hidden="true">{timeOf(now)}</span></li>;
+  return <ul className="calendar-entries">
+    {list.map((entry, index) => <Fragment key={entry.id}>{index === nowAt && line}<EntryRow entry={entry} day={day} now={now} next={entry === next} open={open} fresh={fresh}/></Fragment>)}
+    {day === today && nowAt < 0 && list.some(entry => !entry.time.allDay) && line}
+  </ul>;
+}
+
+function Upcoming({ today, now, entries, open, fresh }: Rows & { today: string; entries: readonly CalendarEntry[] }) {
+  const locale = useLocale(), days = useMemo(() => upcoming(entries, now, UPCOMING_DAYS), [entries, now]);
+  if (!days.length) return <div className="calendar-empty"><CalendarDays size={22} strokeWidth={1.5} aria-hidden="true"/><p>{t("接下来 {0} 天没有日程", UPCOMING_DAYS)}</p></div>;
+  const next = nextToday(entries, now);
+  return <ol className="calendar-days">{days.map(({ day, events }) => <li key={day}>
+    <h4><strong>{nearDay(day, today) ?? dateText(day, locale, { month: "short", day: "numeric" })}</strong><span>{nearDay(day, today) ? dateText(day, locale, { month: "short", day: "numeric", weekday: "short" }) : dateText(day, locale, { weekday: "short", ...(day.slice(0, 4) === today.slice(0, 4) ? {} : { year: "numeric" }) })}</span></h4>
+    <ul className="calendar-entries">{events.map(entry => <EntryRow key={entry.id} entry={entry} day={day} now={now} next={entry === next} open={open} fresh={fresh}/>)}</ul>
+  </li>)}</ol>;
+}
+
+function Reading({ entry }: { entry: CalendarEntry }) {
+  const locale = useLocale(), { from, to } = coveredDays(entry.time), one = from === to;
+  const clock = (moment: number | string) => typeof moment === "number" ? ` ${timeOf(moment)}` : "";
+  return <div className="calendar-reading">
+    <h3>{titleOf(entry)}</h3>
+    <p><Clock size={15} aria-hidden="true"/><span>{one && entry.time.allDay ? `${longDate(from, locale)} · ${t("全天")}` : one ? `${longDate(from, locale)} ${timeOf(entry.time.from as number)} – ${timeOf(entry.time.to as number)}` : `${longDate(from, locale)}${clock(entry.time.from)} – ${longDate(to, locale)}${clock(entry.time.to)}`}</span></p>
+    {entry.place && <p><MapPin size={15} aria-hidden="true"/><span>{entry.place}</span></p>}
+    {entry.repeats && <p><Repeat size={15} aria-hidden="true"/><span>{t("重复日程")}</span></p>}
+    {entry.notes.trim() && <p><AlignLeft size={15} aria-hidden="true"/><span className="is-notes">{entry.notes.trim()}</span></p>}
+    {entry.feed && <p><CalendarDays size={15} aria-hidden="true"/><span className="calendar-reading-source"><FeedMark kind={entry.feed.kind} size={13}/>{feedName(entry.feed)}</span></p>}
+    {entry.google && <a href={entry.google.link} target="_blank" rel="noopener noreferrer"><img src={googleMark} width={14} height={14} alt="" draggable={false}/>{t("在 Google 日历中打开")}<ArrowUpRight size={13} aria-hidden="true"/></a>}
+    {entry.feed?.kind === "outlook" && <a href={outlookAddress(entry.feed.host)} target="_blank" rel="noopener noreferrer"><OutlookMark/>{t("打开 Outlook")}<ArrowUpRight size={13} aria-hidden="true"/></a>}
+    <small>{entry.google ? t("有其他参与者或由 Google 生成的日程，请在 Google 日历里修改。") : entry.feed?.kind === "outlook" ? t("请在 Outlook 里修改，稍后这里会更新。") : t("请在原来的日历里修改，稍后这里会更新。")}</small>
+  </div>;
+}
+
+function Editor({ draft, google, names, change, close, saved }: {
+  draft: CalendarDraft; google?: CalendarHost; names: string; change: (draft: CalendarDraft) => void; close: () => void;
+  /** Goes to the day of what was saved. */
+  saved: (day: string) => void;
+}) {
+  useLocale();
+  const id = useId(), title = useRef<HTMLInputElement>(null), form = useRef<HTMLFormElement>(null), bin = useRef<HTMLButtonElement>(null), asked = useRef(false);
+  const [busy, setBusy] = useState(false), [error, setError] = useState<string>(), [removing, setRemoving] = useState(false), [checked, setChecked] = useState(false);
+  const alive = useRef(true);
+  const { fields, entry } = draft, repeats = !!entry?.repeats, problem = draftProblem(fields);
+  useEffect(() => { alive.current = true; (entry ? form : title).current?.focus({ preventScroll: true }); return () => { alive.current = false; }; }, []);
+  // Under a month in a low window the form, or the question at its end, would open out of sight.
+  useEffect(() => { form.current?.scrollIntoView({ block: "nearest" }); }, []);
+  useLayoutEffect(() => {
+    if (removing) form.current?.lastElementChild?.scrollIntoView({ block: "nearest" });
+    else if (asked.current && !form.current?.contains(document.activeElement)) bin.current?.focus({ preventScroll: true });
+    asked.current = removing;
+  }, [removing]);
+  const set = (values: Partial<DraftFields>) => { setError(undefined); change({ ...draft, fields: changeDraft(fields, values) }); };
+  const run = async (work: () => Promise<void>, done: () => void) => {
+    if (busy) return;
+    setBusy(true); setError(undefined);
+    // It also ends when the person looks at another tab meanwhile.
+    try { await work(); done(); }
+    catch (reason) {
+      let code = errorCode(reason);
+      if (code === "google_event_changed" && entry?.google && google) {
+        // The form takes over what is in Google now, so that saving again changes only what the person changed.
+        try { const event = await readGoogleEvent(google.connection, entry.google.id); change(rebaseDraft(draft, googleEntry(event))); }
+        catch (again) { code = errorCode(again); }
+      }
+      if (alive.current) { setError(code); setRemoving(false); }
+    } finally { if (alive.current) setBusy(false); }
+  };
+  const save = () => {
+    setChecked(true);
+    const time = draftTime(fields);
+    if (problem || !time || tooLong(fields, draft.opened)) return;
+    const day = coveredDays(time).from, plain = { title: fields.title.trim(), notes: fields.notes, time };
+    if (!draft.google) {
+      if (!entry && liveCalendarEvents(readCalendar()).length >= CALENDAR_EVENTS_LIMIT) { setError("calendar_limit"); return; }
+      const now = entry && liveCalendarEvents(readCalendar()).find(event => event.id === entry.id), changes = draftChanges(draft);
+      // Only the person's own changes, on top of what another device may have saved. Deleted there meanwhile, it becomes a new entry.
+      if (now) { if (changes) saveCalendarEvent({ ...now, ...changes }); }
+      else saveCalendarEvent({ id: entry ? newDraft(day, 0, false).id : draft.id, ...plain });
+      saved(day);
+      return;
+    }
+    if (!google) { setError("google_sign_in_required"); return; }
+    const { connection } = google, timeZone = deviceTimeZone();
+    if (!entry) { void run(() => createGoogleEvent(connection, { id: draft.id, ...plain, timeZone }), () => saved(day)); return; }
+    const changes = draftChanges(draft);
+    if (!changes) { close(); return; }
+    void run(() => updateGoogleEvent(connection, { id: entry.google!.id, etag: entry.google!.etag, timeZone, ...changes }), () => saved(day));
+  };
+  const remove = () => {
+    if (!entry) return;
+    if (!entry.google) { removeCalendarEvent(entry.id); close(); return; }
+    if (!google) { setError("google_sign_in_required"); return; }
+    void run(() => removeGoogleEvent(google.connection, { id: entry.google!.id, etag: entry.google!.etag }), close);
+  };
+  const shown = problem === "order" || checked && problem ? problem === "title" ? t("请填写标题") : problem === "time" ? t("请填写日期和时间") : t("结束早于开始") : undefined;
+  const readOnly = !!entry && isReadOnly(entry);
+  return <form ref={form} tabIndex={-1} className="calendar-editor" aria-label={entry ? t("日程详情") : t("新建日程")} aria-busy={busy} noValidate onSubmit={event => { event.preventDefault(); save(); }}
+    onKeyDown={event => {
+      if (event.nativeEvent.isComposing) return;
+      if (event.key === "Escape") { event.preventDefault(); if (removing) setRemoving(false); else if (!busy) close(); }
+      else if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !readOnly) { event.preventDefault(); save(); }
+    }}>
+    <header><button type="button" className="icon-button" aria-label={t("返回日历")} title={t("返回日历")} disabled={busy} onClick={close}><ArrowLeft size={16}/></button><span>{entry ? readOnly ? t("日程详情") : t("编辑日程") : t("新建日程")}</span></header>
+    {readOnly ? <Reading entry={entry!}/> : <fieldset disabled={busy}>
+      <input ref={title} className="calendar-title" aria-label={t("标题")} placeholder={t("标题")} value={fields.title} maxLength={Math.max(CALENDAR_TITLE_LIMIT, draft.opened.title.length)} aria-invalid={checked && problem === "title" || undefined} onChange={event => set({ title: event.target.value })}/>
+      <div className="calendar-field"><Clock size={15} aria-hidden="true"/><div className="calendar-times">
+        <label className="calendar-switch"><span>{t("全天")}</span><input type="checkbox" role="switch" checked={fields.allDay} onChange={event => set({ allDay: event.target.checked })}/><i aria-hidden="true"/></label>
+        <div className="calendar-time-row"><span id={`${id}-from`}>{t("开始")}</span><input type="date" max="9999-12-31" aria-label={t("开始日期")} value={fields.fromDay} onChange={event => set({ fromDay: event.target.value })}/>{!fields.allDay && <input type="time" aria-label={t("开始时间")} value={fields.fromTime} onChange={event => set({ fromTime: event.target.value })}/>}</div>
+        <div className="calendar-time-row"><span id={`${id}-to`}>{t("结束")}</span><input type="date" max="9999-12-31" aria-label={t("结束日期")} value={fields.toDay} aria-invalid={problem === "order" || undefined} onChange={event => set({ toDay: event.target.value })}/>{!fields.allDay && <input type="time" aria-label={t("结束时间")} value={fields.toTime} aria-invalid={problem === "order" || undefined} onChange={event => set({ toTime: event.target.value })}/>}</div>
+      </div></div>
+      {repeats && <div className="calendar-field"><Repeat size={15} aria-hidden="true"/><p>{t("重复日程，修改只影响这一次")}</p></div>}
+      {entry?.place && <div className="calendar-field"><MapPin size={15} aria-hidden="true"/><p>{entry.place}</p></div>}
+      <div className="calendar-field"><AlignLeft size={15} aria-hidden="true"/><textarea rows={3} aria-label={t("备注")} placeholder={t("备注")} value={fields.notes} maxLength={Math.max(CALENDAR_NOTES_LIMIT, draft.opened.notes.length)} onChange={event => set({ notes: event.target.value })}/></div>
+      <div className="calendar-field"><CalendarDays size={15} aria-hidden="true"/>{!entry && google ? <div className="calendar-choice" role="group" aria-label={t("保存到")}>
+        <button type="button" aria-pressed={draft.google} onClick={() => change({ ...draft, google: true })}><img src={googleMark} width={13} height={13} alt="" draggable={false}/>{t("Google 日历")}</button>
+        <button type="button" aria-pressed={!draft.google} onClick={() => change({ ...draft, google: false })}>TaroBird</button>
+      </div> : <p>{draft.google ? <><img src={googleMark} width={13} height={13} alt="" draggable={false}/>{t("Google 日历")}</> : t("保存在你的主机上")}</p>}</div>
+      {!draft.google && google && !entry && <p className="calendar-hint">{t("只存在你的主机上：{0}", names)}</p>}
+    </fieldset>}
+    {(shown || error) && <p className="calendar-error" role="alert">{error === "calendar_limit" ? t("日程已达 {0} 条上限，请先删除一些。", CALENDAR_EVENTS_LIMIT) : error ? googleErrorText(error) : shown}</p>}
+    {!readOnly && (removing ? <div className="calendar-remove" role="group" aria-label={t("删除这条日程？")}><p>{repeats ? t("只删除这一次？其余重复日程会保留。") : t("删除这条日程？")}</p>
+      <button type="button" autoFocus disabled={busy} onClick={() => setRemoving(false)}>{t("取消")}</button><button type="button" className="text-danger" disabled={busy} onClick={remove}>{busy ? t("正在删除…") : t("删除")}</button></div>
+      : <footer>{entry && <button ref={bin} type="button" className="icon-button" aria-label={t("删除日程")} title={t("删除日程")} disabled={busy} onClick={() => setRemoving(true)}><Trash2 size={15}/></button>}
+        <button type="button" disabled={busy} onClick={close}>{t("取消")}</button><button type="submit" className="primary" disabled={busy}>{busy ? t("正在保存…") : t("保存")}</button></footer>)}
+  </form>;
+}
+
+/** Says what is wrong with Google and offers the one step that helps. */
+function Failure({ code, manage, again }: { code: string; manage: () => void; again: () => void }) {
+  useLocale();
+  const signIn = code === "google_sign_in_expired" || code === "google_sign_in_required";
+  return <p className="calendar-error" role="alert">{googleErrorText(code)} {code === "google_calendar_api_disabled" && <button type="button" onClick={() => { void openGooglePage(CONSOLE.calendar); }}>{t("去启用")}</button>}
+    <button type="button" onClick={signIn ? manage : again}>{signIn ? t("查看连接") : t("重试")}</button></p>;
+}
+
+/** Which calendars are shown together, and the way to connect more. */
+function Sources({ hosts, google, feeds, manage, button }: { hosts: readonly CalendarHost[]; google?: CalendarHost; feeds: readonly FollowedCalendar[]; manage: () => void; button: Ref<HTMLButtonElement> }) {
+  useLocale();
+  const reachable = hosts.some(host => host.connection.calendarAvailable), connected = !!google || feeds.length > 0;
+  const marks = [...google || !connected ? [<img key="google" src={googleMark} width={14} height={14} alt="" draggable={false}/>] : [], ...feeds.some(feed => feed.kind === "outlook") || !connected ? [<OutlookMark key="outlook"/>] : [], ...feeds.some(feed => feed.kind === "link") ? [<FeedMark key="link" kind="link"/>] : []];
+  return <footer className="calendar-sources">
+    <button ref={button} type="button" onClick={manage}><span className="calendar-source-marks" aria-hidden="true">{marks}</span><span>{connected ? t("日历来源") : t("连接 Google 或 Outlook")}</span><ChevronRight size={14} aria-hidden="true"/></button>
+    <p title={formatList(hosts.map(host => host.name))}>{!reachable ? t("已保存在这台设备，连上主机后同步。") : connected ? t("TaroBird 日程存在主机上，其他日程留在原处。") : t("日程保存在你的主机上，所有设备同步。")}</p>
+  </footer>;
+}
+
+/** The owner's calendar in the workspace rail: a month, what is on one day or coming up, and a form in place. */
+export function WorkspaceCalendar({ hosts, current, refresh }: { hosts: readonly CalendarHost[]; /** Host of the open conversation. */ current: HubConnection; refresh: number }) {
+  const locale = useLocale(), now = useNow(), today = dayOf(now);
+  const { day, list, draft } = useSyncExternalStore(subscribeView, readView), month = monthOf(day);
+  useEffect(() => {
+    greetView();
+    const back = () => { if (!document.hidden) greetView(); };
+    document.addEventListener("visibilitychange", back);
+    return () => document.removeEventListener("visibilitychange", back);
+  }, []);
+  const records = useSyncExternalStore(subscribeCalendarRecords, readCalendar, readCalendar);
+  const sync = useRef<CalendarSync>(undefined);
+  useEffect(() => { const running = sync.current = new CalendarSync(hosts.map(host => host.connection)); return () => running.close(); }, [hosts]);
+  const google = useGoogleHost(hosts);
+  // A day more on each side, because Google counts whole days in the calendar's own time zone.
+  const range = useMemo(() => { const days = monthGrid(month, 0); return { from: startOfDay(addDays(days[0]!, -2)), to: startOfDay(addDays(days.at(-1)!, 3)) }; }, [month]);
+  const monthEvents = useGoogleEvents(google, range.from, range.to);
+  const nextEvents = useGoogleEvents(list === "next" ? google : undefined, startOfDay(addDays(today, -1)), startOfDay(addDays(today, UPCOMING_DAYS + 1)));
+  const monthFeeds = useFeedEvents(hosts, range.from, range.to);
+  const nextFeeds = useFeedEvents(list === "next" ? hosts : NO_HOSTS, startOfDay(addDays(today, -1)), startOfDay(addDays(today, UPCOMING_DAYS + 1)));
+  const { feeds } = monthFeeds, hidden = useHiddenCalendars(), googleShown = google && !hidden.has("google");
+  const own = useMemo((): CalendarEntry[] => hidden.has("own") ? [] : liveCalendarEvents(records), [records, hidden]);
+  const merge = (events: typeof monthEvents.events, followed: typeof monthFeeds.events): CalendarEntry[] => [...own, ...googleShown ? events.map(googleEntry) : [], ...followed.filter(({ feed }) => !hidden.has(feed.id)).map(feedEntry)];
+  const monthEntries = useMemo(() => merge(monthEvents.events, monthFeeds.events), [own, googleShown, hidden, monthEvents.events, monthFeeds.events]);
+  const nextEntries = useMemo(() => merge(nextEvents.events, nextFeeds.events), [own, googleShown, hidden, nextEvents.events, nextFeeds.events]);
+  const late = feeds.find(feed => feed.error && !hidden.has(feed.id));
+  const shown = list === "next" ? nextEvents : monthEvents;
+  const refreshed = useRef(refresh);
+  useEffect(() => {
+    if (refreshed.current === refresh) return;
+    refreshed.current = refresh;
+    sync.current?.refresh(); for (const read of [monthEvents, nextEvents, monthFeeds, nextFeeds]) void read.reload(true);
+  }, [refresh, monthEvents, nextEvents, monthFeeds, nextFeeds]);
+
+  const root = useRef<HTMLDivElement>(null), sources = useRef<HTMLButtonElement>(null), back = useRef<string>(undefined), written = useRef(!!draft);
+  const [dialog, setDialog] = useState<Dialog>(), [fresh, setFresh] = useState<string>();
+  useEffect(() => { if (!fresh) return; const timer = setTimeout(() => setFresh(undefined), FRESH_MS); return () => clearTimeout(timer); }, [fresh]);
+  const account = google ?? hosts.find(host => host.local) ?? hosts.find(host => host.connection === current) ?? hosts[0]!;
+  const browse = (next: string) => changeView(old => ({ ...old, day: next, list: "day" }));
+  /** With a form open, a day in the month is the day of that entry. One that was only looked at makes way. */
+  const choose = (next: string) => changeView(old => {
+    const { draft: form } = old, kept = form && (!form.entry || !isReadOnly(form.entry) && draftChanges(form)) ? moveDraft(form, next) : undefined;
+    return { day: next, list: "day", draft: kept };
+  });
+  const add = (date = day) => { back.current = undefined; changeView(old => old.draft ? old : { ...old, day: date, draft: newDraft(date, Date.now(), !!google) }); };
+  const openEntry = (entry: CalendarEntry) => { back.current = entry.id; changeView(old => ({ ...old, draft: editDraft(entry) })); };
+  /** Something else may have been opened while this one was being saved. */
+  const leave = (id: string, day?: string) => changeView(old => old.draft?.id === id ? { ...old, day: day ?? old.day, draft: undefined } : old);
+  // The keyboard goes on where the form was opened from.
+  useLayoutEffect(() => {
+    const closed = written.current && !draft, node = root.current, id = back.current;
+    written.current = !!draft;
+    if (!closed || !node || document.activeElement !== document.body && !node.contains(document.activeElement)) return;
+    back.current = undefined;
+    const from = id === undefined ? null : node.querySelector<HTMLButtonElement>(`[data-entry="${CSS.escape(id)}"]`);
+    if (!node.contains(document.activeElement)) (from ?? node.querySelector<HTMLButtonElement>(".is-agenda > .icon-button"))?.focus({ preventScroll: true });
+  }, [draft]);
+  const names = formatList(hosts.map(host => host.name));
+  const heading = new Intl.DateTimeFormat(localeIntlTag(locale), { year: "numeric", month: "long" }).formatToParts(at(day));
+
+  return <div className="workspace-calendar" ref={root}><div className="calendar-layout">
+    <section className="calendar-side" aria-label={t("月历")}>
+      <header className="calendar-bar">
+        <h3>{heading.map((part, index) => <span key={index} className={part.type === "month" ? "is-month" : undefined}>{part.value}</span>)}</h3>
+        <button type="button" className="icon-button" aria-label={t("上个月")} title={t("上个月")} onClick={() => browse(sameDateIn(day, addMonths(month, -1)))}><ChevronLeft size={16}/></button>
+        <button type="button" className="calendar-today" disabled={day === today && list === "day"} onClick={() => browse(today)}>{t("今天")}</button>
+        <button type="button" className="icon-button" aria-label={t("下个月")} title={t("下个月")} onClick={() => browse(sameDateIn(day, addMonths(month, 1)))}><ChevronRight size={16}/></button>
+      </header>
+      <Month day={day} today={today} entries={monthEntries} browse={browse} choose={choose} add={() => add()}/>
+    </section>
+    <section className="calendar-main" aria-label={t("日程")}>
+      {draft ? <Editor key={draft.id} draft={draft} google={google} names={names} change={next => changeView(old => old.draft?.id === next.id ? { ...old, draft: next } : old)} close={() => leave(draft.id)} saved={date => {
+        back.current = draft.google && !draft.entry ? `google:${draft.id}` : draft.id;
+        // What was just written must not stay out of sight.
+        showCalendar(draft.google ? "google" : "own", true); setFresh(back.current); leave(draft.id, date);
+      }}/> : <>
+        <header className="calendar-bar is-agenda">
+          <div className="calendar-choice" role="group" aria-label={t("日程范围")}>
+            <button type="button" aria-pressed={list === "day"} onClick={() => changeView(old => ({ ...old, list: "day" }))}>{dateText(day, locale, { month: "short", day: "numeric" })}</button>
+            <button type="button" aria-pressed={list === "next"} onClick={() => changeView(old => ({ ...old, list: "next" }))}>{t("接下来")}</button>
+          </div>
+          {list === "day" && <span>{[nearDay(day, today), dateText(day, locale, { weekday: "short" })].filter(Boolean).join(" · ")}</span>}
+          <button type="button" className="icon-button" aria-label={t("新建日程")} title={t("新建日程")} onClick={() => add()}><Plus size={17}/></button>
+        </header>
+        {googleShown && shown.error && <Failure code={shown.error} manage={() => setDialog({ view: "google" })} again={() => { void shown.reload(); }}/>}
+        {googleShown && shown.truncated && <p className="calendar-hint">{t("Google 日程太多，这里只显示较早的一部分。")}</p>}
+        {(list === "next" ? nextFeeds : monthFeeds).truncated && <p className="calendar-hint">{t("添加的日历日程太多，这里只显示一部分。")}</p>}
+        {late && <p className="calendar-error" role="alert"><strong>{feedName(late)}</strong> {feedErrorText(late.error)} <button type="button" onClick={() => setDialog({ view: "sources" })}>{t("查看")}</button></p>}
+        <div className="calendar-list" aria-busy={shown.loading || (list === "next" ? nextFeeds : monthFeeds).loading}>
+          {list === "day" ? <Day day={day} today={today} now={now} entries={monthEntries} open={openEntry} fresh={fresh} add={() => add()}/> : <Upcoming today={today} now={now} entries={nextEntries} open={openEntry} fresh={fresh}/>}
+        </div>
+        <Sources hosts={hosts} google={google} feeds={feeds} manage={() => setDialog({ view: "sources" })} button={sources}/>
+      </>}
+    </section>
+  </div>
+  {dialog?.view === "sources" && <CalendarSourcesDialog account={account} feeds={feeds} names={names} returnFocus={sources} google={() => setDialog({ view: "google", back: true })} follow={view => setDialog({ view, back: true })} close={() => setDialog(undefined)}/>}
+  {dialog?.view === "google" && <GoogleDialog connection={account.connection} hostName={account.name} local={account.local} returnFocus={sources} close={() => setDialog(dialog.back ? { view: "sources" } : undefined)}/>}
+  {(dialog?.view === "outlook" || dialog?.view === "link") && <FollowDialog kind={dialog.view} account={account} returnFocus={sources} close={() => setDialog({ view: "sources" })}/>}
+  </div>;
+}

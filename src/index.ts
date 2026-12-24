@@ -23,7 +23,7 @@ async function main(): Promise<void> {
  }
  if (command === "gateway") { await (await import("./gateway/worker.js")).runGatewayWorker(args); return; }
  if (command === "relay") { await (await import("./relay/cli.js")).runRelayCli(args); return; }
- if (command === "gdocs") { await (await import("./gdocs/cli.js")).runGoogleDocsCli(args); return; }
+ if (command === "gdocs" || command === "google") { await (await import("./gdocs/cli.js")).runGoogleDocsCli(args); return; }
  if (command === "search-mcp") { await (await import("./runtime/search-mcp-entry.js")).runConfiguredSearchMcp(); return; }
  await (await import("./host-cli/cli.js")).runHostCli(command ? [command, ...args] : []);
 }

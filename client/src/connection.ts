@@ -74,6 +74,7 @@ import { conversationFoldersSchema, emptyConversationFolders, type ConversationF
 import { CONVERSATION_PINS_CAPABILITY, conversationPinsSchema, emptyConversationPins, type ConversationPinsState, type PinScope } from "../../src/client-protocol/conversation-pins.js";
 import { CROSS_HOST_FOLDER_ORDER_CAPABILITY, crossHostFolderOrderSchema, type CrossHostFolderOrderState } from "../../src/client-protocol/cross-host-folder-order.js";
 import { PROJECT_WORK_CAPABILITY, PROJECTS_CAPABILITY, projectLinksSchema, projectsStateSchema, projectRepositoriesSchema, projectWorkSchema, projectWorkspacesSchema, type ProjectLinks, type ProjectRecord, type ProjectRepositories, type ProjectsState, type ProjectWork } from "../../src/client-protocol/projects.js";
+import { CALENDAR_CAPABILITY, calendarStateSchema, type CalendarPart, type CalendarRecord, type CalendarState } from "../../src/client-protocol/calendar.js";
 import { connectionTiming } from "./connection-timing.js";
 import { RoutePerformance, ROUTE_OBSERVATION_MS, ROUTE_DWELL_MS, ROUTE_STABLE_PROBE_MS, ROUTE_CANDIDATE_PROBE_MS } from "./route-performance.js";
 import { rememberRouteTrust } from "./route-trust.js";
@@ -470,6 +471,7 @@ export class HubConnection {
   private readonly livePinChanges = new Map<string, { seq: number; epoch: number }>();
   private crossHostFolderOrderUpdates: Promise<void> = Promise.resolve();
   private crossHostFolderOrderVersion = 0;
+  private readonly calendarListeners = new Set<(part: CalendarPart) => void>();
   private readonly projectListeners = new Set<(state: ProjectsState | undefined) => void>();
   networkKnown?: SignedNetworkManifest;
   networkRemote?: SignedNetworkManifest;
@@ -1290,6 +1292,7 @@ export class HubConnection {
         if (frame.type === "conversation-folders.updated") { await this.acceptConversationFolders(conversationFoldersSchema.parse(frame.folders), generation); return; }
         if (frame.type === "conversation-pins.updated") { await this.acceptConversationPins(conversationPinsSchema.parse(frame.pins), generation); return; }
         if (frame.type === "cross-host-folder-order.updated") { await this.acceptCrossHostFolderOrder(crossHostFolderOrderSchema.parse(frame.order), generation); return; }
+        if (frame.type === "calendar.changed") { for (const listener of [...this.calendarListeners]) listener(frame.google === true ? "google" : frame.feeds === true ? "feeds" : "own"); return; }
         if (frame.type === "projects.invalidated") { for (const listener of this.projectListeners) listener(undefined); return; }
         if (frame.type === "projects.updated") { const projects = projectsStateSchema.parse(frame.projects); for (const listener of this.projectListeners) listener(projects); return; }
         if (frame.type === "conversation.updated") {
@@ -1574,6 +1577,18 @@ export class HubConnection {
       throw error;
     }
   }
+  /** The owner's calendar on this Host, and their Google Calendar when this Host is connected to it. */
+  get calendarAvailable(): boolean {
+    return this.state.status === "online" && !this.closed && !this.isReadOnly && this.state.user?.role === "owner" && !!this.state.hostCapabilities?.includes(CALENDAR_CAPABILITY);
+  }
+  async calendar(): Promise<CalendarState> {
+    return calendarStateSchema.parse(await this.http("/api/calendar", { signal: timeoutSignal(20_000) }));
+  }
+  async saveCalendar(events: readonly CalendarRecord[]): Promise<CalendarState> {
+    return calendarStateSchema.parse(await this.http("/api/calendar", { method: "PATCH", body: JSON.stringify({ events }), signal: timeoutSignal(20_000) }));
+  }
+  /** Entries on this Host changed; or its Google connection or something in Google Calendar; or a calendar it follows by link. */
+  subscribeCalendar(listener: (part: CalendarPart) => void): () => void { this.calendarListeners.add(listener); return () => this.calendarListeners.delete(listener); }
   /** Projects, the Host's repositories and its workspaces are for the Host's owner, from an online Host. */
   get projectsAvailable(): boolean {
     return this.state.status === "online" && !this.closed && !this.isReadOnly && this.state.user?.role === "owner" && !!this.state.hostCapabilities?.includes(PROJECTS_CAPABILITY);

@@ -6,15 +6,23 @@ import type { SecretVault } from "./keychain.js";
 
 export const oauthClientSchema = z.object({ client_id: z.string().min(1), client_secret: z.string().optional() });
 export type OAuthClient = z.infer<typeof oauthClientSchema>;
-const tokenSchema = z.object({ access_token: z.string().min(1), refresh_token: z.string().optional(), expires_in: z.number().positive() });
-const storedSchema = z.object({ refreshToken: z.string().min(1) });
+/** One sign-in covers both; on Google's page a person can still leave one out. */
+export const GOOGLE_SCOPES = {
+  docs: "https://www.googleapis.com/auth/documents",
+  /** Events on calendars the person owns; not their contacts, other people's calendars or settings. */
+  calendar: "https://www.googleapis.com/auth/calendar.events.owned",
+};
+export type GoogleService = keyof typeof GOOGLE_SCOPES;
+const ALL_SCOPES = Object.values(GOOGLE_SCOPES);
+const tokenSchema = z.object({ access_token: z.string().min(1), refresh_token: z.string().optional(), expires_in: z.number().positive(), scope: z.string().optional() });
+// Sign-ins from before the calendar were for documents only and did not say so.
+const storedSchema = z.object({ refreshToken: z.string().min(1), scopes: z.array(z.string()).default([GOOGLE_SCOPES.docs]) });
 function savedToken(raw: string): z.infer<typeof storedSchema> { try { return storedSchema.parse(JSON.parse(raw)); } catch { throw new Error("google_stored_authorization_invalid"); } }
-export async function readOAuthClient(file: string): Promise<OAuthClient> {
-  const raw: unknown = JSON.parse(await readFile(file, "utf8"));
-  return z.object({ installed: oauthClientSchema }).parse(raw).installed;
-}
+/** Only the "Desktop app" kind can return to this computer after signing in. */
+export function parseOAuthClient(value: unknown): OAuthClient { return z.object({ installed: oauthClientSchema }).parse(value).installed; }
+export async function readOAuthClient(file: string): Promise<OAuthClient> { return parseOAuthClient(JSON.parse(await readFile(file, "utf8"))); }
 export class GoogleAuthorization {
-  private access?: { token: string; until: number }; private refreshing?: Promise<string>;
+  private access?: { token: string; until: number; scopes: string[] }; private refreshing?: Promise<string>;
   constructor(readonly client: OAuthClient, readonly vault: SecretVault, readonly fetcher: typeof fetch = fetch) {}
   private async exchange(values: Record<string, string>, signal?: AbortSignal): Promise<z.infer<typeof tokenSchema>> {
     const deadline = AbortSignal.timeout(20_000);
@@ -22,18 +30,27 @@ export class GoogleAuthorization {
     if (!response.ok) throw new Error(`google_oauth_http_${response.status}`);
     return tokenSchema.parse(await response.json());
   }
-  async token(): Promise<string> {
-    if (this.access && this.access.until > Date.now() + 30_000) return this.access.token;
+  async token(service: GoogleService = "docs"): Promise<string> {
+    if (this.access && this.access.until > Date.now() + 30_000 && this.access.scopes.includes(GOOGLE_SCOPES[service])) return this.access.token;
+    const saved = await this.saved();
+    if (!saved?.scopes.includes(GOOGLE_SCOPES[service])) throw new Error("google_authorization_required: run tarobot google auth");
     if (this.refreshing) return this.refreshing;
     const work = (async () => {
-      const raw = await this.vault.read(); if (!raw) throw new Error("google_authorization_required: run tarobot gdocs auth");
-      const saved = savedToken(raw); const token = await this.exchange({ grant_type: "refresh_token", refresh_token: saved.refreshToken });
-      if (token.refresh_token && token.refresh_token !== saved.refreshToken) await this.vault.write(JSON.stringify({ refreshToken: token.refresh_token }));
-      this.access = { token: token.access_token, until: Date.now() + token.expires_in * 1000 }; return token.access_token;
+      const token = await this.exchange({ grant_type: "refresh_token", refresh_token: saved.refreshToken });
+      if (token.refresh_token && token.refresh_token !== saved.refreshToken) await this.vault.write(JSON.stringify({ ...saved, refreshToken: token.refresh_token }));
+      this.access = { token: token.access_token, until: Date.now() + token.expires_in * 1000, scopes: saved.scopes }; return token.access_token;
     })(); this.refreshing = work;
     try { return await work; } finally { this.refreshing = undefined; }
   }
-  async authorized(): Promise<boolean> { const raw = await this.vault.read(); if (!raw) return false; savedToken(raw); return true; }
+  private async saved(): Promise<z.infer<typeof storedSchema> | undefined> { const raw = await this.vault.read(); return raw ? savedToken(raw) : undefined; }
+  /** What the stored sign-in may use. Does not ask Google. */
+  async services(): Promise<Record<GoogleService, boolean>> {
+    const scopes = (await this.saved())?.scopes ?? [];
+    return { docs: scopes.includes(GOOGLE_SCOPES.docs), calendar: scopes.includes(GOOGLE_SCOPES.calendar) };
+  }
+  async authorized(service: GoogleService = "docs"): Promise<boolean> { return (await this.services())[service]; }
+  /** Google refused the access token before its time, for example because the person ended the access in their account. */
+  forgetAccess(): void { this.access = undefined; }
   async logout(): Promise<void> {
     const raw = await this.vault.read();
     if (raw) { const saved = savedToken(raw); const response = await this.fetcher("https://oauth2.googleapis.com/revoke", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ token: saved.refreshToken }), redirect: "error", signal: AbortSignal.timeout(20_000) }); if (!response.ok && response.status !== 400) throw new Error("google_token_revocation_failed"); }
@@ -73,10 +90,13 @@ export class GoogleAuthorization {
         // both credential persistence and the in-memory access token.
         if (phase !== "exchanging") return;
         if (!token.refresh_token) throw new Error("google_refresh_token_missing");
+        // Without a list Google granted exactly what was asked for.
+        const granted = token.scope?.split(" "), scopes = ALL_SCOPES.filter(scope => granted?.includes(scope) ?? true);
+        if (!scopes.length) throw new Error("google_scope_missing");
         phase = "committing"; clearTimeout(timer);
-        await this.vault.write(JSON.stringify({ refreshToken: token.refresh_token })); this.access = { token: token.access_token, until: Date.now() + token.expires_in * 1000 };
+        await this.vault.write(JSON.stringify({ refreshToken: token.refresh_token, scopes })); this.access = { token: token.access_token, until: Date.now() + token.expires_in * 1000, scopes };
         phase = "finished";
-        respond(200, "TaroBird 已完成 Google 文档授权，可以关闭此窗口。", () => finish?.());
+        respond(200, "TaroBird 已连接你的 Google 账号，可以关闭此窗口。\nTaroBird is connected to your Google account. You can close this window.", () => finish?.());
       }).catch(() => {
         if (phase === "finished") return;
         phase = "finished"; respond(500, "Authorization failed. Return to TaroBird and retry.", () => fail?.(new Error("google_authorization_failed")));
@@ -85,7 +105,7 @@ export class GoogleAuthorization {
     await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", () => { server.off("error", reject); resolve(); }); });
     const address = server.address(); if (!address || typeof address === "string") throw new Error("oauth_listener_failed");
     redirect = `http://127.0.0.1:${address.port}/oauth/callback`;
-    const url = new URL("https://accounts.google.com/o/oauth2/v2/auth"); url.search = new URLSearchParams({ client_id: this.client.client_id, redirect_uri: redirect, response_type: "code", scope: "https://www.googleapis.com/auth/documents", code_challenge: challenge, code_challenge_method: "S256", state, access_type: "offline", prompt: "consent" }).toString();
+    const url = new URL("https://accounts.google.com/o/oauth2/v2/auth"); url.search = new URLSearchParams({ client_id: this.client.client_id, redirect_uri: redirect, response_type: "code", scope: ALL_SCOPES.join(" "), code_challenge: challenge, code_challenge_method: "S256", state, access_type: "offline", prompt: "consent" }).toString();
     timer = setTimeout(() => cancel("google_authorization_timeout"), timeoutMs);
     const cleanup = () => { clearTimeout(timer); server.close(); server.closeAllConnections(); };
     void completed.finally(cleanup).catch(() => undefined);

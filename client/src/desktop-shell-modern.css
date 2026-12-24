@@ -1203,9 +1203,9 @@
      keeps the readings aligned with or without quota details. */
   :root:not([data-platform=ios],[data-platform=android],[data-palette=cli])[data-desktop-layout=modern] .app-shell:not(.conversation-pane) > .conversation-workspace-rail {
     & .workspace-tabs {
-      grid-template-columns: repeat(3, minmax(min-content, 1fr));
       margin: 4px 13px 2px;
       padding: 3px;
+      gap: 1px;
       border: 0;
       border-radius: 11px;
       background: color-mix(in srgb, var(--modern-rail-solid) 80%, var(--modern-board-bg));
@@ -1217,16 +1217,14 @@
       border-radius: 8px;
       font-size: 13px;
       color: var(--muted);
+      /* The narrowest rail has to hold four names in every language. */
+      @media (max-width: 960px) { font-size: 12.5px; }
     }
     & .workspace-tab[aria-selected="true"] {
       background: var(--modern-rail-active-bg);
       color: var(--text);
       font-weight: 600;
       box-shadow: 0 1px 3px #00000012;
-    }
-    & .workspace-tab-count:not(.is-active,.is-alert) {
-      padding-inline: 6px;
-      background: color-mix(in srgb, var(--text) 6%, transparent);
     }
     & .workspace-section:has(> .workspace-env-card) > .workspace-section-header .workspace-section-title {
       font-size: 13px;

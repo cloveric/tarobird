@@ -174,21 +174,26 @@ The verified real Codex recovery is on the same computer with its existing CLI
 login/history; it is not evidence of cross-machine engine migration. Daily automated
 backups still snapshot the database only; full bundles are explicit offline operations.
 
-## Google Docs
+## Google account
 
-In **Settings → General → Google Docs**, the host owner can check configuration
-and saved authorization and expand the setup guide. This is a status/help entry;
-the OAuth flow still starts in the host terminal. Phones and other clients use
-the connected host's authorization, rather than each configuring a Google account.
+One Google sign-in serves the workspace calendar and the Google Docs export. In
+**Settings → General → Google account**, or from **Calendars** in the calendar tab,
+the host owner imports the OAuth client file, signs in, and disconnects. Google
+returns to a loopback listener, so the sign-in must be finished in a browser on the
+host computer; from another device the App says so instead of opening Google. Phones
+and other clients use the connected host's authorization. A sign-in made before the
+calendar existed keeps exporting documents and asks for one more consent before it
+shows events.
 
-Enable the Google Docs API in a Google Cloud project, configure its OAuth consent
-screen (including your test user when applicable), and create a **Desktop app**
-OAuth client. Download the JSON to the host. This is OAuth, not a normal API key.
+Enable the Google Calendar API and the Google Docs API in a Google Cloud project,
+configure its OAuth consent screen, and create a **Desktop app** OAuth client. This
+is OAuth, not a normal API key. The same steps work from the host terminal;
+`tarobot gdocs` remains an alias of `tarobot google`:
 
 ```sh
-tarobot gdocs configure --client-file /private/installed-app.json
-tarobot gdocs auth
-tarobot gdocs status
+tarobot google configure --client-file /private/installed-app.json
+tarobot google auth
+tarobot google status
 ```
 
 `configure` validates and imports a private copy into the initialized host's
@@ -228,6 +233,34 @@ References: [Google installed-app OAuth](https://developers.google.com/identity/
 [Desktop client setup](https://developers.google.com/workspace/docs/api/quickstart/python#authorize_credentials_for_a_desktop_application),
 [Docs create](https://developers.google.com/workspace/docs/api/reference/rest/v1/documents/create),
 [Docs batch update and revision guards](https://developers.google.com/workspace/docs/api/reference/rest/v1/documents/batchUpdate).
+
+## Workspace calendar
+
+The calendar tab of the desktop workspace shows three kinds of entries in one month
+and one agenda. Each source can be hidden on this device without disconnecting it.
+
+| Source | Where it is stored | In TaroBird |
+| --- | --- | --- |
+| TaroBird | the host's `hub.sqlite`, per user, included in backups | create, edit, delete |
+| Google | Google; the host keeps no copy on disk | create, edit, delete in the primary calendar |
+| Outlook or another calendar link | the publisher; the host stores only the address | view |
+
+Google and link sources are owner-only. A change to a repeating Google event applies
+to that one date. Google meetings with guests or another organizer are view-only here
+and open in Google Calendar.
+
+An Outlook calendar is followed by the ICS address that Outlook on the web creates
+under **Settings → Shared calendars → Publish a calendar**. This also covers work
+accounts on a company domain, where a sign-in would need the IT administrator to
+approve calendar access first. The administrator can turn publishing off. Anyone who
+has the address can read the published calendar, so treat it like a password. Outlook
+publishes three months back and ahead unless the administrator changes it, and the
+publisher decides how soon a change appears.
+
+The host reads an address over HTTPS from public addresses only, up to 10 MB, and
+keeps the events in memory. It reads an address again after ten minutes or when the
+person refreshes. A repetition rule it cannot read shows its first occurrence only.
+The calendar creates no reminders and no repeating entries.
 
 ## Dual-route listeners and monitoring
 

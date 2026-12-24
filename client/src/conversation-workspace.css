@@ -141,8 +141,7 @@
 }
 
 .workspace-tabs {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  display: flex;
   gap: 4px;
   padding: 6px 12px;
   border-bottom: 1px solid var(--border);
@@ -165,7 +164,10 @@
   border: 1px solid transparent;
   min-width: 0;
   white-space: nowrap;
+  /* Every tab gets its own words and an equal share of what is left. */
+  flex: 1 1 auto;
 }
+.workspace-tab > span:first-child { overflow: hidden; text-overflow: ellipsis; }
 
 .workspace-tab:hover:not(:disabled) {
   color: var(--text);
@@ -177,30 +179,6 @@
   background: var(--bg);
   border-color: var(--border);
   box-shadow: 0 1px 2px #0000000a;
-}
-
-.workspace-tab-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 15px;
-  height: 15px;
-  padding: 0 4px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 600;
-  background: var(--surface);
-  color: var(--grey);
-}
-
-.workspace-tab-count.is-alert {
-  background: color-mix(in srgb, var(--orange) 18%, transparent);
-  color: var(--orange);
-}
-
-.workspace-tab-count.is-active {
-  background: color-mix(in srgb, var(--accent, var(--blue)) 16%, transparent);
-  color: var(--accent, var(--blue));
 }
 
 .workspace-body {
