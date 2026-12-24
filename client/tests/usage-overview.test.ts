@@ -14,7 +14,6 @@ import {
   isDateRangeValid,
   loadUsageProjectGroups,
   parseUsageBotKey,
-  previousUtcMonthKey,
   renameUsageProjectGroup,
   resolveUsageTotalDisplayState,
   saveUsageProjectGroups,
@@ -85,8 +84,8 @@ describe("usage-overview pure aggregation", () => {
     expect(day("2026-12-02")).toMatchObject({ costStatus: "estimated", estimatedCostUsd: 0.12, legacyRequestCount: 0, unpricedRequestCount: 1 });
     // The custom range, the month and the lifetime total agree.
     const expected = { totalCostUsd: 0.5, estimatedCostUsd: 0.12, estimateRatesDate: "2026-12-24", unpricedRequestCount: 1, legacyRequestCount: 7, requestCount: 8 };
-    for (const range of [{ kind: "date_range", startDate: "2026-12-01", endDate: "2026-12-31" }, { kind: "this_month" }, { kind: "all_time" }] as const) {
-      expect(aggregateUsageOverview([snap], [], new Set(), "all", range, new Date("2026-12-10T12:00:00.000Z"))).toMatchObject(expected);
+    for (const range of [{ kind: "date_range", startDate: "2026-12-01", endDate: "2026-12-31" }, { kind: "month", month: "2026-12" }, { kind: "all_time" }] as const) {
+      expect(aggregateUsageOverview([snap], [], new Set(), "all", range)).toMatchObject(expected);
     }
   });
 
@@ -94,8 +93,6 @@ describe("usage-overview pure aggregation", () => {
 
   it("handles UTC month keys including January rollover to previous year December", () => {
     expect(currentUtcMonthKey(now)).toBe("2026-12");
-    expect(previousUtcMonthKey(now)).toBe("2026-11");
-    expect(previousUtcMonthKey(new Date("2026-01-05T00:00:00.000Z"))).toBe("2025-12");
     expect(defaultCustomDateRange(now)).toEqual({ startDate: "2026-12-01", endDate: "2026-12-10" });
     expect(isDateRangeValid("2026-12-01", "2026-12-10")).toBe(true);
     expect(isDateRangeValid("2026-12-11", "2026-12-10")).toBe(false);
@@ -214,8 +211,7 @@ describe("usage-overview pure aggregation", () => {
       },
     ];
 
-    const thisMonth = aggregateUsageOverview(snapshots, hosts, new Set(), "all", { kind: "this_month" }, now);
-    expect(thisMonth.rangeLabel).toBe("2026-12");
+    const thisMonth = aggregateUsageOverview(snapshots, hosts, new Set(), "all", { kind: "month", month: "2026-12" });
     expect(thisMonth.inputTokens).toBe(21000);
     expect(thisMonth.outputTokens).toBe(5500);
     expect(thisMonth.cachedTokens).toBe(5000);
@@ -226,8 +222,7 @@ describe("usage-overview pure aggregation", () => {
     expect(formatUsageUsd(thisMonth.totalCostUsd)).toBe("$0.4000");
     expect(thisMonth.isPartialCost).toBe(false);
 
-    const lastMonth = aggregateUsageOverview(snapshots, hosts, new Set(), "all", { kind: "last_month" }, now);
-    expect(lastMonth.rangeLabel).toBe("2026-11");
+    const lastMonth = aggregateUsageOverview(snapshots, hosts, new Set(), "all", { kind: "month", month: "2026-11" });
     expect(lastMonth.inputTokens).toBe(7000);
     expect(lastMonth.outputTokens).toBe(1800);
     expect(lastMonth.cachedTokens).toBe(700);
@@ -241,7 +236,6 @@ describe("usage-overview pure aggregation", () => {
       new Set(),
       "all",
       { kind: "date_range", startDate: "2026-12-08", endDate: "2026-12-08" },
-      now,
     );
     expect(singleDay.inputTokens).toBe(17000);
     expect(singleDay.outputTokens).toBe(4500);
@@ -255,7 +249,6 @@ describe("usage-overview pure aggregation", () => {
       new Set(),
       "all",
       { kind: "date_range", startDate: "2026-12-01", endDate: "2026-12-05" },
-      now,
     );
     expect(span.inputTokens).toBe(4000);
     expect(span.outputTokens).toBe(1000);
@@ -263,7 +256,7 @@ describe("usage-overview pure aggregation", () => {
     expect(span.totalTokens).toBe(6500);
     expect(span.totalCostUsd).toBe(0.08);
 
-    const allTime = aggregateUsageOverview(snapshots, hosts, new Set(), "all", { kind: "all_time" }, now);
+    const allTime = aggregateUsageOverview(snapshots, hosts, new Set(), "all", { kind: "all_time" });
     expect(allTime.inputTokens).toBe(28000);
     expect(allTime.outputTokens).toBe(7300);
     expect(allTime.cachedTokens).toBe(5700);
@@ -277,8 +270,7 @@ describe("usage-overview pure aggregation", () => {
       hosts,
       new Set([usageBotKey("host-b", "alpha")]),
       "custom",
-      { kind: "this_month" },
-      now,
+      { kind: "month", month: "2026-12" },
     );
     expect(subset.selectedCount).toBe(1);
     expect(subset.inputTokens).toBe(9000);
@@ -355,7 +347,7 @@ describe("usage-overview pure aggregation", () => {
       },
     ];
 
-    const summary = aggregateUsageOverview(snapshots, hosts, new Set(), "all", { kind: "this_month" }, now);
+    const summary = aggregateUsageOverview(snapshots, hosts, new Set(), "all", { kind: "month", month: "2026-12" });
     expect(summary.totalTokens).toBe(13500);
     expect(summary.requestCount).toBe(6);
     expect(summary.unmeteredRequestCount).toBe(3);
@@ -374,8 +366,7 @@ describe("usage-overview pure aggregation", () => {
       hosts,
       new Set([usageBotKey("host-a", "claude-bot")]),
       "custom",
-      { kind: "this_month" },
-      now,
+      { kind: "month", month: "2026-12" },
     );
     expect(claudeOnly.totalCostUsd).toBe(0.125);
     expect(claudeOnly.isPartialCost).toBe(false);
@@ -440,7 +431,7 @@ describe("usage-overview pure aggregation", () => {
     expect(hasUsageLedgerWarning(["usage.last-good.json: invalid"])).toBe(true);
     expect(hasUsageLedgerWarning(["cron-jobs.json: invalid"])).toBe(false);
 
-    const summary = aggregateUsageOverview(snapshots, hosts, new Set(), "all", { kind: "this_month" }, now);
+    const summary = aggregateUsageOverview(snapshots, hosts, new Set(), "all", { kind: "month", month: "2026-12" });
     expect(summary.selectedCount).toBe(3);
     expect(summary.availableSelectedCount).toBe(1);
     expect(summary.unavailableSelectedCount).toBe(2);
@@ -460,7 +451,7 @@ describe("usage-overview pure aggregation", () => {
   it("handles invalid date ranges and empty buckets cleanly", () => {
     const usage = ledger(bucket({ totalInputTokens: 100 }), { "2026-12-05": bucket({ totalInputTokens: 100, requestCount: 1 }) });
     expect(
-      extractUsageBucketForRange(usage, { kind: "date_range", startDate: "2026-12-10", endDate: "2026-12-01" }, now),
+      extractUsageBucketForRange(usage, { kind: "date_range", startDate: "2026-12-10", endDate: "2026-12-01" }),
     ).toBeUndefined();
     const row = computeBotUsageRow(
       {
@@ -476,8 +467,7 @@ describe("usage-overview pure aggregation", () => {
         warnings: [],
       },
       true,
-      { kind: "last_month" },
-      now,
+      { kind: "month", month: "2026-11" },
     );
     expect(row.costStatus).toBe("no_usage");
     expect(row.hasActivity).toBe(false);
@@ -543,7 +533,7 @@ describe("usage-overview pure aggregation", () => {
     ];
 
     // (a) Online Host + offline Host with bots: [] in "all" mode -> partial cost + selectedUnavailableHosts.
-    const allMode = aggregateUsageOverview(snapshots, hosts, new Set(), "all", { kind: "this_month" }, now);
+    const allMode = aggregateUsageOverview(snapshots, hosts, new Set(), "all", { kind: "month", month: "2026-12" });
     expect(allMode.totalCostUsd).toBe(0.25);
     expect(allMode.hasUnavailableSelectedBots).toBe(false);
     expect(allMode.hasUnavailableEmptyHost).toBe(true);
@@ -560,8 +550,7 @@ describe("usage-overview pure aggregation", () => {
       hosts,
       new Set([usageBotKey("host-a", "alpha"), usageBotKey("host-b", "gamma")]),
       "custom",
-      { kind: "this_month" },
-      now,
+      { kind: "month", month: "2026-12" },
     );
     expect(groupWithOfflineHost.hasUnavailableEmptyHost).toBe(true);
     expect(groupWithOfflineHost.unavailableEmptyHostCount).toBe(1);
@@ -574,8 +563,7 @@ describe("usage-overview pure aggregation", () => {
       hosts,
       new Set([usageBotKey("host-a", "alpha")]),
       "custom",
-      { kind: "this_month" },
-      now,
+      { kind: "month", month: "2026-12" },
     );
     expect(hostAOnly.hasUnavailableEmptyHost).toBe(false);
     expect(hostAOnly.unavailableEmptyHostCount).toBe(0);
@@ -588,8 +576,7 @@ describe("usage-overview pure aggregation", () => {
       [{ id: "host-b", name: "workstation", online: false, unavailableReason: "host_offline" }],
       new Set(),
       "all",
-      { kind: "this_month" },
-      now,
+      { kind: "month", month: "2026-12" },
     );
     expect(onlyOfflineEmpty.selectedCount).toBe(0);
     expect(onlyOfflineEmpty.hasUnavailableEmptyHost).toBe(true);
@@ -628,8 +615,7 @@ describe("usage-overview pure aggregation", () => {
       hosts,
       new Set(),
       "all",
-      { kind: "this_month" },
-      now,
+      { kind: "month", month: "2026-12" },
     );
     expect(resolveUsageTotalDisplayState(loadingAndOffline)).toBe("loading");
 
@@ -654,7 +640,6 @@ describe("usage-overview pure aggregation", () => {
       new Set(),
       "all",
       { kind: "date_range", startDate: "2026-12-15", endDate: "2026-12-01" },
-      now,
     );
     expect(resolveUsageTotalDisplayState(invalidRangeOffline)).toBe("invalid_date_range");
   });

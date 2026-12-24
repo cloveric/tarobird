@@ -1,28 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, RefreshCw } from "lucide-react";
-import { botDashboardSchema, legacyUsageRequests, type BotDashboard as Dashboard, type DashboardUsageBucket } from "../../src/client-protocol/dashboard.js";
+import { botDashboardSchema, type BotDashboard as Dashboard } from "../../src/client-protocol/dashboard.js";
 import type { HubConnection } from "./connection.js";
 import { HubHttpError } from "./http-error.js";
 import { DashboardCronList } from "./DashboardCronList.js";
 import { localeIntlTag, t, useLocale } from "./i18n.js";
+import { UsageBotDetail } from "./UsageBotDetail.js";
+import { usageColor } from "./UsageChart.js";
+import { UsageDateError, UsagePeriodPicker, useUsagePeriod } from "./UsagePeriod.js";
+import { earliestUsageMonth } from "./usage-series.js";
+import { usePhoneViewport } from "./usage-viewport.js";
 
-function UsageMetrics({ value }: { value: DashboardUsageBucket | undefined }) {
-  if (!value) return <p className="dashboard-empty">{t("此期间没有用量记录，消耗未知。")}</p>;
-  const measured = value.requestCount > 0 || value.totalInputTokens + value.totalOutputTokens + value.totalCachedTokens > 0;
-  const legacy = legacyUsageRequests(value);
-  const token = (n: number) => measured ? n.toLocaleString() : t("未知");
-  const metrics = [
-    [t("输入 tokens"), token(value.totalInputTokens)], [t("输出 tokens"), token(value.totalOutputTokens)], [t("缓存 tokens"), token(value.totalCachedTokens)],
-    [t("已记录费用"), value.totalCostUsd > 0 || value.reportedCostRequestCount ? `$${value.totalCostUsd.toFixed(4)}` : t("费用未知")],
-    ...(value.estimatedCostUsd ? [[value.estimateRatesDate ? t("按 API 标价估算（核对于 {0}），不计入预算", value.estimateRatesDate) : t("按 API 标价估算，不计入预算"), `$${value.estimatedCostUsd.toFixed(4)}`]] : []),
-    ...(value.unpricedRequestCount ? [[t("缺少价格的轮次"), value.unpricedRequestCount.toLocaleString()]] : []),
-    ...(legacy ? [[t("未区分金额来源的旧记录"), legacy.toLocaleString()]] : []),
-    [t("有用量记录的轮次"), value.requestCount.toLocaleString()], [t("未上报用量的轮次"), value.unmeteredRequestCount.toLocaleString()],
-    [t("每轮平均 tokens"), value.requestCount ? Math.round((value.totalInputTokens + value.totalOutputTokens + value.totalCachedTokens) / value.requestCount).toLocaleString() : t("未知")],
-    [t("缓存占输入与缓存之比"), value.totalInputTokens + value.totalCachedTokens > 0 ? `${(100 * value.totalCachedTokens / (value.totalInputTokens + value.totalCachedTokens)).toFixed(1)}%` : t("未知")],
-  ];
-  return <div className="dashboard-metrics">{metrics.map(([label, amount]) => <div key={label}><small>{label}</small><strong>{amount}</strong></div>)}</div>;
-}
 export function BotDashboard({ connection, botId, name, back, records, statusTab }: {
   connection: HubConnection;
   botId: string;
@@ -34,7 +22,8 @@ export function BotDashboard({ connection, botId, name, back, records, statusTab
   const locale = useLocale();
   const [data, setData] = useState<Dashboard>(), [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const [view, setView] = useState<"status" | "activity" | "cron" | "usage">(statusTab ? "status" : "activity");
-  const [period, setPeriod] = useState<"daily" | "monthly" | "total">("daily"), [selected, setSelected] = useState("");
+  const generatedAt = data?.generatedAt, now = useMemo(() => generatedAt ? new Date(generatedAt) : new Date(), [generatedAt]);
+  const period = useUsagePeriod(now), phone = usePhoneViewport();
   const sequence = useRef(0);
   const date = useMemo(() => {
     const formats = new Map<string, Intl.DateTimeFormat>();
@@ -67,10 +56,6 @@ export function BotDashboard({ connection, botId, name, back, records, statusTab
     void load();
     return () => { sequence.current++; };
   }, [botId, connection, showingStatus]);
-  const currentPeriod = new Date().toISOString().slice(0, period === "monthly" ? 7 : 10);
-  const periodKey = selected || currentPeriod;
-  const buckets = period === "total" ? {} : data?.usage?.[period] ?? {};
-  const periodKeys = [...new Set([currentPeriod, periodKey, ...Object.keys(buckets)])].sort().reverse();
   const status = showingStatus ? statusTab : undefined;
   return <div className="bot-dashboard">
     <div className="dashboard-heading">
@@ -103,12 +88,12 @@ export function BotDashboard({ connection, botId, name, back, records, statusTab
         <p>{data.live?.schedulerAvailable ? t("此进程已接入定时调度器。") : t("此进程的定时调度器状态无法确认。")}</p>
         <DashboardCronList jobs={data.cron} date={date}/>
       </section>}
-      {view === "usage" && <section className="dashboard-usage" aria-label={t("日/月用量")}>
-        <p className="dashboard-caption">{t("用量按原账本的 UTC 日期统计，包含此 Bot 曾使用过的引擎。缺失的期间不会补成零。")}</p>
+      {view === "usage" && <section className="dashboard-usage usage-colors" aria-label={t("日/月用量")}>
         {data.usage?.source === "last-good" && <p className="dashboard-notice">{t("当前账本不可读，正在展示最近有效备份，数据可能较旧。")}</p>}
-        <div className="dashboard-period"><label>{t("统计周期")}<select aria-label={t("统计周期")} value={period} onChange={(e) => { setPeriod(e.target.value as typeof period); setSelected(""); }}><option value="daily">{t("按日")}</option><option value="monthly">{t("按月")}</option><option value="total">{t("累计")}</option></select></label>{period !== "total" && <label>{t("统计期间（UTC）")}<select aria-label={t("统计期间（UTC）")} value={periodKey} onChange={(e) => setSelected(e.target.value)}>{periodKeys.map((key) => <option key={key} value={key}>{key}{key === currentPeriod ? t("（当前）") : ""}</option>)}</select></label>}</div>
-        <UsageMetrics value={period === "total" ? data.usage?.total : buckets[periodKey]}/>
-        <p className="dashboard-caption">{t("已记录费用可能不完整；零金额不能证明免费。部分引擎不提供美元费用，美元预算无法约束其消耗。")}</p>
+        <UsagePeriodPicker period={period} earliest={earliestUsageMonth([data.usage], now)}/>
+        <UsageDateError range={period.range}/>
+        <UsageBotDetail usage={data.usage} range={period.range} now={now} color={usageColor(0)} compact={phone}/>
+        <p className="dashboard-caption">{t("用量按原账本的 UTC 日期统计，包含此 Bot 曾使用过的引擎。缺失的期间不会补成零。")}{" "}{t("已记录费用可能不完整；零金额不能证明免费。部分引擎不提供美元费用，美元预算无法约束其消耗。")}</p>
         <p className="dashboard-caption">{t("账本最后更新：")}{data.usage?.total.lastUpdatedAt ? date(data.usage.total.lastUpdatedAt) : t("未知")}</p>
       </section>}
     </>}

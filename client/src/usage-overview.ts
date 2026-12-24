@@ -1,10 +1,7 @@
 import { legacyUsageRequests, type BotDashboard, type DashboardUsageBucket } from "../../src/client-protocol/dashboard.js";
 
-export type UsageOverviewRangeKind = "this_month" | "last_month" | "date_range" | "all_time";
-
 export type UsageOverviewRange =
-  | { kind: "this_month" }
-  | { kind: "last_month" }
+  | { kind: "month"; month: string }
   | { kind: "date_range"; startDate: string; endDate: string }
   | { kind: "all_time" };
 
@@ -88,7 +85,6 @@ export type UsageUnavailableHostNotice = {
 };
 
 export type UsageOverviewSummary = {
-  rangeLabel: string;
   invalidDateRange: boolean;
   totalBotCount: number;
   selectedCount: number;
@@ -181,14 +177,6 @@ export function currentUtcMonthKey(now: Date = new Date()): string {
   return now.toISOString().slice(0, 7);
 }
 
-export function previousUtcMonthKey(now: Date = new Date()): string {
-  const year = now.getUTCFullYear();
-  const month = now.getUTCMonth(); // 0-based
-  const prevYear = month === 0 ? year - 1 : year;
-  const prevMonth = month === 0 ? 12 : month;
-  return `${String(prevYear).padStart(4, "0")}-${String(prevMonth).padStart(2, "0")}`;
-}
-
 export function defaultCustomDateRange(now: Date = new Date()): { startDate: string; endDate: string } {
   const today = currentUtcDateKey(now);
   return {
@@ -213,88 +201,74 @@ export function hasUsageLedgerWarning(warnings: readonly string[]): boolean {
   );
 }
 
-export function formatRangePeriodLabel(range: UsageOverviewRange, now: Date = new Date()): string {
-  switch (range.kind) {
-    case "this_month":
-      return currentUtcMonthKey(now);
-    case "last_month":
-      return previousUtcMonthKey(now);
-    case "date_range":
-      return range.startDate && range.endDate ? `${range.startDate} ~ ${range.endDate}` : "";
-    case "all_time":
-      return "";
+/** One bucket for several, or undefined when there is nothing to add up. */
+export function sumUsageBuckets(buckets: readonly DashboardUsageBucket[]): DashboardUsageBucket | undefined {
+  if (!buckets.length) return undefined;
+  let totalInputTokens = 0;
+  let totalOutputTokens = 0;
+  let totalCachedTokens = 0;
+  let totalCostUsd = 0;
+  let estimatedCostUsd = 0;
+  let estimateRatesDate = "";
+  let reportedCostRequestCount = 0;
+  let estimatedRequestCount = 0;
+  let unpricedRequestCount = 0;
+  let requestCount = 0;
+  let unmeteredRequestCount = 0;
+  let lastUpdatedAt = "";
+  for (const bucket of buckets) {
+    totalInputTokens += bucket.totalInputTokens;
+    totalOutputTokens += bucket.totalOutputTokens;
+    totalCachedTokens += bucket.totalCachedTokens;
+    totalCostUsd = addCostUsd(totalCostUsd, bucket.totalCostUsd);
+    estimatedCostUsd = addCostUsd(estimatedCostUsd, bucket.estimatedCostUsd ?? 0);
+    if (bucket.estimateRatesDate && bucket.estimateRatesDate > estimateRatesDate) estimateRatesDate = bucket.estimateRatesDate;
+    reportedCostRequestCount += bucket.reportedCostRequestCount ?? 0;
+    estimatedRequestCount += bucket.estimatedRequestCount ?? 0;
+    unpricedRequestCount += bucket.unpricedRequestCount ?? 0;
+    requestCount += bucket.requestCount;
+    unmeteredRequestCount += bucket.unmeteredRequestCount;
+    if (bucket.lastUpdatedAt && bucket.lastUpdatedAt > lastUpdatedAt) {
+      lastUpdatedAt = bucket.lastUpdatedAt;
+    }
   }
+  return {
+    totalInputTokens,
+    totalOutputTokens,
+    totalCachedTokens,
+    totalCostUsd,
+    // A partly priced request has an estimate but counts as unpriced.
+    ...(estimatedCostUsd ? { estimatedCostUsd } : {}),
+    ...(estimateRatesDate ? { estimateRatesDate } : {}),
+    ...(estimatedRequestCount ? { estimatedRequestCount } : {}),
+    ...(reportedCostRequestCount ? { reportedCostRequestCount } : {}),
+    ...(unpricedRequestCount ? { unpricedRequestCount } : {}),
+    requestCount,
+    unmeteredRequestCount,
+    lastUpdatedAt,
+  };
 }
 
 /**
  * Extract the bucket matching `BotDashboard` UTC bucket rules for a given range:
- * - `this_month` / `last_month`: exact lookup in `usage.monthly[YYYY-MM]`
+ * - `month`: exact lookup in `usage.monthly[YYYY-MM]`
  * - `date_range`: sum of all `usage.daily[YYYY-MM-DD]` within `[startDate, endDate]`
  * - `all_time`: exact `usage.total`
  */
 export function extractUsageBucketForRange(
   usage: BotDashboard["usage"],
   range: UsageOverviewRange,
-  now: Date = new Date(),
 ): DashboardUsageBucket | undefined {
   if (!usage) return undefined;
   switch (range.kind) {
     case "all_time":
       return usage.total;
-    case "this_month":
-      return usage.monthly[currentUtcMonthKey(now)];
-    case "last_month":
-      return usage.monthly[previousUtcMonthKey(now)];
+    case "month":
+      return usage.monthly[range.month];
     case "date_range": {
       if (!isDateRangeValid(range.startDate, range.endDate)) return undefined;
-      let matched = false;
-      let totalInputTokens = 0;
-      let totalOutputTokens = 0;
-      let totalCachedTokens = 0;
-      let totalCostUsd = 0;
-      let estimatedCostUsd = 0;
-      let estimateRatesDate = "";
-      let reportedCostRequestCount = 0;
-      let estimatedRequestCount = 0;
-      let unpricedRequestCount = 0;
-      let requestCount = 0;
-      let unmeteredRequestCount = 0;
-      let lastUpdatedAt = "";
-      for (const [dayKey, bucket] of Object.entries(usage.daily)) {
-        if (!isValidUtcDateKey(dayKey)) continue;
-        if (dayKey < range.startDate || dayKey > range.endDate) continue;
-        matched = true;
-        totalInputTokens += bucket.totalInputTokens;
-        totalOutputTokens += bucket.totalOutputTokens;
-        totalCachedTokens += bucket.totalCachedTokens;
-        totalCostUsd = addCostUsd(totalCostUsd, bucket.totalCostUsd);
-        estimatedCostUsd = addCostUsd(estimatedCostUsd, bucket.estimatedCostUsd ?? 0);
-        if (bucket.estimateRatesDate && bucket.estimateRatesDate > estimateRatesDate) estimateRatesDate = bucket.estimateRatesDate;
-        reportedCostRequestCount += bucket.reportedCostRequestCount ?? 0;
-        estimatedRequestCount += bucket.estimatedRequestCount ?? 0;
-        unpricedRequestCount += bucket.unpricedRequestCount ?? 0;
-        requestCount += bucket.requestCount;
-        unmeteredRequestCount += bucket.unmeteredRequestCount;
-        if (bucket.lastUpdatedAt && bucket.lastUpdatedAt > lastUpdatedAt) {
-          lastUpdatedAt = bucket.lastUpdatedAt;
-        }
-      }
-      if (!matched) return undefined;
-      return {
-        totalInputTokens,
-        totalOutputTokens,
-        totalCachedTokens,
-        totalCostUsd,
-        // A partly priced request has an estimate but counts as unpriced.
-        ...(estimatedCostUsd ? { estimatedCostUsd } : {}),
-        ...(estimateRatesDate ? { estimateRatesDate } : {}),
-        ...(estimatedRequestCount ? { estimatedRequestCount } : {}),
-        ...(reportedCostRequestCount ? { reportedCostRequestCount } : {}),
-        ...(unpricedRequestCount ? { unpricedRequestCount } : {}),
-        requestCount,
-        unmeteredRequestCount,
-        lastUpdatedAt,
-      };
+      return sumUsageBuckets(Object.entries(usage.daily).flatMap(([day, bucket]) =>
+        isValidUtcDateKey(day) && day >= range.startDate && day <= range.endDate ? [bucket] : []));
     }
   }
 }
@@ -303,7 +277,6 @@ export function computeBotUsageRow(
   snapshot: UsageBotSnapshot,
   selected: boolean,
   range: UsageOverviewRange,
-  now: Date = new Date(),
 ): UsageBotRowMetrics {
   const key = usageBotKey(snapshot.hostId, snapshot.botId);
   const base = {
@@ -359,7 +332,7 @@ export function computeBotUsageRow(
     };
   }
 
-  const bucket = snapshot.status === "ready" ? extractUsageBucketForRange(snapshot.usage, range, now) : undefined;
+  const bucket = snapshot.status === "ready" ? extractUsageBucketForRange(snapshot.usage, range) : undefined;
   if (!bucket) {
     return {
       ...base,
@@ -425,13 +398,12 @@ export function aggregateUsageOverview(
   selectedBotKeys: ReadonlySet<string>,
   selectionMode: "all" | "custom",
   range: UsageOverviewRange,
-  now: Date = new Date(),
 ): UsageOverviewSummary {
   const invalidDateRange = range.kind === "date_range" && !isDateRangeValid(range.startDate, range.endDate);
   const rows = snapshots.map((snapshot) => {
     const key = usageBotKey(snapshot.hostId, snapshot.botId);
     const selected = selectionMode === "all" ? true : selectedBotKeys.has(key);
-    return computeBotUsageRow(snapshot, selected, range, now);
+    return computeBotUsageRow(snapshot, selected, range);
   });
 
   let selectedCount = 0;
@@ -521,7 +493,6 @@ export function aggregateUsageOverview(
     unpricedRequestCount > 0 || hasTokenOnlyBots || hasUnmeteredTurns || hasUnavailableSelectedBots || hasUnavailableEmptyHost;
 
   return {
-    rangeLabel: formatRangePeriodLabel(range, now),
     invalidDateRange,
     totalBotCount: rows.length,
     selectedCount,

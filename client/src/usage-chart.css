@@ -1,0 +1,155 @@
+/* Usage figures, charts and tables: the usage page and the usage tab of one Bot.
+   Seven colours for Bots. Neighbours in a column stay apart for colour-blind readers too;
+   every colour also has its name in the legend, the tooltip and the table. */
+.usage-colors {
+  --usage-1: #2c67b2;
+  --usage-2: #6eb8df;
+  --usage-3: #23948b;
+  --usage-4: #e0be6d;
+  --usage-5: #d2764c;
+  --usage-6: #a5476b;
+  --usage-7: #8375be;
+  --usage-other: color-mix(in srgb, var(--muted) 55%, var(--bg));
+  --usage-line: color-mix(in srgb, var(--border) 78%, var(--bg));
+  font-variant-numeric: tabular-nums;
+}
+:root:is([data-theme=dark],[data-palette=cli]) .usage-colors {
+  --usage-1: #326dba;
+  --usage-2: #72bdeb;
+  --usage-3: #399a8d;
+  --usage-4: #dbb76a;
+  --usage-5: #db7658;
+  --usage-6: #a24778;
+  --usage-7: #987bd2;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme=system] .usage-colors {
+    --usage-1: #326dba;
+    --usage-2: #72bdeb;
+    --usage-3: #399a8d;
+    --usage-4: #dbb76a;
+    --usage-5: #db7658;
+    --usage-6: #a24778;
+    --usage-7: #987bd2;
+  }
+}
+
+.usage-muted { color: var(--muted); font-weight: 400 }
+.usage-estimate { text-decoration: underline dotted var(--border-strong, var(--muted)) 1px; text-underline-offset: 4px }
+.usage-empty { padding: 56px 16px; color: var(--muted); text-align: center }
+.usage-dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 2.5px; background: var(--c) }
+
+/* Headline numbers: one row, hairlines between, no boxes. */
+.usage-figures { display: grid; grid-template-columns: 1.35fr 1.1fr 1fr 1fr; padding: 4px 0 22px }
+.usage-figures > div { min-width: 0; padding-left: 22px; border-left: 1px solid var(--usage-line) }
+.usage-figures > div:first-child { padding-left: 0; border: 0 }
+.usage-figures small { display: block; font-size: 12.5px; line-height: 18px; color: var(--muted) }
+.usage-figures strong { display: block; margin-top: 3px; font-size: 25px; font-weight: 600; line-height: 1.28; letter-spacing: -.018em; overflow-wrap: anywhere }
+.usage-figures strong .usage-muted, .usage-figures .is-muted strong { font-size: 17px; font-weight: 500; line-height: 32px; letter-spacing: 0; color: var(--muted) }
+.usage-figures p { margin: 2px 0 0; font-size: 12px; line-height: 18px; color: var(--muted) }
+.usage-figures.is-compact { display: block; padding: 0 0 18px }
+.usage-figures.is-compact > div:first-child > small { display: none }
+.usage-figures.is-compact > div:first-child > strong { margin: 0; font-size: 31px; font-weight: 620; line-height: 1.15; letter-spacing: -.022em }
+.usage-figures.is-compact > .is-muted:first-child > strong { font-size: 22px; line-height: 36px }
+.usage-figures.is-compact > div:first-child > p { margin-top: 3px; font-size: 13px }
+.usage-figures .usage-figure-row { display: grid; grid-template-columns: repeat(3, 1fr); margin-top: 16px; padding: 0; border: solid var(--usage-line); border-width: 1px 0 }
+.usage-figure-row > div { min-width: 0; padding: 9px 4px 10px 13px; border-left: 1px solid var(--usage-line) }
+.usage-figure-row > div:first-child { padding-left: 0; border: 0 }
+.usage-figure-row small { font-size: 11.5px }
+.usage-figure-row strong { margin-top: 1px; font-size: 15px; letter-spacing: 0 }
+.usage-figures .usage-figure-row .is-muted strong { font-size: 14px; line-height: 19px }
+
+/* Chart. */
+.usage-chart-section { padding-top: 14px; border-top: 1px solid var(--usage-line) }
+.usage-chart-section > header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-height: 28px }
+.usage-chart-section h2, .usage-kinds h2 { font-size: 13px; font-weight: 600 }
+.usage-legend { display: flex; flex: 1 1 200px; flex-wrap: wrap; gap: 2px 13px; min-width: 0; margin: 0; padding: 0; list-style: none; font-size: 12px; color: var(--grey) }
+.usage-legend li { display: inline-flex; align-items: center; gap: 5px; min-width: 0 }
+.usage-switch { display: inline-flex; flex: none; padding: 2px; border-radius: 8px; background: var(--surface) }
+.usage-switch button { min-height: 26px; padding: 0 11px; border: 0; border-radius: 6.5px; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 500; white-space: nowrap }
+.usage-switch button:hover:not(:disabled) { background: transparent; color: var(--text) }
+.usage-switch button[aria-pressed=true] { background: var(--bg); color: var(--text); box-shadow: 0 .5px 2px #0000002b }
+:root:is([data-theme=dark],[data-palette=cli]) .usage-switch button[aria-pressed=true] { background: var(--border) }
+@media (prefers-color-scheme: dark) { :root[data-theme=system] .usage-switch button[aria-pressed=true] { background: var(--border) } }
+
+.usage-chart { --axis: 50px; position: relative; margin-top: 26px }
+.usage-chart-empty { display: grid; place-items: center; margin: 12px 0 0; color: var(--muted); font-size: 13px }
+.usage-plot { position: relative; border-bottom: 1px solid var(--border-strong, var(--border)); border-radius: 2px; cursor: default; touch-action: pan-y; outline: none }
+.usage-plot:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px }
+.usage-grid-line { position: absolute; left: 0; right: 0; border-top: 1px solid var(--usage-line); pointer-events: none }
+.usage-grid-line > span { position: absolute; left: 0; bottom: 1px; font-size: 11px; line-height: 15px; color: var(--muted); white-space: nowrap }
+.usage-columns { position: absolute; inset: 0 0 0 var(--axis); display: flex }
+.usage-column { position: relative; display: flex; flex: 1 1 0; flex-direction: column-reverse; align-items: center; gap: 1.5px; min-width: 0 }
+.usage-column.is-active { background: linear-gradient(var(--surface), var(--surface)) center / calc(100% - 2px) 100% no-repeat }
+.usage-column > i { display: block; flex: none; width: min(14px, 68%); border-radius: 1.5px; background: var(--c) }
+.usage-chart[data-unit=month] .usage-column > i { width: min(22px, 60%) }
+.usage-column > i:last-child { border-top-left-radius: 3px; border-top-right-radius: 3px }
+.usage-axis { container: usage-axis / inline-size; display: flex; margin: 6px 0 0 var(--axis); font-size: 11px; line-height: 15px; color: var(--muted) }
+.usage-axis > span { display: flex; flex: 1 1 0; justify-content: center; min-width: 0; white-space: nowrap }
+@container usage-axis (max-width: 500px) { .usage-axis .is-minor { visibility: hidden } }
+.usage-axis > .is-weekend { opacity: .55 }
+.usage-axis > .is-active { opacity: 1; color: var(--text); font-weight: 650 }
+.usage-tooltip { position: absolute; top: -8px; z-index: 3; width: 226px; padding: 10px 13px 8px; border: .5px solid var(--border); border-radius: 10px; background: var(--raised, var(--bg)); box-shadow: 0 12px 32px -8px #0003, 0 2px 6px #0000000f; font-size: 12px; pointer-events: none }
+.usage-tooltip[data-side=end] { left: calc(var(--axis) + (100% - var(--axis)) * var(--at) + 18px) }
+.usage-tooltip[data-side=start] { right: calc((100% - var(--axis)) * (1 - var(--at)) + 18px) }
+.usage-tooltip > p { display: flex; justify-content: space-between; gap: 8px; margin: 0 0 5px; padding-bottom: 6px; border-bottom: 1px solid var(--usage-line) }
+.usage-tooltip > div { display: flex; align-items: center; gap: 7px; min-height: 21px; color: var(--grey) }
+.usage-tooltip > div > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.usage-tooltip b { font-weight: 500; color: var(--text) }
+.usage-chart.is-compact { --axis: 40px; margin-top: 22px }
+.usage-chart.is-compact .usage-tooltip { top: auto; right: auto; bottom: calc(100% + 2px); left: clamp(0px, calc(var(--axis) + (100% - var(--axis)) * var(--at) - 113px), calc(100% - 226px)) }
+.usage-sparkline { display: inline-block; vertical-align: middle }
+.usage-sparkline path { fill: none; stroke: var(--c); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round }
+.usage-sparkline circle { fill: var(--c) }
+
+/* Tables. */
+.usage-table { width: 100%; margin-top: 16px; border-collapse: collapse; font-size: 13px }
+.usage-table :is(th, td) { padding: 0 0 0 14px; border-bottom: 1px solid var(--usage-line); text-align: right; white-space: nowrap }
+.usage-table :is(th, td):first-child { padding-left: 0; text-align: left }
+.usage-table th { height: 32px; border-top: 1px solid var(--usage-line); font-size: 12px; font-weight: 500; color: var(--muted) }
+.usage-table td { height: 41px }
+.usage-table strong { font-weight: 600 }
+.usage-days { align-self: start; margin-top: 0 }
+.usage-days th { height: 28px; border-top: 0 }
+.usage-days td { height: 26px; font-size: 12.5px }
+.usage-days .is-weekend td { color: var(--muted) }
+
+/* One Bot. */
+.usage-detail-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 440px); gap: 24px 34px; align-items: start }
+.usage-detail-columns:not(:has(> table)) { grid-template-columns: minmax(0, 1fr) }
+.usage-days { padding-top: 0 }
+.usage-detail-columns > table { border-top: 1px solid var(--usage-line) }
+.usage-kinds { margin-top: 24px }
+.usage-kinds-bar { display: flex; gap: 2px; height: 8px; margin: 12px 0 8px }
+.usage-kinds-bar > i { flex: 0 1 0; min-width: 2px; border-radius: 2px; background: var(--c) }
+.usage-kinds dl { margin: 0 }
+.usage-kinds dl > div { display: flex; align-items: center; justify-content: space-between; min-height: 34px; border-bottom: 1px solid var(--usage-line); font-size: 13px }
+.usage-kinds dt { display: inline-flex; align-items: center; gap: 7px; color: var(--grey) }
+.usage-kinds dd { margin: 0 }
+.usage-kinds dd > span { display: inline-block; width: 62px; text-align: right; color: var(--muted) }
+.usage-notes { margin-top: 12px }
+.usage-notes p { margin: 0 0 4px; font-size: 12px; line-height: 1.6; color: var(--muted) }
+.usage-detail { container: usage-detail / inline-size }
+@container usage-detail (max-width: 860px) {
+  .usage-detail-columns { grid-template-columns: minmax(0, 1fr) }
+}
+@container usage-detail (max-width: 620px) {
+  .usage-figures:not(.is-compact) { grid-template-columns: 1fr 1fr; gap: 16px 0 }
+  .usage-figures:not(.is-compact) > div:nth-child(odd) { padding-left: 0; border: 0 }
+}
+.usage-detail.is-compact .usage-table { margin-top: 0 }
+.usage-detail.is-compact .usage-days td { height: 34px; font-size: 13px }
+
+/* Period. */
+.usage-icon-button { flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--grey) }
+.usage-icon-button:hover:not(:disabled) { background: var(--hover); color: var(--text) }
+.usage-icon-button:disabled { opacity: .35 }
+.usage-period { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px }
+.usage-month { display: inline-flex; align-items: center; gap: 2px; font-size: 13px; font-weight: 550; white-space: nowrap }
+.usage-month > span { min-width: 86px; text-align: center }
+.usage-dates { display: inline-flex; align-items: center; gap: 6px; color: var(--muted) }
+.usage-dates input { width: 132px; height: 30px; padding: 0 8px; border-radius: 8px; font-size: 12.5px }
+.usage-date-error { margin: 0 0 14px; font-size: 13px; color: var(--red) }
+@media (forced-colors: active) {
+  .usage-dot, .usage-column > i, .usage-kinds-bar > i, .usage-share i { forced-color-adjust: none }
+}
