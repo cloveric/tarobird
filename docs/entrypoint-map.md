@@ -207,9 +207,10 @@ island page does receive conversation titles, commands and reply excerpts. It is
 a sandboxed document on its own origin with no network and no storage; nothing
 is written to disk except the switch. `islandPlace` reads the camera cutout from
 the shape of the built-in screen: text keeps beside a notch, and on a Mac with
-Apple's own Dynamic Island the tab hangs below the menu bar. The main process passes a press on only
-when the current row offers it, and the renderer reads the message again and
-requires the same request before it answers. Approval is offered only when the
+Apple's own Dynamic Island the black shape floats around it in the menu bar and
+grows from there. The main process passes a press on only when the current row
+offers it, and the renderer reads the message again and requires the same
+request before it answers. Approval is offered only when the
 whole request is readable on the card; otherwise the island opens the
 conversation. Opening one from the island or the Windows tray first asks an open
 Settings page to make room (`client/src/leave-settings.ts`); unsaved changes are

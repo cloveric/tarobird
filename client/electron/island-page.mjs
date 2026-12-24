@@ -57,9 +57,10 @@ function track() {
   if (now) { over = true; clearTimeout(closeTimer); clearTimeout(openTimer); openTimer = setTimeout(() => { if (over && folded()) open(); }, OPEN_MS); }
   else { over = false; clearTimeout(openTimer); if (!typing) later(settle); }
 }
-addEventListener('mousemove', event => { pointer = { x: event.clientX - innerWidth / 2, y: event.clientY }; track(); wake(); });
+const at = event => ({ x: event.clientX - innerWidth / 2, y: event.clientY - view.top });
+addEventListener('mousemove', event => { pointer = at(event); track(); wake(); });
 document.documentElement.addEventListener('mouseleave', () => { pointer = undefined; track(); wake(); });
-addEventListener('contextmenu', event => { event.preventDefault(); if (view.contains(event.clientX - innerWidth / 2, event.clientY)) bridge.send({ type: 'menu' }); });
+addEventListener('contextmenu', event => { event.preventDefault(); const { x, y } = at(event); if (view.contains(x, y)) bridge.send({ type: 'menu' }); });
 
 // ---- actions: the App carries them out and answers
 function ask(act, row, extra) {

@@ -73,14 +73,15 @@ function portrait(avatar) {
 }
 
 const FRAG = `precision highp float;
-uniform vec2 uRes;uniform float uK,uR,uS,uT,uVis;uniform vec3 uBox,uState,uLead,uMouse;uniform vec4 uPulse,uWave;
+uniform vec2 uRes;uniform float uTop,uK,uR,uS,uT,uVis;uniform vec3 uBox,uState,uLead,uMouse;uniform vec4 uPulse,uWave;
 float hash(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
 float rbox(vec2 p,vec2 c,vec2 b,float r){vec2 q=abs(p-c)-b+r;return length(max(q,0.))+min(max(q.x,q.y),0.)-r;}
 void main(){
-  vec2 p=vec2(gl_FragCoord.x,uRes.y-gl_FragCoord.y)/uK;float cx=uBox.x,w=uBox.y,H=uBox.z;
+  vec2 p=vec2(gl_FragCoord.x,uRes.y-gl_FragCoord.y)/uK;p.y-=uTop;float cx=uBox.x,w=uBox.y,H=uBox.z;
   float bx=rbox(p,vec2(cx,(H-90.)*.5),vec2(w*.5,(H+90.)*.5),min(uR,w*.5)),d=bx;
+  if(uTop>0.)d=bx=rbox(p,vec2(cx,H*.5),vec2(w,H)*.5,min(uR,min(w,H)*.5));
   if(bx>110.){gl_FragColor=vec4(0.);return;}
-  if(bx<uS*1.6){vec2 u=max(vec2(uS-bx,uS-p.y),0.);float un=max(uS,min(bx,p.y))-length(u);d=mix(un,bx,smoothstep(uS*.5,uS*1.6,bx));}
+  if(uTop==0.&&bx<uS*1.6){vec2 u=max(vec2(uS-bx,uS-p.y),0.);float un=max(uS,min(bx,p.y))-length(u);d=mix(un,bx,smoothstep(uS*.5,uS*1.6,bx));}
   float aa=.75/uK,fill=1.-smoothstep(-aa,aa,d),dd=max(d,0.);
   float ask=uState.x,done=uState.y,bad=uState.z,any=max(ask,max(done,bad));
   float side=smoothstep(-.15,.95,p.y/max(H,1.)),core=exp(-dd/.85),near=exp(-dd/4.8),far=exp(-dd/16.8)*(1.-smoothstep(34.,84.,dd));
@@ -104,7 +105,7 @@ void main(){
   vec4 o=vec4(L,1.-(1.-ga)*(1.-sh));o=mix(o,vec4(1.-exp(-I*1.25),1.),fill*min(1.,uVis*4.));
   float dn=(hash(gl_FragCoord.xy*.7+fract(uT)*17.)-.5)/255.*1.6;o.rgb=clamp(o.rgb+dn*step(.004,o.a),0.,1.);
   o.a=max(o.a,max(o.r,max(o.g,o.b)));gl_FragColor=o;}`;
-const UNIFORMS = ['uRes', 'uK', 'uBox', 'uR', 'uS', 'uT', 'uVis', 'uState', 'uLead', 'uPulse', 'uWave', 'uMouse'];
+const UNIFORMS = ['uTop', 'uRes', 'uK', 'uBox', 'uR', 'uS', 'uT', 'uVis', 'uState', 'uLead', 'uPulse', 'uWave', 'uMouse'];
 const tone = row => needsYou(row) ? 'ask' : row.state;
 const PILL_BOTS = 5, PILL_BOTS_NOTCH = 3;
 
@@ -140,7 +141,13 @@ export class IslandView {
     const at = g.getAttribLocation(program, 'a'); g.enableVertexAttribArray(at); g.vertexAttribPointer(at, 2, g.FLOAT, false, 0, 0); g.enable(g.SCISSOR_TEST);
     this.U = Object.fromEntries(UNIFORMS.map(name => [name, g.getUniformLocation(program, name)])); this.g = g;
   }
-  setNotch(notch) { this.notch = notch; this.root.toggleAttribute('data-notch', !!notch); this.root.style.setProperty('--hole', `${notch?.width ?? 0}px`); this.root.style.setProperty('--bar', `${notch?.height ?? 0}px`); if (this.view !== 'none') this.show(this.view, this.key, { quiet: true, force: true }); }
+  /** Above 0 the shape floats that far below the screen edge, around Apple's own island. */
+  get top() { return this.notch?.top ?? 0; }
+  setNotch(notch) {
+    this.notch = notch; this.root.toggleAttribute('data-notch', !!notch); this.root.toggleAttribute('data-float', this.top > 0);
+    for (const [name, value] of [['--hole', notch?.width], ['--bar', notch?.height], ['--top', this.top]]) this.root.style.setProperty(name, `${value ?? 0}px`);
+    if (this.view === 'none') this.h.jump(0); else this.show(this.view, this.key, { quiet: true, force: true });
+  }
   setAvatar(avatar) { this.avatars.set(avatar.key, avatar); for (const bot of this.bots.values()) if (bot.avatar === avatar.key) this.#dress(bot, avatar.key); }
   row(key) { return this.rows.find(row => rowKey(row) === key); }
 
@@ -268,15 +275,17 @@ export class IslandView {
     if (this.cur) { const old = this.cur; old.o.to = 0; old.o.k = 1100; old.o.c = 66; old.dead = this.t + .28; this.dying.push(old); old.node.inert = true; this.cur = undefined; }
     const mood = row ? tone(row) : ''; this.ask.to = mood === 'ask' ? 1 : 0; this.done.to = mood === 'done' ? 1 : 0; this.bad.to = mood === 'failed' ? 1 : 0;
     this.vis.to = view === 'none' ? 0 : 1; this.vis.k = view === 'none' ? 40 : 70;
-    if (view === 'none') { this.w.to = this.notch?.width ?? 96; this.h.to = 0; this.r.to = 12; for (const bot of this.bots.values()) { bot.sy.to = -50; bot.st.to = 0; bot.in = false; } return; }
-    if (prev === 'none' && this.h.x < 1) this.w.jump(this.notch?.width ?? 96);
+    // A floating shape comes out of Apple's island and goes back into it.
+    const rest = this.top ? [this.notch.width - 8, this.notch.height - 2] : [this.notch?.width ?? 96, 0];
+    if (view === 'none') { [this.w.to, this.h.to] = rest; this.r.to = 12; for (const bot of this.bots.values()) { bot.sy.to = -50; bot.st.to = 0; bot.in = false; } return; }
+    if (prev === 'none' && this.vis.x < .1) { this.w.jump(rest[0]); this.h.jump(rest[1]); }
     let built = this.#build(view, key); this.clip.append(built.node);
     // Text that needs scrolling has a part nobody has seen yet: offer to open it instead.
     if (view === 'ask' && row.allow && [...built.node.querySelectorAll('.cmd,.head p')].some(part => part.scrollHeight > part.clientHeight + 1)) { built.node.remove(); built = this.#build(view, key, false); this.clip.append(built.node); }
     const node = built.node;
     const W = node.offsetWidth, H = node.offsetHeight, small = view === 'pill' || view === 'peek' || view === 'hello';
     this.cur = { ...built, signature: this.#signature(), requestId: row?.requestId, state: row?.state, o: new Spring(quiet ? .6 : 0, 260, 32), t0: this.t - (quiet ? 9 : 0), hold: view === 'pill' && !['none', 'pill', 'hello'].includes(prev) ? .17 : .04, lines: [...node.querySelectorAll('[data-l]')], runs: [...node.querySelectorAll('.run')] };
-    node.style.width = `${W}px`; node.style.marginLeft = `${-W / 2}px`; this.w.to = W; this.h.to = H; this.r.to = small ? view === 'peek' ? 13 : 12 : 17;
+    node.style.width = `${W}px`; node.style.marginLeft = `${-W / 2}px`; this.w.to = W; this.h.to = H; this.r.to = this.top ? small ? Math.min(20, H / 2) : 24 : small ? view === 'peek' ? 13 : 12 : 17;
     // Opening: width leads, height follows with a touch of overshoot. Closing: both snap back.
     if (small) { const back = !['pill', 'peek', 'none', 'hello'].includes(prev); this.w.k = back ? 210 : 300; this.w.c = back ? 24 : 25; this.h.k = back ? 250 : 320; this.h.c = 27; } else { this.w.k = 230; this.w.c = 22; this.h.k = 150; this.h.c = 17; }
     const places = new Map();
@@ -327,10 +336,10 @@ export class IslandView {
     return this.t - (this.cur?.t0 ?? 0) > 2.2 && !this.dying.length && this.t - this.pulse.t > 1.5 && this.t - this.wave.t > 1.1 && [this.w, this.h, this.r, this.vis, this.ask, this.done, this.bad, this.ms, this.mx, this.my].every(s => s.still)
       && [...this.bots.values()].every(bot => !(bot.wait > this.t) && !bot.cheerUntil && [bot.sx, bot.sy, bot.ss, bot.sb, bot.st].every(s => s.still));
   }
-  get empty() { return this.view === 'none' && this.h.x < .5 && this.vis.x < .02; }
+  get empty() { return this.view === 'none' && (this.top > 0 || this.h.x < .5) && this.vis.x < .02; }
   paint() {
     const T = this.t, w = Math.max(2, this.w.x), H = Math.max(0, this.h.x), r = Math.min(this.r.x, H * .5);
-    for (const node of [this.clip, this.hit]) Object.assign(node.style, { width: `${w}px`, height: `${H}px`, marginLeft: `${-w / 2}px` }); this.clip.style.borderRadius = `0 0 ${r}px ${r}px`;
+    for (const node of [this.clip, this.hit]) Object.assign(node.style, { width: `${w}px`, height: `${node === this.hit ? H + this.top : H}px`, marginLeft: `${-w / 2}px` }); this.clip.style.borderRadius = this.top ? `${r}px` : `0 0 ${r}px ${r}px`;
     const fade = item => { const o = clamp(item.o.x); item.node.style.opacity = o; item.node.style.visibility = o > .01 ? 'visible' : 'hidden'; };
     if (this.cur) {
       const cur = this.cur, age = T - cur.t0; fade(cur);
@@ -351,12 +360,12 @@ export class IslandView {
       style.setProperty('--badge', Math.max(0, bot.sb.x) * (s > .18 ? Math.min(1, 20 / (36 * s)) : 0)); style.setProperty('--bi', clamp((s - .5) * 30, 0, 15)); style.setProperty('--typing', bot.state === 'working' ? clamp(bot.st.x) : 0);
       if (bot.cheerUntil && T > bot.cheerUntil) { delete bot.node.dataset.agentEnter; bot.node.querySelector('.agent-spark')?.remove(); bot.cheerUntil = 0; }
     }
-    const g = this.g; if (!g) { this.root.style.setProperty('--glow', this.ask.x > .5 ? '#ffa51f' : this.bad.x > .5 ? '#ff5d4d' : this.done.x > .5 ? '#52ff9e' : '#9ecbff'); return; }
+    const g = this.g; this.clip.style.opacity = g ? '' : clamp(this.vis.x * 4); if (!g) { this.root.style.setProperty('--glow', this.ask.x > .5 ? '#ffa51f' : this.bad.x > .5 ? '#ff5d4d' : this.done.x > .5 ? '#52ff9e' : '#9ecbff'); return; }
     const U = this.U, k = this.scale, o = this.width / 2, reach = 112, pulse = T - this.pulse.t, live = pulse >= 0 && pulse < 1.5, wave = T - this.wave.t, waving = wave >= 0 && wave < 1.1;
     // Only the part the light can reach is shaded; the rest stays clear.
-    const left = Math.max(0, Math.floor((o - w / 2 - reach) * k)), right = Math.min(this.canvas.width, Math.ceil((o + w / 2 + reach) * k)), tall = Math.min(this.canvas.height, Math.ceil((H + reach) * k));
+    const left = Math.max(0, Math.floor((o - w / 2 - reach) * k)), right = Math.min(this.canvas.width, Math.ceil((o + w / 2 + reach) * k)), tall = Math.min(this.canvas.height, Math.ceil((this.top + H + reach) * k));
     g.viewport(0, 0, this.canvas.width, this.canvas.height); g.scissor(left, this.canvas.height - tall, right - left, tall);
-    g.uniform2f(U.uRes, this.canvas.width, this.canvas.height); g.uniform1f(U.uK, k); g.uniform3f(U.uBox, o, w, H); g.uniform1f(U.uR, r); g.uniform1f(U.uS, Math.max(.01, Math.min(7, H * .4))); g.uniform1f(U.uT, T % 1000); g.uniform1f(U.uVis, clamp(this.vis.x));
+    g.uniform1f(U.uTop, this.top); g.uniform2f(U.uRes, this.canvas.width, this.canvas.height); g.uniform1f(U.uK, k); g.uniform3f(U.uBox, o, w, H); g.uniform1f(U.uR, r); g.uniform1f(U.uS, Math.max(.01, Math.min(7, H * .4))); g.uniform1f(U.uT, T % 1000); g.uniform1f(U.uVis, clamp(this.vis.x));
     g.uniform3f(U.uState, clamp(this.ask.x), clamp(this.done.x), clamp(this.bad.x)); g.uniform3f(U.uLead, o + this.lx.x, 0, this.lp.x);
     g.uniform4f(U.uPulse, o + this.pulse.x, this.pulse.y, live ? pulse * 520 : 0, live ? 1.1 * (1 - pulse / 1.5) ** 1.8 : 0);
     g.uniform4f(U.uWave, o + this.wave.x, this.wave.y, waving ? wave * 470 : 0, waving ? (1 - wave / 1.1) ** 1.5 * Math.min(1, wave / .04) : 0); g.uniform3f(U.uMouse, o + this.mx.x, this.my.x, clamp(this.ms.x));

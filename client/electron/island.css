@@ -3,10 +3,10 @@
 html,body{height:100%}
 body{margin:0;overflow:hidden;background:transparent;cursor:default;user-select:none;-webkit-user-select:none}
 .isl{--text:#f5f5f6;--muted:#9c9ca3;--field:rgba(255,255,255,.085);--line:rgba(255,255,255,.17);--btn:#f5f5f6;--btn-fg:#0b0b0c;--btn2:rgba(255,255,255,.11);--ask:#ffc069;--gap:#ffa93a;
-  position:absolute;left:50%;top:0;width:0;height:0;color:var(--text);font:12px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans",sans-serif;-webkit-font-smoothing:antialiased}
+  position:absolute;left:50%;top:var(--top,0);width:0;height:0;color:var(--text);font:12px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans",sans-serif;-webkit-font-smoothing:antialiased}
 .isl *{box-sizing:border-box}
-.gl{position:absolute;top:0;pointer-events:none}
-.isl-hit,.isl-clip{position:absolute;left:0;top:0}.isl-clip{overflow:hidden}.isl-hit{cursor:pointer}
+.gl{position:absolute;top:calc(var(--top,0px)*-1);pointer-events:none}
+.isl-hit,.isl-clip{position:absolute;left:0;top:0}.isl-clip{overflow:hidden}.isl-hit{top:calc(var(--top,0px)*-1);cursor:pointer}
 .isl.flat .isl-clip{background:#000;box-shadow:0 0 0 1px var(--glow,#9ecbff),0 0 18px color-mix(in srgb,var(--glow,#9ecbff) 45%,transparent)}
 .isl.flat .gl{display:none}
 .v{position:absolute;left:50%;top:0;width:max-content;opacity:0;visibility:hidden}
@@ -105,8 +105,26 @@ body{margin:0;overflow:hidden;background:transparent;cursor:default;user-select:
 .isl[data-notch] .v-pill .row{justify-content:flex-end;padding-right:10px}
 .isl[data-notch] .v-pill .hole{grid-column:2}.isl[data-notch] .v-pill b{grid-column:3;padding-left:10px;overflow:hidden;text-overflow:ellipsis}
 .isl[data-notch] .v-peek{display:grid;grid-template-columns:142px var(--hole) 142px;height:var(--bar);padding:0}
-.isl[data-notch] .v-peek .side{display:flex;align-items:center;min-width:0;padding:0 10px 0 13px}
+.isl[data-notch] .v-peek .side{display:flex;align-items:center;min-width:0;height:var(--bar);padding:0 10px 0 13px}
 .isl[data-notch] .v-peek .lead{top:9px}
 .isl[data-notch] .v-peek b{min-width:0}.isl[data-notch] .v-peek em{margin-left:4px}
 .isl[data-notch] :is(.v-ask,.v-reply){padding-top:calc(var(--bar) + 6px)}
 .isl[data-notch] .v-list{padding-top:calc(var(--bar) + 4px)}
+/* the greeting is a sentence in some languages: it goes below the camera */
+.isl[data-notch] .v-pill.hello{display:block;min-width:0;height:auto;padding:calc(var(--bar) + 2px) 18px 9px;text-align:center}
+.isl[data-notch] .v-pill.hello :is(.hole,b){display:block;height:auto;padding:0}
+
+/* a real Dynamic Island: the black floats around Apple's and grows with it. The
+ * sides are equal and as wide as the longer text, so the camera stays centred. */
+.isl[data-float] :is(.v-pill,.v-peek){grid-template-columns:minmax(0,1fr) var(--hole) minmax(0,1fr)}
+.isl[data-float] .v-pill:not(.hello){min-width:216px}
+.isl[data-float] .v-pill .row{justify-content:flex-start;padding:0 4px 0 8px}
+.isl[data-float] .v-pill b{justify-self:end;max-width:100%;padding:0 12px 0 6px}
+.isl[data-float] .v-peek{min-width:240px;max-width:324px}
+.isl[data-float] .v-peek .side{padding:0 6px 0 9px}.isl[data-float] .v-peek .side.r{justify-content:flex-end;padding:0 14px 0 0}
+.isl[data-float] .v-peek .lead{top:6px}
+.isl[data-float] :is(.v-ask,.v-reply){width:308px;padding:calc(var(--bar) + 4px) 14px 13px}
+.isl[data-float] .v-list{padding:calc(var(--bar) + 4px) 6px 13px}
+.isl[data-float] .cmd{border-radius:11px}.isl[data-float] .bubble{border-radius:12px 12px 12px 5px}
+.isl[data-float] .field{border-radius:14.5px;padding-left:12px}
+.isl[data-float] .foot button:not(.txtb){border-radius:13px;padding:0 13px}

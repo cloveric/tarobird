@@ -45,16 +45,18 @@ const pageSchema = z.discriminatedUnion('type', [
  * and a mode that stops below the camera reports 16:10 again.
  * - Notch, 1.538 to 1.547 (every MacBook Pro 14/16 since 2021 and Air since M2
  *   except the next group): the shape joins the notch and text keeps beside it.
- * - Dynamic Island, 1.523 to 1.532 (MacBook Pro with PROLED XDR, 2026): macOS
- *   shows Spotlight, Live Activities and Siri there. Stay below its menu bar. */
+ * - Dynamic Island, 1.523 to 1.532 (MacBook Pro with PROLED XDR, 2026): the
+ *   shape floats in the menu bar around Apple's own island at rest, which is
+ *   about 1.3 by .7 menu bars, and grows from there. `top` is its distance from
+ *   the screen edge. Apps are not told when Apple's island opens. */
 export function islandPlace(display) {
   const { x, y, width, height } = display.bounds, wide = Math.min(ISLAND_WIDTH, width), ratio = width / height;
   const cutout = display.internal === true && ratio < 1.58, system = cutout && ratio < 1.5354;
   // The menu bar covers the whole cutout; one that hides itself reports no height.
-  const bar = display.workArea.y > y ? display.workArea.y - y : Math.round(height * .0385), top = system ? bar : 0;
+  const bar = display.workArea.y > y ? display.workArea.y - y : Math.round(height * .0385), tall = system ? Math.max(24, Math.round(bar * .75)) : bar;
   return {
-    bounds: { x: Math.round(x + (width - wide) / 2), y: y + top, width: wide, height: Math.min(ISLAND_HEIGHT, height - top) },
-    notch: cutout && !system ? { width: Math.round(width * .128), height: bar } : null,
+    bounds: { x: Math.round(x + (width - wide) / 2), y, width: wide, height: Math.min(ISLAND_HEIGHT, height) },
+    notch: cutout ? { width: Math.round(system ? bar * 1.5 : width * .128), height: tall, top: Math.max(0, Math.round((bar - tall) / 2)) } : null,
   };
 }
 

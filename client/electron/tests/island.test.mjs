@@ -115,17 +115,22 @@ test('the island origin serves three files and no script from anywhere else', as
   assert.equal(await page.text(), 'page'); assert.equal(page.headers.get('content-security-policy'), ISLAND_CSP); assert.match(ISLAND_CSP, /default-src 'none'/);
   for (const url of ['tarobot-island://island/secret.txt', 'tarobot-island://island/../secret.txt', 'tarobot-island://other/island.html', 'tarobot-island://island/island.html?x=1', 'tarobot://island/island.html']) assert.equal((await serve({ url })).status, 404, url);
 });
-test('text flows around the notch on every notched Mac and stays below a real Dynamic Island', () => {
+test('text flows around the notch on every notched Mac and the shape wraps a real Dynamic Island', () => {
   const display = (width, height, internal = true, bar = 33) => ({ internal, bounds: { x: 0, y: 0, width, height }, workArea: { x: 0, y: bar, width, height: height - bar } });
   // Panel pixels, the widths macOS offers, and the width of the cutout where one was measured.
   for (const [w, h, cutout, modes] of [[3024, 1964, 370, [1024, 1147, 1352, 1512, 1800]], [3456, 2234, 370, [1168, 1312, 1496, 1728, 2056]], [2560, 1664, 0, [1024, 1280, 1470, 1710]], [2880, 1864, 0, [1280, 1440, 1710, 1920]]]) for (const width of modes) {
     const { bounds, notch } = islandPlace(display(width, Math.round(width * h / w)));
-    assert.equal(bounds.y, 0, `${width}`); assert.equal(notch.height, 33); assert.ok(notch.width >= cutout * width / w, `${width}: ${notch.width}`);
+    assert.equal(bounds.y, 0, `${width}`); assert.equal(notch.height, 33); assert.equal(notch.top, 0); assert.ok(notch.width >= cutout * width / w, `${width}: ${notch.width}`);
   }
   assert.equal(islandPlace(display(1728, 1117, true, 0)).notch.height, 43);
   for (const [w, h, modes] of [[3024, 1986, [1147, 1352, 1512, 1800]], [3472, 2266, [1168, 1496, 1736, 2056]]]) for (const width of modes) {
-    const height = Math.round(width * h / w), place = islandPlace(display(width, height));
-    assert.equal(place.notch, null, `${width}`); assert.equal(place.bounds.y, 33); assert.ok(islandPlace(display(width, height, true, 0)).bounds.y >= 28);
+    // The menu bar grows and shrinks with the scaled mode, and Apple's island (52 x 28, 7 from the edge of a 40 high bar) with it.
+    const height = Math.round(width * h / w), real = Math.round(40 * width / (w / 2));
+    for (const bar of [real, 0]) {
+      const { bounds, notch } = islandPlace(display(width, height, true, bar)), k = (bar || height * .0385) / 40;
+      assert.equal(bounds.y, 0, `${width}`); assert.ok(notch.top > 0 && notch.top <= 7 * k + .5 && notch.top + notch.height >= 35 * k - .5, `${width}: ${notch.top}+${notch.height}`);
+      assert.ok(notch.width >= 52 * k + 4 && notch.top + notch.height <= 40 * k + 1, `${width}: ${notch.width}`);
+    }
   }
   // No cutout: MacBook Neo, M1 Air, iMac, external screens and modes that stop below the camera.
   for (const other of [display(1204, 753), display(1440, 900), display(2240, 1260), display(1920, 1080, false), display(1512, 982, false), display(1512, 945), display(1728, 1080), display(1470, 918)]) { const place = islandPlace(other); assert.equal(place.notch, null); assert.equal(place.bounds.y, 0); }

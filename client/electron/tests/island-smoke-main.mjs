@@ -51,15 +51,16 @@ async function run() {
   await request({ action: 'set', enabled: true }); check('switch_reported', events.at(-1)?.name === ISLAND_EVENT && events.at(-1).payload.enabled === true && island.menuItems()[0].checked === true && calls.includes('menu-refresh'));
   await update([]); await wait(1300); check('hello', (await views()) === 'pill hello' && window().isVisible()); await capture('hello');
   notes.bounds = window().getBounds(); check('top_edge', notes.bounds.y === place.bounds.y && window().isAlwaysOnTop());
+  if (notch?.top) { const at = await page(`(()=>{const r=document.querySelector('.isl-clip').getBoundingClientRect();return [r.y,r.height,r.x+r.width/2-innerWidth/2]})()`); check('floats_around_the_camera', Math.abs(at[0] - notch.top) < 1 && at[1] >= notch.height && Math.abs(at[2]) < 1); }
   await wait(3400); check('hello_leaves', !window().isVisible());
   for (const key of ['pastel-fox', 'pastel-phoenix', 'cream-bunny', 'mini-whale']) { const face = faces[key]; await request({ action: 'avatar', key, src: face?.plain ?? dot, foot: face?.foot ?? .945, round: !face, ...(face ? { eyes: face.eyes, ink: face.ink } : {}) }); }
   const everyone = Object.values(work); await update(everyone, { quotas }); await film('enter', 900); await wait(700);
   check('visible_with_work', window().isVisible()); check('pill', (await views()) === 'pill' && /工作中\s*4/.test(await text())); await capture('pill');
   check('no_focus_taken', owner.isFocused() === before && !window().isFocused()); notes.dock = app.dock?.isVisible?.();
-  mouse('mouseMove', 0, 14); await film('list', 900); await wait(900); check('hover_opens_list', (await views()) === 'list' && (await text()).includes('MacBook Air') && (await text()).includes('12 分钟')); notes.list = await size(); check('list_stays_small', within(notes.list, 296, 300 + (notch ? 45 : 0))); await capture('list');
+  mouse('mouseMove', 0, 0); await film('list', 900); await wait(900); check('hover_opens_list', (await views()) === 'list' && (await text()).includes('MacBook Air') && (await text()).includes('12 分钟')); notes.list = await size(); check('list_stays_small', within(notes.list, 296, 300 + (notch ? 45 : 0))); await capture('list');
   mouse('mouseMove', 460, 600); await wait(1500); check('leave_folds', (await views()) === 'pill');
   await update([ask(), work.phoenix, work.bunny, work.whale], { quotas }); await film('peek', 700); await wait(900); check('request_stands_out', (await views()) === 'peek' && (await text()).includes('等你批准')); await capture('peek');
-  mouse('mouseMove', 0, 14); await film('ask', 800); await wait(900); check('ask_card', (await views()) === 'ask' && (await text()).includes('git push origin main')); notes.ask = await size(); check('card_stays_small', within(notes.ask, 304, 132 + (notch ? 45 : 0))); await capture('ask');
+  mouse('mouseMove', 0, 14); await film('ask', 800); await wait(900); check('ask_card', (await views()) === 'ask' && (await text()).includes('git push origin main')); notes.ask = await size(); check('card_stays_small', within(notes.ask, notch?.top ? 308 : 304, 132 + (notch ? 45 : 0))); await capture('ask');
   await update([ask(), { ...work.phoenix, text: '换了一步' }, work.bunny, work.whale], { quotas }); await wait(80); check('update_keeps_card', (await views()) === 'ask');
   await press('[data-act=allow]'); await wait(120); const allow = events.at(-1).payload; check('allow_sent', allow.act === 'allow' && allow.requestId === 'request-1' && allow.conversationId === 'fox' && allow.registrationId === registrationId);
   await request({ action: 'result', id: allow.id, ok: true }); await film('allowed', 700); check('tick', true); await capture('allowed'); await wait(900); check('allowed_row_works', (await views()) !== 'ask');
