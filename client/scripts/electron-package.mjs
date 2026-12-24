@@ -12,6 +12,7 @@ import { ELECTRON_RIGHTS, electronSigningRole, credentialCodeIdentifier, electro
 import { entitlementsPlist } from './macos-signing.mjs';
 import { verifyElectronShell } from './verify-electron-shell.mjs';
 import { cloudAccountOrigin } from '../electron/cloud-account.mjs';
+import { buildIsland } from './electron-island.mjs';
 
 const exec = promisify(execFile), client = fileURLToPath(new URL('..', import.meta.url));
 // ESM main also bundles CommonJS dependencies such as ws. Give esbuild's
@@ -58,6 +59,7 @@ export async function packageDesktop(options) {
       cp(path.join(client, 'electron/screen-capture.html'), path.join(source, 'screen-capture/capture.html')),
       cp(path.join(client, 'electron/screen-indicator.html'), path.join(source, 'screen-capture/indicator.html')),
       cp(path.join(client, 'electron/screen-indicator-page.js'), path.join(source, 'screen-capture/indicator.js'))])),
+    buildIsland(source),
     cp(path.join(client, 'dist'), path.join(source, 'dist'), { recursive: true, dereference: true }),
     cp(path.join(client, 'src-tauri/icons/tray-macos.png'), path.join(source, 'tray-macos.png')),
     cp(path.join(client, 'src-tauri/icons/icon.png'), path.join(source, 'icon.png')),

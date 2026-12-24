@@ -48,7 +48,8 @@ export function hasHiddenInboxFilterMatches(
   return match.conversations.some(chat => !visibleIds.has(chat.id) && filterCount(filter, activity[chat.id]) > 0);
 }
 
-function liveUnreadConversations(all: readonly Conversation[], activity: Readonly<Record<string, ConversationActivity>>): Conversation[] {
+/** Listed, unarchived conversations; a topic only with its live root. */
+export function liveUnreadConversations(all: readonly Conversation[], activity: Readonly<Record<string, ConversationActivity>>): Conversation[] {
   const conversations = listedConversations(all, activity);
   const roots = new Set(conversations.filter(chat => !chat.archived && !chat.parentId).map(chat => chat.id));
   return conversations.filter(chat => !chat.archived && (!chat.parentId || roots.has(chat.parentId)));

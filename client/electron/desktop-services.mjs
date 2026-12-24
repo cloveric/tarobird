@@ -19,6 +19,7 @@ import { DesktopCloudAccount } from './cloud-account.mjs';
 import { DesktopHostWake, HOST_WAKE_COMMAND } from './host-wake.mjs';
 import { QUIT_HOST_COMMANDS } from './quit-host.mjs';
 import { nativePluginId } from './native-plugin-package.mjs';
+import { ISLAND_COMMAND } from './island.mjs';
 
 import { projectStarService } from './project-star.mjs';
 
@@ -103,8 +104,8 @@ const readMemoryPressure = createMemoryPressureProbe();
 /** Main-owned OS operations. No renderer-selected executable, IPC channel,
  * filesystem root, arbitrary shell, or BrowserWindow object crosses the bridge. */
 export class DesktopServices {
-  constructor(window, electron, { platform = process.platform, launchLinks = () => [], addon, badgeChanged = () => {}, trayActivityChanged, migration, autostart, setGlobalShortcut, updater, restart, reveal, devTools = false, screenService, cloudAccountOrigin, icon, quitHost, nativePlugins } = {}) {
-    this.window = window; this.electron = electron; this.platform = platform; this.launchLinks = launchLinks; this.quitHost = quitHost; this.nativePlugins = nativePlugins;
+  constructor(window, electron, { platform = process.platform, launchLinks = () => [], addon, badgeChanged = () => {}, trayActivityChanged, migration, autostart, setGlobalShortcut, updater, restart, reveal, devTools = false, screenService, cloudAccountOrigin, icon, quitHost, nativePlugins, island } = {}) {
+    this.window = window; this.electron = electron; this.platform = platform; this.launchLinks = launchLinks; this.quitHost = quitHost; this.nativePlugins = nativePlugins; this.island = island;
     this.files = new DesktopFiles(window, electron, { platform, ...(addon ? { mark: file => addon.markSavedFile(file) } : {}) });
     this.addon = addon; this.screenService = screenService; this.screenEpoch = 0;
     this.badgeChanged = badgeChanged; this.migration = migration; this.autostart = autostart; this.setGlobalShortcut = setGlobalShortcut;
@@ -165,6 +166,11 @@ export class DesktopServices {
     if (QUIT_HOST_COMMANDS.includes(command)) {
       if (!this.quitHost) throw new Error('quit_host_unavailable');
       return this.quitHost.request(command, input);
+    }
+    if (command === ISLAND_COMMAND) {
+      if (this.migration && !this.migration.ready) throw new Error('migration_not_complete');
+      if (!this.island) throw new Error('desktop_island_unavailable');
+      return this.island.request(input, { window: this.window, active, emit: (name, payload) => this.emit(name, payload) });
     }
     if (command === 'desktop_clipboard_image') return readClipboardImage(this.window, this.electron.clipboard, input, active);
     if (UPDATE_COMMANDS.includes(command)) {
@@ -358,7 +364,7 @@ export class DesktopServices {
     this.sideMinimum = undefined;
   }
   retireScreen() { this.screenEpoch++; this.screenViewers?.retire(); }
-  retire() { this.trayActivityChanged?.(this.window); this.restoreSideMinimum(); this.retireScreen(); this.menu?.closePopup(this.window); this.menu = undefined; this.files.retire(); this.notifications.retire(); this.migration?.retire(); this.browser.retire(); }
+  retire() { this.trayActivityChanged?.(this.window); this.island?.retire(this.window); this.restoreSideMinimum(); this.retireScreen(); this.menu?.closePopup(this.window); this.menu = undefined; this.files.retire(); this.notifications.retire(); this.migration?.retire(); this.browser.retire(); }
   dispose() { this.retire(); this.browser.dispose(); this.notifications.dispose(); for (const stop of this.cleanups.splice(0)) stop(); }
   finishInstall(installed) {
     // A verified replacement can still report Host restart failure. Retain the

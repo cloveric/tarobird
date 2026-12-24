@@ -433,3 +433,17 @@ test('Windows close in fullscreen hides immediately without leaving fullscreen f
   assert.equal(f.events.some(event => event[0] === 'setFullScreen'), false);
   assert.deepEqual(f.events.at(-1), ['hide']);
 });
+
+test('the island switch appears with the same state in the menu bar and Dock menus on macOS', async () => {
+  const trays = [], docks = []; let enabled = false;
+  class Tray extends EventEmitter { setToolTip() {} setContextMenu(menu) { trays.push(menu); } }
+  const nativeImage = { createFromPath: () => ({ resize: () => ({ isEmpty: () => false, setTemplateImage() {} }) }) };
+  const islandMenu = () => [{ type: 'checkbox', checked: enabled, label: 'Show island at top of screen' }];
+  const f = fixture({ Tray, nativeImage, icon: '/icon.png', islandMenu }); f.app.dock = { setMenu: menu => docks.push(menu) };
+  await f.lifecycle.start();
+  const box = menu => menu.find(item => item.type === 'checkbox')?.checked;
+  assert.deepEqual([box(trays.at(-1)), box(docks.at(-1))], [false, false]);
+  enabled = true; f.lifecycle.refreshIslandMenu();
+  assert.deepEqual([box(trays.at(-1)), box(docks.at(-1))], [true, true]);
+  const labels = trays.at(-1).map(item => item.label); assert.ok(labels.indexOf('Open TaroBird') < labels.indexOf('Show island at top of screen'));
+});

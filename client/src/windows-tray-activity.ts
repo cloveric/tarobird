@@ -15,7 +15,7 @@ export type TrayActivity = TrayConversationTarget & {
   state: "running" | "question" | "approval";
 };
 export type TrayReplyAuthors = Record<string, TrayReplyAuthor>;
-type TrayDirectory = {
+export type TrayDirectory = {
   registration: string;
   traySession?: number;
   conversations: readonly Conversation[];
@@ -24,7 +24,7 @@ type TrayDirectory = {
   trayAuthors?: TrayReplyAuthors;
 };
 
-function liveDirectory(entry: ConnectedHost, directory: TrayDirectory | undefined, localHostKey: string): TrayDirectory | undefined {
+export function liveDirectory(entry: ConnectedHost, directory: TrayDirectory | undefined, localHostKey: string): TrayDirectory | undefined {
   const { connection, host } = entry;
   if (host.state !== "ready" || networkHostBlocked(entry, localHostKey) || !connection
     || connection.state.status !== "online" || connection.state.syncProgress || connection.isClosed || connection.isReadOnly || connection.identity.pendingPairing

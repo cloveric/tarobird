@@ -21,7 +21,7 @@ export const PLUGIN_HOST_REPLY = 'tarobird:plugin-host-reply:v1';
 export const PLUGIN_HOST_KINDS = Object.freeze(['pick', 'inspect', 'dispatch', 'open', 'upload']);
 export const PLUGIN_THEME_TOKENS = Object.freeze(['bg', 'canvas', 'surface', 'surface-alt', 'hover', 'text', 'muted', 'border',
   'accent', 'focus', 'primary-bg', 'primary-hover', 'on-primary', 'selected', 'green', 'orange', 'red', 'font-sans', 'font-mono']);
-export const DESKTOP_EVENTS = Object.freeze(['focus', 'window-state', 'deep-link', 'native-state', 'tarocub-notification-action', 'github-update-progress', 'workbench-browser', 'tray-conversation', 'native-plugins']);
+export const DESKTOP_EVENTS = Object.freeze(['focus', 'window-state', 'deep-link', 'native-state', 'tarocub-notification-action', 'github-update-progress', 'workbench-browser', 'tray-conversation', 'native-plugins', 'desktop-island']);
 export const DESKTOP_COMMANDS = Object.freeze([
   'screen_service_status', 'screen_service_retry', 'screen_service_permission', 'screen_service_stop', 'screen_viewer_open', 'screen_viewer_close', 'screen_viewer_visibility',
   'screen_viewer_shortcut_status', 'screen_viewer_shortcut_permission',
@@ -35,6 +35,8 @@ export const DESKTOP_COMMANDS = Object.freeze([
   'desktop_cloud_account',
   'desktop_host_wake',
   'desktop_tray_activity',
+  // The black tab at the top edge of the screen (macOS): switch, rows and results.
+  'desktop_island',
   'desktop_launch_links', 'desktop_autostart_get', 'desktop_autostart_set', 'desktop_set_global_shortcut', 'unread_count', 'desktop_notification_settings', 'desktop_network_settings',
   // What Quit does with the local Host, and the one-shot start after "Quit and stop Host" (#814).
   'desktop_quit_host_get', 'desktop_quit_host_set', 'desktop_quit_host_launch',

@@ -195,6 +195,27 @@ host registration and conversation ID. The tray does not receive titles or
 message text. This desktop-only presentation has no CLI behavior change.
 See the renderer and Electron `windows-tray-activity` tests.
 
+On macOS the owner can turn on an island: a black tab at the top edge of the
+screen with the Bots at work, open requests and finished replies. It is off by
+default. The switch is one file in the desktop profile, owned by
+`client/electron/island.mjs`; Settings → Desktop and the right-click menus of
+the menu bar icon, the Dock icon and the island all change that file.
+`client/src/desktop-island.ts` builds the rows from this App's own Host
+connections and cache, using the same live-directory rules as the Windows tray,
+and carries out every press through the same connection. Unlike the tray, the
+island page does receive conversation titles, commands and reply excerpts. It is
+a sandboxed document on its own origin with no network and no storage; nothing
+is written to disk except the switch. The main process passes a press on only
+when the current row offers it, and the renderer reads the message again and
+requires the same request before it answers. Approval is offered only when the
+whole request is readable on the card; otherwise the island opens the
+conversation. Opening one from the island or the Windows tray first asks an open
+Settings page to make room (`client/src/leave-settings.ts`); unsaved changes are
+still confirmed there. Quota forecasts reuse readings the App already has and never ask
+an engine for one. This is desktop presentation: no CLI, Host or protocol
+behavior changes. See `client/tests/desktop-island.test.ts`,
+`client/electron/tests/island.test.mjs` and `island.smoke.mjs` (real windows).
+
 For New Bot and the add-workspace form in New Conversation and Bot settings,
 `WorkspacePicker.tsx` compares the selected Host key with the desktop controller's
 local key. On a match, the Electron command `desktop_pick_workspace` opens a

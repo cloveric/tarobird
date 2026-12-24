@@ -78,7 +78,7 @@ export async function probeLinuxStatusNotifierHost(env = process.env, { exec = p
 /** Application lifetime is independent of its visible window and the Host.
  * Closing hides the main window; quitting retires the desktop bridge while the
  * canonical detached Host follows its existing service lifecycle. */
-export function installDesktopLifecycle(electron, { createWindow, addon, icon, production = false, platform = process.platform, env = process.env, probeLinuxTrayHost = probeLinuxStatusNotifierHost, updating = () => false, prepareQuit, quitCancelled = () => {}, stopSharing = () => {}, hostQuit, pluginMenu = () => [] }) {
+export function installDesktopLifecycle(electron, { createWindow, addon, icon, production = false, platform = process.platform, env = process.env, probeLinuxTrayHost = probeLinuxStatusNotifierHost, updating = () => false, prepareQuit, quitCancelled = () => {}, stopSharing = () => {}, hostQuit, pluginMenu = () => [], islandMenu = () => [] }) {
   const { app, Menu, Tray, nativeImage, globalShortcut, dialog, powerMonitor } = electron;
   // Register before ready: cold-start notification activation must not be lost.
   addon?.initializeNotifications();
@@ -259,10 +259,17 @@ export function installDesktopLifecycle(electron, { createWindow, addon, icon, p
       ...shared,
       ...working,
       { label: pickElectronCopy(loc, { zh: '打开 TaroBird', en: 'Open TaroBird', ja: 'TaroBird を開く' }), click: () => void show() },
+      ...islandMenu(),
       { type: 'separator' },
       { role: 'quit', label: pickElectronCopy(loc, { zh: '退出', en: 'Quit', ja: '終了' }) },
     ]));
   };
+  /** The island switch reads the same in the tray and the Dock icon's menu. */
+  const dockMenu = () => {
+    const items = platform === 'darwin' ? islandMenu() : [];
+    if (items.length) app.dock?.setMenu(Menu.buildFromTemplate(items));
+  };
+  const refreshIslandMenu = () => { if (app.isReady()) { trayMenu(); dockMenu(); } };
   const setTrayActivity = (source, snapshot, active) => {
     if (platform !== 'win32' || (window && window !== source)) return;
     const previous = trayActivity;
@@ -398,6 +405,7 @@ export function installDesktopLifecycle(electron, { createWindow, addon, icon, p
         }
       }
     }
+    dockMenu();
     installMenu();
     if (production) {
       if (platform === 'linux') {
@@ -484,5 +492,5 @@ export function installDesktopLifecycle(electron, { createWindow, addon, icon, p
     }
     return { ok: true, registered: true, accelerator: currentShowShortcut };
   };
-  return { start, show, handleArgs, setSharing, refreshMenu: () => { if (app.isReady()) installMenu(); }, setGlobalShortcut, restart: () => { restarting = true; app.quit(); }, get quitting() { return quitting; }, get window() { return window; } };
+  return { start, show, handleArgs, setSharing, refreshMenu: () => { if (app.isReady()) installMenu(); }, refreshIslandMenu, setGlobalShortcut, restart: () => { restarting = true; app.quit(); }, get quitting() { return quitting; }, get window() { return window; } };
 }

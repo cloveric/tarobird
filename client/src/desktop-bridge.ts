@@ -1,6 +1,6 @@
 import { isTauri, invoke as tauriInvoke, Channel as TauriChannel } from "@tauri-apps/api/core";
 
-export type DesktopEvent = "focus" | "window-state" | "deep-link" | "native-state" | "tarocub-notification-action" | "github-update-progress" | "workbench-browser" | "tray-conversation" | "native-plugins";
+export type DesktopEvent = "focus" | "window-state" | "deep-link" | "native-state" | "tarocub-notification-action" | "github-update-progress" | "workbench-browser" | "tray-conversation" | "native-plugins" | "desktop-island";
 type ElectronBridge = {
   version: 1; engine: "electron"; platform: "darwin" | "win32" | "linux";
   isMemoryPressure?(): Promise<boolean>;

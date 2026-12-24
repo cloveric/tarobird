@@ -10,6 +10,7 @@ import { openSystemNotificationSettings, supportsSystemNotificationSettings } fr
 import { createDesktopNotificationShortcut, DesktopNotificationPermissionError, DesktopNotificationShortcutError, type DesktopNotificationDiagnostics } from "./desktop-notifications.js";
 import { nativePlatform, autostartEnabled, setAutostart } from "./native.js";
 import { isElectron } from "./desktop-bridge.js";
+import { loadDesktopIsland, setDesktopIsland, useDesktopIsland } from "./desktop-island-setting.js";
 import { quitHostChoice, setQuitHostChoice, type QuitHostChoice } from "./local-host-run.js";
 import { apnsTopicFor, ApnsTopicError, nativeApnsTopic, type ApnsTopicIssue } from "./apns-topic.js";
 import { authorizeDesktopNotifications, enableNotifications, SystemNotificationPermissionError, updateNotificationMutedBots, updateNotificationPreferences, type NotificationState } from "./notifications.js";
@@ -362,14 +363,19 @@ export function DesktopPreferences() {
   // Desktop App only (#814): what Quit does with this computer's local Host.
   const electron = desktop && isElectron();
   const [quitChoice, setQuitChoiceValue] = useState<QuitHostChoice>();
+  const island = useDesktopIsland();
   useEffect(() => { if (desktop) void autostartEnabled().then(setAuto).catch(() => undefined); }, [desktop]);
+  useEffect(() => { void loadDesktopIsland().catch(() => undefined); }, []);
   useEffect(() => { if (electron) void quitHostChoice().then(setQuitChoiceValue).catch(() => undefined); }, [electron]);
   if (!desktop) return null;
   const activeBinding = globalRuntime.status === "idle" ? shortcuts.show_app : globalRuntime.activeBinding;
   return <><SettingsGroupHeading scope="device">{t("桌面")}</SettingsGroupHeading><div className="settings-group"><label className="settings-row"><span>{t("登录电脑时自动启动")}</span><input type="checkbox" checked={autostart} disabled={busy} onChange={(e) => {
     const enabled = e.target.checked; setBusy(true); setError("");
     void setAutostart(enabled).then(() => setAuto(enabled)).catch(() => setError(t("设置失败"))).finally(() => setBusy(false));
-  }}/></label>{electron && quitChoice && <div className="settings-row"><label htmlFor="quit-host-choice">{t("退出 TaroBird 时")}</label><select id="quit-host-choice" value={quitChoice} disabled={busy} onChange={(e) => {
+  }}/></label>{island.supported && <label className="settings-row"><span className="settings-row-text"><span>{t("在屏幕顶端显示小岛")}</span><small>{t("Bot 在工作、等你批准或做完时显示。右键点菜单栏图标、程序坞图标或小岛，也能打开或关闭。")}</small></span><input type="checkbox" checked={island.enabled} disabled={busy} onChange={(e) => {
+    const enabled = e.target.checked; setBusy(true); setError("");
+    void setDesktopIsland(enabled).catch(() => setError(t("设置失败"))).finally(() => setBusy(false));
+  }}/></label>}{electron && quitChoice && <div className="settings-row"><label htmlFor="quit-host-choice">{t("退出 TaroBird 时")}</label><select id="quit-host-choice" value={quitChoice} disabled={busy} onChange={(e) => {
     const choice = e.target.value as QuitHostChoice; setBusy(true); setError("");
     void setQuitHostChoice(choice).then(() => setQuitChoiceValue(choice)).catch(() => setError(t("设置失败"))).finally(() => setBusy(false));
   }}><option value="ask">{t("每次询问")}</option><option value="app">{t("只退出 App")}</option><option value="stop">{t("同时停止本机主机")}</option></select></div>}</div><p className="settings-note muted">{t("全局快捷键：")}{activeBinding ? formatShortcut(activeBinding, platform === "macos") : t("未注册")}</p>{error && <p role="alert" className="error-text">{error}</p>}</>;

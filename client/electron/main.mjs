@@ -22,6 +22,7 @@ import { desktopScreenTicket } from './screen-host-control.mjs';
 import { ScreenIndicator } from './screen-indicator.mjs';
 import { DesktopQuitHost, queryHostUse } from './quit-host.mjs';
 import { NativePlugins } from './native-plugins.mjs';
+import { DesktopIsland } from './island.mjs';
 import { applyScreenRtcFieldTrials } from './screen-rtc-trials.mjs';
 
 const { app, protocol, ipcMain, dialog } = electron;
@@ -54,11 +55,12 @@ const installerExit = addon.notificationInstallerCommand();
 if (installerExit !== undefined && installerExit !== null) app.exit(installerExit);
 else {
   const owners = new Map();
-  let paths, migration, updater, reader, screenService, screenIndicator, autostart, quitHost, nativePlugins;
+  let paths, migration, updater, reader, screenService, screenIndicator, autostart, quitHost, nativePlugins, island;
   const helper = path.join(process.resourcesPath, 'native', process.platform === 'win32' ? 'tarobot-desktop-core.exe' : 'tarobot-desktop-core');
   const lifecycle = installDesktopLifecycle(electron, { addon, production, updating: () => updater?.installing === true || [...owners.values()].some(owner => owner.services?.updates?.preparing),
     prepareQuit: async () => { for (const owner of owners.values()) if (await owner.services?.prepareQuit?.() === false) return false; return await nativePlugins?.prepareQuit() !== false; },
     pluginMenu: () => nativePlugins?.menu() ?? [],
+    islandMenu: () => island?.menuItems() ?? [],
     stopSharing: () => screenService?.stop(undefined, 'screen_service_stopped'),
     quitCancelled: () => { for (const owner of owners.values()) owner.services?.quitCancelled?.(); nativePlugins?.cancelQuit(); },
     // The Windows installer handoff quits (not relaunches) after an update.
@@ -70,7 +72,7 @@ else {
         keyringService: production ? 'com.tarobot.client.device' : `com.tarobot.client.device.dev-${createHash('sha256').update(paths.profile).digest('hex').slice(0, 20)}` },
       partition: 'persist:desktop-v1', owners, addon, screenService, migration, updater, production, cloudAccountOrigin: metadata.cloudAccountOrigin, icon: path.join(application, 'icon.png'), quitting: () => lifecycle.quitting,
       restart: () => lifecycle.restart(), autostart: (autostart ??= new DesktopAutostart(app, { production, addon })), quitHost, nativePlugins,
-      setGlobalShortcut: (action, accelerator) => lifecycle.setGlobalShortcut(action, accelerator),
+      setGlobalShortcut: (action, accelerator) => lifecycle.setGlobalShortcut(action, accelerator), island,
     }),
   });
   const prepare = async () => {
@@ -136,6 +138,9 @@ else {
       publicKey: typeof pluginKey === 'string' && pluginKey ? pluginKey : undefined, owned: contents => owners.has(contents.id),
       nodeExecutable: path.join(paths.resourcesDir, process.platform === 'win32' ? 'node.exe' : 'node'),
       changed: () => lifecycle.refreshMenu(), log: (id, error) => console.error('TaroBird plugin:', id, error?.stack ?? error) });
+    // The island holds no Host connection: the App document supplies its rows.
+    island = new DesktopIsland({ electron, root: path.join(application, 'island'), preload: path.join(application, 'island-preload.cjs'), profile: paths.profile,
+      reveal: () => lifecycle.show(), changed: () => lifecycle.refreshIslandMenu(), log: error => console.warn('TaroBird island:', error?.message ?? error) });
     installNativeIPC(ipcMain, owners);
     return true;
   };
@@ -149,6 +154,7 @@ else {
     autostart ??= new DesktopAutostart(app, { production, addon });
     void autostart.repairLegacy().catch(() => console.warn('TaroBird desktop: autostart_repair_failed'));
     // A damaged plugin folder must not keep the App from starting.
+    island.start();
     return nativePlugins.start().catch(error => console.error('TaroBird plugins:', error?.message)).then(() => lifecycle.start());
   }).then(() => screenService.start()).catch(error => {
     // Cmd+Q while the first document loads cancels navigation. It is a normal
@@ -156,7 +162,7 @@ else {
     if (!lifecycle.quitting) void failStartup(error);
   });
   // Quit can be cancelled by unsaved work. Retire only after windows close.
-  app.on('will-quit', () => { try { addon?.screenShortcutCaptureStop?.(); } catch {} screenService?.dispose(); nativePlugins?.dispose(); screenIndicator?.close(); for (const owner of owners.values()) owner.dispose(); updater?.shutdown(); reader?.shutdown(); });
+  app.on('will-quit', () => { try { addon?.screenShortcutCaptureStop?.(); } catch {} screenService?.dispose(); nativePlugins?.dispose(); screenIndicator?.close(); island?.dispose(); for (const owner of owners.values()) owner.dispose(); updater?.shutdown(); reader?.shutdown(); });
 }
 
 }

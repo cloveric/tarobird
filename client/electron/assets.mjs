@@ -14,6 +14,8 @@ export const SCHEMES = [
   { scheme: 'tarobot-widget', privileges: { standard: true, secure: true } },
   // Remote screen capture renderer only (separate in-memory session, no network).
   { scheme: 'tarobot-screen', privileges: { standard: true, secure: true } },
+  // The island page only (separate in-memory session, no network).
+  { scheme: 'tarobot-island', privileges: { standard: true, secure: true } },
   // Pages of installed native plugins, one origin each, served in their own sessions.
   { scheme: NATIVE_PLUGIN_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ];
