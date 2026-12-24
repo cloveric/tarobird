@@ -6,7 +6,7 @@ import { DesktopIsland, ISLAND_EVENT, islandPlace } from '../island.mjs';
 
 const { app, protocol, screen, BrowserWindow } = electron;
 const flag = name => process.argv.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
-const result = flag('smoke-result'), profile = flag('smoke-profile'), frames = flag('smoke-frames'), pictures = flag('smoke-pictures'), notch = flag('smoke-notch');
+const result = flag('smoke-result'), profile = flag('smoke-profile'), frames = flag('smoke-frames'), pictures = flag('smoke-pictures'), mac = flag('smoke-screen')?.split('x').map(Number);
 protocol.registerSchemesAsPrivileged(SCHEMES); app.enableSandbox(); app.setPath('userData', profile);
 const failures = [], notes = {}, wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const check = (name, value) => { if (!value) failures.push(name); };
@@ -28,7 +28,8 @@ async function run() {
   const events = [], menus = [], calls = [];
   const owner = new BrowserWindow({ show: false }), before = owner.isFocused();
   const Menu = { buildFromTemplate: items => { menus.push(items); return { popup: () => calls.push('popup') }; } };
-  const testScreen = notch ? { getPrimaryDisplay: () => ({ ...screen.getPrimaryDisplay(), internal: true, bounds: { x: 0, y: 0, width: 1512, height: 982 }, workArea: { x: 0, y: 37, width: 1512, height: 900 } }), on() {}, removeListener() {} } : screen;
+  const testScreen = mac ? { getPrimaryDisplay: () => ({ ...screen.getPrimaryDisplay(), internal: true, bounds: { x: 0, y: 0, width: mac[0], height: mac[1] }, workArea: { x: 0, y: mac[2], width: mac[0], height: mac[1] - mac[2] } }), on() {}, removeListener() {} } : screen;
+  const place = islandPlace(testScreen.getPrimaryDisplay()), notch = place.notch;
   const island = new DesktopIsland({ electron: { ...electron, Menu, screen: testScreen }, root: path.join(import.meta.dirname, 'island'), preload: path.join(import.meta.dirname, 'island-preload.cjs'), profile,
     reveal: async () => { calls.push('reveal'); }, changed: () => calls.push('menu-refresh'), log: error => failures.push(`log:${error?.message ?? error}`) });
   const source = { window: owner, active: () => true, emit: (name, payload) => events.push({ name, payload }) };
@@ -49,7 +50,7 @@ async function run() {
   await request({ action: 'get' }); await update([work.fox]); await wait(100); check('off_opens_nothing', !window());
   await request({ action: 'set', enabled: true }); check('switch_reported', events.at(-1)?.name === ISLAND_EVENT && events.at(-1).payload.enabled === true && island.menuItems()[0].checked === true && calls.includes('menu-refresh'));
   await update([]); await wait(1300); check('hello', (await views()) === 'pill hello' && window().isVisible()); await capture('hello');
-  const place = islandPlace(testScreen.getPrimaryDisplay()); notes.bounds = window().getBounds(); check('top_edge', notes.bounds.y === place.bounds.y && window().isAlwaysOnTop());
+  notes.bounds = window().getBounds(); check('top_edge', notes.bounds.y === place.bounds.y && window().isAlwaysOnTop());
   await wait(3400); check('hello_leaves', !window().isVisible());
   for (const key of ['pastel-fox', 'pastel-phoenix', 'cream-bunny', 'mini-whale']) { const face = faces[key]; await request({ action: 'avatar', key, src: face?.plain ?? dot, foot: face?.foot ?? .945, round: !face, ...(face ? { eyes: face.eyes, ink: face.ink } : {}) }); }
   const everyone = Object.values(work); await update(everyone, { quotas }); await film('enter', 900); await wait(700);

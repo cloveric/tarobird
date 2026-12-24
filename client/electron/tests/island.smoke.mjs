@@ -1,5 +1,7 @@
 // Real Electron smoke for the island window, page and menu (macOS).
-//   node electron/tests/island.smoke.mjs --lab <absolute .noindex dir> [--frames] [--notch] [--pictures <json>]
+//   node electron/tests/island.smoke.mjs --lab <absolute .noindex dir> [--frames] [--notch | --screen <w>x<h>x<menu bar>] [--pictures <json>]
+// --screen plays the built-in screen of another Mac, for example 1728x1117x37
+// (16-inch, notch) or 1512x993x38 (14-inch with Dynamic Island).
 // Shows a click-through panel at the top edge for about a minute. Input goes to
 // that page only: no OS pointer or key event is posted and no Host is used.
 // It takes the keyboard for two seconds; start two runs at least 8 s apart.
@@ -23,7 +25,7 @@ await writeFile(path.join(app, 'package.json'), JSON.stringify({ name: 'tarobird
 const binary = await electronRuntime(process.env.TAROBOT_ELECTRON_CACHE ?? path.join(root, 'electron-runtime.noindex'));
 const code = await new Promise(resolve => {
   const child = spawn(binary, [app, `--smoke-result=${result}`, `--smoke-profile=${path.join(run, 'profile')}`, ...(args.includes('--frames') ? [`--smoke-frames=${path.join(run, 'frames')}`] : []),
-    ...(args.includes('--notch') ? ['--smoke-notch=1'] : []), ...(value('--pictures') ? [`--smoke-pictures=${value('--pictures')}`] : [])], { env: helperEnvironment(), stdio: ['ignore', 'inherit', 'inherit'] });
+    ...(args.includes('--notch') || value('--screen') ? [`--smoke-screen=${value('--screen') ?? '1512x982x33'}`] : []), ...(value('--pictures') ? [`--smoke-pictures=${value('--pictures')}`] : [])], { env: helperEnvironment(), stdio: ['ignore', 'inherit', 'inherit'] });
   const timer = setTimeout(() => child.kill('SIGKILL'), 120000); child.on('exit', value => { clearTimeout(timer); resolve(value); });
 });
 const report = JSON.parse(await readFile(result, 'utf8')); console.log(JSON.stringify(report, null, 1));

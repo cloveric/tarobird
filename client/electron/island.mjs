@@ -40,16 +40,21 @@ const pageSchema = z.discriminatedUnion('type', [
     requestId: z.string().min(1).max(256).optional(), text: z.string().trim().min(1).max(8000).optional() }).strict(),
 ]);
 
-/** Where the island hangs on `display`. The built-in screens of notched Macs
- * are the only internal ones narrower than 16:10, and a mode that hides the
- * notch reports 16:10, so the shape needs no private API. Text must then flow
- * around the notch, which is taller than an ordinary menu bar. */
+/** Where the island hangs on `display`, by the shape of its panel. Electron has
+ * no camera API, but a built-in screen taller than 16:10 always has a cutout,
+ * and a mode that stops below the camera reports 16:10 again.
+ * - Notch, 1.538 to 1.547 (every MacBook Pro 14/16 since 2021 and Air since M2
+ *   except the next group): the shape joins the notch and text keeps beside it.
+ * - Dynamic Island, 1.523 to 1.532 (MacBook Pro with PROLED XDR, 2026): macOS
+ *   shows Spotlight, Live Activities and Siri there. Stay below its menu bar. */
 export function islandPlace(display) {
-  const { x, y, width, height } = display.bounds, wide = Math.min(ISLAND_WIDTH, width);
-  const notch = display.internal === true && width / height < 1.58;
+  const { x, y, width, height } = display.bounds, wide = Math.min(ISLAND_WIDTH, width), ratio = width / height;
+  const cutout = display.internal === true && ratio < 1.58, system = cutout && ratio < 1.5354;
+  // The menu bar covers the whole cutout; one that hides itself reports no height.
+  const bar = display.workArea.y > y ? display.workArea.y - y : Math.round(height * .0385), top = system ? bar : 0;
   return {
-    bounds: { x: Math.round(x + (width - wide) / 2), y, width: wide, height: Math.min(ISLAND_HEIGHT, height) },
-    notch: notch ? { width: Math.round(width * .128), height: Math.max(Math.round(height * .0385), display.workArea.y - y) } : null,
+    bounds: { x: Math.round(x + (width - wide) / 2), y: y + top, width: wide, height: Math.min(ISLAND_HEIGHT, height - top) },
+    notch: cutout && !system ? { width: Math.round(width * .128), height: bar } : null,
   };
 }
 

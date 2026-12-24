@@ -115,10 +115,20 @@ test('the island origin serves three files and no script from anywhere else', as
   assert.equal(await page.text(), 'page'); assert.equal(page.headers.get('content-security-policy'), ISLAND_CSP); assert.match(ISLAND_CSP, /default-src 'none'/);
   for (const url of ['tarobot-island://island/secret.txt', 'tarobot-island://island/../secret.txt', 'tarobot-island://other/island.html', 'tarobot-island://island/island.html?x=1', 'tarobot://island/island.html']) assert.equal((await serve({ url })).status, 404, url);
 });
-test('text flows around the notch only on a notched built-in screen', () => {
-  const display = (width, height, internal, bar = 30) => ({ internal, bounds: { x: 0, y: 0, width, height }, workArea: { x: 0, y: bar, width, height: height - bar } });
-  assert.equal(islandPlace(display(1512, 982, true, 37)).notch.height, 38); assert.ok(islandPlace(display(1512, 982, true, 37)).notch.width > 185);
-  for (const other of [display(1440, 900, true), display(1920, 1080, false), display(1512, 982, false)]) assert.equal(islandPlace(other).notch, null);
+test('text flows around the notch on every notched Mac and stays below a real Dynamic Island', () => {
+  const display = (width, height, internal = true, bar = 33) => ({ internal, bounds: { x: 0, y: 0, width, height }, workArea: { x: 0, y: bar, width, height: height - bar } });
+  // Panel pixels, the widths macOS offers, and the width of the cutout where one was measured.
+  for (const [w, h, cutout, modes] of [[3024, 1964, 370, [1024, 1147, 1352, 1512, 1800]], [3456, 2234, 370, [1168, 1312, 1496, 1728, 2056]], [2560, 1664, 0, [1024, 1280, 1470, 1710]], [2880, 1864, 0, [1280, 1440, 1710, 1920]]]) for (const width of modes) {
+    const { bounds, notch } = islandPlace(display(width, Math.round(width * h / w)));
+    assert.equal(bounds.y, 0, `${width}`); assert.equal(notch.height, 33); assert.ok(notch.width >= cutout * width / w, `${width}: ${notch.width}`);
+  }
+  assert.equal(islandPlace(display(1728, 1117, true, 0)).notch.height, 43);
+  for (const [w, h, modes] of [[3024, 1986, [1147, 1352, 1512, 1800]], [3472, 2266, [1168, 1496, 1736, 2056]]]) for (const width of modes) {
+    const height = Math.round(width * h / w), place = islandPlace(display(width, height));
+    assert.equal(place.notch, null, `${width}`); assert.equal(place.bounds.y, 33); assert.ok(islandPlace(display(width, height, true, 0)).bounds.y >= 28);
+  }
+  // No cutout: MacBook Neo, M1 Air, iMac, external screens and modes that stop below the camera.
+  for (const other of [display(1204, 753), display(1440, 900), display(2240, 1260), display(1920, 1080, false), display(1512, 982, false), display(1512, 945), display(1728, 1080), display(1470, 918)]) { const place = islandPlace(other); assert.equal(place.notch, null); assert.equal(place.bounds.y, 0); }
   assert.deepEqual(islandPlace({ ...display(1920, 1080, false), bounds: { x: -1920, y: 200, width: 1920, height: 1080 } }).bounds, { x: -1440, y: 200, width: 960, height: 620 });
 });
 
