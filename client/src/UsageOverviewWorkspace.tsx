@@ -663,6 +663,20 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
     }
   })();
 
+  const hasEstimate = isReadyTotal && summary.estimatedCostUsd > 0;
+  const estimateLabel = (amount: number) => t("估算 {0}", formatUsageUsd(amount));
+  const costBreakdown = [
+    ...(hasEstimate && summary.hasRecordedCost ? [t("上报 {0}", formatUsageUsd(summary.totalCostUsd))] : []),
+    ...(hasEstimate ? [estimateLabel(summary.estimatedCostUsd), t("按 API 标价估算，不计入预算")] : []),
+    ...(summary.unpricedRequestCount ? [t("{0} 次缺少价格", summary.unpricedRequestCount.toLocaleString())] : []),
+  ].join(" · ");
+  const renderAmounts = (reported: number | undefined, estimate: number, missing: number) => (
+    <span className="usage-cost-inline">
+      {reported !== undefined && <span>{formatUsageUsd(reported)}</span>}
+      {estimate > 0 && <span className="usage-cell-muted">{estimateLabel(estimate)}</span>}
+      {missing > 0 && <span className="usage-cell-muted">{t("{0} 次缺少价格", missing.toLocaleString())}</span>}
+    </span>
+  );
   const totalCostKpiText = (() => {
     switch (displayState) {
       case "invalid_date_range":
@@ -674,6 +688,7 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
         return t("暂未获取");
       case "unmetered_only":
       case "normal":
+        if (hasEstimate) return "≈ " + formatUsageUsd(summary.totalCostUsd + summary.estimatedCostUsd);
         return summary.hasRecordedCost ? formatUsageUsd(summary.totalCostUsd) : "—";
     }
   })();
@@ -716,6 +731,9 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
         return <span className="usage-pill is-unavailable">{t("暂未获取")}</span>;
       case "unmetered_only":
       case "normal":
+        if (hasEstimate || summary.unpricedRequestCount) {
+          return renderAmounts(summary.hasRecordedCost ? summary.totalCostUsd : undefined, summary.estimatedCostUsd, summary.unpricedRequestCount);
+        }
         if (summary.hasRecordedCost) {
           return (
             <span className="usage-cost-inline">
@@ -788,6 +806,9 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
 
   const renderRowCostCell = (row: UsageBotRowMetrics) => {
     if (summary.invalidDateRange) return <span className="usage-cell-muted">—</span>;
+    if (row.estimatedCostUsd || row.unpricedRequestCount) {
+      return renderAmounts(row.costStatus === "recorded" ? row.costUsd : undefined, row.estimatedCostUsd, row.unpricedRequestCount);
+    }
     switch (row.costStatus) {
       case "loading":
         return <span className="usage-cell-muted">{t("读取中…")}</span>;
@@ -892,7 +913,7 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
             summary.unavailableSelectedCount + summary.unavailableEmptyHostCount,
           )
         : t("已选合计（{0} 在线）", summary.availableSelectedCount);
-    const mobileSubParts: string[] = [t("仅含已上报金额（不估算）")];
+    const mobileSubParts: string[] = [costBreakdown || t("仅含已上报金额（不估算）")];
     if (unmeteredCount > 0) {
       mobileSubParts.push(t("{0} 次未计量", unmeteredCount.toLocaleString()));
     }
@@ -1020,7 +1041,7 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
           >
             <div className="usage-mobile-summary-head">
               <span>{mobileSummaryHeading}</span>
-              {isReadyTotal && summary.hasRecordedCost ? (
+              {hasEstimate ? <span className="usage-pill">{t("含估算")}</span> : isReadyTotal && summary.hasRecordedCost ? (
                 <span className="usage-pill is-recorded">{t("已记录")}</span>
               ) : displayState === "unavailable" ? (
                 <span className="usage-pill is-unavailable">{t("暂未获取")}</span>
@@ -1094,8 +1115,8 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
                                 ? t("入 {0} / 出 {1}", row.inputTokens.toLocaleString(), row.outputTokens.toLocaleString())
                                 : engineModelText(row.engine, row.model)}
                             </span>
-                            <span className="usage-mobile-bot-cost">
-                              {row.costStatus === "recorded" ? (
+                            <span className={`usage-mobile-bot-cost${row.estimatedCostUsd || row.unpricedRequestCount ? " has-breakdown" : ""}`}>
+                              {row.estimatedCostUsd || row.unpricedRequestCount ? renderRowCostCell(row) : row.costStatus === "recorded" ? (
                                 <>
                                   <span>{formatUsageUsd(row.costUsd)}</span>
                                   <span className="usage-mobile-recorded-tag">{t("已记录")}</span>
@@ -1485,8 +1506,8 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
 
                 <article className="usage-kpi-card is-cost" data-kpi="cost">
                   <div className="usage-kpi-head">
-                    <span className="usage-kpi-label">{t("已记录金额（不估算）")}</span>
-                    {isReadyTotal && summary.hasRecordedCost && (
+                    <span className="usage-kpi-label">{hasEstimate ? t("参考金额") : t("已记录金额（不估算）")}</span>
+                    {hasEstimate ? <span className="usage-pill">{t("含估算")}</span> : isReadyTotal && summary.hasRecordedCost && (
                       <span className="usage-pill is-recorded">{t("已记录")}</span>
                     )}
                   </div>
@@ -1502,6 +1523,8 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
                       <span>{t("读取中…")}</span>
                     ) : displayState === "unavailable" ? (
                       <span>{t("暂未获取的 Bot 不计为 0")}</span>
+                    ) : costBreakdown ? (
+                      <span>{costBreakdown}</span>
                     ) : isReadyTotal && summary.recordedCostBotCount > 0 ? (
                       <span>{t("仅含 {0} 个已上报费用 Bot", summary.recordedCostBotCount)}</span>
                     ) : (
@@ -1546,7 +1569,7 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
                           <th className="is-num">{t("输出")}</th>
                           <th className="is-num">{t("缓存")}</th>
                           <th className="is-num">{t("总计 Tokens")}</th>
-                          <th className="is-num">{t("已记录金额")}</th>
+                          <th className="is-num">{hasEstimate ? t("参考金额") : t("已记录金额")}</th>
                           <th className="is-num">{t("未计量")}</th>
                         </tr>
                       </thead>

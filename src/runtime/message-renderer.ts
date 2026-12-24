@@ -1,3 +1,4 @@
+import type { UsageBucket } from "../state/usage-store.js";
 import { chunkMarkdown } from "./markdown-chunks.js";
 import { extractQuotaResetHint, renderEngineSettingsError, renderEngineBusyError, renderMalformedToolInputError, renderGenerationFailure, renderDeepSeekOfficeTimeout, type FailureCategory } from "./error-classification.js";
 import { hostT } from "../locales/index.js";
@@ -31,16 +32,21 @@ export function renderSessionStateErrorMessage(repairable: boolean, locale: Loca
     : hostT(locale, "错误：会话状态当前不可用，运维需要恢复读取权限后重试。");
 }
 
+export function reportedUsageAmount(usage: UsageBucket): string {
+  return usage.totalCostUsd > 0 || usage.reportedCostRequestCount ? `$${usage.totalCostUsd.toFixed(4)}` : "—";
+}
+
+export function usagePriceNotes(usage: UsageBucket, locale: Locale): string[] {
+  const notes: string[] = [];
+  if (usage.estimatedCostUsd) {
+    notes.push(hostT(locale, "按 API 标价另估 {0}，不计入预算。", `$${usage.estimatedCostUsd.toFixed(4)}`));
+  }
+  if (usage.unpricedRequestCount) notes.push(hostT(locale, "{0} 次请求缺少价格。", String(usage.unpricedRequestCount)));
+  return notes;
+}
+
 export function renderUsageMessage(
-  usage: {
-    totalInputTokens: number;
-    totalOutputTokens: number;
-    totalCachedTokens: number;
-    totalCostUsd: number;
-    requestCount: number;
-    unmeteredRequestCount?: number;
-    lastUpdatedAt: string;
-  },
+  usage: UsageBucket,
   locale: Locale = "en",
 ): string {
   const unmeteredRequestCount = usage.unmeteredRequestCount ?? 0;
@@ -56,20 +62,21 @@ export function renderUsageMessage(
       lastSeen,
     );
   }
-  const cost = usage.totalCostUsd.toFixed(4);
+  const cost = reportedUsageAmount(usage);
   const lastSeen = usage.lastUpdatedAt || "never";
   return [
     hostT(locale, "累计用量（本实例）：\n• 请求数：{0}", usage.requestCount.toLocaleString()),
     ...(unmeteredRequestCount > 0 ? [hostT(locale, "• 未返回 token 明细的请求：{0}", unmeteredRequestCount.toLocaleString())] : []),
     hostT(
       locale,
-      "• 输入 tokens：{0}\n• 输出 tokens：{1}\n• 缓存 tokens：{2}\n• 花销：${3}\n• 最近更新：{4}",
+      "• 输入 tokens：{0}\n• 输出 tokens：{1}\n• 缓存 tokens：{2}\n• 已上报金额：{3}\n• 最近更新：{4}",
       usage.totalInputTokens.toLocaleString(),
       usage.totalOutputTokens.toLocaleString(),
       usage.totalCachedTokens.toLocaleString(),
       cost,
       lastSeen,
     ),
+    ...usagePriceNotes(usage, locale),
   ].join("\n");
 }
 

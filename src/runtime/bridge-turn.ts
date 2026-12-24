@@ -83,6 +83,7 @@ export async function recordBridgeTurnUsage(
     outputTokens: usage.outputTokens,
     cachedTokens: usage.cachedTokens,
     costUsd: usage.costUsd,
+    estimatedCostUsd: usage.estimatedCostUsd,
   });
 
   const totals = await usageStore.load();

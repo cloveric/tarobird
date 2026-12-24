@@ -536,7 +536,7 @@ describe("AntigravityAcpAdapter core", () => {
     await waitFor(() => events.some((event) => event.type === "assistant_text" && event.text === "lo!"));
     server.respondPrompt({ stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 20, cachedReadTokens: 30, thoughtTokens: 5, totalTokens: 155 } });
 
-    await expect(settleWithin(reply)).resolves.toEqual({ text: "Hello!", sessionId: SESSION_A, usage: { inputTokens: 100, outputTokens: 20, cachedTokens: 30 } });
+    await expect(settleWithin(reply)).resolves.toEqual({ text: "Hello!", sessionId: SESSION_A, usage: { inputTokens: 100, outputTokens: 25, cachedTokens: 30, estimatedCostUsd: expect.closeTo(0.0006795, 10) } });
     expect(events).toEqual(expect.arrayContaining([
       { type: "session", sessionId: SESSION_A },
       { type: "thinking", text: "thinking", sessionId: SESSION_A },
@@ -799,7 +799,7 @@ describe("AntigravityAcpAdapter core", () => {
   });
 
   it.each([true, false])("keeps confirmed ACP usage on an unsuccessful prompt (metered=%s)", async metered => {
-    const expected = metered ? { inputTokens: 50, outputTokens: 9, cachedTokens: 12 } : undefined;
+    const expected = metered ? { inputTokens: 38, outputTokens: 9, cachedTokens: 12, estimatedCostUsd: expect.closeTo(0.0002508, 10) } : undefined;
     const result = { stopReason: "max_turn_requests", ...(metered ? { usage: {
       inputTokens: 50, outputTokens: 9, cachedReadTokens: 12, totalTokens: 59,
     } } : {}) };
@@ -1410,7 +1410,7 @@ describe("AntigravityAcpAdapter core", () => {
     const err = await settleWithin(failure);
     expect(err).toBeInstanceOf(Error);
     expect((err as Error).message).toContain("Invalid steer parameter");
-    expect(failedTurnUsage(err)).toEqual({ inputTokens: 80, outputTokens: 12, cachedTokens: 5 });
+    expect(failedTurnUsage(err)).toEqual({ inputTokens: 80, outputTokens: 12, cachedTokens: 5, estimatedCostUsd: expect.closeTo(0.00042075, 10) });
     expect(server.prompts).toHaveLength(2);
   });
 
@@ -1847,7 +1847,7 @@ describe("AntigravityAcpAdapter steering", () => {
     expect(isSettled()).toBe(false);
     server.text("Part two with costs.");
     server.respondPrompt({ stopReason: "end_turn", usage: { inputTokens: 5, outputTokens: 7, cachedReadTokens: 3 } });
-    await expect(settleWithin(reply)).resolves.toEqual({ text: "Part one. Part two with costs.", sessionId: SESSION_A, usage: { inputTokens: 15, outputTokens: 8, cachedTokens: 5 } });
+    await expect(settleWithin(reply)).resolves.toEqual({ text: "Part one. Part two with costs.", sessionId: SESSION_A, usage: { inputTokens: 15, outputTokens: 8, cachedTokens: 5, estimatedCostUsd: expect.closeTo(0.00016575, 10) } });
     expect(events.filter((event) => event.type === "result")).toEqual([{ type: "result", text: "Part one. Part two with costs.", sessionId: SESSION_A }]);
   });
 

@@ -58,6 +58,20 @@ function makeMemoryStorage(): StorageLike {
 }
 
 describe("usage-overview pure aggregation", () => {
+  it("separates free, estimated and missing prices within one Bot and custom range", () => {
+    const free = bucket({ requestCount: 1, reportedCostRequestCount: 1, totalInputTokens: 3 });
+    const mixed = bucket({ requestCount: 2, estimatedCostUsd: 0.12, estimatedRequestCount: 1, unpricedRequestCount: 1 });
+    const snap: UsageBotSnapshot = {
+      hostId: "h", hostName: "Host", hostOnline: true, botId: "b", botName: "Bot", engine: "codex", model: "different",
+      status: "ready", warnings: [], usage: ledger(free, { "2026-12-01": free, "2026-12-02": mixed }),
+    };
+    const range = { kind: "date_range", startDate: "2026-12-01", endDate: "2026-12-02" } as const;
+    expect(computeBotUsageRow(snap, true, { kind: "all_time" })).toMatchObject({ costStatus: "recorded", costUsd: 0, hasPartialCost: false });
+    expect(aggregateUsageOverview([snap], [], new Set(), "all", range)).toMatchObject({
+      hasRecordedCost: true, totalCostUsd: 0, estimatedCostUsd: 0.12, unpricedRequestCount: 1, isPartialCost: true,
+    });
+  });
+
   const now = new Date("2026-12-10T12:00:00.000Z");
 
   it("handles UTC month keys including January rollover to previous year December", () => {

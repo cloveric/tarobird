@@ -19,6 +19,7 @@ export type UsageUnavailableReason =
 
 export type UsageBotCostStatus =
   | "recorded"
+  | "estimated"
   | "token_only"
   | "unmetered_only"
   | "no_usage"
@@ -67,6 +68,8 @@ export type UsageBotRowMetrics = {
   requestCount: number;
   unmeteredRequestCount: number;
   costUsd: number;
+  estimatedCostUsd: number;
+  unpricedRequestCount: number;
   costStatus: UsageBotCostStatus;
   hasActivity: boolean;
   hasPartialCost: boolean;
@@ -95,6 +98,8 @@ export type UsageOverviewSummary = {
   requestCount: number;
   unmeteredRequestCount: number;
   totalCostUsd: number;
+  estimatedCostUsd: number;
+  unpricedRequestCount: number;
   recordedCostBotCount: number;
   hasRecordedCost: boolean;
   hasTokenOnlyBots: boolean;
@@ -241,6 +246,10 @@ export function extractUsageBucketForRange(
       let totalOutputTokens = 0;
       let totalCachedTokens = 0;
       let totalCostUsd = 0;
+      let estimatedCostUsd = 0;
+      let reportedCostRequestCount = 0;
+      let estimatedRequestCount = 0;
+      let unpricedRequestCount = 0;
       let requestCount = 0;
       let unmeteredRequestCount = 0;
       let lastUpdatedAt = "";
@@ -252,6 +261,10 @@ export function extractUsageBucketForRange(
         totalOutputTokens += bucket.totalOutputTokens;
         totalCachedTokens += bucket.totalCachedTokens;
         totalCostUsd = addCostUsd(totalCostUsd, bucket.totalCostUsd);
+        estimatedCostUsd = addCostUsd(estimatedCostUsd, bucket.estimatedCostUsd ?? 0);
+        reportedCostRequestCount += bucket.reportedCostRequestCount ?? 0;
+        estimatedRequestCount += bucket.estimatedRequestCount ?? 0;
+        unpricedRequestCount += bucket.unpricedRequestCount ?? 0;
         requestCount += bucket.requestCount;
         unmeteredRequestCount += bucket.unmeteredRequestCount;
         if (bucket.lastUpdatedAt && bucket.lastUpdatedAt > lastUpdatedAt) {
@@ -264,6 +277,9 @@ export function extractUsageBucketForRange(
         totalOutputTokens,
         totalCachedTokens,
         totalCostUsd,
+        ...(estimatedRequestCount ? { estimatedCostUsd, estimatedRequestCount } : {}),
+        ...(reportedCostRequestCount ? { reportedCostRequestCount } : {}),
+        ...(unpricedRequestCount ? { unpricedRequestCount } : {}),
         requestCount,
         unmeteredRequestCount,
         lastUpdatedAt,
@@ -292,6 +308,8 @@ export function computeBotUsageRow(
     status: snapshot.status,
     unavailableReason: snapshot.unavailableReason,
     usageSource: snapshot.usage?.source,
+    estimatedCostUsd: 0,
+    unpricedRequestCount: 0,
   };
 
   if (snapshot.status === "loading") {
@@ -351,8 +369,10 @@ export function computeBotUsageRow(
   const hasActivity = hasMeteredActivity || bucket.unmeteredRequestCount > 0 || bucket.totalCostUsd > 0;
 
   let costStatus: UsageBotCostStatus;
-  if (bucket.totalCostUsd > 0) {
+  if (bucket.totalCostUsd > 0 || bucket.reportedCostRequestCount) {
     costStatus = "recorded";
+  } else if (bucket.estimatedRequestCount) {
+    costStatus = "estimated";
   } else if (hasMeteredActivity) {
     costStatus = "token_only";
   } else if (bucket.unmeteredRequestCount > 0) {
@@ -364,7 +384,7 @@ export function computeBotUsageRow(
   const hasPartialCost =
     costStatus === "token_only" ||
     costStatus === "unmetered_only" ||
-    (costStatus === "recorded" && bucket.unmeteredRequestCount > 0);
+    bucket.unmeteredRequestCount > 0 || (bucket.unpricedRequestCount ?? 0) > 0;
 
   return {
     ...base,
@@ -375,6 +395,8 @@ export function computeBotUsageRow(
     requestCount: bucket.requestCount,
     unmeteredRequestCount: bucket.unmeteredRequestCount,
     costUsd: bucket.totalCostUsd,
+    estimatedCostUsd: bucket.estimatedCostUsd ?? 0,
+    unpricedRequestCount: bucket.unpricedRequestCount ?? 0,
     costStatus,
     hasActivity,
     hasPartialCost,
@@ -408,6 +430,8 @@ export function aggregateUsageOverview(
   let requestCount = 0;
   let unmeteredRequestCount = 0;
   let totalCostUsd = 0;
+  let estimatedCostUsd = 0;
+  let unpricedRequestCount = 0;
   let recordedCostBotCount = 0;
   let hasTokenOnlyBots = false;
   let hasFallbackBackup = false;
@@ -435,6 +459,8 @@ export function aggregateUsageOverview(
     requestCount += row.requestCount;
     unmeteredRequestCount += row.unmeteredRequestCount;
     totalCostUsd = addCostUsd(totalCostUsd, row.costUsd);
+    estimatedCostUsd = addCostUsd(estimatedCostUsd, row.estimatedCostUsd);
+    unpricedRequestCount += row.unpricedRequestCount;
     if (row.costStatus === "recorded") recordedCostBotCount += 1;
     if (row.costStatus === "token_only") hasTokenOnlyBots = true;
   }
@@ -469,11 +495,11 @@ export function aggregateUsageOverview(
   const unavailableEmptyHostCount = selectedUnavailableHosts.filter((host) => host.botCount === 0).length;
   const hasUnavailableEmptyHost = unavailableEmptyHostCount > 0;
 
-  const hasRecordedCost = totalCostUsd > 0;
+  const hasRecordedCost = recordedCostBotCount > 0;
   const hasUnmeteredTurns = unmeteredRequestCount > 0;
   const hasUnavailableSelectedBots = unavailableSelectedCount > 0;
   const isPartialCost =
-    hasTokenOnlyBots || hasUnmeteredTurns || hasUnavailableSelectedBots || hasUnavailableEmptyHost;
+    unpricedRequestCount > 0 || hasTokenOnlyBots || hasUnmeteredTurns || hasUnavailableSelectedBots || hasUnavailableEmptyHost;
 
   return {
     rangeLabel: formatRangePeriodLabel(range, now),
@@ -490,6 +516,8 @@ export function aggregateUsageOverview(
     requestCount,
     unmeteredRequestCount,
     totalCostUsd,
+    estimatedCostUsd,
+    unpricedRequestCount,
     recordedCostBotCount,
     hasRecordedCost,
     hasTokenOnlyBots,

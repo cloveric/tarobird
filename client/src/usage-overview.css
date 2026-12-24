@@ -1273,6 +1273,18 @@
     white-space: nowrap;
   }
 
+  .usage-mobile-bot-cost.has-breakdown {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 62%;
+  }
+
+  .usage-mobile-bot-cost.has-breakdown .usage-cost-inline {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: end;
+  }
+
   .usage-mobile-recorded-tag {
     color: var(--green);
     font-weight: 600;

@@ -268,7 +268,9 @@ function extractMessageUsage(message: unknown): AdapterUsage | undefined {
   if (!usage || typeof usage !== "object") return undefined;
   const inputTokens = typeof usage.input === "number" ? usage.input : typeof usage.inputTokens === "number" ? usage.inputTokens : 0;
   const outputTokens = typeof usage.output === "number" ? usage.output : typeof usage.outputTokens === "number" ? usage.outputTokens : 0;
-  const cachedTokens = typeof usage.cacheRead === "number" ? usage.cacheRead : typeof usage.cachedTokens === "number" ? usage.cachedTokens : 0;
+  const cachedTokens = typeof usage.cacheRead === "number" || typeof usage.cacheWrite === "number"
+    ? (typeof usage.cacheRead === "number" ? usage.cacheRead : 0) + (typeof usage.cacheWrite === "number" ? usage.cacheWrite : 0)
+    : typeof usage.cachedTokens === "number" ? usage.cachedTokens : 0;
   const costObj = usage.cost && typeof usage.cost === "object" ? usage.cost as { total?: unknown } : undefined;
   const costUsd = typeof costObj?.total === "number" ? costObj.total : typeof usage.costUsd === "number" ? usage.costUsd : 0;
   if (inputTokens === 0 && outputTokens === 0 && cachedTokens === 0 && costUsd === 0) return undefined;

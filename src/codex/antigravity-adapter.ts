@@ -1,3 +1,4 @@
+import { antigravityUsage } from "./usage-pricing.js";
 import { sessionFolderGrants, type SessionFolderGrants } from "./session-folder-grants.js";
 import { resolveAntigravityTurnModel } from "./antigravity-turn-model.js";
 import { isLogicalSessionId } from "../runtime/logical-session.js";
@@ -159,6 +160,7 @@ type AntigravityRuntimeConfig = {
 type AntigravityRunResponse = CodexAdapterResponse & { childPid?: number };
 
 type AntigravityPendingTurn = {
+  pricingModel?: string;
   contextCheckpoints?: Map<number, string>;
   expectedInput: string;
   requireUserEcho: boolean;
@@ -375,7 +377,7 @@ function readUsage(value: unknown): AdapterUsage | undefined {
   };
 }
 
-function sumStepUsage(usages: Iterable<AdapterUsage>): AdapterUsage | undefined {
+function sumStepUsage(usages: Iterable<AdapterUsage>, model?: string): AdapterUsage | undefined {
   let count = 0;
   const total: AdapterUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
   for (const usage of usages) {
@@ -384,7 +386,7 @@ function sumStepUsage(usages: Iterable<AdapterUsage>): AdapterUsage | undefined 
     total.outputTokens += usage.outputTokens;
     total.cachedTokens = (total.cachedTokens ?? 0) + (usage.cachedTokens ?? 0);
   }
-  return count > 0 ? total : undefined;
+  return count > 0 ? antigravityUsage(total, model) : undefined;
 }
 
 function hasCompletedAntigravityAnswer(
@@ -683,6 +685,7 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
         input.onProgress,
         input.onEngineEvent,
         logicalSession ? undefined : sessionId,
+        runtimeConfig.model,
       );
       let response: AntigravityRunResponse;
       try {
@@ -722,7 +725,7 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
         input.extraWorkspaces ?? [],
       );
       try {
-        const response = await this.runPersistentTurn(worker, prompt, input);
+        const response = await this.runPersistentTurn(worker, prompt, input, runtimeConfig.model);
         if (response.sessionId && !worker.removed) {
           this.rekeyWorker(worker, response.sessionId);
         }
@@ -885,6 +888,7 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
     worker: AntigravityWorker,
     prompt: string,
     input: CodexUserMessageInput,
+    pricingModel?: string,
   ): Promise<AntigravityRunResponse> {
     if (this.destroyed) return Promise.reject(new Error("Adapter destroyed"));
     if (worker.removed) return Promise.reject(new Error("Antigravity worker is no longer available"));
@@ -894,6 +898,7 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
 
     return new Promise<AntigravityRunResponse>((resolve, reject) => {
       const pending: AntigravityPendingTurn = {
+        pricingModel,
         expectedInput: prompt,
         requireUserEcho: worker.userEchoMode === "present",
         userEchoSeen: false,
@@ -1201,7 +1206,7 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
   private resolvePersistentTurn(worker: AntigravityWorker, pending: AntigravityPendingTurn): void {
     if (worker.pendingTurn !== pending) return;
     this.clearPendingTurn(worker, pending);
-    const text = pending.resultText.trim(), usage = sumStepUsage(pending.stepUsage.values());
+    const text = pending.resultText.trim(), usage = sumStepUsage(pending.stepUsage.values(), pending.pricingModel);
     if (!text) {
       pending.reject(withFailedTurnUsage(new Error("Antigravity completed without returning a response"), usage));
       return;
@@ -1231,7 +1236,7 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
     const pending = worker.pendingTurn;
     if (!pending) return;
     this.clearPendingTurn(worker, pending);
-    pending.reject(withFailedTurnUsage(error, sumStepUsage(pending.stepUsage.values())));
+    pending.reject(withFailedTurnUsage(error, sumStepUsage(pending.stepUsage.values(), pending.pricingModel)));
   }
 
   private clearPendingTurn(worker: AntigravityWorker, pending: AntigravityPendingTurn): void {
@@ -1419,6 +1424,7 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
     onProgress?: CodexUserMessageInput["onProgress"],
     onEngineEvent?: CodexUserMessageInput["onEngineEvent"],
     expectedSessionId?: string,
+    pricingModel?: string,
   ): Promise<AntigravityRunResponse> {
     const invocation = buildCommandInvocation(this.antigravityExecutable, args);
     const child = this.spawnAntigravity(invocation.command, invocation.args, {
@@ -1443,7 +1449,7 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
       const stdoutDecoder = new StringDecoder("utf8");
       const stderrDecoder = new StringDecoder("utf8");
       const stepUsage = new Map<number, AdapterUsage>();
-      const rejectWithUsage = (error: Error) => reject(withFailedTurnUsage(error, sumStepUsage(stepUsage.values())));
+      const rejectWithUsage = (error: Error) => reject(withFailedTurnUsage(error, sumStepUsage(stepUsage.values(), pricingModel)));
       const emittedTools = new Map<number, string>();
       const toolProgress = new Map<number, string>();
       const completedTools = new Set<number>();
@@ -1507,7 +1513,7 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
           rejectWithUsage(new Error("Antigravity completed without returning a response"));
           return;
         }
-        const usage = sumStepUsage(stepUsage.values());
+        const usage = sumStepUsage(stepUsage.values(), pricingModel);
         resolve({
           text,
           sessionId: sessionId!,

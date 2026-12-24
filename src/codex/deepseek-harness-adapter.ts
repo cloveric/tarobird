@@ -1,3 +1,4 @@
+import { deepSeekUsage } from "./usage-pricing.js";
 import { bindEngineTask, taskEventInput } from "../runtime/task-input.js";
 import type { DeepSeekConfigSource } from "../state/deepseek-config-source.js";
 import { decodeDeepSeekModel, encodeDeepSeekModel } from "./deepseek-models.js";
@@ -125,6 +126,8 @@ export interface DeepSeekHarnessAdapterOptions {
 }
 
 type Usage = {
+  source?: DeepSeekHarnessModelSelection;
+  observedAt: Date;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -226,6 +229,7 @@ type PendingTurn = {
   chunkedSteps: Set<string>;
   reasoningChunkedSteps: Set<string>;
   assistantPrefixes: Map<string, AssistantPresentation>;
+  pricingModel?: DeepSeekHarnessModelSelection;
   usageByStep: Map<string, Usage>;
   toolCalls: Map<string, ToolCall>;
   outstandingToolCalls: Set<string>;
@@ -441,7 +445,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       await this.ensureOperational(input.abortSignal);
       const workspace = path.resolve(input.workspaceOverride ?? this.workspacePath);
       await this.createOrAttachSession(sessionId, workspace, input.abortSignal);
-      await this.configureSession(sessionId, input.abortSignal, input.engineOverride);
+      const pricingModel = await this.configureSession(sessionId, input.abortSignal, input.engineOverride);
       input.onTurnConfigCaptured?.();
       if (input.files.length === 0 && input.text.trim() === "/compact") {
         return {
@@ -457,6 +461,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
         input.abortSignal?.throwIfAborted();
       }
       const pending = this.createPendingTurn(sessionId, input, workspace);
+      pending.pricingModel = pricingModel;
       this.pendingTurns.set(sessionId, pending);
       this.armTurnTimeouts(pending);
 
@@ -1928,11 +1933,17 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       return;
     }
     const key = `${turn}:${step}`;
-    const usage = parseUsage(data.usage);
+    const message = asRecord(data.message);
+    const previous = pending.usageByStep.get(key);
+    const usage = parseUsage(data.usage) ?? previous;
     if (usage) {
+      const source = asRecord(message?.source);
+      // The actual model may differ from the selected one. A final message
+      // updates the same step as the streaming usage, never a second charge.
+      if (source) usage.source = readModelSelection(source) ?? {};
+      usage.observedAt = previous?.observedAt ?? usage.observedAt;
       pending.usageByStep.set(key, usage);
     }
-    const message = asRecord(data.message);
     const content = message?.content;
     const shown = pending.assistantPrefixes.get(key);
     if (shown) {
@@ -3473,7 +3484,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     }
     pending.settling = true;
     const text = forcedText ?? pending.finalText ?? pending.text;
-    const usage = aggregateUsage(pending.usageByStep.values());
+    const usage = aggregateUsage(pending.usageByStep.values(), pending.pricingModel);
     const response: CodexAdapterResponse = {
       text,
       sessionId: pending.sessionId,
@@ -3514,7 +3525,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     const reason = deepseekTransientRetryReason(failure);
     if (!reason) return error;
     const retryAfterMs = numberValue(failure.providerRetryAfterMs);
-    const usage = aggregateUsage(pending.usageByStep.values());
+    const usage = aggregateUsage(pending.usageByStep.values(), pending.pricingModel);
     return new EngineRetryableError(error.message, {
       sessionId: pending.sessionId,
       mode: "continue",
@@ -3532,7 +3543,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     // An eligible retry already carries its usage for recovery accounting.
     pending.reject(error instanceof EngineRetryableError
       ? error
-      : withFailedTurnUsage(error, aggregateUsage(pending.usageByStep.values())));
+      : withFailedTurnUsage(error, aggregateUsage(pending.usageByStep.values(), pending.pricingModel)));
   }
 
   private cleanupPending(pending: PendingTurn): void {
@@ -4344,7 +4355,8 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     this.knownSessionWorkspaces.set(sessionId, requestedWorkspace);
   }
 
-  private async configureSession(sessionId: string, signal?: AbortSignal, override?: EngineOverride): Promise<void> {
+  private async configureSession(sessionId: string, signal?: AbortSignal, override?: EngineOverride): Promise<DeepSeekHarnessModelSelection | undefined> {
+    let confirmed: DeepSeekHarnessModelSelection | undefined;
     // Model selection is per Harness session; the fingerprint re-selects when an override changes.
     const runtime = await this.loadRuntimeConfiguration(override);
     const fingerprint = JSON.stringify(runtime);
@@ -4391,8 +4403,10 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
           throw new Error("DeepSeek Harness selection_unconfirmed");
         }
       }
+      confirmed = target;
     }
     this.configuredSessions.set(sessionId, fingerprint);
+    return confirmed;
   }
 
   private async executeHarnessCommand(
@@ -5180,6 +5194,7 @@ function parseUsage(value: unknown): Usage | null {
   return {
     inputTokens,
     outputTokens,
+    observedAt: new Date(),
     cacheReadTokens: numberValue(record?.cacheReadTokens) ?? 0,
     cacheWriteTokens: numberValue(record?.cacheWriteTokens) ?? 0,
   };
@@ -5202,7 +5217,8 @@ export function deepseekTransientRetryReason(failure: Record<string, unknown>): 
   }
 }
 
-function aggregateUsage(usages: Iterable<Usage>): AdapterUsage | undefined {
+function aggregateUsage(usages: Iterable<Usage>, model?: DeepSeekHarnessModelSelection): AdapterUsage | undefined {
+  let estimatedCostUsd: number | undefined = 0;
   let count = 0;
   const total = { inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
   for (const usage of usages) {
@@ -5210,8 +5226,14 @@ function aggregateUsage(usages: Iterable<Usage>): AdapterUsage | undefined {
     total.inputTokens += usage.inputTokens;
     total.outputTokens += usage.outputTokens;
     total.cachedTokens += usage.cacheReadTokens + usage.cacheWriteTokens;
+    // This provider publishes no separate write price.
+    const step = usage.cacheWriteTokens ? undefined : deepSeekUsage({
+      inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, cachedTokens: usage.cacheReadTokens,
+    }, usage.source ?? model, usage.observedAt).estimatedCostUsd;
+    if (estimatedCostUsd !== undefined) estimatedCostUsd = step === undefined ? undefined : estimatedCostUsd + step;
   }
-  return count > 0 ? total : undefined;
+  if (!count) return undefined;
+  return estimatedCostUsd === undefined ? total : { ...total, estimatedCostUsd };
 }
 
 function parseJsonValue(value: unknown): unknown {
