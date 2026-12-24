@@ -70,7 +70,7 @@
 .paper .paper-button > svg { flex: none; }
 .paper .paper-button.is-plain { background: transparent; color: var(--paper-link); }
 .paper .paper-button.is-white { background: #fff; color: #0c1a2e; }
-.paper .paper-button.is-dim { background: #04132a8c; color: #fff; }
+.paper .paper-button.is-dim { background: #24426b; color: #fff; }
 .paper-buttons { display: flex; flex-direction: column; gap: 10px; }
 .paper :is(button, a, input, textarea):focus-visible { outline: 2.5px solid var(--paper-ink); outline-offset: 2px; }
 
