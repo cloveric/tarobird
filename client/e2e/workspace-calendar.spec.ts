@@ -264,6 +264,25 @@ test("in a low window every step of the sign-in starts at its top, and nothing t
     expect(errors).toEqual([]);
   } finally { await closeHub(f); }
 });
+test("the time label lies on the sheet below it and covers no date, also above the first entry", async ({ browser }) => {
+  const f = await makeHub("zh");
+  try {
+    const { page } = await device(browser, f, { now: NOW });
+    const box = async (selector: string) => (await rail(page).locator(selector).last().boundingBox())!;
+    const add = async (title: string, start: string, end: string) => {
+      await button(page, "新建日程").last().click(); await field(page, "标题").fill(title);
+      await field(page, "开始时间").fill(start); await field(page, "结束时间").fill(end); await button(page, "保存").click();
+      await expect(entries(page).getByText(title)).toBeVisible();
+    };
+    for (const entry of [["对稿", "15:00", "16:00"], ["晨会", "09:00", "10:00"]] as const) {
+      await add(...entry);
+      await expect(async () => {
+        const label = await box(".calendar-now > span"), sheet = await box(".calendar-now + .paper-sheet"), dates = await box(".calendar-number");
+        expect(label.y).toBeGreaterThan(dates.y + dates.height); expect(label.y).toBeLessThan(sheet.y); expect(label.y + label.height).toBeGreaterThan(sheet.y);
+      }).toPass({ timeout: 5_000 });
+    }
+  } finally { await closeHub(f); }
+});
 test("without Google sign-in in this version the calendar still works and says why", async ({ browser }) => {
   let google!: FakeGoogle;
   const f = await makeHub("zh", { google: dir => google = new FakeGoogle(dir) });

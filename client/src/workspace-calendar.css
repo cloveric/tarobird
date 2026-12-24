@@ -74,6 +74,8 @@
 
 .calendar-now { position: relative; z-index: 1; height: 0; }
 .calendar-now > span { position: absolute; top: -33px; right: 20px; padding: 0 9px; border-radius: 7px; background: #fff; color: #b3260c; box-shadow: 0 2px 6px -1px #0a1c3a66; font-size: 11.5px; font-weight: 750; line-height: 20px; font-variant-numeric: tabular-nums; transform: rotate(2deg); }
+/* Nothing lies above the first sheet, so its overlap moves this row up with it, onto the last week. */
+.calendar-now:first-child > span { top: -9px; }
 /* Room for the label, so that it lies on the edge and not on the title. */
 .calendar-now + .paper-sheet .calendar-entry { padding-top: 16px; }
 
