@@ -176,10 +176,13 @@ backups still snapshot the database only; full bundles are explicit offline oper
 
 ## Google account
 
-One Google sign-in serves the workspace calendar and the Google Docs export. In
+A Google sign-in fills the workspace calendar. In
 **Settings → General → Google account**, or in the calendar tab, the host owner
 clicks **Sign in with Google** and allows access on Google's page. No file and no
 Google Cloud project is needed: release packages carry TaroBird's own sign-in client.
+It asks for one permission, events on calendars the person owns
+(`calendar.events.owned`). Events are shown in the App and changed only when the person
+does so; the host keeps no copy on disk and does not pass them to Bots or AI models.
 A build without it says so and shows no setup. Google returns to a loopback listener, so the sign-in must be finished in a browser on the
 host computer; from another device the App says so instead of opening Google. Phones
 and other clients use the connected host's authorization. A sign-in made before the
@@ -191,7 +194,8 @@ client for agents, so `tarobot gdocs` and Bots never use it; they need a client 
 owner. A headless host needs one too. Enable the Google Calendar API and the Google Docs
 API in a Google Cloud project, configure its OAuth consent screen, and create a
 **Desktop app** OAuth client. This is OAuth, not a normal API key. Once configured, the
-App signs in with that client as well. `tarobot gdocs` remains an alias of
+App signs in with that client as well, and one sign-in then covers the calendar and the
+Google Docs export. TaroBird's own client does not export documents. `tarobot gdocs` remains an alias of
 `tarobot google`:
 
 ```sh

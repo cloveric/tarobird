@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { GoogleAuthorization, GOOGLE_SCOPES } from "../../src/gdocs/auth.js";
+import { GoogleAuthorization, GOOGLE_SCOPES, type OAuthClient } from "../../src/gdocs/auth.js";
 import { googleDocsClient } from "../../src/gdocs/settings.js";
 import type { SecretVault } from "../../src/gdocs/keychain.js";
 import { GoogleCalendar } from "../../src/google/calendar.js";
@@ -28,6 +28,8 @@ export class FakeGoogle {
   /** Answers the next calendar requests instead of the service. */
   readonly next: ((method: string) => Response | Promise<Response> | undefined)[] = [];
   offline = false;
+  /** Signs in with TaroBird's own client instead of one of the owner. */
+  builtIn = false;
   delay = 0;
   /** The person removed TaroBird in their Google account. */
   revoked = false;
@@ -40,7 +42,8 @@ export class FakeGoogle {
   constructor(private readonly stateDir: string) {}
   async configure(): Promise<void> { await mkdir(path.join(this.stateDir, "gdocs"), { recursive: true }); await writeFile(path.join(this.stateDir, "gdocs", "google-oauth-client.json"), JSON.stringify(DESKTOP_CLIENT), { mode: 0o600 }); }
   signIn(scopes = ALL): void { this.vault.value = JSON.stringify({ refreshToken: "refresh", scopes }); this.revoked = false; }
-  open = async (): Promise<GoogleCalendar> => new GoogleCalendar(new GoogleAuthorization(await googleDocsClient(this.stateDir), this.vault, this.fetch), this.fetch);
+  private client = async (): Promise<OAuthClient> => this.builtIn ? { ...DESKTOP_CLIENT.installed, scopes: [GOOGLE_SCOPES.calendar] } : googleDocsClient(this.stateDir);
+  open = async (): Promise<GoogleCalendar> => new GoogleCalendar(new GoogleAuthorization(await this.client(), this.vault, this.fetch), this.fetch);
   /** What a person does on Google's page: allow, or go back. */
   async consent(url: string, allow = true): Promise<number> {
     const query = new URL(url).searchParams, back = new URL(query.get("redirect_uri")!);

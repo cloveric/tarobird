@@ -215,7 +215,7 @@ test("shows and changes Google events, and stays calm when Google does not", asy
 test("begins with the ways to connect, signs in with one click and disconnects again", async ({ browser }) => {
   let google!: FakeGoogle;
   const f = await makeHub("zh", { google: dir => google = new FakeGoogle(dir) });
-  await google.configure(); google.allDay("来自 Google", day(0));
+  google.builtIn = true; google.allDay("来自 Google", day(0));
   try {
     const { page, context, errors } = await device(browser, f, { welcome: true });
     await context.route("https://accounts.google.com/**", route => route.fulfill({ body: "Google" }));
@@ -223,17 +223,22 @@ test("begins with the ways to connect, signs in with one click and disconnects a
     await expect(rail(page).getByRole("heading", { name: "把你的日历接进来" })).toBeVisible();
     // Nothing asks for a file or a setup in Google Cloud.
     await expect(rail(page).locator("input")).toHaveCount(0);
+    // What is asked for and why, before going to Google.
+    await expect(rail(page)).toContainText("不存成副本，也不发给 AI 模型");
+    await expect(rail(page).getByRole("link", { name: "隐私政策" })).toHaveAttribute("href", "https://cloveric.github.io/tarobird-site/privacy.html#google-zh");
     await button(page, "用 Google 登录").click(); await expect(rail(page).getByRole("status")).toContainText("去浏览器点一下「允许」");
     await button(page, "取消").click(); await expect(button(page, "用 Google 登录")).toBeEnabled();
     // Going back on Google's page, then trying again.
     await button(page, "用 Google 登录").click(); await consent(false);
     await expect(rail(page).getByRole("alert")).toContainText("上次登录没有完成");
-    await button(page, "用 Google 登录").click(); await consent(true);
+    await button(page, "用 Google 登录").click();
+    expect(new URL((await rail(page).getByRole("link", { name: "重新打开浏览器" }).getAttribute("href"))!).searchParams.get("scope")).toBe("https://www.googleapis.com/auth/calendar.events.owned");
+    await consent(true);
     await expect(entries(page)).toHaveText(["来自 Google"]);
     // Not asked again after reopening, nor after signing out.
     await page.reload(); await openCalendar(page, f, "zh", true); await expect(entries(page)).toHaveText(["来自 Google"]);
     await button(page, "我的日历").click(); await expect(rail(page).getByRole("switch", { name: "显示 Google" })).toBeChecked();
-    await button(page, "管理").click(); await button(page, "断开 Google 账号").click(); await button(page, "断开").click();
+    await button(page, "管理").click(); await button(page, "断开 Google 账号").click(); await expect(rail(page)).toContainText("日历会停止使用这个账号"); await button(page, "断开").click();
     await expect(button(page, "登录")).toBeVisible();
     await page.keyboard.press("Escape"); await expect(entries(page)).toHaveCount(0); await expect(rail(page)).toBeVisible();
     await expect(button(page, "连接 Google 或 Outlook")).toBeFocused();

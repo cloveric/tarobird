@@ -125,7 +125,7 @@ describe("events", () => {
 
 describe("signing in", () => {
   it("goes from nothing to connected and back", async () => {
-    expect(await account.status()).toEqual({ configured: false, connecting: false, docs: false, calendar: false });
+    expect(await account.status()).toEqual({ configured: false, connecting: false, asksDocs: false, docs: false, calendar: false });
     await expect(account.connect()).rejects.toMatchObject({ code: "google_not_configured" });
     await google.configure();
     const { url } = await account.connect();
@@ -134,10 +134,10 @@ describe("signing in", () => {
     changed.mockClear();
     expect(await google.consent(url)).toBe(200);
     await vi.waitFor(() => expect(changed).toHaveBeenCalled());
-    expect(await account.status()).toEqual({ configured: true, connecting: false, docs: true, calendar: true });
+    expect(await account.status()).toEqual({ configured: true, connecting: false, asksDocs: true, docs: true, calendar: true });
     await account.disconnect();
     expect([google.vault.value, google.revoked]).toEqual([null, true]);
-    expect(await account.status()).toEqual({ configured: true, connecting: false, docs: false, calendar: false });
+    expect(await account.status()).toEqual({ configured: true, connecting: false, asksDocs: true, docs: false, calendar: false });
   });
 
   it("keeps an earlier sign-in for documents and asks once more for the calendar", async () => {
@@ -146,6 +146,14 @@ describe("signing in", () => {
     await expect(account.run(calendar => calendar.list(...week))).rejects.toMatchObject({ code: "google_sign_in_required" });
     await google.consent((await account.connect()).url);
     await vi.waitFor(async () => expect(await account.status()).toMatchObject({ docs: true, calendar: true }));
+  });
+
+  it("asks for the calendar alone with TaroBird's own client", async () => {
+    google.builtIn = true;
+    const { url } = await account.connect();
+    expect(new URL(url).searchParams.get("scope")).toBe(GOOGLE_SCOPES.calendar);
+    await google.consent(url);
+    await vi.waitFor(async () => expect(await account.status()).toEqual({ configured: true, connecting: false, asksDocs: false, docs: false, calendar: true }));
   });
 
   it("respects a person who allows only one of the two, or nothing", async () => {
@@ -165,7 +173,7 @@ describe("signing in", () => {
     // The page of an earlier attempt no longer leads anywhere.
     await expect(google.consent(first.url)).rejects.toThrow();
     account.cancel();
-    expect(await account.status()).toEqual({ configured: true, connecting: false, docs: false, calendar: false });
+    expect(await account.status()).toEqual({ configured: true, connecting: false, asksDocs: true, docs: false, calendar: false });
     await expect(google.consent(second.url)).rejects.toThrow();
     expect(google.vault.value).toBeNull();
   });

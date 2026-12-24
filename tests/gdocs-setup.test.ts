@@ -6,7 +6,7 @@ import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { configureGoogleDocs, googleDocsClient, personalGoogleClient } from "../src/gdocs/settings.js";
 import { openGoogleDocs, runGoogleDocsCli } from "../src/gdocs/cli.js";
 import { SystemSecretVault } from "../src/gdocs/keychain.js";
-import { GoogleAuthorization } from "../src/gdocs/auth.js";
+import { GoogleAuthorization, GOOGLE_SCOPES } from "../src/gdocs/auth.js";
 import { initializeHost } from "../src/host-cli/setup.js";
 import { HubServer } from "../src/hub/server.js";
 import { deviceProof } from "../src/hub/auth.js";
@@ -39,7 +39,8 @@ it("signs the person in with TaroBird's own client unless this Host has one, and
   const builtIn = path.join(root, "built-in.json");
   await expect(personalGoogleClient(root, builtIn)).rejects.toMatchObject({ code: "google_docs_not_configured" });
   await writeFile(builtIn, JSON.stringify({ installed: { client_id: "tarobird" } }));
-  expect((await personalGoogleClient(root, builtIn)).client_id).toBe("tarobird");
+  // TaroBird's own client asks for the calendar only; one of the owner also exports documents.
+  expect(await personalGoogleClient(root, builtIn)).toEqual({ client_id: "tarobird", scopes: [GOOGLE_SCOPES.calendar] });
   await expect(googleDocsClient(root)).rejects.toMatchObject({ code: "google_docs_not_configured" });
   await writeFile(path.join(root, "google-oauth-client.json"), JSON.stringify(fixture));
   expect(await personalGoogleClient(root, builtIn)).toEqual(fixture.installed);

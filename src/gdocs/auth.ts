@@ -5,8 +5,8 @@ import { z } from "zod";
 import type { SecretVault } from "./keychain.js";
 
 export const oauthClientSchema = z.object({ client_id: z.string().min(1), client_secret: z.string().optional() });
-export type OAuthClient = z.infer<typeof oauthClientSchema>;
-/** One sign-in covers both; on Google's page a person can still leave one out. */
+export type OAuthClient = z.infer<typeof oauthClientSchema> & { /** What to ask for, when not everything. */ scopes?: readonly string[] };
+/** One sign-in covers all that its client asks for; on Google's page a person can still leave one out. */
 export const GOOGLE_SCOPES = {
   docs: "https://www.googleapis.com/auth/documents",
   /** Events on calendars the person owns; not their contacts, other people's calendars or settings. */
@@ -21,6 +21,8 @@ function savedToken(raw: string): z.infer<typeof storedSchema> { try { return st
 /** Only the "Desktop app" kind can return to this computer after signing in. */
 export function parseOAuthClient(value: unknown): OAuthClient { return z.object({ installed: oauthClientSchema }).parse(value).installed; }
 export async function readOAuthClient(file: string): Promise<OAuthClient> { return parseOAuthClient(JSON.parse(await readFile(file, "utf8"))); }
+/** What this client asks for on Google's page. */
+export const clientScopes = (client: OAuthClient): readonly string[] => client.scopes ?? ALL_SCOPES;
 export class GoogleAuthorization {
   private access?: { token: string; until: number; scopes: string[] }; private refreshing?: Promise<string>;
   constructor(readonly client: OAuthClient, readonly vault: SecretVault, readonly fetcher: typeof fetch = fetch) {}
@@ -91,7 +93,7 @@ export class GoogleAuthorization {
         if (phase !== "exchanging") return;
         if (!token.refresh_token) throw new Error("google_refresh_token_missing");
         // Without a list Google granted exactly what was asked for.
-        const granted = token.scope?.split(" "), scopes = ALL_SCOPES.filter(scope => granted?.includes(scope) ?? true);
+        const granted = token.scope?.split(" "), scopes = clientScopes(this.client).filter(scope => granted?.includes(scope) ?? true);
         if (!scopes.length) throw new Error("google_scope_missing");
         phase = "committing"; clearTimeout(timer);
         await this.vault.write(JSON.stringify({ refreshToken: token.refresh_token, scopes })); this.access = { token: token.access_token, until: Date.now() + token.expires_in * 1000, scopes };
@@ -105,7 +107,7 @@ export class GoogleAuthorization {
     await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", () => { server.off("error", reject); resolve(); }); });
     const address = server.address(); if (!address || typeof address === "string") throw new Error("oauth_listener_failed");
     redirect = `http://127.0.0.1:${address.port}/oauth/callback`;
-    const url = new URL("https://accounts.google.com/o/oauth2/v2/auth"); url.search = new URLSearchParams({ client_id: this.client.client_id, redirect_uri: redirect, response_type: "code", scope: ALL_SCOPES.join(" "), code_challenge: challenge, code_challenge_method: "S256", state, access_type: "offline", prompt: "consent" }).toString();
+    const url = new URL("https://accounts.google.com/o/oauth2/v2/auth"); url.search = new URLSearchParams({ client_id: this.client.client_id, redirect_uri: redirect, response_type: "code", scope: clientScopes(this.client).join(" "), code_challenge: challenge, code_challenge_method: "S256", state, access_type: "offline", prompt: "consent" }).toString();
     timer = setTimeout(() => cancel("google_authorization_timeout"), timeoutMs);
     const cleanup = () => { clearTimeout(timer); server.close(); server.closeAllConnections(); };
     void completed.finally(cleanup).catch(() => undefined);

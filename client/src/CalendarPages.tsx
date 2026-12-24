@@ -5,7 +5,7 @@ import phoenix from "./assets/calendar/phoenix.webp";
 import { feedErrorText, feedName, followCalendar, unfollowCalendar, type FollowedCalendar } from "./calendar-feeds.js";
 import { showCalendar, useHiddenCalendars } from "./calendar-visibility.js";
 import { errorCode } from "./google-account.js";
-import { GoogleButton, GoogleLeave, GoogleMark, GoogleWaiting, useGoogleSignIn } from "./GoogleConnect.js";
+import { GoogleButton, GoogleLeave, GoogleMark, GoogleNotice, GoogleWaiting, useGoogleSignIn } from "./GoogleConnect.js";
 import type { CalendarHost } from "./google-events.js";
 import { localeBcp47, t, useLocale } from "./i18n.js";
 
@@ -40,7 +40,7 @@ export function ConnectPage({ account, first, outlook, close }: { account: Calen
       {google.error && <p className="paper-alert" role="alert">{google.error}</p>}
       <div className="paper-buttons">
         <GoogleButton google={google}/>
-        {google.blocked && !google.reading && <p className="paper-note">{google.blocked}</p>}
+        {!google.blocked ? <GoogleNotice google={google}/> : !google.reading && <p className="paper-note">{google.blocked}</p>}
         <button type="button" className="paper-button is-outlook" disabled={!google.available} onClick={outlook}><OutlookMark size={24}/>{t("添加公司 Outlook")}</button>
         <button type="button" className="paper-button is-plain" onClick={close}>{t("先不接，直接记日程")}</button>
       </div>
@@ -85,6 +85,7 @@ export function MyCalendarsPage({ account, feeds, names, follow, close }: { /** 
       {!feeds.some(feed => feed.kind === "outlook") && <Card kind="outlook" off logo={<OutlookMark size={23}/>} name={t("公司 Outlook")} detail={t("只能查看")}><button type="button" className="paper-chip" disabled={!google.available} onClick={() => follow("outlook")}>{t("添加")}</button></Card>}
       <Card kind="own" logo={<img src={phoenix} width={30} alt="" draggable={false}/>} name="TaroBird" detail={account.local && account.name === names ? t("存在这台电脑上") : t("存在「{0}」上", names)}><Show id="own" name="TaroBird"/></Card>
     </ul>
+    {!signedIn && !google.blocked && <GoogleNotice google={google}/>}
     {leaving === "google" && <GoogleLeave google={google} close={() => setLeaving(undefined)}/>}
     {gone && <div className="paper-confirm" role="group" aria-label={t("移除这个日历？")}>
       <p>{t("移除后，这里不再显示「{0}」。原来的日历不受影响。", feedName(gone))}</p>

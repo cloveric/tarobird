@@ -100,6 +100,7 @@
 .paper-switch > input:focus-visible + i { outline: 2.5px solid currentColor; outline-offset: 2px; }
 
 .paper .paper-note { font-size: 12.5px; line-height: 1.55; color: var(--paper-muted); overflow-wrap: anywhere; }
+.paper .paper-note a { color: var(--paper-link); font-weight: 700; }
 .paper .paper-alert { padding: 10px 13px; border-radius: 13px; background: var(--alert); color: var(--alert-ink); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .paper-confirm { padding: 14px; border-radius: 18px; background: var(--alert); color: var(--alert-ink); font-size: 13.5px; }
 .paper-confirm > div { display: flex; gap: 8px; margin-top: 12px; }

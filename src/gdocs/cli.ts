@@ -14,10 +14,11 @@ export async function openGoogleDocs(directory: string, clientFile?: string): Pr
   const client = await googleDocsClient(directory, clientFile);
   return new GoogleDocs(new GoogleAuthorization(client, new SystemSecretVault(client.client_id)));
 }
-const personalAuthorization = async (directory: string) => { const client = await personalGoogleClient(directory); return new GoogleAuthorization(client, new SystemSecretVault(client.client_id)); };
-/** One sign-in of the person in the App, for exporting messages and for the calendar. */
-export const openPersonalGoogleDocs = async (directory: string): Promise<GoogleDocs> => new GoogleDocs(await personalAuthorization(directory));
-export const openGoogleCalendar = async (directory: string): Promise<GoogleCalendar> => new GoogleCalendar(await personalAuthorization(directory));
+/** The person's sign-in in the App. Exporting documents needs a client of the owner, which then serves both. */
+export async function openGoogleCalendar(directory: string): Promise<GoogleCalendar> {
+  const client = await personalGoogleClient(directory);
+  return new GoogleCalendar(new GoogleAuthorization(client, new SystemSecretVault(client.client_id)));
+}
 export async function runGoogleDocsCli(argv: string[]): Promise<void> {
   try { await googleDocsCli(argv); }
   catch (error) {

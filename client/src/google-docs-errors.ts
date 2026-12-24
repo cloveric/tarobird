@@ -2,7 +2,7 @@ import { t } from "./i18n.js";
 
 export function googleDocsErrorText(code: string): string {
   switch (code) {
-    case "google_docs_not_configured": return t("尚未配置 Google 文档。请到「设置 → 通用 → Google 账号」连接。");
+    case "google_docs_not_configured": return t("导出到 Google 文档要用你自己的 Google 客户端，请先在主机上运行 tarobot google configure。");
     case "google_docs_config_invalid": return t("Google OAuth 配置无效，请导入「桌面应用」类型的 JSON 文件。");
     case "google_docs_config_unreadable": return t("主机无法读取 Google OAuth 配置，请检查文件权限。");
     case "google_docs_authorization_required": return t("Google 文档尚未授权，请到「设置 → 通用 → Google 账号」连接。");

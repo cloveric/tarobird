@@ -1,11 +1,12 @@
 import type { GoogleAccountStatus } from "../client-protocol/google-account.js";
+import { clientScopes, GOOGLE_SCOPES } from "../gdocs/auth.js";
 import type { GoogleCalendar } from "../google/calendar.js";
 import { googleErrorCode } from "../google/errors.js";
 import { HubError } from "./store.js";
 
 const STATUS: Record<string, number> = { google_event_changed: 409, google_event_read_only: 409, google_event_gone: 404 };
 
-/** The owner's Google account on this Host: one sign-in for Docs and Calendar. What is read
+/** The owner's Google account on this Host. What is read
  * from Google passes through; nothing of it is stored or logged. */
 export class HubGoogleAccount {
   private calendar?: GoogleCalendar;
@@ -24,15 +25,16 @@ export class HubGoogleAccount {
   }
 
   async status(): Promise<GoogleAccountStatus> {
-    const none = { docs: false, calendar: false }, connecting = !!this.flow;
+    const none = { asksDocs: false, docs: false, calendar: false }, connecting = !!this.flow;
     let calendar: GoogleCalendar;
     try { calendar = await this.open(); }
     catch (error) {
       const code = error instanceof HubError ? error.code : googleErrorCode(error);
       return { configured: false, connecting, ...none, ...(code === "google_not_configured" ? {} : { error: code }) };
     }
-    try { return { configured: true, connecting, ...await calendar.authorization.services(), ...(this.failed ? { error: this.failed } : {}) }; }
-    catch (error) { return { configured: true, connecting, ...none, error: googleErrorCode(error) }; }
+    const { authorization } = calendar, asksDocs = clientScopes(authorization.client).includes(GOOGLE_SCOPES.docs);
+    try { return { configured: true, connecting, asksDocs, ...await authorization.services(), ...(this.failed ? { error: this.failed } : {}) }; }
+    catch (error) { return { configured: true, connecting, ...none, asksDocs, error: googleErrorCode(error) }; }
   }
 
   async connect(): Promise<{ url: string }> {

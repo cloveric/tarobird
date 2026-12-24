@@ -80,7 +80,7 @@ export class GoogleAccount {
   connect(open: (url: string) => Promise<void>): Promise<boolean> {
     return this.act("connect", async () => {
       const { url } = googleAccountConnectSchema.parse(await this.connection.http(`${ROUTE}/connect`, { method: "POST", signal: timeoutSignal(30_000) }));
-      this.set({ url, status: { ...this.view.status ?? { configured: true, docs: false, calendar: false }, connecting: true, error: undefined } });
+      this.set({ url, status: { ...this.view.status ?? { configured: true, asksDocs: false, docs: false, calendar: false }, connecting: true, error: undefined } });
       // The link stays on screen when no browser opened.
       await open(url).catch(() => undefined);
     });
