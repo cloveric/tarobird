@@ -3,6 +3,7 @@ import { SCREEN_SHORTCUT_MOD, ScreenFullscreenShortcutMapper, screenFullscreenSh
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ChangeEvent } from "react";
 import { Capacitor } from "@capacitor/core";
 import { Activity, Check, CheckCircle2, Hand, Maximize, Maximize2, Minimize, Minimize2, X, Monitor, MoreHorizontal, ChevronDown, ChevronUp, Unplug, Keyboard, Plug, MousePointer2, CornerDownLeft, Volume2, VolumeX, Zap } from "lucide-react";
+import { screenOpenRequest, type ScreenOpenRequest } from "./screen-open-request.js";
 import type { HubConnection } from "./connection.js";
 import type { ScreenStatus } from "../../src/client-protocol/remote-screen.js";
 import { estimateServerTimeOffset, tcpRouteFromConnectionRoute, type ScreenPerformanceSnapshot, type ScreenRouteKind } from "../../src/client-protocol/screen-metrics.js";
@@ -163,7 +164,7 @@ export function ScreenLastAutoStopNotice({ record, target }: { record: ScreenAut
   </p>;
 }
 
-export function RemoteScreenPanel({connection,hostName,visible,close,openSettings,standalone=false,resizeDock=false}:{connection:HubConnection;hostName:string;visible:boolean;close:()=>void;openSettings?:()=>void;standalone?:boolean;resizeDock?:boolean}) {
+export function RemoteScreenPanel({connection,entry,hostName,visible,entryVisible=visible,close,openSettings,standalone=false,resizeDock=false}:{connection:HubConnection;entry?:ScreenOpenRequest;entryVisible?:boolean;hostName:string;visible:boolean;close:()=>void;openSettings?:()=>void;standalone?:boolean;resizeDock?:boolean}) {
   const panelId = useId();
   const locale = useLocale(), windows = window.tarobotDesktop?.platform === "win32", linux = window.tarobotDesktop?.platform === "linux", desktopMac = isElectron() && window.tarobotDesktop?.platform === "darwin", mobile = isMobileScreenApp(), landscape = useLandscapePhone(mobile);
   const connState = useSyncExternalStore(notify => typeof connection.subscribe === "function" ? connection.subscribe(notify) : () => {}, () => connection.state);
@@ -199,6 +200,35 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const tcpHint = useRef<{connection: HubConnection; url?: string; route?: ScreenRouteKind}>(undefined);
   const visibleNow=useRef(visible);visibleNow.current=visible;
   const panel=useRef<HTMLElement>(null),canvas=useRef<HTMLCanvasElement>(null),video=useRef<HTMLVideoElement>(null),audio=useRef<HTMLAudioElement>(null),keyboardButton=useRef<HTMLButtonElement>(null),tray=useRef<HTMLDivElement>(null),viewer=useRef<RemoteScreenViewer>(undefined),attempt=useRef(0);
+  const pendingEntry = useRef<ScreenOpenRequest>(undefined);
+  const firstControl = useRef<{ request: ScreenOpenRequest; attempt: number }>(undefined);
+  const cancelEntry = useCallback(() => {
+    pendingEntry.current = undefined;
+    firstControl.current = undefined;
+  }, []);
+  // A slow first frame must not take focus after the user has moved on.
+  useLayoutEffect(() => {
+    const hide = () => { if (document.visibilityState !== "visible") cancelEntry(); };
+    window.addEventListener("blur", cancelEntry);
+    document.addEventListener("visibilitychange", hide);
+    document.addEventListener("pointerdown", cancelEntry, true);
+    document.addEventListener("keydown", cancelEntry, true);
+    return () => {
+      window.removeEventListener("blur", cancelEntry);
+      document.removeEventListener("visibilitychange", hide);
+      document.removeEventListener("pointerdown", cancelEntry, true);
+      document.removeEventListener("keydown", cancelEntry, true);
+    };
+  }, [cancelEntry]);
+  useLayoutEffect(() => {
+    // Claim the click at mount, before asynchronous status or layout work.
+    // Only this panel instance can finish it. A remount needs a new click.
+    if (entry?.take()) {
+      pendingEntry.current = entry;
+      firstControl.current = undefined;
+    }
+    if (!entryVisible || !entry?.validFor(connection)) cancelEntry();
+  }, [entry, entryVisible, connection, cancelEntry]);
   const hostAudioKey=connection.identity.hubPublicKey||hostName;
   const [audioPref,setAudioPref]=useState<ScreenAudioPref>(()=>readScreenAudioPref(hostAudioKey));
   const audioPrefRef=useRef(audioPref);audioPrefRef.current=audioPref;
@@ -488,9 +518,10 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   useEffect(()=>{clearTouch();const active=state.controlling&&state.fresh;touch.current?.setControl(active);if(!active)applyDragMode(false);},[state.controlling,state.fresh]);
   useEffect(()=>{const target=canvas.current;if(!target)return;const wheel=(e:WheelEvent)=>{const current=viewer.current;if(!current?.state.controlling||current.state.inputPaused)return;e.preventDefault();const factor=e.deltaMode===1?16:e.deltaMode===2?target.clientHeight:1;current.wheel({kind:"wheel",...point(e),dx:Math.max(-2000,Math.min(2000,e.deltaX*factor)),dy:Math.max(-2000,Math.min(2000,e.deltaY*factor))});};target.addEventListener("wheel",wheel,{passive:false});return()=>target.removeEventListener("wheel",wheel);},[]);
   useLayoutEffect(()=>{if(!wide||!visible){setBounds(undefined);return;}const shell=panel.current?.parentElement,main=shell?.querySelector<HTMLElement>(":scope > .conversation-main");if(!shell||!main)return;const measure=()=>{const a=shell.getBoundingClientRect(),b=main.getBoundingClientRect();setBounds({left:b.left-a.left,top:b.top-a.top,width:a.right-b.left,height:b.height});};const ro=new ResizeObserver(measure);ro.observe(shell);ro.observe(main);measure();return()=>ro.disconnect();},[wide,visible]);
-  const connect=(requested:ScreenQuality=quality,legacy=legacyQuality)=>{
+  const connect=(requested:ScreenQuality=quality,legacy=legacyQuality,request?:ScreenOpenRequest)=>{
     if(mobile&&!activeNow.current)return;
     const n=++attempt.current,previous=lifecycle.opening;
+    firstControl.current=request?.control ? { request, attempt:n } : undefined;
     viewer.current?.dispose();viewer.current=undefined;setError("");setNotice("");setState({state:"connecting",controlling:false,pending:false,fresh:false});
     const run=async()=>{let cleanupOnError=false;try{
       // An earlier open may still return a session after cancellation. It owns
@@ -499,6 +530,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       const statusRoute = connection.state.route?.url;
       const s=await connection.screenStatus();if(n!==attempt.current)return;setStatus(s);setStatusError("");
       if(!s.enabled)throw new Error("screen_disabled");if(s.permission==="none")throw new Error("screen_not_authorized");if(s.desktop?.locked)throw new Error("screen_locked");if(s.desktop&&s.desktop.capture!=="granted")throw new Error("screen_capture_denied");
+      if(s.permission!=="control" || !s.desktop?.accessibility) firstControl.current=undefined;
       const d=s.desktop?.displays.find(d=>d.id===display);if(!s.desktop||!d)throw new Error("screen_service_offline");
       const explicit=connection.state.screenQualityAvailable&&!legacy;
       if(explicit&&requested==="qhd"&&!connection.state.screenQhdAvailable)throw new Error("screen_quality_qhd_host_unsupported");
@@ -549,14 +581,21 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
           }
         },
       } : {};
-      const next=new RemoteScreenViewer(result.join,canvas.current,value=>{if(n===attempt.current){if(mobile&&value.state==="closed")clearPicture();if(value.lastAutoRelease)setLastAutoRelease(value.lastAutoRelease);setState(value);}},mobile?{...metricsOpts,transport:mobileScreenViewerTransport,flight,inputActive:()=>activeNow.current&&document.hasFocus()&&document.visibilityState==="visible"&&!!panel.current?.contains(document.activeElement)}:{...metricsOpts,...shortcutCallbacks,flight});viewer.current=next;
+      if (!result.join.session.controlAllowed) firstControl.current=undefined;
+      const next=new RemoteScreenViewer(result.join,canvas.current,value=>{
+        if (n !== attempt.current) return;
+        if (value.state === "closed" || value.controlAllowed === false || value.reason) firstControl.current = undefined;
+        if (mobile && value.state === "closed") clearPicture();
+        if (value.lastAutoRelease) setLastAutoRelease(value.lastAutoRelease);
+        setState(value);
+      },mobile?{...metricsOpts,transport:mobileScreenViewerTransport,flight,inputActive:()=>activeNow.current&&document.hasFocus()&&document.visibilityState==="visible"&&!!panel.current?.contains(document.activeElement)}:{...metricsOpts,...shortcutCallbacks,flight});viewer.current=next;
       next.visibility(visibleNow.current&&document.visibilityState==="visible");await next.open(result.network);
       if(n!==attempt.current){next.dispose();cleanupOnError=false;await retire();return;}
       next.visibility(visibleNow.current&&document.visibilityState==="visible");
-    }catch(e){if(n===attempt.current){viewer.current?.dispose();viewer.current=undefined;setError(mobile&&e instanceof Error&&e.message==="screen_decoder_unavailable"?"screen_mobile_decoder_unavailable":e instanceof Error?e.message:String(e));setState({state:"closed",controlling:false,pending:false,fresh:false});}if(cleanupOnError)await retire().catch(()=>undefined);}};
+    }catch(e){if(n===attempt.current){firstControl.current=undefined;viewer.current?.dispose();viewer.current=undefined;setError(mobile&&e instanceof Error&&e.message==="screen_decoder_unavailable"?"screen_mobile_decoder_unavailable":e instanceof Error?e.message:String(e));setState({state:"closed",controlling:false,pending:false,fresh:false});}if(cleanupOnError)await retire().catch(()=>undefined);}};
     lifecycle.opening=run();return lifecycle.opening;
   };
-  const disconnect=()=>{flushMapper();unlockFullscreenKeyboard();setLegacyQuality(false);applyDragMode(false);const n=++attempt.current;clearTouch();silenceAudio();viewer.current?.dispose();viewer.current=undefined;if(mobile)clearPicture();setState({state:"closed",controlling:false,pending:false,fresh:false});void retire().catch(e=>{if(n===attempt.current)setError(e instanceof Error?e.message:String(e));});};
+  const disconnect=()=>{cancelEntry();flushMapper();unlockFullscreenKeyboard();setLegacyQuality(false);applyDragMode(false);const n=++attempt.current;clearTouch();silenceAudio();viewer.current?.dispose();viewer.current=undefined;if(mobile)clearPicture();setState({state:"closed",controlling:false,pending:false,fresh:false});void retire().catch(e=>{if(n===attempt.current)setError(e instanceof Error?e.message:String(e));});};
   const closeViewer=async()=>{
     if(closing.current)return;
     const token={};closing.current=token;setClosing(true);disconnect();
@@ -732,6 +771,32 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const blocked = status ? !status.enabled ? "screen_disabled" : status.permission === "none" ? "screen_not_authorized"
     : !status.desktop ? "screen_service_offline" : status.desktop.locked ? "screen_locked"
     : status.desktop.capture !== "granted" ? "screen_capture_denied" : !status.desktop.displays.length ? "screen_display_unavailable" : "" : "";
+  const combined = !!entry && status?.permission === "control" && !!status.desktop?.accessibility;
+  const connectLabel = combined ? t("查看并控制") : t("连接屏幕");
+  const reconnect = () => void connect(quality, legacyQuality, combined ? screenOpenRequest(connection, true) : undefined);
+  useEffect(() => {
+    if (!entry || pendingEntry.current !== entry || !visible || !activeNow.current || (!status && !statusError)) return;
+    pendingEntry.current = undefined;
+    if (!entry.validFor(connection) || blocked || statusError || !display || closing.current
+      || document.visibilityState !== "visible" || !document.hasFocus()) return;
+    // A new explicit click supersedes even a still-opening stream. A fresh
+    // join is required to pick up a change from view-only to control.
+    void connect(quality, legacyQuality, entry);
+  }, [entry, connection, visible, mobileForeground, status, statusError, display, blocked, state.state]);
+  useEffect(() => {
+    const pending = firstControl.current;
+    if (!pending || state !== viewer.current?.state || state.state === "closed") return;
+    const current = viewer.current;
+    if (!pending.request.validFor(connection) || pending.attempt !== attempt.current || !visible || !activeNow.current
+      || !document.hasFocus() || document.visibilityState !== "visible" || state.reason || state.pending || state.controlling
+      || state.controlAllowed === false) {
+      firstControl.current = undefined;
+      return;
+    }
+    if (!current || !state.fresh || !state.controlAllowed || state.state !== "viewing") return;
+    firstControl.current = undefined;
+    current.control();
+  }, [entry, connection, visible, mobileForeground, state]);
   // A status read that failed in transport (no reason code) must not hide the
   // localized reason that ended the session.
   const endedBy=state.reason||(state.state==="closed"&&!blocked?notice:""),statusShown=statusError&&!(endedBy&&!isScreenReasonCode(statusError));
@@ -1008,8 +1073,8 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
           {!mobile&&transportBadgeCompact!==transportBadgeText&&<span className="screen-transport-label screen-transport-label-compact" aria-hidden="true">{transportBadgeCompact}</span>}
           <ChevronDown size={13} className="screen-transport-chevron" aria-hidden="true"/>
         </button>
-        {state.state==="closed"?<button onClick={()=>void connect()} disabled={isClosing||!display||!!blocked||mobile&&!mobileForeground}>{t("连接屏幕")}</button>:<button className="screen-disconnect" aria-label={t("断开")} title={t("断开")} onClick={disconnect}><Unplug size={15}/></button>}
-        {(state.state==="closed"?status?.permission==="control":state.controlAllowed)&&(state.controlling||state.autoResuming
+        {state.state==="closed"?<button onClick={reconnect} disabled={isClosing||!display||!!blocked||mobile&&!mobileForeground}>{connectLabel}</button>:<button className="screen-disconnect" aria-label={t("断开")} title={t("断开")} onClick={disconnect}><Unplug size={15}/></button>}
+        {(state.state==="closed"?!entry&&status?.permission==="control":state.controlAllowed)&&(state.controlling||state.autoResuming
           ?<button key="control-stop" onMouseDown={e=>e.preventDefault()} onClick={()=>{clearTouch();if(viewer.current?.state.controlling||viewer.current?.state.autoResuming)releaseControl();hideLater();}}>{t("停止控制")}</button>
           :state.pending
             ?<button key="control-pending" disabled onMouseDown={e=>e.preventDefault()}>{t("等待新画面…")}</button>
@@ -1037,9 +1102,9 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       </div>
       <div className="screen-rail-group screen-rail-session">
         {state.state==="closed"
-          ?<button className="screen-rail-labeled" aria-label={t("连接屏幕")} onClick={()=>{wakeLabel();void connect();}} disabled={isClosing||!display||!!blocked||mobile&&!mobileForeground}><span className="screen-rail-icon"><Plug size={19}/></span><span className="screen-rail-label" aria-hidden="true">{rail.connect}</span></button>
+          ?<button className="screen-rail-labeled" aria-label={connectLabel} onClick={()=>{wakeLabel();reconnect();}} disabled={isClosing||!display||!!blocked||mobile&&!mobileForeground}><span className="screen-rail-icon"><Plug size={19}/></span><span className="screen-rail-label" aria-hidden="true">{combined ? rail.control : rail.connect}</span></button>
           :<button className="screen-rail-labeled" aria-label={t("断开")} title={t("断开")} onClick={()=>{wakeLabel();disconnect();}}><span className="screen-rail-icon"><Unplug size={19}/></span><span className="screen-rail-label" aria-hidden="true">{rail.disconnect}</span></button>}
-        {(state.state==="closed"?status?.permission==="control":state.controlAllowed)&&(state.controlling||state.autoResuming
+        {(state.state==="closed"?!entry&&status?.permission==="control":state.controlAllowed)&&(state.controlling||state.autoResuming
           ?<button key="control-stop" className="screen-rail-labeled screen-rail-control" data-active="" aria-label={t("停止控制")} onMouseDown={e=>e.preventDefault()} onClick={()=>{wakeLabel();clearTouch();if(viewer.current?.state.controlling||viewer.current?.state.autoResuming)viewer.current.release();}}><span className="screen-rail-icon"><MousePointer2 size={19}/></span><span className="screen-rail-label" aria-hidden="true">{rail.stop}</span></button>
           :state.pending
             ?<button key="control-pending" className="screen-rail-labeled screen-rail-control" aria-label={t("等待新画面…")} disabled onMouseDown={e=>e.preventDefault()}><span className="screen-rail-icon"><MousePointer2 size={19}/></span><span className="screen-rail-label" aria-hidden="true">{rail.wait}</span></button>

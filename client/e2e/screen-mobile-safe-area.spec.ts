@@ -63,7 +63,7 @@ test("mobile screen viewer keeps its title and controls inside the system safe a
     await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" }); await waitForClientOnline(page); await showDisconnectedBots(page); await selectConversation(page, chat.title);
     await page.evaluate(() => { document.documentElement.dataset.platform = "ios"; });
     await page.getByRole("button", { name: "更多聊天操作", exact: true }).filter({ visible: true }).click();
-    await page.getByRole("button", { name: "查看屏幕", exact: true }).click();
+    await page.getByRole("button", { name: "查看并控制", exact: true }).click();
     const panel = page.getByRole("complementary", { name: "远程屏幕", exact: true }); await expect(panel).toBeVisible();
     const cases: [string, number, number, Insets, string][] = [
       ["iphone-portrait", 430, 932, { top: 59, right: 0, bottom: 34, left: 0 }, "59px 0px 34px 0px"],

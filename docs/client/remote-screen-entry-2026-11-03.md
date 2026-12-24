@@ -1,14 +1,17 @@
 # Remote screen header shortcut — 2026-11-03
 
 The desktop conversation header previously offered remote viewing only through
-Connection settings. It now has a separate View screen button immediately after
+Connection settings. It now has a View and control button immediately after
 Workbench. A monitor/play icon distinguishes it from Workbench; the tooltip names
 the current Host, and the open state uses the user's selected pale accent.
 Click again closes the viewer through its existing disposal/Host-stop lifecycle.
 
-The button remains discoverable when the target is unready. Opening the panel
-only reads status; it does not start capture, grant a device access, request OS
-permissions or start control. The panel explains disabled sharing, missing device
+The button remains discoverable when the target is unready. An explicit viewer click
+now opens the authorized stream and requests control once, after a fresh frame,
+if both the Host and the target OS permit it. A view-only grant stays view-only.
+Changing Hosts, restoring a panel, or returning from the background does not
+repeat the click. Stop control leaves the stream open. Opening settings alone
+never starts a stream or grants access. The panel explains disabled sharing, missing device
 grants, offline desktop service, locking, denied capture or unavailable displays.
 A recovery button opens Connection settings for the same Workspace/Host. Actual
 connection still uses the existing fresh status read and Host authorization.

@@ -1,3 +1,4 @@
+import { screenOpenRequest, type ScreenOpenRequest } from "./screen-open-request.js";
 import { RemoteScreenPanel } from "./RemoteScreenPanel.js";
 import { RemoteScreenSettings } from "./RemoteScreenSettings.js";
 import { isMobileScreenApp } from "./mobile-screen-viewer-transport.js";
@@ -16,16 +17,16 @@ import "./connection-panel.css";
  * "Connection status and routes" and "Devices and network". The section and
  * its behaviour are those it had inside the connection page; only its place
  * changed. Without `openScreen` the viewer opens inside this page. */
-export function ScreenControlPanel({ connection, close, returnFocus, backLabel, openScreen }: { connection: HubConnection; openScreen?: () => void; close: () => void; returnFocus?: RefObject<HTMLElement | null>; backLabel?: string }) {
+export function ScreenControlPanel({ connection, close, returnFocus, backLabel, openScreen }: { connection: HubConnection; openScreen?: (control: boolean) => void; close: () => void; returnFocus?: RefObject<HTMLElement | null>; backLabel?: string }) {
   useLocale();
   const hostName = useContext(RuntimeHostContext);
   const local = useDesktopLocalHost(connection.identity.hubPublicKey);
   const dialog = useRef<HTMLDialogElement>(null), body = useRef<HTMLDivElement>(null), header = useRef<HTMLElement>(null);
   const intentionalClose = useRef(false);
-  const [viewing, setViewing] = useState(false), [busy, setBusy] = useState(false);
+  const [viewing, setViewing] = useState<ScreenOpenRequest>(), [busy, setBusy] = useState(false);
   // The embedded viewer replaces the header; bind the new one when it returns.
   useDialogDrag(dialog, header, !viewing);
-  const requestClose = () => { if (viewing) { setViewing(false); return; } if (!busy) close(); };
+  const requestClose = () => { if (viewing) { setViewing(undefined); return; } if (!busy) close(); };
   useBackAction(dialog, requestClose);
   useSettingsPageViewport(body);
   useLayoutEffect(() => {
@@ -38,11 +39,11 @@ export function ScreenControlPanel({ connection, close, returnFocus, backLabel, 
     if (event.target !== event.currentTarget || intentionalClose.current || event.currentTarget.open) return;
     if (busy) event.currentTarget.showModal(); else close();
   }}>
-    {viewing ? <RemoteScreenPanel key={connection.identity.hubPublicKey} connection={connection} hostName={hostName ?? connection.identity.name ?? t("当前主机")} visible standalone close={() => setViewing(false)} openSettings={() => setViewing(false)}/> : <>
+    {viewing ? <RemoteScreenPanel entry={viewing} key={connection.identity.hubPublicKey} connection={connection} hostName={hostName ?? connection.identity.name ?? t("当前主机")} visible standalone close={() => setViewing(undefined)} openSettings={() => setViewing(undefined)}/> : <>
     <header ref={header} className="preferences-header"><button type="button" className="icon-button" aria-label={backLabel ?? t("关闭屏幕控制设置")} disabled={busy} onClick={requestClose}><ChevronLeft className="connection-back" size={24}/><X className="connection-close" size={20}/></button><h2>{t("屏幕控制设置")}</h2></header>
     <div ref={body} className="settings-content">
       {hostName && <p className="connection-host-name">{t("当前主机：{0}", hostName)}</p>}
-      <RemoteScreenSettings connection={connection} local={local.localHost} busyChange={setBusy} open={openScreen ?? (() => setViewing(true))} openBlocked={busy ? t("请等待当前操作完成。") : undefined}/>
+      <RemoteScreenSettings connection={connection} local={local.localHost} busyChange={setBusy} open={openScreen ?? (control => setViewing(screenOpenRequest(connection, control)))} openBlocked={busy ? t("请等待当前操作完成。") : undefined}/>
     </div></>}
   </dialog>;
 }

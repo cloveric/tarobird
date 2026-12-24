@@ -1,3 +1,4 @@
+import { screenOpenRequest, type ScreenOpenRequest } from "../../src/screen-open-request.js";
 // Actual Capacitor JS dispatch and screen transport with a native plugin double.
 // Synthetic pixels/decoder/Hub responses only; no user's screen or input target.
 import type { HubConnection } from "../../src/connection.js";
@@ -171,7 +172,15 @@ const connection={state:{screenAvailable:true,screenQualityAvailable:true,screen
   if(fixture.statusFailure==="abort")throw new DOMException("The request was aborted.","AbortError");
   if(fixture.statusFailure==="offline")throw new Error("连接恢复后即可操作");
   return {supported:true,enabled:blocked!=="screen_disabled",canManage:fixture.canManage,permission:blocked==="screen_not_authorized"?"none":fixture.viewOnly?"view":"control",desktop:blocked?null:{desktopId:"desktop",instanceId:"instance",loginSession:"login",platform:"macos",capture:"granted",accessibility:true,locked:fixture.locked,displays:[display]},sessions:[],serverTime:Date.now(),...(fixture.hostUdpStatus?{udpStatus:fixture.hostUdpStatus}:{}),...(audioOn?{audioStatus:{targetSupported:true,allowed:true,enabled:true,state:"ready" as const}}:{})};},screenOpen:async(input:any)=>{if(fixture.holdHubOpen)await new Promise(()=>{});if(fixture.rejectQuality&&input.quality)throw new Error("screen_quality_unsupported");return {network:{url:"https://fixture.invalid",publicKey:"fixture-key",certificateAuthority:"PUBLIC_FIXTURE_CA"},...(rtcMock?{rtcSignaling:mobileRtcSignaling}:{}),join:{quality:input.quality,...(rtcMock?{rtc:true,rtcInput:true,rtcHandover:true,...(audioOn?{rtcAudio:true}:{})}:{}),session:{id:`session-${fixture.opens+1}`,desktopId:"desktop",deviceId:"device",deviceName:"Fixture phone",generation:`generation-${fixture.opens+1}`,display,controlAllowed:!fixture.viewOnly,state:"viewing",createdAt:Date.now()},controlTicket:"c".repeat(43),mediaTicket:"m".repeat(43),expiresAt:Date.now()+30000,serverTime:Date.now()}};},screenStop:async()=>{fixture.stops++;}} as unknown as HubConnection;
-function App(){const[visible,setVisible]=useState(true),[opened,setOpened]=useState(true);Object.assign(fixture,{hide:()=>setVisible(false),show:()=>setVisible(true)});return <>{opened?<RemoteScreenPanel connection={connection} hostName={params.get("host")??"Paired fixture computer with a long display name"} visible={visible} standalone close={()=>setOpened(false)} openSettings={params.has("settings")?()=>{fixture.settingsOpened++;}:undefined}/>:<p>Closed fixture viewer</p>}<textarea aria-label="Local chat draft" defaultValue="Local draft stays local"/></>;}
+function App(){
+  const [entry,setEntry]=useState<ScreenOpenRequest>();
+  const[visible,setVisible]=useState(true),[opened,setOpened]=useState(true);Object.assign(fixture,{hide:()=>setVisible(false),show:()=>setVisible(true)});
+  if(params.has("quick")){
+    const start=()=>setEntry(screenOpenRequest(connection,true));
+    if(!entry)return <button onClick={start}>查看并控制</button>;
+    Object.assign(window,{screenExplicitReopen:start});
+  }
+  return <>{opened?<RemoteScreenPanel entry={entry} connection={connection} hostName={params.get("host")??"Paired fixture computer with a long display name"} visible={visible} standalone close={()=>setOpened(false)} openSettings={params.has("settings")?()=>{fixture.settingsOpened++;}:undefined}/>:<p>Closed fixture viewer</p>}<textarea aria-label="Local chat draft" defaultValue="Local draft stays local"/></>;}
 Object.assign(window,{screenMobileHostClose:(reason:string)=>{for(const [id,group]of groups){clearInterval(group.timer);groups.delete(id);socketListener({id,document:doc,kind:"close",reason});}},screenMobileWithdrawLease:(reason="screen_lease_expired")=>{for(const [id,group]of groups){group.pending=false;event(id,{type:"state",session:{...group.join.session,state:"viewing",reason},streamGeneration:group.generation,serverTime:Date.now()});}},screenMobileFixture:fixture,screenMobileActive:(active:boolean)=>{fixture.active=active;appListener({isActive:active});if(!active)for(const [id,group]of groups){clearInterval(group.timer);groups.delete(id);socketListener({id,document:doc,kind:"close",reason:"screen_inactive"});}}});
 createRoot(document.getElementById("root")!).render(<App/>);
 await import("../../src/styles.css");await import("../../src/side-conversation.css");

@@ -106,7 +106,7 @@ for (const width of [390, 950]) test(`native phone uses More while keeping wide/
       const more = header.getByRole("button", { name: "更多聊天操作", exact: true });
       const moreDialog = page.getByRole("dialog", { name: "聊天操作", exact: true });
       await more.click();
-      const entry = moreDialog.getByRole("button", { name: "查看屏幕", exact: true });
+      const entry = moreDialog.getByRole("button", { name: "查看并控制", exact: true });
       await expect(entry).toHaveCount(1);
       await expect(entry.locator("svg").first()).toHaveAttribute("width", "20");
       await expect(entry.locator("svg path[fill=currentColor]")).toHaveCount(1);
@@ -128,7 +128,7 @@ for (const width of [390, 950]) test(`native phone uses More while keeping wide/
       const wbEntry = moreDialog.getByRole("button", { name: "工作台", exact: true });
       await expect(wbEntry).toBeVisible();
       await expect.poll(async () => (await wbEntry.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-      expect(await wbEntry.evaluate((node) => node.nextElementSibling?.textContent?.trim())).toBe("查看屏幕");
+      expect(await wbEntry.evaluate((node) => node.nextElementSibling?.textContent?.trim())).toBe("查看并控制");
       await page.screenshot({ path: info.outputPath("ordinary-menu.png") });
       await wbEntry.click();
       const wbPanel = page.getByRole("complementary", { name: "工作台", exact: true });
@@ -141,7 +141,7 @@ for (const width of [390, 950]) test(`native phone uses More while keeping wide/
       await expect(header.locator(".screen-trigger")).toHaveCount(0);
       await expect(header.locator(".side-panel-trigger")).toHaveCount(1);
       await page.getByRole("button", { name: "更多聊天操作", exact: true }).filter({ visible: true }).click();
-      const entry = page.getByRole("button", { name: "查看屏幕", exact: true }); await expect(entry).toBeVisible(); await expect.poll(async () => (await entry.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      const entry = page.getByRole("button", { name: "查看并控制", exact: true }); await expect(entry).toBeVisible(); await expect.poll(async () => (await entry.boundingBox())!.height).toBeGreaterThanOrEqual(44);
       await expect(page.locator(".chat-menu").getByRole("button", { name: "工作台", exact: true })).toHaveCount(0);
       await page.screenshot({ path: info.outputPath("ordinary-menu.png") }); await entry.click();
       await expect(page.getByRole("complementary", { name: "远程屏幕", exact: true })).toBeVisible(); await page.getByRole("button", { name: "断开并关闭屏幕", exact: true }).click();
@@ -176,7 +176,7 @@ for (const width of [390, 950]) test(`native phone uses More while keeping wide/
     const card = page.locator(".adhd-card"); await expect(card).toHaveCount(1);
     await expect(card.locator(".screen-trigger,.screen-mobile-entry,.workbench-trigger")).toHaveCount(0);
     const more = card.getByRole("button", { name: "更多聊天操作", exact: true });
-    if (await more.isVisible()) { await more.click(); await expect(page.getByRole("button", { name: "查看屏幕", exact: true }).filter({ visible: true })).toHaveCount(0); await expect(page.getByRole("button", { name: "屏幕控制设置", exact: true }).filter({ visible: true })).toHaveCount(0); }
+    if (await more.isVisible()) { await more.click(); await expect(page.getByRole("button", { name: "查看并控制", exact: true }).filter({ visible: true })).toHaveCount(0); await expect(page.getByRole("button", { name: "屏幕控制设置", exact: true }).filter({ visible: true })).toHaveCount(0); }
     await page.screenshot({ path: info.outputPath("adhd-menu.png") });
   } finally { await page.close(); await hub.close(); await vite.close(); await rm(root, { recursive: true, force: true }); }
 });
@@ -220,7 +220,7 @@ for (const platform of ["ios", "android"] as const) test(`portrait ${platform}: 
     const locales = [
       {
         code: "zh" as const,
-        viewScreen: "查看屏幕",
+        viewScreen: "查看并控制",
         workbench: "工作台",
         screenControl: "屏幕控制设置",
         workspaceFiles: "工作区文件",
@@ -236,7 +236,7 @@ for (const platform of ["ios", "android"] as const) test(`portrait ${platform}: 
       },
       {
         code: "en" as const,
-        viewScreen: "View screen",
+        viewScreen: "View and control",
         workbench: "Workbench",
         screenControl: "Screen control",
         workspaceFiles: "Workspace files",

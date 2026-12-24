@@ -82,7 +82,7 @@ async function openBrowser(page: Page, id: string) {
 }
 async function nativeViews(page: Page) { return page.evaluate(() => (window as any).browserFixture.layouts.at(-1)?.views.map((view:any) => view.tab) ?? []); }
 
-test('ADHD hides workbench and screen shortcuts in overview and expanded panes, ordinary chat retains both', async ({page}) => {
+test('ADHD hides viewer shortcuts and ordinary chat keeps remote control and message workbench access', async ({page}) => {
   const f = await fixture(page);
   try {
     const shortcuts = page.locator('.adhd-card .workbench-trigger, .adhd-card .screen-trigger');
@@ -94,10 +94,11 @@ test('ADHD hides workbench and screen shortcuts in overview and expanded panes, 
     await expect(shortcuts).toHaveCount(0);
     await card(page, f.a.id).getByRole('button', {name:'在单对话中打开', exact:true}).click();
     const header = page.locator('.host-workspace:not([hidden]) .conversation-header');
-    await expect(header.getByRole('button', {name:'工作台', exact:true})).toBeVisible();
-    await expect(header.getByRole('button', {name:'查看屏幕', exact:true})).toBeVisible();
+    await expect(header.getByRole('button', {name:'会话工作区', exact:true})).toBeVisible();
+    await expect(header.locator('.workbench-trigger')).toHaveCount(0);
+    await expect(header.getByRole('button', {name:'查看并控制', exact:true})).toBeVisible();
     await expect(page.locator('.host-workspace:not([hidden]) .composer textarea')).toHaveValue('Keep the pane draft');
-    await header.getByRole('button', {name:'工作台', exact:true}).click();
+    await page.locator('.host-workspace:not([hidden]) .message-scroll').getByRole('button', {name:'在工作台打开', exact:true}).click();
     await expect(workbench(page)).toBeVisible();
     await workbench(page).getByRole('button', {name:'返回聊天', exact:true}).click();
     await page.getByRole('button', {name:'打开 ADHD 模式', exact:true}).click();

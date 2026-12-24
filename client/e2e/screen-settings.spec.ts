@@ -48,7 +48,6 @@ test("permission settings receipt is not a grant; focus refresh reads real value
 test("a caller without its own screen callback still opens the selected remote host",async({page})=>{
  await page.goto(url("?panel&remote&ready"));await page.getByRole("button",{name:"查看屏幕",exact:true}).click();
  const panel=page.getByRole("complementary",{name:"远程屏幕",exact:true});await expect(panel).toBeVisible();await expect(panel.getByText("Other Mac",{exact:true})).toBeVisible();await expect(page.getByRole("button",{name:"展开屏幕",exact:true})).toHaveCount(0);
- await page.getByRole("button",{name:"连接屏幕",exact:true}).click();
  await expect.poll(()=>page.evaluate(()=>(window as any).screenSettingsFixture.state.opens)).toEqual(["host-b"]);
  expect(await page.evaluate(()=>(window as any).screenSettingsFixture.state.native.filter((c:any)=>c.command.startsWith("screen_service")))).toEqual([]);
  await page.getByRole("button",{name:"断开并关闭屏幕",exact:true}).click();await expect(page.getByRole("button",{name:"查看屏幕",exact:true})).toBeVisible();await expect(page.getByLabel("Local draft")).toHaveValue("keep draft");
@@ -87,12 +86,13 @@ test("denied remote device cannot invoke local system permissions or local recov
 
 test("an open viewer recovers its display list after service recovery and checks grants again before connecting",async({page})=>{
  await page.goto(url("?panel&remote&ready"));await page.getByRole("button",{name:"查看屏幕",exact:true}).click();
+ await expect.poll(()=>page.evaluate(()=>(window as any).screenSettingsFixture.state.opens)).toEqual(["host-b"]);
  const connect=page.getByRole("button",{name:"连接屏幕",exact:true});await expect(connect).toBeEnabled();
  await page.evaluate(()=>{const f=(window as any).screenSettingsFixture;f.state.status.desktop=null;window.dispatchEvent(new Event("focus"));});await expect(connect).toBeDisabled();
  await page.evaluate(()=>{const f=(window as any).screenSettingsFixture;f.state.status.desktop=f.desktop;window.dispatchEvent(new Event("focus"));});await expect(connect).toBeEnabled();
  await page.evaluate(()=>(window as any).screenSettingsFixture.state.status.permission="none");await connect.click();
  await expect(page.getByText("请在目标 Mac 的远程屏幕设置中授权此设备。",{exact:true})).toBeVisible();
- expect(await page.evaluate(()=>(window as any).screenSettingsFixture.state.opens)).toEqual([]);
+ expect(await page.evaluate(()=>(window as any).screenSettingsFixture.state.opens)).toEqual(["host-b"]);
 });
 
 test("a failed native permission request keeps the manual settings path and a later retry clears the error",async({page})=>{

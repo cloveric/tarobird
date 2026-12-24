@@ -6,7 +6,7 @@ import { closeSidePanel, openFilesTab, openSideConversation, sidePanelToggle } f
 let server: ViteDevServer;
 test.beforeAll(async()=>{server=await createServer({server:{host:"127.0.0.1",port:0}});await server.listen();});
 test.afterAll(async()=>{await server?.close();});
-const entry=(page:Page)=>page.locator(".conversation-header").getByRole("button",{name:"查看屏幕",exact:true});
+const entry=(page:Page)=>page.locator(".conversation-header").getByRole("button",{name:"查看并控制",exact:true});
 const panel=(page:Page)=>page.getByRole("complementary",{name:"远程屏幕",exact:true});
 
 const chatRect = (page: Page) => page.locator(".conversation-main").evaluate(el => {
@@ -189,7 +189,7 @@ test("a live desktop resize survives switching from Home to Files, screen and wo
   expect(await chatRect(page)).toEqual(original);
 });
 
-test("toolbar opens the current Host without capture; close/reopen and Host switching preserve scope and draft",async({page},info)=>{
+test("toolbar requests one stream from the selected Host; close/reopen and Host switching preserve scope and draft",async({page},info)=>{
  await page.goto(server.resolvedUrls!.local[0]+"e2e/fixtures/screen-entry.html");
  const draft=page.getByRole("textbox",{name:"消息",exact:true});await draft.fill("保留主聊天草稿");
  await expect(entry(page)).toBeVisible();await expect(entry(page)).toHaveAttribute("aria-expanded","false");
@@ -200,18 +200,18 @@ test("toolbar opens the current Host without capture; close/reopen and Host swit
  const toolbar=page.locator(".conversation-header");await toolbar.screenshot({path:info.outputPath("screen-shortcut-header.png")});
  await entry(page).click();await expect(panel(page)).toBeVisible();await expect(entry(page)).toHaveAttribute("aria-expanded","true");
  await expect(panel(page).getByRole("button",{name:"连接屏幕",exact:true})).toBeEnabled();
- expect(await page.evaluate(()=>(window as any).screenEntryFixture.calls.filter((v:string)=>/^(open|configure):/.test(v)))).toEqual([]);
+ await expect.poll(()=>page.evaluate(()=>(window as any).screenEntryFixture.calls.filter((v:string)=>/^(open|configure):/.test(v)))).toEqual(["open:a"]);
  await page.screenshot({path:info.outputPath("screen-shortcut-open.png")});
  await page.setViewportSize({width:1000,height:900});
  await expect(entry(page)).toBeInViewport();
  expect(await toolbar.evaluate(node=>node.scrollWidth<=node.clientWidth+1)).toBe(true);
  await toolbar.screenshot({path:info.outputPath("screen-shortcut-narrow-header.png")});
  await entry(page).click();await expect(panel(page)).toHaveCount(0);await expect(draft).toHaveValue("保留主聊天草稿");
- await entry(page).click();await panel(page).getByRole("button",{name:"连接屏幕",exact:true}).click();
- await expect.poll(()=>page.evaluate(()=>(window as any).screenEntryFixture.calls.filter((v:string)=>v.startsWith("open:")))).toEqual(["open:a"]);
+ await entry(page).click();
+ await expect.poll(()=>page.evaluate(()=>(window as any).screenEntryFixture.calls.filter((v:string)=>v.startsWith("open:")))).toEqual(["open:a","open:a"]);
  await page.getByRole("button",{name:"Switch fixture host"}).click();await expect(panel(page)).toHaveCount(0);
- await entry(page).click();await panel(page).getByRole("button",{name:"连接屏幕",exact:true}).click();
- await expect.poll(()=>page.evaluate(()=>(window as any).screenEntryFixture.calls.filter((v:string)=>v.startsWith("open:")))).toEqual(["open:a","open:b"]);
+ await entry(page).click();
+ await expect.poll(()=>page.evaluate(()=>(window as any).screenEntryFixture.calls.filter((v:string)=>v.startsWith("open:")))).toEqual(["open:a","open:a","open:b"]);
  expect(await page.evaluate(()=>(window as any).screenEntryFixture.calls.filter((v:string)=>v.startsWith("configure:")))).toEqual([]);
 });
 
@@ -220,6 +220,7 @@ test("an open viewer follows the Host into its other conversations until it is c
  const conv=async(title:string)=>{await page.locator(".conversation-row").filter({has:page.getByText(title,{exact:true})}).first().click();await expect(page.getByRole("heading",{name:title,exact:true,level:1})).toBeVisible();};
  const rail=page.getByRole("button",{name:"会话工作区",exact:true});
  await entry(page).click();await expect(panel(page)).toBeVisible();
+ await expect.poll(()=>page.evaluate(()=>(window as any).screenEntryFixture.calls.filter((v:string)=>v.startsWith("open:")))).toEqual(["open:a"]);
  // Another conversation of the same Host keeps the same viewer in its right column.
  await conv("主机 A 的第二个对话");await expect(panel(page)).toBeVisible();await expect(entry(page)).toHaveAttribute("aria-expanded","true");
  await page.screenshot({path:info.outputPath("screen-follows-second-conversation.png")});
@@ -233,8 +234,9 @@ test("an open viewer follows the Host into its other conversations until it is c
  await conv("主机 A 的第二个对话");await expect(panel(page)).toHaveCount(0);await expect(entry(page)).toHaveAttribute("aria-expanded","false");
  // Each Host keeps its own: the other Host does not show this one's viewer.
  await entry(page).click();await expect(panel(page)).toBeVisible();
+ await expect.poll(()=>page.evaluate(()=>(window as any).screenEntryFixture.calls.filter((v:string)=>v.startsWith("open:")))).toEqual(["open:a","open:a"]);
  await page.getByRole("button",{name:"Switch fixture host"}).click();await expect(panel(page)).toHaveCount(0);
- expect(await page.evaluate(()=>(window as any).screenEntryFixture.calls.filter((v:string)=>/^(open|configure):/.test(v)))).toEqual([]);
+ expect(await page.evaluate(()=>(window as any).screenEntryFixture.calls.filter((v:string)=>/^(open|configure):/.test(v)))).toEqual(["open:a","open:a"]);
 });
 
 test("a side conversation opened in a conversation takes the column there; closing it shows the Host viewer again",async({page})=>{
@@ -295,10 +297,10 @@ test("screen control and connection routes live together in settings without dup
 
 test("on a Mac every viewer control takes clicks, also where the expanded viewer covers the title-bar handle",async({page},info)=>{
  await page.goto(server.resolvedUrls!.local[0]+"e2e/fixtures/screen-entry.html?chrome");
- await page.waitForFunction(()=>!!(window as any).screenEntryFixture);await page.evaluate(()=>{(window as any).screenEntryFixture.statuses.a.permission="control";});
+ await page.waitForFunction(()=>!!(window as any).screenEntryFixture);await page.evaluate(()=>{const s=(window as any).screenEntryFixture.statuses.a;s.permission="control";s.desktop.accessibility=true;});
  // The real Mac window chrome marks the conversation header as a native drag handle.
  await expect(page.locator(".conversation-header[data-tauri-drag-region]")).toHaveCount(1);
- await entry(page).click();const p=panel(page);await expect(p.getByRole("button",{name:"开始控制",exact:true})).toBeVisible();
+ await entry(page).click();const p=panel(page);await expect(p.getByRole("button",{name:"查看并控制",exact:true})).toBeVisible();
  // Electron builds native hit regions from computed app-region in document
  // order (drag adds, no-drag subtracts), whatever the z-index. A control whose
  // centre ends inside a drag region starts a window drag instead of a click.
@@ -313,7 +315,7 @@ test("on a Mac every viewer control takes clicks, also where the expanded viewer
  expect(await swallowed()).toEqual([]);
  await p.getByRole("button",{name:"展开屏幕",exact:true}).click();await expect(p).toHaveClass(/screen-wide/);
  // The expanded viewer's toolbar lies over the conversation header.
- const header=await page.locator(".conversation-header").boundingBox(),start=await p.getByRole("button",{name:"开始控制",exact:true}).boundingBox();
+ const header=await page.locator(".conversation-header").boundingBox(),start=await p.getByRole("button",{name:"查看并控制",exact:true}).boundingBox();
  expect(start!.y+start!.height/2).toBeLessThan(header!.y+header!.height);
  expect(await swallowed()).toEqual([]);
  await page.screenshot({path:info.outputPath("expanded-viewer-over-title-handle.png")});
@@ -344,7 +346,7 @@ test("a wide iOS workspace keeps the screen viewer with the conversation that op
   });
   await page.goto(server.resolvedUrls!.local[0] + "e2e/fixtures/screen-entry.html?web&two");
   await page.getByRole("button", { name: "更多聊天操作", exact: true }).click();
-  await page.getByRole("button", { name: "查看屏幕", exact: true }).click();
+  await page.getByRole("button", { name: "查看并控制", exact: true }).click();
   const viewer = page.locator(".remote-screen-panel.screen-mobile");
   await expect(viewer).toBeVisible();
 

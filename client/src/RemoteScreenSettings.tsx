@@ -21,7 +21,7 @@ type PermissionResult = LocalScreenStatus & { requested: boolean; opened: boolea
  * queried only after the selected Host has been proven to be this computer;
  * the native service, not the platform name, says whether it can be a target. */
 export function RemoteScreenSettings({ connection, local, open, openBlocked, busyChange }: {
-  connection: HubConnection; local: boolean; open?: () => void; openBlocked?: string; busyChange?: (busy: boolean) => void;
+  connection: HubConnection; local: boolean; open?: (control: boolean) => void; openBlocked?: string; busyChange?: (busy: boolean) => void;
 }) {
   useLocale();
   const state = useSyncExternalStore(notify => connection.subscribe(notify), () => connection.state);
@@ -104,6 +104,7 @@ export function RemoteScreenSettings({ connection, local, open, openBlocked, bus
   const permissions = native?.permissions ?? (native?.desktop ? { capture: native.desktop.capture, accessibility: native.desktop.accessibility, inputMonitoring: !!native.inputMonitoring } : undefined);
   const requestedPermissionGranted = permissionRequest?.kind === "capture" ? permissions?.capture === "granted"
     : permissionRequest?.kind === "accessibility" ? permissions?.accessibility : permissionRequest?.kind === "input-monitoring" ? permissions?.inputMonitoring : false;
+  const canControl = status?.permission === "control" && !!status.desktop?.accessibility;
   const blocked = targetUnsupported
     ? (waylandUnsupported
       ? t("Linux Wayland 暂未支持（当前仅支持 X11；后续 Wayland 仅支持查看，不支持远程控制）。从这台电脑查看其他电脑不受影响。")
@@ -152,7 +153,7 @@ export function RemoteScreenSettings({ connection, local, open, openBlocked, bus
         <div><dt>{t("此设备权限")}</dt><dd data-ready={!!status && status.permission !== "none"}>{!status ? current?.error ? t("未知") : t("正在读取…") : status.permission === "control" ? t("查看并控制") : status.permission === "view" ? t("仅查看") : t("未授权")}</dd></div>
       </dl>
       <div className="screen-entry-actions">
-        <button className="screen-view-button" disabled={busy || !!blocked} aria-describedby={blocked ? entryDescription : undefined} onClick={() => { if (!busy && !blocked) open?.(); }}>{t("查看屏幕")}</button>
+        <button className="screen-view-button" disabled={busy || !!blocked} aria-describedby={blocked ? entryDescription : undefined} onClick={() => { if (!busy && !blocked) open?.(canControl); }}>{canControl ? t("查看并控制") : t("查看屏幕")}</button>
         <button className="screen-text-action" disabled={busy} onClick={() => refresh.current()}>{t("刷新状态")}</button>
       </div>
       {blocked && <div className="screen-entry-help"><p id={entryDescription}>{blocked}</p>
