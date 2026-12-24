@@ -9554,6 +9554,7 @@
   "合计": "Total",
   "已选 {0} 个 Bot": "{0} Bots selected",
   "平均每轮 {0}": "{0} per turn",
+  "{0} 次没有上报用量": "{0} without usage",
   "引擎上报": "Reported by the engine",
   "引擎上报 {0}": "Reported {0}",
   "把已选的 Bot 存为项目组": "Save selected Bots as a group",

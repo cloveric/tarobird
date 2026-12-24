@@ -27,7 +27,7 @@ import {
   type UsageUnavailableReason,
 } from "./usage-overview.js";
 import { earliestUsageMonth, formatUsageShare, usageBotColors, usageBucketAmount, usageBucketAt, usageBucketTokens, usageTimeline, type UsageMeasure, type UsageSeries } from "./usage-series.js";
-import { cacheShare, UsageAmount, usageAmountSource, UsageBotDetail, usageChartTitle, UsageFigures, usageGapNotes, usageKindSeries, UsageMeasureSwitch, usageRatesNote, type UsageAmountParts, type UsageFigure } from "./UsageBotDetail.js";
+import { cacheShare, UsageAmount, usageAmountSource, UsageBotDetail, usageChartTitle, UsageFigures, usageGapNotes, usageTurnsNote, usageKindSeries, UsageMeasureSwitch, usageRatesNote, type UsageAmountParts, type UsageFigure } from "./UsageBotDetail.js";
 import { UsageChart, usageColor, UsageDot, UsageLegend, UsageSparkline } from "./UsageChart.js";
 import { usePhoneViewport } from "./usage-viewport.js";
 import { UsageDateError, UsagePeriodPicker, UsageSwitch, useUsagePeriod } from "./UsagePeriod.js";
@@ -642,7 +642,7 @@ export function UsageOverviewWorkspace({ hosts, close, sidebarToggle, now }: Usa
       note: ready ? `${t("输入 {0}", summary.inputTokens.toLocaleString())} · ${t("输出 {0}", summary.outputTokens.toLocaleString())}` : displayState === "loading" ? undefined : stateText },
     figure("amount", t("参考金额"), <UsageAmount parts={amount}/>, usageAmountSource(amount)),
     figure("cache", t("缓存占输入"), cacheShare(summary.inputTokens, summary.cachedTokens), t("缓存 {0}", summary.cachedTokens.toLocaleString())),
-    figure("turns", t("轮次"), turns.toLocaleString(), summary.requestCount ? t("平均每轮 {0}", Math.round(summary.totalTokens / summary.requestCount).toLocaleString()) : undefined),
+    figure("turns", t("轮次"), turns.toLocaleString(), usageTurnsNote(summary, summary.totalTokens)),
   ];
 
   // One column per day (or month), one colour per Bot.

@@ -243,8 +243,8 @@ describe("UsageOverviewWorkspace", () => {
     expect(figure("amount")).toBe("参考金额$0.45引擎上报");
     expect(figure("cache")).toContain("16.4%");
     expect(figure("cache")).toContain("缓存 4,500");
-    // 12 turns with usage and one without.
-    expect(figure("turns")).toBe("轮次13平均每轮 2,750");
+    // 12 turns with usage and one without: an average over 12 next to 13 would look like a wrong sum.
+    expect(figure("turns")).toBe("轮次131 次没有上报用量");
     expect(text(".usage-footnotes")).toContain("1 次没有计入金额");
     expect(query(".usage-notices")).toBeNull();
     // Largest first; the row says where a number is missing.
@@ -260,6 +260,7 @@ describe("UsageOverviewWorkspace", () => {
     await click(bot("macmini · 代码助手"));
     expect(figure("tokens")).toContain("11,000");
     expect(figure("amount")).toContain("$0.20");
+    expect(figure("turns")).toBe("轮次5平均每轮 2,200");
     expect(container.querySelectorAll("[data-usage-row]")).toHaveLength(1);
 
     await saveGroup("后端专项");

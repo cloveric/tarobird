@@ -14,7 +14,7 @@ Reported and estimated amounts are stored and shown separately. A turn can have 
 
 Two more counters explain gaps:
 
-- **Unmetered**: the engine finished a turn without any token count.
+- **Unmetered**: the engine finished a turn without any token count. The automatic title of a new conversation is one with Claude Code and omp, whose side questions return no counts.
 - **Earlier records**: turns from before the ledger noted where an amount came from. They are never priced afterwards, because the ledger does not keep the model of each old turn.
 
 An estimate is not a bill. A subscription is charged differently from the API, and so are discounts, regional prices and contracts.

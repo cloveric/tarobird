@@ -47,6 +47,7 @@
 .usage-figures strong { display: block; margin-top: 3px; font-size: 25px; font-weight: 600; line-height: 1.28; letter-spacing: -.018em; overflow-wrap: anywhere }
 .usage-figures strong .usage-muted, .usage-figures .is-muted strong { font-size: 17px; font-weight: 500; line-height: 32px; letter-spacing: 0; color: var(--muted) }
 .usage-figures p { margin: 2px 0 0; font-size: 12px; line-height: 18px; color: var(--muted) }
+.usage-figures:not(.is-compact) p > span { white-space: nowrap }
 .usage-figures.is-compact { display: block; padding: 0 0 18px }
 .usage-figures.is-compact > div:first-child > small { display: none }
 .usage-figures.is-compact > div:first-child > strong { margin: 0; font-size: 31px; font-weight: 620; line-height: 1.15; letter-spacing: -.022em }

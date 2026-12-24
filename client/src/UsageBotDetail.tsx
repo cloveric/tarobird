@@ -43,8 +43,9 @@ export function UsageAmount({ parts }: { parts: UsageAmountParts }) {
 }
 
 /** What stands under the amount: where it comes from. */
-export function usageAmountSource({ reported, estimated }: UsageAmountParts): string {
-  if (reported !== undefined && estimated > 0) return `${t("引擎上报 {0}", formatUsageAmount(reported))} · ${t("估算 {0}", formatUsageAmount(estimated))}`;
+export function usageAmountSource({ reported, estimated }: UsageAmountParts): ReactNode {
+  // In a narrow window the line breaks between the two, never inside one of them.
+  if (reported !== undefined && estimated > 0) return <><span>{t("引擎上报 {0}", formatUsageAmount(reported))}</span> · <span>{t("估算 {0}", formatUsageAmount(estimated))}</span></>;
   return reported !== undefined ? t("引擎上报") : estimated > 0 ? t("按官网标价估算") : t("没有可用的金额");
 }
 
@@ -77,6 +78,13 @@ export function usageKindSeries(buckets: readonly (DashboardUsageBucket | undefi
 }
 
 /** Turns an amount says nothing about, one line per reason. */
+/** An average next to a count that also holds turns without tokens reads as a wrong sum, so that gap is named instead. */
+export function usageTurnsNote(value: { requestCount: number; unmeteredRequestCount: number }, tokens: number): string | undefined {
+  if (!value.requestCount) return undefined;
+  return value.unmeteredRequestCount ? t("{0} 次没有上报用量", value.unmeteredRequestCount.toLocaleString())
+    : t("平均每轮 {0}", Math.round(tokens / value.requestCount).toLocaleString());
+}
+
 export function usageGapNotes(value: { unmetered: number; unpriced: number; legacy: number }): string[] {
   return [
     ...(value.unmetered ? [t("{0} 次没有上报用量，tokens 和金额都未知。", value.unmetered.toLocaleString())] : []),
@@ -120,7 +128,7 @@ export function UsageBotDetail({ usage, range, now, color, compact = false, allT
       note: [...(compact ? ["tokens"] : []), ...(allTokens ? [t("占全部 {0}", formatUsageShare(tokens, allTokens))] : [])].join(" · ") },
     { id: "amount", label: t("参考金额"), value: <UsageAmount parts={parts}/>, note: compact ? undefined : usageAmountSource(parts) },
     { id: "cache", label: t("缓存占输入"), value: cacheShare(bucket.totalInputTokens, bucket.totalCachedTokens), note: compact ? undefined : t("缓存 {0}", bucket.totalCachedTokens.toLocaleString()) },
-    { id: "turns", label: t("轮次"), value: turns.toLocaleString(), note: bucket.requestCount && !compact ? t("平均每轮 {0}", Math.round(tokens / bucket.requestCount).toLocaleString()) : undefined },
+    { id: "turns", label: t("轮次"), value: turns.toLocaleString(), note: compact ? undefined : usageTurnsNote(bucket, tokens) },
   ];
   const kinds = usageKindSeries([bucket], "tokens", color);
   const notes = usageGapNotes({ unmetered: bucket.unmeteredRequestCount, unpriced: parts.unpriced, legacy: legacyUsageRequests(bucket) });
