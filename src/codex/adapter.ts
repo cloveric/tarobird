@@ -66,6 +66,21 @@ export class EngineHistoryBusyError extends Error {
   constructor() { super("Native conversation history operation is still in progress"); this.name = "EngineHistoryBusyError"; }
 }
 
+/** The engine's program is gone, ended or stayed silent before it could take a message. */
+export class EngineStartError extends Error {
+  constructor(message: string, readonly engineName: string, readonly reason: "missing" | "failed" | "silent",
+    /** The program (missing), its own words (failed) or the seconds waited (silent). */
+    readonly detail = "",
+  ) { super(message); this.name = "EngineStartError"; }
+}
+
+/** What a program wrote last about its failure, without the stack that follows it. */
+export function lastErrorLine(stderr: string): string {
+  const lines = stderr.replace(/\x1b\[[0-9;]*m/g, "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const told = lines.filter((line) => /^(?:\[cause\]: )?(?:[A-Za-z]*Error|error|fatal|panic)\b/i.test(line)).at(-1);
+  return (told ?? lines.at(-1) ?? "").replace(/^\[cause\]: /, "");
+}
+
 /** The engine's terminal response confirmed cancellation of the turn. */
 export class EngineTurnCancelledError extends Error {
   constructor(message: string) { super(message); this.name = "EngineTurnCancelledError"; }

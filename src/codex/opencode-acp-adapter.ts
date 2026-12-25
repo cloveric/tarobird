@@ -52,9 +52,11 @@ import { acpExtraWorkspaces } from "./acp-extra-workspaces.js";
 import { ClaudeSessionUsage } from "./claude-session-usage.js";
 import {
   EngineIncompleteResponseError,
+  EngineStartError,
   EngineSteeringRejectedError,
   EngineTurnCancelledError,
   ExtraWorkspacesUnsupportedError,
+  lastErrorLine,
   withFailedTurnUsage,
   type AdapterUsage,
   type CodexAdapter,
@@ -1571,8 +1573,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       return worker;
     } catch (error) {
       worker.rejectStart = undefined;
-      const base = asAcpError(error);
-      const normalized = base instanceof EngineTurnCancelledError || base instanceof ExtraWorkspacesUnsupportedError ? base : this.withStderr(worker, base);
+      const normalized = await this.startFailure(worker, asAcpError(error));
       await this.closeWorker(worker, normalized);
       input.onPreInputStartupFailure?.(normalized);
       throw normalized;
@@ -4164,6 +4165,19 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
         }
       : undefined;
     return this.restarts.close(sessionId, proc, options?.beforeStop);
+  }
+
+  /** Why OpenCode did not come up: what it said about it, or that it said nothing. */
+  private async startFailure(worker: Worker, error: Error): Promise<Error> {
+    if (error instanceof EngineTurnCancelledError || error instanceof ExtraWorkspacesUnsupportedError || worker.closing || this.destroyed) return error;
+    if (error instanceof AcpTimeoutError) {
+      return new EngineStartError(this.withStderr(worker, error).message, "OpenCode", "silent", String(Math.round(this.initializeTimeoutMs / 1000)));
+    }
+    if (error.cause instanceof RequestError) return new EngineStartError(this.withStderr(worker, error).message, "OpenCode", "failed", error.message);
+    if (worker.child.pid === undefined) return this.withStderr(worker, error);
+    // Its last words can arrive after the news of its end.
+    if (!worker.stderrTail) await new Promise((resolve) => setTimeout(resolve, 100));
+    return new EngineStartError(this.withStderr(worker, error).message, "OpenCode", "failed", lastErrorLine(worker.stderrTail));
   }
 
   private withStderr(worker: Worker, error: Error): Error {

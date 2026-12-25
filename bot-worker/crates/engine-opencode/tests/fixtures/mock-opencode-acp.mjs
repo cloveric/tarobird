@@ -122,6 +122,11 @@ rl.on("line", async (line) => {
       if (process.env.MOCK_HANG_INITIALIZE === "1") {
         return;
       }
+      if (process.env.MOCK_START_FAILURE === "exit") {
+        process.stderr.write("PlatformError: PermissionDenied: FileSystem.makeDirectory (/srv/data/opencode/log)\n    at run (/a.js:2:8) {\n  [cause]: Error: EACCES: permission denied, mkdir '/srv/data/opencode'\n}\n");
+        process.exit(1);
+      }
+      if (process.env.MOCK_START_FAILURE === "refuse") throw new Error("unable to open database file");
       const delayMs = Number(process.env.MOCK_START_DELAY_MS || "0");
       if (delayMs > 0) {
         await new Promise((r) => setTimeout(r, delayMs));

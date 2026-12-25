@@ -1,6 +1,7 @@
 //! Errors that callers recognise by class. Build them only through these
 //! functions, and test with `error.is(errors::HISTORY_BUSY)`.
-use tb_js::JsError;
+use tb_js::string::trim;
+use tb_js::{JsError, re};
 
 use crate::AdapterUsage;
 
@@ -12,6 +13,7 @@ pub const KIMI_TURN_FAILED: &str = "KimiTurnFailedError";
 pub const CODEX_MODEL_UNAVAILABLE: &str = "CodexModelUnavailableError";
 pub const EXTRA_WORKSPACES_UNSUPPORTED: &str = "ExtraWorkspacesUnsupportedError";
 pub const HISTORY_BUSY: &str = "EngineHistoryBusyError";
+pub const START_FAILED: &str = "EngineStartError";
 pub const TURN_CANCELLED: &str = "EngineTurnCancelledError";
 pub const CANCELLATION_UNCONFIRMED: &str = "EngineCancellationUnconfirmedError";
 pub const STOP_TOO_LATE: &str = "EngineStopTooLateError";
@@ -96,6 +98,22 @@ pub fn extra_workspaces_unsupported(reason: &'static str) -> JsError {
 
 pub fn history_busy() -> JsError {
     JsError::class(&[HISTORY_BUSY], "Native conversation history operation is still in progress")
+}
+
+/// The engine's program is gone, ended or stayed silent before it could take a
+/// message. `reason` is `missing`, `failed` or `silent`, `detail` the program,
+/// its own words or the seconds waited.
+pub fn start_failed(message: impl Into<String>, engine_name: &str, reason: &'static str, detail: impl Into<String>) -> JsError {
+    JsError::class(&[START_FAILED], message).with("engineName", engine_name).with("reason", reason).with("detail", detail.into())
+}
+
+/// What a program wrote last about its failure, without the stack that follows it.
+pub fn last_error_line(stderr: &str) -> String {
+    let plain = re!(r"\x1b\[[0-9;]*m", "g").replace_all(stderr, "");
+    let lines: Vec<&str> = plain.lines().map(trim).filter(|line| !line.is_empty()).collect();
+    let told = lines.iter().rfind(|line| re!(r"^(?:\[cause\]: )?(?:[A-Za-z]*Error|error|fatal|panic)\b", "i").test(line));
+    let line = told.or(lines.last()).copied().unwrap_or_default();
+    line.strip_prefix("[cause]: ").unwrap_or(line).to_owned()
 }
 
 pub fn turn_cancelled(message: impl Into<String>) -> JsError {

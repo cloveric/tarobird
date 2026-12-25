@@ -273,7 +273,7 @@ pub fn render_engine_settings_error<'a>(error: impl Into<Failure<'a>>, locale: L
 
 /// A CommonMark code span around one line of text: a fence longer than any
 /// backtick run inside it.
-fn code_span(text: &str) -> String {
+pub fn code_span(text: &str) -> String {
     let longest = re!("`+", "g").find_iter(text).map(|run| run.at(0).len()).max().unwrap_or(0);
     let fence = "`".repeat(longest + 1);
     let pad = if text.starts_with('`') || text.ends_with('`') { " " } else { "" };
@@ -464,6 +464,13 @@ fn classify_typed(error: &JsError) -> Option<FailureCategory> {
     }
     if error.is(errors::CODEX_MODEL_UNAVAILABLE) || re!("^antigravity_preset_(?:catalog_)?unavailable$", "").test(error.message()) {
         return Some(EngineSettings);
+    }
+    if error.is(errors::START_FAILED) {
+        // Only what its owner can settle at the provider is not a matter of the program.
+        return Some(match classify_failure(error.message()) {
+            owned @ (Auth | EngineQuota | EngineRateLimit) => owned,
+            _ => EngineCli,
+        });
     }
     if error.is("PiRpcCommandError") {
         match error.get_str("kind").as_deref() {

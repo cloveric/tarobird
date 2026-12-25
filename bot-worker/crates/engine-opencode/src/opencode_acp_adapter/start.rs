@@ -2,20 +2,20 @@
 //! closing it.
 use std::rc::Rc;
 
-use tb_engine_api::errors::{EXTRA_WORKSPACES_UNSUPPORTED, Incomplete, TURN_CANCELLED, incomplete, turn_cancelled};
+use tb_engine_api::errors::{EXTRA_WORKSPACES_UNSUPPORTED, Incomplete, TURN_CANCELLED, incomplete, last_error_line, start_failed, turn_cancelled};
 use tb_engine_api::{UserMessageInput, is_aborted};
-use tb_engine_kit::acp_connection::{AcpClient, PROTOCOL_VERSION, StreamOptions, request_error_code, session_capability};
+use tb_engine_kit::acp_connection::{AcpClient, PROTOCOL_VERSION, REQUEST_ERROR, StreamOptions, request_error_code, session_capability};
 use tb_engine_kit::acp_extra_workspaces::acp_extra_workspaces;
 use tb_engine_kit::turn_cancellation::APP_STOP_PROCESS_GRACE_MS;
 use tb_engine_kit::{ChildProcess, Env, SpawnOptions};
 use tb_js::json::{Map, ValueExt, stringify};
-use tb_js::time::now_ms;
+use tb_js::time::{now_ms, sleep};
 use tb_js::{Deferred, JsError, Promise, Res, Value, bail, json, obj};
 use tb_protocol::approval_mode::ApprovalMode;
 
 use super::parse::{Permission, as_acp_error, find_config_option, is_missing_session_error, normalize_config_options};
 use super::types::{SubagentStatus, Worker};
-use super::{CHILD_SESSION_UPDATES, MAX_ACP_LINE_BYTES, OpenCodeAcpAdapter, STOPPED_BY_USER, is_logical_session, or_failed, with_timeout};
+use super::{ACP_TIMEOUT, CHILD_SESSION_UPDATES, MAX_ACP_LINE_BYTES, OpenCodeAcpAdapter, STOPPED_BY_USER, is_logical_session, or_failed, with_timeout};
 use crate::js_values::member;
 
 pub(super) fn launch_key(workspace: &str, config_content: &str, extra_workspaces: &[String]) -> String {
@@ -196,13 +196,34 @@ impl OpenCodeAcpAdapter {
             Ok(()) => Ok(worker),
             Err(error) => {
                 *worker.reject_start.borrow_mut() = None;
-                let base = as_acp_error(&error);
-                let kept = base.is(TURN_CANCELLED) || base.is(EXTRA_WORKSPACES_UNSUPPORTED);
-                let normalized = if kept { base } else { worker.with_stderr(base) };
+                let normalized = self.start_failure(&worker, as_acp_error(&error)).await;
                 self.close_worker(&worker, Some(normalized.clone()), None).await?;
                 Err(failed(normalized))
             }
         }
+    }
+
+    /// Why OpenCode did not come up: what it said about it, or that it said nothing.
+    async fn start_failure(&self, worker: &Worker, error: JsError) -> JsError {
+        if error.is(TURN_CANCELLED) || error.is(EXTRA_WORKSPACES_UNSUPPORTED) || worker.is_closing() || self.0.destroyed.get() {
+            return error;
+        }
+        let told = |reason, detail: String| start_failed(worker.with_stderr(error.clone()).message(), "OpenCode", reason, detail);
+        if error.is(ACP_TIMEOUT) {
+            return told("silent", (self.0.initialize_timeout_ms as f64 / 1000.0).round().to_string());
+        }
+        if error.cause().is_some_and(|cause| cause.is(REQUEST_ERROR)) {
+            return told("failed", error.message().to_owned());
+        }
+        if worker.child.pid().is_none() {
+            return worker.with_stderr(error);
+        }
+        // Its last words can arrive after the news of its end.
+        if worker.stderr_tail.borrow().text().is_empty() {
+            sleep(100).await;
+        }
+        let said = last_error_line(worker.stderr_tail.borrow().text());
+        told("failed", said)
     }
 
     fn connect_worker(&self, worker: &Rc<Worker>) {
