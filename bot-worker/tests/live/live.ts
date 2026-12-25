@@ -78,7 +78,7 @@ export class LiveBot {
   get output() { return this.own("worker.log"); }
 
   static async start(kind: WorkerKind, options: LiveOptions & { binary: string; hub?: Partial<HubServerOptions> }): Promise<LiveBot> {
-    const root = path.join(realpathSync(process.platform === "win32" ? os.tmpdir() : "/tmp"), `tb-live-${kind === "node" ? "a" : "b"}-${randomBytes(4).toString("hex")}`);
+    const root = path.join(realpathSync.native(process.platform === "win32" ? os.tmpdir() : "/tmp"), `tb-live-${kind === "node" ? "a" : "b"}-${randomBytes(4).toString("hex")}`);
     mkdirSync(path.join(root, "hub"), { recursive: true });
     const hub = await HubServer.start({ ...options.hub, stateDir: path.join(root, "hub") });
     return LiveBot.attach(kind, "alpha", root, hub, options.binary, options);
