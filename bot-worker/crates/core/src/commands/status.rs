@@ -135,7 +135,8 @@ async fn render_core_status_message(
         host_t!(locale, "详细度：{0}", config.verbosity),
         host_t!(locale, "时区：{0}", &config.timezone),
         host_t!(locale, "当前聊天：{0}", known_chat.map_or_else(|| normalized.chat_id.clone(), |chat| chat.label)),
-        host_t!(locale, "会话：{0}", &normalized.conversation_key),
+        // Every key starts with the name of the first channel.
+        host_t!(locale, "会话：{0}", normalized.conversation_key.strip_prefix("lark:").unwrap_or(&normalized.conversation_key)),
         host_t!(locale, "聊天类型：{0}", normalized.bridge_chat_type.as_str()),
     ]);
     lines.extend(group_mode_line);

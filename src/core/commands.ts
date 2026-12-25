@@ -1548,7 +1548,8 @@ async function renderCoreStatusMessage(
     hostT(locale, "时区：{0}", cfg.timezone),
     ...(channelProfile() === "gateway" ? [] : [hostT(locale, "Lark CLI：{0}", renderCoreCliStatus(larkCliStatus, locale))]),
     hostT(locale, "当前聊天：{0}", knownChat?.label ?? normalized.chatId),
-    hostT(locale, "会话：{0}", normalized.conversationKey),
+    // Every key starts with the name of the first channel, whichever one this is.
+    hostT(locale, "会话：{0}", channelProfile() === "gateway" ? normalized.conversationKey.replace(/^lark:/u, "") : normalized.conversationKey),
     hostT(locale, "聊天类型：{0}", normalized.bridgeChatType),
     ...groupModeLines,
     session.warning
