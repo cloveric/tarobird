@@ -32,6 +32,7 @@ import {
   fromOpenCodeEffort,
   toOpenCodeEffort,
 } from "../runtime/opencode-model-discovery.js";
+import { openOpenCodeTitle } from "./opencode-title.js";
 import { resolveSearchRoutingSync, SEARCH_CREDENTIAL_KEYS } from "../runtime/search-routing.js";
 import { bindEngineTask, taskEventInput } from "../runtime/task-input.js";
 import { APP_STOP_PROCESS_GRACE_MS, appStopKillOptions } from "../runtime/turn-cancellation.js";
@@ -124,7 +125,7 @@ export type OpenCodeAcpAdapterOptions = {
   workspacePath: string;
   mcpServers?: McpServer[];
   spawnFn?: SpawnOpenCodeAcp;
-  killProcessTreeFn?: (pid: number | undefined, options?: { graceMs: number }) => void;
+  killProcessTreeFn?: (pid: number | undefined, options?: { graceMs: number }) => void | Promise<void>;
   initializeTimeoutMs?: number;
   closeTimeoutMs?: number;
   cancelGraceMs?: number;
@@ -830,7 +831,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
   private readonly workspacePath: string;
   private readonly mcpServers?: McpServer[];
   private readonly spawnFn: SpawnOpenCodeAcp;
-  private readonly killProcessTreeFn: (pid: number | undefined, options?: { graceMs: number }) => void;
+  private readonly killProcessTreeFn: (pid: number | undefined, options?: { graceMs: number }) => void | Promise<void>;
   private readonly initializeTimeoutMs: number;
   private readonly closeTimeoutMs: number;
   private readonly cancelGraceMs: number;
@@ -848,6 +849,8 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
   private sweepTimer?: ReturnType<typeof setInterval>;
   private reaping = false;
   private destroyed = false;
+  /** Ends a title server that is still starting when the adapter goes away. */
+  private readonly retiring = new AbortController();
   private destroyPromise?: Promise<void>;
 
   constructor(executable: string, options: OpenCodeAcpAdapterOptions) {
@@ -1050,6 +1053,33 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       residue: "deleted-on-close",
       seesInProgressTurn: false,
       attachments: { images: true, files: "any", paths: true },
+    };
+  }
+
+  titleCapability(): boolean { return true; }
+
+  /**
+   * A title is one stateless generation in a server of its own; the
+   * conversation's process and session are not used. See `opencode-title.ts`.
+   */
+  async openTitleSession(input: { sourceSessionId: string; workspaceOverride?: string; abortSignal?: AbortSignal }): Promise<EngineSideSession> {
+    if (this.destroyed) throw new Error("expired");
+    // The conversation's model while its process is up; otherwise the Bot's, or OpenCode's own default.
+    const live = this.workers.get(input.sourceSessionId);
+    const model = (live && findConfigOption(live.configOptions, "model", "model")?.currentValue) ?? (await this.loadRuntimeConfig()).model;
+    const title = await openOpenCodeTitle({
+      executable: this.executable, cwd: input.workspaceOverride?.trim() || this.workspacePath, env: this.buildSpawnEnv("read-only"),
+      ...(model ? { model } : {}), signal: AbortSignal.any([this.retiring.signal, ...(input.abortSignal ? [input.abortSignal] : [])]),
+      spawnFn: this.spawnFn, killProcessTreeFn: this.killProcessTreeFn,
+    });
+    const dispose = async () => { try { await title.dispose(); } finally { this.sideDisposers.delete(dispose); } };
+    this.sideDisposers.add(dispose);
+    if (this.destroyed) { await dispose(); throw new Error("expired"); }
+    return {
+      nativeId: `opencode-title-${randomUUID()}`,
+      dispose,
+      // Only the text is sent. Attachments, App tools and turn instructions have no place in this call.
+      send: turn => title.ask(turn.text, turn.abortSignal),
     };
   }
 
@@ -4060,6 +4090,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
   destroy(): Promise<void> {
     if (!this.destroyPromise) {
       this.destroyed = true;
+      this.retiring.abort();
       this.destroyPromise = this.destroyInternal();
     }
     return this.destroyPromise;
