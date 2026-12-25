@@ -111,17 +111,19 @@ async fn render_core_status_message(
         host_t!(locale, "引擎：{0}", engine.as_str()),
         host_t!(locale, "模型：{0}", render_engine_model_setting(engine, config.model.as_deref(), codex_defaults, locale)),
         host_t!(locale, "推理强度：{0}", render_engine_effort_setting(engine, effort, codex_defaults, locale)),
-        if engine == Engine::Claude {
-            host_t!(locale, "Claude Fast Mode：{0}", on_off(config.claude_fast_mode == Some(true), locale))
-        } else {
-            host_t!(locale, "Codex Fast Mode：{0}", codex_fast_mode_label(&config, codex_defaults, locale))
-        },
+    ];
+    match engine {
+        Engine::Claude => lines.push(host_t!(locale, "Claude Fast Mode：{0}", on_off(config.claude_fast_mode == Some(true), locale))),
+        Engine::Codex => lines.push(host_t!(locale, "Codex Fast Mode：{0}", codex_fast_mode_label(&config, codex_defaults, locale))),
+        _ => {}
+    }
+    lines.extend([
         host_t!(locale, "审批模式：{0}", render_approval_mode_status(engine.as_str(), raw.get("approvalMode"), locale, kimi_acknowledged)),
         match config.budget_usd {
             Some(budget) => host_t!(locale, "预算：{0}", format!("${}", to_fixed(budget, 2))),
             None => host_t!(locale, "预算：无"),
         },
-    ];
+    ]);
     // Kimi omits usage entirely and DeepSeek omits dollar cost. Show those
     // telemetry limits even without a budget so status never implies complete
     // accounting; other non-Claude engines need the warning only when a cap exists.

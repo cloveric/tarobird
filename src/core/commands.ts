@@ -945,6 +945,21 @@ async function handleCoreNewGroupCommand(
   );
 }
 
+function renderCodexFastModeStatus(cfg: InstanceConfig, codexDefaults: Awaited<ReturnType<typeof loadCodexUserDefaults>> | undefined, locale: Locale): string {
+  const effectiveTier = cfg.codexServiceTier
+    ? (normalizeCodexServiceTier(cfg.codexServiceTier) ?? "default")
+    : (normalizeCodexServiceTier(codexDefaults?.serviceTier) ?? "default");
+  return hostT(
+    locale,
+    "Codex Fast Mode：{0}",
+    effectiveTier === "ultrafast"
+      ? "Ultrafast"
+      : effectiveTier === "flex"
+        ? "Flex"
+        : hostT(locale, effectiveTier === "priority" ? "开启" : "关闭"),
+  );
+}
+
 function renderCoreNewGroupUsage(locale: Locale): string {
   return hostT(
     locale,
@@ -1511,22 +1526,8 @@ async function renderCoreStatusMessage(
     hostT(locale, "引擎：{0}", cfg.engine),
     hostT(locale, "模型：{0}", renderEngineModelSetting(cfg.engine, cfg.model, codexDefaults, locale)),
     hostT(locale, "推理强度：{0}", renderEngineEffortSetting(cfg.engine, cfg.effort, codexDefaults, locale)),
-    cfg.engine === "claude"
-      ? hostT(locale, "Claude Fast Mode：{0}", hostT(locale, cfg.claudeFastMode === true ? "开启" : "关闭"))
-      : (() => {
-          const effectiveTier = cfg.codexServiceTier
-            ? (normalizeCodexServiceTier(cfg.codexServiceTier) ?? "default")
-            : (normalizeCodexServiceTier(codexDefaults?.serviceTier) ?? "default");
-          return hostT(
-            locale,
-            "Codex Fast Mode：{0}",
-            effectiveTier === "ultrafast"
-              ? "Ultrafast"
-              : effectiveTier === "flex"
-                ? "Flex"
-                : hostT(locale, effectiveTier === "priority" ? "开启" : "关闭"),
-          );
-        })(),
+    ...(cfg.engine === "claude" ? [hostT(locale, "Claude Fast Mode：{0}", hostT(locale, cfg.claudeFastMode === true ? "开启" : "关闭"))] : []),
+    ...(cfg.engine === "codex" ? [renderCodexFastModeStatus(cfg, codexDefaults, locale)] : []),
     hostT(locale, "审批模式：{0}", renderApprovalModeStatus(
       cfg.engine,
       rawConfig.approvalMode,
@@ -1802,6 +1803,16 @@ async function handleCoreModelCommand(
   if (cfg.engine === "opencode" && !isValidOpenCodeModelId(normalizedModel)) {
     return hostT(locale, "OpenCode 模型必须包含提供商前缀，例如 /model provider/model（或 /model off）。");
   }
+  // Like the App: a complete list decides, besides the names /model itself offers.
+  // The lists of the other engines leave out names that a user's own provider or
+  // configuration may add. Antigravity checks a name at its next start; its list
+  // takes seconds.
+  const catalog = cfg.engine === "custom-acp" || cfg.engine === "antigravity" ? undefined : await modelSettings(stateDir, cfg.engine, 0).catch(() => undefined);
+  const unlisted = catalog?.ok === true && !catalog.settings.choices.some((choice) => choice.id === normalizedModel)
+    && !(cfg.engine === "codex" && (CODEX_MODEL_CHOICES as readonly string[]).includes(normalizedModel));
+  if (unlisted && catalog.settings.catalogStatus === "ready") {
+    return hostT(locale, "模型列表里没有 `{0}`，设置没有改变。请在 App 的模型菜单里选择。", normalizedModel);
+  }
   const saved = await updateInstanceConfig(stateDir, (config) => {
     if (cfg.engine === "codex" && isCustomCodexMax(normalizedModel, cfg.effort) &&
       ((config.engine ?? "codex") !== cfg.engine || config.model !== cfg.model || config.effort !== cfg.effort)) return false;
@@ -1809,6 +1820,7 @@ async function handleCoreModelCommand(
     return true;
   });
   if (!saved) return hostT(locale, "设置已变化，请重新读取后再试。");
+  if (unlisted) return hostT(locale, "模型已设为 `{0}`。当前模型列表里没有这个名称；如果下一轮运行失败，请用 /model default 恢复默认。", normalizedModel);
   return hostT(locale, "模型已设为 `{0}`。", normalizedModel);
 }
 

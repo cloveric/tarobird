@@ -110,6 +110,16 @@ async fn discovered_opencode_models(state_dir: &str) -> Vec<String> {
     models.into_iter().map(str::to_owned).collect()
 }
 
+/// Whether the list without this model is complete; `None` when the model is
+/// listed or no list can be read.
+async fn unlisted(state_dir: &str, engine: Engine, model: &str) -> Option<bool> {
+    let answer = settings().ok()?.model_settings(state_dir.to_owned(), engine, None).await.ok()?;
+    let settings = settings_of(&answer).ok()?;
+    let listed = settings.arr_prop("choices").into_iter().flatten().any(|choice| choice.str_prop("id") == Some(model))
+        || (engine == Engine::Codex && CODEX_MODEL_CHOICES.contains(&model));
+    (!listed).then(|| settings.str_prop("catalogStatus") == Some("ready"))
+}
+
 pub(crate) async fn handle_core_model_command(state_dir: &str, config: &InstanceConfig, model: &str, locale: Locale) -> Res<String> {
     let engine = config.engine;
     if engine == Engine::Deepseek {
@@ -172,6 +182,14 @@ pub(crate) async fn handle_core_model_command(state_dir: &str, config: &Instance
     if engine == Engine::Opencode && !is_valid_opencode_model_id(&model) {
         return Ok(host_t!(locale, "OpenCode 模型必须包含提供商前缀，例如 /model provider/model（或 /model off）。"));
     }
+    // Like the App: a complete list decides, besides the names /model itself offers.
+    // The lists of the other engines leave out names that a user's own provider or
+    // configuration may add. Antigravity checks a name at its next start; its list
+    // takes seconds.
+    let complete = if matches!(engine, Engine::CustomAcp | Engine::Antigravity) { None } else { unlisted(state_dir, engine, &model).await };
+    if complete == Some(true) {
+        return Ok(host_t!(locale, "模型列表里没有 `{0}`，设置没有改变。请在 App 的模型菜单里选择。", model));
+    }
     let (read, wanted) = (config.clone(), model.clone());
     let saved = update_instance_config(state_dir, move |config| {
         if engine == Engine::Codex && is_custom_codex_max(Some(&wanted), read.effort.map(|effort| effort.as_str())) && !still_selected(config, &read) {
@@ -181,5 +199,11 @@ pub(crate) async fn handle_core_model_command(state_dir: &str, config: &Instance
         Ok(true)
     })
     .await?;
-    Ok(if saved { host_t!(locale, "模型已设为 `{0}`。", model) } else { settings_changed(locale) })
+    Ok(match (saved, complete) {
+        (false, _) => settings_changed(locale),
+        (true, None) => host_t!(locale, "模型已设为 `{0}`。", model),
+        (true, Some(_)) => {
+            host_t!(locale, "模型已设为 `{0}`。当前模型列表里没有这个名称；如果下一轮运行失败，请用 /model default 恢复默认。", model)
+        }
+    })
 }
