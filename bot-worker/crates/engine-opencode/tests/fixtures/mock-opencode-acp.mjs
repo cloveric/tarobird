@@ -91,13 +91,22 @@ function buildConfigOptions(s) {
   return opts;
 }
 
+let ownCommands = [];
 function advertise(sessionId) {
   const availableCommands = [
     { name: "review", description: "Review pending changes" },
     { name: "init", description: "Initialize project" },
     { name: "goal", description: "keep working until an objective is met" },
+    { name: "compact", description: "" },
+    ...ownCommands,
   ];
   send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "available_commands_update", availableCommands } } });
+  if (ownCommands.length) return;
+  // The commands of the person's files can follow later.
+  setTimeout(() => {
+    ownCommands = ["greet", "delegate", "forever", "nosuch"].map((name) => ({ name, description: "" }));
+    advertise(sessionId);
+  }, 200);
 }
 
 rl.on("line", async (line) => {
@@ -236,6 +245,7 @@ rl.on("line", async (line) => {
         });
       }
       send({ jsonrpc: "2.0", id, result: { configOptions: buildConfigOptions(s) } });
+      advertise(s.sessionId);
       return;
     }
 
@@ -417,7 +427,7 @@ rl.on("line", async (line) => {
         return;
       }
       // As OpenCode 2.6.7: the request of a command is answered before its work has ended.
-      if (firstBlockText.startsWith("/greet")) {
+      if (ownCommands.length && firstBlockText.startsWith("/greet")) {
         commandRuns.add(s.sessionId); endPrompt();
         setTimeout(() => say("Hello "), 120);
         setTimeout(() => { say("there"); commandRuns.delete(s.sessionId); }, 500);

@@ -81,6 +81,9 @@ impl Engine {
             _ => json!({}),
         };
         send(child, &json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+        if matches!(method, "session/new" | "session/resume") {
+            send(child, &tb_js::obj! { "jsonrpc": "2.0", ..self.setup["commands"].as_object().unwrap().clone() });
+        }
     }
 }
 

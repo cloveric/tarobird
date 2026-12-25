@@ -301,6 +301,8 @@ type Worker = {
   goal?: OpenCodeGoalState | null;
   appliedInstructions?: string;
   announceSession: boolean;
+  /** When this process opened its session. */
+  openedAt: number;
   turn: Turn | null;
   lastTurnHandler?: CodexUserMessageInput["onEngineEvent"];
   wake: OpenCodeWakeState | null;
@@ -365,6 +367,7 @@ const COMMAND_POLL_MS = 200;
 const DEFAULT_IDLE_WORKER_TTL_MS = 2 * 60 * 60_000;
 const DEFAULT_IDLE_SWEEP_INTERVAL_MS = 60_000;
 const MAX_NATIVE_COMMANDS = 500;
+const COMMANDS_COMPLETE_MS = 5_000;
 const MAX_FINISHED_TOOLS_PER_WORKER = 512;
 const MAX_FINISHED_TOOLS_PER_SUBAGENT = 256;
 const MAX_SUBAGENTS_PER_WORKER = 128;
@@ -1260,6 +1263,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
         }
       }
 
+      await this.awaitCommand(worker, effectiveInput);
       const { blocks, appliedInstructions, command } = await this.buildPromptBlocks(worker, effectiveInput);
       if (input.abortSignal?.aborted) throw new EngineTurnCancelledError(STOPPED_BY_USER);
       input.assertBeforeInputCommit?.();
@@ -1439,6 +1443,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       launchKey,
       configOptions: [],
       announceSession: false,
+      openedAt: 0,
       turn: null,
       wake: null,
       reserved: false,
@@ -1609,6 +1614,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       const modeOpt = findConfigOption(worker.configOptions, "mode", "mode");
       worker.currentModeId = modeOpt?.currentValue;
       worker.defaultModel = findConfigOption(worker.configOptions, "model", "model")?.currentValue;
+      worker.openedAt = Date.now();
       worker.rejectStart = undefined;
 
       this.workers.set(sessionKey, worker);
@@ -1839,6 +1845,15 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     sections.push(userBody);
 
     return { blocks: [{ type: "text", text: sections.join("\n\n") }, ...attachmentBlocks], appliedInstructions };
+  }
+
+  /** On a busy computer a new process first offers only its own commands; those of the person's files follow. */
+  private async awaitCommand(worker: Worker, input: CodexUserMessageInput): Promise<void> {
+    const name = /^\s*\/([A-Za-z0-9][A-Za-z0-9._:-]*)(?=\s|$)/.exec(input.text)?.[1];
+    while (name && !this.cachedCommands.some((command) => command.name === name)
+      && Date.now() - worker.openedAt < COMMANDS_COMPLETE_MS && !worker.removed && !input.abortSignal?.aborted) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
   }
 
   /** A goal of an earlier process: OpenCode tells it only in its refusal of a bare `/goal`. */

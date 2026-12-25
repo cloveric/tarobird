@@ -18,6 +18,7 @@ use tb_engine_kit::turn_cancellation::APP_STOP_PROCESS_GRACE_MS;
 use tb_engine_kit::turn_instructions::render_private_turn_instructions;
 use tb_js::json::ValueExt;
 use tb_js::string::{head16, trim, trim_start};
+use tb_js::time::{now_ms, sleep};
 use tb_js::timer::set_timeout;
 use tb_js::{AbortSignal, JsError, Promise, Res, Value, bail, fs, json, path, re, spawn};
 use tb_locale::host_t;
@@ -30,7 +31,7 @@ use super::parse::{
 use super::types::{GoalAction, GoalState, SubagentStatus, Turn, Worker};
 use super::updates::result_event;
 use super::{
-    ACP_TIMEOUT, COMMAND_POLL_MS, MAX_IMAGE_BYTES, MAX_INSTRUCTIONS_CHARS, MAX_TEXT_ATTACHMENT_BYTES, OpenCodeAcpAdapter, STOPPED_BY_USER, with_timeout,
+    ACP_TIMEOUT, COMMAND_POLL_MS, COMMANDS_COMPLETE_MS, MAX_IMAGE_BYTES, MAX_INSTRUCTIONS_CHARS, MAX_TEXT_ATTACHMENT_BYTES, OpenCodeAcpAdapter, STOPPED_BY_USER, with_timeout,
 };
 
 /// The settings one turn or side conversation runs with.
@@ -281,6 +282,7 @@ impl OpenCodeAcpAdapter {
             };
         }
 
+        self.await_command(worker, &input).await;
         let prompt = build_prompt_blocks(worker, &input).await;
         if is_aborted(input.abort_signal.as_ref()) {
             return Err(stopped());
@@ -290,6 +292,19 @@ impl OpenCodeAcpAdapter {
         }
 
         self.run_turn(worker, session_id, prompt, &input, goal).await
+    }
+
+    /// On a busy computer a new process first offers only its own commands;
+    /// those of the person's files follow.
+    async fn await_command(&self, worker: &Worker, input: &UserMessageInput) {
+        let Some(name) = re!(r"^\s*\/([A-Za-z0-9][A-Za-z0-9._:-]*)(?:\s|$)").exec(&input.text).map(|found| found.at(1).to_owned()) else { return };
+        while !self.0.cached_commands.borrow().iter().any(|(command, _)| *command == name)
+            && now_ms() - worker.opened_at.get() < COMMANDS_COMPLETE_MS
+            && !worker.removed.get()
+            && !is_aborted(input.abort_signal.as_ref())
+        {
+            sleep(20).await;
+        }
     }
 
     /// A goal of an earlier process: OpenCode tells it only in its refusal of a

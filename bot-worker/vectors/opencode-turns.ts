@@ -65,7 +65,7 @@ const other = () => pick<() => Json>([
   () => ({ sessionUpdate: "usage_update", used: 700, size: 1000 }),
   () => ({ sessionUpdate: "session_info_update", _meta: { "opencode/goal": pick(GOALS) } }),
   () => ({ sessionUpdate: "session_info_update", _meta: { "opencode/compaction": { status: pick(["started", "completed", "completed", "failed", "odd"]), messageId: "msg_c" } } }),
-  () => ({ sessionUpdate: "available_commands_update", availableCommands: times(3, index => ({ name: pick(["review", "a b", " init ", "", `x${index}`]), description: pick([" Reviews ", ""]) })) }),
+  () => ({ sessionUpdate: "available_commands_update", availableCommands: [...COMMANDS, ...times(3, index => ({ name: pick(["review", "a b", " init ", "", `x${index}`]), description: pick([" Reviews ", ""]) }))] }),
   () => ({ sessionUpdate: "current_mode_update", currentModeId: "plan" }),
   () => ({ sessionUpdate: "config_option_update", configOptions: chance(30) ? [] : options(pick(["a/one", "b/two"]), pick(["default", "high"]), pick(["build", "plan"])) }),
   () => ({ sessionUpdate: "odd_update", x: 1 }),
@@ -109,7 +109,8 @@ const decide = (request: Json): Json => {
 };
 
 // ---- What happens -----------------------------------------------------------------
-const COMMANDS = ["review", "init", "goal"].map(name => ({ name, description: "" }));
+// The last three: without modes these texts go to OpenCode as they are.
+const COMMANDS = ["review", "init", "goal", "compact", "plan", "build", "PLAN"].map(name => ({ name, description: "" }));
 const frame = (apart = false): Json => {
   const dice = random(100);
   const update = (value: Json, sessionId = "ses_main") => ({ method: "session/update", params: { sessionId, update: value } });
@@ -138,7 +139,6 @@ const plan = (apart: boolean): Step[] => {
   const steps: Step[] = [];
   for (let turn = 0, turns = 2 + random(3); turn < turns; turn++) {
     const { text: words } = steps[steps.push({ send: sent() }) - 1]!.send;
-    if (turn === 0) steps.push({ frame: { method: "session/update", params: { sessionId: "ses_main", update: { sessionUpdate: "available_commands_update", availableCommands: COMMANDS } } } });
     for (let count = random(14); count > 0; count--) {
       steps.push({ frame: frame(apart) });
       if (chance(4)) steps.push({ tasks: true });
@@ -211,6 +211,8 @@ async function record(index: number): Promise<Json> {
     initialize: { protocolVersion: 1, agentCapabilities: { ...(index % 2 ? { _meta: { "opencode/child-session-updates": true } } : {}), sessionCapabilities: { close: {}, resume: {} }, promptCapabilities: { image: index % 3 !== 2, embeddedContext: index % 4 !== 3 } }, ...(index % 9 === 8 ? { _meta: { steering: { supported: false } } } : {}) },
     // What `session/new` offers, and whether a change is answered with the new state.
     options: index % 10 === 9 ? [] : options("a/one", "default", "build"), confirms: index % 5 !== 4,
+    // Follows the answer that opened the session.
+    commands: { method: "session/update", params: { sessionId: "ses_main", update: { sessionUpdate: "available_commands_update", availableCommands: COMMANDS } } },
   };
   const children: Child[] = [];
   let events: unknown[] = [], wire: unknown[] = [], asked: unknown[] = [], prompts: Array<{ child: Child; id: number }> = [], steerAnswer: Json | undefined, turnCount = 0, busy = 0, commanded = false;
@@ -218,7 +220,10 @@ async function record(index: number): Promise<Json> {
   const onLine = (child: Child, message: Json) => {
     wire.push(outDir({ ...message, jsonrpc: undefined }));
     if (message.id === undefined || message.method === undefined) return;
-    const reply = (result: unknown) => child.send({ jsonrpc: "2.0", id: message.id, result });
+    const reply = (result: unknown) => {
+      child.send({ jsonrpc: "2.0", id: message.id, result });
+      if (message.method === "session/new" || message.method === "session/resume") child.send({ jsonrpc: "2.0", ...setup.commands });
+    };
     switch (message.method) {
       case "initialize": return reply(setup.initialize);
       case "session/new": return reply({ sessionId: "ses_main", configOptions: current });

@@ -358,6 +358,7 @@ impl OpenCodeAcpAdapter {
 
         let model = find_config_option(&worker.config_options.borrow(), "model", "model").and_then(|option| option.current_value.clone());
         *worker.default_model.borrow_mut() = model;
+        worker.opened_at.set(now_ms());
         *worker.reject_start.borrow_mut() = None;
 
         let mut workers = self.0.workers.borrow_mut();
