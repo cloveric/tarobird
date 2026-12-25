@@ -78,6 +78,7 @@ pub fn usage_from_prompt(result: &Value) -> Option<AdapterUsage> {
         output_tokens: number("outputTokens"),
         cached_tokens: usage.prop("cachedReadTokens").is_some_and(Value::is_number).then(|| number("cachedReadTokens")),
         cost_usd: None,
+        ..AdapterUsage::default()
     })
 }
 
@@ -89,6 +90,7 @@ pub fn add_usage(total: Option<AdapterUsage>, next: Option<AdapterUsage>) -> Opt
         output_tokens: total.output_tokens + next.output_tokens,
         cached_tokens: cached.then(|| total.cached_tokens.unwrap_or(0) + next.cached_tokens.unwrap_or(0)),
         cost_usd: None,
+        ..AdapterUsage::default()
     })
 }
 

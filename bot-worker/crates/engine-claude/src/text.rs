@@ -59,6 +59,7 @@ pub fn sum_usage(a: Option<AdapterUsage>, b: Option<AdapterUsage>) -> Option<Ada
         output_tokens: a.output_tokens + b.output_tokens,
         cached_tokens: (a.cached_tokens.is_some() || b.cached_tokens.is_some()).then(|| a.cached_tokens.unwrap_or(0) + b.cached_tokens.unwrap_or(0)),
         cost_usd: (a.cost_usd.is_some() || b.cost_usd.is_some()).then(|| a.cost_usd.unwrap_or(0.0) + b.cost_usd.unwrap_or(0.0)),
+        ..AdapterUsage::default()
     })
 }
 

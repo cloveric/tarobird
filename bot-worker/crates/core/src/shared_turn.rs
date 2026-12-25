@@ -61,6 +61,7 @@ pub fn merge_core_turn_usage(first: Option<AdapterUsage>, second: Option<Adapter
         output_tokens: first.output_tokens + second.output_tokens,
         cached_tokens: either.then(|| first.cached_tokens.unwrap_or(0) + second.cached_tokens.unwrap_or(0)),
         cost_usd: cost.then(|| first.cost_usd.unwrap_or(0.0) + second.cost_usd.unwrap_or(0.0)),
+        ..AdapterUsage::default()
     })
 }
 

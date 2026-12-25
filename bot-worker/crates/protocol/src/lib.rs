@@ -21,6 +21,7 @@ pub mod chrome;
 pub mod config_file_schema;
 pub mod context_usage;
 pub mod conversation_history;
+pub mod conversation_title;
 pub mod custom_agents;
 pub mod dashboard;
 pub mod deepseek_catalog_timing;

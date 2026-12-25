@@ -370,6 +370,14 @@ pub trait CoreBridge {
     async fn open_side_session(&self, input: BridgeOpenSide) -> Res<Rc<dyn SideSession>> {
         missing("openSideSession")
     }
+    /// The engine's own tool-free call for a conversation title, for engines
+    /// whose side conversation does not qualify.
+    fn title_session_supported(&self) -> bool {
+        false
+    }
+    async fn open_title_session(&self, input: BridgeOpenSide) -> Res<Rc<dyn SideSession>> {
+        missing("openTitleSession")
+    }
     /// `None` when the engine cannot guarantee that nothing of this computer
     /// is readable.
     fn answer_isolated(&self, input: IsolatedAnswerInput) -> Option<LocalFuture<'static, Res<IsolatedAnswerResult>>> {

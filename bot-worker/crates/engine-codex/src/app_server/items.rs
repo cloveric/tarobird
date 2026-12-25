@@ -237,7 +237,13 @@ pub fn read_adapter_usage(usage: Option<&Value>) -> Option<AdapterUsage> {
     if input.is_none() && output.is_none() && cached.is_none() && cost_usd.is_none() {
         return None;
     }
-    Some(AdapterUsage { input_tokens: input.unwrap_or(0), output_tokens: output.unwrap_or(0), cached_tokens: Some(cached.unwrap_or(0)), cost_usd })
+    Some(AdapterUsage {
+        input_tokens: input.unwrap_or(0),
+        output_tokens: output.unwrap_or(0),
+        cached_tokens: Some(cached.unwrap_or(0)),
+        cost_usd,
+        ..AdapterUsage::default()
+    })
 }
 
 pub fn read_turn_usage(turn: Option<&Value>) -> Option<AdapterUsage> {

@@ -107,7 +107,7 @@ fn a_used_up_budget_is_told_and_recorded() {
         let (_root, state) = temp();
         let (context, sent) = context();
         assert!(!maybe_reply_with_budget_exhausted(&state, Some(0.5), Locale::En, &context, &message()).await.unwrap());
-        let usage = AdapterUsage { input_tokens: 11, output_tokens: 7, cached_tokens: Some(2), cost_usd: Some(0.75) };
+        let usage = AdapterUsage { input_tokens: 11, output_tokens: 7, cached_tokens: Some(2), cost_usd: Some(0.75), ..AdapterUsage::default() };
         record_turn_usage_and_budget_audit(&state, Some(0.5), &context, &message(), Some(&usage)).await.unwrap();
         assert!(sent.borrow().is_empty());
         assert!(maybe_reply_with_budget_exhausted(&state, Some(0.5), Locale::En, &context, &message()).await.unwrap());

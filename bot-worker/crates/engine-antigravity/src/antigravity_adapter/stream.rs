@@ -148,6 +148,7 @@ fn read_usage(value: Option<&Value>) -> Option<AdapterUsage> {
         output_tokens: number("output_tokens"),
         cached_tokens: Some(number("cache_read_tokens")),
         cost_usd: None,
+        ..AdapterUsage::default()
     })
 }
 
@@ -237,6 +238,7 @@ impl TurnStream {
             output_tokens: sum(|usage| usage.output_tokens),
             cached_tokens: Some(sum(|usage| usage.cached_tokens.unwrap_or(0))),
             cost_usd: None,
+            ..AdapterUsage::default()
         })
     }
 

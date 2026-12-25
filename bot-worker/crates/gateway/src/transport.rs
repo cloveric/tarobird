@@ -12,10 +12,10 @@ use tb_js::promise::{Chain, LocalFuture};
 use tb_js::{AbortController, AbortSignal, Deferred, JsError, Promise, Res, Value, bail, fs, hash, json, obj, path, re, schema, spawn, time, z};
 use tb_protocol::fragments_node::{FrameWriter, node_frame_reader};
 use tb_protocol::{
-    agent_bus, bot_message_delivery, context_usage, conversation_history, engine_quota, engine_tasks, fragments, group_discussion, group_handoff,
-    group_members, group_schedules, group_workspaces, index as protocol, infinite_canvas, instance, isolated_answer, model, native_input, pi_session,
-    plugin_agent, prompt_queue, run, speed, steering_outcome, teamwork_progress, teamwork_stop, teamwork_turn, voice_settings, widget_settings, workbench,
-    workbench_design,
+    agent_bus, bot_message_delivery, context_usage, conversation_history, conversation_title, engine_quota, engine_tasks, fragments, group_discussion,
+    group_handoff, group_members, group_schedules, group_workspaces, index as protocol, infinite_canvas, instance, isolated_answer, model, native_input,
+    pi_session, plugin_agent, prompt_queue, run, speed, steering_outcome, teamwork_progress, teamwork_stop, teamwork_turn, voice_settings, widget_settings,
+    workbench, workbench_design,
 };
 use tb_state::json_store::JsonStore;
 
@@ -340,6 +340,10 @@ struct Inner {
     fragments: Cell<bool>,
     capabilities: RefCell<Rc<[String]>>,
     quota_proof_key: RefCell<Option<Rc<[u8]>>>,
+    /// Set by the service before connecting, once the engine adapter is known:
+    /// whether this Bot's engine can write a chat title. `None` sends neither
+    /// report.
+    title_summary: Cell<Option<bool>>,
     pending_group_task_handoffs: RefCell<Vec<Rc<GroupTaskHandoff>>>,
     retiring_unsupported: RefCell<HashSet<String>>,
     replay: RefCell<Promise<()>>,
@@ -428,6 +432,7 @@ impl GatewayTransport {
             fragments: Cell::new(false),
             capabilities: RefCell::new(Rc::from([])),
             quota_proof_key: RefCell::new(None),
+            title_summary: Cell::new(None),
             pending_group_task_handoffs: RefCell::default(),
             retiring_unsupported: RefCell::default(),
             replay: RefCell::new(Promise::resolved(())),
@@ -483,6 +488,11 @@ impl GatewayTransport {
 
     pub fn supports(&self, capability: &str) -> bool {
         self.0.capabilities.borrow().iter().any(|value| value == capability)
+    }
+
+    /// Reported at the next hello.
+    pub fn set_title_summary(&self, can_write: bool) {
+        self.0.title_summary.set(Some(can_write));
     }
 
     pub fn quota_proof_key(&self) -> Option<Rc<[u8]>> {
@@ -657,6 +667,9 @@ impl GatewayTransport {
         capabilities.push(protocol::AUDIO_RECORDING_CAPABILITY);
         if started_as == "claude" {
             capabilities.push(isolated_answer::ISOLATED_ANSWER_CAPABILITY);
+        }
+        if let Some(can_write) = self.0.title_summary.get() {
+            capabilities.push(if can_write { conversation_title::TITLE_SUMMARY_CAPABILITY } else { conversation_title::TITLE_SUMMARY_UNSUPPORTED_CAPABILITY });
         }
         if options.external_route_alert_unconfigured {
             capabilities.push(instance::EXTERNAL_ROUTE_ALERT_UNCONFIGURED);

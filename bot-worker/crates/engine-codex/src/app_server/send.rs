@@ -179,17 +179,25 @@ impl Sending {
         // mid-turn `session` event that Bridge.handleAuthorizedTurn binds on; the
         // app-server adapter only reported its thread id through a SUCCESSFUL
         // response, so a /stop or a timeout on the first turn of an unbound chat
-        // (new chat, after /reset, or after a `thread not found` → start_thread)
-        // discarded the new thread id and the next message silently started over.
+        // (new chat, or after /reset) discarded the new thread id and the next
+        // message silently started over.
         // Mirrors the process adapter.
-        let announce = || emit_session_event(&thread_id, input.on_engine_event.clone());
-        if let Some(signal) = &input.abort_signal {
+        let announce_thread = || async {
+            let announce = || emit_session_event(&thread_id, input.on_engine_event.clone());
+            let Some(signal) = &input.abort_signal else { return announce().await };
             race_abort(announce, signal, || ()).await?;
             if signal.is_aborted() {
                 bail!("Codex app-server turn aborted");
             }
-        } else {
-            announce().await?;
+            Ok(())
+        };
+        // Codex has no history for a new thread until its first input. If this
+        // turn stops or is deferred before that, the chat must not stay bound to
+        // a thread that a later Codex process cannot find. Such a thread is
+        // announced with its input below.
+        let unused_thread = adapter.unused_threads.borrow().contains(&thread_id);
+        if !unused_thread {
+            announce_thread().await?;
         }
         let app_tools = self.tools_for(&thread_id).await?;
         let app_instructions = supplied_tools.and_then(|_| {
@@ -209,6 +217,9 @@ impl Sending {
         self.input_committed.set(true);
         if let Some(committed) = &input.on_engine_input_committed {
             committed();
+        }
+        if unused_thread {
+            announce_thread().await?;
         }
         let app_context = supplied_tools.map(|_| {
             let turn_instructions = app_tools.as_ref().map_or(input.turn_instructions.as_deref(), |tools| tools.turn_instructions.as_deref());

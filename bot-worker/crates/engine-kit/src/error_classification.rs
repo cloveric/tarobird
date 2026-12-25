@@ -450,6 +450,11 @@ fn classify_typed(error: &JsError) -> Option<FailureCategory> {
     if error.is("SessionHistoryPendingError") {
         return Some(WorkflowState);
     }
+    // Repeating the request cannot bring the history back: the user restores it
+    // or starts over.
+    if error.is(errors::CODEX_THREAD_MISSING) || error.is(errors::CODEX_THREAD_ARCHIVED) {
+        return Some(SessionState);
+    }
     if error.is(errors::HISTORY_BUSY) || error.is(errors::KIMI_PROMPT_BUSY) {
         return Some(EngineBusy);
     }

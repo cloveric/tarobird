@@ -9,7 +9,7 @@ import {
   AntigravityCommandStreamInterruptedError, EngineCancellationUnconfirmedError, EngineHistoryBusyError, EngineIncompleteResponseError, EngineStartError, EngineStopTooLateError,
   EngineTurnCancelledError, ExtraWorkspacesUnsupportedError, KimiPromptFailureError, KimiTurnFailedError, lastErrorLine,
 } from "../../src/codex/adapter.js";
-import { CodexThreadMissingError } from "../../src/codex/app-server-adapter.js";
+import { CodexThreadArchivedError, CodexThreadMissingError } from "../../src/codex/app-server-adapter.js";
 import { DeepSeekHarnessRunFailure } from "../../src/codex/deepseek-harness-failure.js";
 import { DeepSeekHarnessStartupTimeoutError } from "../../src/codex/deepseek-harness-host.js";
 import { DeepSeekDesktopSourceError } from "../../src/runtime/deepseek-config-source.js";
@@ -67,6 +67,7 @@ function build(spec: Spec): Error {
     case "extraWorkspaces": return new ExtraWorkspacesUnsupportedError(spec.reason as never);
     case "claudeWorkspace": return new ClaudeTurnWorkspaceUnavailableError();
     case "codexThreadMissing": return new CodexThreadMissingError("thread-1", text);
+    case "codexThreadArchived": return new CodexThreadArchivedError("0199a1b2-0000-7000-8000-00000000beef", text);
     case "groupWorkspace": return new GroupWorkspaceUnavailableError(spec.reason as never, spec.folder as never);
     case "archive": return new ArchiveReadError(spec.code as never);
     case "recoveryBudget": return new EngineRecoveryBudgetError(text);
@@ -119,7 +120,7 @@ const errorSpecs: Spec[] = [
   { kind: "recoveryUnconfirmed", reason: "receipt", cause: { kind: "Error", message: "plain" } },
   { kind: "recoveryExhausted", cause: { kind: "retryable", message: "x", reason: "capacity", cause: { kind: "Error", message: "y" } } },
   { kind: "recoveryBudget", message: "Budget 1.00 USD reached." }, { kind: "recoveryTimeout", limitMs: 90_000 },
-  { kind: "historyPending" }, { kind: "historyBusy" }, { kind: "extraWorkspaces", reason: "engine" }, { kind: "extraWorkspaces", reason: "cli_version" }, { kind: "claudeWorkspace" }, { kind: "codexThreadMissing", message: "no rollout found" },
+  { kind: "historyPending" }, { kind: "historyBusy" }, { kind: "extraWorkspaces", reason: "engine" }, { kind: "extraWorkspaces", reason: "cli_version" }, { kind: "claudeWorkspace" }, { kind: "codexThreadMissing", message: "no rollout found" }, { kind: "codexThreadArchived", message: "session x is archived" },
   ...["moved", "not_found", "not_directory", "no_access", "unconfirmed"].flatMap(reason => [{ kind: "groupWorkspace", reason, folder: "/Users/bob/Projects/示例" }, { kind: "groupWorkspace", reason }, { kind: "groupWorkspace", reason, folder: "/" }]),
   ...["invalid", "encrypted", "name", "path", "duplicate", "limit"].map(code => ({ kind: "archive", code })),
   { kind: "antigravityInterrupted", message: "stream ended" },

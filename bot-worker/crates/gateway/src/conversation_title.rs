@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use tb_core_api::{Bridge, BridgeOpenSide};
 use tb_engine_api::errors::failed_turn_usage;
-use tb_engine_api::{EngineStreamEvent, SideMessage, SideReadOnly, SideResidue, SideSession};
+use tb_engine_api::{EngineStreamEvent, SideCapability, SideMessage, SideReadOnly, SideResidue, SideSession};
 use tb_engine_kit::abort_race::race_abort;
 use tb_js::json::{ValueExt, parse, stringify};
 use tb_js::promise::{Deferred, LocalFuture, spawn_quiet};
@@ -12,6 +12,7 @@ use tb_js::string::{len16, trim};
 use tb_js::timer::set_timeout;
 use tb_js::{AbortController, AbortSignal, JsError, Map, Promise, Res, Value, json, obj, path, re, schema, time, z};
 use tb_media::message_normalizer::{build_core_conversation_key, stable_core_numeric_id};
+use tb_protocol::conversation_title::TitleUnavailableReason;
 use tb_protocol::index::id_schema;
 use tb_state::session_store::{SessionRecord, SessionStore};
 
@@ -47,12 +48,38 @@ fn deferred() -> Value {
     json!({ "title": null, "deferred": true })
 }
 
+/// Why a title request ended without a title: a fixed code the owner can be
+/// told. It never changes whether a title runs.
+fn because(reason: TitleUnavailableReason) -> Value {
+    json!({ "title": null, "reason": reason.as_str() })
+}
+
+/// The only side a title may use: the engine answers from the session's own
+/// context, alongside a running turn, with no tools and nothing left behind.
+pub fn side_can_write_title(capability: &SideCapability) -> bool {
+    capability.native_context
+        && capability.concurrent
+        && capability.read_only == SideReadOnly::NoTools
+        && !capability.inherits_tools
+        && !capability.delivery
+        && capability.residue == SideResidue::None
+}
+
+fn side_writes_title(bridge: &Bridge) -> bool {
+    side_can_write_title(&bridge.side_capability(None, false))
+}
+
+/// Whether this Bot's engine can write titles at all, whatever the chat: from
+/// a side that qualifies, or with a title call of its own, which is one
+/// question with no tools, outside every session.
+pub fn bridge_can_write_title(bridge: &Bridge) -> bool {
+    side_writes_title(bridge) || bridge.title_session_supported()
+}
+
 /// The answer of the model as a title, or no title.
 pub fn parse_title(text: &str) -> Value {
-    if len16(text) > 1024 {
-        return unavailable();
-    }
-    parse(text).ok().and_then(|title| title_output().ok(&title)).unwrap_or_else(unavailable)
+    let title = || parse(text).ok().and_then(|title| title_output().ok(&title)).filter(|title| !title["title"].is_null());
+    (len16(text) <= 1024).then(title).flatten().unwrap_or_else(|| because(TitleUnavailableReason::NoTitle))
 }
 
 pub fn title_prompt(prompt: &str, reply: &str) -> String {
@@ -92,6 +119,9 @@ pub struct TitleSummaryOptions {
     /// The validated conversation, read from the Hub now.
     pub read_conversation: ReadConversation,
     pub unavailable: Option<Rc<dyn Fn() -> bool>>,
+    /// The host caps concurrent engine turns; an optional title never queues
+    /// for a slot.
+    pub turn_limited: bool,
     pub foreground_busy: Option<Rc<dyn Fn() -> bool>>,
 }
 
@@ -112,8 +142,8 @@ pub struct ForegroundPriority {
     pub snapshot: bool,
 }
 
-/// Optional titles for conversations, made by a native side question that
-/// gives way to everything else.
+/// Optional titles for conversations, made by a native side question or by the
+/// engine's own title call. They give way to everything else.
 #[derive(Clone)]
 pub struct GatewayTitleSummary(Rc<Inner>);
 
@@ -194,38 +224,44 @@ impl GatewayTitleSummary {
     }
 
     async fn generate(&self, input: &Value, signal: &AbortSignal, operation: &Rc<TitleOperation>) -> Res<Value> {
-        let TitleSummaryOptions { bridge, state_dir, .. } = &self.0.options;
+        let TitleSummaryOptions { bridge, state_dir, turn_limited, .. } = &self.0.options;
+        // The engine's own limit is named first: no budget or session change
+        // lifts it. A native side that qualifies comes first; otherwise the
+        // engine's own title call.
+        let native = side_writes_title(bridge);
+        if !native && !bridge.title_session_supported() {
+            return Ok(because(TitleUnavailableReason::EngineUnsupported));
+        }
+        if *turn_limited {
+            return Ok(because(TitleUnavailableReason::TurnLimit));
+        }
         if self.is_unavailable() {
             return Ok(unavailable());
         }
         // Claude and OMP's native no-tools questions do not expose cost receipts.
         // Do not start an optional, potentially unmetered turn under a USD budget.
+        // One rule for every engine, also for one that does report the cost.
         let budgeted = |config: &Map<String, Value>| config.get("budgetUsd").and_then(Value::as_f64).is_some_and(|budget| budget > 0.0);
         let validated = self.validated_config().await?;
         if budgeted(&validated) {
-            return Ok(unavailable());
+            return Ok(because(TitleUnavailableReason::Budget));
         }
         let config = load_instance_config(state_dir).await;
         if config.budget_usd.is_some() {
-            return Ok(unavailable());
+            return Ok(because(TitleUnavailableReason::Budget));
         }
         let text = |key: &str| input.str_prop(key).unwrap_or_default();
         let (conversation_id, user_id) = (text("conversationId"), text("userId"));
         let conversation_key = build_core_conversation_key(conversation_id, None);
-        let Some(binding) = self.read_source(conversation_id, user_id, &conversation_key, signal).await? else { return Ok(unavailable()) };
+        let Some(binding) = self.read_source(conversation_id, user_id, &conversation_key, signal).await? else {
+            return Ok(because(TitleUnavailableReason::NoSession));
+        };
         let workspace_override = resolve_conversation_resume(Some(&binding.record), config.resume.as_ref())
             .map(|resume| resume.workspace_path)
             .or_else(|| binding.conversation.str_prop("workspacePath").map(str::to_owned))
             .or_else(|| resolve_instance_workspace_path(&config).map(str::to_owned));
-        let capability = bridge.side_capability(workspace_override.as_deref(), false);
-        if !capability.native_context
-            || !capability.concurrent
-            || capability.read_only != SideReadOnly::NoTools
-            || capability.inherits_tools
-            || capability.delivery
-            || capability.residue != SideResidue::None
-        {
-            return Ok(unavailable());
+        if native && !side_can_write_title(&bridge.side_capability(workspace_override.as_deref(), false)) {
+            return Ok(because(TitleUnavailableReason::EngineUnsupported));
         }
 
         signal.throw_if_aborted()?;
@@ -244,7 +280,7 @@ impl GatewayTitleSummary {
         // release fence from before open starts until it rejects or dispose
         // settles.
         operation.reader_released.replace(Some(Deferred::new()));
-        let opening = bridge.open_side_session(BridgeOpenSide {
+        let scope = BridgeOpenSide {
             chat_id: stable_core_numeric_id(&conversation_key),
             user_id: stable_core_numeric_id(&format!("user:gwuser_{user_id}")),
             chat_type: "bus".to_owned(),
@@ -253,8 +289,9 @@ impl GatewayTitleSummary {
             inherit_tools: false,
             locale: Some(config.locale),
             abort_signal: Some(signal.clone()),
-        });
-        let side = match opening.await {
+        };
+        let opened = if native { bridge.open_side_session(scope).await } else { bridge.open_title_session(scope).await };
+        let side = match opened {
             Ok(side) => side,
             Err(error) => {
                 operation.release_reader();
@@ -276,7 +313,10 @@ impl GatewayTitleSummary {
             }
             let latest = self.validated_config().await?;
             signal.throw_if_aborted()?;
-            if self.is_unavailable() || latest.get("engine") != validated.get("engine") || budgeted(&latest) {
+            if budgeted(&latest) {
+                return Ok(because(TitleUnavailableReason::Budget));
+            }
+            if self.is_unavailable() || latest.get("engine") != validated.get("engine") {
                 return Ok(unavailable());
             }
             if self.foreground_busy(operation) {
@@ -309,7 +349,7 @@ impl GatewayTitleSummary {
                     if let Some(usage) = failed_turn_usage(&error) {
                         record_bridge_turn_usage(state_dir, Some(&usage), None).await?;
                     }
-                    Ok(unavailable())
+                    Ok(because(TitleUnavailableReason::Failed))
                 }
             }
         };
@@ -425,7 +465,13 @@ impl GatewayTitleSummary {
         let pending = {
             let (summary, operation, signal) = (self.clone(), operation.clone(), signal.clone());
             Promise::start(async move {
-                let title = summary.generate(&input, &signal, &operation).await.unwrap_or_else(|_| unavailable());
+                let title = summary.generate(&input, &signal, &operation).await.unwrap_or_else(|error| {
+                    because(match error.message() {
+                        "no_main_session" => TitleUnavailableReason::NoSession,
+                        "unsupported" => TitleUnavailableReason::EngineUnsupported,
+                        _ => TitleUnavailableReason::Failed,
+                    })
+                });
                 drop(timer);
                 let finished = summary.active().is_some_and(|active| Rc::ptr_eq(&active, &operation));
                 if finished {
@@ -438,7 +484,7 @@ impl GatewayTitleSummary {
         // request until cleanup so an unresponsive engine cannot spawn more forks.
         let stopped = || {
             let gave_way = signal.reason().is_some_and(|reason| reason.is(FOREGROUND_PENDING)) && !operation.engine_started.get();
-            if gave_way { deferred() } else { unavailable() }
+            if gave_way { deferred() } else { because(TitleUnavailableReason::Failed) }
         };
         race_abort(|| pending, &signal, stopped).await
     }

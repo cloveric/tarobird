@@ -744,7 +744,8 @@ fn the_usage_of_a_turn_that_failed_midway_is_recorded() {
     real(async {
         let bot = Bot::new(Scripted::new(|_| {
             Box::pin(async {
-                let billed = AdapterUsage { input_tokens: 4, output_tokens: 102, cached_tokens: Some(40335), cost_usd: Some(0.00829) };
+                let billed =
+                    AdapterUsage { input_tokens: 4, output_tokens: 102, cached_tokens: Some(40335), cost_usd: Some(0.00829), ..AdapterUsage::default() };
                 Err(with_failed_turn_usage(JsError::new("the engine exited before the turn finished"), Some(&billed)))
             })
         }));

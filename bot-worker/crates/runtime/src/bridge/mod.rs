@@ -11,9 +11,9 @@ use tb_core_api::{
 };
 use tb_engine_api::{
     AdapterResponse, AppPlatformTools, ContextUsage, ControlOutcome, EngineAdapter, EngineTask, ExternalSession, IsolatedAnswerInput, IsolatedAnswerResult,
-    Locale, Method, NativeInputAction, NativeInputCapability, NativeInputControlResult, ObservedSpeed, OpenSideInput, QuotaOptions, QuotaResult,
-    RestartOptions, RestartOutcome, SetSpeed, SideCapability, SideMessage, SideSession, SpeedFailure, SteerInput, StopBackground, StopBackgroundResult,
-    TaskControlResult, TaskSnapshot, TaskStatus, ThreadGoalResponse, errors,
+    Locale, Method, NativeInputAction, NativeInputCapability, NativeInputControlResult, ObservedSpeed, OpenSideInput, OpenTitleInput, QuotaOptions,
+    QuotaResult, RestartOptions, RestartOutcome, SetSpeed, SideCapability, SideMessage, SideSession, SpeedFailure, SteerInput, StopBackground,
+    StopBackgroundResult, TaskControlResult, TaskSnapshot, TaskStatus, ThreadGoalResponse, errors,
 };
 use tb_engine_kit::turn_retry::EngineRetryReceipt;
 use tb_js::promise::LocalFuture;
@@ -214,6 +214,18 @@ impl EngineBridge {
             Some(load) => load().await,
             None => Ok(GroupMode { enabled: true, allowed_chat_ids: Vec::new() }),
         }
+    }
+
+    async fn allows_side(&self, input: &BridgeOpenSide) -> Res<bool> {
+        let access = AccessInput {
+            chat_id: input.chat_id,
+            user_id: input.user_id,
+            chat_type: input.chat_type.clone(),
+            conversation_key: Some(input.conversation_key.clone()),
+            locale: input.locale,
+            ..AccessInput::default()
+        };
+        Ok(self.access(&access).await? == AccessDecision::Allow)
     }
 
     async fn access(&self, input: &AccessInput) -> Res<AccessDecision> {
@@ -452,6 +464,29 @@ impl SideSession for BorrowedSide {
     }
 }
 
+/// One title question; it borrows nothing of a conversation.
+struct TitleSession {
+    title: Rc<dyn SideSession>,
+    pool: Option<FileTurnPool>,
+}
+
+#[async_trait(?Send)]
+impl SideSession for TitleSession {
+    fn native_id(&self) -> &str {
+        self.title.native_id()
+    }
+    async fn send(&self, input: SideMessage) -> Res<AdapterResponse> {
+        let options = TurnPoolRunOptions { signal: Some(input.abort_signal.clone()), ..TurnPoolRunOptions::default() };
+        match &self.pool {
+            Some(pool) => pool.run(self.title.send(input), options).await,
+            None => self.title.send(input).await,
+        }
+    }
+    async fn dispose(&self) -> Res {
+        self.title.dispose().await
+    }
+}
+
 #[async_trait(?Send)]
 impl CoreBridge for EngineBridge {
     fn create_authenticated_surface(&self) -> Option<Bridge> {
@@ -545,15 +580,7 @@ impl CoreBridge for EngineBridge {
         if !adapter.supports(Method::OpenSideSession) {
             bail!("unsupported");
         }
-        let access = AccessInput {
-            chat_id: input.chat_id,
-            user_id: input.user_id,
-            chat_type: input.chat_type.clone(),
-            conversation_key: Some(input.conversation_key.clone()),
-            locale: input.locale,
-            ..AccessInput::default()
-        };
-        if self.access(&access).await? != AccessDecision::Allow {
+        if !self.allows_side(&input).await? {
             bail!("unsupported");
         }
         let scope = scope_of(input.chat_id, &input.conversation_key);
@@ -586,6 +613,38 @@ impl CoreBridge for EngineBridge {
             abort::check(input.abort_signal.as_ref())?;
         }
         Ok(Rc::new(BorrowedSide { bridge: self.clone(), side, reader: RefCell::new(Some(reader)) }))
+    }
+
+    /// Whether the engine has its own tool-free call for a conversation title.
+    fn title_session_supported(&self) -> bool {
+        self.adapter().title_capability()
+    }
+
+    /// One question about a conversation, outside every session. It borrows
+    /// the conversation's access check and names its session for the model and
+    /// sign-in only: no turn lock, history or Bot instructions take part.
+    async fn open_title_session(&self, input: BridgeOpenSide) -> Res<Rc<dyn SideSession>> {
+        let (adapter, sessions) = (self.adapter(), self.sessions());
+        if !self.title_session_supported() || !self.allows_side(&input).await? {
+            bail!("unsupported");
+        }
+        // Nothing of the session is read, so its engine-side form does not
+        // matter: the conversation only has to be bound to one. The caller asks
+        // after a completed turn.
+        let session = sessions.get_existing_session(&scope_of(input.chat_id, &input.conversation_key)).await?;
+        let Some(source_session_id) = session else { bail!("no_main_session") };
+        abort::check(input.abort_signal.as_ref())?;
+        // An optional call never starts beside an engine that is being replaced.
+        if self.waiting_for_restart(&source_session_id).is_some() {
+            bail!("engine_restart_pending");
+        }
+        let request = OpenTitleInput { source_session_id, workspace_override: input.workspace_override, abort_signal: input.abort_signal.clone() };
+        let title = adapter.open_title_session(request).await?;
+        if input.abort_signal.as_ref().is_some_and(|signal| signal.is_aborted()) {
+            title.dispose().await?;
+            abort::check(input.abort_signal.as_ref())?;
+        }
+        Ok(Rc::new(TitleSession { title, pool: self.0.options.turn_pool.clone() }))
     }
 
     /// Touches no conversation: no access record, session binding, persona or

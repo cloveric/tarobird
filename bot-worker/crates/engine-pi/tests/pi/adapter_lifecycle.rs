@@ -128,7 +128,10 @@ fn creates_a_real_session_id_without_starting_pi_then_starts_it_with_native_flag
         assert!(pi.env.get("TAROBIRD_PI_BRIDGE_TOKEN").is_some_and(|token| token.len() == 64));
         assert_eq!(pi.env.get("PI_CODING_AGENT_DIR"), Some(r.root.path("agent").as_str()));
         assert_eq!((response.text.as_str(), response.session_id.as_deref()), ("ok", Some(id.as_str())));
-        assert_eq!(response.usage, Some(AdapterUsage { input_tokens: 80, output_tokens: 20, cached_tokens: Some(40), cost_usd: Some(0.001) }));
+        assert_eq!(
+            response.usage,
+            Some(AdapterUsage { input_tokens: 80, output_tokens: 20, cached_tokens: Some(40), cost_usd: Some(0.001), ..AdapterUsage::default() })
+        );
         assert_eq!(input.kinds(), ["session", "assistant_text", "assistant_text", "result"]);
         assert!(input.events.borrow()[1].get("delta").is_none());
         assert_eq!(input.events.borrow()[2]["delta"], true);

@@ -37,6 +37,7 @@ pub fn usage_from_prompt_result(result: &Value) -> Option<AdapterUsage> {
         output_tokens: tokens("outputTokens").unwrap_or(0),
         cached_tokens: tokens("cachedReadTokens"),
         cost_usd: None,
+        ..AdapterUsage::default()
     })
 }
 

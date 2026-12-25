@@ -81,6 +81,14 @@ pub struct AdapterUsage {
     pub cached_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
+    /// Reference API value only. Never feed this into `cost_usd` or budget
+    /// checks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_usd: Option<f64>,
+    /// Some of these tokens have neither a reported nor an estimated amount, so
+    /// the amounts above are incomplete.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpriced: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -539,6 +547,14 @@ pub struct OpenSideInput {
     pub inherit_tools: bool,
     pub workspace_override: Option<String>,
     pub locale: Option<Locale>,
+    pub abort_signal: Option<AbortSignal>,
+}
+
+/// `source_session_id` only names whose model and sign-in to use.
+#[derive(Clone, Default)]
+pub struct OpenTitleInput {
+    pub source_session_id: String,
+    pub workspace_override: Option<String>,
     pub abort_signal: Option<AbortSignal>,
 }
 

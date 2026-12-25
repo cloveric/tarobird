@@ -148,7 +148,7 @@ fn an_isolated_answer_runs_with_everything_switched_off() {
         let thought = json!({ "type": "assistant", "message": { "content": [{ "type": "thinking" }, { "type": "text", "text": "好" }] } });
         run.print(&[init(), thought, success("好")]).await;
         run.fake.exit(Some(0), None);
-        let usage = AdapterUsage { input_tokens: 5, output_tokens: 7, cached_tokens: Some(0), cost_usd: Some(0.01) };
+        let usage = AdapterUsage { input_tokens: 5, output_tokens: 7, cached_tokens: Some(0), cost_usd: Some(0.01), ..AdapterUsage::default() };
         assert_eq!(run.answer.await.unwrap(), IsolatedAnswerResult { text: "好".to_owned(), usage: Some(usage) });
         // Its empty working folder is gone afterwards.
         assert!(std::fs::metadata(&cwd).is_err());

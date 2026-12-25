@@ -100,6 +100,7 @@ impl CodexAppServerAdapter {
             bail!("{OBSERVER_ACTIVE}");
         }
         self.request("thread/goal/clear", json!({ "threadId": thread_id, "origin": "user" }), goal_rpc()).await?;
+        self.unused_threads.borrow_mut().remove(&thread_id);
         let params = json!({
             "threadId": thread_id, "origin": "user", "status": "active", "objective": input.objective, "tokenBudget": input.token_budget.flatten(),
         });
@@ -234,6 +235,7 @@ impl CodexAppServerAdapter {
             // This clear belongs to setup, not to the new pursuit. Its notification
             // must not resolve the observer before the replacement is even set.
             self.request("thread/goal/clear", json!({ "threadId": thread_id, "origin": "user" }), goal_rpc()).await?;
+            self.unused_threads.borrow_mut().remove(thread_id);
             if tb_engine_api::is_aborted(signal) {
                 return stopped();
             }

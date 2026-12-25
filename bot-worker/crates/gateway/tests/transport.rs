@@ -591,6 +591,34 @@ fn takes_queued_input_and_holds_settings_back_until_it_is_admitted() {
     });
 }
 
+/// The worker side of `tests/gateway-title-summary-report.test.ts`: exactly one
+/// of the two reports, and none before the service knows the engine.
+#[test]
+fn reports_at_hello_whether_the_engine_can_write_titles() {
+    run(async {
+        use tb_protocol::conversation_title::{TITLE_SUMMARY_CAPABILITY, TITLE_SUMMARY_UNSUPPORTED_CAPABILITY};
+        for (known, expected) in [(None, None), (Some(true), Some(TITLE_SUMMARY_CAPABILITY)), (Some(false), Some(TITLE_SUMMARY_UNSUPPORTED_CAPABILITY))] {
+            let frames: Rc<RefCell<Vec<Value>>> = Rc::default();
+            let seen = frames.clone();
+            let hub = Hub::start(move |link, frame| {
+                seen.borrow_mut().push(frame.clone());
+                obliging(&[])(link, frame);
+            })
+            .await;
+            let bot = Bot::new(&hub.url);
+            if let Some(can_write) = known {
+                bot.transport.set_title_summary(can_write);
+            }
+            bot.ready().await;
+            let hello = frames.borrow()[0].clone();
+            let reported: Vec<_> = hello["capabilities"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+            let reported: Vec<_> = reported.into_iter().filter(|name| name.starts_with("conversations.title-summary")).collect();
+            assert_eq!(reported, expected.into_iter().collect::<Vec<_>>());
+            bot.transport.disconnect().await.unwrap();
+        }
+    });
+}
+
 #[test]
 fn announces_the_stored_settings_and_refreshes_them() {
     run(async {

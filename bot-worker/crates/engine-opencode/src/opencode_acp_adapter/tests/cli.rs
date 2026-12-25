@@ -110,7 +110,7 @@ fn streams_thinking_tools_diffs_plan_usage_attachments_and_commands() {
         assert_eq!(answer.session_id.as_deref(), Some("ses_1"));
         assert_eq!(answer.text, "Done mode=build model=openai/gpt-5.4 effort=none img=1 res=1 mcp=cctb_search");
         assert_eq!(*progress.borrow(), std::slice::from_ref(&answer.text));
-        let usage = AdapterUsage { input_tokens: 800, output_tokens: 200, cached_tokens: Some(100), cost_usd: Some(0.0125) };
+        let usage = AdapterUsage { input_tokens: 800, output_tokens: 200, cached_tokens: Some(100), cost_usd: Some(0.0125), ..AdapterUsage::default() };
         assert_eq!(answer.usage, Some(usage));
 
         let kinds: Vec<_> = events.all().iter().map(|event| event.str_prop("type").unwrap().to_owned()).collect();

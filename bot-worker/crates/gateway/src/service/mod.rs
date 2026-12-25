@@ -47,7 +47,7 @@ use crate::bridge_layer::BridgeLayer;
 use crate::channel::GatewayChannel;
 use crate::context_usage::GatewayContextUsage;
 use crate::conversation_history::GatewayConversationHistory;
-use crate::conversation_title::{ForegroundPriority, GatewayTitleSummary, TitleSummaryOptions};
+use crate::conversation_title::{ForegroundPriority, GatewayTitleSummary, TitleSummaryOptions, bridge_can_write_title};
 use crate::engine_quota::{EngineQuotaOptions, GatewayEngineQuota};
 use crate::engine_tasks::GatewayEngineTasks;
 use crate::environment::load_gateway_configuration;
@@ -285,6 +285,10 @@ impl Service {
         let title_unavailable = self.clone();
         let has_turn_pool = options.max_concurrent_turns > 0;
         let transport = channel.transport().clone();
+        // Reported at hello, so the App offers a generated title only for Bots
+        // whose engine can write one. A host turn limit is not the engine's: it
+        // is named on request.
+        transport.set_title_summary(bridge_can_write_title(&self.surface));
         let title_summary = GatewayTitleSummary::new(TitleSummaryOptions {
             state_dir: state_dir.to_owned(),
             bot_id: bot_id.to_owned(),
@@ -293,6 +297,7 @@ impl Service {
                 let service = &title_unavailable;
                 service.disconnecting.get() || has_turn_pool || !service.queue_admission_paused.get() && service.admission_paused()
             })),
+            turn_limited: has_turn_pool,
             foreground_busy: Some(Rc::new(move || busy.queue_admission_paused.get() || busy.channel.has_pending_turn_startups())),
             read_conversation: Rc::new(move |id, signal| {
                 let transport = transport.clone();

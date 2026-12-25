@@ -239,6 +239,7 @@ pub fn extract_tool_usage(raw: Option<&Value>) -> Option<AdapterUsage> {
         output_tokens: output_tokens as u64,
         cached_tokens: cached_tokens.map(|count| count as u64),
         cost_usd: None,
+        ..AdapterUsage::default()
     })
 }
 

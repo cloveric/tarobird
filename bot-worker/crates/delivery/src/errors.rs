@@ -4,8 +4,8 @@
 //! in the Hub process and are not part of this program.
 use tb_engine_api::Locale;
 use tb_engine_api::errors::{
-    ANTIGRAVITY_COMMAND_INTERRUPTED, CANCELLATION_UNCONFIRMED, EXTRA_WORKSPACES_UNSUPPORTED, HISTORY_BUSY, IncompleteReason, KIMI_PROMPT_FAILURE,
-    KIMI_TURN_FAILED, START_FAILED, STOP_TOO_LATE, incomplete_details,
+    ANTIGRAVITY_COMMAND_INTERRUPTED, CANCELLATION_UNCONFIRMED, CODEX_THREAD_ARCHIVED, CODEX_THREAD_MISSING, EXTRA_WORKSPACES_UNSUPPORTED, HISTORY_BUSY,
+    IncompleteReason, KIMI_PROMPT_FAILURE, KIMI_TURN_FAILED, START_FAILED, STOP_TOO_LATE, incomplete_details,
 };
 use tb_engine_kit::error_classification::{
     FailureCategory, classify_failure, code_span, extract_quota_reset_hint, render_deepseek_office_timeout, render_engine_busy_error,
@@ -119,6 +119,26 @@ fn find_error_in_chain<'a>(error: &'a JsError, class: &str) -> Option<&'a JsErro
     std::iter::successors(Some(error), |error| error.cause()).take(8).find(|error| error.is(class))
 }
 
+/// The chat stays bound to its old thread. Only the user can give up that
+/// context, so name both ways on.
+fn render_codex_thread_unavailable(error: &JsError, locale: Locale) -> String {
+    let (lead, keep) = if error.is(CODEX_THREAD_ARCHIVED) {
+        let thread_id = error.get_str("threadId").unwrap_or_default();
+        (
+            host_t!(locale, "这段对话的 Codex 原生会话已在主机上归档，这次操作没有执行，也没有自动换成新会话。App 消息记录仍可查看。"),
+            host_t!(locale, "想接着原来的上下文：在主机上运行 `codex unarchive {0}`，然后重新发送。", thread_id),
+        )
+    } else {
+        (
+            host_t!(locale, "主机上找不到对应的 Codex 原生会话，这次操作没有执行，也没有自动换成新会话。App 消息记录仍可查看。"),
+            host_t!(locale, "想接着原来的上下文：检查主机上的 Codex 历史是否被移走或清理，恢复后重新发送。"),
+        )
+    };
+    let start_over =
+        host_t!(locale, "想重新开始：发送 `/reset`，或在「对话设置 → 高级对话管理」中选择「重新开始上下文」，然后重新发送。新会话不带之前的上下文。");
+    format!("{lead}\n\n- {keep}\n- {start_over}")
+}
+
 /// Names only the folder, not its path: everyone in the group can read this reply.
 pub fn render_group_workspace_error(error: &JsError, locale: Locale) -> String {
     let reason = error.get_str("reason").unwrap_or_default();
@@ -190,8 +210,8 @@ fn render_known_error(error: &JsError, phase: ErrorPhase, locale: Locale) -> Opt
     if error.is(HISTORY_BUSY) {
         return say("会话历史操作仍在处理中，请等待结果确认后再发送消息。");
     }
-    if error.is("CodexThreadMissingError") {
-        return say("主机上找不到对应的 Codex 原生会话，本次目标操作未执行。App 消息记录仍可查看，请检查主机上的 Codex 历史，恢复原会话或选择其他会话。");
+    if error.is(CODEX_THREAD_MISSING) || error.is(CODEX_THREAD_ARCHIVED) {
+        return Some(render_codex_thread_unavailable(error, locale));
     }
     if let Some(text) = archive_read_error_message(error, locale.as_str()) {
         return Some(text.to_owned());

@@ -114,6 +114,7 @@ pub(super) fn update_turn_state_from_line(state: &mut TurnState, line: &str, chi
                     output_tokens: tokens("output_tokens"),
                     cached_tokens: Some(tokens("cached_input_tokens")),
                     cost_usd: None,
+                    ..AdapterUsage::default()
                 });
             }
         }

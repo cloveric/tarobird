@@ -7,12 +7,13 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use tb_engine_api::errors::CODEX_THREAD_MISSING;
 use tb_engine_api::{HistoryBlocked, HistoryBoundary, HistoryChange, HistoryRejection, HistoryResult, HistoryState, HistoryStateInput};
 use tb_js::json::ValueExt;
 use tb_js::{AbortSignal, JsError, Map, Res, Value, bail, json, obj, re};
 use tb_state::logical_session::is_logical_session_id;
 
-use super::errors::{THREAD_MISSING, history_refusal_reason, is_reply, reply_code, says_method_missing};
+use super::errors::{history_refusal_reason, is_reply, reply_code, says_method_missing};
 use super::goals::goal_rpc;
 use super::readers::read_goal_response;
 use super::rpc::RequestOptions;
@@ -46,7 +47,7 @@ fn blocked_state(blocked: HistoryBlocked) -> HistoryState {
 /// A failure before anything was changed: the thread is gone, the app-server is too old, or it could not be read.
 fn history_unreadable(error: &JsError) -> HistoryRejection {
     use HistoryRejection::{NotReady, SourceMissing, Unsupported};
-    if error.is(THREAD_MISSING) {
+    if error.is(CODEX_THREAD_MISSING) {
         return SourceMissing;
     }
     let reason = if is_reply(error) { history_refusal_reason(error.message()) } else { NotReady };

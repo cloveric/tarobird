@@ -245,6 +245,8 @@ fn a_side_session_and_a_restart_exclude_each_other() {
         let restarting = Promise::start(async move { bridge.restart_conversation_session(first).await });
         until(|| asked.get()).await;
         assert_eq!(f.refusal().await, "engine_restart_pending");
+        f.adapter.title_capability.set(true);
+        assert_eq!(title_refusal(&f, f.input()).await, "engine_restart_pending");
         decision.resolve(true);
         assert_eq!(restarting.await.unwrap(), RestartResult::Closed);
         let side = f.open().await.unwrap();
@@ -252,5 +254,92 @@ fn a_side_session_and_a_restart_exclude_each_other() {
         side.dispose().await.unwrap();
         assert_eq!(f.bridge.restart_conversation_session(input).await.unwrap(), RestartResult::Closed);
         assert_eq!(f.adapter.restart.count(), 2);
+    });
+}
+
+/// An engine with a title call of its own, for a conversation bound to `native`.
+async fn titles(options: BridgeOptions) -> Fixture {
+    let f = fixture(options).await;
+    f.adapter.title_capability.set(true);
+    let opened: Rc<dyn SideSession> = f.side.clone();
+    f.adapter.title.always(move |_| ok(opened.clone()));
+    f
+}
+
+async fn title_refusal(f: &Fixture, input: BridgeOpenSide) -> String {
+    f.bridge.open_title_session(input).await.err().expect("the title call must be refused").message().to_owned()
+}
+
+#[test]
+fn an_engines_own_title_call_reads_nothing_of_the_conversation_and_uses_the_pool() {
+    local(async {
+        let root = temp("title-pool");
+        let pool = FileTurnPool::new(FileTurnPoolOptions {
+            max_active: 1.0,
+            pool_path: Some(root.join("pool.json")),
+            poll_interval_ms: Some(5),
+            ..FileTurnPoolOptions::default()
+        });
+        let f = titles(BridgeOptions { turn_pool: Some(pool.clone()), ..BridgeOptions::default() }).await;
+        f.adapter.history.always(|_| ok(HistoryState { fork: Some((true, true)), rewind: Some(true), head: Some("head".to_owned()), blocked: None }));
+        assert!(f.bridge.title_session_supported());
+        let title = f.bridge.open_title_session(f.input()).await.unwrap();
+        let input = f.adapter.title.last();
+        assert_eq!((input.source_session_id.as_str(), input.workspace_override.as_deref()), (f.native.as_str(), Some("/workspace")));
+        assert_eq!(title.native_id(), "temporary");
+        // Unlike a side session it holds no reader of the conversation.
+        assert_eq!(f.history().await["blocked"], Value::Null);
+        let busy = Deferred::<()>::new();
+        let work = busy.promise();
+        let running = Promise::start(async move { pool.run(work, TurnPoolRunOptions::default()).await });
+        sleep(20).await;
+        let stop = AbortController::new();
+        let (asking, waiting) = (title.clone(), SideMessage { abort_signal: stop.signal(), ..question("stopped", None) });
+        let stopped = Promise::start(async move { asking.send(waiting).await });
+        sleep(20).await;
+        assert!(!stopped.is_settled() && f.side.sent.borrow().is_empty());
+        stop.abort();
+        assert_eq!(stopped.await.unwrap_err().message(), "turn pool wait aborted");
+        busy.resolve(());
+        running.await.unwrap();
+        assert_eq!(title.send(question("question", None)).await.unwrap().text, "answer");
+        title.dispose().await.unwrap();
+        // The question arrives as it was asked: no persona, no tools, no turn.
+        let sent = f.side.sent.borrow();
+        assert_eq!((sent.len(), sent[0].text.as_str(), f.side.disposed.get()), (1, "question", 1));
+        assert!(sent[0].turn_instructions.is_none() && sent[0].app_platform_tools.is_none());
+        assert_eq!((f.adapter.send.count(), f.adapter.side.count(), f.stored.bound.borrow().len()), (0, 0, 0));
+    });
+}
+
+#[test]
+fn an_engines_own_title_call_needs_its_word_a_session_and_no_restart() {
+    local(async {
+        let f = titles(BridgeOptions::default()).await;
+        f.adapter.title_capability.set(false);
+        assert!(!f.bridge.title_session_supported());
+        assert_eq!(title_refusal(&f, f.input()).await, "unsupported");
+        f.adapter.title_capability.set(true);
+        let stop = AbortController::new();
+        stop.abort();
+        title_refusal(&f, BridgeOpenSide { abort_signal: Some(stop.signal()), ..f.input() }).await;
+        f.stored.command(&f.scope, None).await.await.unwrap();
+        assert_eq!(title_refusal(&f, f.input()).await, "no_main_session");
+        assert_eq!(f.adapter.title.count(), 0);
+    });
+}
+
+#[test]
+fn a_title_call_opened_too_late_is_closed() {
+    local(async {
+        let f = titles(BridgeOptions::default()).await;
+        let (stop, side) = (AbortController::new(), f.side.clone());
+        let stopping = stop.clone();
+        f.adapter.title.always(move |_| {
+            stopping.abort();
+            ok(side.clone() as Rc<dyn SideSession>)
+        });
+        title_refusal(&f, BridgeOpenSide { abort_signal: Some(stop.signal()), ..f.input() }).await;
+        assert_eq!((f.side.sent.borrow().len(), f.side.disposed.get()), (0, 1));
     });
 }

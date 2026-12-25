@@ -85,6 +85,7 @@ impl Usage {
             output_tokens: self.output_tokens as u64,
             cached_tokens: (self.cached_tokens > 0.0).then_some(self.cached_tokens as u64),
             cost_usd: (self.cost_usd > 0.0).then_some(self.cost_usd),
+            ..AdapterUsage::default()
         }
     }
 }

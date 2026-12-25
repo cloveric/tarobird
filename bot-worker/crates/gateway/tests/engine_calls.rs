@@ -653,7 +653,7 @@ fn isolated_request(index: u32) -> Value {
 }
 
 fn paid(text: &str, cost_usd: f64) -> LocalFuture<'static, Res<IsolatedAnswerResult>> {
-    let usage = AdapterUsage { input_tokens: 1, output_tokens: 2, cached_tokens: Some(0), cost_usd: Some(cost_usd) };
+    let usage = AdapterUsage { input_tokens: 1, output_tokens: 2, cached_tokens: Some(0), cost_usd: Some(cost_usd), ..AdapterUsage::default() };
     let answer = IsolatedAnswerResult { text: text.into(), usage: Some(usage) };
     Box::pin(async move { Ok(answer) })
 }
