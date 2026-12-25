@@ -636,11 +636,15 @@ mod tests {
                 let path = temp.write("pool.json", "{\"leases\":[]}");
                 let before = std::fs::metadata(&path).unwrap().ino();
                 let file = path.clone();
-                let during = FileTurnPool::new(options(&path)).run(async move { Ok(stored(&file)) }, key("lark:one")).await.unwrap();
+                let (during, inode) = FileTurnPool::new(options(&path))
+                    .run(async move { Ok((stored(&file), std::fs::metadata(&file).unwrap().ino())) }, key("lark:one"))
+                    .await
+                    .unwrap();
                 let lease = &during["leases"][0];
                 assert_eq!((lease["pid"].as_i64(), lease["conversationKey"].as_str()), (Some(os::pid()), Some("lark:one")));
                 assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\n  \"leases\": []\n}\n");
-                assert!(leftovers(&temp) == 0 && std::fs::metadata(&path).unwrap().ino() != before);
+                // The number of the first file may come back with the third.
+                assert!(leftovers(&temp) == 0 && inode != before && std::fs::metadata(&path).unwrap().ino() != inode);
                 assert_eq!(mode(&path), 0o600);
             });
         }
