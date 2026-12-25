@@ -255,7 +255,7 @@ describe("PR #134 parity & hardening: errors, Core/Feishu commands, discovery, c
     bridge.openSideSession.mockRejectedValueOnce(new Error("no_main_session"));
     expect(await run("/btw What did I say?")).toBe("I know nothing.");
     bridge.openSideSession.mockRejectedValueOnce(new Error("omp exited"));
-    expect(await run("/btw What did I say?")).toMatch(/omp exited/);
+    expect(await run("/btw What did I say?")).toBe("Side question failed: this turn failed. Details were recorded in logs.");
   });
 
   it("Bugs #7, #9, #10: Core/Feishu commands, config card, session resume/detach, goal controls, and gatewayCommands support omp", async () => {
