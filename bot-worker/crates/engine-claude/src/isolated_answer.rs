@@ -86,6 +86,7 @@ fn frame_usage(frame: &Value) -> Option<AdapterUsage> {
         output_tokens: count(usage.prop("output_tokens")),
         cached_tokens: Some(count(usage.prop("cache_read_input_tokens"))),
         cost_usd: frame.f64_prop("total_cost_usd"),
+        ..AdapterUsage::default()
     })
 }
 

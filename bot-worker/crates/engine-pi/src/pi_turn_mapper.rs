@@ -82,6 +82,7 @@ pub fn add_pi_usage(total: Option<AdapterUsage>, usage: Option<&Value>) -> Optio
         output_tokens: total.output_tokens + count("output"),
         cached_tokens: Some(total.cached_tokens.unwrap_or(0) + count("cacheRead") + count("cacheWrite")),
         cost_usd: (cost_usd > 0.0).then_some(cost_usd),
+        ..AdapterUsage::default()
     })
 }
 

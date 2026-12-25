@@ -95,6 +95,7 @@ pub(super) fn to_usage(usage: Option<&Value>, cost_usd: Option<f64>) -> Option<A
         output_tokens: number(usage, "output_tokens").unwrap_or(0),
         cached_tokens: number(usage, "cache_read_input_tokens"),
         cost_usd,
+        ..AdapterUsage::default()
     })
 }
 

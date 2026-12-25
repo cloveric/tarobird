@@ -73,7 +73,13 @@ pub(super) fn aggregate_usage<'a>(usages: impl Iterator<Item = &'a Usage>) -> Op
         *cached += usage.cached;
     }
     let (input, output, cached) = total?;
-    Some(AdapterUsage { input_tokens: input as u64, output_tokens: output as u64, cached_tokens: Some(cached as u64), cost_usd: None })
+    Some(AdapterUsage {
+        input_tokens: input as u64,
+        output_tokens: output as u64,
+        cached_tokens: Some(cached as u64),
+        cost_usd: None,
+        ..AdapterUsage::default()
+    })
 }
 
 /// Harness 0.2.1 LLM failure codes that its own retry policy treats as

@@ -32,6 +32,7 @@ fn counts_turns_and_names_a_used_up_budget_like_the_original() {
                     output_tokens: turn.i64_prop("outputTokens").unwrap() as u64,
                     cached_tokens: turn.i64_prop("cachedTokens").map(|tokens| tokens as u64),
                     cost_usd: turn.f64_prop("costUsd"),
+                    ..AdapterUsage::default()
                 });
                 let recorded = record_bridge_turn_usage(state.path(), usage.as_ref(), budget).await.unwrap();
                 let mut messages = Vec::new();
@@ -59,7 +60,7 @@ fn a_failed_turn_is_recorded_only_with_its_usage_and_never_fails_itself() {
         let state = Temp::new();
         assert!(!record_failed_turn_usage(state.path(), &JsError::new("engine failed"), None).await);
         assert_eq!(state.read("usage.json"), "");
-        let usage = AdapterUsage { input_tokens: 7, output_tokens: 3, cached_tokens: None, cost_usd: Some(0.25) };
+        let usage = AdapterUsage { input_tokens: 7, output_tokens: 3, cached_tokens: None, cost_usd: Some(0.25), ..AdapterUsage::default() };
         let error = with_failed_turn_usage(JsError::new("engine failed"), Some(&usage));
         assert!(record_failed_turn_usage(state.path(), &error, Some(1.0)).await);
         let stored = json::parse(&state.read("usage.json")).unwrap();

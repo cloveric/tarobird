@@ -17,7 +17,7 @@ fn request(prompt: &str, depth: i64) -> BusTalkRequest {
 }
 
 fn with_usage(cost: f64) -> TurnResponse {
-    let usage = AdapterUsage { input_tokens: 11, output_tokens: 7, cached_tokens: Some(2), cost_usd: Some(cost) };
+    let usage = AdapterUsage { input_tokens: 11, output_tokens: 7, cached_tokens: Some(2), cost_usd: Some(cost), ..AdapterUsage::default() };
     AdapterResponse { text: "done".into(), usage: Some(usage), ..Default::default() }.into()
 }
 

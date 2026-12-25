@@ -33,6 +33,7 @@ pub enum Method {
     RewindHistory,
     OpenSideSession,
     AnswerIsolated,
+    OpenTitleSession,
     RestartSession,
     ListRestartTasks,
     GetSpeedState,
@@ -211,6 +212,19 @@ pub trait EngineAdapter {
     }
     async fn open_side_session(&self, input: OpenSideInput) -> Res<Rc<dyn SideSession>> {
         missing(Method::OpenSideSession)
+    }
+    /// True when `open_title_session` is one model call that is offered no
+    /// tools, reads and writes no session, runs beside a turn and leaves
+    /// nothing behind. For an engine whose side conversation cannot promise
+    /// that.
+    fn title_capability(&self) -> bool {
+        false
+    }
+    /// A handle for one conversation-title question. It joins no session. The
+    /// handle follows the side contract; `dispose` ends a call that is still
+    /// running.
+    async fn open_title_session(&self, input: OpenTitleInput) -> Res<Rc<dyn SideSession>> {
+        missing(Method::OpenTitleSession)
     }
     async fn answer_isolated(&self, input: IsolatedAnswerInput) -> Res<IsolatedAnswerResult> {
         missing(Method::AnswerIsolated)

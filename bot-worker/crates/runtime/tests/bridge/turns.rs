@@ -420,7 +420,7 @@ fn records_every_turn_and_survives_broken_telemetry() {
     local(async {
         let telemetry = Rc::new(Telemetry::default());
         let adapter = Rc::new(Adapter::default());
-        let usage = AdapterUsage { input_tokens: 10, output_tokens: 5, cached_tokens: Some(2), cost_usd: Some(0.03) };
+        let usage = AdapterUsage { input_tokens: 10, output_tokens: 5, cached_tokens: Some(2), cost_usd: Some(0.03), ..AdapterUsage::default() };
         adapter.send.once(move |_| ok(AdapterResponse { usage: Some(usage.clone()), ..answer("done") }));
         adapter.send.once(|_| fail("engine failed"));
         adapter.send.always(|_| ok(answer("done")));

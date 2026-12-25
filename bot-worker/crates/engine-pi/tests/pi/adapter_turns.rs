@@ -94,7 +94,7 @@ fn carries_the_usage_already_billed_in_a_turn_whose_process_dies_and_in_a_stoppe
         let id = r.session().await;
         let died = r.fails(&id, &message("x")).await;
         assert!(died.is(INCOMPLETE_RESPONSE));
-        let billed = AdapterUsage { input_tokens: 80, output_tokens: 20, cached_tokens: Some(40), cost_usd: Some(0.001) };
+        let billed = AdapterUsage { input_tokens: 80, output_tokens: 20, cached_tokens: Some(40), cost_usd: Some(0.001), ..AdapterUsage::default() };
         assert_eq!(failed_turn_usage(&died), Some(billed));
 
         let started = Rc::new(Cell::new(false));

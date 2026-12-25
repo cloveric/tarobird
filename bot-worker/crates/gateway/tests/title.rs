@@ -98,7 +98,7 @@ impl Fixture {
         state.write("config.json", r#"{"engine":"claude","locale":"en"}"#);
         let sessions = SessionStore::new(&state.path("session.json"));
         bind(&sessions, "conversation_a", "native_main_a").await;
-        let usage = AdapterUsage { input_tokens: 19, output_tokens: 5, cached_tokens: None, cost_usd: Some(0.01) };
+        let usage = AdapterUsage { input_tokens: 19, output_tokens: 5, cached_tokens: None, cost_usd: Some(0.01), ..AdapterUsage::default() };
         let side = FakeSide::new(move |_| {
             let response = AdapterResponse { usage: Some(usage.clone()), ..calls_support::answer(ANSWER) };
             Box::pin(async move { Ok(response) })

@@ -201,7 +201,10 @@ fn aligns_with_the_other_engines() {
 
         let result = turn.await.unwrap();
         assert_eq!(result.text, "Aligned reply.");
-        assert_eq!(result.usage, Some(AdapterUsage { input_tokens: 500, output_tokens: 120, cached_tokens: Some(80), cost_usd: Some(0.0125) }));
+        assert_eq!(
+            result.usage,
+            Some(AdapterUsage { input_tokens: 500, output_tokens: 120, cached_tokens: Some(80), cost_usd: Some(0.0125), ..AdapterUsage::default() })
+        );
         let received = omp.received();
         let find = |wanted: &str| received.iter().find(|cmd| kind(cmd) == wanted).unwrap_or_else(|| panic!("no {wanted}")).clone();
         assert_eq!(find("prompt").arr_prop("images").unwrap().len(), 1);

@@ -71,6 +71,12 @@ impl CoreBridge for BridgeLayer {
     async fn open_side_session(&self, input: BridgeOpenSide) -> Res<Rc<dyn SideSession>> {
         self.inner.open_side_session(input).await
     }
+    fn title_session_supported(&self) -> bool {
+        self.inner.title_session_supported()
+    }
+    async fn open_title_session(&self, input: BridgeOpenSide) -> Res<Rc<dyn SideSession>> {
+        self.inner.open_title_session(input).await
+    }
     fn answer_isolated(&self, input: IsolatedAnswerInput) -> Option<LocalFuture<'static, Res<IsolatedAnswerResult>>> {
         self.inner.answer_isolated(input)
     }

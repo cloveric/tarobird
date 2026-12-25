@@ -64,7 +64,8 @@ fn a_queued_card_that_cannot_change_is_removed() {
 
 #[test]
 fn usage_of_two_attempts_is_added_up() {
-    let usage = |input, cached, cost| Some(AdapterUsage { input_tokens: input, output_tokens: 1, cached_tokens: cached, cost_usd: cost });
+    let usage =
+        |input, cached, cost| Some(AdapterUsage { input_tokens: input, output_tokens: 1, cached_tokens: cached, cost_usd: cost, ..AdapterUsage::default() });
     assert_eq!(merge_core_turn_usage(None, usage(1, None, None)), usage(1, None, None));
     assert_eq!(merge_core_turn_usage(usage(1, None, None), None), usage(1, None, None));
     let sum = merge_core_turn_usage(usage(1, None, Some(0.5)), usage(2, Some(3), None)).unwrap();
