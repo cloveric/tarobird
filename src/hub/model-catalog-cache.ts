@@ -22,7 +22,7 @@ export const MODEL_CATALOG_FRESH_MS = 5 * 60_000;
 export const DEEPSEEK_CREATION_CATALOG_MAX_AGE_MS = 2 * 60_000;
 /** An older answer is still served at once, marked stale, while one background read replaces it. */
 export const MODEL_CATALOG_STALE_MS = 24 * 60 * 60_000;
-/** An unanswered read (signed out, too slow, missing) is retried this soon. */
+/** An unanswered read (signed out, too slow, missing) is retried this soon; one of Pi or OMP at the next request. */
 export const MODEL_CATALOG_RETRY_MS = 15_000;
 
 export type CachedModelCatalog = ModelCatalogRead & {
@@ -174,13 +174,16 @@ export class ModelCatalogCache {
       const { result, probe } = await readForCaller(true);
       return { ...result, readAt: this.now(), creationStamp: { key, read: probe?.stamp } };
     }
+    // Pi and OMP answer signed out too. Without an answer the read itself
+    // failed, often only because the computer was busy: read again.
+    const failed = (engine === "pi" || engine === "omp") && entry.value?.answered === false;
     const joinShort = interactive && entry.inflight?.interactive === false && !entry.value?.answered;
     if (entry.value && !request.refresh && !shortTimeout && !joinShort) {
       if (request.after !== undefined) {
         // A follow-up waits for the replacement once; a replacement that went
         // unanswered leaves the earlier answer, which is returned unmarked.
         if (entry.readAt > request.after || !entry.inflight && now < entry.retryAt) return answer();
-      } else if (entry.value.answered ? now - entry.readAt < MODEL_CATALOG_FRESH_MS : now < entry.retryAt) return answer();
+      } else if (entry.value.answered ? now - entry.readAt < MODEL_CATALOG_FRESH_MS : now < entry.retryAt && !failed) return answer();
       else if (entry.value.answered && now - entry.readAt < MODEL_CATALOG_STALE_MS) {
         // An earlier answer stays usable while one replacement is read.
         if (!entry.inflight && now >= entry.retryAt) void this.start(key, entry, engine, env, executable, cwd, false, source, deepseekHome);

@@ -857,6 +857,26 @@ fn a_catalog_read_cancels_dialogs_and_answers_nothing_else() {
 }
 
 #[test]
+fn a_catalog_read_waits_for_a_pi_that_starts_slowly_because_the_computer_is_busy() {
+    run(async {
+        let first = Cell::new(true);
+        let h = harness(script().on_command(move |command, pi| {
+            let starts = first.replace(false);
+            if starts {
+                let (command, pi) = (command.clone(), pi.clone());
+                spawn(async move {
+                    pause(12_000).await;
+                    pi.handle(&command);
+                });
+            }
+            starts
+        }));
+        tokio::time::pause();
+        assert_eq!(query_pi_catalog(h.catalog()).await.unwrap().models.len(), 3);
+    });
+}
+
+#[test]
 fn a_catalog_read_has_one_budget_for_everything() {
     run(async {
         let h = harness(Script { silent: true, ..script() });
