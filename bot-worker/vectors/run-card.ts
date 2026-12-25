@@ -36,6 +36,7 @@ function event(next: Next, said: string[][]): EngineStreamEvent {
     { type: "plan_update", todos: [{ content: "Step", status: pick(next, ["pending", "completed"]) }], ...(next() < 0.5 ? { continuation: true } : {}) }, { type: "tool_progress", toolUseId: id, text: "line\n", delta: true },
     { type: "scoped", scope: { id: "agent-1", kind: "subagent" }, origin: "bound", event: { type: "assistant_text", text: "child", delta: true } }, { type: "engine_retry", status: "waiting", attempt: 1, reason: "capacity", delayMs: 1500 },
     { type: "context_compaction", id: "c1", status: pick(next, ["started", "completed"]) }, { type: "background_task_started", taskId: "t1", description: "Long build" }, { type: "session", sessionId: "s-1" }, { type: "permission_request", toolName: "Bash", toolInput: { command: "ls" } },
+    { type: "permission_request", toolName: "AskUserQuestion", toolInput: { questions: [] }, ...(next() < 0.7 ? { toolUseId: id } : {}) },
   ]) as EngineStreamEvent;
 }
 

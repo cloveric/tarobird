@@ -8,6 +8,7 @@ export type RunRecord = { rootScopeId?: string; id: string; startedAt: number; u
 export function createRunRecord(model?: string, effort?: string): RunRecord {
   const now = Date.now(); return { id: randomUUID(), startedAt: now, updatedAt: now, revision: 0, entries: [], bytes: 0, truncated: false, phase: "thinking", ...(model ? { model: model.slice(0, 512) } : {}), ...(effort ? { effort: effort.slice(0, 512) } : {}) };
 }
+const QUESTION_TOOL = /AskUserQuestion|request_user_input/;
 function json(value: unknown): string { try { return JSON.stringify(value, null, 2) ?? ""; } catch { return "[unavailable]"; } }
 // Evidence may fill the journal while many tools still await their receipts.
 // Reserve bounded space for every entry's revision, terminal status, timestamp,
@@ -165,7 +166,7 @@ export function recordRunEvent(record: RunRecord, event: EngineStreamEvent, now 
       return;
     }
     const waiting = event.type === "permission_request";
-    record.phase = waiting ? /AskUserQuestion|request_user_input/.test(event.toolName) ? "waiting_answer" : "waiting_approval" : "working";
+    record.phase = waiting ? QUESTION_TOOL.test(event.toolName) ? "waiting_answer" : "waiting_approval" : "working";
     const previous = event.toolUseId ? record.entries.find(e => sameScope(e) && e.kind === "tool" && e.callId === event.toolUseId) : undefined;
     if (previous && ["done", "error", "stopped", "unknown"].includes(previous.status)) record.phase = "working";
     const entry = { kind: "tool" as const, status: waiting ? "waiting" as const : "running" as const, name: event.toolName.slice(0, 512), ...(event.toolUseId ? { callId: event.toolUseId.slice(0, 512) } : {}), ...(event.toolInput === undefined ? {} : { input: json(event.toolInput) }) };
@@ -205,6 +206,14 @@ export function recordRunEvent(record: RunRecord, event: EngineStreamEvent, now 
     const previous = record.entries.find(e => sameScope(e) && e.kind === "text" && e.name === event.type && e.callId === event.taskId.slice(0, 512));
     if (!previous) add({ kind: "text", name: event.type, callId: event.taskId.slice(0, 512), status: "done", text: event.type === "background_task_started" ? event.description : event.summary, input: json({ status: event.type === "background_task_started" ? "running" : event.status }) });
   } else if (event.type === "result") record.phase = "delivering";
+}
+/** The question was answered or withdrawn, and its card closes before the engine's own receipt arrives.
+ * Returns the calls that asked. */
+export function settleRunQuestions(record: RunRecord, now = Date.now()): Set<string> {
+  const open = record.entries.filter(e => e.scope?.id === record.rootScopeId && e.kind === "tool" && ["running", "waiting"].includes(e.status) && QUESTION_TOOL.test(e.name ?? ""));
+  if (open.length) { record.updatedAt = now; record.revision++; }
+  for (const entry of open) update(record, { ...entry, revision: record.revision, status: "done", endedAt: now }, entry);
+  return new Set(open.flatMap(entry => entry.callId ? [entry.callId] : []));
 }
 export function summarizeRun(record: RunRecord, status: string): RunSummary {
   const phase: RunSummary["phase"] = status === "running" ? record.phase : status === "done" ? "done" : status === "interrupted" ? "stopped" : status === "runtime_limit" || status === "idle_timeout" ? "interrupted" : status === "delivering" ? record.phase === "stopping" ? "stopping" : "delivering" : status === "partial" ? "partial" : "error";

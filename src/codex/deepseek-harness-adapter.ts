@@ -3331,10 +3331,12 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     if (pending) {
       this.noteTurnActivity(pending);
     }
+    const toolUseId = questionCallId((pending ?? watcher)?.toolCalls, questions);
+    const asked = { type: "permission_request" as const, toolName: "AskUserQuestion", toolInput: { questions }, ...(toolUseId ? { toolUseId } : {}), sessionId };
     let decision: EngineApprovalDecision = { behavior: "deny" };
     if (pending?.input.onApprovalRequest) {
       try {
-        await this.emit(pending, { type: "permission_request", toolName: "AskUserQuestion", toolInput: { questions }, sessionId });
+        await this.emit(pending, asked);
         decision = await this.waitForPendingOperation(
           pending,
           pending.input.onApprovalRequest({
@@ -3351,12 +3353,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       }
     } else if (watcher?.onApprovalRequest) {
       try {
-        await this.emitGoal(watcher, {
-          type: "permission_request",
-          toolName: "AskUserQuestion",
-          toolInput: { questions },
-          sessionId,
-        });
+        await this.emitGoal(watcher, asked);
         decision = await waitForOperationOrAbort(
           Promise.resolve().then(() => watcher.onApprovalRequest!({
             engine: "deepseek",
@@ -3372,12 +3369,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
         decision = { behavior: "deny" };
       }
     } else if (watcher) {
-      await this.emitGoal(watcher, {
-        type: "permission_request",
-        toolName: "AskUserQuestion",
-        toolInput: { questions },
-        sessionId,
-      });
+      await this.emitGoal(watcher, asked);
     }
     const answers = decision.behavior === "allow"
       ? questionAnswers(questions, decision.updatedInput)
@@ -5282,6 +5274,13 @@ function parseQuestion(value: unknown): Question | null {
     ...(typeof record?.multiSelect === "boolean" ? { multiSelect: record.multiSelect } : {}),
     ...(record?.intent !== undefined ? { intent: record.intent } : {}),
   };
+}
+
+/** The call that asks these questions. The request itself does not name it. */
+function questionCallId(calls: Map<string, ToolCall> | undefined, questions: Question[]): string | undefined {
+  const ids = (list: unknown) => JSON.stringify(Array.isArray(list) ? list.map((item) => asRecord(item)?.id) : undefined);
+  const asked = ids(questions);
+  return [...(calls ?? [])].reverse().find(([, call]) => call.name === "ask_user_question" && ids(asRecord(call.input)?.questions) === asked)?.[0];
 }
 
 /** The Harness requires distinct question ids, not distinct text, while the

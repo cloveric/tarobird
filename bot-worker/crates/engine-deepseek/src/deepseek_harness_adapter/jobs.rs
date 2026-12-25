@@ -1,7 +1,6 @@
 //! Background jobs of a session, the runs that started them and the turns the
 //! Harness starts by itself: when a job ends later, or for a goal of the model.
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use indexmap::IndexMap;
@@ -215,7 +214,7 @@ impl Adapter {
             return Ok(());
         }
         // A failed call ends its command itself; that end is still on its way.
-        let mut returned = tool_results(data, &HashMap::new(), session_id);
+        let mut returned = tool_results(data, &IndexMap::new(), session_id);
         returned.retain(|result| result.is_error != Some(true));
         for job in jobs.into_iter().filter(|job| returned.iter().any(|result| result.tool_use_id == job.call_id)) {
             let left = Rc::new(Job { call_id: None, ..(*job).clone() });

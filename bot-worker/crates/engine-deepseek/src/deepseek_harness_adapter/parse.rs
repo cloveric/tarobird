@@ -1,7 +1,7 @@
 //! Reads what the harness sends. Nothing here keeps state.
-use std::collections::HashMap;
 use std::rc::Rc;
 
+use indexmap::IndexMap;
 use tb_engine_api::{AdapterUsage, FileChange, ToolResult};
 use tb_engine_kit::recorded_diff::{PatchSide, whole_file_patch};
 use tb_engine_kit::turn_retry::EngineRetryReason;
@@ -150,7 +150,7 @@ fn file_change(diff: &Value) -> Option<FileChange> {
     Some(FileChange { path: path.to_owned(), diff })
 }
 
-pub(super) fn tool_results(data: &Value, calls: &HashMap<String, Rc<ToolCall>>, session_id: &str) -> Vec<ToolResult> {
+pub(super) fn tool_results(data: &Value, calls: &IndexMap<String, Rc<ToolCall>>, session_id: &str) -> Vec<ToolResult> {
     let message = data.prop("message").unwrap_or(NOTHING);
     let content = message.prop("content");
     let mut results: Vec<(Option<&Value>, &Value)> =

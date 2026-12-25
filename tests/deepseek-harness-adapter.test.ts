@@ -2357,9 +2357,11 @@ describe("DeepSeekHarnessAdapter", () => {
   it("converts Feishu-style question answers back to Harness question ids", async () => {
     const { adapter, gateway } = createAdapter();
     const { sessionId } = await adapter.createSession(4);
+    const events: EngineStreamEvent[] = [];
     const turn = adapter.sendUserMessage(sessionId, {
       text: "Ask me",
       files: [],
+      onEngineEvent: (event) => { events.push(event); },
       onApprovalRequest: async (request) => {
         expect(request.engine).toBe("deepseek");
         expect(request.toolName).toBe("AskUserQuestion");
@@ -2376,6 +2378,8 @@ describe("DeepSeekHarnessAdapter", () => {
     });
     await waitForCall(gateway, "session.prompt", 1);
     gateway.emitSessionEvent(sessionId, "turn/start", { turn: 1 }, 1);
+    const asks = (id: string) => gateway.emitSessionEvent(sessionId, "tool/call", { turn: 1, callId: id, name: "ask_user_question", arguments: JSON.stringify({ questions: [{ id: "mode", question: "Choose a mode" }, { id: "tags", question: "Pick tags", multi_select: true }] }) }, id === "ask-1" ? 2 : 3);
+    asks("ask-1"); asks("ask-2");
     gateway.emitMux({
       type: "question/requested",
       sessionId,
@@ -2411,9 +2415,11 @@ describe("DeepSeekHarnessAdapter", () => {
       turn: 1,
       step: 2,
       chunk: { type: "text-delta", index: 0, text: "Thanks" },
-    }, 2);
-    gateway.emitSessionEvent(sessionId, "turn/end", { turn: 1, reason: completedReason() }, 3);
+    }, 4);
+    gateway.emitSessionEvent(sessionId, "turn/end", { turn: 1, reason: completedReason() }, 5);
     await expect(turn).resolves.toMatchObject({ text: "Thanks" });
+    // One action, not two: the question belongs to the newest call that asked it.
+    expect(events.filter((event) => event.type === "permission_request")).toEqual([expect.objectContaining({ toolName: "AskUserQuestion", toolUseId: "ask-2" })]);
   });
 
   it("keeps repeated question text answerable per native question id", async () => {

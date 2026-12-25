@@ -3,6 +3,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use indexmap::IndexMap;
 use tb_engine_api::{AdapterResponse, ApprovalHandler, EngineStreamEvent, EventSink, RunScope, TaskStatus, ThreadGoal, ThreadGoalResponse, UserMessageInput};
 use tb_js::abort::ListenerGuard;
 use tb_js::promise::Chain;
@@ -82,7 +83,8 @@ pub(super) struct Transcript {
     pub prefixes: RefCell<HashMap<Step, Rc<Shown>>>,
     pub chunked: RefCell<HashSet<Step>>,
     pub reasoning_chunked: RefCell<HashSet<Step>>,
-    pub calls: RefCell<HashMap<String, Rc<ToolCall>>>,
+    /// In the order they were made.
+    pub calls: RefCell<IndexMap<String, Rc<ToolCall>>>,
 }
 
 impl Transcript {
