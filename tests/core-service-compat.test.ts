@@ -8380,6 +8380,29 @@ describe("core service compatibility profile", () => {
     }
   });
 
+  it.each([
+    ["/compact", "Kimi Code authentication required", "错误：Kimi Code 尚未登录或登录已过期。"],
+    ["/btw quick question", "Kimi Code authentication required", "旁问失败：Kimi Code 尚未登录或登录已过期。"],
+    ["/btw quick question", "spawn /private/tmp/kimi ENOENT", "旁问失败：无法启动引擎，找不到启动程序或工作目录。"],
+  ])("answers a failed %s (%s) with the text of an ordinary failure", async (content, message, expected) => {
+    const stateDir = await mkdtemp(path.join(os.tmpdir(), "cctb-lark-command-failure-"));
+    await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "kimi" }) + "\n");
+    const channel = fakeChannel();
+    const bridge = {
+      checkAccess: vi.fn(async () => ({ kind: "allow" as const })),
+      handleAuthorizedMessage: vi.fn(async () => { throw new Error(message); }),
+    };
+    try {
+      await expect(handleCoreMessage({
+        channel, bridge, runtime: createCoreServiceRuntime(), stateDir,
+        message: fakeLarkMessage({ messageId: "om_command_failure", content }),
+      })).resolves.toBe(true);
+      expect(channel.send).toHaveBeenLastCalledWith("oc_chat", { markdown: expect.stringContaining(expected) }, expect.anything());
+    } finally {
+      await rm(stateDir, { recursive: true, force: true });
+    }
+  });
+
   it("forwards Claude compact commands from Lark and relays the compacted result", async () => {
     const stateDir = await mkdtemp(path.join(os.tmpdir(), "cctb-lark-compact-"));
     await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "claude" }) + "\n");

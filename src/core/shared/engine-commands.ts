@@ -1,5 +1,6 @@
 import { renderAntigravityLegacyCommandUnavailable } from "../../state/approval-mode.js";
 import { classifyFailure } from "../../runtime/error-classification.js";
+import { renderCoreUserFacingError } from "../errors.js";
 import { hostT } from "../../locales/index.js";
 import type { EngineContextUsage } from "../../codex/adapter.js";
 import { chunkReplyMessage, type Locale } from "../../runtime/message-renderer.js";
@@ -285,9 +286,6 @@ export async function handleLocalEngineCoreCommand(input: {
         await context.api.sendMessage(normalized.chatId, chunk);
       }
     } catch (error) {
-      if (classifyFailure(error) === "auth") {
-        throw error;
-      }
       // Do NOT reset the session on a compact failure. Compaction is NOT the
       // same as a reset: it would have kept the conversation (summarized), while
       // a reset throws it away. Silently resetting here destroyed the very
@@ -297,7 +295,8 @@ export async function handleLocalEngineCoreCommand(input: {
       // It does not say whether the summary was too long or unusable for another reason.
       const summaryRejected = cfg.engine === "deepseek" && error instanceof Error
         && error.message.trim() === "Compaction could not produce a useful summary. The attempt is recorded in the session log.";
-      const fallbackMsg = summaryRejected
+      const fallbackMsg = classifyFailure(error) === "auth" ? renderCoreUserFacingError(error, "engine", locale)
+        : summaryRejected
         ? hostT(locale, "这次没有压缩上下文。DeepSeek 没能生成有效的摘要，原有内容已保留。可以继续对话，有新内容后再试。")
         : hostT(locale, "这次没能压缩上下文，会话保持不变。如果想清空、重新开始，请发送 /reset。");
       compactAuditText = fallbackMsg;
