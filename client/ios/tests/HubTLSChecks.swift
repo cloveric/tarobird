@@ -55,6 +55,42 @@ private final class SocketProbe: HubTaskHandler, @unchecked Sendable {
     }
 }
 
+/// A loopback peer that accepts TCP, reads the ClientHello and then fails the
+/// TLS handshake in one known way. It never presents a certificate.
+final class BrokenPeer {
+    enum Mode { case reset, alert(UInt8), plainHttp }
+    let port: Int
+    private let listener: Int32
+    init(_ mode: Mode) throws {
+        let (fd, bound) = try HubTLSChecks.openSilentLoopbackListener()
+        listener = fd; port = bound
+        Thread.detachNewThread {
+            while true {
+                let client = Darwin.accept(fd, nil, nil)
+                guard client >= 0 else { return }
+                var quiet: Int32 = 1
+                setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &quiet, socklen_t(MemoryLayout<Int32>.size))
+                var hello = [UInt8](repeating: 0, count: 4096)
+                _ = Darwin.recv(client, &hello, hello.count, 0)
+                switch mode {
+                case .reset:
+                    // Zero linger turns the close into a TCP RST.
+                    var abort = linger(l_onoff: 1, l_linger: 0)
+                    setsockopt(client, SOL_SOCKET, SO_LINGER, &abort, socklen_t(MemoryLayout<linger>.size))
+                case .alert(let description):
+                    let record: [UInt8] = [21, 3, 3, 0, 2, 2, description]
+                    _ = Darwin.send(client, record, record.count, 0)
+                case .plainHttp:
+                    let reply = Array("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
+                    _ = Darwin.send(client, reply, reply.count, 0)
+                }
+                Darwin.close(client)
+            }
+        }
+    }
+    func stop() { Darwin.close(listener) }
+}
+
 @main struct HubTLSChecks {
     static let queue = DispatchQueue(label: "tarocub.ios-tls-audit")
     static var results: [String: Any] = ["surface": "macOS Foundation/Security running iOS core source; not an iOS device"]
@@ -154,8 +190,67 @@ private final class SocketProbe: HubTaskHandler, @unchecked Sendable {
         try checkClassify(URLError(.clientCertificateRequired), "native_tls_handshake_failed", "classifyHandshakeError")
         try checkClassify(URLError(.serverCertificateHasBadDate), "native_tls_cert_expired", "classifyUrlBadDateExpired")
         try checkClassify(URLError(.serverCertificateNotYetValid), "native_tls_cert_expired", "classifyUrlNotYetValidExpired")
-        // URL-level TLS errors keep main's single untrusted code.
-        try checkClassify(URLError(.secureConnectionFailed), "native_tls_untrusted", "classifySecureConnectionFailedUntrusted")
+        try checkClassify(URLError(.serverCertificateUntrusted), "native_tls_untrusted", "classifyUrlUntrusted")
+        try checkClassify(URLError(.serverCertificateHasUnknownRoot), "native_tls_untrusted", "classifyUrlUnknownRoot")
+        // "No secure connection" is not a verdict on the certificate: the
+        // handshake status CFNetwork attaches says what happened.
+        func handshake(_ status: OSStatus?, posix: Int32? = nil) -> NSError {
+            var inner: [String: Any] = [:]
+            if let status = status {
+                inner = ["_kCFStreamErrorDomainKey": 3, "_kCFStreamErrorCodeKey": Int(status), "_kCFNetworkCFStreamSSLErrorOriginalValue": Int(status)]
+            }
+            if let posix = posix { inner[NSUnderlyingErrorKey] = NSError(domain: NSPOSIXErrorDomain, code: Int(posix)) }
+            var outer: [String: Any] = [NSUnderlyingErrorKey: NSError(domain: "kCFErrorDomainCFNetwork", code: NSURLErrorSecureConnectionFailed, userInfo: inner)]
+            if let status = status { outer["_kCFStreamErrorDomainKey"] = 3; outer["_kCFStreamErrorCodeKey"] = Int(status) }
+            return NSError(domain: NSURLErrorDomain, code: NSURLErrorSecureConnectionFailed, userInfo: outer)
+        }
+        try checkClassify(URLError(.secureConnectionFailed), "native_tls_handshake_failed", "classifySecureConnectionFailedIsNotUntrusted")
+        for status in [errSSLClosedNoNotify, errSSLClosedAbort, errSSLClosedGraceful, errSSLTransportReset] {
+            try checkClassify(handshake(status), "native_tls_handshake_interrupted", "classifyHandshakeClosed\(status)")
+        }
+        try checkClassify(handshake(nil, posix: ECONNRESET), "native_tls_handshake_interrupted", "classifyHandshakeConnectionReset")
+        for status in [errSSLPeerHandshakeFail, errSSLPeerProtocolVersion, errSSLProtocol, errSSLNegotiation, errSSLPeerInternalError, errSSLPeerUnknownCA] {
+            try checkClassify(handshake(status), "native_tls_handshake_failed", "classifyHandshakeFailed\(status)")
+        }
+        // A status that does name this device's own certificate verdict keeps it.
+        for status in [errSSLXCertChainInvalid, errSSLBadCert, errSSLUnknownRootCert, errSSLNoRootCert] {
+            try checkClassify(handshake(status), "native_tls_untrusted", "classifyHandshakeCertificate\(status)")
+        }
+        try checkClassify(handshake(errSSLCertExpired), "native_tls_cert_expired", "classifyHandshakeCertificateExpired")
+        try checkClassify(handshake(errSSLHostNameMismatch), "native_tls_hostname_mismatch", "classifyHandshakeHostnameMismatch")
+        // CFNetwork may carry the errno of a refused socket only in its stream keys.
+        let streamRefused = NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotConnectToHost,
+                                    userInfo: ["_kCFStreamErrorDomainKey": 1, "_kCFStreamErrorCodeKey": Int(ECONNREFUSED)])
+        try checkClassify(streamRefused, "native_connection_refused", "classifyStreamErrnoRefused")
+        let streamOther = NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotConnectToHost,
+                                  userInfo: ["_kCFStreamErrorDomainKey": 4, "_kCFStreamErrorCodeKey": Int(ECONNREFUSED)])
+        try checkClassify(streamOther, "native_host_unreachable", "classifyStreamErrnoOnlyFromPosixDomain")
+        try detailChecks(handshake(errSSLClosedNoNotify))
+    }
+    /// The details are fixed words and integers: what the page accepts, and
+    /// nothing that names a host, an address or a certificate.
+    static func wellFormedDetail(_ detail: String?) -> Bool {
+        guard let detail = detail, detail.utf8.count <= 120 else { return false }
+        let token = "(?:step=(?:lookup|identity|request)|trust=(?:none|seen|ok|failed)|(?:url|ssl|posix|sec|ms)=-?[0-9]{1,10})"
+        return detail.range(of: "^\(token)(?: \(token)){0,9}$", options: .regularExpression) != nil
+    }
+    static func detailChecks(_ interrupted: NSError) throws {
+        let secret = URL(string: "https://private-host.example.test:8443/api/tls-identity?nonce=secret")!
+        var info = interrupted.userInfo
+        info[NSURLErrorFailingURLErrorKey] = secret; info[NSURLErrorFailingURLStringErrorKey] = secret.absoluteString
+        info[NSLocalizedDescriptionKey] = "An SSL error has occurred for private-host.example.test"
+        let described = HubNetworkError.describe(NSError(domain: interrupted.domain, code: interrupted.code, userInfo: info),
+                                                 step: "identity", trust: HubTrustProgress.none, elapsed: 0.021)
+        try check(described.code == "native_tls_handshake_interrupted"
+                    && described.detail == "step=identity trust=none url=-1200 ssl=\(errSSLClosedNoNotify) ms=21", "describeHandshakeDetail")
+        try check(wellFormedDetail(described.detail) && !described.detail!.contains("private") && !described.detail!.contains("8443"), "describeDetailCarriesNoHost")
+        let rejected = HubNetworkError.describe(HubNetworkError("native_tls_untrusted"), step: "identity", trust: .failed, trustStatus: errSecNotTrusted, elapsed: 0.004)
+        try check(rejected.code == "native_tls_untrusted" && rejected.detail == "step=identity trust=failed sec=\(errSecNotTrusted) ms=4", "describeTrustVerdict")
+        // What one step described is not rewritten by a later one.
+        let again = HubNetworkError.describe(rejected, step: "request", trust: .ok)
+        try check(again.code == rejected.code && again.detail == rejected.detail, "describeKeepsFirstDetail")
+        try check(HubNetworkError.describe(HubNetworkError("native_request_cancelled")).detail == nil, "describeAddsNothingWithoutFacts")
+        try check(HubNetworkError.classify(described) == described.code, "classifyKeepsDescribedCode")
     }
     static func openSilentLoopbackListener() throws -> (Int32, Int) {
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)

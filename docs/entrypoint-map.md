@@ -2106,6 +2106,9 @@ and the existing network/run/delete suites listed in that audit.
   the Capacitor SDK bridge contract is covered for both phone platforms in
   `client/e2e/android-transport.spec.ts`. Local URLSession cancellation is not a
   confirmed peer close; its events conservatively keep `clean: false`.
+  `HubNetworkError` names a failed handshake apart from a rejected certificate
+  and adds checked system numbers to the technical details; see
+  [handshake classification](client/ios-tls-handshake-classification-2026-12-25.md).
   [iOS implementation and native-device limits](client/ios-native-transport-2026-10-05.md).
   [Active-relay audit and remaining release blocker](client/tls-identity-2026-10-05.md).
 

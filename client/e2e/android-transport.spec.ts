@@ -3,7 +3,8 @@ import type {ViteDevServer} from "vite";
 import {createServer} from "./fixtures/vite.js";
 import type {hubFetch,hubSocket,usesPinnedTransport} from "../src/transport.js";
 import type {rememberRouteTrust} from "../src/route-trust.js";
-declare global {interface Window {androidTransportFixture:{hubFetch:typeof hubFetch;hubSocket:typeof hubSocket;usesPinnedTransport:typeof usesPinnedTransport;rememberRouteTrust:typeof rememberRouteTrust;handle(next:(method:string,args:Record<string,unknown>)=>unknown):void;emit(value:unknown):void}}}
+import type {connectionDiagnosticCode,connectionDiagnosticDetail} from "../src/connection-verification.js";
+declare global {interface Window {androidTransportFixture:{hubFetch:typeof hubFetch;hubSocket:typeof hubSocket;usesPinnedTransport:typeof usesPinnedTransport;rememberRouteTrust:typeof rememberRouteTrust;connectionDiagnosticCode:typeof connectionDiagnosticCode;connectionDiagnosticDetail:typeof connectionDiagnosticDetail;handle(next:(method:string,args:Record<string,unknown>)=>unknown):void;emit(value:unknown):void}}}
 let server:ViteDevServer;
 test.beforeAll(async()=>{server=await createServer({server:{host:"127.0.0.1",port:0}});await server.listen();});
 test.afterAll(async()=>{await server?.close();});
@@ -36,6 +37,17 @@ test("plugin failure never starts unpinned WebView networking",async({page})=>{
     const error=await f.hubFetch("https://hub.invalid","/health","trusted").then(()=>"",(e:Error)=>e.message);
     const socket=f.hubSocket("https://hub.invalid","trusted");const closed=await new Promise<number>(r=>{socket.onclose=e=>r(e.code);});return {error,closed,escaped};
   })).toEqual({error:"native unavailable",closed:1006,escaped:0});
+});
+test("a rejected request keeps its code and only the checked details of its cause",async({page})=>{
+  expect(await page.evaluate(async()=>{
+    // The shape Capacitor's bridge gives a `reject(message, code, error, data)`.
+    const f=window.androidTransportFixture,code="native_tls_handshake_interrupted";
+    const reject=(diagnostic:unknown)=>f.handle(method=>{if(method==="allocate")return {value:"h"};if(method==="cancel")return {};throw Object.assign(new Error(code),{errorMessage:code,data:{diagnostic}});});
+    const observe=()=>f.hubFetch("https://hub.invalid","/health","trusted").then(()=>null,(e:unknown)=>({message:(e as Error).message,code:f.connectionDiagnosticCode(e)??null,detail:f.connectionDiagnosticDetail(e)??null}));
+    reject("step=identity trust=none url=-1200 ssl=-9816 ms=21");const kept=await observe();
+    reject("step=identity host=hub.invalid");const dropped=await observe();
+    return {kept,dropped};
+  })).toEqual({kept:{message:"native_tls_handshake_interrupted",code:"native_tls_handshake_interrupted",detail:"step=identity trust=none url=-1200 ssl=-9816 ms=21"},dropped:{message:"native_tls_handshake_interrupted",code:"native_tls_handshake_interrupted",detail:null}});
 });
 test("Cloudflare edge routes forward edgeTls: true on both net_http_open and net_socket_open",async({page})=>{
   expect(await page.evaluate(async()=>{

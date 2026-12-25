@@ -1,6 +1,6 @@
 import { version } from "../package.json";
 import type { Route } from "../../src/client-protocol/routes.js";
-import { connectionVerificationFailure } from "./connection-verification.js";
+import { connectionDiagnosticCode, connectionDiagnosticDetail, connectionVerificationFailure } from "./connection-verification.js";
 import { classifyRouteKind, classifyRouteTransportFailure } from "./route-diagnostics.js";
 
 const MAX_LINES = 80;
@@ -27,7 +27,10 @@ export class PairingLog {
   failed(step: "check" | "request", routes: readonly RouteLike[], route: RouteLike, error: unknown, hostCode?: string) {
     const code = hostCode !== undefined ? /^pairing_[a-z_]{1,40}$|^rate_limited$/.test(hostCode) ? hostCode : "request_refused"
       : connectionVerificationFailure(error) ?? classifyRouteTransportFailure(error, route);
-    this.add(`${step} ${tag(routes, route)}: ${code}`);
+    // The transport's own known code and its numbers, where it gave any: both
+    // come through fixed lists, so the line still holds nothing to strip.
+    const native = hostCode === undefined ? [connectionDiagnosticCode(error), connectionDiagnosticDetail(error)].filter(Boolean).join("; ") : "";
+    this.add(`${step} ${tag(routes, route)}: ${code}${native ? ` (${native})` : ""}`);
   }
   connection(status: string, awaitingApproval: boolean, routes: readonly RouteLike[], route: RouteLike | undefined) {
     this.add(`connection ${status}${awaitingApproval ? ", waiting for approval" : ""}${route ? `, ${tag(routes, route)}` : ""}`);

@@ -18,7 +18,7 @@ import { cache, type Route, type Identity, type PendingPairing } from "./storage
 import { nativePlatform, deleteNativeIdentity } from "./native.js";
 import { t, useLocale } from "./i18n.js";
 import { hubFetch, usesPinnedTransport } from "./transport.js";
-import { connectionDiagnosticCode, connectionErrorMessage, connectionVerificationFailure, connectionVerificationMessage, linuxSecretServiceMessage, localActionErrorMessage, nativeLifecycleErrorCode, preferredVerificationDiagnostic, validHubPublicKey } from "./connection-verification.js";
+import { certificateCheckLabel, certificateCheckProgress, connectionDiagnosticCode, connectionDiagnosticDetail, connectionErrorMessage, connectionVerificationFailure, connectionVerificationMessage, linuxSecretServiceMessage, localActionErrorMessage, nativeLifecycleErrorCode, preferredVerificationDiagnostic, validHubPublicKey } from "./connection-verification.js";
 import { classifyRouteKind, diagnoseRouteFailures, routeDiagnosisMessage, type RouteDiagnosis, type RouteFailureAttempt } from "./route-diagnostics.js";
 import { pairingInviteError } from "./pairing-invite-errors.js";
 import { inspectBrowserPairingHash, stripBrowserPairingHash, type ConnectPayload } from "./web-browser.js";
@@ -42,7 +42,17 @@ const LOCAL_NETWORK_HINT = "tarobot.local-network-hint";
 const localNetworkTried = () => { try { return localStorage.getItem(LOCAL_NETWORK_HINT) === "1"; } catch { return true; } };
 
 class PairingRequestError extends Error { constructor(readonly code: string, message: string) { super(message); } }
-class PairingDiagnosticError extends Error { constructor(message: string, readonly diagnostic?: string) { super(message); } }
+class PairingDiagnosticError extends Error { constructor(message: string, readonly diagnostic?: string, readonly detail?: string) { super(message); } }
+/** The collapsed technical details: a known code, how far the certificate check
+ * got, and the system's own error numbers. Nothing here names a host or address. */
+function PairingDiagnostic({ code, detail }: { code: string; detail?: string }) {
+  const certificate = certificateCheckLabel(certificateCheckProgress(detail));
+  return <details className="pairing-options pairing-diagnostic"><summary>{t("技术诊断")}</summary>
+    <p className="muted">{t("诊断码：{0}", code)}</p>
+    {certificate && <p className="muted">{certificate}</p>}
+    {detail && <p className="muted">{t("系统详情：{0}", detail)}</p>}
+  </details>;
+}
 const idle = { status: "offline" as const, error: undefined as string | undefined, route: undefined as Route | undefined, routeDiagnosis: undefined as RouteDiagnosis | undefined, awaitingApproval: false };
 const noopSubscribe = () => () => undefined;
 function requireConnectInvite(payload: PairingPayload): ConnectPayload {
@@ -108,10 +118,10 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     });
     return () => cancelAnimationFrame(frame);
   }, [scan, expectedKey, invite, fromBrowserLink]);
-  const [createdIdentity, setIdentity] = useState<Identity>(), [alert, setAlert] = useState<{ message: string; diagnostic?: string }>(), [routeFailure, setRouteFailure] = useState<{ attempts: RouteFailureAttempt[]; configuredRoutes: Route[]; online: boolean; pendingConfirm?: boolean }>(), [busy, setBusy] = useState(false);
-  const error = alert?.message ?? "", diagnostic = alert?.diagnostic;
+  const [createdIdentity, setIdentity] = useState<Identity>(), [alert, setAlert] = useState<{ message: string; diagnostic?: string; detail?: string }>(), [routeFailure, setRouteFailure] = useState<{ attempts: RouteFailureAttempt[]; configuredRoutes: Route[]; online: boolean; pendingConfirm?: boolean }>(), [busy, setBusy] = useState(false);
+  const error = alert?.message ?? "", diagnostic = alert?.diagnostic, diagnosticDetail = alert?.detail;
   const clearError = () => setAlert(undefined);
-  const showError = (message: string, diagnosticCode?: string) => setAlert(message ? { message, diagnostic: diagnosticCode } : undefined);
+  const showError = (message: string, diagnosticCode?: string, detail?: string) => setAlert(message ? { message, diagnostic: diagnosticCode, detail } : undefined);
   const displayedError = routeFailure
     ? `${routeFailure.pendingConfirm ? `${t("配对申请结果待确认，请核对上次申请，不要重复创建设备。")} ` : ""}${diagnoseRouteFailures(routeFailure.attempts, { context: "pairing", configuredRoutes: routeFailure.configuredRoutes, online: routeFailure.online }).message}`
     : error;
@@ -390,7 +400,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
         const pageProbe = probes[pageOriginIndex];
         if (!pageProbe || pageProbe.status !== "fulfilled") {
           const reason = pageProbe?.status === "rejected" ? pageProbe.reason : undefined;
-          throw new PairingDiagnosticError(connectionVerificationMessage(connectionVerificationFailure(reason)) ?? t("当前页面的主机地址不可用或身份不匹配，已阻止切换到其他地址。"), connectionDiagnosticCode(reason));
+          throw new PairingDiagnosticError(connectionVerificationMessage(connectionVerificationFailure(reason)) ?? t("当前页面的主机地址不可用或身份不匹配，已阻止切换到其他地址。"), connectionDiagnosticCode(reason), connectionDiagnosticDetail(reason));
         }
         if (fromBrowserLink) {
           const mismatch = probes.find((result) => result.status === "rejected" && connectionVerificationFailure(result.reason) === "identity-mismatch");
@@ -412,7 +422,8 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
           const online = typeof navigator === "undefined" ? true : navigator.onLine;
           const diagnosis = diagnoseRouteFailures(attempts, { context: "pairing", configuredRoutes: routes, online });
           setRouteFailure({ attempts, configuredRoutes: routes, online });
-          throw new PairingDiagnosticError(diagnosis.message, preferredVerificationDiagnostic(attempts.map((attempt) => attempt.error)).code);
+          const observed = preferredVerificationDiagnostic(attempts.map((attempt) => attempt.error));
+          throw new PairingDiagnosticError(diagnosis.message, observed.code, observed.detail);
         }
       }
       if (!available.supportsInvites) throw new Error(t("请先更新此主机，才能使用限时连接码配对新设备。"));
@@ -425,8 +436,8 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       setIdentity(device); setNow(Date.now());
     } catch (e) {
       if (created && !persisted) { if (discard) await discard(created).catch(() => undefined); else if (created.keyRef) await deleteNativeIdentity(created.keyRef).catch(() => undefined); }
-      if (e instanceof PairingDiagnosticError) showError(e.message, e.diagnostic);
-      else showError(linuxSecretServiceMessage(e, platform) ?? localActionErrorMessage(e, t("连接失败"), "pairing"), connectionDiagnosticCode(e));
+      if (e instanceof PairingDiagnosticError) showError(e.message, e.diagnostic, e.detail);
+      else showError(linuxSecretServiceMessage(e, platform) ?? localActionErrorMessage(e, t("连接失败"), "pairing"), connectionDiagnosticCode(e), connectionDiagnosticDetail(e));
     } finally { admission.current = false; setBusy(false); }
   };
   const submitPending = async () => {
@@ -468,7 +479,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
         }
         setRequestError(e instanceof PairingRequestError ? e.code : undefined);
         const verification = connectionVerificationMessage(connectionVerificationFailure(e));
-        if (verification) showError(verification, connectionDiagnosticCode(e));
+        if (verification) showError(verification, connectionDiagnosticCode(e), connectionDiagnosticDetail(e));
         else if (e instanceof PairingRequestError) showError(e.message);
         else if (failedAttempts.length) {
           const localCode = failedAttempts.map((attempt) => nativeLifecycleErrorCode(attempt.error)).find(Boolean);
@@ -478,10 +489,11 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
             const online = typeof navigator === "undefined" ? true : navigator.onLine;
             const diagnosis = diagnoseRouteFailures(failedAttempts, { context: "pairing", configuredRoutes: identity.routes, online });
             setRouteFailure({ attempts: failedAttempts, configuredRoutes: identity.routes, online, pendingConfirm: true });
-            showError(`${t("配对申请结果待确认，请核对上次申请，不要重复创建设备。")} ${diagnosis.message}`, preferredVerificationDiagnostic(failedAttempts.map((attempt) => attempt.error)).code);
+            const observed = preferredVerificationDiagnostic(failedAttempts.map((attempt) => attempt.error));
+            showError(`${t("配对申请结果待确认，请核对上次申请，不要重复创建设备。")} ${diagnosis.message}`, observed.code, observed.detail);
           }
         } else {
-          showError(t("配对申请结果待确认，请核对上次申请，不要重复创建设备。"), connectionDiagnosticCode(e));
+          showError(t("配对申请结果待确认，请核对上次申请，不要重复创建设备。"), connectionDiagnosticCode(e), connectionDiagnosticDetail(e));
         }
       }
     } finally { admission.current = false; setBusy(false); }
@@ -574,7 +586,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       </div>
       {statusError && <p className="error-text" role="alert">{statusError}</p>}
       {displayedError && <p ref={failure} role="alert" className="error-text">{displayedError}</p>}
-      {displayedError && diagnostic && <details className="pairing-options pairing-diagnostic"><summary>{t("技术诊断")}</summary><p className="muted">{t("诊断码：{0}", diagnostic)}</p></details>}
+      {displayedError && diagnostic && <PairingDiagnostic code={diagnostic} detail={diagnosticDetail}/>}
       <button className="secondary full" disabled={busy || status.status === "connecting"} onClick={() => { clearError(); setRouteFailure(undefined); completing.current = false; connection?.resume(true); }}>{t("重新检查连接")}</button>
       {openFailed && manage && <button className="secondary full" disabled={busy} onClick={manage}>{t("设备与网络")}</button>}
       {!pending.code && pending.request && <button className="primary full" disabled={busy} onClick={() => void submitPending()}>{busy ? t("正在核对申请…") : t("核对上次申请")}</button>}
@@ -640,7 +652,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       </form>
     </>}
     {!pending && displayedError && <p ref={failure} role="alert" className="error-text">{displayedError}</p>}
-    {!pending && displayedError && diagnostic && <details className="pairing-options pairing-diagnostic"><summary>{t("技术诊断")}</summary><p className="muted">{t("诊断码：{0}", diagnostic)}</p></details>}
+    {!pending && displayedError && diagnostic && <PairingDiagnostic code={diagnostic} detail={diagnosticDetail}/>}
     {!pending && routeFailure && <details className="pairing-options" open><summary>{t("连不上？按常见原因排查")}</summary>
       <PairingTroubleshooting routes={routeFailure.configuredRoutes} log={log} lastMode={inputMode} busy={busy} retry={fromBrowserLink ? undefined : mode => desktop && mode === "text" ? openPaste() : openDialogImport(mode)}/></details>}
     {!pending && reviewing && !displayedError && routeHint}

@@ -533,5 +533,44 @@ extension HubTLSChecks {
         try check(repairedHealth["publicKey"] as? String == hubKey, "desktopTlsTailscaleRecoversAfterQrRepair")
         try await openAndAuthSocket(tsV4Url, key: hubKey, authority: caB64, deviceId: "ios-ts-direct", privateKey: deviceKeyObj)
         try check(true, "desktopTlsTailscaleSocketRecoversAfterQrRepair")
+
+        // A handshake that fails before any certificate is checked is not an
+        // untrusted certificate. Both first-pairing steps (certificate lookup
+        // of a compact code, then the identity probe) keep the real cause and
+        // say that the trust callback never ran.
+        func failure(_ work: () async throws -> Void) async -> HubNetworkError? {
+            do { try await work(); return nil } catch { return error as? HubNetworkError }
+        }
+        func has(_ value: HubNetworkError?, _ code: String, _ tokens: [String]) -> Bool {
+            guard let value = value, value.code == code, wellFormedDetail(value.detail), let detail = value.detail else { return false }
+            let present = Set(detail.split(separator: " ").map(String.init))
+            return tokens.allSatisfy { wanted in wanted.hasSuffix("=") ? present.contains(where: { $0.hasPrefix(wanted) }) : present.contains(wanted) }
+        }
+        let cases: [(String, BrokenPeer.Mode, String)] = [
+            ("Reset", .reset, "native_tls_handshake_interrupted"),
+            ("HandshakeAlert", .alert(40), "native_tls_handshake_failed"),
+            ("ProtocolVersionAlert", .alert(70), "native_tls_handshake_failed"),
+            ("PlainHttpPort", .plainHttp, "native_tls_handshake_failed"),
+        ]
+        for (name, mode, expected) in cases {
+            let broken = try BrokenPeer(mode); defer { broken.stop() }
+            let origin = "https://127.0.0.1:\(broken.port)"
+            let probe = await failure { _ = try await openHttp(origin, path: "/health", key: hubKey, authority: caB64) }
+            try check(has(probe, expected, ["step=identity", "trust=none", "url=-1200", "ssl=", "ms="]), "identityProbe\(name)IsNotUntrusted")
+            let lookup = await failure { _ = try await call(manager, "authority", ["origin": origin, "sha256": digest(caB64)]) }
+            try check(has(lookup, expected, ["step=lookup", "trust=none", "url=-1200", "ssl=", "ms="]), "certificateLookup\(name)IsNotUntrusted")
+        }
+        // A certificate this device does refuse still says so, with the verdict.
+        let refusedRoot = await failure { _ = try await openHttp(tsV4Url, path: "/health", key: hubKey, authority: otherCaB64) }
+        try check(has(refusedRoot, "native_tls_untrusted", ["step=identity", "trust=failed", "sec="]), "rejectedRootKeepsUntrustedWithVerdict")
+        let refusedName = await failure { _ = try await openHttp(sanMismatchUrl, path: "/health", key: sanMismatchKey, authority: lanOnlyCaB64) }
+        try check(has(refusedName, "native_tls_hostname_mismatch", ["step=identity", "trust=failed", "sec=\(errSecHostNameMismatch)"]), "rejectedNameKeepsMismatchWithVerdict")
+        let wrongHost = await failure { _ = try await openHttp(wrongKeyUrl, path: "/health", key: hubKey, authority: caB64) }
+        try check(has(wrongHost, "tls_identity_mismatch", ["step=identity", "trust=ok"]), "wrongHostIdentityAfterTrustedCertificate")
+        let otherChain = await failure { _ = try await call(manager, "authority", ["origin": lanUrl, "sha256": digest(otherCaB64)]) }
+        try check(has(otherChain, "tls_identity_mismatch", ["step=lookup", "trust=seen"]), "certificateLookupOtherChainWasSeen")
+        // Nothing listening is a refusal, not an unreachable network.
+        let nothing = await failure { _ = try await openHttp("https://127.0.0.1:1", path: "/health", key: hubKey, authority: caB64) }
+        try check(has(nothing, "native_connection_refused", ["step=identity", "trust=none", "url=-1004"]), "closedPortIsRefused")
     }
 }

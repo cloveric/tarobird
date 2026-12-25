@@ -45,6 +45,10 @@ describe("route-diagnostics", () => {
     expect(classifyRouteTransportFailure(new DOMException("The operation timed out", "TimeoutError"))).toBe("timeout");
     expect(classifyRouteTransportFailure("native_request_timeout")).toBe("timeout");
     expect(classifyRouteTransportFailure("native_tls_untrusted")).toBe("tls-untrusted");
+    // An interrupted handshake is its own cause, with its own route label.
+    expect(classifyRouteTransportFailure("native_tls_handshake_interrupted")).toBe("tls-interrupted");
+    expect(routeHealthStatusLabel({ url: "https://100.64.0.1:8788", status: "unreachable", reason: "tls-interrupted" })).toEqual({ label: "TLS 握手中断", tone: "bad" });
+    expect(routeHealthStatusLabel({ url: "https://100.64.0.1:8788", status: "unreachable", reason: "tls-untrusted" })).toEqual({ label: "证书不受信任", tone: "bad" });
     expect(classifyRouteTransportFailure("tls_connection_failed")).toBe("unreachable");
     expect(classifyRouteTransportFailure(new TypeError("Failed to fetch"))).toBe("unreachable");
   });

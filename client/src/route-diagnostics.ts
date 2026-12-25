@@ -21,6 +21,7 @@ export type RouteDiagnosisCode =
   | "loopback-unreachable"
   | "dns-failed"
   | "tls-untrusted"
+  | "tls-interrupted"
   | "multi-route-unreachable";
 
 export type RouteDiagnosisSnapshot = {
@@ -129,6 +130,9 @@ export function classifyRouteTransportFailure(error: unknown, route?: Pick<Route
   ) {
     return "tls-untrusted";
   }
+  // The address answered and the connection then ended during the TLS
+  // handshake. No certificate was judged, so this is never "untrusted".
+  if (code === "native_tls_handshake_interrupted") return "tls-interrupted";
   if (
     code === "native_connection_refused"
     || /\beconnrefused\b|connection refused|err_connection_refused/i.test(code)
@@ -169,6 +173,7 @@ export function routeTransportFailureLabel(reason: RouteTransportFailure | undef
     case "timeout": return t("连接超时");
     case "dns-failed": return t("域名无法解析");
     case "tls-untrusted": return t("证书不受信任");
+    case "tls-interrupted": return t("TLS 握手中断");
     case "host-unreachable": return t("网络不可达");
     default: return undefined;
   }
@@ -272,6 +277,24 @@ function tlsUntrustedMessage(
   return t("主机证书不受信任，无法建立安全连接。请重新扫描主机上的二维码，或核对连接地址与证书设置。");
 }
 
+/** The address answered, then the connection ended during the TLS handshake.
+ * What ended it is not known here, so the copy names what to check and says
+ * plainly that this is no verdict on the certificate. */
+function tlsInterruptedMessage(
+  interrupted: ReadonlyArray<{ kind: RouteKind; port?: number }>,
+  context: "pairing" | "paired",
+  hostName: string,
+): string {
+  if (context === "paired") {
+    return t("已连到「{0}」的地址，但连接在 TLS 握手期间被中断，正在自动重试。这不代表证书不受信任；若持续出现，请确认主机上的 TaroBird 正在运行、端口没有被其他服务占用，并检查代理、防火墙或安全软件。", hostName);
+  }
+  const tailscale = interrupted.find((entry) => entry.kind === "tailscale");
+  if (tailscale?.port !== undefined) {
+    return t("已连到主机的 Tailscale 地址（端口 {0}），但连接在 TLS 握手期间被中断，主机验证没有完成；这不代表证书不受信任。请确认主机上的 TaroBird 正在运行且已开启 Tailscale 访问、端口 {0} 没有被 Tailscale Serve 或其他服务占用，并检查两端的代理、防火墙或安全软件，然后重试。", tailscale.port);
+  }
+  return t("已连到主机地址，但连接在 TLS 握手期间被中断，主机验证没有完成；这不代表证书不受信任。请确认主机上的 TaroBird 正在运行、该端口没有被其他服务占用，并检查代理、防火墙或安全软件，然后重试。");
+}
+
 function resolveRouteDiagnosis(
   snapshot: RouteDiagnosisSnapshot,
   hostNameOverride?: string,
@@ -320,6 +343,11 @@ function resolveRouteDiagnosis(
           : tlsUntrustedMessage(untrusted, context),
       actionRequired: true,
     };
+  }
+
+  const interrupted = parsed.filter((entry) => entry.reason === "tls-interrupted");
+  if (interrupted.length > 0) {
+    return { code: "tls-interrupted", message: tlsInterruptedMessage(interrupted, context, hostName), actionRequired: false };
   }
 
   const refused = parsed.find((entry) => entry.reason === "connection-refused");

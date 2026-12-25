@@ -8,7 +8,10 @@ import type { TLSSocket } from "node:tls";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { desktopTls } from "../src/hub/desktop-tls.js";
 import {
+  certificateCheckLabel,
+  certificateCheckProgress,
   connectionDiagnosticCode,
+  connectionDiagnosticDetail,
   connectionErrorMessage,
   connectionVerificationFailure,
   connectionVerificationLabel,
@@ -16,6 +19,7 @@ import {
   preferredVerificationDiagnostic,
   preferredVerificationFailure,
 } from "../client/src/connection-verification.js";
+import { classifyRouteTransportFailure, diagnoseRouteFailures, routeTransportFailureLabel } from "../client/src/route-diagnostics.js";
 import { connectionTiming } from "../client/src/connection-timing.js";
 import { setLocale } from "../client/src/i18n.js";
 
@@ -146,6 +150,7 @@ describe("iOS pairing TLS & transport failure diagnostics (#98)", () => {
       "native_ats_blocked",
       "native_tls_untrusted",
       "native_tls_handshake_failed",
+      "native_tls_handshake_interrupted",
       "native_request_timeout",
       "native_dns_failed",
       "native_host_unreachable",
@@ -216,6 +221,117 @@ describe("iOS pairing TLS & transport failure diagnostics (#98)", () => {
       new Error("unclassified_error"),
       new Error("native_dns_failed"),
     ])).toEqual({ failure: undefined, code: "native_dns_failed" });
+  });
+
+  it("keeps an interrupted or failed TLS handshake apart from an untrusted certificate", () => {
+    const tailscale = { name: "Tailscale" as const, url: "https://100.64.0.1:28005", certificateAuthority: "synthetic" };
+    const diagnose = (code: string, context: "pairing" | "paired" = "pairing") =>
+      diagnoseRouteFailures([{ route: tailscale, error: new Error(code) }], { context, hostName: "Study PC", online: true });
+
+    // The connection ended before any certificate was judged: a route cause, never a trust verdict.
+    expect(connectionVerificationFailure(new Error("native_tls_handshake_interrupted"))).toBeUndefined();
+    expect(classifyRouteTransportFailure(new Error("native_tls_handshake_interrupted"), tailscale)).toBe("tls-interrupted");
+    expect(classifyRouteTransportFailure(new Error("native_tls_untrusted"), tailscale)).toBe("tls-untrusted");
+    expect(connectionVerificationFailure(new Error("native_tls_handshake_failed"))).toBe("tls-handshake");
+
+    for (const locale of ["zh", "en", "ja"] as const) {
+      setLocale(locale);
+      const interrupted = diagnose("native_tls_handshake_interrupted"), untrusted = diagnose("native_tls_untrusted"), failed = diagnose("native_tls_handshake_failed");
+      expect(interrupted.code).toBe("tls-interrupted");
+      expect(untrusted.code).toBe("tls-untrusted");
+      expect(failed.code).toBe("tls-handshake");
+      expect(new Set([interrupted.message, untrusted.message, failed.message]).size).toBe(3);
+      // The port named is the one that was tried; no address and no raw code.
+      expect(interrupted.message).toContain("28005");
+      for (const message of [interrupted.message, failed.message, diagnose("native_tls_handshake_interrupted", "paired").message]) {
+        expect(message).not.toContain("100.64.0.1");
+        expect(message).not.toMatch(/[a-z]+_[a-z_]+/);
+      }
+      expect(routeTransportFailureLabel("tls-interrupted")).not.toBe(routeTransportFailureLabel("tls-untrusted"));
+    }
+    setLocale("zh");
+    expect(diagnose("native_tls_handshake_interrupted").message).toContain("这不代表证书不受信任");
+    expect(diagnose("native_tls_handshake_interrupted").message).not.toContain("主机证书不受信任：");
+    expect(diagnose("native_tls_handshake_failed").message).toContain("也没有判定证书不受信任");
+    expect(diagnose("native_tls_untrusted").message).toContain("主机证书不受信任");
+    // Already paired: it keeps retrying by itself and does not ask for a new code.
+    const paired = diagnose("native_tls_handshake_interrupted", "paired");
+    expect(paired.actionRequired).toBe(false);
+    expect(paired.message).toContain("Study PC");
+    expect(paired.message).toContain("正在自动重试");
+    expect(connectionErrorMessage(new Error("native_tls_handshake_interrupted"))).toBe("暂时无法连接到主机地址，正在自动重试。请检查网络、代理或端口转发状态。");
+    // A certificate that really was refused on another route is still what gets named.
+    const mixed = diagnoseRouteFailures([
+      { route: { name: "Direct" as const, url: "https://192.168.10.20:8788", certificateAuthority: "synthetic" }, error: new Error("native_tls_handshake_interrupted") },
+      { route: tailscale, error: new Error("native_tls_untrusted") },
+    ], { context: "pairing", online: true });
+    expect(mixed.code).toBe("tls-untrusted");
+  });
+
+  it("passes on only the fixed words and integers of the native details", () => {
+    const native = (code: string, diagnostic: unknown) => Object.assign(new Error(code), { data: { diagnostic } });
+    const detail = "step=identity trust=none url=-1200 ssl=-9816 ms=21";
+    expect(connectionDiagnosticDetail(native("native_tls_handshake_interrupted", detail))).toBe(detail);
+    expect(connectionDiagnosticDetail(native("native_tls_untrusted", "step=identity trust=failed sec=-67843 ms=4"))).toBe("step=identity trust=failed sec=-67843 ms=4");
+    expect(connectionDiagnosticDetail(native("native_connection_refused", "step=lookup trust=none url=-1004 posix=61 ms=0"))).toBe("step=lookup trust=none url=-1004 posix=61 ms=0");
+    // A wrapped transient failure keeps the details of its cause.
+    expect(connectionDiagnosticDetail(new TypeError("native_connection_reset", { cause: native("native_connection_reset", "url=-1005") }))).toBe("url=-1005");
+    for (const unsafe of [
+      "step=identity host=relay.private.example",
+      "url=https://100.64.0.1:28005/health",
+      "step=identity trust=none url=-1200 100.64.0.1",
+      "trust=maybe",
+      "step=identity\ntrust=none",
+      "ssl=-9816; rm",
+      "sec=MCowBQYDK2VwAyEA",
+      "ms=123456789012",
+      " step=identity",
+      "step=identity ",
+      `${"ms=1 ".repeat(11)}ms=1`,
+      "",
+      42,
+      null,
+      { step: "identity" },
+    ]) expect(connectionDiagnosticDetail(native("native_tls_untrusted", unsafe))).toBeUndefined();
+    expect(connectionDiagnosticDetail(new Error("native_tls_untrusted"))).toBeUndefined();
+    expect(connectionDiagnosticDetail("native_tls_untrusted")).toBeUndefined();
+    expect(connectionDiagnosticDetail(undefined)).toBeUndefined();
+
+    expect(certificateCheckProgress(detail)).toBe("none");
+    expect(certificateCheckProgress("step=lookup trust=seen ms=3")).toBe("seen");
+    expect(certificateCheckProgress("trust=ok")).toBe("ok");
+    expect(certificateCheckProgress("step=identity trust=failed sec=-67843")).toBe("failed");
+    expect(certificateCheckProgress("url=-1005")).toBeUndefined();
+    expect(certificateCheckProgress(undefined)).toBeUndefined();
+    for (const locale of ["zh", "en", "ja"] as const) {
+      setLocale(locale);
+      const labels = (["none", "seen", "ok", "failed"] as const).map((progress) => certificateCheckLabel(progress));
+      expect(new Set(labels).size).toBe(4);
+      for (const label of labels) expect(label!.length).toBeGreaterThan(4);
+      expect(certificateCheckLabel(undefined)).toBeUndefined();
+    }
+    setLocale("zh");
+  });
+
+  it("shows the code and details of the attempt the diagnosis names", () => {
+    const native = (code: string, diagnostic: string) => Object.assign(new Error(code), { data: { diagnostic } });
+    expect(preferredVerificationDiagnostic([
+      native("native_request_timeout", "step=identity trust=none ms=12000"),
+      native("native_tls_handshake_interrupted", "step=identity trust=none url=-1200 ssl=-9816 ms=21"),
+    ])).toEqual({ failure: undefined, code: "native_tls_handshake_interrupted", detail: "step=identity trust=none url=-1200 ssl=-9816 ms=21" });
+    expect(preferredVerificationDiagnostic([
+      native("native_tls_handshake_interrupted", "step=lookup trust=none url=-1200 ssl=-9816 ms=9"),
+      native("native_tls_untrusted", "step=identity trust=failed sec=-67843 ms=4"),
+    ])).toEqual({ failure: undefined, code: "native_tls_untrusted", detail: "step=identity trust=failed sec=-67843 ms=4" });
+    expect(preferredVerificationDiagnostic([
+      native("native_tls_untrusted", "step=identity trust=failed sec=-67843 ms=4"),
+      native("native_tls_hostname_mismatch", "step=identity trust=failed sec=-67602 ms=3"),
+    ])).toEqual({ failure: "hostname-mismatch", code: "native_tls_hostname_mismatch", detail: "step=identity trust=failed sec=-67602 ms=3" });
+    // A code without details shows no details of another attempt.
+    expect(preferredVerificationDiagnostic([
+      new Error("native_tls_untrusted"),
+      native("native_request_timeout", "step=identity trust=none ms=12000"),
+    ])).toEqual({ failure: undefined, code: "native_tls_untrusted" });
   });
 
   it("gives native pinned reconnect probes a budget above HubTLS's 12 s identity deadline", () => {

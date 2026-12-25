@@ -69,5 +69,7 @@ export type RouteTransportFailure =
   | "host-unreachable"
   | "dns-failed"
   | "tls-untrusted"
+  // Reached, then closed or reset during the TLS handshake: no certificate verdict.
+  | "tls-interrupted"
   | "unreachable";
 export type RouteHealth = { failure?: ConnectionVerificationFailure; reason?: RouteTransportFailure; url: string; status: "reachable" | "unreachable" | "wrong-hub" | "cooldown"; latency?: number };
