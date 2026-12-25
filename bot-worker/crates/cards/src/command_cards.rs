@@ -1,9 +1,10 @@
 //! `src/core/command-cards.ts`: cards for the results of commands.
 use tb_engine_api::{Engine, Locale};
-use tb_js::string::{group_digits, to_fixed};
+use tb_js::string::group_digits;
 use tb_js::{Value, time};
 use tb_locale::host_t;
 use tb_media::message_normalizer::BridgeChatType;
+use tb_media::message_renderer::{reported_usage_amount, usage_price_notes};
 use tb_media::session_scanner::ScannedSession;
 use tb_state::usage_store::UsageTotals;
 
@@ -32,9 +33,9 @@ pub fn render_command_usage_card(usage: &UsageTotals, locale: Locale, usage_note
         elements.push(row(metric("可计量请求", group_digits(usage.request_count)), metric("未返回 token 明细", group_digits(unmetered))));
         if usage.request_count > 0.0 {
             elements.push(row(metric("输入 tokens", group_digits(usage.total_input_tokens)), metric("输出 tokens", group_digits(usage.total_output_tokens))));
-            let cost = format!("${}", to_fixed(usage.total_cost_usd, 4));
-            elements.push(row(metric("缓存 tokens", group_digits(usage.total_cached_tokens)), metric("已记录费用（美元）", cost)));
+            elements.push(row(metric("缓存 tokens", group_digits(usage.total_cached_tokens)), metric("已记录费用（美元）", reported_usage_amount(usage))));
         }
+        elements.extend(usage_price_notes(usage, locale).into_iter().map(markdown));
         if unmetered > 0.0 {
             elements.push(markdown(host_t!(locale, "部分已完成请求没有返回 token 明细，其 token 和费用未知，不能按 0 计算。")));
         }

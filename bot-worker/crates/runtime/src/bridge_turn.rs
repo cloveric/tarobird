@@ -2,6 +2,7 @@
 //! turns.
 use tb_engine_api::errors::failed_turn_usage;
 use tb_engine_api::{AdapterUsage, Locale};
+use tb_engine_kit::usage_pricing::PRICES_CHECKED;
 use tb_js::string::to_fixed;
 use tb_js::{JsError, Res, warn};
 use tb_locale::host_t;
@@ -66,6 +67,9 @@ pub async fn record_bridge_turn_usage(state_dir: &str, usage: Option<&AdapterUsa
             output_tokens: usage.output_tokens as f64,
             cached_tokens: usage.cached_tokens.map(|tokens| tokens as f64),
             cost_usd: usage.cost_usd,
+            estimated_cost_usd: usage.estimated_cost_usd,
+            estimate_rates_date: usage.estimated_cost_usd.map(|_| PRICES_CHECKED),
+            unpriced: usage.unpriced,
         })
         .await?;
     let usage = store.load().await?;

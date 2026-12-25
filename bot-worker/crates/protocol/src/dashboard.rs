@@ -6,6 +6,11 @@ schema! {
     fn text() = z::string();
     fn nullable_text() = text().nullable();
     pub fn dashboard_usage_bucket_schema() = z::object([
+        ("estimatedCostUsd", z::number().nonnegative().optional()),
+        ("estimateRatesDate", z::string().max(10).optional()),
+        ("estimatedRequestCount", count().optional()),
+        ("reportedCostRequestCount", count().optional()),
+        ("unpricedRequestCount", count().optional()),
         ("totalInputTokens", count()),
         ("totalOutputTokens", count()),
         ("totalCachedTokens", count()),

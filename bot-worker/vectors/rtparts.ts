@@ -158,7 +158,9 @@ for (const config of ["{bad json\n", "null\n", "{}", "{\"budgetUsd\":2.5}", "{\"
 const usages: unknown[] = [];
 for (let round = 0; round < 20 * scale; round += 1) {
   const budget = pick([undefined, 0.5, 1, 2.005, 10]);
-  const turns = Array.from({ length: 1 + below(6) }, () => chance(0.2) ? null : { inputTokens: below(5000), outputTokens: below(900), ...(chance(0.7) ? { cachedTokens: below(4000) } : {}), ...(chance(0.8) ? { costUsd: Math.round(random() * 8000) / 10000 } : {}) });
+  const turns = Array.from({ length: 1 + below(6) }, () => chance(0.2) ? null : { inputTokens: below(5000), outputTokens: below(900), ...(chance(0.7) ? { cachedTokens: below(4000) } : {}), ...(chance(0.8) ? { costUsd: Math.round(random() * 8000) / 10000 } : {}),
+    // An estimate alone must never reach the budget.
+    ...(chance(0.4) ? { estimatedCostUsd: Math.round(random() * 80000) / 10000 } : {}), ...(chance(0.2) ? { unpriced: true as const } : {}) });
   usages.push(await inTree({ files: {} }, async (root) => {
     const steps: unknown[] = [];
     for (const turn of turns) {
@@ -204,7 +206,7 @@ for (let round = 0; round < 24 * scale; round += 1) {
 }
 
 // ---- dashboard
-const usageBucket = () => ({ totalInputTokens: below(1000), totalOutputTokens: below(100), totalCachedTokens: below(50), totalCostUsd: pick([0, 0.125, 12.5]), requestCount: below(9), ...(chance(0.5) ? { unmeteredRequestCount: below(4) } : {}), lastUpdatedAt: pick([at(1), ""]), ...(chance(0.2) ? { extra: "never shown" } : {}), ...(chance(0.05) ? { requestCount: -1 } : {}) });
+const usageBucket = () => ({ totalInputTokens: below(1000), totalOutputTokens: below(100), totalCachedTokens: below(50), totalCostUsd: pick([0, 0.125, 12.5]), requestCount: below(9), ...(chance(0.5) ? { unmeteredRequestCount: below(4) } : {}), ...(chance(0.4) ? { estimatedCostUsd: pick([0, 0.00129, 3.5]), estimatedRequestCount: below(4), estimateRatesDate: "2026-12-24" } : {}), ...(chance(0.4) ? { reportedCostRequestCount: below(4) } : {}), ...(chance(0.3) ? { unpricedRequestCount: pick([0, 2, 1.5]) } : {}), lastUpdatedAt: pick([at(1), ""]), ...(chance(0.2) ? { extra: "never shown" } : {}), ...(chance(0.05) ? { requestCount: -1 } : {}) });
 const usageFile = () => json({ ...usageBucket(), ...(chance(0.6) ? { daily: Object.fromEntries(several(4, () => [pick(["2026-09-30", "2026-02-30", "2026-02-28", "2024-02-29", "2026-9-1", "day", "2026-13-01"]), usageBucket()])) } : {}), ...(chance(0.6) ? { monthly: Object.fromEntries(several(3, () => [pick(["2026-09", "2026-13", "bad-period", "2026-01"]), usageBucket()])) } : {}), ...(chance(0.1) ? { schemaVersion: pick([1, 2, 99, "x"]) } : {}) });
 const cronJob = (index: number) => {
   const runOnce = chance(0.4);

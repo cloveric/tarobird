@@ -491,6 +491,9 @@ async fn step(dir: &str, name: &str, input: &Value) -> Res<Value> {
                                 output_tokens: count("outputTokens").unwrap(),
                                 cached_tokens: count("cachedTokens"),
                                 cost_usd: count("costUsd"),
+                                estimated_cost_usd: count("estimatedCostUsd"),
+                                estimate_rates_date: turn["estimateRatesDate"].as_str().map(|_| "2026-12-24"),
+                                unpriced: turn["unpriced"] == true,
                             },
                             now,
                         )
@@ -747,6 +750,11 @@ fn script() -> Vec<(&'static str, Value)> {
         ("session.remove", json!("chat:-100123:topic:5")),
         ("usage.record", json!({ "turn": { "inputTokens": 1200, "outputTokens": 34, "cachedTokens": 1000, "costUsd": 0.1 }, "now": at(0) })),
         ("usage.record", json!({ "turn": { "inputTokens": 3, "outputTokens": 4, "costUsd": 0.2 }, "now": at(1) })),
+        ("usage.record", json!({ "turn": { "inputTokens": 7, "outputTokens": 1, "estimatedCostUsd": 0.1, "estimateRatesDate": "2026-12-24" }, "now": at(1) })),
+        (
+            "usage.record",
+            json!({ "turn": { "inputTokens": 8, "outputTokens": 1, "estimatedCostUsd": 0.2, "estimateRatesDate": "2026-12-24", "unpriced": true }, "now": at(1) }),
+        ),
         ("usage.record", json!({ "turn": null, "now": at(2) })),
         ("usage.record", json!({ "turn": { "inputTokens": 5, "outputTokens": 6 }, "now": at(86_400_000 * 40) })),
         ("access.issue", json!({ "user": 5, "chat": 5, "now": at(0) })),

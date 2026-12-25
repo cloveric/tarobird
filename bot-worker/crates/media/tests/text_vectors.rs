@@ -9,6 +9,7 @@ use tb_media::codex_web_citations::{CodexWebCitationOptions, CodexWebSources, ad
 use tb_media::message_normalizer::*;
 use tb_media::shared::{cron_tags, delivery_tags, goal_clear_command, tool_tags};
 use tb_media::{codex_file_citations, markdown_chunks, media_extensions, media_transcript, message_renderer};
+use tb_state::usage_store::UsageTotals;
 
 fn vectors(name: &str) -> Vec<Value> {
     let all = parse(include_str!("../../../vectors/media-text.json")).expect("vectors");
@@ -175,7 +176,12 @@ fn transcripts_and_messages_match() {
         for entry in case.arr_prop("usage").unwrap() {
             let usage = &entry["usage"];
             let number = |name: &str| usage.f64_prop(name).unwrap();
-            let totals = message_renderer::UsageTotals {
+            let totals = UsageTotals {
+                estimated_cost_usd: usage.f64_prop("estimatedCostUsd"),
+                estimate_rates_date: usage.str_prop("estimateRatesDate").map(str::to_owned),
+                estimated_request_count: usage.f64_prop("estimatedRequestCount"),
+                reported_cost_request_count: usage.f64_prop("reportedCostRequestCount"),
+                unpriced_request_count: usage.f64_prop("unpricedRequestCount"),
                 total_input_tokens: number("totalInputTokens"),
                 total_output_tokens: number("totalOutputTokens"),
                 total_cached_tokens: number("totalCachedTokens"),
