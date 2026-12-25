@@ -1,9 +1,10 @@
-import { fork, spawn, type ChildProcess } from "node:child_process";
+import { execFile, fork, spawn, type ChildProcess } from "node:child_process";
 import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
 import { idSchema } from "../client-protocol/index.js";
+import { killProcessTree } from "../codex/process-tree.js";
 
 /** Which program runs a Bot in the background. Both speak the same Hub
  * protocol, use the same files and never run for one Bot at the same time. */
@@ -139,9 +140,26 @@ export interface WorkerLaunch {
   env: NodeJS.ProcessEnv;
 }
 
+/** Every worker leads a process group of its own. `/bg` treats that group as
+ * the work of one Bot; in the group of the Hub it would list, and stop, the
+ * engines of all other Bots. */
+const ownGroup = process.platform !== "win32";
 export function startWorker({ entrypoint, nativeWorker, args, env }: WorkerLaunch): ChildProcess {
   // The variable tells the worker that its standard streams are the channel; a
   // worker started by hand has no parent to answer to.
-  if (nativeWorker) return attachControlChannel(spawn(nativeWorker, args, { env: { ...env, TAROBOT_CONTROL_STDIO: "1" }, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }));
-  return fork(entrypoint, args, { env, execArgv: [], ...{ windowsHide: true }, stdio: ["ignore", "ignore", "pipe", "ipc"] });
+  if (nativeWorker) return attachControlChannel(spawn(nativeWorker, args, { env: { ...env, TAROBOT_CONTROL_STDIO: "1" }, detached: ownGroup, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }));
+  return fork(entrypoint, args, { env, detached: ownGroup, execArgv: [], ...{ windowsHide: true }, stdio: ["ignore", "ignore", "pipe", "ipc"] });
+}
+
+/** Ends what a killed or crashed worker left in its group: its engine and the
+ * commands of that engine would go on working on a turn nobody follows. A
+ * worker that stops in order has ended its engine itself, and what still runs
+ * then was put into the background on purpose. Windows has no such groups. */
+export async function endWorkerLeftovers(pid: number | undefined): Promise<void> {
+  if (!pid || !ownGroup) return;
+  const listing = await new Promise<string>(resolve => execFile("ps", ["-eo", "pid=,ppid=,pgid="], { maxBuffer: 16 * 1024 * 1024, timeout: 5000 }, (error, stdout) => resolve(error ? "" : stdout)));
+  const rows = listing.split("\n").map(line => line.trim().split(/\s+/).map(Number)).filter(row => row.length === 3 && row[2] === pid);
+  const members = new Set(rows.map(row => row[0]));
+  // Each tree is ended from its root, so commands in groups of their own go too.
+  await Promise.all(rows.filter(row => !members.has(row[1]!)).map(row => killProcessTree(row[0], { graceMs: 1000 })));
 }

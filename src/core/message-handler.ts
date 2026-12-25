@@ -5,7 +5,7 @@ import { awaitTeamworkBackgroundAnswer, TeamworkBackgroundAnswerError } from "./
 import { isBotControl } from "../client-protocol/bot-messages.js";
 import { isGeneratedVoiceFilename } from "../client-protocol/voice-presentation.js";
 import { backgroundTaskBody, backgroundTaskContext, backgroundTaskReplyTo } from "./background-task-notice.js";
-import { createRunRecord, recordRunEvent } from "./run-record.js";
+import { createRunRecord, recordRunEvent, settleRunQuestions } from "./run-record.js";
 import { createSteerSplitCoordinator } from "./steer-split.js";
 import { createScopedRunPresentation, finishScopedRunPresentation } from "./scoped-run-presentation.js";
 import { channelProfile, withChannelProfile, withFinalDelivery } from "./channel-profile.js";
@@ -1945,6 +1945,9 @@ async function runNormalizedCoreMessage(
                 // transcription: without this the child ran to its wall clock while
                 // the chat's queue slot stayed held and the stop reported success.
                 abortSignal: runController.signal,
+                // A genuine voice message has nothing but its words: a failure
+                // ends the turn below, with the reason as the reply.
+                ...(!isVideo && media.attachment.kind !== "file" ? { answersFailure: true } : {}),
               });
               if (transcript.trim()) {
                 const fileName = media.attachment.fileName ?? path.basename(media.localPath);
@@ -1959,7 +1962,7 @@ async function runNormalizedCoreMessage(
               } else if (!isVideo) {
                 // An empty voice transcript has no usable engine input. Use the
                 // existing failure path instead of dispatching an empty turn.
-                throw new Error("empty_voice_transcript");
+                throw new NoLocalSpeechError();
               }
             } catch (error) {
               // An operator stop is not a transcription failure: reporting it as
@@ -4486,6 +4489,8 @@ export async function createCoreRunCardController(input: {
     const rawTexts: string[] = [];
     let frozenCard: Record<string, unknown> = {};
     let frozenCompact: Record<string, unknown> = {};
+    // Without a steer the split follows a question, whose call would keep spinning on the closed card.
+    const asked = oldState.nativeRun && (!anchor || anchor.afterActionId) ? settleRunQuestions(oldState.nativeRun) : undefined;
     if (keepOld) {
       for (const block of oldState.blocks) {
         if (block.kind === "text" && block.content.trim()) {
@@ -4494,7 +4499,8 @@ export async function createCoreRunCardController(input: {
       }
       const frozenState: CoreRunState = {
         ...oldState,
-        blocks: oldState.blocks.map((block) => block.kind === "text" ? { ...block, streaming: false } : block),
+        blocks: oldState.blocks.map((block) => block.kind === "text" ? { ...block, streaming: false }
+          : block.tool.status === "running" && asked?.has(block.tool.toolUseId ?? "") ? { ...block, tool: { ...block.tool, status: "done" } } : block),
         reasoning: { ...oldState.reasoning, active: false },
         status: "done",
         footer: null,

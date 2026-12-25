@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PERSONA_MAX_LENGTH, personaErrorSchema } from "../client-protocol/persona.js";
 import { withFileMutex } from "../state/file-mutex.js";
+import { rename } from "../state/rename.js";
 
 const START = "<!-- TaroBot persona: start -->";
 const END = "<!-- TaroBot persona: end -->";

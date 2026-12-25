@@ -641,6 +641,11 @@ function settleKimiRetry(state: KimiRetryProgress, status: "resumed" | "cancelle
   return { ...active, status, delayMs: 0 };
 }
 
+/** Forgets the tools of earlier turns. The hook of a started turn can arrive after its first tools, whose IDs begin with the turn. */
+function keepKimiToolsOfTurn(worker: KimiWorker, turnId: string): void {
+  for (const toolCallId of worker.tools.keys()) if (!toolCallId.startsWith(`${turnId}:`)) worker.tools.delete(toolCallId);
+}
+
 function isSlashCommand(text: string): boolean {
   return /^\/[A-Za-z0-9_-]+(?:(?::|\.)[A-Za-z0-9_.-]+)?(?:\s|$)/.test(text.trimStart());
 }
@@ -5065,7 +5070,7 @@ export class KimiAcpAdapter implements CodexAdapter {
         }
         pending.notifyKimiTurn?.();
       }
-      worker.tools.clear();
+      keepKimiToolsOfTurn(worker, event.turnId);
       return;
     }
 
@@ -5152,7 +5157,7 @@ export class KimiAcpAdapter implements CodexAdapter {
         originKind: event.originKind,
         continuationTaskId: lateTerminal.id,
       };
-      worker.tools.clear();
+      keepKimiToolsOfTurn(worker, event.turnId);
       const pendingTerminal = this.takePendingKimiHookTerminal(worker, event.turnId);
       if (pendingTerminal) {
         this.scheduleKimiContinuationFinish(worker, continuation, pendingTerminal);
@@ -5238,7 +5243,7 @@ export class KimiAcpAdapter implements CodexAdapter {
       originKind: event.originKind,
       continuationTaskId: taskId,
     };
-    worker.tools.clear();
+    keepKimiToolsOfTurn(worker, event.turnId);
 
     const pendingTerminal = this.takePendingKimiHookTerminal(worker, event.turnId);
     if (pendingTerminal) {

@@ -21,6 +21,7 @@ pub mod credential_files;
 pub mod custom_acp_agents;
 pub mod deepseek_account_quota;
 pub mod deepseek_executable;
+pub mod engine_children;
 pub mod engine_cli_fingerprint;
 pub mod engine_config_error;
 pub mod engine_process;

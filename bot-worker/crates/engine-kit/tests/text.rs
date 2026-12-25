@@ -16,7 +16,7 @@ use tb_engine_kit::opencode_models::{is_valid_opencode_model_id, parse_opencode_
 use tb_engine_kit::runtime_timeout_message::{RuntimeTimeoutAction, render_runtime_timeout_message};
 use tb_engine_kit::secret_redaction::redact_secrets;
 use tb_engine_kit::subagent_activity::codex_subagent_activity;
-use tb_engine_kit::turn_instructions::{prepend_private_turn_instructions, render_private_turn_instructions};
+use tb_engine_kit::turn_instructions::{prepend_private_turn_instructions, render_private_turn_instructions, without_private_instructions};
 use tb_engine_kit::turn_retry::engine_retry_reason;
 use tb_js::json::ValueExt;
 use tb_js::{JsError, Value, json, re};
@@ -188,6 +188,8 @@ fn small_functions_match_the_original() {
         check.same("instructions", json!(block), &row[1]);
         let expected = block.map_or("text".to_owned(), |block| format!("{block}\n\ntext"));
         assert_eq!(prepend_private_turn_instructions("text", row[0].as_str()), expected);
+        assert_eq!(without_private_instructions(&expected), "text");
+        assert_eq!(without_private_instructions(&format!("<private_bridge_instructions>\nrule\n</private_bridge_instructions>\n\n{expected}")), "text");
     }
     for row in list(&recorded["workspaceCases"]) {
         let extras: Option<Vec<String>> = read(&row[1]);

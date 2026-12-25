@@ -3,20 +3,28 @@
 //!
 //! Its `/engine` is left out: the only caller lets just these four through and
 //! answers `/engine` itself.
+use std::cell::Cell;
+use std::rc::Rc;
+
 use tb_core_api::{Bridge, ConversationScope, TurnInput};
+use tb_delivery::errors::{ErrorPhase, render_core_user_facing_error};
 use tb_delivery::shared::turn_bookkeeping::{CommandSuccess, append_command_success_audit_event_best_effort};
-use tb_engine_api::{ContextUsage, Engine, Locale};
+use tb_engine_api::{ContextUsage, Engine, EngineStreamEvent, EventSink, Locale, event_sink};
 use tb_engine_kit::error_classification::{FailureCategory, classify_failure};
 use tb_js::string::{group_digits, to_fixed, trim};
 use tb_js::{AbortSignal, Res, Value, json, re};
 use tb_locale::{host_t, is_chinese_locale};
-use tb_media::message_renderer::chunk_reply_message;
 use tb_protocol::approval_mode::render_antigravity_legacy_command_unavailable;
 
 use super::{CommandMessage, Reply, turn_context};
 
 fn is_compact_command(text: &str) -> bool {
     re!(r"^\/compact(?:@\w+)?(?:\s|$)", "i").test(trim(text))
+}
+
+/// The command as the engine reads it, with what the reader wrote after it.
+fn native_command(text: &str) -> String {
+    re!(r"^(\/\w+)(?:@\w+)?").replace_with(trim(text), |found| found.at(1).to_ascii_lowercase())
 }
 
 fn is_ultrareview_command(text: &str) -> bool {
@@ -113,19 +121,12 @@ impl LocalEngineCommand {
         Ok(true)
     }
 
-    async fn send_chunks(&self, text: &str) -> Res {
-        for chunk in chunk_reply_message(text)? {
-            self.send(&chunk).await?;
-        }
-        Ok(())
-    }
-
     fn workspace(&self) -> Option<String> {
         self.resume_workspace.clone().or_else(|| self.workspace_path.clone())
     }
 
     /// Gives the engine its own command and returns what it said.
-    async fn native(&self, command: &str) -> Res<String> {
+    async fn native(&self, command: &str, on_engine_event: Option<EventSink>) -> Res<String> {
         let turn = TurnInput {
             chat_id: self.message.chat_id,
             user_id: self.message.user_id,
@@ -136,6 +137,7 @@ impl LocalEngineCommand {
             workspace_override: self.workspace(),
             disable_runtime_timeout: self.disable_runtime_timeout,
             abort_signal: self.abort_signal.clone(),
+            on_engine_event,
             ..TurnInput::default()
         };
         Ok(self.bridge.handle_authorized_message(turn).await?.response.text)
@@ -157,16 +159,28 @@ impl LocalEngineCommand {
             }
         }
         self.send(&host_t!(locale, "正在压缩会话上下文...")).await?;
-        let compacted = async {
-            let answer = self.native("/compact").await?;
-            let text = self.compact_receipt(&answer);
-            self.send_chunks(&text).await?;
+        // Claude takes what follows the command as instructions for the summary, and states a finished
+        // compaction in an event of its own. Its text is empty then, and otherwise says why there was none.
+        let claude = self.engine == Engine::Claude;
+        let confirmed = Rc::new(Cell::new(false));
+        let compacted: Res<String> = async {
+            let command = if claude { native_command(&self.message.text) } else { "/compact".to_owned() };
+            let seen = confirmed.clone();
+            let observer = claude.then(|| {
+                event_sink(move |event| {
+                    if matches!(event, EngineStreamEvent::ContextCompaction { status, .. } if status == "completed") {
+                        seen.set(true);
+                    }
+                })
+            });
+            let answer = self.native(&command, observer).await?;
+            let text = self.compact_receipt(&answer, confirmed.get());
+            self.send(&text).await?;
             Ok(text)
         }
         .await;
         let text = match compacted {
             Ok(text) => text,
-            Err(error) if classify_failure(&error) == FailureCategory::Auth => return Err(error),
             Err(error) => {
                 // Do NOT reset the session on a compact failure. Compaction is NOT the
                 // same as a reset: it would have kept the conversation (summarized), while
@@ -177,7 +191,9 @@ impl LocalEngineCommand {
                 // It does not say whether the summary was too long or unusable for another reason.
                 let summary_rejected = self.engine == Engine::Deepseek
                     && trim(error.message()) == "Compaction could not produce a useful summary. The attempt is recorded in the session log.";
-                let text = if summary_rejected {
+                let text = if classify_failure(&error) == FailureCategory::Auth {
+                    render_core_user_facing_error(&error, ErrorPhase::Engine, locale)
+                } else if summary_rejected {
                     host_t!(locale, "这次没有压缩上下文。DeepSeek 没能生成有效的摘要，原有内容已保留。可以继续对话，有新内容后再试。")
                 } else {
                     host_t!(locale, "这次没能压缩上下文，会话保持不变。如果想清空、重新开始，请发送 /reset。")
@@ -192,16 +208,23 @@ impl LocalEngineCommand {
 
     /// Some native commands acknowledge a background start or a no-op.
     /// Neither proves compression finished. Keep other engines' receipts intact.
-    fn compact_receipt(&self, answer: &str) -> String {
+    fn compact_receipt(&self, answer: &str, confirmed: bool) -> String {
         let (locale, receipt) = (self.locale, trim(answer));
-        if self.engine == Engine::Deepseek && receipt == "No compactable history yet." {
+        let claude = self.engine == Engine::Claude;
+        if self.engine == Engine::Deepseek && receipt == "No compactable history yet."
+            || claude && !confirmed && re!(r"^(?:Error: )?(?:No|Not enough) messages to compact\b", "u").test(receipt)
+        {
             return host_t!(locale, "当前会话没有足够的内容可压缩。");
         }
         if self.engine == Engine::Kimi && re!(r"^Context compaction started(?:[.\s…]|$)", "u").test(receipt) {
             return host_t!(locale, "Kimi 已开始在后台压缩上下文。完成前发送新消息可能会取消这次压缩。");
         }
+        if claude && !confirmed {
+            let failed = host_t!(locale, "这次没能压缩上下文，会话保持不变。如果想清空、重新开始，请发送 /reset。");
+            return if receipt.is_empty() { failed } else { format!("{failed}\n\n{receipt}") };
+        }
         let done = host_t!(locale, "上下文已压缩。");
-        if receipt.is_empty() { done } else { format!("{done}\n\n{answer}") }
+        if claude || receipt.is_empty() { done } else { format!("{done}\n\n{answer}") }
     }
 
     async fn ultrareview(&self) -> Res<bool> {
@@ -209,8 +232,8 @@ impl LocalEngineCommand {
             return self.refuse("ultrareview", &host_t!(self.locale, "/ultrareview 仅支持 Claude 引擎（Opus 4.7+）。"), "wrong-engine").await;
         }
         self.send(&host_t!(self.locale, "正在进行代码审查...")).await?;
-        let answer = self.native("/ultrareview").await?;
-        self.send_chunks(&answer).await?;
+        let answer = self.native(&native_command(&self.message.text), None).await?;
+        self.send(&answer).await?;
         self.audit("ultrareview", &answer, json!({})).await;
         Ok(true)
     }
@@ -223,8 +246,8 @@ impl LocalEngineCommand {
             Engine::Deepseek => "DeepSeek Harness",
             Engine::Antigravity if self.antigravity_acp => "Antigravity",
             Engine::Claude => {
-                let answer = self.native("/context").await?;
-                self.send_chunks(&answer).await?;
+                let answer = self.native("/context", None).await?;
+                self.send(&answer).await?;
                 self.audit("context", &answer, json!({})).await;
                 return Ok(true);
             }

@@ -121,8 +121,8 @@ impl Adapter {
             "content": content,
             "clientTimeZone": self.client_time_zone,
         });
-        let (this, retry_signal) = (self.strong(), signal.clone());
-        let admission = Promise::start(async move { this.request_with_writer_recovery("session.prompt", payload, Some(&retry_signal)).await });
+        let (this, session, retry_signal) = (self.strong(), session_id.clone(), signal.clone());
+        let admission = Promise::start(async move { this.request_with_writer_recovery(&session, "session.prompt", payload, Some(&retry_signal)).await });
         pending.prompt_admission.replace(Some(admission.clone()));
         let response = admission.await?;
         let cancellation = pending.cancellation.borrow().clone();
@@ -535,7 +535,8 @@ impl Adapter {
             let refused = admission_error.as_ref().is_some_and(|error| error.is(RPC_ERROR));
             // Older external gateways cannot atomically identify an owner.
             // Never substitute session-wide cancellation for a message stop.
-            let mut outcome = self.gateway().cancel_prompt(session_id, prompt_id).await?;
+            let keeps_goal = || self.watcher(session_id).is_some();
+            let mut outcome = self.gateway().cancel_prompt(session_id, prompt_id, keeps_goal()).await?;
             // Transport timeouts are unknown admission, not rejection. Keep
             // the claim while probing for a late enqueue; never replay it.
             if admission_error.is_some() && !refused {
@@ -544,12 +545,11 @@ impl Adapter {
                         break;
                     }
                     time::sleep(delay).await;
-                    outcome = self.gateway().cancel_prompt(session_id, prompt_id).await?;
+                    outcome = self.gateway().cancel_prompt(session_id, prompt_id, keeps_goal()).await?;
                 }
             }
             match outcome {
                 DeepSeekPromptStop::Settled => return Err(stop_too_late()),
-                DeepSeekPromptStop::GoalActive => return Err(cancellation_unconfirmed(None, Some("goal-active"))),
                 DeepSeekPromptStop::Merged => return Err(cancellation_unconfirmed(None, Some("merged"))),
                 DeepSeekPromptStop::Missing if refused => return Ok(()),
                 DeepSeekPromptStop::Missing | DeepSeekPromptStop::Unsupported => return Err(cancellation_unconfirmed(None, None)),

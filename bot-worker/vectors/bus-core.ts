@@ -15,7 +15,7 @@ import { createCoreServiceRuntime } from "../../src/core/runtime.js";
 
 const root = mkdtempSync(path.join(tmpdir(), "tb-bus-core-"));
 interface Answer { to?: string; has?: string; text?: string; error?: { message: string; code?: string }; events?: EngineStreamEvent[]; approve?: true; stop?: true; stopRun?: true }
-interface Step { run: "board" | "mini" | "delegation" | "crew" | "agent-bus"; text: string; group?: true; thread?: string; attachments?: true; answers?: Answer[]; agentBus?: object; instance?: string | null; observed?: true; aborted?: true; busy?: true }
+interface Step { run: "board" | "mini" | "delegation" | "crew" | "agent-bus"; text: string; group?: true; thread?: string; attachments?: true; answers?: Answer[]; agentBus?: object; instance?: string | null; observed?: true; aborted?: true; busy?: true; unbound?: true }
 interface Scenario { name: string; config: object; steps: Step[]; refuse?: string }
 
 const roles = { researcher: "r", analyst: "a", writer: "w", reviewer: "v" };
@@ -50,6 +50,11 @@ scenarios.push({ name: "agent bus", config: { locale: "zh", bus }, steps: [
 ] });
 scenarios.push({ name: "agent bus without a bus", config: { locale: "en" }, steps: [{ run: "agent-bus", text: "x", agentBus: run("ask", ["peer"]), observed: true, answers: [ok] }, { run: "agent-bus", text: "x", agentBus: run("crew", ["r", "a", "w", "v"]), observed: true, answers: crewAnswers }] });
 scenarios.push({ name: "full, refused cards", config: { locale: "en", bus }, refuse: "card", steps: [{ run: "board", text: "/board add x" }, { run: "board", text: "/board show B1" }] });
+for (const engine of ["omp", "codex"]) scenarios.push({ name: `side questions ${engine}`, config: { locale: "zh", engine, workspacePath: "/synthetic/ws" }, steps: [
+  { run: "delegation", text: "/btw 我刚才说了什么？", answers: [{ text: "你说了蓝色。", events: [{ type: "assistant_text", text: "你说了", delta: true } as EngineStreamEvent] }] },
+  { run: "delegation", text: "/btw first", unbound: true, group: true, thread: "th_1", answers: [ok] },
+  { run: "delegation", text: "/btw fails", answers: [{ error: { message: "omp exited before answering btw" } }] }, { run: "delegation", text: "/btw stopped", answers: [{ text: "late", stop: true }] }, { run: "delegation", text: "/btw empty", answers: [{ text: " " }] },
+] });
 // What the crates tb-delivery, tb-cards and tb-runtime add.
 const notice = (more: object) => ({ type: "task_notification", text: "Task result", status: "completed", taskId: "t1", ...more }) as EngineStreamEvent;
 const eventsOf = (events: EngineStreamEvent[]): Answer[] => [{ text: "done", events }];
@@ -115,6 +120,10 @@ async function play(scenario: Scenario): Promise<object> {
       log.push(["turn", { chatId: turn.chatId, userId: turn.userId, chatType: turn.chatType, messageThreadId: turn.messageThreadId ?? null, conversationKey: turn.conversationKey ?? null, locale: turn.locale, text: turn.text, workspaceOverride: turn.workspaceOverride ?? null, sessionIdOverride: turn.sessionIdOverride ?? null,
         instructions: turn.instructions ?? null, turnInstructions: Boolean(turn.turnInstructions), abortSignal: Boolean(turn.abortSignal), onApprovalRequest: Boolean(turn.onApprovalRequest), onEngineEvent: Boolean(turn.onEngineEvent), slot: slot() }]);
       return await answer("owner", turn.text, turn);
+    }, openSideSession: async (scope: any) => {
+      log.push(["side", { chatId: scope.chatId, userId: scope.userId, chatType: scope.chatType, conversationKey: scope.conversationKey, workspaceOverride: scope.workspaceOverride ?? null, locale: scope.locale, abortSignal: Boolean(scope.abortSignal) }]);
+      if (step.unbound) throw new Error("no_main_session");
+      return { nativeId: "side", send: async (question: any) => { log.push(["asked", question.text]); return await answer("side", question.text, question); }, dispose: async () => { log.push(["disposed"]); } };
     } };
     const input = { channel, bridge, runtime, stateDir: dir, ...(step.instance === null ? {} : { instanceName: step.instance ?? "owner" }), requestApproval: async (approval: any) => {
       log.push(["approval", { chatId: approval.chatId, conversationKey: approval.conversationKey, bridgeChatType: approval.bridgeChatType, requesterUserId: approval.requesterUserId, replyTo: approval.replyTo, replyInThread: approval.replyInThread, locale: approval.locale, toolName: approval.request.toolName, aborted: approval.abortSignal.aborted }]);

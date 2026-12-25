@@ -10,11 +10,14 @@ use std::time::Duration;
 
 use tb_engine_api::{EngineAdapter, UserMessageInput};
 use tb_engine_codex::app_server::{CodexAppServerAdapter, CodexAppServerOptions};
+use tb_engine_codex::process_adapter::{ProcessCodexAdapter, ProcessCodexOptions};
 use tb_js::Promise;
 
-/// Notes its process id and arguments, and answers every turn at once.
+/// Notes its process id and arguments, and answers every turn at once. With
+/// `FIXTURE_ENDS` it takes that many seconds to end.
 const APP_SERVER: &str = r#"#!/bin/sh
 echo "$$ $*" >> "$FIXTURE_LOG"
+[ -z "$FIXTURE_ENDS" ] || trap 'sleep "$FIXTURE_ENDS"; exit 0' TERM
 while read -r line; do
   id=${line#*\"id\":}; id=${id%%,*}
   thread=${line#*\"threadId\":\"}; thread=${thread%%\"*}
@@ -24,6 +27,7 @@ while read -r line; do
     *'"method":"turn/start"'*)
       echo "{\"id\":$id,\"result\":{\"turn\":{\"id\":\"turn-$id\"}}}"
       echo "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"$thread\",\"turn\":{\"id\":\"turn-$id\",\"status\":\"completed\",\"items\":[{\"type\":\"agentMessage\",\"text\":\"answer from $$\"}]}}}";;
+    *'"method":"thread/goal/get"'*) echo "{\"id\":$id,\"result\":{\"goal\":null}}";;
     *'"id":'*) echo "{\"id\":$id,\"result\":{}}";;
   esac
 done
@@ -47,12 +51,17 @@ impl Fixture {
         let text = |name: &str| root.join(name).to_str().unwrap().to_owned();
         std::fs::write(root.join("fixture-app-server"), APP_SERVER).unwrap();
         std::fs::set_permissions(root.join("fixture-app-server"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let env = [("PATH", "/usr/bin:/bin".to_owned()), ("HOME", text("home")), ("CODEX_HOME", text("home")), ("FIXTURE_LOG", text("starts"))];
-        let options = CodexAppServerOptions { child_env: Some(env.into_iter().collect()), config_path: Some(text("config.json")), ..Default::default() };
+        let options =
+            CodexAppServerOptions { child_env: Some(Self::env(&root).into_iter().collect()), config_path: Some(text("config.json")), ..Default::default() };
         let adapter = CodexAppServerAdapter::new(&text("fixture-app-server"), root.to_str().unwrap(), options);
         let fixture = Self { root, adapter };
         fixture.set_effort("low");
         fixture
+    }
+
+    fn env(root: &std::path::Path) -> [(&'static str, String); 4] {
+        let text = |name: &str| root.join(name).to_str().unwrap().to_owned();
+        [("PATH", "/usr/bin:/bin".to_owned()), ("HOME", text("home")), ("CODEX_HOME", text("home")), ("FIXTURE_LOG", text("starts"))]
     }
 
     fn set_effort(&self, effort: &str) {
@@ -111,6 +120,22 @@ fn a_new_effort_gives_the_next_turn_a_new_child() {
         f.turn("thread-1").await.unwrap();
         assert_eq!(f.starts().len(), 3);
         f.adapter.destroy().await.unwrap();
+    });
+}
+
+/// `codex exec resume` is refused while another process still has the thread
+/// ("already has an active writer"): in process mode every message after the
+/// first one failed.
+#[test]
+fn a_goal_check_of_process_mode_answers_only_when_its_app_server_is_gone() {
+    run(async |f| {
+        let env = Fixture::env(&f.root).into_iter().chain([("FIXTURE_ENDS", "0.4".to_owned())]).collect();
+        let options = ProcessCodexOptions { child_env: Some(env), workspace_path: Some(f.root.to_str().unwrap().to_owned()), ..Default::default() };
+        let adapter = ProcessCodexAdapter::new(f.root.join("fixture-app-server").to_str().unwrap(), options);
+        assert!(adapter.get_thread_goal("thread-1", None).await.unwrap().goal.is_none());
+        let starts = f.starts();
+        assert_eq!(starts.len(), 1, "{starts:?}");
+        assert!(!is_alive(starts[0].0));
     });
 }
 

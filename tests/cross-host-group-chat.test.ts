@@ -627,6 +627,33 @@ describe("Cross-host group chat, session-based members & Orca-style group settin
     } finally { resume(); }
   });
 
+  it("starts the new sessions of a topic, a new member and a member's fresh session in the group's folder", async () => {
+    const { hub, stateDir } = await startHub("group-folder");
+    const folder = path.join(stateDir, "project");
+    const turns: Array<string | undefined> = [];
+    await connectBot(hub, stateDir, "writer", "Writer", async turn => { turns.push(turn.workspaceOverride); return { text: "Here" }; });
+    await connectBot(hub, stateDir, "reviewer", "Reviewer", async () => ({ text: "Here" }));
+    const group = await hub.store.createConversation("owner", ["writer"], "Editorial", "folder_group", { type: "group", workspacePath: folder });
+    const folderOf = (sessionId: string) => hub.store.conversationWorkspacePath(sessionId);
+
+    const { room, memberSessions } = await hub.crossHostGroups.createRoom("owner", group.id, { title: "Fresh topic" });
+    expect(await folderOf(memberSessions[0]!.sessionId)).toBe(folder);
+    await hub.store.sendMessage("owner", { conversationId: room.id, clientMsgId: "where", text: "Where are you?", mentions: ["writer"], attachments: [] });
+    await waitFor(() => turns.length, count => count === 1);
+    expect(turns).toEqual([folder]);
+
+    const added = await hub.crossHostGroups.addMember("owner", group.id, { hostId: "local", botId: "reviewer" });
+    expect(await folderOf(added.sessionId)).toBe(folder);
+    const fresh = await hub.crossHostGroups.switchMemberSession("owner", group.id, added.memberKey, { createNew: true });
+    expect(fresh.sessionId).not.toBe(added.sessionId);
+    expect(await folderOf(fresh.sessionId)).toBe(folder);
+
+    // A group without a folder leaves its members in their own.
+    const plain = await hub.store.createConversation("owner", ["writer", "reviewer"], "Loose", "plain_group", { type: "group" });
+    for (const member of (await hub.crossHostGroups.createRoom("owner", plain.id, { title: "Loose topic" })).memberSessions)
+      expect(await folderOf(member.sessionId)).toBeUndefined();
+  });
+
   it("queues successive inputs in the same topic without interrupting its active turn", async () => {
     const { hub, stateDir } = await startHub("same-topic");
     const seen: string[] = [];

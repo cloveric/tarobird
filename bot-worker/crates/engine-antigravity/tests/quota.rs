@@ -75,7 +75,7 @@ struct Fixture {
     root: TempDir,
     env: Env,
     cache: Rc<AdapterQuotaCache>,
-    account: Rc<UnifiedAccount>,
+    memory: Rc<QuotaMemory>,
     generation: Rc<RefCell<String>>,
 }
 
@@ -89,7 +89,7 @@ impl Fixture {
     fn with(root: TempDir, env: Env, platform: Platform) -> Self {
         let options = QuotaCacheOptions { platform, ..QuotaCacheOptions::default() };
         let cache = Rc::new(AdapterQuotaCache::new(Engine::Antigravity, "agy", env.clone(), options));
-        Self { root, env, cache, account: Rc::default(), generation: Rc::new(RefCell::new("process".to_owned())) }
+        Self { root, env, cache, memory: Rc::default(), generation: Rc::new(RefCell::new("process".to_owned())) }
     }
     /// Windows, with nothing but the marker of a unified sign-in.
     fn unified() -> Self {
@@ -113,7 +113,7 @@ impl Fixture {
             env: Rc::new(self.env.clone()),
             spawn: programs.spawn(),
             cache: self.cache.clone(),
-            unified_account: self.account.clone(),
+            memory: self.memory.clone(),
             scope: self.scope(),
             options,
             capture_scope: Rc::new(move || cache.capture(&generation.borrow())),
@@ -268,6 +268,32 @@ fn keeps_a_valid_quota_with_a_slow_model_catalog() {
             assert_eq!(result.snapshot["pools"][0]["models"], json!(expected));
         });
     }
+}
+
+#[test]
+fn keeps_the_model_ids_of_the_last_list_while_a_new_one_is_slow_or_fails() {
+    run_paused(async {
+        let fixture = Fixture::new();
+        let mut payload = usage_payload();
+        payload["command"]["data"]["groups"][0]["description"] = "Models within this group: Orchestrator (Neon)".into();
+        let programs = Programs::answering("1.5.30", move |_| payload.to_string());
+        let model = CatalogModel { id: "gemini-pro-orchestrator-neon".to_owned(), label: Some("Orchestrator (Neon)".to_owned()) };
+        // The first list comes after the limit of 7 s; the next reading has it.
+        for (wait_ms, list, mapped) in [(8_000, Ok(vec![model]), false), (8_000, Ok(vec![]), true), (0, Err("offline"), true), (0, Ok(vec![]), true)] {
+            let mut input = fixture.input(&programs, refresh());
+            input.model_catalog = Some(Rc::new(move || {
+                let list = list.clone().map_err(JsError::new);
+                Promise::start(async move {
+                    time::sleep(wait_ms).await;
+                    list
+                })
+            }));
+            let result = read_owned_antigravity_quota(input).await.unwrap();
+            let expected: &[&str] = if mapped { &["Orchestrator (Neon)", "gemini-pro-orchestrator-neon"] } else { &["Orchestrator (Neon)"] };
+            assert_eq!(result.snapshot["pools"][0]["models"], json!(expected));
+            time::sleep(2_000).await;
+        }
+    });
 }
 
 #[test]

@@ -116,6 +116,7 @@ fn context(step: &Value, state_dir: &str, queue: &ChatQueue, script: &Rc<Script>
             let answer = turns.turn(by_thread, &turn);
             Box::pin(async move { answer })
         }),
+        ask_aside: None,
         chat_queue: queue.clone(),
         abort_signal: Some(controller.signal()),
         on_approval_request: (kind != "delegation").then(|| -> tb_engine_api::ApprovalHandler { Rc::new(|_| Box::pin(async { Ok(ApprovalDecision::Deny) })) }),

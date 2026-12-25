@@ -8,7 +8,6 @@ import {
   readFile,
   readlink,
   realpath,
-  rename,
   rm,
   symlink,
   writeFile,
@@ -24,12 +23,14 @@ import { DeepSeekAppTools, type DeepSeekAppToolBinding } from "./deepseek-app-to
 import type { DeepSeekConfigSource } from "../state/deepseek-config-source.js";
 import { DeepSeekDesktopSourceError } from "../runtime/deepseek-config-source.js";
 import { prepareDeepSeekHarnessPrivateProfile } from "./deepseek-harness-profile.js";
+import { DeepSeekHarnessExitedError } from "./deepseek-harness-failure.js";
 
 import {
   DeepSeekHarnessProtocolClient,
   type DeepSeekHarnessProtocolHandlers,
   type DeepSeekHarnessProtocolOptions,
 } from "./deepseek-harness-protocol.js";
+import { rename } from "../state/rename.js";
 
 export interface DeepSeekHarnessReadable {
   on(event: "data", listener: (chunk: Buffer | string) => void): this;
@@ -193,9 +194,9 @@ export class DeepSeekHarnessHost {
     return await this.appTools?.install(input) ?? false;
   }
 
-  async cancelPrompt(sessionId: string, sourceRpcId: string) {
+  async cancelPrompt(sessionId: string, sourceRpcId: string, keepGoal: boolean) {
     // Do not start a new native generation just to cancel work from a lost one.
-    return await this.appTools?.cancelPrompt(sessionId, sourceRpcId) ?? { outcome: "unsupported" as const };
+    return await this.appTools?.cancelPrompt(sessionId, sourceRpcId, keepGoal) ?? { outcome: "unsupported" as const };
   }
   async steerPrompt(input: import("./deepseek-app-tools.js").DeepSeekSteerInput) {
     // Never restart a native generation to deliver an old turn's instruction.
@@ -320,7 +321,7 @@ export class DeepSeekHarnessHost {
       void this.handleRuntimeFailure(
         generation,
         child,
-        new Error(
+        new DeepSeekHarnessExitedError(
           `DeepSeek Harness exited unexpectedly (code=${code ?? "null"}, signal=${signal ?? "none"})`,
         ),
         false,
@@ -1267,20 +1268,8 @@ export async function stopChild(child: DeepSeekHarnessChildProcess, timeoutMs: n
     child.once("close", onClose);
     child.once("error", onError);
 
-    try {
-      if (child.pid) {
-        // Enumerate descendants before terminating the root: DSH tools can
-        // otherwise become orphaned when the private Host shuts down.
-        killProcessTree(child.pid, { graceMs: timeoutMs });
-      } else if (!child.kill("SIGTERM")) {
-        finish();
-        return;
-      }
-    } catch {
-      finish();
-      return;
-    }
-    killTimer = setTimeout(() => {
+    const force = () => {
+      if (settled) return;
       try {
         child.kill("SIGKILL");
       } catch {
@@ -1289,7 +1278,23 @@ export async function stopChild(child: DeepSeekHarnessChildProcess, timeoutMs: n
       }
       forceTimer = setTimeout(finish, 250);
       forceTimer.unref?.();
-    }, timeoutMs);
+    };
+    if (child.pid) {
+      // The descendants come before the root: once it has gone, the tools of DSH
+      // can no longer be found, however long it took to list them.
+      void killProcessTree(child.pid, { graceMs: timeoutMs }).then(force);
+      return;
+    }
+    try {
+      if (!child.kill("SIGTERM")) {
+        finish();
+        return;
+      }
+    } catch {
+      finish();
+      return;
+    }
+    killTimer = setTimeout(force, timeoutMs);
     killTimer.unref?.();
   });
 }

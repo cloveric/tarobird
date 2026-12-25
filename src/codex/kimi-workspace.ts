@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { rename } from "../state/rename.js";
 
 const LEGACY_MANAGED_START = "<!-- TaroCub Kimi instructions: start -->";
 const LEGACY_MANAGED_END = "<!-- TaroCub Kimi instructions: end -->";

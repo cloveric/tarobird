@@ -11,9 +11,16 @@ use tb_js::{Map, Promise, Res, Value, json, re, time};
 use super::ClaudeStreamAdapter;
 use super::types::*;
 use crate::clock::now_ms;
-use crate::native_control::{CONTROL_ERROR, ControlFailure, is_rejected_control};
+use crate::native_control::{CLAUDE_USAGE_DETACHED, CONTROL_ERROR, ControlFailure, is_rejected_control};
 
 const GET_USAGE: &str = "get_usage";
+
+/// Of a `get_usage` answer only the figures are read. `skip_behaviors` spares the CLI the walk through all local
+/// transcripts (2.1.358: 0.3 s instead of 2 s at rest), and `detached` lets a prompt or an interrupt pass the
+/// question (started after 1 ms instead of 2 s). A CLI without `get_usage_detached_v1` ignores what it does not know.
+fn usage_fields() -> Map<String, Value> {
+    Map::from_iter(["skip_behaviors", "detached"].map(|name| (name.to_owned(), Value::Bool(true))))
+}
 
 pub(super) struct FastModeReceipt {
     model: Option<String>,
@@ -106,7 +113,7 @@ impl ClaudeStreamAdapter {
     /// One usage request. Asking is not use: the idle clock of a process that was idle is put back, so a reading
     /// never keeps a process alive. Only the CLI's own "Unsupported control request subtype" answer is remembered
     /// for the process; any other failure may be asked again.
-    async fn ask_usage(&self, worker: &WorkerRef, request: &'static str, timeout_ms: u64) -> Res<Value> {
+    async fn ask_usage(&self, worker: &WorkerRef, request: &'static str, timeout_ms: u64, fields: Map<String, Value>) -> Res<Value> {
         // A question is not use of the process, but sending it and receiving its answer both touch the activity
         // clock. It is put back right after the send, and again for an answer that comes promptly. An answer that is
         // minutes late leaves the clock at its arrival: a turn may have run meanwhile, and its time must not be undone.
@@ -116,7 +123,7 @@ impl ClaudeStreamAdapter {
                 worker.last_activity_at.set(idle_since);
             }
         };
-        let answer = worker.control.request(request, Map::new(), timeout_ms.max(1));
+        let answer = worker.control.request(request, fields, timeout_ms.max(1));
         put_back();
         let result = answer.await;
         if let Err(error) = &result
@@ -151,7 +158,7 @@ impl ClaudeStreamAdapter {
         if !self.usage_idle(&worker) || worker.quota.unasked.borrow().contains("get_context_usage") {
             return worker.quota.context.borrow().as_ref().filter(|(session, _)| *session == asked).map(|(_, usage)| usage.clone());
         }
-        let reply = self.ask_usage(&worker, "get_context_usage", CLAUDE_CONTEXT_ACK_TIMEOUT_MS).await.ok()?;
+        let reply = self.ask_usage(&worker, "get_context_usage", CLAUDE_CONTEXT_ACK_TIMEOUT_MS, Map::new()).await.ok()?;
         // A /clear or resume while the question was out: the answer is about the session before it.
         if worker.session() != asked {
             return None;
@@ -169,19 +176,27 @@ impl ClaudeStreamAdapter {
     }
 
     /// The process to ask for `get_usage`, among those started under the login `credential_revision` that have not
-    /// refused it: the idle one that worked last. Never one on a turn: Claude Code reads nothing else until it has
-    /// answered (5 to 21 s measured on 2.1.358), so a message, a withdrawal and Stop would all wait for the figures.
+    /// refused it: the idle one that worked last, or, when every process is on a turn, the busy one that worked last.
+    /// A busy one only if it lists the capability to answer apart from its other input: without it Claude Code reads
+    /// nothing else until it has answered (5 to 21 s measured), and a message, a withdrawal and Stop would all wait.
     fn usage_worker(&self, credential_revision: &str) -> Option<WorkerRef> {
-        let mut idle: Option<WorkerRef> = None;
+        let (mut idle, mut busy): (Option<WorkerRef>, Option<WorkerRef>) = (None, None);
         for worker in self.distinct_workers() {
-            if !self.usage_idle(&worker) || worker.quota.unasked.borrow().contains(GET_USAGE) || worker.quota.credential_revision != credential_revision {
+            if worker.retired.get() || worker.quota.unasked.borrow().contains(GET_USAGE) || worker.quota.credential_revision != credential_revision {
                 continue;
             }
-            if idle.as_ref().is_none_or(|best| worker.last_activity_at.get() > best.last_activity_at.get()) {
-                idle = Some(worker);
+            let best = if self.usage_idle(&worker) {
+                &mut idle
+            } else if worker.control.has(CLAUDE_USAGE_DETACHED) {
+                &mut busy
+            } else {
+                continue;
+            };
+            if best.as_ref().is_none_or(|best| worker.last_activity_at.get() > best.last_activity_at.get()) {
+                *best = Some(worker);
             }
         }
-        idle
+        idle.or(busy)
     }
 
     /// Asks a process for `get_usage`, once at a time, and keeps its answer whenever it arrives within
@@ -194,7 +209,8 @@ impl ClaudeStreamAdapter {
         let (this, asked) = (self.clone(), worker.clone());
         let question = Promise::start(async move {
             let entry = asked.quota.clone();
-            let answer = this.ask_usage(&asked, GET_USAGE, this.usage_late_ms).await.and_then(|reply| parse_claude_usage(Some(&reply), now_ms()));
+            let answer =
+                this.ask_usage(&asked, GET_USAGE, this.usage_late_ms, usage_fields()).await.and_then(|reply| parse_claude_usage(Some(&reply), now_ms()));
             // One question at a time: nothing else can have taken this slot meanwhile.
             entry.asking.take();
             let usage = answer?;

@@ -2,6 +2,7 @@ import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState
 import { Check, ChevronDown, ChevronRight, GitBranch } from "lucide-react";
 import type { Message } from "../../src/client-protocol/index.js";
 import type { HubConnection } from "./connection.js";
+import { isBotOnline } from "./bot-online.js";
 import { RunPresentation } from "./RunPresentation.js";
 import { RuntimeHostActiveContext } from "./RuntimeHost.js";
 import { useConnectionSelection } from "./connection-selection.js";
@@ -32,7 +33,7 @@ function Summary({ group }: { group: Group }) {
 
 export const BackgroundTaskGroup = memo(function BackgroundTaskGroup({ group, connection, focusRequest, original, locate }: { original?: Message; locate?: (conversationId: string, messageId: string) => void; focusRequest?: FocusRequest; group: Group; connection: HubConnection }) {
   useLocale(); const hostActive = useContext(RuntimeHostActiveContext);
-  const state = useConnectionSelection(connection, value => ({ online: value.state.status === "online" && !!value.state.bots.find(bot => bot.id === group.anchor.authorId)?.online, offset: value.state.serverTimeOffset ?? 0 }));
+  const state = useConnectionSelection(connection, value => ({ online: isBotOnline(value.state, group.anchor.authorId), offset: value.state.serverTimeOffset ?? 0 }));
   const backgroundSource = useMemo(() => group.anchor.replyTo && locate ? { original, open: () => locate(group.anchor.conversationId, group.anchor.replyTo!) } : undefined, [original, locate, group.anchor.conversationId, group.anchor.replyTo]);
   const counts = taskCounts(group), active = counts.running > 0;
   const viewKey = `${connection.identity.hubPublicKey}:${group.key}`, remembered = views.get(viewKey);
@@ -75,7 +76,7 @@ export const BackgroundTaskGroup = memo(function BackgroundTaskGroup({ group, co
 /** Observe actual rectangles inside this conversation's scrollport. Virtualized
  * unmounted cards count as offscreen; overscan alone never means visible. */
 export function BackgroundTaskDock({ groups, connection, viewport, active, locate, children }: { groups: Group[]; connection: HubConnection; viewport: RefObject<HTMLDivElement | null>; active: boolean; locate: (conversationId: string, messageId: string) => void; children?: (dock: ReactNode, hasActiveGroups: boolean) => ReactNode }) {
-  useLocale(); const state = useConnectionSelection(connection, value => ({ online: value.state.status === "online", bots: value.state.bots }));
+  useLocale(); const state = useConnectionSelection(connection, value => ({ status: value.state.status, bots: value.state.bots, dispatchWorkers: value.state.dispatchWorkers }));
   const running = groups.filter(group => taskCounts(group).running > 0), signature = running.map(group => group.anchor.id).join("\0");
   const [visible, setVisible] = useState<Set<string>>(() => new Set());
   useLayoutEffect(() => {
@@ -98,7 +99,7 @@ export function BackgroundTaskDock({ groups, connection, viewport, active, locat
     return () => { root.removeEventListener("scroll", schedule); window.removeEventListener("resize", schedule); resize.disconnect(); mutation.disconnect(); cancelAnimationFrame(frame); };
   }, [active, signature, viewport]);
   const offscreen = running.filter(group => !visible.has(group.anchor.id)), group = offscreen[0];
-  const online = state.online && !!state.bots.find(bot => bot.id === group?.anchor.authorId)?.online;
+  const online = isBotOnline(state, group?.anchor.authorId);
   const dock = active && group ? <button type="button" className="background-task-dock" aria-label={t("定位后台任务组")} onClick={() => locate(group.anchor.conversationId, group.anchor.id)}>
     <GitBranch size={14}/><span><small className="background-dock-scope">{t("本组")}</small>{online ? <Summary group={group}/> : t("后台任务状态待确认")}</span>
     {offscreen.length > 1 && <small>{t("另 {0} 组", offscreen.length - 1)}</small>}

@@ -1,15 +1,8 @@
 //! Short replies shared by the engines and the command handlers.
 use tb_engine_api::Locale;
-use tb_js::Res;
 use tb_js::string::{group_digits, to_fixed};
 
-use crate::markdown_chunks::chunk_markdown;
 use tb_locale::host_t;
-
-/// Bounded reply chunks preserve the existing shared command contract.
-pub fn chunk_reply_message(text: &str) -> Res<Vec<String>> {
-    chunk_markdown(text, 4000)
-}
 
 pub fn render_session_reset_message(repaired: bool, locale: Locale) -> String {
     let key =

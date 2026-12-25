@@ -64,6 +64,11 @@ if (fixtureQuery.get("shape") === "swarm") {
     updatedAt: Date.now(),
   };
 }
+if (swarm && fixtureQuery.has("asleep")) {
+  // agy after the end of a swarm turn: every member sleeps on the board until somebody names it.
+  for (const task of tasks) if (task.status === "running") task.swarmState = "waiting";
+  for (const member of swarm.members) if (member.state === "working") member.state = "waiting";
+}
 if (swarm && fixtureQuery.has("ended")) {
   swarm.active = false;
   stopScope = "foreground";
@@ -158,7 +163,7 @@ const hub = { identity: { hubPublicKey: "host", deviceId: "device" }, http: asyn
   return { supported: true, tasks: structuredClone(tasks), foregroundStopScope: stopScope, recovery, ...(swarm ? { swarm: structuredClone(swarm) } : {}) };
 } } as unknown as HubConnection;
 function Fixture() {
-  const [active, setActive] = useState(true), [online, setOnline] = useState(true), [scope, setScope] = useState("chat"), [activity, setActivity] = useState(swarm?.active ? "running" : "");
+  const [active, setActive] = useState(true), [online, setOnline] = useState(true), [scope, setScope] = useState("chat"), [activity, setActivity] = useState(swarm?.active && !fixtureQuery.has("asleep") ? "running" : "");
   const [openRequest, setOpenRequest] = useState(fixtureQuery.get("openTab") ? 1 : 0);
   const [openTab, setOpenTab] = useState<"tasks" | "board" | undefined>((fixtureQuery.get("openTab") as "tasks" | "board" | null) ?? undefined);
   const [draft, setDraft] = useState("");

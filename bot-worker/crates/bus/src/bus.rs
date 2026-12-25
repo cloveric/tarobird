@@ -9,8 +9,8 @@ use tb_board::board_service::BoardService;
 use tb_board::board_store::normalize_board_task_id;
 use tb_config::instance_config::{InstanceConfig, load_instance_config, resolve_instance_workspace_path};
 pub use tb_core_api::{ActiveRun, ApprovalInput, RequestApproval, RunController};
-use tb_core_api::{AgentBusRun, Bridge, Card, Channel, SendOptions, ServiceRuntime, TurnInput};
-use tb_engine_api::{ApprovalHandler, ApprovalRequest, EngineStreamEvent, EventSink, Locale, TaskNotification};
+use tb_core_api::{AgentBusRun, Bridge, BridgeOpenSide, Card, Channel, SendOptions, ServiceRuntime, TurnInput};
+use tb_engine_api::{ApprovalHandler, ApprovalRequest, Engine, EngineStreamEvent, EventSink, Locale, SideMessage, TaskNotification};
 use tb_engine_kit::env::Env;
 use tb_js::json::ValueExt;
 use tb_js::string::{join_present, trim};
@@ -27,7 +27,7 @@ use crate::crew_workflow::{CrewWorkflow, handle_crew_core_workflow};
 use crate::delegation_commands::handle_delegation_core_command;
 use crate::delegation_plan::delegation_command;
 use crate::mini_bus_commands::handle_mini_bus_core_command;
-use crate::turn_bookkeeping::{CommandContext, CommandMessage, HandleAuthorizedMessage, OnHandleOutcome, SendMessage};
+use crate::turn_bookkeeping::{AskAside, CommandContext, CommandMessage, HandleAuthorizedMessage, OnHandleOutcome, SendMessage};
 use tb_cards::background_task_notice::{background_task_body, background_task_context, background_task_reply_to};
 use tb_cards::board_card::{BoardTaskCardInput, render_core_board_task_card};
 use tb_cards::scoped_run_presentation::{ScopedRunContext, ScopedRunOptions, create_scoped_run_presentation, finish_scoped_run_presentation};
@@ -220,6 +220,7 @@ impl Request {
                 let bridge = bridge.clone();
                 Box::pin(async move { bridge.handle_authorized_message(turn).await })
             }),
+            ask_aside: None,
             chat_queue: self.input.runtime.chat_queue.clone(),
             abort_signal,
             on_approval_request: None,
@@ -243,6 +244,35 @@ impl Request {
             adjust(&mut turn);
             let bridge = request.input.bridge.clone();
             Box::pin(async move { bridge.handle_authorized_message(turn).await })
+        })
+    }
+
+    /// omp has a native /btw, answered in the process of the conversation. A fresh session would know nothing of it.
+    fn omp_aside(self: &Rc<Self>, on_engine_event: EventSink, abort_signal: AbortSignal) -> AskAside {
+        let request = self.clone();
+        Rc::new(move |text| {
+            let (request, on_engine_event, abort_signal) = (request.clone(), on_engine_event.clone(), abort_signal.clone());
+            Box::pin(async move {
+                let normalized = &request.normalized;
+                let opened = request.input.bridge.open_side_session(BridgeOpenSide {
+                    chat_id: normalized.bridge_chat_id,
+                    user_id: normalized.bridge_user_id,
+                    chat_type: "bus".to_owned(),
+                    conversation_key: normalized.conversation_key.clone(),
+                    workspace_override: normalized.workspace_override.clone().or_else(|| request.workspace()),
+                    inherit_tools: false,
+                    locale: Some(request.locale),
+                    abort_signal: Some(abort_signal.clone()),
+                });
+                let side = match opened.await {
+                    Err(error) if error.message() == "no_main_session" => return Ok(None),
+                    side => side?,
+                };
+                let question = SideMessage { text, attachments: Vec::new(), app_platform_tools: None, turn_instructions: None, on_engine_event, abort_signal };
+                let answer = side.send(question).await;
+                side.dispose().await?;
+                answer.map(Some)
+            })
         })
     }
 
@@ -537,6 +567,9 @@ async fn delegation(input: BusCommandInput, agent_bus_members: Option<&[String]>
             turn.session_id_override = Some(format!("tarobot-bus-{}", hash::uuid()));
         }
     });
+    if request.config.engine == Engine::Omp {
+        context.ask_aside = context.on_engine_event.clone().map(|on_engine_event| request.omp_aside(on_engine_event, controller.signal()));
+    }
 
     let _slot = claim_for_command(&input, normalized, &controller);
     handle_delegation_core_command(&context, agent_bus_members.filter(|_| in_run)).await

@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { open, rename, unlink } from "node:fs/promises";
+import { open, unlink } from "node:fs/promises";
 import { withFileMutex } from "../state/file-mutex.js";
 import { readHostWidgetPolicy, widgetPolicyFile, WidgetPolicyReadError, type HostWidgetPolicy } from "../runtime/widget-policy.js";
 import { widgetSettingsUpdateSchema, type WidgetSettingsState, type WidgetSettingsUpdate } from "../client-protocol/widget-settings.js";
 import { HubError } from "./store.js";
+import { rename } from "../state/rename.js";
 
 export class HubWidgetSettings {
   constructor(readonly hostDir: string) {}

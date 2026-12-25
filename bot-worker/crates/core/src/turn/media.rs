@@ -4,13 +4,13 @@ use std::rc::Rc;
 
 use tb_core_api::{ActiveRun, TranscribeMedia, TranscribeOptions};
 use tb_js::string::{head16, trim};
-use tb_js::{JsError, Res, bail, obj, path, re};
+use tb_js::{JsError, Res, obj, path, re};
 use tb_locale::core_locale::{TranscriptionFailure, render_core_audio_transcription_failure};
 use tb_locale::host_t;
 use tb_media::asr_cloud::{TranscribeMediaOptions, is_cloud_asr_cancelled_error, is_cloud_asr_required_error};
 use tb_media::media_transcript::{format_bridge_media_transcript, format_bridge_partial_media_transcript, partial_media_transcription};
 use tb_media::message_normalizer::AttachmentKind;
-use tb_media::shared_local_asr::{is_no_local_speech_error, is_qing_yu_unavailable_error};
+use tb_media::shared_local_asr::{is_no_local_speech_error, is_qing_yu_unavailable_error, no_local_speech_error};
 use tb_media::video_input::{PreparedVideoInput, VideoInputMode, VideoInputOptions, format_prepared_video_input};
 use tb_media::voice::{TranscribeVoice, VoiceOptions, create_default_transcribe_voice, is_missing_speech_converter_error};
 use tb_state::timeline_log::TimelineEventType;
@@ -30,7 +30,7 @@ pub(super) fn is_video_core_media(downloaded: &DownloadedCoreAttachment) -> bool
 /// The transcriber of this host. Its local settings are read once.
 fn default_transcribe_media(path: String, options: TranscribeOptions) -> tb_js::promise::LocalFuture<'static, Res<String>> {
     thread_local!(static TRANSCRIBE: TranscribeVoice = create_default_transcribe_voice(VoiceOptions::default()));
-    let TranscribeOptions { message_text, media_kind, state_dir, reuse, abort_signal } = options;
+    let TranscribeOptions { message_text, media_kind, state_dir, reuse, abort_signal, answers_failure: _ } = options;
     TRANSCRIBE.with(Rc::clone)(path, TranscribeMediaOptions { message_text, media_kind, state_dir, reuse, abort_signal })
 }
 
@@ -135,6 +135,9 @@ impl Turn {
             // transcription: without this the child ran to its wall clock while
             // the chat's queue slot stayed held and the stop reported success.
             abort_signal: Some(self.signal.clone()),
+            // A genuine voice message has nothing but its words: a failure ends
+            // the turn, with the reason as the reply.
+            answers_failure: !video && kind != AttachmentKind::File,
         };
         let transcript = transcribe(media.local_path.clone(), options).await?;
         if !trim(&transcript).is_empty() {
@@ -144,7 +147,7 @@ impl Turn {
         } else if !video {
             // An empty voice transcript has no usable engine input. Use the
             // existing failure path instead of dispatching an empty turn.
-            bail!("empty_voice_transcript");
+            return Err(no_local_speech_error());
         }
         Ok(())
     }

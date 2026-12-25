@@ -274,6 +274,7 @@ impl Adapter {
             plan_mode_requested: Cell::new(false),
             announce_session: Cell::new(false),
             turn: Field::default(),
+            stopped_message_id: Field::default(),
             reserved: Cell::new(false),
             last_turn_handler: Field::default(),
             swarm: RefCell::default(),

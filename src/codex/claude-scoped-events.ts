@@ -15,7 +15,7 @@ export type ClaudeScope = {
   seenFrames: Set<string>; deliveries: Set<Promise<void>>;
 };
 type Frame = { type?: string; uuid?: string; event?: unknown; result?: string; is_error?: boolean;
-  message?: { id?: string; content?: Array<{ type?: string; id?: string; name?: string; input?: unknown; text?: string; thinking?: string; tool_use_id?: string; content?: unknown; is_error?: boolean }> };
+  message?: { id?: string; content?: string | Array<{ type?: string; id?: string; name?: string; input?: unknown; text?: string; thinking?: string; tool_use_id?: string; content?: unknown; is_error?: boolean }> };
   tool_use_result?: unknown;
 };
 const MAX_SCOPES = 128, MAX_DEPTH = 8, MAX_PARTIAL = 65536;

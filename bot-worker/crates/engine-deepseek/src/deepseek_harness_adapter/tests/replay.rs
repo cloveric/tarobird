@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use tb_engine_api::errors::failed_turn_usage;
+use tb_engine_api::errors::{IncompleteReason, failed_turn_usage, incomplete_details};
 use tb_engine_api::{
     AppPlatformTools, ApprovalDecision, ApprovalHandler, ApprovalRequest, ClearGoal, EngineAdapter, EventSink, GoalWatchMode, HistoryChange, HistoryResult,
     HistoryState, HistoryStateInput, QuotaOptions, SetGoal, SteerInput, UserMessageInput, WatchGoal, with_delta,
@@ -566,6 +566,15 @@ impl Replay {
                     let result = own.stop_task(&first, &text("taskId").unwrap(), text("sourceInputId").as_deref()).await;
                     result.map(|result| serde_json::to_value(result).unwrap())
                 }
+                "stopBackgroundWork" => {
+                    let scope = text("scope").map(|scope| match scope.as_str() {
+                        "swarm" => "swarm",
+                        "conversation" => "conversation",
+                        _ => "all",
+                    });
+                    let stopped = own.stop_background_work(&first, StopBackground { locale: None, scope }).await;
+                    stopped.map(|result| obj! { "stopped": result.stopped, "summary" ?: result.summary })
+                }
                 "validateExternalSession" => {
                     let info = own.validate_external_session(&first, text("workspaceOverride").as_deref()).await;
                     info.map(|info| serde_json::to_value(info).unwrap())
@@ -777,11 +786,15 @@ fn described(error: &JsError) -> Value {
             "retryAfterMs" ?: receipt.retry_after_ms, "usage" ?: receipt.usage.clone().map(|usage| serde_json::to_value(usage).unwrap()),
         }
     });
+    let incomplete = incomplete_details(error).map(|details| match details.reason {
+        IncompleteReason::Placeholder => "placeholder",
+        IncompleteReason::Interrupted => "interrupted",
+    });
     obj! {
         "name": error.name(),
         "message": error.message(),
         "code" ?: error.code(),
-        "reason" ?: error.get("reason"),
+        "reason" ?: error.get("reason").or_else(|| incomplete.map(Value::from)),
         "method" ?: error.get("method"),
         "details" ?: error.data::<RpcFailure>().and_then(|failure| failure.details.clone()),
         "receipt" ?: receipt,
@@ -867,11 +880,12 @@ impl DeepSeekHarnessGateway for Gateway {
         });
         Ok(answer.await?.as_bool() == Some(true))
     }
-    async fn cancel_prompt(&self, session_id: &str, source_rpc_id: &str) -> Res<DeepSeekPromptStop> {
+    async fn cancel_prompt(&self, session_id: &str, source_rpc_id: &str, keep_goal: bool) -> Res<DeepSeekPromptStop> {
         if !self.cancels {
             return Ok(DeepSeekPromptStop::Unsupported);
         }
-        let answer = self.ask("@cancelPrompt", json!({ "sessionId": session_id, "sourceRpcId": source_rpc_id })).await?;
+        let payload = json!({ "sessionId": session_id, "sourceRpcId": source_rpc_id, "keepGoal": keep_goal });
+        let answer = self.ask("@cancelPrompt", payload).await?;
         DeepSeekPromptStop::of(Some(&answer))
     }
     fn steers_prompts(&self) -> bool {

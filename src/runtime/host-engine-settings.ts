@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants, openSync, closeSync, fstatSync, lstatSync, readSync } from "node:fs";
-import { open, rename, unlink } from "node:fs/promises";
+import { open, unlink } from "node:fs/promises";
 import path from "node:path";
 import { finishScan, finishScanAsync, type ExecutableScan } from "./executable-scan.js";
 import { z } from "zod";
@@ -33,6 +33,7 @@ import {
   readWindowsPathEntries,
   setCanonicalWindowsPath,
 } from "./windows-registry-path.js";
+import { rename } from "../state/rename.js";
 
 export const ENGINE_COMMANDS = { codex: "codex", claude: "claude", antigravity: "agy", kimi: "kimi", deepseek: "dsh", pi: "pi", omp: "omp", opencode: "opencode" } as const;
 export const ENGINE_ENV_KEYS = { codex: "CODEX_EXECUTABLE", claude: "CLAUDE_EXECUTABLE", antigravity: "ANTIGRAVITY_EXECUTABLE", kimi: "KIMI_EXECUTABLE", deepseek: "DSH_EXECUTABLE", pi: "PI_EXECUTABLE", omp: "OMP_EXECUTABLE", opencode: "OPENCODE_EXECUTABLE" } as const;

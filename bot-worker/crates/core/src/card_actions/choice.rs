@@ -192,7 +192,7 @@ pub(super) async fn handle_choice(
         format!("choice_value: {choice_value}"),
         "</lark_card_action>".to_owned(),
         String::new(),
-        host_t!(locale, "用户点击了飞书卡片按钮：{0}", label),
+        host_t!(locale, "用户点击了卡片按钮：{0}", label),
         format!("value: {choice_value}"),
     ]
     .join("\n");

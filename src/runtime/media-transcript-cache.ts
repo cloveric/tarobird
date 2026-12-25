@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
-import { lstat, mkdir, open, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { withFileMutex } from "../state/file-mutex.js";
+import { rename } from "../state/rename.js";
 
 const MAX_BYTES = 1024 * 1024, TTL = 24 * 60 * 60 * 1000, MAX_ENTRIES = 128;
 const lastPruned = new Map<string, number>();

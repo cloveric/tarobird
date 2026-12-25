@@ -387,7 +387,12 @@ export class FakePiProcess extends EventEmitter {
       }
       case "compact": this.send({ type: "compaction_start", reason: "manual" }); this.send({ type: "compaction_end", reason: "manual", aborted: false, willRetry: false, errorMessage: "Nothing to compact (session too small)" }); this.fail(command, "Nothing to compact (session too small)"); return;
       case "bash": this.send({ type: "bash_execution_update", id: command.id, delta: "out\n" }); this.respond(command, { output: "out\n", exitCode: 0, cancelled: false, truncated: false }); return;
-      case "export_html": this.respond(command, { path: String(command.outputPath ?? "/synthetic/export.html") }); return;
+      case "export_html": {
+        // As Pi writes it: the whole session as base64 JSON inside the page.
+        const file = String(command.outputPath ?? "/synthetic/export.html"), session = Buffer.from(JSON.stringify({ entries: this.entries, systemPrompt: "Synthetic" })).toString("base64");
+        if (command.outputPath) writeFileSync(file, `<html><script id="session-data" type="application/json">${session}</script></html>`);
+        this.respond(command, { path: file }); return;
+      }
       case "set_steering_mode": this.state.steeringMode = command.mode; this.respond(command); return;
       case "set_follow_up_mode": this.state.followUpMode = command.mode; this.respond(command); return;
       case "set_auto_compaction": this.state.autoCompactionEnabled = command.enabled; this.respond(command); return;

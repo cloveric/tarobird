@@ -106,6 +106,7 @@ export async function renderCoreConfigCard(input: CoreConfigCardContext): Promis
   const requiresMention = input.bridgeChatType === "group"
     ? (channelProfile() === "gateway" || input.requireMentionInGroup !== false) && !groupState.listenAll
     : true;
+  const fastMode = cfg.engine === "claude" ? "Claude Fast Mode" : cfg.engine === "codex" ? "Codex Fast Mode" : undefined;
   const fastSummary = cfg.engine === "codex" && effectiveCodexTier === "ultrafast"
     ? "Ultrafast"
     : cfg.engine === "codex" && effectiveCodexTier === "flex"
@@ -119,7 +120,7 @@ export async function renderCoreConfigCard(input: CoreConfigCardContext): Promis
     `- ${labels.engine}: ${cfg.engine}`,
     `- ${labels.model}: ${modelLabel}`,
     `- ${labels.effort}: ${effortLabel}`,
-    `- ${labels.fast}: ${fastSummary}`,
+    fastMode ? `- ${fastMode}: ${fastSummary}` : undefined,
     `- ${labels.yolo}: ${approvalMode}`,
     `- ${labels.locale}: ${input.locale}`,
     `- ${labels.access}: ${channelProfile() === "gateway" ? hostT(input.locale, "Hub 已配对设备与会话成员") : accessState ? labels.accessSummary(accessState.pairedUsers.length, accessState.allowlist.length) : labels.defaultValue}`,
@@ -145,10 +146,10 @@ export async function renderCoreConfigCard(input: CoreConfigCardContext): Promis
         button(optionLabel(labels.omp, cfg.engine === "omp", labels), "engine", "omp", input, cfg.engine === "omp" ? "primary" : "default"),
       ]),
     ]),
-    section(labels.speedSection, [
+    ...(fastMode ? [section(labels.speedSection, [
       button(optionLabel(labels.fastOn, fastOn, labels), "fast", "on", input, fastOn ? "primary" : "default"),
       button(optionLabel(labels.fastOff, !fastOn, labels), "fast", "off", input, !fastOn ? "primary" : "default"),
-    ]),
+    ])] : []),
     section(labels.approvalSection, [
       ...(cfg.engine === "pi" || cfg.engine === "omp" || cfg.engine === "opencode" ? [] : [button(optionLabel(labels.yoloOn, resolvedApprovalMode === "full-auto", labels), "yolo", "on", input, resolvedApprovalMode === "full-auto" ? "primary" : "default")]),
       button(optionLabel(labels.yoloOff, resolvedApprovalMode === "normal", labels), "yolo", "off", input, resolvedApprovalMode === "normal" ? "primary" : "default"),
@@ -704,7 +705,6 @@ function coreConfigLabels(locale: Locale): {
   engine: string;
   model: string;
   effort: string;
-  fast: string;
   yolo: string;
   locale: string;
   group: string;
@@ -755,7 +755,6 @@ function coreConfigLabels(locale: Locale): {
     engine: hostT(locale, "引擎"),
     model: hostT(locale, "模型"),
     effort: hostT(locale, "推理强度"),
-    fast: "Codex Fast Mode",
     yolo: "YOLO",
     locale: hostT(locale, "语言"),
     group: hostT(locale, "群聊"),

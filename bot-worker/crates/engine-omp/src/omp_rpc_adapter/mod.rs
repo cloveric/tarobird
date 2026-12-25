@@ -72,6 +72,12 @@ const DEFAULT_CANCEL_GRACE_MS: u64 = 5_000;
 const DEFAULT_IDLE_WORKER_TTL_MS: u64 = 15 * 60_000;
 const DEFAULT_IDLE_SWEEP_INTERVAL_MS: u64 = 60_000;
 
+/// omp goes on with a goal by itself only when this setting names RPC hosts. Only the process that works on a goal gets
+/// it: any other that opens a session with an unfinished goal must not start working. The owner's settings stay as they are.
+const OMP_GOAL_CONFIG: &str = "goal:\n  continuationModes: [interactive, rpc]\n";
+const OMP_GOAL_WAIT_MS: u64 = 50;
+const OMP_GOAL_BLOCKED: &str = "This OMP session still has work in the background. Send /goal again when it has finished";
+const OMP_SESSION_IN_USE: &str = "This OMP session is still working in another conversation. Send the message again when it has finished";
 const OMP_FOLDERS_IN_USE: &str = "This OMP session is still working with other project folders. Send the message again when it has finished";
 const OMP_OTHER_WORKSPACE: &str = "OMP session is open in another workspace";
 const OMP_TURN_IN_FLIGHT: &str = "omp session already has an in-flight turn";

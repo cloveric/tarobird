@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   botWorkspaceErrorSchema,
@@ -9,6 +9,7 @@ import {
 } from "../client-protocol/saved-workspaces.js";
 import { ConfigFileSchema, type ConfigFile } from "../state/config-file-schema.js";
 import { withFileMutex } from "../state/file-mutex.js";
+import { rename } from "../state/rename.js";
 
 async function readConfig(file: string): Promise<ConfigFile> {
   try {

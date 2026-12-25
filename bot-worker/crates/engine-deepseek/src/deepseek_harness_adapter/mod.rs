@@ -38,11 +38,12 @@ use indexmap::{IndexMap, IndexSet};
 use parse::Job;
 pub use parse::deepseek_transient_retry_reason;
 use projections::SessionValues;
-use state::{Claim, GoalBudget, GoalWatcher, PendingTurn, Routing, Subagent, SubagentCall, TaskTokens};
+use state::{BackgroundTurn, Claim, GoalBudget, GoalWatcher, ModelGoal, PendingTurn, Routing, Subagent, SubagentCall, TaskTokens};
 use tb_config::deepseek_config_source::DeepSeekConfigSource;
 use tb_engine_api::{
     AdapterResponse, ClearGoal, ContextUsage, EngineAdapter, ExternalSession, HistoryChange, HistoryResult, HistoryState, HistoryStateInput, InstructionMode,
-    Method, QuotaOptions, QuotaResult, SetGoal, SteerInput, TaskControlResult, TaskSnapshot, ThreadGoalResponse, UserMessageInput, WatchGoal,
+    Method, QuotaOptions, QuotaResult, SetGoal, SteerInput, StopBackground, StopBackgroundResult, TaskControlResult, TaskSnapshot, ThreadGoalResponse,
+    UserMessageInput, WatchGoal,
 };
 use tb_engine_kit::Env;
 use tb_engine_kit::engine_timeouts::ENGINE_DEFAULT_INACTIVITY_TIMEOUT_MS;
@@ -93,7 +94,8 @@ pub trait DeepSeekHarnessGateway {
     async fn install_app_tools(&self, input: DeepSeekAppToolBinding) -> Res<bool> {
         Ok(false)
     }
-    async fn cancel_prompt(&self, session_id: &str, source_rpc_id: &str) -> Res<DeepSeekPromptStop> {
+    /// `keep_goal`: a goal the App follows goes on after the stopped turn.
+    async fn cancel_prompt(&self, session_id: &str, source_rpc_id: &str, keep_goal: bool) -> Res<DeepSeekPromptStop> {
         Ok(DeepSeekPromptStop::Unsupported)
     }
     /// Whether `steer_prompt` is there at all.
@@ -135,8 +137,8 @@ impl DeepSeekHarnessGateway for DeepSeekHarnessHost {
     async fn install_app_tools(&self, input: DeepSeekAppToolBinding) -> Res<bool> {
         self.install_app_tools(input).await
     }
-    async fn cancel_prompt(&self, session_id: &str, source_rpc_id: &str) -> Res<DeepSeekPromptStop> {
-        self.cancel_prompt(session_id, source_rpc_id).await
+    async fn cancel_prompt(&self, session_id: &str, source_rpc_id: &str, keep_goal: bool) -> Res<DeepSeekPromptStop> {
+        self.cancel_prompt(session_id, source_rpc_id, keep_goal).await
     }
     fn steers_prompts(&self) -> bool {
         true
@@ -232,6 +234,9 @@ struct Adapter {
     active_sessions: RefCell<HashSet<String>>,
     pending_turns: RefCell<IndexMap<String, Rc<PendingTurn>>>,
     goal_watchers: RefCell<IndexMap<String, Rc<GoalWatcher>>>,
+    background_turns: RefCell<IndexMap<String, Rc<BackgroundTurn>>>,
+    /// The goal the model set or resumed in a user's turn.
+    model_goals: RefCell<HashMap<String, Rc<ModelGoal>>>,
     /// Native cancellation is session-scoped. Fence new foreground admissions
     /// across goal clear/cancel so a delayed cancel cannot hit a new user turn.
     goal_clears: RefCell<HashMap<String, Promise<Cleared>>>,
@@ -252,6 +257,8 @@ struct Adapter {
     /// The last frame of each session still being handled.
     event_chains: RefCell<HashMap<String, Promise<()>>>,
     buffered_frames: RefCell<Vec<ServerRequest>>,
+    /// Their turns failed when the engine died; what it still wrote about them is read once it is back.
+    lost_sessions: RefCell<IndexSet<String>>,
     /// Which field name for attachments this harness takes, once known.
     command_attachment_field: Cell<Option<&'static str>>,
     harness_users: Cell<usize>,
@@ -299,6 +306,8 @@ impl DeepSeekHarnessAdapter {
             active_sessions: RefCell::default(),
             pending_turns: RefCell::default(),
             goal_watchers: RefCell::default(),
+            background_turns: RefCell::default(),
+            model_goals: RefCell::default(),
             goal_clears: RefCell::default(),
             routing: RefCell::default(),
             event_seqs: RefCell::default(),
@@ -315,6 +324,7 @@ impl DeepSeekHarnessAdapter {
             budget_pauses: RefCell::default(),
             event_chains: RefCell::default(),
             buffered_frames: RefCell::default(),
+            lost_sessions: RefCell::default(),
             command_attachment_field: Cell::new(None),
             harness_users: Cell::new(0),
             idle_epoch: Cell::new(0),
@@ -373,6 +383,10 @@ impl Adapter {
         self.goal_watchers.borrow().values().cloned().collect()
     }
 
+    fn background_turn(&self, session_id: &str) -> Option<Rc<BackgroundTurn>> {
+        self.background_turns.borrow().get(session_id).cloned()
+    }
+
     fn subagent(&self, child_id: &str) -> Option<Rc<Subagent>> {
         self.subagents.borrow().get(child_id).cloned()
     }
@@ -396,6 +410,7 @@ impl EngineAdapter for DeepSeekHarnessAdapter {
                 | Method::SteerActiveTurn
                 | Method::ListTasks
                 | Method::StopTask
+                | Method::StopBackgroundWork
                 | Method::ValidateExternalSession
                 | Method::ListExternalSessions
                 | Method::GetContextUsage
@@ -447,6 +462,10 @@ impl EngineAdapter for DeepSeekHarnessAdapter {
 
     async fn stop_task(&self, session_id: &str, task_id: &str, source_input_id: Option<&str>) -> Res<TaskControlResult> {
         Ok(self.0.stop_task(session_id, task_id, source_input_id).await)
+    }
+
+    async fn stop_background_work(&self, session_id: &str, input: StopBackground) -> Res<StopBackgroundResult> {
+        self.0.stop_background_work(session_id, input).await
     }
 
     async fn validate_external_session(&self, session_id: &str, workspace_override: Option<&str>) -> Res<Option<ExternalSession>> {

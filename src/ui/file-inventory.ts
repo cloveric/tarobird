@@ -7,7 +7,6 @@ import {
   opendir,
   readFile,
   realpath,
-  rename,
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
@@ -16,6 +15,7 @@ import { withFileMutex } from "../state/file-mutex.js";
 import { STATE_DIR_MODE, STATE_FILE_MODE } from "../state/state-permissions.js";
 import { loadInstanceConfig, resolveInstanceWorkspacePath } from "../state/instance-config.js";
 import { listCctbInstances, resolveCctbRoot, type IsProcessAlive } from "./instance-discovery.js";
+import { rename } from "../state/rename.js";
 
 export const FILE_UNIT_CATEGORIES = [
   "browser",

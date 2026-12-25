@@ -496,6 +496,8 @@ describe("ProcessCodexAdapter", () => {
     const promise = adapter.sendUserMessage("telegram-12345", {
       text: "Delete the temporary file",
       files: ["notes.txt"],
+      instructions: "Private channel contract",
+      turnInstructions: "Private turn guidance",
       workspaceOverride: "/tmp/workspace",
       onApprovalRequest: async (request) => {
         approvals.push(request);

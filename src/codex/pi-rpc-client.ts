@@ -361,15 +361,16 @@ export interface PiCatalogSnapshot {
 /**
  * Read the native model catalog with a short-lived `--no-session` process.
  * It never switches models or writes a session. `timeoutMs` bounds the whole
- * call, including process startup. Extension dialogs are cancelled: a catalog
- * read cannot consent to anything.
+ * call, including process startup: about two seconds, several times that when
+ * the computer is busy or every engine starts at once. Extension dialogs are
+ * cancelled: a catalog read cannot consent to anything.
  */
 export async function queryPiCatalog(input: {
   launch: PiLaunchSpec; cwd: string; env: NodeJS.ProcessEnv;
   extraArgs?: string[]; signal?: AbortSignal; timeoutMs?: number;
   spawnFn?: PiSpawn; killProcessTreeFn?: (pid: number | undefined) => void | Promise<void>;
 }): Promise<PiCatalogSnapshot> {
-  const timeoutMs = input.timeoutMs ?? 4_000;
+  const timeoutMs = input.timeoutMs ?? 15_000;
   const deadline = Date.now() + timeoutMs;
   const remaining = () => Math.max(1, deadline - Date.now());
   input.signal?.throwIfAborted();

@@ -31,6 +31,12 @@ export function findCatalogExecutable(command: string, env: NodeJS.ProcessEnv): 
   return finishScanAsync(scanEngineExecutable(command, env, process.platform));
 }
 
+/** A file as it is now; any change of it gives another value. */
+export function fileSignature(file: string): unknown {
+  try { const info = statSync(file); return [file, info.size, info.mtimeMs, info.ctimeMs, info.ino]; }
+  catch { return [file, null]; }
+}
+
 /** The executable that would run, through symlinks, so an upgrade or a moved
  * install is a new entry. A Windows wrapper (npm's, DeepSeek Desktop's) does
  * not change on upgrade; what it starts does. */
@@ -38,10 +44,6 @@ export function executableSignature(command: string, env: NodeJS.ProcessEnv): un
   const resolved = resolveEngineExecutable(command, env);
   if (!resolved) return [command, null];
   let real = resolved; try { real = realpathSync(resolved); } catch { /* keep the resolved path */ }
-  const signature = (file: string) => {
-    try { const info = statSync(file); return [file, info.size, info.mtimeMs, info.ctimeMs, info.ino]; }
-    catch { return [file, null]; }
-  };
   const started: string[] = [];
   if (process.platform === "win32" && /\.cmd$/i.test(resolved)) {
     const desktop = deepseekDesktopLauncher(resolved), entry = desktop ? undefined : npmShimEntrypoint(resolved);
@@ -49,7 +51,7 @@ export function executableSignature(command: string, env: NodeJS.ProcessEnv): un
     if (desktop) started.push(desktop.executable, desktop.entrypoint.slice(0, desktop.entrypoint.indexOf("app.asar") + "app.asar".length));
     if (entry) started.push(entry);
   }
-  return [signature(real), ...started.map(signature)];
+  return [fileSignature(real), ...started.map(fileSignature)];
 }
 
 // Identify the process we actually started, independent of the profile source

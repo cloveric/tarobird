@@ -169,7 +169,11 @@ pub struct LocalSessionCommand {
 }
 
 /// Whether the text was one of the three commands.
-pub async fn handle_local_session_core_command(input: LocalSessionCommand) -> Res<bool> {
+pub async fn handle_local_session_core_command(mut input: LocalSessionCommand) -> Res<bool> {
+    // omp has /new and /clear only in its terminal. As a message they would reach the model, which then claims to have done it.
+    if input.engine == Engine::Omp && re!(r"^\/(?:new|clear)$", "i").test(trim(&input.message.text)) {
+        input.message.text = "/reset".to_owned();
+    }
     if !re!(r"^\/(?:reset|resume|detach)(?:@\w+)?(?:\s|$)", "i").test(trim(&input.message.text)) {
         return Ok(false);
     }

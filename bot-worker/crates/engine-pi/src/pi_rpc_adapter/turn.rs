@@ -120,14 +120,16 @@ impl Adapter {
                 let (adapter, turn, text, gate) = (self.clone(), turn.clone(), text.to_owned(), runtime.gate);
                 async move { Ok(adapter.run_native_command(&turn, &text, gate).await) }
             };
-            if let PiNativeCommandResult::Handled { text, session_id: replaced } = turn.unless_stopped(handled).await? {
+            if let PiNativeCommandResult::Handled { text, session_id: replaced, file } = turn.unless_stopped(handled).await? {
                 self.throw_if_stopped(turn)?;
                 let current = replaced.unwrap_or_else(|| turn.worker().session_id());
                 if current != session_id {
                     turn.unless_stopped(turn.emit(session_event(&current))).await?;
                 }
                 let shown = self.shown_not_executed(&text, input.locale);
-                let parts: Vec<&str> = [defaults_notice.as_str(), &shown].into_iter().filter(|part| !part.is_empty()).collect();
+                // The Host delivers what a reply names this way, as it does for files a model made.
+                let delivery = file.map(|file| format!("[send-file:{file}]")).unwrap_or_default();
+                let parts: Vec<&str> = [defaults_notice.as_str(), &shown, &delivery].into_iter().filter(|part| !part.is_empty()).collect();
                 let text = self.with_extension_error_notice(turn, parts.join("\n\n"));
                 turn.unless_stopped(turn.emit(result_event(&text, &current))).await?;
                 // What was pushed while that was handled.

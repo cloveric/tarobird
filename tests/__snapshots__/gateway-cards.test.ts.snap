@@ -2243,7 +2243,7 @@ exports[`Gateway card translation > translates actual config, board, status, res
 - 引擎: claude
 - 模型: 默认（Claude CLI 默认；未设置 --model 覆盖）
 - 推理强度: 默认（Claude CLI 默认；未设置 --effort 覆盖）
-- Codex Fast Mode: 关闭
+- Claude Fast Mode: 关闭
 - YOLO: unsafe/bypass
 - 语言: zh
 - 访问: 0 个配对用户，0 个白名单用户

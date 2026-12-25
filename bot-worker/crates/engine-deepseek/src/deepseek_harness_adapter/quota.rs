@@ -135,6 +135,15 @@ impl Adapter {
         result(revision, unavailable(reason))
     }
 
+    /// Whether the engine has a DeepSeek API key, wherever it keeps it. It only tells that there is one.
+    async fn knows_api_key(&self, signal: &AbortSignal) -> bool {
+        let (gateway, own_signal) = (self.gateway().clone(), signal.clone());
+        let request = json!({ "refs": ["DEEPSEEK_API_KEY"] });
+        let asked = Promise::start(async move { gateway.request("credentials.describe", request, Some(&own_signal)).await });
+        let known = wait_for_operation_or_abort(asked, signal).await.unwrap_or_default();
+        known.prop("DEEPSEEK_API_KEY").and_then(|key| key.prop("configured")) == Some(&Value::Bool(true))
+    }
+
     /// Query DeepSeek Platform recharge and bonus wallet balances via the existing private `dsh web`
     /// service (`account.getBalance`). Never reads credentials directly or sends model messages.
     pub(super) async fn get_account_quota(&self, options: QuotaOptions) -> Res<QuotaResult> {
@@ -220,6 +229,8 @@ impl Adapter {
         let (gateway, own_signal) = (self.gateway().clone(), signal.clone());
         let asked = Promise::start(async move { gateway.request("account.getBalance", request, Some(&own_signal)).await });
         let outcome = wait_for_operation_or_abort(asked, &signal).await?;
+        // No Platform account, so no balance: the engine may still answer with an API key it keeps itself.
+        let has_api_key = before.has_api_key || outcome.is_null() && self.knows_api_key(&signal).await;
         if let Some(ended) = ended() {
             return Ok(ended);
         }
@@ -227,7 +238,7 @@ impl Adapter {
         if after.revision != revision {
             return Ok(self.drop_quota(after.revision, "auth_changed"));
         }
-        let snapshot = parse_deepseek_account_balance(Some(&outcome), now_ms(), after.has_api_key)?;
+        let snapshot = parse_deepseek_account_balance(Some(&outcome), now_ms(), has_api_key)?;
         Ok(self.store_quota(after.revision, snapshot))
     }
 }

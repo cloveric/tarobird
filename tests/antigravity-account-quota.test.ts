@@ -316,6 +316,37 @@ it.each([
   } finally { vi.useRealTimers(); }
 });
 
+it("keeps the model ids of the last list while a new one is slow or fails", async () => {
+  const f = await agyFixture();
+  const cache = new AdapterQuotaCache("antigravity", "agy", f.env);
+  const captureScope = () => cache.capture("process");
+  const model = { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)" };
+  const payload = currentUsagePayload();
+  payload.command.data.groups[0]!.description = "Models within this group: " + model.label;
+  const spawn = (_executable: string, args: string[]) => {
+    const child = new MockChild();
+    child.finish(0, args[0] === "--version" ? "1.5.30" : JSON.stringify(payload));
+    return child;
+  };
+  const later = (ms: number, models: typeof model[]) => () => new Promise<typeof model[]>(resolve => setTimeout(() => resolve(models), ms));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const read = async (modelCatalog: () => Promise<typeof model[]>) => {
+      const reading = readOwnedAntigravityQuota({
+        executable: "agy", cwd: f.root, env: f.env, cache, scope: captureScope(),
+        spawn, options: { refresh: true, timeoutMs: 15_000 }, captureScope, modelCatalog,
+      });
+      await vi.advanceTimersByTimeAsync(9_000);
+      return (await reading).snapshot.pools[0]?.models;
+    };
+    // The first list comes after the limit of 7 s; the next reading has it.
+    expect(await read(later(8_000, [model]))).toEqual([model.label]);
+    expect(await read(later(8_000, []))).toEqual([model.label, model.id]);
+    expect(await read(() => Promise.reject(new Error("offline")))).toEqual([model.label, model.id]);
+    expect(await read(async () => [])).toEqual([model.label, model.id]);
+  } finally { vi.useRealTimers(); }
+});
+
 it("discards quota when the credential scope changes during model discovery", async () => {
   const f = await agyFixture();
   const cache = new AdapterQuotaCache("antigravity", "agy", f.env);

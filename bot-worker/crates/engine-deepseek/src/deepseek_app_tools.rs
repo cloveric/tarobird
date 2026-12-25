@@ -48,7 +48,7 @@ outcomes! {
     /// What became of a prompt that was to be withdrawn.
     DeepSeekPromptStop, prompt_stop_schema {
         Removed = "removed", Cancelled = "cancelled", Settled = "settled", Missing = "missing",
-        Unsupported = "unsupported", GoalActive = "goal-active", Merged = "merged",
+        Unsupported = "unsupported", Merged = "merged",
     }
 }
 
@@ -226,8 +226,8 @@ impl DeepSeekAppTools {
         Ok(true)
     }
 
-    pub async fn cancel_prompt(&self, session_id: &str, source_rpc_id: &str) -> Res<DeepSeekPromptStop> {
-        let request = json!({ "sessionId": session_id, "sourceRpcId": source_rpc_id });
+    pub async fn cancel_prompt(&self, session_id: &str, source_rpc_id: &str, keep_goal: bool) -> Res<DeepSeekPromptStop> {
+        let request = json!({ "sessionId": session_id, "sourceRpcId": source_rpc_id, "keepGoal": keep_goal });
         DeepSeekPromptStop::of(self.pipe.request("cancel-prompt", Some(request), None, Some(REPLY_MS)).await?.as_ref())
     }
 

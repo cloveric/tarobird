@@ -775,6 +775,36 @@ describe("KimiAcpAdapter", () => {
     }
   });
 
+  it("keeps the name of a tool that Kimi started before the hook of its own turn arrived", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "kimi-late-hook-")), workspace = path.join(root, "work");
+    await mkdir(workspace);
+    const harness = createHarness((server) => { server.agentVersion = "2.10.1"; });
+    const adapter = new KimiAcpAdapter("kimi", { ...adapterOptions(harness), workspacePath: workspace, engineHomePath: root, hookRelayEnabled: true });
+    const events: EngineStreamEvent[] = [];
+    try {
+      const turn = adapter.sendUserMessage("tarobot-late-turn-hook", { text: "run it", files: [], onEngineEvent(event) { events.push(event); } });
+      void turn.catch(() => undefined);
+      await waitFor(() => harness.children[0]?.server.prompts.length === 1);
+      const server = harness.children[0].server;
+      const prompt = promptText(server), key = createHash("sha256").update(workspace).digest("hex").slice(0, 12);
+      const wireDirectory = path.join(root, "sessions", `wd_work_${key}`, "session_kimi-session-1", "agents", "main");
+      await mkdir(wireDirectory, { recursive: true });
+      await writeFile(path.join(wireDirectory, "wire.jsonl"), JSON.stringify({ agentId: "main", type: "turn.prompt", time: Date.now(), turnId: 1, origin: { kind: "user" }, input: [{ type: "text", text: prompt }] }) + "\n");
+      server.sendUpdate({ sessionUpdate: "tool_call", toolCallId: "1:call", title: "Bash", kind: "execute", status: "pending", content: [{ type: "content", content: { type: "text", text: "{\"command\":\"echo one\"}" } }] });
+      await waitFor(() => events.some((event) => event.type === "tool_use"));
+      await postKimiHook(harness, { hook_event_name: "TurnStarted", turn_id: 1, origin_kind: "user", prompt });
+      server.sendUpdate({ sessionUpdate: "tool_call_update", toolCallId: "1:call", status: "completed", rawOutput: "one" });
+      server.sendUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "done" } });
+      server.respondPrompt();
+      await expect(turn).resolves.toMatchObject({ text: "done" });
+      expect(events.filter((event) => event.type === "tool_use" || event.type === "tool_result").map((event) => [event.type, event.toolName]))
+        .toEqual([["tool_use", "Bash"], ["tool_result", "Bash"]]);
+    } finally {
+      await adapter.destroy();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each([false, true])("serves ACP terminal receipts after release without conflating multiple terminals (%s)", async multiple => {
     const harness = createHarness(), probe = nativeRunProbe();
     const adapter = new KimiAcpAdapter("kimi", adapterOptions(harness));

@@ -19,6 +19,7 @@ pub struct TestWorker(WorkerRef);
 fn some_turn() -> TurnRef {
     Rc::new(Turn {
         internal: false,
+        host_command: false,
         goal_evidence: None,
         input_owner_key: None,
         native_admission: Cell::default(),

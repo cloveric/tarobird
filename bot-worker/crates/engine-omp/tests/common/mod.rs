@@ -139,6 +139,10 @@ impl FakeOmp {
         fake
     }
 
+    pub fn is(&self, other: &FakeOmp) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
     pub fn child(&self) -> ChildProcess {
         self.0.child.child.clone()
     }

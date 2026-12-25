@@ -2,6 +2,7 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use indexmap::IndexMap;
 use tb_engine_api::{ApprovalDecision, ApprovalRequest, ApprovalScopes, Engine, EngineStreamEvent, ToolUse};
 use tb_js::json::{ValueExt, stringify};
 use tb_js::{Promise, Res, Value, bail, hash, json, obj, re};
@@ -164,7 +165,7 @@ impl Adapter {
         let asked = || ToolUse {
             tool_name: QUESTION_TOOL.to_owned(),
             tool_input: Some(obj! { "questions": questions.clone() }),
-            tool_use_id: None,
+            tool_use_id: target.as_ref().and_then(|target| question_call_id(&target.transcript().calls.borrow(), &questions)),
             session_id: Some(session_id.clone()),
         };
         let decision = match &target {
@@ -177,7 +178,9 @@ impl Adapter {
         };
         let answers = match decision {
             ApprovalDecision::Allow { updated_input, .. } => question_answers(&questions, updated_input.as_ref()),
-            ApprovalDecision::Deny => questions.iter().map(|question| json!({ "id": question.str_prop("id"), "selected": [] })).collect(),
+            ApprovalDecision::Deny | ApprovalDecision::DenyWith(_) => {
+                questions.iter().map(|question| json!({ "id": question.str_prop("id"), "selected": [] })).collect()
+            }
         };
         let answer = json!({ "sessionId": session_id, "answer": { "answers": Value::Array(answers) } });
         let receipt = self.gateway().respond(rpc_id, answer).await?;
@@ -207,6 +210,17 @@ fn check_receipt(receipt: &Receipt, what: &str) -> Res {
         bail!("DeepSeek Harness rejected {what}: {}", receipt.reason.as_deref().unwrap_or("unknown"));
     }
     Ok(())
+}
+
+/// The call that asks these questions. The request itself does not name it.
+fn question_call_id(calls: &IndexMap<String, Rc<ToolCall>>, questions: &[Value]) -> Option<String> {
+    let ids = |list: &[Value]| list.iter().map(|item| item.str_prop("id").map(str::to_owned)).collect::<Vec<_>>();
+    let asked = ids(questions);
+    let asks = |call: &ToolCall| {
+        let listed = call.input.as_ref().and_then(|input| input.arr_prop("questions"));
+        call.name == "ask_user_question" && listed.is_some_and(|listed| ids(listed) == asked)
+    };
+    calls.iter().rev().find(|(_, call)| asks(call)).map(|(id, _)| id.clone())
 }
 
 fn parse_question(value: &Value) -> Option<Value> {

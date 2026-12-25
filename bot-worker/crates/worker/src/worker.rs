@@ -645,7 +645,7 @@ const INTERRUPTED_FILE_SUMMARY: &str = "Workflow failed after service restart.";
 const PROCESS_TREE_SETTLE_MS: u64 = 5_000;
 
 fn media_options(options: TranscribeOptions) -> TranscribeMediaOptions {
-    let TranscribeOptions { message_text, media_kind, state_dir, reuse, abort_signal } = options;
+    let TranscribeOptions { message_text, media_kind, state_dir, reuse, abort_signal, answers_failure: _ } = options;
     TranscribeMediaOptions { message_text, media_kind, state_dir, reuse, abort_signal }
 }
 

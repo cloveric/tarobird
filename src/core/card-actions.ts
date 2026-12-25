@@ -79,6 +79,8 @@ import type { CoreBridgeLike, CoreChannelLike, CoreSendOptions } from "./types.j
 type CoreApprovalChoice = "once" | "session" | "deny";
 
 type AskUserQuestionOption = {
+  /** Picked before the user answers. */
+  selected?: true;
   label: string;
   description?: string;
   preview?: string;
@@ -150,6 +152,10 @@ export async function requestCoreApproval(input: {
     return { behavior: "deny" };
   }
 
+  if (isAskUserQuestionRequest(input.request)) {
+    input = { ...input, request: { ...input.request, toolInput: explainSecretQuestions(input.request.toolInput, input.locale ?? "zh") } };
+  }
+
   // Team work autonomous workflows (`auto_resolve`) auto-resolve routine AskUserQuestion cards
   // deterministically and post an audit note. Cards the Bot marked for the owner's own confirmation
   // (and the conservative fallback's side-effect and tool-consent cards) are never auto-answered.
@@ -165,7 +171,7 @@ export async function requestCoreApproval(input: {
       const resolution = resolveAutonomousAskUserQuestion(input.request.toolInput, autonomousTurn);
       if (resolution.records.length > 0) {
         const root = objectValue(input.request.toolInput) ?? {};
-        const questions = normalizeAskUserQuestions(input.request.toolInput);
+        const questions = normalizeAskUserQuestions(input.request.toolInput, locale);
         const auditMarkdown = formatAutonomousQuestionAuditMarkdown(resolution.records, locale);
         if (auditMarkdown) {
           void sendCoreMarkdown(
@@ -214,7 +220,9 @@ export async function requestCoreApproval(input: {
       }
       pending.cancelled = true;
       cleanup();
-      pending.resolve({ behavior: "deny" });
+      pending.resolve({ behavior: "deny", message: isAskUserQuestionRequest(input.request)
+        ? "Nobody answered this question within 29 minutes. The user did not decline it."
+        : "Nobody answered this approval request within 29 minutes, so it was not allowed. The user did not deny it." });
       const locale = input.locale ?? "zh";
       pending.closedCard = renderCorePendingTimedOutCard(pending, locale);
       // Flip the pending card read-only IN PLACE so it stops looking answerable
@@ -494,7 +502,7 @@ function renderCoreAskUserQuestionCard(input: {
   notice?: string;
 }): Record<string, unknown> {
   const locale = input.locale ?? "zh";
-  const questions = normalizeAskUserQuestions(input.toolInput);
+  const questions = normalizeAskUserQuestions(input.toolInput, locale);
   // One card, one form: every question is a native select component whose
   // selection lives client-side, so picking/unpicking never round-trips to the
   // server (no card re-render, no collapse, no lag). Changing a choice before
@@ -548,9 +556,10 @@ function renderCoreAskUserQuestionCard(input: {
     }));
     // Carry a rejected submit's picks back into the re-rendered form. Without
     // this the user has to redo every choice they already made just because one
-    // question was missed.
-    const selected = askFormSelectedValues(input.selections?.[askFormFieldName(index)])
-      .filter((value) => selectOptions.some((option) => option.value === value));
+    // question was missed. A new form starts with what the asker picked.
+    const selected = input.selections
+      ? askFormSelectedValues(input.selections[askFormFieldName(index)]).filter((value) => selectOptions.some((option) => option.value === value))
+      : question.options.flatMap((option, optionIndex) => option.selected ? [String(optionIndex)] : []);
     if (selectOptions.length) formElements.push({
       tag: question.multiSelect ? "multi_select_static" : "select_static",
       ...(channelProfile() === "gateway" ? {
@@ -664,7 +673,7 @@ function renderCoreAskUserQuestionSubmittedCard(
   followup?: AnswerFollowup,
   cancelValue?: Record<string, unknown>,
 ): Record<string, unknown> {
-  const questions = normalizeAskUserQuestions(toolInput);
+  const questions = normalizeAskUserQuestions(toolInput, locale);
   const none = hostT(locale, "（未选）");
   const lines = questions
     .map((question) => {
@@ -776,7 +785,7 @@ function renderCoreAskUserQuestionFallbackText(
   engine?: EngineApprovalRequest["engine"],
   workerName?: string,
 ): string {
-  const questions = normalizeAskUserQuestions(toolInput);
+  const questions = normalizeAskUserQuestions(toolInput, locale);
   const question = questions[questionIndex] ?? questions[0];
   const actor = workerName?.trim() ? `${renderApprovalEngineLabel(engine)} (@${workerName.trim()})` : renderApprovalEngineLabel(engine);
   if (!question) {
@@ -795,7 +804,19 @@ function renderCoreAskUserQuestionFallbackText(
   return [sameHeader ? `**${question.question}**` : `**${header}**`, sameHeader ? "" : question.question, options].filter(Boolean).join("\n");
 }
 
-function normalizeAskUserQuestions(toolInput: unknown): AskUserQuestionCardQuestion[] {
+/** A secret must not end up in the card, the logs or the history: such a question can only be skipped here. */
+function explainSecretQuestions(toolInput: unknown, locale: Locale): unknown {
+  const root = objectValue(toolInput);
+  if (!Array.isArray(root?.questions) || !root.questions.some(entry => objectValue(entry)?.secret === true)) return toolInput;
+  return { ...root, questions: root.questions.map((entry: unknown) => objectValue(entry)?.secret !== true ? entry : {
+    ...objectValue(entry),
+    question: `${objectValue(entry)!.question}\n\n${hostT(locale, "这个问题要求保密回答。在 App 里输入的内容会留在聊天记录中，所以不能在这里回答。需要回答时，请在终端里打开这个引擎回答。")}`,
+    options: [{ label: hostT(locale, "跳过这个问题") }],
+    allowFreeText: false,
+  }) };
+}
+
+function normalizeAskUserQuestions(toolInput: unknown, locale: Locale): AskUserQuestionCardQuestion[] {
   const root = objectValue(toolInput);
   const rawQuestions = Array.isArray(root?.questions) ? root.questions : [];
   return rawQuestions
@@ -820,6 +841,7 @@ function normalizeAskUserQuestions(toolInput: unknown): AskUserQuestionCardQuest
               label,
               ...(stringValue(optionObject?.description) ? { description: stringValue(optionObject?.description) } : {}),
               ...(stringValue(optionObject?.preview) ? { preview: stringValue(optionObject?.preview) } : {}),
+              ...(optionObject?.selected === true ? { selected: true as const } : {}),
             };
           })
           .filter((option): option is AskUserQuestionOption => option !== null)
@@ -829,7 +851,7 @@ function normalizeAskUserQuestions(toolInput: unknown): AskUserQuestionCardQuest
       }
       return {
         question: text,
-        header: stringValue(question.header) ?? "Question",
+        header: stringValue(question.header) ?? hostT(locale, "问题"),
         // The live can_use_tool payload may snake_case the flag; accept both so
         // multi-select questions are not silently rendered as single-select.
         multiSelect: question.multiSelect === true || question.multi_select === true,
@@ -1100,8 +1122,11 @@ export async function handleCoreApprovalTextCommand(input: {
     return { handled: true, outcome: "noop", choice: parsed.choice, requestId: pending.requestId, reason: "unsupported-scope" };
   }
   cleanupPendingApproval(input.runtime, pending.requestId);
-  pending.resolve(renderTextApprovalDecision(parsed.choice));
-  const replyText = approvalScopeLabel(pending.approvalScopes, parsed.choice, locale, true);
+  pending.resolve(renderTextApprovalDecision(parsed.choice, parsed.reason));
+  const replyText = !parsed.reason ? approvalScopeLabel(pending.approvalScopes, parsed.choice, locale, true)
+    // Of the engines, only Claude takes words with a denial.
+    : pending.approvalEngine === "claude" ? hostT(locale, "已拒绝，理由已转给 Claude。")
+    : hostT(locale, "已拒绝。当前引擎收不到理由，需要的话请另发一条消息说明。");
   const cardStatus = `${parsed.choice === "deny" ? "⛔" : "✅"} ${replyText}`;
   const postReply = async (): Promise<void> => {
     await input.channel.send(input.chatId, { text: replyText }, coreReplyOptions(input.messageId, input.replyInThread));
@@ -1596,7 +1621,7 @@ export async function handleCoreCardAction(input: {
     }
     if (pending.submitting || (pending.asyncQuestion && pending.managedCard?.native && pending.managedCard.messageId !== input.event.messageId)) return true;
     const replyOpts = coreReplyOptions(input.event.messageId, pending.replyInThread ?? replyInThread);
-    const questions = normalizeAskUserQuestions(pending.askUserQuestionInput);
+    const questions = normalizeAskUserQuestions(pending.askUserQuestionInput, locale);
     const formInspection = inspectCoreCardActionFormValue(input.event);
     const formValue = formInspection.value;
     const selectedCounts = questions.map((question, index) => {
@@ -2101,7 +2126,7 @@ export async function handleCoreCardAction(input: {
       `choice_value: ${choiceValue}`,
       "</lark_card_action>",
       "",
-      hostT(locale, "用户点击了飞书卡片按钮：{0}", label),
+      hostT(locale, channelProfile() === "gateway" ? "用户点击了卡片按钮：{0}" : "用户点击了飞书卡片按钮：{0}", label),
       `value: ${choiceValue}`,
     ].filter((line): line is string => line !== undefined).join("\n");
     const userId = stableCoreNumericId(`user:${input.event.operator?.openId ?? input.event.operator?.userId ?? "unknown"}`);
@@ -3506,8 +3531,8 @@ function cleanupPendingApproval(runtime: CoreServiceRuntime, requestId: string):
 }
 
 function parseCoreApprovalTextCommand(text: string):
-  | { kind: "id"; requestId: string; choice: CoreApprovalChoice }
-  | { kind: "chat"; choice: CoreApprovalChoice }
+  | { kind: "id"; requestId: string; choice: CoreApprovalChoice; reason?: string }
+  | { kind: "chat"; choice: CoreApprovalChoice; reason?: string }
   | null {
   const trimmed = text.trim();
   const internal = trimmed.match(/^\/approval\s+([A-Za-z0-9_-]+)\s+(once|session|deny)$/i);
@@ -3524,6 +3549,13 @@ function parseCoreApprovalTextCommand(text: string):
     return {
       kind: "id",
       requestId: approveSessionById[1]!,
+      choice: "session",
+    };
+  }
+
+  if (/^\/approve-session(?:\s|$)/i.test(trimmed)) {
+    return {
+      kind: "chat",
       choice: "session",
     };
   }
@@ -3546,19 +3578,13 @@ function parseCoreApprovalTextCommand(text: string):
     };
   }
 
-  const denyById = trimmed.match(/^\/deny\s+([A-Za-z0-9_-]+)$/i);
-  if (denyById) {
+  // Only the shape of a request id names a request; any other words are the reason.
+  const deny = trimmed.match(/^\/deny(?:\s+([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?(?:\s+([^]+))?$/i);
+  if (deny) {
     return {
-      kind: "id",
-      requestId: denyById[1]!,
+      ...(deny[1] ? { kind: "id" as const, requestId: deny[1].toLowerCase() } : { kind: "chat" as const }),
       choice: "deny",
-    };
-  }
-
-  if (/^\/deny$/i.test(trimmed)) {
-    return {
-      kind: "chat",
-      choice: "deny",
+      ...(deny[2] ? { reason: deny[2] } : {}),
     };
   }
 
@@ -3599,9 +3625,9 @@ function pendingMatchesCoreConversation(
   return pending.bridgeChatType === undefined || pending.bridgeChatType === input.bridgeChatType;
 }
 
-function renderTextApprovalDecision(choice: CoreApprovalChoice): EngineApprovalDecision {
+function renderTextApprovalDecision(choice: CoreApprovalChoice, reason?: string): EngineApprovalDecision {
   if (choice === "deny") {
-    return { behavior: "deny" };
+    return { behavior: "deny", ...(reason ? { message: `Denied by the user. Reason: ${reason}` } : {}) };
   }
   return {
     behavior: "allow",
@@ -3624,11 +3650,11 @@ function renderCoreChoiceNoLongerActive(locale: Locale): string {
 }
 
 function renderApprovalDifferentConversation(locale: Locale): string {
-  return hostT(locale, "这个审批请求属于另一个飞书会话。");
+  return hostT(locale, channelProfile() === "gateway" ? "这个审批请求属于另一个会话。" : "这个审批请求属于另一个飞书会话。");
 }
 
 function renderApprovalDifferentUser(locale: Locale): string {
-  return hostT(locale, "这个审批请求属于另一位飞书用户。");
+  return hostT(locale, channelProfile() === "gateway" ? "这个审批请求属于另一位用户。" : "这个审批请求属于另一位飞书用户。");
 }
 
 function renderAskUserQuestionNeedsCard(locale: Locale): string {

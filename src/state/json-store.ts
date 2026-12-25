@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { CURRENT_SCHEMA_VERSION, withSchemaVersion } from "./schema-version.js";
 import { ensureStateDirPermissions, STATE_DIR_MODE, STATE_FILE_MODE } from "./state-permissions.js";
+import { rename } from "./rename.js";
 
 // One repair sweep per directory per process: `ensureStateDirPermissions` walks
 // the directory, so running it on every write (usage.json is hot) would be

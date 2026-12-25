@@ -98,7 +98,7 @@ impl Settings for CoreSettings {
     fn omp_models(&self, cwd: String) -> LocalFuture<'static, Res<OmpCatalog>> {
         let omp = self.0.omp.clone();
         Box::pin(async move {
-            let found = discover_omp_models(&omp, &Env::current(), Some(&cwd), false).await?;
+            let found = discover_omp_models(&omp, &Env::current(), Some(&cwd), false, None).await?;
             let models = found.models.iter().map(|model| (model.id.clone(), model.efforts.iter().map(|effort| (*effort).to_owned()).collect()));
             Ok(OmpCatalog { models: models.collect(), default_model: found.default_model.clone() })
         })

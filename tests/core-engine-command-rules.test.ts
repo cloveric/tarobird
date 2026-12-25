@@ -130,6 +130,27 @@ describe("shared engine command rules", () => {
     });
   });
 
+  it("refuses a model that a complete list does not have and warns about one that an open list does not have", async () => {
+    await withCommandInstance({ engine: "codex", model: "gpt-6-astra" }, async (send, stateDir) => {
+      vi.stubEnv("CODEX_HOME", stateDir);
+      vi.stubEnv("TAROBOT_MODEL_DISCOVERY", "1");
+      vi.stubEnv("CODEX_EXECUTABLE", path.resolve("tests/fixtures/codex-models.mjs"));
+      try {
+        await writeFile(path.join(stateDir, "config.toml"), 'model_catalog_json = "custom.json"');
+        await writeFile(path.join(stateDir, "custom.json"), JSON.stringify({ models: [{ slug: "gpt-6.2-fixture-sol", visibility: "list", supported_reasoning_levels: [{ effort: "low" }] }] }));
+        expect((await send("/model nobody-knows-this")).join("\n")).toContain("does not have `nobody-knows-this`");
+        expect(await readConfig(stateDir)).toMatchObject({ model: "gpt-6-astra" });
+        await send("/model gpt-6.2-fixture-sol");
+        expect(await readConfig(stateDir)).toMatchObject({ model: "gpt-6.2-fixture-sol" });
+      } finally { vi.unstubAllEnvs(); }
+    });
+    await withCommandInstance({ engine: "claude" }, async (send, stateDir) => {
+      expect((await send("/model my-gateway-model")).join("\n")).toContain("/model default");
+      expect(await readConfig(stateDir)).toMatchObject({ model: "my-gateway-model" });
+      expect((await send("/model opus")).join("\n")).not.toContain("/model default");
+    });
+  });
+
   it("sets persistent only on GPT-6.3-Astra and keeps it when switching would drop it", async () => {
     await withCommandInstance({ engine: "codex" }, async (send, stateDir) => {
       await send("/model gpt-6-astra");

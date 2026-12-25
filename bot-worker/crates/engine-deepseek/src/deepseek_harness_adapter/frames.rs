@@ -6,7 +6,8 @@ use tb_js::json::ValueExt;
 use tb_js::{Deferred, Promise, Res, Value, spawn};
 
 use super::Adapter;
-use super::parse::{NOTHING, ToolCall, object, parse_json_value, whole};
+use super::jobs::BackgroundEnd;
+use super::parse::{NOTHING, ToolCall, object, parse_json_value, text_from_content, whole};
 use super::state::{Claim, GoalWatcher, Owner, PendingTurn, Routing, Target, clear};
 use crate::deepseek_harness_protocol::{Payload, ServerRequest};
 
@@ -101,6 +102,12 @@ impl Adapter {
                 return Ok(());
             }
             "user/message" => return self.handle_user_message(session_id, data, seq).await,
+            "job/registered" | "job/settled" => return self.handle_job_event(session_id, data, kind == "job/registered").await,
+            "goal/change" => {
+                self.handle_goal_change(session_id, data).await;
+                return Ok(());
+            }
+            "tool/result" => self.leave_jobs_in_background(session_id, data).await?,
             _ => {}
         }
 
@@ -164,6 +171,16 @@ impl Adapter {
                     self.handle_goal_turn_event(&watcher, kind, data).await?;
                 }
                 if kind == "turn/end" {
+                    if claim.is_some_and(|claim| claim.owner == Owner::Background) {
+                        let end = match data.prop("reason").and_then(|reason| reason.str_prop("kind")) {
+                            Some("completed") => BackgroundEnd::Completed,
+                            Some("aborted") => BackgroundEnd::Aborted,
+                            _ => BackgroundEnd::Failed,
+                        };
+                        if end != BackgroundEnd::Completed || !self.has_background_goal(session_id) {
+                            self.finish_background_turn(session_id, end).await;
+                        }
+                    }
                     self.finish_routed_turn(session_id, turn);
                 }
                 Ok(())
@@ -216,6 +233,9 @@ impl Adapter {
         if source_kind == Some("subagent-settled") {
             self.handle_subagent_settled(data).await?;
         }
+        if source_kind == Some("tool-jobs") {
+            self.start_job_turn(session_id, &text_from_content(data.prop("content")));
+        }
         let rpc_id = source.str_prop("rpcId").filter(|id| !id.is_empty());
         let owner = match source_kind {
             Some("goal") if source.f64_prop("round").is_some_and(|round| round > 0.0) => Owner::Goal,
@@ -235,6 +255,9 @@ impl Adapter {
                 Some(Target::Turn(pending)) if pending.active_turns.borrow_mut().remove(&turn) => {
                     pending.turns_started.set(pending.turns_started.get() - 1);
                 }
+                // A goal goes on; only this turn is no longer its own.
+                _ if prior.owner == Owner::Background && self.has_background_goal(session_id) => {}
+                _ if prior.owner == Owner::Background => self.finish_background_turn(session_id, BackgroundEnd::Merged).await,
                 Some(Target::Goal(watcher)) if watcher.active_turns.borrow_mut().remove(&turn) => {
                     self.settle_goal_after_final_turn(&watcher);
                 }
@@ -244,6 +267,12 @@ impl Adapter {
                 routing.claims.remove(&turn);
                 routing.pending_starts.insert(turn);
             });
+        }
+        let goal = self.model_goals.borrow().get(session_id).filter(|_| owner == Owner::Goal && self.watcher(session_id).is_none()).cloned();
+        if let Some(goal) = goal {
+            self.with_routing(session_id, |routing| routing.owners.remove(&turn));
+            self.start_background_turn(session_id, (&goal.id, &goal.label, "killed"), &goal.origin, true);
+            return Ok(());
         }
         self.with_routing(session_id, |routing| routing.owners.insert(turn, owner));
         // A late stopped request is known foreground work, but does not
@@ -262,7 +291,7 @@ impl Adapter {
         Ok(())
     }
 
-    fn with_routing<T>(&self, session_id: &str, change: impl FnOnce(&mut Routing) -> T) -> T {
+    pub(super) fn with_routing<T>(&self, session_id: &str, change: impl FnOnce(&mut Routing) -> T) -> T {
         let mut routing = self.routing.borrow_mut();
         if !routing.contains_key(session_id) {
             routing.insert(session_id.to_owned(), Routing::default());
@@ -319,6 +348,7 @@ impl Adapter {
         match owner {
             Owner::Foreground => self.pending(session_id).filter(|pending| !pending.settled.get()).map(|pending| pending.claim.clone()),
             Owner::Goal => self.watcher(session_id).filter(|watcher| !watcher.settled.get()).map(|watcher| watcher.claim.clone()),
+            Owner::Background => None,
         }
     }
 
@@ -330,17 +360,19 @@ impl Adapter {
     }
 
     pub(super) fn watcher_for_claim(&self, session_id: &str, claim: &Claim) -> Option<Rc<GoalWatcher>> {
-        if claim.owner != Owner::Goal {
-            return None;
-        }
-        self.watcher(session_id).filter(|watcher| watcher.claim.id == claim.id && !watcher.settled.get())
+        let watcher = match claim.owner {
+            Owner::Goal => self.watcher(session_id),
+            Owner::Background => self.background_turn(session_id).map(|background| background.watcher.clone()),
+            Owner::Foreground => None,
+        };
+        watcher.filter(|watcher| watcher.claim.id == claim.id && !watcher.settled.get())
     }
 
     /// The run of this claim while it is not over.
     pub(super) fn target_for_claim(&self, session_id: &str, claim: &Claim) -> Option<Target> {
         match claim.owner {
             Owner::Foreground => self.pending_for_claim(session_id, claim).map(Target::Turn),
-            Owner::Goal => self.watcher_for_claim(session_id, claim).map(Target::Goal),
+            Owner::Goal | Owner::Background => self.watcher_for_claim(session_id, claim).map(Target::Goal),
         }
     }
 

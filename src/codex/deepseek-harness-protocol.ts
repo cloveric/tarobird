@@ -423,6 +423,7 @@ export class DeepSeekHarnessProtocolClient {
     switch (method) {
       case "session.selectModel":
       case "session.cancel":
+      case "job.kill":
       // `{ sessionId, atSeq? }` -> `{ sessionId }` of a new, independent session. Nothing here repeats it.
       case "session.fork":
         args = { request: input };

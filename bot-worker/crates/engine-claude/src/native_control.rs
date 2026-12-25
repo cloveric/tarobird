@@ -33,6 +33,8 @@ pub const CLAUDE_INTERRUPT_RECEIPT: &str = "interrupt_receipt_v1";
 pub const CLAUDE_MESSAGE_LIFECYCLE: &str = "msg_lifecycle_v1";
 pub const CLAUDE_INTERRUPT_SEND_NOW: &str = "interrupt_send_now_v1";
 pub const CLAUDE_REQUEST_MARKER_LISTS: &str = "request_marker_lists_v1";
+/// `get_usage` with `detached` is answered apart from the input: later messages and interrupts do not wait for it.
+pub const CLAUDE_USAGE_DETACHED: &str = "get_usage_detached_v1";
 
 const REQUEST_PREFIX: &str = "tarobot-ctl-";
 const MAX_TRACKED_COMMANDS: usize = 256;

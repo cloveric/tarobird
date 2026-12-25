@@ -2,11 +2,12 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use tb_engine_kit::engine_process::{executable_signature, file_signature};
 use tb_engine_kit::env::{Env, Platform};
 use tb_js::json::ValueExt;
 use tb_js::object_order::entries;
 use tb_js::string::trim;
-use tb_js::{Promise, Res, Value, bail, fs, path};
+use tb_js::{Promise, Res, Value, bail, fs, json, path};
 
 use crate::cli_model_discovery::model_discovery_enabled;
 use crate::config_text::non_empty;
@@ -15,7 +16,7 @@ use crate::model_discovery_cache::ModelDiscoveryCache;
 use crate::model_sources::{RpcCatalogAnswer, RpcCatalogQuery, RpcCatalogReader};
 use crate::pi_model_discovery::catalog_key;
 use crate::pi_models::{PI_THINKING_LEVELS, PiModelChoice, encode_pi_model, parse_pi_models_with};
-use tb_engine_kit::omp_executable::resolve_omp_executable;
+use tb_engine_kit::omp_executable::{omp_state_files, resolve_omp_executable};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OmpModelSpeedMetadata {
@@ -52,17 +53,31 @@ fn unavailable() -> OmpModelCatalog {
     OmpModelCatalog { status: CatalogStatus::Unavailable, models: Vec::new(), default_model: None, speed_by_model: HashMap::new(), default_state: None }
 }
 
-pub fn discover_omp_models(query: &RpcCatalogReader, env: &Env, cwd: Option<&str>, reread: bool) -> Promise<Rc<OmpModelCatalog>> {
+/// How long an answer holds for a model it lists, and for one it does not.
+const KNOWN_MODEL_MS: i64 = 24 * 60 * 60_000;
+const UNKNOWN_MODEL_MS: i64 = 5 * 60_000;
+
+/// Each read starts an omp process that works for seconds. A caller that only
+/// wants to know about one `model` ("" for omp's default) gets the earlier
+/// answer, as long as omp and its files are the same.
+pub fn discover_omp_models(query: &RpcCatalogReader, env: &Env, cwd: Option<&str>, reread: bool, model: Option<&str>) -> Promise<Rc<OmpModelCatalog>> {
     if !model_discovery_enabled(env) {
         return Promise::resolved(Rc::new(unavailable()));
     }
     let command = resolve_omp_executable(env, Platform::current());
-    let key = catalog_key(&command, env, cwd);
+    let files: Vec<Value> = omp_state_files(env, &path::home(), cwd).iter().map(|file| file_signature(file)).collect();
+    let key = format!("{} {}", catalog_key(&command, env, cwd), json!([executable_signature(&command, env), files]));
     let (query, env, cwd) = (query.clone(), env.clone(), non_empty(cwd).map(str::to_owned));
-    CACHE.with(Clone::clone).get(
+    CACHE.with(Clone::clone).get_kept(
         &key,
         reread,
         || async move { Ok(Rc::new(read_omp_catalog(query, command, env, cwd).await.unwrap_or_else(|_| unavailable()))) },
+        |catalog, age| {
+            let Some(model) = model.filter(|_| catalog.status == CatalogStatus::Ready) else { return false };
+            let wanted = non_empty(Some(model)).or(catalog.default_model.as_deref());
+            let known = catalog.models.iter().any(|listed| Some(&*listed.id) == wanted);
+            age < if known { KNOWN_MODEL_MS } else { UNKNOWN_MODEL_MS }
+        },
     )
 }
 

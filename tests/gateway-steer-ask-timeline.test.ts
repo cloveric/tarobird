@@ -666,6 +666,8 @@ describe("steering and ask-card continuation timeline ordering (#381)", () => {
         handleAuthorizedMessage: async (input) => {
           if (mode === "with-preface") {
             await input.onEngineEvent?.({ type: "assistant_text", text: "先向你确认发布策略：", delta: true });
+            await input.onEngineEvent?.({ type: "tool_use", toolName: "ask_user_question", toolUseId: "ask_0", toolInput: {} });
+            await input.onEngineEvent?.({ type: "permission_request", toolName: "AskUserQuestion", toolUseId: "ask_0", toolInput: {} });
           } else {
             await input.onEngineEvent?.({ type: "tool_use", toolName: "AskUserQuestion", toolUseId: "ask_1", toolInput: {} });
           }
@@ -706,6 +708,10 @@ describe("steering and ask-card continuation timeline ordering (#381)", () => {
     expect(runPhaseOf(turn1[1]!)).toBe("done");
     expect(blocksText(turn1[1]!.blocks)).toContain("先向你确认发布策略：");
     expect(blocksText(turn1[1]!.blocks)).not.toContain("已按稳妥模式完成");
+    // The card above the question is over, and so is the call that asked.
+    const asked = turn1[1]!.blocks.find((block) => block.type === "card")!;
+    expect(nativeRun(asked)).toMatchObject({ count: 1, completed: 1 });
+    expect(JSON.stringify(asked)).toContain("✅ **ask_user_question**");
     expect(turn1[2]!.id).toBe(askCard.id);
     expect(turn1[3]!.authorType).toBe("bot");
     expect(runPhaseOf(turn1[3]!)).toBe("done");

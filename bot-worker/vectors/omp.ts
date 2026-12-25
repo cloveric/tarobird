@@ -40,8 +40,17 @@ const formPages = [
   control("<label for=a>First &amp; last</label><input id=a name=n><label for=b>Second</label>"), control("<label for=late>Late</label><textarea id=late>  old\n text </textarea>"), control("<textarea name=t required placeholder='Say &lt;it&gt;'>a<b>b</b></textarea>"),
   control("<label>Size<select name=s><option>S</option><option value=m selected>Medium </option><option value=''>None</option><option disabled value=x>X</option></select></label>"), control("<select name=s multiple required><optgroup label=G><option value=1>One<option value=2>Two</optgroup></select>"), control("<select name=s></select>"),
   control("<fieldset><legend>Colour</legend><label><input type=radio name=c value=r checked>Red</label><label><input type=radio name=c value=g>Green</label></fieldset>"), control("<fieldset><legend>Pick</legend><input type=checkbox name=c id=x value=1><label for=x>One</label><input type=checkbox name=c id=y><label for=y>Two</label></fieldset>"),
+  control("<p>Two things.</p><fieldset><legend>Where</legend><p>One needs a server.</p><label><input type=radio name=s value=a> A</label><label><input type=radio name=s value=b> B</label><p>How long?</p><input name=d></fieldset><fieldset><legend>Terms</legend><label><input type=checkbox name=ok> I agree</label></fieldset>"),
   control("<input type=radio name=c value=a> A <input type=radio name=c value=b> B"), control("<input type=checkbox name=solo>"), control("<label><input type=checkbox name=solo value=yes> I agree</label>"), control("<fieldset><legend>Outer</legend><fieldset><legend>Inner</legend><input name=in></fieldset><input name=out></fieldset><input name=free>"),
   control("<h2>Head</h2><p>Explain</p><input name=q aria-label='Spoken'>"), control("<input name=q title=Tip>"), control("<label>Unclosed <input name=u"), control("<LABEL FOR=A>Upper</LABEL><INPUT ID=A NAME=A TYPE=Number VALUE=5>"), control("<script>var a='<input name=no>'</script><!-- <input name=no> --><input name=yes>"), control("<label>汉字 &#x1F600; &nbsp;<input name=uni value='&quot;x&quot;'></label>"), control("<input name=same><input name=same>"), control("<button name=b>Go</button><output name=o></output>"), "<input name=outside><label>Outside <select name=o><option>1</select></label>",
+  // The text around the fields, what is picked before, decks and tables.
+  "<p>before</p><form><p>in</p><input name=a></form><p>after</p><form><input name=b></form>", control("<input type=checkbox name=a value=1 checked> One <p>Between</p><input type=checkbox name=a value=2> Two <h3>Next</h3><textarea name=t>\n\nkeep </textarea><p>Last<br>  words </p>"),
+  control("<fieldset><legend>Extras</legend><label><input type=checkbox name=t> Tests</label><label><input type=checkbox name=d> Docs</label></fieldset><fieldset><p>Untitled</p><label><input type=radio name=x value=1>Other: mine</label><label><input type=radio name=x value=2 disabled>B</label></fieldset>"),
+  control("<input type=radio name=r value=1><p>Why?</p><input name=why><input type=radio name=r value=2><p>Then</p>"), control("<input type=radio name=n value=1><input type=radio name=n value=2><input name=n placeholder='or your own'>"), control("<select name=s><option value=''></option><option disabled selected>X</option></select><select name=m multiple><option value=1 selected>One</select>"),
+  control("<ol><li>First <code>x</code></li><li></li><li>Second</li></ol><ul><li><label><input type=checkbox name=l value=1>In a list</label></li></ul><pre class=mermaid>\ngraph TD\nA--&gt;B\n</pre><pre>a ``` b</pre><img src=x.png alt=' A  picture '><svg><title>no</title><text>no</text></svg><input name=q>"),
+  control("<table><tr></tr><tr><td>a|b</td><td>2<br>3</td></tr></table><table></table><table><thead><tr><th>Pick</th><th>Store</th></tr></thead><tr><td><input type=radio name=s value=1></td><td>SQL</td><td>slow</td></tr><tr><td><label><input type=radio name=s value=2> Redis</label></td><td>Redis</td></tr><tr><td><input type=radio name=s value=3></td></tr></table>"),
+  control("<table><tr><th>Item</th><th>Yes</th><th>No</th></tr><tr><td>Leak</td><td><input type=radio name=l value=y></td><td><input type=radio name=l value=n aria-label=Never></td></tr><tr><td>Note</td><td colspan=2><input name=note title=ignored></td></tr></table>"),
+  control("<p>Fix?</p><booldeck yes=' Fix ' no=''><card name=a><h4>Leak</h4><p>Two<br>lines</p><ul><li>x</li></ul><input name=no></card><card name=b yes=Now no=Later><img src=b alt=Badge></card><card><p>nameless</p></card><card name=c><booldeck><card name=d><p>Inner</p></card></booldeck></card></booldeck><p>Thanks</p>"), "<card name=loose><p>Text</p></card><input name=__proto__x>",
 ];
 const formFields: Json[] = [
   [], [null], ["x"], [{}], [{ name: "" }], [{ name: " a " }], ...["text", "Radio", "CHECKBOX", "multi", "multiselect", "select", "textarea", "multiline", "number", "other", ""].flatMap((type): Json[] => [[{ name: "n", type }], [{ name: "n", type, label: " L ", options: ["x", { label: "Y" }, { label: "Z", value: "z", description: "last" }, { label: "W", value: "", description: "" }] }]]),
@@ -108,7 +117,9 @@ const put = async (folder: string, name: string, content: string) => {
 };
 const headers = await (async () => {
   const folder = await temporary();
-  const lines = ["", "\n", "{}\n", "x\n", "null\n", '"session"\n', '{"type":"session"}\n', '{"type":"session","id":""}\n', '{"type":"session","id":5}\n', '{"type":"other","id":"a"}\n', '{"type":"session","id":"a"}', '{"type":"session","id":"a","cwd":" /x ","timestamp":"t","parentSession":"p"}\nmore', '{"type":"session","id":"a","cwd":" ","timestamp":5,"parentSession":null}\r\n', '\n{"type":"session","id":"a"}\n', `{"type":"session","id":"a","cwd":"/${"x".repeat(70_000)}"}\n`];
+  const named = (title: Json) => JSON.stringify({ type: "title", v: 1, title, pad: "  " });
+  const titled = ['{"type":"session","id":"a","cwd":"/x"}\n', "", "\n", '{"type":"title","title":"again"}\n{"type":"session","id":"a"}\n'].map(rest => `${named(" Name ")}\n${rest}`);
+  const lines = [...titled, named("alone"), ...["", " ", 5, null, "汉".repeat(250)].map(title => `${named(title)}\n{"type":"session","id":"a"}`), `${named("x".repeat(66_000))}\n{"type":"session","id":"a"}\n`, "", "\n", "{}\n", "x\n", "null\n", '"session"\n', '{"type":"session"}\n', '{"type":"session","id":""}\n', '{"type":"session","id":5}\n', '{"type":"other","id":"a"}\n', '{"type":"session","id":"a"}', '{"type":"session","id":"a","cwd":" /x ","timestamp":"t","parentSession":"p"}\nmore', '{"type":"session","id":"a","cwd":" ","timestamp":5,"parentSession":null}\r\n', '\n{"type":"session","id":"a"}\n', `{"type":"session","id":"a","cwd":"/${"x".repeat(70_000)}"}\n`];
   const out = [];
   for (const [index, text] of lines.entries()) {
     await writeFile(path.join(folder, `${index}`), text);
@@ -141,6 +152,8 @@ class FakeOmp extends EventEmitter {
   readonly stderr = new PassThrough();
   readonly pid = ++FakeOmp.last;
   exitCode: number | null = null;
+  /** The session file it has open, for a scenario with `files`. */
+  file = "";
   readonly received: Array<Record<string, Json>> = [];
 
   constructor(onCommand: (command: Record<string, Json>, omp: FakeOmp) => void) {
@@ -228,7 +241,11 @@ async function play(scenario: Scenario): Promise<Json> {
     if (type === "extension_ui_response" || type === "host_tool_result" || type === "host_tool_update") return;
     const script = scenario.script?.[type];
     const reaction: Reaction = (Array.isArray(script) ? script[Math.min(index, script.length - 1)] : script) ?? {};
-    const data = type === "get_state" ? { ...state, ...(reaction.data as object | undefined) }
+    if (type === "switch_session" || type === "open_session") {
+      const file = type === "switch_session" ? command.sessionPath as string : `${command.sessionDir as string}/new.jsonl`;
+      omp.file = processes.some(other => other !== omp && other.exitCode === null && other.file === file) ? `${file}.copy` : file;
+    }
+    const data = type === "get_state" ? { ...state, ...(scenario.files ? { sessionFile: omp.file } : {}), ...(reaction.data as object | undefined) }
       : reaction.data !== undefined ? reaction.data
       : type === "get_available_commands" ? { commands: [] } : type === "get_entries" ? entries : type === "negotiate_protocol" ? { protocolVersion: 2 } : {};
     const answer = { id, type: "response", command: type, success: !reaction.error, ...(reaction.error ? { error: reaction.error[0], ...(reaction.error[1] ? { code: reaction.error[1] } : {}) } : reaction.empty ? {} : { data }) };

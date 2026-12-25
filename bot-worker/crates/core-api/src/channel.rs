@@ -120,7 +120,9 @@ pub trait CoreChannel {
         Ok(None)
     }
     /// Records the terminal outcome (`DeliveryTurnOutcome`) of the current turn
-    /// for the delivery receipt, even if publishing the run card failed.
+    /// for the delivery receipt, even if publishing the run card failed. Null: a
+    /// goal pursuit that outlives this turn owns its run card. The Hub closes the
+    /// card of an input whose receipt carries an outcome, so this one carries none.
     fn record_turn_outcome(&self, outcome: Value) {}
     async fn can_steer_conversation(&self, chat_id: &str) -> Res<bool> {
         Ok(true)

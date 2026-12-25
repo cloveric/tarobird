@@ -2,6 +2,7 @@
 //! `/verify` and `/btw`.
 use futures_util::future::join_all;
 use tb_core_api::BusDelegateInput;
+use tb_delivery::errors::{ErrorPhase, render_core_user_facing_error};
 use tb_engine_api::Locale;
 use tb_js::promise::LocalFuture;
 use tb_js::string::{len16, trim};
@@ -162,6 +163,10 @@ impl Delegation<'_> {
             if maybe_reply_with_budget_exhausted(context).await? {
                 return Ok(());
             }
+            let aside = match &context.ask_aside {
+                Some(ask) => ask(prompt.clone()).await?,
+                None => None,
+            };
             let mut turn = context.bus_turn(prompt);
             turn.chat_id = -(2_000_000_000 + (hash::random() * 1_000_000_000.0) as i64);
             turn.workspace_override = None;
@@ -174,7 +179,10 @@ impl Delegation<'_> {
             // session to resume, so a bare `btw-<uuid>` made Claude run
             // `-r btw-…` → "not a UUID" and the side question failed outright.
             turn.session_id_override = Some(format!("tarobot-btw-{}", hash::uuid()));
-            let result = context.run(turn).await?.response;
+            let result = match aside {
+                Some(answer) => answer,
+                None => context.run(turn).await?.response,
+            };
             record_turn_usage_and_budget_audit(context, result.usage.as_ref()).await?;
             let response_text = render_non_empty_engine_text(&result.text, locale);
             let response_chars = len16(&response_text);
@@ -183,7 +191,14 @@ impl Delegation<'_> {
             Ok(())
         };
         if let Err(error) = ran.await {
-            context.say(host_t!(locale, "旁问失败：{0}", describe_bus_failure(&error, locale))).await?;
+            // An engine of this Bot answers, so its failure reads as after an ordinary message.
+            let text = if tb_engine_api::is_aborted(context.abort_signal.as_ref()) {
+                host_t!(locale, "已停止。")
+            } else {
+                let failure = render_core_user_facing_error(&error, ErrorPhase::Engine, locale);
+                host_t!(locale, "旁问失败：{0}", re!(r"^(?:错误：|Error: |エラー：)").replace(&failure, ""))
+            };
+            context.say(text).await?;
             context.failed(bus_failure_detail(&error), context.metadata("btw", obj! {})).await;
         }
         Ok(())

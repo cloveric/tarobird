@@ -8380,13 +8380,39 @@ describe("core service compatibility profile", () => {
     }
   });
 
+  it.each([
+    ["/compact", "Kimi Code authentication required", "错误：Kimi Code 尚未登录或登录已过期。"],
+    ["/btw quick question", "Kimi Code authentication required", "旁问失败：Kimi Code 尚未登录或登录已过期。"],
+    ["/btw quick question", "spawn /private/tmp/kimi ENOENT", "旁问失败：无法启动引擎，找不到启动程序或工作目录。"],
+  ])("answers a failed %s (%s) with the text of an ordinary failure", async (content, message, expected) => {
+    const stateDir = await mkdtemp(path.join(os.tmpdir(), "cctb-lark-command-failure-"));
+    await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "kimi" }) + "\n");
+    const channel = fakeChannel();
+    const bridge = {
+      checkAccess: vi.fn(async () => ({ kind: "allow" as const })),
+      handleAuthorizedMessage: vi.fn(async () => { throw new Error(message); }),
+    };
+    try {
+      await expect(handleCoreMessage({
+        channel, bridge, runtime: createCoreServiceRuntime(), stateDir,
+        message: fakeLarkMessage({ messageId: "om_command_failure", content }),
+      })).resolves.toBe(true);
+      expect(channel.send).toHaveBeenLastCalledWith("oc_chat", { markdown: expect.stringContaining(expected) }, expect.anything());
+    } finally {
+      await rm(stateDir, { recursive: true, force: true });
+    }
+  });
+
   it("forwards Claude compact commands from Lark and relays the compacted result", async () => {
     const stateDir = await mkdtemp(path.join(os.tmpdir(), "cctb-lark-compact-"));
     await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "claude" }) + "\n");
     const channel = fakeChannel();
     const bridge = {
       checkAccess: vi.fn(async () => ({ kind: "allow" as const })),
-      handleAuthorizedMessage: vi.fn(async (input: { text: string }) => ({ text: `native ${input.text} result` })),
+      handleAuthorizedMessage: vi.fn(async (input: { text: string; onEngineEvent?: (event: { type: string; status: string }) => void }) => {
+        input.onEngineEvent?.({ type: "context_compaction", status: "completed" });
+        return { text: "" };
+      }),
     };
 
     try {
@@ -8416,7 +8442,7 @@ describe("core service compatibility profile", () => {
       expect(channel.send).toHaveBeenNthCalledWith(
         2,
         "oc_chat",
-        { markdown: "上下文已压缩。\n\nnative /compact result" },
+        { markdown: "上下文已压缩。" },
         { replyTo: "om_compact", replyInThread: false },
       );
     } finally {
@@ -14920,7 +14946,7 @@ describe("core service compatibility profile", () => {
 
       await vi.advanceTimersByTimeAsync(29 * 60 * 1000 + 50);
       // The pending resolves as deny (default path continues).
-      await expect(pending).resolves.toEqual({ behavior: "deny" });
+      await expect(pending).resolves.toEqual({ behavior: "deny", message: "Nobody answered this question within 29 minutes. The user did not decline it." });
       // The managed card was flipped in place to the timed-out state.
       await vi.waitFor(() => {
         const flipped = (update.mock.calls as unknown[][]).map((call) => JSON.stringify(call[1])).join("\n");
@@ -15624,7 +15650,7 @@ describe("core service compatibility profile", () => {
     try {
       await vi.runAllTimersAsync();
 
-      await expect(pending).resolves.toEqual({ behavior: "deny" });
+      await expect(pending).resolves.toEqual({ behavior: "deny", message: "Nobody answered this approval request within 29 minutes, so it was not allowed. The user did not deny it." });
       expect(channel.send).toHaveBeenCalledWith(
         "oc_chat",
         { text: "Approval expired (denied)." },

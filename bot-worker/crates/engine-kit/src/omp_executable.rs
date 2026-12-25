@@ -44,6 +44,14 @@ pub fn omp_agent_dir(env: &Env, home_dir: &str, cwd: Option<&str>) -> String {
     HOST.join(&[&base_root, "agent"])
 }
 
+/// The files omp reads its models, sign-ins and settings from, for one workspace.
+pub fn omp_state_files(env: &Env, home_dir: &str, cwd: Option<&str>) -> Vec<String> {
+    let agent = omp_agent_dir(env, home_dir, cwd);
+    let own = ["auth.json", "settings.json", "models.json", "models.yml", "config.yml"].map(|name| HOST.join(&[&agent, name]));
+    let project = cwd.into_iter().flat_map(|cwd| ["settings.json", "models.yml", "config.yml"].map(|name| HOST.join(&[cwd, ".omp", name])));
+    own.into_iter().chain(project).collect()
+}
+
 /// `<ompAgentDir>/sessions`
 pub fn omp_native_sessions_dir(env: &Env, home_dir: &str, cwd: Option<&str>) -> String {
     HOST.join(&[&omp_agent_dir(env, home_dir, cwd), "sessions"])
