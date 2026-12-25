@@ -1,6 +1,5 @@
 import { readBotCapabilities } from "../runtime/bot-capabilities.js";
 import path from "node:path";
-import { z } from "zod";
 import { readBotDashboard, readDashboardUsage } from "../runtime/bot-dashboard.js";
 import type { Json } from "../client-protocol/index.js";
 import { redactSecrets } from "../runtime/secret-redaction.js";
@@ -11,16 +10,16 @@ import type { GatewayServiceOptions } from "./service.js";
 export interface GatewayMaintenance { restartWhenIdle(): Promise<Json>; status(): Promise<Json> }
 export async function gatewayOperation(method: string, options: GatewayServiceOptions, maintenance?: GatewayMaintenance): Promise<Json> {
   const clean = (text: string) => redactSecrets(text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ")).slice(0, 200);
-  if (method === "capabilities") return z.json().parse(await readBotCapabilities(options.stateDir));
+  if (method === "capabilities") return await readBotCapabilities(options.stateDir);
   if (method === "dashboard") {
     const runtime = options.runtime;
-    return z.json().parse(await readBotDashboard(options.stateDir, {
+    return await readBotDashboard(options.stateDir, {
       sampledAt: new Date().toISOString(), activeCount: runtime.activeRuns.size,
       active: [...runtime.activeRuns].map(([conversation, run]) => ({ conversation: clean(conversation), startedAt: run.startedAt && Number.isFinite(new Date(run.startedAt).getTime()) ? new Date(run.startedAt).toISOString() : null })),
       queued: runtime.queueCards.size, approvals: runtime.pendingApprovals.size, batches: runtime.pendingBatches.size,
       choices: [...runtime.choiceCards.values()].filter((card) => card.status === "active").length,
       schedulerAvailable: !!runtime.cronRuntime,
-    }));
+    });
   }
   if (method === "sessions") {
     const records = (await new SessionStore(path.join(options.stateDir, "session.json")).load()).chats;
@@ -30,7 +29,7 @@ export async function gatewayOperation(method: string, options: GatewayServiceOp
   }
   if (method === "status") {
     const config = await loadInstanceConfig(options.stateDir); const usage = await readDashboardUsage(options.stateDir);
-    return z.json().parse({ engine: config.engine, model: config.model ?? "", effort: config.effort ?? "", activeTurns: options.runtime.activeRuns.size, queued: options.runtime.queueCards.size, approvals: options.runtime.pendingApprovals.size, uptimeSeconds: Math.floor(process.uptime()), memoryBytes: process.memoryUsage().rss, usage: usage?.total ?? null, usageSource: usage?.source ?? null });
+    return { engine: config.engine, model: config.model ?? "", effort: config.effort ?? "", activeTurns: options.runtime.activeRuns.size, queued: options.runtime.queueCards.size, approvals: options.runtime.pendingApprovals.size, uptimeSeconds: Math.floor(process.uptime()), memoryBytes: process.memoryUsage().rss, usage: usage?.total ?? null, usageSource: usage?.source ?? null };
   }
   if (method === "service.status") return maintenance ? maintenance.status() : { running: true, managed: false, pid: process.pid, text: "Connected Gateway; lifecycle is owned by its supervisor." };
   if (method === "restart") {

@@ -92,7 +92,7 @@ export function gatewayConversationHistory(bridge: HistoryBridge, channel: Gatew
       }
       const { cachedWhilePending: _cached, ...result } = read;
       const blocked = busy() ? "busy" : sideBusy(p.conversationId) ? "side_session" : result.blocked;
-      return z.json().parse({ ...result, ...(blocked ? { blocked } : {}) });
+      return { ...result, ...(blocked ? { blocked } : {}) };
     }
     const command = applySchema.strip().parse(p), key = `history:${command.userId}:${command.operationId}`;
     const identity = JSON.stringify(command);
@@ -128,8 +128,8 @@ export function gatewayConversationHistory(bridge: HistoryBridge, channel: Gatew
       }
       await authorize();
       // Local binding CAS is retryable; this path has no native mutation call.
-      return z.json().parse(await bridge.finalizeConversationHistory({ ...scope, operationId: final.operationId, expectedRevision: final.expectedRevision, action: final.action, result: final.result,
-        ...(destinationKey ? { destination: { conversationId: final.destinationConversationId!, chatId: stableCoreNumericId(destinationKey), conversationKey: destinationKey } } : {}) }));
+      return await bridge.finalizeConversationHistory({ ...scope, operationId: final.operationId, expectedRevision: final.expectedRevision, action: final.action, result: final.result,
+        ...(destinationKey ? { destination: { conversationId: final.destinationConversationId!, chatId: stableCoreNumericId(destinationKey), conversationKey: destinationKey } } : {}) });
     }
     if (method !== "history.apply") throw new Error("history_method_unsupported");
     const reservation = await receipts.run(`${key}:identity`, async (): Promise<Json> => {
@@ -178,7 +178,7 @@ export function gatewayConversationHistory(bridge: HistoryBridge, channel: Gatew
     // not await the Hub response in the RPC frame chain.
     const publication = channel.transport.enqueue("history.result", { operationId: command.operationId, result });
     void publication.response.catch(() => undefined); await publication.persisted;
-    return z.json().parse(result);
+    return result;
   };
   return async (method: string, raw: unknown): Promise<Json> => {
     const p = method === "history.snapshot" ? snapshotRequest.parse(raw) : method === "history.finalize" ? finalizeSchema.parse(raw) : applySchema.parse(raw);

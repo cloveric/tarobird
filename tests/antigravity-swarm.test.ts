@@ -340,6 +340,9 @@ describe("antigravity swarm parser & helpers", () => {
     const tasks = swarmMembersToEngineTasks("sess-board", snapshot);
     expect(tasks.find((t) => t.label === "auth-fix")).toMatchObject({ swarmState: "working", model: "gemini-4-neon" });
     expect(tasks.find((t) => t.label === "auth-fix")?.helper).toBeUndefined();
+    // Without a live worker the start is not known; the answer has no such member.
+    expect(tasks[0]).not.toHaveProperty("startedAt");
+    expect(swarmMembersToEngineTasks("sess-board", snapshot, 7)[0]).toHaveProperty("startedAt", 7);
     expect(tasks.find((t) => t.label === "monitor")).toMatchObject({ helper: true, role: "monitor", swarmState: "working" });
     expect(tasks.find((t) => t.label === "narrator")).toMatchObject({ helper: true, role: "narrator", swarmState: "waiting" });
 
