@@ -20,6 +20,8 @@ use tb_protocol::approval_mode::ApprovalMode;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use super::shells::BackgroundShell;
+
 /// `this.chain = this.chain.then(work)`: the work runs in order, never inside
 /// the call that added it, so a receiver cannot reenter the adapter.
 pub struct Tail(RefCell<Promise<()>>);
@@ -381,6 +383,9 @@ pub struct Worker {
     pub subagent_by_task_id: RefCell<HashMap<String, Rc<Subagent>>>,
     pub subagent_by_parent_tool_id: RefCell<HashMap<String, Rc<Subagent>>>,
     pub pending_subagent_tools: RefCell<IndexMap<String, PendingSubagentTool>>,
+    /// The commands of the shell calls that have not returned, by call.
+    pub shell_calls: RefCell<HashMap<String, String>>,
+    pub shells: RefCell<Vec<Rc<BackgroundShell>>>,
     pub pending_permissions: Cell<u32>,
     /// `(used, size)`
     pub context_usage: Cell<Option<(u64, u64)>>,
@@ -424,6 +429,8 @@ impl Worker {
             subagent_by_task_id: RefCell::default(),
             subagent_by_parent_tool_id: RefCell::default(),
             pending_subagent_tools: RefCell::default(),
+            shell_calls: RefCell::default(),
+            shells: RefCell::default(),
             pending_permissions: Cell::new(0),
             context_usage: Cell::new(None),
             fresh_cost_ledger: Cell::new(false),

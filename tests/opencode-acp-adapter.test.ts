@@ -41,6 +41,7 @@ async function makeTempDir(prefix: string): Promise<string> {
 }
 
 const MOCK_ACP_SERVER = `#!${process.execPath}
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
@@ -800,6 +801,25 @@ rl.on("line", async (line) => {
           },
         });
         send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+        return;
+      }
+
+      // A shell command that goes on in the background for so many milliseconds, in a child session with [CHILD].
+      const shell = /\\[SHELL (\\d+)\\](\\[CHILD\\])?/.exec(text);
+      if (shell) {
+        const command = \`wait \${shell[1]}\`;
+        const running = spawn(process.execPath, ["-e", \`setTimeout(() => {}, \${shell[1]})\`], { detached: true, stdio: "ignore" });
+        const report = (update) => send(shell[2]
+          ? { jsonrpc: "2.0", method: "opencode/session/child_update", params: { parentSessionId: s.sessionId, childSessionId: "ses_shell_child", title: "Child", type: "update", update } }
+          : { jsonrpc: "2.0", method: "session/update", params: { sessionId: s.sessionId, update } });
+        report({ sessionUpdate: "tool_call", toolCallId: "tc_shell", name: "shell", title: "shell", kind: "execute", status: "pending", rawInput: { cwd: s.cwd } });
+        report({ sessionUpdate: "tool_call_update", toolCallId: "tc_shell", kind: "execute", title: command, status: "in_progress", rawInput: { command, background: true, cwd: s.cwd } });
+        report({
+          sessionUpdate: "tool_call_update", toolCallId: "tc_shell", status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "Command moved to the background (shell ID: sh_1)." } }],
+          rawOutput: { metadata: { status: "running", truncated: false, shellID: "sh_1", pid: running.pid } },
+        });
+        send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 1 } } });
         return;
       }
 
@@ -2920,6 +2940,31 @@ describe("OpenCodeAcpAdapter", () => {
       await adapter.destroy();
     }
   });
+
+  it("lists the commands that go on in the background and ends them", async () => {
+    const dir = await makeTempDir("oc-adapter-shells-");
+    const adapter = new OpenCodeAcpAdapter(await createMockOpenCodeCli(dir), { workspacePath: dir, mcpServers: [], wakeQuietMs: 40 });
+    try {
+      const sink = bindTaskEventSink(() => undefined, "msg_1");
+      const id = (await adapter.sendUserMessage((await adapter.createSession(1)).sessionId, { text: "[SHELL 60000]", onEngineEvent: sink })).sessionId!;
+      const listed = async () => engineTaskSnapshotSchema.parse(await adapter.listTasks(id)).tasks.filter((task) => task.kind === "shell");
+      const [first] = await listed();
+      expect(first).toMatchObject({ label: "wait 60000", mode: "background", status: "running", canStop: true, owner: "bound" });
+      expect(adapter.hasPendingNativeWork()).toBe(true);
+      expect(await adapter.stopTask(id, { taskId: first!.id, sourceInputId: "msg_2" })).toEqual({ outcome: "rejected", reason: "stale" });
+      await adapter.sendUserMessage(id, { text: "[SHELL 60000][CHILD]", onEngineEvent: sink });
+      expect((await listed()).map((task) => task.status)).toEqual(["running", "running"]);
+      expect(await adapter.stopTask(id, { taskId: first!.id, sourceInputId: "msg_1" })).toEqual({ outcome: "accepted" });
+      expect(await listed()).toMatchObject([{ status: "stopped", canStop: false }, { status: "running" }]);
+      expect(await adapter.stopTask(id, { taskId: first!.id })).toEqual({ outcome: "rejected", reason: "stale" });
+      expect(await adapter.stopTask(id, { taskId: (await listed())[1]!.id })).toEqual({ outcome: "accepted" });
+      await adapter.sendUserMessage(id, { text: "[SHELL 300]", onEngineEvent: sink });
+      await expect.poll(async () => (await listed()).map((task) => task.status), { timeout: 10_000 }).toEqual(["stopped", "stopped", "done"]);
+      expect(adapter.hasPendingNativeWork()).toBe(false);
+    } finally {
+      await adapter.destroy();
+    }
+  }, 20_000);
 
   it("protects running background subagents from idle worker reaping, seals all open scopes on destroy, and bounds subagent history at 128", async () => {
     const dir = await makeTempDir("oc-adapter-subagent-bounds-");

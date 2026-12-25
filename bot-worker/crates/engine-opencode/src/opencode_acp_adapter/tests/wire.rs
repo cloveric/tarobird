@@ -121,6 +121,7 @@ impl Wire {
                             child.fake.exit(Some(0), None);
                         }
                     }
+                    Promise::resolved(())
                 })),
                 ..options
             },
@@ -294,7 +295,7 @@ fn reports_a_closed_input_of_the_engine() {
                 workspace_path: wire._dir.text(),
                 mcp_servers: Some(Vec::new()),
                 spawn_fn: Some(broken),
-                kill_process_tree_fn: Some(Rc::new(|_, _| ())),
+                kill_process_tree_fn: Some(Rc::new(|_, _| Promise::resolved(()))),
                 close_timeout_ms: Some(50),
                 ..Default::default()
             },

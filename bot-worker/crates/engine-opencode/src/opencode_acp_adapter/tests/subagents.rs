@@ -334,6 +334,37 @@ fn protects_running_children_from_reaping_and_seals_them_on_destroy() {
 }
 
 #[test]
+fn lists_the_commands_that_go_on_in_the_background_and_ends_them() {
+    run(async {
+        let bot = Bot::new("shells");
+        let adapter = bot.with(OpenCodeAcpAdapterOptions { wake_quiet_ms: Some(40), ..bot.options() });
+        let sink = bind_task_event_sink(Events::default().sink(), Some("msg_1"));
+        let input = |text: &str| UserMessageInput { on_engine_event: Some(sink.clone()), ..message(text) };
+        let id = seed(&adapter, input("[SHELL 60000]")).await;
+        let shells = async || tasks(&adapter, &id).await.into_iter().filter(|task| task.kind == "shell").collect::<Vec<_>>();
+        let statuses = async || shells().await.iter().map(|task| task.status).collect::<Vec<_>>();
+        let first = shells().await.remove(0);
+        expect(&first, json!({ "label": "wait 60000", "mode": "background", "status": "running", "canStop": true, "owner": "bound" }));
+        assert!(adapter.has_pending_native_work());
+        let stop_for = async |task: &str, input: &str| json!(adapter.stop_task(&id, task, Some(input)).await.unwrap());
+        let stale = json!({ "outcome": "rejected", "reason": "stale" });
+        assert_eq!(stop_for(&first.id, "msg_2").await, stale);
+        ask(&adapter, &id, input("[SHELL 60000][CHILD]")).await;
+        assert_eq!(statuses().await, [TaskStatus::Running, TaskStatus::Running]);
+        assert_eq!(stop_for(&first.id, "msg_1").await, accepted());
+        assert_eq!(statuses().await, [TaskStatus::Stopped, TaskStatus::Running]);
+        assert_eq!(stop(&adapter, &id, &first.id).await, stale);
+        assert_eq!(stop(&adapter, &id, &shells().await[1].id).await, accepted());
+        ask(&adapter, &id, input("[SHELL 300]")).await;
+        while statuses().await != [TaskStatus::Stopped, TaskStatus::Stopped, TaskStatus::Done] {
+            sleep(20).await;
+        }
+        assert!(!adapter.has_pending_native_work());
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
 fn bounds_the_history_of_children() {
     run(async {
         let bot = Bot::new("prune");

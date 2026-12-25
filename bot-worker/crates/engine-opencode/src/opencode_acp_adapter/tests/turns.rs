@@ -187,6 +187,7 @@ impl Conversation {
                     if let Some(child) = child {
                         child.exit(Some(0), None);
                     }
+                    Promise::resolved(())
                 })),
                 ..Default::default()
             },

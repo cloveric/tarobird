@@ -130,7 +130,7 @@ export type OpenCodeAcpAdapterOptions = {
   workspacePath: string;
   mcpServers?: McpServer[];
   spawnFn?: SpawnOpenCodeAcp;
-  killProcessTreeFn?: (pid: number | undefined, options?: { graceMs: number }) => void;
+  killProcessTreeFn?: (pid: number | undefined, options?: { graceMs: number }) => void | Promise<void>;
   initializeTimeoutMs?: number;
   closeTimeoutMs?: number;
   cancelGraceMs?: number;
@@ -220,6 +220,19 @@ type OpenCodeSubagent = {
   emitChain: Promise<void>;
 };
 
+/** A command that OpenCode let go on in the background. */
+type BackgroundShell = {
+  taskId: string;
+  label: string;
+  pid: number;
+  status: "running" | "done" | "stopped";
+  stopping: boolean;
+  owned: boolean;
+  sourceInputId?: string;
+  startedAt: number;
+  updatedAt: number;
+};
+
 type SelectOption = { value: string; name?: string };
 type ConfigSelect = { id: string; category?: string | null; currentValue?: string; options: SelectOption[] };
 
@@ -298,6 +311,9 @@ type Worker = {
   subagentByTaskId: Map<string, OpenCodeSubagent>;
   subagentByParentToolId: Map<string, OpenCodeSubagent>;
   pendingSubagentTools: Map<string, PendingSubagentTool>;
+  /** The commands of the shell calls that have not returned, by call. */
+  shellCalls: Map<string, string>;
+  shells: BackgroundShell[];
   pendingPermissions: number;
   contextUsage?: { used: number; size: number };
   /** The session began in this process, so its cost counts from zero until a baseline is saved. */
@@ -314,6 +330,16 @@ type Worker = {
 type ElicitationOption = { label: string; value: string; description?: string };
 
 class AcpTimeoutError extends Error {}
+
+function processIsRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 const openCodeLaunchKey = (workspace: string, configContent: string, extraWorkspaces?: readonly string[]) =>
   `${workspace}\0${configContent}${extraWorkspaces?.length ? `\0${JSON.stringify(extraWorkspaces)}` : ""}`;
 
@@ -341,6 +367,7 @@ const MAX_FINISHED_TOOLS_PER_WORKER = 512;
 const MAX_FINISHED_TOOLS_PER_SUBAGENT = 256;
 const MAX_SUBAGENTS_PER_WORKER = 128;
 const MAX_PENDING_SUBAGENT_TOOLS = 128;
+const MAX_ENDED_SHELLS_PER_WORKER = 32;
 const STOPPED_BY_USER = "Task was stopped by user";
 // Both sides name this in `initialize`; child sessions are then told of apart from the parent's
 // updates, with the start and end of their work, and also between turns.
@@ -831,7 +858,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
   /** OpenCode counts like Claude Code: one amount that only rises, for the whole session. */
   private readonly sessionUsage: ClaudeSessionUsage;
   private readonly spawnFn: SpawnOpenCodeAcp;
-  private readonly killProcessTreeFn: (pid: number | undefined, options?: { graceMs: number }) => void;
+  private readonly killProcessTreeFn: (pid: number | undefined, options?: { graceMs: number }) => void | Promise<void>;
   private readonly initializeTimeoutMs: number;
   private readonly closeTimeoutMs: number;
   private readonly cancelGraceMs: number;
@@ -905,22 +932,57 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     return false;
   }
 
-  hasPendingNativeWork(): boolean {
-    for (const worker of new Set(this.workers.values())) {
-      if (
-        !worker.removed
-        && (
-          worker.turn
-          || worker.reserved
-          || worker.pendingPermissions > 0
-          || worker.wake !== null
-          || this.hasActiveSubagents(worker)
-        )
-      ) {
-        return true;
-      }
+  /** Work that belongs to the engine itself; a Bot with some is not idle. */
+  private hasNativeWork(worker: Worker): boolean {
+    return !!worker.turn || worker.reserved || worker.pendingPermissions > 0 || worker.wake !== null || this.hasActiveSubagents(worker)
+      || this.currentShells(worker).some((shell) => shell.status === "running");
+  }
+
+  /** ACP names the process of a command that goes on in the background, and never says that it has ended. */
+  private trackBackgroundShell(worker: Worker, update: Record<string, unknown>): void {
+    if (update.sessionUpdate !== "tool_call_update" || typeof update.toolCallId !== "string") return;
+    const command = asRecord(update.rawInput)?.command;
+    if (typeof command === "string" && command.trim() && update.status === "in_progress") {
+      worker.shellCalls.set(update.toolCallId, command.trim());
+      return;
     }
-    return false;
+    if (update.status !== "completed" && update.status !== "failed") return;
+    const label = worker.shellCalls.get(update.toolCallId);
+    worker.shellCalls.delete(update.toolCallId);
+    const { shellID, status, pid } = asRecord(asRecord(update.rawOutput)?.metadata) ?? {};
+    if (!label || !shellID || status !== "running" || typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 1) return;
+    const owner = worker.turn?.onEngineEvent ?? worker.lastTurnHandler;
+    const now = Date.now();
+    worker.shells.push({
+      taskId: `oc_sh_${randomUUID().replace(/-/g, "").slice(0, 20)}`,
+      label: label.slice(0, 500), pid, status: "running", stopping: false, owned: !!owner, sourceInputId: taskEventInput(owner), startedAt: now, updatedAt: now,
+    });
+    const ended = this.currentShells(worker).filter((shell) => shell.status !== "running");
+    const dropped = new Set(ended.slice(0, Math.max(0, ended.length - MAX_ENDED_SHELLS_PER_WORKER)));
+    worker.shells = worker.shells.filter((shell) => !dropped.has(shell));
+  }
+
+  private currentShells(worker: Worker): BackgroundShell[] {
+    for (const shell of worker.shells) {
+      if (shell.status !== "running" || processIsRunning(shell.pid)) continue;
+      shell.status = shell.stopping ? "stopped" : "done";
+      shell.updatedAt = Date.now();
+    }
+    return worker.shells;
+  }
+
+  private async stopShell(shell: BackgroundShell): Promise<EngineTaskControlResult> {
+    shell.stopping = true;
+    await this.killProcessTreeFn(shell.pid);
+    if (processIsRunning(shell.pid)) {
+      shell.stopping = false;
+      return { outcome: "unknown", reason: "uncertain" };
+    }
+    return { outcome: "accepted" };
+  }
+
+  hasPendingNativeWork(): boolean {
+    return [...this.workers.values()].some((worker) => !worker.removed && this.hasNativeWork(worker));
   }
 
   async listTasks(sessionId: string): Promise<EngineTaskSnapshot> {
@@ -962,7 +1024,19 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       }, sub.sourceInputId);
     });
 
-    return { supported: true, tasks, foregroundStopScope: "foreground" };
+    const shells = this.currentShells(worker).map((shell) => bindEngineTask<EngineTask>({
+      id: shell.taskId,
+      label: shell.label,
+      kind: "shell",
+      mode: "background",
+      status: shell.status,
+      canStop: shell.status === "running",
+      startedAt: shell.startedAt,
+      updatedAt: shell.updatedAt,
+      owner: shell.owned ? "bound" : "unattributed",
+    }, shell.sourceInputId));
+
+    return { supported: true, tasks: [...shells, ...tasks].slice(0, MAX_SUBAGENTS_PER_WORKER), foregroundStopScope: "foreground" };
   }
 
   async stopTask(
@@ -973,6 +1047,13 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     const worker = this.workers.get(sessionId);
     if (!worker || worker.removed || worker.closing || worker.exited || !worker.sessionId) {
       return { outcome: "rejected", reason: "not_ready" };
+    }
+    const shell = this.currentShells(worker).find((candidate) => candidate.taskId === input.taskId);
+    if (shell) {
+      if (shell.status !== "running" || shell.stopping || (input.sourceInputId && shell.sourceInputId !== input.sourceInputId)) {
+        return { outcome: "rejected", reason: "stale" };
+      }
+      return await this.stopShell(shell);
     }
     const sub = worker.subagentByTaskId.get(input.taskId);
     if (!sub || sub.closed || sub.status !== "running" || sub.stopping) {
@@ -1359,6 +1440,8 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       subagentByTaskId: new Map(),
       subagentByParentToolId: new Map(),
       pendingSubagentTools: new Map(),
+      shellCalls: new Map(),
+      shells: [],
       pendingPermissions: 0,
       freshCostLedger: false,
       stderrTail: "",
@@ -2258,6 +2341,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
 
     // Ignore session notifications (such as session/load history replay) until the worker is bound to a session.
     if (!worker.sessionId) return;
+    this.trackBackgroundShell(worker, update);
 
     // Child-session updates carry `_meta["opencode/child-session"]`, `_meta["opencode/childSessionId"]`,
     // or a distinct `sessionId`. Route them into first-class `type: "scoped"` subagent streams both
@@ -2748,6 +2832,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     };
     if (params.type === "update") {
       const update = asRecord(params.update);
+      if (update) this.trackBackgroundShell(worker, update);
       if (update) this.handleChildUpdate(worker, typeof update.sessionUpdate === "string" ? update.sessionUpdate : "", update, child);
       return;
     }

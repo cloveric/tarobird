@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // The scripted OpenCode of tests/opencode-acp-adapter.test.ts (MOCK_ACP_SERVER).
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
@@ -759,6 +760,25 @@ rl.on("line", async (line) => {
           },
         });
         send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+        return;
+      }
+
+      // A shell command that goes on in the background for so many milliseconds, in a child session with [CHILD].
+      const shell = /\[SHELL (\d+)\](\[CHILD\])?/.exec(text);
+      if (shell) {
+        const command = `wait ${shell[1]}`;
+        const running = spawn(process.execPath, ["-e", `setTimeout(() => {}, ${shell[1]})`], { detached: true, stdio: "ignore" });
+        const report = (update) => send(shell[2]
+          ? { jsonrpc: "2.0", method: "opencode/session/child_update", params: { parentSessionId: s.sessionId, childSessionId: "ses_shell_child", title: "Child", type: "update", update } }
+          : { jsonrpc: "2.0", method: "session/update", params: { sessionId: s.sessionId, update } });
+        report({ sessionUpdate: "tool_call", toolCallId: "tc_shell", name: "shell", title: "shell", kind: "execute", status: "pending", rawInput: { cwd: s.cwd } });
+        report({ sessionUpdate: "tool_call_update", toolCallId: "tc_shell", kind: "execute", title: command, status: "in_progress", rawInput: { command, background: true, cwd: s.cwd } });
+        report({
+          sessionUpdate: "tool_call_update", toolCallId: "tc_shell", status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "Command moved to the background (shell ID: sh_1)." } }],
+          rawOutput: { metadata: { status: "running", truncated: false, shellID: "sh_1", pid: running.pid } },
+        });
+        send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 1 } } });
         return;
       }
 

@@ -476,6 +476,7 @@ impl OpenCodeAcpAdapter {
         let child = ChildSessionMeta { child_session_id, parent_session_id: text("parentSessionId"), title: text("title"), ..ChildSessionMeta::default() };
         if told.str_prop("type") == Some("update") {
             if let Some(update) = told.prop("update").filter(|update| update.is_object()) {
+                worker.track_background_shell(update);
                 self.handle_child_update(worker, update.str_prop("sessionUpdate").unwrap_or_default(), update, &child);
             }
             return;

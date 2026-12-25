@@ -35,6 +35,7 @@ mod control;
 mod goal_text;
 pub(crate) mod parse;
 mod permission;
+mod shells;
 mod side;
 mod start;
 mod subagents;
@@ -73,7 +74,7 @@ const CHILD_SESSION_UPDATES: &str = "opencode/child-session-updates";
 pub const ACP_TIMEOUT: &str = "AcpTimeoutError";
 
 /// `killProcessTree(pid, { graceMs })`
-pub type KillProcessTreeFn = Rc<dyn Fn(Option<u32>, Option<u64>)>;
+pub type KillProcessTreeFn = Rc<dyn Fn(Option<u32>, Option<u64>) -> Promise<()>>;
 
 /// `None` means the original's default everywhere but in `child_env`, where it
 /// is this process's own environment.
@@ -173,7 +174,7 @@ impl OpenCodeAcpAdapter {
     pub fn new(executable: impl Into<String>, options: OpenCodeAcpAdapterOptions) -> Self {
         let mut child_env = options.child_env.unwrap_or_else(Env::current);
         child_env.remove("TELEGRAM_BOT_TOKEN");
-        let default_kill: KillProcessTreeFn = Rc::new(|pid, grace_ms| drop(kill_process_tree(pid, KillOptions { grace_ms, ..KillOptions::default() })));
+        let default_kill: KillProcessTreeFn = Rc::new(|pid, grace_ms| kill_process_tree(pid, KillOptions { grace_ms, ..KillOptions::default() }));
         let adapter = Self(Rc::new(Inner {
             executable: executable.into(),
             child_env,
@@ -237,8 +238,8 @@ impl OpenCodeAcpAdapter {
         worker.initialized.borrow().pointer("/_meta/steering/supported") != Some(&Value::Bool(false))
     }
 
-    fn kill(&self, pid: Option<u32>, grace_ms: Option<u64>) {
-        (self.0.kill_process_tree_fn)(pid, grace_ms);
+    fn kill(&self, pid: Option<u32>, grace_ms: Option<u64>) -> Promise<()> {
+        (self.0.kill_process_tree_fn)(pid, grace_ms)
     }
 
     fn resolve_mcp_servers(&self, env: &Env) -> Vec<Value> {
@@ -307,13 +308,19 @@ impl OpenCodeAcpAdapter {
             };
             bind_engine_task(task, state.source_input_id.as_deref())
         };
-        selected.iter().map(task).collect()
+        let mut tasks = worker.shell_tasks();
+        tasks.extend(selected.iter().map(task));
+        tasks.truncate(MAX_SUBAGENTS_PER_WORKER);
+        tasks
     }
 
-    async fn stop_subagent(self, session_id: String, task_id: String, source_input_id: Option<String>) -> Res<TaskControlResult> {
+    async fn stop_running_task(self, session_id: String, task_id: String, source_input_id: Option<String>) -> Res<TaskControlResult> {
         let result = |outcome, reason: Option<&str>| Ok(TaskControlResult { outcome, reason: reason.map(str::to_owned) });
         let worker = self.worker(&session_id).filter(|worker| !self.0.destroyed.get() && !worker.is_gone() && worker.session().is_some());
         let Some(worker) = worker else { return result(ControlOutcome::Rejected, Some("not_ready")) };
+        if let Some(answer) = self.stop_shell(&worker, &task_id, source_input_id.as_deref()).await {
+            return Ok(answer);
+        }
         let sub = worker.subagent_by_task_id.borrow().get(&task_id).cloned();
         let stoppable = |sub: &Rc<Subagent>| {
             let state = sub.state.borrow();
@@ -418,7 +425,7 @@ impl EngineAdapter for OpenCodeAcpAdapter {
     }
 
     async fn stop_task(&self, session_id: &str, task_id: &str, source_input_id: Option<&str>) -> Res<TaskControlResult> {
-        let work = self.clone().stop_subagent(session_id.to_owned(), task_id.to_owned(), source_input_id.map(str::to_owned));
+        let work = self.clone().stop_running_task(session_id.to_owned(), task_id.to_owned(), source_input_id.map(str::to_owned));
         Promise::start(work).await
     }
 

@@ -129,6 +129,7 @@ impl OpenCodeAcpAdapter {
 
         // Ignore session notifications (such as session/load history replay) until the worker is bound to a session.
         let Some(session_id) = worker.session() else { return };
+        worker.track_background_shell(update);
 
         // Child-session updates carry `_meta["opencode/child-session"]`, `_meta["opencode/childSessionId"]`,
         // or a distinct `sessionId`. Route them into first-class `type: "scoped"` subagent streams both

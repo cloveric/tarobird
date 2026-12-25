@@ -47,7 +47,7 @@ impl Worker {
 
     /// Work that belongs to the engine itself; a Bot with some is not idle.
     pub fn has_native_work(&self) -> bool {
-        self.is_busy() || self.pending_permissions.get() > 0 || self.wake.borrow().is_some() || self.has_active_subagents()
+        self.is_busy() || self.pending_permissions.get() > 0 || self.wake.borrow().is_some() || self.has_active_subagents() || self.has_running_shells()
     }
 
     /// A request that ends with the process while it starts.
