@@ -236,7 +236,7 @@ fn swarm_boards() {
                     put(&root, &format!("{id}/.system_generated/swarm/{name}"), content, base + at);
                 }
             }
-            let files = read_swarm_board_files(&root.text(), &id).await;
+            let files = read_swarm_board_files(&root.text(), &id, 0.0).await;
             let optional = ["helper", "explicitlyStopped"];
             check.same(format!("files {index}"), case.prop("files").map(|files| without_false(files, &optional)).as_ref(), swarm_files(&files));
             let state = case.arr_prop("updates").map(|updates| {
@@ -298,12 +298,36 @@ fn a_worker_asleep_on_the_board_waits_although_its_phase_stays_running() {
         ] {
             reader.into_iter().for_each(|line| step("c-reader", line.clone()));
             writer.into_iter().for_each(|line| step("c-writer", line.clone()));
-            assert_eq!(states(&read_swarm_board_files(&root.text(), "s0").await), expected);
-            let (next, files) = read_swarm_board_files_sync(&root.text(), "s0", cache.as_ref());
+            assert_eq!(states(&read_swarm_board_files(&root.text(), "s0", 0.0).await), expected);
+            let (next, files) = read_swarm_board_files_sync(&root.text(), "s0", 0.0, cache.as_ref());
             cache = next;
             assert_eq!(states(&files), expected);
             assert!(files.active);
         }
+    });
+}
+
+#[test]
+fn a_worker_of_an_earlier_agy_process_is_not_shown_as_working() {
+    run(async {
+        let root = TempDir::new("earlier");
+        let members = obj! {
+            "reader": obj! { "conversation_id": "c-cut", "role": "worker", "phase": "RUNNING" }, "early": obj! { "role": "worker", "phase": "RUNNING" },
+        };
+        put(&root, "s1/.system_generated/swarm/members.json", &obj! { "members": members }.to_string(), 1e12);
+        let step = |step: Value| put(&root, "c-cut/.system_generated/logs/transcript.jsonl", &format!("{step}\n"), 1e12);
+        let states = async |live_since: f64| {
+            let files = read_swarm_board_files(&root.text(), "s1", live_since).await;
+            assert_eq!(read_swarm_board_files_sync(&root.text(), "s1", live_since, None).1.members, files.members);
+            files.members.iter().map(|member| member.state.as_str()).collect::<Vec<_>>().join(" ")
+        };
+        step(obj! { "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": vec![obj! { "name": "run_command" }] });
+        assert_eq!(states(1e12 - 1_000.0).await, "working working");
+        assert_eq!(states(1e12 + 1_000.0).await, "waiting working");
+        assert_eq!(states(f64::INFINITY).await, "waiting waiting");
+        // agy notes the tool that its own end cut off.
+        step(obj! { "type": "GENERIC", "status": "CANCELED", "content": "Created At: x" });
+        assert_eq!(states(0.0).await, "waiting working");
     });
 }
 

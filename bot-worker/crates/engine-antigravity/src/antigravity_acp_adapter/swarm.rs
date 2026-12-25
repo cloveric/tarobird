@@ -5,12 +5,13 @@ use std::rc::Rc;
 use tb_config::antigravity_acp_support::antigravity_supports_swarm;
 use tb_engine_kit::engine_timeouts::timeout_minutes;
 use tb_js::timer;
-use tb_js::{JsError, Promise, json, spawn};
+use tb_js::{JsError, Map, Promise, json, spawn};
 use tb_protocol::swarm_member_status::SwarmMemberOutcome;
+use tb_state::logical_session::is_logical_session_id;
 
 use super::parse::extract_leading_mention;
 use super::types::{Swarm, Worker};
-use super::{Adapter, SwarmEnd};
+use super::{Adapter, MAX_ENDED_SWARMS, SwarmEnd};
 use crate::antigravity_swarm::{
     AcpSwarmMember, AcpSwarmState, ParsedSwarmFiles, SwarmBoard, empty_parsed_swarm_files, has_active_swarm_execution, is_swarm_member_active,
     merge_swarm_snapshots, read_swarm_board_files, read_swarm_board_files_sync,
@@ -46,15 +47,38 @@ impl Adapter {
         supported
     }
 
-    pub fn note_ended_swarm(&self, session_id: &str, reason: SwarmEnd) {
-        self.ended_swarm_sessions.borrow_mut().insert(session_id.to_owned(), reason);
+    /// Without a reason a new swarm was started. agy's files call the members of
+    /// an ended swarm RUNNING for ever, so this is the only record of its end.
+    /// `keep` false: the Bot shuts down, which only interrupts the swarm.
+    pub fn note_ended_swarm(&self, session_id: &str, reason: Option<SwarmEnd>, keep: bool) {
+        match reason {
+            Some(reason) => self.ended_swarm_sessions.borrow_mut().insert(session_id.to_owned(), reason),
+            None => self.ended_swarm_sessions.borrow_mut().remove(session_id),
+        };
+        let Some(store) = self.ended_swarm_store.clone().filter(|_| keep && !is_logical_session_id(session_id)) else { return };
+        let mut kept = self.kept_swarm_ends.borrow_mut();
+        let known = match reason {
+            Some(reason) => kept.insert(session_id.to_owned(), reason),
+            None => kept.shift_remove(session_id),
+        };
+        if known == reason {
+            return;
+        }
+        let last = kept.iter().skip(kept.len().saturating_sub(MAX_ENDED_SWARMS));
+        let record = json!({ "sessions": last.map(|(id, reason)| (id.clone(), json!(reason.as_str()))).collect::<Map<_, _>>() });
+        let before = self.ended_swarms_saved.borrow().clone();
+        self.ended_swarms_saved.replace(Promise::start(async move {
+            let _ = before.await;
+            let _ = store.write(&record).await;
+            Ok(())
+        }));
     }
 
     pub fn ended_swarm(&self, session_id: &str) -> Option<SwarmEnd> {
         self.ended_swarm_sessions.borrow().get(session_id).copied()
     }
 
-    pub fn mark_swarm_ended(&self, worker: &Worker, reason: SwarmEnd) {
+    pub fn mark_swarm_ended(&self, worker: &Worker, reason: SwarmEnd, keep: bool) {
         let now = self.now();
         if let Some(swarm) = &mut *worker.swarm.borrow_mut() {
             let state = &mut swarm.state;
@@ -72,7 +96,7 @@ impl Adapter {
             }
         }
         if let Some(session_id) = worker.session_id.get() {
-            self.note_ended_swarm(&session_id, reason);
+            self.note_ended_swarm(&session_id, Some(reason), keep);
         }
     }
 
@@ -125,7 +149,7 @@ impl Adapter {
         if worker.turn.get().is_some_and(|turn| !turn.done.get() && turn.timeouts_disabled) {
             return;
         }
-        self.mark_swarm_ended(worker, SwarmEnd::Timeout);
+        self.mark_swarm_ended(worker, SwarmEnd::Timeout, true);
         worker.clear_wake();
         self.cancel_session(worker);
         let limit = timeout_minutes(self.swarm_max_duration_ms);
@@ -211,7 +235,7 @@ impl Adapter {
     pub fn sync_swarm_from_files_sync(&self, worker: &Rc<Worker>) -> Rc<ParsedSwarmFiles> {
         let Some(session_id) = worker.session_id.get() else { return Rc::new(empty_parsed_swarm_files(None)) };
         let known = worker.swarm_file_cache.take();
-        let (cache, parsed) = read_swarm_board_files_sync(&self.brain_dir, &session_id, known.as_ref());
+        let (cache, parsed) = read_swarm_board_files_sync(&self.brain_dir, &session_id, worker.started_at, known.as_ref());
         worker.swarm_file_cache.replace(cache);
         self.sync_swarm_from_file_result(worker, parsed)
     }
@@ -241,7 +265,7 @@ impl Adapter {
             return None;
         }
         let files = match worker.session_id.get() {
-            Some(session_id) => read_swarm_board_files(&self.brain_dir, &session_id).await,
+            Some(session_id) => read_swarm_board_files(&self.brain_dir, &session_id, worker.started_at).await,
             None => empty_parsed_swarm_files(None),
         };
         let files = self.sync_swarm_from_file_result(worker, Rc::new(files));
@@ -278,7 +302,8 @@ impl Adapter {
 
     /// The board for the task list, also of a session whose worker is gone.
     pub async fn read_board(&self, worker: Option<&Rc<Worker>>, session_id: &str, asked_as: &str) -> (Option<SwarmBoard>, Rc<ParsedSwarmFiles>) {
-        let files = Rc::new(read_swarm_board_files(&self.brain_dir, session_id).await);
+        let live_since = worker.map_or(f64::INFINITY, |worker| worker.started_at);
+        let files = Rc::new(read_swarm_board_files(&self.brain_dir, session_id, live_since).await);
         let files = match worker {
             Some(worker) => self.sync_swarm_from_file_result(worker, files),
             None => files,

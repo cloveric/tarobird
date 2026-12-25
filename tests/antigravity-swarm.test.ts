@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -25,6 +25,7 @@ import {
   type AcpSwarmState,
 } from "../src/codex/antigravity-swarm.js";
 import { renderCoreApprovalCard } from "../src/core/card-renderer.js";
+import { APP_USER_STOP_REASON } from "../src/runtime/turn-cancellation.js";
 import { abortCoreConversation, handleCoreCardAction, requestCoreApproval, stopCoreConversation } from "../src/core/card-actions.js";
 import { createCoreServiceRuntime } from "../src/core/runtime.js";
 import { attachGateway } from "../src/gateway/service.js";
@@ -396,6 +397,69 @@ describe("antigravity swarm parser & helpers", () => {
     expect(hasActiveSwarmExecution(board)).toBe(false);
   });
 
+  it("does not show a worker of an earlier agy process as working", async () => {
+    const { brainDir } = await setupEnv();
+    await writeSwarmFiles(brainDir, "s1", { members: { members: { reader: { conversation_id: "c-cut", role: "worker", phase: "RUNNING" }, early: { role: "worker", phase: "RUNNING" } } } });
+    const file = path.join(brainDir, "c-cut", ".system_generated", "logs", "transcript.jsonl");
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, `${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_command" }] })}\n`);
+    const states = async (liveSince: number) => {
+      const files = await readSwarmBoardFiles(brainDir, "s1", liveSince);
+      expect(readSwarmBoardFilesSync(brainDir, "s1", liveSince).parsed.members).toEqual(files.members);
+      return files.members.map((m) => m.state);
+    };
+    const written = (await stat(file)).mtimeMs;
+    expect(await states(written - 1_000)).toEqual(["working", "working"]);
+    expect(await states(written + 1_000)).toEqual(["waiting", "working"]);
+    expect(await states(Infinity)).toEqual(["waiting", "waiting"]);
+    // agy notes the tool that its own end cut off.
+    await writeFile(file, `${JSON.stringify({ type: "GENERIC", status: "CANCELED", content: "Created At: x" })}\n`);
+    expect(await states(0)).toEqual(["waiting", "working"]);
+  });
+
+  it("remembers over a restart of the Bot that a swarm was stopped", async () => {
+    const env = await setupEnv();
+    const sessionId = "3dc54fa6-0000-4000-8000-00000000000c";
+    await writeSwarmFiles(env.brainDir, sessionId, { members: { members: { reader: { role: "worker", phase: "RUNNING" } } } });
+    const start = () => {
+      const adapter = new AntigravityAcpAdapter("agy", { ...env, spawnFn: createSwarmHarness().spawnFn });
+      adapters.push(adapter);
+      return adapter;
+    };
+    const swarm = async (adapter: AntigravityAcpAdapter) => (await adapter.listTasks(sessionId)).swarm;
+    const first = start();
+    expect(await swarm(first)).toMatchObject({ active: true, members: [{ state: "waiting" }] });
+    expect(await first.stopBackgroundWork(sessionId, { scope: "conversation" })).toEqual({ stopped: false });
+    expect(await first.stopBackgroundWork(sessionId, { scope: "swarm" })).toMatchObject({ stopped: true });
+    expect(await first.stopBackgroundWork(sessionId, { scope: "swarm" })).toEqual({ stopped: false });
+    await first.destroy();
+    const second = start();
+    expect(await swarm(second)).toMatchObject({ active: false, statusText: "Stopped by user", members: [{ state: "killed" }] });
+  });
+
+  it.each([
+    ["remembers a swarm whose turn the person stopped", APP_USER_STOP_REASON, { active: false, members: [{ state: "killed" }] }],
+    ["does not call a swarm stopped that the end of the Bot cut off", undefined, { active: true, members: [{ state: "waiting" }] }],
+  ])("%s", async (_name, reason, later) => {
+    const env = await setupEnv();
+    await writeSwarmFiles(env.brainDir, "swarm-sess-1", { members: { members: { reader: { role: "worker", phase: "RUNNING" } } } });
+    const harness = createSwarmHarness();
+    const start = () => {
+      const adapter = new AntigravityAcpAdapter("agy", { ...env, spawnFn: harness.spawnFn, killProcessTreeFn: harness.killProcessTreeFn, supportsSwarmFn: async () => true, closeTimeoutMs: 50 });
+      adapters.push(adapter);
+      return adapter;
+    };
+    const stop = new AbortController();
+    const turn = start().sendUserMessage("tarobot-1", { text: "/swarm read a file", files: [], abortSignal: stop.signal, onApprovalRequest: async () => ({ behavior: "allow", scope: "once" }) });
+    turn.catch(() => undefined);
+    await waitFor(() => harness.children[0]?.server.prompts.length === 1);
+    stop.abort(reason);
+    await expect(turn).rejects.toThrow("Task was stopped by user");
+    expect((await adapters.at(-1)!.listTasks("swarm-sess-1")).swarm).toMatchObject({ active: false, members: [{ state: "killed" }] });
+    await adapters.at(-1)!.destroy();
+    expect((await start().listTasks("swarm-sess-1")).swarm).toMatchObject(later);
+  });
+
   it("keeps explicit ACP outcomes separate from tool completion and a stale active roster", async () => {
     const { brainDir } = await setupEnv();
     const swarm: AcpSwarmState = {
@@ -465,7 +529,8 @@ describe("AntigravityAcpAdapter /swarm lifecycle", () => {
     });
     const active = await board("en");
     expect(active.text).toContain("(Active)");
-    expect(active.text).toContain("`@reader` (worker) [Working]");
+    // No agy runs for this conversation, so nobody works; a worker can still be woken by name.
+    expect(active.text).toContain("`@reader` (worker) [Waiting]");
     expect(active.text).toContain("`@waiting` (worker) [Waiting]");
     expect(active.text).toContain("`@observer` (worker) [Status unconfirmed]");
 
