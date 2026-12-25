@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use tb_core_api::{ActiveRun, ApprovalInput, AsyncQuestion, PendingBatch, RunController};
 use tb_engine_api::{AnswerPhase, AnswerProgress, ApprovalDecision, Engine, Locale};
+use tb_js::json::ValueExt;
 use tb_js::promise::LocalFuture;
 use tb_js::{AbortController, Deferred, Promise, Res, Value, json, obj};
 
@@ -67,7 +68,7 @@ fn at_every_step(attempt: impl Fn(usize) -> bool) {
 }
 
 fn is_denied(decision: &Promise<ApprovalDecision>) -> bool {
-    json::stringify(&decision_value(&decision.peek().expect("a decision"))) == r#"{"behavior":"deny"}"#
+    decision_value(&decision.peek().expect("a decision")).str_prop("behavior") == Some("deny")
 }
 
 async fn stop(world: &World) -> StopResult {

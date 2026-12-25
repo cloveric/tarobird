@@ -144,7 +144,7 @@ impl Script {
             };
             let decision = match turn.and_then(|turn| turn.on_approval_request.as_ref()) {
                 Some(ask) => match ask(approval).await? {
-                    ApprovalDecision::Deny => obj! { "behavior": "deny" },
+                    ApprovalDecision::Deny | ApprovalDecision::DenyWith(_) => obj! { "behavior": "deny" },
                     ApprovalDecision::Allow { .. } => obj! { "behavior": "allow" },
                 },
                 None => Value::Null,

@@ -561,7 +561,7 @@ impl CustomAcpAdapter {
                 let selected = if session { allow_always.or(allow_once) } else { allow_once };
                 selected.map_or_else(|| options.deny(), |id| select(Some(id)))
             }
-            Ok(ApprovalDecision::Deny) => options.deny(),
+            Ok(ApprovalDecision::Deny | ApprovalDecision::DenyWith(_)) => options.deny(),
             Err(_) => select(None),
         }
     }

@@ -214,7 +214,9 @@ export async function requestCoreApproval(input: {
       }
       pending.cancelled = true;
       cleanup();
-      pending.resolve({ behavior: "deny" });
+      pending.resolve({ behavior: "deny", message: isAskUserQuestionRequest(input.request)
+        ? "Nobody answered this question within 29 minutes. The user did not decline it."
+        : "Nobody answered this approval request within 29 minutes, so it was not allowed. The user did not deny it." });
       const locale = input.locale ?? "zh";
       pending.closedCard = renderCorePendingTimedOutCard(pending, locale);
       // Flip the pending card read-only IN PLACE so it stops looking answerable
@@ -1100,8 +1102,11 @@ export async function handleCoreApprovalTextCommand(input: {
     return { handled: true, outcome: "noop", choice: parsed.choice, requestId: pending.requestId, reason: "unsupported-scope" };
   }
   cleanupPendingApproval(input.runtime, pending.requestId);
-  pending.resolve(renderTextApprovalDecision(parsed.choice));
-  const replyText = approvalScopeLabel(pending.approvalScopes, parsed.choice, locale, true);
+  pending.resolve(renderTextApprovalDecision(parsed.choice, parsed.reason));
+  const replyText = !parsed.reason ? approvalScopeLabel(pending.approvalScopes, parsed.choice, locale, true)
+    // Of the engines, only Claude takes words with a denial.
+    : pending.approvalEngine === "claude" ? hostT(locale, "已拒绝，理由已转给 Claude。")
+    : hostT(locale, "已拒绝。当前引擎收不到理由，需要的话请另发一条消息说明。");
   const cardStatus = `${parsed.choice === "deny" ? "⛔" : "✅"} ${replyText}`;
   const postReply = async (): Promise<void> => {
     await input.channel.send(input.chatId, { text: replyText }, coreReplyOptions(input.messageId, input.replyInThread));
@@ -3506,8 +3511,8 @@ function cleanupPendingApproval(runtime: CoreServiceRuntime, requestId: string):
 }
 
 function parseCoreApprovalTextCommand(text: string):
-  | { kind: "id"; requestId: string; choice: CoreApprovalChoice }
-  | { kind: "chat"; choice: CoreApprovalChoice }
+  | { kind: "id"; requestId: string; choice: CoreApprovalChoice; reason?: string }
+  | { kind: "chat"; choice: CoreApprovalChoice; reason?: string }
   | null {
   const trimmed = text.trim();
   const internal = trimmed.match(/^\/approval\s+([A-Za-z0-9_-]+)\s+(once|session|deny)$/i);
@@ -3524,6 +3529,13 @@ function parseCoreApprovalTextCommand(text: string):
     return {
       kind: "id",
       requestId: approveSessionById[1]!,
+      choice: "session",
+    };
+  }
+
+  if (/^\/approve-session(?:\s|$)/i.test(trimmed)) {
+    return {
+      kind: "chat",
       choice: "session",
     };
   }
@@ -3546,19 +3558,13 @@ function parseCoreApprovalTextCommand(text: string):
     };
   }
 
-  const denyById = trimmed.match(/^\/deny\s+([A-Za-z0-9_-]+)$/i);
-  if (denyById) {
+  // Only the shape of a request id names a request; any other words are the reason.
+  const deny = trimmed.match(/^\/deny(?:\s+([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?(?:\s+([^]+))?$/i);
+  if (deny) {
     return {
-      kind: "id",
-      requestId: denyById[1]!,
+      ...(deny[1] ? { kind: "id" as const, requestId: deny[1].toLowerCase() } : { kind: "chat" as const }),
       choice: "deny",
-    };
-  }
-
-  if (/^\/deny$/i.test(trimmed)) {
-    return {
-      kind: "chat",
-      choice: "deny",
+      ...(deny[2] ? { reason: deny[2] } : {}),
     };
   }
 
@@ -3599,9 +3605,9 @@ function pendingMatchesCoreConversation(
   return pending.bridgeChatType === undefined || pending.bridgeChatType === input.bridgeChatType;
 }
 
-function renderTextApprovalDecision(choice: CoreApprovalChoice): EngineApprovalDecision {
+function renderTextApprovalDecision(choice: CoreApprovalChoice, reason?: string): EngineApprovalDecision {
   if (choice === "deny") {
-    return { behavior: "deny" };
+    return { behavior: "deny", ...(reason ? { message: `Denied by the user. Reason: ${reason}` } : {}) };
   }
   return {
     behavior: "allow",

@@ -393,7 +393,7 @@ impl Adapter {
                     supports_answer_progress: false,
                 })
                 .await?;
-                if matches!(decision, ApprovalDecision::Deny) {
+                if !matches!(decision, ApprovalDecision::Allow { .. }) {
                     bail!("Antigravity turn was denied by the user");
                 }
                 launch.permission_flags = permission_flags(ApprovalMode::FullAuto);

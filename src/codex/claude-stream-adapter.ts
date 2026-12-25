@@ -1236,7 +1236,7 @@ function renderPermissionResponse(decision: EngineApprovalDecision, originalInpu
   if (decision.behavior === "deny") {
     return {
       behavior: "deny",
-      message: "Denied by the user.",
+      message: decision.message ?? "Denied by the user.",
     };
   }
 

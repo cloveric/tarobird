@@ -165,7 +165,7 @@ impl ClaudeStreamAdapter {
                             Err(_) => break Some(ApprovalDecision::Deny),
                         };
                         let shared = match &answer {
-                            ApprovalDecision::Deny => true,
+                            ApprovalDecision::Deny | ApprovalDecision::DenyWith(_) => true,
                             ApprovalDecision::Allow { session, .. } => *session && worker.session_approved_keys.borrow().contains(&key),
                         };
                         if owner_id == request_id || shared {
@@ -209,7 +209,7 @@ impl ClaudeStreamAdapter {
 
         let progress = match &decision {
             ApprovalDecision::Allow { on_answer_progress, .. } => on_answer_progress.clone(),
-            ApprovalDecision::Deny => None,
+            ApprovalDecision::Deny | ApprovalDecision::DenyWith(_) => None,
         };
         if let (Some(review), Some(on_answer_progress)) = (&review, progress) {
             let current = worker.notification();

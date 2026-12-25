@@ -353,7 +353,7 @@ impl Stage {
                 };
                 let decision = decision.unwrap_or_default();
                 if text_of(&decision, "behavior") != Some("allow") {
-                    return Ok(ApprovalDecision::Deny);
+                    return Ok(text_of(&decision, "message").map_or(ApprovalDecision::Deny, |words| ApprovalDecision::DenyWith(words.to_owned())));
                 }
                 let progress = decision.get("onAnswerProgress").and_then(self::id).map(|id| {
                     let report: Rc<dyn Fn(AnswerProgress)> = Rc::new(move |progress: AnswerProgress| {

@@ -67,7 +67,7 @@ pub fn normalize_codex_permissions(value: &Value) -> Option<CodexPermissions> {
     // not a callback-supplied replacement or an adapter-created superset.
     let response = move |decision: &ApprovalDecision| match decision {
         ApprovalDecision::Allow { session, .. } => json!({ "permissions": granted, "scope": if *session { "session" } else { "turn" } }),
-        ApprovalDecision::Deny => denied_codex_permissions(),
+        ApprovalDecision::Deny | ApprovalDecision::DenyWith(_) => denied_codex_permissions(),
     };
     Some(CodexPermissions {
         cwd: field("cwd"),

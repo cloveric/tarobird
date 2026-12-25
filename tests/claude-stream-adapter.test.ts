@@ -711,6 +711,20 @@ describe("ClaudeStreamAdapter", () => {
     }
   });
 
+  it.each([["AskUserQuestion", "Nobody answered this question in time."], ["Bash", undefined]])("tells Claude why %s was denied", async (toolName, message) => {
+    const { children, spawnFn } = createSpawnHarness();
+    const adapter = new ClaudeStreamAdapter("claude", { spawnFn });
+    const turn = adapter.sendUserMessage("telegram-12345", { text: "Test", files: [], onApprovalRequest: async () => ({ behavior: "deny", ...(message ? { message } : {}) }) });
+    try {
+      await waitFor(() => children.length === 1 && children[0].stdin.lines.length === 1);
+      children[0].stdout.emitData(`${JSON.stringify({ type: "control_request", request_id: "denied", request: { subtype: "can_use_tool", tool_name: toolName, input: {} } })}\n`);
+      await waitFor(() => children[0].stdin.lines.length === 2);
+      expect(JSON.parse(children[0].stdin.lines[1]!)).toMatchObject({ response: { response: { behavior: "deny", message: message ?? "Denied by the user." } } });
+      children[0].stdout.emitData('{"type":"result","result":"done","session_id":"session-123"}\n');
+      await turn;
+    } finally { await adapter.destroy(); }
+  });
+
   it.each(["manual", "auto", "acceptEdits"])("uses explicit native %s permissions and routes remaining approvals", async (permissionMode) => {
     const { children, calls, spawnFn } = createSpawnHarness();
     const root = await mkdtemp(path.join(os.tmpdir(), "claude-permissions-"));

@@ -162,7 +162,10 @@ export const scenarios: Scenario[] = [
 
   // Approvals by text
   { name: "text approvals", steps: [{ ask: approval() }, { command: { text: "/approve" } }, { command: { text: "/approve" } }] },
-  { name: "text approvals by id", steps: [{ ask: approval() }, { ask: approval({ replyInThread: true }) }, { command: { text: "/approve-session $2", threadId: "t", replyInThread: true } }, { command: { text: "/deny $1" } }, { command: { text: "/deny unknown" } }] },
+  { name: "text approvals by id", steps: [{ ask: approval() }, { ask: approval({ replyInThread: true }) }, { command: { text: "/approve-session $2", threadId: "t", replyInThread: true } }, { command: { text: "/deny $1" } }, { command: { text: "/deny unknown" } }, { command: { text: "/approve-session" } }, { command: { text: "/approve-session please" } }] },
+  { name: "text denials with a reason", steps: [{ ask: approval() }, { ask: approval({ locale: "en" }) }, { command: { text: "/deny $2 use the other\nfolder", locale: "en" } }, { command: { text: "/deny 不要删" } }, { command: { text: "/deny again" } }] },
+  { name: "a text denial whose reason the engine cannot take", steps: [{ ask: approval({}, { engine: "codex" }) }, { command: { text: "/deny no" } }] },
+  { name: "a text denial of a question with a reason", steps: [{ ask: question([mode]) }, { command: { text: "/deny ask me later" } }] },
   { name: "text approvals in English", steps: [{ ask: approval({ locale: "en" }) }, { command: { text: " /approve ALWAYS ", locale: "en" } }, { command: { text: "/deny", locale: "en" } }] },
   { name: "text approvals of others", steps: [
     { ask: approval({ requesterUserId: 5, conversationKey: "lark:oc_other", chatId: "oc_other" }) }, { ask: approval({ requesterUserId: 5 }) },
@@ -312,7 +315,7 @@ export const scenarios: Scenario[] = [
 
 export const textCommands = [
   "/approve", "/approve ", " /approve once", "/approve session", "/approve turn", "/approve always", "/approve Always please", "/approve id_1-a", "/approve id 1", "/approve\nsession", "/approve\n\nx", "/approved", "/APPROVE", "/approve-session", "/approve-session x", "/approve-session x y",
-  "/deny", "/deny x", "/deny x y", "/denyx", "/approval x once", "/approval x SESSION", "/approval x deny", "/approval x", "/approval x maybe", "approve", "", "　/approve　", "/approve 选项", "/approve\u2028session", "/deny ſ", "/approve \u212a",
+  "/deny", "/deny x", "/deny x y", "/deny\nx\n\ny", "/denyx", "/deny-x", "/approve-sessions", "/deny 0f8fad5b-d9cb-469f-a165-70867728950e", "/DENY 0F8FAD5B-D9CB-469F-A165-70867728950E not now", "/approval x once", "/approval x SESSION", "/approval x deny", "/approval x", "/approval x maybe", "approve", "", "　/approve　", "/approve 选项", "/approve\u2028session", "/deny ſ", "/approve \u212a",
 ];
 
 // Forms of every shape, from a fixed seed.
