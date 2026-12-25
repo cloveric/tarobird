@@ -2101,7 +2101,7 @@ export async function handleCoreCardAction(input: {
       `choice_value: ${choiceValue}`,
       "</lark_card_action>",
       "",
-      hostT(locale, "用户点击了飞书卡片按钮：{0}", label),
+      hostT(locale, channelProfile() === "gateway" ? "用户点击了卡片按钮：{0}" : "用户点击了飞书卡片按钮：{0}", label),
       `value: ${choiceValue}`,
     ].filter((line): line is string => line !== undefined).join("\n");
     const userId = stableCoreNumericId(`user:${input.event.operator?.openId ?? input.event.operator?.userId ?? "unknown"}`);
@@ -3624,11 +3624,11 @@ function renderCoreChoiceNoLongerActive(locale: Locale): string {
 }
 
 function renderApprovalDifferentConversation(locale: Locale): string {
-  return hostT(locale, "这个审批请求属于另一个飞书会话。");
+  return hostT(locale, channelProfile() === "gateway" ? "这个审批请求属于另一个会话。" : "这个审批请求属于另一个飞书会话。");
 }
 
 function renderApprovalDifferentUser(locale: Locale): string {
-  return hostT(locale, "这个审批请求属于另一位飞书用户。");
+  return hostT(locale, channelProfile() === "gateway" ? "这个审批请求属于另一位用户。" : "这个审批请求属于另一位飞书用户。");
 }
 
 function renderAskUserQuestionNeedsCard(locale: Locale): string {

@@ -437,9 +437,9 @@ pub async fn handle_core_approval_text_command(input: ApprovalTextCommand) -> Re
         return Ok(Some(ApprovalTextOutcome { success: false, choice: choice_name, request_id: None, reason: Some("no-pending") }));
     };
     let refusal = if !pending_matches_core_conversation(&pending, &input) {
-        Some((host_t!(locale, "这个审批请求属于另一个飞书会话。"), "different-conversation"))
+        Some((host_t!(locale, "这个审批请求属于另一个会话。"), "different-conversation"))
     } else if !of_this_user(&pending) {
-        Some((host_t!(locale, "这个审批请求属于另一位飞书用户。"), "different-user"))
+        Some((host_t!(locale, "这个审批请求属于另一位用户。"), "different-user"))
     } else if pending.ask_user_question_input.is_some() && choice != ApprovalChoice::Deny {
         Some((host_t!(locale, "这个是问题卡片，请在卡片里选择答案，不能用 /approve 代替。"), "ask-user-question"))
     } else if approval_scope(pending.approval_scopes.as_ref(), choice).is_none() {
