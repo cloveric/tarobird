@@ -8,6 +8,7 @@ use tb_engine_api::{
     AdapterResponse, AdapterUsage, AppPlatformTools, ApprovalHandler, EventSink, GoalStatus, RunScope, SpeedTier, SteeringApplication, TaskStatus, ThreadGoal,
     ThreadGoalResponse, UserMessageInput,
 };
+use tb_engine_kit::engine_children::EngineChildren;
 use tb_js::abort::ListenerGuard;
 use tb_js::json::ValueExt;
 use tb_js::timer::Timer;
@@ -269,6 +270,7 @@ pub struct OmpWorker {
     /// Message turns that hold this worker, from acquisition on. `active_turn` is only set later.
     pub message_turns: Cell<u32>,
     pub client: OmpRpcClient,
+    pub children: EngineChildren,
     pub endpoint: Option<OmpBridgeEndpoint>,
     pub gate: Cell<Option<bool>>,
     pub bridge_host_tools: RefCell<Option<Vec<String>>>,

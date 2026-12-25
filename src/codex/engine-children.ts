@@ -3,6 +3,8 @@ import { killProcessTree } from "./process-tree.js";
 
 /** A command that is over sooner needs no look. */
 const LOOK_DELAY_MS = 500;
+/** The longest wait between two looks at an engine that is its own shell. */
+const LONGEST_WAIT_MS = 30_000;
 
 /** What an engine process started itself: the shells of its commands. When the engine dies they go to init and
  * nothing leads to them any more, so they are noted while it lives, each with its start time. Only its own
@@ -13,16 +15,21 @@ export class EngineChildren {
   private background = false;
   private timer?: ReturnType<typeof setTimeout>;
   private again = false;
+  private later?: ReturnType<typeof setTimeout>;
+  private wait = LOOK_DELAY_MS;
   private ended = false;
 
   constructor(private readonly pid: number | undefined, private readonly deps: {
     execFileFn?: typeof execFile; killTree?: (pid: number) => Promise<void>; platform?: NodeJS.Platform;
+    /** The engine runs the programs of a command itself, one after the other, without a shell process around them. */
+    ownShell?: boolean;
   } = {}) {}
 
   /** The engine was told to run a command, or was allowed to. One in the background goes on after its result. */
   started(id: string, background: boolean): void {
     this.running.add(id);
     this.background ||= background;
+    this.wait = LOOK_DELAY_MS;
     this.look();
   }
 
@@ -35,6 +42,7 @@ export class EngineChildren {
   async end(died: boolean): Promise<void> {
     this.ended = true;
     clearTimeout(this.timer);
+    clearTimeout(this.later);
     if (!died || !this.children.size) return;
     // A number that went to another process meanwhile has another start time.
     const left = (await this.list()).filter(row => this.children.get(row.pid) === row.started);
@@ -55,6 +63,13 @@ export class EngineChildren {
         });
       }
       if (this.again) { this.again = false; this.look(); }
+      else if (this.deps.ownShell && this.running.size) {
+        // The next program of a command can start at any time, so the looks go on, each after twice the wait.
+        clearTimeout(this.later);
+        this.later = setTimeout(() => this.look(), this.wait);
+        this.later.unref?.();
+        this.wait = Math.min(this.wait * 2, LONGEST_WAIT_MS);
+      }
     }, LOOK_DELAY_MS);
     this.timer.unref?.();
   }

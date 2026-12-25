@@ -14,6 +14,8 @@ use crate::process_tree::{KillOptions, kill_process_tree};
 
 /// A command that is over sooner needs no look.
 const LOOK_DELAY_MS: u64 = 500;
+/// The longest wait between two looks at an engine that is its own shell.
+const LONGEST_WAIT_MS: u64 = 30_000;
 
 type KillTree = Rc<dyn Fn(u32) -> Promise<()>>;
 
@@ -27,11 +29,16 @@ struct Inner {
     pid: Option<u32>,
     exec_file: ExecFn,
     kill_tree: KillTree,
+    /// The engine runs the programs of a command itself, one after the other, without a shell process around them.
+    own_shell: bool,
     children: RefCell<HashMap<u32, String>>,
     running: RefCell<HashSet<String>>,
     background: Cell<bool>,
     looking: Cell<bool>,
     again: Cell<bool>,
+    /// Counts the waits for a later look. Only the newest one leads to a look.
+    later: Cell<u64>,
+    wait: Cell<u64>,
     ended: Cell<bool>,
 }
 
@@ -45,19 +52,27 @@ pub struct EngineChildren(Rc<Inner>);
 
 impl EngineChildren {
     pub fn new(pid: Option<u32>) -> Self {
-        Self::with(pid, exec_fn(), Rc::new(|pid| kill_process_tree(Some(pid), KillOptions::default())))
+        Self::with(pid, exec_fn(), Rc::new(|pid| kill_process_tree(Some(pid), KillOptions::default())), false)
     }
 
-    pub fn with(pid: Option<u32>, exec_file: ExecFn, kill_tree: KillTree) -> Self {
+    /// For an engine that is its own shell, see `own_shell`.
+    pub fn of_own_shell(pid: Option<u32>) -> Self {
+        Self::with(pid, exec_fn(), Rc::new(|pid| kill_process_tree(Some(pid), KillOptions::default())), true)
+    }
+
+    pub fn with(pid: Option<u32>, exec_file: ExecFn, kill_tree: KillTree, own_shell: bool) -> Self {
         Self(Rc::new(Inner {
             pid,
             exec_file,
             kill_tree,
+            own_shell,
             children: RefCell::default(),
             running: RefCell::default(),
             background: Cell::new(false),
             looking: Cell::new(false),
             again: Cell::new(false),
+            later: Cell::new(0),
+            wait: Cell::new(LOOK_DELAY_MS),
             ended: Cell::new(false),
         }))
     }
@@ -69,6 +84,7 @@ impl EngineChildren {
         if background {
             self.0.background.set(true);
         }
+        self.0.wait.set(LOOK_DELAY_MS);
         self.look();
     }
 
@@ -117,6 +133,8 @@ impl EngineChildren {
             inner.looking.set(false);
             if inner.again.take() {
                 Self(inner.clone()).look();
+            } else if inner.own_shell && !inner.running.borrow().is_empty() {
+                Self(inner.clone()).look_later();
             }
             if inner.ended.get() || inner.running.borrow().is_empty() && !inner.background.take() {
                 return;
@@ -127,6 +145,21 @@ impl EngineChildren {
                 return;
             }
             *inner.children.borrow_mut() = rows.into_iter().filter(|row| Some(row.parent) == inner.pid).map(|row| (row.pid, row.started)).collect();
+        });
+    }
+
+    /// The next program of a command can start at any time, so the looks go on, each after twice the wait.
+    fn look_later(&self) {
+        let inner = &self.0;
+        let (number, wait) = (inner.later.get() + 1, inner.wait.get());
+        inner.later.set(number);
+        inner.wait.set(LONGEST_WAIT_MS.min(wait * 2));
+        let weak = Rc::downgrade(inner);
+        tb_js::spawn(async move {
+            sleep(Duration::from_millis(wait)).await;
+            if let Some(inner) = weak.upgrade().filter(|inner| inner.later.get() == number) {
+                Self(inner).look();
+            }
         });
     }
 }

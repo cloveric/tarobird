@@ -272,7 +272,12 @@ impl PiBridgeHandler for BridgeHandler {
             return Ok(PiApprovalAnswer::allow());
         }
         let turn = worker.turn();
-        Ok(self.adapter.request_approval(&worker, turn.as_ref(), request, &signal, true).await)
+        let command = request.input.str_prop("command").map(|_| request.tool_call_id.clone());
+        let answer = self.adapter.request_approval(&worker, turn.as_ref(), request, &signal, true).await;
+        if let Some(id) = command.filter(|_| answer.allow) {
+            worker.children.started(&id, false);
+        }
+        Ok(answer)
     }
 
     async fn call_tool(&self, call: PiAppToolCall, signal: AbortSignal) -> Res<PiAppToolResult> {

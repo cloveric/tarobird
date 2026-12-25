@@ -1,28 +1,13 @@
-import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { EngineChildren } from "../src/codex/engine-children.js";
+import { alive, endEnginesWithCommand, engineWithCommand } from "./helpers/engine-with-command.js";
 
-const engines: ChildProcess[] = [], shells: number[] = [];
-const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 afterEach(() => {
   vi.useRealTimers();
-  for (const engine of engines.splice(0)) engine.kill("SIGKILL");
-  for (const pid of shells.splice(0)) if (alive(pid)) process.kill(pid, "SIGKILL");
+  endEnginesWithCommand();
 });
-
-/** An engine with one command, in a process group of its own as Claude runs it. */
-async function engineWithCommand(): Promise<{ engine: ChildProcess; shell: number }> {
-  const engine = spawn(process.execPath, ["-e", `
-    const shell = require("node:child_process").spawn("/bin/sh", ["-c", "sleep 60; true"], { detached: true, stdio: "ignore" });
-    console.log(shell.pid); setInterval(() => {}, 1000);`], { stdio: ["ignore", "pipe", "inherit"] });
-  engines.push(engine);
-  const [data] = await once(engine.stdout!, "data") as [Buffer];
-  const shell = Number(String(data));
-  shells.push(shell);
-  return { engine, shell };
-}
 
 describe.skipIf(process.platform === "win32")("what an engine started", () => {
   it.each([[true, false], [false, true]])("after a death nobody asked for (%s) its command goes on: %s", async (died, goesOn) => {
@@ -42,7 +27,8 @@ describe.skipIf(process.platform === "win32")("what an engine started", () => {
     vi.useFakeTimers();
     const execFileFn = vi.fn((_command: string, _args: string[], _options: object, done: (error: Error | null, stdout: string) => void) => { done(null, listings.shift() ?? ""); });
     const killTree = vi.fn(async (_pid: number) => {});
-    return { execFileFn, killTree, children: new EngineChildren(100, { execFileFn: execFileFn as never, killTree, platform: "darwin" }) };
+    const deps = { execFileFn: execFileFn as never, killTree, platform: "darwin" as const };
+    return { execFileFn, killTree, children: new EngineChildren(100, deps), ownShell: new EngineChildren(100, { ...deps, ownShell: true }) };
   }
   const start = "Fri Dec 25 18:55:41 2026";
 
@@ -77,5 +63,26 @@ describe.skipIf(process.platform === "win32")("what an engine started", () => {
     await children.end(false);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(execFileFn).toHaveBeenCalledTimes(4);
+  });
+
+  it("goes on looking at an engine that is its own shell, less and less often, until the command is over", async () => {
+    const { ownShell: children, execFileFn } = scripted();
+    children.started("first; second", false);
+    for (const [ms, looks] of [[500, 1], [1_000, 2], [1_500, 3], [2_500, 4], [60_000, 8]] as const) {
+      await vi.advanceTimersByTimeAsync(ms);
+      expect(execFileFn).toHaveBeenCalledTimes(looks);
+    }
+    children.finished("first; second");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(execFileFn).toHaveBeenCalledTimes(8);
+  });
+
+  it("ends the program an engine that is its own shell came to later", async () => {
+    const { ownShell: children, killTree } = scripted(
+      `  100     1 ${start}\n  200   100 ${start}\n`, `  100     1 ${start}\n  202   100 ${start}\n`, `  202     1 ${start}\n`);
+    children.started("first; second", false);
+    await vi.advanceTimersByTimeAsync(1_500);
+    await children.end(true);
+    expect(killTree.mock.calls).toEqual([[202]]);
   });
 });

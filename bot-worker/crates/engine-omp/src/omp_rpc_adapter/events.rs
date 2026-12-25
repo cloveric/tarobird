@@ -107,6 +107,7 @@ impl OmpRpcAdapter {
     }
 
     pub(super) fn handle_event(&self, worker: &Worker, event: &Value) {
+        note_command(worker, event);
         let turn = worker.unsettled_turn();
         let turn = turn.as_ref();
         if turn.is_some_and(|turn| turn.manual_compaction && turn.aborting.get()) {
@@ -341,6 +342,7 @@ impl OmpRpcAdapter {
         let Some(payload) = frame.prop("payload") else { return };
         let Some(id) = filled(payload, "id") else { return };
         let Some(event) = payload.prop("event").filter(|event| event.is_object()) else { return };
+        note_command(worker, event);
         self.note_turn_activity(worker);
         ensure_subagent(worker, id, SubagentHint::default(), |record| record.updated_at = now_ms());
         let scoped = match event.str_prop("type") {
@@ -355,6 +357,23 @@ impl OmpRpcAdapter {
         if let Some(scoped) = scoped {
             self.emit_scoped(worker, id, |_| scoped);
         }
+    }
+}
+
+fn note_command(worker: &Worker, event: &Value) {
+    let Some(id) = event.str_prop("toolCallId") else { return };
+    match event.str_prop("type") {
+        Some("tool_execution_start") if event.prop("args").and_then(|args| args.str_prop("command")).is_some() => worker.children.started(id, false),
+        Some("tool_execution_end") => {
+            let details = event.prop("result").and_then(|result| result.prop("details"));
+            let left = details.and_then(|details| details.arr_prop("backgroundJobs")).is_some_and(|jobs| !jobs.is_empty());
+            // What the command left in the background is a job of this process and goes on after the result.
+            if left || details.and_then(|details| details.prop("async")).and_then(|job| job.str_prop("state")) == Some("running") {
+                worker.children.started(id, true);
+            }
+            worker.children.finished(id);
+        }
+        _ => {}
     }
 }
 

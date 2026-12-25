@@ -146,7 +146,7 @@ const stores = await Promise.all(storeFiles.map(async text => {
 
 // The adapter.
 class FakeOmp extends EventEmitter {
-  static last = 51_514;
+  static last = 1_000_051_514;
   readonly stdin = new PassThrough();
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();

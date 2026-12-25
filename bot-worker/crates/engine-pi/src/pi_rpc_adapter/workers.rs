@@ -268,7 +268,8 @@ impl Adapter {
         // Before the worker can be found: its process holds on to it from here.
         let (adapter, current, exited) = (self.clone(), worker.clone(), client.exited());
         spawn(async move {
-            if exited.await.is_ok() {
+            if let Ok(exit) = exited.await {
+                current.children.end(!exit.expected && exit.code != Some(0));
                 adapter.handle_exit(&current);
             }
         });

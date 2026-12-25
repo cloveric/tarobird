@@ -19,12 +19,14 @@ import type { SteeringApplication } from "../src/client-protocol/steering-outcom
 import { Bridge } from "../src/runtime/bridge.js";
 import { SessionManager } from "../src/runtime/session-manager.js";
 import { SessionStore } from "../src/state/session-store.js";
+import { alive, endEnginesWithCommand, engineWithCommand } from "./helpers/engine-with-command.js";
 
 class FakeOmpProcess extends EventEmitter {
   readonly stdin = new PassThrough();
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
-  readonly pid = 51515;
+  /** Above the numbers a system gives out, so nothing done to it reaches a real process. */
+  pid = 1_000_051_515;
   killed = false;
   exitCode: number | null = null;
   readonly received: Array<Record<string, unknown>> = [];
@@ -229,6 +231,30 @@ describe("Issue #83: oh-my-pi (omp) RPC engine integration", () => {
       expect(prompts[2]).not.toBe("/plan task");
       expect(catalog).toBe(2);
     } finally { await adapter.destroy(); }
+  });
+
+  it.skipIf(process.platform === "win32").each([["died", false], ["was closed", true]])("when omp %s, a program its shell had started goes on: %s", async (end, goesOn) => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "omp-died-"));
+    dirs.push(dir);
+    const { engine, shell } = await engineWithCommand();
+    let omp!: FakeOmpProcess;
+    const adapter = launchScriptedOmp(dir, (cmd, p) => {
+      omp = p;
+      p.pid = engine.pid!;
+      if (cmd.type !== "prompt") return false;
+      p.send({ id: cmd.id, type: "response", command: cmd.type, success: true, data: {} });
+      p.send({ type: "tool_execution_start", toolCallId: "call", toolName: "bash", args: { command: "/bin/sleep 60" } });
+      return true;
+    });
+    try {
+      const turn = adapter.sendUserMessage("died", { text: "Wait", files: [] }).catch((error: Error) => error);
+      await new Promise(resolve => setTimeout(resolve, 1_500));
+      engine.kill("SIGKILL");
+      if (end === "died") omp.emit("close", null, "SIGKILL"); else await adapter.destroy();
+      expect(await turn).toBeInstanceOf(Error);
+      await new Promise(resolve => setTimeout(resolve, 1_000));
+      expect(alive(shell)).toBe(goesOn);
+    } finally { await adapter.destroy(); endEnginesWithCommand(); }
   });
 
   it("reuses a session only within the same OMP workspace", async () => {

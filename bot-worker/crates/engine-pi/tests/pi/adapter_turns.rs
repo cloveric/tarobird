@@ -5,6 +5,8 @@ use std::rc::Rc;
 use tb_engine_api::errors::{INCOMPLETE_RESPONSE, STEERING_REJECTED, failed_turn_usage};
 use tb_engine_api::{AdapterUsage, ApprovalDecision, EngineAdapter, EngineStreamEvent, Locale};
 use tb_engine_kit::child::Signal;
+#[cfg(unix)]
+use tb_engine_kit::child::fake::EngineWithCommand;
 use tb_engine_pi::pi_native_types::{PI_NATIVE_UNCERTAIN, PiNativeEvent};
 use tb_engine_pi::pi_rpc_protocol::PiModelRef;
 use tb_js::{AbortController, Deferred, Promise, json, spawn};
@@ -49,6 +51,34 @@ fn maps_tools_thinking_and_a_nested_call_and_reports_the_final_answer() {
         assert_eq!(events[3]["toolUseId"], "t1");
         assert_eq!(progress.borrow().last().unwrap(), "final answer");
     });
+}
+
+#[cfg(unix)]
+#[test]
+fn the_shell_of_a_command_ends_with_a_process_that_died_and_only_then() {
+    for died in [true, false] {
+        run(async {
+            let mut engine = EngineWithCommand::start();
+            let script = Script { pid: Some(engine.process.id()), ..script() };
+            let r = Setup::pi(script.on_prompt(|run| {
+                run.pi.send(json!({ "type": "tool_execution_start", "toolCallId": "t1", "toolName": "bash", "args": { "command": "sleep 60" } }));
+            }))
+            .rig()
+            .await;
+            let id = r.session().await;
+            let turn = r.send(&id, &message("x"));
+            pause(1_500).await;
+            engine.die();
+            if died {
+                r.spawner.last().exit(None, Some(Signal::SIGKILL));
+            } else {
+                r.adapter.destroy().await.unwrap();
+            }
+            turn.await.unwrap_err();
+            pause(1_000).await;
+            assert_eq!(engine.command_goes_on(), !died);
+        });
+    }
 }
 
 #[test]

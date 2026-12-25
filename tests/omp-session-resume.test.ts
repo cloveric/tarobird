@@ -15,7 +15,7 @@ class FakeOmp extends EventEmitter {
   readonly stdin = new PassThrough();
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
-  readonly pid = 61_616;
+  readonly pid = 1_000_061_616;
   exitCode: number | null = null;
   file = "";
   promptId = "";

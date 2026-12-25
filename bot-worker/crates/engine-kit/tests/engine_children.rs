@@ -3,61 +3,34 @@
 mod common;
 
 use std::cell::RefCell;
-use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::time::Duration;
 
-use common::{Log, advance, alive, run, run_paused};
+use common::{Log, advance, run, run_paused};
+use tb_engine_kit::child::fake::EngineWithCommand;
 use tb_engine_kit::child::{ExecFn, ExecHandle, ExecOptions, ExecOutput};
 use tb_engine_kit::engine_children::EngineChildren;
 use tb_js::Promise;
-
-/// An engine with one command.
-struct Engine {
-    process: Child,
-    shell: u32,
-}
-
-impl Engine {
-    fn start() -> Self {
-        let program = "/bin/sh -c 'sleep 60; true' >/dev/null & echo $!; wait";
-        let mut process = Command::new("/bin/sh").args(["-c", program]).stdout(Stdio::piped()).spawn().unwrap();
-        let mut line = String::new();
-        std::io::BufRead::read_line(&mut std::io::BufReader::new(process.stdout.take().unwrap()), &mut line).unwrap();
-        Self { process, shell: line.trim().parse().unwrap() }
-    }
-}
-
-impl Drop for Engine {
-    fn drop(&mut self) {
-        let _ = self.process.kill();
-        let _ = self.process.wait();
-        if alive(self.shell) {
-            let _ = Command::new("kill").args(["-9", &self.shell.to_string()]).status();
-        }
-    }
-}
 
 #[test]
 fn a_command_ends_with_an_engine_that_died_and_only_then() {
     for died in [true, false] {
         run(async {
-            let (mut engine, other) = (Engine::start(), Engine::start());
+            let (mut engine, other) = (EngineWithCommand::start(), EngineWithCommand::start());
             let children = EngineChildren::new(Some(engine.process.id()));
             children.started("command", false);
             tokio::time::sleep(Duration::from_millis(1_500)).await;
-            engine.process.kill().unwrap();
-            engine.process.wait().unwrap();
-            assert!(alive(engine.shell));
+            engine.die();
+            assert!(engine.command_goes_on());
             children.end(died).await.unwrap();
-            assert_eq!((alive(engine.shell), alive(other.shell)), (!died, true));
+            assert_eq!((engine.command_goes_on(), other.command_goes_on()), (!died, true));
         });
     }
 }
 
 const START: &str = "Fri Dec 25 18:55:41 2026";
 
-fn scripted(listings: Vec<String>) -> (EngineChildren, Log) {
+fn scripted(own_shell: bool, listings: Vec<String>) -> (EngineChildren, Log) {
     let (log, listings) = (Log::new(), RefCell::new(listings.into_iter()));
     let (looks, kills) = (log.clone(), log.clone());
     let exec: ExecFn = Rc::new(move |command, _, _: ExecOptions| {
@@ -69,16 +42,19 @@ fn scripted(listings: Vec<String>) -> (EngineChildren, Log) {
         kills.add(pid.to_string());
         Promise::resolved(())
     });
-    (EngineChildren::with(Some(100), exec, kill), log)
+    (EngineChildren::with(Some(100), exec, kill, own_shell), log)
 }
 
 #[test]
 fn ends_only_its_own_children_and_none_whose_number_went_to_another_process() {
     run_paused(async {
-        let (children, log) = scripted(vec![
-            format!("  100     1 {START}\n  200   100 {START}\n  201   200 {START}\n  202   100 {START}\n  300     1 {START}\n"),
-            format!("  200     1 {START}\n  201   200 {START}\n  202     1 Fri Dec 25 19:00:00 2026\n  300     1 {START}\n"),
-        ]);
+        let (children, log) = scripted(
+            false,
+            vec![
+                format!("  100     1 {START}\n  200   100 {START}\n  201   200 {START}\n  202   100 {START}\n  300     1 {START}\n"),
+                format!("  200     1 {START}\n  201   200 {START}\n  202     1 Fri Dec 25 19:00:00 2026\n  300     1 {START}\n"),
+            ],
+        );
         children.started("a", false);
         advance(500).await;
         children.end(true).await.unwrap();
@@ -89,7 +65,7 @@ fn ends_only_its_own_children_and_none_whose_number_went_to_another_process() {
 #[test]
 fn looks_a_moment_after_a_start_not_for_a_command_that_is_over_by_then_and_again_for_the_next_in_line() {
     run_paused(async {
-        let (children, log) = scripted(Vec::new());
+        let (children, log) = scripted(false, Vec::new());
         let looks = async |ms: u64| {
             advance(ms).await;
             log.all().len()
@@ -108,5 +84,39 @@ fn looks_a_moment_after_a_start_not_for_a_command_that_is_over_by_then_and_again
         children.finished("second");
         children.end(false).await.unwrap();
         assert_eq!(looks(2_000).await, 4);
+    });
+}
+
+#[test]
+fn goes_on_looking_at_an_engine_that_is_its_own_shell_less_and_less_often_until_the_command_is_over() {
+    run_paused(async {
+        let (children, log) = scripted(true, Vec::new());
+        children.started("first; second", false);
+        for (ms, looks) in [(500, 1), (1_000, 2), (1_500, 3), (2_500, 4), (60_000, 8)] {
+            advance(ms).await;
+            assert_eq!(log.all().len(), looks);
+        }
+        children.finished("first; second");
+        advance(60_000).await;
+        assert_eq!(log.all().len(), 8);
+    });
+}
+
+#[test]
+fn ends_the_program_an_engine_that_is_its_own_shell_came_to_later() {
+    run_paused(async {
+        let (children, log) = scripted(
+            true,
+            vec![
+                format!("  100     1 {START}\n  200   100 {START}\n"),
+                format!("  100     1 {START}\n  202   100 {START}\n"),
+                format!("  202     1 {START}\n"),
+            ],
+        );
+        children.started("first; second", false);
+        advance(500).await;
+        advance(1_000).await;
+        children.end(true).await.unwrap();
+        assert_eq!(log.all(), ["ps", "ps", "ps", "202"]);
     });
 }

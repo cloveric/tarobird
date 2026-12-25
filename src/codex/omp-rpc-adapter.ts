@@ -35,6 +35,7 @@ import {
   openOmpBridgeEndpoint, resolveOmpBridgeExtensionPath,
   type OmpBridgeApproveRequest, type OmpBridgeConnection, type OmpBridgeEndpoint,
 } from "./omp-bridge-host.js";
+import { EngineChildren } from "./engine-children.js";
 import { ompFieldAnswer, parseOmpFormRequest } from "./omp-form.js";
 import { OmpSessionStore } from "./omp-session-store.js";
 import { OmpRpcClient, OmpRpcCommandError, type OmpLaunchSpec, type OmpSpawn } from "./omp-rpc-client.js";
@@ -163,6 +164,7 @@ interface OmpWorker {
   /** Message turns that hold this worker, from acquisition on. `activeTurn` is only set later. */
   messageTurns: number;
   readonly client: OmpRpcClient;
+  readonly children: EngineChildren;
   readonly endpoint?: OmpBridgeEndpoint;
   bridgePromise?: Promise<OmpBridgeConnection>;
   bridge?: OmpBridgeConnection;
@@ -873,7 +875,9 @@ export class OmpRpcAdapter implements CodexAdapter {
               handler: {
                 approve: async (req, reqSignal) => {
                   if (!workerRef) return { allow: false, reason: "The omp session is still starting." };
-                  return this.requestToolApproval(workerRef, req, reqSignal);
+                  const decision = await this.requestToolApproval(workerRef, req, reqSignal);
+                  if (decision.allow) this.commandStarts(workerRef, req.toolCallId, req.input);
+                  return decision;
                 },
               },
             });
@@ -921,6 +925,7 @@ export class OmpRpcAdapter implements CodexAdapter {
           pursuesGoals: !!goalFolders,
           messageTurns: 0,
           client,
+          children: new EngineChildren(client.pid, { ownShell: true }),
           ...(endpoint ? { endpoint } : {}),
           state: initialState,
           appliedModelOverride: false,
@@ -1017,6 +1022,7 @@ export class OmpRpcAdapter implements CodexAdapter {
 
         void client.exited.then((exit) => {
           worker.closed = true;
+          void worker.children.end(!exit.expected && exit.code !== 0);
           worker.endpoint?.dispose();
           if (this.workers.get(sessionKey) === worker) this.workers.delete(sessionKey);
           for (const [, ac] of worker.hostToolCalls) ac.abort();
@@ -2757,7 +2763,21 @@ export class OmpRpcAdapter implements CodexAdapter {
     return undefined;
   }
 
+  private commandStarts(worker: OmpWorker, id: unknown, input: unknown): void {
+    if (typeof id === "string" && typeof (input as { command?: unknown } | undefined)?.command === "string") worker.children.started(id, false);
+  }
+
+  private commandEnds(worker: OmpWorker, id: unknown, result: unknown): void {
+    if (typeof id !== "string") return;
+    const details = (result as { details?: { backgroundJobs?: unknown[]; async?: { state?: unknown } } } | undefined)?.details;
+    // What the command left in the background is a job of this process and goes on after the result.
+    if (details?.backgroundJobs?.length || details?.async?.state === "running") worker.children.started(id, true);
+    worker.children.finished(id);
+  }
+
   private handleEvent(worker: OmpWorker, event: OmpSessionEvent): void {
+    if (event.type === "tool_execution_start") this.commandStarts(worker, event.toolCallId, event.args);
+    else if (event.type === "tool_execution_end") this.commandEnds(worker, event.toolCallId, event.result);
     const turn = worker.activeTurn && !worker.activeTurn.settled ? worker.activeTurn : undefined;
     if (turn?.manualCompaction && turn.aborting) return;
     if (turn) this.noteActivity(worker, turn);
@@ -3170,6 +3190,8 @@ export class OmpRpcAdapter implements CodexAdapter {
     const payload = frame?.payload;
     const ev = payload?.event;
     if (!payload || typeof payload.id !== "string" || !payload.id || !ev || typeof ev !== "object") return;
+    if (ev.type === "tool_execution_start") this.commandStarts(worker, ev.toolCallId, ev.args);
+    else if (ev.type === "tool_execution_end") this.commandEnds(worker, ev.toolCallId, ev.result);
     if (worker.activeTurn) this.noteActivity(worker, worker.activeTurn);
     const rec = this.ensureSubagent(worker, payload.id);
     rec.updatedAt = Date.now();

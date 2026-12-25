@@ -71,7 +71,7 @@ describe("PiRpcClient startup", () => {
     expect(process.args).toEqual(["cli.js", "--mode", "rpc", "--session-dir", "/synthetic/sessions", "--session-id", "abc"]);
     expect(process.spawnArgs.options).toMatchObject({ cwd: "/synthetic/workspace", env: { PI_MARK: "1" }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     expect(process.received).toEqual([{ id: "tb-1", type: "get_state" }]);
-    expect(client.pid).toBe(4242);
+    expect(client.pid).toBe(1_000_004_242);
     expect(client.isAlive).toBe(true);
     expect(client.receivedFrames).toBe(1);
   });
@@ -143,7 +143,7 @@ describe("PiRpcClient startup", () => {
     const error = await caught(start({ startupTimeoutMs: 40 }));
     expect(error).toMatchObject({ name: "PiStartupError", reason: "timeout", message: "Pi did not become ready within 40 ms" });
     expect(Date.now() - started).toBeLessThan(1_500);
-    expect(treeKills).toEqual([4242]);
+    expect(treeKills).toEqual([1_000_004_242]);
     expect(spawner.last().stdin.destroyed).toBe(true);
   });
 
@@ -153,14 +153,14 @@ describe("PiRpcClient startup", () => {
     const pending = caught(start({ signal: controller.signal, startupTimeoutMs: 5_000 }));
     setTimeout(() => controller.abort(reason), 10);
     expect(await pending).toBe(reason);
-    expect(treeKills).toEqual([4242]);
+    expect(treeKills).toEqual([1_000_004_242]);
   });
 
   it("reports a handshake Pi answers with an error as a protocol failure", async () => {
     const { start, treeKills } = harness({ onCommand: (command, process) => { process.fail(command, "boom"); return true; } });
     const error = await caught(start());
     expect(error).toMatchObject({ name: "PiStartupError", reason: "protocol", message: "Pi startup failed: boom" });
-    expect(treeKills).toEqual([4242]);
+    expect(treeKills).toEqual([1_000_004_242]);
   });
 
   it("delivers extension dialogs and events that arrive before the handshake answer", async () => {
@@ -582,14 +582,14 @@ describe("PiRpcClient.close and terminate", () => {
     await vi.advanceTimersByTimeAsync(99);
     expect(order).toEqual(["stdin-eof"]);
     await vi.advanceTimersByTimeAsync(1);
-    expect(order).toEqual(["stdin-eof", "tree:4242"]);
+    expect(order).toEqual(["stdin-eof", "tree:1000004242"]);
     await vi.advanceTimersByTimeAsync(1_999);
-    expect(order).toEqual(["stdin-eof", "tree:4242"]);
+    expect(order).toEqual(["stdin-eof", "tree:1000004242"]);
     await vi.advanceTimersByTimeAsync(1);
     vi.useRealTimers();
     expect(await closing).toMatchObject({ code: null, signal: "SIGKILL", expected: true });
     expect(done).toBe(true);
-    expect(order).toEqual(["stdin-eof", "tree:4242", "SIGKILL"]); // never a bare SIGTERM to the root
+    expect(order).toEqual(["stdin-eof", "tree:1000004242", "SIGKILL"]); // never a bare SIGTERM to the root
   });
 
   it("needs no signal to the root when the tree kill ends the process", async () => {
@@ -598,7 +598,7 @@ describe("PiRpcClient.close and terminate", () => {
     const process = spawner.last();
     process.stubborn = true;
     const exit = await client.close({ graceMs: 20 });
-    expect(treeKills).toEqual([4242]);
+    expect(treeKills).toEqual([1_000_004_242]);
     expect(process.killSignals).toEqual(["SIGKILL"]); // the stand-in tree killer's own signal only
     expect(exit).toMatchObject({ signal: "SIGKILL", expected: true });
   });
@@ -642,10 +642,10 @@ describe("PiRpcClient.close and terminate", () => {
     expect(process.stdin.destroyed).toBe(true);
     expect(process.stdin.writableEnded).toBe(false);
     expect(await client.exited).toMatchObject({ signal: "SIGKILL", expected: true });
-    expect(treeKills).toEqual([4242]);
+    expect(treeKills).toEqual([1_000_004_242]);
     expect(await caught(client.request({ type: "get_state" }))).toBeInstanceOf(PiRpcClosedError);
     client.terminate(); // harmless on a dead process
-    expect(treeKills).toEqual([4242]);
+    expect(treeKills).toEqual([1_000_004_242]);
   });
 
   // Windows: kill() is TerminateProcess of the root alone, Pi's SIGTERM handler never runs, and
@@ -664,7 +664,7 @@ describe("PiRpcClient.close and terminate", () => {
     const originalKill = process.kill.bind(process);
     process.kill = () => originalKill("SIGKILL"); // any direct kill ends the root at once, as on Windows
     const exit = await client.close({ graceMs: 20 });
-    expect(seen).toEqual([{ pid: 4242, rootAlive: true, directKills: 0 }]);
+    expect(seen).toEqual([{ pid: 1_000_004_242, rootAlive: true, directKills: 0 }]);
     expect(exit).toMatchObject({ signal: "SIGKILL", expected: true });
   });
 
@@ -789,7 +789,7 @@ describe("queryPiCatalog", () => {
     const error = await caught(queryPiCatalog(catalogInput(h, { timeoutMs: 60 })));
     expect(error).toMatchObject({ name: "PiStartupError", reason: "timeout" });
     expect(Date.now() - started).toBeLessThan(1_500);
-    expect(h.treeKills).toEqual([4242]);
+    expect(h.treeKills).toEqual([1_000_004_242]);
   });
 
   it("waits for a Pi that starts slowly because the computer is busy", async () => {
@@ -872,6 +872,6 @@ describe("queryPiCatalog", () => {
     const h = harness();
     await queryPiCatalog(catalogInput(h));
     expect(h.spawner.processes).toHaveLength(1);
-    expect((h.spawner.last() as unknown as ChildProcess).pid).toBe(4242);
+    expect((h.spawner.last() as unknown as ChildProcess).pid).toBe(1_000_004_242);
   });
 });

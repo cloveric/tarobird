@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use tb_engine_api::{AppPlatformTools, EngineStreamEvent, EventSink, Locale, UserMessageInput};
+use tb_engine_kit::engine_children::EngineChildren;
 use tb_js::json::ValueExt;
 use tb_js::promise::Chain;
 use tb_js::time::now_ms;
@@ -123,6 +124,7 @@ pub(super) struct Worker {
     pub settings_uncertain: Cell<bool>,
     pub cwd: String,
     pub client: PiRpcClient,
+    pub children: EngineChildren,
     pub endpoint: Option<PiBridgeEndpoint>,
     pub bridge: RefCell<Option<PiBridgeConnection>>,
     pub state: RefCell<PiState>,
@@ -168,6 +170,7 @@ impl Worker {
             settings_queue: Chain::new(),
             settings_uncertain: Cell::new(false),
             cwd,
+            children: EngineChildren::new(client.pid()),
             client,
             endpoint,
             bridge: RefCell::new(bridge),
