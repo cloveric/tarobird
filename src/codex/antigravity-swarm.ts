@@ -703,7 +703,7 @@ export function swarmMembersToEngineTasks(sessionId: string, snapshot: SwarmBoar
       mode: "background",
       status: swarmStateToEngineStatus(m.state),
       canStop: false,
-      startedAt: fallbackStartedAt,
+      ...(fallbackStartedAt !== undefined ? { startedAt: fallbackStartedAt } : {}),
       updatedAt: m.updatedAt ?? snapshot.updatedAt,
       ...(m.latestActivity ? { progress: m.latestActivity } : {}),
       owner: "bound",
