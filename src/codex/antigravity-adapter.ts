@@ -545,11 +545,16 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
     if (!extraWorkspaces?.length) return await this.runUserMessage(sessionId, input);
     // The conversation keeps these folders, and the ACP runtime can open it later: record them.
     if (!isLogicalTelegramSessionId(sessionId)) await this.folderGrants.add(sessionId, extraWorkspaces);
+    // A session event can arrive just before the result. Finish the early record
+    // before the final check, including when the engine fails or is cancelled.
+    let recording = Promise.resolve();
     const response = await this.runUserMessage(sessionId, { ...input, onEngineEvent: event => {
-      // Already here, in case the turn is cut off before it can report the conversation.
-      if (event.type === "session" && event.sessionId) void this.folderGrants.add(event.sessionId, extraWorkspaces).catch(() => undefined);
+      if (event.type === "session" && event.sessionId) {
+        const id = event.sessionId;
+        recording = recording.then(() => this.folderGrants.add(id, extraWorkspaces)).catch(() => undefined);
+      }
       return input.onEngineEvent?.(event);
-    } });
+    } }).finally(() => recording);
     if (response.sessionId) await this.folderGrants.add(response.sessionId, extraWorkspaces);
     return response;
   }

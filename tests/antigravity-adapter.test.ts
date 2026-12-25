@@ -1,10 +1,10 @@
-import { sessionFolderGrants } from "../src/codex/session-folder-grants.js";
+import { SessionFolderGrants, sessionFolderGrants } from "../src/codex/session-folder-grants.js";
 import { nativeRunProbe } from "./helpers/native-run.js";
 import { runEntryTitle, runDiff, runPlan } from "../client/src/run-presentation.js";
 import { summarizeRun } from "../src/core/run-record.js";
 import { renderCoreUserFacingError } from "../src/core/errors.js";
 import { EventEmitter } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -296,13 +296,27 @@ describe("ProcessAntigravityAdapter", () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "agy-print-folders-")), configPath = path.join(dir, "config.json");
     await writeFile(configPath, JSON.stringify({ approvalMode: "full-auto" }));
     const adapter = new ProcessAntigravityAdapter("agy", { HOME: "/tmp/home" }, spawnAntigravity, undefined, configPath);
-    const reply = adapter.sendUserMessage("tarobot-folders", { text: goal ? "/goal inspect" : "inspect", files: [], workspaceOverride: "/tmp/web", extraWorkspaces: ["/tmp/api"] });
-    await vi.waitFor(() => expect(calls).toHaveLength(1));
-    expect(calls[0]!.args.flatMap((arg, index, all) => arg === "--add-dir" ? [all[index + 1]] : [])).toEqual(["/tmp/web", "/tmp/api"]);
-    emitSuccess(child, "ok"); child.close(0);
-    await reply;
-    expect(await sessionFolderGrants(configPath).read(CONVERSATION_ID)).toEqual(["/tmp/api"]);
-    await adapter.destroy(); await rm(dir, { recursive: true, force: true });
+    const original = SessionFolderGrants.prototype.add;
+    let writing = false, overlap = false;
+    const writes = vi.spyOn(SessionFolderGrants.prototype, "add").mockImplementation(async function (this: SessionFolderGrants, id, folders) {
+      if (writing) overlap = true;
+      writing = true;
+      try { await original.call(this, id, folders); } finally { writing = false; }
+    });
+    try {
+      const reply = adapter.sendUserMessage("tarobot-folders", { text: goal ? "/goal inspect" : "inspect", files: [], workspaceOverride: "/tmp/web", extraWorkspaces: ["/tmp/api"] });
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
+      expect(calls[0]!.args.flatMap((arg, index, all) => arg === "--add-dir" ? [all[index + 1]] : [])).toEqual(["/tmp/web", "/tmp/api"]);
+      emitSuccess(child, "ok"); child.close(0);
+      await reply;
+      expect(await sessionFolderGrants(configPath).read(CONVERSATION_ID)).toEqual(["/tmp/api"]);
+      expect(overlap).toBe(false);
+      expect(writing).toBe(false);
+    } finally {
+      writes.mockRestore();
+      await adapter.destroy();
+      await removeTempRoot(dir);
+    }
   });
 
   it.each([false, true])("keeps native AGY snapshots, late parameters and failures coherent (goal=%s)", async goal => {
