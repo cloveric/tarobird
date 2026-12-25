@@ -2508,7 +2508,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     } else report(next.immediately ? sendImmediately() : sendFromComposer());
   }, [steeringBusy]);
   const directBotName = directBotId ? labels.get(directBotId) ?? directBotId : undefined;
-  const nativeWorkOnline = live && nativeWorkingAuthors.some(id => state.bots.some(bot => bot.id === id && bot.online));
+  const nativeWorkOnline = live && nativeWorkingAuthors.some(id => isBotOnline(state, id));
   const streamingBots = live ? workingAuthors.map(id => labels.get(id) ?? botDirectory.find(bot => bot.id === id)?.name ?? "") : [];
   // Join only known parts: an unknown engine/model must not leave a dangling separator.
   const syncLabel = state.syncProgress?.indeterminate ? t("正在同步历史…") : state.syncProgress ? t("同步历史 {0}/{1}", state.syncProgress.completed, state.syncProgress.total) : "";

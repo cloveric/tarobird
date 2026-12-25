@@ -45,7 +45,7 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
   const requestStop = useContext(TurnStopContext);
   useLocale(); const hostActive = useContext(RuntimeHostActiveContext);
   const state = useConnectionSelection(connection, value => ({
-    status: value.state.status, bots: value.state.bots, runScopesAvailable: value.state.runScopesAvailable,
+    status: value.state.status, bots: value.state.bots, dispatchWorkers: value.state.dispatchWorkers, runScopesAvailable: value.state.runScopesAvailable,
     serverTimeOffset: value.state.serverTimeOffset, ...value.stopReceipt(),
   }));
   const key = JSON.stringify([connection.identity.hubPublicKey, connection.identity.deviceId, message.conversationId, message.id, run.id]);
