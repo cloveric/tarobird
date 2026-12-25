@@ -10,6 +10,8 @@ use tb_engine_kit::native_app_pipe::NativeAppPipe;
 use tb_js::json::ValueExt;
 use tb_js::{AbortSignal, JsError, Promise, Res, Value, json, obj, z};
 
+use crate::deepseek_title::{DeepSeekTitleReply, DeepSeekTitleRequest};
+
 const REPLY_MS: u64 = 30_000;
 
 /// The App's tools for one prompt.
@@ -249,6 +251,13 @@ impl DeepSeekAppTools {
         let request = json!({ "sessionId": session_id, "ref": goal.to_value() });
         let answer = self.pipe.request("pause-goal-budget", Some(request), None, Some(REPLY_MS)).await?;
         DeepSeekBudgetPause::of(answer.as_ref())
+    }
+
+    pub async fn write_title(&self, input: DeepSeekTitleRequest, signal: &AbortSignal) -> Res<DeepSeekTitleReply> {
+        if !self.pipe.available() {
+            return Ok(DeepSeekTitleReply::Failed { usage: None });
+        }
+        DeepSeekTitleReply::of(self.pipe.request("write-title", Some(input.to_value()), Some(signal), None).await?.as_ref())
     }
 
     pub fn close(&self) {

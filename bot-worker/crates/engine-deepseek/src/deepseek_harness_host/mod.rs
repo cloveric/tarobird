@@ -33,6 +33,7 @@ use crate::deepseek_harness_failure::EXITED_ERROR;
 use crate::deepseek_harness_protocol::{DeepSeekHarnessProtocolClient, HistoryPage, ProtocolHandlers, ProtocolOptions, Receipt, ReconnectReason, ReplyError};
 use crate::deepseek_office_fonts::read_deep_seek_office_config;
 use crate::deepseek_parent_guard::deepseek_parent_guard_environment;
+use crate::deepseek_title::{DeepSeekTitleReply, DeepSeekTitleRequest};
 pub use home::{PrepareDeepSeekHarnessHomeOptions, PreparedDeepSeekHarnessHome, ReadOfficeConfig, prepare_deep_seek_harness_home};
 
 /// The connection to one started harness.
@@ -260,6 +261,15 @@ impl DeepSeekHarnessHost {
         match self.0.app_tools() {
             Some(app_tools) => app_tools.pause_goal_for_budget(session_id, goal).await,
             None => Ok(DeepSeekBudgetPause::Unsupported),
+        }
+    }
+
+    /// One model call without tools or a session. No pipe to the harness means it cannot be made here.
+    pub async fn write_title(&self, input: DeepSeekTitleRequest, signal: &AbortSignal) -> Res<DeepSeekTitleReply> {
+        self.0.ensure_ready(false).await?;
+        match self.0.app_tools() {
+            Some(app_tools) => app_tools.write_title(input, signal).await,
+            None => Ok(DeepSeekTitleReply::Unsupported),
         }
     }
 

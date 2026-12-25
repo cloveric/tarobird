@@ -27,6 +27,7 @@ mod subagents;
 mod tasks;
 #[cfg(test)]
 mod tests;
+mod title;
 mod turn;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -42,8 +43,8 @@ use state::{BackgroundTurn, Claim, GoalBudget, GoalWatcher, ModelGoal, PendingTu
 use tb_config::deepseek_config_source::DeepSeekConfigSource;
 use tb_engine_api::{
     AdapterResponse, ClearGoal, ContextUsage, EngineAdapter, ExternalSession, HistoryChange, HistoryResult, HistoryState, HistoryStateInput, InstructionMode,
-    Method, QuotaOptions, QuotaResult, SetGoal, SteerInput, StopBackground, StopBackgroundResult, TaskControlResult, TaskSnapshot, ThreadGoalResponse,
-    UserMessageInput, WatchGoal,
+    Method, OpenTitleInput, QuotaOptions, QuotaResult, SetGoal, SideSession, SteerInput, StopBackground, StopBackgroundResult, TaskControlResult, TaskSnapshot,
+    ThreadGoalResponse, UserMessageInput, WatchGoal,
 };
 use tb_engine_kit::Env;
 use tb_engine_kit::engine_timeouts::ENGINE_DEFAULT_INACTIVITY_TIMEOUT_MS;
@@ -55,6 +56,7 @@ use tb_state::cron_timezone::resolve_default_cron_timezone_from;
 use crate::deepseek_app_tools::{DeepSeekAppToolBinding, DeepSeekBudgetPause, DeepSeekPromptSteer, DeepSeekPromptStop, DeepSeekSteerInput, GoalRef};
 use crate::deepseek_harness_host::{DeepSeekHarnessHost, SharedHome};
 use crate::deepseek_harness_protocol::{HistoryPage, ProtocolHandlers, Receipt, ReplyError, ServerRequest};
+use crate::deepseek_title::{DeepSeekTitleReply, DeepSeekTitleRequest};
 
 pub const DEEPSEEK_HARNESS_TURN_TIMEOUT_MS: u64 = 6 * 60 * 60_000;
 pub const DEEPSEEK_HARNESS_INACTIVITY_TIMEOUT_MS: u64 = ENGINE_DEFAULT_INACTIVITY_TIMEOUT_MS;
@@ -112,6 +114,14 @@ pub trait DeepSeekHarnessGateway {
     async fn pause_goal_for_budget(&self, session_id: &str, goal: &GoalRef) -> Res<DeepSeekBudgetPause> {
         Ok(DeepSeekBudgetPause::Unsupported)
     }
+    /// Whether `write_title` is there at all.
+    fn writes_titles(&self) -> bool {
+        false
+    }
+    /// One model call without tools or a session; see `deepseek_title`.
+    async fn write_title(&self, input: DeepSeekTitleRequest, signal: &AbortSignal) -> Res<DeepSeekTitleReply> {
+        Ok(DeepSeekTitleReply::Unsupported)
+    }
     /// A shell command of the engine has started or ended, so that none outlives an engine that dies.
     fn command_runs(&self, id: &str, runs: bool) {}
     async fn connect(&self, handlers: ProtocolHandlers) -> Res;
@@ -153,6 +163,12 @@ impl DeepSeekHarnessGateway for DeepSeekHarnessHost {
     }
     async fn pause_goal_for_budget(&self, session_id: &str, goal: &GoalRef) -> Res<DeepSeekBudgetPause> {
         self.pause_goal_for_budget(session_id, goal).await
+    }
+    fn writes_titles(&self) -> bool {
+        true
+    }
+    async fn write_title(&self, input: DeepSeekTitleRequest, signal: &AbortSignal) -> Res<DeepSeekTitleReply> {
+        self.write_title(input, signal).await
     }
     fn command_runs(&self, id: &str, runs: bool) {
         self.command_runs(id, runs);
@@ -279,6 +295,8 @@ struct Adapter {
     recovery: RefCell<Option<Deferred<()>>>,
     recovering: Cell<bool>,
     destroyed: Cell<bool>,
+    /// Ends titles when the adapter goes away.
+    retiring: AbortController,
     cached_quota: RefCell<Option<(String, Value)>>,
     quota_proof_key: [u8; 32],
     quota_host_generation: Cell<u64>,
@@ -344,6 +362,7 @@ impl DeepSeekHarnessAdapter {
             recovery: RefCell::default(),
             recovering: Cell::new(false),
             destroyed: Cell::new(false),
+            retiring: AbortController::new(),
             cached_quota: RefCell::default(),
             quota_proof_key,
             quota_host_generation: Cell::new(0),
@@ -426,6 +445,7 @@ impl EngineAdapter for DeepSeekHarnessAdapter {
                 | Method::GetHistoryPreview
                 | Method::GetHistoryState
                 | Method::ForkHistory
+                | Method::OpenTitleSession
         )
     }
 
@@ -511,6 +531,15 @@ impl EngineAdapter for DeepSeekHarnessAdapter {
 
     async fn fork_history(&self, session_id: &str, input: HistoryChange) -> Res<HistoryResult> {
         Ok(self.0.fork_history(session_id, input).await)
+    }
+
+    fn title_capability(&self) -> bool {
+        self.0.title_capability()
+    }
+
+    async fn open_title_session(&self, input: OpenTitleInput) -> Res<Rc<dyn SideSession>> {
+        let adapter = self.0.clone();
+        Promise::start(async move { adapter.open_title_session(input).await }).await
     }
 
     async fn destroy(&self) -> Res {

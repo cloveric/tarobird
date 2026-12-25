@@ -15,6 +15,7 @@ pub mod deepseek_office_fonts;
 pub mod deepseek_parent_guard;
 pub mod deepseek_settings_catalog;
 pub mod deepseek_source_settings;
+pub mod deepseek_title;
 #[cfg(windows)]
 pub mod junction;
 pub mod shared_text;

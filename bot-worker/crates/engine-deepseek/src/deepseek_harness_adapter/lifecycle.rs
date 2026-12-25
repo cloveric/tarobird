@@ -318,6 +318,7 @@ impl Adapter {
         if self.destroyed.replace(true) {
             return Ok(());
         }
+        self.retiring.abort();
         self.cancel_idle_check();
         for abort in self.quota_aborts.take() {
             abort.abort();
