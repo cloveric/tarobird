@@ -375,7 +375,11 @@ pub fn message(fields: &Value, text: &str) -> NormalizedBridgeMessage {
         group_discussion: None,
         group_schedule: None,
         group_task: None,
-        engine_override: fields["engineOverride"]["model"].as_str().map(|model| EngineOverride { model: Some(model.to_owned()), ..EngineOverride::default() }),
+        engine_override: fields.get("engineOverride").map(|own| EngineOverride {
+            model: own["model"].as_str().map(str::to_owned),
+            effort: own["effort"].as_str().and_then(Effort::from_name),
+            ..EngineOverride::default()
+        }),
         workspace_override: field("workspaceOverride"),
         message_id: field("messageId").unwrap_or_else(|| "msg-1".to_owned()),
         chat_id: field("chatId").unwrap_or_else(|| "conv-1".to_owned()),
