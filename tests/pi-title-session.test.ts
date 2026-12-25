@@ -162,7 +162,7 @@ it("ends a title process with the adapter and opens none afterwards", async () =
   const f = await stack({ title: { onPrompt: () => { /* never answers */ } } });
   await f.turn("Inspect the backup error.");
   const title = await f.bridge.openTitleSession({ ...SCOPE });
-  const pending = title.send({ text: "Write a title.", abortSignal: new AbortController().signal });
+  const pending = title.send({ text: "Write a title.", onEngineEvent: vi.fn(), abortSignal: new AbortController().signal });
   pending.catch(() => {});
   await vi.waitFor(() => expect(f.titles()[0]!.received.some(command => command.type === "prompt")).toBe(true));
   await f.adapter.destroy();

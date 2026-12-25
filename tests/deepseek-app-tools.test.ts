@@ -67,6 +67,7 @@ describe("DeepSeek scoped native plugin", () => {
     const withInitiator = <T>(agent: unknown, operation: () => T): T => { initiator = agent; try { return operation(); } finally { initiator = undefined; } };
     const sessions = [{ id: "session1", seq: 0 }, { id: "child", seq: 2 }];
     const services = {
+      llm: {},
       fileUploads: { retirePrompt }, goals: { get: goalGet, pause: goalPause },
       sessions: { list: () => sessions },
       sessionPersistence: { flush: vi.fn(async () => {}) },

@@ -32,7 +32,8 @@ async function app(id: string) {
   await vi.waitFor(() => expect(frames.some(f => f.type === "challenge")).toBe(true));
   send({ type: "auth", signature: sign(null, deviceProof(id, frames.find(f => f.type === "challenge")!.nonce, nonce), keys.privateKey).toString("base64") });
   await vi.waitFor(() => expect(frames.some(f => f.type === "sync.complete")).toBe(true));
-  return { frames, bot: () => frames.find(f => f.type === "ready")!.bots.find((bot: Frame) => bot.id === "alpha") as Frame };
+  const latestStatus = () => frames.slice().reverse().find(f => f.type === "bot.status");
+  return { latestStatus, bot: () => frames.find(f => f.type === "ready")!.bots.find((bot: Frame) => bot.id === "alpha") as Frame };
 }
 
 async function worker(capabilities?: string[]) {
@@ -51,20 +52,20 @@ it.each([
   const before = await app("before");
   expect(before.bot()).not.toHaveProperty("titleGeneration");
   const ws = await worker(capabilities);
-  await vi.waitFor(() => expect(before.frames.findLast(f => f.type === "bot.status")?.bot).toMatchObject({ id: "alpha", online: 1, titleGeneration }));
+  await vi.waitFor(() => expect(before.latestStatus()?.bot).toMatchObject({ id: "alpha", online: 1, titleGeneration }));
   expect((await app("after")).bot()).toMatchObject({ online: 1, titleGeneration });
 
   // The answer belongs to the live worker, not to the Bot's stored record.
   ws.close();
-  await vi.waitFor(() => expect(before.frames.findLast(f => f.type === "bot.status")?.bot).toMatchObject({ id: "alpha", online: 0 }));
-  expect(before.frames.findLast(f => f.type === "bot.status")!.bot).not.toHaveProperty("titleGeneration");
+  await vi.waitFor(() => expect(before.latestStatus()?.bot).toMatchObject({ id: "alpha", online: 0 }));
+  expect(before.latestStatus()!.bot).not.toHaveProperty("titleGeneration");
   expect((await app("offline")).bot()).not.toHaveProperty("titleGeneration");
 });
 
 it.each([undefined, [], ["bot-messages.v1"]])("says nothing for a worker that does not report it (%j)", async capabilities => {
   const before = await app("before");
   await worker(capabilities);
-  await vi.waitFor(() => expect(before.frames.findLast(f => f.type === "bot.status")?.bot).toMatchObject({ id: "alpha", online: 1 }));
-  expect(before.frames.findLast(f => f.type === "bot.status")!.bot).not.toHaveProperty("titleGeneration");
+  await vi.waitFor(() => expect(before.latestStatus()?.bot).toMatchObject({ id: "alpha", online: 1 }));
+  expect(before.latestStatus()!.bot).not.toHaveProperty("titleGeneration");
   expect((await app("after")).bot()).not.toHaveProperty("titleGeneration");
 });
