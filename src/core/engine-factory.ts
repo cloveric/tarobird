@@ -585,13 +585,7 @@ async function createAdapter(
     if (!agent) {
       throw new Error(`Host-local custom ACP agent "${customAgentId}" is not registered on this Host.`);
     }
-    const instanceConfig = await loadInstanceConfig(config.stateDir);
-    return new CustomAcpAdapter(agent, {
-      childEnv,
-      configPath,
-      workspacePath,
-      model: instanceConfig.model,
-    });
+    return new CustomAcpAdapter(agent, { childEnv, configPath, workspacePath });
   }
 
   if (engine === "pi") {

@@ -1,6 +1,6 @@
 //! The adapter's cases of `tests/custom-acp-agents.test.ts`, against scripted
 //! agents in Node.
-use tb_engine_api::errors::TURN_CANCELLED;
+use tb_engine_api::errors::{START_FAILED, TURN_CANCELLED};
 use tb_engine_api::with_delta;
 use tb_js::AbortController;
 
@@ -21,6 +21,20 @@ fn agent(id: &str, name: &str, args: &[&str]) -> StoredCustomAgent {
 
 fn options(dir: &TempDir) -> CustomAcpAdapterOptions {
     CustomAcpAdapterOptions { child_env: Some(dir.env()), ..Default::default() }
+}
+
+fn turn(approval_mode: ApprovalMode, on_engine_event: Option<EventSink>, on_approval_request: Option<ApprovalHandler>) -> Rc<ActiveTurn> {
+    Rc::new(ActiveTurn {
+        text: RefCell::default(),
+        on_progress: None,
+        on_engine_event,
+        on_approval_request,
+        approval_mode,
+        abort_signal: None,
+        locale: None,
+        declined: Cell::new(false),
+        tools: RefCell::default(),
+    })
 }
 
 async fn refused(adapter: &CustomAcpAdapter, session_id: &str, input: UserMessageInput, words: &str) {
@@ -50,7 +64,7 @@ fn keeps_the_state_of_a_live_process_and_cancels() {
             [
                 json!({ "type": "session", "sessionId": native }),
                 json!({ "type": "thinking", "text": "planning", "delta": true, "sessionId": native }),
-                json!({ "type": "assistant_text", "text": first.text, "sessionId": native }),
+                json!({ "type": "assistant_text", "text": first.text, "delta": true, "sessionId": native }),
             ]
         );
         let second = adapter.send_user_message(&native, message("Repeat code")).await.unwrap();
@@ -77,13 +91,15 @@ fn loads_a_session_after_a_restart_and_follows_model_and_permission_mode() {
         let dir = TempDir::new("full");
         let config = dir.write("bot-config.json", r#"{"approvalMode":"normal"}"#);
         let (script, store) = (dir.program("acp-agent.cjs"), dir.path("sessions.json"));
-        let adapter = |model: &str| {
+        let adapter = || {
             CustomAcpAdapter::new(
                 agent("full-acp", "Full ACP", &[&script, "--profile", "full", "--store", &store]),
-                CustomAcpAdapterOptions { workspace_path: Some(dir.text()), config_path: Some(config.clone()), model: Some(model.to_owned()), ..options(&dir) },
+                CustomAcpAdapterOptions { workspace_path: Some(dir.text()), config_path: Some(config.clone()), ..options(&dir) },
             )
         };
-        let alpha = adapter("model-alpha");
+        // The Bot's current model counts, not the one of the adapter's start.
+        let alpha = adapter();
+        dir.write("bot-config.json", r#"{"approvalMode":"normal","model":"model-alpha"}"#);
         let first = alpha.send_user_message("tarobot-202", message("Save CODE:NOVA-99")).await.unwrap();
         assert_eq!(first.text, "turn=1;model=model-alpha;remembered=NOVA-99");
         let session = first.session_id.unwrap();
@@ -104,8 +120,8 @@ fn loads_a_session_after_a_restart_and_follows_model_and_permission_mode() {
         alpha.destroy().await.unwrap();
 
         // Restart process and resume via session/load + bypass approval mode + model-beta
-        dir.write("bot-config.json", r#"{"approvalMode":"bypass"}"#);
-        let beta = adapter("model-beta");
+        dir.write("bot-config.json", r#"{"approvalMode":"bypass","model":"model-beta"}"#);
+        let beta = adapter();
         let fourth = beta.send_user_message(&session, message("REQUIRE_TOOL")).await.unwrap();
         assert_eq!(fourth.text, "approved:allow_once;turn=4;model=model-beta;remembered=NOVA-99");
         beta.destroy().await.unwrap();
@@ -246,14 +262,7 @@ fn limits_a_turn_and_shows_tool_calls() {
         refused(&adapter, "tarobot-1", message("SLOW_CANCEL"), "Custom ACP agent \"Generic\" timed out on session/prompt.").await;
 
         let events = Events::default();
-        let turn = Rc::new(ActiveTurn {
-            text: RefCell::default(),
-            on_progress: None,
-            on_engine_event: Some(events.sink()),
-            on_approval_request: None,
-            approval_mode: ApprovalMode::Normal,
-            abort_signal: None,
-        });
+        let turn = turn(ApprovalMode::Normal, Some(events.sink()), None);
         adapter.0.active_turns.borrow_mut().insert("s1".to_owned(), turn);
         for update in [
             json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": " Read ", "rawInput": { "path": "a" } }),
@@ -280,6 +289,64 @@ fn limits_a_turn_and_shows_tool_calls() {
     });
 }
 
+#[test]
+fn streams_text_without_breaks_lists_changed_files_and_tells_a_declined_action() {
+    run(async {
+        let dir = TempDir::new("editor");
+        let adapter = CustomAcpAdapter::new(agent("editor", "Editor", &[&dir.program("acp-editor.cjs")]), options(&dir));
+        let events = Events::default();
+        let answer = adapter.send_user_message("tarobot-1", events.message("EDIT")).await.unwrap();
+        assert_eq!(answer.text, "4418");
+        let streamed: Vec<_> = events.all().into_iter().filter(|event| matches!(event.str_prop("type"), Some("assistant_text" | "thinking"))).collect();
+        assert_eq!(
+            streamed,
+            [
+                json!({ "type": "thinking", "text": "think", "delta": true, "sessionId": "ses" }),
+                json!({ "type": "assistant_text", "text": "44", "delta": true, "sessionId": "ses" }),
+                json!({ "type": "assistant_text", "text": "18", "delta": true, "sessionId": "ses" }),
+            ]
+        );
+        // An overwritten file is listed without lines: the agent does not tell what it contained.
+        let changes: Vec<_> = events.of("tool_result").iter().map(|event| event.get("changes").cloned()).collect();
+        assert_eq!(
+            changes,
+            [
+                Some(json!([{ "path": "/w/new.txt", "diff": "@@ -0,0 +1,2 @@\n+a\n+b\n\\ No newline at end of file" }])),
+                Some(json!([{ "path": "/w/old.txt", "diff": "" }])),
+                Some(json!([{ "path": "/w/more.txt", "diff": "@@ -1,1 +1,1 @@\n-one\n+two" }])),
+                None,
+            ]
+        );
+        let (ask, _) = approver(|_| ApprovalDecision::Deny);
+        let input = UserMessageInput { on_approval_request: Some(ask), locale: Some(Locale::Zh), ..message("DELETE") };
+        let declined = adapter.send_user_message("ses", input).await.unwrap();
+        assert_eq!(declined.text, "I will delete it.\n\n已拒绝执行该操作，Editor 已停止本轮。");
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn says_why_an_agent_did_not_start() {
+    run(async {
+        let dir = TempDir::new("start");
+        let script = dir.program("acp-editor.cjs");
+        let failure = async |agent: StoredCustomAgent| {
+            let adapter = CustomAcpAdapter::new(agent, options(&dir));
+            let error = adapter.send_user_message("tarobot-1", message("hi")).await.unwrap_err();
+            adapter.destroy().await.unwrap();
+            assert!(error.is(START_FAILED), "{error}");
+            (error.get_str("reason").unwrap(), error.get_str("detail").unwrap())
+        };
+        let told = |reason: &str, detail: &str| (reason.to_owned(), detail.to_owned());
+        let gone = StoredCustomAgent { executable: "/srv/tools/gone-agent".to_owned(), ..agent("editor", "Editor", &[]) };
+        assert_eq!(failure(gone).await, told("missing", "/srv/tools/gone-agent"));
+        let crash = agent("editor", "Editor", &[&script, "crash"]);
+        assert_eq!(failure(crash).await, told("failed", "Error: ENOTDIR: not a directory, mkdir '/srv/agent/data/log'"));
+        let refuse = agent("editor", "Editor", &[&script, "refuse"]);
+        assert_eq!(failure(refuse).await, told("failed", "unable to open database file"));
+    });
+}
+
 /// The recorded results of `bot-worker/vectors/opencode.ts`.
 #[test]
 fn vectors() {
@@ -300,8 +367,7 @@ fn vectors() {
         }
         let adapter = CustomAcpAdapter::new(agent("a1", "My agent", &[]), CustomAcpAdapterOptions::default());
         let begin = |approval_mode, on_engine_event, on_approval_request| {
-            let turn =
-                Rc::new(ActiveTurn { text: RefCell::default(), on_progress: None, on_engine_event, on_approval_request, approval_mode, abort_signal: None });
+            let turn = turn(approval_mode, on_engine_event, on_approval_request);
             adapter.0.active_turns.borrow_mut().insert("ses".to_owned(), turn.clone());
             turn
         };

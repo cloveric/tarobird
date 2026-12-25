@@ -11,7 +11,7 @@ use std::rc::Rc;
 use async_trait::async_trait;
 use indexmap::IndexMap;
 use tb_config::instance_config::{ReadOptions, read_validated_config_file};
-use tb_engine_api::errors::turn_cancelled;
+use tb_engine_api::errors::{last_error_line, start_failed, turn_cancelled};
 use tb_engine_api::*;
 use tb_engine_kit::custom_acp_agents::{
     SUPPORTED_ACP_PROTOCOL_VERSION, StoredCustomAgent, Utf8LineDecoder, is_valid_acp_json_rpc_response, parse_acp_initialize_capabilities,
@@ -22,16 +22,19 @@ use tb_engine_kit::{
     ChildProcess, Env, Exit, KillOptions, Platform, Signal, SpawnOptions, TextTail, child, kill_process_tree, paths, resolve_engine_executable,
 };
 use tb_js::json::{Map, ValueExt, parse, stringify};
-use tb_js::string::{tail16, trim};
+use tb_js::string::{tail16, trim, trim_end};
 use tb_js::timer::{Timer, set_timeout};
 use tb_js::{Deferred, JsError, Promise, Res, Value, bail, json, obj, re, spawn};
+use tb_locale::host_t;
 use tb_protocol::approval_mode::{ApprovalMode, resolve_approval_mode_for_engine};
 
 use crate::js_values::{first, non_empty_string};
+use crate::opencode_acp_adapter::{parse::tool_changes, types::ToolState};
 
 #[cfg(all(test, unix))]
 mod tests;
 
+const INITIALIZE_TIMEOUT_MS: u64 = 15_000;
 const REQUEST_TIMEOUT_MS: u64 = 15_000;
 const STDERR_TAIL_CHARS: usize = 2048;
 const KILL_GRACE_MS: u64 = 150;
@@ -49,7 +52,6 @@ pub struct CustomAcpAdapterOptions {
     pub config_path: Option<String>,
     pub workspace_path: Option<String>,
     pub turn_timeout_ms: Option<u64>,
-    pub model: Option<String>,
 }
 
 struct PendingRpc {
@@ -65,6 +67,11 @@ struct ActiveTurn {
     on_approval_request: Option<ApprovalHandler>,
     approval_mode: ApprovalMode,
     abort_signal: Option<tb_js::AbortSignal>,
+    locale: Option<Locale>,
+    /// The owner has declined an action.
+    declined: Cell<bool>,
+    /// Running tool calls; their parts come with different updates.
+    tools: RefCell<HashMap<String, ToolState>>,
 }
 
 impl ActiveTurn {
@@ -236,11 +243,15 @@ impl CustomAcpAdapter {
         }))
     }
 
-    async fn load_approval_mode(&self) -> ApprovalMode {
-        let Some(config_path) = &self.0.options.config_path else { return ApprovalMode::Normal };
+    /// The approval mode and the model of the Bot as they are now.
+    async fn load_turn_config(&self) -> (ApprovalMode, Option<String>) {
+        let Some(config_path) = &self.0.options.config_path else { return (ApprovalMode::Normal, None) };
         match read_validated_config_file(config_path, ReadOptions::execution()).await {
-            Ok(config) => resolve_approval_mode_for_engine("custom-acp", config.get("approvalMode"), false),
-            Err(_) => ApprovalMode::Normal,
+            Ok(config) => {
+                let approval_mode = resolve_approval_mode_for_engine("custom-acp", config.get("approvalMode"), false);
+                (approval_mode, config.get("model").and_then(Value::as_str).map(str::to_owned))
+            }
+            Err(_) => (ApprovalMode::Normal, None),
         }
     }
 
@@ -307,7 +318,8 @@ impl CustomAcpAdapter {
 
         let env = self.0.options.child_env.clone().unwrap_or_else(Env::current);
         let Some(executable) = resolve_engine_executable(&agent.executable, &env, Platform::current()) else {
-            bail!("Custom ACP agent \"{}\" executable not found: {}", agent.name, agent.executable);
+            let message = format!("Custom ACP agent \"{}\" executable not found: {}", agent.name, agent.executable);
+            return Err(start_failed(message, &agent.name, "missing", &agent.executable));
         };
         let folder = chosen(agent.cwd.as_deref()).or(chosen(Some(cwd))).or(chosen(self.0.options.workspace_path.as_deref()));
         let options = SpawnOptions { cwd: Some(folder.map_or_else(paths::cwd, str::to_owned)), env: Some(env), windows_hide: true, ..SpawnOptions::default() };
@@ -315,7 +327,8 @@ impl CustomAcpAdapter {
         *self.0.child.borrow_mut() = Some(child.clone());
         *self.0.stdout_decoder.borrow_mut() = Utf8LineDecoder::new();
         *self.0.stderr_tail.borrow_mut() = TextTail::new(STDERR_TAIL_CHARS);
-        self.listen(&child);
+        let ready = Rc::new(Cell::new(false));
+        self.listen(&child, ready.clone());
 
         let greeting = self.send_rpc(
             "initialize",
@@ -324,7 +337,7 @@ impl CustomAcpAdapter {
                 "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
                 "clientInfo": { "name": "tarobird", "version": "1.7.0" },
             }),
-            Some(REQUEST_TIMEOUT_MS),
+            Some(INITIALIZE_TIMEOUT_MS),
         );
         let adapter = self.clone();
         let initialized = Promise::start(async move {
@@ -339,13 +352,25 @@ impl CustomAcpAdapter {
                     ))
                 })
             });
-            if capabilities.is_err() {
-                if adapter.is_current(&child) {
-                    adapter.reset_process();
+            let error = match capabilities {
+                Ok(capabilities) => {
+                    ready.set(true);
+                    return Ok(capabilities);
                 }
-                drop(kill_process_tree(child.pid(), KillOptions { grace_ms: Some(KILL_GRACE_MS), ..KillOptions::default() }));
+                Err(error) => error,
+            };
+            if adapter.is_current(&child) {
+                adapter.reset_process();
             }
-            capabilities
+            drop(kill_process_tree(child.pid(), KillOptions { grace_ms: Some(KILL_GRACE_MS), ..KillOptions::default() }));
+            if !error.is(ACP_RPC_ERROR) {
+                return Err(error);
+            }
+            Err(if error.get("isTimeout").is_some() {
+                start_failed(error.message(), name, "silent", (INITIALIZE_TIMEOUT_MS / 1000).to_string())
+            } else {
+                start_failed(error.message(), name, "failed", error.message())
+            })
         });
         if !initialized.is_settled() {
             *self.0.initialized.borrow_mut() = Some(initialized.clone());
@@ -353,7 +378,8 @@ impl CustomAcpAdapter {
         Ok(initialized)
     }
 
-    fn listen(&self, child: &ChildProcess) {
+    /// `ready`: the agent has answered `initialize`.
+    fn listen(&self, child: &ChildProcess, ready: Rc<Cell<bool>>) {
         let adapter = self.clone();
         child.stderr().on_data(move |chunk| adapter.0.stderr_tail.borrow_mut().push(chunk));
         let adapter = self.clone();
@@ -369,22 +395,24 @@ impl CustomAcpAdapter {
         let (adapter, own) = (self.clone(), child.clone());
         child.on_error(move |error| {
             let name = &adapter.0.agent.name;
-            adapter.process_lost(&own, JsError::new(format!("Custom ACP agent \"{name}\" failed to start: {}", error.message())));
+            let message = format!("Custom ACP agent \"{name}\" failed to start: {}", error.message());
+            adapter.process_lost(&own, start_failed(message, name, "failed", error.message()));
         });
         let (adapter, own) = (self.clone(), child.clone());
         child.on_close(move |exit| {
-            let error = adapter.exit_error(exit);
+            let error = adapter.exit_error(exit, ready.get());
             adapter.process_lost(&own, error);
         });
     }
 
-    fn exit_error(&self, exit: Exit) -> JsError {
+    fn exit_error(&self, exit: Exit, ready: bool) -> JsError {
         let code = exit.code.map_or_else(|| "null".to_owned(), |code| code.to_string());
         let signal = exit.signal.map_or("null", Signal::name);
-        let stderr = self.0.stderr_tail.borrow();
+        let (stderr, name) = (self.0.stderr_tail.borrow(), &self.0.agent.name);
         let stderr = trim(stderr.text());
         let tail = if stderr.is_empty() { String::new() } else { format!(" ({})", tail16(stderr, 240)) };
-        JsError::new(format!("Custom ACP agent \"{}\" exited (code={code}, signal={signal}){tail}", self.0.agent.name))
+        let message = format!("Custom ACP agent \"{name}\" exited (code={code}, signal={signal}){tail}");
+        if ready { JsError::new(message) } else { start_failed(message, name, "failed", last_error_line(stderr)) }
     }
 
     fn process_lost(&self, child: &ChildProcess, error: JsError) {
@@ -446,7 +474,15 @@ impl CustomAcpAdapter {
         let session = Some(session_id.to_owned());
         let title = update.str_prop("title");
         let tool_call_id = update.str_prop("toolCallId").map(str::to_owned);
-        match update.str_prop("sessionUpdate").unwrap_or_default() {
+        let kind = update.str_prop("sessionUpdate").unwrap_or_default();
+        let tool_key = tool_call_id.clone().unwrap_or_default();
+        if kind == "tool_call" || kind == "tool_call_update" {
+            let mut tools = turn.tools.borrow_mut();
+            let tool = tools.entry(tool_key.clone()).or_insert_with(|| ToolState::first_seen(update));
+            tool.merge(update);
+            tool.merge_content(update);
+        }
+        match kind {
             "agent_message_chunk" => {
                 let text = extract_text(update);
                 if text.is_empty() {
@@ -458,7 +494,7 @@ impl CustomAcpAdapter {
                     // it never runs from inside a callback.
                     on_progress(&turn.text.borrow());
                 }
-                turn.emit(EngineStreamEvent::AssistantText(TextEvent { text, delta: false, session_id: session }));
+                turn.emit(EngineStreamEvent::AssistantText(TextEvent { text, delta: true, session_id: session }));
             }
             "agent_thought_chunk" => {
                 let text = extract_text(update);
@@ -486,11 +522,14 @@ impl CustomAcpAdapter {
                     Some(output) => stringify(output),
                     None => extract_text(update),
                 };
+                let tool = turn.tools.borrow_mut().remove(&tool_key).filter(|_| status == "completed");
+                let changes = tool.map(|tool| tool_changes(&tool, tool.last_output.as_deref())).filter(|changes| !changes.is_empty());
                 turn.emit(EngineStreamEvent::ToolResult(ToolResult {
                     tool_name: Some(title.unwrap_or("tool").to_owned()),
                     tool_use_id: tool_call_id,
                     output: Some(if output.is_empty() { status.to_owned() } else { output }),
                     is_error: Some(status == "failed"),
+                    changes,
                     session_id: session,
                     ..ToolResult::default()
                 }));
@@ -561,7 +600,10 @@ impl CustomAcpAdapter {
                 let selected = if session { allow_always.or(allow_once) } else { allow_once };
                 selected.map_or_else(|| options.deny(), |id| select(Some(id)))
             }
-            Ok(ApprovalDecision::Deny) => options.deny(),
+            Ok(ApprovalDecision::Deny) => {
+                turn.declined.set(true);
+                options.deny()
+            }
             Err(_) => select(None),
         }
     }
@@ -602,9 +644,11 @@ impl CustomAcpAdapter {
         let folders = [input.workspace_override.as_deref(), self.0.options.workspace_path.as_deref(), self.0.agent.cwd.as_deref()];
         let cwd = folders.into_iter().find_map(chosen).map_or_else(paths::cwd, str::to_owned);
         let capabilities = self.ensure_ready(&cwd)?.await?;
-        let approval_mode = self.load_approval_mode().await;
+        let (approval_mode, model) = self.load_turn_config().await;
         let acp_session_id = self.resolve_acp_session(&session_id, &cwd, &capabilities).await?;
-        let desired_model = trim(self.0.options.model.as_deref().unwrap_or_default());
+        let committed = input.committed_config.as_ref().and_then(|(model, _)| model.clone());
+        let desired_model = committed.or(model).unwrap_or_default();
+        let desired_model = trim(&desired_model);
         let applied = self.0.applied_session_models.borrow().get(&acp_session_id).is_some_and(|model| model == desired_model);
         if !desired_model.is_empty() && capabilities.bool_prop("modelSelection") == Some(true) && !applied {
             let params = json!({ "sessionId": acp_session_id, "modelId": desired_model });
@@ -634,6 +678,9 @@ impl CustomAcpAdapter {
             on_approval_request: input.on_approval_request.clone(),
             approval_mode,
             abort_signal: input.abort_signal.clone(),
+            locale: input.locale,
+            declined: Cell::new(false),
+            tools: RefCell::default(),
         });
         self.0.active_turns.borrow_mut().insert(acp_session_id.clone(), turn.clone());
 
@@ -656,10 +703,20 @@ impl CustomAcpAdapter {
             }
         }
         let response = response?;
-        if aborted.get() || response.str_prop("stopReason") == Some("cancelled") {
+        let cancelled = response.str_prop("stopReason") == Some("cancelled");
+        let text = turn.text.borrow().clone();
+        if !aborted.get() && cancelled && turn.declined.get() {
+            // An agent may end the turn when an action is declined. That is the owner's choice, not a stop.
+            let note = host_t!(turn.locale.unwrap_or(Locale::En), "已拒绝执行该操作，{0} 已停止本轮。", &self.0.agent.name);
+            return Ok(AdapterResponse {
+                text: if trim(&text).is_empty() { note } else { format!("{}\n\n{note}", trim_end(&text)) },
+                session_id: Some(acp_session_id).filter(|id| *id != session_id),
+                ..AdapterResponse::default()
+            });
+        }
+        if aborted.get() || cancelled {
             return Err(turn_cancelled("Custom ACP turn cancelled."));
         }
-        let text = turn.text.borrow().clone();
         let text = chosen(Some(&text)).or_else(|| response.str_prop("text")).map(trim).unwrap_or_default();
         Ok(AdapterResponse {
             text: if text.is_empty() { format!("Session {acp_session_id} completed.") } else { text.to_owned() },
