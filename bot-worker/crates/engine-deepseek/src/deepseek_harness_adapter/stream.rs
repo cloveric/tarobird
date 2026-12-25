@@ -7,6 +7,7 @@ use tb_js::string::trim;
 use tb_js::{Res, Value};
 
 use super::Adapter;
+use super::configuration::DeepSeekHarnessModelSelection;
 use super::parse::{MessageContent, object, parse_usage, tool_results, whole};
 use super::state::{GoalWatcher, PendingTurn, Shown, Step, Target, deliver, wait_for_operation_or_abort};
 use crate::deepseek_assistant_stream::DeepSeekAssistantPrefix;
@@ -132,8 +133,18 @@ impl Adapter {
 
     pub(super) async fn handle_assistant_message(&self, pending: &Rc<PendingTurn>, data: &Value) -> Res {
         let Some(step) = step_of(data) else { return Ok(()) };
-        if let Some(usage) = parse_usage(data.prop("usage")) {
-            pending.usage_by_step.borrow_mut().insert(step, usage);
+        {
+            let mut steps = pending.usage_by_step.borrow_mut();
+            let previous = steps.get(&step).cloned();
+            if let Some(mut usage) = parse_usage(data.prop("usage")).or_else(|| previous.clone()) {
+                // The actual model may differ from the selected one. A final message
+                // updates the same step as the streaming usage, never a second charge.
+                if let Some(source) = object(data.prop("message").and_then(|message| message.prop("source"))) {
+                    usage.source = Some(DeepSeekHarnessModelSelection::read(Some(source)).unwrap_or_default());
+                }
+                usage.observed_at = previous.map_or(usage.observed_at, |previous| previous.observed_at);
+                steps.insert(step, usage);
+            }
         }
         let MessageContent { text, reasoning, calls_tools } = MessageContent::of(data);
         // Harness emits user-visible narration as ordinary text alongside a tool

@@ -78,7 +78,7 @@ impl Adapter {
         let command = Rc::new(OneShot {
             child: child.clone(),
             children: children.clone(),
-            stream: TurnStream::new(input.on_progress.clone(), input.on_engine_event.clone(), children),
+            stream: TurnStream::new(input.on_progress.clone(), input.on_engine_event.clone(), children, launch.model.clone()),
             stdout: RefCell::default(),
             stderr: RefCell::default(),
             expected_session_id: expected_session_id.map(str::to_owned),

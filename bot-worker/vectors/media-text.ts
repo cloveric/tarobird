@@ -95,6 +95,12 @@ const usages = [
   { totalInputTokens: 0, totalOutputTokens: 0, totalCachedTokens: 0, totalCostUsd: 0, requestCount: 0, lastUpdatedAt: "2026-12-25T01:02:03.000Z" },
   { totalInputTokens: 1234567, totalOutputTokens: 999, totalCachedTokens: 45678, totalCostUsd: 1.23456, requestCount: 12, unmeteredRequestCount: 3, lastUpdatedAt: "2026-12-25T01:02:03.000Z" },
   { totalInputTokens: 10, totalOutputTokens: 20, totalCachedTokens: 0, totalCostUsd: 0.000049, requestCount: 5, unmeteredRequestCount: 5, lastUpdatedAt: "" },
+  // Reported, estimated and missing amounts, together and alone, with and without requests from before they were told apart.
+  ...[
+    {}, { reportedCostRequestCount: 4 }, { reportedCostRequestCount: 9 }, { estimatedCostUsd: 0.00129, estimatedRequestCount: 3, estimateRatesDate: "2026-12-24" }, { estimatedCostUsd: 0, estimatedRequestCount: 0 },
+    { unpricedRequestCount: 2 }, { reportedCostRequestCount: 2, estimatedCostUsd: 1234.56789, estimatedRequestCount: 3, estimateRatesDate: "2026-12-24", unpricedRequestCount: 4, unmeteredRequestCount: 1 },
+    { reportedCostRequestCount: 2, estimatedCostUsd: 0.5, estimatedRequestCount: 3, unpricedRequestCount: 1200 },
+  ].flatMap(amounts => [0, 2.5].map(totalCostUsd => ({ ...amounts, totalInputTokens: 10, totalOutputTokens: 20, totalCachedTokens: 5, totalCostUsd, requestCount: 9, lastUpdatedAt: "2026-12-25T01:02:03.000Z" }))),
 ];
 const messages = locales.map(locale => ({ locale, usage: usages.map(usage => ({ usage, out: renderUsageMessage(usage, locale) })), reset: [renderSessionResetMessage(false, locale), renderSessionResetMessage(true, locale)], unauthorized: renderUnauthorizedMessage(locale), locked: renderSingleChatLockedMessage(locale), pairing: renderPairingMessage("AB12CD", locale) }));
 const goals = ["clear", "OFF", "reset", "stop", "Cancel", "none", "", "clear ", "clears"].map(action => ({ action, plain: isGoalClearAction(action, false), native: isGoalClearAction(action, true) }));

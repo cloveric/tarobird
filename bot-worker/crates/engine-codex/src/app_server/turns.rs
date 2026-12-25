@@ -97,15 +97,18 @@ impl CodexAppServerAdapter {
         // (mirrors the `approvalMode === "normal"` gate in the Claude/Antigravity/process
         // adapters). Without this, even a yolo/bypass instance prompted for e.g. rm -rf.
         let gated_approval_request = input.on_approval_request.clone().filter(|_| !input.side && approval_mode == ApprovalMode::Normal);
+        let pricing = self.turn_pricing(thread_id, input.settings.0.as_deref());
         let outcome = Deferred::new();
         let settled = outcome.promise();
         let pending = Rc::new(PendingTurn {
             thread_id: thread_id.to_owned(),
+            pricing,
             streamed: RefCell::default(),
             web_sources: RefCell::default(),
             final_text: RefCell::default(),
             generated_image_tags: RefCell::default(),
             usage: RefCell::default(),
+            usage_watermark: Cell::new(None),
             notification_error: RefCell::default(),
             terminal_error_timer: RefCell::default(),
             mixed_artifact_turn: Cell::new(false),
@@ -645,7 +648,7 @@ impl CodexAppServerAdapter {
         }
         let error_message = read_error_message(target.and_then(|turn| turn.prop("error"))).filter(|_| turn_status(target) == Some("failed"));
         if error_message.is_some() {
-            return Ok(TurnResult { text: String::new(), usage: read_turn_usage(target), error_message });
+            return Ok(TurnResult { text: String::new(), usage: read_turn_usage(target, &pending.pricing), error_message });
         }
         let items = target.and_then(|turn| turn.prop("items"));
         self.recover_web_search_sources(thread_id, items, Some(pending));
@@ -657,7 +660,7 @@ impl CodexAppServerAdapter {
                 text = with_tag(&text, &tag);
             }
         }
-        Ok(TurnResult { text, usage: read_turn_usage(target), error_message: None })
+        Ok(TurnResult { text, usage: read_turn_usage(target, &pending.pricing), error_message: None })
     }
 
     pub(super) fn finish_completing_turn(&self) {

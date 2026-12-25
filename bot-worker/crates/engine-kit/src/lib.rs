@@ -11,6 +11,7 @@ pub mod acp_history_replay;
 pub mod acp_jsonl_stream;
 pub mod acp_schema;
 pub mod adapter_account_quota;
+pub mod adapter_usage;
 pub mod app_artifact_args;
 pub mod background_processes;
 pub mod bounded_jsonl_decoder;
@@ -64,6 +65,7 @@ pub mod turn_cancellation;
 pub mod turn_env;
 pub mod turn_instructions;
 pub mod turn_retry;
+pub mod usage_pricing;
 pub mod user_defaults;
 
 mod text;

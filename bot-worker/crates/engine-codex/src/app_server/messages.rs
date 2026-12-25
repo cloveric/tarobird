@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use tb_engine_api::errors::{codex_model_unavailable, stop_too_late, turn_cancelled};
 use tb_engine_api::{EngineStreamEvent, EventSink, Origin, ResultEvent, TaskNotification, TextEvent, ToolProgress, ToolUse};
+use tb_engine_kit::adapter_usage::add_usage;
 use tb_engine_kit::subagent_activity::codex_subagent_activity;
 use tb_js::json::ValueExt;
 use tb_js::string::trim;
@@ -286,11 +287,18 @@ impl CodexAppServerAdapter {
         // Usage is thread telemetry: on resume Codex replays the previous
         // turn's usage while the new turn/start response is still in flight.
         // Never let it assign that stale turn id to the waiting turn.
-        if let (Some(pending), Some(last)) = (self.find_pending_turn(thread_id, turn_id), last)
-            && let Some(usage) = read_adapter_usage(Some(last))
-        {
-            *pending.usage.borrow_mut() = Some(usage);
+        let (Some(pending), Some(last)) = (self.find_pending_turn(thread_id, turn_id), last) else { return };
+        // "last" is one model call. Advance only on a distinct cumulative
+        // counter for this turn, never charge the whole resumed thread.
+        let total = usage.prop("total").and_then(|total| number(total, ["totalTokens", "total_tokens"]));
+        let Some(next) = read_adapter_usage(Some(last), Some(&pending.pricing), true) else { return };
+        let counted = total.zip(pending.usage_watermark.get());
+        if counted.is_some_and(|(total, watermark)| total <= watermark) {
+            return;
         }
+        let previous = pending.usage.take().filter(|_| counted.is_some());
+        pending.usage.replace(add_usage(previous, Some(next)));
+        pending.usage_watermark.set(total);
     }
 
     fn thread_gone(&self, thread_id: &str, reverted: bool) {
@@ -492,7 +500,9 @@ impl CodexAppServerAdapter {
         if let Some(turn_id) = turn_id {
             self.settled_turn_ids.borrow_mut().add(thread_id, turn_id);
         }
-        if let Some(usage) = read_turn_usage(turn).or_else(|| read_turn_usage(params.and_then(|params| params.prop("usage")))) {
+        if let Some(usage) =
+            read_turn_usage(turn, &pending.pricing).or_else(|| read_turn_usage(params.and_then(|params| params.prop("usage")), &pending.pricing))
+        {
             *pending.usage.borrow_mut() = Some(usage);
         }
 

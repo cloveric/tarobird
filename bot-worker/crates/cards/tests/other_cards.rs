@@ -95,6 +95,11 @@ fn render(name: &str, input: &Value, task: &BoardTaskRecord) -> Value {
             let usage = &input["usage"];
             let number = |key: &str| usage.f64_prop(key).unwrap_or_default();
             let totals = UsageTotals {
+                estimated_cost_usd: usage.f64_prop("estimatedCostUsd"),
+                estimate_rates_date: usage.str_prop("estimateRatesDate").map(str::to_owned),
+                estimated_request_count: usage.f64_prop("estimatedRequestCount"),
+                reported_cost_request_count: usage.f64_prop("reportedCostRequestCount"),
+                unpriced_request_count: usage.f64_prop("unpricedRequestCount"),
                 total_input_tokens: number("totalInputTokens"),
                 total_output_tokens: number("totalOutputTokens"),
                 total_cached_tokens: number("totalCachedTokens"),

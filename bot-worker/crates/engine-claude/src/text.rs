@@ -3,6 +3,7 @@ use tb_engine_api::{
     AdapterUsage, ApprovalDecision, ApprovalRequest, ApprovalScopes, ControlOutcome, Engine, FileChange, Locale, NativeInputControlResult, ToolResult,
     WebSource,
 };
+use tb_engine_kit::adapter_usage::{add_usage, lacks_amount};
 use tb_engine_kit::error_classification::{FailureCategory, classify_failure};
 use tb_engine_kit::recorded_diff::{PatchSide, whole_file_patch};
 use tb_engine_kit::secret_redaction::redact_secrets;
@@ -52,15 +53,12 @@ pub fn replaced_before_write() -> JsError {
     JsError::class(&[REPLACED_BEFORE_WRITE], "Claude engine process was replaced before this message was sent")
 }
 
-pub fn sum_usage(a: Option<AdapterUsage>, b: Option<AdapterUsage>) -> Option<AdapterUsage> {
-    let (Some(a), Some(b)) = (&a, &b) else { return a.or(b) };
-    Some(AdapterUsage {
-        input_tokens: a.input_tokens + b.input_tokens,
-        output_tokens: a.output_tokens + b.output_tokens,
-        cached_tokens: (a.cached_tokens.is_some() || b.cached_tokens.is_some()).then(|| a.cached_tokens.unwrap_or(0) + b.cached_tokens.unwrap_or(0)),
-        cost_usd: (a.cost_usd.is_some() || b.cost_usd.is_some()).then(|| a.cost_usd.unwrap_or(0.0) + b.cost_usd.unwrap_or(0.0)),
-        ..AdapterUsage::default()
-    })
+/// Claude's cost ledger is cumulative: the segment that settles a turn also pays
+/// for the segments before it.
+pub fn sum_segments(earlier: Option<AdapterUsage>, last: Option<AdapterUsage>) -> Option<AdapterUsage> {
+    let paid = last.as_ref().is_some_and(|last| !lacks_amount(last));
+    let total = add_usage(earlier, last)?;
+    Some(AdapterUsage { unpriced: total.unpriced && !paid, ..total })
 }
 
 fn with_notice(text: &str, locale: Option<Locale>, notice: &str) -> String {

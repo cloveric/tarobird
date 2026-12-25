@@ -637,8 +637,12 @@ impl Replay {
                     let result = own.get_account_quota(options).await;
                     result.map(|quota| obj! { "revision": quota.revision, "snapshot": quota.snapshot, "proof" ?: quota.proof })
                 }
-                "ensureGoalStateLoaded" => own.0.ensure_goal_state_loaded().await.map(|()| Value::Null),
-                "configureSession" => own.0.configure_session(&first, None, None).await.map(|()| Value::Null),
+                "ensureGoalStateLoaded" => own.0.ensure_goal_state_loaded().await.map(|_| Value::Null),
+                "configureSession" => own.0.configure_session(&first, None, None).await.map(|confirmed| {
+                    confirmed.map_or(Value::Null, |model| {
+                        obj! { "provider" ?: model.provider, "model" ?: model.model, "reasoningEffort" ?: model.reasoning_effort }
+                    })
+                }),
                 "destroy" => own.destroy().await.map(|()| Value::Null),
                 other => panic!("no method {other}"),
             };

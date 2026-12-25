@@ -10,6 +10,7 @@ use tb_engine_api::{AdapterUsage, EngineStreamEvent, EventSink, ResultEvent, Tex
 use tb_engine_kit::child::Exit;
 use tb_engine_kit::engine_children::EngineChildren;
 use tb_engine_kit::text_decoder::Utf8Decoder;
+use tb_engine_kit::usage_pricing::antigravity_usage;
 use tb_js::json::{ValueExt, safe_integer, to_text};
 use tb_js::string::{head16, is_uuid, len16, tail16, trim};
 use tb_js::{JsError, Res, Value, bail, json, re};
@@ -189,14 +190,15 @@ struct Seen {
 pub struct TurnStream {
     pub on_progress: Option<Rc<dyn Fn(&str)>>,
     pub on_engine_event: Option<EventSink>,
+    pricing_model: Option<String>,
     streamed_text: RefCell<String>,
     seen: RefCell<Seen>,
     children: EngineChildren,
 }
 
 impl TurnStream {
-    pub fn new(on_progress: Option<Rc<dyn Fn(&str)>>, on_engine_event: Option<EventSink>, children: EngineChildren) -> Self {
-        Self { on_progress, on_engine_event, streamed_text: RefCell::default(), seen: RefCell::default(), children }
+    pub fn new(on_progress: Option<Rc<dyn Fn(&str)>>, on_engine_event: Option<EventSink>, children: EngineChildren, pricing_model: Option<String>) -> Self {
+        Self { on_progress, on_engine_event, pricing_model, streamed_text: RefCell::default(), seen: RefCell::default(), children }
     }
 
     /// Observers are best-effort and cannot fail the engine turn.
@@ -233,13 +235,13 @@ impl TurnStream {
             return None;
         }
         let sum = |part: fn(&AdapterUsage) -> u64| seen.step_usage.values().map(part).fold(0, u64::saturating_add);
-        Some(AdapterUsage {
+        let total = AdapterUsage {
             input_tokens: sum(|usage| usage.input_tokens),
             output_tokens: sum(|usage| usage.output_tokens),
             cached_tokens: Some(sum(|usage| usage.cached_tokens.unwrap_or(0))),
-            cost_usd: None,
             ..AdapterUsage::default()
-        })
+        };
+        Some(antigravity_usage(total, self.pricing_model.as_deref(), None))
     }
 
     /// A failure after an answer or tool work leaves an incomplete turn, which

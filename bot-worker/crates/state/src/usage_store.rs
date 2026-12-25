@@ -15,6 +15,22 @@ use crate::usage_state_schema::usage_record_schema;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageTotals {
+    /// Kept apart from `total_cost_usd`, which holds reported amounts only and
+    /// is what a budget is checked against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_usd: Option<f64>,
+    /// The day on which the newest list prices behind `estimated_cost_usd`
+    /// were checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_rates_date: Option<String>,
+    /// Each recorded request is in exactly one of these three; the rest predate
+    /// them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_request_count: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_cost_request_count: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpriced_request_count: Option<f64>,
     pub total_input_tokens: f64,
     pub total_output_tokens: f64,
     pub total_cached_tokens: f64,
@@ -59,6 +75,15 @@ pub struct TurnUsage {
     pub output_tokens: f64,
     pub cached_tokens: Option<f64>,
     pub cost_usd: Option<f64>,
+    pub estimated_cost_usd: Option<f64>,
+    pub estimate_rates_date: Option<&'static str>,
+    /// A part of the tokens has no amount at all.
+    pub unpriced: bool,
+}
+
+/// `Number(amount.toFixed(12))`
+fn rounded(amount: f64) -> f64 {
+    tb_js::string::to_fixed(amount, 12).parse().unwrap_or(f64::NAN)
 }
 
 impl UsageTotals {
@@ -69,9 +94,20 @@ impl UsageTotals {
                 self.total_input_tokens += turn.input_tokens;
                 self.total_output_tokens += turn.output_tokens;
                 self.total_cached_tokens += turn.cached_tokens.unwrap_or(0.0);
-                let cost = self.total_cost_usd + turn.cost_usd.unwrap_or(0.0);
-                // `Number(cost.toFixed(12))`
-                self.total_cost_usd = tb_js::string::to_fixed(cost, 12).parse().unwrap_or(f64::NAN);
+                self.total_cost_usd = rounded(self.total_cost_usd + turn.cost_usd.unwrap_or(0.0));
+                if let Some(estimate) = turn.estimated_cost_usd {
+                    self.estimated_cost_usd = Some(rounded(self.estimated_cost_usd.unwrap_or(0.0) + estimate));
+                    if let Some(date) = turn.estimate_rates_date.filter(|date| *date > self.estimate_rates_date.as_deref().unwrap_or_default()) {
+                        self.estimate_rates_date = Some(date.to_owned());
+                    }
+                }
+                let incomplete = turn.unpriced || (turn.cost_usd.is_none() && turn.estimated_cost_usd.is_none());
+                let count = match () {
+                    () if incomplete => &mut self.unpriced_request_count,
+                    () if turn.estimated_cost_usd.is_some() => &mut self.estimated_request_count,
+                    () => &mut self.reported_cost_request_count,
+                };
+                *count = Some(count.unwrap_or(0.0) + 1.0);
                 self.request_count += 1.0;
             }
             None => self.unmetered_request_count = Some(self.unmetered_request_count.unwrap_or(0.0) + 1.0),
@@ -210,7 +246,7 @@ mod tests {
     use tb_js::json;
 
     fn turn(input: f64, output: f64, cost: Option<f64>) -> TurnUsage {
-        TurnUsage { input_tokens: input, output_tokens: output, cached_tokens: None, cost_usd: cost }
+        TurnUsage { input_tokens: input, output_tokens: output, cost_usd: cost, ..TurnUsage::default() }
     }
     fn pending(path: &str) -> Option<Promise<()>> {
         PENDING_WRITES.with_borrow(|pending| pending.get(path).cloned())
@@ -323,8 +359,13 @@ mod tests {
             let root = temp("usage-buckets");
             let store = UsageStore::new(root.path());
             let at = |text| tb_js::time::parse(text).unwrap();
-            let cached =
-                |input, output, cached, cost| TurnUsage { input_tokens: input, output_tokens: output, cached_tokens: Some(cached), cost_usd: Some(cost) };
+            let cached = |input, output, cached, cost| TurnUsage {
+                input_tokens: input,
+                output_tokens: output,
+                cached_tokens: Some(cached),
+                cost_usd: Some(cost),
+                ..TurnUsage::default()
+            };
             store.record_at(cached(100.0, 40.0, 20.0, 0.01), at("2026-04-29T10:00:00.000Z")).await.unwrap();
             store.record_at(cached(50.0, 10.0, 5.0, 0.02), at("2026-05-01T00:00:00.000Z")).await.unwrap();
             store.record_unmetered_at(at("2026-05-26T08:00:00.000Z")).await.unwrap();

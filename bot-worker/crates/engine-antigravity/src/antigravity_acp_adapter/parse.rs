@@ -3,6 +3,8 @@ use std::rc::Rc;
 
 use tb_engine_api::{AdapterUsage, Locale};
 use tb_engine_kit::acp_connection::session_capability;
+use tb_engine_kit::adapter_usage::{AcpUsage, read_acp_usage};
+use tb_engine_kit::usage_pricing::antigravity_usage;
 use tb_js::json::ValueExt;
 use tb_js::string::{head16, is_space, len16, trim, trim_start};
 use tb_js::{JsError, Value, re};
@@ -70,28 +72,9 @@ pub fn find_option<'a>(options: &'a [ConfigSelect], id: &str) -> Option<&'a Conf
     options.iter().find(|option| option.id == id).or_else(|| options.iter().find(|option| option.category.as_deref() == Some(id)))
 }
 
-pub fn usage_from_prompt(result: &Value) -> Option<AdapterUsage> {
-    let usage = as_record(result.prop("usage"))?;
-    let number = |key: &str| usage.f64_prop(key).filter(|value| *value >= 0.0).unwrap_or(0.0) as u64;
-    Some(AdapterUsage {
-        input_tokens: number("inputTokens"),
-        output_tokens: number("outputTokens"),
-        cached_tokens: usage.prop("cachedReadTokens").is_some_and(Value::is_number).then(|| number("cachedReadTokens")),
-        cost_usd: None,
-        ..AdapterUsage::default()
-    })
-}
-
-pub fn add_usage(total: Option<AdapterUsage>, next: Option<AdapterUsage>) -> Option<AdapterUsage> {
-    let (Some(total), Some(next)) = (&total, &next) else { return total.or(next) };
-    let cached = total.cached_tokens.is_some() || next.cached_tokens.is_some();
-    Some(AdapterUsage {
-        input_tokens: total.input_tokens + next.input_tokens,
-        output_tokens: total.output_tokens + next.output_tokens,
-        cached_tokens: cached.then(|| total.cached_tokens.unwrap_or(0) + next.cached_tokens.unwrap_or(0)),
-        cost_usd: None,
-        ..AdapterUsage::default()
-    })
+pub fn usage_from_prompt(result: &Value, model: Option<&str>) -> Option<AdapterUsage> {
+    let AcpUsage { usage, cache_writes, exact } = read_acp_usage(result.prop("usage"))?;
+    Some(if exact { antigravity_usage(usage, model, cache_writes) } else { usage })
 }
 
 pub fn tool_text(update: &Value) -> Option<String> {

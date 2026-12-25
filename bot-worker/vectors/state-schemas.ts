@@ -26,7 +26,8 @@ const { applyEngineSelection, loadInstanceConfig, readValidatedConfigFile } = aw
 
 const at = "2026-12-25T01:02:03.456Z", uuid = "0b0a7a3e-6f3b-4c55-9a53-0d6b1c1f2a3b";
 const resume = { sessionId: "native-1", dirName: "project", workspacePath: "/w", symlinkPath: "/link", more: 1 };
-const usage = { totalInputTokens: 1, totalOutputTokens: 2, totalCachedTokens: 0, totalCostUsd: 0.25, requestCount: 3, unmeteredRequestCount: 1, lastUpdatedAt: at, extra: true };
+const usage = { totalInputTokens: 1, totalOutputTokens: 2, totalCachedTokens: 0, totalCostUsd: 0.25, requestCount: 3, unmeteredRequestCount: 1, lastUpdatedAt: at, extra: true,
+  estimatedCostUsd: 0.5, estimateRatesDate: "2026-12-24", estimatedRequestCount: 1, reportedCostRequestCount: 1, unpricedRequestCount: 1 };
 
 const samples: Record<string, [z.ZodTypeAny, unknown]> = {
   lock: [InstanceLockRecordSchema, { pid: 12, token: "t", acquiredAt: at, bootId: `darwin:${uuid.toUpperCase()}`, processBirth: "darwin:123", machineId: `win32:${uuid}`, note: 1 }],

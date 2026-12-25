@@ -1,7 +1,10 @@
 //! Starting and resuming threads, their search MCP and their speed.
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use tb_engine_api::{AppPlatformTools, ObservedSpeed, SpeedTier};
+use tb_engine_kit::usage_pricing::CodexPricing;
 use tb_js::json::ValueExt;
 use tb_js::{Map, Promise, Res, Value, bail, json, obj};
 use tb_protocol::approval_mode::ApprovalMode;
@@ -85,7 +88,23 @@ impl CodexAppServerAdapter {
         pending
     }
 
+    /// What the tokens of a turn that starts now are priced by.
+    pub(super) fn turn_pricing(&self, thread_id: &str, model: Option<&str>) -> CodexPricing {
+        let current = self.current_model_settings.borrow();
+        let of_thread = |models: &RefCell<HashMap<String, String>>| models.borrow().get(thread_id).cloned();
+        let tier = self.thread_observed_speed.borrow().get(thread_id).map(|speed| speed.service_tier).or(current.service_tier);
+        CodexPricing {
+            model: model.map(str::to_owned).or_else(|| of_thread(&self.thread_baseline_model)).or_else(|| current.model.clone()),
+            tier: tier.map(|tier| tier.as_str().to_owned()),
+            provider: of_thread(&self.thread_provider),
+        }
+    }
+
     fn record_observed_thread_speed(&self, thread_id: &str, result: &Value, requested: Option<SpeedTier>) {
+        match result.str_prop("modelProvider") {
+            Some(provider) => self.thread_provider.borrow_mut().insert(thread_id.to_owned(), provider.to_owned()),
+            None => self.thread_provider.borrow_mut().remove(thread_id),
+        };
         let raw = result.prop("serviceTier");
         let observed = normalize_codex_service_tier(raw);
         if observed.is_none() && !raw.is_some_and(Value::is_null) {

@@ -44,7 +44,7 @@ const makers: Record<string, (next: Next) => [unknown, unknown]> = {
   commandResult: (next) => { const input = { command: pick(next, ["/help", "/status · x"]), content: long(next) }; return [input, C.renderCommandResultCard(input.command, input.content)]; },
   usage: (next) => {
     const count = () => pick(next, [0, 7, 1234, 1234567, 98765432101, 1e15]);
-    const usage = { totalInputTokens: count(), totalOutputTokens: count(), totalCachedTokens: count(), totalCostUsd: pick(next, [0, 0.00005, 0.00015, 12.34565, 1234.5, 0.1 + 0.2]), requestCount: pick(next, [0, 1, 1200]), ...pick(next, [{}, { unmeteredRequestCount: 0 }, { unmeteredRequestCount: 1501 }]), lastUpdatedAt: pick(next, ["", "2026-05-06T07:08:09.123Z", "bad", "2026-05-06T07:08:09+08:00"]) };
+    const usage = { totalInputTokens: count(), totalOutputTokens: count(), totalCachedTokens: count(), totalCostUsd: pick(next, [0, 0.00005, 0.00015, 12.34565, 1234.5, 0.1 + 0.2]), requestCount: pick(next, [0, 1, 1200]), ...pick(next, [{}, { unmeteredRequestCount: 0 }, { unmeteredRequestCount: 1501 }]), ...pick(next, [{}, { reportedCostRequestCount: 1 }, { reportedCostRequestCount: 1200 }]), ...pick(next, [{}, { estimatedCostUsd: 0.00129, estimatedRequestCount: 1, estimateRatesDate: "2026-12-24" }, { estimatedCostUsd: 1234.5, estimatedRequestCount: 1100 }]), ...pick(next, [{}, { unpricedRequestCount: 0 }, { unpricedRequestCount: 1100 }]), lastUpdatedAt: pick(next, ["", "2026-05-06T07:08:09.123Z", "bad", "2026-05-06T07:08:09+08:00"]) };
     const input = { usage, locale: pick(next, locales), note: pick(next, ["", "note"]) };
     return [input, C.renderCommandUsageCard(usage, input.locale, input.note)];
   },

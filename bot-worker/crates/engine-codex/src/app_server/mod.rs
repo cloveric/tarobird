@@ -200,6 +200,8 @@ pub struct Inner {
     current_approval_mode: Cell<ApprovalMode>,
     current_model_settings: RefCell<ModelConfig>,
     thread_observed_speed: RefCell<HashMap<String, ThreadSpeed>>,
+    /// The model provider each thread was opened with.
+    thread_provider: RefCell<HashMap<String, String>>,
     codex_supports_rpc_service_tier: Cell<bool>,
 
     child: RefCell<Option<ChildProcess>>,
@@ -338,6 +340,7 @@ impl CodexAppServerAdapter {
             current_approval_mode: Cell::new(DEFAULT_APPROVAL_MODE),
             current_model_settings: RefCell::default(),
             thread_observed_speed: RefCell::default(),
+            thread_provider: RefCell::default(),
             codex_supports_rpc_service_tier: Cell::new(true),
             child: RefCell::default(),
             child_termination: RefCell::default(),

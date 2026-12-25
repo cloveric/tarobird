@@ -13,6 +13,11 @@ fn usage_timestamp() -> Schema {
 
 schema! {
     pub fn usage_bucket_schema() = z::object([
+        ("estimatedCostUsd", z::number().nonnegative().optional()),
+        ("estimateRatesDate", z::string().optional()),
+        ("estimatedRequestCount", count().optional()),
+        ("reportedCostRequestCount", count().optional()),
+        ("unpricedRequestCount", count().optional()),
         ("totalInputTokens", count()),
         ("totalOutputTokens", count()),
         ("totalCachedTokens", count()),

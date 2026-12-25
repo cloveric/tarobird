@@ -34,6 +34,7 @@ fn turn(approval_mode: ApprovalMode, on_engine_event: Option<EventSink>, on_appr
         locale: None,
         declined: Cell::new(false),
         tools: RefCell::default(),
+        cost_before: None,
     })
 }
 

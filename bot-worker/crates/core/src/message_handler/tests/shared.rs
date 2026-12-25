@@ -1,11 +1,11 @@
 use tb_core_api::{Channel, QueueCard};
 use tb_delivery::delivery::reply_options;
-use tb_engine_api::{AdapterUsage, Locale};
+use tb_engine_api::Locale;
 use tb_js::{Value, json};
 use tb_media::message_normalizer::{IncomingMessage, NormalizedBridgeMessage, ResourceDescriptor, normalize_core_message};
 
 use crate::message_handler::testing::{Fixture, local, message};
-use crate::shared_turn::{claude_goal_receipt_text, is_whole_response_file_block_text, merge_core_turn_usage, transition_queued_core_card_to_started};
+use crate::shared_turn::{claude_goal_receipt_text, is_whole_response_file_block_text, transition_queued_core_card_to_started};
 
 fn with_file(kind: &str, name: &str, mime: Option<&str>, recording: Option<bool>) -> NormalizedBridgeMessage {
     let resource = ResourceDescriptor {
@@ -60,18 +60,6 @@ fn a_queued_card_that_cannot_change_is_removed() {
         assert!(bot.runtime.queue_cards.is_empty());
         assert_eq!(*bot.channel.recalled.borrow(), ["om_card"]);
     });
-}
-
-#[test]
-fn usage_of_two_attempts_is_added_up() {
-    let usage =
-        |input, cached, cost| Some(AdapterUsage { input_tokens: input, output_tokens: 1, cached_tokens: cached, cost_usd: cost, ..AdapterUsage::default() });
-    assert_eq!(merge_core_turn_usage(None, usage(1, None, None)), usage(1, None, None));
-    assert_eq!(merge_core_turn_usage(usage(1, None, None), None), usage(1, None, None));
-    let sum = merge_core_turn_usage(usage(1, None, Some(0.5)), usage(2, Some(3), None)).unwrap();
-    assert_eq!((sum.input_tokens, sum.output_tokens, sum.cached_tokens, sum.cost_usd), (3, 2, Some(3), Some(0.5)));
-    let sum = merge_core_turn_usage(usage(1, None, None), usage(2, None, None)).unwrap();
-    assert_eq!((sum.cached_tokens, sum.cost_usd), (None, None));
 }
 
 #[test]

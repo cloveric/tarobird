@@ -80,7 +80,7 @@ impl Adapter {
         let mut retried_startup_auth = false;
         loop {
             let worker = self.get_or_create_worker(session_id, launch, &settings_key).await?;
-            let error = match self.run_persistent_turn(&worker, prompt.clone(), &input).await {
+            let error = match self.run_persistent_turn(&worker, prompt.clone(), launch, &input).await {
                 Ok(response) => {
                     if let Some(session_id) = response.session_id.as_deref().filter(|_| !worker.removed.get()) {
                         self.rekey_worker(&worker, session_id);
@@ -227,7 +227,7 @@ impl Adapter {
         Ok(worker)
     }
 
-    async fn run_persistent_turn(self: &Rc<Self>, worker: &Rc<Worker>, prompt: String, input: &UserMessageInput) -> Res<RunResponse> {
+    async fn run_persistent_turn(self: &Rc<Self>, worker: &Rc<Worker>, prompt: String, launch: &Launch, input: &UserMessageInput) -> Res<RunResponse> {
         if self.destroyed.get() {
             bail!("Adapter destroyed");
         }
@@ -242,7 +242,7 @@ impl Adapter {
             expected_input: prompt,
             require_user_echo: worker.user_echo.get() == UserEcho::Present,
             user_echo_seen: Cell::new(false),
-            stream: TurnStream::new(input.on_progress.clone(), input.on_engine_event.clone(), worker.children.clone()),
+            stream: TurnStream::new(input.on_progress.clone(), input.on_engine_event.clone(), worker.children.clone(), launch.model.clone()),
             timeout_disabled: input.disable_runtime_timeout,
             abort_cleanup: RefCell::default(),
             total_timeout: TimerSlot::default(),

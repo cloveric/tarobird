@@ -1,5 +1,6 @@
 //! What a running process reports: text, tools, compactions, sub-agents.
 use tb_engine_api::{EngineStreamEvent, EventSink, Origin, RunScope, ScopeKind, Scoped, ScopedEvent, TaskStatus, TextEvent, ToolProgress, ToolResult, ToolUse};
+use tb_engine_kit::adapter_usage::add_usage;
 use tb_engine_pi::pi_native_commands::is_pi_compaction_noop;
 use tb_js::json::{number_text, stringify};
 use tb_js::string::head16;
@@ -185,11 +186,8 @@ impl OmpRpcAdapter {
                     }
                     *turn.final_text.borrow_mut() = Some(text);
                 }
-                if let Some(usage) = extract_message_usage(message) {
-                    let mut total = turn.usage.get().unwrap_or_default();
-                    total.add(usage);
-                    turn.usage.set(Some(total));
-                }
+                let usage = add_usage(turn.usage.take(), extract_message_usage(message));
+                turn.usage.replace(usage);
             }
             "tool_execution_start" => {
                 if let Some(tool_use) = tool_use(event) {

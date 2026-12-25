@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use tb_core_api::{AppDeliveryReceipt, TurnInput};
+use tb_engine_kit::adapter_usage::add_usage;
 use tb_js::string::trim;
 use tb_js::{Res, obj};
 use tb_media::delivery_preflight::{CoreDeliveryPreflightInput, CoreFileRejectReason};
@@ -11,7 +12,6 @@ use tb_state::timeline_log::TimelineEventType;
 
 use super::Entry;
 use super::engine_turn::{Answer, EngineTurn};
-use crate::shared_turn::merge_core_turn_usage;
 use tb_delivery::delivery_followup::{
     DeliveryDirectivePreflight, DeliveryRepairFailure, DirectiveIssueReason, build_core_delivery_repair_base, core_delivery_followup_repair_prompt,
     core_delivery_preflight_repair_prompt, core_delivery_repair_failure, exclude_already_accepted_core_delivery_repairs,
@@ -81,7 +81,7 @@ impl EngineTurn {
         let text = self.resolve_final_text(&repaired).await?;
         let unverified = !self.has_app_deliveries() && should_repair_core_delivery_followup(command_text, &text, preflight).await;
         repaired.text = if unverified { render_unverified_core_delivery_claim(self.turn.locale) } else { text };
-        repaired.usage = merge_core_turn_usage(answer.response.usage.take(), repaired.usage);
+        repaired.usage = add_usage(answer.response.usage.take(), repaired.usage);
         answer.response = repaired;
         Ok(())
     }
@@ -139,7 +139,7 @@ impl EngineTurn {
         }
         answer.response.text = self.clean_app_delivery_text(&paragraphs([&repair_base, &repair_result])).await;
         // Without a repaired answer there is no second usage.
-        answer.response.usage = merge_core_turn_usage(first_usage, answer.response.usage.take());
+        answer.response.usage = add_usage(first_usage, answer.response.usage.take());
         if !succeeded {
             answer.delivery_preflight_failed = true;
             let entry = Entry::outcome("error").detail("delivery_preflight_retry_rejected").metadata(obj! {

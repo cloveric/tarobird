@@ -8,3 +8,4 @@ pub mod omp_rpc_adapter;
 pub mod omp_rpc_client;
 pub mod omp_rpc_protocol;
 pub mod omp_session_store;
+pub mod omp_title;

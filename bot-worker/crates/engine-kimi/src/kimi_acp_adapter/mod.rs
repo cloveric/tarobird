@@ -12,6 +12,7 @@ mod terminals;
 #[cfg(test)]
 #[cfg_attr(windows, allow(dead_code, unused_imports, reason = "some need a Unix process"))]
 mod tests;
+mod title;
 mod tools;
 mod turn;
 mod types;
@@ -28,8 +29,8 @@ use async_trait::async_trait;
 use tb_engine_api::errors::turn_cancelled;
 use tb_engine_api::{
     AdapterResponse, Engine, EngineAdapter, EngineTask, ExternalSession, HistoryChange, HistoryRejection, HistoryResult, HistoryState, HistoryStateInput,
-    InstructionMode, Method, OpenSideInput, QuotaOptions, QuotaResult, RestartOptions, RestartOutcome, SideAttachments, SideCapability, SideReadOnly,
-    SideResidue, SideSession, TaskSnapshot, UserMessageInput,
+    InstructionMode, Method, OpenSideInput, OpenTitleInput, QuotaOptions, QuotaResult, RestartOptions, RestartOutcome, SideAttachments, SideCapability,
+    SideReadOnly, SideResidue, SideSession, TaskSnapshot, UserMessageInput,
 };
 use tb_engine_kit::acp_connection::{AcpConnection, StreamOptions};
 use tb_engine_kit::acp_history_replay::AcpHistoryReplay;
@@ -51,6 +52,7 @@ pub use self::wire::TaskOwnership;
 pub use self::worker::resolve_default_kimi_mcp_servers;
 use crate::kimi_history::kimi_history_error;
 use crate::kimi_hook_relay::{KimiHookRelayRuntime, OnKimiHookEvent, start_kimi_hook_relay};
+use crate::kimi_title::KimiTitleHome;
 use crate::kimi_workspace::sync_kimi_workspace_instructions;
 
 const KIMI_ACP_TURN_TIMEOUT_MS: u64 = ENGINE_DEFAULT_TURN_TIMEOUT_MS;
@@ -190,6 +192,10 @@ struct Adapter {
     destroyed: Cell<bool>,
     /// Open side forks; destroying the adapter deletes them too.
     side_sessions: RefCell<Vec<Rc<side::Side>>>,
+    /// Title homes, from before they are made; destroying the adapter deletes them too.
+    titles: Table<Promise<KimiTitleHome>>,
+    /// Whether this Kimi can write titles, once it was asked.
+    title_version: Field<Option<Promise<bool>>>,
     history_sessions: RefCell<HashSet<String>>,
     history_read_drains: Table<Promise<()>>,
     history_lifetime: AbortController,
@@ -297,6 +303,8 @@ impl Adapter {
             next_turn_id: Cell::new(1),
             destroyed: Cell::new(false),
             side_sessions: RefCell::default(),
+            titles: Table::default(),
+            title_version: Field::default(),
             history_sessions: RefCell::default(),
             history_read_drains: Table::default(),
             history_lifetime: AbortController::new(),
@@ -409,6 +417,7 @@ impl Adapter {
             control_rejected |= control.finished.clone().await.is_err();
         }
         self.idle_sweep_timer.clear();
+        self.end_titles().await;
         let sides = self.side_sessions.borrow().clone();
         let disposals: Vec<_> = sides.iter().map(side::Side::dispose).collect();
         for disposal in disposals {
@@ -487,6 +496,7 @@ impl EngineAdapter for KimiAcpAdapter {
                 | Method::GetHistoryState
                 | Method::ForkHistory
                 | Method::OpenSideSession
+                | Method::OpenTitleSession
                 | Method::RestartSession
                 | Method::ListRestartTasks
         )
@@ -560,6 +570,14 @@ impl EngineAdapter for KimiAcpAdapter {
 
     async fn open_side_session(&self, input: OpenSideInput) -> Res<Rc<dyn SideSession>> {
         self.run(|adapter| async move { side::open_side_session(&adapter, input).await }).await
+    }
+
+    fn title_capability(&self) -> bool {
+        true
+    }
+
+    async fn open_title_session(&self, input: OpenTitleInput) -> Res<Rc<dyn SideSession>> {
+        self.run(|adapter| async move { title::open_title_session(&adapter, input).await }).await
     }
 
     async fn restart_session(&self, session_id: &str, options: RestartOptions) -> Res<RestartOutcome> {

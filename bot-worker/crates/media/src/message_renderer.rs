@@ -3,6 +3,7 @@ use tb_engine_api::Locale;
 use tb_js::string::{group_digits, to_fixed};
 
 use tb_locale::host_t;
+use tb_state::usage_store::UsageTotals;
 
 pub fn render_session_reset_message(repaired: bool, locale: Locale) -> String {
     let key =
@@ -10,17 +11,35 @@ pub fn render_session_reset_message(repaired: bool, locale: Locale) -> String {
     host_t(locale, key, &[])
 }
 
-/// Totals of the usage store. Numbers, because the original adds up whatever
-/// numbers the engines report.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct UsageTotals {
-    pub total_input_tokens: f64,
-    pub total_output_tokens: f64,
-    pub total_cached_tokens: f64,
-    pub total_cost_usd: f64,
-    pub request_count: f64,
-    pub unmetered_request_count: Option<f64>,
-    pub last_updated_at: String,
+pub fn reported_usage_amount(usage: &UsageTotals) -> String {
+    if usage.total_cost_usd > 0.0 || usage.reported_cost_request_count.is_some_and(|count| count > 0.0) {
+        return format!("${}", to_fixed(usage.total_cost_usd, 4));
+    }
+    "—".to_owned()
+}
+
+pub fn usage_price_notes(usage: &UsageTotals, locale: Locale) -> Vec<String> {
+    let known = |amount: Option<f64>| amount.filter(|amount| *amount != 0.0);
+    let mut notes = Vec::new();
+    if let Some(estimate) = known(usage.estimated_cost_usd) {
+        let date = usage.estimate_rates_date.as_deref().unwrap_or("—");
+        notes.push(host_t(locale, "按 API 标价（核对于 {1}）另估 {0}，不计入预算。", &[format!("${}", to_fixed(estimate, 4)).into(), date.into()]));
+    }
+    if let Some(unpriced) = known(usage.unpriced_request_count) {
+        notes.push(host_t(locale, "{0} 次请求缺少价格。", &[group_digits(unpriced).into()]));
+    }
+    let legacy = legacy_usage_requests(usage);
+    if legacy != 0.0 {
+        notes.push(host_t(locale, "{0} 次旧记录没有区分金额来源，不会重新估价。", &[group_digits(legacy).into()]));
+    }
+    notes
+}
+
+/// Requests from before the ledger noted where an amount came from. Whether
+/// each of them had one is unknown. (`src/client-protocol/dashboard.ts`)
+fn legacy_usage_requests(usage: &UsageTotals) -> f64 {
+    let noted = [usage.reported_cost_request_count, usage.estimated_request_count, usage.unpriced_request_count];
+    noted.into_iter().fold(usage.request_count, |rest, count| rest - count.unwrap_or(0.0)).max(0.0)
 }
 
 pub fn render_usage_message(usage: &UsageTotals, locale: Locale) -> String {
@@ -42,15 +61,16 @@ pub fn render_usage_message(usage: &UsageTotals, locale: Locale) -> String {
     }
     lines.push(host_t(
         locale,
-        "• 输入 tokens：{0}\n• 输出 tokens：{1}\n• 缓存 tokens：{2}\n• 花销：${3}\n• 最近更新：{4}",
+        "• 输入 tokens：{0}\n• 输出 tokens：{1}\n• 缓存 tokens：{2}\n• 已上报金额：{3}\n• 最近更新：{4}",
         &[
             group_digits(usage.total_input_tokens).into(),
             group_digits(usage.total_output_tokens).into(),
             group_digits(usage.total_cached_tokens).into(),
-            to_fixed(usage.total_cost_usd, 4).into(),
+            reported_usage_amount(usage).into(),
             last_seen.into(),
         ],
     ));
+    lines.extend(usage_price_notes(usage, locale));
     lines.join("\n")
 }
 

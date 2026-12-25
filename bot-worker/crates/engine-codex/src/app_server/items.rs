@@ -9,6 +9,7 @@ use tb_js::{Value, json, obj};
 
 use crate::agent_states::bounded_codex_agent_states;
 use tb_engine_kit::recorded_diff::{PatchSide, whole_file_patch};
+use tb_engine_kit::usage_pricing::{CodexPricing, CodexTokens, codex_usage};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -227,7 +228,8 @@ pub fn progress(tool_use_id: &str, text: String, session_id: Option<String>) -> 
     ToolProgress { tool_use_id: tool_use_id.to_owned(), text, delta: false, session_id }
 }
 
-pub fn read_adapter_usage(usage: Option<&Value>) -> Option<AdapterUsage> {
+/// `one_request`: the counts are those of a single model call.
+pub fn read_adapter_usage(usage: Option<&Value>, pricing: Option<&CodexPricing>, one_request: bool) -> Option<AdapterUsage> {
     let usage = usage?;
     let tokens = |keys: &[&str]| number(usage, keys).map(|count| count as u64);
     let input = tokens(&["inputTokens", "input_tokens", "promptTokens", "prompt_tokens"]);
@@ -237,16 +239,29 @@ pub fn read_adapter_usage(usage: Option<&Value>) -> Option<AdapterUsage> {
     if input.is_none() && output.is_none() && cached.is_none() && cost_usd.is_none() {
         return None;
     }
-    Some(AdapterUsage {
+    let raw = CodexTokens {
         input_tokens: input.unwrap_or(0),
         output_tokens: output.unwrap_or(0),
         cached_tokens: Some(cached.unwrap_or(0)),
+        cache_write_tokens: tokens(&["cacheWriteInputTokens", "cache_write_input_tokens"]).unwrap_or(0),
         cost_usd,
-        ..AdapterUsage::default()
-    })
+    };
+    // Native Codex uses cachedInputTokens. Legacy compatible servers may
+    // instead send already separated cachedTokens with no inclusion signal.
+    if raw.cached_tokens != Some(0) && usage.prop("cachedInputTokens").is_none() && usage.prop("cached_input_tokens").is_none() {
+        return Some(AdapterUsage {
+            input_tokens: raw.input_tokens,
+            output_tokens: raw.output_tokens,
+            cached_tokens: raw.cached_tokens,
+            cost_usd,
+            ..AdapterUsage::default()
+        });
+    }
+    Some(codex_usage(raw, pricing.filter(|_| input.is_some() && output.is_some()), one_request))
 }
 
-pub fn read_turn_usage(turn: Option<&Value>) -> Option<AdapterUsage> {
+pub fn read_turn_usage(turn: Option<&Value>, pricing: &CodexPricing) -> Option<AdapterUsage> {
     let turn = turn?;
-    read_adapter_usage(turn.prop("usage")).or_else(|| read_adapter_usage(Some(turn)))
+    let read = |usage| read_adapter_usage(usage, Some(pricing), false);
+    read(turn.prop("usage")).or_else(|| read(Some(turn)))
 }

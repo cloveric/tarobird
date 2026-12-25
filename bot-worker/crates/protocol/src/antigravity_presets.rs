@@ -10,6 +10,10 @@ pub fn antigravity_preset(model: &str) -> Option<(&str, Effort)> {
     Some((found.get(1)?, Effort::from_name(found.at(2))?))
 }
 
+pub fn antigravity_family(model: &str) -> &str {
+    antigravity_preset(model).map_or(model, |(family, _)| family)
+}
+
 /// One entry of a model catalog. An empty effort means "follow the default".
 #[derive(Clone, Debug, PartialEq)]
 pub struct Choice {

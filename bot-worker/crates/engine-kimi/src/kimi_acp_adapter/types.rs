@@ -650,6 +650,8 @@ pub struct Worker {
     pub current_session_id: Field<Option<String>>,
     pub workspace_path: String,
     pub settings_key: String,
+    /// The model this process was started for, when one was chosen.
+    pub model: Option<String>,
     /// Exact ACP `additionalDirectories`, fixed for this native session.
     pub extra_workspaces: Vec<String>,
     pub runtime_mode: &'static str,

@@ -11,7 +11,7 @@ use tb_js::{Deferred, JsError, Value, json};
 use crate::antigravity_models::{discover_antigravity_models, discover_antigravity_models_with};
 use crate::cli_model_discovery::{DiscoveryEngine, discover_cli_models};
 use crate::files::CLOCK;
-use crate::kimi_models::read_kimi_model_config;
+use crate::kimi_models::{read_kimi_configures_hooks, read_kimi_model_config};
 use crate::model_choice::CatalogStatus;
 use crate::model_sources::{RpcCatalogAnswer, RpcCatalogQuery, RpcCatalogReader};
 use crate::omp_model_discovery::discover_omp_models;
@@ -88,6 +88,26 @@ fn reads_only_an_ordinary_kimi_configuration() {
             assert_eq!(read().await.default_model.as_deref(), Some("k3"));
         }
         assert_eq!(read_kimi_model_config(&env(&[("KIMI_CODE_HOME", home.path())]), Some("/none")).await.default_model, None);
+    });
+}
+
+#[test]
+fn tells_whether_the_owner_s_kimi_runs_hooks() {
+    local(async {
+        let home = temp("kimi-hooks");
+        let hooks = async || read_kimi_configures_hooks(&env(&[]), Some(home.path())).await;
+        // No file, and one that cannot be read, say nothing.
+        assert_eq!(hooks().await, None);
+        for (config, expected) in [
+            ("default_model = \"k3\"\n", Some(false)),
+            ("hooks = []\n", Some(false)),
+            ("[[hooks]]\nevent = \"UserPromptSubmit\"\ncommand = \"notify\"\n", Some(true)),
+            ("[hooks]\n", Some(true)),
+            ("not = = toml", None),
+        ] {
+            home.write("config.toml", config);
+            assert_eq!(hooks().await, expected, "{config}");
+        }
     });
 }
 

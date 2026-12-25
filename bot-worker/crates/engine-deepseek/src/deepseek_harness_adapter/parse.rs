@@ -3,12 +3,16 @@ use std::rc::Rc;
 
 use indexmap::IndexMap;
 use tb_engine_api::{AdapterUsage, FileChange, ToolResult};
+use tb_engine_kit::adapter_usage::add_usage;
 use tb_engine_kit::recorded_diff::{PatchSide, whole_file_patch};
 use tb_engine_kit::turn_retry::EngineRetryReason;
+use tb_engine_kit::usage_pricing::deep_seek_usage_at;
 use tb_js::json::ValueExt;
 use tb_js::string::trim;
 use tb_js::{JsError, Value, json, re};
 
+use super::configuration::DeepSeekHarnessModelSelection;
+use crate::clock;
 use crate::deepseek_app_tools::GoalRef;
 use crate::deepseek_harness_protocol::{RPC_ERROR, RpcFailure};
 
@@ -47,38 +51,45 @@ pub(super) fn parse_json_value(value: Option<&Value>) -> Option<Value> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Usage {
+    /// The model that answered, which may differ from the selected one; empty
+    /// when the harness names it in a way that cannot be read.
+    pub source: Option<DeepSeekHarnessModelSelection>,
+    pub observed_at: i64,
     input: f64,
     output: f64,
-    cached: f64,
+    cache_read: f64,
+    cache_write: f64,
 }
 
 pub(super) fn parse_usage(value: Option<&Value>) -> Option<Usage> {
     let value = value?;
-    let cached = |key| value.f64_prop(key).unwrap_or(0.0);
     Some(Usage {
+        source: None,
+        observed_at: clock::now_ms(),
         input: value.f64_prop("inputTokens")?,
         output: value.f64_prop("outputTokens")?,
-        cached: cached("cacheReadTokens") + cached("cacheWriteTokens"),
+        cache_read: value.f64_prop("cacheReadTokens").unwrap_or(0.0),
+        cache_write: value.f64_prop("cacheWriteTokens").unwrap_or(0.0),
     })
 }
 
-pub(super) fn aggregate_usage<'a>(usages: impl Iterator<Item = &'a Usage>) -> Option<AdapterUsage> {
-    let mut total: Option<(f64, f64, f64)> = None;
-    for usage in usages {
-        let (input, output, cached) = total.get_or_insert_default();
-        *input += usage.input;
-        *output += usage.output;
-        *cached += usage.cached;
-    }
-    let (input, output, cached) = total?;
-    Some(AdapterUsage {
-        input_tokens: input as u64,
-        output_tokens: output as u64,
-        cached_tokens: Some(cached as u64),
-        cost_usd: None,
-        ..AdapterUsage::default()
+pub(super) fn aggregate_usage<'a>(usages: impl Iterator<Item = &'a Usage>, selected: Option<&DeepSeekHarnessModelSelection>) -> Option<AdapterUsage> {
+    usages.fold(None, |total, usage| {
+        let step = AdapterUsage {
+            input_tokens: usage.input as u64,
+            output_tokens: usage.output as u64,
+            cached_tokens: Some((usage.cache_read + usage.cache_write) as u64),
+            ..AdapterUsage::default()
+        };
+        // This provider publishes no separate write price.
+        let model = usage.source.as_ref().or(selected).filter(|_| usage.cache_write == 0.0);
+        let priced = match model {
+            Some(model) => deep_seek_usage_at(step, model.provider.as_deref(), model.model.as_deref(), usage.observed_at),
+            None => step,
+        };
+        add_usage(total, Some(priced))
     })
 }
 

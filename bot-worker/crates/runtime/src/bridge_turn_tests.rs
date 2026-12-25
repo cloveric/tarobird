@@ -32,7 +32,8 @@ fn counts_turns_and_names_a_used_up_budget_like_the_original() {
                     output_tokens: turn.i64_prop("outputTokens").unwrap() as u64,
                     cached_tokens: turn.i64_prop("cachedTokens").map(|tokens| tokens as u64),
                     cost_usd: turn.f64_prop("costUsd"),
-                    ..AdapterUsage::default()
+                    estimated_cost_usd: turn.f64_prop("estimatedCostUsd"),
+                    unpriced: turn.bool_prop("unpriced") == Some(true),
                 });
                 let recorded = record_bridge_turn_usage(state.path(), usage.as_ref(), budget).await.unwrap();
                 let mut messages = Vec::new();

@@ -405,6 +405,7 @@ impl Adapter {
             current_session_id: Field::default(),
             workspace_path: wanted.workspace_path.clone(),
             settings_key: wanted.settings_key.clone(),
+            model: wanted.runtime_options.model.clone().filter(|model| !model.is_empty()),
             extra_workspaces: wanted.extra_workspaces.clone(),
             runtime_mode: wanted.runtime_options.mode.unwrap_or("default"),
             deferred_settings_key: Field::default(),
