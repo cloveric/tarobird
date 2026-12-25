@@ -2,9 +2,12 @@ import { setListOption } from "./fixtures/mobile.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 import { showDisconnectedBots } from "./fixtures/mobile.js";
 import { test, expect, type Page } from "@playwright/test";
+import { randomBytes } from "node:crypto";
+import WebSocket from "ws";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { hashSecret } from "../../src/hub/auth.js";
 import { HubServer } from "../../src/hub/server.js";
 import { clickAppAction } from "./fixtures/desktop-actions.js";
 
@@ -101,6 +104,100 @@ test("context rename uses the clicked host even when another host has the same c
     const rect = (await menu.boundingBox())!; expect(rect.x + rect.width).toBeLessThanOrEqual(1360); expect(rect.y + rect.height).toBeLessThanOrEqual(900);
     await page.setViewportSize({ width: 1000, height: 740 }); await expect(menu).toHaveCount(0);
   } finally { await b.close(); await a.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("a Bot whose engine cannot write titles shows why, keeps manual rename, and each refusal names its cause", async ({ page }, info) => {
+  const hub = await HubServer.start({ stateDir: info.outputPath("hub"), clientDir: path.resolve("dist") });
+  const secret = randomBytes(32).toString("base64url");
+  let worker: WebSocket | undefined;
+  // What a real worker says at hello: whether its engine can write a title.
+  const connect = async (capabilities: string[]) => {
+    worker = new WebSocket(hub.instanceUrl.replace(/^http/, "ws") + "/instance");
+    await new Promise<void>((resolve, reject) => {
+      worker!.once("open", () => worker!.send(JSON.stringify({ v: 1, type: "instance.hello", botId: "bot", secret, engine: "codex", model: "", effort: "", capabilities })));
+      worker!.on("message", value => { if (JSON.parse(String(value)).type === "instance.ready") resolve(); });
+      worker!.once("error", reject);
+    });
+  };
+  const online = async (value: 0 | 1) => expect.poll(async () => (await hub.store.bots("owner")).find(bot => bot.id === "bot")?.online).toBe(value);
+  const requests: string[] = [];
+  try {
+    await seed(hub);
+    await hub.store.db.run("UPDATE bots SET secret_hash=? WHERE id='bot'", [hashSecret(secret)]);
+    page.on("request", request => { if (request.url().endsWith("/regenerate-title")) requests.push(request.method()); });
+    await connect(["conversations.title-summary.none.v1"]);
+    await pair(page, hub);
+    const menu = page.getByRole("menu", { name: "对话操作", exact: true });
+    const regenerate = menu.getByRole("menuitem", { name: "重新生成标题", exact: true });
+    const note = "此 Bot 的引擎暂不支持，可手动重命名";
+
+    await row(page, "原名称").click({ button: "right" });
+    await expect(regenerate).toBeDisabled();
+    await expect(regenerate).toHaveAccessibleDescription(note);
+    await expect(regenerate.getByText(note, { exact: true })).toBeVisible();
+    await regenerate.click({ force: true });
+    await menu.screenshot({ path: info.outputPath("title-unsupported-menu.png") });
+    // Renaming by hand is a separate action and works whatever the engine.
+    await expect(menu.getByRole("menuitem", { name: /^重命名/ })).toBeEnabled();
+    await page.keyboard.press("Escape");
+    await row(page, "原名称").press("F2");
+    await page.getByLabel("对话名称", { exact: true }).fill("手动改的名称");
+    await page.getByLabel("对话名称", { exact: true }).press("Enter");
+    await expect(row(page, "手动改的名称")).toBeVisible();
+    expect(requests).toEqual([]);
+
+    // A worker that can write titles: the item is offered again, with no note.
+    worker!.close(); await online(0);
+    await connect(["conversations.title-summary.v1"]); await online(1);
+    await row(page, "手动改的名称").click({ button: "right" });
+    await expect(regenerate).toBeEnabled();
+    await expect(regenerate).toHaveText("重新生成标题");
+    // The Host's own answer for a chat with no finished exchange.
+    await regenerate.click();
+    await expect(page.getByRole("alert").filter({ hasText: "这个对话还没有可总结的问答，请等 Bot 完成一次回复后重试。" })).toBeVisible();
+
+    const { message } = await hub.store.sendMessage("owner", { conversationId: "same_chat", clientMsgId: "title-reasons", text: "排查每日备份失败", attachments: [] });
+    await hub.store.publishBotMessage("bot", { conversationId: "same_chat", replyTo: message.id, status: "complete", blocks: [{ type: "text", text: "目标卷已经卸载。" }] });
+    await hub.store.acknowledgeDelivery("bot", message.id, { outcome: "completed" });
+    const api = hub as unknown as { callBot: (botId: string, method: string, input: unknown, timeout: number) => Promise<unknown> };
+    const callBot = api.callBot.bind(hub);
+    let answer: unknown;
+    api.callBot = (botId, method, input, timeout) => method === "conversation.summarizeTitle" ? Promise.resolve(answer) : callBot(botId, method, input, timeout);
+    for (const [result, sentence] of [
+      [{ title: null, reason: "engine_unsupported" }, "此 Bot 的引擎暂不支持自动生成标题，可用「重命名」手动修改。"],
+      [{ title: null, reason: "budget" }, "此 Bot 设置了费用预算，不会用它自动生成标题，可用「重命名」手动修改。"],
+      [{ title: null, reason: "turn_limit" }, "此主机限制了同时运行的任务数，不会自动生成标题，可用「重命名」手动修改。"],
+      [{ title: null, reason: "no_session" }, "这个对话还没有可用的 Bot 会话，请等 Bot 完成一次回复后重试。"],
+      [{ title: null, reason: "no_title" }, "Bot 没有给出可用的标题，可稍后重试或用「重命名」手动修改。"],
+      [{ title: null, reason: "failed" }, "Bot 未能完成标题生成，请稍后重试。"],
+      [{ title: null, deferred: true }, "Bot 或标题生成操作正在忙，请稍后重试。"],
+      [{ title: null }, "当前主机或 Bot 暂时无法生成标题。"],
+    ] as const) {
+      answer = result;
+      await row(page, "手动改的名称").click({ button: "right" });
+      await regenerate.click();
+      await expect(page.getByRole("alert").filter({ hasText: sentence })).toBeVisible();
+    }
+    await expect(row(page, "手动改的名称")).toBeVisible();
+
+    // An offline Bot stays askable, and the Host says that it is offline.
+    api.callBot = callBot;
+    worker!.close(); await online(0);
+    await row(page, "手动改的名称").click({ button: "right" });
+    await expect(regenerate).toBeEnabled();
+    await regenerate.click();
+    await expect(page.getByRole("alert").filter({ hasText: "Bot 未连接，暂时无法生成标题，可用「重命名」手动修改。" })).toBeVisible();
+
+    answer = { title: "备份目标卷离线" };
+    api.callBot = (botId, method, input, timeout) => method === "conversation.summarizeTitle" ? Promise.resolve(answer) : callBot(botId, method, input, timeout);
+    await row(page, "手动改的名称").click({ button: "right" });
+    await regenerate.click();
+    await expect(row(page, "备份目标卷离线")).toBeVisible();
+    expect(requests).toHaveLength(11);
+  } finally {
+    worker?.terminate();
+    await page.close(); await hub.close();
+  }
 });
 
 test("regenerate title respects Host capability, keeps the draft and follows ordered title updates", async ({ page, browser }, info) => {

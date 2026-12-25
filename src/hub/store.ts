@@ -55,7 +55,9 @@ export { HubError } from "./errors.js";
 export type User = { id: string; name: string; role: "owner" | "member" };
 export type Device = { id: string; user_id: string; name: string; platform: string; public_key: string; revoked: number; created_at: number; last_seen: number };
 export type DeviceSummary = Omit<Device, "public_key"> & { nameSource?: "host" };
-export type Bot = { id: string; name: string; engine: string; model: string; effort: string; online: number; managed?: number; deletedAt?: number; defaultAvatar?: string; role?: BotRole; workspacePath?: string };
+export type Bot = { id: string; name: string; engine: string; model: string; effort: string; online: number; managed?: number; deletedAt?: number; defaultAvatar?: string; role?: BotRole; workspacePath?: string;
+  /** Not stored: the Hub adds it for Apps while the Bot's worker is connected and reports it. */
+  titleGeneration?: boolean };
 type ConversationRow = { history_origin_json?: string | null; id: string; type: "direct" | "group"; title: string; title_pending: number; owner_id: string; parent_id: string | null; session_id: string | null; binding_id: string | null; workspace_path?: string | null; extra_workspaces_json?: string | null; model_overrides_json?: string | null; effort_overrides_json?: string | null; archived: number; created_at: number; hidden: number; ticket_json: string | null };
 function parseConversationModelOverrides(raw: string | null | undefined): Record<string, string> | undefined {
   if (!raw) return undefined;

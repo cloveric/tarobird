@@ -32,7 +32,7 @@ import type { Bot, HubConnection } from "./connection.js";
 import type { ConversationActivity, SidebarLayout } from "./storage.js";
 import { DesktopMenu } from "./DesktopMenu.js";
 import { DesktopConversationShortcutsContext } from "./desktop-conversation-shortcuts.js";
-import { HubHttpError } from "./http-error.js";
+import { titleGenerationError, titleGenerationUnsupported, titleGenerationUnsupportedNote } from "./title-generation.js";
 import { RenameConversation } from "./RenameConversation.js";
 import { RemoveConversation } from "./RemoveConversation.js";
 import { GroupSettings } from "./GroupSettings.js";
@@ -174,17 +174,16 @@ const ConversationListView = memo(function ConversationList({ connection, hostId
     && state.user?.role === "owner" && state.user.id === conversation.ownerId
     && conversation.type === "direct" && !conversation.parentId && !conversation.hidden && !conversation.ticket
     && conversation.botIds.length === 1;
+  // A generated title is the Bot's own work and depends on its engine. Renaming
+  // by hand is separate and stays available whatever the engine.
+  const titleBlock = (conversation: Conversation) => titleGenerationUnsupported(botsById.get(conversation.botIds[0]!));
   const regenerateTitle = async (conversation: Conversation) => {
-    if (!titleEligible(conversation) || !canEdit(conversation) || state.titleRegenerations.has(conversation.id)) return;
+    if (!titleEligible(conversation) || !canEdit(conversation) || titleBlock(conversation) || state.titleRegenerations.has(conversation.id)) return;
     setTitleRequest(conversation.id); setActionError("");
     try { await connection.regenerateConversationTitle(conversation.id); }
     catch (error) {
       if (actionScope.current.connection !== connection || !actionScope.current.visible) return;
-      const code = error instanceof HubHttpError ? error.code : undefined;
-      setActionError(code === "conversation_title_busy" ? t("Bot 或标题生成操作正在忙，请稍后重试。")
-        : code === "conversation_title_stale" ? t("对话已更新，请核对当前标题后重试。")
-        : code === "conversation_title_unavailable" ? t("当前主机或 Bot 暂时无法生成标题。")
-        : t("未能生成标题，请稍后重试。"));
+      setActionError(titleGenerationError(error));
     } finally {
       if (actionScope.current.connection === connection) setTitleRequest(current => current === conversation.id ? undefined : current);
     }
@@ -433,8 +432,15 @@ const ConversationListView = memo(function ConversationList({ connection, hostId
       {!menuTarget.parentId && <button type="button" role="menuitem" disabled={state.status !== "online" || !state.foldersAvailable} onClick={() => setMoving(menuTarget.id)}><FolderInput size={16}/>{t("移至分组")}</button>}
       {layout === "conversations" && !menuTarget.parentId && <button type="button" role="menuitem" disabled={!canEditConversationAvatar(state, menuTarget)} title={menuTarget.type === "direct" && !state.conversationAvatarsAvailable ? t("升级此主机后即可设置对话头像") : undefined} onClick={() => setEditingAvatar(menuTarget.id)}><Camera size={16}/>{t("设置{0}", menuTarget.type === "group" ? t("群头像") : t("对话头像"))}</button>}
       <button type="button" role="menuitem" disabled={!canEdit(menuTarget)} onClick={() => setRenaming(menuTarget)}><Pencil size={16} aria-hidden="true"/>{isGroup(menuTarget) ? t("重命名群组") : t("重命名")}<kbd>F2</kbd></button>
-      {titleEligible(menuTarget) && <button type="button" role="menuitem" disabled={!canEdit(menuTarget) || state.titleRegenerations.has(menuTarget.id)}
-        onClick={() => { void regenerateTitle(menuTarget); }}><Sparkles size={16} aria-hidden="true"/>{t("重新生成标题")}</button>}
+      {titleEligible(menuTarget) && (() => {
+        const block = canEdit(menuTarget) && titleBlock(menuTarget), note = `${prefix}_title_generation_note`;
+        // Shown but not offered when this Bot cannot write one. The reason sits
+        // under the item, where a phone shows it too, not behind a failed tap.
+        return <button type="button" role="menuitem" disabled={!canEdit(menuTarget) || block || state.titleRegenerations.has(menuTarget.id)} aria-label={block ? t("重新生成标题") : undefined} aria-describedby={block ? note : undefined}
+          onClick={() => { void regenerateTitle(menuTarget); }}><Sparkles size={16} aria-hidden="true"/>{block
+            ? <span className="desktop-menu-text"><span>{t("重新生成标题")}</span><small id={note}>{titleGenerationUnsupportedNote()}</small></span>
+            : t("重新生成标题")}</button>;
+      })()}
       <hr/>
       <button type="button" role="menuitem" className="text-danger" disabled={!canEdit(menuTarget)} onClick={() => setRemoving(menuTarget)}><Trash2 size={16}/>{menuTarget.parentId ? t("删除话题") : isGroup(menuTarget) ? t("删除群组") : t("删除对话")}</button>
       {!canEdit(menuTarget) && <p className="desktop-menu-note">{state.status !== "online" ? t("连接恢复后即可操作") : t("仅对话创建者可修改或删除此对话。")}</p>}

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Block, Conversation } from "../client-protocol/index.js";
 import { runFinalAnswer } from "../client-protocol/run.js";
+import { titleUnavailableReasonSchema, type TitleUnavailableReason } from "../client-protocol/conversation-title.js";
 import { HubError } from "./errors.js";
 import type { HubStore, TransactionGuard } from "./store.js";
 
@@ -43,6 +44,11 @@ const pairs = `SELECT a.blocks_json AS answer, q.blocks_json AS request,
  AND q.teamwork_context_json IS NULL AND q.history_json IS NULL AND a.history_json IS NULL`;
 
 type TitleJob = { requestId?: string; claimed: boolean; finished: Promise<void> };
+
+/** The owner asked for a title and none was saved. `reason` is a fixed code
+ * for the App to explain; apps that predate it read only the error code. */
+const noTitle = (reason?: TitleUnavailableReason) =>
+  new HubError("conversation_title_unavailable", 409, reason ? { reason } : undefined);
 
 export class ConversationTitles {
   private busy = new Map<string, TitleJob>();
@@ -103,22 +109,28 @@ export class ConversationTitles {
         return { chat, token, input, turns };
       });
       if (!claim) {
-        if (manual) throw new HubError("conversation_title_unavailable", 409);
+        if (manual) throw noTitle("no_content");
         return;
       }
       job.claimed = true;
       const { chat, token, input, turns } = claim;
-      const result = await this.generate(chat.bot, input).catch(() => null);
-      if (!manual && result && typeof result === "object" && "deferred" in result && result.deferred === true) {
-        // The worker declined before model invocation. A later completed turn
-        // may try, unless the user saved a name in the meantime.
+      const result = await this.generate(chat.bot, input).catch((error: unknown) =>
+        ({ title: null, reason: error instanceof HubError && error.code === "bot_offline" ? "bot_offline" : "failed" }));
+      if (result && typeof result === "object" && "deferred" in result && result.deferred === true) {
+        // The worker declined before model invocation: a turn is starting or
+        // another chat's title is being written. Asked for by hand, that is
+        // "busy, try again", not a missing ability.
+        if (manual) throw new HubError("conversation_title_busy", 409);
+        // A later completed turn may try, unless the user saved a name in the meantime.
         await db.transaction(() => db.run("UPDATE conversations SET title_generation='pending' WHERE id=? AND title_generation=?", [id, token]));
         return;
       }
       const title = result && typeof result === "object" && "title" in result && typeof result.title === "string"
         ? result.title.trim() : "";
       if (!title || title.length > 128 || /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(title)) {
-        throw new HubError("conversation_title_unavailable", 409);
+        const reason = titleUnavailableReasonSchema.safeParse(result && typeof result === "object" && "reason" in result ? result.reason : undefined);
+        // A title the worker sent but this Host refuses is "no usable title".
+        throw noTitle(title ? "no_title" : reason.success ? reason.data : undefined);
       }
       await db.transaction(async () => {
         if (manual) await action.validate();

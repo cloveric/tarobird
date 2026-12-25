@@ -2,7 +2,7 @@ import type { AppPlatformTools, EngineStreamEvent } from "../codex/adapter.js";
 import { gatewayTeamworkInputStatus, gatewayTeamworkStop } from "./teamwork-stop.js";
 import { buildEngineEnvironment } from "../core/engine-factory.js";
 import { gatewayConversationHistory } from "./conversation-history.js";
-import { gatewayConversationTitleSummary } from "./conversation-title.js";
+import { bridgeCanWriteTitle, gatewayConversationTitleSummary } from "./conversation-title.js";
 import { gatewayIsolatedAnswers } from "./isolated-answer.js";
 import { ISOLATED_ANSWER_CANCEL_METHOD, ISOLATED_ANSWER_METHOD } from "../client-protocol/isolated-answer.js";
 import { CONVERSATION_HISTORY_CAPABILITY, historyAnchorEvidenceSchema } from "../client-protocol/conversation-history.js";
@@ -612,12 +612,16 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
   titleSummary = gatewayConversationTitleSummary({
     stateDir: options.stateDir, botId: options.botId, bridge: surface,
     unavailable: () => disconnecting || poolLimit > 0 || (!queueAdmissionPaused && admissionPaused()),
+    turnLimited: poolLimit > 0,
     foregroundBusy: () => queueAdmissionPaused || channel.hasPendingTurnStartups(),
     readConversation: async (conversationId, signal) => conversationSchema.parse(
       await channel.transport.requestLive("conversation", { conversationId }, signal),
     ),
   });
   channel.hasTitleReader = () => titleSummary!.hasReader();
+  // Reported at hello, so the App offers a generated title only for Bots whose
+  // engine can write one. A host turn limit is not the engine's: it is named on request.
+  channel.transport.titleSummary = bridgeCanWriteTitle(surface);
   const schedules = gatewaySchedules(options, channel);
   const quotas = quotaEngine.success ? gatewayEngineQuota({ botId: options.botId, engine: quotaEngine.data, read: bridge.readAccountQuota?.bind(bridge), getAccountProofKey: () => channel.transport.quotaProofKey }) : undefined;
   channel.onCall = async (method, raw, meta): Promise<Json> => withChannelProfile("gateway", async () => {

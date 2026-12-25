@@ -9,7 +9,7 @@ import { createCoreServiceRuntime } from "../src/core/runtime.js";
 import type { GatewayChannel } from "../src/gateway/channel.js";
 import { gatewayConversationHistory } from "../src/gateway/conversation-history.js";
 import { buildCoreConversationKey, stableCoreNumericId } from "../src/core/message-normalizer.js";
-import { gatewayConversationTitleSummary } from "../src/gateway/conversation-title.js";
+import { bridgeCanWriteTitle, gatewayConversationTitleSummary } from "../src/gateway/conversation-title.js";
 import { SessionStore } from "../src/state/session-store.js";
 import { UsageStore } from "../src/state/usage-store.js";
 
@@ -44,6 +44,7 @@ async function fixture(options: {
   conversation?: Partial<Conversation>;
   unavailable?: () => boolean;
   foregroundBusy?: () => boolean;
+  turnLimited?: boolean;
 } = {}) {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "tarobird-title-"));
   paths.push(stateDir);
@@ -71,7 +72,7 @@ async function fixture(options: {
   }));
   const service = gatewayConversationTitleSummary({
     stateDir, botId: "bot_a", bridge: { sideCapability, openSideSession }, readConversation,
-    unavailable: options.unavailable, foregroundBusy: options.foregroundBusy,
+    unavailable: options.unavailable, foregroundBusy: options.foregroundBusy, turnLimited: options.turnLimited,
   });
   return { service, send, dispose, configPath, openSideSession, readConversation, stateDir, bind, side };
 }
@@ -101,7 +102,7 @@ it.each([
   { hidden: true as const }, { sessionId: "pending_native_selection" },
 ])("refuses an unauthorized, unavailable, or pending source %o", async conversation => {
   const f = await fixture({ conversation });
-  await expect(f.service.call(input)).resolves.toEqual({ title: null });
+  await expect(f.service.call(input)).resolves.toEqual({ title: null, reason: "no_session" });
   expect(f.openSideSession).not.toHaveBeenCalled();
 });
 
@@ -110,17 +111,50 @@ it.each([
   { residue: "residual" as const }, { concurrent: false }, { toolAccess: "inherited" as const }, { delivery: true as const },
 ])("requires explicit native, concurrent, tool-less and residue-free support %o", async override => {
   const f = await fixture({ native: { ...capability, ...override } });
-  await expect(f.service.call(input)).resolves.toEqual({ title: null });
+  await expect(f.service.call(input)).resolves.toEqual({ title: null, reason: "engine_unsupported" });
   expect(f.openSideSession).not.toHaveBeenCalled();
 });
 
 it("does not run if a provider cannot account for a configured USD budget or the foreground lane is reserved", async () => {
   const budgeted = await fixture({ budgetUsd: 10 });
-  await expect(budgeted.service.call(input)).resolves.toEqual({ title: null });
+  await expect(budgeted.service.call(input)).resolves.toEqual({ title: null, reason: "budget" });
   expect(budgeted.openSideSession).not.toHaveBeenCalled();
   const busy = await fixture({ unavailable: () => true });
   await expect(busy.service.call(input)).resolves.toEqual({ title: null });
   expect(busy.openSideSession).not.toHaveBeenCalled();
+});
+
+it("names the engine's own limit before a budget, a turn limit or a missing session", async () => {
+  const limited = await fixture({ budgetUsd: 10, turnLimited: true, conversation: { ownerId: "another_owner" },
+    native: { ...capability, readOnly: "advisory" } });
+  await expect(limited.service.call(input)).resolves.toEqual({ title: null, reason: "engine_unsupported" });
+  expect(limited.readConversation).not.toHaveBeenCalled();
+  const capped = await fixture({ budgetUsd: 10, turnLimited: true });
+  await expect(capped.service.call(input)).resolves.toEqual({ title: null, reason: "turn_limit" });
+  expect(capped.readConversation).not.toHaveBeenCalled();
+  expect(capped.openSideSession).not.toHaveBeenCalled();
+});
+
+it("reports an engine that cannot write titles without widening what counts as one", () => {
+  const openSideSession = vi.fn();
+  expect(bridgeCanWriteTitle({ sideCapability: () => capability, openSideSession })).toBe(true);
+  expect(bridgeCanWriteTitle({ sideCapability: () => capability })).toBe(false);
+  expect(bridgeCanWriteTitle({ openSideSession })).toBe(false);
+  for (const override of [
+    { context: "none" as const }, { readOnly: "enforced" as const }, { readOnly: "advisory" as const },
+    { residue: "residual" as const }, { residue: "deleted-on-close" as const }, { concurrent: false },
+    { toolAccess: "inherited" as const }, { delivery: true as const },
+  ]) expect(bridgeCanWriteTitle({ sideCapability: () => ({ ...capability, ...override }), openSideSession })).toBe(false);
+  expect(openSideSession).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["no_main_session", "no_session"], ["unsupported", "engine_unsupported"], ["native source failed to open", "failed"],
+])("turns the engine's refusal %s into the fixed reason %s", async (message, reason) => {
+  const f = await fixture();
+  f.openSideSession.mockRejectedValueOnce(new Error(message));
+  await expect(f.service.call(input)).resolves.toEqual({ title: null, reason });
+  expect(f.send).not.toHaveBeenCalled();
 });
 
 it("checks both excerpt lengths and rejects unadvertised request fields before any data access", async () => {
@@ -136,7 +170,7 @@ it("checks both excerpt lengths and rejects unadvertised request fields before a
 it("refuses a native source shared across conversations and drops a side opened against a changed binding", async () => {
   const f = await fixture();
   await f.bind("conversation_b", "native_main_a");
-  await expect(f.service.call(input)).resolves.toEqual({ title: null });
+  await expect(f.service.call(input)).resolves.toEqual({ title: null, reason: "no_session" });
   expect(f.openSideSession).not.toHaveBeenCalled();
   await f.bind("conversation_b", "different_source");
   f.openSideSession.mockImplementationOnce(async () => {
@@ -157,7 +191,7 @@ it.each([
 ])("rejects malformed or unsafe title output", async text => {
   const f = await fixture();
   f.send.mockResolvedValueOnce({ text });
-  await expect(f.service.call(input)).resolves.toEqual({ title: null });
+  await expect(f.service.call(input)).resolves.toEqual({ title: null, reason: "no_title" });
   expect(f.dispose).toHaveBeenCalledOnce();
 });
 
@@ -167,7 +201,7 @@ it("cancels promptly at the RPC deadline and disposes a late native handle witho
   f.openSideSession.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
   const action = f.service.call(input, { deadlineAt: Date.now() + 250 });
   await vi.waitFor(() => expect(f.openSideSession).toHaveBeenCalledOnce(), { interval: 5 });
-  await expect(action).resolves.toEqual({ title: null });
+  await expect(action).resolves.toEqual({ title: null, reason: "failed" });
   await expect(f.service.call({ ...input, conversationId: "another_chat" })).resolves.toEqual({ title: null, deferred: true });
   expect(f.openSideSession).toHaveBeenCalledOnce();
   release(f.side);
@@ -182,7 +216,7 @@ it("preempts an in-flight title for foreground work and never accepts a late res
   const request = f.service.call(input);
   await vi.waitFor(() => expect(f.send).toHaveBeenCalledOnce());
   f.service.preempt();
-  await expect(request).resolves.toEqual({ title: null });
+  await expect(request).resolves.toEqual({ title: null, reason: "failed" });
   await vi.waitFor(() => expect(f.dispose).toHaveBeenCalledOnce());
   release({ text: '{"title":"Late response"}' });
   await vi.waitFor(async () => await expect(new UsageStore(f.stateDir).load()).resolves.toMatchObject({ unmeteredRequestCount: 1 }));
@@ -194,7 +228,7 @@ it("preempts the title if a tool event appears unexpectedly", async () => {
     await turn.onEngineEvent({ type: "tool_use", toolName: "fixture_tool", toolInput: {} });
     return { text: '{"title":"Tool result"}' };
   });
-  await expect(f.service.call(input)).resolves.toEqual({ title: null });
+  await expect(f.service.call(input)).resolves.toEqual({ title: null, reason: "failed" });
   await vi.waitFor(async () => await expect(new UsageStore(f.stateDir).load()).resolves.toMatchObject({ unmeteredRequestCount: 1 }));
   await vi.waitFor(() => expect(f.dispose).toHaveBeenCalledOnce());
 });
@@ -202,7 +236,7 @@ it("preempts the title if a tool event appears unexpectedly", async () => {
 it("does not return a title if disposal fails", async () => {
   const f = await fixture();
   f.dispose.mockRejectedValueOnce(new Error("native disposal failed"));
-  await expect(f.service.call(input)).resolves.toEqual({ title: null });
+  await expect(f.service.call(input)).resolves.toEqual({ title: null, reason: "failed" });
   expect(f.send).toHaveBeenCalledOnce();
   expect(f.dispose).toHaveBeenCalledOnce();
 });
@@ -213,7 +247,7 @@ it("stops before sending excerpts if the cost policy changes during native open"
     await writeFile(f.configPath, JSON.stringify({ engine: "claude", locale: "en", budgetUsd: 10 }));
     return f.side;
   });
-  await expect(f.service.call(input)).resolves.toEqual({ title: null });
+  await expect(f.service.call(input)).resolves.toEqual({ title: null, reason: "budget" });
   expect(f.send).not.toHaveBeenCalled();
   expect(f.dispose).toHaveBeenCalledOnce();
 });
@@ -224,12 +258,12 @@ it("defers only a verified, eligible title held by foreground work before infere
   expect(ready.openSideSession).not.toHaveBeenCalled();
 
   const denied = await fixture({ foregroundBusy: () => true, conversation: { ownerId: "another_owner" } });
-  await expect(denied.service.call(input)).resolves.toEqual({ title: null });
+  await expect(denied.service.call(input)).resolves.toEqual({ title: null, reason: "no_session" });
   const unsupported = await fixture({ foregroundBusy: () => true, native: { ...capability, readOnly: "enforced" } });
-  await expect(unsupported.service.call(input)).resolves.toEqual({ title: null });
+  await expect(unsupported.service.call(input)).resolves.toEqual({ title: null, reason: "engine_unsupported" });
   const errored = await fixture();
   errored.openSideSession.mockRejectedValueOnce(new Error("native source failed to open"));
-  await expect(errored.service.call(input)).resolves.toEqual({ title: null });
+  await expect(errored.service.call(input)).resolves.toEqual({ title: null, reason: "failed" });
   expect(errored.service.hasReader()).toBe(false);
 });
 
@@ -281,7 +315,7 @@ it("releases the reader for foreground work even if in-flight inference ignores 
     return "started";
   });
   await expect(f.service.withForeground(foreground, () => "blocked")).resolves.toBe("started");
-  await expect(title).resolves.toEqual({ title: null });
+  await expect(title).resolves.toEqual({ title: null, reason: "failed" });
   resolveSend({ text: '{"title":"Late title"}' });
   await vi.waitFor(async () => await expect(new UsageStore(f.stateDir).load()).resolves.toMatchObject({ unmeteredRequestCount: 1 }));
 });
