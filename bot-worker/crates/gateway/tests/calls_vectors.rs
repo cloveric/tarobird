@@ -224,6 +224,7 @@ fn titles_are_accepted_alike() {
                 bridge: Rc::new(TitleBridge(FakeSide::answering(text(&case["answer"])))),
                 read_conversation: Rc::new(|_, _| Box::pin(async { Ok(direct_chat()) })),
                 unavailable: None,
+                turn_limited: false,
                 foreground_busy: None,
             });
             let request = json!({ "conversationId": "gw_chat", "userId": "owner", "prompt": "Why does \"it\" fail?\n", "reply": "因为 <x> & 'y'" });

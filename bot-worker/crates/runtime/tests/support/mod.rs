@@ -100,6 +100,8 @@ pub struct Adapter {
     pub restart: Script<(String, RestartOptions), Reply<RestartOutcome>>,
     pub validate: Script<String, Reply<Option<ExternalSession>>>,
     pub side: Script<OpenSideInput, Reply<Rc<dyn SideSession>>>,
+    pub title: Script<OpenTitleInput, Reply<Rc<dyn SideSession>>>,
+    pub title_capability: Cell<bool>,
     pub isolated: Script<String, Reply<IsolatedAnswerResult>>,
     pub get_goal: Script<String, Reply<ThreadGoalResponse>>,
     pub set_goal: Script<(String, SetGoal), Reply<ThreadGoalResponse>>,
@@ -157,6 +159,7 @@ impl EngineAdapter for Adapter {
             Method::RestartSession => self.restart.exists(),
             Method::ValidateExternalSession => self.validate.exists(),
             Method::OpenSideSession => self.side.exists(),
+            Method::OpenTitleSession => self.title.exists(),
             Method::AnswerIsolated => self.isolated.exists(),
             Method::GetThreadGoal => self.get_goal.exists(),
             Method::SetThreadGoal => self.set_goal.exists(),
@@ -227,6 +230,12 @@ impl EngineAdapter for Adapter {
     }
     async fn open_side_session(&self, input: OpenSideInput) -> Res<Rc<dyn SideSession>> {
         self.side.call(input).await
+    }
+    fn title_capability(&self) -> bool {
+        self.title_capability.get()
+    }
+    async fn open_title_session(&self, input: OpenTitleInput) -> Res<Rc<dyn SideSession>> {
+        self.title.call(input).await
     }
     async fn answer_isolated(&self, input: IsolatedAnswerInput) -> Res<IsolatedAnswerResult> {
         self.isolated.call(input.instructions).await

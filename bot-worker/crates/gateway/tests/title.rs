@@ -8,10 +8,10 @@ use std::rc::Rc;
 use async_trait::async_trait;
 use calls_support::{Connected, FakeSide, Temp, direct_chat, same, settle};
 use support::{run, until};
-use tb_core_api::{BridgeOpenSide, CoreBridge, HistoryScope, ServiceRuntime, TurnInput, TurnResponse};
+use tb_core_api::{Bridge, BridgeOpenSide, CoreBridge, HistoryScope, ServiceRuntime, TurnInput, TurnResponse};
 use tb_engine_api::{AdapterResponse, AdapterUsage, EngineStreamEvent, SideCapability, SideReadOnly, SideResidue, SideSession};
 use tb_gateway::conversation_history::GatewayConversationHistory;
-use tb_gateway::conversation_title::{ForegroundPriority, GatewayTitleSummary, TitleSummaryOptions};
+use tb_gateway::conversation_title::{ForegroundPriority, GatewayTitleSummary, TitleSummaryOptions, bridge_can_write_title};
 use tb_gateway::transport::GatewayCallMeta;
 use tb_js::promise::LocalFuture;
 use tb_js::{Deferred, JsError, Promise, Res, Value, json, time};
@@ -34,12 +34,20 @@ const CAPABILITY: SideCapability = SideCapability {
     attachments: None,
 };
 
+const INHERITED: SideCapability =
+    SideCapability { read_only: SideReadOnly::Advisory, inherits_tools: true, residue: SideResidue::DeletedOnClose, ..CAPABILITY };
+
 type Open = Rc<dyn Fn() -> LocalFuture<'static, Res<Rc<dyn SideSession>>>>;
 
 struct Fake {
-    capability: Cell<SideCapability>,
+    /// `None`: this engine has no side conversation.
+    capability: Cell<Option<SideCapability>>,
+    /// The engine offers its own title call.
+    own: Cell<bool>,
     open: RefCell<Open>,
     opened: RefCell<Vec<BridgeOpenSide>>,
+    /// Own title calls, for an engine whose side conversation does not qualify.
+    own_opened: RefCell<Vec<BridgeOpenSide>>,
     histories: Cell<usize>,
 }
 
@@ -49,10 +57,18 @@ impl CoreBridge for Fake {
         unreachable!()
     }
     fn side_capability(&self, _: Option<&str>, _: bool) -> SideCapability {
-        self.capability.get()
+        self.capability.get().unwrap_or(SideCapability::NONE)
     }
     async fn open_side_session(&self, input: BridgeOpenSide) -> Res<Rc<dyn SideSession>> {
         self.opened.borrow_mut().push(input);
+        let open = self.open.borrow().clone();
+        open().await
+    }
+    fn title_session_supported(&self) -> bool {
+        self.own.get()
+    }
+    async fn open_title_session(&self, input: BridgeOpenSide) -> Res<Rc<dyn SideSession>> {
+        self.own_opened.borrow_mut().push(input);
         let open = self.open.borrow().clone();
         open().await
     }
@@ -94,6 +110,18 @@ fn text(answer: &str) -> LocalFuture<'static, Res<AdapterResponse>> {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_turn_limit(false).await
+    }
+
+    /// An engine whose side keeps tools, but with a title call of its own.
+    async fn own() -> Self {
+        let fixture = Self::new().await;
+        fixture.bridge.capability.set(Some(INHERITED));
+        fixture.bridge.own.set(true);
+        fixture
+    }
+
+    async fn with_turn_limit(turn_limited: bool) -> Self {
         let state = Rc::new(Temp::new());
         state.write("config.json", r#"{"engine":"claude","locale":"en"}"#);
         let sessions = SessionStore::new(&state.path("session.json"));
@@ -105,7 +133,14 @@ impl Fixture {
         });
         let opened: Rc<dyn SideSession> = side.clone();
         let open: Open = Rc::new(move || Box::pin(std::future::ready(Ok(opened.clone()))));
-        let bridge = Rc::new(Fake { capability: Cell::new(CAPABILITY), open: RefCell::new(open), opened: RefCell::default(), histories: Cell::new(0) });
+        let bridge = Rc::new(Fake {
+            capability: Cell::new(Some(CAPABILITY)),
+            own: Cell::new(false),
+            open: RefCell::new(open),
+            opened: RefCell::default(),
+            own_opened: RefCell::default(),
+            histories: Cell::new(0),
+        });
         let (conversation, read) = (Rc::new(RefCell::new(json!({}))), Rc::new(Cell::new(0)));
         let (unavailable, busy) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
         let (patch, counted, no, held) = (conversation.clone(), read.clone(), unavailable.clone(), busy.clone());
@@ -122,6 +157,7 @@ impl Fixture {
                 Box::pin(async move { Ok(known) })
             }),
             unavailable: Some(Rc::new(move || no.get())),
+            turn_limited,
             foreground_busy: Some(Rc::new(move || held.get())),
         });
         Self { state, sessions, bridge, side, conversation, read, unavailable, busy, service }
@@ -210,12 +246,23 @@ fn none() -> Value {
     json!({ "title": null })
 }
 
+/// No title, and the fixed code of why.
+fn because(reason: &str) -> Value {
+    json!({ "title": null, "reason": reason })
+}
+
 fn deferred() -> Value {
     json!({ "title": null, "deferred": true })
 }
 
 fn titled() -> Value {
     json!({ "title": "External drive backup failures" })
+}
+
+fn assert_scope(open: &BridgeOpenSide, key: &str) {
+    assert_eq!((open.chat_id, open.user_id), (stable_core_numeric_id(key), stable_core_numeric_id("user:gwuser_owner")));
+    assert_eq!((open.conversation_key.as_str(), open.chat_type.as_str()), (key, "bus"));
+    assert!(open.workspace_override.is_none() && !open.inherit_tools && open.abort_signal.is_some());
 }
 
 #[test]
@@ -226,11 +273,8 @@ fn uses_the_native_context_without_tools_and_records_the_usage() {
         assert_eq!((fixture.read.get(), fixture.opened(), fixture.side.disposed.get()), (2, 1, 1));
         let key = build_core_conversation_key("conversation_a", None);
         {
-            let opened = fixture.bridge.opened.borrow();
-            let open = &opened[0];
-            assert_eq!((open.chat_id, open.user_id), (stable_core_numeric_id(&key), stable_core_numeric_id("user:gwuser_owner")));
-            assert_eq!((open.conversation_key.as_str(), open.chat_type.as_str()), (key.as_str(), "bus"));
-            assert!(open.workspace_override.is_none() && !open.inherit_tools && open.abort_signal.is_some());
+            assert_scope(&fixture.bridge.opened.borrow()[0], &key);
+            assert!(fixture.bridge.own_opened.borrow().is_empty());
             let sent = fixture.side.sent.borrow();
             assert!(sent[0].attachments.is_empty() && sent[0].app_platform_tools.is_none() && sent[0].turn_instructions.is_none());
             let excerpts = tb_js::json::parse(sent[0].text.lines().last().unwrap()).unwrap();
@@ -256,7 +300,7 @@ fn refuses_sources_that_are_not_the_owners_idle_chat() {
         ] {
             let fixture = Fixture::new().await;
             fixture.conversation.replace(patch.clone());
-            assert_eq!(fixture.title().await, none(), "{patch}");
+            assert_eq!(fixture.title().await, because("no_session"), "{patch}");
             assert_eq!(fixture.opened(), 0, "{patch}");
         }
     });
@@ -275,8 +319,8 @@ fn needs_native_concurrent_tool_less_and_residue_free_support() {
             SideCapability { delivery: true, ..CAPABILITY },
         ] {
             let fixture = Fixture::new().await;
-            fixture.bridge.capability.set(capability);
-            assert_eq!(fixture.title().await, none());
+            fixture.bridge.capability.set(Some(capability));
+            assert_eq!(fixture.title().await, because("engine_unsupported"));
             assert_eq!(fixture.opened(), 0);
         }
     });
@@ -287,14 +331,115 @@ fn never_runs_under_a_budget_or_in_a_reserved_lane() {
     run(async {
         let fixture = Fixture::new().await;
         fixture.state.write("config.json", r#"{"engine":"claude","locale":"en","budgetUsd":10}"#);
-        assert_eq!(fixture.title().await, none());
+        assert_eq!(fixture.title().await, because("budget"));
         // A config that cannot be read is no permission either.
         fixture.state.write("config.json", "{broken");
-        assert_eq!(fixture.title().await, none());
+        assert_eq!(fixture.title().await, because("failed"));
         let fixture = Fixture::new().await;
         fixture.unavailable.set(true);
         assert_eq!(fixture.title().await, none());
         assert_eq!(fixture.opened(), 0);
+    });
+}
+
+#[test]
+fn names_the_engines_own_limit_before_a_budget_a_turn_limit_or_a_missing_session() {
+    run(async {
+        let budget = r#"{"engine":"claude","locale":"en","budgetUsd":10}"#;
+        let fixture = Fixture::with_turn_limit(true).await;
+        fixture.state.write("config.json", budget);
+        fixture.conversation.replace(json!({ "ownerId": "another_owner" }));
+        fixture.bridge.capability.set(Some(INHERITED));
+        assert_eq!(fixture.title().await, because("engine_unsupported"));
+        fixture.bridge.capability.set(Some(CAPABILITY));
+        assert_eq!(fixture.title().await, because("turn_limit"));
+        assert_eq!((fixture.read.get(), fixture.opened()), (0, 0));
+    });
+}
+
+#[test]
+fn reports_an_engine_without_widening_what_counts_as_one() {
+    run(async {
+        let fixture = Fixture::new().await;
+        let bridge: Bridge = fixture.bridge.clone();
+        assert!(bridge_can_write_title(&bridge));
+        for capability in [
+            None,
+            Some(SideCapability { native_context: false, ..CAPABILITY }),
+            Some(SideCapability { read_only: SideReadOnly::Enforced, ..CAPABILITY }),
+            Some(SideCapability { read_only: SideReadOnly::Advisory, ..CAPABILITY }),
+            Some(SideCapability { residue: SideResidue::Residual, ..CAPABILITY }),
+            Some(SideCapability { residue: SideResidue::DeletedOnClose, ..CAPABILITY }),
+            Some(SideCapability { concurrent: false, ..CAPABILITY }),
+            Some(SideCapability { inherits_tools: true, ..CAPABILITY }),
+            Some(SideCapability { delivery: true, ..CAPABILITY }),
+        ] {
+            fixture.bridge.capability.set(capability);
+            fixture.bridge.own.set(false);
+            assert!(!bridge_can_write_title(&bridge));
+            // The ability is the call's own answer.
+            fixture.bridge.own.set(true);
+            assert!(bridge_can_write_title(&bridge));
+        }
+        assert_eq!((fixture.opened(), fixture.bridge.own_opened.borrow().len()), (0, 0));
+    });
+}
+
+#[test]
+fn uses_the_engines_own_title_call_only_when_its_side_does_not_qualify() {
+    run(async {
+        let fixture = Fixture::own().await;
+        same(&fixture.title().await, &titled(), "own title call");
+        assert_scope(&fixture.bridge.own_opened.borrow()[0], &build_core_conversation_key("conversation_a", None));
+        // The side conversation with tools is never opened for a title.
+        assert_eq!((fixture.opened(), fixture.bridge.own_opened.borrow().len(), fixture.side.disposed.get()), (0, 1, 1));
+        assert!(fixture.side.sent.borrow()[0].app_platform_tools.is_none());
+        let usage = UsageStore::new(&fixture.state.0).load().await.unwrap().totals;
+        assert_eq!((usage.total_input_tokens, usage.total_output_tokens, usage.total_cost_usd), (19.0, 5.0, 0.01));
+        // An engine with both keeps its native tool-less side.
+        let fixture = Fixture::new().await;
+        fixture.bridge.own.set(true);
+        same(&fixture.title().await, &titled(), "both");
+        assert_eq!((fixture.opened(), fixture.bridge.own_opened.borrow().len()), (1, 0));
+    });
+}
+
+#[test]
+fn keeps_every_other_rule_for_an_engines_own_title_call() {
+    run(async {
+        let declined = Fixture::own().await;
+        declined.bridge.own.set(false);
+        let budgeted = Fixture::own().await;
+        budgeted.state.write("config.json", r#"{"engine":"claude","locale":"en","budgetUsd":10}"#);
+        let capped = Fixture::with_turn_limit(true).await;
+        capped.bridge.capability.set(Some(INHERITED));
+        capped.bridge.own.set(true);
+        let unbound = Fixture::own().await;
+        unbound.conversation.replace(json!({ "type": "group" }));
+        let busy = Fixture::own().await;
+        busy.busy.set(true);
+        for (fixture, answer) in [
+            (declined, because("engine_unsupported")),
+            (budgeted, because("budget")),
+            (capped, because("turn_limit")),
+            (unbound, because("no_session")),
+            (busy, deferred()),
+        ] {
+            assert_eq!(fixture.title().await, answer);
+            assert_eq!((fixture.opened(), fixture.bridge.own_opened.borrow().len()), (0, 0), "{answer}");
+        }
+    });
+}
+
+#[test]
+fn turns_the_engines_refusal_into_a_fixed_reason() {
+    run(async {
+        for (message, reason) in [("no_main_session", "no_session"), ("unsupported", "engine_unsupported"), ("native source failed to open", "failed")] {
+            let fixture = Fixture::new().await;
+            fixture.bridge.open.replace(Rc::new(move || Box::pin(async move { Err(JsError::new(message)) })));
+            assert_eq!(fixture.title().await, because(reason));
+            assert!(fixture.sent() == 0 && !fixture.service.has_reader());
+        }
     });
 }
 
@@ -321,7 +466,7 @@ fn refuses_shared_sources_and_drops_a_side_of_a_changed_binding() {
     run(async {
         let fixture = Fixture::new().await;
         bind(&fixture.sessions, "conversation_b", "native_main_a").await;
-        assert_eq!(fixture.title().await, none());
+        assert_eq!(fixture.title().await, because("no_session"));
         assert_eq!(fixture.opened(), 0);
         bind(&fixture.sessions, "conversation_b", "different_source").await;
         let path = fixture.state.path("session.json");
@@ -348,12 +493,12 @@ fn malformed_or_unsafe_titles_and_failed_disposal_give_none() {
             let fixture = Fixture::new().await;
             let answer = answer.to_owned();
             fixture.side.send.replace(Rc::new(move |_| text(&answer)));
-            assert_eq!(fixture.title().await, none());
+            assert_eq!(fixture.title().await, because("no_title"));
             assert_eq!(fixture.side.disposed.get(), 1);
         }
         let fixture = Fixture::new().await;
         fixture.side.on_dispose(|| Box::pin(async { Err(JsError::new("native disposal failed")) }));
-        assert_eq!(fixture.title().await, none());
+        assert_eq!(fixture.title().await, because("failed"));
         assert_eq!((fixture.sent(), fixture.side.disposed.get()), (1, 1));
         assert!(!fixture.service.has_reader());
     });
@@ -367,7 +512,7 @@ fn a_deadline_ends_the_wait_and_a_late_handle_is_disposed() {
         let meta = GatewayCallMeta { deadline_at: Some(time::now_ms() + 250), ..GatewayCallMeta::default() };
         let action = fixture.started(input(), Some(meta));
         until("open", || fixture.opened() == 1).await;
-        assert_eq!(action.await.unwrap(), none());
+        assert_eq!(action.await.unwrap(), because("failed"));
         assert_eq!(fixture.service.call(another(), None).await.unwrap(), deferred());
         assert_eq!(fixture.opened(), 1);
         gate.resolve(());
@@ -385,7 +530,7 @@ fn foreground_work_preempts_and_a_late_answer_is_only_counted() {
         until("send", || fixture.sent() == 1).await;
         fixture.service.preempt();
         // The model was asked, so this automatic attempt is spent.
-        assert_eq!(request.await.unwrap(), none());
+        assert_eq!(request.await.unwrap(), because("failed"));
         until("disposal", || fixture.side.disposed.get() == 1).await;
         gate.resolve(calls_support::answer(r#"{"title":"Late response"}"#));
         fixture.until_unmetered().await;
@@ -404,7 +549,7 @@ fn a_tool_event_ends_the_summary() {
                 Ok(calls_support::answer(r#"{"title":"Tool result"}"#))
             })
         }));
-        assert_eq!(fixture.title().await, none());
+        assert_eq!(fixture.title().await, because("failed"));
         fixture.until_unmetered().await;
         until("disposal", || fixture.side.disposed.get() == 1).await;
     });
@@ -419,7 +564,7 @@ fn a_budget_set_while_opening_stops_before_the_excerpts_are_sent() {
             state.write("config.json", r#"{"engine":"claude","locale":"en","budgetUsd":10}"#);
             async {}
         });
-        assert_eq!(fixture.title().await, none());
+        assert_eq!(fixture.title().await, because("budget"));
         assert_eq!((fixture.opened(), fixture.sent(), fixture.side.disposed.get()), (1, 0, 1));
     });
 }
@@ -430,16 +575,12 @@ fn only_an_eligible_title_is_deferred_for_foreground_work() {
         let fixture = Fixture::new().await;
         fixture.busy.set(true);
         assert_eq!(fixture.title().await, deferred());
-        fixture.bridge.capability.set(SideCapability { read_only: SideReadOnly::Enforced, ..CAPABILITY });
-        assert_eq!(fixture.title().await, none());
-        fixture.bridge.capability.set(CAPABILITY);
+        fixture.bridge.capability.set(Some(SideCapability { read_only: SideReadOnly::Enforced, ..CAPABILITY }));
+        assert_eq!(fixture.title().await, because("engine_unsupported"));
+        fixture.bridge.capability.set(Some(CAPABILITY));
         fixture.conversation.replace(json!({ "ownerId": "another_owner" }));
-        assert_eq!(fixture.title().await, none());
+        assert_eq!(fixture.title().await, because("no_session"));
         assert_eq!(fixture.opened(), 0);
-        let fixture = Fixture::new().await;
-        fixture.bridge.open.replace(Rc::new(|| Box::pin(async { Err(JsError::new("native source failed to open")) })));
-        assert_eq!(fixture.title().await, none());
-        assert!(!fixture.service.has_reader());
     });
 }
 
@@ -495,7 +636,7 @@ fn foreground_work_starts_while_the_model_ignores_the_cancellation() {
             "started"
         };
         assert_eq!(fixture.service.with_foreground(foreground, || "blocked", ForegroundPriority::default()).await, "started");
-        assert_eq!(title.await.unwrap(), none());
+        assert_eq!(title.await.unwrap(), because("failed"));
         gate.resolve(calls_support::answer(r#"{"title":"Late title"}"#));
         fixture.until_unmetered().await;
     });
@@ -554,6 +695,6 @@ fn shutting_down_disposes_the_reader() {
         until("send", || fixture.sent() == 1).await;
         fixture.service.shutdown().await;
         assert_eq!(fixture.side.disposed.get(), 1);
-        assert_eq!(title.await.unwrap(), none());
+        assert_eq!(title.await.unwrap(), because("failed"));
     });
 }
