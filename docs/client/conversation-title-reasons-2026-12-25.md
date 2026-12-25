@@ -34,7 +34,7 @@ Engines as they report today, read from each adapter's declared side ability:
 | Claude (stream) | can | Native side question: no tools, concurrent, nothing stored |
 | OMP | can | Native side question: no tools, concurrent, nothing stored |
 | Codex (app-server) | can, CLI 0.179.0 or later | The fork keeps read-only tools, so not through the side: a thread of its own that the server confirms has no tools: `codex-conversation-title-2026-12-25.md` |
-| Antigravity | cannot | Side only with inherited tools; stored, then deleted |
+| Antigravity (ACP) | can | The side inherits tools, so not through it: one model call without tools to an `agy acp` process of its own: `antigravity-conversation-title-2026-12-25.md` |
 | Kimi | can, CLI 2.11.0 or later without `[[hooks]]` | The side is not concurrent and keeps read-only tools, so not through it: one prompt to an agent without tools in a temporary home: `kimi-conversation-title-2026-12-25.md` |
 | OpenCode | can | The side keeps read-only tools, so not through it: one stateless request to a server of its own: `opencode-conversation-title-2026-12-25.md` |
 | Pi | can | Its own tool-free call in a separate process: `pi-conversation-title-2026-12-25.md` |
@@ -43,8 +43,9 @@ Engines as they report today, read from each adapter's declared side ability:
 
 The reporting change itself made no further engine able to write titles, and
 did not loosen the test, tools, permissions, the budget rule or session
-handling. Pi, Codex, DeepSeek, OpenCode and Kimi were added afterwards, each by
-a call of its own that meets the same conditions without a side conversation.
+handling. Pi, Codex, DeepSeek, OpenCode, Kimi and Antigravity were added
+afterwards, each by a call of its own that meets the same conditions without a
+side conversation.
 
 ## What the App shows
 

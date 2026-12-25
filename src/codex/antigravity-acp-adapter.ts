@@ -82,6 +82,7 @@ import type {
   NativeHistoryState,
 } from "./adapter.js";
 import { openAgySide, agyCleanupCommand } from "./antigravity-side.js";
+import { openAntigravityTitle } from "./antigravity-title.js";
 import { NO_SIDE_CAPABILITY, type SideCapability, type EngineSideSession, EngineIncompleteResponseError, EngineSteeringRejectedError, ExtraWorkspacesUnsupportedError, withFailedTurnUsage } from "./adapter.js";
 import { acpExtraWorkspaces } from "./acp-extra-workspaces.js";
 import { sessionFolderGrants, type SessionFolderGrants } from "./session-folder-grants.js";
@@ -138,8 +139,10 @@ export type AntigravityAcpAdapterOptions = {
   spawnFn?: SpawnAgyAcp;
   /** Starts the one-shot account quota read; never the ACP server. */
   quotaSpawnFn?: AntigravityQuotaSpawn;
+  /** Finds the loopback port of a title process, by its PID. */
+  titleListenersFn?: (pid: number, signal: AbortSignal) => Promise<import("./antigravity-local-server.js").ListeningEndpoint[]>;
   localQuotaProbe?: boolean | Partial<import("./antigravity-local-server.js").AntigravityLocalProbeDeps>;
-  killProcessTreeFn?: (pid: number | undefined, options?: { graceMs: number }) => void;
+  killProcessTreeFn?: (pid: number | undefined, options?: { graceMs: number }) => void | Promise<void>;
   initializeTimeoutMs?: number;
   /** Bound for each session/close before the process is ended anyway. */
   closeTimeoutMs?: number;
@@ -1011,7 +1014,7 @@ export class AntigravityAcpAdapter implements CodexAdapter {
   private readonly childEnv: NodeJS.ProcessEnv;
   private readonly brainDir: string;
   private readonly spawnFn: SpawnAgyAcp;
-  private readonly killProcessTreeFn: (pid: number | undefined, options?: { graceMs: number }) => void;
+  private readonly killProcessTreeFn: (pid: number | undefined, options?: { graceMs: number }) => void | Promise<void>;
   private readonly workers = new Map<string, Worker>();
   private readonly sessionRestarts = new EngineSessionRestarts();
   private readonly pendingWorkers = new Map<string, Promise<Worker>>();
@@ -1030,6 +1033,8 @@ export class AntigravityAcpAdapter implements CodexAdapter {
   private reaping = false;
   private destroyPromise: Promise<void> | undefined;
   private destroyed = false;
+  /** Ends a title process that is still starting when the adapter goes away. */
+  private readonly retiring = new AbortController();
   /** The newest available_commands_update; every session of this Bot shares the CLI and workspace. */
   private commands: Array<{ name: string; description: string }> = [];
   private commandsReceived = false;
@@ -1217,6 +1222,44 @@ export class AntigravityAcpAdapter implements CodexAdapter {
       return { ...handle, dispose: async () => {
         try { await handle.dispose(); } finally { this.sideSessions.delete(handle); }
       } };
+    } finally { this.openingSides.delete(pending); }
+  }
+
+  titleCapability(): boolean { return true; }
+
+  /**
+   * A title is one model call without tools in an `agy acp` process of its own;
+   * the conversation's process and session are not used. See `antigravity-title.ts`.
+   */
+  async openTitleSession(input: { sourceSessionId: string; workspaceOverride?: string; abortSignal?: AbortSignal }): Promise<EngineSideSession> {
+    if (this.destroyed) throw new Error("expired");
+    // The conversation's model while its process is up; otherwise the Bot's, or agy's own default.
+    const worker = this.liveWorker(input.sourceSessionId), live = worker?.configOptions;
+    const model = live && findOption(live, "model")?.currentValue;
+    const chosen = model ? { model, effort: findOption(live, "thought_level")?.currentValue } : await this.loadRuntimeConfig();
+    const workspace = path.resolve(input.workspaceOverride ?? worker?.workspacePath ?? this.options.workspacePath);
+    const pending = openAntigravityTitle({
+      // The same workspace arguments as the conversation's process: agy keeps a small file for each new combination.
+      invocation: buildCommandInvocation(this.executable, ["acp", "--add-dir", workspace]), env: this.childEnv, cwd: workspace,
+      ...(chosen.model ? { model: chosen.model } : {}), ...(chosen.effort ? { effort: chosen.effort } : {}),
+      signal: AbortSignal.any([this.retiring.signal, ...(input.abortSignal ? [input.abortSignal] : [])]),
+      spawnFn: this.spawnFn, killProcessTreeFn: this.killProcessTreeFn,
+      ...(this.options.titleListenersFn ? { listListeners: this.options.titleListenersFn } : {}),
+    }).then(title => {
+      const session: EngineSideSession = {
+        nativeId: `agy-title-${randomUUID()}`,
+        // Only the text is sent. Attachments, App tools and turn instructions have no place in this call.
+        send: turn => title.ask(turn.text, turn.abortSignal),
+        dispose: async () => { try { await title.dispose(); } finally { this.sideSessions.delete(session); } },
+      };
+      this.sideSessions.add(session);
+      return session;
+    });
+    this.openingSides.add(pending);
+    try {
+      const session = await pending;
+      if (this.destroyed) { await session.dispose(); throw new Error("expired"); }
+      return session;
     } finally { this.openingSides.delete(pending); }
   }
 
@@ -3539,6 +3582,7 @@ export class AntigravityAcpAdapter implements CodexAdapter {
   destroy(): Promise<void> {
     if (!this.destroyPromise) {
       this.destroyed = true;
+      this.retiring.abort();
       this.destroyPromise = this.destroyInternal();
     }
     return this.destroyPromise;

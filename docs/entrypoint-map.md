@@ -2867,6 +2867,15 @@ and the existing network/run/delete suites listed in that audit.
   (`readKimiConfiguresHooks`), which would run for the title. Shared budget,
   turn-limit, deferral and usage rules. No CLI change. Tests: `kimi-title`.
   [Call, limits and verification](client/kimi-conversation-title-2026-12-25.md).
+- Antigravity conversation titles (2026-12-25): the side inherits tools, so
+  `AntigravityAcpAdapter.openTitleSession` starts an `agy acp` of its own in the
+  conversation's workspace and makes one `GetModelResponse` call on its loopback
+  port (`src/codex/antigravity-title.ts`, `src/codex/loopback-json.ts`; the port
+  is found by PID with `listAntigravityListeners`). A token made for that process
+  guards it and is never given to the conversation's process. The conversation's
+  model at its low thinking level. Shared budget, turn-limit, deferral and usage
+  rules. ACP runtime only. No CLI change. Tests: `antigravity-title`.
+  [Call, limits and verification](client/antigravity-conversation-title-2026-12-25.md).
 - Conversation draft previews (2026-10-16): `DraftPreview.tsx` projects the
   existing host-scoped `ClientCache` drafts into desktop and phone list rows.
   Draft text takes precedence over activity; attachment/quote-only drafts have
