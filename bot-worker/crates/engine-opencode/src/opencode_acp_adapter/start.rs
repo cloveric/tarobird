@@ -479,7 +479,8 @@ impl OpenCodeAcpAdapter {
         }
         let closing: Vec<_> = workers.iter().map(|worker| self.close_worker(worker, destroyed(), None)).collect();
         let sides = self.0.side_processes.borrow().clone();
-        let disposing: Vec<_> = sides.iter().map(|side| side.dispose()).collect();
+        let titles = self.0.titles.borrow().clone();
+        let disposing: Vec<_> = sides.iter().map(|side| side.dispose()).chain(titles.into_iter().map(|title| self.close_title(title))).collect();
         for work in closing {
             work.await?;
         }

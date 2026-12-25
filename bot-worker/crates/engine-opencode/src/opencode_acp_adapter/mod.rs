@@ -23,13 +23,14 @@ use tb_engine_kit::{Env, SpawnFn, spawn_engine_fn};
 use tb_js::json::ValueExt;
 use tb_js::string::{head16, trim};
 use tb_js::timer::{Timer, set_interval};
-use tb_js::{JsError, Promise, Res, Value, json};
+use tb_js::{AbortController, JsError, Promise, Res, Value, json};
 use tb_protocol::approval_mode::{ApprovalMode, resolve_approval_mode_for_engine};
 use tb_state::session_usage::ClaudeSessionUsage;
 
 use self::parse::{error_code, is_missing_session_error, resolve_default_opencode_mcp_servers};
 use self::side::SideProcess;
 use self::types::{Subagent, SubagentStatus, Worker};
+use crate::opencode_title::OpenCodeTitleServer;
 
 mod control;
 mod goal_text;
@@ -41,6 +42,7 @@ mod start;
 mod subagents;
 #[cfg(all(test, unix))]
 mod tests;
+mod title;
 mod turn;
 pub(crate) mod types;
 mod updates;
@@ -127,6 +129,9 @@ struct Inner {
     pending_workers: RefCell<IndexMap<String, Promise<Rc<Worker>>>>,
     restarts: EngineSessionRestarts,
     side_processes: RefCell<Vec<Rc<SideProcess>>>,
+    titles: RefCell<Vec<Rc<OpenCodeTitleServer>>>,
+    /// Ends title servers that are still starting when the adapter goes away.
+    retiring: AbortController,
     cached_commands: RefCell<Vec<(String, String)>>,
     received_commands: Cell<bool>,
     sweep_timer: RefCell<Option<Timer>>,
@@ -197,6 +202,8 @@ impl OpenCodeAcpAdapter {
             pending_workers: RefCell::default(),
             restarts: EngineSessionRestarts::new(),
             side_processes: RefCell::default(),
+            titles: RefCell::default(),
+            retiring: AbortController::new(),
             cached_commands: RefCell::default(),
             received_commands: Cell::new(false),
             sweep_timer: RefCell::default(),
@@ -370,6 +377,7 @@ impl EngineAdapter for OpenCodeAcpAdapter {
                 | Method::GetHistoryState
                 | Method::ForkHistory
                 | Method::OpenSideSession
+                | Method::OpenTitleSession
                 | Method::RestartSession
         )
     }
@@ -477,6 +485,16 @@ impl EngineAdapter for OpenCodeAcpAdapter {
         Ok(Rc::new(side::OpenCodeSideSession::new(side)))
     }
 
+    fn title_capability(&self) -> bool {
+        true
+    }
+
+    /// A title is one text generation in a server of its own; the
+    /// conversation's process and session are not used.
+    async fn open_title_session(&self, input: OpenTitleInput) -> Res<Rc<dyn SideSession>> {
+        Promise::start(self.clone().open_title(input)).await
+    }
+
     async fn restart_session(&self, session_id: &str, options: RestartOptions) -> Res<RestartOutcome> {
         let process = self.worker(session_id).filter(|worker| !worker.removed.get()).map(|worker| {
             let adapter = self.clone();
@@ -526,6 +544,7 @@ impl EngineAdapter for OpenCodeAcpAdapter {
             return destroying.await;
         }
         self.0.destroyed.set(true);
+        self.0.retiring.abort();
         let destroying = Promise::start(self.clone().destroy_internal());
         *self.0.destroy_promise.borrow_mut() = Some(destroying.clone());
         destroying.await
