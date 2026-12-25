@@ -406,7 +406,23 @@ export function decodeAntigravityLocalStatus(body: unknown, now = Date.now()): Q
   return parsed.data;
 }
 
-async function listListeningEndpoints(deps: AntigravityLocalProbeDeps, pid: string, signal?: AbortSignal): Promise<ListeningEndpoint[]> {
+const localExec = (platform: NodeJS.Platform, fallbackSignal?: AbortSignal): LocalExecFn => async (file, args, execSignal) => {
+  const res = await execFileAsync(file, args, {
+    timeout: platform === "win32" ? WINDOWS_LOOKUP_TIMEOUT_MS : LOCAL_TIMEOUT_MS,
+    windowsHide: true,
+    maxBuffer: 512 * 1024,
+    encoding: "utf8",
+    ...(execSignal ?? fallbackSignal ? { signal: execSignal ?? fallbackSignal } : {}),
+  });
+  return { stdout: String(res.stdout ?? "") };
+};
+
+/** The loopback listeners of one `agy` process this process started. Empty when there are none yet. */
+export function listAntigravityListeners(pid: number, signal: AbortSignal): Promise<ListeningEndpoint[]> {
+  return listListeningEndpoints({ execFile: localExec(process.platform), platform: process.platform }, String(pid), signal);
+}
+
+async function listListeningEndpoints(deps: Pick<AntigravityLocalProbeDeps, "execFile" | "platform">, pid: string, signal?: AbortSignal): Promise<ListeningEndpoint[]> {
   if (signal?.aborted) return [];
   try {
     if (deps.platform === "win32") {
@@ -446,16 +462,7 @@ export async function probeAntigravityLocalServerQuota(options: {
   const now = options.now ?? Date.now;
   const platform = options.deps?.platform ?? process.platform;
   const deps: AntigravityLocalProbeDeps = {
-    execFile: options.deps?.execFile ?? (async (file, args, execSignal) => {
-      const res = await execFileAsync(file, args, {
-        timeout: platform === "win32" ? WINDOWS_LOOKUP_TIMEOUT_MS : LOCAL_TIMEOUT_MS,
-        windowsHide: true,
-        maxBuffer: 512 * 1024,
-        encoding: "utf8",
-        ...(execSignal ?? options.signal ? { signal: execSignal ?? options.signal } : {}),
-      });
-      return { stdout: String(res.stdout ?? "") };
-    }),
+    execFile: options.deps?.execFile ?? localExec(platform, options.signal),
     request: options.deps?.request ?? postLoopbackConnect,
     platform,
   };
