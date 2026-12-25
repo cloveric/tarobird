@@ -1343,7 +1343,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
         );
 
         return {
-          text: turn.text.trim() || `Session ${threadId} completed.`,
+          text: turn.text.trim() || hostT(input.locale ?? "en", "{0} 已完成这次请求，没有文字回复。", "Codex"),
           sessionId: threadId !== sessionId ? threadId : undefined,
           usage: turn.usage,
         };

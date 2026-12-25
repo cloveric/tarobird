@@ -1,13 +1,14 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CustomAcpAdapter } from "../src/codex/custom-acp-adapter.js";
 import { EngineTurnCancelledError, type EngineStreamEvent } from "../src/codex/adapter.js";
 import { renderCoreUserFacingError } from "../src/core/errors.js";
 import { HubCustomAgents } from "../src/hub/custom-agents.js";
 import { HubServer } from "../src/hub/server.js";
 import { customAgentsFile, probeCustomAcpAgent } from "../src/runtime/custom-acp-agents.js";
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { deviceProof } from "../src/hub/auth.js";
@@ -603,11 +604,62 @@ describe("custom ACP agents (#339)", () => {
         [{ path: "/w/more.txt", diff: "@@ -1,1 +1,1 @@\n-one\n+two" }],
         undefined,
       ]);
+      // The call is shown at once, and again when its input is known. Its result is what the agent shows of it.
+      const read = events.flatMap((event) => (event.type === "tool_use" || event.type === "tool_result") && event.toolUseId === "t4" ? [event] : []);
+      expect(read).toEqual([
+        { type: "tool_use", toolName: "read", toolInput: {}, toolUseId: "t4", sessionId: "ses" },
+        { type: "tool_use", toolName: "read", toolInput: { path: "/w/more.txt" }, toolUseId: "t4", sessionId: "ses" },
+        { type: "tool_result", toolName: "read", toolUseId: "t4", output: "1: two", isError: false, sessionId: "ses" },
+      ]);
       const declined = await adapter.sendUserMessage("ses", { text: "DELETE", files: [], locale: "zh", onApprovalRequest: async () => ({ behavior: "deny" }) });
       expect(declined.text).toBe("I will delete it.\n\n已拒绝执行该操作，Editor 已停止本轮。");
     } finally {
       await adapter.destroy();
     }
+  });
+
+  it("tells the agent to stop when a turn reaches its limit, and says so when an answer has no text", async () => {
+    const editor = path.join(import.meta.dirname, "../bot-worker/crates/engine-opencode/tests/fixtures/acp-editor.cjs");
+    const agent = { id: "editor", name: "Editor", executable: process.execPath, args: [editor] };
+    const adapter = new CustomAcpAdapter(agent, { turnTimeoutMs: 400 });
+    try {
+      const ask = (text: string) => adapter.sendUserMessage("tarobot-1", { text, files: [], locale: "zh" });
+      expect((await ask("CANCELLED?")).text).toBe("false");
+      const error = await ask("WAIT").then(() => undefined, (reason: unknown) => reason);
+      expect(renderCoreUserFacingError(error, "engine", "zh")).toMatch(/^⏱️ 本轮达到 1 分钟运行上限，已自动停止/);
+      expect((await ask("CANCELLED?")).text).toBe("true");
+      expect((await ask("NOTHING")).text).toBe("Editor 已完成这次请求，没有文字回复。");
+    } finally {
+      await adapter.destroy();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("ends a running command when the agent dies", async () => {
+    const editor = path.join(import.meta.dirname, "../bot-worker/crates/engine-opencode/tests/fixtures/acp-editor.cjs");
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const adapter = new CustomAcpAdapter({ id: "editor", name: "Editor", executable: process.execPath, args: [editor] });
+    try {
+      let told = "";
+      const answer = adapter.sendUserMessage("tarobot-1", { text: "SLEEP", files: [], onProgress: (text) => { told = text; } });
+      const failed = expect(answer).rejects.toThrow("signal=SIGKILL");
+      await vi.waitFor(() => expect(told).not.toBe(""), 10_000);
+      const [engine, shell] = told.split(" ").map(Number) as [number, number];
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      expect(alive(shell)).toBe(true);
+      process.kill(engine, "SIGKILL");
+      await failed;
+      await vi.waitFor(() => expect(alive(shell)).toBe(false), 5_000);
+    } finally {
+      await adapter.destroy();
+    }
+  });
+
+  it("outlives an agent that dies while a message is on its way to it", async () => {
+    const editor = path.join(import.meta.dirname, "../bot-worker/crates/engine-opencode/tests/fixtures/acp-editor.cjs");
+    const adapter = new CustomAcpAdapter({ id: "editor", name: "Editor", executable: process.execPath, args: [editor, "vanish"] });
+    // The message is written after the agent has died, but before its end is known here.
+    await expect(adapter.sendUserMessage("tarobot-1", { text: "hi", files: [], onEngineEvent: () => { execFileSync("sleep", ["0.3"]); } })).rejects.toThrow("signal=SIGKILL");
+    await adapter.destroy();
   });
 
   it("says why an agent did not start", async () => {

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   handleLocalSessionCoreCommand,
+  releaseConversationSessions,
   resetPendingResumeScans,
 } from "../src/core/shared/session-commands.js";
 import { parseAuditEvents } from "../src/state/audit-log.js";
@@ -1395,6 +1396,27 @@ describe("handleLocalSessionTelegramCommand", () => {
       await sessionStore.upsert(chat(123, "ses_third"));
       expect(await run("/reset")).toEqual(["ses_third"]);
       expect(await run("/reset")).toEqual([]);
+    } finally {
+      await removeTempRoot(root);
+    }
+  });
+
+  it("releases the sessions of conversations that were put away, unless another one uses them", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "telegram-session-commands-"));
+    const sessionStore = new SessionStore(path.join(root, "session.json"));
+    const chat = (telegramChatId: number, codexSessionId: string, previous?: string) => sessionStore.upsert({
+      telegramChatId, conversationKey: `conv-${telegramChatId}`, codexSessionId, status: "idle", updatedAt: "2026-12-25T00:00:00.000Z",
+      ...(previous ? { suspendedPrevious: { sessionId: previous, resume: null } } : {}),
+    });
+    const release = async (...keys: string[]) => { const released: string[] = []; await releaseConversationSessions(sessionStore, keys, (id) => { released.push(id); }); return released; };
+    try {
+      await chat(1, "ses_a"); await chat(2, "ses_shared"); await chat(3, "ses_shared"); await chat(4, "ses_d", "ses_e"); await chat(5, "ses_e");
+      expect(await release("conv-1", "conv-9")).toEqual(["ses_a"]);
+      expect(await release("conv-2")).toEqual([]);
+      expect(await release("conv-2", "conv-3")).toEqual(["ses_shared", "ses_shared"]);
+      expect(await release("conv-5")).toEqual([]);
+      // Its record stays, so that the conversation can come back.
+      expect((await sessionStore.findByConversationKey("conv-1"))?.codexSessionId).toBe("ses_a");
     } finally {
       await removeTempRoot(root);
     }

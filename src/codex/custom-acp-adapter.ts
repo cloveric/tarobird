@@ -13,6 +13,7 @@ import { resolveApprovalModeForEngine, type ApprovalMode } from "../state/approv
 import { hostT } from "../locales/index.js";
 import type { Locale } from "../runtime/locale.js";
 import { acpToolChanges, extractDiffsFromContent, extractLocationPath, extractTextFromContent, type AcpToolReceipt } from "./acp-tool-content.js";
+import { EngineChildren } from "./engine-children.js";
 import { killProcessTree } from "./process-tree.js";
 import { prependPrivateTurnInstructions } from "./turn-instructions.js";
 import {
@@ -27,7 +28,7 @@ import {
   type EngineApprovalRequest,
   type EngineStreamEvent,
 } from "./adapter.js";
-import { ENGINE_DEFAULT_TURN_TIMEOUT_MS } from "./engine-timeouts.js";
+import { ENGINE_DEFAULT_TURN_TIMEOUT_MS, formatTimeoutMinutes } from "./engine-timeouts.js";
 
 export type CustomAcpAgentRuntimeSpec = {
   id: string;
@@ -58,8 +59,11 @@ type ActiveTurn = {
   /** The owner has declined an action. */
   declined?: boolean;
   /** Running tool calls; their parts come with different updates. */
-  tools: Map<string, AcpToolReceipt>;
+  tools: Map<string, ToolCall>;
 };
+
+/** `announced`: the input it was last shown with, as JSON. */
+type ToolCall = AcpToolReceipt & { kind?: string; announced?: string };
 
 export class AcpRpcError extends Error {
   readonly code?: number;
@@ -75,9 +79,10 @@ export class AcpRpcError extends Error {
   }
 }
 
-function noteToolUpdate(tool: AcpToolReceipt, update: Record<string, unknown>): void {
+function noteToolUpdate(tool: ToolCall, update: Record<string, unknown>): void {
   const told = (key: "name" | "title" | "kind") => (typeof update[key] === "string" && update[key].trim()) || undefined;
   tool.name = told("name") ?? tool.name ?? told("title") ?? told("kind") ?? "tool";
+  tool.kind = told("kind") ?? tool.kind;
   if (update.rawInput !== undefined) tool.rawInput = update.rawInput;
   if (typeof update.status === "string") tool.status = update.status;
   tool.locationPath = extractLocationPath(update.locations) ?? tool.locationPath;
@@ -159,6 +164,7 @@ function isUnrecoverableMissingSessionError(error: unknown, sessionId: string): 
  */
 export class CustomAcpAdapter implements CodexAdapter {
   private child: ChildProcess | null = null;
+  private children?: EngineChildren;
   private stdoutDecoder = createUtf8LineDecoder();
   private stderrDecoder = new StringDecoder("utf8");
   private stderrTail = "";
@@ -270,11 +276,14 @@ export class CustomAcpAdapter implements CodexAdapter {
       windowsHide: true,
     });
     this.child = child;
+    const children = this.children = new EngineChildren(child.pid);
     this.stdoutDecoder = createUtf8LineDecoder();
     this.stderrDecoder = new StringDecoder("utf8");
     this.stderrTail = "";
     let ready = false;
 
+    // A write to an agent that has just died fails; its exit is what counts.
+    child.stdin?.on("error", () => undefined);
     child.stderr?.on("data", (chunk: Buffer | string) => {
       const decoded = typeof chunk === "string" ? chunk : this.stderrDecoder.write(chunk);
       this.stderrTail = (this.stderrTail + decoded).slice(-2048);
@@ -294,6 +303,8 @@ export class CustomAcpAdapter implements CodexAdapter {
       this.failAllPending(err);
       if (this.child === child) this.resetProcess();
     });
+    // Whoever ends the agent on purpose has let go of it before.
+    child.once("exit", (code) => { void children.end(this.child === child && code !== 0); });
     child.once("close", (code, signal) => {
       const tail = this.stderrTail.trim() ? ` (${this.stderrTail.trim().slice(-240)})` : "";
       const message = `Custom ACP agent "${this.agent.name}" exited (code=${code ?? "null"}, signal=${signal ?? "null"})${tail}`;
@@ -402,9 +413,27 @@ export class CustomAcpAdapter implements CodexAdapter {
 
     const toolId = typeof update.toolCallId === "string" ? update.toolCallId : "";
     const tool = turn.tools.get(toolId) ?? {};
+    const status = typeof update.status === "string" ? update.status : "";
+    const ended = status === "completed" || status === "failed";
     if (kind === "tool_call" || kind === "tool_call_update") {
+      const before = tool.status ?? "pending";
       noteToolUpdate(tool, update);
       turn.tools.set(toolId, tool);
+      const moved = (tool.status ?? "pending") !== before;
+      if (ended) this.children?.finished(`${sessionId}/${toolId}`);
+      else if (kind === "tool_call" || moved) this.commandStarted(sessionId, toolId, tool);
+      // An agent may begin with a stub and send the input later: the call is shown again with it.
+      const input = tool.rawInput ?? update.locations;
+      if (kind === "tool_call" || input != null && tool.announced !== undefined && (moved || tool.announced === "{}") && JSON.stringify(input) !== tool.announced) {
+        tool.announced = JSON.stringify(input ?? {});
+        void turn.onEngineEvent?.({
+          type: "tool_use",
+          toolName: tool.name!,
+          toolInput: input ?? {},
+          toolUseId: typeof update.toolCallId === "string" ? update.toolCallId : undefined,
+          sessionId,
+        });
+      }
     }
 
     if (kind === "agent_message_chunk") {
@@ -419,38 +448,31 @@ export class CustomAcpAdapter implements CodexAdapter {
       if (thought) {
         void turn.onEngineEvent?.({ type: "thinking", text: thought, delta: true, sessionId });
       }
-    } else if (kind === "tool_call") {
-      const toolName = typeof update.title === "string" && update.title.trim()
-        ? update.title.trim()
-        : typeof update.toolCallId === "string" ? update.toolCallId : "tool";
+    } else if (kind === "tool_call_update" && ended) {
+      const raw = update.rawOutput;
+      const rawText = typeof raw === "string" ? raw : (raw as { output?: unknown } | null | undefined)?.output;
+      // `content` is what an agent shows of a result, `rawOutput` is its own record of it.
+      const output = extractTextFromContent(update.content) || extractText()
+        || (typeof rawText === "string" ? rawText : tool.output || (raw == null ? "" : JSON.stringify(raw)));
+      const changes = status === "completed" ? acpToolChanges(tool) : [];
+      turn.tools.delete(toolId);
       void turn.onEngineEvent?.({
-        type: "tool_use",
-        toolName,
-        toolInput: update.rawInput ?? update.locations ?? {},
+        type: "tool_result",
+        toolName: tool.name!,
         toolUseId: typeof update.toolCallId === "string" ? update.toolCallId : undefined,
+        output: output || status,
+        isError: status === "failed",
+        ...(changes.length > 0 ? { changes } : {}),
         sessionId,
       });
-    } else if (kind === "tool_call_update") {
-      const status = typeof update.status === "string" ? update.status : "";
-      if (status === "completed" || status === "failed") {
-        const output = typeof update.rawOutput === "string"
-          ? update.rawOutput
-          : update.rawOutput !== undefined
-            ? JSON.stringify(update.rawOutput)
-            : extractText();
-        const changes = status === "completed" ? acpToolChanges(tool) : [];
-        turn.tools.delete(toolId);
-        void turn.onEngineEvent?.({
-          type: "tool_result",
-          toolName: typeof update.title === "string" ? update.title : "tool",
-          toolUseId: typeof update.toolCallId === "string" ? update.toolCallId : undefined,
-          output: output || status,
-          isError: status === "failed",
-          ...(changes.length > 0 ? { changes } : {}),
-          sessionId,
-        });
-      }
     }
+  }
+
+  /** The agent runs a tool, or may run it now. Only a shell command leaves a process behind. */
+  private commandStarted(sessionId: string, toolId: string, tool: { kind?: unknown; rawInput?: unknown }): void {
+    const input = (tool.rawInput ?? {}) as Record<string, unknown>;
+    if (tool.kind !== "execute" && typeof input.command !== "string") return;
+    this.children?.started(`${sessionId}/${toolId}`, input.background === true || input.run_in_background === true);
   }
 
   private async handleInboundRequest(id: string | number, method: string, params: Record<string, unknown>): Promise<void> {
@@ -493,6 +515,7 @@ export class CustomAcpAdapter implements CodexAdapter {
       return rejectId ? { outcome: "selected", optionId: rejectId } : { outcome: "cancelled" };
     };
 
+    const toolCall = (params.toolCall && typeof params.toolCall === "object" ? params.toolCall : {}) as Record<string, unknown>;
     let outcome: Record<string, unknown>;
     if (!turn) {
       outcome = denyOutcome();
@@ -508,7 +531,6 @@ export class CustomAcpAdapter implements CodexAdapter {
         // No unambiguous positive ACP option kind was offered: fail closed without presenting a misleading approval card.
         outcome = denyOutcome();
       } else {
-        const toolCall = (params.toolCall && typeof params.toolCall === "object" ? params.toolCall : {}) as Record<string, unknown>;
         const toolName = typeof toolCall.title === "string" && toolCall.title.trim()
           ? toolCall.title.trim()
           : typeof toolCall.kind === "string" ? toolCall.kind : this.agent.name;
@@ -560,6 +582,10 @@ export class CustomAcpAdapter implements CodexAdapter {
       outcome = denyOutcome();
     }
 
+    if (turn && [...allowOnceOptions, ...allowAlwaysOptions].some((opt) => opt.optionId === outcome.optionId)) {
+      const toolId = String(toolCall.toolCallId ?? "");
+      this.commandStarted(sessionId, toolId, { ...turn.tools.get(toolId), ...toolCall });
+    }
     try {
       this.sendRaw({ jsonrpc: "2.0", id, result: { outcome } });
     } catch {}
@@ -633,11 +659,14 @@ export class CustomAcpAdapter implements CodexAdapter {
     this.activeTurns.set(acpSessionId, turn);
 
     let aborted = false;
-    const onAbort = () => {
-      aborted = true;
+    const cancel = () => {
       try {
         this.sendRaw({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: acpSessionId } });
       } catch {}
+    };
+    const onAbort = () => {
+      aborted = true;
+      cancel();
     };
     if (input.abortSignal) {
       if (input.abortSignal.aborted) {
@@ -652,7 +681,11 @@ export class CustomAcpAdapter implements CodexAdapter {
       const response = await this.sendRpc("session/prompt", {
         sessionId: acpSessionId,
         prompt: [{ type: "text", text: promptText }],
-      }, timeoutMs) as Record<string, unknown> | undefined;
+      }, timeoutMs).catch((error) => {
+        if (!(error instanceof AcpRpcError && error.isTimeout)) throw error;
+        cancel();
+        throw new Error(`Custom ACP turn timed out after ${formatTimeoutMinutes(timeoutMs!)}`);
+      }) as Record<string, unknown> | undefined;
 
       if (!aborted && response?.stopReason === "cancelled" && turn.declined) {
         // An agent may end the turn when an action is declined. That is the owner's choice, not a stop.
@@ -666,13 +699,15 @@ export class CustomAcpAdapter implements CodexAdapter {
         throw new EngineTurnCancelledError("Custom ACP turn cancelled.");
       }
       const fallbackText = response && typeof response.text === "string" ? response.text : "";
-      const finalText = (turn.text || fallbackText).trim() || `Session ${acpSessionId} completed.`;
+      const finalText = (turn.text || fallbackText).trim()
+        || hostT(turn.locale ?? "en", "{0} 已完成这次请求，没有文字回复。", this.agent.name);
       return {
         text: finalText,
         sessionId: acpSessionId !== sessionId ? acpSessionId : undefined,
       };
     } finally {
       input.abortSignal?.removeEventListener("abort", onAbort);
+      for (const id of turn.tools.keys()) this.children?.finished(`${acpSessionId}/${id}`);
       if (this.activeTurns.get(acpSessionId) === turn) {
         this.activeTurns.delete(acpSessionId);
       }

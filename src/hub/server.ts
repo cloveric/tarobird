@@ -1985,6 +1985,7 @@ export class HubServer {
         }
         const conversation = await this.store.updateConversation(userId, frame.conversationId, frame, validate);
         if (frame.type === "conversation.bind" && frame.sessionId === null) await this.store.audit("conversation.binding_cleared", userId, { conversationId: frame.conversationId });
+        if (frame.type === "conversation.archive" && frame.archived) void this.releaseSessions([conversation]).catch(() => undefined);
         await this.broadcastConversation(conversation, c => c.conversationIds.has(conversation.id));
         break;
       }
@@ -2388,6 +2389,15 @@ export class HubServer {
       const timer = setTimeout(() => { this.pendingRpc.delete(id); reject(new HubError("bot_timeout", 504)); }, timeoutMs); timer.unref();
       this.pendingRpc.set(id, { resolve, reject, timer, ws: connection.ws }); this.send(connection.ws, { v: 1, type: "instance.call", id, method, params, timeoutMs });
     });
+  }
+  /** Conversations were put away, a group with its topics: their Bots need no engine process ready for them. */
+  private async releaseSessions(conversations: Conversation[]): Promise<void> {
+    const byBot = new Map<string, Set<string>>();
+    for (const { id, botIds } of conversations) {
+      const rows = await this.store.db.serial(() => this.store.db.all<{ id: string }>("SELECT id FROM conversations WHERE id=? OR parent_id=?", [id, id]));
+      for (const botId of botIds) for (const row of rows) byBot.set(botId, (byBot.get(botId) ?? new Set()).add(row.id));
+    }
+    for (const [botId, ids] of byBot) void this.callBot(botId, "sessions.release", { conversationIds: [...ids] }).catch(() => undefined);
   }
   private async readTeamworkInputStatus(botId: string, conversationId: string, messageId: string): Promise<TeamworkInputStatus> {
     const readDelivery = () => this.store.db.serial(() => this.store.db.get<{ status: "pending" | "accepted"; dispatched: number }>(`
@@ -4115,6 +4125,7 @@ export class HubServer {
       }
       if (route === "/api/conversations/batch" && req.method === "POST") {
         const result = await new ConversationBatchOperations(this.store).apply(userId, await this.jsonBody(req), validateInQueue);
+        if (result.receipt.action === "archive" && !result.replayed) void this.releaseSessions(result.conversations).catch(() => undefined);
         for (const conversation of result.conversations) {
           await this.broadcastConversation(conversation, client => client.conversationIds.has(conversation.id));
         }

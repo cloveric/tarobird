@@ -194,6 +194,30 @@ fn harness_name(engine: Engine) -> Option<&'static str> {
     }
 }
 
+/// Whether a record continues this session, now or when it returns to its previous one.
+fn uses_session(record: &SessionRecord, session_id: &str) -> bool {
+    let previous = record.suspended_previous.as_ref().and_then(|previous| previous.session_id.as_deref());
+    record.codex_session_id == session_id || previous == Some(session_id)
+}
+
+/// The owner has put these conversations away: the engine need not keep a
+/// process ready for them. One that still works ends after its work, and a
+/// conversation that comes back starts another.
+pub async fn release_conversation_sessions(session_store: &SessionStore, conversation_keys: &[String], release_session: impl Fn(&str)) -> Res {
+    let inspected = session_store.inspect().await?;
+    if inspected.warning.is_some() {
+        return Ok(());
+    }
+    let (away, kept): (Vec<_>, Vec<_>) =
+        inspected.state.chats.iter().partition(|record| record.conversation_key.as_ref().is_some_and(|key| conversation_keys.contains(key)));
+    for record in away {
+        if !kept.iter().any(|other| uses_session(other, &record.codex_session_id)) {
+            release_session(&record.codex_session_id);
+        }
+    }
+    Ok(())
+}
+
 impl LocalSessionCommand {
     /// Lets the engine end the process of a session that no conversation uses any more.
     async fn run_and_release(&self) -> Res<bool> {
@@ -201,11 +225,7 @@ impl LocalSessionCommand {
         let handled = self.run().await?;
         if let Some(before) = before.map(|record| record.codex_session_id).filter(|session_id| !session_id.is_empty()) {
             let inspected = self.session_store.inspect().await?;
-            let uses = |record: &SessionRecord| {
-                let previous = record.suspended_previous.as_ref().and_then(|previous| previous.session_id.as_ref());
-                record.codex_session_id == before || previous == Some(&before)
-            };
-            if inspected.warning.is_none() && !inspected.state.chats.iter().any(uses) {
+            if inspected.warning.is_none() && !inspected.state.chats.iter().any(|record| uses_session(record, &before)) {
                 self.bridge.release_session(&before);
             }
         }

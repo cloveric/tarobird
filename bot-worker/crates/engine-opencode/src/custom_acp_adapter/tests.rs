@@ -259,7 +259,7 @@ fn limits_a_turn_and_shows_tool_calls() {
         let dir = TempDir::new("limit");
         let script = dir.program("acp-agent.cjs");
         let adapter = CustomAcpAdapter::new(agent("g", "Generic", &[&script]), CustomAcpAdapterOptions { turn_timeout_ms: Some(80), ..options(&dir) });
-        refused(&adapter, "tarobot-1", message("SLOW_CANCEL"), "Custom ACP agent \"Generic\" timed out on session/prompt.").await;
+        refused(&adapter, "tarobot-1", message("SLOW_CANCEL"), "Custom ACP turn timed out after 1 minute").await;
 
         let events = Events::default();
         let turn = turn(ApprovalMode::Normal, Some(events.sink()), None);
@@ -269,6 +269,10 @@ fn limits_a_turn_and_shows_tool_calls() {
             json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "locations": [{ "path": "b" }] }),
             json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "in_progress" }),
             json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed", "rawOutput": { "n": 1.0 } }),
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t2", "rawInput": { "path": "b" } }),
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t2", "status": "in_progress", "rawInput": { "path": "b" } }),
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t2", "status": "in_progress", "rawInput": { "path": "b" } }),
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t2", "status": "completed", "rawOutput": { "output": "text", "metadata": {} } }),
             json!({ "sessionUpdate": "tool_call_update", "status": "failed", "title": "Read", "content": [{ "text": "a" }, { "text": "b" }] }),
             json!({ "sessionUpdate": "tool_call_update", "status": "failed" }),
         ] {
@@ -279,8 +283,10 @@ fn limits_a_turn_and_shows_tool_calls() {
             events.all(),
             json!([
                 { "type": "tool_use", "toolName": "Read", "toolInput": { "path": "a" }, "toolUseId": "t1", "sessionId": "s1" },
-                { "type": "tool_use", "toolName": "t2", "toolInput": [{ "path": "b" }], "toolUseId": "t2" },
-                { "type": "tool_result", "toolName": "tool", "toolUseId": "t1", "output": "{\"n\":1}", "isError": false },
+                { "type": "tool_use", "toolName": "tool", "toolInput": [{ "path": "b" }], "toolUseId": "t2" },
+                { "type": "tool_result", "toolName": "Read", "toolUseId": "t1", "output": "{\"n\":1}", "isError": false },
+                { "type": "tool_use", "toolName": "tool", "toolInput": { "path": "b" }, "toolUseId": "t2" },
+                { "type": "tool_result", "toolName": "tool", "toolUseId": "t2", "output": "text", "isError": false },
                 { "type": "tool_result", "toolName": "Read", "output": "ab", "isError": true },
                 { "type": "tool_result", "toolName": "tool", "output": "failed", "isError": true },
             ]),
@@ -317,10 +323,59 @@ fn streams_text_without_breaks_lists_changed_files_and_tells_a_declined_action()
                 None,
             ]
         );
+        // The call is shown at once, and again when its input is known. Its result is what the agent shows of it.
+        let read: Vec<_> = events.all().into_iter().filter(|event| event.str_prop("toolUseId") == Some("t4")).collect();
+        expect(
+            read,
+            json!([
+                { "type": "tool_use", "toolName": "read", "toolInput": {}, "toolUseId": "t4", "sessionId": "ses" },
+                { "type": "tool_use", "toolName": "read", "toolInput": { "path": "/w/more.txt" }, "toolUseId": "t4", "sessionId": "ses" },
+                { "type": "tool_result", "toolName": "read", "toolUseId": "t4", "output": "1: two", "isError": false, "sessionId": "ses" },
+            ]),
+        );
         let (ask, _) = approver(|_| ApprovalDecision::Deny);
         let input = UserMessageInput { on_approval_request: Some(ask), locale: Some(Locale::Zh), ..message("DELETE") };
         let declined = adapter.send_user_message("ses", input).await.unwrap();
         assert_eq!(declined.text, "I will delete it.\n\n已拒绝执行该操作，Editor 已停止本轮。");
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn tells_the_agent_to_stop_at_the_limit_and_says_when_an_answer_has_no_text() {
+    run(async {
+        let dir = TempDir::new("limit-cancel");
+        let limited = CustomAcpAdapterOptions { turn_timeout_ms: Some(400), ..options(&dir) };
+        let adapter = CustomAcpAdapter::new(agent("editor", "Editor", &[&dir.program("acp-editor.cjs")]), limited);
+        let ask = async |text: &str| adapter.send_user_message("tarobot-1", UserMessageInput { locale: Some(Locale::Zh), ..message(text) }).await;
+        assert_eq!(ask("CANCELLED?").await.unwrap().text, "false");
+        assert_eq!(ask("WAIT").await.unwrap_err().message(), "Custom ACP turn timed out after 1 minute");
+        assert_eq!(ask("CANCELLED?").await.unwrap().text, "true");
+        assert_eq!(ask("NOTHING").await.unwrap().text, "Editor 已完成这次请求，没有文字回复。");
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn ends_a_running_command_when_the_agent_dies_and_not_before() {
+    run(async {
+        let dir = TempDir::new("dies");
+        let alive = |pid: &str| std::process::Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().unwrap().success();
+        let adapter = CustomAcpAdapter::new(agent("editor", "Editor", &[&dir.program("acp-editor.cjs")]), options(&dir));
+        let told = Rc::new(RefCell::new(String::new()));
+        let heard = told.clone();
+        let input = UserMessageInput { on_progress: Some(Rc::new(move |text: &str| *heard.borrow_mut() = text.to_owned())), ..message("SLEEP") };
+        let turn = Promise::start({
+            let adapter = adapter.clone();
+            async move { adapter.send_user_message("tarobot-1", input).await }
+        });
+        until("the command runs", || !told.borrow().is_empty()).await;
+        let (engine, shell) = told.borrow().split_once(' ').map(|(engine, shell)| (engine.to_owned(), shell.to_owned())).unwrap();
+        crate::testing::sleep(1_500).await;
+        assert!(alive(&shell));
+        assert!(std::process::Command::new("kill").args(["-9", &engine]).status().unwrap().success());
+        assert!(turn.await.unwrap_err().message().contains("signal=SIGKILL"));
+        until("the command has ended", || !alive(&shell)).await;
         adapter.destroy().await.unwrap();
     });
 }

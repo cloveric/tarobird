@@ -56,6 +56,7 @@ import { redeliverRecoveredCoreObligations } from "../core/delivery-recovery.js"
 import { loadInstanceConfig, resolveInstanceWorkspacePath, type InstanceEngine } from "../state/instance-config.js";
 import { resolveConversationResume } from "../runtime/conversation-resume.js";
 import { SessionStore } from "../state/session-store.js";
+import { releaseConversationSessions } from "../core/shared/session-commands.js";
 import { createAppPlatformTools } from "./app-tools.js";
 import { GatewayReceipts } from "./receipts.js";
 import { gatewayActiveWorkCount } from "./activity.js";
@@ -735,6 +736,11 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       const text = renderCoreConversationStop(result, locale, taskStopped);
       if (text) await channel.inConversation(conversationId, () => channel.send(conversationId, { text }));
       return { stopped };
+    }
+    if (method === "sessions.release") {
+      const { conversationIds } = z.object({ conversationIds: z.array(idSchema) }).strict().parse(raw);
+      await releaseConversationSessions(new SessionStore(path.join(options.stateDir, "session.json")), conversationIds.map((id) => buildCoreConversationKey(id)), (id) => bridge.releaseSession?.(id));
+      return null;
     }
     if (method === "commands") {
       const { query } = z.object({ query: z.string() }).parse(raw);

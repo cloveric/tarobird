@@ -16,12 +16,19 @@ pub mod name_watch;
 pub mod process_adapter;
 
 use tb_config::instance_config::{ReadOptions, read_validated_config_file};
+use tb_engine_api::Locale;
 use tb_engine_kit::Env;
 use tb_js::{Res, Value};
+use tb_locale::{Arg, host_t};
 
 /// `readValidatedConfigFile` with `forExecution`: damage stops the turn.
 async fn read_config_for_execution(config_path: &str, codex_env: Option<&Env>) -> Res<Value> {
     read_validated_config_file(config_path, ReadOptions { codex_env, ..ReadOptions::execution() }).await.map(Value::Object)
+}
+
+/// The answer of a turn that ended without words.
+fn no_text(locale: Option<Locale>) -> String {
+    host_t(locale.unwrap_or(Locale::En), "{0} 已完成这次请求，没有文字回复。", &[Arg::from("Codex")])
 }
 
 #[cfg(test)]
