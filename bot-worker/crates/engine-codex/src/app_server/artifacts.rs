@@ -77,6 +77,7 @@ impl CodexAppServerAdapter {
             let limit = CODEX_APP_SERVER_TURN_INTERRUPT_TIMEOUT_MS;
             let params = json!({ "threadId": session_id, "turnId": wake.turn_id });
             let interrupt = self.request("turn/interrupt", params, RequestOptions::within(limit).non_blocking());
+            self.end_turn_commands(session_id, &wake.turn_id, interrupt.clone());
             let settled = wake.settled.promise();
             let status = tokio::select! {
                 biased;

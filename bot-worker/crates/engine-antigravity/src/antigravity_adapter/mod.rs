@@ -32,7 +32,7 @@ use tb_protocol::approval_mode::{ApprovalMode, DEFAULT_APPROVAL_MODE, normalize_
 use tb_state::logical_session::is_logical_session_id;
 use tb_state::session_folder_grants::{SessionFolderGrants, session_folder_grants};
 
-use crate::antigravity_account_quota::{AntigravityQuotaRead, UnifiedAccount, read_owned_antigravity_quota};
+use crate::antigravity_account_quota::{AntigravityQuotaRead, QuotaMemory, read_owned_antigravity_quota};
 use crate::antigravity_acp_adapter::parse::{STOPPED_BY_USER, is_slash_command, permission_flags, wrap_private_instructions};
 use crate::antigravity_acp_adapter::{KillTreeFn, catalog_reader};
 use crate::antigravity_local_server::AntigravityLocalProbeDeps;
@@ -115,7 +115,7 @@ struct Adapter {
     folder_grants: Rc<SessionFolderGrants>,
     one_shots: RefCell<Vec<Rc<OneShot>>>,
     quota_cache: Rc<AdapterQuotaCache>,
-    unified_account: Rc<UnifiedAccount>,
+    quota_memory: Rc<QuotaMemory>,
     inactivity_timeout_ms: Option<u64>,
     idle_worker_ttl_ms: u64,
     idle_sweep_timer: RefCell<Option<Timer>>,
@@ -197,7 +197,7 @@ impl Adapter {
             folder_grants: Rc::new(session_folder_grants(options.config_path.as_deref())),
             one_shots: RefCell::default(),
             quota_cache: Rc::new(quota_cache),
-            unified_account: Rc::default(),
+            quota_memory: Rc::default(),
             inactivity_timeout_ms: options.inactivity_timeout_ms.unwrap_or(Some(ANTIGRAVITY_PROCESS_INACTIVITY_TIMEOUT_MS)),
             idle_worker_ttl_ms: options.idle_worker_ttl_ms.unwrap_or(DEFAULT_IDLE_WORKER_TTL_MS),
             idle_sweep_timer: RefCell::default(),
@@ -276,7 +276,7 @@ impl Adapter {
             env: self.child_env.clone(),
             spawn: self.spawn_fn.clone(),
             cache: self.quota_cache.clone(),
-            unified_account: self.unified_account.clone(),
+            memory: self.quota_memory.clone(),
             scope,
             options,
             capture_scope,
@@ -380,10 +380,12 @@ impl Adapter {
         };
         if config.approval_mode == ApprovalMode::Normal {
             if let Some(ask) = &input.on_approval_request {
+                // The request alone: the instructions around it are private.
+                let request: Vec<String> = [input.text.clone()].into_iter().chain(input.files.iter().map(|file| format!("Attachment: {file}"))).collect();
                 let decision = ask(ApprovalRequest {
                     engine: Engine::Antigravity,
                     tool_name: "Antigravity full-auto turn (grants the WHOLE turn, not one command)".to_owned(),
-                    tool_input: json!({ "prompt": prompt }),
+                    tool_input: json!({ "prompt": request.join("\n") }),
                     worker_name: None,
                     cwd: launch.workspace.clone(),
                     session_id: None,

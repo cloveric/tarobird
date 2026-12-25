@@ -12,7 +12,7 @@ use tb_delivery::redaction::redact_core_error_detail;
 use tb_engine_api::{ApprovalDecision, ApprovalRequest, Engine, EngineStreamEvent, GoalStatus, GoalWatchMode, Locale};
 use tb_js::string::trim;
 use tb_js::time::now_ms;
-use tb_js::{Deferred, JsError, Promise, Res, json, spawn};
+use tb_js::{Deferred, JsError, Promise, Res, Value, json, spawn};
 use tb_locale::host_t;
 use tb_media::message_normalizer::{BridgeChatType, NormalizedBridgeMessage};
 use tb_state::timeline_log::TimelineEventType;
@@ -109,6 +109,7 @@ impl Pursuit {
         run.started_at.set(Some(now_ms()));
         run.update_goal_objective.replace(Some(Rc::new(move |objective| shown.set_goal_objective(objective))));
         runtime.active_runs.set(key, Rc::new(run));
+        input.channel.record_turn_outcome(Value::Null);
 
         let pursuit = Rc::new(Self {
             input: input.clone(),

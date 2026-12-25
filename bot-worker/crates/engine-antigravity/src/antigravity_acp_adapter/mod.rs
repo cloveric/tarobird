@@ -37,7 +37,7 @@ use tb_js::{AbortController, Deferred, JsError, Promise, Res, Value, bail, hash,
 use tb_protocol::approval_mode::{DEFAULT_APPROVAL_MODE, normalize_approval_mode};
 use tb_state::session_folder_grants::{SessionFolderGrants, session_folder_grants};
 
-use crate::antigravity_account_quota::{AntigravityQuotaRead, ModelCatalogFn, UnifiedAccount, read_owned_antigravity_quota};
+use crate::antigravity_account_quota::{AntigravityQuotaRead, ModelCatalogFn, QuotaMemory, read_owned_antigravity_quota};
 use crate::antigravity_local_server::AntigravityLocalProbeDeps;
 use crate::antigravity_side::AgySide;
 use crate::antigravity_swarm::resolve_antigravity_brain_dir;
@@ -169,7 +169,7 @@ struct Adapter {
     /// Sessions whose active swarm was stopped or timed out, surviving worker close so list_tasks reflects ended state over stale files.
     ended_swarm_sessions: RefCell<HashMap<String, SwarmEnd>>,
     quota_cache: Rc<AdapterQuotaCache>,
-    unified_account: Rc<UnifiedAccount>,
+    quota_memory: Rc<QuotaMemory>,
     folder_grants: Rc<SessionFolderGrants>,
 }
 
@@ -250,7 +250,7 @@ impl Adapter {
             swarm_version_supported: RefCell::default(),
             ended_swarm_sessions: RefCell::default(),
             quota_cache: Rc::new(quota_cache),
-            unified_account: Rc::default(),
+            quota_memory: Rc::default(),
             folder_grants: Rc::new(session_folder_grants(options.config_path.as_deref())),
             executable,
             options,
@@ -348,7 +348,7 @@ impl Adapter {
             env: self.child_env.clone(),
             spawn: self.options.quota_spawn_fn.clone().unwrap_or_else(spawn_engine_fn),
             cache: self.quota_cache.clone(),
-            unified_account: self.unified_account.clone(),
+            memory: self.quota_memory.clone(),
             scope,
             options,
             capture_scope,

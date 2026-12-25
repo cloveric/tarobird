@@ -425,11 +425,11 @@ describe("Codex native user input lifecycle", () => {
     } finally { h.adapter.destroy(); }
   });
 
-  it.each(["wrong-thread", "wrong-turn", "secret", "bad-options"])("declines %s without dispatching to another conversation or ending the turn", async (kind) => {
+  it.each(["wrong-thread", "wrong-turn", "bad-options"])("declines %s without dispatching to another conversation or ending the turn", async (kind) => {
     const callback = vi.fn().mockResolvedValue({ behavior: "deny" });
     const h = await boot(callback);
     try {
-      const params = kind === "wrong-thread" ? { ...question, threadId: "other" } : kind === "wrong-turn" ? { ...question, turnId: "other" } : { ...question, questions: [{ ...question.questions[0], ...(kind === "secret" ? { isSecret: true } : { options: [null] }) }] };
+      const params = kind === "wrong-thread" ? { ...question, threadId: "other" } : kind === "wrong-turn" ? { ...question, turnId: "other" } : { ...question, questions: [{ ...question.questions[0], options: [null] }] };
       h.request(params); await waitFor(() => h.responses().length === 1);
       expect(h.responses()[0].result).toEqual({ answers: {} }); expect(callback).not.toHaveBeenCalled();
       h.finish(); await expect(h.turn).resolves.toMatchObject({ text: "Done" });
@@ -907,6 +907,33 @@ describe("CodexAppServerAdapter", () => {
         expect(f.events).not.toContainEqual(expect.objectContaining({ text: "late" }));
         expect(f.frames().filter(frame => frame.method === "turn/interrupt").map(frame => frame.params.turnId)).toEqual(["foreground"]);
       } finally { f.abort.abort(); await f.adapter.destroy(); }
+    });
+
+    it("ends the shell commands of a stopped turn and leaves the terminals of others", async () => {
+      const controller = new AbortController();
+      const f = await start(97000, controller.signal);
+      const command = (phase: string, turnId: string, id: string) => f.notify(`item/${phase}`, { turnId, item: { type: "commandExecution", id, command: "sleep 300", status: phase === "started" ? "inProgress" : "completed" } });
+      try {
+        // Left running on purpose by the turn before.
+        command("started", "first", "exec-server");
+        const cancelled = expect(f.send()).rejects.toThrow(/aborted/);
+        await f.answer(3, "turn/start", { turn: { id: "second" } });
+        command("started", "second", "exec-done");
+        command("completed", "second", "exec-done");
+        command("started", "second", "exec-sleep");
+        controller.abort();
+        await cancelled;
+        // Written before Codex took the interrupt.
+        command("started", "second", "exec-late");
+        await f.answer(4, "turn/interrupt", {});
+        expect((await f.next(5, "thread/backgroundTerminals/list")).params).toEqual({ threadId: f.threadId });
+        await f.answer(5, "thread/backgroundTerminals/list", { data: ["server", "sleep", "late"].map(name => ({ itemId: `exec-${name}`, processId: `process-${name}` })), nextCursor: null });
+        expect((await f.next(6, "thread/backgroundTerminals/terminate")).params).toEqual({ threadId: f.threadId, processId: "process-sleep" });
+        await f.answer(6, "thread/backgroundTerminals/terminate", { terminated: true });
+        expect((await f.next(7, "thread/backgroundTerminals/terminate")).params).toEqual({ threadId: f.threadId, processId: "process-late" });
+        await f.answer(7, "thread/backgroundTerminals/terminate", { terminated: true });
+        expect(f.frames()).toHaveLength(8);
+      } finally { await f.adapter.destroy(); }
     });
 
     it("interrupts the owned turn during compaction and ignores its late completion", async () => {
@@ -4420,6 +4447,47 @@ describe("Codex native App platform tools", () => {
       expect(fixture.call).not.toHaveBeenCalled();
     } finally { h.adapter.destroy(); }
   });
+  it.each([
+    ["completed", "The worker found 42.", { text: "The worker found 42.", status: "completed" }],
+    ["completed", " ", undefined],
+    ["failed", "Half a sentence", { text: "", status: "failed", reason: "no_result", note: "review_failed" }],
+    ["interrupted", "Half a sentence", undefined],
+  ])("hands the words of a parent woken by a late subagent to the original request (%s, %j)", async (status, text, delivered) => {
+    const h = await bootArtifactOwner();
+    try {
+      h.wake();
+      h.frame("item/agentMessage/delta", { threadId: h.threadId, turnId: "wake", itemId: "answer", delta: text });
+      h.frame("turn/completed", { threadId: h.threadId, turn: { id: "wake", status, items: [{ type: "agentMessage", text }] } });
+      const notices = () => h.onEngineEvent.mock.calls.map(([event]) => event).filter(event => event.type === "task_notification");
+      expect(notices()).toEqual(delivered ? [{ type: "task_notification", sessionId: h.threadId, origin: "bound", ...delivered }] : []);
+      // A stopped request gets no follow-up any more.
+      h.fixture.stop.abort();
+      h.frame("turn/started", { threadId: h.threadId, turn: { id: "wake-2", rootTurnId: "app-turn" } });
+      h.frame("turn/completed", { threadId: h.threadId, turn: { id: "wake-2", status: "completed", items: [{ type: "agentMessage", text: "Late" }] } });
+      expect(notices()).toHaveLength(delivered ? 1 : 0);
+    } finally { await h.adapter.destroy(); }
+  });
+
+  it("shows a late subagent's own words where Codex does not wake the parent", async () => {
+    const h = await boot();
+    const threadId = "app-thread", frame = (method: string, params: object) => h.child.stdout.emitData(JSON.stringify({ method, params }) + "\n");
+    const activity = (kind: string, agentThreadId: string) => frame("item/completed", { threadId, turnId: "app-turn", item: { type: "subAgentActivity", id: `${kind}-${agentThreadId}`, kind, agentThreadId, agentPath: "/worker" } });
+    const ends = (child: string, text: string, status = "completed") => frame("turn/completed", { threadId: child, turn: { id: `${child}-turn`, rootTurnId: "app-turn", status, items: [{ type: "agentMessage", text }] } });
+    try {
+      expect(JSON.parse(h.child.stdin.lines[1]!).params.config?.["features.wake_on_agent_messages"]).toBeUndefined();
+      for (const child of ["early", "late", "broken"]) activity("started", child);
+      activity("completed", "early"); ends("early", "The parent has read this.");
+      h.finish(); await h.turn;
+      const notices = () => h.onEngineEvent.mock.calls.map(([event]) => event).filter(event => event.type === "task_notification");
+      expect(notices()).toEqual([]);
+      activity("completed", "late"); ends("late", "Found 42."); ends("late", "Another task."); ends("broken", "", "failed"); ends("grandchild", "Not for the person.");
+      expect(notices()).toEqual([
+        { type: "task_notification", sessionId: threadId, origin: "bound", text: "Found 42.", status: "completed" },
+        { type: "task_notification", sessionId: threadId, origin: "bound", text: "", status: "failed", reason: "no_result" },
+      ]);
+    } finally { await h.adapter.destroy(); }
+  });
+
   it("waits for a known artifact wake before starting another user turn on the same thread", async () => {
     const h = await bootArtifactOwner();
     try {

@@ -35,6 +35,14 @@ async function tap(message: Message, button: CardElement, receiptId: string, val
 const questionEvent = { type: "user_input_request" as const, toolName: "request_user_input_async" as const, requestId: "native_question", toolInput: { questions: [{ title: "How should I group the items?", options: null }, { title: "Choose a format", options: ["Table", "List"] }] } };
 const answers = { q0_other: "Separate the uncertain items", q1: "0" };
 
+it("answers a call although a member of the answer has no value", async () => {
+  const task = { id: "swarm_worker", label: "worker", kind: "subagent" as const, mode: "background" as const, status: "running" as const, canStop: false, startedAt: undefined, updatedAt: 1, owner: "bound" as const };
+  const { c } = await start({ handleAuthorizedMessage: vi.fn(), listTasks: async () => ({ supported: true, tasks: [task] }) });
+  const answer = await gateway!.onCall!("tasks.list", { conversationId: c.id }) as { tasks: object[] };
+  expect(answer).toMatchObject({ supported: true, tasks: [{ id: "swarm_worker", status: "running" }] });
+  expect(answer.tasks[0]).not.toHaveProperty("startedAt");
+});
+
 it("preserves the configured runtime timeout policy on an answer follow-up", async () => {
   await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "codex", locale: "en", disableRuntimeTimeout: true }));
   const engine = vi.fn<CoreBridgeLike["handleAuthorizedMessage"]>(async input => {
@@ -904,6 +912,29 @@ it("closes a replaced goal's question and never admits its answer", async () => 
     finishGoals();
     await until(async () => !runtime.activeRuns.has(key));
   }
+});
+
+it.each(["/goal Keep working", "/goal resume"])("keeps the card of %s running after its command was accepted", async command => {
+  let finishGoal: (() => void) | undefined;
+  const native = { threadId: "goal_session", objective: "Keep working", tokenBudget: null, tokensUsed: 1, timeUsedSeconds: 1, createdAt: 0, updatedAt: 1 };
+  const { runtime, c } = await start({ handleAuthorizedMessage: async () => ({ text: "unused" }),
+    getThreadGoal: async () => ({ goal: { ...native, status: "paused" } }), updateThreadGoal: async () => ({ goal: { ...native, status: "active" } }),
+    watchThreadGoal: async input => {
+      const settled = new Promise<void>(resolve => { finishGoal = resolve; });
+      await input.onEngineEvent?.({ type: "session", sessionId: "goal_session" });
+      await settled;
+      return { goal: { ...native, status: "complete" } };
+    } }, undefined, command);
+  const card = async () => (await hub.store.snapshot("owner", c.id)).messages.find(m => m.authorType === "bot")!;
+  try {
+    await until(async () => !!finishGoal && !(await hub.store.pendingForBot("alpha")).length);
+    const running = await card();
+    expect(running.status).toBe("streaming");
+    expect(isRunActive(nativeRun(running.blocks[0]!)!.phase)).toBe(true);
+    expect(await hub.store.db.all("SELECT status,outcome_json FROM deliveries WHERE bot_id='alpha'")).toEqual([{ status: "accepted", outcome_json: null }]);
+  } finally { finishGoal?.(); await until(async () => !runtime.activeRuns.has(`lark:${c.id}`)); }
+  await until(async () => nativeRun((await card()).blocks[0]!)!.phase === "done");
+  expect((await card()).status).toBe("complete");
 });
 
 it("closes a restart-orphaned question only in its original conversation", async () => {

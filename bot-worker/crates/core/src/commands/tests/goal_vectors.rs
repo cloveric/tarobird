@@ -279,6 +279,9 @@ impl CoreChannel for Stage {
     async fn recall_message(&self, _message_id: &str) -> Res {
         Ok(())
     }
+    fn record_turn_outcome(&self, outcome: Value) {
+        self.note("outcome", [outcome]);
+    }
     async fn can_steer_conversation(&self, _chat_id: &str) -> Res<bool> {
         let value = step(&self.scenario["steer"], next(&self.steers)).is_none_or(ValueExt::truthy);
         self.note("steer", [value.into()]);

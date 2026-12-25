@@ -204,6 +204,7 @@ impl Adapter {
             requested_session_id: requested_session_id.to_owned(),
             prompts: RefCell::default(),
             text: RefCell::default(),
+            message_id: Field::default(),
             usage: Field::default(),
             tool_seen: Cell::new(false),
             saw_activity: Cell::new(false),
@@ -448,6 +449,9 @@ impl Adapter {
         let worker = &turn.worker;
         if worker.is_turn(turn) {
             worker.turn.set(None);
+        }
+        if turn.stop_requested.get() {
+            worker.stopped_message_id.set(turn.message_id.get());
         }
         for tool in worker.tools.borrow().values() {
             let mut tool = tool.borrow_mut();

@@ -51,6 +51,8 @@ const LOGIN_REQUIRED_PATTERN = /Authentication required|Please visit the URL to 
 const UNIFIED_SIGNED_IN = /^Signed in as ([\w.+-]{1,128}@[a-z\d.-]{1,253}\.[a-z]{2,63}) \(Google OAuth\)\.[ \t\r]*$/im;
 // A marker can survive a keyring-only account switch. Compare the CLI identity privately.
 const unifiedAccounts = new WeakMap<AdapterQuotaCache, { revision: string; fingerprint: string }>();
+/** The last model list, for a reading that cannot wait for the next one. */
+const lastCatalogs = new WeakMap<AdapterQuotaCache, readonly { id: string; label?: string }[]>();
 
 function supportsUnifiedQuota(versionOutput: string): boolean {
   // Require a stable version known to have login --status. Older binaries
@@ -237,24 +239,30 @@ async function runBoundedQuotaCommand(input: {
   return { code: exitCode, stdout, stderr, overflow, loginRequired, didClose, didStop, errorCode };
 }
 
-/** Optional enrichment must finish before the quota timeout, even after a slow usage read. */
+/** Optional enrichment must finish before the quota timeout, even after a slow usage read.
+ * A list that comes too late or not at all leaves the last one: without model
+ * ids the App cannot tell which group the Bot's model uses. */
 async function catalogFor(
+  cache: AdapterQuotaCache,
   read: (() => Promise<readonly { id: string; label?: string }[]>) | undefined,
   signal: AbortSignal,
   remainingMs: number,
 ): Promise<readonly { id: string; label?: string }[]> {
+  const last = () => lastCatalogs.get(cache) ?? [];
   // A cold model list can take several seconds. Reserve time to recheck the account and publish.
   const budgetMs = Math.min(7_000, Math.floor(remainingMs) - 250);
-  if (!read || signal.aborted || budgetMs <= 0) return [];
+  if (!read || signal.aborted || budgetMs <= 0) return last();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
   try {
-    const deadline = new Promise<[]>(resolve => {
-      onAbort = () => resolve([]);
+    const deadline = new Promise<void>(resolve => {
+      onAbort = resolve;
       timer = setTimeout(onAbort, budgetMs);
       signal.addEventListener("abort", onAbort, { once: true });
     });
-    return await Promise.race([Promise.resolve().then(read).catch(() => []), deadline]);
+    const reading = Promise.resolve().then(read).then(models => { if (models.length) lastCatalogs.set(cache, models); }, () => undefined);
+    await Promise.race([reading, deadline]);
+    return last();
   } finally {
     if (timer) clearTimeout(timer);
     if (onAbort) signal.removeEventListener("abort", onAbort);
@@ -318,7 +326,7 @@ export async function readOwnedAntigravityQuota(input: {
   };
 
   const publish = async (snapshot: ReturnType<typeof parseAntigravityQuota>) => {
-    const catalog = await catalogFor(unified ? undefined : input.modelCatalog, abort.signal, deadline - performance.now());
+    const catalog = await catalogFor(input.cache, unified ? undefined : input.modelCatalog, abort.signal, deadline - performance.now());
     if (abort.signal.aborted) return fail(timedOut ? "timeout" : "cancelled");
     const after = input.captureScope();
     if (after.revision !== input.scope.revision) return input.cache.failure(after, "auth_changed");
