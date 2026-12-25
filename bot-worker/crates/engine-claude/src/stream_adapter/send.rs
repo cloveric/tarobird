@@ -55,7 +55,7 @@ fn build_prompt(input: &UserMessageInput) -> String {
 /// private guidance.
 fn host_command(input: &UserMessageInput) -> Option<&str> {
     let text = trim(&input.text);
-    (input.files.is_empty() && re!(r"^\/(?:compact(?:\s[\s\S]*)?|context|ultrareview)$").test(text)).then_some(text)
+    (input.files.is_empty() && re!(r"^\/(?:(?:compact|ultrareview)(?:\s[\s\S]*)?|context)$").test(text)).then_some(text)
 }
 
 /// The user message for one host turn. An ordinary prompt is one block, as

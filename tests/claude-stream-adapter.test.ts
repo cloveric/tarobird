@@ -289,7 +289,7 @@ describe("Claude's own commands", () => {
   const written = (child: FakeClaudeChildProcess) => (JSON.parse(child.stdin.lines.at(-1)!) as { message: { content: Array<{ text: string }> } }).message.content.map(item => item.text);
 
   it.each([
-    ["/compact", true], ["/compact keep the numbers\nand nothing else", true], ["/context", true], ["/ultrareview", true],
+    ["/compact", true], ["/compact keep the numbers\nand nothing else", true], ["/context", true], ["/ultrareview", true], ["/ultrareview 42", true],
     ["/compactor", false], ["/context of this file", false], ["please /compact", false],
   ])("writes %j alone: %s", async (text, alone) => {
     const harness = createSpawnHarness(), adapter = new ClaudeStreamAdapter("claude", { spawnFn: harness.spawnFn });

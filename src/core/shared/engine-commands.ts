@@ -3,7 +3,8 @@ import { classifyFailure } from "../../runtime/error-classification.js";
 import { renderCoreUserFacingError } from "../errors.js";
 import { hostT } from "../../locales/index.js";
 import type { EngineContextUsage, EngineStreamEvent } from "../../codex/adapter.js";
-import { chunkReplyMessage, type Locale } from "../../runtime/message-renderer.js";
+import type { Locale } from "../../runtime/message-renderer.js";
+import { commandReplyChunks } from "./command-reply.js";
 import {
   appendCommandSuccessAuditEventBestEffort,
   type CoreTurnContext,
@@ -28,6 +29,11 @@ function isContextCommand(text: string): boolean {
 
 function isSwarmCommand(text: string): boolean {
   return /^\/swarm(?:@\w+)?(?:\s|$)/i.test(text.trim());
+}
+
+/** The command as the engine reads it, with what the reader wrote after it. */
+function nativeCommand(text: string): string {
+  return text.trim().replace(/^\/\w+(?:@\w+)?/, (command) => command.replace(/@.*/, "").toLowerCase());
 }
 
 function renderContextUsage(usage: EngineContextUsage | null, locale: Locale, engineName = "DeepSeek Harness"): string {
@@ -266,7 +272,7 @@ export async function handleLocalEngineCoreCommand(input: {
         messageThreadId: normalized.messageThreadId,
         conversationKey: normalized.conversationKey,
         locale,
-        text: claude ? normalized.text.trim().replace(/^\/compact(?:@\w+)?/i, "/compact") : "/compact",
+        text: claude ? nativeCommand(normalized.text) : "/compact",
         files: [],
         workspaceOverride: cfg.resume?.workspacePath ?? cfg.workspacePath,
         disableRuntimeTimeout: cfg.disableRuntimeTimeout === true,
@@ -291,7 +297,7 @@ export async function handleLocalEngineCoreCommand(input: {
         compactMsg = [hostT(locale, "上下文已压缩。"), receipt ? result.text : ""].filter(Boolean).join("\n\n");
       }
       compactAuditText = compactMsg;
-      const chunks = chunkReplyMessage(compactMsg);
+      const chunks = commandReplyChunks(context, compactMsg);
       await context.api.sendMessage(normalized.chatId, chunks[0]!);
       for (const chunk of chunks.slice(1)) {
         await context.api.sendMessage(normalized.chatId, chunk);
@@ -347,14 +353,14 @@ export async function handleLocalEngineCoreCommand(input: {
       messageThreadId: normalized.messageThreadId,
       conversationKey: normalized.conversationKey,
       locale,
-      text: "/ultrareview",
+      text: nativeCommand(normalized.text),
       files: [],
       workspaceOverride: cfg.resume?.workspacePath ?? cfg.workspacePath,
       disableRuntimeTimeout: cfg.disableRuntimeTimeout === true,
       abortSignal: context.abortSignal,
     });
 
-    const chunks = chunkReplyMessage(result.text);
+    const chunks = commandReplyChunks(context, result.text);
     await context.api.sendMessage(normalized.chatId, chunks[0]!);
     for (const chunk of chunks.slice(1)) {
       await context.api.sendMessage(normalized.chatId, chunk);
@@ -412,7 +418,7 @@ export async function handleLocalEngineCoreCommand(input: {
       abortSignal: context.abortSignal,
     });
 
-    const chunks = chunkReplyMessage(result.text);
+    const chunks = commandReplyChunks(context, result.text);
     await context.api.sendMessage(normalized.chatId, chunks[0]!);
     for (const chunk of chunks.slice(1)) {
       await context.api.sendMessage(normalized.chatId, chunk);

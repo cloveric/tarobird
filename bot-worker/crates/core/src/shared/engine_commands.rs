@@ -14,13 +14,17 @@ use tb_engine_kit::error_classification::{FailureCategory, classify_failure};
 use tb_js::string::{group_digits, to_fixed, trim};
 use tb_js::{AbortSignal, Res, Value, json, re};
 use tb_locale::{host_t, is_chinese_locale};
-use tb_media::message_renderer::chunk_reply_message;
 use tb_protocol::approval_mode::render_antigravity_legacy_command_unavailable;
 
 use super::{CommandMessage, Reply, turn_context};
 
 fn is_compact_command(text: &str) -> bool {
     re!(r"^\/compact(?:@\w+)?(?:\s|$)", "i").test(trim(text))
+}
+
+/// The command as the engine reads it, with what the reader wrote after it.
+fn native_command(text: &str) -> String {
+    re!(r"^(\/\w+)(?:@\w+)?").replace_with(trim(text), |found| found.at(1).to_ascii_lowercase())
 }
 
 fn is_ultrareview_command(text: &str) -> bool {
@@ -117,13 +121,6 @@ impl LocalEngineCommand {
         Ok(true)
     }
 
-    async fn send_chunks(&self, text: &str) -> Res {
-        for chunk in chunk_reply_message(text)? {
-            self.send(&chunk).await?;
-        }
-        Ok(())
-    }
-
     fn workspace(&self) -> Option<String> {
         self.resume_workspace.clone().or_else(|| self.workspace_path.clone())
     }
@@ -167,7 +164,7 @@ impl LocalEngineCommand {
         let claude = self.engine == Engine::Claude;
         let confirmed = Rc::new(Cell::new(false));
         let compacted: Res<String> = async {
-            let command = if claude { re!(r"^\/compact(?:@\w+)?", "i").replace(trim(&self.message.text), "/compact") } else { "/compact".to_owned() };
+            let command = if claude { native_command(&self.message.text) } else { "/compact".to_owned() };
             let seen = confirmed.clone();
             let observer = claude.then(|| {
                 event_sink(move |event| {
@@ -178,7 +175,7 @@ impl LocalEngineCommand {
             });
             let answer = self.native(&command, observer).await?;
             let text = self.compact_receipt(&answer, confirmed.get());
-            self.send_chunks(&text).await?;
+            self.send(&text).await?;
             Ok(text)
         }
         .await;
@@ -235,8 +232,8 @@ impl LocalEngineCommand {
             return self.refuse("ultrareview", &host_t!(self.locale, "/ultrareview 仅支持 Claude 引擎（Opus 4.7+）。"), "wrong-engine").await;
         }
         self.send(&host_t!(self.locale, "正在进行代码审查...")).await?;
-        let answer = self.native("/ultrareview", None).await?;
-        self.send_chunks(&answer).await?;
+        let answer = self.native(&native_command(&self.message.text), None).await?;
+        self.send(&answer).await?;
         self.audit("ultrareview", &answer, json!({})).await;
         Ok(true)
     }
@@ -250,7 +247,7 @@ impl LocalEngineCommand {
             Engine::Antigravity if self.antigravity_acp => "Antigravity",
             Engine::Claude => {
                 let answer = self.native("/context", None).await?;
-                self.send_chunks(&answer).await?;
+                self.send(&answer).await?;
                 self.audit("context", &answer, json!({})).await;
                 return Ok(true);
             }

@@ -247,7 +247,7 @@ type ClaudeStreamEvent = {
  * private guidance. */
 function hostCommand(input: CodexUserMessageInput): string | undefined {
   const text = input.text.trim();
-  return !input.files.length && /^\/(?:compact(?:\s[^]*)?|context|ultrareview)$/.test(text) ? text : undefined;
+  return !input.files.length && /^\/(?:(?:compact|ultrareview)(?:\s[^]*)?|context)$/.test(text) ? text : undefined;
 }
 
 /** The parts of a message. Plain text has none: it is no answer, no tool call and no tool result. */
