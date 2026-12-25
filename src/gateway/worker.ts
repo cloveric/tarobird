@@ -34,10 +34,10 @@ export async function createGatewayBridge(env: EnvSource) {
  return { stateDir: config.stateDir, bridge };
 }
 
-/** Standalone App worker. Shared runtime comes from core; all transport and
- * lifecycle capabilities belong to the App Gateway and its Hub supervisor. */
 const ignoreLogFailure = () => undefined;
 
+/** Standalone App worker. Shared runtime comes from core; all transport and
+ * lifecycle capabilities belong to the App Gateway and its Hub supervisor. */
 export async function runGatewayWorker(argv: string[]): Promise<void> {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { "state-dir": { type: "string" }, "bot-id": { type: "string" }, "hub-url": { type: "string" } } });
   if (positionals[0] !== "run" || !values["state-dir"] || !values["bot-id"] || !values["hub-url"]) throw new Error("gateway run requires state-dir, bot-id and hub-url");
