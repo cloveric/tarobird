@@ -243,6 +243,10 @@ type Turn = {
   text: string;
   usage: AdapterUsage | undefined;
   costUsd: number | undefined;
+  /** Its answer names the cost: what comes later is counted with the next turn. */
+  costTaken?: boolean;
+  /** The owner has declined an action. */
+  declined?: boolean;
   toolSeen: boolean;
   lastParentMessageId?: string;
   locale?: CodexUserMessageInput["locale"];
@@ -1928,7 +1932,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
 
       void promptPromise.then(
         async (response: PromptResponse) => {
-          await turn.eventChain;
+          await this.drainEvents(turn);
           if (turn.done) return;
           const reported = extractToolUsage((response as { usage?: unknown }).usage);
           if (command && !reported && response.stopReason === "end_turn" && !turn.stopRequested) {
@@ -1983,7 +1987,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
           });
         },
         async (error: unknown) => {
-          await turn.eventChain;
+          await this.drainEvents(turn);
           if (turn.done) return;
           const usage = this.mergeTurnUsage(turn, turn.usage);
           if (turn.stopRequested) {
@@ -2032,10 +2036,16 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       if (idle === 2) break;
       await new Promise((resolve) => setTimeout(resolve, COMMAND_POLL_MS));
     }
-    await turn.eventChain;
+    await this.drainEvents(turn);
+  }
+
+  /** Also waits for what is queued meanwhile. */
+  private async drainEvents(turn: Turn): Promise<void> {
+    for (let last: Promise<void> | undefined; last !== turn.eventChain;) await (last = turn.eventChain);
   }
 
   private mergeTurnUsage(turn: Turn, reported: AdapterUsage | undefined): AdapterUsage | undefined {
+    turn.costTaken = true;
     if (!reported && !turn.costUsd) return undefined;
     return {
       inputTokens: reported?.inputTokens ?? 0,
@@ -3070,6 +3080,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     // The amount is what the whole session has cost, in every process it ever had.
     // What work between two turns has cost comes with the next turn.
     turn.eventChain = turn.eventChain.then(async () => {
+      if (turn.costTaken) return;
       const recorded = await this.sessionUsage.recordResult({ sessionId, totalCostUsd: amount, freshLedger: worker.freshCostLedger });
       if (recorded.baselineSaved) worker.freshCostLedger = false;
       if (recorded.costUsd !== undefined) turn.costUsd = (turn.costUsd ?? 0) + recorded.costUsd;

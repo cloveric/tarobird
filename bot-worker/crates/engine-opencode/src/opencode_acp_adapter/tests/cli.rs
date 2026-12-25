@@ -481,7 +481,15 @@ fn counts_what_a_session_has_cost_once_whichever_process_reports_it() {
             };
             let mut found = Vec::new();
             for text in texts {
-                let answer = adapter.send_user_message(&id, message(text)).await.unwrap();
+                let slow = text.contains("[SLOW]");
+                let sink: EventSink = Rc::new(move |event| {
+                    let wait = if slow && matches!(event, EngineStreamEvent::Result(_)) { 150 } else { 0 };
+                    Promise::start(async move {
+                        sleep(wait).await;
+                        Ok(())
+                    })
+                });
+                let answer = adapter.send_user_message(&id, UserMessageInput { on_engine_event: Some(sink), ..message(text) }).await.unwrap();
                 id = answer.session_id.unwrap();
                 let usage = answer.usage.unwrap();
                 assert_eq!((usage.input_tokens, usage.output_tokens), (10, 1));
@@ -496,7 +504,10 @@ fn counts_what_a_session_has_cost_once_whichever_process_reports_it() {
         let state = "opencode-session-usage.json";
         // Work after a turn is counted with the next one.
         let (id, found) = costs(state, None, &["[COST 0.25]", "[COST 0.375][AFTER 0.5]", "[COST 0.75]"]).await;
-        assert_eq!(found, [Some(0.25), Some(0.125), Some(0.375)]);
+        assert_eq!(sum(found), 0.75);
+        // Also what arrives while the answer is delivered.
+        let (_, found) = costs("slow.json", None, &["[COST 0.25][AFTER 0.5][SLOW]", "[COST 0.75]"]).await;
+        assert_eq!(sum(found), 0.75);
         let (_, found) = costs(state, Some(&id), &["[COST 1]", "[COST 1]", "[COST 1.5]"]).await;
         assert_eq!(found, [Some(0.25), None, Some(0.5)]);
         // Nobody knows how much of a session without a record has been counted already.

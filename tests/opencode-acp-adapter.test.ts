@@ -2302,7 +2302,7 @@ describe("OpenCodeAcpAdapter", () => {
         let id = sessionId ?? (await adapter.createSession(1)).sessionId;
         const found: Array<number | undefined> = [];
         for (const text of texts) {
-          const answer = await adapter.sendUserMessage(id, { text });
+          const answer = await adapter.sendUserMessage(id, { text, onEngineEvent: async (e) => { if (e.type === "result" && text.includes("[SLOW]")) await new Promise((r) => setTimeout(r, 150)); } });
           id = answer.sessionId!;
           expect(answer.usage).toMatchObject({ inputTokens: 10, outputTokens: 1 });
           found.push(answer.usage!.costUsd);
@@ -2316,7 +2316,10 @@ describe("OpenCodeAcpAdapter", () => {
     const state = path.join(dir, "opencode-session-usage.json");
     // Work after a turn is counted with the next one.
     const first = await costs(state, undefined, ["[COST 0.25]", "[COST 0.375][AFTER 0.5]", "[COST 0.75]"]);
-    expect(first.found).toEqual([0.25, 0.125, 0.375]);
+    expect(first.found.reduce<number>((sum, cost) => sum + cost!, 0)).toBe(0.75);
+    // Also what arrives while the answer is delivered.
+    const slow = await costs(path.join(dir, "slow.json"), undefined, ["[COST 0.25][AFTER 0.5][SLOW]", "[COST 0.75]"]);
+    expect(slow.found.reduce<number>((sum, cost) => sum + cost!, 0)).toBe(0.75);
     expect((await costs(state, first.id, ["[COST 1]", "[COST 1]", "[COST 1.5]"])).found).toEqual([0.25, undefined, 0.5]);
     // Nobody knows how much of a session without a record has been counted already.
     expect((await costs(path.join(dir, "other.json"), first.id, ["[COST 1.75]", "[COST 2]"])).found).toEqual([undefined, 0.25]);

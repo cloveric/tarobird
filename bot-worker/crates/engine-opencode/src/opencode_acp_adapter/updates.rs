@@ -81,6 +81,9 @@ impl OpenCodeAcpAdapter {
         // What work between two turns has cost comes with the next turn.
         let (usage, worker, turn) = (self.0.session_usage.clone(), worker.clone(), turn.clone());
         turn.clone().events.then(async move {
+            if turn.cost_taken.get() {
+                return;
+            }
             let result = RecordResult {
                 session_id: &session_id,
                 workspace: None,

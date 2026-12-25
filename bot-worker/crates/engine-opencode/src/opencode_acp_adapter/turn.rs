@@ -62,6 +62,7 @@ struct Prompt {
 
 impl Worker {
     pub fn merge_turn_usage(turn: &Turn, reported: Option<AdapterUsage>) -> Option<AdapterUsage> {
+        turn.cost_taken.set(true);
         let cost_usd = turn.cost_usd.get().filter(|cost| *cost > 0.0);
         if reported.is_none() && cost_usd.is_none() {
             return None;
@@ -450,7 +451,7 @@ impl OpenCodeAcpAdapter {
         let (adapter, worker, native_id) = (self.clone(), worker.clone(), session_id.unwrap_or_else(|| session_key.to_owned()));
         spawn(async move {
             let answer = answer.await;
-            let _ = turn.events.current().await;
+            turn.events.drained().await;
             if let Ok(answer) = &answer
                 && prompt.command
                 && answer.str_prop("stopReason") == Some("end_turn")
@@ -518,7 +519,7 @@ impl OpenCodeAcpAdapter {
             }
             tokio::time::sleep(Duration::from_millis(COMMAND_POLL_MS)).await;
         }
-        let _ = turn.events.current().await;
+        turn.events.drained().await;
     }
 
     pub(super) fn reset_inactivity_watchdog(&self, worker: &Rc<Worker>, turn: &Rc<Turn>) {

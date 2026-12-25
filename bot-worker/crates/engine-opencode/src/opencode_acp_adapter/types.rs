@@ -59,6 +59,17 @@ impl Tail {
     pub fn current(&self) -> Promise<()> {
         self.0.borrow().clone()
     }
+
+    /// Also waits for what is queued meanwhile.
+    pub async fn drained(&self) {
+        loop {
+            let last = self.current();
+            let _ = last.clone().await;
+            if self.current().same(&last) {
+                return;
+            }
+        }
+    }
 }
 
 /// A timer that every update of a turn moves on. Only the deadline changes
@@ -269,6 +280,10 @@ pub struct Turn {
     pub text: RefCell<String>,
     pub usage: RefCell<Option<AdapterUsage>>,
     pub cost_usd: Cell<Option<f64>>,
+    /// Its answer names the cost: what comes later is counted with the next turn.
+    pub cost_taken: Cell<bool>,
+    /// The owner has declined an action.
+    pub declined: Cell<bool>,
     pub tool_seen: Cell<bool>,
     pub last_parent_message_id: RefCell<Option<String>>,
     pub locale: Option<Locale>,
@@ -300,6 +315,8 @@ impl Turn {
             text: RefCell::default(),
             usage: RefCell::default(),
             cost_usd: Cell::new(None),
+            cost_taken: Cell::new(false),
+            declined: Cell::new(false),
             tool_seen: Cell::new(false),
             last_parent_message_id: RefCell::default(),
             locale: input.locale,
