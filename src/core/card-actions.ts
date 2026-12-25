@@ -79,6 +79,8 @@ import type { CoreBridgeLike, CoreChannelLike, CoreSendOptions } from "./types.j
 type CoreApprovalChoice = "once" | "session" | "deny";
 
 type AskUserQuestionOption = {
+  /** Picked before the user answers. */
+  selected?: true;
   label: string;
   description?: string;
   preview?: string;
@@ -548,9 +550,10 @@ function renderCoreAskUserQuestionCard(input: {
     }));
     // Carry a rejected submit's picks back into the re-rendered form. Without
     // this the user has to redo every choice they already made just because one
-    // question was missed.
-    const selected = askFormSelectedValues(input.selections?.[askFormFieldName(index)])
-      .filter((value) => selectOptions.some((option) => option.value === value));
+    // question was missed. A new form starts with what the asker picked.
+    const selected = input.selections
+      ? askFormSelectedValues(input.selections[askFormFieldName(index)]).filter((value) => selectOptions.some((option) => option.value === value))
+      : question.options.flatMap((option, optionIndex) => option.selected ? [String(optionIndex)] : []);
     if (selectOptions.length) formElements.push({
       tag: question.multiSelect ? "multi_select_static" : "select_static",
       ...(channelProfile() === "gateway" ? {
@@ -820,6 +823,7 @@ function normalizeAskUserQuestions(toolInput: unknown, locale: Locale): AskUserQ
               label,
               ...(stringValue(optionObject?.description) ? { description: stringValue(optionObject?.description) } : {}),
               ...(stringValue(optionObject?.preview) ? { preview: stringValue(optionObject?.preview) } : {}),
+              ...(optionObject?.selected === true ? { selected: true as const } : {}),
             };
           })
           .filter((option): option is AskUserQuestionOption => option !== null)

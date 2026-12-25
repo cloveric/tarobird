@@ -7,7 +7,7 @@ const questionSchema = z.object({
   question: z.string(), header: z.string(), multiSelect: z.boolean(), required: z.boolean(), allowFreeText: z.boolean(),
   input: z.object({ kind: z.enum(["text", "multiline"]), placeholder: z.string().max(1000).optional(), prefill: z.string().max(16000).optional() }).optional(),
   minSelections: z.number().int().nonnegative().optional(), maxSelections: z.number().int().nonnegative().optional(),
-  options: z.array(z.object({ label: z.string(), description: z.string().optional(), preview: z.string().optional() })).max(100),
+  options: z.array(z.object({ label: z.string(), description: z.string().optional(), preview: z.string().optional(), selected: z.boolean().optional() })).max(100),
 });
 const formSchema = z.object({ version: z.literal(1), requestId: z.string(), questions: z.array(questionSchema).min(1).max(100), notice: z.string().optional() });
 export type Question = z.infer<typeof questionSchema>;

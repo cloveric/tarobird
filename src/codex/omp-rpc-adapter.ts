@@ -35,7 +35,7 @@ import {
   openOmpBridgeEndpoint, resolveOmpBridgeExtensionPath,
   type OmpBridgeApproveRequest, type OmpBridgeConnection, type OmpBridgeEndpoint,
 } from "./omp-bridge-host.js";
-import { parseOmpFormRequest } from "./omp-form.js";
+import { ompFieldAnswer, parseOmpFormRequest } from "./omp-form.js";
 import { OmpSessionStore } from "./omp-session-store.js";
 import { OmpRpcClient, OmpRpcCommandError, type OmpLaunchSpec, type OmpSpawn } from "./omp-rpc-client.js";
 import { ompExtensionUiNeedsResponse } from "./omp-rpc-protocol.js";
@@ -3467,17 +3467,19 @@ export class OmpRpcAdapter implements CodexAdapter {
         }
         const mappedQuestions = fields.map(field => {
           const isFreeTextOnly = field.kind === "text" || field.kind === "textarea" || field.kind === "number";
+          const title = piQuestionText(field.label, field.name);
           return {
-            header: field.header || field.name,
-            question: piQuestionText(field.label, field.name),
+            header: title,
+            question: field.context ?? title,
             multiSelect: field.kind === "checkbox",
-            allowFreeText: true,
+            allowFreeText: isFreeTextOnly || field.other === true,
             ...(!field.required ? { required: false as const } : {}),
             options: isFreeTextOnly
               ? []
               : field.options.map(opt => ({
                   label: piQuestionText(opt.label, opt.value),
                   ...(opt.description ? { description: opt.description } : {}),
+                  ...(opt.checked ? { selected: true as const } : {}),
                 })),
             ...(isFreeTextOnly ? {
               input: {
@@ -3502,40 +3504,12 @@ export class OmpRpcAdapter implements CodexAdapter {
           return;
         }
         const { answers } = extractAskResponseSelections(decision.updatedInput);
-        const data: Record<string, string | number | string[]> = {};
+        const data: Record<string, string | number | boolean | string[]> = {};
         fields.forEach((field, idx) => {
-          const pos = piQuestionSelection(decision.updatedInput, idx);
-          const qText = mappedQuestions[idx]!.question;
-          if (field.kind === "checkbox") {
-            if (pos) {
-              const vals = pos.options.map(i => field.options[i]?.value).filter((v): v is string => typeof v === "string");
-              if (pos.text?.trim()) vals.push(pos.text.trim());
-              data[field.name] = vals;
-            } else {
-              const raw = (answers[qText] ?? "").trim();
-              const parts = raw ? raw.split(",").map(p => p.trim()).filter(Boolean) : [];
-              data[field.name] = parts.map(part => field.options.find(o => o.label === part || o.value === part)?.value ?? part);
-            }
-          } else if (field.kind === "radio" || field.kind === "select") {
-            if (pos && pos.options.length > 0 && field.options[pos.options[0]!]) {
-              data[field.name] = field.options[pos.options[0]!]!.value;
-            } else if (pos?.text !== undefined && pos.text.trim()) {
-              data[field.name] = pos.text.trim();
-            } else {
-              const raw = (answers[qText] ?? "").trim();
-              const match = field.options.find(o => o.label === raw || o.value === raw);
-              if (match) data[field.name] = match.value;
-              else if (raw) data[field.name] = raw;
-            }
-          } else if (field.kind === "number") {
-            const raw = (pos?.text ?? answers[qText] ?? "").trim();
-            const num = Number(raw);
-            if (raw && Number.isFinite(num)) data[field.name] = num;
-            else if (raw) data[field.name] = raw;
-          } else {
-            const raw = pos?.text !== undefined ? pos.text : (answers[qText] ?? "");
-            data[field.name] = raw;
-          }
+          const value = ompFieldAnswer(field, piQuestionSelection(decision.updatedInput, idx), answers[mappedQuestions[idx]!.question] ?? "");
+          // omp fills in what is left out. A second control of the same name must not empty the first one's answer.
+          if (value === undefined || ((value === "" || Array.isArray(value) && value.length === 0) && Object.hasOwn(data, field.name))) return;
+          data[field.name] = value;
         });
         worker.client.sendExtensionUiResponse({ type: "extension_ui_response", id: req.id, data });
         return;

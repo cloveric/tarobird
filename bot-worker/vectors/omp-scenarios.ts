@@ -400,7 +400,12 @@ ask("fields and positions", { fields }, "form", [
   allow(selections({ options: [1] }, { options: [0, 2], text: " d " }, { text: " 42 " }, { text: "note " }, { text: "XL" }, { text: "" }, { options: [0] })),
   allow(selections({ options: [7] }, null, { text: "many" }, null, { options: [1] })), allow({ answers: { Env: "Prod", tags: "a, z", count: "1e3", notes: " keep ", size: "M", free: "f", auto: "x" } }), allow({ answers: { Env: "p", tags: "", count: "", size: "other" } }), allow({ answers: { count: "0x10" } }), allow({ answers: { count: "Infinity" } }), allow(), deny, fail,
 ]);
-ask("html", { title: "T", html: "<form><fieldset><legend>Place</legend><label><input type=radio name=p value=1> One</label><label><input type=radio name=p value=2> Two</label></fieldset><label for=n>Name</label><input id=n placeholder=who required></form>" }, "form", [allow(selections({ options: [0] }, { text: "Ada" })), allow({ answers: { Place: "Two", Name: "Bob" } })]);
+ask("html", { title: "T", html: "<form><fieldset><legend>Place</legend><label><input type=radio name=p value=1> One</label><label><input type=radio name=p value=2> Two</label></fieldset><label for=n>Name</label><input id=n name=n placeholder=who required></form>" }, "form", [allow(selections({ options: [0] }, { text: "Ada" })), allow({ answers: { Place: "Two", Name: "Bob" } })]);
+ask("a deck, a lone checkbox and a list", { html: "<form><p>Which findings?</p><booldeck yes=Fix><card name=a><p>Leak</p><p>Seen twice</p></card><card name=b><p>Typo</p></card></booldeck><label><input type=checkbox name=t value=run checked> Run the tests</label><select name=s><option value=m>M<option value=l selected>L</select><input type=radio name=n value=1><input type=radio name=n value=2><input name=n></form>" }, "form", [
+  allow(selections({ options: [0] }, { options: [] }, { options: [0] }, { options: [0], text: "XL" }, { options: [1] }, { text: "" })), allow(selections({ options: [1] }, { options: [1] }, { options: [] }, { options: [], text: "XL" }, { options: [], text: "3" }, null)),
+  allow({ answers: { "Which findings?\n\nSeen twice": "Fix", Typo: "No", "Run the tests": "Run the tests", s: "XL" } }),
+]);
+ask("a plan to approve", { title: 'Approve plan "Tidy" and start?\n\n**Tidy**\n1. Read\n2. Write', options: ["Approve and execute", "Refine plan"] }, "select", [allow(selections({ options: [0] })), allow({ answers: { "**Tidy**\n1. Read\n2. Write": "Refine plan" } })]);
 ask("nothing to fill in", { html: "<p>No fields</p>" }, "form", [allow()]);
 ask("unknown", { title: "x" }, "wizard", [allow()]);
 add({

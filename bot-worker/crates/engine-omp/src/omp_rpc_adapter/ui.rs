@@ -6,13 +6,13 @@ use tb_engine_api::{ApprovalDecision, ApprovalHandler, ApprovalRequest, Engine, 
 use tb_js::json::ValueExt;
 use tb_js::string::len16;
 use tb_js::timer::set_timeout;
-use tb_js::{AbortController, AbortSignal, Map, Res, Value, number, obj};
+use tb_js::{AbortController, AbortSignal, Map, Res, Value, obj};
 
 use super::config::HumanWait;
 use super::types::Worker;
 use super::wire::{AskResponse, extract_ask_response_selections, filled};
 use super::*;
-use crate::omp_form::{OmpFieldKind, OmpParsedFormField, parse_omp_form_request};
+use crate::omp_form::{OmpFieldKind, OmpParsedFormField, omp_field_answer, parse_omp_form_request};
 use crate::omp_rpc_protocol::omp_extension_ui_needs_response;
 use tb_engine_pi::pi_question_identity::{PiQuestionSelection, pi_label_answer, pi_question_selection, pi_question_text};
 use tb_engine_pi::pi_turn_mapper::pi_question_with_detail;
@@ -256,8 +256,11 @@ impl Dialog {
         let response = extract_ask_response_selections(input.as_ref());
         let mut data = Map::new();
         for (index, field) in fields.iter().enumerate() {
-            let label = response.answer(pi_question_text(&field.label, &field.name)).unwrap_or_default();
-            if let Some(answer) = field_answer(field, pi_question_selection(input.as_ref(), index), label) {
+            let raw = response.answer(shown_question(field)).unwrap_or_default();
+            let Some(answer) = omp_field_answer(field, pi_question_selection(input.as_ref(), index).as_ref(), raw) else { continue };
+            // omp fills in what is left out. A second control of the same name must not empty the first one's answer.
+            let empty = answer.as_str().is_some_and(str::is_empty) || answer.as_array().is_some_and(Vec::is_empty);
+            if !empty || !data.contains_key(&field.name) {
                 data.insert(field.name.clone(), answer);
             }
         }
@@ -301,16 +304,16 @@ impl QuestionAnswer {
     }
 }
 
-fn is_free_text(kind: OmpFieldKind) -> bool {
-    matches!(kind, OmpFieldKind::Text | OmpFieldKind::Textarea | OmpFieldKind::Number)
-}
-
 /// One field of a form as a question of the card.
 fn shown_field(field: &OmpParsedFormField) -> Value {
     let text = |text: &Option<String>| text.clone().filter(|text| !text.is_empty());
-    let free_text = is_free_text(field.kind);
+    let free_text = field.kind.is_free_text();
     let options = field.options.iter().filter(|_| !free_text).map(|option| {
-        obj! { "label": pi_question_text(&option.label, &option.value), "description" ?: text(&option.description) }
+        obj! {
+            "label": pi_question_text(&option.label, &option.value),
+            "description" ?: text(&option.description),
+            "selected" ?: option.checked.then_some(true),
+        }
     });
     let input = free_text.then(|| {
         obj! {
@@ -320,45 +323,18 @@ fn shown_field(field: &OmpParsedFormField) -> Value {
         }
     });
     obj! {
-        "header": text(&field.header).unwrap_or_else(|| field.name.clone()),
-        "question": pi_question_text(&field.label, &field.name),
+        "header": pi_question_text(&field.label, &field.name),
+        "question": shown_question(field),
         "multiSelect": field.kind == OmpFieldKind::Checkbox,
-        "allowFreeText": true,
+        "allowFreeText": free_text || field.other,
         "required" ?: (!field.required).then_some(false),
         "options": options.collect::<Vec<_>>(),
         "input" ?: input,
     }
 }
 
-/// The value of one form field; `None` leaves it out.
-fn field_answer(field: &OmpParsedFormField, position: Option<PiQuestionSelection>, label: &str) -> Option<Value> {
-    let value_at = |index: &usize| field.options.get(*index).map(|option| option.value.clone());
-    let value_of = |text: &str| field.options.iter().find(|option| option.label == text || option.value == text).map(|option| option.value.clone());
-    let own_text = |position: &PiQuestionSelection| position.text.as_deref().map(trim).filter(|text| !text.is_empty()).map(str::to_owned);
-    let raw = trim(label);
-    let not_empty = |text: &str| Some(text.to_owned()).filter(|text| !text.is_empty());
-    match field.kind {
-        OmpFieldKind::Checkbox => {
-            let values: Vec<String> = match &position {
-                Some(position) => position.options.iter().filter_map(value_at).chain(own_text(position)).collect(),
-                None => {
-                    let parts = raw.split(',').map(trim).filter(|part| !part.is_empty());
-                    parts.map(|part| value_of(part).unwrap_or_else(|| part.to_owned())).collect()
-                }
-            };
-            Some(Value::from(values))
-        }
-        OmpFieldKind::Radio | OmpFieldKind::Select => {
-            let picked = position.as_ref().and_then(|position| position.options.first().and_then(value_at).or_else(|| own_text(position)));
-            picked.or_else(|| value_of(raw)).or_else(|| not_empty(raw)).map(Value::from)
-        }
-        OmpFieldKind::Number => {
-            let text = position.and_then(|position| position.text);
-            let raw = text.as_deref().map_or(raw, trim);
-            not_empty(raw).map(|raw| Some(number::from_text(&raw)).filter(|number| number.is_finite()).map_or_else(|| raw.into(), Value::from))
-        }
-        _ => Some(Value::from(position.and_then(|position| position.text).unwrap_or_else(|| label.to_owned()))),
-    }
+fn shown_question(field: &OmpParsedFormField) -> &str {
+    field.context.as_deref().unwrap_or_else(|| pi_question_text(&field.label, &field.name))
 }
 
 impl OmpRpcAdapter {

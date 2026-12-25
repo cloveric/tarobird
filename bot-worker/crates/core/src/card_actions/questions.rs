@@ -12,6 +12,8 @@ use super::form_value::string_value;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct QuestionOption {
+    /// Picked before the user answers.
+    pub selected: bool,
     pub label: String,
     pub description: Option<String>,
     pub preview: Option<String>,
@@ -50,7 +52,14 @@ impl Question {
         let options: Vec<Value> = self
             .options
             .iter()
-            .map(|option| obj! { "label": option.label.as_str(), "description" ?: option.description.as_deref(), "preview" ?: option.preview.as_deref() })
+            .map(|option| {
+                obj! {
+                    "label": option.label.as_str(),
+                    "description" ?: option.description.as_deref(),
+                    "preview" ?: option.preview.as_deref(),
+                    "selected" ?: option.selected.then_some(true),
+                }
+            })
             .collect();
         obj! {
             "question": self.question.as_str(),
@@ -93,11 +102,12 @@ pub(super) fn render_approval_engine_label(engine: Option<Engine>) -> &'static s
 
 fn normalize_option(option: &Value) -> Option<QuestionOption> {
     if let Some(label) = option.as_str() {
-        return (!label.is_empty()).then(|| QuestionOption { label: label.to_owned(), description: None, preview: None });
+        return (!label.is_empty()).then(|| QuestionOption { selected: false, label: label.to_owned(), description: None, preview: None });
     }
     let object = option.as_object()?;
     let text = |key: &str| string_value(object.get(key)).map(str::to_owned);
-    Some(QuestionOption { label: text("label").or_else(|| text("value"))?, description: text("description"), preview: text("preview") })
+    let label = text("label").or_else(|| text("value"))?;
+    Some(QuestionOption { selected: option.bool_prop("selected") == Some(true), label, description: text("description"), preview: text("preview") })
 }
 
 fn normalize_input(input: &Value) -> Option<QuestionInput> {
@@ -451,8 +461,11 @@ fn push_question(form_elements: &mut Vec<Value>, input: &QuestionCard, question:
             .collect();
         // Carry a rejected submit's picks back into the re-rendered form.
         // Without this the user has to redo every choice they already made just
-        // because one question was missed.
-        let mut selected = selected_values(input.selections.and_then(|selections| selections.get(&field_name(index))));
+        // because one question was missed. A new form starts with what the asker picked.
+        let mut selected = match input.selections {
+            Some(selections) => selected_values(selections.get(&field_name(index))),
+            None => question.options.iter().enumerate().filter(|(_, option)| option.selected).map(|(position, _)| position.to_string()).collect(),
+        };
         selected.retain(|value| (0..question.options.len()).any(|position| position.to_string() == *value));
         let (tag, placeholder) =
             if question.multi_select { ("multi_select_static", host_t!(locale, "可多选")) } else { ("select_static", host_t!(locale, "请选择一项")) };
