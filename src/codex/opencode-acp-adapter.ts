@@ -2114,6 +2114,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     turn.approvals.abort(reason);
     if (turn.commandRuns) {
       // Nothing waits for an answer that `session/cancel` could end; closing the session ends its work.
+      void this.sealAllOpenSubagents(worker, "stopped");
       this.settleTurn(turn, withFailedTurnUsage(reason, this.mergeTurnUsage(turn, turn.usage)));
       void this.closeWorker(worker, reason, killOptions);
       return;

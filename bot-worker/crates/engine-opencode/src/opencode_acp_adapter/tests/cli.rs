@@ -424,6 +424,11 @@ fn shows_a_commands_answer_in_its_own_turn_and_stops_the_command() {
             sessions.arr_prop("closedSessions").is_some_and(|closed| closed.iter().any(|closed| closed == &*id))
         })
         .await;
+        // Its child ends in the card of the command, not in one of its own.
+        let scoped = events.of("scoped");
+        let last = scoped.last().unwrap();
+        assert_eq!(last.get("event"), Some(&json!({ "type": "scope_status", "status": "stopped" })));
+        assert_eq!(last.get("detached"), None);
         assert!(say(&adapter, &id, "after").await.contains("echo:after"));
         assert!(events.of("task_notification").is_empty());
         adapter.destroy().await.unwrap();

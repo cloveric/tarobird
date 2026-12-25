@@ -544,6 +544,7 @@ impl OpenCodeAcpAdapter {
         turn.approvals.abort_with(reason.clone());
         if turn.command_runs.get() {
             // Nothing waits for an answer that `session/cancel` could end; closing the session ends its work.
+            drop(worker.seal_all_open_subagents(SubagentStatus::Stopped));
             let usage = Worker::usage_so_far(turn);
             worker.fail_turn(turn, reason.clone(), usage.as_ref());
             self.close_worker(worker, Some(reason), Some(grace_ms));

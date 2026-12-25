@@ -424,7 +424,7 @@ rl.on("line", async (line) => {
         return;
       }
       if (firstBlockText.startsWith("/forever")) {
-        commandRuns.add(s.sessionId); endPrompt(); return;
+        childStatus("ses_d", "endless", "running"); commandRuns.add(s.sessionId); endPrompt(); return;
       }
       if (text.includes("[SHOW_PROMPT]")) {
         say(JSON.stringify(params.prompt)); endPrompt(); return;

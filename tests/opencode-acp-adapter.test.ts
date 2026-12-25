@@ -462,7 +462,7 @@ rl.on("line", async (line) => {
         return;
       }
       if (firstBlockText.startsWith("/forever")) {
-        commandRuns.add(s.sessionId); endPrompt(); return;
+        childStatus("ses_d", "endless", "running"); commandRuns.add(s.sessionId); endPrompt(); return;
       }
       if (text.includes("[SHOW_PROMPT]")) {
         say(JSON.stringify(params.prompt)); endPrompt(); return;
@@ -2194,6 +2194,10 @@ describe("OpenCodeAcpAdapter", () => {
       await expect(running).rejects.toBeInstanceOf(EngineTurnCancelledError);
       expect(Date.now() - stoppedAt).toBeLessThan(1_000);
       await expect.poll(async () => JSON.parse(await readFile(path.join(dir, "mock-sessions.json"), "utf8")).closedSessions).toContain(id);
+      // Its child ends in the card of the command, not in one of its own.
+      const last = events.filter((e) => e.type === "scoped").at(-1);
+      expect(last).toMatchObject({ event: { type: "scope_status", status: "stopped" } });
+      expect(last).not.toHaveProperty("detached");
       expect((await adapter.sendUserMessage(id, { text: "after" })).text).toContain("echo:after");
       expect(events.filter((e) => e.type === "task_notification")).toEqual([]);
     } finally {
