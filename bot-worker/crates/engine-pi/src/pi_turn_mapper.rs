@@ -3,8 +3,9 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 
 use tb_engine_api::{AdapterUsage, EngineStreamEvent, Locale, TextEvent, ToolProgress, ToolResult, ToolUse};
+use tb_engine_kit::turn_instructions::without_private_instructions;
 use tb_engine_kit::turn_retry::engine_retry_reason;
-use tb_js::json::{ValueExt, stringify, to_text};
+use tb_js::json::{ValueExt, parse, stringify, to_text};
 use tb_js::string::{head16, len16, trim};
 use tb_js::time::now_ms;
 use tb_js::{JsError, Value, fs, hash, json, obj, path, re};
@@ -22,6 +23,43 @@ pub fn pi_message_text(message: Option<&Value>) -> String {
         Some(Value::Array(blocks)) => blocks.iter().filter(|block| block.str_prop("type") == Some("text")).filter_map(|block| block.str_prop("text")).collect(),
         _ => String::new(),
     }
+}
+
+/// What a message says to the owner: never what the Host put before the text they sent.
+fn shown_text(message: &Value) -> String {
+    let text = pi_message_text(Some(message));
+    if message.str_prop("role") == Some("user") { without_private_instructions(&text).to_owned() } else { text }
+}
+
+/// An entry for a file that leaves the Host, without what the Host put before
+/// the text the owner sent.
+pub fn pi_entry_as_sent(mut entry: Value) -> Value {
+    let message = entry.get_mut("message").filter(|message| message.str_prop("role") == Some("user"));
+    match message.and_then(|message| message.get_mut("content")) {
+        Some(Value::String(text)) => *text = without_private_instructions(text).to_owned(),
+        Some(Value::Array(blocks)) => {
+            for block in blocks.iter_mut().filter(|block| block.str_prop("type") == Some("text")) {
+                if let Some(Value::String(text)) = block.get_mut("text") {
+                    *text = without_private_instructions(text).to_owned();
+                }
+            }
+        }
+        _ => {}
+    }
+    entry
+}
+
+/// The page Pi's HTML export wrote, with every message as it was sent. Pi
+/// keeps the session in it as base64 JSON.
+pub fn pi_export_as_sent(html: &str) -> Option<String> {
+    let (before, rest) = html.split_once("<script id=\"session-data\" type=\"application/json\">")?;
+    let (data, after) = rest.split_once("</script>")?;
+    let mut session = parse(&String::from_utf8_lossy(&hash::from_base64(data))).ok()?;
+    for entry in session.get_mut("entries")?.as_array_mut()? {
+        *entry = pi_entry_as_sent(entry.take());
+    }
+    let open = &html[before.len()..html.len() - rest.len()];
+    Some(format!("{before}{open}{}</script>{after}", hash::base64(stringify(&session))))
 }
 
 pub fn is_pi_assistant_message(message: Option<&Value>) -> bool {
@@ -597,7 +635,7 @@ fn entry_preview(entry: &Value) -> String {
     let command = message.filter(|message| message.str_prop("role") == Some("bashExecution")).and_then(|message| message.str_prop("command"));
     let raw = match (command, message, entry.str_prop("summary"), entry.str_prop("type")) {
         (Some(command), ..) => format!("!{command}"),
-        (None, Some(message), ..) => Some(pi_message_text(Some(message))).filter(|text| !text.is_empty()).unwrap_or_else(|| failed_reply_preview(message)),
+        (None, Some(message), ..) => Some(shown_text(message)).filter(|text| !text.is_empty()).unwrap_or_else(|| failed_reply_preview(message)),
         (_, _, Some(summary), _) => summary.to_owned(),
         (.., Some("model_change")) => format!("{}/{}", text("provider"), text("modelId")),
         (.., Some("thinking_level_change")) => text("thinkingLevel"),
@@ -654,5 +692,5 @@ pub fn pi_native_tree(data: &Value) -> PiNativeTree {
 pub fn pi_user_entry_text(data: &Value, entry_id: &str) -> Option<String> {
     let entry = tree_nodes(data).iter().filter_map(|node| node.prop("entry")).find(|entry| entry.str_prop("id") == Some(entry_id))?;
     let message = entry.prop("message").filter(|message| message.str_prop("role") == Some("user"))?;
-    Some(pi_message_text(Some(message)))
+    Some(shown_text(message))
 }
