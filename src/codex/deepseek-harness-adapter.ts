@@ -28,6 +28,7 @@ import type {
   EngineApprovalDecision,
   EngineApprovalRequest,
   EngineContextUsage,
+  EngineSideSession,
   EngineStreamEvent,
   EngineTask,
   EngineTaskControlResult,
@@ -53,6 +54,7 @@ import { detectImageMediaTypeFromFile, normalizeImageFileName } from "../runtime
 import { renderPrivateTurnInstructions } from "./turn-instructions.js";
 import { DeepSeekHarnessRunFailure, safeDeepSeekFailureMessage } from "./deepseek-harness-failure.js";
 import type { DeepSeekAppToolBinding } from "./deepseek-app-tools.js";
+import type { DeepSeekTitleReply, DeepSeekTitleRequest } from "./deepseek-title.js";
 
 export const DEEPSEEK_HARNESS_TURN_TIMEOUT_MS = 6 * 60 * 60_000;
 export const DEEPSEEK_HARNESS_INACTIVITY_TIMEOUT_MS = ENGINE_DEFAULT_INACTIVITY_TIMEOUT_MS;
@@ -74,6 +76,8 @@ export interface DeepSeekHarnessGateway {
   cancelPrompt?(sessionId: string, sourceRpcId: string): Promise<import("./deepseek-app-tools.js").DeepSeekPromptStop>;
   steerPrompt?(input: import("./deepseek-app-tools.js").DeepSeekSteerInput): Promise<import("./deepseek-app-tools.js").DeepSeekPromptSteer>;
   pauseGoalForBudget?(input: import("./deepseek-app-tools.js").DeepSeekBudgetPauseInput): Promise<import("./deepseek-app-tools.js").DeepSeekBudgetPause>;
+  /** One model call without tools or a session, made by the running Harness. */
+  writeTitle?(input: DeepSeekTitleRequest, signal: AbortSignal): Promise<DeepSeekTitleReply>;
   connect(handlers: DeepSeekHarnessProtocolHandlers): Promise<void>;
   request(method: string, payload: unknown, signal?: AbortSignal): Promise<unknown>;
   respond(rpcId: string, value: unknown, signal?: AbortSignal): Promise<{ accepted: boolean; reason?: string }>;
@@ -391,6 +395,8 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
   private transportRecoveryBarrier: TransportRecoveryBarrier | undefined;
   private recoveringTransport = false;
   private destroyed = false;
+  /** Ends a title call that is running when the adapter goes away. */
+  private readonly retiring = new AbortController();
 
   private readonly searchMcpEnabled: boolean;
 
@@ -1236,12 +1242,53 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     }
   }
 
+  titleCapability(): boolean { return !!this.gateway.writeTitle; }
+
+  /**
+   * A title is one call of the Harness's own `llm` service, made inside the
+   * Harness this Bot already uses: no session is created, read into the model
+   * or written, and no tool is listed. See `deepseek-title.ts`.
+   */
+  async openTitleSession(input: { sourceSessionId: string; workspaceOverride?: string; abortSignal?: AbortSignal }): Promise<EngineSideSession> {
+    if (!this.gateway.writeTitle) throw new Error("unsupported");
+    const signal = input.abortSignal ? AbortSignal.any([input.abortSignal, this.retiring.signal]) : this.retiring.signal;
+    using _operation = this.useHarness();
+    await this.ensureOperational(signal);
+    // The Harness prefers the model its log names for this conversation. This one
+    // serves a conversation that has not been loaded since the Harness started.
+    const { model: configured } = await this.loadRuntimeConfiguration();
+    const chosen = configured?.provider && configured.model ? configured
+      : configured?.model ? undefined : await this.loadHostDefaultModel(signal);
+    const route = chosen?.provider && chosen.model ? { provider: chosen.provider, model: chosen.model } : undefined;
+    signal.throwIfAborted();
+    const closed = new AbortController();
+    let asked = false;
+    return {
+      nativeId: `deepseek-title-${randomUUID()}`,
+      dispose: async () => { closed.abort(); },
+      // Only the text is sent. Attachments, App tools and turn instructions have no place in this call.
+      send: async turn => {
+        if (asked || closed.signal.aborted) throw new Error("failed");
+        asked = true;
+        using _call = this.useHarness();
+        const reply = await this.gateway.writeTitle!(
+          { sessionId: input.sourceSessionId, text: turn.text, ...(route ? { route } : {}) },
+          AbortSignal.any([turn.abortSignal, closed.signal, this.retiring.signal]),
+        );
+        if (reply.outcome === "unsupported") throw new Error("unsupported");
+        if (reply.outcome === "failed") throw withFailedTurnUsage(new Error("failed"), reply.usage);
+        return { text: reply.text, ...(reply.usage ? { usage: reply.usage } : {}) };
+      },
+    };
+  }
+
   async destroy(): Promise<void> {
     this.cachedQuota = undefined;
     if (this.destroyed) {
       return;
     }
     this.destroyed = true;
+    this.retiring.abort();
     this.cancelIdleCheck();
     for (const abort of [...this.quotaAborts]) {
       abort.abort();

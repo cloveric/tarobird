@@ -38,12 +38,13 @@ Engines as they report today, read from each adapter's declared side ability:
 | Kimi | cannot | Not concurrent; tools enforced read-only, not absent; stored, then deleted |
 | OpenCode | cannot | Tools enforced read-only, not absent; stored, then deleted |
 | Pi | can | Its own tool-free call in a separate process: `pi-conversation-title-2026-12-25.md` |
-| DeepSeek and engines without a side | cannot | No side conversation |
+| DeepSeek (Harness) | can | One call of the Harness's own model service with no tools and no session: `deepseek-conversation-title-2026-12-25.md` |
+| Engines without a side | cannot | No side conversation |
 
 The reporting change itself made no further engine able to write titles, and
 did not loosen the test, tools, permissions, the budget rule or session
-handling. Pi and Codex were added afterwards, each by a call of its own that
-meets the same conditions without a side conversation.
+handling. Pi, Codex and DeepSeek were added afterwards, each by a call of its
+own that meets the same conditions without a side conversation.
 
 ## What the App shows
 

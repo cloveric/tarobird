@@ -21,6 +21,7 @@ import { killProcessTree } from "./process-tree.js";
 import { deepseekParentGuardEnvironment } from "./deepseek-parent-guard.js";
 import { createDeepSeekOfficeFontPatch, deepSeekOfficeToolTimeout, DEEPSEEK_OFFICE_TOOL_TIMEOUT_MS, macOfficeFontDirectories, readDeepSeekOfficeConfig } from "./deepseek-office-fonts.js";
 import { DeepSeekAppTools, type DeepSeekAppToolBinding } from "./deepseek-app-tools.js";
+import type { DeepSeekTitleReply, DeepSeekTitleRequest } from "./deepseek-title.js";
 import type { DeepSeekConfigSource } from "../state/deepseek-config-source.js";
 import { DeepSeekDesktopSourceError } from "../runtime/deepseek-config-source.js";
 import { prepareDeepSeekHarnessPrivateProfile } from "./deepseek-harness-profile.js";
@@ -203,6 +204,12 @@ export class DeepSeekHarnessHost {
   }
   async pauseGoalForBudget(input: import("./deepseek-app-tools.js").DeepSeekBudgetPauseInput) {
     return await this.appTools?.pauseGoalForBudget(input) ?? { outcome: "unsupported" as const };
+  }
+
+  /** One model call without tools or a session. No pipe to the Harness means it cannot be made here. */
+  async writeTitle(input: DeepSeekTitleRequest, signal: AbortSignal): Promise<DeepSeekTitleReply> {
+    await this.ensureReady(false);
+    return await this.appTools?.writeTitle(input, signal) ?? { outcome: "unsupported" };
   }
 
   async respond(rpcId: string, value: unknown, signal?: AbortSignal): Promise<{ accepted: boolean; reason?: string }> {

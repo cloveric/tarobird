@@ -2843,6 +2843,14 @@ and the existing network/run/delete suites listed in that audit.
   with only the title text. Shared budget, turn-limit, deferral and usage
   rules. No CLI change. Tests: `app-server-title-session`.
   [Call, limits and verification](client/codex-conversation-title-2026-12-25.md).
+- DeepSeek conversation titles (2026-12-25): the Harness has no side
+  conversation, so `DeepSeekHarnessAdapter.openTitleSession` sends the excerpts
+  over the private pipe (`DeepSeekAppTools.writeTitle`) and the plugin makes one
+  `llm` call in the running Harness (`src/codex/deepseek-title.ts`): no tools,
+  no session, nothing appended. The loaded conversation's model, else the Bot's.
+  Shared budget, turn-limit, deferral and usage rules. No CLI change. Tests:
+  `deepseek-title`.
+  [Call, limits and verification](client/deepseek-conversation-title-2026-12-25.md).
 - Conversation draft previews (2026-10-16): `DraftPreview.tsx` projects the
   existing host-scoped `ClientCache` drafts into desktop and phone list rows.
   Draft text takes precedence over activity; attachment/quote-only drafts have
