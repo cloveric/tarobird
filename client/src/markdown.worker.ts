@@ -2,7 +2,7 @@ import { MarkdownDependencyError, parseMarkdownChunks, type MarkdownDependency }
 import { markdownPlainText } from "./markdown-plain-text.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
-export type MarkdownWorkerRequest = { id: number; text: string; unavailable?: MarkdownDependency[] };
+export type MarkdownWorkerRequest = { id: number; text: string; unavailable?: MarkdownDependency[]; lineBreaks?: true };
 export type MarkdownWorkerChunk = { fingerprint: string; serialized: string };
 /** Readable-copy conversion. A separate request shape and a separate Worker
  * instance (message-plain-text.ts): rendering requests, replies and the shared
@@ -19,14 +19,14 @@ async function fingerprint(serialized: string): Promise<string> {
   }
   return bytesToHex(sha256(bytes));
 }
-async function render({ id, text, unavailable }: MarkdownWorkerRequest): Promise<void> {
+async function render({ id, text, unavailable, lineBreaks }: MarkdownWorkerRequest): Promise<void> {
   let result: MarkdownWorkerResult;
   const used = new Set<MarkdownDependency>();
   try {
     // Fingerprint the cleaned output, not source spans: a reference definition
     // at the end can change a tree near the start. UI can retain the parsed
     // tree and a small key instead of its full JSON transport copy as well.
-    const serialized = await parseMarkdownChunks(text, { unavailable, used }), chunks: MarkdownWorkerChunk[] = [];
+    const serialized = await parseMarkdownChunks(text, { unavailable, used, lineBreaks }), chunks: MarkdownWorkerChunk[] = [];
     // Bound the extra encoding/digest buffers for large documents, rather than
     // submitting every chunk to the native provider simultaneously.
     for (let offset = 0; offset < serialized.length; offset += 8) {

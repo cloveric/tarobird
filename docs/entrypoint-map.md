@@ -3592,6 +3592,15 @@ and the existing network/run/delete suites listed in that audit.
   Unicode URL letters, encoded punctuation and code retain their meaning.
   Question cards share this parser. Tests: `client/tests/markdown-links.test.ts`
   and browser `markdown`. [Link boundary verification](client/markdown-link-boundaries-2026-11-05.md).
+  `markdown-line-breaks.ts` keeps a single typed line ending (Shift+Enter) as a
+  line break in text a person wrote: `Content.tsx` and `RichMessagePreview.tsx`
+  pass `lineBreaks` for non-Bot text, in the bubble, a rejected-steering record
+  and a quoted preview. It runs on the syntax tree, so paragraphs, list items,
+  quotes, emphasis and links keep their Markdown, a Markdown hard break is not
+  doubled, and code is untouched. Bot replies keep their own path and layout.
+  The two renderings are cached separately. App rendering only; stored text,
+  copied text and CLI output stay unchanged. Tests:
+  `client/tests/markdown-line-breaks.test.ts`, browser `message-line-breaks`.
   ES-module Worker chunks
   are included in the offline precache. Browser tests: `markdown-dependencies`, `markdown`,
   `markdown-worker-lifecycle`, `markdown-recovery`, `markdown-recovery-app`,

@@ -3,7 +3,7 @@ import type { MarkdownDependency } from "./markdown-parser.js";
 
 type Deliver = (chunks: MarkdownWorkerChunk[] | undefined) => void;
 type Owner = { alive: boolean; failures: number; isolated: boolean; latest?: Job; dependency?: MarkdownDependency };
-type Job = { owner: number; state: Owner; id: number; text: string; valid: () => boolean; deliver: Deliver };
+type Job = { owner: number; state: Owner; id: number; text: string; lineBreaks: boolean; valid: () => boolean; deliver: Deliver };
 // One shared worker and at most one queued revision per mounted document.
 let worker: Worker | undefined, sequence = 0, current: Job | undefined;
 const waiting = new Map<number, Job>(), deferred = new Map<number, Job>();
@@ -114,21 +114,22 @@ function drain() {
       active.onmessageerror = () => { if (worker === active) fail(); };
     } catch { fail(true); return; }
   }
-  const active = worker, request: MarkdownWorkerRequest = { id: job.id, text: job.text, unavailable: [...unavailable] };
+  const active = worker, request: MarkdownWorkerRequest = { id: job.id, text: job.text, unavailable: [...unavailable], ...(job.lineBreaks ? { lineBreaks: true as const } : {}) };
   try {
     active.postMessage(request);
     timeout = setTimeout(() => { if (worker === active && current?.id === job.id) fail(); }, 15_000);
   } catch { fail(); }
 }
-export function createMarkdownJob(): { update: (text: string, deliver: Deliver) => void; retry: () => void; dispose: () => void } {
+export function createMarkdownJob(): { update: (text: string, deliver: Deliver, lineBreaks?: boolean) => void; retry: () => void; dispose: () => void } {
   const owner = ++sequence, state: Owner = { alive: true, failures: 0, isolated: false };
   let revision = 0, generation = 0, deliveredRevision = 0;
-  function update(text: string, deliver: Deliver) {
+  function update(text: string, deliver: Deliver, lineBreaks = false) {
     if (!state.alive) return;
-    if (state.latest && !text.startsWith(state.latest.text)) generation++;
+    // The same text parsed with other line handling is a replacement, never a prefix.
+    if (state.latest && (state.latest.lineBreaks !== lineBreaks || !text.startsWith(state.latest.text))) generation++;
     const epoch = generation;
     const version = ++revision, valid = () => state.alive && version === revision;
-    const job: Job = { owner, state, id: ++sequence, text, valid, deliver: chunks => {
+    const job: Job = { owner, state, id: ++sequence, text, lineBreaks, valid, deliver: chunks => {
       // Faster streaming must not starve completed formatting until the entire
       // answer ends. A successful prefix may advance the display while its
       // append-only successor parses. Replacements, failures and disposed

@@ -49,8 +49,8 @@ const TreeChunk = memo(function TreeChunk({ chunk, preview }: { chunk: Chunk; pr
   const tree = useMemo(() => annotateBotReferences(chunk.tree, labels), [chunk.tree, labels]);
   return <div className="markdown-chunk">{toJsxRuntime(tree, { Fragment, jsx, jsxs, components: preview ? previewComponents : components, ignoreInvalidStyle: true }) as ReactElement}</div>;
 });
-function WorkerMarkdown({ text, preview }: { text: string; preview?: boolean }) {
-  const [initial] = useState(() => cachedMarkdown(text));
+function WorkerMarkdown({ text, preview, lineBreaks = false }: { text: string; preview?: boolean; lineBreaks?: boolean }) {
+  const [initial] = useState(() => cachedMarkdown(text, lineBreaks));
   const job = useRef<ReturnType<typeof createMarkdownJob> | null>(null); const previous = useRef<Chunk[]>(initial ?? []);
   const paintFrame = useRef<number | undefined>(undefined), shown = useRef(initial?.length ?? 0), paintRevision = useRef(0);
   const [chunks, setChunks] = useState<Chunk[]>(initial ?? []), [failed, setFailed] = useState(false);
@@ -58,12 +58,12 @@ function WorkerMarkdown({ text, preview }: { text: string; preview?: boolean }) 
   useEffect(() => { const active = createMarkdownJob(); job.current = active; return () => { active.dispose(); job.current = null; cancelPaint(); }; }, []);
   useEffect(() => {
     // A remount of an already-parsed text needs no worker round trip.
-    if (previous.current.length && shown.current === previous.current.length && cachedMarkdown(text) === previous.current) return;
+    if (previous.current.length && shown.current === previous.current.length && cachedMarkdown(text, lineBreaks) === previous.current) return;
     job.current!.update(text, (data) => {
       cancelPaint();
       if (!data) { setFailed(true); return; }
       const next = data.map(({ fingerprint, serialized }, index) => previous.current[index]?.fingerprint === fingerprint ? previous.current[index] : { fingerprint, tree: JSON.parse(serialized) as Root });
-      previous.current = next; rememberMarkdown(text, next);
+      previous.current = next; rememberMarkdown(text, next, lineBreaks);
       const revision = paintRevision.current;
       const publish = () => {
         if (revision !== paintRevision.current || !job.current) return;
@@ -75,8 +75,8 @@ function WorkerMarkdown({ text, preview }: { text: string; preview?: boolean }) 
         paintFrame.current = shown.current < next.length ? requestAnimationFrame(publish) : undefined;
       };
       publish();
-    });
-  }, [text]);
+    }, lineBreaks);
+  }, [text, lineBreaks]);
   // If a platform blocks workers, preserve readable escaped content instead of
   // stalling the composer with a synchronous full-document parse.
   if (failed || !chunks.length) return <><div className="markdown-pending">{text}</div>{failed && <button type="button" className="markdown-retry" title={t("重新加载此消息的排版")} onClick={event => {
@@ -86,10 +86,12 @@ function WorkerMarkdown({ text, preview }: { text: string; preview?: boolean }) 
   }}><RotateCw size={14}/>{t("恢复排版")}</button>}</>;
   return <>{chunks.map((chunk, index) => <TreeChunk key={index} chunk={chunk} preview={preview}/>)}</>;
 }
-export const MarkdownText = memo(function MarkdownText({ text, preview, reply = false }: { text: string; preview?: boolean; reply?: boolean }) {
+/** `lineBreaks`: the text was typed by a person, so each of their line endings
+ * starts a new line. Bot replies keep Markdown's own paragraph flow. */
+export const MarkdownText = memo(function MarkdownText({ text, preview, reply = false, lineBreaks = false }: { text: string; preview?: boolean; reply?: boolean; lineBreaks?: boolean }) {
   useLocale();
   // Short and long messages share one parser and safety policy off the UI
   // thread. Pairing/first paint no longer evaluates the parser, KaTeX or
   // highlighter; readable escaped text remains available while parsing starts.
-  return <div className={`markdown${reply && !preview ? " reply-prose" : ""}`}><WorkerMarkdown text={text} preview={preview}/></div>;
+  return <div className={`markdown${reply && !preview ? " reply-prose" : ""}`}><WorkerMarkdown text={text} preview={preview} lineBreaks={lineBreaks}/></div>;
 });

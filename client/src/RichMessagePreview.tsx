@@ -31,7 +31,7 @@ export function RichMessagePreview({ message, connection }: { message: Message; 
   }, [expanded, preview]);
   return <div className={`rich-message-preview${expanded ? " is-expanded" : ""}${overflow && !expanded ? " is-clipped" : ""}`}>
     {preview.text && <div ref={viewport} id={id} className="rich-preview-viewport" tabIndex={expanded ? 0 : undefined} role={expanded ? "region" : undefined} aria-label={expanded ? t("消息内容预览") : undefined}>
-      <div ref={content} className="rich-preview-content"><MarkdownText text={displayGroupMentionKeys(preview.text, mentionLabels)} preview/></div>
+      <div ref={content} className="rich-preview-content"><MarkdownText text={displayGroupMentionKeys(preview.text, mentionLabels)} preview lineBreaks={message.authorType !== "bot"}/></div>
     </div>}
     {!!preview.attachments.length && <div className="rich-preview-attachments">{(expanded ? preview.attachments : preview.attachments.slice(0, 3)).map((item, i) => <div className={`rich-preview-attachment ${item.type}`} key={item.id} title={item.name}>
       {item.type === "image" && i < 3 ? <PreviewImage item={item} connection={connection}/> : item.type === "image" ? <ImageIcon size={16}/> : item.type === "audio" ? <Mic size={16}/> : <FileTypeIcon name={item.name} mime={item.mime} size={22}/>}

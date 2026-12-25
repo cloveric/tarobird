@@ -427,9 +427,11 @@ export const MessageContent = memo(function MessageContent({ message, connection
       // Older command receipts and simple Bot responses are stored as text.
       // Reuse card typography (including authored line breaks) without rewriting
       // history or treating a slash-prefixed quote as an executable command.
+      // A sent message keeps its own line endings too (Shift+Enter in the
+      // composer): the parser shows them as breaks, the stored text is as typed.
       case "text": return message.authorType === "bot"
         ? <Card key={i} block={{ type: "card", elements: [{ type: "markdown", text: block.text }] }} connection={connection} message={message}/>
-        : rejectedInput ? <details className="steering-rejected-input" key={i}><summary>{message.blocks.some(b => b.type === "steering" && b.mode === "message") ? t("未发送的消息") : t("未投递的补充")}</summary><MarkdownText text={displayGroupMentionKeys(block.text, mentionLabels)}/></details> : <MarkdownText key={i} text={displayGroupMentionKeys(block.text, mentionLabels)}/>;
+        : rejectedInput ? <details className="steering-rejected-input" key={i}><summary>{message.blocks.some(b => b.type === "steering" && b.mode === "message") ? t("未发送的消息") : t("未投递的补充")}</summary><MarkdownText text={displayGroupMentionKeys(block.text, mentionLabels)} lineBreaks/></details> : <MarkdownText key={i} text={displayGroupMentionKeys(block.text, mentionLabels)} lineBreaks/>;
       case "card": {
         const widget = readWidget(block);
         if (widget) {
