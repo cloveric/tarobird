@@ -64,7 +64,7 @@ export function knownConnectionErrorMessage(
   if (NATIVE_LIFECYCLE_ERRORS.has(code)) return t("连接组件已失效，请重新打开 TaroBird。配对信息和草稿仍保留。");
   if (["native_socket_timeout", "native_request_timeout", "connection_handshake_timeout"].includes(code)) return t("主机响应超时，正在自动重试。请确认主机仍在运行。");
   if (code === "local_network_permission_denied") return t("TaroBird 没有获得“本地网络”权限，无法访问局域网主机。请在设备的「设置 → 隐私与安全性 → 本地网络」中允许 TaroBird，然后重试。");
-  if (["native_dns_failed", "native_host_unreachable", "native_connection_refused", "native_connection_reset"].includes(code)) return t("暂时无法连接到主机地址，正在自动重试。请检查网络、代理或端口转发状态。");
+  if (["native_dns_failed", "native_host_unreachable", "native_connection_refused", "native_connection_reset", "native_tls_handshake_interrupted"].includes(code)) return t("暂时无法连接到主机地址，正在自动重试。请检查网络、代理或端口转发状态。");
   return undefined;
 }
 
@@ -107,6 +107,7 @@ const KNOWN_DIAGNOSTIC_CODES = new Set([
   "native_tls_cert_policy_rejected",
   "native_tls_challenge_rejected",
   "native_tls_handshake_failed",
+  "native_tls_handshake_interrupted",
   "native_tls_identity_unavailable",
   "native_ats_blocked",
   "native_request_timeout",
@@ -128,6 +129,34 @@ export function connectionDiagnosticCode(error: unknown): string | undefined {
   return code && KNOWN_DIAGNOSTIC_CODES.has(code) ? code : undefined;
 }
 
+const DETAIL_TOKEN = "(?:step=(?:lookup|identity)|trust=(?:none|seen|ok|failed)|(?:url|ssl|posix|sec|ms)=-?[0-9]{1,10})";
+const DETAIL_SHAPE = new RegExp(`^${DETAIL_TOKEN}(?: ${DETAIL_TOKEN}){0,9}$`);
+/** What the native transport adds to a failure for the technical details: the
+ * system's own error numbers and how far the certificate check got. Only this
+ * exact shape of fixed words and integers is passed on, so no address, name,
+ * certificate or free text can reach the page or a copied report this way. */
+export function connectionDiagnosticDetail(error: unknown): string | undefined {
+  let current = error;
+  for (let depth = 0; depth < 3 && current && typeof current === "object"; depth++) {
+    const detail = (current as { data?: { diagnostic?: unknown } }).data?.diagnostic;
+    if (typeof detail === "string" && detail.length <= 120 && DETAIL_SHAPE.test(detail)) return detail;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+export type CertificateCheckProgress = "none" | "seen" | "ok" | "failed";
+/** How far the certificate check got, read from the details above. */
+export function certificateCheckProgress(detail: string | undefined): CertificateCheckProgress | undefined {
+  return /(?:^| )trust=(none|seen|ok|failed)(?: |$)/.exec(detail ?? "")?.[1] as CertificateCheckProgress | undefined;
+}
+export function certificateCheckLabel(progress: CertificateCheckProgress | undefined): string | undefined {
+  if (progress === "none") return t("证书校验：未进行，连接在此之前已结束");
+  if (progress === "seen") return t("证书校验：已收到证书，没有得出结论");
+  if (progress === "ok") return t("证书校验：已通过");
+  if (progress === "failed") return t("证书校验：未通过");
+  return undefined;
+}
+
 /** Keep native diagnostics machine-readable; translate only at the UI boundary. */
 export function connectionVerificationFailure(error: unknown): ConnectionVerificationFailure | undefined {
   const code = error instanceof Error ? error.message : typeof error === "string" ? error : undefined;
@@ -147,7 +176,7 @@ export function connectionVerificationMessage(failure: ConnectionVerificationFai
   if (failure === "hostname-mismatch") return t("主机 TLS 证书未覆盖当前连接域名或 IP（SAN 不匹配），请更新主机证书后重试。");
   if (failure === "certificate-expired") return t("主机 TLS 证书已过期或尚未生效，请检查主机与本机系统时间，或重新生成主机证书。");
   if (failure === "certificate-policy") return t("系统安全策略拒绝了主机证书（如缺少 serverAuth 扩展、有效期过长或 TLS 套件不满足要求），请更新主机证书配置后重试。");
-  if (failure === "tls-handshake") return t("与主机建立 TLS 安全连接失败。请确认目标端口提供 HTTPS 透传，并检查代理或防火墙设置。");
+  if (failure === "tls-handshake") return t("TLS 握手失败：已连到这个端口，但没能完成 TLS 握手，也没有判定证书不受信任。请确认该端口由 TaroBird 主机监听、没有被其他服务占用；经过端口转发或反向代理时需要 HTTPS 透传。");
   if (failure === "verification-unavailable") return t("暂时无法完成主机安全验证，请检查主机是否运行、版本是否支持，并核对连接地址。");
   if (failure === "invalid-key") return t("主机身份公钥格式不正确，请重新从主机或已信任设备复制。");
   return undefined;
@@ -158,17 +187,22 @@ export function preferredVerificationFailure(failures: (ConnectionVerificationFa
   }
   return undefined;
 }
+// The route diagnosis names these TLS causes before an ordinary unreachable
+// route, so the code beside it comes from the same attempt.
+const TLS_ROUTE_CODES = ["native_tls_untrusted", "native_tls_challenge_rejected", "native_tls_handshake_interrupted"];
 export function preferredVerificationDiagnostic(
   reasons: readonly unknown[],
-): { failure: ConnectionVerificationFailure | undefined; code: string | undefined } {
+): { failure: ConnectionVerificationFailure | undefined; code: string | undefined; detail?: string } {
   const entries = reasons.map((reason) => ({
     failure: connectionVerificationFailure(reason),
     code: connectionDiagnosticCode(reason),
+    detail: connectionDiagnosticDetail(reason),
   }));
   const failure = preferredVerificationFailure(entries.map((entry) => entry.failure));
-  const code = (failure ? entries.find((entry) => entry.failure === failure && entry.code)?.code : undefined)
-    ?? entries.find((entry) => entry.code)?.code;
-  return { failure, code };
+  const chosen = (failure ? entries.find((entry) => entry.failure === failure && entry.code) : undefined)
+    ?? TLS_ROUTE_CODES.map((code) => entries.find((entry) => entry.code === code)).find(Boolean)
+    ?? entries.find((entry) => entry.code);
+  return { failure, code: chosen?.code, ...(chosen?.detail ? { detail: chosen.detail } : {}) };
 }
 export function connectionVerificationLabel(failure: ConnectionVerificationFailure | undefined): string | undefined {
   if (failure === "identity-mismatch") return t("主机身份不匹配");

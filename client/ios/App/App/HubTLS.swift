@@ -3,57 +3,152 @@ import Network
 import Security
 import CryptoKit
 
+/// How far the server-trust check of one connection attempt got. Reported in
+/// the technical details only; it never changes a trust decision.
+enum HubTrustProgress: String {
+    /// No server-trust callback: the attempt ended before a certificate was checked.
+    case none
+    /// The callback fired; no verdict was reached, or none is used (certificate lookup).
+    case seen
+    case ok, failed
+}
+
 struct HubNetworkError: LocalizedError {
     let code: String
-    init(_ code: String) { self.code = code }
+    /// Apple's own error numbers and the trust progress, as fixed words and
+    /// integers. Never a host, address, URL, name, certificate or key, so it
+    /// can be shown and copied as it is.
+    let detail: String?
+    init(_ code: String, detail: String? = nil) { self.code = code; self.detail = detail }
     var errorDescription: String? { code }
 
-    static func classify(_ error: Error, fallback: String = "native_transport_failed", host: String? = nil) -> String {
-        if let hub = error as? HubNetworkError { return hub.code }
-        var current: NSError? = error as NSError
+    /// What an error chain says, read once for both the code and the details.
+    private struct Facts {
         var urlCode: URLError.Code?
         var posixCode: Int?
         var osStatus: OSStatus?
+        /// Secure-transport status of a failed handshake (`errSSL…`).
+        var sslStatus: OSStatus?
         var nwDnsError = false
-        var effectiveHost: String? = host.flatMap { $0.isEmpty ? nil : $0 }
-        var depth = 0
-        while let ns = current, depth < 8 {
-            if effectiveHost == nil {
-                if let failingUrl = ns.userInfo[NSURLErrorFailingURLErrorKey] as? URL, let target = failingUrl.host, !target.isEmpty {
-                    effectiveHost = target
-                } else if let failingString = ns.userInfo[NSURLErrorFailingURLStringErrorKey] as? String,
-                          let failingUrl = URL(string: failingString), let target = failingUrl.host, !target.isEmpty {
-                    effectiveHost = target
+        var localNetworkDenied = false
+        var effectiveHost: String?
+
+        init(_ error: Error, host: String?) {
+            effectiveHost = host.flatMap { $0.isEmpty ? nil : $0 }
+            var current: NSError? = error as NSError
+            var depth = 0, streamPosix: Int?
+            while let ns = current, depth < 8 {
+                if effectiveHost == nil {
+                    if let failingUrl = ns.userInfo[NSURLErrorFailingURLErrorKey] as? URL, let target = failingUrl.host, !target.isEmpty {
+                        effectiveHost = target
+                    } else if let failingString = ns.userInfo[NSURLErrorFailingURLStringErrorKey] as? String,
+                              let failingUrl = URL(string: failingString), let target = failingUrl.host, !target.isEmpty {
+                        effectiveHost = target
+                    }
                 }
-            }
-            if let pathObj = ns.userInfo["_NSURLErrorNWPathKey"] {
-                if #available(iOS 14.2, macOS 11.0, *),
-                   let path = pathObj as? OS_nw_path,
-                   nw_path_get_unsatisfied_reason(path) == nw_path_unsatisfied_reason_local_network_denied {
-                    return "local_network_permission_denied"
+                if let pathObj = ns.userInfo["_NSURLErrorNWPathKey"] {
+                    if #available(iOS 14.2, macOS 11.0, *),
+                       let path = pathObj as? OS_nw_path,
+                       nw_path_get_unsatisfied_reason(path) == nw_path_unsatisfied_reason_local_network_denied {
+                        localNetworkDenied = true
+                    }
+                    if String(describing: pathObj).localizedCaseInsensitiveContains("local network prohibited") {
+                        localNetworkDenied = true
+                    }
                 }
-                if String(describing: pathObj).localizedCaseInsensitiveContains("local network prohibited") {
-                    return "local_network_permission_denied"
+                if (ns.domain == NetService.errorDomain || ns.domain == "kCFErrorDomainDNSServiceDiscovery" || ns.domain == "kNWErrorDomainDNS") && ns.code == -65555 {
+                    localNetworkDenied = true
                 }
+                if ns.domain == "kNWErrorDomainDNS" {
+                    nwDnsError = true
+                }
+                if ns.domain == NSPOSIXErrorDomain || ns.domain == (kCFErrorDomainPOSIX as String) || ns.domain == "kNWErrorDomainPOSIX" {
+                    posixCode = posixCode ?? ns.code
+                }
+                if ns.domain == NSURLErrorDomain && urlCode == nil {
+                    urlCode = URLError.Code(rawValue: ns.code)
+                }
+                if ns.domain == NSOSStatusErrorDomain && osStatus == nil {
+                    osStatus = OSStatus(truncatingIfNeeded: ns.code)
+                }
+                // CFNetwork attaches the stream's own cause to a URL error: the
+                // handshake status, or the errno of a refused or reset socket.
+                let streamDomain = (ns.userInfo["_kCFStreamErrorDomainKey"] as? NSNumber)?.intValue
+                let streamCode = (ns.userInfo["_kCFStreamErrorCodeKey"] as? NSNumber)?.intValue
+                if sslStatus == nil {
+                    if let original = ns.userInfo["_kCFNetworkCFStreamSSLErrorOriginalValue"] as? NSNumber {
+                        sslStatus = OSStatus(truncatingIfNeeded: original.intValue)
+                    } else if streamDomain == 3 /* kCFStreamErrorDomainSSL */, let code = streamCode {
+                        sslStatus = OSStatus(truncatingIfNeeded: code)
+                    }
+                }
+                if streamPosix == nil, streamDomain == 1 /* kCFStreamErrorDomainPOSIX */, let code = streamCode, code > 0 {
+                    streamPosix = code
+                }
+                current = ns.userInfo[NSUnderlyingErrorKey] as? NSError
+                depth += 1
             }
-            if (ns.domain == NetService.errorDomain || ns.domain == "kCFErrorDomainDNSServiceDiscovery" || ns.domain == "kNWErrorDomainDNS") && ns.code == -65555 {
-                return "local_network_permission_denied"
-            }
-            if ns.domain == "kNWErrorDomainDNS" {
-                nwDnsError = true
-            }
-            if ns.domain == NSPOSIXErrorDomain || ns.domain == (kCFErrorDomainPOSIX as String) || ns.domain == "kNWErrorDomainPOSIX" {
-                posixCode = posixCode ?? ns.code
-            }
-            if ns.domain == NSURLErrorDomain && urlCode == nil {
-                urlCode = URLError.Code(rawValue: ns.code)
-            }
-            if ns.domain == NSOSStatusErrorDomain && osStatus == nil {
-                osStatus = OSStatus(truncatingIfNeeded: ns.code)
-            }
-            current = ns.userInfo[NSUnderlyingErrorKey] as? NSError
-            depth += 1
+            // An underlying POSIX error, where there is one, stays the first choice.
+            posixCode = posixCode ?? streamPosix
         }
+    }
+
+    /// `secureConnectionFailed` only says that no secure connection came about.
+    /// A rejected certificate never arrives this way: the session's own trust
+    /// callback records it. The handshake status says what did happen.
+    private static func handshakeFailure(_ facts: Facts) -> String {
+        if let status = facts.sslStatus {
+            switch status {
+            case errSSLXCertChainInvalid, errSSLBadCert, errSSLUnknownRootCert, errSSLNoRootCert: return "native_tls_untrusted"
+            case errSSLCertExpired, errSSLCertNotYetValid: return "native_tls_cert_expired"
+            case errSSLHostNameMismatch: return "native_tls_hostname_mismatch"
+            // The peer, or something on the path, closed or reset the
+            // connection during the handshake and sent no TLS alert.
+            case errSSLClosedAbort, errSSLClosedNoNotify, errSSLClosedGraceful, errSSLTransportReset:
+                return "native_tls_handshake_interrupted"
+            default: return "native_tls_handshake_failed"
+            }
+        }
+        if let posix = facts.posixCode, [ECONNRESET, ECONNABORTED, EPIPE, ENOTCONN].contains(Int32(posix)) {
+            return "native_tls_handshake_interrupted"
+        }
+        return "native_tls_handshake_failed"
+    }
+
+    static func classify(_ error: Error, fallback: String = "native_transport_failed", host: String? = nil) -> String {
+        if let hub = error as? HubNetworkError { return hub.code }
+        return classify(Facts(error, host: host), fallback: fallback)
+    }
+
+    /// The code and details of a failure, ready for the page. An error that
+    /// was already described keeps what it says.
+    static func describe(_ error: Error, fallback: String = "native_transport_failed", host: String? = nil,
+                         step: String? = nil, trust: HubTrustProgress? = nil, trustStatus: OSStatus? = nil,
+                         elapsed: TimeInterval? = nil) -> HubNetworkError {
+        var tokens: [String] = []
+        if let step = step { tokens.append("step=" + step) }
+        if let trust = trust { tokens.append("trust=" + trust.rawValue) }
+        if let status = trustStatus { tokens.append("sec=\(status)") }
+        let code: String
+        if let hub = error as? HubNetworkError {
+            if hub.detail != nil { return hub }
+            code = hub.code
+        } else {
+            let facts = Facts(error, host: host)
+            code = classify(facts, fallback: fallback)
+            if let url = facts.urlCode { tokens.append("url=\(url.rawValue)") }
+            if let ssl = facts.sslStatus { tokens.append("ssl=\(ssl)") }
+            if let posix = facts.posixCode { tokens.append("posix=\(posix)") }
+            if trustStatus == nil, let status = facts.osStatus { tokens.append("sec=\(status)") }
+        }
+        if let elapsed = elapsed, elapsed >= 0, elapsed < 3600 { tokens.append("ms=\(Int(elapsed * 1000))") }
+        return HubNetworkError(code, detail: tokens.isEmpty ? nil : tokens.joined(separator: " "))
+    }
+
+    private static func classify(_ facts: Facts, fallback: String) -> String {
+        if facts.localNetworkDenied { return "local_network_permission_denied" }
+        let urlCode = facts.urlCode, posixCode = facts.posixCode, osStatus = facts.osStatus
+        let nwDnsError = facts.nwDnsError, effectiveHost = facts.effectiveHost
         // Trust evaluation (SecTrustEvaluateAsyncWithError) reports OSStatus
         // causes; URL loading errors keep their URL-level classification below.
         if urlCode == nil, let status = osStatus {
@@ -71,8 +166,8 @@ struct HubNetworkError: LocalizedError {
             switch code {
             case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff: return "native_network_offline"
             case .serverCertificateHasBadDate, .serverCertificateNotYetValid: return "native_tls_cert_expired"
-            case .secureConnectionFailed, .serverCertificateUntrusted,
-                 .serverCertificateHasUnknownRoot: return "native_tls_untrusted"
+            case .serverCertificateUntrusted, .serverCertificateHasUnknownRoot: return "native_tls_untrusted"
+            case .secureConnectionFailed: return handshakeFailure(facts)
             case .clientCertificateRejected, .clientCertificateRequired: return "native_tls_handshake_failed"
             case .appTransportSecurityRequiresSecureConnection: return "native_ats_blocked"
             case .cannotFindHost, .dnsLookupFailed: return "native_dns_failed"
@@ -252,8 +347,17 @@ final class HubTLSSession: NSObject, URLSessionDataDelegate, URLSessionWebSocket
     // Set only when a trust failure deliberately cancels this entire session.
     // Unrelated authentication challenges must not poison later error reports.
     private var terminalTrustFailure: Error?
+    // For the technical details only; see HubTrustProgress.
+    private var trustProgress = HubTrustProgress.none
+    private var trustStatus: OSStatus?
     var usable: Bool { dispatchPrecondition(condition: .onQueue(queue)); return !retired }
     var trustFailure: Error? { dispatchPrecondition(condition: .onQueue(queue)); return terminalTrustFailure }
+    /// A failed identity probe with its code and details. The probe is the
+    /// only task of a new session, so the trust progress is its own.
+    fileprivate func describeProbe(_ error: Error) -> HubNetworkError {
+        HubNetworkError.describe(error, host: HubTLS.hostname(base), step: "identity", trust: trustProgress, trustStatus: trustStatus,
+                                 elapsed: ProcessInfo.processInfo.systemUptime - created)
+    }
     private var handlers: [Int: HubTaskHandler] = [:]
     private var screenConnections: [ObjectIdentifier: HubScreenConnection] = [:]
     private lazy var session: URLSession = makeSession(delegate: self, screen: false)
@@ -404,10 +508,21 @@ final class HubTLSSession: NSObject, URLSessionDataDelegate, URLSessionWebSocket
         for connection in Array(screenConnections.values) { connection.cancel() }
     }
 
-    private func rejectTrust(_ code: String, _ completion: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+    private func rejectTrust(_ code: String, status: OSStatus? = nil,
+                             _ completion: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        trustProgress = .failed; trustStatus = status
         terminalTrustFailure = HubNetworkError(code)
         completion(.cancelAuthenticationChallenge, nil)
         cancelAll()
+    }
+    /// The first OSStatus in a trust error, which is where Security puts its cause.
+    private static func securityStatus(_ error: Error?) -> OSStatus? {
+        var current = error.map { $0 as NSError }, depth = 0
+        while let ns = current, depth < 8 {
+            if ns.domain == NSOSStatusErrorDomain { return OSStatus(truncatingIfNeeded: ns.code) }
+            current = ns.userInfo[NSUnderlyingErrorKey] as? NSError; depth += 1
+        }
+        return nil
     }
 
     fileprivate func challenge(_ challenge: URLAuthenticationChallenge,
@@ -422,6 +537,7 @@ final class HubTLSSession: NSObject, URLSessionDataDelegate, URLSessionWebSocket
               protection.port == (base.port ?? 443), let trust = protection.serverTrust else {
             rejectTrust("native_tls_challenge_rejected", completion); return
         }
+        if trustProgress == .none { trustProgress = .seen }
         if let anchors = anchors {
             guard SecTrustSetAnchorCertificates(trust, anchors as CFArray) == errSecSuccess,
                   SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess else {
@@ -439,7 +555,7 @@ final class HubTLSSession: NSObject, URLSessionDataDelegate, URLSessionWebSocket
             guard let self = self, !self.cancelled else { completion(.cancelAuthenticationChallenge, nil); return }
             guard trusted, let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate], let certificate = chain.first else {
                 let code = trustError.map { HubNetworkError.classify($0, fallback: "native_tls_untrusted") } ?? "native_tls_untrusted"
-                self.rejectTrust(code, completion); return
+                self.rejectTrust(code, status: Self.securityStatus(trustError), completion); return
             }
             let leaf = SecCertificateCopyData(certificate) as Data
             if !self.edgeTls {
@@ -448,9 +564,10 @@ final class HubTLSSession: NSObject, URLSessionDataDelegate, URLSessionWebSocket
                 }
                 self.observedLeaf = leaf
             }
+            self.trustProgress = .ok
             completion(.useCredential, URLCredential(trust: trust))
         }
-        if status != errSecSuccess { rejectTrust("native_tls_untrusted", completion) }
+        if status != errSecSuccess { rejectTrust("native_tls_untrusted", status: status, completion) }
     }
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
@@ -495,6 +612,9 @@ final class HubAuthorityProbe: NSObject, URLSessionDataDelegate, @unchecked Send
     private let base: URL, wanted: Data, queue: DispatchQueue
     private var reply: ((Result<Data, Error>) -> Void)?
     private var session: URLSession?, deadline: DispatchWorkItem?
+    private let started = ProcessInfo.processInfo.systemUptime
+    // For the technical details only: whether a certificate chain was presented.
+    private var trustProgress = HubTrustProgress.none
 
     private init(base: URL, wanted: Data, queue: DispatchQueue, reply: @escaping (Result<Data, Error>) -> Void) {
         self.base = base; self.wanted = wanted; self.queue = queue; self.reply = reply
@@ -521,7 +641,10 @@ final class HubAuthorityProbe: NSObject, URLSessionDataDelegate, @unchecked Send
         guard let callback = reply else { return }
         reply = nil; deadline?.cancel(); deadline = nil
         session?.invalidateAndCancel(); session = nil
-        callback(result)
+        callback(result.mapError {
+            HubNetworkError.describe($0, host: HubTLS.hostname(base), step: "lookup", trust: trustProgress,
+                                     elapsed: ProcessInfo.processInfo.systemUptime - started)
+        })
     }
     private func read(_ challenge: URLAuthenticationChallenge, _ completion: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         let protection = challenge.protectionSpace
@@ -529,6 +652,7 @@ final class HubAuthorityProbe: NSObject, URLSessionDataDelegate, @unchecked Send
               protection.host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]")) == HubTLS.hostname(base),
               protection.port == (base.port ?? 443), let trust = protection.serverTrust else { completion(.cancelAuthenticationChallenge, nil); return }
         // Evaluated only to obtain the chain; its verdict is not used.
+        trustProgress = .seen
         _ = SecTrustSetNetworkFetchAllowed(trust, false)
         let status = SecTrustEvaluateAsyncWithError(trust, queue) { [weak self] trust, _, _ in
             completion(.cancelAuthenticationChallenge, nil)
@@ -651,6 +775,6 @@ private final class HubProofHandler: HubTaskHandler {
             if let error = connection.trustFailure ?? failure ?? error { throw error }
             try connection.bindProof(bytes, key: key, nonce: nonce)
             completion(.success(connection))
-        } catch { connection.cancelAll(); completion(.failure(error)) }
+        } catch { connection.cancelAll(); completion(.failure(connection.describeProbe(error))) }
     }
 }

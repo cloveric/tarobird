@@ -819,6 +819,47 @@ test("multi-route pairing aligns technical diagnostic code with the preferred fa
   await expect(page.locator(".pairing-diagnostic")).not.toContainText("native_host_unreachable");
 });
 
+// The phone transport rejects with the code as the message and its checked
+// system numbers beside it. `details` is what arrives; `shown` is what may be shown.
+for (const [name, details, shown] of [
+  ["shows the checked system numbers", "step=identity trust=none url=-1200 ssl=-9816 ms=21", true],
+  ["leaves out details outside the fixed shape", "step=identity trust=none peer=100.64.0.1", false],
+] as const) {
+  test(`Tailscale pairing cut short in the TLS handshake is not called an untrusted certificate and ${name}`, async ({ page }) => {
+    const key = "MCowBQYDK2VwAyEAAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    await page.evaluate(details => {
+      const fixture = window.nativeTransportFixture; let id = 0;
+      fixture.mockIPC(cmd => {
+        if (cmd === "desktop_host") return { available: true, running: true, hostName: "Fixture host" };
+        if (cmd === "net_allocate") return `cut-${++id}`;
+        if (cmd === "net_http_open") throw Object.assign(new Error("native_tls_handshake_interrupted"), { data: { diagnostic: details } });
+      });
+      fixture.renderPairing({ localHostReady: true });
+    }, details);
+    await page.getByRole("button", { name: "连接另一台电脑", exact: true }).click();
+    const link = `tarocub://pair?data=${encodeURIComponent(JSON.stringify({ v: 2, kind: "connect", hubPublicKey: key, certificateAuthority: "A".repeat(120), routes: [{ name: "Tailscale", url: "https://100.64.0.1:8788" }], deployment: "computer" }))}&invite=${"i".repeat(43)}`;
+    await page.getByRole("button", { name: "粘贴连接信息", exact: true }).click();
+    await page.getByLabel("连接信息", { exact: true }).fill(link);
+    await page.getByRole("button", { name: "配对此设备", exact: true }).click();
+    const alert = page.getByRole("alert");
+    await expect(alert).toContainText("端口 8788");
+    await expect(alert).toContainText("TLS 握手期间被中断");
+    await expect(alert).toContainText("这不代表证书不受信任");
+    await expect(alert).not.toContainText("主机证书不受信任");
+    await page.getByText("技术诊断", { exact: true }).click();
+    const diagnostic = page.locator(".pairing-diagnostic");
+    await expect(diagnostic).toContainText("诊断码：native_tls_handshake_interrupted");
+    if (shown) {
+      await expect(diagnostic).toContainText("证书校验：未进行，连接在此之前已结束");
+      await expect(diagnostic).toContainText(`系统详情：${details}`);
+    } else {
+      await expect(diagnostic).not.toContainText("证书校验");
+      await expect(diagnostic).not.toContainText("系统详情");
+      await expect(diagnostic).not.toContainText("peer=");
+    }
+  });
+}
+
 test("pairing clears stale diagnostics across navigation and surfaces /api/pair transport diagnostics", async ({ page }) => {
   const key = "MCowBQYDK2VwAyEAAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
   await page.evaluate(key => {

@@ -13,5 +13,6 @@ Object.assign(window,{...(platform === "ios" ? {webkit:{messageHandlers:{bridge:
 }});
 const transport=await import("../../src/transport");
 const { rememberRouteTrust } = await import("../../src/route-trust");
-Object.assign(window,{androidTransportFixture:{...transport,rememberRouteTrust,handle:(next:typeof handler)=>{handler=next;},emit:(value:unknown)=>listener(value)}});
+const { connectionDiagnosticCode, connectionDiagnosticDetail } = await import("../../src/connection-verification");
+Object.assign(window,{androidTransportFixture:{...transport,rememberRouteTrust,connectionDiagnosticCode,connectionDiagnosticDetail,handle:(next:typeof handler)=>{handler=next;},emit:(value:unknown)=>listener(value)}});
 export {};

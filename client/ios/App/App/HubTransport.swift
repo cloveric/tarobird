@@ -464,7 +464,7 @@ final class HubTransport: @unchecked Sendable {
         slot.screen?.retire(); slot.screen = nil
         slot.deadline?.cancel(); slot.closeDeadline?.cancel()
         slot.openingTask?.cancel(); slot.readingTask?.cancel(); slot.task?.cancel(); slot.handler = nil; slot.stream = nil; slot.connection = nil
-        let failure: Error = error.map { HubNetworkError(HubNetworkError.classify($0, host: slot.host)) } ?? HubNetworkError("native_request_cancelled")
+        let failure: Error = error.map { HubNetworkError.describe($0, host: slot.host) } ?? HubNetworkError("native_request_cancelled")
         let open = slot.openReply, read = slot.readReply, sends = Array(slot.sends.values)
         slot.openReply = nil; slot.readReply = nil; slot.sends.removeAll()
         open?(.failure(failure)); read?(.failure(failure)); sends.forEach { $0(.failure(failure)) }

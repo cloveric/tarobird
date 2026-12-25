@@ -36,6 +36,9 @@ describe("the connection log", () => {
     log.failed("check", routes, routes[1]!, new Error("tls_identity_mismatch"));
     log.failed("request", routes, routes[1]!, new Error("refused"), "pairing_invite_expired");
     log.failed("request", routes, routes[1]!, new Error("refused"), `<b>${secret[1]}</b>`);
+    // The native transport's numbers are kept; anything else it might attach is not.
+    log.failed("check", routes, routes[0]!, Object.assign(new Error("native_tls_handshake_interrupted"), { data: { diagnostic: "step=identity trust=none url=-1200 ssl=-9816 ms=21" } }));
+    log.failed("check", routes, routes[1]!, Object.assign(new Error("native_tls_untrusted"), { data: { diagnostic: `step=identity host=${secret[1]}` } }));
     log.connection("connecting", true, routes, routes[1]);
     const report = pairingReport(log.read(), "ios", true);
     for (const value of [...secret, "Private label", "8788"]) expect(report).not.toContain(value);
@@ -43,11 +46,13 @@ describe("the connection log", () => {
     expect(log.read().map(line => line.replace(/^\d\d:\d\d:\d\d /, ""))).toEqual([
       "connection code v1, 2 route(s)",
       "check route 1 (Direct/lan): started",
-      "check route 1 (Direct/lan): timeout",
+      "check route 1 (Direct/lan): timeout (native_request_timeout)",
       expect.stringMatching(/^check route 2 \(VPS\): [a-z-]+$/),
-      expect.stringMatching(/^check route 2 \(VPS\): identity-mismatch$/),
+      "check route 2 (VPS): identity-mismatch (tls_identity_mismatch)",
       "request route 2 (VPS): pairing_invite_expired",
       "request route 2 (VPS): request_refused",
+      "check route 1 (Direct/lan): tls-interrupted (native_tls_handshake_interrupted; step=identity trust=none url=-1200 ssl=-9816 ms=21)",
+      "check route 2 (VPS): tls-untrusted (native_tls_untrusted)",
       "connection connecting, waiting for approval, route 2 (VPS)",
     ]);
   });

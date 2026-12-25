@@ -168,7 +168,11 @@ public final class HubTransportPlugin: CAPPlugin, CAPBridgedPlugin {
                         if method == "document" { self.activeDocument = value["value"] as? String }
                         call.resolve(value)
                     case .failure(let error):
-                        call.reject(HubNetworkError.classify(error, host: Self.requestHost(method, call.options as? [String: Any])))
+                        // The code stays the message. The details hold only
+                        // fixed words and integers; the page checks them again.
+                        let failure = HubNetworkError.describe(error, host: Self.requestHost(method, call.options as? [String: Any]))
+                        let data: [String: Any]? = failure.detail.map { ["diagnostic": $0] }
+                        call.reject(failure.code, nil, nil, data)
                     }
                 }
             }

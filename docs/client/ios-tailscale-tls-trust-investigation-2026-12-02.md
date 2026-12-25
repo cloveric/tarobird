@@ -2,6 +2,10 @@
 
 Date: 2026-12-02 · Base audited: `main@516fea92dcda2930f8271ab8b03a65c98b900728` · Builds on `#342` / PR `#364`
 
+Update 2026-12-25: a handshake that fails before any certificate verdict is no
+longer reported as `native_tls_untrusted`; see
+[handshake classification](ios-tls-handshake-classification-2026-12-25.md).
+
 ## 1. Context & Relationship to `#342` (PR `#364`)
 
 Issue `#370` reports a physical iPhone repeatedly failing over Tailscale with:
