@@ -269,10 +269,10 @@ mod tests {
     }
 
     /// What the status card says in the end.
-    async fn card_of(result: fn() -> Res<String>, answers_failure: bool) -> Vec<String> {
+    async fn card_of(state_dir: &str, result: fn() -> Res<String>, answers_failure: bool) -> Vec<String> {
         let app = Rc::new(App::default());
         let transcribe: TranscribeMedia = Rc::new(move |_, _| Box::pin(std::future::ready(result())));
-        let runtime = media_runtime(&ServiceRuntime::new(None), app.clone(), "/nowhere", "gw_chat", "msg_voice", transcribe);
+        let runtime = media_runtime(&ServiceRuntime::new(None), app.clone(), state_dir, "gw_chat", "msg_voice", transcribe);
         let options = TranscribeOptions { answers_failure, ..TranscribeOptions::default() };
         let _ = (runtime.transcribe_media.unwrap())("/files/voice.webm".to_owned(), options).await;
         app.0.take()
@@ -280,6 +280,10 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn the_card_leaves_the_reason_to_a_reply_that_follows() {
+        let state_dir = std::env::temp_dir().join(format!("tb-media-{}", std::process::id()));
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::write(state_dir.join("config.json"), r#"{"engine":"codex","locale":"zh"}"#).unwrap();
+        let bot = state_dir.to_str().unwrap();
         let kept = "原录音仍保留在对话中。";
         let cases: [(fn() -> Res<String>, &str, Option<&str>, &str); 4] = [
             (|| Err(no_local_speech_error()), "**未识别到语音**", None, "请检查录音内容后重试。"),
@@ -289,10 +293,11 @@ mod tests {
         ];
         for (result, title, body, alone) in cases {
             let expected: Vec<&str> = [title, "voice.webm"].into_iter().chain(body).collect();
-            assert_eq!(card_of(result, true).await, expected);
-            let card = card_of(result, false).await;
+            assert_eq!(card_of(bot, result, true).await, expected);
+            let card = card_of(bot, result, false).await;
             assert!(card.len() == 3 && card[0] == title && card[2].starts_with(alone), "{card:?}");
         }
-        assert_eq!(card_of(|| Ok("你好".to_owned()), true).await, ["**音频转写完成**", "voice.webm", "你好"]);
+        assert_eq!(card_of(bot, || Ok("你好".to_owned()), true).await, ["**音频转写完成**", "voice.webm", "你好"]);
+        std::fs::remove_dir_all(state_dir).unwrap();
     }
 }
