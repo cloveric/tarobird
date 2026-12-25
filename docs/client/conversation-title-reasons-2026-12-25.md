@@ -32,7 +32,7 @@ Engines as they report today, read from each adapter's declared side ability:
 | Engine | Reports | Why |
 | --- | --- | --- |
 | Claude (stream) | can | Native side question: no tools, concurrent, nothing stored |
-| OMP | can | Native side question: no tools, concurrent, nothing stored |
+| OMP | can | The side can read files since OMP 19.8.2 and is kept in its history, so not through it: one question to a process of its own with nothing loaded: `omp-conversation-title-2026-12-25.md` |
 | Codex (app-server) | can, CLI 0.179.0 or later | The fork keeps read-only tools, so not through the side: a thread of its own that the server confirms has no tools: `codex-conversation-title-2026-12-25.md` |
 | Antigravity (ACP) | can | The side inherits tools, so not through it: one model call without tools to an `agy acp` process of its own: `antigravity-conversation-title-2026-12-25.md` |
 | Kimi | can, CLI 2.11.0 or later without `[[hooks]]` | The side is not concurrent and keeps read-only tools, so not through it: one prompt to an agent without tools in a temporary home: `kimi-conversation-title-2026-12-25.md` |
@@ -45,7 +45,7 @@ The reporting change itself made no further engine able to write titles, and
 did not loosen the test, tools, permissions, the budget rule or session
 handling. Pi, Codex, DeepSeek, OpenCode, Kimi and Antigravity were added
 afterwards, each by a call of its own that meets the same conditions without a
-side conversation.
+side conversation. OMP moved to such a call when its side gained tools.
 
 ## What the App shows
 

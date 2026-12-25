@@ -2876,6 +2876,12 @@ and the existing network/run/delete suites listed in that audit.
   model at its low thinking level. Shared budget, turn-limit, deferral and usage
   rules. ACP runtime only. No CLI change. Tests: `antigravity-title`.
   [Call, limits and verification](client/antigravity-conversation-title-2026-12-25.md).
+- OMP conversation titles (2026-12-25): since OMP 19.8.2 `/btw` can run `read`,
+  `grep` and `glob`, so its side now declares read-only tools and
+  `OmpRpcAdapter.openTitleSession` asks one question in an OMP process with
+  nothing loaded (`src/codex/omp-title.ts`). Shared budget, turn-limit, deferral
+  and usage rules. No CLI change. Tests: `omp-title`.
+  [Reason, call and verification](client/omp-conversation-title-2026-12-25.md).
 - Conversation draft previews (2026-10-16): `DraftPreview.tsx` projects the
   existing host-scoped `ClientCache` drafts into desktop and phone list rows.
   Draft text takes precedence over activity; attachment/quote-only drafts have
