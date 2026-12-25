@@ -16,7 +16,7 @@ use tb_engine_api::*;
 use tb_engine_kit::custom_acp_agents::{
     SUPPORTED_ACP_PROTOCOL_VERSION, StoredCustomAgent, Utf8LineDecoder, is_valid_acp_json_rpc_response, parse_acp_initialize_capabilities,
 };
-use tb_engine_kit::engine_timeouts::ENGINE_DEFAULT_TURN_TIMEOUT_MS;
+use tb_engine_kit::engine_timeouts::{ENGINE_DEFAULT_TURN_TIMEOUT_MS, format_timeout_minutes};
 use tb_engine_kit::turn_instructions::prepend_private_turn_instructions;
 use tb_engine_kit::{
     ChildProcess, Env, Exit, KillOptions, Platform, Signal, SpawnOptions, TextTail, child, kill_process_tree, paths, resolve_engine_executable,
@@ -701,16 +701,26 @@ impl CustomAcpAdapter {
         self.0.active_turns.borrow_mut().insert(acp_session_id.clone(), turn.clone());
 
         let aborted = Rc::new(Cell::new(false));
+        let cancel = {
+            let (adapter, session_id) = (self.clone(), acp_session_id.clone());
+            move || drop(adapter.send_raw(&json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": session_id } })))
+        };
         let listener = input.abort_signal.as_ref().map(|signal| {
-            let (adapter, aborted, session_id) = (self.clone(), aborted.clone(), acp_session_id.clone());
+            let (aborted, cancel) = (aborted.clone(), cancel.clone());
             signal.on_abort(move |_| {
                 aborted.set(true);
-                let _ = adapter.send_raw(&json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": session_id } }));
+                cancel();
             })
         });
         let timeout_ms = if input.disable_runtime_timeout { None } else { Some(self.0.options.turn_timeout_ms.unwrap_or(ENGINE_DEFAULT_TURN_TIMEOUT_MS)) };
         let params = json!({ "sessionId": acp_session_id, "prompt": [{ "type": "text", "text": prompt }] });
-        let response = self.send_rpc("session/prompt", params, timeout_ms).await;
+        let response = self.send_rpc("session/prompt", params, timeout_ms).await.map_err(|error| match timeout_ms {
+            Some(limit) if error.get("isTimeout").is_some() => {
+                cancel();
+                JsError::new(format!("Custom ACP turn timed out after {}", format_timeout_minutes(limit)))
+            }
+            _ => error,
+        });
         drop(listener);
         {
             let mut turns = self.0.active_turns.borrow_mut();

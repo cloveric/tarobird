@@ -8,7 +8,7 @@ if (failure === "crash") {
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 const update = (sessionUpdate, rest) => send({ method: "session/update", params: { sessionId: "ses", update: { sessionUpdate, ...rest } } });
 const text = (value) => ({ type: "text", text: value });
-let prompt;
+let prompt, cancelled = false;
 require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params, result } = JSON.parse(line);
   if (method === "initialize") {
@@ -16,12 +16,15 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   }
   if (method === "session/new") return send({ id, result: { sessionId: "ses" } });
   if (id === 900) return send({ id: prompt, result: { stopReason: result.outcome.optionId === "no" ? "cancelled" : "end_turn" } });
+  if (method === "session/cancel") cancelled = true;
   if (method !== "session/prompt") return;
   prompt = id;
   const end = (words) => {
     if (words) update("agent_message_chunk", { content: text(words) });
     send({ id, result: { stopReason: "end_turn" } });
   };
+  if (params.prompt[0].text.includes("WAIT")) return;
+  if (params.prompt[0].text.includes("CANCELLED?")) return end(String(cancelled));
   if (params.prompt[0].text.includes("NOTHING")) return end();
   if (params.prompt[0].text.includes("DELETE")) {
     update("agent_message_chunk", { content: text("I will delete it.") });

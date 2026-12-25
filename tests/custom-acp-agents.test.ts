@@ -617,6 +617,22 @@ describe("custom ACP agents (#339)", () => {
     }
   });
 
+  it("tells the agent to stop when a turn reaches its limit, and says so when an answer has no text", async () => {
+    const editor = path.join(import.meta.dirname, "../bot-worker/crates/engine-opencode/tests/fixtures/acp-editor.cjs");
+    const agent = { id: "editor", name: "Editor", executable: process.execPath, args: [editor] };
+    const adapter = new CustomAcpAdapter(agent, { turnTimeoutMs: 400 });
+    try {
+      const ask = (text: string) => adapter.sendUserMessage("tarobot-1", { text, files: [], locale: "zh" });
+      expect((await ask("CANCELLED?")).text).toBe("false");
+      const error = await ask("WAIT").then(() => undefined, (reason: unknown) => reason);
+      expect(renderCoreUserFacingError(error, "engine", "zh")).toMatch(/^⏱️ 本轮达到 1 分钟运行上限，已自动停止/);
+      expect((await ask("CANCELLED?")).text).toBe("true");
+      expect((await ask("NOTHING")).text).toBe("Editor 已完成这次请求，没有文字回复。");
+    } finally {
+      await adapter.destroy();
+    }
+  });
+
   it("says why an agent did not start", async () => {
     const editor = path.join(import.meta.dirname, "../bot-worker/crates/engine-opencode/tests/fixtures/acp-editor.cjs");
     const failure = async (executable: string, args: string[]) => {

@@ -27,7 +27,7 @@ import {
   type EngineApprovalRequest,
   type EngineStreamEvent,
 } from "./adapter.js";
-import { ENGINE_DEFAULT_TURN_TIMEOUT_MS } from "./engine-timeouts.js";
+import { ENGINE_DEFAULT_TURN_TIMEOUT_MS, formatTimeoutMinutes } from "./engine-timeouts.js";
 
 export type CustomAcpAgentRuntimeSpec = {
   id: string;
@@ -638,11 +638,14 @@ export class CustomAcpAdapter implements CodexAdapter {
     this.activeTurns.set(acpSessionId, turn);
 
     let aborted = false;
-    const onAbort = () => {
-      aborted = true;
+    const cancel = () => {
       try {
         this.sendRaw({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: acpSessionId } });
       } catch {}
+    };
+    const onAbort = () => {
+      aborted = true;
+      cancel();
     };
     if (input.abortSignal) {
       if (input.abortSignal.aborted) {
@@ -657,7 +660,11 @@ export class CustomAcpAdapter implements CodexAdapter {
       const response = await this.sendRpc("session/prompt", {
         sessionId: acpSessionId,
         prompt: [{ type: "text", text: promptText }],
-      }, timeoutMs) as Record<string, unknown> | undefined;
+      }, timeoutMs).catch((error) => {
+        if (!(error instanceof AcpRpcError && error.isTimeout)) throw error;
+        cancel();
+        throw new Error(`Custom ACP turn timed out after ${formatTimeoutMinutes(timeoutMs!)}`);
+      }) as Record<string, unknown> | undefined;
 
       if (!aborted && response?.stopReason === "cancelled" && turn.declined) {
         // An agent may end the turn when an action is declined. That is the owner's choice, not a stop.

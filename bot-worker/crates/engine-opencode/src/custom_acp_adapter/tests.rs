@@ -259,7 +259,7 @@ fn limits_a_turn_and_shows_tool_calls() {
         let dir = TempDir::new("limit");
         let script = dir.program("acp-agent.cjs");
         let adapter = CustomAcpAdapter::new(agent("g", "Generic", &[&script]), CustomAcpAdapterOptions { turn_timeout_ms: Some(80), ..options(&dir) });
-        refused(&adapter, "tarobot-1", message("SLOW_CANCEL"), "Custom ACP agent \"Generic\" timed out on session/prompt.").await;
+        refused(&adapter, "tarobot-1", message("SLOW_CANCEL"), "Custom ACP turn timed out after 1 minute").await;
 
         let events = Events::default();
         let turn = turn(ApprovalMode::Normal, Some(events.sink()), None);
@@ -337,6 +337,21 @@ fn streams_text_without_breaks_lists_changed_files_and_tells_a_declined_action()
         let input = UserMessageInput { on_approval_request: Some(ask), locale: Some(Locale::Zh), ..message("DELETE") };
         let declined = adapter.send_user_message("ses", input).await.unwrap();
         assert_eq!(declined.text, "I will delete it.\n\n已拒绝执行该操作，Editor 已停止本轮。");
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn tells_the_agent_to_stop_at_the_limit_and_says_when_an_answer_has_no_text() {
+    run(async {
+        let dir = TempDir::new("limit-cancel");
+        let limited = CustomAcpAdapterOptions { turn_timeout_ms: Some(400), ..options(&dir) };
+        let adapter = CustomAcpAdapter::new(agent("editor", "Editor", &[&dir.program("acp-editor.cjs")]), limited);
+        let ask = async |text: &str| adapter.send_user_message("tarobot-1", UserMessageInput { locale: Some(Locale::Zh), ..message(text) }).await;
+        assert_eq!(ask("CANCELLED?").await.unwrap().text, "false");
+        assert_eq!(ask("WAIT").await.unwrap_err().message(), "Custom ACP turn timed out after 1 minute");
+        assert_eq!(ask("CANCELLED?").await.unwrap().text, "true");
+        assert_eq!(ask("NOTHING").await.unwrap().text, "Editor 已完成这次请求，没有文字回复。");
         adapter.destroy().await.unwrap();
     });
 }

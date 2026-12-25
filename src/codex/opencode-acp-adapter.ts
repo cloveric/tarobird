@@ -83,6 +83,7 @@ import type { SteeringApplication } from "../client-protocol/steering-outcome.js
 import {
   ENGINE_DEFAULT_INACTIVITY_TIMEOUT_MS,
   ENGINE_DEFAULT_TURN_TIMEOUT_MS,
+  formatTimeoutMinutes,
 } from "./engine-timeouts.js";
 import { killProcessTree } from "./process-tree.js";
 import { sideAttachmentPrompt } from "./side-attachments.js";
@@ -420,11 +421,6 @@ function deniedRules(rules: OpenCodePermissionRule[], policy: Readonly<Record<st
       effect: (policy[action] ?? policy["*"]) as OpenCodePermissionRule["effect"],
     }));
   });
-}
-
-function formatTimeoutMinutes(timeoutMs: number): string {
-  const minutes = Math.max(1, Math.round(timeoutMs / 60_000));
-  return `${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
