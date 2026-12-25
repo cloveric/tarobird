@@ -16,6 +16,7 @@ use crate::errors::{claude_assistant_error, claude_error, claude_result_repeats_
 use crate::kill::kill_process_tree;
 use crate::native_control::ClaudeCommandState;
 use crate::scoped_events::{ClaudeScopeOwner, same_sinks};
+use crate::task_list::Checklist;
 use crate::text::*;
 use crate::turn_recovery::{claude_no_response_error, is_claude_no_response_placeholder};
 use crate::visible_text::{PartialText, sanitize};
@@ -639,6 +640,8 @@ impl ClaudeStreamAdapter {
                     report(AnswerPhase::Replying, None);
                     let mut answer = worker.task_notification_assistant_text.borrow_mut();
                     *answer = append_assistant_text(&answer, &visible);
+                    let turn_id = worker.notification().and_then(|review| review.borrow().turn_id);
+                    worker.task_list.begin(id, name, input, turn_id);
                     if has_delivery_tag(&visible) {
                         let mut delivery = worker.task_notification_delivery_text.borrow_mut();
                         *delivery = append_assistant_text(&delivery, &visible);
@@ -728,6 +731,7 @@ impl ClaudeStreamAdapter {
                 }) {
                     worker.forget_call(id);
                 }
+            worker.task_list.finish(id, item.bool_prop("is_error") == Some(true), frame.prop("tool_use_result"));
             }
             let task_id = worker.task_output_tool_use_ids.borrow_mut().shift_remove(id);
             if let Some(task_id) = task_id {
@@ -915,6 +919,9 @@ impl ClaudeStreamAdapter {
         };
         self.emit_engine_event(worker, EngineStreamEvent::ToolUse(event), None);
     }
+            if worker.task_list.begin(id, name, input, Some(turn.turn_id)) {
+                return;
+            }
 
     /// Tool results of the foreground turn.
     fn handle_tool_results(&self, worker: &WorkerRef, turn: &TurnRef, frame: &Value) {
@@ -963,6 +970,21 @@ impl ClaudeStreamAdapter {
                 ..ToolResult::default()
             };
             self.emit_engine_event(worker, EngineStreamEvent::ToolResult(claude_tool_evidence(envelope).apply(result)), None);
+                match worker.task_list.finish(id, item.bool_prop("is_error") == Some(true), envelope) {
+                    Checklist::NotOurs => {}
+                    Checklist::None => continue,
+                    Checklist::Shown(list) => {
+                        let session_id = worker.session();
+                        let event = ToolUse {
+                            tool_name: "TodoWrite".to_owned(),
+                            tool_input: Some(list),
+                            tool_use_id: Some(format!("claude-task-list:{}", session_id.as_deref().unwrap_or("null"))),
+                            session_id,
+                        };
+                        self.emit_engine_event(worker, EngineStreamEvent::ToolUse(event), None);
+                        continue;
+                    }
+                }
         }
     }
 

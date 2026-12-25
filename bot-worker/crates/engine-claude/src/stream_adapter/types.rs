@@ -19,7 +19,8 @@ use crate::native_control::ClaudeNativeControl;
 use crate::native_goal::{ClaudeGoalStdout, ClaudeNativeGoalUpdate};
 use crate::scoped_events::{ClaudeScopedEvents, ScopeRef, same_sinks};
 use crate::side_question::ClaudeSideQuestionChannel;
-use crate::text::{TaskMetadata, looks_like_claude_stream_json_line};
+use crate::task_list::ClaudeTaskList;
+use crate::text::{TaskMetadata, is_explicit_background_tool_input, looks_like_claude_stream_json_line};
 use crate::visible_text::PartialText;
 
 pub(super) const MAX_INSTRUCTIONS_CHARS: usize = 16_000;
@@ -157,9 +158,9 @@ pub(super) struct Turn {
     pub internal: bool,
     /// What Claude says about `/goal` while this turn is the one running: the
     /// worker's current evidence from the prompt's write until the turn settles.
-    pub goal_evidence: Option<Rc<GoalTurnEvidence>>,
     /// One of Claude's own commands, written alone (see host_command).
     pub host_command: bool,
+    pub goal_evidence: Option<Rc<GoalTurnEvidence>>,
     pub input_owner_key: Option<String>,
     pub native_admission: Cell<bool>,
     pub native_started: Cell<bool>,
@@ -464,6 +465,7 @@ pub(super) struct Worker {
     pub scoped: ClaudeScopedEvents,
     pub app_mcp: RefCell<Option<ClaudeAppMcp>>,
     pub app_mcp_unavailable: Cell<bool>,
+    pub task_list: ClaudeTaskList,
     pub child: ChildProcess,
     pub stdout: RefCell<StdoutState>,
     pub stderr_tail: RefCell<TextTail>,

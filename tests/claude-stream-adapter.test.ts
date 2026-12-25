@@ -215,6 +215,76 @@ it("captures Claude status/boundary compaction once without leaking child or idl
   } finally { await adapter.destroy(); }
 });
 
+describe("Claude's task tools", () => {
+  it("shows them as the one checklist, across turns", async () => {
+    const harness = createSpawnHarness(), adapter = new ClaudeStreamAdapter("claude", { spawnFn: harness.spawnFn });
+    let events: EngineStreamEvent[] = [], calls = 0;
+    const emit = (frame: object) => harness.children[0].stdout.emitData(`${JSON.stringify({ session_id: "native-tasks", ...frame })}\n`);
+    const turn = async (session: string, text: string, steps: () => void) => {
+      events = [];
+      const before = harness.children[0]?.stdin.lines.length ?? 0;
+      const result = adapter.sendUserMessage(session, { text, files: [], onEngineEvent: event => { events.push(event); } });
+      await waitFor(() => harness.children[0]?.stdin.lines.length === before + 1);
+      steps();
+      emit({ type: "result", result: "Done." });
+      await result;
+    };
+    const call = (name: string, input: object, result: unknown, failed = false) => {
+      const id = `task-call-${++calls}`;
+      emit({ type: "assistant", message: { content: [{ type: "tool_use", id, name, input }] } });
+      emit({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "text for the model", ...(failed ? { is_error: true } : {}) }] }, tool_use_result: result });
+    };
+    const create = (id: string, subject: string, activeForm?: string) =>
+      call("TaskCreate", { subject, description: `About ${subject}`, ...(activeForm ? { activeForm } : {}) }, { task: { id, subject, description: `About ${subject}` } });
+    const update = (taskId: string, fields: object) => call("TaskUpdate", { taskId, ...fields }, { success: true, taskId, updatedFields: Object.keys(fields) });
+    const lists = () => events.flatMap(event => event.type === "tool_use" && event.toolName === "TodoWrite" ? [(event.toolInput as { todos: unknown }).todos] : []);
+    const steps = () => events.flatMap(event => event.type === "tool_use" ? [event.toolName] : event.type === "tool_result" ? ["result"] : []);
+    try {
+      await turn("tarobot-tasks", "plan", () => {
+        call("TaskList", {}, { tasks: [] });
+        expect(steps()).toEqual([]);
+        create("1", "Alpha", "Doing Alpha");
+        create("2", "Beta");
+        create("3", "Gamma");
+        update("1", { status: "in_progress" });
+        expect(lists().at(-1)).toEqual([
+          { content: "Alpha", status: "in_progress", activeForm: "Doing Alpha" }, { content: "Beta", status: "pending" }, { content: "Gamma", status: "pending" },
+        ]);
+        update("3", { status: "deleted" });
+        update("2", { subject: "Beta two" });
+        call("TaskUpdate", { taskId: "2", status: "completed" }, "Error", true);
+        update("1", { status: "completed" });
+      });
+      expect(lists().at(-1)).toEqual([{ content: "Alpha", status: "completed", activeForm: "Doing Alpha" }, { content: "Beta two", status: "pending" }]);
+      expect(new Set(steps())).toEqual(new Set(["TodoWrite"]));
+      expect(new Set(events.flatMap(event => event.type === "tool_use" ? [event.toolUseId] : []))).toHaveLength(1);
+
+      // A later turn goes on with the same tasks.
+      await turn("native-tasks", "go on", () => update("2", { status: "completed" }));
+      expect(lists()).toEqual([[{ content: "Alpha", status: "completed", activeForm: "Doing Alpha" }, { content: "Beta two", status: "completed" }]]);
+
+      // Everything was done, so new work begins a new list, whatever the CLI still keeps.
+      await turn("native-tasks", "something new", () => {
+        create("4", "Delta");
+        update("4", { status: "completed" });
+        create("5", "Epsilon");
+        call("TaskList", {}, { tasks: [
+          { id: "1", subject: "Alpha", status: "completed", blockedBy: [] }, { id: "4", subject: "Delta", status: "completed", blockedBy: [] },
+          { id: "5", subject: "Epsilon", status: "in_progress", blockedBy: [] },
+        ] });
+      });
+      expect(lists().at(-1)).toEqual([{ content: "Delta", status: "completed" }, { content: "Epsilon", status: "in_progress" }]);
+
+      // A task this process never saw cannot be named; its step stays visible.
+      await turn("native-tasks", "older", () => update("77", { status: "completed" }));
+      expect(steps()).toEqual(["TaskUpdate", "result"]);
+
+      await turn("native-tasks", "TodoWrite as before", () => call("TodoWrite", { todos: [{ content: "One", status: "pending", activeForm: "Doing one" }] }, { oldTodos: [], newTodos: [] }));
+      expect(steps()).toEqual(["TodoWrite", "result"]);
+    } finally { await adapter.destroy(); }
+  });
+});
+
 describe("Claude's own commands", () => {
   const written = (child: FakeClaudeChildProcess) => (JSON.parse(child.stdin.lines.at(-1)!) as { message: { content: Array<{ text: string }> } }).message.content.map(item => item.text);
 

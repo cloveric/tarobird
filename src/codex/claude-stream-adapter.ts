@@ -542,6 +542,7 @@ type ClaudeWorker = {
   scoped: ClaudeScopedEvents;
   appMcp?: ClaudeAppMcp;
   child: ClaudeChildProcess;
+  taskList: ClaudeTaskList;
   stdoutDecoder: StringDecoder;
   stderrDecoder: StringDecoder;
   stdoutLines: StdoutLineBuffer;
@@ -2343,6 +2344,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       child,
       stdoutDecoder: new StringDecoder("utf8"),
       stderrDecoder: new StringDecoder("utf8"),
+      taskList: new ClaudeTaskList(),
       stdoutLines: new StdoutLineBuffer(looksLikeClaudeStreamJsonLine),
       stderrTail: "",
       currentSessionId: isLogicalTelegramSessionId(sessionId) ? null : sessionId,
@@ -2901,6 +2903,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
             worker.taskNotificationAssistantText,
             visibleText,
           );
+          worker.taskList.begin(item.id, item.name, item.input, review?.turnId);
           if (hasDeliveryTag(visibleText)) {
             worker.taskNotificationDeliveryText = appendAssistantText(
               worker.taskNotificationDeliveryText,
@@ -2932,6 +2935,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
         }
       }
       return;
+        worker.taskList.finish(item.tool_use_id, item.is_error === true, parsed.tool_use_result);
     }
 
     if (parsed.type === "stream_event") {
@@ -3052,6 +3056,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
 
         if (item.type === "text" && typeof item.text === "string") {
           textParts.push(item.text);
+          if (worker.taskList.begin(item.id, item.name, item.input, worker.pendingTurn.turnId)) continue;
         }
       }
       const text = sanitizeClaudeUserVisibleText(textParts.join(""));
@@ -3122,6 +3127,14 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       return;
     }
 
+        const checklist = worker.taskList.finish(item.tool_use_id, item.is_error === true, results.length === 1 ? parsed.tool_use_result : undefined);
+        if (checklist !== undefined) {
+          if (checklist) this.emitEngineEvent(worker, {
+            type: "tool_use", toolName: "TodoWrite", toolInput: checklist, toolUseId: `claude-task-list:${worker.currentSessionId}`,
+            sessionId: worker.currentSessionId ?? undefined,
+          });
+          continue;
+        }
     if (parsed.type === "control_request") {
       if (worker.pendingTurn && this.activePendingTurn(worker)) {
         this.clearBackgroundTaskTurnSettlement(worker.pendingTurn);

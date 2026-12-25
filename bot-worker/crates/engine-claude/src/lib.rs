@@ -12,6 +12,7 @@ pub mod scoped_events;
 pub mod session_usage;
 pub mod side_question;
 pub mod stream_adapter;
+mod task_list;
 pub mod text;
 pub mod turn_recovery;
 mod visible_text;

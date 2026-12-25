@@ -29,6 +29,7 @@ use crate::kill::kill_process_tree;
 use crate::native_control::ClaudeNativeControl;
 use crate::scoped_events::ClaudeScopedEvents;
 use crate::side_question::side_channel_closed;
+use crate::task_list::ClaudeTaskList;
 use crate::text::{append_claude_mcp_warnings, looks_like_claude_stream_json_line, render_claude_stream_exit_error, with_dropped_steer_notice};
 use crate::turn_recovery::{ClaudeInterruptedTurn, is_claude_no_response_placeholder};
 
@@ -253,6 +254,7 @@ impl ClaudeStreamAdapter {
             Worker {
                 native_turn_open: Cell::new(false),
                 scoped: ClaudeScopedEvents::new(),
+                task_list: ClaudeTaskList::default(),
                 app_mcp: RefCell::default(),
                 app_mcp_unavailable: Cell::new(false),
                 child: child.clone(),
