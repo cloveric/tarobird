@@ -399,6 +399,10 @@ fn background_tasks_of_the_original_tests() {
                 // Depends on what was read before; tests/scoped_events.rs has it.
                 continue;
             }
+            if cfg!(not(target_os = "macos")) && args[0] == "parent-wf-late-log-01" {
+                // Depends on when a file was created, which only macOS lets a program set.
+                continue;
+            }
             let argument = |index: usize| args.get(index).and_then(Value::as_str);
             let options = |index: usize| {
                 let options = args.get(index);

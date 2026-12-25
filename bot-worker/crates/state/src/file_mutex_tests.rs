@@ -714,6 +714,10 @@ fn a_dropped_caller_or_a_panicking_task_never_strands_a_ticket() {
         assert!(with_file_mutex(&place.target, || async { panic!("expected by this test") as Res }, Default::default()).await.is_err());
         enter(&place, FileMutexOptions { wait_timeout_ms: Some(500.0), ..Default::default() }).await.unwrap();
         assert!(!std::path::Path::new(&place.tickets).exists());
+        // The entry goes right after the answer.
+        for _ in 0..10 {
+            tb_js::next_turn().await;
+        }
         assert!(IN_PROCESS_QUEUES.with_borrow(HashMap::is_empty));
     });
 }

@@ -327,7 +327,9 @@ async fn play(script: &Value) -> Value {
         },
         "active": runtime.active_runs.len(),
     };
-    let text = record.to_string().replace(&root, "$ROOT");
+    // A summary may end in the middle of the path.
+    let ends = (8..root.len()).rev().map(|end| format!("{}\"", &root[..end]));
+    let text = ends.fold(record.to_string().replace(&root, "$ROOT"), |text, end| text.replace(&end, "$ROOT\""));
     let text = re!(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "g").replace_all(&text, "<uuid>");
     let text = re!(r"\b20\d\d-\d\d-\d\dT[\d:.]+Z", "g").replace_all(&text, "<iso>");
     json::parse(&re!(r"\b1[7-9]\d{11}\b", "g").replace_all(&text, "0")).unwrap()

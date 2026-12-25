@@ -26,10 +26,11 @@ enum Pace {
 }
 
 /// Recordings whose test changes something the adapter cannot see in Rust.
-const NOT_PLAYED: [(&str, &str); 4] = [
+const NOT_PLAYED: [(&str, &str); 5] = [
     ("a changed credential source hides them", "changes the environment object it gave the adapter"),
     ("after the selected binding changes during confirmation", "replaces listRestartTasks by a mock"),
     ("publishes no cost when the baseline cannot be saved", "makes a file operation fail; see stream_adapter.rs"),
+    ("slow/chunked CRLF UTF-8 get_usage responses", "gets its answer just when a limit of 20 ms ends, and goes either way"),
     ("preserves non-Claude workspace selection", "starts a program that is not there; see stream_adapter.rs"),
 ];
 

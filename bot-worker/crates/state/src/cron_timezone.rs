@@ -221,7 +221,7 @@ mod tests {
     #[test]
     #[cfg(not(windows))]
     fn the_default_follows_the_environment_as_icu_reads_it() {
-        let system = iana_time_zone::get_timezone().unwrap();
+        let system = system_timezone(None).unwrap();
         for (tz, expected) in [
             ("Foo/Bar", "UTC"),
             (":America/New_York", "America/New_York"),

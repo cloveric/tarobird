@@ -125,7 +125,9 @@ async function play(scenario: Scenario, index: number): Promise<unknown> {
   const left = (await readDeliveryObligations(stateDir) as any[]).map(({ state, content, replyTo, replyInThread }) => ({ state, content, replyTo, replyInThread: replyInThread ?? false }));
   const { totalInputTokens, totalOutputTokens, totalCachedTokens, totalCostUsd, requestCount } = usage;
   const record = { result, calls, cards: Object.fromEntries(cards), timeline, left, usage: { totalInputTokens, totalOutputTokens, totalCachedTokens, totalCostUsd, requestCount }, active: runtime.activeRuns.size };
-  return JSON.parse(JSON.stringify(record).replaceAll(stateDir, "$ROOT")
+  // A summary may end in the middle of the path.
+  const ends = Array.from({ length: stateDir.length - 8 }, (_, index) => `${stateDir.slice(0, stateDir.length - 1 - index)}"`);
+  return JSON.parse(ends.reduce((text, end) => text.replaceAll(end, () => '$ROOT"'), JSON.stringify(record).replaceAll(stateDir, () => "$ROOT"))
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<uuid>")
     .replace(/\b20\d\d-\d\d-\d\dT[\d:.]+Z/g, "<iso>").replace(/\b1[7-9]\d{11}\b/g, "0"));
 }

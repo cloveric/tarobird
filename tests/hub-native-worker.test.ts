@@ -112,7 +112,8 @@ describe.skipIf(process.platform === "win32")("Bots on the native worker", () =>
     await vi.waitFor(() => expect(off.childPids().get(bot.id)).toBeGreaterThan(0), 10_000);
     expect(await starts(bot.id)).toEqual([]);
   });
-  it("starts the Node worker for a damaged native one, which spawn() refuses by throwing", async () => {
+  // Linux gives such a file to a shell, whose end counts like that of a worker.
+  it.skipIf(process.platform === "linux")("starts the Node worker for a damaged native one, which spawn() refuses by throwing", async () => {
     const damaged = path.join(root, "damaged"); await writeFile(damaged, ""); await chmod(damaged, 0o755);
     const bots = open("", damaged); await bots.create("owner", spec);
     await vi.waitFor(async () => expect(await online()).toBe(true), 10_000);

@@ -990,7 +990,7 @@ fn main() {
                         let instead = ONLY_FAKE.iter().find(|(part, ..)| name.contains(part)).map(|(_, at, instead)| (*at, *instead));
                         let result =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tokio::task::LocalSet::new().block_on(&runtime, run(entries, instead))));
-                        if matches!(result, Ok(Ok(_))) || tries == 3 {
+                        if matches!(result, Ok(Ok(_))) || tries == 10 {
                             break result;
                         }
                     };

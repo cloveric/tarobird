@@ -22,9 +22,10 @@ const tmpRoots = [...new Set([os.tmpdir(), process.env.TMPDIR ?? os.tmpdir()])].
 /** Paths of the recording machine never enter the file. */
 function anonymous(text: string): string {
   let result = text;
+  // The home may be a temporary folder itself.
+  if (baseEnv.HOME) result = result.replaceAll(baseEnv.HOME, "<HOME>");
   for (const root of tmpRoots) result = result.replaceAll(root, "<TMP>");
   result = result.replaceAll(process.cwd(), "<CWD>");
-  if (baseEnv.HOME) result = result.replaceAll(baseEnv.HOME, "<HOME>");
   return shortened(result);
 }
 

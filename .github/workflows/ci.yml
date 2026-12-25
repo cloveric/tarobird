@@ -128,6 +128,11 @@ jobs:
       - run: npm ci
       - name: Bundled license texts match Cargo.lock
         run: node scripts/bot-worker-licenses.mjs check
+      - name: Zone (temporary)
+        run: |
+          ls -l /etc/localtime; cat /etc/timezone || true; readlink -f /etc/localtime; echo "TZ=[$TZ]"
+          node -p 'Intl.DateTimeFormat().resolvedOptions().timeZone'
+          node --import tsx -e 'import("./src/state/cron-timezone.js").then(m => console.log(m.resolveDefaultCronTimezone()))'
       - name: Record the TypeScript worker
         run: npm run bot-worker:record
       - name: The compiled message table matches src/locales

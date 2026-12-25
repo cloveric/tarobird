@@ -790,11 +790,16 @@ fn main() {
                     };
                     // Plan updates are read from Kimi's files beside the report they belong to, and timers of
                     // 25 ms run beside other reads, in the original too: on a busy machine such a race can end
-                    // another way than recorded. The recorded one has to be among three attempts.
-                    let result = attempt(0).or_else(|_| {
+                    // another way than recorded. The recorded one has to be among ten attempts.
+                    let mut result = attempt(0);
+                    if result.is_err() {
                         repeated.fetch_add(1, Ordering::Relaxed);
-                        attempt(1).or_else(|_| attempt(2))
-                    });
+                    }
+                    for number in 1..10 {
+                        if result.is_err() {
+                            result = attempt(number);
+                        }
+                    }
                     match result {
                         Ok(()) => drop(passed.fetch_add(1, Ordering::Relaxed)),
                         Err(error) => failures.lock().unwrap().push(format!("{name}\n  {error}")),

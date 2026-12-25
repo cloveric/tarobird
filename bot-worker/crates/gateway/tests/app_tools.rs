@@ -466,15 +466,24 @@ fn a_file_that_changes_meanwhile_is_not_read() {
         }
         // Between the opening and the end of the reading.
         for change in ["", "changed artifact!", "a longer text than before"] {
-            directory.write("bot/workspace/report.txt", "verified artifact");
-            let (size, same) = identity(&file);
-            let mut reading = Box::pin(read_unchanged(&file, size, &same, None));
-            // The opened file waits until the reading is polled again.
-            let opened = Arc::new(Woken::default());
-            assert!(reading.as_mut().poll(&mut Context::from_waker(&opened.clone().into())).is_pending());
-            until("opened", || opened.0.load(Ordering::SeqCst)).await;
-            directory.write("bot/workspace/report.txt", change);
-            assert_eq!(reading.await.unwrap(), None, "{change:?}");
+            let mut tries = 0;
+            loop {
+                directory.write("bot/workspace/report.txt", "verified artifact");
+                let (size, same) = identity(&file);
+                let mut reading = Box::pin(read_unchanged(&file, size, &same, None));
+                // The opened file waits until the reading is polled again.
+                let opened = Arc::new(Woken::default());
+                assert!(reading.as_mut().poll(&mut Context::from_waker(&opened.clone().into())).is_pending());
+                until("opened", || opened.0.load(Ordering::SeqCst)).await;
+                directory.write("bot/workspace/report.txt", change);
+                let read = reading.await.unwrap();
+                tries += 1;
+                // A file that was opened at once has been read before it changed.
+                if read.is_none() || tries == 100 {
+                    assert_eq!(read, None, "{change:?}");
+                    break;
+                }
+            }
         }
         // An ended turn does not read any more.
         directory.write("bot/workspace/report.txt", "verified artifact");

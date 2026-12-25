@@ -14,6 +14,7 @@ export function isolatedEnvironment() {
   return {
     CARGO_HOME: path.join(os.homedir(), '.cargo'),
     RUSTUP_HOME: path.join(os.homedir(), '.rustup'),
-    ...inherited, HOME: home, USERPROFILE: home,
+    // Texts and schedules name the zone of the computer.
+    ...inherited, TZ: 'Asia/Shanghai', HOME: home, USERPROFILE: home,
   };
 }

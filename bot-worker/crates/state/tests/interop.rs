@@ -663,6 +663,7 @@ fn neutral(text: &str, dir: &str) -> String {
         (r#"20(?:2[6-9]|[3-9]\d)-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z"#, "<now>"),
         (r#"\b(?:179\d|18\d\d)\d{9}\b"#, "<now ms>"),
         (r#"("(?:ownerPid|pid|ppid)": ?)\d+"#, "$1<pid>"),
+        (r#"("processBirth": ?)"[^"]+""#, "$1<birth>"),
         (r#"("code": ?)"[^"]+""#, "$1<code>"),
         (r#"("id": ?)"[0-9a-f]{8}""#, "$1<cron id>"),
     ] {
