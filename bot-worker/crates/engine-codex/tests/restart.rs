@@ -51,7 +51,8 @@ impl Fixture {
         let text = |name: &str| root.join(name).to_str().unwrap().to_owned();
         std::fs::write(root.join("fixture-app-server"), APP_SERVER).unwrap();
         std::fs::set_permissions(root.join("fixture-app-server"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let options = CodexAppServerOptions { child_env: Some(Self::env(&root).into_iter().collect()), config_path: Some(text("config.json")), ..Default::default() };
+        let options =
+            CodexAppServerOptions { child_env: Some(Self::env(&root).into_iter().collect()), config_path: Some(text("config.json")), ..Default::default() };
         let adapter = CodexAppServerAdapter::new(&text("fixture-app-server"), root.to_str().unwrap(), options);
         let fixture = Self { root, adapter };
         fixture.set_effort("low");

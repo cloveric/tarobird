@@ -84,7 +84,11 @@ pub fn permission_options(engine: &str, runtime: Option<&str>) -> Vec<Permission
             if runtime == Some("acp") {
                 option(Choice::Normal, "普通审批 · 逐项确认", "执行命令、修改文件等需要批准的操作会逐项在对话中请求批准，只能允许或拒绝本次；不启用终端沙箱。")
             } else {
-                option(Choice::Normal, "每轮批准 · 终端沙箱", "每轮开始前在对话中批准整轮任务；批准后在终端沙箱内自动执行，并非逐条命令审批，也不阻止在工作区以外写入文件。")
+                option(
+                    Choice::Normal,
+                    "每轮批准 · 终端沙箱",
+                    "每轮开始前在对话中批准整轮任务；批准后在终端沙箱内自动执行，并非逐条命令审批，也不阻止在工作区以外写入文件。",
+                )
             },
         ],
         _ => vec![
