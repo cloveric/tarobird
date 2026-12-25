@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use tb_engine_api::errors::failed_turn_usage;
+use tb_engine_api::errors::{IncompleteReason, failed_turn_usage, incomplete_details};
 use tb_engine_api::{
     AppPlatformTools, ApprovalDecision, ApprovalHandler, ApprovalRequest, ClearGoal, EngineAdapter, EventSink, GoalWatchMode, HistoryChange, HistoryResult,
     HistoryState, HistoryStateInput, QuotaOptions, SetGoal, SteerInput, UserMessageInput, WatchGoal, with_delta,
@@ -786,11 +786,15 @@ fn described(error: &JsError) -> Value {
             "retryAfterMs" ?: receipt.retry_after_ms, "usage" ?: receipt.usage.clone().map(|usage| serde_json::to_value(usage).unwrap()),
         }
     });
+    let incomplete = incomplete_details(error).map(|details| match details.reason {
+        IncompleteReason::Placeholder => "placeholder",
+        IncompleteReason::Interrupted => "interrupted",
+    });
     obj! {
         "name": error.name(),
         "message": error.message(),
         "code" ?: error.code(),
-        "reason" ?: error.get("reason"),
+        "reason" ?: error.get("reason").or_else(|| incomplete.map(Value::from)),
         "method" ?: error.get("method"),
         "details" ?: error.data::<RpcFailure>().and_then(|failure| failure.details.clone()),
         "receipt" ?: receipt,
