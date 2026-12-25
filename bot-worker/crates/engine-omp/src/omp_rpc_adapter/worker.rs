@@ -180,6 +180,21 @@ impl OmpRpcAdapter {
         self.close_worker(&worker, None, false).await
     }
 
+    /// Two processes cannot keep one session file: omp moves the second one to a new file. An idle holder gives it up first.
+    async fn release_session_file(&self, session_key: &str, file: &str) -> Res {
+        for worker in self.all_workers() {
+            let holds = worker.state().str_prop("sessionFile").is_some_and(|held| !held.is_empty() && is_same_file(held, file));
+            if worker.session_key == session_key || worker.closed.get() || !holds {
+                continue;
+            }
+            if worker.is_in_use() {
+                return Err(JsError::new(OMP_SESSION_IN_USE));
+            }
+            self.close_worker(&worker, None, false).await?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn sweep_idle_workers(self) {
         let ttl = self.0.idle_worker_ttl_ms as i64;
         if self.0.destroyed.get() || ttl <= 0 {
@@ -488,6 +503,10 @@ impl OmpRpcAdapter {
         let (saved, key) = (store.clone(), session_key.clone());
         let bound_path = until_aborted(async move { saved.resolve_persisted_session_file(&key).await }, start_signal).await?;
         self.assert_starting(request)?;
+        if let Some(path) = &bound_path {
+            self.release_session_file(session_key, path).await?;
+            self.assert_starting(request)?;
+        }
         let binding = match &bound_path {
             Some(path) => until_aborted(client.switch_session(path), start_signal).await?,
             None => until_aborted(client.open_session(&session_dir), start_signal).await?,

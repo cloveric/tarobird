@@ -42,6 +42,7 @@ export interface Input {
   decisions?: Decision[];
   /** No engine events wanted. */
   quiet?: true;
+  workspaceOverride?: string;
 }
 
 export type Step =
@@ -64,6 +65,8 @@ export interface Scenario {
   name: string;
   /** Uses the real approval bridge; the process connects to it at its start. */
   bridge?: true;
+  /** Each process reports the file it opened; like omp, it moves on to a copy when another process has that file open. */
+  files?: true;
   options?: { inactivityTimeoutMs?: number; cancelGraceMs?: number; carriesHostDirectives?: string };
   config?: Json;
   state?: { [key: string]: Json };
@@ -525,6 +528,24 @@ add({
     call("all", "listExternalSessions"), call("one", "listExternalSessions", { limit: 1 }), call("here", "listExternalSessions", { cwd: "$dir" }), call("elsewhere", "listExternalSessions", { cwd: "$dir/elsewhere" }),
     call("own", "validateExternalSession", "own-1"), call("ownAgain", "validateExternalSession", "own-1"), call("native", "validateExternalSession", "native-1"), call("byDirectory", "validateExternalSession", "own"), call("missing", "validateExternalSession", "zzz"),
     ...turn("resume", {}, "native-1"),
+  ],
+});
+const header = (id: string, cwd = "$dir") => `{"type":"title","v":1,"title":" ${id} "}\n{"type":"session","version":3,"id":"${id}","cwd":"${cwd}"}\n`;
+const adopt = (id: string, workspaceOverride = "$dir"): Step => call(id, "validateExternalSession", id, { workspaceOverride });
+add({
+  name: "a session that an idle conversation holds open", files: true,
+  steps: [{ do: "file", name: "omp/sessions/s/held.jsonl", content: header("held-1") }, ...turn("a"), adopt("held-1"), ...turn("b", {}, "held-1"), ...turn("back")],
+});
+add({
+  name: "a session that a busy conversation holds open", files: true, script: { prompt: [accepted, answers(assistant("Done"))], abort_and_restore_queue: { data: {}, after: [done({ status: "aborted" })] } },
+  steps: [{ do: "file", name: "omp/sessions/s/held.jsonl", content: header("held-1") }, ...open("a"), adopt("held-1"), ...turn("b", {}, "held-1"), { do: "abort", as: "a" }, { do: "await", as: "a" }, ...turn("c", {}, "held-1")],
+});
+add({
+  name: "a session of another folder", files: true,
+  steps: [
+    { do: "file", name: "home/.omp/agent/sessions/p/a.jsonl", content: header("far-1", "$dir/far") }, { do: "file", name: "far/note.txt", content: "x" },
+    call("listed", "listExternalSessions", { limit: 20 }), adopt("far-1"), adopt("far-1", "$dir/near"),
+    { do: "send", as: "b", session: "far-1", input: { text: "Synthetic request", workspaceOverride: "$dir/far" } }, { do: "await", as: "b" },
   ],
 });
 add({ name: "speed without a session", steps: [call("none", "getSpeedState", null, {}), call("set", "setSpeedState", null, { conversationKey: "k", tier: "flex" }), call("get", "getSpeedState", null, { conversationKey: "k" }), ...turn("a", { conversationKey: "k" }), call("live", "getSpeedState", "s", { conversationKey: "k" }), call("follow", "setSpeedState", "s", { conversationKey: "k", tier: "" }), call("odd", "setSpeedState", null, { tier: "priority" })] });

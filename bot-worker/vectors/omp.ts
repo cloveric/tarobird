@@ -108,7 +108,9 @@ const put = async (folder: string, name: string, content: string) => {
 };
 const headers = await (async () => {
   const folder = await temporary();
-  const lines = ["", "\n", "{}\n", "x\n", "null\n", '"session"\n', '{"type":"session"}\n', '{"type":"session","id":""}\n', '{"type":"session","id":5}\n', '{"type":"other","id":"a"}\n', '{"type":"session","id":"a"}', '{"type":"session","id":"a","cwd":" /x ","timestamp":"t","parentSession":"p"}\nmore', '{"type":"session","id":"a","cwd":" ","timestamp":5,"parentSession":null}\r\n', '\n{"type":"session","id":"a"}\n', `{"type":"session","id":"a","cwd":"/${"x".repeat(70_000)}"}\n`];
+  const named = (title: Json) => JSON.stringify({ type: "title", v: 1, title, pad: "  " });
+  const titled = ['{"type":"session","id":"a","cwd":"/x"}\n', "", "\n", '{"type":"title","title":"again"}\n{"type":"session","id":"a"}\n'].map(rest => `${named(" Name ")}\n${rest}`);
+  const lines = [...titled, named("alone"), ...["", " ", 5, null, "汉".repeat(250)].map(title => `${named(title)}\n{"type":"session","id":"a"}`), `${named("x".repeat(66_000))}\n{"type":"session","id":"a"}\n`, "", "\n", "{}\n", "x\n", "null\n", '"session"\n', '{"type":"session"}\n', '{"type":"session","id":""}\n', '{"type":"session","id":5}\n', '{"type":"other","id":"a"}\n', '{"type":"session","id":"a"}', '{"type":"session","id":"a","cwd":" /x ","timestamp":"t","parentSession":"p"}\nmore', '{"type":"session","id":"a","cwd":" ","timestamp":5,"parentSession":null}\r\n', '\n{"type":"session","id":"a"}\n', `{"type":"session","id":"a","cwd":"/${"x".repeat(70_000)}"}\n`];
   const out = [];
   for (const [index, text] of lines.entries()) {
     await writeFile(path.join(folder, `${index}`), text);
@@ -141,6 +143,8 @@ class FakeOmp extends EventEmitter {
   readonly stderr = new PassThrough();
   readonly pid = ++FakeOmp.last;
   exitCode: number | null = null;
+  /** The session file it has open, for a scenario with `files`. */
+  file = "";
   readonly received: Array<Record<string, Json>> = [];
 
   constructor(onCommand: (command: Record<string, Json>, omp: FakeOmp) => void) {
@@ -228,7 +232,11 @@ async function play(scenario: Scenario): Promise<Json> {
     if (type === "extension_ui_response" || type === "host_tool_result" || type === "host_tool_update") return;
     const script = scenario.script?.[type];
     const reaction: Reaction = (Array.isArray(script) ? script[Math.min(index, script.length - 1)] : script) ?? {};
-    const data = type === "get_state" ? { ...state, ...(reaction.data as object | undefined) }
+    if (type === "switch_session" || type === "open_session") {
+      const file = type === "switch_session" ? command.sessionPath as string : `${command.sessionDir as string}/new.jsonl`;
+      omp.file = processes.some(other => other !== omp && other.exitCode === null && other.file === file) ? `${file}.copy` : file;
+    }
+    const data = type === "get_state" ? { ...state, ...(scenario.files ? { sessionFile: omp.file } : {}), ...(reaction.data as object | undefined) }
       : reaction.data !== undefined ? reaction.data
       : type === "get_available_commands" ? { commands: [] } : type === "get_entries" ? entries : type === "negotiate_protocol" ? { protocolVersion: 2 } : {};
     const answer = { id, type: "response", command: type, success: !reaction.error, ...(reaction.error ? { error: reaction.error[0], ...(reaction.error[1] ? { code: reaction.error[1] } : {}) } : reaction.empty ? {} : { data }) };

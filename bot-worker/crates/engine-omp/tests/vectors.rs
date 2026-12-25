@@ -135,8 +135,9 @@ fn keeps_sessions_like_the_original() {
         let dir = TempDir::new();
         for case in list(&data, "headers") {
             let header = read_omp_session_header(&dir.write("header.jsonl", text(case, "text"))).await;
-            let out =
-                header.map(|header| obj! { "id": header.id, "cwd" ?: header.cwd, "timestamp" ?: header.timestamp, "parentSession" ?: header.parent_session });
+            let out = header.map(|header| {
+                obj! { "id": header.id, "cwd" ?: header.cwd, "timestamp" ?: header.timestamp, "parentSession" ?: header.parent_session, "title" ?: header.title }
+            });
             check.same(tb_js::string::head16(text(case, "text"), 80), case.prop("out"), out.into());
         }
         for case in list(&data, "stores") {

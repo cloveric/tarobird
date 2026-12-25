@@ -219,6 +219,7 @@ function interruptedTurnError(turn: ActiveOmpTurn): Error {
   return turn.timedOut ? new Error(turn.timedOut) : abortError("Turn aborted");
 }
 
+const OMP_SESSION_IN_USE = "This OMP session is still working in another conversation. Send the message again when it has finished";
 const OMP_FOLDERS_IN_USE = "This OMP session is still working with other project folders. Send the message again when it has finished";
 
 function destroyedError(): Error {
@@ -701,6 +702,15 @@ export class OmpRpcAdapter implements CodexAdapter {
     await this.closeWorker(worker);
   }
 
+  /** Two processes cannot keep one session file: omp moves the second one to a new file. An idle holder gives it up first. */
+  private async releaseSessionFile(sessionKey: string, file: string): Promise<void> {
+    for (const worker of [...this.workers.values()]) {
+      if (worker.sessionKey === sessionKey || worker.closed || !worker.state.sessionFile || path.resolve(worker.state.sessionFile) !== path.resolve(file)) continue;
+      if (this.workerInUse(worker)) throw new Error(OMP_SESSION_IN_USE);
+      await this.closeWorker(worker);
+    }
+  }
+
   private workerInUse(worker: OmpWorker): boolean {
     return worker.messageTurns > 0 || !!worker.activeTurn || !!worker.goalWatcher || hasPendingAside(worker) || worker.pendingUi.size > 0
       || [...worker.subagents.values()].some(sub => sub.status === "running");
@@ -919,6 +929,8 @@ export class OmpRpcAdapter implements CodexAdapter {
 
         // Keep the worker on the requested file or the conversation's own directory.
         const boundPath = await untilAborted(this.store.resolvePersistedSessionFile(sessionKey), startSignal);
+        assertRunning();
+        if (boundPath) await this.releaseSessionFile(sessionKey, boundPath);
         assertRunning();
         const binding = await untilAborted(boundPath ? client.switchSession(boundPath) : client.openSession(sessionDir), startSignal);
         assertRunning();
@@ -2583,11 +2595,8 @@ export class OmpRpcAdapter implements CodexAdapter {
         };
       }
     }
-    const listed = await this.store.listSessions({
-      defaultWorkspace: this.options.workspacePath,
-      cwd: input.workspaceOverride,
-      limit: 200,
-    });
+    // The list shows the sessions of every folder, and a session is opened in its own.
+    const listed = await this.store.listSessions({ defaultWorkspace: this.options.workspacePath, limit: 200 });
     const match = listed.find(s => s.sessionId === sessionId);
     if (!match) throw new Error(`omp session not found: ${sessionId}`);
     await this.store.setRecord(sessionId, {
