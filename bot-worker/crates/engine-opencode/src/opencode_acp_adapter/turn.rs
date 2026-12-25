@@ -621,7 +621,14 @@ async fn build_prompt_blocks(worker: &Rc<Worker>, input: &UserMessageInput) -> P
         // OpenCode ACP only expands native slash commands (`/compact`, `/goal`, `/review`, `/init`, skills)
         // when the command starts the very first prompt block without leading wrapper tags.
         let mut blocks = vec![json!({ "type": "text", "text": trimmed_user })];
-        sections.extend(attached_files);
+        // OpenCode joins every text block into the command's arguments. `/goal` takes them literally:
+        // `clear` with anything after it becomes a new objective, so it gets no bridge instructions.
+        if re!(r"^\/goal(?:\s|$)", "i").test(trimmed_user) {
+            sections.clear();
+        }
+        if !re!(r"^\/goal\s+(?:pause|resume|clear)\s*$", "i").test(trimmed_user) {
+            sections.extend(attached_files);
+        }
         let trailing_context = sections.join("\n\n");
         if !trailing_context.is_empty() {
             blocks.push(json!({ "type": "text", "text": trailing_context }));

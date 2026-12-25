@@ -1724,7 +1724,11 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       // OpenCode ACP only expands native slash commands (`/compact`, `/goal`, `/review`, `/init`, skills)
       // when the command starts the very first prompt block without leading wrapper tags.
       const blocks: ContentBlock[] = [{ type: "text", text: trimmedUser }];
-      const trailingContext = [...sections, ...(attachedFilesSection ? [attachedFilesSection] : [])].join("\n\n");
+      // OpenCode joins every text block into the command's arguments. `/goal` takes them literally:
+      // `clear` with anything after it becomes a new objective, so it gets no bridge instructions.
+      const goal = /^\/goal(?=\s|$)/i.test(trimmedUser);
+      const goalControl = /^\/goal\s+(?:pause|resume|clear)\s*$/i.test(trimmedUser);
+      const trailingContext = [...(goal ? [] : sections), ...(attachedFilesSection && !goalControl ? [attachedFilesSection] : [])].join("\n\n");
       if (trailingContext) blocks.push({ type: "text", text: trailingContext });
       blocks.push(...attachmentBlocks);
       // A native command may drop this trailing block (and `/compact` compacts it away);
