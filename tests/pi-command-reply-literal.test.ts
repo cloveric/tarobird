@@ -95,7 +95,7 @@ describe("a native command reply that echoes tag-shaped text", () => {
     await send("hello");
     for (const text of [
       `/name ${SEND}`, "/name", "/session", `/model ${SEND}`, `/thinking ${SEND}`, `/import "${SEND}"`, `/name ${TOOL}`, `/name ${CRON}`,
-      `/settings ${SEND}`, `/scoped-models ${SEND}`, `/tree ${SEND}`, `/fork ${SEND}`, `/trust ${SEND}`, `/export ${SEND}`, `/compact ${SEND}`,
+      `/settings ${SEND}`, `/scoped-models ${SEND}`, `/tree ${SEND}`, `/fork ${SEND}`, `/trust ${SEND}`, `/compact ${SEND}`,
     ]) {
       const reply = await send(text);
       expect(reply, text).not.toBe("");
@@ -110,6 +110,13 @@ describe("a native command reply that echoes tag-shaped text", () => {
     const exported = await send("/export notes.jsonl");
     expect(exported.startsWith("Session exported to notes.jsonl")).toBe(true);
     expect(await readdir(outputDir)).toEqual(["notes.jsonl"]);
+    // The only instruction in the reply is the adapter's own: deliver this file.
+    const delivery = `\n\n[send-file:${path.join(outputDir, "notes.jsonl")}]`;
+    expect(exported.endsWith(delivery)).toBe(true);
+    expect(hasCorePostTurnDelivery(exported.slice(0, -delivery.length))).toBe(false);
+    const named = await send(`/export ${SEND}.jsonl`);
+    expect(named.match(/\[send-file:/g)).toHaveLength(1);
+    expect(named).toContain(`[send-file:${outputDir}${path.sep}`);
   });
 
   it("does the same for a command answered while a reply is running", async () => {

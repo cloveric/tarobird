@@ -774,7 +774,9 @@ export class PiRpcAdapter implements CodexAdapter {
           this.throwIfStopped(turn);
           const current = handled.sessionId ?? turn.worker.sessionId;
           if (current !== sessionId) await this.unlessStopped(turn, this.emit(turn, { type: "session", sessionId: current }));
-          const text = this.withExtensionErrorNotice(turn, [defaultsNotice, this.shownNotExecuted(handled.text, input.locale)].filter(Boolean).join("\n\n"));
+          // The Host delivers what a reply names this way, as it does for files a model made.
+          const delivery = handled.file ? `[send-file:${handled.file}]` : "";
+          const text = this.withExtensionErrorNotice(turn, [defaultsNotice, this.shownNotExecuted(handled.text, input.locale), delivery].filter(Boolean).join("\n\n"));
           await this.unlessStopped(turn, this.emit(turn, { type: "result", text, sessionId: current }));
           await this.unlessStopped(turn, turn.emitChain);
           this.throwIfStopped(turn);

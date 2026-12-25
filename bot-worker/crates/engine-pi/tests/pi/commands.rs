@@ -376,7 +376,7 @@ async fn compare(call: &Value) -> Vec<String> {
     }
     let ours = match run_pi_native_command(call["text"].as_str().unwrap(), context).await {
         PiNativeCommandResult::NotHandled => json!({ "handled": false }),
-        PiNativeCommandResult::Handled { text, session_id } => sparse(json!({ "handled": true, "text": text, "sessionId": session_id })),
+        PiNativeCommandResult::Handled { text, session_id, file } => sparse(json!({ "handled": true, "text": text, "sessionId": session_id, "file": file })),
     };
     let mut differences = recorded.differences.take();
     if *recorded.at.borrow() < recorded.log.len() {
