@@ -187,7 +187,7 @@ impl CodexAppServerAdapter {
     /// computer use, sub-agents and web search off. Fails closed when the
     /// effective configuration cannot be read or a server name cannot be
     /// addressed safely.
-    async fn side_tool_policy(&self, cwd: &str) -> Res<Value> {
+    pub(super) async fn side_tool_policy(&self, cwd: &str) -> Res<Value> {
         let options = RequestOptions::within(self.thread_read_timeout_ms).message("Codex app-server config/read timed out".to_owned());
         let read = self.request("config/read", json!({ "cwd": cwd, "includeLayers": false }), options).await?;
         let mut policy = Map::new();
@@ -216,7 +216,7 @@ impl CodexAppServerAdapter {
         Ok(Value::Object(policy))
     }
 
-    fn dispose_side_thread(&self, thread_id: &str) {
+    pub(super) fn dispose_side_thread(&self, thread_id: &str) {
         let side = self.side_threads.borrow_mut().remove(thread_id);
         // A replaced child already dropped this ephemeral thread with its memory.
         if side.is_none_or(|side| side.child_generation != self.child_generation.get()) || !self.has_child() {

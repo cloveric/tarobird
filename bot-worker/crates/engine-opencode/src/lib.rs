@@ -3,6 +3,7 @@
 //! opencode-acp-adapter.ts`, `custom-acp-adapter.ts`).
 pub mod custom_acp_adapter;
 pub mod opencode_acp_adapter;
+pub mod opencode_title;
 
 mod js_values;
 #[cfg(test)]

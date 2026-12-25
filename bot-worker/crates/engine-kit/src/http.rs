@@ -88,7 +88,7 @@ fn fetch_failed(cause: JsError) -> JsError {
 }
 
 /// The socket error behind a failure, with Node's code and message.
-fn socket_error(error: &reqwest::Error) -> JsError {
+pub(crate) fn socket_error(error: &reqwest::Error) -> JsError {
     let mut source = error.source();
     while let Some(current) = source {
         if let Some(io) = current.downcast_ref::<std::io::Error>() {

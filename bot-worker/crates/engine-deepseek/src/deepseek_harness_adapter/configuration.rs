@@ -139,9 +139,9 @@ fn resolve_model_selection(
     })
 }
 
-struct RuntimeConfiguration {
+pub(super) struct RuntimeConfiguration {
     permission_preset: DeepSeekHarnessPermissionPreset,
-    model: Option<DeepSeekHarnessModelSelection>,
+    pub(super) model: Option<DeepSeekHarnessModelSelection>,
     enforce_default_model: bool,
 }
 
@@ -291,7 +291,7 @@ impl Adapter {
         }
     }
 
-    async fn load_runtime_configuration(&self, requested: Option<&EngineOverride>) -> Res<RuntimeConfiguration> {
+    pub(super) async fn load_runtime_configuration(&self, requested: Option<&EngineOverride>) -> Res<RuntimeConfiguration> {
         let own = || self.options.model.as_ref().map_or_else(|| Ok(Configured::default()), DeepSeekHarnessModelSelection::configured);
         let Some(config_path) = self.options.config_path.as_deref().filter(|path| !path.is_empty()) else {
             let asked = requested.filter(|requested| requested.effort.is_some() || requested.model.as_ref().is_some_and(|model| !model.is_empty()));

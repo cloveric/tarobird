@@ -20,8 +20,8 @@ use tb_config::antigravity_models::{ANTIGRAVITY_MODELS_TIMEOUT_MS, AntigravityQu
 use tb_config::instance_config::{ANTIGRAVITY_EFFORT_LEVELS, ReadOptions, read_validated_config_file};
 use tb_engine_api::{
     AdapterResponse, ContextUsage, Effort, Engine, EngineAdapter, HistoryChange, HistoryResult, HistoryState, HistoryStateInput, InstructionMode, Method,
-    OpenSideInput, QuotaOptions, QuotaResult, RestartOptions, RestartOutcome, SideCapability, SideSession, SteerInput, StopBackground, StopBackgroundResult,
-    TaskSnapshot, UserMessageInput, errors,
+    OpenSideInput, OpenTitleInput, QuotaOptions, QuotaResult, RestartOptions, RestartOutcome, SideCapability, SideSession, SteerInput, StopBackground,
+    StopBackgroundResult, TaskSnapshot, UserMessageInput, errors,
 };
 use tb_engine_kit::account_quota::CatalogModel;
 use tb_engine_kit::acp_connection::request_error_code;
@@ -44,6 +44,7 @@ use crate::antigravity_account_quota::{AntigravityQuotaRead, ModelCatalogFn, Quo
 use crate::antigravity_local_server::AntigravityLocalProbeDeps;
 use crate::antigravity_side::AgySide;
 use crate::antigravity_swarm::resolve_antigravity_brain_dir;
+use crate::antigravity_title::ListListenersFn;
 
 mod elicitation;
 mod history;
@@ -53,6 +54,7 @@ mod probe;
 mod prompt;
 mod swarm;
 mod tasks;
+mod title;
 mod tools;
 mod turn;
 mod types;
@@ -64,6 +66,7 @@ pub use types::KillTreeFn;
 pub(crate) use types::engine_children;
 
 use parse::STOPPED_BY_USER;
+use title::Titles;
 use types::{Admission, RuntimeConfig, Worker};
 
 const MAX_ACP_LINE_BYTES: usize = 64 * 1024 * 1024;
@@ -121,6 +124,8 @@ pub struct AntigravityAcpAdapterOptions {
     pub swarm_max_duration_ms: Option<u64>,
     /// `agy conversations clean …`; tests have their own.
     pub side_cleanup_fn: Option<Rc<dyn Fn(&[&str]) -> Promise<String>>>,
+    /// The listeners of a title process; tests have their own.
+    pub title_listeners_fn: Option<ListListenersFn>,
     /// `Date.now`; tests have their own.
     pub now: Option<Rc<dyn Fn() -> f64>>,
 }
@@ -169,6 +174,7 @@ struct Adapter {
     history_sessions: RefCell<IndexMap<String, HistoryLock>>,
     side_sessions: RefCell<Vec<Rc<AgySide>>>,
     opening_sides: RefCell<Vec<Promise<Rc<AgySide>>>>,
+    titles: Titles,
     initialize_timeout_ms: u64,
     close_timeout_ms: u64,
     cancel_grace_ms: u64,
@@ -260,6 +266,7 @@ impl Adapter {
             history_sessions: RefCell::default(),
             side_sessions: RefCell::default(),
             opening_sides: RefCell::default(),
+            titles: Titles::default(),
             initialize_timeout_ms: options.initialize_timeout_ms.unwrap_or(DEFAULT_INITIALIZE_TIMEOUT_MS),
             close_timeout_ms: options.close_timeout_ms.unwrap_or(DEFAULT_CLOSE_TIMEOUT_MS),
             cancel_grace_ms: options.cancel_grace_ms.unwrap_or(DEFAULT_CANCEL_GRACE_MS),
@@ -545,6 +552,7 @@ impl Adapter {
             join_all(opening.chain(open).collect::<Vec<_>>()).await;
             Ok(())
         });
+        let titles_closed = self.close_titles();
         let history_reads: Vec<_> = self.history_sessions.borrow().values().map(|history| (history.cancel.clone(), history.done.clone())).collect();
         for (cancel, _) in &history_reads {
             cancel.abort();
@@ -569,6 +577,7 @@ impl Adapter {
         }
         join_all(workers.iter().map(|worker| self.close_worker(worker, Some(destroyed()), None)).collect::<Vec<_>>()).await;
         let _ = side_cleanup.await;
+        let _ = titles_closed.await;
         self.side_sessions.borrow_mut().clear();
         self.workers.borrow_mut().clear();
         self.pending_workers.borrow_mut().clear();
@@ -616,6 +625,7 @@ impl EngineAdapter for AntigravityAcpAdapter {
                 | Method::GetHistoryState
                 | Method::ForkHistory
                 | Method::OpenSideSession
+                | Method::OpenTitleSession
                 | Method::RestartSession
         )
     }
@@ -703,6 +713,15 @@ impl EngineAdapter for AntigravityAcpAdapter {
     async fn open_side_session(&self, input: OpenSideInput) -> Res<Rc<dyn SideSession>> {
         let adapter = self.0.clone();
         Promise::start(async move { adapter.open_side_session(input).await }).await
+    }
+
+    fn title_capability(&self) -> bool {
+        true
+    }
+
+    async fn open_title_session(&self, input: OpenTitleInput) -> Res<Rc<dyn SideSession>> {
+        let adapter = self.0.clone();
+        Promise::start(async move { adapter.open_title_session(input).await }).await
     }
 
     async fn restart_session(&self, session_id: &str, options: RestartOptions) -> Res<RestartOutcome> {

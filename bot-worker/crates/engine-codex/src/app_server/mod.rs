@@ -7,7 +7,7 @@
 //! | `messages`, `routing` | notifications and server requests, and whose they are |
 //! | `threads`, `models` | starting and resuming threads, their model, effort and speed |
 //! | `send`, `turns` | one user turn from admission to its result |
-//! | `goals`, `history`, `side`, `quota` | the other operations of the adapter |
+//! | `goals`, `history`, `side`, `title`, `quota` | the other operations of the adapter |
 //! | `children`, `artifacts`, `interactions` | child agents, App tools, questions and approvals |
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -18,8 +18,8 @@ use async_trait::async_trait;
 use indexmap::IndexMap;
 use tb_engine_api::{
     AdapterResponse, ClearGoal, ContextUsage, EngineAdapter, EventSink, ExternalSession, HistoryChange, HistoryResult, HistoryState, HistoryStateInput,
-    InstructionMode, Method, ObservedSpeed, OpenSideInput, QuotaOptions, QuotaResult, SetGoal, SideCapability, SideSession, SpeedTier, SteerInput,
-    StopBackground, StopBackgroundResult, ThreadGoalResponse, UpdateGoal, UserMessageInput, WatchGoal,
+    InstructionMode, Method, ObservedSpeed, OpenSideInput, OpenTitleInput, QuotaOptions, QuotaResult, SetGoal, SideCapability, SideSession, SpeedTier,
+    SteerInput, StopBackground, StopBackgroundResult, ThreadGoalResponse, UpdateGoal, UserMessageInput, WatchGoal,
 };
 use tb_engine_kit::{ChildProcess, Env, SpawnFn, StdoutLineBuffer, spawn_engine_fn};
 use tb_js::promise::LocalFuture;
@@ -52,6 +52,7 @@ mod side;
 #[cfg(test)]
 mod tests;
 mod threads;
+mod title;
 mod turn;
 mod turns;
 
@@ -271,6 +272,8 @@ pub struct Inner {
     /// Ephemeral side forks. Never in loaded_threads: send_user_message must not
     /// resume, adopt or bind them, and their turns never touch the parent thread.
     side_threads: RefCell<HashMap<String, SideThread>>,
+    /// The child that started an ordinary thread when asked for one without tools.
+    title_refused_generation: Cell<Option<u64>>,
     /// Passive telemetry `(total tokens, context window)`. Codex owns its
     /// compaction threshold and timing.
     thread_context_usage: RefCell<HashMap<String, (f64, f64)>>,
@@ -377,6 +380,7 @@ impl CodexAppServerAdapter {
             thread_overridden_effort: RefCell::default(),
             cached_model_list: RefCell::default(),
             side_threads: RefCell::default(),
+            title_refused_generation: Cell::new(None),
             thread_context_usage: RefCell::default(),
             history_legacy_items_generation: Cell::new(None),
             artifact_owners: RefCell::default(),
@@ -465,6 +469,7 @@ impl EngineAdapter for CodexAppServerAdapter {
                 | Method::ForkHistory
                 | Method::RewindHistory
                 | Method::OpenSideSession
+                | Method::OpenTitleSession
                 | Method::GetSpeedState
         )
     }
@@ -552,6 +557,15 @@ impl EngineAdapter for CodexAppServerAdapter {
 
     async fn open_side_session(&self, input: OpenSideInput) -> Res<Rc<dyn SideSession>> {
         after_teardown(self.open_side(input)).await
+    }
+
+    fn title_capability(&self) -> bool {
+        self.can_title()
+    }
+
+    /// Runs to its end even if nobody waits, so that no thread is started and then forgotten.
+    async fn open_title_session(&self, input: OpenTitleInput) -> Res<Rc<dyn SideSession>> {
+        Promise::start(after_teardown(self.clone().open_title(input))).await
     }
 
     async fn get_speed_state(&self, session_id: Option<&str>, _conversation_key: Option<&str>) -> Res<Option<ObservedSpeed>> {
