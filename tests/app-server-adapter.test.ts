@@ -425,11 +425,11 @@ describe("Codex native user input lifecycle", () => {
     } finally { h.adapter.destroy(); }
   });
 
-  it.each(["wrong-thread", "wrong-turn", "secret", "bad-options"])("declines %s without dispatching to another conversation or ending the turn", async (kind) => {
+  it.each(["wrong-thread", "wrong-turn", "bad-options"])("declines %s without dispatching to another conversation or ending the turn", async (kind) => {
     const callback = vi.fn().mockResolvedValue({ behavior: "deny" });
     const h = await boot(callback);
     try {
-      const params = kind === "wrong-thread" ? { ...question, threadId: "other" } : kind === "wrong-turn" ? { ...question, turnId: "other" } : { ...question, questions: [{ ...question.questions[0], ...(kind === "secret" ? { isSecret: true } : { options: [null] }) }] };
+      const params = kind === "wrong-thread" ? { ...question, threadId: "other" } : kind === "wrong-turn" ? { ...question, turnId: "other" } : { ...question, questions: [{ ...question.questions[0], options: [null] }] };
       h.request(params); await waitFor(() => h.responses().length === 1);
       expect(h.responses()[0].result).toEqual({ answers: {} }); expect(callback).not.toHaveBeenCalled();
       h.finish(); await expect(h.turn).resolves.toMatchObject({ text: "Done" });

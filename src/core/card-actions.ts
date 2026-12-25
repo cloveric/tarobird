@@ -150,6 +150,10 @@ export async function requestCoreApproval(input: {
     return { behavior: "deny" };
   }
 
+  if (isAskUserQuestionRequest(input.request)) {
+    input = { ...input, request: { ...input.request, toolInput: explainSecretQuestions(input.request.toolInput, input.locale ?? "zh") } };
+  }
+
   // Team work autonomous workflows (`auto_resolve`) auto-resolve routine AskUserQuestion cards
   // deterministically and post an audit note. Cards the Bot marked for the owner's own confirmation
   // (and the conservative fallback's side-effect and tool-consent cards) are never auto-answered.
@@ -793,6 +797,18 @@ function renderCoreAskUserQuestionFallbackText(
     : question.header;
   const sameHeader = header.trim() === question.question.trim();
   return [sameHeader ? `**${question.question}**` : `**${header}**`, sameHeader ? "" : question.question, options].filter(Boolean).join("\n");
+}
+
+/** A secret must not end up in the card, the logs or the history: such a question can only be skipped here. */
+function explainSecretQuestions(toolInput: unknown, locale: Locale): unknown {
+  const root = objectValue(toolInput);
+  if (!Array.isArray(root?.questions) || !root.questions.some(entry => objectValue(entry)?.secret === true)) return toolInput;
+  return { ...root, questions: root.questions.map((entry: unknown) => objectValue(entry)?.secret !== true ? entry : {
+    ...objectValue(entry),
+    question: `${objectValue(entry)!.question}\n\n${hostT(locale, "这个问题要求保密回答。在 App 里输入的内容会留在聊天记录中，所以不能在这里回答。需要回答时，请在终端里打开这个引擎回答。")}`,
+    options: [{ label: hostT(locale, "跳过这个问题") }],
+    allowFreeText: false,
+  }) };
 }
 
 function normalizeAskUserQuestions(toolInput: unknown): AskUserQuestionCardQuestion[] {

@@ -18,7 +18,7 @@ use super::CardActionInput;
 use super::approval_timeouts::CORE_APPROVAL_TIMEOUT_MS;
 use super::common::{ActionEvent, object};
 use super::questions::{
-    QuestionCard, is_ask_user_question_request, normalize_ask_user_questions, pi_selections, questions_value, render_core_ask_user_question_card,
+    QuestionCard, explain_secret_questions, is_ask_user_question_request, normalize_ask_user_questions, pi_selections, questions_value, render_core_ask_user_question_card,
     render_core_ask_user_question_fallback_text, render_core_pending_interrupted_card, render_core_pending_timed_out_card,
 };
 use tb_cards::approval_scopes::{ApprovalChoice, approval_scope, approval_scope_label, unsupported_approval_scope};
@@ -99,11 +99,14 @@ pub(super) fn answer_list(answers: &Map<String, Value>) -> Vec<Value> {
 
 /// Shows the request and waits for its answer. The request is registered as
 /// soon as the returned future is first polled, before anything is awaited.
-pub async fn request_core_approval(input: ApprovalInput) -> Res<ApprovalDecision> {
+pub async fn request_core_approval(mut input: ApprovalInput) -> Res<ApprovalDecision> {
     if input.abort_signal.as_ref().is_some_and(AbortSignal::is_aborted) {
         return Ok(ApprovalDecision::Deny);
     }
     let is_ask = is_ask_user_question_request(input.request.engine, &input.request.tool_name);
+    if is_ask {
+        explain_secret_questions(&mut input.request.tool_input, input.locale.unwrap_or(Locale::Zh));
+    }
     if is_ask && let Some(decision) = auto_resolve(&input) {
         return Ok(decision);
     }

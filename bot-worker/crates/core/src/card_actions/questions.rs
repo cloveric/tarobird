@@ -113,6 +113,20 @@ fn selection_bound(question: &Value, camel: &str, snake: &str) -> Option<f64> {
     (number.fract() == 0.0 && number >= 0.0).then_some(number)
 }
 
+/// A secret must not end up in the card, the logs or the history: such a question can only be skipped here.
+pub(super) fn explain_secret_questions(tool_input: &mut Value, locale: Locale) {
+    let questions = tool_input.get_mut("questions").and_then(Value::as_array_mut);
+    for question in questions.into_iter().flatten().filter(|question| question.bool_prop("secret") == Some(true)) {
+        let note = host_t!(
+            locale,
+            "这个问题要求保密回答。在 App 里输入的内容会留在聊天记录中，所以不能在这里回答。需要回答时，请在终端里打开这个引擎回答。"
+        );
+        question["question"] = format!("{}\n\n{note}", question.str_prop("question").unwrap_or_default()).into();
+        question["options"] = Value::Array(vec![obj! { "label": host_t!(locale, "跳过这个问题") }]);
+        question["allowFreeText"] = false.into();
+    }
+}
+
 pub(super) fn normalize_ask_user_questions(tool_input: Option<&Value>) -> Vec<Question> {
     let questions = tool_input.and_then(|input| input.arr_prop("questions"));
     questions.into_iter().flatten().filter_map(normalize_question).collect()

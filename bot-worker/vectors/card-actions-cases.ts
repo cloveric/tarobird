@@ -90,6 +90,9 @@ export const scenarios: Scenario[] = [
     { ask: question([{ question: "Choose", header: "Choice", options: ["Blue", "Green"], allowFreeText: false }, { question: "Name", header: "Name", options: [], allowFreeText: true }], {}, "codex") },
     submit({ q0: "0", q0_other: "forged", q1_other: "Acorn" }),
   ] },
+  ...(["zh", "en", "ja"].map(locale => ({ name: `a secret question of codex can only be skipped (${locale})`, steps: [
+    { ask: question([{ ...mode, question: "Paste the token", secret: true, allowFreeText: true }, mode], { locale }, "codex") }, submit({ q0: "0", q0_other: "typed anyway", q1: "1" }),
+  ] })) satisfies Scenario[]),
   { name: "a worker asks inside a thread", config: en, steps: [{ ask: question([mode], { locale: "en", replyInThread: true, request: { engine: "deepseek", toolName: "AskUserQuestion", workerName: "Scout", toolInput: { questions: [mode] } } }) }, submit({ q0: "0" })] },
   { name: "pi gets positions", steps: [{ ask: question([{ question: "Pick", header: "Q", multiSelect: true, options: ["A", "A ", "B"] }], {}, "pi") }, submit({ q0: ["1", "2", "2"], q0_other: "x" })] },
   { name: "antigravity gets positions or nothing", steps: [{ ask: question([mode, parts], {}, "antigravity") }, submit({ q0: "careful", q1: ["7"] })] },

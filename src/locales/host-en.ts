@@ -1009,6 +1009,8 @@ export const HOST_EN = {
   "这张表单已停用。下方已发送一张新表单，请在那里填写并提交。": "This form is no longer active. A fresh form was sent below so Submit works normally.",
   "选择已超时": "Choice timed out",
   "审批已超时": "Approval timed out",
+  "这个问题要求保密回答。在 App 里输入的内容会留在聊天记录中，所以不能在这里回答。需要回答时，请在终端里打开这个引擎回答。": "This question asks for a secret answer. Anything typed in the App stays in the chat history, so it cannot be answered here. To answer it, open this engine in a terminal.",
+  "跳过这个问题": "Skip this question",
   "29 分钟内未收到答案，没有代你选择默认选项。仍需回答时可以直接发消息。": "No answer was submitted within 29 minutes. No default answer was chosen for you. You can still respond in a new message.",
   "29 分钟内未作决定，该请求已按拒绝处理。": "No decision within 29 minutes — the request was denied and the turn moved on.",
   "29 分钟内未作决定，该请求（{0}）已按拒绝处理。": "No decision within 29 minutes — the request ({0}) was denied and the turn moved on.",
