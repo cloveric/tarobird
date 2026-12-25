@@ -183,6 +183,14 @@ impl Stage {
                 let temp = temp.to_string_lossy();
                 let text = text.replace(&format!("{}/owner", self.root), "$HOME").replace(&format!("{}/", self.root), "$TMP/");
                 let text = text.replace(&format!("{}/", temp.trim_end_matches('/')), "$TMP/");
+                // The isolated answer follows Node's temp directory. When
+                // TMPDIR is unset on macOS, only that generated path uses
+                // /tmp; literal /tmp paths in the chat must stay unchanged.
+                let text = if text.contains("tarobird-answer-") {
+                    text.replace(&format!("{}/tarobird-answer-", tb_js::path::tmp()), "$TMP/tarobird-answer-")
+                } else {
+                    text
+                };
                 Value::String(text.replace(&*std::env::current_dir().unwrap().to_string_lossy(), "$REPO"))
             }
             Value::Array(items) => Value::Array(items.into_iter().map(|item| self.clean(item)).collect()),

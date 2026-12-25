@@ -10,7 +10,7 @@ import { build } from "esbuild";
 
 const here = import.meta.dirname, root = path.resolve(here, "../..");
 const adapterInternals = [
-  "markerList", "backgroundedTaskId", "looksLikeClaudeStreamJsonLine", "combineInstructions", "sumUsage", "withSendNowCutNotice", "withInterruptedAnswerNotice",
+  "markerList", "backgroundedTaskId", "looksLikeClaudeStreamJsonLine", "combineInstructions", "sumSegments", "withSendNowCutNotice", "withInterruptedAnswerNotice",
   "nativeControlRejection", "withDroppedSteerNotice", "appendAssistantText", "sanitizeClaudeUserVisibleText", "readClaudeMcpServerWarnings", "appendClaudeMcpWarnings",
   "renderBackgroundTaskTurnResult", "flattenClaudeToolResultContent", "claudeToolEvidence", "parseClaudeTaskOutputTerminal", "isExplicitBackgroundToolInput",
   "taskOutputTaskId", "hasDeliveryTag", "isTaskNotificationResult", "toTaskNotificationMetadata", "toUserTaskNotificationMetadata", "mergeIntermediateDeliveryText",
@@ -135,7 +135,9 @@ try {
   const usage = (inputTokens, outputTokens, more = {}) => ({ inputTokens, outputTokens, ...more });
   record("sumUsage", [
     [usage(1, 2), usage(3, 4)], [usage(1, 2, { cachedTokens: 5, costUsd: 0.1 }), usage(3, 4, { costUsd: 0.2 })], [usage(1, 2), usage(3, 4, { cachedTokens: 0 })], [no, usage(1, 2)], [usage(1, 2), no], [no, no],
-  ]);
+    [usage(2, 1, { unpriced: true }), usage(3, 2, { costUsd: 0.4 })],
+    [usage(2, 1, { costUsd: 0.4 }), usage(3, 2, { unpriced: true })],
+  ], source.sumSegments);
   for (const name of ["withSendNowCutNotice", "withInterruptedAnswerNotice"]) record(name, [["answer", "zh"], ["answer\n", "en"], [" ", "en"], ["", "zh"], ["answer", no]]);
   record("nativeControlRejection", ["Unsupported control request", "is not supported here", "unrecognized subtype", "no such command", ""].map(message => [message]), message => source.nativeControlRejection(new Error(message)));
   record("withDroppedSteerNotice", [["a", 0, "zh"], ["a", 1, "zh"], ["a", 2, "en"], ["", 3, "en"], ["", 0, "en"]]);

@@ -25,9 +25,10 @@ use tb_engine_kit::command_invocation::build_command_invocation;
 use tb_engine_kit::process_tree::{KillOptions, kill_process_tree};
 use tb_engine_kit::turn_instructions::render_private_turn_instructions;
 use tb_engine_kit::{Env, Platform, paths, spawn_engine_fn};
+use tb_js::promise::Chain;
 use tb_js::string::{head16, len16, trim, trim_start};
 use tb_js::timer::{self, Timer};
-use tb_js::{JsError, Promise, Res, Value, bail, fs, hash, json, obj, re, spawn, time};
+use tb_js::{JsError, Promise, Res, Value, bail, fs, hash, json, obj, re, time};
 use tb_protocol::approval_mode::{ApprovalMode, DEFAULT_APPROVAL_MODE, normalize_approval_mode};
 use tb_state::logical_session::is_logical_session_id;
 use tb_state::session_folder_grants::{SessionFolderGrants, session_folder_grants};
@@ -334,6 +335,8 @@ impl Adapter {
         if !is_logical_session_id(session_id) {
             self.folder_grants.add(session_id, &extra_workspaces).await?;
         }
+        let recording = Chain::new();
+        let writes = recording.clone();
         let (grants, folders, observer) = (self.folder_grants.clone(), extra_workspaces.clone(), input.on_engine_event.take());
         let handler: EventSink = Rc::new(move |event| {
             // Already here, in case the turn is cut off before it can report the conversation.
@@ -341,14 +344,16 @@ impl Adapter {
                 && !session_id.is_empty()
             {
                 let (grants, folders, session_id) = (grants.clone(), folders.clone(), session_id.clone());
-                spawn(async move {
-                    let _ = grants.add(&session_id, &folders).await;
-                });
+                drop(writes.push(async move { grants.add(&session_id, &folders).await }));
             }
             observer.as_ref().map_or_else(|| Promise::resolved(()), |observer| observer(event))
         });
         input.on_engine_event = Some(handler);
-        let response = self.run_user_message(session_id, input).await?;
+        // Also drain early records on cancellation or failure. A successful
+        // response still checks the final grant and surfaces write failures.
+        let result = self.run_user_message(session_id, input).await;
+        recording.idle().await;
+        let response = result?;
         if let Some(session_id) = response.session_id.as_deref().filter(|session_id| !session_id.is_empty()) {
             self.folder_grants.add(session_id, &extra_workspaces).await?;
         }
