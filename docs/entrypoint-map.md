@@ -2266,6 +2266,13 @@ and the existing network/run/delete suites listed in that audit.
   `app-server-adapter`, `engine-audit3-fixes`, `deepseek-harness-adapter`,
   `bridge-goal-sessions`, `core-goal-flow-fixes`, `core-service-compat`; opt-in real
   browser `live-goal`. [Native goal evidence and limits](client/native-goal-2026-10-04.md).
+  A bound Codex thread that is missing or archived is never replaced for the user:
+  `codex/app-server-adapter.ts` reports it before any input is sent, the chat stays
+  bound, and `core/errors.ts` names both ways on (restore the history, or `/reset`).
+  Only a thread that has received nothing yet may be replaced, and a new chat binds
+  its thread with the first input. Tests: `app-server-missing-history`,
+  `app-server-audit-fixes`, `error-classification`; opt-in real browser
+  `live-codex-missing-history`.
   DeepSeek ordinary stop uses `deepseek-app-plugin.ts` / `deepseek-app-tools.ts`
   on the private inherited pipe: exact inbox identity or native current-turn
   origin, including `agent/inbox/claimed` before async prompt assembly. Prompt

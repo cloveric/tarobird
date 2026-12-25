@@ -286,6 +286,8 @@ export function piProviderFailureCategory(error: unknown): "engine-request-rejec
 
 export function classifyFailure(error: unknown): FailureCategory {
   if (error instanceof SessionHistoryPendingError) return "workflow-state";
+  // Repeating the request cannot bring the history back: the user restores it or starts over.
+  if (error instanceof Error && ["CodexThreadMissingError", "CodexThreadArchivedError"].includes(error.name)) return "session-state";
   if (error instanceof EngineHistoryBusyError || error instanceof KimiPromptBusyError) return "engine-busy";
   if (error instanceof KimiPromptFailureError) {
     if (error.nativeCode === "provider.rate_limit") return "engine-rate-limit";

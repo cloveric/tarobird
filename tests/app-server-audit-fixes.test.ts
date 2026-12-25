@@ -230,7 +230,7 @@ describe("app-server workspaceOverride", () => {
     await expect(promise).resolves.toMatchObject({ text: "ok" });
   });
 
-  it("uses the workspaceOverride for the thread-not-found fallback thread", async () => {
+  it("starts no thread in the workspaceOverride when the bound thread is gone", async () => {
     const { child, spawnFn } = createSpawnHarness();
     const adapter = new CodexAppServerAdapter("codex", "/srv/default-cwd", spawnFn);
 
@@ -239,6 +239,7 @@ describe("app-server workspaceOverride", () => {
       files: [],
       workspaceOverride: "/srv/override-ws",
     });
+    const rejected = expect(promise).rejects.toMatchObject({ name: "CodexThreadMissingError", threadId: "thread-stale" });
 
     await waitFor(() => child.stdin.lines.length >= 1);
     child.stdout.emitData('{"id":1,"result":{"platformOs":"windows"}}\n');
@@ -247,16 +248,8 @@ describe("app-server workspaceOverride", () => {
     expect(resume.method).toBe("thread/resume");
     child.stdout.emitData(`{"id":${resume.id},"error":{"message":"thread not found: thread-stale"}}\n`);
 
-    await waitFor(() => child.stdin.lines.length >= 3);
-    const threadStart = JSON.parse(child.stdin.lines[2] ?? "{}");
-    expect(threadStart.method).toBe("thread/start");
-    expect(threadStart.params.cwd).toBe("/srv/override-ws");
-
-    child.stdout.emitData(`{"id":${threadStart.id},"result":{"thread":{"id":"thread-fresh"}}}\n`);
-    await waitFor(() => child.stdin.lines.length >= 4);
-    child.stdout.emitData('{"method":"item/completed","params":{"threadId":"thread-fresh","item":{"type":"agentMessage","text":"ok"}}}\n');
-    child.stdout.emitData('{"method":"turn/completed","params":{"threadId":"thread-fresh","turn":{"id":"turn-1","items":[],"status":"completed","error":null}}}\n');
-    await expect(promise).resolves.toMatchObject({ text: "ok", sessionId: "thread-fresh" });
+    await rejected;
+    expect(child.stdin.lines.length).toBe(2);
   });
 });
 

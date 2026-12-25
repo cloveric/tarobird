@@ -7,16 +7,30 @@ import {
   isStaleSessionError,
 } from "../src/runtime/error-classification.js";
 import { renderCoreUserFacingError, renderedEngineFailure } from "../src/core/errors.js";
-import { CodexThreadMissingError } from "../src/codex/app-server-adapter.js";
+import { CodexThreadArchivedError, CodexThreadMissingError } from "../src/codex/app-server-adapter.js";
 import { DeepSeekHarnessRunFailure } from "../src/codex/deepseek-harness-failure.js";
 import { DeepSeekHarnessRpcError } from "../src/codex/deepseek-harness-protocol.js";
 
-it.each(["en", "zh"] as const)("explains a missing native Codex history without exposing its diagnostics (%s)", locale => {
+it.each(["en", "zh", "ja"] as const)("explains a missing native Codex history without exposing its diagnostics (%s)", locale => {
   const error = new CodexThreadMissingError("private-native-id", "no rollout found: private-debug-path");
   const message = renderCoreUserFacingError(error, "engine", locale);
-  expect(message).toContain(locale === "en" ? "Codex session could not be found" : "找不到对应的 Codex 原生会话");
+  expect(message).toContain({ en: "Codex session could not be found", zh: "找不到对应的 Codex 原生会话", ja: "Codex ネイティブセッションが見つかりません" }[locale]);
   expect(message).not.toMatch(/private-native-id|private-debug-path/);
-  expect(message).toContain(locale === "en" ? "App messages" : "App 消息记录");
+  expect(message).toContain({ en: "App messages", zh: "App 消息记录", ja: "App のメッセージ履歴" }[locale]);
+  // The user decides: restore the history, or start over. Neither happens by itself.
+  expect(message).toContain({ en: "no new session was started", zh: "没有自动换成新会话", ja: "自動切り替えも行っていません" }[locale]);
+  expect(message).toContain("`/reset`");
+  expect(renderedEngineFailure(message)).toBeUndefined();
+  expect(getBusErrorSemantics(classifyFailure(error))).toEqual({ code: "session_state", retryable: false });
+});
+
+it.each(["en", "zh", "ja"] as const)("says how to reopen an archived Codex session (%s)", locale => {
+  const error = new CodexThreadArchivedError("0199a1b2-0000-7000-8000-00000000beef", "private-debug-path");
+  const message = renderCoreUserFacingError(error, "engine", locale);
+  expect(message).toContain("`codex unarchive 0199a1b2-0000-7000-8000-00000000beef`");
+  expect(message).toContain("`/reset`");
+  expect(message).not.toContain("private-debug-path");
+  expect(getBusErrorSemantics(classifyFailure(error)).retryable).toBe(false);
 });
 import { engineRetryReason } from "../src/codex/turn-retry.js";
 import { PiRpcCommandError, PiStartupError } from "../src/codex/pi-rpc-client.js";
