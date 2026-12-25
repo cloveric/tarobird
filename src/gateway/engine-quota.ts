@@ -22,11 +22,13 @@ export function gatewayEngineQuota(options: {
   let lastProof: { revision: string; accountKey: string; proofKey: Uint8Array } | undefined;
   const read = async (refresh: boolean, expectedRevision?: string): Promise<EngineQuotaReadResult> => {
     if (!options.read) return { revision: unsupportedRevision, snapshot: unavailableQuota(options.engine, "not_adapted", now()) };
-    const signal = AbortSignal.timeout(refresh ? ENGINE_QUOTA_REFRESH_MS + 500 : 2_000);
+    // A cached Unified OAuth reading still needs two CLI calls (version and login status).
+    const timeoutMs = refresh ? ENGINE_QUOTA_REFRESH_MS : options.engine === "antigravity" ? 2_000 : 1_500;
+    const signal = AbortSignal.timeout(timeoutMs + 500);
     const accountProofKey = options.getAccountProofKey?.();
     // A cancelled read must not stop a chatting worker. Native adapters own
     // their helpers and are responsible for observing this deadline.
-    return await options.read({ refresh, ...(expectedRevision ? { expectedRevision } : {}), ...(accountProofKey ? { accountProofKey } : {}), signal, timeoutMs: refresh ? ENGINE_QUOTA_REFRESH_MS : 1_500 })
+    return await options.read({ refresh, ...(expectedRevision ? { expectedRevision } : {}), ...(accountProofKey ? { accountProofKey } : {}), signal, timeoutMs })
       ?? { revision: unsupportedRevision, snapshot: unavailableQuota(options.engine, "not_adapted", now()) };
   };
   const handle = async (raw: unknown) => {

@@ -308,6 +308,9 @@ export async function readOwnedAntigravityQuota(input: {
     let after = input.captureScope();
     if (after.revision !== input.scope.revision) return input.cache.failure(after, "auth_changed");
     if (unified) {
+      // Never serve an unverified reading. A slow passive status check can be
+      // retried on the next read, which must still match the original account.
+      if (reason === "timeout" && cached && remembered && !input.options.refresh) return input.cache.failure(after, reason);
       if (remembered) {
         input.cache.invalidateUnifiedAntigravity();
         after = input.captureScope();

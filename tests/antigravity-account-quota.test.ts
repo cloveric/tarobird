@@ -316,6 +316,38 @@ it.each([
   } finally { vi.useRealTimers(); }
 });
 
+it("withholds Unified quota on a passive timeout and rechecks the account before reuse", async () => {
+  const f = await agyFixture({ withState: false });
+  await writeFile(path.join(f.home, ".gemini", "antigravity-unified-session"), "");
+  const cache = new AdapterQuotaCache("antigravity", "agy", f.env, undefined, undefined, "win32");
+  const captureScope = () => cache.capture("process");
+  let slow = false, account = "first@example.test";
+  const spawn = vi.fn((_executable: string, args: string[]) => {
+    const child = new MockChild();
+    if (args[0] === "--version") child.finish(0, "1.6.4");
+    else if (args[0] === "login") {
+      if (!slow) child.finish(0, `Signed in as ${account} (Google OAuth).`);
+    } else child.finish(0, JSON.stringify(currentUsagePayload()));
+    return child;
+  });
+  const read = (options: { refresh: boolean; timeoutMs?: number }) => readOwnedAntigravityQuota({
+    executable: "agy", cwd: f.root, env: f.env, spawn, options, cache, scope: captureScope(), captureScope,
+  });
+  const first = await read({ refresh: true });
+  expect(first.snapshot.state).toBe("ready");
+  for (const next of ["first@example.test", "second@example.test"]) {
+    slow = true;
+    const failed = await read({ refresh: false, timeoutMs: 30 });
+    expect(failed.snapshot).toMatchObject({ reason: "timeout", pools: [] });
+    slow = false;
+    account = next;
+    const result = await read({ refresh: false });
+    if (next === "first@example.test") expect(result.snapshot.pools).toEqual(first.snapshot.pools);
+    else expect(result.snapshot).toMatchObject({ reason: "auth_changed", pools: [] });
+  }
+  expect(spawn.mock.calls.filter(([, args]) => args[0] === "usage")).toHaveLength(1);
+});
+
 it("discards quota when the credential scope changes during model discovery", async () => {
   const f = await agyFixture();
   const cache = new AdapterQuotaCache("antigravity", "agy", f.env);

@@ -14,7 +14,7 @@ it("reads cached native quotas without refreshing and omits private account proo
   const read = vi.fn(async (_options: EngineQuotaReadOptions) => ({ revision: "one", snapshot: snapshot(), proof: { engine: "codex" as const, scopeStamp: "private", accountKey: "private" } }));
   const run = gatewayEngineQuota({ botId: "bot", engine: "codex", read, now: () => 2000 });
   const result = await run({ scopeId: "bot", refresh: false });
-  expect(read).toHaveBeenCalledOnce(); expect(read.mock.calls[0]?.[0]).toMatchObject({ refresh: false });
+  expect(read).toHaveBeenCalledOnce(); expect(read.mock.calls[0]?.[0]).toMatchObject({ refresh: false, timeoutMs: 1_500 });
   expect(result.value).toMatchObject({ botIds: ["bot"], sharing: "unverified", revision: "one" });
   expect(JSON.stringify(result)).not.toContain("private");
 });
@@ -27,7 +27,7 @@ it("gives an explicit refresh the shared time limit and a plain read a short one
   // A reader may take up to 2 s past the limit to stop its process; the Hub waits beyond that.
   expect(ENGINE_QUOTA_HUB_REFRESH_MS).toBeGreaterThan(ENGINE_QUOTA_REFRESH_MS + 2_000);
   expect(read.mock.calls.map(call => (call as unknown as [{ refresh: boolean; timeoutMs: number }])[0]).map(options => [options.refresh, options.timeoutMs]))
-    .toEqual([[false, 1_500], [true, ENGINE_QUOTA_REFRESH_MS]]);
+    .toEqual([[false, 2_000], [true, ENGINE_QUOTA_REFRESH_MS]]);
 });
 
 it("coalesces explicit refresh and does not repeat it within the cooldown", async () => {
