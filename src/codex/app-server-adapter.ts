@@ -157,12 +157,22 @@ class ThreadReadTimeoutError extends CodexAppServerRequestTimeoutError {
 
 /** How the app-server says that it has neither this thread loaded nor a rollout for it. */
 const THREAD_GONE_PATTERN = /thread not found|no rollout found/i;
+/** codex-cli 0.180.0 on resuming a thread whose history was archived. */
+const THREAD_ARCHIVED_PATTERN = /^session \S+ is archived\b/i;
 
 /** The native thread an operation was addressed to no longer exists. */
 export class CodexThreadMissingError extends Error {
   constructor(readonly threadId: string, detail: string) {
     super(`Codex thread ${threadId} no longer exists: ${detail}`);
     this.name = "CodexThreadMissingError";
+  }
+}
+
+/** The native thread still exists, but Codex does not open it until it is unarchived. */
+export class CodexThreadArchivedError extends Error {
+  constructor(readonly threadId: string, detail: string) {
+    super(`Codex thread ${threadId} is archived: ${detail}`);
+    this.name = "CodexThreadArchivedError";
   }
 }
 
@@ -979,6 +989,10 @@ export class CodexAppServerAdapter implements CodexAdapter {
   private readonly goalWatchers = new Map<string, CodexGoalWatcher>();
   private readonly loadedThreads = new Set<string>();
   private readonly resumedThreads = new Set<string>();
+  // Threads started here that have received nothing yet. Codex writes a thread's history
+  // with its first input, so after a child restart it reports these as gone, like a thread
+  // whose history was lost. Only these may be replaced: nothing is lost with them.
+  private readonly unusedThreads = new Set<string>();
   // Codex `turn/start` model/effort overrides persist onto later turns of the same
   // loaded thread. Record each thread's initial baseline (from `thread/start` or
   // `thread/resume`) and whether an explicit override ran on it so clearing a
@@ -1207,16 +1221,23 @@ export class CodexAppServerAdapter implements CodexAdapter {
         // mid-turn `session` event that Bridge.handleAuthorizedTurn binds on; the
         // app-server adapter only reported its thread id through a SUCCESSFUL
         // response, so a /stop or a timeout on the first turn of an unbound chat
-        // (new chat, after /reset, or after a `thread not found` → startThread)
-        // discarded the new thread id and the next message silently started over.
+        // (new chat, or after /reset) discarded the new thread id and the next
+        // message silently started over.
         // Mirrors process-adapter.ts:140.
-        const announce = () => this.emitSessionEvent(threadId, input.onEngineEvent);
-        if (input.abortSignal) {
-          await raceAbort(announce, input.abortSignal, () => undefined);
-          if (input.abortSignal.aborted) throw new Error("Codex app-server turn aborted");
-        } else {
-          await announce();
-        }
+        const announceThread = async () => {
+          const announce = () => this.emitSessionEvent(threadId, input.onEngineEvent);
+          if (input.abortSignal) {
+            await raceAbort(announce, input.abortSignal, () => undefined);
+            if (input.abortSignal.aborted) throw new Error("Codex app-server turn aborted");
+          } else {
+            await announce();
+          }
+        };
+        // Codex has no history for a new thread until its first input. If this turn stops
+        // or is deferred before that, the chat must not stay bound to a thread that a
+        // later Codex process cannot find. Such a thread is announced with its input below.
+        const unusedThread = this.unusedThreads.has(threadId);
+        if (!unusedThread) await announceThread();
         const suppliedTools = input.appPlatformTools;
         const registeredTools = suppliedTools?.forSession ? await suppliedTools.forSession(threadId)
           : suppliedTools && await suppliedTools.isRegistered(threadId) ? suppliedTools : undefined;
@@ -1310,6 +1331,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
         }
         inputCommitted = true;
         input.onEngineInputCommitted?.();
+        if (unusedThread) await announceThread();
         const turn = await this.startTurn(
           threadId,
           prompt,
@@ -1402,6 +1424,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
     const threadId = await this.resolveThreadForMessageWithRetry(sessionId, runtimeOptions, input.workspaceOverride ?? this.cwd);
     if (this.goalWatchers.has(threadId)) throw new Error("A Codex goal observer is already active for this thread");
     await this.request("thread/goal/clear", { threadId, origin: "user" }, GOAL_RPC_REQUEST_OPTIONS);
+    this.unusedThreads.delete(threadId);
     const result = await this.request("thread/goal/set", {
       threadId,
       origin: "user",
@@ -1522,6 +1545,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
         // This clear belongs to setup, not to the new pursuit. Its notification
         // must not resolve the observer before the replacement is even set.
         await this.request("thread/goal/clear", { threadId, origin: "user" }, GOAL_RPC_REQUEST_OPTIONS);
+        this.unusedThreads.delete(threadId);
         if (input.abortSignal?.aborted) return { goal: null, sessionId: threadId };
       }
       await this.assertCurrentGoalSession(sessionId, threadId, input.isCurrentSession);
@@ -4093,6 +4117,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
 
     this.recordObservedThreadSpeed(threadId, result, requestedTier);
     this.loadedThreads.add(threadId);
+    this.unusedThreads.add(threadId);
     if (typeof result.model === "string" && result.model.trim()) {
       this.threadBaselineModel.set(threadId, result.model.trim());
     } else {
@@ -4175,6 +4200,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
     this.recordObservedThreadSpeed(resumedThreadId, result, serviceTier);
     this.loadedThreads.add(resumedThreadId);
     this.resumedThreads.add(resumedThreadId);
+    this.unusedThreads.delete(resumedThreadId);
     if (typeof result.model === "string" && result.model.trim()) {
       this.threadBaselineModel.set(resumedThreadId, result.model.trim());
     } else {
@@ -4198,20 +4224,25 @@ export class CodexAppServerAdapter implements CodexAdapter {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (THREAD_GONE_PATTERN.test(message)) {
-        if (whenGone === "fail") throw new CodexThreadMissingError(threadId, message);
-        return await this.startThread(cwd, appTools);
+        if (whenGone === "fail" || !this.unusedThreads.has(threadId)) throw new CodexThreadMissingError(threadId, message);
+        const replacement = await this.startThread(cwd, appTools);
+        this.unusedThreads.delete(threadId);
+        return replacement;
       }
+      if (THREAD_ARCHIVED_PATTERN.test(message)) throw new CodexThreadArchivedError(threadId, message);
 
       throw error;
     }
   }
 
   /**
-   * `whenGone: "start"` is for a turn or for setting up a new goal: a missing
-   * thread is replaced and the caller publishes the new id. `"fail"` is for
-   * anything that reads or changes what already exists on the thread: it never
-   * starts one, because a thread started for a query is bound to nothing, stays
-   * in Codex's history, and answers as if the chat had no goal.
+   * `whenGone: "start"` is for a turn or for setting up a new goal: a chat without
+   * a thread gets one and the caller publishes its id. A bound thread that is gone
+   * took the chat's context with it, so it is reported, never replaced, unless it
+   * had received nothing yet. Starting over is the user's decision (/reset).
+   * `"fail"` is for anything that reads or changes what already exists on the
+   * thread: it never starts one, because a thread started for a query is bound to
+   * nothing, stays in Codex's history, and answers as if the chat had no goal.
    */
   private async resolveThreadForMessageWithRetry(
     sessionId: string,
@@ -4478,6 +4509,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
           if (turnSettings?.model) this.threadBaselineModel.set(threadId, turnSettings.model);
         }
         this.resumedThreads.delete(threadId);
+        this.unusedThreads.delete(threadId);
         // The turn/start response carries the turn id immediately (the turn
         // itself runs async); capture it so abort/inactivity can interrupt and so
         // this turn's notifications can be told apart from any other turn running

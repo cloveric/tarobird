@@ -4,7 +4,7 @@ import { EngineHistoryBusyError, ExtraWorkspacesUnsupportedError } from "../code
 import { PiRpcCommandError, PiStartupError } from "../codex/pi-rpc-client.js";
 import { OmpRpcCommandError, OmpStartupError } from "../codex/omp-rpc-client.js";
 import { OmpFrameError, OmpProtocolVersionError } from "../codex/omp-rpc-protocol.js";
-import { CodexThreadMissingError } from "../codex/app-server-adapter.js";
+import { CodexThreadArchivedError, CodexThreadMissingError } from "../codex/app-server-adapter.js";
 import { ClaudeTurnWorkspaceUnavailableError } from "../runtime/conversation-resume.js";
 import { GroupWorkspaceUnavailableError } from "../state/pinned-folder.js";
 import { archiveReadErrorMessage } from "../runtime/zip-archive.js";
@@ -120,6 +120,16 @@ export function renderGroupWorkspaceError(error: GroupWorkspaceUnavailableError,
   return hostT(locale, "本群的主文件夹「{0}」不可用：{1}。这条消息没有执行，也没有改用其他文件夹。请恢复原文件夹后重试，或新建群组。", name, why);
 }
 
+/** The chat stays bound to its old thread. Only the user can give up that context, so name both ways on. */
+function renderCodexThreadUnavailable(error: CodexThreadMissingError | CodexThreadArchivedError, locale: Locale): string {
+  const [lead, keep] = error instanceof CodexThreadArchivedError
+    ? [hostT(locale, "这段对话的 Codex 原生会话已在主机上归档，这次操作没有执行，也没有自动换成新会话。App 消息记录仍可查看。"),
+      hostT(locale, "想接着原来的上下文：在主机上运行 `codex unarchive {0}`，然后重新发送。", error.threadId)]
+    : [hostT(locale, "主机上找不到对应的 Codex 原生会话，这次操作没有执行，也没有自动换成新会话。App 消息记录仍可查看。"),
+      hostT(locale, "想接着原来的上下文：检查主机上的 Codex 历史是否被移走或清理，恢复后重新发送。")];
+  return `${lead}\n\n- ${keep}\n- ${hostT(locale, "想重新开始：发送 `/reset`，或在「对话设置 → 高级对话管理」中选择「重新开始上下文」，然后重新发送。新会话不带之前的上下文。")}`;
+}
+
 function renderCoreErrorText(
   error: unknown,
   phase: "prepare" | "engine" | "tool",
@@ -133,7 +143,7 @@ function renderCoreErrorText(
   if (error instanceof ClaudeTurnWorkspaceUnavailableError) return hostT(locale, "为恢复 Claude 会话选用的工作区不可用。请恢复原文件夹或修复主机对已配置文件夹的访问权限，然后重试。如需使用其他文件夹，请选择有效的工作区新建对话，再用 /resume 绑定同一个 Claude 会话。");
   if (error instanceof SessionHistoryPendingError) return hostT(locale, "上一次历史操作的结果尚未确认，请先在会话历史操作中核对结果，再继续。对话和文件已保留。");
   if (error instanceof EngineHistoryBusyError) return hostT(locale, "会话历史操作仍在处理中，请等待结果确认后再发送消息。");
-  if (error instanceof CodexThreadMissingError) return hostT(locale, "主机上找不到对应的 Codex 原生会话，本次目标操作未执行。App 消息记录仍可查看，请检查主机上的 Codex 历史，恢复原会话或选择其他会话。");
+  if (error instanceof CodexThreadMissingError || error instanceof CodexThreadArchivedError) return renderCodexThreadUnavailable(error, locale);
   const archiveError = archiveReadErrorMessage(error, locale);
   if (archiveError) return archiveError;
   if (error instanceof EngineRecoveryBudgetError) return error.message;
