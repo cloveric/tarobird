@@ -422,6 +422,7 @@ impl CodexAppServerAdapter {
         self.loaded_threads.borrow_mut().clear();
         self.resumed_threads.borrow_mut().clear();
         self.thread_baseline_model.borrow_mut().clear();
+        self.thread_provider.borrow_mut().clear();
         self.thread_overridden_model.borrow_mut().clear();
         self.thread_baseline_effort.borrow_mut().clear();
         self.thread_overridden_effort.borrow_mut().clear();

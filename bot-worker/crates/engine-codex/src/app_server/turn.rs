@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use indexmap::IndexMap;
 use tb_engine_api::{AdapterUsage, AppPlatformTools, ApprovalHandler, EventSink, ThreadGoal, ToolCallResult, ToolCaller};
+use tb_engine_kit::usage_pricing::CodexPricing;
 use tb_js::abort::ListenerGuard;
 use tb_js::timer::Timer;
 use tb_js::{AbortController, AbortSignal, Deferred, Promise, Value};
@@ -112,12 +113,15 @@ impl InactivityTimer {
 
 pub(super) struct PendingTurn {
     pub thread_id: String,
+    pub pricing: CodexPricing,
     /// All streamed answer text so far.
     pub streamed: RefCell<String>,
     pub web_sources: RefCell<Option<CodexWebSources>>,
     pub final_text: RefCell<Option<String>>,
     pub generated_image_tags: RefCell<Vec<String>>,
     pub usage: RefCell<Option<AdapterUsage>>,
+    /// The thread's cumulative token counter of the last model call in `usage`.
+    pub usage_watermark: Cell<Option<f64>>,
     pub notification_error: RefCell<Option<NotificationError>>,
     pub terminal_error_timer: RefCell<Option<Timer>>,
     pub mixed_artifact_turn: Cell<bool>,

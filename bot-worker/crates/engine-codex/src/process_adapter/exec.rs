@@ -8,6 +8,7 @@ use tb_engine_api::errors::with_failed_turn_usage;
 use tb_engine_api::{AdapterUsage, EngineStreamEvent, EventSink, TextEvent, ToolResult, ToolUse};
 use tb_engine_kit::command_invocation::build_command_invocation;
 use tb_engine_kit::engine_children::EngineChildren;
+use tb_engine_kit::usage_pricing::{CodexTokens, codex_usage};
 use tb_engine_kit::{ChildProcess, Env, KillOptions, Platform, SpawnFn, SpawnOptions, StdoutLineBuffer, Utf8Decoder, kill_process_tree};
 use tb_js::abort::ListenerGuard;
 use tb_js::json::{ValueExt, parse};
@@ -109,13 +110,14 @@ pub(super) fn update_turn_state_from_line(state: &mut TurnState, line: &str, chi
         Some("turn.completed") => {
             if let Some(usage) = event.prop("usage").filter(|usage| usage.truthy()) {
                 let tokens = |key: &str| usage.f64_prop(key).unwrap_or(0.0) as u64;
-                state.usage = Some(AdapterUsage {
+                let raw = CodexTokens {
                     input_tokens: tokens("input_tokens"),
                     output_tokens: tokens("output_tokens"),
                     cached_tokens: Some(tokens("cached_input_tokens")),
-                    cost_usd: None,
-                    ..AdapterUsage::default()
-                });
+                    ..CodexTokens::default()
+                };
+                // `codex exec` does not say which provider answered.
+                state.usage = Some(codex_usage(raw, None, false));
             }
         }
         Some("error") => state.last_error_message = said(Some(&event)).or(state.last_error_message.take()),
