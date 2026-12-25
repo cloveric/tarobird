@@ -309,6 +309,8 @@ for (const engine of ["claude", "antigravity", "opencode"]) for (const text of [
 add({ files: config("codex", "zh"), script: { getThreadGoal: [{ throw: "app-server closed" }] }, texts: ["/goal"] });
 // A conversation with its own model, and commands that omp has only in its terminal.
 for (const engine of ["omp", "codex"]) add({ files: { ...config(engine, "zh", { model: "synthetic/bot" }), "session.json": session("s-1") }, message: { engineOverride: { model: "synthetic/own" } }, texts: ["/model", "/new topic", "/new"] });
+// Its own choices stay when a command changes the default of the Bot.
+for (const engine of ["claude", "codex", "kimi", "omp", "pi"]) for (const locale of locales) add({ files: config(engine, locale, { effort: "low" }), message: { engineOverride: { model: "synthetic/own", effort: "high" } }, texts: ["/model default", "/effort", "/effort default", "/model"] });
 add({ files: { ...config("omp", "en"), "session.json": session("s-1") }, texts: ["/Clear", "/model"] });
 
 const results = [];

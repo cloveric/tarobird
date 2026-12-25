@@ -255,7 +255,28 @@ describe("PR #134 parity & hardening: errors, Core/Feishu commands, discovery, c
     bridge.openSideSession.mockRejectedValueOnce(new Error("no_main_session"));
     expect(await run("/btw What did I say?")).toBe("I know nothing.");
     bridge.openSideSession.mockRejectedValueOnce(new Error("omp exited"));
-    expect(await run("/btw What did I say?")).toMatch(/omp exited/);
+    // Any other failure is told as after an ordinary message, and no session that knows nothing answers.
+    expect(await run("/btw What did I say?")).toMatch(/^Side question failed: (?!.*I know nothing)/);
+  });
+
+  it("says that /model and /effort change the Bot while a conversation keeps its own choice", async () => {
+    const stateDir = await tmpDir("own-choice-");
+    await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "codex", locale: "en", model: "gpt-5.6-sol", effort: "low" }));
+    const { channel, sent } = makeFakeChannel();
+    const run = async (text: string, own = true) => {
+      sent.length = 0;
+      await handleCoreSimpleCommand({ channel, bridge: {}, runtime: createCoreServiceRuntime(), stateDir, requestApproval: vi.fn() } as never,
+        { ...makeCoreMessage(text), ...(own ? { engineOverride: { model: "synthetic/own", effort: "high" } } : {}) }, text);
+      return sent.map(item => item.text).join("\n");
+    };
+    const note = (command: string, choice: string) => `\`${command}\` changes the default of this Bot. This conversation has its own choice, \`${choice}\`, and keeps it`;
+
+    expect(await run("/effort")).toBe("Current effort: high");
+    expect(await run("/effort", false)).toBe("Current effort: low");
+    expect(await run("/effort medium")).toContain(note("/effort", "high"));
+    expect(await run("/model default")).toContain(note("/model", "synthetic/own"));
+    expect(await run("/effort default", false)).not.toContain("changes the default");
+    expect(JSON.parse(await readFile(path.join(stateDir, "config.json"), "utf8"))).not.toHaveProperty("model");
   });
 
   it("Bugs #7, #9, #10: Core/Feishu commands, config card, session resume/detach, goal controls, and gatewayCommands support omp", async () => {

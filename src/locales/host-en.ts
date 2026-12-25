@@ -1197,6 +1197,7 @@ export const HOST_EN = {
   "DeepSeek 模型目录或所选模型暂不可用。请重新读取目录并检查原生提供商配置。": "The DeepSeek model catalog or selection is unavailable. Refresh the catalog and check the native provider configuration.",
   "用法: /model <单个模型名|default>": "Usage: /model <single-token-name|default>",
   "模型已设为 `{0}`。": "Model set to `{0}`.",
+  "`{0}` 改的是这个 Bot 的默认设置。当前对话单独选了 `{1}`，会继续用它；要更换，请在输入框旁的菜单里选。": "`{0}` changes the default of this Bot. This conversation has its own choice, `{1}`, and keeps it; to change that, use the menu beside the message box.",
   "模型已设为 `{0}`。当前模型列表里没有这个名称；如果下一轮运行失败，请用 /model default 恢复默认。": "Model set to `{0}`. The current model list does not have this name; if the next turn fails, use /model default to restore the default.",
   "模型列表里没有 `{0}`，设置没有改变。请在 App 的模型菜单里选择。": "The model list does not have `{0}`, so nothing was changed. Choose one in the App's model menu.",
   "模型已恢复默认。": "Model reset to default.",

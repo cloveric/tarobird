@@ -313,17 +313,21 @@ export async function handleCoreSimpleCommand(
     // the explicit Bot-wide default. Do not silently rewrite that scope here.
     if (cfg.engine === "pi") return false;
     // Without a name it answers what this conversation uses: its own model comes before the Bot's.
-    const current = modelCommand.model ? cfg : { ...cfg, model: normalized.engineOverride?.model ?? cfg.model };
+    const own = normalized.engineOverride?.model;
+    const current = modelCommand.model ? cfg : { ...cfg, model: own ?? cfg.model };
     const message = await handleCoreModelCommand(input.stateDir, current, modelCommand.model, commandLocale);
-    await sendCoreCommandMarkdown(input, normalized, "/model", message);
+    await sendCoreCommandMarkdown(input, normalized, "/model", message + (modelCommand.model ? renderOwnSettingNote("/model", own, commandLocale) : ""));
     return true;
   }
 
   const effortCommand = parseCoreEffortCommand(commandText);
   if (effortCommand) {
     const cfg = await loadInstanceConfig(input.stateDir);
-    const message = await handleCoreEffortCommand(input.stateDir, cfg, effortCommand.level, commandLocale);
-    await sendCoreCommandMarkdown(input, normalized, "/effort", message);
+    const own = normalized.engineOverride?.effort;
+    // Pi and omp name the Bot's default, the other engines what this conversation uses.
+    const ofBot = effortCommand.level || cfg.engine === "pi" || cfg.engine === "omp";
+    const message = await handleCoreEffortCommand(input.stateDir, ofBot ? cfg : { ...cfg, effort: own ?? cfg.effort }, effortCommand.level, commandLocale);
+    await sendCoreCommandMarkdown(input, normalized, "/effort", message + (ofBot ? renderOwnSettingNote("/effort", own, commandLocale) : ""));
     return true;
   }
 
@@ -1748,6 +1752,11 @@ function customAcpAgent(stateDir: string, cfg: InstanceConfig): { name: string; 
     name: agent?.name ?? "ACP Agent",
     ...(agent?.capabilities?.modelSelection ? { models: agent.capabilities.models.map((model) => model.id) } : {}),
   };
+}
+
+/** `/model` and `/effort` change the Bot's default; a conversation with a choice of its own keeps that. */
+function renderOwnSettingNote(command: string, own: string | undefined, locale: Locale): string {
+  return own ? `\n\n${hostT(locale, "`{0}` 改的是这个 Bot 的默认设置。当前对话单独选了 `{1}`，会继续用它；要更换，请在输入框旁的菜单里选。", command, own)}` : "";
 }
 
 async function handleCoreModelCommand(

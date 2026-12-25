@@ -20,11 +20,11 @@ use tb_config::instance_config::load_instance_config;
 use tb_core_api::{AccessDecision, AccessInput, Bridge, Channel, SendInput, ServiceRuntime};
 use tb_delivery::card_delivery::{CardWithFallback, send_core_card_with_fallback};
 use tb_delivery::delivery::reply_to_message;
-use tb_engine_api::{Engine, IsCurrentSession, Locale};
+use tb_engine_api::{Effort, Engine, IsCurrentSession, Locale};
 use tb_js::promise::LocalFuture;
 use tb_js::{AbortSignal, Res, Value, json};
 use tb_locale::core_locale::{render_core_user_access_denied, resolve_core_locale};
-use tb_locale::is_chinese_locale;
+use tb_locale::{host_t, is_chinese_locale};
 use tb_media::message_normalizer::{BridgeChatType, NormalizedBridgeMessage};
 use tb_media::platform_policy::render_gateway_help;
 use tb_runtime::conversation_resume::session_resume;
@@ -154,6 +154,14 @@ pub async fn handle_core_simple_command(input: &CommandInput, normalized: &mut N
     Ok(true)
 }
 
+/// `/model` and `/effort` change the Bot's default; a conversation with a choice of its own keeps that.
+fn render_own_setting_note(command: &str, own: Option<&str>, locale: Locale) -> String {
+    own.filter(|own| !own.is_empty()).map_or_else(String::new, |own| {
+        let note = host_t!(locale, "`{0}` 改的是这个 Bot 的默认设置。当前对话单独选了 `{1}`，会继续用它；要更换，请在输入框旁的菜单里选。", command, own);
+        format!("\n\n{note}")
+    })
+}
+
 /// The commands that read or change one setting and answer with a text.
 async fn answer_settings_command(state_dir: &str, normalized: &NormalizedBridgeMessage, text: &str, locale: Locale) -> Res<Option<(&'static str, String)>> {
     let config = || load_instance_config(state_dir);
@@ -165,14 +173,28 @@ async fn answer_settings_command(state_dir: &str, normalized: &NormalizedBridgeM
             return Ok(None);
         }
         // Without a name it answers what this conversation uses: its own model comes before the Bot's.
-        if model.is_empty()
-            && let Some(own) = normalized.engine_override.as_ref().and_then(|chosen| chosen.model.clone())
-        {
-            config.model = Some(own);
+        let own = normalized.engine_override.as_ref().and_then(|chosen| chosen.model.clone());
+        if model.is_empty() && own.is_some() {
+            config.model.clone_from(&own);
         }
-        ("/model", settings::handle_core_model_command(state_dir, &config, &model, locale).await?)
+        let mut answer = settings::handle_core_model_command(state_dir, &config, &model, locale).await?;
+        if !model.is_empty() {
+            answer += &render_own_setting_note("/model", own.as_deref(), locale);
+        }
+        ("/model", answer)
     } else if let Some(level) = parse::parse_core_effort_command(text) {
-        ("/effort", settings::handle_core_effort_command(state_dir, &config().await, &level, locale).await?)
+        let mut config = config().await;
+        let own = normalized.engine_override.as_ref().and_then(|chosen| chosen.effort);
+        // Pi and omp name the Bot's default, the other engines what this conversation uses.
+        let of_bot = !level.is_empty() || matches!(config.engine, Engine::Pi | Engine::Omp);
+        if !of_bot && own.is_some() {
+            config.effort = own;
+        }
+        let mut answer = settings::handle_core_effort_command(state_dir, &config, &level, locale).await?;
+        if of_bot {
+            answer += &render_own_setting_note("/effort", own.map(Effort::as_str), locale);
+        }
+        ("/effort", answer)
     } else if let Some(action) = parse::parse_core_fast_command(text) {
         let config = config().await;
         // OMP manages service tier on the exact native session. The ordinary
