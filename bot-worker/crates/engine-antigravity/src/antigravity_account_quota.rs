@@ -38,11 +38,16 @@ fn is_rate_limited(text: &str) -> bool {
     re!(r"429 Too Many Requests|\bRESOURCE_EXHAUSTED\b", "i").test(text)
 }
 
-/// The signed-in account of a unified login, as the last published reading saw
-/// it. A marker can survive a keyring-only account switch. Compare the CLI
-/// identity privately. One per [`AdapterQuotaCache`].
+/// What earlier readings left for the next. One per [`AdapterQuotaCache`].
 #[derive(Default)]
-pub struct UnifiedAccount(RefCell<Option<(String, String)>>);
+pub struct QuotaMemory {
+    /// The signed-in account of a unified login, as the last published reading
+    /// saw it. A marker can survive a keyring-only account switch. Compare the
+    /// CLI identity privately.
+    unified_account: RefCell<Option<(String, String)>>,
+    /// The last model list, for a reading that cannot wait for the next one.
+    catalog: RefCell<Vec<CatalogModel>>,
+}
 
 fn supports_unified_quota(version_output: &str) -> bool {
     // Require a stable version known to have login --status. Older binaries
@@ -238,16 +243,27 @@ impl Runner {
 pub type ModelCatalogFn = Rc<dyn Fn() -> Promise<Vec<CatalogModel>>>;
 
 /// Optional enrichment must finish before the quota timeout, even after a slow usage read.
-async fn catalog_for(read: Option<&ModelCatalogFn>, signal: &AbortSignal, remaining: Duration) -> Vec<CatalogModel> {
+/// A list that comes too late or not at all leaves the last one: without model
+/// ids the App cannot tell which group the Bot's model uses.
+async fn catalog_for(memory: &Rc<QuotaMemory>, read: Option<&ModelCatalogFn>, signal: &AbortSignal, remaining: Duration) -> Vec<CatalogModel> {
     // A cold model list can take several seconds. Reserve time to recheck the account and publish.
     let budget_ms = remaining.as_millis().saturating_sub(250).min(7_000) as u64;
-    let Some(read) = read.filter(|_| !signal.is_aborted() && budget_ms > 0) else { return Vec::new() };
-    tokio::select! {
-        biased;
-        catalog = read() => catalog.unwrap_or_default(),
-        () = time::sleep(budget_ms) => Vec::new(),
-        _ = signal.cancelled() => Vec::new(),
+    if let Some(read) = read.filter(|_| !signal.is_aborted() && budget_ms > 0) {
+        let (catalog, memory) = (read(), memory.clone());
+        let reading = Promise::start(async move {
+            if let Some(models) = catalog.await.ok().filter(|models| !models.is_empty()) {
+                *memory.catalog.borrow_mut() = models;
+            }
+            Ok(())
+        });
+        tokio::select! {
+            biased;
+            _ = reading => {}
+            () = time::sleep(budget_ms) => {}
+            _ = signal.cancelled() => {}
+        }
     }
+    memory.catalog.borrow().clone()
 }
 
 pub struct AntigravityQuotaRead {
@@ -256,7 +272,7 @@ pub struct AntigravityQuotaRead {
     pub env: Rc<Env>,
     pub spawn: SpawnFn,
     pub cache: Rc<AdapterQuotaCache>,
-    pub unified_account: Rc<UnifiedAccount>,
+    pub memory: Rc<QuotaMemory>,
     pub scope: AdapterQuotaScope,
     pub options: QuotaOptions,
     pub capture_scope: Rc<dyn Fn() -> AdapterQuotaScope>,
@@ -313,7 +329,7 @@ impl Read {
             } else {
                 self.input.cache.invalidate();
             }
-            *self.input.unified_account.0.borrow_mut() = None;
+            *self.input.memory.unified_account.borrow_mut() = None;
         }
         self.input.cache.store(&after, unavailable_quota(Engine::Antigravity, reason, (self.input.now)(), after.auth_mode), None, None)
     }
@@ -324,7 +340,7 @@ impl Read {
 
     async fn publish(&self, snapshot: Value) -> QuotaResult {
         let catalog = self.input.model_catalog.as_ref().filter(|_| !self.unified);
-        let catalog = catalog_for(catalog, &self.abort, self.deadline.saturating_duration_since(Instant::now())).await;
+        let catalog = catalog_for(&self.input.memory, catalog, &self.abort, self.deadline.saturating_duration_since(Instant::now())).await;
         if self.abort.is_aborted() {
             return self.fail(self.ended());
         }
@@ -463,7 +479,7 @@ impl Read {
         }
         let result = self.publish(snapshot).await;
         if result.snapshot.str_prop("observedAt").is_some() {
-            *input.unified_account.0.borrow_mut() = Some((result.revision.clone(), account));
+            *input.memory.unified_account.borrow_mut() = Some((result.revision.clone(), account));
         }
         Ok(result)
     }
@@ -491,7 +507,7 @@ async fn read(input: AntigravityQuotaRead) -> Res<QuotaResult> {
         expire.abort();
     });
 
-    let previous = input.unified_account.0.borrow().clone();
+    let previous = input.memory.unified_account.borrow().clone();
     let remembered = previous.filter(|(revision, _)| unified && *revision == input.scope.revision).map(|(_, fingerprint)| fingerprint);
     let runner =
         Runner { executable: input.executable.clone(), cwd: input.cwd.clone(), env: input.env.clone(), spawn: input.spawn.clone(), signal: abort.signal() };
