@@ -165,7 +165,7 @@ export async function requestCoreApproval(input: {
       const resolution = resolveAutonomousAskUserQuestion(input.request.toolInput, autonomousTurn);
       if (resolution.records.length > 0) {
         const root = objectValue(input.request.toolInput) ?? {};
-        const questions = normalizeAskUserQuestions(input.request.toolInput);
+        const questions = normalizeAskUserQuestions(input.request.toolInput, locale);
         const auditMarkdown = formatAutonomousQuestionAuditMarkdown(resolution.records, locale);
         if (auditMarkdown) {
           void sendCoreMarkdown(
@@ -494,7 +494,7 @@ function renderCoreAskUserQuestionCard(input: {
   notice?: string;
 }): Record<string, unknown> {
   const locale = input.locale ?? "zh";
-  const questions = normalizeAskUserQuestions(input.toolInput);
+  const questions = normalizeAskUserQuestions(input.toolInput, locale);
   // One card, one form: every question is a native select component whose
   // selection lives client-side, so picking/unpicking never round-trips to the
   // server (no card re-render, no collapse, no lag). Changing a choice before
@@ -664,7 +664,7 @@ function renderCoreAskUserQuestionSubmittedCard(
   followup?: AnswerFollowup,
   cancelValue?: Record<string, unknown>,
 ): Record<string, unknown> {
-  const questions = normalizeAskUserQuestions(toolInput);
+  const questions = normalizeAskUserQuestions(toolInput, locale);
   const none = hostT(locale, "（未选）");
   const lines = questions
     .map((question) => {
@@ -776,7 +776,7 @@ function renderCoreAskUserQuestionFallbackText(
   engine?: EngineApprovalRequest["engine"],
   workerName?: string,
 ): string {
-  const questions = normalizeAskUserQuestions(toolInput);
+  const questions = normalizeAskUserQuestions(toolInput, locale);
   const question = questions[questionIndex] ?? questions[0];
   const actor = workerName?.trim() ? `${renderApprovalEngineLabel(engine)} (@${workerName.trim()})` : renderApprovalEngineLabel(engine);
   if (!question) {
@@ -795,7 +795,7 @@ function renderCoreAskUserQuestionFallbackText(
   return [sameHeader ? `**${question.question}**` : `**${header}**`, sameHeader ? "" : question.question, options].filter(Boolean).join("\n");
 }
 
-function normalizeAskUserQuestions(toolInput: unknown): AskUserQuestionCardQuestion[] {
+function normalizeAskUserQuestions(toolInput: unknown, locale: Locale): AskUserQuestionCardQuestion[] {
   const root = objectValue(toolInput);
   const rawQuestions = Array.isArray(root?.questions) ? root.questions : [];
   return rawQuestions
@@ -829,7 +829,7 @@ function normalizeAskUserQuestions(toolInput: unknown): AskUserQuestionCardQuest
       }
       return {
         question: text,
-        header: stringValue(question.header) ?? "Question",
+        header: stringValue(question.header) ?? hostT(locale, "问题"),
         // The live can_use_tool payload may snake_case the flag; accept both so
         // multi-select questions are not silently rendered as single-select.
         multiSelect: question.multiSelect === true || question.multi_select === true,
@@ -1596,7 +1596,7 @@ export async function handleCoreCardAction(input: {
     }
     if (pending.submitting || (pending.asyncQuestion && pending.managedCard?.native && pending.managedCard.messageId !== input.event.messageId)) return true;
     const replyOpts = coreReplyOptions(input.event.messageId, pending.replyInThread ?? replyInThread);
-    const questions = normalizeAskUserQuestions(pending.askUserQuestionInput);
+    const questions = normalizeAskUserQuestions(pending.askUserQuestionInput, locale);
     const formInspection = inspectCoreCardActionFormValue(input.event);
     const formValue = formInspection.value;
     const selectedCounts = questions.map((question, index) => {

@@ -113,12 +113,12 @@ fn selection_bound(question: &Value, camel: &str, snake: &str) -> Option<f64> {
     (number.fract() == 0.0 && number >= 0.0).then_some(number)
 }
 
-pub(super) fn normalize_ask_user_questions(tool_input: Option<&Value>) -> Vec<Question> {
+pub(super) fn normalize_ask_user_questions(tool_input: Option<&Value>, locale: Locale) -> Vec<Question> {
     let questions = tool_input.and_then(|input| input.arr_prop("questions"));
-    questions.into_iter().flatten().filter_map(normalize_question).collect()
+    questions.into_iter().flatten().filter_map(|question| normalize_question(question, locale)).collect()
 }
 
-fn normalize_question(question: &Value) -> Option<Question> {
+fn normalize_question(question: &Value, locale: Locale) -> Option<Question> {
     question.as_object()?;
     let is = |key: &str, value: bool| question.bool_prop(key) == Some(value);
     let text = string_value(question.prop("question"));
@@ -132,7 +132,7 @@ fn normalize_question(question: &Value) -> Option<Question> {
     let bound = |camel, snake| if multi_select { selection_bound(question, camel, snake) } else { None };
     Some(Question {
         question: text?.to_owned(),
-        header: string_value(question.prop("header")).unwrap_or("Question").to_owned(),
+        header: string_value(question.prop("header")).map_or_else(|| host_t!(locale, "问题"), str::to_owned),
         multi_select,
         // Claude and legacy payloads require every answer. Kimi ACP form
         // elicitation marks optional schema properties explicitly false.
@@ -335,7 +335,7 @@ pub(super) struct QuestionCard<'a> {
 
 pub(super) fn render_core_ask_user_question_card(input: &QuestionCard) -> Value {
     let locale = input.locale;
-    let questions = normalize_ask_user_questions(input.tool_input);
+    let questions = normalize_ask_user_questions(input.tool_input, locale);
     let notice = input.notice.filter(|notice| !notice.is_empty());
     // One card, one form: every question is a native select component whose
     // selection lives client-side, so picking/unpicking never round-trips to the
@@ -505,7 +505,7 @@ pub(super) fn render_core_ask_user_question_submitted_card(
     cancel_value: Option<&Value>,
 ) -> Value {
     let none = host_t!(locale, "（未选）");
-    let lines: Vec<String> = normalize_ask_user_questions(tool_input)
+    let lines: Vec<String> = normalize_ask_user_questions(tool_input, locale)
         .iter()
         .map(|question| {
             let answer = answers.get(&question.question).and_then(Value::as_str).map(trim).filter(|answer| !answer.is_empty());
@@ -598,7 +598,7 @@ pub(super) fn render_core_ask_user_question_fallback_text(
     worker_name: Option<&str>,
 ) -> String {
     let worker = worker_name.map(trim).filter(|name| !name.is_empty());
-    let questions = normalize_ask_user_questions(tool_input);
+    let questions = normalize_ask_user_questions(tool_input, locale);
     let Some(question) = questions.first() else {
         return host_t!(locale, "{0} 需要你选择。", actor_label(engine, worker));
     };

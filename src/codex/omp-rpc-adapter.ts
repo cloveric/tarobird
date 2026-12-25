@@ -3414,13 +3414,17 @@ export class OmpRpcAdapter implements CodexAdapter {
       }
 
       if (req.method === "select" && Array.isArray(req.options) && req.options.length > 0) {
-        const question = piQuestionText(req.title || req.message || "", locale === "zh" ? "请选择一项" : "Choose an option");
+        const title = piQuestionText(req.title || req.message || "", locale === "zh" ? "请选择一项" : "Choose an option").trim();
+        // omp puts all it has to show into the title: the first line asks, what follows is the plan to approve.
+        const line = title.indexOf("\n");
+        const header = line < 0 ? title : title.slice(0, line).trim();
+        const question = line < 0 ? title : title.slice(line).trim();
         const decision = await onApproval({
           engine: "omp",
           toolName: "AskUserQuestion",
           toolInput: {
             questions: [{
-              header: req.title || "Select",
+              header,
               question,
               multiSelect: false,
               allowFreeText: false,

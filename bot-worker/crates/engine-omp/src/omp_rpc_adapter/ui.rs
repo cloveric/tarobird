@@ -214,9 +214,10 @@ impl Dialog {
         let options = request.arr_prop("options").map_or(&[][..], Vec::as_slice);
         let details = request.arr_prop("optionDetails");
         let is_zh = self.turn.as_ref().and_then(|turn| turn.input.locale) == Some(Locale::Zh);
-        let title = filled(request, "title");
-        let question = title.or_else(|| filled(request, "message")).unwrap_or_default();
-        let question = pi_question_text(question, if is_zh { "请选择一项" } else { "Choose an option" });
+        let title = filled(request, "title").or_else(|| filled(request, "message")).unwrap_or_default();
+        let title = trim(pi_question_text(title, if is_zh { "请选择一项" } else { "Choose an option" }));
+        // omp puts all it has to show into the title: the first line asks, what follows is the plan to approve.
+        let (header, question) = title.split_once('\n').map_or((title, title), |(line, below)| (trim(line), trim(below)));
         let shown = options.iter().enumerate().map(|(index, label)| {
             let detail = details.and_then(|details| details.get(index));
             obj! {
@@ -225,7 +226,7 @@ impl Dialog {
             }
         });
         let asked = obj! {
-            "header": title.unwrap_or("Select"),
+            "header": header,
             "question": question,
             "multiSelect": false,
             "allowFreeText": false,

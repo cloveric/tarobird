@@ -52,8 +52,9 @@ fn auto_resolve(input: &ApprovalInput) -> Option<ApprovalDecision> {
         return None;
     }
     let mut root = object(request.tool_input.clone());
-    let questions = normalize_ask_user_questions(Some(&request.tool_input));
-    let audit = format_autonomous_question_audit_markdown(&resolution.records, input.locale.unwrap_or(Locale::Zh));
+    let locale = input.locale.unwrap_or(Locale::Zh);
+    let questions = normalize_ask_user_questions(Some(&request.tool_input), locale);
+    let audit = format_autonomous_question_audit_markdown(&resolution.records, locale);
     if let Some(question) = &input.async_question
         && let Some(answer) = question.answer_active_turn.as_ref().filter(|_| !resolution.answers.is_empty())
     {
