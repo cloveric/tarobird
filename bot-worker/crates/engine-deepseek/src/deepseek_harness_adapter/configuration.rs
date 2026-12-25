@@ -55,7 +55,7 @@ pub struct DeepSeekHarnessModelSelection {
 
 impl DeepSeekHarnessModelSelection {
     /// What the harness reports, when it names a provider and a model.
-    fn read(value: Option<&Value>) -> Option<Self> {
+    pub(super) fn read(value: Option<&Value>) -> Option<Self> {
         let value = value?;
         Some(Self {
             provider: Some(some_text(value, "provider")?),
@@ -220,7 +220,14 @@ impl Adapter {
         Ok(())
     }
 
-    pub(super) async fn configure_session(&self, session_id: &str, signal: Option<&AbortSignal>, requested: Option<&EngineOverride>) -> Res {
+    /// Returns the model the harness confirmed, if one was asked for.
+    pub(super) async fn configure_session(
+        &self,
+        session_id: &str,
+        signal: Option<&AbortSignal>,
+        requested: Option<&EngineOverride>,
+    ) -> Res<Option<DeepSeekHarnessModelSelection>> {
+        let mut confirmed = None;
         // Model selection is per Harness session; the fingerprint re-selects when an override changes.
         let runtime = self.load_runtime_configuration(requested).await?;
         let fingerprint = runtime.fingerprint();
@@ -250,9 +257,10 @@ impl Adapter {
                     bail!("DeepSeek Harness selection_unconfirmed");
                 }
             }
+            confirmed = Some(target);
         }
         self.configured_sessions.borrow_mut().insert(session_id.to_owned(), fingerprint);
-        Ok(())
+        Ok(confirmed)
     }
 
     pub(super) async fn execute_harness_command(&self, session_id: &str, line: &str, signal: Option<&AbortSignal>) -> Res<String> {

@@ -4,14 +4,17 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use indexmap::IndexMap;
-use tb_engine_api::{AdapterResponse, ApprovalHandler, EngineStreamEvent, EventSink, RunScope, TaskStatus, ThreadGoal, ThreadGoalResponse, UserMessageInput};
+use tb_engine_api::{
+    AdapterResponse, AdapterUsage, ApprovalHandler, EngineStreamEvent, EventSink, RunScope, TaskStatus, ThreadGoal, ThreadGoalResponse, UserMessageInput,
+};
 use tb_js::abort::ListenerGuard;
 use tb_js::promise::Chain;
 use tb_js::timer::Timer;
 use tb_js::{AbortController, AbortSignal, Deferred, Promise, Res, Value};
 use tokio::time::Instant;
 
-use super::parse::{ToolCall, Usage, abort_error};
+use super::configuration::DeepSeekHarnessModelSelection;
+use super::parse::{ToolCall, Usage, abort_error, aggregate_usage};
 use crate::shared_text::SharedText;
 
 /// Which kind of run a native turn belongs to.
@@ -146,7 +149,9 @@ pub(super) struct PendingTurn {
     /// Whether any native turn of this prompt has ended.
     pub ended_a_turn: Cell<bool>,
     pub active_turns: RefCell<HashSet<i64>>,
-    pub usage_by_step: RefCell<HashMap<Step, Usage>>,
+    /// The model the harness confirmed for this turn.
+    pub pricing_model: Option<DeepSeekHarnessModelSelection>,
+    pub usage_by_step: RefCell<IndexMap<Step, Usage>>,
     pub outstanding_calls: RefCell<HashSet<String>>,
     pub office_timers: RefCell<HashMap<String, Timer>>,
     /// Approvals the App is waiting for, per tool call.
@@ -170,7 +175,11 @@ pub(super) struct PendingTurn {
 }
 
 impl PendingTurn {
-    pub fn new(session_id: &str, input: UserMessageInput, workspace: String) -> Self {
+    pub fn usage(&self) -> Option<AdapterUsage> {
+        aggregate_usage(self.usage_by_step.borrow().values(), self.pricing_model.as_ref())
+    }
+
+    pub fn new(session_id: &str, input: UserMessageInput, workspace: String, pricing_model: Option<DeepSeekHarnessModelSelection>) -> Self {
         Self {
             claim: Claim::new(Owner::Foreground, input.on_engine_event.clone(), input.on_approval_request.clone(), &workspace),
             session_id: session_id.to_owned(),
@@ -188,6 +197,7 @@ impl PendingTurn {
             turns_started: Cell::new(0),
             ended_a_turn: Cell::new(false),
             active_turns: RefCell::default(),
+            pricing_model,
             usage_by_step: RefCell::default(),
             outstanding_calls: RefCell::default(),
             office_timers: RefCell::default(),

@@ -14,7 +14,8 @@ use tb_locale::host_t;
 use tb_media::image_media::{detect_image_media_type_from_file, normalize_image_file_name};
 use tokio::time::Instant;
 
-use super::parse::{abort_error, aggregate_usage, deepseek_transient_retry_reason, object, whole};
+use super::configuration::DeepSeekHarnessModelSelection;
+use super::parse::{abort_error, deepseek_transient_retry_reason, object, whole};
 use super::state::{PendingTurn, clear};
 use super::stream::text_event;
 use super::{Adapter, DEEPSEEK_HARNESS_SEARCH_TOOL_NOTE, resolved};
@@ -50,7 +51,7 @@ impl Adapter {
         self.ensure_operational(signal).await?;
         let workspace = resolved(input.workspace_override.as_deref().unwrap_or(&self.options.workspace_path));
         self.create_or_attach_session(session_id, &workspace, signal).await?;
-        self.configure_session(session_id, signal, input.engine_override.as_ref()).await?;
+        let pricing_model = self.configure_session(session_id, signal, input.engine_override.as_ref()).await?;
         if let Some(captured) = &input.on_turn_config_captured {
             captured();
         }
@@ -65,7 +66,7 @@ impl Adapter {
             clearing.await?;
             tb_js::abort::check(signal)?;
         }
-        let pending = self.create_pending_turn(session_id, input, workspace);
+        let pending = self.create_pending_turn(session_id, input, workspace, pricing_model);
         self.pending_turns.borrow_mut().insert(session_id.to_owned(), pending.clone());
         self.arm_turn_timeouts(&pending);
         if let Err(error) = self.prompt(&pending).await {
@@ -217,8 +218,14 @@ impl Adapter {
         }
     }
 
-    fn create_pending_turn(&self, session_id: &str, input: UserMessageInput, workspace: String) -> Rc<PendingTurn> {
-        let pending = Rc::new(PendingTurn::new(session_id, input, workspace));
+    fn create_pending_turn(
+        &self,
+        session_id: &str,
+        input: UserMessageInput,
+        workspace: String,
+        pricing_model: Option<DeepSeekHarnessModelSelection>,
+    ) -> Rc<PendingTurn> {
+        let pending = Rc::new(PendingTurn::new(session_id, input, workspace, pricing_model));
         if let Some(signal) = &pending.input.abort_signal {
             let (this, stopped) = (self.this.clone(), Rc::downgrade(&pending));
             let listener = signal.on_abort(move |_| {
@@ -331,12 +338,8 @@ impl Adapter {
         }
         pending.settling.set(true);
         let text = forced_text.or_else(|| pending.final_text.borrow().clone()).unwrap_or_else(|| pending.text.borrow().clone());
-        let response = AdapterResponse {
-            text: text.clone(),
-            session_id: Some(pending.session_id.clone()),
-            usage: aggregate_usage(pending.usage_by_step.borrow().values()),
-            ..AdapterResponse::default()
-        };
+        let response =
+            AdapterResponse { text: text.clone(), session_id: Some(pending.session_id.clone()), usage: pending.usage(), ..AdapterResponse::default() };
         let (this, pending) = (self.strong(), pending.clone());
         spawn(async move {
             let result = ResultEvent { text, session_id: Some(pending.session_id.clone()), foreground_task_ids: None };
@@ -385,7 +388,7 @@ impl Adapter {
             reconcile_tools: None,
             release_tools: None,
             retry_after_ms: failure.f64_prop("providerRetryAfterMs").filter(|after| *after > 0.0).map(|after| after.ceil() as u64),
-            usage: aggregate_usage(pending.usage_by_step.borrow().values()),
+            usage: pending.usage(),
         };
         engine_retryable_error(error.message().to_owned(), receipt, Some(error))
     }
@@ -396,8 +399,7 @@ impl Adapter {
         }
         self.cleanup_pending(pending);
         // An eligible retry already carries its usage for recovery accounting.
-        let error =
-            if error.is(ENGINE_RETRYABLE) { error } else { with_failed_turn_usage(error, aggregate_usage(pending.usage_by_step.borrow().values()).as_ref()) };
+        let error = if error.is(ENGINE_RETRYABLE) { error } else { with_failed_turn_usage(error, pending.usage().as_ref()) };
         pending.result.reject(error);
     }
 
