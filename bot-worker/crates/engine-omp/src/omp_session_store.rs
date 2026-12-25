@@ -76,13 +76,12 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Option<T> + Send + '
     tokio::task::spawn_blocking(work).await.ok().flatten()
 }
 
-async fn read_first_line(file: &str) -> Option<String> {
+async fn read_first_lines(file: &str, count: usize) -> Option<Vec<String>> {
     let file = file.to_owned();
     blocking(move || {
         let mut head = Vec::new();
         std::fs::File::open(file).ok()?.take(MAX_HEADER_BYTES).read_to_end(&mut head).ok()?;
-        let end = head.iter().position(|byte| *byte == b'\n').unwrap_or(head.len());
-        Some(String::from_utf8_lossy(&head[..end]).into_owned())
+        Some(head.split(|byte| *byte == b'\n').take(count).map(|line| String::from_utf8_lossy(line).into_owned()).collect())
     })
     .await
 }
@@ -125,10 +124,18 @@ pub struct OmpSessionHeader {
     pub cwd: Option<String>,
     pub timestamp: Option<String>,
     pub parent_session: Option<String>,
+    /// The name in the `title` record that omp 19 keeps before the header.
+    pub title: Option<String>,
 }
 
 pub async fn read_omp_session_header(file: &str) -> Option<OmpSessionHeader> {
-    let header = json::parse(&read_first_line(file).await?).ok()?;
+    let lines = read_first_lines(file, 2).await?;
+    let mut header = json::parse(lines.first()?).ok()?;
+    let mut title = None;
+    if header.str_prop("type") == Some("title") {
+        title = header.str_prop("title").map(trim).filter(|title| !title.is_empty()).map(|title| head16(title, 200).to_owned());
+        header = json::parse(lines.get(1)?).ok()?;
+    }
     if header.str_prop("type") != Some("session") {
         return None;
     }
@@ -138,6 +145,7 @@ pub async fn read_omp_session_header(file: &str) -> Option<OmpSessionHeader> {
         cwd: header.str_prop("cwd").map(trim).filter(|cwd| !cwd.is_empty()).map(str::to_owned),
         timestamp: text("timestamp"),
         parent_session: text("parentSession"),
+        title,
     })
 }
 
@@ -407,7 +415,7 @@ impl OmpSessionStore {
                 break;
             }
             let header = read_omp_session_header(&candidate.file).await;
-            let (id, own_cwd) = header.map_or((None, None), |header| (Some(header.id), header.cwd));
+            let (id, own_cwd, header_title) = header.map_or((None, None, None), |header| (Some(header.id), header.cwd, header.title));
             let session_id = id.unwrap_or_else(|| {
                 let name = HOST.basename(&candidate.file);
                 name.strip_suffix(".jsonl").filter(|name| !name.is_empty()).unwrap_or(name).to_owned()
@@ -420,7 +428,7 @@ impl OmpSessionStore {
             {
                 continue;
             }
-            let name = read_session_name(&candidate.file, candidate.size).await;
+            let name = read_session_name(&candidate.file, candidate.size).await.or(header_title);
             seen_ids.insert(session_id.clone());
             results.push(OmpDiscoveredSession {
                 session_id,
