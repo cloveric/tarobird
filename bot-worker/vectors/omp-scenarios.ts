@@ -335,7 +335,7 @@ add({
   steps: [...open("a"), { do: "hang-up" }, pause(30), ...finish("a"), ...turn("b"), { do: "config", value: config() }, ...reopen("c", 2), ...finish("c")],
 });
 add({
-  name: "approvals of a watched goal", bridge: true, config: normal, script: { goal: { data: { goal: { objective: "Ship", status: "active" } } } },
+  name: "approvals of a watched goal", bridge: true, config: normal, state: { isSettled: false }, script: { goal: [{ data: { goal: null } }, { data: { goal: { objective: "Ship", status: "active" } } }] },
   steps: [{ do: "call", as: "w", method: "watchThreadGoal", args: ["s", { objective: "Ship", decisions: [{ allow: true }, { wait: true }] }], wait: false }, { do: "until", kind: "goal", count: 3 }, pause(30), tool("allowed", "bash"), tool("stopped", "bash", "builtin", 1, false), pause(), { do: "abort", as: "w" }, { do: "await", as: "w" }, { do: "await", as: "stopped" }, tool("late", "bash")],
 });
 add({ name: "a start that OMP cancels", script: { open_session: { data: { cancelled: true } } }, steps: turn("a") });
@@ -464,18 +464,29 @@ add({
 add({ name: "changing a goal that is gone", script: { goal: { data: { goal: null } } }, steps: [call("edit", "updateThreadGoal", "s", { objective: "Edited" }), call("clear", "clearThreadGoal", "s")] });
 add({ name: "a goal OMP refuses", script: { goal: { error: ["Goals are off", "goal_disabled"] } }, steps: [call("set", "setThreadGoal", "s", { objective: "x" }), call("get", "getThreadGoal", "s"), call("clear", "clearThreadGoal", "s"), call("watch", "watchThreadGoal", "s", { objective: "x" })] });
 const updated = (data: Record<string, Json>): Frame => ({ type: "goal_updated", ...data });
-for (const mode of [undefined, "replace", "resume", "observe"]) {
+const settled: Frame = { type: "session_settled" };
+/** The answers to `get`, `drop`, `create` and everything after them, while OMP works on the goal. */
+const working = { state: { isSettled: false }, script: { goal: reads({ goal: null }, { goal: null }, { goal: goal() }) } };
+const watch = (as: string, more: Record<string, Json> = {}, commands = 3): Step[] =>
+  [{ do: "call", as, method: "watchThreadGoal", args: ["s", { objective: "Ship", ...more }], wait: false }, { do: "until", kind: "goal", count: commands }, pause(120)];
+for (const [mode, before, commands] of [[undefined, null, 3], ["replace", null, 3], ["resume", goal({ status: "paused" }), 2], ["observe", goal(), 1]] as const) {
   add({
-    name: `watching a goal (${mode ?? "default"})`, script: { goal: { data: { goal: goal(), state: { enabled: true } } } },
-    steps: [{ do: "call", as: "w", method: "watchThreadGoal", args: ["s", { objective: "Ship", tokenBudget: 10, ...(mode ? { mode } : {}) }], wait: false }, { do: "until", kind: "goal" }, pause(120), emit(started, delta("Working"), updated({ goal: goal({ tokensUsed: 5 }) }), updated({ goal: goal({ status: "complete" }) })), { do: "await", as: "w" }],
+    name: `watching a goal (${mode ?? "default"})`, state: { isSettled: false }, script: { goal: reads(...[{ goal: before }, { goal: null }].slice(0, commands - 1), { goal: goal() }) },
+    steps: [...watch("w", { tokenBudget: 10, ...(mode ? { mode } : {}) }, commands), emit(started, delta("Working"), updated({ goal: goal({ tokensUsed: 5 }) }), updated({ goal: goal({ status: "complete" }) }), delta("Done"), assistant("Done"), settled), { do: "await", as: "w" }],
   });
-  add({ name: `watching a goal that cannot go on (${mode ?? "default"})`, script: { goal: { data: { state: { enabled: false, goal: goal(), ...(mode === "resume" ? { reason: "rpc is off" } : {}) } } } }, steps: [{ do: "call", as: "w", method: "watchThreadGoal", args: ["s", { objective: "Ship", ...(mode ? { mode } : {}) }], wait: false }, { do: "until", kind: "goal" }, pause(120), emit(updated({ state: { goal: null } })), { do: "await", as: "w" }] });
+  add({ name: `watching a goal that nothing works on (${mode ?? "default"})`, script: { goal: { data: { goal: goal() } } }, steps: [...watch("w", mode ? { mode } : {}, 1), ...(mode === "observe" ? [emit(updated({ state: { goal: null } }), settled)] : []), { do: "await", as: "w" }] });
 }
+add({ name: "a goal left active by an earlier process", state: { isSettled: false }, script: { goal: { data: { goal: goal() } } }, steps: [...watch("w", {}, 4), emit(updated({ goal: goal({ status: "budget-limited" }) }), settled), { do: "await", as: "w" }] });
+add({ name: "a goal after messages", ...working, steps: [...turn("a"), ...watch("w"), ...turn("during"), emit(updated({ goal: goal({ status: "complete" }) }), settled), { do: "await", as: "w" }, ...turn("after")] });
+add({ name: "a goal during a message", ...working, script: { ...working.script, prompt: accepted }, steps: [...open("a"), { do: "call", as: "w", method: "watchThreadGoal", args: ["s", { objective: "Ship" }], wait: false }, pause(120), emit(assistant("First"), done()), { do: "await", as: "a" }, { do: "until", kind: "goal", count: 3 }, pause(120), emit(updated({ goal: goal({ status: "complete" }) }), settled), { do: "await", as: "w" }] });
+add({ name: "a goal while a subagent works", ...working, script: { ...working.script, prompt: answers({ type: "subagent_lifecycle", payload: { id: "sub-1", agent: "task", status: "started", index: 0 } }, assistant("Done")) }, steps: [...turn("a"), call("w", "watchThreadGoal", "s", { objective: "Ship" })] });
+add({ name: "a goal without more progress", ...working, script: { goal: reads({ goal: null }, { goal: null }, { goal: goal() }, { goal: goal({ status: "paused" }) }) }, steps: [...watch("w"), emit(started, assistant("No more ideas"), settled), { do: "await", as: "w" }] });
+add({ name: "a goal that the model fails", ...working, steps: [...watch("w"), emit(started, assistant("", { stopReason: "error", errorMessage: "402 Insufficient balance" }), settled), { do: "await", as: "w" }] });
 add({ name: "watching a goal that is over", script: { goal: { data: { goal: goal({ status: "complete" }) } } }, steps: [call("w", "watchThreadGoal", "s", { objective: "Ship" })] });
-add({ name: "a watch that is stopped", script: { goal: { data: { goal: goal() } }, abort_and_restore_queue: { error: ["unknown"] } }, steps: [{ do: "call", as: "w", method: "watchThreadGoal", args: ["s", { objective: "Ship" }], wait: false }, { do: "until", kind: "goal" }, pause(120), { do: "abort", as: "w" }, { do: "await", as: "w" }, pause()] });
-add({ name: "a watch that is cleared", script: { goal: { data: { goal: goal() } } }, steps: [{ do: "call", as: "w", method: "watchThreadGoal", args: ["s", { objective: "Ship" }], wait: false }, { do: "until", kind: "goal" }, pause(120), call("busy", "getHistoryState", "s"), call("clear", "clearThreadGoal", "s"), { do: "await", as: "w" }] });
-add({ name: "dialogs of a watched goal", script: { goal: { data: { goal: goal() } } }, steps: [{ do: "call", as: "w", method: "watchThreadGoal", args: ["s", { objective: "Ship", decisions: [{ allow: true }, { wait: true }] }], wait: false }, { do: "until", kind: "goal" }, pause(120), emit(dialog("c", "confirm", { title: "Go?" })), pause(), emit(dialog("i", "input", { title: "T" })), pause(), emit(updated({ goal: null })), { do: "await", as: "w" }, pause()] });
-add({ name: "the process ends during a watch", script: { goal: { data: { goal: goal() } } }, steps: [{ do: "call", as: "w", method: "watchThreadGoal", args: ["s", { objective: "Ship" }], wait: false }, { do: "until", kind: "goal" }, pause(120), { do: "emit", frames: [{ type: "$exit" }] }, { do: "await", as: "w" }] });
+add({ name: "a watch that is stopped", ...working, script: { ...working.script, abort_and_restore_queue: { error: ["unknown"] } }, steps: [...watch("w"), { do: "abort", as: "w" }, { do: "await", as: "w" }, pause()] });
+add({ name: "a watch that is cleared", ...working, steps: [...watch("w"), call("busy", "getHistoryState", "s"), call("clear", "clearThreadGoal", "s"), { do: "await", as: "w" }] });
+add({ name: "dialogs of a watched goal", ...working, steps: [...watch("w", { decisions: [{ allow: true }, { wait: true }] }), emit(dialog("c", "confirm", { title: "Go?" })), pause(), emit(dialog("i", "input", { title: "T" })), pause(), emit(updated({ goal: null }), settled), { do: "await", as: "w" }, pause()] });
+add({ name: "the process ends during a watch", ...working, steps: [...watch("w"), { do: "emit", frames: [{ type: "$exit" }] }, { do: "await", as: "w" }] });
 
 // History.
 const entry = (id: string, parentId: string | null, role?: string, text?: string): Json => ({ id, parentId, type: role ? "message" : "marker", ...(role ? { message: { role, content: text ?? id } } : {}) });

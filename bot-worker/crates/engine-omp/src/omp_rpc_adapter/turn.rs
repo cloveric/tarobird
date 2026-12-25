@@ -11,6 +11,7 @@ use tb_js::{JsError, Res, Value, obj, re};
 use tb_locale::host_t;
 use tokio::time::Instant;
 
+use super::goals::settle_watcher;
 use super::types::{ActiveOmpTurn, HistoryInput, PendingSteer, PromptResult, UserEvent, Worker};
 use super::wire::{BranchEntry, Entries, PriorEntries, extract_message_text, is_deep_strict_equal, is_omp_compaction_noop, prepare_attachments};
 use super::worker::HeldWorker;
@@ -205,7 +206,8 @@ impl OmpRpcAdapter {
         let worker = if native_speed.is_some() {
             self.ensure_worker_for_existing_session(&session_id, workspace, signal).await?
         } else {
-            let worker = self.get_or_start_worker(&session_id, workspace, signal, input.conversation_key.as_deref(), Some(&input.extra_workspaces)).await?;
+            let worker =
+                self.get_or_start_worker(&session_id, workspace, signal, input.conversation_key.as_deref(), Some(&input.extra_workspaces), None).await?;
             held.0 = Some(worker.clone());
             Some(worker)
         };
@@ -304,7 +306,8 @@ impl OmpRpcAdapter {
             self.abort_active_turn(&worker, &turn);
         } else {
             self.stop_with_signal(&worker, &turn);
-            let answer = worker.client.prompt(&turn.prompt_text, attachments.images, None, Some(prompt_id));
+            let behavior = worker.unsettled_watcher().map(|_| "steer");
+            let answer = worker.client.prompt(&turn.prompt_text, attachments.images, behavior, Some(prompt_id));
             tb_js::spawn(self.clone().on_prompt_answer(worker.clone(), turn.clone(), session_id, answer));
         }
         turn.done.promise().await
@@ -513,6 +516,7 @@ impl OmpRpcAdapter {
     }
 
     pub(super) fn handle_session_settled(&self, worker: &Worker) {
+        settle_watcher(worker);
         let Some(turn) = worker.active_turn() else { return };
         let result = turn.prompt_result.borrow().clone();
         if let Some(result) = result {

@@ -3,10 +3,11 @@ use std::cell::{Cell, RefCell};
 
 use tb_engine_api::{ClearGoal, EngineStreamEvent, GoalStatus, GoalWatchMode, SetGoal, ThreadGoal, ThreadGoalResponse, UpdateGoal, WatchGoal};
 use tb_js::json::ValueExt;
-use tb_js::{Deferred, JsError, Res, Value};
+use tb_js::time::sleep;
+use tb_js::{AbortSignal, Deferred, JsError, Res, Value};
 
 use super::types::{GoalWatcher, Worker};
-use super::wire::{to_codex_thread_goal, unwrap_omp_goal};
+use super::wire::to_codex_thread_goal;
 use super::*;
 use crate::omp_rpc_client::{OmpRpcErrorDetails, omp_rpc_command_error};
 
@@ -40,7 +41,7 @@ impl OmpRpcAdapter {
     }
 
     pub(super) async fn create_goal(self, session_id: String, input: SetGoal) -> Res<ThreadGoalResponse> {
-        let worker = self.get_or_start_worker(&session_id, input.workspace_override.as_deref(), None, None, None).await?;
+        let worker = self.get_or_start_worker(&session_id, input.workspace_override.as_deref(), None, None, None, None).await?;
         let answer = worker.client.goal("create", Some(&input.objective), budget(input.token_budget)).await?;
         worker.touch();
         let goal = goal_in(&session_id, &answer);
@@ -48,7 +49,7 @@ impl OmpRpcAdapter {
     }
 
     pub(super) async fn change_goal(self, session_id: String, input: UpdateGoal) -> Res<ThreadGoalResponse> {
-        let worker = self.get_or_start_worker(&session_id, input.workspace_override.as_deref(), None, None, None).await?;
+        let worker = self.get_or_start_worker(&session_id, input.workspace_override.as_deref(), None, None, None, None).await?;
         if let Some(is_current) = &input.is_current_session
             && !is_current().await?
         {
@@ -77,12 +78,50 @@ impl OmpRpcAdapter {
         Ok(response(session_id, goal))
     }
 
+    /// The process of a goal is started for it. One that was started for messages makes room when it has nothing to do.
+    async fn goal_worker(&self, session_id: &str, workspace_override: Option<&str>, signal: Option<&AbortSignal>) -> Res<Worker> {
+        let mut folders = Vec::new();
+        loop {
+            let worker = self.get_or_start_worker(session_id, workspace_override, signal, None, None, Some(&folders)).await?;
+            while !worker.closed.get() && (worker.active_turn().is_some() || worker.message_turns.get() > 0) {
+                sleep(OMP_GOAL_WAIT_MS).await;
+                self.assert_not_destroyed()?;
+                throw_if_aborted_with(signal, GOAL_WATCH_ABORTED)?;
+            }
+            if worker.closed.get() {
+                continue;
+            }
+            // omp goes on with an active goal as soon as such a process opens the session, before anyone listens.
+            let left = worker.client.goal("get", None, None).await?;
+            if goal_in(session_id, &left).is_some_and(|goal| goal.status == GoalStatus::Active) {
+                if worker.pursues_goals {
+                    let _ = worker.client.abort_and_restore_queue().await;
+                }
+                let _ = worker.client.goal("pause", None, None).await;
+            }
+            if worker.pursues_goals {
+                return Ok(worker);
+            }
+            if worker.is_in_use() {
+                return Err(JsError::new(OMP_GOAL_BLOCKED));
+            }
+            folders.clone_from(&worker.extra_workspaces);
+            self.close_worker(&worker, None, false).await?;
+        }
+    }
+
     pub(super) async fn watch_goal(self, session_id: String, input: WatchGoal) -> Res<ThreadGoalResponse> {
         self.assert_not_destroyed()?;
         let signal = input.abort_signal.clone();
         let signal = signal.as_ref();
         throw_if_aborted_with(signal, GOAL_WATCH_ABORTED)?;
-        let worker = self.get_or_start_worker(&session_id, input.workspace_override.as_deref(), signal, None, None).await?;
+        let observes = input.mode == Some(GoalWatchMode::Observe);
+        let workspace = input.workspace_override.as_deref();
+        let worker = if observes {
+            self.get_or_start_worker(&session_id, workspace, signal, None, None, None).await?
+        } else {
+            self.goal_worker(&session_id, workspace, signal).await?
+        };
         self.assert_open(&worker)?;
         throw_if_aborted_with(signal, GOAL_WATCH_ABORTED)?;
         let runtime = self.load_runtime_config(None).await?;
@@ -93,57 +132,30 @@ impl OmpRpcAdapter {
         self.assert_open(&worker)?;
         throw_if_aborted_with(signal, GOAL_WATCH_ABORTED)?;
 
-        let client = &worker.client;
-        match input.mode {
-            None | Some(GoalWatchMode::Replace) => {
-                let _ = client.goal("drop", None, None).await;
-                client.goal("create", Some(&input.objective), budget(input.token_budget)).await?;
-            }
-            Some(GoalWatchMode::Resume) => drop(client.goal("resume", None, None).await?),
-            Some(GoalWatchMode::Observe) => {}
-        }
-        throw_if_aborted_with(signal, GOAL_WATCH_ABORTED)?;
-
-        let current = client.goal("get", None, None).await?;
-        let goal = goal_in(&session_id, &current);
-        if let Some(emit) = &input.on_engine_event {
-            emit(EngineStreamEvent::Session { session_id: Some(session_id.clone()) }).await?;
-        }
-        let goal = match goal {
-            Some(goal) if goal.status == GoalStatus::Active => goal,
-            other => return Ok(response(session_id, other)),
-        };
-        // Upstream omp only auto-continues RPC goals when goal.continuationModes includes "rpc".
-        // Surface disabled RPC continuation explicitly instead of hanging forever.
-        let unwrapped = unwrap_omp_goal(current.prop("goal"), current.prop("state"));
-        if unwrapped.enabled == Some(false) && input.mode != Some(GoalWatchMode::Observe) {
-            let detail = unwrapped.reason.map(|reason| format!(" ({reason})")).unwrap_or_default();
-            let message = format!(
-                "omp RPC goal auto-continuation is disabled{detail}. Add \"rpc\" to goal.continuationModes in your omp config to run autonomous goals."
-            );
-            return Err(omp_rpc_command_error("goal", message, Some("goal_continuation_disabled"), OmpRpcErrorDetails::default()));
-        }
-        if is_aborted(signal) {
-            let goal = match client.goal("pause", None, None).await {
-                Ok(answer) => goal_in(&session_id, &answer),
-                Err(_) => Some(paused(goal)),
-            };
-            return Ok(response(session_id, goal));
-        }
-
         let watcher = Rc::new(GoalWatcher {
-            abort_signal: input.abort_signal,
-            on_engine_event: input.on_engine_event,
-            on_approval_request: input.on_approval_request,
+            abort_signal: input.abort_signal.clone(),
+            on_engine_event: input.on_engine_event.clone(),
+            on_approval_request: input.on_approval_request.clone(),
             done: Deferred::new(),
             settled: Cell::new(false),
+            started: Cell::new(false),
+            goal: RefCell::default(),
+            failure: RefCell::default(),
             abort_listener: RefCell::default(),
         });
-        *worker.goal_watcher.borrow_mut() = Some(watcher.clone());
         if let Some(signal) = signal {
             let (worker, watcher_ref) = (worker.clone(), watcher.clone());
-            let listener = signal.on_abort(move |_| stop_watching(&worker, &watcher_ref, goal));
+            let listener = signal.on_abort(move |_| stop_watching(&worker, &watcher_ref));
             *watcher.abort_listener.borrow_mut() = Some(listener);
+        }
+        // The goal runs from the next command on, so its first event must already find the watcher.
+        *worker.goal_watcher.borrow_mut() = Some(watcher.clone());
+        if let Err(error) = start_goal(&worker, &watcher, &input).await
+            && !watcher.settled.replace(true)
+        {
+            worker.release_watcher(&watcher);
+            drop(watcher.abort_listener.take());
+            return Err(error);
         }
         watcher.done.promise().await
     }
@@ -156,37 +168,104 @@ impl OmpRpcAdapter {
         {
             return Ok((false, Some(session_id)));
         }
-        worker.client.goal("drop", None, None).await?;
-        worker.touch();
-        if let Some(watcher) = worker.unsettled_watcher() {
+        let watcher = worker.unsettled_watcher();
+        if let Some(watcher) = &watcher {
             watcher.settled.set(true);
             worker.goal_watcher.take();
+            // The run would go on without its goal, so it ends too, unless it also answers a message.
+            if worker.active_turn().is_none() {
+                let _ = worker.client.abort_and_restore_queue().await;
+            }
+        }
+        let dropped = worker.client.goal("drop", None, None).await;
+        if let Some(watcher) = watcher {
             watcher.finish(Ok(response(session_id.clone(), None)));
         }
+        dropped?;
+        worker.touch();
         Ok((true, Some(session_id)))
     }
 
     /// `frame` is an `OmpGoalUpdatedFrame`.
     pub(super) fn handle_goal_updated(&self, worker: &Worker, frame: &Value) {
-        let Some(watcher) = worker.unsettled_watcher() else { return };
-        let goal = goal_in(&worker.session_key, frame);
-        if goal.as_ref().is_none_or(|goal| goal.status != GoalStatus::Active) {
-            watcher.settled.set(true);
-            worker.goal_watcher.take();
-            watcher.finish(Ok(response(worker.session_key.clone(), goal)));
+        // The model still gives its last answer after it has completed the goal: the watch ends when the session settles.
+        if let Some(watcher) = worker.unsettled_watcher().filter(|watcher| watcher.started.get()) {
+            *watcher.goal.borrow_mut() = Some(goal_in(&worker.session_key, frame));
         }
     }
 }
 
+/// Sets or resumes the goal and finds out whether omp works on it.
+async fn start_goal(worker: &Worker, watcher: &GoalWatcher, input: &WatchGoal) -> Res {
+    let client = &worker.client;
+    let observes = input.mode == Some(GoalWatchMode::Observe);
+    let replaces = matches!(input.mode, None | Some(GoalWatchMode::Replace));
+    if replaces {
+        let _ = client.goal("drop", None, None).await;
+    }
+    if watcher.settled.get() {
+        return Ok(());
+    }
+    watcher.started.set(true);
+    let current = if replaces {
+        client.goal("create", Some(&input.objective), budget(input.token_budget)).await?
+    } else {
+        client.goal(if observes { "get" } else { "resume" }, None, None).await?
+    };
+    if watcher.goal.borrow().is_none() {
+        *watcher.goal.borrow_mut() = Some(goal_in(&worker.session_key, &current));
+    }
+    if let Some(emit) = &input.on_engine_event {
+        emit(EngineStreamEvent::Session { session_id: Some(worker.session_key.clone()) }).await?;
+    }
+    let state = client.get_state(None).await?;
+    if watcher.settled.get() || state.bool_prop("isSettled") != Some(true) {
+        return Ok(());
+    }
+    // Nothing runs and nothing is about to.
+    if !watcher.is_active() {
+        settle_watcher(worker);
+    } else if !observes {
+        let _ = client.goal("pause", None, None).await;
+        let message = "omp RPC goal auto-continuation is disabled. Add \"rpc\" to goal.continuationModes in your omp config to run autonomous goals.";
+        return Err(omp_rpc_command_error("goal", message, Some("goal_continuation_disabled"), OmpRpcErrorDetails::default()));
+    }
+    Ok(())
+}
+
+/// The session has settled: the goal has ended, or omp has stopped working on it by itself.
+pub(super) fn settle_watcher(worker: &Worker) {
+    let Some(watcher) = worker.unsettled_watcher() else { return };
+    let Some(goal) = watcher.goal.borrow().clone() else { return };
+    watcher.settled.set(true);
+    worker.goal_watcher.take();
+    worker.touch();
+    let session_id = worker.session_key.clone();
+    let goal = match goal {
+        Some(goal) if goal.status == GoalStatus::Active => goal,
+        goal => return watcher.finish(Ok(response(session_id, goal))),
+    };
+    // The model made no more progress, or could not answer. Nobody watches this goal from here on.
+    let pausing = worker.client.goal("pause", None, None);
+    tb_js::spawn(async move {
+        let goal = match pausing.await {
+            Ok(answer) => goal_in(&session_id, &answer),
+            Err(_) => Some(paused(goal)),
+        };
+        let failure = watcher.failure.take();
+        watcher.finish(match failure {
+            Some(message) if !message.is_empty() => Err(JsError::new(message)),
+            _ => Ok(response(session_id, goal)),
+        });
+    });
+}
+
 /// Stops the run and leaves the goal paused.
-fn stop_watching(worker: &Worker, watcher: &Rc<GoalWatcher>, goal: ThreadGoal) {
+fn stop_watching(worker: &Worker, watcher: &Rc<GoalWatcher>) {
     if watcher.settled.replace(true) {
         return;
     }
-    let is_current = worker.goal_watcher.borrow().as_ref().is_some_and(|current| Rc::ptr_eq(current, watcher));
-    if is_current {
-        worker.goal_watcher.take();
-    }
+    worker.release_watcher(watcher);
     let client = worker.client.clone();
     let (stopped, pausing) = (client.abort_and_restore_queue(), client.goal("pause", None, None));
     tb_js::spawn(async move {
@@ -198,7 +277,7 @@ fn stop_watching(worker: &Worker, watcher: &Rc<GoalWatcher>, goal: ThreadGoal) {
     tb_js::spawn(async move {
         let goal = match pausing.await {
             Ok(answer) => goal_in(&session_id, &answer),
-            Err(_) => Some(paused(goal)),
+            Err(_) => watcher.goal.take().flatten().map(|goal| if goal.status == GoalStatus::Active { paused(goal) } else { goal }),
         };
         watcher.finish(Ok(response(session_id, goal)));
     });
