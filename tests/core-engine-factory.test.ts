@@ -431,6 +431,27 @@ describe("engine adapter construction", () => {
     }
   });
 
+  it("shows the todo list of a Claude Bot unless the user says otherwise", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "codex-telegram-channel-"));
+    const stateDir = path.join(root, ".cctb", "alpha");
+    const childEnv = async (engine: string, own?: string) => {
+      vi.stubEnv("CLAUDE_CODE_ENABLE_TODO_TOOLS", own);
+      await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine }) + "\n", "utf8");
+      const result = await createGatewayBridgeDependencies({ USERPROFILE: root, TAROCUB_INSTANCE: "alpha", CLAUDE_EXECUTABLE: "claude" });
+      return (result.bridge as any).adapter.childEnv.CLAUDE_CODE_ENABLE_TODO_TOOLS;
+    };
+
+    try {
+      await mkdir(stateDir, { recursive: true });
+      expect(await childEnv("claude")).toBe("1");
+      expect(await childEnv("claude", "0")).toBe("0");
+      expect(await childEnv("antigravity")).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+      await removeTempRoot(root);
+    }
+  });
+
   it("uses the Antigravity process adapter when the instance engine is antigravity", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "codex-telegram-channel-"));
     const stateDir = path.join(root, ".cctb", "alpha");

@@ -624,7 +624,9 @@ async function createAdapter(
     await migrateClaudeEngineHomeIfPresent(config.stateDir, env);
     await mkdir(workspacePath, { recursive: true });
     return new ClaudeStreamAdapter(resolveClaudeExecutable(env), {
-      childEnv,
+      // Claude keeps its todo list to itself when it runs without a terminal.
+      // Bots show it on the card; a value the user set themselves stays.
+      childEnv: { ...childEnv, CLAUDE_CODE_ENABLE_TODO_TOOLS: childEnv.CLAUDE_CODE_ENABLE_TODO_TOOLS ?? "1" },
       configPath,
       recoveryStatePath: path.join(config.stateDir, "claude-turn-recovery.json"),
       usageStatePath: path.join(config.stateDir, "claude-session-usage.json"),

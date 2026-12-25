@@ -48,6 +48,7 @@ use tb_state::access_store::AccessStore;
 use tb_state::session_store::SessionStore;
 
 const CHANNEL: &str = "gateway";
+const TODO_TOOLS: &str = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
 
 /// What `createAdapter` reads of the settings before it starts an engine.
 struct RuntimeConfig {
@@ -254,6 +255,15 @@ pub fn build_engine_environment(env: &Env) -> Res<Env> {
     Ok(child)
 }
 
+/// Claude keeps its todo list to itself when it runs without a terminal. Bots
+/// show it on the card; a value the user set themselves stays.
+fn claude_environment(mut child: Env) -> Env {
+    if !child.has(TODO_TOOLS) {
+        child.set(TODO_TOOLS, "1");
+    }
+    child
+}
+
 /// How many turns of all Bots may run at once; 0 means no limit.
 pub fn resolve_max_concurrent_turns(env: &Env) -> usize {
     let raw =
@@ -348,7 +358,7 @@ async fn create_adapter(env: &Env, config: &AppConfig, config_path: &str) -> Res
             resolve_claude_executable(env),
             ClaudeStreamAdapterOptions {
                 native_search_mcp: native_search_mcp(),
-                child_env: Some(child_env),
+                child_env: Some(claude_environment(child_env)),
                 config_path,
                 recovery_state_path: Some(join(&[state_dir, "claude-turn-recovery.json"])),
                 usage_state_path: Some(join(&[state_dir, "claude-session-usage.json"])),
@@ -516,4 +526,19 @@ pub async fn create_gateway_bridge(env: &Env) -> Res<Bridge> {
     let access = Rc::new(AccessStore::new(&config.access_state_path));
     let sessions = Rc::new(SessionManager::new(Rc::new(SessionStore::new(&config.session_state_path))));
     Ok(Rc::new(EngineBridge::new(access, sessions, adapter, options)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_claude_bot_shows_its_todo_list_unless_the_user_says_otherwise() {
+        assert_eq!(claude_environment(Env::new()).get(TODO_TOOLS), Some("1"));
+        for own in ["0", "", "1"] {
+            let mut env = Env::new();
+            env.set(TODO_TOOLS, own);
+            assert_eq!(claude_environment(env).get(TODO_TOOLS), Some(own));
+        }
+    }
 }
