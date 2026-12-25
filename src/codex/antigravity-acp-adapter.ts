@@ -3,6 +3,7 @@ import { resolveAntigravityTurnModel } from "./antigravity-turn-model.js";
 import { raceAbort } from "../runtime/abort-race.js";
 import { createAcpReadable } from "./acp-jsonl-stream.js";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -28,6 +29,7 @@ import {
 } from "@agentclientprotocol/sdk/unstable";
 
 import { isLogicalSessionId } from "../runtime/logical-session.js";
+import { JsonStore } from "../state/json-store.js";
 import { AdapterQuotaCache, type EngineQuotaReadOptions, type EngineQuotaReadResult } from "./adapter-account-quota.js";
 import { cancelOwnedAntigravityQuotaReads, readOwnedAntigravityQuota, type AntigravityQuotaSpawn } from "./antigravity-account-quota.js";
 import { antigravitySupportsSwarm, applyAntigravityChildEnv } from "./antigravity-acp-support.js";
@@ -402,6 +404,7 @@ export const ANTIGRAVITY_ACP_STEER_ADMISSION_TIMEOUT_MS = 8_000;
 const DEFAULT_COMMANDS_ADVERTISE_TIMEOUT_MS = 750;
 const MAX_NATIVE_COMMANDS = 500;
 const MAX_FINISHED_TOOLS_PER_WORKER = 512;
+const MAX_ENDED_SWARMS = 200;
 /** Orchestration tools whose child agents/workflows/timers run inside `agy` without emitting parent ACP updates. */
 const SILENT_LONG_RUNNING_TOOLS = new Set(["run_workflow", "invoke_subagent", "schedule"]);
 const QUESTION_TOOLS = new Set(["AskUserQuestion", "ask_user_question", "ask_question"]);
@@ -1043,12 +1046,27 @@ export class AntigravityAcpAdapter implements CodexAdapter {
   private swarmVersionSupported: Promise<boolean> | undefined;
   /** Sessions whose active swarm was stopped or timed out, surviving worker close so listTasks reflects ended state over stale files. */
   private readonly endedSwarmSessions = new Map<string, "stopped" | "timeout">();
+  /** Those that are ended over a restart of the Bot too, as in the file. */
+  private readonly keptSwarmEnds = new Map<string, string>();
+  private readonly endedSwarmStore?: JsonStore<{ sessions: Record<string, string> }>;
+  private endedSwarmsSaved: Promise<void> = Promise.resolve();
   private readonly quotaCache: AdapterQuotaCache;
 
   private readonly folderGrants: SessionFolderGrants;
 
   constructor(private readonly executable: string, private readonly options: AntigravityAcpAdapterOptions) {
     this.folderGrants = sessionFolderGrants(options.configPath);
+    if (options.configPath) {
+      const file = path.join(path.dirname(options.configPath), "antigravity-ended-swarms.json");
+      this.endedSwarmStore = new JsonStore(file);
+      try {
+        const { sessions } = JSON.parse(readFileSync(file, "utf8")) as { sessions: Record<string, unknown> };
+        for (const [id, reason] of Object.entries(sessions)) if (reason === "stopped" || reason === "timeout") {
+          this.endedSwarmSessions.set(id, reason);
+          this.keptSwarmEnds.set(id, reason);
+        }
+      } catch { /* No swarm was ended yet. */ }
+    }
     const env = applyAntigravityChildEnv(options.childEnv ?? process.env);
     this.childEnv = env;
     this.brainDir = resolveAntigravityBrainDir(env, options.brainDir);
@@ -1165,7 +1183,7 @@ export class AntigravityAcpAdapter implements CodexAdapter {
       if (this.pendingWorkers.has(sessionId) || this.sessionRestartPending(sessionId)
         || this.liveWorker(sessionId) !== worker || worker?.turn || worker?.reserved || worker?.closing || worker?.pendingPermissions) throw new AcpHistoryError("busy");
       if (worker && (worker.wake || worker.scopedMonitor?.hasActiveScopes() || this.hasOpenBackgroundTools(worker))) throw new AcpHistoryError("background_work");
-      const swarmFiles = worker ? this.syncSwarmFromFilesSync(worker) : readSwarmBoardFilesSync(this.brainDir, sessionId).parsed;
+      const swarmFiles = worker ? this.syncSwarmFromFilesSync(worker) : readSwarmBoardFilesSync(this.brainDir, sessionId, Infinity).parsed;
       const swarm = mergeSwarmSnapshots(worker?.swarm, swarmFiles, { sessionId });
       if (swarm && !this.endedSwarmSessions.has(sessionId) && hasActiveSwarmExecution(swarm)) throw new AcpHistoryError("background_work");
     };
@@ -1445,7 +1463,7 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     const swarmConversationIds = new Set<string>();
     if (!effectiveSessionId) return { effectiveSessionId, swarm: undefined, swarmConversationIds };
 
-    const rawFileSwarm = await readSwarmBoardFiles(this.brainDir, effectiveSessionId);
+    const rawFileSwarm = await readSwarmBoardFiles(this.brainDir, effectiveSessionId, worker?.startedAt ?? Infinity);
     const fileSwarm = worker ? this.syncSwarmFromFileResult(worker, rawFileSwarm) : rawFileSwarm;
     for (const member of fileSwarm.members) {
       if (member.conversationId) swarmConversationIds.add(member.conversationId);
@@ -1550,8 +1568,16 @@ export class AntigravityAcpAdapter implements CodexAdapter {
 
   async stopBackgroundWork(sessionId: string, input?: EngineBackgroundStopOptions): Promise<{ stopped: boolean; summary?: string }> {
     const worker = this.liveWorker(sessionId);
-    if (!worker || worker.closing) return { stopped: false };
     const swarmOnly = input?.scope !== "all" && input?.scope !== "conversation";
+    const locale = input?.locale === "en" ? "en" : "zh";
+    const swarmStopped = locale === "en" ? "Stopped the active swarm and ended all running workers." : "已停止当前 Swarm，并结束所有运行中的 worker。";
+    if (!worker) {
+      // Its agy is gone, but its workers could still be woken by name.
+      if (!swarmOnly || !(await this.loadSwarmBoard(sessionId, undefined)).swarm?.active) return { stopped: false };
+      this.noteEndedSwarm(sessionId, "stopped");
+      return { stopped: true, summary: swarmStopped };
+    }
+    if (worker.closing) return { stopped: false };
     const swarmActive = await this.isSwarmActive(worker);
     if (swarmOnly) {
       if (!swarmActive) return { stopped: false };
@@ -1581,9 +1607,9 @@ export class AntigravityAcpAdapter implements CodexAdapter {
         worker.swarm = {
           active: false, stoppedByUser: true, startedAt: Date.now(), updatedAt: Date.now(), members: new Map(), posts: [],
         };
-        if (worker.sessionId) this.endedSwarmSessions.set(worker.sessionId, "stopped");
+        if (worker.sessionId) this.noteEndedSwarm(worker.sessionId, "stopped");
       }
-      this.endedSwarmSessions.set(sessionId, "stopped");
+      this.noteEndedSwarm(sessionId, "stopped");
       this.clearSwarmCeilingTimer(worker);
     }
     if (worker.wake?.timer) clearTimeout(worker.wake.timer);
@@ -1592,11 +1618,10 @@ export class AntigravityAcpAdapter implements CodexAdapter {
       void worker.connection.agent.notify(acpMethods.agent.session.cancel, { sessionId: worker.sessionId }).catch(() => undefined);
     }
     await this.closeWorker(worker, new Error(STOPPED_BY_USER));
-    const locale = input?.locale === "en" ? "en" : "zh";
     return {
       stopped: true,
       summary: swarmActive
-        ? (locale === "en" ? "Stopped the active swarm and ended all running workers." : "已停止当前 Swarm，并结束所有运行中的 worker。")
+        ? swarmStopped
         : (locale === "en" ? "Stopped background work in this Antigravity session." : "已停止此 Antigravity 会话中的后台任务。"),
     };
   }
@@ -2047,7 +2072,7 @@ export class AntigravityAcpAdapter implements CodexAdapter {
       worker.lastTurnHandler = input.onEngineEvent;
       const swarmCmd = parseSwarmCommand(input.text);
       if (swarmCmd?.task) {
-        if (worker.sessionId) this.endedSwarmSessions.delete(worker.sessionId);
+        if (worker.sessionId) this.noteEndedSwarm(worker.sessionId);
         worker.swarmFileCache = undefined;
         const baselineMembersSig = worker.sessionId ? snapshotSwarmMembersFileSync(this.brainDir, worker.sessionId) : undefined;
         const now = Date.now();
@@ -2217,13 +2242,26 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     });
   }
 
-  private markSwarmEnded(swarm: AcpSwarmState, reason: "stopped" | "timeout", sessionId?: string | null): void {
+  /** Without a reason a new swarm was started. agy's files call the members of an ended swarm RUNNING for ever,
+   * so this is the only record of its end. `keep` false: the Bot shuts down, which only interrupts the swarm. */
+  private noteEndedSwarm(sessionId: string, reason?: "stopped" | "timeout", keep = true): void {
+    if (reason) this.endedSwarmSessions.set(sessionId, reason);
+    else this.endedSwarmSessions.delete(sessionId);
+    const store = this.endedSwarmStore;
+    if (!store || !keep || isLogicalSessionId(sessionId) || this.keptSwarmEnds.get(sessionId) === reason) return;
+    if (reason) this.keptSwarmEnds.set(sessionId, reason);
+    else this.keptSwarmEnds.delete(sessionId);
+    const sessions = Object.fromEntries([...this.keptSwarmEnds].slice(-MAX_ENDED_SWARMS));
+    this.endedSwarmsSaved = this.endedSwarmsSaved.then(() => store.write({ sessions })).catch(() => undefined);
+  }
+
+  private markSwarmEnded(swarm: AcpSwarmState, reason: "stopped" | "timeout", sessionId?: string | null, keep = true): void {
     const now = Date.now();
     swarm.active = false;
     if (reason === "stopped") swarm.stoppedByUser = true;
     else swarm.timedOut = true;
     swarm.updatedAt = now;
-    if (sessionId) this.endedSwarmSessions.set(sessionId, reason);
+    if (sessionId) this.noteEndedSwarm(sessionId, reason, keep);
     for (const member of swarm.members.values()) {
       if (member.state === "working" || member.state === "waiting" || member.state === "paused") {
         member.state = "killed";
@@ -2348,7 +2386,7 @@ export class AntigravityAcpAdapter implements CodexAdapter {
 
   private syncSwarmFromFilesSync(worker: Worker): ParsedSwarmFiles {
     if (!worker.sessionId) return emptyParsedSwarmFiles();
-    const { cache, parsed } = readSwarmBoardFilesSync(this.brainDir, worker.sessionId, worker.swarmFileCache);
+    const { cache, parsed } = readSwarmBoardFilesSync(this.brainDir, worker.sessionId, worker.startedAt, worker.swarmFileCache);
     worker.swarmFileCache = cache;
     return this.syncSwarmFromFileResult(worker, parsed);
   }
@@ -2384,7 +2422,7 @@ export class AntigravityAcpAdapter implements CodexAdapter {
 
   private async readMergedSwarm(worker: Worker) {
     if (worker.swarm?.stoppedByUser || worker.swarm?.timedOut) return undefined;
-    const rawFileSwarm = worker.sessionId ? await readSwarmBoardFiles(this.brainDir, worker.sessionId) : emptyParsedSwarmFiles();
+    const rawFileSwarm = worker.sessionId ? await readSwarmBoardFiles(this.brainDir, worker.sessionId, worker.startedAt) : emptyParsedSwarmFiles();
     const fileSwarm = this.syncSwarmFromFileResult(worker, rawFileSwarm);
     const merged = mergeSwarmSnapshots(worker.swarm, fileSwarm, { sessionId: worker.sessionId ?? undefined });
     if (worker.swarm && !worker.swarm.stoppedByUser && !worker.swarm.timedOut && merged) {
@@ -2422,7 +2460,7 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     this.syncSwarmFromFilesSync(worker);
     const swarmKnownActive = Boolean(worker.swarm?.active && !worker.swarm.stoppedByUser && !worker.swarm.timedOut);
     if (swarmKnownActive && worker.swarm) {
-      this.markSwarmEnded(worker.swarm, "stopped", worker.sessionId);
+      this.markSwarmEnded(worker.swarm, "stopped", worker.sessionId, Boolean(killOptions));
       this.clearSwarmCeilingTimer(worker);
       if (worker.wake?.timer) clearTimeout(worker.wake.timer);
       worker.wake = null;
@@ -2449,10 +2487,10 @@ export class AntigravityAcpAdapter implements CodexAdapter {
 
   private async checkAndCloseSwarmOnStop(worker: Worker, turn: Turn, killOptions?: { graceMs: number }): Promise<void> {
     if (worker.removed || worker.closing || !worker.sessionId || worker.swarm?.stoppedByUser || worker.swarm?.timedOut) return;
-    const rawFileSwarm = await readSwarmBoardFiles(this.brainDir, worker.sessionId);
+    const rawFileSwarm = await readSwarmBoardFiles(this.brainDir, worker.sessionId, worker.startedAt);
     const fileSwarm = this.syncSwarmFromFileResult(worker, rawFileSwarm);
     if (!fileSwarm.active || worker.removed || worker.closing || !turn.stopRequested) return;
-    if (worker.sessionId) this.endedSwarmSessions.set(worker.sessionId, "stopped");
+    if (worker.sessionId) this.noteEndedSwarm(worker.sessionId, "stopped", Boolean(killOptions));
     worker.swarm = {
       active: false,
       stoppedByUser: true,
@@ -3586,5 +3624,6 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     this.pendingWorkers.clear();
     await Promise.allSettled(historyReads.map(history => history.done));
     await quotaReads;
+    await this.endedSwarmsSaved;
   }
 }
