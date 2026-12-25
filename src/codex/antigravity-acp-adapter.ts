@@ -85,6 +85,7 @@ import { openAgySide, agyCleanupCommand } from "./antigravity-side.js";
 import { NO_SIDE_CAPABILITY, type SideCapability, type EngineSideSession, EngineIncompleteResponseError, EngineSteeringRejectedError, ExtraWorkspacesUnsupportedError, withFailedTurnUsage } from "./adapter.js";
 import { acpExtraWorkspaces } from "./acp-extra-workspaces.js";
 import { sessionFolderGrants, type SessionFolderGrants } from "./session-folder-grants.js";
+import { EngineChildren } from "./engine-children.js";
 import { killProcessTree } from "./process-tree.js";
 import { EngineSessionRestarts, observeEngineProcessExit } from "./engine-session-restart.js";
 import { extractAntigravityTaskPlan, parseAcpPlanSummary, type AntigravityTodoItem } from "./antigravity-task-plan.js";
@@ -295,6 +296,7 @@ type Wake = {
 
 type Worker = {
   child: AgyAcpChildProcess;
+  children: EngineChildren;
   connection: ClientConnection;
   initialized?: InitializeResponse;
   sessionId: string | null;
@@ -1855,7 +1857,7 @@ export class AntigravityAcpAdapter implements CodexAdapter {
       .onRequest(acpMethods.client.elicitation.create, ({ params }) => this.handleElicitation(worker, params))
       .connect(stream);
     worker = {
-      child, connection, sessionId: null, workspacePath: workspace, launchKey, configOptions: [], planModeRequested: false, announceSession: false, turn: null, reserved: false,
+      child, children: new EngineChildren(child.pid, { killTree: async pid => this.killProcessTreeFn(pid) }), connection, sessionId: null, workspacePath: workspace, launchKey, configOptions: [], planModeRequested: false, announceSession: false, turn: null, reserved: false,
       commandCloseWaiters: new Set(), wake: null, promptSeq: 0,
       tools: new Map(), finishedTools: new Set(), pendingPermissions: 0, stderrTail: "", lastActivityAt: Date.now(), startedAt: Date.now(), quotaCredentialAtSpawn, removed: false, exited: false,
     };
@@ -1864,10 +1866,16 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     child.stderr.on("data", (chunk) => {
       worker.stderrTail = `${worker.stderrTail}${typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true })}`.slice(-MAX_STDERR_TAIL_CHARS);
     });
-    child.stdin.on?.("error", (error) => this.failWorker(worker, error));
+    child.stdin.on?.("error", (error) => {
+      // The write that failed may be the first sign that agy is gone.
+      void worker.children.end(true);
+      this.failWorker(worker, error);
+    });
     child.once("error", (error) => this.failWorker(worker, error));
     child.once("close", (code, signal) => {
       worker.exited = true;
+      // Only a death nobody asked for: `closeWorker` ends the whole tree.
+      void worker.children.end(!worker.closing && code !== 0);
       this.failWorker(worker, new Error(formatExit(worker.stderrTail, code, signal)));
     });
 
@@ -2830,6 +2838,12 @@ export class AntigravityAcpAdapter implements CodexAdapter {
           break;
         }
       }
+    }
+    if (tool.name === "run_command" || (tool.kind === "execute" && !tool.name)) {
+      const input = asRecord(tool.rawInput);
+      if (tool.status === "completed" || tool.status === "failed") worker.children.finished(id);
+      // An approved command starts when agy says "in_progress" once more.
+      else if (isNew || tool.status !== prevStatus) worker.children.started(id, input?.IsDaemon === true || Number(input?.WaitMsBeforeAsync) < 500);
     }
     const attributed = extractWorkerAttribution({ _meta: update._meta, toolCall: update }, tool.workerName);
     if (attributed) tool.workerName = attributed;

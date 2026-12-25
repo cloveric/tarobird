@@ -43,6 +43,7 @@ import type {
 import { normalizeCodexServiceTier } from "../client-protocol/speed.js";
 import { CodexModelUnavailableError, EngineCancellationUnconfirmedError, EngineIncompleteResponseError, EngineSteeringRejectedError, EngineStopTooLateError, EngineTurnCancelledError, withFailedTurnUsage } from "./adapter.js";
 import { appendUniqueSendImageTag, extractGeneratedImagePath, sendImageTag } from "./generated-files.js";
+import { EngineChildren } from "./engine-children.js";
 import { killProcessTree } from "./process-tree.js";
 import { normalizeCodexUserInput } from "./codex-user-input.js";
 import { normalizeCodexMcpElicitation } from "./codex-mcp-elicitation.js";
@@ -998,6 +999,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
   private readonly retiredTurnIds = new Set<string>();
   /** Shell commands that still run: item id -> `threadId:turnId` of the turn that started them. */
   private readonly liveCommands = new Map<string, string>();
+  private engineChildren?: EngineChildren;
   private readonly settledTurnIds = new Set<string>();
   private readonly artifactOwners = new Map<string, ArtifactOwner>();
   /** Subagents whose parent turn is over and whose parent is not woken: child thread id -> the request they worked for. */
@@ -2233,6 +2235,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
 
     this.child = child;
     const childGeneration = ++this.childGeneration;
+    const engineChildren = this.engineChildren = new EngineChildren(child.pid);
     this.searchPlan = searchPlan ? { childGeneration, plan: searchPlan } : null;
     this.searchThreadConfig.clear();
     const stdoutDecoder = new StringDecoder("utf8");
@@ -2264,6 +2267,8 @@ export class CodexAppServerAdapter implements CodexAdapter {
       if (childGeneration !== this.childGeneration) {
         return;
       }
+      // The write that failed may be the first sign that Codex is gone.
+      void engineChildren.end(true);
       this.failAllPending(this.withDiagnostics(error.message));
       this.terminateChild();
       this.resetChildState();
@@ -2278,6 +2283,8 @@ export class CodexAppServerAdapter implements CodexAdapter {
     });
 
     child.once("close", (code) => {
+      // Only a death nobody asked for: one that was ended took its whole tree along.
+      void engineChildren.end(childGeneration === this.childGeneration && code !== 0);
       if (childGeneration !== this.childGeneration) {
         return;
       }
@@ -3831,7 +3838,11 @@ export class CodexAppServerAdapter implements CodexAdapter {
         return deny();
       })]);
       if (generation === this.childGeneration && !active.resolved) {
-        this.respondToServerRequest(request.id, { decision: this.toAppServerApprovalDecision(signal.aborted ? deny() : decision) });
+        const answer = this.toAppServerApprovalDecision(signal.aborted ? deny() : decision);
+        const itemId = this.readString(params.itemId);
+        // The command waited for this and starts only now.
+        if (itemId && this.liveCommands.has(itemId) && answer !== "decline") this.engineChildren?.started(itemId, false);
+        this.respondToServerRequest(request.id, { decision: answer });
       }
     } finally {
       signal.removeEventListener("abort", cancelWait);
@@ -4714,8 +4725,13 @@ export class CodexAppServerAdapter implements CodexAdapter {
   private trackLiveCommand(method: string, threadId: string | null, turnId: string | null, item: unknown): void {
     const command = item as { type?: unknown; id?: unknown } | undefined;
     if (!threadId || !turnId || command?.type !== "commandExecution" || typeof command.id !== "string") return;
-    if (method === "item/started") this.liveCommands.set(command.id, `${threadId}:${turnId}`);
-    else this.liveCommands.delete(command.id);
+    if (method === "item/started") {
+      this.liveCommands.set(command.id, `${threadId}:${turnId}`);
+      this.engineChildren?.started(command.id, false);
+    } else {
+      this.liveCommands.delete(command.id);
+      this.engineChildren?.finished(command.id);
+    }
   }
 
   /**

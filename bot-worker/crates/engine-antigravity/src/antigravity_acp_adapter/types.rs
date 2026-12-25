@@ -7,6 +7,8 @@ use std::rc::Rc;
 use indexmap::{IndexMap, IndexSet};
 use tb_engine_api::{AdapterResponse, AdapterUsage, ApprovalHandler, Effort, EventSink, Locale};
 use tb_engine_kit::acp_connection::{AcpConnection, session_capability};
+use tb_engine_kit::child::exec_fn;
+use tb_engine_kit::engine_children::EngineChildren;
 use tb_engine_kit::process_tree::KillOptions;
 use tb_engine_kit::{ChildProcess, TextTail};
 use tb_js::abort::ListenerGuard;
@@ -271,6 +273,7 @@ impl Swarm {
 
 pub struct Worker {
     pub child: ChildProcess,
+    pub children: EngineChildren,
     pub connection: AcpConnection,
     pub initialized: Field<Option<Rc<Value>>>,
     pub session_id: Field<Option<String>>,
@@ -377,3 +380,8 @@ impl Worker {
 }
 
 pub type KillTreeFn = Rc<dyn Fn(Option<u32>, KillOptions) -> Promise<()>>;
+
+pub fn engine_children(child: &ChildProcess, kill_process_tree: &KillTreeFn) -> EngineChildren {
+    let kill = kill_process_tree.clone();
+    EngineChildren::with(child.pid(), exec_fn(), Rc::new(move |pid| kill(Some(pid), KillOptions::default())))
+}

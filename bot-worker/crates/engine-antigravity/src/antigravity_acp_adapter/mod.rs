@@ -58,6 +58,7 @@ mod worker;
 
 pub use probe::{AcpResumeProbe, probe_antigravity_acp_resume};
 pub use types::KillTreeFn;
+pub(crate) use types::engine_children;
 
 use parse::STOPPED_BY_USER;
 use types::{Admission, RuntimeConfig, Worker};

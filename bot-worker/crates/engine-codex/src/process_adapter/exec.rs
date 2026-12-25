@@ -7,6 +7,7 @@ use std::time::Duration;
 use tb_engine_api::errors::with_failed_turn_usage;
 use tb_engine_api::{AdapterUsage, EngineStreamEvent, EventSink, TextEvent, ToolResult, ToolUse};
 use tb_engine_kit::command_invocation::build_command_invocation;
+use tb_engine_kit::engine_children::EngineChildren;
 use tb_engine_kit::{ChildProcess, Env, KillOptions, Platform, SpawnFn, SpawnOptions, StdoutLineBuffer, Utf8Decoder, kill_process_tree};
 use tb_js::abort::ListenerGuard;
 use tb_js::json::{ValueExt, parse};
@@ -38,7 +39,7 @@ fn append_generated_image_paths(text: &str, image_paths: &[String]) -> String {
 }
 
 /// Takes one output line into `state` and gives the events it stands for.
-pub(super) fn update_turn_state_from_line(state: &mut TurnState, line: &str) -> Vec<EngineStreamEvent> {
+pub(super) fn update_turn_state_from_line(state: &mut TurnState, line: &str, children: &EngineChildren) -> Vec<EngineStreamEvent> {
     let mut events = Vec::new();
     let Ok(event) = parse(line) else { return events };
     let text_event = |state: &TurnState, text: &str| TextEvent { text: text.to_owned(), delta: false, session_id: state.thread_id.clone() };
@@ -49,6 +50,15 @@ pub(super) fn update_turn_state_from_line(state: &mut TurnState, line: &str) -> 
         let text = append_generated_image_paths(state.last_agent_message.as_deref().unwrap_or_default(), &state.generated_image_paths);
         state.last_agent_message = Some(text);
         events.push(EngineStreamEvent::AssistantText(text_event(state, &tag)));
+    }
+
+    let command = event.prop("item").filter(|item| item.str_prop("type") == Some("command_execution")).and_then(|item| item.str_prop("id"));
+    if let Some(id) = command {
+        match event.str_prop("type") {
+            Some("item.started") => children.started(id, false),
+            Some("item.completed") => children.finished(id),
+            _ => {}
+        }
     }
 
     let said = |value: Option<&Value>| value?.str_prop("message").filter(|text| !trim(text).is_empty()).map(str::to_owned);
@@ -190,6 +200,7 @@ pub(super) struct ExecResult {
 
 struct Running {
     child: ChildProcess,
+    children: EngineChildren,
     sink: Option<EventSink>,
     settled: Cell<bool>,
     done: Deferred<Option<i64>>,
@@ -212,6 +223,7 @@ pub(super) async fn run_codex_json_command(executable: &str, spawn: &SpawnFn, in
     let child = spawn(&command, &args, options)?;
     let run = Rc::new(Running {
         child: child.clone(),
+        children: EngineChildren::new(child.pid()),
         sink: input.on_engine_event,
         settled: Cell::new(false),
         done: Deferred::new(),
@@ -262,6 +274,8 @@ impl Running {
         child.on_error(move |error| this.reject(error.clone()));
         let this = self.clone();
         child.on_close(move |exit| {
+            // Only a death nobody asked for: a stopped turn was ended with its whole tree.
+            this.children.end(!this.settled.get() && exit.code != Some(0));
             if !this.settle() {
                 return;
             }
@@ -325,7 +339,7 @@ impl Running {
     }
 
     fn take_line(&self, line: &str) {
-        let events = update_turn_state_from_line(&mut self.state.borrow_mut(), line);
+        let events = update_turn_state_from_line(&mut self.state.borrow_mut(), line, &self.children);
         for event in events {
             // Stream event observers are best-effort and must not fail the engine turn.
             if let Some(sink) = &self.sink {

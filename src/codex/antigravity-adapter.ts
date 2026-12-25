@@ -23,6 +23,7 @@ import { AntigravityCommandStreamInterruptedError, EngineIncompleteResponseError
 import { AdapterQuotaCache } from "./adapter-account-quota.js";
 import { cancelOwnedAntigravityQuotaReads, readOwnedAntigravityQuota } from "./antigravity-account-quota.js";
 import type { AntigravityLocalProbeDeps } from "./antigravity-local-server.js";
+import { EngineChildren } from "./engine-children.js";
 import { killProcessTree } from "./process-tree.js";
 import { appStopKillOptions } from "../runtime/turn-cancellation.js";
 import { renderPrivateTurnInstructions } from "./turn-instructions.js";
@@ -187,6 +188,7 @@ type AntigravityPendingTurn = {
 
 type AntigravityWorker = {
   child: ProcessChildLike;
+  children: EngineChildren;
   currentSessionId?: string;
   workspacePath?: string;
   settingsKey: string;
@@ -839,6 +841,7 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
 
     const worker: AntigravityWorker = {
       child,
+      children: new EngineChildren(child.pid),
       ...(!isLogicalTelegramSessionId(sessionId) ? { currentSessionId: sessionId } : {}),
       workspacePath: workspace,
       settingsKey,
@@ -871,7 +874,11 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
       const text = decodeStreamChunk(worker.stderrDecoder, chunk);
       if (text) worker.stderrTail = appendHeadTailDiagnostic(worker.stderrTail, text, MAX_STDERR_DIAGNOSTIC_BYTES);
     });
-    child.stdin.on?.("error", (error) => this.failAndStopWorker(worker, error));
+    child.stdin.on?.("error", (error) => {
+      // The write that failed may be the first sign that agy is gone.
+      void worker.children.end(true);
+      this.failAndStopWorker(worker, error);
+    });
     child.once("error", (error) => this.failAndStopWorker(worker, error));
     child.once("close", (code, signal) => this.handleWorkerClose(worker, code, signal));
 
@@ -1048,9 +1055,11 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
       if (step.step_type === "tool" && index !== undefined) {
         const info = (asRecord(step.tool_info) ?? {}) as AntigravityToolInfo;
         if (step.state === "DONE" || step.state === "ERROR") {
-          pending.activeCommands.delete(index);
-        } else if (!pending.completedTools.has(index) && (step.tool_name ?? info.name) === "run_command") {
+          if (pending.activeCommands.delete(index)) worker.children.finished(String(index));
+        } else if (!pending.completedTools.has(index) && !pending.activeCommands.has(index) && (step.tool_name ?? info.name) === "run_command") {
           pending.activeCommands.add(index);
+          // agy does not say here whether the command goes on after its result.
+          worker.children.started(String(index), true);
         }
         if (this.emitPersistentToolUse(worker, pending, step, index, info)) madeProgress = true;
         const progress = publicToolProgress(pending.toolProgress, index, info.output);
@@ -1290,6 +1299,8 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
     code: number | null,
     signal?: NodeJS.Signals | null,
   ): void {
+    // Only a death nobody asked for: a removed worker was ended with its whole tree.
+    void worker.children.end(!worker.removed && code !== 0);
     if (worker.removed) return;
     try {
       this.processWorkerChunk(worker, worker.stdoutDecoder.end());
@@ -1448,6 +1459,7 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
       const emittedTools = new Map<number, string>();
       const toolProgress = new Map<number, string>();
       const completedTools = new Set<number>();
+      const children = new EngineChildren(child.pid);
       let settled = false;
       let totalTimeout: ReturnType<typeof setTimeout> | undefined;
       let inactivityTimeout: ReturnType<typeof setTimeout> | undefined;
@@ -1621,6 +1633,8 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
           }
           if (step.step_type === "tool" && index !== undefined) {
             const info = (asRecord(step.tool_info) ?? {}) as AntigravityToolInfo;
+            if (step.state === "DONE" || step.state === "ERROR") children.finished(String(index));
+            else if (!emittedTools.has(index) && (step.tool_name ?? info.name) === "run_command") children.started(String(index), true);
             if (emitToolUse(step, index, info)) madeProgress = true;
             const progress = publicToolProgress(toolProgress, index, info.output);
             if (progress && step.state !== "DONE" && step.state !== "ERROR" && !completedTools.has(index)) {
@@ -1727,6 +1741,7 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
         rejectWithUsage(error);
       });
       child.once("close", (code, signal) => {
+        void children.end(!settled && code !== 0);
         if (settled) return;
         try {
           processDecodedChunk(stdoutDecoder.end());

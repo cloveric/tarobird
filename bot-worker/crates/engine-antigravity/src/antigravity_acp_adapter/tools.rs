@@ -188,6 +188,16 @@ impl Adapter {
             tool.complete_from(&meta);
         }
         let diff_changed = tool.read(update);
+        if tool.name == "run_command" || tool.name.is_empty() && tool.kind.as_deref() == Some("execute") {
+            if tool.is_finished() {
+                worker.children.finished(id);
+            } else if is_new || tool.status != previous_status {
+                // An approved command starts when agy says "in_progress" once more.
+                let input = tool.raw_input.as_deref();
+                let is_daemon = input.and_then(|input| input.prop("IsDaemon")) == Some(&Value::Bool(true));
+                worker.children.started(id, is_daemon || input.and_then(|input| input.f64_prop("WaitMsBeforeAsync")).is_some_and(|ms| ms < 500.0));
+            }
+        }
         let output = tool_text(update);
         let has_new_output = output.as_deref().is_some_and(|text| !trim(text).is_empty() && tool.last_output.as_deref() != Some(text));
         if output.is_some() && tool.last_output != output {
