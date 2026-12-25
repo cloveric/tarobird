@@ -1,4 +1,7 @@
 import { botConversationsPassFilter, type BotShortcutReveal, type BotShortcutTarget, type ConversationShortcutHost } from "./desktop-conversation-shortcuts.js";
+import { DesktopIsland } from "./DesktopIsland.js";
+import { loadDesktopIsland, useDesktopIsland } from "./desktop-island-setting.js";
+import { LEAVE_SETTINGS_EVENT } from "./leave-settings.js";
 import { PluginConversationBridge } from "./PluginConversationBridge.js";
 import { BotMessageHostsContext, LocalHostKeyContext } from "./bot-message-hosts.js";
 import { RELAY_CERT_ALERT_CONVERSATION_ID } from "../../src/client-protocol/relay-cert-alerts.js";
@@ -260,11 +263,11 @@ export type PairingProps = {
 
 /** Directory reads never scan message bodies. Each callback retains its host and
  * registration; changing the visible host has no transport lifecycle effect. */
-function DirectoryObserver({ entry, changed, windowsTray }: { entry: ConnectedHost; changed: (id: string, registration: string, value: HostDirectory) => void; windowsTray: boolean }) {
+function DirectoryObserver({ entry, changed, desktopActivity }: { entry: ConnectedHost; changed: (id: string, registration: string, value: HostDirectory) => void; /** The Windows tray or the macOS island shows live work. */ desktopActivity: boolean }) {
   const connection = entry.connection!;
   const requestDirectory = useRef<() => void>(() => {});
   const revision = useSyncExternalStore((f) => connection.subscribe(f), () => connection.state.cacheRevision);
-  const readTraySession = () => directoryTraySession(connection, windowsTray);
+  const readTraySession = () => directoryTraySession(connection, desktopActivity);
   const traySession = useSyncExternalStore((f) => connection.subscribe(f), readTraySession);
   const { bots, status, deletedBots, initialLink } = connection.state;
   // Unvisited Hosts have no mounted Workspace, but their chats also appear in the inbox.
@@ -280,10 +283,10 @@ function DirectoryObserver({ entry, changed, windowsTray }: { entry: ConnectedHo
     return () => { disposed = true; stop?.(); };
   }, [connection, status]);
   useEffect(() => {
-    const reader = observeHostDirectory(connection, windowsTray, value => changed(entry.host.id, entry.host.registrationId, value));
+    const reader = observeHostDirectory(connection, desktopActivity, value => changed(entry.host.id, entry.host.registrationId, value));
     requestDirectory.current = reader.request;
     return () => { reader.close(); requestDirectory.current = () => {}; };
-  }, [connection, entry.host.id, entry.host.registrationId, changed, windowsTray]);
+  }, [connection, entry.host.id, entry.host.registrationId, changed, desktopActivity]);
   useEffect(() => requestDirectory.current(), [connection, revision, bots, status, traySession, entry.host.id, entry.host.registrationId, changed]);
   return null;
 }
@@ -322,6 +325,8 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   useLocale();
   const nativeTeamworkDevice = ["ios", "android"].includes(nativePlatform());
   const windowsTray = isElectron() && window.tarobotDesktop?.platform === "win32";
+  const island = useDesktopIsland();
+  useEffect(() => { void loadDesktopIsland().catch(() => undefined); }, []);
   const [registry] = useState(() => new HostRegistry());
   const subscribeBoardWindow = useCallback((notify: () => void) => {
     let frame = 0;
@@ -1011,10 +1016,11 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     };
     const navigateLink = (event: Event) => navigate((event as CustomEvent<NavigationTarget>).detail, () => event.preventDefault());
     window.addEventListener("tarocub-navigate", navigateLink);
-    const stopTray = windowsTray ? electronBridge().on("tray-conversation", payload => {
+    const stopTray = windowsTray || island.supported ? electronBridge().on("tray-conversation", payload => {
       const target = payload as TrayConversationTarget | null;
       if (typeof target?.hostId === "string" && typeof target.registrationId === "string" && typeof target.conversationId === "string") {
-        navigate(target, () => undefined, target);
+        const open = () => navigate(target, () => undefined, target);
+        if (window.dispatchEvent(new CustomEvent(LEAVE_SETTINGS_EVENT, { cancelable: true, detail: open }))) open();
       }
     }) : undefined;
     const scope = new ListenerScope();
@@ -1050,7 +1056,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
       return true;
     });
     return () => { stopTray?.(); scope.close(); window.removeEventListener("tarocub-navigate", navigateLink); };
-  }, [loading, pool, selectHost, leaveTeamworkForNavigation, widenFilterForConversation, mobileInboxStore, windowsTray, nativeTeamworkDevice]);
+  }, [loading, pool, selectHost, leaveTeamworkForNavigation, widenFilterForConversation, mobileInboxStore, windowsTray, island.supported, nativeTeamworkDevice]);
   useEffect(() => {
     const previous = previousPairingRegistration.current;
     if (previous && !state.hosts.some((entry) => entry.host.registrationId === previous)) { setPairing(false); closeNetwork(); setPairingEpoch((value) => value + 1); }
@@ -1566,8 +1572,9 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
       if (isDesktop()) { setPairingFocus(undefined); setPairingOrigin((networkSettingsHost ?? currentHost)?.host.registrationId); }
       setPairing(true);
     })} openBots={isDesktop() ? openPairedBots : undefined} confirmDevice={confirmNetworkDevice} savedHosts={{ busy: savedRemoval.busy, error: savedRemoval.dialog ? "" : savedRemoval.error, remove: savedRemoval.start, history: entry => page.leave(() => { setHistoryHostId(entry.host.id); selectHost(entry.host.id); }) }} onChanged={() => { void pool.refreshNetwork(); }} joinCancelled={key => { if (joinIntent?.sourceKey === key) { rememberJoin(undefined); setInitialJoin(undefined); } }}/></Suspense></PageLoadBoundary>;
-  return <SidebarOverviewContext.Provider value={overviewControl}><SidebarProjectsContext.Provider value={projectsControl}><LocalHostKeyContext.Provider value={localHostKey}><AddDeviceContext.Provider value={addDevice}><NetworkPageContext.Provider value={networkPage}><BotMessageHostsContext.Provider value={state.hosts}><WorkbenchLibraryContext.Provider value={workbenchLibrary}>{state.hosts.filter((entry) => entry.connection).map((entry) => <DirectoryObserver key={entry.host.registrationId} entry={entry} changed={changed} windowsTray={windowsTray}/>)}
+  return <SidebarOverviewContext.Provider value={overviewControl}><SidebarProjectsContext.Provider value={projectsControl}><LocalHostKeyContext.Provider value={localHostKey}><AddDeviceContext.Provider value={addDevice}><NetworkPageContext.Provider value={networkPage}><BotMessageHostsContext.Provider value={state.hosts}><WorkbenchLibraryContext.Provider value={workbenchLibrary}>{state.hosts.filter((entry) => entry.connection).map((entry) => <DirectoryObserver key={entry.host.registrationId} entry={entry} changed={changed} desktopActivity={windowsTray || island.enabled}/>)}
     <PluginConversationBridge entries={state.hosts} localHostKey={localHostKey} ready={!pairingVisible}/>
+    <DesktopIsland entries={state.hosts} directories={directories} localHostKey={localHostKey} ready={!pairingVisible}/>
     {!!localStartupError && <div className="host-error" role="alert"><span className="host-error-text">{localStartupError}</span><span className="host-error-actions">{localStopped && <LocalHostStartButton control={localStartControl} className="primary"/>}<button type="button" onClick={() => setLocalStartupError("")}>{t("关闭")}</button></span>{localStopped && <LocalHostStartError control={localStartControl}/>}</div>}
     {!!error && <div className="host-error" role="alert"><span className="host-error-text">{error}</span><span className="host-error-actions"><button type="button" onClick={() => setError("")}>{t("关闭")}</button></span></div>}
     {adhd && !pairingVisible && <Suspense fallback={<div className="loading-screen">{t("正在读取面板…")}</div>}><AdhdBoard openTeamwork={desktopBoard ? () => openTeamwork() : undefined} navigationRejected={serial => setWorkbenchFileRequest(old => old?.serial === serial ? undefined : old)} busNavigation={busNavigation} obscured={teamworkOpen} compact={!adhdBoard} agentBus={desktopBoard} activeHostId={activeId} navigation={boardNavigation} registry={registry} preferences={preferences} updatePreferences={setPreferences} Workspace={Workspace} sidebarControls={controls} tools={{ manageHosts: openNetwork, addHost: () => { setAdhd(false); setPairing(true); }, createBot: hostId => { setAdhd(false); command(hostId, { kind: "bot" }); } }} renderConversations={options => navigation(activeId, { ...(directories[activeId] ?? { conversations: [], bots: [], pins: [], activity: {} }), selected: selected[activeId] ?? "" }, options)}

@@ -57,6 +57,7 @@ import { ambiguousDeviceName, deviceDisplayName, deviceOriginNote, deviceRevokeS
 import "./device-settings.css";
 import "./desktop-preferences.css";
 import { BotMessageGrants } from "./BotMessageGrants.js";
+import { LEAVE_SETTINGS_EVENT } from "./leave-settings.js";
 import { AboutSettings, type AboutNavigationState } from "./AboutSettings.js";
 import { LoadBalancingSettings, useLoadBalancingHosts } from "./LoadBalancingSettings.js";
 import { CloudMembershipSettings, useCloudAccountSurface } from "./CloudMembershipSettings.js";
@@ -218,6 +219,18 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
     if (dirty) { pendingNavigation.current = navigate; setConfirmation({ kind: "discard", next: "navigate" }); }
     else { close(); navigate(); }
   };
+  // A conversation opened from the menu bar, the tray or the island would stay
+  // hidden behind this page. The page makes room for it, or asks first.
+  const leaveForConversation = useRef<(event: Event) => void>(() => undefined);
+  leaveForConversation.current = event => {
+    if (event.defaultPrevented || wizard || settingsBusy || busy) return;
+    event.preventDefault(); guardNetworkNavigation((event as CustomEvent<() => void>).detail);
+  };
+  useEffect(() => {
+    const leave = (event: Event) => leaveForConversation.current(event);
+    window.addEventListener(LEAVE_SETTINGS_EVENT, leave);
+    return () => window.removeEventListener(LEAVE_SETTINGS_EVENT, leave);
+  }, []);
   const current = connection.identity.deviceId;
   // Only the host's native enrollment receipt links a device name. Neither
   // being the current client nor claiming a desktop platform proves ownership.
