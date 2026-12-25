@@ -58,7 +58,11 @@ fn build_prompt(input: &UserMessageInput) -> String {
 /// goal's first turn; neither enters the condition or the evaluator's rule.
 /// A status or clear command runs no model and is written alone.
 fn build_turn_content(input: &UserMessageInput, goal_command: Option<&ClaudeGoalCommand>) -> Vec<String> {
-    let Some(goal_command) = goal_command else { return vec![build_prompt(input)] };
+    let Some(goal_command) = goal_command else {
+        // Claude's own commands count only from character 0 of the text, so the Host's bare ones go alone.
+        let command = input.text.trim();
+        return vec![if input.files.is_empty() && matches!(command, "/compact" | "/context") { command.to_owned() } else { build_prompt(input) }];
+    };
     let files: Vec<String> = input.files.iter().map(|file| format!("Attachment: {file}")).collect();
     let instructions = render_private_turn_instructions(input.turn_instructions.as_deref());
     let context = paragraphs(&[instructions.as_deref(), Some(&files.join("\n"))]).unwrap_or_default();

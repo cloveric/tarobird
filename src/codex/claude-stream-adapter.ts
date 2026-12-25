@@ -1521,17 +1521,16 @@ export class ClaudeStreamAdapter implements CodexAdapter {
   }
 
   /** The process to ask for `get_usage`, among those started under the login `credentialRevision` that have not
-   * refused it: the idle one that worked last, or, when every process is on a turn, the busy one that worked
-   * last. Claude Code answers this request during a turn, and a Bot on a long turn has no other moment. */
+   * refused it: the idle one that worked last. Never one on a turn: Claude Code reads nothing else until it has
+   * answered (5 to 21 s measured on 2.1.358), so a message, a withdrawal and Stop would all wait for the figures. */
   private usageWorker(credentialRevision: string): ClaudeWorker | undefined {
-    let idle: ClaudeWorker | undefined, busy: ClaudeWorker | undefined;
+    let idle: ClaudeWorker | undefined;
     for (const worker of new Set(this.workers.values())) {
       const entry = this.quotaWorkers.get(worker);
-      if (worker.retired || !entry || entry.unasked?.has("get_usage") || entry.credentialRevision !== credentialRevision) continue;
-      if (this.usageIdle(worker)) { if (!idle || worker.lastActivityAt > idle.lastActivityAt) idle = worker; }
-      else if (!busy || worker.lastActivityAt > busy.lastActivityAt) busy = worker;
+      if (!this.usageIdle(worker) || !entry || entry.unasked?.has("get_usage") || entry.credentialRevision !== credentialRevision) continue;
+      if (!idle || worker.lastActivityAt > idle.lastActivityAt) idle = worker;
     }
-    return idle ?? busy;
+    return idle;
   }
   /** Asks a process for `get_usage`, once at a time, and keeps its answer whenever it arrives within
    * `usageLateMs`, also after the read that asked has given up waiting. Claude Code fetches the figures on every
@@ -1996,6 +1995,9 @@ export class ClaudeStreamAdapter implements CodexAdapter {
    * goal's first turn; neither enters the condition or the evaluator's rule.
    * A status or clear command runs no model and is written alone. */
   private buildTurnContent(input: CodexUserMessageInput, goalCommand: ClaudeGoalCommand | null): ClaudeTextBlock[] {
+    // Claude's own commands count only from character 0 of the text, so the Host's bare ones go alone.
+    const command = input.text.trim();
+    if (!goalCommand && input.files.length === 0 && (command === "/compact" || command === "/context")) return [{ type: "text", text: command }];
     if (!goalCommand) return [{ type: "text", text: this.buildPrompt(input) }];
     const context = [renderPrivateTurnInstructions(input.turnInstructions), input.files.map((file) => `Attachment: ${file}`).join("\n")].filter(Boolean).join("\n\n");
     return claudeGoalFrameContent(goalCommand, context);
@@ -2047,7 +2049,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       return;
     }
     if (parsed.type === "user" && parsed.isSynthetic === true) {
-      const text = (parsed.message?.content ?? []).find((item) => item?.type === "text" && typeof item.text === "string")?.text;
+      const text = (Array.isArray(parsed.message?.content) ? parsed.message.content : []).find((item) => item?.type === "text" && typeof item.text === "string")?.text;
       if (!text?.startsWith("Stop hook feedback:")) return;
       const verdict = goal.armed && goal.condition !== undefined ? parseClaudeGoalFeedback(text, goal.condition) : null;
       if (verdict) {
@@ -3060,7 +3062,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
 
     if (parsed.type === "user" && worker.pendingTurn && this.activePendingTurn(worker)) {
       this.clearBackgroundTaskTurnSettlement(worker.pendingTurn);
-      const results = parsed.message?.content?.filter(item => item.type === "tool_result") ?? [];
+      const results = (Array.isArray(parsed.message?.content) ? parsed.message.content : []).filter(item => item.type === "tool_result");
       const moved = results.length === 1 ? backgroundedTaskId(parsed.tool_use_result) : undefined;
       for (const item of parsed.message?.content ?? []) {
         if (item.type !== "tool_result") {

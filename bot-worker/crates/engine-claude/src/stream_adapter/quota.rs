@@ -169,20 +169,19 @@ impl ClaudeStreamAdapter {
     }
 
     /// The process to ask for `get_usage`, among those started under the login `credential_revision` that have not
-    /// refused it: the idle one that worked last, or, when every process is on a turn, the busy one that worked
-    /// last. Claude Code answers this request during a turn, and a Bot on a long turn has no other moment.
+    /// refused it: the idle one that worked last. Never one on a turn: Claude Code reads nothing else until it has
+    /// answered (5 to 21 s measured on 2.1.358), so a message, a withdrawal and Stop would all wait for the figures.
     fn usage_worker(&self, credential_revision: &str) -> Option<WorkerRef> {
-        let (mut idle, mut busy): (Option<WorkerRef>, Option<WorkerRef>) = (None, None);
+        let mut idle: Option<WorkerRef> = None;
         for worker in self.distinct_workers() {
-            if worker.retired.get() || worker.quota.unasked.borrow().contains(GET_USAGE) || worker.quota.credential_revision != credential_revision {
+            if !self.usage_idle(&worker) || worker.quota.unasked.borrow().contains(GET_USAGE) || worker.quota.credential_revision != credential_revision {
                 continue;
             }
-            let best = if self.usage_idle(&worker) { &mut idle } else { &mut busy };
-            if best.as_ref().is_none_or(|best| worker.last_activity_at.get() > best.last_activity_at.get()) {
-                *best = Some(worker);
+            if idle.as_ref().is_none_or(|best| worker.last_activity_at.get() > best.last_activity_at.get()) {
+                idle = Some(worker);
             }
         }
-        idle.or(busy)
+        idle
     }
 
     /// Asks a process for `get_usage`, once at a time, and keeps its answer whenever it arrives within
