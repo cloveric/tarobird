@@ -1,4 +1,10 @@
 .device-invite { min-width: 0; }
+.device-invite-repair { text-align: start; }
+.device-invite-repair > button { padding-inline-start: 0; color: var(--grey); font-size: 13px; }
+.device-invite-repair .desktop-host-invite { display: grid; justify-items: start; gap: 12px; margin-top: 10px; }
+.device-invite-repair .desktop-host-invite > :is(h3, p) { margin: 0; line-height: 1.6; text-wrap: pretty; }
+.device-invite-repair .desktop-host-invite > h3 { font-size: 16px; }
+.device-invite-repair .desktop-host-invite > .settings-note { color: var(--grey); font-size: 13px; }
 /* Phone, computer or browser: one recessed track, the choice raised on it. */
 .device-invite-mode { display: flex; gap: 3px; margin-bottom: 12px; padding: 3px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
 .device-invite-mode > button { display: inline-flex; flex: 1 1 auto; align-items: center; justify-content: center; gap: 6px; min-width: 0; min-height: 34px; padding: 5px 8px; border: 1px solid transparent; border-radius: 9px; background: none; color: var(--grey); font-size: 12.5px; line-height: 1.3; }

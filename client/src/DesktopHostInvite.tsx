@@ -7,7 +7,7 @@ import { ConnectionInviteCode } from "./ConnectionInviteCode.js";
 import { WindowsFirewallNotice } from "./WindowsFirewallNotice.js";
 import { describeNetworkCandidate } from "./network-address-label.js";
 import { connectionPairingPayload } from "./pairing-link.js";
-import { routeSelfCheckConflictMessage } from "./route-self-check.js";
+import { isPortConflict, routeSelfCheckConflictMessage } from "./route-self-check.js";
 import { HostBusyDialog } from "./HostBusyDialog.js";
 import { useDesktopHostAccess, type DesktopHostAccessReady } from "./useDesktopHostAccess.js";
 import { t, useLocale } from "./i18n.js";
@@ -21,7 +21,11 @@ export function DesktopHostInvite({
   busyChange,
   compact = false,
   onReady,
+  changePort = false,
+  requestPortChange,
 }: {
+  changePort?: boolean;
+  requestPortChange?: () => void;
   compact?: boolean;
   onReady?: DesktopHostAccessReady;
   disabled?: boolean;
@@ -34,7 +38,10 @@ export function DesktopHostInvite({
   // Apps up to 1.6.0 read only a v1 code (one direct address) and call any
   // other code damaged, so several candidates are the owner's explicit choice.
   const [multiAddress, setMultiAddress] = useState(false);
-  const access = useDesktopHostAccess({ hubKey, connection, purpose, disabled, busyChange, onReady });
+  const access = useDesktopHostAccess({
+    hubKey, connection, purpose, disabled, busyChange, onReady,
+    initialMethod: changePort ? "tailscale" : "network", changeTailscalePort: changePort,
+  });
   const {
     method,
     chooseMethod,
@@ -75,8 +82,22 @@ export function DesktopHostInvite({
   // A rejected publication never reaches the parent. Its code is then stable
   // here until the owner prepares, switches method or picks another address.
   const showInvitation = purpose === "pairing" && (!handsOffInvitation || publicationFailed);
+  // Changing the shared port always requires a separate explicit confirmation.
+  // Keep this screen mounted through a restart and the busy/idle decision.
+  if (changePort && !routes.length) return <section className="desktop-host-invite">
+    <h3>{t("更换本机连接端口？")}</h3>
+    <p>{t("局域网和 Tailscale 共用这个端口。TaroBird 会选一个新端口，短暂重启主机服务，检查通过后再显示二维码。")}</p>
+    <p className="settings-note">{t("已配对设备如果无法重连，请在「连接线路」中选择「扫码更新地址」，无需重新配对。")}</p>
+    <button type="button" className="primary" disabled={access.operationBusy || disabled || !!access.blocked} onClick={() => void prepare()}>
+      {busy ? t("正在准备连接…") : t("确认更换端口")}
+    </button>
+    {error && <p className="error-text" role="alert">{error}</p>}
+    <HostBusyDialog access={access}/>
+  </section>;
+  const canChangePort = requestPortChange && method === "tailscale" && (access.portConflict
+    || routeConflicts.some(item => item.name === "Tailscale" && isPortConflict(item.reason)));
   return <section className="desktop-host-invite">
-    {(!compact || !routes.length) && <><fieldset className="pairing-network-choice" disabled={busy || publishingRoute || disabled}><legend>{t("选择连接方式")}</legend>
+    {!changePort && (!compact || !routes.length) && <><fieldset className="pairing-network-choice" disabled={busy || publishingRoute || disabled}><legend>{t("选择连接方式")}</legend>
       <div>{(["network", "tailscale"] as const).map(value => <button key={value} type="button" aria-pressed={method === value} onClick={() => chooseMethod(value)}>{value === "network" ? t("同一 Wi-Fi") : t("Tailscale 异地连接")}</button>)}</div>
     </fieldset>
     {method === "network" ? <p className="desktop-host-lead">{purpose === "network" ? t("适用于电脑和手机在同一 Wi-Fi 或局域网。人在外面时，请选「Tailscale 异地连接」或配置 VPS 中转。") : t("让新手机、平板或电脑连接同一 Wi-Fi 或局域网，点击下方按钮生成二维码。")}</p> : <>
@@ -86,7 +107,7 @@ export function DesktopHostInvite({
     </>}
     {/* One list of what the button does, most disruptive first, instead of
        three loose paragraphs in three text styles. */}
-    {(() => {
+    {!changePort && (() => {
       const notes = [
         ...(!compact || !routes.length ? [t("TaroBird 主机服务会短暂重启（不是重启电脑）。若有 Bot 正在工作，会先让你选择。只在首次开启或网络变化时发生。")] : []),
         ...(purpose === "network" ? [t("本机开启加密连接，把地址共享给网络成员；不改防火墙，仍只有授权设备能访问。")] : []),
@@ -112,12 +133,13 @@ export function DesktopHostInvite({
       {showInvitation ? <p>{t("在新设备打开 TaroBird，扫描此二维码。再回到这里，输入新设备上的 8 位配对码确认。")}</p> : !error && <p role="status">{!handsOffInvitation && publishedRoute === selectedRoute.url ? t("本机线路已共享，可以继续确认加入。") : t("正在等待本机重新连接并共享线路…")}</p>}
       </>}
       {method === "network" && <WindowsFirewallNotice status={windowsFirewall} hasFallback={relays.length > 0}/>}
-      <button type="button" disabled={busy || publishingRoute || disabled} onClick={() => void prepare()}>{purpose === "network" ? t("重新准备线路") : t("网络变了？重新准备线路")}</button>
+      {!changePort && <button type="button" disabled={busy || publishingRoute || disabled} onClick={() => void prepare()}>{purpose === "network" ? t("重新准备线路") : t("网络变了？重新准备线路")}</button>}
     </>}
     {!compact && purpose === "pairing" && (method === "tailscale" ? <p className="settings-note">{t("手机已经配对过？在手机「连接线路」中点击「扫码更新地址」，若尚未自动同步地址，可扫描这里的码添加线路，无需重新配对。")}</p> : <p className="muted">{t("局域网二维码不支持手机流量直连。外出使用请选择「Tailscale 异地连接」，或在「连接线路」中配置 VPS 中转。")}</p>)}
     {routeConflicts.map(conflict => <p key={conflict.url} className="settings-warning" role="alert">{routeSelfCheckConflictMessage(conflict)}</p>)}
     {unavailableRouteCount > 0 && <p className="settings-note" role="status">{t("{0} 个地址暂未就绪，已显示可用地址。", unavailableRouteCount)}</p>}
     {error && <p className="error-text" role="alert">{error}</p>}
+    {canChangePort && <button type="button" disabled={access.operationBusy || disabled} onClick={requestPortChange}>{t("更换端口并重新生成二维码")}</button>}
     <HostBusyDialog access={access}/>
   </section>;
 }

@@ -15,12 +15,25 @@ export function parseDesktopHostTlsConflict(cause: unknown): HostRouteSelfCheckR
   return undefined;
 }
 
+/** Changing a listener port can resolve a competing service, not an expired
+ * certificate, an identity mismatch or a failed connection attempt. */
+export function isPortConflict(reason: HostRouteSelfCheckReason): boolean {
+  return reason === "tailscale_serve_conflict" || reason === "foreign_certificate" || reason === "unexpected_service";
+}
+
 /** Actionable UI warning when the Host pre-QR TLS self-check catches another
  * certificate or service answering on the advertised IP:port. */
 export function routeSelfCheckConflictMessage(
   entry: Pick<HostRouteSelfCheckEntry, "reason"> & { port?: number },
+  offerPortChange = false,
 ): string {
   const port = entry.port;
+  if (offerPortChange && isPortConflict(entry.reason)) {
+    if (port === undefined) return t("这条线路可能与 Tailscale Serve 或其他服务冲突。可以让 TaroBird 换一个端口。");
+    return entry.reason === "tailscale_serve_conflict"
+      ? t("端口 {0} 可能被 Tailscale Serve 占用。可以让 TaroBird 换一个端口，保留现有的 Serve 设置。", port)
+      : t("端口 {0} 上有其他服务响应，暂不显示二维码。可以让 TaroBird 换一个端口。", port);
+  }
   switch (entry.reason) {
     case "tailscale_serve_conflict":
       return port !== undefined

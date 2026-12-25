@@ -4686,7 +4686,12 @@ restarts restore the prior config and leaf certificate. `connection-routes.ts`
 retains a scanned Tailscale name and CA for the same origin. Existing phones use
 `RepairHostRoute.tsx`, keeping enrollment and relays. No Tailscale login, Serve
 configuration, firewall change, or actual remote-device approval is automated.
-Regressions: `desktop-tailscale`, `desktop-host`, `repair-host-route`;
+For a local Tailscale service collision, `DeviceInviteCode.tsx` and
+`DesktopHostInvite.tsx` offer explicit port recovery. Only confirmation sends
+`reallocatePort` via `useDesktopHostAccess.ts`, retaining the busy-host check
+and verified-route handoff. A phone trust error alone does not rotate ports.
+Regressions: `desktop-tailscale`, `desktop-host`, `repair-host-route`,
+`desktop-network-resilience` and browser `device-invite`;
 browser `tailscale-pairing`, `pairing-route-repair`, `deployment`,
 `device-settings-ux`, `native-transport`. Physical tailnet/mobile-data acceptance
 remains separate from the fixture tests; see

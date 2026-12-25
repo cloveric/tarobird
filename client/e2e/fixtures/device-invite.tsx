@@ -43,11 +43,12 @@ export type HostSpec = {
 };
 type Fake = { connection: HubConnection; release(): void; update(patch: Record<string, unknown>): void };
 
-const log = { http: [] as { host: string; path: string; method: string }[], network: [] as { host: string; operation: string }[], ipc: [] as string[], busy: false };
+const log = { http: [] as { host: string; path: string; method: string }[], network: [] as { host: string; operation: string }[], ipc: [] as string[], devices: [] as unknown[], busy: false };
 const hosts = new Map<string, Fake>();
 const root = createRoot(document.getElementById("root")!);
 let localKey = "", certificateAuthority = "", clipboard = "";
 let preparedAddresses = ["192.168.10.20"], preparedTailscaleAddresses = ["100.64.0.1"], unavailableRouteCount = 0;
+let hostBusy = false;
 let preparedRouteConflicts: HostRouteSelfCheckEntry[] = [], preparedFailError = "";
 
 // `?platform=ios|android` stands in for a phone shell with a mocked Photos
@@ -69,6 +70,9 @@ mockIPC(async (command, args) => {
   if (command !== "desktop_host") throw Error("unexpected_command");
   const action = String((args as { action?: unknown } | undefined)?.action); log.ipc.push(action);
   if (action === "status") return { running: true, publicKey: localKey };
+  const device = (args as { device?: { reallocatePort?: boolean; ifBusy?: string } }).device;
+  log.devices.push(device);
+  if (hostBusy && device?.ifBusy === "report") return { busy: { bots: 1 } };
   if (preparedFailError) throw Error(preparedFailError);
   const addresses = action === "tailscale" ? preparedTailscaleAddresses : preparedAddresses;
   return {
@@ -76,7 +80,7 @@ mockIPC(async (command, args) => {
     publicKey: localKey,
     ...(unavailableRouteCount ? { unavailableRouteCount } : {}),
     ...(preparedRouteConflicts.length ? { routeConflicts: preparedRouteConflicts } : {}),
-    routes: addresses.map(address => ({ name: action === "tailscale" ? "Tailscale" : "Direct", url: `https://${address.includes(":") ? `[${address}]` : address}:8788`, certificateAuthority })),
+    routes: addresses.map(address => ({ name: action === "tailscale" ? "Tailscale" : "Direct", url: `https://${address.includes(":") ? `[${address}]` : address}:${device?.reallocatePort ? 27890 : 8788}`, certificateAuthority })),
   };
 });
 
@@ -165,6 +169,7 @@ Object.assign(window, { inviteFixture: {
   },
   add(label: string, spec: HostSpec) { hosts.set(label, fake(label, spec)); },
   show, decodeAll, setLocale,
+  hostBusy(value: boolean) { hostBusy = value; },
   photos: { mode(mode: typeof photos.mode) { photos.mode = mode; }, calls: () => structuredClone(photos.calls), release() { photos.waiting.splice(0).forEach(resolve => resolve()); } },
   release(label: string) { hosts.get(label)!.release(); },
   update(label: string, patch: Record<string, unknown>) { hosts.get(label)!.update(patch); },

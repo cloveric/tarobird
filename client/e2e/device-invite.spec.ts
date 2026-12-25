@@ -15,11 +15,11 @@ import { createServer } from "./fixtures/vite.js";
 // What the inviting device shows, and what a scanning device would receive.
 // Showing a connection code is a read: it must never prepare listeners,
 // restart the host or change shared network routes.
-type Calls = { http: { host: string; path: string; method: string }[]; network: { host: string; operation: string }[]; ipc: string[]; busy: boolean };
+type Calls = { http: { host: string; path: string; method: string }[]; network: { host: string; operation: string }[]; ipc: string[]; devices: unknown[]; busy: boolean };
 declare global { interface Window { inviteFixture: {
   configure(ca: string): void; preparation(addresses: string[], omitted?: number, options?: { routeConflicts?: HostRouteSelfCheckEntry[]; failError?: string; tailscaleAddresses?: string[] }): void; add(label: string, spec: HostSpec): void; show(label: string, localHost?: boolean): void;
   decodeAll(): Promise<string[]>; release(label: string): void; update(label: string, patch: Record<string, unknown>): void;
-  calls(): Calls; copied(): string;
+  calls(): Calls; copied(): string; hostBusy(value: boolean): void;
 } } }
 
 const keyA = `MCowBQYDK2VwAyEA${"a".repeat(44)}`, keyB = `MCowBQYDK2VwAyEA${"b".repeat(44)}`, keyC = `MCowBQYDK2VwAyEA${"c".repeat(44)}`;
@@ -88,6 +88,8 @@ test("a paired phone shows the host's current address at once, and copying gives
   expect((await onlyRead(page, "A")).http).toHaveLength(1);
   // A narrow phone still sees the whole code and its controls.
   await page.setViewportSize({ width: 320, height: 640 });
+  // Wait for the matchMedia change to commit before measuring the phone layout.
+  await expect(page.locator(".device-invite:not([data-columns])")).toBeVisible();
   for (const element of await page.locator(".device-invite img, .device-invite button, .device-invite select").all()) {
     const box = await element.boundingBox(); if (!box) continue;
     expect(box.x).toBeGreaterThanOrEqual(-1); expect(box.x + box.width).toBeLessThanOrEqual(321);
@@ -650,6 +652,105 @@ test("pre-QR TLS self-check conflict hides QR without minting an invite, and ret
   expect(recoveredLog.http.filter(call => call.path === PAIRING_INVITES_PATH && call.method === "POST")).toHaveLength(1);
 });
 
+const repairButton = (page: Page) => page.getByRole("button", { name: "更换端口并重新生成二维码", exact: true });
+const confirmPort = (page: Page) => page.getByRole("button", { name: "确认更换端口", exact: true });
+
+async function conflictFixture(page: Page, local = true, reason: HostRouteSelfCheckEntry["reason"] = "tailscale_serve_conflict") {
+  await add(page, "conflict", {
+    key: keyA, hostRouteSelfCheckAvailable: true, activeUrl: tailnet,
+    view: { routes: [
+      managed({ name: "Tailscale", url: tailnet, certificateAuthority: ca }),
+      managed({ name: "Direct", url: lan, certificateAuthority: ca }),
+      shared({ name: "VPS", url: relay }),
+    ] },
+    selfCheck: { results: [{ url: tailnet, name: "Tailscale", port: 8788, ok: false, reason, conflict: true }] },
+  });
+  await show(page, "conflict", local);
+  await expect(page.locator(".device-invite-tls-warning")).toBeVisible();
+}
+
+test("port recovery is local, explicit and only issues a verified new QR even with a stale listener snapshot", async ({ page }) => {
+  await conflictFixture(page);
+  await repairButton(page).click();
+  await expect(page.getByText(/局域网和 Tailscale 共用/)).toBeVisible();
+  await page.getByRole("button", { name: "返回连接二维码" }).click();
+  await repairButton(page).click();
+  expect((await calls(page)).ipc).toEqual([]);
+  await expect(qr(page)).toHaveCount(0);
+  await confirmPort(page).click();
+  const payload = await scanned(page);
+  expect(payload.routes).toEqual([{ name: "Tailscale", url: tailnet.replace("8788", "27890"), certificateAuthority: ca }, { name: "VPS", url: relay }]);
+  expect((await calls(page)).ipc).toEqual(["status", "tailscale"]);
+  expect((await calls(page)).devices).toEqual([{ ifBusy: "report", reallocatePort: true }]);
+  await expect(page.locator("option[value$=':8788']")).toHaveCount(0);
+  await expect(repairButton(page)).toHaveCount(0);
+  expect((await calls(page)).http.filter(call => call.path === PAIRING_INVITES_PATH && call.method === "POST")).toHaveLength(1);
+});
+
+test("port recovery cannot be requested on a remote host or for an invalid certificate", async ({ page }) => {
+  await conflictFixture(page, false);
+  await expect(repairButton(page)).toHaveCount(0);
+  await add(page, "expired", {
+    key: keyB, hostRouteSelfCheckAvailable: true,
+    view: { routes: [managed({ name: "Tailscale", url: tailnet, certificateAuthority: ca })] },
+    selfCheck: { results: [{ url: tailnet, name: "Tailscale", port: 8788, ok: false, reason: "certificate_expired", conflict: true }] },
+  });
+  await show(page, "expired", true);
+  await expect(page.getByText(/证书已过期/)).toBeVisible();
+  await expect(repairButton(page)).toHaveCount(0);
+  await expect(qr(page)).toHaveCount(0);
+  expect((await calls(page)).ipc).toEqual([]);
+});
+
+test("port recovery preserves the busy guard and retries the requested change only after idle", async ({ page }) => {
+  await conflictFixture(page, true, "foreign_certificate");
+  await page.evaluate(() => window.inviteFixture.hostBusy(true));
+  await repairButton(page).click();
+  await confirmPort(page).click();
+  await page.getByRole("button", { name: "等手头任务跑完再开启" }).click();
+  await expect(page.getByText("正在等手头任务跑完", { exact: true })).toBeVisible();
+  await expect(qr(page)).toHaveCount(0);
+  await page.evaluate(() => window.inviteFixture.hostBusy(false));
+  expect((await scanned(page)).routes[0]?.url).toBe(tailnet.replace("8788", "27890"));
+  expect((await calls(page)).devices).toEqual(Array(2).fill({ ifBusy: "report", reallocatePort: true }));
+});
+
+test("port recovery cancels without restarting and honors an explicit busy-host override", async ({ page }) => {
+  await conflictFixture(page, true, "unexpected_service");
+  await page.evaluate(() => window.inviteFixture.hostBusy(true));
+  await repairButton(page).click();
+  await confirmPort(page).click();
+  await page.getByRole("button", { name: "等手头任务跑完再开启" }).click();
+  await page.getByRole("button", { name: "取消等待" }).click();
+  await expect(qr(page)).toHaveCount(0);
+  expect((await calls(page)).devices).toEqual([{ ifBusy: "report", reallocatePort: true }]);
+  await confirmPort(page).click();
+  await page.getByRole("button", { name: /不等了，现在就开启/ }).click();
+  expect((await scanned(page)).routes[0]?.url).toBe(tailnet.replace("8788", "27890"));
+  expect((await calls(page)).devices).toEqual([
+    { ifBusy: "report", reallocatePort: true }, { ifBusy: "report", reallocatePort: true }, { reallocatePort: true },
+  ]);
+});
+
+test("first preparation offers port recovery, keeps a second conflict blocked and never changes an unrelated host", async ({ page }) => {
+  await page.evaluate(() => window.inviteFixture.preparation([], 0, { failError: "reason=tailscale_serve_conflict" }));
+  await add(page, "local", { key: keyA, view: { routes: [] } });
+  await show(page, "local", true);
+  await page.getByRole("button", { name: "Tailscale 异地连接" }).click();
+  await page.getByRole("button", { name: "生成 Tailscale 二维码" }).click();
+  await repairButton(page).click();
+  await confirmPort(page).click();
+  await expect(page.getByRole("alert")).toContainText("Tailscale Serve");
+  await expect(qr(page)).toHaveCount(0);
+  await add(page, "other", { key: keyB, view: { routes: [] } });
+  await show(page, "other", true);
+  await expect(confirmPort(page)).toHaveCount(0);
+  await page.evaluate(() => window.inviteFixture.preparation(["192.168.10.20"]));
+  await page.getByRole("button", { name: "生成局域网二维码" }).click();
+  expect((await scanned(page)).routes[0]?.url).toBe(lan);
+  expect((await calls(page)).devices).toEqual([{ ifBusy: "report" }, { ifBusy: "report", reallocatePort: true }, { ifBusy: "report" }]);
+});
+
 test("pre-QR TLS self-check timeout or unreachable shows caution without blocking QR", async ({ page }) => {
   for (const reason of ["timeout", "unreachable"] as const) {
     const label = `caution-${reason}`;
@@ -780,6 +881,7 @@ test("useDesktopHostAccess surfaces conflict with port recovery and preserves pa
   const conflictAlert = page.getByRole("alert");
   await expect(conflictAlert).toBeVisible();
   await expect(conflictAlert).toContainText("24567");
+  await expect(repairButton(page)).toBeVisible();
   await expect(conflictAlert).toContainText("Tailscale Serve");
   await expect(qr(page)).toHaveCount(0);
 
@@ -800,6 +902,7 @@ test("useDesktopHostAccess surfaces conflict with port recovery and preserves pa
   const partialAlert = page.getByRole("alert");
   await expect(partialAlert).toBeVisible();
   await expect(partialAlert).toContainText("8788");
+  await expect(repairButton(page)).toBeVisible();
   await expect(partialAlert).toContainText("Tailscale Serve");
   await expect(page.getByText("1 个地址暂未就绪，已显示可用地址。", { exact: true })).toBeVisible();
 

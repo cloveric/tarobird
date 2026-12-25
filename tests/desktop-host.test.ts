@@ -98,6 +98,28 @@ describe("desktop first installation", () => {
     });
     expect(JSON.parse(result)).toMatchObject({ ok: true, publicKey: "publicKey" in again ? again.publicKey : undefined });
   }, 30_000);
+  it("rotates a live local listener on explicit request and preserves its pinned CA and host identity", async () => {
+    const dir = await directory();
+    const started = await desktopHost("start", dir, entry);
+    const addresses = vi.spyOn(desktopTlsModule, "desktopLanAddresses").mockReturnValue(["127.0.0.1"]);
+    try {
+      const before = await desktopHost("network", dir, entry);
+      if (!("routes" in before)) throw Error("missing LAN routes");
+      const first = before.routes[0]!;
+      const after = await desktopHost("network", dir, entry, { ifBusy: "report", reallocatePort: true });
+      if (!("routes" in after)) throw Error("missing replacement route");
+      const current = after.routes[0]!;
+      expect(current.certificateAuthority).toBe(first.certificateAuthority);
+      expect(new URL(current.url).port).not.toBe(new URL(first.url).port);
+      expect(after.publicKey).toBe(before.publicKey);
+      expect(after.publicKey).toBe("publicKey" in started && started.publicKey);
+      const ca = new X509Certificate(Buffer.from(first.certificateAuthority, "base64")).toString();
+      const result = await new Promise<string>((resolve, reject) => {
+        https.get(current.url + "/health", { ca }, (response) => { let body = ""; response.on("data", (part) => body += part); response.on("end", () => resolve(body)); }).on("error", reject);
+      });
+      expect(JSON.parse(result)).toMatchObject({ ok: true, publicKey: before.publicKey });
+    } finally { addresses.mockRestore(); }
+  }, 30_000);
   it.runIf(desktopLanAddresses().length > 0)("does not select a loopback-free port already occupied on the LAN interface", async () => {
     const dir = await directory(); await desktopHost("start", dir, entry);
     const address = desktopLanAddresses()[0]!;

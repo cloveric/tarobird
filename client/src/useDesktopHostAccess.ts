@@ -13,7 +13,7 @@ import {
   type HostRouteSelfCheckEntry,
 } from "../../src/client-protocol/host-routes.js";
 import { timeoutSignal } from "./abort-signals.js";
-import { parseDesktopHostTlsConflict, routeSelfCheckConflictMessage } from "./route-self-check.js";
+import { isPortConflict, parseDesktopHostTlsConflict, routeSelfCheckConflictMessage } from "./route-self-check.js";
 import { networkCanonical } from "../../src/client-protocol/private-network.js";
 import {
   networkCandidateMetaSchema,
@@ -55,8 +55,11 @@ export function useDesktopHostAccess({
   busyChange,
   onReady,
   initialMethod = "network",
+  changeTailscalePort = false,
 }: {
   initialMethod?: "network" | "tailscale";
+  /** Only the explicit port-recovery screen opts in, including its busy retries. */
+  changeTailscalePort?: boolean;
   hubKey: string;
   connection?: HubConnection;
   purpose: "pairing" | "network" | "connection";
@@ -68,6 +71,7 @@ export function useDesktopHostAccess({
   const [routes, setRoutes] = useState<Route[]>([]), [selected, setSelected] = useState(-1);
   const [candidates, setCandidates] = useState<NetworkCandidateMeta[]>([]);
   const [windowsFirewall, setWindowsFirewall] = useState<WindowsFirewallStatus>();
+  const [portConflict, setPortConflict] = useState(false);
   const [routeConflicts, setRouteConflicts] = useState<HostRouteSelfCheckEntry[]>([]);
   const [unavailableRouteCount, setUnavailableRouteCount] = useState(0);
   const [publishedRoute, setPublishedRoute] = useState("");
@@ -145,7 +149,7 @@ export function useDesktopHostAccess({
   useEffect(() => {
     setRoutes([]); setCandidates([]); setWindowsFirewall(undefined); setRouteConflicts([]);
     setSelected(-1); setUnavailableRouteCount(0); setError(""); setPublicationFailed(false); setBusy(false);
-    setBlocked(undefined); setWaiting(false);
+    setBlocked(undefined); setWaiting(false); setPortConflict(false);
     preparing.current = false;
     return () => { ++operation.current; };
   }, [hubKey]);
@@ -156,7 +160,7 @@ export function useDesktopHostAccess({
     if (preparing.current || operationBusy || disabled) return;
     preparing.current = true; const current = ++operation.current;
     if (work === "interrupt") { setBlocked(undefined); setWaiting(false); }
-    setBusy(true); setError(""); setPublicationFailed(false); setRoutes([]); setCandidates([]); setWindowsFirewall(undefined); setRouteConflicts([]);
+    setBusy(true); setPortConflict(false); setError(""); setPublicationFailed(false); setRoutes([]); setCandidates([]); setWindowsFirewall(undefined); setRouteConflicts([]);
     setSelected(-1); setUnavailableRouteCount(0); setPublishedRoute("");
     try {
       await after;
@@ -164,6 +168,8 @@ export function useDesktopHostAccess({
       const local = await invoke<{ running: boolean; publicKey?: string }>("desktop_host", { action: "status" });
       if (current !== operation.current) return;
       if (!local.running || local.publicKey !== hubKey) throw new Error("not_local_host");
+      const changePort = changeTailscalePort && purpose === "pairing" && method === "tailscale";
+      const device = { ...(work === "ask" ? { ifBusy: "report" } : {}), ...(changePort ? { reallocatePort: true } : {}) };
       const result = await invoke<{
         running: boolean;
         publicKey: string;
@@ -173,7 +179,7 @@ export function useDesktopHostAccess({
         unavailableRouteCount?: number;
         routeConflicts?: unknown[];
         busy?: unknown;
-      }>("desktop_host", { action: method, ...(work === "ask" ? { device: { ifBusy: "report" } } : {}) });
+      }>("desktop_host", { action: method, ...(work === "ask" || changePort ? { device } : {}) });
       if (current !== operation.current) return;
       const running = hostBusy(result.busy);
       setBlocked(running);
@@ -239,7 +245,9 @@ export function useDesktopHostAccess({
         } catch { /* fallback to native reason or generic message */ }
       }
       if (conflictEntry) {
-        setError(routeSelfCheckConflictMessage(conflictEntry));
+        const recoverable = purpose === "pairing" && method === "tailscale" && isPortConflict(conflictEntry.reason);
+        setPortConflict(recoverable);
+        setError(routeSelfCheckConflictMessage(conflictEntry, recoverable));
       } else {
         setError(method === "tailscale"
           ? t("未能建立 Tailscale 连接。请确认电脑已安装并连接 Tailscale，然后重试。")
@@ -267,7 +275,7 @@ export function useDesktopHostAccess({
 
   function chooseMethod(value: "network" | "tailscale") {
     if (operationBusy || disabled || value === method) return;
-    setMethod(value); setPublicationFailed(false); setRoutes([]); setCandidates([]); setWindowsFirewall(undefined); setRouteConflicts([]);
+    setMethod(value); setPortConflict(false); setPublicationFailed(false); setRoutes([]); setCandidates([]); setWindowsFirewall(undefined); setRouteConflicts([]);
     setSelected(-1); setUnavailableRouteCount(0); setPublishedRoute(""); setError("");
   }
 
@@ -284,6 +292,7 @@ export function useDesktopHostAccess({
     candidates,
     windowsFirewall,
     routeConflicts,
+    portConflict,
     selected,
     setSelected: chooseRoute,
     unavailableRouteCount,

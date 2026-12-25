@@ -169,6 +169,28 @@ describe("opening the connection while Bots work", () => {
     expect(seen).toEqual(["drain", "drain-cancel"]);
   });
 
+  it("protects a shared LAN and Tailscale port until a busy host can change it safely", async () => {
+    vi.mocked(tlsModule.desktopTailscaleAddresses).mockReturnValue([tail]);
+    const blockers = [run];
+    host(blockers);
+    await desktopHost("network", directory, "unused");
+    await desktopHost("tailscale", directory, "unused");
+    const before = await files(), next = port + 1;
+    vi.mocked(hubServiceCommand).mockClear();
+    vi.mocked(freeDesktopPort).mockResolvedValue(next);
+    const change = () => desktopHost("tailscale", directory, "unused", { ...ask, reallocatePort: true });
+    expect(await change()).toMatchObject({ busy: { bots: 1 } });
+    expect(await files()).toEqual(before);
+    expect(hubServiceCommand).not.toHaveBeenCalled();
+    blockers.length = 0;
+    expect(await change()).toMatchObject({ routes: [{ name: "Tailscale", url: `https://${tail}:${next}` }] });
+    expect(hubServiceCommand).toHaveBeenCalledExactlyOnceWith("restart", directory, "unused",
+      { requireDrained: true, drainedStop: expect.objectContaining({ publicKey: key }) });
+    const listeners = (await config()).tlsListeners;
+    expect(listeners).toHaveLength(candidates.length + 1);
+    expect(listeners.every((listener: { port: number }) => listener.port === next)).toBe(true);
+  });
+
   it("reports the working Bots, changes nothing and lets them go on", async () => {
     const seen = host([run, { ...run, type: "queue" }, approval, worker]), before = await files();
     const result = await desktopHost("network", directory, "unused", ask);
