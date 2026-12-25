@@ -25,7 +25,7 @@ use crate::app_mcp::{CLAUDE_APP_MCP_SERVER, ClaudeAppMcp};
 use crate::clock::now_ms;
 use crate::errors::claude_error;
 use crate::instructions_file::{ClaudeFileName, ClaudeInstructionsFile, create_claude_instructions_file};
-use crate::kill::kill_process_tree;
+use crate::kill::{engine_children, kill_process_tree};
 use crate::native_control::ClaudeNativeControl;
 use crate::scoped_events::ClaudeScopedEvents;
 use crate::side_question::side_channel_closed;
@@ -258,6 +258,7 @@ impl ClaudeStreamAdapter {
                 app_mcp: RefCell::default(),
                 app_mcp_unavailable: Cell::new(false),
                 child: child.clone(),
+                children: engine_children(child.pid()),
                 stdout: RefCell::new(StdoutState::new()),
                 stderr_tail: RefCell::new(TextTail::new(MAX_STDERR_TAIL_CHARS)),
                 current_session_id: RefCell::new((!logical).then(|| session_id.clone())),
@@ -385,6 +386,9 @@ impl ClaudeStreamAdapter {
             // without writing a final newline.
             this.handle_stdout(&target, &(trailing + "\n"));
             let reported = target.pending().and_then(|turn| turn.assistant_error.read()).filter(|error| !error.is_empty());
+            // Only a death nobody asked for: a retired process was ended with its
+            // whole tree, and a clean exit settled its own.
+            target.children.end(!target.retired.get() && code != Some(0));
             let message = reported.unwrap_or_else(|| render_claude_stream_exit_error(code, target.stderr_tail.borrow().text()));
             this.fail_worker(&target, claude_error(message));
             // A crash notification is best-effort while the service remains alive;
@@ -395,6 +399,8 @@ impl ClaudeStreamAdapter {
     }
 
     pub(super) fn stop_broken_worker(&self, worker: &WorkerRef, error: JsError) {
+        // The write that failed may be the first sign that Claude is gone.
+        worker.children.end(true);
         self.fail_worker(worker, error);
         kill_process_tree(worker.child.pid(), Default::default());
         self.remove_worker(worker);

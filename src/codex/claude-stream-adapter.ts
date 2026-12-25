@@ -11,6 +11,8 @@ import { hostT } from "../locales/index.js";
 import type { Locale } from "../runtime/locale.js";
 import { wholeFilePatch } from "../core/recorded-diff.js";
 import { ClaudeScopedEvents, type ClaudeScope } from "./claude-scoped-events.js";
+import { ClaudeTaskList } from "./claude-task-list.js";
+import { EngineChildren } from "./engine-children.js";
 import { spawnEngine } from "../runtime/engine-process.js";
 import { ChildProcess, spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
@@ -45,9 +47,9 @@ import {
   CLAUDE_INTERRUPT_SEND_NOW,
   CLAUDE_MESSAGE_LIFECYCLE,
   CLAUDE_REQUEST_MARKER_LISTS,
+  CLAUDE_USAGE_DETACHED,
   ClaudeControlError,
   ClaudeNativeControl,
-  CLAUDE_USAGE_DETACHED,
   isTerminalCommandState,
   type ClaudeCommandState,
   type ClaudeEndedTask,
@@ -240,8 +242,6 @@ type ClaudeStreamEvent = {
   total_cost_usd?: number;
 };
 
-type PendingTurn = {
-  /** The host's own local `/goal` query: never shown, steered or counted as a
 /** `/compact`, `/context` and `/ultrareview`, which the App passes on for Claude to run itself. Claude reads a
  * command only from character 0 and takes all that follows as its arguments, so it goes without this turn's
  * private guidance. */
@@ -255,12 +255,14 @@ function messageItems(frame: ClaudeStreamEvent) {
   return Array.isArray(frame.message?.content) ? frame.message.content : [];
 }
 
+type PendingTurn = {
+  /** The host's own local `/goal` query: never shown, steered or counted as a
    * user turn (see queryGoal). */
   internal?: boolean;
-  /** What Claude says about `/goal` while this turn is the one running: the
-   * worker's current evidence from the prompt's write until the turn settles. */
   /** One of Claude's own commands, written alone (see hostCommand). */
   hostCommand?: boolean;
+  /** What Claude says about `/goal` while this turn is the one running: the
+   * worker's current evidence from the prompt's write until the turn settles. */
   goalEvidence?: ClaudeGoalTurnEvidence;
   inputOwnerKey?: string;
   nativeAdmission?: boolean;
@@ -540,9 +542,10 @@ type ClaudeWorker = {
   /** Observed native segment, not a preinstalled notification's UI state. */
   nativeTurnOpen: boolean;
   scoped: ClaudeScopedEvents;
+  taskList: ClaudeTaskList;
   appMcp?: ClaudeAppMcp;
   child: ClaudeChildProcess;
-  taskList: ClaudeTaskList;
+  children: EngineChildren;
   stdoutDecoder: StringDecoder;
   stderrDecoder: StringDecoder;
   stdoutLines: StdoutLineBuffer;
@@ -682,6 +685,10 @@ type ClaudeQuotaRecord = { id: number; credentialRevision: string; snapshot?: Qu
 // within ~10 ms). Past these bounds the stop is unconfirmed and falls back to
 // the bounded process cleanup instead of leaving the session wedged.
 const CLAUDE_INTERRUPT_ACK_TIMEOUT_MS = 3_000;
+/** Of a `get_usage` answer only the figures are read. `skip_behaviors` spares the CLI the walk through all local
+ * transcripts (2.1.358: 0.3 s instead of 2 s at rest), and `detached` lets a prompt or an interrupt pass the
+ * question (started after 1 ms instead of 2 s). A CLI without `get_usage_detached_v1` ignores what it does not know. */
+const CLAUDE_USAGE_FIELDS = { skip_behaviors: true, detached: true };
 /** Measured on Claude Code 2.1.330 (2026-11-22): on a subscription every `get_usage` took 3.6 to 5.1 s, because the
  * CLI fetches the figures each time; `get_context_usage` took about 0.9 s with a full user configuration and
  * under 10 ms with an empty one. On 2026-11-23, on the same machine under heavy load, `get_usage` took 69 to 90 s
@@ -702,10 +709,6 @@ const CLAUDE_STEER_CONTINUATION_START_MS = 30_000;
 const CLAUDE_TASK_STOP_ACK_TIMEOUT_MS = 10_000;
 const CLAUDE_TASK_STOP_END_TIMEOUT_MS = 5_000;
 const CLAUDE_SEND_NOW_ACK_TIMEOUT_MS = 5_000;
-/** Of a `get_usage` answer only the figures are read. `skip_behaviors` spares the CLI the walk through all local
- * transcripts (2.1.358: 0.3 s instead of 2 s at rest), and `detached` lets a prompt or an interrupt pass the
- * question (started after 1 ms instead of 2 s). A CLI without `get_usage_detached_v1` ignores what it does not know. */
-const CLAUDE_USAGE_FIELDS = { skip_behaviors: true, detached: true };
 const CLAUDE_CANCEL_ACK_TIMEOUT_MS = 5_000;
 const STEER_ADMITTED = new Set<ClaudeCommandState>(["queued", "started"]);
 /** Native inputs kept per worker for duplicate-free retries and control. */
@@ -1812,11 +1815,11 @@ export class ClaudeStreamAdapter implements CodexAdapter {
     const sendOwnTurn = (target: ClaudeWorker, turn: CodexUserMessageInput): Promise<CodexAdapterResponse> => {
       goalEvidence.push(goalTurnEvidence(false, goalCommand?.kind, input.onNativeGoal));
       return this.sendTurn(target, this.buildTurnContent(turn, goalCommand), turn, {
+        hostCommand: !goalCommand && hostCommand(turn) !== undefined,
         goalEvidence: goalEvidence.at(-1),
         onPromptCommit: () => {
           inputCommitted = true;
           input.onEngineInputCommitted?.();
-        hostCommand: !goalCommand && hostCommand(turn) !== undefined,
         },
       });
     };
@@ -2341,10 +2344,11 @@ export class ClaudeStreamAdapter implements CodexAdapter {
     const worker: ClaudeWorker = {
       nativeTurnOpen: false,
       scoped: new ClaudeScopedEvents({ sanitize: sanitizeClaudeUserVisibleText, flatten: flattenClaudeToolResultContent, evidence: claudeToolEvidence }),
+      taskList: new ClaudeTaskList(),
       child,
+      children: new EngineChildren(child.pid),
       stdoutDecoder: new StringDecoder("utf8"),
       stderrDecoder: new StringDecoder("utf8"),
-      taskList: new ClaudeTaskList(),
       stdoutLines: new StdoutLineBuffer(looksLikeClaudeStreamJsonLine),
       stderrTail: "",
       currentSessionId: isLogicalTelegramSessionId(sessionId) ? null : sessionId,
@@ -2402,6 +2406,8 @@ export class ClaudeStreamAdapter implements CodexAdapter {
     });
 
     child.stdin?.on?.("error", (error) => {
+      // The write that failed may be the first sign that Claude is gone.
+      void worker.children.end(true);
       this.failWorker(worker, error);
       killProcessTree(worker.child.pid);
       this.removeWorker(worker);
@@ -2420,6 +2426,8 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       if (trailingStderr) {
         worker.stderrTail = `${worker.stderrTail}${trailingStderr}`.slice(-MAX_STDERR_TAIL_CHARS);
       }
+      // Only a death nobody asked for: a retired process was ended with its whole tree, and a clean exit settled its own.
+      void worker.children.end(!worker.retired && code !== 0);
       this.failWorker(worker, claudeError(worker.pendingTurn?.assistantError || renderClaudeStreamExitError(code, worker.stderrTail)));
       // A crash notification is best-effort while the service remains alive;
       // destroyInternal() separately awaits the same delivery during shutdown.
@@ -2497,6 +2505,10 @@ export class ClaudeStreamAdapter implements CodexAdapter {
         return;
       }
     }
+
+    // The main conversation's commands and a subagent's: each runs in a shell that is Claude's own child.
+    if (parsed.type === "assistant") for (const item of messageItems(parsed)) if (item.type === "tool_use") this.noteCommand(worker, item.id, item.input);
+    if (parsed.type === "user") for (const item of messageItems(parsed)) if (item.type === "tool_result" && item.tool_use_id) worker.children.finished(item.tool_use_id);
 
     // A launch acknowledgement may precede task_started, or arrive after the
     // foreground result. Refresh only this known call, once; replayed results
@@ -2891,6 +2903,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
           if (taskId) {
             worker.taskOutputToolUseIds.set(item.id, taskId);
           }
+          worker.taskList.begin(item.id, item.name, item.input, review?.turnId);
           continue;
         }
         if (item.type === "text" && typeof item.text === "string" && item.text) {
@@ -2903,7 +2916,6 @@ export class ClaudeStreamAdapter implements CodexAdapter {
             worker.taskNotificationAssistantText,
             visibleText,
           );
-          worker.taskList.begin(item.id, item.name, item.input, review?.turnId);
           if (hasDeliveryTag(visibleText)) {
             worker.taskNotificationDeliveryText = appendAssistantText(
               worker.taskNotificationDeliveryText,
@@ -2923,6 +2935,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
           continue;
         }
         reportAnswerProgress(worker.pendingTaskNotification, { phase: "thinking" });
+        worker.taskList.finish(item.tool_use_id, item.is_error === true, parsed.tool_use_result);
         const call = worker.backgroundToolOwners.get(item.tool_use_id);
         if (item.is_error && call?.discussionWork && call.reviewIdentity === worker.pendingTaskNotification?.reviewIdentity) {
           worker.backgroundToolOwners.delete(item.tool_use_id);
@@ -2935,7 +2948,6 @@ export class ClaudeStreamAdapter implements CodexAdapter {
         }
       }
       return;
-        worker.taskList.finish(item.tool_use_id, item.is_error === true, parsed.tool_use_result);
     }
 
     if (parsed.type === "stream_event") {
@@ -3044,6 +3056,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
               this.trackDiscussionOutputRead(worker, worker.pendingTurn, item.id, item.input);
             }
           }
+          if (worker.taskList.begin(item.id, item.name, item.input, worker.pendingTurn.turnId)) continue;
           this.emitEngineEvent(worker, {
             type: "tool_use",
             toolName: typeof item.name === "string" && item.name ? item.name : "Unknown tool",
@@ -3056,7 +3069,6 @@ export class ClaudeStreamAdapter implements CodexAdapter {
 
         if (item.type === "text" && typeof item.text === "string") {
           textParts.push(item.text);
-          if (worker.taskList.begin(item.id, item.name, item.input, worker.pendingTurn.turnId)) continue;
         }
       }
       const text = sanitizeClaudeUserVisibleText(textParts.join(""));
@@ -3115,6 +3127,14 @@ export class ClaudeStreamAdapter implements CodexAdapter {
             this.settleCollectedBackgroundTask(worker, taskId, item.content);
           }
         }
+        const checklist = worker.taskList.finish(item.tool_use_id, item.is_error === true, results.length === 1 ? parsed.tool_use_result : undefined);
+        if (checklist !== undefined) {
+          if (checklist) this.emitEngineEvent(worker, {
+            type: "tool_use", toolName: "TodoWrite", toolInput: checklist, toolUseId: `claude-task-list:${worker.currentSessionId}`,
+            sessionId: worker.currentSessionId ?? undefined,
+          });
+          continue;
+        }
         this.emitEngineEvent(worker, {
           type: "tool_result",
           ...(typeof item.tool_use_id === "string" && item.tool_use_id ? { toolUseId: item.tool_use_id } : {}),
@@ -3127,14 +3147,6 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       return;
     }
 
-        const checklist = worker.taskList.finish(item.tool_use_id, item.is_error === true, results.length === 1 ? parsed.tool_use_result : undefined);
-        if (checklist !== undefined) {
-          if (checklist) this.emitEngineEvent(worker, {
-            type: "tool_use", toolName: "TodoWrite", toolInput: checklist, toolUseId: `claude-task-list:${worker.currentSessionId}`,
-            sessionId: worker.currentSessionId ?? undefined,
-          });
-          continue;
-        }
     if (parsed.type === "control_request") {
       if (worker.pendingTurn && this.activePendingTurn(worker)) {
         this.clearBackgroundTaskTurnSettlement(worker.pendingTurn);
@@ -4104,6 +4116,10 @@ export class ClaudeStreamAdapter implements CodexAdapter {
     worker.taskNotificationWaiters.clear();
   }
 
+  private noteCommand(worker: ClaudeWorker, id: unknown, input: unknown): void {
+    if (typeof id === "string" && typeof (input as { command?: unknown } | undefined)?.command === "string") worker.children.started(id, isExplicitBackgroundToolInput(input));
+  }
+
   private async handleControlRequest(worker: ClaudeWorker, parsed: ClaudeStreamEvent): Promise<void> {
     const requestId = parsed.request_id;
     if (typeof requestId !== "string" || !requestId || worker.pendingPermissionRequests.has(requestId)) return;
@@ -4254,6 +4270,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
         response: renderPermissionResponse(decision, toolInput),
       },
     });
+    if (decision.behavior === "allow") this.noteCommand(worker, parsed.request?.tool_use_id, toolInput);
     if (!worker.retired && taskNotificationOwner && decision.behavior === "allow") {
       reportAnswerProgress(worker.pendingTaskNotification, { phase: "sent" });
     }
@@ -4289,6 +4306,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       const commandUuid = randomUUID();
       const pendingTurn: PendingTurn = {
         ...(options.internal ? { internal: true } : {}),
+        ...(options.hostCommand ? { hostCommand: true } : {}),
         ...(options.goalEvidence ? { goalEvidence: options.goalEvidence } : {}),
         inputOwnerKey: input.inputOwnerKey,
         nativeAdmission: input.reviewAdmission === "native" && this.reviewInputProtocolReady(worker),
@@ -4319,7 +4337,6 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       // Start the inactivity watchdog now: a CLI that wedges before emitting its
       // first event must still settle the turn instead of holding the session lock.
       this.armTurnInactivityWatchdog(worker);
-        ...(options.hostCommand ? { hostCommand: true } : {}),
 
       if (input.abortSignal) {
         const onAbort = () => {

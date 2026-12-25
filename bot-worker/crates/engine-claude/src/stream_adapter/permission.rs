@@ -234,6 +234,9 @@ impl ClaudeStreamAdapter {
             }
         }
         self.answer_permission(worker, request_id, &decision, tool_input());
+        if matches!(decision, ApprovalDecision::Allow { .. }) {
+            worker.note_command(tool_use_id, Some(&tool_input()));
+        }
         if !worker.retired.get() && review.is_some() && matches!(decision, ApprovalDecision::Allow { .. }) {
             report_answer_progress(worker.notification().as_ref(), AnswerPhase::Sent, None);
         }

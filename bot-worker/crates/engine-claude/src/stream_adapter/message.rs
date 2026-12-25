@@ -169,6 +169,15 @@ impl ClaudeStreamAdapter {
             }
         }
 
+        // The main conversation's commands and a subagent's: each runs in a shell that is Claude's own child.
+        for item in content(&frame) {
+            match item.str_prop("type") {
+                Some("tool_use") if kind == "assistant" => worker.note_command(item.str_prop("id"), item.prop("input")),
+                Some("tool_result") if kind == "user" => worker.children.finished(item.str_prop("tool_use_id").unwrap_or_default()),
+                _ => {}
+            }
+        }
+
         // A launch acknowledgement may precede task_started, or arrive after the
         // foreground result. Refresh only this known call, once; replayed results
         // and unrelated stream activity must not hold a never-started call forever.
@@ -631,6 +640,8 @@ impl ClaudeStreamAdapter {
                     if let Some(task_id) = task_output_task_id(name, input) {
                         worker.task_output_tool_use_ids.borrow_mut().insert(id.to_owned(), task_id);
                     }
+                    let turn_id = worker.notification().and_then(|review| review.borrow().turn_id);
+                    worker.task_list.begin(id, name, input, turn_id);
                 }
                 Some("text") => {
                     let visible = sanitize(item.str_prop("text").unwrap_or_default());
@@ -640,8 +651,6 @@ impl ClaudeStreamAdapter {
                     report(AnswerPhase::Replying, None);
                     let mut answer = worker.task_notification_assistant_text.borrow_mut();
                     *answer = append_assistant_text(&answer, &visible);
-                    let turn_id = worker.notification().and_then(|review| review.borrow().turn_id);
-                    worker.task_list.begin(id, name, input, turn_id);
                     if has_delivery_tag(&visible) {
                         let mut delivery = worker.task_notification_delivery_text.borrow_mut();
                         *delivery = append_assistant_text(&delivery, &visible);
@@ -722,6 +731,7 @@ impl ClaudeStreamAdapter {
             let Some(id) = filled(result_id(item)) else { continue };
             let review = worker.notification();
             report_answer_progress(review.as_ref(), AnswerPhase::Thinking, None);
+            worker.task_list.finish(id, item.bool_prop("is_error") == Some(true), frame.prop("tool_use_result"));
             if is_error(item) {
                 let call = worker.background_tool_owners.borrow().get(id).cloned();
                 let identity = review.and_then(|review| review.borrow().review_identity.clone());
@@ -731,7 +741,6 @@ impl ClaudeStreamAdapter {
                 }) {
                     worker.forget_call(id);
                 }
-            worker.task_list.finish(id, item.bool_prop("is_error") == Some(true), frame.prop("tool_use_result"));
             }
             let task_id = worker.task_output_tool_use_ids.borrow_mut().shift_remove(id);
             if let Some(task_id) = task_id {
@@ -910,6 +919,9 @@ impl ClaudeStreamAdapter {
             if name == Some("Read") && turn.await_background_answer {
                 self.track_discussion_output_read(worker, turn, id, input);
             }
+            if worker.task_list.begin(id, name, input, Some(turn.turn_id)) {
+                return;
+            }
         }
         let event = ToolUse {
             tool_name: filled(name).unwrap_or("Unknown tool").to_owned(),
@@ -919,9 +931,6 @@ impl ClaudeStreamAdapter {
         };
         self.emit_engine_event(worker, EngineStreamEvent::ToolUse(event), None);
     }
-            if worker.task_list.begin(id, name, input, Some(turn.turn_id)) {
-                return;
-            }
 
     /// Tool results of the foreground turn.
     fn handle_tool_results(&self, worker: &WorkerRef, turn: &TurnRef, frame: &Value) {
@@ -961,15 +970,6 @@ impl ClaudeStreamAdapter {
                 if let Some(task_id) = task_id {
                     self.settle_collected_background_task(worker, &task_id, item.prop("content"));
                 }
-            }
-            let result = ToolResult {
-                tool_use_id: id.map(str::to_owned),
-                output: flatten_claude_tool_result_content(item.prop("content")),
-                is_error: Some(item.bool_prop("is_error") == Some(true)),
-                session_id: worker.session(),
-                ..ToolResult::default()
-            };
-            self.emit_engine_event(worker, EngineStreamEvent::ToolResult(claude_tool_evidence(envelope).apply(result)), None);
                 match worker.task_list.finish(id, item.bool_prop("is_error") == Some(true), envelope) {
                     Checklist::NotOurs => {}
                     Checklist::None => continue,
@@ -985,6 +985,15 @@ impl ClaudeStreamAdapter {
                         continue;
                     }
                 }
+            }
+            let result = ToolResult {
+                tool_use_id: id.map(str::to_owned),
+                output: flatten_claude_tool_result_content(item.prop("content")),
+                is_error: Some(item.bool_prop("is_error") == Some(true)),
+                session_id: worker.session(),
+                ..ToolResult::default()
+            };
+            self.emit_engine_event(worker, EngineStreamEvent::ToolResult(claude_tool_evidence(envelope).apply(result)), None);
         }
     }
 
