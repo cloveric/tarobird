@@ -121,8 +121,8 @@ impl Adapter {
             "content": content,
             "clientTimeZone": self.client_time_zone,
         });
-        let (this, retry_signal) = (self.strong(), signal.clone());
-        let admission = Promise::start(async move { this.request_with_writer_recovery("session.prompt", payload, Some(&retry_signal)).await });
+        let (this, session, retry_signal) = (self.strong(), session_id.clone(), signal.clone());
+        let admission = Promise::start(async move { this.request_with_writer_recovery(&session, "session.prompt", payload, Some(&retry_signal)).await });
         pending.prompt_admission.replace(Some(admission.clone()));
         let response = admission.await?;
         let cancellation = pending.cancellation.borrow().clone();

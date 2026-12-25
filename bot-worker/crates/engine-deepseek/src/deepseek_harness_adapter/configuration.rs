@@ -152,27 +152,34 @@ impl RuntimeConfiguration {
 }
 
 impl Adapter {
-    /// Harness rejects writer handoffs before enqueueing a prompt. Retry only
-    /// that explicit, same-session refusal; never replay an uncertain receipt.
-    pub(super) async fn request_with_writer_recovery(&self, method: &'static str, payload: Value, signal: Option<&AbortSignal>) -> Res<Value> {
-        let creates = method == "session.create";
+    /// Harness rejects writer handoffs before enqueueing a prompt or running a
+    /// command. Retry only that explicit, same-session refusal; never replay an
+    /// uncertain receipt.
+    pub(super) async fn request_with_writer_recovery(
+        &self,
+        session_id: &str,
+        method: &'static str,
+        payload: Value,
+        signal: Option<&AbortSignal>,
+    ) -> Res<Value> {
+        let prompts = method == "session.prompt";
         let mut delays = [250, 500, 1_000, 2_000].into_iter();
         loop {
             self.assert_usable()?;
             tb_js::abort::check(signal)?;
             // Prompt admission stays observable after Stop, including a late
             // acceptance. Only the wait after a known refusal is interruptible.
-            let error = match self.gateway().request(method, payload.clone(), signal.filter(|_| creates)).await {
+            let error = match self.gateway().request(method, payload.clone(), signal.filter(|_| !prompts)).await {
                 Ok(answer) => return Ok(answer),
                 Err(error) => error,
             };
             let refused = error.is(RPC_ERROR)
                 && error.has_code("session/writer-held")
-                && rpc_details(&error).and_then(|details| details.str_prop("sessionId")) == payload.str_prop("sessionId");
+                && rpc_details(&error).and_then(|details| details.str_prop("sessionId")) == Some(session_id);
             let Some(delay) = delays.next().filter(|_| refused) else { return Err(error) };
             // Keep the typed refusal on prompt cancellation so the cancellation
             // knows that a missing receipt is confirmed non-admission.
-            let stopped = || if creates { abort_error() } else { error.clone() };
+            let stopped = || if prompts { error.clone() } else { abort_error() };
             let Some(signal) = signal else {
                 time::sleep(delay).await;
                 continue;
@@ -202,7 +209,7 @@ impl Adapter {
             return Ok(());
         }
         let payload = json!({ "sessionId": session_id, "cwd": requested, "agentPreset": "standard" });
-        let response = self.request_with_writer_recovery("session.create", payload, signal).await?;
+        let response = self.request_with_writer_recovery(session_id, "session.create", payload, signal).await?;
         let Some(actual) = some_text(&response, "sessionId") else {
             bail!("DeepSeek Harness session.create returned no sessionId");
         };
@@ -251,7 +258,8 @@ impl Adapter {
     pub(super) async fn execute_harness_command(&self, session_id: &str, line: &str, signal: Option<&AbortSignal>) -> Res<String> {
         let execute = |attachment_field: &'static str| {
             let payload = json!({ "args": { "agentId": session_id, "line": line, attachment_field: [] } });
-            self.gateway().request("commands/execute", payload, signal)
+            // The first command after a restart is what takes over the session's writer.
+            self.request_with_writer_recovery(session_id, "commands/execute", payload, signal)
         };
         let mut field = self.command_attachment_field.get().unwrap_or("submittedAttachments");
         let execution = match execute(field).await {

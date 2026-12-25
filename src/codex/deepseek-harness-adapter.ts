@@ -503,7 +503,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
         pending.abortController.signal.throwIfAborted();
         // Once dispatched, keep the admission receipt observable even if the
         // caller stops. Otherwise cancellation could run before a late enqueue.
-        pending.promptAdmission = this.requestWithWriterRecovery("session.prompt", {
+        pending.promptAdmission = this.requestWithWriterRecovery(sessionId, "session.prompt", {
           sessionId,
           requestId: pending.claimId,
           mode: "queue",
@@ -4520,11 +4520,13 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     }
   }
 
-  /** Harness rejects writer handoffs before enqueueing a prompt. Retry only
-   * that explicit, same-session refusal; never replay an uncertain receipt. */
+  /** Harness rejects writer handoffs before enqueueing a prompt or running a
+   * command. Retry only that explicit, same-session refusal; never replay an
+   * uncertain receipt. */
   private async requestWithWriterRecovery(
-    method: "session.create" | "session.prompt",
-    payload: { sessionId: string; [key: string]: unknown },
+    sessionId: string,
+    method: "session.create" | "session.prompt" | "commands/execute",
+    payload: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<unknown> {
     const delays = [250, 500, 1_000, 2_000];
@@ -4534,11 +4536,11 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       try {
         // Prompt admission stays observable after Stop, including a late
         // acceptance. Only the wait after a known refusal is interruptible.
-        return await this.gateway.request(method, payload, method === "session.create" ? signal : undefined);
+        return await this.gateway.request(method, payload, method === "session.prompt" ? undefined : signal);
       } catch (error) {
         if (!(error instanceof DeepSeekHarnessRpcError)
           || error.code !== "session/writer-held"
-          || asRecord(error.details)?.sessionId !== payload.sessionId
+          || asRecord(error.details)?.sessionId !== sessionId
           || attempt >= delays.length) throw error;
         // Keep the typed refusal on prompt cancellation so cancelPendingTurn
         // knows that a missing receipt is confirmed non-admission.
@@ -4569,7 +4571,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       }
       return;
     }
-    const response = asRecord(await this.requestWithWriterRecovery("session.create", {
+    const response = asRecord(await this.requestWithWriterRecovery(sessionId, "session.create", {
       sessionId,
       cwd: requestedWorkspace,
       agentPreset: "standard",
@@ -4641,7 +4643,8 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     signal?: AbortSignal,
   ): Promise<string> {
     const execute = async (attachmentField: "submittedAttachments" | "images"): Promise<unknown> => (
-      await this.gateway.request("commands/execute", {
+      // The first command after a restart is what takes over the session's writer.
+      await this.requestWithWriterRecovery(sessionId, "commands/execute", {
         args: {
           agentId: sessionId,
           line,

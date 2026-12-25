@@ -2491,21 +2491,22 @@ describe("DeepSeekHarnessAdapter", () => {
     await expect(turn).resolves.toMatchObject({ text: "Continued" });
   });
 
-  it.each(["session.create", "session.prompt"])("waits for a transient writer handoff before %s without changing the request identity", async (method) => {
+  it.each(["session.create", "commands/execute", "session.prompt"])("waits for a transient writer handoff before %s without changing the request identity", async (method) => {
     vi.useFakeTimers();
     const { adapter, gateway } = createAdapter();
     const busy = (sessionId: string) => new DeepSeekHarnessRpcError({ code: "session/writer-held", message: `session "${sessionId}" is already owned by an active write handle`, details: { sessionId } });
     let attempts = 0;
     gateway.responses.set(method, (payload: any) => {
-      if (++attempts === 1) throw busy(payload.sessionId);
+      if (++attempts === 1) throw busy(payload.sessionId ?? payload.args.agentId);
+      if (method === "commands/execute") return { result: { kind: "success", text: "" } };
       return method === "session.create" ? { sessionId: payload.sessionId } : { command: { kind: "success", text: "received once" } };
     });
     try {
       const turn = adapter.sendUserMessage("restored-session", { text: "im是什么", files: [] });
       const result = expect(turn).resolves.toMatchObject({ text: "received once" });
-      if (method === "session.create") gateway.responses.set("session.prompt", { command: { kind: "success", text: "received once" } });
+      if (method !== "session.prompt") gateway.responses.set("session.prompt", { command: { kind: "success", text: "received once" } });
       await waitForCall(gateway, method);
-      expect(gateway.calls.filter(c => c.method === "session.prompt")).toHaveLength(method === "session.create" ? 0 : 1);
+      expect(gateway.calls.filter(c => c.method === "session.prompt")).toHaveLength(method === "session.prompt" ? 1 : 0);
       await vi.advanceTimersByTimeAsync(250);
       await result;
       const calls = gateway.calls.filter(c => c.method === method);
