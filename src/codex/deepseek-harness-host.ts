@@ -8,7 +8,6 @@ import {
   readFile,
   readlink,
   realpath,
-  rename,
   rm,
   symlink,
   writeFile,
@@ -30,6 +29,7 @@ import {
   type DeepSeekHarnessProtocolHandlers,
   type DeepSeekHarnessProtocolOptions,
 } from "./deepseek-harness-protocol.js";
+import { rename } from "../state/rename.js";
 
 export interface DeepSeekHarnessReadable {
   on(event: "data", listener: (chunk: Buffer | string) => void): this;

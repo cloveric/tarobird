@@ -3,7 +3,7 @@ import { resolveOmpExecutable } from "../runtime/omp-executable.js";
 import { scanOpenCodeAuto } from "../runtime/opencode-executable.js";
 import { finishScan } from "../runtime/executable-scan.js";
 import { createHash, randomUUID } from "node:crypto";
-import { open, rename, unlink } from "node:fs/promises";
+import { open, unlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { withFileMutex } from "../state/file-mutex.js";
@@ -48,6 +48,7 @@ import {
 } from "../host-cli/engine-discovery.js";
 import { refreshWindowsRegistryPath } from "../runtime/windows-registry-path.js";
 import { HubError } from "./store.js";
+import { rename } from "../state/rename.js";
 
 export type EngineDiscoveryOptions = {
   forceRefresh?: boolean;

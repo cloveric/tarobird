@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, open, readdir, rename, rm, stat, type FileHandle } from "node:fs/promises";
+import { mkdir, open, readdir, rm, stat, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import type { EngineSideAttachment } from "../codex/adapter.js";
 import type { SideAttachmentRef } from "../client-protocol/side.js";
 import { detectImageMediaType } from "../runtime/image-media.js";
 import { SideSessionError } from "./side-sessions.js";
+import { rename } from "../state/rename.js";
 
 /** Characters of attachment text inlined into one side question. */
 export const SIDE_INLINE_TEXT_LIMIT = 100_000;

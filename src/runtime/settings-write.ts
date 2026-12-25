@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { open, rename, unlink, writeFile } from "node:fs/promises";
+import { open, unlink, writeFile } from "node:fs/promises";
+import { rename } from "../state/rename.js";
 
 export type SettingsWriteCancellation = {
   signal?: AbortSignal;

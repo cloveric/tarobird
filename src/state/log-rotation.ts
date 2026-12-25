@@ -1,5 +1,6 @@
-import { stat, rename, readdir, unlink } from "node:fs/promises";
+import { stat, readdir, unlink } from "node:fs/promises";
 import path from "node:path";
+import { rename } from "./rename.js";
 
 export interface RotateOptions {
   maxBytes: number;

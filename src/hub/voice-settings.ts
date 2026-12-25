@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { access, lstat, realpath, stat, open, rename, unlink } from "node:fs/promises";
+import { access, lstat, realpath, stat, open, unlink } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
@@ -7,6 +7,7 @@ import { withFileMutex } from "../state/file-mutex.js";
 import { readHostVoicePolicy, voicePolicyFile, legacyVoiceMode, VoicePolicyReadError, type HostVoicePolicy } from "../runtime/voice-policy.js";
 import { readIntegrationEnvironment } from "../runtime/integration-environment.js";
 import { voiceSettingsUpdateSchema, type VoiceSettingsState, type VoiceSettingsUpdate } from "../client-protocol/voice-settings.js";
+import { rename } from "../state/rename.js";
 
 export class VoiceSettingsError extends Error {
   constructor(readonly code: string, readonly status = 409) { super(code); }

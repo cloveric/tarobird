@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants as fsConstants, readFileSync, statSync } from "node:fs";
-import { open, rename, stat, unlink } from "node:fs/promises";
+import { open, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
@@ -16,6 +16,7 @@ import {
 } from "../client-protocol/custom-agents.js";
 import { killProcessTree } from "../codex/process-tree.js";
 import { resolveEngineExecutable } from "./engine-process.js";
+import { rename } from "../state/rename.js";
 
 export class CustomAgentsReadError extends Error {
   constructor(message = "custom_agents_unavailable") {

@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { open, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { open, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { permissionErrorSchema, permissionPatchSchema, type PermissionSettings } from "../client-protocol/permissions.js";
 import { applyPermission, currentPermission, defaultPermission, permissionOptions, permissionRuntime } from "../state/permission-options.js";
 import { ConfigFileSchema, type ConfigFile } from "../state/config-file-schema.js";
 import { withFileMutex } from "../state/file-mutex.js";
 import { type InstanceEngine } from "../state/instance-config.js";
+import { rename } from "../state/rename.js";
 
 async function readConfig(file: string): Promise<ConfigFile> {
   // A settings picker must never repair/reset a damaged config or expose its secrets.

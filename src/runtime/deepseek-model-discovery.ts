@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DeepSeekDesktopSourceError, resolveDeepSeekConfigHome } from "./deepseek-config-source.js";
@@ -15,6 +15,7 @@ import { deepseekParentGuardEnvironment } from "../codex/deepseek-parent-guard.j
 import { executableSignature, spawnEngine } from "./engine-process.js";
 import { resolveDeepSeekExecutable } from "./deepseek-executable.js";
 import { modelDiscoveryEnabled } from "./cli-model-discovery.js";
+import { rename } from "../state/rename.js";
 
 // Background and legacy reads keep the short budget.
 export const DEEPSEEK_CATALOG_PASSIVE_DEADLINE_MS = 7000;
