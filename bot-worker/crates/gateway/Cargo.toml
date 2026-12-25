@@ -1,0 +1,56 @@
+[package]
+name = "tb-gateway"
+description = "The TaroBird Bot worker: Hub connection, App tools and the program itself"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+saphyr-parser.workspace = true
+tb-engine-pi.workspace = true
+tb-engine-deepseek.workspace = true
+tb-engine-codex.workspace = true
+tb-cards.workspace = true
+tb-bus.workspace = true
+tb-core.workspace = true
+tb-delivery.workspace = true
+tb-config.workspace = true
+tb-locale.workspace = true
+tb-core-api.workspace = true
+tb-engine-api.workspace = true
+tb-engine-kit.workspace = true
+tb-js.workspace = true
+tb-media.workspace = true
+tb-protocol.workspace = true
+tb-runtime.workspace = true
+tb-state.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+indexmap.workspace = true
+oxc_allocator.workspace = true
+oxc_ast.workspace = true
+oxc_ast_visit.workspace = true
+oxc_parser.workspace = true
+oxc_semantic.workspace = true
+oxc_span.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_Security"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

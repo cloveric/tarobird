@@ -467,6 +467,17 @@
       "location": "client/src-desktop-core/, client/src-desktop-native/, client/src-desktop-updater/, client/src-tauri/"
     },
     {
+      "id": "bot-worker-rust-crates",
+      "name": "Native Bot Worker Crates (Tokio, Hyper, Rustls, rusqlite/SQLite, ICU4X, Oxc, etc.; see complete notices)",
+      "category": "desktop",
+      "repository": "https://crates.io/",
+      "version": "bot-worker/Cargo.lock",
+      "license": "MIT / Apache-2.0 / BSD-3-Clause / ISC / Zlib / Unicode-3.0 (per crate)",
+      "licenseFile": "third-party/licenses/bot-worker-crates.txt",
+      "usage": "Rust crates linked into the native Bot worker (tarobot-worker) of the desktop Host",
+      "location": "bot-worker/Cargo.lock"
+    },
+    {
       "id": "android-okhttp",
       "name": "OkHttp",
       "category": "android",

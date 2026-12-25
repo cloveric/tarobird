@@ -2,6 +2,7 @@
 // control IPC, engine launch, authenticated HTTP/WS and supervised worker restore.
 // Synthetic CLI only; no model account, credentials or existing user state.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, readFile, chmod, rm } from 'node:fs/promises';
@@ -19,6 +20,7 @@ const { deviceProof } = await load('hub/auth.js');
 const { desktopControllerChallengeSchema, desktopControllerProofText } = await load('hub/local-controller.js');
 const { spawnEngine } = await load('runtime/engine-process.js');
 const { HubStore } = await load('hub/store.js');
+const { chosenWorker, findNativeWorker } = await load('hub/worker-process.js');
 const { blocksText } = await load('client-protocol/index.js');
 const { WebSocket } = createRequire(path.join(root, 'package.json'))('ws');
 const temporary = await mkdtemp(path.join(process.env.TAROBOT_ACCEPTANCE_TMPDIR || (process.platform === 'darwin' ? '/tmp' : os.tmpdir()), 'tb-host-'));
@@ -39,6 +41,11 @@ process.env.PATH = [bin, path.dirname(process.execPath), process.env.PATH].join(
 process.env.CODEX_HOME = path.join(temporary, 'codex');
 const until = async check => { const deadline = Date.now() + 20000; while (!await check()) { if (Date.now() > deadline) throw new Error('host_smoke_timeout'); await new Promise(resolve => setTimeout(resolve, 50)); } };
 let socket, store;
+// The packaged Host runs its Bots with the native worker, then once more with
+// the Node.js one, which continues with the files the native one left.
+delete process.env.TAROBOT_BOT_WORKER; delete process.env.TAROBOT_WORKER_BINARY;
+const nativeWorker = findNativeWorker(entry, process.env); assert.ok(nativeWorker, 'native Bot worker is not packaged');
+execFileSync(nativeWorker, ['--version'], { stdio: 'ignore', windowsHide: true });
 try {
   const args = ['two words', 'foo&bar', '%PATH%', '中文', 'quote"inside'];
   const child = spawnEngine(command, ['--arguments', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -85,10 +92,21 @@ try {
   // Resume must retain the host identity, device, Bot and conversation.
   const previousKey = host.publicKey; host = await desktopHost('resume', directory, entry); assert.equal(host.publicKey, previousKey); assert.equal(host.hostName, hostName);
   await connect(); store = await HubStore.open(directory);
-  await until(async () => (await store.bots('owner')).find(value => value.id === bot.id)?.online === 1);
-  socket.send(JSON.stringify({ v: 1, type: 'message.send', clientMsgId: 'windows_message', conversationId: conversation.id, text: 'Fixture request', attachments: [] }));
-  await until(async () => (await store.snapshot('owner', conversation.id)).messages.some(message => message.authorType === 'bot' && blocksText(message.blocks).includes('WINDOWS_HOST_REPLY_OK')));
-  console.log(JSON.stringify({ platform: process.platform, arch: process.arch, package: root, engineArgumentRoundtrip: true, privatePipes: true, authenticatedPairing: true, botCreation: true, fixtureReply: true, hostRestore: true, hostNameRetained: true }));
+  const replies = async () => (await store.snapshot('owner', conversation.id)).messages.filter(message => message.authorType === 'bot' && blocksText(message.blocks).includes('WINDOWS_HOST_REPLY_OK')).length;
+  const ask = async (clientMsgId, count) => {
+    await until(async () => (await store.bots('owner')).find(value => value.id === bot.id)?.online === 1);
+    socket.send(JSON.stringify({ v: 1, type: 'message.send', clientMsgId, conversationId: conversation.id, text: 'Fixture request', attachments: [] }));
+    await until(async () => await replies() === count);
+  };
+  assert.equal(chosenWorker(directory, bot.id, process.env), 'native');
+  await ask('windows_message', 1);
+  assert.deepEqual(await store.db.all("SELECT * FROM audit_log WHERE kind='bot.worker_fallback'"), [], 'the native Bot worker did not serve the Bot');
+  socket.terminate(); socket = undefined; await store.db.close(); store = undefined;
+  await hubServiceCommand('stop', directory, entry);
+  await writeFile(path.join(directory, 'worker-runtime.json'), JSON.stringify({ bots: { [bot.id]: 'node' } }));
+  host = await desktopHost('resume', directory, entry); await connect(); store = await HubStore.open(directory);
+  await ask('windows_message_node', 2);
+  console.log(JSON.stringify({ platform: process.platform, arch: process.arch, package: root, engineArgumentRoundtrip: true, privatePipes: true, authenticatedPairing: true, botCreation: true, fixtureReply: true, nativeWorker: true, nodeWorkerContinues: true, hostRestore: true, hostNameRetained: true }));
 } finally {
   socket?.terminate(); await store?.db.close();
   await desktopHost('stop', directory, entry).catch(() => undefined);

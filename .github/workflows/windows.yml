@@ -74,7 +74,9 @@ jobs:
           targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: client/src-tauri -> target
+          workspaces: |
+            client/src-tauri -> target
+            bot-worker -> target
       - name: Install NSIS
         shell: pwsh
         run: |

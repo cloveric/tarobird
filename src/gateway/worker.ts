@@ -34,6 +34,8 @@ export async function createGatewayBridge(env: EnvSource) {
  return { stateDir: config.stateDir, bridge };
 }
 
+const ignoreLogFailure = () => undefined;
+
 /** Standalone App worker. Shared runtime comes from core; all transport and
  * lifecycle capabilities belong to the App Gateway and its Hub supervisor. */
 export async function runGatewayWorker(argv: string[]): Promise<void> {
@@ -179,6 +181,9 @@ export async function runGatewayWorker(argv: string[]): Promise<void> {
     idleWatch.want(true);
     if (request.data.requestId) sendReceipt({ type: "restart.queued", requestId: request.data.requestId, pid: process.pid }, true);
   };
+  // After the Hub was killed nobody reads the log. EPIPE must not end the worker
+  // before it has stopped its engines; it stays for lines written on the way out.
+  if (!process.stderr.listeners("error").includes(ignoreLogFailure)) process.stderr.on("error", ignoreLogFailure);
   process.once("SIGINT", stop); process.once("SIGTERM", stop); process.once("disconnect", stop); process.on("message", message);
   sendReceipt({ type: "restart.manual.capable", pid: process.pid });
   let channel: Awaited<ReturnType<typeof attachGateway>> | undefined; let scheduler: CronScheduler | undefined; let alive: ReturnType<typeof setInterval> | undefined;

@@ -19,7 +19,7 @@ import { applyPermission, currentPermission, defaultPermission, permissionOption
 import { isRunActive, runSummarySchema } from "../client-protocol/run.js";
 import { antigravityEffortChoices, preferredAntigravityModel, type AntigravityModel } from "../codex/antigravity-models.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { fork, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { lstat, mkdir, readFile, rmdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -51,6 +51,7 @@ import { appendServiceLifecycleEventSync } from "../runtime/service-lifecycle-lo
 import { GatewayReceipts } from "../gateway/receipts.js";
 import { drainCancelledSchema, drainStatusReceiptSchema, manualRestartCapabilitySchema, manualRestartReceiptSchema, restartQueuedSchema, workerCliBindingSchema, workerCliNotReadySchema, type DrainBlocker, type ManualRestartReceipt, type ManualRestartRequest } from "../gateway/control.js";
 import type { BotRestartStatus } from "../client-protocol/bot-restart.js";
+import { bringsNativeWorker, chosenWorker, findNativeWorker, isTransientSpawnError, NATIVE_WORKER_LOCKED, NATIVE_WORKER_UNSUPPORTED, startWorker } from "./worker-process.js";
 
 export { createBotSchema, type CreateBotInput, type BotCatalog } from "../client-protocol/bots.js";
 type Managed = { bot_id: string; owner_id: string; request_id: string; specification_json: string };
@@ -61,6 +62,8 @@ type DeepSeekCreationCheck = { catalog: CachedModelCatalog; signal: AbortSignal 
 type DeepSeekCreationProbe = { probe: () => Promise<CachedModelCatalog | undefined>; signal: AbortSignal };
 export interface BotManagerOptions {
   entrypoint: string;
+  /** The native Bot worker; found beside the entrypoint unless given. `null` keeps every Bot on Node. */
+  nativeWorker?: string | null;
   env?: NodeJS.ProcessEnv;
   engineSettings?: HubEngineSettings;
   customAgents?: HubCustomAgents;
@@ -156,6 +159,11 @@ export class BotManager {
   private cliUpdateRespawn = new Map<string, string | null>();
   private cliRespawnWait = new Map<string, { fingerprint: string | null; observedAt: number }>();
   private knownCliBots = new Set<string>();
+  private nativeChildren = new WeakSet<ChildProcess>();
+  private nativeFailures = new Map<string, number[]>();
+  /** Bots this Hub moved back to the Node worker; forgotten when the Hub restarts. */
+  private nativeRefused = new Set<string>();
+  private nativeMissing = new Set<string>();
   private restartTasks = new Set<Promise<RestartResult>>();
   private readonly cliWatcher: EngineCliWatcher;
   private readonly cliWatchEnabled: boolean;
@@ -641,6 +649,37 @@ export class BotManager {
     if (existing && existing.secret_hash !== hashSecret(secret)) throw new HubError("bot_key_mismatch", 409);
     return secret;
   }
+  /** The native worker for this Bot, or undefined for the Node worker. */
+  private nativeWorkerFor(botId: string, env: NodeJS.ProcessEnv): string | undefined {
+    if (this.options.nativeWorker === null || this.nativeRefused.has(botId) || chosenWorker(this.directory, botId, env) !== "native") return;
+    const found = this.options.nativeWorker ?? findNativeWorker(this.options.entrypoint, env);
+    // A program that was removed or lost its permission. It is looked for again
+    // at the next start; the note is written once.
+    if (found) this.nativeMissing.delete(botId);
+    else if (!this.nativeMissing.has(botId) && bringsNativeWorker(this.options.entrypoint, env)) {
+      this.nativeMissing.add(botId); this.noteFallback(botId, null, "missing");
+    }
+    return found;
+  }
+  /** Moves a Bot back to the Node worker when the native one declines it or
+   * keeps failing. The old process has exited and released the instance lock,
+   * so the two never run for one Bot together. */
+  private noteNativeExit(botId: string, child: ChildProcess, code: number | null, startError?: Error): boolean {
+    if (code === 75 || code === 0 || code === NATIVE_WORKER_LOCKED || isTransientSpawnError(startError)) return false;
+    const now = Date.now(), unsupported = child.pid === undefined || code === NATIVE_WORKER_UNSUPPORTED;
+    const failures = [...(this.nativeFailures.get(botId) ?? []).filter(at => at >= now - DEFAULT_UNCLEAN_BOOT_WINDOW_MS && at <= now), now];
+    this.nativeFailures.set(botId, failures);
+    if (!unsupported && failures.length < 3) return false;
+    this.refuseNative(botId, code, unsupported ? "unsupported" : "failures");
+    return true;
+  }
+  private refuseNative(botId: string, code: number | null, reason: "unsupported" | "failures"): void {
+    this.nativeRefused.add(botId); this.nativeFailures.delete(botId);
+    this.noteFallback(botId, code, reason);
+  }
+  private noteFallback(botId: string, code: number | null, reason: "unsupported" | "failures" | "missing"): void {
+    void this.store.audit("bot.worker_fallback", null, { botId, exitCode: code ?? -1, reason }).catch(() => undefined);
+  }
   private launch(botId: string): ChildProcess | undefined {
     if (this.stopping || this.draining || this.deleted.has(botId) || this.children.has(botId)) return;
     let env: NodeJS.ProcessEnv;
@@ -671,7 +710,19 @@ export class BotManager {
     const childEnv: NodeJS.ProcessEnv = { ...env, TAROBOT_CLI_ENTRYPOINT: this.options.entrypoint, TAROBOT_NODE_EXECUTABLE: process.execPath, TAROBOT_HOST_DIR: this.directory, TAROBOT_INSTANCE: botId, TAROBOT_STATE_DIR: stateDir };
     if (requireCliReady) childEnv.TAROBOT_REQUIRE_CLI_READY = "1";
     else delete childEnv.TAROBOT_REQUIRE_CLI_READY;
-    const child = fork(this.options.entrypoint, ["gateway", "run", "--state-dir", stateDir, "--bot-id", botId, "--hub-url", this.instanceUrl().replace(/^http/, "ws") + "/instance"], { env: childEnv, execArgv: [], ...{ windowsHide: true }, stdio: ["ignore", "ignore", "pipe", "ipc"] });
+    const nativeWorker = this.nativeWorkerFor(botId, env);
+    const program = { entrypoint: this.options.entrypoint, env: childEnv, args: ["gateway", "run", "--state-dir", stateDir, "--bot-id", botId, "--hub-url", this.instanceUrl().replace(/^http/, "ws") + "/instance"] };
+    let child: ChildProcess;
+    try {
+      child = startWorker({ ...program, nativeWorker });
+      if (nativeWorker) this.nativeChildren.add(child);
+    } catch (error) {
+      // Node throws for a damaged program or one of another processor instead
+      // of reporting it as an event. Nothing was started then.
+      if (!nativeWorker) throw error;
+      if (!isTransientSpawnError(error)) this.refuseNative(botId, null, "unsupported");
+      child = startWorker(program);
+    }
     if (isCliUpdateRespawn) this.cliRespawnUnconfirmed.add(child);
     this.children.set(botId, child);
     this.cliWatcher.track(botId, child, botEngine, botLaunchEnv, launchSnapshot);
@@ -716,7 +767,7 @@ export class BotManager {
     child.stderr?.on("data", (chunk: Buffer) => log.write(chunk));
     child.stderr?.once("close", () => log.end());
     let finished = false;
-    const exit = (code: number | null) => {
+    const exit = (code: number | null, startError?: Error) => {
       if (finished) return; finished = true;
       child.off("message", onWorkerCli);
       this.cliWatcher.untrack(botId, child);
@@ -743,9 +794,10 @@ export class BotManager {
           this.cliRespawnWait.set(botId, { fingerprint: null, observedAt: Date.now() });
         }
       }
+      const fellBack = this.nativeChildren.has(child) && this.noteNativeExit(botId, child, code, startError);
       if (this.draining) return;
       const now = Date.now();
-      const failures = code === 75 ? [] : [...(this.failures.get(botId) ?? []).filter((at) => at >= now - DEFAULT_UNCLEAN_BOOT_WINDOW_MS && at <= now), now];
+      const failures = code === 75 || fellBack ? [] : [...(this.failures.get(botId) ?? []).filter((at) => at >= now - DEFAULT_UNCLEAN_BOOT_WINDOW_MS && at <= now), now];
       this.failures.set(botId, failures); const attempts = failures.length;
       // A transient lock/disk/startup failure must not strand a Bot forever.
       // Keep the crash-loop guard, but probe slowly after the fast retry budget.
@@ -760,7 +812,7 @@ export class BotManager {
     child.on("error", error => {
       // IPC send/kill errors can occur while the process is still alive. Keep
       // ownership until exit; only a failed spawn (no PID) is already terminal.
-      if (!child.pid) { log.write(`${error.message}\n`); exit(null); }
+      if (!child.pid) { log.write(`${error.message}\n`); exit(null, error); }
       else void this.store.audit("bot.worker_error", null, { botId, pid: child.pid }).catch(() => undefined);
     });
     child.once("exit", (code) => exit(code));
@@ -1130,7 +1182,7 @@ export class BotManager {
       this.deleted.add(botId); this.settingsBlocked.delete(botId); this.restartAttempts.delete(botId);
       this.cliUpdateRespawn.delete(botId); this.cliRespawnWait.delete(botId); this.knownCliBots.delete(botId);
       const timer = this.timers.get(botId); if (timer) clearTimeout(timer); this.timers.delete(botId);
-      this.failures.delete(botId);
+      this.failures.delete(botId); this.nativeFailures.delete(botId); this.nativeRefused.delete(botId);
       // Publish revocation before stopping: new inputs cannot reach this worker.
       await this.changed(botId).catch(() => undefined);
       const child = this.children.get(botId);
@@ -1160,7 +1212,8 @@ export class BotManager {
     await this.engineSettings.close();
     await this.tail; await this.drainTail;
     await Promise.all([...this.children.values()].map((child) => new Promise<void>((resolve) => {
-      if (child.exitCode !== null || child.signalCode !== null) { resolve(); return; }
+      // Still owned: the end of a native worker is reported after its last message.
+      if (child.exitCode !== null || child.signalCode !== null) { child.once("exit", () => resolve()); return; }
       const timer = setTimeout(() => {
         // A wedged worker cannot finish its own engine cleanup; take its tree.
         // The owned handle is SIGKILLed on its own timer, so a missing or hung

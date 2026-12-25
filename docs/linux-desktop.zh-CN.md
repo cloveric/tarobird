@@ -15,7 +15,7 @@ TaroBird 以两种方式支持 Linux：
 
 - **Linux x86_64** 或 **Linux arm64（`aarch64`）** 构建环境。支持在目标架构上原生构建。在 x64 Linux 上交叉构建 `linux-arm64` 时，需要为 Cargo/Rust 配置 `aarch64` C 编译器与链接器，例如 `aarch64-linux-gnu-gcc`。
 - **Node.js 24**（见 `.nvmrc`）与 **npm**
-- **Rust 1.90+**（`cargo` / `rustc`）及标准 C 链接器（`cc`），用于构建两个 Rust 辅助 crate（`tarobot-desktop-core` 与 `tarobot-desktop-native`）。Linux 构建**不**编译 `src-tauri`，因此无需安装 GTK3 / WebKit2GTK 开发头文件。
+- **Rust 1.98+**（`cargo` / `rustc`）及标准 C 编译器和链接器（`cc`），用于构建原生 Bot 后台（`bot-worker/`）和两个 Rust 辅助 crate（`tarobot-desktop-core` 与 `tarobot-desktop-native`）。Linux 构建**不**编译 `src-tauri`，因此无需安装 GTK3 / WebKit2GTK 开发头文件。
 - `PATH` 中可用的 **`appimagetool`**（或设置 `APPIMAGETOOL=/path/to/appimagetool`）用于产出 `.AppImage`。如仅需通用 `tar.gz` 目录，可传入 `--no-appimage`。
 - **无需任何签名密钥。**
 

@@ -26,6 +26,19 @@ it("bounds in-process waits without entering timed-out work or bypassing the own
   } finally { release(); await owner; await rm(dir, { recursive: true, force: true }); }
 });
 
+it("is free again when its caller has the answer", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "file-mutex-free-")), target = path.join(dir, "state.json");
+  let waits = 0;
+  try {
+    for (let turn = 0; turn < 20; turn++) {
+      await withFileMutex(target, async () => {});
+      await withFileMutex(target, async () => { throw new Error("expected"); }, { onWait: () => { waits++; } }).catch(() => undefined);
+      await withFileMutex(target, async () => {}, { onWait: () => { waits++; } });
+    }
+    expect(waits).toBe(0);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 const require = createRequire(import.meta.url);
 const tsxCliPath = require.resolve("tsx/cli");
 const repoRoot = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..");

@@ -15,7 +15,7 @@ Per-distro packages (`.deb`, `.rpm`, AUR, Flatpak) are not produced directly; di
 
 - **Linux x86_64** or **Linux arm64 (`aarch64`)** build machine. Native builds on the target architecture are supported; cross-building `linux-arm64` from an `x64` Linux machine requires an `aarch64` C compiler and linker (for example `aarch64-linux-gnu-gcc`) configured for Cargo/Rust.
 - **Node.js 24** (`.nvmrc`) and **npm**
-- **Rust 1.90+** (`cargo` / `rustc`) and a standard C linker (`cc`) for the two Rust helper crates (`tarobot-desktop-core` and `tarobot-desktop-native`). Linux builds do **not** compile `src-tauri`, so GTK3 / WebKit2GTK development headers are **not** required to build.
+- **Rust 1.98+** (`cargo` / `rustc`) and a standard C compiler and linker (`cc`) for the native Bot worker (`bot-worker/`) and the two Rust helper crates (`tarobot-desktop-core` and `tarobot-desktop-native`). Linux builds do **not** compile `src-tauri`, so GTK3 / WebKit2GTK development headers are **not** required to build.
 - **`appimagetool`** on `PATH` (or `APPIMAGETOOL=/path/to/appimagetool`) to emit the `.AppImage`. Pass `--no-appimage` if you only need the generic `tar.gz` directory.
 - **No signing keys** are required.
 

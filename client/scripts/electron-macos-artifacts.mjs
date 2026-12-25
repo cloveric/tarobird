@@ -40,6 +40,7 @@ export async function verifyElectronMac(app, { team, production = false, arch, s
     const required = [
       'Contents/MacOS/tarocub-client',
       'Contents/Resources/host/node',
+      `Contents/Resources/host/dist/native/darwin-${arch}/tarobot-worker`,
       'Contents/Resources/native/tarobot-desktop-core',
       'Contents/Resources/native/tarobot-desktop-native.node',
     ];

@@ -1,0 +1,709 @@
+//! `src/codex/custom-acp-adapter.ts`: the host-local generic ACP stdio adapter
+//! (#339).
+//!
+//! Speaks JSON-RPC 2.0 NDJSON over stdio (`initialize`, `session/new`,
+//! `session/load`, `session/prompt`, `session/update`, `session/cancel`,
+//! `session/request_permission`) without requiring a built-in engine adapter.
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use async_trait::async_trait;
+use indexmap::IndexMap;
+use tb_config::instance_config::{ReadOptions, read_validated_config_file};
+use tb_engine_api::errors::turn_cancelled;
+use tb_engine_api::*;
+use tb_engine_kit::custom_acp_agents::{
+    SUPPORTED_ACP_PROTOCOL_VERSION, StoredCustomAgent, Utf8LineDecoder, is_valid_acp_json_rpc_response, parse_acp_initialize_capabilities,
+};
+use tb_engine_kit::engine_timeouts::ENGINE_DEFAULT_TURN_TIMEOUT_MS;
+use tb_engine_kit::turn_instructions::prepend_private_turn_instructions;
+use tb_engine_kit::{
+    ChildProcess, Env, Exit, KillOptions, Platform, Signal, SpawnOptions, TextTail, child, kill_process_tree, paths, resolve_engine_executable,
+};
+use tb_js::json::{Map, ValueExt, parse, stringify};
+use tb_js::string::{tail16, trim};
+use tb_js::timer::{Timer, set_timeout};
+use tb_js::{Deferred, JsError, Promise, Res, Value, bail, json, obj, re, spawn};
+use tb_protocol::approval_mode::{ApprovalMode, resolve_approval_mode_for_engine};
+
+use crate::js_values::{first, non_empty_string};
+
+#[cfg(all(test, unix))]
+mod tests;
+
+const REQUEST_TIMEOUT_MS: u64 = 15_000;
+const STDERR_TAIL_CHARS: usize = 2048;
+const KILL_GRACE_MS: u64 = 150;
+
+pub const ACP_RPC_ERROR: &str = "AcpRpcError";
+
+/// `new AcpRpcError(message, { code, data, isTimeout })`
+fn acp_rpc_error(message: impl Into<String>) -> JsError {
+    JsError::class(&[ACP_RPC_ERROR], message)
+}
+
+#[derive(Clone, Default)]
+pub struct CustomAcpAdapterOptions {
+    pub child_env: Option<Env>,
+    pub config_path: Option<String>,
+    pub workspace_path: Option<String>,
+    pub turn_timeout_ms: Option<u64>,
+    pub model: Option<String>,
+}
+
+struct PendingRpc {
+    done: Deferred<Value>,
+    /// Cleared when the entry is dropped.
+    _timer: Option<Timer>,
+}
+
+struct ActiveTurn {
+    text: RefCell<String>,
+    on_progress: Option<Rc<dyn Fn(&str)>>,
+    on_engine_event: Option<EventSink>,
+    on_approval_request: Option<ApprovalHandler>,
+    approval_mode: ApprovalMode,
+    abort_signal: Option<tb_js::AbortSignal>,
+}
+
+impl ActiveTurn {
+    /// Handed over at once and not waited for.
+    fn emit(&self, event: EngineStreamEvent) {
+        if let Some(receive) = &self.on_engine_event {
+            drop(receive(event));
+        }
+    }
+}
+
+struct Inner {
+    agent: StoredCustomAgent,
+    options: CustomAcpAdapterOptions,
+    child: RefCell<Option<ChildProcess>>,
+    stdout_decoder: RefCell<Utf8LineDecoder>,
+    stderr_tail: RefCell<TextTail>,
+    next_rpc_id: Cell<i64>,
+    pending_rpcs: RefCell<IndexMap<i64, PendingRpc>>,
+    /// `CustomAgentCapabilities` once the agent has answered `initialize`.
+    initialized: RefCell<Option<Promise<Value>>>,
+    live_sessions: RefCell<HashMap<String, String>>,
+    applied_session_models: RefCell<HashMap<String, String>>,
+    active_turns: RefCell<HashMap<String, Rc<ActiveTurn>>>,
+    destroyed: Cell<bool>,
+}
+
+#[derive(Clone)]
+pub struct CustomAcpAdapter(Rc<Inner>);
+
+fn is_object_like(value: &&Value) -> bool {
+    value.is_object() || value.is_array()
+}
+
+/// Whether the agent said that the session itself is gone, so that a new one
+/// may take its place.
+fn is_unrecoverable_missing_session_error(error: &JsError, session_id: &str) -> bool {
+    if !error.is(ACP_RPC_ERROR) || error.get("isTimeout").is_some() {
+        return false;
+    }
+    let code = error.get("code").and_then(|code| code.as_i64());
+    // Standard JSON-RPC errors (-32700..-32603) and ACP auth (-32000) / request-cancelled (-32800)
+    // MUST preserve the bound session rather than silently rebinding to a fresh session.
+    if matches!(code, Some(-32700 | -32600 | -32601 | -32602 | -32603 | -32000 | -32800)) {
+        return false;
+    }
+    let message = error.message();
+    if re!(
+        r"\b(cancel(?:led|ed)?|abort(?:ed)?|unauthori[sz]ed|unauthenticated|forbidden|auth|token|timeout|timed\s+out|unavailable|storage|database|busy|temporary|transient|rate\s*limit|internal\s+error|method\s+not\s+found|file\s+not\s+found|path\s+not\s+found|directory\s+not\s+found|enoent)\b",
+        "i"
+    )
+    .test(message)
+    {
+        return false;
+    }
+    let data = error.get("data");
+    if let Some(data) = data.as_ref().filter(|data| data.is_object()) {
+        let text = |key: &str| data.str_prop(key);
+        // If error.data identifies a DIFFERENT session/resource ID, never rebind the requested session!
+        let ids = ["sessionId", "session_id", "resourceId"];
+        let mut named = ids.iter().filter_map(|key| non_empty_string(data.prop(key))).peekable();
+        let names_one = named.peek().is_some();
+        if named.any(|id| id != session_id) {
+            return false;
+        }
+        let session_uri = format!("session://{session_id}");
+        let uri = text("uri");
+        if uri.is_some_and(|uri| uri.starts_with("session://") && uri != session_uri) {
+            return false;
+        }
+        // If error.data points to a missing filesystem path/file/cwd rather than a session, preserve the bound session!
+        if ["path", "file", "filePath", "cwd", "dir", "directory"].iter().any(|key| non_empty_string(data.prop(key)).is_some()) {
+            return false;
+        }
+        if uri.is_some_and(|uri| uri.starts_with("file://") || uri.starts_with('/')) {
+            return false;
+        }
+        if text("resourceType").is_some_and(|kind| kind.to_lowercase() != "session") {
+            return false;
+        }
+        if text("resource").is_some_and(|resource| resource.to_lowercase() != "session" && resource != session_id) {
+            return false;
+        }
+        // Only treat -32002 (Resource not found) with matching session identity/type as missing session.
+        let is_this_session = ids.iter().any(|key| text(key) == Some(session_id))
+            || uri.is_some_and(|uri| uri == session_id || uri == session_uri)
+            || (!names_one && (text("resourceType") == Some("session") || text("resource") == Some("session")));
+        if code == Some(-32002) && is_this_session {
+            return true;
+        }
+    }
+    // Never match bare "not found" (which conflates file/method/resource errors); require explicit session wording.
+    re!(r"\b(session\s+not\s+found|unknown\s+session|no\s+such\s+session|session\s+does\s+not\s+exist|session\s+expired|missing\s+session)\b", "i")
+        .test(message)
+}
+
+fn extract_text(update: &Value) -> String {
+    if let Some(text) = update.str_prop("text") {
+        return text.to_owned();
+    }
+    match update.prop("content") {
+        Some(Value::Array(blocks)) => blocks.iter().filter_map(|block| block.str_prop("text")).collect(),
+        Some(content) => content.str_prop("text").unwrap_or_default().to_owned(),
+        None => String::new(),
+    }
+}
+
+/// What the agent may be told about a permission request.
+struct PermissionOptions<'a> {
+    options: Vec<&'a Value>,
+}
+
+impl<'a> PermissionOptions<'a> {
+    fn of(params: &'a Value) -> Self {
+        Self { options: params.arr_prop("options").into_iter().flatten().filter(is_object_like).collect() }
+    }
+
+    /// Strict exact-kind lookup: never widen an owner's one-time approval to
+    /// allow_always and never fall back to unknown option kinds.
+    fn of_kind(&self, kind: &str) -> Vec<(&'a Value, &'a str)> {
+        let options = self.options.iter().filter(|option| option.str_prop("kind") == Some(kind));
+        options.filter_map(|option| Some((*option, option.str_prop("optionId").filter(|id| !id.is_empty())?))).collect()
+    }
+
+    fn first(&self, kind: &str) -> Option<&'a str> {
+        self.of_kind(kind).first().map(|(_, id)| *id)
+    }
+
+    /// `(optionId, name)`. Only expose persistent `allow_always` when the
+    /// Agent offers ONE unambiguous persistent option with a non-empty
+    /// descriptive name so the approval card can show the exact option name
+    /// and scope. If multiple persistent options exist or no name is provided,
+    /// omit the persistent option instead of silently picking the first one
+    /// (#339).
+    fn unique_allow_always(&self) -> Option<(&'a str, &'a str)> {
+        match self.of_kind("allow_always")[..] {
+            [(option, id)] => Some((id, non_empty_string(option.prop("name"))?)),
+            _ => None,
+        }
+    }
+
+    fn deny(&self) -> Value {
+        select(self.first("reject_once").or_else(|| self.first("reject_always")))
+    }
+}
+
+fn select(option_id: Option<&str>) -> Value {
+    match option_id {
+        Some(id) => json!({ "outcome": "selected", "optionId": id }),
+        None => json!({ "outcome": "cancelled" }),
+    }
+}
+
+impl CustomAcpAdapter {
+    pub fn new(agent: StoredCustomAgent, options: CustomAcpAdapterOptions) -> Self {
+        Self(Rc::new(Inner {
+            agent,
+            options,
+            child: RefCell::default(),
+            stdout_decoder: RefCell::default(),
+            stderr_tail: RefCell::new(TextTail::new(STDERR_TAIL_CHARS)),
+            next_rpc_id: Cell::new(1),
+            pending_rpcs: RefCell::default(),
+            initialized: RefCell::default(),
+            live_sessions: RefCell::default(),
+            applied_session_models: RefCell::default(),
+            active_turns: RefCell::default(),
+            destroyed: Cell::new(false),
+        }))
+    }
+
+    async fn load_approval_mode(&self) -> ApprovalMode {
+        let Some(config_path) = &self.0.options.config_path else { return ApprovalMode::Normal };
+        match read_validated_config_file(config_path, ReadOptions::execution()).await {
+            Ok(config) => resolve_approval_mode_for_engine("custom-acp", config.get("approvalMode"), false),
+            Err(_) => ApprovalMode::Normal,
+        }
+    }
+
+    fn send_raw(&self, payload: &Value) -> Res {
+        let child = self.0.child.borrow().clone().filter(|child| child.stdio(0).is_some() && !child.killed());
+        let Some(child) = child else { bail!("Custom ACP agent \"{}\" is not running.", self.0.agent.name) };
+        drop(child.stdin().write(format!("{}\n", stringify(payload))));
+        Ok(())
+    }
+
+    /// `None` or zero: waits without a limit.
+    fn send_rpc(&self, method: &'static str, params: Value, timeout_ms: Option<u64>) -> Promise<Value> {
+        let id = self.0.next_rpc_id.replace(self.0.next_rpc_id.get() + 1);
+        let done = Deferred::new();
+        let timer = timeout_ms.filter(|ms| *ms > 0).map(|ms| {
+            let (owner, expired) = (Rc::downgrade(&self.0), done.clone());
+            set_timeout(ms, move || {
+                let Some(inner) = owner.upgrade() else { return };
+                let pending = inner.pending_rpcs.borrow_mut().shift_remove(&id);
+                expired.reject(acp_rpc_error(format!("Custom ACP agent \"{}\" timed out on {method}.", inner.agent.name)).with("isTimeout", true));
+                drop(pending);
+            })
+        });
+        self.0.pending_rpcs.borrow_mut().insert(id, PendingRpc { done: done.clone(), _timer: timer });
+        if let Err(error) = self.send_raw(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })) {
+            self.0.pending_rpcs.borrow_mut().shift_remove(&id);
+            done.reject(error);
+        }
+        done.promise()
+    }
+
+    fn fail_all_pending(&self, error: &JsError) {
+        let pending = std::mem::take(&mut *self.0.pending_rpcs.borrow_mut());
+        for (_, request) in pending {
+            request.done.reject(error.clone());
+        }
+    }
+
+    fn is_current(&self, child: &ChildProcess) -> bool {
+        self.0.child.borrow().as_ref().is_some_and(|current| current.same(child))
+    }
+
+    fn reset_process(&self) {
+        let inner = &self.0;
+        inner.child.borrow_mut().take();
+        inner.initialized.borrow_mut().take();
+        *inner.stdout_decoder.borrow_mut() = Utf8LineDecoder::new();
+        inner.live_sessions.borrow_mut().clear();
+        inner.applied_session_models.borrow_mut().clear();
+        let turns = std::mem::take(&mut *inner.active_turns.borrow_mut());
+        drop(turns);
+    }
+
+    /// The agent's process, started and greeted. Resolves with what it can do.
+    fn ensure_ready(&self, cwd: &str) -> Res<Promise<Value>> {
+        let agent = &self.0.agent;
+        if self.0.destroyed.get() {
+            bail!("Custom ACP adapter has been closed.");
+        }
+        let alive = self.0.child.borrow().as_ref().is_some_and(|child| !child.killed() && child.exit_code().is_none());
+        if let Some(initialized) = self.0.initialized.borrow().clone().filter(|_| alive) {
+            return Ok(initialized);
+        }
+
+        let env = self.0.options.child_env.clone().unwrap_or_else(Env::current);
+        let Some(executable) = resolve_engine_executable(&agent.executable, &env, Platform::current()) else {
+            bail!("Custom ACP agent \"{}\" executable not found: {}", agent.name, agent.executable);
+        };
+        let folder = chosen(agent.cwd.as_deref()).or(chosen(Some(cwd))).or(chosen(self.0.options.workspace_path.as_deref()));
+        let options = SpawnOptions { cwd: Some(folder.map_or_else(paths::cwd, str::to_owned)), env: Some(env), windows_hide: true, ..SpawnOptions::default() };
+        let child = child::spawn(&executable, &agent.args, options)?;
+        *self.0.child.borrow_mut() = Some(child.clone());
+        *self.0.stdout_decoder.borrow_mut() = Utf8LineDecoder::new();
+        *self.0.stderr_tail.borrow_mut() = TextTail::new(STDERR_TAIL_CHARS);
+        self.listen(&child);
+
+        let greeting = self.send_rpc(
+            "initialize",
+            json!({
+                "protocolVersion": SUPPORTED_ACP_PROTOCOL_VERSION,
+                "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
+                "clientInfo": { "name": "tarobird", "version": "1.7.0" },
+            }),
+            Some(REQUEST_TIMEOUT_MS),
+        );
+        let adapter = self.clone();
+        let initialized = Promise::start(async move {
+            let name = &adapter.0.agent.name;
+            let capabilities = greeting.await.and_then(|result| {
+                if !result.is_object() {
+                    bail!("Custom ACP agent \"{name}\" returned an invalid initialize response.");
+                }
+                parse_acp_initialize_capabilities(&result)?.ok_or_else(|| {
+                    JsError::new(format!(
+                        "Custom ACP agent \"{name}\" returned an unsupported ACP protocolVersion (only ACP v{SUPPORTED_ACP_PROTOCOL_VERSION} is supported)."
+                    ))
+                })
+            });
+            if capabilities.is_err() {
+                if adapter.is_current(&child) {
+                    adapter.reset_process();
+                }
+                drop(kill_process_tree(child.pid(), KillOptions { grace_ms: Some(KILL_GRACE_MS), ..KillOptions::default() }));
+            }
+            capabilities
+        });
+        if !initialized.is_settled() {
+            *self.0.initialized.borrow_mut() = Some(initialized.clone());
+        }
+        Ok(initialized)
+    }
+
+    fn listen(&self, child: &ChildProcess) {
+        let adapter = self.clone();
+        child.stderr().on_data(move |chunk| adapter.0.stderr_tail.borrow_mut().push(chunk));
+        let adapter = self.clone();
+        child.stdout().on_data(move |chunk| {
+            let lines = adapter.0.stdout_decoder.borrow_mut().push(chunk);
+            adapter.handle_stdout_lines(lines);
+        });
+        let adapter = self.clone();
+        child.stdout().on_end(move || {
+            let lines = adapter.0.stdout_decoder.borrow_mut().flush();
+            adapter.handle_stdout_lines(lines);
+        });
+        let (adapter, own) = (self.clone(), child.clone());
+        child.on_error(move |error| {
+            let name = &adapter.0.agent.name;
+            adapter.process_lost(&own, JsError::new(format!("Custom ACP agent \"{name}\" failed to start: {}", error.message())));
+        });
+        let (adapter, own) = (self.clone(), child.clone());
+        child.on_close(move |exit| {
+            let error = adapter.exit_error(exit);
+            adapter.process_lost(&own, error);
+        });
+    }
+
+    fn exit_error(&self, exit: Exit) -> JsError {
+        let code = exit.code.map_or_else(|| "null".to_owned(), |code| code.to_string());
+        let signal = exit.signal.map_or("null", Signal::name);
+        let stderr = self.0.stderr_tail.borrow();
+        let stderr = trim(stderr.text());
+        let tail = if stderr.is_empty() { String::new() } else { format!(" ({})", tail16(stderr, 240)) };
+        JsError::new(format!("Custom ACP agent \"{}\" exited (code={code}, signal={signal}){tail}", self.0.agent.name))
+    }
+
+    fn process_lost(&self, child: &ChildProcess, error: JsError) {
+        self.fail_all_pending(&error);
+        if self.is_current(child) {
+            self.reset_process();
+        }
+    }
+
+    fn handle_stdout_lines(&self, lines: Vec<String>) {
+        for line in lines {
+            let Ok(message) = parse(&line) else { continue };
+            if !message.is_object() {
+                continue;
+            }
+            // Response to one of our outgoing RPC calls
+            if let Some(id) = message.f64_prop("id").filter(|_| message.get("method").is_none()) {
+                let known = (id.fract() == 0.0).then(|| self.0.pending_rpcs.borrow_mut().shift_remove(&(id as i64))).flatten();
+                if let Some(request) = known {
+                    request.done.settle(self.read_response(&message));
+                }
+                continue;
+            }
+            if message.str_prop("jsonrpc") != Some("2.0") {
+                continue;
+            }
+            let Some(method) = message.str_prop("method") else { continue };
+            let params = first([message.get("params")]).cloned().unwrap_or_else(|| json!({}));
+            match message.get("id") {
+                // Inbound server-initiated request (e.g. session/request_permission)
+                Some(id) => spawn(self.clone().handle_inbound_request(id.clone(), method.to_owned(), params)),
+                // Notification (e.g. session/update)
+                None if method == "session/update" => self.handle_update(&params),
+                None => {}
+            }
+        }
+    }
+
+    fn read_response(&self, message: &Value) -> Res<Value> {
+        if !is_valid_acp_json_rpc_response(message) {
+            return Err(acp_rpc_error(format!(
+                "Custom ACP agent \"{}\" returned an invalid JSON-RPC 2.0 response envelope (must contain either result or a valid error).",
+                self.0.agent.name
+            )));
+        }
+        let Some(error) = message.get("error") else { return Ok(message.get("result").cloned().unwrap_or(Value::Null)) };
+        let failure = acp_rpc_error(error.str_prop("message").unwrap_or_default()).with("code", error.f64_prop("code").unwrap_or_default() as i64);
+        Err(match error.get("data") {
+            Some(data) => failure.with("data", data.clone()),
+            None => failure,
+        })
+    }
+
+    fn handle_update(&self, params: &Value) {
+        let session_id = params.str_prop("sessionId").unwrap_or_default();
+        let Some(turn) = self.0.active_turns.borrow().get(session_id).cloned() else { return };
+        let nothing = Value::Null;
+        let update = params.prop("update").unwrap_or(&nothing);
+        let session = Some(session_id.to_owned());
+        let title = update.str_prop("title");
+        let tool_call_id = update.str_prop("toolCallId").map(str::to_owned);
+        match update.str_prop("sessionUpdate").unwrap_or_default() {
+            "agent_message_chunk" => {
+                let text = extract_text(update);
+                if text.is_empty() {
+                    return;
+                }
+                turn.text.borrow_mut().push_str(&text);
+                if let Some(on_progress) = &turn.on_progress {
+                    // Shared, not copied: only the line above ever changes the text, and
+                    // it never runs from inside a callback.
+                    on_progress(&turn.text.borrow());
+                }
+                turn.emit(EngineStreamEvent::AssistantText(TextEvent { text, delta: false, session_id: session }));
+            }
+            "agent_thought_chunk" => {
+                let text = extract_text(update);
+                if !text.is_empty() {
+                    turn.emit(EngineStreamEvent::Thinking(TextEvent { text, delta: true, session_id: session }));
+                }
+            }
+            "tool_call" => {
+                let tool_name = non_empty_string(update.prop("title")).map(str::to_owned).or_else(|| tool_call_id.clone());
+                let input = first([update.prop("rawInput"), update.prop("locations")]).cloned();
+                turn.emit(EngineStreamEvent::ToolUse(ToolUse {
+                    tool_name: tool_name.unwrap_or_else(|| "tool".to_owned()),
+                    tool_input: Some(input.unwrap_or_else(|| json!({}))),
+                    tool_use_id: tool_call_id,
+                    session_id: session,
+                }));
+            }
+            "tool_call_update" => {
+                let status = update.str_prop("status").unwrap_or_default();
+                if status != "completed" && status != "failed" {
+                    return;
+                }
+                let output = match update.get("rawOutput") {
+                    Some(Value::String(output)) => output.clone(),
+                    Some(output) => stringify(output),
+                    None => extract_text(update),
+                };
+                turn.emit(EngineStreamEvent::ToolResult(ToolResult {
+                    tool_name: Some(title.unwrap_or("tool").to_owned()),
+                    tool_use_id: tool_call_id,
+                    output: Some(if output.is_empty() { status.to_owned() } else { output }),
+                    is_error: Some(status == "failed"),
+                    session_id: session,
+                    ..ToolResult::default()
+                }));
+            }
+            _ => {}
+        }
+    }
+
+    async fn handle_inbound_request(self, id: Value, method: String, params: Value) {
+        let answer = if method == "session/request_permission" {
+            json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": self.decide_permission(&params).await } })
+        } else {
+            let error = json!({ "code": -32601, "message": format!("Unsupported client method: {method}") });
+            json!({ "jsonrpc": "2.0", "id": id, "error": error })
+        };
+        let _ = self.send_raw(&answer);
+    }
+
+    async fn decide_permission(&self, params: &Value) -> Value {
+        let session_id = params.str_prop("sessionId").unwrap_or_default();
+        let turn = self.0.active_turns.borrow().get(session_id).cloned();
+        let options = PermissionOptions::of(params);
+        let allow_once = options.first("allow_once");
+        let persistent = options.unique_allow_always();
+        let allow_always = persistent.map(|(id, _)| id);
+        let Some(turn) = turn else { return options.deny() };
+        if turn.approval_mode == ApprovalMode::Bypass {
+            return select(allow_once.or_else(|| options.first("allow_always")));
+        }
+        // Fail closed when normal mode has no interactive owner approval handler.
+        let Some(ask) = turn.on_approval_request.clone() else { return options.deny() };
+        if allow_once.is_none() && allow_always.is_none() {
+            // No unambiguous positive ACP option kind was offered: fail closed without presenting a misleading approval card.
+            return options.deny();
+        }
+        let tool_call = params.prop("toolCall").filter(is_object_like).cloned().unwrap_or_else(|| json!({}));
+        let tool_name = non_empty_string(tool_call.prop("title")).or_else(|| tool_call.str_prop("kind")).unwrap_or(&self.0.agent.name).to_owned();
+        let base_input = first([tool_call.prop("rawInput")]).unwrap_or(&tool_call);
+        // Surface the exact Agent-provided persistent option name & scope inside
+        // toolInput (rendered verbatim on the approval card) so the owner always
+        // sees what ACP `allow_always` actually grants before approving.
+        let tool_input = match persistent {
+            Some((option_id, name)) => {
+                let fields = match base_input {
+                    Value::Object(fields) => fields.clone(),
+                    other => Map::from_iter([("input".to_owned(), other.clone())]),
+                };
+                obj! { ..fields, "acpPersistentPermission": json!({ "optionId": option_id, "name": name, "kind": "allow_always" }) }
+            }
+            None => base_input.clone(),
+        };
+        let decision = ask(ApprovalRequest {
+            engine: Engine::CustomAcp,
+            tool_name,
+            tool_input,
+            worker_name: None,
+            cwd: None,
+            session_id: Some(session_id.to_owned()),
+            abort_signal: turn.abort_signal.clone(),
+            permission_suggestions: Some(options.options.iter().map(|option| (*option).clone()).collect()),
+            approval_scopes: Some(ApprovalScopes { once: allow_once.map(|_| "once"), session: allow_always.map(|_| "always") }),
+            supports_answer_progress: false,
+        });
+        match decision.await {
+            // Owner "session" scope maps ONLY to the unique named ACP allow_always;
+            // owner "once" scope MUST ONLY pick allow_once (never escalate to allow_always).
+            Ok(ApprovalDecision::Allow { session, .. }) => {
+                let selected = if session { allow_always.or(allow_once) } else { allow_once };
+                selected.map_or_else(|| options.deny(), |id| select(Some(id)))
+            }
+            Ok(ApprovalDecision::Deny) => options.deny(),
+            Err(_) => select(None),
+        }
+    }
+
+    async fn resolve_acp_session(&self, session_id: &str, cwd: &str, capabilities: &Value) -> Res<String> {
+        let existing = self.0.live_sessions.borrow().get(session_id).cloned();
+        if let Some(existing) = existing.filter(|id| !id.is_empty()) {
+            return Ok(existing);
+        }
+        let remember = |key: &str, id: &str| drop(self.0.live_sessions.borrow_mut().insert(key.to_owned(), id.to_owned()));
+
+        let is_placeholder = session_id.is_empty() || session_id.starts_with("tarobot-") || session_id.starts_with("telegram-");
+        if !is_placeholder && capabilities.bool_prop("loadSession") == Some(true) {
+            let params = json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": [] });
+            match self.send_rpc("session/load", params, Some(REQUEST_TIMEOUT_MS)).await {
+                Ok(_) => {
+                    remember(session_id, session_id);
+                    return Ok(session_id.to_owned());
+                }
+                // Only fall back to session/new when the agent explicitly reports that the
+                // session itself does not exist; preserve the bound session on -32601,
+                // non-session -32002 (e.g. missing path), -32603, storage/auth/timeout errors.
+                Err(error) if is_unrecoverable_missing_session_error(&error, session_id) => {}
+                Err(error) => return Err(error),
+            }
+        }
+
+        let created = self.send_rpc("session/new", json!({ "cwd": cwd, "mcpServers": [] }), Some(REQUEST_TIMEOUT_MS)).await?;
+        let Some(acp_session_id) = non_empty_string(created.prop("sessionId")) else {
+            bail!("Custom ACP agent \"{}\" did not return a sessionId from session/new.", self.0.agent.name);
+        };
+        remember(session_id, acp_session_id);
+        remember(acp_session_id, acp_session_id);
+        Ok(acp_session_id.to_owned())
+    }
+
+    async fn run_user_message(self, session_id: String, input: UserMessageInput) -> Res<AdapterResponse> {
+        let folders = [input.workspace_override.as_deref(), self.0.options.workspace_path.as_deref(), self.0.agent.cwd.as_deref()];
+        let cwd = folders.into_iter().find_map(chosen).map_or_else(paths::cwd, str::to_owned);
+        let capabilities = self.ensure_ready(&cwd)?.await?;
+        let approval_mode = self.load_approval_mode().await;
+        let acp_session_id = self.resolve_acp_session(&session_id, &cwd, &capabilities).await?;
+        let desired_model = trim(self.0.options.model.as_deref().unwrap_or_default());
+        let applied = self.0.applied_session_models.borrow().get(&acp_session_id).is_some_and(|model| model == desired_model);
+        if !desired_model.is_empty() && capabilities.bool_prop("modelSelection") == Some(true) && !applied {
+            let params = json!({ "sessionId": acp_session_id, "modelId": desired_model });
+            self.send_rpc("session/set_model", params, Some(REQUEST_TIMEOUT_MS)).await?;
+            self.0.applied_session_models.borrow_mut().insert(acp_session_id.clone(), desired_model.to_owned());
+        }
+        if let Some(on_event) = &input.on_engine_event {
+            on_event(EngineStreamEvent::Session { session_id: Some(acp_session_id.clone()) }).await?;
+        }
+
+        let mut parts = Vec::new();
+        if let Some(instructions) = chosen(input.instructions.as_deref()) {
+            parts.push(format!("[System Instructions]\n{instructions}\n[End Instructions]"));
+        }
+        parts.push(prepend_private_turn_instructions(&input.text, input.turn_instructions.as_deref()));
+        parts.extend(input.files.iter().map(|file| format!("Attachment: {file}")));
+        let prompt = parts.join("\n");
+
+        if input.abort_signal.as_ref().is_some_and(tb_js::AbortSignal::is_aborted) {
+            self.0.active_turns.borrow_mut().remove(&acp_session_id);
+            return Err(turn_cancelled("Turn cancelled before prompt dispatch."));
+        }
+        let turn = Rc::new(ActiveTurn {
+            text: RefCell::default(),
+            on_progress: input.on_progress.clone(),
+            on_engine_event: input.on_engine_event.clone(),
+            on_approval_request: input.on_approval_request.clone(),
+            approval_mode,
+            abort_signal: input.abort_signal.clone(),
+        });
+        self.0.active_turns.borrow_mut().insert(acp_session_id.clone(), turn.clone());
+
+        let aborted = Rc::new(Cell::new(false));
+        let listener = input.abort_signal.as_ref().map(|signal| {
+            let (adapter, aborted, session_id) = (self.clone(), aborted.clone(), acp_session_id.clone());
+            signal.on_abort(move |_| {
+                aborted.set(true);
+                let _ = adapter.send_raw(&json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": session_id } }));
+            })
+        });
+        let timeout_ms = if input.disable_runtime_timeout { None } else { Some(self.0.options.turn_timeout_ms.unwrap_or(ENGINE_DEFAULT_TURN_TIMEOUT_MS)) };
+        let params = json!({ "sessionId": acp_session_id, "prompt": [{ "type": "text", "text": prompt }] });
+        let response = self.send_rpc("session/prompt", params, timeout_ms).await;
+        drop(listener);
+        {
+            let mut turns = self.0.active_turns.borrow_mut();
+            if turns.get(&acp_session_id).is_some_and(|current| Rc::ptr_eq(current, &turn)) {
+                turns.remove(&acp_session_id);
+            }
+        }
+        let response = response?;
+        if aborted.get() || response.str_prop("stopReason") == Some("cancelled") {
+            return Err(turn_cancelled("Custom ACP turn cancelled."));
+        }
+        let text = turn.text.borrow().clone();
+        let text = chosen(Some(&text)).or_else(|| response.str_prop("text")).map(trim).unwrap_or_default();
+        Ok(AdapterResponse {
+            text: if text.is_empty() { format!("Session {acp_session_id} completed.") } else { text.to_owned() },
+            session_id: Some(acp_session_id).filter(|id| *id != session_id),
+            ..AdapterResponse::default()
+        })
+    }
+}
+
+/// `text || …`
+fn chosen(text: Option<&str>) -> Option<&str> {
+    text.filter(|text| !text.is_empty())
+}
+
+#[async_trait(?Send)]
+impl EngineAdapter for CustomAcpAdapter {
+    /// The original does not declare `supportsTurnScopedEnv`, and only a
+    /// declared `false` counts as unsupported.
+    fn supports_turn_scoped_env(&self) -> bool {
+        true
+    }
+
+    async fn create_session(&self, chat_id: i64) -> Res<String> {
+        Ok(format!("tarobot-{chat_id}"))
+    }
+
+    async fn send_user_message(&self, session_id: &str, input: UserMessageInput) -> Res<AdapterResponse> {
+        Promise::start(self.clone().run_user_message(session_id.to_owned(), input)).await
+    }
+
+    async fn destroy(&self) -> Res {
+        self.0.destroyed.set(true);
+        let child = self.0.child.borrow().clone();
+        self.fail_all_pending(&JsError::new("Custom ACP adapter destroyed."));
+        self.reset_process();
+        let Some(child) = child else { return Ok(()) };
+        match child.pid() {
+            Some(pid) => {
+                let _ = kill_process_tree(Some(pid), KillOptions { grace_ms: Some(KILL_GRACE_MS), ..KillOptions::default() }).await;
+            }
+            None => {
+                child.kill(Signal::SIGTERM);
+            }
+        }
+        Ok(())
+    }
+}

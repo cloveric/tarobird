@@ -1,0 +1,22 @@
+[package]
+name = "tb-board"
+description = "Board, crew run and Mini Bus stores of the native Bot worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "tb_board"
+
+[dependencies]
+rusqlite.workspace = true
+serde.workspace = true
+tb-js.workspace = true
+tb-locale.workspace = true
+tb-state.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

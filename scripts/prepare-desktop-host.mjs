@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import AdmZip from 'adm-zip';
+import { buildBotWorker } from './build-bot-worker.mjs';
 import { preparationEnvironment } from './build-environment.mjs';
 import { assertDarwinArch, assertLinuxArch, assertWindowsX64, prepareDesktopPty } from './prepare-desktop-pty.mjs';
 
@@ -160,6 +161,8 @@ export async function prepareDesktopHost({ platform = process.platform, arch = p
   await cp(node, path.join(output, plan.outputNodeName));
   if (!plan.windows) await chmod(path.join(output, plan.outputNodeName), 0o755);
   if (plan.linux) await assertLinuxArch(path.join(output, plan.outputNodeName), arch);
+  const worker = await buildBotWorker({ platform, arch, output });
+  const botWorker = { file: worker.relative, sha256: createHash('sha256').update(await readFile(worker.file)).digest('hex') };
   let hostLauncher;
   if (plan.buildHostLauncher) {
     execFileSync(process.execPath, ['scripts/build-host-launcher.mjs', '--output', path.join(output, 'bin')], { cwd: root, stdio: 'inherit' });
@@ -170,7 +173,7 @@ export async function prepareDesktopHost({ platform = process.platform, arch = p
     execFileSync(node, ['--input-type=module', '-e', 'await import("sqlite3"); await import("./dist/src/hub/desktop.js"); console.log("Bundled host dependencies load successfully")'], { cwd: output, stdio: 'inherit', env });
     execFileSync(node, ['scripts/verify-standalone-pty.mjs'], { cwd: output, stdio: 'inherit', env, timeout: 10_000 });
   } else console.log('Cross-built host: native execution is required on the target OS.');
-  await writeFile(path.join(output, 'runtime-receipt.json'), JSON.stringify({ node: plan.nodeVersion, archive: plan.archive, sha256: plan.sha256, platform, arch, sdk: 'standalone-no-feishu', ...(hostLauncher ? { hostLauncher } : {}) }, null, 2));
+  await writeFile(path.join(output, 'runtime-receipt.json'), JSON.stringify({ node: plan.nodeVersion, archive: plan.archive, sha256: plan.sha256, platform, arch, sdk: 'standalone-no-feishu', botWorker, ...(hostLauncher ? { hostLauncher } : {}) }, null, 2));
   console.log(`Desktop host resource bundle ready (${platform}-${arch}).`);
 }
 

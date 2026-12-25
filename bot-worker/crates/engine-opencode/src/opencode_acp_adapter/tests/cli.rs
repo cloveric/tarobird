@@ -1,0 +1,431 @@
+//! Turns: configuration, events, commands, questions, steering, history.
+use tb_engine_api::errors::{EXTRA_WORKSPACES_UNSUPPORTED, STEERING_REJECTED, TURN_CANCELLED, failed_turn_usage};
+use tb_js::AbortController;
+
+use super::*;
+use crate::testing::{allow, approver, expect, run, sleep, until};
+
+#[test]
+fn sends_exactly_this_turns_folders_on_new_resume_and_load() {
+    run(async {
+        for (reopen, switches) in [("session/resume", &[][..]), ("session/load", &[("MOCK_NO_RESUME", "1")])] {
+            let bot = Bot::new("folders");
+            let log = bot.dir.path("folders.log");
+            let child_env = bot.env(&[&[("MOCK_FOLDER_LOG", log.as_str())], switches].concat());
+            let adapter = bot.with(OpenCodeAcpAdapterOptions { child_env, ..bot.options() });
+            let with = |text: &str, folder: &str| UserMessageInput { extra_workspaces: vec![folder.to_owned()], ..message(text) };
+            let first = adapter.send_user_message("tarobot-1-folders", with("one", "/tmp/api")).await.unwrap().session_id.unwrap();
+            ask(&adapter, &first, with("two", "/tmp/api")).await;
+            say(&adapter, &first, "three").await;
+            ask(&adapter, &first, with("four", "/tmp/docs")).await;
+            let seen: Vec<Value> = bot.dir.read("folders.log").lines().map(|line| tb_js::json::parse(line).unwrap()).collect();
+            let dir = bot.dir.text();
+            assert_eq!(seen, [json!(["session/new", dir, ["/tmp/api"]]), json!([reopen, dir, null]), json!([reopen, dir, ["/tmp/docs"]])]);
+            adapter.destroy().await.unwrap();
+        }
+        // Not started when this OpenCode version cannot take extra folders.
+        let bot = Bot::new("old");
+        let adapter = bot.adapter();
+        let input = UserMessageInput { extra_workspaces: vec!["/tmp/api".to_owned()], ..message("x") };
+        let error = refusal(&adapter, "tarobot-1-old", input).await;
+        assert!(error.is(EXTRA_WORKSPACES_UNSUPPORTED));
+        assert_eq!(error.get_str("reason").as_deref(), Some("cli_version"));
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn cancels_a_reserved_turn_while_config_is_in_flight() {
+    run(async {
+        let bot = Bot::new("config-abort");
+        let adapter = bot.adapter();
+        let id = seed(&adapter, message("seed")).await;
+        let (stop, committed) = (AbortController::new(), Rc::new(Cell::new(false)));
+        let commit = committed.clone();
+        let pending = begin(
+            &adapter,
+            &id,
+            UserMessageInput {
+                assert_before_input_commit: Some(Rc::new(move || {
+                    commit.set(true);
+                    Ok(())
+                })),
+                abort_signal: Some(stop.signal()),
+                engine_override: over("slow/model", None),
+                ..message("cancel me")
+            },
+        );
+        until("the slow model change", || std::fs::exists(bot.dir.path("config-start")).unwrap()).await;
+        stop.abort();
+        let answer = tokio::time::timeout(Duration::from_millis(400), pending).await.expect("cancelled at once");
+        assert!(answer.unwrap_err().is(TURN_CANCELLED));
+        let next = say(&adapter, &id, "next").await;
+        assert!(next.contains("echo:next") && !next.contains("slow/model"), "{next}");
+        assert!(!committed.get());
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn sets_and_resets_persistent_only_on_an_advertising_model() {
+    run(async {
+        let bot = Bot::new("variants");
+        let adapter = bot.adapter();
+        let with = |text: &str, model: &str, effort| UserMessageInput { engine_override: over(model, effort), ..message(text) };
+        let first = adapter.send_user_message("tarobot-1-variants", with("one", "test/long", Some(Effort::Persistent))).await.unwrap();
+        assert!(first.text.contains("effort=persistent"));
+        let id = first.session_id.unwrap();
+        assert!(ask(&adapter, &id, with("two", "test/long", Some(Effort::Max))).await.contains("effort=max"));
+        for (text, model) in [("stale", "test/empty"), ("three", "openai/gpt-5.4")] {
+            let error = refusal(&adapter, &id, with(text, model, Some(Effort::Persistent))).await;
+            assert!(error.message().contains("has no \"persistent\""), "{}", error.message());
+        }
+        let inherited =
+            UserMessageInput { committed_config: Some((Some("test/long".to_owned()), Some("persistent".to_owned()))), ..with("four", "openai/gpt-5.4", None) };
+        assert!(ask(&adapter, &id, inherited).await.contains("effort=default"));
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn streams_thinking_tools_diffs_plan_usage_attachments_and_commands() {
+    run(async {
+        let bot = Bot::new("events");
+        let image = bot.dir.write("tiny.png", [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+        let note = bot.dir.write("note.txt", "hello attachment");
+        let search = json!({ "name": "cctb_search", "command": "node", "args": ["search.js"], "env": [] });
+        let adapter = bot.with(OpenCodeAcpAdapterOptions { mcp_servers: Some(vec![search]), ..bot.options() });
+        assert_eq!(adapter.has_received_advertised_commands(), Some(false));
+        assert!(!adapter.supports_turn_scoped_env());
+        let events = Events::default();
+        let progress = Rc::new(RefCell::new(Vec::new()));
+        let seen = progress.clone();
+        let input = UserMessageInput {
+            files: vec![image, note],
+            engine_override: over("openai/gpt-5.4", Some(Effort::Off)),
+            on_progress: Some(Rc::new(move |text| seen.borrow_mut().push(text.to_owned()))),
+            ..events.message("[TOOL_AND_DIFF]")
+        };
+        let answer = adapter.send_user_message("tarobot-1-events", input).await.unwrap();
+        assert_eq!(answer.session_id.as_deref(), Some("ses_1"));
+        assert_eq!(answer.text, "Done mode=build model=openai/gpt-5.4 effort=none img=1 res=1 mcp=cctb_search");
+        assert_eq!(*progress.borrow(), std::slice::from_ref(&answer.text));
+        let usage = AdapterUsage { input_tokens: 800, output_tokens: 200, cached_tokens: Some(100), cost_usd: Some(0.0125) };
+        assert_eq!(answer.usage, Some(usage));
+
+        let kinds: Vec<_> = events.all().iter().map(|event| event.str_prop("type").unwrap().to_owned()).collect();
+        assert_eq!(kinds, ["session", "thinking", "plan_update", "tool_use", "tool_result", "assistant_text", "result"]);
+        expect(events.of("thinking"), json!([{ "text": "Planning edit...", "delta": true }]));
+        expect(events.of("plan_update"), json!([{ "todos": [{ "content": "Edit file", "status": "in_progress" }] }]));
+        expect(events.of("tool_use"), json!([{ "toolName": "edit", "toolInput": { "filePath": "demo.txt" }, "toolUseId": "tc_1" }]));
+        let result = &events.of("tool_result")[0];
+        expect(result, json!({ "toolName": "edit", "output": "Edited demo.txt", "exitCode": 0, "isError": false }));
+        let diff = result.pointer("/changes/0/diff").and_then(Value::as_str).unwrap();
+        assert!(diff.contains("-old line") && diff.contains("+new line"), "{diff}");
+
+        assert_eq!(adapter.has_received_advertised_commands(), Some(true));
+        let commands = adapter.advertised_commands().unwrap();
+        assert_eq!(commands.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["review", "init"]);
+        let context = adapter.get_context_usage("ses_1", None, true).await.unwrap();
+        assert_eq!(json!(context), json!({ "pressureTokens": 12000, "contextWindow": 200_000 }));
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn switches_modes_and_reports_compaction_and_unknown_models() {
+    run(async {
+        let bot = Bot::new("modes");
+        let adapter = bot.adapter();
+        let first = adapter.send_user_message("tarobot-1-modes", message("/plan check architecture")).await.unwrap();
+        assert!(first.text.contains("mode=plan"));
+        let id = first.session_id.unwrap();
+        assert!(say(&adapter, &id, "/build apply fix").await.contains("mode=build"));
+        let events = Events::default();
+        assert!(ask(&adapter, &id, events.message("/compact")).await.contains("Compacted."));
+        expect(events.of("context_compaction"), json!([{ "status": "started" }, { "status": "completed" }]));
+        let error = refusal(&adapter, &id, UserMessageInput { engine_override: over("bad/unknown", None), ..message("hello") }).await;
+        assert_eq!(error.message(), "Invalid model selection: bad/unknown is not available in OpenCode. (Invalid model: bad/unknown not found)");
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn shows_permissions_and_forms_as_questions() {
+    run(async {
+        let bot = Bot::new("ask");
+        let config = bot.dir.write("config.json", r#"{"engine":"opencode","approvalMode":"normal"}"#);
+        let adapter = bot.with(OpenCodeAcpAdapterOptions { config_path: Some(config), ..bot.options() });
+        let events = Events::default();
+        let (handler, requests) = approver(|_| allow(true, None));
+        let input = UserMessageInput { on_approval_request: Some(handler), ..events.message("[PERMISSION]") };
+        let first = adapter.send_user_message("tarobot-1-ask", input).await.unwrap();
+        assert!(first.text.contains("perm=always") && first.text.contains(r#""read":"allow""#), "{}", first.text);
+        {
+            let requests = requests.borrow();
+            assert_eq!((requests[0].engine, requests[0].tool_name.as_str()), (Engine::Opencode, "bash"));
+            assert_eq!(requests[0].tool_input, json!({ "command": "echo hi" }));
+            assert_eq!(requests[0].approval_scopes, Some(ApprovalScopes { once: Some("once"), session: Some("always") }));
+        }
+        expect(events.of("permission_request"), json!([{ "toolName": "bash", "toolUseId": "tc_perm" }]));
+        let id = first.session_id.unwrap();
+
+        for (reply, content) in [("Blue", r#""q0":"Blue""#), ("Teal", r#""q0_custom":"Teal""#)] {
+            let (handler, requests) = approver(move |_| allow(false, Some(json!({ "answers": { "Which color?": reply } }))));
+            let answer = ask(&adapter, &id, UserMessageInput { on_approval_request: Some(handler), ..message("[QUESTION]") }).await;
+            assert!(answer.contains(r#""action":"accept""#) && answer.contains(content), "{answer}");
+            let requests = requests.borrow();
+            assert_eq!(requests[0].tool_name, "AskUserQuestion");
+            assert_eq!(
+                requests[0].tool_input,
+                json!({ "questions": [{
+                "question": "Which color?", "header": "Color", "multi_select": false, "required": true, "allowFreeText": true,
+                "options": [{ "label": "Red" }, { "label": "Blue" }],
+            }] })
+            );
+        }
+        // Nobody to ask: refused, and the form declined.
+        assert!(say(&adapter, &id, "[PERMISSION]").await.contains("perm=reject"));
+        assert_eq!(say(&adapter, &id, "[QUESTION]").await, r#"elicit={"action":"decline"}"#);
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn steers_cancels_and_keeps_the_usage_of_a_failed_turn() {
+    run(async {
+        let bot = Bot::new("steer");
+        let adapter = bot.adapter();
+        let id = seed(&adapter, message("warmup")).await;
+        let steer = |text: &str| {
+            let outcomes = Rc::new(RefCell::new(Vec::new()));
+            let seen = outcomes.clone();
+            let on_outcome: Rc<dyn Fn(SteeringApplication, Option<bool>)> = Rc::new(move |outcome, _| seen.borrow_mut().push(json!(outcome)));
+            (SteerInput { text: text.to_owned(), throw_on_error: true, on_outcome: Some(on_outcome), native_input: None }, outcomes)
+        };
+        let error = adapter.steer_active_turn(&id, steer("too late").0).await.unwrap_err();
+        assert!(error.is(STEERING_REJECTED));
+        assert_eq!(adapter.supports_session_steering(&id), Some(true));
+        assert_eq!(adapter.supports_session_steering("other"), Some(false));
+
+        // Active-turn steering injects cleanly.
+        let running = begin(&adapter, &id, message("[STEER_WAIT]"));
+        sleep(300).await;
+        let (input, outcomes) = steer("focus on tests");
+        assert!(adapter.steer_active_turn(&id, input).await.unwrap());
+        assert_eq!(*outcomes.borrow(), [json!({ "status": "applied", "via": "fold" })]);
+        assert_eq!(running.await.unwrap().text, "steered=focus on tests");
+
+        // Cancellation via abortSignal.
+        let cancel = AbortController::new();
+        let running = begin(&adapter, &id, UserMessageInput { abort_signal: Some(cancel.signal()), ..message("[STEER_WAIT]") });
+        sleep(80).await;
+        cancel.abort();
+        assert!(running.await.unwrap_err().is(TURN_CANCELLED));
+
+        // Failed turn preserves usage.
+        let error = refusal(&adapter, &id, message("[FAIL_WITH_USAGE]")).await;
+        assert_eq!(error.message(), "Upstream provider failure");
+        assert_eq!(failed_turn_usage(&error).unwrap().cost_usd, Some(0.005));
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn lists_forks_and_restarts_sessions() {
+    run(async {
+        let bot = Bot::new("history");
+        let adapter = bot.adapter();
+        let id = seed(&adapter, message("seed")).await;
+        let dir = bot.dir.text();
+        let listed = adapter.list_external_sessions(Some(&dir), Some(10)).await.unwrap();
+        assert_eq!(
+            json!(listed),
+            json!([
+                { "sessionId": id, "cwd": dir, "title": format!("Session {id}"), "updatedAt": "2026-12-10T10:00:00Z" },
+            ])
+        );
+        assert_eq!(adapter.validate_external_session(&id, Some(&dir)).await.unwrap().unwrap().session_id, id);
+        let error = adapter.validate_external_session("other", None).await.unwrap_err();
+        assert_eq!(error.message(), "OpenCode session \"other\" was not found");
+
+        let state = adapter.get_history_state(&id, HistoryStateInput::default()).await.unwrap();
+        assert_eq!((state.fork, state.rewind, state.blocked), (Some((true, false)), Some(false), None));
+        let expected_head = Some(state.head.clone());
+        let forked = adapter.fork_history(&id, HistoryChange { expected_head, ..Default::default() }).await.unwrap();
+        let HistoryResult::Applied { session_id, head, boundary, .. } = forked else { panic!("{forked:?}") };
+        assert!(session_id.starts_with("ses_fork_"));
+        assert_eq!((head, boundary), (state.head, HistoryBoundary::Whole));
+        let change = HistoryChange { expected_head: Some(Some("another".to_owned())), ..Default::default() };
+        assert_eq!(adapter.fork_history(&id, change).await.unwrap(), HistoryResult::rejected(HistoryRejection::SourceChanged));
+        let gone = adapter.get_history_state("ses_gone", HistoryStateInput::default()).await.unwrap();
+        assert_eq!(gone.blocked, Some(HistoryBlocked::SourceMissing));
+
+        assert_eq!(adapter.restart_session(&id, RestartOptions::default()).await.unwrap(), RestartOutcome::Closed);
+        assert!(adapter.session_restart_pending(&id).is_none());
+        assert_eq!(adapter.restart_session(&id, RestartOptions::default()).await.unwrap(), RestartOutcome::NotRunning);
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn handles_commands_goals_default_models_and_wakes() {
+    run(async {
+        let bot = Bot::new("commands");
+        let adapter = bot.with(OpenCodeAcpAdapterOptions { wake_quiet_ms: Some(60), ..bot.options() });
+        // 1. Native /compact works on turn 1 even with instructions + turnInstructions (unwrapped in block 0).
+        let events = Events::default();
+        let id = seed(
+            &adapter,
+            UserMessageInput {
+                instructions: Some("System instructions".to_owned()),
+                turn_instructions: Some("Per-turn instructions".to_owned()),
+                ..events.message("/compact")
+            },
+        )
+        .await;
+        expect(events.of("context_compaction"), json!([{ "status": "started" }, { "status": "completed" }]));
+
+        // 2. /plan <args> switches to plan mode and strips leading `/plan ` before sending to OpenCode.
+        let plan = say(&adapter, &id, "/plan inspect architecture").await;
+        assert!(plan.contains("mode=plan") && plan.contains("echo:inspect architecture"), "{plan}");
+        let in_locale = |text: &str, locale| UserMessageInput { locale: Some(locale), ..message(text) };
+        assert!(ask(&adapter, &id, in_locale("/build", Locale::Ja)).await.contains("Build"));
+
+        // 3. Pending tool_call ({ cwd }) waits until in_progress so real command reaches tool_use.
+        let events = Events::default();
+        ask(&adapter, &id, events.message("[PENDING_THEN_COMMAND]")).await;
+        expect(events.of("tool_use"), json!([{ "toolInput": { "command": "echo hi" } }]));
+
+        // 4. Native /goal lifecycle: set, status, history blocked while active, pause, resume, clear.
+        assert!(ask(&adapter, &id, in_locale("/goal Ship it", Locale::Zh)).await.contains("Ship it"));
+        let status = ask(&adapter, &id, in_locale("/goal", Locale::Zh)).await;
+        assert!(status.contains("Ship it") && status.contains("active"), "{status}");
+        let state = adapter.get_history_state(&id, HistoryStateInput::default()).await.unwrap();
+        assert_eq!(state.blocked, Some(HistoryBlocked::GoalActive));
+        let forked = adapter.fork_history(&id, HistoryChange::default()).await.unwrap();
+        assert_eq!(forked, HistoryResult::rejected(HistoryRejection::GoalActive));
+        assert!(ask(&adapter, &id, in_locale("/goal pause", Locale::En)).await.contains("Paused"));
+        assert!(ask(&adapter, &id, in_locale("/goal resume", Locale::En)).await.contains("Resumed"));
+        assert!(ask(&adapter, &id, in_locale("/goal clear", Locale::Zh)).await.contains("已清除"));
+
+        // 5. Clearing model override restores the session's default model on a live worker.
+        let committed = |text: &str, model: &str| UserMessageInput { committed_config: Some((Some(model.to_owned()), None)), ..message(text) };
+        let custom = ask(&adapter, &id, committed("check1", "anthropic/claude-sonnet-4")).await;
+        assert!(custom.contains("model=anthropic/claude-sonnet-4"), "{custom}");
+        assert!(ask(&adapter, &id, committed("check2", "")).await.contains("model=openai/gpt-5.4"));
+
+        // 6. Post-turn background subagent wakeups are delivered as task_notification & child updates emit scoped events.
+        let events = Events::default();
+        ask(&adapter, &id, events.message("[SUBAGENT_BG_WAKE]")).await;
+        let child = events
+            .of("scoped")
+            .into_iter()
+            .find(|event| event.pointer("/event/text").and_then(Value::as_str).is_some_and(|text| text.contains("child-progress")));
+        let child = child.unwrap();
+        expect(&child, json!({ "scope": { "kind": "subagent", "label": "Check status", "parentCallId": "tc_sub" }, "detached": true }));
+        until("the wake", || !events.of("task_notification").is_empty()).await;
+        let wake = &events.of("task_notification")[0];
+        expect(wake, json!({ "status": "completed", "origin": "bound", "text": "Subagent finished with RESULT_42." }));
+        // Completing the sole waiting background subagent via autonomous wake seals its scope as done.
+        let done = json!({ "type": "scope_status", "status": "done" });
+        let own = events.of("scoped").into_iter().filter(|event| event.pointer("/scope/id") == child.pointer("/scope/id"));
+        assert_eq!(own.filter(|event| event.get("event") == Some(&done)).count(), 1);
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn prefers_resume_and_ignores_replayed_history_and_child_state() {
+    run(async {
+        let bot = Bot::new("replay");
+        let options = || OpenCodeAcpAdapterOptions { wake_quiet_ms: Some(40), ..bot.options() };
+        // 1. Seed a session and restart it so a fresh worker must re-attach.
+        let adapter = bot.with(options());
+        let id = seed(&adapter, message("initial")).await;
+        adapter.destroy().await.unwrap();
+
+        // 2. When sessionCapabilities.resume is advertised, adapter uses session/resume (not session/load).
+        let adapter = bot.with(options());
+        let resumed = say(&adapter, &id, "[ECHO_META]").await;
+        assert!(resumed.contains("resumed=1") && resumed.contains("loaded=0"), "{resumed}");
+        adapter.destroy().await.unwrap();
+
+        // 3. When session/resume is unavailable and session/load replays historical updates, zero bogus
+        //    task_notification is emitted and parent goal / contextUsage are not corrupted.
+        let child_env = bot.env(&[("MOCK_NO_RESUME", "1"), ("MOCK_REPLAY_ON_LOAD", "1")]);
+        let adapter = bot.with(OpenCodeAcpAdapterOptions { child_env, ..options() });
+        let events = Events::default();
+        assert!(ask(&adapter, &id, events.message("[ECHO_META]")).await.contains("loaded=1"));
+        sleep(180).await;
+        assert!(events.of("task_notification").is_empty());
+        assert_eq!(adapter.get_context_usage(&id, None, true).await.unwrap(), None);
+        let english = |text: &str| UserMessageInput { locale: Some(Locale::En), ..message(text) };
+        assert!(ask(&adapter, &id, english("/goal")).await.contains("No active OpenCode goal"));
+
+        // 4. Child-session session_info_update (opencode/goal) and idle usage_update never clobber parent goal or /context.
+        ask(&adapter, &id, english("/goal Keep parent goal")).await;
+        say(&adapter, &id, "[CHILD_STATE_CLOBBER]").await;
+        sleep(100).await;
+        let context = adapter.get_context_usage(&id, None, true).await.unwrap();
+        assert_eq!(json!(context), json!({ "pressureTokens": 5000, "contextWindow": 200_000 }));
+        let goal = ask(&adapter, &id, english("/goal")).await;
+        assert!(goal.contains("Keep parent goal") && !goal.contains("Child rogue goal"), "{goal}");
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn keeps_options_across_empty_answers_and_commits_instructions_with_the_prompt() {
+    run(async {
+        let bot = Bot::new("config");
+        let child_env = bot.env(&[("MOCK_EMPTY_CONFIG_OPTIONS", "1")]);
+        let adapter = bot.with(OpenCodeAcpAdapterOptions { child_env, ..bot.options() });
+        let rule = "KEEP_ME_SYSTEM_RULE";
+        let ruled = |text: &str| UserMessageInput { instructions: Some(rule.to_owned()), ..message(text) };
+        // 1. Pre-commit failure must NOT mark instructions as applied.
+        let blocked = UserMessageInput { assert_before_input_commit: Some(Rc::new(|| Err(JsError::new("blocked-before-commit")))), ..ruled("blocked") };
+        assert_eq!(refusal(&adapter, "tarobot-7-config", blocked).await.message(), "blocked-before-commit");
+        // Next turn must still include <system_instructions>.
+        let first = adapter.send_user_message("tarobot-7-config", ruled("hello")).await.unwrap();
+        assert!(first.text.contains(rule));
+        let id = first.session_id.unwrap();
+        // Following turn with same instructions omits them once committed.
+        assert!(!ask(&adapter, &id, ruled("hello2")).await.contains(rule));
+
+        // 2. Switching model/mode/effort when server returns empty configOptions[] must NOT wipe cached options.
+        assert!(say(&adapter, &id, "/plan check").await.contains("mode=plan"));
+        assert!(say(&adapter, &id, "/build apply").await.contains("mode=build"));
+        let effort = UserMessageInput { engine_override: over("openai/gpt-5.4", Some(Effort::High)), ..message("think hard") };
+        assert!(ask(&adapter, &id, effort).await.contains("effort=high"));
+        let model = UserMessageInput { engine_override: over("local/plain", None), ..message("switch") };
+        assert!(ask(&adapter, &id, model).await.contains("model=local/plain"));
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn sends_instructions_again_after_a_compaction_or_a_native_command() {
+    run(async {
+        let bot = Bot::new("instructions");
+        let adapter = bot.adapter();
+        let rule = "KEEP_ME_AFTER_COMPACTION";
+        let ruled = |text: &str| UserMessageInput { instructions: Some(rule.to_owned()), ..message(text) };
+        let first = adapter.send_user_message("tarobot-17-rules", ruled("hello")).await.unwrap();
+        assert!(first.text.contains(rule));
+        let id = first.session_id.unwrap();
+        for (text, repeated) in [
+            ("hello again", false),
+            // Automatic compaction during a turn: the next prompt carries the instructions again, once.
+            ("[AUTO_COMPACT] long work", false),
+            ("after compaction", true),
+            ("steady", false),
+            // A native command turn resets as well; the command itself goes out as it is.
+            ("/review", false),
+            ("after review", true),
+        ] {
+            assert_eq!(ask(&adapter, &id, ruled(text)).await.contains(rule), repeated, "{text}");
+        }
+        adapter.destroy().await.unwrap();
+    });
+}

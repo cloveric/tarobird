@@ -64,7 +64,9 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin,x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: client/src-tauri -> target
+          workspaces: |
+            client/src-tauri -> target
+            bot-worker -> target
       - uses: ./.github/actions/setup-host-cross
       - run: npm ci
       - run: npm ci --prefix client
