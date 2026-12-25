@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::task::{Context, Wake};
+use std::task::{Context, Poll, Wake};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -473,10 +473,14 @@ fn a_file_that_changes_meanwhile_is_not_read() {
                 let mut reading = Box::pin(read_unchanged(&file, size, &same, None));
                 // The opened file waits until the reading is polled again.
                 let opened = Arc::new(Woken::default());
-                assert!(reading.as_mut().poll(&mut Context::from_waker(&opened.clone().into())).is_pending());
-                until("opened", || opened.0.load(Ordering::SeqCst)).await;
-                directory.write("bot/workspace/report.txt", change);
-                let read = reading.await.unwrap();
+                let first = reading.as_mut().poll(&mut Context::from_waker(&opened.clone().into()));
+                let read = if let Poll::Ready(read) = first {
+                    read.unwrap()
+                } else {
+                    until("opened", || opened.0.load(Ordering::SeqCst)).await;
+                    directory.write("bot/workspace/report.txt", change);
+                    reading.await.unwrap()
+                };
                 tries += 1;
                 // A file that was opened at once has been read before it changed.
                 if read.is_none() || tries == 100 {

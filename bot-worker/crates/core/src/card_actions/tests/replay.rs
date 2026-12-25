@@ -579,7 +579,8 @@ fn scenarios_run_as_in_the_original() {
     let recorded = recorded();
     let scenarios = recorded["scenarios"].as_array().unwrap();
     assert!(scenarios.len() > 200);
-    let wrong = on_threads(scenarios, |_, scenario| play(scenario));
+    // Two submits at once take turns at the files as the computer lets them.
+    let wrong = on_threads(scenarios, |_, scenario| play(scenario).and_then(|_| play(scenario)).and_then(|_| play(scenario)));
     assert!(wrong.is_empty(), "{} of {} scenarios differ:\n{}", wrong.len(), scenarios.len(), wrong.join("\n"));
 }
 
