@@ -115,7 +115,7 @@ async function run(scenario: Scenario) {
   };
   const input: Json = {
     stateDir: state, runtime, bridge,
-    channel: { profile: "gateway", send: async (_: string, body: Json, options: Json) => { note("send", body, options?.replyTo, options?.replyInThread ?? false); return { messageId: "sent" }; }, updateCard: async () => {}, recallMessage: async () => {}, canSteerConversation: async () => { const value = steers.length > 1 ? steers.shift()! : steers[0] ?? true; note("steer", value); return value; }, groupWorkspaces: async () => [] },
+    channel: { profile: "gateway", send: async (_: string, body: Json, options: Json) => { note("send", body, options?.replyTo, options?.replyInThread ?? false); return { messageId: "sent" }; }, updateCard: async () => {}, recallMessage: async () => {}, recordTurnOutcome: (outcome: Json) => { note("outcome", outcome); }, canSteerConversation: async () => { const value = steers.length > 1 ? steers.shift()! : steers[0] ?? true; note("steer", value); return value; }, groupWorkspaces: async () => [] },
     requestApproval: async ({ channel: _, runtime: __, bridgeChatType, request, ...rest }: Json) => { note("approval", { group: bridgeChatType === "group", toolName: request.toolName, own: rest.abortSignal === request.abortSignal, ...rest }); return fail(scenario.approved ?? { behavior: "allow", scope: "once" }); },
     createRunCard: async ({ channel: _, bridgeChatType, abortSignal, ...rest }: Json) => {
       note("card", { group: bridgeChatType === "group", ...rest }); cards += 1;

@@ -906,6 +906,29 @@ it("closes a replaced goal's question and never admits its answer", async () => 
   }
 });
 
+it.each(["/goal Keep working", "/goal resume"])("keeps the card of %s running after its command was accepted", async command => {
+  let finishGoal: (() => void) | undefined;
+  const native = { threadId: "goal_session", objective: "Keep working", tokenBudget: null, tokensUsed: 1, timeUsedSeconds: 1, createdAt: 0, updatedAt: 1 };
+  const { runtime, c } = await start({ handleAuthorizedMessage: async () => ({ text: "unused" }),
+    getThreadGoal: async () => ({ goal: { ...native, status: "paused" } }), updateThreadGoal: async () => ({ goal: { ...native, status: "active" } }),
+    watchThreadGoal: async input => {
+      const settled = new Promise<void>(resolve => { finishGoal = resolve; });
+      await input.onEngineEvent?.({ type: "session", sessionId: "goal_session" });
+      await settled;
+      return { goal: { ...native, status: "complete" } };
+    } }, undefined, command);
+  const card = async () => (await hub.store.snapshot("owner", c.id)).messages.find(m => m.authorType === "bot")!;
+  try {
+    await until(async () => !!finishGoal && !(await hub.store.pendingForBot("alpha")).length);
+    const running = await card();
+    expect(running.status).toBe("streaming");
+    expect(isRunActive(nativeRun(running.blocks[0]!)!.phase)).toBe(true);
+    expect(await hub.store.db.all("SELECT status,outcome_json FROM deliveries WHERE bot_id='alpha'")).toEqual([{ status: "accepted", outcome_json: null }]);
+  } finally { finishGoal?.(); await until(async () => !runtime.activeRuns.has(`lark:${c.id}`)); }
+  await until(async () => nativeRun((await card()).blocks[0]!)!.phase === "done");
+  expect((await card()).status).toBe("complete");
+});
+
 it("closes a restart-orphaned question only in its original conversation", async () => {
   const engine = vi.fn<CoreBridgeLike["handleAuthorizedMessage"]>(async input => { await input.onEngineEvent?.(questionEvent); return { text: "Done" }; });
   const { runtime, c } = await start({ handleAuthorizedMessage: engine });
