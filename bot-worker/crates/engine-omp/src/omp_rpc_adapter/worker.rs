@@ -4,6 +4,7 @@ use std::rc::{Rc, Weak};
 
 use tb_config::instance_config::{ReadOptions, read_validated_config_file};
 use tb_engine_api::SpeedTier;
+use tb_engine_kit::engine_children::EngineChildren;
 use tb_engine_kit::paths::HOST;
 use tb_js::json::ValueExt;
 use tb_js::{AbortSignal, JsError, Promise, Res, Value};
@@ -12,7 +13,7 @@ use tb_protocol::speed::normalize_omp_service_tier;
 use super::types::{ActiveOmpTurn, OmpWorker, Worker};
 use super::wire::{omp_state_model, omp_thinking_selector};
 use super::*;
-use crate::omp_bridge_host::{OmpBridgeDecision, open_omp_bridge_endpoint};
+use crate::omp_bridge_host::{OmpBridgeApproveRequest, OmpBridgeDecision, open_omp_bridge_endpoint};
 use crate::omp_rpc_client::{OmpExit, OmpRpcClient, OmpRpcClientOptions};
 use tb_engine_pi::pi_session_store::canonical_pi_workspace_path;
 
@@ -150,6 +151,7 @@ impl OmpRpcAdapter {
 
     fn on_exited(&self, worker: &Worker, exit: &OmpExit) {
         worker.closed.set(true);
+        worker.children.end(!exit.expected && exit.code != Some(0));
         worker.endpoint.iter().for_each(OmpBridgeEndpoint::dispose);
         let error = |message: &str| exit.fatal_error.clone().unwrap_or_else(|| JsError::new(message));
         self.end_worker(
@@ -348,11 +350,18 @@ impl OmpRpcAdapter {
     async fn open_bridge(&self, request: &StartRequest, worker: Rc<RefCell<Weak<OmpWorker>>>) -> Res<Option<OmpBridgeEndpoint>> {
         let options = &self.0.options;
         let adapter = self.clone();
-        let handler = Rc::new(move |approval, signal: AbortSignal| -> LocalFuture<'static, Res<OmpBridgeDecision>> {
+        let handler = Rc::new(move |approval: OmpBridgeApproveRequest, signal: AbortSignal| -> LocalFuture<'static, Res<OmpBridgeDecision>> {
             let (adapter, worker) = (adapter.clone(), worker.borrow().upgrade());
             Box::pin(async move {
                 match worker {
-                    Some(worker) => Ok(adapter.request_tool_approval(&worker, approval, signal).await),
+                    Some(worker) => {
+                        let command = approval.input.str_prop("command").map(|_| approval.tool_call_id.clone());
+                        let decision = adapter.request_tool_approval(&worker, approval, signal).await;
+                        if let Some(id) = command.filter(|_| decision.allow) {
+                            worker.children.started(&id, false);
+                        }
+                        Ok(decision)
+                    }
                     None => Ok(OmpBridgeDecision { allow: false, reason: Some("The omp session is still starting.".to_owned()) }),
                 }
             })
@@ -476,6 +485,7 @@ impl OmpRpcAdapter {
             pursues_goals: request.pursues_goals,
             message_turns: Cell::new(0),
             client: client.clone(),
+            children: EngineChildren::of_own_shell(client.pid()),
             endpoint: startup.endpoint.clone(),
             gate: Cell::new(None),
             bridge_host_tools: RefCell::default(),
@@ -486,6 +496,7 @@ impl OmpRpcAdapter {
             launch_speed_pending: Cell::new(false),
             builtin_commands: RefCell::default(),
             startup_commands: RefCell::default(),
+            terminal_commands: RefCell::default(),
             applied_model_override: Cell::new(false),
             applied_effort_override: Cell::new(false),
             subagents: RefCell::default(),

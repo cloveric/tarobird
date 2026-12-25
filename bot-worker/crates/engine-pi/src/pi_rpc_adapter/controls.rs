@@ -6,7 +6,7 @@ use tb_engine_api::PiLiveSession;
 use tb_js::json::{Map, Value, ValueExt, json, stringify};
 use tb_js::string::trim;
 use tb_js::time::{now_iso, now_ms};
-use tb_js::{Res, fs, obj, path};
+use tb_js::{Res, fs, hash, obj, path};
 
 use super::choices::Choice;
 use super::events::{UiSource, warning};
@@ -318,7 +318,10 @@ impl PiNativeControls for NativeControls {
                 signal.on_abort(move |_| drop(client.request(command("abort_bash"), PiRequestOptions::default())))
             });
             let request = obj! { "type": "bash", "command": input.command, "excludeFromContext" ?: input.exclude_from_context.then_some(true) };
+            let id = hash::uuid();
+            worker.children.started(&id, false);
             let result = adapter.ask(&worker, request).await;
+            worker.children.finished(&id);
             drop(abort);
             if let Some(off) = off {
                 off.off();

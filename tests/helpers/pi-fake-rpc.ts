@@ -93,7 +93,8 @@ export class FakePiProcess extends EventEmitter {
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
   readonly stdin: Writable;
-  readonly pid = 4242;
+  /** Above the numbers a system gives out, so nothing done to it reaches a real process. */
+  pid = 1_000_004_242;
   readonly received: Command[] = [];
   readonly uiResponses: Array<Record<string, unknown>> = [];
   exitCode: number | null = null;

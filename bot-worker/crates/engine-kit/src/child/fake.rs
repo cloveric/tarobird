@@ -132,3 +132,46 @@ impl FakeChild {
         });
     }
 }
+
+/// A real process with one command, for tests of what outlives an engine.
+#[cfg(unix)]
+pub struct EngineWithCommand {
+    pub process: std::process::Child,
+    pub shell: u32,
+}
+
+#[cfg(unix)]
+impl EngineWithCommand {
+    #[expect(clippy::unwrap_used, reason = "a test cannot go on without it")]
+    pub fn start() -> Self {
+        let program = "/bin/sh -c 'sleep 60; true' >/dev/null & echo $!; wait";
+        let mut process = std::process::Command::new("/bin/sh").args(["-c", program]).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(process.stdout.take().unwrap()), &mut line).unwrap();
+        Self { process, shell: line.trim().parse().unwrap() }
+    }
+
+    /// Ends the process alone, as a crash does.
+    pub fn die(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+
+    pub fn command_goes_on(&self) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", &self.shell.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for EngineWithCommand {
+    fn drop(&mut self) {
+        self.die();
+        if self.command_goes_on() {
+            let _ = std::process::Command::new("kill").args(["-9", &self.shell.to_string()]).status();
+        }
+    }
+}

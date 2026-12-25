@@ -5,6 +5,7 @@ import { copyFile, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promise
 import os from "node:os";
 import path from "node:path";
 import { hostT } from "../locales/index.js";
+import { EngineChildren } from "./engine-children.js";
 import { EngineSessionRestarts } from "./engine-session-restart.js";
 import { raceAbort } from "../runtime/abort-race.js";
 import { APP_STOP_PROCESS_GRACE_MS } from "../runtime/turn-cancellation.js";
@@ -156,6 +157,7 @@ interface Worker {
   settingsUncertain?: string;
   readonly cwd: string;
   readonly client: PiRpcClient;
+  readonly children: EngineChildren;
   readonly endpoint?: PiBridgeEndpoint;
   bridge?: PiBridgeConnection;
   state: PiSessionState;
@@ -1153,9 +1155,15 @@ export class PiRpcAdapter implements CodexAdapter {
     return turn.stopping;
   }
 
+  private commandStarts(worker: Worker, id: string, input: unknown): void {
+    if (typeof (input as { command?: unknown } | undefined)?.command === "string") worker.children.started(id, false);
+  }
+
   private handleEvent(worker: Worker, event: PiSessionEvent): void {
     const turn = worker.turn;
     switch (event.type) {
+      case "tool_execution_start": this.commandStarts(worker, event.toolCallId, event.args); break;
+      case "tool_execution_end": worker.children.finished(event.toolCallId); break;
       case "agent_start": worker.state = { ...worker.state, isStreaming: true }; break;
       case "agent_settled": worker.state = { ...worker.state, isStreaming: false }; break;
       case "queue_update": worker.queue = { steering: [...event.steering], followUp: [...event.followUp] }; this.publishState(worker); break;
@@ -1364,7 +1372,9 @@ export class PiRpcAdapter implements CodexAdapter {
         // The extension starts gated and asks until told otherwise; before the first turn nothing may run unasked.
         if (!worker) return { allow: false, reason: "The session is still starting" };
         if (worker.gate === false) return { allow: true };
-        return this.requestApproval(worker, worker.turn, request, signal, true);
+        const decision = await this.requestApproval(worker, worker.turn, request, signal, true);
+        if (decision.allow) this.commandStarts(worker, request.toolCallId, request.input);
+        return decision;
       },
       callTool: async (call, signal) => {
         const worker = getWorker(), turn = worker?.turn, tools = turn?.appTools;
@@ -2022,7 +2032,7 @@ export class PiRpcAdapter implements CodexAdapter {
       if (this.destroyed) throw new Error("Pi adapter has been destroyed");
       if (signal?.aborted) throw abortError();
       worker = {
-        sessionId, generation: 1, token: randomUUID(), editorRevision: 0, settingsQueue: Promise.resolve(), cwd, client, ...(endpoint ? { endpoint } : {}), ...(bridge ? { bridge } : {}),
+        sessionId, generation: 1, token: randomUUID(), editorRevision: 0, settingsQueue: Promise.resolve(), cwd, client, children: new EngineChildren(client.pid), ...(endpoint ? { endpoint } : {}), ...(bridge ? { bridge } : {}),
         state, queue: { steering: [], followUp: [] }, dialogs: new Map(), ui: { status: {}, widgets: {} }, backlog: [], extensionErrors: [], lastUsedAt: Date.now(), lastTurnAt: Date.now(), closed: false,
       };
     } catch (error) {
@@ -2040,7 +2050,10 @@ export class PiRpcAdapter implements CodexAdapter {
       if (command === "prompt" && current.turn?.promptOutcome) current.turn.promptAnswered = true;
     });
     for (const request of uiAtStartup.splice(0)) this.handleExtensionUi(current, request);
-    void client.exited.then(() => this.handleExit(current));
+    void client.exited.then(exit => {
+      void current.children.end(!exit.expected && exit.code !== 0);
+      this.handleExit(current);
+    });
     void bridge?.closed.then(() => { if (!current.closed) { current.bridge = undefined; current.managedSearchPrefix = undefined; this.publishState(current); } });
     if (bridge?.isOpen && managedSearch) {
       try {
@@ -2372,10 +2385,12 @@ export class PiRpcAdapter implements CodexAdapter {
         const off = input.onOutput ? worker.client.onEvent(event => { if (event.type === "bash_execution_update") input.onOutput!(event.delta); }) : undefined;
         const abort = () => { void worker.client.request({ type: "abort_bash" }).catch(() => {}); };
         input.abortSignal?.addEventListener("abort", abort, { once: true });
+        const id = randomUUID();
+        worker.children.started(id, false);
         try {
           const result = await worker.client.request({ type: "bash", command: input.command, ...(input.excludeFromContext ? { excludeFromContext: true } : {}) });
           return { output: result.output, exitCode: result.exitCode ?? null, cancelled: result.cancelled, truncated: result.truncated, ...(result.fullOutputPath ? { fullOutputPath: result.fullOutputPath } : {}) };
-        } finally { off?.(); input.abortSignal?.removeEventListener("abort", abort); }
+        } finally { worker.children.finished(id); off?.(); input.abortSignal?.removeEventListener("abort", abort); }
       },
       exportHtml: async (sessionId, input) => {
         const worker = await this.live(sessionId);

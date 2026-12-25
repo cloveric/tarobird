@@ -62,6 +62,8 @@ impl Disk {
 
 #[derive(Clone, Default)]
 pub struct Script {
+    /// A real process for it.
+    pub pid: Option<u32>,
     /// Opt in to sessions shared between processes through real files.
     pub disk: Option<Rc<Disk>>,
     pub models: Option<Vec<Value>>,
@@ -786,7 +788,9 @@ impl Spawner {
         let spawner = self.clone();
         Rc::new(move |command, args, options| {
             let index = spawner.processes.borrow().len();
-            let pi = FakePi::new(4242 + index as u32, command, args, options, (spawner.script)(index, args));
+            let script = (spawner.script)(index, args);
+            // Above the numbers a system gives out, so nothing done to it reaches a real process.
+            let pi = FakePi::new(script.pid.unwrap_or(1_000_004_242 + index as u32), command, args, options, script);
             spawner.processes.borrow_mut().push(pi.clone());
             Ok(pi.child.child.clone())
         })

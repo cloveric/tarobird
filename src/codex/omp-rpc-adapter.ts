@@ -35,6 +35,7 @@ import {
   openOmpBridgeEndpoint, resolveOmpBridgeExtensionPath,
   type OmpBridgeApproveRequest, type OmpBridgeConnection, type OmpBridgeEndpoint,
 } from "./omp-bridge-host.js";
+import { EngineChildren } from "./engine-children.js";
 import { ompFieldAnswer, parseOmpFormRequest } from "./omp-form.js";
 import { OmpSessionStore } from "./omp-session-store.js";
 import { OmpRpcClient, OmpRpcCommandError, type OmpLaunchSpec, type OmpSpawn } from "./omp-rpc-client.js";
@@ -163,6 +164,7 @@ interface OmpWorker {
   /** Message turns that hold this worker, from acquisition on. `activeTurn` is only set later. */
   messageTurns: number;
   readonly client: OmpRpcClient;
+  readonly children: EngineChildren;
   readonly endpoint?: OmpBridgeEndpoint;
   bridgePromise?: Promise<OmpBridgeConnection>;
   bridge?: OmpBridgeConnection;
@@ -175,6 +177,7 @@ interface OmpWorker {
   launchSpeedPending?: boolean;
   builtinCommands?: ReadonlySet<string>;
   startupCommands?: Promise<void>;
+  terminalCommands?: Promise<string[]>;
   appliedModelOverride: boolean;
   appliedEffortOverride: boolean;
   queue: { steering: string[]; followUp: string[] };
@@ -667,6 +670,13 @@ export class OmpRpcAdapter implements CodexAdapter {
     );
   }
 
+  /** omp neither lists nor refuses the commands of its terminal here: the model would get them as text and claim to have run them. */
+  private async needsTerminal(worker: OmpWorker, name: string): Promise<boolean> {
+    if (!worker.bridge?.isOpen) return false;
+    worker.terminalCommands ??= worker.bridge.terminalCommands().catch(() => []);
+    return (await worker.terminalCommands).includes(name.toLowerCase());
+  }
+
   private async closeWorker(worker: OmpWorker, closeError?: Error, mode: "close" | "terminate" = "close"): Promise<void> {
     if (worker.closed && !worker.client.alive) {
       worker.endpoint?.dispose();
@@ -873,7 +883,9 @@ export class OmpRpcAdapter implements CodexAdapter {
               handler: {
                 approve: async (req, reqSignal) => {
                   if (!workerRef) return { allow: false, reason: "The omp session is still starting." };
-                  return this.requestToolApproval(workerRef, req, reqSignal);
+                  const decision = await this.requestToolApproval(workerRef, req, reqSignal);
+                  if (decision.allow) this.commandStarts(workerRef, req.toolCallId, req.input);
+                  return decision;
                 },
               },
             });
@@ -921,6 +933,7 @@ export class OmpRpcAdapter implements CodexAdapter {
           pursuesGoals: !!goalFolders,
           messageTurns: 0,
           client,
+          children: new EngineChildren(client.pid, { ownShell: true }),
           ...(endpoint ? { endpoint } : {}),
           state: initialState,
           appliedModelOverride: false,
@@ -1017,6 +1030,7 @@ export class OmpRpcAdapter implements CodexAdapter {
 
         void client.exited.then((exit) => {
           worker.closed = true;
+          void worker.children.end(!exit.expected && exit.code !== 0);
           worker.endpoint?.dispose();
           if (this.workers.get(sessionKey) === worker) this.workers.delete(sessionKey);
           for (const [, ac] of worker.hostToolCalls) ac.abort();
@@ -1514,8 +1528,20 @@ export class OmpRpcAdapter implements CodexAdapter {
       if (this.destroyed || worker.closed) throw destroyedError();
       if (worker.activeTurn) throw new Error("omp session already has an in-flight turn");
     }
-    const isAuthorizedOmpSlash = Boolean(nativeSpeedCommand) || Boolean(slashCmd &&
+    let isAuthorizedOmpSlash = Boolean(nativeSpeedCommand) || Boolean(slashCmd &&
       (isPlan ? worker.builtinCommands?.has("plan") : this.isAdvertisedCommand(slashCmd.name)));
+    if (slashCmd && !isAuthorizedOmpSlash && !isPlan) {
+      // The menu can be older than the command, and a person's own command goes before one of the terminal.
+      await worker.client.getAvailableCommands().then(({ commands }) => this.updateAdvertisedCommands(commands)).catch(() => undefined);
+      isAuthorizedOmpSlash = this.isAdvertisedCommand(slashCmd.name);
+      const needsTerminal = !isAuthorizedOmpSlash && await this.needsTerminal(worker, slashCmd.name);
+      throwIfAborted(input.abortSignal);
+      if (this.destroyed || worker.closed) throw destroyedError();
+      if (needsTerminal) {
+        return { sessionId, text: hostT(input.locale, "/{0} 只在 OMP 自己的终端里有效，这里没有执行任何操作。", slashCmd.name) };
+      }
+      if (worker.activeTurn) throw new Error("omp session already has an in-flight turn");
+    }
 
     const modelAcceptsImages = Boolean(worker.state.model?.input?.includes("image"));
     const { images, extraFiles, skippedImages } = await prepareAttachments(input.files ?? [], modelAcceptsImages);
@@ -2757,7 +2783,21 @@ export class OmpRpcAdapter implements CodexAdapter {
     return undefined;
   }
 
+  private commandStarts(worker: OmpWorker, id: unknown, input: unknown): void {
+    if (typeof id === "string" && typeof (input as { command?: unknown } | undefined)?.command === "string") worker.children.started(id, false);
+  }
+
+  private commandEnds(worker: OmpWorker, id: unknown, result: unknown): void {
+    if (typeof id !== "string") return;
+    const details = (result as { details?: { backgroundJobs?: unknown[]; async?: { state?: unknown } } } | undefined)?.details;
+    // What the command left in the background is a job of this process and goes on after the result.
+    if (details?.backgroundJobs?.length || details?.async?.state === "running") worker.children.started(id, true);
+    worker.children.finished(id);
+  }
+
   private handleEvent(worker: OmpWorker, event: OmpSessionEvent): void {
+    if (event.type === "tool_execution_start") this.commandStarts(worker, event.toolCallId, event.args);
+    else if (event.type === "tool_execution_end") this.commandEnds(worker, event.toolCallId, event.result);
     const turn = worker.activeTurn && !worker.activeTurn.settled ? worker.activeTurn : undefined;
     if (turn?.manualCompaction && turn.aborting) return;
     if (turn) this.noteActivity(worker, turn);
@@ -3170,6 +3210,8 @@ export class OmpRpcAdapter implements CodexAdapter {
     const payload = frame?.payload;
     const ev = payload?.event;
     if (!payload || typeof payload.id !== "string" || !payload.id || !ev || typeof ev !== "object") return;
+    if (ev.type === "tool_execution_start") this.commandStarts(worker, ev.toolCallId, ev.args);
+    else if (ev.type === "tool_execution_end") this.commandEnds(worker, ev.toolCallId, ev.result);
     if (worker.activeTurn) this.noteActivity(worker, worker.activeTurn);
     const rec = this.ensureSubagent(worker, payload.id);
     rec.updatedAt = Date.now();

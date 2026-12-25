@@ -23,7 +23,7 @@ use tb_js::string::trim;
 use tb_js::timer::{Timer, set_interval};
 use tb_js::{AbortController, AbortSignal, JsError, Promise, Res, Value, json};
 
-use crate::omp_bridge_host::{OmpBridgeEndpoint, OpenOmpBridge, resolve_omp_bridge_extension_path};
+use crate::omp_bridge_host::{OmpBridgeConnection, OmpBridgeEndpoint, OpenOmpBridge, resolve_omp_bridge_extension_path};
 use crate::omp_rpc_client::{KillProcessTreeFn, OmpLaunchSpec};
 use crate::omp_session_store::OmpSessionStore;
 
@@ -252,6 +252,13 @@ impl OmpRpcAdapter {
             .borrow()
             .iter()
             .any(|command| command.name.to_lowercase() == lower || command.aliases.iter().any(|alias| alias.to_lowercase() == lower))
+    }
+
+    /// omp neither lists nor refuses the commands of its terminal here: the model would get them as text and claim to have run them.
+    async fn needs_terminal(&self, worker: &Worker, name: &str) -> bool {
+        let Some(bridge) = worker.bridge().filter(OmpBridgeConnection::is_open) else { return false };
+        let names = worker.terminal_commands.borrow_mut().get_or_insert_with(|| bridge.terminal_commands()).clone();
+        names.await.is_ok_and(|names| names.contains(&name.to_lowercase()))
     }
 
     pub fn destroy(&self) -> Promise<()> {

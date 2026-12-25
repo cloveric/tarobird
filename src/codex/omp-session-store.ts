@@ -3,6 +3,7 @@ import { copyFile, mkdir, readdir, readFile, rename, stat, unlink } from "node:f
 import os from "node:os";
 import path from "node:path";
 import { assertSettingsWriteActive, writeSettingsJsonAtomically, type SettingsWriteCancellation } from "../runtime/settings-write.js";
+import { SIDE_QUESTION_SESSION_PREFIX } from "../runtime/logical-session.js";
 import { ompNativeSessionsDir } from "../runtime/omp-executable.js";
 import { samePiWorkspace } from "./pi-session-store.js";
 
@@ -293,6 +294,7 @@ export class OmpSessionStore {
         const resolved = path.resolve(item.file);
         if (seenFiles.has(resolved)) continue;
         seenFiles.add(resolved);
+        if (origin === "bot" && item.parentName.startsWith(SIDE_QUESTION_SESSION_PREFIX)) continue;
         const st = await stat(resolved).catch(() => null);
         if (!st?.isFile()) continue;
         candidates.push({ file: resolved, parentName: item.parentName, origin, mtimeMs: st.mtimeMs, size: st.size });

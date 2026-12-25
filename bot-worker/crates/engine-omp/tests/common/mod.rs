@@ -96,7 +96,7 @@ pub fn with(mut value: Value, changes: Value) -> Value {
     value
 }
 
-thread_local!(static LAST_PID: Cell<u32> = const { Cell::new(51_514) });
+thread_local!(static LAST_PID: Cell<u32> = const { Cell::new(1_000_051_514) });
 
 struct Inner {
     child: FakeChild,
@@ -111,7 +111,11 @@ pub struct FakeOmp(Rc<Inner>);
 
 impl FakeOmp {
     pub fn new(on_command: impl Fn(&Value, &FakeOmp) + 'static) -> Self {
-        let pid = LAST_PID.replace(LAST_PID.get() + 1) + 1;
+        // Above the numbers a system gives out, so nothing done to it reaches a real process.
+        Self::with_pid(LAST_PID.replace(LAST_PID.get() + 1) + 1, on_command)
+    }
+
+    pub fn with_pid(pid: u32, on_command: impl Fn(&Value, &FakeOmp) + 'static) -> Self {
         let child = FakeChild::new(pid);
         let fake = Self(Rc::new(Inner { child: child.clone(), pid, received: RefCell::default(), killed: Cell::new(false) }));
         let buffer = RefCell::new(Vec::new());

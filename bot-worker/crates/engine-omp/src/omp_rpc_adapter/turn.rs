@@ -255,12 +255,29 @@ impl OmpRpcAdapter {
                 assert_free()?;
             }
         }
-        let is_authorized_slash = native_speed.is_some()
+        let mut is_authorized_slash = native_speed.is_some()
             || match slash_command {
                 Some(_) if is_plan => worker.has_builtin_command("plan") == Some(true),
                 Some((name, _)) => self.is_advertised_command(name),
                 None => false,
             };
+        if let Some((name, _)) = slash_command
+            && !is_authorized_slash
+            && !is_plan
+        {
+            // The menu can be older than the command, and a person's own command goes before one of the terminal.
+            if let Ok(answer) = worker.client.get_available_commands(None).await {
+                self.update_advertised_commands(answer.arr_prop("commands"));
+            }
+            is_authorized_slash = self.is_advertised_command(name);
+            let needs_terminal = !is_authorized_slash && self.needs_terminal(&worker, name).await;
+            throw_if_aborted(signal)?;
+            self.assert_open(&worker)?;
+            if needs_terminal {
+                return say(host_t!(input.locale, "/{0} 只在 OMP 自己的终端里有效，这里没有执行任何操作。", name));
+            }
+            assert_free()?;
+        }
 
         let state = worker.state();
         let model_inputs = state.prop("model").and_then(|model| model.arr_prop("input"));

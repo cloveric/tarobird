@@ -15,6 +15,7 @@ import { PiRpcCommandError, PiStartupError } from "../src/codex/pi-rpc-client.js
 import { classifyFailure } from "../src/runtime/error-classification.js";
 import { PiSessionStore, piBotDefaultFingerprint } from "../src/codex/pi-session-store.js";
 import { MANAGED_SEARCH_MCP_NAME, type NativeSearchMcpPlan } from "../src/runtime/native-search-mcp.js";
+import { alive, endEnginesWithCommand, engineWithCommand } from "./helpers/engine-with-command.js";
 import { FakePiProcess, fakePiModel, fakePiSpawner, type FakePiOptions, type FakePiRun } from "./helpers/pi-fake-rpc.js";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -907,6 +908,23 @@ describe("PiRpcAdapter turns", () => {
     const turn = failure(s.adapter.sendUserMessage((await s.adapter.createSession(1)).sessionId, message("y", { abortSignal: stop.signal })));
     await running; stop.abort();
     expect(failedTurnUsage(await turn)).toMatchObject({ inputTokens: 80, outputTokens: 20 });
+  });
+
+  it.skipIf(process.platform === "win32").each([["died", false], ["was closed", true]])("when Pi %s, the shell of its command goes on: %s", async (end, goesOn) => {
+    const { engine, shell } = await engineWithCommand();
+    cleanups.push(async () => endEnginesWithCommand());
+    const r = await rig({ pi: {
+      onCommand: (_command, process) => { process.pid = engine.pid!; },
+      onPrompt: run => { run.process.send({ type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: { command: "sleep 60" } }); },
+    } });
+    const { sessionId } = await r.adapter.createSession(1);
+    const turn = failure(r.adapter.sendUserMessage(sessionId, message("x")));
+    await new Promise(resolve => setTimeout(resolve, 1_500));
+    engine.kill("SIGKILL");
+    if (end === "died") r.spawner.last().exit(null, "SIGKILL"); else await r.adapter.destroy();
+    await turn;
+    await new Promise(resolve => setTimeout(resolve, 1_000));
+    expect(alive(shell)).toBe(goesOn);
   });
 
   it("surfaces a provider failure as the turn's error, not as an answer", async () => {

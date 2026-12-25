@@ -255,8 +255,7 @@ describe("PR #134 parity & hardening: errors, Core/Feishu commands, discovery, c
     bridge.openSideSession.mockRejectedValueOnce(new Error("no_main_session"));
     expect(await run("/btw What did I say?")).toBe("I know nothing.");
     bridge.openSideSession.mockRejectedValueOnce(new Error("omp exited"));
-    // Any other failure is told as after an ordinary message, and no session that knows nothing answers.
-    expect(await run("/btw What did I say?")).toMatch(/^Side question failed: (?!.*I know nothing)/);
+    expect(await run("/btw What did I say?")).toBe("Side question failed: this turn failed. Details were recorded in logs.");
   });
 
   it("says that /model and /effort change the Bot while a conversation keeps its own choice", async () => {

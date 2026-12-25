@@ -13,6 +13,7 @@ import {
   type CoreTurnContext,
 } from "./turn-bookkeeping.js";
 import type { Locale } from "../../runtime/locale.js";
+import { SIDE_QUESTION_SESSION_PREFIX } from "../../runtime/logical-session.js";
 import { hostT } from "../../locales/index.js";
 import { renderCoreUserFacingError } from "../errors.js";
 import { commandReplyChunks } from "./command-reply.js";
@@ -198,7 +199,7 @@ export async function handleDelegationCoreCommand(input: {
         // isLogicalTelegramSessionId() treats anything else as an EXISTING
         // session to resume, so a bare `btw-<uuid>` made Claude run
         // `-r btw-…` → "not a UUID" and the side question failed outright.
-        sessionIdOverride: `tarobot-btw-${randomUUID()}`,
+        sessionIdOverride: `${SIDE_QUESTION_SESSION_PREFIX}${randomUUID()}`,
       });
       await recordTurnUsageAndBudgetAudit(stateDir, cfg.budgetUsd, context, normalized, result.usage);
       const responseText = renderNonEmptyEngineText(result.text, locale);
