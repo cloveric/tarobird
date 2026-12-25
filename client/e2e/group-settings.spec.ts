@@ -241,6 +241,47 @@ test("designated reply mode saves cleanly, displays responder accurately, and Ad
   }
 });
 
+test("no reply mode looks chosen before the saved one is read, and choosing the default one then is kept", async ({ page }) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "group-settings-early-"));
+  const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist") });
+  let releaseSettings = Promise.withResolvers<void>();
+  try {
+    await seed(hub);
+    const before = await hub.store.groupSettings("owner", "same_group");
+    await hub.store.updateGroup("owner", "same_group", {
+      title: "产品群", botIds: ["alpha", "beta"], expectedTitle: "产品群", expectedBotIds: ["alpha"], expectedRevision: before.revision,
+      policy: { mode: "independent", maxRounds: 2, botOrder: ["alpha", "beta"] },
+    });
+    await pair(page, hub);
+    let requested = 0;
+    await page.route("**/api/groups/same_group/settings", async route => {
+      if (route.request().method() === "GET") { requested++; await releaseSettings.promise; }
+      await route.continue();
+    });
+    const settings = dialog(page), save = settings.getByRole("button", { name: "保存", exact: true });
+    const independent = settings.getByRole("radio", { name: /^独立评议/ }), mentions = settings.getByRole("radio", { name: /^普通群聊/ });
+
+    // Untouched: nothing is chosen until the saved mode arrives.
+    await open(page); await expect.poll(() => requested).toBe(1);
+    await expect(mentions).toBeEnabled(); await expect(settings.getByRole("radio", { checked: true })).toHaveCount(0); await expect(save).toBeDisabled();
+    releaseSettings.resolve();
+    await expect(independent).toBeChecked(); await expect(save).toBeDisabled();
+    await settings.getByRole("button", { name: "取消", exact: true }).click(); await expect(settings).toHaveCount(0);
+
+    // The mode a new group starts with is a choice like any other.
+    releaseSettings = Promise.withResolvers<void>();
+    await open(page); await expect.poll(() => requested).toBe(2);
+    await mentions.check(); await expect(save).toBeDisabled();
+    releaseSettings.resolve();
+    await expect(save).toBeEnabled(); await expect(mentions).toBeChecked(); await expect(independent).not.toBeChecked();
+    await save.click(); await expect(settings).toHaveCount(0);
+    expect((await hub.store.groupSettings("owner", "same_group")).policy.mode).toBe("mentions");
+  } finally {
+    releaseSettings.resolve();
+    await page.close(); await hub.close(); await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("a delayed settings response updates untouched fields and keeps local member and policy edits", async ({ page }) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "group-settings-draft-"));
   const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist") });

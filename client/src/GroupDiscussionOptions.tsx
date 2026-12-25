@@ -13,8 +13,10 @@ import "./group-discussion.css";
 /** Only edits a draft. Saving or selecting a mode never starts a discussion.
  * The five modes are one compact choice; whatever the chosen mode needs (its
  * default responder, or its speaking order and rounds) sits directly beneath. */
-export function GroupDiscussionOptions({ value, change, bots, disabled, parallelAvailable, crossHostAvailable = false, speakers, unscheduled = [], designated, children }: {
+export function GroupDiscussionOptions({ value, modeKnown = true, change, bots, disabled, parallelAvailable, crossHostAvailable = false, speakers, unscheduled = [], designated, children }: {
   value: GroupDiscussionPolicy; change: (value: GroupDiscussionPolicy) => void;
+  /** False until the saved mode has been read: no mode may look chosen before that. */
+  modeKnown?: boolean;
   bots: Bot[]; disabled: boolean; parallelAvailable: boolean; crossHostAvailable?: boolean;
   /** Display data for `value.botOrder` (local Bot IDs and `remote:` member keys). */
   speakers?: GroupSpeaker[];
@@ -33,7 +35,8 @@ export function GroupDiscussionOptions({ value, change, bots, disabled, parallel
     { id: "sequential" as const, title: t("轮流讨论"), description: t("按发言顺序逐个回应，后发言的能看到前面的观点，到轮数上限停止。"), icon: ListOrdered },
     { id: "independent" as const, title: t("独立评议"), description: t("第一轮各自独立作答、互相看不到，收齐后再按顺序讨论。"), icon: PanelsTopLeft },
   ] as { id: GroupDiscussionPolicy["mode"]; title: string; short?: string; description: string; icon: typeof MessageSquare }[];
-  const current = modes.find(mode => mode.id === value.mode) ?? modes[0]!;
+  const mode = modeKnown ? value.mode : undefined;
+  const current = modes.find(item => item.id === value.mode) ?? modes[0]!;
   const order = speakers ?? groupSpeakers(value.botOrder, undefined, id => bots.find(bot => bot.id === id)?.name);
   const move = (index: number, delta: number) => {
     const next = index + delta, botOrder = [...value.botOrder];
@@ -49,8 +52,8 @@ export function GroupDiscussionOptions({ value, change, bots, disabled, parallel
     <fieldset className="group-mode-fieldset" disabled={disabled}>
       <legend>{t("群聊方式")}</legend>
       <div className="group-mode-choices">{modes.map(({ id, title, short, description, icon: Icon }) =>
-        <label key={id} className={`group-mode-choice${value.mode === id ? " is-selected" : ""}`} title={description}>
-          <input type="radio" name="group-discussion-mode" value={id} disabled={(id === "parallel" && !parallelAvailable) || (id === "designated" && !crossHostAvailable)} checked={value.mode === id} onChange={() => change({ ...value, mode: id })}/>
+        <label key={id} className={`group-mode-choice${mode === id ? " is-selected" : ""}`} title={description}>
+          <input type="radio" name="group-discussion-mode" value={id} disabled={(id === "parallel" && !parallelAvailable) || (id === "designated" && !crossHostAvailable)} checked={mode === id} onChange={() => change({ ...value, mode: id })}/>
           <Icon size={16} aria-hidden="true"/>
           {/* A phone tile shows the short title; the full title stays the radio's name. */}
           <span className="group-mode-title">{short ? <><span className="group-mode-title-full">{title}</span><span className="group-mode-title-short" aria-hidden="true">{short}</span></> : title}</span>
@@ -62,10 +65,10 @@ export function GroupDiscussionOptions({ value, change, bots, disabled, parallel
       {!crossHostAvailable && <p className="group-mode-footnote">{t("更新主机后可使用指定 Bot 回复。")}</p>}
     </fieldset>
 
-    <div className="group-mode-detail" data-mode={value.mode}>
-      <p className="group-mode-description" aria-hidden="true">{current.description}</p>
+    <div className="group-mode-detail" data-mode={mode}>
+      <p className="group-mode-description" aria-hidden="true">{mode ? current.description : "\u00a0"}</p>
 
-      {value.mode === "designated" && designated && <fieldset className="group-designated-picker" disabled={disabled}>
+      {mode === "designated" && designated && <fieldset className="group-designated-picker" disabled={disabled}>
         <legend>{t("指定默认回复成员")}</legend>
         <div className="group-pick-list">
           {designated.members.map(member => <label key={member.memberKey} className={`group-pick-row${designated.value === member.memberKey ? " is-selected" : ""}`} data-member={member.memberKey}>
@@ -77,9 +80,9 @@ export function GroupDiscussionOptions({ value, change, bots, disabled, parallel
         </div>
       </fieldset>}
 
-      {value.mode === "parallel" && <p className="group-mode-footnote">{t("保存后，直接在群里发消息即可。各 Bot 保留自己的对话上下文，回复不会自动触发其他 Bot。")}</p>}
+      {mode === "parallel" && <p className="group-mode-footnote">{t("保存后，直接在群里发消息即可。各 Bot 保留自己的对话上下文，回复不会自动触发其他 Bot。")}</p>}
 
-      {automaticGroupDiscussion(value.mode) && <div className="group-discussion-properties">
+      {mode && automaticGroupDiscussion(mode) && <div className="group-discussion-properties">
         <div className="group-order-heading"><strong>{t("发言顺序")}</strong><span>{t("{0} 位参与者", value.botOrder.length)}</span></div>
         <ol ref={orderList} className="group-discussion-order">{order.map((speaker, index) => {
           const bot = speaker.remote ? undefined : bots.find(item => item.id === speaker.id);
