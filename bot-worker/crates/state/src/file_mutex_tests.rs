@@ -702,6 +702,31 @@ fn separates_the_new_ticket_container_from_a_legacy_recoverers_directory_removal
     });
 }
 
+/// Someone who refuses to wait, such as a history change, gets the lock as soon
+/// as the one before has answered.
+#[test]
+fn a_lock_is_free_when_its_answer_arrives() {
+    local(async {
+        let place = place();
+        let waits = Rc::new(Cell::new(0));
+        for _ in 0..50 {
+            let seen = waits.clone();
+            let on_wait: OnWait = Rc::new(move |_| {
+                seen.set(seen.get() + 1);
+                Box::pin(async { Ok(()) })
+            });
+            let target = place.target.clone();
+            // Asked for by the task that gets the answer, without a turn in between.
+            let asked = Promise::start(async move {
+                with_file_mutex(&target, || async { Ok(()) }, Default::default()).await?;
+                with_file_mutex(&target, || async { Ok(()) }, FileMutexOptions { on_wait: Some(on_wait), ..Default::default() }).await
+            });
+            asked.await.unwrap();
+        }
+        assert_eq!(waits.get(), 0);
+    });
+}
+
 // Behaviour that only matters here: futures can be dropped and code can panic.
 #[test]
 fn a_dropped_caller_or_a_panicking_task_never_strands_a_ticket() {

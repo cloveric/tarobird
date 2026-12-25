@@ -749,6 +749,21 @@ fn reports_first(entries: &mut [Value]) {
     }
 }
 
+/// The other order: a slow disk recorded the plan updates of a turn during the
+/// next one. Here they follow the report of their own turn.
+fn plans_first(entries: &mut [Value]) {
+    let event = |entry: &Value, kind: &str| entry.str_prop("name") == Some("onEngineEvent") && entry["args"][0].str_prop("type") == Some(kind);
+    let mut reported = None;
+    for at in 0..entries.len() {
+        if event(&entries[at], "task_notification") {
+            reported = Some(at + 2);
+        } else if let Some(to) = reported.filter(|to| *to <= at && at + 2 <= entries.len() && event(&entries[at], "plan_update")) {
+            entries[to..at + 2].rotate_right(2);
+            reported = Some(to + 2);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let filters: Vec<&String> = args.iter().filter(|arg| !arg.starts_with('-')).collect();
@@ -800,16 +815,18 @@ fn main() {
                         let scenario = parse(&line).unwrap();
                         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
                         let mut entries = scenario.arr_prop("entries").unwrap().clone();
-                        if number % 2 == 1 {
-                            reports_first(&mut entries);
+                        match number % 3 {
+                            1 => reports_first(&mut entries),
+                            2 => plans_first(&mut entries),
+                            _ => {}
                         }
                         let work = std::panic::AssertUnwindSafe(|| tokio::task::LocalSet::new().block_on(&runtime, run(entries)));
                         std::panic::catch_unwind(work).unwrap_or_else(|_| Err("panicked".to_owned()))
                     };
                     // Plan updates are read from Kimi's files beside the report they belong to, and timers of
                     // 25 ms run beside other reads, in the original too: on a busy machine such a race can end
-                    // another way than recorded. The recorded one has to be among ten attempts, of which
-                    // half expect every report before the plan updates beside it.
+                    // another way than recorded. The recorded one has to be among ten attempts, some of
+                    // which expect the plan updates right before or right after the report of their turn.
                     let mut result = attempt(0);
                     if result.is_err() {
                         repeated.fetch_add(1, Ordering::Relaxed);

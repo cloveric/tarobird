@@ -382,16 +382,20 @@ export async function withFileMutex<T>(
     await releaseFileMutex(lockPath, token);
     return result;
   };
-  const run = waitForPrevious().then(acquireRunRelease);
+  const leaveQueue = (): void => {
+    if (inProcessQueues.get(lockPath) === queued) {
+      inProcessQueues.delete(lockPath);
+    }
+  };
+  // Every predecessor is done once this call has its turn. Leave with the work:
+  // whoever awaits it may ask for the lock again at once, and must not meet this
+  // call then.
+  const run = waitForPrevious().then(() => acquireRunRelease().finally(leaveQueue));
 
   // A timed-out waiter must never execute later or remove the live predecessor
   // from the queue. Later callers still wait for that predecessor to release.
   const queued = Promise.all([previous, run.catch(() => undefined)]).then(() => undefined);
   inProcessQueues.set(lockPath, queued);
-  void queued.then(() => {
-    if (inProcessQueues.get(lockPath) === queued) {
-      inProcessQueues.delete(lockPath);
-    }
-  });
+  void queued.then(leaveQueue);
   return run;
 }

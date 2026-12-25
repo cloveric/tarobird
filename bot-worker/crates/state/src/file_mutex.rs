@@ -547,17 +547,21 @@ where
         })
     };
     IN_PROCESS_QUEUES.with_borrow_mut(|queues| queues.insert(lock_path.clone(), queued.clone()));
-    {
-        let lock_path = lock_path.clone();
-        tb_js::spawn(async move {
-            let _ = queued.clone().await;
+    let leave = {
+        let (lock_path, queued) = (lock_path.clone(), queued.clone());
+        move || {
             IN_PROCESS_QUEUES.with_borrow_mut(|queues| {
                 if queues.get(&lock_path).is_some_and(|current| current.same(&queued)) {
                     queues.remove(&lock_path);
                 }
             });
-        });
-    }
+        }
+    };
+    let (left, earlier) = (leave.clone(), previous.clone());
+    tb_js::spawn(async move {
+        let _ = queued.await;
+        left();
+    });
     tb_js::spawn(async move {
         // Settled however this ends, so that later callers never hang.
         struct Finish(Deferred<()>);
@@ -566,8 +570,14 @@ where
                 self.0.resolve(());
             }
         }
-        let _finish = Finish(finished);
+        let finish = Finish(finished);
         let result = run(lock_path, legacy_path, previous, task, options).await;
+        drop(finish);
+        // Whoever gets the answer may ask for the lock again at once, and must
+        // not meet this holder then.
+        if earlier.is_none_or(|earlier| earlier.is_settled()) {
+            leave();
+        }
         let _ = sender.send(result);
     });
     Box::pin(async move { receiver.await.unwrap_or_else(|_| Err("file mutex task ended without a result".into())) })
