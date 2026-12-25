@@ -734,6 +734,21 @@ async fn run(entries: Vec<Value>) -> Result<(), String> {
     if more.is_empty() { Ok(()) } else { Err(format!("also happened: {}", more.join("\n    "))) }
 }
 
+/// Moves each report of a background task before the plan updates recorded right before it.
+fn reports_first(entries: &mut [Value]) {
+    let event = |entry: &Value, kind: &str| entry.str_prop("name") == Some("onEngineEvent") && entry["args"][0].str_prop("type") == Some(kind);
+    for at in 0..entries.len() {
+        // Every event is followed by the return from it.
+        let mut from = at;
+        while from >= 2 && event(&entries[from - 2], "plan_update") {
+            from -= 2;
+        }
+        if event(&entries[at], "task_notification") && from < at && at + 2 <= entries.len() {
+            entries[from..at + 2].rotate_right(2);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let filters: Vec<&String> = args.iter().filter(|arg| !arg.starts_with('-')).collect();
@@ -784,13 +799,17 @@ fn main() {
                         let line = line.replace("/tmp/kimi-workspace", &path::join(&[&own.to_string_lossy(), "kimi-workspace"]));
                         let scenario = parse(&line).unwrap();
                         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-                        let entries = scenario.arr_prop("entries").unwrap().clone();
+                        let mut entries = scenario.arr_prop("entries").unwrap().clone();
+                        if number % 2 == 1 {
+                            reports_first(&mut entries);
+                        }
                         let work = std::panic::AssertUnwindSafe(|| tokio::task::LocalSet::new().block_on(&runtime, run(entries)));
                         std::panic::catch_unwind(work).unwrap_or_else(|_| Err("panicked".to_owned()))
                     };
                     // Plan updates are read from Kimi's files beside the report they belong to, and timers of
                     // 25 ms run beside other reads, in the original too: on a busy machine such a race can end
-                    // another way than recorded. The recorded one has to be among ten attempts.
+                    // another way than recorded. The recorded one has to be among ten attempts, of which
+                    // half expect every report before the plan updates beside it.
                     let mut result = attempt(0);
                     if result.is_err() {
                         repeated.fetch_add(1, Ordering::Relaxed);

@@ -517,8 +517,18 @@ pub async fn change_history(bridge: &EngineBridge, adapter: &Adapter, scope: &Co
         native_anchor: None,
     };
     let (bridge, calls) = (bridge.clone(), adapter.fork.count());
-    let result = Promise::start(async move { bridge.apply_conversation_history(change).await });
-    until(|| adapter.fork.count() > calls).await;
+    let ended = Rc::new(RefCell::new(None));
+    let end = ended.clone();
+    let result = Promise::start(async move {
+        let result = bridge.apply_conversation_history(change).await;
+        *end.borrow_mut() = Some(result.clone());
+        result
+    });
+    until(|| {
+        assert!(ended.borrow().is_none(), "the change ended before it began: {ended:?}");
+        adapter.fork.count() > calls
+    })
+    .await;
     result
 }
 pub fn history_scope(scope: &ConversationScope) -> HistoryScope {

@@ -291,7 +291,9 @@ fn no_goal_starts_or_changes_during_a_history_change() {
         release.resolve(());
 
         // A new goal holds its conversation, so the change comes from another
-        // conversation that owns the native session by now.
+        // conversation that owns the native session by now. It is another session:
+        // the first one is held until its change is stored.
+        let native = unique("native");
         let f = Rc::new(Fixture::bound(&native).await);
         let release = Deferred::new();
         f.adapter.watch_goal.always(|_| fail("must not be called"));
