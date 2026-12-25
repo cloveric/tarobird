@@ -57,7 +57,7 @@ impl TempDir {
     pub fn new(name: &str) -> Self {
         let path = std::env::temp_dir().join(format!("tb-kit-{name}-{}", tb_js::hash::uuid()));
         std::fs::create_dir_all(&path).unwrap();
-        Self(std::fs::canonicalize(path).unwrap())
+        Self(std::fs::canonicalize(path).map(tb_js::path::plain).unwrap())
     }
     pub fn path(&self, name: &str) -> String {
         self.0.join(name).to_string_lossy().into_owned()
