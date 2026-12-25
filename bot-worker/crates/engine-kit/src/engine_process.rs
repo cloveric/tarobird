@@ -109,7 +109,8 @@ pub fn executable_signature(command: &str, env: &Env) -> Value {
     Value::Array(signatures)
 }
 
-fn file_signature(file: &str) -> Value {
+/// A file as it is now; any change of it gives another value.
+pub fn file_signature(file: &str) -> Value {
     match crate::file_times::FileTimes::read(file) {
         Some(info) => json!([file, info.size, info.mtime_ms(), info.ctime_ms(), info.ino]),
         None => json!([file, null]),

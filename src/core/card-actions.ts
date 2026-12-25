@@ -79,6 +79,8 @@ import type { CoreBridgeLike, CoreChannelLike, CoreSendOptions } from "./types.j
 type CoreApprovalChoice = "once" | "session" | "deny";
 
 type AskUserQuestionOption = {
+  /** Picked before the user answers. */
+  selected?: true;
   label: string;
   description?: string;
   preview?: string;
@@ -169,7 +171,7 @@ export async function requestCoreApproval(input: {
       const resolution = resolveAutonomousAskUserQuestion(input.request.toolInput, autonomousTurn);
       if (resolution.records.length > 0) {
         const root = objectValue(input.request.toolInput) ?? {};
-        const questions = normalizeAskUserQuestions(input.request.toolInput);
+        const questions = normalizeAskUserQuestions(input.request.toolInput, locale);
         const auditMarkdown = formatAutonomousQuestionAuditMarkdown(resolution.records, locale);
         if (auditMarkdown) {
           void sendCoreMarkdown(
@@ -500,7 +502,7 @@ function renderCoreAskUserQuestionCard(input: {
   notice?: string;
 }): Record<string, unknown> {
   const locale = input.locale ?? "zh";
-  const questions = normalizeAskUserQuestions(input.toolInput);
+  const questions = normalizeAskUserQuestions(input.toolInput, locale);
   // One card, one form: every question is a native select component whose
   // selection lives client-side, so picking/unpicking never round-trips to the
   // server (no card re-render, no collapse, no lag). Changing a choice before
@@ -554,9 +556,10 @@ function renderCoreAskUserQuestionCard(input: {
     }));
     // Carry a rejected submit's picks back into the re-rendered form. Without
     // this the user has to redo every choice they already made just because one
-    // question was missed.
-    const selected = askFormSelectedValues(input.selections?.[askFormFieldName(index)])
-      .filter((value) => selectOptions.some((option) => option.value === value));
+    // question was missed. A new form starts with what the asker picked.
+    const selected = input.selections
+      ? askFormSelectedValues(input.selections[askFormFieldName(index)]).filter((value) => selectOptions.some((option) => option.value === value))
+      : question.options.flatMap((option, optionIndex) => option.selected ? [String(optionIndex)] : []);
     if (selectOptions.length) formElements.push({
       tag: question.multiSelect ? "multi_select_static" : "select_static",
       ...(channelProfile() === "gateway" ? {
@@ -670,7 +673,7 @@ function renderCoreAskUserQuestionSubmittedCard(
   followup?: AnswerFollowup,
   cancelValue?: Record<string, unknown>,
 ): Record<string, unknown> {
-  const questions = normalizeAskUserQuestions(toolInput);
+  const questions = normalizeAskUserQuestions(toolInput, locale);
   const none = hostT(locale, "（未选）");
   const lines = questions
     .map((question) => {
@@ -782,7 +785,7 @@ function renderCoreAskUserQuestionFallbackText(
   engine?: EngineApprovalRequest["engine"],
   workerName?: string,
 ): string {
-  const questions = normalizeAskUserQuestions(toolInput);
+  const questions = normalizeAskUserQuestions(toolInput, locale);
   const question = questions[questionIndex] ?? questions[0];
   const actor = workerName?.trim() ? `${renderApprovalEngineLabel(engine)} (@${workerName.trim()})` : renderApprovalEngineLabel(engine);
   if (!question) {
@@ -813,7 +816,7 @@ function explainSecretQuestions(toolInput: unknown, locale: Locale): unknown {
   }) };
 }
 
-function normalizeAskUserQuestions(toolInput: unknown): AskUserQuestionCardQuestion[] {
+function normalizeAskUserQuestions(toolInput: unknown, locale: Locale): AskUserQuestionCardQuestion[] {
   const root = objectValue(toolInput);
   const rawQuestions = Array.isArray(root?.questions) ? root.questions : [];
   return rawQuestions
@@ -838,6 +841,7 @@ function normalizeAskUserQuestions(toolInput: unknown): AskUserQuestionCardQuest
               label,
               ...(stringValue(optionObject?.description) ? { description: stringValue(optionObject?.description) } : {}),
               ...(stringValue(optionObject?.preview) ? { preview: stringValue(optionObject?.preview) } : {}),
+              ...(optionObject?.selected === true ? { selected: true as const } : {}),
             };
           })
           .filter((option): option is AskUserQuestionOption => option !== null)
@@ -847,7 +851,7 @@ function normalizeAskUserQuestions(toolInput: unknown): AskUserQuestionCardQuest
       }
       return {
         question: text,
-        header: stringValue(question.header) ?? "Question",
+        header: stringValue(question.header) ?? hostT(locale, "问题"),
         // The live can_use_tool payload may snake_case the flag; accept both so
         // multi-select questions are not silently rendered as single-select.
         multiSelect: question.multiSelect === true || question.multi_select === true,
@@ -1617,7 +1621,7 @@ export async function handleCoreCardAction(input: {
     }
     if (pending.submitting || (pending.asyncQuestion && pending.managedCard?.native && pending.managedCard.messageId !== input.event.messageId)) return true;
     const replyOpts = coreReplyOptions(input.event.messageId, pending.replyInThread ?? replyInThread);
-    const questions = normalizeAskUserQuestions(pending.askUserQuestionInput);
+    const questions = normalizeAskUserQuestions(pending.askUserQuestionInput, locale);
     const formInspection = inspectCoreCardActionFormValue(input.event);
     const formValue = formInspection.value;
     const selectedCounts = questions.map((question, index) => {

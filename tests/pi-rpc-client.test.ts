@@ -792,6 +792,22 @@ describe("queryPiCatalog", () => {
     expect(h.treeKills).toEqual([4242]);
   });
 
+  it("waits for a Pi that starts slowly because the computer is busy", async () => {
+    let first = true;
+    const h = harness({
+      onCommand: (command, process) => {
+        if (!first) return false;
+        first = false; setTimeout(() => process.respond(command, stateOf(process)), 12_000); return true;
+      },
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const pump = async () => { for (let turn = 0; turn < 5; turn++) await nextTurn(); };
+    const read = queryPiCatalog(catalogInput(h));
+    await pump(); await vi.advanceTimersByTimeAsync(12_000); await pump();
+    vi.useRealTimers();
+    expect((await read).models).not.toEqual([]);
+  });
+
   it("spends one budget on startup and the reads together, not one per command", async () => {
     let first = true;
     const h = harness({

@@ -298,6 +298,9 @@ for (const engine of ["codex", "omp", "deepseek"]) for (const text of ["/goal", 
   script: { getThreadGoal: [{ goal: found }], updateThreadGoal: [{ goal: pick([null, goal({ objective: "新目标", tokensUsed: 7 })]) }], setThreadGoal: [{ goal: pick([null, goal({ tokenBudget: 50000 })]) }], clearThreadGoal: [{ cleared: random(2) === 0 }], ...(random(6) ? {} : { groupWorkspaces: [["a", "b"]] }) }, running: random(4) === 0, texts: [text] });
 for (const engine of ["claude", "antigravity", "opencode"]) for (const text of ["/goal", "/goal reset", "/goal none", "/goal pause", "/goal edit x", "/goal -b 50k 完成\n第二行", "/goal --unbounded 完成", "/GOAL  完成  ", `/goal ${"长".repeat(4001)}`]) for (const locale of locales) add({ files: config(engine, locale), texts: [text] });
 add({ files: config("codex", "zh"), script: { getThreadGoal: [{ throw: "app-server closed" }] }, texts: ["/goal"] });
+// A conversation with its own model, and commands that omp has only in its terminal.
+for (const engine of ["omp", "codex"]) add({ files: { ...config(engine, "zh", { model: "synthetic/bot" }), "session.json": session("s-1") }, message: { engineOverride: { model: "synthetic/own" } }, texts: ["/model", "/new topic", "/new"] });
+add({ files: { ...config("omp", "en"), "session.json": session("s-1") }, texts: ["/Clear", "/model"] });
 
 const results = [];
 for (const scenario of scenarios) results.push(await run(scenario));

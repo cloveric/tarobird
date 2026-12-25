@@ -1,7 +1,7 @@
 import { literalCommandOutput } from "./literal-command-output.js";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { copyFile, lstat, mkdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { hostT } from "../locales/index.js";
@@ -19,7 +19,7 @@ import { ENGINE_DEFAULT_INACTIVITY_TIMEOUT_MS, ENGINE_DEFAULT_TURN_TIMEOUT_MS } 
 import type { NativeSearchMcpPlanner } from "../runtime/native-search-mcp.js";
 import { DEFAULT_APPROVAL_MODE, normalizeApprovalMode } from "../state/approval-mode.js";
 import { readValidatedConfigFile, resolveEngineOverride, type EngineOverride } from "../state/instance-config.js";
-import { prependPrivateTurnInstructions } from "./turn-instructions.js";
+import { prependPrivateTurnInstructions, withoutPrivateInstructions } from "./turn-instructions.js";
 import { PI_THINKING_LEVELS, decodePiModel, encodePiModel, parsePiModels, piThinkingLevels, type PiThinkingLevel } from "./pi-models.js";
 import { PI_LIVE_COMMANDS } from "../client-protocol/pi-commands.js";
 import {
@@ -42,7 +42,7 @@ import { piLabelAnswer, piLabelValue, piQuestionSelection, piQuestionText } from
 import { piManagedSearchServer, type PiManagedSearchServer } from "./pi-search-mcp.js";
 import { PiSessionStore, piWorkspaceCwd, samePiWorkspace, hasPiTrustGatedFiles, isSafePiSessionId, piBotDefaultFingerprint, type PiSessionRecord } from "./pi-session-store.js";
 import {
-  PiTurnMapper, buildPiPrompt, isPiDialog, piDialogQuestion, piDialogResponse, piNativeTree, piQuestionWithDetail, piUsageCostBreakdown, piUserEntryText,
+  PiTurnMapper, buildPiPrompt, isPiDialog, piDialogQuestion, piDialogResponse, piEntryAsSent, piExportAsSent, piNativeTree, piQuestionWithDetail, piUsageCostBreakdown, piUserEntryText,
 } from "./pi-turn-mapper.js";
 import { piSkippedImagesNotice } from "./pi-turn-mapper.js";
 import { unavailableQuota } from "./account-quota.js";
@@ -774,7 +774,9 @@ export class PiRpcAdapter implements CodexAdapter {
           this.throwIfStopped(turn);
           const current = handled.sessionId ?? turn.worker.sessionId;
           if (current !== sessionId) await this.unlessStopped(turn, this.emit(turn, { type: "session", sessionId: current }));
-          const text = this.withExtensionErrorNotice(turn, [defaultsNotice, this.shownNotExecuted(handled.text, input.locale)].filter(Boolean).join("\n\n"));
+          // The Host delivers what a reply names this way, as it does for files a model made.
+          const delivery = handled.file ? `[send-file:${handled.file}]` : "";
+          const text = this.withExtensionErrorNotice(turn, [defaultsNotice, this.shownNotExecuted(handled.text, input.locale), delivery].filter(Boolean).join("\n\n"));
           await this.unlessStopped(turn, this.emit(turn, { type: "result", text, sessionId: current }));
           await this.unlessStopped(turn, turn.emitChain);
           this.throwIfStopped(turn);
@@ -2319,7 +2321,8 @@ export class PiRpcAdapter implements CodexAdapter {
         } satisfies PiNativeStats;
       },
       getTree: async (sessionId): Promise<PiNativeTree> => { const { tree, leafId } = await (await this.live(sessionId)).client.request({ type: "get_tree" }); return piNativeTree(tree, leafId); },
-      listForkPoints: async sessionId => (await (await this.live(sessionId)).client.request({ type: "get_fork_messages" })).messages,
+      listForkPoints: async sessionId => (await (await this.live(sessionId)).client.request({ type: "get_fork_messages" })).messages
+        .map(point => ({ ...point, text: withoutPrivateInstructions(point.text) })),
       getLastAssistantText: async sessionId => (await (await this.live(sessionId)).client.request({ type: "get_last_assistant_text" })).text ?? undefined,
       listTools: async (sessionId): Promise<PiNativeTool[]> => { const worker = await this.live(sessionId); return this.requireBridge(worker, "listing tools").listTools(); },
       subscribe: (sessionId, listener) => {
@@ -2378,7 +2381,10 @@ export class PiRpcAdapter implements CodexAdapter {
         const worker = await this.live(sessionId);
         // Pi writes the file but does not create its directory.
         if (input?.outputPath) await mkdir(path.dirname(path.resolve(worker.cwd, input.outputPath)), { recursive: true });
-        return worker.client.request({ type: "export_html", ...(input?.outputPath ? { outputPath: input.outputPath } : {}) });
+        const result = await worker.client.request({ type: "export_html", ...(input?.outputPath ? { outputPath: input.outputPath } : {}) });
+        const file = path.resolve(worker.cwd, result.path), written = await readFile(file, "utf8"), sent = piExportAsSent(written);
+        if (sent !== written) await writeFile(file, sent);
+        return result;
       },
       setActiveTools: async (sessionId, names) => { const worker = await this.live(sessionId); return this.requireBridge(worker, "changing tools").setActiveTools(names); },
       reload: async sessionId => {
@@ -2414,7 +2420,7 @@ export class PiRpcAdapter implements CodexAdapter {
         return this.exclusive(worker, "fork", async () => {
           const result = await worker.client.request({ type: "fork", entryId: input.entryId });
           if (result.cancelled) return { sessionId: worker.sessionId, text: "", cancelled: true };
-          return { sessionId: await this.adoptReplacement(worker, "fork"), text: result.text ?? "", cancelled: false };
+          return { sessionId: await this.adoptReplacement(worker, "fork"), text: withoutPrivateInstructions(result.text ?? ""), cancelled: false };
         });
       },
       clone: async sessionId => {
@@ -2454,7 +2460,7 @@ export class PiRpcAdapter implements CodexAdapter {
         const file = worker.state.sessionFile ? await this.store.readHeader(worker.state.sessionFile) : undefined;
         // Same shape Pi's own `/export file.jsonl` writes: a fresh header, then the active branch re-linked as one chain.
         const header = { type: "session", version: file?.version ?? 3, id: worker.sessionId, timestamp: new Date().toISOString(), cwd: worker.cwd };
-        const lines = [header, ...branch.map((entry, index) => ({ ...entry, parentId: index === 0 ? null : branch[index - 1]!.id }))];
+        const lines = [header, ...branch.map((entry, index) => ({ ...piEntryAsSent(entry), parentId: index === 0 ? null : branch[index - 1]!.id }))];
         const target = path.resolve(worker.cwd, input.outputPath);
         await mkdir(path.dirname(target), { recursive: true });
         await writeFile(target, `${lines.map(line => JSON.stringify(line)).join("\n")}\n`, { mode: 0o600 });

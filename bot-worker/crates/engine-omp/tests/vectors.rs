@@ -31,11 +31,17 @@ fn reads_forms_like_the_original() {
             let options: Vec<Value> = field
                 .options
                 .iter()
-                .map(|option| obj! { "value": option.value.as_str(), "label": option.label.as_str(), "description" ?: option.description.as_deref() })
+                .map(|option| {
+                    obj! {
+                        "value": option.value.as_str(), "label": option.label.as_str(), "description" ?: option.description.as_deref(),
+                        "checked" ?: option.checked.then_some(true),
+                    }
+                })
                 .collect();
             obj! {
-                "name": field.name, "kind": field.kind.as_str(), "label": field.label, "header" ?: field.header,
+                "name": field.name, "kind": field.kind.as_str(), "label": field.label, "context" ?: field.context,
                 "placeholder" ?: field.placeholder, "prefill" ?: field.prefill, "options": options, "required": field.required,
+                "list" ?: field.list.then_some(true), "other" ?: field.other.then_some(true),
             }
         });
         check.same(&case["request"], case.prop("out"), obj! { "ok": fields.collect::<Vec<Value>>() });
@@ -135,8 +141,9 @@ fn keeps_sessions_like_the_original() {
         let dir = TempDir::new();
         for case in list(&data, "headers") {
             let header = read_omp_session_header(&dir.write("header.jsonl", text(case, "text"))).await;
-            let out =
-                header.map(|header| obj! { "id": header.id, "cwd" ?: header.cwd, "timestamp" ?: header.timestamp, "parentSession" ?: header.parent_session });
+            let out = header.map(|header| {
+                obj! { "id": header.id, "cwd" ?: header.cwd, "timestamp" ?: header.timestamp, "parentSession" ?: header.parent_session, "title" ?: header.title }
+            });
             check.same(tb_js::string::head16(text(case, "text"), 80), case.prop("out"), out.into());
         }
         for case in list(&data, "stores") {

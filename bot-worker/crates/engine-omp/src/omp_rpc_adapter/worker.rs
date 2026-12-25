@@ -79,6 +79,7 @@ struct StartRequest {
     start_signal: AbortSignal,
     conversation_key: Option<String>,
     extra_workspaces: Vec<String>,
+    pursues_goals: bool,
 }
 
 impl OmpRpcAdapter {
@@ -180,6 +181,21 @@ impl OmpRpcAdapter {
         self.close_worker(&worker, None, false).await
     }
 
+    /// Two processes cannot keep one session file: omp moves the second one to a new file. An idle holder gives it up first.
+    async fn release_session_file(&self, session_key: &str, file: &str) -> Res {
+        for worker in self.all_workers() {
+            let holds = worker.state().str_prop("sessionFile").is_some_and(|held| !held.is_empty() && is_same_file(held, file));
+            if worker.session_key == session_key || worker.closed.get() || !holds {
+                continue;
+            }
+            if worker.is_in_use() {
+                return Err(JsError::new(OMP_SESSION_IN_USE));
+            }
+            self.close_worker(&worker, None, false).await?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn sweep_idle_workers(self) {
         let ttl = self.0.idle_worker_ttl_ms as i64;
         if self.0.destroyed.get() || ttl <= 0 {
@@ -227,7 +243,7 @@ impl OmpRpcAdapter {
         if self.0.destroyed.get() || persisted.is_none() {
             return Ok(None);
         }
-        self.get_or_start_worker(session_id, workspace_override, signal, None, None).await.map(Some)
+        self.get_or_start_worker(session_id, workspace_override, signal, None, None, None).await.map(Some)
     }
 
     /// The same for callers that treat every failure as "no session".
@@ -237,6 +253,8 @@ impl OmpRpcAdapter {
 
     /// A message turn states its exact folders (`[]` for none) and must give
     /// the worker back with a `HeldWorker`. Other callers keep the running process.
+    /// `goal_folders` is set for a goal: a process started by this call has these
+    /// folders and goes on with the goal by itself.
     pub(super) async fn get_or_start_worker(
         &self,
         session_key: &str,
@@ -244,6 +262,7 @@ impl OmpRpcAdapter {
         signal: Option<&AbortSignal>,
         conversation_key: Option<&str>,
         extra_workspaces: Option<&[String]>,
+        goal_folders: Option<&[String]>,
     ) -> Res<Worker> {
         self.assert_not_destroyed()?;
         throw_if_aborted(signal)?;
@@ -293,7 +312,8 @@ impl OmpRpcAdapter {
             signal: signal.cloned(),
             start_signal: wait_signal,
             conversation_key: conversation_key.map(str::to_owned),
-            extra_workspaces: extra_workspaces.unwrap_or_default().to_vec(),
+            extra_workspaces: extra_workspaces.or(goal_folders).unwrap_or_default().to_vec(),
+            pursues_goals: goal_folders.is_some(),
         };
         let adapter = self.clone();
         let work = Promise::start(async move { adapter.start_worker(request).await });
@@ -406,6 +426,13 @@ impl OmpRpcAdapter {
             extra_args.push(format!("--service-tier={}", if tier == SpeedTier::Default { "none" } else { tier.as_str() }));
         }
         self.assert_starting(request)?;
+        if request.pursues_goals {
+            let goal_config = HOST.join(&[store.root_dir(), "goal.yml"]);
+            let path = goal_config.clone();
+            until_aborted(async move { tb_js::fs::write(&path, OMP_GOAL_CONFIG, Some(0o600), tb_js::fs::Flag::Replace).await }, start_signal).await?;
+            extra_args.extend(["--config".to_owned(), goal_config]);
+        }
+        self.assert_starting(request)?;
 
         let bound = Rc::new(RefCell::new(Weak::new()));
         if self.0.bridge_extension_path.is_some() || options.open_bridge_fn.is_some() {
@@ -446,6 +473,7 @@ impl OmpRpcAdapter {
             cwd: cwd.clone(),
             workspace_identity: workspace_identity.clone(),
             extra_workspaces: extra_workspaces.clone(),
+            pursues_goals: request.pursues_goals,
             message_turns: Cell::new(0),
             client: client.clone(),
             endpoint: startup.endpoint.clone(),
@@ -488,6 +516,10 @@ impl OmpRpcAdapter {
         let (saved, key) = (store.clone(), session_key.clone());
         let bound_path = until_aborted(async move { saved.resolve_persisted_session_file(&key).await }, start_signal).await?;
         self.assert_starting(request)?;
+        if let Some(path) = &bound_path {
+            self.release_session_file(session_key, path).await?;
+            self.assert_starting(request)?;
+        }
         let binding = match &bound_path {
             Some(path) => until_aborted(client.switch_session(path), start_signal).await?,
             None => until_aborted(client.open_session(&session_dir), start_signal).await?,
@@ -584,7 +616,7 @@ impl OmpRpcAdapter {
 }
 
 impl OmpWorker {
-    fn is_in_use(&self) -> bool {
+    pub fn is_in_use(&self) -> bool {
         self.message_turns.get() > 0
             || self.active_turn.borrow().is_some()
             || self.goal_watcher.borrow().is_some()

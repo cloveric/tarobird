@@ -7,7 +7,8 @@ import { modelDiscoveryEnabled } from "./cli-model-discovery.js";
 import { ModelDiscoveryCache } from "./model-discovery-cache.js";
 import { queryOmpCatalog } from "../codex/omp-rpc-client.js";
 import type { OmpModel } from "../codex/omp-rpc-protocol.js";
-import { resolveOmpExecutable } from "./omp-executable.js";
+import { executableSignature, fileSignature } from "./engine-process.js";
+import { ompStateFiles, resolveOmpExecutable } from "./omp-executable.js";
 
 export type OmpModelSpeedMetadata = {
   serviceTiers?: string[];
@@ -34,10 +35,22 @@ export type OmpModelCatalog = {
 const unavailable = (): OmpModelCatalog => ({ status: "unavailable", models: [] });
 const cache = new ModelDiscoveryCache<OmpModelCatalog>();
 
-export function discoverOmpModels(env: NodeJS.ProcessEnv = process.env, cwd?: string, reread = false): Promise<OmpModelCatalog> {
+/** How long an answer holds for a model it lists, and for one it does not. */
+const KNOWN_MODEL_MS = 24 * 60 * 60_000, UNKNOWN_MODEL_MS = 5 * 60_000;
+
+/**
+ * Each read starts an omp process that works for seconds. A caller that only wants to know about one
+ * `model` ("" for omp's default) gets the earlier answer, as long as omp and its files are the same.
+ */
+export function discoverOmpModels(env: NodeJS.ProcessEnv = process.env, cwd?: string, reread = false, model?: string): Promise<OmpModelCatalog> {
   if (!modelDiscoveryEnabled(env)) return Promise.resolve(unavailable());
-  const key = createHash("sha256").update(JSON.stringify([resolveOmpExecutable(env), env, cwd])).digest("hex");
-  return cache.get(key, reread, () => readOmpCatalog(env, cwd).catch(unavailable));
+  const command = resolveOmpExecutable(env);
+  const key = createHash("sha256").update(JSON.stringify([command, env, cwd, executableSignature(command, env), ompStateFiles(env, undefined, cwd).map(fileSignature)])).digest("hex");
+  return cache.get(key, reread, () => readOmpCatalog(env, cwd).catch(unavailable), (value, age) => {
+    if (model === undefined || value.status !== "ready") return false;
+    const known = value.models.some(({ id }) => id === (model || value.defaultModel));
+    return age < (known ? KNOWN_MODEL_MS : UNKNOWN_MODEL_MS);
+  });
 }
 
 async function readOmpCatalog(env: NodeJS.ProcessEnv, cwd?: string): Promise<OmpModelCatalog> {

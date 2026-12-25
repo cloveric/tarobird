@@ -27,6 +27,15 @@ export function ompAgentDir(env: NodeJS.ProcessEnv, homeDir = os.homedir(), cwd?
   return path.join(baseRoot, "agent");
 }
 
+/** The files omp reads its models, sign-ins and settings from, for one workspace. */
+export function ompStateFiles(env: NodeJS.ProcessEnv, homeDir = os.homedir(), cwd?: string): string[] {
+  const within = (dir: string, names: string[]) => names.map(name => path.join(dir, name));
+  return [
+    ...within(ompAgentDir(env, homeDir, cwd), ["auth.json", "settings.json", "models.json", "models.yml", "config.yml"]),
+    ...(cwd ? within(path.join(cwd, ".omp"), ["settings.json", "models.yml", "config.yml"]) : []),
+  ];
+}
+
 /** Native oh-my-pi sessions directory (`<ompAgentDir>/sessions`). */
 export function ompNativeSessionsDir(env: NodeJS.ProcessEnv, homeDir = os.homedir(), cwd?: string): string {
   return path.join(ompAgentDir(env, homeDir, cwd), "sessions");

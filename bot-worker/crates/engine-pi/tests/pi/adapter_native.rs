@@ -8,7 +8,7 @@ use tb_engine_pi::pi_native_types::{
     PI_NATIVE_BRIDGE_UNAVAILABLE, PI_NATIVE_BUSY, PI_NATIVE_REJECTED, PiModelCost, PiNativeEvent, PiNativeGlobalSetting, PiQueue, PiTreeNavigation,
 };
 use tb_engine_pi::pi_rpc_client::{PI_RPC_COMMAND, PI_STARTUP, PiCatalogCurrent, PiCatalogSnapshot};
-use tb_js::{Deferred, JsError, json};
+use tb_js::{Deferred, JsError, Value, json};
 
 use crate::common::*;
 
@@ -93,6 +93,39 @@ fn reports_the_replaced_session_id_through_a_typed_fork() {
         assert_ne!(next, id);
         let told: Vec<_> = input.of("session").iter().map(|event| event["sessionId"].clone()).collect();
         assert_eq!(told, [id, next]);
+    });
+}
+
+#[test]
+fn never_shows_what_the_host_put_before_a_message() {
+    run(async {
+        let r = Setup::default().rig().await;
+        let (id, native) = (r.session().await, r.native());
+        r.send(&id, &message("first question").set(|input| input.turn_instructions = Some("Synthetic rule for this turn".into()))).await.unwrap();
+        let prompt = field(&r.pi(), "prompt", "message").remove(0);
+        let prompt = prompt.as_str().unwrap();
+        assert!(prompt.starts_with("<private_bridge_turn_instructions>") && prompt.ends_with("\n\nfirst question"), "{prompt}");
+        contains(prompt, "Synthetic rule for this turn");
+        let tree = native.get_tree(&id).await.unwrap();
+        let user = tree.nodes.iter().find(|node| node.role.as_deref() == Some("user")).unwrap();
+        assert_eq!(user.preview, "first question");
+        assert_eq!(native.list_fork_points(&id).await.unwrap(), [(user.id.clone(), "first question".to_owned())]);
+        let there = PiTreeNavigation { target_id: user.id.clone(), ..PiTreeNavigation::default() };
+        assert_eq!(native.navigate_tree(&id, there).await.unwrap().editor_text.as_deref(), Some("first question"));
+
+        let output = r.root.dir("out");
+        let (jsonl, html) = (format!("{output}/branch.jsonl"), format!("{output}/session.html"));
+        native.export_jsonl(&id, &jsonl).await.unwrap();
+        native.export_html(&id, Some(&html)).await.unwrap();
+        let branch = std::fs::read_to_string(jsonl).unwrap();
+        let sent: Value = serde_json::from_str(branch.lines().nth(1).unwrap()).unwrap();
+        assert_eq!((&sent["message"]["role"], &sent["message"]["content"]), (&json!("user"), &json!("first question")));
+        let page = std::fs::read_to_string(html).unwrap();
+        assert!(page.starts_with("<html><script") && page.ends_with("</script></html>"), "{page}");
+        let data = page.split_once("json\">").unwrap().1.split_once('<').unwrap().0;
+        let session: Value = serde_json::from_slice(&tb_js::hash::from_base64(data)).unwrap();
+        assert_eq!((&session["systemPrompt"], &session["entries"][0]["message"]["content"]), (&json!("Synthetic"), &json!("first question")));
+        assert_eq!(native.fork(&id, &user.id).await.unwrap().text, "first question");
     });
 }
 

@@ -11,7 +11,7 @@ use tb_core_api::{
     AccessDecision, AccessInput, Bridge, BridgeUpdateGoal, BridgeWatchGoal, Card, Channel, ConversationScope, CoreBridge, CoreChannel, GoalScope, MessageId,
     Scheduler, SendInput, SendOptions, ServiceRuntime, TurnInput, TurnResponse,
 };
-use tb_engine_api::{AdapterResponse, ContextUsage, Effort, Engine, EngineStreamEvent, ExternalSession, GoalWatchMode, ThreadGoalResponse};
+use tb_engine_api::{AdapterResponse, ContextUsage, Effort, Engine, EngineOverride, EngineStreamEvent, ExternalSession, GoalWatchMode, ThreadGoalResponse};
 use tb_js::json::ValueExt;
 use tb_js::promise::LocalFuture;
 use tb_js::{JsError, Map, Res, Value, json, obj};
@@ -372,7 +372,7 @@ pub fn message(fields: &Value, text: &str) -> NormalizedBridgeMessage {
         group_discussion: None,
         group_schedule: None,
         group_task: None,
-        engine_override: None,
+        engine_override: fields["engineOverride"]["model"].as_str().map(|model| EngineOverride { model: Some(model.to_owned()), ..EngineOverride::default() }),
         workspace_override: field("workspaceOverride"),
         message_id: field("messageId").unwrap_or_else(|| "msg-1".to_owned()),
         chat_id: field("chatId").unwrap_or_else(|| "conv-1".to_owned()),

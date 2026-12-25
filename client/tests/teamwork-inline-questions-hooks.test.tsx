@@ -1018,7 +1018,7 @@ describe("useTeamworkWaitingCards & TeamworkInlineQuestionsDrawer regressions", 
                       required: true,
                       allowFreeText: false,
                       options: [
-                        { label: "先看成片再手动确认" },
+                        { label: "先看成片再手动确认", selected: true },
                         { label: "确认直接发布" },
                       ],
                     },
@@ -1163,6 +1163,9 @@ describe("useTeamworkWaitingCards & TeamworkInlineQuestionsDrawer regressions", 
     expect(container!.textContent).toContain("以你的本人身份记入原对话，提交后继续下游节点");
     expect(container!.textContent).toContain("提交并继续");
     expect(container!.textContent).not.toContain("下一题");
+    // The draft answers question 1; question 2 starts with what the asker picked.
+    const pickedLabels = [...container!.querySelectorAll("input[type=radio]")].filter(input => (input as HTMLInputElement).checked).map(input => input.closest("label")?.textContent);
+    expect(pickedLabels).toEqual([expect.stringContaining("3 分钟深度拆解"), expect.stringContaining("先看成片再手动确认")]);
 
     // Simulate run stopped while card is open (waitingNodes becomes empty, frozenSession preserves state!).
     await act(async () => {

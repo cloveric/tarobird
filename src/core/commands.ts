@@ -311,7 +311,9 @@ export async function handleCoreSimpleCommand(
     // Pi /model is a native per-session picker; the App's model settings remain
     // the explicit Bot-wide default. Do not silently rewrite that scope here.
     if (cfg.engine === "pi") return false;
-    const message = await handleCoreModelCommand(input.stateDir, cfg, modelCommand.model, commandLocale);
+    // Without a name it answers what this conversation uses: its own model comes before the Bot's.
+    const current = modelCommand.model ? cfg : { ...cfg, model: normalized.engineOverride?.model ?? cfg.model };
+    const message = await handleCoreModelCommand(input.stateDir, current, modelCommand.model, commandLocale);
     await sendCoreCommandMarkdown(input, normalized, "/model", message);
     return true;
   }

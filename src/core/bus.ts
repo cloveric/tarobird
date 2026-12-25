@@ -481,6 +481,29 @@ export async function handleCoreDelegationCommand(
       if (agentBusRun && !delegatedInput.sessionIdOverride) delegatedInput.sessionIdOverride = `tarobot-bus-${randomUUID()}`;
       return await input.bridge.handleAuthorizedMessage(delegatedInput);
     },
+    // omp has a native /btw, answered in the process of the conversation. A fresh session would know nothing of it.
+    ...(cfg.engine === "omp" && input.bridge.openSideSession ? {
+      askAside: async (text: string) => {
+        const side = await input.bridge.openSideSession!({
+          chatId: normalized.bridgeChatId,
+          userId: normalized.bridgeUserId,
+          chatType: "bus",
+          conversationKey: normalized.conversationKey,
+          workspaceOverride: normalized.workspaceOverride ?? resolveInstanceWorkspacePath(cfg),
+          locale,
+          abortSignal: abortController.signal,
+        }).catch(error => {
+          if (error instanceof Error && error.message === "no_main_session") return undefined;
+          throw error;
+        });
+        if (!side) return undefined;
+        try {
+          return await side.send({ text, onEngineEvent: context.onEngineEvent!, abortSignal: abortController.signal });
+        } finally {
+          await side.dispose();
+        }
+      },
+    } : {}),
   };
 
   const releaseRunSlot = claimCoreRunSlot(input.runtime, normalized.conversationKey, {

@@ -81,13 +81,27 @@ it("keeps an earlier answer when a passive replacement goes unanswered, but an e
 
 it("retries an unanswered read only after a short wait", async () => {
   const { calls, read } = reader(), cache = new ModelCatalogCache({}, read, () => clock);
-  const pending = cache.get("pi", env, "pi", undefined); await settle(); calls[0]!.resolve(unanswered);
+  const pending = cache.get("claude", env, "claude", undefined); await settle(); calls[0]!.resolve(unanswered);
   expect((await pending).answered).toBe(false);
   clock += MODEL_CATALOG_RETRY_MS - 1;
-  expect((await cache.get("pi", env, "pi", undefined)).answered).toBe(false); expect(calls).toHaveLength(1);
+  expect((await cache.get("claude", env, "claude", undefined)).answered).toBe(false); expect(calls).toHaveLength(1);
   clock += 2;
-  const retried = cache.get("pi", env, "pi", undefined); await settle(); expect(calls).toHaveLength(2);
+  const retried = cache.get("claude", env, "claude", undefined); await settle(); expect(calls).toHaveLength(2);
   calls[1]!.resolve(answer("p/m")); expect((await retried).answered).toBe(true);
+});
+
+it("never keeps a failed read of Pi or OMP as the answer", async () => {
+  for (const engine of ["pi", "omp"] as const) {
+    const { calls, read } = reader(), cache = new ModelCatalogCache({}, read, () => clock);
+    const failed = cache.get(engine, env, engine, undefined); await settle(); calls[0]!.resolve({ ...unanswered, status: "unavailable" });
+    expect((await failed).status).toBe("unavailable");
+    // New Bot opened again right away reads again, once for both requests.
+    const again = cache.get(engine, env, engine, undefined), joined = cache.get(engine, env, engine, undefined);
+    await settle(); expect(calls).toHaveLength(2);
+    calls[1]!.resolve(answer("p/m"));
+    expect((await again).choices).toHaveLength(2); expect((await joined).choices).toHaveLength(2);
+    expect((await cache.get(engine, env, engine, undefined)).choices).toHaveLength(2); expect(calls).toHaveLength(2);
+  }
 });
 
 it("reads again at once when the engine's sign-in or configuration changes", async () => {

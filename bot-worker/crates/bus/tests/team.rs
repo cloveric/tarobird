@@ -60,6 +60,7 @@ where
             Box::pin(async { Ok(()) })
         }),
         handle_authorized_message: Rc::new(move |input| Box::pin(turn(input))),
+        ask_aside: None,
         chat_queue: ChatQueue::default(),
         abort_signal: None,
         on_approval_request: None,

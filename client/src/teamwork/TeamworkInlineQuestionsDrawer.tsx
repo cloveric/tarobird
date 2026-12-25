@@ -581,11 +581,13 @@ export function useTeamworkWaitingCards(
 
 function defaultQuestionValues(data: QuestionData): QuestionDraft["values"] {
   return Object.fromEntries(
-    data.questions.flatMap((q, i) =>
-      q.allowFreeText && q.input?.prefill !== undefined
-        ? [[`q${i}_other`, q.input.prefill]]
-        : [],
-    ),
+    data.questions.flatMap((q, i) => {
+      const picked = q.options.flatMap((option, position) => (option.selected ? [String(position)] : []));
+      return [
+        ...(picked.length ? [[`q${i}`, q.multiSelect ? picked : picked[0]!]] : []),
+        ...(q.allowFreeText && q.input?.prefill !== undefined ? [[`q${i}_other`, q.input.prefill]] : []),
+      ];
+    }),
   );
 }
 

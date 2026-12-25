@@ -77,6 +77,7 @@ export const scenarios: Scenario[] = [
   { name: "labels of earlier forms still count", steps: [{ ask: question([mode, parts]) }, submit({ q0: "Fast", q1: ["A"] })] },
   { name: "a list as JSON text", steps: [{ ask: question([parts]) }, submit({ q0: '["0","2"]' })] },
   { name: "equal labels keep apart by position", steps: [{ ask: question([{ question: "Confirm?", header: "Confirm", options: ["Yes", "Yes", "No"] }]) }, submit({ q0: "1" })] },
+  { name: "options the asker picked", steps: [{ ask: question([{ question: "Which mode?", options: [{ label: "Fast" }, { label: "Careful", selected: true }] }, { question: "Which parts?", multiSelect: true, options: [{ label: "A", selected: true }, "B", { label: "C", selected: true }] }]) }, submit({}), submit({ q0: "0", q1: ["1"] })] },
   { name: "a missing answer brings a new form with the picks made", steps: [
     { ask: question([{ ...mode, question: "用哪个画风？", header: "画风" }, { ...mode, header: "页数" }]) }, submit({ q0: "", q1: "1" }), submit({ q0: "0", q1: "1" }, { message: "m1" }), submit({ q0: "0", q1: "1" }, { message: "m2" }),
   ] },
