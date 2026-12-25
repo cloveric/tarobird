@@ -2,7 +2,7 @@
 //! and during its turn: the state of its "queued" card, the deferral to the
 //! next worker, access replies and what an attachment is.
 use tb_core_api::{AccessDecision, AccessInput, Bridge, Channel, QueueCard, ServiceRuntime, receipt_deferred};
-use tb_engine_api::{AdapterUsage, Locale};
+use tb_engine_api::Locale;
 use tb_js::json::ValueExt;
 use tb_js::string::trim;
 use tb_js::{JsError, Res, Value, obj, re};
@@ -47,22 +47,6 @@ pub fn claude_goal_receipt_text(receipt: Option<&Value>, locale: Locale) -> Stri
         Some("none") => host_t!(locale, "Claude 当前未报告已设置的目标；这不代表已确认达成目标条件。"),
         _ => host_t!(locale, "尚未核实原生目标状态，可用 /goal 查询。"),
     }
-}
-
-pub fn merge_core_turn_usage(first: Option<AdapterUsage>, second: Option<AdapterUsage>) -> Option<AdapterUsage> {
-    let (first, second) = match (first, second) {
-        (Some(first), Some(second)) => (first, second),
-        (first, second) => return first.or(second),
-    };
-    let either = first.cached_tokens.is_some() || second.cached_tokens.is_some();
-    let cost = first.cost_usd.is_some() || second.cost_usd.is_some();
-    Some(AdapterUsage {
-        input_tokens: first.input_tokens + second.input_tokens,
-        output_tokens: first.output_tokens + second.output_tokens,
-        cached_tokens: either.then(|| first.cached_tokens.unwrap_or(0) + second.cached_tokens.unwrap_or(0)),
-        cost_usd: cost.then(|| first.cost_usd.unwrap_or(0.0) + second.cost_usd.unwrap_or(0.0)),
-        ..AdapterUsage::default()
-    })
 }
 
 /// Whether the answer consists of one non-empty `file:` block and nothing else.
