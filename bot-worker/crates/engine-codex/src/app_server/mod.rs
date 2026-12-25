@@ -17,9 +17,9 @@ use std::rc::Rc;
 use async_trait::async_trait;
 use indexmap::IndexMap;
 use tb_engine_api::{
-    AdapterResponse, ClearGoal, ContextUsage, EngineAdapter, ExternalSession, HistoryChange, HistoryResult, HistoryState, HistoryStateInput, InstructionMode,
-    Method, ObservedSpeed, OpenSideInput, QuotaOptions, QuotaResult, SetGoal, SideCapability, SideSession, SpeedTier, SteerInput, StopBackground,
-    StopBackgroundResult, ThreadGoalResponse, UpdateGoal, UserMessageInput, WatchGoal,
+    AdapterResponse, ClearGoal, ContextUsage, EngineAdapter, EventSink, ExternalSession, HistoryChange, HistoryResult, HistoryState, HistoryStateInput,
+    InstructionMode, Method, ObservedSpeed, OpenSideInput, QuotaOptions, QuotaResult, SetGoal, SideCapability, SideSession, SpeedTier, SteerInput,
+    StopBackground, StopBackgroundResult, ThreadGoalResponse, UpdateGoal, UserMessageInput, WatchGoal,
 };
 use tb_engine_kit::{ChildProcess, Env, SpawnFn, StdoutLineBuffer, spawn_engine_fn};
 use tb_js::promise::LocalFuture;
@@ -268,6 +268,9 @@ pub struct Inner {
     history_legacy_items_generation: Cell<Option<u64>>,
 
     artifact_owners: RefCell<IndexMap<String, Rc<ArtifactOwner>>>,
+    /// Subagents whose parent turn is over and whose parent is not woken:
+    /// child thread id → the request they worked for.
+    late_children: RefCell<HashMap<String, (String, EventSink)>>,
     artifact_publications: Cell<usize>,
     /// Increases when a new child takes over, so an old publication does not
     /// count against it.
@@ -365,6 +368,7 @@ impl CodexAppServerAdapter {
             thread_context_usage: RefCell::default(),
             history_legacy_items_generation: Cell::new(None),
             artifact_owners: RefCell::default(),
+            late_children: RefCell::default(),
             artifact_publications: Cell::new(0),
             artifact_publication_epoch: Cell::new(0),
             artifact_wakes: RefCell::default(),

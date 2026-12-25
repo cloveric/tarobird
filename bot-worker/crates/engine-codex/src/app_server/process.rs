@@ -429,6 +429,7 @@ impl CodexAppServerAdapter {
         }
         self.retired_turn_ids.borrow_mut().clear();
         self.live_commands.borrow_mut().clear();
+        self.late_children.borrow_mut().clear();
         self.settled_turn_ids.borrow_mut().clear();
         self.revoke_artifact_owners(None, true);
         self.artifact_publications.set(0);

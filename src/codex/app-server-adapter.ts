@@ -371,6 +371,7 @@ type ArtifactOwner = {
   threadId: string;
   names: Set<string>;
   publisher: NonNullable<AppPlatformTools["codexBackgroundArtifacts"]>;
+  onEngineEvent: PendingTurn["onEngineEvent"];
   lifetime: AbortController;
   calls: NonNullable<PendingTurn["appToolCalls"]>;
   childWork?: CodexChildWorkLedger;
@@ -999,6 +1000,8 @@ export class CodexAppServerAdapter implements CodexAdapter {
   private readonly liveCommands = new Map<string, string>();
   private readonly settledTurnIds = new Set<string>();
   private readonly artifactOwners = new Map<string, ArtifactOwner>();
+  /** Subagents whose parent turn is over and whose parent is not woken: child thread id -> the request they worked for. */
+  private readonly lateChildren = new Map<string, { threadId: string; onEngineEvent: NonNullable<PendingTurn["onEngineEvent"]> }>();
   private readonly artifactPublications = new Set<AbortSignal>();
   private readonly artifactWakes = new Map<string, { turnId: string; rootId: string; settled: Promise<string | undefined>; finish: (status?: string) => void }>();
   private readonly wakeEnabledThreads = new Set<string>();
@@ -2491,8 +2494,15 @@ export class CodexAppServerAdapter implements CodexAdapter {
           return;
         }
         if (parsed.method === "turn/completed" && this.artifactWakes.get(threadId)?.turnId === turnId) {
-          this.finishArtifactWake(threadId, this.readString((parsed.params?.turn as { status?: unknown } | undefined)?.status) ?? undefined);
+          const owner = this.artifactOwner(threadId, turnId), turn = parsed.params?.turn as { status?: unknown; items?: unknown } | undefined;
+          this.finishArtifactWake(threadId, this.readString(turn?.status) ?? undefined);
+          this.emitLateResult(threadId, owner?.onEngineEvent, turn, "review_failed");
           return;
+        }
+        const late = parsed.method === "turn/completed" ? this.lateChildren.get(threadId) : undefined;
+        if (late) {
+          this.lateChildren.delete(threadId);
+          this.emitLateResult(late.threadId, late.onEngineEvent, parsed.params?.turn as { status?: unknown; items?: unknown });
         }
       }
       this.observeChildTurn(parsed.method, threadId, turnId, rootId);
@@ -2835,7 +2845,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
 
       if (turnId && (completedTurn as { status?: unknown })?.status === "completed" && !pending.ephemeral) {
         const tools = pending.appPlatformTools;
-        if (tools?.codexBackgroundArtifacts && Array.isArray(finalItems)) {
+        if (Array.isArray(finalItems)) {
           for (const item of finalItems) {
             const activity = codexSubagentActivity(item);
             if (activity) this.trackNativeChildActivity(pending, activity);
@@ -2845,7 +2855,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
         if (pending.childWork?.children.size && tools?.codexBackgroundArtifacts && !tools.codexBackgroundArtifacts.signal.aborted) {
           const names = new Set(tools.definitions.map(tool => tool.name).filter(name => name === "app_send_file" || name === "app_send_batch"));
           if (names.size) {
-            const owner: ArtifactOwner = { threadId, names, publisher: tools.codexBackgroundArtifacts,
+            const owner: ArtifactOwner = { threadId, names, publisher: tools.codexBackgroundArtifacts, onEngineEvent: pending.onEngineEvent,
               lifetime: new AbortController(), calls: pending.appToolCalls ?? new Map(), childWork: pending.childWork };
             this.artifactOwners.set(turnId, owner);
             this.updateArtifactChildLease(owner);
@@ -2858,6 +2868,10 @@ export class CodexAppServerAdapter implements CodexAdapter {
               this.artifactOwners.delete(oldest);
             }
           }
+        }
+        // With an owner Codex wakes the parent, which reports what its subagent found. Without, the subagent's own words have to do.
+        if (pending.onEngineEvent && !(this.artifactOwners.has(turnId) && this.wakeEnabledThreads.has(threadId))) {
+          for (const [childId, child] of pending.childWork?.children ?? []) if (child.live) this.lateChildren.set(childId, { threadId, onEngineEvent: pending.onEngineEvent });
         }
       }
       void this.completeTurn(threadId, turnId ?? undefined, pending).catch((error) => {
@@ -3193,7 +3207,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
     if (!activity) return false;
     if (threadId) {
       const pending = this.matchPendingTurn(threadId, turnId);
-      if (pending?.appPlatformTools?.codexBackgroundArtifacts && turnId && pending.turnId === turnId) {
+      if (pending && turnId && pending.turnId === turnId) {
         this.trackNativeChildActivity(pending, activity);
       } else if (turnId) {
         this.settleArtifactChild(threadId, turnId, activity);
@@ -3602,6 +3616,17 @@ export class CodexAppServerAdapter implements CodexAdapter {
     this.cancelArtifactWakeRequests(threadId, wake.turnId);
     wake.finish(status);
     if (notifyIdle) this.notifyIdleWaitersIfIdle();
+  }
+
+  /** What an engine turn after the request's own turn said, as a follow-up of that request. */
+  private emitLateResult(threadId: string, sink: PendingTurn["onEngineEvent"], turn: { status?: unknown; items?: unknown } | undefined, note?: "review_failed"): void {
+    const status = this.readString(turn?.status) ?? undefined;
+    const text = status === "completed" ? readTurnItems(turn?.items).text.trim() : "";
+    if (!sink || !text && status !== "failed") return;
+    const event: EngineStreamEvent = { type: "task_notification", text, sessionId: threadId, status, origin: "bound",
+      ...(text ? {} : { reason: "no_result" as const, ...(note ? { note } : {}) }) };
+    try { void Promise.resolve(sink(event)).catch(() => {}); }
+    catch { /* Observer failures must not change an engine turn. */ }
   }
 
   private artifactOwner(threadId: string | null, turnId: string | null): ArtifactOwner | undefined {
@@ -5280,6 +5305,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
     this.interactiveRequests.clear();
     this.retiredTurnIds.clear();
     this.liveCommands.clear();
+    this.lateChildren.clear();
     this.settledTurnIds.clear();
     this.revokeArtifactOwners(undefined, true);
     this.artifactPublications.clear();

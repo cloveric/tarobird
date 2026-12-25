@@ -288,11 +288,7 @@ impl CodexAppServerAdapter {
         let Some(activity) = item.and_then(codex_subagent_activity) else { return false };
         let Some(thread_id) = thread_id else { return true };
         let pending = self.match_pending_turn(thread_id, turn_id);
-        let publishes = |pending: &Rc<PendingTurn>| {
-            pending.app_platform_tools.borrow().as_ref().is_some_and(|tools| tools.codex_background_artifacts.is_some())
-                && turn_id.is_some_and(|turn_id| pending.is_turn(turn_id))
-        };
-        if let Some(pending) = pending.as_ref().filter(|pending| publishes(pending)) {
+        if let Some(pending) = pending.as_ref().filter(|pending| turn_id.is_some_and(|turn_id| pending.is_turn(turn_id))) {
             self.track_native_child_activity(&pending.child_work, &activity);
         } else if let Some(turn_id) = turn_id {
             self.settle_artifact_child(thread_id, turn_id, Some(&activity));

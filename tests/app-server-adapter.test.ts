@@ -4447,6 +4447,47 @@ describe("Codex native App platform tools", () => {
       expect(fixture.call).not.toHaveBeenCalled();
     } finally { h.adapter.destroy(); }
   });
+  it.each([
+    ["completed", "The worker found 42.", { text: "The worker found 42.", status: "completed" }],
+    ["completed", " ", undefined],
+    ["failed", "Half a sentence", { text: "", status: "failed", reason: "no_result", note: "review_failed" }],
+    ["interrupted", "Half a sentence", undefined],
+  ])("hands the words of a parent woken by a late subagent to the original request (%s, %j)", async (status, text, delivered) => {
+    const h = await bootArtifactOwner();
+    try {
+      h.wake();
+      h.frame("item/agentMessage/delta", { threadId: h.threadId, turnId: "wake", itemId: "answer", delta: text });
+      h.frame("turn/completed", { threadId: h.threadId, turn: { id: "wake", status, items: [{ type: "agentMessage", text }] } });
+      const notices = () => h.onEngineEvent.mock.calls.map(([event]) => event).filter(event => event.type === "task_notification");
+      expect(notices()).toEqual(delivered ? [{ type: "task_notification", sessionId: h.threadId, origin: "bound", ...delivered }] : []);
+      // A stopped request gets no follow-up any more.
+      h.fixture.stop.abort();
+      h.frame("turn/started", { threadId: h.threadId, turn: { id: "wake-2", rootTurnId: "app-turn" } });
+      h.frame("turn/completed", { threadId: h.threadId, turn: { id: "wake-2", status: "completed", items: [{ type: "agentMessage", text: "Late" }] } });
+      expect(notices()).toHaveLength(delivered ? 1 : 0);
+    } finally { await h.adapter.destroy(); }
+  });
+
+  it("shows a late subagent's own words where Codex does not wake the parent", async () => {
+    const h = await boot();
+    const threadId = "app-thread", frame = (method: string, params: object) => h.child.stdout.emitData(JSON.stringify({ method, params }) + "\n");
+    const activity = (kind: string, agentThreadId: string) => frame("item/completed", { threadId, turnId: "app-turn", item: { type: "subAgentActivity", id: `${kind}-${agentThreadId}`, kind, agentThreadId, agentPath: "/worker" } });
+    const ends = (child: string, text: string, status = "completed") => frame("turn/completed", { threadId: child, turn: { id: `${child}-turn`, rootTurnId: "app-turn", status, items: [{ type: "agentMessage", text }] } });
+    try {
+      expect(JSON.parse(h.child.stdin.lines[1]!).params.config?.["features.wake_on_agent_messages"]).toBeUndefined();
+      for (const child of ["early", "late", "broken"]) activity("started", child);
+      activity("completed", "early"); ends("early", "The parent has read this.");
+      h.finish(); await h.turn;
+      const notices = () => h.onEngineEvent.mock.calls.map(([event]) => event).filter(event => event.type === "task_notification");
+      expect(notices()).toEqual([]);
+      activity("completed", "late"); ends("late", "Found 42."); ends("late", "Another task."); ends("broken", "", "failed"); ends("grandchild", "Not for the person.");
+      expect(notices()).toEqual([
+        { type: "task_notification", sessionId: threadId, origin: "bound", text: "Found 42.", status: "completed" },
+        { type: "task_notification", sessionId: threadId, origin: "bound", text: "", status: "failed", reason: "no_result" },
+      ]);
+    } finally { await h.adapter.destroy(); }
+  });
+
   it("waits for a known artifact wake before starting another user turn on the same thread", async () => {
     const h = await bootArtifactOwner();
     try {
