@@ -37,10 +37,13 @@ Engines as they report today, read from each adapter's declared side ability:
 | Antigravity | cannot | Side only with inherited tools; stored, then deleted |
 | Kimi | cannot | Not concurrent; tools enforced read-only, not absent; stored, then deleted |
 | OpenCode | cannot | Tools enforced read-only, not absent; stored, then deleted |
-| DeepSeek, Pi and engines without a side | cannot | No side conversation |
+| Pi | can | Its own tool-free call in a separate process: `pi-conversation-title-2026-12-25.md` |
+| DeepSeek and engines without a side | cannot | No side conversation |
 
-This change does not make any further engine able to write titles. It does not
-loosen the test, tools, permissions, the budget rule or session handling.
+The reporting change itself made no further engine able to write titles, and
+did not loosen the test, tools, permissions, the budget rule or session
+handling. Pi was added afterwards by a call of its own that meets the same
+conditions without a side conversation.
 
 ## What the App shows
 

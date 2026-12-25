@@ -59,8 +59,22 @@ it("reports an engine that answers alone, with no tools and nothing left behind"
   expect(openSideSession).not.toHaveBeenCalled();
 });
 
+it("reports an engine whose side keeps tools but which has its own tool-free title call", async () => {
+  const openSideSession = vi.fn(), openTitleSession = vi.fn();
+  const { capabilities, titleSummary } = await hello({
+    sideCapability: () => ({ ...titles, readOnly: "advisory", toolAccess: "inherited", residue: "deleted-on-close" }), openSideSession,
+    titleSessionSupported: () => true, openTitleSession,
+  });
+  expect(capabilities).toContain(TITLE_SUMMARY_CAPABILITY);
+  expect(capabilities).not.toContain(TITLE_SUMMARY_UNSUPPORTED_CAPABILITY);
+  expect(titleSummary).toBe(true);
+  expect(openSideSession).not.toHaveBeenCalled();
+  expect(openTitleSession).not.toHaveBeenCalled();
+});
+
 it.each<[string, Partial<CoreBridgeLike>]>([
   ["no side at all", {}],
+  ["its own title call switched off", { titleSessionSupported: () => false, openTitleSession: vi.fn() }],
   ["a side that keeps tools", { sideCapability: () => ({ ...titles, readOnly: "advisory", toolAccess: "inherited" }), openSideSession: vi.fn() }],
   ["a side that stores and then deletes a session", { sideCapability: () => ({ ...titles, residue: "deleted-on-close" }), openSideSession: vi.fn() }],
   ["a side that cannot run beside a turn", { sideCapability: () => ({ ...titles, concurrent: false }), openSideSession: vi.fn() }],

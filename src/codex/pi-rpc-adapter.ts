@@ -11,7 +11,7 @@ import { APP_STOP_PROCESS_GRACE_MS } from "../runtime/turn-cancellation.js";
 
 import {
   EngineIncompleteResponseError, EngineSteeringRejectedError, withFailedTurnUsage,
-  type AppPlatformTools, type CodexAdapter, type CodexAdapterResponse, type CodexSessionHandle, type CodexUserMessageInput,
+  type AppPlatformTools, type CodexAdapter, type CodexAdapterResponse, type CodexSessionHandle, type CodexUserMessageInput, type EngineSideSession,
   type EngineApprovalDecision, type EngineContextUsage, type EngineSessionRestartOptions, type EngineSessionRestartResult, type EngineStreamEvent, type ExternalSessionInfo,
   type NativeHistoryAnchor, type NativeHistoryRejection, type NativeHistoryResult, type NativeHistoryState,
 } from "./adapter.js";
@@ -34,6 +34,7 @@ import {
   type PiNativeStats, type PiNativeTool, type PiNativeTree,
 } from "./pi-native-types.js";
 import { PiRpcClient, PiRpcCommandError, PiStartupError, queryPiCatalog, type PiLaunchSpec, type PiSpawn } from "./pi-rpc-client.js";
+import { openPiTitle, type PiTitleProcess } from "./pi-title.js";
 import {
   PI_TUI_BUILTIN_COMMANDS, classifyPiError, isPiPlaceholderModel, parsePiSlashCommand, piClip, piDisplayText, piProviderFailure, samePiModel, sanitizePiErrorText, toPiModelRef,
   type PiAssistantMessage, type PiExtensionUiRequest, type PiModel, type PiModelRef, type PiPromptDisposition, type PiSessionEntry, type PiSessionEvent, type PiSessionState,
@@ -71,6 +72,7 @@ export interface PiRpcAdapterOptions {
   killProcessTreeFn?: (pid: number | undefined) => void | Promise<void>;
   openBridgeFn?: typeof openPiBridgeEndpoint;
   queryCatalogFn?: typeof queryPiCatalog;
+  openTitleFn?: typeof openPiTitle;
   turnTimeoutMs?: number | null;
   inactivityTimeoutMs?: number | null;
   startupTimeoutMs?: number;
@@ -270,6 +272,8 @@ export class PiRpcAdapter implements CodexAdapter {
    */
   private readonly historyHelpers = new Map<AbortController, Promise<unknown>>();
   private readonly historyHelperClients = new Set<PiRpcClient>();
+  /** Title processes. They belong to no session, so `destroy` ends them itself. */
+  private readonly titles = new Set<PiTitleProcess>();
   private readonly subscribers = new Map<string, Set<(event: PiNativeEvent) => void>>();
   /** Session-scoped tool approvals. Memory only: a Host restart asks again. */
   private readonly grants = new Map<string, Set<string>>();
@@ -807,11 +811,44 @@ export class PiRpcAdapter implements CodexAdapter {
     };
   }
 
+  /** A title is a Pi process of its own with nothing loaded (pi-title.ts), never this session's worker. */
+  titleCapability(): boolean { return true; }
+
+  async openTitleSession(input: { sourceSessionId: string; workspaceOverride?: string; abortSignal?: AbortSignal }): Promise<EngineSideSession> {
+    // A Bot that is stopping is not an engine that cannot write titles: the caller reports a plain failure.
+    if (this.destroyed) throw new Error("Pi adapter has been destroyed");
+    const cwd = await this.resolveWorkspace(input.workspaceOverride);
+    // The conversation's model while its process is up; otherwise the Bot's default, or Pi's own.
+    // Read from memory and the Bot's configuration only: the session and its process are not asked.
+    const live = this.workers.get(input.sourceSessionId)?.state.model;
+    const bot = live && !isPiPlaceholderModel(live) ? undefined : (await this.loadRuntime(undefined)).botModel;
+    const model = live && !isPiPlaceholderModel(live) ? { provider: live.provider, modelId: live.id } : bot ? decodePiModel(bot) : undefined;
+    const signal = input.abortSignal ? AbortSignal.any([input.abortSignal, this.retiring.signal]) : this.retiring.signal;
+    const title = await (this.options.openTitleFn ?? openPiTitle)({
+      launch: this.options.launch, cwd, env: this.options.childEnv, ...(model ? { model } : {}), signal,
+      ...(this.options.spawnFn ? { spawnFn: this.options.spawnFn } : {}),
+      ...(this.options.killProcessTreeFn ? { killProcessTreeFn: this.options.killProcessTreeFn } : {}),
+    });
+    this.titles.add(title);
+    const dispose = async () => { try { await title.dispose(); } finally { this.titles.delete(title); } };
+    if (this.destroyed) { await dispose(); throw new Error("Pi adapter has been destroyed"); }
+    return {
+      nativeId: `pi-title-${randomUUID()}`,
+      dispose,
+      // Only the text is sent. Attachments, App tools and turn instructions have no place in this process.
+      send: async turn => {
+        const reply = await title.ask(turn.text, AbortSignal.any([turn.abortSignal, this.retiring.signal]));
+        return { text: reply.text, ...(reply.usage ? { usage: reply.usage } : {}) };
+      },
+    };
+  }
+
   async destroy(): Promise<void> {
     if (this.destroyed) return;
     this.destroyed = true;
     this.retiring.abort();
     if (this.sweepTimer) clearInterval(this.sweepTimer);
+    await Promise.allSettled([...this.titles].map(title => title.dispose()));
     // A start in flight sees `destroyed` and closes what it created; wait so no process outlives the adapter.
     await Promise.allSettled([...this.starting.values()].map(start => start.work));
     // A fork in a second process is cut short: its caller reports an unknown outcome and writes nothing more.

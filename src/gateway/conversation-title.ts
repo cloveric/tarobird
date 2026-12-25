@@ -45,9 +45,14 @@ export function sideCanWriteTitle(capability: SideCapability | undefined): boole
   return !!capability && capability.context === "native" && capability.concurrent && capability.readOnly === "no-tools" &&
     !capability.toolAccess && !capability.delivery && capability.residue === "none";
 }
+type TitleBridge = Pick<CoreBridgeLike, "sideCapability" | "openSideSession" | "titleSessionSupported" | "openTitleSession">;
+const sideWritesTitle = (bridge: TitleBridge) => !!bridge.openSideSession && sideCanWriteTitle(bridge.sideCapability?.());
+/** The engine's own title call: one question with no tools, outside every
+ * session. For an engine whose side conversation does not qualify. */
+const ownTitleCall = (bridge: TitleBridge) => !!bridge.openTitleSession && bridge.titleSessionSupported?.() === true;
 /** Whether this Bot's engine can write titles at all, whatever the chat. */
-export function bridgeCanWriteTitle(bridge: Pick<CoreBridgeLike, "sideCapability" | "openSideSession">): boolean {
-  return !!bridge.openSideSession && sideCanWriteTitle(bridge.sideCapability?.());
+export function bridgeCanWriteTitle(bridge: TitleBridge): boolean {
+  return sideWritesTitle(bridge) || ownTitleCall(bridge);
 }
 
 type TitleOperation = {
@@ -80,7 +85,7 @@ function titlePrompt(input: SummaryInput): string {
 export function gatewayConversationTitleSummary(options: {
   stateDir: string;
   botId: string;
-  bridge: Pick<CoreBridgeLike, "sideCapability" | "openSideSession">;
+  bridge: TitleBridge;
   readConversation: (conversationId: string, signal: AbortSignal) => Promise<Conversation>;
   unavailable?: () => boolean;
   /** The host caps concurrent engine turns; an optional title never queues for a slot. */
@@ -111,11 +116,14 @@ export function gatewayConversationTitleSummary(options: {
 
   const generate = async (input: SummaryInput, signal: AbortSignal, operation: TitleOperation): Promise<TitleOutput> => {
     // The engine's own limit is named first: no budget or session change lifts it.
-    if (!bridge.openSideSession || !bridge.sideCapability || !bridgeCanWriteTitle(bridge)) return because("engine_unsupported");
+    // A native side that qualifies comes first; otherwise the engine's own title call.
+    const native = sideWritesTitle(bridge);
+    if (!native && !ownTitleCall(bridge)) return because("engine_unsupported");
     if (options.turnLimited) return because("turn_limit");
     if (options.unavailable?.()) return unavailable;
     // Claude and OMP's native no-tools questions do not expose cost receipts.
     // Do not start an optional, potentially unmetered turn under a USD budget.
+    // One rule for every engine, also for one that does report the cost.
     const validated = await readValidatedConfigFile(configPath, { forExecution: true, requireValidBudget: true });
     if (typeof validated.budgetUsd === "number" && validated.budgetUsd > 0) return because("budget");
     const config = await loadInstanceConfig(stateDir);
@@ -125,7 +133,7 @@ export function gatewayConversationTitleSummary(options: {
     if (!binding) return because("no_session");
     const workspaceOverride = resolveConversationResume(binding.source, config.resume)?.workspacePath
       ?? binding.conversation.workspacePath ?? resolveInstanceWorkspacePath(config);
-    if (!sideCanWriteTitle(bridge.sideCapability({ workspaceOverride }))) return because("engine_unsupported");
+    if (native && !sideCanWriteTitle(bridge.sideCapability!({ workspaceOverride }))) return because("engine_unsupported");
 
     signal.throwIfAborted();
     if (options.unavailable?.()) return unavailable;
@@ -151,12 +159,13 @@ export function gatewayConversationTitleSummary(options: {
       operation.readerReleased = undefined;
       markReleased();
     };
-    let side: Awaited<ReturnType<typeof bridge.openSideSession>>;
+    let side: Awaited<ReturnType<NonNullable<typeof bridge.openSideSession>>>;
     try {
-      side = await bridge.openSideSession({
+      const scope = {
         chatId: stableCoreNumericId(conversationKey), userId: stableCoreNumericId(`user:gwuser_${input.userId}`),
         chatType: "bus", conversationKey, workspaceOverride, locale: config.locale, abortSignal: signal,
-      });
+      };
+      side = await (native ? bridge.openSideSession!(scope) : bridge.openTitleSession!(scope));
     } catch (error) {
       releaseReader();
       throw error;

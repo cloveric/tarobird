@@ -45,6 +45,8 @@ async function fixture(options: {
   unavailable?: () => boolean;
   foregroundBusy?: () => boolean;
   turnLimited?: boolean;
+  /** The engine offers its own title call (true), or names it and says no (false). */
+  own?: boolean;
 } = {}) {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "tarobird-title-"));
   paths.push(stateDir);
@@ -70,11 +72,15 @@ async function fixture(options: {
     id, type: "direct", title: "First prompt", ownerId: input.userId, botIds: ["bot_a"], archived: false, createdAt: 1,
     ...options.conversation,
   }));
+  // An engine's own title call, for one whose side conversation does not qualify.
+  const openTitleSession = vi.fn(async (_: unknown): Promise<EngineSideSession> => side);
+  const titleSessionSupported = vi.fn(() => options.own === true);
   const service = gatewayConversationTitleSummary({
-    stateDir, botId: "bot_a", bridge: { sideCapability, openSideSession }, readConversation,
+    stateDir, botId: "bot_a", readConversation,
+    bridge: { sideCapability, openSideSession, ...(options.own === undefined ? {} : { titleSessionSupported, openTitleSession }) },
     unavailable: options.unavailable, foregroundBusy: options.foregroundBusy, turnLimited: options.turnLimited,
   });
-  return { service, send, dispose, configPath, openSideSession, readConversation, stateDir, bind, side };
+  return { service, send, dispose, configPath, openSideSession, openTitleSession, readConversation, stateDir, bind, side };
 }
 
 it("uses only the owning Bot conversation's native tool-less context, records usage, and disposes the side", async () => {
@@ -146,6 +152,55 @@ it("reports an engine that cannot write titles without widening what counts as o
     { toolAccess: "inherited" as const }, { delivery: true as const },
   ]) expect(bridgeCanWriteTitle({ sideCapability: () => ({ ...capability, ...override }), openSideSession })).toBe(false);
   expect(openSideSession).not.toHaveBeenCalled();
+});
+
+const inherited: SideCapability = { ...capability, readOnly: "advisory", toolAccess: "inherited", residue: "deleted-on-close" };
+
+it("uses the engine's own title call only when its side conversation does not qualify", async () => {
+  const own = await fixture({ native: inherited, own: true });
+  await expect(own.service.call(input)).resolves.toEqual({ title: "External drive backup failures" });
+  const conversationKey = buildCoreConversationKey(input.conversationId);
+  expect(own.openTitleSession).toHaveBeenCalledExactlyOnceWith({
+    conversationKey, chatId: stableCoreNumericId(conversationKey),
+    userId: stableCoreNumericId("user:gwuser_owner"), chatType: "bus", workspaceOverride: undefined, locale: "en",
+    abortSignal: expect.any(AbortSignal),
+  });
+  // The side conversation with tools is never opened for a title.
+  expect(own.openSideSession).not.toHaveBeenCalled();
+  const [turn] = own.send.mock.calls[0]!;
+  expect(Object.keys(turn).sort()).toEqual(["abortSignal", "onEngineEvent", "text"]);
+  await expect(new UsageStore(own.stateDir).load()).resolves.toMatchObject({ totalInputTokens: 19, totalOutputTokens: 5, totalCostUsd: 0.01 });
+  expect(own.dispose).toHaveBeenCalledOnce();
+
+  // An engine with both keeps its native tool-less side.
+  const both = await fixture({ own: true });
+  await expect(both.service.call(input)).resolves.toEqual({ title: "External drive backup failures" });
+  expect(both.openSideSession).toHaveBeenCalledOnce();
+  expect(both.openTitleSession).not.toHaveBeenCalled();
+});
+
+it("keeps every other rule for an engine's own title call", async () => {
+  const declined = await fixture({ native: inherited, own: false });
+  await expect(declined.service.call(input)).resolves.toEqual({ title: null, reason: "engine_unsupported" });
+  const budgeted = await fixture({ native: inherited, own: true, budgetUsd: 10 });
+  await expect(budgeted.service.call(input)).resolves.toEqual({ title: null, reason: "budget" });
+  const capped = await fixture({ native: inherited, own: true, turnLimited: true });
+  await expect(capped.service.call(input)).resolves.toEqual({ title: null, reason: "turn_limit" });
+  const unbound = await fixture({ native: inherited, own: true, conversation: { type: "group" } });
+  await expect(unbound.service.call(input)).resolves.toEqual({ title: null, reason: "no_session" });
+  const busy = await fixture({ native: inherited, own: true, foregroundBusy: () => true });
+  await expect(busy.service.call(input)).resolves.toEqual({ title: null, deferred: true });
+  for (const f of [declined, budgeted, capped, unbound, busy]) {
+    expect(f.openTitleSession).not.toHaveBeenCalled();
+    expect(f.openSideSession).not.toHaveBeenCalled();
+  }
+  // The ability is the call's own answer, never inferred from the method being there.
+  const openTitleSession = vi.fn();
+  expect(bridgeCanWriteTitle({ openTitleSession, titleSessionSupported: () => true })).toBe(true);
+  expect(bridgeCanWriteTitle({ openTitleSession, titleSessionSupported: () => false })).toBe(false);
+  expect(bridgeCanWriteTitle({ openTitleSession })).toBe(false);
+  expect(bridgeCanWriteTitle({ titleSessionSupported: () => true })).toBe(false);
+  expect(openTitleSession).not.toHaveBeenCalled();
 });
 
 it.each([
