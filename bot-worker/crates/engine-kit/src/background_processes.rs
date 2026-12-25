@@ -82,8 +82,10 @@ fn parse_row(line: &str) -> Option<Row<'_>> {
     Some(Row { pid: pid.parse().ok()?, pgid: pgid.parse().ok()?, ppid: ppid.parse().ok()?, rss_kb: rss.parse().ok()?, etime, command: trim(rest) })
 }
 
-/// The group of `service_pid` in the output of
-/// `ps -eo pid=,pgid=,ppid=,rss=,etime=,command=`, largest first.
+/// The listing itself is a child of the worker while it runs.
+const PS_COMMAND: &str = "ps -eo pid=,pgid=,ppid=,rss=,etime=,command=";
+
+/// The group of `service_pid` in the output of `PS_COMMAND`, largest first.
 pub fn parse_instance_process_group(ps_output: &str, service_pid: u32) -> Vec<InstanceGroupProcess> {
     let rows: Vec<Row> = ps_output.split('\n').filter_map(parse_row).collect();
     let Some(service) = rows.iter().find(|row| row.pid == service_pid) else { return Vec::new() };
@@ -100,7 +102,7 @@ pub fn parse_instance_process_group(ps_output: &str, service_pid: u32) -> Vec<In
     }
     // What has lived longer than the worker is not work the worker started.
     let service_age = parse_etime_seconds(service.etime);
-    let in_group = |row: &Row| row.pgid == service.pgid && row.pid != service_pid;
+    let in_group = |row: &Row| row.pgid == service.pgid && row.pid != service_pid && row.command != PS_COMMAND;
     let reaches_service = |row: &Row| {
         let mut ppid = row.ppid;
         for _ in 0..=33 {
