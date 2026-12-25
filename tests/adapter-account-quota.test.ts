@@ -263,8 +263,14 @@ describe("Claude quota from the Bot's own running engine", () => {
     expect(kept.state).toBe("ready"); expect(kept.pools[0].windows).toHaveLength(2);
     expect(asked).toHaveLength(1);
   });
-  it("asks a process that is working on a turn when none is idle, and leaves its activity clock alone", async () => {
+  it("asks a process on a turn, when none is idle, only if it answers apart from its other input, and leaves its activity clock alone", async () => {
     const { adapter, child, start } = await claudeFixture(); child.answers.get_usage = usageReply(); const worker = await start();
+    // Without the capability Claude Code reads nothing until it has answered: Stop and new messages would wait.
+    Object.assign(worker, { pendingTurn: {} });
+    expect((await adapter.getAccountQuota({ refresh: true })).snapshot).toMatchObject({ reason: "not_loaded", capability: { mode: "active" }, pools: [] });
+    expect(child.controls).toEqual([]);
+    Object.assign(worker, { pendingTurn: null });
+    child.event({ type: "system", subtype: "init", capabilities: ["get_usage_detached_v1"] });
     for (const [index, busy] of [{ pendingTurn: {} }, { continuationTurn: {} }, { nativeTurnOpen: true }, { taskNotificationTurnActive: true }].entries()) {
       Object.assign(worker, busy); worker.lastActivityAt = 1_000 + index;
       const read = (await adapter.getAccountQuota({ refresh: true })).snapshot;
@@ -275,6 +281,13 @@ describe("Claude quota from the Bot's own running engine", () => {
       Object.assign(worker, { pendingTurn: null, continuationTurn: undefined, nativeTurnOpen: false, taskNotificationTurnActive: false });
     }
     expect(child.controls).toEqual(["get_usage", "get_usage", "get_usage", "get_usage"]);
+  });
+  it("asks so that a prompt or an interrupt need not wait, and without the walk through the transcripts", async () => {
+    const { adapter, child, start } = await claudeFixture(); await start();
+    const asked: unknown[] = [];
+    child.stdin.write = ((line: string, callback?: (error?: Error | null) => void) => { asked.push(JSON.parse(line).request); callback?.(null); return true; }) as typeof child.stdin.write;
+    await adapter.getAccountQuota({ refresh: true, timeoutMs: 20 });
+    expect(asked).toEqual([{ subtype: "get_usage", skip_behaviors: true, detached: true }]);
   });
   it("prefers an idle process to one on a turn", async () => {
     const { adapter, child, start, spawn } = await claudeFixture(); child.answers.get_usage = usageReply();
@@ -362,6 +375,7 @@ describe("Claude quota from the Bot's own running engine", () => {
     expect(during.revision).toBe(read.revision); expect(during.snapshot.observedAt).toBe(read.snapshot.observedAt);
     expect(during.snapshot.pools[0].windows).toHaveLength(2);
     // Asked on its turn, it answers with the newer figures, and those replace the kept ones.
+    second.event({ type: "system", subtype: "init", capabilities: ["get_usage_detached_v1"] });
     second.answers.get_usage = { ...usageReply(), rate_limits: { five_hour: { utilization: 40, resets_at: future(3) }, seven_day: { utilization: 70, resets_at: future(90) }, seven_day_opus: null } };
     const newer = await adapter.getAccountQuota({ refresh: true });
     expect(newer.revision).toBe(read.revision);

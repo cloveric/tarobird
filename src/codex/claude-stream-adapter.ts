@@ -47,6 +47,7 @@ import {
   CLAUDE_REQUEST_MARKER_LISTS,
   ClaudeControlError,
   ClaudeNativeControl,
+  CLAUDE_USAGE_DETACHED,
   isTerminalCommandState,
   type ClaudeCommandState,
   type ClaudeEndedTask,
@@ -684,6 +685,10 @@ const CLAUDE_STEER_CONTINUATION_START_MS = 30_000;
 const CLAUDE_TASK_STOP_ACK_TIMEOUT_MS = 10_000;
 const CLAUDE_TASK_STOP_END_TIMEOUT_MS = 5_000;
 const CLAUDE_SEND_NOW_ACK_TIMEOUT_MS = 5_000;
+/** Of a `get_usage` answer only the figures are read. `skip_behaviors` spares the CLI the walk through all local
+ * transcripts (2.1.358: 0.3 s instead of 2 s at rest), and `detached` lets a prompt or an interrupt pass the
+ * question (started after 1 ms instead of 2 s). A CLI without `get_usage_detached_v1` ignores what it does not know. */
+const CLAUDE_USAGE_FIELDS = { skip_behaviors: true, detached: true };
 const CLAUDE_CANCEL_ACK_TIMEOUT_MS = 5_000;
 const STEER_ADMITTED = new Set<ClaudeCommandState>(["queued", "started"]);
 /** Native inputs kept per worker for duplicate-free retries and control. */
@@ -1469,14 +1474,14 @@ export class ClaudeStreamAdapter implements CodexAdapter {
   /** One usage request. Asking is not use: the idle clock of a process that was idle is put back, so a reading
    * never keeps a process alive. Only the CLI's own "Unsupported control request subtype" answer is remembered
    * for the process; any other failure may be asked again. */
-  private async askUsage(worker: ClaudeWorker, request: string, timeoutMs: number): Promise<Record<string, unknown>> {
+  private async askUsage(worker: ClaudeWorker, request: string, timeoutMs: number, fields: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
     // A question is not use of the process, but sending it and receiving its answer both touch the activity
     // clock. It is put back right after the send, and again for an answer that comes promptly. An answer that is
     // minutes late leaves the clock at its arrival: a turn may have run meanwhile, and its time must not be undone.
     const idleSince = worker.lastActivityAt, wasIdle = this.usageIdle(worker), sentAt = Date.now();
     const putBack = () => { if (wasIdle && this.usageIdle(worker)) worker.lastActivityAt = idleSince; };
     try {
-      const answer = worker.control.request(request, {}, Math.max(1, timeoutMs));
+      const answer = worker.control.request(request, fields, Math.max(1, timeoutMs));
       putBack();
       return await answer;
     } catch (error) {
@@ -1521,16 +1526,18 @@ export class ClaudeStreamAdapter implements CodexAdapter {
   }
 
   /** The process to ask for `get_usage`, among those started under the login `credentialRevision` that have not
-   * refused it: the idle one that worked last. Never one on a turn: Claude Code reads nothing else until it has
-   * answered (5 to 21 s measured on 2.1.358), so a message, a withdrawal and Stop would all wait for the figures. */
+   * refused it: the idle one that worked last, or, when every process is on a turn, the busy one that worked last.
+   * A busy one only if it lists the capability to answer apart from its other input: without it Claude Code reads
+   * nothing else until it has answered (5 to 21 s measured), and a message, a withdrawal and Stop would all wait. */
   private usageWorker(credentialRevision: string): ClaudeWorker | undefined {
-    let idle: ClaudeWorker | undefined;
+    let idle: ClaudeWorker | undefined, busy: ClaudeWorker | undefined;
     for (const worker of new Set(this.workers.values())) {
       const entry = this.quotaWorkers.get(worker);
-      if (!this.usageIdle(worker) || !entry || entry.unasked?.has("get_usage") || entry.credentialRevision !== credentialRevision) continue;
-      if (!idle || worker.lastActivityAt > idle.lastActivityAt) idle = worker;
+      if (worker.retired || !entry || entry.unasked?.has("get_usage") || entry.credentialRevision !== credentialRevision) continue;
+      if (this.usageIdle(worker)) { if (!idle || worker.lastActivityAt > idle.lastActivityAt) idle = worker; }
+      else if (worker.control.has(CLAUDE_USAGE_DETACHED) && (!busy || worker.lastActivityAt > busy.lastActivityAt)) busy = worker;
     }
-    return idle;
+    return idle ?? busy;
   }
   /** Asks a process for `get_usage`, once at a time, and keeps its answer whenever it arrives within
    * `usageLateMs`, also after the read that asked has given up waiting. Claude Code fetches the figures on every
@@ -1539,7 +1546,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
     if (entry.asking) return entry.asking;
     const question = (async () => {
       try {
-        const usage = parseClaudeUsage(await this.askUsage(worker, "get_usage", this.usageLateMs), Date.now());
+        const usage = parseClaudeUsage(await this.askUsage(worker, "get_usage", this.usageLateMs, CLAUDE_USAGE_FIELDS), Date.now());
         // Asked under one login and answered under another: not a reading of the current one.
         if (this.quotaScope().credentialRevision !== entry.credentialRevision) return usage;
         if (usage.capability.mode === "unsupported") { entry.usage = undefined; this.keptUsage = undefined; }
