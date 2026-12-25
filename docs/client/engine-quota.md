@@ -61,8 +61,8 @@ login) stays hidden.
 
 ## Read and refresh behavior
 
-Opening the page and refreshing the directory reads worker caches. Windows
-Unified OAuth readings require a current `agy login --status` check before the
+Opening the page and refreshing the directory reads worker caches. On Windows
+and Linux, Unified OAuth readings require a current `agy login --status` check before the
 Host returns one from memory. For a fresh reading, the Host checks the CLI
 version and verifies the same OAuth account before and after `agy usage --json`.
 The account status stays inside the Host and the App does not save those readings

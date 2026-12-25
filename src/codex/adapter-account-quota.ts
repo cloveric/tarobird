@@ -432,7 +432,9 @@ export class AdapterQuotaCache {
         const settings = statMetadata(path.join(engineHome, "settings.json"));
         const unifiedLogin = this.platform === "win32"
           ? lstatSync(path.join(geminiHome, "antigravity-unified-session"), { bigint: true, throwIfNoEntry: false })
-          : undefined;
+          : this.platform === "linux"
+            ? lstatSync(path.join(engineHome, "antigravity-oauth-token-unified-session"), { bigint: true, throwIfNoEntry: false })
+            : undefined;
         // agy also creates empty markers. This identifies the storage scheme;
         // only the CLI can establish whether the current session is signed in.
         if (unifiedLogin && !unifiedLogin.isFile()) throw new Error("scope_unverifiable");

@@ -155,26 +155,31 @@ it("uses Windows legacy sign-in file metadata without opening its contents", asy
   expect(cache.response(cleared, options)?.snapshot).toMatchObject({ state: "login_required", pools: [] });
 });
 
-async function unifiedWindowsFixture() {
+async function unifiedFixture(platform: "win32" | "linux") {
   const f = await agyFixture({ withState: false });
   await writeFile(path.join(f.cacheDir, "onboarding.json"), JSON.stringify({
     onboardingComplete: false, consumerOnboardingComplete: false, enterpriseOnboardingComplete: false,
   }));
-  const marker = path.join(f.home, ".gemini", "antigravity-unified-session");
+  const marker = platform === "win32"
+    ? path.join(f.home, ".gemini", "antigravity-unified-session")
+    : path.join(f.agyHome, "antigravity-oauth-token-unified-session");
   await writeFile(marker, "");
-  const env = { UserProfile: f.home, HOME: f.root };
-  const cache = new AdapterQuotaCache("antigravity", "agy", env, undefined, undefined, "win32");
+  const env = platform === "win32" ? { UserProfile: f.home, HOME: f.root } : f.env;
+  const cache = new AdapterQuotaCache("antigravity", "agy", env, undefined, undefined, platform);
   const captureScope = () => cache.capture("process");
   return { ...f, env, marker, cache, captureScope };
 }
 
-it("reads agy 1.6.0 quota on Windows with only the Unified OAuth marker", async () => {
-  const f = await unifiedWindowsFixture();
+it.each([
+  { platform: "win32", version: "1.6.0" },
+  { platform: "linux", version: "1.6.4" },
+] as const)("reads agy $version quota on $platform with only the Unified OAuth marker", async ({ platform, version }) => {
+  const f = await unifiedFixture(platform);
   const options = { refresh: true };
   const scope = f.captureScope();
   const spawn = vi.fn((_executable: string, args: string[]) => {
     const child = new MockChild();
-    if (args[0] === "--version") child.finish(0, "1.6.0\n");
+    if (args[0] === "--version") child.finish(0, `${version}\n`);
     else if (args[0] === "login") child.finish(0, "Signed in as first@example.test (Google OAuth).\r\n");
     else child.finish(0, JSON.stringify(currentUsagePayload()));
     return child;
@@ -188,15 +193,23 @@ it("reads agy 1.6.0 quota on Windows with only the Unified OAuth marker", async 
   expect(spawn.mock.calls.map(([, args]) => args)).toEqual([["--version"], ["login", "--status"], ["usage", "--json"], ["login", "--status"]]);
 });
 
-function unifiedQuotaReader(f: Awaited<ReturnType<typeof unifiedWindowsFixture>>, spawn: Parameters<typeof readOwnedAntigravityQuota>[0]["spawn"]) {
+it("keeps API key and ADC selectors separate from a Linux Unified OAuth session", async () => {
+  const f = await unifiedFixture("linux");
+  for (const [key, authMode] of [["GEMINI_API_KEY", "api_key"], ["GOOGLE_APPLICATION_CREDENTIALS", "adc"]]) {
+    const cache = new AdapterQuotaCache("antigravity", "agy", { ...f.env, [key]: "synthetic" }, undefined, undefined, "linux");
+    expect(cache.response(cache.capture("process"), { refresh: true })?.snapshot).toMatchObject({ authMode, reason: "mode_not_supported" });
+  }
+});
+
+function unifiedQuotaReader(f: Awaited<ReturnType<typeof unifiedFixture>>, spawn: Parameters<typeof readOwnedAntigravityQuota>[0]["spawn"]) {
   return (options: { refresh: boolean; expectedRevision?: string }) => readOwnedAntigravityQuota({
     executable: "agy", cwd: f.root, env: f.env, spawn, options,
     cache: f.cache, scope: f.captureScope(), captureScope: f.captureScope,
   });
 }
 
-it("revalidates Windows Unified OAuth before returning a cached Gateway quota", async () => {
-  const f = await unifiedWindowsFixture();
+it.each(["win32", "linux"] as const)("revalidates Unified OAuth on %s before returning a cached Gateway quota", async platform => {
+  const f = await unifiedFixture(platform);
   await writeFile(path.join(f.cacheDir, "onboarding.json"), "{incomplete");
   let account = "first@example.test";
   const spawn = vi.fn((_executable: string, args: string[]) => {
@@ -243,7 +256,7 @@ it.each([
   { version: "1.6.0", statusCode: 1, statusText: "Not signed in.", reason: "login_required", calls: [["--version"], ["login", "--status"]] },
   { version: "1.6.1", statusCode: 0, statusText: "Signed in as [hidden] (Google OAuth).", reason: "scope_unverifiable", calls: [["--version"], ["login", "--status"]] },
 ])("refuses Windows Unified quota when $version reports $reason", async ({ version, statusCode, statusText, reason, calls }) => {
-  const f = await unifiedWindowsFixture();
+  const f = await unifiedFixture("win32");
   // A legacy hint left by the previous install must not reactivate the print fallback.
   await writeFile(path.join(f.home, ".gemini", "oauth_creds.json"), "synthetic legacy marker");
   const spawn = vi.fn((_executable: string, args: string[]) => {
@@ -257,8 +270,8 @@ it.each([
   expect(spawn.mock.calls.map(([, args]) => args)).toEqual(calls);
 });
 
-it("drops an in-flight Unified quota if either the native account or marker changed", async () => {
-  const f = await unifiedWindowsFixture();
+it.each(["win32", "linux"] as const)("drops an in-flight Unified quota on %s if the native account or marker changed", async platform => {
+  const f = await unifiedFixture(platform);
   let account = "first@example.test";
   let replaceMarker = false;
   const spawn = vi.fn((_executable: string, args: string[]) => {
