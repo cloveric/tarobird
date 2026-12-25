@@ -56,6 +56,13 @@ As discussed</textarea>
     expect(note).toEqual({ name: "note", kind: "textarea", label: "Anything else?", context: "Thank you.", placeholder: "Optional", prefill: "As discussed", options: [], required: false });
   });
 
+  it("asks with the legend and shows the text below it", () => {
+    const fields = read(`<form><p>Two things.</p><fieldset><legend>Where to keep sessions</legend><p>Redis needs a server.</p>
+      <label><input type="radio" name="store" value="a" checked> SQLite</label><label><input type="radio" name="store" value="b"> Redis</label>
+      <p>How long?</p><input name="days"></fieldset></form>`);
+    expect(fields.map(({ label, context }) => [label, context])).toEqual([["Where to keep sessions", "Two things.\n\nRedis needs a server."], ["How long?", undefined]]);
+  });
+
   it("reads the cards of a deck as yes/no questions", () => {
     const cards = read(`<form><p>Which findings should I fix?</p><booldeck yes="Fix" no="Ignore">
       <card name="n_plus_one"><p>N+1 queries in /orders</p><p>Seen twice.</p></card>

@@ -122,7 +122,8 @@ class FormReader {
   /** Gives every field its question and the text that belongs to it. */
   private ask(): OmpParsedFormField[] {
     const fields: OmpParsedFormField[] = [];
-    let section = "", before = "", end = 0;
+    // `title` is the legend that no field above it has taken for its question.
+    let section = "", title = "", before = "", end = 0;
     let pending: string[] = [], own: string[] = [];
     const contexts: string[][] = [];
     for (const [index, block] of this.blocks.entries()) {
@@ -130,16 +131,16 @@ class FormReader {
         const { field } = block;
         // A lone checkbox asks for itself: several of them below one title would all read alike.
         const lone = field.options.length === 1 ? field.options[0]!.label : "";
-        field.label ||= oneLine(before) || lone || section || oneLine(field.name.replace(/[_-]+/g, " ")) || field.name;
+        field.label ||= (lone ? "" : title) || oneLine(before) || lone || section || oneLine(field.name.replace(/[_-]+/g, " ")) || field.name;
         own = pending.filter(text => oneLine(text) !== field.label);
         contexts.push(own);
         fields.push(field);
         pending = [];
-        before = "";
+        title = before = "";
         end = block.end;
         continue;
       }
-      if (block.kind === "section") section = block.text;
+      if (block.kind === "section") section = title = block.text;
       before = block.kind === "text" ? block.text : "";
       if (block.text) (index < end ? own : pending).push(block.kind === "text" ? block.text.replace(/\n/g, "  \n") : block.text);
     }

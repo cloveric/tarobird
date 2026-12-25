@@ -289,7 +289,8 @@ impl<'a> FormReader<'a> {
     /// Gives every field its question and the text that belongs to it.
     fn ask(self) -> Vec<OmpParsedFormField> {
         let mut fields: Vec<(OmpParsedFormField, Vec<String>)> = Vec::new();
-        let (mut section, mut before, mut end) = (String::new(), String::new(), 0);
+        // `title` is the legend that no field above it has taken for its question.
+        let (mut section, mut title, mut before, mut end) = (String::new(), String::new(), String::new(), 0);
         let mut pending: Vec<String> = Vec::new();
         for (index, block) in self.blocks.into_iter().enumerate() {
             let text = match block {
@@ -297,17 +298,19 @@ impl<'a> FormReader<'a> {
                     // A lone checkbox asks for itself: several of them below one title would all read alike.
                     let lone = if let [option] = &*field.options { &*option.label } else { "" };
                     let name = one_line(&re!(r"[_-]+", "g").replace_all(&field.name, " "));
-                    field.label = first([&field.label, &one_line(&before), lone, &section, &name, &field.name]);
+                    field.label = first([&field.label, if lone.is_empty() { &title } else { "" }, &one_line(&before), lone, &section, &name, &field.name]);
                     let own = std::mem::take(&mut pending).into_iter().filter(|text| one_line(text) != field.label).collect();
                     fields.push((field, own));
+                    title.clear();
                     before.clear();
                     end = own_end;
                     continue;
                 }
-                Block::Section(title) => {
-                    section.clone_from(&title);
+                Block::Section(legend) => {
+                    section.clone_from(&legend);
+                    title.clone_from(&legend);
                     before.clear();
-                    title
+                    legend
                 }
                 Block::Text(text) => {
                     before.clone_from(&text);
