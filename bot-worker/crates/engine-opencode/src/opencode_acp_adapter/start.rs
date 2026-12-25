@@ -177,7 +177,7 @@ impl OpenCodeAcpAdapter {
         }
         let env = self.build_spawn_env(Permission::Mode(approval_mode), input.extra_env.as_deref().unwrap_or_default());
         let mcp_servers = self.resolve_mcp_servers(&env);
-        let child = self.spawn_acp(&workspace, env, "OpenCode ACP child process did not expose stdio pipes").map_err(&failed)?;
+        let child = self.spawn_acp(&workspace, env, "OpenCode ACP child process did not expose stdio pipes").map_err(failed)?;
 
         let start_failure = Deferred::<Value>::new();
         let key = launch_key(&workspace, approval_mode, &input.extra_workspaces);

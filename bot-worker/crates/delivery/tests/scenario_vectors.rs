@@ -178,7 +178,7 @@ async fn replay(scenario: &Value) -> Value {
     }
     let text = real(scenario.str_prop("text").unwrap());
     let given = &scenario["input"];
-    let own = |key: &str| given.str_prop(key).map(&real);
+    let own = |key: &str| given.str_prop(key).map(real);
     let input = DeliverResponse {
         reply_to: own("replyTo"),
         reply_in_thread: given["replyInThread"] == true,
