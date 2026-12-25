@@ -12,6 +12,27 @@ process. Other chats on the Bot keep running. The Host asks for confirmation
 for background work the adapter has detected before closing the worker. If the old process
 has yet to exit, send `/restart` again to retry closing it.
 
+## Kimi 2.10.1 compatibility re-probe (2026-12-25)
+
+The installed CLI was not signed in. Its whole turns still ran: a private
+`KIMI_CODE_HOME` named an OpenAI-compatible provider on `127.0.0.1` whose
+answers were scripted, so the engine was real and the model was not.
+
+- With both Bot workers, in the real App: text, Bash, Write, approval (allow and
+  deny), a two-question form, the todo plan, Stop, a queued message, a detached
+  Bash task with its later notice, `/compact`, `/btw`, `/model`, and the same
+  session after a Host restart.
+- The ACP server inside the installed program was read against the adapter:
+  capabilities, modes, configuration options, permission and question forms,
+  tool updates, compaction notices, the wire records, Hook names and payloads,
+  and the quota endpoint of `kimi web`. All still fit.
+- A `TurnStarted` Hook is a program of its own and can arrive after the first
+  tool call of its turn. Tool call IDs begin with `<turn>:`, so the adapter
+  forgets only the tools of other turns then. Before, the late Hook made the
+  card show "Unknown tool" in 12 of 20 fast turns.
+- Not checked, because it needs a sign-in: real models with their thinking
+  levels, and the quota numbers of an account.
+
 ## Kimi 2.5.2 compatibility re-probe (2026-11-10)
 
 The current checkout uses ACP TypeScript SDK 2.4.0. The installed Kimi Code
