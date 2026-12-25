@@ -20,6 +20,7 @@ type KillTree = Rc<dyn Fn(u32) -> Promise<()>>;
 struct Row {
     pid: u32,
     parent: u32,
+    group: u32,
     started: String,
 }
 
@@ -39,7 +40,9 @@ struct Inner {
 /// engine dies they go to init and nothing leads to them any more, so they are
 /// noted while it lives, each with its start time. Only its own children: what
 /// a command left behind on purpose is nobody's once the shell of that command
-/// is over.
+/// is over. The npm package of an engine starts the engine itself from a small
+/// launcher: that one stays in the launcher's process group, the shell of a
+/// command has a group of its own.
 #[derive(Clone)]
 pub struct EngineChildren(Rc<Inner>);
 
@@ -50,7 +53,7 @@ impl EngineChildren {
 
     pub fn with(pid: Option<u32>, exec_file: ExecFn, kill_tree: KillTree) -> Self {
         Self(Rc::new(Inner {
-            pid,
+            pid: pid.filter(|pid| *pid != 0),
             exec_file,
             kill_tree,
             children: RefCell::default(),
@@ -123,10 +126,16 @@ impl EngineChildren {
             }
             inner.background.set(false);
             let rows = inner.list().await;
-            if inner.ended.get() || !rows.iter().any(|row| Some(row.pid) == inner.pid) {
-                return;
+            let Some(engine) = rows.iter().find(|row| Some(row.pid) == inner.pid).filter(|_| !inner.ended.get()) else { return };
+            let (mut children, mut parents) = (HashMap::new(), vec![engine.pid]);
+            while let Some(parent) = parents.pop() {
+                for row in rows.iter().filter(|row| row.parent == parent) {
+                    if children.insert(row.pid, row.started.clone()).is_none() && row.group == engine.group {
+                        parents.push(row.pid);
+                    }
+                }
             }
-            *inner.children.borrow_mut() = rows.into_iter().filter(|row| Some(row.parent) == inner.pid).map(|row| (row.pid, row.started)).collect();
+            inner.children.replace(children);
         });
     }
 }
@@ -134,11 +143,12 @@ impl EngineChildren {
 impl Inner {
     async fn list(&self) -> Vec<Row> {
         let options = ExecOptions { timeout_ms: Some(3_000), ..ExecOptions::default() };
-        let Ok(output) = (self.exec_file)("ps", &["-axo", "pid=,ppid=,lstart="], options).result.await else { return Vec::new() };
+        let Ok(output) = (self.exec_file)("ps", &["-axo", "pid=,ppid=,pgid=,lstart="], options).result.await else { return Vec::new() };
         let rows = output.stdout.lines().filter_map(|line| {
             let (pid, rest) = line.trim().split_once(' ')?;
-            let (parent, started) = rest.trim_start().split_once(' ')?;
-            Some(Row { pid: pid.parse().ok()?, parent: parent.parse().ok()?, started: started.trim_start().to_owned() })
+            let (parent, rest) = rest.trim_start().split_once(' ')?;
+            let (group, started) = rest.trim_start().split_once(' ')?;
+            Some(Row { pid: pid.parse().ok()?, parent: parent.parse().ok()?, group: group.parse().ok()?, started: started.trim_start().to_owned() })
         });
         rows.collect()
     }

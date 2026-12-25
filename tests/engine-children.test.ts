@@ -48,8 +48,18 @@ describe.skipIf(process.platform === "win32")("what an engine started", () => {
 
   it("ends only its own children, and none whose number went to another process", async () => {
     const { children, killTree } = scripted(
-      `  100     1 ${start}\n  200   100 ${start}\n  201   200 ${start}\n  202   100 ${start}\n  300     1 ${start}\n`,
-      `  200     1 ${start}\n  201   200 ${start}\n  202     1 Fri Dec 25 19:00:00 2026\n  300     1 ${start}\n`);
+      `  100     1  100 ${start}\n  200   100  200 ${start}\n  201   200  200 ${start}\n  202   100  202 ${start}\n  300     1  300 ${start}\n`,
+      `  200     1  200 ${start}\n  201   200  200 ${start}\n  202     1  202 Fri Dec 25 19:00:00 2026\n  300     1  300 ${start}\n`);
+    children.started("a", false);
+    await vi.advanceTimersByTimeAsync(500);
+    await children.end(true);
+    expect(killTree.mock.calls).toEqual([[200]]);
+  });
+
+  it("finds the commands of an engine that a launcher started in its own process group", async () => {
+    const { children, killTree } = scripted(
+      `  90     1  90 ${start}\n  100    90  90 ${start}\n  101   100  90 ${start}\n  200   101  200 ${start}\n  201   200  201 ${start}\n`,
+      `  90     1  90 ${start}\n  200     1  200 ${start}\n  201   200  201 ${start}\n`);
     children.started("a", false);
     await vi.advanceTimersByTimeAsync(500);
     await children.end(true);

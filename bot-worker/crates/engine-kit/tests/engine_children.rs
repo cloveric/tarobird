@@ -76,8 +76,22 @@ fn scripted(listings: Vec<String>) -> (EngineChildren, Log) {
 fn ends_only_its_own_children_and_none_whose_number_went_to_another_process() {
     run_paused(async {
         let (children, log) = scripted(vec![
-            format!("  100     1 {START}\n  200   100 {START}\n  201   200 {START}\n  202   100 {START}\n  300     1 {START}\n"),
-            format!("  200     1 {START}\n  201   200 {START}\n  202     1 Fri Dec 25 19:00:00 2026\n  300     1 {START}\n"),
+            format!("  100     1  100 {START}\n  200   100  200 {START}\n  201   200  200 {START}\n  202   100  202 {START}\n  300     1  300 {START}\n"),
+            format!("  200     1  200 {START}\n  201   200  200 {START}\n  202     1  202 Fri Dec 25 19:00:00 2026\n  300     1  300 {START}\n"),
+        ]);
+        children.started("a", false);
+        advance(500).await;
+        children.end(true).await.unwrap();
+        assert_eq!(log.all(), ["ps", "ps", "200"]);
+    });
+}
+
+#[test]
+fn finds_the_commands_of_an_engine_that_a_launcher_started_in_its_own_process_group() {
+    run_paused(async {
+        let (children, log) = scripted(vec![
+            format!("  90     1  90 {START}\n  100    90  90 {START}\n  101   100  90 {START}\n  200   101  200 {START}\n  201   200  201 {START}\n"),
+            format!("  90     1  90 {START}\n  200     1  200 {START}\n  201   200  201 {START}\n"),
         ]);
         children.started("a", false);
         advance(500).await;

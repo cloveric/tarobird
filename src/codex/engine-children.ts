@@ -6,7 +6,9 @@ const LOOK_DELAY_MS = 500;
 
 /** What an engine process started itself: the shells of its commands. When the engine dies they go to init and
  * nothing leads to them any more, so they are noted while it lives, each with its start time. Only its own
- * children: what a command left behind on purpose is nobody's once the shell of that command is over. */
+ * children: what a command left behind on purpose is nobody's once the shell of that command is over. The npm package
+ * of an engine starts the engine itself from a small launcher: that one stays in the launcher's process group, the
+ * shell of a command has a group of its own. */
 export class EngineChildren {
   private children = new Map<number, string>();
   private readonly running = new Set<string>();
@@ -50,8 +52,16 @@ export class EngineChildren {
       if (this.running.size || this.background) {
         this.background = false;
         void this.list().then(rows => {
-          if (this.ended || !rows.some(row => row.pid === this.pid)) return;
-          this.children = new Map(rows.filter(row => row.parent === this.pid).map(row => [row.pid, row.started]));
+          const engine = rows.find(row => row.pid === this.pid);
+          if (this.ended || !engine) return;
+          this.children = new Map();
+          const note = (parent: number) => {
+            for (const row of rows) if (row.parent === parent && !this.children.has(row.pid)) {
+              this.children.set(row.pid, row.started);
+              if (row.group === engine.group) note(row.pid);
+            }
+          };
+          note(engine.pid);
         });
       }
       if (this.again) { this.again = false; this.look(); }
@@ -59,10 +69,10 @@ export class EngineChildren {
     this.timer.unref?.();
   }
 
-  private list(): Promise<Array<{ pid: number; parent: number; started: string }>> {
+  private list(): Promise<Array<{ pid: number; parent: number; group: number; started: string }>> {
     return new Promise(resolve => {
-      (this.deps.execFileFn ?? execFile)("ps", ["-axo", "pid=,ppid=,lstart="], { timeout: 3_000 }, (error, stdout) => resolve(error ? []
-        : [...String(stdout).matchAll(/^\s*(\d+)\s+(\d+)\s+(\S.*?)\s*$/gm)].map(row => ({ pid: Number(row[1]), parent: Number(row[2]), started: row[3]! }))));
+      (this.deps.execFileFn ?? execFile)("ps", ["-axo", "pid=,ppid=,pgid=,lstart="], { timeout: 3_000 }, (error, stdout) => resolve(error ? []
+        : [...String(stdout).matchAll(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S.*?)\s*$/gm)].map(row => ({ pid: Number(row[1]), parent: Number(row[2]), group: Number(row[3]), started: row[4]! }))));
     });
   }
 }
