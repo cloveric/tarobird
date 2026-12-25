@@ -15,6 +15,7 @@ import {
   type ExternalSessionInfo, type NativeHistoryAnchor, type NativeHistoryRejection, type NativeHistoryResult,
   type NativeHistoryState, type SideCapability,
 } from "./adapter.js";
+import { addUsage } from "./adapter-usage.js";
 import { normalizeOmpServiceTier, speedErrorSchema, type SpeedError, type SpeedTierId } from "../client-protocol/speed.js";
 import { encodePiModel } from "./pi-models.js";
 import { ENGINE_DEFAULT_INACTIVITY_TIMEOUT_MS } from "./engine-timeouts.js";
@@ -123,7 +124,7 @@ interface ActiveOmpTurn {
   segmentFinalText?: string;
   thinkingChunks: string[];
   commandOutputs: string[];
-  usage: { inputTokens: number; outputTokens: number; cachedTokens: number; costUsd: number; hasData: boolean };
+  usage?: AdapterUsage;
   settled: boolean;
   finalizing: boolean;
   aborting: boolean;
@@ -268,8 +269,11 @@ function extractMessageUsage(message: unknown): AdapterUsage | undefined {
   if (!usage || typeof usage !== "object") return undefined;
   const inputTokens = typeof usage.input === "number" ? usage.input : typeof usage.inputTokens === "number" ? usage.inputTokens : 0;
   const outputTokens = typeof usage.output === "number" ? usage.output : typeof usage.outputTokens === "number" ? usage.outputTokens : 0;
-  const cachedTokens = typeof usage.cacheRead === "number" ? usage.cacheRead : typeof usage.cachedTokens === "number" ? usage.cachedTokens : 0;
+  const cachedTokens = typeof usage.cacheRead === "number" || typeof usage.cacheWrite === "number"
+    ? (typeof usage.cacheRead === "number" ? usage.cacheRead : 0) + (typeof usage.cacheWrite === "number" ? usage.cacheWrite : 0)
+    : typeof usage.cachedTokens === "number" ? usage.cachedTokens : 0;
   const costObj = usage.cost && typeof usage.cost === "object" ? usage.cost as { total?: unknown } : undefined;
+  // omp writes 0 for a model without prices, so only a positive amount is a reported one.
   const costUsd = typeof costObj?.total === "number" ? costObj.total : typeof usage.costUsd === "number" ? usage.costUsd : 0;
   if (inputTokens === 0 && outputTokens === 0 && cachedTokens === 0 && costUsd === 0) return undefined;
   return { inputTokens, outputTokens, ...(cachedTokens > 0 ? { cachedTokens } : {}), ...(costUsd > 0 ? { costUsd } : {}) };
@@ -670,7 +674,7 @@ export class OmpRpcAdapter implements CodexAdapter {
       turn.abortScope.abort();
       turn.settled = true;
       worker.activeTurn = undefined;
-      turn.reject(withFailedTurnUsage(closeError ?? new Error("omp worker closed before turn settled"), this.turnUsage(turn)));
+      turn.reject(withFailedTurnUsage(closeError ?? new Error("omp worker closed before turn settled"), turn.usage));
     }
     if (worker.goalWatcher && !worker.goalWatcher.settled) {
       const watcher = worker.goalWatcher;
@@ -997,7 +1001,7 @@ export class OmpRpcAdapter implements CodexAdapter {
             const err = turn.manualCompaction && turn.aborting
               ? interruptedTurnError(turn)
               : exit.fatalError ?? new Error("omp process exited unexpectedly before turn settled");
-            turn.reject(withFailedTurnUsage(err, this.turnUsage(turn)));
+            turn.reject(withFailedTurnUsage(err, turn.usage));
           }
           if (worker.goalWatcher && !worker.goalWatcher.settled) {
             const watcher = worker.goalWatcher;
@@ -1300,16 +1304,6 @@ export class OmpRpcAdapter implements CodexAdapter {
     }
   }
 
-  private turnUsage(turn: ActiveOmpTurn): AdapterUsage | undefined {
-    if (!turn.usage.hasData) return undefined;
-    return {
-      inputTokens: turn.usage.inputTokens,
-      outputTokens: turn.usage.outputTokens,
-      ...(turn.usage.cachedTokens > 0 ? { cachedTokens: turn.usage.cachedTokens } : {}),
-      ...(turn.usage.costUsd > 0 ? { costUsd: turn.usage.costUsd } : {}),
-    };
-  }
-
   private clearTurnTimers(turn: ActiveOmpTurn): void {
     if (turn.inactivityTimer) { clearTimeout(turn.inactivityTimer); turn.inactivityTimer = undefined; }
     if (turn.cancelTimer) { clearTimeout(turn.cancelTimer); turn.cancelTimer = undefined; }
@@ -1405,7 +1399,7 @@ export class OmpRpcAdapter implements CodexAdapter {
         turn.settled = true;
         if (worker.activeTurn === turn) worker.activeTurn = undefined;
         worker.client.terminate();
-        turn.reject(withFailedTurnUsage(err, this.turnUsage(turn)));
+        turn.reject(withFailedTurnUsage(err, turn.usage));
       }
     }, grace);
     turn.cancelTimer.unref?.();
@@ -1554,7 +1548,6 @@ export class OmpRpcAdapter implements CodexAdapter {
         segmentTextChunks: [],
         thinkingChunks: [],
         commandOutputs: [],
-        usage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0, costUsd: 0, hasData: false },
         settled: false,
         finalizing: false,
         aborting: false,
@@ -1609,7 +1602,7 @@ export class OmpRpcAdapter implements CodexAdapter {
             this.settlePendingSteers(turn, "dropped", "turn_failed");
             if (worker.activeTurn === turn) worker.activeTurn = undefined;
             const err = error instanceof Error ? error : new Error(String(error));
-            turn.reject(withFailedTurnUsage(err, this.turnUsage(turn)));
+            turn.reject(withFailedTurnUsage(err, turn.usage));
           }
         },
       );
@@ -1926,7 +1919,6 @@ export class OmpRpcAdapter implements CodexAdapter {
       segmentTextChunks: [],
       thinkingChunks: [],
       commandOutputs: [],
-      usage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0, costUsd: 0, hasData: false },
       settled: false,
       finalizing: false,
       aborting: false,
@@ -2756,14 +2748,7 @@ export class OmpRpcAdapter implements CodexAdapter {
         turn.finalText = text;
         if (turn.hadLiveSplit) turn.segmentFinalText = text;
       }
-      const usage = extractMessageUsage(event.message);
-      if (turn && usage) {
-        turn.usage.hasData = true;
-        turn.usage.inputTokens += usage.inputTokens;
-        turn.usage.outputTokens += usage.outputTokens;
-        turn.usage.cachedTokens += usage.cachedTokens ?? 0;
-        turn.usage.costUsd += usage.costUsd ?? 0;
-      }
+      if (turn) turn.usage = addUsage(turn.usage, extractMessageUsage(event.message));
       return;
     }
     if (event.type === "tool_execution_start" && typeof event.toolName === "string") {
@@ -2882,7 +2867,7 @@ export class OmpRpcAdapter implements CodexAdapter {
     turn.finalizing = true;
     this.clearTurnTimers(turn);
     turn.abortScope.abort();
-    const usage = this.turnUsage(turn);
+    const usage = turn.usage;
 
     if (res.status === "aborted") {
       this.settlePendingSteers(turn, "dropped", "stopped");

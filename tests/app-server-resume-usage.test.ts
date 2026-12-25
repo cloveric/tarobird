@@ -39,14 +39,19 @@ describe("Codex resumed-thread usage replay", () => {
       const events: EngineStreamEvent[] = [];
       const turn = adapter.sendUserMessage("existing-thread", { text: "Marker?", files: [], onEngineEvent: (event) => { events.push(event); } });
       await respond("initialize", {});
-      await respond("thread/resume", { thread: { id: "existing-thread" } });
+      await respond("thread/resume", { thread: { id: "existing-thread" }, model: "gpt-6.2-sol", modelProvider: "openai", serviceTier: "default" });
       await waitFor(() => frames().some((frame) => frame.method === "turn/start"));
       emit("thread/tokenUsage/updated", { threadId: "existing-thread", turnId: "previous-turn", tokenUsage: { last: { inputTokens: 999, outputTokens: 999, totalTokens: 1998 }, modelContextWindow: 100_000 } });
       await respond("turn/start", { turn: { id: "new-turn" } });
       emit("item/agentMessage/delta", { threadId: "existing-thread", turnId: "new-turn", delta: "PEAR-2" });
-      emit("thread/tokenUsage/updated", { threadId: "existing-thread", turnId: "new-turn", tokenUsage: { last: { inputTokens: 10, outputTokens: 2, totalTokens: 12 }, modelContextWindow: 100_000 } });
+      for (const totalTokens of [2010, 2010, 2022]) {
+        emit("thread/tokenUsage/updated", { threadId: "existing-thread", turnId: "new-turn", tokenUsage: {
+          total: { totalTokens }, last: { inputTokens: 10, cachedInputTokens: 5, outputTokens: 2, reasoningOutputTokens: 1, totalTokens: 12 },
+          modelContextWindow: 100_000,
+        } });
+      }
       emit("turn/completed", { threadId: "existing-thread", turn: { id: "new-turn", status: "completed", items: [{ type: "agentMessage", text: "PEAR-2" }] } });
-      await expect(turn).resolves.toMatchObject({ text: "PEAR-2", usage: { inputTokens: 10, outputTokens: 2 } });
+      await expect(turn).resolves.toMatchObject({ text: "PEAR-2", usage: { inputTokens: 10, cachedTokens: 10, outputTokens: 4, estimatedCostUsd: expect.closeTo(0.000061, 10) } });
       expect(events).toContainEqual(expect.objectContaining({ type: "assistant_text", text: "PEAR-2" }));
     } finally { adapter.destroy(); }
   });

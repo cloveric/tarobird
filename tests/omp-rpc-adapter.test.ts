@@ -1317,7 +1317,7 @@ describe("Issue #83: oh-my-pi (omp) RPC engine integration", () => {
                   role: "assistant",
                   content: [{ type: "text", text: "Aligned reply." }],
                   stopReason: "stop",
-                  usage: { input: 500, output: 120, cacheRead: 80, cost: { total: 0.0125 } },
+                  usage: { input: 500, output: 120, cacheRead: 80, cacheWrite: 10, cost: { total: 0.0125 } },
                 },
               });
               p.send({ type: "prompt_result", id, agentInvoked: true, status: "completed", sessionSettled: true });
@@ -1377,7 +1377,7 @@ describe("Issue #83: oh-my-pi (omp) RPC engine integration", () => {
     }
     const response = await turnPromise;
     expect(response.text).toBe("Aligned reply.");
-    expect(response.usage).toEqual({ inputTokens: 500, outputTokens: 120, cachedTokens: 80, costUsd: 0.0125 });
+    expect(response.usage).toEqual({ inputTokens: 500, outputTokens: 120, cachedTokens: 90, costUsd: 0.0125 });
     expect(receivedImagesCount).toBe(1);
     expect(hostToolsRegistered).toEqual(["send_file"]);
     expect((hostToolResultReceived as { result?: { content?: Array<{ text?: string }> } })?.result?.content?.[0]?.text).toContain("delivered:send_file");

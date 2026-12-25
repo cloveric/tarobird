@@ -55,9 +55,16 @@ test("desktop and phone share activity, cron and UTC usage with truthful unknown
       // #847: a saved crew run no longer surfaces as a 协作流程 tab.
       await expect(page.getByRole("navigation", { name: "概览分类" }).getByRole("button")).toHaveText(["当前活动", "定时任务", "日/月用量"]);
       await page.getByRole("button", { name: "日/月用量", exact: true }).click();
-      await page.getByLabel("统计期间（UTC）", { exact: true }).selectOption("2026-09-30"); await expect(page.locator(".dashboard-metrics")).toContainText("$0.1250"); await expect(page.locator(".dashboard-metrics")).toContainText("1,200");
-      await page.getByLabel("统计期间（UTC）", { exact: true }).selectOption("2026-09-28"); await expect(page.locator(".dashboard-metrics")).toContainText("费用未知");
-      await page.getByLabel("统计周期", { exact: true }).selectOption("monthly"); await page.getByLabel("统计期间（UTC）", { exact: true }).selectOption("2026-09"); await expect(page.locator(".dashboard-metrics")).toContainText("$0.1250");
+      const usagePanel = page.locator(".dashboard-usage");
+      // This month has no record: unknown, not zero. The recorded month is some steps back.
+      await expect(usagePanel).toContainText("这段时间没有用量记录，消耗未知");
+      while (await usagePanel.getByRole("button", { name: "上个月", exact: true }).isEnabled()) await usagePanel.getByRole("button", { name: "上个月", exact: true }).click();
+      await expect(usagePanel.locator(".usage-month")).toHaveText("2026年9月");
+      await expect(usagePanel.locator('[data-usage-figure="amount"]')).toContainText("$0.13"); await expect(usagePanel.locator('[data-usage-figure="amount"] [title]')).toHaveAttribute("title", "引擎上报 $0.1250");
+      await expect(usagePanel.locator(".usage-kinds")).toContainText("1,200");
+      await expect(usagePanel.locator('.usage-days [data-usage-day="2026-09-30"]')).toContainText("$0.13");
+      await expect(usagePanel.locator('.usage-days [data-usage-day="2026-09-28"]')).toContainText("未上报");
+      await expect(usagePanel.locator(".usage-days tbody tr")).toHaveCount(2);
       expect(await page.locator(".operations-panel").evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
     }
     await desktop.locator(".operations-panel").evaluate((e) => { e.scrollTop = 0; }); await desktop.screenshot({ path: info.outputPath("dashboard-desktop-light.png") });
@@ -67,7 +74,7 @@ test("desktop and phone share activity, cron and UTC usage with truthful unknown
     await save("usage.last-good.json", { ...usage, totalInputTokens: 1400 }); await writeFile(path.join(stateDir, "usage.json"), "{broken");
     for (const page of [desktop, phone]) {
       await page.getByRole("button", { name: "刷新概览", exact: true }).click(); await expect(page.locator(".bot-dashboard")).toContainText("数据可能较旧");
-      await page.getByLabel("统计周期", { exact: true }).selectOption("total"); await expect(page.locator(".dashboard-metrics")).toContainText("1,400");
+      await page.locator(".dashboard-usage").getByRole("button", { name: "全部", exact: true }).click(); await expect(page.locator(".usage-kinds")).toContainText("1,400");
       await page.getByRole("button", { name: "当前活动", exact: true }).click(); await expect(page.locator(".bot-dashboard")).toContainText("采样时没有正在执行的会话");
       await page.getByRole("navigation", { name: "概览分类" }).getByRole("button", { name: "定时任务", exact: true }).click(); const daily = page.locator(".dashboard-cron").filter({ hasText: "每天整理项目进展" }); await daily.getByText("任务设置与执行历史", { exact: true }).click(); await expect(daily.locator(".dashboard-history li")).toHaveCount(2); await expect(daily.locator(".dashboard-history li").first()).toContainText("成功");
     }

@@ -1,3 +1,4 @@
+import { reportedUsageAmount, usagePriceNotes } from "../runtime/message-renderer.js";
 import type { ScannedSession } from "../runtime/session-scanner.js";
 import { localeIntlTag, type Locale } from "../runtime/locale.js";
 import { hostT } from "../locales/index.js";
@@ -25,9 +26,10 @@ export function renderCommandUsageCard(usage: UsageRecord, locale: Locale, note 
     if (usage.requestCount > 0) {
       elements.push(
         row(metric(hostT(locale, "输入 tokens"), number(usage.totalInputTokens)), metric(hostT(locale, "输出 tokens"), number(usage.totalOutputTokens))),
-        row(metric(hostT(locale, "缓存 tokens"), number(usage.totalCachedTokens)), metric(hostT(locale, "已记录费用（美元）"), `$${usage.totalCostUsd.toFixed(4)}`)),
+        row(metric(hostT(locale, "缓存 tokens"), number(usage.totalCachedTokens)), metric(hostT(locale, "已记录费用（美元）"), reportedUsageAmount(usage))),
       );
     }
+    for (const content of usagePriceNotes(usage, locale)) elements.push({ tag: "markdown", content });
     if (unmetered > 0) elements.push({ tag: "markdown", content: hostT(locale, "部分已完成请求没有返回 token 明细，其 token 和费用未知，不能按 0 计算。") });
     if (usage.lastUpdatedAt) {
       const date = new Date(usage.lastUpdatedAt);

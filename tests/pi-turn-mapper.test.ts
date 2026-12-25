@@ -388,6 +388,16 @@ describe("Pi usage and text helpers", () => {
     expect("costUsd" in addPiUsage(undefined, odd)!).toBe(false);
   });
 
+  it("tells a provider's own zero from a model without prices", () => {
+    const usage = (total: number, totalFromProvider?: boolean) => ({ input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total, ...(totalFromProvider ? { totalFromProvider } : {}) } });
+    const counts = { inputTokens: 10, outputTokens: 5, cachedTokens: 0 };
+    expect(addPiUsage(undefined, usage(0))).toEqual(counts);
+    expect(addPiUsage(undefined, usage(0, true))).toEqual({ ...counts, costUsd: 0 });
+    // The model changed to one without prices inside the turn.
+    expect(addPiUsage(addPiUsage(undefined, usage(0.5)), usage(0))).toEqual({ inputTokens: 20, outputTokens: 10, cachedTokens: 0, costUsd: 0.5, unpriced: true });
+  });
+
   it("reads message text from a string or from text blocks only", () => {
     expect(piMessageText({ role: "user", content: "plain" })).toBe("plain");
     expect(piMessageText({ role: "assistant", content: [{ type: "thinking", thinking: "hidden" }, { type: "text", text: "a" }, { type: "toolCall", id: "c", name: "bash", arguments: {} }, { type: "text", text: "b" }] })).toBe("ab");

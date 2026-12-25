@@ -1863,7 +1863,7 @@ describe("CodexAppServerAdapter", () => {
       text: "READY",
       sessionId: "thread-123",
       usage: {
-        inputTokens: 12,
+        inputTokens: 10, // Two of the twelve input tokens were cached.
         outputTokens: 5,
         cachedTokens: 2,
         costUsd: 0.001,

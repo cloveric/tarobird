@@ -80,12 +80,7 @@ export interface CrewWorkflowContext extends CoreTurnContext {
       onEngineEvent?: (event: EngineStreamEvent) => void | Promise<void>;
     }): Promise<{
       text: string;
-      usage?: {
-        inputTokens: number;
-        outputTokens: number;
-        cachedTokens?: number;
-        costUsd?: number;
-      };
+      usage?: AdapterUsage;
     }>;
   };
   abortSignal?: AbortSignal;

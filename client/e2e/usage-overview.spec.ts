@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -74,7 +74,7 @@ async function setLanguage(page: Page, value: "zh" | "en" | "ja") {
   await page.getByRole("button", { name: /^(关闭设置|Close settings|設定を閉じる)$/ }).click();
 }
 
-test("cross-host usage overview matches Scheme C layout across desktop and phone in zh, en, and ja", async ({ browser }, info) => {
+test("usage across hosts: totals, chart, one Bot, groups and missing data on desktop and phone in zh, en and ja", async ({ browser }, info) => {
   test.setTimeout(120_000);
   const root = await mkdtemp(path.join(os.tmpdir(), "usage-overview-e2e-"));
   const { thisMonth, lastMonth, day1, day2 } = utcKeys();
@@ -179,22 +179,20 @@ test("cross-host usage overview matches Scheme C layout across desktop and phone
     await pairHost(phone, hubB, "macmini-win", true);
     await pairHost(phone, hubC, "macmini-2", true);
 
-    // Switch desktop sidebar to 按对话 and select macmini/Codex 助手 so sidebar & active host match Scheme C.
+    // Switch desktop sidebar to 按对话 and select macmini/Codex 助手 so the sidebar and the active host are known.
     const sidebar = workspace(desktop).locator(".sidebar");
     await sidebar.getByRole("button", { name: "按对话", exact: true }).click();
     await sidebar.locator(".conversation-row").filter({ hasText: "Codex 助手" }).first().click();
 
-    // 1. Verify existing per-Bot BotDashboard still works unchanged on macmini/Codex 助手.
+    // 1. The usage tab of one Bot shows the same page as a click on its row does later.
     await openWorkspacePage(desktop, "运行状态");
     await desktop.locator(".operation-bot").filter({ hasText: "Codex 助手" }).getByRole("button", { name: "详细概览", exact: true }).click();
     await desktop.getByRole("button", { name: "日/月用量", exact: true }).click();
-    await desktop.getByLabel("统计周期", { exact: true }).selectOption("monthly");
-    await desktop.getByLabel("统计期间（UTC）", { exact: true }).selectOption(thisMonth);
-    await expect(desktop.locator(".dashboard-metrics")).toContainText("1,240,000");
-    await expect(desktop.locator(".dashboard-metrics")).toContainText("$4.8200");
+    await expect(desktop.locator(".dashboard-usage .usage-kinds")).toContainText("1,240,000");
+    await expect(desktop.locator('.dashboard-usage [data-usage-figure="amount"]')).toContainText("$4.82");
     await desktop.getByRole("button", { name: "关闭运行状态", exact: true }).click();
 
-    // 2. Desktop Scheme C layout: open 跨 Bot 用量汇总 from the 工作台 menu (#819); the
+    // 2. Desktop: open 跨 Bot 用量汇总 from the 工作台 menu (#819); the
     //    sidebar no longer carries a separate 工具 section for it.
     await expect(sidebar.getByRole("button", { name: "跨 Bot 用量汇总", exact: true })).toHaveCount(0);
     await openWorkspacePage(desktop, "跨 Bot 用量汇总");
@@ -215,52 +213,73 @@ test("cross-host usage overview matches Scheme C layout across desktop and phone
     expect(overviewBox!.x).toBeGreaterThanOrEqual(sidebarBox!.x + sidebarBox!.width - 2);
     expect(overviewPosition).not.toBe("fixed");
 
-    const totalRow = overview.getByTestId("usage-overview-total-row");
+    const tokens = overview.locator('[data-usage-figure="tokens"]'), amount = overview.locator('[data-usage-figure="amount"]'), notices = overview.locator(".usage-notices");
+    const pickerButton = overview.locator(".usage-picker-button");
+    const fits = async (panel: Locator) => {
+      expect(await panel.evaluate((node) => [node, ...node.querySelectorAll(".usage-overview-body, .usage-overview-page")].every((part) => part.scrollWidth <= part.clientWidth))).toBe(true);
+    };
     // While all 3 hosts are online: total = 2,030,000 + 1,720,000 + 810,000 + 405,000 + 200,000 = 5,165,000
-    await expect(totalRow).toContainText("5,165,000");
-    await expect(totalRow).toContainText("$11.4700");
+    await expect(tokens).toContainText("5,165,000");
+    await expect(amount).toContainText("$11.47");
+    await expect(notices).toHaveCount(0);
 
-    // 3. Take Host 3 ("macmini-2") offline -> 构建助手 must show 暂未获取（主机离线，未计为 0） and Card 3 updates.
+    // 3. Take Host 3 ("macmini-2") offline: its Bot is missing, not zero.
     await channels[4]!.disconnect();
     await hubC.close();
     await expect(overview.locator("tbody tr").filter({ hasText: "构建助手" })).toContainText("暂未获取（主机离线，未计为 0）", { timeout: 15_000 });
-    await expect(totalRow).toContainText("4,965,000");
-    await expect(totalRow).toContainText("$10.9700");
-
-    // Assert all 3 KPI cards (including 缺失/离线提示 with 离线 + 未计量 + 离线主机不计为 0).
-    const tokensCard = overview.locator('[data-kpi="tokens"]');
-    const costCard = overview.locator('[data-kpi="cost"]');
-    const alertsCard = overview.locator('[data-kpi="alerts"]');
-    await expect(costCard).toContainText("已记录金额（不估算）");
-    await expect(costCard).toContainText("$10.9700");
-    await expect(costCard).toContainText("仅含 2 个已上报费用 Bot");
-    await expect(alertsCard).toContainText("缺失/离线提示");
-    await expect(alertsCard).toContainText("1 离线 · 3 次未计量");
-    await expect(alertsCard).toContainText("离线主机不计为 0");
-    await expect(alertsCard).toHaveAttribute("data-alert-active", "true");
-
-    // Token-only row shows — 未上报 and never $0.
+    await expect(notices).toHaveText("macmini-2 离线，没有计入合计");
+    await expect(tokens).toContainText("4,965,000");
+    await expect(amount).toContainText("$10.97");
+    await expect(overview.locator(".usage-footnotes")).toContainText("3 次没有计入金额");
     const geminiRow = overview.locator("tbody tr").filter({ hasText: "Gemini 调研" });
-    await expect(geminiRow).toContainText("— 未上报");
+    await expect(geminiRow).toContainText("未上报");
     await expect(geminiRow).not.toContainText("$0");
 
-    // 4. Create saved project groups ("发版小组" excluding Kimi 写作, plus "内容制作") to verify Scheme C totals.
-    await overview.getByRole("checkbox", { name: "计入汇总：macmini-win · Kimi 写作", exact: true }).click();
-    await expect(tokensCard).toContainText("4,560,000");
-    await expect(tokensCard).toContainText("输入 2,620,000 · 输出 730,000 · 缓存 1,210,000");
-    await expect(alertsCard).toContainText("1 离线 · 2 次未计量");
+    // Every day of the month has a column; the pointer and the arrow keys read one out.
+    const day = overview.locator(`.usage-column[data-usage-day="${day2}"]`), tooltip = overview.locator(".usage-tooltip");
+    await day.hover();
+    // codex 1,080,000 + claude 900,000 + gemini 460,000 + kimi 405,000
+    await expect(tooltip).toContainText("2,845,000");
+    await expect(tooltip.locator("div")).toHaveText(["Codex 助手1,080,000", "Claude 审校900,000", "Gemini 调研460,000", "Kimi 写作405,000"]);
+    await tokens.hover();
+    await expect(tooltip).toHaveCount(0);
+    const chart = overview.getByRole("slider", { name: "每天 · Tokens", exact: true });
+    await chart.focus();
+    await chart.press("Home");
+    await expect(chart).toHaveAttribute("aria-valuetext", /2,120,000/);
+    await chart.press("ArrowRight");
+    await expect(tooltip).toContainText("2,845,000");
+    await chart.press("Escape");
+    await expect(tooltip).toHaveCount(0);
+    await expect(overview).toBeVisible();
+    await overview.getByRole("button", { name: "金额", exact: true }).click();
+    await day.hover();
+    await expect(tooltip).toContainText("$5.67");
+    await overview.getByRole("button", { name: "Tokens", exact: true }).click();
 
-    await overview.locator(".usage-rail-create-btn").click();
+    // A row opens its Bot; Escape comes back to the list.
+    await overview.locator("tbody tr").filter({ hasText: "Claude 审校" }).click();
+    await expect(overview.getByRole("heading", { level: 1 })).toHaveText("Claude 审校");
+    await expect(tokens).toContainText("1,720,000占全部 34.6%");
+    await expect(amount).toContainText("$6.15引擎上报");
+    await expect(overview.locator(".usage-days tbody tr")).toHaveCount(2);
+    await fits(overview);
+    await desktop.screenshot({ path: info.outputPath("desktop-bot-zh.png"), animations: "disabled" });
+    await desktop.keyboard.press("Escape");
+    await expect(overview.getByRole("heading", { level: 1 })).toHaveText("用量");
+
+    // 4. Choose Bots and keep the choice as a group ("发版小组" without Kimi 写作).
+    await pickerButton.click();
+    await overview.getByRole("checkbox", { name: "计入汇总：macmini-win · Kimi 写作", exact: true }).click();
+    await expect(tokens).toContainText("4,560,000输入 2,620,000 · 输出 730,000");
+    await overview.getByRole("button", { name: "把已选的 Bot 存为项目组", exact: true }).click();
     await overview.getByLabel("新项目组名称", { exact: true }).fill("发版小组");
     await overview.getByRole("button", { name: "保存项目组", exact: true }).click();
-    await expect(tokensCard).toContainText("发版小组 · 合计 Tokens");
-    await expect(totalRow).toContainText("合计（已选 4 个 Bot，3 个在线 + 1 个离线暂未获取）");
-
-    // Zero horizontal overflow on desktop (including inside the ledger table wrapper).
-    expect(await overview.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
-    expect(await overview.locator(".usage-table-wrap").evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
-
-    // Capture desktop-zh.png (1320x800).
+    await expect(pickerButton).toHaveText("发版小组4");
+    await desktop.keyboard.press("Escape");
+    await expect(overview.locator(".usage-picker-panel")).toHaveCount(0);
+    await expect(overview.locator("[data-usage-row]")).toHaveCount(4);
+    await fits(overview);
     await desktop.screenshot({ path: info.outputPath("desktop-zh.png"), animations: "disabled" });
 
     // 5. Verify mac-overlay chrome: visible sidebar means NO 78px topbar left pad; collapsed sidebar reserves 78px; <=760px reserves top inset.
@@ -268,7 +287,7 @@ test("cross-host usage overview matches Scheme C layout across desktop and phone
       document.documentElement.dataset.windowChrome = "mac-overlay";
     });
     const wideWithSidebar = await overview.locator(".usage-overview-topbar").evaluate((node) => getComputedStyle(node).paddingLeft);
-    expect(wideWithSidebar).toBe("20px");
+    expect(wideWithSidebar).toBe("28px");
     await desktop.evaluate(() => {
       document.querySelector(".host-workspace:not([hidden]) .app-shell")?.classList.add("is-sidebar-collapsed");
     });
@@ -284,26 +303,27 @@ test("cross-host usage overview matches Scheme C layout across desktop and phone
       delete document.documentElement.dataset.windowChrome;
     });
 
-    // 6. Period switching: 上月 / 自定义日期 / 全部 / 本月.
+    // 6. Periods: another month, chosen dates, everything.
+    await overview.getByRole("button", { name: "上个月", exact: true }).click();
+    // Last month (发版小组): codexLastMonth (650,000, $1.50) + claudeLastMonth (400,000, $1.20)
+    await expect(tokens).toContainText("1,050,000");
+    await expect(amount).toContainText("$2.70");
+    await expect(overview.locator(".usage-chart-empty")).toHaveText("这段时间没有按日期的记录");
+    await expect(overview.getByRole("button", { name: "上个月", exact: true })).toBeDisabled();
     const rangeGroup = overview.getByRole("group", { name: "时间范围", exact: true });
-    await rangeGroup.getByRole("button", { name: "上月", exact: true }).click();
-    // Last month (发版小组): codexLastMonth (650,000, $1.50) + claudeLastMonth (400,000, $1.20) = 1,050,000, $2.7000
-    await expect(totalRow).toContainText("1,050,000");
-    await expect(totalRow).toContainText("$2.7000");
-
-    await rangeGroup.getByRole("button", { name: "自定义日期", exact: true }).click();
+    await rangeGroup.getByRole("button", { name: "日期", exact: true }).click();
     await overview.getByLabel("开始日期", { exact: true }).fill(day1);
     await overview.getByLabel("结束日期", { exact: true }).fill(day1);
-    // day1 (发版小组): codexDay1 (950,000, $2.30) + claudeDay1 (820,000, $3.00) + geminiDay1 (350,000, $0) = 2,120,000, $5.3000
-    await expect(totalRow).toContainText("2,120,000");
-    await expect(totalRow).toContainText("$5.3000");
-
+    // day1 (发版小组): codexDay1 (950,000, $2.30) + claudeDay1 (820,000, $3.00) + geminiDay1 (350,000, $0)
+    await expect(tokens).toContainText("2,120,000");
+    await expect(amount).toContainText("$5.30");
     await rangeGroup.getByRole("button", { name: "全部", exact: true }).click();
-    // All-time (发版小组): codexTotal (2,680,000, $6.32) + claudeTotal (2,120,000, $7.35) + geminiThisMonth (810,000, $0) = 5,610,000, $13.6700
-    await expect(totalRow).toContainText("5,610,000");
-    await expect(totalRow).toContainText("$13.6700");
-    await rangeGroup.getByRole("button", { name: "本月", exact: true }).click();
-    await expect(totalRow).toContainText("4,560,000");
+    // All time (发版小组): codexTotal (2,680,000, $6.32) + claudeTotal (2,120,000, $7.35) + geminiThisMonth (810,000, $0)
+    await expect(tokens).toContainText("5,610,000");
+    await expect(amount).toContainText("$13.67");
+    await rangeGroup.getByRole("button", { name: "按月", exact: true }).click();
+    await overview.getByRole("button", { name: "下个月", exact: true }).click();
+    await expect(tokens).toContainText("4,560,000");
 
     // 7. Clicking a conversation in the sidebar seamlessly switches away; Escape closes smoothly too.
     await sidebar.locator(".conversation-row").filter({ hasText: "Codex 助手" }).first().click();
@@ -319,50 +339,53 @@ test("cross-host usage overview matches Scheme C layout across desktop and phone
     await setLanguage(desktop, "en");
     await openWorkspacePage(desktop, "Cross-Bot usage");
     await expect(overview).toBeVisible();
-    // Apply saved group ("发版小组") so KPIs match Scheme C with 1 offline + 2 unmetered.
-    const enGroupBtn = overview.locator(".usage-preset-btn").filter({ hasText: "发版小组" });
-    await enGroupBtn.click();
-    await expect(enGroupBtn).toHaveAttribute("aria-pressed", "true");
-    await expect(overview.locator('[data-kpi="cost"]')).toContainText("Recorded (no estimate)");
-    await expect(overview.locator('[data-kpi="alerts"]')).toContainText("Missing / offline");
-    await expect(overview.locator('[data-kpi="alerts"]')).toContainText("1 offline · 2 unmetered");
-    await expect(overview.locator('[data-kpi="alerts"]')).toContainText("Offline Hosts are not counted as 0");
-    expect(await overview.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
-    expect(await overview.locator(".usage-table-wrap").evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
-    await desktop.screenshot({ path: info.outputPath("desktop-en.png"), animations: "disabled" });
-    // A 1280px window still shows every column; nothing is cut off at the right edge.
-    await desktop.setViewportSize({ width: 1280, height: 800 });
-    await expect.poll(() => overview.locator(".usage-table-wrap").evaluate((node) => node.scrollWidth - node.clientWidth)).toBe(0);
-    await desktop.screenshot({ path: info.outputPath("desktop-en-1280.png"), animations: "disabled" });
+    await pickerButton.click();
+    await overview.locator(".usage-group").filter({ hasText: "发版小组" }).click();
+    await pickerButton.click();
+    await expect(amount).toContainText("Reference cost$10.97Reported by the engine");
+    await expect(notices).toHaveText("macmini-2: offline, not counted");
+    // A 900px window drops columns instead of cutting them off.
+    for (const [width, name] of [[1320, "desktop-en"], [1280, "desktop-en-1280"], [900, "desktop-en-900"]] as const) {
+      await desktop.setViewportSize({ width, height: 800 });
+      await expect.poll(() => overview.locator(".usage-overview-page").evaluate((node) => node.scrollWidth - node.clientWidth)).toBe(0);
+      await fits(overview);
+      await desktop.screenshot({ path: info.outputPath(`${name}.png`), animations: "disabled" });
+    }
     await desktop.setViewportSize({ width: 1320, height: 800 });
 
     await setLanguage(desktop, "ja");
-    await expect(overview.getByRole("heading", { name: "クロス Bot 使用量", exact: true })).toBeVisible();
-    await expect(overview.locator('[data-kpi="cost"]')).toContainText("記録済み金額（推定なし）");
-    await expect(overview.locator('[data-kpi="alerts"]')).toContainText("未取得 / オフライン");
-    await expect(overview.locator('[data-kpi="alerts"]')).toContainText("1 オフライン · 2 回未計測");
-    await expect(overview.locator('[data-kpi="alerts"]')).toContainText("オフラインホストは 0 計上しません");
-    expect(await overview.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
-    expect(await overview.locator(".usage-table-wrap").evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await expect(overview.getByRole("heading", { name: "使用量", exact: true })).toBeVisible();
+    await expect(amount).toContainText("参考金額$10.97エンジン報告");
+    await expect(notices).toHaveText("macmini-2 はオフラインのため合計に含みません");
+    await fits(overview);
     await desktop.screenshot({ path: info.outputPath("desktop-ja.png"), animations: "disabled" });
 
-    // 9. Phone (390x780): open 用量汇总 from Me tab, verify Scheme C mobile layout + screenshots in zh/en/ja.
+    // 9. Phone (390x780): open 用量汇总 from the Me tab.
     await openWorkspacePage(phone, "用量汇总");
-    const phoneOverview = phone.getByTestId("usage-overview-workspace");
+    const phoneOverview = phone.getByTestId("usage-overview-workspace"), phoneTokens = phoneOverview.locator('[data-usage-figure="tokens"]');
     await expect(phoneOverview).toBeVisible();
-    await expect(phoneOverview.locator(".usage-mobile-bot-card").filter({ hasText: "构建助手" })).toContainText("主机离线，不计为 0", { timeout: 15_000 });
-
-    // Uncheck Kimi 写作 and save as "发版小组" via + 存为项目.
+    await expect(phoneOverview.locator("[data-usage-row]").filter({ hasText: "构建助手" })).toContainText("暂未获取（主机离线，未计为 0）", { timeout: 15_000 });
+    await phoneOverview.locator(".usage-picker-button").click();
     await phoneOverview.getByRole("checkbox", { name: "计入汇总：macmini-win · Kimi 写作", exact: true }).click();
-    await phoneOverview.getByRole("button", { name: "存为项目", exact: true }).click();
+    await phoneOverview.getByRole("button", { name: "把已选的 Bot 存为项目组", exact: true }).click();
     await phoneOverview.getByLabel("新项目组名称", { exact: true }).fill("发版小组");
     await phoneOverview.getByRole("button", { name: "保存项目组", exact: true }).click();
-
-    await expect(phoneOverview.getByTestId("usage-overview-total-row")).toContainText("4,560,000 tok");
-    await expect(phoneOverview.getByTestId("usage-overview-total-row")).toContainText("$10.9700");
-    await expect(phoneOverview.getByTestId("usage-overview-total-row")).toContainText("2 次未计量");
-    expect(await phoneOverview.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await phoneOverview.locator(".usage-picker-button").click();
+    await expect(phoneTokens).toContainText("4,560,000tokens · 参考金额 $10.97");
+    await expect(phoneOverview.locator('[data-usage-figure="uncounted"]')).toContainText("2 次");
+    await fits(phoneOverview);
     await phone.screenshot({ path: info.outputPath("mobile-zh.png"), animations: "disabled" });
+    // A finger on a column shows its day and the numbers stay; a row opens its Bot.
+    const phoneDay = phoneOverview.locator(`.usage-column[data-usage-day="${day2}"]`), box = (await phoneDay.boundingBox())!;
+    await phone.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(phoneOverview.locator(".usage-tooltip")).toContainText("2,440,000");
+    await fits(phoneOverview);
+    await phoneOverview.locator("[data-usage-row]").filter({ hasText: "Codex 助手" }).getByRole("button").click();
+    await expect(phoneTokens).toContainText("2,030,000tokens · 占全部 44.5%");
+    await expect(phoneOverview.locator(".usage-days tbody tr").first()).toContainText("1,080,000$2.52");
+    await fits(phoneOverview);
+    await phone.screenshot({ path: info.outputPath("mobile-bot-zh.png"), animations: "disabled" });
+    await phoneOverview.getByRole("button", { name: "返回全部 Bot 的用量", exact: true }).click();
 
     // Phone keyboard overlay resizes the workspace shell cleanly via --shell-top / --shell-height.
     const keyboardBox = await phoneOverview.evaluate((node) => {
@@ -384,22 +407,42 @@ test("cross-host usage overview matches Scheme C layout across desktop and phone
     await setLanguage(phone, "en");
     await mobileHome(phone).getByRole("button", { name: "Usage overview", exact: true }).click();
     await expect(phoneOverview).toBeVisible();
-    await phoneOverview.getByLabel("Project group", { exact: true }).selectOption({ label: "发版小组" });
-    await expect(phoneOverview.getByTestId("usage-overview-total-row")).toContainText("4,560,000 tok");
-    await expect(phoneOverview.getByTestId("usage-overview-total-row")).toContainText("2 unmetered");
-    expect(await phoneOverview.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await phoneOverview.locator(".usage-picker-button").click();
+    await phoneOverview.locator(".usage-group").filter({ hasText: "发版小组" }).click();
+    await phoneOverview.locator(".usage-picker-button").click();
+    await expect(phoneTokens).toContainText("4,560,000tokens · Reference cost $10.97");
+    await fits(phoneOverview);
     await phone.screenshot({ path: info.outputPath("mobile-en.png"), animations: "disabled" });
 
     await phoneOverview.getByRole("button", { name: "Back", exact: true }).click();
     await setLanguage(phone, "ja");
     await mobileHome(phone).getByRole("button", { name: "使用量サマリー", exact: true }).click();
     await expect(phoneOverview).toBeVisible();
-    await phoneOverview.getByLabel("プロジェクトグループ", { exact: true }).selectOption({ label: "发版小组" });
-    await expect(phoneOverview.getByTestId("usage-overview-total-row")).toContainText("4,560,000 tok");
-    await expect(phoneOverview.getByTestId("usage-overview-total-row")).toContainText("2 回未計測");
-    expect(await phoneOverview.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await phoneOverview.locator(".usage-picker-button").click();
+    await phoneOverview.locator(".usage-group").filter({ hasText: "发版小组" }).click();
+    await phoneOverview.locator(".usage-picker-button").click();
+    await expect(phoneTokens).toContainText("4,560,000tokens · 参考金額 $10.97");
+    await fits(phoneOverview);
     await phone.screenshot({ path: info.outputPath("mobile-ja.png"), animations: "disabled" });
 
+    // Refresh both views with mixed coverage. The price estimate must
+    // survive the host and remote dashboard schemas, separate from cost.
+    const priced = { ...geminiThisMonth, estimatedCostUsd: 1.2345, estimateRatesDate: "2026-12-24", estimatedRequestCount: 1, unpricedRequestCount: 2 };
+    await saveJson(geminiDir, "usage.json", { ...priced, monthly: { [thisMonth]: priced } });
+    for (const panel of [overview, phoneOverview]) {
+      await panel.getByRole("button", { name: "更新", exact: true }).click();
+      await expect(panel.locator(`[data-usage-figure="${panel === overview ? "amount" : "tokens"}"]`)).toContainText("≈ $12.20");
+      await expect(panel.locator("[data-usage-row]").filter({ hasText: "Gemini 调研" })).toContainText("≈ $1.23");
+      const notes = panel.locator(".usage-footnotes details");
+      await notes.locator("summary").click();
+      await expect(notes).toContainText("金額に含まれない 4 回");
+      await expect(notes).toContainText("2 回はトークン記録がありますが");
+      // The other 11 of its 14 requests predate the split, like every request of the first two Bots.
+      await expect(notes).toContainText("53 回は古い記録");
+      await expect(notes).toContainText("2026-12-24");
+      await fits(panel);
+    }
+    await expect(amount).toContainText("報告 $10.97 · 推定 $1.23");
     expect(errors).toEqual([]);
   } finally {
     await desktopContext.close().catch(() => undefined);

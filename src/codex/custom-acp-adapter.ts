@@ -21,7 +21,10 @@ import {
   type EngineApprovalDecision,
   type EngineApprovalRequest,
   type EngineStreamEvent,
+  withFailedTurnUsage,
+  type AdapterUsage,
 } from "./adapter.js";
+import { readAcpUsage } from "./adapter-usage.js";
 import { ENGINE_DEFAULT_TURN_TIMEOUT_MS } from "./engine-timeouts.js";
 
 export type CustomAcpAgentRuntimeSpec = {
@@ -47,6 +50,8 @@ type ActiveTurn = {
   onApprovalRequest?: (request: EngineApprovalRequest) => Promise<EngineApprovalDecision>;
   approvalMode: ApprovalMode;
   abortSignal?: AbortSignal;
+  /** The session's cost before this turn; unknown for a session that this process did not start. */
+  costBefore?: number;
 };
 
 export class AcpRpcError extends Error {
@@ -144,6 +149,8 @@ export class CustomAcpAdapter implements CodexAdapter {
   private initialized: Promise<CustomAgentCapabilities> | null = null;
   private liveCapabilities: CustomAgentCapabilities | null = null;
   private readonly liveSessions = new Map<string, string>();
+  /** The latest cumulative USD cost per ACP session, as the running agent process reported it. */
+  private readonly sessionCosts = new Map<string, number>();
   private readonly appliedSessionModels = new Map<string, string>();
   private readonly activeTurns = new Map<string, ActiveTurn>();
   private destroyed = false;
@@ -224,6 +231,7 @@ export class CustomAcpAdapter implements CodexAdapter {
     this.stdoutDecoder = createUtf8LineDecoder();
     this.stderrDecoder = new StringDecoder("utf8");
     this.liveSessions.clear();
+    this.sessionCosts.clear();
     this.appliedSessionModels.clear();
     this.activeTurns.clear();
   }
@@ -351,10 +359,15 @@ export class CustomAcpAdapter implements CodexAdapter {
   private handleNotification(method: string, params: Record<string, unknown>): void {
     if (method !== "session/update") return;
     const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
-    const turn = this.activeTurns.get(sessionId);
-    if (!turn) return;
     const update = (params.update && typeof params.update === "object" ? params.update : {}) as Record<string, unknown>;
     const kind = typeof update.sessionUpdate === "string" ? update.sessionUpdate : "";
+    if (kind === "usage_update") {
+      const cost = update.cost as { amount?: unknown; currency?: unknown } | undefined;
+      if (typeof cost?.amount === "number" && Number.isFinite(cost.amount) && cost.amount >= 0 && cost.currency === "USD") this.sessionCosts.set(sessionId, cost.amount);
+      return;
+    }
+    const turn = this.activeTurns.get(sessionId);
+    if (!turn) return;
 
     const extractText = (): string => {
       if (typeof update.text === "string") return update.text;
@@ -555,7 +568,16 @@ export class CustomAcpAdapter implements CodexAdapter {
     }
     this.liveSessions.set(sessionId, acpSessionId);
     this.liveSessions.set(acpSessionId, acpSessionId);
+    this.sessionCosts.set(acpSessionId, 0);
     return acpSessionId;
+  }
+
+  /** What the agent reported for this turn. Its provider is unknown, so a missing amount is never estimated. */
+  private turnUsage(turn: ActiveTurn, response?: Record<string, unknown>): AdapterUsage | undefined {
+    const usage = readAcpUsage(response?.usage)?.usage, cost = this.sessionCosts.get(turn.acpSessionId);
+    // The reported cost is that of the whole session.
+    const costUsd = cost !== undefined && turn.costBefore !== undefined && cost > turn.costBefore ? cost - turn.costBefore : undefined;
+    return costUsd === undefined ? usage : { inputTokens: 0, outputTokens: 0, ...usage, costUsd };
   }
 
   async sendUserMessage(sessionId: string, input: CodexUserMessageInput): Promise<CodexAdapterResponse> {
@@ -588,6 +610,7 @@ export class CustomAcpAdapter implements CodexAdapter {
       onApprovalRequest: input.onApprovalRequest,
       approvalMode,
       abortSignal: input.abortSignal,
+      costBefore: this.sessionCosts.get(acpSessionId),
     };
     this.activeTurns.set(acpSessionId, turn);
 
@@ -611,16 +634,18 @@ export class CustomAcpAdapter implements CodexAdapter {
       const response = await this.sendRpc("session/prompt", {
         sessionId: acpSessionId,
         prompt: [{ type: "text", text: promptText }],
-      }, timeoutMs) as Record<string, unknown> | undefined;
+      }, timeoutMs).catch((error: unknown) => { throw withFailedTurnUsage(error, this.turnUsage(turn)); }) as Record<string, unknown> | undefined;
 
+      const usage = this.turnUsage(turn, response);
       if (aborted || response?.stopReason === "cancelled") {
-        throw new EngineTurnCancelledError("Custom ACP turn cancelled.");
+        throw withFailedTurnUsage(new EngineTurnCancelledError("Custom ACP turn cancelled."), usage);
       }
       const fallbackText = response && typeof response.text === "string" ? response.text : "";
       const finalText = (turn.text || fallbackText).trim() || `Session ${acpSessionId} completed.`;
       return {
         text: finalText,
         sessionId: acpSessionId !== sessionId ? acpSessionId : undefined,
+        ...(usage ? { usage } : {}),
       };
     } finally {
       input.abortSignal?.removeEventListener("abort", onAbort);

@@ -90,6 +90,7 @@ interface ClaudeJsonResult {
     input_tokens?: number;
     output_tokens?: number;
     cache_read_input_tokens?: number;
+    cache_creation_input_tokens?: number;
   };
 }
 
@@ -513,7 +514,7 @@ export class ProcessClaudeAdapter implements CodexAdapter {
       const usage = json.usage ? {
         inputTokens: json.usage.input_tokens ?? 0,
         outputTokens: json.usage.output_tokens ?? 0,
-        cachedTokens: json.usage.cache_read_input_tokens ?? 0,
+        cachedTokens: (json.usage.cache_read_input_tokens ?? 0) + (json.usage.cache_creation_input_tokens ?? 0),
         costUsd: json.total_cost_usd ?? undefined,
       } : undefined;
 

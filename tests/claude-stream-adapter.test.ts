@@ -439,13 +439,13 @@ describe("ClaudeStreamAdapter", () => {
     const turn = adapter.sendUserMessage("telegram-12345", { text: "count me", files: [] });
     await waitFor(() => children.length === 1 && children[0].stdin.lines.length === 1);
     children[0].stdout.emitData('{"type":"system","subtype":"init","session_id":"session-usage"}\n');
-    children[0].stdout.emitData('{"type":"result","subtype":"success","is_error":false,"result":"ONE","session_id":"session-usage","usage":{"input_tokens":11,"output_tokens":7,"cache_read_input_tokens":3},"total_cost_usd":0.0012}\n');
+    children[0].stdout.emitData('{"type":"result","subtype":"success","is_error":false,"result":"ONE","session_id":"session-usage","usage":{"input_tokens":11,"output_tokens":7,"cache_read_input_tokens":3,"cache_creation_input_tokens":5},"total_cost_usd":0.0012}\n');
 
     // The worker resolves with usage — sendUserMessage must not drop it (it
     // previously did, making every Claude turn invisible to usage/budget).
     await expect(turn).resolves.toMatchObject({
       text: "ONE",
-      usage: { inputTokens: 11, outputTokens: 7, cachedTokens: 3, costUsd: 0.0012 },
+      usage: { inputTokens: 11, outputTokens: 7, cachedTokens: 8, costUsd: 0.0012 },
     });
   });
 
