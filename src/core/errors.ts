@@ -18,6 +18,7 @@ import { EngineRecoveryBudgetError, EngineRecoveryExhaustedError, EngineRecovery
 import { DeepSeekHarnessRunFailure } from "../codex/deepseek-harness-failure.js";
 import { DeepSeekHarnessStartupTimeoutError } from "../codex/deepseek-harness-host.js";
 import { DeepSeekHarnessRpcError } from "../codex/deepseek-harness-protocol.js";
+import { DeepSeekDesktopSourceError } from "../runtime/deepseek-config-source.js";
 import { EngineRetryableError } from "../codex/turn-retry.js";
 import { TeamworkBackgroundAnswerError } from "./teamwork-background-answer.js";
 
@@ -198,6 +199,16 @@ function renderCoreErrorText(
   if (dshStartupTimeout) {
     const seconds = Math.max(1, Math.round(dshStartupTimeout.timeoutMs / 1000));
     return hostT(locale, "错误：无法启动引擎，DeepSeek Harness 启动超时（{0} 秒）。首次冷启动或包含较慢的 MCP 连接时可能需要更长时间；请稍后重试，或检查已配置的 MCP 服务器是否卡住。", seconds);
+  }
+  if (findErrorInChain(error, DeepSeekDesktopSourceError)) {
+    return hostT(locale, "错误：无法启动引擎，主机上找不到可用的 DeepSeek Desktop 配置。请先打开原生 Desktop 完成初始化，或在 Bot 设置中改用 Web 配置来源，再重试。若 Desktop 使用独立目录，请在主机设置 TAROBOT_DSH_DESKTOP_HOME。");
+  }
+  if (category === "engine-cli" && /^DeepSeek Harness exited before startup /.test(error instanceof Error ? error.message : "")) {
+    // Name only what is missing; the rest of the engine's output can hold paths.
+    const bundle = /cannot resolve profile bundle "(@?[A-Za-z0-9_./-]{1,120})"/.exec(errorText)?.[1];
+    return bundle
+      ? hostT(locale, "错误：无法启动引擎，DeepSeek Harness 找不到配置中的插件包「{0}」。请在主机上安装此插件包，或从配置中移除后重试。", bundle)
+      : hostT(locale, "错误：无法启动引擎，DeepSeek Harness 在启动时退出。请检查主机上 DeepSeek Harness 的配置和插件，确认它能在主机上正常打开后再重试。");
   }
   if (error instanceof OmpProtocolVersionError) return !isChineseLocale(locale)
     ? "Error: engine could not start because this oh-my-pi (omp) RPC protocol version is not supported. Update TaroBird or oh-my-pi on the host, then retry."

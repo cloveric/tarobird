@@ -12,6 +12,7 @@ import {
 import { CodexThreadMissingError } from "../../src/codex/app-server-adapter.js";
 import { DeepSeekHarnessRunFailure } from "../../src/codex/deepseek-harness-failure.js";
 import { DeepSeekHarnessStartupTimeoutError } from "../../src/codex/deepseek-harness-host.js";
+import { DeepSeekDesktopSourceError } from "../../src/runtime/deepseek-config-source.js";
 import { DeepSeekHarnessRpcError } from "../../src/codex/deepseek-harness-protocol.js";
 import { OmpRpcCommandError, OmpStartupError } from "../../src/codex/omp-rpc-client.js";
 import { OmpFrameError, OmpProtocolVersionError } from "../../src/codex/omp-rpc-protocol.js";
@@ -90,6 +91,7 @@ function build(spec: Spec): Error {
     case "dshRpc": return new DeepSeekHarnessRpcError({ code: String(spec.code), message: text }, spec.method as never);
     case "dshRun": return new DeepSeekHarnessRunFailure(text, spec.origin as never, String(spec.status), { code: spec.code, httpStatus: spec.httpStatus });
     case "dshStartup": return new DeepSeekHarnessStartupTimeoutError(Number(spec.timeoutMs));
+    case "dshDesktop": return new DeepSeekDesktopSourceError();
     default: throw new Error(spec.kind);
   }
 }
@@ -133,6 +135,8 @@ const errorSpecs: Spec[] = [
   ...["internal", "not_found", "bad_request", "gateway/internal", "session/agent-busy", "session/writer-held", "transport/timeout", "strange"].flatMap(code => [undefined, "session/prompt", "session.prompt", "session/new"].map(method => ({ kind: "dshRpc", message: "refused", code, ...(method ? { method } : {}) }))),
   ...["turn-end", "reply-stream", "agent-error", "result-delivery", "prompt-rpc"].flatMap(origin => [["failed", undefined, undefined, "it stopped"], ["error", "invalid_api_key", 401, "401 Unauthorized"], ["error", "rate_limit", 429, "429 Too Many Requests"], ["cancelled", undefined, 500, "dsh exited with code 1"], ["error", "overloaded", 503, "503 Service Unavailable"]].map(([status, code, httpStatus, message]) => ({ kind: "dshRun", origin, status, message, ...(code ? { code } : {}), ...(httpStatus ? { httpStatus } : {}) }))),
   { kind: "dshStartup", timeoutMs: 45_000 }, { kind: "dshStartup", timeoutMs: 400 }, { kind: "Error", message: "boot failed", cause: { kind: "dshStartup", timeoutMs: 20_500 } },
+  ...[{ kind: "dshDesktop", message: new DeepSeekDesktopSourceError().message }].flatMap(spec => [spec, { kind: "Error", message: "boot failed", cause: spec }]),
+  ...[" (code=0, signal=none): dsh: cannot resolve profile bundle \"@acme/dsh-extra\" from /a/b", " (code=1, signal=none)", " (code=1, signal=none): 503 Service Unavailable", " (code=1, signal=none): not logged in"].map(end => ({ kind: "Error", message: `DeepSeek Harness exited before startup${end}` })),
 ];
 /** The fields that the harness failure keeps, since Rust receives them as they are. */
 const kept = (spec: Spec, error: Error) => spec.kind === "dshRun" ? { ...spec, message: error.message, status: (error as DeepSeekHarnessRunFailure).status, code: (error as DeepSeekHarnessRunFailure).code, httpStatus: (error as DeepSeekHarnessRunFailure).httpStatus } : spec;

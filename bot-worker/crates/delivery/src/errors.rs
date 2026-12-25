@@ -287,6 +287,28 @@ fn render_core_error_text(error: &JsError, phase: ErrorPhase, locale: Locale) ->
             seconds
         );
     }
+    if find_error_in_chain(error, "DeepSeekDesktopSourceError").is_some() {
+        return host_t!(
+            locale,
+            "错误：无法启动引擎，主机上找不到可用的 DeepSeek Desktop 配置。请先打开原生 Desktop 完成初始化，或在 Bot 设置中改用 Web 配置来源，再重试。若 Desktop 使用独立目录，请在主机设置 TAROBOT_DSH_DESKTOP_HOME。"
+        );
+    }
+    if category == EngineCli && error.message().starts_with("DeepSeek Harness exited before startup ") {
+        // Name only what is missing; the rest of the engine's output can hold paths.
+        return match re!(r#"cannot resolve profile bundle "(@?[A-Za-z0-9_./-]{1,120})""#).exec(&error_text) {
+            Some(bundle) => {
+                host_t!(
+                    locale,
+                    "错误：无法启动引擎，DeepSeek Harness 找不到配置中的插件包「{0}」。请在主机上安装此插件包，或从配置中移除后重试。",
+                    bundle.at(1)
+                )
+            }
+            None => host_t!(
+                locale,
+                "错误：无法启动引擎，DeepSeek Harness 在启动时退出。请检查主机上 DeepSeek Harness 的配置和插件，确认它能在主机上正常打开后再重试。"
+            ),
+        };
+    }
     if error.is("OmpProtocolVersionError") {
         return if is_chinese_locale(locale) {
             "错误：无法启动引擎，当前主机上的 oh-my-pi (omp) RPC 协议版本不受支持。请更新主机上的 TaroBird 或 oh-my-pi 后重试。"
