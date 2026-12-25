@@ -21,3 +21,4 @@ mod prompt;
 mod races;
 mod search;
 mod store;
+mod title;

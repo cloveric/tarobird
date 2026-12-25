@@ -10,5 +10,6 @@ pub mod pi_rpc_client;
 pub mod pi_rpc_protocol;
 pub mod pi_search_mcp;
 pub mod pi_session_store;
+pub mod pi_title;
 mod pi_tree_reply;
 pub mod pi_turn_mapper;

@@ -14,6 +14,7 @@ mod settings;
 mod state;
 mod steer;
 mod sweep;
+mod title;
 mod turn;
 mod workers;
 
@@ -25,7 +26,7 @@ use async_trait::async_trait;
 use tb_engine_api::errors::{Incomplete, incomplete};
 use tb_engine_api::{
     AdapterResponse, ContextUsage, Engine, EngineAdapter, ExternalSession, HistoryChange, HistoryResult, HistoryState, HistoryStateInput, InstructionMode,
-    Locale, Method, PiLiveSession, QuotaOptions, QuotaResult, RestartOptions, RestartOutcome, SteerInput, UserMessageInput,
+    Locale, Method, OpenTitleInput, PiLiveSession, QuotaOptions, QuotaResult, RestartOptions, RestartOutcome, SideSession, SteerInput, UserMessageInput,
 };
 use tb_engine_kit::account_quota::unavailable_quota;
 use tb_engine_kit::engine_session_restart::EngineSessionRestarts;
@@ -42,6 +43,7 @@ use crate::pi_native_types::{PiNativeControls, PiNativeEvent};
 use crate::pi_rpc_client::{KillProcessTreeFn, PiCatalogQuery, PiCatalogSnapshot, PiLaunchSpec, PiRequestOptions, PiRpcClient};
 use crate::pi_rpc_protocol::PiModelRef;
 use crate::pi_session_store::{PiSessionStore, PiSessionStoreOptions};
+use crate::pi_title::PiTitleProcess;
 use controls::NativeControls;
 use state::{Registry, Startup, Worker};
 use tb_config::pi_models::{PI_THINKING_LEVELS, encode_pi_model};
@@ -197,6 +199,8 @@ pub(crate) struct Adapter {
     /// adapter, so nothing else would wait for or end them.
     history_helpers: Registry<Rc<HistoryHelper>>,
     history_helper_clients: RefCell<Vec<PiRpcClient>>,
+    /// Title processes, from before they are spawned. They belong to no session, so `destroy` ends them itself.
+    titles: Registry<Promise<PiTitleProcess>>,
     subscribers: RefCell<Vec<(String, u64, Listener)>>,
     next_subscriber: Cell<u64>,
     /// Session-scoped tool approvals, oldest first. Memory only: a Host restart asks again.
@@ -230,6 +234,7 @@ impl PiRpcAdapter {
             session_restarts: EngineSessionRestarts::new(),
             history_helpers: Registry::default(),
             history_helper_clients: RefCell::default(),
+            titles: Registry::default(),
             subscribers: RefCell::default(),
             next_subscriber: Cell::new(0),
             grants: RefCell::default(),
@@ -336,6 +341,7 @@ impl Adapter {
         }
         self.retiring.abort();
         *self.sweep_timer.borrow_mut() = None;
+        self.end_titles().await;
         // A start in flight sees `destroyed` and closes what it created; wait so no process outlives the adapter.
         for startup in self.starting.values() {
             let _ = startup.work.promise().await;
@@ -387,6 +393,7 @@ impl EngineAdapter for PiRpcAdapter {
                 | GetHistoryState
                 | ForkHistory
                 | RestartSession
+                | OpenTitleSession
                 | Method::PiLiveSession
         )
     }
@@ -473,6 +480,16 @@ impl EngineAdapter for PiRpcAdapter {
 
     fn pi_live_session(&self, session_id: &str) -> Option<Rc<dyn PiLiveSession>> {
         self.0.live_session(session_id)
+    }
+
+    /// A title is a Pi process of its own with nothing loaded (`pi_title`), never this session's worker.
+    fn title_capability(&self) -> bool {
+        true
+    }
+
+    async fn open_title_session(&self, input: OpenTitleInput) -> Res<Rc<dyn SideSession>> {
+        let adapter = self.0.clone();
+        detached(async move { adapter.open_title_session(input).await }).await
     }
 
     async fn destroy(&self) -> Res {
