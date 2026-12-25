@@ -1,5 +1,19 @@
 # Entrypoint Map
 
+Native Bot worker: `bot-worker/` is the Rust version of `gateway run`. The Hub
+chooses in `src/hub/worker-process.ts` (`TAROBOT_BOT_WORKER`, then
+`<Hub folder>/worker-runtime.json`, then native when the package carries it) and
+talks to it over standard input and output, one JSON document per line.
+`src/hub/bot-manager.ts` falls back to the Node.js worker when the native one
+exits with 78 (unsupported) or three times within ten minutes without a clean end. A change to
+`src/gateway`, `src/core`, `src/bus`, `src/codex`, `src/runtime`, `src/state` or
+`src/client-protocol` that the worker runs has to be made in `bot-worker/crates`
+too; see `bot-worker/README.md` and `bot-worker/PORTING.md`. Packaging:
+`scripts/build-bot-worker.mjs`, `scripts/prepare-desktop-host.mjs`; licenses:
+`scripts/bot-worker-licenses.mjs`. Regressions: `tests/hub-native-worker.test.ts`,
+`npm run bot-worker:record` followed by `npm run bot-worker:test`, and the live
+comparison `bot-worker/tests/live/compare.ts`.
+
 OpenCode CLI first-class engine support (#768): `src/codex/opencode-acp-adapter.ts`
 runs persistent `opencode acp` workers via `@agentclientprotocol/sdk/unstable`
 with streaming text/thinking/tool calls/diffs/plan/compaction, dynamic `provider/model`

@@ -110,7 +110,7 @@ jobs:
           - os: macos-latest
             target: aarch64-apple-darwin
             rust-targets: aarch64-apple-darwin,x86_64-pc-windows-msvc
-            timeout: 60
+            timeout: 90
             bundles: app,dmg
             host-platform: darwin
             host-arch: arm64
@@ -118,7 +118,7 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             rust-targets: x86_64-pc-windows-msvc
-            timeout: 45
+            timeout: 75
             bundles: nsis
             host-platform: win32
             host-arch: x64
@@ -150,7 +150,9 @@ jobs:
           targets: ${{ matrix.rust-targets }}
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: client/src-tauri -> target
+          workspaces: |
+            client/src-tauri -> target
+            bot-worker -> target
       - uses: ./.github/actions/setup-host-cross
         if: runner.os != 'Windows'
       - run: npm ci

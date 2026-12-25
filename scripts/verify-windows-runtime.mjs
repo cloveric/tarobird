@@ -8,7 +8,7 @@ const root = path.resolve(process.argv[2] || '.');
 // not pass as an extracted installer merely because its outer EXE looks valid.
 const electron = (await lstat(path.join(root, 'resources/app.asar')).catch(() => undefined))?.isFile();
 const host = electron ? 'resources/host' : 'host';
-const requiredFiles = ['tarocub-client.exe', `${host}/node.exe`, `${host}/bin/tarobot-host-launcher.exe`, `${host}/node_modules/sqlite3/build/Release/node_sqlite3.node`,
+const requiredFiles = ['tarocub-client.exe', `${host}/node.exe`, `${host}/bin/tarobot-host-launcher.exe`, `${host}/dist/native/win32-x64/tarobot-worker.exe`, `${host}/node_modules/sqlite3/build/Release/node_sqlite3.node`,
   ...(electron ? ['resources/native/tarobot-desktop-core.exe', 'resources/native/tarobot-desktop-native.node', 'resources/native/tarobot-desktop-updater.exe', 'resources/native/tarobot-migration-exporter.exe'] : [])];
 for (const required of requiredFiles) {
   const info = await lstat(path.join(root, required)).catch(() => undefined);

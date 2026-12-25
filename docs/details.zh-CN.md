@@ -355,7 +355,7 @@ node dist/src/index.js hub devices approve '<屏幕上的配对码>' --state-dir
 | 客户端检查 | `npm run build --prefix client`，包含翻译、TypeScript 和生产资源构建 |
 | 浏览器回归 | 在 `client/` 中先运行 `npx playwright install chromium`，再运行 `npm run test:e2e`；macOS WebKit 仅在[隔离 CI](client/playwright-keychain-isolation.md)运行 |
 | 桌面开发 | `npm run desktop:dev --prefix client`，需要 Rust 和平台构建工具 |
-| Linux x64/arm64 桌面版（免签名） | `npm run desktop:build -- --platform linux --arch x64` 或 `npm run desktop:linux:arm64`（无需签名密钥，产出通用 `tar.gz` 目录、`AppImage` 与 `.desktop`/图标；发行版打包可加 `--disable-update-check` / `TAROBIRD_DISABLE_UPDATE_CHECK=1` 关闭更新检查，`--no-appimage` 仅生成 `tar.gz`）。需要 Node 24、Rust 1.90+；运行时要求 glibc >= 2.31（内置 Node 24 >= 2.28、Electron 45 >= 2.31）及 GNOME Keyring / KWallet Secret Service。详见 [Linux 桌面端指南](linux-desktop.md)。 |
+| Linux x64/arm64 桌面版（免签名） | `npm run desktop:build -- --platform linux --arch x64` 或 `npm run desktop:linux:arm64`（无需签名密钥，产出通用 `tar.gz` 目录、`AppImage` 与 `.desktop`/图标；发行版打包可加 `--disable-update-check` / `TAROBIRD_DISABLE_UPDATE_CHECK=1` 关闭更新检查，`--no-appimage` 仅生成 `tar.gz`）。需要 Node 24、Rust 1.98+；运行时要求 glibc >= 2.31（内置 Node 24 >= 2.28、Electron 45 >= 2.31）及 GNOME Keyring / KWallet Secret Service。详见 [Linux 桌面端指南](linux-desktop.md)。 |
 | Android/iOS 工程同步 | `npm run mobile:sync --prefix client`，再执行 `android:open` / `ios:open`；需要 Android SDK/JDK 或 Xcode |
 | 独立分发包 | `npm run pack:standalone`；启动器、原生工具链、依赖和打包前提见[发布清单](release-checklist.md) |
 

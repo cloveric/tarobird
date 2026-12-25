@@ -15,7 +15,7 @@ TaroBird は Linux を次の 2 通りの方法でサポートしています：
 
 - **Linux x86_64** または **Linux arm64（`aarch64`）** のビルド環境。対象アーキテクチャ上でのネイティブビルドに対応します。x64 Linux 上で `linux-arm64` をクロスビルドするには、`aarch64-linux-gnu-gcc` などの `aarch64` 用 C コンパイラとリンカを Cargo/Rust に設定する必要があります。
 - **Node.js 24**（`.nvmrc`）および **npm**
-- **Rust 1.90+**（`cargo` / `rustc`）と標準 C リンカ（`cc`）。`tarobot-desktop-core` と `tarobot-desktop-native` の 2 クレートのみビルドし、`src-tauri` はビルドしないため GTK3 / WebKit2GTK の開発ヘッダは不要です。
+- **Rust 1.98+**（`cargo` / `rustc`）と標準 C コンパイラ・リンカ（`cc`）。ネイティブ Bot ワーカー（`bot-worker/`）と `tarobot-desktop-core`、`tarobot-desktop-native` をビルドし、`src-tauri` はビルドしないため GTK3 / WebKit2GTK の開発ヘッダは不要です。
 - `.AppImage` を出力する場合は `PATH` 上の **`appimagetool`**（または `APPIMAGETOOL=/path/to/appimagetool`）。汎用 `tar.gz` のみ必要な場合は `--no-appimage` を指定します。
 - **署名キーは不要です。**
 

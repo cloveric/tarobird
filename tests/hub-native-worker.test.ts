@@ -1,0 +1,143 @@
+import { createHash } from "node:crypto";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BotManager } from "../src/hub/bot-manager.js";
+import { HubServer } from "../src/hub/server.js";
+import { chosenWorker, findNativeWorker, nativeWorkerName, startWorker } from "../src/hub/worker-process.js";
+
+const native = path.resolve("tests/fixtures/native-worker.mjs"), node = path.resolve("tests/fixtures/managed-bot-worker.mjs");
+let root: string;
+beforeEach(async () => { root = await mkdtemp(path.join(os.tmpdir(), "native-worker-")); });
+afterEach(async () => { await rm(root, { recursive: true, force: true }); });
+
+describe("choice of the Bot worker", () => {
+  it("prefers the native worker and lets an operator keep a host or one Bot on Node", async () => {
+    const file = path.join(root, "worker-runtime.json");
+    expect(chosenWorker(root, "client_a", {})).toBe("native");
+    await writeFile(file, JSON.stringify({ bots: { client_a: "node" } }));
+    expect([chosenWorker(root, "client_a", {}), chosenWorker(root, "client_b", {})]).toEqual(["node", "native"]);
+    await writeFile(file, JSON.stringify({ default: "node", bots: { client_a: "native" } }));
+    expect([chosenWorker(root, "client_a", {}), chosenWorker(root, "client_b", {})]).toEqual(["native", "node"]);
+    expect(chosenWorker(root, "client_a", { TAROBOT_BOT_WORKER: "node" })).toBe("node");
+    for (const damaged of ["{", '{"default":"rust"}', "[]"]) {
+      await writeFile(file, damaged);
+      expect(chosenWorker(root, "client_a", {})).toBe("node");
+    }
+  });
+  it("finds a packaged worker for this computer and ignores a missing one", async () => {
+    const entrypoint = path.join(root, "dist", "src", "index.js");
+    expect(findNativeWorker(entrypoint, {})).toBeUndefined();
+    const directory = path.join(root, "dist", "native", `${process.platform}-${process.arch}`);
+    await mkdir(directory, { recursive: true });
+    const file = path.join(directory, nativeWorkerName());
+    await writeFile(file, ""); await chmod(file, 0o755);
+    expect(findNativeWorker(entrypoint, {})).toBe(file);
+    expect(findNativeWorker(entrypoint, { TAROBOT_WORKER_BINARY: path.join(root, "absent") })).toBeUndefined();
+  });
+});
+
+// The stand-in is a script with a `#!` line, which Windows cannot start.
+describe.skipIf(process.platform === "win32")("native Bot worker", () => {
+  const start = (mode = "") => startWorker({ entrypoint: node, nativeWorker: native, args: [], env: { PATH: process.env.PATH, TAROCUB_FIXTURE_NATIVE: mode } });
+  const messages = (child: ReturnType<typeof start>) => { const seen: { type: string; text?: string }[] = []; child.on("message", value => seen.push(value as { type: string })); return seen; };
+
+  it("exchanges messages, skips anything that is not one and reports a closed channel", async () => {
+    const child = start("noise"), seen = messages(child), order: string[] = [];
+    child.on("disconnect", () => order.push("disconnect")); child.on("exit", code => order.push(`exit ${code}`));
+    expect(child.connected).toBe(true);
+    const text = "第一行\n第二行 \u2028 🐦";
+    await new Promise<void>((resolve, reject) => child.send({ type: "echo", text }, error => error ? reject(error) : resolve()));
+    await vi.waitFor(() => expect(seen).toEqual([{ type: "echoed", text }]), 10_000);
+    child.send({ type: "shutdown.now" });
+    await vi.waitFor(() => expect(order).toEqual(["disconnect", "exit 0"]), 10_000);
+    expect(child.connected).toBe(false);
+    expect(await new Promise(resolve => child.send({ type: "echo" }, resolve))).toMatchObject({ code: "ERR_IPC_CHANNEL_CLOSED" });
+  });
+  it("delivers the last message before the exit", async () => {
+    for (let round = 0; round < 5; round++) {
+      const child = start("last-words"), order: string[] = [];
+      child.on("message", value => order.push(`${(value as { type: string }).type} ${(value as { text: string }).text.length}`));
+      await new Promise<void>(resolve => child.once("exit", code => { order.push(`exit ${code}`); resolve(); }));
+      expect(order).toEqual(["last 200000", "exit 75"]);
+    }
+  });
+  it("ends the worker when the Hub lets go of the channel", async () => {
+    const child = start();
+    const exit = new Promise(resolve => child.once("exit", resolve));
+    child.disconnect();
+    expect(await exit).toBe(0);
+  });
+  it("reports a program that cannot be started", async () => {
+    const child = startWorker({ entrypoint: node, nativeWorker: path.join(root, "absent"), args: [], env: {} });
+    const error = await new Promise<NodeJS.ErrnoException>(resolve => child.once("error", resolve));
+    expect([error.code, child.pid]).toEqual(["ENOENT", undefined]);
+  });
+});
+
+describe.skipIf(process.platform === "win32")("Bots on the native worker", () => {
+  let hub: HubServer, manager: BotManager | undefined;
+  const spec = { requestId: "create_once", name: "研究助手", engine: "codex" as const, model: "gpt-6-astra", effort: "high" as const, workspace: "" };
+  const open = (mode = "", nativeWorker: string | null = native, watchCli = false) => manager = new BotManager(hub.store, root, { entrypoint: node, nativeWorker, cliWatch: { enabled: watchCli },
+    env: { PATH: process.env.PATH, CODEX_EXECUTABLE: process.execPath, HOME: root, USERPROFILE: root, TAROBOT_MODEL_DISCOVERY: "0", TAROCUB_FIXTURE_NATIVE: mode } }, () => hub.instanceUrl, async () => {});
+  const online = async () => (await hub.store.bots("owner"))[0]?.online === 1;
+  const starts = async (id: string) => (await readFile(path.join(root, "bots", id, "native-starts.log"), "utf8").catch(() => "")).split("\n").filter(Boolean).map(Number);
+  beforeEach(async () => { hub = await HubServer.start({ stateDir: root }); });
+  afterEach(async () => { await manager?.close(); manager = undefined; await hub.close(); });
+
+  it("runs, restarts on request and stops through the same control messages", async () => {
+    const bots = open(), bot = await bots.create("owner", spec);
+    await vi.waitFor(async () => expect(await online()).toBe(true), 10_000);
+    const [first] = await starts(bot.id);
+    expect(bots.childPids().get(bot.id)).toBe(first);
+    expect(await bots.restart(bot.id, "restart_once")).toMatchObject({ ok: true });
+    await vi.waitFor(async () => expect(await starts(bot.id)).toHaveLength(2), 10_000);
+    expect(bots.childPids().get(bot.id)).toBe((await starts(bot.id))[1]);
+    await bots.close();
+    expect(bots.shutdownComplete).toBe(true);
+  });
+  it.each([["unsupported", 1], ["crash", 3]] as const)("goes back to the Node worker when the native one is %s", async (mode, attempts) => {
+    const bots = open(mode), bot = await bots.create("owner", spec);
+    await vi.waitFor(async () => expect(await online()).toBe(true), 20_000);
+    const tried = await starts(bot.id);
+    expect(tried).toHaveLength(attempts);
+    expect(tried).not.toContain(bots.childPids().get(bot.id));
+  }, 30_000);
+  it("starts the Node worker when the native one cannot be started or is switched off", async () => {
+    const bots = open("", path.join(root, "absent")), bot = await bots.create("owner", spec);
+    await vi.waitFor(async () => expect(await online()).toBe(true), 10_000);
+    await bots.close();
+    const off = open("", null); await off.restore();
+    await vi.waitFor(() => expect(off.childPids().get(bot.id)).toBeGreaterThan(0), 10_000);
+    expect(await starts(bot.id)).toEqual([]);
+  });
+  it("starts the Node worker for a damaged native one, which spawn() refuses by throwing", async () => {
+    const damaged = path.join(root, "damaged"); await writeFile(damaged, ""); await chmod(damaged, 0o755);
+    const bots = open("", damaged); await bots.create("owner", spec);
+    await vi.waitFor(async () => expect(await online()).toBe(true), 10_000);
+  });
+  it("keeps the native worker while an earlier worker still holds the Bot", async () => {
+    const bots = open("locked"), bot = await bots.create("owner", spec);
+    await vi.waitFor(async () => expect(await online()).toBe(true), 25_000);
+    const tried = await starts(bot.id);
+    expect(tried).toHaveLength(4);
+    expect(bots.childPids().get(bot.id)).toBe(tried[3]);
+  }, 30_000);
+  it("is closed only when the end of every worker has been reported", async () => {
+    const bots = open("held"), bot = await bots.create("owner", spec);
+    await vi.waitFor(async () => expect(await online()).toBe(true), 10_000);
+    const child = (bots as unknown as { children: Map<string, ReturnType<typeof startWorker>> }).children.get(bot.id)!;
+    process.kill(child.pid!, "SIGKILL");
+    await vi.waitFor(() => expect(child.signalCode).toBe("SIGKILL"), { timeout: 10_000, interval: 5 });
+    await bots.close();
+    expect(bots.shutdownComplete).toBe(true);
+  }, 30_000);
+  it("goes back to the Node worker during a CLI update as well", async () => {
+    const bots = open("unsupported", native, true), id = `client_${createHash("sha256").update(`owner:${spec.requestId}`).digest("hex").slice(0, 24)}`;
+    (bots as unknown as { cliUpdateRespawn: Map<string, string | null> }).cliUpdateRespawn.set(id, null);
+    expect((await bots.create("owner", spec)).id).toBe(id);
+    await vi.waitFor(async () => expect(await online()).toBe(true), 25_000);
+    expect(await starts(id)).toHaveLength(1);
+  }, 30_000);
+});

@@ -33,7 +33,7 @@ Desktop / mobile client
 bin/tarobot.mjs -> src/index.ts
   -> host-cli (default, or explicit host)
   -> desktop-host / hub -> the same Hub core
-  -> gateway -> Bot worker
+  -> gateway -> Bot worker (Node.js; the desktop App starts the native one instead)
   -> relay / gdocs / search-mcp -> dedicated subcommand
 ```
 
@@ -52,6 +52,12 @@ Instance A
 The important architectural fact is that the system has multiple request entry points but only one real execution core: `Bridge.handleAuthorizedMessage()`.
 
 That is the main seam we should preserve and strengthen.
+
+The Bot worker exists twice: `gateway run` of the Node.js program, and the native
+program in [bot-worker/](../bot-worker/README.md), which the desktop packages
+carry and the Hub starts by default. Both speak the same protocol, use the same
+files and must behave the same; every change to code that the worker runs has to
+be made in both.
 
 ## Main Runtime Layers
 

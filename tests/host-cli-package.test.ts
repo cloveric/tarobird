@@ -72,12 +72,15 @@ it("requires the extracted App and host payload rather than accepting just an in
   await expect(run()).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("windows_runtime_incomplete_installer: host/bin/tarobot-host-launcher.exe") });
   await mkdir(path.join(folder, "host/bin"));
   await writeFile(path.join(folder, "host/bin/tarobot-host-launcher.exe"), peFixture());
+  await expect(run()).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("windows_runtime_incomplete_installer: host/dist/native/win32-x64/tarobot-worker.exe") });
+  await mkdir(path.join(folder, "host/dist/native/win32-x64"), { recursive: true });
+  await writeFile(path.join(folder, "host/dist/native/win32-x64/tarobot-worker.exe"), peFixture());
   await expect(run()).resolves.toMatchObject({ stderr: "" });
 });
 
 it("checks Electron resources/host and all native helpers in the extracted installer", async () => {
   const folder = await fixture();
-  const files = ["tarocub-client.exe", "resources/app.asar", "resources/host/node.exe", "resources/host/bin/tarobot-host-launcher.exe", "resources/host/node_modules/sqlite3/build/Release/node_sqlite3.node", "resources/native/tarobot-desktop-core.exe", "resources/native/tarobot-desktop-native.node", "resources/native/tarobot-desktop-updater.exe"];
+  const files = ["tarocub-client.exe", "resources/app.asar", "resources/host/node.exe", "resources/host/bin/tarobot-host-launcher.exe", "resources/host/dist/native/win32-x64/tarobot-worker.exe", "resources/host/node_modules/sqlite3/build/Release/node_sqlite3.node", "resources/native/tarobot-desktop-core.exe", "resources/native/tarobot-desktop-native.node", "resources/native/tarobot-desktop-updater.exe"];
   for (const file of files) { await mkdir(path.dirname(path.join(folder, file)), { recursive: true }); await writeFile(path.join(folder, file), peFixture()); }
   const run = () => promisify(execFile)(process.execPath, [path.join(root, "scripts/verify-windows-runtime.mjs"), folder]);
   await expect(run()).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("windows_runtime_incomplete_installer: resources/native/tarobot-migration-exporter.exe") });
