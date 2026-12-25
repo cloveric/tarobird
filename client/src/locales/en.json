@@ -724,7 +724,7 @@
   "引擎 CLI 更新仍需要重启。": "The engine CLI update still requires a restart.",
   "已取消等待，恢复派发。": "Restart wait cancelled. Message dispatch resumed.",
   "已等待 {0} 秒。": "Elapsed wait: {0} seconds.",
-  "等待期间，新消息保留在主机队列。": "New messages stay queued on the Host during the wait.",
+  "等待期间，正在进行的任务照常收到补充消息，其他新消息留在主机队列，重启后处理。": "During the wait, a task in progress still receives your follow-ups. Other new messages stay queued on the Host and are handled after the restart.",
   "当前阻塞原因未知。": "Current blockers are unknown.",
   "此 Bot 当前没有待完成的任务或通信。": "This Bot currently has no unfinished work or communication.",
   "当前阻塞项：{0}": "Currently waiting on: {0}",
