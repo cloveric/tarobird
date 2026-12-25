@@ -158,6 +158,8 @@ pub(super) struct Turn {
     /// What Claude says about `/goal` while this turn is the one running: the
     /// worker's current evidence from the prompt's write until the turn settles.
     pub goal_evidence: Option<Rc<GoalTurnEvidence>>,
+    /// One of Claude's own commands, written alone (see host_command).
+    pub host_command: bool,
     pub input_owner_key: Option<String>,
     pub native_admission: Cell<bool>,
     pub native_started: Cell<bool>,

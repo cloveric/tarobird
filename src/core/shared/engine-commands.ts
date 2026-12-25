@@ -1,7 +1,7 @@
 import { renderAntigravityLegacyCommandUnavailable } from "../../state/approval-mode.js";
 import { classifyFailure } from "../../runtime/error-classification.js";
 import { hostT } from "../../locales/index.js";
-import type { EngineContextUsage } from "../../codex/adapter.js";
+import type { EngineContextUsage, EngineStreamEvent } from "../../codex/adapter.js";
 import { chunkReplyMessage, type Locale } from "../../runtime/message-renderer.js";
 import {
   appendCommandSuccessAuditEventBestEffort,
@@ -125,6 +125,7 @@ export interface EngineCommandBridge {
     workspaceOverride?: string;
     disableRuntimeTimeout?: boolean;
     abortSignal?: AbortSignal;
+    onEngineEvent?: (event: EngineStreamEvent) => void;
   }): Promise<{ text: string }>;
   getContextUsage?(input: {
     chatId: number;
@@ -251,6 +252,10 @@ export async function handleLocalEngineCoreCommand(input: {
       hostT(locale, "正在压缩会话上下文..."),
     );
 
+    // Claude takes what follows the command as instructions for the summary, and states a finished
+    // compaction in an event of its own. Its text is empty then, and otherwise says why there was none.
+    const claude = cfg.engine === "claude";
+    let compacted = false;
     let compactAuditText: string | undefined;
     try {
       const result = await bridge.handleAuthorizedMessage({
@@ -260,21 +265,27 @@ export async function handleLocalEngineCoreCommand(input: {
         messageThreadId: normalized.messageThreadId,
         conversationKey: normalized.conversationKey,
         locale,
-        text: "/compact",
+        text: claude ? normalized.text.trim().replace(/^\/compact(?:@\w+)?/i, "/compact") : "/compact",
         files: [],
         workspaceOverride: cfg.resume?.workspacePath ?? cfg.workspacePath,
         disableRuntimeTimeout: cfg.disableRuntimeTimeout === true,
         abortSignal: context.abortSignal,
+        ...(claude ? { onEngineEvent: (event) => { if (event.type === "context_compaction" && event.status === "completed") compacted = true; } } : {}),
       });
 
       // Some native commands acknowledge a background start or a no-op.
       // Neither proves compression finished. Keep other engines' receipts intact.
       const receipt = result.text.trim();
       let compactMsg: string;
-      if (cfg.engine === "deepseek" && receipt === "No compactable history yet.") {
+      if (cfg.engine === "deepseek" && receipt === "No compactable history yet."
+        || claude && !compacted && /^(?:Error: )?(?:No|Not enough) messages to compact\b/u.test(receipt)) {
         compactMsg = hostT(locale, "当前会话没有足够的内容可压缩。");
       } else if (cfg.engine === "kimi" && /^Context compaction started(?:[.\s…]|$)/u.test(receipt)) {
         compactMsg = hostT(locale, "Kimi 已开始在后台压缩上下文。完成前发送新消息可能会取消这次压缩。");
+      } else if (claude && !compacted) {
+        compactMsg = [hostT(locale, "这次没能压缩上下文，会话保持不变。如果想清空、重新开始，请发送 /reset。"), receipt].filter(Boolean).join("\n\n");
+      } else if (claude) {
+        compactMsg = hostT(locale, "上下文已压缩。");
       } else {
         compactMsg = [hostT(locale, "上下文已压缩。"), receipt ? result.text : ""].filter(Boolean).join("\n\n");
       }

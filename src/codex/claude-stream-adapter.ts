@@ -219,7 +219,8 @@ type ClaudeStreamEvent = {
   message?: {
     id?: string;
     model?: string;
-    content?: Array<{
+    /** Plain text in messages Claude wrote for itself, such as the summary of a compaction. */
+    content?: string | Array<{
       type?: string;
       text?: string;
       thinking?: string;
@@ -241,10 +242,25 @@ type ClaudeStreamEvent = {
 
 type PendingTurn = {
   /** The host's own local `/goal` query: never shown, steered or counted as a
+/** `/compact`, `/context` and `/ultrareview`, which the App passes on for Claude to run itself. Claude reads a
+ * command only from character 0 and takes all that follows as its arguments, so it goes without this turn's
+ * private guidance. */
+function hostCommand(input: CodexUserMessageInput): string | undefined {
+  const text = input.text.trim();
+  return !input.files.length && /^\/(?:compact(?:\s[^]*)?|context|ultrareview)$/.test(text) ? text : undefined;
+}
+
+/** The parts of a message. Plain text has none: it is no answer, no tool call and no tool result. */
+function messageItems(frame: ClaudeStreamEvent) {
+  return Array.isArray(frame.message?.content) ? frame.message.content : [];
+}
+
    * user turn (see queryGoal). */
   internal?: boolean;
   /** What Claude says about `/goal` while this turn is the one running: the
    * worker's current evidence from the prompt's write until the turn settles. */
+  /** One of Claude's own commands, written alone (see hostCommand). */
+  hostCommand?: boolean;
   goalEvidence?: ClaudeGoalTurnEvidence;
   inputOwnerKey?: string;
   nativeAdmission?: boolean;
@@ -1799,6 +1815,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
         onPromptCommit: () => {
           inputCommitted = true;
           input.onEngineInputCommitted?.();
+        hostCommand: !goalCommand && hostCommand(turn) !== undefined,
         },
       });
     };
@@ -2002,10 +2019,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
    * goal's first turn; neither enters the condition or the evaluator's rule.
    * A status or clear command runs no model and is written alone. */
   private buildTurnContent(input: CodexUserMessageInput, goalCommand: ClaudeGoalCommand | null): ClaudeTextBlock[] {
-    // Claude's own commands count only from character 0 of the text, so the Host's bare ones go alone.
-    const command = input.text.trim();
-    if (!goalCommand && input.files.length === 0 && (command === "/compact" || command === "/context")) return [{ type: "text", text: command }];
-    if (!goalCommand) return [{ type: "text", text: this.buildPrompt(input) }];
+    if (!goalCommand) return [{ type: "text", text: hostCommand(input) ?? this.buildPrompt(input) }];
     const context = [renderPrivateTurnInstructions(input.turnInstructions), input.files.map((file) => `Attachment: ${file}`).join("\n")].filter(Boolean).join("\n\n");
     return claudeGoalFrameContent(goalCommand, context);
   }
@@ -2030,7 +2044,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
     if (parsed.type === "assistant" && parsed.local_command_run?.command === "goal") {
       this.nativeGoalCommandSeen = true;
       const text = claudeLocalCommandStdout(parsed.local_command_source)
-        ?? (parsed.message?.content ?? []).map((item) => item.type === "text" && typeof item.text === "string" ? item.text : "").join("");
+        ?? messageItems(parsed).map((item) => item.type === "text" && typeof item.text === "string" ? item.text : "").join("");
       const reply = parseClaudeGoalStdout(text);
       turn.sawGoal = true;
       const own = turn.command !== undefined && !turn.reply;
@@ -2056,7 +2070,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       return;
     }
     if (parsed.type === "user" && parsed.isSynthetic === true) {
-      const text = (Array.isArray(parsed.message?.content) ? parsed.message.content : []).find((item) => item?.type === "text" && typeof item.text === "string")?.text;
+      const text = messageItems(parsed).find((item) => item?.type === "text" && typeof item.text === "string")?.text;
       if (!text?.startsWith("Stop hook feedback:")) return;
       const verdict = goal.armed && goal.condition !== undefined ? parseClaudeGoalFeedback(text, goal.condition) : null;
       if (verdict) {
@@ -2554,7 +2568,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       if (childScope && worker.pendingTurn && childScope.owner.turnId === worker.pendingTurn?.turnId && childScope.owner.emit === worker.pendingTurn.onEngineEvent && !worker.taskNotificationTurnActive && worker.pendingTurn.outstandingToolUseIds.has(parsed.parent_tool_use_id)) {
         this.clearBackgroundTaskTurnSettlement(worker.pendingTurn);
         if (parsed.type === "assistant") {
-          const rawText = (Array.isArray(parsed.message?.content) ? parsed.message.content : [])
+          const rawText = messageItems(parsed)
             .filter((item) => item?.type === "text" && typeof item.text === "string")
             .map((item) => item.text as string)
             .join("");
@@ -2834,7 +2848,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
     if (parsed.type === "assistant" && worker.taskNotificationTurnActive) {
       const scope = worker.pendingTaskNotification?.reviewScope;
       if (scope) worker.scoped.accept(scope, parsed);
-      for (const item of parsed.message?.content ?? []) {
+      for (const item of messageItems(parsed)) {
         if (item.type === "thinking") reportAnswerProgress(worker.pendingTaskNotification, { phase: "thinking" });
         if (item.type === "tool_use" && typeof item.id === "string" && item.id) {
           reportAnswerProgress(worker.pendingTaskNotification, { phase: "working", toolName: item.name });
@@ -2901,7 +2915,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
     if (parsed.type === "user" && worker.taskNotificationTurnActive) {
       const scope = worker.pendingTaskNotification?.reviewScope;
       if (scope) worker.scoped.accept(scope, parsed);
-      for (const item of parsed.message?.content ?? []) {
+      for (const item of messageItems(parsed)) {
         if (item.type !== "tool_result" || typeof item.tool_use_id !== "string" || !item.tool_use_id) {
           continue;
         }
@@ -2981,15 +2995,15 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       if (parsed.uuid && !parsed.parent_tool_use_id) worker.pendingTurn.lastAssistantUuid = parsed.uuid;
       // CLI resume placeholders are transcript padding, not model answers.
       // Keep the real foreground slot waiting for its own terminal result.
-      if (parsed.message?.model === "<synthetic>" && parsed.message.content?.length === 1
-        && isClaudeNoResponsePlaceholder(parsed.message.content[0]?.text)) {
+      if (parsed.message?.model === "<synthetic>" && messageItems(parsed).length === 1
+        && isClaudeNoResponsePlaceholder(messageItems(parsed)[0]?.text)) {
         worker.pendingTurn.lastAssistantWasNoResponsePlaceholder = true;
         return;
       }
       worker.pendingTurn.lastAssistantWasNoResponsePlaceholder = false;
       this.clearBackgroundTaskTurnSettlement(worker.pendingTurn);
       const textParts: string[] = [];
-      for (const item of parsed.message?.content ?? []) {
+      for (const item of messageItems(parsed)) {
         if (item.type === "thinking" && typeof item.thinking === "string" && item.thinking) {
           const partial = worker.pendingTurn.partialThinking?.visible;
           const complete = sanitizeClaudeUserVisibleText(item.thinking);
@@ -3069,9 +3083,9 @@ export class ClaudeStreamAdapter implements CodexAdapter {
 
     if (parsed.type === "user" && worker.pendingTurn && this.activePendingTurn(worker)) {
       this.clearBackgroundTaskTurnSettlement(worker.pendingTurn);
-      const results = (Array.isArray(parsed.message?.content) ? parsed.message.content : []).filter(item => item.type === "tool_result");
+      const results = messageItems(parsed).filter(item => item.type === "tool_result");
       const moved = results.length === 1 ? backgroundedTaskId(parsed.tool_use_result) : undefined;
-      for (const item of parsed.message?.content ?? []) {
+      for (const item of messageItems(parsed)) {
         if (item.type !== "tool_result") {
           continue;
         }
@@ -4232,7 +4246,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
     }
   }
 
-  private async sendTurn(worker: ClaudeWorker, content: ClaudeTextBlock[], input: CodexUserMessageInput, options: { internal?: boolean; goalEvidence?: ClaudeGoalTurnEvidence; onPromptCommit?: () => void } = {}): Promise<CodexAdapterResponse> {
+  private async sendTurn(worker: ClaudeWorker, content: ClaudeTextBlock[], input: CodexUserMessageInput, options: { internal?: boolean; hostCommand?: boolean; goalEvidence?: ClaudeGoalTurnEvidence; onPromptCommit?: () => void } = {}): Promise<CodexAdapterResponse> {
     if (options.internal) {
       // The host's own query never waits behind a stop, a review or queued
       // work: it claims the idle worker in this same tick, or is not asked.
@@ -4292,6 +4306,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       // Start the inactivity watchdog now: a CLI that wedges before emitting its
       // first event must still settle the turn instead of holding the session lock.
       this.armTurnInactivityWatchdog(worker);
+        ...(options.hostCommand ? { hostCommand: true } : {}),
 
       if (input.abortSignal) {
         const onAbort = () => {
@@ -5512,7 +5527,8 @@ export class ClaudeStreamAdapter implements CodexAdapter {
     this.releaseGoalEvidence(worker, pending);
     const eventText = withDroppedSteerNotice(text, dropped, pending.locale);
     if (!pending.internal) {
-      if (worker.currentSessionId) this.turnRecovery.clear(worker.currentSessionId, worker.workspacePath);
+      // A command written alone did not carry the interrupted-turn note; the next message still does.
+      if (worker.currentSessionId && !pending.hostCommand) this.turnRecovery.clear(worker.currentSessionId, worker.workspacePath);
       // The prompt's uuid is the one this adapter wrote on it, and the last answer's is Claude's own:
       // both name transcript messages, so a fork through this turn needs no guess about which they are.
       if (this.historyHelper && worker.currentSessionId && pending.nativeCommand && pending.lastAssistantUuid) {

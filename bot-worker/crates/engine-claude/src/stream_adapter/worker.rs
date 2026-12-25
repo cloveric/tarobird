@@ -448,7 +448,10 @@ impl ClaudeStreamAdapter {
         let event_text = with_dropped_steer_notice(text, dropped, pending.locale);
         let session_id = worker.session().filter(|session| !session.is_empty());
         if !pending.internal {
-            if let Some(session_id) = &session_id {
+            // A command written alone did not carry the interrupted-turn note; the next message still does.
+            if let Some(session_id) = &session_id
+                && !pending.host_command
+            {
                 self.turn_recovery.clear(session_id, worker.workspace_path.as_deref());
             }
             // The prompt's uuid is the one this adapter wrote on it, and the last answer's is Claude's own:

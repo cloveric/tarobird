@@ -215,6 +215,72 @@ it("captures Claude status/boundary compaction once without leaking child or idl
   } finally { await adapter.destroy(); }
 });
 
+describe("Claude's own commands", () => {
+  const written = (child: FakeClaudeChildProcess) => (JSON.parse(child.stdin.lines.at(-1)!) as { message: { content: Array<{ text: string }> } }).message.content.map(item => item.text);
+
+  it.each([
+    ["/compact", true], ["/compact keep the numbers\nand nothing else", true], ["/context", true], ["/ultrareview", true],
+    ["/compactor", false], ["/context of this file", false], ["please /compact", false],
+  ])("writes %j alone: %s", async (text, alone) => {
+    const harness = createSpawnHarness(), adapter = new ClaudeStreamAdapter("claude", { spawnFn: harness.spawnFn });
+    try {
+      const result = adapter.sendUserMessage("tarobot-command", { text, files: [], turnInstructions: "private guidance" });
+      await waitFor(() => harness.children[0]?.stdin.lines.length === 1);
+      if (alone) expect(written(harness.children[0])).toEqual([text]);
+      else expect(written(harness.children[0])[0]).toMatch(/private guidance[^]*\n/);
+      harness.children[0].stdout.emitData(`${JSON.stringify({ type: "result", session_id: "native-command", result: "done" })}\n`);
+      await result;
+    } finally { await adapter.destroy(); }
+  });
+
+  // The frames of Claude Code 2.1.358 for `/compact`, and for a compaction it starts by itself during a turn.
+  it.each(["manual", "auto"])("survives the summary of a %s compaction, which is plain text", async trigger => {
+    const harness = createSpawnHarness(), adapter = new ClaudeStreamAdapter("claude", { spawnFn: harness.spawnFn });
+    const events: EngineStreamEvent[] = [];
+    try {
+      const result = adapter.sendUserMessage("tarobot-summary", { text: trigger === "manual" ? "/compact" : "go on", files: [], onEngineEvent: event => { events.push(event); } });
+      await waitFor(() => harness.children[0]?.stdin.lines.length === 1);
+      const emit = (frame: object) => harness.children[0].stdout.emitData(`${JSON.stringify({ session_id: "native-summary", ...frame })}\n`);
+      emit({ type: "system", subtype: "init" });
+      emit({ type: "system", subtype: "status", status: "compacting" });
+      emit({ type: "system", subtype: "status", status: null, compact_result: "success" });
+      emit({ type: "system", subtype: "compact_boundary", uuid: "boundary", compact_metadata: { trigger, pre_tokens: 32160, post_tokens: 14053 } });
+      emit({ type: "user", uuid: "summary", isSynthetic: true, isReplay: false, message: { role: "user", content: "This session is being continued from a previous conversation. Summary: <task-notification><task-id>quoted</task-id></task-notification>" } });
+      if (trigger === "manual") emit({ type: "user", uuid: "stdout", isReplay: true, local_command_run: { command: "compact", args: "" }, message: { role: "user", content: "<local-command-stdout>Compacted </local-command-stdout>" } });
+      else emit({ type: "assistant", uuid: "answer", message: { content: [{ type: "text", text: "Went on." }] } });
+      emit({ type: "result", result: trigger === "manual" ? "" : "Went on." });
+      expect((await result).text).toBe(trigger === "manual" ? "Claude ended this turn without a text reply." : "Went on.");
+      expect(events.filter(event => event.type === "context_compaction").map(event => event.status)).toEqual(["started", "completed"]);
+      // The process is still the conversation's.
+      const next = adapter.sendUserMessage("native-summary", { text: "again", files: [] });
+      await waitFor(() => harness.children[0].stdin.lines.length === 2);
+      emit({ type: "result", result: "Here." });
+      expect((await next).text).toBe("Here.");
+      expect(harness.children).toHaveLength(1);
+    } finally { await adapter.destroy(); }
+  });
+
+  it("keeps the note about an interrupted turn for the next message when a command runs in between", async () => {
+    const harness = createSpawnHarness(), adapter = new ClaudeStreamAdapter("claude", { spawnFn: harness.spawnFn });
+    const abort = new AbortController();
+    try {
+      const stopped = adapter.sendUserMessage("tarobot-note", { text: "work", files: [], abortSignal: abort.signal }).catch(error => error as Error);
+      await waitFor(() => harness.children[0]?.stdin.lines.length === 1);
+      harness.children[0].stdout.emitData(`${JSON.stringify({ type: "assistant", session_id: "native-note", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: {} }] } })}\n`);
+      abort.abort(); harness.children[0].close(null);
+      expect(await stopped).toBeInstanceOf(Error);
+      for (const [index, text] of ["/context", "how far are you?"].entries()) {
+        const turn = adapter.sendUserMessage("native-note", { text, files: [] });
+        await waitFor(() => harness.children[1]?.stdin.lines.length === index + 1);
+        if (index === 0) expect(written(harness.children[1])).toEqual(["/context"]);
+        else expect(written(harness.children[1])[0]).toContain("previous interrupted turn");
+        harness.children[1].stdout.emitData(`${JSON.stringify({ type: "result", session_id: "native-note", result: "done" })}\n`);
+        await turn;
+      }
+    } finally { await adapter.destroy(); }
+  });
+});
+
 describe("ClaudeStreamAdapter", () => {
 
   it("applies Chrome toggles between turns, resumes the same session and overrides global defaults", async () => {
