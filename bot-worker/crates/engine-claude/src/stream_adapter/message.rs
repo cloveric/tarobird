@@ -16,6 +16,7 @@ use crate::errors::{claude_assistant_error, claude_error, claude_result_repeats_
 use crate::kill::kill_process_tree;
 use crate::native_control::ClaudeCommandState;
 use crate::scoped_events::{ClaudeScopeOwner, same_sinks};
+use crate::task_list::Checklist;
 use crate::text::*;
 use crate::turn_recovery::{claude_no_response_error, is_claude_no_response_placeholder};
 use crate::visible_text::{PartialText, sanitize};
@@ -165,6 +166,15 @@ impl ClaudeStreamAdapter {
             if let Some(permission) = permission {
                 permission.abort();
                 return;
+            }
+        }
+
+        // The main conversation's commands and a subagent's: each runs in a shell that is Claude's own child.
+        for item in content(&frame) {
+            match item.str_prop("type") {
+                Some("tool_use") if kind == "assistant" => worker.note_command(item.str_prop("id"), item.prop("input")),
+                Some("tool_result") if kind == "user" => worker.children.finished(item.str_prop("tool_use_id").unwrap_or_default()),
+                _ => {}
             }
         }
 
@@ -630,6 +640,8 @@ impl ClaudeStreamAdapter {
                     if let Some(task_id) = task_output_task_id(name, input) {
                         worker.task_output_tool_use_ids.borrow_mut().insert(id.to_owned(), task_id);
                     }
+                    let turn_id = worker.notification().and_then(|review| review.borrow().turn_id);
+                    worker.task_list.begin(id, name, input, turn_id);
                 }
                 Some("text") => {
                     let visible = sanitize(item.str_prop("text").unwrap_or_default());
@@ -719,6 +731,7 @@ impl ClaudeStreamAdapter {
             let Some(id) = filled(result_id(item)) else { continue };
             let review = worker.notification();
             report_answer_progress(review.as_ref(), AnswerPhase::Thinking, None);
+            worker.task_list.finish(id, item.bool_prop("is_error") == Some(true), frame.prop("tool_use_result"));
             if is_error(item) {
                 let call = worker.background_tool_owners.borrow().get(id).cloned();
                 let identity = review.and_then(|review| review.borrow().review_identity.clone());
@@ -906,6 +919,9 @@ impl ClaudeStreamAdapter {
             if name == Some("Read") && turn.await_background_answer {
                 self.track_discussion_output_read(worker, turn, id, input);
             }
+            if worker.task_list.begin(id, name, input, Some(turn.turn_id)) {
+                return;
+            }
         }
         let event = ToolUse {
             tool_name: filled(name).unwrap_or("Unknown tool").to_owned(),
@@ -953,6 +969,21 @@ impl ClaudeStreamAdapter {
                 let task_id = worker.task_output_tool_use_ids.borrow_mut().shift_remove(id);
                 if let Some(task_id) = task_id {
                     self.settle_collected_background_task(worker, &task_id, item.prop("content"));
+                }
+                match worker.task_list.finish(id, item.bool_prop("is_error") == Some(true), envelope) {
+                    Checklist::NotOurs => {}
+                    Checklist::None => continue,
+                    Checklist::Shown(list) => {
+                        let session_id = worker.session();
+                        let event = ToolUse {
+                            tool_name: "TodoWrite".to_owned(),
+                            tool_input: Some(list),
+                            tool_use_id: Some(format!("claude-task-list:{}", session_id.as_deref().unwrap_or("null"))),
+                            session_id,
+                        };
+                        self.emit_engine_event(worker, EngineStreamEvent::ToolUse(event), None);
+                        continue;
+                    }
                 }
             }
             let result = ToolResult {

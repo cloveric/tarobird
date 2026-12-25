@@ -71,8 +71,10 @@ export interface CoreChannelLike {
    * member's conversation can return that conversation for engine workspace selection. */
   prepareConversation?(chatId: string): Promise<void | { boundConversationId: string; workspacePath?: string }>;
   /** Record the authoritative terminal outcome for the current input turn so the
-   * Hub can persist it alongside the delivery ack even if run-card publishing failed. */
-  recordTurnOutcome?(outcome: import("../client-protocol/bot-messages.js").DeliveryTurnOutcome): void;
+   * Hub can persist it alongside the delivery ack even if run-card publishing failed.
+   * Null: a goal pursuit that outlives this turn owns its run card. The Hub closes the card
+   * of an input whose ack carries an outcome, so this ack carries none. */
+  recordTurnOutcome?(outcome: import("../client-protocol/bot-messages.js").DeliveryTurnOutcome | null): void;
   canSteerConversation?(chatId: string): Promise<boolean>;
   /** Room stop also cancels Hub-dispatched task inputs in their separate queues. */
   stopGroupTaskTurns?(chatId: string, messageId?: string): boolean;
@@ -248,6 +250,8 @@ export interface CoreBridgeLike {
     title?: string;
     updatedAt?: string;
   }>>;
+  /** No conversation uses this session any more: its engine process need not wait for another message. */
+  releaseSession?(sessionId: string): void;
   supportsConversationRestart?(): boolean;
   restartConversationSession?(input: BridgeConversationRestartInput): Promise<BridgeConversationRestartOutcome>;
   getContextUsage?(input: {

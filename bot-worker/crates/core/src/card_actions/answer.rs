@@ -308,7 +308,7 @@ pub(super) async fn handle_question_submit(input: &CardActionInput, request_id: 
     let submit = Submit {
         input,
         pending: &pending,
-        questions: normalize_ask_user_questions(pending.ask_user_question_input.as_ref()),
+        questions: normalize_ask_user_questions(pending.ask_user_question_input.as_ref(), locale),
         form: inspect_core_card_action_form_value(&input.event.action),
         conversation_key,
         group,

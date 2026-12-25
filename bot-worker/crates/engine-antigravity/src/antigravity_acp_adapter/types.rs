@@ -180,6 +180,8 @@ pub struct Turn {
     pub requested_session_id: String,
     pub prompts: RefCell<Vec<Rc<PromptEntry>>>,
     pub text: RefCell<String>,
+    /// agy's id ("step-7") of the message it wrote last in this turn.
+    pub message_id: Field<Option<String>>,
     pub usage: Field<Option<AdapterUsage>>,
     pub tool_seen: Cell<bool>,
     /// True once agy emitted pre-output execution activity (thought, plan, usage, permission, elicitation) or settled a prompt with a result.
@@ -284,6 +286,8 @@ pub struct Worker {
     /// Created with session/new: the Host learns the native id from the first turn.
     pub announce_session: Cell<bool>,
     pub turn: Field<Option<Rc<Turn>>>,
+    /// The message a stop cut off. agy never uses its id again, so a late piece of it belongs to no later turn.
+    pub stopped_message_id: Field<Option<String>>,
     /// A turn is being prepared (session config) and will start next.
     pub reserved: Cell<bool>,
     /// The latest turn's event handler; idle wake-ups without an owner report through it.

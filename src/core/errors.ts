@@ -8,8 +8,8 @@ import { CodexThreadMissingError } from "../codex/app-server-adapter.js";
 import { ClaudeTurnWorkspaceUnavailableError } from "../runtime/conversation-resume.js";
 import { GroupWorkspaceUnavailableError } from "../state/pinned-folder.js";
 import { archiveReadErrorMessage } from "../runtime/zip-archive.js";
-import { classifyFailure, extractQuotaResetHint, renderEngineSettingsError, renderEngineBusyError, renderMalformedToolInputError, renderGenerationFailure, renderDeepSeekOfficeTimeout, renderPiProviderFailure } from "../runtime/error-classification.js";
-import { AntigravityCommandStreamInterruptedError, EngineCancellationUnconfirmedError, EngineIncompleteResponseError, EngineStopTooLateError, KimiPromptFailureError, KimiTurnFailedError } from "../codex/adapter.js";
+import { classifyFailure, codeSpan, extractQuotaResetHint, renderEngineSettingsError, renderEngineBusyError, renderMalformedToolInputError, renderGenerationFailure, renderDeepSeekOfficeTimeout, renderPiProviderFailure } from "../runtime/error-classification.js";
+import { AntigravityCommandStreamInterruptedError, EngineCancellationUnconfirmedError, EngineIncompleteResponseError, EngineStartError, EngineStopTooLateError, KimiPromptFailureError, KimiTurnFailedError } from "../codex/adapter.js";
 import { formatCoreFileSize, isCoreAttachmentTooLargeError } from "./files.js";
 import { isChineseLocale, type Locale } from "../runtime/locale.js";
 import { hostT } from "../locales/index.js";
@@ -121,6 +121,15 @@ export function renderGroupWorkspaceError(error: GroupWorkspaceUnavailableError,
   return hostT(locale, "本群的主文件夹「{0}」不可用：{1}。这条消息没有执行，也没有改用其他文件夹。请恢复原文件夹后重试，或新建群组。", name, why);
 }
 
+function renderEngineStartError(error: EngineStartError, locale: Locale): string {
+  const { engineName, reason, detail } = error;
+  if (reason === "missing") return hostT(locale, "错误：无法启动引擎，主机上找不到 {0} 的程序“{1}”，它可能已被移动或卸载。请在主机上恢复该程序，或用新的启动命令重新添加后重试。", engineName, path.basename(detail));
+  if (reason === "silent") return hostT(locale, "错误：无法启动引擎，{0} 在 {1} 秒内没有应答。请在主机上检查该程序后重试，原会话已保留。", engineName, detail);
+  const said = shortErrorLine(new Error(detail));
+  return hostT(locale, "错误：无法启动引擎，{0} 启动失败。请在主机上检查该程序后重试，原会话已保留。", engineName)
+    + (said ? hostT(locale, "\n程序说明：{0}", codeSpan(said)) : "");
+}
+
 function renderCoreErrorText(
   error: unknown,
   phase: "prepare" | "engine" | "tool",
@@ -216,6 +225,7 @@ function renderCoreErrorText(
   if (error instanceof OmpFrameError) return !isChineseLocale(locale)
     ? "Error: engine runtime failed because an oh-my-pi (omp) RPC frame was malformed or interrupted. The conversation is preserved; retry or check the omp version on the host."
     : "错误：引擎运行失败，oh-my-pi (omp) RPC 通信帧损坏或中断。原会话已保留，请重试或检查主机上的 omp 版本。";
+  if (error instanceof EngineStartError && category === "engine-cli") return renderEngineStartError(error, locale);
   // ENOENT from spawn can mean either the executable/interpreter or cwd is missing.
   const missingLaunchPath = /^spawn [^\r\n]+ ENOENT(?:\r?\n|$)/.test(error instanceof Error ? error.message : String(error));
   if (phase === "engine" && (missingLaunchPath || error instanceof PiStartupError && error.reason === "spawn" && error.message === "Pi executable was not found" || error instanceof OmpStartupError && error.reason === "spawn" && error.message === "omp executable was not found")) {
@@ -315,7 +325,7 @@ function renderCoreErrorText(
 
   switch (phase) {
     case "prepare": {
-      const reason = prepareFailureReason(error);
+      const reason = shortErrorLine(error);
       return reason
         ? hostT(locale, "错误：准备这条消息时失败（{0}），请稍后重试。", reason)
         : hostT(locale, "错误：准备这条消息时失败，请稍后重试。");
@@ -331,7 +341,7 @@ function renderCoreErrorText(
  * real cause (for example a Windows EPERM on the attachment write) stayed in the
  * Host timeline the App user often cannot reach. Show one short, redacted line;
  * absolute paths shrink to their last segment so no home directory leaks. */
-function prepareFailureReason(error: unknown): string | undefined {
+function shortErrorLine(error: unknown): string | undefined {
   const line = redactCoreErrorDetail(error).split(/\r?\n/, 1)[0]?.trim();
   if (!line) return undefined;
   const short = line

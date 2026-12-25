@@ -13,7 +13,7 @@ use tb_js::string::len16;
 use tb_js::{Res, Value, json, re};
 use tb_locale::{host_t, is_chinese_locale};
 
-use super::{change_config, deepseek_settings_error, revision, settings_changed, settings_of, still_selected};
+use super::{change_config, custom_acp_agent, deepseek_settings_error, revision, settings_changed, settings_of, still_selected};
 use crate::settings::settings;
 
 fn is_single_token_core_model_name(model: &str) -> bool {
@@ -110,10 +110,31 @@ async fn discovered_opencode_models(state_dir: &str) -> Vec<String> {
     models.into_iter().map(str::to_owned).collect()
 }
 
+/// Whether the list without this model is complete; `None` when the model is
+/// listed or no list can be read.
+async fn unlisted(state_dir: &str, engine: Engine, model: &str) -> Option<bool> {
+    let answer = settings().ok()?.model_settings(state_dir.to_owned(), engine, None).await.ok()?;
+    let settings = settings_of(&answer).ok()?;
+    let listed = settings.arr_prop("choices").into_iter().flatten().any(|choice| choice.str_prop("id") == Some(model))
+        || (engine == Engine::Codex && CODEX_MODEL_CHOICES.contains(&model));
+    (!listed).then(|| settings.str_prop("catalogStatus") == Some("ready"))
+}
+
 pub(crate) async fn handle_core_model_command(state_dir: &str, config: &InstanceConfig, model: &str, locale: Locale) -> Res<String> {
     let engine = config.engine;
     if engine == Engine::Deepseek {
         return handle_deepseek_model(state_dir, config, model, locale).await;
+    }
+    let custom = if engine == Engine::CustomAcp { Some(custom_acp_agent(state_dir, config)?) } else { None };
+    if let Some((name, None)) = &custom
+        && !matches!(model, "off" | "default")
+    {
+        return Ok(host_t!(locale, "{0} 没有向 TaroBird 提供模型选择，不能在这里更改模型。请在该程序自己的设置中选择。", name));
+    }
+    if let Some((name, Some(models))) = custom.as_ref().filter(|_| model.is_empty()) {
+        let current = config.model.as_deref().unwrap_or("default");
+        let head = host_t!(locale, "当前模型: {0}\n用 /model <id> 选择 {1} 提供的模型。\n/model off", current, name);
+        return Ok(std::iter::once(head).chain(models.iter().map(|model| command_line(model))).collect::<Vec<_>>().join("\n"));
     }
     if model.is_empty() {
         let mut lines = vec![render_core_model_selection_message(config, locale)];
@@ -139,6 +160,9 @@ pub(crate) async fn handle_core_model_command(state_dir: &str, config: &Instance
             config.shift_remove("model");
         })
         .await?;
+        if let Some((name, Some(_))) = &custom {
+            return Ok(host_t!(locale, "已不再为 {0} 指定模型。新会话使用该程序自己的默认模型，进行中的会话可能沿用之前的模型。", name));
+        }
         return Ok(host_t!(locale, "模型已恢复默认。"));
     }
     if let Some(effort) = config.effort.filter(|_| engine == Engine::Codex) {
@@ -172,6 +196,14 @@ pub(crate) async fn handle_core_model_command(state_dir: &str, config: &Instance
     if engine == Engine::Opencode && !is_valid_opencode_model_id(&model) {
         return Ok(host_t!(locale, "OpenCode 模型必须包含提供商前缀，例如 /model provider/model（或 /model off）。"));
     }
+    // Like the App: a complete list decides, besides the names /model itself offers.
+    // The lists of the other engines leave out names that a user's own provider or
+    // configuration may add. Antigravity checks a name at its next start; its list
+    // takes seconds.
+    let complete = if matches!(engine, Engine::CustomAcp | Engine::Antigravity) { None } else { unlisted(state_dir, engine, &model).await };
+    if complete == Some(true) {
+        return Ok(host_t!(locale, "模型列表里没有 `{0}`，设置没有改变。请在 App 的模型菜单里选择。", model));
+    }
     let (read, wanted) = (config.clone(), model.clone());
     let saved = update_instance_config(state_dir, move |config| {
         if engine == Engine::Codex && is_custom_codex_max(Some(&wanted), read.effort.map(|effort| effort.as_str())) && !still_selected(config, &read) {
@@ -181,5 +213,11 @@ pub(crate) async fn handle_core_model_command(state_dir: &str, config: &Instance
         Ok(true)
     })
     .await?;
-    Ok(if saved { host_t!(locale, "模型已设为 `{0}`。", model) } else { settings_changed(locale) })
+    Ok(match (saved, complete) {
+        (false, _) => settings_changed(locale),
+        (true, None) => host_t!(locale, "模型已设为 `{0}`。", model),
+        (true, Some(_)) => {
+            host_t!(locale, "模型已设为 `{0}`。当前模型列表里没有这个名称；如果下一轮运行失败，请用 /model default 恢复默认。", model)
+        }
+    })
 }

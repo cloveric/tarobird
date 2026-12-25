@@ -617,6 +617,10 @@ impl CoreBridge for EngineBridge {
         self.adapter().list_external_sessions(cwd, limit).await
     }
 
+    fn release_session(&self, session_id: &str) {
+        self.adapter().release_session(session_id);
+    }
+
     fn supports_conversation_restart(&self) -> bool {
         self.adapter().supports(Method::RestartSession)
     }

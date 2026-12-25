@@ -5,7 +5,7 @@ import { OmpFrameError, OmpProtocolVersionError } from "../codex/omp-rpc-protoco
 import { DEEPSEEK_INVALID_TOOL_ARGUMENTS_MESSAGE } from "../codex/deepseek-harness-failure.js";
 import { ENGINE_CONFIG_ERROR_CODE, EngineConfigError } from "../state/engine-config-error.js";
 import { FileWorkflowPreparationError } from "./file-workflow.js";
-import { CodexModelUnavailableError, EngineHistoryBusyError, EngineIncompleteResponseError, KimiPromptBusyError, KimiPromptFailureError } from "../codex/adapter.js";
+import { CodexModelUnavailableError, EngineHistoryBusyError, EngineIncompleteResponseError, EngineStartError, KimiPromptBusyError, KimiPromptFailureError } from "../codex/adapter.js";
 import { hostT } from "../locales/index.js";
 import { normalizeLocale, type Locale } from "./locale.js";
 
@@ -162,7 +162,7 @@ const PROVIDER_MODEL_REFUSAL_RE = /\bmodel\b[^.]{0,80}\b(?:not (?:found|supporte
 const PROVIDER_SIZE_RE = /too (?:long|large)|context(?:[ _-](?:length|window))|maximum context|token limit|payload/i;
 
 /** A CommonMark code span around one line of text: a fence longer than any backtick run inside it. */
-function codeSpan(text: string): string {
+export function codeSpan(text: string): string {
   const fence = "`".repeat(Math.max(0, ...Array.from(text.matchAll(/`+/g), run => run[0].length)) + 1);
   const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";
   return `${fence}${pad}${text}${pad}${fence}`;
@@ -294,6 +294,11 @@ export function classifyFailure(error: unknown): FailureCategory {
     return "engine-request-rejected";
   }
   if (error instanceof CodexModelUnavailableError) return "engine-settings";
+  if (error instanceof EngineStartError) {
+    // Only what its owner can settle at the provider is not a matter of the program.
+    const category = classifyFailure(error.message);
+    return ["auth", "engine-quota", "engine-rate-limit"].includes(category) ? category : "engine-cli";
+  }
   if (error instanceof Error && /^antigravity_preset_(?:catalog_)?unavailable$/.test(error.message)) return "engine-settings";
   if (error instanceof PiRpcCommandError) {
     if (error.kind === "no-model" || error.kind === "model-unavailable") return "engine-settings";

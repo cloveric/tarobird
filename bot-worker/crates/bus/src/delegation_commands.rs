@@ -163,6 +163,10 @@ impl Delegation<'_> {
             if maybe_reply_with_budget_exhausted(context).await? {
                 return Ok(());
             }
+            let aside = match &context.ask_aside {
+                Some(ask) => ask(prompt.clone()).await?,
+                None => None,
+            };
             let mut turn = context.bus_turn(prompt);
             turn.chat_id = -(2_000_000_000 + (hash::random() * 1_000_000_000.0) as i64);
             turn.workspace_override = None;
@@ -175,7 +179,10 @@ impl Delegation<'_> {
             // session to resume, so a bare `btw-<uuid>` made Claude run
             // `-r btw-…` → "not a UUID" and the side question failed outright.
             turn.session_id_override = Some(format!("tarobot-btw-{}", hash::uuid()));
-            let result = context.run(turn).await?.response;
+            let result = match aside {
+                Some(answer) => answer,
+                None => context.run(turn).await?.response,
+            };
             record_turn_usage_and_budget_audit(context, result.usage.as_ref()).await?;
             let response_text = render_non_empty_engine_text(&result.text, locale);
             let response_chars = len16(&response_text);

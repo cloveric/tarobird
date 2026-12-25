@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { readFile, writeFile, open, rename, unlink } from "node:fs/promises";
+import { readFile, writeFile, open, unlink } from "node:fs/promises";
 import path from "node:path";
 import { collaborationPatchSchema, collaborationSettingsSchema, type CollaborationSettings, type CollaborationSnapshot } from "../client-protocol/collaboration.js";
 import { ConfigFileSchema } from "../state/config-file-schema.js";
@@ -7,6 +7,7 @@ import { withFileMutex } from "../state/file-mutex.js";
 import { listActiveInstances } from "../bus/bus-registry.js";
 import { HubError } from "./store.js";
 import type { BotManager } from "./bot-manager.js";
+import { rename } from "../state/rename.js";
 
 const digest = (bus: unknown) => createHash("sha256").update(JSON.stringify(bus ?? null)).digest("hex");
 function object(value: unknown): Record<string, unknown> { return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {}; }

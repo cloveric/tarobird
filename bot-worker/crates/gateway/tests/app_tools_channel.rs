@@ -2,7 +2,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use tb_core_api::SharedMap;
+use tb_core_api::{CoreChannel, SharedMap};
 use tb_engine_api::{AppPlatformTools, ToolCall, ToolCallResult};
 use tb_gateway::agent_instructions::{AppInstructionOptions, workbench_instructions};
 use tb_gateway::app_tools::{AppToolsInput, create_app_platform_tools};
@@ -401,5 +401,22 @@ fn a_file_that_cannot_be_uploaded_is_reported_as_not_sent() {
         assert_eq!((&batch["error"], &batch["index"], &batch["published"]), (&"upload_failed".into(), &0.into(), &false.into()));
         assert!(f.asked("publish").is_empty());
         assert!(!stringify(&batch).contains(&f.bot.directory));
+    });
+}
+
+#[test]
+fn a_goal_that_outlives_its_turn_is_acknowledged_without_an_outcome() {
+    run(async {
+        let f = connect(&[], |_, _| Ok(Value::Null)).await;
+        f.turn("msg_goal", Value::Null, async |channel: GatewayChannel, _| {
+            channel.record_turn_outcome(Value::Null);
+            channel.record_turn_outcome(obj! { "outcome": "completed" });
+            assert!(channel.has_recorded_turn_outcome());
+        })
+        .await;
+        f.turn("msg_turn", Value::Null, async |channel: GatewayChannel, _| channel.record_turn_outcome(obj! { "outcome": "completed" })).await;
+        until("both acknowledged", || f.asked("ack").len() == 2).await;
+        let outcomes: Vec<Value> = f.asked("ack").iter().map(|params| params["turnOutcome"].clone()).collect();
+        assert_eq!(outcomes, [Value::Null, obj! { "outcome": "completed" }]);
     });
 }

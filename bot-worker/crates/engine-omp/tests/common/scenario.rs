@@ -71,6 +71,8 @@ struct Script {
     prompt: RefCell<String>,
     state: RefCell<Value>,
     entries: RefCell<Value>,
+    /// The session file each process has open, for a scenario with `files`.
+    files: RefCell<Vec<(FakeOmp, String)>>,
 }
 
 impl Script {
@@ -91,6 +93,24 @@ impl Script {
         }
     }
 
+    /// Like omp, moves on to a copy when another process has the file open.
+    fn open_file(&self, omp: &FakeOmp, command: &Value) {
+        let file = command.str_prop("sessionPath").map_or_else(|| format!("{}/new.jsonl", text(command, "sessionDir")), str::to_owned);
+        let mut files = self.files.borrow_mut();
+        files.retain(|(other, _)| !other.is(omp));
+        let is_held = files.iter().any(|(other, held)| !other.killed() && *held == file);
+        files.push((omp.clone(), if is_held { format!("{file}.copy") } else { file }));
+    }
+
+    fn state_of(&self, omp: &FakeOmp) -> Value {
+        let state = self.state.borrow().clone();
+        if self.scenario.prop("files").is_none() {
+            return state;
+        }
+        let file = self.files.borrow().iter().find(|(other, _)| other.is(omp)).map(|(_, file)| file.clone()).unwrap_or_default();
+        with(state, json!({ "sessionFile": file }))
+    }
+
     fn on_command(&self, command: &Value, omp: &FakeOmp) {
         let (kind, id) = (kind(command), command.str_prop("id").unwrap_or_default());
         let index = self.seen(kind);
@@ -107,9 +127,11 @@ impl Script {
             Some(reaction) => reaction,
             None => &nothing,
         };
+        if matches!(kind, "switch_session" | "open_session") {
+            self.open_file(omp, command);
+        }
         let data = match (kind, reaction.prop("data")) {
-            ("get_state", None) => self.state.borrow().clone(),
-            ("get_state", Some(changes)) => with(self.state.borrow().clone(), changes.clone()),
+            ("get_state", changes) => with(self.state_of(omp), changes.cloned().unwrap_or_else(|| json!({}))),
             (_, Some(data)) => data.clone(),
             ("get_available_commands", _) => json!({ "commands": [] }),
             ("get_entries", _) => self.entries.borrow().clone(),
@@ -392,6 +414,7 @@ impl Player {
             }),
             app_platform_tools: self.tools(input),
             conversation_key: string(input, "conversationKey"),
+            workspace_override: string(input, "workspaceOverride"),
             disable_runtime_timeout: input.prop("disableRuntimeTimeout").is_some(),
             on_approval_request: self.decide(input),
             on_engine_event: input.prop("quiet").is_none().then(|| self.listen(name)),
@@ -480,7 +503,9 @@ impl Player {
                 let input = args.first().cloned().unwrap_or_default();
                 adapter.list_external_sessions(input.str_prop("cwd"), input.f64_prop("limit").map(|limit| limit as usize)).await.map(|value| to_json!(value))
             }),
-            "validateExternalSession" => self.start(name, async move { adapter.validate_external_session(&id, None).await.map(|value| to_json!(value)) }),
+            "validateExternalSession" => {
+                self.start(name, async move { adapter.validate_external_session(&id, input.str_prop("workspaceOverride")).await.map(|value| to_json!(value)) })
+            }
             "getSpeedState" => self.start(name, async move {
                 adapter.get_speed_state(session.as_deref(), input.str_prop("conversationKey")).await.map(|speed| speed.map_or(Value::Null, speed_json))
             }),
@@ -607,6 +632,7 @@ pub async fn play(scenario: &Value) -> Value {
         prompt: RefCell::default(),
         state: RefCell::new(with(default_state(), scenario.prop("state").cloned().unwrap_or_else(|| json!({})))),
         entries: RefCell::new(scenario.prop("entries").cloned().unwrap_or_else(|| json!({ "entries": [], "leafId": null }))),
+        files: RefCell::default(),
     });
     let process = script.clone();
     let (spawn, kill, spawned) = spawner(move |_| {

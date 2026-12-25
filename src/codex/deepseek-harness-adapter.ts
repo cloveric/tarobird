@@ -15,7 +15,7 @@ import { QUOTA_TTL_MS, QuotaReadError, unavailableQuota } from "./account-quota.
 import type { EngineQuotaReadOptions, EngineQuotaReadResult } from "./adapter-account-quota.js";
 import { ENGINE_QUOTA_REFRESH_MS, type QuotaSnapshot } from "../client-protocol/engine-quota.js";
 import { deepseekAssistantPrefixSchema } from "./deepseek-assistant-stream.js";
-import { mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type {
@@ -54,6 +54,7 @@ import { detectImageMediaTypeFromFile, normalizeImageFileName } from "../runtime
 import { renderPrivateTurnInstructions } from "./turn-instructions.js";
 import { DeepSeekHarnessExitedError, DeepSeekHarnessRunFailure, safeDeepSeekFailureMessage } from "./deepseek-harness-failure.js";
 import type { DeepSeekAppToolBinding } from "./deepseek-app-tools.js";
+import { rename } from "../state/rename.js";
 
 export const DEEPSEEK_HARNESS_TURN_TIMEOUT_MS = 6 * 60 * 60_000;
 export const DEEPSEEK_HARNESS_INACTIVITY_TIMEOUT_MS = ENGINE_DEFAULT_INACTIVITY_TIMEOUT_MS;

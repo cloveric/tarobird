@@ -1,9 +1,11 @@
+import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { PassThrough } from "node:stream";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { engineTaskSnapshotSchema } from "../src/client-protocol/engine-tasks.js";
 import type { SteeringApplication } from "../src/client-protocol/steering-outcome.js";
@@ -15,6 +17,7 @@ import {
   type EngineApprovalRequest,
   type EngineStreamEvent,
 } from "../src/codex/adapter.js";
+import { renderCoreUserFacingError } from "../src/core/errors.js";
 import { classifyCoreTurnTermination } from "../src/core/message-handler.js";
 import {
   buildOpenCodeConfigContent,
@@ -25,6 +28,8 @@ import {
 import type { GatewayChannel } from "../src/gateway/channel.js";
 import { gatewayEngineTasks } from "../src/gateway/engine-tasks.js";
 import { Bridge, type AccessStoreLike } from "../src/runtime/bridge.js";
+import { renderPrivateTurnInstructions } from "../src/codex/turn-instructions.js";
+import { openCodeConfigRules } from "../src/runtime/opencode-config.js";
 import { bindTaskEventSink } from "../src/runtime/task-input.js";
 
 const tempDirs: string[] = [];
@@ -36,6 +41,7 @@ async function makeTempDir(prefix: string): Promise<string> {
 }
 
 const MOCK_ACP_SERVER = `#!${process.execPath}
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
@@ -45,6 +51,7 @@ const rl = readline.createInterface({ input: process.stdin });
 let nextClientReq = 1;
 const pendingClient = new Map();
 const activePrompts = new Map();
+const commandRuns = new Set();
 
 function readStore() {
   try {
@@ -125,6 +132,24 @@ function buildConfigOptions(s) {
   return opts;
 }
 
+let ownCommands = [];
+function advertise(sessionId) {
+  const availableCommands = [
+    { name: "review", description: "Review pending changes" },
+    { name: "init", description: "Initialize project" },
+    { name: "goal", description: "keep working until an objective is met" },
+    { name: "compact", description: "" },
+    ...ownCommands,
+  ];
+  send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "available_commands_update", availableCommands } } });
+  if (ownCommands.length) return;
+  // The commands of the person's files can follow later.
+  setTimeout(() => {
+    ownCommands = ["greet", "delegate", "forever", "nosuch"].map((name) => ({ name, description: "" }));
+    advertise(sessionId);
+  }, 200);
+}
+
 rl.on("line", async (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
@@ -148,6 +173,11 @@ rl.on("line", async (line) => {
       if (process.env.MOCK_HANG_INITIALIZE === "1") {
         return;
       }
+      if (process.env.MOCK_START_FAILURE === "exit") {
+        process.stderr.write("PlatformError: PermissionDenied: FileSystem.makeDirectory (/srv/data/opencode/log)\\n    at run (/a.js:2:8) {\\n  [cause]: Error: EACCES: permission denied, mkdir '/srv/data/opencode'\\n}\\n");
+        process.exit(1);
+      }
+      if (process.env.MOCK_START_FAILURE === "refuse") throw new Error("unable to open database file");
       const delayMs = Number(process.env.MOCK_START_DELAY_MS || "0");
       if (delayMs > 0) {
         await new Promise((r) => setTimeout(r, delayMs));
@@ -166,6 +196,7 @@ rl.on("line", async (line) => {
             promptCapabilities: { image: true, embeddedContext: true },
             mcpCapabilities: { http: true, sse: false },
             sessionCapabilities: caps,
+            ...(process.env.MOCK_CHILD_UPDATES === "1" && params.clientCapabilities?._meta?.["opencode/child-session-updates"] ? { _meta: { "opencode/child-session-updates": true } } : {}),
           },
           _meta: { steering: { supported: true } },
         },
@@ -187,20 +218,7 @@ rl.on("line", async (line) => {
       };
       saveSession(s);
       send({ jsonrpc: "2.0", id, result: { sessionId, configOptions: buildConfigOptions(s) } });
-      send({
-        jsonrpc: "2.0",
-        method: "session/update",
-        params: {
-          sessionId,
-          update: {
-            sessionUpdate: "available_commands_update",
-            availableCommands: [
-              { name: "review", description: "Review pending changes" },
-              { name: "init", description: "Initialize project" },
-            ],
-          },
-        },
-      });
+      advertise(sessionId);
       return;
     }
 
@@ -213,6 +231,7 @@ rl.on("line", async (line) => {
       s.resumedCount = (s.resumedCount || 0) + 1;
       saveSession(s);
       send({ jsonrpc: "2.0", id, result: { configOptions: buildConfigOptions(s) } });
+      advertise(s.sessionId);
       return;
     }
 
@@ -267,6 +286,7 @@ rl.on("line", async (line) => {
         });
       }
       send({ jsonrpc: "2.0", id, result: { configOptions: buildConfigOptions(s) } });
+      advertise(s.sessionId);
       return;
     }
 
@@ -339,12 +359,17 @@ rl.on("line", async (line) => {
     if (method === "session/close") {
       const store = readStore();
       store.closedSessions = [...(store.closedSessions || []), params.sessionId];
+      commandRuns.delete(params.sessionId);
       writeStore(store);
       send({ jsonrpc: "2.0", id, result: {} });
       return;
     }
 
     if (method === "_session/steering") {
+      if (commandRuns.has(params.sessionId) && params.prompt.every((b) => b.type === "image" && !b.data)) {
+        send({ jsonrpc: "2.0", id, error: { code: -32602, message: "Invalid params: image content has no data or uri", data: { field: "prompt" } } });
+        return;
+      }
       const active = activePrompts.get(params.sessionId);
       if (!active) {
         send({ jsonrpc: "2.0", id, result: { outcome: "promptRequired", reason: "noRunningTurn" } });
@@ -423,6 +448,54 @@ rl.on("line", async (line) => {
         return;
       }
 
+      const tellChild = (child, title, rest) => send({ jsonrpc: "2.0", method: "opencode/session/child_update", params: {
+        rootSessionId: s.sessionId, childSessionId: child, parentSessionId: s.sessionId, depth: 1, title, ...rest } });
+      const childStatus = (child, title, status) => tellChild(child, title, { type: "status", status });
+      if (text === "[TWO_CHILDREN]") {
+        for (const [call, child, title] of [["tc_a", "ses_a", "Audit A"], ["tc_b", "ses_b", "Audit B"]]) {
+          notifyUpdate({ sessionUpdate: "tool_call", toolCallId: call, name: "subagent", title: "subagent", status: "in_progress", rawInput: { agent: "general", description: title } });
+          childStatus(child, title, "created");
+          notifyUpdate({ sessionUpdate: "tool_call_update", toolCallId: call, status: "completed", rawOutput: { metadata: { sessionID: child, status: "running" } } });
+          childStatus(child, title, "running");
+        }
+        say("started"); endPrompt();
+        setTimeout(() => {
+          tellChild("ses_a", "Audit A", { type: "update", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "A1" } } });
+          childStatus("ses_a", "Audit A", "completed");
+          say("Audit A is done.");
+        }, 60);
+        setTimeout(() => childStatus("ses_b", "Audit B", "failed"), 700);
+        return;
+      }
+      // As OpenCode 2.6.7: the request of a command is answered before its work has ended.
+      if (ownCommands.length && firstBlockText.startsWith("/greet")) {
+        commandRuns.add(s.sessionId); endPrompt();
+        setTimeout(() => say("Hello "), 120);
+        setTimeout(() => { say("there"); commandRuns.delete(s.sessionId); }, 500);
+        return;
+      }
+      if (firstBlockText.startsWith("/delegate")) {
+        childStatus("ses_c", "a command", "running"); endPrompt();
+        setTimeout(() => { childStatus("ses_c", "a command", "completed"); commandRuns.add(s.sessionId); }, 300);
+        setTimeout(() => { say("the child said KIWI"); commandRuns.delete(s.sessionId); }, 600);
+        return;
+      }
+      if (firstBlockText.startsWith("/forever")) {
+        childStatus("ses_d", "endless", "running"); commandRuns.add(s.sessionId); endPrompt(); return;
+      }
+      if (text.includes("[WRITES]")) {
+        for (const [call, verb, file, content] of [["w1", "Created", "new.txt", "a\\n"], ["w2", "Wrote", "old.txt", "b\\n"]]) {
+          const locations = [{ path: "/w/" + file }];
+          notifyUpdate({ sessionUpdate: "tool_call", toolCallId: call, name: "write", title: "write", kind: "edit", status: "pending", locations: [], rawInput: {} });
+          notifyUpdate({ sessionUpdate: "tool_call_update", toolCallId: call, status: "in_progress", title: "write", locations, rawInput: { path: "/w/" + file, content } });
+          notifyUpdate({ sessionUpdate: "tool_call_update", toolCallId: call, status: "completed", locations, content: [{ type: "content", content: { type: "text", text: verb + " file successfully: " + file } }], rawOutput: { metadata: { truncated: false } } });
+        }
+        say("written"); endPrompt(); return;
+      }
+      if (text.includes("[SHOW_PROMPT]")) {
+        say(JSON.stringify(params.prompt)); endPrompt(); return;
+      }
+
       if (firstBlockText === "/compact") {
         send({
           jsonrpc: "2.0",
@@ -452,34 +525,25 @@ rl.on("line", async (line) => {
         return;
       }
 
-      if (firstBlockText.startsWith("/goal ")) {
-        const arg = firstBlockText.slice(6).trim();
-        if (arg === "clear") {
-          send({
-            jsonrpc: "2.0",
-            method: "session/update",
-            params: { sessionId: s.sessionId, update: { sessionUpdate: "session_info_update", _meta: { "opencode/goal": null } } },
-          });
-        } else if (arg === "pause") {
-          send({
-            jsonrpc: "2.0",
-            method: "session/update",
-            params: { sessionId: s.sessionId, update: { sessionUpdate: "session_info_update", _meta: { "opencode/goal": { id: "g1", objective: "Ship it", status: "paused", reason: "Paused by the user", rounds: 1, maxRounds: 50 } } } },
-          });
-        } else if (arg === "resume") {
-          send({
-            jsonrpc: "2.0",
-            method: "session/update",
-            params: { sessionId: s.sessionId, update: { sessionUpdate: "session_info_update", _meta: { "opencode/goal": { id: "g1", objective: "Ship it", status: "active", rounds: 2, maxRounds: 50 } } } },
-          });
-        } else {
-          send({
-            jsonrpc: "2.0",
-            method: "session/update",
-            params: { sessionId: s.sessionId, update: { sessionUpdate: "session_info_update", _meta: { "opencode/goal": { id: "g1", objective: arg, status: "active", rounds: 0, maxRounds: 50 } } } },
-          });
-        }
-        send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+      if (/^\\/goal(?=\\s|$)/.test(firstBlockText)) {
+        // As OpenCode 2.6.7: every text block that is not for the assistant alone belongs to the arguments.
+        const shared = params.prompt.filter((b) => b.type === "text" && b.annotations?.audience?.join() !== "assistant");
+        const arg = shared.map((b) => b.text).join("\\n").slice(5).trim();
+        fs.appendFileSync(path.join(path.dirname(STORE_FILE), "goals.log"), JSON.stringify(arg) + "\\n");
+        const goal = s.goal;
+        const refuse = (why) => send({ jsonrpc: "2.0", id, error: { code: -32603, message: "Internal error: " + why, data: { service: "command", errorName: "CommandExecutionError" } } });
+        const change = (next) => {
+          s.goal = next ? { id: "g1", maxRounds: 50, ...next } : null;
+          saveSession(s);
+          notifyUpdate({ sessionUpdate: "session_info_update", _meta: { "opencode/goal": s.goal } });
+          endPrompt();
+        };
+        if (!arg) refuse((goal ? ["Goal " + goal.status + ": " + goal.objective, goal.reason, ""].filter((line) => line !== undefined).join("\\n") : "") + "Usage: /goal <objective> | pause | resume | clear");
+        else if (arg === "clear") goal ? change(null) : refuse("No goal is set.");
+        else if (arg === "pause") goal?.status === "active" ? change({ ...goal, status: "paused", reason: "Paused by the user", rounds: 1 }) : refuse("No active goal to pause.");
+        else if (arg === "resume") goal?.status === "paused" ? change({ objective: goal.objective, status: "active", rounds: 2 }) : refuse("No paused goal to resume.");
+        else if (arg.length > 4000) refuse("A goal objective is limited to 4000 characters (got " + arg.length + ").");
+        else change({ objective: arg, status: "active", rounds: 0 });
         return;
       }
 
@@ -675,6 +739,8 @@ rl.on("line", async (line) => {
           ],
         });
         const chosen = perm?.outcome?.optionId ?? perm?.outcome?.outcome ?? "none";
+        // Like OpenCode, whose turn ends when an action is declined.
+        if (chosen === "reject" && text.includes("[ENDS]")) return send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });
         send({
           jsonrpc: "2.0",
           method: "session/update",
@@ -745,6 +811,39 @@ rl.on("line", async (line) => {
           },
         });
         send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+        return;
+      }
+
+      // A shell command that goes on in the background for so many milliseconds, in a child session with [CHILD].
+      const shell = /\\[SHELL (\\d+)\\](\\[CHILD\\])?/.exec(text);
+      if (shell) {
+        const command = \`wait \${shell[1]}\`;
+        const running = spawn(process.execPath, ["-e", \`setTimeout(() => {}, \${shell[1]})\`], { detached: true, stdio: "ignore" });
+        const report = (update) => send(shell[2]
+          ? { jsonrpc: "2.0", method: "opencode/session/child_update", params: { parentSessionId: s.sessionId, childSessionId: "ses_shell_child", title: "Child", type: "update", update } }
+          : { jsonrpc: "2.0", method: "session/update", params: { sessionId: s.sessionId, update } });
+        report({ sessionUpdate: "tool_call", toolCallId: "tc_shell", name: "shell", title: "shell", kind: "execute", status: "pending", rawInput: { cwd: s.cwd } });
+        report({ sessionUpdate: "tool_call_update", toolCallId: "tc_shell", kind: "execute", title: command, status: "in_progress", rawInput: { command, background: true, cwd: s.cwd } });
+        report({
+          sessionUpdate: "tool_call_update", toolCallId: "tc_shell", status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "Command moved to the background (shell ID: sh_1)." } }],
+          rawOutput: { metadata: { status: "running", truncated: false, shellID: "sh_1", pid: running.pid } },
+        });
+        send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 1 } } });
+        return;
+      }
+
+      // What the session has cost: in this turn, or [AFTER] it.
+      const cost = /\\[COST ([\\d.]+)\\](\\[AFTER ([\\d.]+)\\])?/.exec(text);
+      if (cost) {
+        const report = (amount) => send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: s.sessionId, update: { sessionUpdate: "usage_update", used: 100, size: 200000, cost: { amount: Number(amount), currency: "USD" } } },
+        });
+        report(cost[1]);
+        send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 1 } } });
+        if (cost[3]) setTimeout(report, 50, cost[3]);
         return;
       }
 
@@ -1359,6 +1458,46 @@ describe("OpenCode extra project folders", () => {
 });
 
 describe("buildOpenCodeConfigContent", () => {
+  it("keeps what the user's files deny in every approval mode", () => {
+    const rules = openCodeConfigRules({
+      tools: { webfetch: false },
+      permission: { bash: { "*": "allow", "rm *": "deny", "rm -i *": "allow" }, read: { "secret/*": "deny" }, edit: "sometimes" },
+      permissions: [{ action: "gr*p", resource: "docs/*", effect: "allow" }, { action: "x" }],
+    });
+    const denied = (mode: "normal" | "bypass" | "read-only") => {
+      const { permission, permissions } = JSON.parse(buildOpenCodeConfigContent(mode, undefined, rules));
+      expect(permission).toEqual(JSON.parse(buildOpenCodeConfigContent(mode)).permission);
+      return permissions.map((rule: Record<string, string>) => `${rule.action} ${rule.resource}: ${rule.effect}`);
+    };
+    const shared = (other: string, known: string) => ["webfetch *: deny", `shell *: ${other}`, "shell rm *: deny", `shell rm -i *: ${other}`, "read secret/*: deny", `gr*p docs/*: ${other}`, ...known ? [`grep docs/*: ${known}`] : []];
+    expect(denied("normal")).toEqual(shared("ask", "allow"));
+    expect(denied("bypass")).toEqual(shared("allow", ""));
+    expect(denied("read-only")).toEqual(shared("deny", "allow"));
+    // Without a `deny` nothing is added, and rules handed to the Bot in the environment count as well.
+    expect(JSON.parse(buildOpenCodeConfigContent("bypass", '{"permissions":[{"action":"*","resource":"*","effect":"ask"}]}'))).toEqual({ permission: "allow" });
+    expect(JSON.parse(buildOpenCodeConfigContent("bypass", '{"permission":{"task":"deny"}}'))).toEqual({ permission: "allow", permissions: [{ action: "subagent", resource: "*", effect: "deny" }] });
+  });
+
+  it("starts OpenCode again when the project denies something new", async () => {
+    const dir = await makeTempDir("oc-adapter-deny-");
+    const cli = await createMockOpenCodeCli(dir);
+    const started: any[] = [];
+    const adapter = new OpenCodeAcpAdapter(cli, {
+      workspacePath: dir, mcpServers: [], childEnv: { ...process.env, HOME: dir },
+      spawnFn: (command, args, options) => { started.push(JSON.parse(options.env!.OPENCODE_CONFIG_CONTENT!).permissions); return spawn(command, args, options) as any; },
+    });
+    try {
+      const id = (await adapter.sendUserMessage((await adapter.createSession(1)).sessionId, { text: "one" })).sessionId!;
+      await adapter.sendUserMessage(id, { text: "two" });
+      await writeFile(path.join(dir, "opencode.json"), JSON.stringify({ permission: { bash: "deny" } }));
+      expect((await adapter.sendUserMessage(id, { text: "three" })).text).toContain("echo:three");
+      await adapter.sendUserMessage(id, { text: "four" });
+      expect(started).toEqual([undefined, [{ action: "shell", resource: "*", effect: "deny" }]]);
+    } finally {
+      await adapter.destroy();
+    }
+  });
+
   it.each([false, true])("isolates stopped launches from a reused child (ambiguous pending calls: %s)", async pending => {
     const dir = await makeTempDir("oc-stop-unlinked-");
     const adapter = new OpenCodeAcpAdapter(await createMockOpenCodeCli(dir), { workspacePath: dir, mcpServers: [] });
@@ -1788,7 +1927,7 @@ describe("OpenCodeAcpAdapter", () => {
       expect(toolRes && toolRes.type === "tool_result" ? toolRes.changes?.[0]?.diff : "").toContain("+new line");
 
       expect(adapter.hasReceivedAdvertisedCommands()).toBe(true);
-      expect(adapter.advertisedCommands().map((c) => c.name)).toEqual(["review", "init"]);
+      expect(adapter.advertisedCommands().map((c) => c.name).slice(0, 3)).toEqual(["review", "init", "goal"]);
 
       const ctx = await adapter.getContextUsage(res.sessionId);
       expect(ctx).toEqual({ pressureTokens: 12000, contextWindow: 200000 });
@@ -1848,6 +1987,15 @@ describe("OpenCodeAcpAdapter", () => {
       expect(requests[0]).toMatchObject({ engine: "opencode", toolName: "bash" });
       expect(permRes.text).toContain("perm=always");
       expect(permRes.text).toContain('"read":"allow"');
+
+      const declinedEvents: EngineStreamEvent[] = [];
+      const declined = await adapter.sendUserMessage(permRes.sessionId, {
+        text: "[PERMISSION] [ENDS]", locale: "zh",
+        onApprovalRequest: async () => ({ behavior: "deny" }),
+        onEngineEvent: (e) => { declinedEvents.push(e); },
+      });
+      expect(declined.text).toBe("已拒绝执行该操作，OpenCode 已停止本轮。");
+      expect(declinedEvents.at(-1)).toMatchObject({ type: "result", text: declined.text });
 
       const qRes = await adapter.sendUserMessage(permRes.sessionId, {
         text: "[QUESTION]",
@@ -2066,6 +2214,178 @@ describe("OpenCodeAcpAdapter", () => {
           && e.event.status === "done",
       );
       expect(childDone).toBeDefined();
+    } finally {
+      await adapter.destroy();
+    }
+  });
+
+  it("keeps private instructions and files out of a native command's arguments and answers every /goal command", async () => {
+    const dir = await makeTempDir("oc-adapter-goal-");
+    const cli = await createMockOpenCodeCli(dir);
+    const notes = path.join(dir, "notes.txt");
+    await writeFile(notes, "FILE_TEXT");
+    const secret = { instructions: "SECRET_RULES", turnInstructions: "SECRET_TURN", files: [notes] };
+    const goals = async () => (await readFile(path.join(dir, "goals.log"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+    let adapter = new OpenCodeAcpAdapter(cli, { workspacePath: dir, mcpServers: [] });
+    const session = await adapter.createSession(1);
+    let id = session.sessionId;
+    const ask = async (text: string, locale: "zh" | "ja" | "en" = "en") => {
+      const events: EngineStreamEvent[] = [];
+      const answer = await adapter.sendUserMessage(id, { text, locale, ...secret, onEngineEvent: (e) => { events.push(e); } });
+      id = answer.sessionId!;
+      expect(answer.text).not.toContain("SECRET");
+      expect(events.filter((e) => e.type !== "session").map((e) => e.type)).toEqual(["assistant_text", "result"]);
+      return answer.text;
+    };
+    try {
+      expect(await ask("/goal clear", "zh")).toBe("当前没有设置 OpenCode 目标，无需清除。");
+      expect(await ask("/goal pause")).toBe("No OpenCode goal is active, so there is nothing to pause.");
+      expect(await ask("/goal resume", "ja")).toBe("一時停止中の OpenCode 目標がないため、再開できません。");
+      expect(await ask(`/goal ${"x".repeat(4001)}`)).toBe("An OpenCode goal can have at most 4000 characters and this one has 4001, so it was not set. Shorten it and try again.");
+      expect(await ask("/goal")).toContain("No active OpenCode goal");
+      expect(await ask("/goal Ship it", "zh")).toBe("已启动 OpenCode 目标：Ship it");
+      expect(await ask("/goal Ship that")).toBe("Started OpenCode goal: Ship that");
+      expect(await ask("/goal pause")).toBe("Paused OpenCode goal: Ship that");
+
+      // A new process does not know the goal; OpenCode tells it for a bare /goal.
+      await adapter.destroy();
+      adapter = new OpenCodeAcpAdapter(cli, { workspacePath: dir, mcpServers: [] });
+      expect(await ask("/goal status")).toBe("Goal: Ship that\nStatus: paused (Paused by the user)");
+      expect(await ask("/goal resume")).toBe("Resumed OpenCode goal: Ship that");
+      expect(await ask("/goal clear")).toBe("Cleared the OpenCode goal.");
+      expect(await ask("/goal")).toContain("No active OpenCode goal");
+      expect(await goals()).toEqual(["clear", "pause", "resume", "x".repeat(4001), "Ship it", "Ship that", "pause", "", "resume", "clear"]);
+
+      // Other commands take none of it either; the model still gets it.
+      const other = await adapter.sendUserMessage(id, { text: "/nosuch [SHOW_PROMPT]", ...secret });
+      const context = (text: string) => ({ type: "text", text, annotations: { audience: ["assistant"] } });
+      expect(JSON.parse(other.text)).toEqual([
+        { type: "text", text: "/nosuch [SHOW_PROMPT]" },
+        context(`<system_instructions>\nSECRET_RULES\n</system_instructions>\n\n${renderPrivateTurnInstructions("SECRET_TURN")}\n\nAttached files:\n- ${notes}`),
+        context(`[${pathToFileURL(notes).href}]\nFILE_TEXT`),
+      ]);
+    } finally {
+      await adapter.destroy();
+    }
+  });
+
+  it("shows a command's answer in its own turn and stops the command", async () => {
+    const dir = await makeTempDir("oc-adapter-command-");
+    const cli = await createMockOpenCodeCli(dir);
+    const adapter = new OpenCodeAcpAdapter(cli, { workspacePath: dir, mcpServers: [], wakeQuietMs: 40, childEnv: { ...process.env, MOCK_CHILD_UPDATES: "1" } });
+    try {
+      const session = await adapter.createSession(1);
+      const events: EngineStreamEvent[] = [];
+      const onEngineEvent = (e: EngineStreamEvent) => { events.push(e); };
+      // Its command is offered a little after the session has opened.
+      const greeted = await adapter.sendUserMessage(session.sessionId, { text: "/greet", instructions: "rules", onEngineEvent });
+      expect(greeted.text).toBe("Hello there");
+      const id = greeted.sessionId!;
+      // The command works in a child session, which wakes the parent when it has ended.
+      expect((await adapter.sendUserMessage(id, { text: "/delegate", onEngineEvent })).text).toBe("the child said KIWI");
+      expect((await adapter.listTasks(id)).tasks).toMatchObject([{ label: "a command", status: "done" }]);
+
+      const stop = new AbortController();
+      const running = adapter.sendUserMessage(id, { text: "/forever", abortSignal: stop.signal, onEngineEvent });
+      await new Promise((r) => setTimeout(r, 300));
+      const stoppedAt = Date.now();
+      stop.abort();
+      await expect(running).rejects.toBeInstanceOf(EngineTurnCancelledError);
+      expect(Date.now() - stoppedAt).toBeLessThan(1_000);
+      await expect.poll(async () => JSON.parse(await readFile(path.join(dir, "mock-sessions.json"), "utf8")).closedSessions).toContain(id);
+      // Its child ends in the card of the command, not in one of its own.
+      const last = events.filter((e) => e.type === "scoped").at(-1);
+      expect(last).toMatchObject({ event: { type: "scope_status", status: "stopped" } });
+      expect(last).not.toHaveProperty("detached");
+      expect((await adapter.sendUserMessage(id, { text: "after" })).text).toContain("echo:after");
+      expect(events.filter((e) => e.type === "task_notification")).toEqual([]);
+    } finally {
+      await adapter.destroy();
+    }
+  });
+
+  it("lists the files that `write` made, for which OpenCode sends no diff", async () => {
+    const dir = await makeTempDir("oc-adapter-writes-");
+    const adapter = new OpenCodeAcpAdapter(await createMockOpenCodeCli(dir), { workspacePath: dir, mcpServers: [] });
+    try {
+      const events: EngineStreamEvent[] = [];
+      await adapter.sendUserMessage((await adapter.createSession(1)).sessionId, { text: "[WRITES]", onEngineEvent: (e) => { events.push(e); } });
+      // What the overwritten file contained is not known, so it has no lines.
+      expect(events.flatMap((e) => e.type === "tool_result" ? e.changes : [])).toEqual([
+        { path: "/w/new.txt", diff: "@@ -0,0 +1,1 @@\n+a" },
+        { path: "/w/old.txt", diff: "" },
+      ]);
+    } finally {
+      await adapter.destroy();
+    }
+  });
+
+  it("says why OpenCode did not start", async () => {
+    const dir = await makeTempDir("oc-adapter-start-failure-");
+    const cli = await createMockOpenCodeCli(dir);
+    const failure = async (env: NodeJS.ProcessEnv) => {
+      const adapter = new OpenCodeAcpAdapter(cli, { workspacePath: dir, mcpServers: [], initializeTimeoutMs: env.MOCK_HANG_INITIALIZE ? 1_000 : 20_000, childEnv: { ...process.env, ...env } });
+      const error = await adapter.sendUserMessage("ses_known", { text: "hi" }).then(() => undefined, (reason: unknown) => reason);
+      await adapter.destroy();
+      return renderCoreUserFacingError(error, "engine", "zh");
+    };
+    const failed = "错误：无法启动引擎，OpenCode 启动失败。请在主机上检查该程序后重试，原会话已保留。\n程序说明：";
+    expect(await failure({ MOCK_START_FAILURE: "exit" })).toBe(`${failed}\`Error: EACCES: permission denied, mkdir 'opencode'\``);
+    expect(await failure({ MOCK_START_FAILURE: "refuse" })).toBe(`${failed}\`unable to open database file\``);
+    expect(await failure({ MOCK_HANG_INITIALIZE: "1" })).toBe("错误：无法启动引擎，OpenCode 在 1 秒内没有应答。请在主机上检查该程序后重试，原会话已保留。");
+  });
+
+  it("counts what a session has cost once, whichever process reports it", async () => {
+    const dir = await makeTempDir("oc-adapter-cost-");
+    const cli = await createMockOpenCodeCli(dir);
+    const costs = async (usageStatePath: string, sessionId: string | undefined, texts: string[]) => {
+      const adapter = new OpenCodeAcpAdapter(cli, { workspacePath: dir, mcpServers: [], usageStatePath });
+      try {
+        let id = sessionId ?? (await adapter.createSession(1)).sessionId;
+        const found: Array<number | undefined> = [];
+        for (const text of texts) {
+          const answer = await adapter.sendUserMessage(id, { text, onEngineEvent: async (e) => { if (e.type === "result" && text.includes("[SLOW]")) await new Promise((r) => setTimeout(r, 150)); } });
+          id = answer.sessionId!;
+          expect(answer.usage).toMatchObject({ inputTokens: 10, outputTokens: 1 });
+          found.push(answer.usage!.costUsd);
+          if (text.includes("[AFTER")) await new Promise((r) => setTimeout(r, 150));
+        }
+        return { id, found };
+      } finally {
+        await adapter.destroy();
+      }
+    };
+    const state = path.join(dir, "opencode-session-usage.json");
+    // Work after a turn is counted with the next one.
+    const first = await costs(state, undefined, ["[COST 0.25]", "[COST 0.375][AFTER 0.5]", "[COST 0.75]"]);
+    expect(first.found.reduce<number>((sum, cost) => sum + cost!, 0)).toBe(0.75);
+    // Also what arrives while the answer is delivered.
+    const slow = await costs(path.join(dir, "slow.json"), undefined, ["[COST 0.25][AFTER 0.5][SLOW]", "[COST 0.75]"]);
+    expect(slow.found.reduce<number>((sum, cost) => sum + cost!, 0)).toBe(0.75);
+    expect((await costs(state, first.id, ["[COST 1]", "[COST 1]", "[COST 1.5]"])).found).toEqual([0.25, undefined, 0.5]);
+    // Nobody knows how much of a session without a record has been counted already.
+    expect((await costs(path.join(dir, "other.json"), first.id, ["[COST 1.75]", "[COST 2]"])).found).toEqual([undefined, 0.25]);
+  });
+
+  it("ends each subagent when OpenCode says that it has ended", async () => {
+    const dir = await makeTempDir("oc-adapter-child-status-");
+    const cli = await createMockOpenCodeCli(dir);
+    const adapter = new OpenCodeAcpAdapter(cli, { workspacePath: dir, mcpServers: [], wakeQuietMs: 40, childEnv: { ...process.env, MOCK_CHILD_UPDATES: "1" } });
+    try {
+      const events: EngineStreamEvent[] = [];
+      const session = await adapter.createSession(1);
+      const id = (await adapter.sendUserMessage(session.sessionId, { text: "[TWO_CHILDREN]", onEngineEvent: (e) => { events.push(e); } })).sessionId!;
+      const status = async () => Object.fromEntries((await adapter.listTasks(id)).tasks.map((task) => [task.label, `${task.mode} ${task.status}`]));
+      expect(await status()).toEqual({ "Audit A": "background running", "Audit B": "background running" });
+      // The parent speaks of the first one while the second still works.
+      await expect.poll(() => events.flatMap((e) => e.type === "task_notification" ? [e.text] : [])).toEqual(["Audit A is done."]);
+      expect(await status()).toEqual({ "Audit A": "background done", "Audit B": "background running" });
+      expect(adapter.hasPendingNativeWork()).toBe(true);
+      // Without a tool call and without a word of the parent.
+      await expect.poll(status).toEqual({ "Audit A": "background done", "Audit B": "background error" });
+      expect(adapter.hasPendingNativeWork()).toBe(false);
+      const scopes = events.flatMap((e) => e.type === "scoped" && e.event.type === "scope_status" ? [[e.scope.label, e.scope.parentCallId, e.event.status]] : []);
+      expect(scopes).toEqual([["Audit A", "tc_a", "running"], ["Audit B", "tc_b", "running"], ["Audit A", "tc_a", "done"], ["Audit B", "tc_b", "error"]]);
     } finally {
       await adapter.destroy();
     }
@@ -2627,6 +2947,70 @@ describe("OpenCodeAcpAdapter", () => {
       const longBuild = tasks.find((t) => t.label === "Long build")!;
       expect(await adapter.stopTask(nativeId, { taskId: longBuild.id })).toEqual({ outcome: "accepted" });
       expect(adapter.hasPendingNativeWork()).toBe(false);
+    } finally {
+      await adapter.destroy();
+    }
+  });
+
+  it("lists the commands that go on in the background and ends them", async () => {
+    const dir = await makeTempDir("oc-adapter-shells-");
+    const adapter = new OpenCodeAcpAdapter(await createMockOpenCodeCli(dir), { workspacePath: dir, mcpServers: [], wakeQuietMs: 40 });
+    try {
+      const sink = bindTaskEventSink(() => undefined, "msg_1");
+      const id = (await adapter.sendUserMessage((await adapter.createSession(1)).sessionId, { text: "[SHELL 60000]", onEngineEvent: sink })).sessionId!;
+      const listed = async () => engineTaskSnapshotSchema.parse(await adapter.listTasks(id)).tasks.filter((task) => task.kind === "shell");
+      const [first] = await listed();
+      expect(first).toMatchObject({ label: "wait 60000", mode: "background", status: "running", canStop: true, owner: "bound" });
+      expect(adapter.hasPendingNativeWork()).toBe(true);
+      expect(await adapter.stopTask(id, { taskId: first!.id, sourceInputId: "msg_2" })).toEqual({ outcome: "rejected", reason: "stale" });
+      await adapter.sendUserMessage(id, { text: "[SHELL 60000][CHILD]", onEngineEvent: sink });
+      expect((await listed()).map((task) => task.status)).toEqual(["running", "running"]);
+      expect(await adapter.stopTask(id, { taskId: first!.id, sourceInputId: "msg_1" })).toEqual({ outcome: "accepted" });
+      expect(await listed()).toMatchObject([{ status: "stopped", canStop: false }, { status: "running" }]);
+      expect(await adapter.stopTask(id, { taskId: first!.id })).toEqual({ outcome: "rejected", reason: "stale" });
+      expect(await adapter.stopTask(id, { taskId: (await listed())[1]!.id })).toEqual({ outcome: "accepted" });
+      await adapter.sendUserMessage(id, { text: "[SHELL 300]", onEngineEvent: sink });
+      await expect.poll(async () => (await listed()).map((task) => task.status), { timeout: 10_000 }).toEqual(["stopped", "stopped", "done"]);
+      expect(adapter.hasPendingNativeWork()).toBe(false);
+    } finally {
+      await adapter.destroy();
+    }
+  }, 20_000);
+
+  it("ends the process of a session that nobody returns to through it, and never one that still works", async () => {
+    const dir = await makeTempDir("oc-adapter-release-");
+    const configPath = path.join(dir, "config.json"), configure = (approvalMode: string) => writeFile(configPath, JSON.stringify({ engine: "opencode", approvalMode }));
+    await configure("normal");
+    const children: ChildProcess[] = [];
+    const adapter = new OpenCodeAcpAdapter(await createMockOpenCodeCli(dir), {
+      workspacePath: dir, mcpServers: [], configPath, idleSweepIntervalMs: 20,
+      spawnFn: (command, args, options) => {
+        const child = spawn(command, args, options);
+        children.push(child);
+        return child as unknown as OpenCodeAcpChildProcess;
+      },
+    });
+    const alive = () => children.map((child) => child.exitCode === null && child.signalCode === null);
+    const say = async (chat: number, text = "hello") => (await adapter.sendUserMessage((await adapter.createSession(chat)).sessionId, { text })).sessionId!;
+    try {
+      adapter.releaseSession(await say(1));
+      await expect.poll(alive).toEqual([false]);
+
+      const busy = await say(2, "[SUBAGENT_DETACHED_ONLY]");
+      const kept = await say(3);
+      adapter.releaseSession(busy);
+      await configure("bypass");
+      // The next message of the third session starts another process anyway.
+      await expect.poll(alive).toEqual([false, true, false]);
+      const [task] = (await adapter.listTasks(busy)).tasks;
+      expect(task).toMatchObject({ label: "Long runner", status: "running" });
+      expect(await adapter.stopTask(busy, { taskId: task!.id })).toEqual({ outcome: "accepted" });
+      await expect.poll(alive).toEqual([false, false, false]);
+
+      expect((await adapter.sendUserMessage(kept, { text: "hello" })).sessionId).toBe(kept);
+      adapter.releaseSession("ses_unknown");
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(alive()).toEqual([false, false, false, true]);
     } finally {
       await adapter.destroy();
     }

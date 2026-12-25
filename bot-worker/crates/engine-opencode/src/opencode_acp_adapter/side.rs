@@ -377,7 +377,7 @@ impl OpenCodeAcpAdapter {
         let workspace = self.workspace(input.workspace_override.as_deref());
         check(&self)?;
         let permission = if input.inherit_tools { Permission::Mode(config.approval_mode) } else { Permission::ReadOnly };
-        let env = self.build_spawn_env(permission, &[]);
+        let env = self.build_spawn_env(permission, &workspace, &[]);
         let mcp_servers = if input.inherit_tools { self.resolve_mcp_servers(&env) } else { Vec::new() };
         let child = self.spawn_acp(&workspace, env, "OpenCode ACP side process failed to expose stdio")?;
 

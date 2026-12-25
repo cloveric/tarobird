@@ -127,7 +127,7 @@ async fn settings(sources: &ModelSources, request: SpeedRequest) -> Outcome<Valu
             Rc::new(move |input| claude_snapshot(input, discovered.as_deref()))
         }
         _ => {
-            let catalog = discover_omp_models(&sources.omp, &env, place, is_write).await?;
+            let catalog = discover_omp_models(&sources.omp, &env, place, is_write, Some(trim(text(&initial, "model").unwrap_or_default()))).await?;
             Rc::new(move |input| omp_snapshot(input, &catalog, conversation_scoped))
         }
     };

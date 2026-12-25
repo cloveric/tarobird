@@ -24,6 +24,7 @@
 //! | `on_request_permission(handler)` | short for `session/request_permission` |
 //! | `on_create_elicitation(handler)` | short for `elicitation/create` |
 //! | `on_session_update(handler)` | the `session/update` notifications |
+//! | `on_extension(method, handler)` | a notification that only this agent has |
 //! | `connect(stdout, stdin, options)` | starts reading at once |
 //!
 //! | `AcpConnection` (a handle; clones are the same connection) | |
@@ -48,7 +49,7 @@ use std::rc::Rc;
 
 use tb_js::json::{Map, ValueExt, parse, stringify};
 use tb_js::promise::LocalFuture;
-use tb_js::z::{Issue, Schema};
+use tb_js::z::{self, Issue, Schema};
 use tb_js::{Deferred, JsError, Promise, Res, Value, json, obj, spawn, warn};
 
 use crate::acp_jsonl_stream::{AcpReadable, AcpReadableOptions, OnFailure, create_acp_readable};
@@ -133,6 +134,12 @@ impl AcpClient {
     /// Called in the order the updates arrive.
     pub fn on_session_update(mut self, handler: impl Fn(Value) -> Res + 'static) -> Self {
         self.notifications.insert("session/update", (acp_schema::session_notification(), Rc::new(handler)));
+        self
+    }
+
+    /// A notification of the agent's own; its parameters are not checked.
+    pub fn on_extension(mut self, method: &'static str, handler: impl Fn(Value) -> Res + 'static) -> Self {
+        self.notifications.insert(method, (z::unknown(), Rc::new(handler)));
         self
     }
 

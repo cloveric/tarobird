@@ -1370,6 +1370,36 @@ describe("handleLocalSessionTelegramCommand", () => {
     }
   });
 
+  it("releases a session once no conversation uses it any more", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "telegram-session-commands-"));
+    const sessionStore = new SessionStore(path.join(root, "session.json"));
+    const releaseSession = vi.fn();
+    const chat = (telegramChatId: number, codexSessionId: string) => ({ telegramChatId, codexSessionId, status: "idle" as const, updatedAt: "2026-12-25T00:00:00.000Z" });
+    const run = async (text: string) => {
+      await handleLocalSessionCoreCommand({
+        stateDir: root, startedAt: Date.now(), locale: "en", cfg: { engine: "opencode" }, normalized: createNormalizedMessage(text),
+        context: { api: { sendMessage: vi.fn().mockResolvedValue({ message_id: 11 }) } as never, instanceName: "default", updateId: 84 },
+        sessionStore, updateInstanceConfig: vi.fn(), releaseSession, validateCodexThread: async () => ({ cwd: root }),
+      });
+      return releaseSession.mock.calls.splice(0).flat();
+    };
+    try {
+      await sessionStore.upsert(chat(123, "ses_first"));
+      // The conversation returns to its first session.
+      expect(await run("/resume session ses_second")).toEqual([]);
+      expect(await run("/resume")).toEqual([]);
+      expect(await run("/detach")).toEqual(["ses_second"]);
+      // Another conversation shares it.
+      await sessionStore.upsert(chat(456, "ses_first"));
+      expect(await run("/reset")).toEqual([]);
+      await sessionStore.upsert(chat(123, "ses_third"));
+      expect(await run("/reset")).toEqual(["ses_third"]);
+      expect(await run("/reset")).toEqual([]);
+    } finally {
+      await removeTempRoot(root);
+    }
+  });
+
   it("does not claim to restore a previous Codex conversation when none existed", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "telegram-session-commands-"));
     const api = {

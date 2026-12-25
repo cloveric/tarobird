@@ -34,6 +34,7 @@ import { hostT } from "../locales/index.js";
 import { CronScheduler } from "../runtime/cron-scheduler.js";
 import { renderEngineEffortSetting, renderEngineModelSetting } from "../runtime/engine-settings-display.js";
 import { renderRuntimeTimeoutMessage } from "../runtime/runtime-timeout-message.js";
+import { readCustomAgentById } from "../runtime/custom-acp-agents.js";
 import { resolveConversationResume } from "../runtime/conversation-resume.js";
 import type { ScannedSession } from "../runtime/session-scanner.js";
 import { CronStore } from "../state/cron-store.js";
@@ -311,7 +312,9 @@ export async function handleCoreSimpleCommand(
     // Pi /model is a native per-session picker; the App's model settings remain
     // the explicit Bot-wide default. Do not silently rewrite that scope here.
     if (cfg.engine === "pi") return false;
-    const message = await handleCoreModelCommand(input.stateDir, cfg, modelCommand.model, commandLocale);
+    // Without a name it answers what this conversation uses: its own model comes before the Bot's.
+    const current = modelCommand.model ? cfg : { ...cfg, model: normalized.engineOverride?.model ?? cfg.model };
+    const message = await handleCoreModelCommand(input.stateDir, current, modelCommand.model, commandLocale);
     await sendCoreCommandMarkdown(input, normalized, "/model", message);
     return true;
   }
@@ -568,6 +571,7 @@ async function handleCoreSessionCommand(
     sessionStore: new SessionStore(path.join(input.stateDir, "session.json")),
     updateInstanceConfig: async (updater) => await updateInstanceConfig(input.stateDir, updater),
     validateCodexThread: input.bridge.validateCodexThread?.bind(input.bridge),
+    releaseSession: input.bridge.releaseSession?.bind(input.bridge),
     scanRecentSessions: input.runtime.sessionRuntime?.scanRecentSessions,
     scanRecentAntigravitySessions: input.runtime.sessionRuntime?.scanRecentAntigravitySessions,
     scanRecentKimiSessions: input.bridge.listExternalSessions
@@ -942,6 +946,21 @@ async function handleCoreNewGroupCommand(
       authorizationWarning,
       welcomeWarning,
     }),
+  );
+}
+
+function renderCodexFastModeStatus(cfg: InstanceConfig, codexDefaults: Awaited<ReturnType<typeof loadCodexUserDefaults>> | undefined, locale: Locale): string {
+  const effectiveTier = cfg.codexServiceTier
+    ? (normalizeCodexServiceTier(cfg.codexServiceTier) ?? "default")
+    : (normalizeCodexServiceTier(codexDefaults?.serviceTier) ?? "default");
+  return hostT(
+    locale,
+    "Codex Fast Mode：{0}",
+    effectiveTier === "ultrafast"
+      ? "Ultrafast"
+      : effectiveTier === "flex"
+        ? "Flex"
+        : hostT(locale, effectiveTier === "priority" ? "开启" : "关闭"),
   );
 }
 
@@ -1511,22 +1530,8 @@ async function renderCoreStatusMessage(
     hostT(locale, "引擎：{0}", cfg.engine),
     hostT(locale, "模型：{0}", renderEngineModelSetting(cfg.engine, cfg.model, codexDefaults, locale)),
     hostT(locale, "推理强度：{0}", renderEngineEffortSetting(cfg.engine, cfg.effort, codexDefaults, locale)),
-    cfg.engine === "claude"
-      ? hostT(locale, "Claude Fast Mode：{0}", hostT(locale, cfg.claudeFastMode === true ? "开启" : "关闭"))
-      : (() => {
-          const effectiveTier = cfg.codexServiceTier
-            ? (normalizeCodexServiceTier(cfg.codexServiceTier) ?? "default")
-            : (normalizeCodexServiceTier(codexDefaults?.serviceTier) ?? "default");
-          return hostT(
-            locale,
-            "Codex Fast Mode：{0}",
-            effectiveTier === "ultrafast"
-              ? "Ultrafast"
-              : effectiveTier === "flex"
-                ? "Flex"
-                : hostT(locale, effectiveTier === "priority" ? "开启" : "关闭"),
-          );
-        })(),
+    ...(cfg.engine === "claude" ? [hostT(locale, "Claude Fast Mode：{0}", hostT(locale, cfg.claudeFastMode === true ? "开启" : "关闭"))] : []),
+    ...(cfg.engine === "codex" ? [renderCodexFastModeStatus(cfg, codexDefaults, locale)] : []),
     hostT(locale, "审批模式：{0}", renderApprovalModeStatus(
       cfg.engine,
       rawConfig.approvalMode,
@@ -1547,7 +1552,8 @@ async function renderCoreStatusMessage(
     hostT(locale, "时区：{0}", cfg.timezone),
     ...(channelProfile() === "gateway" ? [] : [hostT(locale, "Lark CLI：{0}", renderCoreCliStatus(larkCliStatus, locale))]),
     hostT(locale, "当前聊天：{0}", knownChat?.label ?? normalized.chatId),
-    hostT(locale, "会话：{0}", normalized.conversationKey),
+    // Every key starts with the name of the first channel, whichever one this is.
+    hostT(locale, "会话：{0}", channelProfile() === "gateway" ? normalized.conversationKey.replace(/^lark:/u, "") : normalized.conversationKey),
     hostT(locale, "聊天类型：{0}", normalized.bridgeChatType),
     ...groupModeLines,
     session.warning
@@ -1734,6 +1740,16 @@ function deepSeekSettingsError(code: string, locale: Locale): string {
   return `${description} (${code})`;
 }
 
+/** The custom ACP agent of a Bot: its name, and its models when it lets TaroBird choose one. */
+function customAcpAgent(stateDir: string, cfg: InstanceConfig): { name: string; models?: string[] } {
+  const hostDir = process.env.TAROBOT_HOST_DIR || path.resolve(stateDir, "..", "..");
+  const agent = cfg.customAgentId ? readCustomAgentById(hostDir, cfg.customAgentId) : undefined;
+  return {
+    name: agent?.name ?? "ACP Agent",
+    ...(agent?.capabilities?.modelSelection ? { models: agent.capabilities.models.map((model) => model.id) } : {}),
+  };
+}
+
 async function handleCoreModelCommand(
   stateDir: string,
   cfg: InstanceConfig,
@@ -1752,7 +1768,12 @@ async function handleCoreModelCommand(
     if (!result.ok) return deepSeekSettingsError(result.error, locale);
     return result.settings.model ? hostT(locale, "模型已设为 `{0}`。", result.settings.model) : hostT(locale, "模型已恢复默认。");
   }
+  const custom = cfg.engine === "custom-acp" ? customAcpAgent(stateDir, cfg) : undefined;
+  if (custom && !custom.models && model !== "off" && model !== "default") {
+    return hostT(locale, "{0} 没有向 TaroBird 提供模型选择，不能在这里更改模型。请在该程序自己的设置中选择。", custom.name);
+  }
   if (!model) {
+    if (custom) return [hostT(locale, "当前模型: {0}\n用 /model <id> 选择 {1} 提供的模型。\n/model off", cfg.model ?? "default", custom.name), ...custom.models!.map((id) => `/model ${id}`)].join("\n");
     if (cfg.engine === "opencode") {
       const before = await modelSettings(stateDir, "opencode", 0).catch(() => undefined);
       const discovered = before?.ok && before.settings.catalogStatus === "ready"
@@ -1777,6 +1798,7 @@ async function handleCoreModelCommand(
     await updateInstanceConfig(stateDir, (config) => {
       delete config.model;
     });
+    if (custom?.models) return hostT(locale, "已不再为 {0} 指定模型。新会话使用该程序自己的默认模型，进行中的会话可能沿用之前的模型。", custom.name);
     return hostT(locale, "模型已恢复默认。");
   }
   if (
@@ -1802,6 +1824,16 @@ async function handleCoreModelCommand(
   if (cfg.engine === "opencode" && !isValidOpenCodeModelId(normalizedModel)) {
     return hostT(locale, "OpenCode 模型必须包含提供商前缀，例如 /model provider/model（或 /model off）。");
   }
+  // Like the App: a complete list decides, besides the names /model itself offers.
+  // The lists of the other engines leave out names that a user's own provider or
+  // configuration may add. Antigravity checks a name at its next start; its list
+  // takes seconds.
+  const catalog = cfg.engine === "custom-acp" || cfg.engine === "antigravity" ? undefined : await modelSettings(stateDir, cfg.engine, 0).catch(() => undefined);
+  const unlisted = catalog?.ok === true && !catalog.settings.choices.some((choice) => choice.id === normalizedModel)
+    && !(cfg.engine === "codex" && (CODEX_MODEL_CHOICES as readonly string[]).includes(normalizedModel));
+  if (unlisted && catalog.settings.catalogStatus === "ready") {
+    return hostT(locale, "模型列表里没有 `{0}`，设置没有改变。请在 App 的模型菜单里选择。", normalizedModel);
+  }
   const saved = await updateInstanceConfig(stateDir, (config) => {
     if (cfg.engine === "codex" && isCustomCodexMax(normalizedModel, cfg.effort) &&
       ((config.engine ?? "codex") !== cfg.engine || config.model !== cfg.model || config.effort !== cfg.effort)) return false;
@@ -1809,6 +1841,7 @@ async function handleCoreModelCommand(
     return true;
   });
   if (!saved) return hostT(locale, "设置已变化，请重新读取后再试。");
+  if (unlisted) return hostT(locale, "模型已设为 `{0}`。当前模型列表里没有这个名称；如果下一轮运行失败，请用 /model default 恢复默认。", normalizedModel);
   return hostT(locale, "模型已设为 `{0}`。", normalizedModel);
 }
 
@@ -1818,6 +1851,9 @@ async function handleCoreEffortCommand(
   level: string,
   locale: Locale,
 ): Promise<string> {
+  if (cfg.engine === "custom-acp" && level !== "off" && level !== "default") {
+    return hostT(locale, "{0} 没有向 TaroBird 提供思考强度设置，不能在这里更改。请在该程序自己的设置中调整。", customAcpAgent(stateDir, cfg).name);
+  }
   // Pi has a per-conversation level (/thinking) besides this Bot-wide default, so its replies name the scope.
   if (!level) {
     if (cfg.engine === "pi") {
@@ -2287,6 +2323,9 @@ async function handleCoreYoloCommand(stateDir: string, action: string, locale: L
     if (cfg.engine === "opencode") {
       return hostT(locale, "OpenCode 不提供带沙箱的 full-auto，权限未更改。工具审批请用 /yolo off；原生访问请用 /yolo unsafe，这不会提供 OS 沙箱。");
     }
+    if (cfg.engine === "custom-acp") {
+      return hostT(locale, "自定义 ACP Agent 不提供带沙箱的 full-auto，权限未更改。逐项确认请用 /yolo off；自动同意工具请求请用 /yolo unsafe，这不会提供 OS 沙箱。");
+    }
     const engine = await updateInstanceApprovalMode(stateDir, "full-auto");
     if (engine === "kimi") {
       return hostT(locale, "Kimi YOLO 已开启。普通工具自动批准，敏感命令仍可能询问；这不是 OS 沙箱。");
@@ -2595,6 +2634,7 @@ async function applyCoreGoalCommand(
         previousActive?.abort();
       }
       input.runtime.activeRuns.set(conversationKey, { abortController: abort, hasRunCard: true, goalWatch: true, startedAt: Date.now(), updateGoalObjective: (objective) => runCard.setGoalObjective?.(objective) });
+      input.channel.recordTurnOutcome?.(null);
       let resolveNativeDone!: () => void, resolveStartup!: () => void;
       const nativeDone = new Promise<void>((resolve) => { resolveNativeDone = resolve; });
       const startup = new Promise<void>((resolve) => { resolveStartup = resolve; });

@@ -149,20 +149,26 @@ pub async fn handle_core_simple_command(input: &CommandInput, normalized: &mut N
     // /bg is dispatched pre-queue in the message handler (instance-scoped process
     // control must not be serialized behind the running turn), so it never reaches
     // here. The predicate/handler are exported for that path.
-    let Some((command, answer)) = answer_settings_command(state_dir, command_text, locale).await? else { return Ok(false) };
+    let Some((command, answer)) = answer_settings_command(state_dir, normalized, command_text, locale).await? else { return Ok(false) };
     send_command_markdown(input, normalized, command, &answer).await?;
     Ok(true)
 }
 
 /// The commands that read or change one setting and answer with a text.
-async fn answer_settings_command(state_dir: &str, text: &str, locale: Locale) -> Res<Option<(&'static str, String)>> {
+async fn answer_settings_command(state_dir: &str, normalized: &NormalizedBridgeMessage, text: &str, locale: Locale) -> Res<Option<(&'static str, String)>> {
     let config = || load_instance_config(state_dir);
     let answer = if let Some(model) = parse::parse_core_model_command(text) {
-        let config = config().await;
+        let mut config = config().await;
         // Pi /model is a native per-session picker; the App's model settings remain
         // the explicit Bot-wide default. Do not silently rewrite that scope here.
         if config.engine == Engine::Pi {
             return Ok(None);
+        }
+        // Without a name it answers what this conversation uses: its own model comes before the Bot's.
+        if model.is_empty()
+            && let Some(own) = normalized.engine_override.as_ref().and_then(|chosen| chosen.model.clone())
+        {
+            config.model = Some(own);
         }
         ("/model", settings::handle_core_model_command(state_dir, &config, &model, locale).await?)
     } else if let Some(level) = parse::parse_core_effort_command(text) {

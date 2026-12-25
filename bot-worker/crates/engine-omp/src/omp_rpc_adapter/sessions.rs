@@ -60,7 +60,8 @@ impl OmpRpcAdapter {
                 session_id,
             });
         }
-        let listed = store.list_sessions(self.scan(workspace.as_deref(), Some(EXTERNAL_SESSION_SCAN_LIMIT))).await?;
+        // The list shows the sessions of every folder, and a session is opened in its own.
+        let listed = store.list_sessions(self.scan(None, Some(EXTERNAL_SESSION_SCAN_LIMIT))).await?;
         let Some(found) = listed.into_iter().find(|session| session.session_id == session_id) else {
             return Err(JsError::new(format!("omp session not found: {session_id}")));
         };

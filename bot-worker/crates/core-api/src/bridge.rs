@@ -114,6 +114,7 @@ pub struct TurnInput {
     /// `(model, effort)` captured under the App connection's startup barrier.
     pub committed_config: Option<(Option<String>, Option<String>)>,
     pub on_turn_config_captured: Option<Rc<dyn Fn()>>,
+    /// A session for this message alone.
     pub session_id_override: Option<String>,
     pub abort_signal: Option<AbortSignal>,
     pub disable_runtime_timeout: bool,
@@ -381,6 +382,9 @@ pub trait CoreBridge {
     async fn list_external_sessions(&self, cwd: Option<&str>, limit: Option<usize>) -> Res<Vec<ExternalSession>> {
         Ok(Vec::new())
     }
+    /// No conversation uses this session any more: its engine process need not
+    /// wait for another message.
+    fn release_session(&self, session_id: &str) {}
     fn supports_conversation_restart(&self) -> bool {
         false
     }

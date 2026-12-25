@@ -311,6 +311,7 @@ pub(super) struct ArtifactOwner {
     pub thread_id: String,
     pub names: HashSet<String>,
     pub publisher: (AbortSignal, ToolCaller),
+    pub on_engine_event: Option<EventSink>,
     pub lifetime: AbortController,
     pub calls: AppToolCalls,
     pub child_work: SharedLedger,

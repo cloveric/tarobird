@@ -1945,6 +1945,9 @@ async function runNormalizedCoreMessage(
                 // transcription: without this the child ran to its wall clock while
                 // the chat's queue slot stayed held and the stop reported success.
                 abortSignal: runController.signal,
+                // A genuine voice message has nothing but its words: a failure
+                // ends the turn below, with the reason as the reply.
+                ...(!isVideo && media.attachment.kind !== "file" ? { answersFailure: true } : {}),
               });
               if (transcript.trim()) {
                 const fileName = media.attachment.fileName ?? path.basename(media.localPath);
@@ -1959,7 +1962,7 @@ async function runNormalizedCoreMessage(
               } else if (!isVideo) {
                 // An empty voice transcript has no usable engine input. Use the
                 // existing failure path instead of dispatching an empty turn.
-                throw new Error("empty_voice_transcript");
+                throw new NoLocalSpeechError();
               }
             } catch (error) {
               // An operator stop is not a transcription failure: reporting it as
@@ -3068,6 +3071,9 @@ async function runNormalizedCoreMessage(
           // past this point redelivers WITH the recovered-reply marker.
           await markDeliveryAttempting(input.stateDir, obligationId);
         }
+        // The model calls were billed, also when the delivery fails or the Bot stops meanwhile.
+        const usageRecorded = recordBridgeTurnUsage(input.stateDir, result.usage, cfg.budgetUsd);
+        usageRecorded.catch(() => undefined);
         const runCardAnswerText = spillToContinuationCards ? answerChunks[0]! : cardDisplayText;
         const deliveryCardResult = runCard
           ? await (requiresVisibleDeliveryPhase
@@ -3079,7 +3085,7 @@ async function runNormalizedCoreMessage(
         if (answerShownInCard && !spillToContinuationCards) {
           answerVisibleToUser = true;
         }
-        await recordBridgeTurnUsage(input.stateDir, result.usage, cfg.budgetUsd);
+        await usageRecorded;
         let overflowDelivered = false;
         if (spillToContinuationCards && answerShownInCard) {
           // Run card carries chunk 1; send chunks 2..N as continuation cards, each its

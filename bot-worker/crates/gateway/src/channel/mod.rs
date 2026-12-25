@@ -612,9 +612,13 @@ impl CoreChannel for GatewayChannel {
     }
 
     fn record_turn_outcome(&self, outcome: Value) {
-        if let Some(turn) = TurnScope::current()
-            && let Some(outcome) = delivery_turn_outcome_schema().ok(&outcome)
-        {
+        let Some(turn) = TurnScope::current() else { return };
+        if turn.turn_outcome.borrow().as_ref().is_some_and(Value::is_null) {
+            return;
+        }
+        if outcome.is_null() {
+            turn.turn_outcome.replace(Some(Value::Null));
+        } else if let Some(outcome) = delivery_turn_outcome_schema().ok(&outcome) {
             turn.turn_outcome.replace(Some(outcome));
         }
     }

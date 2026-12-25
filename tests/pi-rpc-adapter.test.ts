@@ -728,6 +728,7 @@ describe("PiRpcAdapter approvals and bridge", () => {
     const prompt = String(commands(open.spawner.last(), "prompt")[0]!.message);
     expect(prompt).toContain("<private_bridge_instructions>"); expect(prompt).toContain("stable rule"); expect(prompt).toContain("turn rule");
     expect((await open.adapter.piNative.getState(session)).bridge).toBe("unavailable");
+    expect((await open.adapter.piNative.getTree(session)).nodes.map(node => node.preview)).toContain("hi");
   });
 
   it("keeps stable instructions out of the transcript when the bridge carries them", async () => {
@@ -1250,6 +1251,28 @@ describe("PiRpcAdapter native commands and controls", () => {
     const response = await r.adapter.sendUserMessage(sessionId, input);
     expect(response.sessionId).not.toBe(sessionId);
     expect(input.events.filter(event => event.type === "session").map(event => event.sessionId)).toEqual([sessionId, response.sessionId]);
+  });
+
+  it("never shows what the Host put before a message", async () => {
+    const r = await rig(), native = r.adapter.piNative;
+    const { sessionId } = await r.adapter.createSession(1);
+    await r.adapter.sendUserMessage(sessionId, message("first question", { turnInstructions: "Synthetic rule for this turn" }));
+    expect(commands(r.spawner.last(), "prompt")[0]!.message).toMatch(/^<private_bridge_turn_instructions>[^]*Synthetic rule for this turn[^]*\n\nfirst question$/);
+    const user = (await native.getTree(sessionId)).nodes.find(node => node.role === "user")!;
+    expect(user.preview).toBe("first question");
+    expect(await native.listForkPoints(sessionId)).toEqual([{ entryId: user.id, text: "first question" }]);
+    expect(await native.navigateTree(sessionId, { targetId: user.id })).toMatchObject({ editorText: "first question" });
+
+    const jsonl = path.join(r.root, "branch.jsonl"), html = path.join(r.root, "session.html");
+    await native.exportJsonl(sessionId, { outputPath: jsonl });
+    await native.exportHtml(sessionId, { outputPath: html });
+    const lines = (await readFile(jsonl, "utf8")).trimEnd().split("\n").map(line => JSON.parse(line) as { message?: { role: string; content: unknown } });
+    expect(lines[1]!.message).toMatchObject({ role: "user", content: "first question" });
+    const page = await readFile(html, "utf8"), session = JSON.parse(Buffer.from(/json">([^<]+)</.exec(page)![1]!, "base64").toString("utf8")) as { entries: unknown[]; systemPrompt: string };
+    expect(session.systemPrompt).toBe("Synthetic");
+    expect(session.entries[0]).toMatchObject({ message: { role: "user", content: "first question" } });
+    expect(page.startsWith("<html><script") && page.endsWith("</script></html>")).toBe(true);
+    expect(await native.fork(sessionId, { entryId: user.id })).toMatchObject({ text: "first question", cancelled: false });
   });
 
   it("navigates the tree in place through the bridge and hands back the user text", async () => {

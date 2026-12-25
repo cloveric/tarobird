@@ -40,6 +40,14 @@ impl Adapter {
         let turn = worker.turn.get();
         let turn = turn.as_ref();
         let is_tool = matches!(kind, "tool_call" | "tool_call_update");
+        if let Some(id) = update.str_prop("messageId").filter(|_| matches!(kind, "agent_message_chunk" | "agent_thought_chunk")) {
+            if worker.stopped_message_id.get().as_deref() == Some(id) {
+                return;
+            }
+            if let Some(turn) = turn {
+                turn.message_id.set(Some(id.to_owned()));
+            }
+        }
         let usage_changed = self.keep_session_state(worker, turn, kind, update);
         let mut made_progress = false;
         if is_tool {

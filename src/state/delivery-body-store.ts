@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, open, readdir, rename, unlink } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { STATE_DIR_MODE, STATE_FILE_MODE } from "./state-permissions.js";
+import { rename } from "./rename.js";
 
 export const DeliveryBodyRefSchema = z.object({
   sha256: z.string().regex(/^[a-f0-9]{64}$/), bytes: z.number().int().positive().safe(),

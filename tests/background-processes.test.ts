@@ -35,6 +35,11 @@ describe("parseInstanceProcessGroup", () => {
     expect(byPid.has(12345)).toBe(false);
   });
 
+  it("leaves out the listing itself", () => {
+    const listing = `${PS_FIXTURE}70001 64997 64997 2000 00:00 ps -eo pid=,pgid=,ppid=,rss=,etime=,command=\n`;
+    expect(parseInstanceProcessGroup(listing, SERVICE_PID)).toEqual(parseInstanceProcessGroup(PS_FIXTURE, SERVICE_PID));
+  });
+
   it("sorts by memory and reports MB", () => {
     const group = parseInstanceProcessGroup(PS_FIXTURE, SERVICE_PID);
     expect(group[0].pid).toBe(69560);

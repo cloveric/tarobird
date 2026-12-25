@@ -219,10 +219,13 @@ fn a_card_that_cannot_be_finished_reports_the_failure() {
     local(async {
         let bot = Bot::codex();
         bot.card.finish_fails.set(true);
-        bot.says("the final engine answer");
+        bot.answer(|_| async { Ok(metered("the final engine answer", json!({ "inputTokens": 11, "outputTokens": 7, "costUsd": 0.25 }))) });
         bot.ask("hello").await;
         assert_eq!(bot.card.last(), "not delivered: the final engine answer / 结果已生成，但附件或后续内容交付失败。");
         assert_eq!(bot.obligations().await[0].state(), "delivered");
+        // Its model calls were billed.
+        let usage = bot.usage().await;
+        assert_eq!((usage.request_count, usage.total_cost_usd), (1.0, 0.25));
     });
 }
 

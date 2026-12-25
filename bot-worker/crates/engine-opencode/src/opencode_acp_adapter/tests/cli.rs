@@ -1,5 +1,5 @@
 //! Turns: configuration, events, commands, questions, steering, history.
-use tb_engine_api::errors::{EXTRA_WORKSPACES_UNSUPPORTED, STEERING_REJECTED, TURN_CANCELLED, failed_turn_usage};
+use tb_engine_api::errors::{EXTRA_WORKSPACES_UNSUPPORTED, START_FAILED, STEERING_REJECTED, TURN_CANCELLED, failed_turn_usage};
 use tb_js::AbortController;
 
 use super::*;
@@ -125,7 +125,7 @@ fn streams_thinking_tools_diffs_plan_usage_attachments_and_commands() {
 
         assert_eq!(adapter.has_received_advertised_commands(), Some(true));
         let commands = adapter.advertised_commands().unwrap();
-        assert_eq!(commands.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["review", "init"]);
+        assert_eq!(commands.iter().take(3).map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["review", "init", "goal"]);
         let context = adapter.get_context_usage("ses_1", None, true).await.unwrap();
         assert_eq!(json!(context), json!({ "pressureTokens": 12000, "contextWindow": 200_000 }));
         adapter.destroy().await.unwrap();
@@ -184,10 +184,50 @@ fn shows_permissions_and_forms_as_questions() {
             }] })
             );
         }
+        let (handler, _) = approver(|_| ApprovalDecision::Deny);
+        let events = Events::default();
+        let input = UserMessageInput { on_approval_request: Some(handler), locale: Some(Locale::Zh), ..events.message("[PERMISSION] [ENDS]") };
+        let declined = ask(&adapter, &id, input).await;
+        assert_eq!(declined, "已拒绝执行该操作，OpenCode 已停止本轮。");
+        expect(events.all().last(), json!({ "type": "result", "text": declined }));
         // Nobody to ask: refused, and the form declined.
         assert!(say(&adapter, &id, "[PERMISSION]").await.contains("perm=reject"));
         assert_eq!(say(&adapter, &id, "[QUESTION]").await, r#"elicit={"action":"decline"}"#);
         adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn lists_the_files_that_write_made_without_a_diff() {
+    run(async {
+        let bot = Bot::new("writes");
+        let adapter = bot.adapter();
+        let events = Events::default();
+        seed(&adapter, events.message("[WRITES]")).await;
+        // What the overwritten file contained is not known, so it has no lines.
+        let changes: Vec<_> = events.of("tool_result").iter().map(|event| event["changes"].clone()).collect();
+        let expected = [json!([{ "path": "/w/new.txt", "diff": "@@ -0,0 +1,1 @@\n+a" }]), json!([{ "path": "/w/old.txt", "diff": "" }])];
+        assert_eq!(changes, expected);
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn says_why_opencode_did_not_start() {
+    run(async {
+        let bot = Bot::new("start-failure");
+        for (switch, limit, reason, detail) in [
+            (("MOCK_START_FAILURE", "exit"), 20_000, "failed", "Error: EACCES: permission denied, mkdir '/srv/data/opencode'"),
+            (("MOCK_START_FAILURE", "refuse"), 20_000, "failed", "unable to open database file"),
+            (("MOCK_HANG_INITIALIZE", "1"), 1_000, "silent", "1"),
+        ] {
+            let adapter = bot.with(OpenCodeAcpAdapterOptions { child_env: bot.env(&[switch]), initialize_timeout_ms: Some(limit), ..bot.options() });
+            let error = refusal(&adapter, "ses_known", message("hi")).await;
+            adapter.destroy().await.unwrap();
+            let told = |key: &str| error.get_str(key).unwrap();
+            assert!(error.is(START_FAILED), "{error}");
+            assert_eq!((told("engineName").as_str(), told("reason").as_str(), told("detail").as_str()), ("OpenCode", reason, detail));
+        }
     });
 }
 
@@ -331,6 +371,177 @@ fn handles_commands_goals_default_models_and_wakes() {
         let done = json!({ "type": "scope_status", "status": "done" });
         let own = events.of("scoped").into_iter().filter(|event| event.pointer("/scope/id") == child.pointer("/scope/id"));
         assert_eq!(own.filter(|event| event.get("event") == Some(&done)).count(), 1);
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn keeps_private_instructions_out_of_commands_and_answers_every_goal_command() {
+    run(async {
+        let bot = Bot::new("goal");
+        let notes = bot.dir.write("notes.txt", "FILE_TEXT");
+        let secret = |text: &str, locale| UserMessageInput {
+            locale: Some(locale),
+            instructions: Some("SECRET_RULES".to_owned()),
+            turn_instructions: Some("SECRET_TURN".to_owned()),
+            files: vec![notes.clone()],
+            ..message(text)
+        };
+        let goal = async |adapter: &OpenCodeAcpAdapter, id: &str, text: &str, locale| {
+            let events = Events::default();
+            let answer = ask(adapter, id, UserMessageInput { on_engine_event: Some(events.sink()), ..secret(text, locale) }).await;
+            assert!(!answer.contains("SECRET"), "{answer}");
+            let kinds: Vec<String> = events.all().iter().map(|event| event.str_prop("type").unwrap().to_owned()).collect();
+            assert_eq!(kinds, ["assistant_text", "result"]);
+            answer
+        };
+        let adapter = bot.adapter();
+        let id = seed(&adapter, message("hello")).await;
+        assert_eq!(goal(&adapter, &id, "/goal clear", Locale::Zh).await, "当前没有设置 OpenCode 目标，无需清除。");
+        assert_eq!(goal(&adapter, &id, "/goal pause", Locale::En).await, "No OpenCode goal is active, so there is nothing to pause.");
+        assert_eq!(goal(&adapter, &id, "/goal resume", Locale::Ja).await, "一時停止中の OpenCode 目標がないため、再開できません。");
+        let long = "x".repeat(4001);
+        let refused = goal(&adapter, &id, &format!("/goal {long}"), Locale::En).await;
+        assert_eq!(refused, "An OpenCode goal can have at most 4000 characters and this one has 4001, so it was not set. Shorten it and try again.");
+        assert!(goal(&adapter, &id, "/goal", Locale::En).await.contains("No active OpenCode goal"));
+        assert_eq!(goal(&adapter, &id, "/goal Ship it", Locale::Zh).await, "已启动 OpenCode 目标：Ship it");
+        assert_eq!(goal(&adapter, &id, "/goal Ship that", Locale::En).await, "Started OpenCode goal: Ship that");
+        assert_eq!(goal(&adapter, &id, "/goal pause", Locale::En).await, "Paused OpenCode goal: Ship that");
+
+        // A new process does not know the goal; OpenCode tells it for a bare /goal.
+        adapter.destroy().await.unwrap();
+        let adapter = bot.adapter();
+        assert_eq!(goal(&adapter, &id, "/goal status", Locale::En).await, "Goal: Ship that\nStatus: paused (Paused by the user)");
+        assert_eq!(goal(&adapter, &id, "/goal resume", Locale::En).await, "Resumed OpenCode goal: Ship that");
+        assert_eq!(goal(&adapter, &id, "/goal clear", Locale::En).await, "Cleared the OpenCode goal.");
+        assert!(goal(&adapter, &id, "/goal", Locale::En).await.contains("No active OpenCode goal"));
+        let told: Vec<Value> = bot.dir.read("goals.log").lines().map(|line| tb_js::json::parse(line).unwrap()).collect();
+        assert_eq!(told, ["clear", "pause", "resume", &long, "Ship it", "Ship that", "pause", "", "resume", "clear"]);
+
+        // Other commands take none of it either; the model still gets it.
+        let shown = ask(&adapter, &id, secret("/nosuch [SHOW_PROMPT]", Locale::En)).await;
+        let blocks = tb_js::json::parse(&shown).unwrap();
+        let context = |block: &Value| {
+            assert_eq!(block.prop("annotations"), Some(&json!({ "audience": ["assistant"] })));
+            block.str_prop("text").unwrap().to_owned()
+        };
+        assert_eq!(blocks[0], json!({ "type": "text", "text": "/nosuch [SHOW_PROMPT]" }));
+        let rules = context(&blocks[1]);
+        assert!(rules.starts_with("<system_instructions>\nSECRET_RULES\n</system_instructions>\n\n") && rules.contains("SECRET_TURN"), "{rules}");
+        assert!(rules.ends_with(&format!("\n\nAttached files:\n- {notes}")), "{rules}");
+        assert_eq!(context(&blocks[2]), format!("[{}]\nFILE_TEXT", tb_engine_kit::paths::path_to_file_url(&notes)));
+        assert_eq!(blocks.as_array().unwrap().len(), 3);
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn shows_a_commands_answer_in_its_own_turn_and_stops_the_command() {
+    run(async {
+        let bot = Bot::new("command");
+        let child_env = bot.env(&[("MOCK_CHILD_UPDATES", "1")]);
+        let adapter = bot.with(OpenCodeAcpAdapterOptions { child_env, wake_quiet_ms: Some(40), ..bot.options() });
+        let events = Events::default();
+        let session = adapter.create_session(1).await.unwrap();
+        let greet = UserMessageInput { instructions: Some("rules".to_owned()), ..events.message("/greet") };
+        let greeted = adapter.send_user_message(&session, greet).await.unwrap();
+        assert_eq!(greeted.text, "Hello there");
+        let id = greeted.session_id.unwrap();
+        // The command works in a child session, which wakes the parent when it has ended.
+        assert_eq!(ask(&adapter, &id, events.message("/delegate")).await, "the child said KIWI");
+        let child = &tasks(&adapter, &id).await[0];
+        assert_eq!((child.label.as_str(), child.status), ("a command", TaskStatus::Done));
+
+        let stop = AbortController::new();
+        let running = begin(&adapter, &id, UserMessageInput { abort_signal: Some(stop.signal()), ..events.message("/forever") });
+        sleep(300).await;
+        let stopped_at = tokio::time::Instant::now();
+        stop.abort();
+        assert!(running.await.unwrap_err().is(TURN_CANCELLED));
+        assert!(stopped_at.elapsed() < Duration::from_secs(1));
+        until("the closed session", || {
+            let sessions = tb_js::json::parse(&bot.dir.read("mock-sessions.json")).unwrap_or_default();
+            sessions.arr_prop("closedSessions").is_some_and(|closed| closed.iter().any(|closed| closed == &*id))
+        })
+        .await;
+        // Its child ends in the card of the command, not in one of its own.
+        let scoped = events.of("scoped");
+        let last = scoped.last().unwrap();
+        assert_eq!(last.get("event"), Some(&json!({ "type": "scope_status", "status": "stopped" })));
+        assert_eq!(last.get("detached"), None);
+        assert!(say(&adapter, &id, "after").await.contains("echo:after"));
+        assert!(events.of("task_notification").is_empty());
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn counts_what_a_session_has_cost_once_whichever_process_reports_it() {
+    run(async {
+        let bot = Bot::new("cost");
+        let costs = async |state: &str, id: Option<&str>, texts: &[&str]| {
+            let adapter = bot.with(OpenCodeAcpAdapterOptions { usage_state_path: Some(bot.dir.path(state)), ..bot.options() });
+            let mut id = match id {
+                Some(id) => id.to_owned(),
+                None => adapter.create_session(1).await.unwrap(),
+            };
+            let mut found = Vec::new();
+            for text in texts {
+                let slow = text.contains("[SLOW]");
+                let sink: EventSink = Rc::new(move |event| {
+                    let wait = if slow && matches!(event, EngineStreamEvent::Result(_)) { 150 } else { 0 };
+                    Promise::start(async move {
+                        sleep(wait).await;
+                        Ok(())
+                    })
+                });
+                let answer = adapter.send_user_message(&id, UserMessageInput { on_engine_event: Some(sink), ..message(text) }).await.unwrap();
+                id = answer.session_id.unwrap();
+                let usage = answer.usage.unwrap();
+                assert_eq!((usage.input_tokens, usage.output_tokens), (10, 1));
+                found.push(usage.cost_usd);
+                if text.contains("[AFTER") {
+                    sleep(150).await;
+                }
+            }
+            adapter.destroy().await.unwrap();
+            (id, found)
+        };
+        let state = "opencode-session-usage.json";
+        // Work after a turn is counted with the next one.
+        let sum = |found: Vec<Option<f64>>| found.into_iter().flatten().sum::<f64>();
+        let (id, found) = costs(state, None, &["[COST 0.25]", "[COST 0.375][AFTER 0.5]", "[COST 0.75]"]).await;
+        assert_eq!(sum(found), 0.75);
+        // Also what arrives while the answer is delivered.
+        let (_, found) = costs("slow.json", None, &["[COST 0.25][AFTER 0.5][SLOW]", "[COST 0.75]"]).await;
+        assert_eq!(sum(found), 0.75);
+        let (_, found) = costs(state, Some(&id), &["[COST 1]", "[COST 1]", "[COST 1.5]"]).await;
+        assert_eq!(found, [Some(0.25), None, Some(0.5)]);
+        // Nobody knows how much of a session without a record has been counted already.
+        let (_, found) = costs("other.json", Some(&id), &["[COST 1.75]", "[COST 2]"]).await;
+        assert_eq!(found, [None, Some(0.25)]);
+    });
+}
+
+#[test]
+fn starts_opencode_again_when_the_project_denies_something_new() {
+    run(async {
+        let bot = Bot::new("deny");
+        let started = Rc::new(RefCell::new(Vec::new()));
+        let (log, spawn) = (started.clone(), spawn_engine_fn());
+        let spawn_fn: SpawnFn = Rc::new(move |command, args, options| {
+            let content = tb_js::json::parse(options.env.as_ref().unwrap().get("OPENCODE_CONFIG_CONTENT").unwrap()).unwrap();
+            log.borrow_mut().push(content.get("permissions").cloned());
+            spawn(command, args, options)
+        });
+        let adapter = bot.with(OpenCodeAcpAdapterOptions { spawn_fn: Some(spawn_fn), ..bot.options() });
+        let id = seed(&adapter, message("one")).await;
+        say(&adapter, &id, "two").await;
+        bot.dir.write("opencode.json", r#"{"permission":{"bash":"deny"}}"#);
+        assert!(say(&adapter, &id, "three").await.contains("echo:three"));
+        say(&adapter, &id, "four").await;
+        let denied = json!([{ "action": "shell", "resource": "*", "effect": "deny" }]);
+        assert_eq!(*started.borrow(), [None, Some(denied)]);
         adapter.destroy().await.unwrap();
     });
 }

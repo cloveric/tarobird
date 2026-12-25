@@ -39,7 +39,7 @@ fn ends_a_hanging_start_on_destroy_and_abort() {
                 child_env: bot.env(&[("MOCK_HANG_INITIALIZE", "1")]),
                 kill_process_tree_fn: Some(Rc::new(move |pid, grace_ms| {
                     seen.borrow_mut().push(grace_ms);
-                    drop(kill_process_tree(pid, KillOptions { grace_ms: Some(100), ..KillOptions::default() }));
+                    kill_process_tree(pid, KillOptions { grace_ms: Some(100), ..KillOptions::default() })
                 })),
                 ..bot.options()
             });
@@ -78,7 +78,7 @@ fn closes_a_starting_process_that_other_settings_replace() {
             child_env: bot.env(&[("MOCK_START_DELAY_MS", "120")]),
             kill_process_tree_fn: Some(Rc::new(move |pid, _| {
                 count.set(count.get() + 1);
-                drop(kill_process_tree(pid, KillOptions { grace_ms: Some(100), ..KillOptions::default() }));
+                kill_process_tree(pid, KillOptions { grace_ms: Some(100), ..KillOptions::default() })
             })),
             ..bot.options()
         });

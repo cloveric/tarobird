@@ -219,6 +219,9 @@ pub trait EngineAdapter {
     async fn restart_session(&self, session_id: &str, options: RestartOptions) -> Res<RestartOutcome> {
         missing(Method::RestartSession)
     }
+    /// No conversation returns to this session through its process: ends it, or
+    /// once its running work is done.
+    fn release_session(&self, session_id: &str) {}
     fn session_restart_pending(&self, session_id: &str) -> Option<Promise<()>> {
         None
     }

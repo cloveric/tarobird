@@ -350,6 +350,7 @@ pub fn decision_value(decision: &Res<ApprovalDecision>) -> Value {
     match decision {
         Err(error) => obj! { "error": error.message() },
         Ok(ApprovalDecision::Deny) => obj! { "behavior": "deny" },
+        Ok(ApprovalDecision::DenyWith(message)) => obj! { "behavior": "deny", "message": message.as_str() },
         Ok(ApprovalDecision::Allow { session, updated_input, .. }) => {
             // An answered question has no scope in the original, which is `once`.
             let scope = if *session { Some("session") } else { updated_input.is_none().then_some("once") };

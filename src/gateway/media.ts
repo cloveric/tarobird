@@ -23,7 +23,7 @@ export function gatewayMediaRuntime(runtime: CoreServiceRuntime, channel: Gatewa
       const card = (title: string, body: string, active: boolean) => ({ schema: "2.0", appTranscription: { version: 1, active, at: startedAt }, config: { update_multi: true }, body: { elements: [
         { tag: "markdown", content: `**${title}**` },
         ...(!isGeneratedVoiceFilename(path.basename(file)) ? [{ tag: "div", text: { tag: "plain_text", content: path.basename(file) } }] : []),
-        { tag: "markdown", content: body },
+        ...(body ? [{ tag: "markdown", content: body }] : []),
       ] } });
       // Status delivery is best effort; it cannot turn a successful transcription
       // into a failure or prevent cancellation when the client disconnects.
@@ -48,27 +48,28 @@ export function gatewayMediaRuntime(runtime: CoreServiceRuntime, channel: Gatewa
         }
       };
       const excerpt = (text: string) => text.length > 2000 ? `${text.slice(0, 2000)}\n\n${hostT(locale, "这里只显示前 2000 字，完整转写已交给 Bot。")}` : text;
+      const silent = () => update(hostT(locale, "未识别到语音"), options?.answersFailure ? "" : hostT(locale, "请检查录音内容后重试。"));
+      const explained = (reason: Parameters<typeof renderCoreAudioTranscriptionFailure>[1]) => options?.answersFailure ? "" : renderCoreAudioTranscriptionFailure(locale, reason);
       let text: string;
       try {
         options?.abortSignal?.throwIfAborted();
         text = await transcribe(file, options);
         options?.abortSignal?.throwIfAborted();
-        await update(hostT(locale, text.trim() ? "音频转写完成" : "未识别到语音"), excerpt(text) || hostT(locale, "请检查录音内容后重试。"));
+        await (text.trim() ? update(hostT(locale, "音频转写完成"), excerpt(text)) : silent());
       } catch (error) {
         if (error instanceof Error && error.message === "gateway_stopped") throw error;
         const partial = isPartialMediaTranscriptionError(error);
         const aborted = Boolean(options?.abortSignal?.aborted);
-        const silent = !aborted && error instanceof NoLocalSpeechError;
-        const updated = silent ? await update(hostT(locale, "未识别到语音"), hostT(locale, "请检查录音内容后重试。")) : await update(
+        const updated = !aborted && error instanceof NoLocalSpeechError ? await silent() : await update(
           hostT(locale, aborted ? "已停止转写" : partial ? "部分转写完成" : "转写未完成"),
           partial
             ? `${hostT(locale, "缺失片段")}: ${error.failedChunkNumbers.join(", ")} / ${error.totalChunks}\n\n${excerpt(error.transcript)}`
             : isCloudAsrRequiredError(error) && !aborted
-              ? renderCoreAudioTranscriptionFailure(locale, error.reason)
+              ? explained(error.reason)
               : error instanceof QingYuUnavailableError && !aborted
-                ? renderCoreAudioTranscriptionFailure(locale, "qingyu")
+                ? explained("qingyu")
               : error instanceof MissingSpeechConverterError && !aborted
-                ? renderCoreAudioTranscriptionFailure(locale, "converter")
+                ? explained("converter")
                 : hostT(locale, "原录音仍保留在对话中。"),
         );
         if (aborted && updated) stoppedCardRendered = true;

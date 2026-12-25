@@ -169,13 +169,17 @@ pub struct LocalSessionCommand {
 }
 
 /// Whether the text was one of the three commands.
-pub async fn handle_local_session_core_command(input: LocalSessionCommand) -> Res<bool> {
+pub async fn handle_local_session_core_command(mut input: LocalSessionCommand) -> Res<bool> {
+    // omp has /new and /clear only in its terminal. As a message they would reach the model, which then claims to have done it.
+    if input.engine == Engine::Omp && re!(r"^\/(?:new|clear)$", "i").test(trim(&input.message.text)) {
+        input.message.text = "/reset".to_owned();
+    }
     if !re!(r"^\/(?:reset|resume|detach)(?:@\w+)?(?:\s|$)", "i").test(trim(&input.message.text)) {
         return Ok(false);
     }
     let namespace = session_lock_namespace(&join(&[&input.state_dir, "session.json"])).await?;
     let lock = bridge_conversation_lock_id(input.message.chat_id, None, Some(&input.message.conversation_key), Some(&namespace));
-    with_bridge_turn_lock(&lock, move || async move { input.run().await }, BridgeTurnLockOptions::default()).await
+    with_bridge_turn_lock(&lock, move || async move { input.run_and_release().await }, BridgeTurnLockOptions::default()).await
 }
 
 /// The engines whose sessions the Bot's own runtime lists, with their names.
@@ -191,6 +195,23 @@ fn harness_name(engine: Engine) -> Option<&'static str> {
 }
 
 impl LocalSessionCommand {
+    /// Lets the engine end the process of a session that no conversation uses any more.
+    async fn run_and_release(&self) -> Res<bool> {
+        let before = self.session_store.find_by_conversation_key_safe(&self.message.conversation_key).await?.record;
+        let handled = self.run().await?;
+        if let Some(before) = before.map(|record| record.codex_session_id).filter(|session_id| !session_id.is_empty()) {
+            let inspected = self.session_store.inspect().await?;
+            let uses = |record: &SessionRecord| {
+                let previous = record.suspended_previous.as_ref().and_then(|previous| previous.session_id.as_ref());
+                record.codex_session_id == before || previous == Some(&before)
+            };
+            if inspected.warning.is_none() && !inspected.state.chats.iter().any(uses) {
+                self.bridge.release_session(&before);
+            }
+        }
+        Ok(handled)
+    }
+
     async fn run(&self) -> Res<bool> {
         if is_reset_command(&self.message.text) {
             self.reset().await?;

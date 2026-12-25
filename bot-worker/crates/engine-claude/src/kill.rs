@@ -1,8 +1,15 @@
 //! Ending a process tree. Tests must never signal a process of this computer,
 //! so there the call is only recorded.
 pub use tb_engine_kit::KillOptions;
+use tb_engine_kit::engine_children::EngineChildren;
 #[cfg(not(test))]
 pub use tb_engine_kit::{kill_process_tree, kill_process_tree as kill_side_tree};
+
+/// The commands of the Claude process `pid`. A test's number may belong to a
+/// real process, so there nothing is noted.
+pub fn engine_children(pid: Option<u32>) -> EngineChildren {
+    EngineChildren::new(pid.filter(|_| !cfg!(test)))
+}
 
 #[cfg(test)]
 pub use stand_in::*;

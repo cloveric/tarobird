@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CustomAcpAdapter } from "../src/codex/custom-acp-adapter.js";
-import { EngineTurnCancelledError } from "../src/codex/adapter.js";
+import { EngineTurnCancelledError, type EngineStreamEvent } from "../src/codex/adapter.js";
+import { renderCoreUserFacingError } from "../src/core/errors.js";
 import { HubCustomAgents } from "../src/hub/custom-agents.js";
 import { HubServer } from "../src/hub/server.js";
 import { customAgentsFile, probeCustomAcpAgent } from "../src/runtime/custom-acp-agents.js";
@@ -547,7 +548,9 @@ describe("custom ACP agents (#339)", () => {
       capabilities: null,
     };
 
-    const adapter1 = new CustomAcpAdapter(fullAgent, { workspacePath: root, configPath, model: "model-alpha" });
+    // The Bot's current model counts, not the one of the adapter's start.
+    const adapter1 = new CustomAcpAdapter(fullAgent, { workspacePath: root, configPath });
+    await writeFile(configPath, JSON.stringify({ approvalMode: "normal", model: "model-alpha" }), "utf8");
     let persistedSessionId = "";
     try {
       const s = await adapter1.createSession(202);
@@ -571,14 +574,53 @@ describe("custom ACP agents (#339)", () => {
     }
 
     // Restart process and resume via session/load + bypass approval mode + model-beta
-    await writeFile(configPath, JSON.stringify({ approvalMode: "bypass" }), "utf8");
-    const adapter2 = new CustomAcpAdapter(fullAgent, { workspacePath: root, configPath, model: "model-beta" });
+    await writeFile(configPath, JSON.stringify({ approvalMode: "bypass", model: "model-beta" }), "utf8");
+    const adapter2 = new CustomAcpAdapter(fullAgent, { workspacePath: root, configPath });
     try {
       const t4 = await adapter2.sendUserMessage(persistedSessionId, { text: "REQUIRE_TOOL", files: [] });
       expect(t4.text).toContain("approved:allow_once;turn=4;model=model-beta;remembered=NOVA-99");
     } finally {
       await adapter2.destroy();
     }
+  });
+
+  it("streams text without breaks, lists the changed files and says when an action was declined", async () => {
+    const editor = path.join(import.meta.dirname, "../bot-worker/crates/engine-opencode/tests/fixtures/acp-editor.cjs");
+    const adapter = new CustomAcpAdapter({ id: "editor", name: "Editor", executable: process.execPath, args: [editor] });
+    try {
+      const events: EngineStreamEvent[] = [];
+      const answer = await adapter.sendUserMessage("tarobot-1", { text: "EDIT", files: [], onEngineEvent: (event) => { events.push(event); } });
+      expect(answer.text).toBe("4418");
+      expect(events.filter((event) => event.type === "assistant_text" || event.type === "thinking")).toEqual([
+        { type: "thinking", text: "think", delta: true, sessionId: "ses" },
+        { type: "assistant_text", text: "44", delta: true, sessionId: "ses" },
+        { type: "assistant_text", text: "18", delta: true, sessionId: "ses" },
+      ]);
+      // An overwritten file is listed without lines: the agent does not tell what it contained.
+      expect(events.flatMap((event) => event.type === "tool_result" ? [event.changes] : [])).toEqual([
+        [{ path: "/w/new.txt", diff: "@@ -0,0 +1,2 @@\n+a\n+b\n\\ No newline at end of file" }],
+        [{ path: "/w/old.txt", diff: "" }],
+        [{ path: "/w/more.txt", diff: "@@ -1,1 +1,1 @@\n-one\n+two" }],
+        undefined,
+      ]);
+      const declined = await adapter.sendUserMessage("ses", { text: "DELETE", files: [], locale: "zh", onApprovalRequest: async () => ({ behavior: "deny" }) });
+      expect(declined.text).toBe("I will delete it.\n\n已拒绝执行该操作，Editor 已停止本轮。");
+    } finally {
+      await adapter.destroy();
+    }
+  });
+
+  it("says why an agent did not start", async () => {
+    const editor = path.join(import.meta.dirname, "../bot-worker/crates/engine-opencode/tests/fixtures/acp-editor.cjs");
+    const failure = async (executable: string, args: string[]) => {
+      const adapter = new CustomAcpAdapter({ id: "editor", name: "Editor", executable, args });
+      const error = await adapter.sendUserMessage("tarobot-1", { text: "hi", files: [] }).then(() => undefined, (reason: unknown) => reason);
+      await adapter.destroy();
+      return renderCoreUserFacingError(error, "engine", "zh");
+    };
+    expect(await failure("/srv/tools/gone-agent", [])).toBe("错误：无法启动引擎，主机上找不到 Editor 的程序“gone-agent”，它可能已被移动或卸载。请在主机上恢复该程序，或用新的启动命令重新添加后重试。");
+    expect(await failure(process.execPath, [editor, "crash"])).toBe("错误：无法启动引擎，Editor 启动失败。请在主机上检查该程序后重试，原会话已保留。\n程序说明：`Error: ENOTDIR: not a directory, mkdir 'log'`");
+    expect(await failure(process.execPath, [editor, "refuse"])).toBe("错误：无法启动引擎，Editor 启动失败。请在主机上检查该程序后重试，原会话已保留。\n程序说明：`unable to open database file`");
   });
 
   it("exposes customAgents in catalog only when opted-in and enforces availability on Bot creation", async () => {

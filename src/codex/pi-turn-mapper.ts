@@ -1,6 +1,7 @@
 import { open, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type { AdapterUsage, EngineStreamEvent } from "./adapter.js";
+import { withoutPrivateInstructions } from "./turn-instructions.js";
 import { engineRetryReason } from "./turn-retry.js";
 import { hostT } from "../locales/index.js";
 import type { Locale } from "../runtime/locale.js";
@@ -429,6 +430,31 @@ export function piDialogResponse(
 export const isPiDialog = (request: PiExtensionUiRequest): boolean =>
   request.method === "select" || request.method === "confirm" || request.method === "input" || request.method === "editor";
 
+/** What a message says to the owner: never what the Host put before the text they sent. */
+const shownText = (message: PiMessage | undefined): string =>
+  message?.role === "user" ? withoutPrivateInstructions(piMessageText(message)) : piMessageText(message);
+
+/** An entry or message for a file that leaves the Host, without what the Host put before the text the owner sent. */
+export function piEntryAsSent<T extends { message?: PiMessage }>(entry: T): T {
+  const message = entry.message;
+  if (message?.role !== "user") return entry;
+  const content: unknown = message.content;
+  const sent = typeof content === "string" ? withoutPrivateInstructions(content)
+    : Array.isArray(content) ? content.map((part: { type?: unknown; text?: unknown } | null) =>
+      part?.type === "text" && typeof part.text === "string" ? { ...part, text: withoutPrivateInstructions(part.text) } : part) : content;
+  return { ...entry, message: { ...message, content: sent } };
+}
+
+/** The page Pi's HTML export wrote, with every message as it was sent. Pi keeps the session in it as base64 JSON. */
+export function piExportAsSent(html: string): string {
+  return html.replace(/(<script id="session-data" type="application\/json">)([A-Za-z0-9+/=]+)(?=<\/script>)/, (all, open: string, data: string) => {
+    try {
+      const session = JSON.parse(Buffer.from(data, "base64").toString("utf8")) as { entries: Array<{ message?: PiMessage }> };
+      return open + Buffer.from(JSON.stringify({ ...session, entries: session.entries.map(piEntryAsSent) })).toString("base64");
+    } catch { return all; }
+  });
+}
+
 /** A reply that failed or was cut off and carries no text is still listed by Pi's tree (tree-selector.ts:347-357); say how it ended. */
 function failedReplyPreview(message: PiMessage): string {
   if (message.role !== "assistant") return "";
@@ -442,7 +468,7 @@ function entryPreview(node: PiSessionTreeNode, limit = 160): string {
   const entry = node.entry;
   const message = entry.message as (PiMessage & { command?: unknown }) | undefined;
   const raw = message?.role === "bashExecution" && typeof message.command === "string" ? `!${message.command}`
-    : message ? piMessageText(message) || failedReplyPreview(message)
+    : message ? shownText(message) || failedReplyPreview(message)
     : typeof entry.summary === "string" ? entry.summary
       : entry.type === "model_change" ? `${String(entry.provider ?? "")}/${String(entry.modelId ?? "")}`
         : entry.type === "thinking_level_change" ? String(entry.thinkingLevel ?? "")
@@ -486,7 +512,7 @@ export function piUserEntryText(tree: PiSessionTreeNode[], entryId: string): str
   const stack = [...tree];
   while (stack.length) {
     const node = stack.pop()!;
-    if (node.entry?.id === entryId) return node.entry.message?.role === "user" ? piMessageText(node.entry.message) : undefined;
+    if (node.entry?.id === entryId) return node.entry.message?.role === "user" ? shownText(node.entry.message) : undefined;
     stack.push(...node.children);
   }
   return;

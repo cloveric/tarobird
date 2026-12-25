@@ -26,3 +26,13 @@ pub fn prepend_private_turn_instructions(text: &str, instructions: Option<&str>)
         None => text.to_owned(),
     }
 }
+
+/// The message as it was sent, without the private blocks the Host put before it.
+pub fn without_private_instructions(text: &str) -> &str {
+    without_block(without_block(text, "private_bridge_instructions"), "private_bridge_turn_instructions")
+}
+
+fn without_block<'a>(text: &'a str, tag: &str) -> &'a str {
+    let block = text.strip_prefix(&format!("<{tag}>\n")).and_then(|block| block.split_once(&format!("\n</{tag}>")));
+    block.map_or(text, |(_, after)| after.strip_prefix("\n\n").unwrap_or(after))
+}

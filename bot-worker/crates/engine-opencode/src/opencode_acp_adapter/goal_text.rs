@@ -2,6 +2,7 @@
 //! a command without any text. These sentences are literals in the original.
 use tb_engine_api::Locale;
 use tb_js::json::number_text;
+use tb_js::re;
 
 use super::types::{GoalAction, GoalState};
 
@@ -14,6 +15,60 @@ pub fn mode_confirmation(plan: bool, locale: Option<Locale>) -> &'static str {
         (false, Some(Locale::Ja)) => "Build モードに切り替えました。",
         (false, _) => "Switched to Build mode.",
     }
+}
+
+/// What OpenCode's refusal of a goal command means; `None` when it is another
+/// error.
+pub fn format_goal_refusal(detail: &str, locale: Option<Locale>) -> Option<String> {
+    let texts = if re!(r"No goal is set\.").test(detail) {
+        [
+            "当前没有设置 OpenCode 目标，无需清除。",
+            "OpenCode の目標は設定されていないため、クリアするものはありません。",
+            "No OpenCode goal is set, so there is nothing to clear.",
+        ]
+    } else if re!(r"No active goal to pause\.").test(detail) {
+        [
+            "当前没有进行中的 OpenCode 目标，无法暂停。",
+            "進行中の OpenCode 目標がないため、一時停止できません。",
+            "No OpenCode goal is active, so there is nothing to pause.",
+        ]
+    } else if re!(r"No paused goal to resume\.").test(detail) {
+        [
+            "当前没有已暂停的 OpenCode 目标，无法恢复。",
+            "一時停止中の OpenCode 目標がないため、再開できません。",
+            "No OpenCode goal is paused, so there is nothing to resume.",
+        ]
+    } else {
+        let limit = re!(r"A goal objective is limited to (\d+) characters \(got (\d+)\)").exec(detail)?;
+        let (most, got) = (limit.at(1), limit.at(2));
+        return Some(match locale {
+            Some(Locale::Zh) => format!("OpenCode 目标最多 {most} 个字符，这次有 {got} 个，目标未设置。请缩短后重试。"),
+            Some(Locale::Ja) => {
+                format!("OpenCode の目標は {most} 文字までです（今回は {got} 文字）。目標は設定されていません。短くしてからもう一度お試しください。")
+            }
+            _ => format!("An OpenCode goal can have at most {most} characters and this one has {got}, so it was not set. Shorten it and try again."),
+        });
+    };
+    let [zh, ja, en] = texts;
+    Some(
+        match locale {
+            Some(Locale::Zh) => zh,
+            Some(Locale::Ja) => ja,
+            _ => en,
+        }
+        .to_owned(),
+    )
+}
+
+/// The goal in OpenCode's refusal of a bare `/goal`.
+pub fn told_goal(detail: &str) -> Option<GoalState> {
+    let found = re!(r"Goal (active|paused|achieved): ([\s\S]+)\nUsage: \/goal").exec(detail)?;
+    let (objective, reason) = match found.at(2).rsplit_once('\n') {
+        Some((objective, reason)) => (objective, Some(reason).filter(|reason| !reason.is_empty()).map(str::to_owned)),
+        None => (found.at(2), None),
+    };
+    let status = if found.at(1) == "achieved" { "complete" } else { found.at(1) };
+    Some(GoalState { objective: objective.to_owned(), status: status.to_owned(), reason, ..GoalState::default() })
 }
 
 pub fn format_goal_status(goal: Option<&GoalState>, locale: Option<Locale>) -> String {

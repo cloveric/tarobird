@@ -175,7 +175,7 @@ const etimes = ["00:01", "1:02:03", "2-03:04:05", "2-04:05", "x", "", "5", " 01:
 const groups: unknown[] = [];
 for (let round = 0; round < 150; round++) {
   const count = 3 + random(12), rows: string[] = [];
-  for (let pid = 1; pid <= count; pid++) rows.push(`${pick(["", "  "])}${pid * 10} ${pick([50, 50, 50, 60])} ${random(count + 1) * 10} ${random(900_000)} ${pick(["00:10", "05:00", "1-00:00:00", "bad", "01:00:00"])} ${pick(["node worker.js", "sh -c x", "x".repeat(130), "汉字 ".repeat(50), "tail ", "\u3000wide"])}`);
+  for (let pid = 1; pid <= count; pid++) rows.push(`${pick(["", "  "])}${pid * 10} ${pick([50, 50, 50, 60])} ${random(count + 1) * 10} ${random(900_000)} ${pick(["00:10", "05:00", "1-00:00:00", "bad", "01:00:00"])} ${pick(["node worker.js", "sh -c x", "x".repeat(130), "汉字 ".repeat(50), "tail ", "\u3000wide", "ps -eo pid=,pgid=,ppid=,rss=,etime=,command="])}`);
   const output = [...rows, pick(["", "garbage", "10 50 1"])].join("\n"), service = (1 + random(count + 1)) * 10;
   groups.push([output, service, parseInstanceProcessGroup(output, service)]);
 }

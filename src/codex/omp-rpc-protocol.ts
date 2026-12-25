@@ -205,7 +205,7 @@ export type OmpExtensionUiResponse =
   | { type: "extension_ui_response"; id: string; confirmed: boolean }
   | { type: "extension_ui_response"; id: string; cancelled: true; timedOut?: boolean }
   | { type: "extension_ui_response"; id: string; answers: Array<{ id: string; selectedOptions: string[]; customInput?: string }> }
-  | { type: "extension_ui_response"; id: string; data: Record<string, string | number | string[]> };
+  | { type: "extension_ui_response"; id: string; data: Record<string, string | number | boolean | string[]> };
 
 export interface OmpHostToolDefinition {
   name: string;

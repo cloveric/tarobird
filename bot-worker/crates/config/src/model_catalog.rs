@@ -176,7 +176,7 @@ pub async fn read_model_catalog(
             Ok(ModelCatalogRead::listed(default_choice(&result.models, result.default_model.as_deref()), result.models.iter().cloned(), result.status))
         }
         Engine::Omp => {
-            let result = discover_omp_models(&sources.omp, env, cwd, options.reread).await?;
+            let result = discover_omp_models(&sources.omp, env, cwd, options.reread, None).await?;
             Ok(ModelCatalogRead::listed(default_choice(&result.models, result.default_model.as_deref()), result.models.iter().cloned(), result.status))
         }
         Engine::Opencode => {

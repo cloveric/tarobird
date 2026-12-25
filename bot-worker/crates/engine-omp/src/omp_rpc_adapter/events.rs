@@ -171,7 +171,12 @@ impl OmpRpcAdapter {
                 }
             }
             "message_end" if message_role() == Some("assistant") => {
-                let (Some(turn), Some(message)) = (turn, event.prop("message")) else { return };
+                let Some(message) = event.prop("message") else { return };
+                if let Some(watcher) = worker.unsettled_watcher() {
+                    let failed = message.str_prop("stopReason") == Some("error");
+                    *watcher.failure.borrow_mut() = message.str_prop("errorMessage").filter(|_| failed).map(str::to_owned);
+                }
+                let Some(turn) = turn else { return };
                 let text = extract_message_text(message);
                 if !text.is_empty() {
                     if turn.had_live_split.get() {

@@ -677,7 +677,7 @@ impl GatewayChannel {
             }
         }
         self.deliver(incoming).await?;
-        let outcome = scope.and_then(|scope| scope.turn_outcome.borrow().clone());
+        let outcome = scope.and_then(|scope| scope.turn_outcome.borrow().clone()).filter(|outcome| !outcome.is_null());
         Ok(outcome.map_or(Value::Null, |outcome| obj! { "turnOutcome": outcome }))
     }
 

@@ -3,6 +3,7 @@ import { Check, Clock3, CircleAlert } from "lucide-react";
 import type { CardElement, Message } from "../../src/client-protocol/index.js";
 import type { QueueNoticeData } from "../../src/client-protocol/queue-notice.js";
 import type { HubConnection } from "./connection.js";
+import { isBotOnline } from "./bot-online.js";
 import { RuntimeHostActiveContext } from "./RuntimeHost.js";
 import { t, useLocale } from "./i18n.js";
 import "./queue-notice.css";
@@ -12,7 +13,7 @@ export function QueueNotice({ notice, message, connection, act, error, detail }:
   const labelId = useId();
   const state = useSyncExternalStore(notify => connection.subscribe(notify), () => connection.state);
   const queued = notice.state === "queued" && message.status !== "error";
-  const offline = state.status !== "online" || !state.bots.find(bot => bot.id === message.authorId)?.online;
+  const offline = !isBotOnline(state, message.authorId);
   const [pending, setPending] = useState(false), [expired, setExpired] = useState(false);
   const busy = useRef(false), epoch = useRef(0);
   useEffect(() => { ++epoch.current; busy.current = false; setPending(false); setExpired(false); return () => { ++epoch.current; }; }, [message.id, queued, offline, hostActive]);

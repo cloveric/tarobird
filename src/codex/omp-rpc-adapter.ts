@@ -3,7 +3,7 @@ import { literalCommandOutput } from "./literal-command-output.js";
 import type { RunPlanItem } from "../client-protocol/run-plan.js";
 import { hostT } from "../locales/index.js";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -35,7 +35,7 @@ import {
   openOmpBridgeEndpoint, resolveOmpBridgeExtensionPath,
   type OmpBridgeApproveRequest, type OmpBridgeConnection, type OmpBridgeEndpoint,
 } from "./omp-bridge-host.js";
-import { parseOmpFormRequest } from "./omp-form.js";
+import { ompFieldAnswer, parseOmpFormRequest } from "./omp-form.js";
 import { OmpSessionStore } from "./omp-session-store.js";
 import { OmpRpcClient, OmpRpcCommandError, type OmpLaunchSpec, type OmpSpawn } from "./omp-rpc-client.js";
 import { ompExtensionUiNeedsResponse } from "./omp-rpc-protocol.js";
@@ -86,6 +86,11 @@ interface GoalWatcher {
   resolve: (response: CodexThreadGoalResponse) => void;
   reject: (error: Error) => void;
   settled: boolean;
+  /** Frames before the goal was set or resumed are about an earlier one. */
+  started: boolean;
+  goal?: CodexThreadGoal | null;
+  /** Why the last answer of the model failed. */
+  failure?: string;
 }
 
 interface PendingSteer {
@@ -153,6 +158,8 @@ interface OmpWorker {
   readonly workspaceIdentity: string;
   /** Exact `--add-dir` folders this process was started with, as JSON. */
   readonly extraWorkspaces: string;
+  /** Started with OMP_GOAL_CONFIG. */
+  readonly pursuesGoals: boolean;
   /** Message turns that hold this worker, from acquisition on. `activeTurn` is only set later. */
   messageTurns: number;
   readonly client: OmpRpcClient;
@@ -219,6 +226,14 @@ function interruptedTurnError(turn: ActiveOmpTurn): Error {
   return turn.timedOut ? new Error(turn.timedOut) : abortError("Turn aborted");
 }
 
+/**
+ * omp goes on with a goal by itself only when this setting names RPC hosts. Only the process that works on a goal gets
+ * it: any other that opens a session with an unfinished goal must not start working. The owner's settings stay as they are.
+ */
+const OMP_GOAL_CONFIG = "goal:\n  continuationModes: [interactive, rpc]\n";
+const OMP_GOAL_WAIT_MS = 50;
+const OMP_GOAL_BLOCKED = "This OMP session still has work in the background. Send /goal again when it has finished";
+const OMP_SESSION_IN_USE = "This OMP session is still working in another conversation. Send the message again when it has finished";
 const OMP_FOLDERS_IN_USE = "This OMP session is still working with other project folders. Send the message again when it has finished";
 
 function destroyedError(): Error {
@@ -701,6 +716,15 @@ export class OmpRpcAdapter implements CodexAdapter {
     await this.closeWorker(worker);
   }
 
+  /** Two processes cannot keep one session file: omp moves the second one to a new file. An idle holder gives it up first. */
+  private async releaseSessionFile(sessionKey: string, file: string): Promise<void> {
+    for (const worker of [...this.workers.values()]) {
+      if (worker.sessionKey === sessionKey || worker.closed || !worker.state.sessionFile || path.resolve(worker.state.sessionFile) !== path.resolve(file)) continue;
+      if (this.workerInUse(worker)) throw new Error(OMP_SESSION_IN_USE);
+      await this.closeWorker(worker);
+    }
+  }
+
   private workerInUse(worker: OmpWorker): boolean {
     return worker.messageTurns > 0 || !!worker.activeTurn || !!worker.goalWatcher || hasPendingAside(worker) || worker.pendingUi.size > 0
       || [...worker.subagents.values()].some(sub => sub.status === "running");
@@ -747,6 +771,8 @@ export class OmpRpcAdapter implements CodexAdapter {
     conversationKey?: string,
     /** A message turn states its exact folders ([] for none). Other callers keep the running process. */
     extraWorkspaces?: readonly string[],
+    /** Set for a goal: a process started by this call has these folders and goes on with the goal by itself. */
+    goalFolders?: readonly string[],
   ): Promise<OmpWorker> {
     if (this.destroyed) throw destroyedError();
     throwIfAborted(signal);
@@ -781,6 +807,7 @@ export class OmpRpcAdapter implements CodexAdapter {
       return acquired(worker);
     }
 
+    const folders = extraWorkspaces ?? goalFolders ?? [];
     const work = (async (): Promise<OmpWorker> => {
       const startSignal = waitSignal;
       let workerRef: OmpWorker | undefined;
@@ -810,7 +837,7 @@ export class OmpRpcAdapter implements CodexAdapter {
         await untilAborted(mkdir(sessionDir, { recursive: true }), startSignal);
         assertRunning();
 
-        const extraArgs: string[] = (extraWorkspaces ?? []).map(folder => `--add-dir=${folder}`);
+        const extraArgs: string[] = folders.map(folder => `--add-dir=${folder}`);
         let env: NodeJS.ProcessEnv = { ...this.options.childEnv };
 
         // Resolve conversation-scoped persisted speed tier (with Bot-default fallback).
@@ -827,6 +854,12 @@ export class OmpRpcAdapter implements CodexAdapter {
         const launchTier = sessionRec?.serviceTier ?? convRec?.serviceTier ?? botDefaultTier;
         if (launchTier) {
           extraArgs.push(`--service-tier=${launchTier === "default" ? "none" : launchTier}`);
+        }
+        assertRunning();
+        if (goalFolders) {
+          const goalConfig = path.join(this.store.rootDir, "goal.yml");
+          await untilAborted(writeFile(goalConfig, OMP_GOAL_CONFIG, { mode: 0o600 }), startSignal);
+          extraArgs.push("--config", goalConfig);
         }
         assertRunning();
 
@@ -884,7 +917,8 @@ export class OmpRpcAdapter implements CodexAdapter {
           sessionDir,
           cwd,
           workspaceIdentity,
-          extraWorkspaces: JSON.stringify(extraWorkspaces ?? []),
+          extraWorkspaces: JSON.stringify(folders),
+          pursuesGoals: !!goalFolders,
           messageTurns: 0,
           client,
           ...(endpoint ? { endpoint } : {}),
@@ -919,6 +953,8 @@ export class OmpRpcAdapter implements CodexAdapter {
 
         // Keep the worker on the requested file or the conversation's own directory.
         const boundPath = await untilAborted(this.store.resolvePersistedSessionFile(sessionKey), startSignal);
+        assertRunning();
+        if (boundPath) await this.releaseSessionFile(sessionKey, boundPath);
         assertRunning();
         const binding = await untilAborted(boundPath ? client.switchSession(boundPath) : client.openSession(sessionDir), startSignal);
         assertRunning();
@@ -1583,7 +1619,7 @@ export class OmpRpcAdapter implements CodexAdapter {
       }
       input.abortSignal?.addEventListener("abort", onAbort, { once: true });
 
-      void worker.client.prompt(promptText, images.length > 0 ? images : undefined, undefined, promptId).then(
+      void worker.client.prompt(promptText, images.length > 0 ? images : undefined, worker.goalWatcher ? "steer" : undefined, promptId).then(
         ({ data }) => {
           // Synchronous local slash command completed without invoking agent.
           if (data?.agentInvoked === false && !turn.settled && !turn.finalizing) {
@@ -2438,6 +2474,30 @@ export class OmpRpcAdapter implements CodexAdapter {
     return { goal: toCodexThreadGoal(sessionId, res.goal, res.state), sessionId };
   }
 
+  /** The process of a goal is started for it. One that was started for messages makes room when it has nothing to do. */
+  private async goalWorker(sessionId: string, workspaceOverride?: string, signal?: AbortSignal): Promise<OmpWorker> {
+    let folders: string[] = [];
+    for (;;) {
+      const worker = await this.getOrStartWorker(sessionId, workspaceOverride, signal, undefined, undefined, folders);
+      while (!worker.closed && (worker.activeTurn || worker.messageTurns > 0)) {
+        await new Promise(resolve => setTimeout(resolve, OMP_GOAL_WAIT_MS));
+        if (this.destroyed) throw destroyedError();
+        throwIfAborted(signal, "Goal watch aborted");
+      }
+      if (worker.closed) continue;
+      // omp goes on with an active goal as soon as such a process opens the session, before anyone listens.
+      const left = await worker.client.goal("get");
+      if (toCodexThreadGoal(sessionId, left.goal, left.state)?.status === "active") {
+        if (worker.pursuesGoals) await worker.client.abortAndRestoreQueue().catch(() => undefined);
+        await worker.client.goal("pause").catch(() => undefined);
+      }
+      if (worker.pursuesGoals) return worker;
+      if (this.workerInUse(worker)) throw new Error(OMP_GOAL_BLOCKED);
+      folders = JSON.parse(worker.extraWorkspaces) as string[];
+      await this.closeWorker(worker);
+    }
+  }
+
   async watchThreadGoal(sessionId: string, input: {
     isCurrentSession?: () => boolean | Promise<boolean>;
     mode?: "replace" | "resume" | "observe";
@@ -2450,7 +2510,10 @@ export class OmpRpcAdapter implements CodexAdapter {
   }): Promise<CodexThreadGoalResponse> {
     if (this.destroyed) throw destroyedError();
     throwIfAborted(input.abortSignal, "Goal watch aborted");
-    const worker = await this.getOrStartWorker(sessionId, input.workspaceOverride, input.abortSignal);
+    const observes = input.mode === "observe";
+    const worker = observes
+      ? await this.getOrStartWorker(sessionId, input.workspaceOverride, input.abortSignal)
+      : await this.goalWorker(sessionId, input.workspaceOverride, input.abortSignal);
     if (this.destroyed || worker.closed) throw destroyedError();
     throwIfAborted(input.abortSignal, "Goal watch aborted");
     const runtime = await this.loadRuntimeConfig();
@@ -2461,67 +2524,85 @@ export class OmpRpcAdapter implements CodexAdapter {
     if (this.destroyed || worker.closed) throw destroyedError();
     throwIfAborted(input.abortSignal, "Goal watch aborted");
 
-    if (input.mode === "replace" || input.mode === undefined) {
-      await worker.client.goal("drop").catch(() => undefined);
-      await worker.client.goal("create", {
-        objective: input.objective,
-        ...(typeof input.tokenBudget === "number" && input.tokenBudget > 0 ? { token_budget: Math.round(input.tokenBudget) } : {}),
-      });
-    } else if (input.mode === "resume") {
-      await worker.client.goal("resume");
-    }
-    throwIfAborted(input.abortSignal, "Goal watch aborted");
-
-    const current = await worker.client.goal("get");
-    const unwrapped = unwrapOmpGoal(current.goal, current.state);
-    const mapped = toCodexThreadGoal(sessionId, current.goal, current.state);
-    worker.lastGoal = unwrapped.record;
-    await input.onEngineEvent?.({ type: "session", sessionId });
-
-    if (!mapped || mapped.status !== "active") {
-      return { goal: mapped, sessionId };
-    }
-    // Upstream omp only auto-continues RPC goals when goal.continuationModes includes "rpc".
-    // Surface disabled RPC continuation explicitly instead of hanging forever.
-    if (unwrapped.enabled === false && input.mode !== "observe") {
-      const detail = unwrapped.reason ? ` (${unwrapped.reason})` : "";
-      throw new OmpRpcCommandError(
-        "goal",
-        `omp RPC goal auto-continuation is disabled${detail}. Add "rpc" to goal.continuationModes in your omp config to run autonomous goals.`,
-        "goal_continuation_disabled",
+    let resolve!: GoalWatcher["resolve"], reject!: GoalWatcher["reject"];
+    const outcome = new Promise<CodexThreadGoalResponse>((done, failed) => { resolve = done; reject = failed; });
+    const watcher: GoalWatcher = {
+      abortSignal: input.abortSignal,
+      onEngineEvent: input.onEngineEvent,
+      onApprovalRequest: input.onApprovalRequest,
+      resolve,
+      reject,
+      settled: false,
+      started: false,
+    };
+    const onAbort = () => {
+      if (watcher.settled) return;
+      watcher.settled = true;
+      if (worker.goalWatcher === watcher) worker.goalWatcher = undefined;
+      void worker.client.abortAndRestoreQueue().catch(() => worker.client.abort().catch(() => undefined));
+      void worker.client.goal("pause").then(
+        res => resolve({ goal: toCodexThreadGoal(sessionId, res.goal, res.state), sessionId }),
+        () => resolve({ goal: watcher.goal?.status === "active" ? { ...watcher.goal, status: "paused" } : watcher.goal ?? null, sessionId }),
       );
-    }
-
-    if (input.abortSignal?.aborted) {
-      const paused = await worker.client.goal("pause").catch(() => undefined);
-      return { goal: paused ? toCodexThreadGoal(sessionId, paused.goal, paused.state) : { ...mapped, status: "paused" }, sessionId };
-    }
-
-    return new Promise<CodexThreadGoalResponse>((resolve, reject) => {
-      const watcher: GoalWatcher = {
-        abortSignal: input.abortSignal,
-        onEngineEvent: input.onEngineEvent,
-        onApprovalRequest: input.onApprovalRequest,
-        resolve,
-        reject,
-        settled: false,
-      };
-      worker.goalWatcher = watcher;
-      const onAbort = () => {
-        if (watcher.settled) return;
-        watcher.settled = true;
-        if (worker.goalWatcher === watcher) worker.goalWatcher = undefined;
-        void worker.client.abortAndRestoreQueue().catch(() => worker.client.abort().catch(() => undefined));
-        void worker.client.goal("pause").then(
-          res => resolve({ goal: toCodexThreadGoal(sessionId, res.goal, res.state), sessionId }),
-          () => resolve({ goal: { ...mapped, status: "paused" }, sessionId }),
+    };
+    const forget = () => { input.abortSignal?.removeEventListener("abort", onAbort); };
+    void outcome.then(forget, forget);
+    input.abortSignal?.addEventListener("abort", onAbort, { once: true });
+    // The goal runs from the next command on, so its first event must already find the watcher.
+    worker.goalWatcher = watcher;
+    try {
+      const replaces = !observes && input.mode !== "resume";
+      if (replaces) await worker.client.goal("drop").catch(() => undefined);
+      if (watcher.settled) return await outcome;
+      watcher.started = true;
+      const current = replaces
+        ? await worker.client.goal("create", {
+          objective: input.objective,
+          ...(typeof input.tokenBudget === "number" && input.tokenBudget > 0 ? { token_budget: Math.round(input.tokenBudget) } : {}),
+        })
+        : await worker.client.goal(observes ? "get" : "resume");
+      if (watcher.goal === undefined) watcher.goal = toCodexThreadGoal(sessionId, current.goal, current.state);
+      await input.onEngineEvent?.({ type: "session", sessionId });
+      const state = await worker.client.getState();
+      if (watcher.settled || state.isSettled !== true) return await outcome;
+      // Nothing runs and nothing is about to.
+      if (watcher.goal?.status === "active" && !observes) {
+        await worker.client.goal("pause").catch(() => undefined);
+        throw new OmpRpcCommandError(
+          "goal",
+          'omp RPC goal auto-continuation is disabled. Add "rpc" to goal.continuationModes in your omp config to run autonomous goals.',
+          "goal_continuation_disabled",
         );
-      };
-      input.abortSignal?.addEventListener("abort", onAbort, { once: true });
-      const origResolve = watcher.resolve;
-      const origReject = watcher.reject;
-      watcher.resolve = (res) => { input.abortSignal?.removeEventListener("abort", onAbort); origResolve(res); };
-      watcher.reject = (err) => { input.abortSignal?.removeEventListener("abort", onAbort); origReject(err); };
+      }
+      if (watcher.goal?.status !== "active") this.settleGoalWatcher(worker);
+      return await outcome;
+    } catch (error) {
+      if (watcher.settled) return await outcome;
+      watcher.settled = true;
+      if (worker.goalWatcher === watcher) worker.goalWatcher = undefined;
+      forget();
+      throw error;
+    }
+  }
+
+  /** The session has settled: the goal has ended, or omp has stopped working on it by itself. */
+  private settleGoalWatcher(worker: OmpWorker): void {
+    const watcher = worker.goalWatcher, goal = watcher?.goal, sessionId = worker.sessionKey;
+    if (!watcher || watcher.settled || goal === undefined) return;
+    watcher.settled = true;
+    worker.goalWatcher = undefined;
+    worker.lastUsedAt = Date.now();
+    if (goal?.status !== "active") {
+      watcher.resolve({ goal, sessionId });
+      return;
+    }
+    // The model made no more progress, or could not answer. Nobody watches this goal from here on.
+    void worker.client.goal("pause").then(
+      res => toCodexThreadGoal(sessionId, res.goal, res.state),
+      () => ({ ...goal, status: "paused" as const }),
+    ).then(paused => {
+      if (watcher.failure) watcher.reject(new Error(watcher.failure));
+      else watcher.resolve({ goal: paused, sessionId });
     });
   }
 
@@ -2529,29 +2610,25 @@ export class OmpRpcAdapter implements CodexAdapter {
     const worker = await this.ensureWorkerForExistingSession(sessionId, input.workspaceOverride).catch(() => undefined);
     if (!worker || !worker.client.alive) return { cleared: false, sessionId };
     if (input.isCurrentSession && !await input.isCurrentSession()) return { cleared: false, sessionId };
-    await worker.client.goal("drop");
-    worker.lastGoal = null;
-    worker.lastUsedAt = Date.now();
-    if (worker.goalWatcher && !worker.goalWatcher.settled) {
-      const watcher = worker.goalWatcher;
+    const watcher = worker.goalWatcher && !worker.goalWatcher.settled ? worker.goalWatcher : undefined;
+    if (watcher) {
       watcher.settled = true;
       worker.goalWatcher = undefined;
-      watcher.resolve({ goal: null, sessionId });
+      // The run would go on without its goal, so it ends too, unless it also answers a message.
+      if (!worker.activeTurn) await worker.client.abortAndRestoreQueue().catch(() => undefined);
     }
+    try { await worker.client.goal("drop"); }
+    finally { watcher?.resolve({ goal: null, sessionId }); }
+    worker.lastGoal = null;
+    worker.lastUsedAt = Date.now();
     return { cleared: true, sessionId };
   }
 
   private handleGoalUpdated(worker: OmpWorker, frame: OmpGoalUpdatedFrame): void {
     const unwrapped = unwrapOmpGoal(frame.goal, frame.state);
     worker.lastGoal = unwrapped.record;
-    const watcher = worker.goalWatcher;
-    if (!watcher || watcher.settled) return;
-    const mapped = toCodexThreadGoal(worker.sessionKey, frame.goal, frame.state);
-    if (!mapped || mapped.status !== "active") {
-      watcher.settled = true;
-      worker.goalWatcher = undefined;
-      watcher.resolve({ goal: mapped, sessionId: worker.sessionKey });
-    }
+    // The model still gives its last answer after it has completed the goal: the watch ends when the session settles.
+    if (worker.goalWatcher?.started) worker.goalWatcher.goal = toCodexThreadGoal(worker.sessionKey, frame.goal, frame.state);
   }
 
   /** External session scanning & validation (bot sessions + native `~/.omp/agent/sessions`). */
@@ -2583,11 +2660,8 @@ export class OmpRpcAdapter implements CodexAdapter {
         };
       }
     }
-    const listed = await this.store.listSessions({
-      defaultWorkspace: this.options.workspacePath,
-      cwd: input.workspaceOverride,
-      limit: 200,
-    });
+    // The list shows the sessions of every folder, and a session is opened in its own.
+    const listed = await this.store.listSessions({ defaultWorkspace: this.options.workspacePath, limit: 200 });
     const match = listed.find(s => s.sessionId === sessionId);
     if (!match) throw new Error(`omp session not found: ${sessionId}`);
     await this.store.setRecord(sessionId, {
@@ -2751,6 +2825,8 @@ export class OmpRpcAdapter implements CodexAdapter {
       return;
     }
     if (event.type === "message_end" && event.message && (event.message as { role?: unknown }).role === "assistant") {
+      const { stopReason, errorMessage } = event.message as { stopReason?: unknown; errorMessage?: unknown };
+      if (worker.goalWatcher) worker.goalWatcher.failure = stopReason === "error" && typeof errorMessage === "string" ? errorMessage : undefined;
       const text = extractMessageText(event.message);
       if (turn && text) {
         turn.finalText = text;
@@ -2862,6 +2938,7 @@ export class OmpRpcAdapter implements CodexAdapter {
   }
 
   private handleSessionSettled(worker: OmpWorker): void {
+    this.settleGoalWatcher(worker);
     const turn = worker.activeTurn;
     if (!turn || turn.settled || turn.finalizing) return;
     if (turn.promptResult) {
@@ -2884,7 +2961,9 @@ export class OmpRpcAdapter implements CodexAdapter {
     turn.abortScope.abort();
     const usage = this.turnUsage(turn);
 
-    if (res.status === "aborted") {
+    // A command that omp answers itself and that resets the session (/fresh) comes back as aborted, although nobody stopped it.
+    const answeredByCommand = !turn.aborting && !turn.sessionPublication && turn.commandOutputs.length > 0;
+    if (res.status === "aborted" && !answeredByCommand) {
       this.settlePendingSteers(turn, "dropped", "stopped");
       turn.settled = true;
       if (worker.activeTurn === turn) worker.activeTurn = undefined;
@@ -3337,13 +3416,17 @@ export class OmpRpcAdapter implements CodexAdapter {
       }
 
       if (req.method === "select" && Array.isArray(req.options) && req.options.length > 0) {
-        const question = piQuestionText(req.title || req.message || "", locale === "zh" ? "请选择一项" : "Choose an option");
+        const title = piQuestionText(req.title || req.message || "", locale === "zh" ? "请选择一项" : "Choose an option").trim();
+        // omp puts all it has to show into the title: the first line asks, what follows is the plan to approve.
+        const line = title.indexOf("\n");
+        const header = line < 0 ? title : title.slice(0, line).trim();
+        const question = line < 0 ? title : title.slice(line).trim();
         const decision = await onApproval({
           engine: "omp",
           toolName: "AskUserQuestion",
           toolInput: {
             questions: [{
-              header: req.title || "Select",
+              header,
               question,
               multiSelect: false,
               allowFreeText: false,
@@ -3386,17 +3469,19 @@ export class OmpRpcAdapter implements CodexAdapter {
         }
         const mappedQuestions = fields.map(field => {
           const isFreeTextOnly = field.kind === "text" || field.kind === "textarea" || field.kind === "number";
+          const title = piQuestionText(field.label, field.name);
           return {
-            header: field.header || field.name,
-            question: piQuestionText(field.label, field.name),
+            header: title,
+            question: field.context ?? title,
             multiSelect: field.kind === "checkbox",
-            allowFreeText: true,
+            allowFreeText: isFreeTextOnly || field.other === true,
             ...(!field.required ? { required: false as const } : {}),
             options: isFreeTextOnly
               ? []
               : field.options.map(opt => ({
                   label: piQuestionText(opt.label, opt.value),
                   ...(opt.description ? { description: opt.description } : {}),
+                  ...(opt.checked ? { selected: true as const } : {}),
                 })),
             ...(isFreeTextOnly ? {
               input: {
@@ -3421,40 +3506,12 @@ export class OmpRpcAdapter implements CodexAdapter {
           return;
         }
         const { answers } = extractAskResponseSelections(decision.updatedInput);
-        const data: Record<string, string | number | string[]> = {};
+        const data: Record<string, string | number | boolean | string[]> = {};
         fields.forEach((field, idx) => {
-          const pos = piQuestionSelection(decision.updatedInput, idx);
-          const qText = mappedQuestions[idx]!.question;
-          if (field.kind === "checkbox") {
-            if (pos) {
-              const vals = pos.options.map(i => field.options[i]?.value).filter((v): v is string => typeof v === "string");
-              if (pos.text?.trim()) vals.push(pos.text.trim());
-              data[field.name] = vals;
-            } else {
-              const raw = (answers[qText] ?? "").trim();
-              const parts = raw ? raw.split(",").map(p => p.trim()).filter(Boolean) : [];
-              data[field.name] = parts.map(part => field.options.find(o => o.label === part || o.value === part)?.value ?? part);
-            }
-          } else if (field.kind === "radio" || field.kind === "select") {
-            if (pos && pos.options.length > 0 && field.options[pos.options[0]!]) {
-              data[field.name] = field.options[pos.options[0]!]!.value;
-            } else if (pos?.text !== undefined && pos.text.trim()) {
-              data[field.name] = pos.text.trim();
-            } else {
-              const raw = (answers[qText] ?? "").trim();
-              const match = field.options.find(o => o.label === raw || o.value === raw);
-              if (match) data[field.name] = match.value;
-              else if (raw) data[field.name] = raw;
-            }
-          } else if (field.kind === "number") {
-            const raw = (pos?.text ?? answers[qText] ?? "").trim();
-            const num = Number(raw);
-            if (raw && Number.isFinite(num)) data[field.name] = num;
-            else if (raw) data[field.name] = raw;
-          } else {
-            const raw = pos?.text !== undefined ? pos.text : (answers[qText] ?? "");
-            data[field.name] = raw;
-          }
+          const value = ompFieldAnswer(field, piQuestionSelection(decision.updatedInput, idx), answers[mappedQuestions[idx]!.question] ?? "");
+          // omp fills in what is left out. A second control of the same name must not empty the first one's answer.
+          if (value === undefined || ((value === "" || Array.isArray(value) && value.length === 0) && Object.hasOwn(data, field.name))) return;
+          data[field.name] = value;
         });
         worker.client.sendExtensionUiResponse({ type: "extension_ui_response", id: req.id, data });
         return;

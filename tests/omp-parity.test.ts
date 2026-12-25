@@ -229,6 +229,35 @@ describe("PR #134 parity & hardening: errors, Core/Feishu commands, discovery, c
     } finally { output.mockRestore(); }
   });
 
+  it("answers /model, /new and /btw for the conversation they were sent in", async () => {
+    const stateDir = await tmpDir("omp-conversation-");
+    await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "omp", locale: "en", model: "synthetic/bot" }));
+    const { channel, sent } = makeFakeChannel();
+    const side = { nativeId: "side", send: vi.fn(async () => ({ text: "You said blue." })), dispose: vi.fn(async () => {}) };
+    const bridge = { handleAuthorizedMessage: vi.fn(async () => ({ text: "I know nothing." })), openSideSession: vi.fn(async () => side) };
+    const run = async (text: string, message: Partial<CoreNormalizedBridgeMessage> = {}) => {
+      sent.length = 0;
+      const handled = await handleCoreSimpleCommand({ channel, bridge, runtime: createCoreServiceRuntime(), stateDir, requestApproval: vi.fn() } as never, { ...makeCoreMessage(text), ...message }, text);
+      return handled && sent.map(item => item.text ?? JSON.stringify(item.card ?? {})).join("\n");
+    };
+
+    expect(await run("/model", { engineOverride: { model: "synthetic/own" } })).toContain("synthetic/own");
+    expect(await run("/model")).toContain("synthetic/bot");
+    // omp has these two only in its terminal: a message would reach the model.
+    expect(await run("/new")).toBe("Session reset for this chat.");
+    expect(await run("/CLEAR ")).toBe("Session reset for this chat.");
+    expect(await run("/new topic")).toBe(false);
+
+    expect(await run("/btw What did I say?", { workspaceOverride: stateDir })).toBe("You said blue.");
+    expect(bridge.openSideSession).toHaveBeenCalledWith(expect.objectContaining({ conversationKey: "lark:oc_test_1", workspaceOverride: stateDir }));
+    expect(side.dispose).toHaveBeenCalledOnce();
+    expect(bridge.handleAuthorizedMessage).not.toHaveBeenCalled();
+    bridge.openSideSession.mockRejectedValueOnce(new Error("no_main_session"));
+    expect(await run("/btw What did I say?")).toBe("I know nothing.");
+    bridge.openSideSession.mockRejectedValueOnce(new Error("omp exited"));
+    expect(await run("/btw What did I say?")).toMatch(/omp exited/);
+  });
+
   it("Bugs #7, #9, #10: Core/Feishu commands, config card, session resume/detach, goal controls, and gatewayCommands support omp", async () => {
     const stateDir = await tmpDir("omp-core-");
     await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "omp", locale: "en", approvalMode: "normal", budgetUsd: 5 }));

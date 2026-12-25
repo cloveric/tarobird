@@ -361,6 +361,9 @@ pub struct TranscribeOptions {
     /// `(conversation id, attachment id)` of an authorised resource.
     pub reuse: Option<(String, String)>,
     pub abort_signal: Option<AbortSignal>,
+    /// The caller answers a failure with its reason, so a status card names
+    /// only the outcome.
+    pub answers_failure: bool,
 }
 
 pub type TranscribeMedia = Rc<dyn Fn(String, TranscribeOptions) -> LocalFuture<'static, Res<String>>>;

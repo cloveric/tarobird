@@ -73,6 +73,8 @@ export interface DelegationCommandContext extends CoreTurnContext {
 }
 
 export interface DelegationCommandBridge {
+  /** Answers /btw with the context of this conversation and leaves it as it is. `undefined`: it has no session yet. */
+  askAside?(text: string): Promise<{ text: string } | undefined>;
   handleAuthorizedMessage(input: {
     chatId: number;
     userId: number;
@@ -178,10 +180,11 @@ export async function handleDelegationCoreCommand(input: {
         return true;
       }
       const btwChatId = -(2_000_000_000 + Math.floor(Math.random() * 1_000_000_000));
+      const aside = await bridge.askAside?.(btwCmd.prompt);
       // /btw is a one-off side question: run it on a fresh ephemeral session
       // (sessionIdOverride bypasses getOrCreateSession + bindSession) so it never
       // resumes a stale prior side-question session and never grows stored sessions.
-      const result = await bridge.handleAuthorizedMessage({
+      const result: Awaited<ReturnType<DelegationCommandBridge["handleAuthorizedMessage"]>> = aside ?? await bridge.handleAuthorizedMessage({
         chatId: btwChatId,
         userId: normalized.userId,
         chatType: "bus",

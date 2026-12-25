@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { withChannelProfile } from "../../src/core/channel-profile.js";
 import * as core from "../../src/core/locale.js";
 import { HOST_EN } from "../../src/locales/host-en.js";
 import { HOST_JA } from "../../src/locales/host-ja.js";
@@ -92,7 +93,7 @@ const json = {
     queuedTaskSkipped: core.renderCoreQueuedTaskSkipped, conversationQueueWait: core.renderCoreConversationQueueWait, turnPoolWait: core.renderCoreTurnPoolWait,
     cronRuntimeMissing: core.renderCoreCronRuntimeMissing, approvalExpired: core.renderCoreApprovalExpired, chatAccessDenied: core.renderCoreChatAccessDenied,
     userAccessDenied: core.renderCoreUserAccessDenied, operatorAccessDenied: core.renderCoreOperatorAccessDenied,
-  }).map(([name, render]) => [name, ["zh", "en", "ja"].map(tag => render(tag))])),
+  }).map(([name, render]) => [name, ["zh", "en", "ja"].map(tag => withChannelProfile("gateway", () => render(tag)))])),
   languages: locale.SUPPORTED_LANGUAGES, locales: locale.SUPPORTED_LOCALES,
   files,
 };

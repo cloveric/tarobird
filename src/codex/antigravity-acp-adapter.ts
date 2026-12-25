@@ -229,6 +229,8 @@ type Turn = {
   requestedSessionId: string;
   prompts: PromptEntry[];
   text: string;
+  /** agy's id ("step-7") of the message it wrote last in this turn. */
+  messageId?: string;
   usage: AdapterUsage | undefined;
   toolSeen: boolean;
   /** True once agy emitted pre-output execution activity (thought, plan, usage, permission, elicitation) or settled a prompt with a result. */
@@ -307,6 +309,8 @@ type Worker = {
   /** Created with session/new: the Host learns the native id from the first turn. */
   announceSession: boolean;
   turn: Turn | null;
+  /** The message a stop cut off. agy never uses its id again, so a late piece of it belongs to no later turn. */
+  stoppedMessageId?: string;
   /** A turn is being prepared (session config) and will start next. */
   reserved: boolean;
   /** The latest turn's event handler; idle wake-ups without an owner report through it. */
@@ -2183,6 +2187,7 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     if (error) error = withFailedTurnUsage(error, turn.usage);
     const worker = turn.worker;
     if (worker.turn === turn) worker.turn = null;
+    if (turn.stopRequested) worker.stoppedMessageId = turn.messageId;
     for (const tool of worker.tools.values()) if (tool.turn === turn && (tool.status === "pending" || tool.status === "in_progress")) tool.background = true;
     this.clearTimers(turn);
     turn.abortCleanup?.();
@@ -2565,6 +2570,10 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     const update = notification.update as unknown as Record<string, unknown>;
     const kind = update.sessionUpdate;
     const turn = worker.turn;
+    if ((kind === "agent_message_chunk" || kind === "agent_thought_chunk") && typeof update.messageId === "string") {
+      if (update.messageId === worker.stoppedMessageId) return;
+      if (turn) turn.messageId = update.messageId;
+    }
     let usageChanged = false;
     if (kind === "usage_update") {
       if (turn) turn.sawActivity = true;

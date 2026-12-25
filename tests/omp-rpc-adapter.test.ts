@@ -1964,6 +1964,10 @@ describe("Issue #83: oh-my-pi (omp) RPC engine integration", () => {
             p.send({ id, type: "response", command: "goal", success: true, data: goalStateResponse });
             return;
           }
+          if (cmd.type === "abort_and_restore_queue") {
+            p.send({ id, type: "response", command: cmd.type, success: true, data: { restored: [] } });
+            return;
+          }
           if (cmd.type === "btw") {
             // Bug #13: emit btw_delta BEFORE the btw response arrives!
             p.send({ type: "btw_delta", recordId: "btw-early", delta: "Early " });
@@ -2108,7 +2112,7 @@ describe("Issue #83: oh-my-pi (omp) RPC engine integration", () => {
     expect(btwDeltas.join("")).toBe("Early chunk!");
     expect(btw.answer).toBe("Early chunk!");
 
-    // Bug #7: GoalModeState wrapper, budget-limited mapping, dropped -> null, enabled: false error
+    // Bug #7: GoalModeState wrapper, budget-limited mapping, dropped -> null, a goal that nothing works on
     const limitedGoal = await adapter.getThreadGoal("conv-hard");
     expect(limitedGoal.goal?.status).toBe("budgetLimited");
     goalStateResponse = { state: { enabled: true, mode: "dropped", goal: { objective: "X", status: "dropped", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0 } } };

@@ -12,7 +12,8 @@ import { HubServer } from "../src/hub/server.js";
 import { createCoreServiceRuntime } from "../src/core/runtime.js";
 import type { CoreBridgeLike } from "../src/core/types.js";
 import { PartialMediaTranscriptionError } from "../src/runtime/media-transcript.js";
-import { createDefaultTranscribeVoice } from "../src/core/voice.js";
+import { createDefaultTranscribeVoice, MissingSpeechConverterError } from "../src/core/voice.js";
+import { NoLocalSpeechError } from "../src/runtime/shared-local-asr.js";
 import { transcribeViaTingwuCloud, CloudAsrEmptyResultError } from "../src/runtime/asr-cloud.js";
 
 // Cloud process behavior is covered by asr-cloud-routing. This Gateway suite
@@ -42,6 +43,7 @@ async function send(conversationId: string, id: string, name = "voice.webm", mim
   await hub.attachments.putChunk("owner", upload.id, 0, bytes); await hub.attachments.complete("owner", upload.id);
   return hub.store.sendMessage("owner", { conversationId, clientMsgId: id, text, attachments: [upload.id] });
 }
+const botTexts = async (id: string) => (await hub.store.snapshot("owner", id)).messages.filter((m) => m.authorType === "bot").map((m) => blocksText(m.blocks));
 const drained = () => until(async () => (await hub.store.pendingForBot("alpha")).length === 0);
 const transcript = "今天讨论产品的新功能，明天进行验收。";
 function transcriber(duration: number, env: NodeJS.ProcessEnv = {}) {
@@ -107,7 +109,16 @@ it("keeps missing segment markers and partial text without pretending the transc
 it("rejects an empty voice transcript without invoking the engine", async () => {
   const engine = vi.fn(async () => ({ text: "must not run" })); await attach(async () => "   ", { handleAuthorizedMessage: engine });
   const c = await hub.store.createConversation("owner", ["alpha"], "Empty", "create"); await send(c.id, "empty"); await drained(); expect(engine).not.toHaveBeenCalled();
-  expect((await hub.store.snapshot("owner", c.id)).messages.some((m) => blocksText(m.blocks).includes("转写失败"))).toBe(true);
+  expect(await botTexts(c.id)).toEqual(["**未识别到语音**\nvoice.webm", "请检查录音内容后重试。"]);
+});
+it.each([
+  ["a silent recording", () => new NoLocalSpeechError(), "**未识别到语音**\nvoice.webm", "请检查录音内容后重试。"],
+  ["a missing converter", () => new MissingSpeechConverterError(), "**转写未完成**\nvoice.webm", "Bot 所在主机缺少 ffmpeg，无法转换录音格式。请在那台电脑上安装 ffmpeg 后重试，原录音仍保留。"],
+  ["any other failure", () => new Error("fixture asr down"), "**转写未完成**\nvoice.webm\n原录音仍保留在对话中。", "音频转写失败，请发送文字消息或较短的音频文件。"],
+])("gives the reason for %s once, in the reply that also notifies", async (_name, error, card, reply) => {
+  const engine = vi.fn(async () => ({ text: "must not run" })); await attach(async () => { throw error(); }, { handleAuthorizedMessage: engine });
+  const c = await hub.store.createConversation("owner", ["alpha"], "Failure", "create"); await send(c.id, "failure"); await drained(); expect(engine).not.toHaveBeenCalled();
+  expect(await botTexts(c.id)).toEqual([card, reply]);
 });
 it("stops transcription, releases the queue, and keeps later messages usable", async () => {
   const engine = vi.fn(async () => ({ text: "next works" })); let entered = false;
@@ -165,7 +176,7 @@ it("reports configured HTTP ASR failure without claiming no ASR was configured",
   await expect(transcribe("fixture.wav")).rejects.toThrow("ASR HTTP server returned 503");
 });
 
-it.each(["zh", "en"])("explains cloud-only failure in the real Gateway card and reply (%s)", async locale => {
+it.each(["zh", "en"])("explains cloud-only failure once, in the reply (%s)", async locale => {
   await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "codex", locale }));
   vi.mocked(transcribeViaTingwuCloud).mockRejectedValue(new Error("PRIVATE_ADAPTER_STDERR /private/audio"));
   const { transcribe, fetchImpl } = transcriber(5, { TINGWU_ASR_DIR: path.join(root, "tingwu"), ASR_CLOUD_MODE: "cloud" });
@@ -176,7 +187,7 @@ it.each(["zh", "en"])("explains cloud-only failure in the real Gateway card and 
   const body = messages.map(m => blocksText(m.blocks)).join("\n");
   expect(body).toContain(locale === "en" ? "cloud-only" : "全部云端");
   expect(body).not.toMatch(/较短|shorter|PRIVATE_ADAPTER_STDERR|\/private\/audio/);
-  expect(messages.filter(m => blocksText(m.blocks).includes(locale === "en" ? "cloud-only" : "全部云端"))).toHaveLength(2);
+  expect(messages.filter(m => blocksText(m.blocks).includes(locale === "en" ? "cloud-only" : "全部云端"))).toHaveLength(1);
   expect(fetchImpl).not.toHaveBeenCalled(); expect(engine).not.toHaveBeenCalled();
 });
 it("does not transcribe uploaded audio files in the App and passes the file directly to the engine without cloud billing", async () => {

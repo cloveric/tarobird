@@ -290,9 +290,24 @@ fn make_temporary(prefix: &str) -> io::Result<String> {
     }
 }
 
+/// Waits, for little more than a second, until nobody has the target open.
+/// Windows refuses to replace a file while somebody reads it, and several Bots
+/// read and replace the same files when they start together.
 pub async fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> Res {
     let (from, to) = (from.as_ref(), to.as_ref());
-    fs::rename(from, to).await.map_err(|error| error_between(&error, "rename", from, to))
+    patiently(cfg!(windows), async || fs::rename(from, to).await).await.map_err(|error| error_between(&error, "rename", from, to))
+}
+
+async fn patiently(windows: bool, attempt: impl AsyncFn() -> io::Result<()>) -> io::Result<()> {
+    let mut wait = 10;
+    loop {
+        match attempt().await {
+            Err(error) if windows && wait <= 640 && matches!(code_of(&error), "EPERM" | "EACCES" | "EBUSY") => {}
+            done => return done,
+        }
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        wait *= 2;
+    }
 }
 
 /// The error of a call with a source and a target.
@@ -678,6 +693,43 @@ mod tests {
         for (raw, message) in raw {
             assert_eq!(of(raw), message);
         }
+    }
+
+    #[tokio::test]
+    async fn a_file_that_somebody_reads_is_replaced_later() {
+        let raw = if cfg!(windows) { (5, 2) } else { (1, 2) };
+        let run = async |windows: bool, raw: i32, failures: u32| {
+            let calls = std::cell::Cell::new(0);
+            let done = patiently(windows, async || {
+                calls.set(calls.get() + 1);
+                if calls.get() > failures { Ok(()) } else { Err(io::Error::from_raw_os_error(raw)) }
+            });
+            (done.await.is_ok(), calls.get())
+        };
+        assert_eq!(run(true, raw.0, 3).await, (true, 4));
+        assert_eq!(run(true, raw.0, 100).await, (false, 8));
+        assert_eq!(run(true, raw.1, 1).await, (false, 1));
+        assert_eq!(run(false, raw.0, 1).await, (false, 1));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_open_target_is_replaced_once_it_is_closed() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::path::PathBuf::from(mkdtemp_sync(&crate::path::join(&[&crate::path::tmp(), "tb-js-"])).unwrap());
+        let (from, to) = (dir.join("new"), dir.join("state.json"));
+        std::fs::write(&from, "new").unwrap();
+        std::fs::write(&to, "old").unwrap();
+        let reader = std::fs::OpenOptions::new().read(true).share_mode(1).open(&to).unwrap();
+        assert!(std::fs::rename(&from, &to).is_err());
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(reader);
+        });
+        rename(&from, &to).await.unwrap();
+        closing.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "new");
+        rm_all(&dir).await.unwrap();
     }
 
     #[cfg(unix)]

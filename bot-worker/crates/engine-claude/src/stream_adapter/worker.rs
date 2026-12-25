@@ -25,10 +25,11 @@ use crate::app_mcp::{CLAUDE_APP_MCP_SERVER, ClaudeAppMcp};
 use crate::clock::now_ms;
 use crate::errors::claude_error;
 use crate::instructions_file::{ClaudeFileName, ClaudeInstructionsFile, create_claude_instructions_file};
-use crate::kill::kill_process_tree;
+use crate::kill::{engine_children, kill_process_tree};
 use crate::native_control::ClaudeNativeControl;
 use crate::scoped_events::ClaudeScopedEvents;
 use crate::side_question::side_channel_closed;
+use crate::task_list::ClaudeTaskList;
 use crate::text::{append_claude_mcp_warnings, looks_like_claude_stream_json_line, render_claude_stream_exit_error, with_dropped_steer_notice};
 use crate::turn_recovery::{ClaudeInterruptedTurn, is_claude_no_response_placeholder};
 
@@ -253,9 +254,11 @@ impl ClaudeStreamAdapter {
             Worker {
                 native_turn_open: Cell::new(false),
                 scoped: ClaudeScopedEvents::new(),
+                task_list: ClaudeTaskList::default(),
                 app_mcp: RefCell::default(),
                 app_mcp_unavailable: Cell::new(false),
                 child: child.clone(),
+                children: engine_children(child.pid()),
                 stdout: RefCell::new(StdoutState::new()),
                 stderr_tail: RefCell::new(TextTail::new(MAX_STDERR_TAIL_CHARS)),
                 current_session_id: RefCell::new((!logical).then(|| session_id.clone())),
@@ -383,6 +386,9 @@ impl ClaudeStreamAdapter {
             // without writing a final newline.
             this.handle_stdout(&target, &(trailing + "\n"));
             let reported = target.pending().and_then(|turn| turn.assistant_error.read()).filter(|error| !error.is_empty());
+            // Only a death nobody asked for: a retired process was ended with its
+            // whole tree, and a clean exit settled its own.
+            target.children.end(!target.retired.get() && code != Some(0));
             let message = reported.unwrap_or_else(|| render_claude_stream_exit_error(code, target.stderr_tail.borrow().text()));
             this.fail_worker(&target, claude_error(message));
             // A crash notification is best-effort while the service remains alive;
@@ -393,6 +399,8 @@ impl ClaudeStreamAdapter {
     }
 
     pub(super) fn stop_broken_worker(&self, worker: &WorkerRef, error: JsError) {
+        // The write that failed may be the first sign that Claude is gone.
+        worker.children.end(true);
         self.fail_worker(worker, error);
         kill_process_tree(worker.child.pid(), Default::default());
         self.remove_worker(worker);
@@ -448,7 +456,10 @@ impl ClaudeStreamAdapter {
         let event_text = with_dropped_steer_notice(text, dropped, pending.locale);
         let session_id = worker.session().filter(|session| !session.is_empty());
         if !pending.internal {
-            if let Some(session_id) = &session_id {
+            // A command written alone did not carry the interrupted-turn note; the next message still does.
+            if let Some(session_id) = &session_id
+                && !pending.host_command
+            {
                 self.turn_recovery.clear(session_id, worker.workspace_path.as_deref());
             }
             // The prompt's uuid is the one this adapter wrote on it, and the last answer's is Claude's own:

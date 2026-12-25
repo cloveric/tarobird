@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { lstat, mkdir, open, rename, unlink, type FileHandle } from "node:fs/promises";
+import { lstat, mkdir, open, unlink, type FileHandle } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
 import { withFileMutex } from "../state/file-mutex.js";
 import type { TelemetryAdapter, TelemetryTags } from "./telemetry.js";
+import { rename } from "../state/rename.js";
 
 export interface TurnPoolWaitEvent {
   waitedMs: number;

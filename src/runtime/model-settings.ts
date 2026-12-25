@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { open, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { open, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { codexCatalogFile, isCustomCodexMax } from "../codex/custom-catalog-max.js";
 import { modelErrorSchema, modelPatchSchema, modelValueSchema, type ModelSettings } from "../client-protocol/model.js";
@@ -12,6 +12,7 @@ import { isValidOpenCodeModelId } from "./opencode-model-discovery.js";
 import type { CodexPickerCatalogRead } from "./codex-picker-catalog.js";
 import type { PreparedDeepSeekCatalog } from "./deepseek-settings-catalog.js";
 import { findDeepSeekModel } from "../codex/deepseek-models.js";
+import { rename } from "../state/rename.js";
 
 async function readConfig(file: string): Promise<ConfigFile> {
   try { return ConfigFileSchema.parse(JSON.parse(await readFile(file, "utf8"))); }
