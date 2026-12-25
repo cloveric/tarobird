@@ -3,9 +3,10 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use tb_engine_api::{ApprovalDecision, EngineAdapter, EngineStreamEvent, UserMessageInput};
+use tb_engine_api::errors::{CODEX_THREAD_ARCHIVED, CODEX_THREAD_MISSING};
+use tb_engine_api::{ApprovalDecision, EngineAdapter, EngineStreamEvent, SetGoal, UserMessageInput, WatchGoal};
 use tb_engine_kit::child::fake::FakeChild;
-use tb_js::{AbortSignal, Deferred, JsError, Promise, json};
+use tb_js::{AbortController, AbortSignal, Deferred, JsError, Promise, json};
 use tb_protocol::approval_mode::ApprovalMode;
 
 use super::process::RuntimeOptions;
@@ -398,5 +399,159 @@ fn a_quota_read_can_follow_another_at_once() {
             assert_eq!(peer.starts(), reads);
             assert!(peer.all_ended());
         }
+    });
+}
+
+/// The words of codex-cli 0.180.0, the same for a deleted history and for a
+/// thread that never received anything.
+const GONE: &str = "no rollout found for thread id thread-1";
+
+/// One turn that Codex answers at once. The threads its events named.
+fn turn(peer: &Peer, adapter: &CodexAppServerAdapter, session_id: &str, input: UserMessageInput) -> (Promise<String>, Seen) {
+    let named = Seen::default();
+    let (seen, before) = (named.clone(), peer.requests("turn/start").len());
+    let sink = move |event| {
+        if let EngineStreamEvent::Session { session_id } = event {
+            seen.borrow_mut().extend(session_id);
+        }
+        Promise::resolved(())
+    };
+    let sent = send(adapter, session_id, UserMessageInput { on_engine_event: Some(Rc::new(sink)), ..input });
+    let peer = peer.clone();
+    tb_js::spawn(async move {
+        peer.asked("turn/start", before + 1).await;
+        settle().await;
+        let thread = peer.requests("turn/start")[before]["params"]["threadId"].clone();
+        let done = json!({ "id": format!("turn-{}", before + 1), "status": "completed", "items": [], "error": null });
+        let said = json!({ "type": "agentMessage", "id": "item", "text": "done" });
+        peer.notifies("item/completed", json!({ "threadId": thread, "turnId": done["id"], "item": said }));
+        peer.notifies("turn/completed", json!({ "threadId": thread, "turn": done }));
+    });
+    (sent, named)
+}
+
+#[test]
+fn a_chat_whose_history_is_gone_runs_nothing_and_gets_no_other_thread() {
+    run(async {
+        let peer = Peer::default();
+        let adapter = adapter(&peer);
+        peer.refuses("thread/resume", GONE);
+        let committed = Rc::new(Cell::new(0));
+        let count = committed.clone();
+        let input = UserMessageInput { on_engine_input_committed: Some(Rc::new(move || count.set(count.get() + 1))), ..says("second") };
+        // The message, and what was queued behind it.
+        for input in [input, says("queued")] {
+            let (sent, named) = turn(&peer, &adapter, "thread-1", input);
+            let error = sent.await.unwrap_err();
+            assert!(error.is(CODEX_THREAD_MISSING), "{}", error.message());
+            assert_eq!(error.get_str("threadId").as_deref(), Some("thread-1"));
+            assert!(named.borrow().is_empty());
+        }
+        for started in [adapter.set_thread_goal("thread-1", goal()).await, watched(&adapter).await] {
+            assert!(started.unwrap_err().is(CODEX_THREAD_MISSING));
+        }
+        assert_eq!(committed.get(), 0);
+        for method in ["thread/start", "turn/start", "thread/goal/set"] {
+            assert!(peer.requests(method).is_empty(), "{method}");
+        }
+        // The original context goes on once its history is back.
+        peer.accepts("thread/resume");
+        assert_eq!(turn(&peer, &adapter, "thread-1", says("second")).0.await.unwrap(), "done");
+        assert_eq!(peer.requests("turn/start")[0]["params"]["threadId"], "thread-1");
+    });
+}
+
+fn goal() -> SetGoal {
+    SetGoal { objective: "New goal".into(), token_budget: None, workspace_override: None }
+}
+
+async fn watched(adapter: &CodexAppServerAdapter) -> tb_js::Res<tb_engine_api::ThreadGoalResponse> {
+    adapter
+        .watch_thread_goal(
+            "thread-1",
+            WatchGoal {
+                is_current_session: None,
+                mode: None,
+                objective: "New goal".into(),
+                token_budget: None,
+                workspace_override: None,
+                on_engine_event: None,
+                on_approval_request: None,
+                abort_signal: None,
+            },
+        )
+        .await
+}
+
+#[test]
+fn an_archived_history_is_told_apart_from_a_missing_one() {
+    run(async {
+        let peer = Peer::default();
+        let adapter = adapter(&peer);
+        peer.refuses("thread/resume", "session thread-1 is archived. Run `codex unarchive thread-1` to unarchive it first.");
+        let error = turn(&peer, &adapter, "thread-1", says("second")).0.await.unwrap_err();
+        assert!(error.is(CODEX_THREAD_ARCHIVED) && !error.is(CODEX_THREAD_MISSING), "{}", error.message());
+        assert_eq!(error.get_str("threadId").as_deref(), Some("thread-1"));
+        assert!(peer.requests("thread/start").is_empty());
+        peer.accepts("thread/resume");
+        assert_eq!(turn(&peer, &adapter, "thread-1", says("second")).0.await.unwrap(), "done");
+    });
+}
+
+/// Codex keeps no history of a thread before its first input, so a chat bound to
+/// one that a later process cannot find would be stuck.
+#[test]
+fn a_new_thread_is_named_only_with_its_first_input() {
+    run(async {
+        let peer = Peer::default();
+        let adapter = adapter(&peer);
+        let (asked, started) = (Rc::new(Cell::new(0)), peer.clone());
+        // The thread starts; then the host begins to drain, just before the input is sent.
+        let draining = move || {
+            asked.set(asked.get() + usize::from(!started.requests("thread/start").is_empty()));
+            if asked.get() == 2 { Err(deferred_receipt()) } else { Ok(()) }
+        };
+        let input = UserMessageInput { assert_before_input_commit: Some(Rc::new(draining)), ..says("first") };
+        let (sent, named) = turn(&peer, &adapter, "telegram-1", input);
+        assert_eq!(sent.await.unwrap_err().name(), "ReceiptDeferredError");
+        assert!(named.borrow().is_empty() && peer.requests("turn/start").is_empty());
+        assert_eq!(peer.requests("thread/start").len(), 1);
+
+        // Named before the turn runs, so that a stop during it keeps the thread.
+        peer.holds("turn/start");
+        let (sent, named) = turn(&peer, &adapter, "telegram-1", says("first"));
+        peer.asked("turn/start", 1).await;
+        assert_eq!(*named.borrow(), ["thread-1"]);
+        peer.release();
+        assert_eq!(sent.await.unwrap(), "done");
+        assert_eq!(*named.borrow(), ["thread-1"]);
+    });
+}
+
+/// Only a thread that has received nothing may be replaced: nothing is lost with it.
+#[test]
+fn an_unused_thread_is_replaced_after_a_restart_and_a_used_one_never() {
+    run(async {
+        let peer = Peer::default();
+        let adapter = adapter(&peer);
+        let stop = AbortController::new();
+        let (signal, stopping) = (stop.signal(), stop.clone());
+        let input = UserMessageInput { abort_signal: Some(signal), on_engine_input_committed: Some(Rc::new(move || stopping.abort())), ..says("first") };
+        assert!(turn(&peer, &adapter, "telegram-1", input).0.await.is_err());
+        assert_eq!((peer.requests("thread/start").len(), peer.requests("turn/start").len()), (1, 0));
+
+        drop(adapter.destroy().await);
+        peer.refuses("thread/resume", GONE);
+        peer.answers("thread/start", json!({ "thread": { "id": "thread-2" } }));
+        let (sent, named) = turn(&peer, &adapter, "thread-1", says("second"));
+        assert_eq!(sent.await.unwrap(), "done");
+        assert_eq!(*named.borrow(), ["thread-2"]);
+        assert_eq!(peer.requests("thread/start").len(), 2);
+
+        // The replacement has received something, so it is not replaceable any more.
+        drop(adapter.destroy().await);
+        let error = turn(&peer, &adapter, "thread-2", says("third")).0.await.unwrap_err();
+        assert!(error.is(CODEX_THREAD_MISSING), "{}", error.message());
+        assert_eq!(peer.requests("thread/start").len(), 2);
     });
 }

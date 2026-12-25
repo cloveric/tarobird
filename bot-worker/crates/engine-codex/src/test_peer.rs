@@ -143,6 +143,11 @@ impl Peer {
         self.0.errors.borrow_mut().insert(method.to_owned(), message.to_owned());
     }
 
+    /// Undoes `refuses`.
+    pub fn accepts(&self, method: &str) {
+        self.0.errors.borrow_mut().remove(method);
+    }
+
     pub fn holds(&self, method: &str) {
         self.0.holds.borrow_mut().insert(method.to_owned());
     }

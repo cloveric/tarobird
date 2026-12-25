@@ -8,7 +8,10 @@ use tb_protocol::approval_mode::ApprovalMode;
 use tb_protocol::speed::normalize_codex_service_tier;
 use tb_state::logical_session::is_logical_session_id;
 
-use super::errors::{self, NO_CODEX_THREAD, is_active_writer_conflict, is_unsupported_service_tier_param, says_thread_gone, thread_missing};
+use super::errors::{
+    self, NO_CODEX_THREAD, is_active_writer_conflict, is_unsupported_service_tier_param, says_thread_archived, says_thread_gone, thread_archived,
+    thread_missing,
+};
 use super::process::{PreInputHooks, RuntimeOptions};
 use super::readers::{ModelSettings, trimmed};
 use super::rpc::RequestOptions;
@@ -20,11 +23,13 @@ const WAKE_ON_AGENT_MESSAGES: &str = "features.wake_on_agent_messages";
 
 /// What to do about a thread Codex no longer has.
 ///
-/// `Start` is for a turn or for setting up a new goal: a missing
-/// thread is replaced and the caller publishes the new id. `Fail` is for
-/// anything that reads or changes what already exists on the thread: it never
-/// starts one, because a thread started for a query is bound to nothing, stays
-/// in Codex's history, and answers as if the chat had no goal.
+/// `Start` is for a turn or for setting up a new goal: a chat without a thread
+/// gets one and the caller publishes its id. A bound thread that is gone took
+/// the chat's context with it, so it is reported, never replaced, unless it had
+/// received nothing yet. Starting over is the user's decision (/reset). `Fail`
+/// is for anything that reads or changes what already exists on the thread: it
+/// never starts one, because a thread started for a query is bound to nothing,
+/// stays in Codex's history, and answers as if the chat had no goal.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum WhenGone {
     Start,
@@ -172,6 +177,7 @@ impl CodexAppServerAdapter {
             bail!("codex app-server did not return a thread id");
         };
         self.record_observed_thread_speed(thread_id, &result, requested_tier);
+        self.unused_threads.borrow_mut().insert(thread_id.to_owned());
         self.thread_loaded(thread_id, &result);
         if let Some(tools) = app_tools {
             // A failed capability receipt must not lose a newly created session. The
@@ -232,6 +238,7 @@ impl CodexAppServerAdapter {
         }
         self.record_observed_thread_speed(resumed, &result, settings.service_tier);
         self.resumed_threads.borrow_mut().insert(resumed.to_owned());
+        self.unused_threads.borrow_mut().remove(resumed);
         self.thread_loaded(resumed, &result);
         Ok(resumed.to_owned())
     }
@@ -247,10 +254,15 @@ impl CodexAppServerAdapter {
             self.ensure_thread_loaded(thread_id, cwd, enable_wake).await
         };
         match load.await {
-            Err(error) if says_thread_gone(error.message()) => match when_gone {
-                WhenGone::Fail => Err(thread_missing(thread_id, error.message())),
-                WhenGone::Start => self.start_thread(cwd, app_tools).await,
-            },
+            Err(error) if says_thread_gone(error.message()) => {
+                if when_gone == WhenGone::Fail || !self.unused_threads.borrow().contains(thread_id) {
+                    return Err(thread_missing(thread_id, error.message()));
+                }
+                let replacement = self.start_thread(cwd, app_tools).await?;
+                self.unused_threads.borrow_mut().remove(thread_id);
+                Ok(replacement)
+            }
+            Err(error) if says_thread_archived(error.message()) => Err(thread_archived(thread_id, error.message())),
             resolved => resolved,
         }
     }

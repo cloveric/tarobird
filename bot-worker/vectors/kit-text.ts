@@ -124,7 +124,7 @@ for (const code of [undefined, "", "cost_cap", "BUDGET_EXCEEDED", "quota_exceede
 for (const locale of locales) {
   for (const name of ["OmpStartupError", "OmpFrameError", "OmpProtocolVersionError", "SessionHistoryPendingError", "CodexModelUnavailableError", "EngineHistoryBusyError", "KimiPromptBusyError"]) failure({ class: name, text: "some text 401" }, locale);
   for (const setting of ["permissions", "budget"]) failure({ class: "EngineConfigError", props: { setting } }, locale);
-  for (const name of ["EngineRecoveryUnconfirmedError", "EngineRecoveryExhaustedError", "EngineRecoveryBudgetError", "EngineRecoveryTimeoutError", "PiStartupError", "PiRpcTimeoutError", "PiBridgeControlError"]) failure({ class: "Named", text: "overloaded codex", props: { name } }, locale);
+  for (const name of ["EngineRecoveryUnconfirmedError", "EngineRecoveryExhaustedError", "EngineRecoveryBudgetError", "EngineRecoveryTimeoutError", "PiStartupError", "PiRpcTimeoutError", "PiBridgeControlError", "CodexThreadMissingError", "CodexThreadArchivedError"]) failure({ class: "Named", text: "overloaded codex", props: { name } }, locale);
   failure({ class: "Error", code: "session/writer-held", text: "held" }, locale);
   failure({ class: "FileWorkflowPreparationError", cause: { class: "Error", text: "401" } }, locale);
 }

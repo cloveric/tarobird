@@ -10,6 +10,10 @@ pub const ANTIGRAVITY_COMMAND_INTERRUPTED: &str = "AntigravityCommandStreamInter
 pub const KIMI_PROMPT_BUSY: &str = "KimiPromptBusyError";
 pub const KIMI_PROMPT_FAILURE: &str = "KimiPromptFailureError";
 pub const KIMI_TURN_FAILED: &str = "KimiTurnFailedError";
+/// Codex has no native history for the thread: deleted, or on another host.
+pub const CODEX_THREAD_MISSING: &str = "CodexThreadMissingError";
+/// The native history is still there, but Codex put it into its archive.
+pub const CODEX_THREAD_ARCHIVED: &str = "CodexThreadArchivedError";
 pub const CODEX_MODEL_UNAVAILABLE: &str = "CodexModelUnavailableError";
 pub const EXTRA_WORKSPACES_UNSUPPORTED: &str = "ExtraWorkspacesUnsupportedError";
 pub const HISTORY_BUSY: &str = "EngineHistoryBusyError";

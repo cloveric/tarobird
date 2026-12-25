@@ -28,6 +28,8 @@ use tb_engine_kit::turn_retry::{EngineRetryReason, EngineRetryReceipt, RetryMode
 use tb_js::json::{ValueExt, parse, stringify};
 use tb_js::path::basename;
 use tb_js::{AbortController, JsError, Value, json};
+
+const ARCHIVED: &str = "0199a1b2-0000-7000-8000-00000000beef";
 use tb_media::delivery_preflight::{CoreDeliveryPreflightInput, CoreFileRejectReason, CoreSendPathKind};
 use tb_media::message_normalizer::{AttachmentKind, NormalizedAttachment};
 use tb_runtime::engine_recovery::*;
@@ -111,6 +113,9 @@ fn error_of(spec: &Value) -> JsError {
             &["ClaudeTurnWorkspaceUnavailableError"],
             "The selected Claude workspace is unavailable. Restore access or choose a valid workspace folder.",
         ),
+        "codexThreadArchived" => {
+            JsError::class(&["CodexThreadArchivedError"], format!("Codex thread {ARCHIVED} is archived: {message}")).with("threadId", ARCHIVED)
+        }
         "codexThreadMissing" => JsError::class(&["CodexThreadMissingError"], format!("Codex thread thread-1 no longer exists: {message}")),
         "groupWorkspace" => {
             let problems = [PinnedFolderProblem::Moved, PinnedFolderProblem::NotFound, PinnedFolderProblem::NotDirectory, PinnedFolderProblem::NoAccess];

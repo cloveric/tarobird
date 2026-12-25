@@ -1,6 +1,6 @@
 //! How the app-server refuses or fails, and what each of it proves.
 use tb_engine_api::HistoryRejection;
-use tb_engine_api::errors::{Incomplete, IncompleteReason, incomplete};
+use tb_engine_api::errors::{CODEX_THREAD_ARCHIVED, CODEX_THREAD_MISSING, Incomplete, IncompleteReason, incomplete};
 use tb_engine_kit::turn_retry::EngineRetryReason;
 use tb_js::json::ValueExt;
 use tb_js::{JsError, Value, re};
@@ -9,8 +9,6 @@ pub const NO_CODEX_THREAD: &str = "This chat has no Codex thread yet, so it has 
 
 const REQUEST_TIMEOUT: &str = "CodexAppServerRequestTimeoutError";
 const THREAD_READ_TIMEOUT: &str = "ThreadReadTimeoutError";
-/// The native thread an operation was addressed to no longer exists.
-pub const THREAD_MISSING: &str = "CodexThreadMissingError";
 const ACTIVE_WRITER_CONFLICT: &str = "CodexActiveWriterConflictError";
 /// Without a name of its own, so it shows as a plain `Error`.
 const REPLY: &[&str] = &["Error", "CodexAppServerReplyError"];
@@ -41,7 +39,16 @@ pub(super) fn says_thread_gone(message: &str) -> bool {
 }
 
 pub(super) fn thread_missing(thread_id: &str, detail: &str) -> JsError {
-    JsError::class(&[THREAD_MISSING], format!("Codex thread {thread_id} no longer exists: {detail}")).with("threadId", thread_id)
+    JsError::class(&[CODEX_THREAD_MISSING], format!("Codex thread {thread_id} no longer exists: {detail}")).with("threadId", thread_id)
+}
+
+/// codex-cli 0.180.0 on resuming a thread whose history was archived.
+pub(super) fn says_thread_archived(message: &str) -> bool {
+    re!(r"^session \S+ is archived\b", "i").test(message)
+}
+
+pub(super) fn thread_archived(thread_id: &str, detail: &str) -> JsError {
+    JsError::class(&[CODEX_THREAD_ARCHIVED], format!("Codex thread {thread_id} is archived: {detail}")).with("threadId", thread_id)
 }
 
 /// The app-server answered a request, and the answer was an error. Anything else that fails a request is not an answer.

@@ -243,6 +243,7 @@ impl CodexAppServerAdapter {
         restore(started.effort_change, &started.settings.1, &self.thread_overridden_effort, &self.thread_baseline_effort);
         restore(started.model_change, &started.settings.0, &self.thread_overridden_model, &self.thread_baseline_model);
         self.resumed_threads.borrow_mut().remove(thread_id);
+        self.unused_threads.borrow_mut().remove(thread_id);
         // The turn/start response carries the turn id immediately (the turn
         // itself runs async); capture it so abort/inactivity can interrupt and so
         // this turn's notifications can be told apart from any other turn running

@@ -251,6 +251,11 @@ pub struct Inner {
 
     loaded_threads: RefCell<HashSet<String>>,
     resumed_threads: RefCell<HashSet<String>>,
+    /// Threads started here that have received nothing yet. Codex writes a
+    /// thread's history with its first input, so after a child restart it
+    /// reports these as gone, like a thread whose history was lost. Only these
+    /// may be replaced: nothing is lost with them.
+    unused_threads: RefCell<HashSet<String>>,
     /// Codex `turn/start` model/effort overrides persist onto later turns of the same
     /// loaded thread. Record each thread's initial baseline (from `thread/start` or
     /// `thread/resume`) and whether an explicit override ran on it so clearing a
@@ -362,6 +367,7 @@ impl CodexAppServerAdapter {
             settled_turn_ids: RefCell::default(),
             loaded_threads: RefCell::default(),
             resumed_threads: RefCell::default(),
+            unused_threads: RefCell::default(),
             thread_baseline_model: RefCell::default(),
             thread_overridden_model: RefCell::default(),
             thread_baseline_effort: RefCell::default(),

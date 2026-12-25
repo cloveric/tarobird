@@ -44,6 +44,8 @@ fn error_of(spec: &Value) -> JsError {
             "PiStartupError" => &["PiStartupError"],
             "PiRpcTimeoutError" => &["PiRpcTimeoutError"],
             "PiBridgeControlError" => &["PiBridgeControlError"],
+            errors::CODEX_THREAD_MISSING => &[errors::CODEX_THREAD_MISSING],
+            errors::CODEX_THREAD_ARCHIVED => &[errors::CODEX_THREAD_ARCHIVED],
             other => panic!("{other}"),
         },
         "PiRpcCommandError" => &["PiRpcCommandError"],
