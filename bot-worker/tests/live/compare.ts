@@ -3,6 +3,7 @@
  * both programs say to the Hub and what they leave on disk.
  *   WORKER=<binary> tsx bot-worker/tests/live/compare.ts [engine] [scenario …] */
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Canon, LiveBot } from "./live.js";
 import { engineFiles, scenarios as ownScenarios, type Scenario } from "./scenarios.js";
@@ -10,7 +11,7 @@ import { engineScenarios } from "./scenarios-engines.js";
 import { hubScenarios } from "./scenarios-hub.js";
 
 const binary = process.env.WORKER ?? "", engine = process.argv[2] ?? "codex", wanted = process.argv.slice(3);
-const out = process.env.OUT ?? "/private/tmp/tb-live"; mkdirSync(out, { recursive: true });
+const out = process.env.OUT ?? path.join(process.platform === "darwin" ? "/private/tmp" : os.tmpdir(), "tb-live"); mkdirSync(out, { recursive: true });
 
 const scenarios = [...ownScenarios, ...engineScenarios, ...hubScenarios];
 
@@ -43,7 +44,7 @@ async function record(kind: "node" | "native", scenario: Scenario): Promise<Reco
   canon.chatNumbers();
   const steps = canon.value(raw) as Record<string, unknown>;
   const result = { steps, ...traces(bot, canon), ...(bot.others.length ? { others: Object.fromEntries(bot.others.toSorted((a, b) => a.id < b.id ? -1 : 1).map(other => [other.id, traces(other, canon)])) } : {}) };
-  rmSync(bot.root, { recursive: true, force: true });
+  rmSync(bot.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   return result;
 }
 

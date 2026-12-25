@@ -7,7 +7,7 @@ import { createWriteStream, existsSync, mkdirSync, readFileSync, realpathSync, r
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
 import { isRunActive, nativeRun } from "../../../src/client-protocol/run.js";
 import type { Block, CardElement, Message } from "../../../src/client-protocol/index.js";
@@ -35,6 +35,22 @@ export async function until<T>(what: string, read: () => Promise<T | undefined |
     if (Date.now() > end) throw new Error(`timed out: ${what}`);
     await sleep(15);
   }
+}
+
+/** What a program needs on Windows, without the folders of the person. */
+function windowsEnvironment(home: string): NodeJS.ProcessEnv {
+  const kept = ["SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "TEMP", "TMP", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "ProgramFiles", "ProgramData"];
+  const system = process.env.SystemRoot ?? "C:\\Windows";
+  return {
+    ...Object.fromEntries(kept.map(name => [name, process.env[name]])), Path: [path.dirname(process.execPath), path.join(system, "System32"), system, path.join(system, "System32", "WindowsPowerShell", "v1.0")].join(";"),
+    USERPROFILE: home, APPDATA: path.join(home, "AppData", "Roaming"), LOCALAPPDATA: path.join(home, "AppData", "Local"),
+  };
+}
+/** A path of Windows as it would be written elsewhere: `<root>/bot/config.json`. */
+function rooted(value: string, root: string, name: string): string {
+  if (process.platform !== "win32") return value.replaceAll(root, name);
+  for (const written of [root, root.replaceAll("\\", "\\\\"), root.replaceAll("\\", "\\\\\\\\"), root.replaceAll("\\", "/")]) value = value.replaceAll(written, "<root>");
+  return value.replace(/<root>[^\s"'`)\]<>]*/gu, part => part.replace(/\\+/gu, "/")).replaceAll("<root>", name);
 }
 
 export class LiveBot {
@@ -132,7 +148,7 @@ export class LiveBot {
     const entry = path.join(this.program, "src/index.ts");
     const args = ["gateway", "run", "--state-dir", this.stateDir, "--bot-id", this.id, "--hub-url", `ws://127.0.0.1:${this.port}/instance`];
     const env: NodeJS.ProcessEnv = {
-      PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: this.home, USER: "fixture", TMPDIR: process.env.TMPDIR, LANG: "en_US.UTF-8", TZ: "UTC",
+      ...process.platform === "win32" ? windowsEnvironment(this.home) : { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin` }, HOME: this.home, USER: "fixture", TMPDIR: process.env.TMPDIR, LANG: "en_US.UTF-8", TZ: "UTC",
       ...engineEnvironment(this.bin),
       TAROBOT_CLI_ENTRYPOINT: entry, TAROBOT_NODE_EXECUTABLE: process.execPath, TAROBOT_HOST_DIR: path.join(this.root, "hub"), TAROBOT_INSTANCE: this.id, TAROBOT_STATE_DIR: this.stateDir,
       // Without this the program looks for a speech service on fixed ports of this machine, and must not find a real one.
@@ -146,7 +162,7 @@ export class LiveBot {
     } else {
       // `PACKAGED_HOST` (its `node` and `dist/src/index.js`) makes measurements comparable with what people run.
       const host = process.env.PACKAGED_HOST;
-      const [node, ...start] = host ? [path.join(host, "node"), path.join(host, "dist/src/index.js")] : [process.execPath, "--import", path.join(repository, "node_modules/tsx/dist/loader.mjs"), entry];
+      const [node, ...start] = host ? [path.join(host, "node"), path.join(host, "dist/src/index.js")] : [process.execPath, "--import", pathToFileURL(path.join(repository, "node_modules/tsx/dist/loader.mjs")).href, entry];
       this.child = spawn(node!, [...start, ...args], { env, cwd: repository, stdio: ["ignore", "pipe", "pipe", "ipc"] });
       this.child.stdout!.pipe(log, { end: false });
     }
@@ -262,7 +278,7 @@ export class Canon {
     return this.names.get(key)!;
   }
   /** The text without anything that is different in every run. */
-  private mask(value: string): string { return value.replace(/\b[0-9a-f]{8}\b/gu, raw => this.jobs.has(raw) ? "*" : raw).replace(/\b[a-z][a-z-]*_(?:z\d+_\d+_)?[0-9a-f-]{12,64}\b/gu, "*").replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gu, "*").replaceAll(this.bot.root, "").replace(/\/(cctb-(?:claude-instructions|agy-worker|agy-log)|tarobird-answer)-\w{6,}/gu, "/$1").replace(/\d+/gu, "#"); }
+  private mask(value: string): string { return rooted(value, this.bot.root, "").replace(/\b[0-9a-f]{8}\b/gu, raw => this.jobs.has(raw) ? "*" : raw).replace(/\b[a-z][a-z-]*_(?:z\d+_\d+_)?[0-9a-f-]{12,64}\b/gu, "*").replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gu, "*").replace(/[\\/]+(cctb-(?:claude-instructions|agy-worker|agy-log)|tarobird-answer)-\w{6,}/gu, "/$1").replace(/\d+/gu, "#"); }
   /** What each process of an engine was told. Several run side by side, so
    * they are put in order by what it was. */
   processes(lines: any[]): unknown {
@@ -311,10 +327,9 @@ export class Canon {
   private readonly jobs = new Set<string>();
   text(value: string): string {
     for (const other of this.bot.others) value = value.replaceAll(`127.0.0.1:${other.port}`, "<hub>");
-    return value
+    return rooted(value, this.bot.root, "<root>")
       .replace(/\b[0-9a-f]{8}\b/gu, raw => this.jobs.has(raw) ? this.name("job", raw) : raw)
       .replace(/\b\d{6,10}\b/gu, raw => this.numbers.get(raw) ?? raw)
-      .replaceAll(this.bot.root, "<root>")
       // Claude Code names a project's folder after its path.
       .replaceAll(this.bot.root.replace(/[^a-zA-Z0-9]/gu, "-"), "<root>")
       .replaceAll(`127.0.0.1:${this.bot.port}`, "<hub>")
@@ -322,7 +337,7 @@ export class Canon {
       .replace(/(?<![\da-f])(?:00000000|11111111)-0000-4000-8000-\d{12}\b/gu, raw => this.name("session", raw))
       .replace(/\b([a-z][a-z-]*_)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gu, (raw, kind) => this.name(kind, raw))
       .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/giu, raw => this.name("uuid", raw))
-      .replace(/[^\s"']*\/(cctb-(?:claude-instructions|agy-worker|agy-log))-\w{6,}/gu, "<tmp>/$1")
+      .replace(/[^\s"']*[\\/](cctb-(?:claude-instructions|agy-worker|agy-log))-\w{6,}/gu, "<tmp>/$1")
       .replace(/(?<=\/(?:pi|omp)\/bridge\/)[0-9a-f]{8}\b/gu, "<bridge>")
       .replace(/\b(pi-session-tarobot)-[0-9a-f]{4}\b/gu, "$1-<id>")
       .replace(/\btarocub-[\w-]+-(?=[0-9a-f]{8}-)/gu, "tarocub-")
@@ -330,7 +345,7 @@ export class Canon {
       .replace(/\b((?:[a-z][a-z-]*_)+)[0-9a-f]{12,64}\b/gu, (raw, kind) => this.name(kind, raw))
       .replace(/\bheld by pid \d+\b/gu, "held by pid <pid>")
       .replace(/\battachment-(\d+)-[0-9a-f]{12}\b/gu, "attachment-$1-<mark>")
-      .replace(/[^\s"']*\/tarobird-answer-\w{6,}\b/gu, "<tmp>/tarobird-answer")
+      .replace(/[^\s"']*[\\/]tarobird-answer-\w{6,}\b/gu, "<tmp>/tarobird-answer")
       .replace(/\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{20,64}\b/gu, raw => this.name("hash", raw))
       .replace(/\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?/gu, "<date>")
       .replace(/\b1[78]\d{11}\b/gu, "<ms>")

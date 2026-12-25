@@ -16,7 +16,7 @@ export function files(folder: string, at = ""): string[] {
   if (!existsSync(folder)) return [];
   return readdirSync(path.join(folder, at)).sort().flatMap(name => {
     const file = path.join(at, name);
-    return lstatSync(path.join(folder, file)).isDirectory() ? files(folder, file) : [file];
+    return lstatSync(path.join(folder, file)).isDirectory() ? files(folder, file) : [file.replaceAll("\\", "/")];
   });
 }
 

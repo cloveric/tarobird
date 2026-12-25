@@ -18,25 +18,29 @@ const variants: Record<string, { engine: string; config: Record<string, unknown>
   "custom-acp": { engine: "custom-acp", config: { customAgentId: "fixture-agent" } },
 };
 
+const windows = process.platform === "win32";
+const program = (bin: string, name: string) => path.join(bin, windows ? `${name}.cmd` : name);
+
 export function installEngines(bin: string): void {
   // For `ws`, which the DeepSeek program serves its events with.
   symlinkSync(realpathSync(path.join(here, "../../../node_modules")), path.join(bin, "node_modules"), "junction");
   for (const helper of ["fake-kit.mjs", "fake-acp.mjs", "fake-script.mjs"]) copyFileSync(path.join(here, helper), path.join(bin, helper));
   for (const [name, source] of programs) {
     copyFileSync(path.join(here, source), path.join(bin, `${name}.mjs`));
-    // A program without an extension is what a CLI looks like to the worker.
-    writeFileSync(path.join(bin, name), `#!/bin/sh\nexec "${process.execPath}" "${path.join(bin, `${name}.mjs`)}" "$@"\n`);
-    chmodSync(path.join(bin, name), 0o755);
+    // A program without an extension, or one that npm made on Windows, is what a CLI looks like to the worker.
+    if (windows) writeFileSync(program(bin, name), `@ECHO OFF\r\n"${process.execPath}" "%~dp0${name}.mjs" %*\r\n`);
+    else writeFileSync(program(bin, name), `#!/bin/sh\nexec "${process.execPath}" "${path.join(bin, `${name}.mjs`)}" "$@"\n`);
+    chmodSync(program(bin, name), 0o755);
   }
 }
-export const engineEnvironment = (bin: string): NodeJS.ProcessEnv => Object.fromEntries(programs.flatMap(([name, , variable]) => variable ? [[variable, path.join(bin, name)]] : []));
+export const engineEnvironment = (bin: string): NodeJS.ProcessEnv => Object.fromEntries(programs.flatMap(([name, , variable]) => variable ? [[variable, program(bin, name)]] : []));
 export const engineConfig = (name: string): Record<string, unknown> => ({ engine: variants[name]?.engine ?? name, ...variants[name]?.config });
 export const programOf = (name: string): string => variants[name]?.engine ?? name;
 
 /** The owner's own agent as the App saves it after its check. */
 export function registerCustomAgent(hostDir: string, bin: string): void {
   const capabilities = { protocolVersion: 1, agentName: "fixture", loadSession: true, listSessions: true, toolApprovals: true, modelSelection: false, models: [], imagePrompt: true, audioPrompt: false, embeddedContext: true };
-  writeFileSync(path.join(hostDir, "custom-agents.json"), JSON.stringify({ version: 1, agents: [{ id: "fixture-agent", name: "Fixture agent", protocol: "acp-stdio", executable: path.join(bin, "custom-acp"), args: ["acp"], verifiedAt: 1_700_000_000_000, capabilities }], receipt: null }));
+  writeFileSync(path.join(hostDir, "custom-agents.json"), JSON.stringify({ version: 1, agents: [{ id: "fixture-agent", name: "Fixture agent", protocol: "acp-stdio", executable: program(bin, "custom-acp"), args: ["acp"], verifiedAt: 1_700_000_000_000, capabilities }], receipt: null }));
 }
 
 /** What an engine that was used without the worker leaves in the person's home, without an account. */

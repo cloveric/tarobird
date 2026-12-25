@@ -4,6 +4,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const list = value => value === undefined ? [] : [value].flat();
@@ -50,7 +51,7 @@ function cli(args) {
   const entry = process.env.TAROBOT_CLI_ENTRYPOINT;
   if (!entry) return Promise.resolve({ error: "no command line" });
   const loader = path.resolve(path.dirname(entry), "../node_modules/tsx/dist/loader.mjs");
-  const child = spawn(process.env.TAROBOT_NODE_EXECUTABLE || process.execPath, ["--import", loader, entry, ...args, "--state-dir", process.env.TAROBOT_HOST_DIR], { stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.env.TAROBOT_NODE_EXECUTABLE || process.execPath, ["--import", pathToFileURL(loader).href, entry, ...args, "--state-dir", process.env.TAROBOT_HOST_DIR], { stdio: ["ignore", "pipe", "pipe"] });
   let stdout = "", stderr = "";
   child.stdout.on("data", chunk => { stdout += chunk; }); child.stderr.on("data", chunk => { stderr += chunk; });
   return new Promise(resolve => child.once("close", code => {
