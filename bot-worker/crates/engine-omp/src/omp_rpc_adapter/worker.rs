@@ -466,6 +466,7 @@ impl OmpRpcAdapter {
             args: extra_args,
             startup_timeout_ms: options.startup_timeout_ms,
             signal: start_signal.cloned(),
+            on_event: None,
             spawn_fn: options.spawn_fn.clone(),
             kill_process_tree_fn: options.kill_process_tree_fn.clone(),
         })

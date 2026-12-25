@@ -26,8 +26,10 @@ pub struct OmpLaunchSpec {
 /// Ends a process with everything it started.
 pub type KillProcessTreeFn = Rc<dyn Fn(Option<u32>) -> Promise<()>>;
 
-/// The original can also take listeners here; nobody does, they are added to
-/// the started client.
+pub type OnOmpEvent = Rc<dyn Fn(&Value, &OmpRpcClient)>;
+
+/// The original can also take the other listeners here; nobody does, they are
+/// added to the started client.
 #[derive(Clone, Default)]
 pub struct OmpRpcClientOptions {
     pub launch: OmpLaunchSpec,
@@ -38,6 +40,8 @@ pub struct OmpRpcClientOptions {
     pub args: Vec<String>,
     pub startup_timeout_ms: Option<u64>,
     pub signal: Option<AbortSignal>,
+    /// Attached before the first frame is read.
+    pub on_event: Option<OnOmpEvent>,
     pub spawn_fn: Option<SpawnFn>,
     pub kill_process_tree_fn: Option<KillProcessTreeFn>,
 }
@@ -305,6 +309,14 @@ impl OmpRpcClient {
             spawn(&command, &args, launch).map_err(|error| omp_startup_error(format!("omp could not be started: {}", error.message()), "spawn", None))?;
         let kill_tree = options.kill_process_tree_fn.unwrap_or_else(|| Rc::new(|pid| kill_process_tree(pid, KillOptions::default())));
         let client = Self::new(child, kill_tree);
+        if let Some(on_event) = options.on_event {
+            let peer = Rc::downgrade(&client.0);
+            client.on_event(move |event| {
+                if let Some(peer) = peer.upgrade() {
+                    on_event(event, &OmpRpcClient(peer));
+                }
+            });
+        }
         let startup_timeout_ms = options.startup_timeout_ms.unwrap_or(DEFAULT_STARTUP_TIMEOUT_MS);
         match client.begin(startup_timeout_ms, options.signal.as_ref()).await {
             Ok(()) => Ok(client),

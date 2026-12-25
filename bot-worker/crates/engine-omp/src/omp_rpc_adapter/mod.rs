@@ -2,7 +2,7 @@
 //! adapter, aligned with Codex, Claude Code and Pi. By topic: `worker` (the
 //! process of a conversation), `config` (model, effort, approvals and App tools
 //! before a turn), `turn`, `events`, `ui` (dialogs), `speed`, `history`,
-//! `goals`, `side` and `sessions`.
+//! `goals`, `side`, `title` and `sessions`.
 //!
 //! Every operation that changes something runs in a promise of its own, so it
 //! goes on when its caller stops waiting.
@@ -26,6 +26,7 @@ use tb_js::{AbortController, AbortSignal, JsError, Promise, Res, Value, json};
 use crate::omp_bridge_host::{OmpBridgeConnection, OmpBridgeEndpoint, OpenOmpBridge, resolve_omp_bridge_extension_path};
 use crate::omp_rpc_client::{KillProcessTreeFn, OmpLaunchSpec};
 use crate::omp_session_store::OmpSessionStore;
+use crate::omp_title::OmpTitleProcess;
 
 mod config;
 mod events;
@@ -34,6 +35,7 @@ mod history;
 mod sessions;
 mod side;
 mod speed;
+mod title;
 mod turn;
 mod types;
 mod ui;
@@ -153,6 +155,8 @@ struct Inner {
     destroyed: Cell<bool>,
     /// Aborted by `destroy()`: any in-flight worker startup stops waiting and tears down immediately.
     retiring: AbortController,
+    /// Title processes, from before they are spawned.
+    titles: RefCell<IndexMap<String, Promise<OmpTitleProcess>>>,
     destroying: RefCell<Option<Promise<()>>>,
 }
 
@@ -180,6 +184,7 @@ impl OmpRpcAdapter {
             cached_commands: RefCell::default(),
             destroyed: Cell::new(false),
             retiring: AbortController::new(),
+            titles: RefCell::default(),
             destroying: RefCell::default(),
             options,
         }));
@@ -274,11 +279,15 @@ impl OmpRpcAdapter {
             // so no spawned omp process or bridge socket outlives destroy().
             let closing = adapter.close_registered();
             let starting: Vec<_> = adapter.0.starting.borrow().values().cloned().collect();
+            let titles = adapter.end_titles();
             for closed in closing {
                 closed.await?;
             }
             for startup in starting {
                 let _ = startup.await;
+            }
+            for ended in titles {
+                let _ = ended.await;
             }
             for closed in adapter.close_registered() {
                 closed.await?;
@@ -330,6 +339,7 @@ impl EngineAdapter for OmpRpcAdapter {
                 | ForkHistory
                 | RewindHistory
                 | OpenSideSession
+                | OpenTitleSession
                 | GetSpeedState
                 | SetSpeedState
         )
@@ -465,12 +475,13 @@ impl EngineAdapter for OmpRpcAdapter {
         start!(self, rewind_session(session_id, input)).await
     }
 
+    /// Since OMP 19.8.2 `/btw` can run `read`, `grep` and `glob`; OMP refuses every other tool there.
     fn side_capability(&self, _workspace_override: Option<&str>, _inherit_tools: bool) -> SideCapability {
         SideCapability {
             native_context: true,
             concurrent: true,
             sees_in_progress_turn: true,
-            read_only: SideReadOnly::NoTools,
+            read_only: SideReadOnly::Enforced,
             residue: SideResidue::None,
             ..SideCapability::NONE
         }
@@ -482,6 +493,15 @@ impl EngineAdapter for OmpRpcAdapter {
 
     async fn open_side_session(&self, input: OpenSideInput) -> Res<Rc<dyn SideSession>> {
         start!(self, open_aside(input)).await
+    }
+
+    /// A title is an OMP process of its own with nothing loaded (`omp_title`), never `/btw` in this session.
+    fn title_capability(&self) -> bool {
+        true
+    }
+
+    async fn open_title_session(&self, input: OpenTitleInput) -> Res<Rc<dyn SideSession>> {
+        start!(self, open_title(input)).await
     }
 
     async fn get_speed_state(&self, session_id: Option<&str>, conversation_key: Option<&str>) -> Res<Option<ObservedSpeed>> {
