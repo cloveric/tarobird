@@ -361,9 +361,11 @@ fn an_approval_by_text_answers_the_waiting_request() {
         assert_eq!((metadata(&handled, "choice"), metadata(&handled, "requestId"), metadata(&handled, "reason")), (json!("once"), json!(id), json!(null)));
         assert!(bot.send(message("om_2", "/approve unknown")).await.unwrap());
         assert_eq!(metadata(&bot.event("command.handled | noop | approval"), "reason"), json!("no-pending"));
-        // No such answer, so it is a message like any other.
-        assert!(bot.send(message("om_3", "/deny this one")).await.unwrap());
-        assert_eq!(bot.turn_texts(), ["/deny this one"]);
+        // An approval command never reaches the model, whether or not anything waits.
+        for (id, text) in [("om_3", "/deny this one"), ("om_4", "/approve-session"), ("om_5", "/approve-session please")] {
+            assert!(bot.send(message(id, text)).await.unwrap());
+        }
+        assert!(bot.turn_texts().is_empty());
     });
 }
 

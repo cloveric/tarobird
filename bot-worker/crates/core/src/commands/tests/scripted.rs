@@ -11,7 +11,7 @@ use tb_core_api::{
     AccessDecision, AccessInput, Bridge, BridgeUpdateGoal, BridgeWatchGoal, Card, Channel, ConversationScope, CoreBridge, CoreChannel, GoalScope, MessageId,
     Scheduler, SendInput, SendOptions, ServiceRuntime, TurnInput, TurnResponse,
 };
-use tb_engine_api::{AdapterResponse, ContextUsage, Effort, Engine, ExternalSession, GoalWatchMode, ThreadGoalResponse};
+use tb_engine_api::{AdapterResponse, ContextUsage, Effort, Engine, EngineStreamEvent, ExternalSession, GoalWatchMode, ThreadGoalResponse};
 use tb_js::json::ValueExt;
 use tb_js::promise::LocalFuture;
 use tb_js::{JsError, Map, Res, Value, json, obj};
@@ -208,7 +208,7 @@ fn turn(input: &TurnInput) -> Value {
         "chatId": input.chat_id, "userId": input.user_id, "chatType": input.chat_type.clone(), "conversationKey" ?: input.conversation_key.clone(),
         "locale" ?: input.locale.map(|locale| locale.as_str()), "text": input.text.clone(), "files": input.files.clone(),
         "workspaceOverride" ?: input.workspace_override.clone(), "disableRuntimeTimeout": input.disable_runtime_timeout,
-        "abortSignal" ?: present(&input.abort_signal, "<signal>"),
+        "abortSignal" ?: present(&input.abort_signal, "<signal>"), "onEngineEvent" ?: present(&input.on_engine_event, "<function>"),
     }
 }
 
@@ -238,6 +238,13 @@ impl CoreBridge for ScriptedBridge {
     }
     async fn handle_authorized_message(&self, input: TurnInput) -> Res<TurnResponse> {
         let answer = self.0.asked("handleAuthorizedMessage", [turn(&input)], json!({ "text": "done" }))?;
+        for status in answer["compaction"].as_array().into_iter().flatten() {
+            let status = status.as_str().unwrap().to_owned();
+            let event = EngineStreamEvent::ContextCompaction { id: "c-1".to_owned(), status, checkpoint: None, duration_ms: None, session_id: None };
+            if let Some(observer) = &input.on_engine_event {
+                observer(event).await.unwrap();
+            }
+        }
         Ok(AdapterResponse { text: answer["text"].as_str().unwrap().to_owned(), ..AdapterResponse::default() }.into())
     }
     async fn get_context_usage(&self, scope: ConversationScope, workspace_override: Option<&str>, passive: bool) -> Res<Option<ContextUsage>> {

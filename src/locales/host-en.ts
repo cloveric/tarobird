@@ -636,6 +636,8 @@ export const HOST_EN = {
   "已允许本会话。": "Allowed for this session.",
   "已按引擎的持续授权选项允许后续调用。": "Allowed subsequent calls using the engine's persistent option.",
   "已拒绝。": "Denied.",
+  "已拒绝，理由已转给 Claude。": "Denied. The reason was passed to Claude.",
+  "已拒绝。当前引擎收不到理由，需要的话请另发一条消息说明。": "Denied. The current engine cannot receive a reason; send it as a message if it matters.",
   "允许一次": "Allow once",
   "本轮允许": "Allow for this turn",
   "本会话允许": "Allow for this session",

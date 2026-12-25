@@ -885,6 +885,36 @@ describe("handleLocalEngineTelegramCommand", () => {
     }
   });
 
+  it.each([
+    ["en", "Context compacted.", "There is nothing to compact in this session yet.", "Couldn't compact the context this time; your conversation is unchanged. Send /reset if you want to start fresh."],
+    ["zh", "上下文已压缩。", "当前会话没有足够的内容可压缩。", "这次没能压缩上下文，会话保持不变。如果想清空、重新开始，请发送 /reset。"],
+  ] as const)("says that Claude compacted only when Claude stated it (%s)", async (locale, done, nothing, failed) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "claude-compact-"));
+    const silent = "Claude 本轮已结束，未返回文字回复。";
+    try {
+      for (const [command, statuses, reply, expected] of [
+        ["/compact", ["started", "completed"], silent, done],
+        ["/compact@bot keep the numbers", ["completed"], silent, done],
+        ["/compact", [], "Error: No messages to compact", nothing],
+        ["/compact", ["started"], "Error: the summary failed", `${failed}\n\nError: the summary failed`],
+        ["/compact", [], "I cannot run /compact myself.", `${failed}\n\nI cannot run /compact myself.`],
+      ] as const) {
+        const sendMessage = vi.fn().mockResolvedValue({ message_id: 1 });
+        const handleAuthorizedMessage = vi.fn(async (input: { text: string; onEngineEvent?: (event: never) => void }) => {
+          for (const status of statuses) input.onEngineEvent?.({ type: "context_compaction", id: "c", status } as never);
+          return { text: reply };
+        });
+        await handleLocalEngineCoreCommand({
+          stateDir: root, startedAt: Date.now(), locale, cfg: { engine: "claude" },
+          normalized: createNormalizedMessage(command), context: { api: { sendMessage } as never },
+          bridge: { handleAuthorizedMessage }, sessionStore: { removeByChatId: vi.fn(), clearAll: vi.fn() }, updateInstanceConfig: vi.fn(),
+        });
+        expect(handleAuthorizedMessage.mock.calls[0]![0].text).toBe(command.replace("@bot", ""));
+        expect(sendMessage.mock.calls.at(-1)).toEqual([123, expected]);
+      }
+    } finally { await removeTempRoot(root); }
+  });
+
   it("returns false for non-engine commands", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "telegram-engine-commands-"));
 

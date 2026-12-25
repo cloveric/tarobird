@@ -8386,7 +8386,10 @@ describe("core service compatibility profile", () => {
     const channel = fakeChannel();
     const bridge = {
       checkAccess: vi.fn(async () => ({ kind: "allow" as const })),
-      handleAuthorizedMessage: vi.fn(async (input: { text: string }) => ({ text: `native ${input.text} result` })),
+      handleAuthorizedMessage: vi.fn(async (input: { text: string; onEngineEvent?: (event: { type: string; status: string }) => void }) => {
+        input.onEngineEvent?.({ type: "context_compaction", status: "completed" });
+        return { text: "" };
+      }),
     };
 
     try {
@@ -8416,7 +8419,7 @@ describe("core service compatibility profile", () => {
       expect(channel.send).toHaveBeenNthCalledWith(
         2,
         "oc_chat",
-        { markdown: "上下文已压缩。\n\nnative /compact result" },
+        { markdown: "上下文已压缩。" },
         { replyTo: "om_compact", replyInThread: false },
       );
     } finally {
@@ -14920,7 +14923,7 @@ describe("core service compatibility profile", () => {
 
       await vi.advanceTimersByTimeAsync(29 * 60 * 1000 + 50);
       // The pending resolves as deny (default path continues).
-      await expect(pending).resolves.toEqual({ behavior: "deny" });
+      await expect(pending).resolves.toEqual({ behavior: "deny", message: "Nobody answered this question within 29 minutes. The user did not decline it." });
       // The managed card was flipped in place to the timed-out state.
       await vi.waitFor(() => {
         const flipped = (update.mock.calls as unknown[][]).map((call) => JSON.stringify(call[1])).join("\n");
@@ -15624,7 +15627,7 @@ describe("core service compatibility profile", () => {
     try {
       await vi.runAllTimersAsync();
 
-      await expect(pending).resolves.toEqual({ behavior: "deny" });
+      await expect(pending).resolves.toEqual({ behavior: "deny", message: "Nobody answered this approval request within 29 minutes, so it was not allowed. The user did not deny it." });
       expect(channel.send).toHaveBeenCalledWith(
         "oc_chat",
         { text: "Approval expired (denied)." },

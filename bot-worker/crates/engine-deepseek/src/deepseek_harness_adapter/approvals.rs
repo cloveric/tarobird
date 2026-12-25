@@ -177,7 +177,9 @@ impl Adapter {
         };
         let answers = match decision {
             ApprovalDecision::Allow { updated_input, .. } => question_answers(&questions, updated_input.as_ref()),
-            ApprovalDecision::Deny => questions.iter().map(|question| json!({ "id": question.str_prop("id"), "selected": [] })).collect(),
+            ApprovalDecision::Deny | ApprovalDecision::DenyWith(_) => {
+                questions.iter().map(|question| json!({ "id": question.str_prop("id"), "selected": [] })).collect()
+            }
         };
         let answer = json!({ "sessionId": session_id, "answer": { "answers": Value::Array(answers) } });
         let receipt = self.gateway().respond(rpc_id, answer).await?;

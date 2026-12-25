@@ -32,6 +32,7 @@ fn next_pending_turn_id() -> u64 {
 #[derive(Default)]
 pub(super) struct SendTurn {
     pub internal: bool,
+    pub host_command: bool,
     pub goal_evidence: Option<Rc<GoalTurnEvidence>>,
     pub on_prompt_commit: Option<Box<dyn FnOnce()>>,
 }
@@ -106,6 +107,7 @@ impl ClaudeStreamAdapter {
         let already_stopped = tb_engine_api::is_aborted(input.abort_signal.as_ref());
         let pending: TurnRef = Rc::new(Turn {
             internal: options.internal,
+            host_command: options.host_command,
             goal_evidence: options.goal_evidence,
             input_owner_key: input.input_owner_key.clone(),
             native_admission: Cell::new(input.native_review_admission && self.review_input_protocol_ready(worker)),

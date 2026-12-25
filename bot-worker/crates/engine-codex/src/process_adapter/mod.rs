@@ -301,7 +301,7 @@ impl ProcessCodexAdapter {
             supports_answer_progress: false,
         })
         .await?;
-        if matches!(decision, ApprovalDecision::Deny) {
+        if !matches!(decision, ApprovalDecision::Allow { .. }) {
             bail!("Codex turn was denied from Telegram");
         }
         Ok(())

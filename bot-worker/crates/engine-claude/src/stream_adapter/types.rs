@@ -8,7 +8,9 @@ use tb_engine_api::{
     AdapterResponse, AdapterUsage, AnswerPhase, AnswerProgress, AppPlatformTools, ApprovalDecision, ApprovalHandler, EventSink, Locale, NativeInputObserver,
     NativeInputState, SteeringApplication,
 };
+use tb_engine_kit::engine_children::EngineChildren;
 use tb_engine_kit::{ChildProcess, StdoutLineBuffer, TextTail, Utf8Decoder};
+use tb_js::json::ValueExt;
 use tb_js::timer::Timer;
 use tb_js::{AbortController, AbortSignal, Deferred, JsError, Promise, Res, Value};
 use tb_protocol::approval_mode::ApprovalMode;
@@ -19,7 +21,8 @@ use crate::native_control::ClaudeNativeControl;
 use crate::native_goal::{ClaudeGoalStdout, ClaudeNativeGoalUpdate};
 use crate::scoped_events::{ClaudeScopedEvents, ScopeRef, same_sinks};
 use crate::side_question::ClaudeSideQuestionChannel;
-use crate::text::{TaskMetadata, looks_like_claude_stream_json_line};
+use crate::task_list::ClaudeTaskList;
+use crate::text::{TaskMetadata, is_explicit_background_tool_input, looks_like_claude_stream_json_line};
 use crate::visible_text::PartialText;
 
 pub(super) const MAX_INSTRUCTIONS_CHARS: usize = 16_000;
@@ -155,6 +158,8 @@ pub(super) struct Turn {
     /// The host's own local `/goal` query: never shown, steered or counted as a
     /// user turn (see query_goal).
     pub internal: bool,
+    /// One of Claude's own commands, written alone (see host_command).
+    pub host_command: bool,
     /// What Claude says about `/goal` while this turn is the one running: the
     /// worker's current evidence from the prompt's write until the turn settles.
     pub goal_evidence: Option<Rc<GoalTurnEvidence>>,
@@ -460,9 +465,11 @@ pub(super) struct Worker {
     /// Observed native segment, not a preinstalled notification's UI state.
     pub native_turn_open: Cell<bool>,
     pub scoped: ClaudeScopedEvents,
+    pub task_list: ClaudeTaskList,
     pub app_mcp: RefCell<Option<ClaudeAppMcp>>,
     pub app_mcp_unavailable: Cell<bool>,
     pub child: ChildProcess,
+    pub children: EngineChildren,
     pub stdout: RefCell<StdoutState>,
     pub stderr_tail: RefCell<TextTail>,
     pub current_session_id: RefCell<Option<String>>,
@@ -540,6 +547,12 @@ impl Worker {
 
     pub fn continuing(&self) -> Option<TurnRef> {
         self.continuation_turn.read()
+    }
+
+    pub fn note_command(&self, id: Option<&str>, input: Option<&Value>) {
+        if let Some(id) = id.filter(|_| input.is_some_and(|input| input.str_prop("command").is_some())) {
+            self.children.started(id, is_explicit_background_tool_input(input));
+        }
     }
 
     pub fn is_pending(&self, turn: &TurnRef) -> bool {

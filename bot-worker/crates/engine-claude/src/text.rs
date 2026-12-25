@@ -473,6 +473,7 @@ pub fn session_approval_key(request: &ApprovalRequest) -> String {
 pub fn render_permission_response(decision: &ApprovalDecision, original_input: Value) -> Value {
     match decision {
         ApprovalDecision::Deny => obj! { "behavior": "deny", "message": "Denied by the user." },
+        ApprovalDecision::DenyWith(message) => obj! { "behavior": "deny", "message": message.as_str() },
         ApprovalDecision::Allow { updated_input, .. } => {
             let input = updated_input.clone().filter(|input| !input.is_null()).unwrap_or(original_input);
             obj! { "behavior": "allow", "updatedInput": input }

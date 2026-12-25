@@ -353,6 +353,8 @@ export type EngineApprovalDecision =
     }
   | {
       behavior: "deny";
+      /** For the model, where the engine takes words with a denial: who or what denied, and why. */
+      message?: string;
     };
 
 type UnscopedEngineStreamEvent =

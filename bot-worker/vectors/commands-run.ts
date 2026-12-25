@@ -109,7 +109,11 @@ async function run(scenario: Scenario) {
   const bridge = {
     supportsConversationRestart: () => answer("supportsConversationRestart", false),
     checkUserAuthorization: async (...args: unknown[]) => asked("checkUserAuthorization", args, { kind: "allow" }),
-    handleAuthorizedMessage: async (...args: unknown[]) => asked("handleAuthorizedMessage", args, { text: "done" }),
+    handleAuthorizedMessage: async (...args: Json[]) => {
+      const reply = asked("handleAuthorizedMessage", args, { text: "done" });
+      for (const status of reply.compaction ?? []) args[0].onEngineEvent?.({ type: "context_compaction", id: "c-1", status });
+      return reply;
+    },
     getContextUsage: async (...args: unknown[]) => asked("getContextUsage", args, null),
     validateCodexThread: async (id: string, options: Json) => asked("validateCodexThread", [id, options?.workspaceOverride], null) ?? undefined,
     listExternalSessions: async (options: Json) => asked("listExternalSessions", [options?.cwd, options?.limit], []),
@@ -278,6 +282,8 @@ for (const engine of engines) for (const text of ["/compact", "/context", "/ultr
   if (random(engine === "claude" || engine === "deepseek" || engine === "kimi" ? 1 : 3) === 0) add({ files: { ...config(engine, pick(locales), { ...(random(2) ? { workspacePath: "<state>/ws" } : {}), ...(random(2) ? { disableRuntimeTimeout: true } : {}), ...(engine === "antigravity" && random(2) ? { antigravityRuntime: "acp" } : {}), ...(engine === "antigravity" && random(3) === 0 ? { antigravityLegacyNormal: true } : {}) }), ...(random(2) ? { "session.json": session("s-old", { resume: legacy }) } : {}) }, message: random(3) ? {} : group, input: random(2) ? {} : { instanceName: "alpha" },
     script: { handleAuthorizedMessage: [reply], getContextUsage: ["throw" in reply ? null : pick([null, { projectedTokens: 45678, contextWindow: 200000 }, { projectedTokens: 45678, pressureTokens: 44000, contextWindow: 200000 }, { pressureTokens: 300000, contextWindow: 200000 }, { projectedTokens: 5, contextWindow: 0 }])] }, texts: [text] });
 add({ files: config("claude", "zh"), script: { handleAuthorizedMessage: [{ text: "很长的回答。".repeat(1500) }] }, texts: ["/context"] });
+for (const locale of locales) for (const reply of [{ text: "本轮没有文字", compaction: ["started", "completed"] }, { text: "本轮没有文字", compaction: ["started"] }, { text: "" }, { text: "Error: No messages to compact" }, { text: "Not enough messages to compact." }, { text: "Error: something else" }])
+  add({ files: config("claude", locale), script: { handleAuthorizedMessage: [reply] }, texts: ["/compact", "/COMPACT@bot  只留结论\n和数字 ", "/compact"] });
 
 const job = (id: string, more: Record<string, Json> = {}) => ({ id, channel: "lark", chatId: 1001, userId: 2001, chatType: "private", conversationKey: "gateway:conv-1", cronExpr: "0 9 * * *", timezone: "Asia/Tokyo", prompt: "早安总结", createdAt: "2024-05-01T10:00:00.000Z", updatedAt: "2024-05-01T10:00:00.000Z", ...more });
 const jobs = { schemaVersion: 1, jobs: [job("aaaa1111"), job("bbbb2222", { cronExpr: "*/5 * * * *", enabled: false, lastRunAt: "{{now-5400}}", lastError: "超时", sessionMode: "reuse" }), job("cccc3333", { runOnce: true, targetAt: "{{now-172800}}", cronExpr: "30 8 1 5 *" }), job("dddd4444", { chatId: 9 }), job("eeee5555", { lastRunAt: "{{now-90}}", timezone: undefined, cronExpr: "05 07 * * 1", prompt: "晚间检查" })] };
