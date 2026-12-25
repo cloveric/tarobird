@@ -1268,20 +1268,8 @@ export async function stopChild(child: DeepSeekHarnessChildProcess, timeoutMs: n
     child.once("close", onClose);
     child.once("error", onError);
 
-    try {
-      if (child.pid) {
-        // Enumerate descendants before terminating the root: DSH tools can
-        // otherwise become orphaned when the private Host shuts down.
-        killProcessTree(child.pid, { graceMs: timeoutMs });
-      } else if (!child.kill("SIGTERM")) {
-        finish();
-        return;
-      }
-    } catch {
-      finish();
-      return;
-    }
-    killTimer = setTimeout(() => {
+    const force = () => {
+      if (settled) return;
       try {
         child.kill("SIGKILL");
       } catch {
@@ -1290,7 +1278,23 @@ export async function stopChild(child: DeepSeekHarnessChildProcess, timeoutMs: n
       }
       forceTimer = setTimeout(finish, 250);
       forceTimer.unref?.();
-    }, timeoutMs);
+    };
+    if (child.pid) {
+      // The descendants come before the root: once it has gone, the tools of DSH
+      // can no longer be found, however long it took to list them.
+      void killProcessTree(child.pid, { graceMs: timeoutMs }).then(force);
+      return;
+    }
+    try {
+      if (!child.kill("SIGTERM")) {
+        finish();
+        return;
+      }
+    } catch {
+      finish();
+      return;
+    }
+    killTimer = setTimeout(force, timeoutMs);
     killTimer.unref?.();
   });
 }

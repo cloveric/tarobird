@@ -95,15 +95,22 @@ pub async fn stop_child(child: &ChildProcess, timeout_ms: u64) {
     let (closed, failed) = (ended.clone(), ended.clone());
     let _close = child.on_close(move |_| _ = closed.resolve(())).until_drop();
     let _error = child.on_error(move |_| _ = failed.resolve(())).until_drop();
-    if child.pid().is_some_and(|pid| pid != 0) {
-        // Enumerate descendants before terminating the root: DSH tools can
-        // otherwise become orphaned when the private Host shuts down.
-        kill_process_tree(child.pid(), KillOptions::grace(timeout_ms));
-    } else if !child.kill(Signal::SIGTERM) {
+    // The descendants come before the root: once it has gone, the tools of DSH
+    // can no longer be found, however long it took to list them.
+    let tree = child.pid().filter(|pid| *pid != 0).map(|pid| kill_process_tree(Some(pid), KillOptions::grace(timeout_ms)));
+    if tree.is_none() && !child.kill(Signal::SIGTERM) {
         return;
     }
-    if timeout(Duration::from_millis(timeout_ms), ended.promise()).await.is_ok() {
-        return;
+    let due = async {
+        match tree {
+            Some(tree) => _ = tree.await,
+            None => tokio::time::sleep(Duration::from_millis(timeout_ms)).await,
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = ended.promise() => return,
+        () = due => {}
     }
     child.kill(Signal::SIGKILL);
     let _ = timeout(Duration::from_millis(250), ended.promise()).await;
