@@ -1200,6 +1200,14 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     return { revision, snapshot: structuredClone(this.cachedQuota.snapshot) };
   }
 
+  /** Whether the engine has a DeepSeek API key, wherever it keeps it. It only tells that there is one. */
+  private async knowsApiKey(signal: AbortSignal): Promise<boolean> {
+    const request = this.gateway.request("credentials.describe", { refs: ["DEEPSEEK_API_KEY"] }, signal);
+    void request.catch(() => {});
+    const known = asRecord(await waitForOperationOrAbort(request, signal).catch(() => undefined));
+    return asRecord(known?.DEEPSEEK_API_KEY)?.configured === true;
+  }
+
   /** Query DeepSeek Platform recharge and bonus wallet balances via the existing private `dsh web`
    * service (`account.getBalance`). Never reads credentials directly or sends model messages. */
   async getAccountQuota(options: EngineQuotaReadOptions): Promise<EngineQuotaReadResult> {
@@ -1269,6 +1277,8 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       const reqPromise = this.gateway.request("account.getBalance", { client }, abort.signal);
       void reqPromise.catch(() => {});
       const outcome = await waitForOperationOrAbort(reqPromise, abort.signal);
+      // No Platform account, so no balance: the engine may still answer with an API key it keeps itself.
+      const hasApiKey = beforeReq.hasApiKey || (outcome === null && await this.knowsApiKey(abort.signal));
 
       if (this.destroyed) {
         return { revision: scope.revision, snapshot: unavailableQuota("deepseek", "cancelled") };
@@ -1283,7 +1293,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
         this.cachedQuota = undefined;
         return { revision: after.revision, snapshot: unavailableQuota("deepseek", "auth_changed") };
       }
-      const snapshot = parseDeepSeekAccountBalance(outcome, { now: Date.now(), hasApiKey: after.hasApiKey });
+      const snapshot = parseDeepSeekAccountBalance(outcome, { now: Date.now(), hasApiKey });
       return this.storeQuota(after.revision, snapshot);
     } catch (error) {
       if (this.destroyed) {
