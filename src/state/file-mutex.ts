@@ -213,7 +213,9 @@ async function acquireFileMutex(lockPath: string, legacyPath: string, options: F
       await mkdir(own, { mode: 0o700 });
       break;
     } catch (error) {
-      if (!isMissingError(error)) throw error;
+      // On APFS mkdir in a folder that is being removed fails with EINVAL.
+      const removing = process.platform === "darwin" && (error as NodeJS.ErrnoException).code === "EINVAL";
+      if (!isMissingError(error) && !removing) throw error;
       await wait({});
     }
   }
