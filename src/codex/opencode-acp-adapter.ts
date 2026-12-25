@@ -255,6 +255,8 @@ type Turn = {
   stopReason?: Error;
   goalAction?: "set" | "pause" | "resume" | "clear";
   goalObjective?: string;
+  // OpenCode has answered the request, but the command it asked for is still running.
+  commandRuns?: boolean;
   stopKillOptions?: { graceMs: number };
   stopTimer?: ReturnType<typeof setTimeout>;
   totalTimer?: ReturnType<typeof setTimeout>;
@@ -326,6 +328,7 @@ const DEFAULT_CLOSE_TIMEOUT_MS = 3_000;
 const DEFAULT_CANCEL_GRACE_MS = 10_000;
 const DEFAULT_STEER_TIMEOUT_MS = 8_000;
 const DEFAULT_WAKE_QUIET_MS = 2_000;
+const COMMAND_POLL_MS = 200;
 const DEFAULT_IDLE_WORKER_TTL_MS = 2 * 60 * 60_000;
 const DEFAULT_IDLE_SWEEP_INTERVAL_MS = 60_000;
 const MAX_NATIVE_COMMANDS = 500;
@@ -334,6 +337,9 @@ const MAX_FINISHED_TOOLS_PER_SUBAGENT = 256;
 const MAX_SUBAGENTS_PER_WORKER = 128;
 const MAX_PENDING_SUBAGENT_TOOLS = 128;
 const STOPPED_BY_USER = "Task was stopped by user";
+// Both sides name this in `initialize`; child sessions are then told of apart from the parent's
+// updates, with the start and end of their work, and also between turns.
+const CHILD_SESSION_UPDATES = "opencode/child-session-updates";
 const NATIVE_COMMAND_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const IMAGE_MIME: Record<string, string> = {
   ".png": "image/png",
@@ -1166,6 +1172,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       if (goalMatch) {
         const rest = goalMatch[1]?.trim() ?? "";
         if (!rest || /^status$/i.test(rest)) {
+          if (worker.goal === undefined) await this.readGoal(worker);
           worker.reserved = false;
           const nativeId = worker.sessionId ?? sessionId;
           if (worker.announceSession && worker.sessionId) {
@@ -1186,11 +1193,11 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
         }
       }
 
-      const { blocks, appliedInstructions } = await this.buildPromptBlocks(worker, effectiveInput);
+      const { blocks, appliedInstructions, command } = await this.buildPromptBlocks(worker, effectiveInput);
       if (input.abortSignal?.aborted) throw new EngineTurnCancelledError(STOPPED_BY_USER);
       input.assertBeforeInputCommit?.();
 
-      return await this.runTurn(worker, sessionId, blocks, effectiveInput, goalAction, goalObjective, appliedInstructions);
+      return await this.runTurn(worker, sessionId, blocks, effectiveInput, goalAction, goalObjective, appliedInstructions, command);
     } finally {
       worker.reserved = false;
     }
@@ -1337,6 +1344,9 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       .onNotification(acpMethods.client.session.update, ({ params }) => {
         if (worker) this.handleUpdate(worker, params);
       })
+      .onNotification("opencode/session/child_update", { parse: (params) => asRecord(params) ?? {} }, ({ params }) => {
+        if (worker) this.handleChildNotification(worker, params);
+      })
       .onRequest(acpMethods.client.session.requestPermission, ({ params }) =>
         this.handlePermission(worker, params),
       )
@@ -1407,6 +1417,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
               elicitation: { form: {} },
               fs: { readTextFile: false, writeTextFile: false },
               terminal: false,
+              _meta: { [CHILD_SESSION_UPDATES]: true },
             },
           }),
           startFailure,
@@ -1429,6 +1440,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
         );
         worker.sessionId = created.sessionId;
         worker.announceSession = true;
+        worker.goal = null;
         worker.configOptions = normalizeConfigOptions((created as { configOptions?: unknown }).configOptions);
       } else {
         const supportsResume = Boolean(initialized.agentCapabilities?.sessionCapabilities?.resume);
@@ -1498,6 +1510,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
             );
             worker.sessionId = created.sessionId;
             worker.announceSession = true;
+            worker.goal = null;
             worker.configOptions = normalizeConfigOptions((created as { configOptions?: unknown }).configOptions);
           } else {
             throw loadError;
@@ -1653,7 +1666,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
   private async buildPromptBlocks(
     worker: Worker,
     input: CodexUserMessageInput,
-  ): Promise<{ blocks: ContentBlock[]; appliedInstructions?: string | null }> {
+  ): Promise<{ blocks: ContentBlock[]; appliedInstructions?: string | null; command?: boolean }> {
     const sections: string[] = [];
     const stableInstructions = input.instructions?.trim();
     let appliedInstructions: string | undefined;
@@ -1724,16 +1737,21 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       // OpenCode ACP only expands native slash commands (`/compact`, `/goal`, `/review`, `/init`, skills)
       // when the command starts the very first prompt block without leading wrapper tags.
       const blocks: ContentBlock[] = [{ type: "text", text: trimmedUser }];
-      // OpenCode joins every text block into the command's arguments. `/goal` takes them literally:
-      // `clear` with anything after it becomes a new objective, so it gets no bridge instructions.
-      const goal = /^\/goal(?=\s|$)/i.test(trimmedUser);
-      const goalControl = /^\/goal\s+(?:pause|resume|clear)\s*$/i.test(trimmedUser);
-      const trailingContext = [...(goal ? [] : sections), ...(attachedFilesSection && !goalControl ? [attachedFilesSection] : [])].join("\n\n");
-      if (trailingContext) blocks.push({ type: "text", text: trailingContext });
-      blocks.push(...attachmentBlocks);
-      // A native command may drop this trailing block (and `/compact` compacts it away);
+      // A native command may drop what follows it (and `/compact` compacts it away);
       // null makes the next prompt send the instructions again.
-      return { blocks, appliedInstructions: null };
+      const sent = { blocks, appliedInstructions: null, command: !/^\/(?:goal|compact)(?=\s|$)/i.test(trimmedUser) };
+      // These take no context: with anything after them they became a new objective.
+      if (/^\/goal\s+(?:pause|resume|clear)\s*$/i.test(trimmedUser)) return sent;
+      // OpenCode joins every text block into the command's arguments, except what is marked as for the model only.
+      const context = (text: string): ContentBlock => ({ type: "text", text, annotations: { audience: ["assistant"] } });
+      if (attachedFilesSection) sections.push(attachedFilesSection);
+      if (sections.length > 0) blocks.push(context(sections.join("\n\n")));
+      for (const block of attachmentBlocks) {
+        blocks.push(block.type === "resource" && "text" in block.resource
+          ? context(`[${block.resource.uri}]\n${block.resource.text}`)
+          : block);
+      }
+      return sent;
     }
 
     if (attachedFilesSection) {
@@ -1742,6 +1760,47 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     sections.push(userBody);
 
     return { blocks: [{ type: "text", text: sections.join("\n\n") }, ...attachmentBlocks], appliedInstructions };
+  }
+
+  /** A goal of an earlier process: OpenCode tells it only in its refusal of a bare `/goal`. */
+  private async readGoal(worker: Worker): Promise<void> {
+    // The list of commands follows the answer that opened the session.
+    for (let waited = 0; !this.receivedCommands && waited < 1_000; waited += 20) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    if (!worker.sessionId || !this.cachedCommands.some((command) => command.name === "goal")) return;
+    const told = await withTimeout(
+      worker.connection.agent.request(acpMethods.agent.session.prompt, {
+        sessionId: worker.sessionId,
+        prompt: [{ type: "text", text: "/goal" }],
+      }).then(() => "", readAcpErrorMessage),
+      this.initializeTimeoutMs,
+      "OpenCode ACP goal request timed out",
+    );
+    const found = /Goal (active|paused|achieved): ([\s\S]+)\nUsage: \/goal/.exec(told);
+    const lines = found?.[2]?.split("\n") ?? [];
+    const reason = lines.length > 1 ? lines.pop() : undefined;
+    worker.goal = found
+      ? { objective: lines.join("\n"), status: found[1] === "achieved" ? "complete" : found[1]!, ...(reason ? { reason } : {}) }
+      : null;
+  }
+
+  /** What OpenCode's refusal of a goal command means; undefined when it is another error. */
+  private formatGoalRefusal(detail: string, locale: CodexUserMessageInput["locale"]): string | undefined {
+    const [zh, ja, en] = /No goal is set\./.test(detail)
+      ? ["当前没有设置 OpenCode 目标，无需清除。", "OpenCode の目標は設定されていないため、クリアするものはありません。", "No OpenCode goal is set, so there is nothing to clear."]
+      : /No active goal to pause\./.test(detail)
+        ? ["当前没有进行中的 OpenCode 目标，无法暂停。", "進行中の OpenCode 目標がないため、一時停止できません。", "No OpenCode goal is active, so there is nothing to pause."]
+        : /No paused goal to resume\./.test(detail)
+          ? ["当前没有已暂停的 OpenCode 目标，无法恢复。", "一時停止中の OpenCode 目標がないため、再開できません。", "No OpenCode goal is paused, so there is nothing to resume."]
+          : [];
+    const limit = /A goal objective is limited to (\d+) characters \(got (\d+)\)/.exec(detail);
+    if (limit) {
+      if (locale === "zh") return `OpenCode 目标最多 ${limit[1]} 个字符，这次有 ${limit[2]} 个，目标未设置。请缩短后重试。`;
+      if (locale === "ja") return `OpenCode の目標は ${limit[1]} 文字までです（今回は ${limit[2]} 文字）。目標は設定されていません。短くしてからもう一度お試しください。`;
+      return `An OpenCode goal can have at most ${limit[1]} characters and this one has ${limit[2]}, so it was not set. Shorten it and try again.`;
+    }
+    return locale === "zh" ? zh : locale === "ja" ? ja : en;
   }
 
   private formatGoalStatus(goal: OpenCodeGoalState | null | undefined, locale: CodexUserMessageInput["locale"]): string {
@@ -1809,6 +1868,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     goalAction?: Turn["goalAction"],
     goalObjective?: string,
     appliedInstructions?: string | null,
+    command?: boolean,
   ): Promise<CodexAdapterResponse> {
     return new Promise<CodexAdapterResponse>((resolve, reject) => {
       const turn: Turn = {
@@ -1887,7 +1947,12 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
         async (response: PromptResponse) => {
           await turn.eventChain;
           if (turn.done) return;
-          const usage = this.mergeTurnUsage(turn, extractToolUsage((response as { usage?: unknown }).usage));
+          const reported = extractToolUsage((response as { usage?: unknown }).usage);
+          if (command && !reported && response.stopReason === "end_turn" && !turn.stopRequested) {
+            await this.followCommand(worker, turn);
+            if (turn.done) return;
+          }
+          const usage = this.mergeTurnUsage(turn, reported);
           turn.usage = usage;
           if (turn.stopRequested) {
             const reason = turn.stopReason ?? new EngineTurnCancelledError(STOPPED_BY_USER);
@@ -1908,7 +1973,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
           const nativeId = worker.sessionId ?? sessionKey;
           if (turn.goalAction === "clear") {
             worker.goal = null;
-          } else if (turn.goalAction === "set" && turn.goalObjective && !worker.goal) {
+          } else if (turn.goalAction === "set" && turn.goalObjective && worker.goal?.objective !== turn.goalObjective) {
             worker.goal = { objective: turn.goalObjective, status: "active" };
           } else if (turn.goalAction === "pause" && worker.goal) {
             worker.goal = { ...worker.goal, status: "paused" };
@@ -1944,6 +2009,15 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
             return;
           }
           const base = asAcpError(error);
+          const refusal = turn.goalAction ? this.formatGoalRefusal(base.message, turn.locale) : undefined;
+          if (refusal) {
+            const nativeId = worker.sessionId ?? sessionKey;
+            this.emit(turn, { type: "assistant_text", text: refusal, sessionId: nativeId });
+            this.emit(turn, { type: "result", text: refusal, sessionId: nativeId });
+            await turn.eventChain;
+            this.settleTurn(turn, { text: refusal, sessionId: worker.sessionId ?? undefined, ...(usage ? { usage } : {}) });
+            return;
+          }
           const wrapped = turn.toolSeen || turn.text.trim()
             ? new EngineIncompleteResponseError(base.message, "interrupted")
             : this.withStderr(worker, base);
@@ -1951,6 +2025,31 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
         },
       );
     });
+  }
+
+  /** OpenCode answers the request for a command before its work has ended, and says nothing at the end.
+   * But it refuses a steering message without content while the session works. */
+  private async followCommand(worker: Worker, turn: Turn): Promise<void> {
+    if (asRecord(worker.initialized?._meta?.steering)?.supported === false) return;
+    turn.commandRuns = true;
+    for (let idle = 0; !turn.done;) {
+      const works = await withTimeout(
+        (worker.connection.agent as unknown as {
+          request(method: string, params: Record<string, unknown>): Promise<unknown>;
+        }).request("_session/steering", {
+          sessionId: worker.sessionId,
+          prompt: [{ type: "image", data: "", mimeType: "image/png" }],
+          _meta: { steering: { idleBehavior: "promptRequired" } },
+        }),
+        this.steerTimeoutMs,
+        "OpenCode steering request timed out",
+      ).then(() => false, (error: unknown) => /no data or uri/i.test(readAcpErrorMessage(error)));
+      // The parent goes on when a child of the command has ended, so a single look is not enough.
+      idle = works || [...worker.subagents.values()].some((sub) => sub.turn === turn && !sub.closed) ? 0 : idle + 1;
+      if (idle === 2) break;
+      await new Promise((resolve) => setTimeout(resolve, COMMAND_POLL_MS));
+    }
+    await turn.eventChain;
   }
 
   private mergeTurnUsage(turn: Turn, reported: AdapterUsage | undefined): AdapterUsage | undefined {
@@ -2009,6 +2108,12 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     turn.stopReason = reason;
     turn.stopKillOptions = killOptions;
     turn.approvals.abort(reason);
+    if (turn.commandRuns) {
+      // Nothing waits for an answer that `session/cancel` could end; closing the session ends its work.
+      this.settleTurn(turn, withFailedTurnUsage(reason, this.mergeTurnUsage(turn, turn.usage)));
+      void this.closeWorker(worker, reason, killOptions);
+      return;
+    }
     if (worker.sessionId && !worker.removed && !worker.exited) {
       void worker.connection.agent.notify(acpMethods.agent.session.cancel, { sessionId: worker.sessionId }).catch(() => undefined);
     }
@@ -2291,7 +2396,12 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     }
   }
 
+  private tellsChildStatus(worker: Worker): boolean {
+    return worker.initialized?.agentCapabilities?._meta?.[CHILD_SESSION_UPDATES] === true;
+  }
+
   private markParentProgressedForSubagents(worker: Worker, turn: Turn, msgBaseId: string): void {
+    if (this.tellsChildStatus(worker)) return;
     for (const sub of worker.subagents.values()) {
       if (
         sub.turn === turn
@@ -2622,6 +2732,42 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     return deliveries.length > 0 ? Promise.allSettled(deliveries).then(() => undefined) : Promise.resolve();
   }
 
+  private handleChildNotification(worker: Worker, params: Record<string, unknown>): void {
+    worker.lastActivityAt = Date.now();
+    const childSessionId = nonEmptyString(params.childSessionId);
+    if (!worker.sessionId || !childSessionId) return;
+    const turn = worker.turn && !worker.turn.done ? worker.turn : undefined;
+    if (turn) this.resetInactivityWatchdog(worker, turn);
+    const child: ChildSessionMeta = {
+      childSessionId,
+      parentSessionId: nonEmptyString(params.parentSessionId),
+      title: nonEmptyString(params.title),
+      explicitObject: true,
+    };
+    if (params.type === "update") {
+      const update = asRecord(params.update);
+      if (update) this.handleChildUpdate(worker, typeof update.sessionUpdate === "string" ? update.sessionUpdate : "", update, child);
+      return;
+    }
+    if (params.status === "running") {
+      this.ensureSubagent(worker, childSessionId, {
+        parentSessionId: child.parentSessionId,
+        label: child.title,
+        background: !turn,
+        turn,
+        owner: turn?.onEngineEvent ?? worker.lastTurnHandler,
+        reopen: true,
+      });
+      return;
+    }
+    const sub = worker.subagents.get(childSessionId);
+    const ended = mapChildTerminalStatus(nonEmptyString(params.status));
+    if (!sub || sub.closed || !ended) return;
+    // `stopTask` is ending it and may still wait for its answer.
+    if (sub.stopping) sub.userStopped = true;
+    void this.finishSubagent(worker, sub, ended);
+  }
+
   private handleChildUpdate(
     worker: Worker,
     kind: string,
@@ -2896,7 +3042,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     // OpenCode v2.5.1 delivers background subagent completion by waking the parent session
     // autonomously without emitting a separate child idle frame. Seal an unambiguously
     // completed background subagent so its scoped card & /tasks status settle cleanly.
-    if (worker.goal?.status !== "active") {
+    if (worker.goal?.status !== "active" && !this.tellsChildStatus(worker)) {
       const candidates = [...worker.subagents.values()].filter(
         (sub) => sub.background
           && sub.status === "running"

@@ -15,7 +15,7 @@ use tb_protocol::approval_mode::ApprovalMode;
 
 use super::parse::{Permission, as_acp_error, find_config_option, is_missing_session_error, normalize_config_options};
 use super::types::{SubagentStatus, Worker};
-use super::{MAX_ACP_LINE_BYTES, OpenCodeAcpAdapter, STOPPED_BY_USER, is_logical_session, or_failed, with_timeout};
+use super::{CHILD_SESSION_UPDATES, MAX_ACP_LINE_BYTES, OpenCodeAcpAdapter, STOPPED_BY_USER, is_logical_session, or_failed, with_timeout};
 use crate::js_values::member;
 
 pub(super) fn launch_key(workspace: &str, approval_mode: ApprovalMode, extra_workspaces: &[String]) -> String {
@@ -213,10 +213,14 @@ impl OpenCodeAcpAdapter {
                 }
             },
         );
-        let (updates, permissions, questions) = (handler(), handler(), handler());
+        let (updates, children, permissions, questions) = (handler(), handler(), handler(), handler());
         let connection = AcpClient::default()
             .on_session_update(move |notification| {
                 updates.0.handle_update(&updates.1, &notification);
+                Ok(())
+            })
+            .on_extension("opencode/session/child_update", move |told| {
+                children.0.handle_child_notification(&children.1, &told);
                 Ok(())
             })
             .on_request_permission(move |request| permissions.0.clone().handle_permission(permissions.1.clone(), request))
@@ -265,6 +269,7 @@ impl OpenCodeAcpAdapter {
                 "elicitation": { "form": {} },
                 "fs": { "readTextFile": false, "writeTextFile": false },
                 "terminal": false,
+                "_meta": { CHILD_SESSION_UPDATES: true },
             },
         });
         let initialized = worker.start_request(failure, "initialize", hello, timeout_ms, "OpenCode ACP initialize timed out").await?;
@@ -276,6 +281,7 @@ impl OpenCodeAcpAdapter {
             let created = worker.start_request(failure, "session/new", params, timeout_ms, "OpenCode ACP session/new timed out").await?;
             *worker.session_id.borrow_mut() = member(&created, "sessionId")?.and_then(Value::as_str).map(str::to_owned);
             worker.announce_session.set(true);
+            worker.set_goal(None);
             *worker.config_options.borrow_mut() = normalize_config_options(created.prop("configOptions"));
             Ok(())
         };

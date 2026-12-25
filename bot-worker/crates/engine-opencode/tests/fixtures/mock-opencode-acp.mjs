@@ -9,6 +9,7 @@ const rl = readline.createInterface({ input: process.stdin });
 let nextClientReq = 1;
 const pendingClient = new Map();
 const activePrompts = new Map();
+const commandRuns = new Set();
 
 function readStore() {
   try {
@@ -89,6 +90,15 @@ function buildConfigOptions(s) {
   return opts;
 }
 
+function advertise(sessionId) {
+  const availableCommands = [
+    { name: "review", description: "Review pending changes" },
+    { name: "init", description: "Initialize project" },
+    { name: "goal", description: "keep working until an objective is met" },
+  ];
+  send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "available_commands_update", availableCommands } } });
+}
+
 rl.on("line", async (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
@@ -130,6 +140,7 @@ rl.on("line", async (line) => {
             promptCapabilities: { image: true, embeddedContext: true },
             mcpCapabilities: { http: true, sse: false },
             sessionCapabilities: caps,
+            ...(process.env.MOCK_CHILD_UPDATES === "1" && params.clientCapabilities?._meta?.["opencode/child-session-updates"] ? { _meta: { "opencode/child-session-updates": true } } : {}),
           },
           _meta: { steering: { supported: true } },
         },
@@ -151,20 +162,7 @@ rl.on("line", async (line) => {
       };
       saveSession(s);
       send({ jsonrpc: "2.0", id, result: { sessionId, configOptions: buildConfigOptions(s) } });
-      send({
-        jsonrpc: "2.0",
-        method: "session/update",
-        params: {
-          sessionId,
-          update: {
-            sessionUpdate: "available_commands_update",
-            availableCommands: [
-              { name: "review", description: "Review pending changes" },
-              { name: "init", description: "Initialize project" },
-            ],
-          },
-        },
-      });
+      advertise(sessionId);
       return;
     }
 
@@ -177,6 +175,7 @@ rl.on("line", async (line) => {
       s.resumedCount = (s.resumedCount || 0) + 1;
       saveSession(s);
       send({ jsonrpc: "2.0", id, result: { configOptions: buildConfigOptions(s) } });
+      advertise(s.sessionId);
       return;
     }
 
@@ -303,12 +302,17 @@ rl.on("line", async (line) => {
     if (method === "session/close") {
       const store = readStore();
       store.closedSessions = [...(store.closedSessions || []), params.sessionId];
+      commandRuns.delete(params.sessionId);
       writeStore(store);
       send({ jsonrpc: "2.0", id, result: {} });
       return;
     }
 
     if (method === "_session/steering") {
+      if (commandRuns.has(params.sessionId) && params.prompt.every((b) => b.type === "image" && !b.data)) {
+        send({ jsonrpc: "2.0", id, error: { code: -32602, message: "Invalid params: image content has no data or uri", data: { field: "prompt" } } });
+        return;
+      }
       const active = activePrompts.get(params.sessionId);
       if (!active) {
         send({ jsonrpc: "2.0", id, result: { outcome: "promptRequired", reason: "noRunningTurn" } });
@@ -387,6 +391,45 @@ rl.on("line", async (line) => {
         return;
       }
 
+      const tellChild = (child, title, rest) => send({ jsonrpc: "2.0", method: "opencode/session/child_update", params: {
+        rootSessionId: s.sessionId, childSessionId: child, parentSessionId: s.sessionId, depth: 1, title, ...rest } });
+      const childStatus = (child, title, status) => tellChild(child, title, { type: "status", status });
+      if (text === "[TWO_CHILDREN]") {
+        for (const [call, child, title] of [["tc_a", "ses_a", "Audit A"], ["tc_b", "ses_b", "Audit B"]]) {
+          notifyUpdate({ sessionUpdate: "tool_call", toolCallId: call, name: "subagent", title: "subagent", status: "in_progress", rawInput: { agent: "general", description: title } });
+          childStatus(child, title, "created");
+          notifyUpdate({ sessionUpdate: "tool_call_update", toolCallId: call, status: "completed", rawOutput: { metadata: { sessionID: child, status: "running" } } });
+          childStatus(child, title, "running");
+        }
+        say("started"); endPrompt();
+        setTimeout(() => {
+          tellChild("ses_a", "Audit A", { type: "update", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "A1" } } });
+          childStatus("ses_a", "Audit A", "completed");
+          say("Audit A is done.");
+        }, 60);
+        setTimeout(() => childStatus("ses_b", "Audit B", "failed"), 700);
+        return;
+      }
+      // As OpenCode 2.6.7: the request of a command is answered before its work has ended.
+      if (firstBlockText.startsWith("/greet")) {
+        commandRuns.add(s.sessionId); endPrompt();
+        setTimeout(() => say("Hello "), 120);
+        setTimeout(() => { say("there"); commandRuns.delete(s.sessionId); }, 500);
+        return;
+      }
+      if (firstBlockText.startsWith("/delegate")) {
+        childStatus("ses_c", "a command", "running"); endPrompt();
+        setTimeout(() => { childStatus("ses_c", "a command", "completed"); commandRuns.add(s.sessionId); }, 300);
+        setTimeout(() => { say("the child said KIWI"); commandRuns.delete(s.sessionId); }, 600);
+        return;
+      }
+      if (firstBlockText.startsWith("/forever")) {
+        commandRuns.add(s.sessionId); endPrompt(); return;
+      }
+      if (text.includes("[SHOW_PROMPT]")) {
+        say(JSON.stringify(params.prompt)); endPrompt(); return;
+      }
+
       if (firstBlockText === "/compact") {
         send({
           jsonrpc: "2.0",
@@ -416,34 +459,25 @@ rl.on("line", async (line) => {
         return;
       }
 
-      if (firstBlockText.startsWith("/goal ")) {
-        const arg = firstBlockText.slice(6).trim();
-        if (arg === "clear") {
-          send({
-            jsonrpc: "2.0",
-            method: "session/update",
-            params: { sessionId: s.sessionId, update: { sessionUpdate: "session_info_update", _meta: { "opencode/goal": null } } },
-          });
-        } else if (arg === "pause") {
-          send({
-            jsonrpc: "2.0",
-            method: "session/update",
-            params: { sessionId: s.sessionId, update: { sessionUpdate: "session_info_update", _meta: { "opencode/goal": { id: "g1", objective: "Ship it", status: "paused", reason: "Paused by the user", rounds: 1, maxRounds: 50 } } } },
-          });
-        } else if (arg === "resume") {
-          send({
-            jsonrpc: "2.0",
-            method: "session/update",
-            params: { sessionId: s.sessionId, update: { sessionUpdate: "session_info_update", _meta: { "opencode/goal": { id: "g1", objective: "Ship it", status: "active", rounds: 2, maxRounds: 50 } } } },
-          });
-        } else {
-          send({
-            jsonrpc: "2.0",
-            method: "session/update",
-            params: { sessionId: s.sessionId, update: { sessionUpdate: "session_info_update", _meta: { "opencode/goal": { id: "g1", objective: arg, status: "active", rounds: 0, maxRounds: 50 } } } },
-          });
-        }
-        send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+      if (/^\/goal(?=\s|$)/.test(firstBlockText)) {
+        // As OpenCode 2.6.7: every text block that is not for the assistant alone belongs to the arguments.
+        const shared = params.prompt.filter((b) => b.type === "text" && b.annotations?.audience?.join() !== "assistant");
+        const arg = shared.map((b) => b.text).join("\n").slice(5).trim();
+        fs.appendFileSync(path.join(path.dirname(STORE_FILE), "goals.log"), JSON.stringify(arg) + "\n");
+        const goal = s.goal;
+        const refuse = (why) => send({ jsonrpc: "2.0", id, error: { code: -32603, message: "Internal error: " + why, data: { service: "command", errorName: "CommandExecutionError" } } });
+        const change = (next) => {
+          s.goal = next ? { id: "g1", maxRounds: 50, ...next } : null;
+          saveSession(s);
+          notifyUpdate({ sessionUpdate: "session_info_update", _meta: { "opencode/goal": s.goal } });
+          endPrompt();
+        };
+        if (!arg) refuse((goal ? ["Goal " + goal.status + ": " + goal.objective, goal.reason, ""].filter((line) => line !== undefined).join("\n") : "") + "Usage: /goal <objective> | pause | resume | clear");
+        else if (arg === "clear") goal ? change(null) : refuse("No goal is set.");
+        else if (arg === "pause") goal?.status === "active" ? change({ ...goal, status: "paused", reason: "Paused by the user", rounds: 1 }) : refuse("No active goal to pause.");
+        else if (arg === "resume") goal?.status === "paused" ? change({ objective: goal.objective, status: "active", rounds: 2 }) : refuse("No paused goal to resume.");
+        else if (arg.length > 4000) refuse("A goal objective is limited to 4000 characters (got " + arg.length + ").");
+        else change({ objective: arg, status: "active", rounds: 0 });
         return;
       }
 

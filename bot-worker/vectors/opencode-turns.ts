@@ -51,6 +51,13 @@ const ofChild = (): [string, Json] => {
   if (chance(50)) return ["ses_main", { ...update, _meta: { "opencode/childSessionId": id, ...mark } }];
   return [id, chance(60) ? { ...update, _meta: mark } : update];
 };
+/** The same as `opencode/session/child_update`, which an engine sends when both sides name it in `initialize`. */
+const ofChildApart = (): Json => {
+  const id = pick([...CHILDREN, "ses_deep"]);
+  const update = pick([() => chunk("agent_message_chunk"), () => chunk("agent_thought_chunk"), () => tool(["c1", "c2"]), () => ({ sessionUpdate: "session_info_update", ...some({ title: ["Named"] }) })])();
+  return { method: "opencode/session/child_update", params: { rootSessionId: "ses_main", childSessionId: id, parentSessionId: id === "ses_deep" ? "ses_a" : "ses_main", depth: 1, ...some({ title: LABELS }, 80),
+    ...(chance(45) ? { type: "status", status: pick(["created", "running", "running", "completed", "completed", "interrupted", "failed"]) } : { type: "update", update }) } };
+};
 const GOALS = [null, { objective: "Ship it", status: "active", rounds: 2, maxRounds: 5 }, { objective: "Ship it", status: "blocked", reason: "no access", rounds: 3 }, { objective: "", status: "done" }, { objective: "Plain" }, 5];
 const other = () => pick<() => Json>([
   () => ({ sessionUpdate: "plan", entries: times(random(4), () => ({ content: pick(["Read", " Write ", " "]), status: pick(["pending", "in_progress", "completed"]), priority: "high" })) }),
@@ -102,13 +109,15 @@ const decide = (request: Json): Json => {
 };
 
 // ---- What happens -----------------------------------------------------------------
-const frame = (): Json => {
+const COMMANDS = ["review", "init", "goal"].map(name => ({ name, description: "" }));
+const frame = (apart = false): Json => {
   const dice = random(100);
   const update = (value: Json, sessionId = "ses_main") => ({ method: "session/update", params: { sessionId, update: value } });
   if (dice < 13) return update(chunk("agent_message_chunk"));
   if (dice < 19) return update(chunk("agent_thought_chunk"));
   if (dice < 34) return update(tool(TOOLS));
   if (dice < 56) return update(launch());
+  if (dice < 82 && apart) return ofChildApart();
   if (dice < 82) { const [sessionId, value] = ofChild(); return update(value, sessionId); }
   if (dice < 90) return update(other());
   if (dice < 95) return permission();
@@ -125,12 +134,13 @@ const sent = (): Json => ({
 });
 
 type Step = Json;
-const plan = (): Step[] => {
+const plan = (apart: boolean): Step[] => {
   const steps: Step[] = [];
   for (let turn = 0, turns = 2 + random(3); turn < turns; turn++) {
-    steps.push({ send: sent() });
+    const { text: words } = steps[steps.push({ send: sent() }) - 1]!.send;
+    if (turn === 0) steps.push({ frame: { method: "session/update", params: { sessionId: "ses_main", update: { sessionUpdate: "available_commands_update", availableCommands: COMMANDS } } } });
     for (let count = random(14); count > 0; count--) {
-      steps.push({ frame: frame() });
+      steps.push({ frame: frame(apart) });
       if (chance(4)) steps.push({ tasks: true });
       if (chance(4)) steps.push({ stopTask: pick(CHILDREN) });
       if (chance(3)) steps.push({ steer: pick([" focus ", "", "faster"]), answer: pick([{ result: { outcome: "injected" } }, { result: { outcome: "promptRequired" } }, { result: { outcome: "odd" } }, { error: { code: -32601, message: "Method not found" } }, { error: { code: -32603, message: "Internal error", data: { details: "busy" } } }]) });
@@ -139,10 +149,16 @@ const plan = (): Step[] => {
     if (chance(8)) steps.push({ abort: true });
     if (chance(93)) {
       steps.push({ reply: chance(88) ? { result: { stopReason: pick(["end_turn", "end_turn", "end_turn", "end_turn", "max_tokens", "cancelled"]), ...some({ usage: [{ inputTokens: 10, outputTokens: 5, totalTokens: 15 }, { inputTokens: 0, outputTokens: 0, totalTokens: 0 }, { inputTokens: 7, outputTokens: 1, cachedReadTokens: 3, totalTokens: 11 }] }) } }
-        : { error: pick([{ code: -32603, message: "Internal error", data: { details: "provider down" } }, { code: -32000, message: "Authentication required" }]) } });
+        : { error: pick([{ code: -32603, message: "Internal error", data: { details: "provider down" } }, { code: -32000, message: "Authentication required" }, ...["No goal is set.", "No active goal to pause.", "No paused goal to resume.", "A goal objective is limited to 4000 characters (got 4001).", "Goal paused: Ship it\nWaiting\nUsage: /goal <objective>"].map(told => ({ code: -32603, message: `Internal error: ${told}`, data: { service: "command" } }))]) } });
     } else steps.push({ stderr: "fatal: gone\n" }, { exit: 1 });
+    // The engine answers a command before its work has ended; then the adapter looks every 200 ms.
+    if (words === "/review now") for (let busy = steps.at(-1)!.busy = random(3); busy >= 0; busy--) {
+      if (chance(60)) steps.push({ frame: frame(apart) });
+      if (chance(6)) steps.push({ abort: true });
+      steps.push({ wait: 200 });
+    }
     for (let count = chance(45) ? 0 : random(9); count > 0; count--) {
-      steps.push({ frame: frame() });
+      steps.push({ frame: frame(apart) });
       if (chance(12)) steps.push({ stopTask: pick(CHILDREN) });
       if (chance(15)) steps.push({ wait: pick([310, 730]) });
     }
@@ -192,12 +208,12 @@ async function record(index: number): Promise<Json> {
   writeFileSync(path.join(dir, "config.json"), JSON.stringify({ engine: "opencode", approvalMode: index % 7 === 6 ? "bypass" : "normal" }));
   const setup = {
     bypass: index % 7 === 6,
-    initialize: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { close: {}, resume: {} }, promptCapabilities: { image: index % 3 !== 2, embeddedContext: index % 4 !== 3 } }, ...(index % 9 === 8 ? { _meta: { steering: { supported: false } } } : {}) },
+    initialize: { protocolVersion: 1, agentCapabilities: { ...(index % 2 ? { _meta: { "opencode/child-session-updates": true } } : {}), sessionCapabilities: { close: {}, resume: {} }, promptCapabilities: { image: index % 3 !== 2, embeddedContext: index % 4 !== 3 } }, ...(index % 9 === 8 ? { _meta: { steering: { supported: false } } } : {}) },
     // What `session/new` offers, and whether a change is answered with the new state.
     options: index % 10 === 9 ? [] : options("a/one", "default", "build"), confirms: index % 5 !== 4,
   };
   const children: Child[] = [];
-  let events: unknown[] = [], wire: unknown[] = [], asked: unknown[] = [], prompts: Array<{ child: Child; id: number }> = [], steerAnswer: Json | undefined, turnCount = 0;
+  let events: unknown[] = [], wire: unknown[] = [], asked: unknown[] = [], prompts: Array<{ child: Child; id: number }> = [], steerAnswer: Json | undefined, turnCount = 0, busy = 0, commanded = false;
   let current = JSON.parse(JSON.stringify(setup.options)) as Json[];
   const onLine = (child: Child, message: Json) => {
     wire.push(outDir({ ...message, jsonrpc: undefined }));
@@ -208,7 +224,9 @@ async function record(index: number): Promise<Json> {
       case "session/new": return reply({ sessionId: "ses_main", configOptions: current });
       case "session/resume": return reply({ configOptions: current });
       case "session/prompt": return void prompts.push({ child, id: message.id });
-      case "_session/steering": return child.send({ jsonrpc: "2.0", id: message.id, ...steerAnswer });
+      case "_session/steering":
+        if (message.params.prompt[0].type === "image") return busy-- > 0 ? child.send({ jsonrpc: "2.0", id: message.id, error: { code: -32602, message: "Invalid params: image content has no data or uri" } }) : reply({ outcome: "promptRequired" });
+        return child.send({ jsonrpc: "2.0", id: message.id, ...steerAnswer });
       case "session/set_config_option":
         current = current.map(option => option.id === message.params.configId ? { ...option, currentValue: message.params.value } : option);
         return reply(setup.confirms ? { configOptions: current } : {});
@@ -249,11 +267,17 @@ async function record(index: number): Promise<Json> {
     } else if (step.frame) {
       const child = children.at(-1);
       if (step.frame.raw !== undefined) child?.send(step.frame.raw);
-      else child?.send({ jsonrpc: "2.0", ...(step.frame.method === "session/update" ? {} : { id: `ask${steps.length}` }), ...step.frame });
+      else child?.send({ jsonrpc: "2.0", ...(step.frame.method === "session/update" || step.frame.method.endsWith("/child_update") ? {} : { id: `ask${steps.length}` }), ...step.frame });
     } else if (step.reply) {
       const prompt = prompts.shift();
+      busy = step.busy ?? 0;
+      commanded ||= step.busy !== undefined;
       prompt?.child.send({ jsonrpc: "2.0", id: prompt.id, ...step.reply });
-    } else if (step.wait) mock.timers.tick(step.wait);
+    } else if (step.wait) {
+      // After a command the adapter looks again and again, each time after the last answer.
+      const slice = commanded ? 10 : step.wait;
+      for (let past = 0; past < step.wait; past += slice) { mock.timers.tick(slice); if (commanded) await settle(); }
+    }
     else if (step.abort) abort.abort();
     else if (step.stderr) children.at(-1)?.stderr.write(step.stderr);
     else if (step.exit !== undefined) { prompts = []; children.at(-1)?.exit(step.exit); }
@@ -273,7 +297,7 @@ async function record(index: number): Promise<Json> {
     }
     return undefined;
   };
-  for (const step of plan()) {
+  for (const step of plan(index % 2 === 1)) {
     const before = prompts.length + endings.length;
     const result = await act(step);
     await settle();

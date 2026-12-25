@@ -27,6 +27,8 @@ struct Engine {
     /// Requests for an answer that wait for one.
     prompts: RefCell<Vec<(FakeChild, Value)>>,
     steering: RefCell<Value>,
+    /// How often the engine is still at work when the adapter looks.
+    busy: Cell<i64>,
     seen: RefCell<Seen>,
     dir: String,
 }
@@ -56,6 +58,14 @@ impl Engine {
             "session/new" => json!({ "sessionId": "ses_main", "configOptions": *self.options.borrow() }),
             "session/resume" => options(),
             "session/prompt" => return self.prompts.borrow_mut().push((child.clone(), id.clone())),
+            "_session/steering" if message["params"]["prompt"][0]["type"] == "image" => {
+                let busy = self.busy.replace(self.busy.get() - 1) > 0;
+                if busy {
+                    let error = json!({ "code": -32602, "message": "Invalid params: image content has no data or uri" });
+                    return send(child, &json!({ "jsonrpc": "2.0", "id": id, "error": error }));
+                }
+                json!({ "outcome": "promptRequired" })
+            }
             "_session/steering" => {
                 let mut answer = json!({ "jsonrpc": "2.0", "id": id });
                 answer.as_object_mut().unwrap().extend(self.steering.borrow().as_object().unwrap().clone());
@@ -141,6 +151,7 @@ impl Conversation {
             children: RefCell::default(),
             prompts: RefCell::default(),
             steering: RefCell::new(Value::Null),
+            busy: Cell::new(0),
             seen: RefCell::default(),
             dir: dir.text(),
         });
@@ -260,7 +271,8 @@ impl Conversation {
             });
         } else if let Some(frame) = step.get("frame") {
             let message = frame.get("raw").cloned().unwrap_or_else(|| {
-                let id = (frame["method"] != "session/update").then(|| format!("ask{index}"));
+                let told = matches!(frame.str_prop("method"), Some("session/update" | "opencode/session/child_update"));
+                let id = (!told).then(|| format!("ask{index}"));
                 tb_js::obj! { "jsonrpc": "2.0", "id" ?: id, ..frame.as_object().unwrap().clone() }
             });
             if let Some(child) = last {
@@ -271,6 +283,7 @@ impl Conversation {
                 let mut prompts = self.engine.prompts.borrow_mut();
                 (!prompts.is_empty()).then(|| prompts.remove(0))
             };
+            self.engine.busy.set(step.get("busy").and_then(Value::as_i64).unwrap_or(0));
             if let Some((child, id)) = prompt {
                 send(&child, &tb_js::obj! { "jsonrpc": "2.0", "id": id, ..reply.as_object().unwrap().clone() });
             }

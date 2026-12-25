@@ -282,6 +282,9 @@ pub struct Turn {
     pub stop_reason: RefCell<Option<JsError>>,
     pub goal_action: Option<GoalAction>,
     pub goal_objective: Option<String>,
+    /// OpenCode has answered the request, but the command it asked for is still
+    /// running.
+    pub command_runs: Cell<bool>,
     pub stop_timer: RefCell<Option<Timer>>,
     pub total_timer: RefCell<Option<Timer>>,
     pub inactivity: Watchdog,
@@ -311,6 +314,7 @@ impl Turn {
             stop_reason: RefCell::default(),
             goal_action,
             goal_objective: goal_objective.flatten(),
+            command_runs: Cell::new(false),
             stop_timer: RefCell::default(),
             total_timer: RefCell::default(),
             inactivity: Watchdog::default(),
@@ -346,6 +350,8 @@ pub struct Worker {
     pub config_options: RefCell<Vec<ConfigSelect>>,
     pub default_model: RefCell<Option<String>>,
     pub goal: RefCell<Option<GoalState>>,
+    /// Whether `goal` is what OpenCode has: not yet for a session of an earlier process.
+    pub goal_known: Cell<bool>,
     pub applied_instructions: RefCell<Option<String>>,
     pub announce_session: Cell<bool>,
     pub turn: RefCell<Option<Rc<Turn>>>,
@@ -387,6 +393,7 @@ impl Worker {
             config_options: RefCell::default(),
             default_model: RefCell::default(),
             goal: RefCell::default(),
+            goal_known: Cell::new(false),
             applied_instructions: RefCell::default(),
             announce_session: Cell::new(false),
             turn: RefCell::default(),
@@ -460,6 +467,12 @@ impl Worker {
     /// `agentCapabilities.sessionCapabilities`.
     pub fn session_capability(&self, name: &str) -> bool {
         session_capability(&self.initialized.borrow(), name)
+    }
+
+    pub fn tells_child_status(&self) -> bool {
+        let initialized = self.initialized.borrow();
+        let meta = initialized.pointer("/agentCapabilities/_meta");
+        meta.and_then(|meta| meta.get(super::CHILD_SESSION_UPDATES)) == Some(&Value::Bool(true))
     }
 
     pub fn subagent(&self, child_session_id: &str) -> Option<Rc<Subagent>> {

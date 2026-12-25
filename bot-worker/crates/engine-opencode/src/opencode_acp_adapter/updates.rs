@@ -57,18 +57,23 @@ impl Worker {
         }
     }
 
+    pub fn set_goal(&self, goal: Option<GoalState>) {
+        *self.goal.borrow_mut() = goal;
+        self.goal_known.set(true);
+    }
+
     fn update_goal(&self, raw: &Value) {
         if raw.is_null() {
-            *self.goal.borrow_mut() = None;
+            self.set_goal(None);
         } else if let Some(objective) = raw.str_prop("objective") {
             let finite = |key: &str| raw.f64_prop(key).filter(|value| value.is_finite());
-            *self.goal.borrow_mut() = Some(GoalState {
+            self.set_goal(Some(GoalState {
                 objective: objective.to_owned(),
                 status: raw.str_prop("status").unwrap_or("active").to_owned(),
                 reason: raw.str_prop("reason").filter(|reason| !reason.is_empty()).map(str::to_owned),
                 rounds: finite("rounds"),
                 max_rounds: finite("maxRounds"),
-            });
+            }));
         }
     }
 }
@@ -340,7 +345,7 @@ impl Worker {
         // autonomously without emitting a separate child idle frame. Seal an unambiguously
         // completed background subagent so its scoped card & /tasks status settle cleanly.
         let goal_active = self.goal.borrow().as_ref().is_some_and(|goal| goal.status == "active");
-        if !goal_active {
+        if !goal_active && !self.tells_child_status() {
             let mut candidates = self.all_subagents();
             candidates.retain(|sub| {
                 let state = sub.state.borrow();

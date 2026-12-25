@@ -125,7 +125,7 @@ fn streams_thinking_tools_diffs_plan_usage_attachments_and_commands() {
 
         assert_eq!(adapter.has_received_advertised_commands(), Some(true));
         let commands = adapter.advertised_commands().unwrap();
-        assert_eq!(commands.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["review", "init"]);
+        assert_eq!(commands.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["review", "init", "goal"]);
         let context = adapter.get_context_usage("ses_1", None, true).await.unwrap();
         assert_eq!(json!(context), json!({ "pressureTokens": 12000, "contextWindow": 200_000 }));
         adapter.destroy().await.unwrap();
@@ -331,6 +331,101 @@ fn handles_commands_goals_default_models_and_wakes() {
         let done = json!({ "type": "scope_status", "status": "done" });
         let own = events.of("scoped").into_iter().filter(|event| event.pointer("/scope/id") == child.pointer("/scope/id"));
         assert_eq!(own.filter(|event| event.get("event") == Some(&done)).count(), 1);
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn keeps_private_instructions_out_of_commands_and_answers_every_goal_command() {
+    run(async {
+        let bot = Bot::new("goal");
+        let notes = bot.dir.write("notes.txt", "FILE_TEXT");
+        let secret = |text: &str, locale| UserMessageInput {
+            locale: Some(locale),
+            instructions: Some("SECRET_RULES".to_owned()),
+            turn_instructions: Some("SECRET_TURN".to_owned()),
+            files: vec![notes.clone()],
+            ..message(text)
+        };
+        let goal = async |adapter: &OpenCodeAcpAdapter, id: &str, text: &str, locale| {
+            let events = Events::default();
+            let answer = ask(adapter, id, UserMessageInput { on_engine_event: Some(events.sink()), ..secret(text, locale) }).await;
+            assert!(!answer.contains("SECRET"), "{answer}");
+            let kinds: Vec<String> = events.all().iter().map(|event| event.str_prop("type").unwrap().to_owned()).collect();
+            assert_eq!(kinds, ["assistant_text", "result"]);
+            answer
+        };
+        let adapter = bot.adapter();
+        let id = seed(&adapter, message("hello")).await;
+        assert_eq!(goal(&adapter, &id, "/goal clear", Locale::Zh).await, "当前没有设置 OpenCode 目标，无需清除。");
+        assert_eq!(goal(&adapter, &id, "/goal pause", Locale::En).await, "No OpenCode goal is active, so there is nothing to pause.");
+        assert_eq!(goal(&adapter, &id, "/goal resume", Locale::Ja).await, "一時停止中の OpenCode 目標がないため、再開できません。");
+        let long = "x".repeat(4001);
+        let refused = goal(&adapter, &id, &format!("/goal {long}"), Locale::En).await;
+        assert_eq!(refused, "An OpenCode goal can have at most 4000 characters and this one has 4001, so it was not set. Shorten it and try again.");
+        assert!(goal(&adapter, &id, "/goal", Locale::En).await.contains("No active OpenCode goal"));
+        assert_eq!(goal(&adapter, &id, "/goal Ship it", Locale::Zh).await, "已启动 OpenCode 目标：Ship it");
+        assert_eq!(goal(&adapter, &id, "/goal Ship that", Locale::En).await, "Started OpenCode goal: Ship that");
+        assert_eq!(goal(&adapter, &id, "/goal pause", Locale::En).await, "Paused OpenCode goal: Ship that");
+
+        // A new process does not know the goal; OpenCode tells it for a bare /goal.
+        adapter.destroy().await.unwrap();
+        let adapter = bot.adapter();
+        assert_eq!(goal(&adapter, &id, "/goal status", Locale::En).await, "Goal: Ship that\nStatus: paused (Paused by the user)");
+        assert_eq!(goal(&adapter, &id, "/goal resume", Locale::En).await, "Resumed OpenCode goal: Ship that");
+        assert_eq!(goal(&adapter, &id, "/goal clear", Locale::En).await, "Cleared the OpenCode goal.");
+        assert!(goal(&adapter, &id, "/goal", Locale::En).await.contains("No active OpenCode goal"));
+        let told: Vec<Value> = bot.dir.read("goals.log").lines().map(|line| tb_js::json::parse(line).unwrap()).collect();
+        assert_eq!(told, ["clear", "pause", "resume", &long, "Ship it", "Ship that", "pause", "", "resume", "clear"]);
+
+        // Other commands take none of it either; the model still gets it.
+        let shown = ask(&adapter, &id, secret("/nosuch [SHOW_PROMPT]", Locale::En)).await;
+        let blocks = tb_js::json::parse(&shown).unwrap();
+        let context = |block: &Value| {
+            assert_eq!(block.prop("annotations"), Some(&json!({ "audience": ["assistant"] })));
+            block.str_prop("text").unwrap().to_owned()
+        };
+        assert_eq!(blocks[0], json!({ "type": "text", "text": "/nosuch [SHOW_PROMPT]" }));
+        let rules = context(&blocks[1]);
+        assert!(rules.starts_with("<system_instructions>\nSECRET_RULES\n</system_instructions>\n\n") && rules.contains("SECRET_TURN"), "{rules}");
+        assert!(rules.ends_with(&format!("\n\nAttached files:\n- {notes}")), "{rules}");
+        assert_eq!(context(&blocks[2]), format!("[{}]\nFILE_TEXT", tb_engine_kit::paths::path_to_file_url(&notes)));
+        assert_eq!(blocks.as_array().unwrap().len(), 3);
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn shows_a_commands_answer_in_its_own_turn_and_stops_the_command() {
+    run(async {
+        let bot = Bot::new("command");
+        let child_env = bot.env(&[("MOCK_CHILD_UPDATES", "1")]);
+        let adapter = bot.with(OpenCodeAcpAdapterOptions { child_env, wake_quiet_ms: Some(40), ..bot.options() });
+        let events = Events::default();
+        let session = adapter.create_session(1).await.unwrap();
+        let greet = UserMessageInput { instructions: Some("rules".to_owned()), ..events.message("/greet") };
+        let greeted = adapter.send_user_message(&session, greet).await.unwrap();
+        assert_eq!(greeted.text, "Hello there");
+        let id = greeted.session_id.unwrap();
+        // The command works in a child session, which wakes the parent when it has ended.
+        assert_eq!(ask(&adapter, &id, events.message("/delegate")).await, "the child said KIWI");
+        let child = &tasks(&adapter, &id).await[0];
+        assert_eq!((child.label.as_str(), child.status), ("a command", TaskStatus::Done));
+
+        let stop = AbortController::new();
+        let running = begin(&adapter, &id, UserMessageInput { abort_signal: Some(stop.signal()), ..events.message("/forever") });
+        sleep(300).await;
+        let stopped_at = tokio::time::Instant::now();
+        stop.abort();
+        assert!(running.await.unwrap_err().is(TURN_CANCELLED));
+        assert!(stopped_at.elapsed() < Duration::from_secs(1));
+        until("the closed session", || {
+            let sessions = tb_js::json::parse(&bot.dir.read("mock-sessions.json")).unwrap_or_default();
+            sessions.arr_prop("closedSessions").is_some_and(|closed| closed.iter().any(|closed| closed == &*id))
+        })
+        .await;
+        assert!(say(&adapter, &id, "after").await.contains("echo:after"));
+        assert!(events.of("task_notification").is_empty());
         adapter.destroy().await.unwrap();
     });
 }

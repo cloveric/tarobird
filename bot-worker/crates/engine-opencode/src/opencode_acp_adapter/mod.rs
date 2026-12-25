@@ -54,6 +54,7 @@ const DEFAULT_CLOSE_TIMEOUT_MS: u64 = 3_000;
 const DEFAULT_CANCEL_GRACE_MS: u64 = 10_000;
 const DEFAULT_STEER_TIMEOUT_MS: u64 = 8_000;
 const DEFAULT_WAKE_QUIET_MS: u64 = 2_000;
+const COMMAND_POLL_MS: u64 = 200;
 const DEFAULT_IDLE_WORKER_TTL_MS: u64 = 2 * 60 * 60_000;
 const DEFAULT_IDLE_SWEEP_INTERVAL_MS: u64 = 60_000;
 const MAX_NATIVE_COMMANDS: usize = 500;
@@ -62,6 +63,10 @@ const MAX_FINISHED_TOOLS_PER_SUBAGENT: usize = 256;
 const MAX_SUBAGENTS_PER_WORKER: usize = 128;
 const MAX_PENDING_SUBAGENT_TOOLS: usize = 128;
 const STOPPED_BY_USER: &str = "Task was stopped by user";
+/// Both sides name this in `initialize`; child sessions are then told of apart
+/// from the parent's updates, with the start and end of their work, and also
+/// between turns.
+const CHILD_SESSION_UPDATES: &str = "opencode/child-session-updates";
 
 pub const ACP_TIMEOUT: &str = "AcpTimeoutError";
 

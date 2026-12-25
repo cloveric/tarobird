@@ -23,6 +23,38 @@ fn accepted() -> Value {
 }
 
 #[test]
+fn ends_each_subagent_when_opencode_says_that_it_has_ended() {
+    run(async {
+        let bot = Bot::new("child-status");
+        let child_env = bot.env(&[("MOCK_CHILD_UPDATES", "1")]);
+        let adapter = bot.with(OpenCodeAcpAdapterOptions { child_env, wake_quiet_ms: Some(40), ..bot.options() });
+        let events = Events::default();
+        let id = seed(&adapter, events.message("[TWO_CHILDREN]")).await;
+        let status = async || {
+            let mut found: Vec<_> = tasks(&adapter, &id).await.iter().map(|task| format!("{}: {} {}", task.label, task.mode, task.status.as_str())).collect();
+            found.sort();
+            found
+        };
+        assert_eq!(status().await, ["Audit A: background running", "Audit B: background running"]);
+        // The parent speaks of the first one while the second still works.
+        until("the parent's word", || !events.of("task_notification").is_empty()).await;
+        expect(events.of("task_notification"), json!([{ "text": "Audit A is done." }]));
+        assert_eq!(status().await, ["Audit A: background done", "Audit B: background running"]);
+        assert!(adapter.has_pending_native_work());
+        // Without a tool call and without a word of the parent.
+        until("the second one's end", || !adapter.has_pending_native_work()).await;
+        assert_eq!(status().await, ["Audit A: background done", "Audit B: background error"]);
+        let scoped = events.of("scoped");
+        let scopes = scoped.iter().filter(|event| event.pointer("/event/type") == Some(&json!("scope_status"))).map(|event| {
+            let part = |path| event.pointer(path).and_then(Value::as_str).unwrap_or_default().to_owned();
+            [part("/scope/label"), part("/scope/parentCallId"), part("/event/status")].join(" ")
+        });
+        assert_eq!(scopes.collect::<Vec<_>>(), ["Audit A tc_a running", "Audit B tc_b running", "Audit A tc_a done", "Audit B tc_b error"]);
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
 fn isolates_stopped_launches_from_a_reused_child() {
     run(async {
         for pending in [false, true] {
