@@ -509,6 +509,7 @@ fn counts_what_a_session_has_cost_once_whichever_process_reports_it() {
         };
         let state = "opencode-session-usage.json";
         // Work after a turn is counted with the next one.
+        let sum = |found: Vec<Option<f64>>| found.into_iter().flatten().sum::<f64>();
         let (id, found) = costs(state, None, &["[COST 0.25]", "[COST 0.375][AFTER 0.5]", "[COST 0.75]"]).await;
         assert_eq!(sum(found), 0.75);
         // Also what arrives while the answer is delivered.

@@ -123,6 +123,7 @@ impl OpenCodeAcpAdapter {
                 };
                 if !worker.is_gone() {
                     if worker.launch_key == launch_key {
+                        worker.released.set(false);
                         return Ok(worker);
                     }
                     if worker.is_busy() {
@@ -135,6 +136,7 @@ impl OpenCodeAcpAdapter {
 
             if let Some(existing) = self.worker(&session_key).filter(|worker| !worker.is_gone() && !worker.is_starting()) {
                 if existing.launch_key == launch_key {
+                    existing.released.set(false);
                     return Ok(existing);
                 }
                 if existing.is_busy() {
@@ -436,13 +438,19 @@ impl OpenCodeAcpAdapter {
         closing
     }
 
-    pub(super) fn reap_idle_workers(&self) {
+    pub(super) async fn reap_idle_workers(self) {
+        if self.0.workers.borrow().is_empty() {
+            return;
+        }
+        let approval_mode = self.load_runtime_config(None, None).await.ok().map(|config| config.approval_mode);
         let now = now_ms();
         for worker in self.all_workers() {
             if worker.removed.get() || worker.is_starting() || worker.has_native_work() {
                 continue;
             }
-            if now - worker.last_activity_at.get() < self.0.idle_worker_ttl_ms as i64 {
+            // The next message starts another process in these cases.
+            let unusable = worker.released.get() || approval_mode.is_some_and(|mode| mode != worker.approval_mode);
+            if !unusable && now - worker.last_activity_at.get() < self.0.idle_worker_ttl_ms as i64 {
                 continue;
             }
             self.close_worker(&worker, None, None);

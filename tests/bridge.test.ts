@@ -87,7 +87,7 @@ describe("Bridge", () => {
     try {
       const store = new SessionStore(path.join(root, "session.json"));
       const access: AccessStoreLike = { load: vi.fn().mockResolvedValue({ policy: "allowlist", allowlist: [84], pairedUsers: [], pendingPairs: [] }), issuePairingCode: vi.fn() };
-      const adapter: CodexAdapter = { createSession: vi.fn(), sendUserMessage: vi.fn(async (sessionId, input) => {
+      const adapter: CodexAdapter = { createSession: vi.fn(), releaseSession: vi.fn(), sendUserMessage: vi.fn(async (sessionId, input) => {
         if (confirmation === "event") { await input.onEngineEvent?.({ type: "session", sessionId }); await input.onEngineEvent?.({ type: "session", sessionId }); }
         return { text: "native answer", sessionId };
       }) };
@@ -106,6 +106,8 @@ describe("Bridge", () => {
       await bridge.handleAuthorizedMessage({ ...input, sessionIdOverride: "one_off" });
       expect(bind).toHaveBeenCalledTimes(1);
       expect((await store.load()).chats[0]?.codexSessionId).toBe(nativeSessionId);
+      expect(adapter.releaseSession).toHaveBeenCalledTimes(1);
+      expect(adapter.releaseSession).toHaveBeenCalledWith("one_off");
     } finally { await removeTempRoot(root); }
   });
 

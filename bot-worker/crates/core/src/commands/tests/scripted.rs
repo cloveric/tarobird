@@ -251,6 +251,9 @@ impl CoreBridge for ScriptedBridge {
     async fn list_external_sessions(&self, cwd: Option<&str>, limit: Option<usize>) -> Res<Vec<ExternalSession>> {
         Ok(read(self.0.asked("listExternalSessions", [json!(cwd), json!(limit)], json!([]))?))
     }
+    fn release_session(&self, session_id: &str) {
+        self.0.note("releaseSession", [session_id.into()]);
+    }
     async fn get_thread_goal(&self, scope: GoalScope) -> Res<ThreadGoalResponse> {
         Ok(goal_response(self.0.asked("getThreadGoal", [goal_scope(&scope).into()], json!({ "goal": null }))?))
     }

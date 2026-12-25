@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -2965,6 +2965,45 @@ describe("OpenCodeAcpAdapter", () => {
       await adapter.destroy();
     }
   }, 20_000);
+
+  it("ends the process of a session that nobody returns to through it, and never one that still works", async () => {
+    const dir = await makeTempDir("oc-adapter-release-");
+    const configPath = path.join(dir, "config.json"), configure = (approvalMode: string) => writeFile(configPath, JSON.stringify({ engine: "opencode", approvalMode }));
+    await configure("normal");
+    const children: ChildProcess[] = [];
+    const adapter = new OpenCodeAcpAdapter(await createMockOpenCodeCli(dir), {
+      workspacePath: dir, mcpServers: [], configPath, idleSweepIntervalMs: 20,
+      spawnFn: (command, args, options) => {
+        const child = spawn(command, args, options);
+        children.push(child);
+        return child as unknown as OpenCodeAcpChildProcess;
+      },
+    });
+    const alive = () => children.map((child) => child.exitCode === null && child.signalCode === null);
+    const say = async (chat: number, text = "hello") => (await adapter.sendUserMessage((await adapter.createSession(chat)).sessionId, { text })).sessionId!;
+    try {
+      adapter.releaseSession(await say(1));
+      await expect.poll(alive).toEqual([false]);
+
+      const busy = await say(2, "[SUBAGENT_DETACHED_ONLY]");
+      const kept = await say(3);
+      adapter.releaseSession(busy);
+      await configure("bypass");
+      // The next message of the third session starts another process anyway.
+      await expect.poll(alive).toEqual([false, true, false]);
+      const [task] = (await adapter.listTasks(busy)).tasks;
+      expect(task).toMatchObject({ label: "Long runner", status: "running" });
+      expect(await adapter.stopTask(busy, { taskId: task!.id })).toEqual({ outcome: "accepted" });
+      await expect.poll(alive).toEqual([false, false, false]);
+
+      expect((await adapter.sendUserMessage(kept, { text: "hello" })).sessionId).toBe(kept);
+      adapter.releaseSession("ses_unknown");
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(alive()).toEqual([false, false, false, true]);
+    } finally {
+      await adapter.destroy();
+    }
+  });
 
   it("protects running background subagents from idle worker reaping, seals all open scopes on destroy, and bounds subagent history at 128", async () => {
     const dir = await makeTempDir("oc-adapter-subagent-bounds-");

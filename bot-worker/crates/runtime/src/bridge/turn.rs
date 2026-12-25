@@ -477,7 +477,13 @@ impl EngineBridge {
                     let _ = acquired(waited_ms).await;
                 }));
             }
-            this.run_authorized_turn(input, turn_started_at, scope, lock_id).await
+            let own_session = input.session_id_override.clone().filter(|session_id| !session_id.is_empty());
+            let bridge = this.clone();
+            let result = this.run_authorized_turn(input, turn_started_at, scope, lock_id).await;
+            if let Some(session_id) = own_session {
+                bridge.adapter().release_session(&session_id);
+            }
+            result
         };
         with_bridge_turn_lock(&scope_lock_id, turn, options).await.map(TurnResponse::from)
     }

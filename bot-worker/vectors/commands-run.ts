@@ -113,6 +113,7 @@ async function run(scenario: Scenario) {
     getContextUsage: async (...args: unknown[]) => asked("getContextUsage", args, null),
     validateCodexThread: async (id: string, options: Json) => asked("validateCodexThread", [id, options?.workspaceOverride], null) ?? undefined,
     listExternalSessions: async (options: Json) => asked("listExternalSessions", [options?.cwd, options?.limit], []),
+    releaseSession: (id: string) => { asked("releaseSession", [id]); },
     getThreadGoal: async (...args: unknown[]) => asked("getThreadGoal", args, { goal: null }),
     setThreadGoal: async (...args: unknown[]) => asked("setThreadGoal", args, { goal: null }),
     updateThreadGoal: async (...args: unknown[]) => asked("updateThreadGoal", args, { goal: null }),

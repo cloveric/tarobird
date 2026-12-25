@@ -293,6 +293,8 @@ type Worker = {
   workspacePath: string;
   approvalMode: ApprovalMode;
   launchKey: string;
+  /** No conversation returns to this session through this process. */
+  released?: boolean;
   configOptions: ConfigSelect[];
   defaultModel?: string;
   currentModeId?: string;
@@ -1325,7 +1327,10 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
           throw error;
         }
         if (!awaited.removed && !awaited.closing && !awaited.exited) {
-          if (awaited.launchKey === launchKey) return awaited;
+          if (awaited.launchKey === launchKey) {
+            awaited.released = false;
+            return awaited;
+          }
           if (awaited.turn || awaited.reserved) {
             throw new Error("OpenCode session is busy while updating runtime settings");
           }
@@ -1336,7 +1341,10 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
 
       const existing = this.workers.get(sessionKey);
       if (existing && !existing.removed && !existing.closing && !existing.exited && !existing.rejectStart) {
-        if (existing.launchKey === launchKey) return existing;
+        if (existing.launchKey === launchKey) {
+          existing.released = false;
+          return existing;
+        }
         if (existing.turn || existing.reserved) {
           throw new Error("OpenCode session is busy while updating runtime settings");
         }
@@ -4304,22 +4312,24 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     return worker.closing;
   }
 
+  releaseSession(sessionId: string): void {
+    const worker = this.workers.get(sessionId);
+    if (!worker) return;
+    worker.released = true;
+    if (!worker.rejectStart && !this.hasNativeWork(worker)) void this.closeWorker(worker);
+  }
+
   private async reapIdleWorkers(): Promise<void> {
-    if (this.reaping) return;
+    if (this.reaping || this.workers.size === 0) return;
     this.reaping = true;
     try {
+      const { approvalMode } = await this.loadRuntimeConfig().catch(() => ({ approvalMode: undefined }));
       const now = Date.now();
       for (const worker of new Set(this.workers.values())) {
-        if (
-          worker.removed
-          || worker.rejectStart
-          || worker.turn
-          || worker.reserved
-          || worker.pendingPermissions > 0
-          || worker.wake !== null
-          || this.hasActiveSubagents(worker)
-        ) continue;
-        if (now - worker.lastActivityAt < this.idleWorkerTtlMs) continue;
+        if (worker.removed || worker.rejectStart || this.hasNativeWork(worker)) continue;
+        // The next message starts another process in these cases.
+        const unusable = worker.released || (approvalMode !== undefined && worker.approvalMode !== approvalMode);
+        if (!unusable && now - worker.lastActivityAt < this.idleWorkerTtlMs) continue;
         void this.closeWorker(worker);
       }
     } finally {

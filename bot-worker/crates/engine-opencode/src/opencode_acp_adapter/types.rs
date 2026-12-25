@@ -371,6 +371,8 @@ pub struct Worker {
     pub goal_known: Cell<bool>,
     pub applied_instructions: RefCell<Option<String>>,
     pub announce_session: Cell<bool>,
+    /// No conversation returns to this session through this process.
+    pub released: Cell<bool>,
     pub turn: RefCell<Option<Rc<Turn>>>,
     pub last_turn_handler: RefCell<Option<EventSink>>,
     pub wake: RefCell<Option<Wake>>,
@@ -418,6 +420,7 @@ impl Worker {
             goal_known: Cell::new(false),
             applied_instructions: RefCell::default(),
             announce_session: Cell::new(false),
+            released: Cell::new(false),
             turn: RefCell::default(),
             last_turn_handler: RefCell::default(),
             wake: RefCell::default(),

@@ -569,6 +569,7 @@ async function handleCoreSessionCommand(
     sessionStore: new SessionStore(path.join(input.stateDir, "session.json")),
     updateInstanceConfig: async (updater) => await updateInstanceConfig(input.stateDir, updater),
     validateCodexThread: input.bridge.validateCodexThread?.bind(input.bridge),
+    releaseSession: input.bridge.releaseSession?.bind(input.bridge),
     scanRecentSessions: input.runtime.sessionRuntime?.scanRecentSessions,
     scanRecentAntigravitySessions: input.runtime.sessionRuntime?.scanRecentAntigravitySessions,
     scanRecentKimiSessions: input.bridge.listExternalSessions

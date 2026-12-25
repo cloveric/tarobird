@@ -208,7 +208,7 @@ impl OpenCodeAcpAdapter {
             let owner = Rc::downgrade(&adapter.0);
             *adapter.0.sweep_timer.borrow_mut() = Some(set_interval(sweep_interval, move || {
                 if let Some(inner) = owner.upgrade() {
-                    Self(inner).reap_idle_workers();
+                    tb_js::spawn(Self(inner).reap_idle_workers());
                 }
             }));
         }
@@ -505,6 +505,14 @@ impl EngineAdapter for OpenCodeAcpAdapter {
             })
         });
         self.0.restarts.close(session_id, process, before_stop).await
+    }
+
+    fn release_session(&self, session_id: &str) {
+        let Some(worker) = self.worker(session_id) else { return };
+        worker.released.set(true);
+        if !worker.is_starting() && !worker.has_native_work() {
+            self.close_worker(&worker, None, None);
+        }
     }
 
     fn session_restart_pending(&self, session_id: &str) -> Option<Promise<()>> {

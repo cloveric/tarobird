@@ -118,6 +118,7 @@ pub struct Adapter {
     pub interruptible_history: Cell<bool>,
     pub no_turn_env: Cell<bool>,
     pub runtime_limit: Cell<Option<u64>>,
+    pub released: RefCell<Vec<String>>,
 }
 
 impl Adapter {
@@ -141,6 +142,9 @@ impl Adapter {
 
 #[async_trait(?Send)]
 impl EngineAdapter for Adapter {
+    fn release_session(&self, session_id: &str) {
+        self.released.borrow_mut().push(session_id.to_owned());
+    }
     fn supports(&self, method: Method) -> bool {
         match method {
             Method::SteerActiveTurn => self.steer.exists(),

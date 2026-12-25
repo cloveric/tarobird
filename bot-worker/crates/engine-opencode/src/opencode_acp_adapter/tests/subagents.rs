@@ -365,6 +365,38 @@ fn lists_the_commands_that_go_on_in_the_background_and_ends_them() {
 }
 
 #[test]
+fn ends_the_process_of_a_session_that_nobody_returns_to_through_it() {
+    run(async {
+        let bot = Bot::new("release");
+        let configure = |mode: &str| bot.dir.write("config.json", format!(r#"{{"engine":"opencode","approvalMode":"{mode}"}}"#));
+        let config_path = Some(configure("normal"));
+        let adapter = bot.with(OpenCodeAcpAdapterOptions { config_path, idle_sweep_interval_ms: Some(20), ..bot.options() });
+        let worker = |id: &str| adapter.worker(id).unwrap();
+        let first = worker(&seed(&adapter, message("hello")).await);
+        adapter.release_session(&first.session().unwrap());
+        until("the end of the first", || first.exited.get()).await;
+
+        // Work goes on; the third session needs another process anyway.
+        let busy = seed(&adapter, message("[SUBAGENT_DETACHED_ONLY]")).await;
+        let kept = seed(&adapter, message("hello")).await;
+        let (second, third) = (worker(&busy), worker(&kept));
+        adapter.release_session(&busy);
+        configure("bypass");
+        until("the end of the third", || third.exited.get()).await;
+        assert!(!second.exited.get());
+        let task = tasks(&adapter, &busy).await.remove(0);
+        assert_eq!(stop(&adapter, &busy, &task.id).await, accepted());
+        until("the end of the second", || second.exited.get()).await;
+
+        assert!(say(&adapter, &kept, "hello").await.contains("echo:hello"));
+        adapter.release_session("ses_unknown");
+        sleep(80).await;
+        assert!(!worker(&kept).exited.get());
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
 fn bounds_the_history_of_children() {
     run(async {
         let bot = Bot::new("prune");

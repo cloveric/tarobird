@@ -813,6 +813,8 @@ export interface CodexAdapter {
   /** Request process termination and acknowledge only an observed exit.
    * Future input lazily reopens the retained native session. */
   restartSession?(sessionId: string, options?: EngineSessionRestartOptions): Promise<EngineSessionRestartResult>;
+  /** No conversation returns to this session through its process: end it, or once its running work is done. */
+  releaseSession?(sessionId: string): void;
   /** While an old process has an outstanding termination, input may wait on its exact exit. */
   sessionRestartPending?(sessionId: string): Promise<void> | undefined;
   /** Restart may also interrupt work known from lifecycle receipts outside the task panel. */
