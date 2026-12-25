@@ -923,6 +923,17 @@ fn preserves_restart_identity_when_the_replacement_crashes_during_recovery() {
 #[cfg(unix)]
 #[test]
 fn stops_a_real_private_hosts_descendants_even_if_they_ignore_sigterm() {
+    real_descendant_ends(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_ends_with_a_real_private_host_that_was_killed() {
+    real_descendant_ends(true);
+}
+
+#[cfg(unix)]
+fn real_descendant_ends(killed: bool) {
     use tb_engine_kit::child::{kill_pid, spawn};
     if tb_engine_kit::resolve_engine_executable("node", &Env::current(), Platform::current()).is_none() {
         return;
@@ -940,17 +951,31 @@ fn stops_a_real_private_hosts_descendants_even_if_they_ignore_sigterm() {
             json::stringify(&value!(text(&pid_file))),
         );
         let root = text(stage.root.path());
+        let engine = Rc::new(Cell::new(None));
+        let started = engine.clone();
         stage.options.spawn_dsh = Some(Rc::new(move |_, _, _| {
             let options = SpawnOptions { cwd: Some(root.clone()), stdio: vec![Stdio::Ignore, Stdio::Pipe, Stdio::Pipe], ..SpawnOptions::default() };
-            spawn("node", &["-e", &script], options)
+            let child = spawn("node", &["-e", &script], options)?;
+            started.set(child.pid());
+            Ok(child)
         }));
+        stage.options.restart_delay_ms = 60_000;
         (stage.options.startup_timeout_ms, stage.options.shutdown_timeout_ms) = (10_000, 100);
         let host = stage.host();
         host.connect(quiet()).await.unwrap();
         let descendant: u32 = read(&pid_file).parse().unwrap();
         assert!(descendant > 1);
-        host.close().await;
+        if killed {
+            host.command_runs("session:job", true);
+            tokio::time::sleep(Duration::from_millis(1_500)).await;
+            kill_pid(engine.get().unwrap(), Some(Signal::SIGKILL)).unwrap();
+            // It ignores the SIGTERM it gets first.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        } else {
+            host.close().await;
+        }
         until("the end of the descendant", || kill_pid(descendant, None).is_err()).await;
+        host.close().await;
     });
 }
 

@@ -35,6 +35,8 @@ type GatewayResponse = unknown | ((payload: unknown) => unknown | Promise<unknow
 
 class FakeGateway extends EventEmitter implements DeepSeekHarnessGateway {
   readonly calls: GatewayCall[] = [];
+  readonly commands: Array<[id: string, runs: boolean]> = [];
+  commandRuns(id: string, runs: boolean): void { this.commands.push([id, runs]); }
   officeToolTimeoutMs: number | null = null;
   readonly responses = new Map<string, GatewayResponse>();
   readonly clientResponses: Array<{ rpcId: string; value: unknown }> = [];
@@ -1738,9 +1740,11 @@ describe("DeepSeekHarnessAdapter", () => {
     }
 
     it("keeps a command its call waits for out of the task list", async () => {
-      const { adapter, sessionId, events, emit, turn, result, end, tasks } = await start();
+      const { adapter, gateway, sessionId, events, emit, turn, result, end, tasks } = await start();
       expect(await tasks()).toEqual([]);
+      expect(gateway.commands).toEqual([[`${sessionId}:${jobId}`, true]]);
       await emit("job/settled", { ...job(sessionId), ...settled });
+      expect(gateway.commands).toEqual([[`${sessionId}:${jobId}`, true], [`${sessionId}:${jobId}`, false]]);
       await result("done");
       await end();
       await turn;

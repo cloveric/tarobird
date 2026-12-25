@@ -123,7 +123,7 @@ const errorSpecs: Spec[] = [
   ...["moved", "not_found", "not_directory", "no_access", "unconfirmed"].flatMap(reason => [{ kind: "groupWorkspace", reason, folder: "/Users/bob/Projects/示例" }, { kind: "groupWorkspace", reason }, { kind: "groupWorkspace", reason, folder: "/" }]),
   ...["invalid", "encrypted", "name", "path", "duplicate", "limit"].map(code => ({ kind: "archive", code })),
   { kind: "antigravityInterrupted", message: "stream ended" },
-  ...["invalid_request", "rate_limit", "unauthorized"].flatMap(nativeCode => ["bad input", "not logged in", "429 Too Many Requests"].map(message => ({ kind: "kimiPrompt", nativeCode, cause: { kind: "Error", message } }))),
+  ...["invalid_request", "rate_limit", "unauthorized", "session.occupied", "session.stale"].flatMap(nativeCode => ["bad input", "not logged in", "429 Too Many Requests"].map(message => ({ kind: "kimiPrompt", nativeCode, cause: { kind: "Error", message } }))),
   { kind: "kimiTurn", nativeCode: "E42", cause: { kind: "Error", message: "z" } }, { kind: "kimiTurn", cause: { kind: "Error", message: "z" } },
   ...["placeholder", "interrupted"].flatMap(reason => ["ended early", "not logged in", "usage limit reached", "codex exited with code 1", "Overloaded", "output limit reached", "max_output_tokens"].map(message => ({ kind: "incomplete", message, reason }))),
   { kind: "incomplete", message: "bad", reason: "interrupted", rejection: "invalid-argument" }, { kind: "incomplete", message: "bad", reason: "interrupted", rejection: "invalid-argument", rewind: true }, { kind: "incomplete", message: "bad", reason: "placeholder", rejection: "invalid-argument" },

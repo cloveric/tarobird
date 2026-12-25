@@ -18,6 +18,7 @@ use diagnostic::diagnostic_text;
 pub use search_mcp::{DeepSeekHarnessSearchMcp, DeepSeekHarnessSearchMcpOwner};
 pub use startup::{STARTUP_TIMEOUT_ERROR, startup_timeout_error, stop_child, wait_for_startup_url};
 use tb_config::deepseek_config_source::DeepSeekConfigSource;
+use tb_engine_kit::engine_children::EngineChildren;
 use tb_engine_kit::engine_process::uses_windows_deepseek_desktop;
 use tb_engine_kit::{ChildProcess, Env, Exit, Signal, SpawnFn, SpawnOptions, Stdio, spawn_engine};
 use tb_js::promise::LocalFuture;
@@ -150,6 +151,7 @@ struct Host {
     office_timeout: Cell<Option<u64>>,
     handlers: RefCell<Option<ProtocolHandlers>>,
     child: RefCell<Option<ChildProcess>>,
+    children: RefCell<Option<EngineChildren>>,
     protocol: RefCell<Option<Rc<dyn DeepSeekHarnessProtocol>>>,
     /// The start in progress and its generation.
     ready: RefCell<Option<(u64, Promise<()>)>>,
@@ -181,6 +183,7 @@ impl DeepSeekHarnessHost {
             office_timeout: Cell::new(None),
             handlers: RefCell::new(None),
             child: RefCell::new(None),
+            children: RefCell::new(None),
             protocol: RefCell::new(None),
             ready: RefCell::new(None),
             restart_timer: RefCell::new(None),
@@ -257,6 +260,14 @@ impl DeepSeekHarnessHost {
         match self.0.app_tools() {
             Some(app_tools) => app_tools.pause_goal_for_budget(session_id, goal).await,
             None => Ok(DeepSeekBudgetPause::Unsupported),
+        }
+    }
+
+    pub fn command_runs(&self, id: &str, runs: bool) {
+        match &*self.0.children.borrow() {
+            Some(children) if runs => children.started(id, false),
+            Some(children) => children.finished(id),
+            None => {}
         }
     }
 
@@ -408,6 +419,8 @@ impl Host {
         };
         let child = (self.spawn_dsh)(&self.executable, &WEB_ARGS.map(str::to_owned), spawn_options)?;
         self.child.replace(Some(child.clone()));
+        let children = EngineChildren::new(child.pid());
+        self.children.replace(Some(children.clone()));
         let app_tools = child.stdio(4).zip(child.stdio(3)).map(|(input, output)| Rc::new(DeepSeekAppTools::new(input.clone(), output.clone())));
         self.app_tools.replace(app_tools.clone());
         let published = Rc::new(Cell::new(false));
@@ -425,7 +438,9 @@ impl Host {
         let runtime_close = child.on_close(move |Exit { code, signal }| {
             let Some(host) = host.upgrade() else { return };
             host.release_app_tools(tools.as_ref());
-            if !live.get() || host.is_over(generation) {
+            let died = live.get() && !host.is_over(generation);
+            children.end(died && host.runs(&source));
+            if !died {
                 return;
             }
             let code = code.map_or("null".to_owned(), |code| code.to_string());

@@ -650,11 +650,12 @@ describe("KimiAcpAdapter", () => {
 
   it.each([
     [-32600, { code: "turn.agent_busy" }, "engine-busy"],
-    [-32600, { code: "session.stale" }, "unknown"],
+    [-32600, { code: "session.occupied" }, "engine-request-rejected", "in use by another Kimi Code on the host"],
+    [-32600, { code: "session.stale" }, "engine-request-rejected", "Send /restart to load the session again"],
     [-32600, "turn.agent_busy", "unknown"],
-    [-32603, { code: "provider.api_error" }, "engine-request-rejected"],
+    [-32603, { code: "provider.api_error" }, "engine-request-rejected", "provider.api_error"],
     [-32603, { code: "provider.rate_limit" }, "engine-rate-limit"],
-  ])("discriminates Kimi native prompt failures (%s %j)", async (code, data, category) => {
+  ])("discriminates Kimi native prompt failures (%s %j)", async (code, data, category, text?: string) => {
     const harness = createHarness();
     const adapter = new KimiAcpAdapter("kimi", adapterOptions(harness));
     try {
@@ -667,7 +668,7 @@ describe("KimiAcpAdapter", () => {
       const message = renderCoreUserFacingError(error, "engine", "en");
       if (category === "engine-busy") expect(message).toMatch(/did not accept|was not accepted/i);
       if (category === "engine-request-rejected") {
-        expect(message).toContain("provider.api_error");
+        expect(message).toContain(text);
         expect(message).not.toMatch(/incomplete|completed actions/i);
       }
       expect(server.prompts).toHaveLength(1);
@@ -1052,7 +1053,8 @@ describe("KimiAcpAdapter", () => {
     }
   });
 
-  it("kills unreleased ACP terminals when their worker is destroyed", async () => {
+  // Kimi runs its commands in our terminals, so they are ours to end.
+  it.each(["is destroyed", "dies"])("kills unreleased ACP terminals when their worker %s", async (end) => {
     const harness = createHarness();
     let terminalPid: number | undefined;
     const adapter = new KimiAcpAdapter("kimi", {
@@ -1106,7 +1108,8 @@ describe("KimiAcpAdapter", () => {
       server.respondPrompt();
       await expect(turn).resolves.toMatchObject({ text: "Kimi completed the request." });
       expect(await adapter.listRestartTasks("kimi-session-1")).toEqual([expect.objectContaining({ label: "Kimi terminal" })]);
-      await adapter.destroy();
+      if (end === "dies") harness.children[0].close(null, "SIGKILL");
+      else await adapter.destroy();
       expect(harness.killedPids).toContain(terminalPid);
       expect(await waitForProcessExit(terminalPid!)).toBe(true);
     } finally {
