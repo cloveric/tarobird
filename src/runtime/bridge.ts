@@ -1250,6 +1250,35 @@ export class Bridge {
     };
   }
 
+  /** Whether the engine has its own tool-free call for a conversation title. */
+  titleSessionSupported(): boolean {
+    return !!this.adapter.openTitleSession && this.adapter.titleCapability?.() === true;
+  }
+
+  /** One question about a conversation, outside every session. It borrows the
+   * conversation's access check and names its session for the model and sign-in
+   * only: no turn lock, history or Bot instructions take part. */
+  async openTitleSession(input: { chatId: number; userId: number; chatType: string; conversationKey: string; workspaceOverride?: string; locale?: Locale; abortSignal?: AbortSignal }): Promise<import("../codex/adapter.js").EngineSideSession> {
+    if (!this.adapter.openTitleSession || !this.titleSessionSupported() || !this.sessionManager.getExistingSession) throw new Error("unsupported");
+    if ((await this.checkAccess(input)).kind !== "allow") throw new Error("unsupported");
+    // Nothing of the session is read, so its engine-side form does not matter: the
+    // conversation only has to be bound to one. The caller asks after a completed turn.
+    const session = await this.sessionManager.getExistingSession(this.conversationScope(input));
+    if (!session) throw new Error("no_main_session");
+    input.abortSignal?.throwIfAborted();
+    // An optional call never starts beside an engine that is being replaced.
+    if (this.waitingForRestart(session.sessionId)) throw new Error("engine_restart_pending");
+    const title = await this.adapter.openTitleSession({ sourceSessionId: session.sessionId, workspaceOverride: input.workspaceOverride, abortSignal: input.abortSignal });
+    if (input.abortSignal?.aborted) { await title.dispose(); input.abortSignal.throwIfAborted(); }
+    return {
+      nativeId: title.nativeId,
+      dispose: () => title.dispose(),
+      send: turn => this.options.turnPool
+        ? this.options.turnPool.run(() => title.send(turn), { signal: turn.abortSignal })
+        : title.send(turn),
+    };
+  }
+
   /** Touches no conversation: no access record, session binding, persona or workspace takes part. */
   answerIsolated(input: import("../codex/adapter.js").IsolatedAnswerInput): Promise<import("../codex/adapter.js").IsolatedAnswerResult> | undefined {
     const answer = this.adapter.answerIsolated?.bind(this.adapter);

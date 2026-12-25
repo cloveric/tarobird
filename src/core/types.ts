@@ -141,6 +141,9 @@ export interface CoreBridgeLike {
   readAccountQuota?(options: import("../codex/adapter.js").EngineQuotaReadOptions): Promise<import("../codex/adapter.js").EngineQuotaReadResult | undefined>;
   sideCapability?(input?: { workspaceOverride?: string; tools?: "inherited" }): import("../codex/adapter.js").SideCapability;
   openSideSession?(input: { chatId: number; userId: number; chatType: string; conversationKey: string; workspaceOverride?: string; tools?: "inherited"; locale?: Locale; abortSignal?: AbortSignal }): Promise<import("../codex/adapter.js").EngineSideSession>;
+  /** The engine's own tool-free call for a conversation title, for engines whose side conversation does not qualify. */
+  titleSessionSupported?(): boolean;
+  openTitleSession?(input: { chatId: number; userId: number; chatType: string; conversationKey: string; workspaceOverride?: string; locale?: Locale; abortSignal?: AbortSignal }): Promise<import("../codex/adapter.js").EngineSideSession>;
   /** Resolves to nothing readable of this computer; undefined when the engine cannot guarantee that. */
   answerIsolated?(input: import("../codex/adapter.js").IsolatedAnswerInput): Promise<import("../codex/adapter.js").IsolatedAnswerResult> | undefined;
   /** Shares the underlying engine/session state for an independently authenticated transport. */

@@ -791,6 +791,18 @@ export interface CodexAdapter {
     locale?: Locale;
     abortSignal?: AbortSignal;
   }): Promise<EngineSideSession>;
+  /** True when `openTitleSession` is one model call that is offered no tools,
+   * reads and writes no session, runs beside a turn and leaves nothing behind.
+   * For an engine whose side conversation cannot promise that. */
+  titleCapability?(): boolean;
+  /** A handle for one conversation-title question. It joins no session:
+   * `sourceSessionId` only names whose model and sign-in to use. The handle
+   * follows the side contract; dispose() ends a call that is still running. */
+  openTitleSession?(input: {
+    sourceSessionId: string;
+    workspaceOverride?: string;
+    abortSignal?: AbortSignal;
+  }): Promise<EngineSideSession>;
   /** One answer from the model alone, for text that did not come from this
    * computer's owner session: no tools, files, settings, memory, instructions,
    * workspace or stored session. Absent means the engine cannot guarantee it. */

@@ -2820,6 +2820,18 @@ and the existing network/run/delete suites listed in that audit.
   `hub-first-prompt-title`, `client/tests/title-generation.test.ts`, browser
   `conversation-rename` (Chromium).
   [Engines, reasons and verification](client/conversation-title-reasons-2026-12-25.md).
+- Pi conversation titles (2026-12-25): Pi's side conversation keeps tools, so a
+  Pi Bot writes a title through a call of its own. `src/codex/pi-title.ts`
+  starts a separate Pi process with tools, extensions, MCP, skills, prompt
+  templates, context files and sessions switched off, proves it lists no
+  command, asks one question and ends; the conversation's own process is not
+  asked anything. `PiRpcAdapter.openTitleSession` picks the model (live
+  conversation, Bot default, Pi default), `Bridge.openTitleSession` applies the
+  access and binding checks, and `src/gateway/conversation-title.ts` uses it
+  only when the native side does not qualify. Budget, turn-limit, deferral and
+  usage rules are the shared ones. No CLI change. Tests: `pi-title`,
+  `pi-title-session`, `gateway-title-summary`, `gateway-title-summary-report`.
+  [Process, rules and verification](client/pi-conversation-title-2026-12-25.md).
 - Conversation draft previews (2026-10-16): `DraftPreview.tsx` projects the
   existing host-scoped `ClientCache` drafts into desktop and phone list rows.
   Draft text takes precedence over activity; attachment/quote-only drafts have
