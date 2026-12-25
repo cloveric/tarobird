@@ -2,6 +2,9 @@
 *.bat text eol=crlf
 *.sh text eol=lf
 LICENSING.md text eol=lf
+# Compiled into the Bot worker, so the same bytes on every OS.
+bot-worker/crates/engine-kimi/src/forward.mjs.txt text eol=lf
+bot-worker/crates/locale/data/host-messages.bin binary
 *.png binary
 *.jpg binary
 *.jpeg binary
