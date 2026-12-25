@@ -101,6 +101,10 @@ fn patch(value: &Value) -> PiRecordPatch {
         .collect()
 }
 
+fn inode(s: &Scratch) -> Option<u64> {
+    std::fs::metadata(s.state_file()).ok().map(|file| std::os::unix::fs::MetadataExt::ino(&file))
+}
+
 #[test]
 fn answers_and_writes_what_the_original_does() {
     run(async {
@@ -110,6 +114,7 @@ fn answers_and_writes_what_the_original_does() {
             let mut store = s.store();
             let mut last: Option<String> = None;
             for (step, expected) in sequence["steps"].as_array().unwrap().iter().zip(sequence["results"].as_array().unwrap()) {
+                let mut before = inode(&s);
                 let text = |at: usize| step[at].as_str().unwrap().to_owned();
                 let record = |record: PiSessionRecord| Some(Value::Object(record.0));
                 let answer = match step[0].as_str().unwrap() {
@@ -120,6 +125,7 @@ fn answers_and_writes_what_the_original_does() {
                     "file" => {
                         write(&s.state_file(), &text(1));
                         last = Some(text(1));
+                        before = inode(&s);
                         None
                     }
                     "record" => record(store.record(&text(1)).await.unwrap()),
@@ -145,7 +151,8 @@ fn answers_and_writes_what_the_original_does() {
                 let answer = answer.map(|answer| timeless(&stringify(&answer)));
                 assert_eq!(answer, expected.prop("answer").map(|answer| timeless(&stringify(answer))), "{step} of {}", sequence["steps"][0]);
                 let now = std::fs::read_to_string(s.state_file()).ok();
-                let changed = now.clone().filter(|_| now != last).map(|now| timeless(&now));
+                // Two writes of one millisecond have the same text, but never the same file.
+                let changed = now.clone().filter(|_| now != last || inode(&s) != before).map(|now| timeless(&now));
                 assert_eq!(changed, expected.str_prop("file").map(timeless), "{step} of {}", sequence["steps"][0]);
                 last = now;
                 steps_run += 1;
