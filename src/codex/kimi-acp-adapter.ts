@@ -616,7 +616,7 @@ function normalizeKimiPromptError(error: unknown, observedWork: boolean): Error 
     return new KimiPromptBusyError({ cause: normalized });
   }
   if (observedWork) return new KimiTurnFailedError(normalized, nativeCode);
-  if (error instanceof RequestError && error.code === -32603 && nativeCode) {
+  if (error instanceof RequestError && (error.code === -32603 || error.code === -32600) && nativeCode) {
     return new KimiPromptFailureError(nativeCode, normalized);
   }
   return normalized;
@@ -3045,7 +3045,10 @@ export class KimiAcpAdapter implements CodexAdapter {
     } catch (error) {
       this.killProcessTreeFn(child.pid);
       this.removeWorker(worker);
-      throw this.withDiagnostics(worker, normalizeKimiAcpError(error));
+      const normalized = normalizeKimiAcpError(error);
+      // Only a prompt gets the code of this refusal, a setting just its words.
+      if (/This session is in use by another /.test(normalized.message)) throw new KimiPromptFailureError("session.occupied", normalized);
+      throw this.withDiagnostics(worker, normalized);
     }
   }
 

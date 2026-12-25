@@ -162,6 +162,8 @@ function renderCoreErrorText(
   if (error instanceof EngineRecoveryExhaustedError) return hostT(locale, "模型服务仍未恢复，本轮自动恢复已结束。原会话和已完成的工作已保留；服务恢复后发送“继续”，即可接着处理未完成的任务。");
   if (error instanceof AntigravityCommandStreamInterruptedError) return hostT(locale, "Antigravity 在命令仍处于运行状态时停止返回进度，回答可能不完整。原会话已保留。请先核对命令结果，系统未自动重发请求。");
   if (error instanceof KimiPromptFailureError && classifyFailure(error) === "engine-request-rejected") {
+    if (error.nativeCode === "session.occupied") return hostT(locale, "这个 Kimi 会话正被主机上的另一个 Kimi Code 使用，这条消息没有执行。请在那边停止任务或退出，再重发这条消息。对话已保留。");
+    if (error.nativeCode === "session.stale") return hostT(locale, "这个 Kimi 会话在别处有了新内容，这条消息没有执行。请先发送 /restart 重新载入会话，再重发这条消息。对话已保留。");
     return hostT(locale, "Kimi 未能完成本次请求（{0}）。原会话已保留。", error.nativeCode);
   }
   if (error instanceof KimiTurnFailedError) {

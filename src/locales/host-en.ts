@@ -197,6 +197,8 @@ export const HOST_EN = {
   "可以稍后重试；若反复出现，请换一个模型或检查提供商设置。": "You can retry shortly; if it keeps happening, choose another model or check the provider settings.",
   "Kimi 正在执行另一轮任务，未接收这条消息。请等待当前任务完成后再发送。": "Kimi did not accept this message because another turn is active. Wait for it to finish before sending again.",
   "Kimi 未能完成本次请求（{0}）。原会话已保留。": "Kimi could not complete this request ({0}). The conversation was kept.",
+  "这个 Kimi 会话正被主机上的另一个 Kimi Code 使用，这条消息没有执行。请在那边停止任务或退出，再重发这条消息。对话已保留。": "This Kimi session is in use by another Kimi Code on the host, so this message was not run. Stop the task there or exit it, then send the message again. The conversation was kept.",
+  "这个 Kimi 会话在别处有了新内容，这条消息没有执行。请先发送 /restart 重新载入会话，再重发这条消息。对话已保留。": "This Kimi session was changed elsewhere, so this message was not run. Send /restart to load the session again, then resend the message. The conversation was kept.",
   "Kimi 错误码：{0}。": "Kimi error code: {0}.",
   "Kimi 本轮执行失败，回答可能不完整。请先核对已执行的操作，再继续未完成的任务。原会话已保留，未自动重发请求。": "This Kimi turn failed and its answer may be incomplete. Check the results of any completed actions before continuing. The conversation was kept and the request was not resent automatically.",
   "Kimi 没有处理这条消息：它立即结束了本轮，没有任何输出，可能正忙于自己的后台任务。请稍后重新发送。": "Kimi did not process this message: it ended the turn at once without any output, possibly while busy with its own background work. Send the message again in a moment.",

@@ -221,6 +221,15 @@ fn render_known_error(error: &JsError, phase: ErrorPhase, locale: Locale) -> Opt
     }
     let native_code = || error.get_str("nativeCode").filter(|code| !code.is_empty());
     if error.is(KIMI_PROMPT_FAILURE) && classify_failure(error) == EngineRequestRejected {
+        match native_code().as_deref() {
+            Some("session.occupied") => {
+                return say("这个 Kimi 会话正被主机上的另一个 Kimi Code 使用，这条消息没有执行。请在那边停止任务或退出，再重发这条消息。对话已保留。");
+            }
+            Some("session.stale") => {
+                return say("这个 Kimi 会话在别处有了新内容，这条消息没有执行。请先发送 /restart 重新载入会话，再重发这条消息。对话已保留。");
+            }
+            _ => {}
+        }
         return Some(host_t!(locale, "Kimi 未能完成本次请求（{0}）。原会话已保留。", error.get_str("nativeCode").unwrap_or_default()));
     }
     if error.is(KIMI_TURN_FAILED) {

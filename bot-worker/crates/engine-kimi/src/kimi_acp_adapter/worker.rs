@@ -5,7 +5,7 @@ use std::rc::{Rc, Weak};
 
 use tb_config::instance_config::{ReadOptions, read_validated_config_file, resolve_engine_override};
 use tb_config::kimi_models::read_kimi_model_config;
-use tb_engine_api::errors::kimi_prompt_busy;
+use tb_engine_api::errors::{kimi_prompt_busy, kimi_prompt_failure};
 use tb_engine_api::{Engine, EngineOverride, HistoryRejection};
 use tb_engine_kit::acp_connection::{AcpClient, AcpConnection, PROTOCOL_VERSION};
 use tb_engine_kit::acp_extra_workspaces::acp_extra_workspaces;
@@ -444,7 +444,12 @@ impl Adapter {
             Err(error) => {
                 self.kill(child.pid());
                 self.remove_worker(&worker);
-                Err(self.with_diagnostics(&worker, normalize_kimi_acp_error(&error)))
+                let normalized = normalize_kimi_acp_error(&error);
+                // Only a prompt gets the code of this refusal, a setting just its words.
+                if normalized.message().contains("This session is in use by another ") {
+                    return Err(kimi_prompt_failure("session.occupied", normalized));
+                }
+                Err(self.with_diagnostics(&worker, normalized))
             }
         }
     }

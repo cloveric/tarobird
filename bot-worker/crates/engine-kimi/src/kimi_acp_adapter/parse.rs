@@ -81,7 +81,7 @@ pub fn normalize_kimi_prompt_error(error: &JsError, observed_work: bool) -> JsEr
         return kimi_turn_failed(normalized, native_code.as_deref());
     }
     match native_code {
-        Some(native_code) if code == Some(-32603) => kimi_prompt_failure(&native_code, normalized),
+        Some(native_code) if matches!(code, Some(-32603 | -32600)) => kimi_prompt_failure(&native_code, normalized),
         _ => normalized,
     }
 }
