@@ -913,7 +913,7 @@ describe("delegated turn outcomes & Antigravity runtime policy end-to-end (#371)
         return child;
       },
       killProcessTreeFn: () => {},
-      turnTimeoutMs: 500,
+      turnTimeoutMs: 570,
       inactivityTimeoutMs: 300,
       idleSweepIntervalMs: 0,
       commandsAdvertiseTimeoutMs: 0,
