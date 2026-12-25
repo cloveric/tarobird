@@ -190,6 +190,7 @@ import { isRunActive, nativeRun, runSummarySchema } from "../../src/client-proto
 import { runPlanPreview } from "../../src/client-protocol/run-plan.js";
 import { RunPlanDock } from "./RunPlanPanel.js";
 import { HubConnection, type Bot } from "./connection.js";
+import { isBotOnline, onlineBots } from "./bot-online.js";
 import { addGlobalListener, subscribeMediaQuery } from "./global-event-hub.js";
 import { WorkspaceMessageRow } from "./WorkspaceMessageRow.js";
 import { foldRunSteers } from "./run-steers.js";
@@ -451,17 +452,16 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
         if (!run || !isRunActive(run.phase)) continue;
         const preview = runPlanPreview(block, run);
         if (!preview?.items.length) continue;
-        const botOnline = !!state.bots.find(bot => bot.id === message.authorId)?.online;
-        return { runId: run.id, preview, live: state.status === "online" && botOnline };
+        return { runId: run.id, preview, live: isBotOnline(state, message.authorId) };
       }
     }
     return undefined;
-  }, [messages, selected, state.status, state.bots]);
+  }, [messages, selected, state.status, state.bots, state.dispatchWorkers]);
   // An owner's steer that a running turn took is shown inside that turn's reply card.
   const runSteers = useMemo(() => foldRunSteers(backgroundGroups.messages, !individualMessageRecords), [backgroundGroups.messages, individualMessageRecords]);
   // The row that shows a message: its background group or the reply card holding a steer.
   const rowAnchor = useMemo(() => createRowAnchor(runSteers.anchors, backgroundGroups.anchors), [runSteers.anchors, backgroundGroups.anchors]);
-  const replyStatuses = useMemo(() => userReplyStatuses(messages, selected, new Set(state.status === "online" ? state.bots.filter(bot => bot.online).map(bot => bot.id) : [])), [messages, selected, state.status, state.bots]);
+  const replyStatuses = useMemo(() => userReplyStatuses(messages, selected, onlineBots(state)), [messages, selected, state.status, state.bots, state.dispatchWorkers]);
   // A long-running reply can precede any number of follow-ups or deliveries.
   // Collect activity during the existing index pass, not from a truncated tail
   // or the virtualized rows. Draft/connection renders reuse this projection.
@@ -2453,7 +2453,27 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   // Share only the presentation. Codex also uses this row when the queue is shown by itself.
   const capsuleRow = codexDirect || (!phone && showSendChoice);
   const composerQueues = queueChosen || (claudeChoice || piChoice || agyChoice || opencodeChoice || codexChoice) && richNextTurn;
-  const sendFromComposer = async () => { if (!sendAfterReceipt(false)) await send(queueChosen); };
+  // A group that was just created or opened still reads its reply mode. A click
+  // made before that waits for it instead of failing.
+  const [modeWait, setModeWait] = useState<{ conversationId: string; version: number; files: typeof files; reply: typeof reply }>();
+  const sendFromComposer = async () => {
+    if (sendAfterReceipt(false)) return;
+    if (current?.type === "group" && !replyMode && state.status !== "offline" && !temporaryMentionActive && richDraftReady && !recording && !sendBusy.current && (draft.trim() || files.length)) {
+      setSending(true); setError(""); setModeWait({ conversationId: selected, version: draftVersion(selected), files, reply });
+      return;
+    }
+    await send(queueChosen);
+  };
+  useEffect(() => {
+    if (!modeWait) return;
+    const finish = () => { setModeWait(undefined); setSending(false); };
+    if (modeWait.conversationId !== selected) { finish(); setError(t("已切换对话，原对话中的消息未发送。请返回确认草稿。")); return; }
+    if (modeWait.version !== draftVersion(selected) || modeWait.files !== files || modeWait.reply !== reply) { finish(); setError(t("发送时内容已修改，未发送。请确认后再次发送。")); return; }
+    const proceed = () => { finish(); report(send(queueChosen)); };
+    if (replyMode || state.status === "offline") { proceed(); return; }
+    const timer = setTimeout(proceed, 5000);
+    return () => clearTimeout(timer);
+  }, [modeWait, replyMode, selected, state.status, draft, files, reply]);
   const deferredNativeRestores = useRef(new Map<string, Message>());
   const nativeRestoreState = useRef({ draft, ready: richDraftReady && draftScope === selected, archived: archivedHere, change: changeDraft });
   nativeRestoreState.current = { draft, ready: richDraftReady && draftScope === selected, archived: archivedHere, change: changeDraft };
