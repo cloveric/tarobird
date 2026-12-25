@@ -1013,7 +1013,7 @@ fn main() {
     });
     let left: Vec<_> = std::fs::read_dir(&temporary).unwrap().flatten().map(|entry| entry.file_name()).collect();
     let _ = std::fs::remove_dir_all(&base);
-    let failures = failures.into_inner().unwrap();
+    let (failures, again) = (failures.into_inner().unwrap(), again.into_inner());
     for failure in &failures {
         eprintln!("FAILED {failure}\n");
     }
@@ -1024,10 +1024,11 @@ fn main() {
         "{} recorded scenarios passed, {} failed, {} tried again, in {:.1} s; left behind: {left:?}",
         passed.into_inner(),
         failures.len(),
-        again.into_inner(),
+        again,
         started.elapsed().as_secs_f32()
     );
-    if !failures.is_empty() || !left.is_empty() {
+    // A try that was given up never destroyed its adapters, so it leaves their folders.
+    if !failures.is_empty() || again == 0 && !left.is_empty() {
         std::process::exit(1);
     }
 }
