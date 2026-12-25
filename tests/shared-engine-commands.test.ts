@@ -869,6 +869,26 @@ describe("handleLocalEngineTelegramCommand", () => {
     }
   });
 
+  it.each(["/context", "/ultrareview"])("tells why %s failed as after an ordinary message, but leaves a stop to its caller", async (command) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "telegram-engine-commands-"));
+    const sendMessage = vi.fn().mockResolvedValue({ message_id: 11 });
+    const stop = new AbortController(), failure = new Error("unauthorized");
+    const run = () => handleLocalEngineCoreCommand({
+      stateDir: root, startedAt: Date.now(), locale: "en", cfg: { engine: "claude" }, normalized: createNormalizedMessage(command),
+      context: { api: { sendMessage } as never, channel: "gateway", abortSignal: stop.signal },
+      bridge: { handleAuthorizedMessage: vi.fn().mockRejectedValue(failure) },
+      sessionStore: { removeByChatId: vi.fn(), clearAll: vi.fn() }, updateInstanceConfig: vi.fn(),
+    });
+    try {
+      expect(await run()).toBe(true);
+      expect(sendMessage).toHaveBeenLastCalledWith(123, renderCoreUserFacingError(failure, "engine", "en"));
+      stop.abort();
+      await expect(run()).rejects.toBe(failure);
+    } finally {
+      await removeTempRoot(root);
+    }
+  });
+
   it("forwards the abort signal so /stop can cancel /compact", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "telegram-engine-commands-"));
     const api = {

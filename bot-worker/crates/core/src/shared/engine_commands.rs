@@ -232,9 +232,18 @@ impl LocalEngineCommand {
             return self.refuse("ultrareview", &host_t!(self.locale, "/ultrareview 仅支持 Claude 引擎（Opus 4.7+）。"), "wrong-engine").await;
         }
         self.send(&host_t!(self.locale, "正在进行代码审查...")).await?;
-        let answer = self.native(&native_command(&self.message.text), None).await?;
+        self.relay("ultrareview", &native_command(&self.message.text)).await
+    }
+
+    /// Claude answers a command of its own; its failure reads as after an ordinary message.
+    async fn relay(&self, command: &str, text: &str) -> Res<bool> {
+        let answer = match self.native(text, None).await {
+            Err(error) if self.abort_signal.as_ref().is_some_and(AbortSignal::is_aborted) => return Err(error),
+            Err(error) => render_core_user_facing_error(&error, ErrorPhase::Engine, self.locale),
+            Ok(answer) => answer,
+        };
         self.send(&answer).await?;
-        self.audit("ultrareview", &answer, json!({})).await;
+        self.audit(command, &answer, json!({})).await;
         Ok(true)
     }
 
@@ -245,12 +254,7 @@ impl LocalEngineCommand {
             Engine::Opencode => "OpenCode",
             Engine::Deepseek => "DeepSeek Harness",
             Engine::Antigravity if self.antigravity_acp => "Antigravity",
-            Engine::Claude => {
-                let answer = self.native("/context", None).await?;
-                self.send(&answer).await?;
-                self.audit("context", &answer, json!({})).await;
-                return Ok(true);
-            }
+            Engine::Claude => return self.relay("context", "/context").await,
             _ => {
                 let text = host_t!(self.locale, "/context 仅支持 Claude 或 DeepSeek 引擎。当前引擎不暴露本地上下文查询。");
                 return self.refuse("context", &text, "wrong-engine").await;

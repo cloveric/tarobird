@@ -166,6 +166,32 @@ export async function handleLocalEngineCoreCommand(input: {
 }): Promise<boolean> {
   const { stateDir, startedAt, locale, cfg, normalized, context, bridge, sessionStore, updateInstanceConfig } = input;
 
+  /** Claude answers a command of its own; its failure reads as after an ordinary message. */
+  const relayNativeCommand = async (command: string, text: string): Promise<true> => {
+    let answer: string;
+    try {
+      answer = (await bridge.handleAuthorizedMessage({
+        chatId: normalized.chatId,
+        userId: normalized.userId,
+        chatType: normalized.chatType,
+        messageThreadId: normalized.messageThreadId,
+        conversationKey: normalized.conversationKey,
+        locale,
+        text,
+        files: [],
+        workspaceOverride: cfg.resume?.workspacePath ?? cfg.workspacePath,
+        disableRuntimeTimeout: cfg.disableRuntimeTimeout === true,
+        abortSignal: context.abortSignal,
+      })).text;
+    } catch (error) {
+      if (context.abortSignal?.aborted) throw error;
+      answer = renderCoreUserFacingError(error, "engine", locale);
+    }
+    for (const chunk of commandReplyChunks(context, answer)) await context.api.sendMessage(normalized.chatId, chunk);
+    await appendCommandSuccessAuditEventBestEffort(stateDir, context, normalized, { startedAt, command, responseText: answer });
+    return true;
+  };
+
   const engineCmd = parseEngineCommand(normalized.text);
   if (engineCmd) {
     let engineMessage: string;
@@ -346,32 +372,7 @@ export async function handleLocalEngineCoreCommand(input: {
       hostT(locale, "正在进行代码审查..."),
     );
 
-    const result = await bridge.handleAuthorizedMessage({
-      chatId: normalized.chatId,
-      userId: normalized.userId,
-      chatType: normalized.chatType,
-      messageThreadId: normalized.messageThreadId,
-      conversationKey: normalized.conversationKey,
-      locale,
-      text: nativeCommand(normalized.text),
-      files: [],
-      workspaceOverride: cfg.resume?.workspacePath ?? cfg.workspacePath,
-      disableRuntimeTimeout: cfg.disableRuntimeTimeout === true,
-      abortSignal: context.abortSignal,
-    });
-
-    const chunks = commandReplyChunks(context, result.text);
-    await context.api.sendMessage(normalized.chatId, chunks[0]!);
-    for (const chunk of chunks.slice(1)) {
-      await context.api.sendMessage(normalized.chatId, chunk);
-    }
-
-    await appendCommandSuccessAuditEventBestEffort(stateDir, context, normalized, {
-      startedAt,
-      command: "ultrareview",
-      responseText: result.text,
-    });
-    return true;
+    return await relayNativeCommand("ultrareview", nativeCommand(normalized.text));
   }
 
   if (isContextCommand(normalized.text)) {
@@ -404,32 +405,7 @@ export async function handleLocalEngineCoreCommand(input: {
       return true;
     }
 
-    const result = await bridge.handleAuthorizedMessage({
-      chatId: normalized.chatId,
-      userId: normalized.userId,
-      chatType: normalized.chatType,
-      messageThreadId: normalized.messageThreadId,
-      conversationKey: normalized.conversationKey,
-      locale,
-      text: "/context",
-      files: [],
-      workspaceOverride: cfg.resume?.workspacePath ?? cfg.workspacePath,
-      disableRuntimeTimeout: cfg.disableRuntimeTimeout === true,
-      abortSignal: context.abortSignal,
-    });
-
-    const chunks = commandReplyChunks(context, result.text);
-    await context.api.sendMessage(normalized.chatId, chunks[0]!);
-    for (const chunk of chunks.slice(1)) {
-      await context.api.sendMessage(normalized.chatId, chunk);
-    }
-
-    await appendCommandSuccessAuditEventBestEffort(stateDir, context, normalized, {
-      startedAt,
-      command: "context",
-      responseText: result.text,
-    });
-    return true;
+    return await relayNativeCommand("context", "/context");
   }
 
   if (swarm) {
