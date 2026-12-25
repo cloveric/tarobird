@@ -738,6 +738,25 @@ describe("Hub real transport", () => {
     try { await ready; await hub.auth.revoke("device", "local-owner"); } finally { release(); search.mockRestore(); page.mockRestore(); }
     const denied = await waiting; expect(denied.status).toBe(401); expect(await denied.json()).toEqual({ error: "device_revoked" });
   });
+  it("tells a Bot which conversations were put away, a group with its topics", async () => {
+    const secret = randomBytes(32).toString("base64url"); await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES(?,?,?)", ["alpha", "alpha", hashSecret(secret)]);
+    const direct = await hub.store.createConversation("owner", ["alpha"], "Direct", "direct"), second = await hub.store.createConversation("owner", ["alpha"], "Second", "second");
+    const group = await hub.store.createConversation("owner", ["alpha"], "Group", "group", { type: "group" }), topic = await hub.store.createConversation("owner", [], "Topic", "topic", { parentId: group.id });
+    const bot = await Peer.connect(hub.instanceUrl.replace("http", "ws") + "/instance"); sockets.push(bot.ws);
+    bot.send({ type: "instance.hello", botId: "alpha", secret, engine: "opencode", model: "", effort: "", capabilities: [] }); await bot.next("instance.ready");
+    await paired(); const { peer: client, token } = await connect();
+    client.send({ type: "conversation.archive", conversationId: direct.id, archived: true });
+    expect(await bot.next("instance.call")).toMatchObject({ method: "sessions.release", params: { conversationIds: [direct.id] } });
+    client.send({ type: "conversation.archive", conversationId: direct.id, archived: false });
+    const batch = { requestId: "put_away", action: "archive", conversationIds: [second.id, group.id] };
+    const send = () => fetch(`${hub.url}/api/conversations/batch`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(batch) });
+    expect((await send()).status).toBe(200);
+    const call = await bot.next("instance.call"); expect(call.method).toBe("sessions.release");
+    expect([...(call.params as { conversationIds: string[] }).conversationIds].sort()).toEqual([second.id, group.id, topic.id].sort());
+    // The same request again changes nothing.
+    expect((await send()).status).toBe(200); await new Promise(resolve => setTimeout(resolve, 200));
+    expect(bot.frames.filter(frame => frame.type === "instance.call")).toEqual([]);
+  });
   it.each([true, false])("native task controls authorize the exact conversation and negotiate worker support (%s)", async capable => {
     const secret = randomBytes(32).toString("base64url");
     for (const id of ["alpha", "foreign"]) await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES(?,?,?)", [id, id, hashSecret(secret)]);

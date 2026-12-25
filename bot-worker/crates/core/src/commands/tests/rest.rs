@@ -1,16 +1,18 @@
 //! Rules that need time to pass, work that never ends or a file that cannot be
 //! written; everything else is in the recorded comparisons.
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use async_trait::async_trait;
 use tb_core_api::Scheduler;
-use tb_js::{AbortController, Res, Value, json, time};
+use tb_js::{AbortController, Res, Value, json, obj, time};
+use tb_state::session_store::SessionStore;
 
 use super::scripted::{Script, message};
 use super::{TempDir, local};
 use crate::commands::handle_core_simple_command;
 use crate::commands::outside::scripted::set_local_sessions;
-use crate::shared::session_commands::make_resume_scans_older;
+use crate::shared::session_commands::{make_resume_scans_older, release_conversation_sessions};
 
 fn bot(config: &str) -> TempDir {
     let state = TempDir::new();
@@ -37,6 +39,39 @@ fn a_scan_can_be_picked_from_for_ten_minutes() {
         send("/resume").await;
         make_resume_scans_older(11 * 60_000);
         assert!(send("/resume 1").await.contains("Invalid selection. Send /resume first to scan."));
+    });
+}
+
+#[test]
+fn conversations_that_were_put_away_release_sessions_no_other_one_uses() {
+    local(async {
+        let state = TempDir::new();
+        let chat = |number: i64, session: &str, previous: Value| {
+            let previous = if previous.is_null() { json!({}) } else { json!({ "suspendedPrevious": { "sessionId": previous, "resume": null } }) };
+            obj! { ..previous.as_object().unwrap().clone(), "telegramChatId": number, "conversationKey": format!("conv-{number}"), "codexSessionId": session, "status": "idle", "updatedAt": "2026-12-25T00:00:00.000Z" }
+        };
+        let none = Value::Null;
+        let chats = json!([
+            chat(1, "ses_a", none.clone()),
+            chat(2, "ses_shared", none.clone()),
+            chat(3, "ses_shared", none.clone()),
+            chat(4, "ses_d", json!("ses_e")),
+            chat(5, "ses_e", none)
+        ]);
+        let file = state.join("session.json");
+        std::fs::write(&file, json::stringify(&json!({ "chats": chats }))).unwrap();
+        let sessions = SessionStore::new(&file);
+        let release = async |keys: &[&str]| {
+            let (released, keys) = (RefCell::new(Vec::new()), keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>());
+            release_conversation_sessions(&sessions, &keys, |id| released.borrow_mut().push(id.to_owned())).await.unwrap();
+            released.into_inner()
+        };
+        assert_eq!(release(&["conv-1", "conv-9"]).await, ["ses_a"]);
+        assert!(release(&["conv-2"]).await.is_empty());
+        assert_eq!(release(&["conv-2", "conv-3"]).await, ["ses_shared", "ses_shared"]);
+        assert!(release(&["conv-5"]).await.is_empty());
+        // Its record stays, so that the conversation can come back.
+        assert_eq!(sessions.inspect().await.unwrap().state.chats.len(), 5);
     });
 }
 

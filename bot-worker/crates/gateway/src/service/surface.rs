@@ -316,7 +316,7 @@ struct Place {
 }
 
 impl Service {
-    fn sessions(&self) -> SessionStore {
+    pub(super) fn sessions(&self) -> SessionStore {
         SessionStore::new(&path::join(&[&self.options.state_dir, "session.json"]))
     }
 

@@ -13,6 +13,8 @@ import {
   type ScannedSession,
 } from "../../runtime/session-scanner.js";
 import type { InstanceEngine, ResumeState } from "../../state/instance-config.js";
+import type { SessionStore } from "../../state/session-store.js";
+import type { SessionRecord } from "../../types.js";
 import { renderSessionResetMessage, type Locale } from "../../runtime/message-renderer.js";
 import { normalizeLocale } from "../../runtime/locale.js";
 import { hostT } from "../../locales/index.js";
@@ -263,6 +265,16 @@ export async function handleLocalSessionCoreCommand(input: LocalSessionCommandIn
     }
     return handled;
   });
+}
+
+/** The owner has put these conversations away: the engine need not keep a process ready for them. One that still
+ * works ends after its work, and a conversation that comes back starts another. */
+export async function releaseConversationSessions(sessionStore: SessionStore, conversationKeys: string[], releaseSession: (sessionId: string) => void): Promise<void> {
+  const { state, warning } = await sessionStore.inspect();
+  if (warning) return;
+  const isAway = (record: SessionRecord) => record.conversationKey !== undefined && conversationKeys.includes(record.conversationKey);
+  const used = new Set(state.chats.filter((record) => !isAway(record)).flatMap((record) => [record.codexSessionId, record.suspendedPrevious?.sessionId]));
+  for (const { codexSessionId } of state.chats.filter(isAway)) if (!used.has(codexSessionId)) releaseSession(codexSessionId);
 }
 
 async function handleLocalSessionCommandUnlocked(input: LocalSessionCommandInput): Promise<boolean> {
