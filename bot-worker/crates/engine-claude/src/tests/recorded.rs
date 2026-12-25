@@ -200,7 +200,7 @@ fn answer(name: &str, input: &Input) -> Option<Value> {
         "backgroundedTaskId" => return backgrounded_task_id(first).map(Value::from),
         "looksLikeClaudeStreamJsonLine" => looks_like_claude_stream_json_line(input.text(0)).into(),
         "combineInstructions" => return or_null(combine_instructions(input.optional(0), input.optional(1)).map(Value::from)),
-        "sumUsage" => return sum_usage(usage(first), usage(input.value(1))).map(|usage| serde_json::to_value(usage).unwrap()),
+        "sumUsage" => return sum_segments(usage(first), usage(input.value(1))).map(|usage| serde_json::to_value(usage).unwrap()),
         "withSendNowCutNotice" => with_send_now_cut_notice(input.text(0), input.locale(1)).into(),
         "withInterruptedAnswerNotice" => with_interrupted_answer_notice(input.text(0), input.locale(1)).into(),
         "nativeControlRejection" => rejection(native_control_rejection(&JsError::new(input.text(0)))),
