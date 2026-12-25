@@ -88,12 +88,21 @@ fn number(usage: &Value, key: &str) -> Option<u64> {
     usage.f64_prop(key).map(|number| number as u64)
 }
 
+/// Claude reports cache reads and writes outside `input_tokens`.
+fn cache_tokens(usage: &Value) -> Option<u64> {
+    let read = number(usage, "cache_read_input_tokens");
+    match number(usage, "cache_creation_input_tokens") {
+        Some(written) => Some(read.unwrap_or(0) + written),
+        None => read,
+    }
+}
+
 pub(super) fn to_usage(usage: Option<&Value>, cost_usd: Option<f64>) -> Option<AdapterUsage> {
     let usage = usage.filter(|usage| usage.truthy())?;
     Some(AdapterUsage {
         input_tokens: number(usage, "input_tokens").unwrap_or(0),
         output_tokens: number(usage, "output_tokens").unwrap_or(0),
-        cached_tokens: number(usage, "cache_read_input_tokens"),
+        cached_tokens: cache_tokens(usage),
         cost_usd,
         ..AdapterUsage::default()
     })
@@ -1147,7 +1156,7 @@ impl ClaudeStreamAdapter {
                 let held = earlier.text.read();
                 let held = if earlier.cut.get() { with_send_now_cut_notice(&held, pending.locale) } else { held };
                 let before = earlier.usage.read();
-                let usage = Promise::start(async move { Ok(sum_usage(before.await?, segment_usage.await?)) });
+                let usage = Promise::start(async move { Ok(sum_segments(before.await?, segment_usage.await?)) });
                 (append_assistant_text(&held, &segment_text), usage, earlier.dropped.get())
             }
             None => (segment_text, segment_usage, 0),
