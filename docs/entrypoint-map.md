@@ -2838,6 +2838,22 @@ and the existing network/run/delete suites listed in that audit.
   the durable rename receipt. `HostApp.tsx` closes hidden-workspace menus.
   Regression: `client/e2e/conversation-rename.spec.ts` (both browser engines).
   [Native verification and release](client/conversation-rename-2026-10-11.md).
+- Generated conversation titles (2026-12-25): `src/hub/conversation-titles.ts`
+  claims one automatic attempt after the first finished exchange and serves the
+  owner's `regenerate-title` request; `src/gateway/conversation-title.ts` runs
+  it on the conversation's own Bot through a tool-free native side
+  (`sideCanWriteTitle`), never under a USD budget or a host turn limit. A worker
+  reports at hello whether its engine can do that
+  (`src/client-protocol/conversation-title.ts`); `HubServer.liveBot` passes it to
+  Apps as `titleGeneration` while the worker is connected. `ConversationList.tsx`
+  disables **Regenerate title** with a reason line for a Bot that cannot, and
+  `client/src/title-generation.ts` turns the host's fixed reason code into one
+  sentence. Rename by hand is separate and engine-independent. The CLI has no
+  title-regeneration command. Tests: `gateway-title-summary`,
+  `gateway-title-summary-report`, `hub-title-generation-report`,
+  `hub-first-prompt-title`, `client/tests/title-generation.test.ts`, browser
+  `conversation-rename` (Chromium).
+  [Engines, reasons and verification](client/conversation-title-reasons-2026-12-25.md).
 - Conversation draft previews (2026-10-16): `DraftPreview.tsx` projects the
   existing host-scoped `ClientCache` drafts into desktop and phone list rows.
   Draft text takes precedence over activity; attachment/quote-only drafts have

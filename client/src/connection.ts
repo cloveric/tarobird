@@ -132,9 +132,11 @@ import type { StopReceipt } from "./run-stop.js";
 import { memoryAttachment, sweepTemporaryDownloads, type AttachmentSource } from "./download-buffer.js";
 import { DISK_CACHE_MIN_BYTES, diskCacheKey, forgetCachedAttachments, readCachedAttachment, storeCachedAttachment } from "./attachment-disk-cache.js";
 
-export type Bot = { id: string; name: string; engine: string; model: string; effort: string; online: number; wasOnline?: boolean; managed?: number; deletedAt?: number; defaultAvatar?: string; role?: string; workspacePath?: string };
+export type Bot = { id: string; name: string; engine: string; model: string; effort: string; online: number; wasOnline?: boolean; managed?: number; deletedAt?: number; defaultAvatar?: string; role?: string; workspacePath?: string;
+  /** Whether the connected worker's engine can write a chat title. Absent: offline, or not reported by this Host. */
+  titleGeneration?: boolean };
 // `role` is open-ended so a newer Host role cannot reject the whole directory; only "dispatcher" has meaning here.
-const botSchema = z.object({ id: z.string(), name: z.string(), engine: z.string(), model: z.string(), effort: z.string(), online: z.number(), managed: z.number().optional(), deletedAt: z.number().optional(), defaultAvatar: z.string().max(64).optional(), role: z.string().max(32).optional(), workspacePath: z.string().max(4096).optional() });
+const botSchema = z.object({ id: z.string(), name: z.string(), engine: z.string(), model: z.string(), effort: z.string(), online: z.number(), managed: z.number().optional(), deletedAt: z.number().optional(), defaultAvatar: z.string().max(64).optional(), role: z.string().max(32).optional(), workspacePath: z.string().max(4096).optional(), titleGeneration: z.boolean().optional() });
 const hostPlatformSchema = z.enum(["darwin", "win32", "linux"]);
 export type HostPlatform = z.infer<typeof hostPlatformSchema>;
 const readySchema = z.object({ hostPlatform: hostPlatformSchema.optional().catch(undefined), serverCapabilities: z.array(z.string()).default([]), conversationFolders: conversationFoldersSchema.optional(), conversationPins: conversationPinsSchema.optional(), crossHostFolderOrder: crossHostFolderOrderSchema.optional(), relayCertAlerts: z.unknown().optional(), uploadLimits: uploadLimitsSchema.optional(), user: profileUserSchema, avatars: z.array(avatarSchema).default([]), sessionToken: z.string(), expiresAt: z.number(), serverTime: z.number().optional(), bots: z.array(botSchema), conversations: z.array(conversationSchema) });

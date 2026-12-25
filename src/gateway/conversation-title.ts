@@ -2,7 +2,8 @@ import path from "node:path";
 import { z } from "zod";
 import type { Conversation } from "../client-protocol/index.js";
 import { idSchema } from "../client-protocol/index.js";
-import { failedTurnUsage } from "../codex/adapter.js";
+import type { TitleUnavailableReason } from "../client-protocol/conversation-title.js";
+import { failedTurnUsage, type SideCapability } from "../codex/adapter.js";
 import type { CoreBridgeLike } from "../core/types.js";
 import { buildCoreConversationKey, stableCoreNumericId } from "../core/message-normalizer.js";
 import { raceAbort } from "../runtime/abort-race.js";
@@ -32,9 +33,22 @@ const titleOutput = z.object({
 }).strict();
 
 type SummaryInput = z.infer<typeof summaryInput>;
-type TitleOutput = z.infer<typeof titleOutput> | { title: null; deferred: true };
+type TitleOutput = z.infer<typeof titleOutput> | { title: null; deferred: true } | { title: null; reason: TitleUnavailableReason };
 const unavailable: TitleOutput = { title: null };
 const deferred: TitleOutput = { title: null, deferred: true };
+/** A fixed code the owner can be told. It never changes whether a title runs. */
+const because = (reason: TitleUnavailableReason): TitleOutput => ({ title: null, reason });
+
+/** The only side a title may use: the engine answers from the session's own
+ * context, alongside a running turn, with no tools and nothing left behind. */
+export function sideCanWriteTitle(capability: SideCapability | undefined): boolean {
+  return !!capability && capability.context === "native" && capability.concurrent && capability.readOnly === "no-tools" &&
+    !capability.toolAccess && !capability.delivery && capability.residue === "none";
+}
+/** Whether this Bot's engine can write titles at all, whatever the chat. */
+export function bridgeCanWriteTitle(bridge: Pick<CoreBridgeLike, "sideCapability" | "openSideSession">): boolean {
+  return !!bridge.openSideSession && sideCanWriteTitle(bridge.sideCapability?.());
+}
 
 type TitleOperation = {
   controller: AbortController;
@@ -45,12 +59,12 @@ type TitleOperation = {
 };
 
 function parseTitle(text: string): TitleOutput {
-  if (text.length > 1024) return unavailable;
+  if (text.length > 1024) return because("no_title");
   try {
     const parsed = titleOutput.safeParse(JSON.parse(text));
-    if (!parsed.success) return unavailable;
+    if (!parsed.success || parsed.data.title === null) return because("no_title");
     return parsed.data;
-  } catch { return unavailable; }
+  } catch { return because("no_title"); }
 }
 
 function titlePrompt(input: SummaryInput): string {
@@ -69,6 +83,8 @@ export function gatewayConversationTitleSummary(options: {
   bridge: Pick<CoreBridgeLike, "sideCapability" | "openSideSession">;
   readConversation: (conversationId: string, signal: AbortSignal) => Promise<Conversation>;
   unavailable?: () => boolean;
+  /** The host caps concurrent engine turns; an optional title never queues for a slot. */
+  turnLimited?: boolean;
   foregroundBusy?: () => boolean;
 }) {
   let active: TitleOperation | undefined;
@@ -94,21 +110,22 @@ export function gatewayConversationTitleSummary(options: {
   const foregroundBusy = (operation: TitleOperation) => operation.foregroundPending || maintenance > 0 || options.foregroundBusy?.();
 
   const generate = async (input: SummaryInput, signal: AbortSignal, operation: TitleOperation): Promise<TitleOutput> => {
-    if (!bridge.openSideSession || !bridge.sideCapability || options.unavailable?.()) return unavailable;
+    // The engine's own limit is named first: no budget or session change lifts it.
+    if (!bridge.openSideSession || !bridge.sideCapability || !bridgeCanWriteTitle(bridge)) return because("engine_unsupported");
+    if (options.turnLimited) return because("turn_limit");
+    if (options.unavailable?.()) return unavailable;
     // Claude and OMP's native no-tools questions do not expose cost receipts.
     // Do not start an optional, potentially unmetered turn under a USD budget.
     const validated = await readValidatedConfigFile(configPath, { forExecution: true, requireValidBudget: true });
-    if (typeof validated.budgetUsd === "number" && validated.budgetUsd > 0) return unavailable;
+    if (typeof validated.budgetUsd === "number" && validated.budgetUsd > 0) return because("budget");
     const config = await loadInstanceConfig(stateDir);
-    if (config.budgetUsd !== undefined) return unavailable;
+    if (config.budgetUsd !== undefined) return because("budget");
     const conversationKey = buildCoreConversationKey(input.conversationId);
     const binding = await readSource(input, conversationKey, signal);
-    if (!binding) return unavailable;
+    if (!binding) return because("no_session");
     const workspaceOverride = resolveConversationResume(binding.source, config.resume)?.workspacePath
       ?? binding.conversation.workspacePath ?? resolveInstanceWorkspacePath(config);
-    const capability = bridge.sideCapability({ workspaceOverride });
-    if (capability.context !== "native" || !capability.concurrent || capability.readOnly !== "no-tools" ||
-        capability.toolAccess || capability.delivery || capability.residue !== "none") return unavailable;
+    if (!sideCanWriteTitle(bridge.sideCapability({ workspaceOverride }))) return because("engine_unsupported");
 
     signal.throwIfAborted();
     if (options.unavailable?.()) return unavailable;
@@ -156,8 +173,8 @@ export function gatewayConversationTitleSummary(options: {
           current.conversation.workspacePath !== binding.conversation.workspacePath) return unavailable;
       const latest = await readValidatedConfigFile(configPath, { forExecution: true, requireValidBudget: true });
       signal.throwIfAborted();
-      if (options.unavailable?.() || latest.engine !== validated.engine ||
-          typeof latest.budgetUsd === "number" && latest.budgetUsd > 0) return unavailable;
+      if (typeof latest.budgetUsd === "number" && latest.budgetUsd > 0) return because("budget");
+      if (options.unavailable?.() || latest.engine !== validated.engine) return unavailable;
       if (foregroundBusy(operation)) return deferred;
       operation.engineStarted = true;
       let result: Awaited<ReturnType<typeof side.send>>;
@@ -173,7 +190,7 @@ export function gatewayConversationTitleSummary(options: {
       } catch (error) {
         const usage = failedTurnUsage(error);
         if (usage) await recordBridgeTurnUsage(stateDir, usage, undefined);
-        return unavailable;
+        return because("failed");
       }
       await recordBridgeTurnUsage(stateDir, result.usage, undefined);
       signal.throwIfAborted();
@@ -237,14 +254,17 @@ export function gatewayConversationTitleSummary(options: {
       const timer = setTimeout(() => controller.abort(), remaining);
       timer.unref();
       const signal = meta?.signal ? AbortSignal.any([controller.signal, meta.signal]) : controller.signal;
-      const pending = generate(parsed.data, signal, operation).catch(() => unavailable).finally(() => {
+      const pending = generate(parsed.data, signal, operation).catch(error => {
+        const code = error instanceof Error ? error.message : "";
+        return because(code === "no_main_session" ? "no_session" : code === "unsupported" ? "engine_unsupported" : "failed");
+      }).finally(() => {
         clearTimeout(timer);
         if (active === operation) active = undefined;
       });
       // A late-opened handle is still disposed by generate. Keep one admitted
       // request until cleanup so an unresponsive engine cannot spawn more forks.
       return raceAbort(() => pending, signal, () =>
-        signal.reason === FOREGROUND_PENDING && !operation.engineStarted ? deferred : unavailable);
+        signal.reason === FOREGROUND_PENDING && !operation.engineStarted ? deferred : because("failed"));
     },
   };
 }

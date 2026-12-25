@@ -5,7 +5,8 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ConversationTitles } from "../src/hub/conversation-titles.js";
 import { HubServer } from "../src/hub/server.js";
-import { LocalHostClient } from "../src/host-cli/client.js";
+import { HubError } from "../src/hub/errors.js";
+import { HostCliError, LocalHostClient } from "../src/host-cli/client.js";
 import { runConversationsCommand } from "../src/host-cli/conversations.js";
 import { startHubControl } from "../src/hub/service.js";
 import { firstPromptTitle } from "../src/hub/first-prompt-title.js";
@@ -413,4 +414,43 @@ it("accepts the final reply after its completion receipt and ignores duplicate n
   await expect.poll(() => title(chat.id), { timeout: 1750 }).toBe("Backup volume offline");
   await api.titles.onCompletedTurn("bot", message.id);
   expect(attempts).toHaveLength(1);
+});
+
+const regenerate = (id: string) => client.request(`/api/conversations/${id}/regenerate-title`, "POST", {})
+  .then(() => "saved", (error: HostCliError) => ({ code: error.code, status: error.status, detail: error.detail }));
+
+it("tells the owner why an explicit title request saved nothing", async () => {
+  const chat = await create("manual_reasons");
+  await expect(regenerate(chat.id)).resolves.toEqual({ code: "conversation_title_unavailable", status: 409, detail: { reason: "no_content" } });
+  await completeExchange(chat.id, "reasons", "排查每日备份失败", "目标卷已经卸载。");
+  const api = hub as unknown as { callBot: (botId: string, method: string, input: unknown, timeout: number) => Promise<unknown> };
+  const generate = vi.spyOn(api, "callBot");
+  for (const reason of ["engine_unsupported", "budget", "turn_limit", "no_session", "no_title", "failed"]) {
+    generate.mockResolvedValueOnce({ title: null, reason });
+    await expect(regenerate(chat.id)).resolves.toEqual({ code: "conversation_title_unavailable", status: 409, detail: { reason } });
+  }
+  generate.mockRejectedValueOnce(new HubError("bot_offline", 503));
+  await expect(regenerate(chat.id)).resolves.toEqual({ code: "conversation_title_unavailable", status: 409, detail: { reason: "bot_offline" } });
+  generate.mockRejectedValueOnce(new HubError("bot_timeout", 504));
+  await expect(regenerate(chat.id)).resolves.toEqual({ code: "conversation_title_unavailable", status: 409, detail: { reason: "failed" } });
+  generate.mockResolvedValueOnce({ title: "Line one\nLine two" });
+  await expect(regenerate(chat.id)).resolves.toEqual({ code: "conversation_title_unavailable", status: 409, detail: { reason: "no_title" } });
+  // A worker's free text never reaches the App: only the fixed codes do.
+  for (const result of [{ title: null }, null, { title: null, reason: "/private/path is missing" }, { title: null, reason: 7 }]) {
+    generate.mockResolvedValueOnce(result);
+    await expect(regenerate(chat.id)).resolves.toEqual({ code: "conversation_title_unavailable", status: 409 });
+  }
+  expect(await title(chat.id)).toBe(placeholder);
+});
+
+it("answers an explicit request with busy, not unavailable, when the worker defers before the model", async () => {
+  const chat = await create("manual_deferred");
+  await completeExchange(chat.id, "deferred_manual", "排查每日备份失败", "目标卷已经卸载。");
+  const api = hub as unknown as { callBot: (botId: string, method: string, input: unknown, timeout: number) => Promise<unknown> };
+  const generate = vi.spyOn(api, "callBot").mockResolvedValueOnce({ title: null, deferred: true }).mockResolvedValueOnce({ title: "备份目标卷离线" });
+  await expect(regenerate(chat.id)).resolves.toEqual({ code: "conversation_title_busy", status: 409 });
+  expect(await title(chat.id)).toBe(placeholder);
+  await expect(regenerate(chat.id)).resolves.toBe("saved");
+  expect(generate).toHaveBeenCalledTimes(2);
+  expect(await title(chat.id)).toBe("备份目标卷离线");
 });
