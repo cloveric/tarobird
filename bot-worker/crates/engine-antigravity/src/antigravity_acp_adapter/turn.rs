@@ -22,10 +22,12 @@ use tb_locale::host_t;
 use tb_protocol::approval_mode::{ApprovalMode, render_antigravity_legacy_command_unavailable};
 use tokio::time::Instant;
 
+use tb_engine_kit::adapter_usage::add_usage;
+
 use super::history::history_error;
 use super::parse::{
-    SwarmCommand, SwarmUnavailable, add_usage, is_inline_media_rejection, is_plan_slash_command, is_silent_long_running, parse_swarm_command, permission_flags,
-    render_swarm_unavailable_message, usage_from_prompt,
+    SwarmCommand, SwarmUnavailable, find_option, is_inline_media_rejection, is_plan_slash_command, is_silent_long_running, parse_swarm_command,
+    permission_flags, render_swarm_unavailable_message, usage_from_prompt,
 };
 use super::prompt::{MAX_TOTAL_INLINE_MEDIA_BYTES, build_prompt};
 use super::types::{Admission, PromptEntry, PromptOutcome, RuntimeConfig, Swarm, Turn, TurnWatchdog, WaitKind, Worker};
@@ -321,7 +323,8 @@ impl Adapter {
         entry.settled.set(true);
         if let Ok(result) = &outcome {
             turn.saw_activity.set(true);
-            turn.usage.set(add_usage(turn.usage.get(), usage_from_prompt(result)));
+            let model = find_option(&turn.worker.config_options.borrow(), "model").and_then(|option| option.current_value.clone());
+            turn.usage.set(add_usage(turn.usage.get(), usage_from_prompt(result, model.as_deref())));
         }
         let refused = outcome.as_ref().err().cloned();
         entry.outcome.replace(Some(outcome));

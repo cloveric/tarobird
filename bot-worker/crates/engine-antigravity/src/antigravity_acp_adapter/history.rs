@@ -531,7 +531,7 @@ impl SideHost for HistorySideHost {
     }
 
     fn usage(&self, result: &Value) -> Option<AdapterUsage> {
-        usage_from_prompt(result)
+        usage_from_prompt(result, None)
     }
 
     fn clean(&self, args: &[&str]) -> Promise<String> {
