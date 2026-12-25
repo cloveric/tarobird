@@ -728,6 +728,8 @@ rl.on("line", async (line) => {
           ],
         });
         const chosen = perm?.outcome?.optionId ?? perm?.outcome?.outcome ?? "none";
+        // Like OpenCode, whose turn ends when an action is declined.
+        if (chosen === "reject" && text.includes("[ENDS]")) return send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });
         send({
           jsonrpc: "2.0",
           method: "session/update",
@@ -1955,6 +1957,15 @@ describe("OpenCodeAcpAdapter", () => {
       expect(requests[0]).toMatchObject({ engine: "opencode", toolName: "bash" });
       expect(permRes.text).toContain("perm=always");
       expect(permRes.text).toContain('"read":"allow"');
+
+      const declinedEvents: EngineStreamEvent[] = [];
+      const declined = await adapter.sendUserMessage(permRes.sessionId, {
+        text: "[PERMISSION] [ENDS]", locale: "zh",
+        onApprovalRequest: async () => ({ behavior: "deny" }),
+        onEngineEvent: (e) => { declinedEvents.push(e); },
+      });
+      expect(declined.text).toBe("已拒绝执行该操作，OpenCode 已停止本轮。");
+      expect(declinedEvents.at(-1)).toMatchObject({ type: "result", text: declined.text });
 
       const qRes = await adapter.sendUserMessage(permRes.sessionId, {
         text: "[QUESTION]",

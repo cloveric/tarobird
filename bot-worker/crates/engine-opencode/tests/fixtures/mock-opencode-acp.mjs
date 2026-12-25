@@ -687,6 +687,8 @@ rl.on("line", async (line) => {
           ],
         });
         const chosen = perm?.outcome?.optionId ?? perm?.outcome?.outcome ?? "none";
+        // Like OpenCode, whose turn ends when an action is declined.
+        if (chosen === "reject" && text.includes("[ENDS]")) return send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });
         send({
           jsonrpc: "2.0",
           method: "session/update",

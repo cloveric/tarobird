@@ -20,6 +20,7 @@ use tb_js::json::ValueExt;
 use tb_js::string::{head16, trim, trim_start};
 use tb_js::timer::set_timeout;
 use tb_js::{AbortSignal, JsError, Promise, Res, Value, bail, fs, json, path, re, spawn};
+use tb_locale::host_t;
 use tb_protocol::approval_mode::{ApprovalMode, resolve_approval_mode_for_engine};
 
 use super::goal_text::{format_goal_ack, format_goal_refusal, format_goal_status, mode_confirmation, told_goal};
@@ -644,6 +645,16 @@ async fn finish_turn(worker: &Rc<Worker>, turn: &Rc<Turn>, answer: &Value, nativ
         return;
     }
     if answer.str_prop("stopReason") == Some("cancelled") {
+        if turn.declined.get() {
+            // OpenCode ends the turn when an action is declined. That is the owner's choice, not a failure.
+            let note = host_t!(turn.locale.unwrap_or(tb_engine_api::Locale::En), "已拒绝执行该操作，{0} 已停止本轮。", "OpenCode");
+            let before = turn.text.borrow().clone();
+            let added = if trim(&before).is_empty() { note } else { format!("\n\n{note}") };
+            let text = before + &added;
+            turn.emit(EngineStreamEvent::AssistantText(TextEvent { text: added, delta: true, session_id: Some(native_id.clone()) }));
+            answer_turn(worker, turn, text, native_id, usage).await;
+            return;
+        }
         let error = incomplete("OpenCode ACP cancelled the turn unexpectedly", Incomplete::INTERRUPTED);
         worker.fail_turn(turn, error, usage.as_ref());
         return;

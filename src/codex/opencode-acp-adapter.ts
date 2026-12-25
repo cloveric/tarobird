@@ -1946,6 +1946,18 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
             this.settleTurn(turn, withFailedTurnUsage(reason, usage));
             return;
           }
+          if (response.stopReason === "cancelled" && turn.declined) {
+            // OpenCode ends the turn when an action is declined. That is the owner's choice, not a failure.
+            const note = hostT(turn.locale ?? "en", "已拒绝执行该操作，{0} 已停止本轮。", "OpenCode");
+            const added = turn.text.trim() ? `\n\n${note}` : note;
+            const text = turn.text + added;
+            const nativeId = worker.sessionId ?? sessionKey;
+            this.emit(turn, { type: "assistant_text", text: added, delta: true, sessionId: nativeId });
+            this.emit(turn, { type: "result", text, sessionId: nativeId });
+            await turn.eventChain;
+            this.settleTurn(turn, { text, sessionId: worker.sessionId ?? undefined, ...(usage ? { usage } : {}) });
+            return;
+          }
           if (response.stopReason === "cancelled") {
             this.settleTurn(
               turn,
@@ -3336,6 +3348,8 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     if (decision.behavior === "allow") {
       const selected = decision.scope === "session" ? (allowAlways ?? allowOnce) : (allowOnce ?? allowAlways);
       if (selected) return { outcome: { outcome: "selected", optionId: selected } };
+    } else {
+      turn.declined = true;
     }
     return reject ? { outcome: { outcome: "selected", optionId: reject } } : { outcome: { outcome: "cancelled" } };
   }

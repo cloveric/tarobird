@@ -184,6 +184,12 @@ fn shows_permissions_and_forms_as_questions() {
             }] })
             );
         }
+        let (handler, _) = approver(|_| ApprovalDecision::Deny);
+        let events = Events::default();
+        let input = UserMessageInput { on_approval_request: Some(handler), locale: Some(Locale::Zh), ..events.message("[PERMISSION] [ENDS]") };
+        let declined = ask(&adapter, &id, input).await;
+        assert_eq!(declined, "已拒绝执行该操作，OpenCode 已停止本轮。");
+        expect(events.all().last(), json!({ "type": "result", "text": declined }));
         // Nobody to ask: refused, and the form declined.
         assert!(say(&adapter, &id, "[PERMISSION]").await.contains("perm=reject"));
         assert_eq!(say(&adapter, &id, "[QUESTION]").await, r#"elicit={"action":"decline"}"#);
