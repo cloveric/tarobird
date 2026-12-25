@@ -32,6 +32,7 @@ import {
   fromOpenCodeEffort,
   toOpenCodeEffort,
 } from "../runtime/opencode-model-discovery.js";
+import { openCodeConfigRules, openCodeFileRules, type OpenCodePermissionRule } from "../runtime/opencode-config.js";
 import { resolveSearchRoutingSync, SEARCH_CREDENTIAL_KEYS } from "../runtime/search-routing.js";
 import { bindEngineTask, taskEventInput } from "../runtime/task-input.js";
 import { APP_STOP_PROCESS_GRACE_MS, appStopKillOptions } from "../runtime/turn-cancellation.js";
@@ -312,8 +313,8 @@ type Worker = {
 type ElicitationOption = { label: string; value: string; description?: string };
 
 class AcpTimeoutError extends Error {}
-const openCodeLaunchKey = (workspace: string, approvalMode: ApprovalMode, extraWorkspaces?: readonly string[]) =>
-  `${workspace}\0${approvalMode}${extraWorkspaces?.length ? `\0${JSON.stringify(extraWorkspaces)}` : ""}`;
+const openCodeLaunchKey = (workspace: string, configContent: string, extraWorkspaces?: readonly string[]) =>
+  `${workspace}\0${configContent}${extraWorkspaces?.length ? `\0${JSON.stringify(extraWorkspaces)}` : ""}`;
 
 class OpenCodeHistoryError extends Error {
   constructor(readonly reason: NativeHistoryRejection) {
@@ -370,6 +371,23 @@ const READ_ONLY_PERMISSION_POLICY = Object.freeze({
   grep: "allow",
   list: "allow",
 });
+
+/** Our policy comes after the rules of the user's files and lifts them all. So the files' rules follow
+ * it once more from their first `deny` on, and what they do not deny gets the answer of our policy. */
+function deniedRules(rules: OpenCodePermissionRule[], policy: Readonly<Record<string, string>>): OpenCodePermissionRule[] {
+  const first = rules.findIndex((rule) => rule.effect === "deny");
+  if (first < 0) return [];
+  return rules.slice(first).flatMap((rule) => {
+    if (rule.effect === "deny") return [rule];
+    const pattern = new RegExp(`^${rule.action.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`, "s");
+    const actions = Object.keys(policy).filter((action) => action !== "*" && action !== rule.action && pattern.test(action));
+    return [rule.action, ...actions].map((action) => ({
+      action,
+      resource: rule.resource,
+      effect: (policy[action] ?? policy["*"]) as OpenCodePermissionRule["effect"],
+    }));
+  });
+}
 
 function formatTimeoutMinutes(timeoutMs: number): string {
   const minutes = Math.max(1, Math.round(timeoutMs / 60_000));
@@ -443,6 +461,7 @@ export function resolveDefaultOpenCodeMcpServers(
 export function buildOpenCodeConfigContent(
   approvalMode: ApprovalMode | "read-only",
   existingRaw?: string,
+  fileRules: OpenCodePermissionRule[] = [],
 ): string {
   let base: Record<string, unknown> = {};
   if (existingRaw?.trim()) {
@@ -455,11 +474,14 @@ export function buildOpenCodeConfigContent(
       // Malformed inherited OPENCODE_CONFIG_CONTENT: start from clean object so permissions stay enforced.
     }
   }
-  base.permission = approvalMode === "bypass"
-    ? "allow"
-    : approvalMode === "read-only"
-      ? { ...READ_ONLY_PERMISSION_POLICY }
-      : { ...NORMAL_MODE_PERMISSION_POLICY };
+  const rules = [...fileRules, ...openCodeConfigRules(base)];
+  const policy = approvalMode === "bypass" ? { "*": "allow" }
+    : approvalMode === "read-only" ? READ_ONLY_PERMISSION_POLICY : NORMAL_MODE_PERMISSION_POLICY;
+  base.permission = approvalMode === "bypass" ? "allow" : { ...policy };
+  delete base.permissions;
+  const denied = deniedRules(rules, policy);
+  // OpenCode reads `permissions` after `permission`.
+  if (denied.length) base.permissions = denied;
   return JSON.stringify(base);
 }
 
@@ -1100,9 +1122,9 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     return { approvalMode, model: resolved.model, effort: resolved.effort };
   }
 
-  private buildSpawnEnv(approvalMode: ApprovalMode | "read-only", extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
+  private buildSpawnEnv(approvalMode: ApprovalMode | "read-only", workspace: string, extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = { ...this.childEnv, ...(extraEnv ?? {}) };
-    env.OPENCODE_CONFIG_CONTENT = buildOpenCodeConfigContent(approvalMode, env.OPENCODE_CONFIG_CONTENT);
+    env.OPENCODE_CONFIG_CONTENT = buildOpenCodeConfigContent(approvalMode, env.OPENCODE_CONFIG_CONTENT, openCodeFileRules(workspace, env));
     return env;
   }
 
@@ -1252,7 +1274,8 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     approvalMode: ApprovalMode,
     input: CodexUserMessageInput,
   ): Promise<Worker> {
-    const launchKey = openCodeLaunchKey(workspace, approvalMode, input.extraWorkspaces);
+    const env = this.buildSpawnEnv(approvalMode, workspace, input.extraEnv);
+    const launchKey = openCodeLaunchKey(workspace, env.OPENCODE_CONFIG_CONTENT!, input.extraWorkspaces);
     while (true) {
       const inflight = this.pendingWorkers.get(sessionKey);
       if (inflight) {
@@ -1291,7 +1314,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
         throw new Error("OpenCode ACP adapter has been destroyed");
       }
 
-      const startPromise = this.startWorker(sessionKey, workspace, approvalMode, input);
+      const startPromise = this.startWorker(sessionKey, workspace, approvalMode, input, env, launchKey);
       this.pendingWorkers.set(sessionKey, startPromise);
       try {
         return await startPromise;
@@ -1308,10 +1331,11 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     workspace: string,
     approvalMode: ApprovalMode,
     input: CodexUserMessageInput,
+    env: NodeJS.ProcessEnv,
+    launchKey: string,
   ): Promise<Worker> {
     if (this.destroyed) throw new Error("OpenCode ACP adapter has been destroyed");
     input.assertBeforeChildSpawn?.();
-    const env = this.buildSpawnEnv(approvalMode, input.extraEnv);
     const mcpServers = this.resolveMcpServers(env);
     let child: OpenCodeAcpChildProcess;
     try {
@@ -1367,7 +1391,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       sessionId: null,
       workspacePath: workspace,
       approvalMode,
-      launchKey: openCodeLaunchKey(workspace, approvalMode, input.extraWorkspaces),
+      launchKey,
       configOptions: [],
       announceSession: false,
       turn: null,
@@ -3550,7 +3574,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     signal?: AbortSignal,
   ): Promise<T> {
     signal?.throwIfAborted();
-    const env = this.buildSpawnEnv("normal");
+    const env = this.buildSpawnEnv("normal", workspace);
     const child = this.spawnFn(this.executable, ["acp"], {
       cwd: workspace,
       env,
@@ -3813,7 +3837,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     if (this.destroyed) throw new Error("expired");
     input.abortSignal?.throwIfAborted();
     const inheritedTools = input.tools === "inherited";
-    const env = this.buildSpawnEnv(inheritedTools ? runtimeConfig.approvalMode : "read-only");
+    const env = this.buildSpawnEnv(inheritedTools ? runtimeConfig.approvalMode : "read-only", workspace);
     const child = this.spawnFn(this.executable, ["acp"], {
       cwd: workspace,
       env,

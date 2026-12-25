@@ -472,6 +472,29 @@ fn counts_what_a_session_has_cost_once_whichever_process_reports_it() {
 }
 
 #[test]
+fn starts_opencode_again_when_the_project_denies_something_new() {
+    run(async {
+        let bot = Bot::new("deny");
+        let started = Rc::new(RefCell::new(Vec::new()));
+        let (log, spawn) = (started.clone(), spawn_engine_fn());
+        let spawn_fn: SpawnFn = Rc::new(move |command, args, options| {
+            let content = tb_js::json::parse(options.env.as_ref().unwrap().get("OPENCODE_CONFIG_CONTENT").unwrap()).unwrap();
+            log.borrow_mut().push(content.get("permissions").cloned());
+            spawn(command, args, options)
+        });
+        let adapter = bot.with(OpenCodeAcpAdapterOptions { spawn_fn: Some(spawn_fn), ..bot.options() });
+        let id = seed(&adapter, message("one")).await;
+        say(&adapter, &id, "two").await;
+        bot.dir.write("opencode.json", r#"{"permission":{"bash":"deny"}}"#);
+        assert!(say(&adapter, &id, "three").await.contains("echo:three"));
+        say(&adapter, &id, "four").await;
+        let denied = json!([{ "action": "shell", "resource": "*", "effect": "deny" }]);
+        assert_eq!(*started.borrow(), [None, Some(denied)]);
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
 fn prefers_resume_and_ignores_replayed_history_and_child_state() {
     run(async {
         let bot = Bot::new("replay");

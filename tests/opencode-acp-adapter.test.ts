@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -27,6 +28,7 @@ import type { GatewayChannel } from "../src/gateway/channel.js";
 import { gatewayEngineTasks } from "../src/gateway/engine-tasks.js";
 import { Bridge, type AccessStoreLike } from "../src/runtime/bridge.js";
 import { renderPrivateTurnInstructions } from "../src/codex/turn-instructions.js";
+import { openCodeConfigRules } from "../src/runtime/opencode-config.js";
 import { bindTaskEventSink } from "../src/runtime/task-input.js";
 
 const tempDirs: string[] = [];
@@ -1409,6 +1411,46 @@ describe("OpenCode extra project folders", () => {
 });
 
 describe("buildOpenCodeConfigContent", () => {
+  it("keeps what the user's files deny in every approval mode", () => {
+    const rules = openCodeConfigRules({
+      tools: { webfetch: false },
+      permission: { bash: { "*": "allow", "rm *": "deny", "rm -i *": "allow" }, read: { "secret/*": "deny" }, edit: "sometimes" },
+      permissions: [{ action: "gr*p", resource: "docs/*", effect: "allow" }, { action: "x" }],
+    });
+    const denied = (mode: "normal" | "bypass" | "read-only") => {
+      const { permission, permissions } = JSON.parse(buildOpenCodeConfigContent(mode, undefined, rules));
+      expect(permission).toEqual(JSON.parse(buildOpenCodeConfigContent(mode)).permission);
+      return permissions.map((rule: Record<string, string>) => `${rule.action} ${rule.resource}: ${rule.effect}`);
+    };
+    const shared = (other: string, known: string) => ["webfetch *: deny", `shell *: ${other}`, "shell rm *: deny", `shell rm -i *: ${other}`, "read secret/*: deny", `gr*p docs/*: ${other}`, ...known ? [`grep docs/*: ${known}`] : []];
+    expect(denied("normal")).toEqual(shared("ask", "allow"));
+    expect(denied("bypass")).toEqual(shared("allow", ""));
+    expect(denied("read-only")).toEqual(shared("deny", "allow"));
+    // Without a `deny` nothing is added, and rules handed to the Bot in the environment count as well.
+    expect(JSON.parse(buildOpenCodeConfigContent("bypass", '{"permissions":[{"action":"*","resource":"*","effect":"ask"}]}'))).toEqual({ permission: "allow" });
+    expect(JSON.parse(buildOpenCodeConfigContent("bypass", '{"permission":{"task":"deny"}}'))).toEqual({ permission: "allow", permissions: [{ action: "subagent", resource: "*", effect: "deny" }] });
+  });
+
+  it("starts OpenCode again when the project denies something new", async () => {
+    const dir = await makeTempDir("oc-adapter-deny-");
+    const cli = await createMockOpenCodeCli(dir);
+    const started: any[] = [];
+    const adapter = new OpenCodeAcpAdapter(cli, {
+      workspacePath: dir, mcpServers: [], childEnv: { ...process.env, HOME: dir },
+      spawnFn: (command, args, options) => { started.push(JSON.parse(options.env!.OPENCODE_CONFIG_CONTENT!).permissions); return spawn(command, args, options) as any; },
+    });
+    try {
+      const id = (await adapter.sendUserMessage((await adapter.createSession(1)).sessionId, { text: "one" })).sessionId!;
+      await adapter.sendUserMessage(id, { text: "two" });
+      await writeFile(path.join(dir, "opencode.json"), JSON.stringify({ permission: { bash: "deny" } }));
+      expect((await adapter.sendUserMessage(id, { text: "three" })).text).toContain("echo:three");
+      await adapter.sendUserMessage(id, { text: "four" });
+      expect(started).toEqual([undefined, [{ action: "shell", resource: "*", effect: "deny" }]]);
+    } finally {
+      await adapter.destroy();
+    }
+  });
+
   it.each([false, true])("isolates stopped launches from a reused child (ambiguous pending calls: %s)", async pending => {
     const dir = await makeTempDir("oc-stop-unlinked-");
     const adapter = new OpenCodeAcpAdapter(await createMockOpenCodeCli(dir), { workspacePath: dir, mcpServers: [] });

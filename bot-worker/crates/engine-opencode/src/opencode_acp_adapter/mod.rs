@@ -16,6 +16,7 @@ use indexmap::IndexMap;
 use tb_engine_api::*;
 use tb_engine_kit::engine_session_restart::{EngineSessionRestarts, RestartProcess, observe_engine_process_exit};
 use tb_engine_kit::engine_timeouts::{ENGINE_DEFAULT_INACTIVITY_TIMEOUT_MS, ENGINE_DEFAULT_TURN_TIMEOUT_MS};
+use tb_engine_kit::opencode_config::opencode_file_rules;
 use tb_engine_kit::process_tree::{KillOptions, kill_process_tree};
 use tb_engine_kit::task_input::bind_engine_task;
 use tb_engine_kit::{Env, SpawnFn, spawn_engine_fn};
@@ -244,12 +245,12 @@ impl OpenCodeAcpAdapter {
         self.0.mcp_servers.clone().unwrap_or_else(|| resolve_default_opencode_mcp_servers(env))
     }
 
-    fn build_spawn_env(&self, permission: Permission, extra_env: &[(String, String)]) -> Env {
+    fn build_spawn_env(&self, permission: Permission, workspace: &str, extra_env: &[(String, String)]) -> Env {
         let mut env = self.0.child_env.clone();
         for (name, value) in extra_env {
             env.set(name, value);
         }
-        let content = build_opencode_config_content(permission, env.get("OPENCODE_CONFIG_CONTENT"));
+        let content = build_opencode_config_content(permission, env.get("OPENCODE_CONFIG_CONTENT"), opencode_file_rules(workspace, &env));
         env.set("OPENCODE_CONFIG_CONTENT", content);
         env
     }

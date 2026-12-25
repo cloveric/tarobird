@@ -18,9 +18,9 @@ use super::types::{SubagentStatus, Worker};
 use super::{CHILD_SESSION_UPDATES, MAX_ACP_LINE_BYTES, OpenCodeAcpAdapter, STOPPED_BY_USER, is_logical_session, or_failed, with_timeout};
 use crate::js_values::member;
 
-pub(super) fn launch_key(workspace: &str, approval_mode: ApprovalMode, extra_workspaces: &[String]) -> String {
+pub(super) fn launch_key(workspace: &str, config_content: &str, extra_workspaces: &[String]) -> String {
     let extra = if extra_workspaces.is_empty() { String::new() } else { format!("\0{}", stringify(extra_workspaces)) };
-    format!("{workspace}\0{}{extra}", approval_mode.as_str())
+    format!("{workspace}\0{config_content}{extra}")
 }
 
 /// `on_activity` hears about every chunk and message, `on_failure` when the
@@ -104,7 +104,8 @@ impl OpenCodeAcpAdapter {
     }
 
     async fn ensure_worker(self, session_key: String, workspace: String, approval_mode: ApprovalMode, input: UserMessageInput) -> Res<Rc<Worker>> {
-        let launch_key = launch_key(&workspace, approval_mode, &input.extra_workspaces);
+        let env = self.build_spawn_env(Permission::Mode(approval_mode), &workspace, input.extra_env.as_deref().unwrap_or_default());
+        let launch_key = launch_key(&workspace, env.get("OPENCODE_CONFIG_CONTENT").unwrap_or_default(), &input.extra_workspaces);
         let busy = || JsError::new("OpenCode session is busy while updating runtime settings");
         loop {
             let inflight = self.0.pending_workers.borrow().get(&session_key).cloned();
@@ -150,7 +151,8 @@ impl OpenCodeAcpAdapter {
                 bail!("OpenCode ACP adapter has been destroyed");
             }
 
-            let starting = Promise::start(self.clone().start_worker(session_key.clone(), workspace.clone(), approval_mode, input.clone()));
+            let launch = (env.clone(), launch_key.clone());
+            let starting = Promise::start(self.clone().start_worker(session_key.clone(), workspace.clone(), approval_mode, input.clone(), launch));
             self.0.pending_workers.borrow_mut().insert(session_key.clone(), starting.clone());
             let result = starting.clone().await;
             let mut pending = self.0.pending_workers.borrow_mut();
@@ -161,7 +163,14 @@ impl OpenCodeAcpAdapter {
         }
     }
 
-    async fn start_worker(self, session_key: String, workspace: String, approval_mode: ApprovalMode, input: UserMessageInput) -> Res<Rc<Worker>> {
+    async fn start_worker(
+        self,
+        session_key: String,
+        workspace: String,
+        approval_mode: ApprovalMode,
+        input: UserMessageInput,
+        (env, launch_key): (Env, String),
+    ) -> Res<Rc<Worker>> {
         // The callback's own failure replaces the one it is told about.
         let failed = |error: JsError| -> JsError {
             match input.on_pre_input_startup_failure.as_ref().map(|failed| failed(&error)) {
@@ -175,13 +184,11 @@ impl OpenCodeAcpAdapter {
         if let Some(assert_current) = &input.assert_before_child_spawn {
             assert_current()?;
         }
-        let env = self.build_spawn_env(Permission::Mode(approval_mode), input.extra_env.as_deref().unwrap_or_default());
         let mcp_servers = self.resolve_mcp_servers(&env);
         let child = self.spawn_acp(&workspace, env, "OpenCode ACP child process did not expose stdio pipes").map_err(failed)?;
 
         let start_failure = Deferred::<Value>::new();
-        let key = launch_key(&workspace, approval_mode, &input.extra_workspaces);
-        let worker = Rc::new(Worker::new(child, &workspace, approval_mode, key, start_failure.clone()));
+        let worker = Rc::new(Worker::new(child, &workspace, approval_mode, launch_key, start_failure.clone()));
         self.connect_worker(&worker);
         self.0.workers.borrow_mut().insert(session_key.clone(), worker.clone());
 

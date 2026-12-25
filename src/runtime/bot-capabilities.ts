@@ -11,6 +11,7 @@ import { resolveSearchRouting } from "./search-routing.js";
 import { collectClaudeSearchMcpEntries, collectCodexSearchMcpEntries, createNativeSearchMcpPlanner, searchMcpBlocksManaged } from "./native-search-mcp.js";
 import { piAgentDir } from "../codex/pi-session-store.js";
 import { ompAgentDir } from "./omp-executable.js";
+import { stripJsonc } from "./opencode-config.js";
 import { opencodeConfigDir } from "./opencode-executable.js";
 import { collectPiSearchMcpEntries } from "../codex/pi-search-mcp.js";
 import { redactSecrets } from "./secret-redaction.js";
@@ -49,64 +50,6 @@ function scanner(result: BotCapabilities) {
     } catch (error) { status = (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unreadable"; return null; }
     finally { await handle?.close(); if (report && result.sources.length < 200) result.sources.push({ source: clean(source), kind, status }); }
   }
-  function stripJsonc(text: string): string {
-    let withoutComments = "";
-    let inString = false;
-    let escape = false;
-    for (let i = 0; i < text.length; i++) {
-      const ch = text[i]!;
-      const next = text[i + 1];
-      if (inString) {
-        withoutComments += ch;
-        if (escape) escape = false;
-        else if (ch === "\\") escape = true;
-        else if (ch === "\"") inString = false;
-        continue;
-      }
-      if (ch === "\"") {
-        inString = true;
-        withoutComments += ch;
-      } else if (ch === "/" && next === "/") {
-        i += 2;
-        while (i < text.length && text[i] !== "\n") i++;
-        if (i < text.length) withoutComments += "\n";
-      } else if (ch === "/" && next === "*") {
-        i += 2;
-        while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
-        i++;
-      } else {
-        withoutComments += ch;
-      }
-    }
-
-    let cleaned = "";
-    inString = false;
-    escape = false;
-    for (let i = 0; i < withoutComments.length; i++) {
-      const ch = withoutComments[i]!;
-      if (inString) {
-        cleaned += ch;
-        if (escape) escape = false;
-        else if (ch === "\\") escape = true;
-        else if (ch === "\"") inString = false;
-        continue;
-      }
-      if (ch === "\"") {
-        inString = true;
-        cleaned += ch;
-      } else if (ch === ",") {
-        let lookahead = i + 1;
-        while (lookahead < withoutComments.length && /\s/.test(withoutComments[lookahead]!)) lookahead++;
-        const nextToken = withoutComments[lookahead];
-        if (nextToken === "}" || nextToken === "]") continue;
-        cleaned += ch;
-      } else {
-        cleaned += ch;
-      }
-    }
-    return cleaned;
-  }
-
   async function document(file: string, source: string, format: "json" | "jsonc" | "toml" = "json", maxBytes?: number): Promise<Record<string, unknown>> {
     const text = await raw(file, source, "config", true, maxBytes); if (text === null) return {};
     try {
