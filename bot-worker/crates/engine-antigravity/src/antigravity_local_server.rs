@@ -325,6 +325,27 @@ pub fn decode_antigravity_local_status(body: &Value, now: i64) -> Res<Option<Val
     snapshot(pools, now)
 }
 
+fn local_exec(platform: Platform) -> LocalExecFn {
+    Rc::new(move |file: &str, args: Vec<String>, signal: Option<AbortSignal>| {
+        let options = ExecOptions {
+            timeout_ms: Some(if platform.is_windows() { WINDOWS_LOOKUP_TIMEOUT_MS } else { LOCAL_TIMEOUT_MS }),
+            windows_hide: true,
+            max_buffer: 512 * 1024,
+            signal,
+            ..ExecOptions::default()
+        };
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let run = exec(file, &args, options);
+        Promise::start(async move { Ok(run.await?.stdout) })
+    })
+}
+
+/// The loopback listeners of one `agy` process this process started. Empty when there are none yet.
+pub async fn list_antigravity_listeners(pid: u32, signal: &AbortSignal) -> Vec<ListeningEndpoint> {
+    let platform = Platform::current();
+    list_listening_endpoints(&local_exec(platform), platform, pid, Some(signal)).await
+}
+
 async fn list_listening_endpoints(exec_file: &LocalExecFn, platform: Platform, pid: u32, signal: Option<&AbortSignal>) -> Vec<ListeningEndpoint> {
     if signal.is_some_and(AbortSignal::is_aborted) {
         return Vec::new();
@@ -360,20 +381,7 @@ pub async fn probe_antigravity_local_server_quota(options: LocalQuotaProbe<'_>) 
         }
     }
     let platform = deps.platform.unwrap_or(Platform::current());
-    let exec_file = deps.exec_file.unwrap_or_else(|| {
-        Rc::new(move |file: &str, args: Vec<String>, signal: Option<AbortSignal>| {
-            let options = ExecOptions {
-                timeout_ms: Some(if platform.is_windows() { WINDOWS_LOOKUP_TIMEOUT_MS } else { LOCAL_TIMEOUT_MS }),
-                windows_hide: true,
-                max_buffer: 512 * 1024,
-                signal,
-                ..ExecOptions::default()
-            };
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let run = exec(file, &args, options);
-            Promise::start(async move { Ok(run.await?.stdout) })
-        })
-    });
+    let exec_file = deps.exec_file.unwrap_or_else(|| local_exec(platform));
     let request = deps.request.unwrap_or_else(|| Rc::new(|request| Promise::start(async move { Ok(post_loopback_connect(request).await) })));
 
     'workers: for pid in pids {

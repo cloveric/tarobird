@@ -338,6 +338,7 @@ impl Replay {
                     let answer = cleaner.callback("*", "clean", json!([args])).1;
                     Promise::start(async move { answer.await.map(|answer| answer.as_str().unwrap_or_default().to_owned()) })
                 })),
+                title_listeners_fn: None,
                 now: Some(Rc::new(move || acp_clock.now() as f64)),
             },
         ))

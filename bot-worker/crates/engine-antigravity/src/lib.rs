@@ -10,6 +10,7 @@ pub mod antigravity_side;
 pub mod antigravity_swarm;
 pub mod antigravity_task_plan;
 pub mod antigravity_tasks;
+pub mod antigravity_title;
 pub mod antigravity_windows_listeners;
 
 mod fields;
