@@ -87,7 +87,7 @@ impl HistorySource {
                 let swarm = worker.swarm.borrow();
                 merge_swarm_snapshots(swarm.as_ref().map(|swarm| &swarm.state), &files)
             }
-            None => merge_swarm_snapshots(None, &read_swarm_board_files_sync(&adapter.brain_dir, id, None).1),
+            None => merge_swarm_snapshots(None, &read_swarm_board_files_sync(&adapter.brain_dir, id, f64::INFINITY, None).1),
         };
         if adapter.ended_swarm(id).is_none() && has_active_swarm_execution(swarm.as_ref()) {
             return reject(HistoryRejection::BackgroundWork);

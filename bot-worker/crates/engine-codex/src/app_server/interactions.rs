@@ -295,6 +295,11 @@ impl CodexAppServerAdapter {
                 ApprovalDecision::Allow { .. } => "accept",
                 ApprovalDecision::Deny | ApprovalDecision::DenyWith(_) => "decline",
             };
+            let command = readers::text(Some(params), "itemId").filter(|id| answer != "decline" && self.live_commands.borrow().contains_key(*id));
+            if let (Some(id), Some(children)) = (command, &*self.engine_children.borrow()) {
+                // The command waited for this and starts only now.
+                children.started(id, false);
+            }
             self.respond_to_server_request(id, json!({ "decision": answer }));
         }
     }

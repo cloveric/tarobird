@@ -7,16 +7,17 @@ mod common;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use common::{Log, TempDir, advance, run_paused, settle};
+use common::{Log, TempDir, advance, run, run_paused, settle, until};
 use tb_engine_antigravity::antigravity_acp_adapter::{AntigravityAcpAdapter, AntigravityAcpAdapterOptions};
 use tb_engine_antigravity::antigravity_adapter::{ProcessAntigravityAdapter, ProcessAntigravityAdapterOptions};
 use tb_engine_antigravity::antigravity_local_server::{AntigravityLocalProbeDeps, LocalConnectReply};
-use tb_engine_api::{EngineAdapter, QuotaOptions, UserMessageInput};
+use tb_engine_api::{EngineAdapter, Locale, QuotaOptions, StopBackground, UserMessageInput};
 use tb_engine_kit::child::SpawnFn;
 use tb_engine_kit::child::fake::FakeChild;
+use tb_engine_kit::turn_cancellation::app_user_stop_reason;
 use tb_engine_kit::{Env, Platform};
 use tb_js::json::{ValueExt, parse, stringify};
-use tb_js::{JsError, Promise, Value, json, time};
+use tb_js::{AbortController, JsError, Promise, Value, json, time};
 
 const SESSION: &str = "3dc54fa6-0000-4000-8000-00000000000a";
 
@@ -129,6 +130,98 @@ fn keeps_an_idle_session_whose_background_command_still_runs() {
         assert_eq!(log.all(), ["close", "kill:900"]);
         adapter.destroy().await.unwrap();
     });
+}
+
+#[test]
+fn remembers_over_a_restart_of_the_bot_that_a_swarm_was_stopped() {
+    run(async {
+        let root = TempDir::new("ended-swarm");
+        let members = json!({ "members": { "reader": { "role": "worker", "phase": "RUNNING" } } });
+        root.write(&format!("brain/{SESSION}/.system_generated/swarm/members.json"), members.to_string());
+        let start = || {
+            let options = AntigravityAcpAdapterOptions {
+                child_env: Some(Env::new()),
+                workspace_path: root.text(),
+                config_path: Some(root.path("config.json")),
+                brain_dir: Some(root.path("brain")),
+                spawn_fn: Some(Rc::new(|_, _, _| panic!("no agy is needed"))),
+                ..AntigravityAcpAdapterOptions::default()
+            };
+            AntigravityAcpAdapter::new("agy", options)
+        };
+        let swarm = async |adapter: &AntigravityAcpAdapter| {
+            let swarm = serde_json::to_value(adapter.list_tasks(SESSION).await.unwrap()).unwrap()["swarm"].clone();
+            json!([swarm["active"], swarm["statusText"], swarm["members"][0]["state"]])
+        };
+        let first = start();
+        assert_eq!(swarm(&first).await, json!([true, null, "waiting"]));
+        let stop = async |scope: &'static str| {
+            let input = StopBackground { scope: Some(scope), locale: Some(Locale::En) };
+            first.stop_background_work(SESSION, input).await.unwrap().summary
+        };
+        assert_eq!(stop("conversation").await, None);
+        assert_eq!(stop("swarm").await.as_deref(), Some("Stopped the active swarm and ended all running workers."));
+        assert_eq!(stop("swarm").await, None);
+        first.destroy().await.unwrap();
+        assert_eq!(swarm(&start()).await, json!([false, "Stopped by user", "killed"]));
+    });
+}
+
+#[test]
+fn keeps_the_end_of_a_swarm_for_later_only_when_the_person_stopped_it() {
+    for (reason, later) in [(Some(app_user_stop_reason()), json!([false, "killed"])), (None, json!([true, "waiting"]))] {
+        run(async {
+            let root = TempDir::new("stopped-swarm");
+            root.write("config.json", r#"{"engine":"antigravity","approvalMode":"bypass"}"#);
+            let members = json!({ "members": { "reader": { "role": "worker", "phase": "RUNNING" } } });
+            root.write(&format!("brain/{SESSION}/.system_generated/swarm/members.json"), members.to_string());
+            let (child, prompted) = (FakeChild::new(0), Log::new());
+            let (server, prompts) = (child.clone(), prompted.clone());
+            on_line(&child, move |message| {
+                let result = match message.str_prop("method").unwrap_or_default() {
+                    "initialize" => json!({ "protocolVersion": 1, "agentCapabilities": { "sessionCapabilities": { "close": {}, "resume": {} } } }),
+                    "session/new" => json!({ "sessionId": SESSION, "configOptions": [] }),
+                    "session/prompt" => return prompts.add("prompt"),
+                    "session/close" => json!({}),
+                    _ => return,
+                };
+                say(&server, &json!({ "jsonrpc": "2.0", "id": message["id"], "result": result }));
+            });
+            let start = || {
+                let (process, end) = (child.clone(), child.clone());
+                let options = AntigravityAcpAdapterOptions {
+                    child_env: Some(Env::new()),
+                    workspace_path: root.text(),
+                    config_path: Some(root.path("config.json")),
+                    brain_dir: Some(root.path("brain")),
+                    spawn_fn: Some(Rc::new(move |_, _, _| Ok(process.child.clone()))),
+                    kill_process_tree_fn: Some(Rc::new(move |_, _| {
+                        end.exit(None, Some(tb_engine_kit::Signal::SIGTERM));
+                        Promise::resolved(())
+                    })),
+                    ..AntigravityAcpAdapterOptions::default()
+                };
+                Rc::new(AntigravityAcpAdapter::new("agy", options))
+            };
+            let swarm = async |adapter: &AntigravityAcpAdapter| {
+                let swarm = serde_json::to_value(adapter.list_tasks(SESSION).await.unwrap()).unwrap()["swarm"].clone();
+                json!([swarm["active"], swarm["members"][0]["state"]])
+            };
+            let (first, stop) = (start(), AbortController::new());
+            let input = UserMessageInput { text: "/swarm read a file".to_owned(), abort_signal: Some(stop.signal()), ..UserMessageInput::default() };
+            let sender = first.clone();
+            let turn = Promise::start(async move { sender.send_user_message("tarobot-1", input).await.map(drop) });
+            assert!(until(|| !prompted.all().is_empty(), 5_000).await);
+            match reason {
+                Some(reason) => stop.abort_with(reason),
+                None => stop.abort(),
+            }
+            assert_eq!(turn.await.unwrap_err().message(), "Task was stopped by user");
+            assert_eq!(swarm(&first).await, json!([false, "killed"]));
+            first.destroy().await.unwrap();
+            assert_eq!(swarm(&start()).await, later);
+        });
+    }
 }
 
 /// A machine on which the `agy` with the process id listens and tells the quota.

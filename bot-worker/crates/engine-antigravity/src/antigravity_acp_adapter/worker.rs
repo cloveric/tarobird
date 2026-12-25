@@ -19,7 +19,7 @@ use tb_protocol::approval_mode::ApprovalMode;
 use tb_state::logical_session::is_logical_session_id;
 
 use super::parse::{STOPPED_BY_USER, find_option, permission_flags, read_select_options};
-use super::types::{RuntimeConfig, Worker};
+use super::types::{RuntimeConfig, Worker, engine_children};
 use super::{Adapter, MAX_ACP_LINE_BYTES, MAX_STDERR_TAIL_CHARS, no_worker, rejection, stopped_by_user, with_timeout};
 use crate::antigravity_scoped_events::{AntigravityScopedMonitor, ScopedMonitorOptions};
 use crate::fields::Field;
@@ -262,6 +262,7 @@ impl Adapter {
         let now = self.now();
         let worker = Rc::new(Worker {
             child: child.clone(),
+            children: engine_children(&child, &self.kill_process_tree),
             connection,
             initialized: Field::default(),
             session_id: Field::default(),
@@ -310,11 +311,18 @@ impl Adapter {
             let (adapter, worker) = (self.clone(), worker.clone());
             move |error: &JsError| adapter.fail_worker(&worker, error.clone())
         };
-        child.stdin().on_error(fail(&worker));
+        let (fail_input, children) = (fail(&worker), worker.children.clone());
+        child.stdin().on_error(move |error| {
+            // The write that failed may be the first sign that agy is gone.
+            children.end(true);
+            fail_input(error);
+        });
         child.on_error(fail(&worker));
         let (adapter, ended) = (self.clone(), worker.clone());
         child.on_close(move |exit| {
             ended.exited.set(true);
+            // Only a death nobody asked for: `close_worker` ends the whole tree.
+            ended.children.end(!ended.closing.is_some() && exit.code != Some(0));
             let error = JsError::new(format_exit(ended.stderr_tail.borrow().text(), exit));
             let awaits_answer = ended.reject_start.is_some() || ended.turn.get().is_some_and(|turn| !turn.done.get());
             if !awaits_answer {

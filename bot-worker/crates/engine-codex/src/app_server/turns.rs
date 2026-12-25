@@ -496,11 +496,13 @@ impl CodexAppServerAdapter {
 
     pub(super) fn track_live_command(&self, method: &str, thread_id: &str, turn_id: &str, item: Option<&Value>) {
         let Some(id) = item.filter(|item| item.str_prop("type") == Some("commandExecution")).and_then(|item| item.str_prop("id")) else { return };
-        let mut commands = self.live_commands.borrow_mut();
+        let children = self.engine_children.borrow().clone();
         if method == "item/started" {
-            commands.insert(id.to_owned(), (thread_id.to_owned(), turn_id.to_owned()));
+            self.live_commands.borrow_mut().insert(id.to_owned(), (thread_id.to_owned(), turn_id.to_owned()));
+            children.inspect(|children| children.started(id, false));
         } else {
-            commands.remove(id);
+            self.live_commands.borrow_mut().remove(id);
+            children.inspect(|children| children.finished(id));
         }
     }
 

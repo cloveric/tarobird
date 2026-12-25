@@ -28,6 +28,7 @@ use tb_protocol::approval_mode::{ApprovalMode, DEFAULT_APPROVAL_MODE};
 
 use crate::codex_quota_process::quota_cache;
 use tb_engine_kit::adapter_account_quota::AdapterQuotaCache;
+use tb_engine_kit::engine_children::EngineChildren;
 use tb_engine_kit::thread_writer_lock::{ThreadWriterLockHolder, find_thread_writer_lock_holder};
 use tb_media::native_search_mcp::{NativeSearchMcpPlan, NativeSearchMcpPlanner};
 
@@ -245,6 +246,7 @@ pub struct Inner {
     retired_turn_ids: RefCell<RecentTurns>,
     /// Shell commands that still run: item id → thread and turn that started them.
     live_commands: RefCell<HashMap<String, (String, String)>>,
+    engine_children: RefCell<Option<EngineChildren>>,
     settled_turn_ids: RefCell<RecentTurns>,
 
     loaded_threads: RefCell<HashSet<String>>,
@@ -356,6 +358,7 @@ impl CodexAppServerAdapter {
             completing_turns: Cell::new(0),
             retired_turn_ids: RefCell::default(),
             live_commands: RefCell::default(),
+            engine_children: RefCell::default(),
             settled_turn_ids: RefCell::default(),
             loaded_threads: RefCell::default(),
             resumed_threads: RefCell::default(),

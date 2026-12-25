@@ -48,13 +48,26 @@ fn scripted(own_shell: bool, listings: Vec<String>) -> (EngineChildren, Log) {
 #[test]
 fn ends_only_its_own_children_and_none_whose_number_went_to_another_process() {
     run_paused(async {
-        let (children, log) = scripted(
-            false,
-            vec![
-                format!("  100     1 {START}\n  200   100 {START}\n  201   200 {START}\n  202   100 {START}\n  300     1 {START}\n"),
-                format!("  200     1 {START}\n  201   200 {START}\n  202     1 Fri Dec 25 19:00:00 2026\n  300     1 {START}\n"),
-            ],
-        );
+        let listings = vec![
+            format!("  100     1  100 {START}\n  200   100  200 {START}\n  201   200  200 {START}\n  202   100  202 {START}\n  300     1  300 {START}\n"),
+            format!("  200     1  200 {START}\n  201   200  200 {START}\n  202     1  202 Fri Dec 25 19:00:00 2026\n  300     1  300 {START}\n"),
+        ];
+        let (children, log) = scripted(false, listings);
+        children.started("a", false);
+        advance(500).await;
+        children.end(true).await.unwrap();
+        assert_eq!(log.all(), ["ps", "ps", "200"]);
+    });
+}
+
+#[test]
+fn finds_the_commands_of_an_engine_that_a_launcher_started_in_its_own_process_group() {
+    run_paused(async {
+        let listings = vec![
+            format!("  90     1  90 {START}\n  100    90  90 {START}\n  101   100  90 {START}\n  200   101  200 {START}\n  201   200  201 {START}\n"),
+            format!("  90     1  90 {START}\n  200     1  200 {START}\n  201   200  201 {START}\n"),
+        ];
+        let (children, log) = scripted(false, listings);
         children.started("a", false);
         advance(500).await;
         children.end(true).await.unwrap();
@@ -108,9 +121,9 @@ fn ends_the_program_an_engine_that_is_its_own_shell_came_to_later() {
         let (children, log) = scripted(
             true,
             vec![
-                format!("  100     1 {START}\n  200   100 {START}\n"),
-                format!("  100     1 {START}\n  202   100 {START}\n"),
-                format!("  202     1 {START}\n"),
+                format!("  100     1  100 {START}\n  200   100  200 {START}\n"),
+                format!("  100     1  100 {START}\n  202   100  202 {START}\n"),
+                format!("  202     1  202 {START}\n"),
             ],
         );
         children.started("first; second", false);

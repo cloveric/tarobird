@@ -31,10 +31,13 @@ use tb_engine_kit::engine_session_restart::{EngineSessionRestarts, RestartProces
 use tb_engine_kit::process_tree::{KillOptions, kill_process_tree};
 use tb_engine_kit::turn_cancellation::APP_STOP_PROCESS_GRACE_MS;
 use tb_engine_kit::{Env, Platform, spawn_engine_fn};
+use tb_js::json::ValueExt;
+use tb_js::path::{dirname, join};
 use tb_js::string::trim;
 use tb_js::timer::{self, Timer};
 use tb_js::{AbortController, Deferred, JsError, Promise, Res, Value, bail, hash, json, spawn, time};
 use tb_protocol::approval_mode::{DEFAULT_APPROVAL_MODE, normalize_approval_mode};
+use tb_state::json_store::JsonStore;
 use tb_state::session_folder_grants::{SessionFolderGrants, session_folder_grants};
 
 use crate::antigravity_account_quota::{AntigravityQuotaRead, ModelCatalogFn, QuotaMemory, read_owned_antigravity_quota};
@@ -58,12 +61,14 @@ mod worker;
 
 pub use probe::{AcpResumeProbe, probe_antigravity_acp_resume};
 pub use types::KillTreeFn;
+pub(crate) use types::engine_children;
 
 use parse::STOPPED_BY_USER;
 use types::{Admission, RuntimeConfig, Worker};
 
 const MAX_ACP_LINE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_STDERR_TAIL_CHARS: usize = 8_000;
+const MAX_ENDED_SWARMS: usize = 200;
 const DEFAULT_INITIALIZE_TIMEOUT_MS: u64 = 60_000;
 const DEFAULT_CLOSE_TIMEOUT_MS: u64 = 3_000;
 const DEFAULT_CANCEL_GRACE_MS: u64 = 10_000;
@@ -132,6 +137,23 @@ enum SwarmEnd {
     Timeout,
 }
 
+impl SwarmEnd {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Stopped => "stopped",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
+/// Nothing without the file: no swarm was ended yet.
+fn read_ended_swarms(file: &str) -> IndexMap<String, SwarmEnd> {
+    let record = std::fs::read_to_string(file).ok().and_then(|text| tb_js::json::parse(&text).ok()).unwrap_or_default();
+    let reason = |value: &Value| [SwarmEnd::Stopped, SwarmEnd::Timeout].into_iter().find(|reason| value.as_str() == Some(reason.as_str()));
+    let sessions = record.prop("sessions").and_then(Value::as_object).into_iter().flatten();
+    sessions.filter_map(|(id, value)| Some((id.clone(), reason(value)?))).collect()
+}
+
 struct Adapter {
     this: Weak<Adapter>,
     executable: String,
@@ -168,6 +190,10 @@ struct Adapter {
     swarm_version_supported: RefCell<Option<Promise<bool>>>,
     /// Sessions whose active swarm was stopped or timed out, surviving worker close so list_tasks reflects ended state over stale files.
     ended_swarm_sessions: RefCell<HashMap<String, SwarmEnd>>,
+    /// Those that are ended over a restart of the Bot too, as in the file.
+    kept_swarm_ends: RefCell<IndexMap<String, SwarmEnd>>,
+    ended_swarm_store: Option<JsonStore<Value>>,
+    ended_swarms_saved: RefCell<Promise<()>>,
     quota_cache: Rc<AdapterQuotaCache>,
     quota_memory: Rc<QuotaMemory>,
     folder_grants: Rc<SessionFolderGrants>,
@@ -218,6 +244,9 @@ impl Adapter {
                 proof_key: hash::random_bytes(32),
             },
         );
+        let config_path = options.config_path.as_deref().filter(|path| !path.is_empty());
+        let ended_swarm_store = config_path.map(|path| JsonStore::untyped(join(&[&dirname(path), "antigravity-ended-swarms.json"])));
+        let kept_swarm_ends = ended_swarm_store.as_ref().map(|store| read_ended_swarms(store.file_path())).unwrap_or_default();
         let adapter = Rc::new_cyclic(|this| Self {
             this: this.clone(),
             brain_dir: resolve_antigravity_brain_dir(Some(&child_env), options.brain_dir.as_deref()),
@@ -248,7 +277,10 @@ impl Adapter {
             commands: RefCell::default(),
             commands_received: Deferred::new(),
             swarm_version_supported: RefCell::default(),
-            ended_swarm_sessions: RefCell::default(),
+            ended_swarm_sessions: RefCell::new(kept_swarm_ends.iter().map(|(id, reason)| (id.clone(), *reason)).collect()),
+            kept_swarm_ends: RefCell::new(kept_swarm_ends),
+            ended_swarm_store,
+            ended_swarms_saved: RefCell::new(Promise::resolved(())),
             quota_cache: Rc::new(quota_cache),
             quota_memory: Rc::default(),
             folder_grants: Rc::new(session_folder_grants(options.config_path.as_deref())),
@@ -469,7 +501,7 @@ impl Adapter {
                 continue;
             }
             if worker.swarm_is_running() {
-                self.mark_swarm_ended(&worker, SwarmEnd::Timeout);
+                self.mark_swarm_ended(&worker, SwarmEnd::Timeout, true);
                 self.clear_swarm_ceiling_timer(&worker);
             }
             self.close_worker(&worker, None, None);
@@ -544,6 +576,8 @@ impl Adapter {
             let _ = done.await;
         }
         let _ = quota_reads.await;
+        let saved = self.ended_swarms_saved.borrow().clone();
+        let _ = saved.await;
     }
 }
 

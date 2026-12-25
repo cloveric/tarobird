@@ -156,8 +156,24 @@ impl Adapter {
 
     pub async fn stop_background_work(self: &Rc<Self>, session_id: &str, input: StopBackground) -> Res<StopBackgroundResult> {
         let nothing = || Ok(StopBackgroundResult::default());
-        let Some(worker) = self.live_worker(session_id).filter(|worker| !worker.closing.is_some()) else { return nothing() };
         let swarm_only = !matches!(input.scope, Some("all" | "conversation"));
+        let is_english = input.locale == Some(Locale::En);
+        let swarm_stopped = if is_english {
+            "Stopped the active swarm and ended all running workers."
+        } else {
+            "已停止当前 Swarm，并结束所有运行中的 worker。"
+        };
+        let Some(worker) = self.live_worker(session_id) else {
+            // Its agy is gone, but its workers could still be woken by name.
+            if !swarm_only || !self.read_board(None, session_id, session_id).await.0.is_some_and(|board| board.active) {
+                return nothing();
+            }
+            self.note_ended_swarm(session_id, Some(SwarmEnd::Stopped), true);
+            return Ok(StopBackgroundResult { stopped: true, summary: Some(swarm_stopped.to_owned()) });
+        };
+        if worker.closing.is_some() {
+            return nothing();
+        }
         let swarm_active = self.is_swarm_active(&worker).await;
         if !swarm_active {
             // Do not bypass session/cancel grace for an active non-swarm foreground turn.
@@ -178,20 +194,19 @@ impl Adapter {
                 let state = AcpSwarmState { stopped_by_user: true, started_at: now, updated_at: now, ..AcpSwarmState::default() };
                 worker.swarm.replace(Some(Swarm { state, owner_turn: None }));
                 if let Some(native) = worker.session_id.get() {
-                    self.note_ended_swarm(&native, SwarmEnd::Stopped);
+                    self.note_ended_swarm(&native, Some(SwarmEnd::Stopped), true);
                 }
             } else {
-                self.mark_swarm_ended(&worker, SwarmEnd::Stopped);
+                self.mark_swarm_ended(&worker, SwarmEnd::Stopped, true);
             }
-            self.note_ended_swarm(session_id, SwarmEnd::Stopped);
+            self.note_ended_swarm(session_id, Some(SwarmEnd::Stopped), true);
             self.clear_swarm_ceiling_timer(&worker);
         }
         worker.clear_wake();
         self.cancel_session(&worker);
         self.close_worker(&worker, Some(stopped_by_user()), None).await?;
-        let summary = match (input.locale == Some(Locale::En), swarm_active) {
-            (true, true) => "Stopped the active swarm and ended all running workers.",
-            (false, true) => "已停止当前 Swarm，并结束所有运行中的 worker。",
+        let summary = match (is_english, swarm_active) {
+            (_, true) => swarm_stopped,
             (true, false) => "Stopped background work in this Antigravity session.",
             (false, false) => "已停止此 Antigravity 会话中的后台任务。",
         };

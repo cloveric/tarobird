@@ -533,23 +533,29 @@ function runningWorkerTranscript(brainDir: string, member: AcpSwarmMember): stri
     : undefined;
 }
 
-/** A worker sleeps after a finished answer or the receipt of `swarm_wait`;
+/** A worker sleeps after a finished answer, the receipt of `swarm_wait` or a tool cut off by the end of its agy;
  * whatever wakes it adds a step. */
-function sleepsOnBoard(transcript: BoundedFileRead | null): boolean {
+function sleepsOnBoard(transcript: BoundedFileRead): boolean {
   let step: Record<string, unknown> | undefined;
-  try { step = asRecord(JSON.parse(transcript?.text.trimEnd().split("\n").at(-1) ?? "")); } catch { return false; }
+  try { step = asRecord(JSON.parse(transcript.text.trimEnd().split("\n").at(-1) ?? "")); } catch { return false; }
+  if (step?.status === "CANCELED") return true;
   if (step?.status !== "DONE") return false;
   if (step.type === "PLANNER_RESPONSE") return !Array.isArray(step.tool_calls) || step.tool_calls.length === 0;
   return step.type === "GENERIC" && typeof step.content === "string" && stripStepTimestamps(step.content).startsWith("Waiting for a message ");
 }
 
-function withSleepingWorkers(files: ParsedSwarmFiles, transcripts: Array<BoundedFileRead | null>): ParsedSwarmFiles {
-  const asleep = transcripts.map(sleepsOnBoard);
+/** `liveSince`: when the agy of this conversation was started, `Infinity` without one. A worker that wrote nothing
+ * since then worked for an earlier process; agy takes its work up again only when somebody names it. */
+function withSleepingWorkers(files: ParsedSwarmFiles, transcripts: Array<BoundedFileRead | null>, liveSince: number): ParsedSwarmFiles {
+  const asleep = files.members.map((member, index) => {
+    const transcript = transcripts[index];
+    return member.state === "working" && (transcript ? transcript.mtimeMs < liveSince || sleepsOnBoard(transcript) : liveSince === Infinity);
+  });
   if (!asleep.includes(true)) return files;
   return { ...files, members: files.members.map((member, index) => asleep[index] ? { ...member, state: "waiting" } : member) };
 }
 
-export async function readSwarmBoardFiles(brainDir: string, sessionId: string): Promise<ParsedSwarmFiles> {
+export async function readSwarmBoardFiles(brainDir: string, sessionId: string, liveSince = 0): Promise<ParsedSwarmFiles> {
   const now = Date.now();
   const swarmDir = resolveSwarmDir(brainDir, sessionId);
   if (!swarmDir) return emptyParsedSwarmFiles(now);
@@ -562,7 +568,7 @@ export async function readSwarmBoardFiles(brainDir: string, sessionId: string): 
   return withSleepingWorkers(files, await Promise.all(files.members.map((member) => {
     const file = runningWorkerTranscript(brainDir, member);
     return file ? readBoundedText(file, MAX_WORKER_TRANSCRIPT_BYTES, true) : null;
-  })));
+  })), liveSince);
 }
 
 /**
@@ -572,6 +578,7 @@ export async function readSwarmBoardFiles(brainDir: string, sessionId: string): 
 export function readSwarmBoardFilesSync(
   brainDir: string,
   sessionId: string,
+  liveSince = 0,
   previousCache?: SwarmBoardFileCache,
 ): { cache: SwarmBoardFileCache | undefined; parsed: ParsedSwarmFiles } {
   const now = Date.now();
@@ -580,7 +587,7 @@ export function readSwarmBoardFilesSync(
   const current = (files: ParsedSwarmFiles) => withSleepingWorkers(files, files.members.map((member) => {
     const file = runningWorkerTranscript(brainDir, member);
     return file ? readBoundedTextSync(file, MAX_WORKER_TRANSCRIPT_BYTES, true) : null;
-  }));
+  }), liveSince);
 
   const membersPath = path.join(swarmDir, "members.json");
   const boardPath = path.join(swarmDir, "board.jsonl");

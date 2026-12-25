@@ -8,6 +8,7 @@ use std::rc::Rc;
 use tb_engine_api::errors::{INCOMPLETE_RESPONSE, Incomplete, incomplete};
 use tb_engine_api::{AdapterUsage, EngineStreamEvent, EventSink, ResultEvent, TextEvent, ToolProgress, ToolResult, ToolUse};
 use tb_engine_kit::child::Exit;
+use tb_engine_kit::engine_children::EngineChildren;
 use tb_engine_kit::text_decoder::Utf8Decoder;
 use tb_js::json::{ValueExt, safe_integer, to_text};
 use tb_js::string::{head16, is_uuid, len16, tail16, trim};
@@ -184,17 +185,17 @@ struct Seen {
 }
 
 /// The answer, tools and usage of one turn, reported while they arrive.
-#[derive(Default)]
 pub struct TurnStream {
     pub on_progress: Option<Rc<dyn Fn(&str)>>,
     pub on_engine_event: Option<EventSink>,
     streamed_text: RefCell<String>,
     seen: RefCell<Seen>,
+    children: EngineChildren,
 }
 
 impl TurnStream {
-    pub fn new(on_progress: Option<Rc<dyn Fn(&str)>>, on_engine_event: Option<EventSink>) -> Self {
-        Self { on_progress, on_engine_event, ..Self::default() }
+    pub fn new(on_progress: Option<Rc<dyn Fn(&str)>>, on_engine_event: Option<EventSink>, children: EngineChildren) -> Self {
+        Self { on_progress, on_engine_event, streamed_text: RefCell::default(), seen: RefCell::default(), children }
     }
 
     /// Observers are best-effort and cannot fail the engine turn.
@@ -345,9 +346,12 @@ impl TurnStream {
             let mut seen = self.seen.borrow_mut();
             let called = step.prop("tool_name").filter(|name| !name.is_null()).or(info.prop("name"));
             if ended {
-                seen.active_commands.remove(&index);
-            } else if !completed && called.and_then(Value::as_str) == Some("run_command") {
-                seen.active_commands.insert(index);
+                if seen.active_commands.remove(&index) {
+                    self.children.finished(&index.to_string());
+                }
+            } else if !completed && called.and_then(Value::as_str) == Some("run_command") && seen.active_commands.insert(index) {
+                // agy does not say here whether the command goes on after its result.
+                self.children.started(&index.to_string(), true);
             }
         }
         let mut made_progress = false;
