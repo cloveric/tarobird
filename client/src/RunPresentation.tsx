@@ -9,6 +9,7 @@ import { ArrowLeftFromLine, ArrowRightToLine, Check, ChevronRight, ChevronsLeft,
 import type { Block, Message } from "../../src/client-protocol/index.js";
 import { RUN_ENTRY_LIMIT, runPageSchema, scopedJournal, isGoalTurnEnded, runOutcomeHint, type RunOutcomeHint, type ScopedJournal, type RunEntry, type RunPage, type RunSummary } from "../../src/client-protocol/run.js";
 import type { HubConnection } from "./connection.js";
+import { isBotOnline } from "./bot-online.js";
 import { CreationDialog } from "./CreationDialog.js";
 import { MarkdownText } from "./MarkdownText.js";
 import { CodeBlock } from "./CodeBlock.js";
@@ -89,7 +90,7 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
   const active = !message.historyContext && activePhase(run.phase);
   const thinking = runThinkingPreview(block, run);
   const planPreview = runPlanPreview(block, run);
-  const disconnected = active && (state.status !== "online" || !state.bots.find(bot => bot.id === message.authorId)?.online);
+  const disconnected = active && !isBotOnline(state, message.authorId);
   const interrupted = active && message.status === "error";
   // A request waits until the run reports "stopping", which shows the host
   // received a stop, and that phase until the run ends. A failure, reconnect or
@@ -259,7 +260,7 @@ function RunDetails({ goalTurnEnded, outcome, scoped, run, phase, observedNow, s
     const age = Date.now() + (connectionState.serverTimeOffset ?? 0) - (run.endedAt ?? run.updatedAt);
     terminalPollUntil.current = activePhase(run.phase) ? 0 : Date.now() + Math.max(0, 10_000 - Math.max(0, age));
   }, [run.phase, run.endedAt, run.updatedAt, connectionState.serverTimeOffset]);
-  const disconnected = activePhase(run.phase) && (online !== "online" || !connectionState.bots.find(bot => bot.id === message.authorId)?.online);
+  const disconnected = activePhase(run.phase) && !isBotOnline(connectionState, message.authorId);
   const live = activePhase(phase) && !disconnected;
   const age = Math.max(0, observedNow - run.updatedAt);
   const updateDate = new Date(run.updatedAt), updateAt = updateDate.toLocaleString(locale === "en" ? "en-GB" : localeIntlTag(locale), { hourCycle: "h23" });
