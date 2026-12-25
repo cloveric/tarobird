@@ -6,6 +6,7 @@ use tb_engine_api::errors::{
     EXTRA_WORKSPACES_UNSUPPORTED, KIMI_PROMPT_BUSY, KIMI_PROMPT_FAILURE, KIMI_TURN_FAILED, TURN_CANCELLED, turn_cancelled, with_failed_turn_usage,
 };
 use tb_engine_api::{AdapterResponse, AdapterUsage, EngineStreamEvent, HistoryRejection, Locale, ResultEvent, UserMessageInput};
+use tb_engine_kit::adapter_usage::read_acp_usage;
 use tb_engine_kit::engine_timeouts::timeout_minutes;
 use tb_engine_kit::error_classification::KIMI_PROMPT_NOT_PROCESSED_MESSAGE;
 use tb_engine_kit::turn_instructions::{combine_instructions, prepend_private_turn_instructions};
@@ -30,15 +31,7 @@ use crate::kimi_history::kimi_history_error;
 use tb_engine_kit::acp_connection::request_error_code;
 
 pub fn usage_from_prompt_result(result: &Value) -> Option<AdapterUsage> {
-    let usage = result.prop("usage").filter(|usage| usage.is_object())?;
-    let tokens = |key: &str| usage.f64_prop(key).map(|tokens| tokens as u64);
-    Some(AdapterUsage {
-        input_tokens: tokens("inputTokens").unwrap_or(0),
-        output_tokens: tokens("outputTokens").unwrap_or(0),
-        cached_tokens: tokens("cachedReadTokens"),
-        cost_usd: None,
-        ..AdapterUsage::default()
-    })
+    Some(read_acp_usage(result.prop("usage"))?.usage)
 }
 
 /// Whether what Kimi sent before the reply still belongs to it: the turn ended, or ACP hid its error.

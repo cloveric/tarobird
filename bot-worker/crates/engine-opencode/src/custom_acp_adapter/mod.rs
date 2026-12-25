@@ -11,8 +11,9 @@ use std::rc::Rc;
 use async_trait::async_trait;
 use indexmap::IndexMap;
 use tb_config::instance_config::{ReadOptions, read_validated_config_file};
-use tb_engine_api::errors::{last_error_line, start_failed, turn_cancelled};
+use tb_engine_api::errors::{last_error_line, start_failed, turn_cancelled, with_failed_turn_usage};
 use tb_engine_api::*;
+use tb_engine_kit::adapter_usage::read_acp_usage;
 use tb_engine_kit::custom_acp_agents::{
     SUPPORTED_ACP_PROTOCOL_VERSION, StoredCustomAgent, Utf8LineDecoder, is_valid_acp_json_rpc_response, parse_acp_initialize_capabilities,
 };
@@ -73,6 +74,8 @@ struct ActiveTurn {
     declined: Cell<bool>,
     /// Running tool calls; their parts come with different updates.
     tools: RefCell<HashMap<String, ToolCall>>,
+    /// The session's cost before this turn; unknown for a session that this process did not start.
+    cost_before: Option<f64>,
 }
 
 #[derive(Default)]
@@ -104,6 +107,8 @@ struct Inner {
     /// `CustomAgentCapabilities` once the agent has answered `initialize`.
     initialized: RefCell<Option<Promise<Value>>>,
     live_sessions: RefCell<HashMap<String, String>>,
+    /// The latest cumulative USD cost per ACP session, as the running agent process reported it.
+    session_costs: RefCell<HashMap<String, f64>>,
     applied_session_models: RefCell<HashMap<String, String>>,
     active_turns: RefCell<HashMap<String, Rc<ActiveTurn>>>,
     destroyed: Cell<bool>,
@@ -248,6 +253,7 @@ impl CustomAcpAdapter {
             pending_rpcs: RefCell::default(),
             initialized: RefCell::default(),
             live_sessions: RefCell::default(),
+            session_costs: RefCell::default(),
             applied_session_models: RefCell::default(),
             active_turns: RefCell::default(),
             destroyed: Cell::new(false),
@@ -311,6 +317,7 @@ impl CustomAcpAdapter {
         inner.initialized.borrow_mut().take();
         *inner.stdout_decoder.borrow_mut() = Utf8LineDecoder::new();
         inner.live_sessions.borrow_mut().clear();
+        inner.session_costs.borrow_mut().clear();
         inner.applied_session_models.borrow_mut().clear();
         let turns = std::mem::take(&mut *inner.active_turns.borrow_mut());
         drop(turns);
@@ -487,9 +494,16 @@ impl CustomAcpAdapter {
 
     fn handle_update(&self, params: &Value) {
         let session_id = params.str_prop("sessionId").unwrap_or_default();
-        let Some(turn) = self.0.active_turns.borrow().get(session_id).cloned() else { return };
         let nothing = Value::Null;
         let update = params.prop("update").unwrap_or(&nothing);
+        if update.str_prop("sessionUpdate") == Some("usage_update") {
+            let cost = update.prop("cost").filter(|cost| cost.str_prop("currency") == Some("USD"));
+            if let Some(amount) = cost.and_then(|cost| cost.f64_prop("amount")).filter(|amount| *amount >= 0.0) {
+                self.0.session_costs.borrow_mut().insert(session_id.to_owned(), amount);
+            }
+            return;
+        }
+        let Some(turn) = self.0.active_turns.borrow().get(session_id).cloned() else { return };
         let session = Some(session_id.to_owned());
         let tool_call_id = update.str_prop("toolCallId").map(str::to_owned);
         let kind = update.str_prop("sessionUpdate").unwrap_or_default();
@@ -710,7 +724,20 @@ impl CustomAcpAdapter {
         };
         remember(session_id, acp_session_id);
         remember(acp_session_id, acp_session_id);
+        self.0.session_costs.borrow_mut().insert(acp_session_id.to_owned(), 0.0);
         Ok(acp_session_id.to_owned())
+    }
+
+    /// What the agent reported for this turn. Its provider is unknown, so a
+    /// missing amount is never estimated.
+    fn turn_usage(&self, session_id: &str, cost_before: Option<f64>, response: Option<&Value>) -> Option<AdapterUsage> {
+        let usage = response.and_then(|response| read_acp_usage(response.prop("usage"))).map(|read| read.usage);
+        // The reported cost is that of the whole session.
+        let cost = self.0.session_costs.borrow().get(session_id).copied();
+        match cost.zip(cost_before).filter(|(cost, before)| cost > before) {
+            Some((cost, before)) => Some(AdapterUsage { cost_usd: Some(cost - before), ..usage.unwrap_or_default() }),
+            None => usage,
+        }
     }
 
     async fn run_user_message(self, session_id: String, input: UserMessageInput) -> Res<AdapterResponse> {
@@ -754,6 +781,7 @@ impl CustomAcpAdapter {
             locale: input.locale,
             declined: Cell::new(false),
             tools: RefCell::default(),
+            cost_before: self.0.session_costs.borrow().get(&acp_session_id).copied(),
         });
         self.0.active_turns.borrow_mut().insert(acp_session_id.clone(), turn.clone());
 
@@ -778,6 +806,7 @@ impl CustomAcpAdapter {
             }
             _ => error,
         });
+        let usage = self.turn_usage(&acp_session_id, turn.cost_before, response.as_ref().ok());
         drop(listener);
         for tool_id in turn.tools.borrow().keys() {
             self.command_finished(&acp_session_id, tool_id);
@@ -788,7 +817,7 @@ impl CustomAcpAdapter {
                 turns.remove(&acp_session_id);
             }
         }
-        let response = response?;
+        let response = response.map_err(|error| with_failed_turn_usage(error, usage.as_ref()))?;
         let cancelled = response.str_prop("stopReason") == Some("cancelled");
         let text = turn.text.borrow().clone();
         if !aborted.get() && cancelled && turn.declined.get() {
@@ -797,11 +826,12 @@ impl CustomAcpAdapter {
             return Ok(AdapterResponse {
                 text: if trim(&text).is_empty() { note } else { format!("{}\n\n{note}", trim_end(&text)) },
                 session_id: Some(acp_session_id).filter(|id| *id != session_id),
+                usage,
                 ..AdapterResponse::default()
             });
         }
         if aborted.get() || cancelled {
-            return Err(turn_cancelled("Custom ACP turn cancelled."));
+            return Err(with_failed_turn_usage(turn_cancelled("Custom ACP turn cancelled."), usage.as_ref()));
         }
         let text = chosen(Some(&text)).or_else(|| response.str_prop("text")).map(trim).unwrap_or_default();
         Ok(AdapterResponse {
@@ -811,6 +841,7 @@ impl CustomAcpAdapter {
                 text.to_owned()
             },
             session_id: Some(acp_session_id).filter(|id| *id != session_id),
+            usage,
             ..AdapterResponse::default()
         })
     }

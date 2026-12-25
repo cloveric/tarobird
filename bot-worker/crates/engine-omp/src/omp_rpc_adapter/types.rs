@@ -15,7 +15,7 @@ use tb_js::timer::Timer;
 use tb_js::{AbortController, AbortSignal, Deferred, JsError, Promise, Res, Value};
 use tokio::time::Instant;
 
-use super::wire::{PriorEntries, Usage};
+use super::wire::PriorEntries;
 use crate::omp_bridge_host::{OmpBridgeConnection, OmpBridgeEndpoint};
 use crate::omp_rpc_client::OmpRpcClient;
 
@@ -150,7 +150,7 @@ pub struct ActiveOmpTurn {
     pub final_text: RefCell<Option<String>>,
     pub segment_final_text: RefCell<Option<String>>,
     pub command_outputs: RefCell<Vec<String>>,
-    pub usage: Cell<Option<Usage>>,
+    pub usage: RefCell<Option<AdapterUsage>>,
     pub settled: Cell<bool>,
     pub finalizing: Cell<bool>,
     pub aborting: Cell<bool>,
@@ -184,7 +184,7 @@ impl ActiveOmpTurn {
             final_text: RefCell::default(),
             segment_final_text: RefCell::default(),
             command_outputs: RefCell::default(),
-            usage: Cell::new(None),
+            usage: RefCell::default(),
             settled: Cell::new(false),
             finalizing: Cell::new(false),
             aborting: Cell::new(false),
@@ -228,10 +228,6 @@ impl ActiveOmpTurn {
     pub fn reject(&self, error: JsError) {
         self.cleanup_abort();
         self.done.reject(error);
-    }
-
-    pub fn adapter_usage(&self) -> Option<AdapterUsage> {
-        self.usage.get().map(Usage::adapter)
     }
 
     pub fn joined_command_output(&self) -> String {

@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 
 use tb_engine_api::{AdapterUsage, EngineStreamEvent, Locale, TextEvent, ToolProgress, ToolResult, ToolUse};
+use tb_engine_kit::adapter_usage::add_usage;
 use tb_engine_kit::turn_instructions::without_private_instructions;
 use tb_engine_kit::turn_retry::engine_retry_reason;
 use tb_js::json::{ValueExt, parse, stringify, to_text};
@@ -73,17 +74,19 @@ fn amount(value: Option<&Value>, key: &str) -> f64 {
 
 pub fn add_pi_usage(total: Option<AdapterUsage>, usage: Option<&Value>) -> Option<AdapterUsage> {
     let Some(usage) = usage.filter(|usage| usage.truthy()) else { return total };
-    let total = total.unwrap_or_default();
     let count = |key: &str| amount(Some(usage), key) as u64;
-    let cost_usd = total.cost_usd.unwrap_or(0.0) + amount(usage.prop("cost"), "total");
+    let cost = usage.prop("cost");
+    let free = || cost.is_some_and(|cost| cost.prop("totalFromProvider").is_some_and(ValueExt::truthy) && cost.f64_prop("total") == Some(0.0));
+    let cost_usd = Some(amount(cost, "total")).filter(|cost| *cost > 0.0 || free());
     // Same split as the Claude and DeepSeek adapters: `input_tokens` is uncached input, cache traffic is reported apart.
-    Some(AdapterUsage {
-        input_tokens: total.input_tokens + count("input"),
-        output_tokens: total.output_tokens + count("output"),
-        cached_tokens: Some(total.cached_tokens.unwrap_or(0) + count("cacheRead") + count("cacheWrite")),
-        cost_usd: (cost_usd > 0.0).then_some(cost_usd),
+    let reply = AdapterUsage {
+        input_tokens: count("input"),
+        output_tokens: count("output"),
+        cached_tokens: Some(count("cacheRead") + count("cacheWrite")),
+        cost_usd,
         ..AdapterUsage::default()
-    })
+    };
+    add_usage(total, Some(reply))
 }
 
 /// Cost and tokens per model across a whole session, the way Pi 1.5.2 groups

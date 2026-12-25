@@ -104,7 +104,7 @@ impl OmpRpcAdapter {
             turn.abort_scope.abort();
             turn.settled.set(true);
             worker.active_turn.take();
-            turn.reject(errors::with_failed_turn_usage((endings.turn)(&turn), turn.adapter_usage().as_ref()));
+            turn.reject(errors::with_failed_turn_usage((endings.turn)(&turn), turn.usage.borrow().as_ref()));
         }
         if let Some(watcher) = worker.unsettled_watcher() {
             watcher.settled.set(true);

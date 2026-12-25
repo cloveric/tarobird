@@ -176,7 +176,7 @@ impl OmpRpcAdapter {
         turn.settled.set(true);
         worker.release_turn(turn);
         worker.client.terminate();
-        turn.reject(errors::with_failed_turn_usage(error, turn.adapter_usage().as_ref()));
+        turn.reject(errors::with_failed_turn_usage(error, turn.usage.borrow().as_ref()));
     }
 
     pub(super) async fn run_user_message(self, session_id: String, input: UserMessageInput) -> Res<AdapterResponse> {
@@ -376,7 +376,7 @@ impl OmpRpcAdapter {
                     turn.settled.set(true);
                     self.drop_pending_steers(&turn, "turn_failed", None);
                     worker.release_turn(&turn);
-                    turn.reject(errors::with_failed_turn_usage(error, turn.adapter_usage().as_ref()));
+                    turn.reject(errors::with_failed_turn_usage(error, turn.usage.borrow().as_ref()));
                 }
             }
         }
@@ -568,7 +568,7 @@ impl OmpRpcAdapter {
             turn.settled.set(true);
             worker.release_turn(turn);
             worker.touch();
-            turn.reject(errors::with_failed_turn_usage(error, turn.adapter_usage().as_ref()));
+            turn.reject(errors::with_failed_turn_usage(error, turn.usage.borrow().as_ref()));
             return;
         }
 
@@ -581,8 +581,13 @@ impl OmpRpcAdapter {
         // Untrimmed text decides which one is shown, as long as nothing split the turn.
         let has_answer = if split { !answer.is_empty() } else { turn.final_text.borrow().is_some() || !turn.text.borrow().is_empty() };
         let text = if has_answer { answer.to_owned() } else { self.present_command_output(&turn.joined_command_output()) };
-        let response =
-            AdapterResponse { session_id: Some(worker.session_key.clone()), text, segment: split, usage: turn.adapter_usage(), ..AdapterResponse::default() };
+        let response = AdapterResponse {
+            session_id: Some(worker.session_key.clone()),
+            text,
+            segment: split,
+            usage: turn.usage.borrow().clone(),
+            ..AdapterResponse::default()
+        };
         tb_js::spawn(self.clone().finish_answered_turn(worker.clone(), turn.clone(), response));
     }
 

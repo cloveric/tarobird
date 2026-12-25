@@ -3,6 +3,7 @@
 use tb_engine_api::{AdapterUsage, FileChange, HistoryRejection, PlanStatus, ToolResult};
 use tb_engine_kit::Env;
 use tb_engine_kit::acp_connection::{REQUEST_ERROR, request_error_code};
+use tb_engine_kit::adapter_usage::read_acp_usage;
 use tb_engine_kit::opencode_config::opencode_config_rules;
 use tb_engine_kit::recorded_diff::{RECORDED_DIFF_MAX_CHARS, unified_patch_from_texts};
 use tb_js::json::{Map, ValueExt};
@@ -226,21 +227,8 @@ pub fn extract_location_path(locations: Option<&Value>) -> Option<String> {
 }
 
 pub fn extract_tool_usage(raw: Option<&Value>) -> Option<AdapterUsage> {
-    let usage = raw.filter(|raw| raw.is_object())?;
-    let tokens = |key: &str| usage.f64_prop(key).filter(|count| count.is_finite());
-    let input_tokens = tokens("inputTokens").unwrap_or(0.0);
-    let output_tokens = tokens("outputTokens").unwrap_or(0.0);
-    let cached_tokens = tokens("cachedReadTokens").or_else(|| tokens("cachedTokens")).filter(|count| *count > 0.0);
-    if input_tokens <= 0.0 && output_tokens <= 0.0 && cached_tokens.is_none() {
-        return None;
-    }
-    Some(AdapterUsage {
-        input_tokens: input_tokens as u64,
-        output_tokens: output_tokens as u64,
-        cached_tokens: cached_tokens.map(|count| count as u64),
-        cost_usd: None,
-        ..AdapterUsage::default()
-    })
+    let usage = read_acp_usage(raw)?.usage;
+    (usage.input_tokens + usage.output_tokens + usage.cached_tokens.unwrap_or(0) > 0).then_some(usage)
 }
 
 /// Only the first 4096 bytes are looked at, and a character cut off there

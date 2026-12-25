@@ -143,7 +143,7 @@ impl Native {
         self.add(&answer, &json!({ "role": "assistant", "content": [{ "type": "text", "text": "Aligned reply." }] }));
         omp.send(json!({ "type": "message_end", "messageId": "m-p", "message": {
             "role": "assistant", "content": [{ "type": "text", "text": "Aligned reply." }], "stopReason": "stop",
-            "usage": { "input": 500, "output": 120, "cacheRead": 80, "cost": { "total": 0.0125 } },
+            "usage": { "input": 500, "output": 120, "cacheRead": 80, "cacheWrite": 10, "cost": { "total": 0.0125 } },
         } }));
         omp.finish(&cmd, true);
         omp.send(json!({ "type": "session_settled" }));
@@ -203,7 +203,7 @@ fn aligns_with_the_other_engines() {
         assert_eq!(result.text, "Aligned reply.");
         assert_eq!(
             result.usage,
-            Some(AdapterUsage { input_tokens: 500, output_tokens: 120, cached_tokens: Some(80), cost_usd: Some(0.0125), ..AdapterUsage::default() })
+            Some(AdapterUsage { input_tokens: 500, output_tokens: 120, cached_tokens: Some(90), cost_usd: Some(0.0125), ..AdapterUsage::default() })
         );
         let received = omp.received();
         let find = |wanted: &str| received.iter().find(|cmd| kind(cmd) == wanted).unwrap_or_else(|| panic!("no {wanted}")).clone();

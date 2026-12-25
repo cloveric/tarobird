@@ -62,44 +62,23 @@ pub fn extract_message_text(message: &Value) -> String {
     }
 }
 
-/// Tokens and cost as OMP counts them.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Usage {
-    pub input_tokens: f64,
-    pub output_tokens: f64,
-    pub cached_tokens: f64,
-    pub cost_usd: f64,
-}
-
-impl Usage {
-    pub fn add(&mut self, other: Self) {
-        self.input_tokens += other.input_tokens;
-        self.output_tokens += other.output_tokens;
-        self.cached_tokens += other.cached_tokens;
-        self.cost_usd += other.cost_usd;
-    }
-
-    pub fn adapter(self) -> AdapterUsage {
-        AdapterUsage {
-            input_tokens: self.input_tokens as u64,
-            output_tokens: self.output_tokens as u64,
-            cached_tokens: (self.cached_tokens > 0.0).then_some(self.cached_tokens as u64),
-            cost_usd: (self.cost_usd > 0.0).then_some(self.cost_usd),
-            ..AdapterUsage::default()
-        }
-    }
-}
-
-pub fn extract_message_usage(message: &Value) -> Option<Usage> {
+pub fn extract_message_usage(message: &Value) -> Option<AdapterUsage> {
     let usage = message.prop("usage").filter(|usage| usage.is_object())?;
     let number = |keys: [&str; 2]| keys.iter().find_map(|key| usage.f64_prop(key)).unwrap_or(0.0);
-    let found = Usage {
-        input_tokens: number(["input", "inputTokens"]),
-        output_tokens: number(["output", "outputTokens"]),
-        cached_tokens: number(["cacheRead", "cachedTokens"]),
-        cost_usd: usage.prop("cost").and_then(|cost| cost.f64_prop("total")).or_else(|| usage.f64_prop("costUsd")).unwrap_or(0.0),
-    };
-    (found != Usage::default()).then_some(found)
+    let cache = [usage.f64_prop("cacheRead"), usage.f64_prop("cacheWrite")];
+    let cached = if cache == [None; 2] { usage.f64_prop("cachedTokens").unwrap_or(0.0) } else { cache.iter().flatten().sum() };
+    let (input, output) = (number(["input", "inputTokens"]), number(["output", "outputTokens"]));
+    let cost = usage.prop("cost").and_then(|cost| cost.f64_prop("total")).or_else(|| usage.f64_prop("costUsd")).unwrap_or(0.0);
+    if [input, output, cached, cost] == [0.0; 4] {
+        return None;
+    }
+    Some(AdapterUsage {
+        input_tokens: input as u64,
+        output_tokens: output as u64,
+        cached_tokens: (cached > 0.0).then_some(cached as u64),
+        cost_usd: (cost > 0.0).then_some(cost),
+        ..AdapterUsage::default()
+    })
 }
 
 fn is_dropped_goal_status(raw: &str) -> bool {
