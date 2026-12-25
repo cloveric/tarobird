@@ -27,6 +27,8 @@ import {
   type DeepSeekHarnessProtocolHandlers,
   type DeepSeekHarnessServerRequest,
 } from "../src/codex/deepseek-harness-protocol.js";
+import { DeepSeekHarnessExitedError } from "../src/codex/deepseek-harness-failure.js";
+import { renderCoreUserFacingError } from "../src/core/errors.js";
 
 type GatewayCall = { method: string; payload: unknown };
 type GatewayResponse = unknown | ((payload: unknown) => unknown | Promise<unknown>);
@@ -4543,6 +4545,48 @@ describe("DeepSeekHarnessAdapter", () => {
     gateway.emitSessionEvent(sessionId, "turn/start", { turn: 2 }, 3);
     gateway.emitSessionEvent(sessionId, "turn/end", { turn: 2, reason: completedReason() }, 4);
     await expect(next).resolves.toMatchObject({ sessionId });
+    await adapter.destroy();
+  });
+
+  it("tells at once that the engine died, without waiting for the next one", async () => {
+    const { adapter, gateway } = createAdapter();
+    const { sessionId } = await adapter.createSession(23);
+    const events: EngineStreamEvent[] = [];
+    const turn = adapter.sendUserMessage(sessionId, { text: "run the long job", files: [], onEngineEvent: event => { events.push(event); } });
+    void turn.catch(() => {});
+    await waitForCall(gateway, "session.prompt", 1);
+    await gateway.emitSessionEvent(sessionId, "turn/start", { turn: 1 }, 1);
+    await gateway.emitMux({ type: "session/jobs", sessionId, jobs: [{ id: "job-1", kind: "shell", label: "long command", status: "running", startedAt: Date.now() }] });
+    await gateway.emitSessionEvent(sessionId, "tool/call", { turn: 1, step: 1, callId: "call-1", name: "bash", arguments: {} }, 2);
+
+    await gateway.handlers?.onDisconnect?.(new DeepSeekHarnessExitedError("DeepSeek Harness exited unexpectedly (code=null, signal=SIGKILL)"));
+    const error = await turn.catch(error => error);
+    expect(error).toMatchObject({ name: "EngineIncompleteResponseError", reason: "interrupted" });
+    expect(renderCoreUserFacingError(error, "engine", "zh")).toContain("引擎提前结束了本轮");
+    expect(events.filter(event => event.type === "background_task_finished")).toMatchObject([{ taskId: "job-1", status: "failed" }]);
+
+    // The next message waits for the new engine. What that one wrote about the lost turn is not taken for its own.
+    const next = adapter.sendUserMessage(sessionId, { text: "again", files: [] });
+    gateway.responses.set("session.history", { events: [{ event: { type: "turn/end", seq: 3, data: { turn: 1, reason: { kind: "interrupted" } } } }], hasMore: false, projections: { asOfSeq: 3, values: {} } });
+    await gateway.handlers?.onReconnect?.({ reason: "host-restart" });
+    expect(gateway.calls.some(call => call.method === "session.history")).toBe(true);
+    await waitForCall(gateway, "session.prompt", 2);
+    await gateway.emitSessionEvent(sessionId, "turn/start", { turn: 2 }, 4);
+    await gateway.emitSessionEvent(sessionId, "turn/end", { turn: 2, reason: completedReason() }, 5);
+    await expect(next).resolves.toMatchObject({ sessionId });
+    expect(events.filter(event => event.type === "background_task_finished")).toHaveLength(1);
+    await adapter.destroy();
+  });
+
+  it("keeps the end of a turn that the engine still sent before it died", async () => {
+    const { adapter, gateway } = createAdapter();
+    const { sessionId } = await adapter.createSession(24);
+    const turn = adapter.sendUserMessage(sessionId, { text: "quick", files: [] });
+    await waitForCall(gateway, "session.prompt", 1);
+    void gateway.emitSessionEvent(sessionId, "turn/start", { turn: 1 }, 1);
+    void gateway.emitSessionEvent(sessionId, "turn/end", { turn: 1, reason: completedReason() }, 2);
+    await gateway.handlers?.onDisconnect?.(new DeepSeekHarnessExitedError("DeepSeek Harness exited unexpectedly (code=1, signal=none)"));
+    await expect(turn).resolves.toMatchObject({ sessionId });
     await adapter.destroy();
   });
 

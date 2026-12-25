@@ -24,6 +24,7 @@ import { DeepSeekAppTools, type DeepSeekAppToolBinding } from "./deepseek-app-to
 import type { DeepSeekConfigSource } from "../state/deepseek-config-source.js";
 import { DeepSeekDesktopSourceError } from "../runtime/deepseek-config-source.js";
 import { prepareDeepSeekHarnessPrivateProfile } from "./deepseek-harness-profile.js";
+import { DeepSeekHarnessExitedError } from "./deepseek-harness-failure.js";
 
 import {
   DeepSeekHarnessProtocolClient,
@@ -320,7 +321,7 @@ export class DeepSeekHarnessHost {
       void this.handleRuntimeFailure(
         generation,
         child,
-        new Error(
+        new DeepSeekHarnessExitedError(
           `DeepSeek Harness exited unexpectedly (code=${code ?? "null"}, signal=${signal ?? "none"})`,
         ),
         false,

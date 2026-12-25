@@ -257,6 +257,8 @@ struct Adapter {
     /// The last frame of each session still being handled.
     event_chains: RefCell<HashMap<String, Promise<()>>>,
     buffered_frames: RefCell<Vec<ServerRequest>>,
+    /// Their turns failed when the engine died; what it still wrote about them is read once it is back.
+    lost_sessions: RefCell<IndexSet<String>>,
     /// Which field name for attachments this harness takes, once known.
     command_attachment_field: Cell<Option<&'static str>>,
     harness_users: Cell<usize>,
@@ -322,6 +324,7 @@ impl DeepSeekHarnessAdapter {
             budget_pauses: RefCell::default(),
             event_chains: RefCell::default(),
             buffered_frames: RefCell::default(),
+            lost_sessions: RefCell::default(),
             command_attachment_field: Cell::new(None),
             harness_users: Cell::new(0),
             idle_epoch: Cell::new(0),

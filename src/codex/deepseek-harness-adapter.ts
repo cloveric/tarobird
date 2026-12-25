@@ -6,7 +6,7 @@ import { wholeFilePatch } from "../core/recorded-diff.js";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readSync } from "node:fs";
 import { homedir } from "node:os";
-import { EngineCancellationUnconfirmedError, EngineStopTooLateError, EngineSteeringRejectedError, withFailedTurnUsage } from "./adapter.js";
+import { EngineCancellationUnconfirmedError, EngineIncompleteResponseError, EngineStopTooLateError, EngineSteeringRejectedError, withFailedTurnUsage } from "./adapter.js";
 import { EngineRetryableError, type EngineRetryReason } from "./turn-retry.js";
 import { hostT } from "../locales/index.js";
 import { deepseekGoalUsageSchema } from "./deepseek-goal-usage.js";
@@ -52,7 +52,7 @@ import { DEFAULT_APPROVAL_MODE, normalizeApprovalMode } from "../state/approval-
 import { readValidatedConfigFile, resolveEngineOverride, type EngineOverride } from "../state/instance-config.js";
 import { detectImageMediaTypeFromFile, normalizeImageFileName } from "../runtime/image-media.js";
 import { renderPrivateTurnInstructions } from "./turn-instructions.js";
-import { DeepSeekHarnessRunFailure, safeDeepSeekFailureMessage } from "./deepseek-harness-failure.js";
+import { DeepSeekHarnessExitedError, DeepSeekHarnessRunFailure, safeDeepSeekFailureMessage } from "./deepseek-harness-failure.js";
 import type { DeepSeekAppToolBinding } from "./deepseek-app-tools.js";
 
 export const DEEPSEEK_HARNESS_TURN_TIMEOUT_MS = 6 * 60 * 60_000;
@@ -416,6 +416,8 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
   private goalStateWriteChain: Promise<void> = Promise.resolve();
   private transportRecoveryBarrier: TransportRecoveryBarrier | undefined;
   private recoveringTransport = false;
+  /** Their turns failed when the engine died; what it still wrote about them is read once it is back. */
+  private readonly lostSessions = new Set<string>();
   private destroyed = false;
 
   private readonly searchMcpEnabled: boolean;
@@ -1490,9 +1492,10 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     this.connectPromise ??= this.gateway.connect({
       onMuxFrame: (frame) => this.enqueueFrame(frame),
       onHostFrame: (frame) => this.enqueueFrame(frame),
-      onDisconnect: () => {
+      onDisconnect: (error) => {
         this.cancelIdleCheck();
         this.beginTransportRecovery();
+        if (error instanceof DeepSeekHarnessExitedError) void this.loseRunningWork();
       },
       onReconnect: (info) => this.recoverTransport(info).finally(() => this.scheduleIdleCheck()),
     }).then(() => {
@@ -4909,6 +4912,22 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     };
   }
 
+  /** The engine died with all that ran in it. The next engine can take long to start, so this is told at once.
+   * What the engine had sent is read first, because it may hold the end of a turn. */
+  private async loseRunningWork(): Promise<void> {
+    const turns = [...this.pendingTurns], recovery = this.transportRecoveryBarrier;
+    await Promise.all(this.eventChains.values());
+    if (this.transportRecoveryBarrier !== recovery) return;
+    await this.closeProcessLocalJobsAfterHostRestart();
+    await this.closeProcessLocalSubagentsAfterHostRestart();
+    for (const [sessionId, pending] of turns) {
+      if (pending.settled || pending.settling) continue;
+      if (pending.turnsEnded.size > 0 && pending.activeTurns.size === 0) { this.maybeSettleCompleted(pending); continue; }
+      this.lostSessions.add(sessionId);
+      this.settleFailure(pending, new EngineIncompleteResponseError("DeepSeek Harness exited before the turn finished", "interrupted"));
+    }
+  }
+
   private async recoverTransport(info: DeepSeekHarnessReconnectInfo): Promise<void> {
     const barrier = this.beginTransportRecovery();
     // Turns that were in flight when the host process died. Replay settles the
@@ -4964,38 +4983,34 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
   }
 
   private async closeProcessLocalJobsAfterHostRestart(): Promise<void> {
-    const sessions = [...this.jobsBySession.entries()];
+    const sessions = [...this.jobsBySession].map(([sessionId, jobs]) => [sessionId, jobs, this.jobOwnersBySession.get(sessionId)] as const);
+    this.jobsBySession.clear();
+    this.jobOwnersBySession.clear();
     for (const sessionId of [...this.backgroundTurns.keys()]) await this.finishBackgroundTurn(sessionId, "lost");
-    try {
-      for (const [sessionId, jobs] of sessions) {
-        const owners = this.jobOwnersBySession.get(sessionId);
-        for (const job of jobs.values()) {
-          const owner = owners?.get(job.id);
-          if (!owner || !isLiveJob(job) || job.callId) {
-            continue;
+    for (const [sessionId, jobs, owners] of sessions) {
+      for (const job of jobs.values()) {
+        const owner = owners?.get(job.id);
+        if (!owner || !isLiveJob(job) || job.callId) {
+          continue;
+        }
+        try {
+          await this.emitBackgroundJobFinished(sessionId, owner, {
+            ...job,
+            status: "failed",
+            detail: "DeepSeek Harness restarted before the background job reported completion",
+            finishedAt: Date.now(),
+          });
+        } catch (error) {
+          const pending = this.pendingForClaim(sessionId, owner);
+          if (pending) {
+            this.settleFailure(pending, error);
           }
-          try {
-            await this.emitBackgroundJobFinished(sessionId, owner, {
-              ...job,
-              status: "failed",
-              detail: "DeepSeek Harness restarted before the background job reported completion",
-              finishedAt: Date.now(),
-            });
-          } catch (error) {
-            const pending = this.pendingForClaim(sessionId, owner);
-            if (pending) {
-              this.settleFailure(pending, error);
-            }
-            const watcher = this.watcherForClaim(sessionId, owner);
-            if (watcher) {
-              this.rejectGoalWatcher(watcher, error);
-            }
+          const watcher = this.watcherForClaim(sessionId, owner);
+          if (watcher) {
+            this.rejectGoalWatcher(watcher, error);
           }
         }
       }
-    } finally {
-      this.jobsBySession.clear();
-      this.jobOwnersBySession.clear();
     }
   }
 
@@ -5052,8 +5067,10 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       ...this.pendingTurns.keys(),
       ...this.goalWatchers.keys(),
       ...this.backgroundTurns.keys(),
+      ...this.lostSessions,
       ...[...this.jobsBySession].filter(([, jobs]) => [...jobs.values()].some((job) => job.logged && isLiveJob(job))).map(([sessionId]) => sessionId),
     ]);
+    this.lostSessions.clear();
     for (const sessionId of sessionIds) {
       try {
         const events = await this.readHistorySince(

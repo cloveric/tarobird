@@ -373,22 +373,23 @@ impl Adapter {
     }
 
     pub(super) async fn close_process_local_jobs_after_host_restart(&self) {
+        let (sessions, owners) = (self.jobs.take(), self.job_owners.take());
         let background: Vec<_> = self.background_turns.borrow().keys().cloned().collect();
         for session_id in background {
             self.finish_background_turn(&session_id, BackgroundEnd::Lost).await;
         }
-        let sessions: Vec<_> = self.jobs.borrow().iter().map(|(id, jobs)| (id.clone(), jobs.values().cloned().collect::<Vec<_>>())).collect();
         for (session_id, jobs) in sessions {
-            for job in jobs {
-                let Some(owner) = self.job_owner(&session_id, &job.id).filter(|_| job.is_live() && job.call_id.is_none()) else { continue };
+            for job in jobs.into_values() {
+                let owner = owners.get(&session_id).and_then(|owners| owners.get(&job.id));
+                let Some(owner) = owner.filter(|_| job.is_live() && job.call_id.is_none()) else { continue };
                 let lost = Job {
                     status: "failed".to_owned(),
                     detail: Some("DeepSeek Harness restarted before the background job reported completion".to_owned()),
                     finished_at: Some(now_ms() as f64),
                     ..(*job).clone()
                 };
-                if let Err(error) = self.emit_background_job_finished(&session_id, &owner, &lost).await {
-                    match self.target_for_claim(&session_id, &owner) {
+                if let Err(error) = self.emit_background_job_finished(&session_id, owner, &lost).await {
+                    match self.target_for_claim(&session_id, owner) {
                         Some(Target::Turn(pending)) => self.settle_failure(&pending, error),
                         Some(Target::Goal(watcher)) => self.reject_goal_watcher(&watcher, error),
                         None => {}
@@ -396,6 +397,5 @@ impl Adapter {
                 }
             }
         }
-        drop((self.jobs.take(), self.job_owners.take()));
     }
 }

@@ -28,6 +28,7 @@ use tb_js::{AbortSignal, JsError, Promise, Res, Value, bail};
 use crate::deepseek_app_tools::{
     DeepSeekAppToolBinding, DeepSeekAppTools, DeepSeekBudgetPause, DeepSeekPromptSteer, DeepSeekPromptStop, DeepSeekSteerInput, GoalRef,
 };
+use crate::deepseek_harness_failure::EXITED_ERROR;
 use crate::deepseek_harness_protocol::{DeepSeekHarnessProtocolClient, HistoryPage, ProtocolHandlers, ProtocolOptions, Receipt, ReconnectReason, ReplyError};
 use crate::deepseek_office_fonts::read_deep_seek_office_config;
 use crate::deepseek_parent_guard::deepseek_parent_guard_environment;
@@ -429,7 +430,7 @@ impl Host {
             }
             let code = code.map_or("null".to_owned(), |code| code.to_string());
             let signal = signal.map_or("none", Signal::name);
-            let failure = JsError::new(format!("DeepSeek Harness exited unexpectedly (code={code}, signal={signal})"));
+            let failure = JsError::class(&[EXITED_ERROR], format!("DeepSeek Harness exited unexpectedly (code={code}, signal={signal})"));
             tb_js::spawn(host.handle_runtime_failure(generation, source.clone(), failure, false));
         });
 
