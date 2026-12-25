@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -69,6 +70,16 @@ describe.skipIf(process.platform === "win32")("native Bot worker", () => {
     const exit = new Promise(resolve => child.once("exit", resolve));
     child.disconnect();
     expect(await exit).toBe(0);
+  });
+  it("gives every worker a process group of its own", async () => {
+    const stateDir = path.join(root, "bot"); await mkdir(stateDir);
+    await writeFile(path.join(stateDir, "config.json"), "{}"); await writeFile(path.join(stateDir, "gateway.key"), "synthetic");
+    const env = { PATH: process.env.PATH }, args = ["gateway", "run", "--state-dir", stateDir, "--bot-id", "client_a", "--hub-url", "ws://127.0.0.1:9"];
+    for (const child of [start(), startWorker({ entrypoint: path.resolve("tests/fixtures/idle-worker.mjs"), args, env })]) {
+      const exit = new Promise(resolve => child.once("exit", resolve));
+      expect(Number(execFileSync("ps", ["-o", "pgid=", "-p", String(child.pid)], { encoding: "utf8" }))).toBe(child.pid);
+      child.kill("SIGKILL"); await exit;
+    }
   });
   it("reports a program that cannot be started", async () => {
     const child = startWorker({ entrypoint: node, nativeWorker: path.join(root, "absent"), args: [], env: {} });
@@ -150,6 +161,29 @@ describe.skipIf(process.platform === "win32")("Bots on the native worker", () =>
     await bots.close();
     expect(bots.shutdownComplete).toBe(true);
   }, 30_000);
+  it("ends the engine of a killed worker and leaves background work of a stopped one alone", async () => {
+    const bots = open("engine"), bot = await bots.create("owner", spec), started: number[] = [];
+    const engines = async (count: number) => { await vi.waitFor(async () => {
+      const pids = (await readFile(path.join(root, "bots", bot.id, "native-engine.log"), "utf8")).split("\n").filter(Boolean).map(Number);
+      expect(pids).toHaveLength(count); started.splice(0, count, ...pids);
+    }, 15_000); return started.slice(-2); };
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    try {
+      const [first] = [await engines(2)];
+      expect(first.map(alive)).toEqual([true, true]);
+      process.kill(bots.childPids().get(bot.id)!, "SIGKILL");
+      await vi.waitFor(() => expect(first.map(alive)).toEqual([false, false]), 10_000);
+      const second = await engines(4);
+      await vi.waitFor(async () => expect(await online()).toBe(true), 10_000);
+      expect(await bots.restart(bot.id, "restart_once")).toMatchObject({ ok: true });
+      const third = await engines(6);
+      expect([...second, ...third].map(alive)).toEqual([true, true, true, true]);
+      // A worker killed while the Hub closes is cleaned up before the Hub ends.
+      process.kill(bots.childPids().get(bot.id)!, "SIGKILL");
+      await bots.close();
+      expect([...second, ...third].map(alive)).toEqual([true, true, false, false]);
+    } finally { for (const pid of started) if (alive(pid)) process.kill(pid, "SIGKILL"); }
+  }, 60_000);
   it("goes back to the Node worker during a CLI update as well", async () => {
     const bots = open("unsupported", native, true), id = `client_${createHash("sha256").update(`owner:${spec.requestId}`).digest("hex").slice(0, 24)}`;
     (bots as unknown as { cliUpdateRespawn: Map<string, string | null> }).cliUpdateRespawn.set(id, null);

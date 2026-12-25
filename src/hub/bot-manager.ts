@@ -51,7 +51,7 @@ import { appendServiceLifecycleEventSync } from "../runtime/service-lifecycle-lo
 import { GatewayReceipts } from "../gateway/receipts.js";
 import { drainCancelledSchema, drainStatusReceiptSchema, manualRestartCapabilitySchema, manualRestartReceiptSchema, restartQueuedSchema, workerCliBindingSchema, workerCliNotReadySchema, type DrainBlocker, type ManualRestartReceipt, type ManualRestartRequest } from "../gateway/control.js";
 import type { BotRestartStatus } from "../client-protocol/bot-restart.js";
-import { bringsNativeWorker, chosenWorker, findNativeWorker, isTransientSpawnError, NATIVE_WORKER_LOCKED, NATIVE_WORKER_UNSUPPORTED, startWorker } from "./worker-process.js";
+import { bringsNativeWorker, chosenWorker, endWorkerLeftovers, findNativeWorker, isTransientSpawnError, NATIVE_WORKER_LOCKED, NATIVE_WORKER_UNSUPPORTED, startWorker } from "./worker-process.js";
 
 export { createBotSchema, type CreateBotInput, type BotCatalog } from "../client-protocol/bots.js";
 type Managed = { bot_id: string; owner_id: string; request_id: string; specification_json: string };
@@ -137,6 +137,8 @@ export class BotManager {
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private tail: Promise<unknown> = Promise.resolve();
   private stopping = false;
+  /** Clean-ups after workers that were killed or crashed. */
+  private leftovers = new Set<Promise<void>>();
   private creationAdmission = new AbortController();
   private draining = false;
   private drainTail: Promise<void> = Promise.resolve();
@@ -778,6 +780,10 @@ export class BotManager {
       }
       this.restartAdmissionPaused.delete(child);
       this.children.delete(botId);
+      if (code !== 0 && code !== 75) {
+        const ended = endWorkerLeftovers(child.pid);
+        this.leftovers.add(ended); void ended.then(() => this.leftovers.delete(ended));
+      }
       if (this.stopping || this.deleted.has(botId)) return;
       const wasCliNotReady = this.cliNotReadyChildren.has(child);
       const cliRespawnPending = wasCliNotReady
@@ -1233,6 +1239,7 @@ export class BotManager {
       if (child.connected) { try { child.send({ type: "shutdown.now" }, () => {}); } catch { /* watchdog owns escalation */ } }
       else if (process.platform !== "win32") { try { child.kill("SIGTERM"); } catch { /* watchdog owns escalation */ } }
     })));
+    await Promise.all([...this.leftovers]);
     await Promise.allSettled([...this.restartTasks]);
   }
 
