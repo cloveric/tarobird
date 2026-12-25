@@ -37,7 +37,7 @@ async function during(kind: "node" | "native", name: string, act: (bot: LiveBot)
 await Promise.all(kinds.flatMap(kind => [
   during(kind, "killed", bot => { bot.child.kill("SIGKILL"); }),
   during(kind, "terminated", bot => { bot.child.kill("SIGTERM"); }),
-  during(kind, "its Hub is gone", bot => { bot.child.disconnect(); }),
+  during(kind, "its Hub is gone", bot => { bot.child.stderr!.destroy(); bot.cut(); bot.child.disconnect(); }),
   during(kind, "told to stop", bot => { bot.child.send({ type: "shutdown.now" } as never); }),
 ]));
 process.exit(0);

@@ -39,6 +39,6 @@ fn main() {
 }
 
 fn fail(message: &str) -> ! {
-    eprintln!("{message}");
+    tb_js::warn!("{message}");
     exit(1)
 }

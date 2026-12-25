@@ -288,7 +288,7 @@ async fn run_gateway_worker(arguments: Arguments, streams: Option<ControlStreams
     if let Err(error) = &result
         && error.message().starts_with("Instance lock already held")
     {
-        eprintln!("{}", error.message());
+        warn!("{}", error.message());
         return Ok(LOCKED);
     }
     result?;

@@ -35,6 +35,10 @@ const ordered = (messages: Message[]) => {
   return messages.map((message, index) => ({ message, key: `${key(message)} ${String(index).padStart(5, "0")}` })).toSorted((a, b) => a.key < b.key ? -1 : 1).map(entry => entry.message);
 };
 /** All inputs of every Bot are answered and handled. */
+/** A worker joins the Bus after it is online; a slow computer shows the time between. */
+const onBus = (bot: LiveBot, ...ids: string[]) => until("the Bots on the bus", () => {
+  try { const { instances } = JSON.parse(readFileSync(path.join(path.dirname(bot.stateDir), ".bus-registry.json"), "utf8")); return ids.every(id => id in instances); } catch { return false; }
+}, 30_000);
 async function quiet(bot: LiveBot, timeout = 30_000): Promise<void> {
   const bots = [bot, ...bot.others];
   const busy = async () => {
@@ -291,7 +295,7 @@ const together: Scenario[] = [
   } },
   { name: "bus-commands", config: busBots, async run(bot, note) {
     const [beta, gamma] = await Promise.all([bot.join("beta", { config: busBots }), bot.join("gamma", { config: busBots })]);
-    await beta!.ready(); await gamma!.ready();
+    await beta!.ready(); await gamma!.ready(); await onBus(bot, "alpha", "beta", "gamma");
     beta!.script([{ when: "fails", steps: [{ act: "fail" }] }, { when: "slowly", steps: [{ hold: "never" }] }, { steps: [{ say: "Beta was here." }] }]);
     gamma!.script([{ when: "Beta was here", steps: [{ say: "Gamma agrees." }] }, { steps: [{ say: "Gamma was here." }] }]);
     const chat = await bot.chat("Main");
@@ -308,7 +312,7 @@ const together: Scenario[] = [
   } },
   { name: "bus-configured", config: { bus: { peers: ["beta", "gamma"], secret: "fixture-".repeat(4), parallel: ["beta", "gamma"], chain: ["beta", "gamma"], verifier: "gamma" } }, async run(bot, note) {
     const [beta, gamma] = await Promise.all([bot.join("beta", { config: busBots }), bot.join("gamma", { config: busBots })]);
-    await beta!.ready(); await gamma!.ready();
+    await beta!.ready(); await gamma!.ready(); await onBus(bot, "alpha", "beta", "gamma");
     beta!.script([{ steps: [{ say: "Beta was here." }] }]);
     gamma!.script([{ when: "Beta was here", steps: [{ say: "Gamma agrees." }] }, { steps: [{ say: "Gamma was here." }] }]);
     const chat = await bot.chat("Main");
@@ -1174,6 +1178,13 @@ const lifecycle: Scenario[] = [
     const chat = await bot.chat("Control"); bot.script(paused);
     await bot.send(chat, "Long work"); await said(bot, chat, "Working on it");
     bot.child.disconnect(); note("exit", await ended(bot));
+    await again(bot); await quiet(bot); note("after", await bot.messages(chat));
+  } },
+  // A killed Hub also takes the reader of the log and the connection with it.
+  { name: "hub-killed", async run(bot, note) {
+    const chat = await bot.chat("Control"); bot.script(paused);
+    await bot.send(chat, "Long work"); await said(bot, chat, "Working on it");
+    bot.child.stderr!.destroy(); bot.child.stdout?.destroy(); bot.cut(); bot.child.disconnect(); note("exit", await ended(bot));
     await again(bot); await quiet(bot); note("after", await bot.messages(chat));
   } },
   { name: "signals", async run(bot, note) {

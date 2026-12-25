@@ -34,8 +34,36 @@ pub use regex::Regex;
 pub use serde;
 
 /// Process log. The parent keeps a redacted tail of stderr; stdout carries the
-/// control channel and must never receive text.
+/// control channel and must never receive text. Like `console.error` this never
+/// fails: `eprintln!` would panic once the Hub that read the log is gone, and
+/// the worker could no longer stop its engines.
 #[macro_export]
 macro_rules! warn {
-    ($($arg:tt)*) => { eprintln!($($arg)*) };
+    ($($arg:tt)*) => { $crate::log_line(&mut ::std::io::stderr(), ::std::format_args!($($arg)*)) };
+}
+
+#[doc(hidden)]
+pub fn log_line(log: &mut dyn std::io::Write, text: std::fmt::Arguments<'_>) {
+    let _ = log.write_all(format!("{text}\n").as_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    struct Closed;
+    impl std::io::Write for Closed {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_log_without_a_reader_ends_nothing() {
+        super::log_line(&mut Closed, format_args!("{} lines", 2));
+        let mut log = Vec::new();
+        super::log_line(&mut log, format_args!("{} lines", 2));
+        assert_eq!(log, b"2 lines\n");
+    }
 }
