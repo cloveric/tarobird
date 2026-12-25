@@ -763,7 +763,7 @@ describe("handleLocalEngineTelegramCommand", () => {
   });
 
 
-  it("rethrows auth failures during /compact so outer retry can handle them", async () => {
+  it("tells the person to sign in when /compact fails without a sign-in", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "telegram-engine-commands-"));
     const api = {
       sendMessage: vi.fn().mockResolvedValue({ message_id: 11 }),
@@ -791,11 +791,12 @@ describe("handleLocalEngineTelegramCommand", () => {
         },
         sessionStore,
         updateInstanceConfig: vi.fn(),
-      })).rejects.toBe(authError);
+      })).resolves.toBe(true);
 
       expect(sessionStore.removeByChatId).not.toHaveBeenCalled();
-      expect(api.sendMessage).toHaveBeenCalledTimes(1);
+      expect(api.sendMessage).toHaveBeenCalledTimes(2);
       expect(api.sendMessage).toHaveBeenCalledWith(123, "Compacting session context...");
+      expect(api.sendMessage).toHaveBeenLastCalledWith(123, expect.stringContaining("Error: engine sign-in is missing or expired."));
     } finally {
       await removeTempRoot(root);
     }
