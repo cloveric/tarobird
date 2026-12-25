@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { NativeAppPipe } from "./native-app-pipe.js";
 import { deepseekGoalUsageDefinition } from "./deepseek-goal-usage.js";
+import { deepseekLoggedRoute, deepseekTitleRequestSchema, writeDeepSeekTitle, type DeepSeekLlm } from "./deepseek-title.js";
 
 export const name = "tarocub-native-app-tools";
 export const inject = ["tools", "agents", "sessionProjections"];
@@ -19,6 +20,7 @@ type ClaimedInput = { agent: Agent; message: InboxMessage; turn: number };
 type Services = {
   sessions: { list(): { id: string; seq: number }[] };
   sessionPersistence: { flush(): Promise<void> };
+  llm: DeepSeekLlm;
   jobs: { list(id?: string): { status: string }[] };
   schedule: { list(filter: { active: true; limit: number }): Promise<{ total: number }> };
   fileUploads: { retirePrompt(agent: Agent, rpcId: string): void };
@@ -295,6 +297,13 @@ function connectReadyDeepSeekAppPlugin(ctx: Context, input: Readable, output: Wr
   const cleanup = () => { if (closed) return; closed = true; releaseCreated?.(); releaseErrors?.(); releaseClaimed?.(); releasePreStep?.(); releaseEvents?.(); for (const bound of steering.values()) bound.cleanup(); for (const unregister of registrations) unregister(); };
   const pipe = new NativeAppPipe(input, output, async (method, payload, signal) => {
     if (method === "check-idle") return checkIdle(ctx, signal);
+    if (method === "write-title") {
+      const p = deepseekTitleRequestSchema.parse(payload);
+      // Read the loaded conversation's model only. A stored one is not activated for a title.
+      const agent = ctx.agents.get(p.sessionId);
+      const route = (agent && deepseekLoggedRoute(agent.session.snapshotEvents())) ?? p.route;
+      return writeDeepSeekTitle(ctx.get?.("llm"), { text: p.text, route }, signal);
+    }
     if (method === "pause-goal-budget") {
       const p = goalBudgetPauseSchema.parse(payload); signal.throwIfAborted();
       const agent = ctx.agents.get(p.sessionId), goals = ctx.get?.("goals");

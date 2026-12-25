@@ -1,6 +1,7 @@
 import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import type { AppPlatformTools } from "./adapter.js";
+import { deepseekTitleReplySchema, type DeepSeekTitleReply, type DeepSeekTitleRequest } from "./deepseek-title.js";
 import { NativeAppPipe } from "./native-app-pipe.js";
 
 export type DeepSeekAppToolBinding = { sessionId: string; sourceRpcId: string; tools: AppPlatformTools; signal: AbortSignal; onActivity?: () => void };
@@ -59,6 +60,10 @@ export class DeepSeekAppTools {
   async pauseGoalForBudget(input: DeepSeekBudgetPauseInput): Promise<DeepSeekBudgetPause> {
     if (!this.pipe.available) return { outcome: "unsupported" };
     return deepseekBudgetPauseSchema.parse(await this.pipe.request("pause-goal-budget", input, undefined, 30_000));
+  }
+  async writeTitle(input: DeepSeekTitleRequest, signal: AbortSignal): Promise<DeepSeekTitleReply> {
+    if (!this.pipe.available) return { outcome: "failed" };
+    return deepseekTitleReplySchema.parse(await this.pipe.request("write-title", input, signal));
   }
   close(): void { this.pipe.close(); this.bindings.clear(); }
 }
