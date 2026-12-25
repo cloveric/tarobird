@@ -16,6 +16,7 @@ use tb_engine_api::*;
 use tb_engine_kit::custom_acp_agents::{
     SUPPORTED_ACP_PROTOCOL_VERSION, StoredCustomAgent, Utf8LineDecoder, is_valid_acp_json_rpc_response, parse_acp_initialize_capabilities,
 };
+use tb_engine_kit::engine_children::EngineChildren;
 use tb_engine_kit::engine_timeouts::{ENGINE_DEFAULT_TURN_TIMEOUT_MS, format_timeout_minutes};
 use tb_engine_kit::turn_instructions::prepend_private_turn_instructions;
 use tb_engine_kit::{
@@ -77,6 +78,7 @@ struct ActiveTurn {
 #[derive(Default)]
 struct ToolCall {
     state: ToolState,
+    kind: Option<String>,
     /// The input it was last shown with, as JSON.
     announced: Option<String>,
 }
@@ -94,6 +96,7 @@ struct Inner {
     agent: StoredCustomAgent,
     options: CustomAcpAdapterOptions,
     child: RefCell<Option<ChildProcess>>,
+    children: RefCell<Option<EngineChildren>>,
     stdout_decoder: RefCell<Utf8LineDecoder>,
     stderr_tail: RefCell<TextTail>,
     next_rpc_id: Cell<i64>,
@@ -238,6 +241,7 @@ impl CustomAcpAdapter {
             agent,
             options,
             child: RefCell::default(),
+            children: RefCell::default(),
             stdout_decoder: RefCell::default(),
             stderr_tail: RefCell::new(TextTail::new(STDERR_TAIL_CHARS)),
             next_rpc_id: Cell::new(1),
@@ -332,6 +336,7 @@ impl CustomAcpAdapter {
         let options = SpawnOptions { cwd: Some(folder.map_or_else(paths::cwd, str::to_owned)), env: Some(env), windows_hide: true, ..SpawnOptions::default() };
         let child = child::spawn(&executable, &agent.args, options)?;
         *self.0.child.borrow_mut() = Some(child.clone());
+        *self.0.children.borrow_mut() = Some(EngineChildren::new(child.pid()));
         *self.0.stdout_decoder.borrow_mut() = Utf8LineDecoder::new();
         *self.0.stderr_tail.borrow_mut() = TextTail::new(STDERR_TAIL_CHARS);
         let ready = Rc::new(Cell::new(false));
@@ -404,6 +409,13 @@ impl CustomAcpAdapter {
             let name = &adapter.0.agent.name;
             let message = format!("Custom ACP agent \"{name}\" failed to start: {}", error.message());
             adapter.process_lost(&own, start_failed(message, name, "failed", error.message()));
+        });
+        // Whoever ends the agent on purpose has let go of it before.
+        let (adapter, own, children) = (self.clone(), child.clone(), self.0.children.borrow().clone());
+        child.on_exit(move |exit| {
+            if let Some(children) = &children {
+                drop(children.end(adapter.is_current(&own) && exit.code != Some(0)));
+            }
         });
         let (adapter, own) = (self.clone(), child.clone());
         child.on_close(move |exit| {
@@ -490,7 +502,15 @@ impl CustomAcpAdapter {
             let tool = tools.entry(tool_key.clone()).or_insert_with(|| ToolCall { state: ToolState::first_seen(update), ..ToolCall::default() });
             tool.state.merge(update);
             tool.state.merge_content(update);
+            if let Some(kind) = non_empty_string(update.prop("kind")) {
+                tool.kind = Some(kind.to_owned());
+            }
             let moved = tool.state.status != before;
+            if ended {
+                self.command_finished(session_id, &tool_key);
+            } else if kind == "tool_call" || moved {
+                self.command_started(session_id, &tool_key, tool.kind.as_deref(), tool.state.raw_input.as_ref());
+            }
             // An agent may begin with a stub and send the input later: the call is shown again with it.
             let input = first([tool.state.raw_input.as_ref(), update.prop("locations")]).cloned();
             let again = tool.announced.as_deref().filter(|announced| moved || *announced == "{}");
@@ -554,9 +574,46 @@ impl CustomAcpAdapter {
         }
     }
 
+    /// The agent runs a tool, or may run it now. Only a shell command leaves a
+    /// process behind.
+    fn command_started(&self, session_id: &str, tool_id: &str, kind: Option<&str>, input: Option<&Value>) {
+        if kind != Some("execute") && input.and_then(|input| input.str_prop("command")).is_none() {
+            return;
+        }
+        let background = input.is_some_and(|input| ["background", "run_in_background"].iter().any(|key| input.bool_prop(key) == Some(true)));
+        if let Some(children) = &*self.0.children.borrow() {
+            children.started(&format!("{session_id}/{tool_id}"), background);
+        }
+    }
+
+    fn command_finished(&self, session_id: &str, tool_id: &str) {
+        if let Some(children) = &*self.0.children.borrow() {
+            children.finished(&format!("{session_id}/{tool_id}"));
+        }
+    }
+
+    fn note_allowed_command(&self, params: &Value, outcome: &Value) {
+        let session_id = params.str_prop("sessionId").unwrap_or_default();
+        let Some(turn) = self.0.active_turns.borrow().get(session_id).cloned() else { return };
+        let options = PermissionOptions::of(params);
+        let allowed = ["allow_once", "allow_always"].iter().flat_map(|kind| options.of_kind(kind)).any(|(_, id)| outcome.str_prop("optionId") == Some(id));
+        if !allowed {
+            return;
+        }
+        let nothing = Value::Null;
+        let tool_call = params.prop("toolCall").unwrap_or(&nothing);
+        let tool_id = tool_call.str_prop("toolCallId").unwrap_or_default();
+        let tools = turn.tools.borrow();
+        let known = tools.get(tool_id);
+        let kind = tool_call.str_prop("kind").or_else(|| known?.kind.as_deref());
+        self.command_started(session_id, tool_id, kind, tool_call.prop("rawInput").or_else(|| known?.state.raw_input.as_ref()));
+    }
+
     async fn handle_inbound_request(self, id: Value, method: String, params: Value) {
         let answer = if method == "session/request_permission" {
-            json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": self.decide_permission(&params).await } })
+            let outcome = self.decide_permission(&params).await;
+            self.note_allowed_command(&params, &outcome);
+            json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } })
         } else {
             let error = json!({ "code": -32601, "message": format!("Unsupported client method: {method}") });
             json!({ "jsonrpc": "2.0", "id": id, "error": error })
@@ -722,6 +779,9 @@ impl CustomAcpAdapter {
             _ => error,
         });
         drop(listener);
+        for tool_id in turn.tools.borrow().keys() {
+            self.command_finished(&acp_session_id, tool_id);
+        }
         {
             let mut turns = self.0.active_turns.borrow_mut();
             if turns.get(&acp_session_id).is_some_and(|current| Rc::ptr_eq(current, &turn)) {

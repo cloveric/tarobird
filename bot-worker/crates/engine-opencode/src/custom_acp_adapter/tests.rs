@@ -357,6 +357,30 @@ fn tells_the_agent_to_stop_at_the_limit_and_says_when_an_answer_has_no_text() {
 }
 
 #[test]
+fn ends_a_running_command_when_the_agent_dies_and_not_before() {
+    run(async {
+        let dir = TempDir::new("dies");
+        let alive = |pid: &str| std::process::Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().unwrap().success();
+        let adapter = CustomAcpAdapter::new(agent("editor", "Editor", &[&dir.program("acp-editor.cjs")]), options(&dir));
+        let told = Rc::new(RefCell::new(String::new()));
+        let heard = told.clone();
+        let input = UserMessageInput { on_progress: Some(Rc::new(move |text: &str| *heard.borrow_mut() = text.to_owned())), ..message("SLEEP") };
+        let turn = Promise::start({
+            let adapter = adapter.clone();
+            async move { adapter.send_user_message("tarobot-1", input).await }
+        });
+        until("the command runs", || !told.borrow().is_empty()).await;
+        let (engine, shell) = told.borrow().split_once(' ').map(|(engine, shell)| (engine.to_owned(), shell.to_owned())).unwrap();
+        crate::testing::sleep(1_500).await;
+        assert!(alive(&shell));
+        assert!(std::process::Command::new("kill").args(["-9", &engine]).status().unwrap().success());
+        assert!(turn.await.unwrap_err().message().contains("signal=SIGKILL"));
+        until("the command has ended", || !alive(&shell)).await;
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
 fn says_why_an_agent_did_not_start() {
     run(async {
         let dir = TempDir::new("start");

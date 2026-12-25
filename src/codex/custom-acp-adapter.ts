@@ -13,6 +13,7 @@ import { resolveApprovalModeForEngine, type ApprovalMode } from "../state/approv
 import { hostT } from "../locales/index.js";
 import type { Locale } from "../runtime/locale.js";
 import { acpToolChanges, extractDiffsFromContent, extractLocationPath, extractTextFromContent, type AcpToolReceipt } from "./acp-tool-content.js";
+import { EngineChildren } from "./engine-children.js";
 import { killProcessTree } from "./process-tree.js";
 import { prependPrivateTurnInstructions } from "./turn-instructions.js";
 import {
@@ -62,7 +63,7 @@ type ActiveTurn = {
 };
 
 /** `announced`: the input it was last shown with, as JSON. */
-type ToolCall = AcpToolReceipt & { announced?: string };
+type ToolCall = AcpToolReceipt & { kind?: string; announced?: string };
 
 export class AcpRpcError extends Error {
   readonly code?: number;
@@ -81,6 +82,7 @@ export class AcpRpcError extends Error {
 function noteToolUpdate(tool: ToolCall, update: Record<string, unknown>): void {
   const told = (key: "name" | "title" | "kind") => (typeof update[key] === "string" && update[key].trim()) || undefined;
   tool.name = told("name") ?? tool.name ?? told("title") ?? told("kind") ?? "tool";
+  tool.kind = told("kind") ?? tool.kind;
   if (update.rawInput !== undefined) tool.rawInput = update.rawInput;
   if (typeof update.status === "string") tool.status = update.status;
   tool.locationPath = extractLocationPath(update.locations) ?? tool.locationPath;
@@ -162,6 +164,7 @@ function isUnrecoverableMissingSessionError(error: unknown, sessionId: string): 
  */
 export class CustomAcpAdapter implements CodexAdapter {
   private child: ChildProcess | null = null;
+  private children?: EngineChildren;
   private stdoutDecoder = createUtf8LineDecoder();
   private stderrDecoder = new StringDecoder("utf8");
   private stderrTail = "";
@@ -273,11 +276,14 @@ export class CustomAcpAdapter implements CodexAdapter {
       windowsHide: true,
     });
     this.child = child;
+    const children = this.children = new EngineChildren(child.pid);
     this.stdoutDecoder = createUtf8LineDecoder();
     this.stderrDecoder = new StringDecoder("utf8");
     this.stderrTail = "";
     let ready = false;
 
+    // A write to an agent that has just died fails; its exit is what counts.
+    child.stdin?.on("error", () => undefined);
     child.stderr?.on("data", (chunk: Buffer | string) => {
       const decoded = typeof chunk === "string" ? chunk : this.stderrDecoder.write(chunk);
       this.stderrTail = (this.stderrTail + decoded).slice(-2048);
@@ -297,6 +303,8 @@ export class CustomAcpAdapter implements CodexAdapter {
       this.failAllPending(err);
       if (this.child === child) this.resetProcess();
     });
+    // Whoever ends the agent on purpose has let go of it before.
+    child.once("exit", (code) => { void children.end(this.child === child && code !== 0); });
     child.once("close", (code, signal) => {
       const tail = this.stderrTail.trim() ? ` (${this.stderrTail.trim().slice(-240)})` : "";
       const message = `Custom ACP agent "${this.agent.name}" exited (code=${code ?? "null"}, signal=${signal ?? "null"})${tail}`;
@@ -412,6 +420,8 @@ export class CustomAcpAdapter implements CodexAdapter {
       noteToolUpdate(tool, update);
       turn.tools.set(toolId, tool);
       const moved = (tool.status ?? "pending") !== before;
+      if (ended) this.children?.finished(`${sessionId}/${toolId}`);
+      else if (kind === "tool_call" || moved) this.commandStarted(sessionId, toolId, tool);
       // An agent may begin with a stub and send the input later: the call is shown again with it.
       const input = tool.rawInput ?? update.locations;
       if (kind === "tool_call" || input != null && tool.announced !== undefined && (moved || tool.announced === "{}") && JSON.stringify(input) !== tool.announced) {
@@ -458,6 +468,13 @@ export class CustomAcpAdapter implements CodexAdapter {
     }
   }
 
+  /** The agent runs a tool, or may run it now. Only a shell command leaves a process behind. */
+  private commandStarted(sessionId: string, toolId: string, tool: { kind?: unknown; rawInput?: unknown }): void {
+    const input = (tool.rawInput ?? {}) as Record<string, unknown>;
+    if (tool.kind !== "execute" && typeof input.command !== "string") return;
+    this.children?.started(`${sessionId}/${toolId}`, input.background === true || input.run_in_background === true);
+  }
+
   private async handleInboundRequest(id: string | number, method: string, params: Record<string, unknown>): Promise<void> {
     if (method !== "session/request_permission") {
       try {
@@ -498,6 +515,7 @@ export class CustomAcpAdapter implements CodexAdapter {
       return rejectId ? { outcome: "selected", optionId: rejectId } : { outcome: "cancelled" };
     };
 
+    const toolCall = (params.toolCall && typeof params.toolCall === "object" ? params.toolCall : {}) as Record<string, unknown>;
     let outcome: Record<string, unknown>;
     if (!turn) {
       outcome = denyOutcome();
@@ -513,7 +531,6 @@ export class CustomAcpAdapter implements CodexAdapter {
         // No unambiguous positive ACP option kind was offered: fail closed without presenting a misleading approval card.
         outcome = denyOutcome();
       } else {
-        const toolCall = (params.toolCall && typeof params.toolCall === "object" ? params.toolCall : {}) as Record<string, unknown>;
         const toolName = typeof toolCall.title === "string" && toolCall.title.trim()
           ? toolCall.title.trim()
           : typeof toolCall.kind === "string" ? toolCall.kind : this.agent.name;
@@ -565,6 +582,10 @@ export class CustomAcpAdapter implements CodexAdapter {
       outcome = denyOutcome();
     }
 
+    if (turn && [...allowOnceOptions, ...allowAlwaysOptions].some((opt) => opt.optionId === outcome.optionId)) {
+      const toolId = String(toolCall.toolCallId ?? "");
+      this.commandStarted(sessionId, toolId, { ...turn.tools.get(toolId), ...toolCall });
+    }
     try {
       this.sendRaw({ jsonrpc: "2.0", id, result: { outcome } });
     } catch {}
@@ -686,6 +707,7 @@ export class CustomAcpAdapter implements CodexAdapter {
       };
     } finally {
       input.abortSignal?.removeEventListener("abort", onAbort);
+      for (const id of turn.tools.keys()) this.children?.finished(`${acpSessionId}/${id}`);
       if (this.activeTurns.get(acpSessionId) === turn) {
         this.activeTurns.delete(acpSessionId);
       }

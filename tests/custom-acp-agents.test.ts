@@ -1,13 +1,14 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CustomAcpAdapter } from "../src/codex/custom-acp-adapter.js";
 import { EngineTurnCancelledError, type EngineStreamEvent } from "../src/codex/adapter.js";
 import { renderCoreUserFacingError } from "../src/core/errors.js";
 import { HubCustomAgents } from "../src/hub/custom-agents.js";
 import { HubServer } from "../src/hub/server.js";
 import { customAgentsFile, probeCustomAcpAgent } from "../src/runtime/custom-acp-agents.js";
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { deviceProof } from "../src/hub/auth.js";
@@ -631,6 +632,34 @@ describe("custom ACP agents (#339)", () => {
     } finally {
       await adapter.destroy();
     }
+  });
+
+  it.skipIf(process.platform === "win32")("ends a running command when the agent dies", async () => {
+    const editor = path.join(import.meta.dirname, "../bot-worker/crates/engine-opencode/tests/fixtures/acp-editor.cjs");
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const adapter = new CustomAcpAdapter({ id: "editor", name: "Editor", executable: process.execPath, args: [editor] });
+    try {
+      let told = "";
+      const answer = adapter.sendUserMessage("tarobot-1", { text: "SLEEP", files: [], onProgress: (text) => { told = text; } });
+      const failed = expect(answer).rejects.toThrow("signal=SIGKILL");
+      await vi.waitFor(() => expect(told).not.toBe(""), 10_000);
+      const [engine, shell] = told.split(" ").map(Number) as [number, number];
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      expect(alive(shell)).toBe(true);
+      process.kill(engine, "SIGKILL");
+      await failed;
+      await vi.waitFor(() => expect(alive(shell)).toBe(false), 5_000);
+    } finally {
+      await adapter.destroy();
+    }
+  });
+
+  it("outlives an agent that dies while a message is on its way to it", async () => {
+    const editor = path.join(import.meta.dirname, "../bot-worker/crates/engine-opencode/tests/fixtures/acp-editor.cjs");
+    const adapter = new CustomAcpAdapter({ id: "editor", name: "Editor", executable: process.execPath, args: [editor, "vanish"] });
+    // The message is written after the agent has died, but before its end is known here.
+    await expect(adapter.sendUserMessage("tarobot-1", { text: "hi", files: [], onEngineEvent: () => { execFileSync("sleep", ["0.3"]); } })).rejects.toThrow("signal=SIGKILL");
+    await adapter.destroy();
   });
 
   it("says why an agent did not start", async () => {
