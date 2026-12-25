@@ -682,7 +682,7 @@ export class BotManager {
   private noteFallback(botId: string, code: number | null, reason: "unsupported" | "failures" | "missing"): void {
     void this.store.audit("bot.worker_fallback", null, { botId, exitCode: code ?? -1, reason }).catch(() => undefined);
   }
-  private launch(botId: string): ChildProcess | undefined {
+  private launch(botId: string, lockRetryMs = 500): ChildProcess | undefined {
     if (this.stopping || this.draining || this.deleted.has(botId) || this.children.has(botId)) return;
     let env: NodeJS.ProcessEnv;
     try { env = this.env; this.settingsBlocked.delete(botId); }
@@ -800,20 +800,30 @@ export class BotManager {
           this.cliRespawnWait.set(botId, { fingerprint: null, observedAt: Date.now() });
         }
       }
-      const fellBack = this.nativeChildren.has(child) && this.noteNativeExit(botId, child, code, startError);
+      const native = this.nativeChildren.has(child);
+      const locked = native && code === NATIVE_WORKER_LOCKED;
+      const fellBack = native && this.noteNativeExit(botId, child, code, startError);
       if (this.draining) return;
       const now = Date.now();
-      const failures = code === 75 || fellBack ? [] : [...(this.failures.get(botId) ?? []).filter((at) => at >= now - DEFAULT_UNCLEAN_BOOT_WINDOW_MS && at <= now), now];
+      // A previous owner is still shutting down. Preserve real crashes without
+      // charging lock contention to the crash budget or waiting minutes for it.
+      const reset = code === 75 || fellBack;
+      const failures = reset ? [] : (this.failures.get(botId) ?? []).filter(at => at >= now - DEFAULT_UNCLEAN_BOOT_WINDOW_MS && at <= now);
+      if (!reset && !locked) failures.push(now);
       this.failures.set(botId, failures); const attempts = failures.length;
       // A transient lock/disk/startup failure must not strand a Bot forever.
       // Keep the crash-loop guard, but probe slowly after the fast retry budget.
-      const retryAfterMs = wasCliNotReady
+      const retryAfterMs = locked ? lockRetryMs : wasCliNotReady
         ? Math.min(500, Math.max(50, this.cliWatchPollMs))
         : attempts > 3 ? Math.min(300_000, 60_000 * 2 ** Math.min(attempts - 4, 3)) : Math.min(10_000, 500 * 2 ** attempts);
       const detail = { botId, exitCode: code ?? -1, recentFailures: attempts, restartPaused: false, retryAfterMs };
       void this.store.audit("bot.worker_stopped", null, detail).catch(() => undefined);
       appendServiceLifecycleEventSync(path.join(this.directory, "bots", botId), { type: "process.exit", instanceName: botId, outcome: code === 75 ? "success" : "error", detail: log.text().slice(-2048), metadata: detail });
-      const timer = setTimeout(() => { this.timers.delete(botId); this.launch(botId); }, retryAfterMs); timer.unref(); this.timers.set(botId, timer);
+      const timer = setTimeout(() => {
+        this.timers.delete(botId);
+        this.launch(botId, locked ? Math.min(2_000, lockRetryMs * 2) : undefined);
+      }, retryAfterMs);
+      timer.unref(); this.timers.set(botId, timer);
     };
     child.on("error", error => {
       // IPC send/kill errors can occur while the process is still alive. Keep

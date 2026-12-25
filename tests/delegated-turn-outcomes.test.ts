@@ -1162,18 +1162,19 @@ describe("delegated turn outcomes & Antigravity runtime policy end-to-end (#371)
     await waitFor(() => minChildren[0]?.server.prompts.length === 1);
     const minServer = minChildren[0]!.server;
     minServer.text(PROGRESS_MARKER);
-    await waitFor(async () => {
-      const list = await hub!.store.listMessages("owner", sentMin.conversationId);
-      return list.messages.some((m) =>
-        m.authorType === "bot" && m.replyTo === sentMin.messageId && JSON.stringify(m.blocks).includes(PROGRESS_MARKER),
-      );
-    });
-    let pulseCount = 0;
-    const pulse = setInterval(() => {
-      pulseCount += 1;
-      minServer.text(` 第 ${pulseCount} 步心跳进展。`);
-    }, 150);
+    // Keep the last progress event beyond 650 - 400 ms, clear of both
+    // deadlines. Starting a repeating pulse after the Hub write could put
+    // a tick right on the deadline, with a different order on replay.
+    const pulses = [120, 240, 360].map((delay, index) =>
+      setTimeout(() => minServer.text(` 第 ${index + 1} 步心跳进展。`), delay),
+    );
     try {
+      await waitFor(async () => {
+        const list = await hub!.store.listMessages("owner", sentMin.conversationId);
+        return list.messages.some((m) =>
+          m.authorType === "bot" && m.replyTo === sentMin.messageId && JSON.stringify(m.blocks).includes(PROGRESS_MARKER),
+        );
+      });
       const minWait: any = await runBotMessagesCommand(root, "wait", {
         to: minTo,
         message: sentMin.messageId,
@@ -1204,7 +1205,7 @@ describe("delegated turn outcomes & Antigravity runtime policy end-to-end (#371)
       expect(runOutcomeHint(settledCard!, settledRun)).toMatchObject({ reason: "runtime_limit", limitMinutes: 1 });
       expect(JSON.stringify(settledCard!.elements)).toContain(PROGRESS_MARKER);
     } finally {
-      clearInterval(pulse);
+      for (const pulse of pulses) clearTimeout(pulse);
       publishSpy.mockRestore();
     }
 

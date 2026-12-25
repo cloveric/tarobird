@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BotManager } from "../src/hub/bot-manager.js";
 import { HubServer } from "../src/hub/server.js";
@@ -91,7 +92,7 @@ describe.skipIf(process.platform === "win32")("native Bot worker", () => {
 describe.skipIf(process.platform === "win32")("Bots on the native worker", () => {
   let hub: HubServer, manager: BotManager | undefined;
   const spec = { requestId: "create_once", name: "研究助手", engine: "codex" as const, model: "gpt-6-astra", effort: "high" as const, workspace: "" };
-  const open = (mode = "", nativeWorker: string | null = native, watchCli = false) => manager = new BotManager(hub.store, root, { entrypoint: node, nativeWorker, cliWatch: { enabled: watchCli },
+  const open = (mode = "", nativeWorker: string | null = native, watchCli = false, entrypoint = node) => manager = new BotManager(hub.store, root, { entrypoint, nativeWorker, cliWatch: { enabled: watchCli },
     env: { PATH: process.env.PATH, CODEX_EXECUTABLE: process.execPath, HOME: root, USERPROFILE: root, TAROBOT_MODEL_DISCOVERY: "0", TAROCUB_FIXTURE_NATIVE: mode } }, () => hub.instanceUrl, async () => {});
   const online = async () => (await hub.store.bots("owner"))[0]?.online === 1;
   const starts = async (id: string) => (await readFile(path.join(root, "bots", id, "native-starts.log"), "utf8").catch(() => "")).split("\n").filter(Boolean).map(Number);
@@ -144,6 +145,47 @@ describe.skipIf(process.platform === "win32")("Bots on the native worker", () =>
     const damaged = path.join(root, "damaged"); await writeFile(damaged, ""); await chmod(damaged, 0o755);
     const bots = open("", damaged); await bots.create("owner", spec);
     await vi.waitFor(async () => expect(await online()).toBe(true), 10_000);
+  });
+  // Return the chosen codes before running the normal fixture on a later attempt.
+  async function exiting(codes: number[], fixture: string) {
+    const program = path.join(root, "exiting.mjs");
+    await writeFile(program, `#!/usr/bin/env node
+import { readFileSync, writeFileSync } from "node:fs";
+const file = import.meta.filename + ".json";
+const codes = JSON.parse(readFileSync(file, "utf8"));
+if (codes.length) {
+  const code = codes.shift();
+  writeFileSync(file, JSON.stringify(codes));
+  process.exit(code);
+}
+await import(${JSON.stringify(pathToFileURL(fixture).href)});
+`, { mode: 0o755 });
+    await writeFile(program + ".json", JSON.stringify(codes));
+    return program;
+  }
+  async function retries() {
+    await hub.store.flushAudit();
+    const rows = await hub.store.db.all<{ detail_json: string }>("SELECT detail_json FROM audit_log WHERE kind='bot.worker_stopped' ORDER BY rowid");
+    return rows.map(row => {
+      const { exitCode, recentFailures, retryAfterMs } = JSON.parse(row.detail_json);
+      return [exitCode, recentFailures, retryAfterMs];
+    });
+  }
+  it("retries four native lock conflicts promptly without spending or resetting the crash budget", async () => {
+    const bots = open("", await exiting([1, 73, 73, 73, 73, 1, 1], native));
+    const bot = await bots.create("owner", spec);
+    await vi.waitFor(async () => expect(await online()).toBe(true), 25_000);
+    expect(await retries()).toEqual([
+      [1, 1, 1000], [73, 1, 500], [73, 1, 1000], [73, 1, 2000], [73, 1, 2000],
+      [1, 2, 2000], [1, 0, 500],
+    ]);
+    expect(await starts(bot.id)).toEqual([]); // the third real crash switched to Node
+  }, 30_000);
+  it("counts exit 73 from Node as an ordinary failure", async () => {
+    const bots = open("", null, false, await exiting([73], node));
+    await bots.create("owner", spec);
+    await vi.waitFor(async () => expect(await online()).toBe(true), 10_000);
+    expect(await retries()).toEqual([[73, 1, 1000]]);
   });
   it("keeps the native worker while an earlier worker still holds the Bot", async () => {
     const bots = open("locked"), bot = await bots.create("owner", spec);
