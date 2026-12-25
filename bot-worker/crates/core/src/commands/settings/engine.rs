@@ -80,6 +80,12 @@ pub(crate) async fn handle_core_yolo_command(state_dir: &str, action: &str, loca
             Engine::Opencode => {
                 host_t!(locale, "OpenCode 不提供带沙箱的 full-auto，权限未更改。工具审批请用 /yolo off；原生访问请用 /yolo unsafe，这不会提供 OS 沙箱。")
             }
+            Engine::CustomAcp => {
+                host_t!(
+                    locale,
+                    "自定义 ACP Agent 不提供带沙箱的 full-auto，权限未更改。逐项确认请用 /yolo off；自动同意工具请求请用 /yolo unsafe，这不会提供 OS 沙箱。"
+                )
+            }
             _ => match update_instance_approval_mode(state_dir, ApprovalMode::FullAuto).await? {
                 Engine::Kimi => host_t!(locale, "Kimi YOLO 已开启。普通工具自动批准，敏感命令仍可能询问；这不是 OS 沙箱。"),
                 engine => host_t!(locale, "YOLO mode ON（full-auto，sandboxed）。当前引擎：{0}。", engine.as_str()),

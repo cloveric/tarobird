@@ -34,6 +34,7 @@ import { hostT } from "../locales/index.js";
 import { CronScheduler } from "../runtime/cron-scheduler.js";
 import { renderEngineEffortSetting, renderEngineModelSetting } from "../runtime/engine-settings-display.js";
 import { renderRuntimeTimeoutMessage } from "../runtime/runtime-timeout-message.js";
+import { readCustomAgentById } from "../runtime/custom-acp-agents.js";
 import { resolveConversationResume } from "../runtime/conversation-resume.js";
 import type { ScannedSession } from "../runtime/session-scanner.js";
 import { CronStore } from "../state/cron-store.js";
@@ -1734,6 +1735,16 @@ function deepSeekSettingsError(code: string, locale: Locale): string {
   return `${description} (${code})`;
 }
 
+/** The custom ACP agent of a Bot: its name, and its models when it lets TaroBird choose one. */
+function customAcpAgent(stateDir: string, cfg: InstanceConfig): { name: string; models?: string[] } {
+  const hostDir = process.env.TAROBOT_HOST_DIR || path.resolve(stateDir, "..", "..");
+  const agent = cfg.customAgentId ? readCustomAgentById(hostDir, cfg.customAgentId) : undefined;
+  return {
+    name: agent?.name ?? "ACP Agent",
+    ...(agent?.capabilities?.modelSelection ? { models: agent.capabilities.models.map((model) => model.id) } : {}),
+  };
+}
+
 async function handleCoreModelCommand(
   stateDir: string,
   cfg: InstanceConfig,
@@ -1752,7 +1763,12 @@ async function handleCoreModelCommand(
     if (!result.ok) return deepSeekSettingsError(result.error, locale);
     return result.settings.model ? hostT(locale, "模型已设为 `{0}`。", result.settings.model) : hostT(locale, "模型已恢复默认。");
   }
+  const custom = cfg.engine === "custom-acp" ? customAcpAgent(stateDir, cfg) : undefined;
+  if (custom && !custom.models && model !== "off" && model !== "default") {
+    return hostT(locale, "{0} 没有向 TaroBird 提供模型选择，不能在这里更改模型。请在该程序自己的设置中选择。", custom.name);
+  }
   if (!model) {
+    if (custom) return [hostT(locale, "当前模型: {0}\n用 /model <id> 选择 {1} 提供的模型。\n/model off", cfg.model ?? "default", custom.name), ...custom.models!.map((id) => `/model ${id}`)].join("\n");
     if (cfg.engine === "opencode") {
       const before = await modelSettings(stateDir, "opencode", 0).catch(() => undefined);
       const discovered = before?.ok && before.settings.catalogStatus === "ready"
@@ -1777,6 +1793,7 @@ async function handleCoreModelCommand(
     await updateInstanceConfig(stateDir, (config) => {
       delete config.model;
     });
+    if (custom?.models) return hostT(locale, "已不再为 {0} 指定模型。新会话使用该程序自己的默认模型，进行中的会话可能沿用之前的模型。", custom.name);
     return hostT(locale, "模型已恢复默认。");
   }
   if (
@@ -1818,6 +1835,9 @@ async function handleCoreEffortCommand(
   level: string,
   locale: Locale,
 ): Promise<string> {
+  if (cfg.engine === "custom-acp" && level !== "off" && level !== "default") {
+    return hostT(locale, "{0} 没有向 TaroBird 提供思考强度设置，不能在这里更改。请在该程序自己的设置中调整。", customAcpAgent(stateDir, cfg).name);
+  }
   // Pi has a per-conversation level (/thinking) besides this Bot-wide default, so its replies name the scope.
   if (!level) {
     if (cfg.engine === "pi") {
@@ -2286,6 +2306,9 @@ async function handleCoreYoloCommand(stateDir: string, action: string, locale: L
     }
     if (cfg.engine === "opencode") {
       return hostT(locale, "OpenCode 不提供带沙箱的 full-auto，权限未更改。工具审批请用 /yolo off；原生访问请用 /yolo unsafe，这不会提供 OS 沙箱。");
+    }
+    if (cfg.engine === "custom-acp") {
+      return hostT(locale, "自定义 ACP Agent 不提供带沙箱的 full-auto，权限未更改。逐项确认请用 /yolo off；自动同意工具请求请用 /yolo unsafe，这不会提供 OS 沙箱。");
     }
     const engine = await updateInstanceApprovalMode(stateDir, "full-auto");
     if (engine === "kimi") {

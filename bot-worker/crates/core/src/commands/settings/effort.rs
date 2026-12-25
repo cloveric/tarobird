@@ -17,7 +17,7 @@ use tb_locale::{host_t, is_chinese_locale};
 use tb_protocol::config_file_schema::config_file_schema;
 use tb_protocol::effort::effort_value_schema;
 
-use super::{change_config, deepseek_settings_error, revision, settings_changed, settings_of, still_selected};
+use super::{change_config, custom_acp_agent, deepseek_settings_error, revision, settings_changed, settings_of, still_selected};
 use crate::settings::settings;
 
 const VALID_EFFORT_LEVELS: [Effort; 7] = [Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh, Effort::Max, Effort::Ultra, Effort::Persistent];
@@ -49,6 +49,10 @@ async fn patch_effort(state_dir: &str, engine: Engine, effort: &str) -> Res<Resu
 
 pub(crate) async fn handle_core_effort_command(state_dir: &str, config: &InstanceConfig, level: &str, locale: Locale) -> Res<String> {
     let engine = config.engine;
+    if engine == Engine::CustomAcp && !matches!(level, "off" | "default") {
+        let (name, _) = custom_acp_agent(state_dir, config)?;
+        return Ok(host_t!(locale, "{0} 没有向 TaroBird 提供思考强度设置，不能在这里更改。请在该程序自己的设置中调整。", name));
+    }
     // Pi has a per-conversation level (/thinking) besides this Bot-wide default, so its replies name the scope.
     if level.is_empty() {
         let current = config.effort.map_or("default", |effort| effort.as_str());
