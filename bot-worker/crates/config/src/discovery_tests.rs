@@ -134,6 +134,59 @@ fn joins_the_readers_of_one_place_and_asks_again_later() {
 }
 
 #[test]
+fn keeps_what_omp_said_about_one_model() {
+    local(async {
+        let home = temp("omp-kept-catalog");
+        let asked = Rc::new(Cell::new(0));
+        let fails = Rc::new(Cell::new(false));
+        let (count, broken) = (asked.clone(), fails.clone());
+        let reader: RpcCatalogReader = Rc::new(move |_| {
+            count.set(count.get() + 1);
+            let failed = broken.get();
+            Box::pin(async move {
+                if failed {
+                    return Err(JsError::new("too slow"));
+                }
+                let models = json!([{ "provider": "fixture", "id": "one", "name": "One" }]);
+                Ok(RpcCatalogAnswer { models, current: Some(("fixture".into(), "one".into())), state: None })
+            })
+        });
+        let env = env(&[("OMP_EXECUTABLE", "/fixture/bin/omp"), ("PI_CODING_AGENT_DIR", home.path())]);
+        let read = async |model: Option<&str>, reread: bool| discover_omp_models(&reader, &env, Some("/fixture/project"), reread, model).await.unwrap().status;
+        let start = tb_js::time::now_ms();
+        let at = |ms: i64| CLOCK.set(Some(start + ms));
+        let hour = 60 * 60_000;
+
+        // The answer holds until the files of omp change.
+        at(0);
+        read(Some("fixture/one"), false).await;
+        at(hour);
+        assert_eq!(read(Some("fixture/one"), false).await, CatalogStatus::Ready);
+        read(Some(""), false).await;
+        assert_eq!(asked.get(), 1);
+        home.write("models.yml", "providers: {}\n");
+        read(Some("fixture/one"), false).await;
+        assert_eq!(asked.get(), 2);
+        // Who wants the list, and who has just changed something, reads it again.
+        at(hour + 2_000);
+        read(None, false).await;
+        read(Some("fixture/one"), true).await;
+        assert_eq!(asked.get(), 4);
+        // A model that is not listed is looked for again after a while.
+        at(hour + 60_000);
+        read(Some("fixture/new"), false).await;
+        assert_eq!(asked.get(), 4);
+        fails.set(true);
+        at(hour + 6 * 60_000);
+        assert_eq!(read(Some("fixture/new"), false).await, CatalogStatus::Unavailable);
+        at(hour + 6 * 60_000 + 1_000);
+        read(Some("fixture/new"), false).await;
+        assert_eq!(asked.get(), 6);
+        CLOCK.set(None);
+    });
+}
+
+#[test]
 fn joins_a_pending_read_even_beyond_the_kept_answers() {
     local(async {
         for omp in [false, true] {
@@ -144,7 +197,7 @@ fn joins_a_pending_read_even_beyond_the_kept_answers() {
                 let (reader, env) = (reader.clone(), env.clone());
                 tb_js::Promise::start(async move {
                     Ok(if omp {
-                        discover_omp_models(&reader, &env, Some(&place), reread).await?.status
+                        discover_omp_models(&reader, &env, Some(&place), reread, None).await?.status
                     } else {
                         discover_pi_models(&reader, &env, Some(&place), reread).await?.status
                     })

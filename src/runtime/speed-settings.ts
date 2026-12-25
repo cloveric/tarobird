@@ -691,7 +691,7 @@ export async function speedSettings(
         ? discoverCliModels(engine, env, isWrite)
         : Promise.resolve(undefined),
       engine === "codex" ? loadCodexUserDefaults(env) : Promise.resolve(undefined),
-      engine === "omp" ? discoverOmpModels(env, workspace, isWrite) : Promise.resolve(undefined),
+      engine === "omp" ? discoverOmpModels(env, workspace, isWrite, initial.model?.trim() ?? "") : Promise.resolve(undefined),
     ]);
 
     const snapshot = (config: ConfigFile, live: EngineObservedSpeedState | null): SpeedSettings => {

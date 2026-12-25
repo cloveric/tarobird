@@ -240,7 +240,7 @@ fn reads_what_pi_and_omp_say_like_the_original() {
             let read = if case[0] == "pi" {
                 discover_pi_models(&sources.pi, &programs.env, cwd.as_deref(), false).await.unwrap().to_value()
             } else {
-                describe_omp(&discover_omp_models(&sources.omp, &programs.env, cwd.as_deref(), false).await.unwrap())
+                describe_omp(&discover_omp_models(&sources.omp, &programs.env, cwd.as_deref(), false, None).await.unwrap())
             };
             assert_eq!(plain(read), case[3], "{case}");
         }

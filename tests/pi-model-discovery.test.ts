@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { access, stat } from "node:fs/promises";
+import { access, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
+import path from "node:path";
 import { queryOmpCatalog } from "../src/codex/omp-rpc-client.js";
 import { discoverOmpModels, resetOmpModelDiscoveryForTest } from "../src/runtime/omp-model-discovery.js";
 import { queryPiCatalog } from "../src/codex/pi-rpc-client.js";
@@ -123,4 +124,55 @@ it.each(["pi", "omp"] as const)("joins a pending %s read even beyond the settled
   const results = await Promise.all([...lookups, same]);
   expect(probeCount).toBe(17);
   expect(results.at(-1)).toEqual(results[0]);
+});
+
+describe("what omp said about one model", () => {
+  const known = { provider: "fixture", id: "one", name: "One" };
+  let root = "", agent: NodeJS.ProcessEnv = {};
+  const probe = vi.mocked(queryOmpCatalog);
+  beforeEach(async () => {
+    resetOmpModelDiscoveryForTest();
+    root = await mkdtemp(path.join(os.tmpdir(), "omp-kept-catalog-"));
+    agent = { ...env, OMP_EXECUTABLE: "/fixture/bin/omp", PI_CODING_AGENT_DIR: root };
+    vi.useFakeTimers({ toFake: ["Date"] });
+    probe.mockReset();
+    probe.mockResolvedValue({ models: [known], current: { provider: "fixture", modelId: "one" } } as never);
+  });
+  afterEach(async () => {
+    vi.useRealTimers();
+    await rm(root, { recursive: true, force: true });
+  });
+  const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+  it("holds until the files of omp change", async () => {
+    await discoverOmpModels(agent, "/fixture/project", false, "fixture/one");
+    later(60 * 60_000);
+    expect(await discoverOmpModels(agent, "/fixture/project", false, "fixture/one")).toMatchObject({ status: "ready", defaultModel: "fixture/one" });
+    await discoverOmpModels(agent, "/fixture/project", false, "");
+    expect(probe).toHaveBeenCalledTimes(1);
+    await writeFile(path.join(root, "models.yml"), "providers: {}\n");
+    await discoverOmpModels(agent, "/fixture/project", false, "fixture/one");
+    expect(probe).toHaveBeenCalledTimes(2);
+    // Who wants the list, and who has just changed something, reads it again.
+    later(2_000);
+    await discoverOmpModels(agent, "/fixture/project");
+    await discoverOmpModels(agent, "/fixture/project", true, "fixture/one");
+    expect(probe).toHaveBeenCalledTimes(4);
+    later(25 * 60 * 60_000);
+    await discoverOmpModels(agent, "/fixture/project", false, "fixture/one");
+    expect(probe).toHaveBeenCalledTimes(5);
+  });
+
+  it("asks again for a model it does not list, and after an answer without models", async () => {
+    await discoverOmpModels(agent, "/fixture/project", false, "fixture/new");
+    later(60_000);
+    await discoverOmpModels(agent, "/fixture/project", false, "fixture/new");
+    expect(probe).toHaveBeenCalledTimes(1);
+    later(5 * 60_000);
+    probe.mockRejectedValue(new Error("too slow"));
+    expect(await discoverOmpModels(agent, "/fixture/project", false, "fixture/new")).toMatchObject({ status: "unavailable" });
+    later(1_000);
+    await discoverOmpModels(agent, "/fixture/project", false, "fixture/new");
+    expect(probe).toHaveBeenCalledTimes(3);
+  });
 });

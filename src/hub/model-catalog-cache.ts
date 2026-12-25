@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -10,9 +10,9 @@ import { resolveDeepSeekConfigHome } from "../runtime/deepseek-config-source.js"
 import type { DeepSeekConfigSource } from "../state/deepseek-config-source.js";
 import { resolveDeepSeekHome } from "../config.js";
 import { expandPiPath, piAgentDir } from "../codex/pi-session-store.js";
-import { ompAgentDir } from "../runtime/omp-executable.js";
+import { ompStateFiles } from "../runtime/omp-executable.js";
 import { opencodeConfigDir } from "../runtime/opencode-executable.js";
-import { executableSignature } from "../runtime/engine-process.js";
+import { executableSignature, fileSignature } from "../runtime/engine-process.js";
 import { fallbackModelCatalog, readModelCatalogAnswer, type ModelCatalogOptions, type ModelCatalogRead } from "../runtime/model-catalog.js";
 import type { InstanceEngine } from "../state/instance-config.js";
 
@@ -56,10 +56,6 @@ type Entry = {
   lastFailure?: ModelCatalogRead["failureReason"];
 };
 
-const fileSignature = (file: string): unknown => {
-  try { const info = statSync(file); return [file, info.size, info.mtimeMs, info.ctimeMs, info.ino]; }
-  catch { return [file, null]; }
-};
 const homeOf = (env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform) => (platform === "win32" ? env.USERPROFILE ?? env.HOME : env.HOME ?? env.USERPROFILE) || os.homedir();
 const claudeManagedSettings = () => process.platform === "darwin" ? "/Library/Application Support/ClaudeCode/managed-settings.json"
   : process.platform === "win32" ? path.join(process.env.ProgramData || "C:\\ProgramData", "ClaudeCode", "managed-settings.json") : "/etc/claude-code/managed-settings.json";
@@ -78,7 +74,7 @@ export function engineStateFiles(engine: InstanceEngine, env: NodeJS.ProcessEnv,
     case "claude": return [...within(env.CLAUDE_CONFIG_DIR?.trim() || path.join(home, ".claude"), [".credentials.json", "settings.json", "settings.local.json"]), claudeManagedSettings()];
     case "antigravity": return [...within(path.join(home, ".gemini"), ["oauth_creds.json", "google_accounts.json"]), path.join(home, ".gemini", "antigravity-cli", "settings.json"), path.join(home, ".gemini", "config", "config.json")];
     case "pi": return [...within(piAgentDir(env, home, cwd), ["auth.json", "settings.json", "models.json"]), ...cwd ? within(path.join(cwd, ".pi"), ["settings.json", "models.json"]) : []];
-    case "omp": return [...within(ompAgentDir(env, home, cwd), ["auth.json", "settings.json", "models.json", "models.yml", "config.yml"]), ...cwd ? within(path.join(cwd, ".omp"), ["settings.json", "models.yml", "config.yml"]) : []];
+    case "omp": return ompStateFiles(env, home, cwd);
     case "opencode": {
       const xdgData = env.XDG_DATA_HOME?.trim();
       const xdgDataDir = xdgData
