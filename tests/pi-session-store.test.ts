@@ -371,6 +371,13 @@ describe("PiSessionStore.list", () => {
     expect((await store.list({ cwd: other })).map(session => session.sessionId)).toEqual(["theirs"]);
   });
 
+  it("leaves out the session a side question got when there was none", async () => {
+    const { store, cwd } = await scratch();
+    await writeSession(store.sessionDir, "tarobot-btw-1", cwd);
+    await writeSession(store.sessionDir, "tarobot-2", cwd);
+    expect((await store.list({ cwd })).map(session => session.sessionId)).toEqual(["tarobot-2"]);
+  });
+
   it("matches the workspace after resolving both paths", async () => {
     const { store, cwd } = await scratch();
     await writeSession(store.sessionDir, "dotted", `${cwd}${path.sep}.`, []);

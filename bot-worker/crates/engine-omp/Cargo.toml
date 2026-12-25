@@ -24,6 +24,7 @@ tb-engine-pi.workspace = true
 tb-js.workspace = true
 tb-locale.workspace = true
 tb-protocol.workspace = true
+tb-state.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

@@ -108,6 +108,13 @@ it("leaves a session alone while another conversation works in it", async () => 
   expect((await working).text).toBe("Saved in held.jsonl");
 });
 
+it("does not list the session a side question got when there was none", async () => {
+  await put("omp/sessions/tarobot-btw-1/a.jsonl", session("side-1", dir));
+  await put("omp/sessions/tarobot-2/b.jsonl", session("own-1", dir));
+  await put("home/agent/sessions/tarobot-btw-folder/c.jsonl", session("native-1", dir));
+  expect((await adapter.listExternalSessions({ cwd: dir })).map(listed => listed.sessionId).sort()).toEqual(["native-1", "own-1"]);
+});
+
 it("accepts every session it lists and opens it in its own folder", async () => {
   const far = path.join(dir, "far");
   await mkdir(far);

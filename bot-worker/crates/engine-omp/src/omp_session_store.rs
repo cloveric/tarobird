@@ -18,6 +18,7 @@ use tb_js::string::{head16, trim};
 use tb_js::{Map, Promise, Res, Value, fs, json, re, time};
 
 use tb_engine_pi::pi_session_store::same_pi_workspace;
+use tb_state::logical_session::SIDE_QUESTION_SESSION_PREFIX;
 
 const MAX_HEADER_BYTES: u64 = 64 * 1024;
 const MAX_NAME_SCAN_BYTES: u64 = 8 * 1024 * 1024;
@@ -399,7 +400,7 @@ impl OmpSessionStore {
         for (root, origin) in [(&self.0.sessions_dir, OmpSessionOrigin::Bot), (&native_dir, OmpSessionOrigin::Native)] {
             for (file, parent_name) in Self::collect_jsonl_files(root).await {
                 let file = HOST.resolve(&[&file]);
-                if !seen_files.insert(file.clone()) {
+                if !seen_files.insert(file.clone()) || origin == OmpSessionOrigin::Bot && parent_name.starts_with(SIDE_QUESTION_SESSION_PREFIX) {
                     continue;
                 }
                 let Some(info) = fs::stat(&file).await.ok().filter(|info| info.is_file) else { continue };

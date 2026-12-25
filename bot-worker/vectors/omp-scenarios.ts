@@ -551,6 +551,7 @@ add({
   steps: [
     { do: "file", name: "omp/sessions/own/a.jsonl", content: '{"type":"session","id":"own-1","cwd":"$dir"}\n{"type":"session_info","name":" First "}\n{"type":"session_info","name":"Second"}\n' }, { do: "pause", ms: 12 },
     { do: "file", name: "home/.omp/agent/sessions/p/b.jsonl", content: '{"type":"session","id":"native-1","cwd":"$dir/elsewhere","timestamp":"x"}\n{"type":"session_info","name":"  "}\n' }, { do: "pause", ms: 12 },
+    { do: "file", name: "omp/sessions/tarobot-btw-1/a.jsonl", content: '{"type":"session","id":"side-1","cwd":"$dir"}\n' },
     { do: "file", name: "home/.omp/agent/sessions/p/c.jsonl", content: "not json" }, { do: "file", name: "home/.omp/agent/sessions/p/d.txt", content: "{}" },
     call("all", "listExternalSessions"), call("one", "listExternalSessions", { limit: 1 }), call("here", "listExternalSessions", { cwd: "$dir" }), call("elsewhere", "listExternalSessions", { cwd: "$dir/elsewhere" }),
     call("own", "validateExternalSession", "own-1"), call("ownAgain", "validateExternalSession", "own-1"), call("native", "validateExternalSession", "native-1"), call("byDirectory", "validateExternalSession", "own"), call("missing", "validateExternalSession", "zzz"),

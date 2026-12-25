@@ -9,6 +9,7 @@ use tb_js::string::{len16, trim};
 use tb_js::{Res, hash, obj, re};
 use tb_locale::host_t;
 use tb_protocol::agent_bus::has_visible_agent_bus_text;
+use tb_state::logical_session::SIDE_QUESTION_SESSION_PREFIX;
 
 use crate::bus_config::{is_peer_allowed, load_bus_config};
 use crate::delegation_plan::{DelegationPlan, parse_delegation_plan};
@@ -178,7 +179,7 @@ impl Delegation<'_> {
             // isLogicalTelegramSessionId() treats anything else as an EXISTING
             // session to resume, so a bare `btw-<uuid>` made Claude run
             // `-r btw-…` → "not a UUID" and the side question failed outright.
-            turn.session_id_override = Some(format!("tarobot-btw-{}", hash::uuid()));
+            turn.session_id_override = Some(format!("{SIDE_QUESTION_SESSION_PREFIX}{}", hash::uuid()));
             let result = match aside {
                 Some(answer) => answer,
                 None => context.run(turn).await?.response,
