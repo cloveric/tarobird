@@ -2766,9 +2766,15 @@ export class KimiAcpAdapter implements CodexAdapter {
     const claim = (worker: KimiWorker): KimiWorker => { worker.turnReservations += 1; return worker; };
     const settingsKey = JSON.stringify({ runtimeOptions, instructionSettingsKey });
     const extraWorkspacesKey = JSON.stringify(extraWorkspaces);
-    const existing = this.workers.get(sessionId);
+    let existing = this.workers.get(sessionId);
+    if (existing?.historySettingsUncertain) {
+      // A history read could not put the settings back. A new process gets them all again.
+      this.killProcessTreeFn(existing.child.pid);
+      this.removeWorker(existing);
+      sessionId = existing.currentSessionId ?? sessionId;
+      existing = undefined;
+    }
     if (existing) {
-      if (existing.historySettingsUncertain) throw new KimiHistoryError("not_ready");
       if (existing.workspacePath === workspacePath && existing.extraWorkspaces === extraWorkspacesKey && existing.settingsKey === settingsKey) {
         existing.deferredSettingsKey = undefined;
         existing.deferredSettingsNotice = undefined;

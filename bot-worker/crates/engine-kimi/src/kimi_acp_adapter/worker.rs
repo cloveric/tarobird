@@ -282,7 +282,11 @@ impl Adapter {
             }
             let Some(existing) = self.workers.get(&session_id) else { break };
             if existing.history_settings_uncertain.get() {
-                return Err(kimi_history_error(HistoryRejection::NotReady));
+                // A history read could not put the settings back. A new process gets them all again.
+                self.kill(existing.child.pid());
+                self.remove_worker(&existing);
+                session_id = existing.session_id().unwrap_or(session_id);
+                break;
             }
             let same_place = existing.workspace_path == workspace_path && existing.extra_workspaces == extra_workspaces;
             if same_place && existing.settings_key == settings_key {
