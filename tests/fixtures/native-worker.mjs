@@ -31,6 +31,8 @@ else {
   if (args.includes("--hub-url")) {
     // Something it started keeps the pipe open after its own end.
     if (mode === "held") spawn("sleep", ["3"], { stdio: ["ignore", "inherit", "ignore"] });
+    // An engine whose command runs in a process group of its own.
+    if (mode === "engine") appendFileSync(path.join(stateDir, "native-engine.log"), `${spawn(process.execPath, ["-e", 'const c = require("node:child_process").spawn("sleep", ["300"], { detached: true, stdio: "ignore" }); require("node:fs").appendFileSync(process.argv[1], `${c.pid}\\n`); setInterval(() => {}, 1000);', path.join(stateDir, "native-engine.log")], { stdio: "ignore" }).pid}\n`);
     const config = JSON.parse(readFileSync(path.join(stateDir, "config.json"), "utf8"));
     const secret = readFileSync(path.join(stateDir, "gateway.key"), "utf8").trim();
     const ws = new WebSocket(arg("--hub-url"));

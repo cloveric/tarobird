@@ -775,6 +775,14 @@ describe("Gateway shared-runtime contracts", () => {
     expect(otherController.signal.aborted).toBe(false);
     runtime.activeRuns.delete(buildCoreConversationKey(another.id));
   });
+  it("releases the engine sessions of the conversations the Hub names", async () => {
+    const sessions = new SessionStore(path.join(stateDir, "session.json"));
+    for (const [index, id] of ["c_away", "c_kept"].entries()) await sessions.upsert({ telegramChatId: index + 1, conversationKey: buildCoreConversationKey(id), codexSessionId: `session_${id}`, status: "idle", updatedAt: new Date().toISOString() });
+    const releaseSession = vi.fn(); await attach({ handleAuthorizedMessage: vi.fn(), releaseSession });
+    expect(await channel!.onCall!("sessions.release", { conversationIds: ["c_away", "c_unknown"] })).toBeNull();
+    expect(releaseSession.mock.calls).toEqual([["session_c_away"]]);
+    await expect(channel!.onCall!("sessions.release", { conversationIds: ["../invalid"] })).rejects.toThrow();
+  });
   it("binds to the existing session record and has no default platform instructions", async () => {
     const sessions = new SessionStore(path.join(stateDir, "session.json"));
     await sessions.upsert({ telegramChatId: 42, conversationKey: "lark:existing", codexSessionId: "native_session", status: "idle", updatedAt: new Date().toISOString() });

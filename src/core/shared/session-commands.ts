@@ -13,6 +13,8 @@ import {
   type ScannedSession,
 } from "../../runtime/session-scanner.js";
 import type { InstanceEngine, ResumeState } from "../../state/instance-config.js";
+import type { SessionStore } from "../../state/session-store.js";
+import type { SessionRecord } from "../../types.js";
 import { renderSessionResetMessage, type Locale } from "../../runtime/message-renderer.js";
 import { normalizeLocale } from "../../runtime/locale.js";
 import { hostT } from "../../locales/index.js";
@@ -33,7 +35,11 @@ export interface SessionCommandConfig {
 }
 
 export interface SessionCommandStore {
-  inspect(): Promise<{ warning?: string; repairable?: boolean }>;
+  inspect(): Promise<{
+    state?: { chats: ReadonlyArray<{ codexSessionId: string; suspendedPrevious?: { sessionId: string | null } }> };
+    warning?: string;
+    repairable?: boolean;
+  }>;
   findByChatIdSafe(chatId: number): Promise<{
     record: {
       codexSessionId: string;
@@ -234,6 +240,7 @@ interface LocalSessionCommandInput {
   scanRecentOpenCodeSessions?: () => Promise<ScannedSession[]>;
   formatSessionListMessage?: (sessions: ScannedSession[], locale: Locale) => string;
   formatAntigravityConversationListMessage?: (sessions: ScannedSession[], locale: Locale) => string;
+  releaseSession?: (sessionId: string) => void;
   sendResumeScanResult?: (input: {
     kind: "claude" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp" | "opencode";
     sessions: ScannedSession[];
@@ -243,9 +250,31 @@ interface LocalSessionCommandInput {
 }
 
 export async function handleLocalSessionCoreCommand(input: LocalSessionCommandInput): Promise<boolean> {
+  // omp has /new and /clear only in its terminal. As a message they would reach the model, which then claims to have done it.
+  if (input.cfg.engine === "omp" && /^\/(?:new|clear)$/i.test(input.normalized.text.trim())) {
+    input = { ...input, normalized: { ...input.normalized, text: "/reset" } };
+  }
   if (!/^\/(?:reset|resume|detach)(?:@\w+)?(?:\s|$)/i.test(input.normalized.text.trim())) return false;
   const namespace = await sessionLockNamespace(path.join(input.stateDir, "session.json"));
-  return await withBridgeTurnLock(bridgeConversationLockId(input.normalized, namespace), async () => await handleLocalSessionCommandUnlocked(input));
+  return await withBridgeTurnLock(bridgeConversationLockId(input.normalized, namespace), async () => {
+    const before = input.releaseSession && (await findSessionForConversation(input.sessionStore, input.normalized)).record?.codexSessionId;
+    const handled = await handleLocalSessionCommandUnlocked(input);
+    if (before) {
+      const { state, warning } = await input.sessionStore.inspect();
+      if (state && !warning && !state.chats.some((record) => record.codexSessionId === before || record.suspendedPrevious?.sessionId === before)) input.releaseSession!(before);
+    }
+    return handled;
+  });
+}
+
+/** The owner has put these conversations away: the engine need not keep a process ready for them. One that still
+ * works ends after its work, and a conversation that comes back starts another. */
+export async function releaseConversationSessions(sessionStore: SessionStore, conversationKeys: string[], releaseSession: (sessionId: string) => void): Promise<void> {
+  const { state, warning } = await sessionStore.inspect();
+  if (warning) return;
+  const isAway = (record: SessionRecord) => record.conversationKey !== undefined && conversationKeys.includes(record.conversationKey);
+  const used = new Set(state.chats.filter((record) => !isAway(record)).flatMap((record) => [record.codexSessionId, record.suspendedPrevious?.sessionId]));
+  for (const { codexSessionId } of state.chats.filter(isAway)) if (!used.has(codexSessionId)) releaseSession(codexSessionId);
 }
 
 async function handleLocalSessionCommandUnlocked(input: LocalSessionCommandInput): Promise<boolean> {

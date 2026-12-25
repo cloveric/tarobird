@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { readFile, writeFile, mkdir, open, rename, unlink } from "node:fs/promises";
+import { readFile, writeFile, mkdir, open, unlink } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import { BusRegistryEntrySchema } from "./bus-registry-schema.js";
 import { withFileMutex } from "../state/file-mutex.js";
+import { rename } from "../state/rename.js";
 
 export interface BusRegistryEntry {
   port: number;

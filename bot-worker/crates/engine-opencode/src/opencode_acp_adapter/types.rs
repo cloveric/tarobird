@@ -20,6 +20,8 @@ use tb_protocol::approval_mode::ApprovalMode;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use super::shells::BackgroundShell;
+
 /// `this.chain = this.chain.then(work)`: the work runs in order, never inside
 /// the call that added it, so a receiver cannot reenter the adapter.
 pub struct Tail(RefCell<Promise<()>>);
@@ -58,6 +60,17 @@ impl Tail {
 
     pub fn current(&self) -> Promise<()> {
         self.0.borrow().clone()
+    }
+
+    /// Also waits for what is queued meanwhile.
+    pub async fn drained(&self) {
+        loop {
+            let last = self.current();
+            let _ = last.clone().await;
+            if self.current().same(&last) {
+                return;
+            }
+        }
     }
 }
 
@@ -268,8 +281,11 @@ pub struct ToolState {
 pub struct Turn {
     pub text: RefCell<String>,
     pub usage: RefCell<Option<AdapterUsage>>,
-    pub cost_baseline_usd: Option<f64>,
-    pub latest_cost_usd: Cell<Option<f64>>,
+    pub cost_usd: Cell<Option<f64>>,
+    /// Its answer names the cost: what comes later is counted with the next turn.
+    pub cost_taken: Cell<bool>,
+    /// The owner has declined an action.
+    pub declined: Cell<bool>,
     pub tool_seen: Cell<bool>,
     pub last_parent_message_id: RefCell<Option<String>>,
     pub locale: Option<Locale>,
@@ -282,6 +298,9 @@ pub struct Turn {
     pub stop_reason: RefCell<Option<JsError>>,
     pub goal_action: Option<GoalAction>,
     pub goal_objective: Option<String>,
+    /// OpenCode has answered the request, but the command it asked for is still
+    /// running.
+    pub command_runs: Cell<bool>,
     pub stop_timer: RefCell<Option<Timer>>,
     pub total_timer: RefCell<Option<Timer>>,
     pub inactivity: Watchdog,
@@ -292,13 +311,14 @@ pub struct Turn {
 }
 
 impl Turn {
-    pub fn new(input: &UserMessageInput, cost: Option<f64>, goal: Option<(GoalAction, Option<String>)>) -> Self {
+    pub fn new(input: &UserMessageInput, goal: Option<(GoalAction, Option<String>)>) -> Self {
         let (goal_action, goal_objective) = goal.unzip();
         Self {
             text: RefCell::default(),
             usage: RefCell::default(),
-            cost_baseline_usd: cost,
-            latest_cost_usd: Cell::new(cost),
+            cost_usd: Cell::new(None),
+            cost_taken: Cell::new(false),
+            declined: Cell::new(false),
             tool_seen: Cell::new(false),
             last_parent_message_id: RefCell::default(),
             locale: input.locale,
@@ -311,6 +331,7 @@ impl Turn {
             stop_reason: RefCell::default(),
             goal_action,
             goal_objective: goal_objective.flatten(),
+            command_runs: Cell::new(false),
             stop_timer: RefCell::default(),
             total_timer: RefCell::default(),
             inactivity: Watchdog::default(),
@@ -346,8 +367,14 @@ pub struct Worker {
     pub config_options: RefCell<Vec<ConfigSelect>>,
     pub default_model: RefCell<Option<String>>,
     pub goal: RefCell<Option<GoalState>>,
+    /// Whether `goal` is what OpenCode has: not yet for a session of an earlier process.
+    pub goal_known: Cell<bool>,
     pub applied_instructions: RefCell<Option<String>>,
     pub announce_session: Cell<bool>,
+    /// When this process opened its session.
+    pub opened_at: Cell<i64>,
+    /// No conversation returns to this session through this process.
+    pub released: Cell<bool>,
     pub turn: RefCell<Option<Rc<Turn>>>,
     pub last_turn_handler: RefCell<Option<EventSink>>,
     pub wake: RefCell<Option<Wake>>,
@@ -360,10 +387,15 @@ pub struct Worker {
     pub subagent_by_task_id: RefCell<HashMap<String, Rc<Subagent>>>,
     pub subagent_by_parent_tool_id: RefCell<HashMap<String, Rc<Subagent>>>,
     pub pending_subagent_tools: RefCell<IndexMap<String, PendingSubagentTool>>,
+    /// The commands of the shell calls that have not returned, by call.
+    pub shell_calls: RefCell<HashMap<String, String>>,
+    pub shells: RefCell<Vec<Rc<BackgroundShell>>>,
     pub pending_permissions: Cell<u32>,
     /// `(used, size)`
     pub context_usage: Cell<Option<(u64, u64)>>,
-    pub session_cost_usd: Cell<Option<f64>>,
+    /// The session began in this process, so its cost counts from zero until a
+    /// baseline is saved.
+    pub fresh_cost_ledger: Cell<bool>,
     pub stderr_tail: RefCell<TextTail>,
     pub last_activity_at: Rc<Cell<i64>>,
     pub removed: Cell<bool>,
@@ -387,8 +419,11 @@ impl Worker {
             config_options: RefCell::default(),
             default_model: RefCell::default(),
             goal: RefCell::default(),
+            goal_known: Cell::new(false),
             applied_instructions: RefCell::default(),
             announce_session: Cell::new(false),
+            opened_at: Cell::new(0),
+            released: Cell::new(false),
             turn: RefCell::default(),
             last_turn_handler: RefCell::default(),
             wake: RefCell::default(),
@@ -400,9 +435,11 @@ impl Worker {
             subagent_by_task_id: RefCell::default(),
             subagent_by_parent_tool_id: RefCell::default(),
             pending_subagent_tools: RefCell::default(),
+            shell_calls: RefCell::default(),
+            shells: RefCell::default(),
             pending_permissions: Cell::new(0),
             context_usage: Cell::new(None),
-            session_cost_usd: Cell::new(None),
+            fresh_cost_ledger: Cell::new(false),
             stderr_tail: RefCell::new(TextTail::new(super::MAX_STDERR_TAIL_CHARS)),
             last_activity_at: Rc::new(Cell::new(tb_js::time::now_ms())),
             removed: Cell::new(false),
@@ -460,6 +497,12 @@ impl Worker {
     /// `agentCapabilities.sessionCapabilities`.
     pub fn session_capability(&self, name: &str) -> bool {
         session_capability(&self.initialized.borrow(), name)
+    }
+
+    pub fn tells_child_status(&self) -> bool {
+        let initialized = self.initialized.borrow();
+        let meta = initialized.pointer("/agentCapabilities/_meta");
+        meta.and_then(|meta| meta.get(super::CHILD_SESSION_UPDATES)) == Some(&Value::Bool(true))
     }
 
     pub fn subagent(&self, child_session_id: &str) -> Option<Rc<Subagent>> {

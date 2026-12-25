@@ -107,7 +107,7 @@ async fn replay(scenario: &Value, shared: &[Value]) -> Vec<(String, String, Stri
     set_local_sessions(script.local_sessions());
     let mut env = Env::new();
     env.set("CODEX_HOME", state.join("codex-home"));
-    for (name, value) in scenario["env"].as_object().into_iter().flatten() {
+    for (name, value) in filled("env").as_object().into_iter().flatten() {
         env.set(name.as_str(), text(value));
     }
     set_env(env);

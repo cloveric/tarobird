@@ -399,7 +399,7 @@ fn keeps_explicit_swarm_outcomes_apart_from_finished_tools_and_a_stale_roster() 
         let brain = TempDir::new("swarm-stale");
         let members = json!({ "status": "running", "members": { "worker": { "role": "worker", "phase": "RUNNING" } } });
         brain.write("stale-board/.system_generated/swarm/members.json", members.to_string());
-        let files = read_swarm_board_files(&brain.text(), "stale-board").await;
+        let files = read_swarm_board_files(&brain.text(), "stale-board", 0.0).await;
         let board = merge_swarm_snapshots(Some(&swarm), &files).unwrap();
         assert!(!board.active);
         let members: Vec<_> = board.members.iter().map(|member| (member.name.as_str(), member.state.as_str())).collect();

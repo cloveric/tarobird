@@ -1611,6 +1611,33 @@ describe("AntigravityAcpAdapter core", () => {
     expect(harness.spawnCalls).toHaveLength(1);
   });
 
+  it("keeps a late piece of a stopped message out of the next answer", async () => {
+    const harness = createHarness();
+    const adapter = track(await adapterFor(harness));
+    const events: EngineStreamEvent[] = [], controller = new AbortController();
+    const reply = adapter.sendUserMessage("tarobot-1", { text: "long", files: [], abortSignal: controller.signal, onEngineEvent: (event) => { events.push(event); } });
+    await waitFor(() => harness.children[0]?.server.prompts.length === 1);
+    const server = harness.children[0]!.server;
+    const piece = (messageId: string, text: string, sessionUpdate = "agent_message_chunk") => server.sendUpdate({ sessionUpdate, content: { type: "text", text }, messageId });
+    piece("step-1", "old text ");
+    await waitFor(() => events.some((event) => event.type === "assistant_text"));
+    controller.abort();
+    await expect(settleWithin(reply)).rejects.toThrow("Task was stopped by user");
+    events.length = 0;
+    // Before the next prompt, and after it but before its first own text.
+    piece("step-1", "late 1 ");
+    const next = adapter.sendUserMessage(SESSION_A, { text: "next", files: [], onEngineEvent: (event) => { events.push(event); } });
+    await waitFor(() => server.prompts.length === 2);
+    piece("step-1", "late thought", "agent_thought_chunk");
+    piece("step-1", "late 2 ");
+    piece("step-3", "new ");
+    piece("step-1", "late 3 ");
+    piece("step-3", "answer");
+    server.respondPrompt();
+    await expect(settleWithin(next)).resolves.toMatchObject({ text: "new answer" });
+    expect(events.map((event) => "text" in event ? event.text : event.type)).toEqual(["new ", "answer", "new answer"]);
+  });
+
   it("closes the session before killing the process when a stop is not confirmed", async () => {
     const harness = createHarness((server) => { server.autoCancel = false; });
     const adapter = track(await adapterFor(harness));

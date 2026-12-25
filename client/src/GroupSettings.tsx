@@ -61,6 +61,9 @@ export function GroupSettings({ connection, group, room = group, rosterConversat
   // Remote speakers come only from the Host's saved order; settings never add or drop them.
   const botOrder = groupSpeakerOrder(policyDraft.botOrder, baselinePolicy.botOrder, chosen);
   const policy: GroupDiscussionPolicy = { ...baselinePolicy, ...policyDraft, botOrder };
+  // Until the first read the baseline is only a default: showing its mode would claim a choice nobody made,
+  // and choosing that same mode would be lost when the saved one arrives.
+  const modeKnown = policyRevision !== undefined || policyDraft.mode !== undefined;
   const [loadingPolicy, setLoadingPolicy] = useState(false);
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [confirmClose, setConfirmClose] = useState<"close" | "items">();
   const [memberState, setMemberState] = useState<GroupMembersState>();
@@ -309,7 +312,7 @@ export function GroupSettings({ connection, group, room = group, rosterConversat
     const orderChanged = next.botOrder.length !== policy.botOrder.length || next.botOrder.some((id, index) => id !== policy.botOrder[index]);
     setPolicyDraft(draft => ({
       ...draft,
-      ...(next.mode !== policy.mode ? { mode: next.mode } : {}),
+      ...(next.mode !== policy.mode || !modeKnown ? { mode: next.mode } : {}),
       ...(next.maxRounds !== policy.maxRounds ? { maxRounds: next.maxRounds } : {}),
       ...(orderChanged ? { botOrder: next.botOrder } : {}),
     }));
@@ -408,12 +411,12 @@ export function GroupSettings({ connection, group, room = group, rosterConversat
       </button></div>}
       <label className="group-name-field">{t("群组名称")}<input ref={titleInput} value={title} maxLength={256} required disabled={busy || !allowed} onChange={event => setTitleDraft(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) event.preventDefault(); }}/></label>
 
-      {state.groupDiscussionAvailable ? <GroupDiscussionOptions value={policy} change={changePolicy} bots={bots} parallelAvailable={!!state.groupParallelAvailable} crossHostAvailable={!!state.crossHostGroupsAvailable} disabled={busy || !allowed}
+      {state.groupDiscussionAvailable ? <GroupDiscussionOptions value={policy} modeKnown={modeKnown} change={changePolicy} bots={bots} parallelAvailable={!!state.groupParallelAvailable} crossHostAvailable={!!state.crossHostGroupsAvailable} disabled={busy || !allowed}
         speakers={speakers} unscheduled={unscheduled}
         designated={memberState && designatedMembers.length > 0 ? { members: designatedMembers, value: designated, change: setDesignatedDraft } : undefined}>
         {policy.mode === "designated" && memberState && !designated && !fallsBackToMentions && <p className="group-mode-footnote">{needsDesignated
           ? t("请选择默认回复成员。") : t("当前仅 @ 时回复。可指定成员，或选择普通群聊。")}</p>}
-        {policy.mode !== baselinePolicy.mode && <p className="group-mode-footnote" role="status">{policy.mode === "parallel" ? t("如有进行中的讨论，请先结束，再切换为并行回复。") : t("如有进行中的讨论，新方式在其结束后生效；如需立即切换，请先结束讨论。")}</p>}
+        {policyRevision !== undefined && policy.mode !== baselinePolicy.mode && <p className="group-mode-footnote" role="status">{policy.mode === "parallel" ? t("如有进行中的讨论，请先结束，再切换为并行回复。") : t("如有进行中的讨论，新方式在其结束后生效；如需立即切换，请先结束讨论。")}</p>}
         {automaticGroupDiscussion(policy.mode) && botOrder.length < 2 && <p role="status" className="group-mode-warning">{t("自动讨论至少需要两个 Bot。")}</p>}
       </GroupDiscussionOptions> : <p className="creation-help">{t("更新主机后，可设置轮流讨论和独立评议。")}</p>}
       {loadingPolicy && <p className="muted" role="status">{t("正在读取群聊方式…")}</p>}

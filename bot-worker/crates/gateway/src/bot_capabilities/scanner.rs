@@ -3,10 +3,11 @@
 use std::collections::HashSet;
 use std::fs::DirEntry;
 
+use tb_engine_kit::opencode_config::strip_jsonc;
 use tb_engine_kit::toml_text::parse_toml;
 use tb_js::hash::sha256_hex;
 use tb_js::json::{self, Map, Value};
-use tb_js::string::{head16, is_space, locale_compare, trim};
+use tb_js::string::{head16, locale_compare, trim};
 use tb_js::{Res, bail, fs, obj, path, re};
 use tb_state::secret_redaction::redact_secrets;
 
@@ -344,50 +345,4 @@ fn front_matter_block(text: &str) -> Option<&str> {
     let end = rest.match_indices('\n').map(|(index, _)| index).find(|index| is_end(&rest[index + 1..]))?;
     let block = &rest[..end];
     Some(block.strip_suffix('\r').unwrap_or(block)).filter(|block| !block.is_empty())
-}
-
-/// Removes comments, then commas before a closing bracket. A string stays as it
-/// is. Everything looked for is ASCII, so the text can be cut at bytes.
-fn strip_jsonc(text: &str) -> String {
-    let is_line_comment = |rest: &str| rest.starts_with("//");
-    let without_comments = outside_strings(text, |rest| {
-        if is_line_comment(rest) {
-            // The end of the line stays.
-            return Some(rest.find('\n').unwrap_or(rest.len()));
-        }
-        let body = rest.strip_prefix("/*")?;
-        Some(body.find("*/").map_or(rest.len(), |end| end + 4))
-    });
-    outside_strings(&without_comments, |rest| {
-        let after = rest.strip_prefix(',')?.trim_start_matches(is_space);
-        after.starts_with(['}', ']']).then_some(1)
-    })
-}
-
-/// Copies `text` without the parts `skip` measures. `skip` sees the rest of the
-/// text at every character outside strings.
-fn outside_strings(text: &str, skip: impl Fn(&str) -> Option<usize>) -> String {
-    let mut out = String::with_capacity(text.len());
-    let (mut at, mut copied, mut in_string) = (0, 0, false);
-    let bytes = text.as_bytes();
-    while at < bytes.len() {
-        match bytes[at] {
-            b'\\' if in_string => at += 2,
-            b'"' => {
-                in_string = !in_string;
-                at += 1;
-            }
-            b'/' | b',' if !in_string => match skip(&text[at..]) {
-                Some(length) => {
-                    out.push_str(&text[copied..at]);
-                    at += length;
-                    copied = at;
-                }
-                None => at += 1,
-            },
-            _ => at += 1,
-        }
-    }
-    out.push_str(&text[copied..]);
-    out
 }

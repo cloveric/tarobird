@@ -5,6 +5,7 @@ import { removeTempRoot } from "./helpers/temp-files.js";
 
 import { describe, expect, it, vi } from "vitest";
 
+import { renderCoreUserFacingError } from "../src/core/errors.js";
 import { handleLocalEngineCoreCommand } from "../src/core/shared/engine-commands.js";
 import { parseAuditEvents } from "../src/state/audit-log.js";
 import type { CommandMessage } from "../src/runtime/command-message.js";
@@ -763,7 +764,7 @@ describe("handleLocalEngineTelegramCommand", () => {
   });
 
 
-  it("rethrows auth failures during /compact so outer retry can handle them", async () => {
+  it("says that /compact failed for want of a sign-in and keeps the session", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "telegram-engine-commands-"));
     const api = {
       sendMessage: vi.fn().mockResolvedValue({ message_id: 11 }),
@@ -775,7 +776,7 @@ describe("handleLocalEngineTelegramCommand", () => {
     const authError = new Error("unauthorized");
 
     try {
-      await expect(handleLocalEngineCoreCommand({
+      expect(await handleLocalEngineCoreCommand({
         stateDir: root,
         startedAt: Date.now() - 10,
         locale: "en",
@@ -791,11 +792,13 @@ describe("handleLocalEngineTelegramCommand", () => {
         },
         sessionStore,
         updateInstanceConfig: vi.fn(),
-      })).rejects.toBe(authError);
+      })).toBe(true);
 
       expect(sessionStore.removeByChatId).not.toHaveBeenCalled();
-      expect(api.sendMessage).toHaveBeenCalledTimes(1);
-      expect(api.sendMessage).toHaveBeenCalledWith(123, "Compacting session context...");
+      expect(api.sendMessage.mock.calls).toEqual([
+        [123, "Compacting session context..."],
+        [123, renderCoreUserFacingError(authError, "engine", "en")],
+      ]);
     } finally {
       await removeTempRoot(root);
     }
@@ -816,7 +819,7 @@ describe("handleLocalEngineTelegramCommand", () => {
         startedAt: Date.now() - 10,
         locale: "en",
         cfg: { engine: "claude", resume: { workspacePath: "/tmp/work" } },
-        normalized: createNormalizedMessage("/ultrareview"),
+        normalized: createNormalizedMessage("/Ultrareview@tarobot 42"),
         context: {
           api: api as never,
           instanceName: "default",
@@ -834,11 +837,53 @@ describe("handleLocalEngineTelegramCommand", () => {
       expect(handled).toBe(true);
       expect(bridge.handleAuthorizedMessage).toHaveBeenCalledWith(expect.objectContaining({
         chatId: 123,
-        text: "/ultrareview",
+        text: "/ultrareview 42",
         workspaceOverride: "/tmp/work",
       }));
       expect(api.sendMessage).toHaveBeenNthCalledWith(1, 123, "Running code review...");
       expect(api.sendMessage).toHaveBeenNthCalledWith(2, 123, "review output");
+    } finally {
+      await removeTempRoot(root);
+    }
+  });
+
+  it.each(["/context", "/ultrareview"])("gives the App the long answer of %s as one message, so that its tables stay whole", async (command) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "telegram-engine-commands-"));
+    const text = ["| Tool | Tokens |", "| --- | --- |", ...Array.from({ length: 300 }, (_, row) => `| example_tool_${row} | ${row} |`)].join("\n");
+    const sendMessage = vi.fn().mockResolvedValue({ message_id: 11 });
+    try {
+      await handleLocalEngineCoreCommand({
+        stateDir: root,
+        startedAt: Date.now(),
+        locale: "en",
+        cfg: { engine: "claude" },
+        normalized: createNormalizedMessage(command),
+        context: { api: { sendMessage } as never, channel: "gateway" },
+        bridge: { handleAuthorizedMessage: vi.fn().mockResolvedValue({ text }) },
+        sessionStore: { removeByChatId: vi.fn(), clearAll: vi.fn() },
+        updateInstanceConfig: vi.fn(),
+      });
+      expect(sendMessage.mock.calls.filter(([, sent]) => sent.includes("example_tool"))).toEqual([[123, text]]);
+    } finally {
+      await removeTempRoot(root);
+    }
+  });
+
+  it.each(["/context", "/ultrareview"])("tells why %s failed as after an ordinary message, but leaves a stop to its caller", async (command) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "telegram-engine-commands-"));
+    const sendMessage = vi.fn().mockResolvedValue({ message_id: 11 });
+    const stop = new AbortController(), failure = new Error("unauthorized");
+    const run = () => handleLocalEngineCoreCommand({
+      stateDir: root, startedAt: Date.now(), locale: "en", cfg: { engine: "claude" }, normalized: createNormalizedMessage(command),
+      context: { api: { sendMessage } as never, channel: "gateway", abortSignal: stop.signal },
+      bridge: { handleAuthorizedMessage: vi.fn().mockRejectedValue(failure) },
+      sessionStore: { removeByChatId: vi.fn(), clearAll: vi.fn() }, updateInstanceConfig: vi.fn(),
+    });
+    try {
+      expect(await run()).toBe(true);
+      expect(sendMessage).toHaveBeenLastCalledWith(123, renderCoreUserFacingError(failure, "engine", "en"));
+      stop.abort();
+      await expect(run()).rejects.toBe(failure);
     } finally {
       await removeTempRoot(root);
     }
@@ -883,6 +928,36 @@ describe("handleLocalEngineTelegramCommand", () => {
     } finally {
       await removeTempRoot(root);
     }
+  });
+
+  it.each([
+    ["en", "Context compacted.", "There is nothing to compact in this session yet.", "Couldn't compact the context this time; your conversation is unchanged. Send /reset if you want to start fresh."],
+    ["zh", "上下文已压缩。", "当前会话没有足够的内容可压缩。", "这次没能压缩上下文，会话保持不变。如果想清空、重新开始，请发送 /reset。"],
+  ] as const)("says that Claude compacted only when Claude stated it (%s)", async (locale, done, nothing, failed) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "claude-compact-"));
+    const silent = "Claude 本轮已结束，未返回文字回复。";
+    try {
+      for (const [command, statuses, reply, expected] of [
+        ["/compact", ["started", "completed"], silent, done],
+        ["/compact@bot keep the numbers", ["completed"], silent, done],
+        ["/compact", [], "Error: No messages to compact", nothing],
+        ["/compact", ["started"], "Error: the summary failed", `${failed}\n\nError: the summary failed`],
+        ["/compact", [], "I cannot run /compact myself.", `${failed}\n\nI cannot run /compact myself.`],
+      ] as const) {
+        const sendMessage = vi.fn().mockResolvedValue({ message_id: 1 });
+        const handleAuthorizedMessage = vi.fn(async (input: { text: string; onEngineEvent?: (event: never) => void }) => {
+          for (const status of statuses) input.onEngineEvent?.({ type: "context_compaction", id: "c", status } as never);
+          return { text: reply };
+        });
+        await handleLocalEngineCoreCommand({
+          stateDir: root, startedAt: Date.now(), locale, cfg: { engine: "claude" },
+          normalized: createNormalizedMessage(command), context: { api: { sendMessage } as never },
+          bridge: { handleAuthorizedMessage }, sessionStore: { removeByChatId: vi.fn(), clearAll: vi.fn() }, updateInstanceConfig: vi.fn(),
+        });
+        expect(handleAuthorizedMessage.mock.calls[0]![0].text).toBe(command.replace("@bot", ""));
+        expect(sendMessage.mock.calls.at(-1)).toEqual([123, expected]);
+      }
+    } finally { await removeTempRoot(root); }
   });
 
   it("returns false for non-engine commands", async () => {

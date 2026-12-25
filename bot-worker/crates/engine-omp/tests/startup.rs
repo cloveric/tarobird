@@ -7,6 +7,7 @@ use common::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use tb_engine_api::*;
+use tb_engine_kit::child::fake::EngineWithCommand;
 use tb_engine_omp::omp_bridge_host::{OmpBridgeEndpoint, open_omp_bridge_endpoint};
 use tb_engine_omp::omp_rpc_adapter::{OmpRpcAdapter, OmpRpcAdapterOptions, OpenOmpBridgeFn};
 use tb_engine_omp::omp_rpc_client::{OMP_STARTUP_ERROR, OmpExit};
@@ -200,6 +201,40 @@ fn a_process_that_dies_during_a_turn_fails_it_and_the_next_message_starts_a_new_
         assert_eq!((&*result.text, spawned.count()), ("Back again", 2));
         adapter.destroy().await.unwrap();
     });
+}
+
+#[test]
+fn a_program_its_shell_had_started_ends_with_a_process_that_died_and_only_then() {
+    for died in [true, false] {
+        run(async {
+            let (dir, mut engine) = (TempDir::new(), EngineWithCommand::start());
+            let pid = engine.process.id();
+            let (spawn, kill, spawned) = spawner(move |_| {
+                let fake = FakeOmp::with_pid(pid, |cmd, omp| {
+                    if kind(cmd) != "prompt" {
+                        return answer_default(cmd, omp);
+                    }
+                    omp.reply(cmd, json!({}));
+                    omp.send(json!({ "type": "tool_execution_start", "toolCallId": "call", "toolName": "bash", "args": { "command": "/bin/sleep 60" } }));
+                });
+                fake.ready();
+                fake
+            });
+            let adapter = OmpRpcAdapter::new(OmpRpcAdapterOptions { spawn_fn: Some(spawn), kill_process_tree_fn: Some(kill), ..options(&dir) });
+            let turn = send(&adapter, "conv-died", message("Wait"));
+            sleep(1_500).await;
+            engine.die();
+            if died {
+                spawned.last().exit(137);
+            } else {
+                adapter.destroy().await.unwrap();
+            }
+            error(turn.await);
+            sleep(1_000).await;
+            assert_eq!(engine.command_goes_on(), !died);
+            adapter.destroy().await.unwrap();
+        });
+    }
 }
 
 #[test]

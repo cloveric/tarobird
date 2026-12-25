@@ -170,14 +170,14 @@ const approver = (handler: any, from: Record<string, unknown>) => handler && ((r
 });
 
 // --- adapter ---
-const KEPT = ["createSession", "sendUserMessage", "getAccountQuota", "steerActiveTurn", "supportsSessionSteering", "listTasks", "stopTask",
+const KEPT = ["createSession", "sendUserMessage", "getAccountQuota", "steerActiveTurn", "supportsSessionSteering", "listTasks", "stopTask", "stopBackgroundWork",
   "validateExternalSession", "listExternalSessions", "getContextUsage", "getThreadGoal", "setThreadGoal", "watchThreadGoal", "clearThreadGoal",
   "getHistoryPreview", "getHistoryState", "forkHistory", "destroy", "configureSession", "ensureGoalStateLoaded"];
 const ASKED: Record<string, (args: any[]) => unknown> = {
   request: ([method, payload]) => ({ method, payload }),
   connect: () => ({}), close: () => ({}), desktopIsIdle: () => ({}),
   respond: ([rpcId, value]) => ({ rpcId, value }), respondError: ([rpcId, error]) => ({ rpcId, error }),
-  cancelPrompt: ([sessionId, sourceRpcId]) => ({ sessionId, sourceRpcId }),
+  cancelPrompt: ([sessionId, sourceRpcId, keepGoal]) => ({ sessionId, sourceRpcId, keepGoal }),
   steerPrompt: ([input]) => input, pauseGoalForBudget: ([input]) => input,
   installAppTools: ([{ sessionId, sourceRpcId }]) => ({ sessionId, sourceRpcId }),
 };

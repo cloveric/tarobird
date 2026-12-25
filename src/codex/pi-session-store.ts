@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import { createReadStream, realpathSync } from "node:fs";
-import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PiModelSource } from "./pi-native-types.js";
 import type { PiModelRef } from "./pi-rpc-protocol.js";
+import { SIDE_QUESTION_SESSION_PREFIX } from "../runtime/logical-session.js";
+import { rename } from "../state/rename.js";
 
 /**
  * Where Pi sessions of one Bot live, and the small amount of per-session state
@@ -370,6 +372,7 @@ export class PiSessionStore {
       if (sessions.length >= limit) break;
       const session = await this.describe(candidate.file, candidate.origin, true);
       if (!session || seen.has(session.sessionId) || !samePiWorkspace(session.cwd, cwd)) continue;
+      if (session.sessionId.startsWith(SIDE_QUESTION_SESSION_PREFIX)) continue;
       seen.add(session.sessionId);
       sessions.push(session);
     }

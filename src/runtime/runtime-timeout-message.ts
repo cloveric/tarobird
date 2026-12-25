@@ -29,7 +29,9 @@ function renderEngineTimeoutMessage(
         ? "Kimi ACP"
         : engine === "antigravity"
           ? "Antigravity"
-          : "Codex";
+          : engine === "custom-acp"
+            ? hostT(locale, "自定义 ACP Agent")
+            : "Codex";
   const safeguards = engine === "claude" || engine === "pi" || engine === "omp"
     ? hostT(locale, "30 分钟静默看门狗（本身无硬上限）")
     : engine === "antigravity"
@@ -38,11 +40,16 @@ function renderEngineTimeoutMessage(
         ? hostT(locale, "6 小时硬上限和 30 分钟静默看门狗")
         : engine === "kimi"
           ? hostT(locale, "60 分钟硬上限和 30 分钟静默看门狗")
+          : engine === "custom-acp"
+            ? hostT(locale, "60 分钟硬上限")
           : hostT(locale, "运行时硬上限和 30 分钟静默看门狗");
 
   if (action === "status") {
     if (!enabled && engine === "antigravity") {
       return hostT(locale, "{0} bridge 运行时保护当前已放开；30 分钟静默看门狗已关闭（真卡死的任务不会自动恢复），但 agy 仍保留 7 天原生安全上限。用 /timeout on 恢复。", name);
+    }
+    if (!enabled && engine === "custom-acp") {
+      return hostT(locale, "{0} 运行时保护当前已放开（60 分钟硬上限已关闭）。用 /timeout on 或 /timeout off 调整。", name);
     }
     return enabled
       ? hostT(locale, "{0} 运行时保护当前已启用：{1}。用 /timeout on 或 /timeout off 调整。", name, safeguards)
@@ -56,6 +63,9 @@ function renderEngineTimeoutMessage(
   }
   if (engine === "antigravity") {
     return hostT(locale, "已关闭 Antigravity 的 30 分钟静默看门狗（活跃普通回合原本就无 6 小时硬上限）；真卡死的任务不会自动恢复，agy 仍保留 7 天原生安全上限。下一轮生效。");
+  }
+  if (engine === "custom-acp") {
+    return hostT(locale, "已放开 {0} 运行时限制，已关闭 60 分钟硬上限；真卡死的任务不会自动恢复。下一轮生效。", name);
   }
   return hostT(locale, "已放开 {0} 运行时限制，已关闭硬上限和静默看门狗；真卡死的任务不会自动恢复。下一轮生效。", name);
 }

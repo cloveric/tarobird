@@ -223,7 +223,7 @@ impl CodexAppServerAdapter {
             let output = match &decision {
                 ApprovalDecision::Allow { session: true, .. } => "Permission decision sent: session",
                 ApprovalDecision::Allow { .. } => "Permission decision sent: turn",
-                ApprovalDecision::Deny => "Permission request denied",
+                ApprovalDecision::Deny | ApprovalDecision::DenyWith(_) => "Permission request denied",
             };
             let result = ToolResult {
                 tool_name: Some(codex_permissions::TOOL_NAME.to_owned()),
@@ -293,8 +293,13 @@ impl CodexAppServerAdapter {
                 _ if signal.is_aborted() => "decline",
                 ApprovalDecision::Allow { session: true, .. } => "acceptForSession",
                 ApprovalDecision::Allow { .. } => "accept",
-                ApprovalDecision::Deny => "decline",
+                ApprovalDecision::Deny | ApprovalDecision::DenyWith(_) => "decline",
             };
+            let command = readers::text(Some(params), "itemId").filter(|id| answer != "decline" && self.live_commands.borrow().contains_key(*id));
+            if let (Some(id), Some(children)) = (command, &*self.engine_children.borrow()) {
+                // The command waited for this and starts only now.
+                children.started(id, false);
+            }
             self.respond_to_server_request(id, json!({ "decision": answer }));
         }
     }

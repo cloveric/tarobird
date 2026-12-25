@@ -91,6 +91,11 @@ pub async fn render_core_config_card(input: ConfigCardContext) -> Res<Value> {
     };
     let tier = codex_tier(&cfg, codex_defaults.as_ref().and_then(|defaults| defaults.service_tier.as_deref()));
     let fast_on = if cfg.engine == Engine::Claude { cfg.claude_fast_mode == Some(true) } else { matches!(tier, SpeedTier::Priority | SpeedTier::Ultrafast) };
+    let fast_mode = match cfg.engine {
+        Engine::Claude => Some("Claude Fast Mode"),
+        Engine::Codex => Some("Codex Fast Mode"),
+        _ => None,
+    };
     let fast_summary = match tier {
         SpeedTier::Ultrafast => "Ultrafast".to_owned(),
         SpeedTier::Flex => "Flex".to_owned(),
@@ -115,14 +120,16 @@ pub async fn render_core_config_card(input: ConfigCardContext) -> Res<Value> {
         (host_t!(locale, "引擎"), cfg.engine.as_str().to_owned()),
         (host_t!(locale, "模型"), model),
         (host_t!(locale, "推理强度"), effort),
-        ("Codex Fast Mode".to_owned(), fast_summary),
+        (fast_mode.unwrap_or_default().to_owned(), fast_summary),
         ("YOLO".to_owned(), approval_text),
         (host_t!(locale, "语言"), locale.as_str().to_owned()),
         (host_t!(locale, "访问"), host_t!(locale, "Hub 已配对设备与会话成员")),
         (host_t!(locale, "工作区"), workspace),
         (host_t!(locale, "群聊"), group_text),
     ] {
-        summary.push(format!("- {label}: {value}"));
+        if !label.is_empty() {
+            summary.push(format!("- {label}: {value}"));
+        }
     }
 
     let choice = |label: &str, action: &str, value: &str, selected: bool, kind: &str| {
@@ -140,15 +147,15 @@ pub async fn render_core_config_card(input: ConfigCardContext) -> Res<Value> {
     approvals.push(choice("Unsafe", "yolo", "unsafe", approval_mode == ApprovalMode::Bypass, "danger"));
     let locales = LOCALES.map(|(code, label)| choice(label, "locale", code.as_str(), code == locale, "primary"));
 
-    let mut elements = vec![
-        markdown(summary.join("\n")),
-        config_form(&input, &cfg, approval_mode),
-        section(host_t!(locale, "引擎"), engines.collect()),
-        section(host_t!(locale, "速度"), speeds.into()),
+    let mut elements = vec![markdown(summary.join("\n")), config_form(&input, &cfg, approval_mode), section(host_t!(locale, "引擎"), engines.collect())];
+    if fast_mode.is_some() {
+        elements.push(section(host_t!(locale, "速度"), speeds.into()));
+    }
+    elements.extend([
         section(host_t!(locale, "审批"), approvals),
         section(host_t!(locale, "语言区块"), locales.into()),
         markdown(host_t!(locale, "设备权限在「设置 → 设备管理」中设置。")),
-    ];
+    ]);
     if group {
         let modes = [("全量监听", "all", listen_all), ("仅 @", "at", !listen_all)];
         let modes = modes.map(|(label, value, selected)| choice(&host_t!(locale, label), "group", value, selected, "primary"));

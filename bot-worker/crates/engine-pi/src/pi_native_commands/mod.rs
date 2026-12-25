@@ -22,6 +22,7 @@ mod session;
 mod settings;
 mod shell;
 mod tree;
+pub use session::{is_pi_compaction_noop, pi_compaction_noop_text};
 
 use std::future::Future;
 use std::rc::Rc;
@@ -123,8 +124,9 @@ impl PiNativeCommandContext {
 pub enum PiNativeCommandResult {
     /// Not a terminal built-in and not `!`: the caller forwards the text to Pi unchanged.
     NotHandled,
-    /// Host-authored reply, never empty. `session_id` is set when the session was replaced.
-    Handled { text: String, session_id: Option<String> },
+    /// Host-authored reply, never empty. `session_id` is set when the session
+    /// was replaced, `file` when the reply brings one.
+    Handled { text: String, session_id: Option<String>, file: Option<String> },
 }
 
 /// Options one card can hold. Longer lists show this many and accept text to narrow.
@@ -143,18 +145,20 @@ pub fn pi_builtin_yields_to_session_command(name: &str, args: &str) -> bool {
 /// Selector built-ins that get a text form here, for surfaces without cards.
 const HOST_ARGUMENT_FORMS: [&str; 5] = ["fork", "tree", "settings", "trust", "scoped-models"];
 
+#[derive(Default)]
 struct Reply {
     text: String,
     session_id: Option<String>,
+    file: Option<String>,
 }
 
 impl Reply {
     fn new(text: impl Into<String>) -> Self {
-        Self { text: text.into(), session_id: None }
+        Self { text: text.into(), ..Self::default() }
     }
 
     fn replaced(text: impl Into<String>, session_id: String) -> Self {
-        Self { text: text.into(), session_id: Some(session_id) }
+        Self { text: text.into(), session_id: Some(session_id), file: None }
     }
 }
 
@@ -293,8 +297,9 @@ async fn settle(run: &Run, label: &str, work: impl Future<Output = Res<Reply>>) 
         Ok(reply) => PiNativeCommandResult::Handled {
             text: if trim(&reply.text).is_empty() { run.t.done.to_owned() } else { reply.text },
             session_id: reply.session_id.filter(|id| !id.is_empty()),
+            file: reply.file.filter(|file| !file.is_empty()),
         },
-        Err(error) => PiNativeCommandResult::Handled { text: failure(run, label, &error), session_id: None },
+        Err(error) => PiNativeCommandResult::Handled { text: failure(run, label, &error), session_id: None, file: None },
     }
 }
 
@@ -326,7 +331,7 @@ pub async fn run_pi_native_command(text: &str, context: PiNativeCommandContext) 
     let Some((name, args)) = parse_pi_slash_command(input).filter(|(name, _)| pi_builtin_route(name).is_some()) else {
         return PiNativeCommandResult::NotHandled;
     };
-    let handled = |text: String| PiNativeCommandResult::Handled { text, session_id: None };
+    let handled = |text: String| PiNativeCommandResult::Handled { text, session_id: None, file: None };
 
     if pi_builtin_yields_to_session_command(name, args) {
         // Pi matches these built-ins on the exact text only, so this goes to a session command of the same name when one exists.

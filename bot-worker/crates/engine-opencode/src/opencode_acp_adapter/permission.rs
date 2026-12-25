@@ -167,6 +167,8 @@ impl OpenCodeAcpAdapter {
             if offered(selected) {
                 return Ok(select(selected));
             }
+        } else {
+            turn.declined.set(true);
         }
         Ok(select(reject))
     }

@@ -1,10 +1,11 @@
 import { literalCommandOutput } from "./literal-command-output.js";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { copyFile, lstat, mkdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { hostT } from "../locales/index.js";
+import { EngineChildren } from "./engine-children.js";
 import { EngineSessionRestarts } from "./engine-session-restart.js";
 import { raceAbort } from "../runtime/abort-race.js";
 import { APP_STOP_PROCESS_GRACE_MS } from "../runtime/turn-cancellation.js";
@@ -19,7 +20,7 @@ import { ENGINE_DEFAULT_INACTIVITY_TIMEOUT_MS, ENGINE_DEFAULT_TURN_TIMEOUT_MS } 
 import type { NativeSearchMcpPlanner } from "../runtime/native-search-mcp.js";
 import { DEFAULT_APPROVAL_MODE, normalizeApprovalMode } from "../state/approval-mode.js";
 import { readValidatedConfigFile, resolveEngineOverride, type EngineOverride } from "../state/instance-config.js";
-import { prependPrivateTurnInstructions } from "./turn-instructions.js";
+import { prependPrivateTurnInstructions, withoutPrivateInstructions } from "./turn-instructions.js";
 import { PI_THINKING_LEVELS, decodePiModel, encodePiModel, parsePiModels, piThinkingLevels, type PiThinkingLevel } from "./pi-models.js";
 import { PI_LIVE_COMMANDS } from "../client-protocol/pi-commands.js";
 import {
@@ -43,7 +44,7 @@ import { piLabelAnswer, piLabelValue, piQuestionSelection, piQuestionText } from
 import { piManagedSearchServer, type PiManagedSearchServer } from "./pi-search-mcp.js";
 import { PiSessionStore, piWorkspaceCwd, samePiWorkspace, hasPiTrustGatedFiles, isSafePiSessionId, piBotDefaultFingerprint, type PiSessionRecord } from "./pi-session-store.js";
 import {
-  PiTurnMapper, buildPiPrompt, isPiDialog, piDialogQuestion, piDialogResponse, piNativeTree, piQuestionWithDetail, piUsageCostBreakdown, piUserEntryText,
+  PiTurnMapper, buildPiPrompt, isPiDialog, piDialogQuestion, piDialogResponse, piEntryAsSent, piExportAsSent, piNativeTree, piQuestionWithDetail, piUsageCostBreakdown, piUserEntryText,
 } from "./pi-turn-mapper.js";
 import { piSkippedImagesNotice } from "./pi-turn-mapper.js";
 import { unavailableQuota } from "./account-quota.js";
@@ -158,6 +159,7 @@ interface Worker {
   settingsUncertain?: string;
   readonly cwd: string;
   readonly client: PiRpcClient;
+  readonly children: EngineChildren;
   readonly endpoint?: PiBridgeEndpoint;
   bridge?: PiBridgeConnection;
   state: PiSessionState;
@@ -778,7 +780,9 @@ export class PiRpcAdapter implements CodexAdapter {
           this.throwIfStopped(turn);
           const current = handled.sessionId ?? turn.worker.sessionId;
           if (current !== sessionId) await this.unlessStopped(turn, this.emit(turn, { type: "session", sessionId: current }));
-          const text = this.withExtensionErrorNotice(turn, [defaultsNotice, this.shownNotExecuted(handled.text, input.locale)].filter(Boolean).join("\n\n"));
+          // The Host delivers what a reply names this way, as it does for files a model made.
+          const delivery = handled.file ? `[send-file:${handled.file}]` : "";
+          const text = this.withExtensionErrorNotice(turn, [defaultsNotice, this.shownNotExecuted(handled.text, input.locale), delivery].filter(Boolean).join("\n\n"));
           await this.unlessStopped(turn, this.emit(turn, { type: "result", text, sessionId: current }));
           await this.unlessStopped(turn, turn.emitChain);
           this.throwIfStopped(turn);
@@ -1188,9 +1192,15 @@ export class PiRpcAdapter implements CodexAdapter {
     return turn.stopping;
   }
 
+  private commandStarts(worker: Worker, id: string, input: unknown): void {
+    if (typeof (input as { command?: unknown } | undefined)?.command === "string") worker.children.started(id, false);
+  }
+
   private handleEvent(worker: Worker, event: PiSessionEvent): void {
     const turn = worker.turn;
     switch (event.type) {
+      case "tool_execution_start": this.commandStarts(worker, event.toolCallId, event.args); break;
+      case "tool_execution_end": worker.children.finished(event.toolCallId); break;
       case "agent_start": worker.state = { ...worker.state, isStreaming: true }; break;
       case "agent_settled": worker.state = { ...worker.state, isStreaming: false }; break;
       case "queue_update": worker.queue = { steering: [...event.steering], followUp: [...event.followUp] }; this.publishState(worker); break;
@@ -1399,7 +1409,9 @@ export class PiRpcAdapter implements CodexAdapter {
         // The extension starts gated and asks until told otherwise; before the first turn nothing may run unasked.
         if (!worker) return { allow: false, reason: "The session is still starting" };
         if (worker.gate === false) return { allow: true };
-        return this.requestApproval(worker, worker.turn, request, signal, true);
+        const decision = await this.requestApproval(worker, worker.turn, request, signal, true);
+        if (decision.allow) this.commandStarts(worker, request.toolCallId, request.input);
+        return decision;
       },
       callTool: async (call, signal) => {
         const worker = getWorker(), turn = worker?.turn, tools = turn?.appTools;
@@ -2057,7 +2069,7 @@ export class PiRpcAdapter implements CodexAdapter {
       if (this.destroyed) throw new Error("Pi adapter has been destroyed");
       if (signal?.aborted) throw abortError();
       worker = {
-        sessionId, generation: 1, token: randomUUID(), editorRevision: 0, settingsQueue: Promise.resolve(), cwd, client, ...(endpoint ? { endpoint } : {}), ...(bridge ? { bridge } : {}),
+        sessionId, generation: 1, token: randomUUID(), editorRevision: 0, settingsQueue: Promise.resolve(), cwd, client, children: new EngineChildren(client.pid), ...(endpoint ? { endpoint } : {}), ...(bridge ? { bridge } : {}),
         state, queue: { steering: [], followUp: [] }, dialogs: new Map(), ui: { status: {}, widgets: {} }, backlog: [], extensionErrors: [], lastUsedAt: Date.now(), lastTurnAt: Date.now(), closed: false,
       };
     } catch (error) {
@@ -2075,7 +2087,10 @@ export class PiRpcAdapter implements CodexAdapter {
       if (command === "prompt" && current.turn?.promptOutcome) current.turn.promptAnswered = true;
     });
     for (const request of uiAtStartup.splice(0)) this.handleExtensionUi(current, request);
-    void client.exited.then(() => this.handleExit(current));
+    void client.exited.then(exit => {
+      void current.children.end(!exit.expected && exit.code !== 0);
+      this.handleExit(current);
+    });
     void bridge?.closed.then(() => { if (!current.closed) { current.bridge = undefined; current.managedSearchPrefix = undefined; this.publishState(current); } });
     if (bridge?.isOpen && managedSearch) {
       try {
@@ -2356,7 +2371,8 @@ export class PiRpcAdapter implements CodexAdapter {
         } satisfies PiNativeStats;
       },
       getTree: async (sessionId): Promise<PiNativeTree> => { const { tree, leafId } = await (await this.live(sessionId)).client.request({ type: "get_tree" }); return piNativeTree(tree, leafId); },
-      listForkPoints: async sessionId => (await (await this.live(sessionId)).client.request({ type: "get_fork_messages" })).messages,
+      listForkPoints: async sessionId => (await (await this.live(sessionId)).client.request({ type: "get_fork_messages" })).messages
+        .map(point => ({ ...point, text: withoutPrivateInstructions(point.text) })),
       getLastAssistantText: async sessionId => (await (await this.live(sessionId)).client.request({ type: "get_last_assistant_text" })).text ?? undefined,
       listTools: async (sessionId): Promise<PiNativeTool[]> => { const worker = await this.live(sessionId); return this.requireBridge(worker, "listing tools").listTools(); },
       subscribe: (sessionId, listener) => {
@@ -2406,16 +2422,21 @@ export class PiRpcAdapter implements CodexAdapter {
         const off = input.onOutput ? worker.client.onEvent(event => { if (event.type === "bash_execution_update") input.onOutput!(event.delta); }) : undefined;
         const abort = () => { void worker.client.request({ type: "abort_bash" }).catch(() => {}); };
         input.abortSignal?.addEventListener("abort", abort, { once: true });
+        const id = randomUUID();
+        worker.children.started(id, false);
         try {
           const result = await worker.client.request({ type: "bash", command: input.command, ...(input.excludeFromContext ? { excludeFromContext: true } : {}) });
           return { output: result.output, exitCode: result.exitCode ?? null, cancelled: result.cancelled, truncated: result.truncated, ...(result.fullOutputPath ? { fullOutputPath: result.fullOutputPath } : {}) };
-        } finally { off?.(); input.abortSignal?.removeEventListener("abort", abort); }
+        } finally { worker.children.finished(id); off?.(); input.abortSignal?.removeEventListener("abort", abort); }
       },
       exportHtml: async (sessionId, input) => {
         const worker = await this.live(sessionId);
         // Pi writes the file but does not create its directory.
         if (input?.outputPath) await mkdir(path.dirname(path.resolve(worker.cwd, input.outputPath)), { recursive: true });
-        return worker.client.request({ type: "export_html", ...(input?.outputPath ? { outputPath: input.outputPath } : {}) });
+        const result = await worker.client.request({ type: "export_html", ...(input?.outputPath ? { outputPath: input.outputPath } : {}) });
+        const file = path.resolve(worker.cwd, result.path), written = await readFile(file, "utf8"), sent = piExportAsSent(written);
+        if (sent !== written) await writeFile(file, sent);
+        return result;
       },
       setActiveTools: async (sessionId, names) => { const worker = await this.live(sessionId); return this.requireBridge(worker, "changing tools").setActiveTools(names); },
       reload: async sessionId => {
@@ -2451,7 +2472,7 @@ export class PiRpcAdapter implements CodexAdapter {
         return this.exclusive(worker, "fork", async () => {
           const result = await worker.client.request({ type: "fork", entryId: input.entryId });
           if (result.cancelled) return { sessionId: worker.sessionId, text: "", cancelled: true };
-          return { sessionId: await this.adoptReplacement(worker, "fork"), text: result.text ?? "", cancelled: false };
+          return { sessionId: await this.adoptReplacement(worker, "fork"), text: withoutPrivateInstructions(result.text ?? ""), cancelled: false };
         });
       },
       clone: async sessionId => {
@@ -2491,7 +2512,7 @@ export class PiRpcAdapter implements CodexAdapter {
         const file = worker.state.sessionFile ? await this.store.readHeader(worker.state.sessionFile) : undefined;
         // Same shape Pi's own `/export file.jsonl` writes: a fresh header, then the active branch re-linked as one chain.
         const header = { type: "session", version: file?.version ?? 3, id: worker.sessionId, timestamp: new Date().toISOString(), cwd: worker.cwd };
-        const lines = [header, ...branch.map((entry, index) => ({ ...entry, parentId: index === 0 ? null : branch[index - 1]!.id }))];
+        const lines = [header, ...branch.map((entry, index) => ({ ...piEntryAsSent(entry), parentId: index === 0 ? null : branch[index - 1]!.id }))];
         const target = path.resolve(worker.cwd, input.outputPath);
         await mkdir(path.dirname(target), { recursive: true });
         await writeFile(target, `${lines.map(line => JSON.stringify(line)).join("\n")}\n`, { mode: 0o600 });

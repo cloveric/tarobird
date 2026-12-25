@@ -114,6 +114,7 @@ fn a_session_that_keeps_its_provisional_id_is_stored_and_resumed() {
             let one_off = unique("one_off");
             run(&bridge, TurnInput { session_id_override: Some(one_off.clone()), ..message_in(&scope, "hello") }).await.unwrap();
             assert_eq!(adapter.send.last().0, one_off);
+            assert_eq!(*adapter.released.borrow(), [one_off]);
             assert!(f.bound.borrow().is_empty());
             assert_eq!(f.session(&scope).await.unwrap(), native);
         }

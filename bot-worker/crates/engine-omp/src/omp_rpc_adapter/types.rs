@@ -5,9 +5,10 @@ use std::rc::Rc;
 
 use indexmap::IndexMap;
 use tb_engine_api::{
-    AdapterResponse, AdapterUsage, AppPlatformTools, ApprovalHandler, EventSink, RunScope, SpeedTier, SteeringApplication, TaskStatus, ThreadGoalResponse,
-    UserMessageInput,
+    AdapterResponse, AdapterUsage, AppPlatformTools, ApprovalHandler, EventSink, GoalStatus, RunScope, SpeedTier, SteeringApplication, TaskStatus, ThreadGoal,
+    ThreadGoalResponse, UserMessageInput,
 };
+use tb_engine_kit::engine_children::EngineChildren;
 use tb_js::abort::ListenerGuard;
 use tb_js::json::ValueExt;
 use tb_js::timer::Timer;
@@ -36,10 +37,20 @@ pub struct GoalWatcher {
     pub on_approval_request: Option<ApprovalHandler>,
     pub done: Deferred<ThreadGoalResponse>,
     pub settled: Cell<bool>,
+    /// Frames before the goal was set or resumed are about an earlier one.
+    pub started: Cell<bool>,
+    /// Outer `None`: not known yet. Inner `None`: there is no goal.
+    pub goal: RefCell<Option<Option<ThreadGoal>>>,
+    /// Why the last answer of the model failed.
+    pub failure: RefCell<Option<String>>,
     pub abort_listener: RefCell<Option<ListenerGuard>>,
 }
 
 impl GoalWatcher {
+    pub fn is_active(&self) -> bool {
+        self.goal.borrow().as_ref().and_then(Option::as_ref).is_some_and(|goal| goal.status == GoalStatus::Active)
+    }
+
     pub fn finish(&self, result: Res<ThreadGoalResponse>) {
         drop(self.abort_listener.take());
         self.done.settle(result);
@@ -254,9 +265,12 @@ pub struct OmpWorker {
     pub workspace_identity: String,
     /// Exact `--add-dir` folders this process was started with.
     pub extra_workspaces: Vec<String>,
+    /// Started with `OMP_GOAL_CONFIG`.
+    pub pursues_goals: bool,
     /// Message turns that hold this worker, from acquisition on. `active_turn` is only set later.
     pub message_turns: Cell<u32>,
     pub client: OmpRpcClient,
+    pub children: EngineChildren,
     pub endpoint: Option<OmpBridgeEndpoint>,
     pub gate: Cell<Option<bool>>,
     pub bridge_host_tools: RefCell<Option<Vec<String>>>,
@@ -269,6 +283,7 @@ pub struct OmpWorker {
     pub launch_speed_pending: Cell<bool>,
     pub builtin_commands: RefCell<Option<HashSet<String>>>,
     pub startup_commands: RefCell<Option<Promise<()>>>,
+    pub terminal_commands: RefCell<Option<Promise<Vec<String>>>>,
     pub applied_model_override: Cell<bool>,
     pub applied_effort_override: Cell<bool>,
     pub subagents: RefCell<IndexMap<String, SubagentRecord>>,
@@ -334,6 +349,14 @@ impl OmpWorker {
 
     pub fn unsettled_watcher(&self) -> Option<Rc<GoalWatcher>> {
         self.goal_watcher.borrow().clone().filter(|watcher| !watcher.settled.get())
+    }
+
+    /// Takes the watcher out, unless another one has replaced it.
+    pub fn release_watcher(&self, watcher: &Rc<GoalWatcher>) {
+        let held = self.goal_watcher.borrow().as_ref().is_some_and(|current| Rc::ptr_eq(current, watcher));
+        if held {
+            self.goal_watcher.take();
+        }
     }
 
     pub fn goal_abort_signal(&self) -> Option<AbortSignal> {

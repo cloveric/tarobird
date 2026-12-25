@@ -23,7 +23,7 @@ use tb_state::logical_session::is_logical_session_id;
 
 use crate::app_server::{CodexAppServerAdapter, CodexAppServerOptions, ModelSettings, WriteGuard, default_child_env, load_instructions, service_tier_args};
 use crate::codex_quota_process::{OwnedQuotaRead, quota_cache, read_owned_codex_quota};
-use crate::read_config_for_execution;
+use crate::{no_text, read_config_for_execution};
 use tb_config::custom_catalog_max::{is_custom_codex_max, verify_custom_codex_max};
 use tb_config::instance_config::{resolve_engine_override, unsupported_engine_effort_error};
 use tb_engine_kit::adapter_account_quota::AdapterQuotaCache;
@@ -101,6 +101,16 @@ struct EngineOptions {
 
 /// Lives as long as one goal call and ends with it, however that ends.
 struct TemporaryAppServer(CodexAppServerAdapter);
+
+impl TemporaryAppServer {
+    /// Ends the app-server and waits until it is gone: it keeps the thread's writer lock until then, and the
+    /// `codex exec resume` that follows a goal check would be refused ("already has an active writer").
+    async fn closed<T>(self, result: Res<T>) -> Res<T> {
+        drop(self.0.shut_down(None, None));
+        self.0.child_ended().await;
+        result
+    }
+}
 
 impl Drop for TemporaryAppServer {
     fn drop(&mut self) {
@@ -271,17 +281,19 @@ impl ProcessCodexAdapter {
         resolve_engine_override(Engine::Codex, base, requested)
     }
 
-    async fn approve_whole_turn(&self, prompt: &str, input: &UserMessageInput) -> Res {
+    async fn approve_whole_turn(&self, input: &UserMessageInput) -> Res {
         let Some(ask) = &input.on_approval_request else {
             if self.config_path.is_some() {
                 bail!("Codex normal mode requires a whole-turn approval handler");
             }
             return Ok(());
         };
+        // The request alone: the instructions around it are private.
+        let request: Vec<String> = [input.text.clone()].into_iter().chain(input.files.iter().map(|file| format!("Attachment: {file}"))).collect();
         let decision = ask(ApprovalRequest {
             engine: Engine::Codex,
             tool_name: "Codex full-auto turn (grants the WHOLE turn, not one command)".to_owned(),
-            tool_input: json!({ "prompt": prompt }),
+            tool_input: json!({ "prompt": request.join("\n") }),
             worker_name: None,
             cwd: input.workspace_override.clone().or_else(|| self.workspace_path.clone()),
             session_id: None,
@@ -291,7 +303,7 @@ impl ProcessCodexAdapter {
             supports_answer_progress: false,
         })
         .await?;
-        if matches!(decision, ApprovalDecision::Deny) {
+        if !matches!(decision, ApprovalDecision::Allow { .. }) {
             bail!("Codex turn was denied from Telegram");
         }
         Ok(())
@@ -320,7 +332,7 @@ impl ProcessCodexAdapter {
             ApprovalMode::Bypass => &["--dangerously-bypass-approvals-and-sandbox"],
             ApprovalMode::FullAuto => FULL_AUTO,
             ApprovalMode::Normal => {
-                self.approve_whole_turn(&prompt, &input).await?;
+                self.approve_whole_turn(&input).await?;
                 if input.on_approval_request.is_some() { FULL_AUTO } else { &[] }
             }
         };
@@ -381,7 +393,7 @@ impl ProcessCodexAdapter {
             }
         }
         Ok(AdapterResponse {
-            text: text.map_or_else(|| format!("Session {session_id} completed."), str::to_owned),
+            text: text.map_or_else(|| no_text(input.locale), str::to_owned),
             session_id: state.thread_id.clone(),
             usage: state.usage.clone(),
             ..AdapterResponse::default()
@@ -454,11 +466,15 @@ impl EngineAdapter for ProcessCodexAdapter {
     }
 
     async fn get_thread_goal(&self, session_id: &str, workspace_override: Option<&str>) -> Res<ThreadGoalResponse> {
-        self.temporary_app_server(workspace_override).0.get_thread_goal(session_id, workspace_override).await
+        let server = self.temporary_app_server(workspace_override);
+        let result = server.0.get_thread_goal(session_id, workspace_override).await;
+        server.closed(result).await
     }
 
     async fn set_thread_goal(&self, session_id: &str, input: SetGoal) -> Res<ThreadGoalResponse> {
-        self.temporary_app_server(input.workspace_override.as_deref()).0.set_thread_goal(session_id, input).await
+        let server = self.temporary_app_server(input.workspace_override.as_deref());
+        let result = server.0.set_thread_goal(session_id, input).await;
+        server.closed(result).await
     }
 
     /// Goals require the app-server protocol; delegate to a temp app-server like the
@@ -467,11 +483,15 @@ impl EngineAdapter for ProcessCodexAdapter {
     /// this, the process/antigravity Codex runtimes had no watch_thread_goal at all, so
     /// /goal threw "Structured goal API is not available" before it could run.
     async fn watch_thread_goal(&self, session_id: &str, input: WatchGoal) -> Res<ThreadGoalResponse> {
-        self.temporary_app_server(input.workspace_override.as_deref()).0.watch_thread_goal(session_id, input).await
+        let server = self.temporary_app_server(input.workspace_override.as_deref());
+        let result = server.0.watch_thread_goal(session_id, input).await;
+        server.closed(result).await
     }
 
     async fn clear_thread_goal(&self, session_id: &str, input: ClearGoal) -> Res<(bool, Option<String>)> {
-        self.temporary_app_server(input.workspace_override.as_deref()).0.clear_thread_goal(session_id, input).await
+        let server = self.temporary_app_server(input.workspace_override.as_deref());
+        let result = server.0.clear_thread_goal(session_id, input).await;
+        server.closed(result).await
     }
 
     fn get_history_preview(&self, session_id: &str, _workspace_override: Option<&str>) -> Option<HistoryState> {

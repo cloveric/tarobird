@@ -294,6 +294,8 @@ pub enum ApprovalDecision {
         on_answer_progress: Option<Rc<dyn Fn(AnswerProgress)>>,
     },
     Deny,
+    /// `Deny` with words for the model, where the engine takes them: who or what denied, and why.
+    DenyWith(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -292,6 +292,17 @@ fn a_caller_that_leaves_cancels_the_work_but_keeps_its_slot_until_it_ends() {
     });
 }
 
+/// A process that another test starts at this moment holds a copy of a closed listener until it runs its own program.
+async fn until_refused(port: u16) {
+    for _ in 0..200 {
+        if TcpStream::connect(("127.0.0.1", port)).await.is_err() {
+            return;
+        }
+        sleep(ms(10)).await;
+    }
+    panic!("port {port} is still open");
+}
+
 #[test]
 fn stopping_waits_for_running_talks_only_so_long() {
     run(async {
@@ -312,7 +323,7 @@ fn stopping_waits_for_running_talks_only_so_long() {
         });
         // The idle connection goes at once, the port is free, the talk goes on.
         assert_eq!(idle.read(&mut chunk).await.unwrap_or(0), 0);
-        assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+        until_refused(port).await;
         assert!(!stopped.is_settled());
         release.resolve(());
         assert_eq!(talk.await.unwrap().0, 200);
@@ -546,7 +557,9 @@ fn a_connection_refused_after_the_health_check_may_be_tried_again() {
         register_instance(&folder.path(), "peer", listener.local_addr().unwrap().port(), "s").await.unwrap();
         tokio::task::spawn_local(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
+            let port = listener.local_addr().unwrap().port();
             drop(listener);
+            until_refused(port).await;
             let _ = stream.read(&mut [0; 4096]).await;
             stream.write_all(&http("200 OK", r#"{"kind":"cc-telegram-bridge","instance":"peer","status":"ok"}"#)).await.unwrap();
         });

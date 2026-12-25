@@ -17,10 +17,12 @@ use tb_js::{Value, hash, json, number, obj, re, time};
 pub use tb_protocol::swarm_member_status::SwarmMemberOutcome;
 use tb_protocol::swarm_member_status::{is_terminal_swarm_member_state, swarm_member_status_copy};
 
+use crate::antigravity_tasks::{is_safe_segment, strip_step_timestamps};
 use crate::values::{as_record, first_present, first_text, parse_timestamp, text_of};
 
 const MAX_MEMBERS_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_BOARD_READ_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_WORKER_TRANSCRIPT_BYTES: u64 = 64 * 1024;
 const MAX_SWARM_MEMBERS: usize = 64;
 const MAX_SWARM_POSTS: usize = 200;
 
@@ -472,12 +474,55 @@ fn parse_swarm_board_contents(members_raw: Option<BoundedFileRead>, board_raw: O
     }
 }
 
-pub async fn read_swarm_board_files(brain_dir: &str, session_id: &str) -> ParsedSwarmFiles {
+/// The workers the roster calls RUNNING, with their transcripts. agy leaves
+/// that phase when a worker has finished and sleeps on the board until
+/// somebody names it.
+fn running_workers(brain_dir: &str, files: &ParsedSwarmFiles) -> Vec<(usize, Option<String>)> {
+    let running = files.members.iter().enumerate().filter(|(_, member)| member.state == SwarmMemberOutcome::Working);
+    let transcript = |id: &str| HOST.join(&[brain_dir, id, ".system_generated", "logs", "transcript.jsonl"]);
+    running.map(|(index, member)| (index, member.conversation_id.as_deref().filter(|id| is_safe_segment(id)).map(transcript))).collect()
+}
+
+/// A worker sleeps after a finished answer, the receipt of `swarm_wait` or a
+/// tool cut off by the end of its agy; whatever wakes it adds a step.
+fn sleeps_on_board(transcript: &str) -> bool {
+    let Ok(step) = json::parse(transcript.trim_end().rsplit('\n').next().unwrap_or_default()) else { return false };
+    match step.str_prop("status") {
+        Some("CANCELED") => return true,
+        Some("DONE") => {}
+        _ => return false,
+    }
+    match step.str_prop("type") {
+        Some("PLANNER_RESPONSE") => step.arr_prop("tool_calls").is_none_or(Vec::is_empty),
+        Some("GENERIC") => step.str_prop("content").is_some_and(|content| strip_step_timestamps(content).starts_with("Waiting for a message ")),
+        _ => false,
+    }
+}
+
+/// `live_since`: when the agy of this conversation was started, infinite
+/// without one. A worker that wrote nothing since then worked for an earlier
+/// process; agy takes its work up again only when somebody names it.
+fn sleeping(workers: Vec<(usize, Option<String>)>, live_since: f64) -> Vec<usize> {
+    let is_asleep = |file: Option<String>| match file.and_then(|file| read_bounded_text(&file, MAX_WORKER_TRANSCRIPT_BYTES, true, false)) {
+        Some(transcript) => transcript.mtime_ms < live_since || sleeps_on_board(&transcript.text),
+        None => live_since == f64::INFINITY,
+    };
+    workers.into_iter().filter_map(|(index, file)| is_asleep(file).then_some(index)).collect()
+}
+
+pub async fn read_swarm_board_files(brain_dir: &str, session_id: &str, live_since: f64) -> ParsedSwarmFiles {
     let now = now();
     let Some(swarm_dir) = resolve_swarm_dir(brain_dir, session_id) else { return empty_parsed_swarm_files(Some(now)) };
     let read = tokio::task::spawn_blocking(move || (read_members(&swarm_dir), read_board(&swarm_dir))).await;
     let (members, board) = read.unwrap_or_default();
-    parse_swarm_board_contents(members, board, now)
+    let mut files = parse_swarm_board_contents(members, board, now);
+    let workers = running_workers(brain_dir, &files);
+    if !workers.is_empty() {
+        for index in tokio::task::spawn_blocking(move || sleeping(workers, live_since)).await.unwrap_or_default() {
+            files.members[index].state = SwarmMemberOutcome::Waiting;
+        }
+    }
+    files
 }
 
 /// Synchronous mtime/size-cached board file reader for synchronous lifecycle checks
@@ -485,6 +530,7 @@ pub async fn read_swarm_board_files(brain_dir: &str, session_id: &str) -> Parsed
 pub fn read_swarm_board_files_sync(
     brain_dir: &str,
     session_id: &str,
+    live_since: f64,
     previous: Option<&SwarmBoardFileCache>,
 ) -> (Option<SwarmBoardFileCache>, Rc<ParsedSwarmFiles>) {
     let now = now();
@@ -495,14 +541,22 @@ pub fn read_swarm_board_files_sync(
     if members.is_none() && board.is_none() {
         return nothing();
     }
+    let current = |files: &Rc<ParsedSwarmFiles>| {
+        let asleep = sleeping(running_workers(brain_dir, files), live_since);
+        let mut files = files.clone();
+        for index in asleep {
+            Rc::make_mut(&mut files).members[index].state = SwarmMemberOutcome::Waiting;
+        }
+        files
+    };
     if let Some(previous) = previous.filter(|previous| (previous.members, previous.board) == (members, board)) {
-        return (Some(previous.clone()), previous.parsed.clone());
+        return (Some(previous.clone()), current(&previous.parsed));
     }
     let members_raw = members.and_then(|_| read_members(&swarm_dir));
     let board_raw = board.and_then(|_| read_board(&swarm_dir));
     let parsed = Rc::new(parse_swarm_board_contents(members_raw, board_raw, now));
     let cache = parsed.found.then(|| SwarmBoardFileCache { members, board, parsed: parsed.clone() });
-    (cache, parsed)
+    (cache, current(&parsed))
 }
 
 pub fn merge_swarm_snapshots(acp_swarm: Option<&AcpSwarmState>, file_swarm: &ParsedSwarmFiles) -> Option<SwarmBoard> {

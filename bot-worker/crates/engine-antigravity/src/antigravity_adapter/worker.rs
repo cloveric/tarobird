@@ -6,6 +6,7 @@ use std::rc::Rc;
 use tb_engine_api::errors::{ANTIGRAVITY_COMMAND_INTERRUPTED, antigravity_command_interrupted, incomplete, incomplete_details, with_failed_turn_usage};
 use tb_engine_api::{EngineStreamEvent, UserMessageInput};
 use tb_engine_kit::child::{ChildProcess, Exit};
+use tb_engine_kit::engine_children::EngineChildren;
 use tb_engine_kit::engine_timeouts::timeout_minutes;
 use tb_engine_kit::process_tree::KillOptions;
 use tb_engine_kit::turn_cancellation::app_stop_kill_options;
@@ -19,6 +20,7 @@ use super::{
     ANTIGRAVITY_RESULT_CLOSE_GRACE_MS, Adapter, Launch, RunResponse, STOPPED_BY_USER, is_recoverable_startup_auth_error, is_unsupported_log_file_flag_error,
     remove_log_dir,
 };
+use crate::antigravity_acp_adapter::engine_children;
 use crate::fields::{Field, TimerSlot, Watchdog};
 use crate::start_failure::start_failure_or;
 
@@ -45,6 +47,7 @@ pub struct PendingTurn {
 
 pub struct Worker {
     pub child: ChildProcess,
+    children: EngineChildren,
     pub current_session_id: Field<Option<String>>,
     workspace_path: Option<String>,
     settings_key: String,
@@ -164,6 +167,7 @@ impl Adapter {
         }
         let worker = Rc::new(Worker {
             child: child.clone(),
+            children: engine_children(&child, &self.kill_process_tree),
             current_session_id: Field::new(conversation.map(str::to_owned)),
             workspace_path: launch.workspace,
             settings_key,
@@ -206,7 +210,12 @@ impl Adapter {
             let (adapter, worker) = (self.clone(), worker.clone());
             move |error: &JsError| adapter.fail_and_stop_worker(&worker, error.clone(), None)
         };
-        child.stdin().on_error(fail());
+        let (fail_input, children) = (fail(), worker.children.clone());
+        child.stdin().on_error(move |error| {
+            // The write that failed may be the first sign that agy is gone.
+            children.end(true);
+            fail_input(error);
+        });
         child.on_error(fail());
         let (adapter, closed) = (self.clone(), worker.clone());
         child.on_close(move |exit| adapter.handle_worker_close(&closed, exit));
@@ -233,7 +242,7 @@ impl Adapter {
             expected_input: prompt,
             require_user_echo: worker.user_echo.get() == UserEcho::Present,
             user_echo_seen: Cell::new(false),
-            stream: TurnStream::new(input.on_progress.clone(), input.on_engine_event.clone()),
+            stream: TurnStream::new(input.on_progress.clone(), input.on_engine_event.clone(), worker.children.clone()),
             timeout_disabled: input.disable_runtime_timeout,
             abort_cleanup: RefCell::default(),
             total_timeout: TimerSlot::default(),
@@ -428,6 +437,8 @@ impl Adapter {
     }
 
     fn handle_worker_close(self: &Rc<Self>, worker: &Rc<Worker>, exit: Exit) {
+        // Only a death nobody asked for: a removed worker was ended with its whole tree.
+        worker.children.end(!worker.removed.get() && exit.code != Some(0));
         if worker.removed.get() {
             return;
         }

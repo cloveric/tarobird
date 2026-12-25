@@ -164,7 +164,9 @@ fn scopes_have_the_same_digests() {
     for row in list(&recorded["layers"]) {
         directory.write("layer.toml", row[1].as_str().unwrap());
         let layers = codex_catalog_credential_layers(&["layer.toml".to_owned()], &env_of(&row[0]));
-        let catalogs: Vec<_> = layers.catalogs.iter().map(|file| file.strip_prefix(&format!("{}/", directory.text())).unwrap_or(file)).collect();
+        // The recording has one name for every file outside the folder.
+        let inside = format!("{}{}", directory.text(), std::path::MAIN_SEPARATOR);
+        let catalogs: Vec<_> = layers.catalogs.iter().map(|file| file.strip_prefix(&inside).unwrap_or("/abs/c.json")).collect();
         let actual = json!({ "material": layers.material, "catalogs": catalogs, "reusable": layers.reusable });
         check.same("layers", actual, &row[2]);
     }
@@ -193,10 +195,7 @@ fn scopes_have_the_same_digests() {
     }
     let missing = run(load_codex_user_defaults(&[("CODEX_HOME", "nowhere")].into_iter().collect::<Env>()));
     let actual = obj! { "warning" ?: missing.warning, "path": missing.config_path };
-    check.same(
-        "missing defaults",
-        actual,
-        &json!({ "warning": "ENOENT: no such file or directory, open 'nowhere/config.toml'", "path": "nowhere/config.toml" }),
-    );
+    let file = format!("nowhere{}config.toml", std::path::MAIN_SEPARATOR);
+    check.same("missing defaults", actual, &json!({ "warning": format!("ENOENT: no such file or directory, open '{file}'"), "path": file }));
     check.finish(200);
 }

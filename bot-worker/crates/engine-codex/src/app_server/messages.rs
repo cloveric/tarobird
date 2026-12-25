@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use tb_engine_api::errors::{codex_model_unavailable, stop_too_late, turn_cancelled};
-use tb_engine_api::{EngineStreamEvent, ResultEvent, TextEvent, ToolProgress, ToolUse};
+use tb_engine_api::{EngineStreamEvent, EventSink, Origin, ResultEvent, TaskNotification, TextEvent, ToolProgress, ToolUse};
 use tb_engine_kit::subagent_activity::codex_subagent_activity;
 use tb_js::json::ValueExt;
 use tb_js::string::trim;
@@ -27,6 +27,24 @@ use tb_engine_kit::generated_files::extract_generated_image_path;
 const TERMINAL_ERROR_GRACE_MS: u64 = 10_000;
 /// Match the completed-turn replay window; retain no transcript or foreground tools.
 const ARTIFACT_OWNERS_MAX: usize = 256;
+
+/// What an engine turn after the request's own turn said, as a follow-up of that request.
+fn emit_late_result(thread_id: &str, sink: Option<EventSink>, turn: Option<&Value>, note: Option<&str>) {
+    let status = turn_status(turn);
+    let items = if status == Some("completed") { read_turn_items(turn.and_then(|turn| turn.prop("items")), None) } else { Default::default() };
+    let text = trim(&items.text);
+    let Some(sink) = sink.filter(|_| !text.is_empty() || status == Some("failed")) else { return };
+    let without_text = |code: &str| text.is_empty().then(|| code.to_owned());
+    drop(sink(EngineStreamEvent::TaskNotification(Box::new(TaskNotification {
+        text: text.to_owned(),
+        session_id: Some(thread_id.to_owned()),
+        status: status.map(str::to_owned),
+        origin: Some(Origin::Bound),
+        reason: without_text("no_result"),
+        note: note.and_then(without_text),
+        ..TaskNotification::default()
+    }))));
+}
 
 /// Who receives an event whose turn was already looked up.
 pub(super) type Owner<'a> = Option<&'a Rc<PendingTurn>>;
@@ -92,6 +110,9 @@ impl CodexAppServerAdapter {
         self.record_notification(method, params.and_then(|params| params.str_prop("threadId")));
         if let Some(thread_id) = thread_id {
             if let Some(turn_id) = turn_id {
+                if matches!(method, "item/started" | "item/completed") {
+                    self.track_live_command(method, thread_id, turn_id, params.and_then(|params| params.prop("item")));
+                }
                 if self.is_retired(thread_id, turn_id) {
                     return;
                 }
@@ -309,8 +330,14 @@ impl CodexAppServerAdapter {
                     return true;
                 }
             } else if woken_turn.as_deref() == Some(turn_id) {
+                let owner = self.artifact_owner(Some(thread_id), Some(turn_id));
                 self.finish_artifact_wake(thread_id, turn_status(turn), true);
+                emit_late_result(thread_id, owner.and_then(|owner| owner.on_engine_event.clone()), turn, Some("review_failed"));
                 return true;
+            }
+            let late = if started { None } else { self.late_children.borrow_mut().remove(thread_id) };
+            if let Some((parent_id, sink)) = late {
+                emit_late_result(&parent_id, Some(sink), turn, None);
             }
         }
         self.observe_child_turn(started, thread_id, turn_id, root_id);
@@ -516,6 +543,13 @@ impl CodexAppServerAdapter {
 
         if let Some(turn_id) = turn_id.filter(|_| turn_status(turn) == Some("completed") && !pending.ephemeral) {
             self.retain_artifact_owner(&pending, turn_id, items);
+            // With an owner Codex wakes the parent, which reports what its subagent found. Without, the subagent's own words have to do.
+            let is_woken = self.artifact_owners.borrow().contains_key(turn_id) && self.wake_enabled_threads.borrow().contains(&pending.thread_id);
+            if let Some(sink) = pending.on_engine_event.as_ref().filter(|_| !is_woken) {
+                for (child_id, _) in pending.child_work.borrow().children.iter().filter(|(_, child)| child.live) {
+                    self.late_children.borrow_mut().insert(child_id.clone(), (pending.thread_id.clone(), sink.clone()));
+                }
+            }
         }
         let (this, turn_id) = (self.clone(), turn_id.map(str::to_owned));
         tb_js::spawn(async move {
@@ -567,14 +601,14 @@ impl CodexAppServerAdapter {
     /// A finished turn with child agents keeps the right to send the files
     /// they still produce.
     fn retain_artifact_owner(&self, pending: &Rc<PendingTurn>, turn_id: &str, items: Option<&Value>) {
-        let tools = pending.app_platform_tools.borrow().clone();
-        let Some((tools, publisher)) = tools.and_then(|tools| tools.codex_background_artifacts.clone().map(|publisher| (tools, publisher))) else { return };
         for item in items.and_then(Value::as_array).into_iter().flatten() {
             match codex_subagent_activity(item) {
                 Some(activity) => drop(self.track_native_child_activity(&pending.child_work, &activity)),
                 None => self.track_child_work(Some(pending), Some(item), false, true),
             }
         }
+        let tools = pending.app_platform_tools.borrow().clone();
+        let Some((tools, publisher)) = tools.and_then(|tools| tools.codex_background_artifacts.clone().map(|publisher| (tools, publisher))) else { return };
         if pending.child_work.borrow().children.is_empty() || publisher.0.is_aborted() {
             return;
         }
@@ -587,6 +621,7 @@ impl CodexAppServerAdapter {
             thread_id: pending.thread_id.clone(),
             names,
             publisher,
+            on_engine_event: pending.on_engine_event.clone(),
             lifetime: tb_js::AbortController::new(),
             calls: pending.app_tool_calls.clone(),
             child_work: pending.child_work.clone(),

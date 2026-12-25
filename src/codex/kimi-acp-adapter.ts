@@ -620,7 +620,7 @@ function normalizeKimiPromptError(error: unknown, observedWork: boolean): Error 
     return new KimiPromptBusyError({ cause: normalized });
   }
   if (observedWork) return new KimiTurnFailedError(normalized, nativeCode);
-  if (error instanceof RequestError && error.code === -32603 && nativeCode) {
+  if (error instanceof RequestError && (error.code === -32603 || error.code === -32600) && nativeCode) {
     return new KimiPromptFailureError(nativeCode, normalized);
   }
   return normalized;
@@ -643,6 +643,11 @@ function settleKimiRetry(state: KimiRetryProgress, status: "resumed" | "cancelle
   const active = state.active;
   state.active = undefined;
   return { ...active, status, delayMs: 0 };
+}
+
+/** Forgets the tools of earlier turns. The hook of a started turn can arrive after its first tools, whose IDs begin with the turn. */
+function keepKimiToolsOfTurn(worker: KimiWorker, turnId: string): void {
+  for (const toolCallId of worker.tools.keys()) if (!toolCallId.startsWith(`${turnId}:`)) worker.tools.delete(toolCallId);
 }
 
 function isSlashCommand(text: string): boolean {
@@ -2753,9 +2758,15 @@ export class KimiAcpAdapter implements CodexAdapter {
     const claim = (worker: KimiWorker): KimiWorker => { worker.turnReservations += 1; return worker; };
     const settingsKey = JSON.stringify({ runtimeOptions, instructionSettingsKey });
     const extraWorkspacesKey = JSON.stringify(extraWorkspaces);
-    const existing = this.workers.get(sessionId);
+    let existing = this.workers.get(sessionId);
+    if (existing?.historySettingsUncertain) {
+      // A history read could not put the settings back. A new process gets them all again.
+      this.killProcessTreeFn(existing.child.pid);
+      this.removeWorker(existing);
+      sessionId = existing.currentSessionId ?? sessionId;
+      existing = undefined;
+    }
     if (existing) {
-      if (existing.historySettingsUncertain) throw new KimiHistoryError("not_ready");
       if (existing.workspacePath === workspacePath && existing.extraWorkspaces === extraWorkspacesKey && existing.settingsKey === settingsKey) {
         existing.deferredSettingsKey = undefined;
         existing.deferredSettingsNotice = undefined;
@@ -3033,7 +3044,10 @@ export class KimiAcpAdapter implements CodexAdapter {
     } catch (error) {
       this.killProcessTreeFn(child.pid);
       this.removeWorker(worker);
-      throw this.withDiagnostics(worker, normalizeKimiAcpError(error));
+      const normalized = normalizeKimiAcpError(error);
+      // Only a prompt gets the code of this refusal, a setting just its words.
+      if (/This session is in use by another /.test(normalized.message)) throw new KimiPromptFailureError("session.occupied", normalized);
+      throw this.withDiagnostics(worker, normalized);
     }
   }
 
@@ -5094,7 +5108,7 @@ export class KimiAcpAdapter implements CodexAdapter {
         }
         pending.notifyKimiTurn?.();
       }
-      worker.tools.clear();
+      keepKimiToolsOfTurn(worker, event.turnId);
       return;
     }
 
@@ -5181,7 +5195,7 @@ export class KimiAcpAdapter implements CodexAdapter {
         originKind: event.originKind,
         continuationTaskId: lateTerminal.id,
       };
-      worker.tools.clear();
+      keepKimiToolsOfTurn(worker, event.turnId);
       const pendingTerminal = this.takePendingKimiHookTerminal(worker, event.turnId);
       if (pendingTerminal) {
         this.scheduleKimiContinuationFinish(worker, continuation, pendingTerminal);
@@ -5267,7 +5281,7 @@ export class KimiAcpAdapter implements CodexAdapter {
       originKind: event.originKind,
       continuationTaskId: taskId,
     };
-    worker.tools.clear();
+    keepKimiToolsOfTurn(worker, event.turnId);
 
     const pendingTerminal = this.takePendingKimiHookTerminal(worker, event.turnId);
     if (pendingTerminal) {

@@ -58,17 +58,18 @@ describe("DeepSeek scoped native plugin", () => {
     const definitions = new Map<string, any>(), disposers: (() => void)[] = [], remove = vi.fn();
     const nextTurn: Array<{ id: string; source: { kind: string; rpcId: string } }> = [], nextStep: typeof nextTurn = [];
     const cancel = vi.fn(), retirePrompt = vi.fn();
-    const goalGet = vi.fn((): { id?: string; revision?: number; phase: string; activation: string } | undefined => undefined);
+    const goalGet = vi.fn((): { id: string; revision: number; phase: string; activation: string } | undefined => undefined);
     let initiator: unknown;
     const goalPause = vi.fn((_agent: unknown, ref: { id: string; revision: number }) => {
       expect(initiator).toBe(agent);
       return { id: ref.id, revision: ref.revision + 1 };
     });
+    const goalResume = vi.fn();
     const withInitiator = <T>(agent: unknown, operation: () => T): T => { initiator = agent; try { return operation(); } finally { initiator = undefined; } };
     const sessions = [{ id: "session1", seq: 0 }, { id: "child", seq: 2 }];
     const services = {
       llm: {},
-      fileUploads: { retirePrompt }, goals: { get: goalGet, pause: goalPause },
+      fileUploads: { retirePrompt }, goals: { get: goalGet, pause: goalPause, resume: goalResume },
       sessions: { list: () => sessions },
       sessionPersistence: { flush: vi.fn(async () => {}) },
       jobs: { list: vi.fn((_owner?: string): { status: string }[] => []) },
@@ -96,7 +97,7 @@ describe("DeepSeek scoped native plugin", () => {
     const install = (description = "send") => host.request("install", { sessionId: agent.id, definitions: [{ name: "app_send_file", description, inputSchema: { type: "object" } }] });
     const controller = new AbortController(), exec = { agent, callId: "call1", rootCallId: "call1", signal: controller.signal };
     const run = (execution = exec, argumentsOverride: unknown = args) => definitions.get("app_send_file").execute(argumentsOverride, execution);
-    return { events, agent, args, exec, controller, sourceRpcId, call, host, install, run, definitions, remove, retirePrompt, goalGet, goalPause, services,
+    return { events, agent, args, exec, controller, sourceRpcId, call, host, install, run, definitions, remove, retirePrompt, goalGet, goalPause, goalResume, services,
       hooks,
       preStep: (turn = 1) => hooks.get("agent/pre-step")?.({ agent, turn, signal: controller.signal }, async () => ({ kind: "enter" })),
       steer: (extra: Record<string, unknown> = {}) => host.request("steer-prompt", { sessionId: agent.id, sourceRpcId, expectedTurn: 1, requestId: randomUUID(), text: "use new direction", clientTimeZone: "Asia/Shanghai", ...extra }),
@@ -293,7 +294,7 @@ describe("DeepSeek scoped native plugin", () => {
       f.agent.status = "running"; f.events[1]!.data.source = { kind: "goal", round: 1 };
       const other = { id: "other", source: { kind: "user", rpcId: randomUUID() } };
       f.agent.inbox[target].push(other, { id: "withdraw", source: { kind: "user", rpcId: f.sourceRpcId } });
-      expect(await f.host.request("cancel-prompt", { sessionId: f.agent.id, sourceRpcId: f.sourceRpcId })).toEqual({ outcome: "removed" });
+      expect(await f.host.request("cancel-prompt", { sessionId: f.agent.id, sourceRpcId: f.sourceRpcId, keepGoal: true })).toEqual({ outcome: "removed" });
       expect(f.agent.inbox[target]).toEqual([other]); expect(f.agent.cancel).not.toHaveBeenCalled();
       expect(f.retirePrompt).toHaveBeenCalledWith(f.agent, f.sourceRpcId);
     } finally { await f.close(); }
@@ -305,7 +306,7 @@ describe("DeepSeek scoped native plugin", () => {
       if (scenario === "completed") f.events.push({ seq: 4, type: "turn/end", data: { turn: 1 } });
       if (scenario === "new-user" || scenario === "goal") f.events.push({ seq: 4, type: "turn/end", data: { turn: 1 } }, { seq: 5, type: "turn/start", data: { turn: 2 } }, { seq: 6, type: "user/message", data: { source: scenario === "goal" ? { kind: "goal", round: 2 } : { kind: "user", rpcId: randomUUID() } } });
       if (scenario === "steering") f.events.splice(1, 0, { seq: 0, type: "user/message", data: { source: { kind: "goal", round: 1 } } });
-      const result = await f.host.request("cancel-prompt", { sessionId: scenario === "wrong-session" ? "other-session" : f.agent.id, sourceRpcId: f.sourceRpcId });
+      const result = await f.host.request("cancel-prompt", { sessionId: scenario === "wrong-session" ? "other-session" : f.agent.id, sourceRpcId: f.sourceRpcId, keepGoal: true });
       expect(result).toEqual({ outcome: scenario === "current" ? "cancelled" : scenario === "wrong-session" ? "missing" : scenario === "steering" ? "merged" : "settled" });
       expect(f.agent.cancel).toHaveBeenCalledTimes(scenario === "current" ? 1 : 0);
       if (scenario === "current") expect(f.agent.cancel).toHaveBeenCalledWith({ kind: "user" }, { keepInbox: true });
@@ -316,18 +317,49 @@ describe("DeepSeek scoped native plugin", () => {
     try {
       f.agent.status = "running"; f.events.splice(1);
       f.claim(scenario === "previous-turn" ? 0 : 1, f.sourceRpcId, scenario === "goal" ? "goal" : "user");
-      const result = await f.host.request("cancel-prompt", { sessionId: f.agent.id, sourceRpcId: f.sourceRpcId });
+      const result = await f.host.request("cancel-prompt", { sessionId: f.agent.id, sourceRpcId: f.sourceRpcId, keepGoal: true });
       expect(result).toEqual({ outcome: scenario === "matching" ? "cancelled" : "missing" });
       expect(f.agent.cancel).toHaveBeenCalledTimes(scenario === "matching" ? 1 : 0);
       if (scenario === "matching") expect(f.retirePrompt).toHaveBeenCalledWith(f.agent, f.sourceRpcId);
     } finally { await f.close(); }
   });
-  it("refuses active-message cancellation that would pause an armed native goal", async () => {
+  it.each([true, false])("stops a message while a goal is armed; the goal goes on only when the App follows it: %s", async (keepGoal) => {
     const f = await fixture();
     try {
-      f.agent.status = "running"; f.goalGet.mockReturnValue({ phase: "active", activation: "armed" });
-      expect(await f.host.request("cancel-prompt", { sessionId: f.agent.id, sourceRpcId: f.sourceRpcId })).toEqual({ outcome: "goal-active" });
-      expect(f.agent.cancel).not.toHaveBeenCalled();
+      const goal = { id: "goal-1", revision: 3, phase: "active", activation: "armed" };
+      f.agent.status = "running"; f.goalGet.mockImplementation(() => goal);
+      expect(await f.host.request("cancel-prompt", { sessionId: f.agent.id, sourceRpcId: f.sourceRpcId, keepGoal })).toEqual({ outcome: "cancelled" });
+      expect(f.agent.cancel).toHaveBeenCalledWith({ kind: "user" }, { keepInbox: true });
+      const end = (turn: number) => f.hooks.get("session/event")!(f.agent.session, { type: "turn/end", data: { turn } });
+      end(0); await Promise.resolve();
+      expect(f.goalResume).not.toHaveBeenCalled();
+      // The native driver disarms the goal with the aborted turn.
+      end(1); goal.activation = "disarmed"; await Promise.resolve();
+      if (keepGoal) expect(f.goalResume).toHaveBeenCalledExactlyOnceWith(f.agent, goal); else expect(f.goalResume).not.toHaveBeenCalled();
+      end(1); await Promise.resolve();
+      expect(f.goalResume).toHaveBeenCalledTimes(keepGoal ? 1 : 0);
+    } finally { await f.close(); }
+  });
+  it.each(["another goal", "finished", "out of rounds"])("does not revive a goal after a stopped message: %s", async (scenario) => {
+    const f = await fixture();
+    try {
+      let goal = { id: "goal-1", revision: 3, phase: "active", activation: "armed" };
+      f.agent.status = "running"; f.goalGet.mockImplementation(() => goal);
+      await f.host.request("cancel-prompt", { sessionId: f.agent.id, sourceRpcId: f.sourceRpcId, keepGoal: true });
+      goal = { ...goal, activation: "disarmed", ...(scenario === "another goal" ? { id: "goal-2" } : scenario === "finished" ? { phase: "complete" } : {}) };
+      f.goalResume.mockImplementation(() => { throw new Error("exhausted"); });
+      f.goalPause.mockReturnValue({ id: "goal-1", revision: 4 });
+      f.hooks.get("session/event")!(f.agent.session, { type: "turn/end", data: { turn: 1 } }); await Promise.resolve();
+      expect(f.goalResume).toHaveBeenCalledTimes(scenario === "out of rounds" ? 1 : 0);
+      expect(f.goalPause).toHaveBeenCalledTimes(scenario === "out of rounds" ? 1 : 0);
+    } finally { await f.close(); }
+  });
+  it("stops a message that joined a round of a goal the App does not follow", async () => {
+    const f = await fixture();
+    try {
+      f.agent.status = "running"; f.events.splice(1);
+      f.claim(1, randomUUID(), "goal"); f.claim(1);
+      expect(await f.host.request("cancel-prompt", { sessionId: f.agent.id, sourceRpcId: f.sourceRpcId, keepGoal: false })).toEqual({ outcome: "cancelled" });
     } finally { await f.close(); }
   });
   it.each(["tool-jobs", "ptc-mode", "goal", "user"])("distinguishes carried context from another turn owner: %s", async (kind) => {
@@ -335,7 +367,7 @@ describe("DeepSeek scoped native plugin", () => {
     try {
       f.agent.status = "running"; f.events.splice(1);
       f.claim(1, randomUUID(), kind); f.claim(1);
-      expect(await f.host.request("cancel-prompt", { sessionId: f.agent.id, sourceRpcId: f.sourceRpcId })).toEqual({ outcome: ["goal", "user"].includes(kind) ? "merged" : "cancelled" });
+      expect(await f.host.request("cancel-prompt", { sessionId: f.agent.id, sourceRpcId: f.sourceRpcId, keepGoal: true })).toEqual({ outcome: ["goal", "user"].includes(kind) ? "merged" : "cancelled" });
     } finally { await f.close(); }
   });
   it("keeps a committed withdrawal receipt when optional upload retirement fails", async () => {
@@ -343,7 +375,7 @@ describe("DeepSeek scoped native plugin", () => {
     try {
       f.retirePrompt.mockImplementation(() => { throw new Error("optional cleanup unavailable"); });
       f.agent.inbox.nextTurn.push({ id: "remove", source: { kind: "user", rpcId: f.sourceRpcId } });
-      expect(await f.host.request("cancel-prompt", { sessionId: f.agent.id, sourceRpcId: f.sourceRpcId })).toEqual({ outcome: "removed" });
+      expect(await f.host.request("cancel-prompt", { sessionId: f.agent.id, sourceRpcId: f.sourceRpcId, keepGoal: true })).toEqual({ outcome: "removed" });
       expect(f.agent.inbox.nextTurn).toEqual([]);
     } finally { await f.close(); }
   });

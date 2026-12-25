@@ -134,6 +134,11 @@ fn error_of(spec: &Value) -> JsError {
             let reason = if reason() == Some("placeholder") { IncompleteReason::Placeholder } else { IncompleteReason::Interrupted };
             errors::incomplete(message, Incomplete { reason, invalid_argument: spec.prop("rejection").is_some(), native_rewind: spec["rewind"] == true })
         }
+        "start" => {
+            let reason = ["missing", "failed", "silent"].into_iter().find(|name| Some(*name) == reason()).unwrap();
+            let detail = spec.str_prop("stderr").map_or_else(|| text(spec, "detail").to_owned(), errors::last_error_line);
+            errors::start_failed(message, "Some `Agent`", reason, detail)
+        }
         "stopTooLate" => errors::stop_too_late(),
         "turnCancelled" => errors::turn_cancelled(message),
         "cancellation" => errors::cancellation_unconfirmed(None, reason()),
@@ -156,6 +161,7 @@ fn error_of(spec: &Value) -> JsError {
             let timeout = spec.f64_prop("timeoutMs").unwrap();
             with(JsError::class(&["DeepSeekHarnessStartupTimeoutError"], format!("DeepSeek Harness startup timed out after {timeout}ms")), &["timeoutMs"])
         }
+        "dshDesktop" => class("DeepSeekDesktopSourceError"),
         other => panic!("{other}"),
     }
 }

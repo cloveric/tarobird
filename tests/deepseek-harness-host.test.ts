@@ -16,6 +16,7 @@ import {
   type SpawnDeepSeekHarness,
 } from "../src/codex/deepseek-harness-host.js";
 import { renderCoreUserFacingError, renderedEngineFailure } from "../src/core/errors.js";
+import { DeepSeekDesktopSourceError } from "../src/runtime/deepseek-config-source.js";
 import type {
   DeepSeekHarnessProtocolHandlers,
   DeepSeekHarnessServerRequest,
@@ -1264,7 +1265,7 @@ describe("DeepSeekHarnessHost", () => {
 });
 
 
-it.runIf(process.platform !== "win32")("stops a real private Host's tool descendants even if they ignore SIGTERM", async () => {
+it.runIf(process.platform !== "win32").each(["closed", "killed"])("stops the tool descendants of a real private Host that is %s, even if they ignore SIGTERM", async (how) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "dsh-process-tree-")); roots.push(root);
   const sharedHome = path.join(root, "home"), pidFile = path.join(root, "child.pid");
   await mkdir(path.join(sharedHome, "profiles", "web"), { recursive: true });
@@ -1278,18 +1279,23 @@ it.runIf(process.platform !== "win32")("stops a real private Host's tool descend
   let processChild: ReturnType<typeof spawn> | undefined, descendant: number | undefined;
   const host = new DeepSeekHarnessHost({ executable: "fixture", sharedHome, stateDir: path.join(root, "state"), workspacePath: root,
     spawnDsh: () => { processChild = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "pipe"] }); return processChild as unknown as DeepSeekHarnessChildProcess; },
-    protocolFactory: () => new FakeProtocol(), startupTimeoutMs: 2000, shutdownTimeoutMs: 100,
+    protocolFactory: () => new FakeProtocol(), startupTimeoutMs: 2000, shutdownTimeoutMs: 100, restartDelayMs: 60_000,
   });
   try {
     await host.connect({ onMuxFrame: () => {}, onHostFrame: () => {} });
     descendant = Number(await readFile(pidFile, "utf8")); expect(descendant).toBeGreaterThan(1);
-    await host.close();
-    await vi.waitFor(() => { expect(() => process.kill(descendant!, 0)).toThrow(); }, { timeout: 3000, interval: 30 });
+    if (how === "closed") await host.close();
+    else {
+      host.commandRuns("session:job", true);
+      await new Promise(resolve => setTimeout(resolve, 1_500));
+      processChild!.kill("SIGKILL");
+    }
+    await vi.waitFor(() => { expect(() => process.kill(descendant!, 0)).toThrow(); }, { timeout: 8000, interval: 30 });
   } finally {
     await host.close(); processChild?.kill("SIGKILL");
     if (descendant) { try { process.kill(descendant, "SIGKILL"); } catch { /* Already reaped. */ } }
   }
-});
+}, 20_000);
 
 describe("MCP connector storage sync & startup timeout (#727)", () => {
   async function createSourceHome(root: string, source: "web" | "desktop", mcpDoc?: unknown): Promise<string> {
@@ -1586,6 +1592,20 @@ describe("MCP connector storage sync & startup timeout (#727)", () => {
     const prepared = await prepareDeepSeekHarnessHome({ sharedHome: desktopShared, stateDir, source: "desktop", onDiagnostic });
     await expect(lstat(path.join(prepared.home, "storages", "mcp_connector.json"))).rejects.toMatchObject({ code: "ENOENT" });
     expect(onDiagnostic.mock.calls.map(String).join("\n")).not.toContain("SECRET_HEADER_VALUE");
+  });
+
+  it.each([
+    ["an unusable Desktop profile", new DeepSeekDesktopSourceError(), "Desktop"],
+    ["a plugin bundle it cannot find", new Error("DeepSeek Harness exited before startup (code=0, signal=none): dsh: cannot resolve profile bundle \"@acme/dsh-extra\" from the dsh installation or /private/tmp/secret/profiles/web"), "@acme/dsh-extra"],
+    ["another early exit", new Error("DeepSeek Harness exited before startup (code=1, signal=none): at loadProfile (/private/tmp/secret/index.js:1:1)"), "DeepSeek Harness"],
+  ])("names %s as the reason of a failed start", (_case, error, named) => {
+    for (const locale of ["zh", "en", "ja"] as const) {
+      const text = renderCoreUserFacingError(error, "engine", locale);
+      expect(text).toContain(named);
+      expect(text).not.toContain("/private/tmp");
+      expect(renderedEngineFailure(text)?.category).toBe("engine-cli");
+    }
+    expect(renderCoreUserFacingError(error, "engine", "zh")).toContain("无法启动引擎");
   });
 
   it("renders a clear localized startup-timeout message (direct and via { cause }) while retaining engine-cli classification", () => {

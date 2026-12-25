@@ -68,7 +68,7 @@ pub fn render_core_audio_transcription_failure(locale: impl LocaleArg, reason: T
 }
 
 pub fn render_core_cron_runtime_missing(locale: impl LocaleArg) -> String {
-    host_t(locale, "Lark cron runtime 尚未启动。请重启 Lark service 后再试。", &[])
+    host_t(locale, "定时任务尚未启动。请重启 Bot 后再试。", &[])
 }
 
 pub fn render_core_approval_expired(locale: impl LocaleArg) -> String {

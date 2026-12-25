@@ -358,6 +358,9 @@ fn lists_the_sessions_of_a_workspace_newest_first() {
         assert_eq!(ids(&store.list(&s.root.path("other"), None).await), ["theirs"]);
         assert_eq!(ids(&store.list(&s.cwd, Some(2)).await), ["new-bot", "mid-native"]);
         assert_eq!(ids(&store.list(&s.cwd, Some(0)).await), ["new-bot"]);
+        // The session a side question got when there was none.
+        session(&dir, "tarobot-btw-1", &s.cwd, 9_000, &[]);
+        assert_eq!(ids(&store.list(&s.cwd, Some(1)).await), ["new-bot"]);
         // Both paths are resolved before they are compared.
         session(&dir, "dotted", &format!("{}/.", s.cwd), 9_000, &[]);
         assert_eq!(ids(&store.list(&format!("{}/", s.cwd), Some(1)).await), ["dotted"]);

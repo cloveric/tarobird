@@ -56,6 +56,8 @@ export interface TranscribeMediaOptions {
    * already-running model kernel before it observes the disconnected client.
    */
   abortSignal?: AbortSignal;
+  /** The caller answers a failure with its reason, so a status card names only the outcome. */
+  answersFailure?: boolean;
 }
 
 export interface CloudAsrConfig {

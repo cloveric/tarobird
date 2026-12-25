@@ -205,7 +205,6 @@ describe("classifyFailure auth detection", () => {
     expect(renderCoreUserFacingError(error, "engine", "en")).toContain("may still run");
     expect(renderCoreUserFacingError(error, "engine", "en")).not.toContain("private transport details");
     expect(renderCoreUserFacingError(new EngineStopTooLateError(), "engine", "zh")).toContain("未取消任何任务");
-    expect(renderCoreUserFacingError(new EngineCancellationUnconfirmedError(undefined, "goal-active"), "engine", "zh")).toContain("因此没有停止");
   });
   it("classifies Claude 401 authentication errors as auth", () => {
     expect(

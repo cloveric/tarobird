@@ -50,6 +50,9 @@ fn status_event(status: SubagentStatus) -> ScopedEvent {
 
 impl Worker {
     pub fn mark_parent_progressed_for_subagents(&self, turn: &Rc<Turn>, message_id: &str) {
+        if self.tells_child_status() {
+            return;
+        }
         for sub in self.subagents.borrow().values() {
             let mut state = sub.state.borrow_mut();
             if state.belongs_to(turn)
@@ -461,6 +464,51 @@ impl SubagentState {
 }
 
 impl OpenCodeAcpAdapter {
+    /// What OpenCode tells about a child session, in a turn and between turns.
+    pub(super) fn handle_child_notification(&self, worker: &Rc<Worker>, told: &Value) {
+        worker.touch();
+        let text = |key: &str| non_empty_string(told.prop(key)).map(str::to_owned);
+        let Some(child_session_id) = text("childSessionId").filter(|_| worker.session().is_some()) else { return };
+        let turn = worker.active_turn();
+        if let Some(turn) = &turn {
+            self.reset_inactivity_watchdog(worker, turn);
+        }
+        let child = ChildSessionMeta { child_session_id, parent_session_id: text("parentSessionId"), title: text("title"), ..ChildSessionMeta::default() };
+        if told.str_prop("type") == Some("update") {
+            if let Some(update) = told.prop("update").filter(|update| update.is_object()) {
+                worker.track_background_shell(update);
+                self.handle_child_update(worker, update.str_prop("sessionUpdate").unwrap_or_default(), update, &child);
+            }
+            return;
+        }
+        if told.str_prop("status") == Some("running") {
+            worker.ensure_subagent(
+                &child.child_session_id,
+                EnsureSubagent {
+                    parent_session_id: child.parent_session_id,
+                    label: child.title,
+                    background: turn.is_none(),
+                    owner: turn.as_ref().and_then(|turn| turn.on_engine_event.clone()).or_else(|| worker.last_turn_handler.borrow().clone()),
+                    turn,
+                    reopen: true,
+                    ..EnsureSubagent::default()
+                },
+            );
+            return;
+        }
+        let Some(sub) = worker.subagent(&child.child_session_id) else { return };
+        let Some(ended) = map_child_terminal_status(text("status").as_deref()) else { return };
+        {
+            let mut state = sub.state.borrow_mut();
+            if state.closed {
+                return;
+            }
+            // `stop_subagent` is ending it and may still wait for its answer.
+            state.user_stopped |= state.stopping;
+        }
+        worker.finish_subagent(&sub, ended);
+    }
+
     pub(super) fn handle_child_update(&self, worker: &Rc<Worker>, kind: &str, update: &Value, meta: &ChildSessionMeta) {
         if matches!(kind, "config_option_update" | "current_mode_update") {
             return;

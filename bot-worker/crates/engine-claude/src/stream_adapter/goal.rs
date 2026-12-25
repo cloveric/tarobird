@@ -142,7 +142,7 @@ impl ClaudeStreamAdapter {
         let own = GoalTurnEvidence::new(false, Some("status"), None);
         let content = claude_goal_frame_content(&ClaudeGoalCommand::Status, "");
         let input = UserMessageInput { text: content.first().cloned().unwrap_or_default(), ..UserMessageInput::default() };
-        let options = SendTurn { internal: true, goal_evidence: Some(own.clone()), on_prompt_commit: None };
+        let options = SendTurn { internal: true, goal_evidence: Some(own.clone()), ..SendTurn::default() };
         self.send_turn(worker, content, Rc::new(input), options).await.ok()?;
         own.reply.read()
     }

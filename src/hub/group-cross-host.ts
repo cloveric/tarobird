@@ -1558,7 +1558,7 @@ export class HubCrossHostGroups {
         } else {
           const sid = `sess_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
           const title = groupAutoSessionTitle(group.title, bot.name);
-          const created = await this.store.createConversationInTransaction(userId, [bot.id], title, sid, { type: "direct" });
+          const created = await this.store.createConversationInTransaction(userId, [bot.id], title, sid, { type: "direct", workspacePath: group.workspacePath });
           createdConvs.push(created);
           chosen = { sessionId: created.id, title: created.title, createdAt: created.createdAt };
         }
@@ -1791,7 +1791,7 @@ export class HubCrossHostGroups {
         if (input.createNew || !input.sessionId) {
           const sid = `sess_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
           const title = groupAutoSessionTitle(latestGroup.title, current.nameSnapshot);
-          const created = await this.store.createConversationInTransaction(userId, [current.botId], title, sid, { type: "direct" });
+          const created = await this.store.createConversationInTransaction(userId, [current.botId], title, sid, { type: "direct", workspacePath: latestGroup.workspacePath });
           createdConvs.push(created);
           nextSession = { sessionId: created.id, title: created.title, createdAt: created.createdAt };
         } else {
@@ -2238,7 +2238,8 @@ export class HubCrossHostGroups {
         if (member.kind === "local") {
           const sid = `sess_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
           const sessionTitle = groupAutoSessionTitle(roomTitle, member.nameSnapshot);
-          const created = await this.store.createConversationInTransaction(userId, [member.botId], sessionTitle, sid, { type: "direct" });
+          // The bound session decides where the Bot works, so it starts in the group's folder.
+          const created = await this.store.createConversationInTransaction(userId, [member.botId], sessionTitle, sid, { type: "direct", workspacePath: room.workspacePath });
           createdConvs.push(created);
           nextSession = { sessionId: created.id, title: created.title, createdAt: created.createdAt };
         } else {

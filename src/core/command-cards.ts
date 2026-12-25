@@ -217,7 +217,7 @@ function resumeLabels(locale: Locale, kind: "claude" | "antigravity" | "kimi" | 
     : "最近 1 小时内没有找到本地 session。";
   return {
     title: hostT(locale, titleKey),
-    hint: hostT(locale, "选择一个历史会话，当前飞书会话会绑定到这段上下文。"),
+    hint: hostT(locale, channelProfile() === "gateway" ? "选择一个历史会话，当前会话会绑定到这段上下文。" : "选择一个历史会话，当前飞书会话会绑定到这段上下文。"),
     empty: hostT(locale, emptyKey),
     resumeButton: hostT(locale, kind === "antigravity" ? "绑定此 conversation" : "恢复此会话"),
     workspaceUnknown: hostT(locale, "未知"),

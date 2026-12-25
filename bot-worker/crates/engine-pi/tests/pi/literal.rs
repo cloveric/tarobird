@@ -111,7 +111,6 @@ fn neutralises_every_reply_that_repeats_a_typed_or_stored_value() {
             format!("/tree {SEND}"),
             format!("/fork {SEND}"),
             format!("/trust {SEND}"),
-            format!("/export {SEND}"),
             format!("/compact {SEND}"),
         ];
         for command in commands {
@@ -131,8 +130,14 @@ fn leaves_ordinary_command_replies_as_they_were_and_an_export_lands_in_the_conve
         let output = r.root.dir("out");
         let exported = r.send(&id, &into_dir(message("/export notes.jsonl"), &output)).await.unwrap().text;
         assert!(exported.starts_with("Session exported to notes.jsonl"), "{exported}");
-        let files: Vec<_> = std::fs::read_dir(output).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        let files: Vec<_> = std::fs::read_dir(&output).unwrap().map(|entry| entry.unwrap().file_name()).collect();
         assert_eq!(files, ["notes.jsonl"]);
+        // The only instruction in the reply is the adapter's own: deliver this file.
+        let reply = exported.strip_suffix(&format!("\n\n[send-file:{output}/notes.jsonl]")).unwrap();
+        assert!(!carries(reply), "{reply}");
+        let named = r.send(&id, &into_dir(message(&format!("/export {SEND}.jsonl")), &output)).await.unwrap().text;
+        assert_eq!(named.matches("[send-file:").count(), 1, "{named}");
+        contains(&named, &format!("[send-file:{output}/"));
     });
 }
 

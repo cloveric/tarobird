@@ -301,7 +301,7 @@ for (const phone of [false, true]) test(`${engine} ${phone ? "phone" : "desktop"
       // stop reaches is unverified: nothing is sent, and the card does not
       // wait, until the user confirms.
       await expect(stopWarning).toContainText("后台任务列表暂时无法核对");
-      await expect(last.locator(".run-stop")).toHaveText("停止"); await expect(last).toHaveAttribute("data-phase", "thinking");
+      await expect(last.locator(".run-stop")).toHaveText("停止"); await expect(last).toHaveAttribute("data-phase", engine === "claude" ? "thinking" : "working");
       expect(input.abortSignal?.aborted).toBe(false);
       await stopWarning.getByRole("button", { name: "确认停止", exact: true }).click();
     }
@@ -503,7 +503,7 @@ for (const { width, engine } of [
       expect(await activity()).toEqual(reportActivity);
     }
 
-    // 6. System Dark Mode completed plan uses high-contrast light green (#86efac), not light-mode #15803d.
+    // 6. A completed plan takes the ink of the theme's own accent, also when the system is dark.
     const prevInput = input;
     await page.getByRole("textbox", { name: "消息", exact: true }).fill("完成全部步骤");
     await page.getByRole("button", { name: "发送消息", exact: true }).click();
@@ -521,13 +521,14 @@ for (const { width, engine } of [
     await doneCard.locator(".run-plan-header").click();
     await expect(doneCard.locator(".run-plan-item.is-completed")).toHaveCount(5);
     await page.evaluate(() => { document.documentElement.dataset.theme = "system"; });
-    const colors = await doneCard.evaluate((card) => {
+    // The colours may still be changing over.
+    await expect.poll(() => doneCard.evaluate((card) => {
       const count = card.querySelector(".run-plan-count")!;
       const marker = card.querySelector(".run-plan-item.is-completed .run-plan-marker")!;
-      return { countColor: getComputedStyle(count).color, markerColor: getComputedStyle(marker).color };
-    });
-    expect(colors.countColor).toBe("rgb(134, 239, 172)");
-    expect(colors.markerColor).toBe("rgb(134, 239, 172)");
+      const probe = card.appendChild(document.createElement("i"));
+      probe.style.color = "var(--run-plan-complete-ink)"; const ink = getComputedStyle(probe).color; probe.remove();
+      return { inked: ink !== getComputedStyle(card).color, count: getComputedStyle(count).color === ink, marker: getComputedStyle(marker).color === ink };
+    })).toEqual({ inked: true, count: true, marker: true });
     await page.reload(); await waitForClientOnline(page); await enterMobileChat(page, chat.title);
     await expect(doneCard.locator(".run-plan-count")).toHaveText("5/5");
     await expect(doneCard).toHaveClass(/is-complete/);

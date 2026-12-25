@@ -116,6 +116,10 @@ fn json_bytes(entry: &RunEntry) -> usize {
     counter.0
 }
 
+fn is_question_tool(name: &str) -> bool {
+    re!("AskUserQuestion|request_user_input").test(name)
+}
+
 fn is_open(status: EntryStatus) -> bool {
     matches!(status, EntryStatus::Running | EntryStatus::Waiting)
 }
@@ -603,7 +607,7 @@ fn record_public(record: &mut RunRecord, event: Public, scope: Option<&RunScope>
             }
             let waiting = matches!(event, Public::Permission(_));
             record.phase = match waiting {
-                true if re!("AskUserQuestion|request_user_input").test(&tool.tool_name) => RunPhase::WaitingAnswer,
+                true if is_question_tool(&tool.tool_name) => RunPhase::WaitingAnswer,
                 true => RunPhase::WaitingApproval,
                 false => RunPhase::Working,
             };
@@ -718,6 +722,23 @@ impl RunRecord {
         let first = matches.next()?;
         matches.next().is_none().then(|| self.known(first))
     }
+}
+
+/// The question was answered or withdrawn, and its card closes before the
+/// engine's own receipt arrives. Returns the calls that asked.
+pub fn settle_run_questions(record: &mut RunRecord) -> HashSet<String> {
+    let root = record.root_scope_id.clone();
+    let asks = |entry: &RunEntry| {
+        let is_root = entry.scope.as_ref().map(|scope| &scope.id) == root.as_ref();
+        is_root && entry.kind == EntryKind::Tool && is_open(entry.status) && entry.name.as_deref().is_some_and(is_question_tool)
+    };
+    let calls: Vec<_> = record.entries.iter().filter(|entry| asks(entry)).map(|entry| entry.call_id.clone()).collect();
+    if !calls.is_empty() {
+        let now = time::now_ms();
+        record.touch(now);
+        record.end_all(now, asks, |_| EntryStatus::Done);
+    }
+    calls.into_iter().flatten().collect()
 }
 
 /// The state of the run for its card. The first summary with a final status

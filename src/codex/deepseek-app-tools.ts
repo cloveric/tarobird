@@ -5,7 +5,7 @@ import { deepseekTitleReplySchema, type DeepSeekTitleReply, type DeepSeekTitleRe
 import { NativeAppPipe } from "./native-app-pipe.js";
 
 export type DeepSeekAppToolBinding = { sessionId: string; sourceRpcId: string; tools: AppPlatformTools; signal: AbortSignal; onActivity?: () => void };
-export const deepseekPromptStopSchema = z.object({ outcome: z.enum(["removed", "cancelled", "settled", "missing", "unsupported", "goal-active", "merged"]) }).strict();
+export const deepseekPromptStopSchema = z.object({ outcome: z.enum(["removed", "cancelled", "settled", "missing", "unsupported", "merged"]) }).strict();
 export type DeepSeekPromptStop = z.infer<typeof deepseekPromptStopSchema>;
 export const deepseekPromptSteerSchema = z.object({ outcome: z.enum(["accepted", "queued", "stale", "not_ready", "unsupported"]) }).strict();
 export type DeepSeekPromptSteer = z.infer<typeof deepseekPromptSteerSchema>;
@@ -50,8 +50,8 @@ export class DeepSeekAppTools {
     input.signal.addEventListener("abort", () => { this.bindings.delete(input.sourceRpcId); }, { once: true });
     return true;
   }
-  async cancelPrompt(sessionId: string, sourceRpcId: string): Promise<DeepSeekPromptStop> {
-    return deepseekPromptStopSchema.parse(await this.pipe.request("cancel-prompt", { sessionId, sourceRpcId }, undefined, 30_000));
+  async cancelPrompt(sessionId: string, sourceRpcId: string, keepGoal: boolean): Promise<DeepSeekPromptStop> {
+    return deepseekPromptStopSchema.parse(await this.pipe.request("cancel-prompt", { sessionId, sourceRpcId, keepGoal }, undefined, 30_000));
   }
   async steerPrompt(input: DeepSeekSteerInput): Promise<DeepSeekPromptSteer> {
     if (!this.pipe.available) return { outcome: "unsupported" };

@@ -33,9 +33,13 @@ export interface InstanceGroupProcess {
 // recognizable in the listing; only the total size, not the line shape, was the bug.
 const PS_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 
+/** The listing itself is a child of the service while it runs. */
+const PS_ARGS = ["-eo", "pid=,pgid=,ppid=,rss=,etime=,command="];
+const PS_COMMAND = `ps ${PS_ARGS.join(" ")}`;
+
 function runPs(): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile("ps", ["-eo", "pid=,pgid=,ppid=,rss=,etime=,command="], { maxBuffer: PS_MAX_BUFFER_BYTES }, (error, stdout) => {
+    execFile("ps", PS_ARGS, { maxBuffer: PS_MAX_BUFFER_BYTES }, (error, stdout) => {
       if (error) {
         reject(error);
         return;
@@ -104,7 +108,7 @@ export function parseInstanceProcessGroup(psOutput: string, servicePid: number):
   // wrapper/sibling in the same pgid out of the orphan (kill) class.
   const serviceEtimeSeconds = parseEtimeSeconds(serviceRow.etime);
 
-  const group = rows.filter((row) => row.pgid === serviceRow.pgid && row.pid !== servicePid);
+  const group = rows.filter((row) => row.pgid === serviceRow.pgid && row.pid !== servicePid && row.command !== PS_COMMAND);
   const groupByPid = new Map(group.map((row) => [row.pid, row]));
 
   const reachesService = (row: Row, hops = 0): boolean => {

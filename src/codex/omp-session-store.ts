@@ -3,6 +3,7 @@ import { copyFile, mkdir, readdir, readFile, rename, stat, unlink } from "node:f
 import os from "node:os";
 import path from "node:path";
 import { assertSettingsWriteActive, writeSettingsJsonAtomically, type SettingsWriteCancellation } from "../runtime/settings-write.js";
+import { SIDE_QUESTION_SESSION_PREFIX } from "../runtime/logical-session.js";
 import { ompNativeSessionsDir } from "../runtime/omp-executable.js";
 import { samePiWorkspace } from "./pi-session-store.js";
 
@@ -34,25 +35,20 @@ const MAX_HEADER_BYTES = 64 * 1024;
 const MAX_NAME_SCAN_BYTES = 8 * 1024 * 1024;
 const MAX_SESSION_RECORDS = 1000;
 
-async function readFirstLine(file: string, limit = MAX_HEADER_BYTES): Promise<string | undefined> {
+async function readFirstLines(file: string, count: number, limit = MAX_HEADER_BYTES): Promise<string[]> {
   return new Promise(resolve => {
     const chunks: Buffer[] = [];
-    let size = 0;
+    let newlines = 0;
+    const lines = () => Buffer.concat(chunks).toString("utf8").split("\n").slice(0, count);
     const stream = createReadStream(file, { start: 0, end: limit - 1 });
     stream.on("data", chunk => {
       const buffer = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
-      const newline = buffer.indexOf(0x0a);
-      if (newline >= 0) {
-        chunks.push(buffer.subarray(0, newline));
-        stream.destroy();
-        resolve(Buffer.concat(chunks).toString("utf8"));
-        return;
-      }
       chunks.push(buffer);
-      size += buffer.length;
+      for (const byte of buffer) if (byte === 0x0a) newlines += 1;
+      if (newlines >= count) { stream.destroy(); resolve(lines()); }
     });
-    stream.on("end", () => resolve(size ? Buffer.concat(chunks).toString("utf8") : undefined));
-    stream.on("error", () => resolve(undefined));
+    stream.on("end", () => resolve(lines()));
+    stream.on("error", () => resolve([]));
   });
 }
 
@@ -85,17 +81,23 @@ async function readSessionName(file: string, size: number): Promise<string | und
   });
 }
 
-export async function readOmpSessionHeader(file: string): Promise<{ id: string; cwd?: string; timestamp?: string; parentSession?: string } | undefined> {
-  const line = await readFirstLine(file);
-  if (!line) return undefined;
+export async function readOmpSessionHeader(file: string): Promise<{ id: string; cwd?: string; timestamp?: string; parentSession?: string; title?: string } | undefined> {
+  const lines = await readFirstLines(file, 2);
+  if (!lines[0]) return undefined;
   try {
-    const header = JSON.parse(line) as Record<string, unknown>;
+    let header = JSON.parse(lines[0]) as Record<string, unknown>, title: string | undefined;
+    // omp 19 keeps a `title` record before the session header.
+    if (header.type === "title") {
+      if (typeof header.title === "string") title = header.title.trim().slice(0, 200) || undefined;
+      header = JSON.parse(lines[1] ?? "") as Record<string, unknown>;
+    }
     if (header.type !== "session" || typeof header.id !== "string" || !header.id) return undefined;
     return {
       id: header.id,
       ...(typeof header.cwd === "string" && header.cwd.trim() ? { cwd: header.cwd.trim() } : {}),
       ...(typeof header.timestamp === "string" ? { timestamp: header.timestamp } : {}),
       ...(typeof header.parentSession === "string" ? { parentSession: header.parentSession } : {}),
+      ...(title ? { title } : {}),
     };
   } catch {
     return undefined;
@@ -292,6 +294,7 @@ export class OmpSessionStore {
         const resolved = path.resolve(item.file);
         if (seenFiles.has(resolved)) continue;
         seenFiles.add(resolved);
+        if (origin === "bot" && item.parentName.startsWith(SIDE_QUESTION_SESSION_PREFIX)) continue;
         const st = await stat(resolved).catch(() => null);
         if (!st?.isFile()) continue;
         candidates.push({ file: resolved, parentName: item.parentName, origin, mtimeMs: st.mtimeMs, size: st.size });
@@ -309,7 +312,7 @@ export class OmpSessionStore {
       if (seenIds.has(sessionId)) continue;
       const sessionCwd = header?.cwd ?? input.defaultWorkspace;
       if (input.cwd && header?.cwd && !samePiWorkspace(header.cwd, input.cwd)) continue;
-      const name = await readSessionName(candidate.file, candidate.size);
+      const name = await readSessionName(candidate.file, candidate.size) ?? header?.title;
       seenIds.add(sessionId);
       results.push({
         sessionId,

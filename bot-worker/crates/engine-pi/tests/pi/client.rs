@@ -162,7 +162,7 @@ fn starts_pi_in_rpc_mode_and_waits_for_its_state() {
         assert!(options.windows_hide && !options.detached);
         assert_eq!(options.stdio, SpawnOptions::default().stdio);
         assert_eq!(pi.received(), [json!({ "id": "tb-1", "type": "get_state" })]);
-        assert_eq!((client.pid(), client.is_alive(), client.received_frames()), (Some(4242), true, 1));
+        assert_eq!((client.pid(), client.is_alive(), client.received_frames()), (Some(1_000_004_242), true, 1));
     });
 }
 
@@ -249,7 +249,7 @@ fn stops_a_process_that_never_answers_or_is_no_longer_wanted() {
         let error = h.fails(|options| options.startup_timeout_ms = Some(40)).await;
         assert_eq!((error.name(), reason_of(&error).as_str(), error.message()), (PI_STARTUP, "timeout", "Pi did not become ready within 40 ms"));
         assert!(started.elapsed() < Duration::from_millis(1_500));
-        assert_eq!(*h.tree_kills.borrow(), [Some(4242)]);
+        assert_eq!(*h.tree_kills.borrow(), [Some(1_000_004_242)]);
         assert!(h.pi().child.child.stdin().is_destroyed());
 
         // The caller's reason when the signal aborts.
@@ -262,7 +262,7 @@ fn stops_a_process_that_never_answers_or_is_no_longer_wanted() {
         });
         let error = h.fails(|options| options.signal = Some(signal)).await;
         assert!(error.same(&reason));
-        assert_eq!(*h.tree_kills.borrow(), [Some(4242)]);
+        assert_eq!(*h.tree_kills.borrow(), [Some(1_000_004_242)]);
 
         // Already cancelled: no process.
         let h = harness(script());
@@ -277,7 +277,7 @@ fn stops_a_process_that_never_answers_or_is_no_longer_wanted() {
         }));
         let error = h.fails(|_| {}).await;
         assert_eq!((error.name(), reason_of(&error).as_str(), error.message()), (PI_STARTUP, "protocol", "Pi startup failed: boom"));
-        assert_eq!(*h.tree_kills.borrow(), [Some(4242)]);
+        assert_eq!(*h.tree_kills.borrow(), [Some(1_000_004_242)]);
     });
 }
 
@@ -296,7 +296,7 @@ fn delivers_what_arrives_before_the_first_answer() {
         let (ui, session) = (seen.clone(), seen.clone());
         let mut options = h.options();
         options.on_extension_ui = Some(Rc::new(move |request, peer| {
-            assert_eq!(peer.pid(), Some(4242));
+            assert_eq!(peer.pid(), Some(1_000_004_242));
             ui.borrow_mut().push(request.id.clone());
         }));
         options.on_event = Some(Rc::new(move |event, _| session.borrow_mut().push(event.kind().to_owned())));
@@ -694,7 +694,7 @@ fn escalates_from_stdin_to_the_tree_to_sigkill_on_its_own_handle() {
         assert_eq!((exit.code, exit.signal, exit.expected), (None, Some(Signal::SIGKILL), true));
         let order = order.borrow();
         let steps: Vec<&str> = order.iter().map(|(_, step)| step.as_str()).collect();
-        assert_eq!(steps, ["stdin-eof", "tree:4242 alive:true signals:0", "SIGKILL"]); // never a bare SIGTERM to the root
+        assert_eq!(steps, ["stdin-eof", "tree:1000004242 alive:true signals:0", "SIGKILL"]); // never a bare SIGTERM to the root
         let times: Vec<u128> = order.iter().map(|(at, _)| *at).collect();
         assert!(times[0] < 5 && (100..110).contains(&times[1]) && (2_100..2_115).contains(&times[2]), "{times:?}");
     });
@@ -711,7 +711,7 @@ fn stops_the_tree_while_its_root_is_alive_and_needs_no_signal_when_that_ends_it(
         let exit = client.close(Some(20)).await.unwrap();
         assert_eq!((exit.signal, exit.expected), (Some(Signal::SIGKILL), true));
         let steps: Vec<String> = order.borrow().iter().map(|(_, step)| step.clone()).collect();
-        assert_eq!(steps, ["stdin-eof", "tree:4242 alive:true signals:0"]);
+        assert_eq!(steps, ["stdin-eof", "tree:1000004242 alive:true signals:0"]);
         assert!(h.pi().child.signals().is_empty());
     });
 }
@@ -743,7 +743,7 @@ fn terminate_skips_the_orderly_steps() {
         assert_eq!((exit.signal, exit.expected), (Some(Signal::SIGKILL), true));
         assert_eq!(refused(ask(&client, kind("get_state")).await).name(), PI_RPC_CLOSED);
         client.terminate(); // harmless on a dead process
-        assert_eq!(*h.tree_kills.borrow(), [Some(4242)]);
+        assert_eq!(*h.tree_kills.borrow(), [Some(1_000_004_242)]);
 
         // A tree killer that fails.
         let mut options = h.options();
@@ -857,6 +857,26 @@ fn a_catalog_read_cancels_dialogs_and_answers_nothing_else() {
 }
 
 #[test]
+fn a_catalog_read_waits_for_a_pi_that_starts_slowly_because_the_computer_is_busy() {
+    run(async {
+        let first = Cell::new(true);
+        let h = harness(script().on_command(move |command, pi| {
+            let starts = first.replace(false);
+            if starts {
+                let (command, pi) = (command.clone(), pi.clone());
+                spawn(async move {
+                    pause(12_000).await;
+                    pi.handle(&command);
+                });
+            }
+            starts
+        }));
+        tokio::time::pause();
+        assert_eq!(query_pi_catalog(h.catalog()).await.unwrap().models.len(), 3);
+    });
+}
+
+#[test]
 fn a_catalog_read_has_one_budget_for_everything() {
     run(async {
         let h = harness(Script { silent: true, ..script() });
@@ -864,7 +884,7 @@ fn a_catalog_read_has_one_budget_for_everything() {
         let error = refused(query_pi_catalog(PiCatalogQuery { timeout_ms: Some(60), ..h.catalog() }).await);
         assert_eq!((error.name(), reason_of(&error).as_str()), (PI_STARTUP, "timeout"));
         assert!(started.elapsed() < Duration::from_millis(1_500));
-        assert_eq!(*h.tree_kills.borrow(), [Some(4242)]);
+        assert_eq!(*h.tree_kills.borrow(), [Some(1_000_004_242)]);
 
         // Pi needs 120 ms of the budget to start; the reads are never answered.
         let first = Cell::new(true);

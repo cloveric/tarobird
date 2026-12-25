@@ -8,8 +8,8 @@ import { CodexThreadArchivedError, CodexThreadMissingError } from "../codex/app-
 import { ClaudeTurnWorkspaceUnavailableError } from "../runtime/conversation-resume.js";
 import { GroupWorkspaceUnavailableError } from "../state/pinned-folder.js";
 import { archiveReadErrorMessage } from "../runtime/zip-archive.js";
-import { classifyFailure, extractQuotaResetHint, renderEngineSettingsError, renderEngineBusyError, renderMalformedToolInputError, renderGenerationFailure, renderDeepSeekOfficeTimeout, renderPiProviderFailure } from "../runtime/error-classification.js";
-import { AntigravityCommandStreamInterruptedError, EngineCancellationUnconfirmedError, EngineIncompleteResponseError, EngineStopTooLateError, KimiPromptFailureError, KimiTurnFailedError } from "../codex/adapter.js";
+import { classifyFailure, codeSpan, extractQuotaResetHint, renderEngineSettingsError, renderEngineBusyError, renderMalformedToolInputError, renderGenerationFailure, renderDeepSeekOfficeTimeout, renderPiProviderFailure } from "../runtime/error-classification.js";
+import { AntigravityCommandStreamInterruptedError, EngineCancellationUnconfirmedError, EngineIncompleteResponseError, EngineStartError, EngineStopTooLateError, KimiPromptFailureError, KimiTurnFailedError } from "../codex/adapter.js";
 import { formatCoreFileSize, isCoreAttachmentTooLargeError } from "./files.js";
 import { isChineseLocale, type Locale } from "../runtime/locale.js";
 import { hostT } from "../locales/index.js";
@@ -18,6 +18,7 @@ import { EngineRecoveryBudgetError, EngineRecoveryExhaustedError, EngineRecovery
 import { DeepSeekHarnessRunFailure } from "../codex/deepseek-harness-failure.js";
 import { DeepSeekHarnessStartupTimeoutError } from "../codex/deepseek-harness-host.js";
 import { DeepSeekHarnessRpcError } from "../codex/deepseek-harness-protocol.js";
+import { DeepSeekDesktopSourceError } from "../runtime/deepseek-config-source.js";
 import { EngineRetryableError } from "../codex/turn-retry.js";
 import { TeamworkBackgroundAnswerError } from "./teamwork-background-answer.js";
 
@@ -130,6 +131,15 @@ function renderCodexThreadUnavailable(error: CodexThreadMissingError | CodexThre
   return `${lead}\n\n- ${keep}\n- ${hostT(locale, "想重新开始：发送 `/reset`，或在「对话设置 → 高级对话管理」中选择「重新开始上下文」，然后重新发送。新会话不带之前的上下文。")}`;
 }
 
+function renderEngineStartError(error: EngineStartError, locale: Locale): string {
+  const { engineName, reason, detail } = error;
+  if (reason === "missing") return hostT(locale, "错误：无法启动引擎，主机上找不到 {0} 的程序“{1}”，它可能已被移动或卸载。请在主机上恢复该程序，或用新的启动命令重新添加后重试。", engineName, path.basename(detail));
+  if (reason === "silent") return hostT(locale, "错误：无法启动引擎，{0} 在 {1} 秒内没有应答。请在主机上检查该程序后重试，原会话已保留。", engineName, detail);
+  const said = shortErrorLine(new Error(detail));
+  return hostT(locale, "错误：无法启动引擎，{0} 启动失败。请在主机上检查该程序后重试，原会话已保留。", engineName)
+    + (said ? hostT(locale, "\n程序说明：{0}", codeSpan(said)) : "");
+}
+
 function renderCoreErrorText(
   error: unknown,
   phase: "prepare" | "engine" | "tool",
@@ -162,6 +172,8 @@ function renderCoreErrorText(
   if (error instanceof EngineRecoveryExhaustedError) return hostT(locale, "模型服务仍未恢复，本轮自动恢复已结束。原会话和已完成的工作已保留；服务恢复后发送“继续”，即可接着处理未完成的任务。");
   if (error instanceof AntigravityCommandStreamInterruptedError) return hostT(locale, "Antigravity 在命令仍处于运行状态时停止返回进度，回答可能不完整。原会话已保留。请先核对命令结果，系统未自动重发请求。");
   if (error instanceof KimiPromptFailureError && classifyFailure(error) === "engine-request-rejected") {
+    if (error.nativeCode === "session.occupied") return hostT(locale, "这个 Kimi 会话正被主机上的另一个 Kimi Code 使用，这条消息没有执行。请在那边停止任务或退出，再重发这条消息。对话已保留。");
+    if (error.nativeCode === "session.stale") return hostT(locale, "这个 Kimi 会话在别处有了新内容，这条消息没有执行。请先发送 /restart 重新载入会话，再重发这条消息。对话已保留。");
     return hostT(locale, "Kimi 未能完成本次请求（{0}）。原会话已保留。", error.nativeCode);
   }
   if (error instanceof KimiTurnFailedError) {
@@ -186,7 +198,6 @@ function renderCoreErrorText(
   }
   if (error instanceof EngineIncompleteResponseError) return hostT(locale, "引擎返回了占位内容，本轮未确认完成。已执行操作的结果可能仍不确定；请先查看运行过程，再决定是否继续。");
   if (error instanceof EngineStopTooLateError) return hostT(locale, "这条消息在停止请求到达前已结束，未取消任何任务；完整结果请查看主机记录。");
-  if (error instanceof EngineCancellationUnconfirmedError && error.reason === "goal-active") return hostT(locale, "这条消息已在目标轮次之间开始执行。DeepSeek 暂不支持单独停止它而保留目标运行，因此没有停止。");
   if (error instanceof EngineCancellationUnconfirmedError && error.reason === "runtime-deadline") return hostT(locale, "本轮已达到运行时限，但已启动的命令尚未确认结束。原会话已保留，请先核对命令结果再继续。");
   if (error instanceof EngineCancellationUnconfirmedError && error.reason === "tool-recovery") return hostT(locale, "已停止自动恢复，但先前启动的命令尚未确认结束。请先核对执行结果再继续，避免重复执行。");
   if (error instanceof EngineCancellationUnconfirmedError) return hostT(locale, "尚未确认停止。这条消息可能仍会在主机上执行，请先检查主机状态，避免重复发送。");
@@ -210,12 +221,23 @@ function renderCoreErrorText(
     const seconds = Math.max(1, Math.round(dshStartupTimeout.timeoutMs / 1000));
     return hostT(locale, "错误：无法启动引擎，DeepSeek Harness 启动超时（{0} 秒）。首次冷启动或包含较慢的 MCP 连接时可能需要更长时间；请稍后重试，或检查已配置的 MCP 服务器是否卡住。", seconds);
   }
+  if (findErrorInChain(error, DeepSeekDesktopSourceError)) {
+    return hostT(locale, "错误：无法启动引擎，主机上找不到可用的 DeepSeek Desktop 配置。请先打开原生 Desktop 完成初始化，或在 Bot 设置中改用 Web 配置来源，再重试。若 Desktop 使用独立目录，请在主机设置 TAROBOT_DSH_DESKTOP_HOME。");
+  }
+  if (category === "engine-cli" && /^DeepSeek Harness exited before startup /.test(error instanceof Error ? error.message : "")) {
+    // Name only what is missing; the rest of the engine's output can hold paths.
+    const bundle = /cannot resolve profile bundle "(@?[A-Za-z0-9_./-]{1,120})"/.exec(errorText)?.[1];
+    return bundle
+      ? hostT(locale, "错误：无法启动引擎，DeepSeek Harness 找不到配置中的插件包「{0}」。请在主机上安装此插件包，或从配置中移除后重试。", bundle)
+      : hostT(locale, "错误：无法启动引擎，DeepSeek Harness 在启动时退出。请检查主机上 DeepSeek Harness 的配置和插件，确认它能在主机上正常打开后再重试。");
+  }
   if (error instanceof OmpProtocolVersionError) return !isChineseLocale(locale)
     ? "Error: engine could not start because this oh-my-pi (omp) RPC protocol version is not supported. Update TaroBird or oh-my-pi on the host, then retry."
     : "错误：无法启动引擎，当前主机上的 oh-my-pi (omp) RPC 协议版本不受支持。请更新主机上的 TaroBird 或 oh-my-pi 后重试。";
   if (error instanceof OmpFrameError) return !isChineseLocale(locale)
     ? "Error: engine runtime failed because an oh-my-pi (omp) RPC frame was malformed or interrupted. The conversation is preserved; retry or check the omp version on the host."
     : "错误：引擎运行失败，oh-my-pi (omp) RPC 通信帧损坏或中断。原会话已保留，请重试或检查主机上的 omp 版本。";
+  if (error instanceof EngineStartError && category === "engine-cli") return renderEngineStartError(error, locale);
   // ENOENT from spawn can mean either the executable/interpreter or cwd is missing.
   const missingLaunchPath = /^spawn [^\r\n]+ ENOENT(?:\r?\n|$)/.test(error instanceof Error ? error.message : String(error));
   if (phase === "engine" && (missingLaunchPath || error instanceof PiStartupError && error.reason === "spawn" && error.message === "Pi executable was not found" || error instanceof OmpStartupError && error.reason === "spawn" && error.message === "omp executable was not found")) {
@@ -315,7 +337,7 @@ function renderCoreErrorText(
 
   switch (phase) {
     case "prepare": {
-      const reason = prepareFailureReason(error);
+      const reason = shortErrorLine(error);
       return reason
         ? hostT(locale, "错误：准备这条消息时失败（{0}），请稍后重试。", reason)
         : hostT(locale, "错误：准备这条消息时失败，请稍后重试。");
@@ -331,7 +353,7 @@ function renderCoreErrorText(
  * real cause (for example a Windows EPERM on the attachment write) stayed in the
  * Host timeline the App user often cannot reach. Show one short, redacted line;
  * absolute paths shrink to their last segment so no home directory leaks. */
-function prepareFailureReason(error: unknown): string | undefined {
+function shortErrorLine(error: unknown): string | undefined {
   const line = redactCoreErrorDetail(error).split(/\r?\n/, 1)[0]?.trim();
   if (!line) return undefined;
   const short = line

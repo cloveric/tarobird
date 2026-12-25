@@ -25,6 +25,7 @@ tb-js.workspace = true
 tb-locale.workspace = true
 tb-media.workspace = true
 tb-protocol.workspace = true
+tb-state.workspace = true
 tokio.workspace = true
 url.workspace = true
 

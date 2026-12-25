@@ -10,7 +10,7 @@ use tb_engine_kit::turn_cancellation::is_teamwork_stop;
 use tb_js::json::ValueExt;
 use tb_js::string::trim;
 use tb_js::timer::set_timeout;
-use tb_js::{AbortController, AbortSignal, Deferred, JsError, Res, Value, json, obj, time};
+use tb_js::{AbortController, AbortSignal, Deferred, JsError, Promise, Res, Value, json, obj, time};
 use tb_media::codex_web_citations::{CodexWebCitationOptions, render_codex_web_citations};
 use tb_protocol::approval_mode::ApprovalMode;
 use tokio::time::Instant;
@@ -490,7 +490,43 @@ impl CodexAppServerAdapter {
     pub(super) fn interrupt_turn(&self, thread_id: &str, turn_id: Option<&str>) {
         let Some(turn_id) = turn_id.filter(|turn_id| !turn_id.is_empty() && self.has_child()) else { return };
         let options = RequestOptions::within(CODEX_APP_SERVER_TURN_INTERRUPT_TIMEOUT_MS).non_blocking();
-        drop(self.request("turn/interrupt", json!({ "threadId": thread_id, "turnId": turn_id }), options));
+        let interrupt = self.request("turn/interrupt", json!({ "threadId": thread_id, "turnId": turn_id }), options);
+        self.end_turn_commands(thread_id, turn_id, interrupt);
+    }
+
+    pub(super) fn track_live_command(&self, method: &str, thread_id: &str, turn_id: &str, item: Option<&Value>) {
+        let Some(id) = item.filter(|item| item.str_prop("type") == Some("commandExecution")).and_then(|item| item.str_prop("id")) else { return };
+        let children = self.engine_children.borrow().clone();
+        if method == "item/started" {
+            self.live_commands.borrow_mut().insert(id.to_owned(), (thread_id.to_owned(), turn_id.to_owned()));
+            children.inspect(|children| children.started(id, false));
+        } else {
+            self.live_commands.borrow_mut().remove(id);
+            children.inspect(|children| children.finished(id));
+        }
+    }
+
+    /// An interrupt leaves the turn's shell commands running as background
+    /// terminals (seen on codex 0.179). End those of this turn; a terminal that
+    /// another turn left running on purpose stays.
+    pub(super) fn end_turn_commands(&self, thread_id: &str, turn_id: &str, interrupt: Promise<Value>) {
+        let (this, owner) = (self.clone(), (thread_id.to_owned(), turn_id.to_owned()));
+        tb_js::spawn(async move {
+            if interrupt.await.is_err() || !this.live_commands.borrow().values().any(|turn| *turn == owner) {
+                return;
+            }
+            let options = RequestOptions::within(CODEX_APP_SERVER_TURN_INTERRUPT_TIMEOUT_MS).non_blocking();
+            let Ok(list) = this.request("thread/backgroundTerminals/list", json!({ "threadId": owner.0 }), options.clone()).await else { return };
+            for terminal in list.prop("data").and_then(Value::as_array).into_iter().flatten() {
+                let owned = terminal.str_prop("itemId").is_some_and(|id| this.live_commands.borrow().get(id) == Some(&owner));
+                if owned {
+                    let params = json!({ "threadId": owner.0, "processId": terminal["processId"] });
+                    if this.request("thread/backgroundTerminals/terminate", params, options.clone()).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        });
     }
 
     /// Once the local owner is gone, a late item or completion could otherwise

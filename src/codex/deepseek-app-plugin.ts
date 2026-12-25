@@ -24,7 +24,7 @@ type Services = {
   jobs: { list(id?: string): { status: string }[] };
   schedule: { list(filter: { active: true; limit: number }): Promise<{ total: number }> };
   fileUploads: { retirePrompt(agent: Agent, rpcId: string): void };
-  goals: { get(agent: Agent): { id?: string; revision?: number; phase: string; activation: string } | undefined; pause?(agent: Agent, ref: { id: string; revision: number }): { id: string; revision: number } };
+  goals: { get(agent: Agent): { id: string; revision: number; phase: string; activation: string } | undefined; pause?(agent: Agent, ref: { id: string; revision: number }): { id: string; revision: number }; resume?(agent: Agent, ref: { id: string; revision: number }): unknown };
   sessionProjections: {
     getProjections?(session: { id: string }, keys: string[]): {
       error?: unknown;
@@ -48,8 +48,9 @@ type Hooks = {
 };
 type Context = { agents: { list?(): Agent[]; get(id: string): Agent | undefined; withInitiator?<T>(agent: Agent, operation: () => T): T }; get?<K extends keyof Services>(name: K): Services[K] | undefined; on?<K extends keyof Hooks>(name: K, handler: Hooks[K], options?: { prepend: boolean }): () => void; effect(effect: () => (() => void | Promise<void>)): unknown };
 type Claim = { turn: number; sources: InboxMessage["source"][] };
-const promptStopSchema = z.object({ sessionId: z.string().min(1), sourceRpcId: z.string().uuid() }).strict();
-const promptSteerSchema = promptStopSchema.extend({ expectedTurn: z.number().int().nonnegative(), requestId: z.string().uuid(), text: z.string().min(1).max(200_000), clientTimeZone: z.string().min(1).max(100) }).strict();
+const promptSchema = z.object({ sessionId: z.string().min(1), sourceRpcId: z.string().uuid() }).strict();
+const promptStopSchema = promptSchema.extend({ keepGoal: z.boolean() }).strict();
+const promptSteerSchema = promptSchema.extend({ expectedTurn: z.number().int().nonnegative(), requestId: z.string().uuid(), text: z.string().min(1).max(200_000), clientTimeZone: z.string().min(1).max(100) }).strict();
 const goalBudgetPauseSchema = z.object({ sessionId: z.string().min(1), ref: z.object({ id: z.string().min(1), revision: z.number().int().positive() }).strict() }).strict();
 const contextSources = new Set(["user-approval", "runtime-context", "agent-instructions", "skill-catalog", "working-directory"]);
 const steerSource = "tarocub-steer";
@@ -103,7 +104,7 @@ async function checkIdle(ctx: Context, signal: AbortSignal): Promise<boolean> {
 /** Runs inside the native host without yielding between identity check and
  * mutation. A client-side snapshot followed by session.cancel cannot provide
  * this guarantee: a goal or another prompt may own the session by arrival. */
-function cancelPrompt(ctx: Context, claimed: WeakMap<Agent, Claim>, sessionId: string, sourceRpcId: string) {
+function cancelPrompt(ctx: Context, claimed: WeakMap<Agent, Claim>, kept: Map<Agent, { turn: unknown; goalId: string }>, { sessionId, sourceRpcId, keepGoal }: z.infer<typeof promptStopSchema>) {
   const agent = ctx.agents.get(sessionId);
   if (!agent) return { outcome: "missing" };
   if (!agent.inbox || !agent.cancel) return { outcome: "unsupported" };
@@ -124,11 +125,11 @@ function cancelPrompt(ctx: Context, claimed: WeakMap<Agent, Claim>, sessionId: s
       : events.slice(start + 1).filter((event) => event.type === "user/message").map((event) => event.data.source as InboxMessage["source"]);
     const index = sources.findIndex(matches);
     if (index >= 0) {
-      if (sources.slice(0, index).some((source) => source?.kind === "goal" || source?.kind === "user" && typeof source.rpcId === "string" && source.rpcId !== sourceRpcId)) return { outcome: "merged" };
+      if (sources.slice(0, index).some((source) => source?.kind === "goal" && keepGoal || source?.kind === "user" && typeof source.rpcId === "string" && source.rpcId !== sourceRpcId)) return { outcome: "merged" };
       // The native goal driver treats any aborted turn as a goal stop, even
-      // an ordinary turn between rounds. Refuse that non-isolated operation.
+      // an ordinary turn between rounds. A goal the App follows goes on afterwards.
       const goal = ctx.get?.("goals")?.get(agent);
-      if (goal?.phase === "active" && goal.activation === "armed") return { outcome: "goal-active" };
+      if (keepGoal && goal?.phase === "active" && goal.activation === "armed") kept.set(agent, { turn: events[start]!.data.turn, goalId: goal.id });
       agent.cancel({ kind: "user" }, { keepInbox: true });
       if (!events.slice(start + 1).some((event) => event.type === "user/message" && matches(event.data.source as InboxMessage["source"]))) retire();
       return { outcome: "cancelled" };
@@ -255,6 +256,7 @@ function connectReadyDeepSeekAppPlugin(ctx: Context, input: Readable, output: Wr
   // Observe their native identity to cover cancellation during that gap.
   const claimed = new WeakMap<Agent, Claim>();
   const live = new WeakMap<Agent, { turn: number; signal: AbortSignal }>();
+  const keptGoals = new Map<Agent, { turn: unknown; goalId: string }>();
   const steering = new Map<Agent, { turn: number; ids: Set<string>; cleanup: () => boolean }>();
   const removeSteering = (agent: Agent, turn?: number) => {
     for (const message of [...agent.inbox?.nextTurn ?? [], ...agent.inbox?.nextStep ?? []]) {
@@ -284,6 +286,17 @@ function connectReadyDeepSeekAppPlugin(ctx: Context, input: Readable, output: Wr
       // Session publication forbids reentrant writes. Error/blocked/abort
       // paths clear BEFORE publication; this releases the normal empty entry.
       if (agent.session === session && bound.turn === event.data.turn) queueMicrotask(() => bound.cleanup());
+    }
+    for (const [agent, kept] of keptGoals) {
+      if (agent.session !== session || kept.turn !== event.data.turn) continue;
+      keptGoals.delete(agent);
+      // The native driver disarms the goal while this event is published.
+      queueMicrotask(() => {
+        const goals = ctx.get?.("goals"), goal = goals?.get(agent);
+        if (goal?.id !== kept.goalId || goal.phase !== "active" || goal.activation === "armed") return;
+        // Out of rounds: an idle goal must not look active to whoever follows it.
+        try { goals!.resume!(agent, goal); } catch { goals!.pause?.(agent, goal); }
+      });
     }
   });
   const releaseClaimed = ctx.on?.("agent/inbox/claimed", ({ agent, message, turn }) => {
@@ -372,9 +385,9 @@ function connectReadyDeepSeekAppPlugin(ctx: Context, input: Readable, output: Wr
       return { outcome: "accepted" };
     }
     if (method === "cancel-prompt") {
-      const { sessionId, sourceRpcId } = promptStopSchema.parse(payload);
+      const input = promptStopSchema.parse(payload);
       signal.throwIfAborted();
-      return cancelPrompt(ctx, claimed, sessionId, sourceRpcId);
+      return cancelPrompt(ctx, claimed, keptGoals, input);
     }
     if (method !== "install") throw new Error("Unsupported App operation");
     const { sessionId, definitions } = installSchema.parse(payload);

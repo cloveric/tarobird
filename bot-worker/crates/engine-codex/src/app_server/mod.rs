@@ -17,9 +17,9 @@ use std::rc::Rc;
 use async_trait::async_trait;
 use indexmap::IndexMap;
 use tb_engine_api::{
-    AdapterResponse, ClearGoal, ContextUsage, EngineAdapter, ExternalSession, HistoryChange, HistoryResult, HistoryState, HistoryStateInput, InstructionMode,
-    Method, ObservedSpeed, OpenSideInput, QuotaOptions, QuotaResult, SetGoal, SideCapability, SideSession, SpeedTier, SteerInput, StopBackground,
-    StopBackgroundResult, ThreadGoalResponse, UpdateGoal, UserMessageInput, WatchGoal,
+    AdapterResponse, ClearGoal, ContextUsage, EngineAdapter, EventSink, ExternalSession, HistoryChange, HistoryResult, HistoryState, HistoryStateInput,
+    InstructionMode, Method, ObservedSpeed, OpenSideInput, QuotaOptions, QuotaResult, SetGoal, SideCapability, SideSession, SpeedTier, SteerInput,
+    StopBackground, StopBackgroundResult, ThreadGoalResponse, UpdateGoal, UserMessageInput, WatchGoal,
 };
 use tb_engine_kit::{ChildProcess, Env, SpawnFn, StdoutLineBuffer, spawn_engine_fn};
 use tb_js::promise::LocalFuture;
@@ -28,6 +28,7 @@ use tb_protocol::approval_mode::{ApprovalMode, DEFAULT_APPROVAL_MODE};
 
 use crate::codex_quota_process::quota_cache;
 use tb_engine_kit::adapter_account_quota::AdapterQuotaCache;
+use tb_engine_kit::engine_children::EngineChildren;
 use tb_engine_kit::thread_writer_lock::{ThreadWriterLockHolder, find_thread_writer_lock_holder};
 use tb_media::native_search_mcp::{NativeSearchMcpPlan, NativeSearchMcpPlanner};
 
@@ -243,6 +244,9 @@ pub struct Inner {
     active_turn_entries: RefCell<HashSet<String>>,
     completing_turns: Cell<usize>,
     retired_turn_ids: RefCell<RecentTurns>,
+    /// Shell commands that still run: item id → thread and turn that started them.
+    live_commands: RefCell<HashMap<String, (String, String)>>,
+    engine_children: RefCell<Option<EngineChildren>>,
     settled_turn_ids: RefCell<RecentTurns>,
 
     loaded_threads: RefCell<HashSet<String>>,
@@ -266,6 +270,9 @@ pub struct Inner {
     history_legacy_items_generation: Cell<Option<u64>>,
 
     artifact_owners: RefCell<IndexMap<String, Rc<ArtifactOwner>>>,
+    /// Subagents whose parent turn is over and whose parent is not woken:
+    /// child thread id → the request they worked for.
+    late_children: RefCell<HashMap<String, (String, EventSink)>>,
     artifact_publications: Cell<usize>,
     /// Increases when a new child takes over, so an old publication does not
     /// count against it.
@@ -350,6 +357,8 @@ impl CodexAppServerAdapter {
             active_turn_entries: RefCell::default(),
             completing_turns: Cell::new(0),
             retired_turn_ids: RefCell::default(),
+            live_commands: RefCell::default(),
+            engine_children: RefCell::default(),
             settled_turn_ids: RefCell::default(),
             loaded_threads: RefCell::default(),
             resumed_threads: RefCell::default(),
@@ -362,6 +371,7 @@ impl CodexAppServerAdapter {
             thread_context_usage: RefCell::default(),
             history_legacy_items_generation: Cell::new(None),
             artifact_owners: RefCell::default(),
+            late_children: RefCell::default(),
             artifact_publications: Cell::new(0),
             artifact_publication_epoch: Cell::new(0),
             artifact_wakes: RefCell::default(),

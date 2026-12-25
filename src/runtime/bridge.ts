@@ -166,6 +166,7 @@ export interface BridgeAuthorizedMessageInput {
   onTurnConfigCaptured?: () => void;
   abortSignal?: AbortSignal;
   disableRuntimeTimeout?: boolean;
+  /** A session for this message alone. */
   sessionIdOverride?: string;
   turnLockWaitNotifyAfterMs?: number;
   onTurnLockWait?: (event: BridgeTurnLockWaitEvent) => void | Promise<void>;
@@ -376,6 +377,9 @@ export class Bridge {
       workspaceOverride: input.workspaceOverride,
     });
   }
+
+  /** No conversation uses this session any more. */
+  releaseSession(sessionId: string): void { this.adapter.releaseSession?.(sessionId); }
 
   supportsConversationRestart(): boolean {
     return !!this.adapter.restartSession && !!this.sessionManager.getExistingSession;
@@ -588,7 +592,8 @@ export class Bridge {
         // An observer only records timing; it never delays or fails the turn.
         const waitedMs = Date.now() - lockRequestedAt;
         void Promise.resolve().then(() => input.onTurnLockAcquired?.({ waitedMs })).catch(() => undefined);
-        return await this.handleAuthorizedTurn(input, turnStartedAt, sessionScope, scopeLockId);
+        try { return await this.handleAuthorizedTurn(input, turnStartedAt, sessionScope, scopeLockId); }
+        finally { if (input.sessionIdOverride) this.releaseSession(input.sessionIdOverride); }
       },
       {
         signal: input.abortSignal,

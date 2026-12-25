@@ -20,6 +20,7 @@ tb-config.workspace = true
 tb-engine-api.workspace = true
 tb-engine-kit.workspace = true
 tb-js.workspace = true
+tb-locale.workspace = true
 tb-media.workspace = true
 tb-protocol.workspace = true
 tb-state.workspace = true

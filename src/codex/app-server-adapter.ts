@@ -45,6 +45,7 @@ import type {
 import { normalizeCodexServiceTier } from "../client-protocol/speed.js";
 import { CodexModelUnavailableError, EngineCancellationUnconfirmedError, EngineIncompleteResponseError, EngineSteeringRejectedError, EngineStopTooLateError, EngineTurnCancelledError, withFailedTurnUsage } from "./adapter.js";
 import { appendUniqueSendImageTag, extractGeneratedImagePath, sendImageTag } from "./generated-files.js";
+import { EngineChildren } from "./engine-children.js";
 import { killProcessTree } from "./process-tree.js";
 import { normalizeCodexUserInput } from "./codex-user-input.js";
 import { normalizeCodexMcpElicitation } from "./codex-mcp-elicitation.js";
@@ -385,6 +386,7 @@ type ArtifactOwner = {
   threadId: string;
   names: Set<string>;
   publisher: NonNullable<AppPlatformTools["codexBackgroundArtifacts"]>;
+  onEngineEvent: PendingTurn["onEngineEvent"];
   lifetime: AbortController;
   calls: NonNullable<PendingTurn["appToolCalls"]>;
   childWork?: CodexChildWorkLedger;
@@ -1028,8 +1030,13 @@ export class CodexAppServerAdapter implements CodexAdapter {
   // Passive telemetry. Codex owns its compaction threshold and timing.
   private readonly threadContextUsage = new Map<string, ThreadContextUsage>();
   private readonly retiredTurnIds = new Set<string>();
+  /** Shell commands that still run: item id -> `threadId:turnId` of the turn that started them. */
+  private readonly liveCommands = new Map<string, string>();
+  private engineChildren?: EngineChildren;
   private readonly settledTurnIds = new Set<string>();
   private readonly artifactOwners = new Map<string, ArtifactOwner>();
+  /** Subagents whose parent turn is over and whose parent is not woken: child thread id -> the request they worked for. */
+  private readonly lateChildren = new Map<string, { threadId: string; onEngineEvent: NonNullable<PendingTurn["onEngineEvent"]> }>();
   private readonly artifactPublications = new Set<AbortSignal>();
   private readonly artifactWakes = new Map<string, { turnId: string; rootId: string; settled: Promise<string | undefined>; finish: (status?: string) => void }>();
   private readonly wakeEnabledThreads = new Set<string>();
@@ -1377,7 +1384,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
         );
 
         return {
-          text: turn.text.trim() || `Session ${threadId} completed.`,
+          text: turn.text.trim() || hostT(input.locale ?? "en", "{0} 已完成这次请求，没有文字回复。", "Codex"),
           sessionId: threadId !== sessionId ? threadId : undefined,
           usage: turn.usage,
         };
@@ -1754,6 +1761,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
           idleBlocking: false,
           timeoutMs: CODEX_APP_SERVER_TURN_INTERRUPT_TIMEOUT_MS,
         });
+        void interrupt.then(() => this.endTurnCommands(sessionId, wake.turnId)).catch(() => {});
         const status = await Promise.race([wake.settled, timeout, interrupt.then(() => wake.settled, () => undefined)]);
         stopped = status === "interrupted" || status === "cancelled";
       } finally {
@@ -2270,6 +2278,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
 
     this.child = child;
     const childGeneration = ++this.childGeneration;
+    const engineChildren = this.engineChildren = new EngineChildren(child.pid);
     this.searchPlan = searchPlan ? { childGeneration, plan: searchPlan } : null;
     this.searchThreadConfig.clear();
     const stdoutDecoder = new StringDecoder("utf8");
@@ -2301,6 +2310,8 @@ export class CodexAppServerAdapter implements CodexAdapter {
       if (childGeneration !== this.childGeneration) {
         return;
       }
+      // The write that failed may be the first sign that Codex is gone.
+      void engineChildren.end(true);
       this.failAllPending(this.withDiagnostics(error.message));
       this.terminateChild();
       this.resetChildState();
@@ -2315,6 +2326,8 @@ export class CodexAppServerAdapter implements CodexAdapter {
     });
 
     child.once("close", (code) => {
+      // Only a death nobody asked for: one that was ended took its whole tree along.
+      void engineChildren.end(childGeneration === this.childGeneration && code !== 0);
       if (childGeneration !== this.childGeneration) {
         return;
       }
@@ -2430,6 +2443,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
       // turn on the same thread must not keep this turn alive indefinitely.
       const notificationThreadId = this.readString(parsed.params?.threadId);
       const notificationTurnId = this.readTurnIdFromParams(parsed.params);
+      if (parsed.method === "item/started" || parsed.method === "item/completed") this.trackLiveCommand(parsed.method, notificationThreadId, notificationTurnId, parsed.params?.item);
       if (notificationThreadId && notificationTurnId && this.retiredTurnIds.has(`${notificationThreadId}:${notificationTurnId}`)) return;
       if (notificationThreadId && notificationTurnId && this.settledTurnIds.has(`${notificationThreadId}:${notificationTurnId}`)) {
         if (parsed.method === "item/completed") {
@@ -2539,8 +2553,15 @@ export class CodexAppServerAdapter implements CodexAdapter {
           return;
         }
         if (parsed.method === "turn/completed" && this.artifactWakes.get(threadId)?.turnId === turnId) {
-          this.finishArtifactWake(threadId, this.readString((parsed.params?.turn as { status?: unknown } | undefined)?.status) ?? undefined);
+          const owner = this.artifactOwner(threadId, turnId), turn = parsed.params?.turn as { status?: unknown; items?: unknown } | undefined;
+          this.finishArtifactWake(threadId, this.readString(turn?.status) ?? undefined);
+          this.emitLateResult(threadId, owner?.onEngineEvent, turn, "review_failed");
           return;
+        }
+        const late = parsed.method === "turn/completed" ? this.lateChildren.get(threadId) : undefined;
+        if (late) {
+          this.lateChildren.delete(threadId);
+          this.emitLateResult(late.threadId, late.onEngineEvent, parsed.params?.turn as { status?: unknown; items?: unknown });
         }
       }
       this.observeChildTurn(parsed.method, threadId, turnId, rootId);
@@ -2883,7 +2904,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
 
       if (turnId && (completedTurn as { status?: unknown })?.status === "completed" && !pending.ephemeral) {
         const tools = pending.appPlatformTools;
-        if (tools?.codexBackgroundArtifacts && Array.isArray(finalItems)) {
+        if (Array.isArray(finalItems)) {
           for (const item of finalItems) {
             const activity = codexSubagentActivity(item);
             if (activity) this.trackNativeChildActivity(pending, activity);
@@ -2893,7 +2914,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
         if (pending.childWork?.children.size && tools?.codexBackgroundArtifacts && !tools.codexBackgroundArtifacts.signal.aborted) {
           const names = new Set(tools.definitions.map(tool => tool.name).filter(name => name === "app_send_file" || name === "app_send_batch"));
           if (names.size) {
-            const owner: ArtifactOwner = { threadId, names, publisher: tools.codexBackgroundArtifacts,
+            const owner: ArtifactOwner = { threadId, names, publisher: tools.codexBackgroundArtifacts, onEngineEvent: pending.onEngineEvent,
               lifetime: new AbortController(), calls: pending.appToolCalls ?? new Map(), childWork: pending.childWork };
             this.artifactOwners.set(turnId, owner);
             this.updateArtifactChildLease(owner);
@@ -2906,6 +2927,10 @@ export class CodexAppServerAdapter implements CodexAdapter {
               this.artifactOwners.delete(oldest);
             }
           }
+        }
+        // With an owner Codex wakes the parent, which reports what its subagent found. Without, the subagent's own words have to do.
+        if (pending.onEngineEvent && !(this.artifactOwners.has(turnId) && this.wakeEnabledThreads.has(threadId))) {
+          for (const [childId, child] of pending.childWork?.children ?? []) if (child.live) this.lateChildren.set(childId, { threadId, onEngineEvent: pending.onEngineEvent });
         }
       }
       void this.completeTurn(threadId, turnId ?? undefined, pending).catch((error) => {
@@ -3241,7 +3266,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
     if (!activity) return false;
     if (threadId) {
       const pending = this.matchPendingTurn(threadId, turnId);
-      if (pending?.appPlatformTools?.codexBackgroundArtifacts && turnId && pending.turnId === turnId) {
+      if (pending && turnId && pending.turnId === turnId) {
         this.trackNativeChildActivity(pending, activity);
       } else if (turnId) {
         this.settleArtifactChild(threadId, turnId, activity);
@@ -3652,6 +3677,17 @@ export class CodexAppServerAdapter implements CodexAdapter {
     if (notifyIdle) this.notifyIdleWaitersIfIdle();
   }
 
+  /** What an engine turn after the request's own turn said, as a follow-up of that request. */
+  private emitLateResult(threadId: string, sink: PendingTurn["onEngineEvent"], turn: { status?: unknown; items?: unknown } | undefined, note?: "review_failed"): void {
+    const status = this.readString(turn?.status) ?? undefined;
+    const text = status === "completed" ? readTurnItems(turn?.items).text.trim() : "";
+    if (!sink || !text && status !== "failed") return;
+    const event: EngineStreamEvent = { type: "task_notification", text, sessionId: threadId, status, origin: "bound",
+      ...(text ? {} : { reason: "no_result" as const, ...(note ? { note } : {}) }) };
+    try { void Promise.resolve(sink(event)).catch(() => {}); }
+    catch { /* Observer failures must not change an engine turn. */ }
+  }
+
   private artifactOwner(threadId: string | null, turnId: string | null): ArtifactOwner | undefined {
     if (!threadId || !turnId || this.goalWatchers.get(threadId)?.activeTurnId === turnId) return;
     const wake = this.artifactWakes.get(threadId);
@@ -3854,7 +3890,11 @@ export class CodexAppServerAdapter implements CodexAdapter {
         return deny();
       })]);
       if (generation === this.childGeneration && !active.resolved) {
-        this.respondToServerRequest(request.id, { decision: this.toAppServerApprovalDecision(signal.aborted ? deny() : decision) });
+        const answer = this.toAppServerApprovalDecision(signal.aborted ? deny() : decision);
+        const itemId = this.readString(params.itemId);
+        // The command waited for this and starts only now.
+        if (itemId && this.liveCommands.has(itemId) && answer !== "decline") this.engineChildren?.started(itemId, false);
+        this.respondToServerRequest(request.id, { decision: answer });
       }
     } finally {
       signal.removeEventListener("abort", cancelWait);
@@ -4746,7 +4786,34 @@ export class CodexAppServerAdapter implements CodexAdapter {
     void this.request("turn/interrupt", { threadId, turnId }, {
       idleBlocking: false,
       timeoutMs: CODEX_APP_SERVER_TURN_INTERRUPT_TIMEOUT_MS,
-    }).catch(() => {});
+    }).then(() => this.endTurnCommands(threadId, turnId)).catch(() => {});
+  }
+
+  private trackLiveCommand(method: string, threadId: string | null, turnId: string | null, item: unknown): void {
+    const command = item as { type?: unknown; id?: unknown } | undefined;
+    if (!threadId || !turnId || command?.type !== "commandExecution" || typeof command.id !== "string") return;
+    if (method === "item/started") {
+      this.liveCommands.set(command.id, `${threadId}:${turnId}`);
+      this.engineChildren?.started(command.id, false);
+    } else {
+      this.liveCommands.delete(command.id);
+      this.engineChildren?.finished(command.id);
+    }
+  }
+
+  /**
+   * An interrupt leaves the turn's shell commands running as background
+   * terminals (seen on codex 0.179). End those of this turn; a terminal that
+   * another turn left running on purpose stays.
+   */
+  private async endTurnCommands(threadId: string, turnId: string): Promise<void> {
+    const owned = (itemId: unknown) => typeof itemId === "string" && this.liveCommands.get(itemId) === `${threadId}:${turnId}`;
+    if (![...this.liveCommands.keys()].some(owned)) return;
+    const options = { idleBlocking: false, timeoutMs: CODEX_APP_SERVER_TURN_INTERRUPT_TIMEOUT_MS };
+    const list = await this.request("thread/backgroundTerminals/list", { threadId }, options) as { data?: Array<{ itemId?: unknown; processId?: unknown }> };
+    for (const terminal of list.data ?? []) {
+      if (owned(terminal.itemId)) await this.request("thread/backgroundTerminals/terminate", { threadId, processId: terminal.processId }, options);
+    }
   }
 
   supportsSessionSteering(sessionId: string): boolean {
@@ -5185,6 +5252,9 @@ export class CodexAppServerAdapter implements CodexAdapter {
     return quotaReads;
   }
 
+  /** Waits for a child that `destroy` is ending. Codex keeps a thread's writer lock until then. */
+  async childEnded(): Promise<void> { await this.childTermination; }
+
   /**
    * destroy() fires when the child is presumed wedged; a bare SIGTERM to the
    * direct child leaves its descendants (shells, MCP servers) running while a
@@ -5408,6 +5478,8 @@ export class CodexAppServerAdapter implements CodexAdapter {
     for (const active of this.interactiveRequests.values()) { active.resolved = true; active.controller.abort(); }
     this.interactiveRequests.clear();
     this.retiredTurnIds.clear();
+    this.liveCommands.clear();
+    this.lateChildren.clear();
     this.settledTurnIds.clear();
     this.revokeArtifactOwners(undefined, true);
     this.artifactPublications.clear();

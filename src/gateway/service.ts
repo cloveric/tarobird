@@ -56,6 +56,7 @@ import { redeliverRecoveredCoreObligations } from "../core/delivery-recovery.js"
 import { loadInstanceConfig, resolveInstanceWorkspacePath, type InstanceEngine } from "../state/instance-config.js";
 import { resolveConversationResume } from "../runtime/conversation-resume.js";
 import { SessionStore } from "../state/session-store.js";
+import { releaseConversationSessions } from "../core/shared/session-commands.js";
 import { createAppPlatformTools } from "./app-tools.js";
 import { GatewayReceipts } from "./receipts.js";
 import { gatewayActiveWorkCount } from "./activity.js";
@@ -624,35 +625,37 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
   channel.transport.titleSummary = bridgeCanWriteTitle(surface);
   const schedules = gatewaySchedules(options, channel);
   const quotas = quotaEngine.success ? gatewayEngineQuota({ botId: options.botId, engine: quotaEngine.data, read: bridge.readAccountQuota?.bind(bridge), getAccountProofKey: () => channel.transport.quotaProofKey }) : undefined;
-  channel.onCall = async (method, raw, meta): Promise<Json> => withChannelProfile("gateway", async () => {
+  // The one place where answers leave the worker: a member without a value is
+  // left out, as in every JSON text, instead of failing the whole answer.
+  channel.onCall = async (method, raw, meta): Promise<Json> => JSON.parse(JSON.stringify(await withChannelProfile("gateway", async (): Promise<unknown> => {
     if (method.startsWith("history.")) return history(method, raw);
     if (method === "conversation.summarizeTitle") return titleSummary!.call(raw, meta);
     if (method === ISOLATED_ANSWER_METHOD) return isolatedAnswers.answer(raw, meta);
     if (method === ISOLATED_ANSWER_CANCEL_METHOD) return isolatedAnswers.cancel(raw);
-    if (method === "quota.get") { if (!quotas) throw new Error("quota_engine_unavailable"); return z.json().parse(await quotas(raw)); }
-    if (method === "quota.accountProof") { if (!quotas) throw new Error("quota_engine_unavailable"); return z.json().parse(quotas.accountProof(raw)); }
-    if (method === "teamwork.stopInput") return z.json().parse(await stopTeamwork(raw));
+    if (method === "quota.get") { if (!quotas) throw new Error("quota_engine_unavailable"); return await quotas(raw); }
+    if (method === "quota.accountProof") { if (!quotas) throw new Error("quota_engine_unavailable"); return quotas.accountProof(raw); }
+    if (method === "teamwork.stopInput") return await stopTeamwork(raw);
     if (method === "teamwork.inputStatus") return gatewayTeamworkInputStatus(bridge, channel, runtime, raw);
-    if (method === "tasks.list" || method === "tasks.detail" || method === "tasks.stop" || method === "tasks.recover") return z.json().parse(await engineTasks(method, raw));
-    if (method === "context.usage") return z.json().parse(await contextUsage(raw));
-    if (method === "pi.session.get" || method === "pi.session.set") return z.json().parse(await piSession(method, raw));
-    if (["side.status", "side.open", "side.read", "side.ask", "side.stop", "side.close"].includes(method)) return z.json().parse(await sideSessions!.call(method, raw));
+    if (method === "tasks.list" || method === "tasks.detail" || method === "tasks.stop" || method === "tasks.recover") return await engineTasks(method, raw);
+    if (method === "context.usage") return await contextUsage(raw);
+    if (method === "pi.session.get" || method === "pi.session.set") return await piSession(method, raw);
+    if (["side.status", "side.open", "side.read", "side.ask", "side.stop", "side.close"].includes(method)) return await sideSessions!.call(method, raw);
     if (method === "deepseekSource.get" || method === "deepseekSource.set") {
       if (method === "deepseekSource.get") z.object({}).strict().parse(raw);
-      return z.json().parse(await deepseekSourceSettings(options.stateDir, process.env, method === "deepseekSource.set" ? raw : undefined));
+      return await deepseekSourceSettings(options.stateDir, process.env, method === "deepseekSource.set" ? raw : undefined);
     }
     if (method === "workspace.get" || method === "workspace.set") {
       if (method === "workspace.get") z.object({}).strict().parse(raw);
-      return z.json().parse(await workspaceSettings(options.stateDir, activeWorkCount, method === "workspace.set" ? raw : undefined));
+      return await workspaceSettings(options.stateDir, activeWorkCount, method === "workspace.set" ? raw : undefined);
     }
     if (method === "persona.get" || method === "persona.set") {
       if (method === "persona.get") z.object({}).strict().parse(raw);
-      return z.json().parse(await personaSettings(options.stateDir, activeWorkCount, method === "persona.set" ? raw : undefined));
+      return await personaSettings(options.stateDir, activeWorkCount, method === "persona.set" ? raw : undefined);
     }
-    if (method === "schedules.list" || method === "schedules.mutate") return z.json().parse(await schedules(method, raw));
+    if (method === "schedules.list" || method === "schedules.mutate") return await schedules(method, raw);
     if (method === "permissions.get" || method === "permissions.set") {
       if (method === "permissions.get") z.object({}).strict().parse(raw);
-      return z.json().parse(await permissionSettings(options.stateDir, options.engine as InstanceEngine, activeWorkCount, method === "permissions.set" ? raw : undefined));
+      return await permissionSettings(options.stateDir, options.engine as InstanceEngine, activeWorkCount, method === "permissions.set" ? raw : undefined);
     }
     if (method === "model.deepseek.prepare" && deepSeekCatalog) return deepSeekCatalog.prepare(raw);
     // Null keeps legacy Hub requests within their short RPC deadline. Direct
@@ -667,11 +670,11 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
     if (method === "effort.get" || method === "effort.set") {
       if (method === "effort.get") z.object({}).strict().parse(raw);
       else await channel.waitForPendingTurnStartups(meta);
-      return z.json().parse(await effortSettings(options.stateDir, options.engine as InstanceEngine, activeWorkCount, method === "effort.set" ? raw : undefined, method === "effort.set" ? meta : undefined, prepared));
+      return await effortSettings(options.stateDir, options.engine as InstanceEngine, activeWorkCount, method === "effort.set" ? raw : undefined, method === "effort.set" ? meta : undefined, prepared);
     }
     if (method === "chrome.get" || method === "chrome.set") {
       if (method === "chrome.get") z.object({}).strict().parse(raw);
-      return z.json().parse(await chromeSettings(options.stateDir, options.engine as InstanceEngine, activeWorkCount, method === "chrome.set" ? raw : undefined));
+      return await chromeSettings(options.stateDir, options.engine as InstanceEngine, activeWorkCount, method === "chrome.set" ? raw : undefined);
     }
     if (method === "model.codexCatalog.get" || method === "model.codexCatalog.set") {
       if (!codexCatalog) return { ok: false, error: "model_engine_changed" };
@@ -682,14 +685,14 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       const catalog = await codexCatalog.get(input.owner, { write: write || input.verifyForWrite, view: input.view, refresh: !write && input.refresh });
       if (!catalog) return write ? { ok: false, error: "model_conflict" }
         : input.refresh ? { ok: false, error: "model_catalog_unavailable" } : { ok: true, settings: null };
-      return z.json().parse(await modelSettings(options.stateDir, "codex", activeWorkCount, write ? input.patch : undefined, catalog, false, write ? meta : undefined));
+      return await modelSettings(options.stateDir, "codex", activeWorkCount, write ? input.patch : undefined, catalog, false, write ? meta : undefined);
     }
     if (method === "model.get" || method === "model.set") {
       const read = method === "model.get" ? z.object({
         refresh: z.boolean().optional(), openCodeModel: modelValueSchema.optional(),
       }).strict().parse(raw) : undefined;
       if (method === "model.set") await channel.waitForPendingTurnStartups(meta);
-      return z.json().parse(await modelSettings(options.stateDir, options.engine as InstanceEngine, activeWorkCount, method === "model.set" ? raw : undefined, method === "model.set" ? meta : undefined, read?.refresh, undefined, prepared, read?.openCodeModel));
+      return await modelSettings(options.stateDir, options.engine as InstanceEngine, activeWorkCount, method === "model.set" ? raw : undefined, method === "model.set" ? meta : undefined, read?.refresh, undefined, prepared, read?.openCodeModel);
     }
     if (method === "speed.get" || method === "speed.set") {
       const readInput = method === "speed.get" ? z.object({ conversationId: idSchema.optional() }).strict().parse(raw) : undefined;
@@ -709,12 +712,12 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
               : undefined,
           }
         : undefined;
-      return z.json().parse(await speedSettings(options.stateDir, options.engine as InstanceEngine, activeWorkCount, {
+      return await speedSettings(options.stateDir, options.engine as InstanceEngine, activeWorkCount, {
         ...(method === "speed.set" ? { patch: writeInput, cancel: meta } : {}),
         ...(sessionBridge ? { sessionBridge, conversationScoped: true } : {}),
-      }));
+      });
     }
-    if (method === "steer" || method === "steer.status" || method === "input.control" || method === "botMessage.steer" || method === "botMessage.steer.status" || method === "botMessage.steer.reconcile") return z.json().parse(await steering(method, raw));
+    if (method === "steer" || method === "steer.status" || method === "input.control" || method === "botMessage.steer" || method === "botMessage.steer.status" || method === "botMessage.steer.reconcile") return await steering(method, raw);
     if (method === "agentBus.stop") {
       const { runId, messageId, onlyIfProcessing } = z.object({ runId: idSchema, messageId: idSchema, onlyIfProcessing: z.boolean().optional() }).strict().parse(raw);
       if (onlyIfProcessing && !channel.isProcessingAgentBus(runId, messageId)) return { ok: true, live: false };
@@ -737,6 +740,11 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       const text = renderCoreConversationStop(result, locale, taskStopped);
       if (text) await channel.inConversation(conversationId, () => channel.send(conversationId, { text }));
       return { stopped };
+    }
+    if (method === "sessions.release") {
+      const { conversationIds } = z.object({ conversationIds: z.array(idSchema) }).strict().parse(raw);
+      await releaseConversationSessions(new SessionStore(path.join(options.stateDir, "session.json")), conversationIds.map((id) => buildCoreConversationKey(id)), (id) => bridge.releaseSession?.(id));
+      return null;
     }
     if (method === "commands") {
       const { query } = z.object({ query: z.string() }).parse(raw);
@@ -766,12 +774,12 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
         .map((c) => ({ command: c.command, description: c.description }));
     }
     // Local authenticated Hub only; client HTTP never accepts state paths.
-    if (method === "diagnostics") return z.json().parse(await readBotDiagnostics(options.stateDir, raw));
+    if (method === "diagnostics") return await readBotDiagnostics(options.stateDir, raw);
     if (method === "dashboard" || method === "capabilities") { z.object({}).strict().parse(raw); return gatewayOperation(method, options); }
     if (method === "files.root") return { stateDir: path.resolve(options.stateDir) };
     if (["sessions", "status", "service.status", "restart"].includes(method)) return gatewayOperation(method, options);
     throw new Error("unknown_gateway_call");
-  });
+  })));
   const executeCron = buildCoreCronExecutor({ channel, bridge, runtime, stateDir: options.stateDir, instanceName: options.botId, deliverResponse: deliverCoreResponse, createRunCard: createCoreRunCardController, requestApproval: requestCoreApproval });
   const executeGroupOrCron = withGroupScheduleRuns(channel.transport, () => runtime.cronRuntime?.store, executeCron);
   channel.runCron = (job, signal, lifecycle) => channel.inConversation(job.larkChatId ?? "", () => executeGroupOrCron(job, signal, lifecycle));

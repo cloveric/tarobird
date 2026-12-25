@@ -16,6 +16,7 @@ use indexmap::IndexMap;
 use tb_engine_api::*;
 use tb_engine_kit::engine_session_restart::{EngineSessionRestarts, RestartProcess, observe_engine_process_exit};
 use tb_engine_kit::engine_timeouts::{ENGINE_DEFAULT_INACTIVITY_TIMEOUT_MS, ENGINE_DEFAULT_TURN_TIMEOUT_MS};
+use tb_engine_kit::opencode_config::opencode_file_rules;
 use tb_engine_kit::process_tree::{KillOptions, kill_process_tree};
 use tb_engine_kit::task_input::bind_engine_task;
 use tb_engine_kit::{Env, SpawnFn, spawn_engine_fn};
@@ -24,6 +25,7 @@ use tb_js::string::{head16, trim};
 use tb_js::timer::{Timer, set_interval};
 use tb_js::{JsError, Promise, Res, Value, json};
 use tb_protocol::approval_mode::{ApprovalMode, resolve_approval_mode_for_engine};
+use tb_state::session_usage::ClaudeSessionUsage;
 
 use self::parse::{error_code, is_missing_session_error, resolve_default_opencode_mcp_servers};
 use self::side::SideProcess;
@@ -31,15 +33,16 @@ use self::types::{Subagent, SubagentStatus, Worker};
 
 mod control;
 mod goal_text;
-mod parse;
+pub(crate) mod parse;
 mod permission;
+mod shells;
 mod side;
 mod start;
 mod subagents;
 #[cfg(all(test, unix))]
 mod tests;
 mod turn;
-mod types;
+pub(crate) mod types;
 mod updates;
 
 pub use self::parse::{Permission, build_opencode_config_content, resolve_default_opencode_mcp_servers as resolve_default_open_code_mcp_servers};
@@ -54,19 +57,25 @@ const DEFAULT_CLOSE_TIMEOUT_MS: u64 = 3_000;
 const DEFAULT_CANCEL_GRACE_MS: u64 = 10_000;
 const DEFAULT_STEER_TIMEOUT_MS: u64 = 8_000;
 const DEFAULT_WAKE_QUIET_MS: u64 = 2_000;
+const COMMAND_POLL_MS: u64 = 200;
 const DEFAULT_IDLE_WORKER_TTL_MS: u64 = 2 * 60 * 60_000;
 const DEFAULT_IDLE_SWEEP_INTERVAL_MS: u64 = 60_000;
 const MAX_NATIVE_COMMANDS: usize = 500;
+const COMMANDS_COMPLETE_MS: i64 = 5_000;
 const MAX_FINISHED_TOOLS_PER_WORKER: usize = 512;
 const MAX_FINISHED_TOOLS_PER_SUBAGENT: usize = 256;
 const MAX_SUBAGENTS_PER_WORKER: usize = 128;
 const MAX_PENDING_SUBAGENT_TOOLS: usize = 128;
 const STOPPED_BY_USER: &str = "Task was stopped by user";
+/// Both sides name this in `initialize`; child sessions are then told of apart
+/// from the parent's updates, with the start and end of their work, and also
+/// between turns.
+const CHILD_SESSION_UPDATES: &str = "opencode/child-session-updates";
 
 pub const ACP_TIMEOUT: &str = "AcpTimeoutError";
 
 /// `killProcessTree(pid, { graceMs })`
-pub type KillProcessTreeFn = Rc<dyn Fn(Option<u32>, Option<u64>)>;
+pub type KillProcessTreeFn = Rc<dyn Fn(Option<u32>, Option<u64>) -> Promise<()>>;
 
 /// `None` means the original's default everywhere but in `child_env`, where it
 /// is this process's own environment.
@@ -74,6 +83,8 @@ pub type KillProcessTreeFn = Rc<dyn Fn(Option<u32>, Option<u64>)>;
 pub struct OpenCodeAcpAdapterOptions {
     pub child_env: Option<Env>,
     pub config_path: Option<String>,
+    /// What each session had cost when it was last counted; in memory when absent.
+    pub usage_state_path: Option<String>,
     pub workspace_path: String,
     /// `McpServer[]`
     pub mcp_servers: Option<Vec<Value>>,
@@ -97,6 +108,9 @@ struct Inner {
     config_path: Option<String>,
     workspace_path: String,
     mcp_servers: Option<Vec<Value>>,
+    /// OpenCode counts like Claude Code: one amount that only rises, for the
+    /// whole session.
+    session_usage: ClaudeSessionUsage,
     spawn_fn: SpawnFn,
     kill_process_tree_fn: KillProcessTreeFn,
     initialize_timeout_ms: u64,
@@ -161,13 +175,14 @@ impl OpenCodeAcpAdapter {
     pub fn new(executable: impl Into<String>, options: OpenCodeAcpAdapterOptions) -> Self {
         let mut child_env = options.child_env.unwrap_or_else(Env::current);
         child_env.remove("TELEGRAM_BOT_TOKEN");
-        let default_kill: KillProcessTreeFn = Rc::new(|pid, grace_ms| drop(kill_process_tree(pid, KillOptions { grace_ms, ..KillOptions::default() })));
+        let default_kill: KillProcessTreeFn = Rc::new(|pid, grace_ms| kill_process_tree(pid, KillOptions { grace_ms, ..KillOptions::default() }));
         let adapter = Self(Rc::new(Inner {
             executable: executable.into(),
             child_env,
             config_path: options.config_path,
             workspace_path: options.workspace_path,
             mcp_servers: options.mcp_servers,
+            session_usage: ClaudeSessionUsage::new(options.usage_state_path.as_deref()),
             spawn_fn: options.spawn_fn.unwrap_or_else(spawn_engine_fn),
             kill_process_tree_fn: options.kill_process_tree_fn.unwrap_or(default_kill),
             initialize_timeout_ms: options.initialize_timeout_ms.unwrap_or(DEFAULT_INITIALIZE_TIMEOUT_MS),
@@ -194,7 +209,7 @@ impl OpenCodeAcpAdapter {
             let owner = Rc::downgrade(&adapter.0);
             *adapter.0.sweep_timer.borrow_mut() = Some(set_interval(sweep_interval, move || {
                 if let Some(inner) = owner.upgrade() {
-                    Self(inner).reap_idle_workers();
+                    tb_js::spawn(Self(inner).reap_idle_workers());
                 }
             }));
         }
@@ -224,20 +239,20 @@ impl OpenCodeAcpAdapter {
         worker.initialized.borrow().pointer("/_meta/steering/supported") != Some(&Value::Bool(false))
     }
 
-    fn kill(&self, pid: Option<u32>, grace_ms: Option<u64>) {
-        (self.0.kill_process_tree_fn)(pid, grace_ms);
+    fn kill(&self, pid: Option<u32>, grace_ms: Option<u64>) -> Promise<()> {
+        (self.0.kill_process_tree_fn)(pid, grace_ms)
     }
 
     fn resolve_mcp_servers(&self, env: &Env) -> Vec<Value> {
         self.0.mcp_servers.clone().unwrap_or_else(|| resolve_default_opencode_mcp_servers(env))
     }
 
-    fn build_spawn_env(&self, permission: Permission, extra_env: &[(String, String)]) -> Env {
+    fn build_spawn_env(&self, permission: Permission, workspace: &str, extra_env: &[(String, String)]) -> Env {
         let mut env = self.0.child_env.clone();
         for (name, value) in extra_env {
             env.set(name, value);
         }
-        let content = build_opencode_config_content(permission, env.get("OPENCODE_CONFIG_CONTENT"));
+        let content = build_opencode_config_content(permission, env.get("OPENCODE_CONFIG_CONTENT"), opencode_file_rules(workspace, &env));
         env.set("OPENCODE_CONFIG_CONTENT", content);
         env
     }
@@ -294,13 +309,19 @@ impl OpenCodeAcpAdapter {
             };
             bind_engine_task(task, state.source_input_id.as_deref())
         };
-        selected.iter().map(task).collect()
+        let mut tasks = worker.shell_tasks();
+        tasks.extend(selected.iter().map(task));
+        tasks.truncate(MAX_SUBAGENTS_PER_WORKER);
+        tasks
     }
 
-    async fn stop_subagent(self, session_id: String, task_id: String, source_input_id: Option<String>) -> Res<TaskControlResult> {
+    async fn stop_running_task(self, session_id: String, task_id: String, source_input_id: Option<String>) -> Res<TaskControlResult> {
         let result = |outcome, reason: Option<&str>| Ok(TaskControlResult { outcome, reason: reason.map(str::to_owned) });
         let worker = self.worker(&session_id).filter(|worker| !self.0.destroyed.get() && !worker.is_gone() && worker.session().is_some());
         let Some(worker) = worker else { return result(ControlOutcome::Rejected, Some("not_ready")) };
+        if let Some(answer) = self.stop_shell(&worker, &task_id, source_input_id.as_deref()).await {
+            return Ok(answer);
+        }
         let sub = worker.subagent_by_task_id.borrow().get(&task_id).cloned();
         let stoppable = |sub: &Rc<Subagent>| {
             let state = sub.state.borrow();
@@ -405,7 +426,7 @@ impl EngineAdapter for OpenCodeAcpAdapter {
     }
 
     async fn stop_task(&self, session_id: &str, task_id: &str, source_input_id: Option<&str>) -> Res<TaskControlResult> {
-        let work = self.clone().stop_subagent(session_id.to_owned(), task_id.to_owned(), source_input_id.map(str::to_owned));
+        let work = self.clone().stop_running_task(session_id.to_owned(), task_id.to_owned(), source_input_id.map(str::to_owned));
         Promise::start(work).await
     }
 
@@ -485,6 +506,14 @@ impl EngineAdapter for OpenCodeAcpAdapter {
             })
         });
         self.0.restarts.close(session_id, process, before_stop).await
+    }
+
+    fn release_session(&self, session_id: &str) {
+        let Some(worker) = self.worker(session_id) else { return };
+        worker.released.set(true);
+        if !worker.is_starting() && !worker.has_native_work() {
+            self.close_worker(&worker, None, None);
+        }
     }
 
     fn session_restart_pending(&self, session_id: &str) -> Option<Promise<()>> {

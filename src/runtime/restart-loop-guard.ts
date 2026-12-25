@@ -16,8 +16,9 @@
 // Best-effort by design: every failure fails OPEN (no trip) — a broken
 // breaker must never wedge a healthy service.
 
-import { readFile, writeFile, rm, rename } from "node:fs/promises";
+import { readFile, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
+import { rename } from "../state/rename.js";
 
 const RESTART_LOOP_FILENAME = "restart-loop.json";
 

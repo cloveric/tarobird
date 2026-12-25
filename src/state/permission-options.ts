@@ -44,10 +44,10 @@ export function permissionOptions(engine: PermissionEngine, runtime?: unknown): 
     ];
     case "antigravity": return [
       { id: "bypass", label: "完全访问 · Bypass", description: "跳过工具权限确认，不启用终端沙箱。" },
-      { id: "full-auto", label: "沙箱自动执行", description: "自动批准工具操作，并启用 Antigravity 的终端沙箱。" },
+      { id: "full-auto", label: "沙箱自动执行", description: "自动批准工具操作，并启用 Antigravity 的终端沙箱。沙箱会保护部分敏感目录，但不阻止在工作区以外写入文件。" },
       runtime === "acp"
         ? { id: "normal", label: "普通审批 · 逐项确认", description: "执行命令、修改文件等需要批准的操作会逐项在对话中请求批准，只能允许或拒绝本次；不启用终端沙箱。" }
-        : { id: "normal", label: "每轮批准 · 终端沙箱", description: "每轮开始前在对话中批准整轮任务；批准后在终端沙箱内自动执行，并非逐条命令审批。" },
+        : { id: "normal", label: "每轮批准 · 终端沙箱", description: "每轮开始前在对话中批准整轮任务；批准后在终端沙箱内自动执行，并非逐条命令审批，也不阻止在工作区以外写入文件。" },
     ];
     default: return [
       { id: "bypass", label: "完全访问 · Bypass", description: "跳过工具权限确认，并允许工作区以外的访问。" },

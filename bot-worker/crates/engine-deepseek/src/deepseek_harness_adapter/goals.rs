@@ -7,7 +7,7 @@ use tb_js::string::trim;
 use tb_js::{JsError, Promise, Res, json, spawn, warn};
 
 use super::parse::GoalProjection;
-use super::state::{GoalWatcher, clear, deliver};
+use super::state::{GoalWatcher, Owner, clear, deliver};
 use super::{Adapter, Cleared, DEEPSEEK_GOAL_FINAL_TURN_TIMEOUT_MS, resolved};
 use crate::clock::now_ms;
 
@@ -80,7 +80,7 @@ impl Adapter {
         if let Some(previous) = self.watcher(session_id) {
             self.stop_goal_watcher(&previous);
         }
-        let watcher = Rc::new(GoalWatcher::new(session_id, workspace, input.on_engine_event.clone(), input.on_approval_request.clone()));
+        let watcher = Rc::new(GoalWatcher::new(Owner::Goal, session_id, workspace, input.on_engine_event.clone(), input.on_approval_request.clone()));
         self.goal_watchers.borrow_mut().insert(session_id.to_owned(), watcher.clone());
         if tb_engine_api::is_aborted(signal) {
             self.stop_goal_watcher(&watcher);

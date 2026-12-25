@@ -26,6 +26,8 @@ export interface OmpBridgeHandler {
 
 export interface OmpBridgeConnection {
   setPolicy(gate: boolean, hostTools?: string[]): Promise<void>;
+  /** Names of omp's commands that work only in its own terminal. */
+  terminalCommands(): Promise<string[]>;
   readonly closed: Promise<void>;
   readonly isOpen: boolean;
   close(): void;
@@ -126,6 +128,10 @@ function createConnection(socket: Socket, handler: OmpBridgeHandler): OmpBridgeC
     async setPolicy(gate, hostTools) {
       const result = await pipe.request("policy", { gate, ...(hostTools ? { hostTools } : {}) }, undefined, REQUEST_TIMEOUT_MS);
       z.object({ gate: z.literal(gate) }).strict().parse(result);
+    },
+    async terminalCommands() {
+      const result = await pipe.request("terminal_commands", {}, undefined, REQUEST_TIMEOUT_MS);
+      return z.object({ names: z.array(z.string().max(100)).max(1_000) }).strict().parse(result).names;
     },
   };
 }

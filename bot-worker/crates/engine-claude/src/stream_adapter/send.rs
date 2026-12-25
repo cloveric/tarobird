@@ -6,7 +6,7 @@ use tb_engine_api::{AdapterResponse, AppPlatformTools, Engine, EngineStreamEvent
 use tb_engine_kit::turn_instructions::{prepend_private_turn_instructions, render_private_turn_instructions};
 use tb_js::json::ValueExt;
 use tb_js::string::{head16, len16, trim};
-use tb_js::{JsError, Res, fs};
+use tb_js::{JsError, Res, fs, re};
 use tb_locale::host_t;
 use tb_protocol::approval_mode::{ApprovalMode, DEFAULT_APPROVAL_MODE, normalize_approval_mode};
 
@@ -50,6 +50,14 @@ fn build_prompt(input: &UserMessageInput) -> String {
     prompt
 }
 
+/// `/compact`, `/context` and `/ultrareview`, which the App passes on for Claude to run itself. Claude reads a
+/// command only from character 0 and takes all that follows as its arguments, so it goes without this turn's
+/// private guidance.
+fn host_command(input: &UserMessageInput) -> Option<&str> {
+    let text = trim(&input.text);
+    (input.files.is_empty() && re!(r"^\/(?:(?:compact|ultrareview)(?:\s[\s\S]*)?|context)$").test(text)).then_some(text)
+}
+
 /// The user message for one host turn. An ordinary prompt is one block, as
 /// before. Claude reads a slash command only from character 0 of the last
 /// text block, and everything after `/goal ` becomes the goal's condition: so
@@ -58,7 +66,9 @@ fn build_prompt(input: &UserMessageInput) -> String {
 /// goal's first turn; neither enters the condition or the evaluator's rule.
 /// A status or clear command runs no model and is written alone.
 fn build_turn_content(input: &UserMessageInput, goal_command: Option<&ClaudeGoalCommand>) -> Vec<String> {
-    let Some(goal_command) = goal_command else { return vec![build_prompt(input)] };
+    let Some(goal_command) = goal_command else {
+        return vec![host_command(input).map_or_else(|| build_prompt(input), str::to_owned)];
+    };
     let files: Vec<String> = input.files.iter().map(|file| format!("Attachment: {file}")).collect();
     let instructions = render_private_turn_instructions(input.turn_instructions.as_deref());
     let context = paragraphs(&[instructions.as_deref(), Some(&files.join("\n"))]).unwrap_or_default();
@@ -207,6 +217,7 @@ impl ClaudeStreamAdapter {
             let content = build_turn_content(&turn, goal_command.as_ref());
             let options = SendTurn {
                 internal: false,
+                host_command: goal_command.is_none() && host_command(&turn).is_some(),
                 goal_evidence: Some(evidence),
                 on_prompt_commit: Some(Box::new(move || {
                     committed.set(true);

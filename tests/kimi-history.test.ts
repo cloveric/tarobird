@@ -15,7 +15,7 @@ async function fixture() {
   vi.spyOn(os, "homedir").mockReturnValue(directory);
   const threads = new Map<string, unknown[]>([["source", [transcript("first")]]]);
   const requests: Array<{ method: string; params: any; process: number }> = [];
-  const children: FakeChild[] = []; let fork = 0, holdLoad = false, omitFork = false, loseForkReply = false, failRestore = false, corruptFork = false, holdPrompt = false;
+  const children: FakeChild[] = []; let fork = 0, holdLoad = false, omitFork = false, loseForkReply = false, failRestore = false, refusal: string | undefined, corruptFork = false, holdPrompt = false;
   const held: Array<() => void> = [];
   let holdKill = false; const requestedKills = new Set<number>();
   const preferences = new Map<string, string>([["model", "default-model"], ["mode", "default"]]);
@@ -30,7 +30,7 @@ async function fixture() {
         const input = JSON.parse(line); if (!input.method) continue;
         requests.push({ method: input.method, params: input.params, process: this.pid });
         const reply = (result: unknown) => queueMicrotask(() => { if (!this.dead) this.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: input.id, result }) + "\n"); });
-        const fail = () => queueMicrotask(() => this.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: input.id, error: { code: -32602, message: "Unknown sessionId" } }) + "\n"));
+        const fail = (details?: string) => queueMicrotask(() => this.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: input.id, error: details ? { code: -32603, message: "Internal error", data: { details } } : { code: -32602, message: "Unknown sessionId" } }) + "\n"));
         const id = input.params?.sessionId;
         if (input.method === "initialize") reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, close: {}, ...(omitFork ? {} : { fork: {} }) } }, authMethods: [] });
         else if (input.method === "session/list") reply({ sessions: [...threads.keys()].map(sessionId => ({ sessionId, cwd: directory, updatedAt: "2026-01-01T00:00:00Z" })), nextCursor: null });
@@ -41,7 +41,7 @@ async function fixture() {
           if (!threads.has(id)) { fail(); continue; }
           const sessionId = `fork-${++fork}`; threads.set(sessionId, corruptFork ? [transcript("different")] : [...threads.get(id)!]);
           if (!loseForkReply) reply({ sessionId, configOptions: [] });
-        } else if (input.method === "session/set_config_option") { if (failRestore) fail(); else { prefsFor(id).set(input.params.configId, input.params.value); reply({ configOptions: configOptions(id) }); } }
+        } else if (input.method === "session/set_config_option") { if (failRestore) fail(refusal); else { prefsFor(id).set(input.params.configId, input.params.value); reply({ configOptions: configOptions(id) }); } }
         else if (input.method === "session/close") reply({});
         else if (input.method === "session/prompt") {
           threads.get(id)!.push(transcript("later")); const complete = () => { this.update(id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "done" } }); reply({ stopReason: "end_turn" }); }; if (holdPrompt) held.push(complete); else complete();
@@ -58,7 +58,7 @@ async function fixture() {
     killProcessTreeFn: pid => { if (pid !== undefined) requestedKills.add(pid); if (!holdKill) children.find(child => child.pid === pid)?.close(); } });
   cleanup.push(async () => { holdKill = false; children.filter(child => requestedKills.has(child.pid)).forEach(child => child.close()); await adapter.destroy(); await rm(directory, { recursive: true, force: true }); });
   const history = adapter as CodexAdapter;
-  return { adapter, history, directory, threads, requests, children, requestedKills, holdKill: () => { holdKill = true; }, releaseKills: () => { holdKill = false; children.filter(child => requestedKills.has(child.pid)).forEach(child => child.close()); }, sync, preferences, mcp, configOptions, failRestore: () => { failRestore = true; }, corruptFork: () => { corruptFork = true; }, holdPrompt: () => { holdPrompt = true; }, hold: () => { holdLoad = true; }, release: () => { holdLoad = false; holdPrompt = false; held.splice(0).forEach(fn => fn()); }, omitFork: () => { omitFork = true; }, loseForkReply: () => { loseForkReply = true; } };
+  return { adapter, history, directory, threads, requests, children, requestedKills, holdKill: () => { holdKill = true; }, releaseKills: () => { holdKill = false; children.filter(child => requestedKills.has(child.pid)).forEach(child => child.close()); }, sync, preferences, mcp, configOptions, failRestore: (message?: string) => { failRestore = true; refusal = message; }, allowRestore: () => { failRestore = false; }, corruptFork: () => { corruptFork = true; }, holdPrompt: () => { holdPrompt = true; }, hold: () => { holdLoad = true; }, release: () => { holdLoad = false; holdPrompt = false; held.splice(0).forEach(fn => fn()); }, omitFork: () => { omitFork = true; }, loseForkReply: () => { loseForkReply = true; } };
 }
 
 it("hashes native replay rather than unchanged timestamps and forks persistent whole history", async () => {
@@ -149,13 +149,17 @@ it("never admits a fork while a turn or confirmed background work is active", as
   worker.backgroundContinuations.clear();
   expect(f.requests.some(r => r.method === "session/fork")).toBe(false);
 });
-it("fails closed after source preference restoration fails, before any fork or next prompt", async () => {
-  const f = await fixture(); await f.adapter.sendUserMessage("source", { text: "hello", files: [], engineOverride: { model: "chosen-model" } });
-  f.failRestore(); expect(await f.history.forkHistory!("source")).toMatchObject({ outcome: "rejected" });
-  const prompts = f.requests.filter(r => r.method === "session/prompt").length;
-  await expect(f.adapter.sendUserMessage("source", { text: "unsafe changed config", files: [] })).rejects.toThrow(/not_ready/);
-  expect(f.requests.filter(r => r.method === "session/prompt")).toHaveLength(prompts);
+it("never forks or prompts with uncertain settings after a restoration fails, and gets them again in a new process", async () => {
+  const f = await fixture(), input = { text: "hello", files: [], engineOverride: { model: "chosen-model" } }; await f.adapter.sendUserMessage("source", input);
+  f.failRestore("This session is in use by another Kimi Code CLI instance. Stop the session in that instance or exit it, then try again.");
+  expect(await f.history.forkHistory!("source")).toMatchObject({ outcome: "rejected" });
+  const prompts = () => f.requests.filter(r => r.method === "session/prompt").map(r => r.process);
+  await expect(f.adapter.sendUserMessage("source", input)).rejects.toMatchObject({ name: "KimiPromptFailureError", nativeCode: "session.occupied" });
+  expect(prompts()).toEqual([10000]);
   expect(f.requests.some(r => r.method === "session/fork")).toBe(false);
+  f.allowRestore(); await f.adapter.sendUserMessage("source", input);
+  expect(prompts()).toEqual([10000, 10002]); expect(f.preferences.get("model")).toBe("chosen-model");
+  expect(f.children.map(child => child.dead)).toEqual([true, true, false]);
 });
 it("retains a distinct but unverifiable native fork as unknown without deleting it", async () => {
   const f = await fixture(); f.corruptFork();

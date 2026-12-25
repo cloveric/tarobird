@@ -1,8 +1,10 @@
 import { renderAntigravityLegacyCommandUnavailable } from "../../state/approval-mode.js";
 import { classifyFailure } from "../../runtime/error-classification.js";
+import { renderCoreUserFacingError } from "../errors.js";
 import { hostT } from "../../locales/index.js";
-import type { EngineContextUsage } from "../../codex/adapter.js";
-import { chunkReplyMessage, type Locale } from "../../runtime/message-renderer.js";
+import type { EngineContextUsage, EngineStreamEvent } from "../../codex/adapter.js";
+import type { Locale } from "../../runtime/message-renderer.js";
+import { commandReplyChunks } from "./command-reply.js";
 import {
   appendCommandSuccessAuditEventBestEffort,
   type CoreTurnContext,
@@ -27,6 +29,11 @@ function isContextCommand(text: string): boolean {
 
 function isSwarmCommand(text: string): boolean {
   return /^\/swarm(?:@\w+)?(?:\s|$)/i.test(text.trim());
+}
+
+/** The command as the engine reads it, with what the reader wrote after it. */
+function nativeCommand(text: string): string {
+  return text.trim().replace(/^\/\w+(?:@\w+)?/, (command) => command.replace(/@.*/, "").toLowerCase());
 }
 
 function renderContextUsage(usage: EngineContextUsage | null, locale: Locale, engineName = "DeepSeek Harness"): string {
@@ -125,6 +132,7 @@ export interface EngineCommandBridge {
     workspaceOverride?: string;
     disableRuntimeTimeout?: boolean;
     abortSignal?: AbortSignal;
+    onEngineEvent?: (event: EngineStreamEvent) => void;
   }): Promise<{ text: string }>;
   getContextUsage?(input: {
     chatId: number;
@@ -157,6 +165,32 @@ export async function handleLocalEngineCoreCommand(input: {
   updateInstanceConfig: (updater: (config: Record<string, unknown>) => void) => Promise<void>;
 }): Promise<boolean> {
   const { stateDir, startedAt, locale, cfg, normalized, context, bridge, sessionStore, updateInstanceConfig } = input;
+
+  /** Claude answers a command of its own; its failure reads as after an ordinary message. */
+  const relayNativeCommand = async (command: string, text: string): Promise<true> => {
+    let answer: string;
+    try {
+      answer = (await bridge.handleAuthorizedMessage({
+        chatId: normalized.chatId,
+        userId: normalized.userId,
+        chatType: normalized.chatType,
+        messageThreadId: normalized.messageThreadId,
+        conversationKey: normalized.conversationKey,
+        locale,
+        text,
+        files: [],
+        workspaceOverride: cfg.resume?.workspacePath ?? cfg.workspacePath,
+        disableRuntimeTimeout: cfg.disableRuntimeTimeout === true,
+        abortSignal: context.abortSignal,
+      })).text;
+    } catch (error) {
+      if (context.abortSignal?.aborted) throw error;
+      answer = renderCoreUserFacingError(error, "engine", locale);
+    }
+    for (const chunk of commandReplyChunks(context, answer)) await context.api.sendMessage(normalized.chatId, chunk);
+    await appendCommandSuccessAuditEventBestEffort(stateDir, context, normalized, { startedAt, command, responseText: answer });
+    return true;
+  };
 
   const engineCmd = parseEngineCommand(normalized.text);
   if (engineCmd) {
@@ -251,6 +285,10 @@ export async function handleLocalEngineCoreCommand(input: {
       hostT(locale, "正在压缩会话上下文..."),
     );
 
+    // Claude takes what follows the command as instructions for the summary, and states a finished
+    // compaction in an event of its own. Its text is empty then, and otherwise says why there was none.
+    const claude = cfg.engine === "claude";
+    let compacted = false;
     let compactAuditText: string | undefined;
     try {
       const result = await bridge.handleAuthorizedMessage({
@@ -260,34 +298,37 @@ export async function handleLocalEngineCoreCommand(input: {
         messageThreadId: normalized.messageThreadId,
         conversationKey: normalized.conversationKey,
         locale,
-        text: "/compact",
+        text: claude ? nativeCommand(normalized.text) : "/compact",
         files: [],
         workspaceOverride: cfg.resume?.workspacePath ?? cfg.workspacePath,
         disableRuntimeTimeout: cfg.disableRuntimeTimeout === true,
         abortSignal: context.abortSignal,
+        ...(claude ? { onEngineEvent: (event) => { if (event.type === "context_compaction" && event.status === "completed") compacted = true; } } : {}),
       });
 
       // Some native commands acknowledge a background start or a no-op.
       // Neither proves compression finished. Keep other engines' receipts intact.
       const receipt = result.text.trim();
       let compactMsg: string;
-      if (cfg.engine === "deepseek" && receipt === "No compactable history yet.") {
+      if (cfg.engine === "deepseek" && receipt === "No compactable history yet."
+        || claude && !compacted && /^(?:Error: )?(?:No|Not enough) messages to compact\b/u.test(receipt)) {
         compactMsg = hostT(locale, "当前会话没有足够的内容可压缩。");
       } else if (cfg.engine === "kimi" && /^Context compaction started(?:[.\s…]|$)/u.test(receipt)) {
         compactMsg = hostT(locale, "Kimi 已开始在后台压缩上下文。完成前发送新消息可能会取消这次压缩。");
+      } else if (claude && !compacted) {
+        compactMsg = [hostT(locale, "这次没能压缩上下文，会话保持不变。如果想清空、重新开始，请发送 /reset。"), receipt].filter(Boolean).join("\n\n");
+      } else if (claude) {
+        compactMsg = hostT(locale, "上下文已压缩。");
       } else {
         compactMsg = [hostT(locale, "上下文已压缩。"), receipt ? result.text : ""].filter(Boolean).join("\n\n");
       }
       compactAuditText = compactMsg;
-      const chunks = chunkReplyMessage(compactMsg);
+      const chunks = commandReplyChunks(context, compactMsg);
       await context.api.sendMessage(normalized.chatId, chunks[0]!);
       for (const chunk of chunks.slice(1)) {
         await context.api.sendMessage(normalized.chatId, chunk);
       }
     } catch (error) {
-      if (classifyFailure(error) === "auth") {
-        throw error;
-      }
       // Do NOT reset the session on a compact failure. Compaction is NOT the
       // same as a reset: it would have kept the conversation (summarized), while
       // a reset throws it away. Silently resetting here destroyed the very
@@ -297,7 +338,8 @@ export async function handleLocalEngineCoreCommand(input: {
       // It does not say whether the summary was too long or unusable for another reason.
       const summaryRejected = cfg.engine === "deepseek" && error instanceof Error
         && error.message.trim() === "Compaction could not produce a useful summary. The attempt is recorded in the session log.";
-      const fallbackMsg = summaryRejected
+      const fallbackMsg = classifyFailure(error) === "auth" ? renderCoreUserFacingError(error, "engine", locale)
+        : summaryRejected
         ? hostT(locale, "这次没有压缩上下文。DeepSeek 没能生成有效的摘要，原有内容已保留。可以继续对话，有新内容后再试。")
         : hostT(locale, "这次没能压缩上下文，会话保持不变。如果想清空、重新开始，请发送 /reset。");
       compactAuditText = fallbackMsg;
@@ -330,32 +372,7 @@ export async function handleLocalEngineCoreCommand(input: {
       hostT(locale, "正在进行代码审查..."),
     );
 
-    const result = await bridge.handleAuthorizedMessage({
-      chatId: normalized.chatId,
-      userId: normalized.userId,
-      chatType: normalized.chatType,
-      messageThreadId: normalized.messageThreadId,
-      conversationKey: normalized.conversationKey,
-      locale,
-      text: "/ultrareview",
-      files: [],
-      workspaceOverride: cfg.resume?.workspacePath ?? cfg.workspacePath,
-      disableRuntimeTimeout: cfg.disableRuntimeTimeout === true,
-      abortSignal: context.abortSignal,
-    });
-
-    const chunks = chunkReplyMessage(result.text);
-    await context.api.sendMessage(normalized.chatId, chunks[0]!);
-    for (const chunk of chunks.slice(1)) {
-      await context.api.sendMessage(normalized.chatId, chunk);
-    }
-
-    await appendCommandSuccessAuditEventBestEffort(stateDir, context, normalized, {
-      startedAt,
-      command: "ultrareview",
-      responseText: result.text,
-    });
-    return true;
+    return await relayNativeCommand("ultrareview", nativeCommand(normalized.text));
   }
 
   if (isContextCommand(normalized.text)) {
@@ -388,32 +405,7 @@ export async function handleLocalEngineCoreCommand(input: {
       return true;
     }
 
-    const result = await bridge.handleAuthorizedMessage({
-      chatId: normalized.chatId,
-      userId: normalized.userId,
-      chatType: normalized.chatType,
-      messageThreadId: normalized.messageThreadId,
-      conversationKey: normalized.conversationKey,
-      locale,
-      text: "/context",
-      files: [],
-      workspaceOverride: cfg.resume?.workspacePath ?? cfg.workspacePath,
-      disableRuntimeTimeout: cfg.disableRuntimeTimeout === true,
-      abortSignal: context.abortSignal,
-    });
-
-    const chunks = chunkReplyMessage(result.text);
-    await context.api.sendMessage(normalized.chatId, chunks[0]!);
-    for (const chunk of chunks.slice(1)) {
-      await context.api.sendMessage(normalized.chatId, chunk);
-    }
-
-    await appendCommandSuccessAuditEventBestEffort(stateDir, context, normalized, {
-      startedAt,
-      command: "context",
-      responseText: result.text,
-    });
-    return true;
+    return await relayNativeCommand("context", "/context");
   }
 
   if (swarm) {

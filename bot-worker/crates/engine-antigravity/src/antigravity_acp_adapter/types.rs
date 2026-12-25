@@ -7,6 +7,8 @@ use std::rc::Rc;
 use indexmap::{IndexMap, IndexSet};
 use tb_engine_api::{AdapterResponse, AdapterUsage, ApprovalHandler, Effort, EventSink, Locale};
 use tb_engine_kit::acp_connection::{AcpConnection, session_capability};
+use tb_engine_kit::child::exec_fn;
+use tb_engine_kit::engine_children::EngineChildren;
 use tb_engine_kit::process_tree::KillOptions;
 use tb_engine_kit::{ChildProcess, TextTail};
 use tb_js::abort::ListenerGuard;
@@ -180,6 +182,8 @@ pub struct Turn {
     pub requested_session_id: String,
     pub prompts: RefCell<Vec<Rc<PromptEntry>>>,
     pub text: RefCell<String>,
+    /// agy's id ("step-7") of the message it wrote last in this turn.
+    pub message_id: Field<Option<String>>,
     pub usage: Field<Option<AdapterUsage>>,
     pub tool_seen: Cell<bool>,
     /// True once agy emitted pre-output execution activity (thought, plan, usage, permission, elicitation) or settled a prompt with a result.
@@ -269,6 +273,7 @@ impl Swarm {
 
 pub struct Worker {
     pub child: ChildProcess,
+    pub children: EngineChildren,
     pub connection: AcpConnection,
     pub initialized: Field<Option<Rc<Value>>>,
     pub session_id: Field<Option<String>>,
@@ -284,6 +289,8 @@ pub struct Worker {
     /// Created with session/new: the Host learns the native id from the first turn.
     pub announce_session: Cell<bool>,
     pub turn: Field<Option<Rc<Turn>>>,
+    /// The message a stop cut off. agy never uses its id again, so a late piece of it belongs to no later turn.
+    pub stopped_message_id: Field<Option<String>>,
     /// A turn is being prepared (session config) and will start next.
     pub reserved: Cell<bool>,
     /// The latest turn's event handler; idle wake-ups without an owner report through it.
@@ -373,3 +380,8 @@ impl Worker {
 }
 
 pub type KillTreeFn = Rc<dyn Fn(Option<u32>, KillOptions) -> Promise<()>>;
+
+pub fn engine_children(child: &ChildProcess, kill_process_tree: &KillTreeFn) -> EngineChildren {
+    let kill = kill_process_tree.clone();
+    EngineChildren::with(child.pid(), exec_fn(), Rc::new(move |pid| kill(Some(pid), KillOptions::default())), false)
+}

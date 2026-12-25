@@ -80,11 +80,15 @@ pub fn permission_options(engine: &str, runtime: Option<&str>) -> Vec<Permission
         ],
         "antigravity" => vec![
             option(Choice::Bypass, "完全访问 · Bypass", "跳过工具权限确认，不启用终端沙箱。"),
-            option(Choice::FullAuto, "沙箱自动执行", "自动批准工具操作，并启用 Antigravity 的终端沙箱。"),
+            option(Choice::FullAuto, "沙箱自动执行", "自动批准工具操作，并启用 Antigravity 的终端沙箱。沙箱会保护部分敏感目录，但不阻止在工作区以外写入文件。"),
             if runtime == Some("acp") {
                 option(Choice::Normal, "普通审批 · 逐项确认", "执行命令、修改文件等需要批准的操作会逐项在对话中请求批准，只能允许或拒绝本次；不启用终端沙箱。")
             } else {
-                option(Choice::Normal, "每轮批准 · 终端沙箱", "每轮开始前在对话中批准整轮任务；批准后在终端沙箱内自动执行，并非逐条命令审批。")
+                option(
+                    Choice::Normal,
+                    "每轮批准 · 终端沙箱",
+                    "每轮开始前在对话中批准整轮任务；批准后在终端沙箱内自动执行，并非逐条命令审批，也不阻止在工作区以外写入文件。",
+                )
             },
         ],
         _ => vec![

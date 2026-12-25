@@ -193,7 +193,7 @@ function ConversationModelMenu({ lastManual, field, id, connection, conversation
   id: string; connection: HubConnection; conversation: Conversation; bot: Bot; online: boolean; globalChanges: boolean;
   trigger: RefObject<HTMLButtonElement | null>; close: () => void; onSaving: (value: boolean) => void; saved: (kind: Picker, value: string) => void;
 }) {
-  const { settings, botModelOverrides, loading, saving, error, load, saveModel, save } = useConversationEffortState({
+  const { settings, botModelOverrides, loading, saving, error, reading, load, saveModel, save } = useConversationEffortState({
     connection,
     conversation,
     bot,
@@ -315,7 +315,7 @@ function ConversationModelMenu({ lastManual, field, id, connection, conversation
       {(busy || readingCatalog) && <p className={saving ? "screen-reader-only" : "desktop-menu-note"} role="status">{(saving || !catalog) && <LoaderCircle size={14} className="spin"/>}{saving ? t("保存中…") : t("正在读取…")}</p>}
       {error !== undefined && (
         <>
-          <p className="quick-setting-error" role="alert">{(catalog && codexCatalogError(error)) ?? (effortFailed ? conversationEffortErrorText(error) : conversationModelErrorText(error))}</p>
+          <p className="quick-setting-error" role="alert">{(catalog && codexCatalogError(error)) ?? (effortFailed ? conversationEffortErrorText(error, reading) : conversationModelErrorText(error, reading))}</p>
           <button type="button" data-menu-keep="" disabled={busy || !online} onClick={() => { setEffortFailed(false); void load(true); }}>{t("重新读取")}</button>
         </>
       )}

@@ -7,9 +7,13 @@ mod running;
 
 use tb_config::instance_config::{ConfigFile, InstanceConfig, update_instance_config};
 use tb_engine_api::{Engine, Locale};
+use tb_engine_kit::custom_acp_agents::read_custom_agent_by_id;
 use tb_js::json::ValueExt;
+use tb_js::path::resolve;
 use tb_js::{Res, Value};
 use tb_locale::host_t;
+
+use super::outside;
 
 pub(super) use effort::handle_core_effort_command;
 pub(super) use engine::{handle_core_engine_command, handle_core_yolo_command};
@@ -31,6 +35,20 @@ fn still_selected(config: &ConfigFile, read: &InstanceConfig) -> bool {
     text("engine").unwrap_or_else(|| "codex".into()) == read.engine.as_str()
         && config.get("model").cloned() == read.model.as_deref().map(Value::from)
         && config.get("effort").cloned() == read.effort.map(|effort| Value::from(effort.as_str()))
+}
+
+/// The custom ACP agent of a Bot: its name, and its models when it lets TaroBird choose one.
+fn custom_acp_agent(state_dir: &str, config: &InstanceConfig) -> Res<(String, Option<Vec<String>>)> {
+    let host_dir = outside::env().get("TAROBOT_HOST_DIR").filter(|folder| !folder.is_empty()).map(str::to_owned);
+    let host_dir = host_dir.unwrap_or_else(|| resolve(&[state_dir, "..", ".."]));
+    let agent = match config.custom_agent_id.as_deref() {
+        Some(id) => read_custom_agent_by_id(&host_dir, id)?,
+        None => None,
+    };
+    let Some(agent) = agent else { return Ok(("ACP Agent".to_owned(), None)) };
+    let capabilities = agent.capabilities.filter(|capabilities| capabilities.bool_prop("modelSelection") == Some(true));
+    let ids = |models: &Vec<Value>| models.iter().filter_map(|model| model.str_prop("id")).map(str::to_owned).collect();
+    Ok((agent.name, capabilities.map(|capabilities| capabilities.arr_prop("models").map(ids).unwrap_or_default())))
 }
 
 /// The `settings` of a successful answer; otherwise its `error` and `detail`.

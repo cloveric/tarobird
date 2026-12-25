@@ -151,6 +151,18 @@ test("swarm view omits false individual-stop claim, restricts Message @worker to
   await expect(composer).toBeFocused();
 });
 
+test("a swarm whose members all sleep on the board counts none as running and can still be stopped", async ({ page }) => {
+  await page.goto(server.resolvedUrls!.local[0] + "e2e/fixtures/engine-tasks.html?shape=swarm&asleep=1");
+  const trigger = page.getByRole("button", { name: "子代理与后台任务", exact: true });
+  await expect(trigger).toContainText("Swarm · 0 运行中"); await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "子代理与后台任务", exact: true });
+  await expect(dialog.getByRole("article", { name: "auth-fix", exact: true })).toContainText("等待中");
+  await expect(dialog.locator(".swarm-banner")).toContainText("等待中");
+  await expect(dialog).not.toContainText("工作中"); await expect(dialog).not.toContainText("执行中");
+  await expect(dialog.getByRole("button", { name: "向 @auth-fix 发消息", exact: true })).toHaveCount(1);
+  await expect(dialog.getByRole("button", { name: "停止 Swarm", exact: true })).toBeEnabled();
+});
+
 test("ended swarm keeps member outcomes and localized fallback in the App", async ({ page }) => {
   await page.goto(server.resolvedUrls!.local[0] + "e2e/fixtures/engine-tasks.html?shape=swarm&ended=1&openTab=tasks");
   const dialog = page.getByRole("dialog");

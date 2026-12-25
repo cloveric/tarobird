@@ -638,11 +638,12 @@ impl PiCatalogQuery {
 
 /// Read the native model catalog with a short-lived `--no-session` process.
 /// It never switches models or writes a session. `timeout_ms` bounds the whole
-/// call, including process startup. Extension dialogs are cancelled: a catalog
-/// read cannot consent to anything. Once begun, this must run to its end: a
-/// caller that stops waiting aborts `signal`.
+/// call, including process startup: about two seconds, several times that when
+/// the computer is busy or every engine starts at once. Extension dialogs are
+/// cancelled: a catalog read cannot consent to anything. Once begun, this must
+/// run to its end: a caller that stops waiting aborts `signal`.
 pub async fn query_pi_catalog(input: PiCatalogQuery) -> Res<PiCatalogSnapshot> {
-    let timeout_ms = input.timeout_ms.unwrap_or(4_000);
+    let timeout_ms = input.timeout_ms.unwrap_or(15_000);
     let deadline = now_ms() + timeout_ms as i64;
     let remaining = move || (deadline - now_ms()).max(1) as u64;
     tb_js::abort::check(input.signal.as_ref())?;

@@ -7,11 +7,14 @@ use std::rc::Rc;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use support::{FakeBridge, Folder, run};
+use support::{Folder, run};
 use tb_bus::bus::*;
 use tb_bus::bus_protocol::{BusProtocolErrorInput, bus_protocol_error};
-use tb_core_api::{ActiveRun, AgentBusRun, BusTalkResponse, Card, CoreChannel, RunController, SendInput, SendOptions, ServiceRuntime, TurnInput};
-use tb_engine_api::{AdapterResponse, ApprovalDecision, ApprovalRequest, Engine, EngineStreamEvent};
+use tb_core_api::{
+    ActiveRun, AgentBusRun, BridgeOpenSide, BusTalkResponse, Card, CoreBridge, CoreChannel, RunController, SendInput, SendOptions, ServiceRuntime, TurnInput,
+    TurnResponse,
+};
+use tb_engine_api::{AdapterResponse, ApprovalDecision, ApprovalRequest, Engine, EngineStreamEvent, SideMessage, SideSession};
 use tb_js::json::{ValueExt, stringify};
 use tb_js::{AbortController, JsError, Res, Value, json, obj, re};
 use tb_media::message_normalizer::{ChatMode, IncomingMessage, NormalizedBridgeMessage, ResourceDescriptor, normalize_core_message};
@@ -144,7 +147,7 @@ impl Script {
             };
             let decision = match turn.and_then(|turn| turn.on_approval_request.as_ref()) {
                 Some(ask) => match ask(approval).await? {
-                    ApprovalDecision::Deny => obj! { "behavior": "deny" },
+                    ApprovalDecision::Deny | ApprovalDecision::DenyWith(_) => obj! { "behavior": "deny" },
                     ApprovalDecision::Allow { .. } => obj! { "behavior": "allow" },
                 },
                 None => Value::Null,
@@ -166,6 +169,58 @@ impl Script {
             });
         }
         Ok(AdapterResponse { text: rule.str_prop("text").unwrap().to_owned(), ..AdapterResponse::default() })
+    }
+}
+
+/// The Bot, and the side question of a conversation unless that has no session yet.
+struct Bot {
+    script: Rc<Script>,
+    unbound: bool,
+}
+
+#[async_trait(?Send)]
+impl CoreBridge for Bot {
+    async fn handle_authorized_message(&self, turn: TurnInput) -> Res<TurnResponse> {
+        let turns = &self.script;
+        turns.log.borrow_mut().push(entry("turn", [obj! {
+            "chatId": turn.chat_id, "userId": turn.user_id, "chatType": turn.chat_type, "messageThreadId": turn.message_thread_id,
+            "conversationKey": turn.conversation_key, "locale": turn.locale.unwrap().as_str(), "text": turn.text,
+            "workspaceOverride": turn.workspace_override, "sessionIdOverride": turn.session_id_override,
+            "instructions": turn.instructions, "turnInstructions": turn.turn_instructions.is_some(), "abortSignal": turn.abort_signal.is_some(),
+            "onApprovalRequest": turn.on_approval_request.is_some(), "onEngineEvent": turn.on_engine_event.is_some(), "slot": slot(&turns.runtime, &turns.key),
+        }]));
+        turns.answer("owner", &turn.text, Some(&turn)).await.map(Into::into)
+    }
+    async fn open_side_session(&self, input: BridgeOpenSide) -> Res<Rc<dyn SideSession>> {
+        self.script.log.borrow_mut().push(entry(
+            "side",
+            [obj! {
+                "chatId": input.chat_id, "userId": input.user_id, "chatType": input.chat_type, "conversationKey": input.conversation_key,
+                "workspaceOverride": input.workspace_override, "locale": input.locale.unwrap().as_str(), "abortSignal": input.abort_signal.is_some(),
+            }],
+        ));
+        if self.unbound {
+            return Err(JsError::new("no_main_session"));
+        }
+        Ok(Rc::new(Aside(self.script.clone())))
+    }
+}
+
+struct Aside(Rc<Script>);
+
+#[async_trait(?Send)]
+impl SideSession for Aside {
+    fn native_id(&self) -> &str {
+        "side"
+    }
+    async fn send(&self, input: SideMessage) -> Res<AdapterResponse> {
+        self.0.log.borrow_mut().push(entry("asked", [input.text.as_str().into()]));
+        let turn = TurnInput { on_engine_event: Some(input.on_engine_event), ..TurnInput::default() };
+        self.0.answer("side", &input.text, Some(&turn)).await
+    }
+    async fn dispose(&self) -> Res {
+        self.0.log.borrow_mut().push(entry("disposed", []));
+        Ok(())
     }
 }
 
@@ -212,20 +267,7 @@ async fn step(scenario: &Value, step: &Value, index: usize, dir: &str) {
             outcome: Rc::new(move |outcome, detail| outcomes.borrow_mut().push(entry("outcome", [outcome.into(), detail.map_or(Value::Null, Value::from)]))),
         });
     }
-    let turns = script.clone();
-    let bridge = FakeBridge::new(move |turn| {
-        let turns = turns.clone();
-        async move {
-            turns.log.borrow_mut().push(entry("turn", [obj! {
-                "chatId": turn.chat_id, "userId": turn.user_id, "chatType": turn.chat_type, "messageThreadId": turn.message_thread_id,
-                "conversationKey": turn.conversation_key, "locale": turn.locale.unwrap().as_str(), "text": turn.text,
-                "workspaceOverride": turn.workspace_override, "sessionIdOverride": turn.session_id_override,
-                "instructions": turn.instructions, "turnInstructions": turn.turn_instructions.is_some(), "abortSignal": turn.abort_signal.is_some(),
-                "onApprovalRequest": turn.on_approval_request.is_some(), "onEngineEvent": turn.on_engine_event.is_some(), "slot": slot(&turns.runtime, &turns.key),
-            }]));
-            turns.answer("owner", &turn.text, Some(&turn)).await.map(Into::into)
-        }
-    });
+    let bridge = Rc::new(Bot { script, unbound: step.get("unbound").is_some() });
     let approvals = log.clone();
     let input = BusCommandInput {
         channel: Rc::new(Surface { log: log.clone(), refuse: scenario.str_prop("refuse").map(str::to_owned), sent: Cell::new(0) }),
@@ -317,6 +359,12 @@ fn stopped_commands_match() {
 #[test]
 fn agent_bus_runs_match() {
     play("agent bus");
+}
+
+/// omp answers `/btw` in the conversation; the other engines answer it elsewhere.
+#[test]
+fn side_questions_match() {
+    play("side questions");
 }
 
 /// Files, tables, refused cards and the notices of background tasks.

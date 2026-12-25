@@ -62,6 +62,8 @@ impl Disk {
 
 #[derive(Clone, Default)]
 pub struct Script {
+    /// A real process for it.
+    pub pid: Option<u32>,
     /// Opt in to sessions shared between processes through real files.
     pub disk: Option<Rc<Disk>>,
     pub models: Option<Vec<Value>>,
@@ -690,7 +692,16 @@ impl FakePi {
                 self.send(json!({ "type": "bash_execution_update", "id": command["id"], "delta": "out\n" }));
                 self.respond(command, json!({ "output": "out\n", "exitCode": 0, "cancelled": false, "truncated": false }));
             }
-            "export_html" => self.respond(command, json!({ "path": command.str_prop("outputPath").unwrap_or("/synthetic/export.html") })),
+            "export_html" => {
+                // As Pi writes it: the whole session as base64 JSON inside the page.
+                let file = command.str_prop("outputPath").unwrap_or("/synthetic/export.html");
+                let session = json!({ "entries": *self.entries.borrow().borrow(), "systemPrompt": "Synthetic" });
+                let page = format!("<html><script id=\"session-data\" type=\"application/json\">{}</script></html>", tb_js::hash::base64(session.to_string()));
+                if command.str_prop("outputPath").is_some() {
+                    std::fs::write(file, page).unwrap();
+                }
+                self.respond(command, json!({ "path": file }));
+            }
             "set_steering_mode" => {
                 self.set("steeringMode", command["mode"].clone());
                 self.done(command);
@@ -777,7 +788,9 @@ impl Spawner {
         let spawner = self.clone();
         Rc::new(move |command, args, options| {
             let index = spawner.processes.borrow().len();
-            let pi = FakePi::new(4242 + index as u32, command, args, options, (spawner.script)(index, args));
+            let script = (spawner.script)(index, args);
+            // Above the numbers a system gives out, so nothing done to it reaches a real process.
+            let pi = FakePi::new(script.pid.unwrap_or(1_000_004_242 + index as u32), command, args, options, script);
             spawner.processes.borrow_mut().push(pi.clone());
             Ok(pi.child.child.clone())
         })

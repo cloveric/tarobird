@@ -650,11 +650,12 @@ describe("KimiAcpAdapter", () => {
 
   it.each([
     [-32600, { code: "turn.agent_busy" }, "engine-busy"],
-    [-32600, { code: "session.stale" }, "unknown"],
+    [-32600, { code: "session.occupied" }, "engine-request-rejected", "in use by another Kimi Code on the host"],
+    [-32600, { code: "session.stale" }, "engine-request-rejected", "Send /restart to load the session again"],
     [-32600, "turn.agent_busy", "unknown"],
-    [-32603, { code: "provider.api_error" }, "engine-request-rejected"],
+    [-32603, { code: "provider.api_error" }, "engine-request-rejected", "provider.api_error"],
     [-32603, { code: "provider.rate_limit" }, "engine-rate-limit"],
-  ])("discriminates Kimi native prompt failures (%s %j)", async (code, data, category) => {
+  ])("discriminates Kimi native prompt failures (%s %j)", async (code, data, category, text?: string) => {
     const harness = createHarness();
     const adapter = new KimiAcpAdapter("kimi", adapterOptions(harness));
     try {
@@ -667,7 +668,7 @@ describe("KimiAcpAdapter", () => {
       const message = renderCoreUserFacingError(error, "engine", "en");
       if (category === "engine-busy") expect(message).toMatch(/did not accept|was not accepted/i);
       if (category === "engine-request-rejected") {
-        expect(message).toContain("provider.api_error");
+        expect(message).toContain(text);
         expect(message).not.toMatch(/incomplete|completed actions/i);
       }
       expect(server.prompts).toHaveLength(1);
@@ -769,6 +770,36 @@ describe("KimiAcpAdapter", () => {
       await waitFor(() => events.some((event) => event.type === "assistant_text"));
       server.respondPrompt();
       await expect(turn).resolves.toMatchObject({ text: "Confirmed before result" });
+    } finally {
+      await adapter.destroy();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the name of a tool that Kimi started before the hook of its own turn arrived", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "kimi-late-hook-")), workspace = path.join(root, "work");
+    await mkdir(workspace);
+    const harness = createHarness((server) => { server.agentVersion = "2.10.1"; });
+    const adapter = new KimiAcpAdapter("kimi", { ...adapterOptions(harness), workspacePath: workspace, engineHomePath: root, hookRelayEnabled: true });
+    const events: EngineStreamEvent[] = [];
+    try {
+      const turn = adapter.sendUserMessage("tarobot-late-turn-hook", { text: "run it", files: [], onEngineEvent(event) { events.push(event); } });
+      void turn.catch(() => undefined);
+      await waitFor(() => harness.children[0]?.server.prompts.length === 1);
+      const server = harness.children[0].server;
+      const prompt = promptText(server), key = createHash("sha256").update(workspace).digest("hex").slice(0, 12);
+      const wireDirectory = path.join(root, "sessions", `wd_work_${key}`, "session_kimi-session-1", "agents", "main");
+      await mkdir(wireDirectory, { recursive: true });
+      await writeFile(path.join(wireDirectory, "wire.jsonl"), JSON.stringify({ agentId: "main", type: "turn.prompt", time: Date.now(), turnId: 1, origin: { kind: "user" }, input: [{ type: "text", text: prompt }] }) + "\n");
+      server.sendUpdate({ sessionUpdate: "tool_call", toolCallId: "1:call", title: "Bash", kind: "execute", status: "pending", content: [{ type: "content", content: { type: "text", text: "{\"command\":\"echo one\"}" } }] });
+      await waitFor(() => events.some((event) => event.type === "tool_use"));
+      await postKimiHook(harness, { hook_event_name: "TurnStarted", turn_id: 1, origin_kind: "user", prompt });
+      server.sendUpdate({ sessionUpdate: "tool_call_update", toolCallId: "1:call", status: "completed", rawOutput: "one" });
+      server.sendUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "done" } });
+      server.respondPrompt();
+      await expect(turn).resolves.toMatchObject({ text: "done" });
+      expect(events.filter((event) => event.type === "tool_use" || event.type === "tool_result").map((event) => [event.type, event.toolName]))
+        .toEqual([["tool_use", "Bash"], ["tool_result", "Bash"]]);
     } finally {
       await adapter.destroy();
       await rm(root, { recursive: true, force: true });
@@ -1022,7 +1053,8 @@ describe("KimiAcpAdapter", () => {
     }
   });
 
-  it("kills unreleased ACP terminals when their worker is destroyed", async () => {
+  // Kimi runs its commands in our terminals, so they are ours to end.
+  it.each(["is destroyed", "dies"])("kills unreleased ACP terminals when their worker %s", async (end) => {
     const harness = createHarness();
     let terminalPid: number | undefined;
     const adapter = new KimiAcpAdapter("kimi", {
@@ -1076,7 +1108,8 @@ describe("KimiAcpAdapter", () => {
       server.respondPrompt();
       await expect(turn).resolves.toMatchObject({ text: "Kimi completed the request." });
       expect(await adapter.listRestartTasks("kimi-session-1")).toEqual([expect.objectContaining({ label: "Kimi terminal" })]);
-      await adapter.destroy();
+      if (end === "dies") harness.children[0].close(null, "SIGKILL");
+      else await adapter.destroy();
       expect(harness.killedPids).toContain(terminalPid);
       expect(await waitForProcessExit(terminalPid!)).toBe(true);
     } finally {

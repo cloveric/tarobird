@@ -6,7 +6,7 @@ use tb_engine_api::PiLiveSession;
 use tb_js::json::{Map, Value, ValueExt, json, stringify};
 use tb_js::string::trim;
 use tb_js::time::{now_iso, now_ms};
-use tb_js::{Res, fs, obj, path};
+use tb_js::{Res, fs, hash, obj, path};
 
 use super::choices::Choice;
 use super::events::{UiSource, warning};
@@ -21,8 +21,11 @@ use crate::pi_native_types::{
 };
 use crate::pi_rpc_client::{PiRequestOptions, Unsubscribe};
 use crate::pi_rpc_protocol::{PiModelRef, pi_clip};
-use crate::pi_turn_mapper::{build_pi_prompt, pi_native_tree, pi_skipped_images_notice, pi_usage_cost_breakdown, pi_user_entry_text};
+use crate::pi_turn_mapper::{
+    build_pi_prompt, pi_entry_as_sent, pi_export_as_sent, pi_native_tree, pi_skipped_images_notice, pi_usage_cost_breakdown, pi_user_entry_text,
+};
 use tb_config::pi_models::encode_pi_model;
+use tb_engine_kit::turn_instructions::without_private_instructions;
 
 pub(super) struct NativeControls {
     pub adapter: Rc<Adapter>,
@@ -145,7 +148,8 @@ impl NativeControls {
                     return Ok(PiReplacedSession { session_id: worker.session_id(), text: String::new(), cancelled: true });
                 }
                 let session_id = adapter.adopt_replacement(&worker, reason, None).await?;
-                Ok(PiReplacedSession { session_id, text: result.str_prop("text").unwrap_or_default().to_owned(), cancelled: false })
+                let text = without_private_instructions(result.str_prop("text").unwrap_or_default()).to_owned();
+                Ok(PiReplacedSession { session_id, text, cancelled: false })
             };
             adapter.exclusive(&worker, operation, replacing).await
         })
@@ -212,8 +216,8 @@ impl PiNativeControls for NativeControls {
     async fn list_fork_points(&self, session_id: &str) -> Res<Vec<(String, String)>> {
         let reply = self.read(session_id, command("get_fork_messages")).await?;
         let points = reply.arr_prop("messages").into_iter().flatten().map(|message| {
-            let text = |key: &str| message.str_prop(key).unwrap_or_default().to_owned();
-            (text("entryId"), text("text"))
+            let text = |key: &str| message.str_prop(key).unwrap_or_default();
+            (text("entryId").to_owned(), without_private_instructions(text("text")).to_owned())
         });
         Ok(points.collect())
     }
@@ -314,7 +318,10 @@ impl PiNativeControls for NativeControls {
                 signal.on_abort(move |_| drop(client.request(command("abort_bash"), PiRequestOptions::default())))
             });
             let request = obj! { "type": "bash", "command": input.command, "excludeFromContext" ?: input.exclude_from_context.then_some(true) };
+            let id = hash::uuid();
+            worker.children.started(&id, false);
             let result = adapter.ask(&worker, request).await;
+            worker.children.finished(&id);
             drop(abort);
             if let Some(off) = off {
                 off.off();
@@ -339,7 +346,13 @@ impl PiNativeControls for NativeControls {
                 fs::mkdir_all(path::dirname(&path::resolve(&[&worker.cwd, output_path])), None).await?;
             }
             let reply = adapter.ask(&worker, obj! { "type": "export_html", "outputPath" ?: output_path }).await?;
-            Ok(reply.str_prop("path").unwrap_or_default().to_owned())
+            let written = reply.str_prop("path").unwrap_or_default();
+            let file = path::resolve(&[&worker.cwd, written]);
+            let page = fs::read_text(&file).await?;
+            if let Some(sent) = pi_export_as_sent(&page).filter(|sent| *sent != page) {
+                fs::write(&file, sent, None, fs::Flag::Replace).await?;
+            }
+            Ok(written.to_owned())
         })
         .await
     }
@@ -446,7 +459,7 @@ impl PiNativeControls for NativeControls {
         let mut text = format!("{}\n", stringify(&header));
         let mut parent = Value::Null;
         for entry in &branch {
-            let mut line: Map<String, Value> = entry.as_object().cloned().unwrap_or_default();
+            let mut line: Map<String, Value> = pi_entry_as_sent((*entry).clone()).as_object().cloned().unwrap_or_default();
             line.insert("parentId".to_owned(), parent);
             parent = entry.prop("id").cloned().unwrap_or_default();
             text.push_str(&stringify(&Value::Object(line)));

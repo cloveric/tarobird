@@ -157,7 +157,7 @@ impl Client {
         let mut endpoint = method.replacen('.', "/", 1);
         let args = match method {
             // `{ sessionId, atSeq? }` -> `{ sessionId }` of a new, independent session. Nothing here repeats it.
-            "session.selectModel" | "session.cancel" | "session.fork" => json!({ "request": input }),
+            "session.selectModel" | "session.cancel" | "job.kill" | "session.fork" => json!({ "request": input }),
             "session.prompt" => {
                 let mut request = Map::from_iter([("requestId".to_owned(), Value::from(tb_js::hash::uuid()))]);
                 if let Value::Object(input) = input {

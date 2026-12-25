@@ -30,6 +30,8 @@ fn refuses_a_gated_turn_without_the_bridge_and_falls_back_to_in_message_instruct
         for part in ["<private_bridge_instructions>", "stable rule", "turn rule"] {
             contains(&prompt, part);
         }
+        let tree = open.native().get_tree(&id).await.unwrap();
+        assert!(tree.nodes.iter().any(|node| node.preview == "hi"));
         assert_eq!(open.native().get_state(&id).await.unwrap().bridge, "unavailable");
     });
 }

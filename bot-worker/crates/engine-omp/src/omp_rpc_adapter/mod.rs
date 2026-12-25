@@ -23,7 +23,7 @@ use tb_js::string::trim;
 use tb_js::timer::{Timer, set_interval};
 use tb_js::{AbortController, AbortSignal, JsError, Promise, Res, Value, json};
 
-use crate::omp_bridge_host::{OmpBridgeEndpoint, OpenOmpBridge, resolve_omp_bridge_extension_path};
+use crate::omp_bridge_host::{OmpBridgeConnection, OmpBridgeEndpoint, OpenOmpBridge, resolve_omp_bridge_extension_path};
 use crate::omp_rpc_client::{KillProcessTreeFn, OmpLaunchSpec};
 use crate::omp_session_store::OmpSessionStore;
 
@@ -72,6 +72,12 @@ const DEFAULT_CANCEL_GRACE_MS: u64 = 5_000;
 const DEFAULT_IDLE_WORKER_TTL_MS: u64 = 15 * 60_000;
 const DEFAULT_IDLE_SWEEP_INTERVAL_MS: u64 = 60_000;
 
+/// omp goes on with a goal by itself only when this setting names RPC hosts. Only the process that works on a goal gets
+/// it: any other that opens a session with an unfinished goal must not start working. The owner's settings stay as they are.
+const OMP_GOAL_CONFIG: &str = "goal:\n  continuationModes: [interactive, rpc]\n";
+const OMP_GOAL_WAIT_MS: u64 = 50;
+const OMP_GOAL_BLOCKED: &str = "This OMP session still has work in the background. Send /goal again when it has finished";
+const OMP_SESSION_IN_USE: &str = "This OMP session is still working in another conversation. Send the message again when it has finished";
 const OMP_FOLDERS_IN_USE: &str = "This OMP session is still working with other project folders. Send the message again when it has finished";
 const OMP_OTHER_WORKSPACE: &str = "OMP session is open in another workspace";
 const OMP_TURN_IN_FLIGHT: &str = "omp session already has an in-flight turn";
@@ -246,6 +252,13 @@ impl OmpRpcAdapter {
             .borrow()
             .iter()
             .any(|command| command.name.to_lowercase() == lower || command.aliases.iter().any(|alias| alias.to_lowercase() == lower))
+    }
+
+    /// omp neither lists nor refuses the commands of its terminal here: the model would get them as text and claim to have run them.
+    async fn needs_terminal(&self, worker: &Worker, name: &str) -> bool {
+        let Some(bridge) = worker.bridge().filter(OmpBridgeConnection::is_open) else { return false };
+        let names = worker.terminal_commands.borrow_mut().get_or_insert_with(|| bridge.terminal_commands()).clone();
+        names.await.is_ok_and(|names| names.contains(&name.to_lowercase()))
     }
 
     pub fn destroy(&self) -> Promise<()> {

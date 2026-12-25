@@ -128,7 +128,7 @@ pub fn render_core_resume_scan_card(input: &ResumeScanCardInput) -> Value {
     let locale = input.locale;
     let (title, empty) = resume_labels(input.kind);
     let title = host_t!(locale, title);
-    let hint = host_t!(locale, if input.sessions.is_empty() { empty } else { "选择一个历史会话，当前飞书会话会绑定到这段上下文。" });
+    let hint = host_t!(locale, if input.sessions.is_empty() { empty } else { "选择一个历史会话，当前会话会绑定到这段上下文。" });
     let mut elements = vec![markdown(format!("**{title}**\n{hint}"))];
     let now = time::now_ms();
     for (index, session) in input.sessions.iter().enumerate() {

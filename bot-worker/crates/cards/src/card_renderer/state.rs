@@ -1,5 +1,6 @@
 //! What a run has produced so far, and how engine events change it.
 use std::cell::{OnceCell, RefCell};
+use std::collections::HashSet;
 use std::ops::Range;
 use std::ptr;
 use std::rc::Rc;
@@ -104,6 +105,13 @@ impl CoreToolEntry {
 
     pub fn status(&self) -> ToolStatus {
         self.status
+    }
+
+    /// Ends the call when it is one of these and still runs.
+    pub fn finish_if_among(&mut self, calls: &HashSet<String>) {
+        if self.status == ToolStatus::Running && self.tool_use_id.as_ref().is_some_and(|id| calls.contains(id)) {
+            self.status = ToolStatus::Done;
+        }
     }
 
     pub(super) fn summary(&self) -> &str {

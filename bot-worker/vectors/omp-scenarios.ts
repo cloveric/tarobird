@@ -42,6 +42,7 @@ export interface Input {
   decisions?: Decision[];
   /** No engine events wanted. */
   quiet?: true;
+  workspaceOverride?: string;
 }
 
 export type Step =
@@ -62,8 +63,10 @@ export type Step =
 
 export interface Scenario {
   name: string;
-  /** Uses the real approval bridge; the process connects to it at its start. */
-  bridge?: true;
+  /** Uses the real approval bridge; the process connects to it at its start. A list: the commands of its terminal. */
+  bridge?: true | string[];
+  /** Each process reports the file it opened; like omp, it moves on to a copy when another process has that file open. */
+  files?: true;
   options?: { inactivityTimeoutMs?: number; cancelGraceMs?: number; carriesHostDirectives?: string };
   config?: Json;
   state?: { [key: string]: Json };
@@ -237,6 +240,10 @@ add({ name: "an error after an answer", script: { prompt: { data: {}, after: [st
 add({ name: "aborted by OMP itself", script: { prompt: { data: {}, after: [started, delta("Partial"), done({ status: "aborted" })] } }, steps: turn("a") });
 add({ name: "tokens used before an error", script: { prompt: { data: {}, after: [started, assistant("Part", { usage: { inputTokens: 7, outputTokens: 3, cachedTokens: 2, costUsd: 0.5 } }), done({ status: "error", error: { message: "late" } })] } }, steps: turn("a") });
 add({ name: "a refused prompt", script: { prompt: { error: ["No model configured", "no_model"] } }, steps: [...turn("a"), ...turn("b")] });
+// omp answers /fresh itself, resets the session and with it the prompt that carried the command.
+const reset: Reaction = { data: {}, after: [{ type: "command_output", text: "Fresh provider session started (0 provider states pruned)." }, done({ status: "aborted" })] };
+add({ name: "a command that resets the session", script: { get_available_commands: { data: { commands: [{ name: "fresh", source: "builtin" }] } }, prompt: [reset, answers(assistant("Done")), { data: {}, after: [done({ status: "aborted" })] }] }, steps: [...turn("a", { text: "/fresh" }), ...turn("b"), ...turn("c", { text: "/fresh" })] });
+add({ name: "a command that is stopped", script: { prompt: { data: {}, after: [{ type: "command_output", text: "Working" }] }, abort_and_restore_queue: { data: {}, after: [done({ status: "aborted" })] } }, steps: [...open("a", { text: "/dump" }), pause(), { do: "abort", as: "a" }, { do: "await", as: "a" }] });
 add({ name: "settled before the result", script: { prompt: { data: {}, after: [started, assistant("Early"), { type: "session_settled" }, done({ sessionSettled: false }), { type: "session_settled" }] } }, steps: turn("a") });
 add({ name: "a result for another prompt", script: { prompt: { data: {}, after: [started, done({ id: "other", status: "error" }), assistant("Mine"), done()] } }, steps: turn("a") });
 add({ name: "a result without an id", script: { prompt: { data: {}, after: [started, assistant("Mine"), { type: "prompt_result", agentInvoked: true, status: "completed", sessionSettled: true }] } }, steps: turn("a") });
@@ -271,7 +278,14 @@ add({
   script: { prompt: [{ data: {}, after: [started, { type: "available_commands_update", commands: [{ name: "late", source: "skill", description: "New" }] }, assistant("Done"), done()] }, answers(assistant("Done"))] },
   steps: [...turn("a"), ...turn("b", { text: "/late x", authoredText: "/late x" }), call("advertised", "advertisedCommands")],
 });
-add({ name: "commands cannot be read", script: { get_available_commands: { error: ["busy"] }, prompt: answers(assistant("Done")) }, steps: [...turn("a", { text: "/plan x", authoredText: "/plan x" })] });
+const catalog = (...names: string[]): Reaction => ({ data: { commands: names.map(name => ({ name, source: "file" })) } });
+add({
+  name: "commands of OMP's own terminal", bridge: ["fork", "quit", "q"], script: { get_available_commands: [...Array(5).fill(catalog("review")), catalog("review", "fork")], prompt: answers(assistant("Done")) },
+  steps: [...turn("a"), ...turn("en", { text: "/fork", authoredText: "/fork", locale: "en" }), ...turn("zh", { text: "/fork", authoredText: "/fork", locale: "zh" }), ...turn("alias", { text: "/Q now", authoredText: "/Q now", locale: "ja" }),
+    ...turn("text of a Bot", { text: "/fork" }), ...turn("unknown", { text: "/unknown", authoredText: "/unknown" }), ...turn("a command of the person", { text: "[private]\n/fork this", authoredText: "/fork this" })],
+});
+add({ name: "a bridge that cannot tell the commands of the terminal", bridge: true, script: { prompt: answers(assistant("Done")) }, steps: [...turn("a", { text: "/fork", authoredText: "/fork" })] });
+add({ name: "commands cannot be read", script: { get_available_commands: { error: ["busy"] }, prompt: answers(assistant("Done")) }, steps: [...turn("a", { text: "/plan x", authoredText: "/plan x" }), ...turn("b", { text: "/other", authoredText: "/other" })] });
 for (const [name, compact] of Object.entries({
   "with a summary": { before: [{ type: "manual_compaction_start" }, { type: "manual_compaction_end" }], data: { summary: "Short version" } },
   "without a summary": { data: {} }, "without data": { empty: true }, "refused": { error: ["Compaction failed", "x"] }, "of nothing": { error: ["Nothing to compact (session too small)"] }, "already done": { error: ["Already compacted"] },
@@ -332,7 +346,7 @@ add({
   steps: [...open("a"), { do: "hang-up" }, pause(30), ...finish("a"), ...turn("b"), { do: "config", value: config() }, ...reopen("c", 2), ...finish("c")],
 });
 add({
-  name: "approvals of a watched goal", bridge: true, config: normal, script: { goal: { data: { goal: { objective: "Ship", status: "active" } } } },
+  name: "approvals of a watched goal", bridge: true, config: normal, state: { isSettled: false }, script: { goal: [{ data: { goal: null } }, { data: { goal: { objective: "Ship", status: "active" } } }] },
   steps: [{ do: "call", as: "w", method: "watchThreadGoal", args: ["s", { objective: "Ship", decisions: [{ allow: true }, { wait: true }] }], wait: false }, { do: "until", kind: "goal", count: 3 }, pause(30), tool("allowed", "bash"), tool("stopped", "bash", "builtin", 1, false), pause(), { do: "abort", as: "w" }, { do: "await", as: "w" }, { do: "await", as: "stopped" }, tool("late", "bash")],
 });
 add({ name: "a start that OMP cancels", script: { open_session: { data: { cancelled: true } } }, steps: turn("a") });
@@ -397,7 +411,12 @@ ask("fields and positions", { fields }, "form", [
   allow(selections({ options: [1] }, { options: [0, 2], text: " d " }, { text: " 42 " }, { text: "note " }, { text: "XL" }, { text: "" }, { options: [0] })),
   allow(selections({ options: [7] }, null, { text: "many" }, null, { options: [1] })), allow({ answers: { Env: "Prod", tags: "a, z", count: "1e3", notes: " keep ", size: "M", free: "f", auto: "x" } }), allow({ answers: { Env: "p", tags: "", count: "", size: "other" } }), allow({ answers: { count: "0x10" } }), allow({ answers: { count: "Infinity" } }), allow(), deny, fail,
 ]);
-ask("html", { title: "T", html: "<form><fieldset><legend>Place</legend><label><input type=radio name=p value=1> One</label><label><input type=radio name=p value=2> Two</label></fieldset><label for=n>Name</label><input id=n placeholder=who required></form>" }, "form", [allow(selections({ options: [0] }, { text: "Ada" })), allow({ answers: { Place: "Two", Name: "Bob" } })]);
+ask("html", { title: "T", html: "<form><fieldset><legend>Place</legend><label><input type=radio name=p value=1> One</label><label><input type=radio name=p value=2> Two</label></fieldset><label for=n>Name</label><input id=n name=n placeholder=who required></form>" }, "form", [allow(selections({ options: [0] }, { text: "Ada" })), allow({ answers: { Place: "Two", Name: "Bob" } })]);
+ask("a deck, a lone checkbox and a list", { html: "<form><p>Which findings?</p><booldeck yes=Fix><card name=a><p>Leak</p><p>Seen twice</p></card><card name=b><p>Typo</p></card></booldeck><label><input type=checkbox name=t value=run checked> Run the tests</label><select name=s><option value=m>M<option value=l selected>L</select><input type=radio name=n value=1><input type=radio name=n value=2><input name=n></form>" }, "form", [
+  allow(selections({ options: [0] }, { options: [] }, { options: [0] }, { options: [0], text: "XL" }, { options: [1] }, { text: "" })), allow(selections({ options: [1] }, { options: [1] }, { options: [] }, { options: [], text: "XL" }, { options: [], text: "3" }, null)),
+  allow({ answers: { "Which findings?\n\nSeen twice": "Fix", Typo: "No", "Run the tests": "Run the tests", s: "XL" } }),
+]);
+ask("a plan to approve", { title: 'Approve plan "Tidy" and start?\n\n**Tidy**\n1. Read\n2. Write', options: ["Approve and execute", "Refine plan"] }, "select", [allow(selections({ options: [0] })), allow({ answers: { "**Tidy**\n1. Read\n2. Write": "Refine plan" } })]);
 ask("nothing to fill in", { html: "<p>No fields</p>" }, "form", [allow()]);
 ask("unknown", { title: "x" }, "wizard", [allow()]);
 add({
@@ -461,18 +480,29 @@ add({
 add({ name: "changing a goal that is gone", script: { goal: { data: { goal: null } } }, steps: [call("edit", "updateThreadGoal", "s", { objective: "Edited" }), call("clear", "clearThreadGoal", "s")] });
 add({ name: "a goal OMP refuses", script: { goal: { error: ["Goals are off", "goal_disabled"] } }, steps: [call("set", "setThreadGoal", "s", { objective: "x" }), call("get", "getThreadGoal", "s"), call("clear", "clearThreadGoal", "s"), call("watch", "watchThreadGoal", "s", { objective: "x" })] });
 const updated = (data: Record<string, Json>): Frame => ({ type: "goal_updated", ...data });
-for (const mode of [undefined, "replace", "resume", "observe"]) {
+const settled: Frame = { type: "session_settled" };
+/** The answers to `get`, `drop`, `create` and everything after them, while OMP works on the goal. */
+const working = { state: { isSettled: false }, script: { goal: reads({ goal: null }, { goal: null }, { goal: goal() }) } };
+const watch = (as: string, more: Record<string, Json> = {}, commands = 3): Step[] =>
+  [{ do: "call", as, method: "watchThreadGoal", args: ["s", { objective: "Ship", ...more }], wait: false }, { do: "until", kind: "goal", count: commands }, pause(120)];
+for (const [mode, before, commands] of [[undefined, null, 3], ["replace", null, 3], ["resume", goal({ status: "paused" }), 2], ["observe", goal(), 1]] as const) {
   add({
-    name: `watching a goal (${mode ?? "default"})`, script: { goal: { data: { goal: goal(), state: { enabled: true } } } },
-    steps: [{ do: "call", as: "w", method: "watchThreadGoal", args: ["s", { objective: "Ship", tokenBudget: 10, ...(mode ? { mode } : {}) }], wait: false }, { do: "until", kind: "goal" }, pause(120), emit(started, delta("Working"), updated({ goal: goal({ tokensUsed: 5 }) }), updated({ goal: goal({ status: "complete" }) })), { do: "await", as: "w" }],
+    name: `watching a goal (${mode ?? "default"})`, state: { isSettled: false }, script: { goal: reads(...[{ goal: before }, { goal: null }].slice(0, commands - 1), { goal: goal() }) },
+    steps: [...watch("w", { tokenBudget: 10, ...(mode ? { mode } : {}) }, commands), emit(started, delta("Working"), updated({ goal: goal({ tokensUsed: 5 }) }), updated({ goal: goal({ status: "complete" }) }), delta("Done"), assistant("Done"), settled), { do: "await", as: "w" }],
   });
-  add({ name: `watching a goal that cannot go on (${mode ?? "default"})`, script: { goal: { data: { state: { enabled: false, goal: goal(), ...(mode === "resume" ? { reason: "rpc is off" } : {}) } } } }, steps: [{ do: "call", as: "w", method: "watchThreadGoal", args: ["s", { objective: "Ship", ...(mode ? { mode } : {}) }], wait: false }, { do: "until", kind: "goal" }, pause(120), emit(updated({ state: { goal: null } })), { do: "await", as: "w" }] });
+  add({ name: `watching a goal that nothing works on (${mode ?? "default"})`, script: { goal: { data: { goal: goal() } } }, steps: [...watch("w", mode ? { mode } : {}, 1), ...(mode === "observe" ? [emit(updated({ state: { goal: null } }), settled)] : []), { do: "await", as: "w" }] });
 }
+add({ name: "a goal left active by an earlier process", state: { isSettled: false }, script: { goal: { data: { goal: goal() } } }, steps: [...watch("w", {}, 4), emit(updated({ goal: goal({ status: "budget-limited" }) }), settled), { do: "await", as: "w" }] });
+add({ name: "a goal after messages", ...working, steps: [...turn("a"), ...watch("w"), ...turn("during"), emit(updated({ goal: goal({ status: "complete" }) }), settled), { do: "await", as: "w" }, ...turn("after")] });
+add({ name: "a goal during a message", ...working, script: { ...working.script, prompt: accepted }, steps: [...open("a"), { do: "call", as: "w", method: "watchThreadGoal", args: ["s", { objective: "Ship" }], wait: false }, pause(120), emit(assistant("First"), done()), { do: "await", as: "a" }, { do: "until", kind: "goal", count: 3 }, pause(120), emit(updated({ goal: goal({ status: "complete" }) }), settled), { do: "await", as: "w" }] });
+add({ name: "a goal while a subagent works", ...working, script: { ...working.script, prompt: answers({ type: "subagent_lifecycle", payload: { id: "sub-1", agent: "task", status: "started", index: 0 } }, assistant("Done")) }, steps: [...turn("a"), call("w", "watchThreadGoal", "s", { objective: "Ship" })] });
+add({ name: "a goal without more progress", ...working, script: { goal: reads({ goal: null }, { goal: null }, { goal: goal() }, { goal: goal({ status: "paused" }) }) }, steps: [...watch("w"), emit(started, assistant("No more ideas"), settled), { do: "await", as: "w" }] });
+add({ name: "a goal that the model fails", ...working, steps: [...watch("w"), emit(started, assistant("", { stopReason: "error", errorMessage: "402 Insufficient balance" }), settled), { do: "await", as: "w" }] });
 add({ name: "watching a goal that is over", script: { goal: { data: { goal: goal({ status: "complete" }) } } }, steps: [call("w", "watchThreadGoal", "s", { objective: "Ship" })] });
-add({ name: "a watch that is stopped", script: { goal: { data: { goal: goal() } }, abort_and_restore_queue: { error: ["unknown"] } }, steps: [{ do: "call", as: "w", method: "watchThreadGoal", args: ["s", { objective: "Ship" }], wait: false }, { do: "until", kind: "goal" }, pause(120), { do: "abort", as: "w" }, { do: "await", as: "w" }, pause()] });
-add({ name: "a watch that is cleared", script: { goal: { data: { goal: goal() } } }, steps: [{ do: "call", as: "w", method: "watchThreadGoal", args: ["s", { objective: "Ship" }], wait: false }, { do: "until", kind: "goal" }, pause(120), call("busy", "getHistoryState", "s"), call("clear", "clearThreadGoal", "s"), { do: "await", as: "w" }] });
-add({ name: "dialogs of a watched goal", script: { goal: { data: { goal: goal() } } }, steps: [{ do: "call", as: "w", method: "watchThreadGoal", args: ["s", { objective: "Ship", decisions: [{ allow: true }, { wait: true }] }], wait: false }, { do: "until", kind: "goal" }, pause(120), emit(dialog("c", "confirm", { title: "Go?" })), pause(), emit(dialog("i", "input", { title: "T" })), pause(), emit(updated({ goal: null })), { do: "await", as: "w" }, pause()] });
-add({ name: "the process ends during a watch", script: { goal: { data: { goal: goal() } } }, steps: [{ do: "call", as: "w", method: "watchThreadGoal", args: ["s", { objective: "Ship" }], wait: false }, { do: "until", kind: "goal" }, pause(120), { do: "emit", frames: [{ type: "$exit" }] }, { do: "await", as: "w" }] });
+add({ name: "a watch that is stopped", ...working, script: { ...working.script, abort_and_restore_queue: { error: ["unknown"] } }, steps: [...watch("w"), { do: "abort", as: "w" }, { do: "await", as: "w" }, pause()] });
+add({ name: "a watch that is cleared", ...working, steps: [...watch("w"), call("busy", "getHistoryState", "s"), call("clear", "clearThreadGoal", "s"), { do: "await", as: "w" }] });
+add({ name: "dialogs of a watched goal", ...working, steps: [...watch("w", { decisions: [{ allow: true }, { wait: true }] }), emit(dialog("c", "confirm", { title: "Go?" })), pause(), emit(dialog("i", "input", { title: "T" })), pause(), emit(updated({ goal: null }), settled), { do: "await", as: "w" }, pause()] });
+add({ name: "the process ends during a watch", ...working, steps: [...watch("w"), { do: "emit", frames: [{ type: "$exit" }] }, { do: "await", as: "w" }] });
 
 // History.
 const entry = (id: string, parentId: string | null, role?: string, text?: string): Json => ({ id, parentId, type: role ? "message" : "marker", ...(role ? { message: { role, content: text ?? id } } : {}) });
@@ -521,10 +551,29 @@ add({
   steps: [
     { do: "file", name: "omp/sessions/own/a.jsonl", content: '{"type":"session","id":"own-1","cwd":"$dir"}\n{"type":"session_info","name":" First "}\n{"type":"session_info","name":"Second"}\n' }, { do: "pause", ms: 12 },
     { do: "file", name: "home/.omp/agent/sessions/p/b.jsonl", content: '{"type":"session","id":"native-1","cwd":"$dir/elsewhere","timestamp":"x"}\n{"type":"session_info","name":"  "}\n' }, { do: "pause", ms: 12 },
+    { do: "file", name: "omp/sessions/tarobot-btw-1/a.jsonl", content: '{"type":"session","id":"side-1","cwd":"$dir"}\n' },
     { do: "file", name: "home/.omp/agent/sessions/p/c.jsonl", content: "not json" }, { do: "file", name: "home/.omp/agent/sessions/p/d.txt", content: "{}" },
     call("all", "listExternalSessions"), call("one", "listExternalSessions", { limit: 1 }), call("here", "listExternalSessions", { cwd: "$dir" }), call("elsewhere", "listExternalSessions", { cwd: "$dir/elsewhere" }),
     call("own", "validateExternalSession", "own-1"), call("ownAgain", "validateExternalSession", "own-1"), call("native", "validateExternalSession", "native-1"), call("byDirectory", "validateExternalSession", "own"), call("missing", "validateExternalSession", "zzz"),
     ...turn("resume", {}, "native-1"),
+  ],
+});
+const header = (id: string, cwd = "$dir") => `{"type":"title","v":1,"title":" ${id} "}\n{"type":"session","version":3,"id":"${id}","cwd":"${cwd}"}\n`;
+const adopt = (id: string, workspaceOverride = "$dir"): Step => call(id, "validateExternalSession", id, { workspaceOverride });
+add({
+  name: "a session that an idle conversation holds open", files: true,
+  steps: [{ do: "file", name: "omp/sessions/s/held.jsonl", content: header("held-1") }, ...turn("a"), adopt("held-1"), ...turn("b", {}, "held-1"), ...turn("back")],
+});
+add({
+  name: "a session that a busy conversation holds open", files: true, script: { prompt: [accepted, answers(assistant("Done"))], abort_and_restore_queue: { data: {}, after: [done({ status: "aborted" })] } },
+  steps: [{ do: "file", name: "omp/sessions/s/held.jsonl", content: header("held-1") }, ...open("a"), adopt("held-1"), ...turn("b", {}, "held-1"), { do: "abort", as: "a" }, { do: "await", as: "a" }, ...turn("c", {}, "held-1")],
+});
+add({
+  name: "a session of another folder", files: true,
+  steps: [
+    { do: "file", name: "home/.omp/agent/sessions/p/a.jsonl", content: header("far-1", "$dir/far") }, { do: "file", name: "far/note.txt", content: "x" },
+    call("listed", "listExternalSessions", { limit: 20 }), adopt("far-1"), adopt("far-1", "$dir/near"),
+    { do: "send", as: "b", session: "far-1", input: { text: "Synthetic request", workspaceOverride: "$dir/far" } }, { do: "await", as: "b" },
   ],
 });
 add({ name: "speed without a session", steps: [call("none", "getSpeedState", null, {}), call("set", "setSpeedState", null, { conversationKey: "k", tier: "flex" }), call("get", "getSpeedState", null, { conversationKey: "k" }), ...turn("a", { conversationKey: "k" }), call("live", "getSpeedState", "s", { conversationKey: "k" }), call("follow", "setSpeedState", "s", { conversationKey: "k", tier: "" }), call("odd", "setSpeedState", null, { tier: "priority" })] });

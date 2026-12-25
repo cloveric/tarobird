@@ -34,7 +34,7 @@ class FakeGateway extends EventEmitter implements DeepSeekHarnessGateway {
   async close(): Promise<void> {}
   async pauseGoalForBudget(input: any) { return await this.request("native.pauseGoalForBudget", input) as any; }
   async steerPrompt(input: any) { return await this.request("native.steerPrompt", input) as any; }
-  async cancelPrompt(sessionId: string, sourceRpcId: string) { return await this.request("native.cancelPrompt", { sessionId, sourceRpcId }) as any; }
+  async cancelPrompt(sessionId: string, sourceRpcId: string, keepGoal: boolean) { return await this.request("native.cancelPrompt", { sessionId, sourceRpcId, keepGoal }) as any; }
   lastPromptId(sessionId: string): string | undefined {
     return this.calls.filter((call) => call.method === "session.prompt" && call.payload.sessionId === sessionId && call.payload.mode === "queue").at(-1)?.payload.requestId;
   }

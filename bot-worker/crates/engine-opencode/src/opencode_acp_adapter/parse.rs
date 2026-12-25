@@ -3,6 +3,7 @@
 use tb_engine_api::{AdapterUsage, FileChange, HistoryRejection, PlanStatus, ToolResult};
 use tb_engine_kit::Env;
 use tb_engine_kit::acp_connection::{REQUEST_ERROR, request_error_code};
+use tb_engine_kit::opencode_config::opencode_config_rules;
 use tb_engine_kit::recorded_diff::{RECORDED_DIFF_MAX_CHARS, unified_patch_from_texts};
 use tb_js::json::{Map, ValueExt};
 use tb_js::string::{head16, len16, trim};
@@ -47,15 +48,47 @@ pub fn resolve_default_opencode_mcp_servers_with(env: &Env, resolve_invocation: 
     vec![json!({ "name": "cctb_search", "command": invocation.command, "args": invocation.args, "env": variables })]
 }
 
-pub fn build_opencode_config_content(permission: Permission, existing_raw: Option<&str>) -> String {
+/// Our policy comes after the rules of the user's files and lifts them all. So
+/// the files' rules follow it once more from their first `deny` on, and what
+/// they do not deny gets the answer of our policy.
+fn denied_rules(rules: &[Value], policy: &Map<String, Value>) -> Vec<Value> {
+    let denies = |rule: &Value| rule.str_prop("effect") == Some("deny");
+    let first = rules.iter().position(denies).unwrap_or(rules.len());
+    let mut denied = Vec::new();
+    for rule in &rules[first..] {
+        if denies(rule) {
+            denied.push(rule.clone());
+            continue;
+        }
+        let own = rule.str_prop("action").unwrap_or_default();
+        let actions = policy.keys().map(String::as_str).filter(|action| *action != "*" && *action != own && covers(own.as_bytes(), action.as_bytes()));
+        for action in [own].into_iter().chain(actions) {
+            denied.push(json!({ "action": action, "resource": rule.prop("resource"), "effect": policy.get(action).unwrap_or(&policy["*"]) }));
+        }
+    }
+    denied
+}
+
+/// Whether an action pattern with `*` and `?` fits an action.
+fn covers(pattern: &[u8], action: &[u8]) -> bool {
+    match pattern {
+        [] => action.is_empty(),
+        [b'*', rest @ ..] => (0..=action.len()).any(|at| covers(rest, &action[at..])),
+        [first, rest @ ..] => action.split_first().is_some_and(|(own, after)| (*first == b'?' || first == own) && covers(rest, after)),
+    }
+}
+
+pub fn build_opencode_config_content(permission: Permission, existing_raw: Option<&str>, file_rules: Vec<Value>) -> String {
     // Malformed inherited OPENCODE_CONFIG_CONTENT: start from clean object so permissions stay enforced.
     let parsed = existing_raw.filter(|raw| !trim(raw).is_empty()).and_then(|raw| tb_js::json::parse(raw).ok());
     let mut base = match parsed {
         Some(Value::Object(fields)) => fields,
         _ => Map::new(),
     };
+    let mut rules = file_rules;
+    rules.extend(opencode_config_rules(&Value::Object(base.clone())));
     let policy = match permission {
-        Permission::Mode(ApprovalMode::Bypass) => json!("allow"),
+        Permission::Mode(ApprovalMode::Bypass) => json!({ "*": "allow" }),
         Permission::ReadOnly => json!({ "*": "deny", "read": "allow", "glob": "allow", "grep": "allow", "list": "allow" }),
         Permission::Mode(_) => json!({
             "*": "ask",
@@ -68,7 +101,14 @@ pub fn build_opencode_config_content(permission: Permission, existing_raw: Optio
             "todoread": "allow",
         }),
     };
-    base.insert("permission".to_owned(), policy);
+    let denied = denied_rules(&rules, policy.as_object().expect("an object"));
+    let bypass = permission == Permission::Mode(ApprovalMode::Bypass);
+    base.insert("permission".to_owned(), if bypass { json!("allow") } else { policy });
+    base.shift_remove("permissions");
+    if !denied.is_empty() {
+        // OpenCode reads `permissions` after `permission`.
+        base.insert("permissions".to_owned(), Value::Array(denied));
+    }
     tb_js::json::stringify(&Value::Object(base))
 }
 
@@ -328,6 +368,24 @@ pub fn map_child_terminal_status(status: Option<&str>) -> Option<SubagentStatus>
     }
 }
 
+/// The files a finished tool call has changed, for the run's recorded changes.
+pub fn tool_changes(tool: &ToolState, output: Option<&str>) -> Vec<FileChange> {
+    let patch = |old: Option<&str>, new: &str| unified_patch_from_texts(old, new, RECORDED_DIFF_MAX_CHARS).filter(|patch| !patch.is_empty());
+    let changes = tool.diffs.iter().filter_map(|diff| Some(FileChange { path: diff.path.clone(), diff: patch(diff.old_text.as_deref(), &diff.new_text)? }));
+    let changes: Vec<FileChange> = changes.collect();
+    if !changes.is_empty() || tool.status != "completed" || tool.name != "write" {
+        return changes;
+    }
+    // OpenCode sends no diff for its `write`, it only says whether the file was there before.
+    let Some(written) = re!("^(Created|Wrote) file successfully: ").exec(output.unwrap_or_default()) else { return changes };
+    let of_input = |key: &str| tool.raw_input.as_ref().and_then(|input| input.str_prop(key));
+    let path = tool.location_path.as_deref().or_else(|| of_input("path").map(trim)).filter(|path| !path.is_empty());
+    let Some(path) = path else { return changes };
+    // What an overwritten file contained is not known: it is listed without its lines.
+    let content = of_input("content").filter(|_| written.at(1) == "Created");
+    vec![FileChange { path: path.to_owned(), diff: content.and_then(|content| patch(None, content)).unwrap_or_default() }]
+}
+
 /// The `tool_result` of a finished tool call, without its session.
 pub fn extract_tool_result_payload(id: &str, tool: &ToolState, update: &Value) -> ToolResult {
     let raw_output = update.prop("rawOutput").filter(|output| output.is_object());
@@ -335,15 +393,8 @@ pub fn extract_tool_result_payload(id: &str, tool: &ToolState, update: &Value) -
     let exit_code =
         metadata.and_then(|metadata| metadata.f64_prop("exit").or_else(|| metadata.f64_prop("exitCode"))).or_else(|| raw_output?.f64_prop("exitCode"));
     let truncated = [metadata, raw_output].iter().any(|part| part.is_some_and(|part| part.bool_prop("truncated") == Some(true)));
-    let changes: Vec<FileChange> = tool
-        .diffs
-        .iter()
-        .filter_map(|diff| {
-            let patch = unified_patch_from_texts(diff.old_text.as_deref(), &diff.new_text, RECORDED_DIFF_MAX_CHARS)?;
-            (!patch.is_empty()).then(|| FileChange { path: diff.path.clone(), diff: patch })
-        })
-        .collect();
     let output = tool.last_output.clone().or_else(|| raw_output?.str_prop("output").map(str::to_owned));
+    let changes = tool_changes(tool, output.as_deref());
     ToolResult {
         exit_code: exit_code.map(|code| code as i64),
         truncated,

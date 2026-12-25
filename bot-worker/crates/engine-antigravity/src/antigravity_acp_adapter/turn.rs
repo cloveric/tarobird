@@ -204,6 +204,7 @@ impl Adapter {
             requested_session_id: requested_session_id.to_owned(),
             prompts: RefCell::default(),
             text: RefCell::default(),
+            message_id: Field::default(),
             usage: Field::default(),
             tool_seen: Cell::new(false),
             saw_activity: Cell::new(false),
@@ -249,7 +250,7 @@ impl Adapter {
         let session_id = worker.session_id.get();
         if let Some(command) = parse_swarm_command(&input.text).filter(|command| !command.task.is_empty()) {
             if let Some(session_id) = &session_id {
-                self.ended_swarm_sessions.borrow_mut().remove(session_id);
+                self.note_ended_swarm(session_id, None, true);
             }
             worker.swarm_file_cache.take();
             let now = self.now();
@@ -449,6 +450,9 @@ impl Adapter {
         if worker.is_turn(turn) {
             worker.turn.set(None);
         }
+        if turn.stop_requested.get() {
+            worker.stopped_message_id.set(turn.message_id.get());
+        }
         for tool in worker.tools.borrow().values() {
             let mut tool = tool.borrow_mut();
             if tool.started_by(turn) && tool.status.is_open() {
@@ -497,7 +501,7 @@ impl Adapter {
         self.sync_swarm_from_files_sync(worker);
         let swarm_known_active = worker.swarm_is_running();
         if swarm_known_active {
-            self.mark_swarm_ended(worker, SwarmEnd::Stopped);
+            self.mark_swarm_ended(worker, SwarmEnd::Stopped, kill_options.is_some());
             self.clear_swarm_ceiling_timer(worker);
             worker.clear_wake();
         }
@@ -531,12 +535,12 @@ impl Adapter {
         let worker = &turn.worker;
         let is_leaving = || worker.removed.get() || worker.closing.is_some();
         let Some(session_id) = worker.session_id.get().filter(|_| !is_leaving() && !worker.swarm_has_ended()) else { return };
-        let files = read_swarm_board_files(&self.brain_dir, &session_id).await;
+        let files = read_swarm_board_files(&self.brain_dir, &session_id, worker.started_at).await;
         let files = self.sync_swarm_from_file_result(worker, Rc::new(files));
         if !files.active || is_leaving() || !turn.stop_requested.get() {
             return;
         }
-        self.note_ended_swarm(&session_id, SwarmEnd::Stopped);
+        self.note_ended_swarm(&session_id, Some(SwarmEnd::Stopped), kill_options.is_some());
         let now = self.now();
         let state = AcpSwarmState {
             stopped_by_user: true,
@@ -569,7 +573,7 @@ impl Adapter {
             return;
         }
         if worker.swarm_is_running() {
-            self.mark_swarm_ended(worker, SwarmEnd::Timeout);
+            self.mark_swarm_ended(worker, SwarmEnd::Timeout, true);
             self.clear_swarm_ceiling_timer(worker);
         }
         let error = JsError::new(format!("Antigravity ACP turn timed out after {} minutes", timeout_minutes(limit)));
@@ -654,7 +658,7 @@ impl Adapter {
         }
         if worker.swarm_is_running() {
             let exceeded_swarm_cap = self.expired_swarm(worker, self.now()).is_some();
-            self.mark_swarm_ended(worker, SwarmEnd::Timeout);
+            self.mark_swarm_ended(worker, SwarmEnd::Timeout, true);
             self.clear_swarm_ceiling_timer(worker);
             if exceeded_swarm_cap {
                 let error = JsError::new(format!("Antigravity ACP swarm timed out after {} minutes", timeout_minutes(self.swarm_max_duration_ms)));

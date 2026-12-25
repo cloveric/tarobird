@@ -258,9 +258,9 @@ fn claims_a_one_shot_once_and_releases_or_completes_it() {
             outcome => panic!("{outcome:?}"),
         };
         let claim = claimed.run_once_execution.clone().unwrap();
-        assert!(
-            !claimed.enabled && claim.status == RunOnceStatus::Started && claim.pid == os::pid() && claim.boot_id.is_some() && claim.process_birth.is_some()
-        );
+        assert!(!claimed.enabled && claim.status == RunOnceStatus::Started && claim.pid == os::pid() && claim.process_birth.is_some());
+        // Windows has no boot id; there the start of the process tells them apart.
+        assert_eq!(claim.boot_id.is_some(), cfg!(unix));
         // A live owner keeps its claim.
         assert!(other.recover_run_once_executions().await.unwrap().is_empty());
         store.release_unstarted_run_once(&job.id, "other", &claimed.updated_at).await.unwrap();
@@ -294,6 +294,7 @@ fn recovers_a_dead_owner_as_unconfirmed() {
         for (name, change) in [
             ("absent", &(|claim: &mut Value| claim["pid"] = dead_pid().into()) as &dyn Fn(&mut Value)),
             ("reused pid", &|claim: &mut Value| claim["processBirth"] = "darwin:1".into()),
+            #[cfg(unix)]
             ("other boot", &|claim: &mut Value| claim["bootId"] = "darwin:00000000-0000-4000-8000-000000000000".into()),
         ] {
             let job = store.add(one_shot()).await.unwrap();

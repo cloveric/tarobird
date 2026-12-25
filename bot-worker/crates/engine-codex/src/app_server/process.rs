@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use tb_engine_api::{SpeedTier, UserMessageInput, errors};
 use tb_engine_kit::command_invocation::build_command_invocation;
+use tb_engine_kit::engine_children::EngineChildren;
 use tb_engine_kit::{ChildProcess, KillOptions, Platform, Signal, SpawnOptions, Utf8Decoder, kill_process_tree};
 use tb_js::json::{ValueExt, stringify};
 use tb_js::string::{len16, trim};
@@ -225,6 +226,8 @@ impl CodexAppServerAdapter {
         *self.child.borrow_mut() = Some(child.clone());
         let generation = self.child_generation.get() + 1;
         self.child_generation.set(generation);
+        let engine_children = EngineChildren::new(child.pid());
+        *self.engine_children.borrow_mut() = Some(engine_children.clone());
         *self.search_plan.borrow_mut() = search_plan.map(|plan| (generation, plan));
         self.search_thread_config.borrow_mut().clear();
         let stdout_decoder = Rc::new(RefCell::new(Utf8Decoder::new()));
@@ -259,9 +262,11 @@ impl CodexAppServerAdapter {
             }
         });
         child.stdin().on_error({
-            let current = current.clone();
+            let (current, engine_children) = (current.clone(), engine_children.clone());
             move |error| {
                 let Some(this) = current() else { return };
+                // The write that failed may be the first sign that Codex is gone.
+                engine_children.end(true);
                 this.fail_all_pending(this.with_diagnostics(error.message(), None));
                 this.terminate_child();
                 this.reset_child_state();
@@ -276,7 +281,10 @@ impl CodexAppServerAdapter {
             }
         });
         child.on_close(move |exit| {
-            let Some(this) = current() else { return };
+            let this = current();
+            // Only a death nobody asked for: one that was ended took its whole tree along.
+            engine_children.end(this.is_some() && exit.code != Some(0));
+            let Some(this) = this else { return };
             let trailing_stdout = stdout_decoder.borrow_mut().end();
             // JSON-RPC is line-delimited, but process exit is also a valid record
             // boundary. Do not lose a final response that omitted its newline.
@@ -385,6 +393,14 @@ impl CodexAppServerAdapter {
         });
     }
 
+    /// Waits for a child that `terminate_child` is ending; without one there is nothing to wait for.
+    pub(crate) async fn child_ended(&self) {
+        let ended = self.child_termination.borrow().clone();
+        if let Some(ended) = ended {
+            let _ = ended.await;
+        }
+    }
+
     pub(super) fn fail_all_pending(&self, error: JsError) {
         let ids: Vec<u64> = self.pending_requests.borrow().keys().copied().collect();
         for id in ids {
@@ -420,6 +436,8 @@ impl CodexAppServerAdapter {
             active.controller.abort();
         }
         self.retired_turn_ids.borrow_mut().clear();
+        self.live_commands.borrow_mut().clear();
+        self.late_children.borrow_mut().clear();
         self.settled_turn_ids.borrow_mut().clear();
         self.revoke_artifact_owners(None, true);
         self.artifact_publications.set(0);

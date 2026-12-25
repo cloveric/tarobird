@@ -463,11 +463,6 @@ pub fn format_subagent_progress(payload: &Value) -> Option<String> {
     trimmed(payload, "task").map(str::to_owned)
 }
 
-/// Whether `/compact` failed only because there was nothing to do.
-pub fn is_omp_compaction_noop(message: &str) -> bool {
-    matches!(message, "Nothing to compact (session too small)" | "Nothing to compact (session too small or already rolled over)" | "Already compacted")
-}
-
 /// The checklist a finished `todo` call left behind.
 pub fn confirmed_omp_todo(result: Option<&Value>) -> Option<Vec<PlanItem>> {
     let result = result?;

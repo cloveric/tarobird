@@ -17,9 +17,12 @@ const requestSchema = z.object({
   questions: z.array(questionSchema).min(1).max(20),
 }).refine((value) => new Set(value.questions.map((q) => q.id)).size === value.questions.length);
 
+/** What the App shows and stores is no place for a secret; Codex learns why it has no answer. */
+const SECRET_NOT_ANSWERED = "[Not answered. The TaroBird App keeps everything typed there in the chat history, so it does not take secret answers. The user was told to answer this question in Codex in a terminal. Do not ask for the secret in this chat.]";
+
 export function normalizeCodexUserInput(value: unknown) {
   const parsed = requestSchema.safeParse(value);
-  if (!parsed.success || parsed.data.questions.some((q) => q.isSecret)) return undefined;
+  if (!parsed.success) return undefined;
   const keys = new Set<string>();
   const questions = parsed.data.questions.map((q) => {
     let key = q.question;
@@ -31,7 +34,7 @@ export function normalizeCodexUserInput(value: unknown) {
     ...parsed.data,
     toolInput: { questions: questions.map((q) => ({
       question: q.answerKey, header: q.header, options: q.options ?? [],
-      multiSelect: false, required: true, allowFreeText: q.isOther || !q.options?.length,
+      multiSelect: false, required: true, allowFreeText: q.isOther || !q.options?.length, ...(q.isSecret ? { secret: true } : {}),
     })) },
     response(decision: EngineApprovalDecision): { answers: Record<string, { answers: string[] }> } {
       if (decision.behavior !== "allow") return { answers: {} };
@@ -39,6 +42,10 @@ export function normalizeCodexUserInput(value: unknown) {
       if (!input.success) return { answers: {} };
       const answers: Record<string, { answers: string[] }> = {};
       for (const q of questions) {
+        if (q.isSecret) {
+          Object.defineProperty(answers, q.id, { value: { answers: [SECRET_NOT_ANSWERED] }, enumerable: true });
+          continue;
+        }
         const answer = Object.hasOwn(input.data.answers, q.answerKey) ? input.data.answers[q.answerKey] : undefined;
         if (!answer || q.options?.length && !q.isOther && !q.options.some((o) => o.label === answer)) return { answers: {} };
         Object.defineProperty(answers, q.id, { value: { answers: [answer] }, enumerable: true });

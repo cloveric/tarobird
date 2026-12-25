@@ -24,7 +24,9 @@ import type {
 } from "./adapter.js";
 import { CodexAppServerAdapter, extractCodexToolItem, type AppServerSpawnCodex } from "./app-server-adapter.js";
 import { appendUniqueSendImageTag, extractGeneratedImagePath, sendImageTag } from "./generated-files.js";
+import { EngineChildren } from "./engine-children.js";
 import { killProcessTree } from "./process-tree.js";
+import { hostT } from "../locales/index.js";
 import { mergeAllowedTurnExtraEnv } from "./turn-env.js";
 import { codexManagedSearchCliOverrides, collectCodexSearchMcpEntries, searchMcpBlocksManaged, type NativeSearchMcpPlanner } from "../runtime/native-search-mcp.js";
 import { prependPrivateTurnInstructions } from "./turn-instructions.js";
@@ -83,8 +85,9 @@ type CodexJsonEvent =
       thread_id: string;
     }
   | {
-      type: "item.completed";
+      type: "item.started" | "item.completed";
       item?: {
+        id?: string;
         type?: string;
         text?: string;
       };
@@ -138,7 +141,7 @@ function appendGeneratedImagePaths(text: string, imagePaths: string[]): string {
   return next;
 }
 
-function updateTurnStateFromLine(state: CodexTurnState, line: string, emitEngineEvent?: EmitEngineEvent, pricing?: CodexPricing): void {
+function updateTurnStateFromLine(state: CodexTurnState, line: string, emitEngineEvent?: EmitEngineEvent, pricing?: CodexPricing, engineChildren?: EngineChildren): void {
   let parsed: unknown;
   let event: CodexJsonEvent;
   try {
@@ -165,6 +168,11 @@ function updateTurnStateFromLine(state: CodexTurnState, line: string, emitEngine
     state.threadId = event.thread_id;
     emitEngineEvent?.({ type: "session", sessionId: event.thread_id });
     return;
+  }
+
+  if ((event.type === "item.started" || event.type === "item.completed") && event.item?.type === "command_execution" && event.item.id) {
+    if (event.type === "item.started") engineChildren?.started(event.item.id, false);
+    else engineChildren?.finished(event.item.id);
   }
 
   if (
@@ -454,7 +462,8 @@ export class ProcessCodexAdapter implements CodexAdapter {
     try {
       return await appServer.getThreadGoal(sessionId, input);
     } finally {
-      appServer.destroy();
+      void appServer.destroy();
+      await appServer.childEnded();
     }
   }
 
@@ -467,7 +476,8 @@ export class ProcessCodexAdapter implements CodexAdapter {
     try {
       return await appServer.setThreadGoal(sessionId, input);
     } finally {
-      appServer.destroy();
+      void appServer.destroy();
+      await appServer.childEnded();
     }
   }
 
@@ -476,7 +486,8 @@ export class ProcessCodexAdapter implements CodexAdapter {
     try {
       return await appServer.clearThreadGoal(sessionId, input);
     } finally {
-      appServer.destroy();
+      void appServer.destroy();
+      await appServer.childEnded();
     }
   }
 
@@ -496,7 +507,8 @@ export class ProcessCodexAdapter implements CodexAdapter {
     try {
       return await appServer.watchThreadGoal(sessionId, input);
     } finally {
-      appServer.destroy();
+      void appServer.destroy();
+      await appServer.childEnded();
     }
   }
 
@@ -806,7 +818,8 @@ export class ProcessCodexAdapter implements CodexAdapter {
         engine: "codex",
         toolName: "Codex full-auto turn (grants the WHOLE turn, not one command)",
         approvalScopes: { once: "turn" },
-        toolInput: { prompt },
+        // The request alone: the instructions around it are private.
+        toolInput: { prompt: [input.text, ...input.files.map((file) => `Attachment: ${file}`)].join("\n") },
         cwd: input.workspaceOverride ?? this.workspacePath,
         abortSignal: input.abortSignal,
       });
@@ -873,7 +886,7 @@ export class ProcessCodexAdapter implements CodexAdapter {
     }
 
     return {
-      text: result.state.lastAgentMessage?.trim() || `Session ${sessionId} completed.`,
+      text: result.state.lastAgentMessage?.trim() || hostT(input.locale ?? "en", "{0} 已完成这次请求，没有文字回复。", "Codex"),
       sessionId: result.state.threadId ?? undefined,
       usage: result.state.usage ?? undefined,
     };
@@ -913,6 +926,7 @@ export class ProcessCodexAdapter implements CodexAdapter {
       windowsHide: true,
     });
 
+    const engineChildren = new EngineChildren(child.pid);
     return await new Promise<{ state: CodexTurnState; stderrTail: string; exitCode: number | null }>((resolve, reject) => {
       let stdoutLineBuffer = "";
       let stderrTail = "";
@@ -993,6 +1007,8 @@ export class ProcessCodexAdapter implements CodexAdapter {
         }
       });
       child.once("close", (code) => {
+        // Only a death nobody asked for: a stopped turn was ended with its whole tree.
+        void engineChildren.end(!settled && code !== 0);
         if (!settled) {
           settled = true;
           clearTimers();
@@ -1001,7 +1017,7 @@ export class ProcessCodexAdapter implements CodexAdapter {
           stderrTail = appendHeadTailDiagnostic(stderrTail, stderrDecoder.end(), MAX_STDERR_DIAGNOSTIC_BYTES);
           const trailingLine = stdoutLineBuffer.trim();
           if (trailingLine) {
-            updateTurnStateFromLine(state, trailingLine, emitEngineEvent, pricing);
+            updateTurnStateFromLine(state, trailingLine, emitEngineEvent, pricing, engineChildren);
           }
           resolve({ state, stderrTail, exitCode: code });
         }
@@ -1024,7 +1040,7 @@ export class ProcessCodexAdapter implements CodexAdapter {
               return;
             }
           }
-          updateTurnStateFromLine(state, line, emitEngineEvent, pricing);
+          updateTurnStateFromLine(state, line, emitEngineEvent, pricing, engineChildren);
         }
         if (!settled && stdoutLineBuffer.length > MAX_OUTPUT_LINE_BUFFER_BYTES) {
           if (looksLikeStructuredCodexLine(stdoutLineBuffer)) {

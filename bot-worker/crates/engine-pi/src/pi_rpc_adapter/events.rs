@@ -48,6 +48,10 @@ impl Adapter {
         let raw = &event.raw;
         let text = |key: &str| raw.str_prop(key).unwrap_or_default();
         match event.kind() {
+            "tool_execution_start" if raw.prop("args").and_then(|args| args.str_prop("command")).is_some() => {
+                worker.children.started(text("toolCallId"), false)
+            }
+            "tool_execution_end" => worker.children.finished(text("toolCallId")),
             "agent_start" => worker.state.borrow_mut().is_streaming = true,
             "agent_settled" => worker.state.borrow_mut().is_streaming = false,
             "queue_update" => {

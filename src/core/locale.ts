@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import { hostT } from "../locales/index.js";
+import { channelProfile } from "./channel-profile.js";
 import { renderBackgroundTaskHeader } from "../runtime/background-task-header.js";
 import { normalizeLocale, type Locale } from "../runtime/locale.js";
 
@@ -50,7 +51,7 @@ export function renderCoreAudioTranscriptionFailure(locale: Locale, reason: fals
 }
 
 export function renderCoreCronRuntimeMissing(locale: Locale): string {
-  return hostT(locale, "Lark cron runtime 尚未启动。请重启 Lark service 后再试。");
+  return hostT(locale, channelProfile() === "gateway" ? "定时任务尚未启动。请重启 Bot 后再试。" : "Lark cron runtime 尚未启动。请重启 Lark service 后再试。");
 }
 
 export function renderCoreApprovalExpired(locale: Locale): string {

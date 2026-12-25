@@ -9,6 +9,7 @@ import { connect, type Socket } from "node:net";
  * Connects once to the Host's private local socket, authenticates with a
  * one-time token, and enforces fail-closed `tool_call` approval gating when
  * the Host policy has `gate === true` (`approvalMode === "normal"`).
+ * It also tells the Host which of omp's commands exist only in its terminal.
  */
 
 export const OMP_BRIDGE_ENDPOINT_ENV = "TAROBIRD_OMP_BRIDGE_ENDPOINT";
@@ -88,7 +89,19 @@ async function serveHost(bridge: Bridge, method: string, payload: unknown): Prom
     }
     return { gate: bridge.gate };
   }
+  if (method === "terminal_commands") return { names: await terminalCommands() };
   throw new Error("unknown method");
+}
+
+/** omp's own registry, which omp resolves for its extensions. It is loaded only when asked for. */
+const COMMAND_REGISTRY: string = "@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry";
+
+/** The built-in commands with no handler outside the terminal. omp does not list them over RPC, and a prompt that names one goes to the model. */
+async function terminalCommands(): Promise<string[]> {
+  const { BUILTIN_SLASH_COMMANDS_INTERNAL: commands } = await import(COMMAND_REGISTRY) as {
+    BUILTIN_SLASH_COMMANDS_INTERNAL: Array<{ name: string; aliases?: string[]; handle?: unknown }>;
+  };
+  return commands.filter(command => !command.handle).flatMap(command => [command.name, ...(command.aliases ?? [])]);
 }
 
 function openBridge(endpoint: string, token: string): Bridge {

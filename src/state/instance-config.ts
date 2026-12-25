@@ -10,7 +10,7 @@ function normalizeConfigNames(value: unknown): unknown {
 }
 
 import { constants as fsConstants } from "node:fs";
-import { chmod, copyFile, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, open, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { z } from "zod";
 
@@ -34,6 +34,7 @@ import { declaresCodexMax } from "../codex/custom-catalog-max.js";
 import { OPENCODE_EFFORT_LEVELS } from "../codex/opencode-models.js";
 import { isExtendedCodexEffort, knownCodexModelSupportsEffort } from "../codex/model-capabilities.js";
 import { normalizeCodexServiceTier, normalizeOmpServiceTier } from "../client-protocol/speed.js";
+import { rename } from "./rename.js";
 
 export type { EffortLevel };
 export type InstanceEngine = "codex" | "claude" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp" | "opencode" | "custom-acp";

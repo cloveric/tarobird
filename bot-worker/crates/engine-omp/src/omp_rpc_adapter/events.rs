@@ -1,13 +1,13 @@
 //! What a running process reports: text, tools, compactions, sub-agents.
 use tb_engine_api::{EngineStreamEvent, EventSink, Origin, RunScope, ScopeKind, Scoped, ScopedEvent, TaskStatus, TextEvent, ToolProgress, ToolResult, ToolUse};
+use tb_engine_pi::pi_native_commands::is_pi_compaction_noop;
 use tb_js::json::{number_text, stringify};
 use tb_js::string::head16;
 use tb_js::time::now_ms;
 
 use super::types::{Compaction, MainMessageStart, SubagentRecord, UserEvent, UserMessageStart};
 use super::wire::{
-    confirmed_omp_todo, extract_message_text, extract_message_usage, filled, first_filled, format_subagent_progress, is_deep_strict_equal,
-    is_omp_compaction_noop, map_subagent_status,
+    confirmed_omp_todo, extract_message_text, extract_message_usage, filled, first_filled, format_subagent_progress, is_deep_strict_equal, map_subagent_status,
 };
 use super::*;
 
@@ -107,6 +107,7 @@ impl OmpRpcAdapter {
     }
 
     pub(super) fn handle_event(&self, worker: &Worker, event: &Value) {
+        note_command(worker, event);
         let turn = worker.unsettled_turn();
         let turn = turn.as_ref();
         if turn.is_some_and(|turn| turn.manual_compaction && turn.aborting.get()) {
@@ -171,7 +172,12 @@ impl OmpRpcAdapter {
                 }
             }
             "message_end" if message_role() == Some("assistant") => {
-                let (Some(turn), Some(message)) = (turn, event.prop("message")) else { return };
+                let Some(message) = event.prop("message") else { return };
+                if let Some(watcher) = worker.unsettled_watcher() {
+                    let failed = message.str_prop("stopReason") == Some("error");
+                    *watcher.failure.borrow_mut() = message.str_prop("errorMessage").filter(|_| failed).map(str::to_owned);
+                }
+                let Some(turn) = turn else { return };
                 let text = extract_message_text(message);
                 if !text.is_empty() {
                     if turn.had_live_split.get() {
@@ -251,7 +257,7 @@ impl OmpRpcAdapter {
                 // Automatic methods can skip with an explanation in errorMessage before OMP tries the next method.
                 let skipped = !truthy("aborted")
                     && event.bool_prop("skipped") == Some(true)
-                    && (kind == "auto_compaction_end" || error.is_some_and(is_omp_compaction_noop));
+                    && (kind == "auto_compaction_end" || error.is_some_and(is_pi_compaction_noop));
                 let failed = truthy("aborted") || error.is_some_and(|error| !trim(error).is_empty());
                 let status = if skipped {
                     "skipped"
@@ -336,6 +342,7 @@ impl OmpRpcAdapter {
         let Some(payload) = frame.prop("payload") else { return };
         let Some(id) = filled(payload, "id") else { return };
         let Some(event) = payload.prop("event").filter(|event| event.is_object()) else { return };
+        note_command(worker, event);
         self.note_turn_activity(worker);
         ensure_subagent(worker, id, SubagentHint::default(), |record| record.updated_at = now_ms());
         let scoped = match event.str_prop("type") {
@@ -350,6 +357,23 @@ impl OmpRpcAdapter {
         if let Some(scoped) = scoped {
             self.emit_scoped(worker, id, |_| scoped);
         }
+    }
+}
+
+fn note_command(worker: &Worker, event: &Value) {
+    let Some(id) = event.str_prop("toolCallId") else { return };
+    match event.str_prop("type") {
+        Some("tool_execution_start") if event.prop("args").and_then(|args| args.str_prop("command")).is_some() => worker.children.started(id, false),
+        Some("tool_execution_end") => {
+            let details = event.prop("result").and_then(|result| result.prop("details"));
+            let left = details.and_then(|details| details.arr_prop("backgroundJobs")).is_some_and(|jobs| !jobs.is_empty());
+            // What the command left in the background is a job of this process and goes on after the result.
+            if left || details.and_then(|details| details.prop("async")).and_then(|job| job.str_prop("state")) == Some("running") {
+                worker.children.started(id, true);
+            }
+            worker.children.finished(id);
+        }
+        _ => {}
     }
 }
 

@@ -60,14 +60,14 @@ pub(super) async fn export_command(run: &Run, args: &str) -> Res<Reply> {
     let leaf = requested.and_then(last_segment);
     let output_path = path::join(&[&root, &safe_export_name(leaf, run.session_id(), if jsonl { ".jsonl" } else { ".html" })]);
     let redirected = if requested.is_some_and(|requested| !direct(requested)) { t.export_redirected } else { "" };
-    let done = if jsonl {
+    let (done, written) = if jsonl {
         let (written, entries) = run.call(run.controls().export_jsonl(run.session_id(), &output_path)).await?;
-        (t.export_jsonl_done)(path::basename(&written), entries as f64)
+        ((t.export_jsonl_done)(path::basename(&written), entries as f64), written)
     } else {
         let written = run.call(run.controls().export_html(run.session_id(), Some(&output_path))).await?;
-        (t.export_done)(path::basename(&written))
+        ((t.export_done)(path::basename(&written)), written)
     };
-    Ok(Reply::new(run.sentences(&[&done, redirected])))
+    Ok(Reply { file: Some(written), ..Reply::new(run.sentences(&[&done, redirected])) })
 }
 
 /// Replies name a local file by its last segment only.

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { hostT } from "../locales/index.js";
 import { normalizeLocale, type Locale } from "../runtime/locale.js";
 import { parsePiModels, type PiModelChoice } from "./pi-models.js";
 import {
@@ -50,7 +51,7 @@ export interface PiNativeCommandContext {
   ask?: (question: PiCommandQuestion) => Promise<PiCommandAnswer>;
   /** Asks the owner before a `!command` runs in normal mode. Absent means it cannot be asked, so the command is refused. */
   approveBash?: (command: string) => Promise<boolean>;
-  /** Per-request output directory; exports written here are delivered by the Host. */
+  /** Per-request output directory; the Host may deliver what is written here. */
   outputDir?: string;
   /**
    * Pi's effective (global and project) settings as the running session reads them; never credentials.
@@ -63,8 +64,8 @@ export interface PiNativeCommandContext {
 export type PiNativeCommandResult =
   /** Not a terminal built-in and not `!`: the caller forwards the text to Pi unchanged. */
   | { handled: false }
-  /** Host-authored reply, never empty. `sessionId` is set when the session was replaced. */
-  | { handled: true; text: string; sessionId?: string };
+  /** Host-authored reply, never empty. `sessionId` is set when the session was replaced, `file` when the reply brings one. */
+  | { handled: true; text: string; sessionId?: string; file?: string };
 
 /** Options one card can hold. Longer lists show this many and accept text to narrow. */
 export const PI_COMMAND_CARD_LIMIT = 30;
@@ -84,7 +85,7 @@ export function piBuiltinYieldsToSessionCommand(name: string, args: string): boo
 /** Selector built-ins that get a text form here, for surfaces without cards. */
 const HOST_ARGUMENT_FORMS: ReadonlySet<string> = new Set(["fork", "tree", "settings", "trust", "scoped-models"]);
 
-type Reply = { text: string; sessionId?: string };
+type Reply = { text: string; sessionId?: string; file?: string };
 type Copy = typeof EN;
 
 class Cancelled extends Error {}
@@ -1084,8 +1085,25 @@ async function copyCommand(run: Run): Promise<Reply> {
   return { text: text?.trim() ? text : run.t.copyNone };
 }
 
+const PI_COMPACTION_NOOP = new Set([
+  "Nothing to compact (session too small)",
+  "Nothing to compact (session too small or already rolled over)",
+  "Already compacted",
+]);
+
+/** Whether `/compact` of Pi or OMP failed only because there was nothing to do. */
+export const isPiCompactionNoop = (message: string): boolean => PI_COMPACTION_NOOP.has(message);
+
+export const piCompactionNoopText = (message: string, locale?: Locale): string => hostT(locale, message === "Already compacted"
+  ? "当前会话已经压缩，没有新的内容可压缩。" : "当前会话没有足够的内容可压缩。");
+
 async function compactCommand(run: Run, args: string): Promise<Reply> {
-  const result = await call(run, run.context.controls.compact(run.context.sessionId, args ? { instructions: args } : undefined));
+  const result = await call(run, run.context.controls.compact(run.context.sessionId, args ? { instructions: args } : undefined))
+    .catch((error: unknown) => {
+      if (error instanceof Error && isPiCompactionNoop(error.message)) return piCompactionNoopText(error.message, normalizeLocale(run.context.locale, "en"));
+      throw error;
+    });
+  if (typeof result === "string") return { text: result };
   return { text: run.t.compactDone(result.tokensBefore, result.estimatedTokensAfter) };
 }
 
@@ -1132,10 +1150,10 @@ async function exportCommand(run: Run, args: string): Promise<Reply> {
   const redirected = requested !== undefined && !direct ? t.exportRedirected : "";
   if (jsonl) {
     const result = await call(run, context.controls.exportJsonl(context.sessionId, { outputPath }));
-    return { text: t.sentences([t.exportJsonlDone(path.basename(result.path), result.entries), redirected]) };
+    return { text: t.sentences([t.exportJsonlDone(path.basename(result.path), result.entries), redirected]), file: result.path };
   }
   const result = await call(run, context.controls.exportHtml(context.sessionId, { outputPath }));
-  return { text: t.sentences([t.exportDone(path.basename(result.path)), redirected]) };
+  return { text: t.sentences([t.exportDone(path.basename(result.path)), redirected]), file: result.path };
 }
 
 // ---------------------------------------------------------------------------
@@ -1641,7 +1659,7 @@ async function settle(run: Run, label: string, work: () => Promise<Reply>): Prom
   try {
     live(run);
     const reply = await work();
-    return { handled: true, text: reply.text.trim() ? reply.text : run.t.done, ...(reply.sessionId ? { sessionId: reply.sessionId } : {}) };
+    return { handled: true, text: reply.text.trim() ? reply.text : run.t.done, ...(reply.sessionId ? { sessionId: reply.sessionId } : {}), ...(reply.file ? { file: reply.file } : {}) };
   } catch (error) {
     return { handled: true, text: failure(run, label, error) };
   }

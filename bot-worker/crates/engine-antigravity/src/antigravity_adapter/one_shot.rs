@@ -5,6 +5,7 @@ use std::rc::Rc;
 use tb_engine_api::errors::with_failed_turn_usage;
 use tb_engine_api::{EngineStreamEvent, UserMessageInput};
 use tb_engine_kit::child::{ChildProcess, Exit};
+use tb_engine_kit::engine_children::EngineChildren;
 use tb_engine_kit::engine_timeouts::timeout_minutes;
 use tb_engine_kit::process_tree::KillOptions;
 use tb_engine_kit::turn_cancellation::app_stop_kill_options;
@@ -15,10 +16,12 @@ use tb_state::logical_session::is_logical_session_id;
 
 use super::stream::{Diagnostic, Lines, TurnStream, missing_conversation_id, read_conversation_id, read_events, read_rest, record, unsupported_event};
 use super::{ANTIGRAVITY_RESULT_CLOSE_GRACE_MS, Adapter, Launch, RunResponse, STOPPED_BY_USER, is_unsupported_log_file_flag_error, remove_log_dir};
+use crate::antigravity_acp_adapter::engine_children;
 use crate::fields::{Field, TimerSlot, Watchdog};
 
 pub struct OneShot {
     child: ChildProcess,
+    children: EngineChildren,
     stream: TurnStream,
     stdout: RefCell<Lines>,
     stderr: RefCell<Diagnostic>,
@@ -71,9 +74,11 @@ impl Adapter {
         expected_session_id: Option<&str>,
     ) -> Res<RunResponse> {
         let child = self.spawn(args, launch.workspace.clone())?;
+        let children = engine_children(&child, &self.kill_process_tree);
         let command = Rc::new(OneShot {
             child: child.clone(),
-            stream: TurnStream::new(input.on_progress.clone(), input.on_engine_event.clone()),
+            children: children.clone(),
+            stream: TurnStream::new(input.on_progress.clone(), input.on_engine_event.clone(), children),
             stdout: RefCell::default(),
             stderr: RefCell::default(),
             expected_session_id: expected_session_id.map(str::to_owned),
@@ -262,6 +267,7 @@ impl OneShot {
     }
 
     fn handle_close(self: &Rc<Self>, adapter: &Rc<Adapter>, exit: Exit) {
+        self.children.end(!self.settled.get() && exit.code != Some(0));
         if self.settled.get() {
             return;
         }

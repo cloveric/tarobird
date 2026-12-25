@@ -5,11 +5,11 @@
 use tb_engine_api::Locale;
 use tb_engine_api::errors::{
     ANTIGRAVITY_COMMAND_INTERRUPTED, CANCELLATION_UNCONFIRMED, EXTRA_WORKSPACES_UNSUPPORTED, HISTORY_BUSY, IncompleteReason, KIMI_PROMPT_FAILURE,
-    KIMI_TURN_FAILED, STOP_TOO_LATE, incomplete_details,
+    KIMI_TURN_FAILED, START_FAILED, STOP_TOO_LATE, incomplete_details,
 };
 use tb_engine_kit::error_classification::{
-    FailureCategory, classify_failure, extract_quota_reset_hint, render_deepseek_office_timeout, render_engine_busy_error, render_engine_settings_error,
-    render_generation_failure, render_malformed_tool_input_error, render_pi_provider_failure,
+    FailureCategory, classify_failure, code_span, extract_quota_reset_hint, render_deepseek_office_timeout, render_engine_busy_error,
+    render_engine_settings_error, render_generation_failure, render_malformed_tool_input_error, render_pi_provider_failure,
 };
 use tb_engine_kit::turn_retry::ENGINE_RETRYABLE;
 use tb_js::json::number_text;
@@ -142,6 +142,26 @@ pub fn render_group_workspace_error(error: &JsError, locale: Locale) -> String {
     host_t!(locale, "本群的主文件夹「{0}」不可用：{1}。这条消息没有执行，也没有改用其他文件夹。请恢复原文件夹后重试，或新建群组。", name, why)
 }
 
+fn render_engine_start_error(error: &JsError, locale: Locale) -> String {
+    let engine_name = error.get_str("engineName").unwrap_or_default();
+    let detail = error.get_str("detail").unwrap_or_default();
+    match error.get_str("reason").as_deref() {
+        Some("missing") => host_t!(
+            locale,
+            "错误：无法启动引擎，主机上找不到 {0} 的程序“{1}”，它可能已被移动或卸载。请在主机上恢复该程序，或用新的启动命令重新添加后重试。",
+            engine_name,
+            basename(&detail)
+        ),
+        Some("silent") => {
+            host_t!(locale, "错误：无法启动引擎，{0} 在 {1} 秒内没有应答。请在主机上检查该程序后重试，原会话已保留。", engine_name, detail)
+        }
+        _ => {
+            let said = short_error_line(&JsError::new(detail)).map(|said| host_t!(locale, "\n程序说明：{0}", code_span(&said))).unwrap_or_default();
+            host_t!(locale, "错误：无法启动引擎，{0} 启动失败。请在主机上检查该程序后重试，原会话已保留。", engine_name) + &said
+        }
+    }
+}
+
 /// Errors whose class alone, or with a few fields, says what happened.
 fn render_known_error(error: &JsError, phase: ErrorPhase, locale: Locale) -> Option<String> {
     use FailureCategory::*;
@@ -201,6 +221,15 @@ fn render_known_error(error: &JsError, phase: ErrorPhase, locale: Locale) -> Opt
     }
     let native_code = || error.get_str("nativeCode").filter(|code| !code.is_empty());
     if error.is(KIMI_PROMPT_FAILURE) && classify_failure(error) == EngineRequestRejected {
+        match native_code().as_deref() {
+            Some("session.occupied") => {
+                return say("这个 Kimi 会话正被主机上的另一个 Kimi Code 使用，这条消息没有执行。请在那边停止任务或退出，再重发这条消息。对话已保留。");
+            }
+            Some("session.stale") => {
+                return say("这个 Kimi 会话在别处有了新内容，这条消息没有执行。请先发送 /restart 重新载入会话，再重发这条消息。对话已保留。");
+            }
+            _ => {}
+        }
         return Some(host_t!(locale, "Kimi 未能完成本次请求（{0}）。原会话已保留。", error.get_str("nativeCode").unwrap_or_default()));
     }
     if error.is(KIMI_TURN_FAILED) {
@@ -243,7 +272,6 @@ fn render_known_error(error: &JsError, phase: ErrorPhase, locale: Locale) -> Opt
     }
     if error.is(CANCELLATION_UNCONFIRMED) {
         return say(match error.get_str("reason").as_deref() {
-            Some("goal-active") => "这条消息已在目标轮次之间开始执行。DeepSeek 暂不支持单独停止它而保留目标运行，因此没有停止。",
             Some("runtime-deadline") => "本轮已达到运行时限，但已启动的命令尚未确认结束。原会话已保留，请先核对命令结果再继续。",
             Some("tool-recovery") => "已停止自动恢复，但先前启动的命令尚未确认结束。请先核对执行结果再继续，避免重复执行。",
             _ => "尚未确认停止。这条消息可能仍会在主机上执行，请先检查主机状态，避免重复发送。",
@@ -288,6 +316,28 @@ fn render_core_error_text(error: &JsError, phase: ErrorPhase, locale: Locale) ->
             seconds
         );
     }
+    if find_error_in_chain(error, "DeepSeekDesktopSourceError").is_some() {
+        return host_t!(
+            locale,
+            "错误：无法启动引擎，主机上找不到可用的 DeepSeek Desktop 配置。请先打开原生 Desktop 完成初始化，或在 Bot 设置中改用 Web 配置来源，再重试。若 Desktop 使用独立目录，请在主机设置 TAROBOT_DSH_DESKTOP_HOME。"
+        );
+    }
+    if category == EngineCli && error.message().starts_with("DeepSeek Harness exited before startup ") {
+        // Name only what is missing; the rest of the engine's output can hold paths.
+        return match re!(r#"cannot resolve profile bundle "(@?[A-Za-z0-9_./-]{1,120})""#).exec(&error_text) {
+            Some(bundle) => {
+                host_t!(
+                    locale,
+                    "错误：无法启动引擎，DeepSeek Harness 找不到配置中的插件包「{0}」。请在主机上安装此插件包，或从配置中移除后重试。",
+                    bundle.at(1)
+                )
+            }
+            None => host_t!(
+                locale,
+                "错误：无法启动引擎，DeepSeek Harness 在启动时退出。请检查主机上 DeepSeek Harness 的配置和插件，确认它能在主机上正常打开后再重试。"
+            ),
+        };
+    }
     if error.is("OmpProtocolVersionError") {
         return if is_chinese_locale(locale) {
             "错误：无法启动引擎，当前主机上的 oh-my-pi (omp) RPC 协议版本不受支持。请更新主机上的 TaroBird 或 oh-my-pi 后重试。"
@@ -303,6 +353,9 @@ fn render_core_error_text(error: &JsError, phase: ErrorPhase, locale: Locale) ->
             "Error: engine runtime failed because an oh-my-pi (omp) RPC frame was malformed or interrupted. The conversation is preserved; retry or check the omp version on the host."
         }
         .to_owned();
+    }
+    if error.is(START_FAILED) && category == EngineCli {
+        return render_engine_start_error(error, locale);
     }
     // ENOENT from spawn can mean either the executable/interpreter or cwd is missing.
     let missing_launch_path = re!(r"^spawn [^\r\n]+ ENOENT(?:\r?\n|$)").test(error.message());
@@ -391,7 +444,7 @@ fn render_core_error_text(error: &JsError, phase: ErrorPhase, locale: Locale) ->
         ),
         EngineTimeout => render_timeout(&error_text, locale),
         _ => match phase {
-            ErrorPhase::Prepare => match prepare_failure_reason(error) {
+            ErrorPhase::Prepare => match short_error_line(error) {
                 Some(reason) => host_t!(locale, "错误：准备这条消息时失败（{0}），请稍后重试。", reason),
                 None => say("错误：准备这条消息时失败，请稍后重试。"),
             },
@@ -427,7 +480,7 @@ fn render_timeout(error_text: &str, locale: Locale) -> String {
 /// real cause (for example a Windows EPERM on the attachment write) stayed in the
 /// Host timeline the App user often cannot reach. Show one short, redacted line;
 /// absolute paths shrink to their last segment so no home directory leaks.
-fn prepare_failure_reason(error: &JsError) -> Option<String> {
+fn short_error_line(error: &JsError) -> Option<String> {
     let detail = redact_core_error_detail(error);
     let line = trim(detail.split('\n').next().unwrap_or_default());
     if line.is_empty() {

@@ -11,11 +11,13 @@ use tb_js::{JsError, Res, Value, obj, re};
 use tb_locale::host_t;
 use tokio::time::Instant;
 
+use super::goals::settle_watcher;
 use super::types::{ActiveOmpTurn, HistoryInput, PendingSteer, PromptResult, UserEvent, Worker};
-use super::wire::{BranchEntry, Entries, PriorEntries, extract_message_text, is_deep_strict_equal, is_omp_compaction_noop, prepare_attachments};
+use super::wire::{BranchEntry, Entries, PriorEntries, extract_message_text, is_deep_strict_equal, prepare_attachments};
 use super::worker::HeldWorker;
 use super::*;
 use crate::omp_rpc_client::{OMP_RPC_COMMAND_ERROR, OmpRpcErrorDetails, omp_rpc_command_error};
+use tb_engine_pi::pi_native_commands::{is_pi_compaction_noop, pi_compaction_noop_text};
 use tb_engine_pi::pi_rpc_protocol::parse_pi_slash_command;
 use tb_engine_pi::pi_turn_mapper::pi_skipped_images_notice;
 
@@ -205,7 +207,8 @@ impl OmpRpcAdapter {
         let worker = if native_speed.is_some() {
             self.ensure_worker_for_existing_session(&session_id, workspace, signal).await?
         } else {
-            let worker = self.get_or_start_worker(&session_id, workspace, signal, input.conversation_key.as_deref(), Some(&input.extra_workspaces)).await?;
+            let worker =
+                self.get_or_start_worker(&session_id, workspace, signal, input.conversation_key.as_deref(), Some(&input.extra_workspaces), None).await?;
             held.0 = Some(worker.clone());
             Some(worker)
         };
@@ -253,12 +256,29 @@ impl OmpRpcAdapter {
                 assert_free()?;
             }
         }
-        let is_authorized_slash = native_speed.is_some()
+        let mut is_authorized_slash = native_speed.is_some()
             || match slash_command {
                 Some(_) if is_plan => worker.has_builtin_command("plan") == Some(true),
                 Some((name, _)) => self.is_advertised_command(name),
                 None => false,
             };
+        if let Some((name, _)) = slash_command
+            && !is_authorized_slash
+            && !is_plan
+        {
+            // The menu can be older than the command, and a person's own command goes before one of the terminal.
+            if let Ok(answer) = worker.client.get_available_commands(None).await {
+                self.update_advertised_commands(answer.arr_prop("commands"));
+            }
+            is_authorized_slash = self.is_advertised_command(name);
+            let needs_terminal = !is_authorized_slash && self.needs_terminal(&worker, name).await;
+            throw_if_aborted(signal)?;
+            self.assert_open(&worker)?;
+            if needs_terminal {
+                return say(host_t!(input.locale, "/{0} 只在 OMP 自己的终端里有效，这里没有执行任何操作。", name));
+            }
+            assert_free()?;
+        }
 
         let state = worker.state();
         let model_inputs = state.prop("model").and_then(|model| model.arr_prop("input"));
@@ -304,7 +324,8 @@ impl OmpRpcAdapter {
             self.abort_active_turn(&worker, &turn);
         } else {
             self.stop_with_signal(&worker, &turn);
-            let answer = worker.client.prompt(&turn.prompt_text, attachments.images, None, Some(prompt_id));
+            let behavior = worker.unsettled_watcher().map(|_| "steer");
+            let answer = worker.client.prompt(&turn.prompt_text, attachments.images, behavior, Some(prompt_id));
             tb_js::spawn(self.clone().on_prompt_answer(worker.clone(), turn.clone(), session_id, answer));
         }
         turn.done.promise().await
@@ -416,18 +437,14 @@ impl OmpRpcAdapter {
             }
             Err(error) => {
                 let is_compact = error.is(OMP_RPC_COMMAND_ERROR) && error.get_str("command").as_deref() == Some("compact");
-                if !is_compact || !is_omp_compaction_noop(error.message()) {
+                if !is_compact || !is_pi_compaction_noop(error.message()) {
                     return Err(error);
                 }
                 let running = turn.compaction.take();
                 if let Some(compaction) = running {
                     emit_compaction(turn, compaction.id, "skipped", None, session_id);
                 }
-                if error.message() == "Already compacted" {
-                    host_t!(locale, "当前会话已经压缩，没有新的内容可压缩。")
-                } else {
-                    host_t!(locale, "当前会话没有足够的内容可压缩。")
-                }
+                pi_compaction_noop_text(error.message(), locale)
             }
         };
         Ok(AdapterResponse { session_id: Some(session_id.to_owned()), text, ..AdapterResponse::default() })
@@ -513,6 +530,7 @@ impl OmpRpcAdapter {
     }
 
     pub(super) fn handle_session_settled(&self, worker: &Worker) {
+        settle_watcher(worker);
         let Some(turn) = worker.active_turn() else { return };
         let result = turn.prompt_result.borrow().clone();
         if let Some(result) = result {
@@ -533,8 +551,10 @@ impl OmpRpcAdapter {
         }
         turn.clear_timers();
         turn.abort_scope.abort();
+        // A command that omp answers itself and that resets the session (/fresh) comes back as aborted, although nobody stopped it.
+        let answered_by_command = !turn.aborting.get() && turn.session_publication.borrow().is_none() && !turn.command_outputs.borrow().is_empty();
         let failure = match result.status() {
-            "aborted" => Some(("stopped", interrupted_turn_error(turn))),
+            "aborted" if !answered_by_command => Some(("stopped", interrupted_turn_error(turn))),
             "error" => {
                 let error = result.0.prop("error");
                 let message = error.and_then(|error| error.str_prop("message")).filter(|message| !message.is_empty()).unwrap_or("omp turn failed");

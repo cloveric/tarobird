@@ -79,7 +79,7 @@ function RestartStatus({ restart, request }: { restart: BotRestartStatus; reques
   }[phase];
   return <div role="status">
     {message && <p>{t(message)}{pending && restart.waitedSeconds !== undefined && <> {t("已等待 {0} 秒。", restart.waitedSeconds)}</>}</p>}
-    {(pending || restart.maintenance) && <p className="muted">{t("等待期间，新消息保留在主机队列。")}</p>}
+    {(pending || restart.maintenance) && <p className="muted">{t("等待期间，正在进行的任务照常收到补充消息，其他新消息留在主机队列，重启后处理。")}</p>}
     {restart.maintenance && <p>{t(restart.maintenance === "host_drain" ? "主机正在等待各 Bot 收尾。" : "引擎 CLI 更新仍需要重启。")}</p>}
     {(restart.phase === "waiting" || restart.phase === "unconfirmed") && <p className="muted">
       {restart.blockers === null ? t("当前阻塞原因未知。") : restart.blockers.length === 0 ? t("此 Bot 当前没有待完成的任务或通信。") :

@@ -11,6 +11,7 @@ use tb_config::speed_settings::{SpeedRequest, SpeedSessionBridge, speed_settings
 use tb_config::workspace_settings::workspace_settings;
 use tb_config::{ActiveTurns, DeepSeekRead};
 use tb_core::card_actions::{render_core_conversation_stop, stop_core_conversation, stop_core_run_for_message};
+use tb_core::shared::session_commands::release_conversation_sessions;
 use tb_core_api::{BridgeSetSpeed, CoreChannel, SendInput, SendOptions};
 use tb_engine_api::SettingsCancellation;
 use tb_engine_codex::codex_picker_catalog::CatalogRequest;
@@ -48,6 +49,7 @@ schema! {
         z::strict([("runId", id_schema()), ("messageId", id_schema()), ("onlyIfProcessing", z::boolean().optional())]);
     fn stop_input() =
         z::strict([("conversationId", id_schema()), ("userId", id_schema().optional()), ("messageId", id_schema().optional())]);
+    fn release_input() = z::strict([("conversationIds", z::array(id_schema()))]);
     fn commands_input() = z::object([("query", z::string())]);
 }
 
@@ -98,17 +100,7 @@ impl Service {
                 Some(quotas) => quotas.account_proof(&raw),
                 None => bail!("quota_engine_unavailable"),
             },
-            "teamwork.stopInput" => {
-                let stopped = parts.stop_teamwork.call(raw).await?;
-                // Without background work of unknown origin the original's
-                // answer has an undefined `backgroundUnknown`, which its JSON
-                // check refuses: the Hub gets an error, calls the stop pending
-                // and asks again.
-                if stopped.prop("backgroundUnknown").is_none() {
-                    bail!("Invalid input");
-                }
-                Ok(stopped)
-            }
+            "teamwork.stopInput" => parts.stop_teamwork.call(raw).await,
             "teamwork.inputStatus" => Ok(gateway_teamwork_input_status(&parts.bridge, &self.channel, &self.runtime, &raw).await?.into()),
             "tasks.list" | "tasks.detail" | "tasks.stop" | "tasks.recover" => parts.engine_tasks.call(&method, raw).await,
             "context.usage" => parts.context_usage.call(raw).await,
@@ -140,6 +132,13 @@ impl Service {
             }
             "route.alert" => bail!("route_alert_target_not_configured"),
             "stop" => self.stop(&raw).await,
+            "sessions.release" => {
+                let input = release_input().parse(&raw)?;
+                let ids = input.arr_prop("conversationIds").into_iter().flatten().filter_map(Value::as_str);
+                let keys: Vec<_> = ids.map(|id| build_core_conversation_key(id, None)).collect();
+                release_conversation_sessions(&self.sessions(), &keys, |id| parts.bridge.release_session(id)).await?;
+                Ok(Value::Null)
+            }
             "commands" => self.commands(&raw).await,
             // Local authenticated Hub only; client HTTP never accepts state paths.
             "diagnostics" => read_bot_diagnostics(state_dir, &raw).await,

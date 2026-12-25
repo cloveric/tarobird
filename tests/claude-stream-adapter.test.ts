@@ -215,6 +215,142 @@ it("captures Claude status/boundary compaction once without leaking child or idl
   } finally { await adapter.destroy(); }
 });
 
+describe("Claude's task tools", () => {
+  it("shows them as the one checklist, across turns", async () => {
+    const harness = createSpawnHarness(), adapter = new ClaudeStreamAdapter("claude", { spawnFn: harness.spawnFn });
+    let events: EngineStreamEvent[] = [], calls = 0;
+    const emit = (frame: object) => harness.children[0].stdout.emitData(`${JSON.stringify({ session_id: "native-tasks", ...frame })}\n`);
+    const turn = async (session: string, text: string, steps: () => void) => {
+      events = [];
+      const before = harness.children[0]?.stdin.lines.length ?? 0;
+      const result = adapter.sendUserMessage(session, { text, files: [], onEngineEvent: event => { events.push(event); } });
+      await waitFor(() => harness.children[0]?.stdin.lines.length === before + 1);
+      steps();
+      emit({ type: "result", result: "Done." });
+      await result;
+    };
+    const call = (name: string, input: object, result: unknown, failed = false) => {
+      const id = `task-call-${++calls}`;
+      emit({ type: "assistant", message: { content: [{ type: "tool_use", id, name, input }] } });
+      emit({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "text for the model", ...(failed ? { is_error: true } : {}) }] }, tool_use_result: result });
+    };
+    const create = (id: string, subject: string, activeForm?: string) =>
+      call("TaskCreate", { subject, description: `About ${subject}`, ...(activeForm ? { activeForm } : {}) }, { task: { id, subject, description: `About ${subject}` } });
+    const update = (taskId: string, fields: object) => call("TaskUpdate", { taskId, ...fields }, { success: true, taskId, updatedFields: Object.keys(fields) });
+    const lists = () => events.flatMap(event => event.type === "tool_use" && event.toolName === "TodoWrite" ? [(event.toolInput as { todos: unknown }).todos] : []);
+    const steps = () => events.flatMap(event => event.type === "tool_use" ? [event.toolName] : event.type === "tool_result" ? ["result"] : []);
+    try {
+      await turn("tarobot-tasks", "plan", () => {
+        call("TaskList", {}, { tasks: [] });
+        expect(steps()).toEqual([]);
+        create("1", "Alpha", "Doing Alpha");
+        create("2", "Beta");
+        create("3", "Gamma");
+        update("1", { status: "in_progress" });
+        expect(lists().at(-1)).toEqual([
+          { content: "Alpha", status: "in_progress", activeForm: "Doing Alpha" }, { content: "Beta", status: "pending" }, { content: "Gamma", status: "pending" },
+        ]);
+        update("3", { status: "deleted" });
+        update("2", { subject: "Beta two" });
+        call("TaskUpdate", { taskId: "2", status: "completed" }, "Error", true);
+        update("1", { status: "completed" });
+      });
+      expect(lists().at(-1)).toEqual([{ content: "Alpha", status: "completed", activeForm: "Doing Alpha" }, { content: "Beta two", status: "pending" }]);
+      expect(new Set(steps())).toEqual(new Set(["TodoWrite"]));
+      expect(new Set(events.flatMap(event => event.type === "tool_use" ? [event.toolUseId] : []))).toHaveLength(1);
+
+      // A later turn goes on with the same tasks.
+      await turn("native-tasks", "go on", () => update("2", { status: "completed" }));
+      expect(lists()).toEqual([[{ content: "Alpha", status: "completed", activeForm: "Doing Alpha" }, { content: "Beta two", status: "completed" }]]);
+
+      // Everything was done, so new work begins a new list, whatever the CLI still keeps.
+      await turn("native-tasks", "something new", () => {
+        create("4", "Delta");
+        update("4", { status: "completed" });
+        create("5", "Epsilon");
+        call("TaskList", {}, { tasks: [
+          { id: "1", subject: "Alpha", status: "completed", blockedBy: [] }, { id: "4", subject: "Delta", status: "completed", blockedBy: [] },
+          { id: "5", subject: "Epsilon", status: "in_progress", blockedBy: [] },
+        ] });
+      });
+      expect(lists().at(-1)).toEqual([{ content: "Delta", status: "completed" }, { content: "Epsilon", status: "in_progress" }]);
+
+      // A task this process never saw cannot be named; its step stays visible.
+      await turn("native-tasks", "older", () => update("77", { status: "completed" }));
+      expect(steps()).toEqual(["TaskUpdate", "result"]);
+
+      await turn("native-tasks", "TodoWrite as before", () => call("TodoWrite", { todos: [{ content: "One", status: "pending", activeForm: "Doing one" }] }, { oldTodos: [], newTodos: [] }));
+      expect(steps()).toEqual(["TodoWrite", "result"]);
+    } finally { await adapter.destroy(); }
+  });
+});
+
+describe("Claude's own commands", () => {
+  const written = (child: FakeClaudeChildProcess) => (JSON.parse(child.stdin.lines.at(-1)!) as { message: { content: Array<{ text: string }> } }).message.content.map(item => item.text);
+
+  it.each([
+    ["/compact", true], ["/compact keep the numbers\nand nothing else", true], ["/context", true], ["/ultrareview", true], ["/ultrareview 42", true],
+    ["/compactor", false], ["/context of this file", false], ["please /compact", false],
+  ])("writes %j alone: %s", async (text, alone) => {
+    const harness = createSpawnHarness(), adapter = new ClaudeStreamAdapter("claude", { spawnFn: harness.spawnFn });
+    try {
+      const result = adapter.sendUserMessage("tarobot-command", { text, files: [], turnInstructions: "private guidance" });
+      await waitFor(() => harness.children[0]?.stdin.lines.length === 1);
+      if (alone) expect(written(harness.children[0])).toEqual([text]);
+      else expect(written(harness.children[0])[0]).toMatch(/private guidance[^]*\n/);
+      harness.children[0].stdout.emitData(`${JSON.stringify({ type: "result", session_id: "native-command", result: "done" })}\n`);
+      await result;
+    } finally { await adapter.destroy(); }
+  });
+
+  // The frames of Claude Code 2.1.358 for `/compact`, and for a compaction it starts by itself during a turn.
+  it.each(["manual", "auto"])("survives the summary of a %s compaction, which is plain text", async trigger => {
+    const harness = createSpawnHarness(), adapter = new ClaudeStreamAdapter("claude", { spawnFn: harness.spawnFn });
+    const events: EngineStreamEvent[] = [];
+    try {
+      const result = adapter.sendUserMessage("tarobot-summary", { text: trigger === "manual" ? "/compact" : "go on", files: [], onEngineEvent: event => { events.push(event); } });
+      await waitFor(() => harness.children[0]?.stdin.lines.length === 1);
+      const emit = (frame: object) => harness.children[0].stdout.emitData(`${JSON.stringify({ session_id: "native-summary", ...frame })}\n`);
+      emit({ type: "system", subtype: "init" });
+      emit({ type: "system", subtype: "status", status: "compacting" });
+      emit({ type: "system", subtype: "status", status: null, compact_result: "success" });
+      emit({ type: "system", subtype: "compact_boundary", uuid: "boundary", compact_metadata: { trigger, pre_tokens: 32160, post_tokens: 14053 } });
+      emit({ type: "user", uuid: "summary", isSynthetic: true, isReplay: false, message: { role: "user", content: "This session is being continued from a previous conversation. Summary: <task-notification><task-id>quoted</task-id></task-notification>" } });
+      if (trigger === "manual") emit({ type: "user", uuid: "stdout", isReplay: true, local_command_run: { command: "compact", args: "" }, message: { role: "user", content: "<local-command-stdout>Compacted </local-command-stdout>" } });
+      else emit({ type: "assistant", uuid: "answer", message: { content: [{ type: "text", text: "Went on." }] } });
+      emit({ type: "result", result: trigger === "manual" ? "" : "Went on." });
+      expect((await result).text).toBe(trigger === "manual" ? "Claude ended this turn without a text reply." : "Went on.");
+      expect(events.filter(event => event.type === "context_compaction").map(event => event.status)).toEqual(["started", "completed"]);
+      // The process is still the conversation's.
+      const next = adapter.sendUserMessage("native-summary", { text: "again", files: [] });
+      await waitFor(() => harness.children[0].stdin.lines.length === 2);
+      emit({ type: "result", result: "Here." });
+      expect((await next).text).toBe("Here.");
+      expect(harness.children).toHaveLength(1);
+    } finally { await adapter.destroy(); }
+  });
+
+  it("keeps the note about an interrupted turn for the next message when a command runs in between", async () => {
+    const harness = createSpawnHarness(), adapter = new ClaudeStreamAdapter("claude", { spawnFn: harness.spawnFn });
+    const abort = new AbortController();
+    try {
+      const stopped = adapter.sendUserMessage("tarobot-note", { text: "work", files: [], abortSignal: abort.signal }).catch(error => error as Error);
+      await waitFor(() => harness.children[0]?.stdin.lines.length === 1);
+      harness.children[0].stdout.emitData(`${JSON.stringify({ type: "assistant", session_id: "native-note", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: {} }] } })}\n`);
+      abort.abort(); harness.children[0].close(null);
+      expect(await stopped).toBeInstanceOf(Error);
+      for (const [index, text] of ["/context", "how far are you?"].entries()) {
+        const turn = adapter.sendUserMessage("native-note", { text, files: [] });
+        await waitFor(() => harness.children[1]?.stdin.lines.length === index + 1);
+        if (index === 0) expect(written(harness.children[1])).toEqual(["/context"]);
+        else expect(written(harness.children[1])[0]).toContain("previous interrupted turn");
+        harness.children[1].stdout.emitData(`${JSON.stringify({ type: "result", session_id: "native-note", result: "done" })}\n`);
+        await turn;
+      }
+    } finally { await adapter.destroy(); }
+  });
+});
+
 describe("ClaudeStreamAdapter", () => {
 
   it("applies Chrome toggles between turns, resumes the same session and overrides global defaults", async () => {
@@ -573,6 +709,20 @@ describe("ClaudeStreamAdapter", () => {
     } finally {
       await removeTempRoot(root);
     }
+  });
+
+  it.each([["AskUserQuestion", "Nobody answered this question in time."], ["Bash", undefined]])("tells Claude why %s was denied", async (toolName, message) => {
+    const { children, spawnFn } = createSpawnHarness();
+    const adapter = new ClaudeStreamAdapter("claude", { spawnFn });
+    const turn = adapter.sendUserMessage("telegram-12345", { text: "Test", files: [], onApprovalRequest: async () => ({ behavior: "deny", ...(message ? { message } : {}) }) });
+    try {
+      await waitFor(() => children.length === 1 && children[0].stdin.lines.length === 1);
+      children[0].stdout.emitData(`${JSON.stringify({ type: "control_request", request_id: "denied", request: { subtype: "can_use_tool", tool_name: toolName, input: {} } })}\n`);
+      await waitFor(() => children[0].stdin.lines.length === 2);
+      expect(JSON.parse(children[0].stdin.lines[1]!)).toMatchObject({ response: { response: { behavior: "deny", message: message ?? "Denied by the user." } } });
+      children[0].stdout.emitData('{"type":"result","result":"done","session_id":"session-123"}\n');
+      await turn;
+    } finally { await adapter.destroy(); }
   });
 
   it.each(["manual", "auto", "acceptEdits"])("uses explicit native %s permissions and routes remaining approvals", async (permissionMode) => {

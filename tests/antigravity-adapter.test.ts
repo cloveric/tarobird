@@ -1003,7 +1003,7 @@ describe("ProcessAntigravityAdapter", () => {
     const onApprovalRequest = vi.fn().mockResolvedValue({ behavior: "allow", scope: "once" });
 
     const promise = adapter.sendUserMessage("telegram-12345", {
-      text: "Hello", files: [], onApprovalRequest,
+      text: "Hello", files: ["notes.txt"], instructions: "Private channel contract", turnInstructions: "Private turn guidance", onApprovalRequest,
     });
     await vi.waitFor(() => expect(calls).toHaveLength(1));
     emitSuccess(child, "ok");
@@ -1011,7 +1011,7 @@ describe("ProcessAntigravityAdapter", () => {
 
     await expect(promise).resolves.toMatchObject({ text: "ok" });
     expect(onApprovalRequest).toHaveBeenCalledOnce();
-    expect(onApprovalRequest).toHaveBeenCalledWith(expect.objectContaining({ approvalScopes: { once: "turn" } }));
+    expect(onApprovalRequest).toHaveBeenCalledWith(expect.objectContaining({ approvalScopes: { once: "turn" }, toolInput: { prompt: "Hello\nAttachment: notes.txt" } }));
     expect(calls[0]?.args).toEqual(expect.arrayContaining([
       "--dangerously-skip-permissions", "--sandbox",
     ]));

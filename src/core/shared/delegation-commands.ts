@@ -13,7 +13,9 @@ import {
   type CoreTurnContext,
 } from "./turn-bookkeeping.js";
 import type { Locale } from "../../runtime/locale.js";
+import { SIDE_QUESTION_SESSION_PREFIX } from "../../runtime/logical-session.js";
 import { hostT } from "../../locales/index.js";
+import { renderCoreUserFacingError } from "../errors.js";
 import { commandReplyChunks } from "./command-reply.js";
 import type { CoreCommandMessage } from "./command-message.js";
 
@@ -72,6 +74,8 @@ export interface DelegationCommandContext extends CoreTurnContext {
 }
 
 export interface DelegationCommandBridge {
+  /** Answers /btw with the context of this conversation and leaves it as it is. `undefined`: it has no session yet. */
+  askAside?(text: string): Promise<{ text: string } | undefined>;
   handleAuthorizedMessage(input: {
     chatId: number;
     userId: number;
@@ -172,10 +176,11 @@ export async function handleDelegationCoreCommand(input: {
         return true;
       }
       const btwChatId = -(2_000_000_000 + Math.floor(Math.random() * 1_000_000_000));
+      const aside = await bridge.askAside?.(btwCmd.prompt);
       // /btw is a one-off side question: run it on a fresh ephemeral session
       // (sessionIdOverride bypasses getOrCreateSession + bindSession) so it never
       // resumes a stale prior side-question session and never grows stored sessions.
-      const result = await bridge.handleAuthorizedMessage({
+      const result: Awaited<ReturnType<DelegationCommandBridge["handleAuthorizedMessage"]>> = aside ?? await bridge.handleAuthorizedMessage({
         chatId: btwChatId,
         userId: normalized.userId,
         chatType: "bus",
@@ -189,7 +194,7 @@ export async function handleDelegationCoreCommand(input: {
         // isLogicalTelegramSessionId() treats anything else as an EXISTING
         // session to resume, so a bare `btw-<uuid>` made Claude run
         // `-r btw-…` → "not a UUID" and the side question failed outright.
-        sessionIdOverride: `tarobot-btw-${randomUUID()}`,
+        sessionIdOverride: `${SIDE_QUESTION_SESSION_PREFIX}${randomUUID()}`,
       });
       await recordTurnUsageAndBudgetAudit(stateDir, cfg.budgetUsd, context, normalized, result.usage);
       const responseText = renderNonEmptyEngineText(result.text, locale);
@@ -208,8 +213,9 @@ export async function handleDelegationCoreCommand(input: {
         },
       });
     } catch (error) {
-      const detail = describeBusFailure(error, locale);
-      const msg = hostT(locale, "旁问失败：{0}", detail);
+      // An engine of this Bot answers, so its failure reads as after an ordinary message.
+      const msg = context.abortSignal?.aborted ? hostT(locale, "已停止。")
+        : hostT(locale, "旁问失败：{0}", renderCoreUserFacingError(error, "engine", locale).replace(/^(?:错误：|Error: |エラー：)/, ""));
       await context.api.sendMessage(normalized.chatId, msg);
       await appendUpdateHandleAuditEventBestEffort(stateDir, context, normalized, {
         outcome: "error",

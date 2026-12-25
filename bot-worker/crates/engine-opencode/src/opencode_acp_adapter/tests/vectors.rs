@@ -45,6 +45,7 @@ fn tool(state: &Value) -> ToolState {
         raw_input: state.get("rawInput").cloned(),
         status: state.str_prop("status").unwrap_or_default().to_owned(),
         last_output: state.str_prop("lastOutput").map(str::to_owned),
+        location_path: state.str_prop("locationPath").map(str::to_owned),
         diffs: diffs.collect(),
         ..ToolState::default()
     }
@@ -63,12 +64,11 @@ fn reads_what_the_original_reads() {
         check.same(&format!("config after a model change {}", row[0]), shown(&options), &row[2]);
     }
     for row in rows("configContent") {
-        let content = build_opencode_config_content(mode(row[0].as_str().unwrap()), row[1].as_str());
+        let content = build_opencode_config_content(mode(row[0].as_str().unwrap()), row[1].as_str(), Vec::new());
         check.same(&format!("content {} {}", row[0], row[1]), content, &row[2]);
     }
     for row in rows("launchKeys") {
-        let Permission::Mode(approval_mode) = mode(row[1].as_str().unwrap()) else { panic!() };
-        check.same("launch key", launch_key(row[0].as_str().unwrap(), approval_mode, &texts(&row[2])), &row[3]);
+        check.same("launch key", launch_key(row[0].as_str().unwrap(), row[1].as_str().unwrap(), &texts(&row[2])), &row[3]);
     }
     for row in rows("effort") {
         check.same(&format!("effort {}", row[0]), to_opencode_effort(row[0].as_str()), &row[1]);

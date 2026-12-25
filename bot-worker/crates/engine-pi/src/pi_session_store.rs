@@ -19,6 +19,7 @@ use tb_js::promise::Chain;
 use tb_js::string::{compare_code_units, head16, trim};
 use tb_js::time::{iso, now_ms};
 use tb_js::{JsError, Map, Promise, Res, Value, bail, hash, json, obj, path, re, spawn};
+use tb_state::logical_session::SIDE_QUESTION_SESSION_PREFIX;
 
 use crate::pi_rpc_protocol::PiModelRef;
 
@@ -533,6 +534,9 @@ impl PiSessionStore {
                 break;
             }
             let Some(session) = self.describe(&file, origin, true).await else { continue };
+            if session.session_id.starts_with(SIDE_QUESTION_SESSION_PREFIX) {
+                continue;
+            }
             if sessions.iter().all(|seen| seen.session_id != session.session_id) && same_pi_workspace(&session.cwd, &cwd) {
                 sessions.push(session);
             }

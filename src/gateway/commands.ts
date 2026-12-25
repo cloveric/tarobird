@@ -146,14 +146,14 @@ export async function applyGatewayGroupMode(stateDir: string, chatId: string | u
 export function gatewayNativeCommandHelp(command: string, locale: Locale): string | undefined {
   if (!["native", "feishu"].includes(GATEWAY_COMMAND_POLICIES[command] ?? "")) return;
   if (command === "steer") return pickGatewayText(locale, {
-    en: "In the App, Send queues a new turn and the Steer button adds text to the current task. Unsupported engines report their limit. /steer automatic-window settings belong to the Feishu surface; this command does not change them here.",
-    zh: "App 中，普通发送会排队另起一轮；输入补充文字后点击「引导」，即可补充当前任务。不支持的引擎会明确说明。/steer 自动窗口设置属于飞书端，此处不会修改。",
-    ja: "App では、通常の送信は新しいターンとしてキューに入り、追加テキストを入力して「誘導」を押すと現在のタスクに指示を追加できます。非対応のエンジンはその旨を通知します。/steer の自動ウィンドウ設定は Feishu 向けのため、ここでは変更されません。",
+    en: "In the App, Send queues a new turn and the Steer button adds text to the current task. Unsupported engines report their limit. The /steer automatic window has no effect in the App and is not changed here.",
+    zh: "App 中，普通发送会排队另起一轮；输入补充文字后点击「引导」，即可补充当前任务。不支持的引擎会明确说明。/steer 的自动窗口在 App 里不起作用，此处不会修改。",
+    ja: "App では、通常の送信は新しいターンとしてキューに入り、追加テキストを入力して「誘導」を押すと現在のタスクに指示を追加できます。非対応のエンジンはその旨を通知します。/steer の自動ウィンドウは App では使用されないため、ここでは変更されません。",
   });
   if (command === "meeting") return pickGatewayText(locale, {
-    en: "Feishu meeting commands require the Feishu channel. You can send recordings or video files here for the Bot to process.",
-    zh: "飞书会议操作需要在飞书端使用。你可以在这里发送录音或视频文件，让 Bot 处理。",
-    ja: "Feishu 会議コマンドは Feishu チャネルでのみ利用できます。ここには録音や動画ファイルを送信して Bot に処理させることができます。",
+    en: "The App has no meeting commands. You can send recordings or video files here for the Bot to process.",
+    zh: "App 里没有会议命令。你可以在这里发送录音或视频文件，让 Bot 处理。",
+    ja: "App に会議コマンドはありません。ここには録音や動画ファイルを送信して Bot に処理させることができます。",
   });
   if (command === "newgroup") return pickGatewayText(locale, {
     en: "Choose New group in the conversation list, then select existing Bots. This reuses their settings and starts separate sessions.",

@@ -1,9 +1,10 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 
 import { withFileMutex } from "../state/file-mutex.js";
+import { rename } from "../state/rename.js";
 
 export const KIMI_HOOK_RELAY_URL_ENV = "TAROCUB_KIMI_HOOK_URL";
 export const KIMI_HOOK_RELAY_TOKEN_ENV = "TAROCUB_KIMI_HOOK_TOKEN";

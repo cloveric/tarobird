@@ -18,8 +18,8 @@ use super::CardActionInput;
 use super::approval_timeouts::CORE_APPROVAL_TIMEOUT_MS;
 use super::common::{ActionEvent, object};
 use super::questions::{
-    QuestionCard, is_ask_user_question_request, normalize_ask_user_questions, pi_selections, questions_value, render_core_ask_user_question_card,
-    render_core_ask_user_question_fallback_text, render_core_pending_interrupted_card, render_core_pending_timed_out_card,
+    QuestionCard, explain_secret_questions, is_ask_user_question_request, normalize_ask_user_questions, pi_selections, questions_value,
+    render_core_ask_user_question_card, render_core_ask_user_question_fallback_text, render_core_pending_interrupted_card, render_core_pending_timed_out_card,
 };
 use tb_cards::approval_scopes::{ApprovalChoice, approval_scope, approval_scope_label, unsupported_approval_scope};
 use tb_cards::card_renderer::{ApprovalCardInput, render_core_approval_card};
@@ -52,8 +52,9 @@ fn auto_resolve(input: &ApprovalInput) -> Option<ApprovalDecision> {
         return None;
     }
     let mut root = object(request.tool_input.clone());
-    let questions = normalize_ask_user_questions(Some(&request.tool_input));
-    let audit = format_autonomous_question_audit_markdown(&resolution.records, input.locale.unwrap_or(Locale::Zh));
+    let locale = input.locale.unwrap_or(Locale::Zh);
+    let questions = normalize_ask_user_questions(Some(&request.tool_input), locale);
+    let audit = format_autonomous_question_audit_markdown(&resolution.records, locale);
     if let Some(question) = &input.async_question
         && let Some(answer) = question.answer_active_turn.as_ref().filter(|_| !resolution.answers.is_empty())
     {
@@ -99,11 +100,14 @@ pub(super) fn answer_list(answers: &Map<String, Value>) -> Vec<Value> {
 
 /// Shows the request and waits for its answer. The request is registered as
 /// soon as the returned future is first polled, before anything is awaited.
-pub async fn request_core_approval(input: ApprovalInput) -> Res<ApprovalDecision> {
+pub async fn request_core_approval(mut input: ApprovalInput) -> Res<ApprovalDecision> {
     if input.abort_signal.as_ref().is_some_and(AbortSignal::is_aborted) {
         return Ok(ApprovalDecision::Deny);
     }
     let is_ask = is_ask_user_question_request(input.request.engine, &input.request.tool_name);
+    if is_ask {
+        explain_secret_questions(&mut input.request.tool_input, input.locale.unwrap_or(Locale::Zh));
+    }
     if is_ask && let Some(decision) = auto_resolve(&input) {
         return Ok(decision);
     }
@@ -125,7 +129,12 @@ fn present_request(input: ApprovalInput, is_ask: bool, decision: Deferred<Approv
             let Some(pending) = runtime.pending_approvals.get(&id) else { return };
             pending.cancelled.set(true);
             cleanup_pending_approval(&runtime, &id);
-            pending.decision.resolve(ApprovalDecision::Deny);
+            let unanswered = if is_ask {
+                "Nobody answered this question within 29 minutes. The user did not decline it."
+            } else {
+                "Nobody answered this approval request within 29 minutes, so it was not allowed. The user did not deny it."
+            };
+            pending.decision.resolve(ApprovalDecision::DenyWith(unanswered.to_owned()));
             let closed = render_core_pending_timed_out_card(pending.ask_user_question_input.is_some(), pending.approval_tool_name.as_deref(), locale);
             let expired = if is_ask {
                 host_t!(locale, "问题已过期（29 分钟未提交），没有代你选择答案。仍需回答时可以直接发消息。")
@@ -347,7 +356,8 @@ enum Target {
     Chat,
 }
 
-fn parse_core_approval_text_command(text: &str) -> Option<(Target, ApprovalChoice)> {
+/// The request, the choice, and the reason of a denial.
+fn parse_core_approval_text_command(text: &str) -> Option<(Target, ApprovalChoice, Option<String>)> {
     use ApprovalChoice::{Deny, Once, Session};
     let trimmed = trim(text);
     if let Some(internal) = re!(r"^\/approval\s+([A-Za-z0-9_-]+)\s+(once|session|deny)$", "i").exec(trimmed) {
@@ -356,24 +366,27 @@ fn parse_core_approval_text_command(text: &str) -> Option<(Target, ApprovalChoic
             "session" => Session,
             _ => Deny,
         };
-        return Some((Target::Id(internal.at(1).to_owned()), choice));
+        return Some((Target::Id(internal.at(1).to_owned()), choice, None));
     }
     if let Some(found) = re!(r"^\/approve-session\s+([A-Za-z0-9_-]+)$", "i").exec(trimmed) {
-        return Some((Target::Id(found.at(1).to_owned()), Session));
+        return Some((Target::Id(found.at(1).to_owned()), Session, None));
+    }
+    if re!(r"^\/approve-session(?:\s|$)", "i").test(trimmed) {
+        return Some((Target::Chat, Session, None));
     }
     if let Some(found) = re!(r"^\/approve\s+([A-Za-z0-9_-]+)$", "i").exec(trimmed)
         && !re!(r"^(?:session|turn|always)$", "i").test(found.at(1))
     {
-        return Some((Target::Id(found.at(1).to_owned()), Once));
+        return Some((Target::Id(found.at(1).to_owned()), Once, None));
     }
     if let Some(approve) = re!(r"^\/approve(?:\s+(.+))?$", "i").exec(trimmed) {
         let args = approve.at(1).to_lowercase();
-        return Some((Target::Chat, if re!(r"\b(?:session|turn|always)\b", "i").test(&args) { Session } else { Once }));
+        return Some((Target::Chat, if re!(r"\b(?:session|turn|always)\b", "i").test(&args) { Session } else { Once }, None));
     }
-    if let Some(found) = re!(r"^\/deny\s+([A-Za-z0-9_-]+)$", "i").exec(trimmed) {
-        return Some((Target::Id(found.at(1).to_owned()), Deny));
-    }
-    re!(r"^\/deny$", "i").test(trimmed).then_some((Target::Chat, Deny))
+    // Only the shape of a request id names a request; any other words are the reason.
+    let deny = re!(r"^\/deny(?:\s+([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?(?:\s+([\s\S]+))?$", "i").exec(trimmed)?;
+    let given = |group| Some(deny.at(group)).filter(|text| !text.is_empty());
+    Some((given(1).map_or(Target::Chat, |id| Target::Id(id.to_lowercase())), Deny, given(2).map(str::to_owned)))
 }
 
 pub fn is_core_approval_text_command(text: &str) -> bool {
@@ -416,7 +429,7 @@ fn pending_matches_core_conversation(pending: &PendingApproval, input: &Approval
 
 /// `None`: not such a command.
 pub async fn handle_core_approval_text_command(input: ApprovalTextCommand) -> Res<Option<ApprovalTextOutcome>> {
-    let Some((target, choice)) = parse_core_approval_text_command(&input.text) else { return Ok(None) };
+    let Some((target, choice, reason)) = parse_core_approval_text_command(&input.text) else { return Ok(None) };
     let locale = input.locale.unwrap_or(Locale::Zh);
     let options = reply_options(Some(&input.message_id), input.reply_in_thread);
     let choice_name = match choice {
@@ -437,9 +450,9 @@ pub async fn handle_core_approval_text_command(input: ApprovalTextCommand) -> Re
         return Ok(Some(ApprovalTextOutcome { success: false, choice: choice_name, request_id: None, reason: Some("no-pending") }));
     };
     let refusal = if !pending_matches_core_conversation(&pending, &input) {
-        Some((host_t!(locale, "这个审批请求属于另一个飞书会话。"), "different-conversation"))
+        Some((host_t!(locale, "这个审批请求属于另一个会话。"), "different-conversation"))
     } else if !of_this_user(&pending) {
-        Some((host_t!(locale, "这个审批请求属于另一位飞书用户。"), "different-user"))
+        Some((host_t!(locale, "这个审批请求属于另一位用户。"), "different-user"))
     } else if pending.ask_user_question_input.is_some() && choice != ApprovalChoice::Deny {
         Some((host_t!(locale, "这个是问题卡片，请在卡片里选择答案，不能用 /approve 代替。"), "ask-user-question"))
     } else if approval_scope(pending.approval_scopes.as_ref(), choice).is_none() {
@@ -452,7 +465,7 @@ pub async fn handle_core_approval_text_command(input: ApprovalTextCommand) -> Re
         input.channel.send(&input.chat_id, SendInput::Text(text), options).await?;
         return Ok(outcome(false, Some(reason)));
     }
-    let reply = decide(&input.runtime, &pending, choice, locale);
+    let reply = decide(&input.runtime, &pending, choice, reason.as_deref(), locale);
     let post_reply = {
         let (channel, chat_id, reply) = (input.channel.clone(), input.chat_id.clone(), reply.clone());
         async move { channel.send(&chat_id, SendInput::Text(reply), options).await.map(drop) }
@@ -465,13 +478,21 @@ pub async fn handle_core_approval_text_command(input: ApprovalTextCommand) -> Re
 }
 
 /// Takes the request and gives the engine its answer. Returns the text about it.
-fn decide(runtime: &ServiceRuntime, pending: &PendingApproval, choice: ApprovalChoice, locale: Locale) -> String {
+fn decide(runtime: &ServiceRuntime, pending: &PendingApproval, choice: ApprovalChoice, reason: Option<&str>, locale: Locale) -> String {
     cleanup_pending_approval(runtime, &pending.request_id);
     pending.decision.resolve(match choice {
-        ApprovalChoice::Deny => ApprovalDecision::Deny,
+        ApprovalChoice::Deny => match reason {
+            Some(reason) => ApprovalDecision::DenyWith(format!("Denied by the user. Reason: {reason}")),
+            None => ApprovalDecision::Deny,
+        },
         _ => ApprovalDecision::Allow { session: choice == ApprovalChoice::Session, updated_input: None, on_answer_progress: None },
     });
-    approval_scope_label(pending.approval_scopes.as_ref(), choice, locale, true)
+    match reason {
+        None => approval_scope_label(pending.approval_scopes.as_ref(), choice, locale, true),
+        // Of the engines, only Claude takes words with a denial.
+        Some(_) if pending.approval_engine == Some(Engine::Claude) => host_t!(locale, "已拒绝，理由已转给 Claude。"),
+        Some(_) => host_t!(locale, "已拒绝。当前引擎收不到理由，需要的话请另发一条消息说明。"),
+    }
 }
 
 /// Flips the card to its decided state IN PLACE (buttons removed). `post_reply`
@@ -577,7 +598,7 @@ pub(super) async fn handle_approval(
         input.reply(unsupported_approval_scope(locale), reply_in_thread).await?;
         return Ok(true);
     }
-    let reply = decide(&input.runtime, &pending, choice, locale);
+    let reply = decide(&input.runtime, &pending, choice, None, locale);
     let post_reply = {
         let (input, reply) = (input.clone(), reply.clone());
         async move { input.reply(reply, in_thread).await }
