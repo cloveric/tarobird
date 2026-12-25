@@ -14,6 +14,7 @@ import {
 } from "./turn-bookkeeping.js";
 import type { Locale } from "../../runtime/locale.js";
 import { hostT } from "../../locales/index.js";
+import { renderCoreUserFacingError } from "../errors.js";
 import { commandReplyChunks } from "./command-reply.js";
 import type { CoreCommandMessage } from "./command-message.js";
 
@@ -216,8 +217,9 @@ export async function handleDelegationCoreCommand(input: {
         },
       });
     } catch (error) {
-      const detail = describeBusFailure(error, locale);
-      const msg = hostT(locale, "旁问失败：{0}", detail);
+      // An engine of this Bot answers, so its failure reads as after an ordinary message.
+      const msg = context.abortSignal?.aborted ? hostT(locale, "已停止。")
+        : hostT(locale, "旁问失败：{0}", renderCoreUserFacingError(error, "engine", locale).replace(/^(?:错误：|Error: |エラー：)/, ""));
       await context.api.sendMessage(normalized.chatId, msg);
       await appendUpdateHandleAuditEventBestEffort(stateDir, context, normalized, {
         outcome: "error",

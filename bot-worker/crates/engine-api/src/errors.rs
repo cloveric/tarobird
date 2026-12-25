@@ -120,7 +120,7 @@ pub fn turn_cancelled(message: impl Into<String>) -> JsError {
     JsError::class(&[TURN_CANCELLED], message)
 }
 
-/// `reason` is `goal-active`, `merged`, `runtime-deadline` or `tool-recovery`.
+/// `reason` is `merged`, `runtime-deadline` or `tool-recovery`.
 pub fn cancellation_unconfirmed(cause: Option<JsError>, reason: Option<&'static str>) -> JsError {
     let mut error = JsError::class(&[CANCELLATION_UNCONFIRMED], "Engine cancellation could not be confirmed");
     if let Some(reason) = reason {

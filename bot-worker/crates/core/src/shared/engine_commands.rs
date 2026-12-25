@@ -7,6 +7,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use tb_core_api::{Bridge, ConversationScope, TurnInput};
+use tb_delivery::errors::{ErrorPhase, render_core_user_facing_error};
 use tb_delivery::shared::turn_bookkeeping::{CommandSuccess, append_command_success_audit_event_best_effort};
 use tb_engine_api::{ContextUsage, Engine, EngineStreamEvent, EventSink, Locale, event_sink};
 use tb_engine_kit::error_classification::{FailureCategory, classify_failure};
@@ -165,7 +166,7 @@ impl LocalEngineCommand {
         // compaction in an event of its own. Its text is empty then, and otherwise says why there was none.
         let claude = self.engine == Engine::Claude;
         let confirmed = Rc::new(Cell::new(false));
-        let compacted = async {
+        let compacted: Res<String> = async {
             let command = if claude { re!(r"^\/compact(?:@\w+)?", "i").replace(trim(&self.message.text), "/compact") } else { "/compact".to_owned() };
             let seen = confirmed.clone();
             let observer = claude.then(|| {
@@ -183,7 +184,6 @@ impl LocalEngineCommand {
         .await;
         let text = match compacted {
             Ok(text) => text,
-            Err(error) if classify_failure(&error) == FailureCategory::Auth => return Err(error),
             Err(error) => {
                 // Do NOT reset the session on a compact failure. Compaction is NOT the
                 // same as a reset: it would have kept the conversation (summarized), while
@@ -194,7 +194,9 @@ impl LocalEngineCommand {
                 // It does not say whether the summary was too long or unusable for another reason.
                 let summary_rejected = self.engine == Engine::Deepseek
                     && trim(error.message()) == "Compaction could not produce a useful summary. The attempt is recorded in the session log.";
-                let text = if summary_rejected {
+                let text = if classify_failure(&error) == FailureCategory::Auth {
+                    render_core_user_facing_error(&error, ErrorPhase::Engine, locale)
+                } else if summary_rejected {
                     host_t!(locale, "这次没有压缩上下文。DeepSeek 没能生成有效的摘要，原有内容已保留。可以继续对话，有新内容后再试。")
                 } else {
                     host_t!(locale, "这次没能压缩上下文，会话保持不变。如果想清空、重新开始，请发送 /reset。")

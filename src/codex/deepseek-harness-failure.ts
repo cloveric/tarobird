@@ -29,6 +29,11 @@ export function safeDeepSeekFailureMessage(message: string, turnCode?: unknown):
   return message;
 }
 
+/** The engine process is gone, so nothing more comes for what ran in it. */
+export class DeepSeekHarnessExitedError extends Error {
+  constructor(message: string) { super(message); this.name = "DeepSeekHarnessExitedError"; }
+}
+
 export class DeepSeekHarnessRunFailure extends Error {
   readonly status: string;
   readonly code: string | undefined;

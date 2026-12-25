@@ -260,7 +260,7 @@ impl Adapter {
         worker.background_continuations.set(&continuation.task_id, continuation.clone());
         self.clear_ignored_kimi_hook_turn(worker, "done");
         worker.active_hook_turn.set(Some(HookTurn::new(turn_id, origin_kind, Some(&continuation.task_id))));
-        worker.tools.clear();
+        worker.keep_tools_of_turn(turn_id);
         match self.take_pending_kimi_hook_terminal(worker, Some(turn_id)) {
             Some(terminal) => self.schedule_kimi_continuation_finish(worker, continuation, terminal),
             None => self.arm_kimi_continuation_fallback(worker, continuation),
@@ -306,7 +306,7 @@ impl Adapter {
             }
             pending.kimi_turn_changed.notify_waiters();
         }
-        worker.tools.clear();
+        worker.keep_tools_of_turn(event.turn_id);
     }
 
     pub(super) fn take_pending_kimi_hook_terminal(&self, worker: &Worker, turn_id: Option<&str>) -> Option<HookTerminal> {

@@ -100,6 +100,9 @@ impl FailureOrigin {
     }
 }
 
+/// The engine process is gone, so nothing more comes for what ran in it.
+pub const EXITED_ERROR: &str = "DeepSeekHarnessExitedError";
+
 /// The fields of a `DeepSeekHarnessRunFailure`; its code is the error's code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RunFailure {

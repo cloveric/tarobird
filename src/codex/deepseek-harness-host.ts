@@ -23,6 +23,7 @@ import { DeepSeekAppTools, type DeepSeekAppToolBinding } from "./deepseek-app-to
 import type { DeepSeekConfigSource } from "../state/deepseek-config-source.js";
 import { DeepSeekDesktopSourceError } from "../runtime/deepseek-config-source.js";
 import { prepareDeepSeekHarnessPrivateProfile } from "./deepseek-harness-profile.js";
+import { DeepSeekHarnessExitedError } from "./deepseek-harness-failure.js";
 
 import {
   DeepSeekHarnessProtocolClient,
@@ -193,9 +194,9 @@ export class DeepSeekHarnessHost {
     return await this.appTools?.install(input) ?? false;
   }
 
-  async cancelPrompt(sessionId: string, sourceRpcId: string) {
+  async cancelPrompt(sessionId: string, sourceRpcId: string, keepGoal: boolean) {
     // Do not start a new native generation just to cancel work from a lost one.
-    return await this.appTools?.cancelPrompt(sessionId, sourceRpcId) ?? { outcome: "unsupported" as const };
+    return await this.appTools?.cancelPrompt(sessionId, sourceRpcId, keepGoal) ?? { outcome: "unsupported" as const };
   }
   async steerPrompt(input: import("./deepseek-app-tools.js").DeepSeekSteerInput) {
     // Never restart a native generation to deliver an old turn's instruction.
@@ -320,7 +321,7 @@ export class DeepSeekHarnessHost {
       void this.handleRuntimeFailure(
         generation,
         child,
-        new Error(
+        new DeepSeekHarnessExitedError(
           `DeepSeek Harness exited unexpectedly (code=${code ?? "null"}, signal=${signal ?? "none"})`,
         ),
         false,

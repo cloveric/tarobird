@@ -2,6 +2,7 @@
 //! `/verify` and `/btw`.
 use futures_util::future::join_all;
 use tb_core_api::BusDelegateInput;
+use tb_delivery::errors::{ErrorPhase, render_core_user_facing_error};
 use tb_engine_api::Locale;
 use tb_js::promise::LocalFuture;
 use tb_js::string::{len16, trim};
@@ -190,7 +191,14 @@ impl Delegation<'_> {
             Ok(())
         };
         if let Err(error) = ran.await {
-            context.say(host_t!(locale, "旁问失败：{0}", describe_bus_failure(&error, locale))).await?;
+            // An engine of this Bot answers, so its failure reads as after an ordinary message.
+            let text = if tb_engine_api::is_aborted(context.abort_signal.as_ref()) {
+                host_t!(locale, "已停止。")
+            } else {
+                let failure = render_core_user_facing_error(&error, ErrorPhase::Engine, locale);
+                host_t!(locale, "旁问失败：{0}", re!(r"^(?:错误：|Error: |エラー：)").replace(&failure, ""))
+            };
+            context.say(text).await?;
             context.failed(bus_failure_detail(&error), context.metadata("btw", obj! {})).await;
         }
         Ok(())

@@ -161,6 +161,7 @@ fn error_of(spec: &Value) -> JsError {
             let timeout = spec.f64_prop("timeoutMs").unwrap();
             with(JsError::class(&["DeepSeekHarnessStartupTimeoutError"], format!("DeepSeek Harness startup timed out after {timeout}ms")), &["timeoutMs"])
         }
+        "dshDesktop" => class("DeepSeekDesktopSourceError"),
         other => panic!("{other}"),
     }
 }

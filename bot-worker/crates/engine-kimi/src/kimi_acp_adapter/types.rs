@@ -695,6 +695,15 @@ pub struct Worker {
 }
 
 impl Worker {
+    /// Forgets the tools of earlier turns. The hook of a started turn can arrive after its first tools, whose IDs begin with the turn.
+    pub fn keep_tools_of_turn(&self, turn_id: &str) {
+        for tool_call_id in self.tools.keys() {
+            if tool_call_id.strip_prefix(turn_id).is_none_or(|rest| !rest.starts_with(':')) {
+                self.tools.delete(&tool_call_id);
+            }
+        }
+    }
+
     /// `Promise.race([work, worker.failurePromise])`
     pub async fn or_failure<T>(&self, work: impl Future<Output = Res<T>>) -> Res<T> {
         or_rejected(work, &self.failure).await

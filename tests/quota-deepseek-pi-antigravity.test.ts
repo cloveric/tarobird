@@ -251,6 +251,37 @@ describe("DeepSeek Harness wallet balance quota (#78)", () => {
     expect(request).toHaveBeenCalledWith("account.getBalance", expect.objectContaining({ client: expect.any(Object) }), expect.any(AbortSignal));
   });
 
+  it.each([
+    ["has an API key of its own", { DEEPSEEK_API_KEY: { configured: true, source: "file", writable: true } }, { state: "unsupported", reason: "mode_not_supported", authMode: "api_key" }],
+    ["has no key either", { DEEPSEEK_API_KEY: { configured: false, writable: true } }, { state: "login_required", reason: "login_required", authMode: "unknown" }],
+    ["cannot tell", new Error("method not found"), { state: "login_required", reason: "login_required", authMode: "unknown" }],
+  ])("without a Platform account, says there is no quota to read only when the engine %s", async (_case, described, expected) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "dsh-balance-key-"));
+    roots.push(root);
+    const request = vi.fn(async (method: string, _payload?: unknown, _signal?: AbortSignal): Promise<unknown> => {
+      if (method === "account.getBalance") return null;
+      if (method === "credentials.describe" && described instanceof Error) throw described;
+      return method === "credentials.describe" ? described : {};
+    });
+    const gateway = {
+      connect: vi.fn(async () => {}),
+      request,
+      respond: vi.fn(async () => ({ accepted: true })),
+      respondError: vi.fn(async () => ({ accepted: true })),
+      close: vi.fn(async () => {}),
+    };
+    const adapter = new DeepSeekHarnessAdapter({
+      workspacePath: root,
+      sharedHome: path.join(root, "dsh-home"),
+      childEnv: { HOME: root },
+      gateway: gateway as never,
+    });
+    disposals.push(() => adapter.destroy());
+
+    expect((await adapter.getAccountQuota({ refresh: true })).snapshot).toMatchObject(expected);
+    expect(request).toHaveBeenCalledWith("credentials.describe", { refs: ["DEEPSEEK_API_KEY"] }, expect.any(AbortSignal));
+  });
+
   it("recomputes quota revision on credential/reconnect changes and preserves stale balances on refresh failures", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "dsh-quota-rev-"));
     roots.push(root);

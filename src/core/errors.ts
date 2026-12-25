@@ -18,6 +18,7 @@ import { EngineRecoveryBudgetError, EngineRecoveryExhaustedError, EngineRecovery
 import { DeepSeekHarnessRunFailure } from "../codex/deepseek-harness-failure.js";
 import { DeepSeekHarnessStartupTimeoutError } from "../codex/deepseek-harness-host.js";
 import { DeepSeekHarnessRpcError } from "../codex/deepseek-harness-protocol.js";
+import { DeepSeekDesktopSourceError } from "../runtime/deepseek-config-source.js";
 import { EngineRetryableError } from "../codex/turn-retry.js";
 import { TeamworkBackgroundAnswerError } from "./teamwork-background-answer.js";
 
@@ -185,7 +186,6 @@ function renderCoreErrorText(
   }
   if (error instanceof EngineIncompleteResponseError) return hostT(locale, "引擎返回了占位内容，本轮未确认完成。已执行操作的结果可能仍不确定；请先查看运行过程，再决定是否继续。");
   if (error instanceof EngineStopTooLateError) return hostT(locale, "这条消息在停止请求到达前已结束，未取消任何任务；完整结果请查看主机记录。");
-  if (error instanceof EngineCancellationUnconfirmedError && error.reason === "goal-active") return hostT(locale, "这条消息已在目标轮次之间开始执行。DeepSeek 暂不支持单独停止它而保留目标运行，因此没有停止。");
   if (error instanceof EngineCancellationUnconfirmedError && error.reason === "runtime-deadline") return hostT(locale, "本轮已达到运行时限，但已启动的命令尚未确认结束。原会话已保留，请先核对命令结果再继续。");
   if (error instanceof EngineCancellationUnconfirmedError && error.reason === "tool-recovery") return hostT(locale, "已停止自动恢复，但先前启动的命令尚未确认结束。请先核对执行结果再继续，避免重复执行。");
   if (error instanceof EngineCancellationUnconfirmedError) return hostT(locale, "尚未确认停止。这条消息可能仍会在主机上执行，请先检查主机状态，避免重复发送。");
@@ -208,6 +208,16 @@ function renderCoreErrorText(
   if (dshStartupTimeout) {
     const seconds = Math.max(1, Math.round(dshStartupTimeout.timeoutMs / 1000));
     return hostT(locale, "错误：无法启动引擎，DeepSeek Harness 启动超时（{0} 秒）。首次冷启动或包含较慢的 MCP 连接时可能需要更长时间；请稍后重试，或检查已配置的 MCP 服务器是否卡住。", seconds);
+  }
+  if (findErrorInChain(error, DeepSeekDesktopSourceError)) {
+    return hostT(locale, "错误：无法启动引擎，主机上找不到可用的 DeepSeek Desktop 配置。请先打开原生 Desktop 完成初始化，或在 Bot 设置中改用 Web 配置来源，再重试。若 Desktop 使用独立目录，请在主机设置 TAROBOT_DSH_DESKTOP_HOME。");
+  }
+  if (category === "engine-cli" && /^DeepSeek Harness exited before startup /.test(error instanceof Error ? error.message : "")) {
+    // Name only what is missing; the rest of the engine's output can hold paths.
+    const bundle = /cannot resolve profile bundle "(@?[A-Za-z0-9_./-]{1,120})"/.exec(errorText)?.[1];
+    return bundle
+      ? hostT(locale, "错误：无法启动引擎，DeepSeek Harness 找不到配置中的插件包「{0}」。请在主机上安装此插件包，或从配置中移除后重试。", bundle)
+      : hostT(locale, "错误：无法启动引擎，DeepSeek Harness 在启动时退出。请检查主机上 DeepSeek Harness 的配置和插件，确认它能在主机上正常打开后再重试。");
   }
   if (error instanceof OmpProtocolVersionError) return !isChineseLocale(locale)
     ? "Error: engine could not start because this oh-my-pi (omp) RPC protocol version is not supported. Update TaroBird or oh-my-pi on the host, then retry."

@@ -2,11 +2,15 @@
 //! the Windows Desktop program while nothing uses it.
 use std::rc::Rc;
 
+use indexmap::{IndexMap, IndexSet};
+use tb_engine_api::errors::{Incomplete, incomplete};
 use tb_js::json::ValueExt;
 use tb_js::{AbortSignal, Deferred, JsError, Promise, Res, bail, spawn, warn};
 
 use super::Adapter;
+use super::parse::Job;
 use super::state::{clear, wait_for_operation_or_abort};
+use crate::deepseek_harness_failure::EXITED_ERROR;
 use crate::deepseek_harness_protocol::{FrameHandler, ProtocolHandlers, ReconnectReason};
 
 /// Covers a whole operation, including the gaps between requests, callbacks and
@@ -69,6 +73,7 @@ impl Adapter {
         !self.pending_turns.borrow().is_empty()
             || !self.active_sessions.borrow().is_empty()
             || !self.goal_watchers.borrow().is_empty()
+            || !self.background_turns.borrow().is_empty()
             || !self.goal_clears.borrow().is_empty()
             || !self.goal_usage_probes.borrow().is_empty()
             || !self.budget_pauses.borrow().is_empty()
@@ -174,10 +179,13 @@ impl Adapter {
         ProtocolHandlers {
             on_mux_frame: on_frame.clone(),
             on_host_frame: on_frame,
-            on_disconnect: Some(Rc::new(move |_| {
+            on_disconnect: Some(Rc::new(move |error| {
                 if let Some(this) = disconnected.upgrade() {
                     this.cancel_idle_check();
                     this.begin_transport_recovery();
+                    if error.is(EXITED_ERROR) {
+                        spawn(async move { this.lose_running_work().await });
+                    }
                 }
                 Promise::resolved(())
             })),
@@ -189,6 +197,32 @@ impl Adapter {
                     recovered
                 })
             })),
+        }
+    }
+
+    /// The engine died with all that ran in it. The next engine can take long to start, so this is told at once.
+    /// What the engine had sent is read first, because it may hold the end of a turn.
+    async fn lose_running_work(&self) {
+        let (turns, recovery) = (self.all_pending(), self.recovery.borrow().clone());
+        let chains: Vec<_> = self.event_chains.borrow().values().cloned().collect();
+        for chain in chains {
+            let _ = chain.await;
+        }
+        if recovery.is_none_or(|recovery| recovery.is_settled()) {
+            return;
+        }
+        self.close_process_local_jobs_after_host_restart().await;
+        self.close_process_local_subagents_after_host_restart().await;
+        for pending in turns {
+            if pending.settled.get() || pending.settling.get() {
+                continue;
+            }
+            if pending.ended_a_turn.get() && !pending.has_active_turns() {
+                self.maybe_settle_completed(&pending);
+                continue;
+            }
+            self.lost_sessions.borrow_mut().insert(pending.session_id.clone());
+            self.settle_failure(&pending, incomplete("DeepSeek Harness exited before the turn finished", Incomplete::INTERRUPTED));
         }
     }
 
@@ -239,8 +273,12 @@ impl Adapter {
     }
 
     async fn recover_active_sessions(&self, rearm_goals: bool) {
-        let mut session_ids: Vec<String> = self.pending_turns.borrow().keys().cloned().collect();
-        session_ids.extend(self.goal_watchers.borrow().keys().filter(|id| !self.pending_turns.borrow().contains_key(*id)).cloned());
+        let mut session_ids: IndexSet<String> = self.pending_turns.borrow().keys().cloned().collect();
+        let has_live_job = |jobs: &IndexMap<String, Rc<Job>>| jobs.values().any(|job| job.logged && job.is_live());
+        session_ids.extend(self.goal_watchers.borrow().keys().cloned());
+        session_ids.extend(self.background_turns.borrow().keys().cloned());
+        session_ids.extend(self.lost_sessions.take());
+        session_ids.extend(self.jobs.borrow().iter().filter(|(_, jobs)| has_live_job(jobs)).map(|(id, _)| id.clone()));
         for session_id in session_ids {
             if let Err(error) = self.recover_session(&session_id, rearm_goals).await {
                 self.fail_session(&session_id, &error);
@@ -295,6 +333,10 @@ impl Adapter {
             self.reject_goal_watcher(&watcher, destroyed());
             self.cleanup_goal_watcher(&watcher);
         }
+        for background in self.background_turns.take().into_values() {
+            self.reject_goal_watcher(&background.watcher, destroyed());
+        }
+        drop(self.model_goals.take());
         for sub in self.subagents.take().into_values() {
             clear(&sub.removal_timer);
             drop((sub.owner.take(), sub.final_text.take()));

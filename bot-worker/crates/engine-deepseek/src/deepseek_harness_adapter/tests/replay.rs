@@ -566,6 +566,15 @@ impl Replay {
                     let result = own.stop_task(&first, &text("taskId").unwrap(), text("sourceInputId").as_deref()).await;
                     result.map(|result| serde_json::to_value(result).unwrap())
                 }
+                "stopBackgroundWork" => {
+                    let scope = text("scope").map(|scope| match scope.as_str() {
+                        "swarm" => "swarm",
+                        "conversation" => "conversation",
+                        _ => "all",
+                    });
+                    let stopped = own.stop_background_work(&first, StopBackground { locale: None, scope }).await;
+                    stopped.map(|result| obj! { "stopped": result.stopped, "summary" ?: result.summary })
+                }
                 "validateExternalSession" => {
                     let info = own.validate_external_session(&first, text("workspaceOverride").as_deref()).await;
                     info.map(|info| serde_json::to_value(info).unwrap())
@@ -867,11 +876,12 @@ impl DeepSeekHarnessGateway for Gateway {
         });
         Ok(answer.await?.as_bool() == Some(true))
     }
-    async fn cancel_prompt(&self, session_id: &str, source_rpc_id: &str) -> Res<DeepSeekPromptStop> {
+    async fn cancel_prompt(&self, session_id: &str, source_rpc_id: &str, keep_goal: bool) -> Res<DeepSeekPromptStop> {
         if !self.cancels {
             return Ok(DeepSeekPromptStop::Unsupported);
         }
-        let answer = self.ask("@cancelPrompt", json!({ "sessionId": session_id, "sourceRpcId": source_rpc_id })).await?;
+        let payload = json!({ "sessionId": session_id, "sourceRpcId": source_rpc_id, "keepGoal": keep_goal });
+        let answer = self.ask("@cancelPrompt", payload).await?;
         DeepSeekPromptStop::of(Some(&answer))
     }
     fn steers_prompts(&self) -> bool {

@@ -16,6 +16,7 @@ use tb_cards::card_renderer::{
     CleanOptions, CoreRunBlock, CoreRunState, RunStatus, TextBlock, clean_card_text_with, render_core_run_card, render_core_run_card_compact,
 };
 use tb_cards::managed_card::send_managed_card;
+use tb_cards::run_record::settle_run_questions;
 
 const MAX_UNSEALED_RETRIES: u32 = 24;
 const MAX_PRIOR_ANCHORS: usize = 64;
@@ -230,12 +231,16 @@ impl Live {
         let mut old = std::mem::replace(&mut self.state, next);
         let keep = has_visible_segment_content(&old, locale);
         let (mut raw_texts, mut cards) = (Vec::new(), None);
+        // Without a steer the split follows a question, whose call would keep spinning on the closed card.
+        let follows_question = anchor.as_ref().is_none_or(|anchor| anchor.after_action_id.as_ref().is_some_and(|id| !id.is_empty()));
+        let asked = old.native_run.as_mut().filter(|_| follows_question).map(settle_run_questions).unwrap_or_default();
         if keep {
             let texts = old.blocks.iter().filter_map(CoreRunBlock::text).map(TextBlock::content);
             raw_texts.extend(texts.filter(|text| !trim(text).is_empty()).map(str::to_owned));
             for block in &mut old.blocks {
-                if let CoreRunBlock::Text(text) = block {
-                    text.streaming = false;
+                match block {
+                    CoreRunBlock::Text(text) => text.streaming = false,
+                    CoreRunBlock::Tool(tool) => tool.finish_if_among(&asked),
                 }
             }
             old.reasoning.active = false;

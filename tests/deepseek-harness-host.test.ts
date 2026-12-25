@@ -16,6 +16,7 @@ import {
   type SpawnDeepSeekHarness,
 } from "../src/codex/deepseek-harness-host.js";
 import { renderCoreUserFacingError, renderedEngineFailure } from "../src/core/errors.js";
+import { DeepSeekDesktopSourceError } from "../src/runtime/deepseek-config-source.js";
 import type {
   DeepSeekHarnessProtocolHandlers,
   DeepSeekHarnessServerRequest,
@@ -1586,6 +1587,20 @@ describe("MCP connector storage sync & startup timeout (#727)", () => {
     const prepared = await prepareDeepSeekHarnessHome({ sharedHome: desktopShared, stateDir, source: "desktop", onDiagnostic });
     await expect(lstat(path.join(prepared.home, "storages", "mcp_connector.json"))).rejects.toMatchObject({ code: "ENOENT" });
     expect(onDiagnostic.mock.calls.map(String).join("\n")).not.toContain("SECRET_HEADER_VALUE");
+  });
+
+  it.each([
+    ["an unusable Desktop profile", new DeepSeekDesktopSourceError(), "Desktop"],
+    ["a plugin bundle it cannot find", new Error("DeepSeek Harness exited before startup (code=0, signal=none): dsh: cannot resolve profile bundle \"@acme/dsh-extra\" from the dsh installation or /private/tmp/secret/profiles/web"), "@acme/dsh-extra"],
+    ["another early exit", new Error("DeepSeek Harness exited before startup (code=1, signal=none): at loadProfile (/private/tmp/secret/index.js:1:1)"), "DeepSeek Harness"],
+  ])("names %s as the reason of a failed start", (_case, error, named) => {
+    for (const locale of ["zh", "en", "ja"] as const) {
+      const text = renderCoreUserFacingError(error, "engine", locale);
+      expect(text).toContain(named);
+      expect(text).not.toContain("/private/tmp");
+      expect(renderedEngineFailure(text)?.category).toBe("engine-cli");
+    }
+    expect(renderCoreUserFacingError(error, "engine", "zh")).toContain("无法启动引擎");
   });
 
   it("renders a clear localized startup-timeout message (direct and via { cause }) while retaining engine-cli classification", () => {

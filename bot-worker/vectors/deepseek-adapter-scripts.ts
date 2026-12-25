@@ -25,14 +25,14 @@ class Dice {
 class Session {
   seq = 0; turn = 0; open = false; step = 0; goal: Json | null = null; calls: { id: string; name: string }[] = [];
   readonly events: Json[] = []; readonly prompts: string[] = []; readonly values: Json = { inbox: { "next-turn": [], "next-step": [] }, goal: null };
-  shown = ""; attempt = 0; jobs: Json[] = []; children: string[] = [];
+  shown = ""; attempt = 0; modelGoal = ""; jobs: Json[] = []; children: string[] = [];
   constructor(readonly id: string) {}
 }
 
 class Harness {
   handlers: Json | undefined;
   readonly sessions = new Map<string, Session>();
-  failure = 0; slow = 0; names = 0; idle = true; desktop = false; connected = false;
+  failure = 0; slow = 0; names = 0; idle = true; desktop = false; connected = false; logsJobs = false;
   constructor(private readonly dice: Dice) {}
   get holdsDesktopInstallation() { return this.desktop && this.connected; }
   desktopIsIdle = async () => this.idle;
@@ -50,7 +50,7 @@ class Harness {
     await this.pause();
     const session = this.session(sessionId), queued = session.prompts.indexOf(id);
     if (queued > 0 || queued === 0 && !session.open) { session.prompts.splice(queued, 1); return { outcome: "removed" }; }
-    return { outcome: this.dice.pick(["cancelled", "cancelled", "cancelled", "missing", "settled", "goal-active", "merged", "unsupported"]) } as any;
+    return { outcome: this.dice.pick(["cancelled", "cancelled", "cancelled", "missing", "settled", "merged", "unsupported"]) } as any;
   }
   async steerPrompt() { await this.pause(); return { outcome: this.dice.pick(["accepted", "accepted", "queued", "stale", "not_ready", "unsupported"]) } as any; }
   async pauseGoalForBudget({ sessionId, ref }: Json) {
@@ -105,6 +105,7 @@ class Harness {
         return { sessionId: forked.id };
       }
       case "session.cancel": return { accepted: true };
+      case "job.kill": return { outcome: this.dice.pick(["requested", "requested", "already-finished", "odd"]) };
       case "goal.create": {
         const id = `goal-${++this.names}`;
         session!.goal = { goal: { id, revision: 1, objective: payload.objective, phase: "active", maxGoalRounds: 8 }, roundsStarted: 0, createdAt: 1_800_000_000_000, updatedAt: 1_800_000_000_000 };
@@ -151,7 +152,7 @@ async function play(seed: number): Promise<void> {
   for (let warm = 0; warm < 5; warm++) dice.next();
   harness.slow = dice.pick([0, 0, 0.2, 0.5]); harness.failure = dice.pick([0, 0, 0, 0.03, 0.1]);
   harness.desktop = dice.chance(0.2); harness.idle = dice.chance(0.7);
-  harness.officeToolTimeoutMs = dice.chance(0.4) ? 5_000 : null;
+  harness.officeToolTimeoutMs = dice.chance(0.4) ? 5_000 : null; harness.logsJobs = dice.chance(0.6);
   const adapter = new DeepSeekHarnessAdapter({
     gateway: harness as any, workspacePath: WORKSPACE, clientTimeZone: "Asia/Shanghai",
     turnSettleDelayMs: dice.pick([1, 50]), backgroundReviewGraceMs: dice.pick([50, 1_000]), subagentRemovalFallbackMs: dice.pick([30, 1_000]),
@@ -195,6 +196,7 @@ async function play(seed: number): Promise<void> {
       const running = tasks.filter(task => task.canStop);
       if (running.length && dice.chance(0.4)) later(adapter.stopTask(id, { taskId: dice.pick(running).id, ...(dice.chance(0.3) ? { sourceInputId: `message-${messages}` } : {}) }));
     },
+    stopBackground: id => later(adapter.stopBackgroundWork(id, dice.pick([undefined, { scope: "all" as const }, { scope: "swarm" as const }]))),
     preview: id => { adapter.getHistoryPreview(id); },
     history: id => later(adapter.getHistoryState(id, { signal: signal(0.5) })),
     fork: id => later(adapter.forkHistory(id, { signal: signal(0.5) })),
@@ -208,6 +210,7 @@ async function play(seed: number): Promise<void> {
     clearGoal: id => later(adapter.clearThreadGoal(id)),
   };
 
+  const waited = (session: Session, job: Json) => session.calls.some(call => call.id === job.toolCall?.rootCallId);
   const native: Record<string, (session: Session) => unknown> = {
     turn: session => {
       if (session.open) return;
@@ -262,6 +265,17 @@ async function play(seed: number): Promise<void> {
       return harness.event(session, "compaction/end", { turn: session.turn, compactionId: id, ...(dice.chance(0.3) ? { error: "failed" } : {}) });
     },
     jobs: session => {
+      if (harness.logsJobs) {
+        const job = session.jobs.length && dice.chance(session.open ? 0.3 : 0.7) ? session.jobs.splice(dice.below(session.jobs.length), 1)[0]! : undefined;
+        if (job) {
+          return harness.event(session, "job/settled", { ...job, finishedAt: 1_800_000_001_000, status: dice.pick(["completed", "completed", "killed", "failed"]), ...(dice.chance(0.7) ? { detail: "exit 0" } : {}) });
+        }
+        if (!session.open && dice.chance(0.8)) return;
+        const call = dice.chance(0.5) ? session.calls.at(-1) : undefined;
+        const started = { jobId: `bash-${++harness.names}`, owner: session.id, kind: "bash", label: "npm test", startedAt: 1_800_000_000_000, ...(call ? { toolCall: { callId: call.id, rootCallId: call.id } } : {}) };
+        session.jobs.push(started);
+        return harness.event(session, "job/registered", started);
+      }
       if (dice.chance(0.5)) session.jobs.push({ id: `job-${++harness.names}`, kind: dice.pick(["shell", "bash", "other"]), label: "npm test", status: "running", startedAt: 1_800_000_000_000 });
       else if (session.jobs.length) {
         const job = dice.pick(session.jobs);
@@ -269,6 +283,41 @@ async function play(seed: number): Promise<void> {
         else Object.assign(job, { status: dice.pick(["completed", "killed", "failed", "stopping"]), detail: "exit 0", finishedAt: 1_800_000_001_000 });
       }
       return harness.frame({ type: "session/jobs", sessionId: session.id, jobs: session.jobs.map(job => ({ ...job })) });
+    },
+    /** A job ends after its turn; the harness starts a turn of its own about it. */
+    jobTurn: async session => {
+      const job = session.jobs.find(job => !waited(session, job));
+      if (!job) return;
+      session.jobs = session.jobs.filter(other => other !== job);
+      if (session.open) {
+        session.open = false; session.prompts.shift();
+        later(harness.event(session, "turn/end", { turn: session.turn, reason: { kind: "completed" } }));
+      }
+      if (dice.chance(0.8)) await vi.advanceTimersByTimeAsync(60);
+      session.open = true; session.turn++; session.step = 1; session.shown = "";
+      later(harness.event(session, "job/settled", { ...job, finishedAt: 1_800_000_001_000, status: dice.pick(["completed", "killed", "failed"]) }));
+      later(harness.event(session, "turn/start", { turn: session.turn }));
+      later(harness.event(session, "user/message", { source: { kind: "tool-jobs" }, content: [{ type: "text", text: `background job ${job.jobId} (bash) finished [completed]` }] }));
+      if (session.prompts[0] && dice.chance(0.4)) later(harness.event(session, "user/message", { source: { kind: "user", rpcId: session.prompts[0] } }));
+    },
+    /** The model sets a goal in a turn; its rounds follow until it ends. */
+    modelGoal: session => {
+      const setting = !session.modelGoal || session.open && dice.chance(0.2);
+      if (setting && !session.open) return;
+      if (setting) session.modelGoal = `goal-${++harness.names}`;
+      const goal = { id: session.modelGoal, revision: 1, objective: dice.pick(["count to three", "count to three", ""]), phase: setting ? "active" : dice.pick(["active", "complete", "complete", "blocked", "paused"]) };
+      if (goal.phase !== "active") session.modelGoal = "";
+      return harness.event(session, "goal/change", { operation: "change", goal: goal.phase === "paused" && dice.chance(0.5) ? null : goal });
+    },
+    goalRound: session => {
+      if (!session.modelGoal) return;
+      if (session.open) {
+        session.open = false; session.prompts.shift();
+        later(harness.event(session, "turn/end", { turn: session.turn, reason: { kind: "completed" } }));
+      }
+      session.open = true; session.turn++; session.step = 1; session.shown = "";
+      later(harness.event(session, "turn/start", { turn: session.turn }));
+      return harness.event(session, "user/message", { source: { kind: "goal", round: session.turn } });
     },
     child: session => {
       const id = `child-${++harness.names}`; session.children.push(id);
@@ -321,7 +370,7 @@ async function play(seed: number): Promise<void> {
     },
   };
 
-  const likely = ["send", "send", "send", "turn", "turn", "turn", "turn", "text", "text", "text", "prefix", "prefix", "message", "message", "call", "call", "result", "result", "result", "end", "end", "end", "end", "jobs", "child", "childWork", "childWork", "childWork", "childWork", "childSettled", "approval", "question", "goalState", "goalUsage"];
+  const likely = ["send", "send", "send", "turn", "turn", "turn", "turn", "text", "text", "text", "prefix", "prefix", "message", "message", "call", "call", "result", "result", "result", "end", "end", "end", "end", "jobs", "jobs", "jobs", "jobTurn", "jobTurn", "modelGoal", "goalRound", "goalRound", "child", "childWork", "childWork", "childWork", "childWork", "childSettled", "approval", "question", "goalState", "goalUsage"];
   const possible = [...Object.keys(user), ...Object.keys(native)];
   user.send!(ids[0]!);
   await flush();
@@ -332,6 +381,7 @@ async function play(seed: number): Promise<void> {
     if (name in user || name in rare) await flush();
     const done = name in user ? user[name]!(id) : (native[name] ?? rare[name])!(session);
     later(Promise.resolve(done));
+    if (name === "jobTurn") await done;
     // Frames can come together; what the user does comes alone.
     if (!(name in native) || dice.chance(0.8)) await flush();
     if (dice.chance(0.45)) await vi.advanceTimersByTimeAsync(dice.pick([1, 3, 20, 60, 260, 1_100, 5_000]));

@@ -181,7 +181,7 @@ impl Adapter {
         });
     }
 
-    async fn deliver_to_owner(&self, root_session_id: &str, owner: &Claim, event: EngineStreamEvent) -> Res {
+    pub(super) async fn deliver_to_owner(&self, root_session_id: &str, owner: &Claim, event: EngineStreamEvent) -> Res {
         match self.target_for_claim(root_session_id, owner) {
             Some(Target::Turn(pending)) if pending.is_aborted() => {}
             Some(target) => return self.emit_to(&target, event).await,
