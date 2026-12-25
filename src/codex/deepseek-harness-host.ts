@@ -16,6 +16,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Readable, Writable } from "node:stream";
+import { EngineChildren } from "./engine-children.js";
 import { killProcessTree } from "./process-tree.js";
 import { deepseekParentGuardEnvironment } from "./deepseek-parent-guard.js";
 import { createDeepSeekOfficeFontPatch, deepSeekOfficeToolTimeout, DEEPSEEK_OFFICE_TOOL_TIMEOUT_MS, macOfficeFontDirectories, readDeepSeekOfficeConfig } from "./deepseek-office-fonts.js";
@@ -159,6 +160,7 @@ export class DeepSeekHarnessHost {
   private readonly protocolFactory: (baseUrl: string) => DeepSeekHarnessProtocol;
   private handlers: DeepSeekHarnessProtocolHandlers | undefined;
   private child: DeepSeekHarnessChildProcess | undefined;
+  private children: EngineChildren | undefined;
   private protocol: DeepSeekHarnessProtocol | undefined;
   private readyPromise: Promise<void> | undefined;
   private restartTimer: ReturnType<typeof setTimeout> | undefined;
@@ -204,6 +206,11 @@ export class DeepSeekHarnessHost {
   }
   async pauseGoalForBudget(input: import("./deepseek-app-tools.js").DeepSeekBudgetPauseInput) {
     return await this.appTools?.pauseGoalForBudget(input) ?? { outcome: "unsupported" as const };
+  }
+
+  commandRuns(id: string, runs: boolean): void {
+    if (runs) this.children?.started(id, false);
+    else this.children?.finished(id);
   }
 
   async respond(rpcId: string, value: unknown, signal?: AbortSignal): Promise<{ accepted: boolean; reason?: string }> {
@@ -296,6 +303,7 @@ export class DeepSeekHarnessHost {
       stdio: ["ignore", "pipe", "pipe", "pipe", "pipe"],
     });
     this.child = child;
+    const children = this.children = new EngineChildren(child.pid);
     const appInput = child.stdio?.[4], appOutput = child.stdio?.[3];
     const appTools = appInput && appOutput ? new DeepSeekAppTools(appInput as Readable, appOutput as Writable) : undefined;
     this.appTools = appTools;
@@ -315,7 +323,9 @@ export class DeepSeekHarnessHost {
     };
     const runtimeClose = (code: number | null, signal: NodeJS.Signals | null) => {
       appTools?.close(); if (this.appTools === appTools) this.appTools = undefined;
-      if (!published || this.closing || generation !== this.generation) {
+      const died = published && !this.closing && generation === this.generation;
+      void children.end(died && this.child === child);
+      if (!died) {
         return;
       }
       void this.handleRuntimeFailure(

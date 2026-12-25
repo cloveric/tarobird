@@ -1265,7 +1265,7 @@ describe("DeepSeekHarnessHost", () => {
 });
 
 
-it.runIf(process.platform !== "win32")("stops a real private Host's tool descendants even if they ignore SIGTERM", async () => {
+it.runIf(process.platform !== "win32").each(["closed", "killed"])("stops the tool descendants of a real private Host that is %s, even if they ignore SIGTERM", async (how) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "dsh-process-tree-")); roots.push(root);
   const sharedHome = path.join(root, "home"), pidFile = path.join(root, "child.pid");
   await mkdir(path.join(sharedHome, "profiles", "web"), { recursive: true });
@@ -1279,18 +1279,23 @@ it.runIf(process.platform !== "win32")("stops a real private Host's tool descend
   let processChild: ReturnType<typeof spawn> | undefined, descendant: number | undefined;
   const host = new DeepSeekHarnessHost({ executable: "fixture", sharedHome, stateDir: path.join(root, "state"), workspacePath: root,
     spawnDsh: () => { processChild = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "pipe"] }); return processChild as unknown as DeepSeekHarnessChildProcess; },
-    protocolFactory: () => new FakeProtocol(), startupTimeoutMs: 2000, shutdownTimeoutMs: 100,
+    protocolFactory: () => new FakeProtocol(), startupTimeoutMs: 2000, shutdownTimeoutMs: 100, restartDelayMs: 60_000,
   });
   try {
     await host.connect({ onMuxFrame: () => {}, onHostFrame: () => {} });
     descendant = Number(await readFile(pidFile, "utf8")); expect(descendant).toBeGreaterThan(1);
-    await host.close();
-    await vi.waitFor(() => { expect(() => process.kill(descendant!, 0)).toThrow(); }, { timeout: 3000, interval: 30 });
+    if (how === "closed") await host.close();
+    else {
+      host.commandRuns("session:job", true);
+      await new Promise(resolve => setTimeout(resolve, 1_500));
+      processChild!.kill("SIGKILL");
+    }
+    await vi.waitFor(() => { expect(() => process.kill(descendant!, 0)).toThrow(); }, { timeout: 8000, interval: 30 });
   } finally {
     await host.close(); processChild?.kill("SIGKILL");
     if (descendant) { try { process.kill(descendant, "SIGKILL"); } catch { /* Already reaped. */ } }
   }
-});
+}, 20_000);
 
 describe("MCP connector storage sync & startup timeout (#727)", () => {
   async function createSourceHome(root: string, source: "web" | "desktop", mcpDoc?: unknown): Promise<string> {

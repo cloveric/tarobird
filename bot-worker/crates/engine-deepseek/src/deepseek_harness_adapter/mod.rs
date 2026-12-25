@@ -112,6 +112,8 @@ pub trait DeepSeekHarnessGateway {
     async fn pause_goal_for_budget(&self, session_id: &str, goal: &GoalRef) -> Res<DeepSeekBudgetPause> {
         Ok(DeepSeekBudgetPause::Unsupported)
     }
+    /// A shell command of the engine has started or ended, so that none outlives an engine that dies.
+    fn command_runs(&self, id: &str, runs: bool) {}
     async fn connect(&self, handlers: ProtocolHandlers) -> Res;
     async fn request(&self, method: &str, payload: Value, signal: Option<&AbortSignal>) -> Res<Value>;
     /// `request("session.history", payload)`, sharing events instead of copying them.
@@ -151,6 +153,9 @@ impl DeepSeekHarnessGateway for DeepSeekHarnessHost {
     }
     async fn pause_goal_for_budget(&self, session_id: &str, goal: &GoalRef) -> Res<DeepSeekBudgetPause> {
         self.pause_goal_for_budget(session_id, goal).await
+    }
+    fn command_runs(&self, id: &str, runs: bool) {
+        self.command_runs(id, runs);
     }
     async fn connect(&self, handlers: ProtocolHandlers) -> Res {
         self.connect(handlers).await

@@ -79,6 +79,8 @@ export interface DeepSeekHarnessGateway {
   cancelPrompt?(sessionId: string, sourceRpcId: string, keepGoal: boolean): Promise<import("./deepseek-app-tools.js").DeepSeekPromptStop>;
   steerPrompt?(input: import("./deepseek-app-tools.js").DeepSeekSteerInput): Promise<import("./deepseek-app-tools.js").DeepSeekPromptSteer>;
   pauseGoalForBudget?(input: import("./deepseek-app-tools.js").DeepSeekBudgetPauseInput): Promise<import("./deepseek-app-tools.js").DeepSeekBudgetPause>;
+  /** A shell command of the engine has started or ended, so that none outlives an engine that dies. */
+  commandRuns?(id: string, runs: boolean): void;
   connect(handlers: DeepSeekHarnessProtocolHandlers): Promise<void>;
   request(method: string, payload: unknown, signal?: AbortSignal): Promise<unknown>;
   respond(rpcId: string, value: unknown, signal?: AbortSignal): Promise<{ accepted: boolean; reason?: string }>;
@@ -1647,6 +1649,9 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
         return;
       }
       this.sessionEventSeqs.set(sessionId, seq);
+    }
+    if (type === "job/registered" || type === "job/settled") {
+      this.gateway.commandRuns?.(`${sessionId}:${stringValue(data.jobId)}`, type === "job/registered");
     }
 
     const subagent = this.subagentByChildId.get(sessionId);

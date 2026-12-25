@@ -90,6 +90,10 @@ impl Adapter {
             }
         }
 
+        if matches!(kind, "job/registered" | "job/settled") {
+            self.gateway().command_runs(&format!("{session_id}:{}", data.str_prop("jobId").unwrap_or_default()), kind == "job/registered");
+        }
+
         if let Some(subagent) = self.subagent(session_id) {
             return self.handle_subagent_session_event(&subagent, kind, data).await;
         }
