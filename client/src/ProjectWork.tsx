@@ -11,10 +11,10 @@ const SHOWN = 3;
 function OwnerPicture({ owner: { host, picture } }: { owner: WorkOwner }) {
   return <AvatarProvider connection={host.connection} conversations={host.conversations} directory={host.bots}><span className="project-picture"><ConversationAvatar conversation={picture} size={18}/></span></AvatarProvider>;
 }
-function pullLabel(state: PullRow["state"]): string {
+export function pullLabel(state: PullRow["state"]): string {
   return state === "ready" ? t("可合并") : state === "conflict" ? t("有冲突") : state === "blocked" ? t("暂不能合并") : state === "draft" ? t("草稿") : t("检查中");
 }
-function workProblem({ code, host }: { code: string; host: string }, repository: string): string {
+export function workProblem({ code, host }: { code: string; host: string }, repository: string): string {
   return code === "github_cli_missing" ? t("在 {0} 上安装并登录 GitHub CLI（gh）后，这里会显示 PR 和 Issue。", host)
     : code === "github_cli_signed_out" ? t("{0} 上的 GitHub CLI 还没有登录。在那台电脑的终端运行 gh auth login，然后重试。", host)
       : t("暂时读不到 {0} 的 PR 和 Issue，请重试。", repository);

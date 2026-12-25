@@ -59,7 +59,7 @@ test('the phone rail names pages by icon, keeps the Host choice as the title and
     const hosts = home.locator('.mh-host-trigger');
     await expect(home.locator('.mh-tabbar')).toHaveCount(0);
     expect(await rail.getByRole('button').evaluateAll(items => items.map(item => [item.getAttribute('aria-label'), item.textContent!.replace(/\d.*/, '')])))
-      .toEqual([['按对话', ''], ['按 Bot', ''], ['最近', ''], ['全览', ''], ['TeamWork', ''], ['我的', '']]);
+      .toEqual([['按对话', ''], ['按 Bot', ''], ['按项目', ''], ['最近', ''], ['全览', ''], ['TeamWork', ''], ['我的', '']]);
     for (const item of await rail.getByRole('button').all()) {
       const box = (await item.boundingBox())!;
       expect(box.width).toBeGreaterThanOrEqual(44); expect(box.height).toBeGreaterThanOrEqual(44);
@@ -148,7 +148,7 @@ test('collapsing the phone rail brings the bottom bar and turns the top-left cor
 
     // The key holds every list and TeamWork; the globe chooses the Host.
     const menu = await openMobileViewMenu(page);
-    await expect(menu.getByRole('menuitemradio')).toHaveText(['按对话', '按 Bot', '最近', 'TeamWork']);
+    await expect(menu.getByRole('menuitemradio')).toHaveText(['按对话', '按 Bot', '按项目', '最近', 'TeamWork']);
     await menu.getByRole('menuitemradio', { name: '按 Bot', exact: true }).click();
     await expect(home.locator('.mh-bot-group')).toHaveCount(2);
     await expect(home.locator('.mh-host-trigger svg.lucide-globe')).toBeVisible();

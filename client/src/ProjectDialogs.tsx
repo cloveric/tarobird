@@ -19,7 +19,7 @@ function problem({ host, error }: HostRepositories): string {
 
 /** Pick repositories: new projects from the list, or (with `project`) the repositories of one project.
  * The list comes from the GitHub CLI signed in on the Hosts; TaroBird never sees its token. */
-export function RepositoryDialog({ hosts, project, close, added }: { hosts: ProjectHost[]; project?: ProjectView; close: () => void; added: (projectIds: string[]) => void }) {
+export function RepositoryDialog({ hosts, project, close, added, phone = false }: { phone?: boolean; hosts: ProjectHost[]; project?: ProjectView; close: () => void; added: (projectIds: string[]) => void }) {
   const locale = useLocale();
   const snapshot = useSyncExternalStore(subscribeProjects, readProjects, readProjects);
   const [answers, setAnswers] = useState<HostRepositories[]>([]), [loading, setLoading] = useState(true), [attempt, setAttempt] = useState(0);
@@ -100,7 +100,7 @@ export function RepositoryDialog({ hosts, project, close, added }: { hosts: Proj
       <span>{other ? t("已在项目中") : count > 0 ? t("{0} 个对话", count) : ""}</span><time>{formatRowTime(time(repository), locale)}</time></label></li>;
   };
   const dormantCount = words ? 0 : inOwner.filter(dormant).length;
-  return <CreationDialog className="project-dialog" title={project ? t("管理「{0}」的仓库", project.name) : t("选择要管理的仓库")} closeLabel={t("取消")} showHost={false} close={close} initialFocus={search}>
+  return <CreationDialog inlineHost={phone} className="project-dialog" title={project ? t("管理「{0}」的仓库", project.name) : t("选择要管理的仓库")} closeLabel={t("取消")} showHost={false} close={close} initialFocus={phone ? undefined : search}>
     <div className="project-dialog-search"><div className="search-box"><Search size={16}/><input ref={search} aria-label={t("搜索仓库")} placeholder={inOwner.length ? t("搜索 {0} 个仓库…", inOwner.length) : t("搜索仓库…")} maxLength={140} value={query} onChange={event => setQuery(event.target.value)}/></div>
       {owners.length > 1 && <select aria-label={t("仓库所有者")} value={shownOwner} onChange={event => setOwner(event.target.value)}><option value="">{t("全部所有者")}</option>{owners.map(name => <option key={name} value={name}>{name}</option>)}</select>}</div>
     <div className="project-dialog-list">

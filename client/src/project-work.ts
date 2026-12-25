@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ProjectLinks, ProjectWork } from '../../src/client-protocol/projects.js';
 import type { HubConnection } from './connection.js';
 import { HubHttpError } from './http-error.js';
@@ -10,22 +10,30 @@ export type WorkSnapshot = Readonly<Record<string, RepositoryWork>>;
 export type WorkHost = { name: string; publicKey: string; connection: Pick<HubConnection, 'projectWorkAvailable' | 'projectWork' | 'projectLinks' | 'subscribe'> };
 
 const REFRESH_MS = 120_000, RETURN_MS = 30_000, CHECKING_MS = 5_000, CHECKING_LOOKS = 4, WORKERS = 3;
-const listeners = new Set<() => void>();
-const answered = new Map<string, string>();
-let snapshot: WorkSnapshot = {};
-
-export const readWork = (): WorkSnapshot => snapshot;
-function subscribeWork(listener: () => void): () => void { listeners.add(listener); return () => { listeners.delete(listener); }; }
-function change(repository: string, next: Partial<RepositoryWork>): void {
-  snapshot = { ...snapshot, [repository]: { ...snapshot[repository] ?? { links: {}, at: 0 }, ...next } };
-  for (const listener of [...listeners]) listener();
+// A phone can switch the Host filter without leaving an open project.
+// Keep late answers from a previous selection in that selection's store.
+function createWorkStore() {
+  const listeners = new Set<() => void>();
+  let snapshot: WorkSnapshot = {};
+  return {
+    answered: new Map<string, string>(),
+    read: () => snapshot,
+    subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    change(repository: string, next: Partial<RepositoryWork>) {
+      snapshot = { ...snapshot, [repository]: { ...snapshot[repository] ?? { links: {}, at: 0 }, ...next } };
+      for (const listener of [...listeners]) listener();
+    },
+  };
 }
+let shared = createWorkStore();
+export const readWork = (): WorkSnapshot => shared.read();
 /** Tests start each case without anything read. */
-export function resetWork(): void { snapshot = {}; answered.clear(); }
+export function resetWork(): void { shared = createWorkStore(); }
 
 /** A Host that can ask GitHub but got no answer says more than one that cannot ask. */
 const weight = (code: string) => code === 'github_cli_missing' ? 0 : code === 'github_cli_signed_out' ? 1 : 2;
-async function refreshRepository(repository: string, hosts: readonly WorkHost[]): Promise<void> {
+async function refreshRepository(repository: string, hosts: readonly WorkHost[], store: ReturnType<typeof createWorkStore>): Promise<void> {
+  const { answered, change } = store;
   const key = repository.toLowerCase(), first = answered.get(key);
   let error: RepositoryWork['error'];
   for (const host of [...hosts].sort((a, b) => Number(b.publicKey === first) - Number(a.publicKey === first))) {
@@ -42,27 +50,30 @@ async function refreshRepository(repository: string, hosts: readonly WorkHost[])
     if (numbers.pulls.length || numbers.issues.length) await Promise.all(hosts.map(async ({ connection, publicKey }) => {
       // A Host that does not answer keeps what it said before.
       const links = await connection.projectLinks(repository, numbers).catch(() => undefined);
-      if (links) change(key, { links: { ...snapshot[key]!.links, [publicKey]: links } });
+      if (links) change(key, { links: { ...store.read()[key]!.links, [publicKey]: links } });
     }));
     return;
   }
   if (error) change(key, { error, at: Date.now() });
 }
 /** Resolves to whether GitHub is still working out if something can be merged. */
-export async function refreshWork(repositories: readonly string[], hosts: readonly WorkHost[]): Promise<boolean> {
+export async function refreshWork(repositories: readonly string[], hosts: readonly WorkHost[], store = shared): Promise<boolean> {
   const queue = [...repositories];
   await Promise.all(Array.from({ length: WORKERS }, async () => {
-    for (let repository = queue.shift(); repository !== undefined; repository = queue.shift()) await refreshRepository(repository, hosts);
+    for (let repository = queue.shift(); repository !== undefined; repository = queue.shift()) await refreshRepository(repository, hosts, store);
   }));
-  return repositories.some(name => snapshot[name.toLowerCase()]?.work?.pulls.some(pull => pull.state === 'checking'));
+  return repositories.some(name => store.read()[name.toLowerCase()]?.work?.pulls.some(pull => pull.state === 'checking'));
 }
 
 /** Reads the repositories while a project is on screen, and again when the window comes back. */
-export function useProjectWork(repositories: readonly string[], hosts: readonly WorkHost[]): { snapshot: WorkSnapshot; offered: boolean; loading: boolean; retry: () => void } {
-  const work = useSyncExternalStore(subscribeWork, readWork, readWork), [attempt, setAttempt] = useState(0), [loading, setLoading] = useState(false);
+export function useProjectWork(repositories: readonly string[], hosts: readonly WorkHost[], scope: "shared" | "selection" = "shared"): { snapshot: WorkSnapshot; offered: boolean; loading: boolean; retry: () => void } {
+  const [attempt, setAttempt] = useState(0), [loading, setLoading] = useState(false);
   const available = () => hosts.filter(host => host.connection.projectWorkAvailable);
   const ready = useSyncExternalStore(listener => { const stops = hosts.map(host => host.connection.subscribe(listener)); return () => { for (const stop of stops) stop(); }; },
     () => available().map(host => host.publicKey).join('\n'), () => '');
+  const selection = scope === "selection" ? ready : undefined;
+  const store = useMemo(() => selection === undefined ? shared : createWorkStore(), [selection]);
+  const work = useSyncExternalStore(store.subscribe, store.read, store.read);
   const latest = useRef({ repositories, available }); latest.current = { repositories, available };
   const names = repositories.join('\n').toLowerCase();
   useEffect(() => {
@@ -74,7 +85,7 @@ export function useProjectWork(repositories: readonly string[], hosts: readonly 
       let checking = false;
       if (document.visibilityState === 'visible') {
         busy = true; setLoading(true);
-        checking = await refreshWork(latest.current.repositories, latest.current.available());
+        checking = await refreshWork(latest.current.repositories, latest.current.available(), store);
         busy = false; at = Date.now();
         if (!alive) return;
         setLoading(false);
@@ -86,6 +97,6 @@ export function useProjectWork(repositories: readonly string[], hosts: readonly 
     void read();
     window.addEventListener('focus', back); document.addEventListener('visibilitychange', back);
     return () => { alive = false; setLoading(false); clearTimeout(timer); window.removeEventListener('focus', back); document.removeEventListener('visibilitychange', back); };
-  }, [ready, names, attempt]);
+  }, [ready, names, attempt, store]);
   return { snapshot: work, offered: !!ready, loading, retry: () => setAttempt(old => old + 1) };
 }

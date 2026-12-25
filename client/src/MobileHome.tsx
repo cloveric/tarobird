@@ -21,7 +21,7 @@ import { MobileListOptions } from "./MobileListOptions.js";
 import { HostPlatformIcon, HostSourceBadge } from "./HostSourceBadge.js";
 import { BotName } from "./BotName.js";
 import {
-  createContext,
+  createContext, lazy, Suspense,
   memo,
   useContext,
   useEffect,
@@ -62,14 +62,16 @@ import { useDesktopConversationShortcuts } from './desktop-conversation-shortcut
 import { MobileNavRail, MobileRailToggle, type MobileNavBadge, type MobilePlace } from './MobileNavRail.js';
 import './sidebar-layout.css';
 
+import { GithubIcon } from './GithubIcon.js';
+const MobileProjects = lazy(() => import('./MobileProjects.js'));
 const ListAvatarSize = createContext(48);
 
 // Phone inbox, shown alongside the conversation in an expanded landscape window.
 
 export type MobileTab = 'messages' | 'bots' | 'teamwork' | 'me';
 export type MobileFilter = MobileInboxFilter;
-type InboxView = 'chats' | 'byBot' | 'recent' | 'overview';
-type MobileScrollKey = MobileTab | Exclude<InboxView, 'chats'>;
+type InboxView = 'projects' | 'chats' | 'byBot' | 'recent' | 'overview';
+type MobileScrollKey = 'project' | MobileTab | Exclude<InboxView, 'chats'>;
 export type MobileScrollPositions = Record<MobileScrollKey, number> & { messageListConditions?: string };
 export type MobileCreateKind = 'bot' | 'group' | 'direct' | 'schedule' | 'temporary';
 export type MobileOpenTarget = 'settings' | 'devices' | 'notifications' | 'files' | 'capabilities' | 'operations' | 'usage' | 'resources' | 'schedules' | 'hosts' | 'archives' | 'plugins';
@@ -196,7 +198,7 @@ export const MobileHome = memo(function MobileHome(props: MobileHomeProps) {
     : activeHostFilter
       ? props.hosts.filter(host => host.id === activeHostFilter)
       : props.hosts;
-  return <ConversationBulkProvider hosts={bulkHosts} visible={visible && props.tab === 'messages' && !inbox.overview} scopeKey={`${props.tab}:${activeHostFilter}:${botScope?.hostId ?? ''}:${botScope?.botId ?? ''}:${!!inbox.recent}:${!!inbox.byBot}`} archived={(host, ids) => props.archived?.(host.id, ids)}><MobileHomeContent {...props} inbox={inbox}/></ConversationBulkProvider>;
+  return <ConversationBulkProvider hosts={bulkHosts} visible={visible && props.tab === 'messages' && !inbox.overview && !inbox.projects} scopeKey={`${props.tab}:${activeHostFilter}:${botScope?.hostId ?? ''}:${botScope?.botId ?? ''}:${!!inbox.recent}:${!!inbox.byBot}`} archived={(host, ids) => props.archived?.(host.id, ids)}><MobileHomeContent {...props} inbox={inbox}/></ConversationBulkProvider>;
 }, (previous, next) => !previous.expanded && !next.expanded && previous.visible === false && next.visible === false);
 
 const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps & { inbox: MobileInboxState }) {
@@ -210,14 +212,20 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps & { in
   const locale = useLocale();
   const { filter, botScope } = inbox;
   const preferByBot = inbox.byBot ?? !!props.expanded;
+  const projectHosts = hosts.flatMap(host => {
+    const publicKey = host.connection.identity.hubPublicKey;
+    return publicKey && host.connection.state.user?.role === 'owner' && !host.viewingHistory ? [{ ...host, publicKey }] : [];
+  });
+  const offerProjects = projectHosts.length > 0;
+  const projectView = tab === 'messages' && offerProjects ? inbox.projects : undefined;
   const overview = tab === 'messages' && !!inbox.overview;
   const recent = tab === 'messages' && !overview && !!inbox.recent;
-  const byBot = tab === 'messages' && !overview && !recent && !botScope && preferByBot;
+  const byBot = tab === 'messages' && !overview && !recent && !projectView && !botScope && preferByBot;
   const browseConversations = tab === 'messages' || tab === 'bots';
-  const scrollKey: MobileScrollKey = overview ? 'overview' : recent ? 'recent' : byBot ? 'byBot' : tab;
+  const scrollKey: MobileScrollKey = projectView ? projectView.id ? 'project' : 'projects' : overview ? 'overview' : recent ? 'recent' : byBot ? 'byBot' : tab;
   const messageListConditions = JSON.stringify([inbox.query, filter, activeHostFilter]);
   const query = tab === 'bots' ? inbox.botQuery ?? '' : inbox.query;
-  const localScroll = useRef<MobileScrollPositions>({ messages: 0, bots: 0, teamwork: 0, me: 0, overview: 0, recent: 0, byBot: 0 });
+  const localScroll = useRef<MobileScrollPositions>({ messages: 0, bots: 0, teamwork: 0, me: 0, overview: 0, recent: 0, byBot: 0, projects: 0, project: 0 });
   const positions = props.scrollPositions ?? localScroll;
   const body = useRef<HTMLDivElement>(null);
   const restoringScroll = useRef(false);
@@ -265,7 +273,7 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps & { in
   const [searchTab, setSearchTab] = useState<MobileTab>();
   const searchTrigger = useRef<HTMLButtonElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
-  const searching = browseConversations && !overview && (searchTab === tab || !!query);
+  const searching = browseConversations && !projectView && !overview && (searchTab === tab || !!query);
   const focusSearch = useRef(false);
   useLayoutEffect(() => { setSearchTab(undefined); }, [tab]);
   const setQuery = (query: string) => {
@@ -289,32 +297,41 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps & { in
     if (searching && focusSearch.current) { focusSearch.current = false; searchInput.current?.focus(); }
   }, [searching]);
   const setScope = (botScope?: BotScope) => { positions.current.messages = 0; inboxStore.update(current => ({ ...current, botScope })); };
-  const view: InboxView = overview ? 'overview' : recent ? 'recent' : byBot ? 'byBot' : 'chats';
+  const view: InboxView = projectView ? 'projects' : overview ? 'overview' : recent ? 'recent' : byBot ? 'byBot' : 'chats';
   const changeView = (next: InboxView) => {
-    if (next === 'overview') setSearchTab(undefined);
+    if (next === 'overview' || next === 'projects') setSearchTab(undefined);
+    if (next === 'projects') positions.current.projects = 0;
     // History and overview open over the current list. Back restores its mode.
     inboxStore.update(current => ({
       ...current, botScope: undefined, overview: next === 'overview', recent: next === 'recent',
+      projects: next === 'projects' ? { query: '' } : undefined,
       byBot: next === 'chats' || next === 'byBot' ? next === 'byBot' : current.byBot,
     }));
+  };
+  const updateProject = (next: NonNullable<MobileInboxState['projects']>) => {
+    if (projectView?.query !== next.query) positions.current.projects = 0;
+    if (projectView?.id !== next.id || projectView?.section !== next.section) positions.current.project = 0;
+    inboxStore.update(current => current.projects ? { ...current, projects: next } : current);
   };
   const returnToList = () => changeView(preferByBot ? 'byBot' : 'chats');
   // The open rail has one Bot page: conversations by Bot, with each Bot's state and settings.
   useLayoutEffect(() => {
     if (!visible || !railOpen || tab !== 'bots') return;
-    inboxStore.update(current => ({ ...current, botScope: undefined, overview: false, recent: false, byBot: true }));
+    inboxStore.update(current => ({ ...current, botScope: undefined, overview: false, recent: false, projects: undefined, byBot: true }));
     setTab('messages');
   }, [visible, railOpen, tab, inboxStore, setTab]);
   const browseBot = (hostId: string, botId: string) => {
     setSearchTab(undefined);
     positions.current.messages = 0;
-    inboxStore.update(current => ({ ...current, overview: false, recent: false, query: '', filter: 'all', botScope: { hostId, botId } }));
+    inboxStore.update(current => ({ ...current, overview: false, recent: false, projects: undefined, query: '', filter: 'all', botScope: { hostId, botId } }));
     setTab('messages');
   };
   useBackAction(body, () => {
     if (visible && bulk?.active) { bulk.cancel(); return; }
     if (visible && searching) { closeSearch(); return; }
-    if (visible && (overview || recent)) { returnToList(); return; }
+    if (visible && projectView?.id) { updateProject({ query: projectView.query }); return; }
+    if (visible && projectView?.query) { updateProject({ query: '' }); return; }
+    if (visible && (overview || recent || projectView)) { returnToList(); return; }
     if (!visible || tab !== 'messages' || !botScope) return false;
     setScope(undefined);
   });
@@ -345,7 +362,7 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps & { in
       cancelAnimationFrame(frame);
       restoringScroll.current = false;
     };
-  }, [visible, scrollKey, query, messageListConditions, botScope?.hostId, botScope?.botId, positions]);
+  }, [visible, scrollKey, query, projectView?.section, projectView?.query, messageListConditions, botScope?.hostId, botScope?.botId, positions]);
   const showTickets = useTicketConversationsVisible();
   const rows = useMemo(() => buildMobileRows(hosts), [hosts, showTickets, locale]);
   const messageRows = useMemo(() => recent ? buildRecentRows(hosts) : rows, [recent, hosts, rows]);
@@ -388,7 +405,7 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps & { in
   const totalAttention = scopedRows.reduce((sum, row) => sum + row.attention.length, 0);
   const place: MobilePlace = tab !== 'messages' ? tab : scoped ? 'byBot' : view === 'chats' ? 'chats' : view;
   const placeNames: Record<MobilePlace, string> = {
-    chats: t('按对话'), byBot: t('按 Bot'), recent: t('最近'), overview: t('全览'), bots: t('Bot'), teamwork: 'TeamWork', me: t('我的'),
+    projects: t('按项目'), chats: t('按对话'), byBot: t('按 Bot'), recent: t('最近'), overview: t('全览'), bots: t('Bot'), teamwork: 'TeamWork', me: t('我的'),
   };
   const go = (next: MobilePlace) => {
     props.expanded?.openList();
@@ -405,10 +422,11 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps & { in
     // The compact Japanese synonym leaves a narrow phone room for the Host's name.
     { id: 'chats', name: locale === 'ja' ? t('对话') : placeNames.chats, icon: MessageSquare },
     { id: 'byBot', name: placeNames.byBot, icon: BotViewIcon },
+    ...(offerProjects ? [{ id: 'projects', name: placeNames.projects, icon: GithubIcon } as const] : []),
     { id: 'recent', name: placeNames.recent, icon: History },
     ...(props.teamwork ? [{ id: 'teamwork', name: placeNames.teamwork, icon: TeamworkFlowGlyph, badge: workflowHint } as const] : []),
   ] as const;
-  const keyPlace = place === 'chats' || place === 'byBot' || place === 'recent' || place === 'teamwork' ? place : undefined;
+  const keyPlace = place === 'projects' || place === 'chats' || place === 'byBot' || place === 'recent' || place === 'teamwork' ? place : undefined;
   const keyRest = inbox.byBot ? 'byBot' : 'chats';
   const scopeTitle = scopeBot ? t('{0} 的对话', scopeBot.name) : t('Bot 已不可用');
   const hostSwitch = tab !== 'me' && !scoped && hostFilterOptions.length > 1 && changeHostFilter;
@@ -457,13 +475,13 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps & { in
               botsOnly hosts={hosts} visible={visible} disabled={false} groupByHost
               showDisconnectedBots={props.showDisconnectedBots ?? false} changeShowDisconnectedBots={props.changeShowDisconnectedBots}
             />}
-            {browseConversations && !overview && <button ref={searchTrigger} type="button" className="mh-icon-button" aria-label={searching ? t('关闭搜索') : t('搜索会话或 Bot')} aria-expanded={searching} onClick={() => {
+            {browseConversations && !projectView && !overview && <button ref={searchTrigger} type="button" className="mh-icon-button" aria-label={searching ? t('关闭搜索') : t('搜索会话或 Bot')} aria-expanded={searching} onClick={() => {
               if (searching) closeSearch();
               else { focusSearch.current = true; setSearchTab(tab); }
             }}>{searching ? <CloseIcon size={22}/> : <SearchIcon size={22}/>}</button>}
             {tab === 'messages' && !overview && scopeHost && scopeBot ? (
               <button type="button" className="mh-icon-button" aria-label={t('与 {0} 新建对话', scopeBot.name)} onClick={() => props.newChat(scopeHost.id, scopeBot.id)}><PlusIcon size={22}/></button>
-            ) : browseConversations && (
+            ) : browseConversations && !projectView && (
               <CreateMenu
                 temporaryTasksAvailable={props.temporaryTasksAvailable}
                 hostName={singleCreateHost}
@@ -479,7 +497,7 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps & { in
           </div>
         </div>
         {searching && <SearchField key={tab} inputRef={searchInput} value={query} onChange={setQuery} close={closeSearch} scoped={tab === 'messages' && !!botScope} />}
-        {tab === 'messages' && !overview && <div className="mh-filter-toolbar"><FilterBar value={filter} onChange={setFilter} unread={filterUnread} attention={totalAttention} working={scopedWorkingRows.length}/><MobileListOptions
+        {tab === 'messages' && !projectView && !overview && <div className="mh-filter-toolbar"><FilterBar value={filter} onChange={setFilter} unread={filterUnread} attention={totalAttention} working={scopedWorkingRows.length}/><MobileListOptions
           hosts={hosts} registeredHostCount={totalHosts} activeHostId={activeHostId} scopedHostId={botScope?.hostId ?? (activeHostFilter || undefined)} visible={visible} disabled={!!bulk?.active}
           groupByHost={props.groupByHost ?? false} changeGroupByHost={props.changeGroupByHost}
           showDisconnectedBots={props.showDisconnectedBots ?? false} changeShowDisconnectedBots={props.changeShowDisconnectedBots}
@@ -491,13 +509,16 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps & { in
   </>);
   return (
     <ListAvatarSize.Provider value={mobileListAvatarSizes[props.density ?? 'standard']}><div className="mobile-home" data-tab={tab} data-overview={overview || undefined} data-recent={recent || undefined} data-bulk={bulk?.active || undefined} data-rail={props.expanded ? 'right' : railOpen ? 'open' : 'collapsed'} data-duo-collapsed={props.expanded?.collapsed || undefined}>
-      {(props.expanded ? railVisible : railOpen) && <MobileNavRail place={place} go={go} disabled={!!bulk?.active} unread={totalUnread > 0 ? { content: badgeText(totalUnread), label: t('{0} 条未读', String(totalUnread)) } : undefined} teamwork={props.teamwork && { badge: workflowHint }}
+      {(props.expanded ? railVisible : railOpen) && <MobileNavRail projects={offerProjects} place={place} go={go} disabled={!!bulk?.active} unread={totalUnread > 0 ? { content: badgeText(totalUnread), label: t('{0} 条未读', String(totalUnread)) } : undefined} teamwork={props.teamwork && { badge: workflowHint }}
         screen={props.openScreen && (() => props.openScreen?.(scoped ? botScope.hostId : tab === 'me' ? undefined : activeHostFilter || undefined))}
         pins={railPins.length > 0 && <MobileRailPins pins={railPins} list={railPinList} showHostName={totalHosts > 1} disabled={!!bulk?.active} openActions={openActions}/>}/>}
       {!props.expanded && props.changeRailCollapsed && !bulk?.active && <MobileRailToggle collapsed={!railOpen} change={props.changeRailCollapsed}/>}
       {tab !== 'me' && header}
       <div className="mh-body" key={scrollKey} ref={body} onScroll={(event) => { if (visible && !restoringScroll.current) positions.current[scrollKey] = event.currentTarget.scrollTop; }}>
-        {tab === 'messages' && (overview
+        {tab === 'messages' && (projectView
+          ? visible && <Suspense fallback={null}><MobileProjects hosts={projectHosts} filter={activeHostFilter} state={projectView} change={updateProject}
+              select={props.select} workflows={workflows.rows} openWorkflow={props.teamwork?.open}/></Suspense>
+          : overview
           ? <OverviewPhone hosts={messageHosts} showDisconnectedBots={props.showDisconnectedBots ?? false} current={props.activeConversation} open={(hostId, conversationId) => props.select(hostId, conversationId)} />
           : <MobileFilterSwipeViewport
             filter={filter}
@@ -1320,7 +1341,7 @@ const CREATE_MENU_ID = 'mh-create-menu';
 type InboxOption<K extends string> = {
   id: K;
   name: string;
-  icon?: typeof MessageSquare | typeof TeamworkFlowGlyph;
+  icon?: typeof GithubIcon | typeof MessageSquare | typeof TeamworkFlowGlyph;
   platform?: HubConnection['state']['hostPlatform'];
   divider?: boolean;
   badge?: MobileNavBadge;

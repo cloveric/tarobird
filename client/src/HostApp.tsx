@@ -465,7 +465,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   const [historyHostId, setHistoryHostId] = useState("");
   const [mobileTab, setMobileTab] = useState<MobileTab>("messages");
   const [mobileInboxStore] = useState(createMobileInboxStore);
-  const mobileScrollPositions = useRef<MobileScrollPositions>({ messages: 0, bots: 0, teamwork: 0, me: 0, overview: 0, recent: 0, byBot: 0 });
+  const mobileScrollPositions = useRef<MobileScrollPositions>({ messages: 0, bots: 0, teamwork: 0, me: 0, overview: 0, recent: 0, byBot: 0, projects: 0, project: 0 });
   const [localHostKey, setLocalHostKey] = useState("");
   pool.localHostKey = localHostKey;
   const [workbenchFileRequest, setWorkbenchFileRequest] = useState<WorkbenchFileRequest>();

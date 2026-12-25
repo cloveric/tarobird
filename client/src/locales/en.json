@@ -9480,6 +9480,8 @@
   "已隐藏归档和 Fork": "Archived and forked repositories hidden",
   "已有对话在用": "Used by conversations",
   "按 GitHub 项目整理对话": "Organize conversations by GitHub project",
+  "返回项目列表": "Back to projects",
+  "请连接支持 GitHub 项目的主机": "Connect to a host that supports GitHub projects",
   "按项目": "Projects",
   "搜索 {0} 个仓库…": "Search {0} repositories…",
   "搜索仓库": "Search repositories",

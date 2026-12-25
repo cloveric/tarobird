@@ -1,13 +1,14 @@
 import { useId, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { Bot, ChevronLeft, ChevronRight, History, LayoutGrid, MessageSquare, User } from "lucide-react";
 import { t, useLocale } from "./i18n.js";
+import { GithubIcon } from "./GithubIcon.js";
 import { TeamworkFlowGlyph } from "./teamwork/TeamworkEntryIcon.js";
 import { RemoteScreenIcon } from "./RemoteScreenIcon.js";
 import "./mobile-nav-rail.css";
 
 /** Every page of the phone home. `bots` is the Bot status page; `byBot` lists
  * conversations grouped by Bot. */
-export type MobilePlace = "chats" | "byBot" | "recent" | "overview" | "bots" | "teamwork" | "me";
+export type MobilePlace = "chats" | "byBot" | "projects" | "recent" | "overview" | "bots" | "teamwork" | "me";
 export type MobileNavBadge = { kind: string; content: ReactNode; label: string };
 
 type Item = { id: MobilePlace | "screen"; label: string; icon: ReactNode };
@@ -16,9 +17,10 @@ const HOLD_MS = 420;
 
 /** Icon-only navigation of the phone home. The icons already name the page, so
  * the title beside them belongs to the Host filter. Holding one shows its name. */
-export function MobileNavRail({ place, go, disabled, unread, teamwork, pins, screen }: {
+export function MobileNavRail({ place, go, projects, disabled, unread, teamwork, pins, screen }: {
   place: MobilePlace;
   go: (place: MobilePlace) => void;
+  projects?: boolean;
   disabled?: boolean;
   screen?: () => void;
   unread?: { content: ReactNode; label: string };
@@ -37,6 +39,7 @@ export function MobileNavRail({ place, go, disabled, unread, teamwork, pins, scr
     [
       { id: "chats", label: t("按对话"), icon: <MessageSquare size={RAIL_ICON} strokeWidth={1.75}/> },
       { id: "byBot", label: t("按 Bot"), icon: <Bot size={RAIL_ICON} strokeWidth={1.75}/> },
+      ...(projects ? [{ id: "projects", label: t("按项目"), icon: <GithubIcon size={RAIL_ICON}/> } as const] : []),
       { id: "recent", label: t("最近"), icon: <History size={RAIL_ICON} strokeWidth={1.75}/> },
     ],
     [

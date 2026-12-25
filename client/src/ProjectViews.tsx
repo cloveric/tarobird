@@ -106,20 +106,20 @@ function useProjects(control: ProjectsControl) {
   return built;
 }
 
-function stateLabel(state: AgentState): string {
+export function stateLabel(state: AgentState): string {
   return state === "ask" ? t("待处理") : state === "working" ? t("工作中") : state === "failed" ? t("回复失败") : state === "done" ? t("已完成") : t("空闲");
 }
-function StateMark({ state }: { state: AgentState }) {
+export function StateMark({ state }: { state: AgentState }) {
   return state === "idle" ? null : <i className="project-state-mark" data-state={state} aria-hidden="true"/>;
 }
 /** One group; the shared text is the plural heading in English. */
 const groupLabel = () => getLocale() === "en" ? "Group" : t("群组");
-function kindLabel(entry: ProjectEntry): string | undefined {
+export function kindLabel(entry: ProjectEntry): string | undefined {
   return entry.kind === "group" ? groupLabel() : entry.kind === "teamwork" ? "TeamWork" : undefined;
 }
-function hostLabel(entry: ProjectEntry): string { return entry.online ? entry.hostName : t("{0} · 离线", entry.hostName); }
+export function hostLabel(entry: ProjectEntry): string { return entry.online ? entry.hostName : t("{0} · 离线", entry.hostName); }
 
-function EntryPicture({ entry, hosts, size }: { entry: ProjectEntry; hosts: readonly ProjectHost[]; size: number }) {
+export function EntryPicture({ entry, hosts, size }: { entry: ProjectEntry; hosts: readonly ProjectHost[]; size: number }) {
   const host = hosts.find(host => host.id === entry.hostId);
   if (!entry.row || !host) return <span className="project-flow" style={{ width: size, height: size }}><TeamworkFlowGlyph size={Math.round(size * .5)}/></span>;
   return <AvatarProvider connection={host.connection} conversations={host.conversations} directory={host.bots}>

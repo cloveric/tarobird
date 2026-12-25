@@ -8,7 +8,7 @@ import type { ProjectRepositories, ProjectWork } from "../../src/client-protocol
 import { HubError } from "../../src/hub/store.js";
 import { HubServer } from "../../src/hub/server.js";
 import { clickAppAction } from "./fixtures/desktop-actions.js";
-import { waitForClientOnline } from "./fixtures/mobile.js";
+import { isPhone, mobileHome, openMobilePage, waitForClientOnline } from "./fixtures/mobile.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 
 test.use({ serviceWorkers: "block" });
@@ -23,7 +23,11 @@ const noWork = async (): Promise<ProjectWork> => ({ pulls: [], issues: [] });
 
 async function pair(page: Page, hub: HubServer, name: string, add = false) {
   await hub.profile.update({ name, revision: (await hub.profile.read()).revision });
-  if (add) await clickAppAction(page, "连接另一台主机", workspace(page).getByRole("button", { name: "连接另一台主机", exact: true }));
+  if (add && isPhone(page)) {
+    await openMobilePage(page, "me");
+    await mobileHome(page).getByRole("button", { name: "设备与网络", exact: true }).click();
+    await page.getByRole("button", { name: "连接另一台电脑", exact: true }).click();
+  } else if (add) await clickAppAction(page, "连接另一台主机", workspace(page).getByRole("button", { name: "连接另一台主机", exact: true }));
   else await page.goto(hub.url);
   await page.getByLabel("主机名称", { exact: true }).fill(name);
   await page.getByLabel("Hub 地址", { exact: true }).fill(hub.url);
@@ -337,4 +341,96 @@ test("a project shows its open pull requests and Issues, and hands them to a con
     await expect(box).toHaveValue("请处理这个 Issue：Slow start\nhttps://github.com/octo/demo/issues/8");
     await expect(list(page).locator(".project-count")).toHaveText("13");
   } finally { await page.close(); await b.close(); await a.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test.describe("phone projects", () => {
+  test.use({ hasTouch: true, viewport: { width: 344, height: 780 } });
+
+  test("pick a repository, open its chat, return, and read issues and PRs", async ({ page }) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "phone-projects-"));
+    const at = Date.now(), long = "octo/a-very-long-name-for-a-repository";
+    const hub = await HubServer.start({ stateDir: path.join(root, "host"), clientDir: path.resolve("dist"), githubCli: {
+      repositories: async () => ({ login: "octo", repositories: [repository("octo/demo", 0), repository(long, 1)], truncated: false }),
+      work: async () => ({ pulls: [{ number: 21, title: "Polish layout", state: "ready", updatedAt: at }], issues: [{ number: 8, title: "Slow start", updatedAt: at }] }),
+    } });
+    try {
+      const checkout = path.join(root, "demo");
+      await run("git", ["init", "-q", checkout]);
+      await run("git", ["-C", checkout, "remote", "add", "origin", "git@github.com:octo/demo.git"]);
+      await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,online,engine) VALUES('writer','Writer','x',1,'codex')");
+      await hub.store.createConversation("owner", ["writer"], "Fix login", "login", { workspacePath: checkout });
+      await hub.store.createConversation("owner", ["writer"], "Unrelated chat", "other");
+      await pair(page, hub, "Fixture");
+      const button = (name: string) => page.getByRole("button", { name, exact: true });
+      await button("按项目").click();
+      await button("选择仓库").click();
+      const dialog = page.getByRole("dialog", { name: "选择要管理的仓库" });
+      await expect(dialog).toBeVisible();
+      expect((await dialog.boundingBox())!.height).toBe(780);
+      for (const repo of ["octo/demo", long]) await dialog.locator(`[data-repository="${repo}"] input`).check();
+      await button("添加 2 个").click();
+      const panel = page.locator(".mobile-projects:visible");
+      await expect(panel.getByText("Fix login", { exact: true })).toBeVisible();
+      await expect(panel.getByText("Unrelated chat")).toHaveCount(0);
+      await panel.getByText("Fix login").click();
+      await button("打开会话列表").click();
+      await expect(panel.getByText("octo/demo")).toBeVisible();
+      await button("Issue 1").click();
+      await expect(panel.getByRole("link", { name: /Slow start/ })).toHaveAttribute("href", "https://github.com/octo/demo/issues/8");
+      await button("PR 1").click();
+      await expect(panel.getByRole("link", { name: /Polish layout/ })).toHaveAttribute("href", "https://github.com/octo/demo/pull/21");
+      await button("返回项目列表").click();
+      const search = panel.getByRole("textbox", { name: "查找项目或对话" });
+      await search.fill("Fix login");
+      await expect(panel.getByText("octo/demo")).toBeVisible();
+      await expect(panel.getByText(long)).toHaveCount(0);
+      await button("清除查找").click();
+      await panel.getByText(long).click();
+      await expect(panel.getByText("还没有对话")).toBeVisible();
+      for (const [width, height] of [[344, 780], [740, 350]] as const) {
+        await page.setViewportSize({ width, height });
+        await expect(panel).toBeVisible();
+        expect(await panel.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      }
+    } finally { await page.close(); await hub.close(); await rm(root, { recursive: true, force: true }); }
+  });
+
+  test("a late Issue from another Host cannot replace the selected Host's Issue", async ({ page }) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "project-hosts-"));
+    const repositories = async () => ({ login: "octo", repositories: [repository("octo/site", 0)], truncated: false });
+    const issues = (title: string) => ({ pulls: [], issues: [{ number: 8, title, updatedAt: Date.now() }] });
+    let release!: () => void, began!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const asked = new Promise<void>(resolve => { began = resolve; });
+    const a = await HubServer.start({ stateDir: path.join(root, "a"), clientDir: path.resolve("dist"),
+      githubCli: { repositories, work: async () => { began(); await held; return issues("From Alpha"); } } });
+    const b = await HubServer.start({ stateDir: path.join(root, "b"), origins: [a.url],
+      githubCli: { repositories, work: async () => issues("From Bravo") } });
+    try {
+      await pair(page, a, "Alpha");
+      await pair(page, b, "Bravo", true);
+      await openMobilePage(page, "projects");
+      const select = async (name: string) => {
+        await mobileHome(page).locator(".mh-host-trigger").click();
+        await mobileHome(page).getByRole("menuitemradio", { name, exact: true }).click();
+      };
+      await select("Alpha");
+      const panel = mobileHome(page).locator(".mobile-projects");
+      await panel.getByRole("button", { name: "选择仓库" }).click();
+      const dialog = page.getByRole("dialog", { name: "选择要管理的仓库" });
+      await dialog.locator('[data-repository="octo/site"] input').check();
+      await dialog.getByRole("button", { name: "添加", exact: true }).click();
+      await asked;
+      await select("Bravo");
+      await panel.getByRole("button", { name: "Issue 1" }).click();
+      const issue = panel.getByRole("link");
+      await expect(issue).toContainText("From Bravo");
+      const late = page.waitForResponse(response => response.url().startsWith(a.url + "/api/projects/work?"));
+      release();
+      await (await late).finished();
+      await panel.getByRole("button", { name: /^PR/ }).click();
+      await panel.getByRole("button", { name: "Issue 1" }).click();
+      await expect(issue).toContainText("From Bravo");
+    } finally { release(); await page.close(); await b.close(); await a.close(); await rm(root, { recursive: true, force: true }); }
+  });
 });

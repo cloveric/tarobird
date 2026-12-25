@@ -415,7 +415,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     if (phone && visible && mobileTab === "teamwork") setSidebar(true);
   }, [phone, visible, mobileTab]);
   const [localMobileInboxStore] = useState(createMobileInboxStore);
-  const localMobileScroll = useRef<MobileScrollPositions>({ messages: 0, bots: 0, teamwork: 0, me: 0, overview: 0, recent: 0, byBot: 0 });
+  const localMobileScroll = useRef<MobileScrollPositions>({ messages: 0, bots: 0, teamwork: 0, me: 0, overview: 0, recent: 0, byBot: 0, projects: 0, project: 0 });
   const mobileInboxStore = shell?.mobileInboxStore ?? localMobileInboxStore;
   const mobileScroll = shell?.mobileScrollPositions ?? localMobileScroll;
   const chatMoreTrigger = useRef<HTMLButtonElement>(null);
@@ -2018,7 +2018,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   };
   const browseBotConversations = (botId: string) => {
     mobileScroll.current.messages = 0;
-    mobileInboxStore.update(current => ({ ...current, overview: false, recent: false, query: "", filter: "all", botScope: { hostId: shell?.host.id ?? "local", botId } }));
+    mobileInboxStore.update(current => ({ ...current, overview: false, recent: false, projects: undefined, query: "", filter: "all", botScope: { hostId: shell?.host.id ?? "local", botId } }));
     setChatActions(false); setDetails(false); openMobileHome();
   };
   useBackAction(backRoot, () => {

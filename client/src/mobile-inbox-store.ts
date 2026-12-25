@@ -11,6 +11,7 @@ export type MobileInboxState = {
   collapsedBots?: ReadonlySet<string>;
   overview?: boolean;
   recent?: boolean;
+  projects?: { query: string; id?: string; section?: "chats" | "pulls" | "issues" };
 };
 
 /** Shared by the device's Host workspaces, with only the visible inbox observing changes. */

@@ -1,0 +1,53 @@
+.mobile-projects {
+  color: var(--text);
+  padding: 0 14px 24px;
+  min-width: 0;
+  text-align: left;
+}
+.mobile-projects button { min-height: 44px; }
+.mobile-projects button:not(.primary) { background: transparent; border: 0; padding: 0; color: inherit; }
+.mobile-projects svg { flex: none; }
+.mobile-projects p { margin: 24px 4px; font-size: 14px; line-height: 1.55; color: var(--muted); }
+.mobile-projects p button { color: var(--accent); text-decoration: underline; }
+.mobile-projects h2 { font-size: 12px; font-weight: 550; color: var(--muted); margin: 16px 2px 4px; }
+.mp-tools, .mp-search, .mp-tools button, .mp-row, .mp-back, .mp-heading, .mp-switch, .mp-switch button {
+  display: flex; align-items: center; min-width: 0; gap: 8px;
+}
+.mp-search { flex: 1; height: 40px; background: var(--surface-alt); color: var(--muted); padding-left: 12px; border-radius: 12px; }
+.mp-tools input { width: 0; min-width: 0; flex: 1; border: none; color: var(--text); font-size: 16px; background: transparent; }
+.mp-tools button { justify-content: center; min-width: 44px; }
+.mobile-projects .mp-row:is(a,button) {
+  box-sizing: border-box; text-align: start; width: 100%; padding: 12px 2px; gap: 10px; color: var(--text);
+  border-bottom: 1px solid var(--border); text-decoration: none; border-radius: 0;
+}
+.mobile-projects .mp-row:active { background: var(--surface-alt); }
+.mp-row > svg:last-child, .mp-count, .mobile-projects button.mp-back { color: var(--muted); font-size: 13px; }
+.mp-repo { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 11px; background: var(--surface-alt); flex: none; }
+.mp-copy { min-width: 0; flex: 1; }
+.mp-copy strong, .mp-heading strong { display: block; font-size: 15px; font-weight: 560; line-height: 1.4; }
+.mp-copy strong, .mp-copy small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mp-copy small, .mp-heading small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.mp-task { align-items: flex-start; }
+.mp-task .mp-copy strong { text-wrap: pretty; }
+.mp-task > svg { margin-top: 2px; color: var(--accent); }
+.mp-task .mp-copy :is(strong,small), .mp-heading { white-space: normal; overflow-wrap: anywhere; }
+.mp-heading { padding: 8px 0 14px; gap: 12px; }
+.mp-heading strong { font-size: 18px; }
+.mp-switch { gap: 0; border-bottom: 1px solid var(--border); }
+.mobile-projects .mp-switch button { flex: 1; justify-content: center; font-weight: 500; font-size: 14px; color: var(--muted); gap: 5px; }
+.mp-switch span { font-size: 12px; font-variant-numeric: tabular-nums; }
+.mobile-projects .mp-switch [aria-pressed=true] { box-shadow: inset 0 -2px var(--accent); border-radius: 0; color: var(--text); font-weight: 600; }
+.mp-empty { display: grid; justify-items: center; gap: 16px; margin-top: 14%; }
+
+/* The phone selector shares creation's full-height viewport and Back button. */
+:root .phone-creation-page.project-dialog .project-dialog-search { padding: 4px 0 8px; }
+:root .phone-creation-page.project-dialog .project-dialog-search select { max-width: 38%; min-width: 0; }
+:root .phone-creation-page.project-dialog .search-box input { font-size: 16px; }
+:root .phone-creation-page.project-dialog .project-dialog-list { padding: 0 0 12px; min-height: 0; }
+:root .phone-creation-page.project-dialog .project-dialog-list label { min-height: 48px; padding-inline: 0; }
+:root .phone-creation-page.project-dialog .project-dialog-list strong { font-size: 15px; white-space: normal; overflow-wrap: anywhere; }
+:root .phone-creation-page.project-dialog time { display: none; }
+:root .phone-creation-page.project-dialog .project-dialog-foot { padding: 8px 0; flex-wrap: wrap; }
+:root .phone-creation-page.project-dialog .project-dialog-foot button { min-height: 44px; }
+.mp-project .mp-copy strong { white-space: normal; overflow-wrap: anywhere; }
+.mobile-projects button.mp-back:not(.primary) { justify-content: flex-start; position: sticky; top: 0; z-index: 1; background: var(--bg); width: 100%; border-radius: 0; }

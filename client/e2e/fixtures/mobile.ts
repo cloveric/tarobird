@@ -22,7 +22,7 @@ export async function openMobileHome(page: Page) {
   // before helpers choose between the messages options sheet and Bot controls.
   await expect(mobileHome(page)).toHaveAttribute('data-tab', /^(messages|bots|me)$/);
 }
-export type MobilePlace = 'chats' | 'byBot' | 'recent' | 'overview' | 'bots' | 'teamwork' | 'me';
+export type MobilePlace = 'chats' | 'byBot' | 'projects' | 'recent' | 'overview' | 'bots' | 'teamwork' | 'me';
 /** The phone home shows its pages in an icon rail. Put away, a bottom bar and
  * the top-left key take over. Both name their buttons in the App's language. */
 export const mobileNav = (page: Page) => mobileHome(page).locator('.mh-rail, .mh-tabbar');
