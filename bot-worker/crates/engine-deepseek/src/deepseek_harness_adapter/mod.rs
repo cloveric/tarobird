@@ -38,7 +38,7 @@ use indexmap::{IndexMap, IndexSet};
 use parse::Job;
 pub use parse::deepseek_transient_retry_reason;
 use projections::SessionValues;
-use state::{BackgroundTurn, Claim, GoalBudget, GoalWatcher, PendingTurn, Routing, Subagent, SubagentCall, TaskTokens};
+use state::{BackgroundTurn, Claim, GoalBudget, GoalWatcher, ModelGoal, PendingTurn, Routing, Subagent, SubagentCall, TaskTokens};
 use tb_config::deepseek_config_source::DeepSeekConfigSource;
 use tb_engine_api::{
     AdapterResponse, ClearGoal, ContextUsage, EngineAdapter, ExternalSession, HistoryChange, HistoryResult, HistoryState, HistoryStateInput, InstructionMode,
@@ -94,7 +94,8 @@ pub trait DeepSeekHarnessGateway {
     async fn install_app_tools(&self, input: DeepSeekAppToolBinding) -> Res<bool> {
         Ok(false)
     }
-    async fn cancel_prompt(&self, session_id: &str, source_rpc_id: &str) -> Res<DeepSeekPromptStop> {
+    /// `keep_goal`: a goal the App follows goes on after the stopped turn.
+    async fn cancel_prompt(&self, session_id: &str, source_rpc_id: &str, keep_goal: bool) -> Res<DeepSeekPromptStop> {
         Ok(DeepSeekPromptStop::Unsupported)
     }
     /// Whether `steer_prompt` is there at all.
@@ -136,8 +137,8 @@ impl DeepSeekHarnessGateway for DeepSeekHarnessHost {
     async fn install_app_tools(&self, input: DeepSeekAppToolBinding) -> Res<bool> {
         self.install_app_tools(input).await
     }
-    async fn cancel_prompt(&self, session_id: &str, source_rpc_id: &str) -> Res<DeepSeekPromptStop> {
-        self.cancel_prompt(session_id, source_rpc_id).await
+    async fn cancel_prompt(&self, session_id: &str, source_rpc_id: &str, keep_goal: bool) -> Res<DeepSeekPromptStop> {
+        self.cancel_prompt(session_id, source_rpc_id, keep_goal).await
     }
     fn steers_prompts(&self) -> bool {
         true
@@ -234,6 +235,8 @@ struct Adapter {
     pending_turns: RefCell<IndexMap<String, Rc<PendingTurn>>>,
     goal_watchers: RefCell<IndexMap<String, Rc<GoalWatcher>>>,
     background_turns: RefCell<IndexMap<String, Rc<BackgroundTurn>>>,
+    /// The goal the model set or resumed in a user's turn.
+    model_goals: RefCell<HashMap<String, Rc<ModelGoal>>>,
     /// Native cancellation is session-scoped. Fence new foreground admissions
     /// across goal clear/cancel so a delayed cancel cannot hit a new user turn.
     goal_clears: RefCell<HashMap<String, Promise<Cleared>>>,
@@ -302,6 +305,7 @@ impl DeepSeekHarnessAdapter {
             pending_turns: RefCell::default(),
             goal_watchers: RefCell::default(),
             background_turns: RefCell::default(),
+            model_goals: RefCell::default(),
             goal_clears: RefCell::default(),
             routing: RefCell::default(),
             event_seqs: RefCell::default(),

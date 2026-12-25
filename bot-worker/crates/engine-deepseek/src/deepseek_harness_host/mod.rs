@@ -236,10 +236,10 @@ impl DeepSeekHarnessHost {
         }
     }
 
-    pub async fn cancel_prompt(&self, session_id: &str, source_rpc_id: &str) -> Res<DeepSeekPromptStop> {
+    pub async fn cancel_prompt(&self, session_id: &str, source_rpc_id: &str, keep_goal: bool) -> Res<DeepSeekPromptStop> {
         // Do not start a new native generation just to cancel work from a lost one.
         match self.0.app_tools() {
-            Some(app_tools) => app_tools.cancel_prompt(session_id, source_rpc_id).await,
+            Some(app_tools) => app_tools.cancel_prompt(session_id, source_rpc_id, keep_goal).await,
             None => Ok(DeepSeekPromptStop::Unsupported),
         }
     }

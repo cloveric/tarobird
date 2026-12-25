@@ -16,7 +16,7 @@ class FakeSubagentGateway implements DeepSeekHarnessGateway {
   readonly calls: Array<{ method: string; payload: unknown }> = [];
   handlers: DeepSeekHarnessProtocolHandlers | undefined;
   private readonly lastPromptIds = new Map<string, string>();
-  cancelOutcome: "cancelled" | "removed" | "settled" | "goal-active" | "merged" = "cancelled";
+  cancelOutcome: "cancelled" | "removed" | "settled" | "merged" = "cancelled";
   interruptHandler?: (childSessionId: string) => unknown | Promise<unknown>;
   listItems: Array<Record<string, unknown>> = [];
   historyHandler?: (payload: Record<string, unknown>) => unknown;
@@ -74,8 +74,8 @@ class FakeSubagentGateway implements DeepSeekHarnessGateway {
     return {};
   }
 
-  async cancelPrompt(sessionId: string, sourceRpcId: string) {
-    this.calls.push({ method: "native.cancelPrompt", payload: { sessionId, sourceRpcId } });
+  async cancelPrompt(sessionId: string, sourceRpcId: string, keepGoal: boolean) {
+    this.calls.push({ method: "native.cancelPrompt", payload: { sessionId, sourceRpcId, keepGoal } });
     return { outcome: this.cancelOutcome };
   }
 
@@ -772,7 +772,7 @@ describe("DeepSeek Harness subagents (#74)", () => {
     expect(eventsA.filter((e) => e.type === "scoped" && e.event.type === "scope_status" && e.event.status === "stopped").map((e) => (e as Extract<EngineStreamEvent, { type: "scoped" }>).taskId)).toEqual(["child-ok"]);
     await adapterA.destroy();
 
-    // Part B: when cancelPrompt refuses ("goal-active" / "settled"), subagents are NOT interrupted
+    // Part B: when cancelPrompt refuses ("settled"), subagents are NOT interrupted
     const gatewayB = new FakeSubagentGateway();
     gatewayB.cancelOutcome = "settled";
     const adapterB = new DeepSeekHarnessAdapter({ gateway: gatewayB, workspacePath: "/tmp/example-workspace", turnSettleDelayMs: 5 });

@@ -243,7 +243,6 @@ fn render_known_error(error: &JsError, phase: ErrorPhase, locale: Locale) -> Opt
     }
     if error.is(CANCELLATION_UNCONFIRMED) {
         return say(match error.get_str("reason").as_deref() {
-            Some("goal-active") => "这条消息已在目标轮次之间开始执行。DeepSeek 暂不支持单独停止它而保留目标运行，因此没有停止。",
             Some("runtime-deadline") => "本轮已达到运行时限，但已启动的命令尚未确认结束。原会话已保留，请先核对命令结果再继续。",
             Some("tool-recovery") => "已停止自动恢复，但先前启动的命令尚未确认结束。请先核对执行结果再继续，避免重复执行。",
             _ => "尚未确认停止。这条消息可能仍会在主机上执行，请先检查主机状态，避免重复发送。",

@@ -25,7 +25,7 @@ class Dice {
 class Session {
   seq = 0; turn = 0; open = false; step = 0; goal: Json | null = null; calls: { id: string; name: string }[] = [];
   readonly events: Json[] = []; readonly prompts: string[] = []; readonly values: Json = { inbox: { "next-turn": [], "next-step": [] }, goal: null };
-  shown = ""; attempt = 0; jobs: Json[] = []; children: string[] = [];
+  shown = ""; attempt = 0; modelGoal = ""; jobs: Json[] = []; children: string[] = [];
   constructor(readonly id: string) {}
 }
 
@@ -50,7 +50,7 @@ class Harness {
     await this.pause();
     const session = this.session(sessionId), queued = session.prompts.indexOf(id);
     if (queued > 0 || queued === 0 && !session.open) { session.prompts.splice(queued, 1); return { outcome: "removed" }; }
-    return { outcome: this.dice.pick(["cancelled", "cancelled", "cancelled", "missing", "settled", "goal-active", "merged", "unsupported"]) } as any;
+    return { outcome: this.dice.pick(["cancelled", "cancelled", "cancelled", "missing", "settled", "merged", "unsupported"]) } as any;
   }
   async steerPrompt() { await this.pause(); return { outcome: this.dice.pick(["accepted", "accepted", "queued", "stale", "not_ready", "unsupported"]) } as any; }
   async pauseGoalForBudget({ sessionId, ref }: Json) {
@@ -300,6 +300,25 @@ async function play(seed: number): Promise<void> {
       later(harness.event(session, "user/message", { source: { kind: "tool-jobs" }, content: [{ type: "text", text: `background job ${job.jobId} (bash) finished [completed]` }] }));
       if (session.prompts[0] && dice.chance(0.4)) later(harness.event(session, "user/message", { source: { kind: "user", rpcId: session.prompts[0] } }));
     },
+    /** The model sets a goal in a turn; its rounds follow until it ends. */
+    modelGoal: session => {
+      const setting = !session.modelGoal || session.open && dice.chance(0.2);
+      if (setting && !session.open) return;
+      if (setting) session.modelGoal = `goal-${++harness.names}`;
+      const goal = { id: session.modelGoal, revision: 1, objective: dice.pick(["count to three", "count to three", ""]), phase: setting ? "active" : dice.pick(["active", "complete", "complete", "blocked", "paused"]) };
+      if (goal.phase !== "active") session.modelGoal = "";
+      return harness.event(session, "goal/change", { operation: "change", goal: goal.phase === "paused" && dice.chance(0.5) ? null : goal });
+    },
+    goalRound: session => {
+      if (!session.modelGoal) return;
+      if (session.open) {
+        session.open = false; session.prompts.shift();
+        later(harness.event(session, "turn/end", { turn: session.turn, reason: { kind: "completed" } }));
+      }
+      session.open = true; session.turn++; session.step = 1; session.shown = "";
+      later(harness.event(session, "turn/start", { turn: session.turn }));
+      return harness.event(session, "user/message", { source: { kind: "goal", round: session.turn } });
+    },
     child: session => {
       const id = `child-${++harness.names}`; session.children.push(id);
       return harness.event(session, "subagent/catalog", { childId: id, name: dice.pick(["helper", "", "other"]), label: dice.pick(["Look something up", ""]), mode: dice.pick(["continuable", "continuable", "one-shot", "external", "odd"]), ...(dice.chance(0.5) ? { childCreatedAt: 1_800_000_000_000 } : {}) });
@@ -351,7 +370,7 @@ async function play(seed: number): Promise<void> {
     },
   };
 
-  const likely = ["send", "send", "send", "turn", "turn", "turn", "turn", "text", "text", "text", "prefix", "prefix", "message", "message", "call", "call", "result", "result", "result", "end", "end", "end", "end", "jobs", "jobs", "jobs", "jobTurn", "jobTurn", "child", "childWork", "childWork", "childWork", "childWork", "childSettled", "approval", "question", "goalState", "goalUsage"];
+  const likely = ["send", "send", "send", "turn", "turn", "turn", "turn", "text", "text", "text", "prefix", "prefix", "message", "message", "call", "call", "result", "result", "result", "end", "end", "end", "end", "jobs", "jobs", "jobs", "jobTurn", "jobTurn", "modelGoal", "goalRound", "goalRound", "child", "childWork", "childWork", "childWork", "childWork", "childSettled", "approval", "question", "goalState", "goalUsage"];
   const possible = [...Object.keys(user), ...Object.keys(native)];
   user.send!(ids[0]!);
   await flush();

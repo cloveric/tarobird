@@ -177,7 +177,7 @@ const ASKED: Record<string, (args: any[]) => unknown> = {
   request: ([method, payload]) => ({ method, payload }),
   connect: () => ({}), close: () => ({}), desktopIsIdle: () => ({}),
   respond: ([rpcId, value]) => ({ rpcId, value }), respondError: ([rpcId, error]) => ({ rpcId, error }),
-  cancelPrompt: ([sessionId, sourceRpcId]) => ({ sessionId, sourceRpcId }),
+  cancelPrompt: ([sessionId, sourceRpcId, keepGoal]) => ({ sessionId, sourceRpcId, keepGoal }),
   steerPrompt: ([input]) => input, pauseGoalForBudget: ([input]) => input,
   installAppTools: ([{ sessionId, sourceRpcId }]) => ({ sessionId, sourceRpcId }),
 };

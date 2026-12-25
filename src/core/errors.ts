@@ -176,7 +176,6 @@ function renderCoreErrorText(
   }
   if (error instanceof EngineIncompleteResponseError) return hostT(locale, "引擎返回了占位内容，本轮未确认完成。已执行操作的结果可能仍不确定；请先查看运行过程，再决定是否继续。");
   if (error instanceof EngineStopTooLateError) return hostT(locale, "这条消息在停止请求到达前已结束，未取消任何任务；完整结果请查看主机记录。");
-  if (error instanceof EngineCancellationUnconfirmedError && error.reason === "goal-active") return hostT(locale, "这条消息已在目标轮次之间开始执行。DeepSeek 暂不支持单独停止它而保留目标运行，因此没有停止。");
   if (error instanceof EngineCancellationUnconfirmedError && error.reason === "runtime-deadline") return hostT(locale, "本轮已达到运行时限，但已启动的命令尚未确认结束。原会话已保留，请先核对命令结果再继续。");
   if (error instanceof EngineCancellationUnconfirmedError && error.reason === "tool-recovery") return hostT(locale, "已停止自动恢复，但先前启动的命令尚未确认结束。请先核对执行结果再继续，避免重复执行。");
   if (error instanceof EngineCancellationUnconfirmedError) return hostT(locale, "尚未确认停止。这条消息可能仍会在主机上执行，请先检查主机状态，避免重复发送。");

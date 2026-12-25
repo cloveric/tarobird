@@ -10,7 +10,7 @@ use tb_js::timer::Timer;
 use tb_js::{AbortController, AbortSignal, Deferred, Promise, Res, Value};
 use tokio::time::Instant;
 
-use super::parse::{Job, ToolCall, Usage, abort_error};
+use super::parse::{ToolCall, Usage, abort_error};
 use crate::shared_text::SharedText;
 
 /// Which kind of run a native turn belongs to.
@@ -18,7 +18,7 @@ use crate::shared_text::SharedText;
 pub(super) enum Owner {
     Foreground,
     Goal,
-    /// The Harness itself, about a job that ended after its turn.
+    /// The Harness itself, about a job that ended after its turn or for a goal the App did not set.
     Background,
 }
 
@@ -294,12 +294,25 @@ impl GoalWatcher {
     }
 }
 
-/// The turn the Harness starts by itself when a job ends after the turn that started it.
+/// What the Harness does in turns it starts by itself.
 pub(super) struct BackgroundTurn {
     pub watcher: Rc<GoalWatcher>,
     pub scope: RunScope,
-    pub job: Rc<Job>,
-    /// The run that started the job. Its receiver gets the answer.
+    /// A job that ended after the turn that started it, or the goal whose rounds follow one another.
+    pub task_id: String,
+    pub label: String,
+    pub status: RefCell<String>,
+    /// The rounds go on.
+    pub goal_active: Cell<bool>,
+    pub started_at: i64,
+    /// The run that started the job or set the goal. Its receiver gets the answer.
+    pub origin: Rc<Claim>,
+}
+
+/// A goal the model set or resumed, and the claim of the turn it did so in.
+pub(super) struct ModelGoal {
+    pub id: String,
+    pub label: String,
     pub origin: Rc<Claim>,
 }
 

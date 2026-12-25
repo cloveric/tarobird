@@ -876,11 +876,12 @@ impl DeepSeekHarnessGateway for Gateway {
         });
         Ok(answer.await?.as_bool() == Some(true))
     }
-    async fn cancel_prompt(&self, session_id: &str, source_rpc_id: &str) -> Res<DeepSeekPromptStop> {
+    async fn cancel_prompt(&self, session_id: &str, source_rpc_id: &str, keep_goal: bool) -> Res<DeepSeekPromptStop> {
         if !self.cancels {
             return Ok(DeepSeekPromptStop::Unsupported);
         }
-        let answer = self.ask("@cancelPrompt", json!({ "sessionId": session_id, "sourceRpcId": source_rpc_id })).await?;
+        let payload = json!({ "sessionId": session_id, "sourceRpcId": source_rpc_id, "keepGoal": keep_goal });
+        let answer = self.ask("@cancelPrompt", payload).await?;
         DeepSeekPromptStop::of(Some(&answer))
     }
     fn steers_prompts(&self) -> bool {

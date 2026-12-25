@@ -79,6 +79,7 @@ impl Adapter {
         // finished event left the timeline pairing open, and the restart busy-guard
         // then refused to restart the instance for six hours.
         self.finish_background_turn(session_id, BackgroundEnd::Lost).await;
+        self.model_goals.borrow_mut().remove(session_id);
         for job in self.jobs_of(session_id) {
             let Some(owner) = self.job_owner(session_id, &job.id).filter(|_| job.is_live() && job.call_id.is_none()) else { continue };
             let mut ended = (*job).clone();

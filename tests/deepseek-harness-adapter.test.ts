@@ -132,8 +132,8 @@ class FakeGateway extends EventEmitter implements DeepSeekHarnessGateway {
     return await this.request("native.steerPrompt", input) as import("../src/codex/deepseek-app-tools.js").DeepSeekPromptSteer;
   }
 
-  async cancelPrompt(sessionId: string, sourceRpcId: string) {
-    return await this.request("native.cancelPrompt", { sessionId, sourceRpcId }) as { outcome: "cancelled" };
+  async cancelPrompt(sessionId: string, sourceRpcId: string, keepGoal: boolean) {
+    return await this.request("native.cancelPrompt", { sessionId, sourceRpcId, keepGoal }) as { outcome: "cancelled" };
   }
 
   emitMux(payload: Record<string, unknown>, rpcId = `rpc-${Math.random()}`): Promise<void> {
@@ -494,7 +494,7 @@ describe("DeepSeekHarnessAdapter", () => {
 
       await vi.advanceTimersByTimeAsync(60_000);
       await rejected;
-      expect(gateway.calls).toContainEqual({ method: "native.cancelPrompt", payload: { sessionId, sourceRpcId: expect.any(String) } });
+      expect(gateway.calls).toContainEqual({ method: "native.cancelPrompt", payload: { sessionId, sourceRpcId: expect.any(String), keepGoal: false } });
       await adapter.destroy();
     } finally {
       vi.useRealTimers();
@@ -661,7 +661,7 @@ describe("DeepSeekHarnessAdapter", () => {
       await vi.advanceTimersByTimeAsync(60_000);
       await rejected;
       expect(classifyFailure(await turn.catch(error => error))).toBe("engine-timeout");
-      expect(gateway.calls.filter(call => call.method === "native.cancelPrompt")).toEqual([{ method: "native.cancelPrompt", payload: { sessionId, sourceRpcId: gateway.lastPromptId(sessionId) } }]);
+      expect(gateway.calls.filter(call => call.method === "native.cancelPrompt")).toEqual([{ method: "native.cancelPrompt", payload: { sessionId, sourceRpcId: gateway.lastPromptId(sessionId), keepGoal: false } }]);
       expect(gateway.calls.some(call => call.method === "session.cancel")).toBe(false);
     } finally { await adapter.destroy(); vi.useRealTimers(); }
   });
@@ -1857,6 +1857,115 @@ describe("DeepSeekHarnessAdapter", () => {
     });
   });
 
+  describe("a goal the model sets itself", () => {
+    const goal = (phase: string, revision = 1) => ({ operation: "create", goal: { id: "goal-1", revision, objective: "Create three files", phase, maxGoalRounds: 5 } });
+    async function start() {
+      const { adapter, gateway } = createAdapter();
+      gateway.autoOrigins = false;
+      const { sessionId } = await adapter.createSession(2);
+      const events: EngineStreamEvent[] = [];
+      let seq = 0;
+      const emit = (type: string, data: Record<string, unknown>) => gateway.emitSessionEvent(sessionId, type, data, ++seq);
+      const send = async (text: string, native: number, onEngineEvent?: (event: EngineStreamEvent) => void) => {
+        const abort = new AbortController();
+        const turn = adapter.sendUserMessage(sessionId, { text, files: [], abortSignal: abort.signal, ...(onEngineEvent ? { onEngineEvent } : {}) });
+        await waitForCall(gateway, "session.prompt", native);
+        return { turn, abort };
+      };
+      const own = async (native: number) => {
+        await emit("turn/start", { turn: native });
+        await emit("user/message", { source: { kind: "user", rpcId: gateway.lastPromptId(sessionId) } });
+      };
+      const say = (native: number, text: string) => emit("assistant/message", { turn: native, step: 1, message: { role: "assistant", content: [{ type: "text", text }] } });
+      const end = (native: number, reason: Record<string, unknown> = completedReason()) => emit("turn/end", { turn: native, reason });
+      const round = async (native: number, number: number) => {
+        await emit("turn/start", { turn: native });
+        await emit("user/message", { source: { kind: "goal", goalId: "goal-1", revision: 1, round: number } });
+      };
+      const { turn } = await send("Set a goal", 1, (event) => { events.push(event); });
+      await own(1);
+      await emit("goal/change", goal("active"));
+      await say(1, "Set.");
+      await end(1);
+      await turn;
+      events.length = 0;
+      const tasks = async () => (await adapter.listTasks(sessionId)).tasks;
+      return { adapter, gateway, sessionId, events, emit, send, own, say, end, round, tasks };
+    }
+    const scope = { id: expect.any(String), kind: "background", label: "Create three files" };
+    const shown = (event: Record<string, unknown>) => ({ type: "scoped", scope, origin: "bound", detached: true, event });
+
+    it("shows its rounds as one background task and its last answer", async () => {
+      const { adapter, sessionId, events, emit, send, own, say, end, round, tasks } = await start();
+      await round(2, 1);
+      await say(2, "First.");
+      await end(2);
+      expect(await tasks()).toMatchObject([{ label: "Create three files", status: "running", canStop: true, owner: "bound" }]);
+      // The user's own message comes between two rounds and has its own answer.
+      const { turn } = await send("Which one?", 2);
+      await own(3);
+      await say(3, "The first.");
+      await end(3);
+      await expect(turn).resolves.toMatchObject({ text: "The first." });
+      await round(4, 2);
+      await emit("goal/change", goal("complete", 2));
+      await say(4, "All three.");
+      expect(events.some((event) => event.type === "task_notification")).toBe(false);
+      await end(4);
+      expect(events).toEqual([
+        shown({ type: "assistant_text", text: "First.", sessionId }),
+        shown({ type: "assistant_text", text: "All three.", sessionId }),
+        shown({ type: "scope_status", status: "done" }),
+        { type: "task_notification", scopeId: expect.any(String), origin: "bound", sessionId, taskId: "goal-1", summary: "Create three files", text: "All three.", status: "completed" },
+      ]);
+      expect(await tasks()).toEqual([]);
+      await adapter.destroy();
+    });
+
+    it("ends its running round from the task list", async () => {
+      const { adapter, gateway, sessionId, events, emit, end, round, tasks } = await start();
+      await round(2, 1);
+      const [task] = await tasks();
+      const stopping = adapter.stopTask(sessionId, { taskId: task!.id });
+      await waitForCall(gateway, "session.cancel", 1);
+      await end(2, { kind: "aborted" });
+      await expect(stopping).resolves.toEqual({ outcome: "accepted" });
+      await emit("goal/change", goal("paused", 2));
+      expect(events.at(-1)).toMatchObject({ type: "task_notification", taskId: "goal-1", status: "killed", note: "review_interrupted" });
+      expect(events.filter((event) => event.type === "task_notification")).toHaveLength(1);
+      await adapter.destroy();
+    });
+
+    it("ends with a goal that is paused between two rounds", async () => {
+      const { adapter, events, emit, say, end, round, tasks } = await start();
+      await round(2, 1);
+      await say(2, "First.");
+      await end(2);
+      await emit("goal/change", goal("paused", 2));
+      expect(events.at(-1)).toMatchObject({ type: "task_notification", status: "killed", text: "First.", note: "review_interrupted" });
+      expect(await tasks()).toEqual([]);
+      await adapter.destroy();
+    });
+  });
+
+  it("ends a turn whose own stop stayed unconfirmed when the user stops again", async () => {
+    const { adapter, gateway } = createAdapter();
+    const { sessionId } = await adapter.createSession(2);
+    const abort = new AbortController();
+    const turn = adapter.sendUserMessage(sessionId, { text: "Wait an hour", files: [], abortSignal: abort.signal });
+    await waitForCall(gateway, "session.prompt", 1);
+    await gateway.emitSessionEvent(sessionId, "turn/start", { turn: 1 }, 1);
+    gateway.responses.set("native.cancelPrompt", { outcome: "merged" });
+    abort.abort();
+    await expect(turn).rejects.toMatchObject({ name: "EngineCancellationUnconfirmedError" });
+    const stopping = adapter.stopBackgroundWork(sessionId, { scope: "conversation" });
+    await waitForCall(gateway, "session.cancel", 1);
+    await gateway.emitSessionEvent(sessionId, "turn/end", { turn: 1, reason: { kind: "aborted" } }, 2);
+    await expect(stopping).resolves.toEqual({ stopped: true });
+    await expect(adapter.stopBackgroundWork(sessionId, { scope: "conversation" })).resolves.toEqual({ stopped: false });
+    await adapter.destroy();
+  });
+
   it("emits one final result when a completed job snapshot arrives during card delivery", async () => {
     const { adapter, gateway } = createAdapter(undefined, { backgroundReviewGraceMs: 5 });
     const { sessionId } = await adapter.createSession(18);
@@ -2485,7 +2594,7 @@ describe("DeepSeekHarnessAdapter", () => {
     await expect(turn).rejects.toMatchObject({ name: "AbortError" });
     expect(gateway.calls).toContainEqual({
       method: "native.cancelPrompt",
-      payload: { sessionId, sourceRpcId: expect.any(String) },
+      payload: { sessionId, sourceRpcId: expect.any(String), keepGoal: false },
     });
 
     const second = adapter.sendUserMessage(sessionId, { text: "Next", files: [] });
@@ -2502,7 +2611,7 @@ describe("DeepSeekHarnessAdapter", () => {
 
   it("waits for late prompt admission, withdraws its identity, and leaves the native goal running", async () => {
     let admitted!: (value: unknown) => void, stopped!: (value: { outcome: "removed" }) => void;
-    const cancelPrompt = vi.fn((_session: string, _rpc: string) => new Promise<{ outcome: "removed" }>((resolve) => { stopped = resolve; }));
+    const cancelPrompt = vi.fn((_session: string, _rpc: string, _keepGoal: boolean) => new Promise<{ outcome: "removed" }>((resolve) => { stopped = resolve; }));
     const gateway = Object.assign(new FakeGateway(), { cancelPrompt }), { adapter } = createAdapter(gateway);
     const goalAbort = new AbortController(), ordinaryAbort = new AbortController(), goalEvents: EngineStreamEvent[] = [];
     try {
@@ -2518,7 +2627,7 @@ describe("DeepSeekHarnessAdapter", () => {
       const prompt = gateway.calls.find((call) => call.method === "session.prompt")!.payload as { requestId: string };
       ordinaryAbort.abort(); await Promise.resolve(); expect(cancelPrompt).not.toHaveBeenCalled();
       admitted({ accepted: true });
-      await vi.waitFor(() => expect(cancelPrompt).toHaveBeenCalledWith(sessionId, prompt.requestId));
+      await vi.waitFor(() => expect(cancelPrompt).toHaveBeenCalledWith(sessionId, prompt.requestId, true));
       await expect(adapter.sendUserMessage(sessionId, { text: "too early", files: [] })).rejects.toThrow("already has an active turn");
       stopped({ outcome: "removed" }); await rejected;
       expect(gateway.calls.filter((call) => call.method === "session.cancel")).toHaveLength(0);

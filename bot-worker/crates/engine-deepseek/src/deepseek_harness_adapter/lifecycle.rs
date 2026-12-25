@@ -304,6 +304,7 @@ impl Adapter {
         for background in self.background_turns.take().into_values() {
             self.reject_goal_watcher(&background.watcher, destroyed());
         }
+        drop(self.model_goals.take());
         for sub in self.subagents.take().into_values() {
             clear(&sub.removal_timer);
             drop((sub.owner.take(), sub.final_text.take()));

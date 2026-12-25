@@ -73,7 +73,7 @@ export class EngineTurnCancelledError extends Error {
 
 /** A stop request was sent, but the engine did not confirm that work stopped. */
 export class EngineCancellationUnconfirmedError extends Error {
-  constructor(options?: ErrorOptions, readonly reason?: "goal-active" | "merged" | "runtime-deadline" | "tool-recovery") {
+  constructor(options?: ErrorOptions, readonly reason?: "merged" | "runtime-deadline" | "tool-recovery") {
     super("Engine cancellation could not be confirmed", options);
     this.name = "EngineCancellationUnconfirmedError";
   }

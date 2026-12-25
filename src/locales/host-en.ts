@@ -799,7 +799,6 @@ export const HOST_EN = {
   "Antigravity 在命令仍处于运行状态时停止返回进度，回答可能不完整。原会话已保留。请先核对命令结果，系统未自动重发请求。": "Antigravity stopped reporting progress while a command was active. The answer may be incomplete. The conversation is preserved. Check the command result before continuing. The request was not replayed.",
   "引擎返回了占位内容，本轮未确认完成。已执行操作的结果可能仍不确定；请先查看运行过程，再决定是否继续。": "The engine returned a placeholder instead of an answer; this turn is not confirmed complete. Prior tool effects may be unknown. Review the run before deciding whether to continue.",
   "这条消息在停止请求到达前已结束，未取消任何任务；完整结果请查看主机记录。": "This message finished before Stop arrived. Nothing was cancelled; check the host record for any final output.",
-  "这条消息已在目标轮次之间开始执行。DeepSeek 暂不支持单独停止它而保留目标运行，因此没有停止。": "This message has started between goal rounds. DeepSeek cannot stop it separately without pausing the goal, so it is still running.",
   "本轮已达到运行时限，但已启动的命令尚未确认结束。原会话已保留，请先核对命令结果再继续。": "This turn reached its runtime limit while an already-started command was still unconfirmed. The conversation is preserved; check the command's result before continuing.",
   "已停止自动恢复，但先前启动的命令尚未确认结束。请先核对执行结果再继续，避免重复执行。": "Automatic recovery has stopped, but the already-started command's outcome is still unconfirmed. Check its result before continuing to avoid duplicate execution.",
   "尚未确认停止。这条消息可能仍会在主机上执行，请先检查主机状态，避免重复发送。": "Stop could not be confirmed. This message may still run on the host. Check the host before sending it again.",

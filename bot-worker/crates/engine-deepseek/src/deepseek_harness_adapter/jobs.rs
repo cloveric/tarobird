@@ -1,17 +1,18 @@
-//! Background jobs of a session, the runs that started them and the turn the
-//! Harness starts by itself when one of them ends later.
+//! Background jobs of a session, the runs that started them and the turns the
+//! Harness starts by itself: when a job ends later, or for a goal of the model.
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use indexmap::IndexMap;
-use tb_engine_api::{EngineStreamEvent, EventSink, Origin, RunScope, ScopeKind, Scoped, ScopedEvent, TaskNotification, ThreadGoalResponse};
+use tb_engine_api::{EngineStreamEvent, EventSink, Origin, RunScope, ScopeKind, Scoped, ScopedEvent, TaskNotification};
 use tb_js::json::ValueExt;
 use tb_js::string::{head16, trim};
 use tb_js::{Promise, Res, Value, hash};
 
 use super::Adapter;
-use super::parse::{Job, tool_results};
-use super::state::{BackgroundTurn, Claim, GoalWatcher, Owner, Target, deliver};
+use super::parse::{Job, NOTHING, tool_results};
+use super::state::{BackgroundTurn, Claim, GoalWatcher, ModelGoal, Owner, Target, deliver};
 use crate::clock::now_ms;
 
 const MAX_ENDED_JOBS_PER_SESSION: usize = 128;
@@ -243,28 +244,52 @@ impl Adapter {
 
     /// The Harness answers a job that ended after its turn in a turn of its own,
     /// whose first input is the notice.
-    pub(super) fn start_background_turn(&self, session_id: &str, notice: &str) {
+    pub(super) fn start_job_turn(&self, session_id: &str, notice: &str) {
+        let Some(job) = self.jobs_of(session_id).into_iter().find(|job| notice.contains(&job.id)) else { return };
+        let Some(origin) = self.job_owner(session_id, &job.id) else { return };
+        self.start_background_turn(session_id, (&job.id, &job.label, &job.status), &origin, false);
+    }
+
+    /// `(id, label, status)`
+    pub(super) fn start_background_turn(&self, session_id: &str, task: (&str, &str, &str), origin: &Rc<Claim>, goal_active: bool) {
         let Some(turn) = self.open_turn(session_id) else { return };
         if self.routing.borrow().get(session_id).is_some_and(|routing| routing.owners.contains_key(&turn)) {
             return;
         }
-        let Some(job) = self.jobs_of(session_id).into_iter().find(|job| notice.contains(&job.id)) else { return };
-        let Some(origin) = self.job_owner(session_id, &job.id) else { return };
         let Some(receive) = origin.on_engine_event.clone() else { return };
-        let label = Some(head16(&job.label, 500).to_owned());
-        let scope = RunScope { id: hash::uuid(), kind: ScopeKind::Background, parent_id: None, parent_call_id: None, label };
-        let sink = background_sink(receive, scope.clone());
-        let (workspace, approve) = (origin.workspace.clone(), origin.on_approval_request.clone());
-        let watcher = Rc::new(GoalWatcher::new(Owner::Background, session_id, workspace.clone(), Some(sink), approve.clone()));
+        let background = match self.background_turn(session_id) {
+            Some(background) => {
+                drop(background.watcher.final_text.take());
+                background
+            }
+            None => {
+                let label = head16(task.1, 500).to_owned();
+                let scope = RunScope { id: hash::uuid(), kind: ScopeKind::Background, parent_id: None, parent_call_id: None, label: Some(label.clone()) };
+                let sink = background_sink(receive, scope.clone());
+                let (workspace, approve) = (origin.workspace.clone(), origin.on_approval_request.clone());
+                let background = Rc::new(BackgroundTurn {
+                    watcher: Rc::new(GoalWatcher::new(Owner::Background, session_id, workspace, Some(sink), approve)),
+                    scope,
+                    task_id: task.0.to_owned(),
+                    label,
+                    status: RefCell::new(task.2.to_owned()),
+                    goal_active: Cell::new(goal_active),
+                    started_at: now_ms(),
+                    origin: origin.clone(),
+                });
+                self.background_turns.borrow_mut().insert(session_id.to_owned(), background.clone());
+                background
+            }
+        };
         // What outlives this turn goes to the receiver itself.
+        let origin = &background.origin;
         let claim = Claim {
             owner: Owner::Background,
-            id: watcher.claim.id.clone(),
+            id: background.watcher.claim.id.clone(),
             on_engine_event: origin.on_engine_event.clone(),
-            on_approval_request: approve,
-            workspace,
+            on_approval_request: origin.on_approval_request.clone(),
+            workspace: origin.workspace.clone(),
         };
-        self.background_turns.borrow_mut().insert(session_id.to_owned(), Rc::new(BackgroundTurn { watcher, scope, job, origin }));
         self.with_routing(session_id, |routing| {
             routing.owners.insert(turn, Owner::Background);
             routing.claims.insert(turn, Rc::new(claim));
@@ -272,9 +297,40 @@ impl Adapter {
         });
     }
 
+    pub(super) fn has_background_goal(&self, session_id: &str) -> bool {
+        self.background_turn(session_id).is_some_and(|background| background.goal_active.get())
+    }
+
+    /// A goal the App did not set goes on in turns nobody waits for. They belong
+    /// to the run in which the model set it.
+    pub(super) async fn handle_goal_change(&self, session_id: &str, data: &Value) {
+        let goal = data.prop("goal").unwrap_or(NOTHING);
+        let phase = goal.str_prop("phase");
+        if let (Some("active"), Some(id)) = (phase, goal.str_prop("id").filter(|id| !id.is_empty())) {
+            if let Some(origin) = self.active_claim_for_session(session_id).filter(|claim| claim.owner == Owner::Foreground) {
+                let label = goal.str_prop("objective").unwrap_or(id).to_owned();
+                self.model_goals.borrow_mut().insert(session_id.to_owned(), Rc::new(ModelGoal { id: id.to_owned(), label, origin }));
+            }
+            return;
+        }
+        self.model_goals.borrow_mut().remove(session_id);
+        let Some(background) = self.background_turn(session_id).filter(|background| background.goal_active.get()) else { return };
+        background.goal_active.set(false);
+        let status = match phase {
+            Some("complete") => "completed",
+            Some("blocked") => "failed",
+            _ => "killed",
+        };
+        background.status.replace(status.to_owned());
+        if self.active_claim_for_session(session_id).is_some_and(|claim| claim.id == background.watcher.claim.id) {
+            return; // Its last turn still speaks.
+        }
+        self.finish_background_turn(session_id, if status == "killed" { BackgroundEnd::Aborted } else { BackgroundEnd::Completed }).await;
+    }
+
     pub(super) async fn finish_background_turn(&self, session_id: &str, end: BackgroundEnd) {
         let Some(background) = self.background_turns.borrow_mut().shift_remove(session_id) else { return };
-        let BackgroundTurn { watcher, scope, job, origin } = &*background;
+        let BackgroundTurn { watcher, scope, origin, .. } = &*background;
         watcher.settled.set(true);
         watcher.abort.abort();
         let text = watcher.final_text.take().filter(|text| !trim(text).is_empty()).unwrap_or_default();
@@ -288,9 +344,9 @@ impl Adapter {
             scope_id: Some(scope.id.clone()),
             origin: Some(Origin::Bound),
             session_id: Some(session_id.to_owned()),
-            task_id: Some(job.id.clone()),
-            summary: Some(job.label.clone()),
-            status: Some(if end == BackgroundEnd::Failed { "failed" } else { &job.status }.to_owned()),
+            task_id: Some(background.task_id.clone()),
+            summary: Some(background.label.clone()),
+            status: Some(if end == BackgroundEnd::Failed { "failed".to_owned() } else { background.status.take() }),
             reason: text.is_empty().then(|| if end == BackgroundEnd::Lost { "engine_exit" } else { "no_result" }.to_owned()),
             note: match end {
                 BackgroundEnd::Aborted => Some("review_interrupted".to_owned()),
@@ -315,7 +371,6 @@ impl Adapter {
         };
         // The receiver reports its own delivery failures. The session goes on.
         let _: Res = told.await;
-        watcher.result.resolve(ThreadGoalResponse { goal: None, session_id: Some(session_id.to_owned()) });
     }
 
     pub(super) async fn close_process_local_jobs_after_host_restart(&self) {
