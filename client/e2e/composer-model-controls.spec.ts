@@ -279,6 +279,22 @@ test("quick settings hold saves, block uncertain retries, and recover on reload"
   } finally {await f.dispose();}
 });
 
+test("a list that could not be read is not called a failed save", async ({page}) => {
+  const f=await fixture(page,{engine:"claude",model:"opus",effort:"high"});
+  try {
+    // What the Hub answers when the Bot is still reading its first list.
+    await page.route("**/api/bots/alpha/model*",route=>route.fulfill({status:504,json:{error:"bot_timeout"}}));
+    await selectConversation(page,f.direct.title);
+    await modelTrigger(page).click();
+    const menu=page.getByRole("group",{name:"此对话模型",exact:true});
+    await expect(menu.getByRole("alert")).toHaveText("暂时无法读取模型目录，请稍后重试。");
+    await page.unroute("**/api/bots/alpha/model*");
+    await menu.getByRole("button",{name:"重新读取",exact:true}).click();
+    await expect(menu.getByRole("alert")).toHaveCount(0);
+    await expect(menu.getByRole("button",{name:/^opus\b/}).first()).toBeVisible();
+  } finally {await f.dispose();}
+});
+
 for (const spec of [
   {engine:"claude",model:"claude-opus-5-5[1m]",effort:"xhigh",levels:["low","medium","high","xhigh","max","使用 Bot 默认"]},
   {engine:"kimi",model:"kimi-for-coding",effort:"high",levels:["low","high","max","使用 Bot 默认"]},
