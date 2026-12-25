@@ -39,6 +39,7 @@ import {
 import { parseOmpFormRequest } from "./omp-form.js";
 import { OmpSessionStore } from "./omp-session-store.js";
 import { OmpRpcClient, OmpRpcCommandError, type OmpLaunchSpec, type OmpSpawn } from "./omp-rpc-client.js";
+import { openOmpTitle, type OmpTitleProcess } from "./omp-title.js";
 import { ompExtensionUiNeedsResponse } from "./omp-rpc-protocol.js";
 import type {
   OmpBtwRecord, OmpExtensionUiRequest, OmpGoalModeState, OmpGoalRecord, OmpGoalUpdatedFrame,
@@ -587,6 +588,7 @@ export class OmpRpcAdapter implements CodexAdapter {
   private destroyed = false;
   /** Aborted by `destroy()`: any in-flight worker startup stops waiting and tears down immediately. */
   private readonly retiring = new AbortController();
+  private readonly titles = new Set<OmpTitleProcess>();
   private destroying?: Promise<void>;
 
   constructor(private readonly options: OmpRpcAdapterOptions) {
@@ -2123,8 +2125,36 @@ export class OmpRpcAdapter implements CodexAdapter {
     });
   }
 
+  /** Since OMP 19.8.2 `/btw` can run `read`, `grep` and `glob`; OMP refuses every other tool there. */
   sideCapability(): SideCapability {
-    return { context: "native", concurrent: true, seesInProgressTurn: true, readOnly: "no-tools", residue: "none" };
+    return { context: "native", concurrent: true, seesInProgressTurn: true, readOnly: "enforced", residue: "none" };
+  }
+
+  /** A title is an OMP process of its own with nothing loaded (omp-title.ts), never `/btw` in this session. */
+  titleCapability(): boolean { return true; }
+
+  async openTitleSession(input: { sourceSessionId: string; workspaceOverride?: string; abortSignal?: AbortSignal }): Promise<EngineSideSession> {
+    if (this.destroyed) throw destroyedError();
+    // The conversation's model while its process is up; otherwise the Bot's, or OMP's own default.
+    const live = this.workers.get(input.sourceSessionId)?.state.model;
+    const bot = live?.provider && live.id ? undefined : (await this.loadRuntimeConfig()).model;
+    const model = live?.provider && live.id ? { provider: live.provider, modelId: live.id } : bot ? decodePiModel(bot) : undefined;
+    const title = await openOmpTitle({
+      launch: this.options.launch, env: this.options.childEnv, cwd: path.resolve(input.workspaceOverride || this.options.workspacePath),
+      ...(model ? { model } : {}),
+      signal: input.abortSignal ? AbortSignal.any([input.abortSignal, this.retiring.signal]) : this.retiring.signal,
+      ...(this.options.spawnFn ? { spawnFn: this.options.spawnFn } : {}),
+      ...(this.options.killProcessTreeFn ? { killProcessTreeFn: this.options.killProcessTreeFn } : {}),
+    });
+    this.titles.add(title);
+    const dispose = async () => { try { await title.dispose(); } finally { this.titles.delete(title); } };
+    if (this.destroyed) { await dispose(); throw destroyedError(); }
+    return {
+      nativeId: `omp-title-${randomUUID()}`,
+      dispose,
+      // Only the text is sent. Attachments, App tools and turn instructions have no place in this process.
+      send: turn => title.ask(turn.text, AbortSignal.any([turn.abortSignal, this.retiring.signal])),
+    };
   }
 
   async openSideSession(input: {
@@ -3476,6 +3506,7 @@ export class OmpRpcAdapter implements CodexAdapter {
       await Promise.all([
         closeRegistered(),
         Promise.allSettled([...this.starting.values()]),
+        Promise.allSettled([...this.titles].map(title => title.dispose())),
       ]);
       await closeRegistered();
     })();
