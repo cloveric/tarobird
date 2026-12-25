@@ -1,13 +1,13 @@
 //! What a running process reports: text, tools, compactions, sub-agents.
 use tb_engine_api::{EngineStreamEvent, EventSink, Origin, RunScope, ScopeKind, Scoped, ScopedEvent, TaskStatus, TextEvent, ToolProgress, ToolResult, ToolUse};
+use tb_engine_pi::pi_native_commands::is_pi_compaction_noop;
 use tb_js::json::{number_text, stringify};
 use tb_js::string::head16;
 use tb_js::time::now_ms;
 
 use super::types::{Compaction, MainMessageStart, SubagentRecord, UserEvent, UserMessageStart};
 use super::wire::{
-    confirmed_omp_todo, extract_message_text, extract_message_usage, filled, first_filled, format_subagent_progress, is_deep_strict_equal,
-    is_omp_compaction_noop, map_subagent_status,
+    confirmed_omp_todo, extract_message_text, extract_message_usage, filled, first_filled, format_subagent_progress, is_deep_strict_equal, map_subagent_status,
 };
 use super::*;
 
@@ -257,7 +257,7 @@ impl OmpRpcAdapter {
                 // Automatic methods can skip with an explanation in errorMessage before OMP tries the next method.
                 let skipped = !truthy("aborted")
                     && event.bool_prop("skipped") == Some(true)
-                    && (kind == "auto_compaction_end" || error.is_some_and(is_omp_compaction_noop));
+                    && (kind == "auto_compaction_end" || error.is_some_and(is_pi_compaction_noop));
                 let failed = truthy("aborted") || error.is_some_and(|error| !trim(error).is_empty());
                 let status = if skipped {
                     "skipped"

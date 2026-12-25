@@ -13,10 +13,11 @@ use tokio::time::Instant;
 
 use super::goals::settle_watcher;
 use super::types::{ActiveOmpTurn, HistoryInput, PendingSteer, PromptResult, UserEvent, Worker};
-use super::wire::{BranchEntry, Entries, PriorEntries, extract_message_text, is_deep_strict_equal, is_omp_compaction_noop, prepare_attachments};
+use super::wire::{BranchEntry, Entries, PriorEntries, extract_message_text, is_deep_strict_equal, prepare_attachments};
 use super::worker::HeldWorker;
 use super::*;
 use crate::omp_rpc_client::{OMP_RPC_COMMAND_ERROR, OmpRpcErrorDetails, omp_rpc_command_error};
+use tb_engine_pi::pi_native_commands::{is_pi_compaction_noop, pi_compaction_noop_text};
 use tb_engine_pi::pi_rpc_protocol::parse_pi_slash_command;
 use tb_engine_pi::pi_turn_mapper::pi_skipped_images_notice;
 
@@ -436,18 +437,14 @@ impl OmpRpcAdapter {
             }
             Err(error) => {
                 let is_compact = error.is(OMP_RPC_COMMAND_ERROR) && error.get_str("command").as_deref() == Some("compact");
-                if !is_compact || !is_omp_compaction_noop(error.message()) {
+                if !is_compact || !is_pi_compaction_noop(error.message()) {
                     return Err(error);
                 }
                 let running = turn.compaction.take();
                 if let Some(compaction) = running {
                     emit_compaction(turn, compaction.id, "skipped", None, session_id);
                 }
-                if error.message() == "Already compacted" {
-                    host_t!(locale, "当前会话已经压缩，没有新的内容可压缩。")
-                } else {
-                    host_t!(locale, "当前会话没有足够的内容可压缩。")
-                }
+                pi_compaction_noop_text(error.message(), locale)
             }
         };
         Ok(AdapterResponse { session_id: Some(session_id.to_owned()), text, ..AdapterResponse::default() })

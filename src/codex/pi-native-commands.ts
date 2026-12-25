@@ -1,4 +1,5 @@
 import path from "node:path";
+import { hostT } from "../locales/index.js";
 import { normalizeLocale, type Locale } from "../runtime/locale.js";
 import { parsePiModels, type PiModelChoice } from "./pi-models.js";
 import {
@@ -1084,8 +1085,25 @@ async function copyCommand(run: Run): Promise<Reply> {
   return { text: text?.trim() ? text : run.t.copyNone };
 }
 
+const PI_COMPACTION_NOOP = new Set([
+  "Nothing to compact (session too small)",
+  "Nothing to compact (session too small or already rolled over)",
+  "Already compacted",
+]);
+
+/** Whether `/compact` of Pi or OMP failed only because there was nothing to do. */
+export const isPiCompactionNoop = (message: string): boolean => PI_COMPACTION_NOOP.has(message);
+
+export const piCompactionNoopText = (message: string, locale?: Locale): string => hostT(locale, message === "Already compacted"
+  ? "当前会话已经压缩，没有新的内容可压缩。" : "当前会话没有足够的内容可压缩。");
+
 async function compactCommand(run: Run, args: string): Promise<Reply> {
-  const result = await call(run, run.context.controls.compact(run.context.sessionId, args ? { instructions: args } : undefined));
+  const result = await call(run, run.context.controls.compact(run.context.sessionId, args ? { instructions: args } : undefined))
+    .catch((error: unknown) => {
+      if (error instanceof Error && isPiCompactionNoop(error.message)) return piCompactionNoopText(error.message, normalizeLocale(run.context.locale, "en"));
+      throw error;
+    });
+  if (typeof result === "string") return { text: result };
   return { text: run.t.compactDone(result.tokensBefore, result.estimatedTokensAfter) };
 }
 

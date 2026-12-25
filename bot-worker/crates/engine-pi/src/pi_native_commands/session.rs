@@ -2,6 +2,7 @@
 use tb_js::json::number_text;
 use tb_js::string::{group_digits, to_fixed, trim};
 use tb_js::{Res, number, re};
+use tb_locale::{Locale, host_t};
 
 use super::select::{ListItem, PickInput, SingleAnswer, ask, chosen, listing, pick};
 use super::{PiCommandChoice, PiCommandQuestion, Reply, Run, one_line};
@@ -114,8 +115,25 @@ pub(super) async fn copy_command(run: &Run) -> Res<Reply> {
     Ok(Reply::new(text.filter(|text| !trim(text).is_empty()).unwrap_or_else(|| run.t.copy_none.to_owned())))
 }
 
+/// Whether `/compact` of Pi or OMP failed only because there was nothing to do.
+pub fn is_pi_compaction_noop(message: &str) -> bool {
+    matches!(message, "Nothing to compact (session too small)" | "Nothing to compact (session too small or already rolled over)" | "Already compacted")
+}
+
+pub fn pi_compaction_noop_text(message: &str, locale: impl Into<Option<Locale>>) -> String {
+    let locale = locale.into();
+    if message == "Already compacted" {
+        host_t!(locale, "当前会话已经压缩，没有新的内容可压缩。")
+    } else {
+        host_t!(locale, "当前会话没有足够的内容可压缩。")
+    }
+}
+
 pub(super) async fn compact_command(run: &Run, args: &str) -> Res<Reply> {
-    let result = run.call(run.controls().compact(run.session_id(), (!args.is_empty()).then_some(args))).await?;
+    let result = match run.call(run.controls().compact(run.session_id(), (!args.is_empty()).then_some(args))).await {
+        Err(error) if is_pi_compaction_noop(error.message()) => return Ok(Reply::new(pi_compaction_noop_text(error.message(), run.context.locale))),
+        result => result?,
+    };
     Ok(Reply::new((run.t.compact_done)(result.tokens_before, result.estimated_tokens_after)))
 }
 

@@ -21,6 +21,7 @@ import { ENGINE_DEFAULT_INACTIVITY_TIMEOUT_MS } from "./engine-timeouts.js";
 import type { SteeringApplication } from "../client-protocol/steering-outcome.js";
 import type { Locale } from "../runtime/locale.js";
 import { decodePiModel } from "./pi-models.js";
+import { isPiCompactionNoop, piCompactionNoopText } from "./pi-native-commands.js";
 import { piLabelAnswer, piQuestionSelection, piQuestionText } from "./pi-question-identity.js";
 import { parsePiSlashCommand } from "./pi-rpc-protocol.js";
 import { canonicalPiWorkspacePath } from "./pi-session-store.js";
@@ -554,12 +555,6 @@ function formatSubagentProgress(payload: OmpSubagentProgressFrame["payload"]): s
   if (typeof payload.task === "string" && payload.task.trim()) return payload.task.trim();
   return undefined;
 }
-
-const OMP_COMPACTION_NOOP = new Set([
-  "Nothing to compact (session too small)",
-  "Nothing to compact (session too small or already rolled over)",
-  "Already compacted",
-]);
 
 function confirmedOmpTodo(result: unknown): RunPlanItem[] | undefined {
   if (!result || typeof result !== "object" || !("details" in result) || ("isError" in result && result.isError === true)) return;
@@ -2023,7 +2018,7 @@ export class OmpRpcAdapter implements CodexAdapter {
         turn.resolve({ sessionId, text });
       }, error => {
         if (!finishRpc()) return;
-        if (!(error instanceof OmpRpcCommandError) || error.command !== "compact" || !OMP_COMPACTION_NOOP.has(error.message)) {
+        if (!(error instanceof OmpRpcCommandError) || error.command !== "compact" || !isPiCompactionNoop(error.message)) {
           turn.reject(error);
           return;
         }
@@ -2032,9 +2027,7 @@ export class OmpRpcAdapter implements CodexAdapter {
           turn.compactionId = undefined;
           void Promise.resolve().then(() => input.onEngineEvent?.({ type: "context_compaction", id, status: "skipped", sessionId })).catch(() => {});
         }
-        const text = hostT(input.locale, error.message === "Already compacted"
-          ? "当前会话已经压缩，没有新的内容可压缩。" : "当前会话没有足够的内容可压缩。");
-        turn.resolve({ sessionId, text });
+        turn.resolve({ sessionId, text: piCompactionNoopText(error.message, input.locale) });
       });
       return await completion;
     } catch (error) {
@@ -2935,7 +2928,7 @@ export class OmpRpcAdapter implements CodexAdapter {
       worker.compactionStartedAt = undefined;
       // Automatic methods can skip with an explanation in errorMessage before OMP tries the next method.
       const skipped = !event.aborted && event.skipped === true && (event.type === "auto_compaction_end"
-        || (typeof event.errorMessage === "string" && OMP_COMPACTION_NOOP.has(event.errorMessage)));
+        || (typeof event.errorMessage === "string" && isPiCompactionNoop(event.errorMessage)));
       const failed = Boolean(event.aborted || (typeof event.errorMessage === "string" && event.errorMessage.trim()));
       void emit?.({
         type: "context_compaction",

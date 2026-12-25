@@ -849,8 +849,8 @@ describe("Pi native commands: failures and cancellation", () => {
 
   it("gives a short failure line without local paths", async () => {
     const h = harness();
-    h.fail.compact = new Error("Nothing to compact (session too small)");
-    expect((await handled("/compact", context(h))).text).toBe("/compact failed. Nothing to compact (session too small)");
+    h.fail.compact = new Error("Compaction failed: no available model");
+    expect((await handled("/compact", context(h))).text).toBe("/compact failed. Compaction failed: no available model");
     h.fail.exportHtml = new Error("ENOENT: no such file or directory, open '/opt/data/private/out.html'\n    at stack (/opt/app/file.js:1:1)");
     const reply = await handled("/export", context(h, { outputDir: OUT }));
     expect(reply.text.startsWith("/export failed.")).toBe(true);
@@ -858,6 +858,14 @@ describe("Pi native commands: failures and cancellation", () => {
     expect(reply.text.length).toBeLessThan(240);
     h.fail.getStats = "not an error object";
     expect((await handled("/session", context(h, { locale: "zh" }))).text).toBe("/session 没有成功。");
+  });
+
+  it("says it plainly when there is nothing to compact", async () => {
+    const h = harness();
+    h.fail.compact = new Error("Nothing to compact (session too small)");
+    expect((await handled("/compact", context(h, { locale: "zh" }))).text).toBe("当前会话没有足够的内容可压缩。");
+    h.fail.compact = new Error("Already compacted");
+    expect((await handled("/compact", context(h, { locale: "zh" }))).text).toBe("当前会话已经压缩，没有新的内容可压缩。");
   });
 
   it("does nothing once aborted", async () => {

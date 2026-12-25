@@ -22,6 +22,7 @@ mod session;
 mod settings;
 mod shell;
 mod tree;
+pub use session::{is_pi_compaction_noop, pi_compaction_noop_text};
 
 use std::future::Future;
 use std::rc::Rc;
