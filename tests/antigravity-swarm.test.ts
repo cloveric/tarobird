@@ -16,8 +16,10 @@ import { antigravityVersionSupportsSwarm, resolveAntigravityExecutable } from ".
 import {
   applySwarmAcpUpdate,
   extractWorkerAttribution,
+  hasActiveSwarmExecution,
   mergeSwarmSnapshots,
   readSwarmBoardFiles,
+  readSwarmBoardFilesSync,
   renderSwarmBoardSummary,
   swarmMembersToEngineTasks,
   type AcpSwarmState,
@@ -357,6 +359,41 @@ describe("antigravity swarm parser & helpers", () => {
     expect(bad.found).toBe(true);
     expect(bad.formatUnknown).toBe(true);
     expect(bad.members).toEqual([]);
+  });
+
+  it("shows a worker asleep on the board as waiting although its phase stays RUNNING", async () => {
+    const { brainDir } = await setupEnv();
+    const member = (conversation_id: string, role = "worker") => ({ conversation_id, role, phase: "RUNNING", wake_mode: "mentions", killed: false });
+    await writeSwarmFiles(brainDir, "s0", { members: { members: { reader: member("c-reader"), writer: member("c-writer"), coordinator: member("s0", "coordinator") } } });
+    const step = async (id: string, line: object) => {
+      const dir = path.join(brainDir, id, ".system_generated", "logs");
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, "transcript.jsonl"), `{}\n${JSON.stringify(line)}\n`);
+    };
+    const call = { type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_command" }] };
+    const parked = { type: "GENERIC", status: "DONE", content: "Created At: x\nCompleted At: y\nWaiting for a message that calls on you by name, or on @all posted after #2." };
+    const woken = { type: "SYSTEM_MESSAGE", status: "DONE", content: "[swarm] new board message #5" };
+    const answered = { type: "PLANNER_RESPONSE", status: "DONE", content: "Finished." };
+    let cache: ReturnType<typeof readSwarmBoardFilesSync>["cache"];
+    for (const [reader, writer, expected] of [
+      [undefined, call, ["working", "working", "unknown"]],
+      [parked, call, ["waiting", "working", "unknown"]],
+      [woken, answered, ["working", "waiting", "unknown"]],
+    ] as const) {
+      if (reader) await step("c-reader", reader);
+      await step("c-writer", writer);
+      const files = await readSwarmBoardFiles(brainDir, "s0");
+      expect(files.members.map((m) => m.state)).toEqual(expected);
+      expect(hasActiveSwarmExecution(mergeSwarmSnapshots(undefined, files))).toBe(true);
+      // members.json and board.jsonl do not change when a worker goes to sleep.
+      const sync = readSwarmBoardFilesSync(brainDir, "s0", cache);
+      cache = sync.cache;
+      expect(sync.parsed.members.map((m) => m.state)).toEqual(expected);
+    }
+    await step("c-reader", parked);
+    const board = mergeSwarmSnapshots(undefined, await readSwarmBoardFiles(brainDir, "s0"));
+    expect(board?.active).toBe(true);
+    expect(hasActiveSwarmExecution(board)).toBe(false);
   });
 
   it("keeps explicit ACP outcomes separate from tool completion and a stale active roster", async () => {

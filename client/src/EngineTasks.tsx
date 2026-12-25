@@ -321,7 +321,7 @@ export function EngineTasks({ connection, conversationId, botId, active, online,
     return items;
   }, [primaryTasks]);
 
-  const swarmWorkersRunning = tasks.filter(task => task.swarmState && task.status === "running").length;
+  const swarmWorkersRunning = tasks.filter(task => task.swarmState && task.swarmState !== "waiting" && task.status === "running").length;
   const affected = activity ? affectedBackgroundTasks(snapshot) : [];
   const canStopIndividually = affected.some(task => task.canStop);
   const stopNotice = affected.length
@@ -363,7 +363,8 @@ export function EngineTasks({ connection, conversationId, botId, active, online,
   const compact = !!dock || hasActiveGroups;
   const uncertain = !online || stale;
   const shellCount = running.filter(task => task.kind === "shell" && task.mode === "background" && !task.parentId).length;
-  const swarmRunningCount = swarmWorkersRunning || runningCount;
+  const swarmRunningCount = tasks.some(task => task.swarmState) ? swarmWorkersRunning : runningCount;
+  const swarmAsleep = !activity && !swarmRunningCount && tasks.some(task => task.swarmState === "waiting");
   const baseRunningLabel = t(compactLabel ? "{0} 运行中" : "{0} 个任务执行中", runningCount);
   const triggerLabel = snapshot?.recovery
     ? t("停止尚未确认")
@@ -815,7 +816,7 @@ export function EngineTasks({ connection, conversationId, botId, active, online,
       {swarm && swarm.active && tab === "tasks" && (
         <div className="swarm-banner">
           <div className="swarm-banner-info">
-            <span className="swarm-banner-badge is-active">{t("执行中")}</span>
+            <span className="swarm-banner-badge is-active">{t(swarmAsleep ? "等待中" : "执行中")}</span>
             <span>{swarmSourceLabel(swarm.source)}</span>
           </div>
           <div className="swarm-banner-actions">

@@ -277,6 +277,36 @@ fn swarm_boards() {
     });
 }
 
+#[test]
+fn a_worker_asleep_on_the_board_waits_although_its_phase_stays_running() {
+    run(async {
+        let root = TempDir::new("asleep");
+        let member = |id: &str, role: &str| obj! { "conversation_id": id, "role": role, "phase": "RUNNING", "wake_mode": "mentions", "killed": false };
+        let members = obj! { "reader": member("c-reader", "worker"), "writer": member("c-writer", "worker"), "coordinator": member("s0", "coordinator") };
+        put(&root, "s0/.system_generated/swarm/members.json", &obj! { "members": members }.to_string(), 1e12);
+        let step = |id: &str, step: Value| put(&root, &format!("{id}/.system_generated/logs/transcript.jsonl"), &format!("{{}}\n{step}\n"), 1e12);
+        let call = obj! { "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": vec![obj! { "name": "run_command" }] };
+        let parked = obj! { "type": "GENERIC", "status": "DONE", "content": "Created At: x\nCompleted At: y\nWaiting for a message that calls on you by name, or on @all posted after #2." };
+        let woken = obj! { "type": "SYSTEM_MESSAGE", "status": "DONE", "content": "[swarm] new board message #5" };
+        let answered = obj! { "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Finished." };
+        let states = |files: &ParsedSwarmFiles| files.members.iter().map(|member| member.state.as_str()).collect::<Vec<_>>().join(" ");
+        let mut cache = None;
+        for (reader, writer, expected) in [
+            (None, Some(&call), "working working unknown"),
+            (Some(&parked), Some(&call), "waiting working unknown"),
+            (Some(&woken), Some(&answered), "working waiting unknown"),
+        ] {
+            reader.into_iter().for_each(|line| step("c-reader", line.clone()));
+            writer.into_iter().for_each(|line| step("c-writer", line.clone()));
+            assert_eq!(states(&read_swarm_board_files(&root.text(), "s0").await), expected);
+            let (next, files) = read_swarm_board_files_sync(&root.text(), "s0", cache.as_ref());
+            cache = next;
+            assert_eq!(states(&files), expected);
+            assert!(files.active);
+        }
+    });
+}
+
 fn workflow_agent(agent: &tasks::workflow::ParsedWorkflowAgent) -> Value {
     obj! {
         "key": agent.key.clone(), "conversationId" ?: agent.conversation_id.clone(), "typeName" ?: agent.type_name.clone(), "role": agent.role.clone(),
