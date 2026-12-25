@@ -31,7 +31,8 @@ use super::parse::{
 use super::types::{GoalAction, GoalState, SubagentStatus, Turn, Worker};
 use super::updates::result_event;
 use super::{
-    ACP_TIMEOUT, COMMAND_POLL_MS, COMMANDS_COMPLETE_MS, MAX_IMAGE_BYTES, MAX_INSTRUCTIONS_CHARS, MAX_TEXT_ATTACHMENT_BYTES, OpenCodeAcpAdapter, STOPPED_BY_USER, with_timeout,
+    ACP_TIMEOUT, COMMAND_POLL_MS, COMMANDS_COMPLETE_MS, MAX_IMAGE_BYTES, MAX_INSTRUCTIONS_CHARS, MAX_TEXT_ATTACHMENT_BYTES, OpenCodeAcpAdapter,
+    STOPPED_BY_USER, with_timeout,
 };
 
 /// The settings one turn or side conversation runs with.
