@@ -13,6 +13,7 @@ use super::process::{PreInputHooks, RuntimeOptions};
 use super::readers::{ModelSettings, codex_turn_settings, load_instructions};
 use super::threads::WhenGone;
 use super::turns::{SettingChange, TurnStart};
+use crate::no_text;
 use tb_config::custom_catalog_max::is_custom_codex_max;
 use tb_config::instance_config::unsupported_engine_effort_error;
 
@@ -238,7 +239,7 @@ impl Sending {
         let turn = adapter.start_turn(&thread_id, adapter.current_approval_mode.get(), start).await?;
         let text = trim(&turn.text);
         Ok(AdapterResponse {
-            text: if text.is_empty() { format!("Session {thread_id} completed.") } else { text.to_owned() },
+            text: if text.is_empty() { no_text(input.locale) } else { text.to_owned() },
             session_id: Some(thread_id).filter(|thread_id| thread_id != session_id),
             usage: turn.usage,
             ..AdapterResponse::default()

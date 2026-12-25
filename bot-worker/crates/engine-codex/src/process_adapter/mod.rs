@@ -23,7 +23,7 @@ use tb_state::logical_session::is_logical_session_id;
 
 use crate::app_server::{CodexAppServerAdapter, CodexAppServerOptions, ModelSettings, WriteGuard, default_child_env, load_instructions, service_tier_args};
 use crate::codex_quota_process::{OwnedQuotaRead, quota_cache, read_owned_codex_quota};
-use crate::read_config_for_execution;
+use crate::{no_text, read_config_for_execution};
 use tb_config::custom_catalog_max::{is_custom_codex_max, verify_custom_codex_max};
 use tb_config::instance_config::{resolve_engine_override, unsupported_engine_effort_error};
 use tb_engine_kit::adapter_account_quota::AdapterQuotaCache;
@@ -393,7 +393,7 @@ impl ProcessCodexAdapter {
             }
         }
         Ok(AdapterResponse {
-            text: text.map_or_else(|| format!("Session {session_id} completed."), str::to_owned),
+            text: text.map_or_else(|| no_text(input.locale), str::to_owned),
             session_id: state.thread_id.clone(),
             usage: state.usage.clone(),
             ..AdapterResponse::default()

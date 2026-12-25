@@ -580,7 +580,7 @@ describe("ProcessCodexAdapter", () => {
     child.close(0);
 
     await expect(promise).resolves.toEqual({
-      text: "Session thread-123 completed.",
+      text: "Codex completed the request without a text reply.",
     });
   });
 

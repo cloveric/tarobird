@@ -23,6 +23,7 @@ import type {
 import { CodexAppServerAdapter, extractCodexToolItem, type AppServerSpawnCodex } from "./app-server-adapter.js";
 import { appendUniqueSendImageTag, extractGeneratedImagePath, sendImageTag } from "./generated-files.js";
 import { killProcessTree } from "./process-tree.js";
+import { hostT } from "../locales/index.js";
 import { mergeAllowedTurnExtraEnv } from "./turn-env.js";
 import { codexManagedSearchCliOverrides, collectCodexSearchMcpEntries, searchMcpBlocksManaged, type NativeSearchMcpPlanner } from "../runtime/native-search-mcp.js";
 import { prependPrivateTurnInstructions } from "./turn-instructions.js";
@@ -875,7 +876,7 @@ export class ProcessCodexAdapter implements CodexAdapter {
     }
 
     return {
-      text: result.state.lastAgentMessage?.trim() || `Session ${sessionId} completed.`,
+      text: result.state.lastAgentMessage?.trim() || hostT(input.locale ?? "en", "{0} 已完成这次请求，没有文字回复。", "Codex"),
       sessionId: result.state.threadId ?? undefined,
       usage: result.state.usage ?? undefined,
     };
