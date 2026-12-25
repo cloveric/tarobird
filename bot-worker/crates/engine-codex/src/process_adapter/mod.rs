@@ -281,17 +281,19 @@ impl ProcessCodexAdapter {
         resolve_engine_override(Engine::Codex, base, requested)
     }
 
-    async fn approve_whole_turn(&self, prompt: &str, input: &UserMessageInput) -> Res {
+    async fn approve_whole_turn(&self, input: &UserMessageInput) -> Res {
         let Some(ask) = &input.on_approval_request else {
             if self.config_path.is_some() {
                 bail!("Codex normal mode requires a whole-turn approval handler");
             }
             return Ok(());
         };
+        // The request alone: the instructions around it are private.
+        let request: Vec<String> = [input.text.clone()].into_iter().chain(input.files.iter().map(|file| format!("Attachment: {file}"))).collect();
         let decision = ask(ApprovalRequest {
             engine: Engine::Codex,
             tool_name: "Codex full-auto turn (grants the WHOLE turn, not one command)".to_owned(),
-            tool_input: json!({ "prompt": prompt }),
+            tool_input: json!({ "prompt": request.join("\n") }),
             worker_name: None,
             cwd: input.workspace_override.clone().or_else(|| self.workspace_path.clone()),
             session_id: None,
@@ -330,7 +332,7 @@ impl ProcessCodexAdapter {
             ApprovalMode::Bypass => &["--dangerously-bypass-approvals-and-sandbox"],
             ApprovalMode::FullAuto => FULL_AUTO,
             ApprovalMode::Normal => {
-                self.approve_whole_turn(&prompt, &input).await?;
+                self.approve_whole_turn(&input).await?;
                 if input.on_approval_request.is_some() { FULL_AUTO } else { &[] }
             }
         };

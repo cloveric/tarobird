@@ -380,10 +380,12 @@ impl Adapter {
         };
         if config.approval_mode == ApprovalMode::Normal {
             if let Some(ask) = &input.on_approval_request {
+                // The request alone: the instructions around it are private.
+                let request: Vec<String> = [input.text.clone()].into_iter().chain(input.files.iter().map(|file| format!("Attachment: {file}"))).collect();
                 let decision = ask(ApprovalRequest {
                     engine: Engine::Antigravity,
                     tool_name: "Antigravity full-auto turn (grants the WHOLE turn, not one command)".to_owned(),
-                    tool_input: json!({ "prompt": prompt }),
+                    tool_input: json!({ "prompt": request.join("\n") }),
                     worker_name: None,
                     cwd: launch.workspace.clone(),
                     session_id: None,

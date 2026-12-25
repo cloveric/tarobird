@@ -808,7 +808,8 @@ export class ProcessCodexAdapter implements CodexAdapter {
         engine: "codex",
         toolName: "Codex full-auto turn (grants the WHOLE turn, not one command)",
         approvalScopes: { once: "turn" },
-        toolInput: { prompt },
+        // The request alone: the instructions around it are private.
+        toolInput: { prompt: [input.text, ...input.files.map((file) => `Attachment: ${file}`)].join("\n") },
         cwd: input.workspaceOverride ?? this.workspacePath,
         abortSignal: input.abortSignal,
       });
