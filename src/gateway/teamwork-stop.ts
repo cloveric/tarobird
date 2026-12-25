@@ -102,6 +102,7 @@ export function gatewayTeamworkStop(bridge: CoreBridgeLike, channel: GatewayChan
         : stopped && !mayBeRunning(stopped) ? "settled"
         : result?.reason === "unsupported" ? "unsupported" : "pending" });
     }
-    return { foreground, background, backgroundUnknown };
+    // An undefined member is not JSON: the reply check would refuse the whole answer.
+    return { foreground, background, ...(backgroundUnknown ? { backgroundUnknown } : {}) };
   };
 }

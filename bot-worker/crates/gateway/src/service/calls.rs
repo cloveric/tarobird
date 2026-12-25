@@ -98,17 +98,7 @@ impl Service {
                 Some(quotas) => quotas.account_proof(&raw),
                 None => bail!("quota_engine_unavailable"),
             },
-            "teamwork.stopInput" => {
-                let stopped = parts.stop_teamwork.call(raw).await?;
-                // Without background work of unknown origin the original's
-                // answer has an undefined `backgroundUnknown`, which its JSON
-                // check refuses: the Hub gets an error, calls the stop pending
-                // and asks again.
-                if stopped.prop("backgroundUnknown").is_none() {
-                    bail!("Invalid input");
-                }
-                Ok(stopped)
-            }
+            "teamwork.stopInput" => parts.stop_teamwork.call(raw).await,
             "teamwork.inputStatus" => Ok(gateway_teamwork_input_status(&parts.bridge, &self.channel, &self.runtime, &raw).await?.into()),
             "tasks.list" | "tasks.detail" | "tasks.stop" | "tasks.recover" => parts.engine_tasks.call(&method, raw).await,
             "context.usage" => parts.context_usage.call(raw).await,
