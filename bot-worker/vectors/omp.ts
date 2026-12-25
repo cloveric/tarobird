@@ -189,7 +189,7 @@ class FakeExtension {
   private readonly waiting = new Map<string, (frame: Json) => void>();
   private readonly socket: Socket;
 
-  constructor(endpoint: string, token: string) {
+  constructor(endpoint: string, token: string, terminalCommands?: string[]) {
     this.socket = connect(endpoint).on("error", () => {});
     let rest = "";
     this.socket.on("data", chunk => {
@@ -199,7 +199,7 @@ class FakeExtension {
         const { id, ...frame } = JSON.parse(text) as Record<string, Json> & { id: string };
         if (frame.type !== "response") this.received.push(frame);
         if (frame.type === "response") this.waiting.get(id)?.(frame);
-        if (frame.type === "request") this.write({ v: 1, type: "response", id, result: { gate: (frame.payload as { gate: boolean }).gate } });
+        if (frame.type === "request") this.write({ v: 1, type: "response", id, result: frame.method === "terminal_commands" ? { names: terminalCommands } : { gate: (frame.payload as { gate: boolean }).gate } });
       }
     });
     void this.request("", "hello", { token, protocol: 1 }).then(frame => { this.received.push(frame as Json); });
@@ -298,7 +298,7 @@ async function play(scenario: Scenario): Promise<Json> {
       if (scenario.bridge) {
         const endpoint = spawnOptions.env!.TAROBIRD_OMP_BRIDGE_ENDPOINT!, token = spawnOptions.env!.TAROBIRD_OMP_BRIDGE_TOKEN!;
         secrets.push([endpoint, "$endpoint"], [token, "$token"]);
-        const extension = new FakeExtension(endpoint, token);
+        const extension = new FakeExtension(endpoint, token, scenario.bridge === true ? undefined : scenario.bridge);
         extensions.push(extension);
         omp.on("exit", () => extension.hangUp());
       }

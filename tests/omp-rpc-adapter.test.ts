@@ -21,6 +21,13 @@ import { SessionManager } from "../src/runtime/session-manager.js";
 import { SessionStore } from "../src/state/session-store.js";
 import { alive, endEnginesWithCommand, engineWithCommand } from "./helpers/engine-with-command.js";
 
+// omp resolves this for its extensions. It is not installed here.
+vi.mock("@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry", () => ({
+  BUILTIN_SLASH_COMMANDS_INTERNAL: [
+    { name: "model", handle: () => {} }, { name: "fork" }, { name: "quit", aliases: ["q"] },
+  ],
+}));
+
 class FakeOmpProcess extends EventEmitter {
   readonly stdin = new PassThrough();
   readonly stdout = new PassThrough();
@@ -231,6 +238,51 @@ describe("Issue #83: oh-my-pi (omp) RPC engine integration", () => {
       expect(prompts[2]).not.toBe("/plan task");
       expect(catalog).toBe(2);
     } finally { await adapter.destroy(); }
+  });
+
+  it("answers a command of omp's terminal itself and leaves a person's own command of that name to omp", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "omp-terminal-"));
+    dirs.push(dir);
+    const configPath = path.join(dir, "config.json");
+    await writeFile(configPath, JSON.stringify({ engine: "omp", approvalMode: "bypass" }));
+    const prompts: unknown[] = [];
+    let commands: object[] = [{ name: "model", source: "builtin" }], shutdown = () => {};
+    const adapter = new OmpRpcAdapter({
+      launch: { command: "omp", args: [] }, workspacePath: dir, stateDir: dir, childEnv: {}, configPath,
+      bridgeExtensionPath: "/synthetic/omp-bridge-extension.js",
+      openBridgeFn: async options => {
+        const endpoint = await openOmpBridgeEndpoint(options);
+        for (const [name, value] of Object.entries(endpoint.env)) vi.stubEnv(name, value);
+        activateExtension({ on: (event: string, handler: () => void) => { if (event === "session_shutdown") shutdown = handler; }, getAllTools: () => [] } as never);
+        vi.unstubAllEnvs();
+        return endpoint;
+      },
+      spawnFn: () => {
+        const p = new FakeOmpProcess((cmd, proc) => {
+          if (cmd.type === "prompt") prompts.push(cmd.message);
+          const data = cmd.type === "get_state" ? defaultState() : cmd.type === "get_available_commands" ? { commands } : cmd.type === "get_entries" ? { entries: [], leafId: null } : {};
+          proc.send({ id: cmd.id, type: "response", command: cmd.type, success: true, data });
+          if (cmd.type === "prompt") proc.send({ type: "prompt_result", id: cmd.id, agentInvoked: false, status: "completed", sessionSettled: true });
+        });
+        queueMicrotask(() => p.send({ type: "ready", protocolVersion: 1 }));
+        return p as never;
+      },
+    });
+    const send = async (text: string, authoredText: string | undefined = text) =>
+      (await adapter.sendUserMessage("terminal", { text: `[private] ${text}`, files: [], locale: "en", ...(authoredText ? { authoredText } : {}) })).text;
+    try {
+      expect(await send("/fork")).toBe("/fork only works in OMP's own terminal. Nothing was done here.");
+      expect(await send("/Q now")).toBe("/Q only works in OMP's own terminal. Nothing was done here.");
+      expect(prompts).toEqual([]);
+      // A bot's message, a path and a name nobody knows are text for the model.
+      await send("/fork", "");
+      await send("/etc/hosts is empty");
+      await send("/unknown");
+      expect(prompts).toEqual(["[private] /fork", "[private] /etc/hosts is empty", "[private] /unknown"]);
+      commands = [...commands, { name: "fork", source: "file" }];
+      await send("/fork this");
+      expect(prompts.at(-1)).toBe("/fork this");
+    } finally { shutdown(); await adapter.destroy(); }
   });
 
   it.skipIf(process.platform === "win32").each([["died", false], ["was closed", true]])("when omp %s, a program its shell had started goes on: %s", async (end, goesOn) => {

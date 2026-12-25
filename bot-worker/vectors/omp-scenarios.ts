@@ -63,8 +63,8 @@ export type Step =
 
 export interface Scenario {
   name: string;
-  /** Uses the real approval bridge; the process connects to it at its start. */
-  bridge?: true;
+  /** Uses the real approval bridge; the process connects to it at its start. A list: the commands of its terminal. */
+  bridge?: true | string[];
   /** Each process reports the file it opened; like omp, it moves on to a copy when another process has that file open. */
   files?: true;
   options?: { inactivityTimeoutMs?: number; cancelGraceMs?: number; carriesHostDirectives?: string };
@@ -278,7 +278,14 @@ add({
   script: { prompt: [{ data: {}, after: [started, { type: "available_commands_update", commands: [{ name: "late", source: "skill", description: "New" }] }, assistant("Done"), done()] }, answers(assistant("Done"))] },
   steps: [...turn("a"), ...turn("b", { text: "/late x", authoredText: "/late x" }), call("advertised", "advertisedCommands")],
 });
-add({ name: "commands cannot be read", script: { get_available_commands: { error: ["busy"] }, prompt: answers(assistant("Done")) }, steps: [...turn("a", { text: "/plan x", authoredText: "/plan x" })] });
+const catalog = (...names: string[]): Reaction => ({ data: { commands: names.map(name => ({ name, source: "file" })) } });
+add({
+  name: "commands of OMP's own terminal", bridge: ["fork", "quit", "q"], script: { get_available_commands: [...Array(5).fill(catalog("review")), catalog("review", "fork")], prompt: answers(assistant("Done")) },
+  steps: [...turn("a"), ...turn("en", { text: "/fork", authoredText: "/fork", locale: "en" }), ...turn("zh", { text: "/fork", authoredText: "/fork", locale: "zh" }), ...turn("alias", { text: "/Q now", authoredText: "/Q now", locale: "ja" }),
+    ...turn("text of a Bot", { text: "/fork" }), ...turn("unknown", { text: "/unknown", authoredText: "/unknown" }), ...turn("a command of the person", { text: "[private]\n/fork this", authoredText: "/fork this" })],
+});
+add({ name: "a bridge that cannot tell the commands of the terminal", bridge: true, script: { prompt: answers(assistant("Done")) }, steps: [...turn("a", { text: "/fork", authoredText: "/fork" })] });
+add({ name: "commands cannot be read", script: { get_available_commands: { error: ["busy"] }, prompt: answers(assistant("Done")) }, steps: [...turn("a", { text: "/plan x", authoredText: "/plan x" }), ...turn("b", { text: "/other", authoredText: "/other" })] });
 for (const [name, compact] of Object.entries({
   "with a summary": { before: [{ type: "manual_compaction_start" }, { type: "manual_compaction_end" }], data: { summary: "Short version" } },
   "without a summary": { data: {} }, "without data": { empty: true }, "refused": { error: ["Compaction failed", "x"] }, "of nothing": { error: ["Nothing to compact (session too small)"] }, "already done": { error: ["Already compacted"] },

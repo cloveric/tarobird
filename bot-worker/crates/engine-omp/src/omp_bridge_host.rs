@@ -243,6 +243,15 @@ impl OmpBridgeConnection {
         Promise::start(async move { z::strict([("gate", z::literal(gate))]).parse_opt(sent.await?.as_ref()).map(drop) })
     }
 
+    /// Names of omp's commands that work only in its own terminal.
+    pub fn terminal_commands(&self) -> Promise<Vec<String>> {
+        let sent = self.0.pipe.request("terminal_commands", Some(obj! {}), None, Some(REQUEST_TIMEOUT_MS));
+        Promise::start(async move {
+            let answer = z::strict([("names", z::array(z::string().max(100)).max(1_000))]).parse_opt(sent.await?.as_ref())?;
+            Ok(answer.as_ref().and_then(|answer| answer.arr_prop("names")).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect())
+        })
+    }
+
     pub fn closed(&self) -> Promise<()> {
         self.0.closed.clone()
     }

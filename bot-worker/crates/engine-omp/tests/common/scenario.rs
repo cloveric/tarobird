@@ -175,12 +175,19 @@ struct FakeExtension {
     received: RefCell<Vec<Value>>,
     asked: RefCell<HashMap<String, String>>,
     waiting: RefCell<HashMap<String, Deferred<Value>>>,
+    terminal_commands: Option<Vec<Value>>,
 }
 
 impl FakeExtension {
-    async fn connect(endpoint: String, token: String) -> Rc<Self> {
+    async fn connect(endpoint: String, token: String, terminal_commands: Option<Vec<Value>>) -> Rc<Self> {
         let socket = tokio::net::UnixStream::connect(endpoint).await.unwrap();
-        let extension = Rc::new(Self { pipe: Pipe::from_socket(socket), received: RefCell::default(), asked: RefCell::default(), waiting: RefCell::default() });
+        let extension = Rc::new(Self {
+            pipe: Pipe::from_socket(socket),
+            received: RefCell::default(),
+            asked: RefCell::default(),
+            waiting: RefCell::default(),
+            terminal_commands,
+        });
         let (me, buffer) = (extension.clone(), RefCell::new(Vec::new()));
         extension.pipe.on_data(move |chunk| {
             buffer.borrow_mut().extend_from_slice(chunk);
@@ -214,7 +221,11 @@ impl FakeExtension {
             return;
         }
         if kind(&frame) == "request" {
-            self.write(&json!({ "v": 1, "type": "response", "id": id, "result": { "gate": frame["payload"]["gate"] } }));
+            let result = match text(&frame, "method") {
+                "terminal_commands" => obj! { "names" ?: self.terminal_commands.clone() },
+                _ => json!({ "gate": frame["payload"]["gate"] }),
+            };
+            self.write(&json!({ "v": 1, "type": "response", "id": id, "result": result }));
         }
         self.received.borrow_mut().push(frame);
     }
@@ -609,14 +620,14 @@ fn named<T>(map: &Named<T>, value: impl Fn(&T) -> Value) -> Value {
 }
 
 /// Every process connects to the bridge named in its environment.
-fn with_extension(spawn: SpawnFn, extensions: Extensions, secrets: Rc<RefCell<Vec<(String, &'static str)>>>) -> SpawnFn {
+fn with_extension(spawn: SpawnFn, terminal_commands: Option<Vec<Value>>, extensions: Extensions, secrets: Rc<RefCell<Vec<(String, &'static str)>>>) -> SpawnFn {
     Rc::new(move |command, args, options| {
         let variable = |name: &str| options.env.as_ref().and_then(|env| env.get(name)).unwrap().to_owned();
         let (endpoint, token) = (variable("TAROBIRD_OMP_BRIDGE_ENDPOINT"), variable("TAROBIRD_OMP_BRIDGE_TOKEN"));
         secrets.borrow_mut().extend([(endpoint.clone(), "$endpoint"), (token.clone(), "$token")]);
-        let extensions = extensions.clone();
+        let (extensions, terminal_commands) = (extensions.clone(), terminal_commands.clone());
         tb_js::spawn(async move {
-            let extension = FakeExtension::connect(endpoint, token).await;
+            let extension = FakeExtension::connect(endpoint, token, terminal_commands).await;
             extensions.borrow_mut().push(extension);
         });
         spawn(command, args, options)
@@ -643,7 +654,7 @@ pub async fn play(scenario: &Value) -> Value {
     });
     let (extensions, secrets) = (Extensions::default(), Rc::<RefCell<Vec<(String, &'static str)>>>::default());
     let bridge = scenario.prop("bridge").is_some();
-    let spawn: SpawnFn = if bridge { with_extension(spawn, extensions.clone(), secrets.clone()) } else { spawn };
+    let spawn: SpawnFn = if bridge { with_extension(spawn, scenario.arr_prop("bridge").cloned(), extensions.clone(), secrets.clone()) } else { spawn };
     let config = dir.config(scenario.prop("config").cloned().unwrap_or_else(|| json!({ "engine": "omp", "approvalMode": "bypass" })));
     let wanted = scenario.prop("options").cloned().unwrap_or_default();
     let directive = string(&wanted, "carriesHostDirectives");

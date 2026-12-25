@@ -496,6 +496,7 @@ impl OmpRpcAdapter {
             launch_speed_pending: Cell::new(false),
             builtin_commands: RefCell::default(),
             startup_commands: RefCell::default(),
+            terminal_commands: RefCell::default(),
             applied_model_override: Cell::new(false),
             applied_effort_override: Cell::new(false),
             subagents: RefCell::default(),

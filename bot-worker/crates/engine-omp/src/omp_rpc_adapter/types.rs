@@ -283,6 +283,7 @@ pub struct OmpWorker {
     pub launch_speed_pending: Cell<bool>,
     pub builtin_commands: RefCell<Option<HashSet<String>>>,
     pub startup_commands: RefCell<Option<Promise<()>>>,
+    pub terminal_commands: RefCell<Option<Promise<Vec<String>>>>,
     pub applied_model_override: Cell<bool>,
     pub applied_effort_override: Cell<bool>,
     pub subagents: RefCell<IndexMap<String, SubagentRecord>>,
