@@ -1702,6 +1702,161 @@ describe("DeepSeekHarnessAdapter", () => {
     });
   });
 
+  describe("jobs of the session log (dsh 0.3)", () => {
+    const jobId = "bash-0123456789abcdef";
+    const job = (sessionId: string, more: Record<string, unknown> = {}) => ({
+      jobId, owner: sessionId, kind: "bash", label: "sleep 9; echo done", startedAt: 1_000,
+      toolCall: { callId: "call-1", rootCallId: "call-1" }, ...more,
+    });
+    const settled = { finishedAt: 10_000, status: "completed", cause: "producer", producerReported: true, detail: "exit code: 0" };
+    async function start(more: Partial<Parameters<DeepSeekHarnessAdapter["sendUserMessage"]>[1]> = {}) {
+      const { adapter, gateway } = createAdapter();
+      gateway.autoOrigins = false;
+      const { sessionId } = await adapter.createSession(2);
+      const events: EngineStreamEvent[] = [];
+      let seq = 0;
+      const emit = (type: string, data: Record<string, unknown>) => gateway.emitSessionEvent(sessionId, type, data, ++seq);
+      const turn = adapter.sendUserMessage(sessionId, { text: "Start the server", files: [], onEngineEvent: (event) => { events.push(event); }, ...more });
+      await waitForCall(gateway, "session.prompt", 1);
+      await emit("turn/start", { turn: 1 });
+      await emit("user/message", { source: { kind: "user", rpcId: gateway.lastPromptId(sessionId) } });
+      await emit("tool/call", { turn: 1, step: 1, callId: "call-1", name: "bash", arguments: "{}" });
+      await emit("job/registered", job(sessionId));
+      const result = (text: string, isError = false) => emit("tool/result", { turn: 1, step: 1, message: { role: "tool", source: { kind: "tool", callId: "call-1" }, content: [{ type: "text", text }], isError }, ...(isError ? { error: {} } : {}) });
+      const wake = async (native: number, answer?: string) => {
+        await emit("turn/start", { turn: native });
+        await emit("user/message", { source: { kind: "tool-jobs", form: "notice" }, content: [{ type: "text", text: `background job ${jobId} (bash: sleep 9; echo done) finished [status: completed, exit code: 0]. Output:\ndone` }] });
+        if (answer === undefined) return;
+        await emit("assistant/message", { turn: native, step: 1, message: { role: "assistant", content: [{ type: "text", text: answer }] } });
+        await emit("turn/end", { turn: native, reason: completedReason() });
+      };
+      const end = () => emit("turn/end", { turn: 1, reason: completedReason() });
+      const tasks = async () => (await adapter.listTasks(sessionId)).tasks;
+      return { adapter, gateway, sessionId, events, emit, turn, result, wake, end, tasks };
+    }
+
+    it("keeps a command its call waits for out of the task list", async () => {
+      const { adapter, sessionId, events, emit, turn, result, end, tasks } = await start();
+      expect(await tasks()).toEqual([]);
+      await emit("job/settled", { ...job(sessionId), ...settled });
+      await result("done");
+      await end();
+      await turn;
+      expect(await tasks()).toEqual([]);
+      expect(events.filter((event) => event.type.startsWith("background"))).toEqual([]);
+      await adapter.destroy();
+    });
+
+    it("ends the turn, lists the job and delivers the Harness's own answer to it", async () => {
+      const { adapter, sessionId, events, emit, turn, result, wake, end, tasks } = await start();
+      await result(`started background job ${jobId}`);
+      expect(events).toContainEqual({ type: "background_task_started", origin: "bound", taskId: jobId, toolUseId: "call-1", description: "sleep 9; echo done", sessionId });
+      await emit("assistant/message", { turn: 1, step: 2, message: { role: "assistant", content: [{ type: "text", text: "Started." }] } });
+      await end();
+      await expect(turn).resolves.toMatchObject({ text: "Started." });
+      expect(await tasks()).toMatchObject([{ label: "sleep 9; echo done", kind: "shell", status: "running", canStop: true, owner: "bound" }]);
+
+      await emit("job/settled", { ...job(sessionId), ...settled });
+      expect(events.at(-1)).toEqual({ type: "background_task_finished", origin: "bound", taskId: jobId, status: "completed", summary: "exit code: 0", sessionId });
+      await wake(2, "The job is done.");
+      const scope = { id: expect.any(String), kind: "background", label: "sleep 9; echo done" };
+      const own = events.slice(-3);
+      expect(own).toEqual([
+        { type: "scoped", scope, origin: "bound", detached: true, event: { type: "assistant_text", text: "The job is done.", sessionId } },
+        { type: "scoped", scope, origin: "bound", detached: true, event: { type: "scope_status", status: "done" } },
+        { type: "task_notification", scopeId: expect.any(String), origin: "bound", sessionId, taskId: jobId, summary: "sleep 9; echo done", text: "The job is done.", status: "completed" },
+      ]);
+      expect((own[2] as { scopeId: string }).scopeId).toBe((own[0] as { scope: { id: string } }).scope.id);
+      expect(await tasks()).toMatchObject([{ status: "done", canStop: false }]);
+      await adapter.destroy();
+    });
+
+    it("stops a listed job through the Harness", async () => {
+      const { adapter, gateway, sessionId, turn, result, end, tasks } = await start();
+      await result(`started background job ${jobId}`);
+      await end();
+      await turn;
+      const [task] = await tasks();
+      const answers: unknown[] = [{ outcome: "requested" }, { outcome: "already-finished" }];
+      gateway.responses.set("job.kill", () => answers.shift());
+      await expect(adapter.stopTask(sessionId, { taskId: task!.id })).resolves.toEqual({ outcome: "accepted" });
+      expect(gateway.calls.at(-1)).toEqual({ method: "job.kill", payload: { sessionId, jobId } });
+      await expect(adapter.stopTask(sessionId, { taskId: task!.id })).resolves.toEqual({ outcome: "rejected", reason: "stale" });
+      gateway.responses.set("job.kill", () => { throw new DeepSeekHarnessRpcError({ code: "job/not-found", message: "unknown job", details: {} }); });
+      await expect(adapter.stopTask(sessionId, { taskId: task!.id })).resolves.toEqual({ outcome: "rejected", reason: "stale" });
+      gateway.responses.set("job.kill", () => { throw new Error("socket hang up"); });
+      await expect(adapter.stopTask(sessionId, { taskId: task!.id })).resolves.toEqual({ outcome: "unknown", reason: "uncertain" });
+      await adapter.destroy();
+    });
+
+    it("drops the command of a call that the Harness ended", async () => {
+      const { adapter, sessionId, events, emit, result, tasks, turn } = await start();
+      void turn.catch(() => {});
+      await result("Error: tool call aborted", true);
+      expect(await tasks()).toEqual([]);
+      await emit("job/settled", { ...job(sessionId), ...settled, status: "killed" });
+      expect(await tasks()).toEqual([]);
+      expect(events.filter((event) => event.type.startsWith("background"))).toEqual([]);
+      await adapter.destroy();
+    });
+
+    it("asks for approvals of the Harness's own turn and ends that turn on request", async () => {
+      const approvals: EngineApprovalRequest[] = [];
+      const { adapter, gateway, sessionId, events, emit, turn, result, wake, end } = await start({
+        onApprovalRequest: async (request) => { approvals.push(request); return { behavior: "allow", scope: "once" }; },
+      });
+      await result(`started background job ${jobId}`);
+      await end();
+      await turn;
+      await expect(adapter.stopBackgroundWork(sessionId, { scope: "conversation" })).resolves.toEqual({ stopped: false });
+      await emit("job/settled", { ...job(sessionId), ...settled });
+      await wake(2);
+      await emit("tool/call", { turn: 2, step: 1, callId: "call-2", name: "bash", arguments: "{}" });
+      await gateway.emitMux({ type: "approval/requested", sessionId, approvalId: "approval-1", callId: "call-2", toolName: "bash" }, "approval-rpc");
+      expect(approvals).toMatchObject([{ toolName: "bash", cwd: expect.any(String) }]);
+      expect(gateway.clientResponses.at(-1)).toMatchObject({ value: { outcome: "allowed-once" } });
+
+      const stopping = adapter.stopBackgroundWork(sessionId, { scope: "conversation" });
+      await waitForCall(gateway, "session.cancel", 1);
+      await emit("turn/end", { turn: 2, reason: { kind: "aborted" } });
+      await expect(stopping).resolves.toEqual({ stopped: true });
+      expect(events.at(-1)).toMatchObject({ type: "task_notification", taskId: jobId, text: "", reason: "no_result", note: "review_interrupted" });
+      await adapter.destroy();
+    });
+
+    it("reports a turn of its own that the Harness could not finish", async () => {
+      const { adapter, gateway, sessionId, events, emit, turn, result, wake, end } = await start();
+      await result(`started background job ${jobId}`);
+      await end();
+      await turn;
+      await emit("job/settled", { ...job(sessionId), ...settled });
+      await wake(2);
+      await emit("turn/end", { turn: 2, reason: { kind: "error", error: { code: "SERVER", message: "busy" } } });
+      expect(events.at(-1)).toMatchObject({ type: "task_notification", status: "failed", reason: "no_result", note: "review_failed" });
+      await wake(3);
+      await gateway.handlers!.onReconnect!({ reason: "host-restart" });
+      expect(events.at(-1)).toMatchObject({ type: "task_notification", status: "completed", reason: "engine_exit" });
+      await adapter.destroy();
+    });
+
+    it("gives the turn to a message that joined it", async () => {
+      const { adapter, gateway, sessionId, events, emit, turn, result, wake, end } = await start();
+      await result(`started background job ${jobId}`);
+      await end();
+      await turn;
+      await emit("job/settled", { ...job(sessionId), ...settled });
+      const next = adapter.sendUserMessage(sessionId, { text: "And now?", files: [] });
+      await waitForCall(gateway, "session.prompt", 2);
+      await wake(2);
+      await emit("user/message", { source: { kind: "user", rpcId: gateway.lastPromptId(sessionId) } });
+      expect(events.at(-1)).toMatchObject({ type: "task_notification", suppressUserDelivery: true, text: "" });
+      await emit("assistant/message", { turn: 2, step: 1, message: { role: "assistant", content: [{ type: "text", text: "All done." }] } });
+      await emit("turn/end", { turn: 2, reason: completedReason() });
+      await expect(next).resolves.toMatchObject({ text: "All done." });
+      await adapter.destroy();
+    });
+  });
+
   it("emits one final result when a completed job snapshot arrives during card delivery", async () => {
     const { adapter, gateway } = createAdapter(undefined, { backgroundReviewGraceMs: 5 });
     const { sessionId } = await adapter.createSession(18);

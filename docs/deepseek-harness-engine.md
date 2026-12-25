@@ -223,7 +223,7 @@ identify the outcome of that turn.
 | Group sessions | Ordinary Lark groups share one chat session; topic/thread groups isolate sessions by thread while access control remains anchored to the parent group |
 | Model / effort | Harness session model APIs validate provider/model and reasoning effort on each turn |
 | Goals | Native durable Goal create/read/watch/clear/resume; persisted budget counts reported native goal-turn tokens, excluding ordinary/background/child work; private CAS pause preserves an ordinary turn |
-| Background jobs | Structured lifecycle, ownership routing, final review grace, and exactly-once terminal result delivery |
+| Background jobs | Structured lifecycle, ownership routing, final review grace, and exactly-once terminal result delivery. On 0.3 the session log reports the jobs: a shell command left running outlives its turn, `/tasks` lists and ends it, and the turn Harness starts by itself about its end is shown as background work of the run that started it |
 | Crash recovery | Host restart, ordered history replay, projection reconciliation, recovery admission barrier, and Goal re-arm |
 | Usage | Structured input/output/cache token totals |
 | Dollar cost | Not reported by Harness; USD budgets cannot constrain DeepSeek turns |

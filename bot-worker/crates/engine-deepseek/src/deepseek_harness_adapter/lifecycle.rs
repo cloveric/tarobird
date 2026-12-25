@@ -2,10 +2,12 @@
 //! the Windows Desktop program while nothing uses it.
 use std::rc::Rc;
 
+use indexmap::{IndexMap, IndexSet};
 use tb_js::json::ValueExt;
 use tb_js::{AbortSignal, Deferred, JsError, Promise, Res, bail, spawn, warn};
 
 use super::Adapter;
+use super::parse::Job;
 use super::state::{clear, wait_for_operation_or_abort};
 use crate::deepseek_harness_protocol::{FrameHandler, ProtocolHandlers, ReconnectReason};
 
@@ -69,6 +71,7 @@ impl Adapter {
         !self.pending_turns.borrow().is_empty()
             || !self.active_sessions.borrow().is_empty()
             || !self.goal_watchers.borrow().is_empty()
+            || !self.background_turns.borrow().is_empty()
             || !self.goal_clears.borrow().is_empty()
             || !self.goal_usage_probes.borrow().is_empty()
             || !self.budget_pauses.borrow().is_empty()
@@ -239,8 +242,11 @@ impl Adapter {
     }
 
     async fn recover_active_sessions(&self, rearm_goals: bool) {
-        let mut session_ids: Vec<String> = self.pending_turns.borrow().keys().cloned().collect();
-        session_ids.extend(self.goal_watchers.borrow().keys().filter(|id| !self.pending_turns.borrow().contains_key(*id)).cloned());
+        let mut session_ids: IndexSet<String> = self.pending_turns.borrow().keys().cloned().collect();
+        let has_live_job = |jobs: &IndexMap<String, Rc<Job>>| jobs.values().any(|job| job.logged && job.is_live());
+        session_ids.extend(self.goal_watchers.borrow().keys().cloned());
+        session_ids.extend(self.background_turns.borrow().keys().cloned());
+        session_ids.extend(self.jobs.borrow().iter().filter(|(_, jobs)| has_live_job(jobs)).map(|(id, _)| id.clone()));
         for session_id in session_ids {
             if let Err(error) = self.recover_session(&session_id, rearm_goals).await {
                 self.fail_session(&session_id, &error);
@@ -294,6 +300,9 @@ impl Adapter {
         for watcher in self.all_watchers() {
             self.reject_goal_watcher(&watcher, destroyed());
             self.cleanup_goal_watcher(&watcher);
+        }
+        for background in self.background_turns.take().into_values() {
+            self.reject_goal_watcher(&background.watcher, destroyed());
         }
         for sub in self.subagents.take().into_values() {
             clear(&sub.removal_timer);

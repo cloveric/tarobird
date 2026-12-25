@@ -4,6 +4,7 @@ use tb_js::json::ValueExt;
 use tb_js::{JsError, Res, Value};
 
 use super::Adapter;
+use super::jobs::BackgroundEnd;
 use super::parse::{NOTHING, some_text};
 use super::state::clear;
 use crate::clock::now_ms;
@@ -77,8 +78,9 @@ impl Adapter {
         // Terminalize live owned jobs BEFORE wiping the ledgers: a start without a
         // finished event left the timeline pairing open, and the restart busy-guard
         // then refused to restart the instance for six hours.
+        self.finish_background_turn(session_id, BackgroundEnd::Lost).await;
         for job in self.jobs_of(session_id) {
-            let Some(owner) = self.job_owner(session_id, &job.id).filter(|_| job.is_live()) else { continue };
+            let Some(owner) = self.job_owner(session_id, &job.id).filter(|_| job.is_live() && job.call_id.is_none()) else { continue };
             let mut ended = (*job).clone();
             ended.status = "failed".to_owned();
             ended.detail = Some(format!("DeepSeek Harness session {session_id} was removed before the background job reported completion"));

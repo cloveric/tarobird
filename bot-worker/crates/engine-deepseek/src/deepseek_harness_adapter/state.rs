@@ -10,7 +10,7 @@ use tb_js::timer::Timer;
 use tb_js::{AbortController, AbortSignal, Deferred, Promise, Res, Value};
 use tokio::time::Instant;
 
-use super::parse::{ToolCall, Usage, abort_error};
+use super::parse::{Job, ToolCall, Usage, abort_error};
 use crate::shared_text::SharedText;
 
 /// Which kind of run a native turn belongs to.
@@ -18,6 +18,8 @@ use crate::shared_text::SharedText;
 pub(super) enum Owner {
     Foreground,
     Goal,
+    /// The Harness itself, about a job that ended after its turn.
+    Background,
 }
 
 /// One run's right to the native turns it started. Outlives the run itself, so
@@ -26,11 +28,13 @@ pub(super) struct Claim {
     pub owner: Owner,
     pub id: String,
     pub on_engine_event: Option<EventSink>,
+    pub on_approval_request: Option<ApprovalHandler>,
+    pub workspace: String,
 }
 
 impl Claim {
-    pub fn new(owner: Owner, on_engine_event: Option<EventSink>) -> Rc<Self> {
-        Rc::new(Self { owner, id: tb_js::hash::uuid(), on_engine_event })
+    fn new(owner: Owner, on_engine_event: Option<EventSink>, on_approval_request: Option<ApprovalHandler>, workspace: &str) -> Rc<Self> {
+        Rc::new(Self { owner, id: tb_js::hash::uuid(), on_engine_event, on_approval_request, workspace: workspace.to_owned() })
     }
 }
 
@@ -166,7 +170,7 @@ pub(super) struct PendingTurn {
 impl PendingTurn {
     pub fn new(session_id: &str, input: UserMessageInput, workspace: String) -> Self {
         Self {
-            claim: Claim::new(Owner::Foreground, input.on_engine_event.clone()),
+            claim: Claim::new(Owner::Foreground, input.on_engine_event.clone(), input.on_approval_request.clone(), &workspace),
             session_id: session_id.to_owned(),
             input,
             workspace,
@@ -264,9 +268,9 @@ pub(super) struct GoalWatcher {
 }
 
 impl GoalWatcher {
-    pub fn new(session_id: &str, workspace: String, on_engine_event: Option<EventSink>, on_approval_request: Option<ApprovalHandler>) -> Self {
+    pub fn new(owner: Owner, session_id: &str, workspace: String, on_engine_event: Option<EventSink>, on_approval_request: Option<ApprovalHandler>) -> Self {
         Self {
-            claim: Claim::new(Owner::Goal, on_engine_event),
+            claim: Claim::new(owner, on_engine_event, on_approval_request.clone(), &workspace),
             session_id: session_id.to_owned(),
             workspace,
             goal_id: RefCell::default(),
@@ -288,6 +292,15 @@ impl GoalWatcher {
     pub fn follows(&self, goal_id: &str) -> bool {
         self.goal_id.borrow().as_deref() == Some(goal_id)
     }
+}
+
+/// The turn the Harness starts by itself when a job ends after the turn that started it.
+pub(super) struct BackgroundTurn {
+    pub watcher: Rc<GoalWatcher>,
+    pub scope: RunScope,
+    pub job: Rc<Job>,
+    /// The run that started the job. Its receiver gets the answer.
+    pub origin: Rc<Claim>,
 }
 
 /// The run a native turn belongs to.

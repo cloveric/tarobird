@@ -27,6 +27,7 @@ import type {
   CodexUserMessageInput,
   EngineApprovalDecision,
   EngineApprovalRequest,
+  EngineBackgroundStopOptions,
   EngineContextUsage,
   EngineStreamEvent,
   EngineTask,
@@ -57,12 +58,14 @@ import type { DeepSeekAppToolBinding } from "./deepseek-app-tools.js";
 export const DEEPSEEK_HARNESS_TURN_TIMEOUT_MS = 6 * 60 * 60_000;
 export const DEEPSEEK_HARNESS_INACTIVITY_TIMEOUT_MS = ENGINE_DEFAULT_INACTIVITY_TIMEOUT_MS;
 const DEEPSEEK_AGENT_ERROR_GRACE_MS = 1_000;
+const DEEPSEEK_BACKGROUND_STOP_TIMEOUT_MS = 5_000;
 export const DEEPSEEK_GOAL_FINAL_TURN_TIMEOUT_MS = 60_000;
 export const DEEPSEEK_SESSION_APPROVAL_GRANT_LIMIT = 128;
 export const DEEPSEEK_SUBAGENT_REMOVAL_FALLBACK_MS = 1_000;
 const MAX_ENDED_SUBAGENTS_PER_ROOT = 128;
 const ENDED_SUBAGENT_TTL_MS = 30 * 60_000;
 const MAX_PENDING_SUBAGENT_CALLS = 64;
+const MAX_ENDED_JOBS_PER_SESSION = 128;
 
 export interface DeepSeekHarnessGateway {
   /** Only the official Windows Desktop launcher holds the installer open. */
@@ -145,6 +148,10 @@ type Job = {
   detail?: string;
   startedAt: number;
   finishedAt?: number;
+  /** The session log reports this job. Such a Harness also takes `job/kill`. */
+  logged?: true;
+  /** The tool call still waiting for this job. Until it returns, the job is that call and no background work. */
+  callId?: string;
 };
 
 type TrackedSubagent = {
@@ -252,12 +259,14 @@ type PendingTurn = {
   timeoutsDisabled: boolean;
 };
 
-type SessionTurnOwner = "foreground" | "goal";
+type SessionTurnOwner = "foreground" | "goal" | "background";
 
 type SessionTurnClaim = {
   owner: SessionTurnOwner;
   claimId: string;
   onEngineEvent?: (event: EngineStreamEvent) => void | Promise<void>;
+  onApprovalRequest?: (request: EngineApprovalRequest) => Promise<EngineApprovalDecision>;
+  workspace: string;
 };
 
 type SessionTurnRouting = {
@@ -299,6 +308,15 @@ type GoalWatcher = {
   reasoningChunkedSteps: Set<string>;
   assistantPrefixes: Map<string, AssistantPresentation>;
   toolCalls: Map<string, ToolCall>;
+};
+
+/** The turn the Harness starts by itself when a job ends after the turn that started it. */
+type BackgroundTurn = {
+  watcher: GoalWatcher;
+  scope: RunScope;
+  job: Job;
+  /** The run that started the job. Its receiver gets the answer. */
+  origin: SessionTurnClaim;
 };
 
 /** How many entries Harness may add to a fork after the copied prefix (one was observed on 0.2.2-rc.5). */
@@ -357,6 +375,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
   private readonly activeSessionClaims = new Set<string>();
   private readonly pendingTurns = new Map<string, PendingTurn>();
   private readonly goalWatchers = new Map<string, GoalWatcher>();
+  private readonly backgroundTurns = new Map<string, BackgroundTurn>();
   // Native cancellation is session-scoped. Fence new foreground admissions
   // across goal clear/cancel so a delayed cancel cannot hit a new user turn.
   private readonly goalClearOperations = new Map<string, Promise<{ cleared: boolean; sessionId?: string }>>();
@@ -890,7 +909,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     if (this.destroyed) return { supported: true, tasks: [], foregroundStopScope: "subagents" };
     this.pruneEndedSubagents(sessionId);
     const subagents = [...(this.subagentsByRoot.get(sessionId)?.values() ?? [])];
-    const jobs = [...(this.jobsBySession.get(sessionId)?.values() ?? [])];
+    const jobs = [...(this.jobsBySession.get(sessionId)?.values() ?? [])].filter((job) => !job.callId);
     const jobOwners = this.jobOwnersBySession.get(sessionId);
 
     const runningSubs = subagents.filter((sub) => sub.status === "running");
@@ -953,7 +972,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
           : job.status === "killed"
             ? "stopped"
             : "error",
-      canStop: false,
+      canStop: isLiveJob(job) && job.logged === true,
       startedAt: job.startedAt,
       updatedAt: job.finishedAt ?? job.startedAt,
       ...(job.detail ? { progress: job.detail.slice(0, 2000) } : {}),
@@ -976,9 +995,8 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     using _operation = this.useHarness();
     if (this.destroyed) return { outcome: "rejected", reason: "not_ready" };
     const nativeId = this.taskTokensBySession.get(sessionId)?.get(input.taskId);
-    if (!nativeId || nativeId.startsWith("job:")) {
-      return { outcome: "rejected", reason: "stale" };
-    }
+    if (nativeId?.startsWith("job:")) return await this.stopJob(sessionId, nativeId.slice(4), input.sourceInputId);
+    if (!nativeId) return { outcome: "rejected", reason: "stale" };
     const sub = this.subagentsByRoot.get(sessionId)?.get(nativeId);
     if (!sub || sub.status !== "running" || input.sourceInputId && taskEventInput(sub.owner?.onEngineEvent) !== input.sourceInputId) {
       return { outcome: "rejected", reason: "stale" };
@@ -1001,6 +1019,37 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
         }
       }
       return { outcome: "unknown", reason: "uncertain" };
+    }
+  }
+
+  private async stopJob(sessionId: string, jobId: string, sourceInputId?: string): Promise<EngineTaskControlResult> {
+    const job = this.jobsBySession.get(sessionId)?.get(jobId);
+    const owner = this.jobOwnersBySession.get(sessionId)?.get(jobId);
+    if (!job?.logged || !isLiveJob(job) || sourceInputId && taskEventInput(owner?.onEngineEvent) !== sourceInputId) {
+      return { outcome: "rejected", reason: "stale" };
+    }
+    try {
+      const response = asRecord(await this.gateway.request("job.kill", { sessionId, jobId }));
+      if (response?.outcome === "requested") return { outcome: "accepted" };
+      if (response?.outcome === "already-finished") return { outcome: "rejected", reason: "stale" };
+    } catch (error) {
+      if (error instanceof DeepSeekHarnessRpcError && error.code === "job/not-found") return { outcome: "rejected", reason: "stale" };
+    }
+    return { outcome: "unknown", reason: "uncertain" };
+  }
+
+  /** Ends the Harness's own turn about a finished job. A running foreground turn has its own Stop. */
+  async stopBackgroundWork(sessionId: string, input?: EngineBackgroundStopOptions): Promise<{ stopped: boolean; summary?: string }> {
+    using _operation = this.useHarness();
+    const background = this.backgroundTurns.get(sessionId);
+    if (!background || input?.scope === "swarm" || this.destroyed) return { stopped: false };
+    await this.gateway.request("session.cancel", { sessionId });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), DEEPSEEK_BACKGROUND_STOP_TIMEOUT_MS); });
+    try {
+      return { stopped: await Promise.race([background.watcher.promise.then(() => true, () => true), timeout]) };
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -1257,6 +1306,8 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       this.rejectGoalWatcher(watcher, new Error("DeepSeek Harness adapter was destroyed"));
       this.cleanupGoalWatcher(watcher);
     }
+    for (const { watcher } of this.backgroundTurns.values()) this.rejectGoalWatcher(watcher, new Error("DeepSeek Harness adapter was destroyed"));
+    this.backgroundTurns.clear();
     for (const sub of this.subagentByChildId.values()) {
       this.clearSubagentRemovalTimer(sub);
       sub.owner = undefined;
@@ -1313,7 +1364,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
   }
 
   private hasLocalWork(): boolean {
-    if (this.pendingTurns.size || this.activeSessionClaims.size || this.goalWatchers.size
+    if (this.pendingTurns.size || this.activeSessionClaims.size || this.goalWatchers.size || this.backgroundTurns.size
       || this.goalClearOperations.size || this.goalUsageProbes.size || this.goalBudgetPausePromises.size
       || this.quotaAborts.size || this.bufferedFrames.length) return true;
     for (const jobs of this.jobsBySession.values()) {
@@ -1594,6 +1645,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       if (sourceKind === "subagent-settled") {
         await this.handleSubagentSettled(sessionId, data);
       }
+      if (sourceKind === "tool-jobs") this.startBackgroundTurn(sessionId, textFromContent(data.content));
       const routing = this.routingFor(sessionId);
       const turn = routing.openTurn;
       const goalRound = numberValue(source?.round);
@@ -1612,7 +1664,8 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
           const priorPending = this.pendingForClaim(sessionId, prior);
           if (priorPending?.activeTurns.delete(turn)) priorPending.turnsStarted--;
           const priorWatcher = this.watcherForClaim(sessionId, prior);
-          if (priorWatcher?.activeTurns.delete(turn)) this.settleGoalAfterFinalTurn(priorWatcher);
+          if (prior.owner === "background") await this.finishBackgroundTurn(sessionId, "merged");
+          else if (priorWatcher?.activeTurns.delete(turn)) this.settleGoalAfterFinalTurn(priorWatcher);
           routing.claims.delete(turn);
           routing.pendingStarts.set(turn, {});
         }
@@ -1633,6 +1686,12 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       }
       return;
     }
+
+    if (type === "job/registered" || type === "job/settled") {
+      await this.handleJobEvent(sessionId, type, data);
+      return;
+    }
+    if (type === "tool/result") await this.leaveJobsInBackground(sessionId, data);
 
     const turn = numberValue(data.turn);
     // Maintenance events must belong to an established native turn. Inferring
@@ -1724,6 +1783,10 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       await this.handleGoalTurnEvent(watcher, type, data);
     }
     if (type === "turn/end") {
+      if (watcher && claim.owner === "background") {
+        const kind = stringValue(asRecord(data.reason)?.kind);
+        await this.finishBackgroundTurn(sessionId, kind === "completed" ? "completed" : kind === "aborted" ? "aborted" : "failed");
+      }
       this.finishRoutedTurn(sessionId, turn);
     }
   }
@@ -1783,16 +1846,8 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     }
     if (hasForeground && !pending!.inputSeen) return undefined;
     return hasForeground
-      ? {
-          owner: "foreground",
-          claimId: pending!.claimId,
-          onEngineEvent: pending!.input.onEngineEvent,
-        }
-      : {
-          owner: "goal",
-          claimId: watcher!.claimId,
-          onEngineEvent: watcher!.onEngineEvent,
-        };
+      ? foregroundClaim(pending!)
+      : goalClaim(watcher!);
   }
 
   private currentClaimForOwner(
@@ -1802,12 +1857,12 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     if (owner === "foreground") {
       const pending = this.pendingTurns.get(sessionId);
       return pending && !pending.settled
-        ? { owner, claimId: pending.claimId, onEngineEvent: pending.input.onEngineEvent }
+        ? foregroundClaim(pending)
         : undefined;
     }
     const watcher = this.goalWatchers.get(sessionId);
     return watcher && !watcher.settled
-      ? { owner, claimId: watcher.claimId, onEngineEvent: watcher.onEngineEvent }
+      ? goalClaim(watcher)
       : undefined;
   }
 
@@ -1820,10 +1875,8 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
   }
 
   private watcherForClaim(sessionId: string, claim: SessionTurnClaim): GoalWatcher | undefined {
-    if (claim.owner !== "goal") {
-      return undefined;
-    }
-    const watcher = this.goalWatchers.get(sessionId);
+    const watcher = claim.owner === "goal" ? this.goalWatchers.get(sessionId)
+      : claim.owner === "background" ? this.backgroundTurns.get(sessionId)?.watcher : undefined;
     return watcher?.claimId === claim.claimId && !watcher.settled ? watcher : undefined;
   }
 
@@ -2183,6 +2236,118 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     const pending = this.pendingTurns.get(sessionId);
     if (pending?.sawBackground && pending.liveJobs.size === 0 && pending.liveSubagents.size === 0 && pending.turnsEnded.size > 0 && pending.activeTurns.size === 0) {
       this.waitForBackgroundReview(pending);
+    }
+  }
+
+  /** Every shell command is a job, also the one its call waits for. */
+  private async handleJobEvent(sessionId: string, type: "job/registered" | "job/settled", data: Record<string, unknown>): Promise<void> {
+    const job = parseJob({ ...data, id: data.jobId, ...(type === "job/registered" ? { status: "running" } : {}) });
+    if (!job) return;
+    const jobs = this.jobsBySession.get(sessionId) ?? new Map<string, Job>();
+    this.jobsBySession.set(sessionId, jobs);
+    const callId = type === "job/registered" ? stringValue(asRecord(data.toolCall)?.rootCallId) : jobs.get(job.id)?.callId;
+    if (type === "job/settled" && (callId || !jobs.has(job.id))) {
+      jobs.delete(job.id);
+      this.jobOwnersBySession.get(sessionId)?.delete(job.id);
+      return;
+    }
+    jobs.set(job.id, { ...job, logged: true, ...(callId ? { callId } : {}) });
+    if (type === "job/registered") {
+      const claim = this.activeClaimForSession(sessionId);
+      const owner = claim?.owner === "background" ? this.backgroundTurns.get(sessionId)?.origin : claim;
+      if (owner) {
+        const owners = this.jobOwnersBySession.get(sessionId) ?? new Map<string, SessionTurnClaim>();
+        this.jobOwnersBySession.set(sessionId, owners.set(job.id, owner));
+      }
+      if (!callId) await this.reportLoggedJob(sessionId, job);
+      return;
+    }
+    for (const old of jobs.values()) {
+      if (jobs.size <= MAX_ENDED_JOBS_PER_SESSION) break;
+      if (isLiveJob(old)) continue;
+      jobs.delete(old.id);
+      this.jobOwnersBySession.get(sessionId)?.delete(old.id);
+    }
+    await this.reportLoggedJob(sessionId, job);
+  }
+
+  /** A call has returned and what it started still runs: from here on it is background work. */
+  private async leaveJobsInBackground(sessionId: string, data: Record<string, unknown>): Promise<void> {
+    const jobs = [...(this.jobsBySession.get(sessionId)?.values() ?? [])].filter((job) => job.callId);
+    if (!jobs.length) return;
+    // A failed call ends its command itself; that end is still on its way.
+    const returned = deepseekToolResults(data, new Map(), sessionId).filter((result) => !result.isError).map((result) => result.toolUseId);
+    for (const job of jobs.filter((job) => returned.includes(job.callId))) {
+      const callId = job.callId;
+      delete job.callId;
+      await this.reportLoggedJob(sessionId, job, callId);
+    }
+  }
+
+  /** The turn goes on or ends without waiting for the job, as with a background shell of the other engines. */
+  private async reportLoggedJob(sessionId: string, job: Job, toolUseId?: string): Promise<void> {
+    const task = { origin: "bound" as const, taskId: job.id, sessionId };
+    await this.deliverToOwner(sessionId, this.jobOwnersBySession.get(sessionId)?.get(job.id), isLiveJob(job)
+      ? { type: "background_task_started", ...task, description: job.label, ...(toolUseId ? { toolUseId } : {}) }
+      : { type: "background_task_finished", ...task, status: job.status, ...(job.detail ? { summary: job.detail } : {}) });
+  }
+
+  /** The Harness answers a job that ended after its turn in a turn of its own, whose first input is the notice. */
+  private startBackgroundTurn(sessionId: string, notice: string): void {
+    const routing = this.routingFor(sessionId);
+    const turn = routing.openTurn;
+    if (turn === undefined || routing.owners.has(turn)) return;
+    const job = [...(this.jobsBySession.get(sessionId)?.values() ?? [])].find((job) => notice.includes(job.id));
+    const origin = job && this.jobOwnersBySession.get(sessionId)?.get(job.id);
+    const receive = origin?.onEngineEvent;
+    if (!job || !receive) return;
+    const scope: RunScope = { id: randomUUID(), kind: "background", label: job.label.slice(0, 500) };
+    const watcher = this.createGoalWatcher(sessionId, {
+      workspace: origin.workspace,
+      onApprovalRequest: origin.onApprovalRequest,
+      onEngineEvent: (event) => {
+        switch (event.type) {
+          case "thinking":
+          case "assistant_text":
+          case "tool_use":
+          case "tool_result":
+          case "permission_request":
+            return receive({ type: "scoped", scope, origin: "bound", detached: true, event });
+          case "scoped":
+            return receive(event);
+          default:
+        }
+      },
+    });
+    this.backgroundTurns.set(sessionId, { watcher, scope, job, origin });
+    routing.owners.set(turn, "background");
+    routing.claims.set(turn, { ...origin, owner: "background", claimId: watcher.claimId });
+    routing.pendingStarts.delete(turn);
+  }
+
+  private async finishBackgroundTurn(sessionId: string, end: "completed" | "aborted" | "failed" | "merged" | "lost"): Promise<void> {
+    const background = this.backgroundTurns.get(sessionId);
+    if (!background) return;
+    this.backgroundTurns.delete(sessionId);
+    const { watcher, scope, job, origin } = background;
+    watcher.settled = true;
+    watcher.abortController.abort();
+    const text = watcher.finalText?.trim() ? watcher.finalText : "";
+    const status = end === "completed" || end === "merged" ? "done" : end === "aborted" ? "stopped" : end === "failed" ? "error" : "unknown";
+    try {
+      await origin.onEngineEvent?.({ type: "scoped", scope, origin: "bound", detached: true, event: { type: "scope_status", status } });
+      await origin.onEngineEvent?.({
+        type: "task_notification", scopeId: scope.id, origin: "bound", sessionId, taskId: job.id, summary: job.label, text,
+        status: end === "failed" ? "failed" : job.status,
+        ...(text ? {} : { reason: end === "lost" ? "engine_exit" as const : "no_result" as const }),
+        ...(end === "aborted" ? { note: "review_interrupted" as const } : end === "failed" ? { note: "review_failed" as const } : {}),
+        // The user's own message joined this turn, whose answer now belongs to that message.
+        ...(end === "merged" ? { suppressUserDelivery: true } : {}),
+      });
+    } catch {
+      // The receiver reports its own delivery failures. The session goes on.
+    } finally {
+      watcher.resolve({ goal: null, sessionId });
     }
   }
 
@@ -3313,12 +3478,13 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     // Terminalize live owned jobs BEFORE wiping the ledgers: a start without a
     // finished event left the timeline pairing open, and the restart busy-guard
     // then refused to restart the instance for six hours.
+    await this.finishBackgroundTurn(sessionId, "lost");
     const removedJobs = this.jobsBySession.get(sessionId);
     const removedOwners = this.jobOwnersBySession.get(sessionId);
     if (removedJobs && removedOwners) {
       for (const job of removedJobs.values()) {
         const owner = removedOwners.get(job.id);
-        if (!owner || !isLiveJob(job)) {
+        if (!owner || !isLiveJob(job) || job.callId) {
           continue;
         }
         try {
@@ -4730,12 +4896,13 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
 
   private async closeProcessLocalJobsAfterHostRestart(): Promise<void> {
     const sessions = [...this.jobsBySession.entries()];
+    for (const sessionId of [...this.backgroundTurns.keys()]) await this.finishBackgroundTurn(sessionId, "lost");
     try {
       for (const [sessionId, jobs] of sessions) {
         const owners = this.jobOwnersBySession.get(sessionId);
         for (const job of jobs.values()) {
           const owner = owners?.get(job.id);
-          if (!owner || !isLiveJob(job)) {
+          if (!owner || !isLiveJob(job) || job.callId) {
             continue;
           }
           try {
@@ -4815,6 +4982,8 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     const sessionIds = new Set([
       ...this.pendingTurns.keys(),
       ...this.goalWatchers.keys(),
+      ...this.backgroundTurns.keys(),
+      ...[...this.jobsBySession].filter(([, jobs]) => [...jobs.values()].some((job) => job.logged && isLiveJob(job))).map(([sessionId]) => sessionId),
     ]);
     for (const sessionId of sessionIds) {
       try {
@@ -5132,6 +5301,14 @@ function parseJob(value: unknown): Job | null {
     ...(stringValue(record?.detail) ? { detail: stringValue(record?.detail)! } : {}),
     ...(numberValue(record?.finishedAt) !== undefined ? { finishedAt: numberValue(record?.finishedAt)! } : {}),
   };
+}
+
+function foregroundClaim({ claimId, input, workspace }: PendingTurn): SessionTurnClaim {
+  return { owner: "foreground", claimId, onEngineEvent: input.onEngineEvent, onApprovalRequest: input.onApprovalRequest, workspace };
+}
+
+function goalClaim({ claimId, onEngineEvent, onApprovalRequest, workspace }: GoalWatcher): SessionTurnClaim {
+  return { owner: "goal", claimId, onEngineEvent, onApprovalRequest, workspace };
 }
 
 function isLiveJob(job: Job): boolean {

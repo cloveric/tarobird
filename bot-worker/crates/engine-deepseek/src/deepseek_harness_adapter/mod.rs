@@ -38,11 +38,12 @@ use indexmap::{IndexMap, IndexSet};
 use parse::Job;
 pub use parse::deepseek_transient_retry_reason;
 use projections::SessionValues;
-use state::{Claim, GoalBudget, GoalWatcher, PendingTurn, Routing, Subagent, SubagentCall, TaskTokens};
+use state::{BackgroundTurn, Claim, GoalBudget, GoalWatcher, PendingTurn, Routing, Subagent, SubagentCall, TaskTokens};
 use tb_config::deepseek_config_source::DeepSeekConfigSource;
 use tb_engine_api::{
     AdapterResponse, ClearGoal, ContextUsage, EngineAdapter, ExternalSession, HistoryChange, HistoryResult, HistoryState, HistoryStateInput, InstructionMode,
-    Method, QuotaOptions, QuotaResult, SetGoal, SteerInput, TaskControlResult, TaskSnapshot, ThreadGoalResponse, UserMessageInput, WatchGoal,
+    Method, QuotaOptions, QuotaResult, SetGoal, SteerInput, StopBackground, StopBackgroundResult, TaskControlResult, TaskSnapshot, ThreadGoalResponse,
+    UserMessageInput, WatchGoal,
 };
 use tb_engine_kit::Env;
 use tb_engine_kit::engine_timeouts::ENGINE_DEFAULT_INACTIVITY_TIMEOUT_MS;
@@ -232,6 +233,7 @@ struct Adapter {
     active_sessions: RefCell<HashSet<String>>,
     pending_turns: RefCell<IndexMap<String, Rc<PendingTurn>>>,
     goal_watchers: RefCell<IndexMap<String, Rc<GoalWatcher>>>,
+    background_turns: RefCell<IndexMap<String, Rc<BackgroundTurn>>>,
     /// Native cancellation is session-scoped. Fence new foreground admissions
     /// across goal clear/cancel so a delayed cancel cannot hit a new user turn.
     goal_clears: RefCell<HashMap<String, Promise<Cleared>>>,
@@ -299,6 +301,7 @@ impl DeepSeekHarnessAdapter {
             active_sessions: RefCell::default(),
             pending_turns: RefCell::default(),
             goal_watchers: RefCell::default(),
+            background_turns: RefCell::default(),
             goal_clears: RefCell::default(),
             routing: RefCell::default(),
             event_seqs: RefCell::default(),
@@ -373,6 +376,10 @@ impl Adapter {
         self.goal_watchers.borrow().values().cloned().collect()
     }
 
+    fn background_turn(&self, session_id: &str) -> Option<Rc<BackgroundTurn>> {
+        self.background_turns.borrow().get(session_id).cloned()
+    }
+
     fn subagent(&self, child_id: &str) -> Option<Rc<Subagent>> {
         self.subagents.borrow().get(child_id).cloned()
     }
@@ -396,6 +403,7 @@ impl EngineAdapter for DeepSeekHarnessAdapter {
                 | Method::SteerActiveTurn
                 | Method::ListTasks
                 | Method::StopTask
+                | Method::StopBackgroundWork
                 | Method::ValidateExternalSession
                 | Method::ListExternalSessions
                 | Method::GetContextUsage
@@ -447,6 +455,10 @@ impl EngineAdapter for DeepSeekHarnessAdapter {
 
     async fn stop_task(&self, session_id: &str, task_id: &str, source_input_id: Option<&str>) -> Res<TaskControlResult> {
         Ok(self.0.stop_task(session_id, task_id, source_input_id).await)
+    }
+
+    async fn stop_background_work(&self, session_id: &str, input: StopBackground) -> Res<StopBackgroundResult> {
+        self.0.stop_background_work(session_id, input).await
     }
 
     async fn validate_external_session(&self, session_id: &str, workspace_override: Option<&str>) -> Res<Option<ExternalSession>> {

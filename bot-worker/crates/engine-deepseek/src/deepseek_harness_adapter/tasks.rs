@@ -1,12 +1,13 @@
 //! The task list of a conversation: its sub-agents and background jobs.
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::time::Duration;
 
-use tb_engine_api::{ControlOutcome, EngineTask, TaskControlResult, TaskSnapshot, TaskStatus};
+use tb_engine_api::{ControlOutcome, EngineTask, StopBackground, StopBackgroundResult, TaskControlResult, TaskSnapshot, TaskStatus};
 use tb_engine_kit::task_input::{bind_engine_task, task_event_input};
 use tb_js::json::ValueExt;
 use tb_js::string::head16;
-use tb_js::{json, re};
+use tb_js::{Res, json, re};
 
 use super::Adapter;
 use super::parse::Job;
@@ -15,6 +16,7 @@ use crate::clock::now_ms;
 use crate::deepseek_harness_protocol::RPC_ERROR;
 
 const MAX_TASKS: usize = 128;
+const BACKGROUND_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn job_key(job: &Job) -> String {
     format!("job:{}", job.id)
@@ -43,7 +45,8 @@ impl Adapter {
         }
         self.prune_ended_subagents(session_id, now_ms());
         let (running_subs, ended_subs): (Vec<_>, Vec<_>) = self.subagents_of(session_id).into_iter().partition(|sub| sub.is_running());
-        let (running_jobs, ended_jobs): (Vec<_>, Vec<_>) = self.jobs_of(session_id).into_iter().partition(|job| job.is_live());
+        let (running_jobs, ended_jobs): (Vec<_>, Vec<_>) =
+            self.jobs_of(session_id).into_iter().filter(|job| job.call_id.is_none()).partition(|job| job.is_live());
         // What still runs matters most; the newest of the rest fill the list.
         let mut room = MAX_TASKS;
         let running_subs = keep_last(running_subs, &mut room);
@@ -89,6 +92,7 @@ impl Adapter {
             let task = EngineTask {
                 id: self.task_token(session_id, &job_key(job)),
                 label: head16(&job.label, 500).to_owned(),
+                can_stop: job.is_live() && job.logged,
                 kind: if matches!(job.kind.as_str(), "shell" | "bash") { "shell" } else { "unknown" }.to_owned(),
                 started_at: Some(job.started_at),
                 updated_at: job.finished_at.unwrap_or(job.started_at),
@@ -111,6 +115,9 @@ impl Adapter {
         }
         let stale = control(ControlOutcome::Rejected, Some("stale"));
         let native_id = self.task_tokens.borrow().get(session_id).and_then(|tokens| tokens.by_token.get(task_id).cloned());
+        if let Some(job_id) = native_id.as_deref().and_then(|native_id| native_id.strip_prefix("job:")) {
+            return self.stop_job(session_id, job_id, source_input_id).await;
+        }
         let sub = native_id.and_then(|native_id| self.subagents_by_root.borrow().get(session_id)?.get(&native_id).cloned());
         let Some(sub) = sub.filter(|sub| sub.is_running()) else { return stale };
         if let Some(source) = source_input_id.filter(|source| !source.is_empty()) {
@@ -131,6 +138,39 @@ impl Adapter {
             Err(error) if error.is(RPC_ERROR) && re!("unauthorized|not running|already|closed|invalid", "i").test(error.message()) => stale,
             _ => control(ControlOutcome::Unknown, Some("uncertain")),
         }
+    }
+
+    async fn stop_job(&self, session_id: &str, job_id: &str, source_input_id: Option<&str>) -> TaskControlResult {
+        let stale = control(ControlOutcome::Rejected, Some("stale"));
+        let job = self.jobs.borrow().get(session_id).and_then(|jobs| jobs.get(job_id).cloned());
+        if !job.is_some_and(|job| job.logged && job.is_live()) {
+            return stale;
+        }
+        if let Some(source) = source_input_id.filter(|source| !source.is_empty()) {
+            let sender = self.job_owner(session_id, job_id).and_then(|owner| task_event_input(owner.on_engine_event.as_ref()));
+            if sender.as_deref() != Some(source) {
+                return stale;
+            }
+        }
+        match self.gateway().request("job.kill", json!({ "sessionId": session_id, "jobId": job_id }), None).await {
+            Ok(answer) if answer.str_prop("outcome") == Some("requested") => control(ControlOutcome::Accepted, None),
+            Ok(answer) if answer.str_prop("outcome") == Some("already-finished") => stale,
+            Err(error) if error.is(RPC_ERROR) && error.has_code("job/not-found") => stale,
+            _ => control(ControlOutcome::Unknown, Some("uncertain")),
+        }
+    }
+
+    /// Ends the Harness's own turn about a finished job. A running foreground
+    /// turn has its own Stop.
+    pub(super) async fn stop_background_work(&self, session_id: &str, input: StopBackground) -> Res<StopBackgroundResult> {
+        let _operation = self.use_harness();
+        let ended = |stopped| StopBackgroundResult { stopped, summary: None };
+        let Some(background) = self.background_turn(session_id).filter(|_| input.scope != Some("swarm") && !self.destroyed.get()) else {
+            return Ok(ended(false));
+        };
+        self.gateway().request("session.cancel", json!({ "sessionId": session_id }), None).await?;
+        let over = background.watcher.result.promise();
+        Ok(ended(tokio::time::timeout(BACKGROUND_STOP_TIMEOUT, over).await.is_ok()))
     }
 
     /// The App never sees a native id, only a name for it.

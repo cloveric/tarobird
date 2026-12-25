@@ -170,7 +170,7 @@ const approver = (handler: any, from: Record<string, unknown>) => handler && ((r
 });
 
 // --- adapter ---
-const KEPT = ["createSession", "sendUserMessage", "getAccountQuota", "steerActiveTurn", "supportsSessionSteering", "listTasks", "stopTask",
+const KEPT = ["createSession", "sendUserMessage", "getAccountQuota", "steerActiveTurn", "supportsSessionSteering", "listTasks", "stopTask", "stopBackgroundWork",
   "validateExternalSession", "listExternalSessions", "getContextUsage", "getThreadGoal", "setThreadGoal", "watchThreadGoal", "clearThreadGoal",
   "getHistoryPreview", "getHistoryState", "forkHistory", "destroy", "configureSession", "ensureGoalStateLoaded"];
 const ASKED: Record<string, (args: any[]) => unknown> = {

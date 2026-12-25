@@ -121,7 +121,7 @@ impl MessageContent {
     }
 }
 
-fn text_from_content(value: Option<&Value>) -> String {
+pub(super) fn text_from_content(value: Option<&Value>) -> String {
     if let Some(Value::String(text)) = value {
         return text.clone();
     }
@@ -261,22 +261,38 @@ pub(super) struct Job {
     pub detail: Option<String>,
     pub started_at: f64,
     pub finished_at: Option<f64>,
+    /// The session log reports this job. Such a Harness also takes `job/kill`.
+    pub logged: bool,
+    /// The tool call still waiting for this job. Until it returns, the job is
+    /// that call and no background work.
+    pub call_id: Option<String>,
 }
 
 impl Job {
     pub fn of(value: &Value) -> Option<Self> {
-        let status = value.str_prop("status")?;
+        Self::read(value, "id", value.str_prop("status")?)
+    }
+
+    /// `job/registered` or `job/settled` of the session log.
+    pub fn logged(data: &Value, registered: bool) -> Option<Self> {
+        let status = if registered { "running" } else { data.str_prop("status")? };
+        Some(Self { logged: true, ..Self::read(data, "jobId", status)? })
+    }
+
+    fn read(value: &Value, id: &str, status: &str) -> Option<Self> {
         if !["running", "stopping", "completed", "killed", "failed"].contains(&status) {
             return None;
         }
         Some(Self {
-            id: some_text(value, "id")?,
+            id: some_text(value, id)?,
             kind: some_text(value, "kind")?,
             label: some_text(value, "label")?,
             status: status.to_owned(),
             started_at: value.f64_prop("startedAt")?,
             detail: some_text(value, "detail"),
             finished_at: value.f64_prop("finishedAt"),
+            logged: false,
+            call_id: None,
         })
     }
 
