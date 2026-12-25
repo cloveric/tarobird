@@ -452,7 +452,8 @@ export class ProcessCodexAdapter implements CodexAdapter {
     try {
       return await appServer.getThreadGoal(sessionId, input);
     } finally {
-      appServer.destroy();
+      void appServer.destroy();
+      await appServer.childEnded();
     }
   }
 
@@ -465,7 +466,8 @@ export class ProcessCodexAdapter implements CodexAdapter {
     try {
       return await appServer.setThreadGoal(sessionId, input);
     } finally {
-      appServer.destroy();
+      void appServer.destroy();
+      await appServer.childEnded();
     }
   }
 
@@ -474,7 +476,8 @@ export class ProcessCodexAdapter implements CodexAdapter {
     try {
       return await appServer.clearThreadGoal(sessionId, input);
     } finally {
-      appServer.destroy();
+      void appServer.destroy();
+      await appServer.childEnded();
     }
   }
 
@@ -494,7 +497,8 @@ export class ProcessCodexAdapter implements CodexAdapter {
     try {
       return await appServer.watchThreadGoal(sessionId, input);
     } finally {
-      appServer.destroy();
+      void appServer.destroy();
+      await appServer.childEnded();
     }
   }
 

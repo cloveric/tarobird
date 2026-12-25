@@ -102,6 +102,16 @@ struct EngineOptions {
 /// Lives as long as one goal call and ends with it, however that ends.
 struct TemporaryAppServer(CodexAppServerAdapter);
 
+impl TemporaryAppServer {
+    /// Ends the app-server and waits until it is gone: it keeps the thread's writer lock until then, and the
+    /// `codex exec resume` that follows a goal check would be refused ("already has an active writer").
+    async fn closed<T>(self, result: Res<T>) -> Res<T> {
+        drop(self.0.shut_down(None, None));
+        self.0.child_ended().await;
+        result
+    }
+}
+
 impl Drop for TemporaryAppServer {
     fn drop(&mut self) {
         drop(self.0.shut_down(None, None));
@@ -454,11 +464,15 @@ impl EngineAdapter for ProcessCodexAdapter {
     }
 
     async fn get_thread_goal(&self, session_id: &str, workspace_override: Option<&str>) -> Res<ThreadGoalResponse> {
-        self.temporary_app_server(workspace_override).0.get_thread_goal(session_id, workspace_override).await
+        let server = self.temporary_app_server(workspace_override);
+        let result = server.0.get_thread_goal(session_id, workspace_override).await;
+        server.closed(result).await
     }
 
     async fn set_thread_goal(&self, session_id: &str, input: SetGoal) -> Res<ThreadGoalResponse> {
-        self.temporary_app_server(input.workspace_override.as_deref()).0.set_thread_goal(session_id, input).await
+        let server = self.temporary_app_server(input.workspace_override.as_deref());
+        let result = server.0.set_thread_goal(session_id, input).await;
+        server.closed(result).await
     }
 
     /// Goals require the app-server protocol; delegate to a temp app-server like the
@@ -467,11 +481,15 @@ impl EngineAdapter for ProcessCodexAdapter {
     /// this, the process/antigravity Codex runtimes had no watch_thread_goal at all, so
     /// /goal threw "Structured goal API is not available" before it could run.
     async fn watch_thread_goal(&self, session_id: &str, input: WatchGoal) -> Res<ThreadGoalResponse> {
-        self.temporary_app_server(input.workspace_override.as_deref()).0.watch_thread_goal(session_id, input).await
+        let server = self.temporary_app_server(input.workspace_override.as_deref());
+        let result = server.0.watch_thread_goal(session_id, input).await;
+        server.closed(result).await
     }
 
     async fn clear_thread_goal(&self, session_id: &str, input: ClearGoal) -> Res<(bool, Option<String>)> {
-        self.temporary_app_server(input.workspace_override.as_deref()).0.clear_thread_goal(session_id, input).await
+        let server = self.temporary_app_server(input.workspace_override.as_deref());
+        let result = server.0.clear_thread_goal(session_id, input).await;
+        server.closed(result).await
     }
 
     fn get_history_preview(&self, session_id: &str, _workspace_override: Option<&str>) -> Option<HistoryState> {

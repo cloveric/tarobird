@@ -385,6 +385,14 @@ impl CodexAppServerAdapter {
         });
     }
 
+    /// Waits for a child that `terminate_child` is ending; without one there is nothing to wait for.
+    pub(crate) async fn child_ended(&self) {
+        let ended = self.child_termination.borrow().clone();
+        if let Some(ended) = ended {
+            let _ = ended.await;
+        }
+    }
+
     pub(super) fn fail_all_pending(&self, error: JsError) {
         let ids: Vec<u64> = self.pending_requests.borrow().keys().copied().collect();
         for id in ids {

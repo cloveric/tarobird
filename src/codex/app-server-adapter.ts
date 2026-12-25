@@ -5028,6 +5028,9 @@ export class CodexAppServerAdapter implements CodexAdapter {
     return quotaReads;
   }
 
+  /** Waits for a child that `destroy` is ending. Codex keeps a thread's writer lock until then. */
+  async childEnded(): Promise<void> { await this.childTermination; }
+
   /**
    * destroy() fires when the child is presumed wedged; a bare SIGTERM to the
    * direct child leaves its descendants (shells, MCP servers) running while a
