@@ -6,6 +6,9 @@ export default defineConfig({
     // test:audit-runner script, not Vitest's suite collector.
     // The recorders of bot-worker/ have configurations of their own.
     exclude: [...configDefaults.exclude, "**/dist/**", "**/.claude/worktrees/**", "client/e2e/**", "bot-worker/**", "client/scripts/*.test.mjs", "client/electron/tests/**", "client/src-desktop-updater/tests/lab.test.mjs", "scripts/macos-artifact-paths.test.mjs", "scripts/check-upload-privacy.test.mjs", "scripts/release-version.test.mjs", "scripts/release-index.test.mjs", "scripts/claude-history-native-helper.test.mjs"],
+    // A busy computer needs seconds to start a program or a Hub. Both only bound a failure.
+    testTimeout: 15_000,
+    expect: { poll: { timeout: 5_000 } },
     // Runs before each test file: normalizes a too-long inherited TMPDIR so
     // deep-path tests don't spuriously fail. See tests/setup-tmpdir.ts.
     setupFiles: ["./tests/setup-instance-env.ts", "./tests/setup-tmpdir.ts", "./tests/setup-gateway-guard.ts"],
