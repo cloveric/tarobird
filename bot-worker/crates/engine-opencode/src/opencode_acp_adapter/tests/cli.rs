@@ -192,6 +192,40 @@ fn shows_permissions_and_forms_as_questions() {
 }
 
 #[test]
+fn lists_the_files_that_write_made_without_a_diff() {
+    run(async {
+        let bot = Bot::new("writes");
+        let adapter = bot.adapter();
+        let events = Events::default();
+        seed(&adapter, events.message("[WRITES]")).await;
+        // What the overwritten file contained is not known, so it has no lines.
+        let changes: Vec<_> = events.of("tool_result").iter().map(|event| event["changes"].clone()).collect();
+        let expected = [json!([{ "path": "/w/new.txt", "diff": "@@ -0,0 +1,1 @@\n+a" }]), json!([{ "path": "/w/old.txt", "diff": "" }])];
+        assert_eq!(changes, expected);
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn says_why_opencode_did_not_start() {
+    run(async {
+        let bot = Bot::new("start-failure");
+        for (switch, limit, reason, detail) in [
+            (("MOCK_START_FAILURE", "exit"), 20_000, "failed", "Error: EACCES: permission denied, mkdir '/srv/data/opencode'"),
+            (("MOCK_START_FAILURE", "refuse"), 20_000, "failed", "unable to open database file"),
+            (("MOCK_HANG_INITIALIZE", "1"), 1_000, "silent", "1"),
+        ] {
+            let adapter = bot.with(OpenCodeAcpAdapterOptions { child_env: bot.env(&[switch]), initialize_timeout_ms: Some(limit), ..bot.options() });
+            let error = refusal(&adapter, "ses_known", message("hi")).await;
+            adapter.destroy().await.unwrap();
+            let told = |key: &str| error.get_str(key).unwrap();
+            assert!(error.is(START_FAILED), "{error}");
+            assert_eq!((told("engineName").as_str(), told("reason").as_str(), told("detail").as_str()), ("OpenCode", reason, detail));
+        }
+    });
+}
+
+#[test]
 fn steers_cancels_and_keeps_the_usage_of_a_failed_turn() {
     run(async {
         let bot = Bot::new("steer");

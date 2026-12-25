@@ -431,6 +431,15 @@ rl.on("line", async (line) => {
       if (firstBlockText.startsWith("/forever")) {
         childStatus("ses_d", "endless", "running"); commandRuns.add(s.sessionId); endPrompt(); return;
       }
+      if (text.includes("[WRITES]")) {
+        for (const [call, verb, file, content] of [["w1", "Created", "new.txt", "a\n"], ["w2", "Wrote", "old.txt", "b\n"]]) {
+          const locations = [{ path: "/w/" + file }];
+          notifyUpdate({ sessionUpdate: "tool_call", toolCallId: call, name: "write", title: "write", kind: "edit", status: "pending", locations: [], rawInput: {} });
+          notifyUpdate({ sessionUpdate: "tool_call_update", toolCallId: call, status: "in_progress", title: "write", locations, rawInput: { path: "/w/" + file, content } });
+          notifyUpdate({ sessionUpdate: "tool_call_update", toolCallId: call, status: "completed", locations, content: [{ type: "content", content: { type: "text", text: verb + " file successfully: " + file } }], rawOutput: { metadata: { truncated: false } } });
+        }
+        say("written"); endPrompt(); return;
+      }
       if (text.includes("[SHOW_PROMPT]")) {
         say(JSON.stringify(params.prompt)); endPrompt(); return;
       }

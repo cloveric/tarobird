@@ -368,6 +368,24 @@ pub fn map_child_terminal_status(status: Option<&str>) -> Option<SubagentStatus>
     }
 }
 
+/// The files a finished tool call has changed, for the run's recorded changes.
+pub fn tool_changes(tool: &ToolState, output: Option<&str>) -> Vec<FileChange> {
+    let patch = |old: Option<&str>, new: &str| unified_patch_from_texts(old, new, RECORDED_DIFF_MAX_CHARS).filter(|patch| !patch.is_empty());
+    let changes = tool.diffs.iter().filter_map(|diff| Some(FileChange { path: diff.path.clone(), diff: patch(diff.old_text.as_deref(), &diff.new_text)? }));
+    let changes: Vec<FileChange> = changes.collect();
+    if !changes.is_empty() || tool.status != "completed" || tool.name != "write" {
+        return changes;
+    }
+    // OpenCode sends no diff for its `write`, it only says whether the file was there before.
+    let Some(written) = re!("^(Created|Wrote) file successfully: ").exec(output.unwrap_or_default()) else { return changes };
+    let of_input = |key: &str| tool.raw_input.as_ref().and_then(|input| input.str_prop(key));
+    let path = tool.location_path.as_deref().or_else(|| of_input("path").map(trim)).filter(|path| !path.is_empty());
+    let Some(path) = path else { return changes };
+    // What an overwritten file contained is not known: it is listed without its lines.
+    let content = of_input("content").filter(|_| written.at(1) == "Created");
+    vec![FileChange { path: path.to_owned(), diff: content.and_then(|content| patch(None, content)).unwrap_or_default() }]
+}
+
 /// The `tool_result` of a finished tool call, without its session.
 pub fn extract_tool_result_payload(id: &str, tool: &ToolState, update: &Value) -> ToolResult {
     let raw_output = update.prop("rawOutput").filter(|output| output.is_object());
@@ -375,15 +393,8 @@ pub fn extract_tool_result_payload(id: &str, tool: &ToolState, update: &Value) -
     let exit_code =
         metadata.and_then(|metadata| metadata.f64_prop("exit").or_else(|| metadata.f64_prop("exitCode"))).or_else(|| raw_output?.f64_prop("exitCode"));
     let truncated = [metadata, raw_output].iter().any(|part| part.is_some_and(|part| part.bool_prop("truncated") == Some(true)));
-    let changes: Vec<FileChange> = tool
-        .diffs
-        .iter()
-        .filter_map(|diff| {
-            let patch = unified_patch_from_texts(diff.old_text.as_deref(), &diff.new_text, RECORDED_DIFF_MAX_CHARS)?;
-            (!patch.is_empty()).then(|| FileChange { path: diff.path.clone(), diff: patch })
-        })
-        .collect();
     let output = tool.last_output.clone().or_else(|| raw_output?.str_prop("output").map(str::to_owned));
+    let changes = tool_changes(tool, output.as_deref());
     ToolResult {
         exit_code: exit_code.map(|code| code as i64),
         truncated,

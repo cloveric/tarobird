@@ -45,6 +45,7 @@ fn tool(state: &Value) -> ToolState {
         raw_input: state.get("rawInput").cloned(),
         status: state.str_prop("status").unwrap_or_default().to_owned(),
         last_output: state.str_prop("lastOutput").map(str::to_owned),
+        location_path: state.str_prop("locationPath").map(str::to_owned),
         diffs: diffs.collect(),
         ..ToolState::default()
     }

@@ -472,6 +472,15 @@ rl.on("line", async (line) => {
       if (firstBlockText.startsWith("/forever")) {
         childStatus("ses_d", "endless", "running"); commandRuns.add(s.sessionId); endPrompt(); return;
       }
+      if (text.includes("[WRITES]")) {
+        for (const [call, verb, file, content] of [["w1", "Created", "new.txt", "a\\n"], ["w2", "Wrote", "old.txt", "b\\n"]]) {
+          const locations = [{ path: "/w/" + file }];
+          notifyUpdate({ sessionUpdate: "tool_call", toolCallId: call, name: "write", title: "write", kind: "edit", status: "pending", locations: [], rawInput: {} });
+          notifyUpdate({ sessionUpdate: "tool_call_update", toolCallId: call, status: "in_progress", title: "write", locations, rawInput: { path: "/w/" + file, content } });
+          notifyUpdate({ sessionUpdate: "tool_call_update", toolCallId: call, status: "completed", locations, content: [{ type: "content", content: { type: "text", text: verb + " file successfully: " + file } }], rawOutput: { metadata: { truncated: false } } });
+        }
+        say("written"); endPrompt(); return;
+      }
       if (text.includes("[SHOW_PROMPT]")) {
         say(JSON.stringify(params.prompt)); endPrompt(); return;
       }
@@ -2251,6 +2260,37 @@ describe("OpenCodeAcpAdapter", () => {
     } finally {
       await adapter.destroy();
     }
+  });
+
+  it("lists the files that `write` made, for which OpenCode sends no diff", async () => {
+    const dir = await makeTempDir("oc-adapter-writes-");
+    const adapter = new OpenCodeAcpAdapter(await createMockOpenCodeCli(dir), { workspacePath: dir, mcpServers: [] });
+    try {
+      const events: EngineStreamEvent[] = [];
+      await adapter.sendUserMessage((await adapter.createSession(1)).sessionId, { text: "[WRITES]", onEngineEvent: (e) => { events.push(e); } });
+      // What the overwritten file contained is not known, so it has no lines.
+      expect(events.flatMap((e) => e.type === "tool_result" ? e.changes : [])).toEqual([
+        { path: "/w/new.txt", diff: "@@ -0,0 +1,1 @@\n+a" },
+        { path: "/w/old.txt", diff: "" },
+      ]);
+    } finally {
+      await adapter.destroy();
+    }
+  });
+
+  it("says why OpenCode did not start", async () => {
+    const dir = await makeTempDir("oc-adapter-start-failure-");
+    const cli = await createMockOpenCodeCli(dir);
+    const failure = async (env: NodeJS.ProcessEnv) => {
+      const adapter = new OpenCodeAcpAdapter(cli, { workspacePath: dir, mcpServers: [], initializeTimeoutMs: env.MOCK_HANG_INITIALIZE ? 1_000 : 20_000, childEnv: { ...process.env, ...env } });
+      const error = await adapter.sendUserMessage("ses_known", { text: "hi" }).then(() => undefined, (reason: unknown) => reason);
+      await adapter.destroy();
+      return renderCoreUserFacingError(error, "engine", "zh");
+    };
+    const failed = "错误：无法启动引擎，OpenCode 启动失败。请在主机上检查该程序后重试，原会话已保留。\n程序说明：";
+    expect(await failure({ MOCK_START_FAILURE: "exit" })).toBe(`${failed}\`Error: EACCES: permission denied, mkdir 'opencode'\``);
+    expect(await failure({ MOCK_START_FAILURE: "refuse" })).toBe(`${failed}\`unable to open database file\``);
+    expect(await failure({ MOCK_HANG_INITIALIZE: "1" })).toBe("错误：无法启动引擎，OpenCode 在 1 秒内没有应答。请在主机上检查该程序后重试，原会话已保留。");
   });
 
   it("counts what a session has cost once, whichever process reports it", async () => {

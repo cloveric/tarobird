@@ -45,7 +45,8 @@ import {
   unsupportedEngineEffortError,
 } from "../state/instance-config.js";
 import { resolveSearchMcpServerInvocation } from "../../deepseek-harness-plugin/src/search-mcp-server.js";
-import { RECORDED_DIFF_MAX_CHARS, unifiedPatchFromTexts } from "../core/recorded-diff.js";
+import { hostT } from "../locales/index.js";
+import { acpToolChanges, extractDiffsFromContent, extractLocationPath, extractTextFromContent, type CapturedAcpDiff } from "./acp-tool-content.js";
 import { AcpHistoryReplay } from "./acp-history-replay.js";
 import { createAcpReadable } from "./acp-jsonl-stream.js";
 import { acpExtraWorkspaces } from "./acp-extra-workspaces.js";
@@ -221,12 +222,6 @@ type OpenCodeSubagent = {
 
 type SelectOption = { value: string; name?: string };
 type ConfigSelect = { id: string; category?: string | null; currentValue?: string; options: SelectOption[] };
-
-type CapturedAcpDiff = {
-  path: string;
-  oldText?: string | null;
-  newText: string;
-};
 
 type ToolState = {
   id: string;
@@ -554,48 +549,6 @@ function historyRejection(error: unknown): NativeHistoryRejection {
   return "not_ready";
 }
 
-function extractTextFromContent(content: unknown): string {
-  if (!Array.isArray(content)) return "";
-  const parts: string[] = [];
-  for (const item of content) {
-    const rec = asRecord(item);
-    if (!rec) continue;
-    if (rec.type === "content") {
-      const inner = asRecord(rec.content);
-      if (inner?.type === "text" && typeof inner.text === "string") parts.push(inner.text);
-    } else if (rec.type === "text" && typeof rec.text === "string") {
-      parts.push(rec.text);
-    }
-  }
-  return parts.join("\n").trim();
-}
-
-function extractDiffsFromContent(content: unknown, fallbackPath?: string): CapturedAcpDiff[] {
-  if (!Array.isArray(content)) return [];
-  const diffs: CapturedAcpDiff[] = [];
-  for (const item of content) {
-    const rec = asRecord(item);
-    if (!rec || rec.type !== "diff") continue;
-    const diffPath = typeof rec.path === "string" && rec.path.trim() ? rec.path.trim() : fallbackPath;
-    if (!diffPath || typeof rec.newText !== "string") continue;
-    diffs.push({
-      path: diffPath,
-      oldText: typeof rec.oldText === "string" ? rec.oldText : rec.oldText === null ? null : undefined,
-      newText: rec.newText,
-    });
-  }
-  return diffs;
-}
-
-function extractLocationPath(locations: unknown): string | undefined {
-  if (!Array.isArray(locations)) return undefined;
-  for (const loc of locations) {
-    const rec = asRecord(loc);
-    if (rec && typeof rec.path === "string" && rec.path.trim()) return rec.path.trim();
-  }
-  return undefined;
-}
-
 function extractToolUsage(raw: unknown): AdapterUsage | undefined {
   const rec = asRecord(raw);
   if (!rec) return undefined;
@@ -821,18 +774,15 @@ function extractToolResultPayload(tool: ToolState, update: Record<string, unknow
         ? rawOutput.exitCode
         : undefined;
   const truncated = metadata?.truncated === true || rawOutput?.truncated === true ? true : undefined;
-  const changes = tool.diffs?.map((d) => ({
-    path: d.path,
-    diff: unifiedPatchFromTexts(d.oldText, d.newText, RECORDED_DIFF_MAX_CHARS) ?? "",
-  })).filter((c) => c.diff.length > 0);
   const output = tool.lastOutput ?? (typeof rawOutput?.output === "string" ? rawOutput.output : undefined);
+  const changes = acpToolChanges({ ...tool, output });
   const isError = tool.status === "failed" || (exitCode !== undefined && exitCode !== 0);
   return {
     ...(output !== undefined ? { output } : {}),
     isError,
     ...(exitCode !== undefined ? { exitCode } : {}),
     ...(truncated ? { truncated: true } : {}),
-    ...(changes && changes.length > 0 ? { changes } : {}),
+    ...(changes.length > 0 ? { changes } : {}),
   };
 }
 

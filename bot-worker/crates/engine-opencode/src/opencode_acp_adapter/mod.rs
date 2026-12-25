@@ -33,7 +33,7 @@ use self::types::{Subagent, SubagentStatus, Worker};
 
 mod control;
 mod goal_text;
-mod parse;
+pub(crate) mod parse;
 mod permission;
 mod side;
 mod start;
@@ -41,7 +41,7 @@ mod subagents;
 #[cfg(all(test, unix))]
 mod tests;
 mod turn;
-mod types;
+pub(crate) mod types;
 mod updates;
 
 pub use self::parse::{Permission, build_opencode_config_content, resolve_default_opencode_mcp_servers as resolve_default_open_code_mcp_servers};

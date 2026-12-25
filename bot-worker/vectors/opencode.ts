@@ -108,17 +108,21 @@ const launches = once(times(500, () => {
 const results = once(times(500, () => [{
   name: pick(["Bash", "read"]), title: pick([undefined, "bash", "Scope: Run  it", "Scope: ", "", long, "Other title"]), status: pick(["completed", "failed"]), lastOutput: pick([undefined, "shown", ""]),
   diffs: chance(40) ? times(1 + random(2), () => ({ path: pick(["a", "b c"]), oldText: pick([null, "", "old\nsame\n", "same\n"]), newText: pick(["new\nsame\n", "same\n", ""]) })) : undefined,
-}, chance(80) ? { rawOutput: output() } : {}])).map(([tool, update]) => [tool, update, oc.extractToolResultPayload(tool, update), oc.formatChildToolProgress(tool, "Scope")]);
+}, chance(80) ? { rawOutput: output() } : {}]).concat(times(150, () => [{
+  // OpenCode sends no diff for these.
+  name: pick(["write", "write", "write", "edit"]), status: pick(["completed", "completed", "completed", "failed"]), lastOutput: pick(["Created file successfully: a", "Wrote file successfully: a", "Created", undefined]),
+  locationPath: pick([undefined, "/w/a"]), rawInput: chance(8) ? pick(odd) : some({ path: ["/w/b", " ", 1], content: ["x\ny", "", 1] }, 85),
+}, chance(30) ? { rawOutput: { output: "Created file successfully: a" } } : {}]))).map(([tool, update]) => [tool, update, oc.extractToolResultPayload(tool, update), oc.formatChildToolProgress(tool, "Scope")]);
 
 // ---- The custom adapter's turn --------------------------------------------------
 const agent = custom.CustomAcpAdapter.prototype;
 const customUpdates = once(times(400, () => chance(4) ? pick(odd) : some({
   sessionUpdate: ["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "tool_call_update", "tool_call_update", "plan", 1], text: ["t", "", 1],
-  content: [list(block), list(block), { type: "text", text: "plain" }, { text: 1 }, "s", block()], title: ["Run", " Read ", " ", 1], toolCallId: ["t1", 5], status: ["completed", "failed", "in_progress", null],
-  rawInput: [{ a: 1 }, null, "x", 0], locations: [[{ path: "/a" }], null], rawOutput: ["out", "", { b: [1.0, null] }, null, 5],
+  content: [list(block), list(block), { type: "text", text: "plain" }, { text: 1 }, "s", block(), [{ type: "content", content: { type: "text", text: "Created file successfully: a" } }]], title: ["Run", " Read ", " ", "write", 1], toolCallId: ["t1", 5], status: ["completed", "failed", "in_progress", null],
+  rawInput: [{ a: 1 }, null, "x", 0, { path: "/w/b", content: "x\ny" }], locations: [[{ path: "/a" }], null], rawOutput: ["out", "", { b: [1.0, null] }, null, 5],
 }, 62))).map(update => {
   const events: unknown[] = [];
-  const turn = { text: "", onEngineEvent: (event: unknown) => { events.push(event); } };
+  const turn = { text: "", tools: new Map(), onEngineEvent: (event: unknown) => { events.push(event); } };
   agent.handleNotification.call({ activeTurns: new Map([["ses", turn]]) }, "session/update", { sessionId: "ses", update });
   return [update, turn.text, events];
 });
