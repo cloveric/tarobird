@@ -62,8 +62,7 @@ struct Prompt {
 
 impl Worker {
     pub fn merge_turn_usage(turn: &Turn, reported: Option<AdapterUsage>) -> Option<AdapterUsage> {
-        let cost = turn.latest_cost_usd.get().map(|cost| cost - turn.cost_baseline_usd.unwrap_or(0.0));
-        let cost_usd = cost.filter(|cost| cost.is_finite() && *cost > 0.0);
+        let cost_usd = turn.cost_usd.get().filter(|cost| *cost > 0.0);
         if reported.is_none() && cost_usd.is_none() {
             return None;
         }
@@ -409,7 +408,7 @@ impl OpenCodeAcpAdapter {
         input: &UserMessageInput,
         goal: Option<(GoalAction, Option<String>)>,
     ) -> Promise<AdapterResponse> {
-        let turn = Rc::new(Turn::new(input, worker.session_cost_usd.get(), goal));
+        let turn = Rc::new(Turn::new(input, goal));
         let response = turn.response.promise();
         worker.flush_wake();
         *worker.turn.borrow_mut() = Some(turn.clone());

@@ -431,6 +431,42 @@ fn shows_a_commands_answer_in_its_own_turn_and_stops_the_command() {
 }
 
 #[test]
+fn counts_what_a_session_has_cost_once_whichever_process_reports_it() {
+    run(async {
+        let bot = Bot::new("cost");
+        let costs = async |state: &str, id: Option<&str>, texts: &[&str]| {
+            let adapter = bot.with(OpenCodeAcpAdapterOptions { usage_state_path: Some(bot.dir.path(state)), ..bot.options() });
+            let mut id = match id {
+                Some(id) => id.to_owned(),
+                None => adapter.create_session(1).await.unwrap(),
+            };
+            let mut found = Vec::new();
+            for text in texts {
+                let answer = adapter.send_user_message(&id, message(text)).await.unwrap();
+                id = answer.session_id.unwrap();
+                let usage = answer.usage.unwrap();
+                assert_eq!((usage.input_tokens, usage.output_tokens), (10, 1));
+                found.push(usage.cost_usd);
+                if text.contains("[AFTER") {
+                    sleep(150).await;
+                }
+            }
+            adapter.destroy().await.unwrap();
+            (id, found)
+        };
+        let state = "opencode-session-usage.json";
+        // Work after a turn is counted with the next one.
+        let (id, found) = costs(state, None, &["[COST 0.25]", "[COST 0.375][AFTER 0.5]", "[COST 0.75]"]).await;
+        assert_eq!(found, [Some(0.25), Some(0.125), Some(0.375)]);
+        let (_, found) = costs(state, Some(&id), &["[COST 1]", "[COST 1]", "[COST 1.5]"]).await;
+        assert_eq!(found, [Some(0.25), None, Some(0.5)]);
+        // Nobody knows how much of a session without a record has been counted already.
+        let (_, found) = costs("other.json", Some(&id), &["[COST 1.75]", "[COST 2]"]).await;
+        assert_eq!(found, [None, Some(0.25)]);
+    });
+}
+
+#[test]
 fn prefers_resume_and_ignores_replayed_history_and_child_state() {
     run(async {
         let bot = Bot::new("replay");

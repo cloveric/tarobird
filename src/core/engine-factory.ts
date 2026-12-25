@@ -569,6 +569,7 @@ async function createAdapter(
     return new OpenCodeAcpAdapter(config.opencodeExecutable, {
       childEnv,
       configPath,
+      usageStatePath: path.join(config.stateDir, "opencode-session-usage.json"),
       workspacePath,
     });
   }

@@ -282,6 +282,7 @@ impl OpenCodeAcpAdapter {
             *worker.session_id.borrow_mut() = member(&created, "sessionId")?.and_then(Value::as_str).map(str::to_owned);
             worker.announce_session.set(true);
             worker.set_goal(None);
+            worker.fresh_cost_ledger.set(true);
             *worker.config_options.borrow_mut() = normalize_config_options(created.prop("configOptions"));
             Ok(())
         };

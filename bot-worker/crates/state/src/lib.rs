@@ -39,6 +39,7 @@ pub mod session_folder_grants;
 pub mod session_history_error;
 pub mod session_state_schema;
 pub mod session_store;
+pub mod session_usage;
 pub mod state_permissions;
 pub mod timeline_log;
 pub mod timeline_log_schema;

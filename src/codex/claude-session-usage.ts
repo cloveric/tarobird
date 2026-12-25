@@ -28,7 +28,7 @@ export interface ClaudeResultCost {
 
 function bounded<T>(operation: Promise<T>, timeoutMs: number): Promise<T> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("Claude session usage I/O timed out")), timeoutMs);
+    const timer = setTimeout(() => reject(new Error("Session usage I/O timed out")), timeoutMs);
     operation.then(value => { clearTimeout(timer); resolve(value); }, error => { clearTimeout(timer); reject(error); });
   });
 }
@@ -57,7 +57,7 @@ function applyResult(state: State, key: string, total: number, resultId: string 
 /**
  * Claude Code reports `total_cost_usd` as the session's cumulative ledger, and
  * `-r` restores that ledger in a new process (verified with Claude Code 2.1.307);
- * `usage` is per turn. Converts each foreground result into its own cost using a
+ * `usage` is per turn. OpenCode reports its session cost the same way. Converts each foreground result into its own cost using a
  * per native session and workspace baseline. Stores only hashed keys, totals,
  * result ids and timestamps.
  *
@@ -96,7 +96,7 @@ export class ClaudeSessionUsage {
     } catch (error) {
       if (!(error instanceof SyntaxError || error instanceof z.ZodError)) throw error;
       await this.store!.quarantineCurrentFile("corrupt");
-      this.warn("Claude session usage baselines were unreadable and have been set aside; affected costs are reported as unknown.");
+      this.warn("Session usage baselines were unreadable and have been set aside; affected costs are reported as unknown.");
       return emptyState();
     }
   }
@@ -126,7 +126,7 @@ export class ClaudeSessionUsage {
       return await bounded(transaction, this.ioTimeoutMs);
     } catch {
       abandoned = true;
-      this.warn("Claude session usage baselines could not be saved; affected costs are reported as unknown.");
+      this.warn("Session usage baselines could not be saved; affected costs are reported as unknown.");
       return { costUsd: undefined, baselineSaved: false };
     }
   }

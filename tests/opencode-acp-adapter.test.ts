@@ -784,6 +784,20 @@ rl.on("line", async (line) => {
         return;
       }
 
+      // What the session has cost: in this turn, or [AFTER] it.
+      const cost = /\\[COST ([\\d.]+)\\](\\[AFTER ([\\d.]+)\\])?/.exec(text);
+      if (cost) {
+        const report = (amount) => send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: s.sessionId, update: { sessionUpdate: "usage_update", used: 100, size: 200000, cost: { amount: Number(amount), currency: "USD" } } },
+        });
+        report(cost[1]);
+        send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 1 } } });
+        if (cost[3]) setTimeout(report, 50, cost[3]);
+        return;
+      }
+
       if (text.includes("[FAIL_WITH_USAGE]")) {
         send({
           jsonrpc: "2.0",
@@ -2185,6 +2199,35 @@ describe("OpenCodeAcpAdapter", () => {
     } finally {
       await adapter.destroy();
     }
+  });
+
+  it("counts what a session has cost once, whichever process reports it", async () => {
+    const dir = await makeTempDir("oc-adapter-cost-");
+    const cli = await createMockOpenCodeCli(dir);
+    const costs = async (usageStatePath: string, sessionId: string | undefined, texts: string[]) => {
+      const adapter = new OpenCodeAcpAdapter(cli, { workspacePath: dir, mcpServers: [], usageStatePath });
+      try {
+        let id = sessionId ?? (await adapter.createSession(1)).sessionId;
+        const found: Array<number | undefined> = [];
+        for (const text of texts) {
+          const answer = await adapter.sendUserMessage(id, { text });
+          id = answer.sessionId!;
+          expect(answer.usage).toMatchObject({ inputTokens: 10, outputTokens: 1 });
+          found.push(answer.usage!.costUsd);
+          if (text.includes("[AFTER")) await new Promise((r) => setTimeout(r, 150));
+        }
+        return { id, found };
+      } finally {
+        await adapter.destroy();
+      }
+    };
+    const state = path.join(dir, "opencode-session-usage.json");
+    // Work after a turn is counted with the next one.
+    const first = await costs(state, undefined, ["[COST 0.25]", "[COST 0.375][AFTER 0.5]", "[COST 0.75]"]);
+    expect(first.found).toEqual([0.25, 0.125, 0.375]);
+    expect((await costs(state, first.id, ["[COST 1]", "[COST 1]", "[COST 1.5]"])).found).toEqual([0.25, undefined, 0.5]);
+    // Nobody knows how much of a session without a record has been counted already.
+    expect((await costs(path.join(dir, "other.json"), first.id, ["[COST 1.75]", "[COST 2]"])).found).toEqual([undefined, 0.25]);
   });
 
   it("ends each subagent when OpenCode says that it has ended", async () => {

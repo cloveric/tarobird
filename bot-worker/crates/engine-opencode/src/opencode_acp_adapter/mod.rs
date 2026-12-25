@@ -24,6 +24,7 @@ use tb_js::string::{head16, trim};
 use tb_js::timer::{Timer, set_interval};
 use tb_js::{JsError, Promise, Res, Value, json};
 use tb_protocol::approval_mode::{ApprovalMode, resolve_approval_mode_for_engine};
+use tb_state::session_usage::ClaudeSessionUsage;
 
 use self::parse::{error_code, is_missing_session_error, resolve_default_opencode_mcp_servers};
 use self::side::SideProcess;
@@ -79,6 +80,8 @@ pub type KillProcessTreeFn = Rc<dyn Fn(Option<u32>, Option<u64>)>;
 pub struct OpenCodeAcpAdapterOptions {
     pub child_env: Option<Env>,
     pub config_path: Option<String>,
+    /// What each session had cost when it was last counted; in memory when absent.
+    pub usage_state_path: Option<String>,
     pub workspace_path: String,
     /// `McpServer[]`
     pub mcp_servers: Option<Vec<Value>>,
@@ -102,6 +105,9 @@ struct Inner {
     config_path: Option<String>,
     workspace_path: String,
     mcp_servers: Option<Vec<Value>>,
+    /// OpenCode counts like Claude Code: one amount that only rises, for the
+    /// whole session.
+    session_usage: ClaudeSessionUsage,
     spawn_fn: SpawnFn,
     kill_process_tree_fn: KillProcessTreeFn,
     initialize_timeout_ms: u64,
@@ -173,6 +179,7 @@ impl OpenCodeAcpAdapter {
             config_path: options.config_path,
             workspace_path: options.workspace_path,
             mcp_servers: options.mcp_servers,
+            session_usage: ClaudeSessionUsage::new(options.usage_state_path.as_deref()),
             spawn_fn: options.spawn_fn.unwrap_or_else(spawn_engine_fn),
             kill_process_tree_fn: options.kill_process_tree_fn.unwrap_or(default_kill),
             initialize_timeout_ms: options.initialize_timeout_ms.unwrap_or(DEFAULT_INITIALIZE_TIMEOUT_MS),

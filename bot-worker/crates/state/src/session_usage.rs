@@ -6,11 +6,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tb_js::promise::Chain;
 use tb_js::string::{len16, to_fixed};
-use tb_js::{Res, Value, hash, json, path, schema, z};
-use tb_state::file_mutex::{FileMutexOptions, with_file_mutex};
-use tb_state::json_store::JsonStore;
+use tb_js::{Res, Value, hash, json, path, schema, time, z};
 
-use crate::clock;
+use crate::file_mutex::{FileMutexOptions, with_file_mutex};
+use crate::json_store::JsonStore;
 
 const MAX_ENTRIES: usize = 512;
 const MAX_RESULT_IDS: usize = 32;
@@ -81,7 +80,7 @@ fn apply_result(state: &mut State, key: &str, total: f64, result_id: Option<&str
         let extra = result_ids.len().saturating_sub(MAX_RESULT_IDS);
         result_ids.drain(..extra);
     }
-    state.entries.push(Entry { key: key.to_owned(), total_cost_usd: lower.unwrap_or(total), result_ids, updated_at: clock::now_ms() as f64 });
+    state.entries.push(Entry { key: key.to_owned(), total_cost_usd: lower.unwrap_or(total), result_ids, updated_at: time::now_ms() as f64 });
     let extra = state.entries.len().saturating_sub(MAX_ENTRIES);
     state.entries.drain(..extra);
     let cost = previous.filter(|_| lower.is_none()).and_then(|previous| to_fixed(total - previous, 12).parse().ok());
@@ -106,7 +105,7 @@ struct Inner {
 
 /// Claude Code reports `total_cost_usd` as the session's cumulative ledger, and
 /// `-r` restores that ledger in a new process (verified with Claude Code 2.1.307);
-/// `usage` is per turn. Converts each foreground result into its own cost using a
+/// `usage` is per turn. OpenCode reports its session cost the same way. Converts each foreground result into its own cost using a
 /// per native session and workspace baseline. Stores only hashed keys, totals,
 /// result ids and timestamps.
 ///
@@ -173,7 +172,7 @@ impl ClaudeSessionUsage {
             Ok(Ok(cost)) => cost,
             _ => {
                 abandoned.set(true);
-                self.0.warn("Claude session usage baselines could not be saved; affected costs are reported as unknown.");
+                self.0.warn("Session usage baselines could not be saved; affected costs are reported as unknown.");
                 ClaudeResultCost::UNKNOWN
             }
         }
@@ -197,7 +196,7 @@ impl Inner {
         match store.read(State::EMPTY).await {
             Err(error) if error.is("SyntaxError") || error.is("ZodError") => {
                 store.quarantine_current_file("corrupt").await?;
-                self.warn("Claude session usage baselines were unreadable and have been set aside; affected costs are reported as unknown.");
+                self.warn("Session usage baselines were unreadable and have been set aside; affected costs are reported as unknown.");
                 Ok(State::EMPTY)
             }
             result => result,

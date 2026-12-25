@@ -48,6 +48,7 @@ import { RECORDED_DIFF_MAX_CHARS, unifiedPatchFromTexts } from "../core/recorded
 import { AcpHistoryReplay } from "./acp-history-replay.js";
 import { createAcpReadable } from "./acp-jsonl-stream.js";
 import { acpExtraWorkspaces } from "./acp-extra-workspaces.js";
+import { ClaudeSessionUsage } from "./claude-session-usage.js";
 import {
   EngineIncompleteResponseError,
   EngineSteeringRejectedError,
@@ -120,6 +121,8 @@ export type SpawnOpenCodeAcp = (command: string, args: string[], options: SpawnO
 export type OpenCodeAcpAdapterOptions = {
   childEnv?: NodeJS.ProcessEnv;
   configPath?: string;
+  /** What each session had cost when it was last counted; in memory when absent. */
+  usageStatePath?: string;
   workspacePath: string;
   mcpServers?: McpServer[];
   spawnFn?: SpawnOpenCodeAcp;
@@ -241,8 +244,7 @@ type Turn = {
   worker: Worker;
   text: string;
   usage: AdapterUsage | undefined;
-  costBaselineUsd: number | undefined;
-  latestCostUsd: number | undefined;
+  costUsd: number | undefined;
   toolSeen: boolean;
   lastParentMessageId?: string;
   locale?: CodexUserMessageInput["locale"];
@@ -296,7 +298,8 @@ type Worker = {
   pendingSubagentTools: Map<string, PendingSubagentTool>;
   pendingPermissions: number;
   contextUsage?: { used: number; size: number };
-  sessionCostUsd?: number;
+  /** The session began in this process, so its cost counts from zero until a baseline is saved. */
+  freshCostLedger: boolean;
   stderrTail: string;
   lastActivityAt: number;
   removed: boolean;
@@ -847,6 +850,8 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
   private readonly configPath?: string;
   private readonly workspacePath: string;
   private readonly mcpServers?: McpServer[];
+  /** OpenCode counts like Claude Code: one amount that only rises, for the whole session. */
+  private readonly sessionUsage: ClaudeSessionUsage;
   private readonly spawnFn: SpawnOpenCodeAcp;
   private readonly killProcessTreeFn: (pid: number | undefined, options?: { graceMs: number }) => void;
   private readonly initializeTimeoutMs: number;
@@ -876,6 +881,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     this.configPath = options.configPath;
     this.workspacePath = options.workspacePath;
     this.mcpServers = options.mcpServers;
+    this.sessionUsage = new ClaudeSessionUsage(options.usageStatePath);
     this.spawnFn = options.spawnFn ?? ((cmd, args, opts) => spawnEngine(cmd, args, opts) as unknown as OpenCodeAcpChildProcess);
     this.killProcessTreeFn = options.killProcessTreeFn ?? ((pid, opts) => killProcessTree(pid, opts));
     this.initializeTimeoutMs = options.initializeTimeoutMs ?? DEFAULT_INITIALIZE_TIMEOUT_MS;
@@ -1374,6 +1380,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       subagentByParentToolId: new Map(),
       pendingSubagentTools: new Map(),
       pendingPermissions: 0,
+      freshCostLedger: false,
       stderrTail: "",
       lastActivityAt: Date.now(),
       removed: false,
@@ -1441,6 +1448,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
         worker.sessionId = created.sessionId;
         worker.announceSession = true;
         worker.goal = null;
+        worker.freshCostLedger = true;
         worker.configOptions = normalizeConfigOptions((created as { configOptions?: unknown }).configOptions);
       } else {
         const supportsResume = Boolean(initialized.agentCapabilities?.sessionCapabilities?.resume);
@@ -1511,6 +1519,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
             worker.sessionId = created.sessionId;
             worker.announceSession = true;
             worker.goal = null;
+            worker.freshCostLedger = true;
             worker.configOptions = normalizeConfigOptions((created as { configOptions?: unknown }).configOptions);
           } else {
             throw loadError;
@@ -1875,8 +1884,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
         worker,
         text: "",
         usage: undefined,
-        costBaselineUsd: worker.sessionCostUsd,
-        latestCostUsd: worker.sessionCostUsd,
+        costUsd: undefined,
         toolSeen: false,
         locale: input.locale,
         onProgress: input.onProgress,
@@ -2053,16 +2061,12 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
   }
 
   private mergeTurnUsage(turn: Turn, reported: AdapterUsage | undefined): AdapterUsage | undefined {
-    const costDelta = turn.latestCostUsd !== undefined
-      ? Math.max(0, turn.latestCostUsd - (turn.costBaselineUsd ?? 0))
-      : undefined;
-    const validCost = costDelta !== undefined && Number.isFinite(costDelta) && costDelta > 0 ? costDelta : undefined;
-    if (!reported && validCost === undefined) return undefined;
+    if (!reported && !turn.costUsd) return undefined;
     return {
       inputTokens: reported?.inputTokens ?? 0,
       outputTokens: reported?.outputTokens ?? 0,
       ...(reported?.cachedTokens ? { cachedTokens: reported.cachedTokens } : {}),
-      ...(validCost !== undefined ? { costUsd: validCost } : {}),
+      ...(turn.costUsd ? { costUsd: turn.costUsd } : {}),
     };
   }
 
@@ -3085,10 +3089,15 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
     }
     const cost = asRecord(update.cost);
     const amount = typeof cost?.amount === "number" && Number.isFinite(cost.amount) ? cost.amount : undefined;
-    if (amount !== undefined && amount >= 0) {
-      worker.sessionCostUsd = amount;
-      if (turn) turn.latestCostUsd = amount;
-    }
+    const sessionId = worker.sessionId;
+    if (!turn || !sessionId || amount === undefined) return;
+    // The amount is what the whole session has cost, in every process it ever had.
+    // What work between two turns has cost comes with the next turn.
+    turn.eventChain = turn.eventChain.then(async () => {
+      const recorded = await this.sessionUsage.recordResult({ sessionId, totalCostUsd: amount, freshLedger: worker.freshCostLedger });
+      if (recorded.baselineSaved) worker.freshCostLedger = false;
+      if (recorded.costUsd !== undefined) turn.costUsd = (turn.costUsd ?? 0) + recorded.costUsd;
+    });
   }
 
   private handleToolUpdate(worker: Worker, turn: Turn, update: Record<string, unknown>): void {

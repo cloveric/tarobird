@@ -322,7 +322,13 @@ async fn create_adapter(env: &Env, config: &AppConfig, config_path: &str) -> Res
         })),
         Engine::Opencode => Rc::new(OpenCodeAcpAdapter::new(
             &config.opencode_executable,
-            OpenCodeAcpAdapterOptions { child_env: Some(child_env), config_path, workspace_path, ..Default::default() },
+            OpenCodeAcpAdapterOptions {
+                child_env: Some(child_env),
+                config_path,
+                usage_state_path: Some(join(&[state_dir, "opencode-session-usage.json"])),
+                workspace_path,
+                ..Default::default()
+            },
         )),
         Engine::CustomAcp => {
             let agent = custom_agent(env, state_dir, runtime.custom_agent_id.as_deref())?;

@@ -268,8 +268,7 @@ pub struct ToolState {
 pub struct Turn {
     pub text: RefCell<String>,
     pub usage: RefCell<Option<AdapterUsage>>,
-    pub cost_baseline_usd: Option<f64>,
-    pub latest_cost_usd: Cell<Option<f64>>,
+    pub cost_usd: Cell<Option<f64>>,
     pub tool_seen: Cell<bool>,
     pub last_parent_message_id: RefCell<Option<String>>,
     pub locale: Option<Locale>,
@@ -295,13 +294,12 @@ pub struct Turn {
 }
 
 impl Turn {
-    pub fn new(input: &UserMessageInput, cost: Option<f64>, goal: Option<(GoalAction, Option<String>)>) -> Self {
+    pub fn new(input: &UserMessageInput, goal: Option<(GoalAction, Option<String>)>) -> Self {
         let (goal_action, goal_objective) = goal.unzip();
         Self {
             text: RefCell::default(),
             usage: RefCell::default(),
-            cost_baseline_usd: cost,
-            latest_cost_usd: Cell::new(cost),
+            cost_usd: Cell::new(None),
             tool_seen: Cell::new(false),
             last_parent_message_id: RefCell::default(),
             locale: input.locale,
@@ -369,7 +367,9 @@ pub struct Worker {
     pub pending_permissions: Cell<u32>,
     /// `(used, size)`
     pub context_usage: Cell<Option<(u64, u64)>>,
-    pub session_cost_usd: Cell<Option<f64>>,
+    /// The session began in this process, so its cost counts from zero until a
+    /// baseline is saved.
+    pub fresh_cost_ledger: Cell<bool>,
     pub stderr_tail: RefCell<TextTail>,
     pub last_activity_at: Rc<Cell<i64>>,
     pub removed: Cell<bool>,
@@ -409,7 +409,7 @@ impl Worker {
             pending_subagent_tools: RefCell::default(),
             pending_permissions: Cell::new(0),
             context_usage: Cell::new(None),
-            session_cost_usd: Cell::new(None),
+            fresh_cost_ledger: Cell::new(false),
             stderr_tail: RefCell::new(TextTail::new(super::MAX_STDERR_TAIL_CHARS)),
             last_activity_at: Rc::new(Cell::new(tb_js::time::now_ms())),
             removed: Cell::new(false),

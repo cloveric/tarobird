@@ -746,6 +746,20 @@ rl.on("line", async (line) => {
         return;
       }
 
+      // What the session has cost: in this turn, or [AFTER] it.
+      const cost = /\[COST ([\d.]+)\](\[AFTER ([\d.]+)\])?/.exec(text);
+      if (cost) {
+        const report = (amount) => send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: s.sessionId, update: { sessionUpdate: "usage_update", used: 100, size: 200000, cost: { amount: Number(amount), currency: "USD" } } },
+        });
+        report(cost[1]);
+        send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 1 } } });
+        if (cost[3]) setTimeout(report, 50, cost[3]);
+        return;
+      }
+
       if (text.includes("[FAIL_WITH_USAGE]")) {
         send({
           jsonrpc: "2.0",
