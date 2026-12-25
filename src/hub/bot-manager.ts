@@ -51,7 +51,7 @@ import { appendServiceLifecycleEventSync } from "../runtime/service-lifecycle-lo
 import { GatewayReceipts } from "../gateway/receipts.js";
 import { drainCancelledSchema, drainStatusReceiptSchema, manualRestartCapabilitySchema, manualRestartReceiptSchema, restartQueuedSchema, workerCliBindingSchema, workerCliNotReadySchema, type DrainBlocker, type ManualRestartReceipt, type ManualRestartRequest } from "../gateway/control.js";
 import type { BotRestartStatus } from "../client-protocol/bot-restart.js";
-import { chosenWorker, findNativeWorker, isTransientSpawnError, NATIVE_WORKER_LOCKED, NATIVE_WORKER_UNSUPPORTED, startWorker } from "./worker-process.js";
+import { bringsNativeWorker, chosenWorker, findNativeWorker, isTransientSpawnError, NATIVE_WORKER_LOCKED, NATIVE_WORKER_UNSUPPORTED, startWorker } from "./worker-process.js";
 
 export { createBotSchema, type CreateBotInput, type BotCatalog } from "../client-protocol/bots.js";
 type Managed = { bot_id: string; owner_id: string; request_id: string; specification_json: string };
@@ -163,6 +163,7 @@ export class BotManager {
   private nativeFailures = new Map<string, number[]>();
   /** Bots this Hub moved back to the Node worker; forgotten when the Hub restarts. */
   private nativeRefused = new Set<string>();
+  private nativeMissing = new Set<string>();
   private restartTasks = new Set<Promise<RestartResult>>();
   private readonly cliWatcher: EngineCliWatcher;
   private readonly cliWatchEnabled: boolean;
@@ -651,7 +652,14 @@ export class BotManager {
   /** The native worker for this Bot, or undefined for the Node worker. */
   private nativeWorkerFor(botId: string, env: NodeJS.ProcessEnv): string | undefined {
     if (this.options.nativeWorker === null || this.nativeRefused.has(botId) || chosenWorker(this.directory, botId, env) !== "native") return;
-    return this.options.nativeWorker ?? findNativeWorker(this.options.entrypoint, env);
+    const found = this.options.nativeWorker ?? findNativeWorker(this.options.entrypoint, env);
+    // A program that was removed or lost its permission. It is looked for again
+    // at the next start; the note is written once.
+    if (found) this.nativeMissing.delete(botId);
+    else if (!this.nativeMissing.has(botId) && bringsNativeWorker(this.options.entrypoint, env)) {
+      this.nativeMissing.add(botId); this.noteFallback(botId, null, "missing");
+    }
+    return found;
   }
   /** Moves a Bot back to the Node worker when the native one declines it or
    * keeps failing. The old process has exited and released the instance lock,
@@ -667,6 +675,9 @@ export class BotManager {
   }
   private refuseNative(botId: string, code: number | null, reason: "unsupported" | "failures"): void {
     this.nativeRefused.add(botId); this.nativeFailures.delete(botId);
+    this.noteFallback(botId, code, reason);
+  }
+  private noteFallback(botId: string, code: number | null, reason: "unsupported" | "failures" | "missing"): void {
     void this.store.audit("bot.worker_fallback", null, { botId, exitCode: code ?? -1, reason }).catch(() => undefined);
   }
   private launch(botId: string): ChildProcess | undefined {

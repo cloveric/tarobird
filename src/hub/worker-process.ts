@@ -1,5 +1,5 @@
 import { fork, spawn, type ChildProcess } from "node:child_process";
-import { accessSync, constants, readFileSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
@@ -49,17 +49,20 @@ export function nativeWorkerName(platform: NodeJS.Platform = process.platform): 
 /** The packaged worker lies beside the compiled Hub. `TAROBOT_WORKER_BINARY`
  * points a development Hub at a local build. */
 export function findNativeWorker(entrypoint: string, env: NodeJS.ProcessEnv): string | undefined {
+  const file = nativeWorkerPath(entrypoint, env);
+  try {
+    if (!statSync(file).isFile()) return undefined;
+    accessSync(file, process.platform === "win32" ? constants.R_OK : constants.X_OK);
+    return file;
+  } catch { return undefined; }
+}
+/** Whether this installation is meant to have a native worker. The package for
+ * the command line and a checkout have none; that is no fault worth a note. */
+export const bringsNativeWorker = (entrypoint: string, env: NodeJS.ProcessEnv): boolean =>
+  Boolean(env.TAROBOT_WORKER_BINARY?.trim()) || existsSync(path.dirname(nativeWorkerPath(entrypoint, env)));
+function nativeWorkerPath(entrypoint: string, env: NodeJS.ProcessEnv): string {
   const override = env.TAROBOT_WORKER_BINARY?.trim();
-  const candidates = override
-    ? [path.resolve(override)]
-    : [path.resolve(path.dirname(entrypoint), "..", "native", `${process.platform}-${process.arch}`, nativeWorkerName())];
-  return candidates.find(file => {
-    try {
-      if (!statSync(file).isFile()) return false;
-      accessSync(file, process.platform === "win32" ? constants.R_OK : constants.X_OK);
-      return true;
-    } catch { return false; }
-  });
+  return override ? path.resolve(override) : path.resolve(path.dirname(entrypoint), "..", "native", `${process.platform}-${process.arch}`, nativeWorkerName());
 }
 
 /** Gives a program that is not Node the parent side of `fork()`'s channel:

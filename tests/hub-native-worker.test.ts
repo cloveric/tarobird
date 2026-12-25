@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BotManager } from "../src/hub/bot-manager.js";
 import { HubServer } from "../src/hub/server.js";
-import { chosenWorker, findNativeWorker, nativeWorkerName, startWorker } from "../src/hub/worker-process.js";
+import { bringsNativeWorker, chosenWorker, findNativeWorker, nativeWorkerName, startWorker } from "../src/hub/worker-process.js";
 
 const native = path.resolve("tests/fixtures/native-worker.mjs"), node = path.resolve("tests/fixtures/managed-bot-worker.mjs");
 let root: string;
@@ -28,9 +28,10 @@ describe("choice of the Bot worker", () => {
   });
   it("finds a packaged worker for this computer and ignores a missing one", async () => {
     const entrypoint = path.join(root, "dist", "src", "index.js");
-    expect(findNativeWorker(entrypoint, {})).toBeUndefined();
+    expect([findNativeWorker(entrypoint, {}), bringsNativeWorker(entrypoint, {})]).toEqual([undefined, false]);
     const directory = path.join(root, "dist", "native", `${process.platform}-${process.arch}`);
     await mkdir(directory, { recursive: true });
+    expect([findNativeWorker(entrypoint, {}), bringsNativeWorker(entrypoint, {})]).toEqual([undefined, true]);
     const file = path.join(directory, nativeWorkerName());
     await writeFile(file, ""); await chmod(file, 0o755);
     expect(findNativeWorker(entrypoint, {})).toBe(file);
@@ -112,6 +113,21 @@ describe.skipIf(process.platform === "win32")("Bots on the native worker", () =>
     await vi.waitFor(() => expect(off.childPids().get(bot.id)).toBeGreaterThan(0), 10_000);
     expect(await starts(bot.id)).toEqual([]);
   });
+  it("notes once that the native program is gone and uses it again when it is back", async () => {
+    const file = path.join(root, "worker"), bots = manager = new BotManager(hub.store, root, { entrypoint: node, cliWatch: { enabled: false },
+      env: { PATH: process.env.PATH, CODEX_EXECUTABLE: process.execPath, HOME: root, USERPROFILE: root, TAROBOT_MODEL_DISCOVERY: "0", TAROBOT_WORKER_BINARY: file } }, () => hub.instanceUrl, async () => {});
+    const notes = async () => { await hub.store.flushAudit(); return hub.store.db.all<{ detail_json: string }>("SELECT detail_json FROM audit_log WHERE kind='bot.worker_fallback'"); };
+    const bot = await bots.create("owner", spec);
+    await vi.waitFor(async () => expect(await online()).toBe(true), 10_000);
+    const pid = bots.childPids().get(bot.id);
+    expect(await bots.restart(bot.id, "restart_missing")).toMatchObject({ ok: true });
+    await vi.waitFor(() => { expect(bots.childPids().get(bot.id)).toBeGreaterThan(0); expect(bots.childPids().get(bot.id)).not.toBe(pid); }, 10_000);
+    expect((await notes()).map(row => JSON.parse(row.detail_json))).toEqual([{ botId: bot.id, exitCode: -1, reason: "missing" }]);
+    await vi.waitFor(async () => expect(await online()).toBe(true), 10_000);
+    await symlink(native, file);
+    expect(await bots.restart(bot.id, "restart_back")).toMatchObject({ ok: true });
+    await vi.waitFor(async () => expect(await starts(bot.id)).toEqual([bots.childPids().get(bot.id)]), 10_000);
+  }, 40_000);
   // Linux gives such a file to a shell, whose end counts like that of a worker.
   it.skipIf(process.platform === "linux")("starts the Node worker for a damaged native one, which spawn() refuses by throwing", async () => {
     const damaged = path.join(root, "damaged"); await writeFile(damaged, ""); await chmod(damaged, 0o755);
