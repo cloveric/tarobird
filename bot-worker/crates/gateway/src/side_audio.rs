@@ -59,6 +59,7 @@ pub async fn transcribe_side_audio(input: SideAudioInput<'_>) -> Res<Vec<SideAtt
             state_dir: Some(state_dir.clone()),
             reuse: None,
             abort_signal: Some(signal.clone()),
+            answers_failure: false,
         };
         let block = match transcribe(file.path.clone(), options).await {
             Ok(transcript) => format_bridge_media_transcript(&reference.name, &transcript),

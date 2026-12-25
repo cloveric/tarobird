@@ -35,7 +35,9 @@ impl Progress {
         if !is_generated_voice_filename(&self.file_name) {
             elements.push(json!({ "tag": "div", "text": { "tag": "plain_text", "content": self.file_name } }));
         }
-        elements.push(json!({ "tag": "markdown", "content": body }));
+        if !body.is_empty() {
+            elements.push(json!({ "tag": "markdown", "content": body }));
+        }
         Card::from(json!({
             "schema": "2.0",
             "appTranscription": { "version": 1, "active": active, "at": self.started_at },
@@ -152,13 +154,13 @@ impl Transcriber {
 
     async fn transcribe(&self, file: String, options: &TranscribeOptions, progress: &Progress, stopped: &mut bool) -> Res<String> {
         let (locale, signal) = (progress.locale, options.abort_signal.as_ref());
-        let retry = || host_t!(locale, "请检查录音内容后重试。");
+        let explained = |reason: String| if options.answers_failure { String::new() } else { reason };
+        let silent = || (host_t!(locale, "未识别到语音"), explained(host_t!(locale, "请检查录音内容后重试。")));
         let attempt = async {
             check(signal)?;
             let text = (self.transcribe)(file, options.clone()).await?;
             check(signal)?;
-            let title = if trim(&text).is_empty() { host_t!(locale, "未识别到语音") } else { host_t!(locale, "音频转写完成") };
-            let body = if text.is_empty() { retry() } else { progress.excerpt(&text) };
+            let (title, body) = if trim(&text).is_empty() { silent() } else { (host_t!(locale, "音频转写完成"), progress.excerpt(&text)) };
             progress.update(&title, &body).await?;
             Ok::<_, JsError>(text)
         };
@@ -169,9 +171,9 @@ impl Transcriber {
         };
         let partial = partial_media_transcription(&error);
         let aborted = signal.is_some_and(AbortSignal::is_aborted);
-        let failure = |reason| render_core_audio_transcription_failure(locale, reason);
+        let failure = |reason| explained(render_core_audio_transcription_failure(locale, reason));
         let (title, body) = if !aborted && is_no_local_speech_error(&error) {
-            (host_t!(locale, "未识别到语音"), retry())
+            silent()
         } else {
             let title = match partial {
                 _ if aborted => host_t!(locale, "已停止转写"),
@@ -208,5 +210,89 @@ pub(crate) fn cloud_failure(reason: Option<Value>) -> TranscriptionFailure {
         Some("empty") => TranscriptionFailure::Empty,
         Some("audio") => TranscriptionFailure::Audio,
         _ => TranscriptionFailure::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use async_trait::async_trait;
+    use tb_core_api::MessageId;
+    use tb_media::message_normalizer::ChatMode;
+    use tb_media::shared_local_asr::no_local_speech_error;
+    use tb_media::voice::missing_speech_converter_error;
+
+    use super::*;
+
+    /// Keeps the latest state of the status card.
+    #[derive(Default)]
+    struct App(RefCell<Vec<String>>);
+
+    impl App {
+        fn show(&self, card: &Card) {
+            let elements = card.body["body"]["elements"].as_array().unwrap();
+            *self.0.borrow_mut() =
+                elements.iter().map(|element| element["content"].as_str().or(element["text"]["content"].as_str()).unwrap().to_owned()).collect();
+        }
+    }
+
+    #[async_trait(?Send)]
+    impl CoreChannel for App {
+        async fn send(&self, _to: &str, input: SendInput, _options: SendOptions) -> Res<MessageId> {
+            let SendInput::Card(card) = input else { panic!("not a card") };
+            self.show(&card);
+            Ok("msg_card".to_owned())
+        }
+        async fn update_card(&self, _message_id: &str, card: Card, _run_plan_refresh: bool) -> Res {
+            self.show(&card);
+            Ok(())
+        }
+        async fn recall_message(&self, _message_id: &str) -> Res {
+            unreachable!()
+        }
+        async fn add_reaction(&self, _message_id: &str, _emoji_type: &str) -> Res<String> {
+            unreachable!()
+        }
+        async fn remove_reaction(&self, _message_id: &str, _reaction_id: &str) -> Res {
+            unreachable!()
+        }
+        async fn remove_reaction_by_emoji(&self, _message_id: &str, _emoji_type: &str) -> Res<bool> {
+            unreachable!()
+        }
+        async fn get_chat_mode(&self, _chat_id: &str) -> Res<ChatMode> {
+            unreachable!()
+        }
+        async fn download_resource(&self, _file_key: &str) -> Res<bytes::Bytes> {
+            unreachable!()
+        }
+    }
+
+    /// What the status card says in the end.
+    async fn card_of(result: fn() -> Res<String>, answers_failure: bool) -> Vec<String> {
+        let app = Rc::new(App::default());
+        let transcribe: TranscribeMedia = Rc::new(move |_, _| Box::pin(std::future::ready(result())));
+        let runtime = media_runtime(&ServiceRuntime::new(None), app.clone(), "/nowhere", "gw_chat", "msg_voice", transcribe);
+        let options = TranscribeOptions { answers_failure, ..TranscribeOptions::default() };
+        let _ = (runtime.transcribe_media.unwrap())("/files/voice.webm".to_owned(), options).await;
+        app.0.take()
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_card_leaves_the_reason_to_a_reply_that_follows() {
+        let kept = "原录音仍保留在对话中。";
+        let cases: [(fn() -> Res<String>, &str, Option<&str>, &str); 4] = [
+            (|| Err(no_local_speech_error()), "**未识别到语音**", None, "请检查录音内容后重试。"),
+            (|| Ok("  ".to_owned()), "**未识别到语音**", None, "请检查录音内容后重试。"),
+            (|| Err(missing_speech_converter_error()), "**转写未完成**", None, "Bot 所在主机缺少 ffmpeg"),
+            (|| Err(JsError::new("asr down")), "**转写未完成**", Some(kept), kept),
+        ];
+        for (result, title, body, alone) in cases {
+            let expected: Vec<&str> = [title, "voice.webm"].into_iter().chain(body).collect();
+            assert_eq!(card_of(result, true).await, expected);
+            let card = card_of(result, false).await;
+            assert!(card.len() == 3 && card[0] == title && card[2].starts_with(alone), "{card:?}");
+        }
+        assert_eq!(card_of(|| Ok("你好".to_owned()), true).await, ["**音频转写完成**", "voice.webm", "你好"]);
     }
 }

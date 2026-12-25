@@ -36,7 +36,7 @@ use crate::video_input::{DURATION_ARGS, duration};
 use crate::voice_policy::VoiceMode;
 use tb_engine_kit::env::Env;
 
-fn missing_speech_converter_error() -> JsError {
+pub fn missing_speech_converter_error() -> JsError {
     JsError::class(&["MissingSpeechConverterError"], "Local voice transcription requires ffmpeg on this host")
 }
 pub fn is_missing_speech_converter_error(error: &JsError) -> bool {
