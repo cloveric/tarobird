@@ -1,0 +1,39 @@
+[package]
+name = "tb-engine-antigravity"
+description = "The Antigravity engine of the native Bot worker: `agy acp` and the older print mode"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "tb_engine_antigravity"
+
+[[test]]
+name = "adapter_scenarios"
+harness = false
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+futures-util.workspace = true
+indexmap.workspace = true
+reqwest = { workspace = true, features = ["rustls-no-provider"] }
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tb-config.workspace = true
+tb-engine-api.workspace = true
+tb-engine-kit.workspace = true
+tb-js.workspace = true
+tb-locale.workspace = true
+tb-protocol.workspace = true
+tb-state.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+libc.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

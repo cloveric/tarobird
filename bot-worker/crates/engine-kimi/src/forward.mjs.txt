@@ -1,0 +1,26 @@
+const url = process.env.@URL_ENV@;
+const token = process.env.@TOKEN_ENV@;
+if (!url || !token) process.exit(0);
+
+const chunks = [];
+let total = 0;
+for await (const chunk of process.stdin) {
+  const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+  total += bytes.length;
+  if (total > @LIMIT@) process.exit(0);
+  chunks.push(bytes);
+}
+
+try {
+  await fetch(url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-tarocub-kimi-hook-token": token,
+    },
+    body: Buffer.concat(chunks),
+    signal: AbortSignal.timeout(3000),
+  });
+} catch {
+  // Observer hooks must never block or fail a Kimi turn when TaroCub exits.
+}

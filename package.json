@@ -37,6 +37,8 @@
   },
   "scripts": {
     "build": "node scripts/build-standalone.mjs",
+    "bot-worker:record": "node scripts/record-bot-worker-vectors.mjs",
+    "bot-worker:test": "node scripts/test-bot-worker.mjs",
     "desktop:build": "node client/scripts/electron-build.mjs",
     "desktop:linux": "node client/scripts/linux-build.mjs",
     "desktop:linux:arm64": "node client/scripts/linux-build.mjs --arch arm64",

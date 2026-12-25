@@ -1,0 +1,1 @@
+pub const CORE_APPROVAL_TIMEOUT_MS: u64 = 29 * 60 * 1000;

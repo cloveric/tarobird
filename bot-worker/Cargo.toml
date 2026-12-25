@@ -1,0 +1,97 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+rust-version = "1.98"
+publish = false
+
+[workspace.dependencies]
+tb-gateway = { path = "crates/gateway" }
+tb-engine-pi = { path = "crates/engine-pi" }
+tb-engine-opencode = { path = "crates/engine-opencode" }
+tb-engine-omp = { path = "crates/engine-omp" }
+tb-engine-kimi = { path = "crates/engine-kimi" }
+tb-engine-deepseek = { path = "crates/engine-deepseek" }
+tb-engine-codex = { path = "crates/engine-codex" }
+tb-engine-claude = { path = "crates/engine-claude" }
+tb-engine-antigravity = { path = "crates/engine-antigravity" }
+tb-delivery = { path = "crates/delivery" }
+tb-config = { path = "crates/config" }
+tb-cards = { path = "crates/cards" }
+tb-bus = { path = "crates/bus" }
+tb-board = { path = "crates/board" }
+tb-core = { path = "crates/core" }
+tb-core-api = { path = "crates/core-api" }
+tb-engine-api = { path = "crates/engine-api" }
+tb-engine-kit = { path = "crates/engine-kit" }
+tb-js = { path = "crates/js" }
+tb-locale = { path = "crates/locale" }
+tb-media = { path = "crates/media" }
+tb-protocol = { path = "crates/protocol" }
+tb-runtime = { path = "crates/runtime" }
+tb-state = { path = "crates/state" }
+async-trait = "0.1"
+base64 = "0.23.1"
+bytes = "1.12.1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono-tz = "0.10"
+encoding_rs = "0.8.44"
+flate2 = "1.1.11"
+futures-util = { version = "0.3.34", features = ["sink"] }
+getrandom = "0.4.3"
+hmac = "0.13"
+htmlize = { version = "1.1.0", default-features = false, features = ["unescape"] }
+iana-time-zone = "0.1.65"
+indexmap = "2"
+libc = "0.2.192"
+oxc_allocator = "0.164.0"
+oxc_ast = "0.164.0"
+oxc_ast_visit = "0.164.0"
+oxc_parser = "0.164.0"
+oxc_semantic = "0.164.0"
+oxc_span = "0.164.0"
+pdf-extract = { version = "0.12.1", default-features = false }
+regress = "0.11"
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "stream"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "=0.7.1"
+ryu-js = "1"
+saphyr-parser = "0.4.1"
+serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde_json = { version = "1.0.157", features = ["preserve_order", "float_roundtrip", "unbounded_depth"] }
+sha2 = "0.11.1"
+tokio = { version = "1.54.1", features = ["sync", "rt", "time", "macros", "process", "io-util", "io-std", "fs", "net", "signal"] }
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
+unicode-normalization = "0.1"
+unicode-segmentation = "1"
+url = "2.5.9"
+uuid = { version = "1.29.2", features = ["v4"] }
+windows-sys = "0.61.2"
+
+[workspace.lints.cargo]
+unused_dependencies = "warn"
+unused_workspace_dependencies = "warn"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "unwind"
+
+[profile.dev]
+debug = "line-tables-only"
+
+# Optimised like a release, but quick to build again: for measurements.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+strip = false
+debug = "line-tables-only"

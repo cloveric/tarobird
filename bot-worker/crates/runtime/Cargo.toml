@@ -1,0 +1,33 @@
+[package]
+name = "tb-runtime"
+description = "One engine with its sessions, locks, recovery and access rules"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tb-config.workspace = true
+async-trait.workspace = true
+indexmap.workspace = true
+serde_json.workspace = true
+tb-board.workspace = true
+tb-core-api.workspace = true
+tb-engine-api.workspace = true
+tb-engine-kit.workspace = true
+tb-js.workspace = true
+tb-locale.workspace = true
+tb-media.workspace = true
+tb-protocol.workspace = true
+tb-state.workspace = true
+tokio.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

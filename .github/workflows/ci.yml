@@ -101,3 +101,35 @@ jobs:
         env:
           TAROBOT_UPDATER_LAB_BIN: ${{ runner.temp }}/updater-lab-target.noindex/debug/tarobot-desktop-updater
           TAROBOT_UPDATER_LAB_ROOT: /tmp/tarobot-desktop-ci.noindex/updater-lab.noindex
+  bot-worker:
+    # Records what the TypeScript worker answers, then replays it in Rust.
+    # Scripted engines and synthetic data only.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bot-worker -> target
+      - run: npm ci
+      - name: Bundled license texts match Cargo.lock
+        run: node scripts/bot-worker-licenses.mjs check
+      - name: Record the TypeScript worker
+        run: npm run bot-worker:record
+      - name: The compiled message table matches src/locales
+        run: git diff --exit-code -- bot-worker/crates
+      - run: cargo fmt --manifest-path bot-worker/Cargo.toml --all --check
+      - run: cargo clippy --manifest-path bot-worker/Cargo.toml --workspace --all-targets --locked -- -D warnings
+      - run: npm run bot-worker:test -- --no-fail-fast

@@ -1,0 +1,59 @@
+// Builds the native Bot worker for one desktop target and puts it where the
+// Hub looks for it: <output>/dist/native/<platform>-<arch>/tarobot-worker.
+import { execFileSync } from 'node:child_process';
+import { chmod, cp, mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import { stripMacBinary } from '../client/scripts/macos-macho-linkedit.mjs';
+import { macosBuildEnvironment } from './macos-artifact-paths.mjs';
+import { assertDarwinArch, assertLinuxArch, assertWindowsX64 } from './prepare-desktop-pty.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const BOT_WORKER_TARGETS = Object.freeze({
+  'darwin-arm64': 'aarch64-apple-darwin',
+  'darwin-x64': 'x86_64-apple-darwin',
+  'win32-x64': 'x86_64-pc-windows-msvc',
+  'linux-x64': 'x86_64-unknown-linux-gnu',
+  'linux-arm64': 'aarch64-unknown-linux-gnu',
+});
+
+export function botWorkerBuildPlan({ platform, arch, hostPlatform = process.platform }) {
+  const triple = BOT_WORKER_TARGETS[`${platform}-${arch}`];
+  if (!triple) throw new Error(`Unsupported Bot worker target: ${platform}-${arch}`);
+  const name = platform === 'win32' ? 'tarobot-worker.exe' : 'tarobot-worker';
+  return {
+    platform, arch, triple, name,
+    relative: path.posix.join('dist/native', `${platform}-${arch}`, name),
+    args: [...(platform === 'win32' && hostPlatform !== 'win32' ? ['xwin'] : []), 'build', '--manifest-path', 'bot-worker/Cargo.toml', '-p', 'tb-worker', '--bin', 'tarobot-worker', '--release', '--locked', '--target', triple],
+    env: platform === 'darwin'
+      // Apple's strip replaces rustc's, whose string table some dyld refuse (#15).
+      ? { CARGO_PROFILE_RELEASE_STRIP: 'false', MACOSX_DEPLOYMENT_TARGET: '13.0' }
+      // A fresh Windows has no Visual C++ runtime.
+      : platform === 'win32' ? { CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static' } : {},
+  };
+}
+
+export async function buildBotWorker({ platform = process.platform, arch = process.arch, output, env = process.env }) {
+  const plan = botWorkerBuildPlan({ platform, arch });
+  const buildEnv = { ...macosBuildEnvironment(root, env), ...plan.env };
+  execFileSync(env.CARGO || 'cargo', plan.args, { cwd: root, stdio: 'inherit', shell: false, env: buildEnv });
+  const target = buildEnv.CARGO_TARGET_DIR ? path.resolve(root, buildEnv.CARGO_TARGET_DIR) : path.join(root, 'bot-worker/target');
+  const file = path.join(output, plan.relative);
+  await mkdir(path.dirname(file), { recursive: true });
+  await cp(path.join(target, plan.triple, 'release', plan.name), file);
+  if (platform === 'win32') await assertWindowsX64(file);
+  else {
+    await chmod(file, 0o755);
+    if (platform === 'linux') await assertLinuxArch(file, arch);
+    else { stripMacBinary(file); await assertDarwinArch(file, arch); }
+  }
+  if (platform === process.platform && arch === process.arch) execFileSync(file, ['--version'], { stdio: 'inherit' });
+  return { file, relative: plan.relative };
+}
+
+if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+  const { values } = parseArgs({ options: { platform: { type: 'string', default: process.platform }, arch: { type: 'string', default: process.arch }, output: { type: 'string', default: root } } });
+  const { file } = await buildBotWorker({ platform: values.platform, arch: values.arch, output: path.resolve(values.output) });
+  console.log(`Native Bot worker ready: ${file}`);
+}

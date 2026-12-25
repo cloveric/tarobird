@@ -1,0 +1,3 @@
+# An optional callback, as the option objects have by the dozen, already counts
+# 300 of the usual 250. A type past this limit does need a name.
+type-complexity-threshold = 500

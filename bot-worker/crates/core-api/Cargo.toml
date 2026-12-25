@@ -1,0 +1,20 @@
+[package]
+name = "tb-core-api"
+description = "Interfaces between the App connection, the core and the engine bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+indexmap.workspace = true
+tb-engine-api.workspace = true
+tb-js.workspace = true
+tb-media.workspace = true
+tb-protocol.workspace = true

@@ -1,0 +1,6 @@
+/target/
+# Recorded from the TypeScript sources by `npm run bot-worker:record`.
+/vectors/*.json
+/vectors/*.jsonl
+# Input of cards-run.ts: the events and texts of the tests in tests/.
+!/vectors/cards-cases.json

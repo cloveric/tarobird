@@ -1,0 +1,350 @@
+//! `usage.json`: tokens and cost of one Bot, in total and per day and month.
+//! The budget limit reads it, so a damaged file is never reset to zero.
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+use tb_js::{JsError, Map, Promise, Res, Value, warn};
+
+use crate::file_mutex::{FileMutexOptions, with_file_mutex};
+use crate::files::{self, join};
+use crate::json_store::{JsonStore, typed, validated};
+use crate::usage_state_schema::usage_record_schema;
+
+/// Counters are JavaScript numbers. Fields are in their order on disk.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageTotals {
+    pub total_input_tokens: f64,
+    pub total_output_tokens: f64,
+    pub total_cached_tokens: f64,
+    pub total_cost_usd: f64,
+    pub request_count: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unmetered_request_count: Option<f64>,
+    pub last_updated_at: String,
+}
+
+/// One day or one month.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UsageBucket {
+    #[serde(flatten)]
+    pub totals: UsageTotals,
+    /// Keys a newer version may have added.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UsageRecord {
+    #[serde(flatten)]
+    pub totals: UsageTotals,
+    /// Buckets by `YYYY-MM-DD`; read one with [`usage_bucket`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily: Option<Map<String, Value>>,
+    /// Buckets by `YYYY-MM`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monthly: Option<Map<String, Value>>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+pub fn usage_bucket(buckets: Option<&Map<String, Value>>, key: &str) -> Option<UsageBucket> {
+    typed(buckets?.get(key)?.clone())
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TurnUsage {
+    pub input_tokens: f64,
+    pub output_tokens: f64,
+    pub cached_tokens: Option<f64>,
+    pub cost_usd: Option<f64>,
+}
+
+impl UsageTotals {
+    /// `None` is a finished turn whose engine reported no token counts.
+    fn add(&mut self, turn: Option<TurnUsage>, timestamp: &str) {
+        match turn {
+            Some(turn) => {
+                self.total_input_tokens += turn.input_tokens;
+                self.total_output_tokens += turn.output_tokens;
+                self.total_cached_tokens += turn.cached_tokens.unwrap_or(0.0);
+                let cost = self.total_cost_usd + turn.cost_usd.unwrap_or(0.0);
+                // `Number(cost.toFixed(12))`
+                self.total_cost_usd = tb_js::string::to_fixed(cost, 12).parse().unwrap_or(f64::NAN);
+                self.request_count += 1.0;
+            }
+            None => self.unmetered_request_count = Some(self.unmetered_request_count.unwrap_or(0.0) + 1.0),
+        }
+        self.last_updated_at = timestamp.to_owned();
+    }
+}
+
+fn add_to_bucket(buckets: &mut Option<Map<String, Value>>, key: &str, turn: Option<TurnUsage>, timestamp: &str) -> Res {
+    let mut bucket = usage_bucket(buckets.as_ref(), key).unwrap_or_default();
+    bucket.totals.add(turn, timestamp);
+    buckets.get_or_insert_default().insert(key.to_owned(), serde_json::to_value(bucket)?);
+    Ok(())
+}
+
+const INVALID: &str = "invalid usage state";
+
+fn parse_usage_record(value: Value) -> Res<UsageRecord> {
+    validated(usage_record_schema, INVALID)(value)
+}
+
+/// Test for it with `error.is("UsageStateCorruptError")`.
+fn corrupt_error(file_path: &str, cause: JsError) -> JsError {
+    JsError::class(&["UsageStateCorruptError"], format!("Usage state is corrupt and no valid last-good backup is available: {file_path}")).with_cause(cause)
+}
+
+/// Corrupt content can be recovered from; a failed read must be tried again.
+fn is_repairable(error: &JsError) -> bool {
+    error.is("SyntaxError") || error.message() == INVALID
+}
+
+thread_local!(static PENDING_WRITES: RefCell<HashMap<String, Promise<()>>> = RefCell::default());
+
+#[derive(Clone)]
+pub struct UsageStore {
+    store: JsonStore<UsageRecord>,
+    backup: JsonStore<UsageRecord>,
+}
+
+impl UsageStore {
+    pub fn new(state_dir: &str) -> Self {
+        Self {
+            store: JsonStore::new(join(state_dir, "usage.json"), parse_usage_record),
+            backup: JsonStore::new(join(state_dir, "usage.last-good.json"), parse_usage_record),
+        }
+    }
+
+    pub async fn load(&self) -> Res<UsageRecord> {
+        let store = self.clone();
+        with_file_mutex(self.store.file_path(), move || async move { store.load_unlocked().await }, FileMutexOptions::default()).await
+    }
+
+    async fn load_unlocked(&self) -> Res<UsageRecord> {
+        let error = match self.store.read(UsageRecord::default()).await {
+            Err(error) if is_repairable(&error) => error,
+            // A passing read error keeps the intact file for the next attempt.
+            other => return other,
+        };
+        // Never reset a corrupt budget ledger to zero: that silently re-opens
+        // spend. Recover from the last-good snapshot when possible; otherwise
+        // keep the corrupt file in place and fail closed on every request.
+        let recover = async {
+            let recovered = parse_usage_record(tb_js::json::parse(&files::read_text(self.backup.file_path()).await?)?)?;
+            warn!("Corrupt {}; restoring the last-good usage snapshot: {}", self.store.file_path(), error.message());
+            self.store.quarantine_current_file("corrupt").await?;
+            self.store.write(&recovered).await?;
+            Ok(recovered)
+        };
+        recover.await.map_err(|error| corrupt_error(self.store.file_path(), error))
+    }
+
+    /// Adds a turn now.
+    pub fn record(&self, turn: TurnUsage) -> Promise<()> {
+        self.record_at(turn, tb_js::time::now_ms())
+    }
+
+    pub fn record_at(&self, turn: TurnUsage, now_ms: i64) -> Promise<()> {
+        self.add(Some(turn), now_ms)
+    }
+
+    /// Counts a finished turn whose engine reported no token counts.
+    pub fn record_unmetered(&self) -> Promise<()> {
+        self.record_unmetered_at(tb_js::time::now_ms())
+    }
+
+    pub fn record_unmetered_at(&self, now_ms: i64) -> Promise<()> {
+        self.add(None, now_ms)
+    }
+
+    fn add(&self, turn: Option<TurnUsage>, now_ms: i64) -> Promise<()> {
+        let store = self.clone();
+        let task = move || async move {
+            let mut current = store.load_unlocked().await?;
+            let timestamp = tb_js::time::iso(now_ms);
+            current.totals.add(turn, &timestamp);
+            add_to_bucket(&mut current.daily, &timestamp[..10], turn, &timestamp)?;
+            add_to_bucket(&mut current.monthly, &timestamp[..7], turn, &timestamp)?;
+            let validated = parse_usage_record(serde_json::to_value(current)?)?;
+            store.store.write(&validated).await?;
+            store.backup.write(&validated).await
+        };
+        let path = self.store.file_path().to_owned();
+        enqueue(path.clone(), async move { with_file_mutex(&path, task, FileMutexOptions::default()).await })
+    }
+}
+
+/// Writes to one ledger run in call order across all stores of this process.
+fn enqueue(path: String, work: impl Future<Output = Res> + 'static) -> Promise<()> {
+    let previous = PENDING_WRITES.with_borrow(|pending| pending.get(&path).cloned());
+    let run = Promise::start(async move {
+        if let Some(previous) = previous {
+            let _ = previous.await;
+        }
+        work.await
+    });
+    PENDING_WRITES.with_borrow_mut(|pending| pending.insert(path.clone(), run.clone()));
+    let tail = run.clone();
+    Promise::start(async move {
+        let result = run.await;
+        // A finished Bot must not retain its state directory forever. Only retire
+        // our own tail: another instance may already have appended a new write.
+        PENDING_WRITES.with_borrow_mut(|pending| {
+            if pending.get(&path).is_some_and(|current| current.same(&tail)) {
+                pending.remove(&path);
+            }
+        });
+        result
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::Op;
+    use crate::testing::{Gate, list, local, sleep, temp};
+    use tb_js::json;
+
+    fn turn(input: f64, output: f64, cost: Option<f64>) -> TurnUsage {
+        TurnUsage { input_tokens: input, output_tokens: output, cached_tokens: None, cost_usd: cost }
+    }
+    fn pending(path: &str) -> Option<Promise<()>> {
+        PENDING_WRITES.with_borrow(|pending| pending.get(path).cloned())
+    }
+
+    #[test]
+    fn retires_settled_queues_without_dropping_later_writes() {
+        local(async {
+            let root = temp("usage-queue");
+            let path = root.join("usage.json");
+            let store = UsageStore::new(root.path());
+            let first = store.record(turn(1.0, 2.0, None));
+            let second = UsageStore::new(root.path()).record_unmetered();
+            let last = pending(&path).unwrap();
+            first.await.unwrap();
+            assert!(pending(&path).unwrap().same(&last));
+            second.await.unwrap();
+            assert!(pending(&path).is_none());
+            assert_eq!(store.record(turn(f64::NAN, 1.0, None)).await.unwrap_err().message(), "invalid usage state");
+            assert!(pending(&path).is_none());
+            UsageStore::new(root.path()).record(turn(3.0, 4.0, None)).await.unwrap();
+            assert!(pending(&path).is_none());
+            let totals = store.load().await.unwrap().totals;
+            assert_eq!(
+                (totals.total_input_tokens, totals.total_output_tokens, totals.request_count, totals.unmetered_request_count),
+                (4.0, 6.0, 2.0, Some(1.0))
+            );
+        });
+    }
+
+    #[test]
+    fn defaults_and_fails_closed_without_a_backup() {
+        local(async {
+            let root = temp("usage-closed");
+            let store = UsageStore::new(root.path());
+            assert_eq!(store.load().await.unwrap(), UsageRecord::default());
+            for text in [
+                "null\n",
+                r#"{"totalInputTokens":11.5,"totalOutputTokens":7,"totalCachedTokens":2,"totalCostUsd":0.25,"requestCount":1,"lastUpdatedAt":"2026-04-17T00:00:00.000Z"}"#,
+            ] {
+                std::fs::write(root.join("usage.json"), text).unwrap();
+                for _ in 0..2 {
+                    let error = store.load().await.unwrap_err();
+                    assert!(
+                        error.is("UsageStateCorruptError")
+                            && error.message().starts_with("Usage state is corrupt")
+                            && error.cause().unwrap().has_code("ENOENT")
+                    );
+                }
+                assert!(list(root.path()).contains(&"usage.json".to_owned()));
+            }
+        });
+    }
+
+    #[test]
+    fn restores_a_corrupt_ledger_from_the_last_good_snapshot() {
+        local(async {
+            let root = temp("usage-restore");
+            let store = UsageStore::new(root.path());
+            store.record(turn(10.0, 2.0, Some(0.25))).await.unwrap();
+            std::fs::write(root.join("usage.json"), "{bad json\n").unwrap();
+            let totals = store.load().await.unwrap().totals;
+            assert_eq!((totals.total_input_tokens, totals.total_output_tokens, totals.total_cost_usd, totals.request_count), (10.0, 2.0, 0.25, 1.0));
+            assert!(list(root.path()).iter().any(|name| name.starts_with("usage.json.corrupt.") && name.ends_with(".bak")));
+        });
+    }
+
+    #[test]
+    fn keeps_usage_recorded_during_corruption_recovery() {
+        local(async {
+            let root = temp("usage-race");
+            let store = UsageStore::new(root.path());
+            store.record(turn(10.0, 1.0, Some(0.1))).await.unwrap();
+            std::fs::write(root.join("usage.json"), "{broken").unwrap();
+            let path = root.join("usage.json");
+            let gate = Gate::new(Op::Rename, move |from| from == path);
+            let load = Promise::start({
+                let store = store.clone();
+                async move { store.load().await }
+            });
+            gate.reached().await;
+            let record = store.record(turn(5.0, 1.0, Some(0.05)));
+            sleep(50).await;
+            gate.open();
+            load.await.unwrap();
+            record.await.unwrap();
+            let totals = store.load().await.unwrap().totals;
+            assert_eq!((totals.total_input_tokens, totals.request_count, totals.total_cost_usd), (15.0, 2.0, 0.15));
+        });
+    }
+
+    #[test]
+    fn serializes_separate_instances_and_survives_invalid_turns() {
+        local(async {
+            let root = temp("usage-many");
+            let (a, b) = (UsageStore::new(root.path()), UsageStore::new(root.path()));
+            let writes = [a.record(turn(10.0, 1.0, Some(0.1))), b.record(turn(20.0, 2.0, Some(0.2))), a.record(turn(30.0, 3.0, Some(0.3)))];
+            for write in writes {
+                write.await.unwrap();
+            }
+            a.record(turn(f64::NAN, 1.0, Some(0.1))).await.unwrap_err();
+            let totals = a.load().await.unwrap().totals;
+            assert_eq!((totals.total_input_tokens, totals.total_output_tokens, totals.request_count, totals.total_cost_usd), (60.0, 6.0, 3.0, 0.6));
+        });
+    }
+
+    #[test]
+    fn records_buckets_and_keeps_unknown_fields() {
+        local(async {
+            let root = temp("usage-buckets");
+            let store = UsageStore::new(root.path());
+            let at = |text| tb_js::time::parse(text).unwrap();
+            let cached =
+                |input, output, cached, cost| TurnUsage { input_tokens: input, output_tokens: output, cached_tokens: Some(cached), cost_usd: Some(cost) };
+            store.record_at(cached(100.0, 40.0, 20.0, 0.01), at("2026-04-29T10:00:00.000Z")).await.unwrap();
+            store.record_at(cached(50.0, 10.0, 5.0, 0.02), at("2026-05-01T00:00:00.000Z")).await.unwrap();
+            store.record_unmetered_at(at("2026-05-26T08:00:00.000Z")).await.unwrap();
+            let record = store.load().await.unwrap();
+            assert_eq!(record.daily.as_ref().unwrap().keys().collect::<Vec<_>>(), ["2026-04-29", "2026-05-01", "2026-05-26"]);
+            let april = usage_bucket(record.monthly.as_ref(), "2026-04").unwrap().totals;
+            assert_eq!((april.total_input_tokens, april.total_cached_tokens, april.total_cost_usd, april.request_count), (100.0, 20.0, 0.01, 1.0));
+            let quiet = usage_bucket(record.daily.as_ref(), "2026-05-26").unwrap().totals;
+            assert_eq!((quiet.request_count, quiet.unmetered_request_count), (0.0, Some(1.0)));
+            // A newer version's fields survive another write of ours.
+            let path = root.join("usage.json");
+            let mut stored = tb_js::json::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            stored["future"] = json!({ "a": 1 });
+            stored["monthly"]["2026-05"]["note"] = json!("x");
+            std::fs::write(&path, stored.to_string()).unwrap();
+            store.record_at(turn(1.0, 1.0, None), at("2026-05-27T08:00:00.000Z")).await.unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(text, std::fs::read_to_string(root.join("usage.last-good.json")).unwrap());
+            let stored = tb_js::json::parse(&text).unwrap();
+            assert_eq!((&stored["future"], &stored["monthly"]["2026-05"]["note"]), (&json!({ "a": 1 }), &json!("x")));
+        });
+    }
+}
