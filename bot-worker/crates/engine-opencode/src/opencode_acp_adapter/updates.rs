@@ -9,6 +9,7 @@ use tb_js::string::{head16, trim};
 use tb_js::time::now_ms;
 use tb_js::timer::set_timeout;
 use tb_js::{Value, re};
+use tb_state::session_usage::RecordResult;
 
 use super::parse::{
     extract_base_message_id, extract_child_session_id_from_parent_tool, extract_child_session_meta, extract_subagent_label, extract_text_from_content,
@@ -40,35 +41,23 @@ impl Worker {
         add_bounded(&mut self.finished_tools.borrow_mut(), id, MAX_FINISHED_TOOLS_PER_WORKER);
     }
 
-    fn record_usage_update(&self, turn: Option<&Rc<Turn>>, update: &Value) {
-        let finite = |value: Option<f64>| value.filter(|value| value.is_finite());
-        let (used, size) = (finite(update.f64_prop("used")), finite(update.f64_prop("size")));
-        if let (Some(used), Some(size)) = (used, size)
-            && size > 0.0
-        {
-            self.context_usage.set(Some((used as u64, size as u64)));
-        }
-        let amount = finite(update.prop("cost").and_then(|cost| cost.f64_prop("amount"))).filter(|amount| *amount >= 0.0);
-        if amount.is_some() {
-            self.session_cost_usd.set(amount);
-            if let Some(turn) = turn {
-                turn.latest_cost_usd.set(amount);
-            }
-        }
+    pub fn set_goal(&self, goal: Option<GoalState>) {
+        *self.goal.borrow_mut() = goal;
+        self.goal_known.set(true);
     }
 
     fn update_goal(&self, raw: &Value) {
         if raw.is_null() {
-            *self.goal.borrow_mut() = None;
+            self.set_goal(None);
         } else if let Some(objective) = raw.str_prop("objective") {
             let finite = |key: &str| raw.f64_prop(key).filter(|value| value.is_finite());
-            *self.goal.borrow_mut() = Some(GoalState {
+            self.set_goal(Some(GoalState {
                 objective: objective.to_owned(),
                 status: raw.str_prop("status").unwrap_or("active").to_owned(),
                 reason: raw.str_prop("reason").filter(|reason| !reason.is_empty()).map(str::to_owned),
                 rounds: finite("rounds"),
                 max_rounds: finite("maxRounds"),
-            });
+            }));
         }
     }
 }
@@ -78,6 +67,40 @@ fn delta(worker: &Worker, text: &str) -> TextEvent {
 }
 
 impl OpenCodeAcpAdapter {
+    fn record_usage_update(&self, worker: &Rc<Worker>, turn: Option<&Rc<Turn>>, update: &Value) {
+        let finite = |value: Option<f64>| value.filter(|value| value.is_finite());
+        let (used, size) = (finite(update.f64_prop("used")), finite(update.f64_prop("size")));
+        if let (Some(used), Some(size)) = (used, size)
+            && size > 0.0
+        {
+            worker.context_usage.set(Some((used as u64, size as u64)));
+        }
+        let amount = update.prop("cost").and_then(|cost| cost.prop("amount")).filter(|amount| amount.is_number()).cloned();
+        let (Some(turn), Some(session_id), Some(amount)) = (turn, worker.session(), amount) else { return };
+        // The amount is what the whole session has cost, in every process it ever had.
+        // What work between two turns has cost comes with the next turn.
+        let (usage, worker, turn) = (self.0.session_usage.clone(), worker.clone(), turn.clone());
+        turn.clone().events.then(async move {
+            if turn.cost_taken.get() {
+                return;
+            }
+            let result = RecordResult {
+                session_id: &session_id,
+                workspace: None,
+                total_cost_usd: Some(&amount),
+                result_id: None,
+                fresh_ledger: worker.fresh_cost_ledger.get(),
+            };
+            let recorded = usage.record_result(result).await;
+            if recorded.baseline_saved {
+                worker.fresh_cost_ledger.set(false);
+            }
+            if let Some(cost) = recorded.cost_usd {
+                turn.cost_usd.set(Some(turn.cost_usd.get().unwrap_or(0.0) + cost));
+            }
+        });
+    }
+
     fn receive_commands(&self, update: &Value) {
         let mut commands = Vec::new();
         for item in update.arr_prop("availableCommands").into_iter().flatten() {
@@ -106,6 +129,7 @@ impl OpenCodeAcpAdapter {
 
         // Ignore session notifications (such as session/load history replay) until the worker is bound to a session.
         let Some(session_id) = worker.session() else { return };
+        worker.track_background_shell(update);
 
         // Child-session updates carry `_meta["opencode/child-session"]`, `_meta["opencode/childSessionId"]`,
         // or a distinct `sessionId`. Route them into first-class `type: "scoped"` subagent streams both
@@ -140,7 +164,7 @@ impl OpenCodeAcpAdapter {
 
         let Some(turn) = worker.active_turn() else {
             if kind == "usage_update" {
-                worker.record_usage_update(None, update);
+                self.record_usage_update(worker, None, update);
             }
             self.track_wake(worker, kind, update);
             return;
@@ -169,7 +193,7 @@ impl OpenCodeAcpAdapter {
                 }
                 turn.emit(EngineStreamEvent::AssistantText(delta(worker, text)));
             }
-            "usage_update" => worker.record_usage_update(Some(&turn), update),
+            "usage_update" => self.record_usage_update(worker, Some(&turn), update),
             "session_info_update" => {
                 if let Some(status) = compaction_status(meta).filter(|status| matches!(*status, "started" | "completed" | "failed")) {
                     let message_id = meta.and_then(|meta| meta.prop("opencode/compaction")?.str_prop("messageId"));
@@ -340,7 +364,7 @@ impl Worker {
         // autonomously without emitting a separate child idle frame. Seal an unambiguously
         // completed background subagent so its scoped card & /tasks status settle cleanly.
         let goal_active = self.goal.borrow().as_ref().is_some_and(|goal| goal.status == "active");
-        if !goal_active {
+        if !goal_active && !self.tells_child_status() {
             let mut candidates = self.all_subagents();
             candidates.retain(|sub| {
                 let state = sub.state.borrow();

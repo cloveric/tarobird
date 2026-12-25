@@ -187,7 +187,10 @@ fn settles_the_start_when_the_process_ends_but_its_output_stays_open() {
         let bot = Bot { dir, executable };
         let killed = Rc::new(Cell::new(0));
         let count = killed.clone();
-        let adapter = bot.with(OpenCodeAcpAdapterOptions { kill_process_tree_fn: Some(Rc::new(move |_, _| count.set(count.get() + 1))), ..bot.options() });
+        let adapter = bot.with(OpenCodeAcpAdapterOptions {
+            kill_process_tree_fn: Some(Rc::new(move |_, _| Promise::resolved(count.set(count.get() + 1)))),
+            ..bot.options()
+        });
         let opening = Promise::start(adapter.clone().open_side(from("ses_main")));
         let begun = std::time::Instant::now();
         until("the failure", || opening.is_settled()).await;

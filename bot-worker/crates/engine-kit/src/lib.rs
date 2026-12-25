@@ -42,6 +42,7 @@ pub mod literal_command_output;
 pub mod model_capabilities;
 pub mod native_app_pipe;
 pub mod omp_executable;
+pub mod opencode_config;
 pub mod opencode_executable;
 pub mod opencode_models;
 pub mod paths;

@@ -80,6 +80,9 @@ impl CoreBridge for BridgeLayer {
     async fn list_external_sessions(&self, cwd: Option<&str>, limit: Option<usize>) -> Res<Vec<ExternalSession>> {
         self.inner.list_external_sessions(cwd, limit).await
     }
+    fn release_session(&self, session_id: &str) {
+        self.inner.release_session(session_id);
+    }
     fn supports_conversation_restart(&self) -> bool {
         self.inner.supports_conversation_restart()
     }

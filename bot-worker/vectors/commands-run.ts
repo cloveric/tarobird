@@ -75,7 +75,7 @@ async function run(scenario: Scenario) {
   mkdirSync(join(state, "ws")); mkdirSync(join(state, "codex-home"));
   const written: Record<string, string> = {};
   for (const [name, content] of Object.entries(files)) { written[name] = typeof content === "string" ? content : JSON.stringify(content, null, 2); writeFileSync(join(state, name), written[name]!); }
-  const env: Record<string, string> = { CODEX_HOME: join(state, "codex-home"), ...scenario.env };
+  const env: Record<string, string> = { CODEX_HOME: join(state, "codex-home"), ...fill(scenario.env) };
   Object.assign(process.env, env);
 
   let log: Json[] = [];
@@ -117,6 +117,7 @@ async function run(scenario: Scenario) {
     getContextUsage: async (...args: unknown[]) => asked("getContextUsage", args, null),
     validateCodexThread: async (id: string, options: Json) => asked("validateCodexThread", [id, options?.workspaceOverride], null) ?? undefined,
     listExternalSessions: async (options: Json) => asked("listExternalSessions", [options?.cwd, options?.limit], []),
+    releaseSession: (id: string) => { asked("releaseSession", [id]); },
     getThreadGoal: async (...args: unknown[]) => asked("getThreadGoal", args, { goal: null }),
     setThreadGoal: async (...args: unknown[]) => asked("setThreadGoal", args, { goal: null }),
     updateThreadGoal: async (...args: unknown[]) => asked("updateThreadGoal", args, { goal: null }),
@@ -244,6 +245,14 @@ add({ files: {}, texts: ["/status", "/model x", "/effort high", "/group on", "/u
 const bucket = (input: number, output: number, cached: number, cost: number, count: number, more: Record<string, Json> = {}) => ({ totalInputTokens: input, totalOutputTokens: output, totalCachedTokens: cached, totalCostUsd: cost, requestCount: count, lastUpdatedAt: "2024-05-01T10:00:00.000Z", ...more });
 for (const engine of engines) for (const usage of [bucket(1234567, 8901, 555, 1.23456, 42), bucket(0, 0, 0, 0, 0, { lastUpdatedAt: "" }), bucket(12, 3, 1, 0.005, 1, { unmeteredRequestCount: 3, daily: { "2024-05-01": bucket(5, 2, 0, 0.1, 1) }, monthly: { "2024-05": bucket(12, 3, 1, 0.005, 1) } })])
   add({ files: { ...config(engine, pick(locales), random(2) ? { budgetUsd: pick([5, 0.5, 12.345]) } : {}), "usage.json": usage }, texts: ["/usage"] });
+
+const agentFiles = (capabilities: Json, more: Record<string, Json> = {}) => (locale: string) => ({ ...config("custom-acp", locale, { customAgentId: "helper", ...more }),
+  "custom-agents.json": { version: 1, agents: [{ id: "helper", name: "Helper", protocol: "acp-stdio", executable: "/srv/helper", args: [], verifiedAt: null, capabilities }] } });
+const able = { protocolVersion: 1, loadSession: true, listSessions: false, toolApprovals: true, imagePrompt: false, audioPrompt: false, embeddedContext: false };
+for (const files of [agentFiles(null), agentFiles({ ...able, modelSelection: false, models: [] }, { model: "old", approvalMode: "full-auto" }), agentFiles({ ...able, modelSelection: true, models: [{ id: "fast" }, { id: "deep" }] }, { model: "fast" }),
+  (locale: string) => config("custom-acp", locale, { customAgentId: "gone" }), (locale: string) => ({ ...config("custom-acp", locale, { customAgentId: "x" }), "custom-agents.json": "{ broken" })])
+  for (const locale of locales) for (const texts of [["/model", "/model deep", "/model", "/model off", "/model two words"], ["/effort", "/effort high", "/effort off"], ["/yolo", "/yolo on", "/yolo"], ["/timeout", "/timeout off", "/timeout", "/timeout on"]])
+    add({ files: files(locale), env: { TAROBOT_HOST_DIR: "<state>" }, texts });
 
 const workflow = (chatId: number, status: string, index: number) => ({ uploadId: `up-${index}`, chatId, userId: 2001, kind: "archive", status, sourceFiles: [], derivedFiles: [], summary: "", createdAt: "2024-05-01T10:00:00.000Z", updatedAt: "2024-05-01T10:00:00.000Z" });
 for (const engine of engines) for (let round = 0; round < 5; round += 1) {

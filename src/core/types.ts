@@ -250,6 +250,8 @@ export interface CoreBridgeLike {
     title?: string;
     updatedAt?: string;
   }>>;
+  /** No conversation uses this session any more: its engine process need not wait for another message. */
+  releaseSession?(sessionId: string): void;
   supportsConversationRestart?(): boolean;
   restartConversationSession?(input: BridgeConversationRestartInput): Promise<BridgeConversationRestartOutcome>;
   getContextUsage?(input: {

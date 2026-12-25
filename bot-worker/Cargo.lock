@@ -2349,6 +2349,7 @@ dependencies = [
  "tb-engine-api",
  "tb-engine-kit",
  "tb-js",
+ "tb-locale",
  "tb-media",
  "tb-protocol",
  "tb-state",

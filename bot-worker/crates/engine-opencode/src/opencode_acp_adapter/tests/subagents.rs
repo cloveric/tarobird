@@ -23,6 +23,38 @@ fn accepted() -> Value {
 }
 
 #[test]
+fn ends_each_subagent_when_opencode_says_that_it_has_ended() {
+    run(async {
+        let bot = Bot::new("child-status");
+        let child_env = bot.env(&[("MOCK_CHILD_UPDATES", "1")]);
+        let adapter = bot.with(OpenCodeAcpAdapterOptions { child_env, wake_quiet_ms: Some(40), ..bot.options() });
+        let events = Events::default();
+        let id = seed(&adapter, events.message("[TWO_CHILDREN]")).await;
+        let status = async || {
+            let mut found: Vec<_> = tasks(&adapter, &id).await.iter().map(|task| format!("{}: {} {}", task.label, task.mode, task.status.as_str())).collect();
+            found.sort();
+            found
+        };
+        assert_eq!(status().await, ["Audit A: background running", "Audit B: background running"]);
+        // The parent speaks of the first one while the second still works.
+        until("the parent's word", || !events.of("task_notification").is_empty()).await;
+        expect(events.of("task_notification"), json!([{ "text": "Audit A is done." }]));
+        assert_eq!(status().await, ["Audit A: background done", "Audit B: background running"]);
+        assert!(adapter.has_pending_native_work());
+        // Without a tool call and without a word of the parent.
+        until("the second one's end", || !adapter.has_pending_native_work()).await;
+        assert_eq!(status().await, ["Audit A: background done", "Audit B: background error"]);
+        let scoped = events.of("scoped");
+        let scopes = scoped.iter().filter(|event| event.pointer("/event/type") == Some(&json!("scope_status"))).map(|event| {
+            let part = |path| event.pointer(path).and_then(Value::as_str).unwrap_or_default().to_owned();
+            [part("/scope/label"), part("/scope/parentCallId"), part("/event/status")].join(" ")
+        });
+        assert_eq!(scopes.collect::<Vec<_>>(), ["Audit A tc_a running", "Audit B tc_b running", "Audit A tc_a done", "Audit B tc_b error"]);
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
 fn isolates_stopped_launches_from_a_reused_child() {
     run(async {
         for pending in [false, true] {
@@ -297,6 +329,69 @@ fn protects_running_children_from_reaping_and_seals_them_on_destroy() {
         let id = seed(&adapter, message("short")).await;
         until("the reaper", || adapter.worker(&id).is_none()).await;
         assert!(say(&adapter, &id, "[ECHO_META]").await.contains("resumed=1"));
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn lists_the_commands_that_go_on_in_the_background_and_ends_them() {
+    run(async {
+        let bot = Bot::new("shells");
+        let adapter = bot.with(OpenCodeAcpAdapterOptions { wake_quiet_ms: Some(40), ..bot.options() });
+        let sink = bind_task_event_sink(Events::default().sink(), Some("msg_1"));
+        let input = |text: &str| UserMessageInput { on_engine_event: Some(sink.clone()), ..message(text) };
+        let id = seed(&adapter, input("[SHELL 60000]")).await;
+        let shells = async || tasks(&adapter, &id).await.into_iter().filter(|task| task.kind == "shell").collect::<Vec<_>>();
+        let statuses = async || shells().await.iter().map(|task| task.status).collect::<Vec<_>>();
+        let first = shells().await.remove(0);
+        expect(&first, json!({ "label": "wait 60000", "mode": "background", "status": "running", "canStop": true, "owner": "bound" }));
+        assert!(adapter.has_pending_native_work());
+        let stop_for = async |task: &str, input: &str| json!(adapter.stop_task(&id, task, Some(input)).await.unwrap());
+        let stale = json!({ "outcome": "rejected", "reason": "stale" });
+        assert_eq!(stop_for(&first.id, "msg_2").await, stale);
+        ask(&adapter, &id, input("[SHELL 60000][CHILD]")).await;
+        assert_eq!(statuses().await, [TaskStatus::Running, TaskStatus::Running]);
+        assert_eq!(stop_for(&first.id, "msg_1").await, accepted());
+        assert_eq!(statuses().await, [TaskStatus::Stopped, TaskStatus::Running]);
+        assert_eq!(stop(&adapter, &id, &first.id).await, stale);
+        assert_eq!(stop(&adapter, &id, &shells().await[1].id).await, accepted());
+        ask(&adapter, &id, input("[SHELL 300]")).await;
+        while statuses().await != [TaskStatus::Stopped, TaskStatus::Stopped, TaskStatus::Done] {
+            sleep(20).await;
+        }
+        assert!(!adapter.has_pending_native_work());
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn ends_the_process_of_a_session_that_nobody_returns_to_through_it() {
+    run(async {
+        let bot = Bot::new("release");
+        let configure = |mode: &str| bot.dir.write("config.json", format!(r#"{{"engine":"opencode","approvalMode":"{mode}"}}"#));
+        let config_path = Some(configure("normal"));
+        let adapter = bot.with(OpenCodeAcpAdapterOptions { config_path, idle_sweep_interval_ms: Some(20), ..bot.options() });
+        let worker = |id: &str| adapter.worker(id).unwrap();
+        let first = worker(&seed(&adapter, message("hello")).await);
+        adapter.release_session(&first.session().unwrap());
+        until("the end of the first", || first.exited.get()).await;
+
+        // Work goes on; the third session needs another process anyway.
+        let busy = seed(&adapter, message("[SUBAGENT_DETACHED_ONLY]")).await;
+        let kept = seed(&adapter, message("hello")).await;
+        let (second, third) = (worker(&busy), worker(&kept));
+        adapter.release_session(&busy);
+        configure("bypass");
+        until("the end of the third", || third.exited.get()).await;
+        assert!(!second.exited.get());
+        let task = tasks(&adapter, &busy).await.remove(0);
+        assert_eq!(stop(&adapter, &busy, &task.id).await, accepted());
+        until("the end of the second", || second.exited.get()).await;
+
+        assert!(say(&adapter, &kept, "hello").await.contains("echo:hello"));
+        adapter.release_session("ses_unknown");
+        sleep(80).await;
+        assert!(!worker(&kept).exited.get());
         adapter.destroy().await.unwrap();
     });
 }

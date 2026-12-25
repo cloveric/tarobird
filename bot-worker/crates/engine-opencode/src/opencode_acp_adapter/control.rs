@@ -33,7 +33,7 @@ impl OpenCodeAcpAdapter {
         if let Some(signal) = signal {
             signal.throw_if_aborted()?;
         }
-        let env = self.build_spawn_env(Permission::Mode(ApprovalMode::Normal), &[]);
+        let env = self.build_spawn_env(Permission::Mode(ApprovalMode::Normal), workspace, &[]);
         let child = self.spawn_acp(workspace, env, "OpenCode ACP control process failed to expose stdio")?;
 
         let failure = Deferred::<Value>::new();

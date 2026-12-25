@@ -6,8 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import {
-  AntigravityCommandStreamInterruptedError, EngineCancellationUnconfirmedError, EngineHistoryBusyError, EngineIncompleteResponseError, EngineStopTooLateError,
-  EngineTurnCancelledError, ExtraWorkspacesUnsupportedError, KimiPromptFailureError, KimiTurnFailedError,
+  AntigravityCommandStreamInterruptedError, EngineCancellationUnconfirmedError, EngineHistoryBusyError, EngineIncompleteResponseError, EngineStartError, EngineStopTooLateError,
+  EngineTurnCancelledError, ExtraWorkspacesUnsupportedError, KimiPromptFailureError, KimiTurnFailedError, lastErrorLine,
 } from "../../src/codex/adapter.js";
 import { CodexThreadMissingError } from "../../src/codex/app-server-adapter.js";
 import { DeepSeekHarnessRunFailure } from "../../src/codex/deepseek-harness-failure.js";
@@ -76,6 +76,7 @@ function build(spec: Spec): Error {
     case "kimiPrompt": return new KimiPromptFailureError(String(spec.nativeCode), inner());
     case "kimiTurn": return new KimiTurnFailedError(inner(), spec.nativeCode as never);
     case "incomplete": return new EngineIncompleteResponseError(text, spec.reason as never, spec.rejection as never, spec.rewind as never);
+    case "start": return new EngineStartError(text, "Some `Agent`", spec.reason as never, spec.stderr === undefined ? String(spec.detail) : lastErrorLine(String(spec.stderr)));
     case "stopTooLate": return new EngineStopTooLateError();
     case "turnCancelled": return new EngineTurnCancelledError(text);
     case "cancellation": return new EngineCancellationUnconfirmedError(undefined, spec.reason as never);
@@ -129,6 +130,9 @@ const errorSpecs: Spec[] = [
   ...["auth", "rate_limit", "overloaded", "unknown", "invalid_request", "quota"].flatMap(piKind => ["not logged in", "No API key found", "429 rate limited", "whatever"].map(message => ({ kind: "piCommand", message, piKind }))),
   { kind: "piStartup", message: "Pi executable was not found", reason: "spawn" }, { kind: "piStartup", message: "Pi exited during startup", reason: "exit" }, { kind: "ompStartup", message: "omp executable was not found", reason: "spawn" }, { kind: "ompStartup", message: "omp executable was not found", reason: "timeout" },
   ...[["cost_cap"], ["COST_CAP", 402], ["invalid_request", 400], [undefined, 400], [undefined, 422], ["unauthorized", 401], [undefined, 401], ["overloaded", 529], [undefined, 429], ["insufficient_quota", 402], [undefined, undefined]].flatMap(([code, httpStatus]) => ["request failed", "bad request"].map(message => ({ kind: "ompCommand", message, ...(code ? { code } : {}), ...(httpStatus ? { httpStatus } : {}) }))),
+  ...["/srv/tools/agent", "agent", "C:\\tools\\agent.exe", ""].map(detail => ({ kind: "start", message: `executable not found: ${detail}`, reason: "missing", detail })), { kind: "start", message: "timed out", reason: "silent", detail: "15" },
+  ...["", "  \n", "one\ntwo\n", "PlatformError: x: FileSystem.makeDirectory (/srv/data/log)\r\n    at run (/a.js:2:8) {\r\n  [cause]: Error: EACCES: permission denied, mkdir '/srv/data/log'\r\n}\r\n", "\u001b[31merror\u001b[0m: bad `flag`\nusage: agent", "Errors: 1\nfatal", "x: 图".repeat(80), "not logged in, please run /login", "Error: insufficient_quota", "panic at /srv/a b/c.rs:1"]
+    .map(stderr => ({ kind: "start", message: `exited (code=1)\n${stderr}`, reason: "failed", stderr })),
   { kind: "ompFrame", message: "bad frame" }, { kind: "ompVersion", message: "version 9" },
   ...["internal", "not_found", "bad_request", "gateway/internal", "session/agent-busy", "session/writer-held", "transport/timeout", "strange"].flatMap(code => [undefined, "session/prompt", "session.prompt", "session/new"].map(method => ({ kind: "dshRpc", message: "refused", code, ...(method ? { method } : {}) }))),
   ...["turn-end", "reply-stream", "agent-error", "result-delivery", "prompt-rpc"].flatMap(origin => [["failed", undefined, undefined, "it stopped"], ["error", "invalid_api_key", 401, "401 Unauthorized"], ["error", "rate_limit", 429, "429 Too Many Requests"], ["cancelled", undefined, 500, "dsh exited with code 1"], ["error", "overloaded", 503, "503 Service Unavailable"]].map(([status, code, httpStatus, message]) => ({ kind: "dshRun", origin, status, message, ...(code ? { code } : {}), ...(httpStatus ? { httpStatus } : {}) }))),

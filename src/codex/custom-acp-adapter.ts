@@ -10,10 +10,15 @@ import {
 import { resolveEngineExecutable } from "../runtime/engine-process.js";
 import { readValidatedConfigFile } from "../state/instance-config.js";
 import { resolveApprovalModeForEngine, type ApprovalMode } from "../state/approval-mode.js";
+import { hostT } from "../locales/index.js";
+import type { Locale } from "../runtime/locale.js";
+import { acpToolChanges, extractDiffsFromContent, extractLocationPath, extractTextFromContent, type AcpToolReceipt } from "./acp-tool-content.js";
 import { killProcessTree } from "./process-tree.js";
 import { prependPrivateTurnInstructions } from "./turn-instructions.js";
 import {
+  EngineStartError,
   EngineTurnCancelledError,
+  lastErrorLine,
   type CodexAdapter,
   type CodexAdapterResponse,
   type CodexSessionHandle,
@@ -33,6 +38,8 @@ export type CustomAcpAgentRuntimeSpec = {
   capabilities?: CustomAgentCapabilities | null;
 };
 
+const INITIALIZE_TIMEOUT_MS = 15_000;
+
 type PendingRpc = {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
@@ -47,6 +54,11 @@ type ActiveTurn = {
   onApprovalRequest?: (request: EngineApprovalRequest) => Promise<EngineApprovalDecision>;
   approvalMode: ApprovalMode;
   abortSignal?: AbortSignal;
+  locale?: Locale;
+  /** The owner has declined an action. */
+  declined?: boolean;
+  /** Running tool calls; their parts come with different updates. */
+  tools: Map<string, AcpToolReceipt>;
 };
 
 export class AcpRpcError extends Error {
@@ -61,6 +73,17 @@ export class AcpRpcError extends Error {
     this.data = options.data;
     this.isTimeout = options.isTimeout === true;
   }
+}
+
+function noteToolUpdate(tool: AcpToolReceipt, update: Record<string, unknown>): void {
+  const told = (key: "name" | "title" | "kind") => (typeof update[key] === "string" && update[key].trim()) || undefined;
+  tool.name = told("name") ?? tool.name ?? told("title") ?? told("kind") ?? "tool";
+  if (update.rawInput !== undefined) tool.rawInput = update.rawInput;
+  if (typeof update.status === "string") tool.status = update.status;
+  tool.locationPath = extractLocationPath(update.locations) ?? tool.locationPath;
+  tool.output = extractTextFromContent(update.content) || tool.output;
+  const diffs = extractDiffsFromContent(update.content, tool.locationPath);
+  if (diffs.length > 0) tool.diffs = diffs;
 }
 
 function isUnrecoverableMissingSessionError(error: unknown, sessionId: string): boolean {
@@ -155,7 +178,6 @@ export class CustomAcpAdapter implements CodexAdapter {
       configPath?: string;
       workspacePath?: string;
       turnTimeoutMs?: number;
-      model?: string;
     } = {},
   ) {
     this.liveCapabilities = agent.capabilities ?? null;
@@ -169,13 +191,13 @@ export class CustomAcpAdapter implements CodexAdapter {
     return this.options.childEnv ?? process.env;
   }
 
-  private async loadApprovalMode(): Promise<ApprovalMode> {
-    if (!this.options.configPath) return "normal";
+  private async loadTurnConfig(): Promise<{ approvalMode: ApprovalMode; model?: string }> {
+    if (!this.options.configPath) return { approvalMode: "normal" };
     try {
       const cfg = await readValidatedConfigFile(this.options.configPath, { forExecution: true });
-      return resolveApprovalModeForEngine("custom-acp", cfg.approvalMode);
+      return { approvalMode: resolveApprovalModeForEngine("custom-acp", cfg.approvalMode), model: typeof cfg.model === "string" ? cfg.model : undefined };
     } catch {
-      return "normal";
+      return { approvalMode: "normal" };
     }
   }
 
@@ -237,7 +259,7 @@ export class CustomAcpAdapter implements CodexAdapter {
     const env = this.resolveEnv();
     const resolved = resolveEngineExecutable(this.agent.executable, env);
     if (!resolved) {
-      throw new Error(`Custom ACP agent "${this.agent.name}" executable not found: ${this.agent.executable}`);
+      throw new EngineStartError(`Custom ACP agent "${this.agent.name}" executable not found: ${this.agent.executable}`, this.agent.name, "missing", this.agent.executable);
     }
     const spawnCwd = this.agent.cwd || cwd || this.options.workspacePath || process.cwd();
     const child = spawn(resolved, this.agent.args, {
@@ -251,6 +273,7 @@ export class CustomAcpAdapter implements CodexAdapter {
     this.stdoutDecoder = createUtf8LineDecoder();
     this.stderrDecoder = new StringDecoder("utf8");
     this.stderrTail = "";
+    let ready = false;
 
     child.stderr?.on("data", (chunk: Buffer | string) => {
       const decoded = typeof chunk === "string" ? chunk : this.stderrDecoder.write(chunk);
@@ -267,13 +290,14 @@ export class CustomAcpAdapter implements CodexAdapter {
       this.handleStdoutLines(this.stdoutDecoder.flush());
     });
     child.once("error", (error) => {
-      const err = new Error(`Custom ACP agent "${this.agent.name}" failed to start: ${error.message}`);
+      const err = new EngineStartError(`Custom ACP agent "${this.agent.name}" failed to start: ${error.message}`, this.agent.name, "failed", error.message);
       this.failAllPending(err);
       if (this.child === child) this.resetProcess();
     });
     child.once("close", (code, signal) => {
       const tail = this.stderrTail.trim() ? ` (${this.stderrTail.trim().slice(-240)})` : "";
-      const err = new Error(`Custom ACP agent "${this.agent.name}" exited (code=${code ?? "null"}, signal=${signal ?? "null"})${tail}`);
+      const message = `Custom ACP agent "${this.agent.name}" exited (code=${code ?? "null"}, signal=${signal ?? "null"})${tail}`;
+      const err = ready ? new Error(message) : new EngineStartError(message, this.agent.name, "failed", lastErrorLine(this.stderrTail));
       this.failAllPending(err);
       if (this.child === child) this.resetProcess();
     });
@@ -282,7 +306,7 @@ export class CustomAcpAdapter implements CodexAdapter {
       protocolVersion: SUPPORTED_ACP_PROTOCOL_VERSION,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       clientInfo: { name: "tarobird", version: "1.7.0" },
-    }, 15_000).then((res) => {
+    }, INITIALIZE_TIMEOUT_MS).then((res) => {
       if (!res || typeof res !== "object" || Array.isArray(res)) {
         throw new Error(`Custom ACP agent "${this.agent.name}" returned an invalid initialize response.`);
       }
@@ -291,11 +315,15 @@ export class CustomAcpAdapter implements CodexAdapter {
         throw new Error(`Custom ACP agent "${this.agent.name}" returned an unsupported ACP protocolVersion (only ACP v${SUPPORTED_ACP_PROTOCOL_VERSION} is supported).`);
       }
       this.liveCapabilities = caps;
+      ready = true;
       return caps;
     }).catch((error) => {
       if (this.child === child) this.resetProcess();
       if (child.pid) void killProcessTree(child.pid, { graceMs: 150 }).catch(() => undefined);
-      throw error;
+      if (!(error instanceof AcpRpcError)) throw error;
+      throw error.isTimeout
+        ? new EngineStartError(error.message, this.agent.name, "silent", String(INITIALIZE_TIMEOUT_MS / 1000))
+        : new EngineStartError(error.message, this.agent.name, "failed", error.message);
     });
 
     return this.initialized;
@@ -372,17 +400,24 @@ export class CustomAcpAdapter implements CodexAdapter {
       return "";
     };
 
+    const toolId = typeof update.toolCallId === "string" ? update.toolCallId : "";
+    const tool = turn.tools.get(toolId) ?? {};
+    if (kind === "tool_call" || kind === "tool_call_update") {
+      noteToolUpdate(tool, update);
+      turn.tools.set(toolId, tool);
+    }
+
     if (kind === "agent_message_chunk") {
       const delta = extractText();
       if (delta) {
         turn.text += delta;
         turn.onProgress?.(turn.text);
-        void turn.onEngineEvent?.({ type: "assistant_text", text: delta, sessionId });
+        void turn.onEngineEvent?.({ type: "assistant_text", text: delta, delta: true, sessionId });
       }
     } else if (kind === "agent_thought_chunk") {
       const thought = extractText();
       if (thought) {
-        void turn.onEngineEvent?.({ type: "thinking", text: thought, sessionId });
+        void turn.onEngineEvent?.({ type: "thinking", text: thought, delta: true, sessionId });
       }
     } else if (kind === "tool_call") {
       const toolName = typeof update.title === "string" && update.title.trim()
@@ -403,12 +438,15 @@ export class CustomAcpAdapter implements CodexAdapter {
           : update.rawOutput !== undefined
             ? JSON.stringify(update.rawOutput)
             : extractText();
+        const changes = status === "completed" ? acpToolChanges(tool) : [];
+        turn.tools.delete(toolId);
         void turn.onEngineEvent?.({
           type: "tool_result",
           toolName: typeof update.title === "string" ? update.title : "tool",
           toolUseId: typeof update.toolCallId === "string" ? update.toolCallId : undefined,
           output: output || status,
           isError: status === "failed",
+          ...(changes.length > 0 ? { changes } : {}),
           sessionId,
         });
       }
@@ -510,6 +548,7 @@ export class CustomAcpAdapter implements CodexAdapter {
               ? { outcome: "selected", optionId: selectedAllowId }
               : denyOutcome();
           } else {
+            turn.declined = true;
             outcome = denyOutcome();
           }
         } catch {
@@ -561,9 +600,9 @@ export class CustomAcpAdapter implements CodexAdapter {
   async sendUserMessage(sessionId: string, input: CodexUserMessageInput): Promise<CodexAdapterResponse> {
     const cwd = input.workspaceOverride || this.options.workspacePath || this.agent.cwd || process.cwd();
     const caps = await this.ensureReady(cwd);
-    const approvalMode = await this.loadApprovalMode();
+    const { approvalMode, model } = await this.loadTurnConfig();
     const acpSessionId = await this.resolveAcpSession(sessionId, cwd, caps);
-    const desiredModel = (this.options.model ?? "").trim();
+    const desiredModel = (input.committedConfig?.model ?? model ?? "").trim();
     if (desiredModel && caps.modelSelection && this.appliedSessionModels.get(acpSessionId) !== desiredModel) {
       await this.sendRpc("session/set_model", { sessionId: acpSessionId, modelId: desiredModel }, 15_000);
       this.appliedSessionModels.set(acpSessionId, desiredModel);
@@ -588,6 +627,8 @@ export class CustomAcpAdapter implements CodexAdapter {
       onApprovalRequest: input.onApprovalRequest,
       approvalMode,
       abortSignal: input.abortSignal,
+      locale: input.locale,
+      tools: new Map(),
     };
     this.activeTurns.set(acpSessionId, turn);
 
@@ -613,6 +654,14 @@ export class CustomAcpAdapter implements CodexAdapter {
         prompt: [{ type: "text", text: promptText }],
       }, timeoutMs) as Record<string, unknown> | undefined;
 
+      if (!aborted && response?.stopReason === "cancelled" && turn.declined) {
+        // An agent may end the turn when an action is declined. That is the owner's choice, not a stop.
+        const note = hostT(turn.locale ?? "en", "已拒绝执行该操作，{0} 已停止本轮。", this.agent.name);
+        return {
+          text: turn.text.trim() ? `${turn.text.trimEnd()}\n\n${note}` : note,
+          sessionId: acpSessionId !== sessionId ? acpSessionId : undefined,
+        };
+      }
       if (aborted || response?.stopReason === "cancelled") {
         throw new EngineTurnCancelledError("Custom ACP turn cancelled.");
       }

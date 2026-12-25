@@ -1,6 +1,7 @@
 //! One user message: its configuration, prompt and answer, and every way a
 //! turn can end.
 use std::rc::Rc;
+use std::time::Duration;
 
 use tb_config::instance_config::{ReadOptions, read_validated_config_file, resolve_engine_override, unsupported_engine_effort_error};
 use tb_config::opencode_model_discovery::to_opencode_effort;
@@ -17,17 +18,21 @@ use tb_engine_kit::turn_cancellation::APP_STOP_PROCESS_GRACE_MS;
 use tb_engine_kit::turn_instructions::render_private_turn_instructions;
 use tb_js::json::ValueExt;
 use tb_js::string::{head16, trim, trim_start};
+use tb_js::time::{now_ms, sleep};
 use tb_js::timer::set_timeout;
 use tb_js::{AbortSignal, JsError, Promise, Res, Value, bail, fs, json, path, re, spawn};
+use tb_locale::host_t;
 use tb_protocol::approval_mode::{ApprovalMode, resolve_approval_mode_for_engine};
 
-use super::goal_text::{format_goal_ack, format_goal_status, mode_confirmation};
+use super::goal_text::{format_goal_ack, format_goal_refusal, format_goal_status, mode_confirmation, told_goal};
 use super::parse::{
     after_unconfirmed_model_change, as_acp_error, extract_tool_usage, find_config_option, is_probably_utf8_text, prompt_capability, read_acp_error_message,
 };
 use super::types::{GoalAction, GoalState, SubagentStatus, Turn, Worker};
 use super::updates::result_event;
-use super::{MAX_IMAGE_BYTES, MAX_INSTRUCTIONS_CHARS, MAX_TEXT_ATTACHMENT_BYTES, OpenCodeAcpAdapter, STOPPED_BY_USER, with_timeout};
+use super::{
+    ACP_TIMEOUT, COMMAND_POLL_MS, COMMANDS_COMPLETE_MS, MAX_IMAGE_BYTES, MAX_INSTRUCTIONS_CHARS, MAX_TEXT_ATTACHMENT_BYTES, OpenCodeAcpAdapter, STOPPED_BY_USER, with_timeout,
+};
 
 /// The settings one turn or side conversation runs with.
 #[derive(Clone, Debug, PartialEq)]
@@ -53,12 +58,14 @@ fn stopped() -> JsError {
 struct Prompt {
     blocks: Vec<Value>,
     applied_instructions: Option<Option<String>>,
+    /// A native command that OpenCode only starts with the prompt.
+    command: bool,
 }
 
 impl Worker {
     pub fn merge_turn_usage(turn: &Turn, reported: Option<AdapterUsage>) -> Option<AdapterUsage> {
-        let cost = turn.latest_cost_usd.get().map(|cost| cost - turn.cost_baseline_usd.unwrap_or(0.0));
-        let cost_usd = cost.filter(|cost| cost.is_finite() && *cost > 0.0);
+        turn.cost_taken.set(true);
+        let cost_usd = turn.cost_usd.get().filter(|cost| *cost > 0.0);
         if reported.is_none() && cost_usd.is_none() {
             return None;
         }
@@ -262,6 +269,9 @@ impl OpenCodeAcpAdapter {
             let rest = found.get(1).map(trim).unwrap_or_default();
             goal = match rest.to_ascii_lowercase().as_str() {
                 "" | "status" => {
+                    if !worker.goal_known.get() {
+                        self.read_goal(worker).await?;
+                    }
                     let status = format_goal_status(worker.goal.borrow().as_ref(), input.locale);
                     return answer_directly(worker, session_id, &input, status).await;
                 }
@@ -272,6 +282,7 @@ impl OpenCodeAcpAdapter {
             };
         }
 
+        self.await_command(worker, &input).await;
         let prompt = build_prompt_blocks(worker, &input).await;
         if is_aborted(input.abort_signal.as_ref()) {
             return Err(stopped());
@@ -281,6 +292,42 @@ impl OpenCodeAcpAdapter {
         }
 
         self.run_turn(worker, session_id, prompt, &input, goal).await
+    }
+
+    /// On a busy computer a new process first offers only its own commands;
+    /// those of the person's files follow.
+    async fn await_command(&self, worker: &Worker, input: &UserMessageInput) {
+        let Some(name) = re!(r"^\s*\/([A-Za-z0-9][A-Za-z0-9._:-]*)(?:\s|$)").exec(&input.text).map(|found| found.at(1).to_owned()) else { return };
+        while !self.0.cached_commands.borrow().iter().any(|(command, _)| *command == name)
+            && now_ms() - worker.opened_at.get() < COMMANDS_COMPLETE_MS
+            && !worker.removed.get()
+            && !is_aborted(input.abort_signal.as_ref())
+        {
+            sleep(20).await;
+        }
+    }
+
+    /// A goal of an earlier process: OpenCode tells it only in its refusal of a
+    /// bare `/goal`.
+    async fn read_goal(&self, worker: &Rc<Worker>) -> Res {
+        // The list of commands follows the answer that opened the session.
+        for _ in 0..50 {
+            if self.0.received_commands.get() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let offered = self.0.cached_commands.borrow().iter().any(|(name, _)| name == "goal");
+        let Some(session_id) = worker.session().filter(|_| offered) else { return Ok(()) };
+        let params = json!({ "sessionId": session_id, "prompt": [{ "type": "text", "text": "/goal" }] });
+        let answer = with_timeout(worker.connection().request("session/prompt", params), self.0.initialize_timeout_ms, "OpenCode ACP goal request timed out");
+        let told = match answer.await {
+            Ok(_) => String::new(),
+            Err(error) if error.is(ACP_TIMEOUT) => return Err(error),
+            Err(error) => read_acp_error_message(&error),
+        };
+        worker.set_goal(told_goal(&told));
+        Ok(())
     }
 
     async fn apply_turn_config(&self, worker: &Rc<Worker>, config: &RuntimeConfig, strict_effort: bool, signal: Option<&AbortSignal>) -> Res {
@@ -378,7 +425,7 @@ impl OpenCodeAcpAdapter {
         input: &UserMessageInput,
         goal: Option<(GoalAction, Option<String>)>,
     ) -> Promise<AdapterResponse> {
-        let turn = Rc::new(Turn::new(input, worker.session_cost_usd.get(), goal));
+        let turn = Rc::new(Turn::new(input, goal));
         let response = turn.response.promise();
         worker.flush_wake();
         *worker.turn.borrow_mut() = Some(turn.clone());
@@ -417,15 +464,31 @@ impl OpenCodeAcpAdapter {
 
         let session_id = worker.session_id.borrow().clone();
         let answer = worker.connection().request("session/prompt", json!({ "sessionId": session_id, "prompt": prompt.blocks }));
-        let (worker, native_id) = (worker.clone(), session_id.unwrap_or_else(|| session_key.to_owned()));
+        let (adapter, worker, native_id) = (self.clone(), worker.clone(), session_id.unwrap_or_else(|| session_key.to_owned()));
         spawn(async move {
             let answer = answer.await;
-            let _ = turn.events.current().await;
+            turn.events.drained().await;
+            if let Ok(answer) = &answer
+                && prompt.command
+                && answer.str_prop("stopReason") == Some("end_turn")
+                && extract_tool_usage(answer.prop("usage")).is_none()
+                && !turn.done.get()
+                && !turn.stop_requested.get()
+            {
+                adapter.follow_command(&worker, &turn).await;
+            }
             if !turn.done.get() {
                 match answer {
                     Ok(answer) => finish_turn(&worker, &turn, &answer, native_id).await,
                     Err(error) => {
                         let usage = Worker::usage_so_far(&turn);
+                        let refusal = turn.goal_action.filter(|_| !turn.stop_requested.get());
+                        let refusal = refusal.and_then(|_| format_goal_refusal(as_acp_error(&error).message(), turn.locale));
+                        if let Some(text) = refusal {
+                            turn.emit(EngineStreamEvent::AssistantText(TextEvent { text: text.clone(), delta: false, session_id: Some(native_id.clone()) }));
+                            answer_turn(&worker, &turn, text, native_id, usage).await;
+                            return;
+                        }
                         let failure = if turn.stop_requested.get() {
                             turn.stop_reason.borrow().clone().unwrap_or_else(stopped)
                         } else if turn.has_output() {
@@ -439,6 +502,40 @@ impl OpenCodeAcpAdapter {
             }
         });
         response
+    }
+
+    /// OpenCode answers the request for a command before its work has ended,
+    /// and says nothing at the end. But it refuses a steering message without
+    /// content while the session works.
+    async fn follow_command(&self, worker: &Rc<Worker>, turn: &Rc<Turn>) {
+        if worker.initialized.borrow().pointer("/_meta/steering/supported") == Some(&Value::Bool(false)) {
+            return;
+        }
+        turn.command_runs.set(true);
+        let mut idle = 0;
+        while !turn.done.get() {
+            let params = json!({
+                "sessionId": *worker.session_id.borrow(),
+                "prompt": [{ "type": "image", "data": "", "mimeType": "image/png" }],
+                "_meta": { "steering": { "idleBehavior": "promptRequired" } },
+            });
+            let answer = worker.connection().request("_session/steering", params);
+            let works = match with_timeout(answer, self.0.steer_timeout_ms, "OpenCode steering request timed out").await {
+                Ok(_) => false,
+                Err(error) => re!("no data or uri", "i").test(&read_acp_error_message(&error)),
+            };
+            // The parent goes on when a child of the command has ended, so a single look is not enough.
+            let children = worker.all_subagents().iter().any(|sub| {
+                let state = sub.state.borrow();
+                state.belongs_to(turn) && !state.closed
+            });
+            idle = if works || children { 0 } else { idle + 1 };
+            if idle == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(COMMAND_POLL_MS)).await;
+        }
+        turn.events.drained().await;
     }
 
     pub(super) fn reset_inactivity_watchdog(&self, worker: &Rc<Worker>, turn: &Rc<Turn>) {
@@ -462,6 +559,14 @@ impl OpenCodeAcpAdapter {
         }
         *turn.stop_reason.borrow_mut() = Some(reason.clone());
         turn.approvals.abort_with(reason.clone());
+        if turn.command_runs.get() {
+            // Nothing waits for an answer that `session/cancel` could end; closing the session ends its work.
+            drop(worker.seal_all_open_subagents(SubagentStatus::Stopped));
+            let usage = Worker::usage_so_far(turn);
+            worker.fail_turn(turn, reason.clone(), usage.as_ref());
+            self.close_worker(worker, Some(reason), Some(grace_ms));
+            return;
+        }
         if let Some(session_id) = worker.session().filter(|_| !worker.removed.get() && !worker.exited.get()) {
             drop(worker.connection().notify("session/cancel", json!({ "sessionId": session_id })));
         }
@@ -555,24 +660,34 @@ async fn finish_turn(worker: &Rc<Worker>, turn: &Rc<Turn>, answer: &Value, nativ
         return;
     }
     if answer.str_prop("stopReason") == Some("cancelled") {
+        if turn.declined.get() {
+            // OpenCode ends the turn when an action is declined. That is the owner's choice, not a failure.
+            let note = host_t!(turn.locale.unwrap_or(tb_engine_api::Locale::En), "已拒绝执行该操作，{0} 已停止本轮。", "OpenCode");
+            let before = turn.text.borrow().clone();
+            let added = if trim(&before).is_empty() { note } else { format!("\n\n{note}") };
+            let text = before + &added;
+            turn.emit(EngineStreamEvent::AssistantText(TextEvent { text: added, delta: true, session_id: Some(native_id.clone()) }));
+            answer_turn(worker, turn, text, native_id, usage).await;
+            return;
+        }
         let error = incomplete("OpenCode ACP cancelled the turn unexpectedly", Incomplete::INTERRUPTED);
         worker.fail_turn(turn, error, usage.as_ref());
         return;
     }
     let mut text = turn.text.borrow().clone();
     if let Some(action) = turn.goal_action {
-        let mut goal = worker.goal.borrow_mut();
-        match (action, goal.as_mut(), &turn.goal_objective) {
-            (GoalAction::Clear, ..) => *goal = None,
-            (GoalAction::Set, None, Some(objective)) => {
-                *goal = Some(GoalState { objective: objective.clone(), status: "active".to_owned(), ..GoalState::default() });
+        let known = worker.goal.borrow().clone();
+        match (action, known, &turn.goal_objective) {
+            (GoalAction::Clear, ..) => worker.set_goal(None),
+            (GoalAction::Set, known, Some(objective)) if known.as_ref().is_none_or(|goal| goal.objective != *objective) => {
+                worker.set_goal(Some(GoalState { objective: objective.clone(), status: "active".to_owned(), ..GoalState::default() }));
             }
-            (GoalAction::Pause, Some(goal), _) => goal.status = "paused".to_owned(),
-            (GoalAction::Resume, Some(goal), _) => goal.status = "active".to_owned(),
+            (GoalAction::Pause, Some(goal), _) => worker.set_goal(Some(GoalState { status: "paused".to_owned(), ..goal })),
+            (GoalAction::Resume, Some(goal), _) => worker.set_goal(Some(GoalState { status: "active".to_owned(), ..goal })),
             _ => {}
         }
         if trim(&text).is_empty() {
-            text = format_goal_ack(action, goal.as_ref(), turn.goal_objective.as_deref(), turn.locale);
+            text = format_goal_ack(action, worker.goal.borrow().as_ref(), turn.goal_objective.as_deref(), turn.locale);
             turn.emit(EngineStreamEvent::AssistantText(TextEvent { text: text.clone(), delta: false, session_id: Some(native_id.clone()) }));
         }
     }
@@ -585,6 +700,10 @@ async fn finish_turn(worker: &Rc<Worker>, turn: &Rc<Turn>, answer: &Value, nativ
             worker.finish_subagent(&sub, SubagentStatus::Done);
         }
     }
+    answer_turn(worker, turn, text, native_id, usage).await;
+}
+
+async fn answer_turn(worker: &Rc<Worker>, turn: &Rc<Turn>, text: String, native_id: String, usage: Option<AdapterUsage>) {
     turn.emit(result_event(text.clone(), native_id));
     let _ = turn.events.current().await;
     let session_id = worker.session_id.borrow().clone();
@@ -621,22 +740,26 @@ async fn build_prompt_blocks(worker: &Rc<Worker>, input: &UserMessageInput) -> P
         // OpenCode ACP only expands native slash commands (`/compact`, `/goal`, `/review`, `/init`, skills)
         // when the command starts the very first prompt block without leading wrapper tags.
         let mut blocks = vec![json!({ "type": "text", "text": trimmed_user })];
-        // OpenCode joins every text block into the command's arguments. `/goal` takes them literally:
-        // `clear` with anything after it becomes a new objective, so it gets no bridge instructions.
-        if re!(r"^\/goal(?:\s|$)", "i").test(trimmed_user) {
-            sections.clear();
-        }
+        // These take no context: with anything after them they became a new objective.
         if !re!(r"^\/goal\s+(?:pause|resume|clear)\s*$", "i").test(trimmed_user) {
+            // OpenCode joins every text block into the command's arguments, except what is marked as for the model only.
+            let context = |text: String| json!({ "type": "text", "text": text, "annotations": { "audience": ["assistant"] } });
             sections.extend(attached_files);
+            if !sections.is_empty() {
+                blocks.push(context(sections.join("\n\n")));
+            }
+            blocks.extend(attachments.into_iter().map(|block| {
+                let text = block.prop("resource").map(|file| {
+                    let (uri, text) = (file.str_prop("uri").unwrap_or_default(), file.str_prop("text").unwrap_or_default());
+                    context(format!("[{uri}]\n{text}"))
+                });
+                text.unwrap_or(block)
+            }));
         }
-        let trailing_context = sections.join("\n\n");
-        if !trailing_context.is_empty() {
-            blocks.push(json!({ "type": "text", "text": trailing_context }));
-        }
-        blocks.extend(attachments);
-        // A native command may drop this trailing block (and `/compact` compacts it away);
+        // A native command may drop what follows it (and `/compact` compacts it away);
         // null makes the next prompt send the instructions again.
-        return Prompt { blocks, applied_instructions: Some(None) };
+        let command = !re!(r"^\/(?:goal|compact)(?:\s|$)", "i").test(trimmed_user);
+        return Prompt { blocks, applied_instructions: Some(None), command };
     }
 
     sections.push(match attached_files {
@@ -645,7 +768,7 @@ async fn build_prompt_blocks(worker: &Rc<Worker>, input: &UserMessageInput) -> P
     });
     let mut blocks = vec![json!({ "type": "text", "text": sections.join("\n\n") })];
     blocks.extend(attachments);
-    Prompt { blocks, applied_instructions }
+    Prompt { blocks, applied_instructions, command: false }
 }
 
 /// `None`, or an error, leaves only the path in the prompt.

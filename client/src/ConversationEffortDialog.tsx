@@ -16,7 +16,8 @@ import { useModelPickerCatalog, type PreparedConversationCatalog } from "./use-m
 import { timeoutSignal } from "./abort-signals.js";
 import { t, useLocale } from "./i18n.js";
 
-export function conversationModelErrorText(error: unknown): string {
+/** `reading`: the settings could not be read; nothing was to be saved. */
+export function conversationModelErrorText(error: unknown, reading = false): string {
   if (error instanceof HubHttpError && error.status === 404) {
     return t("此主机尚不支持按对话设置模型，请更新主机版本。");
   }
@@ -39,11 +40,11 @@ export function conversationModelErrorText(error: unknown): string {
     case "bot_offline":
       return t("Bot 当前离线。连接恢复后再调整模型。");
     default:
-      return t("未能保存模型设置，原有设置未被更改。");
+      return reading ? t("暂时无法读取模型目录，请稍后重试。") : t("未能保存模型设置，原有设置未被更改。");
   }
 }
 
-export function conversationEffortErrorText(error: unknown): string {
+export function conversationEffortErrorText(error: unknown, reading = false): string {
   if (error instanceof HubHttpError && error.status === 404) {
     return t("此主机尚不支持按对话设置思考强度，请更新主机版本。");
   }
@@ -69,7 +70,7 @@ export function conversationEffortErrorText(error: unknown): string {
     case "bot_offline":
       return t("Bot 当前离线。连接恢复后再调整思考强度。");
     default:
-      return t("未能保存此对话思考强度，原有设置未被更改。");
+      return reading ? t("暂时无法读取模型目录，请稍后重试。") : t("未能保存此对话思考强度，原有设置未被更改。");
   }
 }
 
@@ -178,6 +179,7 @@ export function useConversationEffortState({ connection, conversation, bot, onli
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>();
+  const [readError, setReadError] = useState<unknown>();
   const alive = useRef(true);
   const requestSeq = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
@@ -219,6 +221,7 @@ export function useConversationEffortState({ connection, conversation, bot, onli
     const seq = ++requestSeq.current;
     setLoading(true);
     setError(undefined);
+    setReadError(undefined);
     try {
       const params = new URLSearchParams();
       if (refresh && (bot.engine === "antigravity" || bot.engine === "deepseek")) params.set("refresh", "1");
@@ -231,10 +234,11 @@ export function useConversationEffortState({ connection, conversation, bot, onli
       if (alive.current && seq === requestSeq.current) {
         setSettings(parsed);
         setError(undefined);
+        setReadError(undefined);
       }
     } catch (err) {
       if (alive.current && seq === requestSeq.current && !controller.signal.aborted) {
-        setError(err);
+        setReadError(err);
       }
     } finally {
       if (alive.current && seq === requestSeq.current) setLoading(false);
@@ -250,6 +254,7 @@ export function useConversationEffortState({ connection, conversation, bot, onli
     if (saving || (catalog && online && !catalog.settings)) return undefined;
     setSaving(true);
     setError(undefined);
+    setReadError(undefined);
     try {
       return await connection.setConversationModel(conversation.id, bot.id, model, {
         scope,
@@ -268,6 +273,7 @@ export function useConversationEffortState({ connection, conversation, bot, onli
     if (saving || (catalog && online && !catalog.settings)) return undefined;
     setSaving(true);
     setError(undefined);
+    setReadError(undefined);
     try {
       return await connection.setConversationEffort(conversation.id, bot.id, effort, {
         scope,
@@ -288,7 +294,7 @@ export function useConversationEffortState({ connection, conversation, bot, onli
   const resolved = useMemo(() => settings && target && extra ? {
     ...settings, choices: settings.choices.map(choice => choice === target ? { ...choice, efforts: extra } : choice),
   } : settings, [settings, target, extra]);
-  return { settings: catalog ? catalog.settings : resolved, botModelOverrides, loading: catalog ? catalog.busy : loading, saving, error: error ?? catalog?.error, load: catalog ? () => { setError(undefined); return catalog.reload(); } : load, save, saveModel };
+  return { settings: catalog ? catalog.settings : resolved, botModelOverrides, loading: catalog ? catalog.busy : loading, saving, error: error ?? readError ?? catalog?.error, reading: error === undefined, load: catalog ? () => { setError(undefined); return catalog.reload(); } : load, save, saveModel };
 }
 
 type ConversationDialogProps = {
@@ -320,7 +326,7 @@ export function ConversationEffortDialog(props: ConversationDialogProps) {
 
 function ModelDialogBody({ connection, conversation, bot, online, globalChanges = false, returnFocus, close, catalog }: ConversationDialogProps & { catalog?: PreparedConversationCatalog }) {
   useLocale();
-  const { settings, loading, saving, error, load, saveModel } = useConversationEffortState({
+  const { settings, loading, saving, error, reading, load, saveModel } = useConversationEffortState({
     connection,
     conversation,
     bot,
@@ -410,7 +416,7 @@ function ModelDialogBody({ connection, conversation, bot, online, globalChanges 
       </div>
       {error !== undefined && (
         <>
-          <p className="quick-setting-error" role="alert">{conversationModelErrorText(error)}</p>
+          <p className="quick-setting-error" role="alert">{conversationModelErrorText(error, reading)}</p>
           <button type="button" disabled={loading || saving || !online} onClick={() => void load(true)}>{t("重新读取")}</button>
         </>
       )}
@@ -429,7 +435,7 @@ function ModelDialogBody({ connection, conversation, bot, online, globalChanges 
 
 function EffortDialogBody({ connection, conversation, bot, online, globalChanges = false, returnFocus, close, catalog }: ConversationDialogProps & { catalog?: PreparedConversationCatalog }) {
   useLocale();
-  const { settings, botModelOverrides, loading, saving, error, load, save } = useConversationEffortState({
+  const { settings, botModelOverrides, loading, saving, error, reading, load, save } = useConversationEffortState({
     connection,
     conversation,
     bot,
@@ -511,7 +517,7 @@ function EffortDialogBody({ connection, conversation, bot, online, globalChanges
       )}
       {error !== undefined && (
         <>
-          <p className="quick-setting-error" role="alert">{conversationEffortErrorText(error)}</p>
+          <p className="quick-setting-error" role="alert">{conversationEffortErrorText(error, reading)}</p>
           <button type="button" disabled={loading || saving || !online} onClick={() => void load(true)}>{t("重新读取")}</button>
         </>
       )}

@@ -13,7 +13,7 @@ use tb_js::string::len16;
 use tb_js::{Res, Value, json, re};
 use tb_locale::{host_t, is_chinese_locale};
 
-use super::{change_config, deepseek_settings_error, revision, settings_changed, settings_of, still_selected};
+use super::{change_config, custom_acp_agent, deepseek_settings_error, revision, settings_changed, settings_of, still_selected};
 use crate::settings::settings;
 
 fn is_single_token_core_model_name(model: &str) -> bool {
@@ -125,6 +125,17 @@ pub(crate) async fn handle_core_model_command(state_dir: &str, config: &Instance
     if engine == Engine::Deepseek {
         return handle_deepseek_model(state_dir, config, model, locale).await;
     }
+    let custom = if engine == Engine::CustomAcp { Some(custom_acp_agent(state_dir, config)?) } else { None };
+    if let Some((name, None)) = &custom
+        && !matches!(model, "off" | "default")
+    {
+        return Ok(host_t!(locale, "{0} 没有向 TaroBird 提供模型选择，不能在这里更改模型。请在该程序自己的设置中选择。", name));
+    }
+    if let Some((name, Some(models))) = custom.as_ref().filter(|_| model.is_empty()) {
+        let current = config.model.as_deref().unwrap_or("default");
+        let head = host_t!(locale, "当前模型: {0}\n用 /model <id> 选择 {1} 提供的模型。\n/model off", current, name);
+        return Ok(std::iter::once(head).chain(models.iter().map(|model| command_line(model))).collect::<Vec<_>>().join("\n"));
+    }
     if model.is_empty() {
         let mut lines = vec![render_core_model_selection_message(config, locale)];
         let discovered = if engine == Engine::Opencode { discovered_opencode_models(state_dir).await } else { Vec::new() };
@@ -149,6 +160,9 @@ pub(crate) async fn handle_core_model_command(state_dir: &str, config: &Instance
             config.shift_remove("model");
         })
         .await?;
+        if let Some((name, Some(_))) = &custom {
+            return Ok(host_t!(locale, "已不再为 {0} 指定模型。新会话使用该程序自己的默认模型，进行中的会话可能沿用之前的模型。", name));
+        }
         return Ok(host_t!(locale, "模型已恢复默认。"));
     }
     if let Some(effort) = config.effort.filter(|_| engine == Engine::Codex) {

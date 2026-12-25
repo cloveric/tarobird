@@ -2,25 +2,25 @@
 //! closing it.
 use std::rc::Rc;
 
-use tb_engine_api::errors::{EXTRA_WORKSPACES_UNSUPPORTED, Incomplete, TURN_CANCELLED, incomplete, turn_cancelled};
+use tb_engine_api::errors::{EXTRA_WORKSPACES_UNSUPPORTED, Incomplete, TURN_CANCELLED, incomplete, last_error_line, start_failed, turn_cancelled};
 use tb_engine_api::{UserMessageInput, is_aborted};
-use tb_engine_kit::acp_connection::{AcpClient, PROTOCOL_VERSION, StreamOptions, request_error_code, session_capability};
+use tb_engine_kit::acp_connection::{AcpClient, PROTOCOL_VERSION, REQUEST_ERROR, StreamOptions, request_error_code, session_capability};
 use tb_engine_kit::acp_extra_workspaces::acp_extra_workspaces;
 use tb_engine_kit::turn_cancellation::APP_STOP_PROCESS_GRACE_MS;
 use tb_engine_kit::{ChildProcess, Env, SpawnOptions};
 use tb_js::json::{Map, ValueExt, stringify};
-use tb_js::time::now_ms;
+use tb_js::time::{now_ms, sleep};
 use tb_js::{Deferred, JsError, Promise, Res, Value, bail, json, obj};
 use tb_protocol::approval_mode::ApprovalMode;
 
 use super::parse::{Permission, as_acp_error, find_config_option, is_missing_session_error, normalize_config_options};
 use super::types::{SubagentStatus, Worker};
-use super::{MAX_ACP_LINE_BYTES, OpenCodeAcpAdapter, STOPPED_BY_USER, is_logical_session, or_failed, with_timeout};
+use super::{ACP_TIMEOUT, CHILD_SESSION_UPDATES, MAX_ACP_LINE_BYTES, OpenCodeAcpAdapter, STOPPED_BY_USER, is_logical_session, or_failed, with_timeout};
 use crate::js_values::member;
 
-pub(super) fn launch_key(workspace: &str, approval_mode: ApprovalMode, extra_workspaces: &[String]) -> String {
+pub(super) fn launch_key(workspace: &str, config_content: &str, extra_workspaces: &[String]) -> String {
     let extra = if extra_workspaces.is_empty() { String::new() } else { format!("\0{}", stringify(extra_workspaces)) };
-    format!("{workspace}\0{}{extra}", approval_mode.as_str())
+    format!("{workspace}\0{config_content}{extra}")
 }
 
 /// `on_activity` hears about every chunk and message, `on_failure` when the
@@ -47,7 +47,7 @@ impl Worker {
 
     /// Work that belongs to the engine itself; a Bot with some is not idle.
     pub fn has_native_work(&self) -> bool {
-        self.is_busy() || self.pending_permissions.get() > 0 || self.wake.borrow().is_some() || self.has_active_subagents()
+        self.is_busy() || self.pending_permissions.get() > 0 || self.wake.borrow().is_some() || self.has_active_subagents() || self.has_running_shells()
     }
 
     /// A request that ends with the process while it starts.
@@ -104,7 +104,8 @@ impl OpenCodeAcpAdapter {
     }
 
     async fn ensure_worker(self, session_key: String, workspace: String, approval_mode: ApprovalMode, input: UserMessageInput) -> Res<Rc<Worker>> {
-        let launch_key = launch_key(&workspace, approval_mode, &input.extra_workspaces);
+        let env = self.build_spawn_env(Permission::Mode(approval_mode), &workspace, input.extra_env.as_deref().unwrap_or_default());
+        let launch_key = launch_key(&workspace, env.get("OPENCODE_CONFIG_CONTENT").unwrap_or_default(), &input.extra_workspaces);
         let busy = || JsError::new("OpenCode session is busy while updating runtime settings");
         loop {
             let inflight = self.0.pending_workers.borrow().get(&session_key).cloned();
@@ -122,6 +123,7 @@ impl OpenCodeAcpAdapter {
                 };
                 if !worker.is_gone() {
                     if worker.launch_key == launch_key {
+                        worker.released.set(false);
                         return Ok(worker);
                     }
                     if worker.is_busy() {
@@ -134,6 +136,7 @@ impl OpenCodeAcpAdapter {
 
             if let Some(existing) = self.worker(&session_key).filter(|worker| !worker.is_gone() && !worker.is_starting()) {
                 if existing.launch_key == launch_key {
+                    existing.released.set(false);
                     return Ok(existing);
                 }
                 if existing.is_busy() {
@@ -150,7 +153,8 @@ impl OpenCodeAcpAdapter {
                 bail!("OpenCode ACP adapter has been destroyed");
             }
 
-            let starting = Promise::start(self.clone().start_worker(session_key.clone(), workspace.clone(), approval_mode, input.clone()));
+            let launch = (env.clone(), launch_key.clone());
+            let starting = Promise::start(self.clone().start_worker(session_key.clone(), workspace.clone(), approval_mode, input.clone(), launch));
             self.0.pending_workers.borrow_mut().insert(session_key.clone(), starting.clone());
             let result = starting.clone().await;
             let mut pending = self.0.pending_workers.borrow_mut();
@@ -161,7 +165,14 @@ impl OpenCodeAcpAdapter {
         }
     }
 
-    async fn start_worker(self, session_key: String, workspace: String, approval_mode: ApprovalMode, input: UserMessageInput) -> Res<Rc<Worker>> {
+    async fn start_worker(
+        self,
+        session_key: String,
+        workspace: String,
+        approval_mode: ApprovalMode,
+        input: UserMessageInput,
+        (env, launch_key): (Env, String),
+    ) -> Res<Rc<Worker>> {
         // The callback's own failure replaces the one it is told about.
         let failed = |error: JsError| -> JsError {
             match input.on_pre_input_startup_failure.as_ref().map(|failed| failed(&error)) {
@@ -175,13 +186,11 @@ impl OpenCodeAcpAdapter {
         if let Some(assert_current) = &input.assert_before_child_spawn {
             assert_current()?;
         }
-        let env = self.build_spawn_env(Permission::Mode(approval_mode), input.extra_env.as_deref().unwrap_or_default());
         let mcp_servers = self.resolve_mcp_servers(&env);
         let child = self.spawn_acp(&workspace, env, "OpenCode ACP child process did not expose stdio pipes").map_err(failed)?;
 
         let start_failure = Deferred::<Value>::new();
-        let key = launch_key(&workspace, approval_mode, &input.extra_workspaces);
-        let worker = Rc::new(Worker::new(child, &workspace, approval_mode, key, start_failure.clone()));
+        let worker = Rc::new(Worker::new(child, &workspace, approval_mode, launch_key, start_failure.clone()));
         self.connect_worker(&worker);
         self.0.workers.borrow_mut().insert(session_key.clone(), worker.clone());
 
@@ -189,13 +198,34 @@ impl OpenCodeAcpAdapter {
             Ok(()) => Ok(worker),
             Err(error) => {
                 *worker.reject_start.borrow_mut() = None;
-                let base = as_acp_error(&error);
-                let kept = base.is(TURN_CANCELLED) || base.is(EXTRA_WORKSPACES_UNSUPPORTED);
-                let normalized = if kept { base } else { worker.with_stderr(base) };
+                let normalized = self.start_failure(&worker, as_acp_error(&error)).await;
                 self.close_worker(&worker, Some(normalized.clone()), None).await?;
                 Err(failed(normalized))
             }
         }
+    }
+
+    /// Why OpenCode did not come up: what it said about it, or that it said nothing.
+    async fn start_failure(&self, worker: &Worker, error: JsError) -> JsError {
+        if error.is(TURN_CANCELLED) || error.is(EXTRA_WORKSPACES_UNSUPPORTED) || worker.is_closing() || self.0.destroyed.get() {
+            return error;
+        }
+        let told = |reason, detail: String| start_failed(worker.with_stderr(error.clone()).message(), "OpenCode", reason, detail);
+        if error.is(ACP_TIMEOUT) {
+            return told("silent", (self.0.initialize_timeout_ms as f64 / 1000.0).round().to_string());
+        }
+        if error.cause().is_some_and(|cause| cause.is(REQUEST_ERROR)) {
+            return told("failed", error.message().to_owned());
+        }
+        if worker.child.pid().is_none() {
+            return worker.with_stderr(error);
+        }
+        // Its last words can arrive after the news of its end.
+        if worker.stderr_tail.borrow().text().is_empty() {
+            sleep(100).await;
+        }
+        let said = last_error_line(worker.stderr_tail.borrow().text());
+        told("failed", said)
     }
 
     fn connect_worker(&self, worker: &Rc<Worker>) {
@@ -213,10 +243,14 @@ impl OpenCodeAcpAdapter {
                 }
             },
         );
-        let (updates, permissions, questions) = (handler(), handler(), handler());
+        let (updates, children, permissions, questions) = (handler(), handler(), handler(), handler());
         let connection = AcpClient::default()
             .on_session_update(move |notification| {
                 updates.0.handle_update(&updates.1, &notification);
+                Ok(())
+            })
+            .on_extension("opencode/session/child_update", move |told| {
+                children.0.handle_child_notification(&children.1, &told);
                 Ok(())
             })
             .on_request_permission(move |request| permissions.0.clone().handle_permission(permissions.1.clone(), request))
@@ -265,6 +299,7 @@ impl OpenCodeAcpAdapter {
                 "elicitation": { "form": {} },
                 "fs": { "readTextFile": false, "writeTextFile": false },
                 "terminal": false,
+                "_meta": { CHILD_SESSION_UPDATES: true },
             },
         });
         let initialized = worker.start_request(failure, "initialize", hello, timeout_ms, "OpenCode ACP initialize timed out").await?;
@@ -276,6 +311,8 @@ impl OpenCodeAcpAdapter {
             let created = worker.start_request(failure, "session/new", params, timeout_ms, "OpenCode ACP session/new timed out").await?;
             *worker.session_id.borrow_mut() = member(&created, "sessionId")?.and_then(Value::as_str).map(str::to_owned);
             worker.announce_session.set(true);
+            worker.set_goal(None);
+            worker.fresh_cost_ledger.set(true);
             *worker.config_options.borrow_mut() = normalize_config_options(created.prop("configOptions"));
             Ok(())
         };
@@ -321,6 +358,7 @@ impl OpenCodeAcpAdapter {
 
         let model = find_config_option(&worker.config_options.borrow(), "model", "model").and_then(|option| option.current_value.clone());
         *worker.default_model.borrow_mut() = model;
+        worker.opened_at.set(now_ms());
         *worker.reject_start.borrow_mut() = None;
 
         let mut workers = self.0.workers.borrow_mut();
@@ -401,13 +439,19 @@ impl OpenCodeAcpAdapter {
         closing
     }
 
-    pub(super) fn reap_idle_workers(&self) {
+    pub(super) async fn reap_idle_workers(self) {
+        if self.0.workers.borrow().is_empty() {
+            return;
+        }
+        let approval_mode = self.load_runtime_config(None, None).await.ok().map(|config| config.approval_mode);
         let now = now_ms();
         for worker in self.all_workers() {
             if worker.removed.get() || worker.is_starting() || worker.has_native_work() {
                 continue;
             }
-            if now - worker.last_activity_at.get() < self.0.idle_worker_ttl_ms as i64 {
+            // The next message starts another process in these cases.
+            let unusable = worker.released.get() || approval_mode.is_some_and(|mode| mode != worker.approval_mode);
+            if !unusable && now - worker.last_activity_at.get() < self.0.idle_worker_ttl_ms as i64 {
                 continue;
             }
             self.close_worker(&worker, None, None);

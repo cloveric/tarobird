@@ -5,11 +5,11 @@
 use tb_engine_api::Locale;
 use tb_engine_api::errors::{
     ANTIGRAVITY_COMMAND_INTERRUPTED, CANCELLATION_UNCONFIRMED, EXTRA_WORKSPACES_UNSUPPORTED, HISTORY_BUSY, IncompleteReason, KIMI_PROMPT_FAILURE,
-    KIMI_TURN_FAILED, STOP_TOO_LATE, incomplete_details,
+    KIMI_TURN_FAILED, START_FAILED, STOP_TOO_LATE, incomplete_details,
 };
 use tb_engine_kit::error_classification::{
-    FailureCategory, classify_failure, extract_quota_reset_hint, render_deepseek_office_timeout, render_engine_busy_error, render_engine_settings_error,
-    render_generation_failure, render_malformed_tool_input_error, render_pi_provider_failure,
+    FailureCategory, classify_failure, code_span, extract_quota_reset_hint, render_deepseek_office_timeout, render_engine_busy_error,
+    render_engine_settings_error, render_generation_failure, render_malformed_tool_input_error, render_pi_provider_failure,
 };
 use tb_engine_kit::turn_retry::ENGINE_RETRYABLE;
 use tb_js::json::number_text;
@@ -140,6 +140,26 @@ pub fn render_group_workspace_error(error: &JsError, locale: Locale) -> String {
         }
     );
     host_t!(locale, "本群的主文件夹「{0}」不可用：{1}。这条消息没有执行，也没有改用其他文件夹。请恢复原文件夹后重试，或新建群组。", name, why)
+}
+
+fn render_engine_start_error(error: &JsError, locale: Locale) -> String {
+    let engine_name = error.get_str("engineName").unwrap_or_default();
+    let detail = error.get_str("detail").unwrap_or_default();
+    match error.get_str("reason").as_deref() {
+        Some("missing") => host_t!(
+            locale,
+            "错误：无法启动引擎，主机上找不到 {0} 的程序“{1}”，它可能已被移动或卸载。请在主机上恢复该程序，或用新的启动命令重新添加后重试。",
+            engine_name,
+            basename(&detail)
+        ),
+        Some("silent") => {
+            host_t!(locale, "错误：无法启动引擎，{0} 在 {1} 秒内没有应答。请在主机上检查该程序后重试，原会话已保留。", engine_name, detail)
+        }
+        _ => {
+            let said = short_error_line(&JsError::new(detail)).map(|said| host_t!(locale, "\n程序说明：{0}", code_span(&said))).unwrap_or_default();
+            host_t!(locale, "错误：无法启动引擎，{0} 启动失败。请在主机上检查该程序后重试，原会话已保留。", engine_name) + &said
+        }
+    }
 }
 
 /// Errors whose class alone, or with a few fields, says what happened.
@@ -304,6 +324,9 @@ fn render_core_error_text(error: &JsError, phase: ErrorPhase, locale: Locale) ->
         }
         .to_owned();
     }
+    if error.is(START_FAILED) && category == EngineCli {
+        return render_engine_start_error(error, locale);
+    }
     // ENOENT from spawn can mean either the executable/interpreter or cwd is missing.
     let missing_launch_path = re!(r"^spawn [^\r\n]+ ENOENT(?:\r?\n|$)").test(error.message());
     let not_found = |class: &str, message: &str| error.is(class) && error.get_str("reason").as_deref() == Some("spawn") && error.message() == message;
@@ -391,7 +414,7 @@ fn render_core_error_text(error: &JsError, phase: ErrorPhase, locale: Locale) ->
         ),
         EngineTimeout => render_timeout(&error_text, locale),
         _ => match phase {
-            ErrorPhase::Prepare => match prepare_failure_reason(error) {
+            ErrorPhase::Prepare => match short_error_line(error) {
                 Some(reason) => host_t!(locale, "错误：准备这条消息时失败（{0}），请稍后重试。", reason),
                 None => say("错误：准备这条消息时失败，请稍后重试。"),
             },
@@ -427,7 +450,7 @@ fn render_timeout(error_text: &str, locale: Locale) -> String {
 /// real cause (for example a Windows EPERM on the attachment write) stayed in the
 /// Host timeline the App user often cannot reach. Show one short, redacted line;
 /// absolute paths shrink to their last segment so no home directory leaks.
-fn prepare_failure_reason(error: &JsError) -> Option<String> {
+fn short_error_line(error: &JsError) -> Option<String> {
     let detail = redact_core_error_detail(error);
     let line = trim(detail.split('\n').next().unwrap_or_default());
     if line.is_empty() {

@@ -1,7 +1,7 @@
 //! From the engine's answer to what the user has: the durable obligation, the
 //! run card, usage, files and the end of the recovery task.
 use tb_js::string::len16;
-use tb_js::{JsError, Res, obj};
+use tb_js::{JsError, Promise, Res, obj};
 use tb_locale::host_t;
 use tb_media::channel_profile::{FinalDelivery, with_final_delivery};
 use tb_state::delivery_obligation_store::{
@@ -72,6 +72,11 @@ impl EngineTurn {
             // past this point redelivers WITH the recovered-reply marker.
             mark_delivery_attempting(&input.state_dir, id).await;
         }
+        // The model calls were billed, also when the delivery fails or the Bot stops meanwhile.
+        let usage_recorded = Promise::start({
+            let (state_dir, usage, budget_usd) = (input.state_dir.clone(), response.usage.clone(), turn.cfg.budget_usd);
+            async move { record_bridge_turn_usage(&state_dir, usage.as_ref(), budget_usd).await.map(drop) }
+        });
         let shown = match &self.run_card {
             None => None,
             Some(run_card) if post_turn_delivery => Some(run_card.begin_delivery(&card_text).await?),
@@ -85,7 +90,7 @@ impl EngineTurn {
         if shown_in_card {
             progress.answer_visible_to_user.set(true);
         }
-        record_bridge_turn_usage(&input.state_dir, response.usage.as_ref(), turn.cfg.budget_usd).await?;
+        usage_recorded.await?;
 
         let (delivery, file_message_ids) = self.deliver_attachments(&text, !shown_in_card).await?;
         progress.obligation_requires_recovery.set(!delivery.ok);
