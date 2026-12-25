@@ -995,6 +995,8 @@ export class CodexAppServerAdapter implements CodexAdapter {
   // Passive telemetry. Codex owns its compaction threshold and timing.
   private readonly threadContextUsage = new Map<string, ThreadContextUsage>();
   private readonly retiredTurnIds = new Set<string>();
+  /** Shell commands that still run: item id -> `threadId:turnId` of the turn that started them. */
+  private readonly liveCommands = new Map<string, string>();
   private readonly settledTurnIds = new Set<string>();
   private readonly artifactOwners = new Map<string, ArtifactOwner>();
   private readonly artifactPublications = new Set<AbortSignal>();
@@ -1711,6 +1713,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
           idleBlocking: false,
           timeoutMs: CODEX_APP_SERVER_TURN_INTERRUPT_TIMEOUT_MS,
         });
+        void interrupt.then(() => this.endTurnCommands(sessionId, wake.turnId)).catch(() => {});
         const status = await Promise.race([wake.settled, timeout, interrupt.then(() => wake.settled, () => undefined)]);
         stopped = status === "interrupted" || status === "cancelled";
       } finally {
@@ -2387,6 +2390,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
       // turn on the same thread must not keep this turn alive indefinitely.
       const notificationThreadId = this.readString(parsed.params?.threadId);
       const notificationTurnId = this.readTurnIdFromParams(parsed.params);
+      if (parsed.method === "item/started" || parsed.method === "item/completed") this.trackLiveCommand(parsed.method, notificationThreadId, notificationTurnId, parsed.params?.item);
       if (notificationThreadId && notificationTurnId && this.retiredTurnIds.has(`${notificationThreadId}:${notificationTurnId}`)) return;
       if (notificationThreadId && notificationTurnId && this.settledTurnIds.has(`${notificationThreadId}:${notificationTurnId}`)) {
         if (parsed.method === "item/completed") {
@@ -4679,7 +4683,29 @@ export class CodexAppServerAdapter implements CodexAdapter {
     void this.request("turn/interrupt", { threadId, turnId }, {
       idleBlocking: false,
       timeoutMs: CODEX_APP_SERVER_TURN_INTERRUPT_TIMEOUT_MS,
-    }).catch(() => {});
+    }).then(() => this.endTurnCommands(threadId, turnId)).catch(() => {});
+  }
+
+  private trackLiveCommand(method: string, threadId: string | null, turnId: string | null, item: unknown): void {
+    const command = item as { type?: unknown; id?: unknown } | undefined;
+    if (!threadId || !turnId || command?.type !== "commandExecution" || typeof command.id !== "string") return;
+    if (method === "item/started") this.liveCommands.set(command.id, `${threadId}:${turnId}`);
+    else this.liveCommands.delete(command.id);
+  }
+
+  /**
+   * An interrupt leaves the turn's shell commands running as background
+   * terminals (seen on codex 0.179). End those of this turn; a terminal that
+   * another turn left running on purpose stays.
+   */
+  private async endTurnCommands(threadId: string, turnId: string): Promise<void> {
+    const owned = (itemId: unknown) => typeof itemId === "string" && this.liveCommands.get(itemId) === `${threadId}:${turnId}`;
+    if (![...this.liveCommands.keys()].some(owned)) return;
+    const options = { idleBlocking: false, timeoutMs: CODEX_APP_SERVER_TURN_INTERRUPT_TIMEOUT_MS };
+    const list = await this.request("thread/backgroundTerminals/list", { threadId }, options) as { data?: Array<{ itemId?: unknown; processId?: unknown }> };
+    for (const terminal of list.data ?? []) {
+      if (owned(terminal.itemId)) await this.request("thread/backgroundTerminals/terminate", { threadId, processId: terminal.processId }, options);
+    }
   }
 
   supportsSessionSteering(sessionId: string): boolean {
@@ -5253,6 +5279,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
     for (const active of this.interactiveRequests.values()) { active.resolved = true; active.controller.abort(); }
     this.interactiveRequests.clear();
     this.retiredTurnIds.clear();
+    this.liveCommands.clear();
     this.settledTurnIds.clear();
     this.revokeArtifactOwners(undefined, true);
     this.artifactPublications.clear();

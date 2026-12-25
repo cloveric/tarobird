@@ -909,6 +909,33 @@ describe("CodexAppServerAdapter", () => {
       } finally { f.abort.abort(); await f.adapter.destroy(); }
     });
 
+    it("ends the shell commands of a stopped turn and leaves the terminals of others", async () => {
+      const controller = new AbortController();
+      const f = await start(97000, controller.signal);
+      const command = (phase: string, turnId: string, id: string) => f.notify(`item/${phase}`, { turnId, item: { type: "commandExecution", id, command: "sleep 300", status: phase === "started" ? "inProgress" : "completed" } });
+      try {
+        // Left running on purpose by the turn before.
+        command("started", "first", "exec-server");
+        const cancelled = expect(f.send()).rejects.toThrow(/aborted/);
+        await f.answer(3, "turn/start", { turn: { id: "second" } });
+        command("started", "second", "exec-done");
+        command("completed", "second", "exec-done");
+        command("started", "second", "exec-sleep");
+        controller.abort();
+        await cancelled;
+        // Written before Codex took the interrupt.
+        command("started", "second", "exec-late");
+        await f.answer(4, "turn/interrupt", {});
+        expect((await f.next(5, "thread/backgroundTerminals/list")).params).toEqual({ threadId: f.threadId });
+        await f.answer(5, "thread/backgroundTerminals/list", { data: ["server", "sleep", "late"].map(name => ({ itemId: `exec-${name}`, processId: `process-${name}` })), nextCursor: null });
+        expect((await f.next(6, "thread/backgroundTerminals/terminate")).params).toEqual({ threadId: f.threadId, processId: "process-sleep" });
+        await f.answer(6, "thread/backgroundTerminals/terminate", { terminated: true });
+        expect((await f.next(7, "thread/backgroundTerminals/terminate")).params).toEqual({ threadId: f.threadId, processId: "process-late" });
+        await f.answer(7, "thread/backgroundTerminals/terminate", { terminated: true });
+        expect(f.frames()).toHaveLength(8);
+      } finally { await f.adapter.destroy(); }
+    });
+
     it("interrupts the owned turn during compaction and ignores its late completion", async () => {
       const controller = new AbortController();
       const f = await start(95000, controller.signal);

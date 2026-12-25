@@ -243,6 +243,8 @@ pub struct Inner {
     active_turn_entries: RefCell<HashSet<String>>,
     completing_turns: Cell<usize>,
     retired_turn_ids: RefCell<RecentTurns>,
+    /// Shell commands that still run: item id → thread and turn that started them.
+    live_commands: RefCell<HashMap<String, (String, String)>>,
     settled_turn_ids: RefCell<RecentTurns>,
 
     loaded_threads: RefCell<HashSet<String>>,
@@ -350,6 +352,7 @@ impl CodexAppServerAdapter {
             active_turn_entries: RefCell::default(),
             completing_turns: Cell::new(0),
             retired_turn_ids: RefCell::default(),
+            live_commands: RefCell::default(),
             settled_turn_ids: RefCell::default(),
             loaded_threads: RefCell::default(),
             resumed_threads: RefCell::default(),

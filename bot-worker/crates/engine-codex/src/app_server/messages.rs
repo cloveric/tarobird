@@ -92,6 +92,9 @@ impl CodexAppServerAdapter {
         self.record_notification(method, params.and_then(|params| params.str_prop("threadId")));
         if let Some(thread_id) = thread_id {
             if let Some(turn_id) = turn_id {
+                if matches!(method, "item/started" | "item/completed") {
+                    self.track_live_command(method, thread_id, turn_id, params.and_then(|params| params.prop("item")));
+                }
                 if self.is_retired(thread_id, turn_id) {
                     return;
                 }
