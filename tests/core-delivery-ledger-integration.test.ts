@@ -9,6 +9,7 @@ import { createCoreServiceRuntime } from "../src/core/runtime.js";
 import type { EngineStreamEvent } from "../src/codex/adapter.js";
 import { readDeliveryObligations } from "../src/state/delivery-obligation-store.js";
 import { parseTimelineEvents } from "../src/state/timeline-log.js";
+import { UsageStore } from "../src/state/usage-store.js";
 import { removeTempRoot } from "./helpers/temp-files.js";
 
 describe("Core ordinary turn × delivery ledger", () => {
@@ -301,6 +302,40 @@ describe("Core ordinary turn × delivery ledger", () => {
         type: "turn.completed",
         outcome: "partial",
       }));
+    } finally {
+      await removeTempRoot(stateDir);
+    }
+  });
+
+  it("counts the usage of an answer that a stopping Bot cannot deliver", async () => {
+    const stateDir = await mkdtemp(path.join(os.tmpdir(), "cctb-ledger-stopped-"));
+    let stopped = false;
+    const reach = () => { if (stopped) throw new Error("gateway_stopped"); };
+    const channel = {
+      profile: "gateway" as const,
+      send: vi.fn(async () => { reach(); return { messageId: "sent_1" }; }),
+      stream: vi.fn(),
+      updateCard: vi.fn(async () => reach()),
+      recallMessage: vi.fn(async () => undefined),
+      downloadResource: vi.fn(async () => Buffer.from("")),
+    };
+    const bridge = {
+      checkAccess: vi.fn(async () => ({ kind: "allow" as const })),
+      handleAuthorizedMessage: vi.fn(async () => {
+        stopped = true;
+        return { text: "the final engine answer", usage: { inputTokens: 11, outputTokens: 7, costUsd: 0.25 } };
+      }),
+    };
+    try {
+      await handleCoreMessage({
+        channel, bridge, runtime: createCoreServiceRuntime(), stateDir,
+        message: {
+          messageId: "om_stopped", chatId: "oc_chat", chatType: "p2p", senderId: "ou_user", content: "hello there", rawContentType: "text",
+          resources: [], mentions: [], mentionAll: false, mentionedBot: false, createTime: Date.now(),
+        },
+      });
+      expect((await readDeliveryObligations(stateDir))[0]!.state).toBe("failed");
+      expect(await new UsageStore(stateDir).load()).toMatchObject({ requestCount: 1, totalCostUsd: 0.25 });
     } finally {
       await removeTempRoot(stateDir);
     }
