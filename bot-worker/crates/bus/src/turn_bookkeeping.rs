@@ -9,7 +9,7 @@ use std::rc::Rc;
 use tb_core_api::{BusDelegateInput, BusTalkResponse, DelegateToInstance, TurnInput, TurnResponse};
 use tb_delivery::shared::turn_bookkeeping::{self, AuditDetail, TurnContext};
 pub use tb_delivery::shared::turn_bookkeeping::{CommandMessage, OnHandleOutcome, SendMessage};
-use tb_engine_api::{AdapterUsage, ApprovalHandler, EventSink, Locale};
+use tb_engine_api::{AdapterResponse, AdapterUsage, ApprovalHandler, EventSink, Locale};
 use tb_js::json::{Map, Value};
 use tb_js::promise::LocalFuture;
 use tb_js::{AbortSignal, JsError, Res, time};
@@ -20,6 +20,10 @@ use crate::bus_client::delegate_to_instance;
 
 /// `bridge.handleAuthorizedMessage`, with what the App adds to every turn.
 pub type HandleAuthorizedMessage = Rc<dyn Fn(TurnInput) -> LocalFuture<'static, Res<TurnResponse>>>;
+
+/// Answers `/btw` with the context of this conversation and leaves it as it is.
+/// `None`: it has no session yet.
+pub type AskAside = Rc<dyn Fn(String) -> LocalFuture<'static, Res<Option<AdapterResponse>>>>;
 
 /// One team command: the inputs of `handle…CoreCommand` and their context.
 #[derive(Clone)]
@@ -36,6 +40,8 @@ pub struct CommandContext {
     pub message: CommandMessage,
     pub send_message: SendMessage,
     pub handle_authorized_message: HandleAuthorizedMessage,
+    /// Only of an engine that has a native `/btw`.
+    pub ask_aside: Option<AskAside>,
     /// Turns for another conversation wait for that conversation's own.
     pub chat_queue: ChatQueue,
     pub abort_signal: Option<AbortSignal>,

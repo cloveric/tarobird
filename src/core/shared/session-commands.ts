@@ -243,6 +243,10 @@ interface LocalSessionCommandInput {
 }
 
 export async function handleLocalSessionCoreCommand(input: LocalSessionCommandInput): Promise<boolean> {
+  // omp has /new and /clear only in its terminal. As a message they would reach the model, which then claims to have done it.
+  if (input.cfg.engine === "omp" && /^\/(?:new|clear)$/i.test(input.normalized.text.trim())) {
+    input = { ...input, normalized: { ...input.normalized, text: "/reset" } };
+  }
   if (!/^\/(?:reset|resume|detach)(?:@\w+)?(?:\s|$)/i.test(input.normalized.text.trim())) return false;
   const namespace = await sessionLockNamespace(path.join(input.stateDir, "session.json"));
   return await withBridgeTurnLock(bridgeConversationLockId(input.normalized, namespace), async () => await handleLocalSessionCommandUnlocked(input));

@@ -537,8 +537,10 @@ impl OmpRpcAdapter {
         }
         turn.clear_timers();
         turn.abort_scope.abort();
+        // A command that omp answers itself and that resets the session (/fresh) comes back as aborted, although nobody stopped it.
+        let answered_by_command = !turn.aborting.get() && turn.session_publication.borrow().is_none() && !turn.command_outputs.borrow().is_empty();
         let failure = match result.status() {
-            "aborted" => Some(("stopped", interrupted_turn_error(turn))),
+            "aborted" if !answered_by_command => Some(("stopped", interrupted_turn_error(turn))),
             "error" => {
                 let error = result.0.prop("error");
                 let message = error.and_then(|error| error.str_prop("message")).filter(|message| !message.is_empty()).unwrap_or("omp turn failed");

@@ -2961,7 +2961,9 @@ export class OmpRpcAdapter implements CodexAdapter {
     turn.abortScope.abort();
     const usage = this.turnUsage(turn);
 
-    if (res.status === "aborted") {
+    // A command that omp answers itself and that resets the session (/fresh) comes back as aborted, although nobody stopped it.
+    const answeredByCommand = !turn.aborting && !turn.sessionPublication && turn.commandOutputs.length > 0;
+    if (res.status === "aborted" && !answeredByCommand) {
       this.settlePendingSteers(turn, "dropped", "stopped");
       turn.settled = true;
       if (worker.activeTurn === turn) worker.activeTurn = undefined;

@@ -52,6 +52,7 @@ class FakeOmp extends EventEmitter {
     this.commands.push(command.type === "goal" ? `goal ${command.op}` : String(command.type));
     if (command.type === "get_state") return reply({ isStreaming: this.busy, isSettled: !this.busy, sessionFile: "" });
     if (command.type === "get_entries") return reply({ entries: [], leafId: null });
+    if (command.type === "get_available_commands") return reply({ commands: [{ name: "fresh", source: "builtin" }] });
     if (command.type === "goal") {
       if (command.op === "create") this.goal = { objective: command.objective, status: "active", tokensUsed: 0, timeUsedSeconds: 0 };
       if (command.op === "resume") this.goal = { ...this.goal, status: "active" };
@@ -64,6 +65,11 @@ class FakeOmp extends EventEmitter {
     reply({});
     if (command.type !== "prompt") return;
     this.prompts.push(command);
+    if (command.message === "/fresh") {
+      this.send({ type: "command_output", text: "Fresh provider session started (0 provider states pruned)." },
+        { type: "prompt_result", id: command.id, agentInvoked: true, status: "aborted", sessionSettled: true });
+      return;
+    }
     this.send({ type: "agent_start" });
     this.say("Answered");
     this.send({ type: "prompt_result", id: command.id, agentInvoked: true, status: "completed", sessionSettled: true });
@@ -164,4 +170,8 @@ it("gives a message that arrives during a goal to the running work", async () =>
   omp().change("complete");
   omp().settle();
   expect((await watched).goal).toMatchObject({ status: "complete" });
+});
+
+it("takes /fresh as done, although omp reports the prompt that carried it as aborted", async () => {
+  expect((await adapter.sendUserMessage("s", { text: "/fresh", authoredText: "/fresh", files: [] })).text).toContain("Fresh provider session started");
 });
