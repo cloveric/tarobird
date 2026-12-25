@@ -1152,3 +1152,74 @@ fn settles_accepted_hook_events_before_judging_the_parent_idle() {
         adapter.destroy().await.unwrap();
     });
 }
+
+/// The title process of a scripted Kimi: answers `--version` and one prompt, and notes the command line.
+#[cfg(unix)]
+fn title_process(args: &[String], seen: &Rc<RefCell<Vec<Vec<String>>>>) -> tb_engine_kit::ChildProcess {
+    let fake = FakeChild::new(1_000_080_000);
+    let child = fake.child.clone();
+    let is_probe = args.iter().any(|arg| arg == "--version");
+    if !is_probe {
+        seen.borrow_mut().push(args.to_vec());
+    }
+    let answer = if is_probe { "2.11.0\n".to_owned() } else { stringify(&json!({ "role": "assistant", "content": "{}" })) + "\n" };
+    fake.stdin().on_data(|_| ());
+    let process = fake.clone();
+    fake.stdin().on_end(move || {
+        drop(process.stdout().write(answer.clone()));
+        process.exit(Some(0), None);
+    });
+    child
+}
+
+#[cfg(unix)]
+#[test]
+fn a_title_uses_the_model_of_the_live_conversation_and_leaves_its_process_alone() {
+    run(async {
+        let (root, harness) = (Directory::new(), Harness::new());
+        std::fs::write(root.0.join("config.toml"), "default_model = \"native\"\n").unwrap();
+        let config = root.0.join("bot.json");
+        let configure = |model: &str| std::fs::write(&config, stringify(&json!({ "engine": "kimi", "model": model }))).unwrap();
+        configure("kimi-k2.5");
+        let seen: Rc<RefCell<Vec<Vec<String>>>> = Rc::default();
+        let adapter = harness.adapter(|options| {
+            options.engine_home_path = Some(root.text());
+            options.config_path = Some(config.to_string_lossy().into_owned());
+            let (conversation, seen) = (options.spawn.take().unwrap(), seen.clone());
+            options.spawn =
+                Some(Rc::new(
+                    move |command, args, options| {
+                        if args.iter().any(|arg| arg == "acp") { conversation(command, args, options) } else { Ok(title_process(args, &seen)) }
+                    },
+                ));
+        });
+        let title_of = async |session: &str| {
+            let input = OpenTitleInput { source_session_id: session.to_owned(), ..OpenTitleInput::default() };
+            let title = adapter.open_title_session(input).await.unwrap();
+            let question = tb_engine_api::SideMessage {
+                text: "the excerpts".to_owned(),
+                attachments: vec![],
+                app_platform_tools: None,
+                turn_instructions: None,
+                on_engine_event: Rc::new(|_| Promise::resolved(())),
+                abort_signal: AbortController::new().signal(),
+            };
+            assert_eq!(title.send(question).await.unwrap().text, "{}");
+            title.dispose().await.unwrap();
+            let args = seen.borrow_mut().pop().unwrap();
+            args.into_iter().find(|arg| arg.starts_with("--model"))
+        };
+        idle_parent(&harness, &adapter).await;
+        let before = harness.server(0).received.borrow().len();
+        configure("kimi-default");
+        assert_eq!(title_of("kimi-session-1").await.as_deref(), Some("--model=kimi-k2.5"));
+        // No process is up for this one: the Bot's model, else the one of Kimi's own configuration.
+        assert_eq!(title_of("another").await.as_deref(), Some("--model=kimi-default"));
+        configure("");
+        assert_eq!(title_of("another").await.as_deref(), Some("--model=native"));
+        assert_eq!(harness.server(0).received.borrow().len(), before);
+        assert!(!harness.killed(701));
+        assert_eq!(harness.servers.borrow().len(), 1);
+        adapter.destroy().await.unwrap();
+    });
+}

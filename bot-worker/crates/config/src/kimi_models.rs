@@ -48,16 +48,30 @@ fn lists(value: &Value, key: &str, wanted: &str) -> bool {
     value.arr_prop(key).is_some_and(|items| items.iter().any(|item| item == wanted))
 }
 
-/// Only expose model metadata: config.toml also contains provider credentials.
-/// Read fresh so native /model and catalog updates take effect at safe boundaries.
-/// Bound the read, reject special files, and allow ordinary config symlinks.
-pub async fn read_kimi_model_config(env: &Env, home: Option<&str>) -> KimiModelConfig {
-    // Missing/old/malformed configuration leaves native ACP in charge. Never
-    // echo TOML parse errors: they may contain credentials from nearby lines.
-    read(env, home).await.unwrap_or_default()
+/// Whether the owner's configuration runs commands on Kimi events. `None`: a file that cannot be read says nothing.
+pub async fn read_kimi_configures_hooks(env: &Env, home: Option<&str>) -> Option<bool> {
+    let config = read_config(env, home).await?;
+    Some(match config.prop("hooks") {
+        Some(Value::Array(hooks)) => !hooks.is_empty(),
+        hooks => hooks.is_some(),
+    })
 }
 
-async fn read(env: &Env, home: Option<&str>) -> Res<KimiModelConfig> {
+/// Only expose model metadata.
+/// Read fresh so native /model and catalog updates take effect at safe boundaries.
+pub async fn read_kimi_model_config(env: &Env, home: Option<&str>) -> KimiModelConfig {
+    // Missing/old/malformed configuration leaves native ACP in charge.
+    read_config(env, home).await.map(|config| read_models(&config)).unwrap_or_default()
+}
+
+/// config.toml also contains provider credentials: this result stays in this file.
+/// Bound the read, reject special files, and allow ordinary config symlinks.
+async fn read_config(env: &Env, home: Option<&str>) -> Option<Value> {
+    // Never echo TOML parse errors: they may contain credentials from nearby lines.
+    read(env, home).await.ok().flatten()
+}
+
+async fn read(env: &Env, home: Option<&str>) -> Res<Option<Value>> {
     let set = |name: &str| env.lookup(name, Platform::current());
     let home = home.or_else(|| set("KIMI_CODE_HOME")).map(str::to_owned).unwrap_or_else(|| {
         let user = set("HOME").or_else(|| set("USERPROFILE")).map_or_else(tb_js::path::home, str::to_owned);
@@ -66,19 +80,22 @@ async fn read(env: &Env, home: Option<&str>) -> Res<KimiModelConfig> {
     let file = fs::realpath(HOST.join(&[&home, "config.toml"])).await?;
     let (handle, info) = open_to_read(&file).await?;
     if !info.is_file() || info.len() > MAX_BYTES {
-        return Ok(KimiModelConfig::default());
+        return Ok(None);
     }
     let mut bytes = Vec::new();
     handle.take(info.len() + 1).read_to_end(&mut bytes).await?;
     if bytes.len() as u64 > info.len() {
-        return Ok(KimiModelConfig::default());
+        return Ok(None);
     }
-    let config = Value::Object(parse_toml(&String::from_utf8_lossy(&bytes))?);
+    Ok(Some(Value::Object(parse_toml(&String::from_utf8_lossy(&bytes))?)))
+}
+
+fn read_models(config: &Value) -> KimiModelConfig {
     let thinking_off = config.obj_prop("thinking").is_some_and(|thinking| thinking.get("enabled") == Some(&Value::Bool(false)));
     let listed = config.obj_prop("models").map(entries).unwrap_or_default();
     let models = listed.into_iter().take(512).filter_map(|(id, model)| read_model(id, model, thinking_off)).collect();
     let default_model = config.str_prop("default_model").filter(|model| is_model_id(model)).map(str::to_owned);
-    Ok(KimiModelConfig { default_model, models })
+    KimiModelConfig { default_model, models }
 }
 
 fn read_model(id: &str, model: &Value, thinking_off: bool) -> Option<KimiModel> {
