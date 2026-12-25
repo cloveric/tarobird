@@ -1053,7 +1053,8 @@ describe("KimiAcpAdapter", () => {
     }
   });
 
-  it("kills unreleased ACP terminals when their worker is destroyed", async () => {
+  // Kimi runs its commands in our terminals, so they are ours to end.
+  it.each(["is destroyed", "dies"])("kills unreleased ACP terminals when their worker %s", async (end) => {
     const harness = createHarness();
     let terminalPid: number | undefined;
     const adapter = new KimiAcpAdapter("kimi", {
@@ -1107,7 +1108,8 @@ describe("KimiAcpAdapter", () => {
       server.respondPrompt();
       await expect(turn).resolves.toMatchObject({ text: "Kimi completed the request." });
       expect(await adapter.listRestartTasks("kimi-session-1")).toEqual([expect.objectContaining({ label: "Kimi terminal" })]);
-      await adapter.destroy();
+      if (end === "dies") harness.children[0].close(null, "SIGKILL");
+      else await adapter.destroy();
       expect(harness.killedPids).toContain(terminalPid);
       expect(await waitForProcessExit(terminalPid!)).toBe(true);
     } finally {
