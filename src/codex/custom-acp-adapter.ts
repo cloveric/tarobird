@@ -58,8 +58,11 @@ type ActiveTurn = {
   /** The owner has declined an action. */
   declined?: boolean;
   /** Running tool calls; their parts come with different updates. */
-  tools: Map<string, AcpToolReceipt>;
+  tools: Map<string, ToolCall>;
 };
+
+/** `announced`: the input it was last shown with, as JSON. */
+type ToolCall = AcpToolReceipt & { announced?: string };
 
 export class AcpRpcError extends Error {
   readonly code?: number;
@@ -75,7 +78,7 @@ export class AcpRpcError extends Error {
   }
 }
 
-function noteToolUpdate(tool: AcpToolReceipt, update: Record<string, unknown>): void {
+function noteToolUpdate(tool: ToolCall, update: Record<string, unknown>): void {
   const told = (key: "name" | "title" | "kind") => (typeof update[key] === "string" && update[key].trim()) || undefined;
   tool.name = told("name") ?? tool.name ?? told("title") ?? told("kind") ?? "tool";
   if (update.rawInput !== undefined) tool.rawInput = update.rawInput;
@@ -402,9 +405,25 @@ export class CustomAcpAdapter implements CodexAdapter {
 
     const toolId = typeof update.toolCallId === "string" ? update.toolCallId : "";
     const tool = turn.tools.get(toolId) ?? {};
+    const status = typeof update.status === "string" ? update.status : "";
+    const ended = status === "completed" || status === "failed";
     if (kind === "tool_call" || kind === "tool_call_update") {
+      const before = tool.status ?? "pending";
       noteToolUpdate(tool, update);
       turn.tools.set(toolId, tool);
+      const moved = (tool.status ?? "pending") !== before;
+      // An agent may begin with a stub and send the input later: the call is shown again with it.
+      const input = tool.rawInput ?? update.locations;
+      if (kind === "tool_call" || input != null && tool.announced !== undefined && (moved || tool.announced === "{}") && JSON.stringify(input) !== tool.announced) {
+        tool.announced = JSON.stringify(input ?? {});
+        void turn.onEngineEvent?.({
+          type: "tool_use",
+          toolName: tool.name!,
+          toolInput: input ?? {},
+          toolUseId: typeof update.toolCallId === "string" ? update.toolCallId : undefined,
+          sessionId,
+        });
+      }
     }
 
     if (kind === "agent_message_chunk") {
@@ -419,37 +438,23 @@ export class CustomAcpAdapter implements CodexAdapter {
       if (thought) {
         void turn.onEngineEvent?.({ type: "thinking", text: thought, delta: true, sessionId });
       }
-    } else if (kind === "tool_call") {
-      const toolName = typeof update.title === "string" && update.title.trim()
-        ? update.title.trim()
-        : typeof update.toolCallId === "string" ? update.toolCallId : "tool";
+    } else if (kind === "tool_call_update" && ended) {
+      const raw = update.rawOutput;
+      const rawText = typeof raw === "string" ? raw : (raw as { output?: unknown } | null | undefined)?.output;
+      // `content` is what an agent shows of a result, `rawOutput` is its own record of it.
+      const output = extractTextFromContent(update.content) || extractText()
+        || (typeof rawText === "string" ? rawText : tool.output || (raw == null ? "" : JSON.stringify(raw)));
+      const changes = status === "completed" ? acpToolChanges(tool) : [];
+      turn.tools.delete(toolId);
       void turn.onEngineEvent?.({
-        type: "tool_use",
-        toolName,
-        toolInput: update.rawInput ?? update.locations ?? {},
+        type: "tool_result",
+        toolName: tool.name!,
         toolUseId: typeof update.toolCallId === "string" ? update.toolCallId : undefined,
+        output: output || status,
+        isError: status === "failed",
+        ...(changes.length > 0 ? { changes } : {}),
         sessionId,
       });
-    } else if (kind === "tool_call_update") {
-      const status = typeof update.status === "string" ? update.status : "";
-      if (status === "completed" || status === "failed") {
-        const output = typeof update.rawOutput === "string"
-          ? update.rawOutput
-          : update.rawOutput !== undefined
-            ? JSON.stringify(update.rawOutput)
-            : extractText();
-        const changes = status === "completed" ? acpToolChanges(tool) : [];
-        turn.tools.delete(toolId);
-        void turn.onEngineEvent?.({
-          type: "tool_result",
-          toolName: typeof update.title === "string" ? update.title : "tool",
-          toolUseId: typeof update.toolCallId === "string" ? update.toolCallId : undefined,
-          output: output || status,
-          isError: status === "failed",
-          ...(changes.length > 0 ? { changes } : {}),
-          sessionId,
-        });
-      }
     }
   }
 
@@ -666,7 +671,8 @@ export class CustomAcpAdapter implements CodexAdapter {
         throw new EngineTurnCancelledError("Custom ACP turn cancelled.");
       }
       const fallbackText = response && typeof response.text === "string" ? response.text : "";
-      const finalText = (turn.text || fallbackText).trim() || `Session ${acpSessionId} completed.`;
+      const finalText = (turn.text || fallbackText).trim()
+        || hostT(turn.locale ?? "en", "{0} 已完成这次请求，没有文字回复。", this.agent.name);
       return {
         text: finalText,
         sessionId: acpSessionId !== sessionId ? acpSessionId : undefined,

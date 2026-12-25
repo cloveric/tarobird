@@ -29,7 +29,7 @@ use tb_locale::host_t;
 use tb_protocol::approval_mode::{ApprovalMode, resolve_approval_mode_for_engine};
 
 use crate::js_values::{first, non_empty_string};
-use crate::opencode_acp_adapter::{parse::tool_changes, types::ToolState};
+use crate::opencode_acp_adapter::{parse::extract_text_from_content, parse::tool_changes, types::ToolState};
 
 #[cfg(all(test, unix))]
 mod tests;
@@ -71,7 +71,14 @@ struct ActiveTurn {
     /// The owner has declined an action.
     declined: Cell<bool>,
     /// Running tool calls; their parts come with different updates.
-    tools: RefCell<HashMap<String, ToolState>>,
+    tools: RefCell<HashMap<String, ToolCall>>,
+}
+
+#[derive(Default)]
+struct ToolCall {
+    state: ToolState,
+    /// The input it was last shown with, as JSON.
+    announced: Option<String>,
 }
 
 impl ActiveTurn {
@@ -472,15 +479,34 @@ impl CustomAcpAdapter {
         let nothing = Value::Null;
         let update = params.prop("update").unwrap_or(&nothing);
         let session = Some(session_id.to_owned());
-        let title = update.str_prop("title");
         let tool_call_id = update.str_prop("toolCallId").map(str::to_owned);
         let kind = update.str_prop("sessionUpdate").unwrap_or_default();
         let tool_key = tool_call_id.clone().unwrap_or_default();
+        let status = update.str_prop("status").unwrap_or_default();
+        let ended = status == "completed" || status == "failed";
         if kind == "tool_call" || kind == "tool_call_update" {
             let mut tools = turn.tools.borrow_mut();
-            let tool = tools.entry(tool_key.clone()).or_insert_with(|| ToolState::first_seen(update));
-            tool.merge(update);
-            tool.merge_content(update);
+            let before = tools.get(&tool_key).map_or_else(|| "pending".to_owned(), |tool| tool.state.status.clone());
+            let tool = tools.entry(tool_key.clone()).or_insert_with(|| ToolCall { state: ToolState::first_seen(update), ..ToolCall::default() });
+            tool.state.merge(update);
+            tool.state.merge_content(update);
+            let moved = tool.state.status != before;
+            // An agent may begin with a stub and send the input later: the call is shown again with it.
+            let input = first([tool.state.raw_input.as_ref(), update.prop("locations")]).cloned();
+            let again = tool.announced.as_deref().filter(|announced| moved || *announced == "{}");
+            let new = input.as_ref().is_some_and(|input| again.is_some_and(|announced| stringify(input) != announced));
+            if kind == "tool_call" || new {
+                let input = input.unwrap_or_else(|| json!({}));
+                tool.announced = Some(stringify(&input));
+                let tool_name = tool.state.name.clone();
+                drop(tools);
+                turn.emit(EngineStreamEvent::ToolUse(ToolUse {
+                    tool_name,
+                    tool_input: Some(input),
+                    tool_use_id: tool_call_id.clone(),
+                    session_id: session.clone(),
+                }));
+            }
         }
         match kind {
             "agent_message_chunk" => {
@@ -502,30 +528,20 @@ impl CustomAcpAdapter {
                     turn.emit(EngineStreamEvent::Thinking(TextEvent { text, delta: true, session_id: session }));
                 }
             }
-            "tool_call" => {
-                let tool_name = non_empty_string(update.prop("title")).map(str::to_owned).or_else(|| tool_call_id.clone());
-                let input = first([update.prop("rawInput"), update.prop("locations")]).cloned();
-                turn.emit(EngineStreamEvent::ToolUse(ToolUse {
-                    tool_name: tool_name.unwrap_or_else(|| "tool".to_owned()),
-                    tool_input: Some(input.unwrap_or_else(|| json!({}))),
-                    tool_use_id: tool_call_id,
-                    session_id: session,
-                }));
-            }
-            "tool_call_update" => {
-                let status = update.str_prop("status").unwrap_or_default();
-                if status != "completed" && status != "failed" {
-                    return;
-                }
-                let output = match update.get("rawOutput") {
-                    Some(Value::String(output)) => output.clone(),
-                    Some(output) => stringify(output),
-                    None => extract_text(update),
+            "tool_call_update" if ended => {
+                let Some(ToolCall { state: tool, .. }) = turn.tools.borrow_mut().remove(&tool_key) else { return };
+                let raw = first([update.prop("rawOutput")]);
+                // `content` is what an agent shows of a result, `rawOutput` is its own record of it.
+                let shown = Some(extract_text_from_content(update.prop("content"))).filter(|text| !text.is_empty()).unwrap_or_else(|| extract_text(update));
+                let output = if shown.is_empty() {
+                    let text = raw.and_then(|raw| raw.as_str().or_else(|| raw.str_prop("output"))).map(str::to_owned);
+                    text.or_else(|| tool.last_output.clone()).or_else(|| raw.map(stringify)).unwrap_or_default()
+                } else {
+                    shown
                 };
-                let tool = turn.tools.borrow_mut().remove(&tool_key).filter(|_| status == "completed");
-                let changes = tool.map(|tool| tool_changes(&tool, tool.last_output.as_deref())).filter(|changes| !changes.is_empty());
+                let changes = Some(tool_changes(&tool, tool.last_output.as_deref())).filter(|changes| status == "completed" && !changes.is_empty());
                 turn.emit(EngineStreamEvent::ToolResult(ToolResult {
-                    tool_name: Some(title.unwrap_or("tool").to_owned()),
+                    tool_name: Some(tool.name),
                     tool_use_id: tool_call_id,
                     output: Some(if output.is_empty() { status.to_owned() } else { output }),
                     is_error: Some(status == "failed"),
@@ -719,7 +735,11 @@ impl CustomAcpAdapter {
         }
         let text = chosen(Some(&text)).or_else(|| response.str_prop("text")).map(trim).unwrap_or_default();
         Ok(AdapterResponse {
-            text: if text.is_empty() { format!("Session {acp_session_id} completed.") } else { text.to_owned() },
+            text: if text.is_empty() {
+                host_t!(turn.locale.unwrap_or(Locale::En), "{0} 已完成这次请求，没有文字回复。", &self.0.agent.name)
+            } else {
+                text.to_owned()
+            },
             session_id: Some(acp_session_id).filter(|id| *id != session_id),
             ..AdapterResponse::default()
         })

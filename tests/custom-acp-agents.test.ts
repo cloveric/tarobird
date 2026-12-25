@@ -603,6 +603,13 @@ describe("custom ACP agents (#339)", () => {
         [{ path: "/w/more.txt", diff: "@@ -1,1 +1,1 @@\n-one\n+two" }],
         undefined,
       ]);
+      // The call is shown at once, and again when its input is known. Its result is what the agent shows of it.
+      const read = events.flatMap((event) => (event.type === "tool_use" || event.type === "tool_result") && event.toolUseId === "t4" ? [event] : []);
+      expect(read).toEqual([
+        { type: "tool_use", toolName: "read", toolInput: {}, toolUseId: "t4", sessionId: "ses" },
+        { type: "tool_use", toolName: "read", toolInput: { path: "/w/more.txt" }, toolUseId: "t4", sessionId: "ses" },
+        { type: "tool_result", toolName: "read", toolUseId: "t4", output: "1: two", isError: false, sessionId: "ses" },
+      ]);
       const declined = await adapter.sendUserMessage("ses", { text: "DELETE", files: [], locale: "zh", onApprovalRequest: async () => ({ behavior: "deny" }) });
       expect(declined.text).toBe("I will delete it.\n\n已拒绝执行该操作，Editor 已停止本轮。");
     } finally {

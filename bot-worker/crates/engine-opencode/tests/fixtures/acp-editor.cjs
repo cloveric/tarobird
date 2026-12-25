@@ -18,6 +18,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   if (id === 900) return send({ id: prompt, result: { stopReason: result.outcome.optionId === "no" ? "cancelled" : "end_turn" } });
   if (method !== "session/prompt") return;
   prompt = id;
+  const end = (words) => {
+    if (words) update("agent_message_chunk", { content: text(words) });
+    send({ id, result: { stopReason: "end_turn" } });
+  };
+  if (params.prompt[0].text.includes("NOTHING")) return end();
   if (params.prompt[0].text.includes("DELETE")) {
     update("agent_message_chunk", { content: text("I will delete it.") });
     return send({ id: 900, method: "session/request_permission", params: { sessionId: "ses", toolCall: { title: "shell" }, options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }] } });
@@ -34,5 +39,5 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   call("t2", "write", { path: "/w/old.txt", content: "c" }, "/w/old.txt", { content: [{ type: "content", content: text("Wrote file successfully: old.txt") }] });
   call("t3", "edit", { path: "/w/more.txt" }, "/w/more.txt", { content: [{ type: "content", content: text("Edited more.txt") }, { type: "diff", path: "/w/more.txt", oldText: "one\n", newText: "two\n" }] });
   call("t4", "read", { path: "/w/more.txt" }, "/w/more.txt", { content: [{ type: "content", content: text("1: two") }] });
-  send({ id, result: { stopReason: "end_turn" } });
+  end();
 });

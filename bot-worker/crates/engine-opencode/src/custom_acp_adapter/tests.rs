@@ -269,6 +269,10 @@ fn limits_a_turn_and_shows_tool_calls() {
             json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "locations": [{ "path": "b" }] }),
             json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "in_progress" }),
             json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed", "rawOutput": { "n": 1.0 } }),
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t2", "rawInput": { "path": "b" } }),
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t2", "status": "in_progress", "rawInput": { "path": "b" } }),
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t2", "status": "in_progress", "rawInput": { "path": "b" } }),
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t2", "status": "completed", "rawOutput": { "output": "text", "metadata": {} } }),
             json!({ "sessionUpdate": "tool_call_update", "status": "failed", "title": "Read", "content": [{ "text": "a" }, { "text": "b" }] }),
             json!({ "sessionUpdate": "tool_call_update", "status": "failed" }),
         ] {
@@ -279,8 +283,10 @@ fn limits_a_turn_and_shows_tool_calls() {
             events.all(),
             json!([
                 { "type": "tool_use", "toolName": "Read", "toolInput": { "path": "a" }, "toolUseId": "t1", "sessionId": "s1" },
-                { "type": "tool_use", "toolName": "t2", "toolInput": [{ "path": "b" }], "toolUseId": "t2" },
-                { "type": "tool_result", "toolName": "tool", "toolUseId": "t1", "output": "{\"n\":1}", "isError": false },
+                { "type": "tool_use", "toolName": "tool", "toolInput": [{ "path": "b" }], "toolUseId": "t2" },
+                { "type": "tool_result", "toolName": "Read", "toolUseId": "t1", "output": "{\"n\":1}", "isError": false },
+                { "type": "tool_use", "toolName": "tool", "toolInput": { "path": "b" }, "toolUseId": "t2" },
+                { "type": "tool_result", "toolName": "tool", "toolUseId": "t2", "output": "text", "isError": false },
                 { "type": "tool_result", "toolName": "Read", "output": "ab", "isError": true },
                 { "type": "tool_result", "toolName": "tool", "output": "failed", "isError": true },
             ]),
@@ -316,6 +322,16 @@ fn streams_text_without_breaks_lists_changed_files_and_tells_a_declined_action()
                 Some(json!([{ "path": "/w/more.txt", "diff": "@@ -1,1 +1,1 @@\n-one\n+two" }])),
                 None,
             ]
+        );
+        // The call is shown at once, and again when its input is known. Its result is what the agent shows of it.
+        let read: Vec<_> = events.all().into_iter().filter(|event| event.str_prop("toolUseId") == Some("t4")).collect();
+        expect(
+            read,
+            json!([
+                { "type": "tool_use", "toolName": "read", "toolInput": {}, "toolUseId": "t4", "sessionId": "ses" },
+                { "type": "tool_use", "toolName": "read", "toolInput": { "path": "/w/more.txt" }, "toolUseId": "t4", "sessionId": "ses" },
+                { "type": "tool_result", "toolName": "read", "toolUseId": "t4", "output": "1: two", "isError": false, "sessionId": "ses" },
+            ]),
         );
         let (ask, _) = approver(|_| ApprovalDecision::Deny);
         let input = UserMessageInput { on_approval_request: Some(ask), locale: Some(Locale::Zh), ..message("DELETE") };

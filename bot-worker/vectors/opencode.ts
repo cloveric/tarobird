@@ -123,7 +123,7 @@ const customUpdates = once(times(400, () => chance(4) ? pick(odd) : some({
 }, 62))).map(update => {
   const events: unknown[] = [];
   const turn = { text: "", tools: new Map(), onEngineEvent: (event: unknown) => { events.push(event); } };
-  agent.handleNotification.call({ activeTurns: new Map([["ses", turn]]) }, "session/update", { sessionId: "ses", update });
+  agent.handleNotification.call(Object.assign(Object.create(agent), { activeTurns: new Map([["ses", turn]]) }), "session/update", { sessionId: "ses", update });
   return [update, turn.text, events];
 });
 const customPermissions: unknown[] = [];
@@ -137,7 +137,7 @@ for (let index = 0; index < 400; index++) {
     if (decision === "throws") throw new Error("no");
     return decision === "deny" ? { behavior: "deny" } : { behavior: "allow", scope: decision };
   };
-  const turn = { text: "", approvalMode: mode, ...(decision === "nobody" ? {} : { onApprovalRequest }) };
+  const turn = { text: "", tools: new Map(), approvalMode: mode, ...(decision === "nobody" ? {} : { onApprovalRequest }) };
   const self = Object.assign(Object.create(agent), { activeTurns: new Map([["ses", turn]]), agent: { id: "a1", name: "My agent" }, options: {}, sendRaw: (message: any) => { sent.push(message); } });
   await agent.handleInboundRequest.call(self, 7, "session/request_permission", params);
   customPermissions.push([params, mode, decision, asked, sent[0].result.outcome]);
