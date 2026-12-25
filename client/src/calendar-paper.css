@@ -1,0 +1,133 @@
+/* Coloured paper: the calendar, the pages that connect one, and the Google dialog in Settings.
+   A sheet names its paper with --sheet and the ink on it with --ink; blue is Google, yellow Outlook,
+   orange TaroBird, green another link, lavender a whole day. Every pair reads at 4.5:1 or better. */
+@font-face { font-family: "Bricolage Grotesque"; src: url("./assets/fonts/bricolage-grotesque/BricolageGrotesque-Bold.woff2") format("woff2"); font-weight: 700 800; font-display: swap; }
+
+.paper {
+  --paper: #fff6e4; --paper-ink: #0c1a2e; --paper-muted: #76684a; --paper-faint: #a39474; --paper-line: #ecdfc2; --paper-field: #fffdf8; --paper-link: #1262b2;
+  --own: #d2460e; --own-ink: #fff; --own-odd: #b93b0a; --own-over: #ffd3bf; --slip-own: #ffc3a6;
+  --google: #1c74d6; --google-ink: #fff; --google-odd: #1262b2; --google-over: #d3e5fc; --slip-google: #c5ddfb;
+  --outlook: #ffc928; --outlook-ink: #2b1f00; --outlook-odd: #ffb81f; --outlook-over: #ffecb8; --slip-outlook: #ffdc78;
+  --link: #0f7f6b; --link-ink: #fff; --link-odd: #0b6a5a; --link-over: #c8e9e0; --slip-link: #b3e0d5;
+  --day: #b79bf0; --day-ink: #231448; --day-odd: #a78ae6; --day-over: #e6dcfb; --slip-day: #d9c9fa;
+  --alert: #ffd6cb; --alert-ink: #7c200b;
+  --button-ink: #0c1a2e; --button-ink-text: #fff;
+  --sky-ground: #1161b1; --sky: url("./assets/calendar/sky-day.webp"); --scene: url("./assets/calendar/paper-day.webp");
+  --sheet-shadow: 0 -5px 12px -4px #0a1c3a4d;
+  color: var(--paper-ink);
+  font-size: 14px;
+  line-height: 1.5;
+}
+:root[data-theme=dark] .paper {
+  --paper: #1b2d4b; --paper-ink: #f7eeda; --paper-muted: #b9b19e; --paper-faint: #7d8aa2; --paper-line: #2e4468; --paper-field: #12213a; --paper-link: #93c4ff;
+  --own: #c1410c; --own-odd: #a53708; --own-over: #4b2f2f; --slip-own: #7d3a20;
+  --google: #1a66bb; --google-odd: #155299; --google-over: #213f66; --slip-google: #28589a;
+  --outlook: #e8b325; --outlook-odd: #d6a012; --outlook-over: #4a432b; --slip-outlook: #7a641c;
+  --link: #0e7462; --link-odd: #0a6051; --link-over: #1c443f; --slip-link: #1b6255;
+  --day: #9c82db; --day-ink: #160c30; --day-odd: #8d72cf; --day-over: #39325b; --slip-day: #584589;
+  --alert: #5a2a22; --alert-ink: #ffd9cd;
+  --button-ink: #f7eeda; --button-ink-text: #12213a;
+  --sky-ground: #041229; --sky: url("./assets/calendar/sky-night.webp"); --scene: url("./assets/calendar/paper-night.webp");
+  --sheet-shadow: 0 -6px 14px -4px #00000080;
+}
+@media (prefers-color-scheme: dark) { :root[data-theme=system] .paper {
+  --paper: #1b2d4b; --paper-ink: #f7eeda; --paper-muted: #b9b19e; --paper-faint: #7d8aa2; --paper-line: #2e4468; --paper-field: #12213a; --paper-link: #93c4ff;
+  --own: #c1410c; --own-odd: #a53708; --own-over: #4b2f2f; --slip-own: #7d3a20;
+  --google: #1a66bb; --google-odd: #155299; --google-over: #213f66; --slip-google: #28589a;
+  --outlook: #e8b325; --outlook-odd: #d6a012; --outlook-over: #4a432b; --slip-outlook: #7a641c;
+  --link: #0e7462; --link-odd: #0a6051; --link-over: #1c443f; --slip-link: #1b6255;
+  --day: #9c82db; --day-ink: #160c30; --day-odd: #8d72cf; --day-over: #39325b; --slip-day: #584589;
+  --alert: #5a2a22; --alert-ink: #ffd9cd;
+  --button-ink: #f7eeda; --button-ink-text: #12213a;
+  --sky-ground: #041229; --sky: url("./assets/calendar/sky-night.webp"); --scene: url("./assets/calendar/paper-night.webp");
+  --sheet-shadow: 0 -6px 14px -4px #00000080;
+} }
+.paper :is(h2, h3, h4, p, ul, ol) { margin: 0; padding: 0; }
+.paper :is(ul, ol) { list-style: none; }
+.paper small { color: inherit; }
+.paper .is-own { --sheet: var(--own); --ink: var(--own-ink); }
+.paper .is-google { --sheet: var(--google); --ink: var(--google-ink); }
+.paper .is-outlook { --sheet: var(--outlook); --ink: var(--outlook-ink); }
+.paper .is-link { --sheet: var(--link); --ink: var(--link-ink); }
+.paper .is-day { --sheet: var(--day); --ink: var(--day-ink); }
+.paper .is-ink { --sheet: var(--button-ink); --ink: var(--button-ink-text); }
+.paper .is-paper { --sheet: var(--paper); --ink: var(--paper-ink); }
+.paper .is-alert { --sheet: var(--alert); --ink: var(--alert-ink); }
+
+/* Sheets lie on top of each other: each covers the end of the one before it. */
+.paper-sheet { --lap: 24px; position: relative; margin-top: calc(-1 * var(--lap)) !important; border-radius: 26px 26px 0 0; background: var(--sheet); color: var(--ink); box-shadow: var(--sheet-shadow); }
+.paper-sheet:focus-visible { outline: none; }
+
+.paper-logo { display: grid; flex: none; place-items: center; width: 36px; height: 36px; border-radius: 11px; background: #fff; color: #0f7f6b; }
+.paper-logo.is-small { width: 24px; height: 24px; border-radius: 8px; }
+.paper-logo > img { display: block; }
+
+.paper :is(button, a).paper-button { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 50px; padding: 6px 16px; border: 0; border-radius: 14px; background: var(--sheet); color: var(--ink); font-size: 15.5px; font-weight: 700; line-height: 1.3; text-align: center; text-decoration: none; transition: transform 160ms var(--ease-out, ease-out), filter 160ms ease; }
+.paper :is(button, a).paper-button:hover:not(:disabled) { filter: brightness(1.07); transform: translateY(-1px); }
+.paper :is(button, a).paper-button:active:not(:disabled) { transform: translateY(1px); }
+.paper button.paper-button:disabled { opacity: .45; }
+.paper .paper-button > .paper-logo { width: 28px; height: 28px; border-radius: 8px; }
+.paper .paper-button > svg { flex: none; }
+.paper .paper-button.is-plain { background: transparent; color: var(--paper-link); }
+.paper .paper-button.is-white { background: #fff; color: #0c1a2e; }
+.paper .paper-button.is-dim { background: #24426b; color: #fff; }
+.paper-buttons { display: flex; flex-direction: column; gap: 10px; }
+.paper :is(button, a, input, textarea):focus-visible { outline: 2.5px solid var(--paper-ink); outline-offset: 2px; }
+
+.paper button.paper-link { min-height: 32px; padding: 0 8px; border: 0; border-radius: 9px; background: transparent; color: var(--paper-link); font-size: 14px; font-weight: 700; }
+.paper button.paper-link:hover:not(:disabled) { background: color-mix(in srgb, var(--paper-link) 12%, transparent); }
+.paper button.paper-back { width: 34px; height: 34px; min-height: 34px; flex: none; margin-left: -7px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: inherit; }
+.paper button.paper-back:hover:not(:disabled) { background: color-mix(in srgb, currentColor 16%, transparent); }
+
+.paper .paper-cards { display: flex; flex-direction: column; gap: 9px; }
+.paper-card { display: flex; align-items: center; gap: 12px; min-height: 68px; padding: 13px 14px; border-radius: 18px; background: var(--sheet); color: var(--ink); }
+.paper-card > span:nth-child(2) { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.paper-card strong { overflow: hidden; font-size: 15.5px; font-weight: 750; line-height: 1.35; white-space: nowrap; text-overflow: ellipsis; }
+.paper-card small { font-size: 12.5px; line-height: 1.4; overflow-wrap: anywhere; }
+/* Not connected yet: the same colour, only washed out. */
+.paper .paper-card.is-google.is-off { --sheet: var(--google-over); --ink: var(--paper-ink); }
+.paper .paper-card.is-outlook.is-off { --sheet: var(--outlook-over); --ink: var(--paper-ink); }
+.paper button.paper-chip { flex: none; min-height: 32px; padding: 0 14px; border: 0; border-radius: 999px; background: #fff; color: #0c1a2e; font-size: 13.5px; font-weight: 700; }
+.paper button.paper-chip:hover:not(:disabled) { background: #ffffffd9; }
+
+.paper-switch { position: relative; flex: none; width: 46px; height: 28px; cursor: pointer; }
+.paper .paper-switch > input[type=checkbox] { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.paper-switch > i { position: absolute; inset: 0; border-radius: 14px; background: color-mix(in srgb, currentColor 22%, transparent); transition: background-color 180ms ease; }
+.paper-switch > i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px #0000004d; transition: transform 220ms var(--ease-out, ease-out); }
+.paper-switch > input:checked + i { background: color-mix(in srgb, currentColor 55%, transparent); }
+.paper-switch > input:checked + i::after { transform: translateX(18px); }
+.paper-switch > input:not(:checked) + i::after { background: color-mix(in srgb, #fff 80%, transparent); }
+.paper-switch > input:focus-visible + i { outline: 2.5px solid currentColor; outline-offset: 2px; }
+
+.paper .paper-note { font-size: 12.5px; line-height: 1.55; color: var(--paper-muted); overflow-wrap: anywhere; }
+.paper .paper-note a { color: var(--paper-link); font-weight: 700; }
+.paper .paper-alert { padding: 10px 13px; border-radius: 13px; background: var(--alert); color: var(--alert-ink); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.paper-confirm { padding: 14px; border-radius: 18px; background: var(--alert); color: var(--alert-ink); font-size: 13.5px; }
+.paper-confirm > div { display: flex; gap: 8px; margin-top: 12px; }
+.paper .paper-confirm > div > button { flex: 1; min-height: 38px; border: 0; border-radius: 11px; background: #fff; color: #0c1a2e; font-size: 14px; font-weight: 700; }
+.paper .paper-confirm > div > button.is-danger { background: #b3260c; color: #fff; }
+
+/* The sky of the website, with the phoenix in front of it. */
+.paper-sky { position: relative; display: grid; place-items: center; height: 300px; background: var(--sky-ground) var(--sky) 50% 100% / max(100%, 440px) auto no-repeat; }
+.paper-sky > img { width: 66%; max-width: 236px; margin-top: 14px; animation: paper-float 6s ease-in-out infinite; }
+.paper-waiting { display: flex; flex-direction: column; align-items: center; min-height: 520px; padding: 56px 24px 24px; background: var(--sky-ground) var(--sky) 50% 100% / auto 620px no-repeat; color: #fff; text-align: center; }
+.paper-waiting h2 { font-size: 25px; font-weight: 800; line-height: 1.3; }
+.paper .paper-waiting p { margin-top: 8px; font-size: 14px; }
+.paper-waiting > img { width: 82%; max-width: 280px; margin: auto; padding: 24px 0; animation: paper-float 6s ease-in-out infinite; }
+.paper-waiting > .paper-buttons { width: 100%; }
+@keyframes paper-float { 50% { transform: translateY(-9px) rotate(-1.5deg); } }
+
+/* ---------- The dialog in Settings ---------- */
+.creation-dialog.google-dialog { width: min(420px, calc(100vw - 24px)); }
+.google-panel { display: flex; flex-direction: column; gap: 14px; margin-top: 10px; }
+.google-panel .paper-sky { height: 220px; border-radius: 18px; }
+.google-panel .paper-waiting { min-height: 460px; padding: 34px 20px 18px; border-radius: 18px; }
+:root:not([data-theme=dark]) .google-panel { --paper-muted: #5d6675; }
+@media (max-width: 760px) { .creation-dialog.google-dialog { width: 100%; } }
+
+@media (prefers-reduced-motion: reduce) { .paper, .paper * { transition: none !important; animation: none !important; } }
+@media (forced-colors: active) {
+  .paper-sheet, .paper-card, .paper .paper-button { border: 1px solid CanvasText; }
+  .paper-switch > i { border: 1px solid CanvasText; }
+  .paper-switch > input:checked + i { forced-color-adjust: none; background: Highlight; }
+}

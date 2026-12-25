@@ -368,7 +368,7 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
     自动数据库快照默认保留 1 天；0 关闭并清理自动快照，手动备份不受影响
   backup NEW_DIRECTORY | restore BACKUP --state-dir ORIGINAL_DIRECTORY
 
-Google 文档工具：tarobot gdocs --help（导入 OAuth 配置、授权、查看状态及创建/更新文档）
+Google 账号工具：tarobot google --help（导入 OAuth 配置、授权文档与日历、查看状态及创建/更新文档；同 tarobot gdocs）
 通用选项：--state-dir PATH（显式选择独立主机） --json --help
 默认与桌面版共用数据目录；不会自动合并旧 ~/.cctb/hub。
 引擎：codex、claude、antigravity、kimi、deepseek、pi、omp、opencode；须在此主机同一用户下安装并登录。

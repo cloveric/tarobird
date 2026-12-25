@@ -240,8 +240,8 @@
       "version": "1.x",
       "license": "OFL-1.1",
       "licenseFile": "assets/product/fonts/BricolageGrotesque-OFL.txt",
-      "usage": "Display typeface used in product artwork",
-      "location": "assets/product/fonts/BricolageGrotesque-Bold.ttf"
+      "usage": "Display typeface in product artwork and the large date in the workspace calendar",
+      "location": "assets/product/fonts/BricolageGrotesque-Bold.ttf, client/src/assets/fonts/bricolage-grotesque/"
     },
     {
       "id": "instrument-sans",

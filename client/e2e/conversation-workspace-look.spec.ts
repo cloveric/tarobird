@@ -268,8 +268,10 @@ test("keyboard: opening moves into the rail, arrows change tab, Escape closes an
     const commsTab = rail(page).getByRole("tab", { name: new RegExp(L("Bot 通信")) });
     await expect(commsTab).toBeFocused();
     await expect(commsTab).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("ArrowRight");
+    await expect(rail(page).getByRole("tab", { name: L("文件") })).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("End");
-    await expect(rail(page).getByRole("tab", { name: new RegExp(L("文件")) })).toHaveAttribute("aria-selected", "true");
+    await expect(rail(page).getByRole("tab", { name: L("日历") })).toHaveAttribute("aria-selected", "true");
     // One Tab leaves the tab row for the tab's own content, not for the next tab.
     await page.keyboard.press("Tab");
     expect(await page.evaluate(() => document.activeElement?.getAttribute("role"))).not.toBe("tab");

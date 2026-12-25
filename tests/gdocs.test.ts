@@ -3,12 +3,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { GoogleAuthorization } from "../src/gdocs/auth.js";
+import { GOOGLE_SCOPES, GoogleAuthorization } from "../src/gdocs/auth.js";
 import { GoogleDocs } from "../src/gdocs/client.js";
 import type { SecretVault } from "../src/gdocs/keychain.js";
 import { exportGoogleDocument } from "../src/hub/google-export.js";
 import { HubStore } from "../src/hub/store.js";
 
+const kept = (refreshToken: string) => JSON.stringify({ refreshToken, scopes: Object.values(GOOGLE_SCOPES) });
 class MemoryVault implements SecretVault { value: string | null = null; async read() { return this.value; } async write(value: string) { this.value = value; } async remove() { this.value = null; } }
 function deferred<T>() {
   let resolve!: (value: T) => void; let reject!: (error: Error) => void;
@@ -59,9 +60,9 @@ it.each([true, false])("reports the actual vault commit result when cancelled du
     if (success) write.resolve(); else write.reject(new Error("fixture write failed"));
     expect(await terminal).toBe(success ? "success" : "google_authorization_failed");
     expect(await callback).toBe(success ? 200 : 500);
-    expect(vault.value).toBe(success ? JSON.stringify({ refreshToken: "refresh" }) : null);
+    expect(vault.value).toBe(success ? kept("refresh") : null);
     flow.cancel(); expect(await terminal).toBe(success ? "success" : "google_authorization_failed");
-    expect(vault.value).toBe(success ? JSON.stringify({ refreshToken: "refresh" }) : null);
+    expect(vault.value).toBe(success ? kept("refresh") : null);
   } finally { write.reject(new Error("fixture cleanup")); flow.cancel(); await callback; }
 });
 it("cancelling before the callback preserves an existing Google credential without removing it", async () => {
@@ -82,7 +83,7 @@ it("finishes a successful vault commit even if the callback browser has closed",
   try {
     await entered.promise; abort.abort(); await callback;
     await new Promise((resolve) => setTimeout(resolve, 20)); write.resolve();
-    await flow.completed; expect(vault.value).toBe(JSON.stringify({ refreshToken: "refresh" }));
+    await flow.completed; expect(vault.value).toBe(kept("refresh"));
   } finally { write.resolve(); flow.cancel(); await callback; }
 });
 it("binds a one-time loopback OAuth callback to state and PKCE, stores only refresh credentials", async () => {
@@ -95,7 +96,7 @@ it("binds a one-time loopback OAuth callback to state and PKCE, stores only refr
     callback.searchParams.set("state", "界".repeat(43)); expect((await fetch(callback)).status).toBe(400);
     callback.searchParams.set("state", link.searchParams.get("state")!); const response = await fetch(callback); expect(response.status).toBe(200); await response.text(); await flow.completed;
     expect(createHash("sha256").update(verifier).digest("base64url")).toBe(link.searchParams.get("code_challenge"));
-    expect(vault.value).toBe(JSON.stringify({ refreshToken: "persistent" })); expect(await auth.token()).toBe("ephemeral"); expect(exchanges).toBe(1);
+    expect(vault.value).toBe(kept("persistent")); expect(await auth.token()).toBe("ephemeral"); expect(exchanges).toBe(1);
   } finally { flow.cancel(); }
 });
 it("coalesces access token refreshes and never exposes malformed stored credentials", async () => {

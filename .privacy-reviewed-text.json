@@ -2788,6 +2788,30 @@
           "fingerprint": "ca0dbeb4ea5ac20be37c2b620413fedbcbe8a3d032b9561d9de1fac82f0147c2"
         }
       ]
+    },
+    {
+      "path": "src/hub/public-web.ts",
+      "sha256": "f0dac39b326d8efc43d54aac256f7b26bb2d4a8bfa669ae168756217eeb4ec0d",
+      "reviewer": "claude",
+      "note": "Reserved and private network ranges of the existing public-address check; only the fetch options around it changed.",
+      "findings": [
+        {
+          "kind": "non-example-public-ip",
+          "fingerprint": "4b2228c26597aecab7d5894eb1ec83d915bc2e1a75d758b3b53471ce6aa2c91c"
+        },
+        {
+          "kind": "non-example-public-ip",
+          "fingerprint": "3d0649ff9fac24ea421c9ce8ee6af720a84ceaa1c0a6bbcd6138938f67ff661e"
+        },
+        {
+          "kind": "non-example-public-ip",
+          "fingerprint": "93765e9dc4a7c55cb33d612324027e75802c34b1afdea78aa084d3d626a73259"
+        },
+        {
+          "kind": "non-example-public-ip",
+          "fingerprint": "ffe6deda608686b5edbe952091ac123bcfe2b4d8f247c76778ce7b05e30a606d"
+        }
+      ]
     }
   ]
 }

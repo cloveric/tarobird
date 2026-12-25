@@ -1,6 +1,7 @@
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { packGoogleClient } from './google-client.mjs';
 import { copyIntegrationAssets, integrationAssets } from './integration-assets.mjs';
 import { verifyHostLauncher } from './verify-host-launcher.mjs';
 import { verifyWebGuideLinks } from './verify-web-guide-links.mjs';
@@ -23,6 +24,7 @@ for (const source of Object.keys(graph.inputs)) {
  const from = path.join('dist', compiled), to = path.join(output, 'dist', compiled);
  await mkdir(path.dirname(to), { recursive: true }); await cp(from, to);
 }
+await packGoogleClient(output);
 await cp('dist/relay-runtime.mjs', path.join(output, 'dist/relay-runtime.mjs'));
 await cp('dist/licenses/claude-agent-sdk', path.join(output, 'dist/licenses/claude-agent-sdk'), { recursive: true });
 await cp('dist/standalone-graph.json', path.join(output, 'standalone-graph.json'));

@@ -3368,14 +3368,25 @@ and the existing network/run/delete suites listed in that audit.
   the same import. CLI directory selection shares `resolveHostDirectory` with
   the App/host CLI. `src/gdocs/settings.ts` owns legacy fallback, managed imports
   and local-only authorization status; `errors.ts` maps provider/config errors
-  to public codes without credentials. `client/src/GoogleDocsSettings.tsx` adds
-  status and setup guidance to desktop General settings; mobile General settings
-  directs users to complete setup in the host's desktop app. Native iOS/Android
-  keep this guidance at wide widths too. Authorization still starts in the host
-  terminal. `google-docs-errors.ts` supplies shared localized
-  export/status failures. Tests: `gdocs`, `gdocs-setup`, `hub-control-revocation`,
-  browser `google-docs-setup` and `message-actions` in Chromium/WebKit.
-  [Configuration and error acceptance](client/google-docs-setup-2026-10-30.md).
+  to public codes without credentials. `src/hub/google-account.ts` owns the one
+  Google sign-in for documents and calendar (`/api/google…`, loopback on the host
+  computer); `client/src/GoogleSettings.tsx` opens `GoogleConnect.tsx` from General
+  settings and `google-account.ts` holds its state. `google-docs-errors.ts` supplies
+  shared localized export/status failures. Tests: `gdocs`, `gdocs-setup`,
+  `google-calendar`, `hub-control-revocation`, browser `google-docs-setup` and
+  `message-actions`.
+  [First configuration and error acceptance](client/google-docs-setup-2026-10-30.md).
+- `client/src/WorkspaceCalendar.tsx`
+  Calendar tab of the desktop conversation workspace. `calendar-store.ts` and
+  `record-sync.ts` keep the person's own entries (`src/hub/calendar.ts`,
+  `/api/calendar`); `google-events.ts` reads and writes the primary Google calendar
+  (`src/google/calendar.ts`); `calendar-feeds.ts` follows published ICS links
+  (`src/hub/calendar-feeds.ts`, reader in `src/ics/`, bounded public fetch in
+  `src/hub/public-web.ts`). `calendar-range.ts` is the shared month reader,
+  `CalendarSources.tsx` the list of sources, `calendar-visibility.ts` the hidden ones
+  on this device. Tests: `hub-calendar`, `google-calendar`, `ics-calendar`, client
+  `calendar-dates`, `calendar-sync`, browser `workspace-calendar`.
+  [Operation and limits](client/operations.md#workspace-calendar).
 - `client/src/`
   React UI, IndexedDB/outbox, signed connections and dual-route switching.
   Product visual hierarchy, palette, compact attachment and motion refinement:

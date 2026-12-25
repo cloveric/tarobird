@@ -3,10 +3,10 @@ import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
-import { configureGoogleDocs, googleDocsClient } from "../src/gdocs/settings.js";
+import { configureGoogleDocs, googleDocsClient, personalGoogleClient } from "../src/gdocs/settings.js";
 import { openGoogleDocs, runGoogleDocsCli } from "../src/gdocs/cli.js";
 import { SystemSecretVault } from "../src/gdocs/keychain.js";
-import { GoogleAuthorization } from "../src/gdocs/auth.js";
+import { GoogleAuthorization, GOOGLE_SCOPES } from "../src/gdocs/auth.js";
 import { initializeHost } from "../src/host-cli/setup.js";
 import { HubServer } from "../src/hub/server.js";
 import { deviceProof } from "../src/hub/auth.js";
@@ -34,6 +34,19 @@ it("imports a validated private copy, retains legacy configuration, and does not
   await writeFile(input, JSON.stringify({ web: fixture.installed }));
   await expect(configureGoogleDocs(root, input)).rejects.toMatchObject({ code: "google_docs_config_invalid" });
   expect(await googleDocsClient(root)).toEqual(fixture.installed);
+});
+it("signs the person in with TaroBird's own client unless this Host has one, and never lends it to commands", async () => {
+  const builtIn = path.join(root, "built-in.json");
+  await expect(personalGoogleClient(root, builtIn)).rejects.toMatchObject({ code: "google_docs_not_configured" });
+  await writeFile(builtIn, JSON.stringify({ installed: { client_id: "tarobird" } }));
+  // TaroBird's own client asks for the calendar only; one of the owner also exports documents.
+  expect(await personalGoogleClient(root, builtIn)).toEqual({ client_id: "tarobird", scopes: [GOOGLE_SCOPES.calendar] });
+  await expect(googleDocsClient(root)).rejects.toMatchObject({ code: "google_docs_not_configured" });
+  await writeFile(path.join(root, "google-oauth-client.json"), JSON.stringify(fixture));
+  expect(await personalGoogleClient(root, builtIn)).toEqual(fixture.installed);
+  // A damaged file is named, not passed over in silence.
+  await writeFile(path.join(root, "google-oauth-client.json"), "{}");
+  await expect(personalGoogleClient(root, builtIn)).rejects.toMatchObject({ code: "google_docs_config_invalid" });
 });
 it("the public CLI selects the current host, persists configuration, and reports authorization without cloud calls", async () => {
   await initializeHost(root, "Docs test"); vi.stubEnv("TAROBOT_HOST_DIR", root);

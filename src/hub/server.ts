@@ -97,6 +97,11 @@ import { ConversationPins } from "./conversation-pins.js";
 import { CrossHostFolderOrder } from "./cross-host-folder-order.js";
 import { GithubCli } from "./github-cli.js";
 import { HubProjects, WorkspaceRepositories } from "./projects.js";
+import { HubCalendar } from "./calendar.js";
+import { HubCalendarFeeds, type CalendarLinkReader } from "./calendar-feeds.js";
+import { HubGoogleAccount } from "./google-account.js";
+import { googleCalendarCreateSchema, googleCalendarEventIdSchema, googleCalendarRangeSchema, googleCalendarRemoveSchema, googleCalendarUpdateSchema } from "../client-protocol/calendar.js";
+import { calendarFeedAddSchema, calendarFeedRemoveSchema } from "../client-protocol/calendar-feeds.js";
 import { projectNumbersSchema, repositoryNameSchema } from "../client-protocol/projects.js";
 import { HostProfile } from "./host-profile.js";
 import { TemporaryTasks } from "./temporary-tasks.js";
@@ -212,6 +217,7 @@ import { startSchema, confirmSchema, storedPush } from "./push/gateway-protocol.
 import { PushWorker } from "./push/worker.js";
 import { effectivePreferences, parseNotificationOptions, parsePreferences } from "./push/model.js";
 import type { GoogleDocs } from "../gdocs/client.js";
+import type { GoogleCalendar } from "../google/calendar.js";
 import { googleDocsErrorCode } from "../gdocs/errors.js";
 import { googleDocsStatus } from "../gdocs/settings.js";
 import { hubServiceCommand } from "./service.js";
@@ -241,7 +247,7 @@ type BotConnection = { openCodeModelProbe: boolean; groupWorkspaces: boolean; te
 type QueueTakeResult = { payload: { message: Message } & Record<string, unknown>; peerProjectTask?: true; reviewResume?: true };
 type Rpc = { resolve: (value: Json) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; ws: WebSocket };
 export interface HubTlsListener { exposure?: ListenerExposure; host: string; port: number; tls: TlsOptions; managed?: boolean }
-export interface HubServerOptions { /** Replaces the WeChat service and its timing in isolated tests. */ weixin?: Pick<HubWeixinOptions, "client" | "pause">; pluginArtifactsDir?: string; officialPluginCatalog?: OfficialPluginCatalogOptions; voiceSettings?: HubVoiceSettings; asrSetup?: QwenAsrSetup; /** Internal lease duration override for isolated tests. */ drainLeaseMs?: number; /** Max silence before a foreground client socket stops suppressing pushes. */ foregroundTimeoutMs?: number; pushSender?: PushSender; /** Loopback integration tests only. */ pushTestOrigin?: string; relayCertMonitor?: Omit<RelayCertMonitorOptions, "db" | "stateDir" | "hubPublicKey" | "getHostName" | "getSharedRoutes" | "onAlertsChanged" | "onAlertTriggered" | "onAudit" | "onWarning">; relaySources?: RelaySources; screenUdpRelay?: ConstructorParameters<typeof HubRemoteScreen>[4]; exposure?: ListenerExposure; maxFileBytes?: number; managedBots?: BotManagerOptions; hostResourcesSampler?: () => Promise<OsProcessSample[]>; hostResourcesBotPids?: () => Map<string, number>; hostResourcesTurnPids?: (botId: string) => ReadonlyMap<string, readonly number[]> | undefined; hostResourcesKillPid?: (pid: number) => Promise<void>; hostResourcesStopBotTurn?: (botId: string, conversationId: string, userId: string) => Promise<boolean>; hostResourcesDesktopAppPid?: number | (() => number | undefined); hostResourcesSampleCacheTtlMs?: number; hostResourcesNow?: () => number; hostTerminalSpawner?: (options: { cwd: string; cols: number; rows: number }) => Promise<TerminalProcessHandle>; hostTerminalDefaultWorkspace?: string; /** Isolated tests never start the real `gh`. */ githubCli?: Pick<GithubCli, "repositories" | "work">; hostTerminalIdleTimeoutMs?: number; stateDir: string; host?: string; port?: number; tls?: TlsOptions; instancePort?: number; edgePort?: number; tlsListeners?: HubTlsListener[]; push?: PushConfig; origins?: string[]; clientDir?: string; googleDocs?: () => Promise<GoogleDocs>; onWarning?: (code: string) => void; networkExchange?: typeof exchangeNetworkPeer; selfCheckRoute?: HostRoutesOptions["selfCheckRoute"] }
+export interface HubServerOptions { /** Replaces the WeChat service and its timing in isolated tests. */ weixin?: Pick<HubWeixinOptions, "client" | "pause">; pluginArtifactsDir?: string; officialPluginCatalog?: OfficialPluginCatalogOptions; voiceSettings?: HubVoiceSettings; asrSetup?: QwenAsrSetup; /** Internal lease duration override for isolated tests. */ drainLeaseMs?: number; /** Max silence before a foreground client socket stops suppressing pushes. */ foregroundTimeoutMs?: number; pushSender?: PushSender; /** Loopback integration tests only. */ pushTestOrigin?: string; relayCertMonitor?: Omit<RelayCertMonitorOptions, "db" | "stateDir" | "hubPublicKey" | "getHostName" | "getSharedRoutes" | "onAlertsChanged" | "onAlertTriggered" | "onAudit" | "onWarning">; relaySources?: RelaySources; screenUdpRelay?: ConstructorParameters<typeof HubRemoteScreen>[4]; exposure?: ListenerExposure; maxFileBytes?: number; managedBots?: BotManagerOptions; hostResourcesSampler?: () => Promise<OsProcessSample[]>; hostResourcesBotPids?: () => Map<string, number>; hostResourcesTurnPids?: (botId: string) => ReadonlyMap<string, readonly number[]> | undefined; hostResourcesKillPid?: (pid: number) => Promise<void>; hostResourcesStopBotTurn?: (botId: string, conversationId: string, userId: string) => Promise<boolean>; hostResourcesDesktopAppPid?: number | (() => number | undefined); hostResourcesSampleCacheTtlMs?: number; hostResourcesNow?: () => number; hostTerminalSpawner?: (options: { cwd: string; cols: number; rows: number }) => Promise<TerminalProcessHandle>; hostTerminalDefaultWorkspace?: string; /** Isolated tests never start the real `gh`. */ githubCli?: Pick<GithubCli, "repositories" | "work">; hostTerminalIdleTimeoutMs?: number; stateDir: string; host?: string; port?: number; tls?: TlsOptions; instancePort?: number; edgePort?: number; tlsListeners?: HubTlsListener[]; push?: PushConfig; origins?: string[]; clientDir?: string; googleDocs?: () => Promise<GoogleDocs>; googleCalendar?: () => Promise<GoogleCalendar>; /** Isolated tests never read a real calendar link. */ calendarLink?: CalendarLinkReader; onWarning?: (code: string) => void; networkExchange?: typeof exchangeNetworkPeer; selfCheckRoute?: HostRoutesOptions["selfCheckRoute"] }
 export class HubServer {
   private readonly relaySources: RelaySources;
   private readonly fragmentSockets = new WeakSet<WebSocket>();
@@ -468,6 +474,9 @@ export class HubServer {
   private readonly conversationPins: ConversationPins;
   private readonly crossHostFolderOrder: CrossHostFolderOrder;
   private readonly projects: HubProjects;
+  private readonly calendar: HubCalendar;
+  private readonly calendarFeeds: HubCalendarFeeds;
+  private readonly google: HubGoogleAccount;
   private readonly workspaceRepositories = new WorkspaceRepositories();
   private readonly githubCli: Pick<GithubCli, "repositories" | "work">;
   private readonly avatars: HubAvatars;
@@ -816,6 +825,11 @@ export class HubServer {
     this.conversationPins = new ConversationPins(store.db);
     this.crossHostFolderOrder = new CrossHostFolderOrder(store.db);
     this.projects = new HubProjects(store.db);
+    this.calendar = new HubCalendar(store.db);
+    const calendarChanged = (part: { google: true } | { feeds: true }) => { for (const client of this.clients) if (client.isOwner) this.publishClient(client, { v: 1, type: "calendar.changed", ...part }); };
+    this.calendarFeeds = new HubCalendarFeeds(store.db, () => calendarChanged({ feeds: true }), options.calendarLink);
+    this.google = new HubGoogleAccount(options.googleCalendar, () => calendarChanged({ google: true }));
+    this.disposers.push(() => this.google.dispose(), () => this.calendarFeeds.dispose());
     this.githubCli = options.githubCli ?? new GithubCli();
     this.avatars = new HubAvatars(store);
     this.linkPreviews = new HubLinkPreviews(store, attachments);
@@ -4171,6 +4185,63 @@ export class HubServer {
           await reply(200, result.state);
         }
         return;
+      }
+      // A calendar is personal: only the Host's owner keeps one here, and only they reach their Google account.
+      if (route === "/api/calendar" && (req.method === "GET" || req.method === "PATCH")) {
+        const owner = async () => { await validateInQueue(); await this.store.requireOwner(userId); };
+        if (req.method === "GET") await reply(200, await this.calendar.read(userId, owner));
+        else {
+          const result = await this.calendar.change(userId, await this.jsonBody(req), owner);
+          if (result.changed) for (const client of this.clients) if (client.session?.userId === userId) this.publishClient(client, { v: 1, type: "calendar.changed" });
+          await reply(200, result.state);
+        }
+        return;
+      }
+      if (route === "/api/google" && (req.method === "GET" || req.method === "DELETE")) {
+        await requireOwner();
+        if (req.method === "DELETE") await this.google.disconnect();
+        const status = await this.google.status();
+        await requireOwner();
+        await reply(200, status); return;
+      }
+      if (route === "/api/google/connect" && (req.method === "POST" || req.method === "DELETE")) {
+        await requireOwner();
+        if (req.method === "POST") { await reply(200, await this.google.connect()); return; }
+        this.google.cancel();
+        await reply(200, await this.google.status()); return;
+      }
+      if (route === "/api/calendar/feeds" && (req.method === "POST" || req.method === "DELETE")) {
+        const owner = async () => { await validateInQueue(); await this.store.requireOwner(userId); };
+        await requireOwner();
+        const body = await this.jsonBody(req);
+        if (req.method === "POST") { const input = calendarFeedAddSchema.parse(body); await requireOwner(); await reply(200, await this.calendarFeeds.add(userId, input, owner)); }
+        else { await this.calendarFeeds.remove(userId, calendarFeedRemoveSchema.parse(body).id, owner); await reply(200, {}); }
+        return;
+      }
+      if (route === "/api/calendar/feeds/events" && req.method === "GET") {
+        await requireOwner();
+        const { again, ...query } = Object.fromEntries(url.searchParams), { from, to } = googleCalendarRangeSchema.parse(query);
+        const result = await this.calendarFeeds.events(userId, from, to, again === "1");
+        await requireOwner();
+        await reply(200, result); return;
+      }
+      if (route === "/api/calendar/google/events" && (req.method === "GET" || req.method === "POST" || req.method === "PATCH" || req.method === "DELETE")) {
+        await requireOwner();
+        const { google } = this;
+        let result: unknown;
+        if (req.method === "GET") {
+          const query = Object.fromEntries(url.searchParams);
+          if (url.searchParams.has("id")) { const { id } = googleCalendarEventIdSchema.parse(query); result = await google.run(calendar => calendar.read(id)); }
+          else { const { from, to } = googleCalendarRangeSchema.parse(query); result = await google.run(calendar => calendar.list(from, to)); }
+        } else {
+          const body = await this.jsonBody(req);
+          if (req.method === "POST") { const input = googleCalendarCreateSchema.parse(body); await requireOwner(); result = await google.run(calendar => calendar.create(input)); }
+          else if (req.method === "PATCH") { const input = googleCalendarUpdateSchema.parse(body); await requireOwner(); result = await google.run(calendar => calendar.update(input)); }
+          else { const input = googleCalendarRemoveSchema.parse(body); await requireOwner(); await google.run(calendar => calendar.remove(input)); result = {}; }
+          for (const client of this.clients) if (client.session?.userId === userId) this.publishClient(client, { v: 1, type: "calendar.changed", google: true });
+        }
+        await requireOwner();
+        await reply(200, result); return;
       }
       if ((route === "/api/projects/repositories" || route === "/api/projects/workspaces") && req.method === "GET") {
         await this.store.db.serial(async () => { await validateInQueue(); await this.store.requireOwner(userId); });

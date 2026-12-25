@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { mergeRecords, supersedesRecord } from "./records.js";
 
 export const PROJECTS_CAPABILITY = "github-projects.v1";
 /** The Host also reads the open pull requests and Issues of a repository. */
@@ -63,26 +64,15 @@ function canonical(record: ProjectRecord): string {
     : ["", "removed"]);
 }
 
-/** Removal is final for this ID, even if a disconnected device edits it later.
- * Adding the same repository again uses a fresh ID. Live edits use time, then content. */
+/** Adding the same repository again uses a fresh ID, so a removal can stay final. */
 export function supersedesProject(known: ProjectRecord | undefined, next: ProjectRecord): boolean {
-  if (!known) return true;
-  if (isProject(known) !== isProject(next)) return !isProject(next);
-  if (known.updatedAt !== next.updatedAt) return known.updatedAt < next.updatedAt;
-  return canonical(known) < canonical(next);
+  return supersedesRecord(known, next, canonical);
 }
 
-/** Every Host and device keeps the newest version of each project. The result does not
- * depend on the order in which versions arrive, so all of them end up equal. */
+/** Every Host and device keeps the newest version of each project, so all of them end up equal. */
 export function mergeProjects(current: readonly ProjectRecord[], incoming: readonly ProjectRecord[]): { projects: ProjectRecord[]; changed: boolean } {
-  const byId = new Map(current.map(record => [record.id, record]));
-  let changed = false;
-  for (const record of incoming) {
-    if (!supersedesProject(byId.get(record.id), record)) continue;
-    byId.set(record.id, record);
-    changed = true;
-  }
-  return { projects: [...byId.values()], changed };
+  const { records, changed } = mergeRecords(current, incoming, canonical);
+  return { projects: records, changed };
 }
 
 export const projectRepositorySchema = z.object({
