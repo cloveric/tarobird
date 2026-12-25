@@ -10,6 +10,7 @@ import { markdownImageUrl } from "./markdown-image.js";
 import { remarkMathBoundaries } from "./markdown-math-boundaries.js";
 import { remarkCjkStrong } from "./markdown-cjk-strong.js";
 import { remarkLinkBoundaries } from "./markdown-link-boundaries.js";
+import { remarkLineBreaks } from "./markdown-line-breaks.js";
 
 // Parse the entire document, preserving reference links, nested lists, fenced
 // blocks and footnotes across updates. Chunk only the resulting display tree.
@@ -18,6 +19,8 @@ import { remarkLinkBoundaries } from "./markdown-link-boundaries.js";
 const syntax = () => unified().use(remarkParse).use(remarkGfm).use(remarkMath).use(remarkMathBoundaries).use(remarkCjkStrong)
   .use(remarkLinkBoundaries);
 const processor = syntax().use(remarkRehype);
+// Text a person typed: same syntax, with their line endings shown as breaks.
+const typedProcessor = syntax().use(remarkLineBreaks).use(remarkRehype);
 const markdownSyntax = syntax();
 /** The Markdown tree as the renderer reads it, before any display transform. */
 export function parseMarkdownSyntax(text: string): MarkdownRoot {
@@ -29,7 +32,7 @@ export function parseMarkdownSyntax(text: string): MarkdownRoot {
 // A failed module fetch can poison a WebKit module map. Report which optional
 // engine failed so its bounded recovery does not block unrelated plain messages.
 export type MarkdownDependency = "math" | "highlight";
-type Options = { unavailable?: readonly MarkdownDependency[]; used?: Set<MarkdownDependency> };
+type Options = { unavailable?: readonly MarkdownDependency[]; used?: Set<MarkdownDependency>; lineBreaks?: boolean };
 export class MarkdownDependencyError extends Error {
   constructor(readonly dependency: MarkdownDependency, readonly skipped = false) { super("markdown_dependency_unavailable"); }
 }
@@ -96,7 +99,8 @@ function clean(node: Nodes, linked = false, fenced = false): void {
 }
 export async function parseMarkdownChunks(text: string, options: Options = {}): Promise<string[]> {
   if (text.length > 1024 * 1024) throw new Error("markdown_too_large");
-  let tree = processor.runSync(processor.parse(text)) as Root;
+  const pipeline = options.lineBreaks ? typedProcessor : processor;
+  let tree = pipeline.runSync(pipeline.parse(text)) as Root;
   if (needsMath(tree)) tree = (await dependency("math", options, () => import("./markdown-math.js"))).renderMath(tree);
   // Math fences become formula spans first, preserving the previous transform
   // order and avoiding a highlighter import for a formula-only document.
