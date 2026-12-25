@@ -33,7 +33,7 @@ Engines as they report today, read from each adapter's declared side ability:
 | --- | --- | --- |
 | Claude (stream) | can | Native side question: no tools, concurrent, nothing stored |
 | OMP | can | Native side question: no tools, concurrent, nothing stored |
-| Codex (app-server) | cannot | The fork keeps read-only tools |
+| Codex (app-server) | can, CLI 0.179.0 or later | The fork keeps read-only tools, so not through the side: a thread of its own that the server confirms has no tools: `codex-conversation-title-2026-12-25.md` |
 | Antigravity | cannot | Side only with inherited tools; stored, then deleted |
 | Kimi | cannot | Not concurrent; tools enforced read-only, not absent; stored, then deleted |
 | OpenCode | cannot | Tools enforced read-only, not absent; stored, then deleted |
@@ -42,8 +42,8 @@ Engines as they report today, read from each adapter's declared side ability:
 
 The reporting change itself made no further engine able to write titles, and
 did not loosen the test, tools, permissions, the budget rule or session
-handling. Pi was added afterwards by a call of its own that meets the same
-conditions without a side conversation.
+handling. Pi and Codex were added afterwards, each by a call of its own that
+meets the same conditions without a side conversation.
 
 ## What the App shows
 

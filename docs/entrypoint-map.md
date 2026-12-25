@@ -2866,6 +2866,17 @@ and the existing network/run/delete suites listed in that audit.
   usage rules are the shared ones. No CLI change. Tests: `pi-title`,
   `pi-title-session`, `gateway-title-summary`, `gateway-title-summary-report`.
   [Process, rules and verification](client/pi-conversation-title-2026-12-25.md).
+- Codex conversation titles (2026-12-25): Codex's side fork keeps a read-only
+  shell, so a Codex Bot writes a title through
+  `CodexAppServerAdapter.openTitleSession`: on the app-server that is already
+  running (never started or restarted for a title), a `thread/start` with
+  `isolatedDynamicTools` and an empty tool list. The reply must confirm the
+  isolation and an ephemeral thread before anything is written; a server that
+  does not (Codex before 0.179.0) has its unused thread dropped, answers
+  `engine_unsupported` and is not asked again until replaced. One `turn/start`
+  with only the title text. Shared budget, turn-limit, deferral and usage
+  rules. No CLI change. Tests: `app-server-title-session`.
+  [Call, limits and verification](client/codex-conversation-title-2026-12-25.md).
 - Conversation draft previews (2026-10-16): `DraftPreview.tsx` projects the
   existing host-scoped `ClientCache` drafts into desktop and phone list rows.
   Draft text takes precedence over activity; attachment/quote-only drafts have
