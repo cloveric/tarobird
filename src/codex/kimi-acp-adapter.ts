@@ -101,7 +101,8 @@ import {
   type ApprovalMode,
 } from "../state/approval-mode.js";
 import { readValidatedConfigFile, resolveEngineOverride, type EngineOverride } from "../state/instance-config.js";
-import { readKimiModelConfig } from "./kimi-models.js";
+import { readKimiConfiguresHooks, readKimiModelConfig } from "./kimi-models.js";
+import { openKimiTitle, probeKimiTitleVersion, type KimiTitleHome } from "./kimi-title.js";
 import { AdapterQuotaCache, type EngineQuotaReadOptions, type EngineQuotaReadResult } from "./adapter-account-quota.js";
 import { cancelOwnedKimiQuotaReads, readOwnedKimiQuota, type KimiQuotaSpawn } from "./kimi-account-quota.js";
 import { resolveSearchRoutingSync, SEARCH_CREDENTIAL_KEYS } from "../runtime/search-routing.js";
@@ -422,6 +423,8 @@ type KimiWorker = {
   currentSessionId: string | null;
   workspacePath: string;
   settingsKey: string;
+  /** The model this process was started for, when one was chosen. */
+  model?: string;
   /** Exact ACP `additionalDirectories`, fixed for this native session. */
   extraWorkspaces: string;
   runtimeMode: NonNullable<KimiRuntimeOptions["mode"]>;
@@ -2178,6 +2181,7 @@ export class KimiAcpAdapter implements CodexAdapter {
   private readonly historySessions = new Set<string>();
   private readonly historyReadDrains = new Map<string, Promise<void>>();
   private readonly historyLifetime = new AbortController();
+  private titleVersion: Promise<boolean> | undefined;
   private readonly historyWorkers = new Set<KimiWorker>();
   private readonly historyReaders = new Map<ClientConnection, KimiHistoryReplay>();
   private readonly historyControls = new Map<() => void, Promise<void>>();
@@ -2917,6 +2921,7 @@ export class KimiAcpAdapter implements CodexAdapter {
       currentSessionId: null,
       workspacePath,
       settingsKey,
+      ...(runtimeOptions.model ? { model: runtimeOptions.model } : {}),
       extraWorkspaces: JSON.stringify(extraWorkspaces),
       runtimeMode: runtimeOptions.mode ?? "default",
       hookRelayActive: Boolean(childEnv[KIMI_HOOK_RELAY_URL_ENV]),
@@ -3158,6 +3163,42 @@ export class KimiAcpAdapter implements CodexAdapter {
     // advertises them. The fork refuses shell permission, so binary documents
     // cannot be decoded (verified with Kimi 2.3.0); ReadFile can still open text.
     return { context: "native", concurrent: false, readOnly: "enforced", residue: "deleted-on-close", seesInProgressTurn: false, attachments: { images: true, files: "text", paths: true } };
+  }
+
+  titleCapability(): boolean { return true; }
+
+  /**
+   * A title is one prompt to an agent without tools, in a Kimi home made for
+   * it. The conversation's session is not opened, so its idle process keeps
+   * running and a running turn is not disturbed. See `kimi-title.ts`.
+   */
+  async openTitleSession(input: { sourceSessionId: string; workspaceOverride?: string; abortSignal?: AbortSignal }): Promise<EngineSideSession> {
+    if (this.destroyed) throw new Error("expired");
+    if (!this.engineHomePath) throw new Error("unsupported");
+    const signal = input.abortSignal ? AbortSignal.any([input.abortSignal, this.historyLifetime.signal]) : this.historyLifetime.signal;
+    const launch = {
+      invocation: (args: string[]) => buildCommandInvocation(this.kimiExecutable, args),
+      env: this.childEnv, spawnFn: this.spawnKimi, killProcessTreeFn: this.killProcessTreeFn,
+    };
+    // Kimi has no switch for the owner's `[[hooks]]`: their commands would run for the title
+    // too and be handed its text. Refuse instead of running them.
+    const hooks = await readKimiConfiguresHooks(this.childEnv, this.engineHomePath);
+    if (hooks !== false) throw new Error(hooks ? "unsupported" : "failed");
+    const version = this.titleVersion ??= probeKimiTitleVersion(launch);
+    // An updated Kimi is noticed: only a version that qualifies is remembered.
+    if (!await version) { this.titleVersion = undefined; throw new Error("unsupported"); }
+    signal.throwIfAborted();
+    const model = this.findWorkerForHook(input.sourceSessionId)?.model ?? (await this.loadRuntimeOptions()).model;
+    const title: KimiTitleHome = await openKimiTitle({ ...launch, home: this.engineHomePath, ...(model ? { model } : {}), signal });
+    const dispose = async () => { try { await title.dispose(); } finally { this.sideSessions.delete(dispose); } };
+    this.sideSessions.add(dispose);
+    if (this.destroyed) { await dispose(); throw new Error("expired"); }
+    return {
+      nativeId: `kimi-title-${randomUUID()}`,
+      dispose,
+      // Only the text is sent. Attachments, App tools and turn instructions have no place in this home.
+      send: turn => title.ask(turn.text, AbortSignal.any([turn.abortSignal, this.historyLifetime.signal])),
+    };
   }
 
   /** Kimi locks a session to the process holding it, even while idle, and a

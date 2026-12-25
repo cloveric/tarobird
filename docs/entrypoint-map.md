@@ -2858,6 +2858,15 @@ and the existing network/run/delete suites listed in that audit.
   before the excerpts are written to it. Shared budget, turn-limit and deferral
   rules; usage is unmetered. No CLI change. Tests: `opencode-title`.
   [Call, limits and verification](client/opencode-conversation-title-2026-12-25.md).
+- Kimi conversation titles (2026-12-25): Kimi's side is not concurrent and keeps
+  read-only tools, so `KimiAcpAdapter.openTitleSession` runs one `kimi --prompt`
+  with an agent that has no tools in a temporary Kimi home
+  (`src/codex/kimi-title.ts`). The home links to the owner's configuration and
+  sign-in, holds the session Kimi always stores, and is deleted afterwards.
+  Refused before Kimi 2.11.0 and when `config.toml` has `[[hooks]]`
+  (`readKimiConfiguresHooks`), which would run for the title. Shared budget,
+  turn-limit, deferral and usage rules. No CLI change. Tests: `kimi-title`.
+  [Call, limits and verification](client/kimi-conversation-title-2026-12-25.md).
 - Conversation draft previews (2026-10-16): `DraftPreview.tsx` projects the
   existing host-scoped `ClientCache` drafts into desktop and phone list rows.
   Draft text takes precedence over activity; attachment/quote-only drafts have
