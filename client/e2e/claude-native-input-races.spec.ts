@@ -228,6 +228,7 @@ test("media steer keeps complete batches in the selected turn and queues unsuppo
     const image = { name: "test.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR4nGMQd0ymKWIYtWDUglELRi0YtWDUglELRi0YtWDUglELhooFAKXK7B9mh766AAAAAElFTkSuQmCC", "base64") };
     const pdf = { name: "test.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4\n%%EOF") };
     await expect(current).toBeEnabled();
+    await expect(add).toBeEnabled();
     await add.setInputFiles([image, pdf]); await composer.fill("新资料");
     await expect(current).toHaveAttribute("aria-checked", "true");
     await send.click();
@@ -242,12 +243,19 @@ test("media steer keeps complete batches in the selected turn and queues unsuppo
     expect(queued).toHaveLength(1);
     expect(queued[0]!.blocks.some(b => b.type === "file" && b.name === "test.pdf")).toBe(true);
     await current.click();
+    await expect(add).toBeEnabled();
     await add.setInputFiles(image); await send.click();
     await expect.poll(() => f.received.length).toBe(2);
     expect(f.received[1]).toMatchObject({ text: "", media: [{ mime: image.mimeType, data: image.buffer.toString("base64") }] });
+    // The Gateway observes the input before the browser receives the HTTP
+    // receipt. A file-only draft has no text whose clearing we can wait on.
+    await expect(add).toBeEnabled();
     await add.setInputFiles([image, { name: "more.txt", mimeType: "text/plain", buffer: Buffer.from("all or none") }]);
     await expect(current).toBeDisabled(); await send.click();
     await expect(page.getByRole("button", { name: "管理待执行消息，共 2 条", exact: true })).toBeVisible();
+    const mixed = (await f.hub.store.snapshot("owner", chat.id)).messages.filter(m => m.blocks.some(b => b.type === "file" && b.name === "more.txt"));
+    expect(mixed).toHaveLength(1);
+    expect(mixed[0]!.blocks.some(b => b.type === "image")).toBe(true);
     expect(f.received).toHaveLength(2);
     expect(f.turns).toHaveLength(1);
   } finally { await f.close(); }
