@@ -209,17 +209,19 @@ host registration and conversation ID. The tray does not receive titles or
 message text. This desktop-only presentation has no CLI behavior change.
 See the renderer and Electron `windows-tray-activity` tests.
 
-On macOS the owner can turn on an island: a black tab at the top edge of the
-screen with the Bots at work, open requests and finished replies. It is off by
-default. The switch is one file in the desktop profile, owned by
-`client/electron/island.mjs`; Settings → Desktop and the right-click menus of
-the menu bar icon, the Dock icon and the island all change that file.
+The desktop island shows working Bots, open requests and finished replies.
+On Windows it defaults to on when the preference file is absent and sits at the
+top of the primary work area, clear of the taskbar. On macOS it defaults to off.
+`client/electron/island.mjs` owns `desktop-island.json` in the desktop profile.
+Unreadable or damaged settings keep the island off. Change the switch in
+Settings → Desktop or right-click the island, the Windows tray icon, or the
+macOS menu bar or Dock icon.
 `client/src/desktop-island.ts` builds the rows from this App's own Host
 connections and cache, using the same live-directory rules as the Windows tray,
 and carries out every press through the same connection. Unlike the tray, the
 island page does receive conversation titles, commands and reply excerpts. It is
 a sandboxed document on its own origin with no network and no storage; nothing
-is written to disk except the switch. `islandPlace` reads the camera cutout from
+is written to disk except the switch. On macOS `islandPlace` reads the camera cutout from
 the shape of the built-in screen: text keeps beside a notch, and on a Mac with
 Apple's own Dynamic Island the black shape floats around it in the menu bar and
 grows from there. The main process passes a press on only when the current row

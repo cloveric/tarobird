@@ -372,7 +372,9 @@ export function DesktopPreferences() {
   return <><SettingsGroupHeading scope="device">{t("桌面")}</SettingsGroupHeading><div className="settings-group"><label className="settings-row"><span>{t("登录电脑时自动启动")}</span><input type="checkbox" checked={autostart} disabled={busy} onChange={(e) => {
     const enabled = e.target.checked; setBusy(true); setError("");
     void setAutostart(enabled).then(() => setAuto(enabled)).catch(() => setError(t("设置失败"))).finally(() => setBusy(false));
-  }}/></label>{island.supported && <label className="settings-row"><span className="settings-row-text"><span>{t("在屏幕顶端显示小岛")}</span><small>{t("Bot 在工作、等你批准或做完时显示。右键点菜单栏图标、程序坞图标或小岛，也能打开或关闭。")}</small></span><input type="checkbox" checked={island.enabled} disabled={busy} onChange={(e) => {
+  }}/></label>{island.supported && <label className="settings-row"><span className="settings-row-text"><span>{t("在屏幕顶端显示小岛")}</span><small>{platform === "windows"
+    ? t("Bot 在工作、等你批准或做完时显示。右键点系统托盘图标或小岛，也能打开或关闭。")
+    : t("Bot 在工作、等你批准或做完时显示。右键点菜单栏图标、程序坞图标或小岛，也能打开或关闭。")}</small></span><input type="checkbox" checked={island.enabled} disabled={busy} onChange={(e) => {
     const enabled = e.target.checked; setBusy(true); setError("");
     void setDesktopIsland(enabled).catch(() => setError(t("设置失败"))).finally(() => setBusy(false));
   }}/></label>}{electron && quitChoice && <div className="settings-row"><label htmlFor="quit-host-choice">{t("退出 TaroBird 时")}</label><select id="quit-host-choice" value={quitChoice} disabled={busy} onChange={(e) => {

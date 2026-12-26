@@ -13,11 +13,12 @@ function accept(next: DesktopIslandSetting): void {
   setting = { supported: next.supported === true, enabled: next.enabled === true };
   for (const listener of listeners) listener();
 }
-const macDesktop = () => isElectron() && window.tarobotDesktop?.platform === "darwin";
 
 /** Read the switch and follow it. Safe to call again after a failure. */
 export async function loadDesktopIsland(): Promise<void> {
-  if (!macDesktop()) return;
+  if (!isElectron()) return;
+  const platform = window.tarobotDesktop?.platform;
+  if (platform !== "darwin" && platform !== "win32") return;
   if (!listening) {
     listening = true;
     electronBridge().on("desktop-island", payload => {

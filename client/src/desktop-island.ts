@@ -1,4 +1,4 @@
-// What the macOS island shows and what its buttons do. Everything comes from
+// What the desktop island shows and what its buttons do. Everything comes from
 // this document's own Host connections and cache; the desktop main process only
 // draws it and hands back presses.
 import { avatarKey } from "../../src/client-protocol/avatars.js";

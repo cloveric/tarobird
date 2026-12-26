@@ -9739,6 +9739,7 @@
   "选择要汇总的 Bot：{0}，{1} 个": "Choose Bots to include: {0}, {1}",
   "金额": "Cost",
   "在屏幕顶端显示小岛": "Show island at top of screen",
+  "Bot 在工作、等你批准或做完时显示。右键点系统托盘图标或小岛，也能打开或关闭。": "Appears while a Bot works, needs your approval or has finished. You can also turn it on or off by right-clicking the system tray icon or the island.",
   "Bot 在工作、等你批准或做完时显示。右键点菜单栏图标、程序坞图标或小岛，也能打开或关闭。": "Appears while a Bot works, needs your approval or has finished. You can also turn it on or off by right-clicking the menu bar icon, the Dock icon or the island.",
   "出错了": "Failed",
   "做完了": "Done",

@@ -6,7 +6,7 @@ import { useDesktopIsland } from "./desktop-island-setting.js";
 import { useLocale } from "./i18n.js";
 
 const ACTS = ["allow", "deny", "reply", "read"];
-/** Feeds the macOS island while it is on, and carries out what is pressed there. */
+/** Feeds the desktop island while it is on, and carries out what is pressed there. */
 export function DesktopIsland(props: Omit<IslandInput, "motion">) {
   const { enabled } = useDesktopIsland(), motion = useAvatarMotion(), locale = useLocale();
   const feed = useRef<DesktopIslandFeed | undefined>(undefined);

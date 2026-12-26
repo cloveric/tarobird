@@ -41,7 +41,7 @@ async function fixture(t, { platform = 'darwin', saved } = {}) {
 }
 const on = async (t, rows = [row('c1')]) => { const f = await fixture(t); await f.request({ action: 'set', enabled: true }); await f.update(rows); f.windows[0].page({ type: 'ready' }); return f; };
 
-test('the switch is off by default, saved, and reported everywhere it can be changed', async t => {
+test('the macOS switch is off by default, saved, and reported everywhere it can be changed', async t => {
   const f = await fixture(t);
   assert.deepEqual(await f.request({ action: 'get' }), { supported: true, enabled: false });
   await f.update([row('c1')]); assert.equal(f.windows.length, 0, 'nothing opens while it is off');
@@ -56,9 +56,54 @@ test('the switch is off by default, saved, and reported everywhere it can be cha
 test('a saved choice is read at start; damaged settings mean off; other systems have no island', async t => {
   assert.equal((await fixture(t, { saved: '{"version":1,"enabled":true}' })).island.enabled, true);
   assert.equal((await fixture(t, { saved: '{"enabled":' })).island.enabled, false);
-  const f = await fixture(t, { platform: 'win32', saved: '{"enabled":true}' });
+  const f = await fixture(t, { platform: 'linux', saved: '{"version":1,"enabled":true}' });
   assert.deepEqual(await f.request({ action: 'get' }), { supported: false, enabled: false }); assert.deepEqual(f.island.menuItems(), []);
   await assert.rejects(f.request({ action: 'set', enabled: true }), /unavailable/);
+});
+test('Windows defaults on only for a missing file and remembers the menu choice across launches', async t => {
+  const f = await fixture(t, { platform: 'win32' });
+  assert.deepEqual(await f.request({ action: 'get' }), { supported: true, enabled: true });
+  assert.deepEqual(await readdir(f.profile), []);
+  await f.update([]); assert.equal(f.windows.length, 0, 'no greeting at startup');
+  const restart = () => new DesktopIsland({ electron: f.island.electron, profile: f.profile, platform: 'win32' });
+  assert.equal(f.island.menuItems()[0].checked, true);
+  const changed = new Promise(resolve => { f.island.changed = resolve; });
+  f.island.menuItems()[0].click();
+  await changed;
+  assert.equal(restart().enabled, false);
+  assert.deepEqual(f.events, [['desktop-island', { type: 'enabled', enabled: false }]]);
+  await f.request({ action: 'set', enabled: true });
+  assert.equal(restart().enabled, true);
+  for (const saved of ['{"enabled":', 'null', '{}', '{"version":1,"enabled":"true"}', '{"version":2,"enabled":true}']) {
+    await writeFile(f.island.file, saved);
+    assert.equal(restart().enabled, false);
+    assert.equal(await readFile(f.island.file, 'utf8'), saved);
+  }
+  await rm(f.island.file); await mkdir(f.island.file);
+  assert.equal(restart().enabled, false, 'a read error is not a missing file');
+});
+test('Windows follows the primary work area in DIP, without Mac camera or panel behavior', async t => {
+  const f = await fixture(t, { platform: 'win32' }), { screen } = f.island.electron;
+  await f.update([row('c1')]);
+  const [w] = f.windows;
+  w.page({ type: 'ready' });
+  assert.equal(w.options.x, 480); assert.equal(w.options.y, 30);
+  assert.deepEqual(w.bounds, { x: 480, y: 30, width: 960, height: 620 });
+  assert.equal(w.options.type, undefined); assert.equal(w.spaces, undefined);
+  assert.equal(w.options.focusable, false); assert.equal(w.options.skipTaskbar, true);
+  assert.ok(w.shown && w.through);
+  w.page({ type: 'hit', on: true }); assert.equal(w.through, false);
+  w.page({ type: 'hit', on: false }); assert.equal(w.through, true);
+  let display = { internal: true, scaleFactor: 1.5, bounds: { x: -1440, y: -200, width: 1440, height: 960 },
+    workArea: { x: -1400, y: -152, width: 1400, height: 912 } };
+  screen.getPrimaryDisplay = () => display;
+  screen.emit('display-metrics-changed');
+  assert.deepEqual(w.bounds, { x: -1180, y: -152, width: 960, height: 620 });
+  assert.deepEqual(w.sent.at(-1), { type: 'place', notch: null });
+  display = { bounds: { x: 0, y: 0, width: 800, height: 600 }, workArea: { x: 0, y: 52, width: 800, height: 548 } };
+  screen.emit('display-removed');
+  assert.deepEqual(w.bounds, display.workArea);
+  assert.deepEqual(w.log, []);
 });
 test('only the App document may use the command, and malformed input is refused', async t => {
   assert.throws(() => validateViewRequest({ command: ISLAND_COMMAND, args: { action: 'get' } }), /controller/);
@@ -116,25 +161,26 @@ test('the island origin serves three files and no script from anywhere else', as
   for (const url of ['tarobot-island://island/secret.txt', 'tarobot-island://island/../secret.txt', 'tarobot-island://other/island.html', 'tarobot-island://island/island.html?x=1', 'tarobot://island/island.html']) assert.equal((await serve({ url })).status, 404, url);
 });
 test('text flows around the notch on every notched Mac and the shape wraps a real Dynamic Island', () => {
+  const macPlace = display => islandPlace(display, 'darwin');
   const display = (width, height, internal = true, bar = 33) => ({ internal, bounds: { x: 0, y: 0, width, height }, workArea: { x: 0, y: bar, width, height: height - bar } });
   // Panel pixels, the widths macOS offers, and the width of the cutout where one was measured.
   for (const [w, h, cutout, modes] of [[3024, 1964, 370, [1024, 1147, 1352, 1512, 1800]], [3456, 2234, 370, [1168, 1312, 1496, 1728, 2056]], [2560, 1664, 0, [1024, 1280, 1470, 1710]], [2880, 1864, 0, [1280, 1440, 1710, 1920]]]) for (const width of modes) {
-    const { bounds, notch } = islandPlace(display(width, Math.round(width * h / w)));
+    const { bounds, notch } = macPlace(display(width, Math.round(width * h / w)));
     assert.equal(bounds.y, 0, `${width}`); assert.equal(notch.height, 33); assert.equal(notch.top, 0); assert.ok(notch.width >= cutout * width / w, `${width}: ${notch.width}`);
   }
-  assert.equal(islandPlace(display(1728, 1117, true, 0)).notch.height, 43);
+  assert.equal(macPlace(display(1728, 1117, true, 0)).notch.height, 43);
   for (const [w, h, modes] of [[3024, 1986, [1147, 1352, 1512, 1800]], [3472, 2266, [1168, 1496, 1736, 2056]]]) for (const width of modes) {
     // The menu bar grows and shrinks with the scaled mode, and Apple's island (52 x 28, 7 from the edge of a 40 high bar) with it.
     const height = Math.round(width * h / w), real = Math.round(40 * width / (w / 2));
     for (const bar of [real, 0]) {
-      const { bounds, notch } = islandPlace(display(width, height, true, bar)), k = (bar || height * .0385) / 40;
+      const { bounds, notch } = macPlace(display(width, height, true, bar)), k = (bar || height * .0385) / 40;
       assert.equal(bounds.y, 0, `${width}`); assert.ok(notch.top > 0 && notch.top <= 7 * k + .5 && notch.top + notch.height >= 35 * k - .5, `${width}: ${notch.top}+${notch.height}`);
       assert.ok(notch.width >= 52 * k + 4 && notch.top + notch.height <= 40 * k + 1, `${width}: ${notch.width}`);
     }
   }
   // No cutout: MacBook Neo, M1 Air, iMac, external screens and modes that stop below the camera.
-  for (const other of [display(1204, 753), display(1440, 900), display(2240, 1260), display(1920, 1080, false), display(1512, 982, false), display(1512, 945), display(1728, 1080), display(1470, 918)]) { const place = islandPlace(other); assert.equal(place.notch, null); assert.equal(place.bounds.y, 0); }
-  assert.deepEqual(islandPlace({ ...display(1920, 1080, false), bounds: { x: -1920, y: 200, width: 1920, height: 1080 } }).bounds, { x: -1440, y: 200, width: 960, height: 620 });
+  for (const other of [display(1204, 753), display(1440, 900), display(2240, 1260), display(1920, 1080, false), display(1512, 982, false), display(1512, 945), display(1728, 1080), display(1470, 918)]) { const place = macPlace(other); assert.equal(place.notch, null); assert.equal(place.bounds.y, 0); }
+  assert.deepEqual(macPlace({ ...display(1920, 1080, false), bounds: { x: -1920, y: 200, width: 1920, height: 1080 } }).bounds, { x: -1440, y: 200, width: 960, height: 620 });
 });
 
 test('whoever needs you comes first; the tab shows them until answered and a finished reply for a moment', () => {
