@@ -295,3 +295,15 @@ it("preserves corrupt labels when a mutation is requested", async () => {
   await expect(updateFileInventoryLabel({ HOME: home }, { unitId: "a".repeat(24), note: "new" })).rejects.toThrow();
   expect(await readFile(file, "utf8")).toBe(bytes);
 });
+
+it("preserves the top-five cutoff with tied sizes, nested paths and project markers", async () => {
+  const home = await makeHome(), stateDir = await makeInstance(home, "Fixture");
+  const folder = path.join(stateDir, "workspace", "project");
+  await mkdir(path.join(folder, "nested"), { recursive: true });
+  const items = ["z.txt", "b.txt", "a.txt", "d.txt", "c.txt", "nested/e.txt", "nested/package.json"];
+  for (const file of items) await writeFile(path.join(folder, file), "x".repeat(16384));
+  const result = await collectFileInventory({ HOME: home }, { instances: [{ name: "Fixture", stateDir }], labels: {} });
+  const unit = result.units.find(x => x.relativePath === "project")!;
+  expect(unit.fileCount).toBe(items.length);
+  expect(unit.largestFiles.map(x => x.relativePath)).toEqual(items.map(x => path.normalize(x)).sort((a, b) => a.localeCompare(b)).slice(0, 5));
+});

@@ -237,6 +237,9 @@ const CLIENT_PONG = Object.freeze({ v: 1, type: "pong" });
  * but successful catalog read is not reported as an unconfirmed save. */
 export const BOT_MODEL_SETTINGS_RPC_TIMEOUT_MS = 18_000;
 type SnapshotTransfer = { id: string; sent: number; received: number; bytes: number; pending: { count: number; bytes: number }[]; changed?: () => void };
+type BroadcastFrames = Map<string, {
+  projected: HubEvent; features: number; previous?: Message; message: Message; frame: unknown;
+}>;
 type Client = { isOwner?: boolean; codexCatalogBots?: Set<string>; foreground: boolean; lastSeenAt: number; ws: WebSocket; session?: AuthSession; rejected?: "device_revoked" | "session_expired"; capabilities: string[]; cursors: Record<string, number>; syncLineages: Record<string, string>; conversationIds: Set<string>; readySent: boolean; pendingPublications: unknown[]; syncing: boolean; pendingSync: Set<string>; syncingConversations: Set<string>; syncFailures: Set<string>; streams: Map<string, Message>; snapshot?: SnapshotTransfer };
 /** Older gateways parse turn metadata strictly and predate design.open: give
  * them the context exactly as an older App would have frozen it. */
@@ -1424,6 +1427,9 @@ export class HubServer {
   }
   private async broadcastOrdered(event: HubEvent, recipients: Client[], prepared: Promise<Map<string, HubEvent>>): Promise<void> {
     const projections = await prepared;
+    // Last compatible frame per user, scoped strictly to this publication.
+    // Replays, authentication, cursors and transport remain per connection.
+    const frames: BroadcastFrames | undefined = recipients.length > 1 ? new Map() : undefined;
     for (const client of recipients) {
       if (!client.session || !client.conversationIds.has(event.conversationId) || client.syncFailures.has(event.conversationId)) continue;
       if (client.syncing && (!client.capabilities.includes(CONVERSATION_SYNC_CAPABILITY) || client.syncingConversations.has(event.conversationId))) client.pendingSync.add(event.conversationId);
@@ -1431,17 +1437,29 @@ export class HubServer {
         // Clients authenticated after preparation recover this event through
         // their own snapshot/replay, never through another user's projection.
         const projected = projections.get(client.session.userId);
-        if (projected) this.sendEvent(client, projected);
+        if (projected) this.sendEvent(client, projected, frames);
       }
     }
   }
-  private sendEvent(client: Client, event: HubEvent): void {
+  private sendEvent(client: Client, event: HubEvent, frames?: BroadcastFrames): void {
     if (event.seq <= (client.cursors[event.conversationId] ?? 0)) return;
-    this.publishClient(client, this.eventFrame(client, event));
+    this.publishClient(client, this.eventFrame(client, event, frames));
     client.cursors[event.conversationId] = event.seq;
   }
-  private eventFrame(client: Client, event: HubEvent): unknown {
+  private eventFrame(client: Client, event: HubEvent, frames?: BroadcastFrames): unknown {
     if (event.kind === "message.created" || event.kind === "message.updated") {
+      const projected = event;
+      const user = frames && client.session?.userId;
+      const streaming = client.capabilities.includes("streaming.v1");
+      const cards = client.capabilities.includes("cards.v1");
+      const cardExtra = client.capabilities.includes(CARD_EXTRA_STREAM_CAPABILITY);
+      const features = Number(streaming) + 2 * Number(cards) + 4 * Number(cardExtra);
+      const cached = user ? frames?.get(user) : undefined;
+      if (cached && cached.projected === event && cached.features === features &&
+          cached.previous === client.streams.get(cached.message.id)) {
+        this.advanceStream(client, cached.previous, cached.message, streaming);
+        return cached.frame;
+      }
       const payload = event.payload;
       // Older workflow builds persisted the worker directive in replay bodies.
       if (payload && typeof payload === "object" && !Array.isArray(payload) && "teamworkTurn" in payload) {
@@ -1453,17 +1471,21 @@ export class HubServer {
         // Durable events retain full snapshots. Each connection starts with a
         // full base, including when replay begins in the middle of a stream.
         // This also keeps clients without streaming.v1 fully compatible.
-        const message: Message = client.capabilities.includes("cards.v1") ? parsed.data : { ...parsed.data, blocks: [{ type: "text", text: blocksText(parsed.data.blocks) }] };
+        const message: Message = cards ? parsed.data : { ...parsed.data, blocks: [{ type: "text", text: blocksText(parsed.data.blocks) }] };
         const previous = client.streams.get(message.id);
-        const delta = previous && client.capabilities.includes("streaming.v1") ? messageDelta(previous, message, { cardExtra: client.capabilities.includes(CARD_EXTRA_STREAM_CAPABILITY) }) : undefined;
-        if (!previous || message.version > previous.version) {
-          if (message.status === "streaming" && client.capabilities.includes("streaming.v1")) client.streams.set(message.id, message);
-          else client.streams.delete(message.id);
-        }
-        return delta ? { ...event, kind: "message.stream", payload: delta } : { ...event, payload: message };
+        const delta = previous && streaming ? messageDelta(previous, message, { cardExtra }) : undefined;
+        const frame = delta ? { ...event, kind: "message.stream", payload: delta } : { ...event, payload: message };
+        if (user) frames!.set(user, { projected, features, previous, message, frame });
+        this.advanceStream(client, previous, message, streaming);
+        return frame;
       }
     }
     return event;
+  }
+  private advanceStream(client: Client, previous: Message | undefined, message: Message, streaming: boolean): void {
+    if (previous && message.version <= previous.version) return;
+    if (message.status === "streaming" && streaming) client.streams.set(message.id, message);
+    else client.streams.delete(message.id);
   }
   private async sendSync(client: Client, frame: unknown): Promise<void> {
     if (client.ws.readyState !== WebSocket.OPEN) throw new HubError("sync_disconnected", 503);
@@ -6131,7 +6153,7 @@ export class HubServer {
         "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; worker-src 'none'; style-src 'unsafe-inline' data:; img-src data: blob:; media-src data:; font-src data:; connect-src 'none'; child-src about:; frame-src about:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts" });
       res.end(await readFile(file)); return;
     }
-    if (/^assets\/canvas-node\.worker-[A-Za-z0-9_-]+\.js$/.test(relative)) {
+    if (/^assets\/(?:canvas-node|upload-hash)\.worker-[A-Za-z0-9_-]+\.js$/.test(relative)) {
       res.writeHead(200, { "Content-Type": mime, "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; worker-src 'none'" });
       res.end(await readFile(file)); return;

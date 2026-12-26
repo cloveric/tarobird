@@ -77,7 +77,18 @@ for (const width of [320, 390, 1360]) test(`sent long images stay compact and su
       await viewer.getByRole('button', { name: '适应宽度', exact: true }).click();
     }
     await expect.poll(async () => (await original.boundingBox())!.width).toBeGreaterThan(Math.min(width - 40, 700));
-    await original.click({ position: { x: 50, y: 50 } }); await expect(viewer).toBeVisible();
+    if (width < 760) {
+      // The viewer defers a tap to distinguish it from a double tap. Wait for
+      // both states before checking the toolbar after scrolling to the end.
+      await page.touchscreen.tap(width / 2, page.viewportSize()!.height / 2);
+      await expect(viewer).toHaveAttribute('data-controls', 'hidden');
+      await expect(viewer).toBeVisible();
+      await page.touchscreen.tap(width / 2, page.viewportSize()!.height / 2);
+      await expect(viewer).toHaveAttribute('data-controls', 'visible');
+    } else {
+      await original.click({ position: { x: 50, y: 50 } });
+    }
+    await expect(viewer).toBeVisible();
     await scroll.evaluate(node => { node.scrollTop = node.scrollHeight; });
     expect(await scroll.evaluate(node => node.scrollTop + node.clientHeight >= node.scrollHeight - 2)).toBe(true);
     await expect(viewer.getByRole('button', { name: '关闭', exact: true })).toBeInViewport();

@@ -212,20 +212,20 @@ function hasMarker(metrics: ScanMetrics, marker: string, maxDepth = Number.POSIT
 }
 
 function recordMarker(metrics: ScanMetrics, rootPath: string, filePath: string, isDirectory: boolean): void {
-  const relative = path.relative(rootPath, filePath);
-  const depth = relative ? relative.split(path.sep).filter(Boolean).length : 0;
+  // Most files carry no marker. Defer relative path work to matches.
+  const depth = () => path.relative(rootPath, filePath).split(path.sep).filter(Boolean).length;
   const name = path.basename(filePath);
   const lower = name.toLowerCase();
-  if (lower === "pyvenv.cfg") setMarkerDepth(metrics, "python-environment", depth);
+  if (lower === "pyvenv.cfg") setMarkerDepth(metrics, "python-environment", depth());
   if (lower === "package.json" || lower === "pyproject.toml" || lower === "cargo.toml" || lower === "go.mod") {
-    setMarkerDepth(metrics, "project-manifest", depth);
+    setMarkerDepth(metrics, "project-manifest", depth());
   }
-  if (lower === ".git" && isDirectory) setMarkerDepth(metrics, "git-repository", depth);
+  if (lower === ".git" && isDirectory) setMarkerDepth(metrics, "git-repository", depth());
   if (lower === "local state" || lower === "cookies" || lower === "login data" || lower === "history") {
-    setMarkerDepth(metrics, "browser-state", depth);
+    setMarkerDepth(metrics, "browser-state", depth());
   }
   if (lower === ".env" || lower.endsWith(".pem") || lower.endsWith(".key") || lower === "id_rsa" || lower === "id_ed25519") {
-    setMarkerDepth(metrics, "credential-like", depth);
+    setMarkerDepth(metrics, "credential-like", depth());
   }
 }
 
@@ -235,15 +235,17 @@ function recordLargestFile(
   filePath: string,
   bytes: number,
 ): void {
-  metrics.largestFiles.push({
-    name: path.basename(filePath),
-    relativePath: path.relative(rootPath, filePath) || path.basename(filePath),
-    allocatedBytes: bytes,
-  });
-  metrics.largestFiles.sort((a, b) => b.allocatedBytes - a.allocatedBytes || a.relativePath.localeCompare(b.relativePath));
-  if (metrics.largestFiles.length > MAX_LARGEST_FILES) {
-    metrics.largestFiles.length = MAX_LARGEST_FILES;
-  }
+  const top = metrics.largestFiles;
+  const last = top[MAX_LARGEST_FILES - 1];
+  if (last && bytes < last.allocatedBytes) return;
+  const relativePath = path.relative(rootPath, filePath) || path.basename(filePath);
+  // Stable size-descending, path-ascending top five. Skip allocating and
+  // sorting candidates after the cutoff, including locale-equivalent ties.
+  if (last && bytes === last.allocatedBytes && relativePath.localeCompare(last.relativePath) >= 0) return;
+  const index = top.findIndex(item => item.allocatedBytes < bytes ||
+    (item.allocatedBytes === bytes && relativePath.localeCompare(item.relativePath) < 0));
+  top.splice(index < 0 ? top.length : index, 0, { name: path.basename(filePath), relativePath, allocatedBytes: bytes });
+  if (top.length > MAX_LARGEST_FILES) top.pop();
 }
 
 function recordStats(metrics: ScanMetrics, rootPath: string, filePath: string, stats: Stats): void {

@@ -171,3 +171,20 @@ it('recovers atomically after a process dies between deletion and committing its
  expect(await store.db.all('SELECT * FROM events')).toEqual(before);expect(await store.db.get('SELECT rows,bytes FROM event_history_state')).toEqual(accounting);expect(await store.db.all('SELECT * FROM event_history_floor')).toEqual([]);
  expect(await store.db.get('PRAGMA integrity_check')).toEqual({integrity_check:'ok'});
 },15_000);
+
+it("keeps a stable FTS row and immutable event bodies across streamed updates and reopening", async () => {
+  const c = await store.createConversation("owner", ["bot"], "Live history", "live_history");
+  const texts = ["starting", "中文\nquoted \"line\"", "final ✓"];
+  let id: string | undefined, previous: number | undefined;
+  for (const [i, text] of texts.entries()) {
+    const current = await store.publishBotMessage("bot", { id, conversationId: c.id, blocks: [{ type: "text", text }], status: i === 2 ? "complete" : "streaming" });
+    id = current.id;
+    const row = await store.db.get<{ rowid: number; body: string }>("SELECT rowid,body FROM messages_fts WHERE message_id=?", [id]);
+    expect(row?.body).toBe(text);
+    if (previous !== undefined) expect(row?.rowid).toBe(previous);
+    previous = row!.rowid;
+  }
+  await store.db.close(); store = await HubStore.open(directory);
+  const events = await store.db.all<{ payload_json: string }>("SELECT payload_json FROM events WHERE conversation_id=? AND kind IN ('message.created','message.updated') ORDER BY seq", [c.id]);
+  expect(events.map(e => JSON.parse(e.payload_json).blocks[0].text)).toEqual(texts);
+});

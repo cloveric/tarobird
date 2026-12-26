@@ -541,7 +541,7 @@ kbd{font:500 11px/1 var(--font-sans);color:var(--muted)}
    and name carry identity, prose holds a ~42em measure, and code, tables and
    cards may still use the full column. Status rows, files and images are unboxed too. */
 .message.bot .message-blocks:has(>.markdown){width:auto;max-width:100%;padding:1px 0 0;border-radius:0;background:none}
-.message.bot .message-blocks>.markdown>.markdown-pending,.message.bot .message-blocks>.markdown>.markdown-chunk>:is(p,ul,ol,blockquote,h1,h2,h3,h4,h5,h6,dl){max-width:42em}
+.message.bot .message-blocks>.markdown>.markdown-pending,.message.bot .message-blocks>.markdown>.markdown-chunk>:is(p,ul,ol,blockquote,h1,h2,h3,h4,h5,h6,dl){max-width:var(--run-steer-prose-width,42em)}
 /* Chat paragraphs can be tens of thousands of CJK characters. Keep line
    breaking linear in the reading flow, including the worker's plain fallback. */
 .message.bot .message-blocks>.markdown>.markdown-pending,.message.bot .message-blocks>.markdown>.markdown-chunk>p{text-wrap:wrap}

@@ -1046,14 +1046,14 @@ export class HubStore {
     // byte limit, including historical replay and full conversation snapshots.
     // The discussion marker is written once, at creation; updates never change it.
     const attentionKind = m.authorType === "bot" ? pendingCardActionKind(m.blocks) : undefined;
-    await this.db.run(`INSERT INTO messages(
+    const saved = await this.db.get<{ rowid: number }>(`INSERT INTO messages(
       id,conversation_id,author_id,author_type,blocks_json,status,version,client_msg_id,reply_to,created_at,
       mentions_json,forwarded_json,preview_url,link_preview_json,preview_style,bot_source_json,discussion_json,
       group_recipient_keys_json,teamwork_context_json,teamwork_background,teamwork_handoff,auto_sealed_version,group_attention_kind,group_attention_version
     ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
       blocks_json=excluded.blocks_json,status=excluded.status,version=excluded.version,
       link_preview_json=excluded.link_preview_json,auto_sealed_version=excluded.auto_sealed_version,
-      group_attention_kind=excluded.group_attention_kind,group_attention_version=excluded.group_attention_version`, [
+      group_attention_kind=excluded.group_attention_kind,group_attention_version=excluded.group_attention_version RETURNING rowid`, [
       m.id, m.conversationId, m.authorId, m.authorType, JSON.stringify(m.blocks), m.status, m.version, m.clientMsgId ?? null,
       m.replyTo ?? null, m.createdAt, JSON.stringify(m.mentions ?? []), m.forwardedFrom ? JSON.stringify(m.forwardedFrom) : null,
       m.previewUrl === null ? "" : m.previewUrl ?? null, m.linkPreview ? JSON.stringify(m.linkPreview) : null, m.previewStyle ?? null,
@@ -1066,7 +1066,8 @@ export class HubStore {
       await this.db.run("DELETE FROM run_journal WHERE message_id=?", [m.id]);
       await this.db.run("DELETE FROM run_journal_scoped WHERE message_id=?", [m.id]);
     }
-    const rowid = (await this.db.get<{ rowid: number }>("SELECT rowid FROM messages WHERE id=?", [m.id]))!.rowid;
+    // Both the insert and conflict-update return the physical FTS key.
+    const { rowid } = saved!;
     const indexed = await this.db.get<{ body: string }>("SELECT body FROM messages_fts WHERE rowid=?", [rowid]);
     const body = m.status === "deleted" ? undefined : blocksText(m.blocks);
     if (indexed?.body !== body) {
@@ -1090,7 +1091,8 @@ export class HubStore {
     for (const { attachment_id: id } of recalled) await this.db.run("INSERT OR IGNORE INTO retired_attachments SELECT ? WHERE NOT EXISTS(SELECT 1 FROM message_attachments WHERE attachment_id=?)", [id, id]);
   }
   private decodeMessage(row: MessageRow): Message {
-    return messageSchema.parse({ ...(row.group_recipient_keys_json ? { groupRecipientKeys: JSON.parse(row.group_recipient_keys_json) } : {}), ...(row.history_json ? { historyContext: JSON.parse(row.history_json) } : {}), ...(row.discussion_json ? { groupDiscussion: JSON.parse(row.discussion_json) } : {}), ...(row.bot_source_json ? { botSource: JSON.parse(row.bot_source_json) } : {}), ...(row.preview_style != null ? { previewStyle: row.preview_style } : {}), ...(row.preview_url !== null && row.preview_url !== undefined ? { previewUrl: row.preview_url || null } : {}), ...(row.link_preview_json ? { linkPreview: JSON.parse(row.link_preview_json) } : {}), id: row.id, conversationId: row.conversation_id, authorId: row.author_id, authorType: row.author_type, blocks: JSON.parse(row.blocks_json), status: row.status, version: row.version, ...(row.client_msg_id ? { clientMsgId: row.client_msg_id } : {}), ...(row.reply_to ? { replyTo: row.reply_to } : {}), createdAt: row.created_at, ...(row.forwarded_json ? { forwardedFrom: JSON.parse(row.forwarded_json) } : {}), ...(JSON.parse(row.mentions_json ?? "[]").length ? { mentions: JSON.parse(row.mentions_json) } : {}) });
+    const mentions = JSON.parse(row.mentions_json ?? "[]");
+    return messageSchema.parse({ ...(row.group_recipient_keys_json ? { groupRecipientKeys: JSON.parse(row.group_recipient_keys_json) } : {}), ...(row.history_json ? { historyContext: JSON.parse(row.history_json) } : {}), ...(row.discussion_json ? { groupDiscussion: JSON.parse(row.discussion_json) } : {}), ...(row.bot_source_json ? { botSource: JSON.parse(row.bot_source_json) } : {}), ...(row.preview_style != null ? { previewStyle: row.preview_style } : {}), ...(row.preview_url !== null && row.preview_url !== undefined ? { previewUrl: row.preview_url || null } : {}), ...(row.link_preview_json ? { linkPreview: JSON.parse(row.link_preview_json) } : {}), id: row.id, conversationId: row.conversation_id, authorId: row.author_id, authorType: row.author_type, blocks: JSON.parse(row.blocks_json), status: row.status, version: row.version, ...(row.client_msg_id ? { clientMsgId: row.client_msg_id } : {}), ...(row.reply_to ? { replyTo: row.reply_to } : {}), createdAt: row.created_at, ...(row.forwarded_json ? { forwardedFrom: JSON.parse(row.forwarded_json) } : {}), ...(mentions.length ? { mentions } : {}) });
   }
   async sendMessage(userId: string, input: SendMessageInput, validate?: TransactionGuard): Promise<{ message: Message; duplicate: boolean; workbenchContextOmitted?: "history_limit"; titledConversation?: Conversation }> {
     const result = await this.db.transaction(async () => {

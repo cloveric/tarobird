@@ -204,9 +204,9 @@
 .native-run-width[aria-pressed=true]:hover:not(:disabled){background:color-mix(in srgb,var(--mono-mark,var(--accent)) 30%,transparent);color:var(--text)}
 [data-reply-width-room] .message.bot:has(.native-run-width[aria-pressed=true]){max-width:none}
 [data-reply-width-room] .message.bot:has(.native-run-width[aria-pressed=true]) :is(.rich-card,.rich-card.reply-card){width:100%;max-width:100%}
-/* A follow-up inherits the Bot prose measure, even though it is owner text. */
-[data-reply-width-room] .message.bot:has(.native-run-width[aria-pressed=true]) .run-steer>.message-blocks>.markdown>.markdown-pending,
-[data-reply-width-room] .message.bot:has(.native-run-width[aria-pressed=true]) .run-steer>.message-blocks>.markdown>.markdown-chunk>:is(p,ul,ol,blockquote,h1,h2,h3,h4,h5,h6,dl){max-width:none}
+/* Change the measure on the follow-up container. Bare paragraph and list
+   selectors after :has() invalidate unrelated streamed replies in Chromium. */
+[data-reply-width-room] .message.bot:has(.native-run-width[aria-pressed=true]) .run-steer>.message-blocks>.markdown{--run-steer-prose-width:none}
 :root[data-palette=cli] .native-run-width{margin-inline-end:0}
 /* Touch screens (iPad, Android tablets, large touch phones) get a real 44px hit
    target while painting the same quiet control inside a transparent border. */

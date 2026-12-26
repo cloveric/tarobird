@@ -1,15 +1,16 @@
+import { markdownReply, type MarkdownBase, type MarkdownDelta } from "./markdown-delta.js";
 import { MarkdownDependencyError, parseMarkdownChunks, type MarkdownDependency } from "./markdown-parser.js";
 import { markdownPlainText } from "./markdown-plain-text.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
-export type MarkdownWorkerRequest = { id: number; text: string; unavailable?: MarkdownDependency[]; lineBreaks?: true };
+export type MarkdownWorkerRequest = { id: number; text: string; base?: MarkdownBase; unavailable?: MarkdownDependency[]; lineBreaks?: true };
 export type MarkdownWorkerChunk = { fingerprint: string; serialized: string };
 /** Readable-copy conversion. A separate request shape and a separate Worker
  * instance (message-plain-text.ts): rendering requests, replies and the shared
  * rendering queue are unchanged. */
 export type MarkdownPlainRequest = { id: number; plain: string[] };
 export type MarkdownPlainResult = { id: number; plain: string[] } | { id: number; error: true };
-export type MarkdownWorkerResult = { id: number; chunks: MarkdownWorkerChunk[]; dependencies?: MarkdownDependency[] } | { id: number; error: true; dependency?: MarkdownDependency; skipped?: boolean; dependencies?: MarkdownDependency[] };
+export type MarkdownWorkerResult = (MarkdownDelta & { id: number; dependencies?: MarkdownDependency[] }) | { id: number; chunks: MarkdownWorkerChunk[]; dependencies?: MarkdownDependency[] } | { id: number; error: true; dependency?: MarkdownDependency; skipped?: boolean; dependencies?: MarkdownDependency[] };
 async function fingerprint(serialized: string): Promise<string> {
   const bytes = utf8ToBytes(serialized);
   // Native hashing avoids a second long JS scan. The existing pure-JS hash
@@ -19,7 +20,7 @@ async function fingerprint(serialized: string): Promise<string> {
   }
   return bytesToHex(sha256(bytes));
 }
-async function render({ id, text, unavailable, lineBreaks }: MarkdownWorkerRequest): Promise<void> {
+async function render({ id, text, base, unavailable, lineBreaks }: MarkdownWorkerRequest): Promise<void> {
   let result: MarkdownWorkerResult;
   const used = new Set<MarkdownDependency>();
   try {
@@ -32,7 +33,7 @@ async function render({ id, text, unavailable, lineBreaks }: MarkdownWorkerReque
     for (let offset = 0; offset < serialized.length; offset += 8) {
       chunks.push(...await Promise.all(serialized.slice(offset, offset + 8).map(async serialized => ({ fingerprint: await fingerprint(serialized), serialized }))));
     }
-    result = { id, chunks, dependencies: [...used] };
+    result = { id, ...markdownReply(chunks, base), dependencies: [...used] };
   } catch (error) {
     result = { id, error: true, dependencies: [...used], ...(error instanceof MarkdownDependencyError ? { dependency: error.dependency, skipped: error.skipped } : {}) };
   }

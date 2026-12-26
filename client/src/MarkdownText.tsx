@@ -55,14 +55,23 @@ function WorkerMarkdown({ text, preview, lineBreaks = false }: { text: string; p
   const paintFrame = useRef<number | undefined>(undefined), shown = useRef(initial?.length ?? 0), paintRevision = useRef(0);
   const [chunks, setChunks] = useState<Chunk[]>(initial ?? []), [failed, setFailed] = useState(false);
   const cancelPaint = () => { paintRevision.current++; if (paintFrame.current !== undefined) cancelAnimationFrame(paintFrame.current); paintFrame.current = undefined; };
-  useEffect(() => { const active = createMarkdownJob(); job.current = active; return () => { active.dispose(); job.current = null; cancelPaint(); }; }, []);
+  useEffect(() => { const active = createMarkdownJob(() => previous.current); job.current = active; return () => { active.dispose(); job.current = null; cancelPaint(); }; }, []);
   useEffect(() => {
     // A remount of an already-parsed text needs no worker round trip.
-    if (previous.current.length && shown.current === previous.current.length && cachedMarkdown(text, lineBreaks) === previous.current) return;
+    if (previous.current.length && shown.current === previous.current.length && cachedMarkdown(text, lineBreaks) === previous.current) {
+      // A → B → A can hit the cached A while B is still being parsed.
+      job.current!.cancelPending();
+      setFailed(false);
+      return;
+    }
     job.current!.update(text, (data) => {
       cancelPaint();
       if (!data) { setFailed(true); return; }
-      const next = data.map(({ fingerprint, serialized }, index) => previous.current[index]?.fingerprint === fingerprint ? previous.current[index] : { fingerprint, tree: JSON.parse(serialized) as Root });
+      const next = data.map((part, index) => {
+        if ("tree" in part) return part;
+        if (previous.current[index]?.fingerprint === part.fingerprint) return previous.current[index];
+        return { fingerprint: part.fingerprint, tree: JSON.parse(part.serialized) as Root };
+      });
       previous.current = next; rememberMarkdown(text, next, lineBreaks);
       const revision = paintRevision.current;
       const publish = () => {

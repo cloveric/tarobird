@@ -11,13 +11,18 @@ export function readScreenFrame(bytes: Uint8Array): ScreenFrameHeader {
   if (!frame.sequence || !frame.geometryRevision || !frame.streamGeneration || !Number.isSafeInteger(frame.captureMs) || frame.captureMs < 0 || !frame.width || !frame.height || frame.width > 4096 || frame.height > 4096 || frame.width * frame.height > 8294400) throw new Error("screen_frame_geometry");
   return frame;
 }
-export function writeScreenFrame(frame: ScreenFrameHeader, payload: Uint8Array): Uint8Array {
-  if (!payload.byteLength || payload.byteLength + SCREEN_HEADER_BYTES > SCREEN_PACKET_LIMIT) throw new Error("screen_frame_size");
+// Encoder output can copy straight into its final packet. The caller keeps
+// ownership of the source and the packet owns its complete backing store.
+type EncodedPayload = { readonly byteLength: number; copyTo(destination: Uint8Array<ArrayBuffer>): void };
+export function writeScreenFrame(frame: ScreenFrameHeader, payload: Uint8Array | EncodedPayload): Uint8Array {
+  if (!Number.isInteger(payload.byteLength) || payload.byteLength < 1 || payload.byteLength + SCREEN_HEADER_BYTES > SCREEN_PACKET_LIMIT) throw new Error("screen_frame_size");
   for (const n of [frame.sequence, frame.geometryRevision, frame.streamGeneration]) if (!Number.isInteger(n) || n < 1 || n > 0xffffffff) throw new Error("screen_frame_sequence");
   if (!["h264", "vp8"].includes(frame.codec) || !Number.isInteger(frame.width) || !Number.isInteger(frame.height) || frame.width < 1 || frame.height < 1 || frame.width > 4096 || frame.height > 4096) throw new Error("screen_frame_geometry");
   const bytes = new Uint8Array(SCREEN_HEADER_BYTES + payload.byteLength), d = new DataView(bytes.buffer);
   d.setUint8(0, 1); d.setUint8(1, frame.key ? 1 : 0); d.setUint16(2, frame.codec === "h264" ? 1 : 2, true);
   d.setUint32(4, frame.sequence, true); d.setUint32(8, frame.geometryRevision, true); d.setUint32(12, frame.streamGeneration, true); d.setFloat64(16, frame.captureMs, true);
-  d.setUint16(24, frame.width, true); d.setUint16(26, frame.height, true); d.setUint32(28, payload.byteLength, true); bytes.set(payload, SCREEN_HEADER_BYTES);
+  d.setUint16(24, frame.width, true); d.setUint16(26, frame.height, true); d.setUint32(28, payload.byteLength, true);
+  if ("copyTo" in payload) payload.copyTo(bytes.subarray(SCREEN_HEADER_BYTES));
+  else bytes.set(payload, SCREEN_HEADER_BYTES);
   readScreenFrame(bytes); return bytes;
 }
