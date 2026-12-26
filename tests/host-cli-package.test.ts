@@ -190,3 +190,20 @@ it("rejects either half of a broken standalone declaration before worker selecti
   await set(policy(receipt), receipt);
   await probe();
 }, 20000);
+
+it("remaps native worker source paths without splitting spaces or dropping target flags", async () => {
+  const { botWorkerBuildPlan, workerRustFlags } = await import("../scripts/build-bot-worker.mjs");
+  const home = path.join(await fixture(), "builder home");
+  const cache = path.join(home, "cargo cache");
+  const darwin = botWorkerBuildPlan({ platform: "darwin", arch: "arm64" });
+  const encoded = workerRustFlags(darwin, { HOME: home, CARGO_HOME: cache, CARGO_ENCODED_RUSTFLAGS: "--cfg\x1ffeature=\"two words\"" }).split("\x1f");
+  expect(encoded.slice(0, 2)).toEqual(["--cfg", 'feature="two words"']);
+  const parent = encoded.indexOf(`--remap-path-prefix=${home}=/rust/home`);
+  expect(parent).toBeGreaterThan(0);
+  expect(encoded.indexOf(`--remap-path-prefix=${cache}=/rust/cargo`)).toBeGreaterThan(parent);
+  const windows = botWorkerBuildPlan({ platform: "win32", arch: "x64" });
+  const flags = workerRustFlags(windows, { ...windows.env, RUSTFLAGS: "-C opt-level=2" }).split("\x1f");
+  expect(flags.slice(0, 4)).toEqual(["-C", "opt-level=2", "-C", "target-feature=+crt-static"]);
+  const linux = botWorkerBuildPlan({ platform: "linux", arch: "arm64" });
+  expect(workerRustFlags(linux, { CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "--cfg local" }).split("\x1f").slice(0, 2)).toEqual(["--cfg", "local"]);
+});

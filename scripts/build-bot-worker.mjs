@@ -2,11 +2,12 @@
 // Hub looks for it: <output>/dist/native/<platform>-<arch>/tarobot-worker.
 import { execFileSync } from 'node:child_process';
 import { chmod, cp, mkdir } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { stripMacBinary } from '../client/scripts/macos-macho-linkedit.mjs';
-import { macosBuildEnvironment } from './macos-artifact-paths.mjs';
+import { macosBuildEnvironment, physicalPath } from './macos-artifact-paths.mjs';
 import { assertDarwinArch, assertLinuxArch, assertWindowsX64 } from './prepare-desktop-pty.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -34,9 +35,37 @@ export function botWorkerBuildPlan({ platform, arch, hostPlatform = process.plat
   };
 }
 
+// Panic locations in dependencies survive release stripping. Cargo's encoded
+// form keeps a path with spaces in one rustc argument. Later remaps win.
+export function workerRustFlags(plan, env) {
+  const targetFlags = `CARGO_TARGET_${plan.triple.toUpperCase().replaceAll('-', '_')}_RUSTFLAGS`;
+  const flags = env.CARGO_ENCODED_RUSTFLAGS !== undefined
+    ? env.CARGO_ENCODED_RUSTFLAGS.split('\x1f').filter(Boolean)
+    : (env.RUSTFLAGS ?? env[targetFlags] ?? '').split(/\s+/).filter(Boolean);
+  if (plan.platform === 'win32' && !flags.includes('target-feature=+crt-static')) {
+    flags.push('-C', 'target-feature=+crt-static');
+  }
+  const roots = new Map();
+  for (const [folder, label] of [
+    [env.USERPROFILE, 'home'], [env.HOME, 'home'], [os.homedir(), 'home'],
+    [env.CARGO_HOME, 'cargo'], [env.RUSTUP_HOME, 'rustup'], [root, 'source'], [env.CARGO_TARGET_DIR, 'target'],
+  ]) {
+    if (!folder) continue;
+    const absolute = path.resolve(root, folder);
+    for (const source of [absolute, physicalPath(absolute)]) {
+      if (source !== path.parse(source).root) roots.set(source, label);
+    }
+  }
+  for (const [source, label] of [...roots].sort(([a], [b]) => a.length - b.length)) {
+    flags.push(`--remap-path-prefix=${source}=/rust/${label}`);
+  }
+  return flags.join('\x1f');
+}
+
 export async function buildBotWorker({ platform = process.platform, arch = process.arch, output, env = process.env }) {
   const plan = botWorkerBuildPlan({ platform, arch });
   const buildEnv = { ...macosBuildEnvironment(root, env), ...plan.env };
+  buildEnv.CARGO_ENCODED_RUSTFLAGS = workerRustFlags(plan, buildEnv);
   execFileSync(env.CARGO || 'cargo', plan.args, { cwd: root, stdio: 'inherit', shell: false, env: buildEnv });
   const target = buildEnv.CARGO_TARGET_DIR ? path.resolve(root, buildEnv.CARGO_TARGET_DIR) : path.join(root, 'bot-worker/target');
   const file = path.join(output, plan.relative);
