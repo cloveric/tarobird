@@ -31,12 +31,13 @@ function speedEndpoint(botId: string, conversationId?: string): string {
 
 export function useSpeedSettings(
   connection: HubConnection,
-  botId: string,
+  bot: Bot,
   conversationId: string | undefined,
   enabled: boolean,
   refreshKey?: string | number,
 ) {
-  const scopeKey = `${connection.identity.hubPublicKey}:${botId}:${conversationId ?? ""}`;
+  const botId = bot.id;
+  const scopeKey = JSON.stringify([connection.identity.hubPublicKey, botId, conversationId, bot.engine, bot.model]);
   const [state, setState] = useState<SpeedRequestState>({ scopeKey });
   const current = useRef<{ controller: AbortController; timer: ReturnType<typeof setTimeout>; method: "GET" | "PUT" } | undefined>(undefined);
 
@@ -72,7 +73,10 @@ export function useSpeedSettings(
         ...(method === "PUT" ? { body: JSON.stringify(body) } : {}),
       });
       if (current.current !== operation) return;
-      setState({ scopeKey, data: speedSettingsSchema.parse(raw), saved: method === "PUT" });
+      const data = speedSettingsSchema.parse(raw);
+      setState({ scopeKey, data, saved: method === "PUT" });
+      // Also refresh sibling controls on older Hosts without change notifications.
+      if (method === "PUT") connection.notifySpeedChanged(botId, data.scope === "conversation" ? conversationId : undefined);
     } catch (error) {
       if (current.current === operation) {
         setState(previous => ({
@@ -88,13 +92,18 @@ export function useSpeedSettings(
   }, [connection, botId, conversationId, scopeKey, cancel]);
 
   useEffect(() => {
-    if (!enabled) {
-      cancel();
-      return;
-    }
-    void request("GET");
-    return cancel;
-  }, [enabled, request, cancel, refreshKey]);
+    const unsubscribe = connection.subscribeSpeed((changedBot, changedChat) => {
+      if (changedBot !== botId || (changedChat !== undefined && changedChat !== conversationId)) return;
+      if (current.current?.method === "PUT") return;
+      setState({ scopeKey });
+      if (enabled) void request("GET");
+    });
+    return () => { unsubscribe(); cancel(); };
+  }, [connection, botId, conversationId, enabled, scopeKey, request, cancel]);
+
+  useEffect(() => {
+    if (enabled) void request("GET");
+  }, [enabled, request, refreshKey]);
 
   const active = state.scopeKey === scopeKey ? state : undefined;
   return {
@@ -280,9 +289,8 @@ function SpeedPanelContent({
 
   const disabled = busy || saving || !online || error !== undefined;
   const activeTierLabel = data ? speedTierLabel(data.effective, data.tiers) : t("标准");
-  const configuredLabel = data && data.configured && data.configured !== "default"
-    ? speedTierLabel(data.configured, data.tiers)
-    : t("标准");
+  // An empty override follows the CLI default, which can itself be Fast.
+  const configuredLabel = data?.configured ? speedTierLabel(data.configured, data.tiers) : activeTierLabel;
   const reasonText = data ? localizedSpeedReason(data) : undefined;
 
   function selectTier(option: SpeedTierOption) {
@@ -434,10 +442,10 @@ export function ComposerSpeedButton({
 
   const { data, busy, saving, error, saved, load, save } = useSpeedSettings(
     connection,
-    bot.id,
+    bot,
     conversationId,
     eligibleEngine && owner && online,
-    `${bot.model}:${refreshKey ?? ""}`,
+    refreshKey,
   );
 
   useEffect(() => {
@@ -559,10 +567,10 @@ export function MobileSpeedTrigger({
 
   const { data, busy, saving, error, load, save } = useSpeedSettings(
     connection,
-    bot.id,
+    bot,
     conversationId,
     eligibleEngine && owner && online,
-    `${bot.model}:${refreshKey ?? ""}`,
+    refreshKey,
   );
 
   useEffect(() => {
@@ -640,10 +648,9 @@ export function SpeedSettingsControl({
 
   const { data, busy, saving, error, load, save } = useSpeedSettings(
     connection,
-    bot.id,
+    bot,
     undefined,
     eligibleEngine && owner && online && open,
-    bot.model,
   );
 
   useEffect(() => {

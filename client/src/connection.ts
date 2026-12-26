@@ -481,6 +481,7 @@ export class HubConnection {
   private readonly livePinChanges = new Map<string, { seq: number; epoch: number }>();
   private crossHostFolderOrderUpdates: Promise<void> = Promise.resolve();
   private crossHostFolderOrderVersion = 0;
+  private readonly speedListeners = new Set<(botId: string, conversationId?: string) => void>();
   private readonly calendarListeners = new Set<(part: CalendarPart) => void>();
   private readonly projectListeners = new Set<(state: ProjectsState | undefined) => void>();
   networkKnown?: SignedNetworkManifest;
@@ -1308,6 +1309,12 @@ export class HubConnection {
         if (frame.type === "conversation-folders.updated") { await this.acceptConversationFolders(conversationFoldersSchema.parse(frame.folders), generation); return; }
         if (frame.type === "conversation-pins.updated") { await this.acceptConversationPins(conversationPinsSchema.parse(frame.pins), generation); return; }
         if (frame.type === "cross-host-folder-order.updated") { await this.acceptCrossHostFolderOrder(crossHostFolderOrderSchema.parse(frame.order), generation); return; }
+        if (frame.type === "speed.changed") {
+          if (typeof frame.botId === "string" && (frame.conversationId === undefined || typeof frame.conversationId === "string")) {
+            this.notifySpeedChanged(frame.botId, frame.conversationId);
+          }
+          return;
+        }
         if (frame.type === "calendar.changed") { for (const listener of [...this.calendarListeners]) listener(frame.google === true ? "google" : frame.feeds === true ? "feeds" : "own"); return; }
         if (frame.type === "projects.invalidated") { for (const listener of this.projectListeners) listener(undefined); return; }
         if (frame.type === "projects.updated") { const projects = projectsStateSchema.parse(frame.projects); for (const listener of this.projectListeners) listener(projects); return; }
@@ -1602,6 +1609,13 @@ export class HubConnection {
   }
   async saveCalendar(events: readonly CalendarRecord[]): Promise<CalendarState> {
     return calendarStateSchema.parse(await this.http("/api/calendar", { method: "PATCH", body: JSON.stringify({ events }), signal: timeoutSignal(20_000) }));
+  }
+  subscribeSpeed(listener: (botId: string, conversationId?: string) => void): () => void {
+    this.speedListeners.add(listener);
+    return () => this.speedListeners.delete(listener);
+  }
+  notifySpeedChanged(botId: string, conversationId?: string): void {
+    for (const listener of this.speedListeners) listener(botId, conversationId);
   }
   /** Entries on this Host changed; or its Google connection or something in Google Calendar; or a calendar it follows by link. */
   subscribeCalendar(listener: (part: CalendarPart) => void): () => void { this.calendarListeners.add(listener); return () => this.calendarListeners.delete(listener); }

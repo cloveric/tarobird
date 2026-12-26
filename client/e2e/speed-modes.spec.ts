@@ -23,7 +23,7 @@ async function writeScript(dir: string, name: string, source: string): Promise<s
   return file;
 }
 
-async function setupSpeedFixture(page: Page) {
+async function setupSpeedFixture(page: Page, codexSpeed?: () => Promise<EngineObservedSpeedState | null>) {
   const root = await mkdtemp(path.join(os.tmpdir(), "e2e-speed-modes-"));
   const prevEnv = {
     TAROBOT_MODEL_DISCOVERY: process.env.TAROBOT_MODEL_DISCOVERY,
@@ -200,7 +200,7 @@ rl.on("line", (line) => {
             };
           },
         }
-      : { handleAuthorizedMessage: async () => ({ text: "unused" }) };
+      : { handleAuthorizedMessage: async () => ({ text: "unused" }), ...(spec.engine === "codex" && codexSpeed ? { getSpeedState: codexSpeed } : {}) };
 
     gateways.push(await attachGateway({
       stateDir,
@@ -611,6 +611,79 @@ test("inherited Codex Fast can be turned off via chat speed menu and /fast off, 
   } finally {
     if (prevCodexHome === undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME = prevCodexHome;
+    await f.dispose();
+  }
+});
+
+test("a Bot settings save refreshes the open chat here and on another owner device", async ({ page, browser }) => {
+  let live: EngineObservedSpeedState | null = null;
+  const f = await setupSpeedFixture(page, async () => live);
+  const peer = await browser.newPage({ locale: "zh-CN", serviceWorkers: "block" });
+  try {
+    await peer.goto(f.hub.url);
+    await preparePairing(peer, f.hub);
+    await peer.getByRole("button", { name: "配对此设备", exact: true }).click();
+    await f.hub.auth.approve(await peer.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
+    await peer.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" });
+    await waitForClientOnline(peer);
+    const trigger = (client: Page) => desktopControls(client).locator(".composer-speed-trigger");
+    for (const client of [page, peer]) {
+      await selectConversation(client, f.codexChat.title);
+      await expect(trigger(client)).toHaveText("标准");
+    }
+
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("查看对话详情").click();
+    await button("Bot 设置").click();
+    await button("调整 Bot 速度模式").click();
+    const panel = page.getByRole("dialog", { name: "速度模式", exact: true });
+    await panel.locator('[data-tier="priority"]').click();
+    live = { live: true, model: "gpt-6.2-sol", configured: "priority", effective: "priority", effectiveStatus: "active" };
+    await button("确认启用 Fast").click();
+    await expect(panel).toContainText("当前生效：Fast");
+    const config = await f.config("codexbot");
+    expect(config.codexServiceTier).toBe("priority");
+    await button("关闭速度模式").click();
+    await button("关闭 Bot 设置").click();
+    await expect(trigger(page)).toHaveText("Fast");
+    await expect(trigger(peer)).toHaveText("Fast");
+
+    const refreshed = page.waitForResponse(response => response.url().includes("/codexbot/speed?") && response.ok());
+    for (const client of (f.hub as unknown as { clients: Set<{ ws: { terminate(): void } }> }).clients) client.ws.terminate();
+    await expect((await refreshed).json()).resolves.toMatchObject({ liveObserved: true, effective: "priority" });
+    await waitForClientOnline(peer);
+    await expect(trigger(page)).toHaveText("Fast");
+    await trigger(peer).click();
+    await expect(peer.locator(".composer-speed-menu")).toContainText("当前生效：Fast");
+    await expect(peer.locator(".composer-speed-menu")).toContainText("已从运行中会话确认");
+    expect(await f.config("codexbot")).toEqual(config);
+    await peer.locator('.composer-speed-menu [data-tier="default"]').click();
+    await expect(trigger(peer)).toHaveText("标准");
+    await expect(trigger(page)).toHaveText("标准");
+    expect((await f.config("codexbot")).codexServiceTier).toBe("default");
+  } finally {
+    await peer.close();
+    await f.dispose();
+  }
+});
+
+test("inherited Fast without a CLI catalog stays Fast pending confirmation", async ({ page }) => {
+  const previous = process.env.CODEX_HOME;
+  const f = await setupSpeedFixture(page);
+  try {
+    process.env.TAROBOT_MODEL_DISCOVERY = "0";
+    resetModelDiscoveryCacheForTest();
+    process.env.CODEX_HOME = f.root;
+    await writeFile(path.join(f.root, "config.toml"), 'service_tier = "fast"\n');
+    await selectConversation(page, f.codexChat.title);
+    const trigger = desktopControls(page).locator(".composer-speed-trigger");
+    await expect(trigger).toHaveText("Fast");
+    await trigger.click();
+    await expect(page.locator(".composer-speed-menu")).toContainText("已配置：Fast（待引擎确认）");
+    expect((await f.config("codexbot")).codexServiceTier).toBeUndefined();
+  } finally {
+    if (previous === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previous;
     await f.dispose();
   }
 });
