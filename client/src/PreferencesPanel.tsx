@@ -678,7 +678,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
             <div className="settings-row"><span id="model-brand-setting">{t("显示模型图标")}</span><button type="button" className="model-brand-toggle" role="switch" aria-labelledby="model-brand-setting" aria-checked={preferences.showModelIcons !== false} onClick={() => update({ ...preferences, showModelIcons: preferences.showModelIcons === false })}><span className="model-brand-toggle-track" aria-hidden="true"/></button></div>
             <div className="settings-row"><span id="animated-avatars-setting">{t("动态头像")}</span><button type="button" className="model-brand-toggle" role="switch" aria-labelledby="animated-avatars-setting" aria-describedby="animated-avatars-note" aria-checked={preferences.animatedAvatars !== false} onClick={() => update({ ...preferences, animatedAvatars: preferences.animatedAvatars === false })}><span className="model-brand-toggle-track" aria-hidden="true"/></button></div>
           </div>
-          <p id="animated-avatars-note" className="settings-note muted">{t("让列表头像随 Bot 状态变化。关闭后头像静止，状态提示仍保留，仅影响此设备。")}</p>
+          <p id="animated-avatars-note" className="settings-note muted">{t("让头像随 Bot 的状态动起来。关闭后头像静止，状态提示仍保留，仅影响此设备。")}</p>
           <LayoutDensityPicker value={preferences.layoutDensity} onChange={layoutDensity => update({ ...preferences, layoutDensity })}/>
           <fieldset className="palette-picker">
             <legend>{t("配色风格")}</legend>
