@@ -9,8 +9,6 @@
 .docx-document blockquote{border-inline-start:3px solid var(--border);margin:12px 0;padding-inline-start:14px;color:var(--muted)}
 @media(max-width:760px){.document-scroll{padding:0;background:var(--bg)}.document-page{padding:12px 6px;font-size:15px}.document-preview-note{font-size:11px}.file-preview header{align-items:flex-start}.file-preview header strong{align-self:center;font-size:13px;line-height:1.4}.file-preview header>button{flex-shrink:0}}
 
-.file-preview:has(.external-open) header{flex-wrap:wrap}.file-preview header .external-open{font-size:12px}
-@media(max-width:760px){.file-preview:has(.external-open) header strong{flex-basis:100%}}
 /* Native phone header. The file name and Close share the first row; Save,
    Share and Other apps follow as a quiet toolbar. Each action keeps a 44px
    target and paints a 32px outlined capsule inside it, so three equal actions
