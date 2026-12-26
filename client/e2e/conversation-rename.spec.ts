@@ -66,9 +66,11 @@ test("right-click renames without switching chats, synchronizes and retains bind
     expect((await hub.store.conversations("owner")).find(c => c.id === other.id)!.title).toBe("正在编辑的对话");
     for (const [before, after, id] of [["研究群", "产品讨论群", group.id], ["研究话题", "上线准备", topic.id]]) {
       await row(page, before!).focus(); await page.keyboard.press("F2");
-      const field = page.getByLabel(id === topic.id ? "话题名称" : "对话名称", { exact: true });
+      const rename = page.getByRole("dialog", { name: id === topic.id ? "重命名话题" : "重命名群组", exact: true });
+      await expect(rename).toBeVisible();
+      const field = rename.getByLabel(id === topic.id ? "话题名称" : "群组名称", { exact: true });
       await field.fill(after!); await field.press("Enter");
-      await expect(page.getByRole("dialog", { name: id === topic.id ? "重命名话题" : "重命名对话", exact: true })).toHaveCount(0);
+      await expect(rename).toHaveCount(0);
       await expect(row(observer, after!)).toBeVisible();
       expect((await hub.store.conversations("owner")).find(c => c.id === id)!.title).toBe(after);
     }

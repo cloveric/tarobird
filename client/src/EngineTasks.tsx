@@ -92,8 +92,8 @@ function formatTimeStamp(ts?: number): string {
 
 /** Small conversation-local task switcher. Poll only while this pane is visible;
  * a missing/failed poll never manufactures a task completion. */
-export function EngineTasks({ connection, conversationId, botId, active, online, available, activity, openRequest = 0, openTab, onOpenRequestConsumed, dock, hasActiveGroups = false, compactLabel = false, onMentionWorker, onSwarmMembersChange }: {
-  connection: HubConnection; conversationId: string; botId: string; active: boolean; online: boolean; available: boolean; activity: string; openRequest?: number; openTab?: "tasks" | "board"; onOpenRequestConsumed?: (id: number) => void; dock?: ReactNode; hasActiveGroups?: boolean; compactLabel?: boolean; onMentionWorker?: (name: string) => void; onSwarmMembersChange?: (members: SwarmMember[]) => void;
+export function EngineTasks({ phone = false, connection, conversationId, botId, active, online, available, activity, openRequest = 0, openTab, onOpenRequestConsumed, dock, hasActiveGroups = false, compactLabel = false, onMentionWorker, onSwarmMembersChange }: {
+  phone?: boolean; connection: HubConnection; conversationId: string; botId: string; active: boolean; online: boolean; available: boolean; activity: string; openRequest?: number; openTab?: "tasks" | "board"; onOpenRequestConsumed?: (id: number) => void; dock?: ReactNode; hasActiveGroups?: boolean; compactLabel?: boolean; onMentionWorker?: (name: string) => void; onSwarmMembersChange?: (members: SwarmMember[]) => void;
 }) {
   useLocale();
   const [snapshot, setSnapshot] = useState<EngineTaskSnapshot>(), [opened, setOpened] = useState(false), [refresh, setRefresh] = useState(0);
@@ -106,6 +106,7 @@ export function EngineTasks({ connection, conversationId, botId, active, online,
   const [detailRefresh, setDetailRefresh] = useState(0);
   const [collapsedWorkflows, setCollapsedWorkflows] = useState<Record<string, boolean>>({});
   const [collapsedBatches, setCollapsedBatches] = useState<Record<string, boolean>>({});
+  const [liveExpanded, setLiveExpanded] = useState(false);
   const [liveNow, setLiveNow] = useState(Date.now);
   const trigger = useRef<HTMLButtonElement>(null), alive = useRef(true), busy = useRef(new Set<string>()), pendingMention = useRef<string | undefined>(undefined);
   const snapshotRef = useRef(snapshot);
@@ -271,12 +272,16 @@ export function EngineTasks({ connection, conversationId, botId, active, online,
     () => tasks.filter(task => task.status === "running" && task.taskKind === "subagent" && !task.swarmState && task.inspectable),
     [tasks],
   );
+  const showLiveList = !phone || liveExpanded;
   useEffect(() => {
-    if (!active || !online || liveActiveAgents.length === 0) return;
+    if (!liveActiveAgents.length || !phone || swarm?.active) setLiveExpanded(false);
+  }, [liveActiveAgents.length, phone, swarm?.active]);
+  useEffect(() => {
+    if (!active || !online || !showLiveList || liveActiveAgents.length === 0) return;
     setLiveNow(Date.now());
     const timer = setInterval(() => setLiveNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [active, online, liveActiveAgents.length]);
+  }, [active, online, showLiveList, liveActiveAgents.length]);
   // Separate workflow trees, grouped parallel subagent batches, regular tasks, and Swarm helper tasks.
   const workflowIds = useMemo(() => new Set(tasks.filter(task => task.taskKind === "workflow").map(task => task.id)), [tasks]);
   const topLevelRunning = running.filter(task => !(task.parentId && workflowIds.has(task.parentId)));
@@ -741,6 +746,13 @@ export function EngineTasks({ connection, conversationId, botId, active, online,
   return <div className="engine-tasks" data-revision={revision}>
     {showNative && liveActiveAgents.length > 0 && !swarm?.active && (
       <div className="engine-tasks-live-strip" role="region" aria-label={t("运行中的并行子代理")}>
+        {phone && <button type="button" className="engine-tasks-live-toggle" aria-expanded={liveExpanded} onClick={() => setLiveExpanded(value => !value)}>
+          <span className={`engine-tasks-live-dot${uncertain ? " is-uncertain" : ""}`} aria-hidden="true"/>
+          <span>{t("后台任务 {0}", liveActiveAgents.length)}</span>
+          <small>{uncertain ? t("状态待确认") : t("运行中")}</small>
+          {liveExpanded ? <ChevronDown size={15} aria-hidden="true"/> : <ChevronRight size={15} aria-hidden="true"/>}
+        </button>}
+        {showLiveList && <div className="engine-tasks-live-list">
         {liveActiveAgents.slice(0, 4).map(agent => {
           const displayName = agent.typeName && agent.role && agent.typeName.toLowerCase() !== agent.role.toLowerCase()
             ? `${agent.typeName}: ${agent.role}`
@@ -776,6 +788,7 @@ export function EngineTasks({ connection, conversationId, botId, active, online,
             {t("还有 {0} 个运行中的子代理，点击查看全部", liveActiveAgents.length - 4)}
           </button>
         )}
+        </div>}
       </div>
     )}
     <div className={`conversation-task-bar${dock ? " has-dock" : ""}${compact ? " is-compact" : ""}`}>

@@ -41,9 +41,9 @@ export function RenameConversation({ connection, conversation, close, returnFocu
     } catch (e) { if (alive.current) setError(e instanceof Error ? e.message : t("重命名失败")); }
     finally { saving.current = false; if (alive.current) setBusy(false); }
   };
-  return <CreationDialog title={conversation.parentId ? t("重命名话题") : t("重命名对话")} className="rename-conversation" initialFocus={input} returnFocus={returnFocus} closeLabel={t("关闭重命名")} close={close} busy={busy}>
+  return <CreationDialog title={conversation.parentId ? t("重命名话题") : conversation.type === "group" ? t("重命名群组") : t("重命名对话")} className="rename-conversation" initialFocus={input} returnFocus={returnFocus} closeLabel={t("关闭重命名")} close={close} busy={busy}>
     <form onSubmit={event => { event.preventDefault(); void save(); }}>
-      <label>{conversation.parentId ? t("话题名称") : t("对话名称")}<input ref={input} value={title} required maxLength={256} disabled={busy} onChange={event => { setTitle(event.target.value); setError(""); }} onKeyDown={event => { if (event.key === "Enter" && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) event.preventDefault(); }}/></label>
+      <label>{conversation.parentId ? t("话题名称") : conversation.type === "group" ? t("群组名称") : t("对话名称")}<input ref={input} value={title} required maxLength={256} disabled={busy} onChange={event => { setTitle(event.target.value); setError(""); }} onKeyDown={event => { if (event.key === "Enter" && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) event.preventDefault(); }}/></label>
       {!online && <p className="muted" role="status">{t("连接恢复后即可操作")}</p>}
       {error && <p className="error-text" role="alert">{error}</p>}
       <div className="rename-conversation-actions"><button type="button" disabled={busy} onClick={close}>{t("取消")}</button><button className="primary" type="submit" disabled={busy || !online || !title.trim()}>{busy ? t("正在保存…") : t("保存")}</button></div>
