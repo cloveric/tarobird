@@ -53,7 +53,7 @@ test('configured accounts, failed or unknown checks, missing CLI and lost focus 
 
 test('the macOS terminal receives a fixed command file only after a zero account count', async t => {
   const calls = [];
-  const login = projectLoginService({ platform: 'darwin', exists: file => file.endsWith('/.local/bin/gh'),
+  const login = projectLoginService({ platform: 'darwin', exists: file => file.endsWith(path.join(path.sep, '.local', 'bin', 'gh')),
     execute: async (file, argv, options) => { calls.push({ file, argv, options }); return { stdout: '0\n' }; } });
   const first = login(active);
   assert.equal(await login(active), 'busy');

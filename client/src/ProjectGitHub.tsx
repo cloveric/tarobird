@@ -12,9 +12,9 @@ type Result = "opened" | "busy" | "configured" | "unavailable";
 function LoginActions({ host, publicKey, busy }: { host: string; publicKey: string; busy?: boolean }) {
   // A loopback route or a matching display name does not identify this desktop.
   const { localHost } = useDesktopLocalHost(publicKey);
-  const [result, setResult] = useState<Result>(), [copyNotice, setCopyNotice] = useState("");
+  const [result, setResult] = useState<Result | "checking">(), [copyNotice, setCopyNotice] = useState("");
   const login = async () => {
-    setResult("busy");
+    setResult("checking");
     setResult(await invoke<Result>("desktop_project_login", { publicKey }).catch(() => "unavailable" as const));
   };
   const copy = async () => {
@@ -27,11 +27,12 @@ function LoginActions({ host, publicKey, busy }: { host: string; publicKey: stri
     <span>{t("在 {0} 的终端登录 GitHub CLI，授权后点「重试」。", host)}</span>
     <code dir="ltr">{command}</code>
     {localHost && (platform === "darwin" || platform === "win32") &&
-      <button type="button" disabled={busy || result === "busy" || result === "opened"} onClick={login}>{t("在本机登录")}</button>}
+      <button type="button" disabled={busy || result === "checking" || result === "opened"} onClick={login}>{t("在本机登录")}</button>}
     <button type="button" onClick={copy}>{t("复制登录命令")}</button>
     {copyNotice && <span role="status">{copyNotice}</span>}
     {result && <span role="status">{result === "opened" ? t("请在终端完成授权，然后重试。")
-      : result === "busy" ? t("正在检查 GitHub CLI…") : t("终端未能打开，请复制命令手动登录。")}</span>}
+      : result === "checking" ? t("正在检查 GitHub CLI…")
+      : result === "busy" ? t("已有登录请求正在处理，请稍后重试。") : t("终端未能打开，请复制命令手动登录。")}</span>}
   </>;
 }
 
