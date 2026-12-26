@@ -33,13 +33,15 @@
 .project-add{flex:none;width:28px;height:28px;min-width:28px;padding:0}
 .project-picture{display:contents}
 .project-flow{display:inline-grid;flex:none;place-items:center;border:1px solid var(--border);border-radius:28%;background:var(--surface);color:var(--muted)}
-/* Working turns, like the state of an avatar; every other state is a still dot. */
+/* Working is two see-through sweets passing each other in the room of one dot; every other state is a still dot. */
 .project-state-mark{flex:none;width:8px;height:8px;border-radius:50%;background:var(--muted)}
 .project-state-mark[data-state=ask]{background:#2b6ce5}
 .project-state-mark[data-state=failed]{background:var(--red)}
 .project-state-mark[data-state=done]{background:var(--green,#2f9e58)}
-.project-state-mark[data-state=working]{width:11px;height:11px;border:1.6px solid var(--border-strong);border-top-color:var(--text);background:none;animation:project-turn 1s linear infinite}
-@keyframes project-turn{to{transform:rotate(1turn)}}
+.project-state-mark[data-state=working]{display:block;position:relative;border-radius:0;background:none;isolation:isolate}
+.project-state-mark[data-state=working]::before,.project-state-mark[data-state=working]::after{position:absolute;inset:0;border-radius:50%;background:#f996ba;mix-blend-mode:multiply;content:"";transform:translateX(-3.5px);animation:project-pass 1.7s cubic-bezier(.6,0,.4,1) infinite alternate}
+.project-state-mark[data-state=working]::after{background:#ffc02e;transform:translateX(3.5px);animation-direction:alternate-reverse}
+@keyframes project-pass{from{transform:translateX(-3.5px)}to{transform:translateX(3.5px)}}
 
 .project-page{position:relative;display:flex;flex:1;flex-direction:column;min-width:0;overflow-y:auto;border-left:1px solid var(--border);background:var(--bg);color:var(--text)}
 .project-page>*{box-sizing:border-box;flex:none;width:100%;max-width:1040px;margin-inline:auto;padding-inline:28px}
@@ -168,5 +170,5 @@
   .project-work-number[data-repository]{width:104px}
   .project-work[data-kind=issues] li{grid-template-columns:auto auto minmax(0,1fr) minmax(0,104px) 84px}
 }
-@media (prefers-reduced-motion:reduce){.project-state-mark[data-state=working]{animation:none}.project-inactive>svg,.project-fold>svg{transition:none}}
-@media (forced-colors:active){.project-state-mark,.project-steps i,.project-work-state>i{background:CanvasText;forced-color-adjust:none}}
+@media (prefers-reduced-motion:reduce){.project-state-mark[data-state=working]::before,.project-state-mark[data-state=working]::after{animation:none}.project-inactive>svg,.project-fold>svg{transition:none}}
+@media (forced-colors:active){.project-state-mark,.project-steps i,.project-work-state>i{background:CanvasText;forced-color-adjust:none}.project-state-mark[data-state=working]::before,.project-state-mark[data-state=working]::after{background:CanvasText}}
