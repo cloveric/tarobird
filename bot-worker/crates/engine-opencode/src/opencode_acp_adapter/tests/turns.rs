@@ -379,7 +379,16 @@ fn tells_what_the_original_tells() {
                     }
                 }
                 let actual = named(&actual, &mut names);
-                let (actual, expected) = (tb_js::json::stringify(&actual), tb_js::json::stringify(&step["then"]));
+                // The recorded adapter converted a refusal of a different command
+                // into an empty goal. A failed status read must surface that error.
+                let mut expected = step["then"].clone();
+                if let Some(error) = step.pointer("/reply/error/message").and_then(Value::as_str)
+                    && error == "Internal error: No paused goal to resume."
+                    && expected.pointer("/endings/0/1/text").and_then(Value::as_str).is_some_and(|text| text.starts_with("No active OpenCode goal."))
+                {
+                    expected = json!({"endings":[[expected["endings"][0][0], {"error":"Error","message":error}]]});
+                }
+                let (actual, expected) = (tb_js::json::stringify(&actual), tb_js::json::stringify(&expected));
                 if actual != expected {
                     let mut told = step.clone();
                     told.as_object_mut().unwrap().shift_remove("then");

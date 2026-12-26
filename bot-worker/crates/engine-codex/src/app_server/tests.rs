@@ -555,3 +555,32 @@ fn an_unused_thread_is_replaced_after_a_restart_and_a_used_one_never() {
         assert_eq!(peer.requests("thread/start").len(), 2);
     });
 }
+
+#[test]
+fn terminal_cleanup_continues_past_an_error_and_skips_other_turns() {
+    run(async {
+        let peer = Peer::default();
+        let adapter = adapter(&peer);
+        let turn = send(&adapter, "thread-1", says("run"));
+        peer.asked("turn/start", 1).await;
+        settle().await;
+        for (id, owner) in [("a", "turn-1"), ("b", "other"), ("c", "turn-1")] {
+            adapter.track_live_command("item/started", "thread-1", owner, Some(&json!({"type":"commandExecution", "id":id})));
+        }
+        let terminate = "thread/backgroundTerminals/terminate";
+        peer.answers(
+            "thread/backgroundTerminals/list",
+            json!({"data":[
+                {"itemId":"a","processId":"1"}, {"itemId":"b","processId":"2"}, {"itemId":"c","processId":"3"}
+            ]}),
+        );
+        peer.refuses(terminate, "already exited");
+        adapter.interrupt_turn("thread-1", Some("turn-1"));
+        peer.asked(terminate, 2).await;
+        settle().await;
+        let ids: Vec<_> = peer.requests(terminate).iter().map(|request| request["params"]["processId"].clone()).collect();
+        assert_eq!(ids, ["1", "3"]);
+        adapter.destroy().await.unwrap();
+        assert!(turn.await.is_err());
+    });
+}

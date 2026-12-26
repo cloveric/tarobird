@@ -479,6 +479,12 @@ impl OpenCodeAcpAdapter {
         }
         let closing: Vec<_> = workers.iter().map(|worker| self.close_worker(worker, destroyed(), None)).collect();
         let sides = self.0.side_processes.borrow().clone();
+        // Failed startup disposes the child before rejecting. Successful startup
+        // registers it in titles before resolving, even if retirement won the race.
+        let opening = self.0.opening_titles.borrow().clone();
+        for pending in opening {
+            let _ = pending.await;
+        }
         let titles = self.0.titles.borrow().clone();
         let disposing: Vec<_> = sides.iter().map(|side| side.dispose()).chain(titles.into_iter().map(|title| self.close_title(title))).collect();
         for work in closing {

@@ -497,6 +497,11 @@ rl.on("line", async (line) => {
           notifyUpdate({ sessionUpdate: "session_info_update", _meta: { "opencode/goal": s.goal } });
           endPrompt();
         };
+        if (!arg && process.env.MOCK_GOAL_READ_FAILURE && !s.readFailed) {
+          s.readFailed = true;
+          saveSession(s);
+          return refuse("Goal storage unavailable");
+        }
         if (!arg) refuse((goal ? ["Goal " + goal.status + ": " + goal.objective, goal.reason, ""].filter((line) => line !== undefined).join("\n") : "") + "Usage: /goal <objective> | pause | resume | clear");
         else if (arg === "clear") goal ? change(null) : refuse("No goal is set.");
         else if (arg === "pause") goal?.status === "active" ? change({ ...goal, status: "paused", reason: "Paused by the user", rounds: 1 }) : refuse("No active goal to pause.");
