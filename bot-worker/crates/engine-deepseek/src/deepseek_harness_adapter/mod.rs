@@ -313,7 +313,7 @@ impl DeepSeekHarnessAdapter {
             SharedHome::At(path) => SharedHome::At(resolved(&path)),
             SharedHome::Resolve(find) => SharedHome::Resolve(find),
         });
-        let system_zone = || resolve_default_cron_timezone_from(|name| if name == "CCTB_TIMEZONE" { None } else { std::env::var(name).ok() });
+        let system_zone = || resolve_default_cron_timezone_from(|name| if name == "CCTB_TIMEZONE" { None } else { tb_engine_kit::env::var(name) });
         let mut quota_proof_key = [0; 32];
         quota_proof_key.copy_from_slice(&tb_js::hash::random_bytes(32));
         Self(Rc::new_cyclic(|this| Adapter {
