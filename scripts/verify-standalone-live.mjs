@@ -1,3 +1,4 @@
+import { verifyStandaloneWorkers } from './verify-standalone-workers.mjs';
 // Opt-in acceptance. No production guard; only synthetic Bots/workspaces created here.
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -9,6 +10,7 @@ import os from 'node:os';
 import { createAcceptanceInvitationIssuer, requestAcceptancePairing } from './standalone-acceptance-pairing.mjs';
 if (process.env.TAROBOT_LIVE_ACCEPTANCE !== '1') throw new Error('Set TAROBOT_LIVE_ACCEPTANCE=1 for real CLI acceptance');
 const packageRoot = path.resolve(process.env.TAROBOT_ACCEPTANCE_PACKAGE ?? '.');
+await verifyStandaloneWorkers(packageRoot);
 const requirePackage = createRequire(path.join(packageRoot, 'package.json'));
 try { requirePackage.resolve('@larksuiteoapi/node-sdk'); throw new Error('SDK unexpectedly installed'); } catch (error) { if (error.code !== 'MODULE_NOT_FOUND') throw error; }
 const load = (p) => import(pathToFileURL(path.join(packageRoot, 'dist', p)).href);

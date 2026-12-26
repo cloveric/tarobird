@@ -72,7 +72,7 @@ import { captureUpdateRecovery, recoverUnchangedAutostart, recoverUnchangedRunti
 import { runHostRuntime, isCurrentHostRuntime } from "./foreground.js";
 import { hostBrowserPairingLink, hostPairingLink, isBrowserTrustedRoute, terminalPairingQr } from "./pairing.js";
 import { assertHostRuntimeCompatible } from "./schema-guard.js";
-import { stageHostUpdate, preflightHostUpdate, hostUpdateStatus, resolveHostRuntime, activateHostUpdate, rollbackHostUpdate, markHostUpdateHealthy, inspectHostUpdateRecovery, pruneHostUpdates } from "./update.js";
+import { assertStandaloneRuntime, stageHostUpdate, preflightHostUpdate, hostUpdateStatus, resolveHostRuntime, activateHostUpdate, rollbackHostUpdate, markHostUpdateHealthy, inspectHostUpdateRecovery, pruneHostUpdates } from "./update.js";
 
 export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行共用
 
@@ -620,6 +620,8 @@ export async function runHostCli(argv: string[]): Promise<void> {
   const newerDatabaseMessage = (issue: DesktopStartIssue) => `主机未启动：数据库（schema ${issue.schema}）来自更新版本的 TaroBird，当前运行时只支持 ${issue.minHubSchema}-${issue.maxHubSchema}。数据库未修改。请先更新 TaroBird，再启动主机。`;
   const startCompatible = async (explicitStart = false) => {
     const selected = await resolveHostRuntime(directory, entrypoint);
+    // Rollback and recovery may explicitly restart an older verified Host.
+    if (command !== "update") await assertStandaloneRuntime(selected.entrypoint);
     await assertWindowsRuntimeAdmission(selected.entrypoint);
     // Only an explicitly selected, snapshotted update may migrate state, or an
     // explicit start of a desktop-managed host (no OS service): its Hub then
@@ -779,6 +781,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
     else if (sub === "install") {
       if ((await inspectHubService(directory)).running) throw new Error("先执行 tarobot stop 等待当前任务收尾，再安装后台服务；不会直接接管运行中的主机。");
       let selected = await resolveHostRuntime(directory, entrypoint);
+      await assertStandaloneRuntime(selected.entrypoint);
       await assertWindowsRuntimeAdmission(selected.entrypoint);
       checkCancelled();
       if (process.platform === "win32") await assertWindowsHostLauncher(selected.entrypoint);

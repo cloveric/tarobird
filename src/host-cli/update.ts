@@ -1,3 +1,4 @@
+import { standalonePackage, checkWorker, workerMember, workerPolicyFile } from "./standalone-worker.js";
 import { isHubLogFile } from "../hub/log-rotation.js";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -19,7 +20,7 @@ export const hostUpdateCompatibilitySchema = z.object({
 const packageSchema = z.object({ name: z.literal("tarobot"), private: z.literal(true), type: z.literal("module"),
   version: z.string().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/),
   engines: z.object({ node: z.string() }), dependencies: z.record(z.string(), z.string()),
-  tarobotHostUpdate: hostUpdateCompatibilitySchema,
+  tarobotHostUpdate: hostUpdateCompatibilitySchema, tarobirdWorker: z.unknown().optional(),
 });
 const relativeSchema = z.string().min(1).max(4096).refine(value => !path.isAbsolute(value) && value.split("/").every(part =>
   part && part !== "." && part !== ".." && !/[\\:\x00-\x1f]/.test(part) && !/[. ]$/.test(part)));
@@ -111,6 +112,13 @@ async function regular(file: string): Promise<void> {
 async function packageMetadata(directory: string): Promise<z.infer<typeof packageSchema>> {
   return packageSchema.parse(await json(path.join(directory, "package.json")));
 }
+// An older frozen Host remains a valid recovery point. A new standalone CLI
+// must not silently launch or install it as if it had the Rust worker.
+export async function assertStandaloneRuntime(entrypoint: string): Promise<void> {
+  if (!standalonePackage) return;
+  const manifest = await packageMetadata(path.resolve(path.dirname(entrypoint), "../.."));
+  if (!manifest.tarobirdWorker) throw new Error("host_update_worker_required: use the new CLI to update stage and apply the standalone package first");
+}
 function assertStageNodeCompatible(constraint: string): void {
   const minimum = /^>=(\d+)\.(\d+)\.(\d+)$/.exec(constraint);
   if (!minimum) throw new Error("host_update_unsupported_node_constraint");
@@ -124,6 +132,13 @@ async function validatePackage(directory: string): Promise<z.infer<typeof packag
   assertStageNodeCompatible(manifest.engines.node);
   const graph = z.object({ inputs: z.record(z.string(), z.unknown()) }).parse(await json(path.join(directory, "standalone-graph.json")));
   if (!Object.hasOwn(graph.inputs, "src/index.ts") || Object.keys(graph.inputs).length > MAX_ENTRIES) throw new Error("host_update_invalid_graph");
+  if ((standalonePackage || Object.hasOwn(graph.inputs, "src/host-cli/worker-distribution.ts")) && !manifest.tarobirdWorker) {
+    throw new Error("host_update_worker_required");
+  }
+  if (manifest.tarobirdWorker) {
+    await regular(path.join(directory, workerPolicyFile));
+    checkWorker(directory, process.arch, false);
+  }
   for (const source of Object.keys(graph.inputs)) await regular(path.join(directory, compiledSource(source)));
   for (const file of ["dist/relay-runtime.mjs", "client/dist/index.html", "npm-shrinkwrap.json"]) await regular(path.join(directory, file));
   for (const name of Object.keys(manifest.dependencies)) {
@@ -159,7 +174,7 @@ async function hashFile(file: string, member: string): Promise<z.infer<typeof fi
     return { type: "file", path: member, size: count, sha256: hash.digest("hex"), executable: !!(stat.mode & 0o100) };
   } finally { await handle.close(); }
 }
-async function inventory(source: string, destination?: string): Promise<FileEntry[]> {
+async function inventory(source: string, destination?: string, arch: string = process.arch): Promise<FileEntry[]> {
   const entries: FileEntry[] = []; let total = 0;
   async function walk(member: string): Promise<void> {
     const name = path.posix.basename(member);
@@ -187,6 +202,9 @@ async function inventory(source: string, destination?: string): Promise<FileEntr
   for (const member of ["package.json", "npm-shrinkwrap.json", "standalone-graph.json", "dist/src", "dist/relay-runtime.mjs", "dist/licenses", "client/dist", "node_modules", "dist/deepseek-harness-plugin", "integrations", "scripts", "docs", "bin"]) {
     if (await exists(path.join(source, member))) await walk(member);
   }
+  // Freeze only the worker the paired Node can run. Never traverse arbitrary
+  // native subtrees, links or foreign-platform files in the universal archive.
+  if ((await packageMetadata(source)).tarobirdWorker) await walk(workerMember(arch));
   return entries.sort((a, b) => a.path.localeCompare(b.path, "en"));
 }
 function digest(entries: FileEntry[]): string { return createHash("sha256").update(JSON.stringify(entries)).digest("hex"); }
@@ -314,11 +332,17 @@ async function readRevision(directory: string, id: string, verification: "metada
     // The complete tree is checked at stage/apply/doctor; every launch checks
     // code entry, native modules and frozen executable without rehashing assets.
     if (JSON.stringify(await hashFile(executable, record.node.path)) !== JSON.stringify(record.node)) throw new Error("host_update_revision_changed");
-    for (const entry of record.entries) if (entry.type === "file" && (entry.path === "dist/src/index.js" || entry.path.endsWith(".node") || entry.path === "bin/tarobot-host-launcher.exe")) {
+    for (const entry of record.entries) if (entry.type === "file" && (entry.path === "dist/src/index.js" || entry.path === workerPolicyFile || entry.path === "package.json" || entry.path.startsWith("dist/native/") || entry.path.endsWith(".node") || entry.path === "bin/tarobot-host-launcher.exe")) {
       if (JSON.stringify(await hashFile(path.join(runtime, entry.path), entry.path)) !== JSON.stringify(entry)) throw new Error("host_update_revision_changed");
     }
   }
-  if (verification === "full" && runtimeDigest(await inventory(runtime), await hashFile(executable, record.node.path), record.platform, record.arch) !== record.digest) throw new Error("host_update_revision_changed");
+  if (verification === "full" && runtimeDigest(await inventory(runtime, undefined, record.arch), await hashFile(executable, record.node.path), record.platform, record.arch) !== record.digest) throw new Error("host_update_revision_changed");
+  // Launch already hashed the recorded worker above. Full verification must
+  // also validate the platform and probe the version before the pointer moves.
+  if (manifest.tarobirdWorker) {
+    if (!record.entries.some(entry => entry.type === "file" && entry.path === workerMember(record.arch))) throw new Error("host_update_worker_required");
+    if (verification === "full") checkWorker(runtime, record.arch);
+  }
   const { entries: _entries, format: _format, node: _node, ...metadata } = record;
   return { ...metadata, entrypoint: path.join(runtime, "dist/src/index.js"), executable };
 }
@@ -341,6 +365,7 @@ export async function stageHostUpdate(directory: string, from: string): Promise<
       const nodeName = process.platform === "win32" ? "node.exe" : "node", executable = path.join(temporary, nodeName);
       const node = await copyFile(await realpath(process.execPath), executable, nodeName);
       await inspectFrozenNodeDependencies(executable);
+      if (manifest.tarobirdWorker) checkWorker(runtime);
       await probePackage(runtime, executable);
       // A probe must not mutate its installation; inventory also detects changes
       // made to the source during staging that crossed individual file copies.
@@ -605,6 +630,7 @@ export async function preflightHostUpdate(directory: string, revisionId?: string
   let target: HostRuntimeSelection;
   if (revisionId) {
     const revision = await readRevision(directory, revisionId, "full");
+    await assertStandaloneRuntime(revision.entrypoint);
     target = { entrypoint: revision.entrypoint, executable: revision.executable, revisionId: revision.id, runtimeId: revision.digest, version: revision.version, minHubSchema: revision.minHubSchema, maxHubSchema: revision.maxHubSchema };
   } else {
     const selected = await selection(directory); if (!selected) throw new Error("host_update_no_previous_runtime"); target = selected.previous;

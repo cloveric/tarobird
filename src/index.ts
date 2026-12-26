@@ -1,9 +1,19 @@
+import { standalonePackage, installedWorker } from "./host-cli/standalone-worker.js";
 import { desktopStartupError, type DesktopStartupPhase } from "./runtime/startup-error.js";
 // Capture before the Hub removes this launch-only capability from child envs.
 const supervisedStartup = !!process.env.TAROBOT_HOST_SUPERVISOR;
 let desktopStartupPhase: DesktopStartupPhase | undefined;
 async function main(): Promise<void> {
  const [command, ...args] = process.argv.slice(2);
+ if (standalonePackage) {
+  if (command === "gateway") throw new Error("standalone_gateway_requires_managed_rust_worker");
+  // Older updaters omit dist/native and probe the copied CLI with --help.
+  // Refuse that incomplete copy before they can select it.
+  const operation = command === "host" ? args[0] : command;
+  if (["--help", "-h", "init", "run", "start", "restart"].includes(operation ?? "") || command === "hub" && args[0] === "run") {
+   installedWorker();
+  }
+ }
  if (command === "--version" || command === "-v") {
   const { readFile } = await import("node:fs/promises");
   let url = new URL("../package.json", import.meta.url);

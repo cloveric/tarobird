@@ -1,3 +1,4 @@
+import { standalonePackage } from "../host-cli/standalone-worker.js";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { buildEngineEnvironment, createBridgeDependencies } from "../core/engine-factory.js";
@@ -39,6 +40,7 @@ const ignoreLogFailure = () => undefined;
 /** Standalone App worker. Shared runtime comes from core; all transport and
  * lifecycle capabilities belong to the App Gateway and its Hub supervisor. */
 export async function runGatewayWorker(argv: string[]): Promise<void> {
+  if (standalonePackage) throw new Error("standalone_gateway_requires_managed_rust_worker");
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { "state-dir": { type: "string" }, "bot-id": { type: "string" }, "hub-url": { type: "string" } } });
   if (positionals[0] !== "run" || !values["state-dir"] || !values["bot-id"] || !values["hub-url"]) throw new Error("gateway run requires state-dir, bot-id and hub-url");
   const stateDir = path.resolve(values["state-dir"]), botId = values["bot-id"];

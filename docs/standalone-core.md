@@ -65,9 +65,12 @@ load those files by path. The graph rejects reverse imports into `src/lark`, the
 retired adapter paths, the legacy service/entrypoint and the SDK. Source checks also cover erased
 types, literal dynamic imports and test mocks; negative-guard fixtures are explicit.
 
-After the client build, `npm run pack:standalone` creates
-`dist/standalone-package`. Only compiled runtime graph files, client assets,
-relay runtime, documentation and the production manifest/lock are included.
+Build the client and [collect the five Rust workers](release-checklist.md#build-and-publication-checks)
+from the same commit into `dist/standalone-workers` before `npm run pack:standalone`.
+The universal `dist/standalone-package` includes the compiled runtime graph, client
+assets, relay, Windows launcher, Rust workers and notices, documentation and
+production manifest/lock. The Hub and CLI use Node. Each Bot runs the packaged
+Rust worker for the current Node platform and architecture.
 `npm-shrinkwrap.json` preserves locked production versions inside `npm pack`
 archives (npm intentionally excludes ordinary `package-lock.json`). An explicit
 files allowlist excludes old archives, source, tests and adapters.
@@ -76,6 +79,8 @@ files allowlist excludes old archives, source, tests and adapters.
 npm ci
 npm ci --prefix client
 npm run build --prefix client
+# On each native runner run node scripts/standalone-workers.mjs
+# Merge the five trusted outputs on the packaging host.
 npm run pack:standalone
 cd dist/standalone-package
 npm ci --omit=dev
@@ -86,6 +91,8 @@ npm start -- hub run --state-dir /absolute/path/to/new-hub-state
 `verify-standalone-package.mjs /path/to/installed-package` starts only a temporary
 Hub with an empty HOME, no Feishu credentials and a minimal PATH; it checks real
 CLI startup, health, packaged client serving and dynamic helper presence.
+It also exercises a real Rust worker with a synthetic engine, duplicate sends
+and Host restore. See [installation and recovery](host-cli-update.md#rust-bot-worker).
 
 ## Compatibility contract
 

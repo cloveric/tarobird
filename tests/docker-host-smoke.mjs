@@ -32,6 +32,7 @@ async function start(label) {
     await sleep(1000);
   }
   assert.notEqual(exec("id", "-u"), "0");
+  exec("node", "--input-type=module", "-e", "import {installedWorker} from './dist/src/host-cli/standalone-worker.js'; installedWorker()");
   const status = JSON.parse(exec("tarobird", "status", "--json"));
   assert.ok(status.initialized && status.service.running && status.service.publicKey);
   assert.equal(status.profile.name, "Test Host");

@@ -198,6 +198,13 @@ tarobot conversations move --ids CHAT_A,CHAT_B --folder FOLDER_ID --revision N -
 
 ## 安装与第一次启动
 
+独立包的 Hub 和管理命令继续使用 Node。所有 Bot 使用同一份 Rust 实现。
+通用归档包含 macOS 13+（arm64、x64）、Windows（x64）、Linux 与 WSL
+（glibc，x64、arm64）的程序。以运行 CLI 的 Node 架构选择。Docker 按镜像
+目标构建 Linux 程序。Windows ARM64 原生、musl 和 32 位不在支持范围。
+首次安装前核对下方摘要。已有主机请保留旧安装，在独立目录安装候选包，使用
+**候选包的 CLI** [暂存并切换](host-cli-update.md#rust-bot-worker)，避免原地覆盖。
+
 使用项目发布的独立主机 npm 包，在运行 Bot 的同一个系统用户下安装；将下方 `VERSION` 替换为下载包的实际版本号：
 
 ```sh

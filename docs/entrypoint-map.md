@@ -1,16 +1,18 @@
 # Entrypoint Map
 
-Native Bot worker: `bot-worker/` is the Rust version of `gateway run`. The Hub
-chooses in `src/hub/worker-process.ts` (`TAROBOT_BOT_WORKER`, then
-`<Hub folder>/worker-runtime.json`, then native when the package carries it) and
-talks to it over standard input and output, one JSON document per line.
-`src/hub/bot-manager.ts` falls back to the Node.js worker when the native one
-exits with 78 (unsupported) or three times within ten minutes without a clean end. A change to
-`src/gateway`, `src/core`, `src/bus`, `src/codex`, `src/runtime`, `src/state` or
-`src/client-protocol` that the worker runs has to be made in `bot-worker/crates`
-too; see `bot-worker/README.md` and `bot-worker/PORTING.md`. Packaging:
-`scripts/build-bot-worker.mjs`, `scripts/prepare-desktop-host.mjs`; licenses:
-`scripts/bot-worker-licenses.mjs`. Regressions: `tests/hub-native-worker.test.ts`,
+The standalone CLI, its frozen service and Docker run every Bot through
+`bot-worker/`. The Hub and CLI remain Node programs. The standalone packager
+binds the worker receipt to `dist/src/host-cli/worker-distribution.js`.
+`src/host-cli/standalone-worker.ts` checks the packaged executable and
+`src/hub/bot-manager.ts` uses the existing JSON lines channel without Node
+fallback. Maintain Bot behavior in the shared Rust worker. Check both Host
+entry points and the [CLI upgrade contract](host-cli-update.md#rust-bot-worker).
+
+Desktop and unbundled source retain `src/hub/worker-process.ts` selection,
+operator preferences and Node fallback. See `bot-worker/README.md` and
+`bot-worker/PORTING.md` for compatibility testing. Both distributions use
+`scripts/build-bot-worker.mjs` and `scripts/bot-worker-licenses.mjs`.
+Regressions: `tests/hub-native-worker.test.ts`,
 `npm run bot-worker:record` followed by `npm run bot-worker:test`, and the live
 comparison `bot-worker/tests/live/compare.ts`.
 

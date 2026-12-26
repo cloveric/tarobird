@@ -894,3 +894,52 @@ it("does not call force-stop successful until the original Windows Hub PID has e
   expect(f.calls.filter(call => call.args.includes("/End"))).toHaveLength(1);
   expect(JSON.parse(await readFile(path.join(f.directory, "host-service.json"), "utf8")).enabled).toBe(false);
 });
+
+it.each(["/Create", "/Run"])("recovers a Windows CLI migration after %s fails without losing the previous Host", async fault => {
+  const f = await fixture("win32");
+  const run = f.options.runner!;
+  let registeredXml = "";
+  f.options.runner = async (exe, args) => {
+    const result = await run(exe, args);
+    if (args[0] === "/Create" && result.code === 0) registeredXml = await readFile(args[args.indexOf("/XML") + 1]!, "utf8");
+    return result;
+  };
+  const config = path.join(f.directory, "config.json");
+  await writeFile(config, '{"name":"retained"}');
+  await installManagedService(f.directory, f.entrypoint, f.options);
+  await managedServiceCommand("stop", f.directory, undefined, f.options);
+  const oldXml = registeredXml;
+  const launcher = path.join(f.directory, "host-service/launcher.json");
+  const oldLauncher = await readFile(launcher);
+  const next = await packageFixture(path.join(f.root, "next"));
+  const select = (entrypoint: string) => {
+    f.options.resolveRuntime = async () => ({ entrypoint, executable: process.execPath, revisionId: entrypoint === next ? "next" : "fixture-revision" });
+    return { entrypoint, executable: process.execPath };
+  };
+  const runtime = select(next);
+  f.setFailure(fault);
+  if (fault === "/Create") {
+    await expect(refreshManagedServiceRuntime(f.directory, runtime, f.options)).rejects.toThrow("fixture error");
+    expect(registeredXml).toBe(oldXml);
+    expect(JSON.parse(await readFile(launcher, "utf8")).entrypoint).toBe(next);
+    expect(await stat(path.join(f.directory, "host-service-refresh.json"))).toBeDefined();
+    expect(await managedServiceStatus(f.directory, f.options)).toMatchObject({ entrypoint: next, running: false, enabled: false });
+  } else {
+    await refreshManagedServiceRuntime(f.directory, runtime, f.options);
+    await expect(managedServiceCommand("start", f.directory, undefined, f.options)).rejects.toThrow("fixture error");
+    expect(await managedServiceStatus(f.directory, f.options)).toMatchObject({ entrypoint: next, running: false, enabled: true });
+  }
+  // The pending receipt belongs to the original manager. Resolve it while
+  // stopped before explicitly selecting a compatible previous revision.
+  f.setFailure();
+  await managedServiceCommand("stop", f.directory, undefined, f.options);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await refreshManagedServiceRuntime(f.directory, select(f.entrypoint), f.options);
+    expect(result).toMatchObject({ entrypoint: f.entrypoint, enabled: false, running: false });
+    expect(registeredXml).toBe(oldXml);
+    expect(await readFile(launcher)).toEqual(oldLauncher);
+  }
+  expect(await readFile(config, "utf8")).toBe('{"name":"retained"}');
+  expect(await readFile(f.entrypoint, "utf8")).toBe("export {};\n");
+  expect(await managedServiceCommand("start", f.directory, undefined, f.options)).toMatchObject({ entrypoint: f.entrypoint, running: true });
+}, 30000);

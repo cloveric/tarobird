@@ -104,7 +104,7 @@ it("makes direct npm pack and installed-package verification enforce the same la
   const manifest = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
   expect(hostUpdateCompatibilitySchema.safeParse(manifest.tarobotHostUpdate).success).toBe(true);
   expect(manifest.tarobotHostCapabilities).toContain("windows-state-admission-v1");
-  expect(manifest.scripts.prepack).toBe("node scripts/verify-host-launcher.mjs");
+  expect(manifest.scripts.prepack).toBe("node scripts/verify-host-launcher.mjs && node scripts/verify-standalone-workers.mjs");
   expect(manifest.files).toContain("scripts/verify-host-launcher.mjs");
   const folder = await fixture();
   await expect(promisify(execFile)(process.execPath, [path.join(root, "scripts/verify-standalone-package.mjs"), folder])).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("host_package_windows_launcher_missing") });
@@ -117,3 +117,76 @@ it("never ships a locally built Infinite Canvas bundle in the Host package", asy
   expect((manifest.files as string[]).filter(covers)).toEqual([]);
   expect(await readFile(path.join(root, "scripts/package-standalone.mjs"), "utf8")).not.toMatch(/dist\/plugins|\.\/dist['"]|cp\(['"]dist['"]/);
 });
+
+it("requires all five native workers in the universal CLI, even on another build platform", async () => {
+  const { targets, workerFile, verifyStandaloneWorkers, hash, policy, policyFile } = await import("../scripts/verify-standalone-workers.mjs");
+  const { BOT_WORKER_TARGETS, botWorkerBuildPlan } = await import("../scripts/build-bot-worker.mjs");
+  const folder = await fixture();
+  expect(targets).toEqual(Object.keys(BOT_WORKER_TARGETS).sort());
+  const receipt = { version: "0.1.0", product: "1.0.0", commit: "a".repeat(40), targets: {} as Record<string, string> };
+  async function put(name: string, data: Buffer | string) {
+    const file = path.join(folder, name);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, data, { mode: 0o755 });
+  }
+  const verify = () => verifyStandaloneWorkers(folder, { probe: false });
+  for (const target of targets) {
+    const [platform, arch] = target.split("-");
+    expect(workerFile(target)).toBe(botWorkerBuildPlan({ platform, arch }).relative);
+    const bytes = platform === "win32" ? peFixture() : Buffer.alloc(128);
+    if (platform === "darwin") {
+      bytes.writeUInt32LE(0xfeedfacf); bytes.writeUInt32LE(arch === "x64" ? 0x01000007 : 0x0100000c, 4);
+    } else if (platform === "linux") {
+      bytes.writeUInt32BE(0x7f454c46); bytes[4] = 2; bytes[5] = 1;
+      bytes.writeUInt16LE(arch === "x64" ? 62 : 183, 18);
+    }
+    await put(workerFile(target), bytes);
+    receipt.targets[target] = hash(bytes);
+  }
+  const seal = async () => {
+    await put("package.json", JSON.stringify({ version: receipt.product, tarobirdWorker: receipt }));
+    await put(policyFile, policy(receipt));
+  };
+  await put("dist/licenses/bot-worker-crates.txt", "fixture");
+  await seal();
+  await expect(verify()).resolves.toEqual(receipt);
+  await expect(verifyStandaloneWorkers(folder, { probe: false, commit: "b".repeat(40) })).rejects.toThrow("Incomplete");
+  const file = workerFile("linux-arm64");
+  await rm(path.join(folder, file));
+  await expect(verify()).rejects.toThrow("ENOENT");
+  const swapped = await readFile(path.join(folder, workerFile("linux-x64")));
+  await put(file, swapped);
+  await expect(verify()).rejects.toThrow("digest");
+  receipt.targets["linux-arm64"] = hash(swapped);
+  await seal();
+  await expect(verify()).rejects.toThrow("Wrong Linux arm64");
+});
+
+it("rejects either half of a broken standalone declaration before worker selection", async () => {
+  const { transformSync } = await import("esbuild");
+  const { current, policy } = await import("../scripts/verify-standalone-workers.mjs");
+  const folder = await fixture(), cli = path.join(folder, "dist/src/host-cli");
+  await mkdir(cli, { recursive: true });
+  const compile = async (name: string) => transformSync(await readFile(path.join(root, "src/host-cli", name + ".ts"), "utf8"),
+    { loader: "ts", format: "esm", target: "es2022" }).code;
+  const entry = path.join(cli, "standalone-worker.js");
+  await writeFile(entry, await compile("standalone-worker"));
+  const probe = () => promisify(execFile)(process.execPath, [entry], { cwd: folder });
+  const receipt = { product: "1.2.3", version: "0.1.0", targets: { [current]: "1".repeat(64) } };
+  const set = async (marker: string, value?: typeof receipt) => {
+    await writeFile(path.join(folder, "package.json"), JSON.stringify({ type: "module", version: "1.2.3", tarobirdWorker: value }));
+    await writeFile(path.join(cli, "worker-distribution.js"), marker);
+  };
+  const source = await compile("worker-distribution");
+  const mismatch = { code: 1, stderr: expect.stringContaining("standalone_worker_policy_mismatch") };
+  await set(source);
+  await probe(); // desktop / checkout
+  await set(source, receipt);
+  await expect(probe()).rejects.toMatchObject(mismatch);
+  await set(policy(receipt));
+  await expect(probe()).rejects.toMatchObject(mismatch);
+  await set(policy(receipt), { ...receipt, version: "0.1.1" });
+  await expect(probe()).rejects.toMatchObject(mismatch);
+  await set(policy(receipt), receipt);
+  await probe();
+}, 20000);

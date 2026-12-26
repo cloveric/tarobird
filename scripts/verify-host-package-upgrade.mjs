@@ -1,3 +1,4 @@
+import { verifyStandaloneWorkers } from './verify-standalone-workers.mjs';
 import os from "node:os";
 // Real released packages, disposable host only. Does not install an OS service.
 import assert from 'node:assert/strict';
@@ -5,8 +6,9 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
-const [previous, candidate] = process.argv.slice(2).map(value => path.resolve(value));
+const [previous, candidate] = process.argv.slice(2, 4).map(value => path.resolve(value));
 if (!previous || !candidate) throw new Error('Usage: verify-host-package-upgrade.mjs OLD_PACKAGE NEW_PACKAGE');
+await verifyStandaloneWorkers(candidate, { local: process.argv[4] === '--local' });
 const load = (root, name) => import(pathToFileURL(path.join(root, 'dist/src', name)).href);
 const oldSetup = await load(previous, 'host-cli/setup.js');
 const oldDesktop = await load(previous, 'hub/desktop.js');
@@ -82,6 +84,9 @@ try {
   const identity = await readFile(path.join(state, 'identity.json'), 'utf8');
   const controller = await readFile(path.join(state, 'cli/identity.json'), 'utf8');
   const revision = await update.stageHostUpdate(state, candidate);
+  const staged = path.resolve(path.dirname(revision.entrypoint), '../..');
+  const worker = (await load(staged, 'host-cli/standalone-worker.js')).installedWorker();
+  assert.ok(worker.startsWith(staged + path.sep));
   await update.activateHostUpdate(state, revision.id, { currentEntrypoint: oldEntry });
   entry = revision.entrypoint;
   const status = await desktopHost('start', state, entry);
