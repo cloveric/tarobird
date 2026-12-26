@@ -291,9 +291,7 @@ pub async fn preflight_core_delivery_path_up_to(
     if is_credential_style_path(candidate) || is_credential_style_path(&real) {
         return Err(reject(Reason::CredentialsFile, Some(&real), None));
     }
-    let within =
-        |root: &String| !trim(root).is_empty() && (real == *root || real.strip_prefix(root.as_str()).is_some_and(|rest| rest.starts_with(tb_js::path::SEP)));
-    if !(roots.allow_any_absolute_path && is_absolute(candidate)) && !roots.allowed_roots.iter().any(within) {
+    if !(roots.allow_any_absolute_path && is_absolute(candidate)) && !within_allowed_roots(&real, &roots.allowed_roots).await {
         return Err(reject(Reason::OutsideWorkspace, Some(&real), None));
     }
     let info = fs::stat(&real).await.map_err(|error| reject(reject_reason(&error), Some(&real), Some(error.message().to_owned())))?;
@@ -312,6 +310,37 @@ pub async fn preflight_core_delivery_path_up_to(
     })
 }
 
+#[cfg(not(windows))]
+async fn within_allowed_roots(real: &str, roots: &[String]) -> bool {
+    roots.iter().any(|root| !trim(root).is_empty() && (real == root || real.strip_prefix(root.as_str()).is_some_and(|rest| rest.starts_with('/'))))
+}
+
+#[cfg(windows)]
+async fn within_allowed_roots(real: &str, roots: &[String]) -> bool {
+    use std::path::{Path, PathBuf};
+
+    let path = Path::new(real);
+    for root in roots {
+        let root: PathBuf = tb_js::path::plain(root.into()).components().collect();
+        if !root.is_absolute() {
+            continue;
+        }
+        if path.starts_with(&root) {
+            return true;
+        }
+        // A pinned root can retain the user's spelling. Confirm with the
+        // filesystem so case-sensitive directories remain distinct and a
+        // replaced junction cannot redirect the grant.
+        let ancestor: PathBuf = path.components().take(root.components().count()).collect();
+        if ancestor.to_string_lossy().to_lowercase() == root.to_string_lossy().to_lowercase()
+            && fs::realpath(&root).await.is_ok_and(|resolved| Path::new(&resolved) == ancestor)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// One name for a file on a disk that takes `A` and `a` for the same.
 pub fn canonical_path_key(path: &str) -> String {
     let normalized = nfc(path);
@@ -323,6 +352,52 @@ fn reject_reason(error: &JsError) -> CoreFileRejectReason {
         Some("ENOENT") => Reason::NotFound,
         Some("EACCES" | "EPERM") => Reason::PermissionDenied,
         _ => Reason::ReadError,
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::testing::{Temp, local};
+
+    fn roots(root: String) -> ResolvedCoreDeliveryRoots {
+        ResolvedCoreDeliveryRoots { allowed_roots: vec![root], ..Default::default() }
+    }
+
+    #[test]
+    fn a_drive_root_includes_its_files() {
+        local(async {
+            let temp = Temp::new();
+            let file = temp.write("sample.txt", "ok");
+            let real = fs::realpath(&file).await.unwrap();
+            let drive = root_of(&real);
+            assert!(drive.ends_with('\\'));
+            assert!(preflight_core_delivery_path(&file, &roots(drive.to_owned())).await.is_ok());
+        });
+    }
+
+    #[test]
+    fn windows_roots_respect_boundaries_and_resolved_links() {
+        local(async {
+            let temp = Temp::new();
+            let file = temp.write("Work/文件.txt", "ok");
+            let sibling = temp.write("Work-copy/other.txt", "outside");
+            let root = fs::realpath(temp.path("Work")).await.unwrap();
+            let mixed = roots(format!("{}/", root.to_ascii_uppercase().replace('\\', "/")));
+            assert!(preflight_core_delivery_path(&file, &mixed).await.is_ok());
+            assert!(preflight_core_delivery_path(&file, &roots(temp.path("Work"))).await.is_ok());
+            let allowed = roots(root);
+            let private = temp.write("Work/.env", "fixture");
+            assert_eq!(preflight_core_delivery_path(&private, &mixed).await.unwrap_err().reason, Reason::CredentialsFile);
+            assert_eq!(preflight_core_delivery_path(&sibling, &mixed).await.unwrap_err().reason, Reason::OutsideWorkspace);
+            assert_eq!(preflight_core_delivery_path(&sibling, &allowed).await.unwrap_err().reason, Reason::OutsideWorkspace);
+            let made =
+                std::process::Command::new("cmd.exe").args(["/d", "/c", "mklink", "/J", "Work\\link", "Work-copy"]).current_dir(&temp.0).output().unwrap();
+            assert!(made.status.success());
+            let linked = temp.path("Work/link/other.txt");
+            assert_eq!(preflight_core_delivery_path(&linked, &allowed).await.unwrap_err().reason, Reason::OutsideWorkspace);
+            assert_eq!(preflight_core_delivery_path(&linked, &mixed).await.unwrap_err().reason, Reason::OutsideWorkspace);
+        });
     }
 }
 
