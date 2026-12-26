@@ -189,3 +189,28 @@
   .calendar-number.is-marked { border: 1px solid CanvasText; }
   .paper .calendar-choice > button[aria-pressed=true], .paper .calendar-target > button[aria-pressed=true] { outline: 2px solid Highlight; }
 }
+
+/* Calendar accounts use the same paper and type as the event editor. */
+.calendar-accounts, .calendar-account { overflow-wrap: anywhere; }
+.calendar-accounts .paper-note { text-align: start; }
+.paper button.calendar-option {
+  display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center;
+  gap: 11px; text-align: start; padding: 12px; min-height: 68px; width: 100%;
+  border: 1px solid var(--paper-line); border-radius: 17px; color: var(--paper-ink); background: var(--paper-field);
+}
+.paper button.calendar-option:hover:not(:disabled) { border-color: var(--paper-link); }
+.paper button.calendar-option:disabled { color: var(--paper-muted); }
+.calendar-option .paper-logo { display: grid; place-items: center; width: 34px; height: 34px; color: #1262b2; }
+.calendar-option strong { font-size: 15px; }
+.calendar-option small, .calendar-account small { display: block; font-size: 12px; line-height: 1.45; color: var(--paper-muted); margin-top: 2px; }
+.calendar-accounts form, .calendar-account { display: flex; flex-direction: column; gap: 10px; }
+.calendar-accounts form > label { font-size: 13px; font-weight: 600; }
+.calendar-accounts form input:not([type=checkbox]) { width: 100%; min-width: 0; margin-top: 4px; }
+.calendar-accounts form input:is([type=url], [type=password]) {
+  padding: 0 10px; height: 40px; background: var(--paper-field); color: var(--paper-ink); font-size: 13.5px;
+  border: 1.5px solid var(--paper-line); border-radius: 12px;
+}
+.calendar-account { background: var(--paper-field); padding: 14px; border-radius: 18px; gap: 6px; }
+.calendar-account strong, .calendar-account label, .calendar-consent { display: flex; align-items: center; gap: 9px; min-height: 32px; }
+.calendar-account input, .calendar-consent input { width: 18px; height: 18px; flex: none; accent-color: var(--google); }
+.calendar-account footer { display: flex; flex-wrap: wrap; justify-content: space-between; }

@@ -212,7 +212,7 @@ test("shows and changes Google events, and stays calm when Google does not", asy
   } finally { await closeHub(f); }
 });
 
-test("begins with the ways to connect, signs in with one click and disconnects again", async ({ browser }) => {
+test("offers account types, signs in on the selected Host and disconnects again", async ({ browser }) => {
   let google!: FakeGoogle;
   const f = await makeHub("zh", { google: dir => google = new FakeGoogle(dir) });
   google.builtIn = true; google.allDay("来自 Google", day(0));
@@ -220,7 +220,8 @@ test("begins with the ways to connect, signs in with one click and disconnects a
     const { page, context, errors } = await device(browser, f, { welcome: true });
     await context.route("https://accounts.google.com/**", route => route.fulfill({ body: "Google" }));
     const consent = async (allow: boolean) => google.consent((await rail(page).getByRole("link", { name: "重新打开浏览器" }).getAttribute("href"))!, allow);
-    await expect(rail(page).getByRole("heading", { name: "把你的日历接进来" })).toBeVisible();
+    await expect(rail(page).getByRole("heading", { name: "添加日历账户" })).toBeVisible();
+    await rail(page).locator(".calendar-option").first().click();
     // Nothing asks for a file or a setup in Google Cloud.
     await expect(rail(page).locator("input")).toHaveCount(0);
     // What is asked for and why, before going to Google.
@@ -239,9 +240,9 @@ test("begins with the ways to connect, signs in with one click and disconnects a
     await page.reload(); await openCalendar(page, f, "zh", true); await expect(entries(page)).toHaveText(["来自 Google"]);
     await button(page, "我的日历").click(); await expect(rail(page).getByRole("switch", { name: "显示 Google" })).toBeChecked();
     await button(page, "管理").click(); await button(page, "断开 Google 账号").click(); await expect(rail(page)).toContainText("日历会停止使用这个账号"); await button(page, "断开").click();
-    await expect(button(page, "登录")).toBeVisible();
+    await expect(button(page, "添加日历账户")).toBeVisible();
     await page.keyboard.press("Escape"); await expect(entries(page)).toHaveCount(0); await expect(rail(page)).toBeVisible();
-    await expect(button(page, "连接 Google 或 Outlook")).toBeFocused();
+    await expect(button(page, "添加日历账户")).toBeFocused();
     expect(errors).toEqual([]);
   } finally { await closeHub(f); }
 });
@@ -255,7 +256,8 @@ test("in a low window every step of the sign-in starts at its top, and nothing t
     await context.route("https://accounts.google.com/**", route => route.fulfill({ body: "Google" }));
     await page.setViewportSize({ width: 1100, height: 480 });
     const top = () => rail(page).locator(".workspace-body").evaluate(body => body.scrollTop);
-    await button(page, "用 Google 登录").scrollIntoViewIfNeeded(); expect(await top()).toBeGreaterThan(0);
+    await rail(page).locator(".calendar-option").first().click();
+    await expect(button(page, "用 Google 登录")).toBeInViewport(); expect(await top()).toBe(0);
     await button(page, "用 Google 登录").click();
     await expect(rail(page).getByRole("status")).toContainText("去浏览器点一下「允许」"); expect(await top()).toBe(0);
     await button(page, "取消").scrollIntoViewIfNeeded(); expect(await top()).toBeGreaterThan(0);
@@ -294,9 +296,13 @@ test("without Google sign-in in this version the calendar still works and says w
   try {
     expect(google.requests).toEqual([]);
     const { page } = await device(browser, f, { welcome: true });
+    await rail(page).locator(".calendar-option").first().click();
     await expect(button(page, "用 Google 登录")).toBeDisabled(); await expect(rail(page)).toContainText("这个版本没有带 Google 登录。");
-    await button(page, "添加公司 Outlook").click(); await expect(rail(page).getByLabel("把 ICS 链接贴在这里")).toBeVisible();
-    await page.keyboard.press("Escape"); await button(page, "先不接，直接记日程").click();
+    await button(page, "返回").click();
+    await rail(page).locator(".calendar-option", { hasText: "其他日历账户" }).click();
+    await rail(page).locator(".calendar-option", { hasText: "订阅日历链接" }).click();
+    await expect(rail(page).getByLabel("日历链接", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape"); await button(page, "返回").click(); await button(page, "取消").click();
     await expect(rail(page).getByText("今天没有安排", { exact: true })).toBeVisible();
   } finally { await closeHub(f); }
 });
@@ -334,8 +340,10 @@ test("shows a company's Outlook calendar beside Google and the person's own entr
   await google.configure(); google.signIn(); google.allDay("私人日程", day(0));
   try {
     const { page, errors } = await device(browser, f), card = (name: string) => rail(page).locator(".paper-card", { hasText: name });
-    await button(page, "我的日历").click(); await card("公司 Outlook").getByRole("button", { name: "添加" }).click();
-    const link = rail(page).getByLabel("把 ICS 链接贴在这里"), add = rail(page).getByRole("button", { name: /^添加$|正在读取/ });
+    await button(page, "我的日历").click(); await button(page, "添加日历账户").click();
+    await rail(page).locator(".calendar-option", { hasText: "其他日历账户" }).click();
+    await rail(page).locator(".calendar-option", { hasText: "订阅日历链接" }).click();
+    const link = rail(page).getByLabel("日历链接", { exact: true }), add = rail(page).getByRole("button", { name: /^添加$|正在读取/ });
     for (const [url, message] of [["outlook", "请粘贴以 https:// 或 webcal:// 开头"], ["https://example.com/page", "不是 HTML 链接"], ["https://example.com/gone.ics", "这个链接打不开了"]] as const) { await link.fill(url); await add.click(); await expect(rail(page).getByRole("alert")).toContainText(message); await expect(link).toHaveValue(url); }
     // The link of the web page works too, because Outlook shows both side by side.
     await link.fill(LINK.replace(".ics", ".html")); await rail(page).getByLabel("名称（可不填）").fill("公司"); await add.click();
@@ -363,7 +371,7 @@ test("shows a company's Outlook calendar beside Google and the person's own entr
     await expect(rail(page).getByRole("alert")).toContainText("可能已经取消发布"); await expect(entries(page).getByText("公司周会")).toBeVisible();
     await rail(page).getByRole("alert").getByRole("button", { name: "查看" }).click();
     await button(page, "管理").click(); await button(page, "移除 公司").click(); await button(page, "移除").click();
-    await expect(card("公司 Outlook").getByRole("button", { name: "添加" })).toBeVisible();
+    await expect(button(page, "添加日历账户")).toBeVisible();
     await button(page, "返回").click();
     await expect(entries(page).getByText("公司周会")).toHaveCount(0); await expect(rail(page).getByRole("alert")).toHaveCount(0);
     expect(errors).toEqual([]);

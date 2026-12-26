@@ -79,6 +79,8 @@ export class IcsCalendar {
     return new IcsCalendar(textOf(first(calendar, "X-WR-CALNAME")).slice(0, 100), /microsoft|outlook|exchange/i.test(first(calendar, "PRODID")?.value ?? ""), entries);
   }
 
+  get hasEvents(): boolean { return this.entries.length > 0; }
+
   /** Everything that touches the time between two moments, repeating entries as single occurrences. */
   list(from: number, to: number, limit: number): { events: IcsEvent[]; truncated: boolean } {
     const events = new Map<string, IcsEvent>(), budget: Budget = { left: STEPS };

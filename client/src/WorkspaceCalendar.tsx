@@ -5,8 +5,10 @@ import type { HubConnection } from "./connection.js";
 import nap from "./assets/calendar/nap.webp";
 import { addDays, addMonths, coveredDays, covers, dayOf, eventsOn, firstWeekday, isOver, marksOf, monthGrid, monthOf, sameDateIn, startOfDay, timeOf, upcoming } from "./calendar-dates.js";
 import { changeDraft, draftChanges, draftProblem, draftTime, editDraft, feedEntry, googleEntry, isReadOnly, moveDraft, newDraft, rebaseDraft, tooLong, type CalendarDraft, type CalendarEntry, type DraftFields } from "./calendar-draft.js";
-import { feedErrorText, feedName, outlookAddress, useFeedEvents, type FollowedCalendar } from "./calendar-feeds.js";
-import { ConnectPage, FeedMark, FollowPage, MyCalendarsPage, OutlookMark } from "./CalendarPages.js";
+import { feedErrorText, feedName, outlookAddress, useFeedEvents, useFeedScope, type FollowedCalendar } from "./calendar-feeds.js";
+import { AddCalendar, AccountList } from "./CalendarAccounts.js";
+import { type Account, useCalendarAccounts, calendarProblem } from "./calendar-accounts.js";
+import { FeedMark, FollowPage, MyCalendarsPage, OutlookMark } from "./CalendarPages.js";
 import { showCalendar, useCalendarWelcomed, useHiddenCalendars, welcomeCalendar } from "./calendar-visibility.js";
 import { CalendarSync, liveCalendarEvents, readCalendar, removeCalendarEvent, saveCalendarEvent, subscribeCalendarRecords } from "./calendar-store.js";
 import { errorCode, googleErrorText, useGoogleAccount } from "./google-account.js";
@@ -53,7 +55,8 @@ const titleOf = (entry: CalendarEntry) => entry.title || t("无标题");
 
 /** Which paper an entry is written on: whole days have their own, the rest shows where it comes from. */
 type Kind = "day" | "google" | "outlook" | "link" | "own";
-const sourceOf = (entry: CalendarEntry): Kind => entry.google ? "google" : entry.feed?.kind ?? "own";
+const sourceOf = (entry: CalendarEntry): Kind => entry.google || entry.privateSource?.provider === "google" ? "google"
+  : entry.privateSource ? ["exchange","microsoft"].includes(entry.privateSource.provider) ? "outlook" : "link" : entry.feed?.kind ?? "own";
 const kindOf = (entry: CalendarEntry): Kind => entry.time.allDay ? "day" : sourceOf(entry);
 
 /** When an entry begins, as it reads under one day, and in words how it goes on. */
@@ -115,12 +118,14 @@ function Month({ day, today, entries, browse, choose, add }: { day: string; toda
 /** One line under the title: where it is, or how its notes begin. Rules that only separate say nothing. */
 const detailOf = ({ place, notes }: CalendarEntry) => place || notes.split("\n").find(line => /[\p{L}\p{N}]/u.test(line))?.trim();
 function SourceMark({ entry, size = 15 }: { entry: CalendarEntry; size?: number }) {
+  if (entry.privateSource) return <span className="paper-logo is-small" role="img" aria-label={entry.privateSource.name} title={entry.privateSource.name}>
+    {sourceOf(entry) === "google" ? <GoogleMark size={size}/> : <FeedMark kind={sourceOf(entry) === "outlook" ? "outlook" : "link"} size={size}/>}</span>;
   if (entry.google) return <span className="paper-logo is-small" role="img" aria-label="Google" title={t("来自 Google 日历")}><GoogleMark size={size}/></span>;
   return entry.feed ? <span className="paper-logo is-small" role="img" aria-label={feedName(entry.feed)} title={t("来自 {0}", feedName(entry.feed))}><FeedMark kind={entry.feed.kind} size={size}/></span> : null;
 }
 /** What stands in place of the month, and where its way back leads. */
-type PageView = "connect" | "calendars" | "outlook" | "link";
-type OpenPage = { view: PageView; from?: PageView };
+type PageView = "connect" | "calendars" | "other" | "link";
+type OpenPage = { view: PageView; from?: PageView; reconnect?: Account };
 type Rows = { now: number; open: (entry: CalendarEntry) => void; /** Was saved a moment ago. */ fresh?: string };
 /** Neighbours on the same paper alternate between two shades, so that each sheet is seen on its own. */
 function shades(list: readonly CalendarEntry[], now: number): boolean[] {
@@ -164,12 +169,13 @@ function Upcoming({ today, now, entries, open, fresh }: Rows & { today: string; 
 
 function Reading({ entry }: { entry: CalendarEntry }) {
   return <div className="calendar-reading">
+    {entry.privateSource && <p>{entry.privateSource.name}</p>}
     {entry.place && <p><MapPin size={16} aria-hidden="true"/><span>{entry.place}</span></p>}
     {entry.repeats && <p><Repeat size={16} aria-hidden="true"/><span>{t("重复日程")}</span></p>}
     {entry.notes.trim() && <p className="is-notes">{entry.notes.trim()}</p>}
     {entry.google && <a className="paper-button is-google" href={entry.google.link} target="_blank" rel="noopener noreferrer">{t("在 Google 日历中打开")}<ArrowUpRight size={16} aria-hidden="true"/></a>}
     {entry.feed?.kind === "outlook" && <a className="paper-button is-outlook" href={outlookAddress(entry.feed.host)} target="_blank" rel="noopener noreferrer">{t("打开 Outlook")}<ArrowUpRight size={16} aria-hidden="true"/></a>}
-    <small>{entry.google ? t("有其他参与者或由 Google 生成的日程，请在 Google 日历里修改。") : entry.feed?.kind === "outlook" ? t("请在 Outlook 里修改，稍后这里会更新。") : t("请在原来的日历里修改，稍后这里会更新。")}</small>
+    <small>{entry.privateSource?.provider === "file" ? t("只导入一次，保留本机只读副本，不会自动更新。") : entry.google ? t("有其他参与者或由 Google 生成的日程，请在 Google 日历里修改。") : entry.feed?.kind === "outlook" ? t("请在 Outlook 里修改，稍后这里会更新。") : t("请在原来的日历里修改，稍后这里会更新。")}</small>
   </div>;
 }
 /** The time of an entry in one line. */
@@ -214,6 +220,7 @@ function Editor({ draft, google, names, change, close, saved }: {
     } finally { if (alive.current) setBusy(false); }
   };
   const save = () => {
+    if (entry && isReadOnly(entry)) return;
     setChecked(true);
     const time = draftTime(fields);
     if (problem || !time || tooLong(fields, draft.opened)) return;
@@ -235,7 +242,7 @@ function Editor({ draft, google, names, change, close, saved }: {
     void run(() => updateGoogleEvent(connection, { id: entry.google!.id, etag: entry.google!.etag, timeZone, ...changes }), () => saved(day));
   };
   const remove = () => {
-    if (!entry) return;
+    if (!entry || isReadOnly(entry)) return;
     if (!entry.google) { removeCalendarEvent(entry.id); close(); return; }
     if (!google) { setError("google_sign_in_required"); return; }
     void run(() => removeGoogleEvent(google.connection, { id: entry.google!.id, etag: entry.google!.etag }), close);
@@ -284,20 +291,32 @@ function Failure({ code, manage, again }: { code: string; manage: () => void; ag
 }
 
 /** Which calendars are shown together, and the way to connect more. */
-function Sources({ hosts, google, feeds, manage, button }: { hosts: readonly CalendarHost[]; google?: CalendarHost; feeds: readonly FollowedCalendar[]; manage: () => void; button: Ref<HTMLButtonElement> }) {
+function Sources({ hosts, google, feeds, manage, button, connected }: { connected: boolean; hosts: readonly CalendarHost[]; google?: CalendarHost; feeds: readonly FollowedCalendar[]; manage: () => void; button: Ref<HTMLButtonElement> }) {
   useLocale();
-  const reachable = hosts.some(host => host.connection.calendarAvailable), connected = !!google || feeds.length > 0;
+  const reachable = hosts.some(host => host.connection.calendarAvailable);
   const marks = [...google || !connected ? [<GoogleMark key="google" size={16}/>] : [], ...feeds.some(feed => feed.kind === "outlook") || !connected ? [<OutlookMark key="outlook" size={17}/>] : [], ...feeds.some(feed => feed.kind === "link") ? [<FeedMark key="link" kind="link"/>] : []];
   return <footer className="calendar-sources paper-sheet is-paper">
-    <button ref={button} type="button" onClick={manage}><span className="calendar-source-marks" aria-hidden="true">{marks}</span><span>{connected ? t("我的日历") : t("连接 Google 或 Outlook")}</span></button>
+    <button ref={button} type="button" onClick={manage}><span className="calendar-source-marks" aria-hidden="true">{marks}</span><span>{connected ? t("我的日历") : t("添加日历账户")}</span></button>
     <p title={formatList(hosts.map(host => host.name))}>{!reachable ? t("已保存在这台设备，连上主机后同步。") : connected ? t("TaroBird 日程存在主机上，其他日程留在原处。") : t("日程保存在你的主机上，所有设备同步。")}</p>
   </footer>;
 }
 
 /** The owner's calendar in the workspace rail: a month, what is on one day or coming up, and a form in place. */
-export function WorkspaceCalendar({ hosts, current, refresh }: { hosts: readonly CalendarHost[]; /** Host of the open conversation. */ current: HubConnection; refresh: number }) {
+type CalendarProps = { hosts: readonly CalendarHost[]; current: HubConnection; refresh: number };
+export function WorkspaceCalendar(props: CalendarProps) {
+  const { current, hosts } = props;
+  const scope = useSyncExternalStore(current.subscribe.bind(current), () => JSON.stringify([
+    current.identity.hubPublicKey, current.identity.deviceId, current.state.user?.id, current.sessionEpoch, current.calendarAvailable,
+    hosts.find(host => host.connection === current)?.local,
+  ]));
+  return <ScopedCalendar {...props} key={scope}/>;
+}
+function ScopedCalendar({ hosts, current, refresh }: CalendarProps) {
+  const selected = useMemo(() => hosts.filter(host => host.connection === current), [hosts, current]);
+  const account = selected[0] ?? { id: "", name: t("当前主机"), connection: current, local: false };
+  const [external, setExternal] = useState<CalendarDraft>();
   const locale = useLocale(), now = useNow(), today = dayOf(now);
-  const { day, list, draft } = useSyncExternalStore(subscribeView, readView), month = monthOf(day);
+  const { day, list, draft: ownDraft } = useSyncExternalStore(subscribeView, readView), month = monthOf(day);
   useEffect(() => {
     greetView();
     const back = () => { if (!document.hidden) greetView(); };
@@ -307,18 +326,26 @@ export function WorkspaceCalendar({ hosts, current, refresh }: { hosts: readonly
   const records = useSyncExternalStore(subscribeCalendarRecords, readCalendar, readCalendar);
   const sync = useRef<CalendarSync>(undefined);
   useEffect(() => { const running = sync.current = new CalendarSync(hosts.map(host => host.connection)); return () => running.close(); }, [hosts]);
-  const google = useGoogleHost(hosts);
+  const google = useGoogleHost(selected);
   // A day more on each side, because Google counts whole days in the calendar's own time zone.
   const range = useMemo(() => { const days = monthGrid(month, 0); return { from: startOfDay(addDays(days[0]!, -2)), to: startOfDay(addDays(days.at(-1)!, 3)) }; }, [month]);
   const monthEvents = useGoogleEvents(google, range.from, range.to);
   const nextEvents = useGoogleEvents(list === "next" ? google : undefined, startOfDay(addDays(today, -1)), startOfDay(addDays(today, UPCOMING_DAYS + 1)));
-  const monthFeeds = useFeedEvents(hosts, range.from, range.to);
-  const nextFeeds = useFeedEvents(list === "next" ? hosts : NO_HOSTS, startOfDay(addDays(today, -1)), startOfDay(addDays(today, UPCOMING_DAYS + 1)));
+  useFeedScope(current);
+  const monthFeeds = useFeedEvents(selected, range.from, range.to);
+  const nextFeeds = useFeedEvents(list === "next" ? selected : NO_HOSTS, startOfDay(addDays(today, -1)), startOfDay(addDays(today, UPCOMING_DAYS + 1)));
+  const accounts = useCalendarAccounts(selected[0], list === "next" ? startOfDay(addDays(today, -1)) : range.from,
+    list === "next" ? startOfDay(addDays(today, UPCOMING_DAYS + 1)) : range.to, refresh);
+  const externalEntry = external?.entry;
+  const expired = externalEntry?.privateSource ? !accounts.events.some(item => item.id === externalEntry.id)
+    : external?.google ? !google : externalEntry?.feed ? !monthFeeds.feeds.some(item => item.id === externalEntry.feed?.id) : false;
+  const draft = expired ? ownDraft : external ?? ownDraft;
+  useLayoutEffect(() => { if (expired) setExternal(undefined); }, [expired]);
   const { feeds } = monthFeeds, hidden = useHiddenCalendars(), googleShown = google && !hidden.has("google");
   const own = useMemo((): CalendarEntry[] => hidden.has("own") ? [] : liveCalendarEvents(records), [records, hidden]);
-  const merge = (events: typeof monthEvents.events, followed: typeof monthFeeds.events): CalendarEntry[] => [...own, ...googleShown ? events.map(googleEntry) : [], ...followed.filter(({ feed }) => !hidden.has(feed.id)).map(feedEntry)];
-  const monthEntries = useMemo(() => merge(monthEvents.events, monthFeeds.events), [own, googleShown, hidden, monthEvents.events, monthFeeds.events]);
-  const nextEntries = useMemo(() => merge(nextEvents.events, nextFeeds.events), [own, googleShown, hidden, nextEvents.events, nextFeeds.events]);
+  const merge = (events: typeof monthEvents.events, followed: typeof monthFeeds.events): CalendarEntry[] => [...own, ...accounts.events, ...googleShown ? events.map(googleEntry) : [], ...followed.filter(({ feed }) => !hidden.has(feed.id)).map(feedEntry)];
+  const monthEntries = useMemo(() => merge(monthEvents.events, monthFeeds.events), [own, accounts.events, googleShown, hidden, monthEvents.events, monthFeeds.events]);
+  const nextEntries = useMemo(() => merge(nextEvents.events, nextFeeds.events), [own, accounts.events, googleShown, hidden, nextEvents.events, nextFeeds.events]);
   const late = feeds.find(feed => feed.error && !hidden.has(feed.id));
   const shown = list === "next" ? nextEvents : monthEvents;
   const refreshed = useRef(refresh);
@@ -331,26 +358,45 @@ export function WorkspaceCalendar({ hosts, current, refresh }: { hosts: readonly
   const root = useRef<HTMLDivElement>(null), /** How far the agenda was scrolled before the form took its place. */ place = useRef(0), sources = useRef<HTMLButtonElement>(null), back = useRef<string>(undefined), written = useRef(!!draft);
   const [page, setPage] = useState<OpenPage>(), [fresh, setFresh] = useState<string>();
   useEffect(() => { if (!fresh) return; const timer = setTimeout(() => setFresh(undefined), FRESH_MS); return () => clearTimeout(timer); }, [fresh]);
-  const account = google ?? hosts.find(host => host.local) ?? hosts.find(host => host.connection === current) ?? hosts[0]!;
   // Until something is connected or written, the calendar opens with the ways to bring one in.
   const { status, available, error: unread } = useGoogleAccount(account.connection), welcomed = useCalendarWelcomed();
-  const connected = !!google || feeds.length > 0, begun = connected || !!draft || liveCalendarEvents(records).length > 0;
+  const connected = !!google || feeds.length > 0 || accounts.accounts.length > 0, begun = connected || !!draft || liveCalendarEvents(records).length > 0;
   useEffect(() => { if (begun) welcomeCalendar(); }, [begun]);
   const asking = !welcomed && !begun, view = page?.view ?? (asking ? "connect" : undefined), settled = !available || !!status || !!unread;
   // Signed in on Google's page: the calendar itself is the answer.
-  useEffect(() => { if (google && page?.view === "connect") setPage(undefined); }, [google, page]);
-  const leavePage = () => { welcomeCalendar(); setPage(undefined); };
+  const hadGoogle = useRef(!!google);
+  useEffect(() => {
+    if (google && !hadGoogle.current && page?.view === "connect") setPage(undefined);
+    hadGoogle.current = !!google;
+  }, [google, page]);
+  const leavePage = () => { accounts.clear(); welcomeCalendar(); setPage(undefined); };
   const browse = (next: string) => changeView(old => ({ ...old, day: next, list: "day" }));
   /** With a form open, a day in the month is the day of that entry. One that was only looked at makes way. */
-  const choose = (next: string) => changeView(old => {
-    const { draft: form } = old, kept = form && (!form.entry || !isReadOnly(form.entry) && draftChanges(form)) ? moveDraft(form, next) : undefined;
-    return { day: next, list: "day", draft: kept };
-  });
+  const choose = (next: string) => {
+    setExternal(form => form && (!form.entry || !isReadOnly(form.entry) && draftChanges(form)) ? moveDraft(form, next) : undefined);
+    changeView(old => {
+      const { draft: form } = old, kept = form && (!form.entry || !isReadOnly(form.entry) && draftChanges(form)) ? moveDraft(form, next) : undefined;
+      return { day: next, list: "day", draft: kept };
+    });
+  };
   const scroller = () => root.current?.closest(".workspace-body");
-  const add = (date = day) => { back.current = undefined; place.current = scroller()?.scrollTop ?? 0; changeView(old => old.draft ? old : { ...old, day: date, draft: newDraft(date, Date.now(), !!google) }); };
-  const openEntry = (entry: CalendarEntry) => { back.current = entry.id; place.current = scroller()?.scrollTop ?? 0; changeView(old => ({ ...old, draft: editDraft(entry) })); };
-  /** Something else may have been opened while this one was being saved. */
-  const leave = (id: string, day?: string) => changeView(old => old.draft?.id === id ? { ...old, day: day ?? old.day, draft: undefined } : old);
+  const setDraft = (next?: CalendarDraft, date?: string) => {
+    const scoped = next?.google || next?.entry?.privateSource || next?.entry?.feed;
+    setExternal(scoped ? next : undefined);
+    changeView(old => ({ ...old, day: date ?? old.day, draft: scoped ? undefined : next }));
+  };
+  const add = (date = day) => {
+    if (draft) return;
+    back.current = undefined; place.current = scroller()?.scrollTop ?? 0;
+    setDraft(newDraft(date, Date.now(), !!google), date);
+  };
+  const openEntry = (entry: CalendarEntry) => {
+    back.current = entry.id; place.current = scroller()?.scrollTop ?? 0;
+    setDraft(editDraft(entry));
+  };
+  const liveDraft = useRef<string>(undefined);
+  useLayoutEffect(() => { liveDraft.current = draft?.id; return () => { liveDraft.current = undefined; }; }, [draft]);
+  const leave = (id: string, date?: string) => { if (liveDraft.current === id) setDraft(undefined, date); };
   // The keyboard goes on where the form or the page was opened from.
   const paged = useRef(false);
   useLayoutEffect(() => {
@@ -373,10 +419,16 @@ export function WorkspaceCalendar({ hosts, current, refresh }: { hosts: readonly
   }, [draft]);
   const names = formatList(hosts.map(host => host.name));
 
+  const manage = () => { accounts.clear(); setPage({ view: "calendars" }); };
   if (view) return <div className="workspace-calendar paper" ref={root}>
-    {view === "connect" ? asking && !settled ? <div className="calendar-page is-waiting" aria-busy="true"/> : <ConnectPage account={account} first={!page} outlook={() => setPage({ view: "outlook", from: "connect" })} close={leavePage}/>
-      : view === "calendars" ? <MyCalendarsPage account={account} feeds={feeds} names={names} follow={next => setPage({ view: next, from: "calendars" })} close={leavePage}/>
-        : <FollowPage key={view} kind={view} account={account} back={() => setPage({ view: page?.from ?? "calendars" })} added={() => setPage({ view: "calendars" })}/>}
+    {view === "calendars" ? <MyCalendarsPage account={account} feeds={feeds} names={names}
+      add={() => { accounts.clear(); setPage({ view: "connect", from: "calendars" }); }} close={leavePage}>
+        <AccountList state={accounts} reconnect={item => { accounts.clear(); setPage({ view: "connect", from: "calendars", reconnect: item }); }}/>
+      </MyCalendarsPage>
+      : view === "link" ? <FollowPage account={account} back={() => setPage({ view: "other", from: page?.from })} added={manage}/>
+      : asking && !settled ? <div className="calendar-page is-waiting" aria-busy="true"/> :
+        <AddCalendar account={account} state={accounts} first={!page} other={view === "other"} reconnect={page?.reconnect}
+          follow={() => setPage({ view: "link", from: page?.from })} done={manage} close={page?.from ? manage : leavePage}/>}
   </div>;
   return <div className="workspace-calendar paper" ref={root}>
     <section className="calendar-side" aria-label={t("月历")}>
@@ -397,11 +449,13 @@ export function WorkspaceCalendar({ hosts, current, refresh }: { hosts: readonly
       </div>
     </section>
     <section className="calendar-main" aria-label={t("日程")}>
-      {draft ? <Editor key={draft.id} draft={draft} google={google} names={names} change={next => changeView(old => old.draft?.id === next.id ? { ...old, draft: next } : old)} close={() => leave(draft.id)} saved={date => {
+      {draft ? <Editor key={draft.id} draft={draft} google={google} names={names} change={next => { if (liveDraft.current === next.id) setDraft(next); }} close={() => leave(draft.id)} saved={date => {
         back.current = draft.google && !draft.entry ? `google:${draft.id}` : draft.id;
         // What was just written must not stay out of sight.
         showCalendar(draft.google ? "google" : "own", true); setFresh(back.current); leave(draft.id, date);
       }}/> : <>
+        {(accounts.warning || accounts.issues.length > 0 || accounts.error) && <p className="paper-sheet is-alert" role="alert">
+          {accounts.error || calendarProblem(accounts.warning ?? accounts.issues[0]?.code)} <button type="button" onClick={manage}>{t("查看连接")}</button></p>}
         {googleShown && shown.error && <Failure code={shown.error} manage={() => setPage({ view: "calendars" })} again={() => { void shown.reload(); }}/>}
         {late && <p className="paper-sheet is-alert" role="alert"><strong>{feedName(late)}</strong> {feedErrorText(late.error)} <button type="button" onClick={() => setPage({ view: "calendars" })}>{t("查看")}</button></p>}
         {googleShown && shown.truncated && <p className="paper-sheet is-hint">{t("Google 日程太多，这里只显示较早的一部分。")}</p>}
@@ -409,7 +463,7 @@ export function WorkspaceCalendar({ hosts, current, refresh }: { hosts: readonly
         <div className="calendar-list" key={list === "day" ? day : list} aria-busy={shown.loading || (list === "next" ? nextFeeds : monthFeeds).loading}>
           {list === "day" ? <Day day={day} today={today} now={now} entries={monthEntries} open={openEntry} fresh={fresh} add={() => add()}/> : <Upcoming today={today} now={now} entries={nextEntries} open={openEntry} fresh={fresh}/>}
         </div>
-        <Sources hosts={hosts} google={google} feeds={feeds} manage={() => setPage({ view: connected ? "calendars" : "connect" })} button={sources}/>
+        <Sources connected={connected} hosts={hosts} google={google} feeds={feeds} manage={() => setPage({ view: connected ? "calendars" : "connect" })} button={sources}/>
         {(list === "next" || monthEntries.some(entry => covers(entry.time, day))) && <button type="button" className="calendar-add" aria-label={t("新建日程")} title={t("新建日程")} onClick={() => add()}><Plus size={22} strokeWidth={2.6}/></button>}
       </>}
     </section>

@@ -1,3 +1,4 @@
+import { verifyCalendarClients } from '../../scripts/google-client.mjs';
 import { build } from 'esbuild';
 import { packager } from '@electron/packager';
 import { flipFuses, FuseVersion, FuseV1Options } from '@electron/fuses';
@@ -68,6 +69,12 @@ export async function packageDesktop(options) {
     cp(addon, path.join(native, 'tarobot-desktop-native.node')),
     cp(await realpath(options.host), host, { recursive: true, dereference: true }),
   ]);
+  await verifyCalendarClients(host, production || process.env.TAROBIRD_REQUIRE_CALENDAR_CLIENTS === '1');
+  if (platform === 'darwin') {
+    const target = arch === 'arm64' ? 'arm64' : 'x86_64';
+    await exec('/usr/bin/xcrun', ['swiftc', '-O', '-target', target + '-apple-macos13.0',
+      path.join(client, 'electron/calendar/CalendarHelper.swift'), '-o', path.join(native, 'tarobird-calendar')]);
+  }
   await writeFile(path.join(source, 'package.json'), JSON.stringify({ name: 'tarobot-desktop', productName: 'TaroBird', author: nativeConfig.bundle.publisher, version: pkg.version, main: 'main.mjs', type: 'module' }));
   await writeFile(path.join(source, 'desktop.json'), JSON.stringify({
     format: 1,
@@ -103,7 +110,10 @@ export async function packageDesktop(options) {
     icon: path.join(client, 'src-tauri/icons', platform === 'darwin' ? 'icon.icns' : platform === 'win32' ? 'icon.ico' : 'icon.png'),
     asar: true, asarIntegrityDigest: true, prune: false, extraResource: [native, host],
     appCategoryType: 'public.app-category.productivity', darwinDarkModeSupport: true,
-    extendInfo: { NSCameraUsageDescription: '拍照作为消息附件，或扫描连接二维码。', NSMicrophoneUsageDescription: '录制语音消息并发送给你选择的 bot；你安装的插件也可能用它转写声音。',
+    extendInfo: {
+      NSCalendarsUsageDescription: 'Show events from the calendars you choose on this Mac. TaroBird does not edit them.',
+      NSCalendarsFullAccessUsageDescription: 'macOS requires full access to read events. TaroBird only reads calendars you select on this Mac.',
+      NSCameraUsageDescription: '拍照作为消息附件，或扫描连接二维码。', NSMicrophoneUsageDescription: '录制语音消息并发送给你选择的 bot；你安装的插件也可能用它转写声音。',
       NSAudioCaptureUsageDescription: '在远程屏幕共享时发送本机系统声音；你安装的插件也可能用它转写会议声音。',
       LSMinimumSystemVersion: '13.0', CFBundleURLTypes: production ? [{ CFBundleURLName: identifier, CFBundleURLSchemes: ['tarocub'] }] : [] },
   });

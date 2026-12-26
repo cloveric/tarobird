@@ -1,3 +1,4 @@
+import { verifyCalendarClients } from './google-client.mjs';
 // Run from the source checkout against an independently installed production directory.
 import { createRequire } from 'node:module';
 import { mkdtemp, mkdir, readFile, writeFile, access, rm } from 'node:fs/promises';
@@ -11,6 +12,7 @@ import { integrationAssets } from './integration-assets.mjs';
 import { verifyHostLauncher } from './verify-host-launcher.mjs';
 import { verifyWebGuideLinks } from './verify-web-guide-links.mjs';
 const root = path.resolve(process.argv[2] || 'dist/standalone-package');
+await verifyCalendarClients(root, process.argv.includes('--official') || process.env.TAROBIRD_REQUIRE_CALENDAR_CLIENTS === '1');
 await verifyHostLauncher(root);
 await verifyWebGuideLinks(root);
 const requirePackage = createRequire(path.join(root, 'package.json'));

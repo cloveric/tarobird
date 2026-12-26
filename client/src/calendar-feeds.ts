@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { calendarFeedEventsSchema, calendarFeedSchema, CALENDAR_FEEDS_LIMIT, type CalendarFeed, type CalendarFeedEvent } from "../../src/client-protocol/calendar-feeds.js";
 import { timeoutSignal } from "./abort-signals.js";
 import { CalendarSource, useCalendarRange } from "./calendar-range.js";
@@ -9,6 +9,10 @@ import { t } from "./i18n.js";
 
 const ROUTE = "/api/calendar/feeds";
 const source = new CalendarSource(`${ROUTE}/events`, calendarFeedEventsSchema, "feeds");
+
+export function useFeedScope(connection: HubConnection): void {
+  useLayoutEffect(() => () => source.clear(connection), [connection]);
+}
 
 /** A calendar the owner follows by link, and the Hosts that read it: the same link on two Hosts is one calendar. */
 export type FollowedCalendar = CalendarFeed & { connections: readonly HubConnection[] };
@@ -40,13 +44,17 @@ export function useFeedEvents(hosts: readonly CalendarHost[], from: number, to: 
 
 const send = (connection: HubConnection, method: string, body: object) => connection.http(ROUTE, { method, body: JSON.stringify(body), signal: timeoutSignal(60_000) });
 export async function followCalendar(connection: HubConnection, url: string, name: string): Promise<CalendarFeed> {
+  const current = source.guard(connection);
   const feed = calendarFeedSchema.parse(await send(connection, "POST", { url, name }));
+  current();
   source.change(connection, answer => ({ ...answer, feeds: [...answer.feeds.filter(known => known.id !== feed.id), feed] }));
   return feed;
 }
 export async function unfollowCalendar(feed: FollowedCalendar): Promise<void> {
   await Promise.all(feed.connections.map(async connection => {
+    const current = source.guard(connection);
     await send(connection, "DELETE", { id: feed.id });
+    current();
     source.change(connection, answer => ({ ...answer, feeds: answer.feeds.filter(known => known.id !== feed.id), events: answer.events.filter(event => event.feed !== feed.id) }));
   }));
 }

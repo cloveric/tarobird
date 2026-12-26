@@ -3504,6 +3504,9 @@ and the existing network/run/delete suites listed in that audit.
   shared localized export/status failures. Tests: `gdocs`, `gdocs-setup`,
   `google-calendar`, `hub-control-revocation`, browser `google-docs-setup` and
   `message-actions`.
+  The desktop build reads an external installed-app configuration via
+  `scripts/google-client.mjs`. The Host staging and Electron packaging checks share
+  that validator. Test the build boundary with `client/electron/tests/google-client.test.mjs`.
   [First configuration and error acceptance](client/google-docs-setup-2026-10-30.md).
 - `client/src/WorkspaceCalendar.tsx`
   Calendar tab of the desktop conversation workspace. `calendar-store.ts` and
@@ -3512,8 +3515,14 @@ and the existing network/run/delete suites listed in that audit.
   (`src/google/calendar.ts`); `calendar-feeds.ts` follows published ICS links
   (`src/hub/calendar-feeds.ts`, reader in `src/ics/`, bounded public fetch in
   `src/hub/public-web.ts`). `calendar-range.ts` is the shared month reader,
-  `CalendarSources.tsx` the list of sources, `calendar-visibility.ts` the hidden ones
-  on this device. Tests: `hub-calendar`, `google-calendar`, `ics-calendar`, client
+  `CalendarPages.tsx` the list of sources, `calendar-visibility.ts` the hidden ones
+  on this device. Desktop calendar accounts and imports are managed by
+  `CalendarAccounts.tsx` and `calendar-accounts.ts`. The controller-only
+  `desktop_calendar` command uses `client/electron/calendar/service.mjs`, the local
+  Host control socket, OS-backed safeStorage, system browser PKCE in `cloud.mjs`,
+  EWS/CalDAV in `enterprise.mjs` and a bundled macOS EventKit/XML helper.
+  This device-local reader does not create Host or Bot commands. See
+  `client/electron/tests/calendar.test.mjs`. Tests: `hub-calendar`, `google-calendar`, `ics-calendar`, client
   `calendar-dates`, `calendar-sync`, browser `workspace-calendar`.
   [Operation and limits](client/operations.md#workspace-calendar).
 - `client/src/`

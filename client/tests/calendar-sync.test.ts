@@ -114,3 +114,37 @@ it("follows the sign-in to its end and keeps the link when no browser opened", a
   expect(open).not.toHaveBeenCalled();
   off();
 });
+
+it("discards delayed Google sign-in links and status after leaving the Host", async () => {
+  const status = { configured: true, connecting: false, asksDocs: false, docs: false, calendar: false };
+  let finish!: (value: object) => void;
+  const pending = new Promise<object>(resolve => { finish = resolve; });
+  const { fake } = connection({ "GET /api/google": status, "POST /api/google/connect": pending });
+  const account = new GoogleAccount(fake), off = account.subscribe(() => undefined);
+  await vi.waitFor(() => expect(account.snapshot().status).toEqual(status));
+  const open = vi.fn(async () => undefined);
+  const attempt = account.connect(open);
+  off();
+  finish({ url: "https://accounts.google.com/o/oauth2/v2/auth?x=1" });
+  expect(await attempt).toBe(false);
+  expect(open).not.toHaveBeenCalled();
+  expect(account.snapshot()).toEqual({});
+});
+
+it("drops late feed reads and rejects writes when a session ends or the calendar is removed", async () => {
+  const { CalendarSource } = await import("../src/calendar-range.js");
+  type Answer = { events: { id: string }[]; truncated: boolean };
+  const source = new CalendarSource<{ id: string }, Answer>("/feeds", { parse: value => value as Answer }, "feeds");
+  let resolve!: (value: Answer) => void;
+  const host = { calendarAvailable: true, sessionEpoch: 1, state: { user: { id: "owner" } },
+    http: () => new Promise<Answer>(done => { resolve = done; }) };
+  const client = host as unknown as HubConnection;
+  for (const change of [() => host.sessionEpoch++, () => source.clear(client), () => { host.state.user.id = "other"; }]) {
+    const guard = source.guard(client), read = source.load(client, 0, 1, false);
+    change();
+    resolve({ events: [{ id: "removed" }], truncated: false });
+    await read;
+    expect(source.ranges(client).size).toBe(0);
+    expect(guard).toThrow();
+  }
+});
