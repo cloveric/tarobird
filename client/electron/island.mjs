@@ -40,7 +40,8 @@ const pageSchema = z.discriminatedUnion('type', [
     requestId: z.string().min(1).max(256).optional(), text: z.string().trim().min(1).max(8000).optional() }).strict(),
 ]);
 
-/** Where the island hangs on `display`, by the shape of its panel. Electron has
+/** On Windows use the primary work area in DIP, clear of the taskbar.
+ * On macOS position by the shape of the panel. Electron has
  * no camera API, but a built-in screen taller than 16:10 always has a cutout,
  * and a mode that stops below the camera reports 16:10 again.
  * - Notch, 1.538 to 1.547 (every MacBook Pro 14/16 since 2021 and Air since M2
@@ -49,13 +50,17 @@ const pageSchema = z.discriminatedUnion('type', [
  *   shape floats in the menu bar around Apple's own island at rest, which is
  *   about 1.3 by .7 menu bars, and grows from there. `top` is its distance from
  *   the screen edge. Apps are not told when Apple's island opens. */
-export function islandPlace(display) {
-  const { x, y, width, height } = display.bounds, wide = Math.min(ISLAND_WIDTH, width), ratio = width / height;
+export function islandPlace(display, platform = process.platform) {
+  const { x, y, width, height } = platform === 'win32' ? display.workArea : display.bounds;
+  const wide = Math.min(ISLAND_WIDTH, width);
+  const bounds = { x: Math.round(x + (width - wide) / 2), y, width: wide, height: Math.min(ISLAND_HEIGHT, height) };
+  if (platform === 'win32') return { bounds, notch: null };
+  const ratio = width / height;
   const cutout = display.internal === true && ratio < 1.58, system = cutout && ratio < 1.5354;
   // The menu bar covers the whole cutout; one that hides itself reports no height.
   const bar = display.workArea.y > y ? display.workArea.y - y : Math.round(height * .0385), tall = system ? Math.max(24, Math.round(bar * .75)) : bar;
   return {
-    bounds: { x: Math.round(x + (width - wide) / 2), y, width: wide, height: Math.min(ISLAND_HEIGHT, height) },
+    bounds,
     notch: cutout ? { width: Math.round(system ? bar * 1.5 : width * .128), height: tall, top: Math.max(0, Math.round((bar - tall) / 2)) } : null,
   };
 }
@@ -70,20 +75,28 @@ export function islandAsset(root) {
   };
 }
 
-/** The black tab at the top edge of the screen (macOS). It owns one
+/** The black tab at the top edge of the desktop. It owns one
  * transparent panel that never activates the App and is click-through outside
  * its shape. The App document supplies the rows and carries out every action
  * through its own Host connections; the island page can only ask for actions
- * that the current row offers. Off until the person turns it on. */
+ * that the current row offers. */
 export class DesktopIsland {
   #window; #session; #source; #snapshot; #avatars = new Map(); #ready = false; #hello = false; #leaving = false; #locked = false; #crashes = 0; #seq = 0;
   #idleTimer; #leaveTimer; #mutations = Promise.resolve(); #menu; #cleanups = [];
   constructor({ electron, root, preload, profile, platform = process.platform, reveal, changed = () => {}, partition = 'desktop-island-v1', log = () => {} }) {
     Object.assign(this, { electron, root, preload, platform, reveal, changed, partition, log });
-    this.supported = platform === 'darwin';
+    this.supported = platform === 'darwin' || platform === 'win32';
     this.file = profile ? path.join(profile, 'desktop-island.json') : undefined;
     this.enabled = false;
-    if (this.supported && this.file) { try { this.enabled = JSON.parse(readFileSync(this.file, 'utf8')).enabled === true; } catch { /* Never turned on. */ } }
+    if (this.supported && this.file) {
+      try {
+        const saved = JSON.parse(readFileSync(this.file, 'utf8'));
+        this.enabled = saved?.enabled === true && (platform === 'darwin' || saved.version === 1);
+      } catch (error) {
+        // Only a missing preference opts Windows in. Never expose rows on a read or parse error.
+        this.enabled = platform === 'win32' && error.code === 'ENOENT';
+      }
+    }
   }
   /** Screens and the lock state exist only once Electron is ready. */
   start() {
@@ -159,7 +172,7 @@ export class DesktopIsland {
 
   #emit(payload) { const source = this.#source; if (source?.active()) source.emit(ISLAND_EVENT, payload); }
   #send(message) { const w = this.#window; if (w && this.#ready && !w.isDestroyed()) w.webContents.send(ISLAND_TO_PAGE, message); }
-  #display() { return islandPlace(this.electron.screen.getPrimaryDisplay()); }
+  #display() { return islandPlace(this.electron.screen.getPrimaryDisplay(), this.platform); }
   #sync() {
     const wanted = this.enabled && this.#snapshot && (this.#snapshot.rows.length > 0 || this.#hello);
     if (!this.#window) { if (wanted && !this.#locked && this.#crashes < MAX_CRASHES) this.#open(); return; }
@@ -202,13 +215,19 @@ export class DesktopIsland {
     // `panel` keeps the person's own App active. Without enableLargerThanScreen
     // macOS moves the window below the menu bar.
     const w = this.#window = new this.electron.BrowserWindow({ ...place.bounds, show: false, title: 'TaroBird', frame: false, transparent: true, roundedCorners: false, hasShadow: false,
-      resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false, focusable: false, skipTaskbar: true, alwaysOnTop: true, type: 'panel',
-      enableLargerThanScreen: true, acceptFirstMouse: true,
+      resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false, focusable: false, skipTaskbar: true, alwaysOnTop: true,
+      ...(this.platform === 'darwin' ? { type: 'panel', enableLargerThanScreen: true, acceptFirstMouse: true } : {}),
       webPreferences: { session: this.#ses(), preload: this.preload, sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false, spellcheck: false, backgroundThrottling: false } });
     this.#ready = false;
     w.setAlwaysOnTop(true, 'status');
-    // Without skipTransformProcessType this call hides the App's Dock icon.
-    w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+    if (this.platform === 'darwin') {
+      // Without skipTransformProcessType this call hides the App's Dock icon.
+      w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+    } else {
+      // At fractional Windows scaling the initial transparent frame can be a
+      // couple of DIP larger. Apply the same bounds as on a display change.
+      w.setBounds(place.bounds);
+    }
     w.setIgnoreMouseEvents(true, { forward: true });
     const contents = w.webContents;
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));

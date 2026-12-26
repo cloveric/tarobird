@@ -16,7 +16,7 @@ const row = (changes = {}) => ({
 const snapshot = (...rows) => ({ rows, more: 0 });
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-async function fixture(platform = 'win32') {
+async function fixture(platform = 'win32', islandMenu) {
   const menus = [], tips = [], calls = [], powerMonitor = new EventEmitter();
   let tray, service, owner;
   class Tray extends EventEmitter {
@@ -41,7 +41,7 @@ async function fixture(platform = 'win32') {
     globalShortcut: { register: () => true, unregister() {}, unregisterAll() {} },
   };
   const lifecycle = installDesktopLifecycle(electron, {
-    icon: 'icon.png', platform, probeLinuxTrayHost: async () => true, stopSharing: () => calls.push(['stop-sharing']),
+    icon: 'icon.png', platform, islandMenu, probeLinuxTrayHost: async () => true, stopSharing: () => calls.push(['stop-sharing']),
     createWindow: async options => {
       service = new DesktopServices(window, electron, { ...options, platform });
       owner = new NativeOwner(webContents, {}, { services: service, controller: true });
@@ -58,6 +58,21 @@ async function fixture(platform = 'win32') {
 
 const idleMenu = ['Open TaroBird', 'separator', 'Quit'];
 const menuLabels = menu => menu.map(item => item.label ?? item.type);
+
+test('Windows keeps the island switch alongside tray activity and refreshes its checkmark', async () => {
+  let enabled = true;
+  const label = 'Show island at top of screen';
+  const f = await fixture('win32', () => [{ type: 'checkbox', label, checked: enabled }]);
+  try {
+    assert.deepEqual(menuLabels(f.menus.at(-1)), ['Open TaroBird', label, 'separator', 'Quit']);
+    await f.call(snapshot(row()));
+    const box = () => f.menus.at(-1).find(item => item.type === 'checkbox');
+    assert.equal(box().checked, true);
+    enabled = false; f.lifecycle.refreshIslandMenu();
+    assert.equal(box().checked, false);
+    assert.equal(menuLabels(f.menus.at(-1))[0], 'Working');
+  } finally { f.owner.dispose(); }
+});
 
 test('Windows tray keeps exact routes and sharing controls while the main window is minimized', async () => {
   const f = await fixture();

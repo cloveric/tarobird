@@ -263,7 +263,7 @@ export type PairingProps = {
 
 /** Directory reads never scan message bodies. Each callback retains its host and
  * registration; changing the visible host has no transport lifecycle effect. */
-function DirectoryObserver({ entry, changed, desktopActivity }: { entry: ConnectedHost; changed: (id: string, registration: string, value: HostDirectory) => void; /** The Windows tray or the macOS island shows live work. */ desktopActivity: boolean }) {
+function DirectoryObserver({ entry, changed, desktopActivity }: { entry: ConnectedHost; changed: (id: string, registration: string, value: HostDirectory) => void; /** The Windows tray or the desktop island shows live work. */ desktopActivity: boolean }) {
   const connection = entry.connection!;
   const requestDirectory = useRef<() => void>(() => {});
   const revision = useSyncExternalStore((f) => connection.subscribe(f), () => connection.state.cacheRevision);
