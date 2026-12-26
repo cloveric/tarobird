@@ -21,8 +21,8 @@ impl From<OpenError> for JsError {
     }
 }
 
-/// `fs::open_no_follow`. Windows has no such flag, so there the name is checked
-/// first, as the original does.
+/// Classify known links before opening on Windows. The handle check in
+/// `fs::open_no_follow` also refuses replacements made after this check.
 pub fn open_no_follow(path: &str) -> Result<File, OpenError> {
     let looped = || OpenError::SymbolicLink(JsError::new(format!("ELOOP: too many symbolic links encountered, open '{path}'")).with_code("ELOOP"));
     #[cfg(not(unix))]
@@ -32,6 +32,10 @@ pub fn open_no_follow(path: &str) -> Result<File, OpenError> {
     fs::open_no_follow(path).map_err(|error| {
         #[cfg(unix)]
         if error.raw_os_error() == Some(libc::ELOOP) {
+            return looped();
+        }
+        #[cfg(windows)]
+        if error.raw_os_error() == Some(1921) {
             return looped();
         }
         OpenError::Other(io_error(&error, "open", Some(Path::new(path))))

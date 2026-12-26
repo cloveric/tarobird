@@ -188,6 +188,11 @@ fn make_with_parents(path: PathBuf, mode: Option<u32>) -> io::Result<()> {
     let mut tried: Vec<PathBuf> = Vec::new();
     let mut pending = vec![path];
     while let Some(next) = pending.pop() {
+        // CreateDirectory reports access denied even for an existing drive root.
+        #[cfg(windows)]
+        if next.has_root() && next.parent().is_none() && next.is_dir() {
+            continue;
+        }
         let error = match make(&next, mode) {
             Ok(()) => continue,
             Err(error) => error,
@@ -337,6 +342,8 @@ pub async fn rm_all_retry(path: impl AsRef<Path>, retries: u32, delay_ms: u64) -
     loop {
         let result = match fs::symlink_metadata(path).await {
             Err(error) => Err(error),
+            #[cfg(windows)]
+            Ok(info) if std::os::windows::fs::FileTypeExt::is_symlink_dir(&info.file_type()) => fs::remove_dir(path).await,
             Ok(info) if info.is_dir() => fs::remove_dir_all(path).await,
             Ok(_) => fs::remove_file(path).await,
         };
@@ -604,13 +611,26 @@ pub async fn copy(from: impl AsRef<Path>, to: impl AsRef<Path>, exclusive: bool)
 }
 
 /// `open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)`: refuses a symbolic link and
-/// does not wait for the other end of a pipe. For blocking threads. Windows has
-/// no such flags.
+/// does not wait for the other end of a pipe on Unix. On Windows inspect the
+/// opened reparse point itself, without a check-then-open race.
 pub fn open_no_follow(path: impl AsRef<Path>) -> io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT};
+
+        let file = options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+        if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            // ERROR_CANT_RESOLVE_FILENAME maps to ELOOP.
+            return Err(io::Error::from_raw_os_error(1921));
+        }
+        Ok(file)
+    }
+    #[cfg(not(windows))]
     options.open(path)
 }
 
@@ -679,6 +699,52 @@ pub async fn write_atomic(path: impl AsRef<Path>, data: impl AsRef<[u8]>, mode: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn removes_a_directory_junction_without_touching_its_target() {
+        let dir = std::env::temp_dir().join(format!("tb-js-{}", crate::hash::uuid()));
+        std::fs::create_dir_all(dir.join("target")).unwrap();
+        let file = dir.join("target/keep");
+        std::fs::write(&file, "keep").unwrap();
+        let made = std::process::Command::new("cmd.exe").args(["/d", "/c", "mklink", "/J", "link", "target"]).current_dir(&dir).output().unwrap();
+        assert!(made.status.success());
+        let link = dir.join("link");
+        assert!(lstat(&link).await.unwrap().is_symlink);
+        assert!(!is_own_directory(&link));
+        assert!(open_no_follow(&link).is_err());
+        rm_all(&link).await.unwrap();
+        assert!(!link.try_exists().unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep");
+        rm_all(&dir).await.unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_existing_drive_root_is_a_directory() {
+        let temp = std::env::temp_dir();
+        let root = temp.ancestors().last().unwrap();
+        assert!(root.is_absolute() && root.is_dir());
+        mkdir_all(root, None).await.unwrap();
+        assert!(stat(root).await.unwrap().is_dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn no_follow_opens_regular_files_and_refuses_file_links() {
+        let dir = std::env::temp_dir().join(format!("tb-js-{}", crate::hash::uuid()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("file");
+        let link = dir.join("link");
+        std::fs::write(&file, "ok").unwrap();
+        assert!(open_no_follow(&file).unwrap().metadata().unwrap().is_file());
+        match std::os::windows::fs::symlink_file(&file, &link) {
+            Ok(()) => assert!(open_no_follow(&link).is_err()),
+            Err(e) if e.raw_os_error() == Some(1314) => eprintln!("File symlink requires a privilege unavailable on this host"),
+            Err(e) => panic!("{e}"),
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn codes_and_messages_are_those_of_node() {

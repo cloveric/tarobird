@@ -128,7 +128,7 @@ const INVALID: &str = "invalid usage state";
 
 fn parse_usage_record(value: Value) -> Res<UsageRecord> {
     if let Some(raw) = value.get("schemaVersion") {
-        let version = raw.as_f64().filter(|v| v.fract() == 0.0 && *v >= 0.0).ok_or_else(|| JsError::new("invalid usage schema version"))?;
+        let version = raw.as_f64().filter(|v| v.fract() == 0.0 && *v >= 0.0).ok_or_else(|| JsError::new(INVALID))?;
         check_schema_compatibility(Some(version)).map_err(JsError::new)?;
     }
     validated(usage_record_schema, INVALID)(value)
@@ -439,6 +439,25 @@ mod tests {
             assert!(store.record_unmetered().await.unwrap_err().message().contains("newer"));
             assert_eq!(std::fs::read_to_string(main).unwrap(), newer.to_string());
             assert_eq!(std::fs::read_to_string(root.join("usage.last-good.json")).unwrap(), backup);
+        });
+    }
+
+    #[test]
+    fn invalid_schema_versions_restore_the_last_good_record() {
+        local(async {
+            let root = temp("usage-version");
+            let store = UsageStore::new(root.path());
+            store.record(turn(3.0, 4.0, Some(0.25))).await.unwrap();
+            let main = root.join("usage.json");
+            let backup = std::fs::read(root.join("usage.last-good.json")).unwrap();
+            let mut value: Value = serde_json::from_slice(&backup).unwrap();
+            for version in [json!(null), json!("2"), json!(false), json!(-1), json!(1.5)] {
+                value["schemaVersion"] = version;
+                assert_eq!(parse_usage_record(value.clone()).unwrap_err().message(), INVALID);
+                std::fs::write(&main, value.to_string()).unwrap();
+                assert_eq!(store.load().await.unwrap().totals.total_cost_usd, 0.25);
+                assert_eq!(std::fs::read(&main).unwrap(), backup);
+            }
         });
     }
 

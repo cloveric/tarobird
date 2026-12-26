@@ -112,7 +112,6 @@ fn slice(data: &[u8], start: usize, length: usize) -> &[u8] {
 struct Entry<'a> {
     raw_name: &'a [u8],
     extra: &'a [u8],
-    is_directory: bool,
     flags: u16,
     method: u16,
     crc: u32,
@@ -210,7 +209,6 @@ fn read_entries(data: &[u8]) -> Read<Vec<Entry<'_>>> {
         let mut entry = Entry {
             raw_name,
             extra,
-            is_directory: matches!(raw_name.last(), Some(b'/' | b'\\')),
             flags: u16_at(header, 8),
             method: u16_at(header, 10),
             crc: u32_at(header, 16),
@@ -292,6 +290,9 @@ fn locate<'a>(data: &'a [u8], entry: &Entry) -> Read<(&'a [u8], u32)> {
     let start = entry.offset + (LOCAL_HEADER + usize::from(u16_at(header, 26)) + usize::from(u16_at(header, 28))) as u64;
     let range: Option<Range<usize>> = usize::try_from(start).ok().zip(usize::try_from(start.saturating_add(entry.compressed)).ok()).map(|(from, to)| from..to);
     let Some(content) = range.and_then(|range| data.get(range)) else { return invalid("data outside the archive") };
+    if (content.is_empty() || entry.size == 0) && (entry.crc != 0 || u16_at(header, 8) != entry.method) {
+        return invalid("invalid empty entry");
+    }
     // The directory is authoritative once either header defers to a descriptor.
     let deferred = (entry.flags | u16_at(header, 6)) & DESCRIPTOR != 0;
     Ok((content, if deferred { entry.crc } else { u32_at(header, 14) }))
@@ -329,14 +330,14 @@ fn inflate(mut input: &[u8], declared: u64) -> Read<Vec<u8>> {
 
 fn content<'a>(data: &'a [u8], entry: &Entry) -> Read<Cow<'a, [u8]>> {
     let (packed, crc) = locate(data, entry)?;
-    if packed.is_empty() {
-        return Ok(Cow::Borrowed(packed));
-    }
     let bytes = match entry.method {
         0 => Cow::Borrowed(packed),
         8 => Cow::Owned(inflate(packed, entry.size)?),
         _ => return invalid("unknown compression method"),
     };
+    if bytes.len() as u64 != entry.size {
+        return invalid("unexpected size");
+    }
     if checksum(&bytes) != crc { invalid("bad checksum") } else { Ok(bytes) }
 }
 
@@ -357,9 +358,24 @@ fn extract(archive_path: &str, target_dir: &str) -> Read<()> {
         if is_unsafe(&name) {
             return Err(ArchiveErrorCode::Path.into());
         }
+        // A GB18030 trail byte can be 0x5c. Unicode Path may also replace the suffix.
+        let is_directory = name.ends_with('/');
+        // Only an original directory with nonempty metadata may skip its payload.
+        // A Unicode override that turns a file into a directory still owes the
+        // same size, decompression and checksum checks as the original file.
+        let directory_data = is_directory && entry.compressed > 0 && entry.size > 0 && entry_name(&Entry { extra: &[], ..*entry })?.ends_with(['/', '\\']);
+        if !directory_data {
+            total = total.saturating_add(entry.size);
+            if total > MAX_TOTAL {
+                return Err(ArchiveErrorCode::Limit.into());
+            }
+        }
         let destination = path::resolve(&[&root, &name]);
         let relative = path::relative(&root, &destination);
-        if relative.is_empty() && entry.is_directory {
+        if relative.is_empty() && is_directory {
+            if !directory_data {
+                content(&data, entry)?;
+            }
             continue; // ordinary ./ root marker
         }
         let outside = relative.is_empty() || relative == ".." || relative.starts_with("../") || relative.starts_with("..\\") || path::is_absolute(&relative);
@@ -368,28 +384,22 @@ fn extract(archive_path: &str, target_dir: &str) -> Read<()> {
             return Err(ArchiveErrorCode::Path.into());
         }
         let key = string::nfc(&relative).to_lowercase();
-        if destinations.get(&key).is_some_and(|was_directory| !(entry.is_directory && *was_directory)) {
+        if destinations.get(&key).is_some_and(|was_directory| !(is_directory && *was_directory)) {
             return Err(ArchiveErrorCode::Duplicate.into());
         }
-        destinations.insert(key, entry.is_directory);
-        if !entry.is_directory {
-            total = total.saturating_add(entry.size);
-        }
-        if total > MAX_TOTAL {
-            return Err(ArchiveErrorCode::Limit.into());
-        }
-        planned.push((entry, destination));
+        destinations.insert(key, is_directory);
+        planned.push((entry, destination, is_directory, directory_data));
     }
     std::fs::create_dir_all(&root)?;
-    for (entry, destination) in planned {
-        if entry.is_directory {
+    for (entry, destination, is_directory, directory_data) in planned {
+        if is_directory {
+            if !directory_data {
+                content(&data, entry)?;
+            }
             std::fs::create_dir_all(&destination)?;
             continue;
         }
         let bytes = content(&data, entry)?;
-        if bytes.len() as u64 != entry.size {
-            return invalid("unexpected size");
-        }
         std::fs::create_dir_all(path::dirname(&destination))?;
         std::fs::OpenOptions::new().write(true).create_new(true).open(&destination)?.write_all(&bytes)?;
     }
@@ -425,6 +435,121 @@ pub fn archive_read_error_message(error: &JsError, locale: &str) -> Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn archive(raw: &[u8], unicode: Option<&str>, method: u16, crc: u32, bytes: &[u8]) -> Vec<u8> {
+        let mut extra = Vec::new();
+        if let Some(name) = unicode {
+            extra.extend(0x7075u16.to_le_bytes());
+            extra.extend(((5 + name.len()) as u16).to_le_bytes());
+            extra.push(1);
+            extra.extend(checksum(raw).to_le_bytes());
+            extra.extend(name.as_bytes());
+        }
+        let mut data = vec![0; LOCAL_HEADER];
+        data[..4].copy_from_slice(&LOCAL_MARK.to_le_bytes());
+        data[8..10].copy_from_slice(&method.to_le_bytes());
+        data[14..18].copy_from_slice(&crc.to_le_bytes());
+        for offset in [18, 22] {
+            data[offset..offset + 4].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+        }
+        data[26..28].copy_from_slice(&(raw.len() as u16).to_le_bytes());
+        data.extend(raw);
+        data.extend(bytes);
+        let start = data.len();
+        let mut central = [0; CENTRAL_HEADER];
+        central[..4].copy_from_slice(&CENTRAL_MARK.to_le_bytes());
+        central[6..30].copy_from_slice(&data[4..28]);
+        central[30..32].copy_from_slice(&(extra.len() as u16).to_le_bytes());
+        data.extend(central);
+        data.extend(raw);
+        data.extend(extra);
+        let mut end = [0; END_HEADER];
+        end[..4].copy_from_slice(&END_MARK.to_le_bytes());
+        end[8] = 1;
+        end[10] = 1;
+        end[12..16].copy_from_slice(&((data.len() - start) as u32).to_le_bytes());
+        end[16..20].copy_from_slice(&(start as u32).to_le_bytes());
+        data.extend(end);
+        data
+    }
+
+    #[test]
+    fn directory_markers_follow_the_decoded_name() {
+        let (name, _, errors) = GB18030.encode("乗");
+        assert!(!errors);
+        assert_eq!(name.last(), Some(&0x5c));
+        for (raw, unicode, expected, bytes) in
+            [(name.as_ref(), None, "乗", b"file".as_slice()), (b"legacy\\", Some("资料/报告"), "资料/报告", b"data"), (b"legacy", Some("目录/"), "目录", b"")]
+        {
+            let root = crate::testing::temp("zip-name");
+            let file = root.join("test.zip");
+            std::fs::write(&file, archive(raw, unicode, 0, checksum(bytes), bytes)).unwrap();
+            assert!(extract(&file, &root.join("out")).is_ok());
+            let path = root.join(&format!("out/{expected}"));
+            if bytes.is_empty() {
+                assert!(std::path::Path::new(&path).is_dir());
+            } else {
+                assert_eq!(std::fs::read(path).unwrap(), bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn a_unicode_directory_marker_cannot_discard_an_unchecked_file() {
+        let root = crate::testing::temp("zip-unicode-directory");
+        let file = root.join("test.zip");
+        for (index, suffix) in ["/", "\\"].iter().enumerate() {
+            let name = format!("中文{suffix}");
+            let (chinese, _, _) = GB18030.encode("乗");
+            let raw = if index == 0 { b"report".as_slice() } else { chinese.as_ref() };
+            let make = |crc| archive(raw, Some(&name), 0, crc, b"data");
+            std::fs::write(&file, make(0)).unwrap();
+            assert!(matches!(extract(&file, &root.join("bad")), Err(Refusal(ArchiveErrorCode::Invalid, _))));
+            let mut oversized = make(checksum(b"data"));
+            let central = LOCAL_HEADER + raw.len() + b"data".len();
+            oversized[central + 24..central + 28].copy_from_slice(&(MAX_TOTAL as u32 + 1).to_le_bytes());
+            std::fs::write(&file, oversized).unwrap();
+            assert!(matches!(extract(&file, &root.join("large")), Err(Refusal(ArchiveErrorCode::Limit, _))));
+            std::fs::write(&file, make(checksum(b"data"))).unwrap();
+            let folder = format!("ok{index}");
+            assert!(extract(&file, &root.join(&folder)).is_ok());
+            assert!(std::path::Path::new(&root.join(&format!("{folder}/中文"))).is_dir());
+        }
+    }
+
+    #[test]
+    fn a_valid_empty_deflate_stream_can_mark_a_directory() {
+        let root = crate::testing::temp("zip-empty-stream");
+        let file = root.join("test.zip");
+        let mut bytes = archive(b"empty/", None, 8, 0, &[3, 0]);
+        let central = LOCAL_HEADER + b"empty/".len() + 2;
+        bytes[22..26].fill(0);
+        bytes[central + 24..central + 28].fill(0);
+        std::fs::write(&file, &bytes).unwrap();
+        assert!(extract(&file, &root.join("out")).is_ok());
+        assert!(std::path::Path::new(&root.join("out/empty")).is_dir());
+        bytes[14] = 1;
+        std::fs::write(&file, &bytes).unwrap();
+        assert!(matches!(extract(&file, &root.join("bad")), Err(Refusal(ArchiveErrorCode::Invalid, _))));
+    }
+
+    #[test]
+    fn empty_files_still_require_a_valid_method_stream_and_checksum() {
+        for (method, crc) in [(0, 1), (99, 0), (8, 0), (0, 0)] {
+            let root = crate::testing::temp("zip-empty");
+            let file = root.join("test.zip");
+            std::fs::write(&file, archive(b"empty", None, method, crc, b"")).unwrap();
+            let result = extract(&file, &root.join("out"));
+            if method == 0 && crc == 0 {
+                assert!(result.is_ok());
+                assert!(std::fs::read(root.join("out/empty")).unwrap().is_empty());
+            } else {
+                assert!(matches!(result, Err(Refusal(ArchiveErrorCode::Invalid, _))));
+                std::fs::write(&file, archive(b"empty/", None, method, crc, b"")).unwrap();
+                assert!(matches!(extract(&file, &root.join("dir")), Err(Refusal(ArchiveErrorCode::Invalid, _))));
+            }
+        }
+    }
 
     #[test]
     fn decodes_the_same_chinese_names() {
