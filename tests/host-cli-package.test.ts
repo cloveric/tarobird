@@ -207,3 +207,24 @@ it("remaps native worker source paths without splitting spaces or dropping targe
   const linux = botWorkerBuildPlan({ platform: "linux", arch: "arm64" });
   expect(workerRustFlags(linux, { CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "--cfg local" }).split("\x1f").slice(0, 2)).toEqual(["--cfg", "local"]);
 });
+
+it("selects Windows worker flags in the merged Cargo environment before adding static CRT and path remaps", async () => {
+  const { botWorkerBuildPlan, workerBuildEnvironment } = await import("../scripts/build-bot-worker.mjs");
+  const windows = botWorkerBuildPlan({ platform: "win32", arch: "x64" });
+  const target = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS";
+  const base = { CARGO_BUILD_RUSTFLAGS: "--cfg build", CARGO_TARGET_DIR: await fixture() };
+  const flags = (env: Record<string, string>) => {
+    const merged = workerBuildEnvironment(windows, { ...base, ...env });
+    const args = merged.CARGO_ENCODED_RUSTFLAGS.split("\x1f");
+    expect(args).toContainEqual(expect.stringMatching(/^--remap-path-prefix=.+=\/rust\/source$/));
+    return args.filter((arg: string) => !arg.startsWith("--remap-path-prefix="));
+  };
+  const crt = ["-C", "target-feature=+crt-static"];
+  const custom = { [target]: "--cfg custom_target" };
+  expect(flags(custom)).toEqual(["--cfg", "custom_target", ...crt]);
+  expect(flags({ ...custom, RUSTFLAGS: "--cfg global" })).toEqual(["--cfg", "global", ...crt]);
+  expect(flags({ ...custom, RUSTFLAGS: "--cfg global", CARGO_ENCODED_RUSTFLAGS: "--cfg\x1fencoded" })).toEqual(["--cfg", "encoded", ...crt]);
+  expect(flags({ ...custom, RUSTFLAGS: "" })).toEqual(crt);
+  expect(flags({})).toEqual(["--cfg", "build", ...crt]);
+  expect(flags({ [target]: "-C target-feature=+crt-static -C target-feature=-crt-static" })).toEqual([...crt, "-C", "target-feature=-crt-static", ...crt]);
+});

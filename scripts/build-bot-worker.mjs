@@ -30,8 +30,7 @@ export function botWorkerBuildPlan({ platform, arch, hostPlatform = process.plat
     env: platform === 'darwin'
       // Apple's strip replaces rustc's, whose string table some dyld refuse (#15).
       ? { CARGO_PROFILE_RELEASE_STRIP: 'false', MACOSX_DEPLOYMENT_TARGET: '13.0' }
-      // A fresh Windows has no Visual C++ runtime.
-      : platform === 'win32' ? { CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static' } : {},
+      : {},
   };
 }
 
@@ -41,8 +40,9 @@ export function workerRustFlags(plan, env) {
   const targetFlags = `CARGO_TARGET_${plan.triple.toUpperCase().replaceAll('-', '_')}_RUSTFLAGS`;
   const flags = env.CARGO_ENCODED_RUSTFLAGS !== undefined
     ? env.CARGO_ENCODED_RUSTFLAGS.split('\x1f').filter(Boolean)
-    : (env.RUSTFLAGS ?? env[targetFlags] ?? '').split(/\s+/).filter(Boolean);
-  if (plan.platform === 'win32' && !flags.includes('target-feature=+crt-static')) {
+    : (env.RUSTFLAGS ?? env[targetFlags] ?? env.CARGO_BUILD_RUSTFLAGS ?? '').split(/\s+/).filter(Boolean);
+  // Apply the Windows runtime requirement after selecting the caller's flags.
+  if (plan.platform === 'win32' && flags.at(-1) !== 'target-feature=+crt-static') {
     flags.push('-C', 'target-feature=+crt-static');
   }
   const roots = new Map();
@@ -62,10 +62,15 @@ export function workerRustFlags(plan, env) {
   return flags.join('\x1f');
 }
 
-export async function buildBotWorker({ platform = process.platform, arch = process.arch, output, env = process.env }) {
-  const plan = botWorkerBuildPlan({ platform, arch });
+export function workerBuildEnvironment(plan, env) {
   const buildEnv = { ...macosBuildEnvironment(root, env), ...plan.env };
   buildEnv.CARGO_ENCODED_RUSTFLAGS = workerRustFlags(plan, buildEnv);
+  return buildEnv;
+}
+
+export async function buildBotWorker({ platform = process.platform, arch = process.arch, output, env = process.env }) {
+  const plan = botWorkerBuildPlan({ platform, arch });
+  const buildEnv = workerBuildEnvironment(plan, env);
   execFileSync(env.CARGO || 'cargo', plan.args, { cwd: root, stdio: 'inherit', shell: false, env: buildEnv });
   const target = buildEnv.CARGO_TARGET_DIR ? path.resolve(root, buildEnv.CARGO_TARGET_DIR) : path.join(root, 'bot-worker/target');
   const file = path.join(output, plan.relative);
