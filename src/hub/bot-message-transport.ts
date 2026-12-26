@@ -5,7 +5,7 @@ import { botReplyProof, type SignedBotPassport } from "../client-protocol/bot-me
 import { isEdgeTlsRoute, orderedRoutes, type Route } from "../client-protocol/routes.js";
 import { networkHostRoutes, type NetworkHost } from "../client-protocol/private-network.js";
 import { parsePublicKey } from "./auth.js";
-import { acquirePeerPin, observePeerCertificate, peerTlsOptions, TlsPinMismatch, type PeerTls } from "./peer-tls.js";
+import { acquirePeerPin, observePeerCertificate, peerRouteKey, peerTlsOptions, TlsPinMismatch, type PeerTls } from "./peer-tls.js";
 import { certificateAuthority, loopback } from "./network-peer.js";
 import { HubError } from "./store.js";
 
@@ -32,6 +32,33 @@ function lostConnection(error: unknown): boolean {
   if (error instanceof HubError) return error instanceof TransportTimeout;
   return error instanceof InterruptedReply || (error instanceof Error && connectionErrors.has((error as NodeJS.ErrnoException).code ?? ""));
 }
+
+// A successful identity probe says nothing about delivery of a signed request.
+// Keep this preference local to Bot messages and always retain every candidate.
+const ROUTE_DELAY_MS = 30_000, MAX_DELAYED_ROUTES = 256;
+const delayedUntil = new Map<string, number>();
+function deferRoute(key: string): void {
+  // Reinsert so the oldest entry always expires first.
+  delayedUntil.delete(key);
+  if (delayedUntil.size >= MAX_DELAYED_ROUTES) delayedUntil.delete(delayedUntil.keys().next().value!);
+  delayedUntil.set(key, performance.now() + ROUTE_DELAY_MS);
+}
+function messageRoutes(host: NetworkHost): Route[] {
+  const routes = orderedRoutes(networkHostRoutes(host)), now = performance.now();
+  for (const [key, until] of delayedUntil) {
+    if (until > now) break;
+    delayedUntil.delete(key);
+  }
+  if (!delayedUntil.size) return routes;
+  const preferred: Route[] = [], delayed: Route[] = [];
+  for (const route of routes) {
+    try {
+      (delayedUntil.has(peerRouteKey(host.publicKey, route)) ? delayed : preferred).push(route);
+    } catch { /* Ignore malformed origins just as the probe loop would. */ }
+  }
+  return preferred.concat(delayed);
+}
+
 function exchange(route: Route, path: string, method: string, body?: Buffer, passport?: SignedBotPassport, tls: PeerTls = {}): Promise<any> {
   const base = new URL(route.url);
   if (base.protocol !== "https:" || loopback(base.hostname)) throw new HubError("network_route_must_be_remote", 400);
@@ -82,7 +109,7 @@ export async function exchangeBotMessage(host: NetworkHost, signed: SignedBotPas
   await pacePeer(host.publicKey);
   for (let attempt = 0; ; attempt++) {
     let chosen: { route: Route; proof: Awaited<ReturnType<typeof acquirePeerPin>> } | undefined;
-    for (const route of orderedRoutes(networkHostRoutes(host))) {
+    for (const route of messageRoutes(host)) {
       try {
         const proof = await acquirePeerPin(host.publicKey, route, (path, tls) => exchange(route, path, "GET", undefined, undefined, tls));
         chosen = { route, proof };
@@ -101,9 +128,9 @@ export async function exchangeBotMessage(host: NetworkHost, signed: SignedBotPas
       if (error instanceof TlsPinMismatch) {
         proof.forgetIfCurrent();
         if (proof.cached && attempt === 0) continue;
-      } else if (lostConnection(error)) {
-        // Delivery may be ambiguous. Re-probe only for a later operation.
-        proof.forgetIfCurrent();
+      } else if (lostConnection(error) && proof.forgetIfCurrent()) {
+        // The delivery is ambiguous. Only change the order for future operations.
+        deferRoute(proof.routeKey);
       }
       throw error;
     }

@@ -20,7 +20,7 @@ const pins = new Map<string, PinEntry>();
 export class TlsPinMismatch extends HubError { constructor() { super("peer_tls_identity_mismatch", 502); } }
 export type PeerTls = { pin?: string; observe?: (sha256: string) => void };
 
-const pinKey = (publicKey: string, route: Route) => `${isEdgeTlsRoute(route) ? "edge\0" : ""}${publicKey}\0${new URL(route.url).origin}`;
+export const peerRouteKey = (publicKey: string, route: Route) => `${isEdgeTlsRoute(route) ? "edge\0" : ""}${publicKey}\0${new URL(route.url).origin}`;
 const certificateSha256 = (raw: Buffer) => createHash("sha256").update(raw).digest("hex");
 
 /** Request options: runs inside the handshake, so a pin mismatch destroys the
@@ -46,7 +46,7 @@ export function observePeerCertificate(res: IncomingMessage, tls: PeerTls): HubE
   return undefined;
 }
 
-export function forgetPeerPin(publicKey: string, route: Route): void { pins.delete(pinKey(publicKey, route)); }
+export function forgetPeerPin(publicKey: string, route: Route): void { pins.delete(peerRouteKey(publicKey, route)); }
 
 /** Prove `publicKey` on this route over a fresh connection. Direct/VPS routes
  * pin the signed TLS leaf; explicit edge-TLS routes (Cloudflare) verify an
@@ -58,11 +58,11 @@ export async function peerPin(publicKey: string, route: Route, probe: Probe): Pr
 
 /** Bind invalidation to the proof actually used by this request. */
 export async function acquirePeerPin(publicKey: string, route: Route, probe: Probe) {
-  const key = pinKey(publicKey, route), now = Date.now(), cached = pins.get(key);
+  const key = peerRouteKey(publicKey, route), now = Date.now(), cached = pins.get(key);
   // Compare the proof itself: a newer proof can have the same leaf or no leaf at all.
   const use = (entry: PinEntry, cached: boolean) => ({
-    pin: entry.pin, cached,
-    forgetIfCurrent() { if (pins.get(key) === entry) pins.delete(key); },
+    routeKey: key, pin: entry.pin, cached,
+    forgetIfCurrent() { return pins.get(key) === entry && pins.delete(key); },
   });
   if (cached && cached.until > now) return use(cached, true);
   function remember(pin?: string) {
