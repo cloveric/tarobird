@@ -50,15 +50,19 @@ jobs:
         env:
           TMPDIR: /tmp/t
       - run: npm run build --prefix client
-      - run: npm run pack:standalone
+      - name: Build a local-only Host fixture (release packaging checks all five targets)
+        run: |
+          node scripts/standalone-workers.mjs
+          node scripts/build-host-launcher.mjs --output bin
+          node scripts/package-standalone.mjs --local
       - name: Verify production install excludes Feishu
         run: |
-          cp -R dist/standalone-package /tmp/tarobot-package
+          cp -R dist/standalone-local /tmp/tarobot-package
           cd /tmp/tarobot-package
           npm ci --omit=dev
           node -e 'try { require.resolve("@larksuiteoapi/node-sdk"); process.exit(1) } catch (e) { if (e.code !== "MODULE_NOT_FOUND") throw e }'
           npm start -- --help
-          node "$GITHUB_WORKSPACE/scripts/verify-standalone-package.mjs" /tmp/tarobot-package
+          node "$GITHUB_WORKSPACE/scripts/verify-standalone-package.mjs" /tmp/tarobot-package --local
   desktop-native:
     # These are isolated native fixtures, not signed production installation or
     # Windows acceptance. No credentials, certificates or user profile is used.

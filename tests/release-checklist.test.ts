@@ -57,3 +57,20 @@ describe("release checklist", () => {
     expect(packageLock.packages?.[""]?.version).toBe(packageJson.version);
   });
 });
+
+it("collects every CLI worker before packing and rechecks the renamed tarball", async () => {
+  const { targets } = await import("../scripts/verify-standalone-workers.mjs");
+  const { jobs } = parse(await readFile(".github/workflows/macos-updates.yml", "utf8"));
+  const build = jobs["cli-worker"];
+  expect(build.strategy.matrix.include.map((row: { target: string }) => row.target).sort()).toEqual(targets);
+  expect(build.steps.some((step: { run?: string }) => step.run?.includes("node scripts/standalone-workers.mjs"))).toBe(true);
+  expect(jobs.macos.needs).toContain("cli-worker");
+  const actions = jobs.macos.steps.map((step: { run?: string; uses?: string }) => step.run ?? step.uses).join("\n");
+  let offset = 0;
+  for (const command of ["actions/download-artifact", "node scripts/package-standalone.mjs", "npm ci --omit=dev --prefix dist/standalone-package",
+    "npm pack --pack-destination", "release-artifact-names.mjs --kind cli", "tar -xzf", 'verify-standalone-package.mjs "$RUNNER_TEMP/tarobot-cli-extracted/package"']) {
+    const at = actions.indexOf(command, offset);
+    expect(at, command).toBeGreaterThanOrEqual(offset);
+    offset = at + command.length;
+  }
+});

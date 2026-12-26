@@ -1,3 +1,4 @@
+import { standalonePackage, installedWorker } from "../host-cli/standalone-worker.js";
 import { DEEPSEEK_DESKTOP_SOURCE_UNAVAILABLE } from "../runtime/deepseek-config-source.js";
 import type { DeepSeekConfigSource } from "../state/deepseek-config-source.js";
 import { deepseekSourceSettings } from "../runtime/deepseek-source-settings.js";
@@ -667,7 +668,7 @@ export class BotManager {
    * keeps failing. The old process has exited and released the instance lock,
    * so the two never run for one Bot together. */
   private noteNativeExit(botId: string, child: ChildProcess, code: number | null, startError?: Error): boolean {
-    if (code === 75 || code === 0 || code === NATIVE_WORKER_LOCKED || isTransientSpawnError(startError)) return false;
+    if (standalonePackage || code === 75 || code === 0 || code === NATIVE_WORKER_LOCKED || isTransientSpawnError(startError)) return false;
     const now = Date.now(), unsupported = child.pid === undefined || code === NATIVE_WORKER_UNSUPPORTED;
     const failures = [...(this.nativeFailures.get(botId) ?? []).filter(at => at >= now - DEFAULT_UNCLEAN_BOOT_WINDOW_MS && at <= now), now];
     this.nativeFailures.set(botId, failures);
@@ -712,15 +713,27 @@ export class BotManager {
     const childEnv: NodeJS.ProcessEnv = { ...env, TAROBOT_CLI_ENTRYPOINT: this.options.entrypoint, TAROBOT_NODE_EXECUTABLE: process.execPath, TAROBOT_HOST_DIR: this.directory, TAROBOT_INSTANCE: botId, TAROBOT_STATE_DIR: stateDir };
     if (requireCliReady) childEnv.TAROBOT_REQUIRE_CLI_READY = "1";
     else delete childEnv.TAROBOT_REQUIRE_CLI_READY;
-    const nativeWorker = this.nativeWorkerFor(botId, env);
+    let nativeWorker: string | undefined;
     const program = { entrypoint: this.options.entrypoint, env: childEnv, args: ["gateway", "run", "--state-dir", stateDir, "--bot-id", botId, "--hub-url", this.instanceUrl().replace(/^http/, "ws") + "/instance"] };
     let child: ChildProcess;
     try {
+      nativeWorker = standalonePackage ? installedWorker() : this.nativeWorkerFor(botId, env);
       child = startWorker({ ...program, nativeWorker });
       if (nativeWorker) this.nativeChildren.add(child);
     } catch (error) {
       // Node throws for a damaged program or one of another processor instead
       // of reporting it as an event. Nothing was started then.
+      if (standalonePackage) {
+        // A missing/replaced executable or a synchronous spawn failure has no
+        // child to retry on exit. Leave deliveries queued for the same worker.
+        const log = new RedactedLogTail(this.logs.get(botId)?.text());
+        log.write(`Native Bot worker unavailable: ${error instanceof Error ? error.message : String(error)}\n`);
+        this.logs.set(botId, log);
+        void this.store.audit("bot.worker_error", null, { botId, reason: "standalone_worker_unavailable" }).catch(() => undefined);
+        const timer = setTimeout(() => { this.timers.delete(botId); this.launch(botId); }, 60_000);
+        timer.unref(); this.timers.set(botId, timer);
+        return;
+      }
       if (!nativeWorker) throw error;
       if (!isTransientSpawnError(error)) this.refuseNative(botId, null, "unsupported");
       child = startWorker(program);

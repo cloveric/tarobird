@@ -21,7 +21,36 @@ permissions:
 env:
   ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
 jobs:
+  cli-worker:
+    # Worker binaries come from this run and commit only. No signing secrets.
+    strategy:
+      matrix:
+        include:
+          - { runner: macos-latest, target: darwin-arm64 }
+          - { runner: macos-15-intel, target: darwin-x64 }
+          - { runner: windows-latest, target: win32-x64 }
+          - { runner: ubuntu-24.04, target: linux-x64 }
+          - { runner: ubuntu-24.04-arm, target: linux-arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bot-worker -> target
+      - name: Build and probe this runner's Rust worker
+        run: node scripts/standalone-workers.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-worker-${{ matrix.target }}
+          path: dist/standalone-workers/
+          if-no-files-found: error
   macos:
+    needs: cli-worker
     runs-on: macos-latest
     timeout-minutes: 90
     env:
@@ -89,6 +118,11 @@ jobs:
       - name: Packaged host acceptance
         if: env.MACOS_ARCH == 'arm64'
         run: client/src-tauri/host/node scripts/verify-desktop-host.mjs client/src-tauri/host
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cli-worker-*
+          merge-multiple: true
+          path: dist/standalone-workers
       - name: Pack matching standalone CLI from the same source
         env:
           APP_VERSION: ${{ steps.version.outputs.version }}
@@ -96,6 +130,7 @@ jobs:
           mkdir -p test-results/macos-extra
           mkdir -p "$RUNNER_TEMP/tarobird-cli-pack"
           cp "$TAROBOT_DESKTOP_OUTPUT"/artifacts.noindex/*.dmg test-results/macos-extra/
+          node scripts/package-standalone.mjs
           npm ci --omit=dev --prefix dist/standalone-package
           node scripts/verify-standalone-package.mjs dist/standalone-package
           cd dist/standalone-package

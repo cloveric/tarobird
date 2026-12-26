@@ -26,6 +26,69 @@ already enabled, recovery restores its login-autostart setting without starting
 it. Unknown or changed selections are left for explicit operator recovery, and
 an enable failure is reported instead of claiming that autostart was restored.
 
+## Rust Bot worker
+
+Use the new CLI for the first transition. Keep the working installation
+and the same state directory. Verify the canonical archive against
+`SHA256SUMS` from the trusted release before installing it into a fresh
+prefix. The checksum is an integrity check, not a signature. Example for
+a new, empty `CANDIDATE` directory (on Windows use `CANDIDATE/node_modules`
+instead of `CANDIDATE/lib/node_modules`):
+
+```sh
+npm install --global --prefix CANDIDATE ./tarobird-VERSION.tgz
+pkg=CANDIDATE/lib/node_modules/tarobot
+node "$pkg/bin/tarobot.mjs" update stage --from "$pkg" --state-dir STATE
+node "$pkg/bin/tarobot.mjs" update apply REVISION --dry-run --state-dir STATE
+node "$pkg/bin/tarobot.mjs" update apply REVISION --yes --wait 300 --state-dir STATE
+```
+
+With an older frozen runtime selected, the new CLI refuses a fresh start,
+restart or service install until you stage and apply the new package. Existing
+services can remain online during staging. Explicit rollback and verified
+recovery can still start the previous Host with its own worker policy.
+
+Old updaters omit `dist/native` and fail the copied CLI help probe. Stage
+freezes only the matching `dist/native/<platform>-<arch>/tarobot-worker[.exe]`
+with the paired Node. The product version, source commit, worker crate version
+and per-target SHA-256 hashes are bound to the packaged code. Staging checks
+regular files, execution permission, architecture, digest and an exact, bounded
+`--version` response before activation. Full preflight repeats under lock.
+Keep a frozen previous revision for explicit, schema-compatible rollback.
+
+Standalone and Docker ignore `TAROBOT_BOT_WORKER`, `TAROBOT_WORKER_BINARY`
+and `worker-runtime.json`. Missing or invalid workers block startup. The Hub
+retries lock contention (73), unsupported exits (78) and crashes on Rust only,
+with the existing backoff and delivery ownership rules. Repair or restage the
+trusted package. Do not delete locks, reset the state or resend pending tasks.
+
+### Windows task registration and recovery
+
+Keep both CLI prefixes and the frozen revisions. Record the working Host
+identity, revision, task path and login intent before applying an update. Use
+the same user and explicit `--state-dir STATE` on every command.
+
+- If registration fails **after selection**, the stopped service can have a
+  new `host-service.json`, `host-service/launcher.json` and task XML while
+  Task Scheduler still points to the previous launcher. A pending
+  `host-service-refresh.json` records the interrupted change. If startup
+  fails after enablement, the task can still run at login.
+- Read `status --json`, `service status --json` and `update status --json`.
+  Compare the selected revision, actual runtime ID and public key, recorded
+  service entrypoint, enabled state and Task Scheduler action. Do not start
+  a second Host, erase receipts, edit task XML, prune or replace either package.
+- Resolve the OS registration error first. Use the same candidate CLI to
+  `stop` so the manager can finish its pending transaction and disable the
+  task. Verify the task and Host are stopped and login intent is off. If
+  registration still fails or ownership differs, leave both revisions and
+  the recovery copy intact and resolve the reported conflict before continuing.
+- To restore a compatible previous selection, inspect `update rollback --dry-run`
+  then run `update rollback --yes`. Confirm the service points to the previous
+  revision, then use its retained CLI to `start` if it was previously enabled.
+  Check the actual runtime, identity and login intent again. A changed schema
+  may require the offline recovery procedure below. There is no automatic
+  downgrade after the pointer has moved.
+
 ## Package contract
 
 The input is an explicitly selected, trusted local standalone package directory,

@@ -11,6 +11,9 @@
 !deepseek-harness-plugin/LICENSE
 !deepseek-harness-plugin/package.json
 !scripts/**
+!bot-worker/Cargo.toml
+!bot-worker/Cargo.lock
+!bot-worker/crates/**
 !client/package*.json
 !client/*.ts
 !client/tsconfig.json

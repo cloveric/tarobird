@@ -199,6 +199,12 @@ state, permission checks and private-network semantics across entry points;
 hosts retain their Bots, and phones retain independent membership. Cover Codex,
 Claude, Antigravity, Kimi and DeepSeek according to each adapter's capabilities.
 
+For every Bot or Host behavior change, check the standalone CLI, frozen service
+and Docker paths alongside the desktop. Implement worker behavior once in the
+shared Rust worker. Exercise the actual packaged CLI with an isolated Bot and
+a synthetic engine, including upgrade and failure handling. Keep the desktop
+and source worker policies separate. See [the worker contract](docs/host-cli-update.md#rust-bot-worker).
+
 For a host-affecting release, build, test and publish the corresponding standalone
 CLI package from the same source revision as the App's bundled host. Record the
 App version, host/CLI version, supported protocol/schema range and artifact

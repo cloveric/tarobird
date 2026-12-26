@@ -1,3 +1,5 @@
+import { fileURLToPath } from 'node:url';
+import { verifyStandaloneWorkers } from './verify-standalone-workers.mjs';
 import { verifyCalendarClients } from './google-client.mjs';
 // Run from the source checkout against an independently installed production directory.
 import { createRequire } from 'node:module';
@@ -14,6 +16,9 @@ import { verifyWebGuideLinks } from './verify-web-guide-links.mjs';
 const root = path.resolve(process.argv[2] || 'dist/standalone-package');
 await verifyCalendarClients(root, process.argv.includes('--official') || process.env.TAROBIRD_REQUIRE_CALENDAR_CLIENTS === '1');
 await verifyHostLauncher(root);
+const local = process.argv.includes('--local');
+if (local && process.argv.includes('--official')) throw new Error('An official package must be universal');
+await verifyStandaloneWorkers(root, { local, commit: process.env.GITHUB_SHA });
 await verifyWebGuideLinks(root);
 const requirePackage = createRequire(path.join(root, 'package.json'));
 const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
@@ -96,6 +101,11 @@ try {
    if (!windows) killProbe();
   }
  }
+ // Repeat the authenticated, account-free engine fixture after restoring a
+ // saved Node preference. Check the live lock owner's executable as well.
+ const smoke = fileURLToPath(new URL('./verify-desktop-host.mjs', import.meta.url));
+ const { stdout } = await promisify(execFile)(process.execPath, [smoke, root, '--standalone'], { cwd: root, env, timeout: 120000 });
+ console.log(stdout.trim());
 } finally {
  await rm(state, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 }

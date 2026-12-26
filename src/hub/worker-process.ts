@@ -1,3 +1,4 @@
+import { standalonePackage, installedWorker } from "../host-cli/standalone-worker.js";
 import { execFile, fork, spawn, type ChildProcess } from "node:child_process";
 import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
@@ -57,8 +58,8 @@ export function findNativeWorker(entrypoint: string, env: NodeJS.ProcessEnv): st
     return file;
   } catch { return undefined; }
 }
-/** Whether this installation is meant to have a native worker. The package for
- * the command line and a checkout have none; that is no fault worth a note. */
+/** Whether this installation is meant to have a native worker. The
+ * standalone CLI requires its own verified worker. A checkout may have none. */
 export const bringsNativeWorker = (entrypoint: string, env: NodeJS.ProcessEnv): boolean =>
   Boolean(env.TAROBOT_WORKER_BINARY?.trim()) || existsSync(path.dirname(nativeWorkerPath(entrypoint, env)));
 function nativeWorkerPath(entrypoint: string, env: NodeJS.ProcessEnv): string {
@@ -145,6 +146,7 @@ export interface WorkerLaunch {
  * engines of all other Bots. */
 const ownGroup = process.platform !== "win32";
 export function startWorker({ entrypoint, nativeWorker, args, env }: WorkerLaunch): ChildProcess {
+  if (standalonePackage && nativeWorker !== installedWorker()) throw new Error("standalone_worker_required");
   // The variable tells the worker that its standard streams are the channel; a
   // worker started by hand has no parent to answer to.
   if (nativeWorker) return attachControlChannel(spawn(nativeWorker, args, { env: { ...env, TAROBOT_CONTROL_STDIO: "1" }, detached: ownGroup, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }));

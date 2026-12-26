@@ -55,7 +55,7 @@
     "verify:deepseek-plugin": "npm --prefix deepseek-harness-plugin run verify",
     "publish:deepseek-plugin": "bash scripts/publish-deepseek-harness-plugin.sh",
     "pack:standalone": "npm run build && node scripts/package-standalone.mjs",
-    "prepack": "node scripts/verify-host-launcher.mjs",
+    "prepack": "node scripts/verify-host-launcher.mjs && node scripts/verify-standalone-workers.mjs",
     "privacy:setup": "node scripts/setup-privacy-hooks.mjs",
     "privacy:staged": "node scripts/check-git-identity.mjs && node scripts/check-upload-privacy.mjs staged && node scripts/check-secrets.mjs staged",
     "privacy:test": "node --test scripts/privacy-guards.node-test.mjs scripts/check-upload-privacy.test.mjs",

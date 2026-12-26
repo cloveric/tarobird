@@ -1,16 +1,18 @@
 # Native Bot worker
 
 `tarobot-worker` is the background process of one Bot, written in Rust. It
-replaces `gateway run` of the Node.js program in the desktop packages: same
+replaces `gateway run` of the Node.js program in desktop and standalone packages: same
 start arguments, same messages to the Hub, same files on disk, same texts. It
 needs a fraction of the memory, because it does not carry a JavaScript runtime.
 
-The TypeScript under `src/` stays the reference, and stays in every package as
-the fallback. The standalone CLI package has only the Node.js worker.
+Standalone CLI, frozen service and Docker always use the same Rust worker.
+They ignore worker overrides and never retry on Node. Maintain Bot behavior
+once here. See the [standalone contract](../docs/host-cli-update.md#rust-bot-worker)
+for the package matrix, upgrade and acceptance requirements.
 
 ## Which worker runs
 
-The Hub decides at every start of a Bot (`src/hub/worker-process.ts`):
+On desktop and in an unpackaged checkout, the Hub decides at every start of a Bot (`src/hub/worker-process.ts`):
 
 1. `TAROBOT_BOT_WORKER=native` or `node` in the environment of the Hub;
 2. `worker-runtime.json` in the Hub's folder, for the host or a single Bot:
@@ -63,7 +65,8 @@ and `npm run acknowledgements:generate`.
 
 ## Changing behaviour
 
-Make the change in TypeScript and in Rust, in one pull request. Files keep their
-names (`src/state/cron-store.ts` is `crates/state/src/cron_store.rs`), so both
-versions can be read side by side. [PORTING.md](PORTING.md) has the rules and the
-vocabulary for moving code from one to the other.
+Implement Bot behavior once in Rust for the desktop and the standalone CLI.
+Check the shared Hub protocol, CLI controls and persisted data in the same
+change. Keep the existing desktop fallback and unbundled development mode
+compatible with the data they may open. [PORTING.md](PORTING.md) describes
+how to compare existing behavior during a port.

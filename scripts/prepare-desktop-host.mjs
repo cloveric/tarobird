@@ -125,10 +125,10 @@ export async function prepareDesktopHost({ platform = process.platform, arch = p
   if (plan.windows) new AdmZip(bytes).extractAllTo(cache, true);
   else execFileSync('tar', ['-xzf', archiveFile, '-C', cache]);
   const extracted = path.join(cache, plan.basename), node = path.join(extracted, plan.nodeRelativePath);
-  execFileSync(process.execPath, ['scripts/package-standalone.mjs'], { stdio: 'inherit' });
+  execFileSync(process.execPath, ['scripts/package-standalone.mjs', '--desktop'], { stdio: 'inherit' });
   const output = path.join(root, 'client/src-tauri/host');
   await rm(output, { recursive: true, force: true });
-  await cp('dist/standalone-package', output, { recursive: true });
+  await cp('dist/desktop-host-base', output, { recursive: true });
   // Use npm's JS entrypoint, including on Windows/Linux: no shell interpolation and
   // no builder-host install scripts allowed to produce the wrong native addon.
   const npm = path.join(extracted, plan.npmRelativePath);

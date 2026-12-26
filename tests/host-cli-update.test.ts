@@ -579,3 +579,35 @@ describe("frozen Node loader dependencies", () => {
     await writeFile(executable, pe("node.dll", delay)); await expect(inspectFrozenNodeDependencies(executable, "win32")).rejects.toThrow("host_update_node_external_library");
   });
 });
+
+it("rejects incomplete or redirected worker inputs without changing the selected runtime", async () => {
+  const { source, state, base } = await fixture();
+  await candidate(source);
+  const fallback = await candidate(path.join(base, "old"), "0.1.499");
+  await initialize(state);
+  const working = await stageHostUpdate(state, source);
+  await activateHostUpdate(state, working.id, { currentEntrypoint: fallback });
+  const selected = path.join(await hostRuntimeDirectory(state), "current.json");
+  const before = await readFile(selected);
+  const { current, workerFile, hash, policy, policyFile } = await import("../scripts/verify-standalone-workers.mjs");
+  const manifest = JSON.parse(await readFile(path.join(source, "package.json"), "utf8"));
+  await file(source, "standalone-graph.json", { inputs: { "src/index.ts": {}, "src/host-cli/worker-distribution.ts": {} } });
+  await expect(stageHostUpdate(state, source)).rejects.toThrow("host_update_worker_required");
+  const bad = "wrong architecture";
+  manifest.tarobirdWorker = { product: manifest.version, version: "0.1.0", targets: { [current]: hash(bad) } };
+  await file(source, "package.json", manifest);
+  await file(source, policyFile, policy(manifest.tarobirdWorker));
+  await expect(stageHostUpdate(state, source)).rejects.toThrow("ENOENT");
+  const worker = path.join(source, workerFile(current));
+  await file(source, workerFile(current), bad);
+  await fsPromises.chmod(worker, 0o755);
+  await expect(stageHostUpdate(state, source)).rejects.toThrow("standalone_worker_wrong_architecture");
+  if (process.platform !== "win32") {
+    await fsPromises.chmod(worker, 0o600);
+    await expect(stageHostUpdate(state, source)).rejects.toThrow("EACCES");
+    await rm(worker); await symlink(process.execPath, worker);
+    await expect(stageHostUpdate(state, source)).rejects.toThrow("standalone_worker_invalid_file");
+  }
+  expect(await readFile(selected)).toEqual(before);
+  expect(await readFile(path.join(state, "bots/bot_a/workspace/notes.txt"), "utf8")).toBe("keep bot context");
+}, 30000);
