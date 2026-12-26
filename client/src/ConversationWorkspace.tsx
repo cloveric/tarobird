@@ -33,6 +33,7 @@ import { runChangesSummarySchema } from "../../src/client-protocol/run-changes.j
 import { isAgentBusRecord } from "./agent-bus-record.js";
 import { messageAttention } from "./attention.js";
 import { useAvatarMotion } from "./avatar-motion.js";
+import { CommNoteFlight, useCommNote } from "./CommNoteFlight.js";
 import { BotName } from "./BotName.js";
 import type { Bot, HubConnection } from "./connection.js";
 import { DiffViewerTrigger } from "./DiffViewerTrigger.js";
@@ -176,6 +177,8 @@ export function useConversationBotComms(
   visible: boolean,
   /** Changes when a reply in this conversation has ended. */
   turn: string,
+  /** A Bot is replying here, so it may be writing to another one right now. */
+  replying = false,
 ) {
   const [data, setData] = useState<ConversationBotComms | undefined>(undefined);
   const [loading, setLoading] = useState(false);
@@ -218,7 +221,7 @@ export function useConversationBotComms(
   const inProgress = (data?.summary.active ?? 0) > 0;
   useEffect(() => {
     if (!available) return;
-    const interval = visible ? inProgress ? 6_000 : 30_000 : inProgress ? 30_000 : 0;
+    const interval = visible ? inProgress || replying ? 6_000 : 30_000 : inProgress ? 30_000 : 0;
     if (!interval) return;
     let delay = interval, stopped = false, timer: ReturnType<typeof setTimeout>;
     const tick = async () => {
@@ -227,7 +230,7 @@ export function useConversationBotComms(
     };
     timer = setTimeout(tick, delay);
     return () => { stopped = true; clearTimeout(timer); };
-  }, [available, visible, inProgress, refresh]);
+  }, [available, visible, inProgress, replying, refresh]);
 
   return { data, loading, error, refresh };
 }
@@ -621,6 +624,9 @@ export function ConversationWorkspace({
   const quotaNow = Date.now();
   const quotaAge = quotaUsage?.stale ? quotaReadingAgeLabel(quotaUsage.observedAt, quotaNow, locale) : "";
   const commItems = comms?.items ?? [];
+  // One paper note flies per message sent or answered while the rail is open; see comm-note.ts.
+  const [commNote, commNoteDone] = useCommNote(`${connection.identity.hubPublicKey}:${conversation.id}`, comms?.conversationId === conversation.id ? comms.items : undefined, animatedMotion, connState.serverTimeOffset);
+  const overviewComms = useRef<HTMLElement>(null);
 
   const resolveCommPending = useCallback((comm: BotCommItem): PendingCardResolution | undefined => {
     const msgId = comm.pendingApproval?.messageId;
@@ -930,7 +936,7 @@ export function ConversationWorkspace({
                   : item.status === "uncertain" ? "is-uncertain"
                     : "is-queued";
     return (
-      <article key={item.id} className={`workspace-comm-card${compact ? " is-compact" : ""}${needsApproval ? " is-needs-approval" : ""}`}>
+      <article key={item.id} data-comm-id={item.id} className={`workspace-comm-card${compact ? " is-compact" : ""}${needsApproval ? " is-needs-approval" : ""}${commNote?.id === item.id ? " has-note" : ""}`}>
         <div className="workspace-comm-top">
           <div className="workspace-comm-route">
             <span className="workspace-comm-bot" title={item.sourceBotName}>
@@ -1449,7 +1455,7 @@ export function ConversationWorkspace({
 
             {/* 3. Bot-to-Bot Comms (the ONE place with Bot avatars; auto-hidden in Overview when 0 items) */}
             {commItems.length > 0 && (
-              <section className="workspace-section" aria-label={t("Bot 间通信")}>
+              <section ref={overviewComms} className="workspace-section" aria-label={t("Bot 间通信")}>
                 <div className="workspace-section-header">
                   <span className="workspace-section-title">
                     <span>{t("Bot 间通信")}</span>
@@ -1471,6 +1477,7 @@ export function ConversationWorkspace({
                 <div className="workspace-list">
                   {commItems.slice(0, 2).map(item => renderCommCard(item, true))}
                 </div>
+                {commNote && <CommNoteFlight key={commNote.key} note={commNote} section={overviewComms} done={commNoteDone}/>}
               </section>
             )}
 
@@ -1561,6 +1568,7 @@ export function ConversationWorkspace({
             {commItems.length >= BOT_COMMS_LIMIT && (
               <div className="workspace-more-hint">{t("这里最多显示最近 {0} 条，更早的往来不在其中。", BOT_COMMS_LIMIT)}</div>
             )}
+            {commNote && <CommNoteFlight key={commNote.key} note={commNote} section={commSection} done={commNoteDone}/>}
           </section>
         )}
 

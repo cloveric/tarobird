@@ -882,7 +882,8 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   }, []);
   const workspaceEligible = !pane && !phone && !!current && visible && searchResults === undefined;
   const workspaceVisible = !mainPageOpen && workspaceEligible && workspaceOpen && !details && !sideVisible && !workbenchVisible && !filesVisible && !screenVisible && !terminalVisible && !pluginSideVisible;
-  const workspaceComms = useConversationBotComms(connection, selected, workspaceEligible, workspaceVisible, messagesReady ? lastBotReply : "");
+  const workspaceComms = useConversationBotComms(connection, selected, workspaceEligible, workspaceVisible, messagesReady ? lastBotReply : "",
+    messages.slice(-6).some(message => message.conversationId === selected && message.authorType === "bot" && message.status === "streaming"));
   const workspaceNeedsApproval = workspaceComms.data?.summary.needsApproval ?? 0;
   const workspaceActiveComms = workspaceComms.data?.summary.active ?? 0;
   // What the rail was put in front of, per conversation, so closing the rail shows that panel again.

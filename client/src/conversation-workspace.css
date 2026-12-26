@@ -887,6 +887,49 @@
   white-space: nowrap;
 }
 
+/* A paper note flying between the two pictures (CommNoteFlight.tsx): over the
+   section, out of its layout. While it flies the row lets the pictures bounce
+   past its edge; the names keep their own clipping. */
+.workspace-comm-note {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.workspace-comm-note > svg,
+.workspace-comm-note > i {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+.workspace-comm-note > svg {
+  width: 16px;
+  height: 16px;
+  margin: -8px 0 0 -8px;
+  overflow: visible;
+}
+
+.workspace-comm-note > i {
+  width: 4px;
+  height: 4px;
+  margin: -2px 0 0 -2px;
+  border-radius: 50%;
+  opacity: 0;
+}
+
+.workspace-comm-note > .is-trail {
+  width: 2.5px;
+  height: 2.5px;
+  margin: -1.25px 0 0 -1.25px;
+  background: #5fb2ff;
+}
+
+.workspace-comm-card.has-note :is(.workspace-comm-route, .workspace-comm-bot) {
+  overflow: visible;
+}
+
 .workspace-comm-arrow {
   color: var(--muted);
   flex: none;
