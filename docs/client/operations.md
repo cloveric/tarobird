@@ -181,21 +181,23 @@ The Host owner can connect the editable primary calendar in
 desktop client requests access to events on calendars the person owns
 (`calendar.events.owned`). The Host keeps no event copy on disk and does not pass
 these events to Bots or AI models. If the package lacks a client, install a
-configured build or follow the Host configuration steps below. The Host gives an
-existing independent configuration priority over the packaged client.
+configured build or follow the Host configuration steps below. A bundled App uses its dedicated calendar client even if a Docs client is configured.
 Google returns to a loopback listener, so the sign-in must be finished in a browser on the
 host computer; from another device the App says so instead of opening Google. Phones
-and other clients use the connected host's authorization. A sign-in made before the
-calendar existed keeps exporting documents and asks for one more consent before it
-shows events.
+and other clients use the connected host's authorization. When upgrading from a shared sign-in, connect Calendar once in the App.
+The existing Docs keychain item stays in place. Calendar credentials are
+stored by Host identity and client. Disconnecting revokes access at Google for
+the entire OAuth project for that account. Other Hosts may need to sign in again.
+Use an independent project for Docs.
 
 TaroBird's own client is for what a person does in the App. Google asks for a separate
 client for agents, so `tarobot gdocs` and Bots never use it; they need a client of the
 owner. A headless host needs one too. Enable the Google Calendar API and the Google Docs
 API in a Google Cloud project, configure its OAuth consent screen, and create a
-**Desktop app** OAuth client. This is OAuth, not a normal API key. Once configured, the
-App signs in with that client as well, and one sign-in then covers the calendar and the
-Google Docs export. TaroBird's own client does not export documents. `tarobot gdocs` remains an alias of
+**Desktop app** OAuth client. This is OAuth, not a normal API key. A build without a bundled
+client can use this client for both features. With the bundled client, new App
+sign-ins ask for calendar events only. TaroBird's own client does not export
+documents. `tarobot gdocs` remains an alias of
 `tarobot google`:
 
 ```sh
@@ -245,21 +247,21 @@ References: [Google installed-app OAuth](https://developers.google.com/identity/
 ## Workspace calendar
 
 Open **Calendar → Add calendar account** or **My calendars → Add calendar account**.
-Choose the local Host in the desktop App for private accounts. The selected Host,
+Sign in with Google on the Host computer, subscribe by URL, or skip sign-in to start a local calendar. Existing private desktop accounts are still available for management and reconnection. The selected Host,
 owner and desktop profile scope the connection. Switching to another Host hides
 those accounts. The existing TaroBird calendar still syncs between the owner's Hosts.
 
 | Source | Access and storage |
 | --- | --- |
 | TaroBird | Create, edit and delete in the owner's calendar. Included in Host backups. |
-| Host Google account | Existing primary-calendar editing and Docs consent in Settings are unchanged. |
-| Google | Desktop sign-in in the system browser. Read calendar lists and events only. |
-| Microsoft | Microsoft 365 work/school or personal Outlook.com via Microsoft Graph. Read basic calendar information only. |
-| Calendars on this Mac | macOS requires full calendar access to read. The App lists calendars, including configured Exchange and iCloud accounts, then reads events only from checked calendars. |
-| Other → Exchange Server | On macOS, enter the verified HTTPS EWS URL or origin. Uses FindFolder and FindItem with CalendarView. Requires an existing Basic challenge. NTLM, Kerberos, enterprise SSO and hybrid modern authentication aren't implemented. |
-| Other → CalDAV | On macOS, enter a verified HTTPS principal, home or calendar collection URL and username. Basic authentication with an app password is supported. Discovery follows current-user-principal and calendar-home-set on the same origin. |
-| Other → Subscribe by URL | Existing read-only ICS/webcal link on the selected Host. Anyone with the link may see the calendar. |
-| Other → Import an .ics file | One read-only snapshot in the desktop profile. Maximum 1 MB. Reimporting the same file is rejected. |
+| Host Google account | Primary-calendar editing through the Host. New packaged sign-ins only ask for events on owned calendars. |
+| Existing Google | Desktop sign-in in the system browser. Read calendar lists and events only. |
+| Existing Microsoft | Microsoft 365 work/school or personal Outlook.com via Microsoft Graph. Read basic calendar information only. |
+| Existing calendars on this Mac | macOS requires full calendar access to read. The App lists calendars, including configured Exchange and iCloud accounts, then reads events only from checked calendars. |
+| Existing Exchange Server | On macOS, enter the verified HTTPS EWS URL or origin. Uses FindFolder and FindItem with CalendarView. Requires an existing Basic challenge. NTLM, Kerberos, enterprise SSO and hybrid modern authentication aren't implemented. |
+| Existing CalDAV | On macOS, enter a verified HTTPS principal, home or calendar collection URL and username. Basic authentication with an app password is supported. Discovery follows current-user-principal and calendar-home-set on the same origin. |
+| Subscribe by URL | Existing read-only ICS/webcal link on the selected Host. Anyone with the link may see the calendar. |
+| Existing .ics imports | One read-only snapshot in the desktop profile. Maximum 1 MB. Reimporting the same file is rejected. |
 
 Use the server URL supplied by IT. Authentication is never downgraded automatically.
 Keep TLS verification enabled and use the corporate trust store or VPN where required.

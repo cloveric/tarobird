@@ -1,7 +1,7 @@
 import { useContext, useState, useSyncExternalStore } from "react";
 import googleMark from "./assets/google-g.svg";
 import type { HubConnection } from "./connection.js";
-import { googleErrorText, useGoogleAccount } from "./google-account.js";
+import { browserOnHost, googleErrorText, useGoogleAccount } from "./google-account.js";
 import { GoogleDialog } from "./GoogleConnect.js";
 import { t, useLocale } from "./i18n.js";
 import { RuntimeHostContext } from "./RuntimeHost.js";
@@ -17,6 +17,7 @@ export function GoogleSettings({ connection }: { connection: HubConnection }) {
   const [open, setOpen] = useState(false);
   const owner = state.user?.role === "owner";
   const connected = !!status && (status.calendar || status.docs);
+  const remote = !desktop.localHost && !browserOnHost(connection);
   const detail = !owner ? t("请联系主机所有者连接 Google 账号。")
     : !available ? t("请更新并连接主机后，再连接 Google 账号。")
       : !status ? error ? googleErrorText(error) : t("正在读取…")
@@ -28,7 +29,7 @@ export function GoogleSettings({ connection }: { connection: HubConnection }) {
       <div className="settings-row">
         <img src={googleMark} width={18} height={18} alt="" draggable={false}/>
         <div className="settings-row-text"><span>{status?.asksDocs || status?.docs ? t("日历和文档") : t("日历")}</span><small role="status">{detail}</small></div>
-        {owner && <button type="button" disabled={!available} onClick={() => setOpen(true)}>{connected ? t("管理") : t("连接")}</button>}
+        {owner && <button type="button" disabled={!available} onClick={() => setOpen(true)}>{connected ? t("管理") : remote ? t("登录指引") : t("连接")}</button>}
       </div>
     </div>
     {open && <GoogleDialog connection={connection} hostName={host ?? t("我的主机")} local={desktop.localHost} close={() => setOpen(false)}/>}

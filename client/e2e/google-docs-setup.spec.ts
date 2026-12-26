@@ -41,17 +41,20 @@ for (const device of ["desktop", "phone", "ios-wide", "android-wide"] as const) 
     await openSettings(page, "general");
     const panel = page.locator(".google-settings"), dialog = page.locator(".google-dialog");
     await expect(panel.getByRole("status")).toHaveText("在工作区查看和修改你的日程");
-    await panel.getByRole("button", { name: "连接", exact: true }).click();
+    await panel.getByRole("button", { name: device.endsWith("-wide") ? "登录指引" : "连接", exact: true }).click();
     // A separate Docs client remains a Host setup step. A remote App cannot finish the loopback flow.
     await expect(dialog).toContainText(device.endsWith("-wide") ? "这台电脑上登录 Google" : "这个版本没有带 Google 登录。");
     await expect(dialog.getByRole("button", { name: "用 Google 登录", exact: true })).toHaveCount(0);
-    if (device.endsWith("-wide")) await expect(dialog).not.toContainText("tarobot google configure");
+    if (device.endsWith("-wide")) {
+      await expect(dialog).toContainText("设置 → 通用 → Google 账号");
+      await expect(dialog).not.toContainText("tarobot google configure");
+    }
     else await expect(dialog).toContainText("tarobot google configure --client-file <JSON>");
     await expect(dialog.locator("ol, input")).toHaveCount(0);
     expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
     await dialog.screenshot({ path: info.outputPath(`google-account-${device}.png`) });
     await dialog.getByRole("button", { name: "关闭", exact: true }).click();
-    await expect(panel.getByRole("button", { name: "连接", exact: true })).toBeFocused();
+    await expect(panel.getByRole("button", { name: device.endsWith("-wide") ? "登录指引" : "连接", exact: true })).toBeFocused();
     // A simulated phone App has no device lock to ask when the page starts again.
     if (device.endsWith("-wide")) await page.evaluate(() => { Object.assign((window as unknown as { Capacitor: object }).Capacitor, { isNativePlatform: () => false }); });
     await page.getByLabel("语言", { exact: true }).selectOption("en");

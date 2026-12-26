@@ -20,10 +20,10 @@ export function useGoogleSignIn(connection: HubConnection, hostName: string, loc
   /** Why there is nothing to click. */
   const blocked = !available ? t("主机不在线，连上后再登录 Google。")
     : !status ? error ? googleErrorText(error) : t("正在读取…")
-      : !here ? t("请在「{0}」这台电脑上登录 Google，之后这里就能直接用。", hostName)
+      : !here ? t("请在「{0}」这台电脑上登录 Google。打开 TaroBird，进入「设置 → 通用 → Google 账号」，点「连接」或「管理」，再点「用 Google 登录」。", hostName)
         : error === "google_platform_unsupported" || !status.configured ? googleErrorText(error ?? "google_not_configured") : undefined;
   return {
-    calendar: !!status?.calendar, docs: !!status?.docs, /** Documents are part of this sign-in. */ withDocs: !!(status?.asksDocs || status?.docs), blocked, available,
+    remote: !here, calendar: !!status?.calendar, docs: !!status?.docs, /** Documents are part of this sign-in. */ withDocs: !!(status?.asksDocs || status?.docs), blocked, available,
     /** The answer of the Host is still on its way. */
     reading: available && !status && !error,
     waiting: here && !!status?.connecting, url,
@@ -37,12 +37,12 @@ export function useGoogleSignIn(connection: HubConnection, hostName: string, loc
 export type GoogleSignIn = ReturnType<typeof useGoogleSignIn>;
 
 export function GoogleButton({ google, again }: { google: GoogleSignIn; again?: boolean }) {
-  return <button type="button" className="paper-button is-ink" disabled={!!google.blocked || google.busy} onClick={google.connect}><span className="paper-logo"><GoogleMark size={18}/></span>{again ? t("重新登录 Google") : t("用 Google 登录")}</button>;
+  return <button type="button" className="paper-button is-ink" disabled={!!google.blocked || google.busy} onClick={google.connect}><span className="paper-logo"><GoogleMark size={18}/></span>{again && google.calendar ? t("重新登录 Google") : t("用 Google 登录")}</button>;
 }
 /** What Google's page will ask for and why, read before the person goes there. */
 export function GoogleNotice({ google }: { google: GoogleSignIn }) {
   const locale = useLocale(), part = locale === "zh" ? "google-zh" : locale === "ja" ? "google-ja" : "google";
-  return <p className="paper-note">{t("只读取和修改你自己日历里的日程，用来在这里显示、按你的操作更改。不存成副本，也不发给 AI 模型。")}{google.withDocs && t("导出文档时，只写入你选的那条消息。")} <a href={`https://cloveric.github.io/tarobird-site/privacy.html#${part}`} target="_blank" rel="noopener noreferrer">{t("隐私政策")}</a></p>;
+  return <p className="paper-note">{t("只读取和修改你自己日历里的日程，用来在这里显示、按你的操作更改。不存成副本，也不发给 AI 模型。")}{google.withDocs && t("导出文档时，只写入你选的那条消息。")} <a href={`https://tarobird.896686.xyz/privacy#${part}`} target="_blank" rel="noopener noreferrer">{t("隐私政策")}</a></p>;
 }
 /** Google's page is open in the browser. */
 export function GoogleWaiting({ google }: { google: GoogleSignIn }) {
@@ -58,9 +58,9 @@ export function GoogleWaiting({ google }: { google: GoogleSignIn }) {
 /** Asks before the Host forgets the sign-in, which documents may use too. */
 export function GoogleLeave({ google, close }: { google: GoogleSignIn; close: () => void }) {
   return <div className="paper-confirm" role="group" aria-label={t("断开 Google 账号？")}>
-    <p>{google.withDocs ? t("断开后，日历和文档都会停止使用这个账号。Google 里的内容不受影响。") : t("断开后，日历会停止使用这个账号。Google 里的内容不受影响。")}</p>
+    <p>{google.withDocs ? t("断开后，日历和文档都会停止使用这个账号。Google 里的内容不受影响。") : t("断开后，日历会停止使用这个账号。Google 会撤销此账号对该应用的授权，其他主机可能也要重新登录。日程会保留。")}</p>
     <div><button type="button" autoFocus disabled={google.busy} onClick={close}>{t("取消")}</button>
-      <button type="button" className="is-danger" disabled={google.busy} onClick={() => { void google.disconnect().then(close); }}>{google.busy ? t("正在断开…") : t("断开")}</button></div>
+      <button type="button" className="is-danger" disabled={google.busy} onClick={() => { void google.disconnect().then(ok => { if (ok) close(); }); }}>{google.busy ? t("正在断开…") : t("断开")}</button></div>
   </div>;
 }
 

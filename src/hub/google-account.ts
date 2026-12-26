@@ -20,7 +20,8 @@ export class HubGoogleAccount {
   private async open(): Promise<GoogleCalendar> {
     if (!this.opener) throw new HubError("google_not_configured", 503);
     const next = await this.opener(), known = this.calendar?.authorization.client, { client } = next.authorization;
-    if (!known || known.client_id !== client.client_id || known.client_secret !== client.client_secret) this.calendar = next;
+    if (!known || known.client_id !== client.client_id || known.client_secret !== client.client_secret
+      || clientScopes(known).join(" ") !== clientScopes(client).join(" ")) this.calendar = next;
     return this.calendar!;
   }
 

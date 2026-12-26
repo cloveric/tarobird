@@ -6,9 +6,9 @@ import nap from "./assets/calendar/nap.webp";
 import { addDays, addMonths, coveredDays, covers, dayOf, eventsOn, firstWeekday, isOver, marksOf, monthGrid, monthOf, sameDateIn, startOfDay, timeOf, upcoming } from "./calendar-dates.js";
 import { changeDraft, draftChanges, draftProblem, draftTime, editDraft, feedEntry, googleEntry, isReadOnly, moveDraft, newDraft, rebaseDraft, tooLong, type CalendarDraft, type CalendarEntry, type DraftFields } from "./calendar-draft.js";
 import { feedErrorText, feedName, outlookAddress, useFeedEvents, useFeedScope, type FollowedCalendar } from "./calendar-feeds.js";
-import { AddCalendar, AccountList } from "./CalendarAccounts.js";
+import { ReconnectCalendar, AccountList } from "./CalendarAccounts.js";
 import { type Account, useCalendarAccounts, calendarProblem } from "./calendar-accounts.js";
-import { FeedMark, FollowPage, MyCalendarsPage, OutlookMark } from "./CalendarPages.js";
+import { ConnectPage, FeedMark, FollowPage, MyCalendarsPage, OutlookMark } from "./CalendarPages.js";
 import { showCalendar, useCalendarWelcomed, useHiddenCalendars, welcomeCalendar } from "./calendar-visibility.js";
 import { CalendarSync, liveCalendarEvents, readCalendar, removeCalendarEvent, saveCalendarEvent, subscribeCalendarRecords } from "./calendar-store.js";
 import { errorCode, googleErrorText, useGoogleAccount } from "./google-account.js";
@@ -124,7 +124,7 @@ function SourceMark({ entry, size = 15 }: { entry: CalendarEntry; size?: number 
   return entry.feed ? <span className="paper-logo is-small" role="img" aria-label={feedName(entry.feed)} title={t("来自 {0}", feedName(entry.feed))}><FeedMark kind={entry.feed.kind} size={size}/></span> : null;
 }
 /** What stands in place of the month, and where its way back leads. */
-type PageView = "connect" | "calendars" | "other" | "link";
+type PageView = "connect" | "calendars" | "link";
 type OpenPage = { view: PageView; from?: PageView; reconnect?: Account };
 type Rows = { now: number; open: (entry: CalendarEntry) => void; /** Was saved a moment ago. */ fresh?: string };
 /** Neighbours on the same paper alternate between two shades, so that each sheet is seen on its own. */
@@ -294,7 +294,7 @@ function Failure({ code, manage, again }: { code: string; manage: () => void; ag
 function Sources({ hosts, google, feeds, manage, button, connected }: { connected: boolean; hosts: readonly CalendarHost[]; google?: CalendarHost; feeds: readonly FollowedCalendar[]; manage: () => void; button: Ref<HTMLButtonElement> }) {
   useLocale();
   const reachable = hosts.some(host => host.connection.calendarAvailable);
-  const marks = [...google || !connected ? [<GoogleMark key="google" size={16}/>] : [], ...feeds.some(feed => feed.kind === "outlook") || !connected ? [<OutlookMark key="outlook" size={17}/>] : [], ...feeds.some(feed => feed.kind === "link") ? [<FeedMark key="link" kind="link"/>] : []];
+  const marks = [...google || !connected ? [<GoogleMark key="google" size={16}/>] : [], ...feeds.some(feed => feed.kind === "outlook") ? [<OutlookMark key="outlook" size={17}/>] : [], ...feeds.some(feed => feed.kind === "link") ? [<FeedMark key="link" kind="link"/>] : []];
   return <footer className="calendar-sources paper-sheet is-paper">
     <button ref={button} type="button" onClick={manage}><span className="calendar-source-marks" aria-hidden="true">{marks}</span><span>{connected ? t("我的日历") : t("添加日历账户")}</span></button>
     <p title={formatList(hosts.map(host => host.name))}>{!reachable ? t("已保存在这台设备，连上主机后同步。") : connected ? t("TaroBird 日程存在主机上，其他日程留在原处。") : t("日程保存在你的主机上，所有设备同步。")}</p>
@@ -425,10 +425,10 @@ function ScopedCalendar({ hosts, current, refresh }: CalendarProps) {
       add={() => { accounts.clear(); setPage({ view: "connect", from: "calendars" }); }} close={leavePage}>
         <AccountList state={accounts} reconnect={item => { accounts.clear(); setPage({ view: "connect", from: "calendars", reconnect: item }); }}/>
       </MyCalendarsPage>
-      : view === "link" ? <FollowPage account={account} back={() => setPage({ view: "other", from: page?.from })} added={manage}/>
+      : view === "link" ? <FollowPage account={account} back={() => setPage(page?.from ? { view: "connect", from: page.from } : asking ? undefined : { view: "connect" })} added={manage}/>
+      : page?.reconnect ? <ReconnectCalendar account={account} state={accounts} reconnect={page.reconnect} done={manage} close={manage}/>
       : asking && !settled ? <div className="calendar-page is-waiting" aria-busy="true"/> :
-        <AddCalendar account={account} state={accounts} first={!page} other={view === "other"} reconnect={page?.reconnect}
-          follow={() => setPage({ view: "link", from: page?.from })} done={manage} close={page?.from ? manage : leavePage}/>}
+        <ConnectPage account={account} first={!page} follow={() => setPage({ view: "link", from: page?.from })} close={page?.from ? manage : leavePage}/>}
   </div>;
   return <div className="workspace-calendar paper" ref={root}>
     <section className="calendar-side" aria-label={t("月历")}>

@@ -5,7 +5,7 @@ import phoenix from "./assets/calendar/phoenix.webp";
 import { feedErrorText, feedName, followCalendar, unfollowCalendar, type FollowedCalendar } from "./calendar-feeds.js";
 import { showCalendar, useHiddenCalendars } from "./calendar-visibility.js";
 import { errorCode } from "./google-account.js";
-import { GoogleLeave, GoogleMark, GoogleWaiting, useGoogleSignIn } from "./GoogleConnect.js";
+import { GoogleButton, GoogleNotice, GoogleLeave, GoogleMark, GoogleWaiting, useGoogleSignIn } from "./GoogleConnect.js";
 import type { CalendarHost } from "./google-events.js";
 import { localeBcp47, t, useLocale } from "./i18n.js";
 
@@ -27,6 +27,31 @@ export function Page({ label, back, className, children }: { label: string; back
     onKeyDown={event => { if (back && event.key === "Escape" && !event.nativeEvent.isComposing) { event.preventDefault(); back(); } }}>{children}</section>;
 }
 export const Back = ({ back }: { back: () => void }) => <button type="button" className="paper-back" aria-label={t("返回")} title={t("返回")} onClick={back}><ArrowLeft size={18}/></button>;
+
+/** New sign-ins go through the Host's calendar authorization. Existing accounts stay manageable. */
+export function ConnectPage({ account, first, close, follow }: { account: CalendarHost; first: boolean; close: () => void; follow: () => void }) {
+  useLocale();
+  const google = useGoogleSignIn(account.connection, account.name, account.local);
+  if (google.waiting) return <Page label={t("用 Google 登录")} back={google.cancel} className="is-waiting"><GoogleWaiting google={google}/></Page>;
+  return <Page label={t("把你的日历接进来")} back={close} className="is-connect">
+    <div className="paper-sky"><img src={phoenix} alt="" draggable={false}/></div>
+    <div className="calendar-page-body">
+      <h2>{t("把你的日历接进来")}</h2>
+      {google.calendar ? <p>{t("已连接到「{0}」", account.name)}</p> : <>
+        {!google.blocked && <p>{t("登录后，就能在工作区查看和修改你的日程。")}</p>}
+        {google.error && <p className="paper-alert" role="alert">{google.error}</p>}
+      </>}
+      <div className="paper-buttons">
+        {!google.calendar && <>
+          {!google.remote && <GoogleButton google={google}/>}
+          {google.blocked ? <p role="status" className="paper-note">{google.blocked}</p> : <GoogleNotice google={google}/>}
+        </>}
+        {account.connection.calendarAvailable && <button type="button" className="paper-link" onClick={follow}>{t("订阅日历链接")}</button>}
+        <button type="button" className="paper-button is-plain" onClick={close}>{first ? t("先不接，直接记日程") : t("返回")}</button>
+      </div>
+    </div>
+  </Page>;
+}
 
 function Show({ id, name }: { id: string; name: string }) {
   const hidden = useHiddenCalendars();

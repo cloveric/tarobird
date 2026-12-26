@@ -31,11 +31,14 @@ export async function googleDocsClient(directory: string, explicit?: string): Pr
 }
 /** TaroBird's own sign-in client. Release builds put it here (scripts/build-standalone.mjs); a build without it has none. */
 const BUILT_IN = fileURLToPath(new URL("../google-client.json", import.meta.url));
-/** For what a person does in the App: the client set up on this Host, or else TaroBird's own. Google wants a separate
- * client for agents, so Bot commands stay with `googleDocsClient`. TaroBird's own asks for the calendar and nothing else. */
+/** The packaged App has a single, calendar-only identity. Docs grants are never a fallback
+ * on logout. A self-hosted build without a packaged client can still use its owner's setup. */
 export async function personalGoogleClient(directory: string, builtIn = BUILT_IN): Promise<OAuthClient> {
-  try { return await googleDocsClient(directory); }
-  catch (error) { if (googleDocsErrorCode(error) !== "google_docs_not_configured") throw error; return { ...await readClient(builtIn), scopes: [GOOGLE_SCOPES.calendar] }; }
+  try { return { ...await readClient(builtIn), scopes: [GOOGLE_SCOPES.calendar] }; }
+  catch (error) {
+    if (googleDocsErrorCode(error) !== "google_docs_not_configured") throw error;
+    return googleDocsClient(directory);
+  }
 }
 export async function configureGoogleDocs(directory: string, file: string): Promise<void> {
   const client = await readClient(path.resolve(file));

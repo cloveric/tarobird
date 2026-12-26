@@ -1,8 +1,8 @@
 import { useRef, useState, type FormEvent } from "react";
-import { CalendarDays, ChevronRight, FileUp, Link2, Server, Globe, Layers } from "lucide-react";
+import { CalendarDays, FileUp, Server, Globe } from "lucide-react";
 import { t, useLocale } from "./i18n.js";
 import { type Account, type Accounts, type Provider, calendarProblem } from "./calendar-accounts.js";
-import { GoogleButton, GoogleMark, GoogleNotice, GoogleWaiting, useGoogleSignIn } from "./GoogleConnect.js";
+import { GoogleMark } from "./GoogleConnect.js";
 import type { CalendarHost } from "./google-events.js";
 import { Back, OutlookMark, Page } from "./CalendarPages.js";
 
@@ -21,36 +21,21 @@ function Mark({ provider }: { provider: Provider }) {
     case "file": return <FileUp size={21}/>;
   }
 }
-type Choice = Provider | "other";
-type Props = { account: CalendarHost; state: Accounts; close: () => void; done: () => void;
-  follow: () => void; reconnect?: Account; other: boolean; first: boolean };
-export function AddCalendar({ account, state, close, done, follow, reconnect, other, first }: Props) {
+/** Keep previously added accounts usable without offering a second Google sign-in path. */
+export function ReconnectCalendar({ account, state, close, done, reconnect }: {
+  account: CalendarHost; state: Accounts; close: () => void; done: () => void; reconnect: Account;
+}) {
   useLocale();
-  const [view, setView] = useState<Choice | undefined>(reconnect?.provider ?? (other ? "other" : undefined));
-  const google = useGoogleSignIn(account.connection, account.name, account.local);
+  const view = reconnect.provider, heading = label(view);
   const [fileError, setFileError] = useState(false);
   const form = useRef<HTMLFormElement>(null);
-  const go = (next?: Choice) => { state.clear(); setFileError(false); setView(next); };
-  const back = () => {
-    if (state.busy) state.cancel();
-    if (reconnect || !view) close();
-    else go(["caldav","exchange","file"].includes(view) ? "other" : undefined);
-  };
-  if (google.waiting) return <Page label={t("用 Google 登录")} back={google.cancel} className="is-waiting"><GoogleWaiting google={google}/></Page>;
-  const heading = view === "other" ? t("其他日历账户") : view ? label(view) : t("添加日历账户");
-  const choice = (kind: Choice | "link", detail: string, blocked = false) =>
-    <button type="button" className="calendar-option" disabled={blocked} onClick={() => kind === "link" ? follow() : go(kind)}>
-      <span className="paper-logo">{kind === "link" ? <Link2 size={20}/> : kind === "other" ? <Layers size={20}/> : <Mark provider={kind}/>}</span>
-      <span><strong>{kind === "link" ? t("订阅日历链接") : kind === "other" ? t("其他日历账户") : label(kind)}</strong><small>{detail}</small></span>
-      {!blocked && <ChevronRight size={16} aria-hidden="true"/>}
-    </button>;
-  const unsupported = t("请在这台 Mac 的桌面端选择本地主机。");
+  const back = () => { if (state.busy) state.cancel(); close(); };
   const enterprise = view === "exchange" || view === "caldav";
   const connect = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (state.busy) return;
     const node = event.currentTarget, fields = new FormData(node);
-    const args: Record<string, unknown> = { provider: view, account: reconnect?.id };
+    const args: Record<string, unknown> = { provider: view, account: reconnect.id };
     if (enterprise) {
       Object.assign(args, { username: fields.get("username"), password: fields.get("password"), server: fields.get("server") });
       (node.elements.namedItem("password") as HTMLInputElement).value = "";
@@ -70,45 +55,26 @@ export function AddCalendar({ account, state, close, done, follow, reconnect, ot
     : view === "file" ? t("只导入一次，保留本机只读副本，不会自动更新。")
     : view === "exchange" ? t("仅用于已支持 HTTPS Basic 的自建 EWS。暂不支持 NTLM、Kerberos 或企业单点登录。")
     : t("使用支持 HTTPS Basic 的 CalDAV 服务。可使用应用专用密码。");
-  return <Page label={heading} back={first && !view ? undefined : back} className="is-calendars calendar-accounts">
-    <header>{(!first || view) && <Back back={back}/>}<h2>{heading}</h2></header>
+  return <Page label={heading} back={back} className="is-calendars calendar-accounts">
+    <header><Back back={back}/><h2>{heading}</h2></header>
     <p className="paper-note">{t("当前主机：{0}", account.name)}</p>
-    {!view ? <>
-      {choice("google", google.calendar && !state.local ? t("已连接到「{0}」", account.name) : t("Google 日历"), google.calendar && !state.local)}
-      {choice("microsoft", state.local ? "Microsoft 365 · Outlook.com" : t("请在本地主机的桌面端登录。"), !state.local)}
-      {choice("local", state.mac ? "macOS · iCloud · Exchange" : unsupported, !state.mac)}
-      {choice("other", state.mac ? "Exchange · CalDAV · ICS" : "ICS · webcal")}
-      <button type="button" className="paper-link" onClick={close}>{first ? t("先不接，直接记日程") : t("取消")}</button>
-    </> : view === "other" ? <>
-      {choice("exchange", state.mac ? t("自建服务器 · EWS") : unsupported, !state.mac)}
-      {choice("caldav", state.mac ? t("通过服务地址连接") : unsupported, !state.mac)}
-      {choice("link", "ICS · webcal", !account.connection.calendarAvailable)}
-      {choice("file", state.local ? t("一次性导入") : t("请在本地主机的桌面端导入。"), !state.local)}
-    </> : <>
-      {state.local && <p>{info}</p>}
-      {state.local && configured !== "ready" && !state.busy && <p className="paper-alert" role="alert">
-        {configured === "config" ? t("登录配置损坏。") : t("此版本缺少登录配置。")}
-        {view === "google" ? t("请安装带 Google 桌面客户端的版本，或由构建者设置 TAROBIRD_GOOGLE_CLIENT_FILE 后重新打包。") : t("请让构建者配置已注册的 TAROBIRD_MICROSOFT_CLIENT_ID 后重新打包。")}
-      </p>}
-      {state.local && configured === "ready" && <form ref={form} key={view} autoComplete="off" onSubmit={event => void connect(event)}>
-        {enterprise && <>
-          <label>{t("服务地址")}<input type="url" required name="server" readOnly={!!reconnect} defaultValue={reconnect?.server} placeholder={view === "exchange" ? "https://mail.example.com" : "https://example.com/dav/"} spellCheck={false}/></label>
-          <label>{t("账户名")}<input type="text" required name="username" readOnly={!!reconnect} defaultValue={reconnect?.username} autoCapitalize="none" spellCheck={false}/></label>
-          <label>{t("密码或应用专用密码")}<input name="password" type="password" required autoComplete="new-password"/></label>
-          <label className="calendar-consent"><input required type="checkbox"/>{t("我已向 IT 或服务商核实地址，并同意将登录信息保存在本机安全存储中。")}</label>
-        </>}
-        {view === "file" && <input aria-label={heading} type="file" name="file" required accept=".ics,text/calendar" onChange={() => setFileError(false)}/>}
-        {state.busy ? <p role="status">{t("正在连接…")}</p> :
-          <button className="paper-button is-ink" type="submit">{enterprise ? t("连接") : view === "local" ? t("选择本机日历") : view === "file" ? heading : t("使用 {0} 登录", heading)}</button>}
-        <button type="button" className="paper-link" onClick={back}>{t("取消")}</button>
-      </form>}
-      {view === "google" && !reconnect && !google.calendar && (!state.local || configured !== "ready" && !google.blocked) && <>
-        {state.local && <strong>{t("主机 Google 账户（可编辑）")}</strong>}
-        <GoogleButton google={google}/>
-        {google.blocked ? <p className="paper-note">{google.blocked}</p> : <GoogleNotice google={google}/>}
-        {google.error && <p className="paper-alert" role="alert">{google.error}</p>}
+    {state.local && <p>{info}</p>}
+    {state.local && configured !== "ready" && !state.busy && <p className="paper-alert" role="alert">
+      {configured === "config" ? t("登录配置损坏。") : t("此版本缺少登录配置。")}
+      {view === "google" ? t("请安装带 Google 桌面客户端的版本，或由构建者设置 TAROBIRD_GOOGLE_CLIENT_FILE 后重新打包。") : t("请让构建者配置已注册的 TAROBIRD_MICROSOFT_CLIENT_ID 后重新打包。")}
+    </p>}
+    {state.local && configured === "ready" && <form ref={form} key={view} autoComplete="off" onSubmit={event => void connect(event)}>
+      {enterprise && <>
+        <label>{t("服务地址")}<input type="url" required name="server" readOnly defaultValue={reconnect.server} placeholder={view === "exchange" ? "https://mail.example.com" : "https://example.com/dav/"} spellCheck={false}/></label>
+        <label>{t("账户名")}<input type="text" required name="username" readOnly defaultValue={reconnect.username} autoCapitalize="none" spellCheck={false}/></label>
+        <label>{t("密码或应用专用密码")}<input name="password" type="password" required autoComplete="new-password"/></label>
+        <label className="calendar-consent"><input required type="checkbox"/>{t("我已向 IT 或服务商核实地址，并同意将登录信息保存在本机安全存储中。")}</label>
       </>}
-    </>}
+      {view === "file" && <input aria-label={heading} type="file" name="file" required accept=".ics,text/calendar" onChange={() => setFileError(false)}/>}
+      {state.busy ? <p role="status">{t("正在连接…")}</p> :
+        <button className="paper-button is-ink" type="submit">{enterprise ? t("连接") : view === "local" ? t("选择本机日历") : view === "file" ? heading : t("使用 {0} 登录", heading)}</button>}
+      <button type="button" className="paper-link" onClick={back}>{t("取消")}</button>
+    </form>}
     {(state.error || fileError) && <p role="alert" className="paper-alert">{fileError ? calendarProblem("file") : state.error}</p>}
   </Page>;
 }

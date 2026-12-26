@@ -151,7 +151,8 @@
 .calendar-page.is-waiting > .paper-waiting { flex: 1; }
 .calendar-page-body { display: flex; flex-direction: column; gap: 14px; padding: 22px 20px 20px; }
 .calendar-page h2 { font-size: 22px; font-weight: 800; line-height: 1.3; }
-.calendar-page.is-connect .paper-sky { flex: 1 0 300px; height: auto; }
+.calendar-page.is-connect .paper-sky { flex: 1 0 clamp(114px, 29vh, 300px); height: auto; }
+.calendar-page.is-connect .paper-sky > img { max-height: clamp(84px, 22vh, 236px); object-fit: contain; }
 .calendar-page.is-connect .calendar-page-body { position: relative; margin-top: -24px; border-radius: 26px 26px 0 0; background: var(--paper); box-shadow: var(--sheet-shadow); }
 .calendar-page.is-connect .calendar-page-body > p:not(.paper-alert) { margin-top: -10px; text-wrap: balance; font-size: 14px; color: var(--paper-muted); }
 .calendar-page.is-connect .paper-buttons { margin-top: 4px; }
@@ -193,16 +194,7 @@
 /* Calendar accounts use the same paper and type as the event editor. */
 .calendar-accounts, .calendar-account { overflow-wrap: anywhere; }
 .calendar-accounts .paper-note { text-align: start; }
-.paper button.calendar-option {
-  display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center;
-  gap: 11px; text-align: start; padding: 12px; min-height: 68px; width: 100%;
-  border: 1px solid var(--paper-line); border-radius: 17px; color: var(--paper-ink); background: var(--paper-field);
-}
-.paper button.calendar-option:hover:not(:disabled) { border-color: var(--paper-link); }
-.paper button.calendar-option:disabled { color: var(--paper-muted); }
-.calendar-option .paper-logo { display: grid; place-items: center; width: 34px; height: 34px; color: #1262b2; }
-.calendar-option strong { font-size: 15px; }
-.calendar-option small, .calendar-account small { display: block; font-size: 12px; line-height: 1.45; color: var(--paper-muted); margin-top: 2px; }
+.calendar-account small { display: block; font-size: 12px; line-height: 1.45; color: var(--paper-muted); margin-top: 2px; }
 .calendar-accounts form, .calendar-account { display: flex; flex-direction: column; gap: 10px; }
 .calendar-accounts form > label { font-size: 13px; font-weight: 600; }
 .calendar-accounts form input:not([type=checkbox]) { width: 100%; min-width: 0; margin-top: 4px; }

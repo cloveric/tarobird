@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { configureGoogleDocs, googleDocsClient, personalGoogleClient } from "../src/gdocs/settings.js";
-import { openGoogleDocs, runGoogleDocsCli } from "../src/gdocs/cli.js";
+import { openGoogleCalendar, openGoogleDocs, runGoogleDocsCli } from "../src/gdocs/cli.js";
 import { SystemSecretVault } from "../src/gdocs/keychain.js";
 import { GoogleAuthorization, GOOGLE_SCOPES } from "../src/gdocs/auth.js";
 import { initializeHost } from "../src/host-cli/setup.js";
@@ -35,7 +35,7 @@ it("imports a validated private copy, retains legacy configuration, and does not
   await expect(configureGoogleDocs(root, input)).rejects.toMatchObject({ code: "google_docs_config_invalid" });
   expect(await googleDocsClient(root)).toEqual(fixture.installed);
 });
-it("signs the person in with TaroBird's own client unless this Host has one, and never lends it to commands", async () => {
+it("uses the bundled Calendar client even with a separate Docs client, preserving unbundled Host setup", async () => {
   const builtIn = path.join(root, "built-in.json");
   await expect(personalGoogleClient(root, builtIn)).rejects.toMatchObject({ code: "google_docs_not_configured" });
   await writeFile(builtIn, JSON.stringify({ installed: { client_id: "tarobird" } }));
@@ -43,10 +43,39 @@ it("signs the person in with TaroBird's own client unless this Host has one, and
   expect(await personalGoogleClient(root, builtIn)).toEqual({ client_id: "tarobird", scopes: [GOOGLE_SCOPES.calendar] });
   await expect(googleDocsClient(root)).rejects.toMatchObject({ code: "google_docs_not_configured" });
   await writeFile(path.join(root, "google-oauth-client.json"), JSON.stringify(fixture));
-  expect(await personalGoogleClient(root, builtIn)).toEqual(fixture.installed);
-  // A damaged file is named, not passed over in silence.
+  const privateClient = await googleDocsClient(root);
+  expect(privateClient).toEqual(fixture.installed);
+  await expect(personalGoogleClient(root, path.join(root, "absent.json"))).resolves.toEqual(fixture.installed);
+  const calendarOnly = { client_id: "tarobird", scopes: [GOOGLE_SCOPES.calendar] };
+  expect(await personalGoogleClient(root, builtIn)).toEqual(calendarOnly);
   await writeFile(path.join(root, "google-oauth-client.json"), "{}");
+  expect(await personalGoogleClient(root, builtIn)).toEqual(calendarOnly);
+  await expect(googleDocsClient(root)).rejects.toMatchObject({ code: "google_docs_config_invalid" });
+  await writeFile(path.join(root, "google-oauth-client.json"), JSON.stringify(fixture));
+  await writeFile(builtIn, "{}");
   await expect(personalGoogleClient(root, builtIn)).rejects.toMatchObject({ code: "google_docs_config_invalid" });
+});
+it("isolates the App slot from a private Docs grant with the same client ID, including after disconnect", async () => {
+  const builtIn = path.join(root, "built-in.json"), values = new Map<string, string>();
+  await writeFile(builtIn, JSON.stringify(fixture));
+  await configureGoogleDocs(root, builtIn);
+  const slot = (vault: SystemSecretVault) => Reflect.get(vault, "account") as string;
+  vi.spyOn(SystemSecretVault.prototype, "read").mockImplementation(async function (this: SystemSecretVault) { return values.get(slot(this)) ?? null; });
+  vi.spyOn(SystemSecretVault.prototype, "write").mockImplementation(async function (this: SystemSecretVault, data) { values.set(slot(this), data); });
+  vi.spyOn(SystemSecretVault.prototype, "remove").mockImplementation(async function (this: SystemSecretVault) { values.delete(slot(this)); });
+  const docs = (await openGoogleDocs(root)).authorization;
+  await docs.vault.write(JSON.stringify({ refreshToken: "old-docs", scopes: Object.values(GOOGLE_SCOPES) }));
+  const calendar = (await openGoogleCalendar(root, "first-host", builtIn)).authorization;
+  expect(await calendar.services()).toEqual({ calendar: false, docs: false });
+  await calendar.vault.write(JSON.stringify({ refreshToken: "calendar", scopes: [GOOGLE_SCOPES.calendar] }));
+  expect(await (await openGoogleCalendar(root, "first-host", builtIn)).authorization.authorized("calendar")).toBe(true);
+  expect(await (await openGoogleCalendar(root, "other-host", builtIn)).authorization.authorized("calendar")).toBe(false);
+  const revoke = vi.fn(async () => new Response(null, { status: 200 }));
+  await new GoogleAuthorization(calendar.client, calendar.vault, revoke).logout();
+  expect(revoke).toHaveBeenCalledOnce();
+  expect(await (await openGoogleCalendar(root, "first-host", builtIn)).authorization.authorized("calendar")).toBe(false);
+  // Local isolation only. Google may revoke other grants belonging to the same OAuth project.
+  expect(await docs.services()).toEqual({ docs: true, calendar: true });
 });
 it("the public CLI selects the current host, persists configuration, and reports authorization without cloud calls", async () => {
   await initializeHost(root, "Docs test"); vi.stubEnv("TAROBOT_HOST_DIR", root);

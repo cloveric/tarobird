@@ -212,7 +212,7 @@ test("shows and changes Google events, and stays calm when Google does not", asy
   } finally { await closeHub(f); }
 });
 
-test("offers account types, signs in on the selected Host and disconnects again", async ({ browser }) => {
+test("opens directly on Google sign-in, signs in on the selected Host and disconnects again", async ({ browser }) => {
   let google!: FakeGoogle;
   const f = await makeHub("zh", { google: dir => google = new FakeGoogle(dir) });
   google.builtIn = true; google.allDay("来自 Google", day(0));
@@ -220,13 +220,16 @@ test("offers account types, signs in on the selected Host and disconnects again"
     const { page, context, errors } = await device(browser, f, { welcome: true });
     await context.route("https://accounts.google.com/**", route => route.fulfill({ body: "Google" }));
     const consent = async (allow: boolean) => google.consent((await rail(page).getByRole("link", { name: "重新打开浏览器" }).getAttribute("href"))!, allow);
-    await expect(rail(page).getByRole("heading", { name: "添加日历账户" })).toBeVisible();
-    await rail(page).locator(".calendar-option").first().click();
+    await expect(rail(page).getByRole("heading", { name: "把你的日历接进来" })).toBeVisible();
+    await expect(rail(page).locator(".paper-sky img")).toBeVisible();
+    await expect(rail(page)).not.toContainText(/Microsoft|Exchange|CalDAV|本机日历/);
+    await expect(button(page, "用 Google 登录")).toBeEnabled();
+    await rail(page).locator(".is-connect").screenshot({ path: test.info().outputPath("welcome.png") });
     // Nothing asks for a file or a setup in Google Cloud.
     await expect(rail(page).locator("input")).toHaveCount(0);
     // What is asked for and why, before going to Google.
     await expect(rail(page)).toContainText("不存成副本，也不发给 AI 模型");
-    await expect(rail(page).getByRole("link", { name: "隐私政策" })).toHaveAttribute("href", "https://cloveric.github.io/tarobird-site/privacy.html#google-zh");
+    await expect(rail(page).getByRole("link", { name: "隐私政策" })).toHaveAttribute("href", "https://tarobird.896686.xyz/privacy#google-zh");
     await button(page, "用 Google 登录").click(); await expect(rail(page).getByRole("status")).toContainText("去浏览器点一下「允许」");
     await button(page, "取消").click(); await expect(button(page, "用 Google 登录")).toBeEnabled();
     // Going back on Google's page, then trying again.
@@ -256,7 +259,6 @@ test("in a low window every step of the sign-in starts at its top, and nothing t
     await context.route("https://accounts.google.com/**", route => route.fulfill({ body: "Google" }));
     await page.setViewportSize({ width: 1100, height: 480 });
     const top = () => rail(page).locator(".workspace-body").evaluate(body => body.scrollTop);
-    await rail(page).locator(".calendar-option").first().click();
     await expect(button(page, "用 Google 登录")).toBeInViewport(); expect(await top()).toBe(0);
     await button(page, "用 Google 登录").click();
     await expect(rail(page).getByRole("status")).toContainText("去浏览器点一下「允许」"); expect(await top()).toBe(0);
@@ -296,13 +298,11 @@ test("without Google sign-in in this version the calendar still works and says w
   try {
     expect(google.requests).toEqual([]);
     const { page } = await device(browser, f, { welcome: true });
-    await rail(page).locator(".calendar-option").first().click();
     await expect(button(page, "用 Google 登录")).toBeDisabled(); await expect(rail(page)).toContainText("这个版本没有带 Google 登录。");
-    await button(page, "返回").click();
-    await rail(page).locator(".calendar-option", { hasText: "其他日历账户" }).click();
-    await rail(page).locator(".calendar-option", { hasText: "订阅日历链接" }).click();
+    await expect(button(page, "先不接，直接记日程")).toBeVisible();
+    await button(page, "订阅日历链接").click();
     await expect(rail(page).getByLabel("日历链接", { exact: true })).toBeVisible();
-    await page.keyboard.press("Escape"); await button(page, "返回").click(); await button(page, "取消").click();
+    await page.keyboard.press("Escape"); await button(page, "先不接，直接记日程").click();
     await expect(rail(page).getByText("今天没有安排", { exact: true })).toBeVisible();
   } finally { await closeHub(f); }
 });
@@ -341,8 +341,7 @@ test("shows a company's Outlook calendar beside Google and the person's own entr
   try {
     const { page, errors } = await device(browser, f), card = (name: string) => rail(page).locator(".paper-card", { hasText: name });
     await button(page, "我的日历").click(); await button(page, "添加日历账户").click();
-    await rail(page).locator(".calendar-option", { hasText: "其他日历账户" }).click();
-    await rail(page).locator(".calendar-option", { hasText: "订阅日历链接" }).click();
+    await button(page, "订阅日历链接").click();
     const link = rail(page).getByLabel("日历链接", { exact: true }), add = rail(page).getByRole("button", { name: /^添加$|正在读取/ });
     for (const [url, message] of [["outlook", "请粘贴以 https:// 或 webcal:// 开头"], ["https://example.com/page", "不是 HTML 链接"], ["https://example.com/gone.ics", "这个链接打不开了"]] as const) { await link.fill(url); await add.click(); await expect(rail(page).getByRole("alert")).toContainText(message); await expect(link).toHaveValue(url); }
     // The link of the web page works too, because Outlook shows both side by side.
