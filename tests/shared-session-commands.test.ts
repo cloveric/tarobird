@@ -1394,6 +1394,9 @@ describe("handleLocalSessionTelegramCommand", () => {
       await sessionStore.upsert(chat(456, "ses_first"));
       expect(await run("/reset")).toEqual([]);
       await sessionStore.upsert(chat(123, "ses_third"));
+      expect(await run("/resume session ses_fourth")).toEqual([]);
+      expect(await run("/reset")).toEqual(["ses_fourth", "ses_third"]);
+      await sessionStore.upsert(chat(123, "ses_third"));
       expect(await run("/reset")).toEqual(["ses_third"]);
       expect(await run("/reset")).toEqual([]);
     } finally {
@@ -1415,6 +1418,9 @@ describe("handleLocalSessionTelegramCommand", () => {
       expect(await release("conv-2")).toEqual([]);
       expect(await release("conv-2", "conv-3")).toEqual(["ses_shared", "ses_shared"]);
       expect(await release("conv-5")).toEqual([]);
+      expect(await release("conv-4")).toEqual(["ses_d"]);
+      await chat(6, "ses_f", "ses_g");
+      expect(await release("conv-6")).toEqual(["ses_f", "ses_g"]);
       // Its record stays, so that the conversation can come back.
       expect((await sessionStore.findByConversationKey("conv-1"))?.codexSessionId).toBe("ses_a");
     } finally {

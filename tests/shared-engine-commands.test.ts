@@ -5,6 +5,7 @@ import { removeTempRoot } from "./helpers/temp-files.js";
 
 import { describe, expect, it, vi } from "vitest";
 
+import { EngineCancellationUnconfirmedError, EngineStopTooLateError, EngineTurnCancelledError } from "../src/codex/adapter.js";
 import { renderCoreUserFacingError } from "../src/core/errors.js";
 import { handleLocalEngineCoreCommand } from "../src/core/shared/engine-commands.js";
 import { parseAuditEvents } from "../src/state/audit-log.js";
@@ -37,6 +38,27 @@ describe("handleLocalEngineTelegramCommand", () => {
         });
       }
       expect(run.mock.calls.map(([input]) => input.disableRuntimeTimeout)).toEqual([true, false]);
+    } finally { await removeTempRoot(root); }
+  });
+
+  it.each(["/compact", "/context", "/ultrareview check"])("propagates stop outcomes for %s without recording success", async (command) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "engine-stop-"));
+    try {
+      for (const error of [new EngineTurnCancelledError("cancelled"), new EngineCancellationUnconfirmedError(), new EngineStopTooLateError()]) {
+        const controller = new AbortController();
+        const sendMessage = vi.fn().mockResolvedValue({ message_id: 1 });
+        await expect(handleLocalEngineCoreCommand({
+          stateDir: root, startedAt: Date.now(), locale: "en",
+          cfg: { engine: "claude" }, normalized: createNormalizedMessage(command),
+          context: { api: { sendMessage } as never, abortSignal: controller.signal },
+          bridge: { handleAuthorizedMessage: async () => {
+            if (!(error instanceof EngineTurnCancelledError)) controller.abort();
+            throw error;
+          } },
+          sessionStore: { removeByChatId: vi.fn(), clearAll: vi.fn() }, updateInstanceConfig: vi.fn(),
+        })).rejects.toBe(error);
+        expect(sendMessage).toHaveBeenCalledTimes(command === "/context" ? 0 : 1);
+      }
     } finally { await removeTempRoot(root); }
   });
 

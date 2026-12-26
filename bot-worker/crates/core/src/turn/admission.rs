@@ -4,11 +4,15 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::shared::engine_commands::is_command_stop;
+use tb_cards::turn_termination::{CoreTurnTermination, classify_core_turn_termination};
 use tb_core_api::{ActiveRun, RECEIPT_DEFERRED_ERROR, RunController, ServiceRuntime};
+use tb_delivery::errors::{ErrorPhase, render_core_user_facing_error};
 use tb_engine_api::{Engine, Locale};
 use tb_engine_kit::env::Env;
 use tb_js::{AbortController, JsError, Res, json, obj, path, time};
 use tb_locale::core_locale::resolve_core_locale;
+use tb_locale::host_t;
 use tb_media::message_normalizer::{NormalizedBridgeMessage, build_core_conversation_key};
 use tb_state::file_workflow_store::FileWorkflowStore;
 use tb_state::session_store::{ResumeState, SessionRecord, SessionStore};
@@ -285,9 +289,25 @@ async fn run_admitted(
             create_run_card: Some(hooks.create_run_card()),
         };
         // `/goal` may turn the message into the native command and go on.
-        if handle_core_simple_command(&command, &mut normalized, &command_text).await? {
-            record_outcome(&input.channel, "completed");
-            return Ok(true);
+        match handle_core_simple_command(&command, &mut normalized, &command_text).await {
+            Ok(false) => {}
+            Ok(true) => {
+                record_outcome(&input.channel, "completed");
+                return Ok(true);
+            }
+            Err(error) => {
+                let signal = command.abort_signal.as_ref();
+                if signal.is_none() || !is_command_stop(&error, signal) {
+                    return Err(error);
+                }
+                let stopped = classify_core_turn_termination(&error, signal) == CoreTurnTermination::Interrupted;
+                record_outcome(&input.channel, if stopped { "cancelled" } else { "failed" });
+                let outcome = if stopped { "interrupted" } else { "error" };
+                input.timeline(&normalized, TimelineEventType::TurnCompleted, Entry::outcome(outcome)).await;
+                let text = if stopped { host_t!(locale, "已停止。") } else { render_core_user_facing_error(&error, ErrorPhase::Engine, locale) };
+                input.reply_text(&normalized, text).await?;
+                return Ok(true);
+            }
         }
     }
     input.defer_new_input(&normalized).await?;

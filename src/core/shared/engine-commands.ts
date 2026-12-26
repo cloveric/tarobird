@@ -1,5 +1,7 @@
 import { renderAntigravityLegacyCommandUnavailable } from "../../state/approval-mode.js";
 import { classifyFailure } from "../../runtime/error-classification.js";
+import { EngineCancellationUnconfirmedError, EngineStopTooLateError } from "../../codex/adapter.js";
+import { classifyCoreTurnTermination } from "../turn-termination.js";
 import { renderCoreUserFacingError } from "../errors.js";
 import { hostT } from "../../locales/index.js";
 import type { EngineContextUsage, EngineStreamEvent } from "../../codex/adapter.js";
@@ -14,6 +16,12 @@ import type { CommandMessage } from "../../runtime/command-message.js";
 import type { InstanceEngine } from "../../state/instance-config.js";
 
 const ENGINE_CHOICES: InstanceEngine[] = ["claude", "codex", "kimi", "deepseek", "antigravity", "pi", "omp", "opencode"];
+
+// The run slot must settle a stop before the command records success.
+export function isCommandStop(error: unknown, signal?: AbortSignal): boolean {
+  return signal?.aborted === true || error instanceof EngineCancellationUnconfirmedError || error instanceof EngineStopTooLateError
+    || classifyCoreTurnTermination(error, signal).kind === "interrupted";
+}
 
 function isCompactCommand(text: string): boolean {
   return /^\/compact(?:@\w+)?(?:\s|$)/i.test(text.trim());
@@ -184,7 +192,7 @@ export async function handleLocalEngineCoreCommand(input: {
         abortSignal: context.abortSignal,
       })).text;
     } catch (error) {
-      if (context.abortSignal?.aborted) throw error;
+      if (isCommandStop(error, context.abortSignal)) throw error;
       answer = renderCoreUserFacingError(error, "engine", locale);
     }
     for (const chunk of commandReplyChunks(context, answer)) await context.api.sendMessage(normalized.chatId, chunk);
@@ -329,6 +337,7 @@ export async function handleLocalEngineCoreCommand(input: {
         await context.api.sendMessage(normalized.chatId, chunk);
       }
     } catch (error) {
+      if (isCommandStop(error, context.abortSignal)) throw error;
       // Do NOT reset the session on a compact failure. Compaction is NOT the
       // same as a reset: it would have kept the conversation (summarized), while
       // a reset throws it away. Silently resetting here destroyed the very

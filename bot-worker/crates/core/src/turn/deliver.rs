@@ -79,10 +79,19 @@ impl EngineTurn {
         });
         let shown = match &self.run_card {
             None => None,
-            Some(run_card) if post_turn_delivery => Some(run_card.begin_delivery(&card_text).await?),
+            Some(run_card) if post_turn_delivery => Some(run_card.begin_delivery(&card_text).await),
             Some(run_card) => {
                 let options = FinishOptions { goal_turn_ended, file_message_ids: Some(self.confirmed_file_ids().unwrap_or_default()) };
-                Some(run_card.finish(&card_text, options).await?)
+                Some(run_card.finish(&card_text, options).await)
+            }
+        };
+        let shown = match shown.transpose() {
+            Ok(shown) => shown,
+            Err(card_error) => {
+                // Keep the slot until the write finishes. Preserve the original
+                // delivery error if the write also fails.
+                let _ = usage_recorded.await;
+                return Err(card_error);
             }
         };
         progress.run_card_finished.set(self.run_card.is_some() && !post_turn_delivery);

@@ -249,6 +249,11 @@ interface LocalSessionCommandInput {
   }) => Promise<void>;
 }
 
+function sessionIds(record: { codexSessionId: string; suspendedPrevious?: { sessionId: string | null } }): string[] {
+  const previous = record.suspendedPrevious?.sessionId;
+  return previous && previous !== record.codexSessionId ? [record.codexSessionId, previous] : [record.codexSessionId];
+}
+
 export async function handleLocalSessionCoreCommand(input: LocalSessionCommandInput): Promise<boolean> {
   // omp has /new and /clear only in its terminal. As a message they would reach the model, which then claims to have done it.
   if (input.cfg.engine === "omp" && /^\/(?:new|clear)$/i.test(input.normalized.text.trim())) {
@@ -257,11 +262,14 @@ export async function handleLocalSessionCoreCommand(input: LocalSessionCommandIn
   if (!/^\/(?:reset|resume|detach)(?:@\w+)?(?:\s|$)/i.test(input.normalized.text.trim())) return false;
   const namespace = await sessionLockNamespace(path.join(input.stateDir, "session.json"));
   return await withBridgeTurnLock(bridgeConversationLockId(input.normalized, namespace), async () => {
-    const before = input.releaseSession && (await findSessionForConversation(input.sessionStore, input.normalized)).record?.codexSessionId;
+    const before = input.releaseSession && (await findSessionForConversation(input.sessionStore, input.normalized)).record;
     const handled = await handleLocalSessionCommandUnlocked(input);
     if (before) {
       const { state, warning } = await input.sessionStore.inspect();
-      if (state && !warning && !state.chats.some((record) => record.codexSessionId === before || record.suspendedPrevious?.sessionId === before)) input.releaseSession!(before);
+      if (state && !warning) {
+        const used = new Set(state.chats.flatMap(sessionIds));
+        for (const id of sessionIds(before)) if (id && !used.has(id)) input.releaseSession!(id);
+      }
     }
     return handled;
   });
@@ -273,8 +281,8 @@ export async function releaseConversationSessions(sessionStore: SessionStore, co
   const { state, warning } = await sessionStore.inspect();
   if (warning) return;
   const isAway = (record: SessionRecord) => record.conversationKey !== undefined && conversationKeys.includes(record.conversationKey);
-  const used = new Set(state.chats.filter((record) => !isAway(record)).flatMap((record) => [record.codexSessionId, record.suspendedPrevious?.sessionId]));
-  for (const { codexSessionId } of state.chats.filter(isAway)) if (!used.has(codexSessionId)) releaseSession(codexSessionId);
+  const used = new Set(state.chats.filter((record) => !isAway(record)).flatMap(sessionIds));
+  for (const id of state.chats.filter(isAway).flatMap(sessionIds)) if (id && !used.has(id)) releaseSession(id);
 }
 
 async function handleLocalSessionCommandUnlocked(input: LocalSessionCommandInput): Promise<boolean> {

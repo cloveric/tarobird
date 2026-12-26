@@ -215,6 +215,33 @@ fn an_answer_that_was_shown_stays_delivered_when_bookkeeping_fails() {
 }
 
 #[test]
+fn a_failed_card_still_waits_for_the_pending_write() {
+    local(async {
+        let bot = Bot::codex();
+        bot.card.finish_fails.set(true);
+        bot.answer(|_| async { Ok(metered("answer", json!({ "inputTokens": 11, "outputTokens": 7 }))) });
+        let release = Deferred::<()>::new();
+        let held = release.promise();
+        let lock = with_file_mutex(&bot.dir.path("usage.json"), move || held, FileMutexOptions::default());
+        let turn = async {
+            bot.ask("hello").await;
+            assert!(release.is_settled(), "the conversation was released before the write");
+        };
+        let unlock = async {
+            while !bot.card.calls().iter().any(|call| call == "done: answer") {
+                settle().await;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(bot.runtime.active_runs.get(KEY).is_some());
+            release.resolve(());
+        };
+        let (held, _, _) = tokio::join!(lock, turn, unlock);
+        held.unwrap();
+        assert_eq!(bot.usage().await.request_count, 1.0);
+    });
+}
+
+#[test]
 fn a_card_that_cannot_be_finished_reports_the_failure() {
     local(async {
         let bot = Bot::codex();

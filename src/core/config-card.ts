@@ -151,7 +151,7 @@ export async function renderCoreConfigCard(input: CoreConfigCardContext): Promis
       button(optionLabel(labels.fastOff, !fastOn, labels), "fast", "off", input, !fastOn ? "primary" : "default"),
     ])] : []),
     section(labels.approvalSection, [
-      ...(cfg.engine === "pi" || cfg.engine === "omp" || cfg.engine === "opencode" ? [] : [button(optionLabel(labels.yoloOn, resolvedApprovalMode === "full-auto", labels), "yolo", "on", input, resolvedApprovalMode === "full-auto" ? "primary" : "default")]),
+      ...(cfg.engine === "pi" || cfg.engine === "omp" || cfg.engine === "opencode" || cfg.engine === "custom-acp" ? [] : [button(optionLabel(labels.yoloOn, resolvedApprovalMode === "full-auto", labels), "yolo", "on", input, resolvedApprovalMode === "full-auto" ? "primary" : "default")]),
       button(optionLabel(labels.yoloOff, resolvedApprovalMode === "normal", labels), "yolo", "off", input, resolvedApprovalMode === "normal" ? "primary" : "default"),
       button(optionLabel(labels.yoloUnsafe, resolvedApprovalMode === "bypass", labels), "yolo", "unsafe", input, resolvedApprovalMode === "bypass" ? "danger" : "default"),
     ]),
@@ -393,6 +393,7 @@ async function applyYoloAction(stateDir: string, value: string | undefined, loca
     const currentEngine = (await loadInstanceConfig(stateDir)).engine;
     if (currentEngine === "pi") return hostT(locale, "Pi 不提供带沙箱的 full-auto，权限未更改；请选择普通审批或 unsafe bypass。");
     if (currentEngine === "omp") return hostT(locale, "omp 不提供带沙箱的 full-auto，权限未更改；请选择普通审批或 unsafe bypass。");
+    if (currentEngine === "custom-acp") return hostT(locale, "自定义 ACP Agent 不提供带沙箱的 full-auto，权限未更改。逐项确认请用 /yolo off；自动同意工具请求请用 /yolo unsafe，这不会提供 OS 沙箱。");
     if (currentEngine === "opencode") return hostT(locale, "OpenCode 不提供带沙箱的 full-auto，权限未更改；请选择普通审批或 unsafe bypass。");
     await updateInstanceApprovalMode(stateDir, "full-auto");
     return hostT(locale, "YOLO/full-auto 已开启。");
@@ -564,7 +565,7 @@ function configFormSection(
       ["off", hostT(locale, "Fast 关")],
     ]),
     selectStatic("yolo", yoloValue, [
-      ...(cfg.engine === "pi" || cfg.engine === "omp" || cfg.engine === "opencode" ? [] : [["on", hostT(locale, "YOLO 开")] as [string, string]]),
+      ...(cfg.engine === "pi" || cfg.engine === "omp" || cfg.engine === "opencode" || cfg.engine === "custom-acp" ? [] : [["on", hostT(locale, "YOLO 开")] as [string, string]]),
       ["off", hostT(locale, "YOLO 关")],
       ["unsafe", "Unsafe bypass"],
     ]),

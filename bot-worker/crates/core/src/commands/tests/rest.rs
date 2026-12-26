@@ -56,7 +56,8 @@ fn conversations_that_were_put_away_release_sessions_no_other_one_uses() {
             chat(2, "ses_shared", none.clone()),
             chat(3, "ses_shared", none.clone()),
             chat(4, "ses_d", json!("ses_e")),
-            chat(5, "ses_e", none)
+            chat(5, "ses_e", none),
+            chat(6, "ses_f", json!("ses_g"))
         ]);
         let file = state.join("session.json");
         std::fs::write(&file, json::stringify(&json!({ "chats": chats }))).unwrap();
@@ -70,8 +71,10 @@ fn conversations_that_were_put_away_release_sessions_no_other_one_uses() {
         assert!(release(&["conv-2"]).await.is_empty());
         assert_eq!(release(&["conv-2", "conv-3"]).await, ["ses_shared", "ses_shared"]);
         assert!(release(&["conv-5"]).await.is_empty());
+        assert_eq!(release(&["conv-4"]).await, ["ses_d"]);
+        assert_eq!(release(&["conv-6"]).await, ["ses_f", "ses_g"]);
         // Its record stays, so that the conversation can come back.
-        assert_eq!(sessions.inspect().await.unwrap().state.chats.len(), 5);
+        assert_eq!(sessions.inspect().await.unwrap().state.chats.len(), 6);
     });
 }
 
