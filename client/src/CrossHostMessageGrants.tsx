@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ArrowUpRight, Check, RefreshCw, Search, ShieldCheck } from "lucide-react";
 import { idSchema } from "../../src/client-protocol/index.js";
-import { crossHostMessageGrantsSnapshotSchema, type CrossHostMessageGrantsSnapshot, type CrossHostMessageGrantsCommand } from "../../src/client-protocol/bot-message-grants.js";
+import type { CrossHostMessageGrantsSnapshot, CrossHostMessageGrantsCommand } from "../../src/client-protocol/bot-message-grants.js";
 import type { HubConnection } from "./connection.js";
 import { Avatar } from "./Avatar.js";
 import { BotMessageHostsContext, botMessageHostId, isInternalMessageSource, messageSourceBots } from "./bot-message-hosts.js";
@@ -9,12 +9,13 @@ import { applyCrossHostGrantPageSelection, CROSS_HOST_GRANT_PAGE_LIMIT, summariz
 import { HubHttpError } from "./http-error.js";
 import { t } from "./i18n.js";
 import { CrossHostPairGrant } from "./CrossHostPairGrant.js";
-import { crossHostGrantsRoute as route } from "./cross-host-pair-grants.js";
+
 type Edge = { sourceHost: string; sourceBot: string; targetBot: string };
 const same = (a: Edge, b: Edge) => a.sourceHost === b.sourceHost && a.sourceBot === b.sourceBot && a.targetBot === b.targetBot;
 const allowed = (view: CrossHostMessageGrantsSnapshot, edge: Edge) => view.grants.some(grant => same(grant, edge));
 function errorText(error: unknown): string {
   if (error instanceof HubHttpError) {
+    if (error.code === "message_grants_read_timeout") return t("读取消息授权超时。");
     if (["device_action_expired", "device_action_invalid"].includes(error.code)) return t("设备验证已失效，请重新载入后重试。");
     if (["bot_message_peer_revoked", "network_not_joined", "network_host_removed", "bot_message_host_not_found"].includes(error.code)) return t("授权、Bot 或网络状态已变化，请重新载入后核对。");
     if (error.status === 404 && error.code === "not_found") return t("请更新接收主机后使用跨主机消息授权。");
@@ -80,10 +81,9 @@ export function CrossHostMessageGrants({ connection, initialBotId, active, onlin
     manualRead.current = explicit;
     reading.current = true; const epoch = ++generation.current;
     const controller = new AbortController(); request.current?.abort(); request.current = controller;
-    const timeout = setTimeout(() => controller.abort(), 15_000);
     if (explicit) { setChecking(true); focusBefore.current = document.activeElement; focusAfter.current = true; }
     try {
-      const fresh = crossHostMessageGrantsSnapshotSchema.parse(await connection.http(route, { signal: controller.signal }));
+      const fresh = await connection.readCrossHostMessageGrants(controller.signal);
       if (!mounted.current || generation.current !== epoch) return;
       setPairSnapshot(fresh);
       if (discard) { failedWrite.current = false; unknownWrite.current = false; setError(""); adopt(fresh); setNotice(t("已重新载入主机当前权限。")); }
@@ -101,17 +101,22 @@ export function CrossHostMessageGrants({ connection, initialBotId, active, onlin
         if (!unknownWrite.current) { setError(errorText(failure)); setNotice(""); }
       }
     } finally {
-      clearTimeout(timeout);
       if (generation.current === epoch) { reading.current = false; manualRead.current = false; if (mounted.current) setChecking(false); }
     }
   }, [adopt, connection, online]);
-  useEffect(() => {
-    if (!active || !online) return;
+  useLayoutEffect(() => {
+    if (!active || !online) { setChecking(false); return; }
     void refresh();
     const visible = () => { if (document.visibilityState === "visible") void refresh(); };
     const timer = setInterval(visible, 5_000);
     window.addEventListener("focus", visible); document.addEventListener("visibilitychange", visible);
-    return () => { clearInterval(timer); window.removeEventListener("focus", visible); document.removeEventListener("visibilitychange", visible); };
+    return () => {
+      clearInterval(timer); window.removeEventListener("focus", visible); document.removeEventListener("visibilitychange", visible);
+      // Re-entering the page must start a new read even if the old one never settles.
+      // Keep the write's generation so its catch can report an unconfirmed save.
+      if (reading.current) { generation.current++; reading.current = false; manualRead.current = false; }
+      request.current?.abort();
+    };
   }, [active, online, refresh]);
 
   const label = (items: { id: string; name: string }[], id: string) => {
@@ -213,8 +218,9 @@ export function CrossHostMessageGrants({ connection, initialBotId, active, onlin
     let submitted = false, confirmed = false;
     try {
       await connection.saveCrossHostMessageGrants(command, controller.signal, () => { submitted = true; }); confirmed = true;
-      const fresh = crossHostMessageGrantsSnapshotSchema.parse(await connection.http(route, { signal: controller.signal }));
+      const fresh = await connection.readCrossHostMessageGrants(controller.signal);
       if (!mounted.current || generation.current !== epoch) return;
+      if (controller.signal.aborted) throw new Error("grants_read_cancelled");
       setPairSnapshot(fresh);
       // Every change in the batch must read back as written; a partial result is not a save.
       const verified = command.changes.every(change => allowed(fresh, { sourceHost: command.sourceHost, sourceBot: command.sourceBot, targetBot: change.targetBot }) === change.allowed

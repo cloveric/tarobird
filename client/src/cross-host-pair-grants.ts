@@ -1,10 +1,9 @@
-import { consentsToBotPair, crossHostMessageGrantsSnapshotSchema, type CrossHostMessageGrantsSnapshot } from "../../src/client-protocol/bot-message-grants.js";
+import { consentsToBotPair, type CrossHostMessageGrantsSnapshot } from "../../src/client-protocol/bot-message-grants.js";
 import { botMessageHostId } from "./bot-message-hosts.js";
 import type { HubConnection } from "./connection.js";
 import { HubHttpError } from "./http-error.js";
 
-export const crossHostGrantsRoute = "/api/bot-messages/cross-host-grants";
-type PairConnection = Pick<HubConnection, "identity" | "state" | "isReadOnly" | "http" | "saveCrossHostPairGrant">;
+type PairConnection = Pick<HubConnection, "identity" | "state" | "isReadOnly" | "readCrossHostMessageGrants" | "saveCrossHostPairGrant">;
 export type PairReceiver = {
   connection?: PairConnection;
   receiverId: string;
@@ -40,9 +39,7 @@ export async function readPairDirection(receiver: PairReceiver, signal: AbortSig
   const status = pairConnectionStatus(receiver);
   if (status) return { status };
   try {
-    const snapshot = crossHostMessageGrantsSnapshotSchema.parse(await receiver.connection!.http(crossHostGrantsRoute, {
-      signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
-    }));
+    const snapshot = await receiver.connection!.readCrossHostMessageGrants(signal);
     return pairDirectionFromSnapshot(receiver, snapshot);
   } catch (failure) {
     if (failure instanceof HubHttpError) {
