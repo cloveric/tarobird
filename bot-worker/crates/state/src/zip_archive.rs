@@ -191,6 +191,9 @@ fn read_entries(data: &[u8]) -> Read<Vec<Entry<'_>>> {
     let (count, start) = find_directory(data)?;
     let room = usize::try_from(start).ok().and_then(|start| data.len().checked_sub(start));
     let Some(room) = room.filter(|room| count <= (room / CENTRAL_HEADER) as u64) else { return invalid("too many entries") };
+    if count > MAX_ENTRIES as u64 {
+        return Err(ArchiveErrorCode::Limit.into());
+    }
     let mut at = data.len() - room;
     let mut entries = Vec::new();
     let mut names = HashSet::new();
@@ -296,26 +299,31 @@ fn locate<'a>(data: &'a [u8], entry: &Entry) -> Read<(&'a [u8], u32)> {
 
 /// Refuses to produce more than the declared size.
 fn inflate(mut input: &[u8], declared: u64) -> Read<Vec<u8>> {
-    let most = usize::try_from(declared.max(1)).unwrap_or(usize::MAX);
+    let most = usize::try_from(declared).map_err(|_| ArchiveErrorCode::Limit)?;
     let mut output = Vec::with_capacity(most.min(64 * 1024));
+    let mut buffer = [0u8; 32 * 1024];
     let mut stream = Decompress::new(false);
     loop {
-        let (consumed, produced) = (stream.total_in(), output.len());
-        let status =
-            stream.decompress_vec(input, &mut output, FlushDecompress::Finish).map_err(|error| Refusal(ArchiveErrorCode::Invalid, Some(error.to_string())))?;
-        input = &input[(stream.total_in() - consumed) as usize..];
-        if output.len() > most {
+        // Finish assumes the whole output fits in the first supplied buffer.
+        // Stream instead, allowing one extra byte to detect a wrong size.
+        let (consumed, produced) = (stream.total_in(), stream.total_out());
+        let room = (most - output.len()).saturating_add(1).min(buffer.len());
+        let status = stream
+            .decompress(input, &mut buffer[..room], FlushDecompress::None)
+            .map_err(|error| Refusal(ArchiveErrorCode::Invalid, Some(error.to_string())))?;
+        let read = (stream.total_in() - consumed) as usize;
+        let written = (stream.total_out() - produced) as usize;
+        if written > most - output.len() {
             return invalid("more data than declared");
         }
+        output.extend_from_slice(&buffer[..written]);
         if status == Status::StreamEnd {
             return Ok(output);
         }
-        if output.len() < output.capacity() && output.len() == produced && stream.total_in() == consumed {
+        if read == 0 && written == 0 {
             return invalid("unexpected end of data");
         }
-        if output.len() == output.capacity() {
-            output.reserve(output.len().max(64 * 1024));
-        }
+        input = &input[read..];
     }
 }
 
@@ -335,9 +343,6 @@ fn content<'a>(data: &'a [u8], entry: &Entry) -> Read<Cow<'a, [u8]>> {
 fn extract(archive_path: &str, target_dir: &str) -> Read<()> {
     let data = std::fs::read(archive_path)?;
     let entries = read_entries(&data)?;
-    if entries.len() > MAX_ENTRIES {
-        return Err(ArchiveErrorCode::Limit.into());
-    }
     let root = path::resolve(&[target_dir]);
     let mut destinations: HashMap<String, bool> = HashMap::new();
     let mut planned = Vec::new();
@@ -443,6 +448,17 @@ mod tests {
     }
 
     #[test]
+    fn a_deflated_file_larger_than_the_initial_buffer_is_complete() {
+        let text = "line of ordinary text\n".repeat(10_000);
+        let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(text.as_bytes()).unwrap();
+        let packed = encoder.finish().unwrap();
+        let Ok(result) = inflate(&packed, text.len() as u64) else { panic!("valid DEFLATE stream refused") };
+        assert_eq!(result.len(), text.len());
+        assert_eq!(result, text.as_bytes());
+    }
+
+    #[test]
     fn refuses_more_entries_than_the_limit() {
         let mut data = Vec::new();
         for index in 0..=MAX_ENTRIES {
@@ -457,6 +473,7 @@ mod tests {
         end[..4].copy_from_slice(&END_MARK.to_le_bytes());
         end[8..10].copy_from_slice(&(MAX_ENTRIES as u16 + 1).to_le_bytes());
         data.extend(end);
+        assert!(matches!(read_entries(&data), Err(Refusal(ArchiveErrorCode::Limit, _))));
         let root = crate::testing::temp("zip-limit");
         let archive = root.join("a.zip");
         std::fs::write(&archive, data).unwrap();

@@ -217,7 +217,7 @@ pub async fn resolve_core_delivery_roots(input: &CoreDeliveryPreflightInput, env
     }
     let pinned = join_all(input.group_workspaces.iter().map(|root| async move { pinned_folder_problem(root).await.is_none().then(|| root.clone()) }));
     candidates.extend(pinned.await.into_iter().flatten());
-    candidates.extend(join_all(input.explicit_allowed_roots.iter().map(|root| resolve_root(root))).await);
+    candidates.extend(join_all(input.explicit_allowed_roots.iter().filter(|root| !trim(root).is_empty()).map(|root| resolve_root(root))).await);
     if state_dir.is_some() {
         candidates.extend(codex_generated_images_root(env).await);
     }
@@ -291,7 +291,8 @@ pub async fn preflight_core_delivery_path_up_to(
     if is_credential_style_path(candidate) || is_credential_style_path(&real) {
         return Err(reject(Reason::CredentialsFile, Some(&real), None));
     }
-    let within = |root: &String| real == *root || real.strip_prefix(root.as_str()).is_some_and(|rest| rest.starts_with(tb_js::path::SEP));
+    let within =
+        |root: &String| !trim(root).is_empty() && (real == *root || real.strip_prefix(root.as_str()).is_some_and(|rest| rest.starts_with(tb_js::path::SEP)));
     if !(roots.allow_any_absolute_path && is_absolute(candidate)) && !roots.allowed_roots.iter().any(within) {
         return Err(reject(Reason::OutsideWorkspace, Some(&real), None));
     }

@@ -56,7 +56,11 @@ impl Names {
         let pattern = re!(
             "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32,}|(?<=attachment-\\d+-)[0-9a-f]{12}|(?<=tarobird-answer-)\\w+|\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z|\\b1\\d{12}\\b"
         );
-        let time = |text: &str| tb_js::time::parse(text).or_else(|| (text.len() == 13).then(|| text.parse().ok()).flatten());
+        let time = |text: &str| match text.len() {
+            13 => text.parse::<i64>().ok(),
+            24 if text.ends_with('Z') => tb_js::time::parse(text),
+            _ => None,
+        };
         let split = |text: &str| {
             let (mut rest, mut names, mut end) = (String::new(), Vec::new(), 0);
             for found in pattern.find_iter(text) {
@@ -70,9 +74,11 @@ impl Names {
         };
         let ((left, recorded), (right, actual)) = (split(recorded), split(actual));
         left == right
+            && recorded.len() == actual.len()
             && recorded.iter().zip(&actual).all(|(recorded, actual)| match (time(recorded), time(actual)) {
-                (Some(recorded), Some(actual)) if (recorded - actual).abs() <= self.time_tolerance => true,
-                _ => self.bind(recorded, actual),
+                (Some(left), Some(right)) => recorded.len() == actual.len() && (left - right).abs() <= self.time_tolerance,
+                (None, None) => self.bind(recorded, actual),
+                _ => false,
             })
     }
 
@@ -108,4 +114,14 @@ impl Names {
             _ => (recorded != actual).then(differs).flatten(),
         }
     }
+}
+
+#[test]
+fn text_timestamps_must_match_within_the_clock_tolerance() {
+    let names = Names::new(2);
+    let recorded = "at 2026-01-01T00:00:00.000Z";
+    assert!(names.text(recorded, "at 2026-01-01T00:00:00.002Z"));
+    assert!(!names.text(recorded, "at 2026-01-01T00:00:00.003Z"));
+    assert!(!names.text("at 1700000000000", "at 1700000010000"));
+    assert!(!names.text("at 1700000000000", "at 01234567-89ab-cdef-0123-456789abcdef"));
 }
