@@ -1195,7 +1195,8 @@ export class BotManager {
     // automatically until installation finishes without consuming queued turns.
     if (!launched) {
       if (this.cliRespawnWait.has(botId)) return restartWaitingForCli;
-      return { ok: false, error: !this.stopping && !this.draining && this.settingsBlocked.has(botId) ? "engine_settings_unavailable" : "hub_stopping" };
+      if (this.stopping || this.draining) return { ok: false, error: "hub_stopping" };
+      return { ok: false, error: this.settingsBlocked.has(botId) ? "engine_settings_unavailable" : "operation_failed" };
     }
     return new Promise((resolve) => {
       const spawned = () => { launched.off("error", failed); resolve({ ok: true, result: { text: "已启动 Bot，正在连接。" } }); };

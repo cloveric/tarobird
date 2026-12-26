@@ -61,5 +61,7 @@ describe.skipIf(process.platform === "win32")("standalone Bot policy", () => {
     const bot = await open("").create("owner", spec);
     expect(manager.childPids().has(bot.id)).toBe(false);
     expect(installedWorker).toHaveBeenCalled();
+    await expect(manager.restart(bot.id)).resolves.toMatchObject({ ok: false, error: "operation_failed" });
+    expect(manager.childPids().has(bot.id)).toBe(false);
   });
 });

@@ -27,7 +27,7 @@ async function pacePeer(key: string): Promise<void> {
 // A peer can return arbitrary HubError codes, including our own timeout code.
 class TransportTimeout extends HubError {}
 class InterruptedReply extends Error {}
-const connectionErrors = new Set(["ETIMEDOUT", "ECONNRESET", "ECONNREFUSED", "EPIPE", "ENETUNREACH", "EHOSTUNREACH", "ENETDOWN", "EHOSTDOWN"]);
+const connectionErrors = new Set(["ETIMEDOUT", "ECONNRESET", "ECONNREFUSED", "EPIPE", "ENETUNREACH", "EHOSTUNREACH", "ENETDOWN", "EHOSTDOWN", "ENOTFOUND", "EAI_AGAIN", "ECONNABORTED", "ERR_SOCKET_CLOSED"]);
 function lostConnection(error: unknown): boolean {
   if (error instanceof HubError) return error instanceof TransportTimeout;
   return error instanceof InterruptedReply || (error instanceof Error && connectionErrors.has((error as NodeJS.ErrnoException).code ?? ""));

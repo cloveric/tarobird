@@ -115,6 +115,20 @@ it("never enumerates or resolves another user's private conversations through a 
   await expect(send(privateChat.id)).rejects.toThrow("target_not_found");
 });
 
+it("hides topics of archived groups from discovery and restores only visible topics", async () => {
+  const group = await b.store.createConversation("owner", ["target"], "Test group", "test_group", { type: "group" });
+  const topic = await b.store.createConversation("owner", ["target"], "Sample topic", "test_topic", { type: "group", parentId: group.id });
+  const list = async () => (await call(input("list"))).conversations.map((c: { id: string }) => c.id);
+  expect(await list()).toContain(topic.id);
+  await b.store.updateConversation("owner", group.id, { archived: true });
+  expect(await list()).not.toContain(topic.id);
+  await expect(call(input("resolve", {}, topic.title))).rejects.toThrow("target_not_found");
+  await b.store.updateConversation("owner", group.id, { archived: false });
+  expect(await list()).toContain(topic.id);
+  await b.store.updateConversation("owner", topic.id, { archived: true });
+  expect(await list()).not.toContain(topic.id);
+});
+
 it("keeps accepted results and files readable by exact ID after the owner archives the collaboration chat, without accepting new input there", async () => {
   const chat = await target(), bytes = Buffer.from("Archived reply"), sha256 = createHash("sha256").update(bytes).digest("hex");
   const upload = await call(input("upload", { name: "reply.txt", mime: "text/plain", size: bytes.length, sha256 }, chat.conversationId));

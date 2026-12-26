@@ -123,6 +123,9 @@ describe("groups CLI against the real Hub API", () => {
     const current = await runGroupsCommand(cli, 'show', chat.id, {}) as GroupSettingsSnapshot;
     const file = path.join(root, 'parallel-settings.json');
     await writeFile(file, JSON.stringify({ title: 'Panel', expectedTitle: 'Panel', botIds: chat.botIds, expectedBotIds: chat.botIds,
+      policy: current.policy, expectedRevision: current.revision, designatedMemberKey: null }));
+    await expect(runGroupsCommand(cli, 'update', chat.id, { from: file })).rejects.toThrow(/expectedDesignatedMemberKey.*null/);
+    await writeFile(file, JSON.stringify({ title: 'Panel', expectedTitle: 'Panel', botIds: chat.botIds, expectedBotIds: chat.botIds,
       policy: { ...current.policy, mode: 'parallel' }, expectedRevision: current.revision }));
     await expect(runGroupsCommand(client(token, capabilities.filter(cap => cap !== 'groups.parallel.v1')), 'update', chat.id, { from: file })).rejects.toThrow('主机尚不支持并行回复');
     const updated = await runGroupsCommand(cli, 'update', chat.id, { from: file }) as { settings: GroupSettingsSnapshot };
