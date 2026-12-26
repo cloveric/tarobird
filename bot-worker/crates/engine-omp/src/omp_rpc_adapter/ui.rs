@@ -27,6 +27,7 @@ struct Dialog {
     id: String,
     turn: Option<Rc<ActiveOmpTurn>>,
     ask: ApprovalHandler,
+    cancel: Rc<AbortController>,
     abort_signal: AbortSignal,
     timed_out: Rc<Cell<bool>>,
 }
@@ -97,7 +98,10 @@ impl Dialog {
     async fn ask(&self, questions: Vec<Value>) -> Res<Option<Answered>> {
         let decision = self.decide("AskUserQuestion", obj! { "questions": questions }).await?;
         self.mark_ask_split_if_active();
-        let is_pending = self.worker.take_pending_ui(&self.id);
+        let is_pending = self.worker.take_pending_ui(&self.id, &self.cancel);
+        if !is_pending && self.turn.is_none() {
+            return Ok(None);
+        }
         match decision {
             ApprovalDecision::Allow { updated_input, .. } if is_pending && !self.abort_signal.is_aborted() => Ok(Some(updated_input)),
             _ => {
@@ -109,8 +113,9 @@ impl Dialog {
 
     /// Cancel explicitly so omp never hangs.
     fn give_up(&self) {
-        self.worker.take_pending_ui(&self.id);
-        self.send_cancelled();
+        if self.worker.take_pending_ui(&self.id, &self.cancel) {
+            self.send_cancelled();
+        }
     }
 
     async fn run(&self) -> Res {
@@ -135,10 +140,11 @@ impl Dialog {
         let request = &self.request;
         let message = request.str_prop("message").unwrap_or_default();
         let decision = self.decide(filled(request, "title").unwrap_or("omp_confirm"), obj! { "message": message }).await?;
-        if !self.worker.take_pending_ui(&self.id) || self.abort_signal.is_aborted() {
-            if self.timed_out.get() {
-                self.send_cancelled();
-            }
+        if !self.worker.take_pending_ui(&self.id, &self.cancel) {
+            return Ok(());
+        }
+        if self.abort_signal.is_aborted() {
+            self.send_cancelled();
             return Ok(());
         }
         self.respond("confirmed", Value::from(matches!(decision, ApprovalDecision::Allow { .. })));
@@ -355,11 +361,11 @@ impl OmpRpcAdapter {
 
         let id = request.str_prop("id").unwrap_or_default().to_owned();
         let turn = worker.unsettled_turn();
-        let ask = match &turn {
-            Some(turn) => turn.input.on_approval_request.clone().filter(|_| !turn.aborting.get()),
-            None => worker.unsettled_watcher().and_then(|watcher| watcher.on_approval_request.clone()),
+        let owner = match &turn {
+            Some(turn) => turn.input.on_approval_request.clone().filter(|_| !turn.aborting.get()).map(|ask| (ask, turn.abort_scope.signal())),
+            None => worker.unsettled_watcher().and_then(|watcher| Some((watcher.on_approval_request.clone()?, watcher.abort_scope.signal()))),
         };
-        let Some(ask) = ask else {
+        let Some((ask, scope)) = owner.filter(|(_, scope)| !scope.is_aborted()) else {
             let mut response = response_to(&request);
             response.insert("cancelled".to_owned(), true.into());
             worker.client.send_extension_ui_response(&Value::Object(response));
@@ -368,8 +374,7 @@ impl OmpRpcAdapter {
 
         let cancel = Rc::new(AbortController::new());
         let timed_out = Rc::new(Cell::new(false));
-        let signals = [Some(cancel.signal()), turn.as_ref().map(|turn| turn.abort_scope.signal()).or_else(|| worker.goal_abort_signal())];
-        let abort_signal = AbortSignal::any(signals.into_iter().flatten());
+        let abort_signal = AbortSignal::any([cancel.signal(), scope.clone()]);
         let _timeout = request.f64_prop("timeout").filter(|timeout| *timeout > 0.0).map(|timeout| {
             let (cancel, timed_out) = (cancel.clone(), timed_out.clone());
             set_timeout(timeout as u64, move || {
@@ -377,11 +382,22 @@ impl OmpRpcAdapter {
                 cancel.abort();
             })
         });
-        worker.pending_ui.borrow_mut().insert(id.clone(), cancel);
+        worker.pending_ui.borrow_mut().insert(id.clone(), cancel.clone());
         let _wait = HumanWait::begin(&self, &worker, turn.clone());
-        let dialog = Dialog { worker: worker.clone(), request, id, turn, ask, abort_signal, timed_out };
-        if dialog.run().await.is_err() {
-            dialog.give_up();
+        let dialog = Rc::new(Dialog { worker: worker.clone(), request, id, turn, ask, cancel, abort_signal, timed_out });
+        // Reply before releasing this owner, even if the approval handler never returns.
+        // A steering turn and a goal may have dialogs on the same worker.
+        let pending = dialog.clone();
+        let _release = scope.on_abort(move |_| {
+            // A normally finishing message drains its own replies during finalization.
+            if pending.turn.as_ref().is_none_or(|turn| turn.aborting.get()) {
+                pending.give_up();
+            }
+        });
+        tokio::select! {
+            biased;
+            result = dialog.run() => if result.is_err() { dialog.give_up(); },
+            _ = dialog.abort_signal.cancelled() => dialog.give_up(),
         }
     }
 }

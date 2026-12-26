@@ -43,6 +43,25 @@ impl Drop for GoalChange<'_> {
 }
 
 impl OmpRpcAdapter {
+    pub(super) fn assert_goal_allows_message(&self, session: &str, compact: bool) -> Res {
+        // An established goal accepts steering, never a manual compaction.
+        if self.0.goal_changes.borrow().contains(session)
+            || self
+                .worker(session)
+                .is_some_and(|worker| worker.goal_watcher.borrow().as_ref().is_some_and(|watcher| compact || !watcher.started.get() || watcher.settled.get()))
+        {
+            return Err(JsError::new(OMP_GOAL_BLOCKED));
+        }
+        Ok(())
+    }
+
+    fn reserve_goal_change(&self, session: &str, allow_watched: bool) -> Res<GoalChange<'_>> {
+        if self.worker(session).is_some_and(|worker| worker.active_turn().is_some() || worker.message_turns.get() > 0) {
+            return Err(JsError::new(OMP_GOAL_BLOCKED));
+        }
+        self.reserve_goal(session, allow_watched)
+    }
+
     fn reserve_goal(&self, session: &str, allow_watched: bool) -> Res<GoalChange<'_>> {
         let busy =
             self.worker(session).is_some_and(|worker| worker.goal_watcher.borrow().as_ref().is_some_and(|watcher| !allow_watched || watcher.settled.get()));
@@ -61,9 +80,21 @@ impl OmpRpcAdapter {
         Ok(response(session_id, goal))
     }
 
+    async fn goal_change_worker<'a>(&'a self, session: &str, workspace: Option<&str>, allow_watched: bool) -> Res<(Worker, GoalChange<'a>)> {
+        // Reserve before opening the session. A caller joining an existing startup
+        // first validates its workspace, then checks whether the worker is free.
+        let joining = self.0.starting.borrow().contains_key(session);
+        let reservation = if joining { None } else { Some(self.reserve_goal_change(session, allow_watched)?) };
+        let worker = self.get_or_start_worker(session, workspace, None, None, None, None).await?;
+        let change = match reservation {
+            Some(change) => change,
+            None => self.reserve_goal_change(session, allow_watched)?,
+        };
+        Ok((worker, change))
+    }
+
     pub(super) async fn create_goal(self, session_id: String, input: SetGoal) -> Res<ThreadGoalResponse> {
-        let worker = self.get_or_start_worker(&session_id, input.workspace_override.as_deref(), None, None, None, None).await?;
-        let _change = self.reserve_goal(&session_id, false)?;
+        let (worker, _change) = self.goal_change_worker(&session_id, input.workspace_override.as_deref(), false).await?;
         let answer = worker.client.goal("create", Some(&input.objective), budget(input.token_budget)).await?;
         worker.touch();
         let goal = goal_in(&session_id, &answer);
@@ -71,8 +102,8 @@ impl OmpRpcAdapter {
     }
 
     pub(super) async fn change_goal(self, session_id: String, input: UpdateGoal) -> Res<ThreadGoalResponse> {
-        let worker = self.get_or_start_worker(&session_id, input.workspace_override.as_deref(), None, None, None, None).await?;
-        let _change = self.reserve_goal(&session_id, input.objective.is_none() && input.token_budget.is_none())?;
+        let allow_watched = input.objective.is_none() && input.token_budget.is_none();
+        let (worker, _change) = self.goal_change_worker(&session_id, input.workspace_override.as_deref(), allow_watched).await?;
         if let Some(is_current) = &input.is_current_session
             && !is_current().await?
         {
@@ -138,13 +169,13 @@ impl OmpRpcAdapter {
         let signal = input.abort_signal.clone();
         let signal = signal.as_ref();
         throw_if_aborted_with(signal, GOAL_WATCH_ABORTED)?;
-        let preparing = self.reserve_goal(&session_id, false)?;
+        let observes = input.mode == Some(GoalWatchMode::Observe);
+        let preparing = if observes { self.reserve_goal_change(&session_id, false)? } else { self.reserve_goal(&session_id, false)? };
         if let Some(is_current) = &input.is_current_session
             && !is_current().await?
         {
             return Err(JsError::new("Session changed before goal watch"));
         }
-        let observes = input.mode == Some(GoalWatchMode::Observe);
         let workspace = input.workspace_override.as_deref();
         let worker = if observes {
             self.get_or_start_worker(&session_id, workspace, signal, None, None, None).await?
@@ -179,8 +210,9 @@ impl OmpRpcAdapter {
         }
         // The goal runs from the next command on, so its first event must already find the watcher.
         *worker.goal_watcher.borrow_mut() = Some(watcher.clone());
+        let started = start_goal(&worker, &watcher, &input).await;
         drop(preparing);
-        if let Err(error) = start_goal(&worker, &watcher, &input).await
+        if let Err(error) = started
             && !watcher.settled.replace(true)
         {
             worker.release_watcher(&watcher);
@@ -192,7 +224,7 @@ impl OmpRpcAdapter {
     }
 
     pub(super) async fn drop_goal(self, session_id: String, input: ClearGoal) -> Res<(bool, Option<String>)> {
-        let _change = self.reserve_goal(&session_id, true)?;
+        let _change = self.reserve_goal_change(&session_id, true)?;
         let worker = self.existing_worker(&session_id, input.workspace_override.as_deref(), None).await;
         let Some(worker) = worker.filter(|worker| worker.client.alive()) else { return Ok((false, Some(session_id))) };
         if let Some(is_current) = &input.is_current_session

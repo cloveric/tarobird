@@ -384,3 +384,39 @@ fn approval_requests_are_checked_and_can_be_withdrawn() {
         endpoint.dispose();
     });
 }
+
+#[test]
+fn late_bridge_needs_an_acknowledged_policy_for_the_next_turn() {
+    run(async {
+        let dir = TempDir::new();
+        let endpoint = Rc::new(RefCell::new(None));
+        let loaded = endpoint.clone();
+        let options = OmpRpcAdapterOptions {
+            config_path: Some(dir.config(json!({ "engine": "omp", "approvalMode": "bypass" }))),
+            bridge_extension_path: Some(Some("/synthetic/omp-bridge-extension.js".into())),
+            open_bridge_fn: Some(Rc::new(move |input| {
+                let loaded = loaded.clone();
+                Box::pin(async move {
+                    let opened = open_omp_bridge_endpoint(input).await?;
+                    *loaded.borrow_mut() = Some(opened.clone());
+                    Ok(opened)
+                })
+            })),
+            ..options(&dir)
+        };
+        let (adapter, _) = scripted(options, finish_prompt);
+        send(&adapter, "s", message("before")).await.unwrap();
+        let endpoint = endpoint.take().unwrap();
+        let extension = Extension::connect(&endpoint).await;
+        assert!(extension.gate.get());
+        send(&adapter, "s", message("after")).await.unwrap();
+        assert_eq!(extension.policies.get(), 1);
+        assert!(!extension.gate.get());
+        dir.config(json!({ "engine": "omp", "approvalMode": "normal" }));
+        send(&adapter, "s", message("normal")).await.unwrap();
+        assert_eq!(extension.policies.get(), 2);
+        assert!(extension.gate.get());
+        assert!(extension.tool_call("bash", "builtin").await);
+        adapter.destroy().await.unwrap();
+    });
+}

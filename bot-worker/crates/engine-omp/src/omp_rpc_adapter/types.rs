@@ -384,8 +384,12 @@ impl OmpWorker {
     }
 
     /// Takes a dialog out; `false` when it was already settled elsewhere.
-    pub fn take_pending_ui(&self, id: &str) -> bool {
-        let taken = self.pending_ui.borrow_mut().shift_remove(id);
-        taken.is_some()
+    pub fn take_pending_ui(&self, id: &str, owner: &Rc<AbortController>) -> bool {
+        let mut pending = self.pending_ui.borrow_mut();
+        if pending.get(id).is_some_and(|current| Rc::ptr_eq(current, owner)) {
+            pending.shift_remove(id);
+            return true;
+        }
+        false
     }
 }
