@@ -5181,6 +5181,14 @@ export class HubServer {
               effective: result.settings.effective,
               effectiveStatus: result.settings.effectiveStatus,
             });
+            // Other owner devices re-read their own session. A Bot default and
+            // a live conversation can have different effective speeds.
+            const scoped = result.settings.scope === "conversation" ? conversationId : undefined;
+            for (const client of this.clients) {
+              if (!client.isOwner || client.session?.userId !== userId || client.session.deviceId === session.deviceId) continue;
+              if (scoped && !client.conversationIds.has(scoped)) continue;
+              this.publishClient(client, { v: 1, type: "speed.changed", botId, ...(scoped ? { conversationId: scoped } : {}) });
+            }
           }
           await reply(200, result.settings);
         });
