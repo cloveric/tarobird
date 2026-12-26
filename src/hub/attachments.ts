@@ -28,10 +28,10 @@ async function sameRegularFile(a: string, b: string): Promise<boolean> {
   return !!right?.isFile() && left.isFile() && left.ino !== 0n && left.ino === right.ino && left.dev === right.dev;
 }
 
-async function* verifiedSizeStream(file: string, size: number) {
+async function* verifiedSizeStream(file: string, size: number, highWaterMark?: number) {
   if (!Number.isSafeInteger(size) || size <= 0 || await storedChunkSize(file) !== size) return;
   // Cap reads even if the file grows between lstat and open.
-  for await (const bytes of createReadStream(file, { end: size - 1 })) yield bytes as Buffer;
+  for await (const bytes of createReadStream(file, { end: size - 1, highWaterMark })) yield bytes as Buffer;
 }
 
 async function storedChunkMatches(file: string, size: number, sha256: string): Promise<boolean> {
@@ -209,7 +209,8 @@ export class HubAttachments {
         try {
           for (const chunk of chunks) {
             if (chunk.size <= 0 || chunk.size > CHUNK_BYTES) throw new HubError("upload_incomplete", 409);
-            for await (const data of verifiedSizeStream(path.join(this.directory, `${id}.${chunk.chunk_index}.chunk`), chunk.size)) {
+            // Reduce merge writes without relaxing the recorded file-length limit.
+            for await (const data of verifiedSizeStream(path.join(this.directory, `${id}.${chunk.chunk_index}.chunk`), chunk.size, 256 * 1024)) {
               const buffer = data as Buffer; hash.update(buffer); await handle.writeFile(buffer);
             }
           }
