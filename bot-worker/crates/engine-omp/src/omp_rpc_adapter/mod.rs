@@ -362,6 +362,12 @@ impl EngineAdapter for OmpRpcAdapter {
         true
     }
 
+    fn steer_model_accepts_images(&self, session_id: &str) -> bool {
+        self.live_worker(session_id).is_some_and(|worker| {
+            worker.state().prop("model").and_then(|model| model.arr_prop("input")).is_some_and(|kinds| kinds.iter().any(|k| k.as_str() == Some("image")))
+        })
+    }
+
     fn supports_session_steering(&self, session_id: &str) -> Option<bool> {
         let turn = self.live_worker(session_id).and_then(|worker| worker.active_turn());
         Some(turn.is_some_and(|turn| turn.session_publication.borrow().is_some() && !turn.is_over()))

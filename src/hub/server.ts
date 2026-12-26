@@ -125,6 +125,7 @@ import { networkCommandSchema } from "../client-protocol/private-network.js";
 import { exchangeNetworkPeer, MAX_NETWORK_BYTES } from "./network-peer.js";
 import { permissionPatchSchema, permissionResultSchema } from "../client-protocol/permissions.js";
 import { personaPatchSchema, personaResultSchema } from "../client-protocol/persona.js";
+import { loadSteerMedia } from "./steering-media.js";
 import { steerRequestSchema, steerResultSchema, steerStatusSchema } from "../client-protocol/steering.js";
 import { CONTEXT_USAGE_CAPABILITY, contextUsageSchema } from "../client-protocol/context-usage.js";
 import { ENGINE_TASKS_CAPABILITY, ENGINE_TASK_DETAILS_CAPABILITY, SWARM_TASKS_CAPABILITY, stripSwarmTaskFields, stripTaskDetailFields, engineSessionRecoverySchema, engineTaskDetailResponseSchema, engineTaskSnapshotSchema, engineTaskStopSchema, engineTaskControlResultSchema } from "../client-protocol/engine-tasks.js";
@@ -4517,9 +4518,26 @@ export class HubServer {
           if (input.mode === "message" && (!workbenchOpenerOnly(context) || Object.keys(context).length !== 2)) throw new HubError("invalid_workbench_context", 400);
           await this.workbench.validateContext(userId, conversationId, context, session.deviceId);
         }
+        const mediaWorker = input.attachments ? this.bots.get(botId) : undefined;
+        // Only the live target can opt in. A retry of an existing record must
+        // still be able to read its result after the original run ended.
+        let media;
+        if (input.attachments) {
+          const existing = await serial(() => this.store.db.get("SELECT 1 FROM messages WHERE author_id=? AND client_msg_id=?", [userId, input.requestId]));
+          if (!existing && input.receiptOnly) throw new HubError("steer_receipt_missing", 409);
+          if (!existing) {
+            const live = steerStatusSchema.parse(await this.callBot(botId, "steer.status", { conversationId }));
+            if (!mediaWorker || !live.supported || live.targetKind || live.targetId !== input.targetId || !live.attachmentMode)
+              throw new HubError("steer_media_unsupported", 409);
+            media = await loadSteerMedia(this.attachments, userId, conversationId, input.attachments, live.attachmentMode, input.text);
+          }
+        }
         const { message, created } = await this.store.beginSteeringRecord(userId, { ...input, conversationId }, async created => { await validateInQueue(); if (created && context) this.workbench.assertContextActive(userId, conversationId, context); });
         const prior = message.blocks.find((block) => block.type === "steering")!;
         if (prior.outcome === "accepted" || prior.outcome === "rejected") { await reply(200, message); return; }
+        // A media retry is a receipt read, never a second delivery (including
+        // while the original is still in flight). Never downgrade to text.
+        if (input.attachments && !created) { await reply(200, message); return; }
         // This may be a check of a previously written input after a worker
         // downgrade/disconnect. Lack of today's capability cannot prove that
         // the original input was never admitted, so never authorize a resend.
@@ -4536,12 +4554,15 @@ export class HubServer {
         // In flight until its run binding is durable: design.open and open-board
         // workbench queries wait meanwhile rather than falling back to an old board.
         const connection = this.bots.get(botId), current = this.steersInFlight.get(message.id);
+        if (input.attachments && (!media || !connection || connection !== mediaWorker)) {
+          await reply(200, await this.store.finishSteering(message.id, { outcome: "rejected", reason: "stale" })); return;
+        }
         const flight = current && current.connection === connection ? current : { botId, conversationId, connection: connection!, calls: 0, begun: false, ended: false, openWorkbench: hasOpenWorkbench };
         if (hasOpenWorkbench) flight.openWorkbench = true;
         if (connection) { flight.calls++; this.steersInFlight.set(message.id, flight); }
         const steerWorkbench = connection?.steeringWorkbench && openSteerContext ? { workbench: openSteerContext } : {};
         try {
-          try { result = steerResultSchema.parse(await this.callBot(botId, "steer", { conversationId, userId, requestId: input.requestId, targetId: input.targetId, text: input.text, ...(prior.mode ? { mode: prior.mode } : {}), ...exact, ...steerWorkbench })); }
+          try { result = steerResultSchema.parse(await this.callBot(botId, "steer", { conversationId, userId, requestId: input.requestId, targetId: input.targetId, text: input.text, ...(prior.mode ? { mode: prior.mode } : {}), ...exact, ...steerWorkbench, ...(media ? { media } : {}) })); }
           catch { result = { outcome: "unknown", reason: "uncertain" } as const; }
           const runSource = result.sourceMessageId;
           // design.open must not reach the run's old device once this input may

@@ -1,4 +1,5 @@
 //! `src/client-protocol/steering.ts`
+use tb_js::json::ValueExt;
 use tb_js::string::trim;
 use tb_js::{schema, z};
 
@@ -17,30 +18,39 @@ schema! {
     /// `workbench`: opener-only context for native inputs (`mode: "message"`), or
     /// either opener-only or an open Workbench panel context (never `imageEdit`)
     /// for explicit in-turn steering. Opener-only contexts never reach a Gateway.
-    pub fn steer_request_schema() = z::object([
+    fn steer_base_schema() = z::object([
         ("botId", id_schema()),
         ("requestId", id_schema()),
         ("targetId", id_schema()),
         ("mode", z::literal("message").optional()),
-        ("text", text_schema().refine_with(&[], "empty_message", |text| !trim(as_text(text)).is_empty())),
+        ("text", text_schema()),
         ("workbench", workbench_context_schema().optional()),
     ])
     .strict();
+    pub fn steer_request_schema() = steer_base_schema().extend([
+        ("attachments", z::array(id_schema()).min(1).max(64).optional()),
+        ("receiptOnly", z::literal(true).optional()),
+    ]).strict().refine_with(&[], "empty_message", |call| call.arr_prop("attachments").is_some()
+        || call.prop("receiptOnly").is_none() && !trim(call.str_prop("text").unwrap_or("")).is_empty());
     /// Hub → Gateway. The Hub adds `backgroundReview` only for a client that asked
     /// for review targets and a worker advertising NATIVE_REVIEW_INPUT_CAPABILITY.
     pub fn steer_status_call_schema() = z::object([("conversationId", id_schema()), ("backgroundReview", z::literal(true).optional())]).strict();
     /// Hub → Gateway. `messageId` (the Hub steering record) is sent only to a
     /// worker advertising NATIVE_REVIEW_INPUT_CAPABILITY; `workbench` (non-opener
     /// open panel context) is sent only to a worker advertising STEERING_WORKBENCH_CAPABILITY.
-    pub fn steer_call_schema() = steer_request_schema()
+    pub fn steer_call_schema() = steer_base_schema()
         .omit(&["botId"])
         .extend([
             ("conversationId", id_schema()),
             ("userId", id_schema()),
+            ("media", z::array(z::object([
+                ("mime", z::choice(["image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf"])),
+                ("data", z::string().min(4).max(5_592_408)),
+            ]).strict()).min(1).max(64).optional()),
             ("queueAttemptId", id_schema().optional()),
             ("messageId", id_schema().optional()),
         ])
-        .strict();
+        .strict().refine_with(&[], "empty_message", |call| call.arr_prop("media").is_some() || !trim(call.str_prop("text").unwrap_or("")).is_empty());
     /// `sourceMessageId`: the source of the live run that admitted (or may have
     /// admitted) the input. `replyToMessageId`: display anchor for a card-triggered
     /// turn that has no source input. Only the former can bind a Workbench input.

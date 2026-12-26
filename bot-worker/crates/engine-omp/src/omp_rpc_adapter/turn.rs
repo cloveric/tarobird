@@ -474,10 +474,16 @@ impl OmpRpcAdapter {
         {
             *history.user_event.borrow_mut() = UserEvent::Unclear;
         }
+        if !input.media.is_empty()
+            && !worker.state().prop("model").and_then(|model| model.arr_prop("input")).is_some_and(|kinds| kinds.iter().any(|kind| kind.as_str() == Some("image")))
+        {
+            return reject("unsupported");
+        }
+        let images = input.media.iter().map(|item| obj! { "type": "image", "mimeType": &item["mime"], "data": &item["data"] }).collect();
         let entry = PendingSteer::new(input.text.clone(), input.on_outcome.clone());
         // Register before awaiting steer() so a synchronous message_start arriving in the same stdout chunk is never missed.
         turn.pending_steers.borrow_mut().push(entry.clone());
-        match worker.client.steer(&input.text, Vec::new(), None).await {
+        match worker.client.steer(&input.text, images, None).await {
             Ok(()) => {
                 entry.confirmed.set(true);
                 if entry.settled.get() {

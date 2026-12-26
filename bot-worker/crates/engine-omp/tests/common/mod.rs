@@ -343,7 +343,7 @@ pub fn send(adapter: &OmpRpcAdapter, session: &str, input: UserMessageInput) -> 
 }
 
 pub fn steer(text: &str) -> SteerInput {
-    SteerInput { text: text.into(), throw_on_error: false, on_outcome: None, native_input: None }
+    SteerInput { media: Vec::new(), text: text.into(), throw_on_error: false, on_outcome: None, native_input: None }
 }
 
 /// Everything the engine reported, as JSON.

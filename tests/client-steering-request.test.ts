@@ -1,3 +1,5 @@
+import { steerUploadedFiles } from "../client/src/steering-files.js";
+import { canSteerFiles, mediaKind, STEER_MEDIA_BYTES } from "../src/client-protocol/steering-media.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../client/src/i18n.js";
 import { sendSteering, settleSteeringRequest, hasSteeringDraft, clearSteeringDraft, retireEditedSteeringDraft, recoverSteeringDraft } from "../client/src/steering-request.js";
@@ -238,4 +240,52 @@ describe("in-flight input delivery receipts", () => {
     expect(posts[1].requestId).not.toBe(posts[0].requestId);
   });
 
+});
+
+describe("media steering", () => {
+  it("pins a lost response to its original turn and ordered files, even after selecting queue", async () => {
+    const f = persistedFixture();
+    const post = (target?: string) => steerUploadedFiles(f.reload(), "chat", "bot", "", ["first", "last"], target, false, () => true);
+    await expect(post("one")).rejects.toThrow();
+    const original = f.posts[0]!;
+    f.http.mockImplementation(async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body).toEqual({ ...original, receiptOnly: true });
+      return { id: "msg", conversationId: "chat", clientMsgId: body.requestId, authorType: "user", authorId: "owner",
+        blocks: [{ type: "text", text: "" }, ...body.attachments.map((attachmentId: string) => ({ type: "image", attachmentId })),
+          { type: "steering", botId: "bot", targetId: "one", outcome: "accepted" }], status: "complete", createdAt: 1, version: 1 };
+    });
+    expect(await post("two")).toBeDefined();
+    const checked = await post();
+    expect(checked?.receipt.id).toBe("msg");
+    await checked!.clear();
+    expect(await post()).toBeUndefined();
+    expect(f.http).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not post a changed draft, including a change while saving the retry identity", async () => {
+    const f = persistedFixture();
+    await expect(steerUploadedFiles(f.reload(), "chat", "bot", "cap", ["pic"], "one", true,
+      () => !f.records.size)).rejects.toThrow();
+    expect(f.records.size).toBe(0);
+    expect(f.http).not.toHaveBeenCalled();
+  });
+
+  it("keeps the whole message together when a model, format, caption or total size is unsuitable", () => {
+    const image = { type: "image/png", size: 20 };
+    expect(canSteerFiles("images", "", [image])).toBe(true);
+    expect(canSteerFiles("images_pdf", "", [image, { type: "application/pdf", size: 33 }])).toBe(true);
+    expect(canSteerFiles("images_with_text", "", [image])).toBe(false);
+    expect(canSteerFiles("images_with_text", "look", [image, image])).toBe(true);
+    expect(canSteerFiles("images", "/command", [image])).toBe(false);
+    expect(canSteerFiles("images", "", [image, { ...image, size: STEER_MEDIA_BYTES }])).toBe(false);
+    expect(canSteerFiles("images", "", [{ ...image, size: STEER_MEDIA_BYTES }])).toBe(true);
+    expect(canSteerFiles("images", "look", [image, { type: "application/pdf", size: 1 }])).toBe(false);
+    for (const type of ["text/plain", "application/msword", "application/vnd.ms-excel", "audio/wav", "video/mp4", "application/zip", ""]) {
+      expect(canSteerFiles("images_pdf", "all", [image, { type, size: 1 }])).toBe(false);
+    }
+    for (const engine of [undefined, "kimi", "antigravity", "opencode", "deepseek", "other"]) {
+      expect(canSteerFiles(mediaKind(engine), "look", [image])).toBe(false);
+    }
+  });
 });

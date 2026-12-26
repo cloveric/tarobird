@@ -699,6 +699,7 @@ impl Stage {
                     report
                 });
                 let input = SteerInput {
+                    media: Vec::new(),
                     text: text(recorded, "text").unwrap_or_default(),
                     throw_on_error: is_true(recorded, "throwOnError"),
                     on_outcome: outcome,

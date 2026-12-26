@@ -86,7 +86,7 @@ impl ClaudeStreamAdapter {
         if !pending.prompt_written.get() || !running {
             return reject("queued");
         }
-        if worker.task_notification_turn_active.get() || trim(&input.text).is_empty() {
+        if worker.task_notification_turn_active.get() || trim(&input.text).is_empty() && input.media.is_empty() {
             return reject("not_ready");
         }
         // A native input is never written when its ownership could not be kept:
@@ -102,6 +102,17 @@ impl ClaudeStreamAdapter {
         }
         let native = input.native_input.as_ref().map(|native| self.register_native_input(&worker, native, &uuid, &pending));
         let mut message = user_message(&uuid, std::slice::from_ref(&input.text));
+        if !input.media.is_empty() {
+            let mut content = Vec::new();
+            if !trim(&input.text).is_empty() {
+                content.push(json!({"type":"text", "text":input.text}));
+            }
+            for item in &input.media {
+                let kind = if item.str_prop("mime") == Some("application/pdf") { "document" } else { "image" };
+                content.push(json!({"type":kind, "source":{"type":"base64", "media_type":item["mime"], "data":item["data"]}}));
+            }
+            message["message"]["content"] = Value::Array(content);
+        }
         if let (Some(_), Value::Object(fields)) = (&native, &mut message) {
             fields.insert("origin".to_owned(), json!({ "kind": "human" }));
         }

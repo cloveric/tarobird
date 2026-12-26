@@ -241,7 +241,7 @@ fn steers_cancels_and_keeps_the_usage_of_a_failed_turn() {
             let outcomes = Rc::new(RefCell::new(Vec::new()));
             let seen = outcomes.clone();
             let on_outcome: Rc<dyn Fn(SteeringApplication, Option<bool>)> = Rc::new(move |outcome, _| seen.borrow_mut().push(json!(outcome)));
-            (SteerInput { text: text.to_owned(), throw_on_error: true, on_outcome: Some(on_outcome), native_input: None }, outcomes)
+            (SteerInput { media: Vec::new(), text: text.to_owned(), throw_on_error: true, on_outcome: Some(on_outcome), native_input: None }, outcomes)
         };
         let error = adapter.steer_active_turn(&id, steer("too late").0).await.unwrap_err();
         assert!(error.is(STEERING_REJECTED));

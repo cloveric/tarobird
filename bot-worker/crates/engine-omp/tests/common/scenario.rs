@@ -567,6 +567,7 @@ impl Player {
                 let outcomes = Rc::<RefCell<Vec<Value>>>::default();
                 self.outcomes.borrow_mut().insert(name.to_owned(), outcomes.clone());
                 let input = SteerInput {
+                    media: Vec::new(),
                     text: string(step, "text").unwrap(),
                     throw_on_error: step.prop("strict").is_some(),
                     on_outcome: Some(Rc::new(move |outcome, live| outcomes.borrow_mut().push(json!([outcome, live])))),

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, ChevronRight, ArrowRight, GripVertical, ListOrdered, Pause, Play, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { blocksText, type Message } from "../../src/client-protocol/index.js";
 import { promptQueueSnapshotSchema, type PromptQueueSnapshot, type PromptQueueAction } from "../../src/client-protocol/prompt-queue.js";
+import type { SteerMediaKind } from "../../src/client-protocol/steering-media.js";
 import { steerStatusSchema } from "../../src/client-protocol/steering.js";
 import type { HubConnection } from "./connection.js";
 import { CreationDialog } from "./CreationDialog.js";
@@ -75,8 +76,8 @@ function localState(connection: HubConnection, key: string): LocalState {
 const STEER_READINESS_DELAYS = [250, 500, 1000] as const;
 
 /** Capability is queried from this exact worker; engine names are not proof. */
-export function useSteeringCapability(connection: HubConnection, conversationId: string, botId: string | undefined, active: boolean, activity: string, checkNativeReadiness = false): { supported: boolean; sendBehavior?: "steer"; nativeInput?: NativeInputCapability; targetId?: string; idle?: boolean } {
-  const [supported, setSupported] = useState<{ scope: string; value: boolean; sendBehavior?: "steer"; nativeInput?: NativeInputCapability; targetId?: string; idle?: boolean }>();
+export function useSteeringCapability(connection: HubConnection, conversationId: string, botId: string | undefined, active: boolean, activity: string, checkNativeReadiness = false): { supported: boolean; attachmentMode?: SteerMediaKind; sendBehavior?: "steer"; nativeInput?: NativeInputCapability; targetId?: string; idle?: boolean } {
+  const [supported, setSupported] = useState<{ scope: string; value: boolean; attachmentMode?: SteerMediaKind; sendBehavior?: "steer"; nativeInput?: NativeInputCapability; targetId?: string; idle?: boolean }>();
   const scope = JSON.stringify([connection.identity.hubPublicKey, connection.state.user?.id, conversationId, botId]), status = connection.state.status;
   const readiness = useRef<{ scope: string; target: string; reads: number } | undefined>(undefined);
   useEffect(() => {
@@ -103,7 +104,7 @@ export function useSteeringCapability(connection: HubConnection, conversationId:
         }
         if (!controller.signal.aborted) setSupported(previous => {
           const value = result.supported && !!result.targetId;
-          return previous?.scope === scope && previous.value === value && previous.sendBehavior === result.sendBehavior && previous.targetId === result.targetId && previous.idle === (result.reason === "idle") && JSON.stringify(previous.nativeInput) === JSON.stringify(result.nativeInput) ? previous : { scope, value, sendBehavior: result.sendBehavior, nativeInput: result.nativeInput, targetId: result.targetId, idle: result.reason === "idle" };
+          return previous?.scope === scope && previous.value === value && previous.attachmentMode === result.attachmentMode && previous.sendBehavior === result.sendBehavior && previous.targetId === result.targetId && previous.idle === (result.reason === "idle") && JSON.stringify(previous.nativeInput) === JSON.stringify(result.nativeInput) ? previous : { scope, value, attachmentMode: result.attachmentMode, sendBehavior: result.sendBehavior, nativeInput: result.nativeInput, targetId: result.targetId, idle: result.reason === "idle" };
         });
       } catch { if (!controller.signal.aborted) setSupported({ scope, value: false }); }
       finally { request.dispose(); reading = false; if (!controller.signal.aborted) timer = setTimeout(() => void load(), readinessDelay ?? (activity || hasTarget ? 5000 : 30_000)); }
@@ -111,7 +112,7 @@ export function useSteeringCapability(connection: HubConnection, conversationId:
     void load();
     return () => { controller.abort(); clearTimeout(timer); };
   }, [connection, scope, active, botId, conversationId, status, activity, checkNativeReadiness]);
-  return status === "online" && active && supported?.scope === scope ? { supported: supported.value, sendBehavior: supported.sendBehavior, nativeInput: supported.nativeInput, targetId: supported.targetId, idle: supported.idle } : { supported: false };
+  return status === "online" && active && supported?.scope === scope ? { supported: supported.value, attachmentMode: supported.attachmentMode, sendBehavior: supported.sendBehavior, nativeInput: supported.nativeInput, targetId: supported.targetId, idle: supported.idle } : { supported: false };
 }
 
 export function PromptQueue({ steerTargetId, connection, conversationId, botId, phone, active, available, online, cacheRevision, messageCount, locate }: {

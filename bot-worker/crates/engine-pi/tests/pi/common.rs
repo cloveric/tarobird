@@ -398,7 +398,7 @@ impl Rig {
     /// `throw`: `throwOnError`
     pub fn steer_with(&self, session_id: &str, text: &str, throw: bool) -> Promise<bool> {
         let (adapter, session_id) = (self.adapter.clone(), session_id.to_owned());
-        let input = SteerInput { text: text.to_owned(), throw_on_error: throw, on_outcome: None, native_input: None };
+        let input = SteerInput { media: Vec::new(), text: text.to_owned(), throw_on_error: throw, on_outcome: None, native_input: None };
         go(async move { adapter.steer_active_turn(&session_id, input).await })
     }
 

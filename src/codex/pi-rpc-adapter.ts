@@ -312,6 +312,10 @@ export class PiRpcAdapter implements CodexAdapter {
     return { sessionId: randomUUID() };
   }
 
+  steerModelAcceptsImages(sessionId: string): boolean {
+    return this.workers.get(sessionId)?.state.model?.input?.includes("image") === true;
+  }
+
   supportsSessionSteering(sessionId: string): boolean {
     const worker = this.workers.get(sessionId);
     return Boolean(worker && !worker.closed && worker.client.isAlive);
@@ -333,7 +337,7 @@ export class PiRpcAdapter implements CodexAdapter {
    * Every refusal here is decided before anything reaches Pi, or is Pi's own
    * refusal, so the caller may queue the input as a new turn instead.
    */
-  async steerActiveTurn(sessionId: string, input: { text: string; throwOnError?: boolean }): Promise<boolean> {
+  async steerActiveTurn(sessionId: string, input: { text: string; media?: import("../client-protocol/steering-media.js").SteerMedia; throwOnError?: boolean }): Promise<boolean> {
     this.assertUsable();
     const reject = (reason: EngineSteeringRejectedError["reason"]) => {
       if (input.throwOnError) throw new EngineSteeringRejectedError(reason);
@@ -374,7 +378,9 @@ export class PiRpcAdapter implements CodexAdapter {
       if (extension) return reject("unsupported");
       if (turn.mapper.settled || finishing()) return reject("not_ready");
     }
-    const request = worker.client.request({ type: "steer", message: text }, { timeoutMs: 30_000 });
+    if (input.media && !worker.state.model?.input?.includes("image")) return reject("unsupported");
+    const images = input.media?.map(({ mime, data }) => ({ type: "image" as const, mimeType: mime, data }));
+    const request = worker.client.request({ type: "steer", message: text, ...(images ? { images } : {}) }, { timeoutMs: 30_000 });
     this.trackLive(turn, request);
     try {
       const result = await request;

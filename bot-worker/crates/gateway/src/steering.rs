@@ -492,6 +492,7 @@ impl GatewaySteering {
         });
         let outcome = split.clone();
         let steer = BridgeSteer {
+            media: Vec::new(),
             scope: Self::scope(conversation_id),
             text: bot_steer_text(&call["source"], text(call, "text")),
             is_current_turn: Some(is_current_turn),
@@ -507,6 +508,15 @@ impl GatewaySteering {
             Ok(accepted)
         };
         Ok(steer_result(sent.await, source, None))
+    }
+
+    fn media_kind(&self) -> Option<&'static str> {
+        match self.0.engine.as_deref()? {
+            "claude" => Some("images_pdf"),
+            "codex" => Some("images"),
+            "pi" | "omp" => Some("images_with_text"),
+            _ => None,
+        }
     }
 
     async fn status(&self, request: &Value) -> Res<Value> {
@@ -546,6 +556,11 @@ impl GatewaySteering {
             return Ok(obj! { "supported": true, "reason": "idle", "sendBehavior" ?: behavior, "nativeInput" ?: native_input });
         };
         let run_input = native_input.map(|capability| if self.0.review_turns.has(conversation_id) { without_send_now(&capability) } else { capability });
+        let attachment_mode = match self.media_kind() {
+            _ if self.0.review_turns.has(conversation_id) => None,
+            Some("images_with_text") if !bridge.steer_model_accepts_images(chat_id, &conversation_key).await? => None,
+            kind => kind,
+        };
         let source = run.source_message_id.borrow().clone().filter(|id| !id.is_empty());
         let source = match source {
             Some(_) if bridge.session_steer_ready(chat_id, &conversation_key).await? && self.is_current(conversation_id, &run)() => {
@@ -557,6 +572,7 @@ impl GatewaySteering {
             "supported": true,
             "targetId": self.token(&run),
             "sourceMessageId" ?: source,
+            "attachmentMode" ?: attachment_mode,
             "sendBehavior" ?: behavior,
             "nativeInput" ?: run_input,
         })
@@ -637,6 +653,22 @@ impl GatewaySteering {
         let input = InputId::read(call)?;
         let conversation_id = input.conversation_id.as_str();
         let mode = call.str_prop("mode");
+        let media = call.arr_prop("media").map(Vec::as_slice).unwrap_or_default();
+        if !media.is_empty() {
+            let Some(kind) = self.media_kind() else { return Ok(rejected("unsupported")) };
+            let text = call.str_prop("text").unwrap_or("").trim_start();
+            let encoded: usize = media.iter().map(|item| item.str_prop("data").unwrap_or("").len()).sum();
+            if encoded > (4 * 1024 * 1024 / 3 + media.len()) * 4
+                || self.current(conversation_id).is_none()
+                || self.0.review_turns.has(conversation_id)
+                || call.str_prop("queueAttemptId").is_some()
+                || text.starts_with('/')
+                || kind == "images_with_text" && (text.is_empty() || text.starts_with('!'))
+                || kind != "images_pdf" && media.iter().any(|item| item.str_prop("mime") == Some("application/pdf"))
+            {
+                return Ok(rejected("unsupported"));
+            }
+        }
         // A review target never matches a run token. Without a live run it can
         // only start a new turn; with one, the caller's status is outdated.
         let Some(run) = self.current(conversation_id) else {
@@ -700,6 +732,7 @@ impl GatewaySteering {
         let mut steer = BridgeSteer {
             scope: Self::scope(conversation_id),
             text: steer_text,
+            media: media.to_vec(),
             is_current_turn: Some(is_current_turn),
             throw_on_error: true,
             ..BridgeSteer::default()

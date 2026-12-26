@@ -1,6 +1,7 @@
+import { steeringContent } from "./steering-files.js";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { Check, Clock3, LoaderCircle } from "lucide-react";
-import { blocksText, messageSchema, type Block, type Message } from "../../src/client-protocol/index.js";
+import { messageSchema, type Block, type Message } from "../../src/client-protocol/index.js";
 import type { NativeInputAction, NativeInputCapability } from "../../src/client-protocol/native-input.js";
 import type { HubConnection } from "./connection.js";
 import { controlNativeInput } from "./native-input-request.js";
@@ -60,7 +61,7 @@ export function NativeInputReceipt({ block, message, connection }: { block: Extr
     if (message.historyContext || busyRef.current || !message.clientMsgId) return;
     busyRef.current = true; setBusy(true); setNotice(""); setNoticePendingOnly(false); setSendNowRequested(false);
     try {
-      const updated = messageSchema.parse(await connection.http(`/api/conversations/${message.conversationId}/steer`, { method: "POST", body: JSON.stringify({ botId: block.botId, requestId: message.clientMsgId, targetId: block.targetId, text: blocksText(message.blocks), mode: "message" }), signal: timeoutSignal(15_000) }));
+      const updated = messageSchema.parse(await connection.http(`/api/conversations/${message.conversationId}/steer`, { method: "POST", body: JSON.stringify({ botId: block.botId, requestId: message.clientMsgId, targetId: block.targetId, ...steeringContent(message), mode: "message" }), signal: timeoutSignal(15_000) }));
       settleSteeringRequest(connection, updated, () => context.draftText?.(message.conversationId));
       if (updated.blocks.some(b => b.type === "steering" && b.outcome === "unknown")) { setNoticePendingOnly(true); setNotice(t("发送结果待确认")); }
     } catch { setNoticePendingOnly(true); setNotice(t("暂时无法核对消息回执，请恢复连接后重试。")); }

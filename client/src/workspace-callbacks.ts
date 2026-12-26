@@ -211,7 +211,7 @@ export const createDraftStatusReader = ({ draft, controller, deviceId, selected,
   );
 };
 
-type NativeRestoreState = { draft: string; ready: boolean; archived: boolean; change: (text: string) => void };
+type NativeRestoreState = { restoreRichNative?: (messages: Message[]) => void; draft: string; ready: boolean; archived: boolean; change: (text: string) => void };
 type ClearedSend = { cleared?: boolean; conversationId: string; version: number; text: string };
 /** The direct send whose text has already left the composer, unless its draft changed again. */
 export function clearedDirectSend<T extends ClearedSend>(sent: T | undefined, versions: ReadonlyMap<string, number>, conversationId: string): T | undefined {
@@ -229,6 +229,7 @@ export const createNativeContext = ({ capability, editable, connection, currentS
     if (sendBusy.current) { deferred.current.set(message.id, message); return; }
     const latest = state.current;
     if (currentSelection.current !== message.conversationId || !latest.ready || connection.isReadOnly || latest.archived) return;
+    if (message.blocks.some(block => "attachmentId" in block)) return latest.restoreRichNative?.([message]);
     latest.change(`${blocksText(message.blocks)}${latest.draft ? `\n\n${latest.draft}` : ""}`);
     composer.current?.focus({ preventScroll: true });
   },

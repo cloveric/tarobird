@@ -527,6 +527,7 @@ impl Replay {
                 }
                 "steerActiveTurn" => {
                     let input = SteerInput {
+                        media: Vec::new(),
                         text: input.str_prop("text").unwrap().to_owned(),
                         throw_on_error: input.bool_prop("throwOnError") == Some(true),
                         on_outcome: None,

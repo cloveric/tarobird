@@ -217,7 +217,7 @@ fn preserves_the_details_of_acp_errors() {
             let result = begin(&wire.adapter, "tarobot-wire", message("test error"));
             let error = if method == "_session/steering" {
                 until("the prompt", || wire.asked("session/prompt")).await;
-                let input = SteerInput { text: "steer".to_owned(), throw_on_error: true, on_outcome: None, native_input: None };
+                let input = SteerInput { media: Vec::new(), text: "steer".to_owned(), throw_on_error: true, on_outcome: None, native_input: None };
                 wire.adapter.steer_active_turn("ses_wire_main", input).await.unwrap_err()
             } else {
                 result.await.unwrap_err()

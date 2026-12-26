@@ -83,6 +83,7 @@ pub fn answer_active_turn(
             });
             let outcome = split.clone();
             let steer = BridgeSteer {
+                media: Vec::new(),
                 scope: ConversationScope::new(stable_core_numeric_id(&key), key.as_str()),
                 text,
                 is_current_turn: Some(is_current_turn),

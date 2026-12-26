@@ -623,6 +623,10 @@ export class OmpRpcAdapter implements CodexAdapter {
     return { sessionId: `omp_${randomUUID()}` };
   }
 
+  steerModelAcceptsImages(sessionId: string): boolean {
+    return this.workers.get(sessionId)?.state.model?.input?.includes("image") === true;
+  }
+
   supportsSessionSteering(sessionId: string): boolean {
     const worker = this.workers.get(sessionId);
     const turn = worker?.activeTurn;
@@ -2045,7 +2049,7 @@ export class OmpRpcAdapter implements CodexAdapter {
   /** Native CodexAdapter mid-turn steering (aligned with Codex, Claude, and Pi). */
   async steerActiveTurn(
     sessionId: string,
-    input: { text: string; throwOnError?: boolean; onOutcome?: (outcome: SteeringApplication, meta?: { live?: boolean }) => void },
+    input: { text: string; media?: import("../client-protocol/steering-media.js").SteerMedia; throwOnError?: boolean; onOutcome?: (outcome: SteeringApplication, meta?: { live?: boolean }) => void },
   ): Promise<boolean> {
     const reject = (reason: EngineSteeringRejectedError["reason"]): boolean => {
       if (input.throwOnError) throw new EngineSteeringRejectedError(reason);
@@ -2067,11 +2071,13 @@ export class OmpRpcAdapter implements CodexAdapter {
     if (history && history.userEvent === undefined && turn.promptText?.trim() === text) {
       history.userEvent = null;
     }
+    if (input.media && !worker.state.model?.input?.includes("image")) return reject("unsupported");
     const entry: PendingSteer = { text: input.text, onOutcome: input.onOutcome, confirmed: false, settled: false };
     // Register before awaiting steer() so a synchronous message_start arriving in the same stdout chunk is never missed.
     turn.pendingSteers.push(entry);
     try {
-      await worker.client.steer(input.text);
+      if (input.media) await worker.client.steer(input.text, input.media.map(({ mime, data }) => ({ type: "image", mimeType: mime, data })));
+      else await worker.client.steer(input.text);
       entry.confirmed = true;
       if (entry.settled) return true;
       if (turn.settled || turn.aborting) {

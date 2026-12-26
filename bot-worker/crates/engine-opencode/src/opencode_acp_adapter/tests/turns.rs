@@ -305,7 +305,7 @@ impl Conversation {
             let outcomes = Rc::new(RefCell::new(Vec::new()));
             let seen = outcomes.clone();
             let on_outcome: Rc<dyn Fn(SteeringApplication, Option<bool>)> = Rc::new(move |outcome, live| seen.borrow_mut().push(json!([outcome, live])));
-            let input = SteerInput { text: text.to_owned(), throw_on_error: true, on_outcome: Some(on_outcome), native_input: None };
+            let input = SteerInput { media: Vec::new(), text: text.to_owned(), throw_on_error: true, on_outcome: Some(on_outcome), native_input: None };
             let taken = self.adapter.steer_active_turn(&session_id, input).await.map_or_else(|error| describe(&error), Value::from);
             return Some(json!({ "taken": taken, "outcomes": *outcomes.borrow() }));
         } else if let Some(child) = step.str_prop("stopTask") {

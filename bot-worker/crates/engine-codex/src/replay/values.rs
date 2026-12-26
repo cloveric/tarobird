@@ -311,6 +311,7 @@ impl Player {
             "sendUserMessage" => response(adapter.send_user_message(first, self.message(input)).await?),
             "steerActiveTurn" => {
                 let steer = SteerInput {
+                    media: Vec::new(),
                     native_input: None,
                     text: owned(input, "text").unwrap_or_default(),
                     throw_on_error: input.bool_prop("throwOnError").unwrap_or(false),

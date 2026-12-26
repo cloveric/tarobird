@@ -1169,3 +1169,28 @@ fn unknown_requests_are_refused_by_their_schema() {
         assert_eq!(fixture.steered(), 0);
     });
 }
+
+#[test]
+fn media_steering_admits_a_single_image_once_and_rejects_mixed_or_stale_batches() {
+    run(async {
+        let fixture = Fixture::running("codex").await;
+        assert_eq!(fixture.status().await["attachmentMode"], "images");
+        let mut input = fixture.request().await;
+        input["text"] = json!("");
+        input["media"] = json!([{ "mime": "image/png", "data": "YWJj" }]);
+        let _ = fixture.steer(&input).await;
+        let _ = fixture.steer(&input).await;
+        assert_eq!(fixture.steered(), 1);
+        assert_eq!(fixture.bridge.steered.borrow()[0].media[0], input["media"][0]);
+        input["requestId"] = json!("mixed");
+        input["media"].as_array_mut().unwrap().push(json!({"mime":"application/pdf","data":"YWJj"}));
+        assert_eq!(fixture.steer(&input).await["outcome"], "rejected");
+        input["requestId"] = json!("ended");
+        input["media"].as_array_mut().unwrap().pop();
+        input["targetId"] = json!("wrong");
+        assert_eq!(fixture.steer(&input).await["outcome"], "rejected");
+        assert_eq!(fixture.steered(), 1);
+        let no_vision = Fixture::running("pi").await;
+        assert!(no_vision.status().await.get("attachmentMode").is_none());
+    })
+}

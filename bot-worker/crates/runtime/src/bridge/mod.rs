@@ -726,6 +726,11 @@ impl CoreBridge for EngineBridge {
         self.adapter().reports_steer_outcome()
     }
 
+    async fn steer_model_accepts_images(&self, chat_id: i64, conversation_key: &str) -> Res<bool> {
+        let session = self.sessions().get_existing_session(&scope_of(chat_id, conversation_key)).await?;
+        Ok(session.is_some_and(|id| self.adapter().steer_model_accepts_images(&id)))
+    }
+
     async fn session_steer_ready(&self, chat_id: i64, conversation_key: &str) -> Res<bool> {
         if !self.supports_steering() {
             return Ok(false);
@@ -767,6 +772,7 @@ impl CoreBridge for EngineBridge {
             return refuse("queued");
         }
         let steer = SteerInput {
+            media: input.media.clone(),
             text: input.text.clone(),
             throw_on_error: input.throw_on_error,
             on_outcome: input.on_outcome.clone(),

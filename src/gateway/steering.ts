@@ -12,6 +12,7 @@ import { CoreGoalRunController } from "../core/bus.js";
 import { buildCoreConversationKey, stableCoreNumericId } from "../core/message-normalizer.js";
 import { createSteerSplitCoordinator } from "../core/steer-split.js";
 import type { CoreActiveRun, CoreServiceRuntime } from "../core/runtime.js";
+import { mediaKind, canSteerFiles } from "../client-protocol/steering-media.js";
 import type { CoreBridgeLike } from "../core/types.js";
 import type { GatewayChannel } from "./channel.js";
 import { GatewayReceipts } from "./receipts.js";
@@ -217,7 +218,9 @@ export function gatewaySteering(bridge: ReviewTargetBridge, runtime: CoreService
       const turnSource = run?.sourceMessageId
         && await bridge.sessionSteerReady?.({ chatId: stableCoreNumericId(conversationKey), conversationKey })
         && current(conversationId) === run ? run.sourceMessageId : undefined;
-      return run ? { supported: true, targetId: token(run), ...(turnSource ? { sourceMessageId: turnSource } : {}), ...behavior, ...(runInput ? { nativeInput: runInput } : {}) } : { supported: true, reason: "idle", ...behavior, ...(nativeInput ? { nativeInput } : {}) };
+      const kind = run && !reviewTurns.has(conversationId) ? mediaKind(engine) : undefined;
+      const attachmentMode = kind === "images_with_text" && !await bridge.steerModelAcceptsImages?.(chat(conversationId)) ? undefined : kind;
+      return run ? { supported: true, targetId: token(run), ...(attachmentMode ? { attachmentMode } : {}), ...(turnSource ? { sourceMessageId: turnSource } : {}), ...behavior, ...(runInput ? { nativeInput: runInput } : {}) } : { supported: true, reason: "idle", ...behavior, ...(nativeInput ? { nativeInput } : {}) };
     }
     if (method === "input.control") {
       const p = nativeInputControlRequestSchema.extend({ conversationId: idSchema, userId: idSchema, inputId: idSchema }).parse(raw);
@@ -240,6 +243,8 @@ export function gatewaySteering(bridge: ReviewTargetBridge, runtime: CoreService
       const run = current(p.conversationId);
       // A review target never matches a run token. Without a live run it can
       // only start a new turn; with one, the caller's status is outdated.
+      if (p.media && (!run || reviewTurns.has(p.conversationId) || p.queueAttemptId || !canSteerFiles(mediaKind(engine), p.text, p.media.map(item => ({ type: item.mime, size: Buffer.byteLength(item.data, "base64") })))))
+        return { outcome: "rejected", reason: "unsupported" };
       if (!run) return p.mode === "message" && p.messageId ? await sendToReview(p) : { outcome: "rejected", reason: "stale" };
       if (token(run) !== p.targetId) return { outcome: "rejected", reason: "stale" };
       if (!await channel.canSteerConversation?.(p.conversationId)) return { outcome: "rejected", reason: "binding_changed" };
@@ -277,7 +282,7 @@ export function gatewaySteering(bridge: ReviewTargetBridge, runtime: CoreService
           } : {}),
         });
         const accepted = await bridge.steerActiveTurn!({ chatId: stableCoreNumericId(conversationKey), conversationKey,
-          text: steerText, isCurrentTurn, throwOnError: true,
+          text: steerText, ...(p.media ? { media: p.media } : {}), isCurrentTurn, throwOnError: true,
           ...(p.mode ? { nativeInput: { id: nativeId(p.userId, p.requestId), onProgress: split.onNativeProgress } } : { onOutcome: split.onOutcome }),
         });
         if (accepted) await split.onAccepted();

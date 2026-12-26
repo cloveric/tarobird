@@ -132,7 +132,11 @@ impl Adapter {
                 return reject("not_ready");
             }
         }
-        let request = worker.client.request(obj! { "type": "steer", "message": text }, timeout(30_000));
+        if !input.media.is_empty() && !worker.state.borrow().accepts_images() {
+            return reject("unsupported");
+        }
+        let images = input.media.iter().map(|item| obj! { "type": "image", "mimeType": &item["mime"], "data": &item["data"] }).collect::<Vec<_>>();
+        let request = worker.client.request(obj! { "type": "steer", "message": text, "images" ?: (!images.is_empty()).then_some(images) }, timeout(30_000));
         turn.track_live(ended(&request));
         match request.await {
             Ok(result) => Ok(matches!(disposition(&result).as_deref(), Some("queued" | "handled"))),

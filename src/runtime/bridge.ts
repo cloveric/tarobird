@@ -1039,6 +1039,11 @@ export class Bridge {
       && !this.historyMutations.has(current.sessionId) && !this.adapter.isSessionInputBlocked?.(current.sessionId);
   }
 
+  async steerModelAcceptsImages(input: { chatId: number; conversationKey: string }): Promise<boolean> {
+    const session = await this.sessionManager.getExistingSession?.(this.conversationScope(input));
+    return !!session && this.adapter.steerModelAcceptsImages?.(session.sessionId) === true;
+  }
+
   async sessionSteerReady(input: { chatId: number; conversationKey: string }): Promise<boolean> {
     if (!this.supportsSteering()) return false;
     const scope = this.conversationScope(input), mayUse = await this.sessionTurnAccess(scope);
@@ -1305,7 +1310,7 @@ export class Bridge {
     chatId: number;
     messageThreadId?: number;
     conversationKey?: string;
-    text: string;
+    text: string; media?: import("../client-protocol/steering-media.js").SteerMedia;
     isCurrentTurn?: () => boolean;
     throwOnError?: boolean;
     onOutcome?: (outcome: SteeringApplication, meta?: { live?: boolean }) => void; nativeInput?: NativeInputObserver;
@@ -1332,7 +1337,7 @@ export class Bridge {
       if (input.throwOnError) throw new EngineSteeringRejectedError("queued");
       return false;
     }
-    return await this.adapter.steerActiveTurn(session.sessionId, { text: input.text, throwOnError: input.throwOnError, ...(input.onOutcome ? { onOutcome: input.onOutcome } : {}), ...(input.nativeInput ? { nativeInput: input.nativeInput } : {}) });
+    return await this.adapter.steerActiveTurn(session.sessionId, { text: input.text, ...(input.media ? { media: input.media } : {}), throwOnError: input.throwOnError, ...(input.onOutcome ? { onOutcome: input.onOutcome } : {}), ...(input.nativeInput ? { nativeInput: input.nativeInput } : {}) });
   }
 
   async getThreadGoal(input: {

@@ -410,6 +410,10 @@ impl EngineAdapter for PiRpcAdapter {
         true
     }
 
+    fn steer_model_accepts_images(&self, session_id: &str) -> bool {
+        self.0.workers.get(session_id).is_some_and(|worker| worker.is_live() && worker.state.borrow().accepts_images())
+    }
+
     fn supports_session_steering(&self, session_id: &str) -> Option<bool> {
         Some(self.0.workers.get(session_id).is_some_and(|worker| worker.is_live()))
     }

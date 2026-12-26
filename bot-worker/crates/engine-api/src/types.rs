@@ -524,6 +524,7 @@ pub struct UserMessageInput {
 
 #[derive(Clone)]
 pub struct SteerInput {
+    pub media: Vec<Value>,
     pub text: String,
     pub throw_on_error: bool,
     /// The flag says whether the report arrived while the turn was live.

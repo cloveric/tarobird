@@ -1,5 +1,5 @@
 // Reproduced by the independent Opus review; these assertions cover the fixes.
-import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -43,6 +43,52 @@ describe("Native input HTTP uncertainty and capability downgrade", () => {
     peer.send({ type: "instance.hello", botId: "alpha", secret, engine: "claude", model: "", effort: "", capabilities }); await peer.next("instance.ready");
     return peer;
   }
+
+  it("admits complete media batches only for their own live turn and never writes twice", async () => {
+    const secret = randomBytes(32).toString("base64url");
+    await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,engine) VALUES('alpha','alpha',?,'claude')", [hashSecret(secret)]);
+    const chat = await hub.store.createConversation("owner", ["alpha"], "Inline", "direct");
+    const other = await hub.store.createConversation("owner", ["alpha"], "Other", "direct_other");
+    expect(other.id).not.toBe(chat.id);
+    const worker = await bot(secret, [NATIVE_INPUT_CAPABILITY]);
+    const headers = await user();
+    const upload = async (conversationId: string, name: string, mime: string, bytes: Buffer) => {
+      const { id } = await hub.attachments.create("owner", {
+        conversationId, name, mime, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"),
+      });
+      await hub.attachments.putChunk("owner", id, 0, bytes);
+      await hub.attachments.complete("owner", id);
+      return id;
+    };
+    const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR4nGMQd0ymKWIYtWDUglELRi0YtWDUglELRi0YtWDUglELhooFAKXK7B9mh766AAAAAElFTkSuQmCC", "base64");
+    const id = await upload(chat.id, "ok.png", "image/png", bytes);
+    const foreign = await upload(other.id, "other.png", "image/png", bytes);
+    const bad = await upload(chat.id, "bad.png", "image/png", Buffer.from("not an image"));
+    const send = (requestId: string, attachments: string[], receiptOnly?: true) => fetch(`${hub.url}/api/conversations/${chat.id}/steer`, {
+      method: "POST", headers, body: JSON.stringify({ botId: "alpha", requestId, targetId: "run_a", text: "", mode: "message", attachments, receiptOnly }),
+    });
+    async function status(targetId = "run_a") {
+      const poll = await worker.next("instance.call", f => f.method === "steer.status");
+      worker.send({ type: "instance.result", id: poll.id, result: { targetId, supported: true, attachmentMode: "images_pdf" } });
+    }
+    expect((await send("unknown", [id], true)).status).toBe(409);
+    const moved = send("old", [id]); await status("run_b");
+    expect((await moved).status).toBe(409);
+    for (const [item, code] of [[bad, 409], [foreign, 404]] as const) {
+      const mixed = send("mixed", [id, item]); await status();
+      expect((await mixed).status).toBe(code);
+    }
+    const first = send("current", [id]); await status();
+    const call = await worker.next("instance.call", f => f.method === "steer");
+    expect(call.params.media).toEqual([{ mime: "image/png", data: bytes.toString("base64") }]);
+    expect((await send("current", [id], true)).status).toBe(200);
+    worker.send({ type: "instance.result", id: call.id, result: { outcome: "accepted" } });
+    const saved = await (await first).json();
+    expect(saved.blocks).toContainEqual(expect.objectContaining({ type: "image", attachmentId: id }));
+    expect(await (await send("current", [id])).json()).toEqual(saved);
+    expect((await send("current", [bad])).status).toBe(409);
+    expect(worker.frames.some(frame => frame.method === "steer")).toBe(false);
+  });
 
   it("retains uncertainty when a cancel receipt cannot be checked after disconnect or downgrade", async () => {
     const secret = randomBytes(32).toString("base64url");

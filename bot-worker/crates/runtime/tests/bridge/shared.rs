@@ -48,7 +48,7 @@ fn key(scope: &ConversationScope) -> &str {
     scope.conversation_key.as_deref().unwrap()
 }
 fn steer(scope: &ConversationScope, text: &str) -> BridgeSteer {
-    BridgeSteer { scope: scope.clone(), text: text.to_owned(), is_current_turn: None, throw_on_error: true, on_outcome: None, native_input: None }
+    BridgeSteer { media: Vec::new(), scope: scope.clone(), text: text.to_owned(), is_current_turn: None, throw_on_error: true, on_outcome: None, native_input: None }
 }
 
 /// Turns end when `finish` is resolved for their text; the engine steers.

@@ -4832,7 +4832,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
    * so a brand-new chat whose first turn has not persisted a binding yet
    * simply misses here and queues normally.
    */
-  async steerActiveTurn(sessionId: string, input: { text: string; throwOnError?: boolean }): Promise<boolean> {
+  async steerActiveTurn(sessionId: string, input: { text: string; media?: import("../client-protocol/steering-media.js").SteerMedia; throwOnError?: boolean }): Promise<boolean> {
     const pending = this.pendingTurns.get(sessionId);
     if (!pending?.turnId || !this.child?.stdin) {
       return false;
@@ -4841,7 +4841,10 @@ export class CodexAppServerAdapter implements CodexAdapter {
       await this.request("turn/steer", {
         threadId: sessionId,
         expectedTurnId: pending.turnId,
-        input: [{ type: "text", text: input.text }],
+        input: [
+          ...(input.text.trim() ? [{ type: "text", text: input.text }] : []),
+          ...(input.media ?? []).map(({ mime, data }) => ({ type: "image", url: `data:${mime};base64,${data}` })),
+        ],
       }, {
         idleBlocking: false,
         timeoutMs: CODEX_APP_SERVER_TURN_STEER_TIMEOUT_MS,

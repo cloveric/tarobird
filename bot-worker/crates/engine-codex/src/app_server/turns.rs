@@ -561,7 +561,15 @@ impl CodexAppServerAdapter {
     pub(super) async fn steer(&self, session_id: &str, input: SteerInput) -> Res<bool> {
         let turn_id = self.pending_turn(session_id).and_then(|pending| pending.turn_id());
         let Some(turn_id) = turn_id.filter(|_| self.has_child()) else { return Ok(false) };
-        let params = json!({ "threadId": session_id, "expectedTurnId": turn_id, "input": [{ "type": "text", "text": input.text }] });
+        let mut items = Vec::new();
+        if !trim(&input.text).is_empty() || input.media.is_empty() {
+            items.push(json!({ "type": "text", "text": input.text }));
+        }
+        for item in &input.media {
+            let url = format!("data:{};base64,{}", item.str_prop("mime").unwrap_or_default(), item.str_prop("data").unwrap_or_default());
+            items.push(json!({ "type": "image", "url": url }));
+        }
+        let params = json!({ "threadId": session_id, "expectedTurnId": turn_id, "input": items });
         match self.request("turn/steer", params, RequestOptions::within(CODEX_APP_SERVER_TURN_STEER_TIMEOUT_MS).non_blocking()).await {
             Ok(_) => Ok(true),
             // Only the app-server's own answer that this turn is not (or no longer)

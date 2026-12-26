@@ -1420,7 +1420,7 @@ export class HubStore {
   }
   /** `workbench` is the caller-validated opener-only context of a new input.
    * A retry is matched by digest only: a vanished opener cannot fail it. */
-  async beginSteeringRecord(userId: string, input: { conversationId: string; botId: string; requestId: string; targetId: string; text: string; mode?: "message"; workbench?: WorkbenchContext }, validate?: (created: boolean) => Promise<unknown>): Promise<{ message: Message; created: boolean }> {
+  async beginSteeringRecord(userId: string, input: { attachments?: string[]; conversationId: string; botId: string; requestId: string; targetId: string; text: string; mode?: "message"; workbench?: WorkbenchContext }, validate?: (created: boolean) => Promise<unknown>): Promise<{ message: Message; created: boolean }> {
     const context = input.workbench ? workbenchContextSchema.parse(input.workbench) : undefined;
     const result = await this.db.transaction(async () => {
       await this.requireMember(userId, input.conversationId);
@@ -1435,8 +1435,8 @@ export class HubStore {
         // owner's input: its own receipt (and reconciliation) is the only path.
         // A promoted queue item has its own receipt. A concurrent ordinary
         // /steer retry must not be able to inject it under a different key.
-        if (message.botSource || control?.fromQueue) throw new HubError("idempotency_conflict", 409);
-        if (message.conversationId !== input.conversationId || !control || control.botId !== input.botId || control.targetId !== input.targetId || (input.mode !== undefined && control.mode !== input.mode) || blocksText(message.blocks) !== input.text) throw new HubError("idempotency_conflict", 409);
+        if (message.botSource || control?.fromQueue || JSON.stringify(message.blocks.flatMap(block => "attachmentId" in block ? [block.attachmentId] : [])) !== JSON.stringify(input.attachments ?? [])) throw new HubError("idempotency_conflict", 409);
+        if (message.conversationId !== input.conversationId || !control || control.botId !== input.botId || control.targetId !== input.targetId || (input.mode !== undefined && control.mode !== input.mode) || blocksText(message.blocks.filter(block => block.type === "text")) !== input.text) throw new HubError("idempotency_conflict", 409);
         const receipt = old.workbench_receipt_json ? JSON.parse(old.workbench_receipt_json) as SteeringInputReceipt : undefined;
         if (receipt?.digest !== (context ? workbenchContextDigest(JSON.stringify(context)) : undefined)) throw new HubError("idempotency_conflict", 409);
         return { message, created: false };
@@ -1444,8 +1444,17 @@ export class HubStore {
       await this.requireHistoryUnfencedInTransaction(input.conversationId);
     const conv = await this.conversationRow(input.conversationId);
       if (conv.archived || conv.parentId && (await this.conversationRow(conv.parentId)).archived) throw new HubError("conversation_archived", 409);
+      const media: Block[] = [];
+      for (const id of input.attachments ?? []) {
+        const file = await this.db.get<AttachmentRow>(`SELECT * FROM attachments a WHERE id=? AND owner_id=? AND conversation_id=? AND complete=1
+          AND NOT EXISTS (SELECT 1 FROM retired_attachments r WHERE r.attachment_id=a.id)
+          AND NOT EXISTS (SELECT 1 FROM cross_host_forward_uploads f WHERE f.attachment_id=a.id)`, [id, userId, conv.id]);
+        if (!file || conv.type !== "direct") throw new HubError("attachment_not_found", 404);
+        media.push(file.mime.toLowerCase().startsWith("image/") ? { type: "image", attachmentId: id, title: file.name }
+          : { type: "file", attachmentId: id, name: file.name, size: file.size, mime: file.mime });
+      }
       const message: Message = { id: newId("msg"), conversationId: conv.id, authorId: userId, authorType: "user", clientMsgId: input.requestId, mentions: [input.botId],
-        status: "complete", version: 1, createdAt: await this.nextMessageCreatedAtInTransaction(conv.id), blocks: [{ type: "text", text: input.text }, { type: "steering", botId: input.botId, targetId: input.targetId, outcome: "pending", ...(input.mode ? { mode: input.mode } : {}) }] };
+        status: "complete", version: 1, createdAt: await this.nextMessageCreatedAtInTransaction(conv.id), blocks: [{ type: "text", text: input.text }, ...media, { type: "steering", botId: input.botId, targetId: input.targetId, outcome: "pending", ...(input.mode ? { mode: input.mode } : {}) }] };
       await this.saveMessage(message);
       if (context) {
         const key = `workbench-context:${message.id}`, value = JSON.stringify(context), stored = await reserveWorkbenchHistory(this.db, key, value);

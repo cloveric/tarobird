@@ -1,8 +1,9 @@
+import { steeringContent } from "./steering-files.js";
 import { NativeInputContext, NativeInputReceipt } from "./NativeInput.js";
 import { timeoutSignal } from "./abort-signals.js";
 import { useContext, useEffect, useState } from "react";
 import { Check, Compass, LoaderCircle } from "lucide-react";
-import { blocksText, messageSchema, type Block, type Message } from "../../src/client-protocol/index.js";
+import { messageSchema, type Block, type Message } from "../../src/client-protocol/index.js";
 import type { HubConnection } from "./connection.js";
 import { steerReason } from "./steering-reason.js";
 import { settleSteeringRequest } from "./steering-request.js";
@@ -35,7 +36,7 @@ function LegacySteeringReceipt({ block, message, connection }: { block: Extract<
     if (message.historyContext || busy || !message.clientMsgId) return;
     setBusy(true); setError("");
     try {
-      const updated = messageSchema.parse(await connection.http(`/api/conversations/${message.conversationId}/steer`, { method: "POST", body: JSON.stringify({ botId: block.botId, requestId: message.clientMsgId, targetId: block.targetId, text: blocksText(message.blocks) }), signal: timeoutSignal(15_000) }));
+      const updated = messageSchema.parse(await connection.http(`/api/conversations/${message.conversationId}/steer`, { method: "POST", body: JSON.stringify({ botId: block.botId, requestId: message.clientMsgId, targetId: block.targetId, ...steeringContent(message) }), signal: timeoutSignal(15_000) }));
       settleSteeringRequest(connection, updated, () => context.draftText?.(message.conversationId));
       if (updated.blocks.some((b) => b.type === "steering" && b.outcome === "unknown")) setError(steerReason("uncertain"));
     } catch { setError(t("暂时无法核对引导结果，请恢复连接后重试。")); }

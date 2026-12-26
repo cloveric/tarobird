@@ -268,6 +268,7 @@ pub struct BridgeOpenSide {
 
 #[derive(Clone, Default)]
 pub struct BridgeSteer {
+    pub media: Vec<Value>,
     pub scope: ConversationScope,
     pub text: String,
     pub is_current_turn: Option<Rc<dyn Fn() -> bool>>,
@@ -421,6 +422,9 @@ pub trait CoreBridge {
     }
     /// `inFlightSendBehavior(…) === "steer"`
     async fn steers_in_flight_sends(&self, chat_id: i64, conversation_key: &str) -> Res<bool> {
+        Ok(false)
+    }
+    async fn steer_model_accepts_images(&self, _chat_id: i64, _conversation_key: &str) -> Res<bool> {
         Ok(false)
     }
     async fn native_input_capability(&self, chat_id: i64, conversation_key: &str) -> Res<Option<NativeInputCapability>> {

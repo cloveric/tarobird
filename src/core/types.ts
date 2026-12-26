@@ -266,6 +266,7 @@ export interface CoreBridgeLike {
     passive?: boolean;
   }): Promise<EngineContextUsage | null>;
   supportsSteering?(): boolean;
+  steerModelAcceptsImages?(input: { chatId: number; conversationKey: string }): Promise<boolean>;
   sessionSteerReady?(input: { chatId: number; conversationKey: string }): Promise<boolean>;
   supportsSteerOutcome?(): boolean;
   canStartQueuedTurn?(input: { chatId: number; conversationKey: string }): Promise<boolean>;
@@ -289,7 +290,7 @@ export interface CoreBridgeLike {
     chatId: number;
     messageThreadId?: number;
     conversationKey?: string;
-    text: string;
+    text: string; media?: import("../client-protocol/steering-media.js").SteerMedia;
     isCurrentTurn?: () => boolean;
     throwOnError?: boolean;
     onOutcome?: (outcome: SteeringApplication, meta?: { live?: boolean }) => void; nativeInput?: NativeInputObserver;

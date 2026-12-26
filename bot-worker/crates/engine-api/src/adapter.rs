@@ -127,6 +127,9 @@ pub trait EngineAdapter {
     async fn steer_active_turn(&self, session_id: &str, input: SteerInput) -> Res<bool> {
         missing(Method::SteerActiveTurn)
     }
+    fn steer_model_accepts_images(&self, _session_id: &str) -> bool {
+        false
+    }
     fn native_input_capability(&self, session_id: &str) -> Option<NativeInputCapability> {
         None
     }

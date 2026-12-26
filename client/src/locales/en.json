@@ -1,4 +1,7 @@
 {
+  "当前任务不支持这组附件或引用，可将整条消息排队。": "This task cannot take this attachment or reply. You can queue the entire message.",
+  "未恢复附件，请在原对话中重新编辑已撤回内容。": "Could not restore attachments. Edit the withdrawn message again in the original chat.",
+  "未能补充到原任务，附件已保留。可选择排队发送。": "Could not add to the original task. Your attachments are still here. You can queue the message.",
   "已在 GitHub 加星": "Starred on GitHub",
   "正在检查 GitHub…": "Checking GitHub…",
   "正在加星…": "Starring…",

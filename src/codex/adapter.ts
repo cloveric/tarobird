@@ -707,6 +707,7 @@ export interface CodexAdapter {
   /** True when steerActiveTurn reports asynchronous adoption outcomes via onOutcome (applied/absorbed/dropped). */
   readonly reportsSteerOutcome?: boolean;
   /** Required for inFlightSendBehavior opt-in: native capability of the already-live worker. */
+  steerModelAcceptsImages?(sessionId: string): boolean;
   supportsSessionSteering?(sessionId: string): boolean;
   /** A native stop fence must settle before claiming another durable queued input. */
   isSessionInputBlocked?(sessionId: string): boolean;
@@ -720,7 +721,7 @@ export interface CodexAdapter {
   // when the engine accepted the steer; false means no active/addressable turn.
   // Explicit App steering must report failure without silently queueing it.
   // throwOnError preserves uncertain RPC outcomes instead of claiming rejection.
-  steerActiveTurn?(sessionId: string, input: { text: string; throwOnError?: boolean; onOutcome?: (outcome: SteeringApplication, meta?: { live?: boolean }) => void }): Promise<boolean>;
+  steerActiveTurn?(sessionId: string, input: { text: string; media?: import("../client-protocol/steering-media.js").SteerMedia; throwOnError?: boolean; onOutcome?: (outcome: SteeringApplication, meta?: { live?: boolean }) => void }): Promise<boolean>;
   nativeInputCapability?(sessionId: string): NativeInputCapability | undefined;
   backgroundInputTarget?(sessionId: string, ownerKey: string): string | undefined;
   controlNativeInput?(sessionId: string, input: { inputId: string; action: NativeInputAction }): Promise<NativeInputControlResult>;

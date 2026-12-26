@@ -116,17 +116,24 @@ for (const xDraft of ["X 的新草稿", ""]) test(`R4': deferred restore applied
   } finally { await page.close(); await gateway?.disconnect(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });
 
-async function nativeFixture(page: Page, name: string, options: { running?: boolean; steer?: (text: string) => boolean } = {}) {
+async function nativeFixture(page: Page, name: string, options: { running?: boolean; cancel?: boolean; steer?: (text: string) => boolean } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), `native-${name}-`)), stateDir = path.join(root, "bot"); await mkdir(stateDir);
   await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "claude", locale: "zh" }));
   const hub = await HubServer.start({ stateDir: root, clientDir: DIST });
   const secret = randomBytes(32).toString("base64url"); await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,engine) VALUES('bot','Claude',?,'claude')", [hashSecret(secret)]);
   await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,engine) VALUES('other','Codex',?,'codex')", [hashSecret(randomBytes(32).toString("base64url"))]);
-  const received: Array<{ text: string; observer?: NativeInputObserver }> = [], controls: string[] = [], turns: string[] = [];
+  const received: Array<{ text: string; media?: import("../../src/client-protocol/steering-media.js").SteerMedia; observer?: NativeInputObserver }> = [], controls: string[] = [], turns: string[] = [];
   const gateway: GatewayChannel = await attachGateway({ stateDir, url: hub.instanceUrl.replace("http", "ws") + "/instance", secret, botId: "bot", engine: "claude", runtime: createCoreServiceRuntime(), bridge: {
     supportsSteering: () => true, inFlightSendBehavior: () => "steer", nativeInputCapability: async () => ({ sendNow: true, cancel: true, modelReceipt: true }),
-    steerActiveTurn: async input => { received.push({ text: input.text, observer: input.nativeInput }); if (options.steer && !options.steer(input.text)) return false; input.nativeInput?.onProgress({ state: "queued" }); return true; },
-    controlNativeInput: async input => { controls.push(input.action); return { outcome: "accepted", result: "delivering" }; },
+    steerActiveTurn: async input => { received.push({ text: input.text, media: input.media, observer: input.nativeInput }); if (options.steer && !options.steer(input.text)) return false; input.nativeInput?.onProgress({ state: "queued" }); return true; },
+    controlNativeInput: async input => {
+      controls.push(input.action);
+      if (options.cancel && input.action === "cancel") {
+        received.find(item => item.observer?.id === input.inputId)!.observer!.onProgress({ state: "cancelled" });
+        return { outcome: "accepted", result: "cancelled" };
+      }
+      return { outcome: "accepted", result: "delivering" };
+    },
     handleAuthorizedMessage: async input => {
       turns.push(input.text);
       if (!options.running) return { text: "已收到" };
@@ -204,5 +211,44 @@ test("NI-6: editing the draft during the live preflight reports that nothing was
     await expect(composer).toHaveValue("第一句，还有补充"); expect(f.turns).toEqual([]);
     await composer.press("Enter"); await expect(composer).toHaveValue("");
     await expect.poll(() => f.turns).toEqual(["第一句，还有补充"]);
+  } finally { await f.close(); }
+});
+
+test("media steer keeps complete batches in the selected turn and queues unsupported mixtures", async ({ page }) => {
+  const f = await nativeFixture(page, "inline", { running: true, cancel: true });
+  try {
+    const chat = await f.hub.store.createConversation("owner", ["bot"], "Claude 文件", "direct");
+    await pair(page, f.hub); await row(page, chat.title).click();
+    const composer = page.getByRole("textbox", { name: "消息", exact: true });
+    const send = page.getByRole("button", { name: "发送消息", exact: true });
+    await composer.fill("开始工作"); await send.click();
+    await expect(page.getByText("长任务运行中。", { exact: true })).toBeVisible();
+    const add = page.locator("input.attachment-picker-input");
+    const current = page.locator('[role="radio"][data-mode="current"]');
+    const image = { name: "test.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR4nGMQd0ymKWIYtWDUglELRi0YtWDUglELRi0YtWDUglELhooFAKXK7B9mh766AAAAAElFTkSuQmCC", "base64") };
+    const pdf = { name: "test.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4\n%%EOF") };
+    await expect(current).toBeEnabled();
+    await add.setInputFiles([image, pdf]); await composer.fill("新资料");
+    await expect(current).toHaveAttribute("aria-checked", "true");
+    await send.click();
+    await expect.poll(() => f.received.length).toBe(1);
+    expect(f.received[0]).toMatchObject({ text: "新资料", media: [image, pdf].map(file => ({ mime: file.mimeType, data: file.buffer.toString("base64") })) });
+    await expect(composer).toHaveValue("");
+    await page.getByRole("button", { name: "撤回编辑", exact: true }).click();
+    await expect(composer).toHaveValue("新资料");
+    await page.locator('[role="radio"][data-mode="next"]').click(); await send.click();
+    await expect(page.getByRole("button", { name: "管理待执行消息，共 1 条", exact: true })).toBeVisible();
+    const queued = (await f.hub.store.snapshot("owner", chat.id)).messages.filter(m => !m.blocks.some(b => b.type === "steering") && m.blocks.some(b => b.type === "image"));
+    expect(queued).toHaveLength(1);
+    expect(queued[0]!.blocks.some(b => b.type === "file" && b.name === "test.pdf")).toBe(true);
+    await current.click();
+    await add.setInputFiles(image); await send.click();
+    await expect.poll(() => f.received.length).toBe(2);
+    expect(f.received[1]).toMatchObject({ text: "", media: [{ mime: image.mimeType, data: image.buffer.toString("base64") }] });
+    await add.setInputFiles([image, { name: "more.txt", mimeType: "text/plain", buffer: Buffer.from("all or none") }]);
+    await expect(current).toBeDisabled(); await send.click();
+    await expect(page.getByRole("button", { name: "管理待执行消息，共 2 条", exact: true })).toBeVisible();
+    expect(f.received).toHaveLength(2);
+    expect(f.turns).toHaveLength(1);
   } finally { await f.close(); }
 });

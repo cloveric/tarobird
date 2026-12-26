@@ -4455,7 +4455,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
    * (`started`), received (the model began replying to a request carrying it).
    * A retried id is never written twice to the same worker.
    */
-  async steerActiveTurn(sessionId: string, input: { text: string; throwOnError?: boolean; onOutcome?: (outcome: ClaudeSteerOutcome) => void; nativeInput?: NativeInputObserver }): Promise<boolean> {
+  async steerActiveTurn(sessionId: string, input: { text: string; media?: import("../client-protocol/steering-media.js").SteerMedia; throwOnError?: boolean; onOutcome?: (outcome: ClaudeSteerOutcome) => void; nativeInput?: NativeInputObserver }): Promise<boolean> {
     const reject = (reason: EngineSteeringRejectedError["reason"]): false => {
       if (input.throwOnError) throw new EngineSteeringRejectedError(reason);
       return false;
@@ -4471,7 +4471,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
     if (!worker.control.has(CLAUDE_MESSAGE_LIFECYCLE)) return reject("unsupported");
     if (pending.approvalAbortController.signal.aborted) return reject("stale");
     if (!pending.promptWritten || worker.control.commandState(pending.nativeCommand) !== "started") return reject("queued");
-    if (worker.taskNotificationTurnActive || !input.text.trim()) return reject("not_ready");
+    if (worker.taskNotificationTurnActive || !input.text.trim() && !input.media?.length) return reject("not_ready");
     // A native input is never written when its ownership could not be kept:
     // tracking it must not evict another written-but-unsettled input or command.
     if (input.nativeInput && (!worker.control.canTrack() || !this.hasNativeInputRoom(worker))) return reject("not_ready");
@@ -4480,7 +4480,10 @@ export class ClaudeStreamAdapter implements CodexAdapter {
     (pending.steers ??= new Set()).add(uuid);
     if (input.onOutcome) worker.steerObservers.set(uuid, input.onOutcome);
     const native = input.nativeInput ? this.registerNativeInput(worker, input.nativeInput, uuid, pending) : undefined;
-    this.writeJson(worker, { type: "user", uuid, message: { role: "user", content: [{ type: "text", text: input.text }] }, ...(native ? { origin: { kind: "human" } } : {}) });
+    this.writeJson(worker, { type: "user", uuid, message: { role: "user", content: [
+      ...(input.text.trim() ? [{ type: "text", text: input.text }] : []),
+      ...(input.media ?? []).map(({ mime, data }) => ({ type: mime === "application/pdf" ? "document" : "image", source: { type: "base64", media_type: mime, data } })),
+    ] }, ...(native ? { origin: { kind: "human" } } : {}) });
     const state = await worker.control.waitForCommand(uuid, STEER_ADMITTED, CLAUDE_STEER_ACK_TIMEOUT_MS);
     if (state === "queued" || state === "started" || state === "completed") return true;
     if (state === undefined) {
