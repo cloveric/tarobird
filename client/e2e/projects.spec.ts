@@ -550,7 +550,8 @@ test.describe("phone projects", () => {
       await run("git", ["init", "-q", checkout]);
       await run("git", ["-C", checkout, "remote", "add", "origin", "git@github.com:octo/demo.git"]);
       await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,online,engine) VALUES('writer','Writer','x',1,'codex')");
-      await hub.store.createConversation("owner", ["writer"], "Fix login", "login", { workspacePath: checkout });
+      const login = await hub.store.createConversation("owner", ["writer"], "Fix login", "login", { workspacePath: checkout });
+      await hub.store.publishBotMessage("writer", { conversationId: login.id, blocks: [{ type: "text", text: "Looking at the form" }], status: "streaming" });
       await hub.store.createConversation("owner", ["writer"], "Unrelated chat", "other");
       await pair(page, hub, "Fixture");
       const button = (name: string) => page.getByRole("button", { name, exact: true });
@@ -570,6 +571,8 @@ test.describe("phone projects", () => {
       const panel = page.locator(".mobile-projects:visible");
       await expect(panel.getByText("Fix login", { exact: true })).toBeVisible();
       await expect(panel.getByText("Unrelated chat")).toHaveCount(0);
+      // The wrapper around the mark is inline here, so the mark has to keep its own size.
+      expect(await panel.locator('.project-state-mark[data-state="working"]').evaluate((node: HTMLElement) => [node.offsetWidth, node.offsetHeight])).toEqual([8, 8]);
       await panel.getByText("Fix login").click();
       await button("打开会话列表").click();
       await expect(panel.getByText("octo/demo")).toBeVisible();
