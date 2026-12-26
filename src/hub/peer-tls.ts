@@ -13,7 +13,9 @@ import { HubError } from "./store.js";
 // routes (Cloudflare Tunnel), the peer proves ownership of the canonical HTTPS
 // origin via /api/edge-identity over standard system WebPKI TLS (no leaf pin).
 const PIN_MS = 5 * 60_000, MAX_PINS = 256;
-const pins = new Map<string, { pin?: string; until: number }>();
+type PinEntry = { pin?: string; until: number };
+type Probe = (path: string, tls: PeerTls) => Promise<unknown>;
+const pins = new Map<string, PinEntry>();
 
 export class TlsPinMismatch extends HubError { constructor() { super("peer_tls_identity_mismatch", 502); } }
 export type PeerTls = { pin?: string; observe?: (sha256: string) => void };
@@ -49,9 +51,26 @@ export function forgetPeerPin(publicKey: string, route: Route): void { pins.dele
 /** Prove `publicKey` on this route over a fresh connection. Direct/VPS routes
  * pin the signed TLS leaf; explicit edge-TLS routes (Cloudflare) verify an
  * origin-bound `/api/edge-identity` proof over system WebPKI TLS without a pin. */
-export async function peerPin(publicKey: string, route: Route, probe: (path: string, tls: PeerTls) => Promise<unknown>): Promise<{ pin?: string; cached: boolean }> {
+export async function peerPin(publicKey: string, route: Route, probe: Probe): Promise<{ pin?: string; cached: boolean }> {
+  const { pin, cached } = await acquirePeerPin(publicKey, route, probe);
+  return { pin, cached };
+}
+
+/** Bind invalidation to the proof actually used by this request. */
+export async function acquirePeerPin(publicKey: string, route: Route, probe: Probe) {
   const key = pinKey(publicKey, route), now = Date.now(), cached = pins.get(key);
-  if (cached && cached.until > now) return { pin: cached.pin, cached: true };
+  // Compare the proof itself: a newer proof can have the same leaf or no leaf at all.
+  const use = (entry: PinEntry, cached: boolean) => ({
+    pin: entry.pin, cached,
+    forgetIfCurrent() { if (pins.get(key) === entry) pins.delete(key); },
+  });
+  if (cached && cached.until > now) return use(cached, true);
+  function remember(pin?: string) {
+    if (!pins.has(key) && pins.size >= MAX_PINS) for (const [old, entry] of pins) if (entry.until <= now || pins.size >= MAX_PINS) pins.delete(old);
+    const entry = { pin, until: Date.now() + PIN_MS };
+    pins.set(key, entry);
+    return use(entry, false);
+  }
   const nonce = randomBytes(32).toString("base64url");
   if (isEdgeTlsRoute(route)) {
     if (route.certificateAuthority) throw new HubError("network_peer_certificate_invalid", 400);
@@ -59,15 +78,11 @@ export async function peerPin(publicKey: string, route: Route, probe: (path: str
     const proof = await probe(`/api/edge-identity?nonce=${encodeURIComponent(nonce)}&origin=${encodeURIComponent(origin)}`, {});
     verifyEdgeIdentity(proof, { publicKey, nonce, origin },
       (signer, signature, message) => verify(null, message, parsePublicKey(signer), Buffer.from(signature, "base64")));
-    if (!pins.has(key) && pins.size >= MAX_PINS) for (const [old, entry] of pins) if (entry.until <= now || pins.size >= MAX_PINS) pins.delete(old);
-    pins.set(key, { until: Date.now() + PIN_MS });
-    return { pin: undefined, cached: false };
+    return remember();
   }
   let observed = "";
   const proof = await probe(`/api/tls-identity?nonce=${nonce}`, { observe: sha256 => { observed = sha256; } });
   verifyTlsIdentity(proof, { publicKey, nonce, certificateSha256: observed },
     (signer, signature, message) => verify(null, message, parsePublicKey(signer), Buffer.from(signature, "base64")));
-  if (!pins.has(key) && pins.size >= MAX_PINS) for (const [old, entry] of pins) if (entry.until <= now || pins.size >= MAX_PINS) pins.delete(old);
-  pins.set(key, { pin: observed, until: Date.now() + PIN_MS });
-  return { pin: observed, cached: false };
+  return remember(observed);
 }
