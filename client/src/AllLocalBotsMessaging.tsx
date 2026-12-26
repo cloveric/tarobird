@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, Network } from "lucide-react";
-import { botMessageGrantsSnapshotSchema, type BotMessageGrantsSnapshot } from "../../src/client-protocol/bot-message-grants.js";
+import type { BotMessageGrantsSnapshot } from "../../src/client-protocol/bot-message-grants.js";
 import { errorText } from "./BotMessageGrants.js";
 import type { HubConnection } from "./connection.js";
 import { t } from "./i18n.js";
 import { applyLocalMesh, canShowLocalMesh, localMeshCounts, missingLocalGrants } from "./local-bot-mesh.js";
-
-const route = "/api/bot-messages/grants";
 
 export function localMeshCompleteNotice(snapshot: BotMessageGrantsSnapshot): string {
   if (snapshot.selfTargetSupported && snapshot.bots.length === 1) return t("已开通：本机 1 个 Bot 可以向自身其他对话发消息。");
@@ -32,7 +30,7 @@ export function AllLocalBotsMessaging({ connection, active, refreshKey, onLayout
   const running = useRef(false);
   const lastRefresh = useRef(refreshKey);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const read = useCallback(async (signal?: AbortSignal) => botMessageGrantsSnapshotSchema.parse(await connection.http(route, { signal })), [connection]);
+  const read = useCallback((signal?: AbortSignal) => connection.readBotMessageGrants(signal), [connection]);
   useEffect(() => {
     if (!active || busy) return;
     const controller = new AbortController();

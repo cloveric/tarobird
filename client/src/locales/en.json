@@ -4295,6 +4295,7 @@
   "请更新主机后使用 Bot 消息授权。": "Update this host to manage Bot message permissions.",
   "只有已认证的主机所有者可以管理消息授权。": "Only an authenticated host owner can manage message permissions.",
   "授权或 Bot 列表已变化，请重新载入后核对。": "Permissions or the Bot list changed. Reload and review before saving.",
+  "读取消息授权超时。": "Reading message permissions timed out.",
   "无法核对主机权限，请恢复连接后重试。": "Unable to verify host permissions. Reconnect and try again.",
   "已重新载入主机当前权限。": "Reloaded the current permissions from the host.",
   "授权又发生了变化，请重新载入后核对。": "Permissions changed again. Reload and review.",

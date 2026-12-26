@@ -31,7 +31,7 @@ function host(name: string, source: string, revision: string, enabled = false) {
   const identity = { hubPublicKey: publicKey(name) };
   const state = { status: "online", user: { role: "owner" } };
   const receiver: PairReceiver = {
-    connection: { identity, state, http, saveCrossHostPairGrant } as unknown as PairReceiver["connection"],
+    connection: { identity, state, http, readCrossHostMessageGrants: http, saveCrossHostPairGrant } as unknown as PairReceiver["connection"],
     receiverId: hostId(name), sourceId: hostId(source), networkId, online: true,
   };
   return { receiver, snapshot, http, state, identity, save: saveCrossHostPairGrant };

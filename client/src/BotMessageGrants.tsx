@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDownLeft, ArrowUpRight, Check, RefreshCw, Search } from "lucide-react";
-import { botMessageMeshSnapshotSchema, type BotMessageMeshSnapshot, botMessageGrantsSnapshotSchema, type BotMessageGrantsSnapshot } from "../../src/client-protocol/bot-message-grants.js";
+import type { BotMessageMeshSnapshot, BotMessageGrantsSnapshot } from "../../src/client-protocol/bot-message-grants.js";
 import type { HubConnection } from "./connection.js";
 import { Avatar } from "./Avatar.js";
 import { HubHttpError } from "./http-error.js";
@@ -11,11 +11,11 @@ import { applyLocalMesh, missingLocalGrants } from "./local-bot-mesh.js";
 import { queueRequest } from "./prompt-queue-request.js";
 import { CrossHostMessageGrants } from "./CrossHostMessageGrants.js";
 
-const route = "/api/bot-messages/grants";
 const allows = (view: BotMessageGrantsSnapshot, source: string, target: string) => view.grants.some(grant => grant.sourceBot === source && grant.targetBot === target);
 /** Shared with the one-click local mesh in the workspace rail. */
 export function errorText(error: unknown): string {
   if (error instanceof HubHttpError) {
+    if (error.code === "message_grants_read_timeout") return t("读取消息授权超时。");
     if (error.status === 404) return t("请更新主机后使用 Bot 消息授权。");
     if (error.status === 403 || error.status === 401) return t("只有已认证的主机所有者可以管理消息授权。");
     if (error.status === 409 || error.status === 410) return t("授权或 Bot 列表已变化，请重新载入后核对。");
@@ -26,7 +26,6 @@ export function errorText(error: unknown): string {
 type GrantsProps = {
   connection: HubConnection; initialBotId?: string; active: boolean; online: boolean; onDirty: (value: boolean) => void; onBusy: (value: boolean) => void;
 };
-const meshRoute = "/api/bot-messages/mesh";
 function useMessageMesh({ connection, active, online }: GrantsProps, locked: boolean) {
   // null denotes an older Host. A failed read must never look like an opt-out.
   const [view, setView] = useState<BotMessageMeshSnapshot | null>();
@@ -34,23 +33,25 @@ function useMessageMesh({ connection, active, online }: GrantsProps, locked: boo
   const [saving, setSaving] = useState(false), [error, setError] = useState("");
   const request = useRef<AbortController | undefined>(undefined);
   const write = useRef<AbortController | undefined>(undefined);
-  const read = useCallback(async (signal: AbortSignal) =>
-    botMessageMeshSnapshotSchema.parse(await connection.http(meshRoute, { signal })), [connection]);
-  const refresh = useCallback(async () => {
-    if (!active || !online || locked || write.current || request.current) return;
+  const refresh = useCallback(async (retry = false) => {
+    if (!active || !online || locked || write.current || request.current && !retry) return;
+    // Focus may have started another slow GET just before the user clicked Reload.
+    request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
+    if (retry) { setView(undefined); setError(""); }
     try {
-      const fresh = await read(controller.signal);
+      const fresh = await connection.readBotMessageMesh(controller.signal);
       if (!controller.signal.aborted) { setView(fresh); setVerified(true); setError(""); }
     } catch (failure) {
       if (controller.signal.aborted) return;
+      setVerified(false);
       if (failure instanceof HubHttpError && failure.status === 404) { setView(null); setError(""); }
       else setError(errorText(failure));
     } finally {
       if (request.current === controller) request.current = undefined;
     }
-  }, [active, online, locked, read]);
+  }, [active, online, locked, connection]);
   useLayoutEffect(() => {
     if (!active || !online || locked) return;
     void refresh();
@@ -82,10 +83,12 @@ function useMessageMesh({ connection, active, online }: GrantsProps, locked: boo
     request.current?.abort(); request.current = undefined;
     const controller = new AbortController();
     write.current = controller; setSaving(true);
+    let received = false;
     try {
       const receipt = await connection.saveBotMessageMesh({ operation: "bot-message-mesh", revision: view.revision, enabled: !view.enabled }, controller.signal);
       if (controller.signal.aborted) return;
-      const current = await read(controller.signal);
+      received = true;
+      const current = await connection.readBotMessageMesh(controller.signal);
       if (controller.signal.aborted) return;
       setView(current);
       if (current.revision !== receipt.revision || current.enabled === view.enabled) setError(t("授权又发生了变化，请重新载入后核对。"));
@@ -93,7 +96,9 @@ function useMessageMesh({ connection, active, online }: GrantsProps, locked: boo
       // An interrupted write needs a readback. Never resend it on its own.
       if (!controller.signal.aborted) {
         setView(undefined);
-        setError(failure instanceof HubHttpError ? errorText(failure) : t("尚未确认保存结果。请重新载入并核对，系统不会自动重复提交授权。"));
+        const unknown = t("尚未确认保存结果。请重新载入并核对，系统不会自动重复提交授权。");
+        if (failure instanceof HubHttpError && failure.code === "message_grants_read_timeout") setError(t("读取消息授权超时。") + " " + unknown);
+        else setError(!received && failure instanceof HubHttpError ? errorText(failure) : unknown);
       }
     } finally {
       if (write.current === controller) { write.current = undefined; setSaving(false); }
@@ -122,7 +127,7 @@ export function BotMessageGrants(props: GrantsProps) {
         onClick={() => void mesh.toggle()}><span className="model-brand-toggle-track" aria-hidden="true"/></button>
     </div>}
     {mesh.saving && <p role="status" className="message-grants-hint">{t("正在保存并核对…")}</p>}
-    {mesh.error && <p role="alert" className="message-grants-hint">{mesh.error} <button type="button" disabled={!props.online || busy || dirty} onClick={() => void mesh.refresh()}>{t("重新载入")}</button></p>}
+    {mesh.error && <p role="alert" className="message-grants-hint">{mesh.error} <button type="button" disabled={!props.online || busy || dirty} onClick={() => void mesh.refresh(true)}>{t("重新载入")}</button></p>}
     {(mesh.view === undefined || (mesh.view && !mesh.verified && !dirty && !busy)) && !mesh.error && <p role="status" className="message-grants-hint">{props.online ? t("正在读取…") : t("无法核对主机权限，请恢复连接后重试。")}</p>}
     {!mesh.saving && (dirty || busy || (mesh.view !== undefined && !mesh.view?.enabled && !mesh.error)) && <>
       <div className="message-grants-scopes" role="group" aria-label={t("授权范围")}>
@@ -179,10 +184,7 @@ function LocalBotMessageGrants({ connection, initialBotId, active, online, onDir
     mounted.current = true;
     return () => { mounted.current = false; cancelRead(); writeRequest.current?.abort(); };
   }, [cancelRead]);
-  useLayoutEffect(() => {
-    if (!online && writing.current === "mesh") writeRequest.current?.abort();
-  }, [online]);
-  const read = useCallback(async (signal: AbortSignal) => botMessageGrantsSnapshotSchema.parse(await connection.http(route, { signal })), [connection]);
+  useLayoutEffect(() => () => writeRequest.current?.abort(), [active, online, connection]);
   const publish = useCallback((fresh: BotMessageGrantsSnapshot) => {
     setSnapshot(fresh);
     setMeshFeedback(previous => {
@@ -201,9 +203,9 @@ function LocalBotMessageGrants({ connection, initialBotId, active, online, onDir
     manualRead.current = manual; setChecking(manual);
     reading.current = true; const epoch = ++generation.current;
     const controller = new AbortController(); request.current?.abort(); request.current = controller;
-    const timeout = setTimeout(() => controller.abort(), 15_000); setLoading(true);
+    setLoading(true);
     try {
-      const fresh = await read(controller.signal);
+      const fresh = await connection.readBotMessageGrants(controller.signal);
       if (!mounted.current || generation.current !== epoch || controller.signal.aborted) return;
       publish(fresh);
       // Polls update live grants, but a successful GET is not a write receipt.
@@ -216,10 +218,10 @@ function LocalBotMessageGrants({ connection, initialBotId, active, online, onDir
         // Keep unsaved choices and their revision; names/online state can refresh.
         setView(previous => previous ? { ...previous, bots: fresh.bots } : fresh);
       }
-    } catch (failure) { if (mounted.current && generation.current === epoch && (!writeFailure.current || manual)) { setError(errorText(failure)); setNotice(""); } }
-    finally { clearTimeout(timeout); if (generation.current === epoch) { reading.current = false; manualRead.current = false; if (mounted.current) { setLoading(false); setChecking(false); } } }
-  }, [adopt, online, publish, read]);
-  useEffect(() => {
+    } catch (failure) { if (mounted.current && generation.current === epoch && (!writeFailure.current || manual && writeFailure.current !== "unknown")) { setError(errorText(failure)); setNotice(""); } }
+    finally { if (generation.current === epoch) { reading.current = false; manualRead.current = false; if (mounted.current) { setLoading(false); setChecking(false); } } }
+  }, [adopt, online, publish, connection]);
+  useLayoutEffect(() => {
     if (!active || !online) { setLoading(false); setChecking(false); return; }
     void refresh();
     const visible = () => { if (document.visibilityState === "visible") void refresh(); };
@@ -259,7 +261,7 @@ function LocalBotMessageGrants({ connection, initialBotId, active, online, onDir
     try {
       await connection.saveBotMessageGrants(command, controller.signal, () => { submitted = true; });
       confirmed = true;
-      const fresh = await read(controller.signal);
+      const fresh = await connection.readBotMessageGrants(controller.signal);
       if (!mounted.current) return;
       if (controller.signal.aborted) throw new Error("grants_read_cancelled");
       publish(fresh);
@@ -285,12 +287,9 @@ function LocalBotMessageGrants({ connection, initialBotId, active, online, onDir
     setNotice("");
     const readMesh = async () => {
       if (controller.signal.aborted) throw new Error("grants_read_cancelled");
-      const request = queueRequest([controller.signal], 15_000);
-      try {
-        const fresh = await request.wait(read(request.signal));
-        if (request.signal.aborted) throw new Error("grants_read_cancelled");
-        return fresh;
-      } finally { request.dispose(); }
+      const fresh = await connection.readBotMessageGrants(controller.signal);
+      if (controller.signal.aborted) throw new Error("grants_read_cancelled");
+      return fresh;
     };
     let submitted = false, interrupted = false;
     try {
@@ -350,6 +349,7 @@ function LocalBotMessageGrants({ connection, initialBotId, active, online, onDir
     <p className="message-grants-scope">{t("仅影响 Bot 直接消息；Agent Bus 与跨主机授权保持独立。")}</p>
     {!online && <p role="status">{t("连接恢复后即可操作")}</p>}
     {(!view || !view.bots.length) && feedback}
+    {!view && error && <button type="button" className="secondary" disabled={checking || !online} onClick={() => void refresh(false, true)}>{checking ? t("正在载入…") : t("重新载入")}</button>}
     {online && !view && !error && <p role="status">{t("正在读取主机授权…")}</p>}
     {view && !view.bots.length && <p className="empty-state">{t("主机还没有 Bot。创建 Bot 后即可在这里授权。")}</p>}
     {view && view.bots.length > 0 && <>
