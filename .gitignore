@@ -29,6 +29,7 @@ access.json
 session.json
 # TaroBird's own Google sign-in client, only for release builds.
 google-client.json
+microsoft-client.json
 client_secret_*.json
 asr-jobs/
 integrations/tingwu-asr/.venv/

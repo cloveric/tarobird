@@ -16,6 +16,7 @@ import { resolveElectronLocale, pickElectronCopy } from './locale.mjs';
 import { windowsUnreadBadge } from './windows-unread-badge.mjs';
 import { readClipboardImage } from './clipboard-image.mjs';
 import { DesktopCloudAccount } from './cloud-account.mjs';
+import { DesktopCalendar } from './calendar/service.mjs';
 import { DesktopHostWake, HOST_WAKE_COMMAND } from './host-wake.mjs';
 import { QUIT_HOST_COMMANDS } from './quit-host.mjs';
 import { nativePluginId } from './native-plugin-package.mjs';
@@ -104,7 +105,7 @@ const readMemoryPressure = createMemoryPressureProbe();
 /** Main-owned OS operations. No renderer-selected executable, IPC channel,
  * filesystem root, arbitrary shell, or BrowserWindow object crosses the bridge. */
 export class DesktopServices {
-  constructor(window, electron, { platform = process.platform, launchLinks = () => [], addon, badgeChanged = () => {}, trayActivityChanged, migration, autostart, setGlobalShortcut, updater, restart, reveal, devTools = false, screenService, cloudAccountOrigin, icon, quitHost, nativePlugins, island } = {}) {
+  constructor(window, electron, { nativeConfig, platform = process.platform, launchLinks = () => [], addon, badgeChanged = () => {}, trayActivityChanged, migration, autostart, setGlobalShortcut, updater, restart, reveal, devTools = false, screenService, cloudAccountOrigin, icon, quitHost, nativePlugins, island } = {}) {
     this.window = window; this.electron = electron; this.platform = platform; this.launchLinks = launchLinks; this.quitHost = quitHost; this.nativePlugins = nativePlugins; this.island = island;
     this.files = new DesktopFiles(window, electron, { platform, ...(addon ? { mark: file => addon.markSavedFile(file) } : {}) });
     this.addon = addon; this.screenService = screenService; this.screenEpoch = 0;
@@ -128,6 +129,8 @@ export class DesktopServices {
     // Chromium's Partitions directory to confirm a partition exists before clearing.
     const appPath = name => { try { return electron.app.getPath(name); } catch { return undefined; } }, userData = appPath('userData'), sessionData = appPath('sessionData');
     this.cloudAccount = new DesktopCloudAccount({ origin: cloudAccountOrigin, profile: userData, safeStorage: electron.safeStorage, shell: electron.shell, platform });
+    this.calendar = new DesktopCalendar({ profile: userData, store: electron.safeStorage, platform,
+      open: url => electron.shell.openExternal(url), state: nativeConfig?.hostStateDir, resources: process.resourcesPath });
     this.hostWake = new DesktopHostWake({ profile: userData, safeStorage: electron.safeStorage, session: electron.session, platform });
     this.browser = new WorkbenchBrowser(window, electron, { emit: payload => this.emit(BROWSER_EVENT, payload), reveal, addon, platform, devTools,
       ...(userData ? { registry: path.join(userData, 'workbench-browser-partitions.json') } : {}), ...(sessionData ? { partitionRoot: path.join(sessionData, 'Partitions') } : {}) });
@@ -162,6 +165,10 @@ export class DesktopServices {
     if (!active()) throw new Error('native_document_retired');
     if (command === 'desktop_canvas_network') return canvasNetworkRequest(input, active);
     if (command === 'desktop_cloud_account') return this.cloudAccount.perform(input, active);
+    if (command === 'desktop_calendar') {
+      if (this.migration && !this.migration.ready) throw new Error('migration_not_complete');
+      return this.calendar.perform(input, active);
+    }
     if (command === HOST_WAKE_COMMAND) return this.hostWake.perform(input, active);
     if (QUIT_HOST_COMMANDS.includes(command)) {
       if (!this.quitHost) throw new Error('quit_host_unavailable');
@@ -364,7 +371,7 @@ export class DesktopServices {
     this.sideMinimum = undefined;
   }
   retireScreen() { this.screenEpoch++; this.screenViewers?.retire(); }
-  retire() { this.trayActivityChanged?.(this.window); this.island?.retire(this.window); this.restoreSideMinimum(); this.retireScreen(); this.menu?.closePopup(this.window); this.menu = undefined; this.files.retire(); this.notifications.retire(); this.migration?.retire(); this.browser.retire(); }
+  retire() { this.calendar.retire(); this.trayActivityChanged?.(this.window); this.island?.retire(this.window); this.restoreSideMinimum(); this.retireScreen(); this.menu?.closePopup(this.window); this.menu = undefined; this.files.retire(); this.notifications.retire(); this.migration?.retire(); this.browser.retire(); }
   dispose() { this.retire(); this.browser.dispose(); this.notifications.dispose(); for (const stop of this.cleanups.splice(0)) stop(); }
   finishInstall(installed) {
     // A verified replacement can still report Host restart failure. Retain the

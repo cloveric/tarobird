@@ -74,6 +74,14 @@ function request(directory, body, { connect = net.createConnection, timeoutMs = 
   });
 }
 
+// Calendar access is local to the active App-managed Host. Never accept an address from the renderer.
+export async function localCalendarHost(appStateDir) {
+  const dir = await screenHostDirectory(appStateDir);
+  const status = await request(dir, { command: 'status', ...(process.platform === 'win32' ? { token: await controlToken(dir) } : {}) }, { timeoutMs: 2500 });
+  if (!status?.running || !status.publicKey) throw new Error('calendar_host_unavailable');
+  return status.publicKey;
+}
+
 /** One-use target registration ticket from the Host's private control socket
  * in `hostDir`. Binds to the Host key observed on that same socket. Failures
  * are bounded `[a-z_]` codes. */

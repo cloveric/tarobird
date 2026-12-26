@@ -27,6 +27,14 @@ export class GoogleAccount {
   private readonly listeners = new Set<() => void>();
   private off: (() => void)[] = [];
   private session?: number;
+  private generation = 0;
+  private reads = 0;
+  private reset(): void {
+    this.generation++;
+    this.session = undefined;
+    this.view = {};
+    for (const listener of [...this.listeners]) listener();
+  }
 
   constructor(private readonly connection: Pick<HubConnection, "http" | "subscribe" | "subscribeCalendar" | "sessionEpoch" | "state" | "isClosed" | "isReadOnly">) {}
 
@@ -40,8 +48,12 @@ export class GoogleAccount {
     if (this.listeners.size === 1) {
       let was = this.available;
       const read = () => {
-        if (this.available && this.session !== this.connection.sessionEpoch) { this.session = this.connection.sessionEpoch; void this.refresh(); }
-        else if (this.available !== was) this.set({});
+        if (!this.listeners.size) return;
+        if (this.available && this.session !== this.connection.sessionEpoch) {
+          this.reset();
+          this.session = this.connection.sessionEpoch;
+          void this.refresh();
+        } else if (this.available !== was) this.reset();
         was = this.available;
       };
       this.off = [this.connection.subscribe(read), this.connection.subscribeCalendar(part => { if (part === "google") void this.refresh(); })];
@@ -49,7 +61,7 @@ export class GoogleAccount {
     }
     return () => {
       this.listeners.delete(listener);
-      if (!this.listeners.size) { for (const off of this.off) off(); this.off = []; this.session = undefined; }
+      if (!this.listeners.size) { for (const off of this.off) off(); this.off = []; this.reset(); }
     };
   };
   private set(change: Partial<GoogleAccountView>): void {
@@ -60,33 +72,42 @@ export class GoogleAccount {
     const status = googleAccountStatusSchema.parse(value);
     this.set({ status, ...(status.connecting ? {} : { url: undefined }) });
   }
-  private async act(busy: NonNullable<GoogleAccountView["busy"]>, work: () => Promise<void>): Promise<boolean> {
+  private async act(busy: NonNullable<GoogleAccountView["busy"]>, work: (current: () => boolean) => Promise<void>): Promise<boolean> {
     if (!this.available || this.view.busy && this.view.busy !== "read") return false;
+    const generation = this.generation, epoch = this.connection.sessionEpoch;
+    const current = () => this.available && generation === this.generation && epoch === this.connection.sessionEpoch;
+    this.reads++;
     this.set({ busy, error: undefined });
-    try { await work(); return true; }
-    catch (error) { this.set({ error: errorCode(error) }); return false; }
-    finally { this.set({ busy: undefined }); }
+    try { await work(current); return current(); }
+    catch (error) { if (current()) this.set({ error: errorCode(error) }); return false; }
+    finally { if (current()) this.set({ busy: undefined }); }
   }
 
   async refresh(): Promise<void> {
     if (!this.available) return;
     // A person's own action stays in front; reading along with it is silent.
+    const generation = this.generation, epoch = this.connection.sessionEpoch, read = ++this.reads;
+    const current = () => this.available && generation === this.generation && epoch === this.connection.sessionEpoch && read === this.reads;
     if (!this.view.busy) this.set({ busy: "read" });
-    try { this.accept(await this.connection.http(ROUTE, { signal: timeoutSignal(30_000) })); }
-    catch (error) { if (!this.view.status) this.set({ error: errorCode(error) }); }
-    finally { if (this.view.busy === "read") this.set({ busy: undefined }); }
+    try {
+      const status = await this.connection.http(ROUTE, { signal: timeoutSignal(30_000) });
+      if (current()) this.accept(status);
+    }
+    catch (error) { if (current() && !this.view.status) this.set({ error: errorCode(error) }); }
+    finally { if (current() && this.view.busy === "read") this.set({ busy: undefined }); }
   }
   /** Google's page must open on the Host's computer, where the Host waits for the answer. */
   connect(open: (url: string) => Promise<void>): Promise<boolean> {
-    return this.act("connect", async () => {
+    return this.act("connect", async current => {
       const { url } = googleAccountConnectSchema.parse(await this.connection.http(`${ROUTE}/connect`, { method: "POST", signal: timeoutSignal(30_000) }));
+      if (!current()) return;
       this.set({ url, status: { ...this.view.status ?? { configured: true, asksDocs: false, docs: false, calendar: false }, connecting: true, error: undefined } });
       // The link stays on screen when no browser opened.
       await open(url).catch(() => undefined);
     });
   }
-  cancel(): Promise<boolean> { return this.act("connect", async () => { this.accept(await this.connection.http(`${ROUTE}/connect`, { method: "DELETE", signal: timeoutSignal(30_000) })); }); }
-  disconnect(): Promise<boolean> { return this.act("disconnect", async () => { this.accept(await this.connection.http(ROUTE, { method: "DELETE", signal: timeoutSignal(40_000) })); }); }
+  cancel(): Promise<boolean> { return this.act("connect", async current => { const status = await this.connection.http(`${ROUTE}/connect`, { method: "DELETE", signal: timeoutSignal(30_000) }); if (current()) { this.reads++; this.accept(status); } }); }
+  disconnect(): Promise<boolean> { return this.act("disconnect", async current => { const status = await this.connection.http(ROUTE, { method: "DELETE", signal: timeoutSignal(40_000) }); if (current()) { this.reads++; this.accept(status); } }); }
 }
 
 const accounts = new WeakMap<object, GoogleAccount>();
@@ -102,7 +123,7 @@ export function useGoogleAccount(connection: HubConnection): GoogleAccountView &
 
 export function googleErrorText(code: string): string {
   switch (code) {
-    case "google_not_configured": return t("这个版本没有带 Google 登录。");
+    case "google_not_configured": return t("这个版本没有带 Google 登录。请安装含登录配置的版本，或在主机上运行 tarobot google configure --client-file <JSON> 配置自己的桌面客户端。");
     case "google_config_invalid":
     case "google_config_unreadable": return t("主机读不到自己的 Google 登录配置，请在主机上重新运行 tarobot google configure。");
     case "google_sign_in_required": return t("还没有登录 Google。");

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { googleCalendarEventSchema, googleCalendarEventsSchema, type GoogleCalendarCreate, type GoogleCalendarEvent, type GoogleCalendarRemove, type GoogleCalendarUpdate } from "../../src/client-protocol/calendar.js";
 import { timeoutSignal } from "./abort-signals.js";
 import { CalendarSource, useCalendarRange } from "./calendar-range.js";
@@ -37,7 +37,11 @@ export function useGoogleHost(hosts: readonly CalendarHost[]): CalendarHost | un
   }, [hosts]);
   const signedIn = (host: CalendarHost) => { const account = googleAccount(host.connection); return account.available && !!account.snapshot().status?.calendar; };
   const id = useSyncExternalStore(subscribe, () => (hosts.find(host => host.local && signedIn(host)) ?? hosts.find(signedIn))?.id);
-  return hosts.find(host => host.id === id);
+  const host = hosts.find(item => item.id === id);
+  useLayoutEffect(() => {
+    if (host) return () => google.clear(host.connection);
+  }, [host?.connection]);
+  return host;
 }
 
 export type GoogleEvents = { events: GoogleCalendarEvent[]; truncated: boolean; loading: boolean; error?: string; reload: (again?: boolean) => Promise<void> };
@@ -55,11 +59,22 @@ function apply(connection: HubConnection, id: string, event?: GoogleCalendarEven
 const send = (connection: HubConnection, method: string, body: object) => connection.http(ROUTE, { method, body: JSON.stringify(body), signal: timeoutSignal(60_000) });
 /** As it stands in Google now, whatever month is on screen. */
 export async function readGoogleEvent(connection: HubConnection, id: string): Promise<GoogleCalendarEvent> {
+  const current = google.guard(connection);
   const event = googleCalendarEventSchema.parse(await connection.http(`${ROUTE}?${new URLSearchParams({ id })}`, { signal: timeoutSignal(60_000) }));
-  apply(connection, id, event);
+  current(); apply(connection, id, event);
   return event;
 }
-export async function createGoogleEvent(connection: HubConnection, input: GoogleCalendarCreate): Promise<void> { const event = googleCalendarEventSchema.parse(await send(connection, "POST", input)); apply(connection, event.id, event); }
-export async function updateGoogleEvent(connection: HubConnection, input: GoogleCalendarUpdate): Promise<void> { apply(connection, input.id, googleCalendarEventSchema.parse(await send(connection, "PATCH", input))); }
-export async function removeGoogleEvent(connection: HubConnection, input: GoogleCalendarRemove): Promise<void> { await send(connection, "DELETE", input); apply(connection, input.id); }
+export async function createGoogleEvent(connection: HubConnection, input: GoogleCalendarCreate): Promise<void> {
+  const current = google.guard(connection), event = googleCalendarEventSchema.parse(await send(connection, "POST", input));
+  current(); apply(connection, event.id, event);
+}
+export async function updateGoogleEvent(connection: HubConnection, input: GoogleCalendarUpdate): Promise<void> {
+  const current = google.guard(connection), event = googleCalendarEventSchema.parse(await send(connection, "PATCH", input));
+  current(); apply(connection, input.id, event);
+}
+export async function removeGoogleEvent(connection: HubConnection, input: GoogleCalendarRemove): Promise<void> {
+  const current = google.guard(connection);
+  await send(connection, "DELETE", input);
+  current(); apply(connection, input.id);
+}
 export const deviceTimeZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
