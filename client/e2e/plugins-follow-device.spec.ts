@@ -74,7 +74,7 @@ test("desktop: Host B gets a separate plugin session with the device data saved 
     await workspace(page).locator(".conversation-row").filter({ has: page.getByText("主机 A 的对话", { exact: true }) }).click();
     await openWorkspacePage(page, "插件市场");
     await installScratchpad(page);
-    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "关闭设置", exact: true }).click();
     await (await openStartPage(page)).getByRole("button", { name: "速记面板", exact: true }).click();
     await expect(page.locator("aside.plugin-side-panel")).toBeVisible();
     await scratchpad(page).fill(NOTE);

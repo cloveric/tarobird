@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="x-dns-prefetch-control" content="off">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; worker-src 'none'; frame-src about:; base-uri 'none'; form-action 'none'">
+<style>html,body,iframe{width:100%;height:100%;margin:0;border:0;display:block;overflow:hidden}</style>
+<iframe title="Community tool" sandbox="allow-scripts" referrerpolicy="no-referrer"
+  allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'; display-capture 'none'"></iframe>
+<script>
+(() => {
+  // Only the owned App transfers a port. Guest scripts never receive that port.
+  if (parent === window || parent !== top) return;
+  const guest = document.querySelector("iframe");
+  let channel;
+  addEventListener("message", event => {
+    if (event.source === parent && event.origin === "tarobot://app" && !channel
+        && event.ports.length === 1 && typeof event.data === "string" && event.data.length <= 3 * 1024 * 1024) {
+      channel = event.ports[0];
+      channel.onmessage = reply => guest.contentWindow.postMessage(reply.data, "*");
+      guest.srcdoc = event.data;
+    } else if (channel && event.source === guest.contentWindow && event.origin === "null"
+        && event.data?.protocol === "tarobird.plugin.v1" && typeof event.data.method === "string") {
+      channel.postMessage(event.data);
+    }
+  });
+})();
+</script>

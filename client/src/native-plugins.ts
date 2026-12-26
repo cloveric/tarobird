@@ -16,6 +16,8 @@ const apply = (value: NativePluginSnapshot) => { snapshot = value; for (const li
 /** Main owns the list; this page only mirrors it. */
 export const nativePluginStore = {
   getSnapshot: () => snapshot,
+  // An empty initial placeholder does not prove an ID is free.
+  hasInventory: () => !bridge()?.installNativePlugin || snapshot !== NONE,
   subscribe: (listener: () => void) => {
     listeners.add(listener);
     if (!started && bridge()?.installNativePlugin) {

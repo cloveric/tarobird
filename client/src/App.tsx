@@ -173,7 +173,7 @@ import { clearedDirectSend, createCloseWorkspace, createControllerSubscriber, cr
 import { useStableValue } from "./stable-value.js";
 import { useConnectionSelection } from "./connection-selection.js";
 import { CalendarClock, Activity, Archive, ArrowLeft, AtSign, Folder, FolderInput, FolderOpen, ArrowUp, CornerDownLeft, Compass, Bot as BotIcon, Check, ChevronDown, ChevronLeft, ChevronRight, CircleStop, Copy, Forward, Hash, Info, LoaderCircle, MoreHorizontal, MessageSquare, MessageSquarePlus, Monitor, PanelRight, Pencil, Plug, Plus, RotateCcw, Search, Settings, ShieldCheck, Trash2, Users, Wifi, WifiOff, X, MonitorCog, Zap } from "lucide-react";
-import { DEVICE_PLUGIN_SCOPE, getPluginRegistry } from "./plugin-registry.js";
+import { DEVICE_PLUGIN_SCOPE, getPluginRegistry, type InstalledPluginRecord } from "./plugin-registry.js";
 import { PluginsModal, PluginGlyph, InstalledPluginGlyph } from "./PluginsPanel.js";
 import { SidePanelTabRow, type SidePanelChrome, type SidePanelExtraTab } from "./SidePanelTabs.js";
 import { DesktopPluginPanel } from "./DesktopPluginPanel.js";
@@ -652,7 +652,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   const setRightMode = useMemo(() => createRightModeSetter(rightModeScope, setRightModes), [rightModeScope]);
   const [pluginsOpen, setPluginsOpen] = useState(false);
   const [pluginInstallId, setPluginInstallId] = useState<string>();
-  type SidePlugin = { pluginId: string; contributionId: string; title: string };
+  type SidePlugin = { pluginId: string; contributionId: string; title: string; community?: InstalledPluginRecord };
   type ConversationPlugin = SidePlugin & { conversationId: string };
   const [pluginPanels, setPluginPanels] = useState(() => new Map<string, ConversationPlugin>());
   const activePluginPanel = pluginPanels.get(rightModeScope);
@@ -689,7 +689,18 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   const pluginRuntimeAvailable = isPluginSandboxSupported();
   const sidePanelPlugins = pluginRuntimeAvailable ? activePluginRegistry.enabledContributions(phone ? "phone" : "desktop", "side-panel") : [];
   const canRetainPanel = !connection.isClosed && !connection.isReadOnly;
-  const panelAvailable = useMemo(() => createPanelAvailable(canRetainPanel, panelScope, conversationIdSet, pluginStore.installed), [canRetainPanel, panelScope, conversationIdSet, pluginStore.installed]);
+  const panelAvailable = useMemo(() => {
+    const available = createPanelAvailable(canRetainPanel, panelScope, conversationIdSet, pluginStore.installed);
+    return (scope: string, panel: ConversationPlugin) => available(scope, panel)
+      && (panel.community ? visible && activePluginRegistry.isCommunityActive(panel.community)
+        : !!pluginStore.installed[panel.pluginId]?.manifest.official);
+  }, [canRetainPanel, panelScope, conversationIdSet, pluginStore.installed, activePluginRegistry, visible]);
+  useLayoutEffect(() => {
+    if (visible && !pane) return () => activePluginRegistry.cancelFileReviews();
+  }, [visible, !!pane, activePluginRegistry, connection]);
+  useEffect(() => {
+    if (replacement?.next.community && (!visible || !activePluginRegistry.isCommunityActive(replacement.next.community))) setReplacement(undefined);
+  }, [visible, replacement, pluginStore, activePluginRegistry]);
   const activePluginRecord = activePluginPanel && panelAvailable(rightModeScope, activePluginPanel)
     ? pluginStore.installed[activePluginPanel.pluginId] : undefined;
   const mobilePluginRecord = mobilePluginPanel ? pluginStore.installed[mobilePluginPanel.pluginId] : undefined;
@@ -2881,7 +2892,9 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     } else if (phone) {
       setDetails(false); closeSearch(); setMobilePluginPanel({ pluginId, contributionId, title });
     } else {
-      const item = { pluginId, contributionId, title };
+      const record = activePluginRegistry.getPlugin(pluginId);
+      if (!record || !activePluginRegistry.canShowContribution(record)) return;
+      const item = { pluginId, contributionId, title, community: record.communityApproval ? record : undefined };
       if (activePluginPanel && (activePluginPanel.pluginId !== pluginId || activePluginPanel.contributionId !== contributionId)) {
         setReplacement({ previous: activePluginPanel, next: item });
         return;
@@ -3149,7 +3162,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   const railTools = desktopToolPins.order.length ? [
     ...builtInToolShortcuts({ files: selectFilesTab, side: openSideTile?.disabled ? undefined : openSideTile?.open,
       slides: createRailTool("slides"), board: createRailTool("board"), note: createRailTool("note") }),
-    ...activePluginRegistry.installedForPlatform("desktop").flatMap(plugin => plugin.manifest.contributions.flatMap(contribution => {
+    ...activePluginRegistry.installedForPlatform("desktop").filter(plugin => activePluginRegistry.canShowContribution(plugin)).flatMap(plugin => plugin.manifest.contributions.flatMap(contribution => {
       const kind = contribution.kind;
       if (kind !== "workbench-item" && kind !== "side-panel") return [];
       const id = toolPluginKey(pluginEntryKey(plugin.manifest.id, contribution.id));

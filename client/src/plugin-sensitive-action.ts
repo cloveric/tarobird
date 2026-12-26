@@ -7,9 +7,12 @@ export type PluginSensitiveAction =
       id: string;
       kind: "bot-turn";
       conversationTitle: string;
+      conversationId?: string;
+      botId?: string;
+      group?: boolean;
       botNames: string[];
       promptPreview: string;
-      attachments: Array<{ filename: string; sizeBytes: number }>;
+      attachments: Array<{ filename: string; sizeBytes: number; mime?: string }>;
     };
 
 function formatAttachmentBytes(bytes: number): string {
@@ -39,14 +42,27 @@ function showConsent(plugin: string, action: PluginSensitiveAction, run: () => P
   } else if (action.kind === "clipboard") {
     detail.textContent = action.text.length > 300 ? `${action.text.slice(0, 300)}…` : action.text;
   } else {
-    const lines: string[] = [];
-    if (action.botNames.length > 0) lines.push(`Bot: ${action.botNames.join(", ")}`);
+    dialog.classList.add("plugin-turn-prompt");
+    const target = document.createElement("strong");
+    target.textContent = [action.conversationId, action.botNames.join(", "), action.botId].filter(Boolean).join(" · ");
+    detail.append(target);
+    const warning = document.createElement("span");
+    warning.textContent = action.group
+      ? t("将以你的身份发到群聊，群成员可见。插件能读取本次回复。")
+      : t("将以你的身份发送。插件能读取本次回复。");
+    detail.append(warning);
     for (const att of action.attachments) {
-      lines.push(`📎 ${att.filename} (${formatAttachmentBytes(att.sizeBytes)})`);
+      const file = document.createElement("bdi");
+      file.textContent = "📎 " + att.filename + " · " + formatAttachmentBytes(att.sizeBytes) + " · " + (att.mime || "application/octet-stream");
+      detail.append(file);
     }
-    const preview = action.promptPreview.length > 300 ? `${action.promptPreview.slice(0, 300)}…` : action.promptPreview;
-    if (preview) lines.push(preview);
-    detail.textContent = lines.join("\n");
+    const label = document.createElement("strong");
+    label.textContent = t("完整请求");
+    const prompt = document.createElement("span");
+    prompt.className = "plugin-turn-text";
+    prompt.tabIndex = 0;
+    prompt.textContent = action.promptPreview;
+    detail.append(label, prompt);
   }
   detail.style.overflowWrap = "anywhere";
   detail.style.whiteSpace = "pre-wrap";

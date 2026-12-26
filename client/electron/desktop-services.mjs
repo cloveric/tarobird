@@ -1,3 +1,4 @@
+import { CommunityNetwork } from './community-network.mjs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -136,6 +137,7 @@ export class DesktopServices {
     // Chromium's Partitions directory to confirm a partition exists before clearing.
     const appPath = name => { try { return electron.app.getPath(name); } catch { return undefined; } }, userData = appPath('userData'), sessionData = appPath('sessionData');
     this.cloudAccount = new DesktopCloudAccount({ origin: cloudAccountOrigin, profile: userData, safeStorage: electron.safeStorage, shell: electron.shell, platform });
+    this.communityNetwork = new CommunityNetwork();
     this.calendar = new DesktopCalendar({ profile: userData, store: electron.safeStorage, platform,
       open: url => electron.shell.openExternal(url), state: nativeConfig?.hostStateDir, resources: process.resourcesPath });
     this.hostWake = new DesktopHostWake({ profile: userData, safeStorage: electron.safeStorage, session: electron.session, platform });
@@ -170,6 +172,7 @@ export class DesktopServices {
   emit(name, payload) { if (!this.window.isDestroyed()) this.window.webContents.send(DESKTOP_EVENT, { name, payload }); }
   async request(command, input, active) {
     if (!active()) throw new Error('native_document_retired');
+    if (command === 'desktop_community_network') return this.communityNetwork.perform(input, active);
     if (command === 'desktop_canvas_network') return canvasNetworkRequest(input, active);
     if (command === 'desktop_cloud_account') return this.cloudAccount.perform(input, active);
     if (command === 'desktop_calendar') {
@@ -407,6 +410,7 @@ export class DesktopServices {
   retireScreen() { this.screenEpoch++; this.screenViewers?.retire(); }
   retire() {
     if (pendingProjectLogin?.owner === this) pendingProjectLogin.controller.abort();
+    this.communityNetwork.retire();
     this.calendar.retire();
     this.trayActivityChanged?.(this.window); this.island?.retire(this.window); this.restoreSideMinimum(); this.retireScreen(); this.menu?.closePopup(this.window); this.menu = undefined; this.files.retire(); this.notifications.retire(); this.migration?.retire(); this.browser.retire();
   }

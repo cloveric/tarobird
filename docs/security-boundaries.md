@@ -1100,7 +1100,7 @@ permissions before installation. Reopening it in a fresh App session requires
 a paired Host with the verification capability. An unsupported browser or
 native mobile WebView cannot run a saved installation.
 
-A trusted relay hosts the opaque plugin document. Both frames use
+For those official packages a trusted relay hosts the opaque plugin document. Both frames use
 `sandbox="allow-scripts allow-forms"` without same-origin access.
 `allow-forms` only lets a form's submit event reach the plugin's own
 handler: both frames keep `form-action 'none'`, and Electron refuses any
@@ -1124,8 +1124,45 @@ WebRTC transport or external DNS traffic was used to certify a network firewall.
 Publisher review remains part of the trust boundary for both catalog and
 locally distributed signed HTML. A runtime-created child realm may retain
 WebRTC APIs outside the guest's global lockdown. A network permission deny
-is therefore not a certified OS-level firewall for arbitrary code. Unknown
-unsigned HTML receives no execution frame.
+is therefore not a certified OS-level firewall for arbitrary code. Raw unrecognized HTML still receives no frame.
+
+### Community files on macOS and Windows Electron
+
+[Community tools](client/community-plugins.md) require a separate consent
+generation and explicit package review. Old browsing flags confer no rights.
+A verified official file, raw HTML or signed envelope never falls back to
+this path. An unsigned package declares `official: false`. Its digest checks
+integrity only. The source and author are self-reported. Treat plugins as
+untrusted even when these labels match an earlier version.
+
+The separate community relay and its opaque child allow scripts only.
+Electron excludes them from the official network exception. The App sends
+a fixed policy and WebRTC lockdown followed by HTML over postMessage, without
+parsing guest markup in the App. Only this relay holds the dedicated message
+port. It checks the parent and guest window identities. The App checks the
+current installation and grants on every call. The greeting omits theme and
+locale. A separate `runtime.wasm` grant enables WebAssembly compilation.
+Credentials, native interfaces, agent tools and history remain unavailable.
+These browser controls have the same child-realm,
+resource exhaustion and social engineering limitations discussed above.
+
+The optional `bot.bridge` exposes eligible owned conversation titles and Bot
+identities on the current Host. A group requires a named local Bot. The App
+shows the target, full prompt and attachment details for each send, then
+rechecks the recipient before enqueueing. Only the originating panel can
+track replies tied to its input and selected Bot. Cancellation forgets that
+handle locally. A conversation-wide stop could interrupt unrelated work.
+Panel disposal invalidates handles and pending consent. Accepted messages
+may still be delivered. Approved network sites may receive results.
+
+Only the trusted App can ask the main-process broker to contact individually
+approved public HTTPS/WSS hosts. The broker checks all DNS answers, pins the
+connection, rejects local interfaces, omits ambient credentials and never
+follows redirects. The visible panel owns the network lease and one-shot
+clipboard and export approvals. Hiding the panel cancels them. Global
+revocation drops the panels and invalidates pending package approvals across
+windows. Revocation cannot retract an already transmitted request or copied
+text. The general plugin lifecycle below describes reviewed official plugins.
 
 Calls to the App use a capability-checked message bridge. Its hello reply
 contains the plugin ID, theme, language, and granted capabilities and domains.

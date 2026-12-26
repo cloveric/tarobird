@@ -14,6 +14,7 @@ async function fixture(t) {
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(path.join(root, 'dist')); await writeFile(path.join(root, 'dist/index.html'), 'app');
   await writeFile(path.join(root, 'dist/widget-sandbox.html'), 'widget');
+  await writeFile(path.join(root, 'dist/community-sandbox.html'), 'community');
   await writeFile(path.join(root, 'dist/plugin-sandbox.html'), 'plugin');
   await writeFile(path.join(root, 'dist/html-preview-sandbox.html'), 'html-preview');
   await writeFile(path.join(root, 'dist/design-loader.html'), 'trusted design trampoline');
@@ -260,4 +261,29 @@ test('only hashed upload worker assets can compile the bundled module, with no n
       assert.match(policy, /worker-src 'none'/);
     }
   }
+});
+
+test('community HTML is confined to a distinct offline relay', async t => {
+  const { dist } = await fixture(t);
+  await assert.rejects(assetPath(dist, 'tarobot://app/community-sandbox.html'));
+  const url = 'tarobot-widget://sandbox/community-sandbox.html';
+  const response = await assetHandler(dist, async () => new Response('community'), { widget: true })({
+    url, method: 'GET', initiatorOrigin: 'tarobot://app',
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('X-DNS-Prefetch-Control'), 'off');
+  const csp = response.headers.get('Content-Security-Policy');
+  assert.match(csp, /connect-src 'none'/);
+  assert.doesNotMatch(csp, /unsafe-eval/);
+  const wasm = 'tarobot-widget://sandbox/community-wasm.html';
+  const variant = await assetHandler(dist, async () => new Response('community'), { widget: true })({
+    url: wasm, method: 'GET', initiatorOrigin: 'tarobot://app',
+  });
+  const wasmPolicy = variant.headers.get('Content-Security-Policy');
+  assert.equal(wasmPolicy, csp.replace("script-src 'unsafe-inline'", "script-src 'unsafe-inline' 'wasm-unsafe-eval'"));
+  assert.equal(pluginNetworkRequest({ frame: { url: 'about:srcdoc', parent: { url: wasm, parent: { url: 'tarobot://app/index.html' } } },
+    url: 'https://api.example.org', resourceType: 'xhr' }), false);
+  const frame = { url: 'about:srcdoc', parent: { url, parent: { url: 'tarobot://app/index.html' } } };
+  assert.equal(pluginNetworkRequest({ frame, url: 'https://api.example.com', resourceType: 'xhr' }), false);
+  assert.equal(pluginNetworkRequest({ frame, url: 'wss://api.example.com', resourceType: 'webSocket' }), false);
 });

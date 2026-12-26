@@ -168,6 +168,8 @@ Online catalog discovery lives behind `src/client-protocol/plugin-catalog.ts`, `
 
 ## Install a plugin received as a file
 
+For unsigned third-party side panels, see [community packages](community-plugins.md). The following instructions cover official files.
+
 On desktop Electron or supported desktop Chromium, open **Plugin Marketplace → Install from file**, select the file, review the plugin name, version, permissions and domains, then confirm. The plugin appears under **Installed**, where it can be opened, disabled or removed. Selecting or cancelling a file does not install it.
 
 - For a plugin already in the built-in or verified catalog, send the exact released standalone HTML. The App checks its byte length and SHA-256 against the catalog. An HTML file that matches multiple entries needs a package with an explicit manifest.

@@ -1774,3 +1774,22 @@ individual values are unavailable. Subsequent changes apply only the changed
 field, preserving independent conversation choices and Pi's native clamping.
 Forks inherit the fingerprints, and native writes plus record updates retain
 the existing session-generation guard. See [Pi integration](client/pi-engine.md).
+
+## Community side panels
+
+The device plugin registry stores a separate community consent generation.
+Existing browsing preferences and Host migrations supply no execution rights.
+A community bundle lives in a distinct IndexedDB namespace indexed by the
+digest of the normalized manifest and selected grants. The registry rechecks
+the executable bytes after reload. Private data uses a bounded local bucket
+scoped by device, declared repository, author and plugin ID. Disabling keeps
+that data. Removing the plugin offers the usual keep-data choice. A panel
+selection is in memory only and expires on update, revocation or Host switch.
+Manage permissions verifies the installed manifest, grants and bundle again
+before review. Cancel preserves the old record. Saving replaces the approval
+and closes the panel. Bot task handles live only in that panel session.
+A device-scoped Web Lock serializes community package writes and removal.
+After persisting new metadata the registry deletes only the superseded
+approval key. Failed publication discards the newly staged key and keeps
+the old one. An unchanged key stays in place. Disabling keeps the grants,
+including approved domains, for the next manual opening.

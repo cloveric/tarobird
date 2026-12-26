@@ -18,10 +18,8 @@ import { handleCanvasDataRequest, requireCanvasStorageAccess } from "./canvas-da
 import { canvasNetworkRequest, type CanvasNetworkInput } from "../electron/canvas-network.mjs";
 import { isDesktop, isElectron, invoke } from "./desktop-bridge.js";
 
-/** Launch reviewed HTML only in the validated desktop engine families. Only the
- * two built-in SHA-256-pinned plugins pass `isReviewedPlugin` in
- * PluginSandboxFrame.tsx; see the note there on what admitting another plugin
- * would need. */
+/** Engine floor for official plugins. Unsigned packages additionally require
+ * the desktop App and the dedicated community relay. */
 export function supportsPluginEngine(runtime: "electron" | "native-desktop" | "native-mobile" | "web", userAgent: string): boolean {
   if (runtime !== "web") return runtime === "electron";
   return /\b(?:Chrome|Chromium|HeadlessChrome)\/\d+\b/.test(userAgent)
@@ -473,10 +471,14 @@ export async function handlePluginHostMessage(
             id: req.id,
             kind: "bot-turn",
             conversationTitle: target.conversationTitle,
+            conversationId: target.conversationId,
+            botId: target.targetBotId,
+            group: target.type === "group",
             botNames: target.botNames,
             promptPreview: req.prompt,
             attachments: (req.attachments ?? []).map((att) => ({
               filename: att.filename,
+              mime: att.mime,
               sizeBytes: att.content.byteLength,
             })),
           },
@@ -486,7 +488,7 @@ export async function handlePluginHostMessage(
               ...(target.targetBotId ? { botId: target.targetBotId } : {}),
               prompt: req.prompt,
               ...(req.attachments ? { attachments: req.attachments } : {}),
-            });
+            }, target);
             return true;
           },
         );

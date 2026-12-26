@@ -1,5 +1,6 @@
 import "./plugin-crypto.js";
-import { compareLocalPluginVersions, localPluginPackageSchema, MAX_LOCAL_PLUGIN_FILE_BYTES, MAX_LOCAL_PLUGIN_MANIFEST_BYTES, MAX_LOCAL_PLUGIN_SIGNATURE_BYTES } from "../../src/client-protocol/local-plugin-package.js";
+import { nativePluginStore } from "./native-plugins.js";
+import { checkCommunityManifest, COMMUNITY_FILE_LIMIT, compareLocalPluginVersions, localPluginPackageSchema, MAX_LOCAL_PLUGIN_FILE_BYTES, MAX_LOCAL_PLUGIN_MANIFEST_BYTES, MAX_LOCAL_PLUGIN_SIGNATURE_BYTES } from "../../src/client-protocol/local-plugin-package.js";
 import { version as CLIENT_APP_VERSION } from "../package.json";
 import { isElectron } from "./desktop-bridge.js";
 import canvasArtifact from "./infinite-canvas-artifact.json";
@@ -31,10 +32,7 @@ import {
   type OfficialPluginCompatibilityContext,
   type OfficialPluginIncompatibilityReason,
 } from "../../src/client-protocol/plugin-catalog.js";
-import {
-
-  QUICK_SCRATCHPAD_BUNDLE_HTML,
-} from "./plugin-bundles.js";
+import { QUICK_SCRATCHPAD_BUNDLE_HTML } from "./plugin-bundles.js";
 import {
   detectPluginRuntimeFamily,
   isPluginSandboxSupported,
@@ -45,6 +43,13 @@ import {
 
 export type { PluginKvStore, PluginCredentialVault };
 export { CLIENT_APP_VERSION };
+
+// A browser preference cannot grant execution even if an old store is migrated.
+export function supportsCommunityFiles(): boolean {
+  if (!isElectron() || !isPluginSandboxSupported() || location.protocol !== "tarobot:" || location.host !== "app") return false;
+  const bridge = window.tarobotDesktop;
+  return bridge?.engine === "electron" && bridge.version === 1 && (bridge.platform === "darwin" || bridge.platform === "win32");
+}
 
 export const PLUGIN_STORE_KEY = "tarobird.plugins.v1";
 
@@ -123,6 +128,8 @@ export type InstalledPluginRecord = {
   installedAt: number;
   /** Rechecked against the paired Host's updater key on a fresh App session. */
   fileSignature?: string;
+  /** Index into a distinct, consent-only IDB store, bound to the entire manifest. */
+  communityApproval?: string;
   fileManifestJson?: string;
   sourceKind: "official" | "third-party" | "local-dev";
   grantedCapabilities: PluginCapability[];
@@ -160,7 +167,7 @@ export type PluginInstallGrantOptions = {
 };
 
 export type FileProofVerifier = (manifestJson: string, signature: string) => Promise<void>;
-type FileReview = { epoch: number; signature?: string; manifestJson?: string; manifest: string; previous?: number };
+type FileReview = { epoch: number; consent?: string; previousRecord?: InstalledPluginRecord; signature?: string; manifestJson?: string; manifest: string; previous?: number };
 
 export type PluginStoreState = {
   allowThirdParty: boolean;
@@ -244,6 +251,7 @@ export function createDefaultPluginStorage(): PluginStorageAdapter {
 export type PluginBundleStore = {
   getBundle(scopeId: string, pluginId: string, artifactHash?: string): Promise<string | null>;
   putBundle(scopeId: string, pluginId: string, html: string, artifactHash: string): Promise<boolean>;
+  deleteArtifact?(scopeId: string, pluginId: string, hash: string): Promise<void>;
   deleteBundle(scopeId: string, pluginId: string): Promise<void>;
   kv: PluginKvStore;
 };
@@ -280,6 +288,11 @@ function createIdbPluginBundleStore(): PluginBundleStore {
       if (!db) return false;
       await db.put("bundles", html, artifactKey(scopeId, pluginId, hash));
       return true;
+    },
+    async deleteArtifact(scopeId, pluginId, hash) {
+      const db = await getPluginStoreDb();
+      if (!db) throw new Error("storage_unavailable");
+      await db.delete("bundles", artifactKey(scopeId, pluginId, hash));
     },
     async deleteBundle(scopeId, pluginId) {
       const db = await getPluginStoreDb();
@@ -333,6 +346,10 @@ function createIdbPluginBundleStore(): PluginBundleStore {
       },
     },
   };
+}
+
+function communityKey({ manifest, grantedCapabilities, grantedDomains }: Pick<InstalledPluginRecord, "manifest" | "grantedCapabilities" | "grantedDomains">) {
+  return JSON.stringify([manifest, grantedCapabilities, grantedDomains]);
 }
 
 type PersistedInstalledPluginRecord = InstalledPluginRecord & {
@@ -446,6 +463,10 @@ export class PluginRegistry {
    * `applyOfficialCatalogResponse`, never by localStorage cache. */
   private verifiedOfficialManifests = new Set<string>();
   private scopeEpoch = 0;
+  private consent: string | null = null;
+  private storedState: string | null = null;
+  private readonly admittedCommunity = new WeakMap<InstalledPluginRecord, { manifest: string; html: string }>();
+  private readonly reservedIds = new Set<string>();
   private readonly fileReviews = new WeakMap<PluginCatalogEntry, FileReview>();
   private readonly verifiedFileSignatures = new Map<string, string>();
   private scopeId: string;
@@ -487,12 +508,73 @@ export class PluginRegistry {
     this.catalog = [...(options?.catalog ?? [...OFFICIAL_PLUGIN_CATALOG, ...THIRD_PARTY_PLUGIN_CATALOG])];
     this.officialCatalog = this.loadOfficialCatalogDisplayCache();
     this.state = this.load();
+    if (usesBrowserIdb && this.scopeId === DEVICE_PLUGIN_SCOPE && typeof window !== "undefined") {
+      window.addEventListener("storage", event => {
+        if (event.key === null || event.key === this.storeKey() || event.key === this.consentKey()) this.syncDeviceStore();
+      });
+      window.addEventListener("pageshow", () => this.syncDeviceStore());
+      if (supportsCommunityFiles()) nativePluginStore.subscribe(() => this.notify());
+    }
     void clearLegacyCanvasCredentials().catch(() => undefined);
     void this.hydrateBundles();
   }
 
   private storeKey(): string {
     return this.scopeId === "default" ? PLUGIN_STORE_KEY : `${PLUGIN_STORE_KEY}.${this.scopeId}`;
+  }
+
+  private consentKey(): string {
+    return this.storeKey() + (supportsCommunityFiles() ? ".communityConsent.v1" : ".browse.v1");
+  }
+
+  private readConsent(): string | null {
+    const value = this.storage.getItem(this.consentKey());
+    return value && /^[a-f0-9-]{36}$/.test(value) ? value : null;
+  }
+
+  private notify(): void {
+    this.state = { ...this.state, installed: { ...this.state.installed } };
+    for (const listener of this.listeners) listener();
+  }
+
+  /** A separate generation makes off/on invalidate even an already queued review.
+   * A stale window saving official settings can never turn this switch back on. */
+  syncDeviceStore(): void {
+    const consent = this.readConsent();
+    if (this.storedState !== this.storage.getItem(this.storeKey())) {
+      const previous = this.state.installed;
+      const sameConsent = consent && consent === this.consent;
+      this.inlineOfficialPending.clear();
+      this.state = this.load();
+      // Installing a different plugin in another window must not interrupt a
+      // live panel. Never retain it across reapproval, disable or switch cycles.
+      if (sameConsent) for (const [id, next] of Object.entries(this.state.installed)) {
+        const old = previous[id];
+        if (next.communityApproval && old && this.admittedCommunity.has(old)
+          && old.communityApproval === next.communityApproval && old.installedAt === next.installedAt
+          && old.enabled === next.enabled && communityKey(old) === communityKey(next)) this.state.installed[id] = old;
+      }
+      this.notify();
+      void this.hydrateBundles();
+    } else if (consent !== this.consent) {
+      this.applyConsent(consent);
+    }
+  }
+
+  private applyConsent(consent: string | null): void {
+    this.consent = consent;
+    const installed = { ...this.state.installed };
+    // Retire the exact objects held by panels and outstanding calls, even on fast off/on.
+    for (const [id, old] of Object.entries(installed)) {
+      if (!old.communityApproval) continue;
+      const next = { ...old };
+      const proof = this.admittedCommunity.get(old);
+      if (proof) this.admittedCommunity.set(next, proof);
+      installed[id] = next;
+    }
+    this.state = { ...this.state, installed, allowThirdParty: !!consent };
+    this.notify();
+    void this.hydrateBundles();
   }
 
   private officialCatalogCacheKey(): string {
@@ -562,6 +644,7 @@ export class PluginRegistry {
 
   /** The scope holding this installation's saved data. */
   dataScopeFor(record: InstalledPluginRecord): string {
+    if (record.communityApproval) return JSON.stringify(["community-v1", this.scopeId, record.manifest.source.repository, record.manifest.attribution?.author]);
     return record.dataScope ?? this.scopeId;
   }
 
@@ -571,6 +654,7 @@ export class PluginRegistry {
     this.scopeId = clean;
     this.scopeEpoch++;
     this.inlineOfficialPending.clear();
+    this.reservedIds.clear();
     this.verifiedOfficialManifests.clear();
     this.verifiedFileSignatures.clear();
     this.officialCatalog = this.loadOfficialCatalogDisplayCache();
@@ -588,9 +672,11 @@ export class PluginRegistry {
   applyOfficialCatalogResponse(raw: OfficialPluginCatalogResponse): OfficialCatalogState {
     const parsed = officialPluginCatalogResponseSchema.parse(raw);
     for (const entry of parsed.entries) {
+      this.reservedIds.add(entry.manifest.id);
       this.verifiedOfficialManifests.add(JSON.stringify(entry.manifest));
     }
     for (const manifest of parsed.verifiedManifests ?? []) {
+      this.reservedIds.add(manifest.id);
       this.verifiedOfficialManifests.add(JSON.stringify(manifest));
     }
     const next: OfficialCatalogState = {
@@ -673,6 +759,22 @@ export class PluginRegistry {
 
     for (const current of records) {
       const id = current.manifest.id;
+      if (current.communityApproval) {
+        if (!current.bundleHtml && this.bundleStore && supportsCommunityFiles()) {
+          const key = communityKey(current);
+          const digest = await sha256Hex(key);
+          if (current.communityApproval !== digest) continue;
+          // No inline, legacy slot, developer, official or cross-Host fallback.
+          const html = await this.bundleStore.getBundle(this.dataScopeFor(current), id, digest).catch(() => null);
+          if (!html || !await this.verifyBundleBytes(html, current.manifest)
+            || this.state.installed[id] !== current || scope !== this.scopeId) continue;
+          const hydrated = { ...current, bundleHtml: html };
+          this.admittedCommunity.set(hydrated, { manifest: key, html });
+          this.state = { ...this.state, installed: { ...this.state.installed, [id]: hydrated } };
+          changed = true;
+        }
+        continue;
+      }
       if (this.bundleStore && current.bundleHtml && !this.idbStoredIds.has(id)) {
         const valid = await this.verifyBundleBytes(current.bundleHtml, current.manifest);
         if (this.scopeId !== scope) return;
@@ -745,7 +847,7 @@ export class PluginRegistry {
     }
     if (migratedToIdb) {
       try {
-        this.storage.setItem(this.storeKey(), this.serializeStateForStorage(this.state));
+        this.persist();
       } catch {
         // Ignore compaction errors; bundles are already safe in memory & IDB.
       }
@@ -801,6 +903,16 @@ export class PluginRegistry {
               bundleHtml = "";
             }
           }
+          if (item.communityApproval !== undefined) {
+            if (fromScope || !hasStoredBundle || item.sourceKind !== "third-party" || bundleHtml || item.dataScope
+              || item.fileSignature || item.fileManifestJson || typeof item.communityApproval !== "string"
+              || !/^[a-f0-9]{64}$/.test(item.communityApproval) || typeof item.enabled !== "boolean"
+              || !Array.isArray(item.grantedCapabilities) || !Array.isArray(item.grantedDomains)
+              || item.grantedCapabilities.some(cap => !manifest.data.capabilities.includes(cap))
+              || item.grantedDomains.some(domain => !manifest.data.domains.includes(domain))
+              || item.grantedCapabilities.includes("network.domains") !== !!item.grantedDomains.length) continue;
+            try { checkCommunityManifest(manifest.data); } catch { continue; }
+          }
           if (hasStoredBundle) idbIds.add(id);
           const dataScope = fromScope ?? (isHostPluginScope(item.dataScope) ? item.dataScope : undefined);
           const record: InstalledPluginRecord = {
@@ -812,6 +924,7 @@ export class PluginRegistry {
               ? { fileSignature: item.fileSignature, fileManifestJson: item.fileManifestJson } : {}),
             installedAt: typeof item.installedAt === "number" ? item.installedAt : Date.now(),
             sourceKind,
+            ...(item.communityApproval ? { communityApproval: item.communityApproval } : {}),
             grantedCapabilities: intersectReviewedCapabilities(manifest.data.capabilities, item.grantedCapabilities ?? []),
             grantedDomains: intersectReviewedDomains(manifest.data.domains, item.grantedDomains ?? []),
             ...(dataScope ? { dataScope } : {}),
@@ -822,7 +935,7 @@ export class PluginRegistry {
       }
       return {
         state: {
-          allowThirdParty: parsed.allowThirdParty === true,
+          allowThirdParty: false,
           developerMode: parsed.developerMode === true,
           installed,
         },
@@ -851,7 +964,6 @@ export class PluginRegistry {
       const parsed = raw ? this.parseStoreJson(raw, scope) : null;
       if (!parsed) continue;
       merged ??= { state: { allowThirdParty: false, developerMode: false, installed: {} }, idbIds: new Set(), pending: new Map() };
-      merged.state.allowThirdParty ||= parsed.state.allowThirdParty;
       merged.state.developerMode ||= parsed.state.developerMode;
       for (const [id, record] of Object.entries(parsed.state.installed)) {
         const kept = merged.state.installed[id];
@@ -870,10 +982,13 @@ export class PluginRegistry {
     // read. Only this exact scope, or on the device store's first start the
     // full per-Host scopes, supply metadata and assets.
     const raw = this.storage.getItem(this.storeKey());
+    this.storedState = raw;
+    this.consent = this.readConsent();
     this.idbStoredIds = new Set<string>();
     const parsed = raw ? this.parseStoreJson(raw)
       : this.scopeId === DEVICE_PLUGIN_SCOPE ? this.mergeHostScopes() : null;
-    if (!parsed) return { allowThirdParty: false, developerMode: false, installed: {} };
+    if (!parsed) return { allowThirdParty: !!this.consent, developerMode: false, installed: {} };
+    parsed.state.allowThirdParty = !!this.consent;
     this.idbStoredIds = parsed.idbIds;
     for (const [id, html] of parsed.pending) this.inlineOfficialPending.set(id, html);
     return parsed.state;
@@ -902,10 +1017,16 @@ export class PluginRegistry {
     });
   }
 
+  private persist(): void {
+    if (this.storage.getItem(this.storeKey()) !== this.storedState) throw new Error("plugin_install_cancelled");
+    const raw = this.serializeStateForStorage(this.state);
+    this.storage.setItem(this.storeKey(), raw);
+    this.storedState = raw;
+  }
+
   private save(): void {
-    this.storage.setItem(this.storeKey(), this.serializeStateForStorage(this.state));
-    this.state = { ...this.state, installed: { ...this.state.installed } };
-    for (const listener of this.listeners) listener();
+    this.persist();
+    this.notify();
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -986,7 +1107,7 @@ export class PluginRegistry {
   ): Array<{ plugin: InstalledPluginRecord; contribution: PluginContribution }> {
     const out: Array<{ plugin: InstalledPluginRecord; contribution: PluginContribution }> = [];
     for (const plugin of this.installedForPlatform(platform)) {
-      if (!plugin.enabled) continue;
+      if (!plugin.enabled || (!plugin.manifest.official && !this.canShowContribution(plugin))) continue;
       for (const contribution of plugin.manifest.contributions) {
         if (contribution.kind === kind) out.push({ plugin, contribution });
       }
@@ -1000,7 +1121,7 @@ export class PluginRegistry {
     overrides?: Partial<OfficialPluginCompatibilityContext>,
   ): PluginCatalogEntry | undefined {
     const current = this.state.installed[pluginId];
-    if (!current || current.sourceKind === "local-dev") return undefined;
+    if (!current || current.communityApproval || current.sourceKind === "local-dev") return undefined;
     const effectivePlatform = platform ?? current.manifest.platforms[0] ?? "desktop";
     const entry = this.catalogForPlatform(effectivePlatform, overrides).find((item) => item.manifest.id === pluginId);
     if (!entry) return undefined;
@@ -1018,15 +1139,73 @@ export class PluginRegistry {
   }
 
   setAllowThirdParty(allow: boolean): void {
-    if (this.state.allowThirdParty === allow) return;
-    const prev = this.state;
-    this.state = { ...this.state, allowThirdParty: allow };
-    try {
-      this.save();
-    } catch (error) {
-      this.state = prev;
-      throw error;
+    if (allow) {
+      if (this.consent && this.readConsent() === this.consent) return;
+      if (!this.storedState) this.persist(); // Complete device migration before recording consent.
+      const token = crypto.randomUUID();
+      this.storage.setItem(this.consentKey(), token);
+      this.applyConsent(token);
+    } else {
+      this.storage.removeItem(this.consentKey());
+      this.applyConsent(null);
     }
+  }
+
+  private communityIdTaken(id: string): boolean {
+    return !nativePluginStore.hasInventory() || this.reservedIds.has(id) || this.catalog.some(entry => entry.manifest.id === id)
+      || this.officialCatalog.entries.some(entry => entry.manifest.id === id)
+      || nativePluginStore.getSnapshot().plugins.some(entry => entry.id === id);
+  }
+
+  private checkCommunityFile(manifest: PluginManifest, consent: string | null, options?: PluginInstallGrantOptions): void {
+    if (!supportsCommunityFiles() || !this.bundleStore || options?.compatibilityContext?.platform === "phone"
+      || options?.compatibilityContext?.sandboxSupported === false) throw new Error("community_plugin_unsupported");
+    if (!consent || consent !== this.consent || this.readConsent() !== consent) throw new Error("plugin_third_party_disabled");
+    checkCommunityManifest(manifest);
+    const id = manifest.id;
+    const previous = this.state.installed[id];
+    if (this.communityIdTaken(id) || (previous && (!previous.communityApproval
+      || previous.manifest.source.repository !== manifest.source.repository
+      || previous.manifest.attribution?.author !== manifest.attribution?.author))) throw new Error("community_plugin_conflict");
+  }
+
+  private hasCommunityApproval(record: InstalledPluginRecord): boolean {
+    const proof = this.admittedCommunity.get(record);
+    return !!proof && !!record.communityApproval && record.sourceKind === "third-party"
+      && this.state.installed[record.manifest.id] === record && !this.clearingPlugins.has(this.storageKey(this.scopeId, record.manifest.id))
+      && !!this.consent && this.consent === this.readConsent() && supportsCommunityFiles()
+      && this.storage.getItem(this.storeKey()) === this.storedState && !this.communityIdTaken(record.manifest.id)
+      && record.bundleHtml === proof.html && communityKey(record) === proof.manifest;
+  }
+
+  isCommunityActive(record: InstalledPluginRecord): boolean {
+    return record.enabled && this.hasCommunityApproval(record);
+  }
+
+  /** The same approval path as a file review, but only for a previously
+   * admitted, intact installation. Never promote metadata or inline HTML. */
+  async prepareCommunityPermissions(record: InstalledPluginRecord): Promise<PluginCatalogEntry> {
+    const epoch = this.scopeEpoch, consent = this.consent;
+    this.checkCommunityFile(record.manifest, consent);
+    const hash = record.communityApproval;
+    if (!hash || !this.hasCommunityApproval(record)) throw new Error("community_package_damaged");
+    const html = await this.bundleStore!.getBundle(this.dataScopeFor(record), record.manifest.id, hash).catch(() => null);
+    if (!html || html !== record.bundleHtml || !await this.verifyBundleBytes(html, record.manifest)
+      || hash !== await sha256Hex(communityKey(record))) throw new Error("community_package_damaged");
+    if (epoch !== this.scopeEpoch || !consent || consent !== this.consent || !this.hasCommunityApproval(record)) {
+      throw new Error("plugin_install_cancelled");
+    }
+    const entry = { manifest: pluginManifestSchema.parse(record.manifest), bundleHtml: html };
+    this.fileReviews.set(entry, { epoch, consent, manifest: JSON.stringify(entry.manifest), previousRecord: record, previous: record.installedAt });
+    return entry;
+  }
+
+  canShowContribution(record: InstalledPluginRecord): boolean {
+    if (record.manifest.official) return true;
+    if (record.communityApproval) return this.isCommunityActive(record);
+    // Only explicitly pinned test catalogs can list legacy third-party fixtures.
+    return this.state.allowThirdParty && record.sourceKind === "third-party" && this.catalog.some(entry =>
+      !entry.manifest.official && JSON.stringify(entry.manifest) === JSON.stringify(record.manifest));
   }
 
   setDeveloperMode(enabled: boolean): void {
@@ -1047,6 +1226,7 @@ export class PluginRegistry {
 
   isActive(record: InstalledPluginRecord): boolean {
     const id = record.manifest.id;
+    if (record.communityApproval) return this.isCommunityActive(record);
     return record.enabled && this.state.installed[id] === record && !this.clearingPlugins.has(this.storageKey(this.scopeId, id));
   }
 
@@ -1140,6 +1320,18 @@ export class PluginRegistry {
     return { manifest: remoteManifest, compatibility: remote.compatibility, remoteCatalog: true };
   }
 
+  // All community approvals in this scope share one localStorage record. Serialize
+  // staging, publication and exact-key cleanup across windows, including removal.
+  private withCommunityWrite<T>(scope: string, work: () => Promise<T>): Promise<T> {
+    if (!globalThis.navigator?.locks) throw new Error("storage_unavailable");
+    return navigator.locks.request(`tarobird.community.write:${scope}`, async () => {
+      if (scope !== this.scopeId || this.storage.getItem(this.storeKey()) !== this.storedState) {
+        throw new Error("plugin_install_cancelled");
+      }
+      return work();
+    });
+  }
+
   private async commitInstall(
     admission: PluginInstallAdmission,
     next: Omit<InstalledPluginRecord, "installedAt">,
@@ -1148,7 +1340,40 @@ export class PluginRegistry {
     this.assertInstallCurrent(admission);
     const id = next.manifest.id;
     const bundleStore = this.bundleStore;
-    let stored: boolean | undefined;
+    const existing = this.state.installed[id];
+    if (existing && !!existing.communityApproval !== !!next.communityApproval) throw new Error("community_plugin_conflict");
+    const approval = next.communityApproval;
+    if (approval) {
+      return this.withCommunityWrite(admission.scope, async () => {
+        this.assertInstallCurrent(admission);
+        if (!bundleStore?.deleteArtifact) throw new Error("storage_unavailable");
+        const scope = this.dataScopeFor({ ...next, installedAt: 0 });
+        const storeKey = this.storeKey();
+        const previous = existing?.communityApproval;
+        const stored = await bundleStore.putBundle(scope, id, next.bundleHtml, approval).catch(() => false);
+        if (!stored) throw new Error("storage_unavailable");
+        let obsolete: string | undefined = approval;
+        try {
+          this.assertInstallCurrent(admission);
+          const installed = this.publishInstall(next, true, false);
+          obsolete = previous;
+          return installed;
+        } finally {
+          // On publication failure discard only our staged copy. A re-import
+          // with identical grants can share the current key, even on failure.
+          if (obsolete && previous !== approval) {
+            try {
+              const raw = this.storage.getItem(storeKey);
+              const current = raw && JSON.parse(raw).installed[id]?.communityApproval;
+              if (current !== obsolete) await bundleStore.deleteArtifact(scope, id, obsolete);
+            } catch {
+              // A cleanup error must not roll back an already published approval.
+            }
+          }
+        }
+      });
+    }
+    let stored = false;
     if (bundleStore) {
       const write = Promise.resolve().then(() => {
         this.assertInstallCurrent(admission);
@@ -1157,6 +1382,13 @@ export class PluginRegistry {
       stored = await this.trackStorageWork(admission.key, write);
       this.assertInstallCurrent(admission);
     }
+    return this.publishInstall(next, stored, verifiedOfficialBytes);
+  }
+
+  private publishInstall(
+    next: Omit<InstalledPluginRecord, "installedAt">, stored: boolean, verifiedOfficialBytes: boolean,
+  ): InstalledPluginRecord {
+    const id = next.manifest.id;
     const prevState = this.state;
     const prevIdbStored = this.idbStoredIds.has(id);
     const previous = prevState.installed[id];
@@ -1164,6 +1396,8 @@ export class PluginRegistry {
       ...next,
       installedAt: Math.max(Date.now(), (previous?.installedAt ?? 0) + 1),
     };
+    if (previous && !!previous.communityApproval !== !!next.communityApproval) throw new Error("community_plugin_conflict");
+    if (record.communityApproval) this.admittedCommunity.set(record, { manifest: communityKey(record), html: record.bundleHtml });
     // An update keeps the data the earlier installation saved.
     if (previous?.dataScope) record.dataScope = previous.dataScope;
     else delete record.dataScope;
@@ -1202,6 +1436,11 @@ export class PluginRegistry {
     return this.runInstall(manifest.id, async admission => {
       if (fileReview) {
         admission.checkFileReview = () => {
+          if (fileReview.consent) {
+            if (fileReview.epoch !== this.scopeEpoch) throw new Error("plugin_install_cancelled");
+            this.checkCommunityFile(manifest, fileReview.consent, options);
+            if (fileReview.previousRecord !== this.state.installed[manifest.id]) throw new Error("plugin_install_cancelled");
+          }
           if (this.state.installed[manifest.id]?.installedAt !== fileReview.previous) throw new Error("plugin_install_cancelled");
         };
         this.assertInstallCurrent(admission);
@@ -1222,9 +1461,18 @@ export class PluginRegistry {
       if (!hashOk) {
         throw new Error("plugin_hash_mismatch");
       }
-      const reviewedCapabilities = intersectReviewedCapabilities(manifest.capabilities, options?.grantedCapabilities);
-      const reviewedDomains = intersectReviewedDomains(manifest.domains, options?.grantedDomains);
+      const fallback = fileReview?.consent ? [] : undefined;
+      const reviewedCapabilities = intersectReviewedCapabilities(manifest.capabilities, options?.grantedCapabilities ?? fallback);
+      const reviewedDomains = reviewedCapabilities.includes("network.domains") || !fileReview?.consent
+        ? intersectReviewedDomains(manifest.domains, options?.grantedDomains ?? fallback) : [];
+      if (fileReview?.consent && reviewedCapabilities.includes("network.domains") && !reviewedDomains.length) {
+        throw new Error("community_plugin_policy");
+      }
+      const communityApproval = fileReview?.consent ? await sha256Hex(communityKey({
+        manifest, grantedCapabilities: reviewedCapabilities, grantedDomains: reviewedDomains,
+      })) : undefined;
       return this.commitInstall(admission, {
+        ...(communityApproval ? { communityApproval } : {}),
         manifest,
         bundleHtml,
         ...(fileReview?.signature ? { fileSignature: fileReview.signature, fileManifestJson: fileReview.manifestJson } : {}),
@@ -1264,6 +1512,7 @@ export class PluginRegistry {
     file: File, verifyProof?: FileProofVerifier, options?: PluginInstallGrantOptions,
   ): Promise<PluginCatalogEntry> {
     const epoch = this.scopeEpoch;
+    const consent = this.consent;
     if (file.size > MAX_LOCAL_PLUGIN_FILE_BYTES) throw new Error("local_plugin_too_large");
     const bytes = await file.arrayBuffer();
     if (bytes.byteLength !== file.size || bytes.byteLength > MAX_LOCAL_PLUGIN_FILE_BYTES) throw new Error("local_plugin_too_large");
@@ -1287,33 +1536,63 @@ export class PluginRegistry {
         manifest = pkg.manifest; signature = pkg.signature; manifestJson = pkg.manifestJson; html = pkg.bundleHtml;
       } catch { throw new Error("local_plugin_invalid"); }
     }
-    const matched = this.matchFileManifest(manifest, options);
+    const community = !manifest.official;
+    if (community) {
+      if (signature || manifestJson) throw new Error("local_plugin_untrusted");
+      if (file.size > COMMUNITY_FILE_LIMIT) throw new Error("local_plugin_too_large");
+      this.checkCommunityFile(manifest, consent, options);
+    }
+    const matched = community ? undefined : this.matchFileManifest(manifest, options);
     const key = JSON.stringify(manifest);
     const previous = this.state.installed[manifest.id];
     const versionOrder = previous && compareLocalPluginVersions(manifest.version, previous.manifest.version);
     if (versionOrder !== undefined && versionOrder < 0) throw new Error("local_plugin_older_version");
     if (new TextEncoder().encode(html).byteLength !== manifest.artifact.sizeBytes) throw new Error("plugin_size_mismatch");
     if (!await verifyPluginArtifactHash(html, manifest.artifact.sha256)) throw new Error("plugin_hash_mismatch");
-    if (!matched && !signature) throw new Error("local_plugin_untrusted");
+    if (!community && !matched && !signature) throw new Error("local_plugin_untrusted");
     if (signature && manifestJson) {
       if (!verifyProof) throw new Error("local_plugin_verifier_unavailable");
       await verifyProof(manifestJson, signature);
     }
     if (epoch !== this.scopeEpoch) throw new Error("plugin_scope_changed");
+    if (community) {
+      this.checkCommunityFile(manifest, consent, options);
+      if (previous !== this.state.installed[manifest.id]) throw new Error("plugin_install_cancelled");
+    } else if (previous?.communityApproval) throw new Error("community_plugin_conflict");
     if (previous && versionOrder === 0) {
       if (JSON.stringify(previous.manifest) !== key) throw new Error("local_plugin_version_conflict");
+      // Identical community packages can be reviewed again to change grants.
       // Re-importing the same valid file can repair a missing or corrupt stored bundle.
       if (previous.bundleHtml === html && previous.sourceKind === "official") throw new Error("local_plugin_already_installed");
     }
     const entry = { manifest, bundleHtml: html };
-    this.fileReviews.set(entry, { epoch, manifest: key, manifestJson, signature, previous: previous?.installedAt });
+    this.fileReviews.set(entry, { epoch, ...(community ? { consent: consent!, previousRecord: previous } : {}), manifest: key, manifestJson, signature, previous: previous?.installedAt });
     return entry;
+  }
+
+  communityReviewCurrent(entry: PluginCatalogEntry): boolean {
+    const review = this.fileReviews.get(entry);
+    return !!review?.consent && review.consent === this.consent && this.readConsent() === this.consent
+      && review.epoch === this.scopeEpoch && review.previousRecord === this.state.installed[entry.manifest.id]
+      && !this.communityIdTaken(entry.manifest.id);
+  }
+
+  get fileReviewEpoch(): number { return this.scopeEpoch; }
+
+  cancelFileReviews(): void {
+    this.scopeEpoch++;
+    this.notify();
   }
 
   async installFilePackage(entry: PluginCatalogEntry, options?: PluginInstallGrantOptions, verifyProof?: FileProofVerifier): Promise<InstalledPluginRecord> {
     const review = this.fileReviews.get(entry);
     const manifest = pluginManifestSchema.parse(entry.manifest);
     if (!review || review.epoch !== this.scopeEpoch || review.manifest !== JSON.stringify(manifest) || !entry.bundleHtml) throw new Error("plugin_install_cancelled");
+    if (review.consent) {
+      if (!this.communityReviewCurrent(entry)) throw new Error("plugin_install_cancelled");
+      this.checkCommunityFile(manifest, review.consent, options);
+      return this.installVerifiedEntry(entry, entry, manifest, options, review);
+    }
     const matched = this.matchFileManifest(manifest, options);
     if (!matched && !review.signature) throw new Error("local_plugin_untrusted");
     if (review.signature && review.manifestJson) {
@@ -1446,6 +1725,8 @@ export class PluginRegistry {
     if (!existing || existing.enabled === enabled) return;
     const prev = this.state;
     const nextRecord: InstalledPluginRecord = { ...existing, enabled };
+    const proof = this.admittedCommunity.get(existing);
+    if (proof) this.admittedCommunity.set(nextRecord, proof);
     if (this.verifiedBundleRecords.has(existing)) this.verifiedBundleRecords.add(nextRecord);
     this.state = {
       ...this.state,
@@ -1453,6 +1734,7 @@ export class PluginRegistry {
     };
     try {
       this.save();
+      if (nextRecord.communityApproval && !proof) void this.hydrateBundles();
     } catch (error) {
       this.state = prev;
       throw error;
@@ -1462,7 +1744,7 @@ export class PluginRegistry {
   grantDomain(pluginId: string, domain: string): string | undefined {
     const current = this.state.installed[pluginId];
     const clean = sanitizePluginDomain(domain);
-    if (!current?.enabled || !clean || !current.grantedCapabilities.includes("network.domains")
+    if (current?.communityApproval || !current?.enabled || !clean || !current.grantedCapabilities.includes("network.domains")
       || !intersectReviewedDomains(current.manifest.domains, [clean]).length) return undefined;
     if (!current.grantedDomains.includes(clean)) {
       const previous = this.state;
@@ -1481,6 +1763,7 @@ export class PluginRegistry {
     const key = this.storageKey(scope, pluginId);
     this.assertNotClearing(scope, pluginId);
     this.clearingPlugins.add(key);
+    if (installed?.communityApproval) this.notify();
     // Cancel installs still fetching or preparing. Only operations that
     // reached the bundle store need to finish before removal can proceed.
     for (const admission of this.pendingInstalls.get(key) ?? []) admission.invalidated = true;
@@ -1488,35 +1771,55 @@ export class PluginRegistry {
       // Stop admitting work synchronously, then let writes that had already
       // reached the trusted host finish before any namespace is erased.
       await Promise.allSettled(this.storageWork.get(key) ?? []);
-      const shouldWipe = options?.keepData !== true;
-      if (shouldWipe && pluginId === OFFICIAL_CANVAS_PLUGIN_ID && dataScope !== "default") {
-        await this.canvasStore?.clear(dataScope, pluginId);
-        if (typeof indexedDB !== "undefined") await canvasNodeRegistry.clear(dataScope);
-        if (isElectron() || this.hasInjectedVault) await this.credentialVault.clearPluginSecrets(dataScope, pluginId);
-      }
-      if (shouldWipe) {
-        this.storage.removeItem(pluginStorageBucketKey(pluginId, dataScope));
-        const prefix = pluginDataPrefix(dataScope, pluginId);
-        const data = (this.storage as { data?: Map<string, string> }).data;
-        const allKeys = this.storage.keys?.() ?? (data instanceof Map ? [...data.keys()] : []);
-        for (const entry of allKeys) {
-          if (entry.startsWith(prefix)) this.storage.removeItem(entry);
+      const remove = async () => {
+        const shouldWipe = options?.keepData !== true;
+        if (installed?.communityApproval) {
+          if (this.state.installed[pluginId] !== installed) throw new Error("plugin_install_cancelled");
+          // Persist removal before touching any community bytes or saved data.
+          this.forgetInstallation(pluginId);
         }
-        await this.kvStore?.clear(dataScope, pluginId);
-      }
-      await this.bundleStore?.deleteBundle(scope, pluginId);
-      if (dataScope !== scope) await this.bundleStore?.deleteBundle(dataScope, pluginId);
-      if (scope !== this.scopeId) throw new Error("plugin_scope_changed");
-      this.inlineOfficialPending.delete(pluginId);
-      if (this.state.installed[pluginId]) {
-        const next = { ...this.state.installed };
-        delete next[pluginId];
-        this.state = { ...this.state, installed: next };
-        this.idbStoredIds.delete(pluginId);
-        this.save();
-      }
+        if (shouldWipe && pluginId === OFFICIAL_CANVAS_PLUGIN_ID && dataScope !== "default") {
+          await this.canvasStore?.clear(dataScope, pluginId);
+          if (typeof indexedDB !== "undefined") await canvasNodeRegistry.clear(dataScope);
+          if (isElectron() || this.hasInjectedVault) await this.credentialVault.clearPluginSecrets(dataScope, pluginId);
+        }
+        if (shouldWipe) {
+          this.storage.removeItem(pluginStorageBucketKey(pluginId, dataScope));
+          const prefix = pluginDataPrefix(dataScope, pluginId);
+          const data = (this.storage as { data?: Map<string, string> }).data;
+          const allKeys = this.storage.keys?.() ?? (data instanceof Map ? [...data.keys()] : []);
+          for (const entry of allKeys) {
+            if (entry.startsWith(prefix)) this.storage.removeItem(entry);
+          }
+          await this.kvStore?.clear(dataScope, pluginId);
+        }
+        if (!installed?.communityApproval) await this.bundleStore?.deleteBundle(scope, pluginId);
+        if (dataScope !== scope) await this.bundleStore?.deleteBundle(dataScope, pluginId);
+        if (scope !== this.scopeId) throw new Error("plugin_scope_changed");
+        if (!installed?.communityApproval) this.forgetInstallation(pluginId);
+      };
+      if (installed?.communityApproval) await this.withCommunityWrite(scope, remove);
+      else await remove();
     } finally {
       this.clearingPlugins.delete(key);
+      if (installed?.communityApproval && this.state.installed[pluginId]) this.notify();
+    }
+  }
+
+  private forgetInstallation(pluginId: string): void {
+    this.inlineOfficialPending.delete(pluginId);
+    if (!this.state.installed[pluginId]) return;
+    const previous = this.state;
+    const installed = { ...previous.installed };
+    delete installed[pluginId];
+    this.state = { ...previous, installed };
+    const stored = this.idbStoredIds.delete(pluginId);
+    try {
+      this.save();
+    } catch (error) {
+      this.state = previous;
+      if (stored) this.idbStoredIds.add(pluginId);
+      throw error;
     }
   }
 

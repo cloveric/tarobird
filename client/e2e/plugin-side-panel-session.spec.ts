@@ -35,7 +35,7 @@ test("desktop plugin tabs keep separate guest sessions when switching conversati
     await card.getByRole("button", { name: "安装", exact: true }).click();
     await modal.getByRole("button", { name: "确认并安装" }).click();
     await expect(card.getByRole("button", { name: "打开", exact: true })).toBeVisible();
-    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "关闭设置", exact: true }).click();
     const shown = page.locator("aside.plugin-side-panel").filter({ visible: true });
     const start = await openStartPage(page);
     const installed = start.getByRole("button", { name: "速记面板", exact: true });
@@ -58,7 +58,10 @@ test("desktop plugin tabs keep separate guest sessions when switching conversati
     const enterBoard = async () => {
       await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
       await expect(shown).toHaveCount(0);
-      await page.getByRole("checkbox", { name: /加入面板：.*测试 alpha/ }).check();
+      const toggle = page.getByRole("checkbox", { name: /加入面板：.*测试 alpha/ });
+      // Wait for saved panel membership before deciding whether to click.
+      await expect(toggle).toBeEnabled();
+      await toggle.check();
     };
     const leaveBoard = async () => {
       await page.locator(".adhd-exit").click();

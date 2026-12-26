@@ -6,7 +6,7 @@ export function internalResource(raw) {
     const url = new URL(raw);
     return !url.username && !url.password && !url.port && (
       url.protocol === 'tarobot:' && url.hostname === 'app'
-      || url.protocol === 'tarobot-widget:' && url.hostname === 'sandbox' && ['/widget-sandbox.html', '/plugin-sandbox.html', '/html-preview-sandbox.html', '/design-loader.html'].includes(url.pathname)
+      || url.protocol === 'tarobot-widget:' && url.hostname === 'sandbox' && ['/community-sandbox.html', '/community-wasm.html', '/widget-sandbox.html', '/plugin-sandbox.html', '/html-preview-sandbox.html', '/design-loader.html'].includes(url.pathname)
       || ['blob:', 'data:', 'about:'].includes(url.protocol));
   } catch { return false; }
 }
@@ -16,7 +16,9 @@ export function internalResource(raw) {
 // private, link-local or local names. The App document itself stays offline.
 const WIDGET_RELAY = 'tarobot-widget://sandbox/widget-sandbox.html';
 const PLUGIN_RELAY = 'tarobot-widget://sandbox/plugin-sandbox.html';
+const COMMUNITY_RELAY = 'tarobot-widget://sandbox/community-sandbox.html';
 const HTML_PREVIEW_RELAY = 'tarobot-widget://sandbox/html-preview-sandbox.html';
+const isolatedRelays = [PLUGIN_RELAY, COMMUNITY_RELAY, 'tarobot-widget://sandbox/community-wasm.html', HTML_PREVIEW_RELAY];
 export function localHost(name) {
   const host = String(name).toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
   if (host === 'localhost' || /\.(?:localhost|local|internal|lan|home\.arpa)$/.test(host) || !host.includes('.') && !host.includes(':')) return true;
@@ -112,16 +114,16 @@ export function secureContents(contents) {
         // The App may open the fixed relay. Only that relay may initialize its
         // one opaque srcdoc, and no renderer may navigate further descendants.
         const parent = event.frame.parent;
-        if ((event.url === PLUGIN_RELAY || event.url === HTML_PREVIEW_RELAY) && !isEntryURL(parent?.url)) { event.preventDefault(); return; }
+        if (isolatedRelays.includes(event.url) && !isEntryURL(parent?.url)) { event.preventDefault(); return; }
         for (let ancestor = parent; ancestor; ancestor = ancestor.parent) {
-          if (ancestor.url !== PLUGIN_RELAY && ancestor.url !== HTML_PREVIEW_RELAY) continue;
+          if (!isolatedRelays.includes(ancestor.url)) continue;
           if (ancestor !== parent || event.url !== 'about:srcdoc' || event.initiator?.url !== ancestor.url) event.preventDefault();
           return;
         }
       } catch { event.preventDefault(); return; }
     }
     if (event.isMainFrame ? !isEntryURL(event.url)
-      : ![WIDGET_RELAY, PLUGIN_RELAY, HTML_PREVIEW_RELAY, 'tarobot-widget://sandbox/design-loader.html', 'about:blank', 'about:srcdoc'].includes(event.url) && !event.url.startsWith('data:text/html;charset=utf-8,')) event.preventDefault();
+      : ![WIDGET_RELAY, ...isolatedRelays, 'tarobot-widget://sandbox/design-loader.html', 'about:blank', 'about:srcdoc'].includes(event.url) && !event.url.startsWith('data:text/html;charset=utf-8,')) event.preventDefault();
   });
 }
 

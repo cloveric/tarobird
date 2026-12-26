@@ -6020,6 +6020,23 @@ Local plugin file installs enter through the desktop plugin marketplace in
   endpoint and the desktop updater public key. See the
   [file installation and packaging guide](client/official-plugin-catalog-publishing.md#install-a-plugin-received-as-a-file).
 
+Unsigned community packages use the same picker, separate device consent
+and `CommunityPluginFrame.tsx` → `community-sandbox.html`. The guest protocol
+allowlist lives in `client/src/community-plugin-runtime.ts`. Only the trusted
+desktop window can use `client/electron/community-network.mjs`.
+`PluginsPanel.tsx` routes installed permission changes through
+`prepareCommunityPermissions` in `plugin-registry.ts`. Optional Bot tasks
+use `plugin-bot-bridge.ts` and the App's single-send confirmation. The change
+is local to the Electron marketplace and adds no Host or CLI operation.
+See [developer example](client/community-plugins.md), `tests/community-plugin.test.ts`,
+`client/electron/tests/community-network.test.mjs` and `assets.test.mjs`.
+After the root and client builds run
+`node client/electron/tests/community-plugin.smoke.mjs --lab <absolute .noindex lab> --cache-root <absolute .noindex cache>`
+on macOS or Windows for the isolated two-window marketplace test. It uses
+the real desktop window, preload and plugin components, an empty native
+inventory and a simulated Bot inbox with no paired Host. Public network
+calls are tested separately.
+
 ### Signed native desktop plugins
 
 `client/electron/native-plugins.mjs` and `native-plugin-package.mjs` install,

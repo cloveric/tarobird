@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "official": false,
+  "id": "community.example.counter",
+  "name": "Pocket counter",
+  "nameZh": "随手计数",
+  "description": "Count locally. Optionally save or copy the count.",
+  "descriptionZh": "在本机计数，可选保存或复制。",
+  "version": "1.0.0",
+  "source": { "repository": "example/counter", "commit": "abcdef1" },
+  "attribution": { "author": "Example", "license": "MIT" },
+  "entry": "index.html",
+  "platforms": ["desktop"],
+  "contributions": [{ "kind": "side-panel", "id": "count", "title": "Counter", "titleZh": "计数器" }],
+  "requiresHost": false,
+  "capabilities": ["storage.device", "theme.read", "clipboard.write", "files.export"],
+  "domains": []
+}

@@ -2277,7 +2277,7 @@ export class ClientCache {
     const entry = { id, order, frame };
     await outbox.put(entry); return entry;
   }
-  async enqueue(frame: ClientFrame, designComments?: { identity: Identity; userId: string; draft: WorkbenchDraft }): Promise<void> {
+  async enqueue(frame: ClientFrame, designComments?: { identity: Identity; userId: string; draft: WorkbenchDraft }, canQueue?: () => boolean): Promise<void> {
     const id = "clientMsgId" in frame ? frame.clientMsgId : "clientActionId" in frame ? frame.clientActionId : undefined;
     if (!id) throw new Error("frame_not_queueable");
     const tx = await this.write(["outbox", "settings", ...(designComments ? ["workbenchDesign" as const] : [])]), settings = tx.objectStore("settings");
@@ -2313,7 +2313,10 @@ export class ClientCache {
           await settings.put(JSON.stringify(receipt),commentKey);
         }
       }
-      await this.putOutboxFrame(tx, frame); await tx.done;
+      await this.putOutboxFrame(tx, frame);
+      // The transaction is still abortable while the write receipt is handled.
+      if (canQueue && !canQueue()) throw new Error("send_cancelled");
+      await tx.done;
     } catch (error) { try { tx.abort(); } catch { /* Already completed. */ } await tx.done.catch(() => undefined); throw error; }
   }
   async retryableFailure(id: string, error: string): Promise<void> {

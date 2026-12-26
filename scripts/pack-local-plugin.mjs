@@ -10,7 +10,7 @@ const USAGE = `Usage:
 
 Run npm run build first. Sign the exact output of signing-bytes with the updater
 key, using the minisign trusted comment purpose:tarobird-local-plugin-v1.
-Use the unsigned form for an existing pinned artifact.`;
+Use the unsigned form for a pinned artifact or a community side panel.`;
 
 async function readInput(filename, limit) {
   const handle = await open(filename, "r");
@@ -58,6 +58,7 @@ async function main() {
   }
 
   const {
+    COMMUNITY_FILE_LIMIT, checkCommunityManifest,
     MAX_LOCAL_PLUGIN_FILE_BYTES,
     MAX_LOCAL_PLUGIN_MANIFEST_BYTES,
     MAX_LOCAL_PLUGIN_SIGNATURE_BYTES,
@@ -95,7 +96,11 @@ async function main() {
     packageInput = { schemaVersion: 1, bundleHtml, manifest: JSON.parse(utf8.decode(output)) };
   }
   const { manifest } = localPluginPackageSchema.parse(packageInput);
-  if (!manifest.official) throw new Error("The plugin manifest must declare official: true.");
+  if (!manifest.official) {
+    if (command !== "pack" || signatureFile) throw new Error("Community files must be unsigned.");
+    checkCommunityManifest(manifest);
+    if (Buffer.byteLength(JSON.stringify(packageInput)) > COMMUNITY_FILE_LIMIT) throw new Error("Community file exceeds 4 MiB.");
+  }
   if (manifest.artifact.sizeBytes !== artifact.sizeBytes) throw new Error("Bundle size does not match the manifest.");
   if (manifest.artifact.sha256.toLowerCase() !== artifact.sha256) throw new Error("Bundle SHA-256 does not match the manifest.");
 

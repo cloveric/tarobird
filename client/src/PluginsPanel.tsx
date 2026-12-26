@@ -40,6 +40,7 @@ import {
 } from "../../src/client-protocol/plugins.js";
 import {
   pluginRegistry as defaultPluginRegistry,
+  supportsCommunityFiles,
   type InstalledPluginRecord,
   type PluginCatalogEntry,
   type PluginRegistry,
@@ -258,6 +259,11 @@ function isCatalogTrustError(code: string | undefined): boolean {
 
 function filePackageError(error: unknown): string {
   switch (error instanceof Error ? error.message : undefined) {
+    case "community_package_damaged": return t("无法验证已安装的文件，请重新导入原插件包。");
+    case "community_plugin_policy": return t("第三方包不符合侧栏工具规范，或申请了不支持的权限或域名。");
+    case "community_plugin_conflict": return t("此 ID 已被占用，或插件的自报来源或作者已更改。");
+    case "community_plugin_unsupported": return t("仅 macOS 和 Windows 桌面应用支持第三方文件安装。");
+    case "plugin_third_party_disabled": return t("请先开启「允许第三方插件」后再安装。");
     case "local_plugin_invalid": return t("无法读取插件文件。请选择完整的 .tarobird-plugin 或 .html 文件。");
     case "plugin_catalog_unverified": return t("请先刷新官方插件目录，验证完成后再试。");
     case "plugin_catalog_mismatch": return t("插件文件与目录不匹配。请刷新目录或重新获取插件文件。");
@@ -321,6 +327,17 @@ export function PluginsView({
   const [query, setQuery] = useState("");
   const [selectedPluginId, setSelectedPluginId] = useState<string>();
   const [reviewTarget, setReviewTarget] = useState<PendingInstallReview>();
+  const [capabilities, setCapabilities] = useState<PluginCapability[]>([]);
+  const [domains, setDomains] = useState<string[]>([]);
+  const community = platform === "desktop" && supportsCommunityFiles();
+  useLayoutEffect(() => {
+    if (reviewTarget?.kind === "file" && !reviewTarget.entry.manifest.official &&
+        (!community || !activeRegistry?.communityReviewCurrent(reviewTarget.entry))) setReviewTarget(undefined);
+  }, [activeRegistry, state, reviewTarget, community]);
+  useLayoutEffect(() => {
+    setReviewTarget(undefined);
+    setConfirmThirdParty(false);
+  }, [connection, activeRegistry, activeRegistry?.fileReviewEpoch]);
   const [uninstallTarget, setUninstallTarget] = useState<InstalledPluginRecord>();
   const [consentError, setConsentError] = useState<string>();
   const [confirmThirdParty, setConfirmThirdParty] = useState(false);
@@ -509,7 +526,9 @@ export function PluginsView({
     return matchesPluginMarketplaceQuery(entry.manifest, needle, uiTerms);
   };
 
-  const discoverEntries = useMemo(() => allEntries.filter(matchesFilters), [allEntries, activeCategory, needle]);
+  const discoverEntries = useMemo(() => allEntries.filter(entry =>
+    (!entry.installed?.communityApproval || (community && state.allowThirdParty)) && matchesFilters(entry)),
+    [allEntries, activeCategory, needle, community, state.allowThirdParty]);
   const officialDiscoverEntries = useMemo(
     () => discoverEntries.filter((entry) => (entry.installed ? entry.installed.sourceKind === "official" : entry.manifest.official)),
     [discoverEntries],
@@ -575,13 +594,42 @@ export function PluginsView({
     setFeedback({ text: t("此插件已安装。") });
   };
 
+  const showCommunityWarning = () => {
+    setFeedback(undefined);
+    setTab("discover"); setCategory("community"); setQuery(""); setSelectedPluginId(undefined);
+    setConfirmThirdParty(true);
+  };
+
+  const managePermissions = async (record: InstalledPluginRecord) => {
+    if (!activeRegistry || !community) return;
+    if (!state.allowThirdParty) return showCommunityWarning();
+    setFeedback(undefined);
+    setConsentError(undefined);
+    setFilePreparing(true);
+    try {
+      const entry = await activeRegistry.prepareCommunityPermissions(record);
+      if (!mountedRef.current || activeRegistryRef.current !== activeRegistry || !activeRegistry.communityReviewCurrent(entry)) return;
+      setCapabilities([...record.grantedCapabilities]);
+      setDomains([...record.grantedDomains]);
+      setSelectedPluginId(undefined);
+      setReviewTarget({ kind: "file", registry: activeRegistry, entry, ...splitDeclaredDomains(entry.manifest.domains) });
+    } catch (error) {
+      if (mountedRef.current && activeRegistryRef.current === activeRegistry) setFeedback({ text: filePackageError(error), error: true });
+    } finally {
+      if (mountedRef.current) setFilePreparing(false);
+    }
+  };
+
   const prepareFilePackage = async (file: File | undefined) => {
     if (!file || !sandboxSupported || !activeRegistry) return;
+    const epoch = activeRegistry.fileReviewEpoch;
     setFilePreparing(true);
     setFeedback(undefined);
     setConsentError(undefined);
     try {
-      if (await isNativePluginFile(file)) {
+      const native = await isNativePluginFile(file);
+      if (!mountedRef.current || activeRegistryRef.current !== activeRegistry || epoch !== activeRegistry.fileReviewEpoch) return;
+      if (native) {
         // Main verifies this package and shows its own confirmation.
         const result = await installNativePlugin(file).catch((error: unknown) => {
           if (mountedRef.current) setFeedback({ text: nativePluginError(error), error: true });
@@ -596,6 +644,10 @@ export function PluginsView({
       const entry = await activeRegistry.prepareFilePackage(file, verifyLocalPluginProof, { compatibilityContext });
       if (!mountedRef.current || activeRegistryRef.current !== activeRegistry) return;
       const current = activeRegistry.getSnapshot().installed[entry.manifest.id];
+      if (!entry.manifest.official) {
+        setCapabilities(entry.manifest.capabilities.filter(cap => current?.grantedCapabilities.includes(cap)));
+        setDomains(entry.manifest.domains.filter(domain => current?.grantedDomains.includes(domain)));
+      }
       setReviewTarget({
         kind: "file",
         registry: activeRegistry,
@@ -608,6 +660,10 @@ export function PluginsView({
         if (error instanceof Error && error.message === "local_plugin_already_installed") {
           showAlreadyInstalled();
         } else {
+          if (error instanceof Error && error.message === "plugin_third_party_disabled") {
+            showCommunityWarning();
+            return;
+          }
           setFeedback({ text: filePackageError(error), error: true });
         }
       }
@@ -642,7 +698,11 @@ export function PluginsView({
           compatibilityContext,
         };
         if (target.kind === "file") {
-          await activeRegistry.installFilePackage(target.entry, grantOptions, verifyLocalPluginProof);
+          await activeRegistry.installFilePackage(target.entry, manifest.official ? grantOptions : {
+            compatibilityContext,
+            grantedCapabilities: manifest.capabilities.filter(cap => cap === "network.domains" ? domains.length > 0 : capabilities.includes(cap)),
+            grantedDomains: domains,
+          }, verifyLocalPluginProof);
           showInstalledPlugins();
         } else {
           await activeRegistry.install(target.entry, {
@@ -661,7 +721,7 @@ export function PluginsView({
         setReviewTarget(undefined);
         setConsentError(undefined);
         setFeedback({
-          text: isUpdate
+          text: regrant ? t("已保存权限。") : isUpdate
             ? t("已更新插件「{0}」至 v{1}", displayTitle(manifest, locale), manifest.version)
             : t("已安装插件「{0}」", displayTitle(manifest, locale)),
         });
@@ -756,9 +816,14 @@ export function PluginsView({
     }
   };
 
+  const canOpen = (manifest: PluginManifest) => {
+    const installed = state.installed[manifest.id];
+    return sandboxSupported && (manifest.official || (community && !!installed && activeRegistry?.isCommunityActive(installed)));
+  };
+
   const openContribution = (manifest: PluginManifest, contribution: PluginContribution) => {
-    if (!sandboxSupported || !manifest.official) {
-      setFeedback({ text: !sandboxSupported ? t("此设备暂不支持插件运行。") : t("此版本暂不运行未经审核的 HTML 插件。"), error: true });
+    if (!canOpen(manifest)) {
+      setFeedback({ text: !sandboxSupported ? t("此设备暂不支持插件运行。") : t("本地文件夹不能运行。请将第三方插件打包后从文件安装。"), error: true });
       return;
     }
     onOpenContribution?.(
@@ -793,6 +858,15 @@ export function PluginsView({
     }
 
     if (!installed) return null;
+    const manage = installed.communityApproval && community && (
+      <button type="button" className="secondary" disabled={fileInstallDisabled}
+        onClick={() => void managePermissions(installed)}>{t("管理权限")}</button>
+    );
+    if (installed.communityApproval && (!community || thirdPartyBlocked)) {
+      return <>{manage}<button type="button" className="text-danger" onClick={() => setUninstallTarget(installed)}>
+        <Trash2 size={14}/>{t("卸载")}
+      </button></>;
+    }
 
     if (compact) {
       return (
@@ -811,7 +885,7 @@ export function PluginsView({
             <button
               type="button"
               className="primary"
-              disabled={!sandboxSupported || !manifest.official}
+              disabled={!canOpen(manifest)}
               onClick={() => openContribution(manifest, primaryContribution)}
             >
               {t("打开")}
@@ -825,6 +899,7 @@ export function PluginsView({
               {installed.enabled ? t("停用") : t("启用")}
             </button>
           )}
+          {manage}
           {/* Same confirm as the detail page, so uninstall is not hidden behind the plugin name. */}
           <button
             type="button"
@@ -843,12 +918,13 @@ export function PluginsView({
           <button
             type="button"
             className="primary"
-            disabled={!sandboxSupported || !manifest.official}
+            disabled={!canOpen(manifest)}
             onClick={() => openContribution(manifest, primaryContribution)}
           >
             {t("打开")}
           </button>
         )}
+        {manage}
         <button
           type="button"
           className={installed.enabled ? "secondary" : "primary"}
@@ -888,7 +964,7 @@ export function PluginsView({
       ? activeRegistry.hasUpdate(manifest.id, platform, compatibilityOverrides)
       : undefined;
 
-    const orderedCaps = orderedCardCapabilities(manifest.capabilities);
+    const orderedCaps = orderedCardCapabilities(installed?.communityApproval ? installed.grantedCapabilities : manifest.capabilities);
     const visibleCaps = orderedCaps.slice(0, 4);
     const hiddenCaps = orderedCaps.slice(4);
     const renderCapabilitiesList = () => (
@@ -1041,7 +1117,7 @@ export function PluginsView({
         <AlertTriangle size={18}/>
         <div>
           <strong>{t("开启第三方插件前的安全提示")}</strong>
-          <p>{t("第三方插件不在 TaroBird 内置官方审核目录内（官方内置目录制品经客户端打包审核并按文件大小与 SHA-256 校验）。当前版本暂不支持安装或运行未经审核的第三方独立 HTML 插件；开启此偏好仅用于允许查看第三方目录分类，且浏览器 iframe 隔离不等同于系统级防火墙。")}</p>
+          <p>{community ? t("第三方插件未经审核或签名，可能诱导你输入敏感信息或向获准的域名发送数据。沙箱不能替代系统防火墙。请只安装信任的包，逐项授权。关闭会停用所有第三方插件，保留数据和已授权限。重新开启后，手动打开插件会沿用原授权，包括联网权限。") : t("此处只能浏览第三方分类。仅 macOS 和 Windows 桌面应用可安装第三方插件。")}</p>
         </div>
       </div>
       <div className="plugin-consent-actions">
@@ -1051,6 +1127,7 @@ export function PluginsView({
           className="primary"
           onClick={() => {
             activeRegistry?.setAllowThirdParty(true);
+            setFeedback(undefined);
             setConfirmThirdParty(false);
           }}
         >
@@ -1066,7 +1143,7 @@ export function PluginsView({
         <Puzzle size={17} aria-hidden="true"/>
         <div>
           <strong>{t("第三方插件默认关闭")}</strong>
-          <p>{t("社区扩展不在 TaroBird 内置官方审核目录内。当前内置目录暂无第三方插件，且此版本暂不运行未经审核的第三方独立 HTML 插件。")}</p>
+          <p>{community ? t("开启后可从文件安装第三方侧栏工具，每个包都要单独确认。") : t("此处只能浏览第三方分类。仅 macOS 和 Windows 桌面应用可安装第三方插件。")}</p>
         </div>
       </div>
       <button type="button" className="secondary" onClick={() => setConfirmThirdParty(true)}>
@@ -1085,6 +1162,9 @@ export function PluginsView({
     ? (reviewTarget.kind === "local-dev" ? reviewTarget.prepared.blockedDomains : reviewTarget.blockedDomains)
     : [];
 
+  const unsigned = reviewTarget?.kind === "file" && reviewManifest && !reviewManifest.official;
+  const prior = unsigned ? state.installed[reviewManifest.id] : undefined;
+  const regrant = prior && prior.manifest.version === reviewManifest?.version;
   const reviewIsUpdate = !!(reviewTarget && reviewTarget.kind !== "local-dev" && reviewTarget.fromVersion);
   const fileInstallDisabled = !activeRegistry || filePreparing || !!reviewTarget || !!busyId;
 
@@ -1095,16 +1175,50 @@ export function PluginsView({
           <strong>
             {reviewTarget.kind !== "local-dev" && reviewTarget.fromVersion
               ? t("确认更新「{0}」v{1} → v{2}", displayTitle(reviewManifest, locale), reviewTarget.fromVersion, reviewManifest.version)
+              : regrant ? t("更改「{0}」v{1} 的权限", displayTitle(reviewManifest, locale), reviewManifest.version)
               : t("确认安装「{0}」v{1}", displayTitle(reviewManifest, locale), reviewManifest.version)}
             {reviewTarget.kind === "local-dev" && (
               <>{" "}<span className="plugin-badge is-dev">{t("本地开发")}</span></>
             )}
-            {reviewTarget.kind === "file" && (
+            {unsigned && <span className="plugin-badge is-third">{t("非官方 · 未签名")}</span>}
+            {reviewTarget.kind === "file" && !unsigned && (
               <>{" "}<span className="plugin-badge"><ShieldCheck size={13} aria-hidden="true"/>{t("已验证本地插件包")}</span></>
             )}
           </strong>
           <button type="button" className="icon-button" aria-label={t("取消")} onClick={closeReview}><X size={16}/></button>
         </header>
+        {unsigned ? <>
+          <p>{t("来源和作者未经验证。只勾选你信任的权限，复制和导出时还会询问你。")}</p>
+          <div>
+            <p>{t("来源")} · <bdi>{reviewManifest.source.repository}</bdi></p>
+            <p>{t("原作者与协议")} · <bdi>{reviewManifest.attribution?.author} ({reviewManifest.attribution?.license})</bdi></p>
+          </div>
+          <details className="community-file-details">
+            <summary>{t("文件详情")}</summary>
+            <p>{t("插件 ID")} · <code>{reviewManifest.id}</code></p>
+            <p><code>{reviewManifest.source.commit}</code> · {formatPluginSize(reviewManifest.artifact.sizeBytes)}</p>
+            <p>SHA-256 <code>{reviewManifest.artifact.sha256}</code></p>
+          </details>
+          <strong>{t("权限与网络访问")}</strong>
+          {!reviewManifest.capabilities.length && t("无额外能力")}
+          {reviewManifest.capabilities.map(cap => cap === "network.domains"
+            ? <div key={cap}>{t("允许向以下网站发送和接收数据")} (HTTPS/WSS)
+              {reviewManifest.domains.map(domain => <label className="community-grant" key={domain}>
+                <input type="checkbox" checked={domains.includes(domain)} onChange={event =>
+                  setDomains(event.target.checked ? [...domains, domain] : domains.filter(d => d !== domain))}/>
+                <code>{domain}</code>{prior && !prior.manifest.domains.includes(domain) && <b>{t("新增授权")}</b>}
+              </label>)}
+            </div>
+            : <label className="community-grant" key={cap}>
+              <input type="checkbox" checked={capabilities.includes(cap)} onChange={event =>
+                setCapabilities(event.target.checked ? [...capabilities, cap] : capabilities.filter(c => c !== cap))}/>
+              <span>{capabilityLabel(cap)} {prior && !prior.manifest.capabilities.includes(cap) && <b>{t("新增授权")}</b>}
+                {cap === "bot.bridge" && <small>{t("可查看当前主机的对话标题和 Bot 名称。每次发送前都会让你核对内容和附件。插件能读回自己发起的任务结果，获准联网后也能将内容发给所选网站。")}</small>}
+                {cap === "runtime.wasm" && <small>{t("可在沙箱内执行计算，可能占用较多内存和处理器资源。")}</small>}
+              </span>
+            </label>)}
+          {prior && <small>{t("确认后会关闭已打开的面板，请先保存进度。")}</small>}
+        </> : <>
         <p className="muted">
           {reviewIsUpdate && platform === "desktop" && <>{t("此插件在所有对话中的面板都会重新加载，请先保存进度。")} </>}
           {reviewTarget.kind === "local-dev"
@@ -1125,6 +1239,7 @@ export function PluginsView({
           )}
           <li><strong>{t("源码位置：")}</strong><code>{reviewManifest.source.repository}@{reviewManifest.source.commit}</code></li>
         </ul>
+        </>}
         {consentError && (
           <div className="plugins-feedback is-error" role="alert">
             <AlertTriangle size={15}/>
@@ -1135,7 +1250,7 @@ export function PluginsView({
           <button type="button" className="secondary" onClick={closeReview}>{t("取消")}</button>
           <button type="button" className="primary" disabled={busyId === reviewManifest.id} onClick={() => void performInstall(reviewTarget)}>
             {reviewIsUpdate ? <RefreshCw size={14}/> : <Download size={14}/>}
-            {reviewIsUpdate ? t("确认并更新") : t("确认并安装")}
+            {regrant ? t("保存权限") : reviewIsUpdate ? t("确认并更新") : t("确认并安装")}
           </button>
         </div>
       </section>
@@ -1242,7 +1357,7 @@ export function PluginsView({
                           <strong>{label}</strong>
                           <small>{contributionLabel(contribution.kind)} · <code>{contribution.id}</code></small>
                         </div>
-                        {installed?.enabled && onOpenContribution && (
+                        {installed?.enabled && canOpen(manifest) && onOpenContribution && (
                           <button type="button" className="secondary" onClick={() => openContribution(manifest, contribution)}>
                             {t("打开")}
                           </button>
@@ -1261,7 +1376,7 @@ export function PluginsView({
                       <span className="plugin-detail-row-icon"><CheckCircle2 size={16}/></span>
                       <div className="plugin-detail-row-text">
                         <strong>{capabilityLabel(cap)}</strong>
-                        <small><code>{cap}</code></small>
+                        <small><code>{cap}</code>{installed?.communityApproval && (installed.grantedCapabilities.includes(cap) ? t("已授权") : t("未授权"))}</small>
                       </div>
                     </li>
                   )) : (
@@ -1277,7 +1392,7 @@ export function PluginsView({
                     <span className="plugin-detail-row-icon"><Globe size={16}/></span>
                     <div className="plugin-detail-row-text">
                       <strong>{(installed ? installed.grantedDomains : splitDeclaredDomains(manifest.domains).sanitizedDomains).length ? (installed ? installed.grantedDomains : splitDeclaredDomains(manifest.domains).sanitizedDomains).join(", ") : t("无外部网络访问")}</strong>
-                      <small>{(installed ? installed.grantedDomains : splitDeclaredDomains(manifest.domains).sanitizedDomains).length ? t("通过 CSP 仅放行以上公网域名，并在启动脚本中禁用 WebRTC 构造器（非系统级防火墙）") : t("通过 CSP connect-src 'none' 限制常规网络请求，并在启动脚本中禁用 WebRTC 构造器（非系统级防火墙）")}</small>
+                      <small>{installed?.communityApproval ? t("仅通过受限代理访问获准的公网域名。") : (installed ? installed.grantedDomains : splitDeclaredDomains(manifest.domains).sanitizedDomains).length ? t("通过 CSP 仅放行以上公网域名，并在启动脚本中禁用 WebRTC 构造器（非系统级防火墙）") : t("通过 CSP connect-src 'none' 限制常规网络请求，并在启动脚本中禁用 WebRTC 构造器（非系统级防火墙）")}</small>
                     </div>
                   </li>
                   {manifest.requiresHost && (
@@ -1542,7 +1657,7 @@ export function PluginsView({
                   <div className="plugins-empty-card">
                     <p>
                       {!needle
-                        ? t("当前目录暂无已上架的第三方插件。此版本暂不支持安装或运行未经审核的第三方或本地独立 HTML 插件。")
+                        ? community ? t("当前目录暂无已上架的第三方插件。请使用「从文件安装」选择 .tarobird-plugin 包。") : t("当前目录暂无已上架的第三方插件。")
                         : t("没有找到匹配的插件。")}
                     </p>
                   </div>
@@ -1593,7 +1708,7 @@ export function PluginsView({
                   <div className="plugins-empty-card">
                     <p>
                       {activeCategory === "community" && !needle
-                        ? t("当前目录暂无已上架的第三方插件。此版本暂不支持安装或运行未经审核的第三方或本地独立 HTML 插件。")
+                        ? community ? t("当前目录暂无已上架的第三方插件。请使用「从文件安装」选择 .tarobird-plugin 包。") : t("当前目录暂无已上架的第三方插件。")
                         : t("没有找到匹配的插件。")}
                     </p>
                     <button
@@ -1645,7 +1760,7 @@ export function PluginsView({
           <header className="plugins-section-head">
             <div>
               <h4>{t("开发者模式")}</h4>
-              <span className="muted">{t("此版本暂不运行未经审核的 HTML 插件。")}</span>
+              <span className="muted">{t("本地文件夹不能运行。请将第三方插件打包后从文件安装。")}</span>
             </div>
             <label className="plugins-switch-label">
               <input
@@ -1673,15 +1788,15 @@ export function PluginsView({
               <button type="button" className="secondary" disabled onClick={() => folderInputRef.current?.click()}>
                 <FolderOpen size={15}/>{t("从本地文件夹加载插件")}
               </button>
-              <small className="muted">{t("此版本暂不运行未经审核的 HTML 插件。")}</small>
+              <small className="muted">{t("本地文件夹不能运行。请将第三方插件打包后从文件安装。")}</small>
             </div>
           ) : (
             <div className="plugins-off-banner">
               <div className="plugins-off-banner-copy">
                 <Code2 size={17} aria-hidden="true"/>
                 <div>
-                  <strong>{t("本地 HTML 插件不可用")}</strong>
-                  <p>{t("此版本暂不运行未经审核的 HTML 插件。")}</p>
+                  <strong>{t("本地文件夹不可用")}</strong>
+                  <p>{t("本地文件夹不能运行。请将第三方插件打包后从文件安装。")}</p>
                 </div>
               </div>
             </div>

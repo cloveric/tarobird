@@ -27,13 +27,11 @@ import {
 
 export { handlePluginHostMessage, isPluginSandboxSupported } from "./plugin-sandbox-runtime.js";
 
-/** Until arbitrary HTML has an independently verified runtime, only known
- * reviewed official artifacts may execute: either compiled-in SHA-256-pinned
+/** Only reviewed official artifacts may execute here: compiled-in SHA-256-pinned
  * plugins or entries from a minisign-verified official catalog whose exact
  * manifest, sizeBytes, and SHA-256 were verified, or an independently signed
  * local package whose original manifest was verified by the paired Host.
- * Local-dev folders, unsigned third-party HTML, and unverified localStorage
- * records receive no guest frame. */
+ * CommunityPluginFrame has a separate relay and a smaller protocol. */
 function isReviewedPlugin(plugin: InstalledPluginRecord, registry: PluginRegistry): boolean {
   if (isPinnedCanvas(plugin)) return true;
   if (registry.isVerifiedOfficialRecord(plugin)) return true;

@@ -93,12 +93,15 @@ export async function exportAttachment(blob: Blob, rawName: string, report: Expo
     try {
       save = await invoke<{ token: string } | null>("desktop_save_begin", { name, size: blob.size });
       if (!save) return false;
+      throwIfExportAborted(report.signal);
       report.stage?.("saving");
       for (let offset = 0; offset < blob.size; offset += CHUNK) {
         const bytes = new Uint8Array(await blob.slice(offset, offset + CHUNK).arrayBuffer());
+        throwIfExportAborted(report.signal);
         const receipt = await invoke<{ written: number }>("desktop_save_write", { token: save.token, data: encodeDesktopBytes(bytes) });
         if (receipt.written !== bytes.length) throw new Error("saved_file_incomplete");
       }
+      throwIfExportAborted(report.signal);
       const receipt = await invoke<{ path: string; size: number }>("desktop_save_commit", { token: save.token });
       if (receipt.size !== blob.size || !receipt.path) throw new Error("saved_file_incomplete");
       report.delivered?.("saved", receipt.path); return true;

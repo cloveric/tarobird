@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  body { font: 16px system-ui; text-align: center; margin: 40px 16px }
+  output { display: block; font-size: 4em; font-variant-numeric: tabular-nums }
+  button { font: inherit; padding: 8px 16px; margin: 4px; border-radius: 12px; border: 1px solid #9998 }
+</style>
+<output>0</output>
+<button id="plus" disabled>+1</button>
+<button id="copy">Copy</button>
+<button id="save">Export</button>
+<p role="status"></p>
+<script>
+const protocol = "tarobird.plugin.v1";
+const output = document.querySelector("output");
+const statusLine = document.querySelector("p");
+let sequence = 0;
+function call(method, fields = {}) {
+  parent.postMessage({ protocol, id: method + ":" + ++sequence, method, ...fields }, "*");
+}
+addEventListener("message", event => {
+  if (event.source !== parent || event.data?.protocol !== protocol) return;
+  const { ok, result, error } = event.data;
+  const id = event.data.id?.split(":")[0];
+  if (id === "theme.get" && ok) document.documentElement.style.colorScheme = result.theme;
+  if (id === "storage.get") {
+    output.value = Number(result) || 0;
+    document.querySelector("#plus").disabled = false;
+  }
+  if (id !== "theme.get") statusLine.textContent = ok ? (result?.saved === false ? "Cancelled" : "") : error;
+});
+document.querySelector("#plus").onclick = () => {
+  output.value = Number(output.value) + 1;
+  call("storage.set", { key: "count", value: output.value });
+};
+document.querySelector("#copy").onclick = () => call("clipboard.write", { text: output.value });
+document.querySelector("#save").onclick = () => call("workspace.export", { filename: "count.txt", content: output.value });
+call("theme.get");
+call("storage.get", { key: "count" });
+</script>

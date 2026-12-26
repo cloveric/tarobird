@@ -13,8 +13,8 @@ export type BotBridgeBotSummary = {
   id: string;
   name: string;
   online: boolean;
-  engine: string;
-  model: string;
+  engine?: string;
+  model?: string;
 };
 
 export type BotBridgeTarget = {
@@ -30,6 +30,7 @@ export type BotBridgeTargetDescription = {
   conversationTitle: string;
   botNames: string[];
   targetBotId?: string;
+  type?: Conversation["type"];
 };
 
 export type BotBridgeAttachmentInput = {
@@ -78,7 +79,7 @@ export type BotBridgeTurnSnapshot = {
 export type BotBridgeAdapter = {
   listTargets(): Promise<{ currentConversationId?: string; targets: BotBridgeTarget[] }>;
   describeTarget(conversationId: string, botId?: string): Promise<BotBridgeTargetDescription | null>;
-  sendTurn(input: BotBridgeSendInput): Promise<BotBridgeSendResult>;
+  sendTurn(input: BotBridgeSendInput, approved?: BotBridgeTargetDescription): Promise<BotBridgeSendResult>;
   pollTurn(turnId: string): Promise<BotBridgeTurnSnapshot | null>;
   cancelTurn(turnId: string): Promise<boolean>;
   dispose(): void;
@@ -115,6 +116,7 @@ export function extractBotTurnSnapshot(
   turn: TrackedBotTurn,
   messages: readonly Message[],
   botNamesById: ReadonlyMap<string, string>,
+  replyOnly = false,
 ): BotBridgeTurnSnapshot {
   const userMsg = messages.find((m) =>
     m.conversationId === turn.conversationId && m.clientMsgId === turn.clientMsgId
@@ -162,6 +164,7 @@ export function extractBotTurnSnapshot(
         textParts.push(block.text);
       } else if (block.type === "run") {
         phase = block.phase;
+        if (replyOnly) continue;
         tools = block.tools.slice(-MAX_TOOLS_PER_SNAPSHOT).map((tool) => ({
           name: tool.name,
           status: tool.status,
@@ -174,6 +177,7 @@ export function extractBotTurnSnapshot(
       } else if (block.type === "card") {
         const run = anyRun(block);
         if (!run) {
+          if (replyOnly) continue;
           const text = blocksText([block]);
           if (text) textParts.push(text);
           continue;
@@ -184,12 +188,14 @@ export function extractBotTurnSnapshot(
         phase = run.phase;
         runActive ||= isRunActive(run.phase);
         runFailed ||= run.phase === "error" || run.phase === "interrupted";
-        const tool = run.current;
-        tools = tool?.kind === "tool" && tool.name ? [{ name: tool.name, status: tool.status }] : [];
-        const plan = runPlanPreview(block, run);
-        todos = plan?.items.slice(-MAX_TODOS_PER_SNAPSHOT).map((item) => ({
-          text: item.content.slice(0, 200), done: item.status === "completed",
-        })) ?? [];
+        if (!replyOnly) {
+          const tool = run.current;
+          tools = tool?.kind === "tool" && tool.name ? [{ name: tool.name, status: tool.status }] : [];
+          const plan = runPlanPreview(block, run);
+          todos = plan?.items.slice(-MAX_TODOS_PER_SNAPSHOT).map((item) => ({
+            text: item.content.slice(0, 200), done: item.status === "completed",
+          })) ?? [];
+        }
         for (const element of block.elements) {
           if (element.type === "markdown" && element.text && (
             element.name === RUN_FINAL_ANSWER_ELEMENT || element.name === RUN_DELIVERY_ANSWER_ELEMENT
@@ -228,13 +234,18 @@ export function createPluginBotBridge(options: {
   connection: HubConnection;
   currentConversationId?: string;
   isActive: () => boolean;
+  /** Present only for a visible, explicitly approved community panel. */
+  communitySignal?: AbortSignal;
   onTurnUpdate?: (snapshot: BotBridgeTurnSnapshot) => void;
 }): BotBridgeAdapter {
-  const { connection, currentConversationId, isActive, onTurnUpdate } = options;
+  const { connection, currentConversationId, isActive, onTurnUpdate, communitySignal } = options;
   const userId = connection.state.user?.id;
   let disposed = false;
   const active = () => !disposed && isActive() && !connection.isClosed && !connection.isReadOnly
-    && userId !== undefined && connection.state.user?.id === userId;
+    && userId !== undefined && connection.state.user?.id === userId
+    && (!communitySignal || (!communitySignal.aborted && connection.state.status === "online"));
+  const eligible = (conv: Conversation) => isEligibleConversation(conv) && (!communitySignal ||
+    (conv.ownerId === userId && !conv.ticket && (conv.type === "direct" ? conv.botIds.length === 1 : connection.state.groupRecipientKeysAvailable === true)));
   const turns = new Map<string, {
     turn: TrackedBotTurn;
     unsubscribe?: () => void;
@@ -251,7 +262,7 @@ export function createPluginBotBridge(options: {
     const revision = ++entry.revision;
     const messages = await connection.cache.messages(entry.turn.conversationId).catch(() => null);
     if (!messages || turns.get(turnId) !== entry || entry.revision !== revision || !active()) return;
-    const snapshot = extractBotTurnSnapshot(entry.turn, messages, botNames());
+    const snapshot = extractBotTurnSnapshot(entry.turn, messages, botNames(), !!communitySignal);
     const digest = JSON.stringify(snapshot);
     if (digest === entry.lastDigest) return;
     entry.lastDigest = digest;
@@ -268,7 +279,7 @@ export function createPluginBotBridge(options: {
       const bots = botMap();
       const targets: BotBridgeTarget[] = [];
       for (const conv of conversations) {
-        if (!isEligibleConversation(conv)) continue;
+        if (!eligible(conv)) continue;
         const memberBots: BotBridgeBotSummary[] = [];
         for (const botId of conv.botIds) {
           const bot = bots.get(botId);
@@ -277,8 +288,7 @@ export function createPluginBotBridge(options: {
             id: bot.id,
             name: bot.name,
             online: Boolean(bot.online),
-            engine: bot.engine,
-            model: bot.model,
+            ...(!communitySignal ? { engine: bot.engine, model: bot.model } : {}),
           });
         }
         if (memberBots.length === 0) continue;
@@ -308,8 +318,13 @@ export function createPluginBotBridge(options: {
       const conversations = await connection.cache.conversations();
       if (!active()) return null;
       const conv = conversations.find((c) => c.id === conversationId);
-      if (!conv || !isEligibleConversation(conv)) return null;
+      if (!conv || !eligible(conv)) return null;
       const bots = botMap();
+      if (communitySignal) {
+        // Never use a group's default routing or fall back to a remote Bot.
+        if (!botId && conv.type === "direct") botId = conv.botIds[0];
+        if (!botId) return null;
+      }
       if (botId) {
         if (!conv.botIds.includes(botId)) return null;
         const target = bots.get(botId);
@@ -319,6 +334,7 @@ export function createPluginBotBridge(options: {
           conversationTitle: conv.title,
           botNames: [target.name],
           targetBotId: target.id,
+          ...(communitySignal ? { type: conv.type } : {}),
         };
       }
       const names = conv.botIds
@@ -333,12 +349,19 @@ export function createPluginBotBridge(options: {
       };
     },
 
-    async sendTurn(input: BotBridgeSendInput) {
+    async sendTurn(input: BotBridgeSendInput, approved?: BotBridgeTargetDescription) {
       if (!userId || !active()) {
         throw new Error("bot_bridge_offline");
       }
-      const described = await this.describeTarget(input.conversationId, input.botId);
-      if (!described) throw new Error("bot_target_unavailable");
+      const recheck = async () => {
+        const target = await this.describeTarget(input.conversationId, input.botId);
+        if (!target || !active() || (communitySignal && (!approved || !target.targetBotId
+          || approved.targetBotId !== target.targetBotId || approved.conversationId !== target.conversationId
+          || approved.conversationTitle !== target.conversationTitle || approved.type !== target.type
+          || approved.botNames[0] !== target.botNames[0]))) throw new Error("bot_target_unavailable");
+        return target;
+      };
+      const described = await recheck();
 
       const uploadedIds: string[] = [];
       for (const att of input.attachments ?? []) {
@@ -346,11 +369,13 @@ export function createPluginBotBridge(options: {
         const bytes = new Uint8Array(att.content.byteLength);
         bytes.set(att.content);
         const file = new File([bytes], att.filename, { type: att.mime || "application/octet-stream" });
-        const attachmentId = await uploadFile(connection, described.conversationId, file, () => {});
+        const attachmentId = await uploadFile(connection, described.conversationId, file, () => {}, { signal: communitySignal });
         uploadedIds.push(attachmentId);
       }
       if (!active()) throw new Error("bot_bridge_offline");
 
+      if (communitySignal && uploadedIds.length) await recheck();
+      if (!active()) throw new Error("bot_bridge_offline");
       const turnId = randomBridgeId("pturn");
       const clientMsgId = randomBridgeId("plugin");
       await connection.send({
@@ -360,8 +385,9 @@ export function createPluginBotBridge(options: {
         clientMsgId,
         text: input.prompt,
         attachments: uploadedIds,
-        ...(described.targetBotId ? { mentions: [described.targetBotId] } : {}),
-      });
+        ...(communitySignal ? { previewUrl: null } : {}),
+        ...(described.targetBotId ? { mentions: [described.type === "group" ? "local:" + described.targetBotId : described.targetBotId] } : {}),
+      }, undefined, communitySignal ? active : undefined);
 
       if (!active()) throw new Error("bot_bridge_offline");
       if (turns.size >= MAX_ACTIVE_TURNS_PER_FRAME) {
@@ -393,10 +419,12 @@ export function createPluginBotBridge(options: {
       const entry = turns.get(turnId);
       if (!entry) return null;
       const messages = await connection.cache.messages(entry.turn.conversationId);
-      return active() && turns.get(turnId) === entry ? extractBotTurnSnapshot(entry.turn, messages, botNames()) : null;
+      return active() && turns.get(turnId) === entry ? extractBotTurnSnapshot(entry.turn, messages, botNames(), !!communitySignal) : null;
     },
 
     async cancelTurn(turnId: string) {
+      if (!active()) return false;
+      // Stop tracking just this input. Hub turn.stop can interrupt other tasks.
       const entry = turns.get(turnId);
       if (!entry) return false;
       entry.unsubscribe?.();

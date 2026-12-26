@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { electronBridge, isElectron } from "./desktop-bridge.js";
+import { CommunityPluginFrame } from "./CommunityPluginFrame.js";
 import { PluginSandboxFrame } from "./PluginSandboxFrame.js";
 import { PANEL_LIMIT, PanelSlot, PluginPanelPool } from "./plugin-panel-pool.js";
 import { t } from "./i18n.js";
@@ -21,6 +22,9 @@ export function DesktopPluginPanel({ label, closePanel, hidePanel, ...props }: P
     if (!visible) choose(undefined);
   }, [slot, visible]);
 
+  if (slot.live && props.plugin.communityApproval) {
+    return <CommunityPluginFrame plugin={props.plugin} registry={props.registry} title={props.title} visible={visible} connection={props.connection} conversationId={props.conversationId}/>;
+  }
   if (slot.live) return <PluginSandboxFrame {...props} panel={session}/>;
   if (!visible) return null;
   const candidates = pool.background();
