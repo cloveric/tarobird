@@ -26,6 +26,25 @@ export type PatchMessageCacheOptions = {
 
 export const DEFAULT_MESSAGE_CACHE_CONVERSATIONS = 16;
 export const DEFAULT_MESSAGE_CACHE_MAX_MESSAGES = 12_000;
+export const DEFAULT_MESSAGE_CACHE_BYTES = 24 * 1024 * 1024;
+
+// Estimate retained JSON data without allocating a serialized copy. Count
+// strings as UTF-16 and charge slots for arrays and fields. This is a budget,
+// not a heap measurement. Over-deep metadata stays on the durable path.
+function valueBytes(value: unknown, depth = 0): number {
+  if (typeof value === "string") return 16 + 2 * value.length;
+  if (value === null || typeof value !== "object") return 8;
+  if (depth >= 64) return Number.MAX_SAFE_INTEGER;
+  let size = 32;
+  if (Array.isArray(value)) {
+    for (const item of value) size += 8 + valueBytes(item, depth + 1);
+  } else {
+    for (const key in value) if (Object.hasOwn(value, key)) {
+      size += 8 + 2 * key.length + valueBytes((value as Record<string, unknown>)[key], depth + 1);
+    }
+  }
+  return size;
+}
 
 // Keep the committed lineage attached to the exact array read from storage.
 // Existing history consumers still receive plain arrays.
@@ -58,10 +77,13 @@ export function compareMessages(a: Pick<Message, "createdAt" | "id">, b: Pick<Me
 export class ConversationMessageCache {
   private readonly entries = new Map<string, CachedConversationMessages>();
   private totalMessages = 0;
+  private totalBytes = 0;
+  private readonly sizes = new Map<string, number>();
 
   constructor(
     private readonly maxConversations = DEFAULT_MESSAGE_CACHE_CONVERSATIONS,
     private readonly maxMessages = DEFAULT_MESSAGE_CACHE_MAX_MESSAGES,
+    private readonly maxBytes = DEFAULT_MESSAGE_CACHE_BYTES,
   ) {}
 
   inspect(conversationId: string): CachedConversationMessages | undefined {
@@ -94,11 +116,14 @@ export class ConversationMessageCache {
       this.invalidate(conversationId);
       return false;
     }
-    const existing = this.entries.get(conversationId);
-    if (existing) {
-      this.totalMessages -= existing.messages.length;
-      this.entries.delete(conversationId);
+    let bytes = 0;
+    for (const message of messages) {
+      bytes += valueBytes(message);
+      if (bytes > this.maxBytes) { this.invalidate(conversationId); return false; }
     }
+    this.invalidate(conversationId);
+    this.sizes.set(conversationId, bytes);
+    this.totalBytes += bytes;
     this.entries.set(conversationId, {
       messages,
       revision,
@@ -164,8 +189,7 @@ export class ConversationMessageCache {
       }
     } else {
       if (prev.length + 1 > this.maxMessages) {
-        this.totalMessages -= prev.length;
-        this.entries.delete(conversationId);
+        this.invalidate(conversationId);
         return false;
       }
       next = prev.slice();
@@ -183,7 +207,12 @@ export class ConversationMessageCache {
       }
       this.totalMessages += 1;
     }
+    const delta = valueBytes(message) - (index === -1 ? 0 : valueBytes(prev[index]));
+    const bytes = this.sizes.get(conversationId)! + delta;
+    this.totalBytes += delta;
+    this.sizes.set(conversationId, bytes);
     existing.messages = next;
+    if (bytes > this.maxBytes) { this.invalidate(conversationId); return false; }
     if (options?.nextEpoch !== undefined) existing.epoch = options.nextEpoch;
     if (options?.revision !== undefined) existing.revision = options.revision;
     if (options?.lineage !== undefined) existing.lineage = options.lineage;
@@ -194,11 +223,15 @@ export class ConversationMessageCache {
   invalidate(conversationId?: string): void {
     if (conversationId === undefined) {
       this.entries.clear();
+      this.sizes.clear();
+      this.totalBytes = 0;
       this.totalMessages = 0;
       return;
     }
     const existing = this.entries.get(conversationId);
     if (!existing) return;
+    this.totalBytes -= this.sizes.get(conversationId)!;
+    this.sizes.delete(conversationId);
     this.totalMessages -= existing.messages.length;
     this.entries.delete(conversationId);
   }
@@ -208,11 +241,10 @@ export class ConversationMessageCache {
   }
 
   private evict(protectedKey?: string): void {
-    for (const [key, value] of this.entries) {
-      if (this.entries.size <= this.maxConversations && this.totalMessages <= this.maxMessages) break;
+    for (const key of this.entries.keys()) {
+      if (this.entries.size <= this.maxConversations && this.totalMessages <= this.maxMessages && this.totalBytes <= this.maxBytes) break;
       if (key === protectedKey && this.entries.size > 1) continue;
-      this.entries.delete(key);
-      this.totalMessages -= value.messages.length;
+      this.invalidate(key);
     }
     if (this.totalMessages > this.maxMessages && protectedKey !== undefined) {
       this.invalidate(protectedKey);
