@@ -3,7 +3,7 @@ import { workbenchContextSchema, type WorkbenchContext } from "../../src/client-
 import { messageSchema, type Message } from "../../src/client-protocol/index.js";
 import { steerStatusSchema } from "../../src/client-protocol/steering.js";
 import type { HubConnection } from "./connection.js";
-import { HubHttpError } from "./http-error.js";
+import { HubHttpError, transientUploadError } from "./http-error.js";
 import { randomNonce } from "./identity.js";
 import { queueRequest } from "./prompt-queue-request.js";
 import { steerReason, nativeInputReason } from "./steering-reason.js";
@@ -77,6 +77,8 @@ export async function sendSteering(connection: HubConnection, conversationId: st
         // has been written yet. Ordinary sending may safely use the durable
         // queue. An older uncertain attempt must keep its receipt protection.
         if (ordinary && (!attempt || attempt.settled)) throw new SteeringNotDeliveredError("not_ready", true);
+        if (!ordinary && (!attempt || attempt.settled) && transientUploadError(error))
+          throw new Error(t("未能确认当前任务，本次补充未发送。请检查连接后重试。"), { cause: error });
         throw error;
       }
       if (!status.supported || !status.targetId) throw new SteeringNotDeliveredError(status.reason, ordinary);

@@ -550,6 +550,8 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   type FollowUp = { version: number; immediately: boolean; text: string; files: File[]; reply?: Message;
     workbench: typeof workbenchDraft; queue: boolean; targetId?: string; botId?: string };
   const openDirectSend = useRef<{ conversationId: string; next?: FollowUp } | undefined>(undefined);
+  // Display only. The existing receipt and draft checks still own submission.
+  const [directFeedback, setDirectFeedback] = useState<{ conversationId: string; version: number; phase: "sending" | "waiting" | "files" | "unsent"; notice?: string }>();
   const draftVersion = (conversationId: string) => draftVersions.current.get(conversationId) ?? 0;
   type GroupDraftEntry = { intent?: GroupComposerIntent; savedId?: string; invalidIntent?: string; text?: string; loading: Promise<void>; error?: unknown };
   const groupDrafts = useRef(new Map<string, GroupDraftEntry>());
@@ -1895,6 +1897,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     sendBusy.current = true; setSteeringBusy(true);
     try {
       if (!text.trim()) throw new Error(t("请先输入要补充给当前任务的文字。"));
+      if (current.type === "direct") setDirectFeedback({ conversationId, version: textVersion, phase: "sending" });
       // Ordinary sending already captured this once; reading the immediate
       // snapshot avoids blocking chat sends or steers on background registration.
       const openContext = origin ? origin.context : designOpener.contextSnapshot();
@@ -1913,7 +1916,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
         if (currentSelection.current === conversationId && draftVersion(conversationId) !== textVersion)
           throw new Error(t("发送时内容已修改，未发送。请确认后再次发送。"));
         if (currentSelection.current !== conversationId)
-          throw new Error(t("已切换对话，原对话中的消息未发送。请返回确认草稿。"));
+          throw new Error(t("切换对话时，原对话中的消息未发送。请核对草稿后再发送。"));
         timing?.fail("conversation_changed"); return;
       }
       const result = receipt.blocks.find((block) => block.type === "steering");
@@ -1935,6 +1938,8 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
           return;
         }
         sent.uncertain = error.message;
+        const next = openDirectSend.current?.next;
+        if (next) setDirectFeedback({ conversationId, version: next.version, phase: "unsent", notice: error.message });
       } else if (directSend.current === sent) directSend.current = undefined;
       openDirectSend.current = undefined;
       restoreSent(error instanceof SteeringNotDeliveredError);
@@ -1953,7 +1958,10 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
         if (immediately) throw new Error(t("当前 CLI 或任务状态不支持立即发送，消息已保留。"));
       }
       throw error;
-    } finally { sendBusy.current = false; setSteeringBusy(false); }
+    } finally {
+      sendBusy.current = false; setSteeringBusy(false);
+      setDirectFeedback(previous => previous?.phase === "unsent" ? previous : undefined);
+    }
     } catch (error) { if (!parentTiming) timing?.fail(error); throw error; }
   };
   // The previous message left the composer but still waits for its receipt:
@@ -1967,10 +1975,13 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
       return true;
     }
     if (open?.conversationId !== selected) return false;
-    if (draft.trim() || files.length) open.next = {
-      version: draftVersion(selected), immediately, text: draft, files, reply, workbench: workbenchDraft,
-      queue: !!queueChosen, targetId: steeringCapability.targetId, botId: directBotId,
-    };
+    if (draft.trim() || files.length) {
+      open.next = {
+        version: draftVersion(selected), immediately, text: draft, files, reply, workbench: workbenchDraft,
+        queue: !!queueChosen, targetId: steeringCapability.targetId, botId: directBotId,
+      };
+      setDirectFeedback({ conversationId: selected, version: open.next.version, phase: "waiting" });
+    }
     return true;
   };
   const sendImmediately = async () => {
@@ -2246,9 +2257,11 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
       // annotation resolution must not dispatch the abandoned conversation.
       if (controller.signal.aborted || currentSelection.current !== selected) throw new Error(t("上传已取消，已完成的分块会保留。"));
       const frame = { v: 1 as const, type: "message.send" as const, conversationId: selected, clientMsgId: newId("client"), text, attachments, ...(workbenchContext ? {workbench:workbenchContext} : {}), previewUrl: selectedPreviewUrl(text, previewChoice), previewStyle, ...(reply ? { replyTo: reply.id } : {}), ...(mentions?.length ? { mentions: wireRecipients(mentions, draftMentions.scopedLocalIds) } : {}) };
+      const supplementTarget = explicitFileTarget ?? (nextTurn || queueChosen ? undefined : fileTarget);
+      if (attachments.length && supplementTarget) setDirectFeedback({ conversationId: selected, version, phase: "files" });
       const supplement = attachments.length && current?.type === "direct" && current.botIds.length === 1
         ? await steerUploadedFiles(connection, selected, current.botIds[0]!, text, attachments,
-          explicitFileTarget ?? (nextTurn || queueChosen ? undefined : fileTarget), claudeChoice,
+          supplementTarget, claudeChoice,
           () => !controller.signal.aborted && currentSelection.current === selected && draftRevision.current === workbenchSendRevision
             && connection.state.user?.id === state.user?.id && composerContent.current.files === files,
           !!(nextTurn || queueChosen) && !activeWorkbenchContext && !reply && !explicitFileTarget)
@@ -2276,7 +2289,10 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
         if (finishDiscussionSend) { await flushRichDraft(); await finishDiscussionSend(); }
       } catch { timing?.skipComposerClear(); setError(t("消息已发送，但本机草稿清理未完成。请先核对聊天记录，避免重复发送。")); }
       if (retainComposerFocus && currentSelection.current === selected && composer.current === sentFrom && sentFrom?.isConnected && sentFrom.getClientRects().length) sentFrom.focus({ preventScroll: true });
-    } finally { document.removeEventListener("focusin", leaveComposer, true); document.removeEventListener("pointerdown", leaveComposer, true); sendBusy.current = false; setSending(false); if (uploadController.current === controller) uploadController.current = null; setUploadProgress(undefined); setUploadRecovering(false); }
+    } finally {
+      setDirectFeedback(undefined);
+      document.removeEventListener("focusin", leaveComposer, true); document.removeEventListener("pointerdown", leaveComposer, true); sendBusy.current = false; setSending(false); if (uploadController.current === controller) uploadController.current = null; setUploadProgress(undefined); setUploadRecovering(false);
+    }
     } catch (error) { timing?.fail(error); throw error; }
   };
   const checkReplySource = async () => {
@@ -2509,7 +2525,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   useEffect(() => {
     if (!modeWait) return;
     const finish = () => { setModeWait(undefined); setSending(false); };
-    if (modeWait.conversationId !== selected) { finish(); setError(t("已切换对话，原对话中的消息未发送。请返回确认草稿。")); return; }
+    if (modeWait.conversationId !== selected) { finish(); setError(t("切换对话时，原对话中的消息未发送。请核对草稿后再发送。")); return; }
     if (modeWait.version !== draftVersion(selected) || modeWait.files !== files || modeWait.reply !== reply) { finish(); setError(t("发送时内容已修改，未发送。请确认后再次发送。")); return; }
     const proceed = () => { finish(); report(send(queueChosen)); };
     if (replyMode || state.status === "offline") { proceed(); return; }
@@ -2552,7 +2568,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     // This is one pending click on the visible draft. Never reinterpret it as
     // permission to send a later edit, new attachment or a different task.
     if (open.conversationId !== selected || draftScope !== selected || next.botId !== directBotId) {
-      setError(t("已切换对话，原对话中的消息未发送。请返回确认草稿。"));
+      setError(t("切换对话时，原对话中的消息未发送。请核对草稿后再发送。"));
     } else if (next.version !== draftVersion(selected) || next.text !== draft || next.files !== files
         || next.reply !== reply || next.workbench !== workbenchDraft) {
       setError(t("发送时内容已修改，未发送。请确认后再次发送。"));
@@ -3354,14 +3370,24 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   // still belong to sendFromComposer, including while the send action is busy.
   const sendIconSize = joinedActions ? 16 : 18;
   const hasMessage = !!draft.trim() || files.length > 0;
+  const held = openDirectSend.current?.next;
+  const feedback = directFeedback?.conversationId === selected && draftScope === selected && hasMessage && directFeedback.version === draftVersion(selected)
+    ? directFeedback.phase : undefined;
+  const sendStatus = feedback === "waiting" && held && held.botId === directBotId && held.text === draft
+    && held.files === files && held.reply === reply && held.workbench === workbenchDraft
+    && held.queue === !!queueChosen && (held.queue || held.targetId === steeringCapability.targetId) ? t("本条待发送，正在确认上一条…")
+    : feedback === "unsent" && error === directFeedback?.notice ? t("上一条结果待确认，本条未发送")
+    : feedback === "files" ? t("附件已上传，正在确认发送结果…")
+    : feedback === "sending" && !openDirectSend.current ? t("发送中…") : undefined;
+  const directBusy = !!sendStatus && feedback !== "unsent";
   const stopButton = !phone && canStopRoom && <button className="icon-button composer-stop is-live" title={composerStopLabel} aria-label={composerStopLabel} disabled={discussionStopping} onClick={() => report(requestComposerStop())}><CircleStop size={joinedActions ? 15 : 19}/></button>;
-  const sendButton = <button aria-busy={groupSending || undefined} key="send" className={`send-button${discussionPaused ? " has-discussion-action" : ""}`} aria-label={pane ? t("发送到 {0} · {1}", pane.host.name, current?.title ?? selected) : t("发送消息")}
-    title={groupSending ? t("正在发送…") : composerQueues || nativeWorkOnline && state.promptQueueAvailable ? t("等待当前任务结束后再处理") : discussionComposer ? discussionSendHint : codexSupplement ? t("补充到当前任务，不改变待执行顺序") : continueCurrent ? nativeInput ? nativeInput.sendNow ? t("普通发送，不打断当前任务；Ctrl+Enter 立即发送") : t("普通发送，不打断当前任务") : t("补充当前任务，不停止子代理") : canStopActive ? t("发送消息，任务执行中会排队") : t("发送消息")}
+  const sendButton = <button aria-busy={groupSending || directBusy || undefined} key="send" className={`send-button${discussionPaused ? " has-discussion-action" : ""}`} aria-label={pane ? t("发送到 {0} · {1}", pane.host.name, current?.title ?? selected) : t("发送消息")}
+    title={directBusy ? sendStatus : groupSending ? t("正在发送…") : composerQueues || nativeWorkOnline && state.promptQueueAvailable ? t("等待当前任务结束后再处理") : discussionComposer ? discussionSendHint : codexSupplement ? t("补充到当前任务，不改变待执行顺序") : continueCurrent ? nativeInput ? nativeInput.sendNow ? t("普通发送，不打断当前任务；Ctrl+Enter 立即发送") : t("普通发送，不打断当前任务") : t("补充当前任务，不停止子代理") : canStopActive ? t("发送消息，任务执行中会排队") : t("发送消息")}
     disabled={!richDraftReady || sending || steeringBusy && openDirectSend.current?.conversationId !== selected || recording || !hasMessage || uploadProgress !== undefined
       || (temporaryMentionActive ? !canAssignTemporary : connection.isReadOnly || history.sendBlocked || !replyReady || discussionTransitioning || !discussionSendActionAllowed)}
     onClick={() => report(sendFromComposer())}>
     {discussionPaused && <span>{discussionSendHint}</span>}
-    {groupSending ? <Hourglass size={sendIconSize} aria-hidden="true"/> : composerQueues ? <ListOrdered size={sendIconSize} aria-hidden="true"/> : preferences.palette === "cli" ? <CornerDownLeft size={sendIconSize} aria-hidden="true"/> : <ArrowUp size={sendIconSize} aria-hidden="true"/>}
+    {directBusy ? <LoaderCircle size={sendIconSize} className="spin" aria-hidden="true"/> : groupSending ? <Hourglass size={sendIconSize} aria-hidden="true"/> : composerQueues ? <ListOrdered size={sendIconSize} aria-hidden="true"/> : preferences.palette === "cli" ? <CornerDownLeft size={sendIconSize} aria-hidden="true"/> : <ArrowUp size={sendIconSize} aria-hidden="true"/>}
   </button>;
   /** Opens a conversation another dialog prepared, with its unsent text in the input box. */
   const openSavedDraft = (conversation: Conversation, savedText: string) => {
@@ -3623,7 +3649,11 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     {!searchResults && selected && !current?.archived && !group?.archived && <div className="composer-wrap" hidden={deletion.active}>{!pane && shell?.localHost && historyVisible && isDesktop() && !phone && live && state.user?.role === "owner" && !connection.isReadOnly && current?.type === "direct" &&
       <ChatInvitation connection={connection} messages={messages} replies={replyStatuses}
         idle={messagesReady && !!messages.length && !firstChatSetup && !settings && !canStopRoom && !paneBusy && !draft && !richDraftContent && !files.length && !deletion.active && !menu && !pendingMessages.length && !attentionQueued.length && !shell.pendingCount && !shell.workingCount}/>}
-      <ConversationHistoryStatus history={history}/>{workbenchDraft && (() => {
+      <ConversationHistoryStatus history={history}/>
+      {sendStatus && <div className="user-reply-status message-send-status composer-send-status" role="status">
+        <span className="user-reply-state">{directBusy && <LoaderCircle className="reply-status-spinner" aria-hidden="true"/>}<span>{sendStatus}</span></span>
+      </div>}
+      {workbenchDraft && (() => {
       const isDesign = workbenchDraft.context.kind === "design";
       const needsOpen = draftWorkbenchStatus !== "ready";
       const actionDisabled = connection.isReadOnly || sending || uploadProgress !== undefined;
@@ -3658,8 +3688,8 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
             }
           } else if (!e.shiftKey) { e.preventDefault(); report(sendFromComposer()); }
         }
-      }}/>{current?.type === "group" && draftSaveFailed && <button type="button" className="text-button" onClick={() => queueDraftText(selected, draft)}>{t("重试保存")}</button>}{current?.type === "group" && (error.includes(t("群聊回复方式已变化，草稿已保留。请确认后按当前群聊方式发送。")) || error.includes(t("原讨论已结束，补充内容已保留。请确认后按当前群聊方式发送。")) || error.includes(t("群内已有进行中的讨论，原问题已保留。请明确选择作为补充发送。")) || error.includes(t("上次发送结果无法确认，草稿已保留。请先核对聊天记录，避免重复发送。"))) && <button type="button" className="text-button" onClick={() => report(rebindGroupDraft(error.includes(t("上次发送结果无法确认，草稿已保留。请先核对聊天记录，避免重复发送。"))))}>{error.includes(t("上次发送结果无法确认，草稿已保留。请先核对聊天记录，避免重复发送。")) ? t("核对后重新发送") : replyMode?.activeRun ? t("作为补充") : automaticComposer(replyMode) ? t("作为新讨论") : t("按当前方式")}</button>}{richDraftError && <div className="error draft-save-error" role="alert">{richDraftError === "draft_capacity_exceeded" ? <><p>{t("草稿未自动保存，仍可直接发送。请保持此页打开，或移除附件后重试。")}</p><details className="draft-save-limits"><summary>{t("本地草稿保存上限")}</summary><p>{t("每个对话最多 32 个附件、64 MB；本机每个主机共 128 MB。此限制不影响直接发送。")}</p></details></> : richDraftError === "draft_metadata_too_large" ? t("引用或附件信息过大，完整草稿尚未自动保存。仍可直接发送，或取消引用、减少附件后重试。") : richDraftError === "draft_record_limit" ? t("本机已达到 1,000 个活跃对话草稿上限。当前内容仍可直接发送，但尚未保存。") : richDraftError === "draft_identity_revoked" ? t("设备授权已失效，新的草稿修改无法保存。请先备份当前内容，再重新配对。") : richDraftError === "draft_changed_elsewhere" ? t("另一窗口已更新此草稿。当前内容仍在此页，请备份后重新打开客户端。") : t("完整草稿未保存，请保持此页打开并重试。") }<button onClick={retryRichDraft}>{t("重试")}</button></div>}<div className="composer-toolbar">{phone && !voiceMode && <button ref={attachments.trigger} className="composer-add" aria-label={t("添加附件")} aria-haspopup="dialog" aria-expanded={attachments.expanded} disabled={connection.isReadOnly || groupSending || uploadProgress !== undefined} onClick={attachments.show}><Plus size={20}/></button>}{!phone && <ComposerAttachmentButton picker={attachments} disabled={connection.isReadOnly || groupSending || uploadProgress !== undefined}/>}{phone ? <VoiceMicButton key={`${voiceKey}:${visible}`} voice={voice} disabled={connection.isReadOnly || !richDraftReady || steeringBusy || uploadProgress !== undefined} start={startHeldVoice} open={() => { setError(""); composer.current?.blur(); setVoiceMode(true); }}/> : <ComposerVoiceButton busy={recording} title={`${t("录制语音")} (${formatShortcut(shortcuts.voice_message, macKeyboard)})`} shortcutKey={shortcutAriaKey(shortcuts.voice_message, macKeyboard)} disabled={connection.isReadOnly || groupSending || uploadProgress !== undefined || !!pane?.microphoneBusy || sideRecording} start={() => { if (pane && !pane.claimMicrophone()) return; setError(""); void voice.start(); }}/>}<>{uploadProgress !== undefined && <button className="composer-cancel-upload" onClick={() => uploadController.current?.abort()} aria-label={t("取消上传")}>{t("取消上传")}</button>}</>{!phone && current?.type === "group" && discussionComposer && <DiscussionParticipants key={`${connection.identity.hubPublicKey}:${selected}`} members={discussionMemberOptions} selected={discussionMentionIds} change={ids => { discussionParticipants.change(ids); changeDraft(draft); }} locked={!!replyMode?.activeRun && !discussionNewTopic} disabled={!discussionParticipants.ready || sending || uploadProgress !== undefined}/>}{!phone && current?.type === "group" && !discussionComposer && <><button ref={recipientTrigger} type="button" className={`composer-recipients${recipients.length || defaultAllReplies || defaultDesignatedReply ? "" : " is-empty"}`} aria-label={t("让谁回复：{0}", recipientSummary)} title={t("回复的 Bot")} aria-expanded={menu === "recipients"} aria-controls={menu === "recipients" ? `${menuId}-recipients` : undefined} onClick={() => toggleMenu("recipients")}><AtSign size={14}/><span>{recipientSummary}</span><ChevronDown size={12}/></button>
-        <DesktopMenu id={`${menuId}-recipients`} label={t("回复的 Bot")} open={menu === "recipients"} close={closeMenu} trigger={recipientTrigger} placement="up-start" className="recipient-menu"><p className="desktop-menu-heading"><span>{t("让谁回复")}</span></p>{recipientOptions.map(member => <button key={member.id} role="checkbox" aria-checked={recipients.includes(member.id)} aria-label={member.label} data-menu-keep="" onClick={() => setRecipients(old => old.includes(member.id) ? old.filter(id => id !== member.id) : [...old, member.id])}><span className="recipient-check" aria-hidden="true">{recipients.includes(member.id) && <Check size={13}/>}</span>{<GroupMemberAvatar memberKey={member.id} portrait={current?.remoteAvatarMembers?.find(p => p.memberKey === member.id)} name={member.name} size={20}/>}<span className="desktop-menu-label" title={member.label}>{member.label}</span></button>)}{unavailableRecipients && <button type="button" onClick={() => setRecipients([])}>{t("清除回复选择")}</button>}</DesktopMenu></>}<span className="draft-save-status" hidden={recording || uploadProgress !== undefined || canStopActive} role={draft || draftSaving || draftSaveFailed || richDraftSaving || richDraftError || richDraftContent ? "status" : undefined} aria-label={t("草稿状态")} aria-live={draftSaveNeedsAttention ? "polite" : "off"}>{draftStatusText && <span className={!draftSaveNeedsAttention ? "screen-reader-only" : undefined}>{draftStatusText}</span>}</span><span className={`composer-hint${uploadProgress === undefined && !recording ? canStopActive ? " is-queue" : " is-tip" : ""}`}>{uploadProgress !== undefined ? uploadRecovering ? t("连接中断，等待恢复…") : t("上传 {0}%", Math.round(uploadProgress * 100)) : recording ? t("正在录音…") : current?.type === "group" && sending ? t("正在发送…") : discussionComposer ? discussionSendHint : (piOrOmpDirect || agyChoice || opencodeChoice) && composerQueues ? t("等待当前任务结束后再处理") : codexSupplement ? null : continueCurrent ? nativeInput && !showSendChoice ? queueChosen ? t("等待当前任务结束后再处理") : t("发送后由 CLI 适时读入") : null : fileTarget && !composerQueues ? t("补充到当前任务，不改变待执行顺序") : nativeInput && (files.length || reply) ? t("附件和引用将在当前任务结束后处理") : canStopActive ? t("普通发送将排队") : macKeyboard ? t("Shift / ⌘ + Enter 换行") : t("Shift / Alt + Enter 换行")}</span>{!phone && canStopRoom && <>{!!replying && steeringAvailable && !nativeInput && !continueCurrent && !showSendChoice && !(retainedSteerDirect && draft.trimStart().startsWith("/") && !(piDirect && isPiLiveCommand(draft, nativePiCommands))) && <button className="composer-steer" aria-label={t("引导当前任务")} title={t("补充到当前任务，不改变待执行顺序")} disabled={connection.isReadOnly || !richDraftReady || steeringBusy || uploadProgress !== undefined || recording} onClick={() => report(steer())}>{steeringBusy ? <LoaderCircle size={16} className="spin"/> : <Compass size={16}/>}<span>{t("引导")}</span></button>}{!joinedActions && stopButton}</>}{usageIndicators}{composerModelControls}{joinedActions ? <span className="composer-actions" onClickCapture={event => {
+      }}/>{current?.type === "group" && draftSaveFailed && <button type="button" className="text-button" onClick={() => queueDraftText(selected, draft)}>{t("重试保存")}</button>}{current?.type === "group" && (error.includes(t("群聊回复方式已变化，草稿已保留。请确认后按当前群聊方式发送。")) || error.includes(t("原讨论已结束，补充内容已保留。请确认后按当前群聊方式发送。")) || error.includes(t("群内已有进行中的讨论，原问题已保留。请明确选择作为补充发送。")) || error.includes(t("上次发送结果无法确认，草稿已保留。请先核对聊天记录，避免重复发送。"))) && <button type="button" className="text-button" onClick={() => report(rebindGroupDraft(error.includes(t("上次发送结果无法确认，草稿已保留。请先核对聊天记录，避免重复发送。"))))}>{error.includes(t("上次发送结果无法确认，草稿已保留。请先核对聊天记录，避免重复发送。")) ? t("核对后重新发送") : replyMode?.activeRun ? t("作为补充") : automaticComposer(replyMode) ? t("作为新讨论") : t("按当前方式")}</button>}{richDraftError && <div className="error draft-save-error" role="alert">{richDraftError === "draft_capacity_exceeded" ? <><p>{t("草稿未自动保存，仍可直接发送。请保持此页打开，或移除附件后重试。")}</p><details className="draft-save-limits"><summary>{t("本地草稿保存上限")}</summary><p>{t("每个对话最多 32 个附件、64 MB；本机每个主机共 128 MB。此限制不影响直接发送。")}</p></details></> : richDraftError === "draft_metadata_too_large" ? t("引用或附件信息过大，完整草稿尚未自动保存。仍可直接发送，或取消引用、减少附件后重试。") : richDraftError === "draft_record_limit" ? t("本机已达到 1,000 个活跃对话草稿上限。当前内容仍可直接发送，但尚未保存。") : richDraftError === "draft_identity_revoked" ? t("设备授权已失效，新的草稿修改无法保存。请先备份当前内容，再重新配对。") : richDraftError === "draft_changed_elsewhere" ? t("另一窗口已更新此草稿。当前内容仍在此页，请备份后重新打开客户端。") : t("完整草稿未保存，请保持此页打开并重试。") }<button onClick={retryRichDraft}>{t("重试")}</button></div>}<div className="composer-toolbar">{phone && !voiceMode && <button ref={attachments.trigger} className="composer-add" aria-label={t("添加附件")} aria-haspopup="dialog" aria-expanded={attachments.expanded} disabled={connection.isReadOnly || groupSending || uploadProgress !== undefined} onClick={attachments.show}><Plus size={20}/></button>}{!phone && <ComposerAttachmentButton picker={attachments} disabled={connection.isReadOnly || groupSending || uploadProgress !== undefined}/>}{phone ? <VoiceMicButton key={`${voiceKey}:${visible}`} voice={voice} disabled={connection.isReadOnly || !richDraftReady || steeringBusy || uploadProgress !== undefined} start={startHeldVoice} open={() => { setError(""); composer.current?.blur(); setVoiceMode(true); }}/> : <ComposerVoiceButton busy={recording} title={`${t("录制语音")} (${formatShortcut(shortcuts.voice_message, macKeyboard)})`} shortcutKey={shortcutAriaKey(shortcuts.voice_message, macKeyboard)} disabled={connection.isReadOnly || groupSending || uploadProgress !== undefined || !!pane?.microphoneBusy || sideRecording} start={() => { if (pane && !pane.claimMicrophone()) return; setError(""); void voice.start(); }}/>}<>{uploadProgress !== undefined && feedback !== "files" && <button className="composer-cancel-upload" onClick={() => uploadController.current?.abort()} aria-label={t("取消上传")}>{t("取消上传")}</button>}</>{!phone && current?.type === "group" && discussionComposer && <DiscussionParticipants key={`${connection.identity.hubPublicKey}:${selected}`} members={discussionMemberOptions} selected={discussionMentionIds} change={ids => { discussionParticipants.change(ids); changeDraft(draft); }} locked={!!replyMode?.activeRun && !discussionNewTopic} disabled={!discussionParticipants.ready || sending || uploadProgress !== undefined}/>}{!phone && current?.type === "group" && !discussionComposer && <><button ref={recipientTrigger} type="button" className={`composer-recipients${recipients.length || defaultAllReplies || defaultDesignatedReply ? "" : " is-empty"}`} aria-label={t("让谁回复：{0}", recipientSummary)} title={t("回复的 Bot")} aria-expanded={menu === "recipients"} aria-controls={menu === "recipients" ? `${menuId}-recipients` : undefined} onClick={() => toggleMenu("recipients")}><AtSign size={14}/><span>{recipientSummary}</span><ChevronDown size={12}/></button>
+        <DesktopMenu id={`${menuId}-recipients`} label={t("回复的 Bot")} open={menu === "recipients"} close={closeMenu} trigger={recipientTrigger} placement="up-start" className="recipient-menu"><p className="desktop-menu-heading"><span>{t("让谁回复")}</span></p>{recipientOptions.map(member => <button key={member.id} role="checkbox" aria-checked={recipients.includes(member.id)} aria-label={member.label} data-menu-keep="" onClick={() => setRecipients(old => old.includes(member.id) ? old.filter(id => id !== member.id) : [...old, member.id])}><span className="recipient-check" aria-hidden="true">{recipients.includes(member.id) && <Check size={13}/>}</span>{<GroupMemberAvatar memberKey={member.id} portrait={current?.remoteAvatarMembers?.find(p => p.memberKey === member.id)} name={member.name} size={20}/>}<span className="desktop-menu-label" title={member.label}>{member.label}</span></button>)}{unavailableRecipients && <button type="button" onClick={() => setRecipients([])}>{t("清除回复选择")}</button>}</DesktopMenu></>}<span className="draft-save-status" hidden={recording || uploadProgress !== undefined || canStopActive} role={draft || draftSaving || draftSaveFailed || richDraftSaving || richDraftError || richDraftContent ? "status" : undefined} aria-label={t("草稿状态")} aria-live={draftSaveNeedsAttention ? "polite" : "off"}>{draftStatusText && <span className={!draftSaveNeedsAttention ? "screen-reader-only" : undefined}>{draftStatusText}</span>}</span><span className={`composer-hint${uploadProgress === undefined && !recording ? canStopActive ? " is-queue" : " is-tip" : ""}`}>{feedback === "files" ? null : uploadProgress !== undefined ? uploadRecovering ? t("连接中断，等待恢复…") : t("上传 {0}%", Math.round(uploadProgress * 100)) : recording ? t("正在录音…") : current?.type === "group" && sending ? t("正在发送…") : discussionComposer ? discussionSendHint : (piOrOmpDirect || agyChoice || opencodeChoice) && composerQueues ? t("等待当前任务结束后再处理") : codexSupplement ? null : continueCurrent ? nativeInput && !showSendChoice ? queueChosen ? t("等待当前任务结束后再处理") : t("发送后由 CLI 适时读入") : null : fileTarget && !composerQueues ? t("补充到当前任务，不改变待执行顺序") : nativeInput && (files.length || reply) ? t("附件和引用将在当前任务结束后处理") : canStopActive ? t("普通发送将排队") : macKeyboard ? t("Shift / ⌘ + Enter 换行") : t("Shift / Alt + Enter 换行")}</span>{!phone && canStopRoom && <>{!!replying && steeringAvailable && !nativeInput && !continueCurrent && !showSendChoice && !(retainedSteerDirect && draft.trimStart().startsWith("/") && !(piDirect && isPiLiveCommand(draft, nativePiCommands))) && <button className="composer-steer" aria-label={t("引导当前任务")} title={t("补充到当前任务，不改变待执行顺序")} disabled={connection.isReadOnly || !richDraftReady || steeringBusy || uploadProgress !== undefined || recording} onClick={() => report(steer())}>{steeringBusy ? <LoaderCircle size={16} className="spin"/> : <Compass size={16}/>}<span>{t("引导")}</span></button>}{!joinedActions && stopButton}</>}{usageIndicators}{composerModelControls}{joinedActions ? <span className="composer-actions" onClickCapture={event => {
           // A completed send can put Stop under the pointer before the second
           // click of a double-click. Keyboard activations have detail zero.
           if (event.detail > 1) event.stopPropagation();
