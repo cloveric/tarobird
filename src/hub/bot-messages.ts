@@ -1058,7 +1058,9 @@ export class BotMessages {
         return this.store.db.all<{ id: string; name: string; lastActivityAt: number }>(`SELECT c.id,c.title AS name,COALESCE(MAX(m.created_at),c.created_at) AS lastActivityAt FROM conversations c
           JOIN conversation_members b ON b.conversation_id=c.id AND b.member_type='bot' AND b.member_id=?
           JOIN conversation_members u ON u.conversation_id=c.id AND u.member_type='user' AND u.member_id='owner'
-          LEFT JOIN messages m ON m.conversation_id=c.id WHERE c.archived=0 ${directOnly ? "AND " + pairConversation : ""} GROUP BY c.id ORDER BY lastActivityAt DESC,c.id`, [bot.id]);
+          LEFT JOIN messages m ON m.conversation_id=c.id WHERE c.archived=0
+          AND (c.parent_id IS NULL OR EXISTS (SELECT 1 FROM conversations parent WHERE parent.id=c.parent_id AND parent.archived=0))
+          ${directOnly ? "AND " + pairConversation : ""} GROUP BY c.id ORDER BY lastActivityAt DESC,c.id`, [bot.id]);
       });
       // Archiving removes a chat from the list and name resolution. Its exact ID
       // still reaches results of requests accepted there; the store refuses new input.

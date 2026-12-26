@@ -55,3 +55,14 @@ it("decodes split UTF-8 and bounds the completed tail without carrying pending b
   expect(replacement.text().length).toBeLessThanOrEqual(8192);
   expect(replacement.text()).not.toContain("old-secret");
 });
+
+it("keeps whole lines when an existing or newly appended log exceeds its tail", () => {
+  const log = new RedactedLogTail("long first line\nOK\n", 32, 8);
+  expect(log.text()).toBe("OK\n");
+  log.write("done\n");
+  expect(log.text()).toBe("OK\ndone\n");
+  log.write("😀\n");
+  expect(log.text()).toBe("done\n😀\n");
+  log.write("12345678\n");
+  expect(log.text()).toBe("");
+});

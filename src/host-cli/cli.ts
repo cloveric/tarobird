@@ -259,6 +259,7 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
   groups show GROUP                      查看模式、发言顺序、最多轮数和 revision（仅接受群 ID）
   groups update GROUP --from FILE         用完整设置 JSON 保存（title、botIds、expectedTitle、expectedBotIds，
     可选 policy {mode: designated|mentions|parallel|sequential|independent, botOrder, maxRounds} 与 expectedRevision）
+    修改指定成员须同时提供 policy、expectedRevision、designatedMemberKey 和 expectedDesignatedMemberKey（原来未指定时填 null）
     parallel 为并行回复：不 @ 时全员各自回复用户，@ 时仅点名 Bot；designated 为指定 Bot 回复
   groups members GROUP                    查看群的按会话与跨主机成员、旧会话与跨主机提问状态
   groups add-member GROUP --bot BOT [--host HOST] [--session SESSION] [--history none|all|recent:N]

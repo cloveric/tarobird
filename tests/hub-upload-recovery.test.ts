@@ -72,6 +72,25 @@ it.each(["missing", "truncated", "corrupted"])("repairs a %s blob under concurre
   } finally { store = await HubStore.open(path.join(root, "hub")); }
 });
 
+it.each(["reverse", "parallel"])("keeps all direct retry chunks after equal-size corruption (%s)", async order => {
+  const data = Buffer.alloc(CHUNK_BYTES + 7, 65), meta = input(data);
+  const { id } = await files.create(owner, meta);
+  const put = (index: number) => files.putChunk(owner, id, index, data.subarray(index * CHUNK_BYTES, (index + 1) * CHUNK_BYTES));
+  await put(0); await put(1); await files.complete(owner, id);
+  const reads = vi.mocked(createReadStream);
+  reads.mockClear();
+  await put(1); await put(0);
+  expect(reads.mock.calls.filter(([file]) => file === blob(id))).toHaveLength(1);
+  const damaged = Buffer.from(data);
+  damaged[0] = 0;
+  await writeFile(blob(id), damaged);
+  expect((await files.create(owner, meta)).id).toBe(id);
+  if (order === "parallel") await Promise.all([put(1), put(0)]);
+  else { await put(1); await put(0); }
+  await files.complete(owner, id);
+  expect(hash(await readFile(blob(id)))).toBe(meta.sha256);
+});
+
 it("rejects direct completion of a corrupt blob and fences owner deletion during recovery", async () => {
   const id = await upload(), message = await send(id);
   await store.acknowledgeDelivery("alpha", message.id);

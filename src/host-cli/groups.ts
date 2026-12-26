@@ -116,7 +116,14 @@ export async function runGroupsCommand(client: Client, command: string | undefin
   if (command === "update") {
     // A complete settings document: the Hub compares title/members and, when
     // present, the policy revision. Never fetch-and-overwrite a newer edit.
-    const input = groupSettingsSchema.parse(JSON.parse(await readText(required(options.from, "缺少 --from 设置 JSON 文件；可先 groups show 取得当前值和 revision。"), 64 * 1024)));
+    const settings = groupSettingsSchema.safeParse(JSON.parse(await readText(required(options.from, "缺少 --from 设置 JSON 文件；可先 groups show 取得当前值和 revision。"), 64 * 1024)));
+    if (!settings.success) {
+      if (settings.error.issues.some(issue => issue.message === "designated_policy_pair")) {
+        throw new Error("修改指定成员时，请同时提供 policy、expectedRevision、新成员 designatedMemberKey 和原成员 expectedDesignatedMemberKey。原来未指定成员时请填 null。");
+      }
+      throw settings.error;
+    }
+    const input = settings.data;
     if (input.policy?.mode === "parallel" && !client.ready.serverCapabilities.includes(GROUP_PARALLEL_CAPABILITY)) throw new Error("主机尚不支持并行回复，请先更新主机。");
     if (input.policy?.mode === "designated" && !client.ready.serverCapabilities.includes(CROSS_HOST_GROUPS_CAPABILITY)) throw new Error("主机尚不支持指定 Bot 回复，请先更新主机。");
     const conversations = z.array(conversationSchema).parse(await client.request(`/api/groups/${target}/settings`, "PUT", input));

@@ -53,6 +53,9 @@ type RecordedAttachment = AttachmentRow & { recording: number | null };
 
 export class HubAttachments {
   private tails = new Map<string, Promise<unknown>>();
+  // A direct retry can begin at any index. Cache only PUT checks, never status
+  // or completion, and invalidate on replacement or modification of the blob.
+  private readonly verifiedPuts = new Map<string, string>();
   readonly directory: string;
   readonly maxFileBytes: number;
   constructor(readonly store: HubStore, stateDir: string, maxFileBytes = MAX_FILE_BYTES) {
@@ -139,6 +142,25 @@ export class HubAttachments {
     await rm(file, { force: true });
     return { ...row, complete: 0 };
   }
+  private async checkDirectPut(userId: string, id: string): Promise<AttachmentRow> {
+    const row = await this.owned(userId, id);
+    if (!row.complete) return row;
+    if (attachmentFileId(`${id}.blob`) !== id) throw new HubError("upload_not_found", 404);
+    const file = path.join(this.directory, `${id}.blob`);
+    const info = await lstat(file, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    const key = info?.isFile() && info.ino !== 0n
+      ? [row.sha256, info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":") : undefined;
+    if (key && this.verifiedPuts.get(id) === key) return row;
+    this.verifiedPuts.delete(id);
+    const checked = await this.checkedUpload(userId, id);
+    if (checked.complete && key) {
+      if (this.verifiedPuts.size >= 128) this.verifiedPuts.delete(this.verifiedPuts.keys().next().value!);
+      this.verifiedPuts.set(id, key);
+    }
+    return checked;
+  }
   async status(userId: string, id: string): Promise<{ complete: boolean; chunks: number[]; size: number; sha256: string }> {
     return this.serial(id, async () => {
       const row = await this.checkedUpload(userId, id);
@@ -171,8 +193,8 @@ export class HubAttachments {
       }
       await this.serial(id, async () => {
         await validate?.();
-        // Some peer uploads start with chunk zero without a status request.
-        const row = initial.complete && index === 0 ? await this.checkedUpload(userId, id) : await this.owned(userId, id);
+        // Peer uploads may skip status and race several chunks into this queue.
+        const row = initial.complete ? await this.checkDirectPut(userId, id) : await this.owned(userId, id);
         if (!row.complete) this.checkSize(row.size);
         const previous = await this.store.db.serial(() => this.store.db.get<{ sha256: string }>("SELECT sha256 FROM upload_chunks WHERE attachment_id=? AND chunk_index=?", [id, index]));
         if (previous) {
