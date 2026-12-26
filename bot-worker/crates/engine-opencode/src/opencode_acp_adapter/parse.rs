@@ -72,22 +72,45 @@ fn denied_rules(rules: &[Value], policy: &Map<String, Value>) -> Vec<Value> {
 
 /// Whether an action pattern with `*` and `?` fits an action.
 fn covers(pattern: &[u8], action: &[u8]) -> bool {
-    match pattern {
-        [] => action.is_empty(),
-        [b'*', rest @ ..] => (0..=action.len()).any(|at| covers(rest, &action[at..])),
-        [first, rest @ ..] => action.split_first().is_some_and(|(own, after)| (*first == b'?' || first == own) && covers(rest, after)),
+    // Actions come from the small fixed policy. Track reachable prefixes,
+    // so repeated stars neither recurse nor enumerate all possible splits.
+    let mut matches = vec![false; action.len() + 1];
+    matches[0] = true;
+    for &token in pattern {
+        if token == b'*' {
+            for i in 1..=action.len() {
+                matches[i] = matches[i] || matches[i - 1];
+            }
+        } else {
+            for i in (1..=action.len()).rev() {
+                matches[i] = matches[i - 1] && (token == b'?' || token == action[i - 1]);
+            }
+            matches[0] = false;
+        }
     }
+    matches[action.len()]
 }
 
 pub fn build_opencode_config_content(permission: Permission, existing_raw: Option<&str>, file_rules: Vec<Value>) -> String {
-    // Malformed inherited OPENCODE_CONFIG_CONTENT: start from clean object so permissions stay enforced.
-    let parsed = existing_raw.filter(|raw| !trim(raw).is_empty()).and_then(|raw| tb_js::json::parse(raw).ok());
-    let mut base = match parsed {
-        Some(Value::Object(fields)) => fields,
-        _ => Map::new(),
-    };
+    checked_config_content(permission, existing_raw, file_rules, true)
+}
+
+pub(super) fn checked_config_content(permission: Permission, existing_raw: Option<&str>, file_rules: Vec<Value>, mut complete: bool) -> String {
+    let mut base = Map::new();
+    if let Some(raw) = existing_raw.filter(|raw| !trim(raw).is_empty()) {
+        match tb_js::json::parse(&tb_engine_kit::opencode_config::strip_jsonc(raw)) {
+            Ok(Value::Object(fields)) => base = fields,
+            _ => complete = false,
+        }
+    }
     let mut rules = file_rules;
     rules.extend(opencode_config_rules(&Value::Object(base.clone())));
+    if !complete {
+        // Any newly allowed action might override a deny we could not read.
+        base.insert("permission".to_owned(), json!("deny"));
+        base.shift_remove("permissions");
+        return tb_js::json::stringify(&Value::Object(base));
+    }
     let policy = match permission {
         Permission::Mode(ApprovalMode::Bypass) => json!({ "*": "allow" }),
         Permission::ReadOnly => json!({ "*": "deny", "read": "allow", "glob": "allow", "grep": "allow", "list": "allow" }),
@@ -111,6 +134,29 @@ pub fn build_opencode_config_content(permission: Permission, existing_raw: Optio
         base.insert("permissions".to_owned(), Value::Array(denied));
     }
     tb_js::json::stringify(&Value::Object(base))
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::*;
+
+    #[test]
+    fn a_pattern_matches_the_whole_policy_action() {
+        assert!(covers(b"g**?e*p", b"grep"));
+        assert!(!covers(b"g?p", b"grep"));
+        assert!(!covers(b"read", b"reader"));
+        assert!(covers(b"*", b""));
+        assert!(!covers(b"?", b""));
+    }
+
+    #[test]
+    fn unknown_permissions_never_get_a_relaxing_override() {
+        for permission in [Permission::Mode(ApprovalMode::Bypass), Permission::Mode(ApprovalMode::Normal), Permission::ReadOnly] {
+            let content = checked_config_content(permission, Some(r#"{"theme":"dark","permissions":[{"effect":"allow"}]}"#), vec![], false);
+            assert_eq!(tb_js::json::parse(&content).unwrap(), json!({ "theme": "dark", "permission": "deny" }));
+            assert_eq!(build_opencode_config_content(permission, Some("{"), vec![]), r#"{"permission":"deny"}"#);
+        }
+    }
 }
 
 pub fn prompt_capability(initialized: &Value, name: &str) -> bool {

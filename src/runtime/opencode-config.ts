@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { opencodeConfigDir } from "./opencode-executable.js";
@@ -85,23 +85,69 @@ export function openCodeConfigRules(config: unknown): OpenCodePermissionRule[] {
     typeof rule.action === "string" && typeof rule.resource === "string" && EFFECTS.has(rule.effect));
 }
 
+const MAX_CONFIG_BYTES = 1024 * 1024;
+
+/** Return undefined for an absent path. All other errors mean the rules are unknown. */
+export function readOpenCodeConfigText(file: string): string | undefined {
+  const check = (meta: import("node:fs").Stats) => {
+    if (!meta.isFile() || meta.size > MAX_CONFIG_BYTES) throw new Error("Not a bounded regular config file");
+    return meta.size;
+  };
+  const meta = statSync(file, { throwIfNoEntry: false });
+  if (!meta) {
+    if (lstatSync(file, { throwIfNoEntry: false })) throw new Error("Unresolved config path");
+    return undefined;
+  }
+  check(meta);
+  const fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  try {
+    const size = check(fstatSync(fd));
+    const bytes = Buffer.alloc(size + 1);
+    let at = 0;
+    while (at < bytes.length) {
+      const read = readSync(fd, bytes, at, bytes.length - at, null);
+      if (!read) break;
+      at += read;
+    }
+    if (at !== size) throw new Error("Config changed during read");
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, at));
+  } finally { closeSync(fd); }
+}
+
+export function normalizeOpenCodeEnv(env: NodeJS.ProcessEnv, platform = process.platform): void {
+  if (platform !== "win32") return;
+  for (const key of ["USERPROFILE", "HOME", "XDG_CONFIG_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT"]) {
+    const names = Object.keys(env).filter(name => name.toUpperCase() === key);
+    const value = env[key] ?? (names.length ? env[names[0]!] : undefined);
+    for (const name of names) if (name !== key) delete env[name];
+    if (value !== undefined) env[key] = value;
+  }
+}
+
 /** The rules of the user's and the project's own files, in OpenCode's order: its configuration folder,
  * `OPENCODE_CONFIG`, every folder from the root down to the workspace, then each `.opencode` in them. */
-export function openCodeFileRules(workspace: string, env: NodeJS.ProcessEnv): OpenCodePermissionRule[] {
+export function openCodeFileRules(workspace: string, env: NodeJS.ProcessEnv, platform = process.platform): { rules: OpenCodePermissionRule[]; complete: boolean } {
   const folders = [path.resolve(workspace)];
   while (path.dirname(folders[0]!) !== folders[0]) folders.unshift(path.dirname(folders[0]!));
   const both = (folder: string) => ["opencode.json", "opencode.jsonc"].map((name) => path.join(folder, name));
-  return [
-    ...both(opencodeConfigDir(env, env.HOME || os.homedir(), workspace)),
+  const home = (platform === "win32" && env.USERPROFILE) || env.HOME || os.homedir();
+  let complete = true;
+  const rules = [
+    ...both(opencodeConfigDir(env, home, workspace)),
     ...(env.OPENCODE_CONFIG ? [path.resolve(workspace, env.OPENCODE_CONFIG)] : []),
     ...folders.flatMap(both),
     ...folders.flatMap((folder) => both(path.join(folder, ".opencode"))),
   ].flatMap((file) => {
     try {
-      return openCodeConfigRules(JSON.parse(stripJsonc(readFileSync(file, "utf8"))));
+      const text = readOpenCodeConfigText(file);
+      if (text === undefined) return [];
+      const config = JSON.parse(stripJsonc(text));
+      if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("Invalid config");
+      return openCodeConfigRules(config);
     } catch {
-      // Missing, or OpenCode cannot read it either.
+      complete = false;
       return [];
     }
   });
+  return { rules, complete };
 }

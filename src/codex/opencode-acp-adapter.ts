@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -33,7 +32,7 @@ import {
   toOpenCodeEffort,
 } from "../runtime/opencode-model-discovery.js";
 import { openOpenCodeTitle } from "./opencode-title.js";
-import { openCodeConfigRules, openCodeFileRules, type OpenCodePermissionRule } from "../runtime/opencode-config.js";
+import { normalizeOpenCodeEnv, openCodeConfigRules, openCodeFileRules, readOpenCodeConfigText, stripJsonc, type OpenCodePermissionRule } from "../runtime/opencode-config.js";
 import { resolveSearchRoutingSync, SEARCH_CREDENTIAL_KEYS } from "../runtime/search-routing.js";
 import { bindEngineTask, taskEventInput } from "../runtime/task-input.js";
 import { APP_STOP_PROCESS_GRACE_MS, appStopKillOptions } from "../runtime/turn-cancellation.js";
@@ -408,6 +407,21 @@ const READ_ONLY_PERMISSION_POLICY = Object.freeze({
   list: "allow",
 });
 
+/** Only fixed policy actions are tested. Keep the reachable prefixes after each wildcard. */
+function covers(pattern: string, action: string): boolean {
+  const matches = new Uint8Array(action.length + 1);
+  matches[0] = 1;
+  for (const token of pattern) {
+    if (token === "*") {
+      for (let i = 1; i <= action.length; i++) matches[i] = matches[i]! | matches[i - 1]!;
+    } else {
+      for (let i = action.length; i > 0; i--) matches[i] = token === "?" || token === action[i - 1] ? matches[i - 1]! : 0;
+      matches[0] = 0;
+    }
+  }
+  return matches[action.length] === 1;
+}
+
 /** Our policy comes after the rules of the user's files and lifts them all. So the files' rules follow
  * it once more from their first `deny` on, and what they do not deny gets the answer of our policy. */
 function deniedRules(rules: OpenCodePermissionRule[], policy: Readonly<Record<string, string>>): OpenCodePermissionRule[] {
@@ -415,8 +429,7 @@ function deniedRules(rules: OpenCodePermissionRule[], policy: Readonly<Record<st
   if (first < 0) return [];
   return rules.slice(first).flatMap((rule) => {
     if (rule.effect === "deny") return [rule];
-    const pattern = new RegExp(`^${rule.action.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`, "s");
-    const actions = Object.keys(policy).filter((action) => action !== "*" && action !== rule.action && pattern.test(action));
+    const actions = Object.keys(policy).filter((action) => action !== "*" && action !== rule.action && covers(rule.action, action));
     return [rule.action, ...actions].map((action) => ({
       action,
       resource: rule.resource,
@@ -493,17 +506,24 @@ export function buildOpenCodeConfigContent(
   approvalMode: ApprovalMode | "read-only",
   existingRaw?: string,
   fileRules: OpenCodePermissionRule[] = [],
+  complete = true,
 ): string {
   let base: Record<string, unknown> = {};
   if (existingRaw?.trim()) {
     try {
-      const parsed = JSON.parse(existingRaw);
+      const parsed = JSON.parse(stripJsonc(existingRaw));
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         base = { ...(parsed as Record<string, unknown>) };
-      }
+      } else complete = false;
     } catch {
-      // Malformed inherited OPENCODE_CONFIG_CONTENT: start from clean object so permissions stay enforced.
+      complete = false;
     }
+  }
+  if (!complete) {
+    // Any newly allowed action might override a deny we could not read.
+    base.permission = "deny";
+    delete base.permissions;
+    return JSON.stringify(base);
   }
   const rules = [...fileRules, ...openCodeConfigRules(base)];
   const policy = approvalMode === "bypass" ? { "*": "allow" }
@@ -1107,7 +1127,7 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
   private readConfiguredApprovalModeSync(): ApprovalMode {
     if (!this.configPath) return resolveApprovalModeForEngine("opencode", undefined);
     try {
-      const parsed = asRecord(JSON.parse(readFileSync(this.configPath, "utf8")));
+      const parsed = asRecord(JSON.parse(readOpenCodeConfigText(this.configPath) ?? "null"));
       return resolveApprovalModeForEngine("opencode", parsed?.approvalMode);
     } catch {
       // Fail closed to normal mode if config cannot be read synchronously.
@@ -1181,7 +1201,9 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
 
   private buildSpawnEnv(approvalMode: ApprovalMode | "read-only", workspace: string, extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = { ...this.childEnv, ...(extraEnv ?? {}) };
-    env.OPENCODE_CONFIG_CONTENT = buildOpenCodeConfigContent(approvalMode, env.OPENCODE_CONFIG_CONTENT, openCodeFileRules(workspace, env));
+    normalizeOpenCodeEnv(env);
+    const files = openCodeFileRules(workspace, env);
+    env.OPENCODE_CONFIG_CONTENT = buildOpenCodeConfigContent(approvalMode, env.OPENCODE_CONFIG_CONTENT, files.rules, files.complete);
     return env;
   }
 

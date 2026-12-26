@@ -38,6 +38,8 @@ fn stands_in_for_opencode() {
                 Some(_) => Answer::json(200, &json!({ "data": { "text": "{\"title\":\"Backup drive\"}" } })),
             }
         });
+        println!("warning: http://127.0.0.1:0 is not the server");
+        println!("{}", "startup ".repeat(3000));
         println!("opencode server listening on http://127.0.0.1:{}", server.port);
         std::future::pending::<()>().await;
     });

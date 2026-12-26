@@ -17,15 +17,14 @@ use tb_engine_kit::loopback_json::{LoopbackJson, LoopbackReply, post_loopback_js
 use tb_engine_kit::title_process::TitleProcess;
 use tb_engine_kit::{ChildProcess, Env, SpawnFn, SpawnOptions};
 use tb_js::json::ValueExt;
-use tb_js::string::len16;
 use tb_js::time::{monotonic_ms, sleep};
-use tb_js::{AbortSignal, Deferred, JsError, Promise, Res, Value, hash, json, obj, re};
+use tb_js::{AbortSignal, Deferred, JsError, Promise, Res, Value, hash, json, obj};
 
 use crate::opencode_acp_adapter::KillProcessTreeFn;
 
 pub const OPENCODE_TITLE_ARGS: [&str; 5] = ["serve", "--hostname", "127.0.0.1", "--port", "0"];
 const ROUTE: &str = "/api/experimental/generate/text";
-const MAX_START_OUTPUT_CHARS: usize = 16_384;
+const MAX_START_LINE: usize = 256;
 const STARTUP_TIMEOUT_MS: u64 = 10_000;
 /// The route's configuration loads on first use; until then it knows no model.
 const CATALOG_TIMEOUT_MS: f64 = 6_000.0;
@@ -75,11 +74,42 @@ fn model_ref(model: Option<&str>) -> Option<Value> {
     (!provider.is_empty() && !id.is_empty()).then(|| json!({ "providerID": provider, "id": id }))
 }
 
-/// The port of the address OpenCode prints, once the line is complete.
-fn printed_port(output: &str) -> Option<u16> {
-    let found = re!(r"http:\/\/127\.0\.0\.1:(\d{1,5})\b").exec(output)?;
-    let port = found.at(1).parse().ok().filter(|port| *port > 0)?;
-    output[found.start()..].contains(['\r', '\n']).then_some(port)
+/// Only trust the complete server announcement, never a URL in a warning.
+/// Drop entire oversized lines, including any fragments still to arrive.
+#[derive(Default)]
+struct ListeningLines {
+    line: Vec<u8>,
+    skipping: bool,
+}
+
+impl ListeningLines {
+    fn push(&mut self, chunk: &[u8]) -> Option<u16> {
+        for &byte in chunk {
+            if matches!(byte, b'\r' | b'\n') {
+                let port = (!self.skipping).then(|| printed_port(&self.line)).flatten();
+                self.line.clear();
+                self.skipping = false;
+                if port.is_some() {
+                    return port;
+                }
+            } else if self.line.len() < MAX_START_LINE {
+                self.line.push(byte);
+            } else {
+                self.skipping = true;
+            }
+        }
+        None
+    }
+}
+
+fn printed_port(line: &[u8]) -> Option<u16> {
+    let line = std::str::from_utf8(line).ok()?.trim();
+    let suffix = line.strip_prefix("opencode ").unwrap_or(line).strip_prefix("server listening on http://127.0.0.1:")?;
+    let digits = suffix.strip_suffix('/').unwrap_or(suffix);
+    if digits.len() > 5 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|port| *port > 0)
 }
 
 /// `starting` ends with the process, also when it could not be started.
@@ -87,14 +117,11 @@ async fn listening_port(child: &ChildProcess, starting: &AbortSignal) -> Res<u16
     let listening = Deferred::new();
     child.stderr().resume();
     // Keep reading after the port is known: an unread pipe would block the server.
-    let (output, found) = (RefCell::new(String::new()), listening.clone());
+    let (lines, found) = (RefCell::new(ListeningLines::default()), listening.clone());
     child.stdout().on_data(move |chunk| {
-        let mut output = output.borrow_mut();
-        if len16(&output) > MAX_START_OUTPUT_CHARS {
-            return;
-        }
-        output.push_str(&String::from_utf8_lossy(chunk));
-        if let Some(port) = printed_port(&output) {
+        if !found.is_settled()
+            && let Some(port) = lines.borrow_mut().push(chunk)
+        {
             found.resolve(port);
         }
     });
