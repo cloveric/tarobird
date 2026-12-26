@@ -135,7 +135,7 @@ function drain() {
     timeout = setTimeout(() => { if (worker === active && current?.id === job.id) fail(); }, 15_000);
   } catch { fail(); }
 }
-export function createMarkdownJob(previous?: () => ParsedChunk[]): { update: (text: string, deliver: Deliver, lineBreaks?: boolean) => void; retry: () => void; dispose: () => void } {
+export function createMarkdownJob(previous?: () => ParsedChunk[]): { update: (text: string, deliver: Deliver, lineBreaks?: boolean) => void; retry: () => void; cancelPending: () => void; dispose: () => void } {
   const owner = ++sequence, state: Owner = { previous, version: 0, alive: true, failures: 0, isolated: false };
   let revision = 0, generation = 0, deliveredRevision = 0;
   function update(text: string, deliver: Deliver, lineBreaks = false) {
@@ -157,8 +157,18 @@ export function createMarkdownJob(previous?: () => ParsedChunk[]): { update: (te
     if (blocked) { deferred.set(owner, job); job.deliver(undefined); return; }
     waiting.set(owner, job); scheduleDrain();
   }
+  // The UI can restore its current parsed tree without posting a new job.
+  // Fence an abandoned replacement just as strictly as an unmount, retaining
+  // this owner's last accepted version for the next append.
+  function clearOwner() {
+    revision++; generation++; state.latest = undefined; waiting.delete(owner); deferred.delete(owner);
+    // An abandoned slow parse must not hold the next conversation for 15 s.
+    if (current?.owner === owner) { stopWorker(); current = undefined; scheduleDrain(); }
+    if (!current && !waiting.size) { clearTimeout(restartTimer); restartTimer = undefined; idle(); }
+  }
   return {
     update,
+    cancelPending() { if (state.latest) clearOwner(); },
     retry() {
       if (!state.alive || !state.latest) return;
       // Coalesce repeated clicks without resetting an active recovery budget.
@@ -171,10 +181,8 @@ export function createMarkdownJob(previous?: () => ParsedChunk[]): { update: (te
       deferred.delete(owner); waiting.set(owner, retried); scheduleDrain();
     },
     dispose() {
-      state.alive = false; revision++; state.latest = undefined; waiting.delete(owner); deferred.delete(owner);
-      // An abandoned slow parse must not hold the next conversation for 15 s.
-      if (current?.owner === owner) { stopWorker(); current = undefined; scheduleDrain(); }
-      if (!current && !waiting.size) { clearTimeout(restartTimer); restartTimer = undefined; idle(); }
+      state.alive = false;
+      clearOwner();
     },
   };
 }

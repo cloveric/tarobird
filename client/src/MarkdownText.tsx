@@ -58,7 +58,12 @@ function WorkerMarkdown({ text, preview, lineBreaks = false }: { text: string; p
   useEffect(() => { const active = createMarkdownJob(() => previous.current); job.current = active; return () => { active.dispose(); job.current = null; cancelPaint(); }; }, []);
   useEffect(() => {
     // A remount of an already-parsed text needs no worker round trip.
-    if (previous.current.length && shown.current === previous.current.length && cachedMarkdown(text, lineBreaks) === previous.current) return;
+    if (previous.current.length && shown.current === previous.current.length && cachedMarkdown(text, lineBreaks) === previous.current) {
+      // A → B → A can hit the cached A while B is still being parsed.
+      job.current!.cancelPending();
+      setFailed(false);
+      return;
+    }
     job.current!.update(text, (data) => {
       cancelPaint();
       if (!data) { setFailed(true); return; }

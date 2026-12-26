@@ -331,3 +331,27 @@ test("disposing a currently stalled owner immediately releases the healthy queue
     await page.evaluate(() => (window as any).jobs[1].dispose());
   } finally { await page.close(); await server.close(); }
 });
+
+test("returning to a cached reply supersedes a later held parse without reloading the original", async ({ page }) => {
+  const server = await createServer({ server: { port: 0, host: "127.0.0.1" } }); await server.listen();
+  try {
+    await instrument(page, "controlled");
+    await page.goto(server.resolvedUrls!.local[0] + "e2e/fixtures/markdown-recovery.html");
+    await page.waitForFunction(() => typeof (window as any).setMarkdownRows === "function");
+    const original = page.locator('[data-message="row"] strong');
+    await page.evaluate(() => (window as any).setMarkdownRows([{ id: "row", text: "**FIRST**" }]));
+    await expect(original).toHaveText("FIRST");
+    await page.evaluate(() => (window as any).setMarkdownRows([{ id: "row", text: "**HOLD_SECOND**" }]));
+    await expect.poll(() => page.evaluate(() => (window as any).markdownHeld)).toEqual(["**HOLD_SECOND**"]);
+    await page.evaluate(() => (window as any).setMarkdownRows([{ id: "row", text: "**FIRST**" }, { id: "other", text: "**AFTER**" }]));
+    await expect(page.locator('[data-message="other"]')).toBeAttached();
+    await page.evaluate(() => {
+      const api = window as any;
+      for (const worker of api.markdownWorkers) worker.postMessage({ testControl: "release" });
+    });
+    // This second owner shares the queue. Its display fences the held result.
+    await expect(page.locator('[data-message="other"] strong')).toHaveText("AFTER");
+    await expect(original).toHaveText("FIRST");
+    expect(await page.evaluate(() => (window as any).markdownRequests.filter((text: string) => text === "**FIRST**"))).toHaveLength(1);
+  } finally { await page.close(); await server.close(); }
+});
