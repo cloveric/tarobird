@@ -454,3 +454,16 @@ it("answers an explicit request with busy, not unavailable, when the worker defe
   expect(generate).toHaveBeenCalledTimes(2);
   expect(await title(chat.id)).toBe("备份目标卷离线");
 });
+
+it("keeps the next automatic attempt when a manual title request was deferred before invocation", async () => {
+  const chat = await create("manual_before_auto", { titleFromFirstPrompt: true });
+  await completeExchange(chat.id, "pre_auto", "排查备份失败", "目标卷离线。");
+  const generate = vi.fn<() => Promise<{ title: string } | { title: null; deferred: true }>>()
+    .mockResolvedValueOnce({ title: null, deferred: true }).mockResolvedValue({ title: "修复备份" });
+  const titles = new ConversationTitles(hub.store, generate, async () => {});
+  await expect(titles.summarize(chat.id, { userId: "owner", validate: async () => {} })).rejects.toThrow("conversation_title_busy");
+  const next = await completeExchange(chat.id, "after_manual", "重新备份照片", "备份完成。");
+  await titles.onCompletedTurn("bot", next.message.id);
+  expect(generate).toHaveBeenCalledTimes(2);
+  expect(await title(chat.id)).toBe("修复备份");
+});

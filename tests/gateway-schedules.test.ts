@@ -16,6 +16,18 @@ import { SessionManager } from "../src/runtime/session-manager.js";
 import { SessionStore } from "../src/state/session-store.js";
 import type { CodexAdapter } from "../src/codex/adapter.js";
 import { scheduledTasksSchema, scheduleSettingsSchema } from "../src/client-protocol/schedules.js";
+
+// The isolated Gateway only needs a stable owner for its own lock files.
+// On Windows, avoid reading the physical machine ID via PowerShell. Keep
+// the subprocess guard active and delegate other PID checks to the real reader.
+vi.mock("../src/state/process-epoch.js", async importOriginal => {
+  const epoch = await importOriginal<typeof import("../src/state/process-epoch.js")>();
+  if (process.platform !== "win32") return epoch;
+  return { ...epoch, readProcessEpoch: async (pid: number) => pid === process.pid
+    ? { machineId: "win32:00000000-0000-0000-0000-000000000001", processBirth: "win32:1" }
+    : epoch.readProcessEpoch(pid) };
+});
+
 async function token(hub: HubServer, id: string, userId = "owner") {
   const keys = generateKeyPairSync("ed25519"), nonce = randomBytes(32).toString("base64url");
   const pair = await hub.auth.pair({ deviceId: id, name: id, platform: "web", publicKey: keys.publicKey.export({ type: "spki", format: "der" }).toString("base64") }, id);

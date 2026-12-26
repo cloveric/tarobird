@@ -12,7 +12,7 @@ use std::rc::Rc;
 use tb_cards::tools::cron_add_tool::build_cron_input;
 use tb_config::instance_config::{load_instance_config, resolve_instance_workspace_path};
 use tb_config::model_sources::ModelSources;
-use tb_core::card_actions::{CardActionInput, handle_core_card_action, request_core_approval, stop_core_run_for_message};
+use tb_core::card_actions::{CardActionInput, handle_core_card_action, stop_core_run_for_message};
 use tb_core::commands::{extract_core_message_body, is_stop_command};
 use tb_core::cron::{CronExecutorInput, build_core_cron_executor};
 use tb_core::message_handler::{MessageInput, handle_core_message};
@@ -487,15 +487,9 @@ impl Service {
     fn cron_executor(self: &Rc<Self>) -> CronExecutor {
         let options = &self.options;
         let execute = build_core_cron_executor(CronExecutorInput {
-            channel: self.core_channel(),
-            bridge: self.parts().bridge.clone(),
-            runtime: self.runtime.clone(),
-            state_dir: options.state_dir.clone(),
             instance_name: Some(options.bot_id.clone()),
-            workspace_override: None,
-            deliver_response: None,
             create_run_card: Some(create_run_card()),
-            request_approval: Some(Rc::new(|input| Box::pin(request_core_approval(input)))),
+            ..CronExecutorInput::new(self.core_channel(), self.parts().bridge.clone(), self.runtime.clone(), options.state_dir.clone())
         });
         let execute = with_group_schedule_runs(Rc::new(self.channel.transport().clone()), options.cron_store.clone(), execute);
         let channel = self.channel.clone();

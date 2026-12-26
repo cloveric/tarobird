@@ -17,6 +17,7 @@ import { hashSecret } from "../../../src/hub/auth.js";
 import { HubServer } from "../../../src/hub/server.js";
 import { startHubControl } from "../../../src/hub/service.js";
 import { NATIVE_WORKER_LOCKED } from "../../../src/hub/worker-process.js";
+import { CronStore } from "../../../src/state/cron-store.js";
 import { App } from "./app.js";
 import { repository, sleep, until, type LiveBot, type Message, type ScriptRule } from "./live.js";
 import { files, type Scenario } from "./scenarios.js";
@@ -485,6 +486,30 @@ const flows: Scenario[] = [
     await bot.send(chat, "/cron rm ffffffff"); await quiet(bot);
     await bot.send(chat, "/cron sing"); await quiet(bot);
     note("messages", await bot.messages(chat));
+  } },
+  { name: "schedule-attachment", engines: ["codex"], async run(bot, note) {
+    const app = await App.open(bot), chat = await bot.chat("Scheduled reports"), store = new CronStore(bot.stateDir);
+    // Exercise the scheduler installed by the Gateway, including its real delivery callback.
+    for (const mute of [true, false]) {
+      const title = mute ? "Local report" : "Shared report";
+      const settings = { title, prompt: title + " [[file]]", timezone: "UTC", timing: { kind: "cron", expression: "0 0 1 1 *" }, sessionMode: "new_per_run" };
+      const { id } = await app.api("/api/bots/alpha/schedules", { mutation: { requestId: "report_" + mute, conversationId: chat, action: "create", settings }, locale: "en" });
+      if (mute) await store.update(id, { mute: true });
+      await bot.send(chat, `/cron run ${id}`);
+      const job = await until(title, async () => { const job = await store.get(id); return job?.lastRunAt ? job : undefined; }, 40_000);
+      await quiet(bot);
+      if (job.lastError || !bot.engineLog(bot.engine).some(e => e.method === "turn/start" && JSON.stringify(e.params.input).includes(settings.prompt))) throw new Error("scheduled turn did not complete");
+      const replies = by(await bot.messages(chat), bot);
+      const files = replies.flatMap(m => m.blocks).filter(b => b.type === "file");
+      if (mute) {
+        if (files.length || replies.some(m => text(m).includes("Here is the report")) || bot.requests.some(r => r.url.includes("/uploads"))) throw new Error("muted report escaped");
+      } else {
+        if (files.length !== 1 || files[0]!.name !== "report.txt") throw new Error("missing or duplicate scheduled report");
+        const downloaded = await bot.hub.attachments.download({ userId: "owner" }, files[0]!.attachmentId);
+        if (readFileSync(downloaded.path, "utf8") !== "report\n".repeat(40)) throw new Error("incorrect scheduled report");
+      }
+      note(title, files.length);
+    }
   } },
   { name: "schedule-fails", async run(bot, note) {
     const app = await App.open(bot), chat = await bot.chat("Reminders");

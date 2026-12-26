@@ -120,9 +120,10 @@ export class ConversationTitles {
         // The worker declined before model invocation: a turn is starting or
         // another chat's title is being written. Asked for by hand, that is
         // "busy, try again", not a missing ability.
+        // Nothing ran. Restore this claim's previous state without undoing a
+        // concurrent rename or making a manually named chat eligible for auto titles.
+        await db.transaction(() => db.run("UPDATE conversations SET title_generation=? WHERE id=? AND title_generation=?", [chat.title_generation, id, token]));
         if (manual) throw new HubError("conversation_title_busy", 409);
-        // A later completed turn may try, unless the user saved a name in the meantime.
-        await db.transaction(() => db.run("UPDATE conversations SET title_generation='pending' WHERE id=? AND title_generation=?", [id, token]));
         return;
       }
       const title = result && typeof result === "object" && "title" in result && typeof result.title === "string"
