@@ -1,6 +1,7 @@
 import { z } from "zod";
 
-/** The App can start and end one Google sign-in of the owner, for the calendar and, with a client of the owner, for Docs. */
+/** Distinct capabilities prevent Docs sign-in from ever falling back to the Calendar endpoint on older Hosts. */
+export const GOOGLE_DOCS_LOGIN_CAPABILITY = "google-docs-login.v1";
 export const GOOGLE_ACCOUNT_CAPABILITY = "google-account.v1";
 export const googleAccountStatusSchema = z.object({
   /** This Host has a client to sign in with: TaroBird's own or one of the owner. */

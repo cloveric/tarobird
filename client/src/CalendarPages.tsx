@@ -5,6 +5,7 @@ import phoenix from "./assets/calendar/phoenix.webp";
 import { feedErrorText, feedName, followCalendar, unfollowCalendar, type FollowedCalendar } from "./calendar-feeds.js";
 import { showCalendar, useHiddenCalendars } from "./calendar-visibility.js";
 import { errorCode } from "./google-account.js";
+import { GOOGLE_CALENDAR_LOGIN } from "./google-calendar-feature.js";
 import { GoogleButton, GoogleNotice, GoogleLeave, GoogleMark, GoogleWaiting, useGoogleSignIn } from "./GoogleConnect.js";
 import type { CalendarHost } from "./google-events.js";
 import { localeBcp47, t, useLocale } from "./i18n.js";
@@ -32,7 +33,7 @@ export const Back = ({ back }: { back: () => void }) => <button type="button" cl
 export function ConnectPage({ account, first, close, follow }: { account: CalendarHost; first: boolean; close: () => void; follow: () => void }) {
   useLocale();
   const google = useGoogleSignIn(account.connection, account.name, account.local);
-  if (google.waiting) return <Page label={t("用 Google 登录")} back={google.cancel} className="is-waiting"><GoogleWaiting google={google}/></Page>;
+  if (GOOGLE_CALENDAR_LOGIN && google.waiting) return <Page label={t("用 Google 登录")} back={google.cancel} className="is-waiting"><GoogleWaiting google={google}/></Page>;
   return <Page label={t("把你的日历接进来")} back={close} className="is-connect">
     <div className="paper-sky"><img src={phoenix} alt="" draggable={false}/></div>
     <div className="calendar-page-body">
@@ -75,14 +76,14 @@ export function MyCalendarsPage({ account, feeds, names, add, children, close }:
     setBusy(true); setError(undefined);
     try { await unfollowCalendar(feed); setLeaving(undefined); } catch (reason) { setError(feedErrorText(reason)); } finally { setBusy(false); }
   };
-  if (google.waiting) return <Page label={t("用 Google 登录")} back={google.cancel} className="is-waiting"><GoogleWaiting google={google}/></Page>;
-  const gone = feeds.find(feed => feed.id === leaving), signedIn = google.calendar || google.docs;
+  if (GOOGLE_CALENDAR_LOGIN && google.waiting) return <Page label={t("用 Google 登录")} back={google.cancel} className="is-waiting"><GoogleWaiting google={google}/></Page>;
+  const gone = feeds.find(feed => feed.id === leaving), signedIn = google.calendar || (GOOGLE_CALENDAR_LOGIN && google.docs);
   const drop = (id: string, label: string, text: string) => <button type="button" className="paper-chip" aria-label={label} disabled={busy} onClick={() => { setError(undefined); setLeaving(id); }}>{text}</button>;
   return <Page label={t("我的日历")} back={close} className="is-calendars">
     <header><Back back={close}/><h2>{t("我的日历")}</h2>{(signedIn || feeds.length > 0) && <button type="button" className="paper-link" aria-pressed={managing} onClick={() => { setManaging(!managing); setLeaving(undefined); }}>{managing ? t("完成") : t("管理")}</button>}</header>
     <ul className="paper-cards">
       {signedIn && <Card kind="google" off={!google.calendar} logo={<GoogleMark size={21}/>} name="Google" error={!!google.error} detail={google.error ?? (google.calendar ? t("可以查看和修改") : google.blocked ?? (google.docs ? t("还没有允许使用日历") : t("登录后可以查看和修改")))}>
-        {managing && signedIn ? drop("google", t("断开 Google 账号"), t("断开")) : google.calendar && !google.error ? <Show id="google" name="Google"/> : !google.blocked && <button type="button" className="paper-chip" disabled={google.busy} onClick={google.connect}>{t("登录")}</button>}
+        {managing && signedIn ? drop("google", t("断开 Google 账号"), t("断开")) : google.calendar && !google.error ? <Show id="google" name="Google"/> : GOOGLE_CALENDAR_LOGIN && !google.blocked && <button type="button" className="paper-chip" disabled={google.busy} onClick={google.connect}>{t("登录")}</button>}
       </Card>}
       {feeds.map(feed => <Card key={feed.id} kind={feed.kind} logo={<FeedMark kind={feed.kind} size={feed.kind === "outlook" ? 23 : 19}/>} name={feedName(feed)} error={!!feed.error} detail={feed.error ? feedErrorText(feed.error) : [t("只能查看"), feed.readAt === undefined ? undefined : readAgo(feed.readAt, locale)].filter(Boolean).join(" · ")}>
         {managing ? drop(feed.id, t("移除 {0}", feedName(feed)), t("移除")) : <Show id={feed.id} name={feedName(feed)}/>}
@@ -96,7 +97,7 @@ export function MyCalendarsPage({ account, feeds, names, add, children, close }:
       <div><button type="button" autoFocus disabled={busy} onClick={() => setLeaving(undefined)}>{t("取消")}</button><button type="button" className="is-danger" disabled={busy} onClick={() => { void remove(gone); }}>{busy ? t("正在移除…") : t("移除")}</button></div>
     </div>}
     {error && <p className="paper-alert" role="alert">{error}</p>}
-    <button type="button" className="paper-button is-ink" onClick={add}>{t("添加日历账户")}</button>
+    <button type="button" className="paper-button is-ink" onClick={add} disabled={!GOOGLE_CALENDAR_LOGIN && !account.connection.calendarAvailable}>{GOOGLE_CALENDAR_LOGIN ? t("添加日历账户") : t("订阅日历链接")}</button>
   </Page>;
 }
 

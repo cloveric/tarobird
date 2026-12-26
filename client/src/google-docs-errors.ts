@@ -5,8 +5,8 @@ export function googleDocsErrorText(code: string): string {
     case "google_docs_not_configured": return t("导出到 Google 文档要用你自己的 Google 客户端，请先在主机上运行 tarobot google configure。");
     case "google_docs_config_invalid": return t("Google OAuth 配置无效，请导入「桌面应用」类型的 JSON 文件。");
     case "google_docs_config_unreadable": return t("主机无法读取 Google OAuth 配置，请检查文件权限。");
-    case "google_docs_authorization_required": return t("Google 文档尚未授权，请到「设置 → 通用 → Google 账号」连接。");
-    case "google_docs_authorization_invalid": case "google_docs_authorization_failed": return t("Google 授权不可用，请到「设置 → 通用 → Google 账号」重新连接。");
+    case "google_docs_authorization_required": return t("Google 文档尚未授权，请到「设置 → 通用 → Google 文档」连接。");
+    case "google_docs_authorization_invalid": case "google_docs_authorization_failed": return t("Google 授权不可用，请到「设置 → 通用 → Google 文档」重新连接。");
     case "google_docs_keychain_unavailable": return t("无法访问主机的系统钥匙串，请在主机上检查访问权限。");
     case "google_docs_platform_unsupported": return t("当前 Google 文档授权仅支持 Mac 或配有 Secret Service 的 Linux 主机。");
     case "google_docs_service_failed": return t("Google 文档服务暂时拒绝了请求，请检查 Docs API、授权和网络。");

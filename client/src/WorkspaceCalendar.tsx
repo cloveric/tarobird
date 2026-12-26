@@ -12,6 +12,7 @@ import { ConnectPage, FeedMark, FollowPage, MyCalendarsPage, OutlookMark } from 
 import { showCalendar, useCalendarWelcomed, useHiddenCalendars, welcomeCalendar } from "./calendar-visibility.js";
 import { CalendarSync, liveCalendarEvents, readCalendar, removeCalendarEvent, saveCalendarEvent, subscribeCalendarRecords } from "./calendar-store.js";
 import { errorCode, googleErrorText, useGoogleAccount } from "./google-account.js";
+import { GOOGLE_CALENDAR_LOGIN } from "./google-calendar-feature.js";
 import { GoogleMark } from "./GoogleConnect.js";
 import { createGoogleEvent, deviceTimeZone, readGoogleEvent, removeGoogleEvent, updateGoogleEvent, useGoogleEvents, useGoogleHost, type CalendarHost } from "./google-events.js";
 import { formatList, localeIntlTag, t, useLocale } from "./i18n.js";
@@ -287,16 +288,18 @@ function Editor({ draft, google, names, change, close, saved }: {
 function Failure({ code, manage, again }: { code: string; manage: () => void; again: () => void }) {
   useLocale();
   const signIn = code === "google_sign_in_expired" || code === "google_sign_in_required";
-  return <p className="paper-sheet is-alert" role="alert">{googleErrorText(code)} <button type="button" onClick={signIn ? manage : again}>{signIn ? t("查看连接") : t("重试")}</button></p>;
+  return <p className="paper-sheet is-alert" role="alert">{signIn && !GOOGLE_CALENDAR_LOGIN ? t("Google 登录已失效，暂时无法重新连接日历。") : googleErrorText(code)} <button type="button" onClick={signIn ? manage : again}>{signIn ? t("查看连接") : t("重试")}</button></p>;
 }
 
 /** Which calendars are shown together, and the way to connect more. */
 function Sources({ hosts, google, feeds, manage, button, connected }: { connected: boolean; hosts: readonly CalendarHost[]; google?: CalendarHost; feeds: readonly FollowedCalendar[]; manage: () => void; button: Ref<HTMLButtonElement> }) {
   useLocale();
   const reachable = hosts.some(host => host.connection.calendarAvailable);
-  const marks = [...google || !connected ? [<GoogleMark key="google" size={16}/>] : [], ...feeds.some(feed => feed.kind === "outlook") ? [<OutlookMark key="outlook" size={17}/>] : [], ...feeds.some(feed => feed.kind === "link") ? [<FeedMark key="link" kind="link"/>] : []];
+  const showGoogle = google || (GOOGLE_CALENDAR_LOGIN && !connected);
+  const showLink = feeds.some(feed => feed.kind === "link") || (!GOOGLE_CALENDAR_LOGIN && !connected);
+  const marks = [...showGoogle ? [<GoogleMark key="google" size={16}/>] : [], ...feeds.some(feed => feed.kind === "outlook") ? [<OutlookMark key="outlook" size={17}/>] : [], ...showLink ? [<FeedMark key="link" kind="link"/>] : []];
   return <footer className="calendar-sources paper-sheet is-paper">
-    <button ref={button} type="button" onClick={manage}><span className="calendar-source-marks" aria-hidden="true">{marks}</span><span>{connected ? t("我的日历") : t("添加日历账户")}</span></button>
+    <button ref={button} type="button" onClick={manage} disabled={!connected && !GOOGLE_CALENDAR_LOGIN && !reachable}><span className="calendar-source-marks" aria-hidden="true">{marks}</span><span>{connected ? t("我的日历") : GOOGLE_CALENDAR_LOGIN ? t("添加日历账户") : t("订阅日历链接")}</span></button>
     <p title={formatList(hosts.map(host => host.name))}>{!reachable ? t("已保存在这台设备，连上主机后同步。") : connected ? t("TaroBird 日程存在主机上，其他日程留在原处。") : t("日程保存在你的主机上，所有设备同步。")}</p>
   </footer>;
 }
@@ -362,7 +365,7 @@ function ScopedCalendar({ hosts, current, refresh }: CalendarProps) {
   const { status, available, error: unread } = useGoogleAccount(account.connection), welcomed = useCalendarWelcomed();
   const connected = !!google || feeds.length > 0 || accounts.accounts.length > 0, begun = connected || !!draft || liveCalendarEvents(records).length > 0;
   useEffect(() => { if (begun) welcomeCalendar(); }, [begun]);
-  const asking = !welcomed && !begun, view = page?.view ?? (asking ? "connect" : undefined), settled = !available || !!status || !!unread;
+  const asking = GOOGLE_CALENDAR_LOGIN && !welcomed && !begun, view = page?.view ?? (asking ? "connect" : undefined), settled = !available || !!status || !!unread;
   // Signed in on Google's page: the calendar itself is the answer.
   const hadGoogle = useRef(!!google);
   useEffect(() => {
@@ -422,10 +425,10 @@ function ScopedCalendar({ hosts, current, refresh }: CalendarProps) {
   const manage = () => { accounts.clear(); setPage({ view: "calendars" }); };
   if (view) return <div className="workspace-calendar paper" ref={root}>
     {view === "calendars" ? <MyCalendarsPage account={account} feeds={feeds} names={names}
-      add={() => { accounts.clear(); setPage({ view: "connect", from: "calendars" }); }} close={leavePage}>
+      add={() => { accounts.clear(); setPage({ view: GOOGLE_CALENDAR_LOGIN ? "connect" : "link", from: "calendars" }); }} close={leavePage}>
         <AccountList state={accounts} reconnect={item => { accounts.clear(); setPage({ view: "connect", from: "calendars", reconnect: item }); }}/>
       </MyCalendarsPage>
-      : view === "link" ? <FollowPage account={account} back={() => setPage(page?.from ? { view: "connect", from: page.from } : asking ? undefined : { view: "connect" })} added={manage}/>
+      : view === "link" ? <FollowPage account={account} back={GOOGLE_CALENDAR_LOGIN ? () => setPage(page?.from ? { view: "connect", from: page.from } : asking ? undefined : { view: "connect" }) : page?.from ? manage : leavePage} added={manage}/>
       : page?.reconnect ? <ReconnectCalendar account={account} state={accounts} reconnect={page.reconnect} done={manage} close={manage}/>
       : asking && !settled ? <div className="calendar-page is-waiting" aria-busy="true"/> :
         <ConnectPage account={account} first={!page} follow={() => setPage({ view: "link", from: page?.from })} close={page?.from ? manage : leavePage}/>}
@@ -463,7 +466,7 @@ function ScopedCalendar({ hosts, current, refresh }: CalendarProps) {
         <div className="calendar-list" key={list === "day" ? day : list} aria-busy={shown.loading || (list === "next" ? nextFeeds : monthFeeds).loading}>
           {list === "day" ? <Day day={day} today={today} now={now} entries={monthEntries} open={openEntry} fresh={fresh} add={() => add()}/> : <Upcoming today={today} now={now} entries={nextEntries} open={openEntry} fresh={fresh}/>}
         </div>
-        <Sources connected={connected} hosts={hosts} google={google} feeds={feeds} manage={() => setPage({ view: connected ? "calendars" : "connect" })} button={sources}/>
+        <Sources connected={connected} hosts={hosts} google={google} feeds={feeds} manage={() => setPage({ view: connected ? "calendars" : GOOGLE_CALENDAR_LOGIN ? "connect" : "link" })} button={sources}/>
         {(list === "next" || monthEntries.some(entry => covers(entry.time, day))) && <button type="button" className="calendar-add" aria-label={t("新建日程")} title={t("新建日程")} onClick={() => add()}><Plus size={22} strokeWidth={2.6}/></button>}
       </>}
     </section>

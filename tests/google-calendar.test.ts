@@ -2,10 +2,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { GOOGLE_SCOPES } from "../src/gdocs/auth.js";
+import { documentsVault, GOOGLE_SCOPES } from "../src/gdocs/auth.js";
 import { readGoogleEvent } from "../src/google/calendar.js";
 import { plainNotes } from "../src/ics/notes.js";
 import { HubGoogleAccount } from "../src/hub/google-account.js";
+import { deferred } from "./helpers/deferred.js";
 import { failed, FakeGoogle } from "./fixtures/fake-google.js";
 
 const at = (text: string) => Date.parse(text);
@@ -165,6 +166,43 @@ describe("signing in", () => {
     await vi.waitFor(async () => expect(await account.status()).toMatchObject({ connecting: false, docs: false, calendar: false, error: "google_sign_in_failed" }));
   });
 
+  it("finishes an in-progress Docs keychain commit before disconnecting", async () => {
+    await google.configure();
+    const docs = HubGoogleAccount.documents(google.open, () => {});
+    const entered = deferred<void>(), release = deferred<void>();
+    google.vault.write = async value => { entered.resolve(); await release.promise; google.vault.value = value; };
+    const { url } = await docs.connect();
+    expect(new URL(url).searchParams.get("scope")).toBe(GOOGLE_SCOPES.docs);
+    const consent = google.consent(url);
+    await entered.promise;
+    const leaving = docs.disconnect();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    release.resolve();
+    await Promise.all([leaving, consent]);
+    expect(google.vault.value).toBeNull();
+    expect(google.revoked).toBe(true);
+  });
+
+  it("keeps a legacy Calendar-only grant when signing in to Docs and removing Docs", async () => {
+    const other = new FakeGoogle(root);
+    google.signIn([GOOGLE_SCOPES.calendar]);
+    const initial = google.vault.value;
+    other.signIn([GOOGLE_SCOPES.docs]);
+    const doc = other.vault.value!;
+    other.vault.value = null;
+    const vault = documentsVault(google.vault, other.vault);
+    expect(await vault.read()).toBeNull();
+    await vault.write(doc);
+    expect(await vault.read()).toBe(doc);
+    expect(google.vault.value).toBe(initial);
+    google.vault.value = null;
+    expect(await vault.read()).toBe(doc);
+    google.vault.value = initial;
+    await vault.remove();
+    expect(google.vault.value).toBe(initial);
+    expect(await vault.read()).toBeNull();
+  });
+
   it("gives up cleanly when the person goes back, cancels or starts again", async () => {
     await google.configure();
     await google.consent((await account.connect()).url, false);
@@ -172,7 +210,7 @@ describe("signing in", () => {
     const first = await account.connect(), second = await account.connect();
     // The page of an earlier attempt no longer leads anywhere.
     await expect(google.consent(first.url)).rejects.toThrow();
-    account.cancel();
+    await account.cancel();
     expect(await account.status()).toEqual({ configured: true, connecting: false, asksDocs: true, docs: false, calendar: false });
     await expect(google.consent(second.url)).rejects.toThrow();
     expect(google.vault.value).toBeNull();

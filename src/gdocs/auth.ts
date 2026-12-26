@@ -23,6 +23,36 @@ export function parseOAuthClient(value: unknown): OAuthClient { return z.object(
 export async function readOAuthClient(file: string): Promise<OAuthClient> { return parseOAuthClient(JSON.parse(await readFile(file, "utf8"))); }
 /** What this client asks for on Google's page. */
 export const clientScopes = (client: OAuthClient): readonly string[] => client.scopes ?? ALL_SCOPES;
+/** Older owner clients stored both grants in one item. A Docs-only login
+ * must never replace an existing Calendar-only grant, even on an unbundled Host.
+ * Keep reading old Docs items in place. CLI requests for both scopes still use
+ * the original shared item. No refresh tokens are copied between items. */
+export function documentsVault(legacy: SecretVault, documents: SecretVault): SecretVault {
+  const calendarOnly = (raw: string | null) => {
+    if (!raw) return false;
+    try {
+      const { scopes } = savedToken(raw);
+      return scopes.includes(GOOGLE_SCOPES.calendar) && !scopes.includes(GOOGLE_SCOPES.docs);
+    } catch { return false; } // Let the regular sign-in error and repair path handle malformed items.
+  };
+  return {
+    async read() {
+      const saved = await legacy.read();
+      return saved && !calendarOnly(saved) ? saved : documents.read();
+    },
+    async write(value) {
+      const previous = await legacy.read();
+      const isolated = calendarOnly(previous) || (!previous && await documents.read() !== null);
+      const destination = isolated && !savedToken(value).scopes.includes(GOOGLE_SCOPES.calendar) ? documents : legacy;
+      await destination.write(value);
+    },
+    async remove() {
+      const saved = await legacy.read();
+      await (saved && !calendarOnly(saved) ? legacy : documents).remove();
+    },
+  };
+}
+
 export class GoogleAuthorization {
   private access?: { token: string; until: number; scopes: string[] }; private refreshing?: Promise<string>;
   constructor(readonly client: OAuthClient, readonly vault: SecretVault, readonly fetcher: typeof fetch = fetch) {}

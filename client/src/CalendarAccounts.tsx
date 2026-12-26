@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { CalendarDays, FileUp, Server, Globe } from "lucide-react";
 import { t, useLocale } from "./i18n.js";
 import { type Account, type Accounts, type Provider, calendarProblem } from "./calendar-accounts.js";
+import { GOOGLE_CALENDAR_LOGIN } from "./google-calendar-feature.js";
 import { GoogleMark } from "./GoogleConnect.js";
 import type { CalendarHost } from "./google-events.js";
 import { Back, OutlookMark, Page } from "./CalendarPages.js";
@@ -94,7 +95,7 @@ export function AccountList({ state, reconnect }: { state: Accounts; reconnect: 
           <button type="button" disabled={state.busy} className="is-danger" onClick={() => void state.run("remove", { account: id })}>{t("移除")}</button></div></div>
         : <footer>{provider !== "file" && <>
           <button type="button" className="paper-link" disabled={state.busy} onClick={() => void state.run("refresh", { account: id })}>{t("刷新")}</button>
-          <button type="button" className="paper-link" disabled={state.busy} onClick={() => reconnect(account)}>{t("重新连接")}</button></>}
+          {(provider !== "google" || GOOGLE_CALENDAR_LOGIN) && <button type="button" className="paper-link" disabled={state.busy} onClick={() => reconnect(account)}>{t("重新连接")}</button>}</>}
           <button type="button" className="paper-link" disabled={state.busy} onClick={() => setRemove(id)}>{provider === "file" ? t("移除") : t("断开")}</button></footer>}
     </section>;
   })}{state.error && <p className="paper-alert" role="alert">{state.error}</p>}</>;

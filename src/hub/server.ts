@@ -482,6 +482,7 @@ export class HubServer {
   private readonly calendar: HubCalendar;
   private readonly calendarFeeds: HubCalendarFeeds;
   private readonly google: HubGoogleAccount;
+  private readonly googleDocuments: ReturnType<typeof HubGoogleAccount.documents>;
   private readonly workspaceRepositories = new WorkspaceRepositories();
   private readonly githubCli: Pick<GithubCli, "repositories" | "work">;
   private readonly avatars: HubAvatars;
@@ -827,7 +828,8 @@ export class HubServer {
     this.calendarFeeds = new HubCalendarFeeds(store.db, () => calendarChanged({ feeds: true }), options.calendarLink);
     const openCalendar = options.googleCalendar;
     this.google = new HubGoogleAccount(openCalendar && (() => openCalendar(auth.publicKey)), () => calendarChanged({ google: true }));
-    this.disposers.push(() => this.google.dispose(), () => this.calendarFeeds.dispose());
+    this.googleDocuments = HubGoogleAccount.documents(options.googleDocs, () => calendarChanged({ google: true }));
+    this.disposers.push(() => this.google.dispose(), () => this.googleDocuments.dispose(), () => this.calendarFeeds.dispose());
     this.githubCli = options.githubCli ?? new GithubCli();
     this.avatars = new HubAvatars(store);
     this.linkPreviews = new HubLinkPreviews(store, attachments);
@@ -4231,18 +4233,20 @@ export class HubServer {
         }
         return;
       }
-      if (route === "/api/google" && (req.method === "GET" || req.method === "DELETE")) {
+      if ((route === "/api/google" || route === "/api/gdocs/account") && (req.method === "GET" || req.method === "DELETE")) {
         await requireOwner();
-        if (req.method === "DELETE") await this.google.disconnect();
-        const status = await this.google.status();
+        const account = route === "/api/google" ? this.google : this.googleDocuments;
+        if (req.method === "DELETE") await account.disconnect();
+        const status = await account.status();
         await requireOwner();
         await reply(200, status); return;
       }
-      if (route === "/api/google/connect" && (req.method === "POST" || req.method === "DELETE")) {
+      if ((route === "/api/google/connect" || route === "/api/gdocs/account/connect") && (req.method === "POST" || req.method === "DELETE")) {
         await requireOwner();
-        if (req.method === "POST") { await reply(200, await this.google.connect()); return; }
-        this.google.cancel();
-        await reply(200, await this.google.status()); return;
+        const account = route === "/api/google/connect" ? this.google : this.googleDocuments;
+        if (req.method === "POST") { await reply(200, await account.connect()); return; }
+        await account.cancel();
+        await reply(200, await account.status()); return;
       }
       if (route === "/api/calendar/feeds" && (req.method === "POST" || req.method === "DELETE")) {
         const owner = async () => { await validateInQueue(); await this.store.requireOwner(userId); };

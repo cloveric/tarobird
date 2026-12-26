@@ -174,35 +174,28 @@ The verified real Codex recovery is on the same computer with its existing CLI
 login/history; it is not evidence of cross-machine engine migration. Daily automated
 backups still snapshot the database only; full bundles are explicit offline operations.
 
-## Google account
+## Google Docs
 
-The Host owner can connect the editable primary calendar in
-**Settings → General → Google account**. A package that includes TaroBird's
-desktop client requests access to events on calendars the person owns
-(`calendar.events.owned`). The Host keeps no event copy on disk and does not pass
-these events to Bots or AI models. If the package lacks a client, install a
-configured build or follow the Host configuration steps below. A bundled App uses its dedicated calendar client even if a Docs client is configured.
-Google returns to a loopback listener, so the sign-in must be finished in a browser on the
-host computer; from another device the App says so instead of opening Google. Phones
-and other clients use the connected host's authorization. When upgrading from a shared sign-in, connect Calendar once in the App.
-The existing Docs keychain item stays in place. Calendar credentials are
-stored by Host identity and client. Disconnecting revokes access at Google for
-the entire OAuth project for that account. Other Hosts may need to sign in again.
-Use an independent project for Docs.
+On the Host computer, the owner can open **Settings → General → Google Docs →
+Connect → Sign in with Google**. If the Host still needs a desktop client, choose
+**How to configure** and run the configure command below first. Google returns to
+the Host over loopback, so a remote device shows directions to the Host.
+Older Hosts must be updated to offer this sign-in.
 
-TaroBird's own client is for what a person does in the App. Google asks for a separate
-client for agents, so `tarobot gdocs` and Bots never use it; they need a client of the
-owner. A headless host needs one too. Enable the Google Calendar API and the Google Docs
-API in a Google Cloud project, configure its OAuth consent screen, and create a
-**Desktop app** OAuth client. This is OAuth, not a normal API key. A build without a bundled
-client can use this client for both features. With the bundled client, new App
-sign-ins ask for calendar events only. TaroBird's own client does not export
-documents. `tarobot gdocs` remains an alias of
-`tarobot google`:
+The App requests only the Docs scope through the owner's client. This scope lets
+the app read, create, edit and delete all of the account's Google Docs. Export
+writes the selected message. The CLI and Bots with Docs access on the same Host
+can use this grant too. Use a separate Google Cloud project with the Google Docs
+API enabled, configure its OAuth consent screen and create a **Desktop app** OAuth
+client. The bundled Calendar client cannot authorize document exports.
+
+For Docs alone, use the App after `configure`. The optional CLI `auth` command
+still requests both Docs and Calendar. You may deselect either on Google's
+consent screen. `tarobot gdocs` is an alias of `tarobot google`.
 
 ```sh
 tarobot google configure --client-file /private/installed-app.json
-tarobot google auth
+# Sign in under Settings → General → Google Docs on this computer.
 tarobot google status
 ```
 
@@ -246,15 +239,23 @@ References: [Google installed-app OAuth](https://developers.google.com/identity/
 
 ## Workspace calendar
 
-Open **Calendar → Add calendar account** or **My calendars → Add calendar account**.
-Sign in with Google on the Host computer, subscribe by URL, or skip sign-in to start a local calendar. Existing private desktop accounts are still available for management and reconnection. The selected Host,
+Calendar opens on the month. To add an external calendar, use
+**Calendar → Subscribe by URL** or **My calendars → Subscribe by URL**.
+New Google Calendar sign-ins and reconnections are hidden in the default build.
+Existing calendar connections remain available for management. Calendar access
+is separate from Docs in packaged builds. The Host stores no copy of the Google
+events on disk and does not pass them to Bots or AI models. The bundled client
+uses `calendar.events.owned` and keeps its grant by Host identity and client.
+Revoking a grant can affect other connections for the same Google account and project.
+
+The selected Host,
 owner and desktop profile scope the connection. Switching to another Host hides
 those accounts. The existing TaroBird calendar still syncs between the owner's Hosts.
 
 | Source | Access and storage |
 | --- | --- |
 | TaroBird | Create, edit and delete in the owner's calendar. Included in Host backups. |
-| Host Google account | Primary-calendar editing through the Host. New packaged sign-ins only ask for events on owned calendars. |
+| Existing Host Google account | Primary-calendar editing through the Host. |
 | Existing Google | Desktop sign-in in the system browser. Read calendar lists and events only. |
 | Existing Microsoft | Microsoft 365 work/school or personal Outlook.com via Microsoft Graph. Read basic calendar information only. |
 | Existing calendars on this Mac | macOS requires full calendar access to read. The App lists calendars, including configured Exchange and iCloud accounts, then reads events only from checked calendars. |

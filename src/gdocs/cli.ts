@@ -3,7 +3,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { resolveHostDirectory } from "../host-cli/paths.js";
 import { requireInitialized } from "../host-cli/setup.js";
-import { GoogleAuthorization, GOOGLE_SCOPES } from "./auth.js";
+import { documentsVault, GoogleAuthorization, GOOGLE_SCOPES } from "./auth.js";
 import { GoogleDocs } from "./client.js";
 import { GoogleCalendar } from "../google/calendar.js";
 import { SystemSecretVault } from "./keychain.js";
@@ -12,7 +12,8 @@ import { GoogleDocsError } from "./errors.js";
 
 export async function openGoogleDocs(directory: string, clientFile?: string): Promise<GoogleDocs> {
   const client = await googleDocsClient(directory, clientFile);
-  return new GoogleDocs(new GoogleAuthorization(client, new SystemSecretVault(client.client_id)));
+  const vault = documentsVault(new SystemSecretVault(client.client_id), new SystemSecretVault(JSON.stringify(["docs", client.client_id])));
+  return new GoogleDocs(new GoogleAuthorization(client, vault));
 }
 /** The person's sign-in in the App. Exporting documents continues to use the owner’s separate client. */
 export async function openGoogleCalendar(directory: string, hostKey: string, builtIn?: string): Promise<GoogleCalendar> {
@@ -32,7 +33,7 @@ export async function runGoogleDocsCli(argv: string[]): Promise<void> {
 async function googleDocsCli(argv: string[]): Promise<void> {
   const args = parseArgs({ args: argv, allowPositionals: true, options: { "state-dir": { type: "string" }, "client-file": { type: "string" }, title: { type: "string" }, file: { type: "string" }, id: { type: "string" }, help: { type: "boolean", short: "h" } } });
   const [command] = args.positionals;
-  if (args.values.help || !command) { console.log("TaroBird Google account, Docs and Calendar\n  gdocs configure --client-file <installed-app.json>\n  gdocs auth [--client-file <installed-app.json>]\n  gdocs status\n  gdocs logout\n  gdocs create --title <title> --file <UTF-8 file>\n  gdocs update --id <document-id> --file <UTF-8 file>\n\n`tarobot google` is the same command. One sign-in covers Google Docs and Google Calendar; leave either out on Google's page. The App signs in under Settings > General > Google and needs no file; commands and Bots need a client of your own. New App sign-ins use the bundled Calendar client when available. Sign in once in the App to use its calendar separately from your Docs account. Uses the same host directory as the App/host CLI; select another with --state-dir. configure imports Desktop app OAuth JSON privately into the host. auth --client-file also imports it for subsequent App exports. Open the authorization URL on the host computer. status checks saved credentials only, not Google connectivity. Updates replace the first document tab after checking its revision. Refresh tokens stay in the OS keychain. Text/Markdown is preserved as readable source text."); return; }
+  if (args.values.help || !command) { console.log("TaroBird Google account, Docs and Calendar\n  gdocs configure --client-file <installed-app.json>\n  gdocs auth [--client-file <installed-app.json>]\n  gdocs status\n  gdocs logout\n  gdocs create --title <title> --file <UTF-8 file>\n  gdocs update --id <document-id> --file <UTF-8 file>\n\n`tarobot google` is the same command. After configure, use Settings > General > Google Docs on the Host computer for Docs-only sign-in. Commands, Bots and App exports use your own Docs client. The CLI auth command requests both Docs and Calendar. You can leave either out on Google's page. Uses the same host directory as the App/host CLI; select another with --state-dir. configure imports Desktop app OAuth JSON privately into the host. auth --client-file also imports it for subsequent App exports. Open the authorization URL on the host computer. status checks saved credentials only, not Google connectivity. Updates replace the first document tab after checking its revision. Refresh tokens stay in the OS keychain. Text/Markdown is preserved as readable source text."); return; }
   if (!["configure", "auth", "status", "logout", "create", "update"].includes(command)) throw new Error("Unknown gdocs command");
   if (["create", "update"].includes(command) && (!args.values.file || command === "create" && !args.values.title || command === "update" && !args.values.id)) throw new Error("Missing --file and --title/--id. Run gdocs --help.");
   const directory = await resolveHostDirectory(args.values["state-dir"]);

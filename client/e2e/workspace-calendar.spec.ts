@@ -13,6 +13,7 @@ const at = (offset: number, hour: number, minute = 0) => { const date = new Date
 const NOW = new Date(2027, 2, 17, 12, 5).getTime();
 
 const rail = (page: Page) => page.locator("aside.conversation-workspace-rail");
+const calendarReview = process.env.VITE_TAROBIRD_GOOGLE_CALENDAR_LOGIN === "1";
 const cell = (page: Page, date: string) => rail(page).locator(".calendar-week").getByRole("button", { name: new RegExp(`^${Number(date.slice(5, 7))}月${Number(date.slice(8))}日`) });
 const entries = (page: Page) => rail(page).locator(".calendar-entry strong");
 const field = (page: Page, name: string) => rail(page).getByLabel(name, { exact: true });
@@ -205,14 +206,15 @@ test("shows and changes Google events, and stays calm when Google does not", asy
     await expect(rail(page).getByRole("alert")).toContainText("Google Calendar API");
     google.revoked = true; google.endAccess(); await button(page, "重试").click();
     await expect(rail(page).getByRole("alert")).toContainText("Google 登录已失效");
-    // Its card says so too, and signs in again.
+    // The account remains manageable while new Calendar sign-ins are paused.
     await button(page, "查看连接").click(); await expect(rail(page).locator(".paper-card.is-google")).toBeVisible();
+    if (!calendarReview) await expect(rail(page).getByRole("button", { name: /登录|重新连接/ })).toHaveCount(0);
     await button(page, "返回").click(); await expect(button(page, "我的日历")).toBeFocused();
     expect(errors).toEqual([]);
   } finally { await closeHub(f); }
 });
 
-test("opens directly on Google sign-in, signs in on the selected Host and disconnects again", async ({ browser }) => {
+if (calendarReview) test("opens directly on Google sign-in, signs in on the selected Host and disconnects again", async ({ browser }) => {
   let google!: FakeGoogle;
   const f = await makeHub("zh", { google: dir => google = new FakeGoogle(dir) });
   google.builtIn = true; google.allDay("来自 Google", day(0));
@@ -250,7 +252,7 @@ test("opens directly on Google sign-in, signs in on the selected Host and discon
   } finally { await closeHub(f); }
 });
 
-test("in a low window every step of the sign-in starts at its top, and nothing turns grey under the pointer", async ({ browser }) => {
+if (calendarReview) test("in a low window every step of the sign-in starts at its top, and nothing turns grey under the pointer", async ({ browser }) => {
   let google!: FakeGoogle;
   const f = await makeHub("zh", { google: dir => google = new FakeGoogle(dir) });
   await google.configure(); google.timed("来自 Google", at(0, 9), at(0, 10));
@@ -292,7 +294,7 @@ test("the time label lies on the sheet below it and covers no date, also above t
     }
   } finally { await closeHub(f); }
 });
-test("without Google sign-in in this version the calendar still works and says why", async ({ browser }) => {
+if (calendarReview) test("without Google sign-in in this version the calendar still works and says why", async ({ browser }) => {
   let google!: FakeGoogle;
   const f = await makeHub("zh", { google: dir => google = new FakeGoogle(dir) });
   try {
@@ -304,6 +306,25 @@ test("without Google sign-in in this version the calendar still works and says w
     await expect(rail(page).getByLabel("日历链接", { exact: true })).toBeVisible();
     await page.keyboard.press("Escape"); await button(page, "先不接，直接记日程").click();
     await expect(rail(page).getByText("今天没有安排", { exact: true })).toBeVisible();
+  } finally { await closeHub(f); }
+});
+
+if (!calendarReview) for (const configured of [true, false]) test(`public calendar opens on the month with no Google consent (configured=${configured})`, async ({ browser }, info) => {
+  let google!: FakeGoogle;
+  const f = await makeHub("zh", { google: dir => google = new FakeGoogle(dir) });
+  try {
+    google.builtIn = configured;
+    const { page } = await device(browser, f, { welcome: true });
+    await expect(rail(page).locator(".calendar-month")).toBeVisible();
+    await expect(rail(page).getByText(/Google|登录|添加日历账户/)).toHaveCount(0);
+    await expect(rail(page).locator(".calendar-source-marks img")).toHaveCount(0);
+    if (configured) await rail(page).locator(".workspace-calendar").screenshot({ path: info.outputPath("public-calendar.png") });
+    await button(page, "订阅日历链接").click();
+    await expect(field(page, "日历链接")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(rail(page).locator(".calendar-month")).toBeVisible();
+    await expect(button(page, "订阅日历链接")).toBeFocused();
+    expect(google.requests).toHaveLength(0);
   } finally { await closeHub(f); }
 });
 
@@ -340,7 +361,7 @@ test("shows a company's Outlook calendar beside Google and the person's own entr
   await google.configure(); google.signIn(); google.allDay("私人日程", day(0));
   try {
     const { page, errors } = await device(browser, f), card = (name: string) => rail(page).locator(".paper-card", { hasText: name });
-    await button(page, "我的日历").click(); await button(page, "添加日历账户").click();
+    await button(page, "我的日历").click(); if (calendarReview) await button(page, "添加日历账户").click();
     await button(page, "订阅日历链接").click();
     const link = rail(page).getByLabel("日历链接", { exact: true }), add = rail(page).getByRole("button", { name: /^添加$|正在读取/ });
     for (const [url, message] of [["outlook", "请粘贴以 https:// 或 webcal:// 开头"], ["https://example.com/page", "不是 HTML 链接"], ["https://example.com/gone.ics", "这个链接打不开了"]] as const) { await link.fill(url); await add.click(); await expect(rail(page).getByRole("alert")).toContainText(message); await expect(link).toHaveValue(url); }
@@ -370,7 +391,7 @@ test("shows a company's Outlook calendar beside Google and the person's own entr
     await expect(rail(page).getByRole("alert")).toContainText("可能已经取消发布"); await expect(entries(page).getByText("公司周会")).toBeVisible();
     await rail(page).getByRole("alert").getByRole("button", { name: "查看" }).click();
     await button(page, "管理").click(); await button(page, "移除 公司").click(); await button(page, "移除").click();
-    await expect(button(page, "添加日历账户")).toBeVisible();
+    await expect(button(page, calendarReview ? "添加日历账户" : "订阅日历链接")).toBeVisible();
     await button(page, "返回").click();
     await expect(entries(page).getByText("公司周会")).toHaveCount(0); await expect(rail(page).getByRole("alert")).toHaveCount(0);
     expect(errors).toEqual([]);

@@ -99,6 +99,18 @@ function connection(answers: Record<string, unknown>) {
   };
   return { fake: fake as unknown as HubConnection, calls, push: () => { for (const listener of pushed) listener("google"); } };
 }
+it("never falls back to Calendar authorization when an older Host lacks the Docs capability", async () => {
+  const { fake, calls } = connection({});
+  const docs = new GoogleAccount(fake, "docs"), open = vi.fn();
+  expect(new GoogleAccount(fake).available).toBe(true);
+  expect(docs.available).toBe(false);
+  await docs.refresh();
+  expect(await docs.connect(open)).toBe(false);
+  expect(await docs.disconnect()).toBe(false);
+  expect(open).not.toHaveBeenCalled();
+  expect(calls).toEqual([]);
+});
+
 it("follows the sign-in to its end and keeps the link when no browser opened", async () => {
   const waiting = { configured: true, connecting: false, asksDocs: false, docs: false, calendar: false }, answers: Record<string, unknown> = { "GET /api/google": waiting, "POST /api/google/connect": { url: "https://accounts.google.com/o/oauth2/v2/auth?x=1" } };
   const { fake, push } = connection(answers), account = new GoogleAccount(fake), off = account.subscribe(() => undefined);

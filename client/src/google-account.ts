@@ -1,12 +1,13 @@
 import { useSyncExternalStore } from "react";
-import { googleAccountConnectSchema, googleAccountStatusSchema, GOOGLE_ACCOUNT_CAPABILITY, type GoogleAccountStatus } from "../../src/client-protocol/google-account.js";
+import { googleAccountConnectSchema, googleAccountStatusSchema, GOOGLE_ACCOUNT_CAPABILITY, GOOGLE_DOCS_LOGIN_CAPABILITY, type GoogleAccountStatus } from "../../src/client-protocol/google-account.js";
 import { isLoopbackOrUnspecified } from "../../src/client-protocol/loopback-address.js";
 import { timeoutSignal } from "./abort-signals.js";
 import type { HubConnection } from "./connection.js";
 import { t } from "./i18n.js";
 import { isWebBrowser } from "./web-browser.js";
 
-const ROUTE = "/api/google";
+export type GooglePurpose = "calendar" | "docs";
+const routes = { calendar: "/api/google", docs: "/api/gdocs/account" } as const;
 /** A browser that reaches the Host over loopback runs on the Host's own computer, where Google's page can report back. */
 export const browserOnHost = (connection: Pick<HubConnection, "state">): boolean => {
   try { return isWebBrowser() && isLoopbackOrUnspecified(new URL(connection.state.route?.url ?? "").hostname); } catch { return false; }
@@ -21,7 +22,7 @@ export type GoogleAccountView = {
   error?: string;
 };
 
-/** The Google account of one Host, shared by the settings page and the calendar. */
+/** Each Host has separate sign-in state for Calendar and Docs, including any pending browser URL. */
 export class GoogleAccount {
   private view: GoogleAccountView = {};
   private readonly listeners = new Set<() => void>();
@@ -36,11 +37,11 @@ export class GoogleAccount {
     for (const listener of [...this.listeners]) listener();
   }
 
-  constructor(private readonly connection: Pick<HubConnection, "http" | "subscribe" | "subscribeCalendar" | "sessionEpoch" | "state" | "isClosed" | "isReadOnly">) {}
+  constructor(private readonly connection: Pick<HubConnection, "http" | "subscribe" | "subscribeCalendar" | "sessionEpoch" | "state" | "isClosed" | "isReadOnly">, readonly purpose: GooglePurpose = "calendar") {}
 
   get available(): boolean {
     const { state, isClosed, isReadOnly } = this.connection;
-    return state.status === "online" && !isClosed && !isReadOnly && state.user?.role === "owner" && !!state.hostCapabilities?.includes(GOOGLE_ACCOUNT_CAPABILITY);
+    return state.status === "online" && !isClosed && !isReadOnly && state.user?.role === "owner" && !!state.hostCapabilities?.includes(this.purpose === "docs" ? GOOGLE_DOCS_LOGIN_CAPABILITY : GOOGLE_ACCOUNT_CAPABILITY);
   }
   snapshot = (): GoogleAccountView => this.view;
   subscribe = (listener: () => void): (() => void) => {
@@ -90,7 +91,7 @@ export class GoogleAccount {
     const current = () => this.available && generation === this.generation && epoch === this.connection.sessionEpoch && read === this.reads;
     if (!this.view.busy) this.set({ busy: "read" });
     try {
-      const status = await this.connection.http(ROUTE, { signal: timeoutSignal(30_000) });
+      const status = await this.connection.http(routes[this.purpose], { signal: timeoutSignal(30_000) });
       if (current()) this.accept(status);
     }
     catch (error) { if (current() && !this.view.status) this.set({ error: errorCode(error) }); }
@@ -99,25 +100,25 @@ export class GoogleAccount {
   /** Google's page must open on the Host's computer, where the Host waits for the answer. */
   connect(open: (url: string) => Promise<void>): Promise<boolean> {
     return this.act("connect", async current => {
-      const { url } = googleAccountConnectSchema.parse(await this.connection.http(`${ROUTE}/connect`, { method: "POST", signal: timeoutSignal(30_000) }));
+      const { url } = googleAccountConnectSchema.parse(await this.connection.http(`${routes[this.purpose]}/connect`, { method: "POST", signal: timeoutSignal(30_000) }));
       if (!current()) return;
       this.set({ url, status: { ...this.view.status ?? { configured: true, asksDocs: false, docs: false, calendar: false }, connecting: true, error: undefined } });
       // The link stays on screen when no browser opened.
       await open(url).catch(() => undefined);
     });
   }
-  cancel(): Promise<boolean> { return this.act("connect", async current => { const status = await this.connection.http(`${ROUTE}/connect`, { method: "DELETE", signal: timeoutSignal(30_000) }); if (current()) { this.reads++; this.accept(status); } }); }
-  disconnect(): Promise<boolean> { return this.act("disconnect", async current => { const status = await this.connection.http(ROUTE, { method: "DELETE", signal: timeoutSignal(40_000) }); if (current()) { this.reads++; this.accept(status); } }); }
+  cancel(): Promise<boolean> { return this.act("connect", async current => { const status = await this.connection.http(`${routes[this.purpose]}/connect`, { method: "DELETE", signal: timeoutSignal(30_000) }); if (current()) { this.reads++; this.accept(status); } }); }
+  disconnect(): Promise<boolean> { return this.act("disconnect", async current => { const status = await this.connection.http(routes[this.purpose], { method: "DELETE", signal: timeoutSignal(40_000) }); if (current()) { this.reads++; this.accept(status); } }); }
 }
 
-const accounts = new WeakMap<object, GoogleAccount>();
-export function googleAccount(connection: HubConnection): GoogleAccount {
-  let account = accounts.get(connection);
-  if (!account) accounts.set(connection, account = new GoogleAccount(connection));
+const accounts = { calendar: new WeakMap<object, GoogleAccount>(), docs: new WeakMap<object, GoogleAccount>() };
+export function googleAccount(connection: HubConnection, purpose: GooglePurpose = "calendar"): GoogleAccount {
+  let account = accounts[purpose].get(connection);
+  if (!account) accounts[purpose].set(connection, account = new GoogleAccount(connection, purpose));
   return account;
 }
-export function useGoogleAccount(connection: HubConnection): GoogleAccountView & { account: GoogleAccount; available: boolean } {
-  const account = googleAccount(connection);
+export function useGoogleAccount(connection: HubConnection, purpose: GooglePurpose = "calendar"): GoogleAccountView & { account: GoogleAccount; available: boolean } {
+  const account = googleAccount(connection, purpose);
   return { ...useSyncExternalStore(account.subscribe, account.snapshot), account, available: account.available };
 }
 

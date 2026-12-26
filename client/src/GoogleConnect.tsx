@@ -4,7 +4,7 @@ import phoenix from "./assets/calendar/phoenix.webp";
 import { CreationDialog } from "./CreationDialog.js";
 import type { HubConnection } from "./connection.js";
 import { isDesktop, openDesktopUrl } from "./desktop-bridge.js";
-import { browserOnHost, googleErrorText, useGoogleAccount } from "./google-account.js";
+import { browserOnHost, googleErrorText, useGoogleAccount, type GooglePurpose } from "./google-account.js";
 import { t, useLocale } from "./i18n.js";
 import "./calendar-paper.css";
 
@@ -14,16 +14,18 @@ export const GoogleMark = ({ size = 16 }: { size?: number }) => <img src={google
 
 /** The Host's Google sign-in as the person meets it. `local` says whether this device is the Host's computer,
  * the only place where Google's page can report back. */
-export function useGoogleSignIn(connection: HubConnection, hostName: string, local: boolean) {
-  const { account, available, status, url, busy, error: failed } = useGoogleAccount(connection), here = local || browserOnHost(connection);
+export function useGoogleSignIn(connection: HubConnection, hostName: string, local: boolean, purpose: GooglePurpose = "calendar") {
+  const { account, available, status, url, busy, error: failed } = useGoogleAccount(connection, purpose), here = local || browserOnHost(connection);
   const error = failed ?? (status?.connecting ? undefined : status?.error);
   /** Why there is nothing to click. */
   const blocked = !available ? t("主机不在线，连上后再登录 Google。")
     : !status ? error ? googleErrorText(error) : t("正在读取…")
-      : !here ? t("请在「{0}」这台电脑上登录 Google。打开 TaroBird，进入「设置 → 通用 → Google 账号」，点「连接」或「管理」，再点「用 Google 登录」。", hostName)
+      : !here ? purpose === "docs" ? t("请在「{0}」这台电脑上打开 TaroBird，进入「设置 → 通用 → Google 文档」，按提示连接。", hostName)
+        : t("请在「{0}」这台电脑上打开 TaroBird，进入「工作区 → 日历」登录 Google。", hostName)
+        : purpose === "docs" && !status.configured && !error ? t("请先在这台主机上用自己的 Google 桌面客户端配置文档导出。运行 tarobot google configure --client-file <JSON> 后，重新打开这里。")
         : error === "google_platform_unsupported" || !status.configured ? googleErrorText(error ?? "google_not_configured") : undefined;
   return {
-    remote: !here, calendar: !!status?.calendar, docs: !!status?.docs, /** Documents are part of this sign-in. */ withDocs: !!(status?.asksDocs || status?.docs), blocked, available,
+    purpose, remote: !here, calendar: !!status?.calendar, docs: !!status?.docs, /** Documents are part of this sign-in. */ withDocs: !!(status?.asksDocs || status?.docs), blocked, available,
     /** The answer of the Host is still on its way. */
     reading: available && !status && !error,
     waiting: here && !!status?.connecting, url,
@@ -58,30 +60,27 @@ export function GoogleWaiting({ google }: { google: GoogleSignIn }) {
 /** Asks before the Host forgets the sign-in, which documents may use too. */
 export function GoogleLeave({ google, close }: { google: GoogleSignIn; close: () => void }) {
   return <div className="paper-confirm" role="group" aria-label={t("断开 Google 账号？")}>
-    <p>{google.withDocs ? t("断开后，日历和文档都会停止使用这个账号。Google 里的内容不受影响。") : t("断开后，日历会停止使用这个账号。Google 会撤销此账号对该应用的授权，其他主机可能也要重新登录。日程会保留。")}</p>
+    <p>{google.purpose === "docs" && !google.calendar ? t("Google 将撤销此账号对同一项目的授权，其他主机或日历可能也需要重新登录。已导出的文档会保留。") : google.withDocs ? t("断开后，日历和文档都会停止使用这个账号。Google 里的内容不受影响。") : t("断开后，日历会停止使用这个账号。Google 会撤销此账号对该应用的授权，其他主机可能也要重新登录。日程会保留。")}</p>
     <div><button type="button" autoFocus disabled={google.busy} onClick={close}>{t("取消")}</button>
       <button type="button" className="is-danger" disabled={google.busy} onClick={() => { void google.disconnect().then(ok => { if (ok) close(); }); }}>{google.busy ? t("正在断开…") : t("断开")}</button></div>
   </div>;
 }
 
 /** The Google account in Settings: signing in, what it is used for, signing out. */
-export function GoogleDialog({ connection, hostName, local, returnFocus, close }: { connection: HubConnection; hostName: string; /** The App runs on this Host's computer. */ local: boolean; returnFocus?: RefObject<HTMLElement | null>; close: () => void }) {
+export function GoogleDocsDialog({ connection, hostName, local, returnFocus, close }: { connection: HubConnection; hostName: string; local: boolean; returnFocus?: RefObject<HTMLElement | null>; close: () => void }) {
   useLocale();
-  const google = useGoogleSignIn(connection, hostName, local), [leaving, setLeaving] = useState(false);
-  const connected = google.calendar || google.docs;
-  return <CreationDialog title={t("Google 账号")} subtitle={connected ? t("已连接到「{0}」", hostName) : undefined} close={close} closeLabel={t("关闭")} showHost={false} returnFocus={returnFocus} className="google-dialog">
+  const google = useGoogleSignIn(connection, hostName, local, "docs"), [leaving, setLeaving] = useState(false);
+  return <CreationDialog title={t("Google 文档")} subtitle={google.docs ? t("已连接到「{0}」", hostName) : undefined} close={close} closeLabel={t("关闭")} showHost={false} returnFocus={returnFocus} className="google-dialog">
     <div className="paper google-panel">
       {google.waiting ? <GoogleWaiting google={google}/> : <>
-        {connected ? <ul className="paper-cards">
-          <li className={`paper-card is-google${google.calendar ? "" : " is-off"}`}><span className="paper-logo"><GoogleMark size={21}/></span><span><strong>{t("Google 日历")}</strong><small>{google.calendar ? t("在工作区查看和修改你的日程") : t("还没有允许使用日历")}</small></span></li>
-          {google.withDocs && <li className={`paper-card is-google${google.docs ? "" : " is-off"}`}><span className="paper-logo"><GoogleMark size={21}/></span><span><strong>{t("Google 文档")}</strong><small>{google.docs ? t("把消息导出为 Google 文档") : t("还没有允许使用文档")}</small></span></li>}
-        </ul> : <><div className="paper-sky"><img src={phoenix} alt="" draggable={false}/></div><p>{google.withDocs ? t("登录一次，日历和文档就都能用。") : t("登录后，就能在工作区查看和修改你的日程。")}</p></>}
-        {(google.blocked ?? google.error) && <p className={google.error ? "paper-alert" : "paper-note"} role={google.error ? "alert" : undefined}>{google.blocked ?? google.error}</p>}
-        {leaving ? <GoogleLeave google={google} close={() => setLeaving(false)}/> : <div className="paper-buttons">
-          {!(google.calendar && (google.docs || !google.withDocs)) && !google.blocked && <GoogleButton google={google} again={connected}/>}
-          {connected && <button type="button" className="paper-button is-plain" disabled={google.busy} onClick={() => setLeaving(true)}>{t("断开")}</button>}
-        </div>}
-        {!connected && <GoogleNotice google={google}/>}
+        <p>{t("导出时只写入你选的消息。这台主机上的命令行工具和获准使用文档的 Bot 也能使用此授权。")}</p>
+        {google.error && <p className="paper-alert" role="alert">{google.error}</p>}
+        {google.docs ? leaving ? <GoogleLeave google={google} close={() => setLeaving(false)}/> :
+          <button type="button" className="paper-button is-plain" disabled={google.busy} onClick={() => setLeaving(true)}>{t("断开")}</button>
+          : google.blocked ? <p className="paper-note" role="status">{google.blocked}</p> : <>
+            <p className="paper-note">{t("使用主机所有者配置的客户端。Google 将请求查看、创建、编辑和删除你的所有 Google 文档的权限。")}</p>
+            <div className="paper-buttons"><GoogleButton google={google}/></div>
+          </>}
         <p className="paper-note">{t("登录信息只存在「{0}」的系统钥匙串里，TaroBird 不经手你的 Google 密码。", hostName)}</p>
       </>}
     </div>
