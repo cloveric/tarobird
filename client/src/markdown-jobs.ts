@@ -1,8 +1,10 @@
+import { applyMarkdownDelta } from "./markdown-delta.js";
+import type { ParsedChunk } from "./markdown-parse-cache.js";
 import type { MarkdownWorkerChunk, MarkdownWorkerRequest, MarkdownWorkerResult } from "./markdown.worker.js";
 import type { MarkdownDependency } from "./markdown-parser.js";
 
-type Deliver = (chunks: MarkdownWorkerChunk[] | undefined) => void;
-type Owner = { alive: boolean; failures: number; isolated: boolean; latest?: Job; dependency?: MarkdownDependency };
+type Deliver = (chunks: (MarkdownWorkerChunk | ParsedChunk)[] | undefined) => void;
+type Owner = { previous?: () => ParsedChunk[]; version: number; alive: boolean; failures: number; isolated: boolean; latest?: Job; dependency?: MarkdownDependency };
 type Job = { owner: number; state: Owner; id: number; text: string; lineBreaks: boolean; valid: () => boolean; deliver: Deliver };
 // One shared worker and at most one queued revision per mounted document.
 let worker: Worker | undefined, sequence = 0, current: Job | undefined;
@@ -96,7 +98,16 @@ function drain() {
         }
         // A parser rejection is healthy transport but does not prove a manual
         // recovery succeeded. It never requeues that rejected document.
-        const chunks = "chunks" in event.data ? event.data.chunks : undefined;
+        let chunks: Parameters<Deliver>[0] = "chunks" in event.data ? event.data.chunks : undefined;
+        if ("changes" in event.data) {
+          const state = finished.state;
+          if (state.version && state.previous) chunks = applyMarkdownDelta(event.data, finished.owner, state.version, state.previous());
+          if (!chunks && state.version && finished.valid() && !waiting.has(finished.owner)) {
+            state.version = 0;
+            waiting.set(finished.owner, { ...finished, id: ++sequence });
+            scheduleDrain(); return;
+          }
+        }
         if (chunks) {
           finished.state.failures = 0; finished.state.dependency = undefined;
         }
@@ -116,12 +127,16 @@ function drain() {
   }
   const active = worker, request: MarkdownWorkerRequest = { id: job.id, text: job.text, unavailable: [...unavailable], ...(job.lineBreaks ? { lineBreaks: true as const } : {}) };
   try {
+    // Only one request can be active. This owner updates its prior trees
+    // synchronously on accepted delivery, never on stale results.
+    const previous = job.state.version && job.state.previous?.();
+    if (previous && previous.length > 1) request.base = { owner, version: job.state.version, fingerprints: previous.map(c => c.fingerprint) };
     active.postMessage(request);
     timeout = setTimeout(() => { if (worker === active && current?.id === job.id) fail(); }, 15_000);
   } catch { fail(); }
 }
-export function createMarkdownJob(): { update: (text: string, deliver: Deliver, lineBreaks?: boolean) => void; retry: () => void; dispose: () => void } {
-  const owner = ++sequence, state: Owner = { alive: true, failures: 0, isolated: false };
+export function createMarkdownJob(previous?: () => ParsedChunk[]): { update: (text: string, deliver: Deliver, lineBreaks?: boolean) => void; retry: () => void; dispose: () => void } {
+  const owner = ++sequence, state: Owner = { previous, version: 0, alive: true, failures: 0, isolated: false };
   let revision = 0, generation = 0, deliveredRevision = 0;
   function update(text: string, deliver: Deliver, lineBreaks = false) {
     if (!state.alive) return;
@@ -135,7 +150,7 @@ export function createMarkdownJob(): { update: (text: string, deliver: Deliver, 
       // append-only successor parses. Replacements, failures and disposed
       // owners keep the strict revision fence; scheduling/retry is unchanged.
       const prefix = chunks && state.alive && epoch === generation && version > deliveredRevision && state.latest?.text.startsWith(text);
-      if (valid() || prefix) { deliveredRevision = version; deliver(chunks); }
+      if (valid() || prefix) { deliveredRevision = version; state.version = chunks ? version : 0; deliver(chunks); }
     } };
     state.latest = job; deferred.delete(owner);
     if (state.isolated) { job.deliver(undefined); return; }
