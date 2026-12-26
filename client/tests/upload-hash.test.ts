@@ -33,11 +33,14 @@ it("transfers one owned chunk per acknowledgement including the short tail", asy
 it("terminates on abort even during a pending read, without posting late data", async () => {
   vi.stubGlobal("Worker", Stub);
   const abort = new AbortController();
-  const job = workerHash(1, 1, async () => new Blob(["a"]), () => {}, abort.signal);
+  const blob = new Blob([new Uint8Array(8 * 1024 * 1024)]);
+  const materialize = vi.spyOn(blob, "arrayBuffer");
+  const job = workerHash(blob.size, blob.size, async () => blob, () => {}, abort.signal);
   const reading = active.onmessage({ data: "next" });
   abort.abort();
   await expect(job).rejects.toMatchObject({ name: "AbortError" });
   await reading;
+  expect(materialize).not.toHaveBeenCalled();
   expect(active.postMessage).not.toHaveBeenCalled();
   expect(active.terminate).toHaveBeenCalledOnce();
 });

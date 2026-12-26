@@ -39,7 +39,10 @@ export async function workerHash(size: number, step: number,
       let bytes: ArrayBuffer;
       try {
         check();
-        bytes = await (await read(offset, end)).arrayBuffer();
+        const blob = await read(offset, end);
+        if (stopped) return;
+        check();
+        bytes = await blob.arrayBuffer();
         if (stopped) return;
         check();
       } catch (error) { finish(undefined, error); return; }
