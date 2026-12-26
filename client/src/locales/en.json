@@ -5250,6 +5250,7 @@
   "另 {0} 组": "{0} other groups",
   "后台任务状态待确认": "Background task status unconfirmed",
   "查看": "View",
+  "下方继续": "Continued below",
   "运行中": "Running",
   "切换对话时，原对话中的消息未发送。请核对草稿后再发送。": "When you switched chats, the message in the original chat wasn’t sent. Check your draft before sending.",
   "上一条消息仍在发送，本条未发送。请稍后重试。": "The previous message is still sending. This one was not sent. Try again shortly.",

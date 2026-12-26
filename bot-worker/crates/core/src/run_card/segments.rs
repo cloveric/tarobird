@@ -250,7 +250,16 @@ impl Live {
             let segment = &self.segments[index];
             let full = render_core_run_card(&mut old, locale);
             let compact = render_core_run_card_compact(&mut old, locale);
-            cards = Some((with_segment_meta(full, index, segment, &self.final_files), with_segment_meta(compact, index, segment, &self.final_files)));
+            // A frozen card has finished streaming, but the turn continues below.
+            // Do not advertise a final outcome on this intermediate segment.
+            let frozen = |card| {
+                let mut card = with_segment_meta(card, index, segment, &self.final_files);
+                if let Some(meta) = card.body.get_mut("appRunSegment").and_then(Value::as_object_mut) {
+                    meta.insert("continued".into(), true.into());
+                }
+                card
+            };
+            cards = Some((frozen(full), frozen(compact)));
         }
         self.segments[index].frozen = Some(Frozen { keep, raw_texts, cards });
         let prior_anchors = self.segments.iter().skip(1).filter_map(|segment| segment.anchor.clone()).collect();

@@ -35,6 +35,22 @@ use tb_cards::steer_split::{SteerSplit, create_steer_split_coordinator};
 /// headroom. Missing evidence stays unknown; later native receipts still apply.
 const REVIEW_ADMISSION_RECEIPT_MS: u64 = 8_000;
 
+fn valid_steer_media(media: &[Value]) -> bool {
+    let mut remaining = 4usize * 1024 * 1024;
+    for item in media {
+        let Some(data) = item.str_prop("data") else { return false };
+        if data.is_empty() || data.len() > remaining.div_ceil(3) * 4 {
+            return false;
+        }
+        let Some(bytes) = tb_js::hash::strict_base64_length(data) else { return false };
+        if bytes == 0 || bytes > remaining {
+            return false;
+        }
+        remaining -= bytes;
+    }
+    true
+}
+
 schema! {
     fn stored_bot_steer_schema() = z::object([
         ("conversationId", id_schema()), ("targetId", id_schema()), ("sourceMessageId", id_schema()), ("result", steer_result_schema()),
@@ -657,14 +673,13 @@ impl GatewaySteering {
         if !media.is_empty() {
             let Some(kind) = self.media_kind() else { return Ok(rejected("unsupported")) };
             let text = call.str_prop("text").unwrap_or("").trim_start();
-            let encoded: usize = media.iter().map(|item| item.str_prop("data").unwrap_or("").len()).sum();
-            if encoded > (4 * 1024 * 1024 / 3 + media.len()) * 4
-                || self.current(conversation_id).is_none()
+            if self.current(conversation_id).is_none()
                 || self.0.review_turns.has(conversation_id)
                 || call.str_prop("queueAttemptId").is_some()
                 || text.starts_with('/')
                 || kind == "images_with_text" && (text.is_empty() || text.starts_with('!'))
                 || kind != "images_pdf" && media.iter().any(|item| item.str_prop("mime") == Some("application/pdf"))
+                || !valid_steer_media(media)
             {
                 return Ok(rejected("unsupported"));
             }
@@ -766,4 +781,21 @@ fn steer_result(sent: Res<bool>, source: Option<&str>, reply_to: Option<&str>) -
 
 fn refusal(error: &JsError) -> String {
     error.get_str("reason").unwrap_or_default().to_owned()
+}
+
+#[cfg(test)]
+mod media_tests {
+    use super::*;
+
+    #[test]
+    fn media_budget_is_shared_and_counts_decoded_bytes() {
+        let image = |size| json!({"data": tb_js::hash::base64(vec![7u8; size])});
+        let limit = 4 * 1024 * 1024;
+        assert!(valid_steer_media(&[image(limit - 1), image(1)]));
+        assert!(!valid_steer_media(&[image(limit - 1), image(2)]));
+        assert!(!valid_steer_media(&[image(limit + 1)]));
+        for invalid in ["", "====", "abc!", "ab==", "abc", "ABCD==="] {
+            assert!(!valid_steer_media(&[json!({"data": invalid})]));
+        }
+    }
 }

@@ -151,7 +151,9 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
   const recovering = active && phase !== "stopping" && !disconnected && run.current?.name === "engine_retry";
   const retrySeconds = recovering && run.current?.status === "waiting"
     ? Math.max(0, Math.ceil((run.current.at + Number(runInput(run.current).delayMs ?? 0) - Math.max(run.current.at, observedNow)) / 1000)) : 0;
-  const phaseLabel = notice?.delivery === "unconfirmed" ? t("交付未确认") : scopeUnsupported && active ? t("最后状态待确认") : disconnected ? t("连接中断，当前状态待确认") : active && run.current && phase === "working" ? runEntryTitle(run.current) : phase === "done" && backgroundNote ? t("本轮已回复") : scoped && phase === "partial" ? t("最终状态未确认") : goalTurnEnded ? t("本轮已结束") : runOutcomeLabel(phase, outcome);
+  const segment = block.extra?.nativeRunSegment;
+  const continued = !scoped && phase === "done" && segment && typeof segment === "object" && !Array.isArray(segment) && "continued" in segment && segment.continued === true;
+  const phaseLabel = notice?.delivery === "unconfirmed" ? t("交付未确认") : scopeUnsupported && active ? t("最后状态待确认") : disconnected ? t("连接中断，当前状态待确认") : active && run.current && phase === "working" ? runEntryTitle(run.current) : continued ? t("下方继续") : phase === "done" && backgroundNote ? t("本轮已回复") : scoped && phase === "partial" ? t("最终状态未确认") : goalTurnEnded ? t("本轮已结束") : runOutcomeLabel(phase, outcome);
   const progressBanner = !scoped && !active ? runProgressBanner(outcome, publicReply.length > 0) : undefined;
   const stopNotice = !scoped && !active ? runStopNoticeText(outcome, publicReply.length > 0) : undefined;
   const readers = <>
