@@ -210,6 +210,11 @@ it.each([
   f.openSideSession.mockRejectedValueOnce(new Error(message));
   await expect(f.service.call(input)).resolves.toEqual({ title: null, reason });
   expect(f.send).not.toHaveBeenCalled();
+
+  const sending = await fixture();
+  sending.send.mockRejectedValueOnce(new Error(message));
+  await expect(sending.service.call(input)).resolves.toEqual({ title: null, reason });
+  expect(sending.dispose).toHaveBeenCalledTimes(1);
 });
 
 it("checks both excerpt lengths and rejects unadvertised request fields before any data access", async () => {

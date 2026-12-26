@@ -439,6 +439,11 @@ fn turns_the_engines_refusal_into_a_fixed_reason() {
             fixture.bridge.open.replace(Rc::new(move || Box::pin(async move { Err(JsError::new(message)) })));
             assert_eq!(fixture.title().await, because(reason));
             assert!(fixture.sent() == 0 && !fixture.service.has_reader());
+
+            let sending = Fixture::new().await;
+            sending.side.send.replace(Rc::new(move |_| Box::pin(async move { Err(JsError::new(message)) })));
+            assert_eq!(sending.title().await, because(reason));
+            assert_eq!(sending.side.disposed.get(), 1);
         }
     });
 }

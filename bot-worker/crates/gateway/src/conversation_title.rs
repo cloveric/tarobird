@@ -349,7 +349,7 @@ impl GatewayTitleSummary {
                     if let Some(usage) = failed_turn_usage(&error) {
                         record_bridge_turn_usage(state_dir, Some(&usage), None).await?;
                     }
-                    Ok(because(TitleUnavailableReason::Failed))
+                    Err(error)
                 }
             }
         };

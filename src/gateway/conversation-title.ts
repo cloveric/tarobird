@@ -199,7 +199,7 @@ export function gatewayConversationTitleSummary(options: {
       } catch (error) {
         const usage = failedTurnUsage(error);
         if (usage) await recordBridgeTurnUsage(stateDir, usage, undefined);
-        return because("failed");
+        throw error;
       }
       await recordBridgeTurnUsage(stateDir, result.usage, undefined);
       signal.throwIfAborted();
