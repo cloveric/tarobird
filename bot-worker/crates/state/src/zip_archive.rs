@@ -290,7 +290,7 @@ fn locate<'a>(data: &'a [u8], entry: &Entry) -> Read<(&'a [u8], u32)> {
     let start = entry.offset + (LOCAL_HEADER + usize::from(u16_at(header, 26)) + usize::from(u16_at(header, 28))) as u64;
     let range: Option<Range<usize>> = usize::try_from(start).ok().zip(usize::try_from(start.saturating_add(entry.compressed)).ok()).map(|(from, to)| from..to);
     let Some(content) = range.and_then(|range| data.get(range)) else { return invalid("data outside the archive") };
-    if content.is_empty() && (entry.crc != 0 || u16_at(header, 8) != entry.method) {
+    if (content.is_empty() || entry.size == 0) && (entry.crc != 0 || u16_at(header, 8) != entry.method) {
         return invalid("invalid empty entry");
     }
     // The directory is authoritative once either header defers to a descriptor.
@@ -335,6 +335,9 @@ fn content<'a>(data: &'a [u8], entry: &Entry) -> Read<Cow<'a, [u8]>> {
         8 => Cow::Owned(inflate(packed, entry.size)?),
         _ => return invalid("unknown compression method"),
     };
+    if bytes.len() as u64 != entry.size {
+        return invalid("unexpected size");
+    }
     if checksum(&bytes) != crc { invalid("bad checksum") } else { Ok(bytes) }
 }
 
@@ -357,12 +360,22 @@ fn extract(archive_path: &str, target_dir: &str) -> Read<()> {
         }
         // A GB18030 trail byte can be 0x5c. Unicode Path may also replace the suffix.
         let is_directory = name.ends_with('/');
-        if is_directory && entry.compressed == 0 {
-            content(&data, entry)?;
+        // Only an original directory with nonempty metadata may skip its payload.
+        // A Unicode override that turns a file into a directory still owes the
+        // same size, decompression and checksum checks as the original file.
+        let directory_data = is_directory && entry.compressed > 0 && entry.size > 0 && entry_name(&Entry { extra: &[], ..*entry })?.ends_with(['/', '\\']);
+        if !directory_data {
+            total = total.saturating_add(entry.size);
+            if total > MAX_TOTAL {
+                return Err(ArchiveErrorCode::Limit.into());
+            }
         }
         let destination = path::resolve(&[&root, &name]);
         let relative = path::relative(&root, &destination);
         if relative.is_empty() && is_directory {
+            if !directory_data {
+                content(&data, entry)?;
+            }
             continue; // ordinary ./ root marker
         }
         let outside = relative.is_empty() || relative == ".." || relative.starts_with("../") || relative.starts_with("..\\") || path::is_absolute(&relative);
@@ -375,24 +388,18 @@ fn extract(archive_path: &str, target_dir: &str) -> Read<()> {
             return Err(ArchiveErrorCode::Duplicate.into());
         }
         destinations.insert(key, is_directory);
-        if !is_directory {
-            total = total.saturating_add(entry.size);
-        }
-        if total > MAX_TOTAL {
-            return Err(ArchiveErrorCode::Limit.into());
-        }
-        planned.push((entry, destination, is_directory));
+        planned.push((entry, destination, is_directory, directory_data));
     }
     std::fs::create_dir_all(&root)?;
-    for (entry, destination, is_directory) in planned {
+    for (entry, destination, is_directory, directory_data) in planned {
         if is_directory {
+            if !directory_data {
+                content(&data, entry)?;
+            }
             std::fs::create_dir_all(&destination)?;
             continue;
         }
         let bytes = content(&data, entry)?;
-        if bytes.len() as u64 != entry.size {
-            return invalid("unexpected size");
-        }
         std::fs::create_dir_all(path::dirname(&destination))?;
         std::fs::OpenOptions::new().write(true).create_new(true).open(&destination)?.write_all(&bytes)?;
     }
@@ -485,6 +492,45 @@ mod tests {
                 assert_eq!(std::fs::read(path).unwrap(), bytes);
             }
         }
+    }
+
+    #[test]
+    fn a_unicode_directory_marker_cannot_discard_an_unchecked_file() {
+        let root = crate::testing::temp("zip-unicode-directory");
+        let file = root.join("test.zip");
+        for (index, suffix) in ["/", "\\"].iter().enumerate() {
+            let name = format!("中文{suffix}");
+            let (chinese, _, _) = GB18030.encode("乗");
+            let raw = if index == 0 { b"report".as_slice() } else { chinese.as_ref() };
+            let make = |crc| archive(raw, Some(&name), 0, crc, b"data");
+            std::fs::write(&file, make(0)).unwrap();
+            assert!(matches!(extract(&file, &root.join("bad")), Err(Refusal(ArchiveErrorCode::Invalid, _))));
+            let mut oversized = make(checksum(b"data"));
+            let central = LOCAL_HEADER + raw.len() + b"data".len();
+            oversized[central + 24..central + 28].copy_from_slice(&(MAX_TOTAL as u32 + 1).to_le_bytes());
+            std::fs::write(&file, oversized).unwrap();
+            assert!(matches!(extract(&file, &root.join("large")), Err(Refusal(ArchiveErrorCode::Limit, _))));
+            std::fs::write(&file, make(checksum(b"data"))).unwrap();
+            let folder = format!("ok{index}");
+            assert!(extract(&file, &root.join(&folder)).is_ok());
+            assert!(std::path::Path::new(&root.join(&format!("{folder}/中文"))).is_dir());
+        }
+    }
+
+    #[test]
+    fn a_valid_empty_deflate_stream_can_mark_a_directory() {
+        let root = crate::testing::temp("zip-empty-stream");
+        let file = root.join("test.zip");
+        let mut bytes = archive(b"empty/", None, 8, 0, &[3, 0]);
+        let central = LOCAL_HEADER + b"empty/".len() + 2;
+        bytes[22..26].fill(0);
+        bytes[central + 24..central + 28].fill(0);
+        std::fs::write(&file, &bytes).unwrap();
+        assert!(extract(&file, &root.join("out")).is_ok());
+        assert!(std::path::Path::new(&root.join("out/empty")).is_dir());
+        bytes[14] = 1;
+        std::fs::write(&file, &bytes).unwrap();
+        assert!(matches!(extract(&file, &root.join("bad")), Err(Refusal(ArchiveErrorCode::Invalid, _))));
     }
 
     #[test]
