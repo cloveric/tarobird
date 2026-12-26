@@ -1780,6 +1780,28 @@ describe("DeepSeekHarnessAdapter", () => {
       return { adapter, gateway, sessionId, events, emit, turn, result, wake, end, tasks };
     }
 
+    it("keeps logged ownership across mixed and incomplete legacy job lists", async () => {
+      const { adapter, gateway, sessionId, events, emit, turn, result, end, tasks } = await start();
+      const list = (jobs: unknown[]) => gateway.emitMux({ type: "session/jobs", sessionId, jobs });
+      const listed = { id: jobId, kind: "bash", label: "command", status: "running", startedAt: 1000 };
+      await list([listed]);
+      expect(await tasks()).toEqual([]);
+      await result("started");
+      await list([listed]);
+      await list([]);
+      expect(await tasks()).toMatchObject([{ canStop: true, status: "running" }]);
+      await end();
+      await turn;
+      await emit("job/settled", { ...job(sessionId), ...settled });
+      await list([listed]);
+      expect(await tasks()).toMatchObject([{ status: "done", canStop: false }]);
+      expect(events.filter(event => event.type.startsWith("background_task"))).toMatchObject([
+        { type: "background_task_started", toolUseId: "call-1" },
+        { type: "background_task_finished", status: "completed" },
+      ]);
+      await adapter.destroy();
+    });
+
     it("keeps a command its call waits for out of the task list", async () => {
       const { adapter, gateway, sessionId, events, emit, turn, result, end, tasks } = await start();
       expect(await tasks()).toEqual([]);
@@ -1947,7 +1969,7 @@ describe("DeepSeekHarnessAdapter", () => {
       await round(2, 1);
       await say(2, "First.");
       await end(2);
-      expect(await tasks()).toMatchObject([{ label: "Create three files", status: "running", canStop: true, owner: "bound" }]);
+      expect(await tasks()).toMatchObject([{ label: "Create three files", status: "running", canStop: false, owner: "bound" }]);
       // The user's own message comes between two rounds and has its own answer.
       const { turn } = await send("Which one?", 2);
       await own(3);
@@ -1966,6 +1988,35 @@ describe("DeepSeekHarnessAdapter", () => {
         { type: "task_notification", scopeId: expect.any(String), origin: "bound", sessionId, taskId: "goal-1", summary: "Create three files", text: "All three.", status: "completed" },
       ]);
       expect(await tasks()).toEqual([]);
+      await adapter.destroy();
+    });
+
+    it("rejects a stale stop between rounds and after another task takes over", async () => {
+      const { adapter, gateway, sessionId, emit, round, tasks, end } = await start();
+      await round(2, 1);
+      const [task] = await tasks();
+      const stale = { outcome: "rejected", reason: "stale" };
+      await expect(adapter.stopTask(sessionId, { taskId: task!.id, sourceInputId: "another-input" })).resolves.toEqual(stale);
+      await end(2);
+      await expect(adapter.stopTask(sessionId, { taskId: task!.id })).resolves.toEqual(stale);
+      await emit("turn/start", { turn: 3 });
+      await expect(adapter.stopTask(sessionId, { taskId: task!.id })).resolves.toEqual(stale);
+      await emit("goal/change", goal("paused", 2));
+      await expect(adapter.stopTask(sessionId, { taskId: task!.id })).resolves.toEqual(stale);
+      expect(gateway.calls.some(call => call.method === "session.cancel")).toBe(false);
+      await adapter.destroy();
+    });
+
+    it("ignores the late end of an earlier round while the next one speaks", async () => {
+      const { adapter, events, emit, round, tasks, say, end } = await start();
+      await round(2, 1);
+      await round(3, 2);
+      await end(2, { kind: "aborted" });
+      expect(await tasks()).toMatchObject([{ canStop: true }]);
+      await say(3, "Still here.");
+      await emit("goal/change", goal("complete", 2));
+      await end(3);
+      expect(events.filter(event => event.type === "task_notification")).toMatchObject([{ text: "Still here.", status: "completed" }]);
       await adapter.destroy();
     });
 
@@ -4620,6 +4671,26 @@ describe("DeepSeekHarnessAdapter", () => {
     await gateway.emitSessionEvent(sessionId, "turn/end", { turn: 2, reason: completedReason() }, 5);
     await expect(next).resolves.toMatchObject({ sessionId });
     expect(events.filter(event => event.type === "background_task_finished")).toHaveLength(1);
+    await adapter.destroy();
+  });
+
+  it.each(["subagent", "job"])("interrupts a completed round whose %s was lost on exit", async kind => {
+    const { adapter, gateway } = createAdapter(undefined, { backgroundReviewGraceMs: 5 });
+    const { sessionId } = await adapter.createSession(24);
+    const events: EngineStreamEvent[] = [];
+    const turn = adapter.sendUserMessage(sessionId, { text: "delegate", files: [], onEngineEvent: event => { events.push(event); } });
+    const interrupted = expect(turn).rejects.toMatchObject({ name: "EngineIncompleteResponseError", reason: "interrupted" });
+    await waitForCall(gateway, "session.prompt", 1);
+    await gateway.emitSessionEvent(sessionId, "turn/start", { turn: 1 }, 1);
+    if (kind === "subagent") {
+      await gateway.emitSessionEvent(sessionId, "subagent/catalog", { childId: "child", name: "child", mode: "external" }, 2);
+    } else {
+      await gateway.emitMux({ type: "session/jobs", sessionId, jobs: [{ id: "job", kind: "bash", label: "command", status: "running", startedAt: 1 }] });
+    }
+    await gateway.emitSessionEvent(sessionId, "turn/end", { turn: 1, reason: completedReason() }, 3);
+    await gateway.handlers?.onDisconnect?.(new DeepSeekHarnessExitedError("process exited"));
+    await interrupted;
+    expect(events.some(event => event.type === "result")).toBe(false);
     await adapter.destroy();
   });
 

@@ -516,11 +516,11 @@ impl Adapter {
         Ok(())
     }
 
-    pub(super) async fn finish_subagent(&self, sub: &Rc<Subagent>, status: TaskStatus, report: Option<String>, skip_unfollow: bool) -> Res {
+    pub(super) fn finish_subagent(&self, sub: &Rc<Subagent>, status: TaskStatus, report: Option<String>, skip_unfollow: bool) -> Promise<()> {
         // Claim closure synchronously before any await so concurrent callers on
         // parent/child chains cannot interleave `scope_status` ahead of `result`.
         if sub.closed.replace(true) {
-            return Ok(());
+            return Promise::resolved(());
         }
         clear(&sub.removal_timer);
         sub.status.set(status);
@@ -554,7 +554,7 @@ impl Adapter {
         self.prune_ended_subagents(&sub.root_session_id, now);
 
         let (this, ended) = (self.strong(), sub.clone());
-        let reported = sub.emissions.push(async move {
+        sub.emissions.push(async move {
             let Some(owner) = owner else { return Ok(()) };
             let sub = &*ended;
             let root = &sub.root_session_id;
@@ -567,8 +567,7 @@ impl Adapter {
             this.deliver_to_owner(root, &owner, within(ended)).await?;
             let (kind, terminal) = if status == TaskStatus::Stopped { ("interrupted", Some(true)) } else { ("completed", None) };
             this.deliver_to_owner(root, &owner, activity(sub, activation, kind, terminal, sub.title())).await
-        });
-        reported.await
+        })
     }
 
     /// Stops the running sub-agents of a session, or only those of one run.
@@ -584,10 +583,14 @@ impl Adapter {
                 return;
             }
             join_all(subagents.iter().map(|sub| async move {
+                let activation = sub.activation.get();
                 let request = json!({ "childSessionId": sub.child_id });
                 let answer = self.gateway().request("subagents.interruptByUser", request, None).await;
                 // Leave the subagent running if interrupt failed so the task list still offers to stop it.
-                if answer.is_ok_and(|answer| answer.bool_prop("accepted") == Some(true)) {
+                if answer.is_ok_and(|answer| answer.bool_prop("accepted") == Some(true))
+                    && sub.activation.get() == activation
+                    && self.subagent(&sub.child_id).is_some_and(|current| Rc::ptr_eq(&current, sub))
+                {
                     let _ = self.finish_subagent(sub, TaskStatus::Stopped, None, false).await;
                 }
             }))
@@ -628,14 +631,24 @@ impl Adapter {
     }
 
     pub(super) async fn close_process_local_subagents_after_host_restart(&self) {
-        let subagents: Vec<_> = self.subagents.borrow().values().cloned().collect();
-        for sub in &subagents {
+        // Detach this generation before awaiting any receiver. A reconnect
+        // may already be tracking a new child with the same native id.
+        let subagents = self.subagents.take();
+        drop(self.subagents_by_root.take());
+        let mut reports = Vec::new();
+        for sub in subagents.values() {
             clear(&sub.removal_timer);
-            if !sub.is_running() && sub.closed.get() {
-                continue;
+            self.forget_child_session(&sub.child_id);
+            if sub.is_running() || !sub.closed.get() {
+                reports.push((sub, sub.owner(), self.finish_subagent(sub, TaskStatus::Error, None, true)));
             }
-            let owner = sub.owner();
-            if let Err(error) = self.finish_subagent(sub, TaskStatus::Error, None, true).await
+        }
+        for pending in self.all_pending() {
+            pending.live_subagents.borrow_mut().clear();
+        }
+        drop((self.task_tokens.take(), self.pending_subagent_calls.take()));
+        for (sub, owner, report) in reports {
+            if let Err(error) = report.await
                 && let Some(owner) = owner
             {
                 match self.target_for_claim(&sub.root_session_id, &owner) {
@@ -645,14 +658,5 @@ impl Adapter {
                 }
             }
         }
-        for sub in &subagents {
-            clear(&sub.removal_timer);
-            self.forget_child_session(&sub.child_id);
-        }
-        for pending in self.all_pending() {
-            pending.live_subagents.borrow_mut().clear();
-        }
-        drop((self.subagents_by_root.take(), self.subagents.take()));
-        drop((self.task_tokens.take(), self.pending_subagent_calls.take()));
     }
 }

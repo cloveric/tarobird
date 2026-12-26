@@ -5854,9 +5854,11 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       worker.scoped.finishTurn(pending.turnId, "error");
       worker.pendingTurn = null;
       this.clearPendingTurnTimeout(pending);
-      pending.reject(pending.engineWarnings.length > 0
-        ? Object.assign(new Error(appendClaudeMcpWarnings(error.message, pending.engineWarnings)), { name: error.name })
-        : error);
+      if (!pending.engineWarnings.length) return pending.reject(error);
+      const message = appendClaudeMcpWarnings(error.message, pending.engineWarnings);
+      pending.reject(error instanceof ClaudeAppMcpInitializationError
+        ? new ClaudeAppMcpInitializationError(message, error.reason)
+        : Object.assign(new Error(message), { name: error.name }));
     }
   }
 

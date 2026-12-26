@@ -21,7 +21,7 @@ use tb_state::logical_session::is_logical_session_id;
 use super::ClaudeStreamAdapter;
 use super::send::EngineOptions;
 use super::types::*;
-use crate::app_mcp::{CLAUDE_APP_MCP_SERVER, ClaudeAppMcp};
+use crate::app_mcp::{CLAUDE_APP_MCP_SERVER, ClaudeAppMcp, INITIALIZATION_ERROR};
 use crate::clock::now_ms;
 use crate::errors::claude_error;
 use crate::instructions_file::{ClaudeFileName, ClaudeInstructionsFile, create_claude_instructions_file};
@@ -828,7 +828,14 @@ impl ClaudeStreamAdapter {
                 error
             } else {
                 let message = append_claude_mcp_warnings(error.message(), &warnings);
-                if error.is("ClaudeError") { claude_error(message) } else { JsError::new(message) }
+                if error.is(INITIALIZATION_ERROR) {
+                    // The pre-prompt fallback checks both the class and the reason.
+                    JsError::class(&[INITIALIZATION_ERROR], message).with("reason", error.get("reason"))
+                } else if error.is("ClaudeError") {
+                    claude_error(message)
+                } else {
+                    JsError::new(message)
+                }
             });
         }
     }

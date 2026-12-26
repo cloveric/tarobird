@@ -794,6 +794,31 @@ fn times_out_and_kills_a_stalled_session_list_process() {
 }
 
 #[test]
+fn uncertain_history_worker_must_exit_before_reloading_the_session() {
+    run_paused(async {
+        let harness = Harness::new();
+        let adapter = harness.adapter(|_| {});
+        let id = "durable-session";
+        let first = send(&adapter, id, message("prepare"));
+        until(|| harness.prompts(0) == 1).await;
+        harness.server(0).respond_prompt();
+        first.await.unwrap();
+        adapter.worker().history_settings_uncertain.set(true);
+        let next = send(&adapter, id, message("retry"));
+        until(|| harness.killed(701)).await;
+        settle().await;
+        assert!(adapter.session_restart_pending(id).is_some());
+        assert_eq!(harness.servers.borrow().len(), 1);
+        harness.server(0).fake.exit(Some(0), None);
+        until(|| harness.prompts(1) == 1).await;
+        harness.server(1).respond_prompt();
+        next.await.unwrap();
+        assert!(adapter.session_restart_pending(id).is_none());
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
 fn fences_an_unconfirmed_exit_and_retries_the_same_process() {
     run_paused(async {
         let harness = Harness::new();

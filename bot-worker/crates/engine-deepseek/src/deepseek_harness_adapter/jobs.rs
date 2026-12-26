@@ -73,9 +73,17 @@ impl Adapter {
         for job in listed.iter().filter_map(Job::of) {
             current.insert(job.id.clone(), Rc::new(job));
         }
-        let previous = self.jobs.borrow_mut().insert(session_id.to_owned(), current.clone()).unwrap_or_default();
+        // The legacy list has neither the call still waiting for a command
+        // nor its log lifecycle. Only job/settled can end a logged job.
+        let mut sessions = self.jobs.borrow_mut();
+        let previous = sessions.entry(session_id.to_owned()).or_default();
+        for job in previous.values().filter(|job| job.logged) {
+            current.insert(job.id.clone(), job.clone());
+        }
+        let previous = std::mem::replace(previous, current.clone());
+        drop(sessions);
         let active_owner = self.active_claim_for_session(session_id);
-        for job in current.values() {
+        for job in current.values().filter(|job| !job.logged) {
             let prior = previous.get(&job.id);
             if job.is_live() && prior.is_none() {
                 if let Some(owner) = &active_owner {

@@ -32,7 +32,7 @@ pub struct SubagentRecord {
 }
 
 pub struct GoalWatcher {
-    pub abort_signal: Option<AbortSignal>,
+    pub abort_scope: AbortController,
     pub on_engine_event: Option<EventSink>,
     pub on_approval_request: Option<ApprovalHandler>,
     pub done: Deferred<ThreadGoalResponse>,
@@ -52,6 +52,7 @@ impl GoalWatcher {
     }
 
     pub fn finish(&self, result: Res<ThreadGoalResponse>) {
+        self.abort_scope.abort();
         drop(self.abort_listener.take());
         self.done.settle(result);
     }
@@ -356,7 +357,7 @@ impl OmpWorker {
     }
 
     pub fn goal_abort_signal(&self) -> Option<AbortSignal> {
-        self.goal_watcher.borrow().as_ref()?.abort_signal.clone()
+        self.unsettled_watcher().map(|watcher| watcher.abort_scope.signal())
     }
 
     pub fn has_pending_aside(&self) -> bool {

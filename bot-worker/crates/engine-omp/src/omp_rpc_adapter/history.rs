@@ -64,7 +64,7 @@ impl OmpRpcAdapter {
         if worker.has_live_work() {
             return blocked(HistoryBlocked::Busy);
         }
-        if worker.unsettled_watcher().is_some() {
+        if worker.goal_watcher.borrow().is_some() {
             return blocked(HistoryBlocked::GoalActive);
         }
         let Ok((state, entries)) = worker.read_state_and_entries().await else { return blocked(HistoryBlocked::NotReady) };

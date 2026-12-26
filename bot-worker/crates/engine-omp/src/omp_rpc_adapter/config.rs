@@ -130,7 +130,8 @@ impl OmpRpcAdapter {
         let Some(ask) = ask.filter(|_| !turn.as_ref().is_some_and(|turn| turn.aborting.get())) else {
             return denied("No one is available to approve this tool call.");
         };
-        let signals = [Some(signal), turn.as_ref().map(|turn| turn.abort_scope.signal()), worker.goal_abort_signal()];
+        let goal_signal = if turn.as_ref().is_some_and(|turn| turn.input.on_approval_request.is_some()) { None } else { worker.goal_abort_signal() };
+        let signals = [Some(signal), turn.as_ref().map(|turn| turn.abort_scope.signal()), goal_signal];
         let abort_signal = AbortSignal::any(signals.into_iter().flatten());
         let decided = {
             let _wait = HumanWait::begin(self, worker, turn);

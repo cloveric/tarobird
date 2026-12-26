@@ -6,7 +6,7 @@ use std::rc::{Rc, Weak};
 use tb_config::instance_config::{ReadOptions, read_validated_config_file, resolve_engine_override};
 use tb_config::kimi_models::read_kimi_model_config;
 use tb_engine_api::errors::{kimi_prompt_busy, kimi_prompt_failure};
-use tb_engine_api::{Engine, EngineOverride, HistoryRejection};
+use tb_engine_api::{Engine, EngineOverride, HistoryRejection, RestartOptions, RestartOutcome};
 use tb_engine_kit::acp_connection::{AcpClient, AcpConnection, PROTOCOL_VERSION};
 use tb_engine_kit::acp_extra_workspaces::acp_extra_workspaces;
 use tb_engine_kit::child::Signal;
@@ -282,11 +282,17 @@ impl Adapter {
             }
             let Some(existing) = self.workers.get(&session_id) else { break };
             if existing.history_settings_uncertain.get() {
-                // A history read could not put the settings back. A new process gets them all again.
-                self.kill(existing.child.pid());
-                self.remove_worker(&existing);
+                // A new process must reload the settings, but the old process owns
+                // the session lock until exit. Keep the restart fence on timeout.
+                if existing.pending_turn.is_some()
+                    || existing.turn_reservations.get() > 0
+                    || self.restart_session(&session_id, RestartOptions::default()).await? != RestartOutcome::Closed
+                {
+                    return Err(kimi_prompt_busy(None));
+                }
+                abort::check(signal)?;
                 session_id = existing.session_id().unwrap_or(session_id);
-                break;
+                continue;
             }
             let same_place = existing.workspace_path == workspace_path && existing.extra_workspaces == extra_workspaces;
             if same_place && existing.settings_key == settings_key {

@@ -144,6 +144,7 @@ struct Inner {
     options: OmpRpcAdapterOptions,
     store: OmpSessionStore,
     workers: RefCell<IndexMap<String, Worker>>,
+    goal_changes: RefCell<IndexSet<String>>,
     starting: RefCell<IndexMap<String, Promise<Worker>>>,
     /// Session approvals by conversation, as `origin:tool name`.
     grants: RefCell<HashMap<String, IndexSet<String>>>,
@@ -175,6 +176,7 @@ impl OmpRpcAdapter {
         let adapter = Self(Rc::new(Inner {
             store: OmpSessionStore::new(&options.state_dir, options.child_env.clone(), None),
             workers: RefCell::default(),
+            goal_changes: RefCell::default(),
             starting: RefCell::default(),
             grants: RefCell::default(),
             inactivity_timeout_ms: options.inactivity_timeout_ms.unwrap_or(Some(ENGINE_DEFAULT_INACTIVITY_TIMEOUT_MS)).filter(|ms| *ms > 0),
@@ -375,9 +377,11 @@ impl EngineAdapter for OmpRpcAdapter {
 
     fn has_pending_native_work(&self) -> bool {
         let working = |worker: &Worker| {
-            worker.has_pending_aside() || worker.unsettled_turn().is_some() || worker.unsettled_watcher().is_some() || worker.has_running_subagent()
+            worker.has_pending_aside() || worker.unsettled_turn().is_some() || worker.goal_watcher.borrow().is_some() || worker.has_running_subagent()
         };
-        !self.0.starting.borrow().is_empty() || self.0.workers.borrow().values().any(|worker| !worker.closed.get() && working(worker))
+        !self.0.goal_changes.borrow().is_empty()
+            || !self.0.starting.borrow().is_empty()
+            || self.0.workers.borrow().values().any(|worker| !worker.closed.get() && working(worker))
     }
 
     async fn create_session(&self, _chat_id: i64) -> Res<String> {

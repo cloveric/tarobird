@@ -2760,11 +2760,13 @@ export class KimiAcpAdapter implements CodexAdapter {
     const extraWorkspacesKey = JSON.stringify(extraWorkspaces);
     let existing = this.workers.get(sessionId);
     if (existing?.historySettingsUncertain) {
-      // A history read could not put the settings back. A new process gets them all again.
-      this.killProcessTreeFn(existing.child.pid);
-      this.removeWorker(existing);
-      sessionId = existing.currentSessionId ?? sessionId;
-      existing = undefined;
+      // The old process owns the session lock until exit. A timed-out
+      // restart must keep blocking other sends and history operations too.
+      if (existing.pendingTurn || existing.turnReservations > 0 || (await this.restartSession(sessionId)).outcome !== "closed") {
+        throw new Error("Kimi session restart is pending");
+      }
+      signal?.throwIfAborted();
+      return this.getOrCreateWorker(existing.currentSessionId ?? sessionId, workspacePath, runtimeOptions, instructionSettingsKey, signal, extraWorkspaces);
     }
     if (existing) {
       if (existing.workspacePath === workspacePath && existing.extraWorkspaces === extraWorkspacesKey && existing.settingsKey === settingsKey) {

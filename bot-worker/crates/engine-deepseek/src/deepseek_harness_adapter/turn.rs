@@ -333,7 +333,12 @@ impl Adapter {
     }
 
     fn settle_success(&self, pending: &Rc<PendingTurn>, forced_text: Option<String>) {
-        if pending.settled.get() || pending.settling.get() || pending.is_aborted() || (!pending.input_seen.get() && forced_text.is_none()) {
+        if pending.settled.get()
+            || pending.settling.get()
+            || pending.background_lost.get()
+            || pending.is_aborted()
+            || (!pending.input_seen.get() && forced_text.is_none())
+        {
             return;
         }
         pending.settling.set(true);
