@@ -1,5 +1,5 @@
 /* Conversations kept in the phone rail (MobileRailPins.tsx), above its pages. */
-@media (max-width: 760px), (min-width: 761px) and (min-height: 600px) and (orientation: landscape) {
+@media (max-width: 760px), (min-width: 761px) and (min-height: 600px) and (orientation: landscape), (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {
   .mobile-home .mh-rail-pins {
     position: relative;
     display: flex;

@@ -379,6 +379,12 @@ test.describe("phone projects", () => {
       await expect(panel.getByRole("link", { name: /Slow start/ })).toHaveAttribute("href", "https://github.com/octo/demo/issues/8");
       await button("PR 1").click();
       await expect(panel.getByRole("link", { name: /Polish layout/ })).toHaveAttribute("href", "https://github.com/octo/demo/pull/21");
+      await page.setViewportSize({ width: 850, height: 258 });
+      await expect(panel.getByRole("link", { name: /Polish layout/ })).toBeVisible();
+      await button("Issue 1").click();
+      await expect(panel.getByRole("link", { name: /Slow start/ })).toBeInViewport();
+      await page.setViewportSize({ width: 344, height: 780 });
+      await expect(panel.getByRole("link", { name: /Slow start/ })).toBeVisible();
       await button("返回项目列表").click();
       const search = panel.getByRole("textbox", { name: "查找项目或对话" });
       await search.fill("Fix login");

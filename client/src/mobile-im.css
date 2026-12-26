@@ -22,7 +22,7 @@
   to { opacity: 1; transform: none; }
 }
 
-@media (max-width: 760px), (min-width: 761px) and (min-height: 600px) and (orientation: landscape) {
+@media (max-width: 760px), (min-width: 761px) and (min-height: 600px) and (orientation: landscape), (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {
   .mobile-home {
     display: flex;
     flex-direction: column;
@@ -1546,3 +1546,7 @@
   .mobile-home[data-tab=bots] .mh-bot-row .mh-new-chat::after { inset:-6px 0; }
   :root .mobile-home[data-tab=bots] .mh-bot-row button.mh-new-chat:active { background:var(--hover); }
 }
+
+/* The wide phone project view occupies the home column, never beside chat. */
+.app-shell.rotated-project > .mobile-home { grid-column: 1 / -1; grid-row: 1 / -1; min-width: 0; flex: 1 1 auto; }
+.app-shell.rotated-project > .conversation-main { display: none; }

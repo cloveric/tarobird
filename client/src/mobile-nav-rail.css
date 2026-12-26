@@ -1,7 +1,7 @@
 /* Phone home navigation (MobileNavRail.tsx): an icon-only rail beside the list.
  * Collapsed, the bottom bar in mobile-im.css takes its place. */
 
-@media (max-width: 760px), (min-width: 761px) and (min-height: 600px) and (orientation: landscape) {
+@media (max-width: 760px), (min-width: 761px) and (min-height: 600px) and (orientation: landscape), (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {
   .mobile-home {
     --mh-rail-width: 60px;
     --mh-rail-item: 44px;
