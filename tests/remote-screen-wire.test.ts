@@ -12,3 +12,15 @@ it("rejects bad flags, generations, length, unsafe clock and extreme pixels",()=
 it("honors typed array offset instead of accidentally reading adjacent buffer data",()=>{
  const bytes=writeScreenFrame(header,new Uint8Array([1])),wrapped=new Uint8Array(bytes.length+12);wrapped.set(bytes,6);expect(readScreenFrame(wrapped.subarray(6,6+bytes.length))).toEqual(header);
 });
+it("copies encoded data once into a validated packet without aliasing the source", () => {
+  const source = new Uint8Array([1, 2, 3]);
+  let destination: Uint8Array | undefined, calls = 0;
+  const chunk = { byteLength: source.length, copyTo(target: Uint8Array) { calls++; destination = target; target.set(source); } };
+  const packet = writeScreenFrame(header, chunk);
+  expect(destination!.buffer).toBe(packet.buffer);
+  expect(packet).toEqual(writeScreenFrame(header, source));
+  source.fill(0);
+  expect([...packet.slice(-3)]).toEqual([1, 2, 3]);
+  expect(() => writeScreenFrame(header, { ...chunk, byteLength: SCREEN_PACKET_LIMIT })).toThrow();
+  expect(calls).toBe(1);
+});

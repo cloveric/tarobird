@@ -838,14 +838,13 @@ export function createCaptureCore(env) {
     if (!session.chainStarted && chunk.type !== 'key') { session.outstanding.delete(meta.sequence); session.needKey = true; pump(session); return; }
     session.chainStarted = true;
     if (dropped.length) pump(session);
-    const payload = new Uint8Array(chunk.byteLength); chunk.copyTo(payload);
     const encodeAge = Math.max(0, perf() - meta.capturePerf);
     const wireCaptureMs = Math.abs((now() - meta.captureMs) - encodeAge) > 250 ? Math.round(now() - encodeAge) : meta.captureMs;
     meta.captureMs = wireCaptureMs;
     let bytes;
     try {
       bytes = writeScreenFrame({ key: chunk.type === 'key', codec: session.chosen.codec, sequence: meta.sequence, geometryRevision: meta.geometryRevision,
-        streamGeneration: generation, captureMs: wireCaptureMs, width: session.encode.width, height: session.encode.height }, payload);
+        streamGeneration: generation, captureMs: wireCaptureMs, width: session.encode.width, height: session.encode.height }, chunk);
     } catch (error) { fail(session, 'screen_congested', error); return; }
     if (chunk.type === 'key') session.lastKeyBytes = bytes.byteLength; else session.lastDeltaBytes = bytes.byteLength;
     // Bounded by the flight window; sent strictly in encode order.
