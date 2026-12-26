@@ -16,7 +16,7 @@ use indexmap::IndexMap;
 use tb_engine_api::*;
 use tb_engine_kit::engine_session_restart::{EngineSessionRestarts, RestartProcess, observe_engine_process_exit};
 use tb_engine_kit::engine_timeouts::{ENGINE_DEFAULT_INACTIVITY_TIMEOUT_MS, ENGINE_DEFAULT_TURN_TIMEOUT_MS};
-use tb_engine_kit::opencode_config::opencode_file_rules;
+use tb_engine_kit::opencode_config::{normalize_opencode_env, opencode_file_rules, read_config_text};
 use tb_engine_kit::process_tree::{KillOptions, kill_process_tree};
 use tb_engine_kit::task_input::bind_engine_task;
 use tb_engine_kit::{Env, SpawnFn, spawn_engine_fn};
@@ -259,15 +259,17 @@ impl OpenCodeAcpAdapter {
         for (name, value) in extra_env {
             env.set(name, value);
         }
-        let content = build_opencode_config_content(permission, env.get("OPENCODE_CONFIG_CONTENT"), opencode_file_rules(workspace, &env));
+        normalize_opencode_env(&mut env, tb_engine_kit::env::Platform::current());
+        let files = opencode_file_rules(workspace, &env);
+        let content = parse::checked_config_content(permission, env.get("OPENCODE_CONFIG_CONTENT"), files.rules, files.complete);
         env.set("OPENCODE_CONFIG_CONTENT", content);
         env
     }
 
     fn read_configured_approval_mode_sync(&self) -> ApprovalMode {
         let Some(config_path) = &self.0.config_path else { return resolve_approval_mode_for_engine("opencode", None, false) };
-        let raw = std::fs::read(config_path).ok();
-        match raw.and_then(|raw| tb_js::json::parse(&String::from_utf8_lossy(&raw)).ok()) {
+        let raw = read_config_text(config_path).ok().flatten();
+        match raw.and_then(|raw| tb_js::json::parse(&raw).ok()) {
             Some(config) => resolve_approval_mode_for_engine("opencode", config.prop("approvalMode"), false),
             // Fail closed to normal mode if config cannot be read synchronously.
             None => ApprovalMode::Normal,

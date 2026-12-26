@@ -3,7 +3,9 @@ use tb_js::json::ValueExt;
 use tb_js::string::is_space;
 use tb_js::{Value, json, path};
 
-use crate::env::Env;
+use std::io::{self, Read};
+
+use crate::env::{Env, Platform};
 use crate::opencode_executable::opencode_config_dir;
 
 /// Removes comments, then commas before a closing bracket. A string stays as it
@@ -96,29 +98,125 @@ pub fn opencode_config_rules(config: &Value) -> Vec<Value> {
     rules
 }
 
+const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+
+/// Absence is ordinary. Other failures leave the effective permissions unknown.
+pub fn read_config_text(file: &str) -> io::Result<Option<String>> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "not a bounded regular config file");
+    let check = |meta: std::fs::Metadata| {
+        if !meta.is_file() || meta.len() > MAX_CONFIG_BYTES {
+            return Err(invalid());
+        }
+        Ok(meta.len())
+    };
+    match std::fs::metadata(file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound && std::fs::symlink_metadata(file).is_err_and(|err| err.kind() == io::ErrorKind::NotFound) => {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+        Ok(meta) => {
+            check(meta)?;
+        }
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let handle = options.open(file)?;
+    let len = check(handle.metadata()?)?;
+    let mut text = String::new();
+    handle.take(len + 1).read_to_string(&mut text)?;
+    if text.len() as u64 != len {
+        return Err(invalid());
+    }
+    Ok(Some(text))
+}
+
+/// Canonicalize just the names relevant to this child, including the one
+/// overwritten after reading the inherited permission rules.
+pub fn normalize_opencode_env(env: &mut Env, platform: Platform) {
+    if !platform.is_windows() {
+        return;
+    }
+    for key in ["USERPROFILE", "HOME", "XDG_CONFIG_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT"] {
+        if let Some(value) = env.lookup(key, platform).map(str::to_owned) {
+            env.retain(|name| !name.eq_ignore_ascii_case(key));
+            env.set(key, value);
+        }
+    }
+}
+
+pub struct FileRules {
+    pub rules: Vec<Value>,
+    pub complete: bool,
+}
+
+fn config_home(env: &Env, platform: Platform) -> String {
+    let profile = platform.is_windows().then(|| env.lookup("USERPROFILE", platform)).flatten().filter(|home| !home.is_empty());
+    profile.or_else(|| env.lookup("HOME", platform).filter(|home| !home.is_empty())).map_or_else(path::home, str::to_owned)
+}
+
 /// The rules of the user's and the project's own files, in OpenCode's order:
 /// its configuration folder, `OPENCODE_CONFIG`, every folder from the root down
 /// to the workspace, then each `.opencode` in them.
-pub fn opencode_file_rules(workspace: &str, env: &Env) -> Vec<Value> {
+pub fn opencode_file_rules(workspace: &str, env: &Env) -> FileRules {
     let mut folders = vec![path::resolve(&[workspace])];
     while let Some(parent) = folders.last().map(|folder| path::dirname(folder)).filter(|parent| Some(parent) != folders.last()) {
         folders.push(parent);
     }
     folders.reverse();
     let both = |folder: &str| ["opencode.json", "opencode.jsonc"].map(|name| path::join(&[folder, name]));
-    let home = env.get("HOME").filter(|home| !home.is_empty()).map_or_else(path::home, str::to_owned);
+    let home = config_home(env, Platform::current());
     let mut files = both(&opencode_config_dir(env, &home, Some(workspace))).to_vec();
     files.extend(env.get("OPENCODE_CONFIG").filter(|file| !file.is_empty()).map(|file| path::resolve(&[workspace, file])));
     files.extend(folders.iter().flat_map(|folder| both(folder)));
     files.extend(folders.iter().flat_map(|folder| both(&path::join(&[folder, ".opencode"]))));
-    // A file that is missing, or that OpenCode cannot read either, has none.
-    let read = |file: &String| tb_js::json::parse(&strip_jsonc(&String::from_utf8_lossy(&std::fs::read(file).ok()?))).ok();
-    files.iter().filter_map(read).flat_map(|config| opencode_config_rules(&config)).collect()
+    let mut result = FileRules { rules: Vec::new(), complete: true };
+    for file in files {
+        let config = match read_config_text(&file) {
+            Ok(None) => continue,
+            Ok(Some(text)) => tb_js::json::parse(&strip_jsonc(&text)).ok(),
+            Err(_) => None,
+        };
+        if let Some(config) = config.filter(Value::is_object) {
+            result.rules.extend(opencode_config_rules(&config));
+        } else {
+            result.complete = false;
+        }
+    }
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checks_the_file_type_and_length_and_windows_profile() {
+        let folder = std::env::temp_dir().join(format!("tb-opencode-read-{}", tb_js::hash::uuid()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let root = folder.to_str().unwrap();
+        let file = folder.join("opencode.json");
+        let name = file.to_str().unwrap();
+        assert!(read_config_text(root).is_err());
+        assert_eq!(read_config_text(name).unwrap(), None);
+        std::fs::File::create(&file).unwrap().set_len(MAX_CONFIG_BYTES + 1).unwrap();
+        assert!(read_config_text(name).is_err());
+        let mut env = Env::new();
+        env.set("HOME", "elsewhere");
+        env.set("UserProfile", root);
+        env.set("OpenCode_Config", name);
+        env.set("opencode_config_content", "{}");
+        normalize_opencode_env(&mut env, Platform::Win32);
+        assert_eq!(config_home(&env, Platform::Win32), root);
+        assert_eq!(env.get("OPENCODE_CONFIG"), Some(name));
+        assert_eq!(env.get("OPENCODE_CONFIG_CONTENT"), Some("{}"));
+        assert!(!env.has("opencode_config_content"));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn reads_the_rules_of_the_users_and_the_projects_files_in_opencodes_order() {
@@ -145,7 +243,8 @@ mod tests {
                 env.set(*name, value);
             }
             let rules = opencode_file_rules(&at("project/part"), &env);
-            rules.iter().map(|rule| rule.str_prop("action").unwrap().to_owned()).collect::<Vec<_>>()
+            assert!(!rules.complete);
+            rules.rules.iter().map(|rule| rule.str_prop("action").unwrap().to_owned()).collect::<Vec<_>>()
         };
         let project = ["parent", "workspace", "workspace-c", "parent-folder", "workspace-folder"];
         let all = names(&[("HOME", at("home")), ("OPENCODE_CONFIG", at("own.json"))]);

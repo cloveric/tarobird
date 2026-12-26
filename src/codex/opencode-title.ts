@@ -20,7 +20,7 @@ import type { OpenCodeAcpChildProcess, SpawnOpenCodeAcp } from "./opencode-acp-a
  */
 export const OPENCODE_TITLE_ARGS: readonly string[] = ["serve", "--hostname", "127.0.0.1", "--port", "0"];
 const ROUTE = "/api/experimental/generate/text";
-const LISTENING = /http:\/\/127\.0\.0\.1:(\d{1,5})\b/;
+const LISTENING = /^(?:opencode )?server listening on http:\/\/127\.0\.0\.1:(\d{1,5})\/?$/;
 const STARTUP_TIMEOUT_MS = 10_000;
 /** The route's configuration loads on first use; until then it knows no model. */
 const CATALOG_TIMEOUT_MS = 6_000;
@@ -63,18 +63,30 @@ function parse(text: string): Record<string, unknown> | undefined {
 
 function listeningPort(child: OpenCodeAcpChildProcess, signal: AbortSignal): Promise<number> {
   return new Promise((resolve, reject) => {
-    let output = "";
+    let line = "", skipping = false, found = false;
     const fail = () => reject(new OpenCodeTitleError("failed"));
+    if (signal.aborted) return fail();
     signal.addEventListener("abort", fail, { once: true });
     child.once("error", fail);
     void observeEngineProcessExit(child).then(fail);
     child.stderr?.on("data", () => undefined);
     // Keep reading after the port is known: an unread pipe would block the server.
     child.stdout?.on("data", chunk => {
-      if (output.length > 16_384) return;
-      output += String(chunk);
-      const port = Number(LISTENING.exec(output)?.[1]);
-      if (port > 0 && port <= 65_535 && /[\r\n]/.test(output.slice(LISTENING.exec(output)!.index))) resolve(port);
+      if (found) return;
+      // Bound the unfinished line, not the length of the startup log.
+      for (const char of String(chunk)) {
+        if (char === "\r" || char === "\n") {
+          const port = skipping ? 0 : Number(LISTENING.exec(line.trim())?.[1]);
+          line = "";
+          skipping = false;
+          if (port > 0 && port <= 65_535) {
+            found = true;
+            resolve(port);
+            return;
+          }
+        } else if (line.length < 256) line += char;
+        else skipping = true;
+      }
     });
   });
 }

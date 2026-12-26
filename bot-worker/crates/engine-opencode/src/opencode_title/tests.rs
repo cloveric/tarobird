@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use tb_engine_api::{EngineAdapter, OpenTitleInput, SideMessage, event_sink};
 use tb_engine_kit::child::fake::FakeChild;
 use tb_engine_kit::loopback_json::fake::{Answer, Asked, LoopbackServer};
-use tb_js::AbortController;
+use tb_js::{AbortController, re};
 
 use super::*;
 use crate::opencode_acp_adapter::{OpenCodeAcpAdapter, OpenCodeAcpAdapterOptions};
@@ -267,14 +267,22 @@ fn says_failed_when_the_program_cannot_be_started_or_ends_at_once() {
 fn reads_the_port_only_from_a_complete_line() {
     for (output, port) in [
         ("server listening on http://127.0.0.1:5123\n", Some(5123)),
-        ("warning\nhttp://127.0.0.1:80 ready\r", Some(80)),
+        ("warning\nhttp://127.0.0.1:80 ready\r", None),
+        ("warning: server listening on http://127.0.0.1:8080\n", None),
+        ("opencode server listening on http://127.0.0.1:8080/path\n", None),
+        ("opencode server listening on http://127.0.0.1:70000\nserver listening on http://127.0.0.1:1234\r", Some(1234)),
         ("server listening on http://127.0.0.1:51", None),
         ("http://127.0.0.1:0\n", None),
         ("http://127.0.0.1:70000\n", None),
         ("http://localhost:5123\n", None),
     ] {
-        assert_eq!(printed_port(output), port, "{output}");
+        assert_eq!(ListeningLines::default().push(output.as_bytes()), port, "{output}");
     }
+    let mut lines = ListeningLines::default();
+    assert_eq!(lines.push(&[b'x'; 20_000]), None);
+    assert_eq!(lines.push(b"server listening on http://127.0.0.1:80\nopencode server lis"), None);
+    assert_eq!(lines.push(b"tening on http://127.0.0.1:51"), None);
+    assert_eq!(lines.push(b"23\r\n"), Some(5123));
 }
 
 #[test]

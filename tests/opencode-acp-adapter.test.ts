@@ -1464,6 +1464,14 @@ describe("OpenCode extra project folders", () => {
 });
 
 describe("buildOpenCodeConfigContent", () => {
+  it("avoids permissive overrides if any config could not be read", () => {
+    for (const mode of ["bypass", "normal", "read-only"] as const) {
+      const inherited = JSON.stringify({ theme: "dark", permissions: [{ action: "*", resource: "*", effect: "allow" }] });
+      expect(JSON.parse(buildOpenCodeConfigContent(mode, inherited, [], false))).toEqual({ theme: "dark", permission: "deny" });
+      expect(JSON.parse(buildOpenCodeConfigContent(mode, "{"))).toEqual({ permission: "deny" });
+    }
+  });
+
   it("keeps what the user's files deny in every approval mode", () => {
     const rules = openCodeConfigRules({
       tools: { webfetch: false },

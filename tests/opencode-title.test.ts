@@ -17,7 +17,7 @@ const MISSING: Reply = { status: 400, body: { _tag: "InvalidRequestError", messa
 const LOADING: Reply = { status: 404, body: { _tag: "ModelNotFoundError", message: "Model not found" } };
 const answer = (text: string): Reply => ({ status: 200, body: { data: { text } } });
 
-function server(options: { probe?: Reply; answers?: Reply[]; hang?: boolean; silent?: boolean } = {}) {
+function server(options: { probe?: Reply; answers?: Reply[]; hang?: boolean; silent?: boolean; noisy?: boolean } = {}) {
   const asked: Array<{ path?: string; authorization?: string; body: Record<string, unknown> }> = [];
   const spawned: Array<{ command: string; args: string[]; options: SpawnOptions; child: EventEmitter & { exitCode: number | null } }> = [];
   const answers = [...options.answers ?? [answer('{"title":"Backup drive"}')]];
@@ -34,7 +34,16 @@ function server(options: { probe?: Reply; answers?: Reply[]; hang?: boolean; sil
     });
     child.once("exit", () => { listener.closeAllConnections(); listener.close(); });
     closers.push(() => { listener.closeAllConnections(); listener.close(); });
-    listener.listen(0, "127.0.0.1", () => { if (!options.silent) child.stdout.write(`server listening on http://127.0.0.1:${(listener.address() as AddressInfo).port}\n`); });
+    listener.listen(0, "127.0.0.1", () => {
+      if (options.silent) return;
+      const port = String((listener.address() as AddressInfo).port);
+      if (options.noisy) {
+        child.stdout.write("warning: http://127.0.0.1:0 ready\n" + "x".repeat(20_000));
+        child.stdout.write("server listening on http://127.0.0.1:1\r\nopencode server listen");
+        child.stdout.write("ing on http://127.0.0.1:" + port.slice(0, 2));
+        child.stdout.write(port.slice(2) + "\r\n");
+      } else child.stdout.write(`server listening on http://127.0.0.1:${port}\n`);
+    });
     spawned.push({ command, args, options: spawnOptions, child });
     return child as unknown as OpenCodeAcpChildProcess;
   };
@@ -43,6 +52,14 @@ function server(options: { probe?: Reply; answers?: Reply[]; hang?: boolean; sil
   return { asked, spawned, spawnFn, killProcessTreeFn, open, prompts: () => asked.filter(call => "prompt" in call.body) };
 }
 const never = () => new AbortController().signal;
+
+it("reads a fragmented server line after unrelated URLs and long startup output", async () => {
+  const f = server({ noisy: true });
+  const title = await f.open();
+  expect(f.asked).toHaveLength(1);
+  await title.dispose();
+  expect(f.killProcessTreeFn).toHaveBeenCalledTimes(1);
+});
 
 it("proves the route with an empty request, then asks once with only the text and the model", async () => {
   const f = server(), title = await f.open({ model: "prov/family/model-1" });
