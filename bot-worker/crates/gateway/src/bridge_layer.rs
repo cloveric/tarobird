@@ -119,6 +119,9 @@ impl CoreBridge for BridgeLayer {
     async fn steers_in_flight_sends(&self, chat_id: i64, conversation_key: &str) -> Res<bool> {
         self.inner.steers_in_flight_sends(chat_id, conversation_key).await
     }
+    async fn steer_model_accepts_images(&self, chat_id: i64, conversation_key: &str) -> Res<bool> {
+        self.inner.steer_model_accepts_images(chat_id, conversation_key).await
+    }
     async fn native_input_capability(&self, chat_id: i64, conversation_key: &str) -> Res<Option<NativeInputCapability>> {
         self.inner.native_input_capability(chat_id, conversation_key).await
     }

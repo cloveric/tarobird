@@ -44,6 +44,7 @@ fn answering(answer: impl Fn() -> Res<bool> + 'static) -> Steer {
 
 struct Fake {
     supports: Cell<bool>,
+    vision: Cell<bool>,
     /// Whether the native session can be steered now.
     ready: RefCell<Rc<dyn Fn() -> bool>>,
     native: Cell<Option<NativeInputCapability>>,
@@ -67,6 +68,9 @@ impl CoreBridge for Fake {
     }
     async fn session_steer_ready(&self, _: i64, _: &str) -> Res<bool> {
         Ok(self.ready.borrow()())
+    }
+    async fn steer_model_accepts_images(&self, _: i64, _: &str) -> Res<bool> {
+        Ok(self.vision.get())
     }
     async fn steers_in_flight_sends(&self, _: i64, _: &str) -> Res<bool> {
         Ok(self.native.get().is_some())
@@ -141,6 +145,7 @@ impl Fixture {
         })));
         let bridge = Rc::new(Fake {
             supports: Cell::new(true),
+            vision: Cell::new(false),
             ready: RefCell::new(Rc::new(|| true)),
             native: Cell::new(None),
             during_capability: RefCell::default(),
@@ -174,7 +179,13 @@ impl Fixture {
     fn handler(hub: &Connected, bridge: &Rc<Fake>, runtime: &ServiceRuntime, engine: &str, beside: &Rc<RefCell<Option<Rc<ActiveRun>>>>) -> GatewaySteering {
         let beside = beside.clone();
         let live = Rc::new(move |_: &Rc<ActiveRun>| beside.borrow().clone());
-        GatewaySteering::new(bridge.clone(), runtime.clone(), hub.channel.clone(), hub.state(), Some(engine.into()), live)
+        let layer = tb_gateway::bridge_layer::BridgeLayer {
+            inner: bridge.clone(),
+            handle_authorized_message: Rc::new(|_| panic!("a steer became a turn")),
+            restart_conversation_session: None,
+            allow_access: true,
+        };
+        GatewaySteering::new(Rc::new(layer), runtime.clone(), hub.channel.clone(), hub.state(), Some(engine.into()), live)
     }
 
     /// The handler of a new process on the same state directory.
@@ -1190,7 +1201,20 @@ fn media_steering_admits_a_single_image_once_and_rejects_mixed_or_stale_batches(
         input["targetId"] = json!("wrong");
         assert_eq!(fixture.steer(&input).await["outcome"], "rejected");
         assert_eq!(fixture.steered(), 1);
-        let no_vision = Fixture::running("pi").await;
-        assert!(no_vision.status().await.get("attachmentMode").is_none());
+    })
+}
+
+#[test]
+fn media_steering_uses_the_live_model_through_the_service_bridge() {
+    run(async {
+        for engine in ["pi", "omp"] {
+            let fixture = Fixture::running(engine).await;
+            fixture.bridge.native.set(Some(NATIVE));
+            assert!(fixture.status().await.get("attachmentMode").is_none());
+            fixture.bridge.vision.set(true);
+            assert_eq!(fixture.status().await["attachmentMode"], "images_with_text");
+            fixture.bridge.vision.set(false);
+            assert!(fixture.status().await.get("attachmentMode").is_none());
+        }
     })
 }
