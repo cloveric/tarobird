@@ -807,3 +807,31 @@ fn asks_the_loopback_service_and_survives_broken_answers() {
         assert!(post_loopback_connect(request(LoopbackHost::V4, huge, true)).await.is_none());
     });
 }
+
+#[test]
+fn a_retry_can_be_cancelled_while_the_old_helper_is_closing() {
+    run_paused(async {
+        let fixture = Fixture::unified();
+        let ok = Programs::answering("1.6.4", |args| if args[0] == "login" { signed_in("first@example.test") } else { usage_payload().to_string() });
+        assert_eq!(state(&fixture.refresh(&ok).await).0, "ready");
+        let slow = Programs::new(|child, _| child.on_kill(|_| true));
+        assert_eq!(state(&fixture.passive(&slow).await).1, "timeout");
+        for switched in [false, true] {
+            if switched {
+                *fixture.generation.borrow_mut() = "another".into();
+            }
+            let abort = AbortController::new();
+            let options = QuotaOptions { signal: Some(abort.signal()), timeout_ms: Some(500), ..Default::default() };
+            let retry = Promise::start(read_owned_antigravity_quota(fixture.input(&ok, options)));
+            time::sleep(5).await;
+            abort.abort();
+            let answer = tokio::time::timeout(std::time::Duration::from_millis(20), retry).await.expect("cancel promptly").unwrap();
+            assert_eq!(state(&answer), ("unavailable", "cancelled", 0));
+            assert!(fixture.cache.begin_owned_read().is_none());
+            assert_eq!(ok.calls().len(), 4);
+        }
+        *fixture.generation.borrow_mut() = "process".into();
+        finish(&slow.children.borrow()[0], 0, "", "");
+        assert_eq!(state(&fixture.passive(&ok).await).2, 0, "a restored scope cannot revive the old pools");
+    });
+}

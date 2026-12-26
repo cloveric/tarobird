@@ -527,7 +527,31 @@ async fn read(input: AntigravityQuotaRead) -> Res<QuotaResult> {
     // start two helpers or use the scope captured before a login change.
     let closing = input.memory.closing.borrow().clone();
     if let Some(closing) = closing.filter(|job| !job.is_settled()) {
-        let _ = tokio::time::timeout_at(deadline, closing).await;
+        // A different login may be observed only by a waiting caller. Forget
+        // the old proof immediately, even if this caller then goes away.
+        if input.memory.unified_account.borrow().as_ref().is_some_and(|(revision, _)| *revision != input.scope.revision) {
+            input.cache.invalidate();
+            input.memory.unified_account.take();
+            input.memory.retry_pending.set(false);
+        }
+        if let Err(changed) = input.unchanged() {
+            return Ok(*changed);
+        }
+        let wait = tokio::time::timeout_at(deadline, closing);
+        if let Some(signal) = &input.options.signal {
+            tokio::select! {
+                biased;
+                _ = signal.cancelled() => {
+                    return Ok(match input.unchanged() {
+                        Ok(scope) => input.cache.failure(&scope, "cancelled"),
+                        Err(changed) => *changed,
+                    });
+                }
+                _ = wait => {}
+            }
+        } else {
+            let _ = wait.await;
+        }
         let after = match input.unchanged() {
             Ok(after) => after,
             Err(changed) => return Ok(*changed),

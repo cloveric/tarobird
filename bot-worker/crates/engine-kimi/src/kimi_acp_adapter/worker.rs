@@ -311,9 +311,16 @@ impl Adapter {
             if let Some(relay) = self.hook_relay_runtime.get().filter(|_| existing.hook_relay_active) {
                 let message = "Kimi Hook relay did not settle before reconfiguring the session";
                 with_timeout(HOOK_RELAY_DRAIN_TIMEOUT_MS, message, relay.drain_accepted_events()).await?;
-                let refreshed = self.workers.get(&session_id);
-                if existing.removed.get() || refreshed.is_some_and(|refreshed| !Rc::ptr_eq(&refreshed, &existing)) {
+                abort::check(signal)?;
+                if existing.removed.get() || !self.workers.get(&session_id).is_some_and(|current| Rc::ptr_eq(&current, &existing)) {
                     continue;
+                }
+                if existing.pending_turn.is_some()
+                    || existing.turn_reservations.get() > 0
+                    || self.history_sessions.borrow().contains(&session_id)
+                    || self.session_restart_pending(&session_id).is_some()
+                {
+                    return Err(kimi_prompt_busy(None));
                 }
             }
             let now = now_ms();
@@ -346,11 +353,13 @@ impl Adapter {
                 }
                 return Ok(claim(existing));
             }
-            let resumed_session_id = existing.session_id();
-            self.kill(existing.child.pid());
-            self.remove_worker(&existing);
-            session_id = resumed_session_id.unwrap_or(session_id);
-            break;
+            // The old process holds the native session lock until exit. Use
+            // the same exit fence as a history reload, including on timeout.
+            if self.has_kimi_owned_work(&existing, now) || self.restart_session(&session_id, RestartOptions::default()).await? != RestartOutcome::Closed {
+                return Err(kimi_prompt_busy(None));
+            }
+            abort::check(signal)?;
+            session_id = existing.session_id().unwrap_or(session_id);
         }
 
         if let Some(pending) = self.pending_workers.get(&session_id) {
