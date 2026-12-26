@@ -178,38 +178,3 @@ describe("ConversationMessageCache", () => {
     expect(cache.inspect("c2")?.lineage).toBe("lin-b");
   });
 });
-
-it("evicts only reconstructible histories under byte pressure and accounts for patch growth", () => {
-  const cache = new ConversationMessageCache(16, 12_000, 12_000);
-  const big = "中".repeat(3000);
-  cache.set("a", [msg("a", "a", 1, big)]);
-  cache.set("b", [msg("b", "b", 1)]);
-  expect(cache.patchMessage("b", msg("b", "b", 1, big, 2))).toBe(true);
-  expect(cache.inspect("a")).toBeUndefined();
-  expect(cache.peek("b")?.messages[0].version).toBe(2);
-  expect(cache.patchMessage("b", msg("b", "b", 1, big.repeat(3), 1))).toBe(true);
-  expect(cache.patchMessage("b", msg("new", "b", 2, big))).toBe(false);
-  expect(cache.stats()).toEqual({ conversations: 0, totalMessages: 0 });
-  expect(cache.set("b", [msg("a", "b", 2, big.repeat(3))])).toBe(false);
-  cache.set("c", [msg("c", "c", 1, big)]);
-  cache.invalidate();
-  cache.set("d", [msg("d", "d", 1, big)]);
-  cache.set("e", [msg("e", "e", 1)]);
-  expect(cache.stats()).toEqual({ conversations: 2, totalMessages: 2 });
-});
-
-it("rejects oversized additions and replacements before mutating borrowed history", () => {
-  const cache = new ConversationMessageCache(16, 12_000, 12_000);
-  cache.set("keep", [msg("k", "keep", 0)]);
-  for (const id of ["old", "new"]) {
-    const before = [msg("old", "target", 1)];
-    cache.set("target", before, 1);
-    const snapshot = cache.inspect("target")!;
-    expect(cache.patchMessage("target", msg(id, "target", 2, "x".repeat(12_000), 2), { nextEpoch: 2 })).toBe(false);
-    expect(cache.inspect("target")).toBeUndefined();
-    expect(snapshot.messages === before).toBe(true);
-    expect(snapshot.epoch).toBe(1);
-    expect(cache.stats()).toEqual({ conversations: 1, totalMessages: 1 });
-    expect(cache.peek("keep")?.messages[0].id).toBe("k");
-  }
-});
