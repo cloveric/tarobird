@@ -799,6 +799,9 @@
   transition: transform 0.25s ease-out;
 }
 
+/* Its tick is not covered by the next copy. */
+.workspace-helper-seat[data-ended] { z-index: 1; }
+
 .workspace-helper-body,
 .workspace-helper-picture {
   position: relative;
