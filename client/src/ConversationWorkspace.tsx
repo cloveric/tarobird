@@ -29,6 +29,7 @@ import { conversationFilesPageSchema, type ConversationFile } from "../../src/cl
 import { permissionSettingsSchema, type PermissionSettings } from "../../src/client-protocol/permissions.js";
 import { BOT_COMMS_LIMIT, conversationBotCommsSchema, type BotCommItem, type ConversationBotComms } from "../../src/client-protocol/workspace-comms.js";
 import { isRunActive, nativeRun } from "../../src/client-protocol/run.js";
+import { runToolAction } from "../../src/client-protocol/run-tools.js";
 import { runChangesSummarySchema } from "../../src/client-protocol/run-changes.js";
 import { isAgentBusRecord } from "./agent-bus-record.js";
 import { messageAttention } from "./attention.js";
@@ -40,6 +41,7 @@ import { useConnectionSelection } from "./connection-selection.js";
 import { WorkspaceRailFooter } from "./WorkspaceRailFooter.js";
 import { WorkspaceRunChanges } from "./WorkspaceRunChanges.js";
 import { engineTaskStatus } from "./EngineTasks.js";
+import { HelperCrew, useHelperCrew } from "./HelperCrew.js";
 import {
   buildReplyingEntries,
   createWorkspaceQueueReader,
@@ -166,6 +168,13 @@ type WaitingApprovalItem = {
 };
 
 const BOT_COMMS_READ_MS = 20_000;
+// Helpers come and go inside one reply, so their row is read again while any are at work.
+const HELPERS_READ_MS = 4_000;
+
+async function readTasks(connection: HubConnection, conversationId: string, botId: string, signal: AbortSignal) {
+  // `swarmTasks=1&taskDetails=1`: opt into Swarm and extended workflow/subagent metadata; older Hosts ignore unknown params.
+  return engineTaskSnapshotSchema.parse(await connection.http(`/api/conversations/${encodeURIComponent(conversationId)}/tasks?botId=${encodeURIComponent(botId)}&swarmTasks=1&taskDetails=1`, { signal }));
+}
 
 /** Lightweight hook shared by the header trigger badge and the Workspace panel. */
 export function useConversationBotComms(
@@ -423,11 +432,9 @@ export function ConversationWorkspace({
     if (directBot) {
       if (connState.engineTasksAvailable && directBot.online) {
         setTasksRead("loading");
-        // `swarmTasks=1&taskDetails=1`: opt into Swarm and extended workflow/subagent metadata; older Hosts ignore unknown params.
-        void connection.http(`/api/conversations/${encodeURIComponent(convId)}/tasks?botId=${encodeURIComponent(directBot.id)}&swarmTasks=1&taskDetails=1`, { signal: abort.signal })
-          .then(raw => {
+        void readTasks(connection, convId, directBot.id, abort.signal)
+          .then(snap => {
             if (abort.signal.aborted) return;
-            const snap = engineTaskSnapshotSchema.parse(raw);
             setTasks(snap.tasks);
             setSwarmSnapshot(snap.swarm);
             setTasksRead("ready");
@@ -585,6 +592,37 @@ export function ConversationWorkspace({
   const activeTasks = useMemo(() => tasks.filter(task => task.status === "running"), [tasks]);
   const subagentTasks = useMemo(() => activeTasks.filter(task => task.kind === "subagent" && task.taskKind !== "workflow"), [activeTasks]);
   const otherActiveTasks = useMemo(() => activeTasks.filter(task => task.kind !== "subagent" || task.taskKind === "workflow"), [activeTasks]);
+  // The step in which the current reply asks for a helper; a new one is read at once.
+  const helperStep = useMemo(() => {
+    for (let i = messages.length - 1; i >= Math.max(0, messages.length - 6); i--) {
+      const message = messages[i]!;
+      if (message.conversationId !== conversation.id || message.authorType !== "bot" || message.status !== "streaming") continue;
+      const run = message.blocks.flatMap(block => block.type === "card" ? nativeRun(block) ?? [] : [])[0];
+      return run?.current?.status === "running" && runToolAction(run.current.name) === "delegate" ? `${run.id}:${run.current.seq}` : "";
+    }
+    return "";
+  }, [messages, conversation.id]);
+  const helpersBusy = online && !!directBot?.online && !!connState.engineTasksAvailable && (subagentTasks.length > 0 || !!helperStep);
+  useEffect(() => {
+    if (!helpersBusy || !directBot) return;
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const read = async () => {
+      if (!document.hidden) try {
+        const snap = await readTasks(connection, conversation.id, directBot.id, abort.signal);
+        if (abort.signal.aborted) return;
+        setTasks(snap.tasks); setSwarmSnapshot(snap.swarm); setTasksRead("ready");
+      } catch { /* The last reading stays; the regular refresh reports a Host that does not answer. */ }
+      if (!abort.signal.aborted) timer = setTimeout(read, HELPERS_READ_MS);
+    };
+    timer = setTimeout(read, helperStep ? 600 : HELPERS_READ_MS);
+    return () => { abort.abort(); clearTimeout(timer); };
+  }, [connection, conversation.id, directBot?.id, helpersBusy, helperStep]);
+  const helperIcon = useRef<HTMLSpanElement>(null);
+  const [crew, leaveCrew] = useHelperCrew(`${connection.identity.hubPublicKey}:${conversation.id}`, tasks, subagentTasks, tasksRead === "ready", animatedMotion && !!directBot);
+  // The row waits for its last helper to jump back.
+  const helpersFinishing = !subagentTasks.length && crew.some(member => member.ended === "done");
+  const namedHelpers = helpersFinishing ? tasks.filter(task => crew.some(member => member.id === task.id)) : subagentTasks;
 
   const localMessagesById = useMemo(() => {
     const map = new Map<string, Message>();
@@ -1368,7 +1406,7 @@ export function ConversationWorkspace({
                   )}
                 </span>
               </div>
-              {activeTasks.length > 0 || waitingItems.length > 0 || replyingEntries.length > 0 || swarmSnapshot ? (
+              {activeTasks.length > 0 || helpersFinishing || waitingItems.length > 0 || replyingEntries.length > 0 || swarmSnapshot ? (
                 <div className="workspace-list">
                   {swarmSnapshot && (
                     <div className="workspace-item-row">
@@ -1397,17 +1435,18 @@ export function ConversationWorkspace({
                       </span>
                     </div>
                   ))}
-                  {subagentTasks.length > 0 && (
+                  {(subagentTasks.length > 0 || helpersFinishing) && (
                     <div className="workspace-item-row workspace-helper-row">
-                      <span className="workspace-item-icon"><HelperCountArt /></span>
+                      <span ref={helperIcon} className="workspace-item-icon"><HelperCountArt /></span>
                       <span className="workspace-item-main">
                         <span className="workspace-item-title">
-                          {subagentTasks.length === 1 ? t("请了 1 个帮手") : t("请了 {0} 个帮手", subagentTasks.length)}
+                          {helpersFinishing ? t("帮手已全部完成") : subagentTasks.length === 1 ? t("请了 1 个帮手") : t("请了 {0} 个帮手", subagentTasks.length)}
                         </span>
                         <span className="workspace-item-meta" title={subagentTasks.map(task => task.label || task.id).join(" · ")}>
-                          {subagentTasks.slice(0, 2).map(task => task.label || task.id).join(" · ")}
+                          {namedHelpers.slice(0, 2).map(task => task.label || task.id).join(" · ")}
                         </span>
                       </span>
+                      {crew.length > 0 && directBot && <HelperCrew crew={crew} botId={directBot.id} name={directBot.name} icon={helperIcon} leave={leaveCrew}/>}
                     </div>
                   )}
                   {otherActiveTasks.slice(0, 2).map(task => (

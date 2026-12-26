@@ -779,6 +779,58 @@
   color: var(--accent, var(--blue));
 }
 
+/* Copies of the Bot for its running helpers (HelperCrew.tsx), at the end of the
+   row. Seats are placed by transform, so one leaving slides the others along
+   without a layout pass; the row keeps the height of its two text lines. */
+.workspace-helper-crew {
+  position: relative;
+  flex: none;
+  width: calc(var(--crew) * 16px + 4px);
+  height: 20px;
+  pointer-events: none;
+}
+
+.workspace-helper-seat {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 20px;
+  height: 20px;
+  transition: transform 0.25s ease-out;
+}
+
+.workspace-helper-body,
+.workspace-helper-picture {
+  position: relative;
+  display: block;
+  width: 20px;
+  height: 20px;
+  transform-origin: 50% 90%;
+}
+
+.workspace-helper-seat:not([data-ended]) .workspace-helper-picture {
+  animation: agent-sway 3.2s ease-in-out var(--sway, 0s) infinite var(--agent-loop-play-state, running);
+}
+
+:root[data-agent-avatar-page-hidden] .workspace-helper-picture { animation-play-state: paused !important; }
+
+.workspace-helper-tick {
+  position: absolute;
+  right: -3px;
+  bottom: -2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--bg);
+  animation: agent-pop 0.4s cubic-bezier(0.3, 1.7, 0.55, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-helper-seat { transition: none; }
+  .workspace-helper-seat:not([data-ended]) .workspace-helper-picture,
+  .workspace-helper-tick { animation: none; }
+}
+
 .workspace-item-main {
   flex: 1;
   min-width: 0;

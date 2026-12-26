@@ -180,7 +180,7 @@ test("a slow read says it is reading, and a failed one says so with a retry butt
   } finally { await done(); }
 });
 
-test("overview: a message being handled is not in line, subagents show helper count without avatars, hidden tasks are counted, sizes match, a group names the rest", async ({ browser }) => {
+test("overview: a message being handled is not in line, subagents show a helper count with one copy of the Bot each, hidden tasks are counted, sizes match, a group names the rest", async ({ browser }) => {
   const { page, f, open, done } = await ready(browser, "zh", 1440, async (page, f) => {
     await page.route(`**/api/conversations/${f.ids.main}/tasks*`, route => route.fulfill({ contentType: "application/json", body: JSON.stringify({ supported: true, tasks: [
       ...[1, 2, 3].map(n => ({ id: `t${n}`, label: `后台任务 ${n}`, kind: "shell", mode: "background", status: "running", canStop: false, updatedAt: Date.now() })),
@@ -196,9 +196,9 @@ test("overview: a message being handled is not in line, subagents show helper co
     await expect(live.locator(".workspace-replying-row .workspace-item-meta")).toContainText(["正在回复 · Architect"]);
     await expect(live.locator(".workspace-queue-row")).toHaveCount(0);
     await expect(live).not.toContainText("队列第");
-    // Subagents appear as a plain-language helper count with NO avatars.
+    // Subagents appear as a plain-language helper count; the copies of the Bot beside it are decoration.
     await expect(live.locator(".workspace-helper-row")).toContainText("请了 2 个帮手");
-    await expect(live.locator(".workspace-helper-row .profile-avatar")).toHaveCount(0);
+    await expect(live.locator(".workspace-helper-row .workspace-helper-crew[aria-hidden=true] .profile-avatar")).toHaveCount(2);
     await expect(live.locator(".workspace-more-hint")).toHaveText("还有 1 个后台任务");
     // Grouped sections: one rounded container per list, rows split by hairlines, no card border per row.
     const grouped = await live.locator(".workspace-list").first().evaluate(list => {

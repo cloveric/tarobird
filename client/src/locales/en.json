@@ -6984,6 +6984,7 @@
   "已做 {0}": "{0} elapsed",
   "请了 1 个帮手": "1 helper working",
   "请了 {0} 个帮手": "{0} helpers working",
+  "帮手已全部完成": "All helpers finished",
   "正在运行命令": "Running a command",
   "后台小任务": "Background task",
   "当你的 Bot 请别的 Bot 帮忙（甚至在另一台电脑上），它们谁找谁、进展到哪一步、回说了什么，都会用头像连线展示在这里。": "When your Bot asks another Bot for help (even on another computer), their avatars, progress, and latest reply show up here.",
