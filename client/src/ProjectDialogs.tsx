@@ -2,6 +2,7 @@ import { LoaderCircle, Search } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { isProject, PROJECT_ITEMS_LIMIT, PROJECTS_LIMIT, sameRepository, type ProjectRepositories, type ProjectRepository } from "../../src/client-protocol/projects.js";
 import { formatRowTime } from "./conversation-inbox.js";
+import type { ProjectConversationBindings } from "./ProjectConversationMenu.js";
 import { ProjectGitHub } from "./ProjectGitHub.js";
 import { CreationDialog } from "./CreationDialog.js";
 import { HubHttpError } from "./http-error.js";
@@ -133,7 +134,7 @@ export function RepositoryDialog({ hosts, project, close, added, phone = false }
 }
 
 /** Add conversations, groups and Teamwork that exist already, from any Host. */
-export function AddToProjectDialog({ project, candidates, kind, picture, close }: { project: ProjectView; candidates: readonly ProjectEntry[]; kind: (entry: ProjectEntry) => string | undefined; picture: (entry: ProjectEntry) => ReactNode; close: () => void }) {
+export function AddToProjectDialog({ bind, project, candidates, kind, picture, close }: { bind: ProjectConversationBindings; project: ProjectView; candidates: readonly ProjectEntry[]; kind: (entry: ProjectEntry) => string | undefined; picture: (entry: ProjectEntry) => ReactNode; close: () => void }) {
   const locale = useLocale();
   const [query, setQuery] = useState(""), [chosen, setChosen] = useState<ReadonlySet<string>>(new Set()), search = useRef<HTMLInputElement>(null);
   const inside = new Set(project.entries.map(entry => entry.key)), words = query.trim().toLocaleLowerCase();
@@ -153,7 +154,7 @@ export function AddToProjectDialog({ project, candidates, kind, picture, close }
   return <CreationDialog className="project-dialog" title={t("加入「{0}」", project.name)} closeLabel={t("取消")} showHost={false} close={close} initialFocus={search}>
     <div className="project-dialog-search"><div className="search-box"><Search size={16}/><input ref={search} aria-label={t("查找对话、群组或 TeamWork")} placeholder={t("查找对话、群组或 TeamWork…")} maxLength={256} value={query} onChange={event => setQuery(event.target.value)}/></div></div>
     <div className="project-dialog-list">
-      {listed.length > 0 ? <ul className="project-add-list">{listed.slice(0, ROWS).map(entry => <li key={entry.key}><label data-item={entry.key}><input type="checkbox" checked={chosen.has(entry.key)} onChange={() => toggle(entry.key)}/>
+      {listed.length > 0 ? <ul className="project-add-list">{listed.slice(0, ROWS).map(entry => <li key={entry.key}><label data-item={entry.key} {...bind(entry)}><input type="checkbox" checked={chosen.has(entry.key)} onChange={() => toggle(entry.key)}/>
         {picture(entry)}<strong>{entry.title}</strong>{kind(entry) && <em>{kind(entry)}</em>}<span>{entry.hostName}</span><time>{formatRowTime(entry.at, locale)}</time></label></li>)}</ul>
         : <p className="project-dialog-note">{others.length ? t("没有找到，换个关键词试试。") : t("没有可以加入的对话。")}</p>}
       {listed.length > ROWS && <p className="project-dialog-note">{t("只列出前 {0} 个，请用搜索缩小范围。", ROWS)}</p>}

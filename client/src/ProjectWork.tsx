@@ -1,6 +1,7 @@
 import { ArrowUpRight, CircleDot, GitPullRequest, LoaderCircle, MessageSquarePlus } from "lucide-react";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { AvatarProvider, ConversationAvatar } from "./Avatar.js";
+import type { ProjectConversationBindings } from "./ProjectConversationMenu.js";
 import { ProjectGitHub } from "./ProjectGitHub.js";
 import { DesktopMenu, DesktopMenuPortalContext } from "./DesktopMenu.js";
 import { getLocale, t } from "./i18n.js";
@@ -22,8 +23,8 @@ export function RowPulls({ pulls }: { pulls: readonly PullRow[] }) {
 
 /** What is open on GitHub in the project's repositories, below its conversations. Handing over
  * puts the request in the message box of the chosen conversation; the person sends it. */
-export function ProjectWork({ project, work, snapshot, loading, retry, picture, hostLabel, open, start }: {
-  project: ProjectView; work: OpenWork; snapshot: WorkSnapshot; loading: boolean; retry: () => void;
+export function ProjectWork({ bind, project, work, snapshot, loading, retry, picture, hostLabel, open, start }: {
+  bind: ProjectConversationBindings; project: ProjectView; work: OpenWork; snapshot: WorkSnapshot; loading: boolean; retry: () => void;
   picture: (entry: ProjectEntry) => ReactNode; hostLabel: (entry: ProjectEntry) => string;
   open: (hostId: string, conversationId: string, draft?: string) => void; start: (draft: string) => void;
 }) {
@@ -39,7 +40,7 @@ export function ProjectWork({ project, work, snapshot, loading, retry, picture, 
       <button ref={expanded ? trigger : undefined} type="button" className="project-work-action" aria-label={`${label} #${row.number}`} aria-expanded={expanded} aria-controls={expanded ? id : undefined} onClick={event => { trigger.current = event.currentTarget; setMenu(expanded ? undefined : key); }}>{label}</button>
       {expanded && <DesktopMenuPortalContext.Provider value><DesktopMenu id={id} className="project-assign" label={t("交给项目里的对话")} open close={() => setMenu(undefined)} trigger={trigger} placement="down-end" restoreFocusOnSelect={false}>
         {people.length > 0 && <><p className="desktop-menu-heading">{t("交给项目里的对话")}</p>
-          {people.map(entry => <button key={entry.key} type="button" data-item={entry.key} onClick={() => open(entry.hostId, entry.item.id, draft)}>{picture(entry)}<span className="desktop-menu-label">{entry.title}</span><span className="desktop-menu-value">{hostLabel(entry)}</span></button>)}<hr/></>}
+          {people.map(entry => <button key={entry.key} type="button" data-item={entry.key} {...bind(entry, () => { setMenu(undefined); return trigger.current; })} onClick={() => open(entry.hostId, entry.item.id, draft)}>{picture(entry)}<span className="desktop-menu-label">{entry.title}</span><span className="desktop-menu-value">{hostLabel(entry)}</span></button>)}<hr/></>}
         <button type="button" onClick={() => start(draft)}><MessageSquarePlus size={16} aria-hidden="true"/><span className="desktop-menu-label">{t("新开对话…")}</span><span className="desktop-menu-value">{t("选主机和 Bot")}</span></button>
       </DesktopMenu></DesktopMenuPortalContext.Provider>}
     </>;
@@ -47,14 +48,14 @@ export function ProjectWork({ project, work, snapshot, loading, retry, picture, 
   const line = (row: WorkRow, icon: ReactNode, state: ReactNode, action: ReactNode) => <li key={row.key} data-work={`${row.repository}#${row.number}`}>
     {icon}<span className="project-work-number" data-repository={several || undefined}>{several && <small>{row.repository.split("/")[1]}</small>}#{row.number}</span>
     <a className="project-work-title" href={row.url} target="_blank" rel="noopener noreferrer" title={row.title}>{row.title}</a>
-    {row.owner ? <button type="button" className="project-work-owner" title={row.owner.title} onClick={() => open(row.owner!.host.id, row.owner!.id)}><OwnerPicture owner={row.owner}/><span>{row.owner.title}</span></button> : <span/>}
+    {row.owner ? <button type="button" className="project-work-owner" {...bind(row.owner)} title={row.owner.title} onClick={() => open(row.owner!.host.id, row.owner!.id)}><OwnerPicture owner={row.owner}/><span>{row.owner.title}</span></button> : <span/>}
     {state}<span className="project-work-end">{action}</span></li>;
   const pull = (row: PullRow) => {
     const draft = `${t("这个 PR 和目标分支有冲突，请解决：{0}", row.title)}\n${row.url}`;
     return line(row, <GitPullRequest size={15} aria-hidden="true"/>,
       <span className="project-work-state" data-state={row.state} title={row.state === "blocked" ? t("还没满足仓库的合并要求，例如审阅或检查。") : undefined}><i aria-hidden="true"/>{pullLabel(row.state)}</span>,
       row.state !== "conflict" ? <a className="project-work-link" href={row.url} target="_blank" rel="noopener noreferrer" aria-label={t("在 GitHub 打开 #{0}", row.number)} title={t("在 GitHub 打开 #{0}", row.number)}><ArrowUpRight size={16} aria-hidden="true"/></a>
-        : row.owner?.host.connection.state.status === "online" ? <button type="button" className="project-work-action" aria-label={`${t("让它处理")} #${row.number}`} onClick={() => open(row.owner!.host.id, row.owner!.id, draft)}>{t("让它处理")}</button>
+        : row.owner?.host.connection.state.status === "online" ? <button type="button" className="project-work-action" {...bind(row.owner)} aria-label={`${t("让它处理")} #${row.number}`} onClick={() => open(row.owner!.host.id, row.owner!.id, draft)}>{t("让它处理")}</button>
           : handOver(row, draft, t("指派")));
   };
   const issue = (row: WorkRow) => line(row, <CircleDot size={15} aria-hidden="true"/>, null, handOver(row, `${t("请处理这个 Issue：{0}", row.title)}\n${row.url}`, t("指派")));

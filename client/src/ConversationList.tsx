@@ -26,10 +26,11 @@ import { createPortal } from "react-dom";
 import { t, useLocale } from "./i18n.js";
 import { ReferencePreview, useBotLabels } from "./BotReferences.js";
 import { conversationPreview, conversationActivityPreview } from "./conversation-preview.js";
-import { Camera, ListChecks, Check, ChevronDown, ChevronRight, FolderInput, Hash, Plus, Pencil, PanelLeftOpen, PanelLeftClose, Settings, MessageSquare, MessageSquarePlus, Plug, Activity, Pin, PinOff, Sparkles, Trash2, UsersRound } from "lucide-react";
+import { Camera, ListChecks, Check, ChevronDown, ChevronRight, FolderInput, Hash, Plus, Settings, MessageSquare, MessageSquarePlus, Plug, Activity, Pin, PinOff, Sparkles, Trash2, UsersRound } from "lucide-react";
 import type { Conversation } from "../../src/client-protocol/index.js";
 import type { Bot, HubConnection } from "./connection.js";
 import type { ConversationActivity, SidebarLayout } from "./storage.js";
+import { canEditConversation, ConversationRailItem, ConversationRenameItem } from "./ConversationMenuItems.js";
 import { DesktopMenu } from "./DesktopMenu.js";
 import { DesktopConversationShortcutsContext } from "./desktop-conversation-shortcuts.js";
 import { titleGenerationError, titleGenerationUnsupported, titleGenerationUnsupportedNote } from "./title-generation.js";
@@ -164,12 +165,11 @@ const ConversationListView = memo(function ConversationList({ connection, hostId
   };
   const menuTargetRaw = menu ? conversationsById.get(menu.conversation.id) : undefined;
   const menuTarget = isLiveConversation(menuTargetRaw, conversationsById) ? menuTargetRaw : undefined;
-  const railPinState = menuTarget && !selection ? shortcuts?.pinState(connection, menuTarget.id) : undefined;
   const menuBots = useMemo(
     () => resolveConversationSettingsBots(menuTarget, botsById, labels),
     [menuTarget, botsById, labels],
   );
-  const canEdit = (conversation: Conversation) => state.status === "online" && state.user?.id === conversation.ownerId;
+  const canEdit = (conversation: Conversation) => canEditConversation(state, conversation);
   const titleEligible = (conversation: Conversation) => state.titleRegenerationAvailable && !state.readOnly && !state.closed
     && state.user?.role === "owner" && state.user.id === conversation.ownerId
     && conversation.type === "direct" && !conversation.parentId && !conversation.hidden && !conversation.ticket
@@ -423,15 +423,12 @@ const ConversationListView = memo(function ConversationList({ connection, hostId
         <hr/>
       </>}
       {bulk && <button type="button" role="menuitem" onClick={() => { bulk.begin(connection, menuTarget, trigger.current); setMenu(undefined); }}><ListChecks size={16}/>{t("多选")}</button>}
-      {railPinState !== undefined && <button type="button" role="menuitem" onClick={() => {
-        setActionError("");
-        void shortcuts?.setPinned(connection, menuTarget.id, !railPinState).catch(() => setActionError(t("无法保存固定对话，请重试。")));
-      }}>{railPinState ? <PanelLeftClose size={16}/> : <PanelLeftOpen size={16}/>}<span>{railPinState ? t("取消固定") : t("固定到侧边栏")}</span></button>}
+      {!selection && <ConversationRailItem connection={connection} id={menuTarget.id} report={setActionError}/>}
       <button type="button" role="menuitem" disabled={pinBusy} onClick={() => { void pin(menuTarget.id, !globalPins.includes(menuTarget.id), "global"); }}>{globalPins.includes(menuTarget.id) ? <PinOff size={16}/> : <Pin size={16}/>}<span>{globalPins.includes(menuTarget.id) ? t("取消全局置顶") : t("全局置顶")}</span></button>
       <button type="button" role="menuitem" disabled={pinBusy} onClick={() => { void pin(menuTarget.id, !pins.includes(menuTarget.id)); }}>{pins.includes(menuTarget.id) ? <PinOff size={16}/> : <Pin size={16}/>}<span>{pins.includes(menuTarget.id) ? t("取消分组置顶") : t("分组置顶")}</span></button>
       {!menuTarget.parentId && <button type="button" role="menuitem" disabled={state.status !== "online" || !state.foldersAvailable} onClick={() => setMoving(menuTarget.id)}><FolderInput size={16}/>{t("移至分组")}</button>}
       {layout === "conversations" && !menuTarget.parentId && <button type="button" role="menuitem" disabled={!canEditConversationAvatar(state, menuTarget)} title={menuTarget.type === "direct" && !state.conversationAvatarsAvailable ? t("升级此主机后即可设置对话头像") : undefined} onClick={() => setEditingAvatar(menuTarget.id)}><Camera size={16}/>{t("设置{0}", menuTarget.type === "group" ? t("群头像") : t("对话头像"))}</button>}
-      <button type="button" role="menuitem" disabled={!canEdit(menuTarget)} onClick={() => setRenaming(menuTarget)}><Pencil size={16} aria-hidden="true"/>{isGroup(menuTarget) ? t("重命名群组") : t("重命名")}<kbd>F2</kbd></button>
+      <ConversationRenameItem conversation={menuTarget} editable={canEdit(menuTarget)} rename={() => setRenaming(menuTarget)}/>
       {titleEligible(menuTarget) && (() => {
         const block = canEdit(menuTarget) && titleBlock(menuTarget), note = `${prefix}_title_generation_note`;
         // Shown but not offered when this Bot cannot write one. The reason sits

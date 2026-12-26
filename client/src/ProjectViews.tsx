@@ -11,6 +11,7 @@ import { GithubIcon } from "./GithubIcon.js";
 import { getLocale, t, useLocale } from "./i18n.js";
 import { useLocalDay } from "./local-day.js";
 import { AddToProjectDialog, RepositoryDialog } from "./ProjectDialogs.js";
+import { useProjectConversationMenu } from "./ProjectConversationMenu.js";
 import { ProjectWork, RowPulls } from "./ProjectWork.js";
 import { useProjectWork } from "./project-work.js";
 import { addToProject, buildProjects, filterProjects, openWork, projectCandidates, projectFilterTotals, projectSections, takeFromProject, type ProjectEntry, type ProjectHost, type ProjectView, type ProjectWorkflow, type PullRow } from "./project-model.js";
@@ -155,6 +156,7 @@ export function ProjectSidebar({ control }: { control: ProjectsControl }) {
   useLocale();
   const { open, query, filter, inactive } = useSyncExternalStore(subscribeView, readView, readView);
   const { projects } = useProjects(control);
+  const conversations = useProjectConversationMenu(control.hosts);
   const [picking, setPicking] = useState(false);
   const [expandedMatches, setExpandedMatches] = useState<string[]>([]);
   const narrowed = !!filter || !!query.trim();
@@ -174,7 +176,7 @@ export function ProjectSidebar({ control }: { control: ProjectsControl }) {
         </button>
       </div>
       {unfolded && shown.length > 0 && <ul className="project-group-items">{shown.map(entry => <li key={entry.key} data-host-id={entry.hostId}>
-        <button type="button" className="project-item" data-item={entry.key} data-conversation-id={entry.kind === "teamwork" ? undefined : entry.item.id} aria-current={isCurrent(control, entry) ? "page" : undefined} onClick={() => openEntry(control, entry, filter)}>
+        <button type="button" className="project-item" {...conversations.bind(entry)} data-item={entry.key} data-conversation-id={entry.kind === "teamwork" ? undefined : entry.item.id} aria-current={isCurrent(control, entry) ? "page" : undefined} onClick={() => openEntry(control, entry, filter)}>
           <EntryPicture entry={entry} hosts={control.hosts} size={28}/>
           <span className="project-item-copy"><span>{entry.title}</span><small>{[kindLabel(entry), several ? hostLabel(entry) : entry.kind === "direct" ? entry.row?.botNames.join("、") : undefined].filter(Boolean).join(" · ")}</small></span>
           <StateMark state={entry.state}/>{entry.state !== "idle" && <span className="screen-reader-only">{stateLabel(entry.state)}</span>}
@@ -199,6 +201,7 @@ export function ProjectSidebar({ control }: { control: ProjectsControl }) {
       {!listed.length && <p className="empty-sidebar">{projects.length ? t("没有符合的项目或对话") : t("还没有项目")}</p>}
       {!projects.length && <button type="button" className="project-first" onClick={() => setPicking(true)}>{t("选择仓库")}</button>}
     </nav></div>
+    {conversations.overlay}
     {picking && <RepositoryDialog hosts={control.allHosts} close={() => setPicking(false)} added={ids => { setPicking(false); changeView({ query: "", filter: undefined }); unfold(...ids); if (ids[0]) control.showPage(ids[0]); }}/>}
   </>;
 }
@@ -210,6 +213,7 @@ export function ProjectPage({ control, sidebarToggle }: { control: ProjectsContr
   const locale = useLocale();
   useLocalDay();
   const { projects, candidates } = useProjects(control);
+  const conversations = useProjectConversationMenu(control.allHosts);
   const [tab, setTab] = useState<typeof TABS[number]>("all");
   const [menu, setMenu] = useState<"new" | "project" | string>();
   const [dialog, setDialog] = useState<"pick" | "repositories" | "add" | "rename" | "remove">();
@@ -272,7 +276,7 @@ export function ProjectPage({ control, sidebarToggle }: { control: ProjectsContr
     {exclusionLimit && <div className="project-dialog-note" role="alert">{t("排除项已达 {0} 项，未能移出。重新加入一项后可再试。", PROJECT_ITEMS_LIMIT)} <button type="button" onClick={() => setExclusionLimit(false)}>{t("关闭")}</button></div>}
     <div className="project-tabs" role="group" aria-label={t("显示")}>{TABS.map(kind => <button key={kind} type="button" aria-pressed={tab === kind} onClick={() => setTab(kind)}>{kind === "all" ? t("全部") : kind === "direct" ? t("对话") : kind === "group" ? t("群组") : "TeamWork"}<span>{count(kind)}</span></button>)}</div>
     {rows.length > 0 ? <ul className="project-rows" data-pulls={rows.some(entry => pullsOf.has(entry.key)) || undefined}>{rows.map(entry => <li key={entry.key} data-item={entry.key} data-state={entry.state}>
-      <button type="button" className="project-row" onClick={() => openEntry(control, entry)}>
+      <button type="button" className="project-row" {...conversations.bind(entry)} onClick={() => openEntry(control, entry)}>
         <EntryPicture entry={entry} hosts={control.hosts} size={36}/>
         <span className="project-row-copy"><span className="project-row-title"><strong>{entry.title}</strong>{kindLabel(entry) && <em>{kindLabel(entry)}</em>}</span>{entry.teamwork ? <WorkflowSteps teamwork={entry.teamwork}/> : <small>{entry.row!.preview || entry.row!.botNames.join("、")}</small>}</span>
         <RowPulls pulls={pullsOf.get(entry.key) ?? []}/>
@@ -284,10 +288,11 @@ export function ProjectPage({ control, sidebarToggle }: { control: ProjectsContr
       {chosen?.key === entry.key && <DesktopMenu id={`${id}-row`} label={t("「{0}」的选项", entry.title)} open close={close} trigger={rowTrigger} placement="down-end"><button type="button" onClick={() => remove(entry.item)}><X size={16} aria-hidden="true"/>{t("移出项目")}</button></DesktopMenu>}
     </li>)}{rows.length < matching.length && <li className="project-rows-more"><button type="button" onClick={() => setAllRows(true)}>{t("查看全部 {0} 个", matching.length)}</button></li>}</ul> : <div className="project-empty"><p>{tab === "all" ? t("还没有内容。在这些仓库的文件夹里工作的对话会自动出现，也可以加入已有的。") : t("这里还没有内容。")}</p>
       <button type="button" onClick={() => setDialog("add")}>{t("加入已有的…")}</button></div>}
-    {withWork && <ProjectWork key={project.id} project={project} work={work} snapshot={github.snapshot} loading={github.loading} retry={github.retry}
+    {conversations.overlay}
+    {withWork && <ProjectWork bind={conversations.bind} key={project.id} project={project} work={work} snapshot={github.snapshot} loading={github.loading} retry={github.retry}
       picture={entry => <EntryPicture entry={entry} hosts={control.hosts} size={24}/>} hostLabel={hostLabel} open={control.openConversation} start={draft => control.create("direct", project.id, draft)}/>}
     {dialog === "repositories" && <RepositoryDialog hosts={control.allHosts} project={project} close={() => setDialog(undefined)} added={() => setDialog(undefined)}/>}
-    {dialog === "add" && <AddToProjectDialog project={project} candidates={candidates} kind={kindLabel} picture={entry => <EntryPicture entry={entry} hosts={control.hosts} size={28}/>} close={() => setDialog(undefined)}/>}
+    {dialog === "add" && <AddToProjectDialog bind={conversations.bind} project={project} candidates={candidates} kind={kindLabel} picture={entry => <EntryPicture entry={entry} hosts={control.hosts} size={28}/>} close={() => setDialog(undefined)}/>}
     {dialog === "rename" && <RenameDialog project={project} close={() => setDialog(undefined)}/>}
     {dialog === "remove" && <CreationDialog title={t("移除项目「{0}」？", project.name)} closeLabel={t("取消")} showHost={false} close={() => setDialog(undefined)}><p>{t("只移除这个分组。对话、群组、TeamWork 和 GitHub 上的仓库都不受影响。")}</p>
       <div className="project-dialog-actions"><button type="button" onClick={() => setDialog(undefined)}>{t("取消")}</button><button type="button" className="danger" onClick={() => { removeProject(project.id); setDialog(undefined); control.showPage(undefined); }}>{t("移除项目")}</button></div></CreationDialog>}
