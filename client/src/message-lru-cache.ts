@@ -205,14 +205,15 @@ export class ConversationMessageCache {
         }
         next.splice(insertAt, 0, message);
       }
-      this.totalMessages += 1;
     }
     const delta = valueBytes(message) - (index === -1 ? 0 : valueBytes(prev[index]));
     const bytes = this.sizes.get(conversationId)! + delta;
+    // A rejected patch must not mutate an entry retained by a reader.
+    if (bytes > this.maxBytes) { this.invalidate(conversationId); return false; }
+    if (index === -1) this.totalMessages++;
     this.totalBytes += delta;
     this.sizes.set(conversationId, bytes);
     existing.messages = next;
-    if (bytes > this.maxBytes) { this.invalidate(conversationId); return false; }
     if (options?.nextEpoch !== undefined) existing.epoch = options.nextEpoch;
     if (options?.revision !== undefined) existing.revision = options.revision;
     if (options?.lineage !== undefined) existing.lineage = options.lineage;

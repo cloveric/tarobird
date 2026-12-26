@@ -197,3 +197,19 @@ it("evicts only reconstructible histories under byte pressure and accounts for p
   cache.set("e", [msg("e", "e", 1)]);
   expect(cache.stats()).toEqual({ conversations: 2, totalMessages: 2 });
 });
+
+it("rejects oversized additions and replacements before mutating borrowed history", () => {
+  const cache = new ConversationMessageCache(16, 12_000, 12_000);
+  cache.set("keep", [msg("k", "keep", 0)]);
+  for (const id of ["old", "new"]) {
+    const before = [msg("old", "target", 1)];
+    cache.set("target", before, 1);
+    const snapshot = cache.inspect("target")!;
+    expect(cache.patchMessage("target", msg(id, "target", 2, "x".repeat(12_000), 2), { nextEpoch: 2 })).toBe(false);
+    expect(cache.inspect("target")).toBeUndefined();
+    expect(snapshot.messages === before).toBe(true);
+    expect(snapshot.epoch).toBe(1);
+    expect(cache.stats()).toEqual({ conversations: 1, totalMessages: 1 });
+    expect(cache.peek("keep")?.messages[0].id).toBe("k");
+  }
+});
