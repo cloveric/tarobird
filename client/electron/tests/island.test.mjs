@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DesktopIsland, ISLAND_COMMAND, islandAsset, islandPlace } from '../island.mjs';
 import { ISLAND_CSP, ISLAND_FROM_PAGE, ISLAND_TO_PAGE } from '../island-contract.mjs';
-import { applySettled, cardFor, FRESH_MS, listLayout, openView, orderRows, pillSummary, restView, rowKey, rowSignature, SETTLED_MS } from '../island-model.mjs';
+import { applySettled, cardFor, FRESH_MS, listLayout, openView, orderRows, pillSummary, quotaCountdown, restView, rowKey, rowSignature, SETTLED_MS } from '../island-model.mjs';
 import { validateViewRequest } from '../contract.mjs';
 
 const hostId = `hub_${'a'.repeat(64)}`, registrationId = '00000000-0000-4000-8000-000000000001';
@@ -143,6 +143,7 @@ test('the window never takes focus, stays click-through, and gives the keyboard 
   w.page({ type: 'hit', on: true }); assert.equal(w.through, false); w.page({ type: 'hit', on: false }); assert.equal(w.through, true);
   w.page({ type: 'typing', on: true }); w.page({ type: 'typing', on: false }); assert.deepEqual(w.log, [['focusable', true], ['focus'], ['blur'], ['focusable', false]]);
   f.powerMonitor.emit('lock-screen'); assert.equal(w.shown, false); await f.update([approval()]); assert.equal(w.shown, false, 'nothing shows on a locked screen');
+  f.powerMonitor.emit('resume'); assert.equal(w.sent.at(-1).type, 'clock'); assert.equal(w.shown, false);
   f.powerMonitor.emit('unlock-screen'); assert.equal(w.shown, true); const seq = () => w.sent.findLast(item => item.type === 'state').seq, old = seq();
   await f.update([]); await f.update([row('c1')]); w.page({ type: 'idle', seq: old }); w.page({ type: 'idle', seq: old + 1 }); assert.equal(w.shown, true, 'rows outrank a late idle report');
   await f.update([]); w.page({ type: 'idle', seq: seq() }); assert.equal(w.shown, false);
@@ -225,4 +226,19 @@ test('a decision covers one request for a short time and never the next one', ()
 test('a long list says how many conversations it leaves out', () => {
   const layout = listLayout(Array.from({ length: 20 }, (_, i) => row(`c${i}`)), 2, 3), shown = layout.groups.flatMap(group => group.rows).length;
   assert.ok(shown >= 5 && shown < 20); assert.equal(layout.more, 20 - shown + 3);
+});
+
+test('the open island counts down from the deadline and never guesses a new period', () => {
+  const labels = { resetDay: 'one day', resetDays: '{0}d', resetHours: '{0}h', resetMinutes: '{0}m' };
+  const reset = 1_800_000_000_000, minute = 60_000, hour = 60 * minute;
+  const left = ms => quotaCountdown(reset, reset - ms, labels);
+  assert.equal(left(48 * hour), '2d');
+  assert.equal(left(24 * hour), 'one day');
+  assert.equal(left(18 * hour), '18h');
+  assert.equal(left(hour), '1h');
+  assert.equal(left(45 * minute), '45m');
+  assert.equal(left(1), '1m');
+  assert.equal(left(0), '');
+  assert.equal(left(-minute), '');
+  assert.equal(quotaCountdown(NaN, reset, labels), '');
 });

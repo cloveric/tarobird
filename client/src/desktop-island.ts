@@ -26,7 +26,7 @@ export type IslandRow = {
   hostId: string; registrationId: string; conversationId: string; title: string; botName: string; hostName: string;
   state: IslandState; since: number; avatar: string; text: string; detail?: string; requestId?: string; allow?: boolean; deny?: boolean; reply?: boolean;
 };
-export type IslandQuota = { name: string; label: string; left: number; resetsAt: number; emptyAt: number | null; note: string };
+export type IslandQuota = { name: string; left: number; resetsAt: number; emptyAt: number | null; note: string };
 export type IslandPicture = { src: string; foot: number; round: boolean; eyes?: [FaceEye, FaceEye]; ink?: string };
 export type IslandAction = { id: string; act: "allow" | "deny" | "reply" | "read"; hostId: string; registrationId: string; conversationId: string; requestId?: string; text?: string };
 export type IslandInput = { entries: readonly ConnectedHost[]; directories: Readonly<Record<string, TrayDirectory>>; localHostKey: string; ready: boolean; motion: boolean };
@@ -210,16 +210,16 @@ export function islandQuotas(readings: readonly { engine: string; name: string; 
     const tight = windows.filter(item => item.emptyAt !== null && item.emptyAt < item.resetsAt).sort((a, b) => a.emptyAt! - b.emptyAt!)[0];
     const chosen = tight ?? windows.sort((a, b) => b.period - a.period)[0];
     if (!chosen) continue;
-    const { period, resetsAt, emptyAt, window } = chosen, days = period / (24 * HOUR), hours = period / HOUR;
-    const note = window.left <= 0 ? t("已用完，{0} 重置", moment(resetsAt, now)) : tight ? t("约 {0} 用完", moment(emptyAt!, now)) : emptyAt === null ? t("{0} 重置", moment(resetsAt, now)) : t("够用到 {0}", moment(resetsAt, now));
-    found.push({ engine, period, observedAt, name, label: days >= 1 ? t("{0} 天", Math.round(days)) : t("{0} 小时", Math.round(hours)), left: window.left, resetsAt, emptyAt, note });
+    const { period, resetsAt, emptyAt, window } = chosen;
+    const note = window.left <= 0 ? t("已用完") : tight && emptyAt !== null ? t("约 {0} 用完", moment(emptyAt, now)) : emptyAt === null ? "" : t("预计够用");
+    found.push({ engine, period, observedAt, name, left: window.left, resetsAt, emptyAt, note });
   }
   // Bots on one account report the same reset moment; keep the newest reading.
   const accounts: typeof found = [];
   for (const item of found.sort((a, b) => b.observedAt - a.observedAt)) if (!accounts.some(other => other.engine === item.engine && other.period === item.period && Math.abs(other.resetsAt - item.resetsAt) < 120_000)) accounts.push(item);
   const low = (item: IslandQuota) => item.emptyAt !== null && item.emptyAt < item.resetsAt;
   return accounts.sort((a, b) => Number(low(b)) - Number(low(a)) || (low(a) && low(b) ? a.emptyAt! - b.emptyAt! : a.left - b.left)).slice(0, 3)
-    .map(({ name, label, left, resetsAt, emptyAt, note }) => ({ name, label, left, resetsAt, emptyAt, note }));
+    .map(({ name, left, resetsAt, emptyAt, note }) => ({ name, left, resetsAt, emptyAt, note }));
 }
 function quotaReadings(entries: readonly ConnectedHost[], now: number) {
   return entries.flatMap(({ connection }) => connection && !connection.isClosed && connection.state.status === "online" ? [...readAllStoredQuotas(connection, now)].flatMap(([botId, stored]) => {
@@ -233,6 +233,7 @@ export const islandLabels = (): Record<string, string> => ({
   allow: t("允许一次"), allowed: t("已允许"), deny: t("拒绝"), open: t("打开对话"), answer: t("去回答"), read: t("标为已读"),
   replyPlaceholder: t("回一句…"), reply: t("回复"), send: t("发送"), all: t("查看全部"), expand: t("展开小岛"), hello: t("小岛已打开"),
   justNow: t("刚开始"), minutes: t("{0} 分钟"), hours: t("{0} 小时 {1} 分"), more: t("还有 {0} 个对话，在 TaroBird 里查看"), left: t("剩 {0}%"),
+  resetDay: t("1 天后重置"), resetDays: t("{0} 天后重置"), resetHours: t("{0} 小时后重置"), resetMinutes: t("{0} 分钟后重置"),
   readFirst: t("内容较长，请打开对话看完再决定。"), actionFailed: t("没有成功，请打开对话处理。"),
 });
 
