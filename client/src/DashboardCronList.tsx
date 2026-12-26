@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { BotDashboard } from "../../src/client-protocol/dashboard.js";
 import { t } from "./i18n.js";
+import { scheduleBlockReason } from "./schedule-block.js";
 
 type Job = NonNullable<BotDashboard["cron"]>[number];
 type FormatDate = (value: string | null, timezone?: string | null) => string;
@@ -13,13 +14,14 @@ function CronTask({ job, date }: { job: Job; date: FormatDate }) {
     <p>{job.kind === "once" ? t("单次提醒") : t("循环任务")} · {job.channel === "gateway" ? "App" : job.channel === "lark" ? t("飞书") : "Telegram"} · {job.timezone}</p>
     <p>{t("下次计划：")}{job.enabled ? date(job.nextRunAt, job.timezone) : t("已停用")}</p>
     <p>{t("最近执行：")}{job.lastRunAt ? date(job.lastRunAt, job.timezone) : t("尚无执行记录")}</p>
-    {job.lastError && <p className="error-text">{t("最近错误：")}{job.lastError}</p>}
+    {job.lastError && <p className="error-text">{scheduleBlockReason(job.lastError) ?? <>{t("最近错误：")}{job.lastError}</>}</p>}
     <details onToggle={(event) => setExpanded(event.currentTarget.open)}><summary>{t("任务设置与执行历史")}</summary>{expanded && <>
       <p>{t("任务内容：")}{job.prompt}</p><p>{t("会话：")}{job.conversation}</p><p>{t("计划表达式：")}{job.schedule}</p>
       <p>{job.sessionMode === "reuse" ? t("复用会话") : t("每次新建会话")} · {job.deliveryMode === "notify" ? t("直接提醒") : t("交给 Agent 执行")}</p>
       <p>{job.mute ? t("不发送执行结果") : t("发送执行结果")} · {job.silent ? t("静默通知") : t("普通通知")} · {t("超时分钟：")}{job.timeoutMins}</p>
       <p>{t("连续失败：")}{job.failureCount} / {job.maxFailures} · {t("最近成功：")}{job.lastSuccessAt ? date(job.lastSuccessAt, job.timezone) : t("尚无执行记录")}</p>
-      {job.history.length ? <ol className="dashboard-history">{job.history.slice().reverse().map((row, index) => <li key={index}><time>{date(row.ranAt, job.timezone)}</time> · {row.success ? t("成功") : t("失败")}{row.error && <p className="error-text">{row.error}</p>}</li>)}</ol> : <p>{t("尚无执行记录")}</p>}
+      {job.history.length ? <ol className="dashboard-history">{job.history.slice().reverse().map((row, index) => <li key={index}><time>{date(row.ranAt, job.timezone)}</time> · {scheduleBlockReason(row.error) ??
+        <>{row.success ? t("成功") : t("失败")}{row.error && <p className="error-text">{row.error}</p>}</>}</li>)}</ol> : <p>{t("尚无执行记录")}</p>}
       <small>{t("最多显示最近 10 次执行。任务 ID：")}{job.id}</small>
     </>}</details>
   </article>;

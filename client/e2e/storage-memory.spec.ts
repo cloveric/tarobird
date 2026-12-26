@@ -551,9 +551,9 @@ test("resuming a rank backfill includes intervening inserts and forgets deleted 
     const cache = (window as unknown as { streamCache: ClientCache }).streamCache;
     const raw = indexedDB.open(cache.databaseName);
     const db = await new Promise<IDBDatabase>((resolve, reject) => { raw.onsuccess = () => resolve(raw.result); raw.onerror = () => reject(raw.error); });
-    const message = (conversationId: string, id: string, createdAt: number): Message => ({
+    const message = (conversationId: string, id: string, createdAt: number) => ({
       id, conversationId, authorId: "bot", authorType: "bot", blocks: [{type: "text", text: id}], status: "complete", version: 1, createdAt,
-    });
+    } satisfies Message);
     const inserted = "rank-insert", deleted = "rank-delete", olderTab = "rank-legacy-tab", beforePage = "rank-before-page";
     try {
       const seed = db.transaction(["messages", "activity", "cursors"], "readwrite");

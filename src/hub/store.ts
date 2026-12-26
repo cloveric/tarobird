@@ -1078,11 +1078,11 @@ export class HubStore {
     const walk = (elements: import("../client-protocol/index.js").CardElement[]): void => { for (const element of elements) { if (element.attachmentId) ids.add(element.attachmentId); walk(element.children ?? []); } };
     for (const block of m.blocks) { if ("attachmentId" in block) ids.add(block.attachmentId); if (block.type === "card") walk(block.elements); }
     for (const id of ids) {
-      // Owner deletion keeps historical references as tombstones. Updates may
+      // Owner deletion and blob repair preserve historical references. Updates may
       // retain those exact references, but cannot introduce a retired file into
       // another message or re-add one removed by an earlier update.
-      if (!await this.db.get(`SELECT 1 FROM attachments a WHERE id=? AND conversation_id=? AND complete=1
-        AND (NOT EXISTS(SELECT 1 FROM retired_attachments r WHERE r.attachment_id=a.id)
+      if (!await this.db.get(`SELECT 1 FROM attachments a WHERE id=? AND conversation_id=?
+        AND ((complete=1 AND NOT EXISTS(SELECT 1 FROM retired_attachments r WHERE r.attachment_id=a.id))
           OR EXISTS(SELECT 1 FROM message_attachments m WHERE m.message_id=? AND m.attachment_id=a.id))`, [id, m.conversationId, m.id])) throw new HubError("attachment_not_found", 404);
     }
     await this.db.run("DELETE FROM message_attachments WHERE message_id=?", [m.id]);
@@ -1420,7 +1420,7 @@ export class HubStore {
   }
   /** `workbench` is the caller-validated opener-only context of a new input.
    * A retry is matched by digest only: a vanished opener cannot fail it. */
-  async beginSteeringRecord(userId: string, input: { attachments?: string[]; conversationId: string; botId: string; requestId: string; targetId: string; text: string; mode?: "message"; workbench?: WorkbenchContext }, validate?: (created: boolean) => Promise<unknown>): Promise<{ message: Message; created: boolean }> {
+  async beginSteeringRecord(userId: string, input: { attachments?: string[]; conversationId: string; botId: string; requestId: string; targetId: string; text: string; mode?: "message"; workbench?: WorkbenchContext; receiptOnly?: true }, validate?: (created: boolean) => Promise<unknown>, recovery?: "queueIfMissing"): Promise<{ message: Message; created: boolean }> {
     const context = input.workbench ? workbenchContextSchema.parse(input.workbench) : undefined;
     const result = await this.db.transaction(async () => {
       await this.requireMember(userId, input.conversationId);
@@ -1428,6 +1428,23 @@ export class HubStore {
       const old = await this.db.get<MessageRow>("SELECT * FROM messages WHERE author_id=? AND client_msg_id=?", [userId, input.requestId]);
       // Only a new record revalidates the live opener; retries keep the original.
       await validate?.(!old);
+      // An ordinary queue entry and a steer share the same author/request ID.
+      // Use the queue mutation ledger to bind retries to the original target
+      // and ordered batch, even when the UI has moved to another turn.
+      const convert = recovery === "queueIfMissing";
+      if (convert && (!input.receiptOnly || context || !input.attachments?.length)) throw new HubError("invalid_steer_reconciliation", 400);
+      const queued = input.attachments && await this.db.get<{ payload_hash: string }>(
+        "SELECT payload_hash FROM prompt_queue_mutations WHERE user_id=? AND request_id=?", [userId, input.requestId]);
+      const fingerprint = () => "media:" + createHash("sha256").update(JSON.stringify([
+        userId, input.conversationId, input.botId, input.requestId, input.targetId, input.mode, input.text, input.attachments,
+      ])).digest("hex");
+      if (queued) {
+        if (!old || !input.receiptOnly || context || queued.payload_hash !== fingerprint()) throw new HubError("idempotency_conflict", 409);
+        const message = this.decodeMessage(old);
+        if (message.conversationId !== input.conversationId || message.historyContext || message.status === "deleted" || message.botSource)
+          throw new HubError("idempotency_conflict", 409);
+        return { message, created: false };
+      }
       if (old) {
         const message = this.decodeMessage(old), control = message.blocks.find((block) => block.type === "steering");
         if (message.historyContext) throw new HubError("history_message_excluded", 409);
@@ -1436,13 +1453,13 @@ export class HubStore {
         // A promoted queue item has its own receipt. A concurrent ordinary
         // /steer retry must not be able to inject it under a different key.
         if (message.botSource || control?.fromQueue || JSON.stringify(message.blocks.flatMap(block => "attachmentId" in block ? [block.attachmentId] : [])) !== JSON.stringify(input.attachments ?? [])) throw new HubError("idempotency_conflict", 409);
-        if (message.conversationId !== input.conversationId || !control || control.botId !== input.botId || control.targetId !== input.targetId || (input.mode !== undefined && control.mode !== input.mode) || blocksText(message.blocks.filter(block => block.type === "text")) !== input.text) throw new HubError("idempotency_conflict", 409);
+        if (message.conversationId !== input.conversationId || !control || control.botId !== input.botId || control.targetId !== input.targetId || ((convert || input.mode !== undefined) && control.mode !== input.mode) || blocksText(message.blocks.filter(block => block.type === "text")) !== input.text) throw new HubError("idempotency_conflict", 409);
         const receipt = old.workbench_receipt_json ? JSON.parse(old.workbench_receipt_json) as SteeringInputReceipt : undefined;
         if (receipt?.digest !== (context ? workbenchContextDigest(JSON.stringify(context)) : undefined)) throw new HubError("idempotency_conflict", 409);
         return { message, created: false };
       }
       await this.requireHistoryUnfencedInTransaction(input.conversationId);
-    const conv = await this.conversationRow(input.conversationId);
+      const conv = await this.conversationRow(input.conversationId);
       if (conv.archived || conv.parentId && (await this.conversationRow(conv.parentId)).archived) throw new HubError("conversation_archived", 409);
       const media: Block[] = [];
       for (const id of input.attachments ?? []) {
@@ -1452,6 +1469,18 @@ export class HubStore {
         if (!file || conv.type !== "direct") throw new HubError("attachment_not_found", 404);
         media.push(file.mime.toLowerCase().startsWith("image/") ? { type: "image", attachmentId: id, title: file.name }
           : { type: "file", attachmentId: id, name: file.name, size: file.size, mime: file.mime });
+      }
+      if (convert) {
+        if (conv.type !== "direct" || conv.botIds.length !== 1 || conv.botIds[0] !== input.botId)
+          throw new HubError("invalid_steer_reconciliation", 400);
+        // Keep the same ownership, retirement and upload checks above. Commit
+        // the ordinary delivery and its receipt before a late steer can enter.
+        const sent = await this.sendMessageInTransaction(userId, {
+          conversationId: input.conversationId, clientMsgId: input.requestId,
+          text: input.text, attachments: input.attachments!, previewUrl: null,
+        });
+        await this.db.run("INSERT INTO prompt_queue_mutations VALUES(?,?,?)", [userId, input.requestId, fingerprint()]);
+        return { message: sent.message, created: true, event: sent.event };
       }
       const message: Message = { id: newId("msg"), conversationId: conv.id, authorId: userId, authorType: "user", clientMsgId: input.requestId, mentions: [input.botId],
         status: "complete", version: 1, createdAt: await this.nextMessageCreatedAtInTransaction(conv.id), blocks: [{ type: "text", text: input.text }, ...media, { type: "steering", botId: input.botId, targetId: input.targetId, outcome: "pending", ...(input.mode ? { mode: input.mode } : {}) }] };

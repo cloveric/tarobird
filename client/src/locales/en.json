@@ -4781,6 +4781,7 @@
   "请先在主对话发送一条消息，再打开侧边对话。": "Send a message in the main conversation first, then open a side chat.",
   "请等待主对话本轮完成，再重新打开侧边对话。": "Wait for the current main turn to finish, then reopen the side chat.",
   "临时对话已达到上限，请关闭后重新开始。": "The temporary conversation limit was reached. Close it and restart.",
+  "预算已用尽，任务未执行。": "Budget exhausted. Task did not run.",
   "此 Bot 的预算已用尽，请在主机上调整预算后重试。": "This Bot has exhausted its budget. Adjust the budget on the host, then retry.",
   "侧边会话已结束，请基于最新主对话重新开始。": "This side session ended. Restart from the latest conversation.",
   "侧边回答未能完成，请重试或重新开始。": "The side answer could not finish. Retry or restart.",

@@ -47,6 +47,12 @@ export class ManagedUsage {
     const stored = await this.checkpoint.read({ closedThrough: -1, minutes: [] });
     this.savedCheckpoint = undefined;
     this.closedThrough = stored.closedThrough;
+    // A crash can leave a finalized file ahead of current.json. Never count
+    // into it, but wait for a durable checkpoint before allowing its removal.
+    for (const file of sealed) {
+      const match = minuteName.exec(file);
+      if (match) this.closedThrough = Math.max(this.closedThrough, Number(match[1]));
+    }
     this.sealedThrough = stored.closedThrough;
     for (const { minute, rows } of stored.minutes) {
       if (sealed.has(`usage-${minute}.json`) || minute < asMinute(this.now()) - retentionMinutes) continue;
@@ -56,8 +62,8 @@ export class ManagedUsage {
 
   count(hostId: string, bytesUp: number, bytesDown: number) {
     if (!bytesUp && !bytesDown) return;
-    const minute = asMinute(this.now());
-    if (minute <= this.closedThrough) return;
+    // During clock rollback, accrue to the first open minute until UTC catches up.
+    const minute = Math.max(asMinute(this.now()), this.closedThrough + 1);
     let counters = this.pending.get(minute);
     if (!counters) {
       counters = new Map();

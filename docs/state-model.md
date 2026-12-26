@@ -137,7 +137,7 @@ These rules apply across most state files.
 
 ### JSON storage primitive
 
-[src/state/json-store.ts](../src/state/json-store.ts:1) is the shared primitive for most structured state.
+[src/state/json-store.ts](../src/state/json-store.ts#L1) is the shared primitive for most structured state.
 
 It provides:
 
@@ -323,7 +323,7 @@ Do not commit a real instance's configuration or recovery backups.
 
 ### Owner
 
-[src/state/access-store.ts](../src/state/access-store.ts:1)
+[src/state/access-store.ts](../src/state/access-store.ts#L1)
 
 ### Purpose
 
@@ -370,7 +370,7 @@ Leaking this file exposes pairing codes, authorized chats, and chat/user linkage
 
 ### Owner
 
-[src/state/session-store.ts](../src/state/session-store.ts:1)
+[src/state/session-store.ts](../src/state/session-store.ts#L1)
 
 ### Purpose
 
@@ -449,7 +449,7 @@ It exposes chat IDs and engine session identifiers, which are operationally sens
 
 ### Owner
 
-[src/state/runtime-state.ts](../src/state/runtime-state.ts:1)
+[src/state/runtime-state.ts](../src/state/runtime-state.ts#L1)
 
 ### Purpose
 
@@ -487,7 +487,7 @@ Low sensitivity, but high correctness importance.
 
 ### Owner
 
-[src/state/usage-store.ts](../src/state/usage-store.ts:1)
+[src/state/usage-store.ts](../src/state/usage-store.ts#L1)
 
 ### Purpose
 
@@ -541,7 +541,7 @@ It reveals usage volume, cost, and activity timing.
 
 ### Owner
 
-[src/state/cron-store.ts](../src/state/cron-store.ts:1)
+[src/state/cron-store.ts](../src/state/cron-store.ts#L1)
 
 ### Purpose
 
@@ -611,7 +611,7 @@ Related migration and asset paths:
 
 ### Owner
 
-[src/state/board-service.ts](../src/state/board-service.ts:1) owns the shared use-case boundary and typed errors. [src/state/sqlite-kanban-repository.ts](../src/state/sqlite-kanban-repository.ts:1) owns schema, transactions, migration, permissions, and diagnostics. [src/state/board-store.ts](../src/state/board-store.ts:1) remains the current domain-behavior and compatibility facade behind the service.
+[src/state/board-service.ts](../src/state/board-service.ts#L1) owns the shared use-case boundary and typed errors. [src/state/sqlite-kanban-repository.ts](../src/state/sqlite-kanban-repository.ts#L1) owns schema, transactions, migration, permissions, and diagnostics. [src/state/board-store.ts](../src/state/board-store.ts#L1) remains the current domain-behavior and compatibility facade behind the service.
 
 ### Purpose
 
@@ -737,7 +737,7 @@ The database, WAL/SHM files, retained migration backups, exports, and asset dire
 
 ### Owner
 
-[src/state/mini-bus-store.ts](../src/state/mini-bus-store.ts:1)
+[src/state/mini-bus-store.ts](../src/state/mini-bus-store.ts#L1)
 
 ### Purpose
 
@@ -799,7 +799,7 @@ It reveals group chat IDs, topic IDs, peer topology, and operator workflow inten
 
 ### Owner
 
-[src/state/file-workflow-store.ts](../src/state/file-workflow-store.ts:1)
+[src/state/file-workflow-store.ts](../src/state/file-workflow-store.ts#L1)
 
 ### Purpose
 
@@ -857,7 +857,7 @@ It contains local file paths, chat IDs, and summaries of processed content.
 
 ### Owner
 
-[src/state/audit-log.ts](../src/state/audit-log.ts:1)
+[src/state/audit-log.ts](../src/state/audit-log.ts#L1)
 
 ### Purpose
 
@@ -908,7 +908,7 @@ It may contain prompts, error details, chat IDs, workflow metadata, and operatio
 
 ### Owner
 
-[src/state/instance-lock.ts](../src/state/instance-lock.ts:1)
+[src/state/instance-lock.ts](../src/state/instance-lock.ts#L1)
 
 ### Purpose
 
@@ -967,7 +967,7 @@ Useful for diagnosis only.
 ### Write rules
 
 - append as process output streams
-- subject to rotation via [src/state/log-rotation.ts](../src/state/log-rotation.ts:1)
+- subject to rotation via [src/state/log-rotation.ts](../src/state/log-rotation.ts#L1)
 
 ### Recovery rules
 
@@ -1054,7 +1054,7 @@ User-chosen output path, not a fixed in-place state file.
 
 ### Owner
 
-[src/state/archive.ts](../src/state/archive.ts:1)
+[src/state/archive.ts](../src/state/archive.ts#L1)
 
 ### Purpose
 
@@ -1097,7 +1097,7 @@ Where `channelRoot = dirname(stateDir)`, usually `~/.cctb/`.
 
 ### Owner
 
-[src/bus/bus-registry.ts](../src/bus/bus-registry.ts:1)
+[src/bus/bus-registry.ts](../src/bus/bus-registry.ts#L1)
 
 ### Purpose
 

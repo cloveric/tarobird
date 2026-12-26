@@ -49,12 +49,16 @@ fn render_job(job: &CronJobRecord, index: usize, locale: Locale) -> String {
     let filled = |text: &'_ Option<String>| text.clone().filter(|text| !text.is_empty());
     let status = host_t!(locale, if job.enabled { "已启用" } else { "已停用" });
     let last = match (filled(&job.last_run_at), filled(&job.last_error)) {
+        (Some(at), Some(error)) if error == "budget_exhausted" => {
+            format!("\n   {} {at} {}", host_t!(locale, "上次"), host_t!(locale, "这个 Bot 的预算已用完，请在电脑上调整后再试。"))
+        }
         (Some(at), Some(error)) => host_t!(locale, "\n   上次：{0} 失败：{1}", at, error),
         (Some(at), None) => host_t!(locale, "\n   上次：{0} 成功", at),
         _ => String::new(),
     };
     let failures = if job.failure_count > 0 { host_t!(locale, "\n   失败次数：{0}/{1}", job.failure_count, job.max_failures) } else { String::new() };
     let recent = match job.run_history.last() {
+        Some(latest) if latest.error.as_deref() == Some("budget_exhausted") && job.last_error == latest.error => String::new(),
         Some(latest) if latest.success => host_t!(locale, "\n   最近：{0} 成功", latest.ran_at.as_str()),
         Some(latest) => {
             host_t!(locale, "\n   最近：{0} 失败：{1}", latest.ran_at.as_str(), latest.error.as_deref().unwrap_or("unknown error"))

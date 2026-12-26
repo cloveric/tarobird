@@ -56,3 +56,45 @@ test('unconfirmed bundle recovery never reloads or relaunches the renderer', asy
   assert.deepEqual(f.events, [['dialog']]);
   f.dispose();
 });
+
+for (const outcome of ['reload', 'quit', 'restart', 'recovery', 'rollback', 'disposed']) {
+  test(`rechecks installation after the crash dialog: ${outcome}`, async () => {
+    let installing = false, finished = false, answer;
+    const dialog = { showMessageBox: (_window, options) => {
+      if (options.buttons.length === 1) {
+        f.events.push(['recovery']);
+        return Promise.resolve({ response: 0 });
+      }
+      f.events.push(['prompt']);
+      return new Promise(resolve => { answer = resolve; });
+    } };
+    const f = fixture({ dialog, updating: () => installing,
+      recoveryRequired: () => finished && outcome === 'recovery',
+      restartRequired: () => finished && outcome === 'restart',
+      restart: () => f.events.push(['restart']) });
+    try {
+      const load = ['load', 'tarobot://app/index.html'];
+      for (let i = 0; i < 4; i++) { f.contents.emit('render-process-gone'); await tick(); }
+      assert.deepEqual(f.events, [load, load, load, ['prompt']]);
+      installing = outcome !== 'reload';
+      answer({ response: outcome === 'quit' ? 1 : 0 });
+      await tick();
+      if (installing && outcome !== 'quit') {
+        assert.equal(f.events.length, 4);
+        assert.equal(f.queue.length, 1);
+        f.queue.shift()(); await tick();
+        assert.equal(f.events.length, 4);
+        assert.equal(f.queue.length, 1);
+        if (outcome === 'disposed') f.contents.emit('destroyed');
+        else {
+          installing = false; finished = true;
+          f.queue.shift()(); await tick();
+        }
+      }
+      const expected = { reload: [load], quit: [['quit']], restart: [['restart']],
+        recovery: [['recovery']], rollback: [load], disposed: [] };
+      assert.deepEqual(f.events.slice(4), expected[outcome]);
+      assert.equal(f.queue.length, 0);
+    } finally { f.dispose(); }
+  });
+}

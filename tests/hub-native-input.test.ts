@@ -44,6 +44,55 @@ describe("Native input HTTP uncertainty and capability downgrade", () => {
     return peer;
   }
 
+  it("reconciles media atomically without converting unknown, altered or unauthorized requests", async () => {
+    await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,engine) VALUES('alpha','alpha',?,'claude')",
+      [hashSecret(randomBytes(32).toString("base64url"))]);
+    const chat = await hub.store.createConversation("owner", ["alpha"], "Media", "direct");
+    const other = await hub.store.createConversation("owner", ["alpha"], "Elsewhere", "media_other");
+    async function upload(conversationId: string, name: string) {
+      const bytes = Buffer.from("%PDF-1.4\n" + name + "\n%%EOF");
+      const { id } = await hub.attachments.create("owner", { conversationId, name, mime: "application/pdf",
+        size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") });
+      await hub.attachments.putChunk("owner", id, 0, bytes);
+      await hub.attachments.complete("owner", id);
+      return id;
+    }
+    const attachments = [await upload(chat.id, "a.pdf"), await upload(chat.id, "b.pdf")];
+    const foreign = await upload(other.id, "foreign.pdf");
+    const input = { conversationId: chat.id, botId: "alpha", targetId: "turn", requestId: "prior", text: "a", attachments, mode: "message" as const };
+    const reconcile = (item: typeof input, guard?: () => Promise<void>) =>
+      hub.store.beginSteeringRecord("owner", { ...item, receiptOnly: true }, guard, "queueIfMissing");
+    const deliveries = (id: string) => hub.store.db.all("SELECT bot_id FROM deliveries WHERE message_id=?", [id]);
+    const prior = await hub.store.beginSteeringRecord("owner", input);
+    for (const outcome of ["pending", "unknown", "accepted"] as const) {
+      if (outcome !== "pending") await hub.store.finishSteering(prior.message.id,
+        outcome === "unknown" ? { outcome, reason: "uncertain" } : { outcome });
+      const result = await reconcile(input);
+      expect(result.created).toBe(false);
+      expect(result.message.id).toBe(prior.message.id);
+      expect(result.message.blocks.find(b => b.type === "steering")).toMatchObject({ outcome });
+      expect(await deliveries(result.message.id)).toEqual([]);
+    }
+    const missing = { ...input, requestId: "missing" };
+    await expect(reconcile(missing, async () => { throw new Error("revoked"); })).rejects.toThrow("revoked");
+    await expect(reconcile({ ...missing, attachments: [attachments[0]!, foreign] })).rejects.toThrow("attachment_not_found");
+    await expect(hub.store.beginSteeringRecord("owner", missing, undefined, "queueIfMissing")).rejects.toThrow("invalid_steer_reconciliation");
+    const pair = await Promise.all([reconcile(missing), reconcile(missing)]);
+    expect(pair.filter(r => r.created)).toHaveLength(1);
+    const id = pair[0]!.message.id;
+    expect(pair[1]!.message.id).toBe(id);
+    for (const altered of [{ text: "b" }, { targetId: "other" }, { attachments: [...attachments].reverse() }, { conversationId: other.id }]) {
+      await expect(reconcile({ ...missing, ...altered })).rejects.toThrow("idempotency_conflict");
+    }
+    await expect(hub.store.beginSteeringRecord("owner", { ...missing, mode: undefined, receiptOnly: true }, undefined, "queueIfMissing"))
+      .rejects.toThrow("idempotency_conflict");
+    await expect(hub.store.beginSteeringRecord("owner", missing)).rejects.toThrow("idempotency_conflict");
+    const lookup = await hub.store.beginSteeringRecord("owner", { ...missing, receiptOnly: true });
+    expect(lookup.message.id).toBe(id);
+    expect(await deliveries(id)).toEqual([{ bot_id: "alpha" }]);
+    expect((await hub.store.snapshot("owner", chat.id)).messages.filter(m => m.authorType === "user")).toHaveLength(2);
+  });
+
   it("admits complete media batches only for their own live turn and never writes twice", async () => {
     const secret = randomBytes(32).toString("base64url");
     await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,engine) VALUES('alpha','alpha',?,'claude')", [hashSecret(secret)]);

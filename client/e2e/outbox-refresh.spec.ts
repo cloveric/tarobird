@@ -64,6 +64,8 @@ test.describe("pending feedback during cache changes", () => {
       const f = (window as any).outboxFixture;
       await f.send("read-order", "READ_ORDER");
       const cache = f.hosts.a.cache, original = cache.messages.bind(cache);
+      // Exercise the asynchronous path so the test controls when each read settles.
+      cache.peekMessages = () => undefined;
       f.historyReads = [];
       cache.messages = async (id: string) => {
         const values = await original(id);
@@ -249,9 +251,38 @@ test.describe("pending feedback during cache changes", () => {
     await expect(row).toContainText("NEW_PENDING pending");
   });
 
+  test("a warm history snapshot retires the acknowledged row without an asynchronous read", async ({ page }) => {
+    await page.evaluate(async () => {
+      const f = (window as any).outboxFixture, cache = f.hosts.a.cache;
+      const peek = cache.peekMessages.bind(cache), read = cache.messages.bind(cache);
+      f.warmReads = { hits: 0, asyncReads: 0 };
+      cache.peekMessages = (id: string) => {
+        const messages = peek(id);
+        if (messages?.some((message: { id: string }) => message.id === "warm-ack")) f.warmReads.hits++;
+        return messages;
+      };
+      cache.messages = (id: string) => { f.warmReads.asyncReads++; return read(id); };
+      await f.send("warm-ack", "WARM_HISTORY");
+    });
+    const row = page.locator('.fixture-workspace:not([hidden]) #queued [data-id="warm-ack"]');
+    await expect(row).toContainText("WARM_HISTORY pending");
+    await page.evaluate(() => {
+      const connection = (window as any).outboxFixture.hosts.a.connection;
+      return Reflect.get(connection, "ack").call(connection, "warm-ack", true);
+    });
+    await expect(row).toContainText("WARM_HISTORY sent");
+    await page.evaluate(() => (window as any).outboxFixture.publish("warm-ack", "WARM_HISTORY"));
+    await expect(page.locator('.fixture-workspace:not([hidden]) #history [data-id="warm-ack"]')).toContainText("WARM_HISTORY");
+    await expect(row).toHaveCount(0);
+    const reads = await page.evaluate(() => (window as any).outboxFixture.warmReads);
+    expect(reads.hits).toBeGreaterThan(0);
+    expect(reads.asyncReads).toBe(0);
+  });
+
   test("outbox mutations do not trigger premature history reads before the message event arrives", async ({ page }) => {
     await page.evaluate(() => {
       const f = (window as any).outboxFixture, cache = f.hosts.a.cache, original = cache.messages.bind(cache);
+      cache.peekMessages = () => undefined;
       f.historyReadCount = 0;
       cache.messages = async (id: string) => { f.historyReadCount++; return original(id); };
     });

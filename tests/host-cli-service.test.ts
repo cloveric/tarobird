@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -787,6 +787,10 @@ it.each(process.platform === "win32" ? ["json", "directory"] : ["json", "directo
   const settings = path.join(f.directory, "engine-settings.json");
   if (problem === "directory") await mkdir(settings);
   else await writeFile(settings, problem === "json" ? "not JSON" : JSON.stringify({ format: 1, revision: "fixture", paths: {}, receipts: [] }), { mode: problem === "permissions" ? 0o644 : 0o600 });
+  if (problem === "permissions") {
+    await chmod(settings, 0o644);
+    expect((await stat(settings)).mode & 0o777).toBe(0o644);
+  }
   // A compatible Host must still start so its owner can repair settings; engines keep their own fail-closed reader.
   await expect(assertManagedServiceRuntimeCompatible(f.directory, { entrypoint: f.entrypoint }, f.options)).resolves.toBeUndefined();
   await installManagedService(f.directory, f.entrypoint, f.options);

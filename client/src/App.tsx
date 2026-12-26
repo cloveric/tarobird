@@ -2239,13 +2239,14 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
         ? await steerUploadedFiles(connection, selected, current.botIds[0]!, text, attachments,
           explicitFileTarget ?? (nextTurn || queueChosen ? undefined : fileTarget), claudeChoice,
           () => !controller.signal.aborted && currentSelection.current === selected && draftRevision.current === workbenchSendRevision
-            && connection.state.user?.id === state.user?.id && composerContent.current.files === files)
+            && connection.state.user?.id === state.user?.id && composerContent.current.files === files,
+          !!(nextTurn || queueChosen) && !activeWorkbenchContext && !reply && !explicitFileTarget)
         : undefined;
       let finishDiscussionSend: (() => Promise<void>) | undefined;
       if (current?.type === "group") {
         finishDiscussionSend = await sendGroupComposerMessage(connection, frame, replyMode, controller.signal, value => { if (currentSelection.current === selected) setGroupReplyMode(value); }, () => groupReplyModeRef.current, intent, imageDraft, timing);
       } else if (supplement) {
-        timing?.setRoute(claudeChoice ? "native_message" : "steer");
+        timing?.setRoute(supplement.queued ? "queue" : claudeChoice ? "native_message" : "steer");
         timing?.setClientMsgId(supplement.receipt.clientMsgId!, supplement.receipt.id);
       } else {
         timing?.setRoute("queue");

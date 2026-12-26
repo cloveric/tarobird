@@ -126,6 +126,7 @@ fn render_job(job: &CronJobRecord, index: usize, locale: Locale) -> String {
     ];
     if let Some(last_run) = filled(job.last_run_at.as_ref()) {
         let status = match filled(job.last_error.as_ref()) {
+            Some(error) if error == "budget_exhausted" => host_t!(locale, "这个 Bot 的预算已用完，请在电脑上调整后再试。"),
             Some(error) => host_t!(locale, "失败：{0}", error),
             None => host_t!(locale, "成功"),
         };

@@ -8,7 +8,7 @@ use tb_js::{JsError, Res, warn};
 use tb_locale::host_t;
 use tb_state::usage_store::{TurnUsage, UsageRecord, UsageStore};
 
-use tb_config::instance_config::load_instance_config;
+use tb_config::instance_config::{ReadOptions, config_path, load_instance_config, read_validated_config_file};
 
 /// `ExhaustedBudgetState`
 #[derive(Clone, Debug, PartialEq)]
@@ -30,7 +30,15 @@ pub async fn load_budget_usd(state_dir: &str) -> Option<f64> {
 }
 
 pub async fn check_budget_availability(state_dir: &str, budget_usd: Option<f64>, locale: Locale) -> Res<Option<ExhaustedBudget>> {
-    let Some(budget_usd) = budget_usd else { return Ok(None) };
+    // A lenient snapshot can drop a malformed limit. Keep the stricter
+    // limit if settings changed while the turn was waiting for admission.
+    let options = ReadOptions { require_valid_budget: true, ..ReadOptions::default() };
+    let live = read_validated_config_file(&config_path(state_dir), options).await?;
+    let budget_usd = match (budget_usd, live.get("budgetUsd").and_then(tb_js::Value::as_f64)) {
+        (Some(old), Some(current)) => old.min(current),
+        (Some(limit), None) | (None, Some(limit)) => limit,
+        (None, None) => return Ok(None),
+    };
     let usage = UsageStore::new(state_dir).load().await?;
     let spent = usage.totals.total_cost_usd;
     if spent < budget_usd {

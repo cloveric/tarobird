@@ -1241,7 +1241,12 @@ fn completed_events_say_whether_the_bot_ran() {
             );
             assert_eq!(completed.channel, Some(TimelineChannel::Gateway));
             assert_eq!(json::stringify(completed.metadata.as_ref().unwrap()), format!(r#"{{"cronJobId":"{}",{fields}}}"#, job.id));
-            assert_eq!(test.job(&job.id).await.failure_count, 0);
+            let saved = test.job(&job.id).await;
+            assert_eq!(saved.failure_count, 0);
+            assert_eq!(saved.run_history.len(), 1);
+            assert_eq!(saved.run_history[0].success, result == "success");
+            assert_eq!(saved.last_success_at.is_some(), result == "success");
+            assert_eq!(saved.run_history[0].error.as_deref(), (result == "blocked").then_some("budget_exhausted"));
         });
     }
 }
@@ -1353,6 +1358,71 @@ fn a_recurring_job_fires_through_the_scheduler() {
         scheduler.unschedule_job(&job.id);
         sleep(300_000).await;
         assert_eq!(test.runs(), 3);
+        scheduler.stop().await.unwrap();
+    });
+}
+
+#[test]
+fn old_fire_during_refresh_does_not_claim_a_rescheduled_one_shot() {
+    local(async {
+        let test = Fixture::new();
+        let job = test.add(once(now_ms() + 1200)).await;
+        let scheduler = test.scheduler();
+        scheduler.start().await.unwrap();
+        test.change(&job.id, at(now_ms() + 3000, "after")).await;
+        let (entered, release, read) = (Deferred::new(), Deferred::new(), Deferred::new());
+        test.jobs.list.borrow_mut().push_back(Fault::hold(&entered, &release.promise(), None));
+        test.jobs.read.replace(Some(read.clone()));
+        let refresh = scheduler.refresh();
+        entered.promise().await.unwrap();
+        read.promise().await.unwrap();
+        until(|| scheduler.active_count() == 0).await;
+        assert_eq!((test.runs(), test.jobs.claims.get()), (0, 0));
+        let saved = test.job(&job.id).await;
+        assert!(saved.enabled && saved.run_history.is_empty());
+        release.resolve(());
+        refresh.await.unwrap();
+        until(|| test.runs() == 1 && scheduler.active_count() == 0).await;
+        assert_eq!(test.ran.borrow()[0].prompt, "after");
+        let saved = test.job(&job.id).await;
+        assert!(!saved.enabled && saved.run_history.len() == 1 && saved.run_history[0].success);
+        scheduler.stop().await.unwrap();
+        let restarted = test.scheduler();
+        restarted.start().await.unwrap();
+        assert_eq!((restarted.count_scheduled(), test.runs()), (0, 1));
+        restarted.stop().await.unwrap();
+    });
+}
+
+#[test]
+fn a_saved_recurring_edit_and_disable_win_against_the_old_timer() {
+    paused(async {
+        let test = Fixture::new();
+        set_clock(time::parse("2026-04-29T12:59:59.000Z").unwrap());
+        let job = test.add(CronJobInput { cron_expr: "* * * * *".into(), timezone: Some("UTC".into()), ..daily() }).await;
+        let scheduler = CronScheduler::with_clock(test.options(), test_clock);
+        scheduler.start().await.unwrap();
+        test.change(&job.id, CronJobUpdate { cron_expr: Some("1,2,3 * * * *".into()), ..prompt("after") }).await;
+        let read = Deferred::new();
+        test.jobs.read.replace(Some(read.clone()));
+        sleep(1000).await;
+        read.promise().await.unwrap();
+        until(|| scheduler.active_count() == 0).await;
+        assert_eq!(test.runs(), 0);
+        assert!(test.job(&job.id).await.run_history.is_empty());
+        scheduler.refresh().await.unwrap();
+        for runs in 1..=2 {
+            sleep(60_000).await;
+            until(|| test.runs() == runs && scheduler.active_count() == 0).await;
+            assert_eq!(test.ran.borrow()[runs - 1].prompt, "after");
+        }
+        test.change(&job.id, disabled()).await;
+        let read = Deferred::new();
+        test.jobs.read.replace(Some(read.clone()));
+        sleep(60_000).await;
+        read.promise().await.unwrap();
+        until(|| scheduler.active_count() == 0).await;
+        assert_eq!(test.runs(), 2);
         scheduler.stop().await.unwrap();
     });
 }

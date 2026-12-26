@@ -354,9 +354,9 @@ impl CronScheduler {
             }
             return;
         };
-        let (this, id) = (self.clone(), job.id.clone());
-        let wait = fire_on_schedule(pattern, job.timezone, self.0.now, now, Instant::now(), move || this.run_in_background(id.clone()));
-        self.0.running.borrow_mut().insert(job.id, RunningJob::start(wait));
+        let (this, id, scheduled) = (self.clone(), job.id.clone(), Rc::new(job));
+        let wait = fire_on_schedule(pattern, scheduled.timezone.clone(), self.0.now, now, Instant::now(), move || this.run_in_background(scheduled.clone()));
+        self.0.running.borrow_mut().insert(id, RunningJob::start(wait));
     }
 
     pub fn unschedule_job(&self, id: &str) {
@@ -396,7 +396,7 @@ impl CronScheduler {
     /// the scheduler takes no work.
     pub fn run_job_now(&self, id: &str) -> Promise<bool> {
         let (this, id) = (self.clone(), id.to_owned());
-        Promise::start(async move { this.run_job(&id, RunOnceTrigger::Manual).await })
+        Promise::start(async move { this.run_job(&id, RunOnceTrigger::Manual, None).await })
     }
 
     /// The number of jobs that wait for their time.
@@ -421,16 +421,17 @@ impl CronScheduler {
     }
 
     /// `void this.runJob(id).catch(...)`
-    fn run_in_background(&self, id: String) {
+    fn run_in_background(&self, scheduled: Rc<CronJobRecord>) {
         let this = self.clone();
         spawn(async move {
-            if let Err(error) = this.run_job(&id, RunOnceTrigger::Scheduled).await {
-                this.report_scheduler_failure(&id, &error).await;
+            let id = &scheduled.id;
+            if let Err(error) = this.run_job(id, RunOnceTrigger::Scheduled, Some(&scheduled)).await {
+                this.report_scheduler_failure(id, &error).await;
             }
         });
     }
 
-    async fn run_job(&self, id: &str, trigger: RunOnceTrigger) -> Res<bool> {
+    async fn run_job(&self, id: &str, trigger: RunOnceTrigger, scheduled: Option<&CronJobRecord>) -> Res<bool> {
         if self.closed() {
             return Ok(false);
         }
@@ -439,18 +440,19 @@ impl CronScheduler {
             return Ok(false);
         }
         let mut tracked = false;
-        let result = self.admit_job(id, trigger, &mut tracked).await;
+        let result = self.admit_job(id, trigger, scheduled, &mut tracked).await;
         if let Err(error) = &result {
             self.report_scheduler_failure(id, error).await;
         }
         // Once it is tracked, the run itself gives the slot back.
         if !tracked {
             self.0.active_job_ids.borrow_mut().remove(id);
+            self.release_deferred_one_shot(id);
         }
         Ok(result.unwrap_or(false))
     }
 
-    async fn admit_job(&self, id: &str, trigger: RunOnceTrigger, tracked_started: &mut bool) -> Res<bool> {
+    async fn admit_job(&self, id: &str, trigger: RunOnceTrigger, scheduled: Option<&CronJobRecord>, tracked_started: &mut bool) -> Res<bool> {
         let state = &self.0;
         let Some(job) = self.store().get(id).await? else {
             state.waiting_for_retry.borrow_mut().remove(id);
@@ -459,6 +461,15 @@ impl CronScheduler {
         };
         if !job.enabled {
             state.waiting_for_retry.borrow_mut().remove(id);
+            return Ok(false);
+        }
+        // A saved edit can beat refresh(). Compare the timer's schedule;
+        // recurring bookkeeping also changes updated_at.
+        if let Some(old) = scheduled
+            && (job.created_at != old.created_at
+                || job.run_once != old.run_once
+                || if job.run_once { job.target_at != old.target_at } else { job.cron_expr != old.cron_expr || job.timezone != old.timezone })
+        {
             return Ok(false);
         }
         if trigger == RunOnceTrigger::Manual {
@@ -530,7 +541,11 @@ impl CronScheduler {
                 in_flight.remove(id);
             }
         }
-        if state.deferred_one_shots.borrow_mut().remove(id) {
+        self.release_deferred_one_shot(id);
+    }
+
+    fn release_deferred_one_shot(&self, id: &str) {
+        if self.0.deferred_one_shots.borrow_mut().remove(id) {
             let (this, id) = (self.clone(), id.to_owned());
             spawn(async move {
                 if let Err(error) = this.rearm_deferred_one_shot(&id).await {
@@ -570,7 +585,6 @@ impl CronScheduler {
 
     async fn book_success(&self, job: &CronJobRecord, tracked: &TrackedRun, outcome: Option<CronExecutionOutcome>, ran_at: &str) {
         let record = tracked.run.job.borrow().clone();
-        self.record_run_best_effort(&record, CronRunResult { success: true, ran_at: ran_at.to_owned(), ..CronRunResult::default() }).await;
         let outcome = outcome.unwrap_or(match job.delivery_mode {
             CronDeliveryMode::Notify if job.mute => CronExecutionOutcome::ReminderMuted,
             CronDeliveryMode::Notify => CronExecutionOutcome::ReminderSent,
@@ -583,6 +597,11 @@ impl CronScheduler {
             CronExecutionOutcome::Completed => "Bot turn completed",
         };
         let exhausted = outcome == CronExecutionOutcome::BudgetExhausted;
+        self.record_run_best_effort(
+            &record,
+            CronRunResult { success: !exhausted, budget_blocked: exhausted, ran_at: ran_at.to_owned(), ..CronRunResult::default() },
+        )
+        .await;
         let fields = obj! {
             "cronJobId": job.id,
             "deliveryMode": job.delivery_mode.as_str(),
@@ -761,7 +780,7 @@ impl CronScheduler {
             if this.0.active_job_ids.borrow().contains(&job.id) {
                 this.0.deferred_one_shots.borrow_mut().insert(job.id.clone());
             }
-            this.run_in_background(job.id);
+            this.run_in_background(Rc::new(job));
         });
         self.0.running.borrow_mut().insert(id, timer);
     }

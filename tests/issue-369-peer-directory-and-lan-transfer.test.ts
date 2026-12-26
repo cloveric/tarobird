@@ -236,9 +236,13 @@ describe("Issue #369: Tailscale pairing preserves peer directory LAN + VPS and e
     const tls = await loadHubTls({ cert: cert.cert, key: cert.key });
 
     // Unavailable VPS relay trap on a real HTTPS port: returns 503 and counts hits so a relay path can never mask LAN.
-    let relayHits = 0;
-    const relayServer: Server = createServer(tls, (_req, res) => {
+    let relayHits = 0, identityProbes = 0;
+    const relayWrites: string[] = [];
+    const relayServer: Server = createServer(tls, (req, res) => {
       relayHits++;
+      const pathname = new URL(req.url!, "https://relay.test").pathname;
+      if (req.method === "GET" && pathname === "/api/tls-identity") identityProbes++;
+      if (req.method === "POST" || req.method === "PUT") relayWrites.push(`${req.method} ${pathname}`);
       res.writeHead(503, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: "relay_unavailable" }));
     });
@@ -253,11 +257,15 @@ describe("Issue #369: Tailscale pairing preserves peer directory LAN + VPS and e
     cleanups.push(() => sender.close());
 
     const lanRoute: Route = { name: "Direct", url: desktop.url, certificateAuthority: cert.certificateAuthority };
-    // Unreachable Tailscale CGNAT address (Tailscale is stopped on this host).
-    const unreachableTailscale: Route = { name: "Tailscale", url: "https://100.64.0.1:8788", certificateAuthority: cert.certificateAuthority };
+    // Use a closed local port for the unavailable route. Never contact a real tailnet.
+    const unreachableTailscale: Route = { name: "Tailscale", url: `https://${lanIp}:${await freePort(lanIp)}`, certificateAuthority: cert.certificateAuthority };
     const unavailableRelay: Route = { name: "VPS", url: relayUrl, certificateAuthority: cert.certificateAuthority };
 
     for (const hub of [sender, desktop]) {
+      // Drain startup sync before seeding the synthetic directory. Keep its
+      // five-second timer from racing the relay trap with an unrelated GET.
+      await hub.network.tick();
+      vi.spyOn(hub.network, "tick").mockResolvedValue(undefined);
       await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('sender','Sender','fixture'),('receiver','Receiver','fixture')");
     }
 
@@ -315,6 +323,8 @@ describe("Issue #369: Tailscale pairing preserves peer directory LAN + VPS and e
     await expect(invoke("resolve")).rejects.toThrow("bot_message_peer_unavailable_or_upgrade_required");
     // Reset relay counter after confirming the broken directory probed the unavailable relay fallback.
     expect(relayHits).toBeGreaterThanOrEqual(1);
+    expect(identityProbes).toBe(relayHits);
+    expect(relayWrites).toEqual([]);
     relayHits = 0;
 
     // 2. Fixed state: signed directory preserves [Direct (LAN), VPS] after Tailscale pairing prep.
@@ -324,6 +334,7 @@ describe("Issue #369: Tailscale pairing preserves peer directory LAN + VPS and e
 
     const resolved = await invoke("resolve");
     expect(resolved.hostId).toBe(messageHostId(desktop.auth.publicKey));
+    expect(resolved).toMatchObject({ botId: "receiver", conversationId: expect.any(String) });
 
     for (const sizeMiB of [4, 16] as const) {
       const sizeBytes = sizeMiB * 1024 * 1024;
@@ -336,17 +347,22 @@ describe("Issue #369: Tailscale pairing preserves peer directory LAN + VPS and e
         { name: `synthetic-${sizeMiB}mb.bin`, mime: "application/octet-stream", size: sizeBytes, sha256: expectedSha256 },
         resolved.conversationId,
       );
+      expect(upload).toMatchObject({ id: expect.any(String), chunkBytes: CHUNK_BYTES });
       let chunksSent = 0;
       for (let offset = 0, index = 0; offset < sizeBytes; offset += CHUNK_BYTES, index++) {
         const slice = payload.subarray(offset, Math.min(offset + CHUNK_BYTES, sizeBytes));
-        await invoke("chunk", { uploadId: upload.id, index, bytes: slice.toString("base64") }, resolved.conversationId);
+        const receipt = await invoke("chunk", { uploadId: upload.id, index, bytes: slice.toString("base64") }, resolved.conversationId);
+        expect(receipt).toEqual({ ok: true });
         chunksSent++;
       }
       const completed = await invoke("complete", { uploadId: upload.id }, resolved.conversationId);
       expect(completed.id).toBe(upload.id);
 
       const sent = await invoke("send", { text: `LAN attachment ${sizeMiB} MiB`, attachments: [upload.id] }, resolved.conversationId);
+      expect(sent).toMatchObject({ hostId: resolved.hostId, botId: "receiver", conversationId: resolved.conversationId,
+        messageId: expect.any(String), duplicate: false, status: "queued" });
       const receivedMsg = await desktop.store.messageForBot("receiver", sent.messageId);
+      expect(receivedMsg.conversationId).toBe(resolved.conversationId);
       const fileBlock = receivedMsg.blocks.find(block => block.type === "file");
       expect(fileBlock).toMatchObject({ type: "file", attachmentId: upload.id, size: sizeBytes });
 
@@ -356,6 +372,7 @@ describe("Issue #369: Tailscale pairing preserves peer directory LAN + VPS and e
       expect(storedBytes.length).toBe(sizeBytes);
       expect(actualSha256).toBe(expectedSha256);
       expect(chunksSent).toBe(Math.ceil(sizeBytes / CHUNK_BYTES));
+      expect(relayWrites).toEqual([]);
       expect(relayHits).toBe(0);
       console.log(
         `[issue-369-lan-e2e] size=${sizeBytes}B (${sizeMiB}MiB) chunks=${chunksSent} route=${lanRoute.url} relayHits=${relayHits} sha256=${actualSha256} elapsedMs=${Math.round(performance.now() - started)}`,

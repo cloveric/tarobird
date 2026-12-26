@@ -72,3 +72,24 @@ fn a_failed_turn_is_recorded_only_with_its_usage_and_never_fails_itself() {
         assert_eq!(Value::from(state.read("file")), "kept");
     });
 }
+
+#[test]
+fn validates_the_live_budget_at_admission_even_when_the_snapshot_has_no_limit() {
+    local(async {
+        let state = Temp::new();
+        assert_eq!(check_budget_availability(state.path(), None, Locale::En).await.unwrap(), None);
+        let usage = tb_state::usage_store::TurnUsage { cost_usd: Some(12.0), ..Default::default() };
+        UsageStore::new(state.path()).record(usage).await.unwrap();
+        for raw in [r#"{"budgetUsd":"10"}"#, "null", "{", "[]", r#"{"budgetUsd":0}"#, r#"{"budgetUsd":null}"#, r#"{"budgetUsd":-1}"#] {
+            state.write("config.json", raw);
+            let error = check_budget_availability(state.path(), None, Locale::En).await.unwrap_err();
+            assert!(error.is("EngineConfigError") && error.message().contains("budget configuration"));
+        }
+        state.write("config.json", r#"{"budgetUsd":10}"#);
+        assert_eq!(check_budget_availability(state.path(), None, Locale::En).await.unwrap().unwrap().budget_usd, 10.0);
+        state.write("config.json", r#"{"budgetUsd":20}"#);
+        assert_eq!(check_budget_availability(state.path(), None, Locale::En).await.unwrap(), None);
+        state.write("config.json", "{}");
+        assert_eq!(check_budget_availability(state.path(), None, Locale::En).await.unwrap(), None);
+    });
+}

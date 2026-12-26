@@ -116,16 +116,17 @@ for (const xDraft of ["X 的新草稿", ""]) test(`R4': deferred restore applied
   } finally { await page.close(); await gateway?.disconnect(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });
 
-async function nativeFixture(page: Page, name: string, options: { running?: boolean; cancel?: boolean; steer?: (text: string) => boolean } = {}) {
+async function nativeFixture(page: Page, name: string, options: { running?: boolean; cancel?: boolean; steer?: (text: string) => boolean | Promise<boolean> } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), `native-${name}-`)), stateDir = path.join(root, "bot"); await mkdir(stateDir);
   await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "claude", locale: "zh" }));
   const hub = await HubServer.start({ stateDir: root, clientDir: DIST });
   const secret = randomBytes(32).toString("base64url"); await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,engine) VALUES('bot','Claude',?,'claude')", [hashSecret(secret)]);
   await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,engine) VALUES('other','Codex',?,'codex')", [hashSecret(randomBytes(32).toString("base64url"))]);
   const received: Array<{ text: string; media?: import("../../src/client-protocol/steering-media.js").SteerMedia; observer?: NativeInputObserver }> = [], controls: string[] = [], turns: string[] = [];
+  let finishTurn: (() => void) | undefined;
   const gateway: GatewayChannel = await attachGateway({ stateDir, url: hub.instanceUrl.replace("http", "ws") + "/instance", secret, botId: "bot", engine: "claude", runtime: createCoreServiceRuntime(), bridge: {
     supportsSteering: () => true, inFlightSendBehavior: () => "steer", nativeInputCapability: async () => ({ sendNow: true, cancel: true, modelReceipt: true }),
-    steerActiveTurn: async input => { received.push({ text: input.text, media: input.media, observer: input.nativeInput }); if (options.steer && !options.steer(input.text)) return false; input.nativeInput?.onProgress({ state: "queued" }); return true; },
+    steerActiveTurn: async input => { received.push({ text: input.text, media: input.media, observer: input.nativeInput }); if (options.steer && !await options.steer(input.text)) return false; input.nativeInput?.onProgress({ state: "queued" }); return true; },
     controlNativeInput: async input => {
       controls.push(input.action);
       if (options.cancel && input.action === "cancel") {
@@ -138,10 +139,14 @@ async function nativeFixture(page: Page, name: string, options: { running?: bool
       turns.push(input.text);
       if (!options.running) return { text: "已收到" };
       await input.onEngineEvent?.({ type: "assistant_text", text: "长任务运行中。", delta: true });
-      await new Promise<void>(resolve => input.abortSignal!.addEventListener("abort", () => resolve(), { once: true })); return { text: "结束" };
+      await new Promise<void>(resolve => {
+        finishTurn = resolve;
+        input.abortSignal!.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return { text: "结束" };
     },
   } });
-  return { hub, gateway, received, controls, turns, close: async () => { await page.close(); await gateway.disconnect(); await hub.close(); await rm(root, { recursive: true, force: true }); } };
+  return { hub, gateway, received, controls, turns, finish: () => finishTurn!(), close: async () => { await page.close(); await gateway.disconnect(); await hub.close(); await rm(root, { recursive: true, force: true }); } };
 }
 
 test("NI-1: groups keep explicit steering and Ctrl+Enter is an ordinary group send", async ({ page }) => {
@@ -260,3 +265,125 @@ test("media steer keeps complete batches in the selected turn and queues unsuppo
     expect(f.turns).toHaveLength(1);
   } finally { await f.close(); }
 });
+
+// Give only this isolated browser a synthetic identity in this temporary Hub.
+// The App still signs the normal challenge with a non-exportable key.
+async function mediaOwner(page: Page, hub: HubServer) {
+  await page.goto(hub.url);
+  await page.waitForFunction(async () => (await indexedDB.databases()).some(db => db.name === "tarocub-v1" && db.version === 13));
+  const publicKey = await page.evaluate(async ({ hubPublicKey, url }) => {
+    const keys = await crypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"]) as CryptoKeyPair;
+    const publicKey = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.exportKey("spki", keys.publicKey))));
+    await new Promise<void>((resolve, reject) => {
+      const open = indexedDB.open("tarocub-v1");
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const tx = open.result.transaction("settings", "readwrite");
+        tx.objectStore("settings").put({ deviceId: "device_media", name: "media", publicKey, privateKey: keys.privateKey,
+          hubPublicKey, routes: [{ name: "Direct", url }] }, "identity");
+        tx.oncomplete = () => { open.result.close(); resolve(); };
+        tx.onabort = () => reject(tx.error);
+      };
+    });
+    return publicKey;
+  }, { hubPublicKey: hub.auth.publicKey, url: hub.url });
+  await hub.store.db.run("INSERT INTO devices(id,user_id,name,platform,public_key,created_at,last_seen) VALUES('device_media','owner','media','web',?,?,?)",
+    [publicKey, Date.now(), Date.now()]);
+  await Promise.all([
+    page.waitForResponse(response => response.url().endsWith("/api/notifications") && response.ok()),
+    page.reload(),
+  ]);
+  await expect(page.locator(".connection-pill.online")).toBeAttached();
+}
+
+for (const scenario of ["missing", "accepted", "pending", "queue-retry"] as const) {
+  test(`media reconciliation: ${scenario}`, async ({ page }) => {
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const f = await nativeFixture(page, "reconcile", { running: true, steer: async () => {
+      if (scenario === "pending") await hold;
+      return true;
+    } });
+    try {
+      const chat = await f.hub.store.createConversation("owner", ["bot"], "附件恢复", "direct");
+      await mediaOwner(page, f.hub); await row(page, chat.title).click();
+      const composer = page.getByRole("textbox", { name: "消息", exact: true });
+      const send = page.getByRole("button", { name: "发送消息", exact: true });
+      await composer.fill("开始工作"); await send.click();
+      await expect.poll(() => f.turns).toEqual(["开始工作"]);
+      await expect(page.getByText("长任务运行中。", { exact: true })).toBeVisible();
+      const add = page.locator("input.attachment-picker-input");
+      const image = { name: "test.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR4nGMQd0ymKWIYtWDUglELRi0YtWDUglELRi0YtWDUglELhooFAKXK7B9mh766AAAAAElFTkSuQmCC", "base64") };
+      const pdf = { name: "test.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4\n%%EOF") };
+      const files = [image, pdf];
+      await expect(page.locator('[role="radio"][data-mode="current"]')).toBeEnabled();
+      await add.setInputFiles(files); await composer.fill("新资料");
+      let original: import("@playwright/test").Request | undefined;
+      let checks = 0;
+      const statuses: number[] = [];
+      await page.route("**/steer*", async route => {
+        const request = route.request();
+        if (request.method() !== "POST") return route.continue();
+        if (!original) {
+          original = request;
+          if (scenario === "accepted") statuses.push((await route.fetch()).status());
+          if (scenario === "pending") {
+            void page.request.fetch(request).then(response => statuses.push(response.status())).catch(() => {});
+            await expect.poll(() => f.received.length).toBe(1);
+          }
+          return route.abort();
+        }
+        checks++;
+        expect(request.postDataJSON()).toEqual({ ...original.postDataJSON(), receiptOnly: true });
+        expect(new URL(request.url()).searchParams.get("queueIfMissing")).toBe("1");
+        if (scenario === "queue-retry" && checks === 1) {
+          const responses = await Promise.all([route.fetch(), page.request.fetch(request)]);
+          statuses.push(...responses.map(response => response.status()));
+          return route.abort();
+        }
+        return route.continue();
+      });
+      await send.click();
+      await expect.poll(() => !!original).toBe(true);
+      expect(original!.postDataJSON().receiptOnly).toBeUndefined();
+      await expect(add).toBeEnabled();
+      await expect(composer).toHaveValue("新资料");
+      await page.locator('[role="radio"][data-mode="next"]').click(); await send.click();
+      if (scenario === "pending" || scenario === "queue-retry") {
+        await expect.poll(() => checks).toBe(1);
+        await expect(add).toBeEnabled();
+        await expect(composer).toHaveValue("新资料");
+        if (scenario === "pending") {
+          release();
+          await expect.poll(() => statuses).toEqual([200]);
+        } else expect(statuses).toEqual([200, 200]);
+        await send.click();
+      }
+      await expect(composer).toHaveValue("");
+      expect(checks).toBe(scenario === "pending" || scenario === "queue-retry" ? 2 : 1);
+      const queued = scenario === "missing" || scenario === "queue-retry";
+      if (queued) {
+        await expect(page.getByRole("button", { name: "管理待执行消息，共 1 条", exact: true })).toBeVisible();
+        expect((await page.request.fetch(original!)).status()).toBe(409);
+      } else {
+        expect(statuses).toEqual([200]);
+        expect(f.received[0]).toMatchObject({ text: "新资料", media: files.map(file => ({ mime: file.mimeType, data: file.buffer.toString("base64") })) });
+      }
+      const records = (await f.hub.store.snapshot("owner", chat.id)).messages.filter(m => m.blocks.some(b => b.type === "image"));
+      expect(records).toHaveLength(1);
+      expect(records[0]!.clientMsgId).toBe(original!.postDataJSON().requestId);
+      expect(records[0]!.blocks.flatMap(b => "attachmentId" in b ? [b.attachmentId] : [])).toEqual(original!.postDataJSON().attachments);
+      expect(records[0]!.blocks.some(b => b.type === "steering" && b.outcome === "accepted")).toBe(!queued);
+      expect(f.received).toHaveLength(queued ? 0 : 1);
+      expect(f.turns).toHaveLength(1);
+      const deliveries = await f.hub.store.db.all("SELECT bot_id FROM deliveries WHERE message_id=?", [records[0]!.id]);
+      expect(deliveries).toEqual(queued ? [{ bot_id: "bot" }] : []);
+      if (queued) {
+        f.finish();
+        await expect.poll(() => f.turns.length).toBe(2);
+        expect(f.turns[1]).toContain("新资料");
+        expect(f.received).toEqual([]);
+      }
+    } finally { release(); await f.close(); }
+  });
+}

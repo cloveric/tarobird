@@ -3,14 +3,16 @@ import { hostBridge } from "./host-bridge";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+// The same wire format for ordinary writes and atomic imports. Composite
+// Blobs avoid materializing all archive media in JavaScript at once.
+function storedBlob(value: unknown): Blob {
+    return value instanceof Blob
+        ? new Blob([JSON.stringify({ type: value.type, blob: true }) + "\n", value])
+        : new Blob([JSON.stringify({ value })]);
+}
+
 export async function encodeStoredValue(value: unknown): Promise<Uint8Array> {
-    if (value instanceof Blob) {
-        const header = encoder.encode(JSON.stringify({ type: value.type, blob: true }) + "\n");
-        const encoded = new Uint8Array(header.length + value.size);
-        encoded.set(header);
-        encoded.set(new Uint8Array(await value.arrayBuffer()), header.length);
-        return encoded;
-    }
+    if (value instanceof Blob) return new Uint8Array(await storedBlob(value).arrayBuffer());
     return encoder.encode(JSON.stringify({ value }));
 }
 
@@ -30,6 +32,7 @@ export function makeCollection(name: string, host: HostData = hostBridge) {
     const keyOf = (key: string) => `${prefix}${key}`;
     const keys = async () => (await host.dataKeys()).filter(key => key.startsWith(prefix));
     return {
+        entry(key: string, value: unknown) { return { key: keyOf(key), value: storedBlob(value) }; },
         async getItem<T>(key: string) {
             const bytes = await host.dataGet(keyOf(key));
             return (bytes ? decodeStoredValue(bytes) : null) as T | null;

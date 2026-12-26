@@ -319,6 +319,7 @@ export async function handlePluginHostMessage(
         return { protocol: PLUGIN_HOST_PROTOCOL, id: req.id, ok: true, result };
       } catch (error) { return { protocol: PLUGIN_HOST_PROTOCOL, id: req.id, ok: false, error: errorCode(error, "canvas_node_unavailable") }; }
     case "canvas.data.get":
+    case "canvas.data.create":
     case "canvas.data.put":
     case "canvas.data.remove":
     case "canvas.data.keys":
