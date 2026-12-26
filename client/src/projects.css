@@ -38,7 +38,7 @@
 .project-state-mark[data-state=ask]{background:#2b6ce5}
 .project-state-mark[data-state=failed]{background:var(--red)}
 .project-state-mark[data-state=done]{background:var(--green,#2f9e58)}
-.project-state-mark[data-state=working]{display:grid;place-items:center;border-radius:0;background:none}
+.project-state-mark[data-state=working]{display:grid;place-content:center;border-radius:0;background:none}
 .project-state-mark>.busy-mark{flex:none}
 
 .project-page{position:relative;display:flex;flex:1;flex-direction:column;min-width:0;overflow-y:auto;border-left:1px solid var(--border);background:var(--bg);color:var(--text)}
