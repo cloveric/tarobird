@@ -1,5 +1,6 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUp, Check, Folder, FolderOpen, FolderPlus, Home, LoaderCircle, Plus, Search, Trash2, X } from "lucide-react";
+import { ArrowUp, Check, Folder, FolderOpen, FolderPlus, Home, Plus, Search, Trash2, X } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import {
   addSavedWorkspaceResultSchema,
   savedWorkspaceListSchema,
@@ -342,7 +343,7 @@ export function WorkspaceAddForm({
             disabled={disabled || saving || !folderPath.trim()}
             onClick={() => void savePath(folderPath, alias)}
           >
-            {saving ? <LoaderCircle size={14} className="spin" aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}
+            {saving ? <BusyMark size={14} /> : <Plus size={14} aria-hidden="true" />}
             <span>{t("添加")}</span>
           </button>
         </div>

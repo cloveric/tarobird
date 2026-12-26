@@ -9,7 +9,8 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { ChevronUp, CircleAlert, CircleCheck, LoaderCircle, RotateCcw, SendHorizontal, WandSparkles } from "lucide-react";
+import { ChevronUp, CircleAlert, CircleCheck, RotateCcw, SendHorizontal, WandSparkles } from "lucide-react";
+import { BusyMark } from "../BusyMark.js";
 import { t, useLocale } from "../i18n.js";
 import { TeamworkAssistantPicker, type RenderAssistantAvatar, type TeamworkAssistantOption } from "./TeamworkAssistantPicker.js";
 import "./teamwork-assistant.css";
@@ -466,7 +467,7 @@ export function TeamworkAssistantPanel({
             </span>
             {working && (
               <span className="teamwork-assistant-launcher-state is-busy" aria-hidden="true">
-                <LoaderCircle size={13} className="spin" />
+                <BusyMark size={13} />
               </span>
             )}
             {!working && tone === "error" && (
@@ -600,7 +601,7 @@ export function TeamworkAssistantPanel({
               {working && (
                 <div className="teamwork-assistant-msg is-bot is-working">
                   <div className="teamwork-assistant-msg-bubble">
-                    <LoaderCircle size={13} className="spin" aria-hidden="true" />
+                    <BusyMark size={13} />
                     <span>{status || t("Bot 正在修改工作流…")}</span>
                   </div>
                 </div>
@@ -635,13 +636,13 @@ export function TeamworkAssistantPanel({
 
             <footer className="teamwork-assistant-footer">
               <div className={`teamwork-assistant-status is-${footerTone}`} role="status" aria-live="polite">
-                {footerTone === "busy" && <LoaderCircle size={12} className="spin" aria-hidden="true" />}
+                {footerTone === "busy" && <BusyMark size={12} />}
                 {footerTone === "done" && <CircleCheck size={12} aria-hidden="true" />}
                 {footerTone === "error" && <CircleAlert size={12} aria-hidden="true" />}
                 <span>{footerMessage}</span>
               </div>
               <button type="submit" className="teamwork-assistant-send" disabled={!canSend}>
-                {sending ? <LoaderCircle size={13} className="spin" /> : <SendHorizontal size={13} />}
+                {sending ? <BusyMark size={13} /> : <SendHorizontal size={13} />}
                 {t("交给 Bot 修改")}
               </button>
             </footer>

@@ -12,13 +12,13 @@ test.beforeAll(async () => {
         <div class="header-activity"><i class="activity-dot"></i><span>正在回复</span></div>
         <div class="message-avatar bot is-working"></div>
         <div class="side-thinking"><i></i></div>
-        <div class="native-run"><svg class="spin"></svg></div>
+        <div class="native-run"><svg class="busy-mark"><circle></circle></svg></div>
         <div id="scene" style="width:200px;height:40px">页面切换</div>
         <dialog class="creation-dialog"><header>弹窗</header></dialog>
         <script type="module">
           import '/src/styles.css'; import '/src/brand-theme.css'; import '/src/palette-tokens.css';
           import '/src/mobile-im.css'; import '/src/motion.css'; import '/src/porcelain-details.css';
-          import '/src/ios-adaptive.css'; import '/src/side-conversation.css'; import '/src/run-presentation.css';
+          import '/src/ios-adaptive.css'; import '/src/side-conversation.css'; import '/src/run-presentation.css'; import '/src/busy-mark.css';
           import { installMotion } from '/src/motion.ts'; installMotion();
           document.documentElement.dataset.ready = 'true';
         </script></body></html>`));
@@ -36,9 +36,9 @@ for (const platform of ['web', 'android', 'ios']) test(`${platform} keeps reply 
   await page.evaluate(platform => { document.documentElement.dataset.platform = platform; }, platform);
   const read = () => page.evaluate(() => {
     const style = (selector: string, pseudo?: string) => getComputedStyle(document.querySelector(selector)!, pseudo).animationName;
-    return { header: style('.activity-dot', '::after'), avatar: style('.message-avatar', '::before'), side: style('.side-thinking i'), spinner: style('.native-run .spin') };
+    return { header: style('.activity-dot', '::after'), avatar: style('.message-avatar', '::before'), side: style('.side-thinking i'), spinner: style('.native-run .busy-mark>circle') };
   });
-  const expected = { header: 'tc-breathe', avatar: 'tc-reply-dots', side: 'side-pulse', spinner: 'spin' };
+  const expected = { header: 'tc-breathe', avatar: 'tc-reply-dots', side: 'side-pulse', spinner: 'busy-pass' };
   await expect.poll(read).toEqual(expected);
   await expect(page.locator('html')).toHaveAttribute('data-motion', 'full');
   const scene = await page.evaluate(async () => {

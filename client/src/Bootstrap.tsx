@@ -1,5 +1,5 @@
 import { useEffect, useState, type ComponentType } from "react";
-import { LoaderCircle } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import { HostApp, type WorkspaceProps } from "./HostApp.js";
 import { Pairing } from "./Pairing.js";
 import { BrandMark } from "./BrandScenes.js";
@@ -35,7 +35,7 @@ function WorkspaceLoader(props: WorkspaceProps) {
     // that module map; pairing and history are already durable, and no workspace
     // (therefore no composer draft) has mounted yet.
     ? <><p role="alert">{t("聊天界面未能加载，请重试。")}</p><button type="button" onClick={() => location.reload()}>{t("重试")}</button></>
-    : <span role="status"><LoaderCircle size={16} className="spin"/>{t("正在打开 TaroBird…")}</span>}
+    : <span role="status"><BusyMark size={16}/>{t("正在打开 TaroBird…")}</span>}
   </div>;
 }
 

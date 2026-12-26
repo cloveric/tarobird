@@ -2,7 +2,8 @@ import { useOpenCodeEfforts } from "./useOpenCodeEfforts.js";
 import { DEEPSEEK_CATALOG_CLIENT_TIMEOUT_MS, DEEPSEEK_CATALOG_INTERACTIVE_QUERY } from "../../src/client-protocol/deepseek-catalog-timing.js";
 import { antigravityConversationPreset, antigravityPreset, antigravityPresets } from "../../src/client-protocol/antigravity-presets.js";
 import { useCallback, useMemo, useEffect, useRef, useState, type RefObject } from "react";
-import { Check, LoaderCircle } from "lucide-react";
+import { Check } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import type { Conversation } from "../../src/client-protocol/index.js";
 import type { ConversationSettingScope, EffortValue } from "../../src/client-protocol/effort.js";
 import { deepSeekDefaultUnavailable, modelSettingsSchema, type ModelSettings } from "../../src/client-protocol/model.js";
@@ -380,7 +381,7 @@ function ModelDialogBody({ connection, conversation, bot, online, globalChanges 
         </>
       )}
       {engine === "deepseek" && settings && <DeepSeekModelCatalogNotice status={settings.catalogStatus} defaultUnavailable={defaultUnavailable}/>}
-      {loading && <p className="desktop-menu-note" role="status"><LoaderCircle size={14} className="spin"/>{t("正在读取…")}</p>}
+      {loading && <p className="desktop-menu-note" role="status"><BusyMark size={14}/>{t("正在读取…")}</p>}
       <div className="mobile-chat-action-list" role="group" aria-label={t("此对话模型")}>
         <button
           type="button"
@@ -471,7 +472,7 @@ function EffortDialogBody({ connection, conversation, bot, online, globalChanges
       <p className="muted">{t("模型：{0} · {1}", activeModel, engine)}</p>
       {(engine === "pi" || engine === "omp" || engine === "opencode") && settings && <PiModelCatalogNotice engine={engine} status={settings.catalogStatus}/>}
       {engine === "deepseek" && settings && <DeepSeekModelCatalogNotice status={settings.catalogStatus} defaultUnavailable={defaultUnavailable}/>}
-      {loading && <p className="desktop-menu-note" role="status"><LoaderCircle size={14} className="spin"/>{t("正在读取…")}</p>}
+      {loading && <p className="desktop-menu-note" role="status"><BusyMark size={14}/>{t("正在读取…")}</p>}
       <div className="mobile-chat-action-list" role="group" aria-label={t("此对话思考强度")}>
         <button
           type="button"

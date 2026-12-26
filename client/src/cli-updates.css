@@ -188,8 +188,3 @@
   opacity: 1;
   padding-inline: 0;
 }
-
-@media (prefers-reduced-motion: no-preference) {
-  .cli-updates-install[aria-busy=true] svg { animation: cli-updates-spin 1s linear infinite; }
-}
-@keyframes cli-updates-spin { to { transform: rotate(1turn); } }

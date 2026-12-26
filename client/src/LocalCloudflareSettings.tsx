@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Check, Cloud, Copy, LoaderCircle, Play, Plus, Square, Trash2 } from "lucide-react";
+import { Check, Cloud, Copy, Play, Plus, Square, Trash2 } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import {
   cloudflareOriginSchema,
   cloudflareViewSchema,
@@ -171,7 +172,7 @@ export function LocalCloudflareSettings({ connection, dirtyChange, busyChange }:
       : state.cloudflareRoutesAvailable === false || unsupported ? t("此主机需要更新后才能设置 Cloudflare 隧道。")
       : t("正在读取 Cloudflare 隧道能力…")
     }</p>
-      : loading ? <p role="status"><LoaderCircle className="spin" size={15}/> {t("正在检测 cloudflared 状态…")}</p>
+      : loading ? <p role="status"><BusyMark size={15}/> {t("正在检测 cloudflared 状态…")}</p>
       : view ? <>
         <div className="cf-status-bar">
           <span className="cf-status-pill" data-ok={view.installed || undefined}><Cloud size={14} aria-hidden="true"/> {view.installed ? t("已检测到 cloudflared") : t("未检测到 cloudflared")}</span>
@@ -214,7 +215,7 @@ export function LocalCloudflareSettings({ connection, dirtyChange, busyChange }:
         {mode === "quick" && <div className="cf-quick-actions">
           {view.running
             ? <button type="button" className="secondary" disabled={busy} onClick={() => void toggleQuick("stop")}><Square size={14}/> {t("停止 Quick Tunnel")}</button>
-            : <button type="button" className="secondary" disabled={busy || !view.installed} onClick={() => void toggleQuick("start")}>{busy ? <LoaderCircle className="spin" size={14}/> : <Play size={14}/>} {t("启动 Quick Tunnel")}</button>}
+            : <button type="button" className="secondary" disabled={busy || !view.installed} onClick={() => void toggleQuick("start")}>{busy ? <BusyMark size={14}/> : <Play size={14}/>} {t("启动 Quick Tunnel")}</button>}
           {view.activeUrl && <code className="cf-active-url">{view.activeUrl}</code>}
         </div>}
 

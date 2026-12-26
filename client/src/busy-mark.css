@@ -1,0 +1,6 @@
+/* The sweets mix to orange where they overlap, never with what is behind them. */
+.busy-mark{isolation:isolate}
+.busy-mark>circle{fill:#f996ba;stroke:none;mix-blend-mode:multiply;transform:translateX(-5.6px);animation:busy-pass 1.7s cubic-bezier(.6,0,.4,1) infinite alternate}
+.busy-mark>circle+circle{fill:#ffc02e;transform:translateX(5.6px);animation-direction:alternate-reverse}
+@keyframes busy-pass{from{transform:translateX(-5.6px)}to{transform:translateX(5.6px)}}
+@media (forced-colors:active){.busy-mark>circle,.busy-mark>circle+circle{fill:CanvasText;mix-blend-mode:normal;forced-color-adjust:none}}

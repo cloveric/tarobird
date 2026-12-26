@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
-import { ChevronDown, ChevronUp, Globe, LoaderCircle, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Globe, X } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import { extractLinks, linkPreviewSchema, type LinkPreview, type LinkPreviewStyle } from "../../src/client-protocol/links.js";
 import type { HubConnection } from "./connection.js";
 import { t, useLocale } from "./i18n.js";
@@ -19,12 +20,12 @@ export function LinkPreviewCard({ url, preview, connection, style = "card", load
   const host = new URL(url).hostname;
   const title = preview?.status === "ready" ? preview.title : loading ? t("正在读取网页…") : t("打开原链接");
   if (style === "inline") return <a className="link-preview-card link-preview-inline" data-preview-style={style} href={url} target="_blank" rel="noopener noreferrer" aria-label={t("打开链接：{0}", preview?.title ?? host)} title={url}>
-    {loading ? <LoaderCircle size={17} className="spin"/> : <Globe size={17}/>}
+    {loading ? <BusyMark size={17}/> : <Globe size={17}/>}
     <span className="link-preview-copy"><strong>{title}</strong><span className="link-preview-site">{host}</span></span>
   </a>;
   return <a className="link-preview-card" data-preview-style={style} href={url} target="_blank" rel="noopener noreferrer" aria-label={t("打开链接：{0}", preview?.title ?? host)}>
     <span className="link-preview-copy">
-      <span className="link-preview-site">{loading ? <LoaderCircle size={13} className="spin"/> : <Globe size={13}/>}<span>{preview?.siteName && preview.siteName !== host ? `${preview.siteName} · ${host}` : host}</span></span>
+      <span className="link-preview-site">{loading ? <BusyMark size={13}/> : <Globe size={13}/>}<span>{preview?.siteName && preview.siteName !== host ? `${preview.siteName} · ${host}` : host}</span></span>
       {preview?.status === "ready" ? <><strong>{preview.title}</strong>{preview.description && <span className="link-preview-description">{preview.description}</span>}</> : <span className="link-preview-description">{loading ? t("正在读取网页…") : t("未能读取网页信息，可打开原链接")}</span>}
     </span>
     {preview?.imageAttachmentId && <PreviewCover key={preview.imageAttachmentId} id={preview.imageAttachmentId} connection={connection}/>}

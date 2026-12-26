@@ -223,7 +223,7 @@ for (const phone of [false, true]) test(`${engine} ${phone ? "phone" : "desktop"
     await inputBox.fill("中文输入保持稳定"); const after = await inputBox.boundingBox(); expect(Math.abs(after!.height - before!.height)).toBeLessThan(2);
     await gateway.transport.disconnect();
     await expect(page.locator(".native-run-status")).toContainText("连接中断，当前状态待确认");
-    await expect(page.locator(".native-run-status .spin")).toHaveCount(0);
+    await expect(page.locator(".native-run-status .busy-mark")).toHaveCount(0);
     if (engine === "claude" && phone) {
       const frozen = await page.locator(".native-run-status time").innerText();
       await page.clock.setFixedTime(Date.now() + 90061000);
@@ -416,7 +416,7 @@ for (const { width, engine } of [
     await header.click();
     await expect(header).toHaveAttribute("aria-expanded", "true");
     await expect(planCard.locator(".run-plan-item.is-awaiting-confirmation")).toContainText("完成未确认");
-    await expect(planCard.locator(".run-plan-item.is-in-progress, .spin")).toHaveCount(0);
+    await expect(planCard.locator(".run-plan-item.is-in-progress, .busy-mark")).toHaveCount(0);
     await expect(planCard.locator(".run-plan-item.is-completed")).toHaveCount(1);
     await expect(planCard.locator(".run-plan-count")).toHaveText("1/5");
     const accessiblePlan = await planCard.ariaSnapshot();
@@ -478,7 +478,7 @@ for (const { width, engine } of [
           todos: titles.map((content, index) => ({ content, status: index < completed ? "completed" : index === completed ? "in_progress" : "pending" })),
         });
         await expect(planCard.locator(".run-plan-count")).toHaveText(`${completed}/5`);
-        await expect(planCard.locator(".run-plan-item.is-in-progress, .spin")).toHaveCount(0);
+        await expect(planCard.locator(".run-plan-item.is-in-progress, .busy-mark")).toHaveCount(0);
         expect(await storedReply()).toEqual(original);
         expect(await activity()).toEqual(reportActivity);
       }

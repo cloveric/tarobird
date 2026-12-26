@@ -6,7 +6,8 @@ import { rememberRouteTrust } from "./route-trust.js";
 import { ScannedAuthorities, scannedFingerprints, withKnownAuthorities } from "./scanned-authorities.js";
 import { addGlobalListener } from "./global-event-hub.js";
 import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
-import { ArrowLeft, ChevronLeft, ClipboardPaste, ImagePlus, LoaderCircle, Monitor, QrCode, ScanLine, ShieldCheck } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ClipboardPaste, ImagePlus, Monitor, QrCode, ScanLine, ShieldCheck } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import type { BrowserPairingImport, PairingProps } from "./HostApp.js";
 import type { HubConnection } from "./connection.js";
 import { BrandMark, PairingIntro } from "./BrandScenes.js";
@@ -547,7 +548,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     if (canPasteOnPage) return addGlobalListener(document, "paste", pasteOnPage);
   }, [canPasteOnPage]);
   const routeHint = expectedKey && (tailscaleRoute || lanRoute) && <p className="pairing-route-hint">{tailscaleRoute ? t("此连接使用 Tailscale。这台设备也需连接同一 Tailscale 网络，并允许访问目标主机；仅复制地址不会自动建立连接。") : t("此连接包含局域网地址。人在外面时需有可用的 Tailscale 或 VPS 线路；家里的 Wi-Fi 地址通常无法从外部直接访问。")}</p>;
-  if (desktop && !remote) return <Suspense fallback={<div className="loading-screen"><BrandMark/><LoaderCircle className="spin" size={16}/></div>}><DesktopWelcome localHostReady={localHostReady || !!preparedLocal} localHost={localHost} localHostSetup={localHostSetup} firstUse={firstUse} changeLocale={changeLocale} connected={connected} save={saveLocal} beforePair={beforePair} discard={discard} cancel={cancel ?? (preparedLocal && !firstUse ? () => { void Promise.resolve(connected(preparedLocal)).catch(e => showError(String(e))); } : undefined)} pending={!!pending} remote={() => setRemote(true)}/></Suspense>;
+  if (desktop && !remote) return <Suspense fallback={<div className="loading-screen"><BrandMark/><BusyMark size={16}/></div>}><DesktopWelcome localHostReady={localHostReady || !!preparedLocal} localHost={localHost} localHostSetup={localHostSetup} firstUse={firstUse} changeLocale={changeLocale} connected={connected} save={saveLocal} beforePair={beforePair} discard={discard} cancel={cancel ?? (preparedLocal && !firstUse ? () => { void Promise.resolve(connected(preparedLocal)).catch(e => showError(String(e))); } : undefined)} pending={!!pending} remote={() => setRemote(true)}/></Suspense>;
   return <main className="pairing-page"><div className={`pairing-layout${desktop ? " pairing-desktop-connect" : ""}`}><div className={`pairing-card${!pending && phone ? " pairing-phone-welcome" : ""}`}>
     {(desktop && !directlyConnecting || cancel || another && !createdIdentity && !!pendingConnection?.identity.pendingPairing) && <nav className="pairing-navigation">
       {desktop && !directlyConnecting && <button type="button" className="pairing-host-cancel" disabled={busy} onClick={() => { setRemote(false); clearError(); setRouteFailure(undefined); }}><ChevronLeft size={16}/>{t("返回开始")}</button>}
@@ -562,7 +563,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     {phone && !pending && !reviewing && <p className="pairing-lede">{t("无需注册账号，每台设备有独立密钥。")}</p>}
     {pending ? <section className="pairing-waiting">
       <p>{!pending.code ? t("正在核对这台设备的配对申请。回执丢失时会复用原申请，设备身份不会重新生成。") : desktop ? t("在原来的电脑上输入下方 8 位配对码。邀请页已关闭？打开「设备与网络 → 输入配对码确认」。也可用有管理权限的已配对手机确认。") : t("打开已配对手机或电脑的「设备与网络」，选择「输入配对码确认」，输入下方 8 位配对码。无需回到主机旁，确认后这里会自动进入聊天。")}</p>
-      <div className="pairing-state"><div role="status" className="pairing-connection-status">{remaining > 0 && <LoaderCircle className="spin" size={16}/>}<span>{status.status === "online" ? desktop ? t("已连接") : t("已连接，正在打开聊天…") : !pending.code ? busy ? t("正在核对申请…") : ["pairing_invite_invalid", "pairing_invite_expired", "pairing_invite_used", "pairing_invite_required"].includes(requestError ?? "") ? t("连接码无效或已过期，请重新获取。") : t("配对申请结果待确认，请核对上次申请。") : !remaining ? t("配对码已过期，请扫描新的限时连接码。") : reached ? t("等待已配对设备确认…") : t("正在连接主机…")}</span></div>
+      <div className="pairing-state"><div role="status" className="pairing-connection-status">{remaining > 0 && <BusyMark size={16}/>}<span>{status.status === "online" ? desktop ? t("已连接") : t("已连接，正在打开聊天…") : !pending.code ? busy ? t("正在核对申请…") : ["pairing_invite_invalid", "pairing_invite_expired", "pairing_invite_used", "pairing_invite_required"].includes(requestError ?? "") ? t("连接码无效或已过期，请重新获取。") : t("配对申请结果待确认，请核对上次申请。") : !remaining ? t("配对码已过期，请扫描新的限时连接码。") : reached ? t("等待已配对设备确认…") : t("正在连接主机…")}</span></div>
         {/* Outside the live region: it changes every second. */}
         {pending.code && remaining > 0 && <span className="pairing-countdown">{t("剩余 {0}", `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")}`)}</span>}</div>
       {offer && <div ref={offerCard} className="pairing-offer" role="status">
@@ -646,7 +647,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
           </details>
           {reviewing && <p id="pairing-next-help" className="pairing-next-hint">{t("之后会显示 8 位配对码，需在已连接的手机或电脑上确认，才会完成连接。")}</p>}
           {reviewing && lanRoute && localNetworkHint && <p className="pairing-next-hint">{t("如果 iOS 询问本地网络权限，请选「允许」，否则连不上局域网里的电脑。")}</p>}
-          <button ref={pairButton} className="primary full" disabled={busy} aria-describedby={reviewing ? "pairing-next-help" : undefined}>{busy ? <LoaderCircle className="spin" size={17}/> : <ShieldCheck size={17}/>}{busy ? t("正在请求连接…") : reviewing ? t("下一步：配对此设备") : t("配对此设备")}</button>
+          <button ref={pairButton} className="primary full" disabled={busy} aria-describedby={reviewing ? "pairing-next-help" : undefined}>{busy ? <BusyMark size={17}/> : <ShieldCheck size={17}/>}{busy ? t("正在请求连接…") : reviewing ? t("下一步：配对此设备") : t("配对此设备")}</button>
         </>}
         {!phone && !manual && !expectedKey && <button type="button" className="pairing-manual full" disabled={busy} onClick={() => setManual(true)}>{t("手动连接与高级选项")}</button>}
       </form>

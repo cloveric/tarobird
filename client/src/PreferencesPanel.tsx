@@ -5,6 +5,7 @@ import type { WorkbenchFileTarget } from "./workbench-library-context.js";
 import { useDialogDrag } from "./dialog-drag.js";
 import { useSceneMotion } from "./use-scene-motion.js";
 import { BackupSettings } from "./BackupSettings.js";
+import { BusyMark } from "./BusyMark.js";
 import { EngineQuota } from "./EngineQuota.js";
 import { engineQuotaPageVisible, startingSettingsSection } from "./engine-quota-feature.js";
 import { EngineSettings } from "./EngineSettings.js";
@@ -357,6 +358,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
     if (text === undefined) return null;
     const revoked = !phone && !!shown && !shown.error && shown.operationKind === "revoke";
     return <p key={shown?.error ? "error" : "status"} ref={feedbackNode} tabIndex={-1} role={shown?.error ? "alert" : "status"} className={shown?.error ? "error-text" : working ? "settings-feedback settings-progress" : revoked ? "settings-feedback device-revoke-result" : "settings-feedback"}>
+      {working && <BusyMark size={14}/>}
       {revoked && <span className="device-revoke-result-mark" aria-hidden="true"><Check size={14}/></span>}
       {revoked ? <span className="device-revoke-result-text">{text}</span> : text}
     </p>;

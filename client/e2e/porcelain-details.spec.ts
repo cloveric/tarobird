@@ -519,24 +519,24 @@ test("Monochrome defaults to Warm Gray, preserves a saved opt-out, and tints Bot
   });
 });
 
-test("a chosen Monochrome accent also tints the reply status, typing dots, run spinner and active filter", async ({ page }) => {
+test("a chosen Monochrome accent also tints the reply status, typing dots and active filter", async ({ page }) => {
   await fixture(page, async (hub, conversationId) => {
     await hub.store.publishBotMessage("alpha", { conversationId, status: "streaming", blocks: [{ type: "run", phase: "running", elapsedMs: 48000, tools: [], todos: [] }] });
     await expect(page.locator(".conversation-header .header-activity")).toContainText("正在回复");
     const signals = () => page.evaluate(() => {
       const style = (selector: string, pseudo?: string) => { const node = document.querySelector(selector); return node ? getComputedStyle(node, pseudo) : undefined; };
-      return { status: style(".conversation-header .header-activity")?.color, dot: style(".conversation-header .activity-dot")?.backgroundColor, typing: style(".message-avatar.bot.is-working", "::before")?.color, spinner: style(".run-status .spin")?.color };
+      return { status: style(".conversation-header .header-activity")?.color, dot: style(".conversation-header .activity-dot")?.backgroundColor, typing: style(".message-avatar.bot.is-working", "::before")?.color };
     });
     const mist = "rgb(125, 142, 163)";
     await page.evaluate(() => { document.documentElement.dataset.palette = "mono"; document.documentElement.dataset.monoAccent = "none"; });
     // Without an accent every signal keeps the Monochrome primary.
     const plain = await signals();
     expect(Object.values(plain).every(Boolean)).toBe(true);
-    expect([plain.dot, plain.typing, plain.spinner]).not.toContain(mist);
+    expect([plain.dot, plain.typing]).not.toContain(mist);
     await page.evaluate(() => { document.documentElement.dataset.monoAccent = "mist"; });
     await expect.poll(async () => (await signals()).dot).not.toBe(plain.dot);
     const accentSignal = (await signals()).dot!;
-    expect(await signals()).toMatchObject({ dot: accentSignal, typing: accentSignal, spinner: accentSignal });
+    expect(await signals()).toMatchObject({ dot: accentSignal, typing: accentSignal });
     expect((await signals()).status).not.toBe(plain.status);
     await page.setViewportSize({ width: 390, height: 844 }); await openMobileHome(page);
     const underline = () => mobileHome(page).locator(".mh-chip[aria-pressed='true']").first().evaluate(node => getComputedStyle(node, "::after").backgroundColor);
@@ -611,10 +611,9 @@ test('Monochrome accent text remains readable and forced-colors exposes selected
           const bg=lum(bgElement ? getComputedStyle(bgElement).backgroundColor : '#fff'), fg=lum(getComputedStyle(el,pseudo).getPropertyValue(property));
           return (Math.max(bg,fg)+.05)/(Math.min(bg,fg)+.05);
         };
-        return {marker:ratio(node,'::marker'),link:ratio(document.querySelector('.message.bot .markdown a')!),status:ratio(document.querySelector('.header-activity')!),spinner:ratio(document.querySelector('.run-status .spin')!)};
+        return {marker:ratio(node,'::marker'),link:ratio(document.querySelector('.message.bot .markdown a')!),status:ratio(document.querySelector('.header-activity')!)};
       });values.push({theme,accent,ratio});
       for(const key of ['marker','link','status'] as const) expect.soft(ratio[key],`${theme}/${accent} ${key}`).toBeGreaterThanOrEqual(4.5);
-      expect.soft(ratio.spinner,`${theme}/${accent} spinner`).toBeGreaterThanOrEqual(3);
     }
     await info.attach('accent-contrast',{body:JSON.stringify(values),contentType:'application/json'});
     if(browserName==='chromium') {

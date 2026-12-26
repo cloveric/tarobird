@@ -52,7 +52,7 @@ test('failed, waiting and disconnected background states stay visible without ga
   }
   await page.evaluate(() => { (window as any).backgroundRun.setPhase('working'); (window as any).backgroundRun.offline(); });
   await expect(card).toContainText('连接中断，当前状态待确认');
-  await expect(card.locator('.spin')).toHaveCount(0);
+  await expect(card.locator('.busy-mark')).toHaveCount(0);
   await card.getByRole('button', { name: '查看完整回复', exact: true }).click();
   await expect(page.getByRole('dialog', { name: '后台任务结果', exact: true })).toContainText('最后一段');
   expect(await page.evaluate(() => (window as any).backgroundRun.sent)).toEqual([]);
@@ -67,7 +67,7 @@ test('unknown, deleted and foreign source requests never become clickable; unsup
   await page.evaluate(() => (window as any).backgroundRun.setOrigin('unattributed'));
   await expect(card).toContainText('来源待确认');
   await page.evaluate(() => { (window as any).backgroundRun.setPhase('working'); (window as any).backgroundRun.rollback(); });
-  await expect(card).toContainText('最后状态待确认'); await expect(card.locator('.spin')).toHaveCount(0);
+  await expect(card).toContainText('最后状态待确认'); await expect(card.locator('.busy-mark')).toHaveCount(0);
   await expect(card.getByRole('button', { name: '查看运行过程', exact: true })).toHaveCount(0);
   await card.getByRole('button', { name: '查看完整回复', exact: true }).click();
   await expect(page.getByRole('dialog', { name: '后台任务结果', exact: true })).toContainText('最后一段');

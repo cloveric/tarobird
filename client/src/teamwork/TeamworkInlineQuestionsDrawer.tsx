@@ -15,13 +15,13 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
-  LoaderCircle,
   Lock,
   RotateCcw,
   Send,
   ShieldCheck,
   WifiOff,
 } from "lucide-react";
+import { BusyMark } from "../BusyMark.js";
 import { blocksText, type ClientFrame, type Json, type Message } from "../../../src/client-protocol/index.js";
 import type {
   TeamworkEdge,
@@ -678,7 +678,7 @@ function TextReplyContent({
             <span className="teamwork-focus-text-question-label">{t("{0} 的最后回复", botName)}</span>
             {question
               ? <div className="teamwork-focus-text-question-body"><MarkdownText text={question} reply /></div>
-              : <LoaderCircle size={15} className="spin" aria-hidden="true" />}
+              : <BusyMark size={15} />}
           </div>
           <textarea
             id={inputId}
@@ -718,7 +718,7 @@ function TextReplyContent({
             title={t("把这条回复当作这一步的结果，交给下游")}
             onClick={() => void answer(undefined)}
           >
-            {busy === "continue" && <LoaderCircle size={13} className="spin" aria-hidden="true" />}
+            {busy === "continue" && <BusyMark size={13} />}
             <span>{t("不用回，直接继续")}</span>
           </button>
           <button
@@ -728,7 +728,7 @@ function TextReplyContent({
             onClick={() => void answer(text.trim())}
           >
             {busy === "reply"
-              ? <LoaderCircle size={14} className="spin" aria-hidden="true" />
+              ? <BusyMark size={14} />
               : <Send size={13} aria-hidden="true" />}
             <span>{t("回复并继续")}</span>
           </button>
@@ -1071,7 +1071,7 @@ function FocusCardContent({
           </div>
         )}
         <div className="teamwork-waiting-state" role="status">
-          <LoaderCircle size={16} className="spin" aria-hidden="true" />
+          <BusyMark size={16} />
           <span>{t("正在加载提问卡片…")}</span>
         </div>
       </div>
@@ -1200,7 +1200,7 @@ function FocusCardContent({
 
         {!isTerminated && (isSubmitting || isSubmitted) && !isOfflineHost && !isReadOnlyHost && (
           <div className="teamwork-waiting-notice is-submitted" role="status">
-            <LoaderCircle size={15} className="spin" aria-hidden="true" />
+            <BusyMark size={15} />
             <span>{t("已提交，正在等待节点继续执行…")}</span>
           </div>
         )}
@@ -1517,7 +1517,7 @@ function FocusCardContent({
               }}
             >
               {isSubmitting ? (
-                <LoaderCircle size={14} className="spin" aria-hidden="true" />
+                <BusyMark size={14} />
               ) : (
                 <Send size={13} aria-hidden="true" />
               )}

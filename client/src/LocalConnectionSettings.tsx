@@ -1,6 +1,7 @@
 import { writeClipboardText } from "./clipboard-write.js";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Check, CheckCircle2, Copy, LoaderCircle } from "lucide-react";
+import { Check, CheckCircle2, Copy } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import { HOST_ROUTES_PATH, hostRoutesViewSchema, type HostRoutesView } from "../../src/client-protocol/host-routes.js";
 import { isDirectRoute, type Route } from "../../src/client-protocol/routes.js";
 import type { HubConnection } from "./connection.js";
@@ -193,20 +194,20 @@ export function LocalConnectionSettings({ connection, busyChange, method }: { co
           ? t("其他网络主机当前通过局域网访问本机；Tailscale 线路已就绪，可供本机配对码和已配对设备使用。")
           : t("其他网络主机当前通过 Tailscale 访问本机；局域网线路已就绪，可供本机配对码和已配对设备使用。")}</p>
         {allowed && state.networkAvailable && (state.hostSharedDirectAvailable ? <button type="button" disabled={busy} onClick={() => void switchSharedDirect(managedTarget)}>
-          {switchingShared && <LoaderCircle className="spin" size={16}/>}
+          {switchingShared && <BusyMark size={16}/>}
           {mode === "tailscale" ? t("改为向网络共享 Tailscale 线路") : t("改为向网络共享局域网线路")}
         </button> : <p className="muted">{t("如需将全网共享的直连线路切换为此线路，请先更新本机主机，或在「同步主机地址」中核对后确认。")}</p>)}
       </div>}
       {switchNotice && <p className="settings-note" role="status">{switchNotice}</p>}
       {switchError && <p className="error-text" role="alert">{switchError}</p>}
       {!allowed ? <p role="status">{state.status !== "online" ? t("请等待主机重新连接后再设置。") : t("仅主机管理者可设置连接方式。")}</p>
-        : reading ? <p role="status"><LoaderCircle className="spin" size={16}/>{t("正在读取入口状态…")}</p>
+        : reading ? <p role="status"><BusyMark size={16}/>{t("正在读取入口状态…")}</p>
         : selectionNeedsUpdate ? <p role="status">{t("此主机暂不支持同时保存局域网选择与 Tailscale。请更新主机；也可在「添加设备」中生成局域网连接码手动配对。")}</p>
         : failed ? <><p role="alert">{t("未能读取本机入口状态，请重试。")}</p><button type="button" onClick={refresh}>{t("重新读取")}</button></>
         : <>
           {!listening && <p className="muted local-access-restart">{t("首次开启或更新地址可能短暂重启主机；若有 Bot 正在工作，会先让你选择。")}</p>}
           {listening && !access.error && !needsSelection ? <button type="button" disabled={busy} onClick={refresh}>{t("刷新状态")}</button> : <button type="button" className="primary" disabled={busy} onClick={() => void access.prepare()}>
-            {access.operationBusy && <LoaderCircle className="spin" size={16}/>}{access.operationBusy ? t("正在准备连接…") : needsSelection ? t("选择连接地址") : access.error || view?.local[mode].enabled ? t("重新准备线路") : access.method === "tailscale" ? t("开启 Tailscale 访问") : t("开启局域网访问")}
+            {access.operationBusy && <BusyMark size={16}/>}{access.operationBusy ? t("正在准备连接…") : needsSelection ? t("选择连接地址") : access.error || view?.local[mode].enabled ? t("重新准备线路") : access.method === "tailscale" ? t("开启 Tailscale 访问") : t("开启局域网访问")}
           </button>}
           {!listening && view?.local[mode].enabled && !busy && <button type="button" onClick={refresh}>{t("刷新状态")}</button>}
         </>}

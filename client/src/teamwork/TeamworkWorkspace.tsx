@@ -33,7 +33,6 @@ import {
   GitBranch,
   History,
   LayoutGrid,
-  LoaderCircle,
   Maximize2,
   MessageSquare,
   Minus,
@@ -60,6 +59,7 @@ import {
   Workflow,
   X,
 } from "lucide-react";
+import { BusyMark } from "../BusyMark.js";
 import {
   TEAMWORK_GOAL_MAX,
   TEAMWORK_MAX_EDGES,
@@ -2960,7 +2960,7 @@ export function TeamworkWorkspace({
             </DesktopMenuPortalContext.Provider>
           </div>
           <button type="button" className="teamwork-btn" disabled={saving || !dirty} onClick={() => { void handleSave(); }}>
-            {saving ? <LoaderCircle size={14} className="spin" /> : <Save size={14} />}
+            {saving ? <BusyMark size={14} /> : <Save size={14} />}
             {t("保存")}
           </button>
         </div>
@@ -3149,7 +3149,7 @@ export function TeamworkWorkspace({
                   onChange={e => { void handleToggleCrossHostPermission(check, e.target.checked); }}
                 />
                 <span>{label}</span>
-                {busy && <LoaderCircle size={12} className="spin" />}
+                {busy && <BusyMark size={12} />}
                 {statusReason && <small>({statusReason})</small>}
               </label>
             );
@@ -3702,7 +3702,7 @@ export function TeamworkWorkspace({
                     </span>
                     <span className={`teamwork-node-status is-${canContinue ? "resumable" : isWaitingOnOwner && hostOnline ? "blocked" : status}`}
                       title={recovery === "unconfirmed" ? t("任务可能已经发出，请先查看原对话。") : undefined}>
-                      {!isWaitingOnOwner && status === "running" && <LoaderCircle size={11} className="spin" />}
+                      {!isWaitingOnOwner && status === "running" && <BusyMark size={11} />}
                       {!isWaitingOnOwner && status === "completed" && <Check size={11} />}
                       {!canContinue && !recovery && status === "disconnected" && <WifiOff size={11} />}
                       {canContinue ? t("可继续") : recovery === "unconfirmed" ? t("结果待确认")
@@ -3815,7 +3815,7 @@ export function TeamworkWorkspace({
                             void (canWake ? wakeCoordinator(node.id) : handleRetryNode(node.id));
                           }}
                         >
-                          {wakingNode === node.id ? <LoaderCircle size={11} className="spin" /> : <Play size={11} fill="currentColor" />}
+                          {wakingNode === node.id ? <BusyMark size={11} /> : <Play size={11} fill="currentColor" />}
                           {t("继续")}
                         </button>
                       )}

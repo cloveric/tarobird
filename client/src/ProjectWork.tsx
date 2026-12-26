@@ -1,4 +1,5 @@
-import { ArrowUpRight, CircleDot, GitPullRequest, LoaderCircle, MessageSquarePlus } from "lucide-react";
+import { ArrowUpRight, CircleDot, GitPullRequest, MessageSquarePlus } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { AvatarProvider, ConversationAvatar } from "./Avatar.js";
 import type { ProjectConversationBindings } from "./ProjectConversationMenu.js";
@@ -66,7 +67,7 @@ export function ProjectWork({ bind, project, work, snapshot, loading, retry, pic
   </section>;
   return <>
     {failed?.error && <ProjectGitHub key={failed.error.publicKey} source={failed.error} repository={failed.name} busy={loading} retry={retry}/>}
-    {!failed && !read && <p className="project-work-note" role="status"><LoaderCircle className="spin" size={14} aria-hidden="true"/>{t("正在读取 PR 和 Issue…")}</p>}
+    {!failed && !read && <p className="project-work-note" role="status"><BusyMark size={14}/>{t("正在读取 PR 和 Issue…")}</p>}
     {read && section("pulls", getLocale() === "en" ? "Pull requests" : "PR", work.morePulls, work.pulls.map(pull), t("没有打开的 PR"))}
     {read && section("issues", getLocale() === "en" ? "Issues" : "Issue", work.moreIssues, work.issues.map(issue), t("没有打开的 Issue"))}
   </>;

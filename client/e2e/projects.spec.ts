@@ -572,7 +572,16 @@ test.describe("phone projects", () => {
       await expect(panel.getByText("Fix login", { exact: true })).toBeVisible();
       await expect(panel.getByText("Unrelated chat")).toHaveCount(0);
       // The wrapper around the mark is inline here, so the mark has to keep its own size.
-      expect(await panel.locator('.project-state-mark[data-state="working"]').evaluate((node: HTMLElement) => [node.offsetWidth, node.offsetHeight])).toEqual([8, 8]);
+      const mark = panel.locator('.project-state-mark[data-state="working"]');
+      expect(await mark.evaluate((node: HTMLElement) => [node.offsetWidth, node.offsetHeight])).toEqual([8, 8]);
+      // The wider animation should overflow the slot equally on both sides.
+      const offset = await mark.locator(".busy-mark").evaluate(icon => {
+        const slot = icon.parentElement!.getBoundingClientRect();
+        const box = icon.getBoundingClientRect();
+        return [(box.left + box.right - slot.left - slot.right) / 2, (box.top + box.bottom - slot.top - slot.bottom) / 2];
+      });
+      expect(offset[0]).toBeCloseTo(0, 0);
+      expect(offset[1]).toBeCloseTo(0, 0);
       await panel.getByText("Fix login").click();
       await button("打开会话列表").click();
       await expect(panel.getByText("octo/demo")).toBeVisible();

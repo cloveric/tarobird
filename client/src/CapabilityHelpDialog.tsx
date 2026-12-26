@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, LoaderCircle } from "lucide-react";
+import { ArrowRight } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import type { ClientFrame, Conversation } from "../../src/client-protocol/index.js";
 import type { Bot, HubConnection } from "./connection.js";
 import { CreationDialog } from "./CreationDialog.js";
@@ -69,7 +70,7 @@ export function CapabilityHelpDialog({ request, connection, bot, close, created 
       <label>{t("配置消息")}<textarea aria-label={t("配置消息")} rows={10} maxLength={20000} value={text} disabled={busy} onChange={event => setText(event.target.value)} style={{ width: "100%", boxSizing: "border-box", resize: "vertical", minHeight: 140, maxHeight: "40dvh" }}/></label>
       {error && <p className="error-text" role="alert">{error}</p>}
       {(!targetAvailable || connection.state.status !== "online") && <p role="status">{t("主机连接恢复且 Bot 可访问后，才能打开配置对话。")}</p>}
-      <button className="primary full" disabled={busy || !text.trim() || !targetAvailable || connection.state.status !== "online"}>{busy ? <LoaderCircle size={17} className="spin"/> : <ArrowRight size={17}/>} {busy ? t("正在准备…") : t("打开配置对话")}</button>
+      <button className="primary full" disabled={busy || !text.trim() || !targetAvailable || connection.state.status !== "online"}>{busy ? <BusyMark size={17}/> : <ArrowRight size={17}/>} {busy ? t("正在准备…") : t("打开配置对话")}</button>
     </form>
   </CreationDialog>;
 }

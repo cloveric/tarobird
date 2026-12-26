@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AudioLines, CheckCircle2, LoaderCircle, RefreshCw } from "lucide-react";
+import { AudioLines, CheckCircle2, RefreshCw } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import type { HubConnection } from "./connection.js";
 import { z } from "zod";
 import { asrJobSchema, asrStateSchema } from "../../src/client-protocol/asr-setup.js";
@@ -87,7 +88,7 @@ export function LocalAsrSetup({ connection }: { connection: HubConnection }) {
       {!view && !error && <p>{t("正在检查语音服务…")}</p>}
       {view && <>
         {view.qingYuUnavailable ? <p role="alert">{t("清语选中的本机语音服务暂不可用。请在清语中启动服务或切换引擎后刷新。")}</p> :
-        <div className="asr-status-line">{ready || shared ? <CheckCircle2 size={16}/> : running ? <LoaderCircle size={16} className="spin"/> : null}<span>{ready ? t("本地语音已启用") : view.legacyService ? t("检测到现有语音服务") : shared ? t("已检测到本机语音服务") : registered ? t("后台服务已注册，正在启动或暂时不可用") : running ? phaseName(view.job?.phase) : t("尚未启用本地语音")}</span></div>}
+        <div className="asr-status-line">{ready || shared ? <CheckCircle2 size={16}/> : running ? <BusyMark size={16}/> : null}<span>{ready ? t("本地语音已启用") : view.legacyService ? t("检测到现有语音服务") : shared ? t("已检测到本机语音服务") : registered ? t("后台服务已注册，正在启动或暂时不可用") : running ? phaseName(view.job?.phase) : t("尚未启用本地语音")}</span></div>}
         {shared ? <>
           <dl><div><dt>{t("识别服务")}</dt><dd>{sharedName(shared)}</dd></div></dl>
           <p>{view.qingYuSelected ? t("本地转写跟随清语的选择，切换引擎后从下一条录音生效。") : t("TaroBird 会共用这台主机上已就绪的服务，无需再装一份。该服务仍由原应用管理。")}</p>

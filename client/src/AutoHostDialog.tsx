@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, AlertTriangle, Bot as BotIcon, CheckCircle2, Cpu, LoaderCircle, MemoryStick, Monitor, Plus, RefreshCw, Scale } from "lucide-react";
+import { Activity, AlertTriangle, Bot as BotIcon, CheckCircle2, Cpu, MemoryStick, Monitor, Plus, RefreshCw, Scale } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import {
   defaultLoadBalancingPreferences,
   evaluateHostEngineCandidate,
@@ -449,7 +450,7 @@ export function AutoHostDialog({
 
         <div className="lb-result-card" aria-live="polite">
           {evaluating ? (
-            <div className="lb-result-loading"><LoaderCircle size={15} className="spin"/><span>{t("正在评估各主机负载…")}</span></div>
+            <div className="lb-result-loading"><BusyMark size={15}/><span>{t("正在评估各主机负载…")}</span></div>
           ) : chosenCandidate ? (
             <>
               <div className="lb-result-top">
@@ -500,7 +501,7 @@ export function AutoHostDialog({
 
         {error && <p role="alert" className="error-text">{error}</p>}
         <button className="primary full" type="submit" disabled={busy || evaluating || !chosenCandidate}>
-          {busy ? <LoaderCircle size={16} className="spin"/> : <Plus size={16}/>}
+          {busy ? <BusyMark size={16}/> : <Plus size={16}/>}
           <span>{busy ? t("正在创建…") : t("在选定主机创建对话")}</span>
         </button>
       </form>

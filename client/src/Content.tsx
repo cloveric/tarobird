@@ -44,7 +44,8 @@ import { RuntimeHostActiveContext } from "./RuntimeHost.js";
 import { useBackAction } from "./back-navigation.js";
 import { useDialogDrag } from "./dialog-drag.js";
 import { FileTypeIcon } from "./FileTypeIcon.js";
-import { Check, ChevronDown, Download, FileCheck2, FolderOpen, LoaderCircle } from "lucide-react";
+import { Check, ChevronDown, Download, FileCheck2, FolderOpen } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import type { Block, CardElement, Json, Message } from "../../src/client-protocol/index.js";
 import type { HubConnection } from "./connection.js";
 import "katex/dist/katex.min.css";
@@ -67,7 +68,7 @@ export function GoogleExport({ connection, messageId }: { connection: HubConnect
   useLocale();
   const { exported, send } = useMessageExport(connection, messageId);
   const { busy, url, error } = exported ?? {};
-  return <><button aria-label={t("导出到 Google 文档")} title={t("导出到 Google 文档")} disabled={busy} onClick={() => { void send(); }}>{busy ? <LoaderCircle size={13} className="spin"/> : <img src={googleMark} width={15} height={15} alt="" draggable={false}/>}</button>{url && <a href={url} target="_blank" rel="noopener noreferrer">{t("打开 Google 文档")}</a>}{error && <span role="alert" className="error-text">{error}</span>}</>;
+  return <><button aria-label={t("导出到 Google 文档")} title={t("导出到 Google 文档")} disabled={busy} onClick={() => { void send(); }}>{busy ? <BusyMark size={13}/> : <img src={googleMark} width={15} height={15} alt="" draggable={false}/>}</button>{url && <a href={url} target="_blank" rel="noopener noreferrer">{t("打开 Google 文档")}</a>}{error && <span role="alert" className="error-text">{error}</span>}</>;
 }
 
 function Audio({ connection, id }: { connection: HubConnection; id: string }) {
@@ -123,7 +124,7 @@ function FileStatusMessage({ phase }: { phase: FilePhase }) {
   if (phase.kind === "idle") return null;
   const tone = phase.kind === "error" ? "error" : phase.kind === "done" && phase.delivery === "saved" ? "done" : undefined;
   return <div className="file-status-message" data-tone={tone}>
-    {(phase.kind === "preview" || phase.kind === "saving" || phase.kind === "preparing" || phase.kind === "handoff") && <LoaderCircle className="spin" size={14} aria-hidden="true"/>}
+    {(phase.kind === "preview" || phase.kind === "saving" || phase.kind === "preparing" || phase.kind === "handoff") && <BusyMark size={14}/>}
     {tone === "done" && <Check size={14} aria-hidden="true"/>}
     <small role={phase.kind === "error" ? "alert" : "status"}>{fileStatusText(phase)}</small>
   </div>;
@@ -140,7 +141,7 @@ function FileStatus({ allowPackageOpen, phase, cancel, retry, saved, openSaved, 
       {phase.kind === "error" && <button onClick={() => retry(phase.retry)}>{t("重试")}</button>}
       {saved && ["done", "cancelled", "error"].includes(phase.kind) && <div className="file-saved-actions">
         {allowPackageOpen && <button aria-disabled={!!saved.action || undefined} title={saved.apk ? t("打开系统安装器") : t("用系统默认应用打开")} onClick={openSaved}>{saved.action === "open" ? t("正在打开…") : saved.apk ? t("安装 APK") : t("打开文件")}</button>}
-        {canRevealSavedAttachment() && <button className="file-status-reveal" aria-disabled={!!saved.action || undefined} title={t("打开文件位置")} aria-label={saved.action === "reveal" ? t("正在定位…") : t("打开文件位置")} onClick={revealSaved}>{saved.action === "reveal" ? <LoaderCircle className="spin" size={16} aria-hidden="true"/> : <FolderOpen size={16} aria-hidden="true"/>}</button>}
+        {canRevealSavedAttachment() && <button className="file-status-reveal" aria-disabled={!!saved.action || undefined} title={t("打开文件位置")} aria-label={saved.action === "reveal" ? t("正在定位…") : t("打开文件位置")} onClick={revealSaved}>{saved.action === "reveal" ? <BusyMark size={16}/> : <FolderOpen size={16} aria-hidden="true"/>}</button>}
       </div>}
     </div>}
     {saved?.error && <small role="alert" className="file-open-error">{saved.error}</small>}
@@ -315,7 +316,7 @@ function Element({ element: e, connection, messageId, values, change, act, reply
     case "column": return <div className="card-column" style={style}>{children}</div>;
     case "buttonGroup": return <div className="button-group" style={style}>{children}</div>;
     case "collapsible": return <details className="card-collapse" open={e.open || undefined} style={style}><summary data-disclosure-icon><ChevronDown size={14} aria-hidden="true"/><MarkdownText text={e.text ?? t("详情")}/></summary><div className="collapse-body" style={{ rowGap: style.rowGap }}>{children}</div></details>;
-    case "icon": return <span className="standard-icon" aria-hidden="true">{e.text?.includes("loading") ? <LoaderCircle size={16} className="spin"/> : <ChevronDown size={16}/>}</span>;
+    case "icon": return <span className="standard-icon" aria-hidden="true">{e.text?.includes("loading") ? <BusyMark size={16}/> : <ChevronDown size={16}/>}</span>;
     case "image": return e.attachmentId ? <AttachmentImage connection={connection} id={e.attachmentId} title={e.text}/> : null;
     case "button": return <button className={`card-button ${e.style ?? "default"}`} disabled={e.disabled} style={style} onClick={() => { if (e.confirm && !window.confirm(`${e.confirm.title}\n${e.confirm.text}`)) return; if (e.url && /^https?:\/\//i.test(e.url)) { window.open(e.url, "_blank", "noopener,noreferrer"); return; } act(e); }}>{e.text ?? t("确认")}</button>;
     case "form": { const data = nativeQuestionData(e); return data ? <QuestionForm key={questionDraftKey(messageId, data)} data={data} element={e} connection={connection} messageId={messageId} values={values} act={act}/> : <div className="card-form" style={style}>{children}</div>; }
@@ -460,7 +461,7 @@ export const MessageContent = memo(function MessageContent({ message, connection
       case "audio": return <Audio key={i} connection={connection} id={block.attachmentId}/>;
       case "file": return <AttachmentFile key={i} connection={connection} block={block}/>;
       case "usage": return <div key={i} className="usage-footer">{[block.model, block.effort, block.contextPercent !== undefined ? t("上下文 {0}%", block.contextPercent) : "", block.outputTokens !== undefined ? `${block.outputTokens} tokens` : ""].filter(Boolean).join(" · ")}</div>;
-      case "run": return <div key={i} className="run-status"><LoaderCircle size={14} className="spin"/>{block.phase} · {Math.round(block.elapsedMs / 1000)}s</div>;
+      case "run": return <div key={i} className="run-status"><BusyMark size={14}/>{block.phase} · {Math.round(block.elapsedMs / 1000)}s</div>;
     }
   })}</ImageGalleryContext.Provider>{message.previewUrl && <MessageLinkPreview url={message.previewUrl} preview={message.linkPreview} style={message.previewStyle} connection={connection}/>}</div></MessageOverlayOwnerContext.Provider>;
 });

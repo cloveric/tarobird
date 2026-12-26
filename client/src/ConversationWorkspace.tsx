@@ -15,13 +15,13 @@ import {
   HelpCircle,
   Layers,
   ListOrdered,
-  LoaderCircle,
   Network,
   RefreshCw,
   ShieldCheck,
   Users,
   XCircle,
 } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import { type Conversation, type Message } from "../../src/client-protocol/index.js";
 import { engineTaskSnapshotSchema, type EngineTask, type SwarmSnapshot } from "../../src/client-protocol/engine-tasks.js";
 import { promptQueueSnapshotSchema } from "../../src/client-protocol/prompt-queue.js";
@@ -124,7 +124,7 @@ function commStatusLabel(status: BotCommItem["status"]): string {
 function commStatusIcon(status: BotCommItem["status"]) {
   switch (status) {
     case "needs_approval": return <Bell size={10} aria-hidden="true"/>;
-    case "running": return <LoaderCircle size={10} className="spin" aria-hidden="true"/>;
+    case "running": return <BusyMark size={10}/>;
     case "steered": return <CornerDownRight size={10} aria-hidden="true"/>;
     case "queued": return <Clock size={10} aria-hidden="true"/>;
     case "replied": return <CheckCircle2 size={10} aria-hidden="true"/>;
@@ -1037,7 +1037,7 @@ export function ConversationWorkspace({
       <DiffViewerTrigger connection={connection} message={notice.message}>
         <span className="workspace-diff-status-line" role="status">
           {notice.kind === "pending"
-            ? <LoaderCircle size={13} className="spin workspace-diff-status-icon" aria-hidden="true"/>
+            ? <BusyMark size={13} className="workspace-diff-status-icon"/>
             : <FileDiff size={13} className="workspace-diff-status-icon" aria-hidden="true"/>}
           <span className="workspace-diff-status-text">{notice.text}</span>
           <ChevronRight size={13} className="workspace-diff-chevron" aria-hidden="true"/>

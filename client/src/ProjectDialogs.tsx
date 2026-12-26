@@ -1,4 +1,5 @@
-import { LoaderCircle, Search } from "lucide-react";
+import { Search } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { isProject, PROJECT_ITEMS_LIMIT, PROJECTS_LIMIT, sameRepository, type ProjectRepositories, type ProjectRepository } from "../../src/client-protocol/projects.js";
 import { formatRowTime } from "./conversation-inbox.js";
@@ -117,7 +118,7 @@ export function RepositoryDialog({ hosts, project, close, added, phone = false }
       </>}
       {inUse.length > 0 && <><h3>{t("已有对话在用")}</h3><ul>{inUse.slice(0, ROWS).map(row)}</ul></>}
       {others.length > 0 && <><h3>{words ? t("其他仓库") : t("最近更新")}</h3><ul>{others.slice(0, ROWS).map(row)}</ul></>}
-      {loading && <p className="project-dialog-note" role="status"><LoaderCircle className="spin" size={14}/>{t("正在读取 GitHub 仓库…")}</p>}
+      {loading && <p className="project-dialog-note" role="status"><BusyMark size={14}/>{t("正在读取 GitHub 仓库…")}</p>}
       {!ready && <p className="project-dialog-note">{hosts.some(host => host.connection.state.status === "online") ? t("主机更新到新版本后，就能从 GitHub 选择仓库。") : t("主机连接后，就能从 GitHub 选择仓库。")}</p>}
       {!loading && connected.length > 0 && !matching.length && <p className="project-dialog-note">{t("没有找到仓库")}</p>}
       {others.length > ROWS && <p className="project-dialog-note">{t("只列出前 {0} 个，请用搜索缩小范围。", ROWS)}</p>}

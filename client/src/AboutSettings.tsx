@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
-import { ArrowLeft, ChevronRight, ExternalLink, FileText, LoaderCircle, Search, X } from "lucide-react";
+import { ArrowLeft, ChevronRight, ExternalLink, FileText, Search, X } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import pkg from "../package.json";
 import { t, useLocale } from "./i18n.js";
 import { isDesktop } from "./desktop-bridge.js";
@@ -436,7 +437,7 @@ export function AboutSettings({
         <p className="error-text" role="alert">{t("未能加载致谢清单，请稍后重试。")}</p>
       ) : entries === undefined ? (
         <p className="muted about-loading" role="status">
-          <LoaderCircle size={15} className="spin" aria-hidden="true" />
+          <BusyMark size={15} />
           <span>{t("正在加载致谢清单…")}</span>
         </p>
       ) : filtered.length === 0 ? (

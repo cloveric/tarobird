@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Globe, LoaderCircle, Monitor, RefreshCw, Smartphone } from "lucide-react";
+import { Globe, Monitor, RefreshCw, Smartphone } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import { HOST_ROUTES_PATH, HOST_ROUTE_FIREWALL_PATH, HOST_ROUTE_SELF_CHECK_PATH, hostRouteSelfCheckViewSchema, hostRoutesViewSchema, type HostRouteSelfCheckEntry } from "../../src/client-protocol/host-routes.js";
 import { isLoopbackOrUnspecified } from "../../src/client-protocol/loopback-address.js";
 import { selectPairingInviteRoutes, windowsFirewallStatusSchema, type NetworkCandidateMeta, type WindowsFirewallStatus } from "../../src/client-protocol/network-candidates.js";
@@ -273,7 +274,7 @@ export function DeviceInviteCode({ connection, localHost, computerInvite, busyCh
       </> : untrustedBrowser ? <div role="status" className="settings-warning device-invite-browser-cert">
         <p>{chosen.name === "Tailscale" ? t("这条 Tailscale 线路使用主机自签名证书（或私有 IP），浏览器不会信任它。请勿绕过浏览器的证书安全警告。") : chosen.name === "VPS" ? t("这条中转线路使用私有证书或非公网受信任地址，浏览器不会信任它。请勿绕过浏览器的证书安全警告。") : t("这条直连线路使用主机自签名证书，浏览器不会信任它。请勿绕过浏览器的证书安全警告。")}</p>
         <p>{localLoopback ? t("要从其他设备的浏览器打开，请切换到具备受信任 HTTPS 证书的线路（如 VPS 中转、Cloudflare Tunnel、Tailscale HTTPS），或在本机直接选择「本机浏览器」。") : t("要从浏览器打开，请切换到具备受信任 HTTPS 证书的线路（如 VPS 中转、Cloudflare Tunnel 或 Tailscale HTTPS 域名），或使用原生 TaroBird App。")}</p>
-      </div> : selfCheckPending ? <><div className="pair-qr-placeholder" aria-hidden="true"><LoaderCircle size={34} strokeWidth={1.4} className="spin"/></div><p role="status">{t("正在检查主机线路证书…")}</p></> : chosenBlockedByTlsConflict && chosenSelfCheck ? <div role="alert" className="settings-warning device-invite-tls-warning">
+      </div> : selfCheckPending ? <><div className="pair-qr-placeholder" aria-hidden="true"><BusyMark size={34}/></div><p role="status">{t("正在检查主机线路证书…")}</p></> : chosenBlockedByTlsConflict && chosenSelfCheck ? <div role="alert" className="settings-warning device-invite-tls-warning">
         <p>{routeSelfCheckConflictMessage(chosenSelfCheck, canChangePort)}</p>
         <div className="device-invite-tls-actions">
           {canChangePort && <button type="button" className="primary" onClick={requestPortChange}>{t("更换端口并重新生成二维码")}</button>}

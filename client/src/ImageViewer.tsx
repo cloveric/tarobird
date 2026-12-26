@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, Copy, Download, Expand, Maximize, MessageSqu
 import { createPortal } from "react-dom";
 import { attachmentSaveLabel, canOpenAttachmentExternally } from "./attachment-export.js";
 import { useBackAction } from "./back-navigation.js";
+import { BusyMark } from "./BusyMark.js";
 import { t, useLocale } from "./i18n.js";
 import { acquireDarkNativeStatusBar } from "./appearance.js";
 import { useFloatingImage } from "./use-floating-image.js";
@@ -184,7 +185,7 @@ export function ImageViewer({ windowed = false, imageKey, name, url, blob, error
           onError={() => { if (currentSource.current === sourceKey) setDecodeError(sourceKey); }}
           onLoad={event => { if (currentSource.current === sourceKey && event.currentTarget.naturalWidth) setNatural({ key: sourceKey, width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight }); }}/>}</div>
       {!loaded && <div className="image-preview-loading" role={failure ? "alert" : "status"}>
-        {!failure && <span className="image-preview-spinner" aria-hidden="true"/>}
+        {!failure && <BusyMark size={28}/>}
         <span>{deleted ? t("附件已删除") : error ? t("图片加载失败") : failure ? t("此设备无法预览该文件，请另存为后打开。") : t("加载图片…")}</span>
         {error && retry && !deleted && <button type="button" aria-label={t("重新加载图片")} onPointerDown={event => event.stopPropagation()} onClick={retry}>{t("重试")}</button>}
       </div>}

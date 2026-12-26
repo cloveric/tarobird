@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { AlertTriangle, Check, ChevronDown, ChevronRight, Gauge, LoaderCircle } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, Gauge } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import {
   speedSettingsSchema,
   supportsNativeSpeedEngine,
@@ -396,7 +397,7 @@ function SpeedPanelContent({
       {reasonText || t("当前引擎或 CLI 版本不提供速度档位。")}
     </p>}
 
-    {busy && <p className="desktop-menu-note" role="status"><LoaderCircle size={14} className="spin"/>{saving ? t("保存中…") : t("正在读取…")}</p>}
+    {busy && <p className="desktop-menu-note" role="status"><BusyMark size={14}/>{saving ? t("保存中…") : t("正在读取…")}</p>}
 
     {error !== undefined && <div className="speed-error-box">
       <p className="quick-setting-error" role="alert">{speedSettingsErrorText(error)}</p>

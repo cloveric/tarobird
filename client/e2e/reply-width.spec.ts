@@ -230,7 +230,7 @@ test("toggling keeps the reader's place in history and at the tail, through a st
     for (let i = 1; i <= 18; i++) await f.reply(chat.id, `past-${i}`, filler(i, 4));
     await f.reply(chat.id, "live", "正在整理第一部分。", { phase: "working" });
     await pair(page, f.hub); await selectConversation(page, chat.title);
-    await expect(row(page, "live").locator(".native-run-status .spin")).toBeVisible();
+    await expect(row(page, "live").locator(".native-run-status .busy-mark")).toBeVisible();
     await expect.poll(async () => (await layout(page)).fromBottom).toBeLessThanOrEqual(2);
 
     // Reading history: the toggled reply keeps its top edge; nothing jumps to the latest message.

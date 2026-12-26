@@ -17,7 +17,8 @@ import { canOfferDesktopJoin } from "./desktop-join-intent.js";
 import { Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { LocalHostStartButton, LocalHostStartError, type LocalHostStartControl } from "./LocalHostStart.js";
 import type { LocalHostRunState, LocalHostStopControl } from "./local-host-run.js";
-import { Check, ChevronRight, Globe, Link, LoaderCircle, Monitor, MonitorCog, Pencil, Plus, Power, QrCode, RefreshCw, Scale, SlidersHorizontal } from "lucide-react";
+import { Check, ChevronRight, Globe, Link, Monitor, MonitorCog, Pencil, Plus, Power, QrCode, RefreshCw, Scale, SlidersHorizontal } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import type { NetworkHost, NetworkManifest, NetworkView } from "../../src/client-protocol/private-network.js";
 import { PRIVATE_NETWORK_RECOVERY_CAPABILITY, sharedRoutesSchema, unreadyRecoveryHosts } from "../../src/client-protocol/private-network.js";
 import { hostNameSchema, hostProfileSchema, type HostProfileState } from "../../src/client-protocol/host-profile.js";
@@ -906,7 +907,7 @@ export function NetworkManager({ page, savedHosts, entries, browserUnavailablePe
             : <strong className="network-member-status is-online" data-tone="ok"><i aria-hidden="true"/>{localRun?.workingBots ? t("运行中 · {0} 个 Bot 正在工作", localRun.workingBots) : t("运行中")}</strong>}
           {localHostStart
             ? <LocalHostStartButton control={localHostStart} className="network-secondary"/>
-            : <button type="button" className="network-secondary" aria-disabled={localHostStop!.busy || undefined} disabled={busy} onClick={() => { if (!localHostStop!.busy) openStopConfirm(); }}>{localHostStop!.busy ? <LoaderCircle size={15} className="spin" aria-hidden="true"/> : <Power size={15} aria-hidden="true"/>}{localHostStop!.busy ? t("正在停止本机主机…") : t("停止本机主机")}</button>}
+            : <button type="button" className="network-secondary" aria-disabled={localHostStop!.busy || undefined} disabled={busy} onClick={() => { if (!localHostStop!.busy) openStopConfirm(); }}>{localHostStop!.busy ? <BusyMark size={15}/> : <Power size={15} aria-hidden="true"/>}{localHostStop!.busy ? t("正在停止本机主机…") : t("停止本机主机")}</button>}
         </div>
         {localHostStart ? <LocalHostStartError control={localHostStart}/> : <p className="network-note">{t("停止后这台电脑上的 Bot 不再工作，手机也连不上它；随时可以在这里重新启动。")}</p>}
         {!localHostStart && !stopConfirm && localHostStop?.error && <p role="alert" className="error-text">{localHostStop.error}</p>}
