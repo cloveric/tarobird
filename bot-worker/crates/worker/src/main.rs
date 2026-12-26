@@ -4,6 +4,7 @@ use std::process::exit;
 
 use tb_gateway::STACK_BYTES;
 use tb_gateway::control_channel::{CONTROL_ENV, take_standard_streams};
+use tb_gateway::environment::GATEWAY_LEGACY_IDENTITY_KEYS;
 use tb_worker::worker;
 
 fn main() {
@@ -12,8 +13,12 @@ fn main() {
         return;
     }
     let controlled = std::env::var_os(CONTROL_ENV).is_some_and(|value| value == "1");
-    // SAFETY: no other thread exists yet.
-    unsafe { std::env::remove_var(CONTROL_ENV) };
+    let require_cli_ready = std::env::var_os("TAROBOT_REQUIRE_CLI_READY").is_some_and(|value| value == "1");
+    for key in [CONTROL_ENV, "TAROBOT_REQUIRE_CLI_READY"].into_iter().chain(GATEWAY_LEGACY_IDENTITY_KEYS) {
+        // SAFETY: this runs on the original thread, before opening the
+        // control channel, spawning the worker or starting the runtime.
+        unsafe { std::env::remove_var(key) };
+    }
     let streams = if controlled {
         match take_standard_streams() {
             Ok(streams) => Some(streams),
@@ -24,7 +29,7 @@ fn main() {
     };
     let arguments: Vec<String> = std::env::args_os().skip(1).map(|value| value.to_string_lossy().into_owned()).collect();
     let thread = std::thread::Builder::new().name("worker".into()).stack_size(STACK_BYTES).spawn(move || {
-        match worker::run(&arguments, streams) {
+        match worker::run(&arguments, streams, require_cli_ready) {
             // Engine transports can retain background handles. All durable work has
             // stopped; the owning Hub supervises this dedicated process.
             Ok(code) => exit(code),

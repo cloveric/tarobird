@@ -1,5 +1,14 @@
 //! `process.env` and the environment objects passed to child processes.
 use std::fmt;
+use std::sync::OnceLock;
+
+// One Bot per native worker. The loaded settings are shared by engine, ASR and
+// scheduler threads, without modifying libc's environment after startup.
+static WORKER_ENV: OnceLock<Env> = OnceLock::new();
+
+pub fn install_worker_environment(env: Env) -> Result<(), Env> {
+    WORKER_ENV.set(env)
+}
 
 /// Variables in insertion order, like a JavaScript object. Names are compared
 /// exactly; `process.env` itself ignores case on Windows, a copy of it does not.
@@ -13,6 +22,9 @@ impl Env {
 
     /// `{ ...process.env }`
     pub fn current() -> Self {
+        if let Some(env) = WORKER_ENV.get() {
+            return env.clone();
+        }
         Self(std::env::vars_os().map(|(name, value)| (name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned())).collect())
     }
 
@@ -105,6 +117,9 @@ impl fmt::Debug for Env {
 
 /// `process.env[name]`, with an empty value kept.
 pub fn var(name: &str) -> Option<String> {
+    if let Some(env) = WORKER_ENV.get() {
+        return env.lookup(name, Platform::current()).map(str::to_owned);
+    }
     std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
 }
 

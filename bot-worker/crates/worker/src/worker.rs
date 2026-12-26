@@ -18,7 +18,7 @@ use tb_gateway::activity::{gateway_active_work_count, gateway_drain_blockers};
 use tb_gateway::channel::GatewayChannel;
 use tb_gateway::control::DrainBlocker;
 use tb_gateway::control_channel::{ControlChannel, ControlStreams};
-use tb_gateway::environment::{GATEWAY_LEGACY_IDENTITY_KEYS, load_gateway_configuration};
+use tb_gateway::environment::load_gateway_configuration;
 use tb_gateway::service::{GatewayServiceOptions, attach_gateway};
 use tb_gateway::supervision::{Admission, Supervision};
 use tb_gateway::transport::{GatewayTransportOptions, read_gateway_secret};
@@ -88,7 +88,7 @@ fn parse_arguments(argv: &[String]) -> Res<Arguments> {
 
 /// Runs the worker to its end and returns the exit code. Belongs on a thread
 /// with `tb_gateway::STACK_BYTES`.
-pub fn run(argv: &[String], streams: Option<ControlStreams>) -> Res<i32> {
+pub fn run(argv: &[String], streams: Option<ControlStreams>, require_cli_ready: bool) -> Res<i32> {
     let arguments = parse_arguments(argv)?;
     end_process_on_panic();
     tb_engine_kit::child::raise_open_file_limit();
@@ -99,7 +99,7 @@ pub fn run(argv: &[String], streams: Option<ControlStreams>) -> Res<i32> {
         .thread_stack_size(2 * 1024 * 1024)
         .build()
         .map_err(|error| JsError::new(error.to_string()))?;
-    tokio::task::LocalSet::new().block_on(&runtime, run_gateway_worker(arguments, streams))
+    tokio::task::LocalSet::new().block_on(&runtime, run_gateway_worker(arguments, streams, require_cli_ready))
 }
 
 /// A panic is Node's uncaught exception: the state it leaves behind is unknown,
@@ -112,17 +112,6 @@ fn end_process_on_panic() {
         print(info);
         std::process::exit(1);
     }));
-}
-
-fn remove_process_variable(name: &str) {
-    // SAFETY: only during startup, when the threads of the control channel are
-    // the only others and neither reads the environment.
-    unsafe { std::env::remove_var(name) };
-}
-
-fn set_process_variable(name: &str, value: &str) {
-    // SAFETY: as above.
-    unsafe { std::env::set_var(name, value) };
 }
 
 #[cfg(unix)]
@@ -234,10 +223,8 @@ fn channel_metadata(more: impl IntoIterator<Item = (&'static str, Value)>) -> Op
     Some(metadata)
 }
 
-async fn run_gateway_worker(arguments: Arguments, streams: Option<ControlStreams>) -> Res<i32> {
+async fn run_gateway_worker(arguments: Arguments, streams: Option<ControlStreams>, require_cli_ready: bool) -> Res<i32> {
     let Arguments { state_dir, bot_id, hub_url } = arguments;
-    let require_cli_ready = std::env::var_os("TAROBOT_REQUIRE_CLI_READY").is_some_and(|value| value == "1");
-    remove_process_variable("TAROBOT_REQUIRE_CLI_READY");
     let crash_monitor = monitor_service_crashes(&state_dir, &bot_id, "gateway");
     let supervision = Supervision::new(&bot_id);
     let control = match streams {
@@ -399,20 +386,12 @@ impl Worker {
     /// return means that startup ended before the Bot was complete.
     async fn start(&self, recovery_skipped: bool) -> Res {
         let Self { state_dir, bot_id, supervision, parts, .. } = self;
-        // Engines and the shared ASR pipeline read the process environment when
-        // launched. This is a dedicated worker, so instance credentials never
-        // enter the Hub.
         let loaded = load_gateway_configuration(state_dir, bot_id, &Env::current()).await?;
         if names_telemetry_module(&loaded.env) {
             self.unsupported.set(true);
             return Ok(());
         }
-        for key in GATEWAY_LEGACY_IDENTITY_KEYS {
-            remove_process_variable(key);
-        }
-        for (name, value) in loaded.env.iter() {
-            set_process_variable(name, value);
-        }
+        tb_engine_kit::env::install_worker_environment(loaded.env.clone()).map_err(|_| JsError::new("worker environment already initialized"))?;
         let startup_config = load_instance_config(state_dir).await;
         let cli = CliCheck { launch_env: pick_engine_launch_env(&Env::current(), Platform::current()), required: self.require_cli_ready };
         let startup_snapshot = cli.inspect(startup_config.engine);
