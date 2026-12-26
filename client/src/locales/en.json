@@ -5222,7 +5222,7 @@
   "后台任务状态待确认": "Background task status unconfirmed",
   "查看": "View",
   "运行中": "Running",
-  "已切换对话，原对话中的消息未发送。请返回确认草稿。": "You switched chats. The message was not sent. Return to the original chat to check your draft.",
+  "切换对话时，原对话中的消息未发送。请核对草稿后再发送。": "When you switched chats, the message in the original chat wasn’t sent. Check your draft before sending.",
   "上一条消息仍在发送，本条未发送。请稍后重试。": "The previous message is still sending. This one was not sent. Try again shortly.",
   "发送目标或方式已变化，消息未发送。请确认后再次发送。": "The recipient or send mode changed. Review your message and send it again.",
   "发送时内容已修改，未发送。请确认后再次发送。": "The draft changed while sending, so nothing was sent. Review it and send again.",

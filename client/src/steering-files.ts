@@ -31,7 +31,7 @@ export async function steerUploadedFiles(connection: HubConnection, conversation
   const clear = () => cache.clearOperationIfMatches(key, raw);
   if (!current()) {
     if (!prior) await clear();
-    throw new Error(t("已切换对话，原对话中的消息未发送。请返回确认草稿。"));
+    throw new Error(t("切换对话时，原对话中的消息未发送。请核对草稿后再发送。"));
   }
   const request = queueRequest([], 30_000);
   const rejected = () => new Error(t("未能补充到原任务，附件已保留。可选择排队发送。"));

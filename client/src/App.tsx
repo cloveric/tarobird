@@ -1905,7 +1905,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
         if (currentSelection.current === conversationId && draftVersion(conversationId) !== textVersion)
           throw new Error(t("发送时内容已修改，未发送。请确认后再次发送。"));
         if (currentSelection.current !== conversationId)
-          throw new Error(t("已切换对话，原对话中的消息未发送。请返回确认草稿。"));
+          throw new Error(t("切换对话时，原对话中的消息未发送。请核对草稿后再发送。"));
         timing?.fail("conversation_changed"); return;
       }
       const result = receipt.blocks.find((block) => block.type === "steering");
@@ -2514,7 +2514,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   useEffect(() => {
     if (!modeWait) return;
     const finish = () => { setModeWait(undefined); setSending(false); };
-    if (modeWait.conversationId !== selected) { finish(); setError(t("已切换对话，原对话中的消息未发送。请返回确认草稿。")); return; }
+    if (modeWait.conversationId !== selected) { finish(); setError(t("切换对话时，原对话中的消息未发送。请核对草稿后再发送。")); return; }
     if (modeWait.version !== draftVersion(selected) || modeWait.files !== files || modeWait.reply !== reply) { finish(); setError(t("发送时内容已修改，未发送。请确认后再次发送。")); return; }
     const proceed = () => { finish(); report(send(queueChosen)); };
     if (replyMode || state.status === "offline") { proceed(); return; }
@@ -2557,7 +2557,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     // This is one pending click on the visible draft. Never reinterpret it as
     // permission to send a later edit, new attachment or a different task.
     if (open.conversationId !== selected || draftScope !== selected || next.botId !== directBotId) {
-      setError(t("已切换对话，原对话中的消息未发送。请返回确认草稿。"));
+      setError(t("切换对话时，原对话中的消息未发送。请核对草稿后再发送。"));
     } else if (next.version !== draftVersion(selected) || next.text !== draft || next.files !== files
         || next.reply !== reply || next.workbench !== workbenchDraft) {
       setError(t("发送时内容已修改，未发送。请确认后再次发送。"));
